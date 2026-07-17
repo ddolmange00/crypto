@@ -1,4 +1,4 @@
-"""Manifest for the disabled B_breakout_day weapon."""
+"""Manifest for the active B_breakout_day weapon."""
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -20,11 +20,7 @@ SPEC = StrategySpec(
     required_evidence=frozenset(
         {EvidenceGroup.STRUCTURE, EvidenceGroup.VOLUME_FLOW}
     ),
-    state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason=(
-        "R1b-2 blocked: M15 breakout event conflicts with H1 TriggerSpec "
-        "and lacks post-scenario bar boundary"
-    ),
+    state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(Timeframe.M15, 23, 900.0, GapPolicy.REJECT),
@@ -34,6 +30,7 @@ SPEC = StrategySpec(
         "breakout_retest_tolerance_fraction": 0.003,
         "breakout_max_close_extension_fraction": 0.02,
         "breakout_volume_ratio": 1.5,
+        "breakout_detection_ttl_seconds": 4500.0,
         "max_frame_age_seconds": 900.0,
     },
 )

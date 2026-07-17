@@ -1,4 +1,4 @@
-"""Manifest for the disabled L3_trendline_bounce_day weapon."""
+"""Manifest for the active L3_trendline_bounce_day weapon."""
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -18,10 +18,7 @@ SPEC = StrategySpec(
     detector_ids=("trendline_bounce_structure",),
     blueprint_id="L3_TRENDLINE_BOUNCE_DAY_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
-    state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason=(
-        "R1b-2 blocked: next-index retest timing absent from evaluator input"
-    ),
+    state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(
@@ -46,6 +43,7 @@ SPEC = StrategySpec(
         "trendline_volume_ratio": 1.2,
         "trendline_reliability": 0.60,
         "trendline_anchor_expiry_seconds": 14400.0,
+        "trendline_detection_ttl_seconds": 1800.0,
         "max_frame_age_seconds": 900.0,
     },
 )

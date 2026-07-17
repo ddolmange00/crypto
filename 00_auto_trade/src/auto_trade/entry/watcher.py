@@ -128,6 +128,12 @@ def watch_leg(
             _event(runtime, snapshot, EntryEventType.INVALIDATED),
         )
 
+    if (
+        leg.trigger.not_before is not None
+        and snapshot.captured_at < leg.trigger.not_before
+    ):
+        return _defer("trigger_not_before_pending")
+
     mark_observed = snapshot.fields.get("mark")
     if (
         mark_observed is None

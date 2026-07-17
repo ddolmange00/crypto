@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.levels.query import nearest_resistance, nearest_support
-from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
 from auto_trade.scenario.geometry_primitives.single_leg import build_single_leg_candidate
 from auto_trade.strategy.models import Side
+
+
+_TRIGGER_PATIENCE_SECONDS = 4500
 
 
 class SweepReversalSwingBlueprint(ScenarioBlueprint):
@@ -33,6 +36,7 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
         if mark_field is None or not isinstance(mark_field.value, (int, float)):
             raise BlueprintCannotMaterialize("mark_unavailable", defer=True)
         mark = float(mark_field.value)
+        source_boundary = max(item.observed_at for item in opinion.detections)
 
         if opinion.side is Side.LONG:
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
@@ -57,6 +61,9 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
             boundary=boundary,
             trigger_event="liquidity_sweep_reclaim",
             confirmation="close_reenters_range_after_sweep",
+            trigger_max_wait_seconds=_TRIGGER_PATIENCE_SECONDS,
+            trigger_timeframe=Timeframe.M15.value,
+            trigger_not_before=source_boundary,
             claim=claim,
             expected_path=path,
             eligibility=("data_healthy", "range_regime", "sweep_observed"),

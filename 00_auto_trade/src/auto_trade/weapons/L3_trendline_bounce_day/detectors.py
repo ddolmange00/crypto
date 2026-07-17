@@ -345,6 +345,13 @@ class TrendlineBounceDetector:
             anchor_id=None,
             micro_anchors=(anchor,),
             invalidation_hint="closed candle loses the projected trendline beyond its ATR buffer",
+            ttl_seconds=integer_parameter(
+                context,
+                "trendline_detection_ttl_seconds",
+                1800,
+                lower=1800,
+                upper=21600,
+            ),
         )
 
 

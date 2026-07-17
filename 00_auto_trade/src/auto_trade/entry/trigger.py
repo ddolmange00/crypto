@@ -124,8 +124,12 @@ def mark_inside_band_evaluator(
     return TriggerAssessment(inside, inside, refs, {"mark": mark})
 
 
-def new_closed_reclaim_evaluator(
-    leg: LegSpec, side: Side, snapshot: SymbolSnapshot
+def _closed_reclaim_after_boundary(
+    leg: LegSpec,
+    side: Side,
+    snapshot: SymbolSnapshot,
+    *,
+    include_boundary: bool,
 ) -> TriggerAssessment:
     not_before = leg.trigger.not_before
     if not_before is None:
@@ -145,7 +149,12 @@ def new_closed_reclaim_evaluator(
     candles = tuple(
         candle
         for candle in source
-        if candle.close_time <= snapshot.coherent_watermark and candle.close_time > not_before
+        if candle.close_time <= snapshot.coherent_watermark
+        and (
+            candle.close_time >= not_before
+            if include_boundary
+            else candle.close_time > not_before
+        )
     )
     if not candles:
         return TriggerAssessment(
@@ -180,10 +189,33 @@ def new_closed_reclaim_evaluator(
     )
 
 
+def new_closed_reclaim_evaluator(
+    leg: LegSpec, side: Side, snapshot: SymbolSnapshot
+) -> TriggerAssessment:
+    return _closed_reclaim_after_boundary(
+        leg,
+        side,
+        snapshot,
+        include_boundary=False,
+    )
+
+
+def closed_reclaim_at_or_after_not_before_evaluator(
+    leg: LegSpec, side: Side, snapshot: SymbolSnapshot
+) -> TriggerAssessment:
+    return _closed_reclaim_after_boundary(
+        leg,
+        side,
+        snapshot,
+        include_boundary=True,
+    )
+
+
 __all__ = [
     "TriggerAssessment",
     "TriggerEvaluator",
     "TriggerEvaluatorRegistry",
+    "closed_reclaim_at_or_after_not_before_evaluator",
     "mark_inside_band_evaluator",
     "new_closed_reclaim_evaluator",
     "touch_reclaim_evaluator",

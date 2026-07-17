@@ -16,34 +16,20 @@ WEAPONS_ROOT = SOURCE_ROOT / "weapons"
 ACTIVE_IDS = frozenset(
     {
         "A_pullback_swing",
+        "B_breakout_day",
+        "S_sweep_reversal_swing",
+        "L1_fvg_reclaim_day",
+        "L3_trendline_bounce_day",
         "L4_scalp3m_mr_scalp",
         "BM1_momentum_burst_scalp",
     }
 )
 DISABLED_IDS = frozenset(
     {
-        "B_breakout_day",
-        "S_sweep_reversal_swing",
-        "L1_fvg_reclaim_day",
-        "L3_trendline_bounce_day",
         "L2_naked_poc_magnet_scalp",
     }
 )
 DISABLED_REASONS = {
-    "B_breakout_day": (
-        "R1b-2 blocked: M15 breakout event conflicts with H1 TriggerSpec "
-        "and lacks post-scenario bar boundary"
-    ),
-    "S_sweep_reversal_swing": (
-        "R1b-2 blocked: M15 sweep-reclaim sequence conflicts with H1 TriggerSpec "
-        "and lacks post-scenario event boundary"
-    ),
-    "L1_fvg_reclaim_day": (
-        "R1b-2 blocked: mark-only entry window conflicts with closed-bar evaluator contract"
-    ),
-    "L3_trendline_bounce_day": (
-        "R1b-2 blocked: next-index retest timing absent from evaluator input"
-    ),
     "L2_naked_poc_magnet_scalp": (
         "R1b-2 blocked: untouched POC lifecycle absent from watcher contract"
     ),
@@ -214,7 +200,7 @@ def test_discovery_rejects_duplicate_directory_name_across_package_roots(
     assert {item.invariant for item in exc_info.value.violations} == {1}
 
 
-def test_promoting_incomplete_disabled_weapon_fails_boot_with_typed_violations(
+def test_promoting_incomplete_l2_fails_boot_with_typed_violations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     composition = _composition_module()
@@ -222,7 +208,7 @@ def test_promoting_incomplete_disabled_weapon_fails_boot_with_typed_violations(
     index = next(
         index
         for index, manifest in enumerate(manifests)
-        if manifest.strategy_id == "B_breakout_day"
+        if manifest.strategy_id == "L2_naked_poc_magnet_scalp"
     )
     manifest = manifests[index]
     manifests[index] = replace(
@@ -242,9 +228,9 @@ def test_promoting_incomplete_disabled_weapon_fails_boot_with_typed_violations(
     with pytest.raises(composition.WeaponAssemblyError) as exc_info:
         composition.assemble_weapons()
 
-    assert exc_info.value.strategy_ids == frozenset({"B_breakout_day"})
+    assert exc_info.value.strategy_ids == frozenset({"L2_naked_poc_magnet_scalp"})
     assert {item.invariant for item in exc_info.value.violations} >= {5, 8}
-    assert "B_breakout_day" in str(exc_info.value)
+    assert "L2_naked_poc_magnet_scalp" in str(exc_info.value)
 
 
 def test_weapon_layout_is_colocated_and_obsolete_defaults_are_absent() -> None:

@@ -11,6 +11,7 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
+    integer_parameter,
     median_volume,
     parameter,
     usable,
@@ -19,6 +20,16 @@ from auto_trade.strategy.models import EvidenceGroup, Side, SignalDetection
 
 
 _STRATEGY = "B_breakout_day"
+
+
+def _detection_ttl(context: DetectionContext) -> int:
+    return integer_parameter(
+        context,
+        "breakout_detection_ttl_seconds",
+        4500,
+        lower=4500,
+        upper=21600,
+    )
 
 
 def _setup(context: DetectionContext):
@@ -113,6 +124,7 @@ class BreakoutAcceptanceDetector:
             reason=f"closed breakout and retest accepted beyond {level.id}",
             anchor_id=level.id,
             invalidation_hint="closed return through the broken level after retest",
+            ttl_seconds=_detection_ttl(context),
         )
 
 
@@ -151,6 +163,7 @@ class BreakoutFlowQualityDetector:
             reason=f"breakout volume expanded {ratio:.2f}x above median baseline",
             anchor_id=level.id,
             invalidation_hint="breakout acceptance fails without sustained flow",
+            ttl_seconds=_detection_ttl(context),
         )
 
 

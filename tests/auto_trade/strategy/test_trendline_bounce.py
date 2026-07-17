@@ -187,6 +187,11 @@ def test_trendline_blueprint_projects_next_retest_without_chasing_trigger_close(
     assert candidate.legs[0].band.high < bars[-1].close
     assert candidate.legs[0].trigger.event == "trendline_retest_hold"
     assert candidate.legs[0].trigger.max_wait_seconds == 900
+    assert candidate.legs[0].trigger.timeframe == "15m"
+    assert candidate.legs[0].trigger.not_before == bars[-1].close_time + timedelta(
+        minutes=15
+    )
+    assert opinion.detections[0].expires_at == NOW + timedelta(seconds=1800)
     assert candidate.invalidation.boundary < candidate.legs[0].band.low
     assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
 
@@ -236,6 +241,26 @@ def test_invalid_trendline_window_relationship_abstains_with_typed_config_error(
 
     opinions = StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(snapshot, _book(), invalid, NOW),
+        situation_hint="trendline_bounce",
+    )
+
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+    assert any(
+        "detector_configuration_error:trendline_bounce_structure" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_trendline_ttl_cannot_expire_at_the_exact_target_close() -> None:
+    original = activated_spec("L3_trendline_bounce_day")
+    unsafe = replace(
+        original,
+        parameters={**original.parameters, "trendline_detection_ttl_seconds": 900.0},
+    )
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=_support_bounce())
+
+    opinions = StrategyEvaluator(all_detectors()).evaluate(
+        DetectionContext(snapshot, _book(), unsafe, NOW),
         situation_hint="trendline_bounce",
     )
 

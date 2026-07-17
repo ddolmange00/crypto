@@ -11,6 +11,7 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
+    integer_parameter,
     median_volume,
     parameter,
     usable,
@@ -19,6 +20,16 @@ from auto_trade.strategy.models import EvidenceGroup, Side, SignalDetection
 
 
 _STRATEGY = "S_sweep_reversal_swing"
+
+
+def _detection_ttl(context: DetectionContext) -> int:
+    return integer_parameter(
+        context,
+        "sweep_detection_ttl_seconds",
+        4500,
+        lower=4500,
+        upper=21600,
+    )
 
 
 def _setup(context: DetectionContext):
@@ -87,6 +98,7 @@ class RangeEdgeSweepDetector:
             reason=f"range edge {level.id} was swept and reclaimed on closed bars",
             anchor_id=level.id,
             invalidation_hint="closed loss of the reclaimed sweep edge",
+            ttl_seconds=_detection_ttl(context),
         )
 
 
@@ -151,6 +163,7 @@ class SweepReclaimQualityDetector:
             reason=f"sweep showed {volume_ratio:.2f}x volume and {wick_ratio:.2f} rejection wick",
             anchor_id=level.id,
             invalidation_hint="reclaim fails and price closes beyond the sweep extreme",
+            ttl_seconds=_detection_ttl(context),
         )
 
 

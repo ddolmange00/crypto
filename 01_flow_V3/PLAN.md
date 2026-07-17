@@ -424,7 +424,7 @@ boot adapter·migration 잔여
 | O4     | concrete public-data/shadow adapters (binance_virtual=구조확정 4 삭제)       | 01/07/10    | OPEN                |
 | O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
 | O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
-| **R1** | 트리거/무효화 레지스트리 갭 → **R1a+R1b-1 완료 2026-07-17**(Stage2 슬라이스6·7): WeaponManifest 계약+8전략 weapons/ 콜로케이션(이관 무손실 8/8 삼중확정)+discovery=production registry SSOT(defaults·하드코딩 registry 해체)+죽은 5종 로스터 DISABLED+boot fail-closed — 2렌즈 검수 S0=0, 보완 6건 적용(discovery 부분누락 fail-closed 등). **잔여=R1b-2 → blocker 확정 2026-07-17(b47e2cd)**: 죽은 5종은 트리거/워처 계약 갭이 근본(M15↔1h 빌더·mark-window vs closed-bar·not_before/source-index 부재·fact lifecycle 미전달 — 0-A STOP, 추정 승격 0) → **선행 = 트리거 계약 확장 설계**(05 E3b/E4b·04 교차) 후 재승격. +AnchorKind 개방화·배선 계약(Stage3) | 05/04/03/00 | **PARTIAL→트리거계약** |
+| **R1** | 트리거/무효화 레지스트리 갭 → **R1a+R1b-1 완료 2026-07-17**(Stage2 슬라이스6·7): WeaponManifest 계약+8전략 weapons/ 콜로케이션+discovery=production registry SSOT+boot fail-closed. **R1b-2 E-TC 완료 2026-07-17**(Stage2 슬라이스9): 전략 소유 timeframe/patience/not_before, B/S M15·4500s TTL·4후속 종가, L3 exact-not_before 포함·TTL1800s, L1 mark-window evaluator를 구현·경계검증하고 B/S/L3/L1을 ACTIVE로 승격했다. detector TTL split-authority는 B/S≥4500·L3≥1800 fail-closed 계약으로 봉합했다. **현재 정적 production WeaponAssembly ACTIVE=7/8, L2만 canonical NakedPocFact watcher input 부재로 DISABLED.** 잔여=L2 fact lifecycle + AnchorKind 개방화 + 실제 production scan composition 배선(Phase3 line 378); 정적 registry 조립을 런타임 배선으로 과장하지 않는다. | 05/04/03/00 | **PARTIAL→L2 fact+Stage3 배선** |
 | **R2** | kill 생산자 → **생산 경로 완결 2026-07-17**(Stage2 슬라이스3): KillPolicy/KillProducer(5사유 체계)+trip_if_clear/clear_if_reason+recovery 브리지(health_ready 교착 봉합)+freq SSOT(claimed_at·count) — 3렌즈+2R 검수 S0=0·S1 3/3 봉합. **잔여=PortfolioSnapshot 조립**(KillFacts 실조립·daily_pnl UTC 경계 — reducer 슬라이스) + app tick 배선(Stage 3, run_kill_producers 단일 진입점 계약) | 06/07 | **PARTIAL→조립만** |
 | **R3** | 보호주문 구성 불가 → **substrate+prepare 레인 완결 2026-07-17**(Stage2 슬라이스4·5): X5b 빌더/생산자(debt exact 0)+X5c 보호레인(kill 불차단)+X5b-b 관리 prepare 레인(reservation-free·cap 불소비·브래킷/재arm 충돌 해소·단일경로 가드·구스키마 migration) — 슬라이스별 2렌즈+2R 검수 S0=0. **잔여=배선**: 데드맨·protection_lost·adapter 계약·⚠️X4b debt 합산에서 보호 projection 제외(07 plan §X5b) | 07 | **PARTIAL→배선만** |
 | **R4** | **edge_risk_slope=0.01 사이징 LCB 과민 → LCB 낮으면 과소 사이징(공격형 철학 충돌; "$1 미달"은 시나리오 예시, 코드만으론 미확정 — codex)** | 06 | **OPEN (설계결정)**     |
@@ -495,4 +495,3 @@ boot adapter·migration 잔여
 
 
 > 단, **세부 튜닝 수치(theta/k/weights)의 env 노출은 유지**(하드코딩 금지 진의=직관 magic number 금지이지 튜닝 노출 금지 아님).
-

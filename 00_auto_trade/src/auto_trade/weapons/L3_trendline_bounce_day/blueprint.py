@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import timedelta
 
-from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
@@ -56,6 +56,18 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             raise BlueprintCannotMaterialize("trendline_geometry_missing")
         if anchor.owner_strategy_id != self.owner_strategy_id:
             raise BlueprintCannotMaterialize("micro_anchor_owner_mismatch")
+        if geometry.timeframe is not Timeframe.M15:
+            raise BlueprintCannotMaterialize("trendline_trigger_timeframe_unsupported")
+        source_bars = snapshot.candles.get(geometry.timeframe, ())
+        if not source_bars:
+            raise BlueprintCannotMaterialize("trendline_source_bar_missing", defer=True)
+        # not_before must stay detection-relative, not materialization-snapshot-
+        # relative: a deferred materialization advances source_bars[-1] while
+        # detection_expiry stays anchored to the detection watermark, collapsing
+        # the retest window to zero (quant S2, slice 9). The detection watermark
+        # is max(detection.observed_at) — symmetric with the B/S derivation.
+        detection_watermark = max(item.observed_at for item in opinion.detections)
+        target_close_time = detection_watermark + timedelta(minutes=15)
 
         next_index = geometry.projected_bar_index + 1
         projected = geometry.value_at(next_index)
@@ -127,6 +139,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
                         "closed_bar_rejects_projected_trendline_band",
                         900,
                         geometry.timeframe.value,
+                        target_close_time,
                     ),
                     allocation_frac=0.90,
                     on_fail="cancel_leg",

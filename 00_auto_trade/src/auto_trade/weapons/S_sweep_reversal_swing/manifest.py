@@ -1,4 +1,4 @@
-"""Manifest for the disabled S_sweep_reversal_swing weapon."""
+"""Manifest for the active S_sweep_reversal_swing weapon."""
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -20,11 +20,7 @@ SPEC = StrategySpec(
     required_evidence=frozenset(
         {EvidenceGroup.STRUCTURE, EvidenceGroup.EXECUTION_LIQUIDITY}
     ),
-    state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason=(
-        "R1b-2 blocked: M15 sweep-reclaim sequence conflicts with H1 TriggerSpec "
-        "and lacks post-scenario event boundary"
-    ),
+    state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(Timeframe.M15, 22, 900.0, GapPolicy.REJECT),
@@ -35,6 +31,7 @@ SPEC = StrategySpec(
         "sweep_max_depth_fraction": 0.04,
         "sweep_volume_ratio": 1.5,
         "sweep_min_rejection_wick_ratio": 0.45,
+        "sweep_detection_ttl_seconds": 4500.0,
         "max_frame_age_seconds": 900.0,
     },
 )

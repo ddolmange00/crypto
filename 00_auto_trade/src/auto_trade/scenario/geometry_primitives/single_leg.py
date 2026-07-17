@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Optional
 
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.models import (
@@ -32,6 +33,9 @@ def build_single_leg_candidate(
     boundary: float,
     trigger_event: str,
     confirmation: str,
+    trigger_max_wait_seconds: int,
+    trigger_timeframe: str,
+    trigger_not_before: Optional[datetime],
     claim: str,
     expected_path: str,
     eligibility: tuple[str, ...],
@@ -64,7 +68,13 @@ def build_single_leg_candidate(
         role=LegRole.LEG1,
         anchor_id=entry.id,
         band=PriceBand(entry.lo, entry.hi, entry.mid),
-        trigger=TriggerSpec(trigger_event, confirmation, 900, "1h"),
+        trigger=TriggerSpec(
+            trigger_event,
+            confirmation,
+            trigger_max_wait_seconds,
+            trigger_timeframe,
+            trigger_not_before,
+        ),
         allocation_frac=0.90,
         on_fail="cancel_leg",
     )

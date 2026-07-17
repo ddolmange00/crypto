@@ -199,3 +199,20 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 
 ### E4c 구간 진입 관측 (record-only)
 - [ ] TriggerAssessment에 band_quality(밴드 내 상대위치·마찰) record-only — 06 참조용, EV 소스 전제 금지. 05는 발화 판정만.
+
+## E-TC 트리거 계약 확장 (2026-07-17 lead 설계 — R1b-2 blocker 봉합, Stage2 슬라이스9)
+
+> 근거 = R1b-2 0-A STOP(`pipeline/results/session_20260717_1426_stage2_slice8_r1b2_0a_blocked.md`): 죽은 5종의 근본 = 트리거/워처 계약이 전략 의미론을 표현 불가. 원칙 = **트리거 타이밍 의미론은 전략(weapon)이 소유**(구조확정 1) — 공용 빌더 하드코딩 금지.
+
+1. **TriggerSpec 확장**: `not_before: datetime | None` 신설(post-scenario 사건 경계 — 시나리오 생성 사건 이후 봉/시각만 유효. L3 next-index retest = source close + 1 bar로 표현, B/S post-scenario 경계). watcher는 `now < not_before`면 평가 skip(expiry와 대칭).
+2. **timeframe/patience 전략 소유**: `single_leg` 공용 빌더의 `TriggerSpec(…, 900, "1h")` 하드코딩 제거 → blueprint가 명시 전달(파라미터). B/S = M15 detector와 정합하는 값(각 blueprint 설계 기준 — 추측 금지, 하베스트 설계 대조).
+3. **confirmation 모드 2종 공존 판정**: ⓐclosed-bar 확인형(돌파 재검증·retest 종가 확인) ⓑ**mark-window 접근형은 기존 패턴**(`entry/trigger.py` `touch_reclaim_evaluator`가 이미 mark 사용 — 검수 통과 이력). lookahead 불변식(R6) = 미래 데이터 금지이지 현재 mark 사실 금지가 아님. L1/L2의 current-mark 진입창 = ⓑ로 정당(브리프의 closed-bar-only는 과잉 일반화 — 정정).
+4. **L2 fact lifecycle**: watcher 입력에 canonical NakedPocFact 부재 — 01 observe 생산자 축(S10 H4 동류). **L2만 이 축 해소 전 DISABLED 유지 허용**(억지 금지), 나머지 4종은 1~3으로 승격 가능.
+5. 승격 순서: B·S·L3(계약 확장+evaluator) → L1(mark-window evaluator) → L2(fact 배선 후).
+
+### E-TC 추가 판정 (2026-07-17 lead — codex 2차 STOP 해소: 타이밍 산술)
+6. **B/S 대기 계약**: trigger patience = **3600s(4×M15)** · B/S detector detection TTL = **3600s**(→ scenario expiry도 3600s로 열림). 근거 = retest 의미론(leg2 재시험은 수 봉 내 완결이 설계 전제 — 하베스트 2-leg 돌파 설계·TA 표준 관행상 되돌림 창 2~6봉, 4봉 상한 채택). 두 값 모두 **튜닝 다이얼 후보로 명시**(직관 magic number 아님 — 설계 prior, Stage 2 페이퍼 실측 대상).
+7. **L3 목표 봉 경계 = 포함**: evaluator 조건 `close_time >= not_before`(정확히 not_before에 닫힌 목표 봉 = 유효). watcher skip = `captured_at < not_before`(미도달만 skip). L3 detector detection TTL = **1800s**(목표 봉 close +900s 이후 1 patience 봉 — inclusive expiry보다 목표 종가가 항상 앞서도록).
+8. watcher: `not_before` skip 분기 추가(필드는 기구현 — models.py:51 확인됨). expiry 의미론(inclusive)은 불변 — TTL 사이징으로 해소.
+9. **(3차 판정) B/S patience/TTL = 4500s** — 설계 의도 = "후속 M15 종가 4개 보장"인데 3600s는 inclusive expiry에서 4번째 종가(+3600)가 만료와 겹쳐 3개만 유효(off-by-one). 4500s로 4개 종가 보장(옵션2 — expiry 의미론 불변). 다이얼 성격 동일.
+10. **구현·독립검수 완료 (2026-07-17, Stage2 슬라이스9)**: 공용 빌더의 timing 하드코딩을 제거하고 B/S=`M15·4500s·source watermark not_before`, L3=`M15·900s·next-close not_before·detection TTL 1800s`, L1=`mark-window` evaluator로 조립했다. watcher는 expiry 우선순위를 보존한 채 `captured_at < not_before`만 skip하고 L3 evaluator만 `close_time >= not_before`를 사용한다(기존 B/S/BM1/L4의 strict source-bar exclusion 불변). 독립 REFUTE에서 발견한 **detector TTL split-authority**는 B/S 최솟값 4500s·L3 최솟값 1800s의 fail-closed parameter 계약으로 근본 봉합했다. B/S/L3/L1은 `ACTIVE`, L2만 canonical NakedPocFact watcher input 전까지 `DISABLED`다. 검증 범위는 양방향 B/S 네 번째 후속 M15 종가(+3600) 도달·정확한 +4500 expiry, L3 pre-boundary skip·exact-not_before 포함·정확한 +1800 expiry, L1 양방향 mark-window→intent 정적 production assembly다. **실제 `ScanPipeline` consumer 배선은 이 슬라이스의 완료 주장에 포함하지 않으며 `PLAN.md` Phase 3 잔여 항목으로 유지한다.**

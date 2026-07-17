@@ -276,3 +276,31 @@ def test_expiry_is_terminal_before_trigger_evaluation():
     )
     assert result.code == "scenario_expired"
     assert reduce_leg(runtime, result.event).state is LegState.EXPIRED
+
+
+def test_trigger_evaluation_skips_only_while_snapshot_precedes_not_before():
+    scenario = _scenario()
+    not_before = scenario.created_at + timedelta(minutes=5)
+    leg = replace(
+        scenario.legs[0],
+        trigger=replace(scenario.legs[0].trigger, not_before=not_before),
+    )
+    scenario = replace(scenario, legs=(leg,))
+
+    before = _watch(
+        scenario,
+        leg,
+        _runtime(scenario),
+        _snapshot(at=not_before - timedelta(seconds=1)),
+    )
+
+    assert before.action is WatchAction.DEFER
+    assert before.code == "trigger_not_before_pending"
+
+    exact = _watch(
+        scenario,
+        leg,
+        _runtime(scenario),
+        _snapshot(at=not_before),
+    )
+    assert exact.code != "trigger_not_before_pending"

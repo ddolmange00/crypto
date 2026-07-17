@@ -535,10 +535,6 @@ def test_discovered_arsenal_validates_only_active_and_reports_exact_disabled_set
         item.strategy_id for item in assembly.strategy_registry.disabled_specs
     }
     assert disabled == {
-        "B_breakout_day",
-        "S_sweep_reversal_swing",
-        "L1_fvg_reclaim_day",
-        "L3_trendline_bounce_day",
         "L2_naked_poc_magnet_scalp",
     }
     level_kind_values = frozenset(item.value for item in LevelKind)

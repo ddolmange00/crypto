@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from auto_trade.entry.trigger import mark_inside_band_evaluator
+from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     MarketConditionSet,
@@ -71,7 +72,7 @@ def _mark_only_snapshot() -> SymbolSnapshot:
     )
 
 
-def test_l1_stays_disabled_while_mark_window_conflicts_with_closed_bar_brief() -> None:
+def test_l1_active_mark_window_uses_owned_fail_closed_evaluators() -> None:
     assessment = mark_inside_band_evaluator(
         _leg(),
         Side.LONG,
@@ -79,9 +80,14 @@ def test_l1_stays_disabled_while_mark_window_conflicts_with_closed_bar_brief() -
     )
 
     assert assessment.confirmed is True
-    assert SPEC.state is StrategyState.DISABLED_MAINTENANCE
-    assert SPEC.disabled_reason == (
-        "R1b-2 blocked: mark-only entry window conflicts with closed-bar evaluator contract"
-    )
-    assert TRIGGER_EVALUATORS == {}
-    assert INVALIDATION_EVALUATORS == {}
+    assert SPEC.state is StrategyState.ACTIVE
+    assert SPEC.disabled_reason == ""
+    assert TRIGGER_EVALUATORS == {
+        (
+            "fvg_reclaim_entry_window",
+            "anchor_fresh_and_mark_inside_fvg_band",
+        ): mark_inside_band_evaluator,
+    }
+    assert INVALIDATION_EVALUATORS == {
+        "closed_bar_beyond_fvg_far_edge": closed_boundary_invalidation_evaluator,
+    }

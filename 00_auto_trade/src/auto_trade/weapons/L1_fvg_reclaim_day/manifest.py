@@ -1,4 +1,4 @@
-"""Manifest for the disabled L1_fvg_reclaim_day weapon."""
+"""Manifest for the active L1_fvg_reclaim_day weapon."""
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -18,10 +18,7 @@ SPEC = StrategySpec(
     detector_ids=("fvg_reclaim_structure",),
     blueprint_id="L1_FVG_RECLAIM_DAY_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
-    state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason=(
-        "R1b-2 blocked: mark-only entry window conflicts with closed-bar evaluator contract"
-    ),
+    state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(

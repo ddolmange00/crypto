@@ -1,0 +1,482 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
+from auto_trade.entry.trigger import new_closed_reclaim_evaluator
+from auto_trade.entry.watcher import WatchAction, watch_leg
+from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.models import OpinionDisposition, Side
+from tests.auto_trade.strategy.test_pilot_detectors import (
+    NOW,
+    _bars,
+    _book,
+    _candidate,
+    _opinions,
+    _snapshot,
+)
+from tests.auto_trade.strategy.test_fvg_reclaim import (
+    _bearish_reclaim_bars,
+    _bullish_reclaim_bars,
+    _evaluate as _evaluate_fvg,
+)
+from tests.auto_trade.strategy.test_trendline_bounce import (
+    _evaluate as _evaluate_trendline,
+    _resistance_rejection,
+    _support_bounce,
+)
+from tests.auto_trade.weapon_fixtures import (
+    activated_spec,
+    all_blueprints,
+    all_detectors,
+    assembly,
+)
+
+
+def _breakout_source():
+    closes = [106.0] * 21 + [110.0, 112.0, 112.5]
+    return _snapshot(
+        regime=MarketRegime.TRANSITION,
+        m15=_bars(
+            closes,
+            minutes=15,
+            volumes=[100.0] * 21 + [100.0, 220.0, 120.0],
+            lows=[105.5] * 21 + [109.5, 109.8, 110.4],
+        ),
+    )
+
+
+def _sweep_source():
+    closes = [104.0] * 22 + [103.0, 101.5]
+    return _snapshot(
+        regime=MarketRegime.RANGE,
+        m15=_bars(
+            closes,
+            minutes=15,
+            volumes=[100.0] * 22 + [240.0, 90.0],
+            lows=[103.5] * 22 + [97.8, 100.0],
+            highs=[104.5] * 22 + [103.5, 102.0],
+        ),
+    )
+
+
+def _breakout_short_source():
+    closes = [104.0] * 21 + [100.0, 98.0, 97.5]
+    return _snapshot(
+        regime=MarketRegime.TRANSITION,
+        m15=_bars(
+            closes,
+            minutes=15,
+            volumes=[100.0] * 21 + [100.0, 220.0, 120.0],
+            highs=[104.5] * 21 + [100.5, 100.2, 99.2],
+        ),
+    )
+
+
+def _sweep_short_source():
+    closes = [106.0] * 22 + [107.0, 108.5]
+    return _snapshot(
+        regime=MarketRegime.RANGE,
+        m15=_bars(
+            closes,
+            minutes=15,
+            volumes=[100.0] * 22 + [240.0, 90.0],
+            lows=[105.5] * 22 + [106.5, 108.0],
+            highs=[106.5] * 22 + [112.5, 109.0],
+        ),
+    )
+
+
+def _watch_snapshot(source, *, leg, side: Side, close_count: int):
+    candles = list(source.candles[Timeframe.M15])
+    previous = candles[-1].close
+    for index in range(1, close_count + 1):
+        open_time = NOW + timedelta(minutes=15 * (index - 1))
+        close_time = NOW + timedelta(minutes=15 * index)
+        close = (
+            leg.band.high + 0.2
+            if side is Side.LONG
+            else leg.band.low - 0.2
+        )
+        candles.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=close_time,
+                open=previous,
+                high=max(previous, leg.band.high),
+                low=min(previous, leg.band.low),
+                close=close,
+                volume=100.0,
+            )
+        )
+        previous = close
+    at = NOW + timedelta(minutes=15 * close_count)
+    observed = source.fields["mark"]
+    return replace(
+        source,
+        frame_id=f"watch-{close_count}",
+        captured_at=at,
+        coherent_watermark=at,
+        fields={
+            "mark": replace(
+                observed,
+                value=leg.band.reference,
+                meta=replace(observed.meta, event_time=at, received_time=at),
+            )
+        },
+        candles={Timeframe.M15: tuple(candles)},
+    )
+
+
+@pytest.mark.parametrize(
+    ("strategy_id", "source_factory", "side"),
+    (
+        ("B_breakout_day", _breakout_source, Side.LONG),
+        ("B_breakout_day", _breakout_short_source, Side.SHORT),
+        ("S_sweep_reversal_swing", _sweep_source, Side.LONG),
+        ("S_sweep_reversal_swing", _sweep_short_source, Side.SHORT),
+    ),
+)
+def test_bs_4500_contract_reaches_fourth_subsequent_m15_close(
+    strategy_id, source_factory, side
+) -> None:
+    source = source_factory()
+    opinion = _candidate(_opinions(strategy_id, source), side)
+    materialized = materialize_scenario(opinion, _book(), source, all_blueprints())
+
+    assert materialized.action is MaterializationAction.MATERIALIZED
+    scenario = materialized.candidate
+    assert scenario is not None
+    leg = scenario.legs[0]
+    assert leg.trigger.timeframe == "15m"
+    assert leg.trigger.max_wait_seconds == 4500
+    assert leg.trigger.not_before == NOW
+    assert {item.expires_at for item in opinion.detections} == {
+        NOW + timedelta(seconds=4500)
+    }
+    assert scenario.expires_at == NOW + timedelta(seconds=4500)
+
+    runtime = LegRuntime(
+        scenario.scenario_id,
+        leg.leg_id,
+        LegState.WAITING,
+        0,
+        scenario.created_at,
+        frozenset(),
+    )
+    source_assessment = new_closed_reclaim_evaluator(leg, side, source)
+    assert source_assessment.confirmed is False
+
+    for close_count in range(1, 5):
+        subsequent_close = watch_leg(
+            scenario,
+            leg,
+            runtime,
+            _watch_snapshot(
+                source,
+                leg=leg,
+                side=side,
+                close_count=close_count,
+            ),
+            assembly().trigger_evaluator_registry,
+            assembly().invalidation_evaluator_registry,
+        )
+        assert subsequent_close.action is WatchAction.EVENT
+        assert subsequent_close.code == "leg_approached"
+        approaching = reduce_leg(runtime, subsequent_close.event)
+        armed = watch_leg(
+            scenario,
+            leg,
+            approaching,
+            _watch_snapshot(
+                source,
+                leg=leg,
+                side=side,
+                close_count=close_count,
+            ),
+            assembly().trigger_evaluator_registry,
+            assembly().invalidation_evaluator_registry,
+        )
+        assert armed.action is WatchAction.EVENT
+        assert armed.code == "leg_armed"
+
+    exact_expiry = replace(
+        _watch_snapshot(source, leg=leg, side=side, close_count=4),
+        frame_id="watch-exact-expiry",
+        captured_at=NOW + timedelta(seconds=4500),
+        coherent_watermark=NOW + timedelta(seconds=4500),
+        fields={
+            "mark": replace(
+                source.fields["mark"],
+                value=leg.band.reference,
+                meta=replace(
+                    source.fields["mark"].meta,
+                    event_time=NOW + timedelta(seconds=4500),
+                    received_time=NOW + timedelta(seconds=4500),
+                ),
+            )
+        },
+    )
+    expired = watch_leg(
+        scenario,
+        leg,
+        runtime,
+        exact_expiry,
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
+    )
+    assert expired.action is WatchAction.EVENT
+    assert expired.code == "scenario_expired"
+
+
+@pytest.mark.parametrize(
+    ("strategy_id", "source_factory", "parameter_name"),
+    (
+        (
+            "B_breakout_day",
+            _breakout_source,
+            "breakout_detection_ttl_seconds",
+        ),
+        (
+            "S_sweep_reversal_swing",
+            _sweep_source,
+            "sweep_detection_ttl_seconds",
+        ),
+    ),
+)
+def test_bs_rejects_ttl_that_cannot_reach_fourth_m15_close(
+    strategy_id, source_factory, parameter_name
+) -> None:
+    source = source_factory()
+    spec = activated_spec(strategy_id)
+    unsafe = replace(
+        spec,
+        parameters={**spec.parameters, parameter_name: 3600.0},
+    )
+
+    opinions = StrategyEvaluator(all_detectors()).evaluate(
+        DetectionContext(source, _book(), unsafe, NOW),
+        situation_hint=(
+            "breakout_retest"
+            if strategy_id == "B_breakout_day"
+            else "liquidity_sweep_reclaim"
+        ),
+    )
+
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+    assert any(
+        disqualifier.startswith("detector_configuration_error:")
+        for item in opinions
+        for disqualifier in item.disqualifiers
+    )
+
+
+def test_l3_closed_rejection_includes_bar_closing_exactly_at_not_before() -> None:
+    source = _breakout_source()
+    prior = source.candles[Timeframe.M15][-1]
+    not_before = NOW + timedelta(minutes=15)
+    target = CandleBar(
+        open_time=NOW,
+        close_time=not_before,
+        open=112.0,
+        high=112.5,
+        low=109.5,
+        close=111.5,
+        volume=100.0,
+    )
+    leg = LegSpec(
+        leg_id="leg1",
+        role=LegRole.LEG1,
+        anchor_id="resistance-110",
+        band=PriceBand(109.0, 111.0, 110.0),
+        trigger=TriggerSpec(
+            "trendline_retest_hold",
+            "closed_bar_rejects_projected_trendline_band",
+            900,
+            "15m",
+            not_before,
+        ),
+        allocation_frac=1.0,
+        on_fail="cancel_leg",
+    )
+    snapshot = replace(
+        source,
+        frame_id="exact-not-before",
+        captured_at=not_before,
+        coherent_watermark=not_before,
+        fields={
+            "mark": replace(
+                source.fields["mark"],
+                value=110.0,
+                meta=replace(
+                    source.fields["mark"].meta,
+                    event_time=not_before,
+                    received_time=not_before,
+                ),
+            )
+        },
+        candles={Timeframe.M15: (prior, target)},
+    )
+
+    assessment = assembly().trigger_evaluator_registry.evaluate(
+        leg,
+        Side.LONG,
+        snapshot,
+    )
+
+    assert assessment.confirmed is True
+    assert assessment.facts["bar_close_time"] == not_before.isoformat()
+
+
+@pytest.mark.parametrize(
+    ("bars_factory", "side"),
+    (
+        (_support_bounce, Side.LONG),
+        (_resistance_rejection, Side.SHORT),
+    ),
+)
+def test_l3_watcher_skips_before_target_includes_exact_close_and_expires_exactly(
+    bars_factory, side
+) -> None:
+    bars = bars_factory()
+    source = _snapshot(regime=MarketRegime.TREND, m15=bars)
+    opinion = next(item for item in _evaluate_trendline(bars) if item.side is side)
+    materialized = materialize_scenario(opinion, _book(), source, all_blueprints())
+    assert materialized.action is MaterializationAction.MATERIALIZED
+    scenario = materialized.candidate
+    assert scenario is not None
+    leg = scenario.legs[0]
+    runtime = LegRuntime(
+        scenario.scenario_id,
+        leg.leg_id,
+        LegState.WAITING,
+        0,
+        scenario.created_at,
+        frozenset(),
+    )
+
+    before = watch_leg(
+        scenario,
+        leg,
+        runtime,
+        source,
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
+    )
+    assert before.action is WatchAction.DEFER
+    assert before.code == "trigger_not_before_pending"
+
+    exact_target = _watch_snapshot(source, leg=leg, side=side, close_count=1)
+    included = watch_leg(
+        scenario,
+        leg,
+        runtime,
+        exact_target,
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
+    )
+    assert exact_target.captured_at == leg.trigger.not_before
+    assert included.action is WatchAction.EVENT
+    assert included.code == "leg_approached"
+    approaching = reduce_leg(runtime, included.event)
+    armed = watch_leg(
+        scenario,
+        leg,
+        approaching,
+        exact_target,
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
+    )
+    assert armed.action is WatchAction.EVENT
+    assert armed.code == "leg_armed"
+
+    exact_expiry_at = NOW + timedelta(seconds=1800)
+    exact_expiry = replace(
+        exact_target,
+        frame_id=f"l3-expiry-{side.value}",
+        captured_at=exact_expiry_at,
+        coherent_watermark=exact_expiry_at,
+        fields={
+            "mark": replace(
+                exact_target.fields["mark"],
+                meta=replace(
+                    exact_target.fields["mark"].meta,
+                    event_time=exact_expiry_at,
+                    received_time=exact_expiry_at,
+                ),
+            )
+        },
+    )
+    expired = watch_leg(
+        scenario,
+        leg,
+        runtime,
+        exact_expiry,
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
+    )
+    assert expired.action is WatchAction.EVENT
+    assert expired.code == "scenario_expired"
+
+
+@pytest.mark.parametrize(
+    ("bars_factory", "side"),
+    (
+        (_bullish_reclaim_bars, Side.LONG),
+        (_bearish_reclaim_bars, Side.SHORT),
+    ),
+)
+def test_l1_mark_window_reaches_intent_through_production_assembly(
+    bars_factory, side
+) -> None:
+    bars = bars_factory()
+    source = _snapshot(regime=MarketRegime.TREND, m15=bars)
+    opinion = next(item for item in _evaluate_fvg(bars) if item.side is side)
+    materialized = materialize_scenario(opinion, _book(), source, all_blueprints())
+    assert materialized.action is MaterializationAction.MATERIALIZED
+    scenario = materialized.candidate
+    assert scenario is not None
+    leg = scenario.legs[0]
+    assert leg.trigger.confirmation == "anchor_fresh_and_mark_inside_fvg_band"
+    runtime = LegRuntime(
+        scenario.scenario_id,
+        leg.leg_id,
+        LegState.WAITING,
+        0,
+        scenario.created_at,
+        frozenset(),
+    )
+
+    for expected_code in ("leg_approached", "leg_armed"):
+        result = watch_leg(
+            scenario,
+            leg,
+            runtime,
+            source,
+            assembly().trigger_evaluator_registry,
+            assembly().invalidation_evaluator_registry,
+        )
+        assert result.action is WatchAction.EVENT
+        assert result.code == expected_code
+        runtime = reduce_leg(runtime, result.event)
+
+    fired = watch_leg(
+        scenario,
+        leg,
+        runtime,
+        source,
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
+    )
+    assert fired.action is WatchAction.INTENT
+    assert fired.code == "entry_intent_emitted"
+    assert fired.intent is not None
+    runtime = reduce_leg(runtime, fired.event)
+    assert runtime.state is LegState.INTENT_EMITTED
