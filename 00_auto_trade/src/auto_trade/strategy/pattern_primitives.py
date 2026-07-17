@@ -240,6 +240,115 @@ def wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
     return value if math.isfinite(value) and value > 0 else None
 
 
+def _wilder_atr_series(series: Sequence[CandleBar], period: int) -> Tuple[float, ...]:
+    """Per-bar Wilder ATR aligned with ``series[period:]``.
+
+    Byte-parity port of the legacy Supertrend ATR series
+    (``trade/strategy/engines/multi_tf/day_5m_signal.py::_wilder_atr_series``,
+    :59-80): the first entry is the SMA of the first ``period`` true ranges and
+    each later entry applies Wilder smoothing. ``()`` when there are fewer than
+    ``period + 1`` bars. The true-range definition matches :func:`wilder_atr`.
+    """
+    if len(series) < period + 1:
+        return ()
+    ranges = tuple(
+        max(
+            current.high - current.low,
+            abs(current.high - previous.close),
+            abs(current.low - previous.close),
+        )
+        for previous, current in zip(series, series[1:])
+    )
+    if len(ranges) < period:
+        return ()
+    value = sum(ranges[:period]) / period
+    out = [value]
+    for item in ranges[period:]:
+        value = (value * (period - 1) + item) / period
+        out.append(value)
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class SuperTrendPoint:
+    """One closed-bar Supertrend sample: the trailing line and the trend side."""
+
+    line: float
+    direction: Side
+
+    def __post_init__(self) -> None:
+        _finite(self.line, "supertrend line")
+        if not isinstance(self.direction, Side):
+            raise ValueError("supertrend direction must be Side")
+
+
+def supertrend(
+    series: Sequence[CandleBar], period: int, mult: float
+) -> Optional[Tuple[SuperTrendPoint, ...]]:
+    """Closed-bar Supertrend line + trend-direction series aligned with ``series[period:]``.
+
+    Byte-parity port of the legacy Supertrend
+    (``trade/strategy/engines/multi_tf/day_5m_signal.py::_supertrend``, :83-153),
+    keeping the *final band lock*: on every bar after the first the upper band is
+    only tightened downward unless the prior close broke it (and mirror for the
+    lower band), so the trailing line does not whipsaw on a single bar. The trend
+    is bootstrapped by ``close`` vs the first final upper band and then flips to
+    short only when ``close`` closes below the final lower band (mirror for long).
+    ``point.line`` is the final lower band while long and the final upper band
+    while short, matching the legacy ``st_line`` used as the invalidation basis.
+
+    The internal ATR series is Wilder-smoothed with ``period`` bars, evaluated on
+    the confirmed (closed) input series; the flip is judged on the last confirmed
+    bar, so there is no lookahead. ``None`` when there are fewer than
+    ``period + 2`` bars (the legacy two-point minimum needed to observe a flip).
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("supertrend period must be an integer of at least two")
+    if not math.isfinite(mult) or mult <= 0:
+        raise ValueError("supertrend multiplier must be finite and positive")
+    atrs = _wilder_atr_series(series, period)
+    total = len(series)
+    if not atrs or total < period + 2:
+        return None
+    points = []
+    final_upper_prev: Optional[float] = None
+    final_lower_prev: Optional[float] = None
+    trend_prev = Side.LONG  # bootstrap guess, corrected by close-vs-band on the first bar
+    for offset, atr_value in enumerate(atrs):
+        bar_index = period + offset
+        if bar_index >= total:
+            break
+        bar = series[bar_index]
+        hl2 = (bar.high + bar.low) / 2.0
+        basic_upper = hl2 + mult * atr_value
+        basic_lower = hl2 - mult * atr_value
+        if final_upper_prev is None:
+            final_upper = basic_upper
+            final_lower = basic_lower
+        else:
+            prev_close = series[bar_index - 1].close
+            if basic_upper < final_upper_prev or prev_close > final_upper_prev:
+                final_upper = basic_upper
+            else:
+                final_upper = final_upper_prev
+            if basic_lower > final_lower_prev or prev_close < final_lower_prev:
+                final_lower = basic_lower
+            else:
+                final_lower = final_lower_prev
+        if offset == 0:
+            direction = Side.LONG if bar.close >= final_upper else Side.SHORT
+        elif trend_prev is Side.LONG:
+            direction = Side.SHORT if bar.close < final_lower else Side.LONG
+        else:
+            direction = Side.LONG if bar.close > final_upper else Side.SHORT
+        line = final_lower if direction is Side.LONG else final_upper
+        points.append(SuperTrendPoint(line=line, direction=direction))
+        final_upper_prev = final_upper
+        final_lower_prev = final_lower
+        trend_prev = direction
+    return tuple(points)
+
+
 def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
     if isinstance(period, bool) or not isinstance(period, int) or period < 2:
         raise ValueError("ADX period must be an integer of at least two")
@@ -669,6 +778,7 @@ __all__ = [
     "PatternLineRole",
     "PatternPivot",
     "PatternPivotKind",
+    "SuperTrendPoint",
     "bollinger_bands",
     "bollinger_bandwidth_series",
     "directional_reversal_pattern",
@@ -677,6 +787,7 @@ __all__ = [
     "pattern_config_fingerprint",
     "prior_window_mean_volume",
     "right_confirmed_pivots",
+    "supertrend",
     "vwap_sigma_band",
     "wilder_adx",
     "wilder_atr",

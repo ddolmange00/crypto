@@ -19,6 +19,7 @@ ACTIVE_IDS = frozenset(
         "A5_htf_day_pullback",
         "B_breakout_day",
         "BM2_vol_contraction_scalp",
+        "BM3_day5m_transition_day",
         "S_sweep_reversal_swing",
         "L1_fvg_reclaim_day",
         "L3_trendline_bounce_day",

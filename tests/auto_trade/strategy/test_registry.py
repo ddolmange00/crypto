@@ -99,6 +99,7 @@ def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
         "L2_naked_poc_magnet_scalp": "L2_NAKED_POC_MAGNET_SCALP_V1",
         "L4_scalp3m_mr_scalp": "L4_SCALP3M_MR_SCALP_V1",
         "BM1_momentum_burst_scalp": "BM1_MOMENTUM_BURST_SCALP_V1",
+        "BM3_day5m_transition_day": "BM3_DAY5M_TRANSITION_DAY_V1",
         "C1_topping_reversal_swing": "C1_TOPPING_REVERSAL_SWING_V1",
         "C2_bear_continuation_swing": "C2_BEAR_CONTINUATION_SWING_V1",
         "RF1_band_fade_scalp": "RF1_BAND_FADE_SCALP_V1",

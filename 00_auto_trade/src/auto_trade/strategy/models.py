@@ -67,6 +67,11 @@ class AnchorKind(str, Enum):
     BOLLINGER_ENVELOPE = "bollinger_envelope"
     REJECTION_BODY = "rejection_body"
     IMPULSE_ORIGIN = "impulse_origin"
+    # Band span is weapon-owned, not fixed by the kind: BM1/BM2/A5 anchor the full
+    # impulse leg (origin/break edge -> trigger close), BM3 anchors only the upper half
+    # of the flip leg. The producing anchor's ``source`` field is the SSOT for the
+    # truncation rule — shared downstream consumers must not infer a leg length from the
+    # kind alone.
     IMPULSE_LEG = "impulse_leg"
     MEASURED_MOVE = "measured_move"
 

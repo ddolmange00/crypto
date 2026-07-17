@@ -440,6 +440,8 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "scalp3m_closed_band_rejection",
         "bm1_m15_trend_momentum",
         "bm1_m15_volume_flow",
+        "bm3_supertrend_flip_structure",
+        "bm3_flip_volume_expansion",
         "c1_double_top_structure",
         "c1_head_shoulders_structure",
         "c1_rising_wedge_structure",

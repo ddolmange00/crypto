@@ -1,0 +1,77 @@
+"""Manifest for the active BM3_day5m_transition_day weapon."""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+
+from .blueprint import Day5mTransitionBlueprint
+from .detectors import SupertrendFlipStructureDetector, SupertrendFlipVolumeDetector
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="BM3_day5m_transition_day",
+    label="5m Supertrend transition (day)",
+    family="momentum_burst",
+    style="day",
+    detector_ids=("bm3_supertrend_flip_structure", "bm3_flip_volume_expansion"),
+    blueprint_id="BM3_DAY5M_TRANSITION_DAY_V1",
+    required_evidence=frozenset(
+        {EvidenceGroup.STRUCTURE, EvidenceGroup.VOLUME_FLOW}
+    ),
+    state=StrategyState.ACTIVE,
+    # Legacy day_5m_signal.py carries no regime gate; the chop gate suppresses
+    # flat-EMA (RANGE-like) 1h states, so {TREND, TRANSITION} maps its Supertrend
+    # trend-flip premise and RANGE/UNKNOWN stay fail-closed (session_20260718 s21).
+    allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
+    candle_requirements=(
+        # First-class M5 requirement (first weapon to consume 5m): a missing 5m
+        # series is fail-closed (no legacy 15m silent fallback). Producer wiring is
+        # a Stage 3 concern (session_20260718 slice21 lead call).
+        CandleRequirement(
+            Timeframe.M5,
+            40,  # legacy min_bars = st_period + vol_lookback + 20 (day_5m_signal.py:200)
+            300.0,
+            GapPolicy.REJECT,
+            lookback_parameter="bm3_lookback_bars_5m",
+        ),
+        CandleRequirement(
+            Timeframe.H1,
+            52,  # EMA50 seed + chop ATR14 (legacy _common.py)
+            3600.0,
+            GapPolicy.REJECT,
+            lookback_parameter="bm3_h1_history",
+        ),
+    ),
+    parameters={
+        "bm3_lookback_bars_5m": 40.0,
+        "bm3_st_period": 10.0,  # legacy _DEFAULT_ST_PERIOD (day_5m_signal.py:51)
+        "bm3_st_mult": 3.0,  # legacy _DEFAULT_ST_MULT (:52)
+        "bm3_vol_period": 10.0,  # legacy _VOL_LOOKBACK (:55)
+        "bm3_vol_mult": 1.2,  # legacy _DEFAULT_VOL_MULT (:53)
+        "bm3_ema_fast_1h": 20.0,  # legacy _HTF_EMA_FAST (_common.py:73)
+        "bm3_ema_slow_1h": 50.0,  # legacy _HTF_EMA_SLOW (_common.py:74)
+        "bm3_h1_history": 52.0,
+        "bm3_chop_atr_period": 14.0,  # legacy htf_chop atr_period (_common.py:116)
+        "bm3_chop_min_sep_atr": 0.5,  # legacy htf_chop min_sep_atr (_common.py:113)
+        "bm3_detection_ttl_bars": 4.0,
+        "bm3_structure_reliability": 0.60,
+        "bm3_flow_reliability": 0.62,
+        "max_frame_age_seconds": 900.0,
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(
+        SupertrendFlipStructureDetector(),
+        SupertrendFlipVolumeDetector(),
+    ),
+    blueprint=Day5mTransitionBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]

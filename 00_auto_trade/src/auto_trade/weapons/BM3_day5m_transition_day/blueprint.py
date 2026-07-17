@@ -1,0 +1,201 @@
+"""S6 geometry for BM3_day5m_transition_day Supertrend-flip entries.
+
+The STRUCTURE detector owns the flip break-leg (upper half of the flip leg up to
+the trigger close) and the legacy day_5m Supertrend stop (min of the Supertrend
+line and entry - 0.5*ATR). This blueprint places one entry leg on that break leg,
+invalidation at that Supertrend-line stop, and one target at the nearest
+structural level in the flip direction (the legacy fixed-R:R target is replaced by
+the LevelBook, per the slice brief). The stop is a hard price with no separate ATR
+cushion (the buffer is embedded in the SL candidate), so the invalidation noise
+buffer is zero. Geometry is fail-closed (04 contract).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.scenario.blueprint import (
+    AnchorContract,
+    BlueprintCannotMaterialize,
+    ScenarioBlueprint,
+)
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import (
+    AllocationPlan,
+    InvalidationSpec,
+    LegRole,
+    LegSpec,
+    PayoffPlan,
+    PriceBand,
+    ScenarioCandidate,
+    TargetSpec,
+    ThesisPlan,
+    TriggerSpec,
+)
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+_TRIGGER_KEY = ("bm3_supertrend_flip_limit", "mark_inside_supertrend_flip_leg")
+_INVALIDATION_RULE = "bm3_closed_bar_breaks_supertrend_line"
+# Mirrors the detector gate: the chop gate suppresses flat-EMA (RANGE-like) 1h, so
+# {TREND, TRANSITION} is allowed and RANGE/UNKNOWN stay fail-closed
+# (session_20260718 slice21 lead call).
+_ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
+_RETEST_BARS = 4
+_MAX_HOLDING_BARS = 12  # legacy day_5m hold is 15m~1h; 12 * 5m = 60m
+_TF_SECONDS = 300  # M5 trigger cadence
+
+
+class Day5mTransitionBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset({_TRIGGER_KEY})
+    declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+
+    def __init__(self) -> None:
+        super().__init__(
+            blueprint_id="BM3_DAY5M_TRANSITION_DAY_V1",
+            version=1,
+            owner_strategy_id="BM3_day5m_transition_day",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(
+                all_of=frozenset(
+                    {AnchorKind.IMPULSE_LEG.value, AnchorKind.PRIOR_STOP.value}
+                )
+            ),
+        )
+
+    def materialize(self, opinion, level_book, snapshot):
+        if snapshot.market_conditions.primary_regime not in _ALLOWED_REGIMES:
+            raise BlueprintCannotMaterialize("bm3_regime_unsupported", defer=True)
+        leg = require_micro_anchor(opinion, AnchorKind.IMPULSE_LEG)
+        stop = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)
+        if any(
+            anchor.owner_strategy_id != self.owner_strategy_id
+            for anchor in (leg, stop)
+        ):
+            raise BlueprintCannotMaterialize("bm3_micro_anchor_owner_mismatch")
+
+        entry = PriceBand(leg.band.low, leg.band.high, leg.band.mid)
+        boundary = stop.band.mid  # degenerate PRIOR_STOP band carries the SL price
+        if opinion.side is Side.LONG:
+            if boundary >= entry.low:
+                raise BlueprintCannotMaterialize("bm3_long_stop_invalid")
+        else:
+            if boundary <= entry.high:
+                raise BlueprintCannotMaterialize("bm3_short_stop_invalid")
+
+        target = self._select_target(opinion.side, entry, level_book)
+        if target is None:
+            raise BlueprintCannotMaterialize("bm3_no_valid_target")
+        target_anchor_id, target_band = target
+
+        created_at = snapshot.captured_at
+        expires_at = min(
+            min(item.expires_at for item in opinion.detections),
+            leg.expires_at,
+            stop.expires_at,
+        )
+        if expires_at <= created_at:
+            raise BlueprintCannotMaterialize("bm3_opinion_expired")
+
+        payload = {
+            "blueprint": self.blueprint_id,
+            "version": self.version,
+            "opinion": opinion.opinion_id,
+            "leg": leg.anchor_id,
+            "stop": stop.anchor_id,
+            "target": target_anchor_id,
+            "boundary": boundary,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        legs = (
+            LegSpec(
+                leg_id="leg1",
+                role=LegRole.LEG1,
+                anchor_id=leg.anchor_id,
+                band=entry,
+                trigger=TriggerSpec(
+                    _TRIGGER_KEY[0],
+                    _TRIGGER_KEY[1],
+                    _TF_SECONDS * _RETEST_BARS,
+                    Timeframe.M5.value,
+                    leg.confirmed_at,
+                ),
+                allocation_frac=1.0,
+                on_fail="cancel_scenario",
+            ),
+        )
+        claim = (
+            "a 5m Supertrend flip aligns with the 1h trend and continues toward the "
+            "nearest structural level"
+        )
+        return ScenarioCandidate(
+            scenario_id=f"scenario-{digest[:20]}",
+            input_digest=digest,
+            strategy_id=opinion.strategy_id,
+            blueprint_id=self.blueprint_id,
+            blueprint_version=self.version,
+            opinion_id=opinion.opinion_id,
+            frame_id=opinion.frame_id,
+            symbol=opinion.symbol,
+            side=opinion.side,
+            style=opinion.style,
+            created_at=created_at,
+            expires_at=expires_at,
+            legs=legs,
+            invalidation=InvalidationSpec(
+                anchor_id=stop.anchor_id,
+                boundary=boundary,
+                observation_rule=_INVALIDATION_RULE,
+                noise_buffer=0.0,
+            ),
+            payoff=PayoffPlan(
+                (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
+                "structure_trail_while_supertrend_holds",
+                _TF_SECONDS * _MAX_HOLDING_BARS,
+            ),
+            allocation=AllocationPlan(
+                {LegRole.LEG1: 1.0},
+                0.0,
+                "single closed-bar Supertrend-flip entry toward the nearest structure",
+            ),
+            thesis_plan=ThesisPlan(
+                thesis_id=f"thesis-{digest[:16]}",
+                claim=claim,
+                evidence_refs=evidence_refs + (leg.anchor_id, stop.anchor_id),
+                disqualifiers=(
+                    "supertrend_flip_reversed",
+                    "flip_relative_volume_faded",
+                    "target_distance_consumed_by_execution_cost",
+                ),
+                eligibility_conditions=(
+                    "closed_bar_data_healthy",
+                    "risk_overlays_absent",
+                    "cost_edge_pending",
+                ),
+                geometry_refs=(leg.anchor_id, stop.anchor_id, target_anchor_id),
+                expected_path="the Supertrend flip holds and price extends to the nearest structure",
+                invalidation_ref=stop.anchor_id,
+            ),
+        )
+
+    @staticmethod
+    def _select_target(side, entry, level_book):
+        if side is Side.LONG:
+            candidates = [level for level in level_book.resistances if level.lo > entry.high]
+            if candidates:
+                level = min(candidates, key=lambda item: item.lo)
+                return level.id, PriceBand(level.lo, level.hi, level.mid)
+            return None
+        candidates = [level for level in level_book.supports if level.hi < entry.low]
+        if candidates:
+            level = max(candidates, key=lambda item: item.hi)
+            return level.id, PriceBand(level.lo, level.hi, level.mid)
+        return None
+
+
+__all__ = ["Day5mTransitionBlueprint"]
