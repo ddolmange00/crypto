@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 
 from auto_trade.entry.models import EntryIntent
-from auto_trade.risk.edge_policy import edge_risk_fraction
+from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.liquidation import isolated_stop_leverage_cap
 from auto_trade.risk.models import (
@@ -21,7 +21,7 @@ from auto_trade.risk.models import (
     RiskReservation,
     VenueBracket,
 )
-from auto_trade.risk.units import risk_geometry
+from auto_trade.risk.units import quantity_from_risk, risk_from_quantity, risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
 
@@ -66,16 +66,30 @@ def evaluate_entry_intent(
         edge.scenario_id != intent.scenario_id
         or edge.strategy_id != intent.strategy_id
         or edge.side is not intent.side
-        or not edge.selectable(now)
     ):
         reasons.append("edge_not_selectable")
+    if edge.style != intent.style:
+        reasons.append("edge_style_mismatch")
+    if not edge.fresh_and_matched(
+        now,
+        strategy_id=intent.strategy_id,
+        scenario_id=intent.scenario_id,
+        side=intent.side,
+        style=intent.style,
+    ):
+        reasons.append("edge_not_selectable")
+    if intent.style not in limits.style_base_r:
+        reasons.append("risk_style_unconfigured")
     if feasibility.scenario_id != intent.scenario_id or not feasibility.usable(now):
         reasons.append("execution_not_feasible")
     current_net_r_lcb = edge.net_lcb_after_execution_cost(
         feasibility.conservative_cost_tail_r
     )
-    if current_net_r_lcb <= 0:
-        reasons.append("edge_not_selectable_after_current_cost")
+    if edge.graduated:
+        if current_net_r_lcb <= 0:
+            reasons.append("edge_not_selectable_after_current_cost")
+        if edge.capacity_notional <= 0:
+            reasons.append("edge_capacity_unavailable")
     if portfolio.as_of > now:
         reasons.append("portfolio_snapshot_from_future")
     elif (now - portfolio.as_of).total_seconds() > limits.max_portfolio_age_seconds:
@@ -104,7 +118,7 @@ def evaluate_entry_intent(
         now, version=portfolio.bracket_version, symbol=intent.symbol
     ):
         reasons.append("venue_bracket_unusable")
-    heat = project_heat(portfolio)
+    heat = project_heat(portfolio, limits)
     if heat.unknown_reason:
         reasons.append(heat.unknown_reason.split(":", 1)[0])
     if reasons:
@@ -115,12 +129,17 @@ def evaluate_entry_intent(
         stop_price=intent.invalidation.boundary,
         side=intent.side,
     )
-    risk_fraction = edge_risk_fraction(current_net_r_lcb, limits)
+    sizing = edge_sizing(edge, limits)
+    risk_fraction = sizing.risk_fraction
     if risk_fraction <= 0:
         return _deny("edge_not_selectable")
 
     group_risk_cap_cash = portfolio.equity * risk_fraction
-    target_risk_cash = group_risk_cap_cash * intent.allocation_frac
+    target_quantity, target_notional = quantity_from_risk(
+        equity=portfolio.equity,
+        risk_fraction=risk_fraction * intent.allocation_frac,
+        geometry=geometry,
+    )
     existing_group_risk_cash = sum(
         reservation.risk_cash
         for reservation in portfolio.reservations
@@ -153,32 +172,68 @@ def evaluate_entry_intent(
             portfolio.equity * limits.max_total_margin_fraction - position_margin_cash,
         ),
     )
-    remaining_heat_cash = max(
-        0.0,
-        portfolio.equity * limits.max_portfolio_heat_fraction - heat.risk_cash,
-    )
+    remaining_heat_cash = heat.portfolio_remaining_cash
     remaining_margin_cash = max(
         0.0,
         min(
             portfolio.available_balance,
-            portfolio.equity * limits.max_total_margin_fraction - heat.initial_margin,
+            portfolio.equity * limits.max_total_margin_fraction
+            - heat.initial_margin_cash,
         ),
     )
-    remaining_cluster_cash = max(
+    remaining_cluster_cash = heat.cluster_remaining_cash[candidate_cluster]
+    if remaining_group_risk_cash > 0:
+        _, remaining_group_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=remaining_group_risk_cash / portfolio.equity,
+            geometry=geometry,
+        )
+    else:
+        remaining_group_notional = 0.0
+    if remaining_heat_cash > 0:
+        _, remaining_heat_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=remaining_heat_cash / portfolio.equity,
+            geometry=geometry,
+        )
+    else:
+        remaining_heat_notional = 0.0
+    if remaining_cluster_cash > 0:
+        _, remaining_cluster_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=remaining_cluster_cash / portfolio.equity,
+            geometry=geometry,
+        )
+    else:
+        remaining_cluster_notional = 0.0
+    active_same_symbol_notional = sum(
+        position.quantity * position.mark_price
+        for position in portfolio.positions
+        if position.symbol == intent.symbol
+    ) + sum(
+        reservation.notional
+        for reservation in portfolio.reservations
+        if reservation.symbol == intent.symbol
+        and reservation.state in active_reservation_states
+    )
+    remaining_symbol_notional = max(
         0.0,
-        portfolio.equity * limits.max_cluster_heat_fraction
-        - heat.cluster_risk_cash.get(candidate_cluster, 0.0),
+        portfolio.equity * limits.max_symbol_notional_fraction
+        - active_same_symbol_notional,
     )
     candidates = {
-        "trade_risk": target_risk_cash / geometry.stop_fraction,
-        "group_budget": remaining_group_risk_cash / geometry.stop_fraction,
-        "edge_capacity": edge.capacity_notional,
+        "trade_risk": target_notional,
+        "group_budget": remaining_group_notional,
         "execution_capacity": feasibility.capacity_notional,
-        "portfolio_heat": remaining_heat_cash / geometry.stop_fraction,
-        "cluster_heat": remaining_cluster_cash / geometry.stop_fraction,
-        "symbol_notional": portfolio.equity * limits.max_symbol_notional_fraction,
-        "venue_bracket": bracket.max_notional,
+        "portfolio_heat": remaining_heat_notional,
+        "cluster_heat": remaining_cluster_notional,
+        "symbol_notional": remaining_symbol_notional,
+        "venue_bracket": max(
+            0.0, bracket.max_notional - active_same_symbol_notional
+        ),
     }
+    if edge.graduated:
+        candidates["edge_capacity"] = edge.capacity_notional
     non_margin_notional_cap = min(candidates.values())
     safe_leverage = isolated_stop_leverage_cap(
         geometry=geometry,
@@ -199,12 +254,26 @@ def evaluate_entry_intent(
         for name, value in candidates.items()
         if math.isclose(value, allowed_notional, rel_tol=1e-9, abs_tol=1e-12)
     )
-    quantity = allowed_notional / geometry.entry_price
-    risk_cash = quantity * geometry.stop_distance_quote
-    margin_basis = min(portfolio.available_balance, remaining_margin_cash)
+    allowed_risk_fraction = (
+        allowed_notional * geometry.stop_fraction / portfolio.equity
+    )
+    quantity, allowed_notional = quantity_from_risk(
+        equity=portfolio.equity,
+        risk_fraction=allowed_risk_fraction,
+        geometry=geometry,
+    )
+    risk_cash = risk_from_quantity(quantity, geometry)
+    margin_basis = remaining_margin_cash
     if margin_basis <= 0:
         return _deny("margin_capacity_exhausted")
-    leverage = max(1, math.ceil(allowed_notional / margin_basis))
+    raw_leverage = allowed_notional / margin_basis
+    if math.isclose(raw_leverage, round(raw_leverage), rel_tol=1e-12, abs_tol=1e-12):
+        raw_leverage = float(round(raw_leverage))
+    if raw_leverage > safe_leverage and not math.isclose(
+        raw_leverage, safe_leverage, rel_tol=1e-12, abs_tol=1e-12
+    ):
+        return _deny("liquidation_buffer_unavailable")
+    leverage = max(1, min(safe_leverage, math.ceil(raw_leverage)))
     if leverage > safe_leverage:
         return _deny("liquidation_buffer_unavailable")
     initial_margin = allowed_notional / leverage
@@ -263,10 +332,11 @@ def evaluate_entry_intent(
         risk_cash=risk_cash,
         leverage=leverage,
         initial_margin=initial_margin,
+        arming_state=sizing.arming_state,
         constraint_bindings=bindings,
         issued_at=now,
         expires_at=expiry,
-        policy_version="edge-current-tail-lcb-group-budget-v3",
+        policy_version="style-band-edge-gated-heat-budget-v4",
     )
     return RiskDecision(True, (), approval, reservation)
 

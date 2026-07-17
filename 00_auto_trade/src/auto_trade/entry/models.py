@@ -61,6 +61,7 @@ class EntryIntent:
     frame_id: str
     symbol: str
     side: Side
+    style: str
     leg_id: str
     leg_role: LegRole
     entry_band: PriceBand
@@ -83,6 +84,7 @@ class EntryIntent:
             "blueprint_id",
             "scenario_frame_id",
             "frame_id",
+            "style",
             "leg_id",
             "reservation_group_id",
         ):

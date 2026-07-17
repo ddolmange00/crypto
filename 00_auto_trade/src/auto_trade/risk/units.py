@@ -66,7 +66,10 @@ def quantity_from_risk(
         raise ValueError("risk_fraction must be finite and in (0, 1)")
     risk_cash = equity * risk_fraction
     quantity = risk_cash / geometry.stop_distance_quote
-    notional = risk_cash / geometry.stop_fraction
+    # Keep reservation/order float identity on one derivation path.  Computing
+    # notional independently as risk_cash / stop_fraction can differ by a few
+    # ulps from the execution boundary's quantity * reference_price rebuild.
+    notional = quantity * geometry.entry_price
     return quantity, notional
 
 

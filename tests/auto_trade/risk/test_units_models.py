@@ -37,6 +37,17 @@ def test_risk_units_are_explicit_and_dimensionally_consistent():
     assert risk_from_quantity(quantity, geometry) == pytest.approx(100.0)
 
 
+def test_quantity_and_notional_share_one_float_identity_for_reservation_binding():
+    geometry = risk_geometry(entry_price=100.0, stop_price=95.0, side=Side.LONG)
+    quantity, notional = quantity_from_risk(
+        equity=10_000.0,
+        risk_fraction=0.01 * 0.9,
+        geometry=geometry,
+    )
+
+    assert notional == quantity * geometry.entry_price
+
+
 @pytest.mark.parametrize(
     ("entry", "stop", "side"),
     ((100, 100, Side.LONG), (100, 101, Side.LONG), (100, 99, Side.SHORT)),
@@ -53,6 +64,16 @@ def test_limits_reject_nonfinite_out_of_range_and_margin_above_equity():
         RiskLimits(max_trade_risk_fraction=float("nan"))
     with pytest.raises(ValueError):
         RiskLimits(max_portfolio_heat_fraction=0.04, max_trade_risk_fraction=0.05)
+    with pytest.raises(ValueError, match="max_trade_risk_fraction"):
+        RiskLimits(
+            max_trade_risk_fraction=1.0,
+            max_portfolio_heat_fraction=1.0,
+            max_cluster_heat_fraction=1.0,
+        )
+    with pytest.raises(ValueError, match="max_portfolio_heat_fraction"):
+        RiskLimits(max_portfolio_heat_fraction=1.0)
+    with pytest.raises(ValueError, match="max_cluster_heat_fraction"):
+        RiskLimits(max_cluster_heat_fraction=1.0)
 
 
 def test_missing_stop_is_representable_but_not_converted_to_zero_risk():
@@ -129,6 +150,7 @@ def test_reservation_and_approval_are_bound_to_identity_versions():
         risk_cash=100.0,
         leverage=5,
         initial_margin=1000.0,
+        arming_state="armed_tiered",
         constraint_bindings=("trade_risk",),
         issued_at=NOW,
         expires_at=NOW + timedelta(seconds=5),
@@ -145,4 +167,5 @@ def test_reservation_and_approval_are_bound_to_identity_versions():
         "reservation_version",
         "edge_digest",
         "feasibility_digest",
+        "arming_state",
     } <= names

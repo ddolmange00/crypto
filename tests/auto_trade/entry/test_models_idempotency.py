@@ -1,4 +1,4 @@
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -93,6 +93,25 @@ def test_entry_intent_is_deterministic_for_same_logical_attempt():
     assert first.intent_id.startswith("entry-")
     assert first.payload_digest
     assert first.reservation_group_id == "reserve-scenario-1"
+    assert first.style == "swing"
+
+
+def test_entry_intent_payload_is_bound_to_scenario_style():
+    scenario = _scenario()
+    first = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(), decision_id="decision-1"
+    )
+    changed = build_entry_intent(
+        replace(scenario, style="day"),
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-1",
+    )
+
+    assert first.intent_id == changed.intent_id
+    assert first.style == "swing"
+    assert changed.style == "day"
+    assert first.payload_digest != changed.payload_digest
 
 
 def test_same_logical_key_changes_digest_when_payload_changes():

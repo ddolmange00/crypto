@@ -34,6 +34,9 @@ def _edge(**overrides):
         scenario_id="scenario-1",
         regime="trend",
         side=Side.LONG,
+        style="swing",
+        graduated=True,
+        calibration_band="B",
         liquidity_state="normal",
         n_eff=100.0,
         gross_r_mean=1.2,
@@ -141,13 +144,19 @@ def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
     assert approval.reservation_version == decision.reservation.version
     assert approval.edge_digest
     assert approval.feasibility_digest
+    assert approval.arming_state == "armed_tiered"
     assert not hasattr(approval, "grade")
 
 
 @pytest.mark.parametrize(
     ("edge", "feasibility", "portfolio", "reason"),
     (
-        (_edge(net_r_lcb=0.0), _feasibility(), _portfolio(), "edge_not_selectable"),
+        (
+            _edge(net_r_lcb=0.0),
+            _feasibility(),
+            _portfolio(),
+            "edge_not_selectable_after_current_cost",
+        ),
         (_edge(), _feasibility(quality=FeasibilityQuality.DEGRADED), _portfolio(), "execution_not_feasible"),
         (_edge(), _feasibility(), _portfolio(kill=True), "kill_entries"),
         (_edge(), _feasibility(), _portfolio(daily=-600.0), "daily_loss_limit"),
@@ -201,6 +210,51 @@ def test_current_execution_tail_cost_can_deny_an_old_positive_edge() -> None:
 
     assert not decision.allowed
     assert "edge_not_selectable_after_current_cost" in decision.reasons
+
+
+def test_bootstrap_edge_bypasses_economic_lcb_and_edge_capacity_only():
+    bootstrap = _edge(
+        graduated=False,
+        calibration_band=None,
+        n_eff=0.0,
+        gross_r_mean=0.0,
+        cost_r=0.0,
+        funding_r=0.0,
+        net_r_mean=0.0,
+        net_r_lcb=0.0,
+        gross_r_lcb=0.0,
+        cost_r_tail=0.0,
+        capacity_notional=0.0,
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        bootstrap,
+        _feasibility(capacity_notional=2_000.0),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert decision.allowed
+    assert decision.approval.risk_cash == pytest.approx(90.0)
+    assert decision.approval.arming_state == "bootstrap"
+    assert "edge_capacity" not in decision.approval.constraint_bindings
+
+
+def test_edge_style_must_match_entry_intent_style():
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(style="day"),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert not decision.allowed
+    assert "edge_style_mismatch" in decision.reasons
 
 
 def test_capacity_and_existing_heat_shrink_via_min_combine():
@@ -362,7 +416,7 @@ def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
         "position-1",
         "BTCUSDT",
         Side.LONG,
-        100.0,
+        175.0,
         100.0,
         100.0,
         98.0,
@@ -373,7 +427,6 @@ def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
         max_trade_risk_fraction=0.03,
         max_portfolio_heat_fraction=0.06,
         max_cluster_heat_fraction=0.04,
-        edge_risk_slope=0.03,
     )
     decision = evaluate_entry_intent(
         _intent(),
@@ -386,8 +439,79 @@ def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
     )
 
     assert decision.allowed
-    assert decision.approval.risk_cash == pytest.approx(200.0)
+    assert decision.approval.risk_cash == pytest.approx(50.0)
     assert "cluster_heat" in decision.approval.constraint_bindings
+
+
+def test_symbol_notional_cap_subtracts_open_and_reserved_same_symbol_exposure():
+    existing = PositionRisk(
+        "position-1",
+        "BTCUSDT",
+        Side.LONG,
+        10.0,
+        100.0,
+        100.0,
+        99.0,
+        10,
+        "btc-beta",
+    )
+    pending = RiskReservation(
+        reservation_id="pending-btc",
+        group_id="other-group",
+        intent_id="other-intent",
+        intent_payload_digest="other-digest",
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=10.0,
+        notional=500.0,
+        initial_margin=50.0,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(minutes=1),
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(existing,), reservations=(pending,)),
+        _bracket(),
+        RiskLimits(max_symbol_notional_fraction=0.20),
+        NOW,
+    )
+
+    assert decision.allowed
+    assert decision.approval.notional == pytest.approx(500.0)
+    assert "symbol_notional" in decision.approval.constraint_bindings
+
+
+def test_venue_bracket_cap_subtracts_existing_same_symbol_exposure():
+    existing = PositionRisk(
+        "position-1",
+        "BTCUSDT",
+        Side.LONG,
+        90.0,
+        100.0,
+        100.0,
+        99.0,
+        10,
+        "btc-beta",
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(existing,)),
+        _bracket(max_notional=10_000.0),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert decision.allowed
+    assert decision.approval.notional == pytest.approx(1_000.0)
+    assert "venue_bracket" in decision.approval.constraint_bindings
 
 
 def test_unknown_candidate_correlation_cluster_fails_closed() -> None:

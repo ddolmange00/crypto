@@ -134,11 +134,11 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.** 공통 패턴 = 소비자 게이트는 정교, **생산자·계약 강제가 통째로 빠짐**.
 
 - [x] **S1 kill 생산자 부재 → 해소 2026-07-17(Stage2 슬라이스3)** — 생산자 = `10_infra §I3c-b` KillPolicy/KillProducer 구현 완료. 06 소비자 계약 = `tests/auto_trade/risk/test_authority_kill_integration.py`로 고정(store.trip→snapshot→engine deny `kill_entries`+stale context claim CAS DENIED). 06 engine 불변 유지. 증거 = `pipeline/results/session_20260717_stage2_slice3_kill_producer.md`
-- [ ] **S1 edge_risk_slope=0.01 사이징 붕괴 (공격형 철학 정면충돌)** (`risk/edge_policy.py:9-12`, `models.py:46`) — net 0.15R 좋은전략도 risk_fraction=0.01%($1)→최소주문 미달로 시장밖. `max_trade_risk 0.02`는 net_lcb≥2.0에서만=죽은정책. slope=1/E[R²]=0.01은 sd(R)≈10R 함의(문헌 20~67배). → **값 임의생성 금지**, 조사+shrinkage로 확정(등급/스타일 차등 레버 티어). DEFER=설계결정. (quant S1-1)
-- [ ] **S2 units SSOT 우회 (이원화)** (`risk/units.py:61-75` export되나 호출 0, `engine.py:173,202-203` 인라인 재구현) — 값 현재 일치하나 편집 순간 drift, `0<risk_fraction<1` guard 우회. → engine을 units 경유 통일 or 헬퍼 삭제(원칙3). (quant S2-9)
-- [ ] **S2 heat 이원화** (`scenario/arbiter.py:31,149-159` marginal_heat[0,1] 외부공급 vs `risk/engine.py:107,156-171` cash heat) — arbiter가 다른 예산으로 admit → risk가 다른 예산으로 sizing, 미결합. 이원화=데이터소스 분기(§7-8③). → 소스 하나로. (quant S2-12)
-- [ ] **S2 symbol_notional/venue bracket 명명오해** (`risk/engine.py:179-180`, `models.py:311-318`) — per-order cap을 per-symbol/position cap처럼 명명, MMR 단일티어 정합성 미검사(청산버퍼 과소평가 위험). → 명명 정정 or 실제 누적 반영 + bracket 티어 일관성 assert. (safety S2-5/S2-6)
-- [ ] **S3 dead leverage check** (`risk/engine.py:208`) — 구조상 도달불가(거짓보증), `margin_basis:204` 중복 re-min. → tolerance or `min()`. (safety S3-1/quant S3-2)
+- [x] **S1 edge_risk_slope 사이징 붕괴 → 해소 2026-07-17(Stage2 slice10 R4)** — slope를 폐기하고 research-grounded `style_base_r × tier_mult[style][band]` 정책으로 교체. C-tier도 양수 배수로 진입 유지.
+- [x] **S2 units SSOT 우회 → 해소 2026-07-17(Stage2 slice10 R4′)** — engine 수량·위험 환산을 `quantity_from_risk`/`risk_from_quantity` 경유로 통일하고 exact notional binding 회귀를 고정.
+- [x] **S2 heat 이원화 → 해소 2026-07-17(Stage2 slice10 R4′)** — 06 `project_heat`의 cash `HeatBudget`을 arbiter에 주입하고 미등록 cluster를 fail-closed.
+- [ ] **S2 symbol_notional/venue bracket — 부분 해소 2026-07-17(Stage2 slice10 R4′)** — 동일 심볼 포지션+활성 reservation을 symbol/venue 잔여 cap에서 차감. **VenueBracket multi-tier parity는 R5 잔여**.
+- [x] **S3 dead leverage check → 해소 2026-07-17(Stage2 slice10 R4′)** — floating-point tolerance를 명시하고 중복 산술을 제거.
 
 ## 3-part 설계 반영 (2026-07-17 — 기존구현 검토+보완+설계, lead 실코드 재검증)
 
@@ -148,17 +148,17 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 > lead 채택: 배율 입력 = `StrategyOpinion.grade` 문자열이 아니라 **09가 산출한 `EdgeEstimate.calibration_band`(shrunk-EV 밴드)** — Goal("grade로 확대 금지")과 research(tier_mult)의 충돌을 해소(단조성이 밴드 정의에 내장). 수치는 research §R4 후보 범위만 — Stage 2 실측 전 하드코딩 금지.
 
-- [ ] **R4-a 계약 확장**: `EdgeEstimate`에 `style`+`graduated`+`calibration_band` 추가(09 소유 산출, 06 소비만 — style·graduated 현재 grep 0, lead 확인). `edge.selectable`(edge.py:92)을 `fresh_and_matched`(구조)와 `economically_selectable`(net_lcb>0)로 분리. `RiskLimits`에 `style_base_r`/`tier_mult` Mapping 추가, `edge_risk_slope` 삭제(models.py:46).
-- [ ] **R4-b edge_policy 교체**(edge_policy.py:6-12 전면): graduated=False → `style_base_r×1.0`·LCB bypass·arming_state="bootstrap" / graduated=True → `style_base_r×tier_mult[band]`·LCB eligibility ON. `max_trade_risk_fraction` 하드천장 불변.
-- [ ] **R4-c 부트스트랩 게이트 배선**: `engine.py:74-78`의 경제 LCB deny(`edge_not_selectable_after_current_cost` — lead 확인)를 `if graduated`로 한정. 부트스트랩 경로 = 구조 요건(freshness·scenario·capacity·kill·heat)만. approval에 arming_state 기록(부트스트랩 계기판).
-- [ ] **R4-d 단조성 assert**: tier_mult 로드 시 A≥B≥C 검증, 위반=boot fail-closed(비단조=자본배분 역전).
-- [ ] **R4-e 티어↔청산 교차 property test**: 모든 style×band에서 safe_leverage≥1 셀 존재(죽은 티어 방지 — 티어 %R↑→notional↑→safe_leverage↓ 피드백).
+- [x] **R4-a 계약 확장**: `EdgeEstimate`에 `style`+`graduated`+`calibration_band` 추가, 구조/경제 선택성 분리, `RiskLimits`를 style×band 계약으로 교체.
+- [x] **R4-b edge_policy 교체**: bootstrap=`style_base_r×1.0`, graduated=`style_base_r×tier_mult[band]`, max-trade hard cap 유지.
+- [x] **R4-c 부트스트랩 게이트 배선**: 경제 LCB와 edge capacity를 graduated-only로 한정하고 approval에 `arming_state` 기록.
+- [x] **R4-d 단조성 assert**: `A≥B≥C` 및 양수 배수를 configuration load에서 fail-closed.
+- [x] **R4-e 티어↔청산 교차 property test**: 모든 활성 style×band에 `safe_leverage≥1` 승인 셀 고정.
 
 ### R4' units/heat 이원화 해소 (S2)
 
-- [ ] engine.py:173,202-203 인라인 산술 → `units.quantity_from_risk`/`risk_from_quantity` 경유(guard 복구, units.py:61-70 미사용 해소).
-- [ ] arbiter marginal_heat[0,1] 폐기 → `heat.project_heat` cash-heat 단일소스 주입(§7-8③).
-- [ ] engine.py:179 symbol_notional 실누적(동일 심볼 기존 포지션 차감) or 명명 정정 · :208 dead check tolerance.
+- [x] engine 인라인 산술 → `units.quantity_from_risk`/`risk_from_quantity` 경유(guard 및 exact binding 복구).
+- [x] arbiter `marginal_heat[0,1]` 폐기 → 06 `project_heat` cash `HeatBudget` 단일소스 주입.
+- [x] symbol/venue cap에서 동일 심볼 포지션+활성 reservation 누적 차감 · dead leverage check tolerance 적용.
 
 ### R4'' management 경로 신설 (구조확정 2 — grep 0, lead 확인)
 
@@ -171,3 +171,9 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 ### 미확인 (Stage 2 실측)
 티어 수치 전부(후보 범위만) · calibration_band 단조성 실측 · liquidation multi-tier(VenueBracket 단일 tier → 배열, R5 잔여).
+
+### R4 구현 판정 4건 (2026-07-17 lead — codex STOP 승인, 이 계약으로 구현)
+1. **부트스트랩 생산 계약**: 09 lookup은 미졸업 셀에도 **typed EdgeEstimate 반환**(Optional 폐지·n_eff=0 허용 — edge.py 제약 완화). 경제 LCB deny와 edge_capacity min-combine 후보는 **graduated=True에서만** 적용(부트스트랩=구조 요건만, 구조확정 3).
+2. **style 권한 바인딩(최소)**: `EntryIntent`에 `style` 필드 추가 + 06이 `edge.style == intent.style` 검증(불일치=deny). **full CellKey resolve는 E5c 슬라이스 소관 유지** — 이번엔 최소 계약만.
+3. **tier_mult[style][band] 채택**: scalp base_R 0.5%·C/B/A=0.6/1.0/1.3 · day/swing base_R 1.0%·C/B/A=0.7/1.0/1.4 (research 하단 후보 — paper-measurement 다이얼 명시). position/event style은 활성 계약 생길 때까지 기본표 제외. **C-티어 skip 금지**(구조확정 5 — C도 진입, 배수만 축소).
+4. **HeatBudget 06 소유**: `project_heat`가 `HeatBudget(portfolio_remaining_cash, cluster_remaining_cash)` 산출 → arbiter 주입(marginal_heat[0,1] 폐기). 미등록 cluster = fail-closed. cluster 안전선 불변.

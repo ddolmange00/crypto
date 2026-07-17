@@ -2,6 +2,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import auto_trade.risk.heat as heat_module
+import auto_trade.risk.edge_policy as edge_policy
+from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.arbiter import (
     ArbitrationAction,
     OpportunityArbiter,
@@ -10,6 +13,7 @@ from auto_trade.scenario.arbiter import (
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
 from auto_trade.strategy.models import Side
+from tests.auto_trade.risk.test_engine import _portfolio
 
 
 NOW = datetime(2026, 7, 16, tzinfo=timezone.utc)
@@ -45,6 +49,9 @@ def _edge(scenario_id, net_lcb=0.3, net_mean=0.5, **overrides):
         "scenario_id": scenario_id,
         "regime": "trend",
         "side": Side.LONG,
+        "style": "swing",
+        "graduated": True,
+        "calibration_band": "B",
         "liquidity_state": "normal",
         "n_eff": 40.0,
         "gross_r_mean": 0.7,
@@ -74,19 +81,38 @@ def _candidate(scenario_id, **overrides):
         "thesis_key": f"thesis-{scenario_id}",
         "correlation_cluster": scenario_id,
         "liquidity_pool": scenario_id,
-        "marginal_heat": 0.02,
         "capacity_claim_fraction": 0.3,
         "edge": _edge(scenario_id),
         "feasibility": _feasibility(scenario_id),
     }
     values.update(overrides)
-    return OpportunityCandidate(**values)
+    return edge_policy.build_risk_budgeted_candidate(
+        **values,
+        equity=10_000.0,
+        limits=RiskLimits(),
+    )
 
 
-def test_edge_requires_cost_identity_finite_lcb_and_capacity():
-    assert _edge("s1").selectable(NOW)
-    assert not _edge("s1", net_lcb=0.0).selectable(NOW)
-    assert not _edge("s1", capacity_notional=0.0).selectable(NOW)
+def _budget(portfolio=500.0, clusters=None, unknown_reason=None):
+    return heat_module.HeatBudget(
+        portfolio_remaining_cash=portfolio,
+        cluster_remaining_cash=clusters or {},
+        unknown_reason=unknown_reason,
+    )
+
+
+def test_edge_splits_structural_freshness_from_graduated_economics():
+    edge = _edge("s1")
+    assert edge.fresh_and_matched(
+        NOW,
+        strategy_id="strategy-s1",
+        scenario_id="s1",
+        side=Side.LONG,
+        style="swing",
+    )
+    assert edge.economically_selectable(0.05)
+    assert not _edge("s1", net_lcb=0.0).economically_selectable(0.05)
+    assert not _edge("s1", capacity_notional=0.0).economically_selectable(0.05)
     with pytest.raises(ValueError):
         _edge("s1", cost_r=float("nan"))
     with pytest.raises(ValueError, match="identity"):
@@ -97,7 +123,7 @@ def test_edge_requires_cost_identity_finite_lcb_and_capacity():
             thesis_key="t",
             correlation_cluster="c",
             liquidity_pool="p",
-            marginal_heat=0.01,
+            provisional_risk_cash=100.0,
             capacity_claim_fraction=0.1,
             edge=_edge("other"),
             feasibility=_feasibility("s1"),
@@ -105,11 +131,18 @@ def test_edge_requires_cost_identity_finite_lcb_and_capacity():
 
 
 def test_future_calibration_and_future_book_snapshot_are_never_selectable() -> None:
-    assert not _edge(
+    future = _edge(
         "future-edge",
         calibrated_at=NOW + timedelta(minutes=1),
         expires_at=NOW + timedelta(days=1),
-    ).selectable(NOW)
+    )
+    assert not future.fresh_and_matched(
+        NOW,
+        strategy_id=future.strategy_id,
+        scenario_id=future.scenario_id,
+        side=future.side,
+        style="swing",
+    )
     assert not _feasibility(
         "future-book",
         as_of=NOW + timedelta(seconds=1),
@@ -127,8 +160,13 @@ def test_cost_after_impact_can_reverse_candidate_ranking():
         edge=_edge("efficient", net_lcb=0.35, net_mean=0.45, gross_r_mean=0.65, cost_r=0.15),
         symbol="ETHUSDT",
     )
-    decision = OpportunityArbiter(max_portfolio_heat=0.03).decide(
-        (high_gross_high_cost, lower_gross_low_cost), now=NOW
+    decision = OpportunityArbiter().decide(
+        (high_gross_high_cost, lower_gross_low_cost),
+        now=NOW,
+        heat_budget=_budget(
+            150.0,
+            {"expensive": 150.0, "efficient": 150.0},
+        ),
     )
     assert decision.action is ArbitrationAction.SELECT_ONE
     assert decision.selected_scenario_ids == ("efficient",)
@@ -146,19 +184,30 @@ def test_current_execution_tail_can_turn_calibrated_edge_flat() -> None:
             gap_through_r=0.15,
         ),
     )
-    decision = OpportunityArbiter(max_portfolio_heat=0.05).decide(
-        (candidate,), now=NOW
+    decision = OpportunityArbiter().decide(
+        (candidate,),
+        now=NOW,
+        heat_budget=_budget(500.0, {"tail-loss": 500.0}),
     )
     assert decision.action is ArbitrationAction.FLAT
 
 
 def test_cluster_heat_cap_is_separate_from_raw_portfolio_heat() -> None:
-    first = _candidate("cluster-a", symbol="BTCUSDT", correlation_cluster="beta", marginal_heat=0.02)
-    second = _candidate("cluster-b", symbol="ETHUSDT", correlation_cluster="beta", marginal_heat=0.02)
-    decision = OpportunityArbiter(
-        max_portfolio_heat=0.05,
-        max_cluster_heat=0.025,
-    ).decide((first, second), now=NOW)
+    first = _candidate(
+        "cluster-a",
+        symbol="BTCUSDT",
+        correlation_cluster="beta",
+    )
+    second = _candidate(
+        "cluster-b",
+        symbol="ETHUSDT",
+        correlation_cluster="beta",
+    )
+    decision = OpportunityArbiter().decide(
+        (first, second),
+        now=NOW,
+        heat_budget=_budget(500.0, {"beta": 150.0}),
+    )
     assert decision.action is ArbitrationAction.SELECT_ONE
     assert len(decision.deferred_scenario_ids) == 1
 
@@ -170,26 +219,36 @@ def test_opposite_sides_same_symbol_are_atomically_resolved():
         side=Side.SHORT,
         edge=_edge("short", net_lcb=0.2, side=Side.SHORT),
     )
-    decision = OpportunityArbiter(max_portfolio_heat=0.05).decide((short, long), now=NOW)
+    decision = OpportunityArbiter().decide(
+        (short, long),
+        now=NOW,
+        heat_budget=_budget(500.0, {"long": 500.0, "short": 500.0}),
+    )
     assert decision.selected_scenario_ids == ("long",)
     assert "short" in decision.deferred_scenario_ids
 
 
 def test_nonconflicting_candidates_can_select_set_with_capacity_and_heat_caps():
-    first = _candidate("a", symbol="BTCUSDT", marginal_heat=0.02)
-    second = _candidate("b", symbol="ETHUSDT", marginal_heat=0.02)
-    decision = OpportunityArbiter(max_portfolio_heat=0.05).decide((second, first), now=NOW)
+    first = _candidate("a", symbol="BTCUSDT")
+    second = _candidate("b", symbol="ETHUSDT")
+    decision = OpportunityArbiter().decide(
+        (second, first),
+        now=NOW,
+        heat_budget=_budget(500.0, {"a": 500.0, "b": 500.0}),
+    )
     assert decision.action is ArbitrationAction.SELECT_SET
     assert decision.selected_scenario_ids == ("a", "b")
 
 
 def test_no_positive_edge_is_flat_but_degraded_candidate_is_deferred():
-    flat = OpportunityArbiter(max_portfolio_heat=0.05).decide(
-        (_candidate("bad", edge=_edge("bad", net_lcb=-0.1)),), now=NOW
+    flat = OpportunityArbiter().decide(
+        (_candidate("bad", edge=_edge("bad", net_lcb=-0.1)),),
+        now=NOW,
+        heat_budget=_budget(500.0, {"bad": 500.0}),
     )
     assert flat.action is ArbitrationAction.FLAT
 
-    degraded = OpportunityArbiter(max_portfolio_heat=0.05).decide(
+    degraded = OpportunityArbiter().decide(
         (
             _candidate(
                 "degraded",
@@ -197,6 +256,7 @@ def test_no_positive_edge_is_flat_but_degraded_candidate_is_deferred():
             ),
         ),
         now=NOW,
+        heat_budget=_budget(500.0, {"degraded": 500.0}),
     )
     assert degraded.action is ArbitrationAction.DEFER
 
@@ -204,7 +264,91 @@ def test_no_positive_edge_is_flat_but_degraded_candidate_is_deferred():
 def test_tie_break_is_scenario_id_stable_not_input_order():
     left = _candidate("a", thesis_key="same")
     right = _candidate("b", thesis_key="same")
-    arbiter = OpportunityArbiter(max_portfolio_heat=0.05)
-    one = arbiter.decide((right, left), now=NOW)
-    two = arbiter.decide((left, right), now=NOW)
+    arbiter = OpportunityArbiter()
+    budget = _budget(500.0, {"a": 500.0, "b": 500.0})
+    one = arbiter.decide((right, left), now=NOW, heat_budget=budget)
+    two = arbiter.decide((left, right), now=NOW, heat_budget=budget)
     assert one.selected_scenario_ids == two.selected_scenario_ids == ("a",)
+
+
+def test_bootstrap_candidate_does_not_require_positive_lcb_or_edge_capacity():
+    candidate = _candidate(
+        "bootstrap",
+        edge=_edge(
+            "bootstrap",
+            graduated=False,
+            calibration_band=None,
+            n_eff=0.0,
+            gross_r_mean=0.0,
+            cost_r=0.0,
+            funding_r=0.0,
+            net_r_mean=0.0,
+            net_r_lcb=0.0,
+            gross_r_lcb=0.0,
+            cost_r_tail=0.0,
+            capacity_notional=0.0,
+        ),
+    )
+
+    decision = OpportunityArbiter().decide(
+        (candidate,),
+        now=NOW,
+        heat_budget=_budget(500.0, {"bootstrap": 500.0}),
+    )
+
+    assert decision.action is ArbitrationAction.SELECT_ONE
+
+
+def test_risk_owned_candidate_factory_binds_provisional_cash_to_tier_policy():
+    candidate = _candidate(
+        "tier-a",
+        edge=_edge("tier-a", style="swing", calibration_band="A"),
+    )
+
+    assert candidate.provisional_risk_cash == pytest.approx(140.0)
+
+
+def test_risk_projected_heat_budget_and_provisional_sizer_feed_one_arbiter_unit():
+    limits = RiskLimits()
+    budget = heat_module.project_heat(_portfolio(), limits)
+    candidate = _candidate(
+        "risk-owned",
+        correlation_cluster="btc-beta",
+    )
+
+    decision = OpportunityArbiter().decide(
+        (candidate,),
+        now=NOW,
+        heat_budget=budget,
+    )
+
+    assert candidate.provisional_risk_cash == pytest.approx(100.0)
+    assert budget.portfolio_remaining_cash == pytest.approx(600.0)
+    assert budget.cluster_remaining_cash["btc-beta"] == pytest.approx(400.0)
+    assert decision.action is ArbitrationAction.SELECT_ONE
+
+
+def test_unregistered_candidate_cluster_is_deferred_fail_closed():
+    decision = OpportunityArbiter().decide(
+        (_candidate("unknown", correlation_cluster="unregistered"),),
+        now=NOW,
+        heat_budget=_budget(500.0, {"registered": 500.0}),
+    )
+
+    assert decision.action is ArbitrationAction.DEFER
+    assert decision.deferred_scenario_ids == ("unknown",)
+
+
+def test_unknown_heat_budget_defers_all_candidates_fail_closed():
+    decision = OpportunityArbiter().decide(
+        (_candidate("unknown-stop"),),
+        now=NOW,
+        heat_budget=_budget(
+            0.0,
+            {"unknown-stop": 0.0},
+            "portfolio_heat_unknown_stop:position-1",
+        ),
+    )
+
+    assert decision.action is ArbitrationAction.DEFER
+    assert decision.deferred_scenario_ids == ("unknown-stop",)

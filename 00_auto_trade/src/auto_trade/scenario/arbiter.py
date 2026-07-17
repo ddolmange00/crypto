@@ -6,11 +6,14 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Iterable, Tuple
+from typing import TYPE_CHECKING, Iterable, Tuple
 
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
 from auto_trade.strategy.models import Side
+
+if TYPE_CHECKING:
+    from auto_trade.risk.heat import HeatBudget
 
 
 class ArbitrationAction(str, Enum):
@@ -28,7 +31,7 @@ class OpportunityCandidate:
     thesis_key: str
     correlation_cluster: str
     liquidity_pool: str
-    marginal_heat: float
+    provisional_risk_cash: float
     capacity_claim_fraction: float
     edge: EdgeEstimate
     feasibility: ExecutionFeasibility
@@ -49,8 +52,11 @@ class OpportunityCandidate:
             raise ValueError("candidate edge/feasibility identity mismatch")
         if self.edge.side is not self.side:
             raise ValueError("candidate and edge side mismatch")
-        if not math.isfinite(self.marginal_heat) or not 0 <= self.marginal_heat <= 1:
-            raise ValueError("marginal_heat must be in [0, 1]")
+        if (
+            not math.isfinite(self.provisional_risk_cash)
+            or self.provisional_risk_cash < 0
+        ):
+            raise ValueError("provisional_risk_cash must be finite and non-negative")
         if (
             not math.isfinite(self.capacity_claim_fraction)
             or not 0 <= self.capacity_claim_fraction <= 1
@@ -67,26 +73,11 @@ class ArbitrationDecision:
 
 
 class OpportunityArbiter:
-    def __init__(
-        self,
-        *,
-        max_portfolio_heat: float,
-        max_cluster_heat: float | None = None,
-    ) -> None:
-        if not math.isfinite(max_portfolio_heat) or not 0 < max_portfolio_heat <= 1:
-            raise ValueError("max_portfolio_heat must be in (0, 1]")
-        self._max_heat = max_portfolio_heat
-        cluster_cap = max_portfolio_heat if max_cluster_heat is None else max_cluster_heat
-        if not math.isfinite(cluster_cap) or not 0 < cluster_cap <= max_portfolio_heat:
-            raise ValueError("max_cluster_heat must be in (0, max_portfolio_heat]")
-        self._max_cluster_heat = cluster_cap
-
     @staticmethod
     def _rank(candidate: OpportunityCandidate):
-        capacity = min(
-            candidate.edge.capacity_notional,
-            candidate.feasibility.capacity_notional,
-        )
+        capacity = candidate.feasibility.capacity_notional
+        if candidate.edge.graduated:
+            capacity = min(capacity, candidate.edge.capacity_notional)
         return (
             -candidate.edge.net_lcb_after_execution_cost(
                 candidate.feasibility.conservative_cost_tail_r
@@ -97,13 +88,24 @@ class OpportunityArbiter:
         )
 
     def decide(
-        self, candidates: Iterable[OpportunityCandidate], *, now: datetime
+        self,
+        candidates: Iterable[OpportunityCandidate],
+        *,
+        now: datetime,
+        heat_budget: "HeatBudget",
     ) -> ArbitrationDecision:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         ordered = tuple(sorted(candidates, key=self._rank))
         if not ordered:
             return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_candidates")
+        if heat_budget.unknown_reason is not None:
+            return ArbitrationDecision(
+                ArbitrationAction.DEFER,
+                (),
+                tuple(sorted(candidate.scenario_id for candidate in ordered)),
+                "heat_budget_unavailable",
+            )
 
         deferred = []
         selectable = []
@@ -112,17 +114,24 @@ class OpportunityArbiter:
                 candidate.feasibility.quality is not FeasibilityQuality.VALID
                 or not candidate.feasibility.as_of <= now <= candidate.feasibility.expires_at
             )
-            edge_stale = not candidate.edge.calibrated_at <= now <= candidate.edge.expires_at
-            if feasibility_deferred or edge_stale:
+            edge_fresh = candidate.edge.fresh_and_matched(
+                now,
+                strategy_id=candidate.edge.strategy_id,
+                scenario_id=candidate.scenario_id,
+                side=candidate.side,
+                style=candidate.edge.style,
+            )
+            if feasibility_deferred or not edge_fresh:
                 deferred.append(candidate.scenario_id)
                 continue
-            current_net_lcb = candidate.edge.net_lcb_after_execution_cost(
-                candidate.feasibility.conservative_cost_tail_r
-            )
             if (
-                candidate.edge.selectable(now)
-                and candidate.feasibility.usable(now)
-                and current_net_lcb > 0
+                candidate.feasibility.usable(now)
+                and (
+                    not candidate.edge.graduated
+                    or candidate.edge.economically_selectable(
+                        candidate.feasibility.conservative_cost_tail_r
+                    )
+                )
             ):
                 selectable.append(candidate)
 
@@ -137,33 +146,34 @@ class OpportunityArbiter:
             return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_positive_net_edge")
 
         selected = []
-        heat = 0.0
+        portfolio_remaining_cash = heat_budget.portfolio_remaining_cash
         pool_claims = {}
-        cluster_heat = {}
+        cluster_remaining_cash = dict(heat_budget.cluster_remaining_cash)
         for candidate in selectable:
             same_thesis = any(item.thesis_key == candidate.thesis_key for item in selected)
             side_conflict = any(
                 item.symbol == candidate.symbol and item.side is not candidate.side
                 for item in selected
             )
-            next_heat = heat + candidate.marginal_heat
-            next_cluster_heat = (
-                cluster_heat.get(candidate.correlation_cluster, 0.0)
-                + candidate.marginal_heat
+            cluster_remaining = cluster_remaining_cash.get(
+                candidate.correlation_cluster
             )
             next_pool_claim = pool_claims.get(candidate.liquidity_pool, 0.0) + candidate.capacity_claim_fraction
             if (
                 same_thesis
                 or side_conflict
-                or next_heat > self._max_heat
-                or next_cluster_heat > self._max_cluster_heat
+                or cluster_remaining is None
+                or candidate.provisional_risk_cash > portfolio_remaining_cash
+                or candidate.provisional_risk_cash > cluster_remaining
                 or next_pool_claim > 1.0
             ):
                 deferred.append(candidate.scenario_id)
                 continue
             selected.append(candidate)
-            heat = next_heat
-            cluster_heat[candidate.correlation_cluster] = next_cluster_heat
+            portfolio_remaining_cash -= candidate.provisional_risk_cash
+            cluster_remaining_cash[candidate.correlation_cluster] = (
+                cluster_remaining - candidate.provisional_risk_cash
+            )
             pool_claims[candidate.liquidity_pool] = next_pool_claim
 
         if not selected:

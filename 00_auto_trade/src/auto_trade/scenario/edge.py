@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Tuple
+from typing import Optional, Tuple
 
 from auto_trade.strategy.models import Side
 
@@ -21,6 +21,9 @@ class EdgeEstimate:
     scenario_id: str
     regime: str
     side: Side
+    style: str
+    graduated: bool
+    calibration_band: Optional[str]
     liquidity_state: str
     n_eff: float
     gross_r_mean: float
@@ -41,6 +44,7 @@ class EdgeEstimate:
             "strategy_id",
             "scenario_id",
             "regime",
+            "style",
             "liquidity_state",
             "model_version",
         ):
@@ -61,8 +65,18 @@ class EdgeEstimate:
         ):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"{name} must be finite")
-        if self.n_eff <= 0:
-            raise ValueError("n_eff must be positive")
+        if self.n_eff < 0:
+            raise ValueError("n_eff must be non-negative")
+        if not isinstance(self.graduated, bool):
+            raise ValueError("graduated must be boolean")
+        band = self.calibration_band
+        if self.graduated:
+            if self.n_eff <= 0:
+                raise ValueError("graduated edge requires positive n_eff")
+            if band not in {"A", "B", "C"}:
+                raise ValueError("graduated edge requires calibration band A, B, or C")
+        elif band is not None:
+            raise ValueError("ungraduated edge cannot carry a calibration band")
         if (
             self.cost_r < 0
             or self.cost_r_tail < 0
@@ -89,12 +103,28 @@ class EdgeEstimate:
             raise ValueError("edge provenance must be non-empty")
         object.__setattr__(self, "provenance", provenance)
 
-    def selectable(self, now: datetime) -> bool:
+    def fresh_and_matched(
+        self,
+        now: datetime,
+        *,
+        strategy_id: str,
+        scenario_id: str,
+        side: Side,
+        style: str,
+    ) -> bool:
         _aware(now, "now")
         return (
             self.calibrated_at <= now <= self.expires_at
-            and self.net_r_lcb > 0
-            and self.capacity_notional > 0
+            and self.strategy_id == strategy_id
+            and self.scenario_id == scenario_id
+            and self.side is side
+            and self.style == style
+        )
+
+    def economically_selectable(self, execution_cost_tail_r: float) -> bool:
+        return (
+            self.capacity_notional > 0
+            and self.net_lcb_after_execution_cost(execution_cost_tail_r) > 0
         )
 
     def net_lcb_after_execution_cost(self, execution_cost_tail_r: float) -> float:

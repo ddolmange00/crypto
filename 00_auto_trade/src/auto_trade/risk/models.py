@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
@@ -43,7 +43,19 @@ class RiskLimits:
     max_symbol_notional_fraction: float = 2.0
     max_leverage: int = 10
     liquidation_buffer_fraction: float = 0.01
-    edge_risk_slope: float = 0.01
+    # Research-grounded Stage-2 measurement dials, not performance claims:
+    # fixed-fractional lower bands set style base R; shrunk-EV bands change
+    # allocation monotonically without multiplying the already-conservative LCB.
+    style_base_r: Mapping[str, float] = field(
+        default_factory=lambda: {"scalp": 0.005, "day": 0.01, "swing": 0.01}
+    )
+    tier_mult: Mapping[str, Mapping[str, float]] = field(
+        default_factory=lambda: {
+            "scalp": {"C": 0.6, "B": 1.0, "A": 1.3},
+            "day": {"C": 0.7, "B": 1.0, "A": 1.4},
+            "swing": {"C": 0.7, "B": 1.0, "A": 1.4},
+        }
+    )
     max_daily_loss_fraction: float = 0.05
     max_drawdown_fraction: float = 0.15
     max_portfolio_age_seconds: float = 10.0
@@ -62,8 +74,13 @@ class RiskLimits:
             value = getattr(self, name)
             if not math.isfinite(value) or not 0 < value <= 1:
                 raise ValueError(f"{name} must be finite and in (0, 1]")
-        for name in ("max_symbol_notional_fraction", "edge_risk_slope"):
-            _positive(getattr(self, name), name)
+        if self.max_trade_risk_fraction >= 1:
+            raise ValueError("max_trade_risk_fraction must be in (0, 1)")
+        if self.max_portfolio_heat_fraction >= 1:
+            raise ValueError("max_portfolio_heat_fraction must be in (0, 1)")
+        if self.max_cluster_heat_fraction >= 1:
+            raise ValueError("max_cluster_heat_fraction must be in (0, 1)")
+        _positive(self.max_symbol_notional_fraction, "max_symbol_notional_fraction")
         if self.max_leverage < 1:
             raise ValueError("max_leverage must be positive")
         _positive(self.max_portfolio_age_seconds, "max_portfolio_age_seconds")
@@ -71,6 +88,35 @@ class RiskLimits:
             raise ValueError("per-trade risk cannot exceed portfolio heat cap")
         if self.max_trade_risk_fraction > self.max_cluster_heat_fraction:
             raise ValueError("per-trade risk cannot exceed cluster heat cap")
+        style_base_r = {}
+        for raw_style, value in self.style_base_r.items():
+            style = _text(raw_style, "risk style")
+            if style in style_base_r:
+                raise ValueError("duplicate normalized risk style")
+            if not math.isfinite(value) or not 0 < value < 1:
+                raise ValueError("style base R must be finite and in (0, 1)")
+            if value > self.max_trade_risk_fraction:
+                # A base above the hard ceiling would be silently clamped at
+                # sizing time — reject the misconfiguration at load instead.
+                raise ValueError("style base R cannot exceed max_trade_risk_fraction")
+            style_base_r[style] = value
+        if not style_base_r:
+            raise ValueError("style_base_r must be non-empty")
+        if {str(key).strip() for key in self.tier_mult} != set(style_base_r):
+            raise ValueError("tier_mult styles must exactly match style_base_r")
+        tier_mult = {}
+        for raw_style, raw_bands in self.tier_mult.items():
+            style = _text(raw_style, "risk style")
+            bands = dict(raw_bands)
+            if set(bands) != {"A", "B", "C"}:
+                raise ValueError("each style requires exactly A, B, and C tiers")
+            if any(not math.isfinite(value) or value <= 0 for value in bands.values()):
+                raise ValueError("tier multipliers must be finite and positive")
+            if not bands["A"] >= bands["B"] >= bands["C"]:
+                raise ValueError("tier multipliers must satisfy A >= B >= C")
+            tier_mult[style] = MappingProxyType(bands)
+        object.__setattr__(self, "style_base_r", MappingProxyType(style_base_r))
+        object.__setattr__(self, "tier_mult", MappingProxyType(tier_mult))
 
 
 @dataclass(frozen=True)
@@ -341,6 +387,7 @@ class RiskApproval:
     risk_cash: float
     leverage: int
     initial_margin: float
+    arming_state: str
     constraint_bindings: Tuple[str, ...]
     issued_at: datetime
     expires_at: datetime
@@ -357,6 +404,7 @@ class RiskApproval:
             "edge_digest",
             "feasibility_digest",
             "leg_id",
+            "arming_state",
             "policy_version",
         ):
             object.__setattr__(self, name, _text(getattr(self, name), name))
@@ -395,6 +443,11 @@ class RiskApproval:
             self.initial_margin, self.notional / self.leverage, rel_tol=1e-9
         ):
             raise ValueError("approval margin is inconsistent")
+        # armed_gated is a valid EdgeSizing state but yields zero risk, so the
+        # engine denies before any approval exists — approvals only ever carry
+        # the two states below (see edge_policy.edge_sizing).
+        if self.arming_state not in {"bootstrap", "armed_tiered"}:
+            raise ValueError("approval arming_state is invalid")
         bindings = tuple(_text(value, "constraint binding") for value in self.constraint_bindings)
         if not bindings:
             raise ValueError("approval requires at least one binding constraint")
