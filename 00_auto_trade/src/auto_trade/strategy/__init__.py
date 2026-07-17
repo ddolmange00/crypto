@@ -12,7 +12,6 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
     StrategyOpinion,
-    TrendlineGeometry,
 )
 from auto_trade.strategy.registry import StrategyRegistry
 from auto_trade.strategy.spec import (
@@ -37,7 +36,6 @@ __all__ = [
     "SignalDetection",
     "StrategyEvaluator",
     "StrategyOpinion",
-    "TrendlineGeometry",
     "StrategyRegistry",
     "StrategySpec",
     "StrategyFieldRequirement",

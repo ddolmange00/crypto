@@ -1,0 +1,51 @@
+"""Exact pattern-retest blueprint for C2 bearish continuations."""
+
+from auto_trade.observe.models import MarketRegime
+from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+class BearContinuationSwingBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("c2_bear_cont_retest", "new_closed_15m_rejects_broken_support_after_break")}
+    )
+    declared_invalidation_rules = frozenset(
+        {"closed_15m_above_bear_continuation_boundary"}
+    )
+
+    def __init__(self, *, invalidation_buffer_atr: float = 0.25) -> None:
+        if not 0 < invalidation_buffer_atr <= 2:
+            raise ValueError("pattern invalidation buffer must be in (0, 2]")
+        super().__init__(
+            blueprint_id="C2_BEAR_CONTINUATION_SWING_V1",
+            version=1,
+            owner_strategy_id="C2_bear_continuation_swing",
+            supported_sides=frozenset({Side.SHORT}),
+            anchor_contract=AnchorContract(
+                all_of=frozenset(
+                    {AnchorKind.PATTERN_NECKLINE.value, "pattern_invalidity"}
+                )
+            ),
+        )
+        object.__setattr__(self, "invalidation_buffer_atr", invalidation_buffer_atr)
+
+    def materialize(self, opinion, level_book, snapshot):
+        return build_short_pattern_retest_candidate(
+            blueprint=self,
+            opinion=opinion,
+            level_book=level_book,
+            snapshot=snapshot,
+            allowed_regimes=frozenset({MarketRegime.TREND}),
+            allowed_pattern_types=frozenset({"bear_flag", "descending_triangle"}),
+            trigger_event="c2_bear_cont_retest",
+            trigger_confirmation="new_closed_15m_rejects_broken_support_after_break",
+            invalidation_rule="closed_15m_above_bear_continuation_boundary",
+            invalidation_buffer_atr=self.invalidation_buffer_atr,
+            trigger_patience_seconds=4500,
+            claim="a completed bearish continuation structure breaks support and rejects its first retest",
+            expected_path="the broken flag or triangle support acts as resistance before continuation to the nearest eligible LevelBook structure",
+        )
+
+
+__all__ = ["BearContinuationSwingBlueprint"]

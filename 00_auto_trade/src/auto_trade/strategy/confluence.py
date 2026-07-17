@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from dataclasses import fields, is_dataclass
 from enum import Enum
 from collections.abc import Mapping
 from datetime import datetime
@@ -45,7 +46,7 @@ def _opinion_id(
             f"{anchor.role.value}:{anchor.owner_strategy_id}:{anchor.frame_id}:"
             f"{anchor.source}:{anchor.observed_at.isoformat()}:"
             f"{anchor.confirmed_at.isoformat()}:{anchor.expires_at.isoformat()}:"
-            f"{_trendline_identity(anchor)}"
+            f"{_geometry_identity(anchor)}"
             for anchor in sorted(item.micro_anchors, key=lambda value: value.anchor_id)
         )
         evidence_parts.append(
@@ -63,18 +64,9 @@ def _opinion_id(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _trendline_identity(anchor) -> str:
-    geometry = anchor.trendline_geometry
-    if geometry is None:
-        return ""
-    return (
-        f"{geometry.timeframe.value}:{geometry.slope_log_per_bar:.17g}:"
-        f"{geometry.intercept_log:.17g}:{geometry.fit_bars}:"
-        f"{geometry.projected_bar_index}:{geometry.touch_count}:"
-        f"{geometry.tolerance_price:.17g}:{geometry.atr_at_confirmation:.17g}:"
-        f"{geometry.swing_width}:{geometry.minimum_touches}:{geometry.slope_steps}:"
-        f"{geometry.fit_tolerance_atr:.17g}"
-    )
+def _geometry_identity(anchor) -> str:
+    payload = anchor.geometry_payload
+    return "" if payload is None else _canonical_json(payload)
 
 
 def _canonical_json(value) -> str:
@@ -87,6 +79,15 @@ def _canonical_json(value) -> str:
             return item
         if isinstance(item, Enum):
             return normalize(item.value)
+        if isinstance(item, datetime):
+            if item.tzinfo is None or item.utcoffset() is None:
+                raise ValueError("geometry payload datetime must be timezone-aware")
+            return item.isoformat()
+        if is_dataclass(item) and not isinstance(item, type):
+            return {
+                "__type__": f"{type(item).__module__}.{type(item).__qualname__}",
+                **{field.name: normalize(getattr(item, field.name)) for field in fields(item)},
+            }
         if isinstance(item, Mapping):
             normalized = {}
             for key, nested in item.items():

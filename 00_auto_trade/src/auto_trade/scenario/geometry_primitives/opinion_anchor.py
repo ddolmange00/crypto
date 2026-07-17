@@ -23,7 +23,7 @@ def require_opinion_anchor(opinion, level_book: LevelBook, role: LevelRole):
 
 
 def require_micro_anchor(opinion, kind: AnchorKind):
-    matched = tuple(anchor for anchor in opinion.micro_anchors if anchor.kind is kind)
+    matched = tuple(anchor for anchor in opinion.micro_anchors if anchor.kind == kind)
     if not matched:
         raise BlueprintCannotMaterialize("opinion_micro_anchor_missing")
     if len(matched) != 1:

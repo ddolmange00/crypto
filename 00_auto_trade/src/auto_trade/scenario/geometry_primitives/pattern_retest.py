@@ -1,0 +1,273 @@
+"""Shared fail-closed materialization for short chart-pattern retests."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import timedelta
+from typing import FrozenSet
+
+from auto_trade.levels.models import LevelKind, LevelRole
+from auto_trade.observe.models import MarketRegime, Timeframe, candle_cadence_errors
+from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import (
+    AllocationPlan,
+    InvalidationSpec,
+    LegRole,
+    LegSpec,
+    PayoffPlan,
+    PriceBand,
+    ScenarioCandidate,
+    TargetSpec,
+    ThesisPlan,
+    TriggerSpec,
+)
+from auto_trade.strategy.models import AnchorKind, Side
+from auto_trade.strategy.pattern_primitives import PatternGeometry
+
+
+_PATTERN_INVALIDITY = AnchorKind("pattern_invalidity")
+_APEX_PATTERNS = frozenset({"rising_wedge", "descending_triangle"})
+_NODE_TARGET_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+
+
+def _optional_measured_anchor(opinion):
+    matched = tuple(
+        anchor for anchor in opinion.micro_anchors if anchor.kind == AnchorKind.MEASURED_MOVE
+    )
+    if len(matched) > 1:
+        raise BlueprintCannotMaterialize("pattern_measured_move_conflict")
+    return matched[0] if matched else None
+
+
+def _require_pattern_anchor(
+    anchor,
+    *,
+    owner_strategy_id: str,
+    opinion,
+    snapshot,
+    expected_role: LevelRole,
+    geometry: PatternGeometry | None = None,
+) -> PatternGeometry:
+    payload = anchor.geometry_payload
+    if not isinstance(payload, PatternGeometry):
+        raise BlueprintCannotMaterialize("pattern_geometry_missing")
+    if geometry is not None and payload != geometry:
+        raise BlueprintCannotMaterialize("pattern_geometry_conflict")
+    if anchor.owner_strategy_id != owner_strategy_id:
+        raise BlueprintCannotMaterialize("pattern_anchor_owner_mismatch")
+    if anchor.symbol != opinion.symbol or anchor.symbol != snapshot.symbol:
+        raise BlueprintCannotMaterialize("pattern_anchor_symbol_mismatch")
+    if anchor.frame_id != opinion.frame_id or anchor.frame_id != snapshot.frame_id:
+        raise BlueprintCannotMaterialize("pattern_anchor_frame_mismatch")
+    if anchor.role is not expected_role:
+        raise BlueprintCannotMaterialize("pattern_anchor_role_mismatch")
+    if anchor.confirmed_at != payload.break_bar_close_time:
+        raise BlueprintCannotMaterialize("pattern_anchor_confirmation_mismatch")
+    if anchor.confirmed_at > snapshot.coherent_watermark:
+        raise BlueprintCannotMaterialize("pattern_anchor_future_confirmed")
+    if anchor.expires_at <= snapshot.captured_at:
+        raise BlueprintCannotMaterialize("pattern_anchor_expired")
+    return payload
+
+
+def _breakdown_bar(snapshot, geometry: PatternGeometry):
+    if geometry.timeframe is not Timeframe.M15:
+        raise BlueprintCannotMaterialize("pattern_trigger_timeframe_unsupported")
+    source = tuple(snapshot.candles.get(geometry.timeframe, ()))
+    if not source:
+        raise BlueprintCannotMaterialize("pattern_breakdown_bar_missing", defer=True)
+    if candle_cadence_errors(source, geometry.timeframe):
+        raise BlueprintCannotMaterialize("pattern_breakdown_cadence_invalid")
+    matched = tuple(
+        candle
+        for candle in source
+        if candle.close_time == geometry.break_bar_close_time
+        and candle.close_time <= snapshot.coherent_watermark
+    )
+    if len(matched) != 1:
+        raise BlueprintCannotMaterialize("pattern_breakdown_bar_missing")
+    return matched[0]
+
+
+def _nearest_structural_target(level_book, entry: PriceBand, measured):
+    candidates = tuple(level_book.supports) + tuple(
+        level for level in level_book.nodes if level.kind in _NODE_TARGET_KINDS
+    )
+    candidates = tuple(level for level in candidates if level.hi < entry.low)
+    if measured is not None:
+        cap = measured.band.mid
+        if cap >= entry.low:
+            raise BlueprintCannotMaterialize("pattern_measured_move_wrong_side")
+        candidates = tuple(level for level in candidates if level.lo >= cap)
+    if not candidates:
+        raise BlueprintCannotMaterialize("pattern_target_missing")
+    return max(candidates, key=lambda level: (level.mid, level.id))
+
+
+def build_short_pattern_retest_candidate(
+    *,
+    blueprint,
+    opinion,
+    level_book,
+    snapshot,
+    allowed_regimes: FrozenSet[MarketRegime],
+    allowed_pattern_types: FrozenSet[str],
+    trigger_event: str,
+    trigger_confirmation: str,
+    invalidation_rule: str,
+    invalidation_buffer_atr: float,
+    trigger_patience_seconds: int,
+    claim: str,
+    expected_path: str,
+) -> ScenarioCandidate:
+    if opinion.side is not Side.SHORT:
+        raise BlueprintCannotMaterialize("pattern_side_unsupported")
+    if snapshot.market_conditions.primary_regime not in allowed_regimes:
+        raise BlueprintCannotMaterialize("pattern_regime_unsupported", defer=True)
+
+    neckline = require_micro_anchor(opinion, AnchorKind.PATTERN_NECKLINE)
+    invalidation = require_micro_anchor(opinion, _PATTERN_INVALIDITY)
+    measured = _optional_measured_anchor(opinion)
+    geometry = _require_pattern_anchor(
+        neckline,
+        owner_strategy_id=blueprint.owner_strategy_id,
+        opinion=opinion,
+        snapshot=snapshot,
+        expected_role=LevelRole.SUPPORT,
+    )
+    _require_pattern_anchor(
+        invalidation,
+        owner_strategy_id=blueprint.owner_strategy_id,
+        opinion=opinion,
+        snapshot=snapshot,
+        expected_role=LevelRole.RESISTANCE,
+        geometry=geometry,
+    )
+    if measured is not None:
+        _require_pattern_anchor(
+            measured,
+            owner_strategy_id=blueprint.owner_strategy_id,
+            opinion=opinion,
+            snapshot=snapshot,
+            expected_role=LevelRole.SUPPORT,
+            geometry=geometry,
+        )
+    if geometry.pattern_type not in allowed_pattern_types:
+        raise BlueprintCannotMaterialize("pattern_subtype_unsupported")
+    if geometry.pattern_type in _APEX_PATTERNS and (
+        geometry.upper_line is None
+        or geometry.lower_line is None
+        or geometry.apex_index is None
+    ):
+        raise BlueprintCannotMaterialize("pattern_boundary_geometry_missing")
+    if neckline.band.mid != geometry.neckline.value_at_confirmation:
+        raise BlueprintCannotMaterialize("pattern_neckline_geometry_mismatch")
+
+    entry = PriceBand(neckline.band.low, neckline.band.high, neckline.band.mid)
+    break_bar = _breakdown_bar(snapshot, geometry)
+    if break_bar.close >= entry.low:
+        raise BlueprintCannotMaterialize("pattern_breakdown_not_confirmed")
+
+    target = _nearest_structural_target(level_book, entry, measured)
+    target_band = PriceBand(target.lo, target.hi, target.mid)
+    buffer = geometry.atr_at_confirmation * invalidation_buffer_atr
+    boundary = invalidation.band.mid + buffer
+    if boundary <= entry.high:
+        raise BlueprintCannotMaterialize("pattern_invalidation_geometry_invalid")
+
+    anchors = (neckline, invalidation) + (() if measured is None else (measured,))
+    expires_at = min(
+        snapshot.captured_at + timedelta(seconds=trigger_patience_seconds),
+        min(item.expires_at for item in opinion.detections),
+        *(anchor.expires_at for anchor in anchors),
+    )
+    if expires_at <= snapshot.captured_at:
+        raise BlueprintCannotMaterialize("pattern_opinion_expired")
+
+    payload = {
+        "blueprint": blueprint.blueprint_id,
+        "version": blueprint.version,
+        "opinion": opinion.opinion_id,
+        "pattern": geometry.fingerprint,
+        "entry": neckline.anchor_id,
+        "invalidation": invalidation.anchor_id,
+        "target": target.id,
+        "measured": None if measured is None else measured.anchor_id,
+        "buffer_atr": invalidation_buffer_atr,
+        "trigger_patience_seconds": trigger_patience_seconds,
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    evidence_refs = tuple(item.detector_id for item in opinion.detections)
+    geometry_refs = tuple(anchor.anchor_id for anchor in anchors) + (target.id,)
+    return ScenarioCandidate(
+        scenario_id=f"scenario-{digest[:20]}",
+        input_digest=digest,
+        strategy_id=opinion.strategy_id,
+        blueprint_id=blueprint.blueprint_id,
+        blueprint_version=blueprint.version,
+        opinion_id=opinion.opinion_id,
+        frame_id=opinion.frame_id,
+        symbol=opinion.symbol,
+        side=opinion.side,
+        style=opinion.style,
+        created_at=snapshot.captured_at,
+        expires_at=expires_at,
+        legs=(
+            LegSpec(
+                leg_id="leg1",
+                role=LegRole.LEG1,
+                anchor_id=neckline.anchor_id,
+                band=entry,
+                trigger=TriggerSpec(
+                    trigger_event,
+                    trigger_confirmation,
+                    trigger_patience_seconds,
+                    Timeframe.M15.value,
+                    geometry.break_bar_close_time,
+                ),
+                allocation_frac=1.0,
+                on_fail="cancel_scenario",
+            ),
+        ),
+        invalidation=InvalidationSpec(
+            anchor_id=invalidation.anchor_id,
+            boundary=boundary,
+            observation_rule=invalidation_rule,
+            noise_buffer=buffer,
+        ),
+        payoff=PayoffPlan(
+            (TargetSpec("tp1", target.id, target_band, 0.70),),
+            "structure_target_then_trail_while_pattern_thesis_holds",
+            14400,
+        ),
+        allocation=AllocationPlan(
+            {LegRole.LEG1: 1.0},
+            0.0,
+            "single post-break retest; no immediate chase and no averaging leg",
+        ),
+        thesis_plan=ThesisPlan(
+            thesis_id=f"thesis-{digest[:16]}",
+            claim=claim,
+            evidence_refs=evidence_refs + tuple(anchor.anchor_id for anchor in anchors),
+            disqualifiers=(
+                "pattern_invalidation_boundary_recovered",
+                "level_target_became_unavailable",
+            ),
+            eligibility_conditions=(
+                "closed_m15_breakdown_reverified",
+                "new_closed_m15_retest_required",
+                "levelbook_target_within_measured_cap",
+                "cost_edge_pending",
+            ),
+            geometry_refs=geometry_refs,
+            expected_path=expected_path,
+            invalidation_ref=invalidation.anchor_id,
+        ),
+    )
+
+
+__all__ = ["build_short_pattern_retest_candidate"]

@@ -269,3 +269,221 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 
 ### 미확인
 weapons/ 물리 경로 = 00_app 조립 규약과 교차확정(Wave 4). 다분기 blueprint의 declared set 확장 규약 = 24 하베스트 중 출현 시 재검. 09 group_scores 소비 여부 = 09 attribution 설계 확정 시 재판정.
+
+### S10-H1 설계 (C1_topping·C2_bear_cont)
+
+> **상태 = DESIGN-ONLY / 구현 STOP 유지.** Stage-0 disposition이 보존하도록 허용한 것은 legacy subclass의
+> closed-bar topology·neckline·confirm identity뿐이다. `PatternResult`의 entry/SL/TP와 공통 `TradeSignal` 조립,
+> mutable cooldown은 이식하지 않는다
+> (`pipeline/results/session_20260716_flow_v3_s7_adversarial_architecture_audit.md:48-49`;
+> `trade/strategy/engines/chart_patterns/base.py:33-45,59-60,117-137`). 본 절의 모든 수치는 **초기 설계
+> 다이얼**이며 수익성 상수가 아니다. 구현 완료 단위는 아래 detector+typed anchor+exact Blueprint+declared
+> trigger/invalidation+replay RED 전체이고, 그 전에는 두 strategy/legacy disposition을 `MIGRATED/REWRITTEN` 또는
+> `ACTIVE`로 승격하지 않는다.
+
+#### 1. 원자 단위·방향·권위
+
+| 전략 | legacy owner | exact Blueprint | style / side | 의미 계약 |
+|---|---|---|---|---|
+| `C1_topping_reversal_swing` | `DoubleTop`, `HeadAndShoulders`, `RisingWedge` (`trade/strategy/families/C_chart/roster.py:18-24`) | `C1_TOPPING_REVERSAL_SWING_V1` | `swing` / **SHORT-only** | 선행 상승 뒤 천장 topology가 완성되고 폐쇄 M15가 neckline/support 아래에서 확정될 때만 bearish reversal 의견. inverse pattern을 섞어 인공 long mirror를 만들지 않는다. |
+| `C2_bear_continuation_swing` | `BearFlag`, `DescendingTriangle` + trend-phase alignment (`trade/strategy/families/C_chart/roster.py:25-30`) | `C2_BEAR_CONTINUATION_SWING_V1` | `swing` / **SHORT-only** | 선행 하락 뒤 pause/contraction이 완성되고 폐쇄 M15가 flag/triangle support 아래에서 확정될 때만 bearish continuation 의견. reversal descending-triangle 변형은 이 전략에 넣지 않는다. |
+
+- 두 전략 모두 `required_evidence={STRUCTURE}`, `supported_sides={SHORT}`이고 exact 1:1 Blueprint 외 fallback/MR
+  builder를 거부한다. 04의 전단사·side별 명시·unknown/fallback reject 계약은
+  `01_flow_V3/04_scenario/research.md:79-98`, S5 pattern-complete의 1차/2차/무효 의미는
+  `01_flow_V3/04_scenario/Goal.md:237-245`가 권위다.
+- 교과서적 보강 근거는 StockCharts ChartSchool의
+  [Double Top](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/double-top-reversal),
+  [Head and Shoulders Top](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/head-and-shoulders-top),
+  [Rising Wedge](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/rising-wedge),
+  [Flag/Pennant](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/flag-pennant),
+  [Descending Triangle](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/descending-triangle)이다.
+  공통 결론은 `prior trend → 완성된 topology → close-confirmed support break`이며, wick 관통만으로는 완성이
+  아니다. measured move는 거친 reference일 뿐 final TP가 아니고, Rising Wedge에는 표준 measured target이 없다.
+
+#### 2. 공통 typed 입력·폐쇄봉·causal geometry 계약
+
+1. **필드 요구:** detector의 `field_requirements=()`이다. `mark`, broker, orderbook, global env, legacy
+   `analyze_snapshot()`을 detector가 읽지 않는다. ATR/ADX/volume/slope는 정규화된 M15 `CandleBar`에서만
+   순수 계산한다. `CandleBar`는 timezone-aware time, finite positive OHLC, valid high/low, non-negative volume을
+   강제한다 (`00_auto_trade/src/auto_trade/observe/models.py:90-112`).
+2. **캔들 요구:** `CandleRequirement(timeframe=M15, gap_policy=REJECT,
+   max_close_age_seconds=pattern_max_close_age_seconds[다이얼])`. `minimum_bars`는 리터럴 하나가 아니라
+   `max(legacy_min_bars, formation_lookback + trigger_offset, ATR_window + warmup,
+   ADX_window + warmup[C2], pivot_left + pivot_right + required_pivots)`로 parameter-bound 계산한다. legacy 공통
+   floor는 M15 40봉과 Wilder ATR(14)>0이다 (`trade/strategy/engines/chart_patterns/base.py:54-57,67-73`).
+3. **폐쇄봉:** 모든 bar는 `close_time <= coherent_watermark`, strict time order, 정확한 900초 duration/alignment,
+   무갭이어야 한다 (`00_auto_trade/src/auto_trade/observe/models.py:115-146`). legacy upstream forming-drop은 env로
+   해제 가능했으므로 (`trade/observe/scanner/market_data.py:237-248,253-254`) V3 detector가 upstream 관례를
+   신뢰하지 않고 requirement에서 fail-closed한다.
+4. **trigger-excluded:** formation/ATR/ADX/volume baseline/line fit은 `bars[:-1]`, 마지막 폐쇄봉 하나만 break
+   trigger로 쓴다. right-confirmed pivot은 좌우 `pivot_width[다이얼]`가 모두 닫힌 뒤 `confirmed_at`을 가지며,
+   trigger/future 봉 mutation이 이미 확정된 topology·anchor ID를 바꾸면 실패다. legacy pivot seed는 좌우 3봉
+   strict extrema다 (`trade/strategy/engines/chart_patterns/base.py:29-30`;
+   `trade/observe/analysis/indicators.py:418-434`).
+5. **공유 organ type:** S10 item 2의 pivot·neckline·apex를 아래 불변 payload로 한 번만 구현하고 C1/C2
+   subtype detector가 소비한다. 모든 가격·시각·index·config는 anchor fingerprint에 포함한다.
+
+```text
+PatternPivot(kind=HIGH|LOW, price, bar_close_time, confirmed_at, source_index)
+PatternLine(role=NECKLINE|SUPPORT|RESISTANCE, slope_per_bar, intercept, fit_start, fit_end,
+            tolerance_price, value_at_confirmation)
+PatternGeometry(pattern_type, timeframe=M15, pivots, neckline, upper_line?, lower_line?,
+                apex_index?, formation_start, formation_end, break_bar_close_time,
+                atr_at_confirmation, config_fingerprint)
+```
+
+6. **strategy-owned micro anchors:** 모든 anchor는 owner strategy/frame/source/observed/confirmed/expires와 full
+   geometry fingerprint를 가진다. `confirmed_at=break_bar.close_time`, `expires_at`은
+   `pattern_anchor_ttl_seconds[다이얼]`; detection/setup TTL과 구조 anchor TTL은 분리한다.
+   - 공통 필수: `PATTERN_NECKLINE`(support/neckline band), `PATTERN_INVALIDITY`(논지가 죽는 pattern extreme/line).
+   - wedge/triangle 필수 payload: causal `PATTERN_APEX`와 두 fitted boundary.
+   - `DoubleTop|HeadAndShoulders|BearFlag|DescendingTriangle`: `MEASURED_MOVE`는 **참고 micro anchor**만 생산하고
+     04가 구조 target과 겹침/RR을 검사해 채택 여부를 결정한다.
+   - `RisingWedge`: measured-move anchor를 생산하지 않는다. downside target은 02 LevelBook support/HVN/POC에서만
+     가져온다. healthy/fresh LevelBook에 non-overlap downside target이 없으면 `REJECT(pattern_target_missing)`,
+     LevelBook이 stale/degraded라 target 존재를 판정할 수 없을 때만 `DEFER(level_book_unavailable)`다.
+   - 02 level-sourced anchor는 target과, pattern payload가 명시적으로 Level ID를 참조한 경우에만 사용한다.
+     detector가 “가까운 가격”으로 임의 결합하지 않는다.
+
+#### 3. `C1_topping_reversal_swing` detector predicates
+
+공통 선행조건은 M15 pre-formation window의 상승 구조(`prior_uptrend_lookback`, higher-high/low 또는
+동등한 typed trend predicate 모두 **다이얼**)와 healthy data다. 이는 reversal에는 선행 상승이 필요하다는
+교과서 정의를 명시화한 것이며, primary regime은 `TREND|TRANSITION`만 허용한다. subtype별 detector를 같은
+`STRUCTURE` group으로 묶어 한 formation이 세 표를 중복 충족해도 breadth를 늘리지 않는다.
+
+| subtype detector | fire predicates — **모든 숫자는 다이얼** | 산출 micro anchors / causal identity |
+|---|---|---|
+| `c1_double_top_structure` | 최근 right-confirmed swing high 2개; 간격 `>=5`; 두 번째 peak age `<=40`; peak 차이 `<=max(1.0×ATR, 1.5%×high2)`; inter-peak low의 neckline; trigger close `< neckline`; height `>0` (`trade/strategy/engines/chart_patterns/double_pattern.py:17-20,76-95`). Equality는 코드의 `>`/`>=` 그대로 허용하고 neckline 접촉은 no-fire다. | 두 peak pivot, inter-peak neckline band, `PATTERN_INVALIDITY=max(peaks)`, break bar, neckline-to-high `MEASURED_MOVE`. identity는 legacy `DT|second_peak_time|neckline`보다 강하게 전체 pivot/time/config를 bind한다 (`double_pattern.py:97-105`). |
+| `c1_head_shoulders_structure` | right-confirmed swing high 3개; LS→head와 head→RS 간격 각각 `>=4`; RS age `<=45`; head가 양 shoulder보다 각각 `>0.5×ATR`; shoulder 차이 `<=max(1.2×ATR, 2%×head)`; 두 reaction low로 neckline; trigger close `< neckline`; head-neckline height `>0` (`trade/strategy/engines/chart_patterns/head_shoulders.py:17-21,32-58`). legacy scalar neckline은 두 trough 평균(`:51-53`)이다. | LS/head/RS와 두 trough pivots, neckline, `PATTERN_INVALIDITY`, break bar, head-to-neckline `MEASURED_MOVE`; identity는 legacy `HNS|RS_time|neckline`에 누락된 전 pivot/config를 추가한다 (`head_shoulders.py:59-67`). |
+| `c1_rising_wedge_structure` | formation lookback `45`; right-confirmed swing high/low 각각 `>=3`; OLS resistance/support slope 존재; `threshold=0.03×ATR`; 두 slope 모두 threshold 초과 양수이고 support slope `>` resistance slope; trigger close가 support 아래; positive height (`trade/strategy/engines/chart_patterns/wedge_cup.py:16-18,28-49`; OLS는 `trade/strategy/engines/chart_patterns/triangle.py:24-36`). textbook 보강으로 두 상승선은 수렴하고 causal apex가 future 무한대/formation 뒤 허용 horizon 밖이면 no-fire다. | high/low pivots, fitted upper/lower lines, apex, confirmation-time support neckline, upper-line/recent-reaction-high invalidity, break bar. legacy identity `RWEDGE|support`의 timestamp/config 누락을 제거한다 (`wedge_cup.py:50-57`). **measured move 없음.** |
+
+- legacy 공통 confluence call의 exception/both-side/directional block (`chart_patterns/base.py:75-82,99-103`)은 untyped
+  network/global 결합으로 이식하지 않는다. 동일 의도는 typed data health, allowed regime/overlay, 03 conflict
+  abstention으로만 표현하며 결측을 통과시키지 않는다.
+- legacy `abs(entry-neckline) <= 0.5×ATR` anti-chase (`chart_patterns/base.py:105-107`)는 detector 가격 좌표가
+  아니라 04 leg1 entry-window/feasibility의 `break_overshoot_atr[다이얼]`로 이동한다.
+
+#### 4. `C2_bear_continuation_swing` detector predicates
+
+공통 선행조건은 **typed prior downtrend**와 continuation strength다. legacy는 두 엔진에만 ADX(14)
+`>=20`을 요구했고 산출 실패도 no-fire였다 (`trade/strategy/engines/chart_patterns/base.py:53,56,84-93`);
+V3는 이를 `adx_period`, `adx_min` 다이얼로 보존하되 pre-trigger M15만 계산한다. legacy roster의
+`trend_phase_alignment=True` (`trade/strategy/families/C_chart/roster.py:25-30`)를 fail-open으로 두지 않고,
+prior-trend window 결측/stale이면 typed ABSTAIN한다. primary regime은 `TREND`만 허용한다.
+
+| subtype detector | fire predicates — **모든 숫자는 다이얼** | 산출 micro anchors / causal identity |
+|---|---|---|
+| `c2_bear_flag_structure` | 공통 실제 floor 40봉; local shape는 pole 8 + flag 6 + trigger 1봉 (`trade/strategy/engines/chart_patterns/base.py:54,67-70`; `trade/strategy/engines/chart_patterns/breakout_patterns.py:67-73,115-118`). 하락 pole=`close[pole_start]-close[flag_start-1] >= 2.5×ATR`; trigger 제외 flag high-low `<=1.5×ATR`; trigger close `< flag_low` (`breakout_patterns.py:122-133`). textbook 보강으로 flag는 선행 하락에 반하는 **상향 또는 거의 수평의 평행 channel**이어야 하며, 추가 하락/무반등 박스는 no-fire다. | pole origin/end, flag upper/lower lines, `PATTERN_NECKLINE=flag support`, `PATTERN_INVALIDITY=flag upper line/high`, break bar, pole-length `MEASURED_MOVE`. legacy `BRFLAG|flag_low`에 pole/flag times/config를 bind한다 (`breakout_patterns.py:134-141`). |
+| `c2_descending_triangle_structure` | formation lookback `45`; right-confirmed swing high/low 각각 `>=3`; OLS slope 존재; support slope `abs(slope) < 0.05×ATR`, resistance slope `<=-0.05×ATR`; trigger close `< support`; positive height (`trade/strategy/engines/chart_patterns/triangle.py:17-20,47-61,100-114`). textbook 보강으로 lows는 tolerance 안의 comparable support이고 reaction highs는 순차 lower-high여야 하며, 뒤 high가 직전 high와 같거나 높으면 no-fire; 두 선의 causal apex가 허용 horizon 안이어야 한다. | high/low pivots, horizontal support neckline, descending resistance, apex, `PATTERN_INVALIDITY=latest lower-high/upper line`, break bar, widest-height `MEASURED_MOVE`. legacy `DESCT|support`에 pivot/time/config를 bind한다 (`triangle.py:115-123`). |
+
+- volume은 OHLCV에 존재하지만 V2 fire predicate는 사용하지 않았다. 교과서의 pole/break expansion 및 formation
+  contraction은 `pattern_volume_*[다이얼]` evidence로 기록할 수 있으나, lead 판정 전 required gate로 승격하지
+  않는다.
+- legacy `BearFlag`/`RisingWedge`는 `C_folklore`로 분류됐다
+  (`tests/test_pattern_reliability.py:20-35`). 이 평가는 detector topology를 삭제하는 근거는 아니지만, 별도
+  evidence group/가짜 breadth/성능 보장 근거로도 쓰지 않는다.
+
+#### 5. exact Blueprint geometry·SL/TP 소유
+
+두 Blueprint의 `AnchorContract` 기본은 `all_of={PATTERN_NECKLINE, PATTERN_INVALIDITY}`다. subtype payload가
+wedge/triangle이면 apex+두 boundary가 없을 때 materialize를 거부한다. anchor ID/owner/role/frame/config가
+불일치하거나 stale/conflicting이면 generic geometry로 폴백하지 않는다.
+
+| 항목 | `C1_TOPPING_REVERSAL_SWING_V1` | `C2_BEAR_CONTINUATION_SWING_V1` |
+|---|---|---|
+| entry band | broken neckline/support의 exact micro-anchor band. short side에서 band 아래의 confirmation close만 허용하고 `break_overshoot_atr[다이얼]` 초과 chase는 reject. | broken flag/triangle support의 exact micro-anchor band. 동일 anti-chase·non-overlap 규칙. |
+| leg1 | 폐쇄 breakdown 직후 mark가 broken band의 short-side entry window에 남아 있을 때만 immediate-after-close 후보. `leg1_fraction[다이얼]`. | 동일하되 prior-downtrend/ADX가 materialize 시점에도 valid해야 함. |
+| leg2 | source break 뒤 새 폐쇄 M15가 neckline band를 아래에서 retest하고 다시 band.low 아래 종가 reject. 자동 물타기 아님; setup validity 실패 시 cancel. `leg2_fraction[다이얼]`. | source break 뒤 새 폐쇄 M15가 broken flag/triangle support를 resistance로 retest/reject. |
+| 무효 의미(03) | DoubleTop=두 peak 최고점 회복, H&S=선택된 head/RS invalidity 회복, RisingWedge=상단선/최근 reaction high 회복이면 topping thesis 사망. | BearFlag=flag upper boundary 회복, DescTriangle=최근 lower-high/descending upper line 회복이면 continuation thesis 사망. |
+| hard boundary(04) | exact `PATTERN_INVALIDITY` coordinate **위**에 04 공용 noise buffer를 조립하고 폐쇄 M15 종가 초과로 무효. | 동일. ATR/%로 invalidity coordinate 자체를 발명하지 않는다. |
+| targets(04) | T1=entry 아래 최근 02 support/HVN/POC; T2=non-overlap measured-move reference(DoubleTop/H&S만); RisingWedge는 healthy LevelBook에 target 없음=`REJECT(pattern_target_missing)`, stale/degraded LevelBook=`DEFER(level_book_unavailable)`. | T1=entry 아래 최근 02 support/HVN/POC; T2=non-overlap pole/triangle measured-move reference. |
+| geometry reject | short ordering `target.high < entry.low <= entry.high < invalidation.boundary`, target-band overlap, stale target, shared 04 gross-RR floor 미달, cost-edge 불가를 각각 typed reject/defer. | 동일. |
+
+03은 “어떤 구조가 깨지면 논지가 죽는가”와 anchor provenance만 선언하고, 02는 LevelBook coordinate, 04는
+buffer·entry/target 조립과 payoff를 소유한다 (`01_flow_V3/04_scenario/research.md:290-308`;
+`01_flow_V3/04_scenario/Goal.md:324-367`). 따라서 legacy의 subtype별 SL/TP 수식은 재사용하지 않는다:
+DoubleTop `double_pattern.py:96-103`, H&S `head_shoulders.py:59-65`, RisingWedge `wedge_cup.py:50-54`,
+BearFlag `breakout_patterns.py:134-139`, DescendingTriangle `triangle.py:115-120`.
+
+#### 6. declared trigger/invalidation·timeframe·patience (E-TC)
+
+weapon manifest는 아래 key를 정적으로 선언하고 동일 weapon evaluator map이 전부 제공해야 한다. emitted key
+subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.py:51-116`,
+`00_auto_trade/src/auto_trade/strategy/manifest.py:199-233,250-305` 계약을 따른다.
+
+| strategy | declared trigger key | evaluator semantics | TriggerSpec |
+|---|---|---|---|
+| C1 | `("c1_topping_break_window", "mark_remains_below_broken_neckline_band")` | source 폐쇄 breakdown은 detector가 이미 확정. 현재 valid mark가 anti-chase entry window 안일 때만 leg1; 새 candle을 가장하지 않는다. | `timeframe="15m"`, `not_before=break_bar.close_time`, `max_wait_seconds=break_window_seconds[초기 900, 다이얼]` |
+| C1 | `("c1_topping_neckline_retest", "new_closed_15m_rejects_neckline_after_break")` | `close_time > not_before`인 새 M15가 band touch 후 `close < band.low`; source bar self-arm 금지. | `timeframe="15m"`, `not_before=break_bar.close_time`, `max_wait_seconds=retest_patience_seconds[초기 4500, 다이얼]` |
+| C2 | `("c2_bear_cont_break_window", "mark_remains_below_broken_support_band")` | C2 prior-downtrend/ADX와 anti-chase를 재검하고 immediate leg1. | `15m`, source boundary, `break_window_seconds[초기 900, 다이얼]` |
+| C2 | `("c2_bear_cont_retest", "new_closed_15m_rejects_broken_support_after_break")` | 새 M15가 flag/triangle support를 아래에서 retest/reject; same-source-bar 제외. | `15m`, source boundary, `retest_patience_seconds[초기 4500, 다이얼]` |
+
+- C1 invalidation key = `closed_15m_above_topping_pattern_boundary`; C2 invalidation key =
+  `closed_15m_above_bear_continuation_boundary`. 둘 다 `PATTERN_INVALIDITY + 04 noise_buffer` 위의 **폐쇄 M15
+  close**만 true이고 wick-only는 false다.
+- E-TC상 timing은 weapon 소유이며 공용 builder의 `1h/900s` default를 쓰지 않는다
+  (`01_flow_V3/05_entry/plan.md:203-211`). 초기 `4500s`는 inclusive expiry에서 source 뒤 M15 종가 4개를
+  보장하기 위한 기존 산술 prior이고 여전히 다이얼이다 (`01_flow_V3/05_entry/plan.md:213-218`). detection TTL은
+  `>= retest_patience_seconds`, scenario/anchor expiry는 그보다 짧아지지 않아야 하며 watcher의 실제 deadline
+  `min(scenario expiry, not_before + max_wait)`와 `captured_at >= deadline` expiry를 경계 테스트한다
+  (`00_auto_trade/src/auto_trade/entry/watcher.py:105-115`).
+
+#### 7. RED-test matrix (구현 착수 시 먼저 고정)
+
+| 축 | 반드시 RED→GREEN으로 고정할 경계·반례 |
+|---|---|
+| typed/candle | missing/insufficient M15; close age 직전/직후; gapped/wrong-duration/misaligned/duplicate/unordered; forming/future bar; NaN/inf/zero-invalid OHLC·negative volume; ATR<=0; C2 ADX `19.999 / 20.0[다이얼]`; trend-phase missing/stale는 ABSTAIN. |
+| causal/identity | trigger OHLCV mutation이 formation line/pivots를 바꾸지 않음; pivot가 right-unconfirmed edge에 들어가지 않음; future bars 추가가 과거 detection bytes를 바꾸지 않음; same geometry의 pivot/config/source frame 하나를 바꾸면 anchor/opinion ID가 바뀜; 같은 break frame 재평가는 byte-identical하고 mutable cooldown 없음. |
+| DoubleTop | peaks 1/2; separation `4/5`; second-peak age `40/41`; peak tolerance equality/직상; close `==neckline`/직하; no prior uptrend; flat/no-swing; neckline wick 관통 후 close 복귀는 no-fire. legacy 양성 fixture 근거는 `tests/test_chart_pattern_double.py:30-40,77-82`. |
+| H&S | pivots 2/3; 각 간격 `3/4`; RS age `45/46`; head margin equality/직상; shoulder tolerance equality/직상; shoulders asymmetric but within dial은 fire; no prior uptrend, head가 최고 아님, neckline touch-only는 no-fire. |
+| RisingWedge | high/low pivots `2/3`; slope threshold equality/직상; 둘 다 상승하지만 parallel/diverging; support slope<=resistance slope; apex behind formation/too far; support wick-only break; **legacy min swing-low는 안 깨지만 fitted current support를 깬 counterexample**을 판정 fixture로 보존. |
+| BearFlag | pole `2.5×ATR` 직하/동일; flag range `1.5×ATR` 동일/초과; close `==flag_low`/직하; no prior decline; sharp decline 없는 rectangle; down-sloping consolidation/추가하락을 flag로 오인; non-parallel channel; volume 조건은 required 판정 전 output을 바꾸지 않음. |
+| DescTriangle | pivots `2/3`; support slope `0.05×ATR` equality/직하; resistance slope threshold 직전/동일; close `==support`/직하; comparable-low tolerance 경계; recent high가 previous high와 같거나 높음; flat/ascending highs; no prior downtrend; support wick 아래·close 위는 no-fire. |
+| side/conflict | 두 StrategySpec/Blueprint 모두 LONG reject; 같은 frame에 subtype 2개가 같은 formation을 잡아도 STRUCTURE breadth 1; 서로 다른 geometry/anchor conflict면 CANDIDATE 선택이 아니라 ABSTAIN. |
+| anchor/freshness | missing/wrong kind/wrong owner/wrong role/wrong frame/stale/future-confirmed/conflicting anchor 각각 typed reject; wedge/triangle apex·line payload 결측 reject; measured move가 entry와 겹치거나 wrong side면 target 후보에서 제외. |
+| blueprint geometry | 각 subtype 양성 materialization; `target.high == entry.low` 경계 포함 overlap reject; invalidation `<=entry.high` reject; RisingWedge는 healthy LevelBook target 없음=REJECT / stale·degraded=DEFER; nearest level과 measured move 우선순위 고정; detector output에 `entry_price|stop_loss|take_profit|qty|leverage|order_type` 없음. |
+| E-TC | leg1 mark-window inside/outside/overshoot; leg2 source close와 같은 bar no-fire, 첫 `close_time > not_before` retest fire; wick touch+close above band no-fire; exact fourth subsequent M15 close 허용; exact `captured_at == deadline` expiry; undeclared/missing trigger 또는 invalidation evaluator는 boot error; invalidation wick-only false/closed boundary break true. |
+
+#### 8. 판정 필요 (lead adjudication 전 구현 금지 항목)
+
+- **판정 필요:** detector가 지금 설계처럼 **closed breakdown까지 확정**한 뒤 04가 immediate window+retest를
+  소유할지, detector는 pre-break pattern만 만들고 05가 최초 break까지 소유할지. 후자를 택하면 anchor
+  `confirmed_at`, trigger key, source-bar 경계를 전부 다시 정의해야 한다.
+- **판정 필요:** RisingWedge neckline을 legacy `min(recent swing lows)`
+  (`trade/strategy/engines/chart_patterns/wedge_cup.py:43-46`)로 유지할지, 교과서 의미와 apex를 보존하는
+  confirmation-time fitted rising-support로 교정할지. 본 설계 기본안은 **fitted support**, legacy scalar는
+  필수 counterexample fixture다.
+- **판정 필요:** H&S hard invalidity를 head high로 둘지 right-shoulder high로 둘지. 03은 의미 하나를 고르고,
+  04가 그 exact micro-anchor 밖에 buffer를 조립해야 한다.
+- **판정 필요:** `BearFlag`의 upward/parallel channel을 필수 topology로 승격할지와 volume contraction/break
+  expansion을 required gate 또는 advisory fact 중 어디에 둘지. 본 설계는 channel=필수, volume=advisory다.
+- **판정 필요:** legacy `C_folklore`인 `BearFlag`/`RisingWedge`를 독립 candidate detector로 둘지, 동일 전략의
+  보조 STRUCTURE evidence로만 둘지. 어느 쪽이든 별도 evidence group으로 breadth를 부풀리지 않는다.
+- **판정 필요:** C2 prior-downtrend를 본 설계의 M15 pre-pattern causal window로 확정할지, 01이 별도 typed
+  trend-phase fact를 생산할지. legacy의 phase-missing fail-open은 허용하지 않는다.
+- **판정 필요:** leg1 immediate mark-window를 유지할지 leg2 retest-only로 단순화할지, 그리고 M15
+  `900s/4500s`, strict `close_time > not_before`, detection/anchor TTL 초기 다이얼을 채택할지.
+- **판정 필요:** target 우선순위를 `LevelBook T1 → measured-move T2`로 확정할지, measured move와 구조 level의
+  교집합만 허용할지. RisingWedge에는 measured fallback이 없다는 점은 고정이다.
+- **판정 필요:** 공통 `PatternGeometry`를 current closed `AnchorKind`/`MicroAnchor.trendline_geometry` 특례에
+  억지로 넣지 않고, S9 계획의 open kind+opaque typed geometry payload
+  (`01_flow_V3/03_strategy/plan.md:247-258`)로 먼저 확장할지. 본 설계는 이 선행을 요구한다.
+- **판정 필요:** manifest detector granularity를 본 설계처럼 subtype별 3개/2개로 확정할지, strategy당
+  polymorphic detector 하나로 합칠지. 어느 선택도 subtype ID·facts·anchor provenance·RED fixture를 지우면 안 된다.
+
+### S10-H1 판정 10건 (2026-07-18 lead — 이 계약으로 구현)
+1. detector = 패턴 구조 확정까지, breakdown(neckline break) = blueprint trigger/evaluator 소유(B/S·E-TC 대칭 — 최초 break는 05가 봄).
+2. RisingWedge 무효화 = **fitted support**(L3 constrained-fit primitive 재사용 — organ 재사용). fit 불가 시 fail-closed(min-low 폴백 금지 — 이원화).
+3. H&S 무효화 = **right shoulder 고점 상회**(더 이른 구조 부정 = 타이트 무효화 — SL 규율·진입 선별 도리).
+4. BearFlag: channel = 필수(탐지 정체성 — 구조확정 5 허용 축), volume = 보조 evidence(차단 금지 — 점수/귀속 축).
+5·10. **subtype별 독립 detector**(C1=3, C2=2 — 시그널 다양성 도리, polymorphic 통합 금지). 전략 단위는 C1/C2 두 무기.
+6. C2 prior-downtrend = **detector 내 M15 폐쇄봉 계산**(gap ∅ 유지). 01 typed fact 승격 = O7 배선 후 리팩터 노트.
+7. retest-only + **B/S 타이밍 계승**(M15·patience 4500s=후속 4봉·TTL 4500s·not_before 사건경계). immediate leg1 채택 안 함(anti-idea 무조건 추격).
+8. target = **LevelBook 구조 우선, measured-move = 캡**(S/R 주도 도리 — BM1 measured-move 캡 패턴 계승).
+9. **S9-6 선행 승인**: AnchorKind 개방화 + typed PatternGeometry payload(불투명 geometry_payload)를 이 구현 슬라이스에 포함(R1b-2 잔여 착지).
+
+### S10-H1 판정 정정 2건 (2026-07-18 lead — codex 2차 STOP 해소)
+- **판정 1 정정**: "최초 break는 05가 본다" 철회 → **breakdown 재검증 = blueprint 소유**(B/S 검증 패턴 — materialize 시점에 breakdown 봉 확정 재검증, 미돌파=typed reject)·**05는 retest trigger만**(not_before=breakdown close, B/S 타이밍 계승). 2단계 E-TC 상태 확장 기각(검증된 계약 재사용 우선 — via-negativa).
+- **판정 8 의미 확정**: target = entry 아래(SHORT 기준 유리 방향) 가장 가까운 LevelBook 구조, **measured-move보다 먼 구조는 제외**, 적합 구조 없으면 typed reject. measured 좌표로 LevelBook 좌표 임의 clamp 금지.

@@ -1,0 +1,268 @@
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.observe.models import CandleBar, MarketRegime
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.scenario.registry import BlueprintRegistry
+from auto_trade.strategy.confluence import combine_detections
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
+from auto_trade.strategy.pattern_primitives import PatternGeometry
+from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
+    DoubleTopStructureDetector,
+    HeadShouldersStructureDetector,
+    RisingWedgeStructureDetector,
+)
+from auto_trade.weapons.C1_topping_reversal_swing.manifest import WEAPON
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
+
+
+def _bars(closes, highs=None, lows=None, volumes=None):
+    highs = list(highs or [value + 0.5 for value in closes])
+    lows = list(lows or [value - 0.5 for value in closes])
+    volumes = list(volumes or [100.0] * len(closes))
+    start = NOW - timedelta(minutes=15 * len(closes))
+    return tuple(
+        CandleBar(
+            open_time=start + timedelta(minutes=15 * index),
+            close_time=start + timedelta(minutes=15 * (index + 1)),
+            open=close,
+            high=highs[index],
+            low=lows[index],
+            close=close,
+            volume=volumes[index],
+        )
+        for index, close in enumerate(closes)
+    )
+
+
+def _interpolate(start, end, count):
+    if count == 1:
+        return [end]
+    return [start + (end - start) * index / (count - 1) for index in range(count)]
+
+
+def _double_top(*, break_close=97.0, prior_uptrend=True):
+    prefix = _interpolate(80.0, 99.0, 20) if prior_uptrend else [99.0] * 20
+    closes = (
+        prefix
+        + _interpolate(100.0, 109.0, 6)
+        + _interpolate(107.0, 99.0, 7)
+        + _interpolate(100.0, 108.8, 8)
+        + _interpolate(107.0, 99.0, 18)
+        + [break_close]
+    )
+    highs = [value + 0.4 for value in closes]
+    lows = [value - 0.4 for value in closes]
+    highs[25] = 110.0
+    lows[32] = 98.0
+    highs[40] = 109.8
+    return _bars(closes, highs, lows)
+
+
+def _head_shoulders(*, break_close=99.0, prior_uptrend=True):
+    prefix = _interpolate(82.0, 100.0, 20) if prior_uptrend else [100.0] * 20
+    closes = prefix + [101.0] * 39 + [break_close]
+    highs = [value + 0.4 for value in closes]
+    lows = [value - 0.4 for value in closes]
+    highs[24], highs[32], highs[40] = 108.0, 114.0, 108.5
+    lows[28], lows[36] = 100.0, 101.0
+    for center in (24, 32, 40):
+        for distance in (1, 2, 3):
+            highs[center - distance] = min(highs[center - distance], highs[center] - distance)
+            highs[center + distance] = min(highs[center + distance], highs[center] - distance)
+    return _bars(closes, highs, lows)
+
+
+def _rising_wedge(*, break_wick_only=False):
+    count = 60
+    closes = [100.0 + 0.325 * index for index in range(count - 1)]
+    highs = [value + 0.5 for value in closes]
+    lows = [value - 0.5 for value in closes]
+    for index, price in ((8, 108.0), (20, 111.0), (32, 114.0), (44, 117.0)):
+        highs[index] = price
+    for index, price in ((12, 98.8), (24, 103.6), (36, 108.4), (48, 113.2)):
+        lows[index] = price
+    fitted_support_at_break = 117.6
+    break_close = fitted_support_at_break + 0.2 if break_wick_only else fitted_support_at_break - 0.3
+    closes.append(break_close)
+    highs.append(break_close + 0.5)
+    lows.append(fitted_support_at_break - 0.6)
+    return _bars(closes, highs, lows)
+
+
+def _context(series, *, parameters=None):
+    spec = WEAPON.spec
+    if parameters:
+        merged = dict(spec.parameters)
+        merged.update(parameters)
+        spec = replace(spec, parameters=merged)
+    return DetectionContext(
+        _snapshot(regime=MarketRegime.TREND, m15=series),
+        _book(),
+        spec,
+        NOW,
+    )
+
+
+def _opinion(detection):
+    return combine_detections(
+        WEAPON.spec,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="topping_reversal",
+    )
+
+
+@pytest.mark.parametrize(
+    ("detector", "series", "pattern_type", "measured"),
+    (
+        (DoubleTopStructureDetector(), _double_top(), "double_top", True),
+        (HeadShouldersStructureDetector(), _head_shoulders(), "head_shoulders", True),
+        (RisingWedgeStructureDetector(), _rising_wedge(), "rising_wedge", False),
+    ),
+)
+def test_c1_subtype_detectors_emit_short_closed_pattern_geometry(
+    detector, series, pattern_type, measured
+) -> None:
+    detection = detector.evaluate(_context(series))
+
+    assert detection is not None
+    assert detection.side is Side.SHORT
+    assert detection.evidence_group is EvidenceGroup.STRUCTURE
+    assert detection.observed_at == series[-1].close_time
+    assert detection.expires_at > detection.observed_at
+    assert {anchor.kind.value for anchor in detection.micro_anchors} >= {
+        "pattern_neckline",
+        "pattern_invalidity",
+    }
+    assert ("measured_move" in {anchor.kind.value for anchor in detection.micro_anchors}) is measured
+    assert all(
+        isinstance(anchor.geometry_payload, PatternGeometry)
+        and anchor.geometry_payload.pattern_type == pattern_type
+        and anchor.geometry_payload.break_bar_close_time == series[-1].close_time
+        for anchor in detection.micro_anchors
+    )
+    forbidden = {"entry_price", "stop_loss", "take_profit", "qty", "leverage", "order_type"}
+    assert forbidden.isdisjoint(detection.__dataclass_fields__)
+    assert forbidden.isdisjoint(detection.facts)
+
+
+def test_double_top_requires_strict_closed_break_and_prior_uptrend() -> None:
+    detector = DoubleTopStructureDetector()
+    positive = detector.evaluate(_context(_double_top()))
+    assert positive is not None
+    neckline = next(
+        anchor for anchor in positive.micro_anchors if anchor.kind == AnchorKind.PATTERN_NECKLINE
+    )
+
+    assert detector.evaluate(_context(_double_top(break_close=neckline.band.low))) is None
+    assert detector.evaluate(_context(_double_top(prior_uptrend=False))) is None
+
+
+def test_head_shoulders_uses_right_shoulder_as_typed_invalidation() -> None:
+    detection = HeadShouldersStructureDetector().evaluate(_context(_head_shoulders()))
+    assert detection is not None
+    invalidation = next(
+        anchor for anchor in detection.micro_anchors if anchor.kind.value == "pattern_invalidity"
+    )
+    assert invalidation.band.mid == pytest.approx(108.5)
+
+
+def test_rising_wedge_requires_fitted_support_close_break_not_wick_only() -> None:
+    detector = RisingWedgeStructureDetector()
+    assert detector.evaluate(_context(_rising_wedge())) is not None
+    assert detector.evaluate(_context(_rising_wedge(break_wick_only=True))) is None
+
+
+def test_rising_wedge_invalidation_is_upper_line_not_broken_support() -> None:
+    detection = RisingWedgeStructureDetector().evaluate(_context(_rising_wedge()))
+    assert detection is not None
+    neckline = next(
+        anchor for anchor in detection.micro_anchors if anchor.kind.value == "pattern_neckline"
+    )
+    invalidation = next(
+        anchor for anchor in detection.micro_anchors if anchor.kind.value == "pattern_invalidity"
+    )
+    # SHORT invalidation must sit on the upper wedge line (reaction high),
+    # strictly above the broken support — not equal to the neckline (grok S1).
+    assert invalidation.band.mid > neckline.band.mid
+
+
+def test_c1_anchor_identity_binds_configuration_and_replay_is_deterministic() -> None:
+    detector = DoubleTopStructureDetector()
+    context = _context(_double_top())
+    first = detector.evaluate(context)
+    second = detector.evaluate(context)
+    changed = detector.evaluate(
+        _context(_double_top(), parameters={"pattern_neckline_tolerance_atr": 0.08})
+    )
+
+    assert first is not None and first == second
+    assert changed is not None
+    assert first.micro_anchors != changed.micro_anchors
+
+
+def test_c1_blueprint_revalidates_breakdown_and_uses_levelbook_target() -> None:
+    series = _double_top()
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=series)
+    detection = DoubleTopStructureDetector().evaluate(_context(series))
+    assert detection is not None
+
+    result = materialize_scenario(
+        _opinion(detection),
+        _book(),
+        snapshot,
+        BlueprintRegistry((WEAPON.blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+    candidate = result.candidate
+    assert candidate.side is Side.SHORT
+    assert candidate.legs[0].trigger.not_before == series[-1].close_time
+    assert candidate.legs[0].trigger.max_wait_seconds == 4500
+    assert candidate.legs[0].trigger.timeframe == "15m"
+    assert candidate.payoff.targets[0].anchor_id == "support-deep"
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
+
+
+def test_c1_blueprint_rejects_when_source_breakdown_no_longer_confirms() -> None:
+    series = _double_top()
+    detection = DoubleTopStructureDetector().evaluate(_context(series))
+    assert detection is not None
+    neckline = next(
+        anchor for anchor in detection.micro_anchors if anchor.kind == AnchorKind.PATTERN_NECKLINE
+    )
+    last = replace(
+        series[-1],
+        high=max(series[-1].high, neckline.band.low),
+        close=neckline.band.low,
+    )
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=series[:-1] + (last,))
+
+    result = materialize_scenario(
+        _opinion(detection),
+        _book(),
+        snapshot,
+        BlueprintRegistry((WEAPON.blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "pattern_breakdown_not_confirmed"
+
+
+def test_c1_manifest_is_short_only_with_exact_three_subtype_detectors() -> None:
+    assert WEAPON.spec.supported_sides == frozenset({Side.SHORT})
+    assert WEAPON.spec.required_evidence == frozenset({EvidenceGroup.STRUCTURE})
+    assert WEAPON.spec.detector_ids == (
+        "c1_double_top_structure",
+        "c1_head_shoulders_structure",
+        "c1_rising_wedge_structure",
+    )

@@ -436,6 +436,11 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "scalp3m_closed_band_rejection",
         "bm1_m15_trend_momentum",
         "bm1_m15_volume_flow",
+        "c1_double_top_structure",
+        "c1_head_shoulders_structure",
+        "c1_rising_wedge_structure",
+        "c2_bear_flag_structure",
+        "c2_descending_triangle_structure",
     }
     registry = assembly().strategy_registry
     for spec in registry.specs:

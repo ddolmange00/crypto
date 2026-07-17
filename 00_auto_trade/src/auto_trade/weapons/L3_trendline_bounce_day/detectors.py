@@ -26,11 +26,71 @@ from auto_trade.strategy.models import (
     MicroAnchor,
     Side,
     SignalDetection,
-    TrendlineGeometry,
 )
 
 
 _STRATEGY = "L3_trendline_bounce_day"
+
+
+@dataclass(frozen=True)
+class TrendlineGeometry:
+    timeframe: Timeframe
+    slope_log_per_bar: float
+    intercept_log: float
+    fit_bars: int
+    projected_bar_index: int
+    touch_count: int
+    tolerance_price: float
+    atr_at_confirmation: float
+    swing_width: int
+    minimum_touches: int
+    slope_steps: int
+    fit_tolerance_atr: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.timeframe, Timeframe):
+            raise ValueError("trendline timeframe must be a Timeframe")
+        for name in ("slope_log_per_bar", "intercept_log"):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"trendline {name} must be finite")
+        for name in (
+            "fit_bars",
+            "projected_bar_index",
+            "touch_count",
+            "swing_width",
+            "minimum_touches",
+            "slope_steps",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"trendline {name} must be an integer")
+        if self.fit_bars < 2:
+            raise ValueError("trendline fit_bars must be at least two")
+        if self.projected_bar_index < self.fit_bars:
+            raise ValueError("trendline projection cannot precede the fitted window")
+        if self.touch_count < 2:
+            raise ValueError("trendline touch_count must be at least two")
+        if self.swing_width < 1 or self.minimum_touches < 2:
+            raise ValueError("trendline pivot and touch configuration is invalid")
+        if self.slope_steps < 1 or self.slope_steps % 2 == 0:
+            raise ValueError("trendline slope_steps must be positive and odd")
+        for name in ("tolerance_price", "atr_at_confirmation"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"trendline {name} must be finite and positive")
+        if not math.isfinite(self.fit_tolerance_atr) or self.fit_tolerance_atr <= 0:
+            raise ValueError("trendline fit_tolerance_atr must be finite and positive")
+        projected = self.value_at(self.projected_bar_index)
+        if not math.isfinite(projected) or projected <= 0:
+            raise ValueError("trendline projected value must be finite and positive")
+
+    def value_at(self, bar_index: int) -> float:
+        if isinstance(bar_index, bool) or not isinstance(bar_index, int) or bar_index < 0:
+            raise ValueError("trendline bar_index must be a non-negative integer")
+        try:
+            return math.exp(self.slope_log_per_bar * bar_index + self.intercept_log)
+        except OverflowError:
+            return math.inf
 
 
 def _atr(series: tuple[CandleBar, ...], period: int) -> float | None:
@@ -322,7 +382,7 @@ class TrendlineBounceDetector:
             observed_at=fit[anchor_index].close_time,
             confirmed_at=fit[-1].close_time,
             expires_at=context.evaluated_at + timedelta(seconds=expiry),
-            trendline_geometry=geometry,
+            geometry_payload=geometry,
         )
         reliability = parameter(
             context, "trendline_reliability", 0.60, lower=0.0, upper=1.0
@@ -355,4 +415,4 @@ class TrendlineBounceDetector:
         )
 
 
-__all__ = ["TrendlineBounceDetector"]
+__all__ = ["TrendlineBounceDetector", "TrendlineGeometry"]

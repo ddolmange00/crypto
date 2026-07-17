@@ -22,6 +22,7 @@ from auto_trade.scenario.models import (
     TriggerSpec,
 )
 from auto_trade.strategy.models import AnchorKind, Side
+from auto_trade.weapons.L3_trendline_bounce_day.detectors import TrendlineGeometry
 
 
 class TrendlineBounceDayBlueprint(ScenarioBlueprint):
@@ -51,8 +52,8 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
         }:
             raise BlueprintCannotMaterialize("trendline_bounce_regime_unsupported", defer=True)
         anchor = require_micro_anchor(opinion, AnchorKind.TRENDLINE)
-        geometry = anchor.trendline_geometry
-        if geometry is None:
+        geometry = anchor.geometry_payload
+        if not isinstance(geometry, TrendlineGeometry):
             raise BlueprintCannotMaterialize("trendline_geometry_missing")
         if anchor.owner_strategy_id != self.owner_strategy_id:
             raise BlueprintCannotMaterialize("micro_anchor_owner_mismatch")

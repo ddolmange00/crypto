@@ -25,6 +25,15 @@ from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import (
     MomentumBurstFlowDetector,
     MomentumBurstTrendDetector,
 )
+from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
+    DoubleTopStructureDetector,
+    HeadShouldersStructureDetector,
+    RisingWedgeStructureDetector,
+)
+from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
+    BearFlagStructureDetector,
+    DescendingTriangleStructureDetector,
+)
 from auto_trade.weapons.L2_naked_poc_magnet_scalp.detectors import NakedPocMagnetDetector
 from auto_trade.weapons.L4_scalp3m_mr_scalp.detectors import (
     Scalp3mMeanReversionDetector,
@@ -517,6 +526,26 @@ def test_blueprint_rejects_emissions_outside_static_declarations() -> None:
             ),
         ),
         (MomentumBurstFlowDetector, frozenset()),
+        (
+            DoubleTopStructureDetector,
+            frozenset({"pattern_neckline", "pattern_invalidity", "measured_move"}),
+        ),
+        (
+            HeadShouldersStructureDetector,
+            frozenset({"pattern_neckline", "pattern_invalidity", "measured_move"}),
+        ),
+        (
+            RisingWedgeStructureDetector,
+            frozenset({"pattern_neckline", "pattern_invalidity"}),
+        ),
+        (
+            BearFlagStructureDetector,
+            frozenset({"pattern_neckline", "pattern_invalidity", "measured_move"}),
+        ),
+        (
+            DescendingTriangleStructureDetector,
+            frozenset({"pattern_neckline", "pattern_invalidity", "measured_move"}),
+        ),
     ),
 )
 def test_detector_anchor_declarations_are_factual(detector_type, expected) -> None:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, is_dataclass
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
@@ -69,6 +70,18 @@ class AnchorKind(str, Enum):
     IMPULSE_LEG = "impulse_leg"
     MEASURED_MOVE = "measured_move"
 
+    @classmethod
+    def _missing_(cls, value):
+        if not isinstance(value, str):
+            return None
+        if value != value.strip() or not re.fullmatch(r"[a-z][a-z0-9_]*", value):
+            raise ValueError("anchor kind must be a normalized lower snake-case value")
+        member = str.__new__(cls, value)
+        member._name_ = None
+        member._value_ = value
+        cls._value2member_map_[value] = member
+        return member
+
 
 @dataclass(frozen=True)
 class AnchorBand:
@@ -85,67 +98,6 @@ class AnchorBand:
 
 
 @dataclass(frozen=True)
-class TrendlineGeometry:
-    timeframe: Timeframe
-    slope_log_per_bar: float
-    intercept_log: float
-    fit_bars: int
-    projected_bar_index: int
-    touch_count: int
-    tolerance_price: float
-    atr_at_confirmation: float
-    swing_width: int
-    minimum_touches: int
-    slope_steps: int
-    fit_tolerance_atr: float
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.timeframe, Timeframe):
-            raise ValueError("trendline timeframe must be a Timeframe")
-        for name in ("slope_log_per_bar", "intercept_log"):
-            if not math.isfinite(getattr(self, name)):
-                raise ValueError(f"trendline {name} must be finite")
-        for name in (
-            "fit_bars",
-            "projected_bar_index",
-            "touch_count",
-            "swing_width",
-            "minimum_touches",
-            "slope_steps",
-        ):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise ValueError(f"trendline {name} must be an integer")
-        if self.fit_bars < 2:
-            raise ValueError("trendline fit_bars must be at least two")
-        if self.projected_bar_index < self.fit_bars:
-            raise ValueError("trendline projection cannot precede the fitted window")
-        if self.touch_count < 2:
-            raise ValueError("trendline touch_count must be at least two")
-        if self.swing_width < 1 or self.minimum_touches < 2:
-            raise ValueError("trendline pivot and touch configuration is invalid")
-        if self.slope_steps < 1 or self.slope_steps % 2 == 0:
-            raise ValueError("trendline slope_steps must be positive and odd")
-        for name in ("tolerance_price", "atr_at_confirmation"):
-            value = getattr(self, name)
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"trendline {name} must be finite and positive")
-        if not math.isfinite(self.fit_tolerance_atr) or self.fit_tolerance_atr <= 0:
-            raise ValueError("trendline fit_tolerance_atr must be finite and positive")
-        projected = self.value_at(self.projected_bar_index)
-        if not math.isfinite(projected) or projected <= 0:
-            raise ValueError("trendline projected value must be finite and positive")
-
-    def value_at(self, bar_index: int) -> float:
-        if isinstance(bar_index, bool) or not isinstance(bar_index, int) or bar_index < 0:
-            raise ValueError("trendline bar_index must be a non-negative integer")
-        try:
-            return math.exp(self.slope_log_per_bar * bar_index + self.intercept_log)
-        except OverflowError:
-            return math.inf
-
-
-@dataclass(frozen=True)
 class MicroAnchor:
     anchor_id: str
     kind: AnchorKind
@@ -158,14 +110,17 @@ class MicroAnchor:
     observed_at: datetime
     confirmed_at: datetime
     expires_at: datetime
-    trendline_geometry: Optional[TrendlineGeometry] = None
+    geometry_payload: Optional[object] = None
 
     def __post_init__(self) -> None:
         for name in ("anchor_id", "owner_strategy_id", "frame_id", "source"):
             object.__setattr__(self, name, _text(getattr(self, name), name))
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
         if not isinstance(self.kind, AnchorKind):
-            raise ValueError("micro anchor kind must be AnchorKind")
+            try:
+                object.__setattr__(self, "kind", AnchorKind(self.kind))
+            except (TypeError, ValueError):
+                raise ValueError("micro anchor kind must be a normalized AnchorKind") from None
         if not isinstance(self.role, LevelRole):
             raise ValueError("micro anchor role must be LevelRole")
         if not isinstance(self.band, AnchorBand):
@@ -176,17 +131,13 @@ class MicroAnchor:
             raise ValueError("confirmed_at cannot precede observed_at")
         if self.expires_at < self.confirmed_at:
             raise ValueError("expires_at cannot precede confirmed_at")
-        if self.kind is AnchorKind.TRENDLINE:
-            geometry = self.trendline_geometry
-            if not isinstance(geometry, TrendlineGeometry):
-                raise ValueError("trendline anchor requires trendline geometry")
-            projected = geometry.value_at(geometry.projected_bar_index)
-            if not math.isclose(self.band.mid, projected, rel_tol=1e-12, abs_tol=1e-12):
-                raise ValueError("trendline anchor band midpoint differs from projected value")
-            if self.band.low > projected or self.band.high < projected:
-                raise ValueError("trendline anchor band excludes projected value")
-        elif self.trendline_geometry is not None:
-            raise ValueError("non-trendline anchor cannot carry trendline geometry")
+        payload = self.geometry_payload
+        if payload is not None:
+            params = getattr(payload, "__dataclass_params__", None)
+            if not is_dataclass(payload) or isinstance(payload, type) or not getattr(
+                params, "frozen", False
+            ):
+                raise ValueError("geometry payload must be a frozen typed dataclass")
 
 
 @dataclass(frozen=True)
@@ -336,5 +287,4 @@ __all__ = [
     "Side",
     "SignalDetection",
     "StrategyOpinion",
-    "TrendlineGeometry",
 ]

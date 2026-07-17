@@ -97,6 +97,8 @@ def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
         "L2_naked_poc_magnet_scalp": "L2_NAKED_POC_MAGNET_SCALP_V1",
         "L4_scalp3m_mr_scalp": "L4_SCALP3M_MR_SCALP_V1",
         "BM1_momentum_burst_scalp": "BM1_MOMENTUM_BURST_SCALP_V1",
+        "C1_topping_reversal_swing": "C1_TOPPING_REVERSAL_SWING_V1",
+        "C2_bear_continuation_swing": "C2_BEAR_CONTINUATION_SWING_V1",
     }
     assert {spec.strategy_id: spec.blueprint_id for spec in strategies.specs} == expected
     for strategy_id, blueprint_id in expected.items():

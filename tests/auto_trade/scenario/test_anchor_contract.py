@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 import pytest
@@ -20,9 +20,9 @@ from auto_trade.strategy.models import (
     MicroAnchor,
     Side,
     SignalDetection,
-    TrendlineGeometry,
 )
 from auto_trade.observe.models import Timeframe
+from auto_trade.weapons.L3_trendline_bounce_day.detectors import TrendlineGeometry
 from auto_trade.strategy.spec import StrategySpec, StrategyState
 from tests.auto_trade.scenario.test_materializer import NOW, _book, _snapshot
 
@@ -104,6 +104,42 @@ def test_micro_anchor_validates_geometry_provenance_and_causal_times() -> None:
         _anchor(confirmed_at=NOW - timedelta(hours=1))
     with pytest.raises(ValueError, match="expires_at"):
         _anchor(expires_at=NOW - timedelta(minutes=30))
+
+
+@dataclass(frozen=True)
+class _OpaqueGeometry:
+    pattern_type: str
+    pivot_price: float
+
+
+def test_anchor_kind_is_open_and_micro_anchor_accepts_frozen_typed_payload() -> None:
+    custom_kind = AnchorKind("pattern_invalidity")
+    payload = _OpaqueGeometry("double_top", 110.0)
+
+    anchor = _anchor(
+        kind=custom_kind,
+        geometry_payload=payload,
+    )
+
+    assert custom_kind.value == "pattern_invalidity"
+    assert AnchorKind("pattern_invalidity") is custom_kind
+    assert anchor.kind == custom_kind
+    assert anchor.geometry_payload is payload
+    with pytest.raises(ValueError, match="normalized"):
+        AnchorKind(" pattern_invalidity ")
+
+
+def test_opaque_geometry_payload_is_bound_to_opinion_identity() -> None:
+    first = _anchor(
+        kind=AnchorKind("pattern_neckline"),
+        geometry_payload=_OpaqueGeometry("double_top", 100.0),
+    )
+    second = replace(
+        first,
+        geometry_payload=_OpaqueGeometry("double_top", 101.0),
+    )
+
+    assert _opinion(first).opinion_id != _opinion(second).opinion_id
 
 
 def test_confluence_propagates_micro_anchor_and_binds_it_to_opinion_identity() -> None:
@@ -219,34 +255,32 @@ def _trendline_anchor(**geometry_overrides) -> MicroAnchor:
         observed_at=NOW - timedelta(hours=8),
         confirmed_at=NOW - timedelta(minutes=15),
         expires_at=NOW + timedelta(hours=2),
-        trendline_geometry=geometry,
+        geometry_payload=geometry,
     )
 
 
 def test_trendline_micro_anchor_requires_replayable_projection_geometry() -> None:
     anchor = _trendline_anchor()
 
-    assert anchor.trendline_geometry is not None
+    assert anchor.geometry_payload is not None
     assert anchor.band.mid == pytest.approx(
-        anchor.trendline_geometry.value_at(anchor.trendline_geometry.projected_bar_index)
+        anchor.geometry_payload.value_at(anchor.geometry_payload.projected_bar_index)
     )
-    with pytest.raises(ValueError, match="trendline geometry"):
-        replace(anchor, trendline_geometry=None)
-    with pytest.raises(ValueError, match="projected value"):
-        replace(anchor, band=AnchorBand(99.0, 100.0, 101.0))
+    with pytest.raises(ValueError, match="frozen typed"):
+        replace(anchor, geometry_payload={"slope": 0.001})
 
 
 def test_trendline_geometry_is_bound_to_opinion_identity_even_if_band_is_unchanged() -> None:
     first = _trendline_anchor()
     changed_geometry = replace(
-        first.trendline_geometry,
+        first.geometry_payload,
         slope_log_per_bar=0.002,
         intercept_log=(
-            first.trendline_geometry.intercept_log
-            - 0.001 * first.trendline_geometry.projected_bar_index
+            first.geometry_payload.intercept_log
+            - 0.001 * first.geometry_payload.projected_bar_index
         ),
     )
-    second = replace(first, trendline_geometry=changed_geometry)
+    second = replace(first, geometry_payload=changed_geometry)
     spec = replace(
         _spec(),
         strategy_id="L3_trendline_bounce_day",

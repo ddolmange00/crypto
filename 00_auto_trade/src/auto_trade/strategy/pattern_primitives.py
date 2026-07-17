@@ -1,0 +1,394 @@
+"""Shared causal geometry contracts for closed-bar chart-pattern weapons."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from collections.abc import Mapping, Sequence
+from typing import Optional, Tuple
+
+from auto_trade.observe.models import CandleBar, Timeframe
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _finite(value: float, name: str, *, positive: bool = False) -> None:
+    if not math.isfinite(value) or (positive and value <= 0):
+        suffix = " finite and positive" if positive else " finite"
+        raise ValueError(f"{name} must be{suffix}")
+
+
+def _text(value: str, name: str) -> str:
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{name} must be non-empty")
+    return normalized
+
+
+class PatternPivotKind(str, Enum):
+    HIGH = "high"
+    LOW = "low"
+
+
+class PatternLineRole(str, Enum):
+    NECKLINE = "neckline"
+    SUPPORT = "support"
+    RESISTANCE = "resistance"
+
+
+@dataclass(frozen=True)
+class PatternPivot:
+    kind: PatternPivotKind
+    price: float
+    bar_close_time: datetime
+    confirmed_at: datetime
+    source_index: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, PatternPivotKind):
+            raise ValueError("pivot kind must be PatternPivotKind")
+        _finite(self.price, "pivot price", positive=True)
+        _aware(self.bar_close_time, "pivot bar_close_time")
+        _aware(self.confirmed_at, "pivot confirmed_at")
+        if self.confirmed_at < self.bar_close_time:
+            raise ValueError("pivot confirmed_at cannot precede bar_close_time")
+        if (
+            isinstance(self.source_index, bool)
+            or not isinstance(self.source_index, int)
+            or self.source_index < 0
+        ):
+            raise ValueError("pivot source_index must be a non-negative integer")
+
+
+@dataclass(frozen=True)
+class PatternLine:
+    role: PatternLineRole
+    slope_per_bar: float
+    intercept: float
+    fit_start: datetime
+    fit_end: datetime
+    tolerance_price: float
+    value_at_confirmation: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.role, PatternLineRole):
+            raise ValueError("pattern line role must be PatternLineRole")
+        _finite(self.slope_per_bar, "pattern line slope")
+        _finite(self.intercept, "pattern line intercept")
+        _finite(self.tolerance_price, "pattern line tolerance", positive=True)
+        _finite(
+            self.value_at_confirmation,
+            "pattern line value_at_confirmation",
+            positive=True,
+        )
+        _aware(self.fit_start, "pattern line fit_start")
+        _aware(self.fit_end, "pattern line fit_end")
+        if self.fit_end < self.fit_start:
+            raise ValueError("pattern line fit interval is reversed")
+
+    def value_at(self, source_index: float) -> float:
+        if isinstance(source_index, bool) or not isinstance(source_index, (int, float)):
+            raise ValueError("pattern line source_index must be numeric")
+        if not math.isfinite(float(source_index)) or source_index < 0:
+            raise ValueError("pattern line source_index must be finite and non-negative")
+        value = self.slope_per_bar * float(source_index) + self.intercept
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("pattern line projected value must be finite and positive")
+        return value
+
+
+@dataclass(frozen=True)
+class PatternGeometry:
+    pattern_type: str
+    timeframe: Timeframe
+    pivots: Tuple[PatternPivot, ...]
+    neckline: PatternLine
+    upper_line: Optional[PatternLine]
+    lower_line: Optional[PatternLine]
+    apex_index: Optional[float]
+    formation_start: datetime
+    formation_end: datetime
+    break_bar_close_time: datetime
+    atr_at_confirmation: float
+    config_fingerprint: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "pattern_type",
+            _text(self.pattern_type, "pattern_type"),
+        )
+        object.__setattr__(
+            self,
+            "config_fingerprint",
+            _text(self.config_fingerprint, "config_fingerprint"),
+        )
+        if not isinstance(self.timeframe, Timeframe):
+            raise ValueError("pattern timeframe must be Timeframe")
+        pivots = tuple(self.pivots)
+        if not pivots or any(not isinstance(item, PatternPivot) for item in pivots):
+            raise ValueError("pattern geometry requires typed pivots")
+        if len({(item.kind, item.source_index) for item in pivots}) != len(pivots):
+            raise ValueError("pattern pivots must be unique")
+        if not isinstance(self.neckline, PatternLine):
+            raise ValueError("pattern geometry requires a typed neckline")
+        for name in ("upper_line", "lower_line"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, PatternLine):
+                raise ValueError("pattern boundary lines must be typed")
+        if (self.upper_line is None) != (self.lower_line is None):
+            raise ValueError("pattern boundary lines must be supplied together")
+        if self.apex_index is not None:
+            if self.upper_line is None or self.lower_line is None:
+                raise ValueError("pattern apex requires both boundary lines")
+            if (
+                isinstance(self.apex_index, bool)
+                or not isinstance(self.apex_index, (int, float))
+                or not math.isfinite(float(self.apex_index))
+                or self.apex_index <= max(item.source_index for item in pivots)
+            ):
+                raise ValueError("pattern apex must follow the causal formation pivots")
+        _aware(self.formation_start, "pattern formation_start")
+        _aware(self.formation_end, "pattern formation_end")
+        _aware(self.break_bar_close_time, "pattern break_bar_close_time")
+        if self.formation_end < self.formation_start:
+            raise ValueError("pattern formation interval is reversed")
+        if self.break_bar_close_time <= self.formation_end:
+            raise ValueError("pattern break bar must close after formation_end")
+        if any(
+            pivot.bar_close_time < self.formation_start
+            or pivot.bar_close_time > self.formation_end
+            or pivot.confirmed_at > self.formation_end
+            for pivot in pivots
+        ):
+            raise ValueError("pattern pivot lies outside the causal formation interval")
+        _finite(
+            self.atr_at_confirmation,
+            "pattern atr_at_confirmation",
+            positive=True,
+        )
+        object.__setattr__(self, "pivots", pivots)
+
+    @property
+    def fingerprint(self) -> str:
+        def line_payload(line: Optional[PatternLine]):
+            if line is None:
+                return None
+            return {
+                "role": line.role.value,
+                "slope": format(line.slope_per_bar, ".17g"),
+                "intercept": format(line.intercept, ".17g"),
+                "fit_start": line.fit_start.isoformat(),
+                "fit_end": line.fit_end.isoformat(),
+                "tolerance": format(line.tolerance_price, ".17g"),
+                "confirmation": format(line.value_at_confirmation, ".17g"),
+            }
+
+        payload = {
+            "pattern_type": self.pattern_type,
+            "timeframe": self.timeframe.value,
+            "pivots": [
+                {
+                    "kind": item.kind.value,
+                    "price": format(item.price, ".17g"),
+                    "bar_close_time": item.bar_close_time.isoformat(),
+                    "confirmed_at": item.confirmed_at.isoformat(),
+                    "source_index": item.source_index,
+                }
+                for item in self.pivots
+            ],
+            "neckline": line_payload(self.neckline),
+            "upper_line": line_payload(self.upper_line),
+            "lower_line": line_payload(self.lower_line),
+            "apex_index": None
+            if self.apex_index is None
+            else format(float(self.apex_index), ".17g"),
+            "formation_start": self.formation_start.isoformat(),
+            "formation_end": self.formation_end.isoformat(),
+            "break_bar_close_time": self.break_bar_close_time.isoformat(),
+            "atr_at_confirmation": format(self.atr_at_confirmation, ".17g"),
+            "config_fingerprint": self.config_fingerprint,
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
+
+def wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("ATR period must be an integer of at least two")
+    if len(series) < period + 1:
+        return None
+    ranges = tuple(
+        max(
+            current.high - current.low,
+            abs(current.high - previous.close),
+            abs(current.low - previous.close),
+        )
+        for previous, current in zip(series, series[1:])
+    )
+    value = sum(ranges[:period]) / period
+    for item in ranges[period:]:
+        value = ((period - 1) * value + item) / period
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("ADX period must be an integer of at least two")
+    if len(series) < 2 * period + 1:
+        return None
+    plus_dm = []
+    minus_dm = []
+    true_ranges = []
+    for previous, current in zip(series, series[1:]):
+        up = current.high - previous.high
+        down = previous.low - current.low
+        plus_dm.append(up if up > 0 and up > down else 0.0)
+        minus_dm.append(down if down > 0 and down > up else 0.0)
+        true_ranges.append(
+            max(
+                current.high - current.low,
+                abs(current.high - previous.close),
+                abs(current.low - previous.close),
+            )
+        )
+    smoothed_tr = sum(true_ranges[:period])
+    smoothed_plus = sum(plus_dm[:period])
+    smoothed_minus = sum(minus_dm[:period])
+    dx_values = []
+    for index in range(period, len(true_ranges)):
+        smoothed_tr = smoothed_tr - smoothed_tr / period + true_ranges[index]
+        smoothed_plus = smoothed_plus - smoothed_plus / period + plus_dm[index]
+        smoothed_minus = smoothed_minus - smoothed_minus / period + minus_dm[index]
+        if smoothed_tr <= 0:
+            continue
+        plus = 100.0 * smoothed_plus / smoothed_tr
+        minus = 100.0 * smoothed_minus / smoothed_tr
+        denominator = plus + minus
+        dx_values.append(
+            0.0 if denominator <= 0 else 100.0 * abs(plus - minus) / denominator
+        )
+    if len(dx_values) < period or smoothed_tr <= 0:
+        return None
+    value = sum(dx_values[:period]) / period
+    for item in dx_values[period:]:
+        value = ((period - 1) * value + item) / period
+    return value if math.isfinite(value) else None
+
+
+def right_confirmed_pivots(
+    series: Sequence[CandleBar],
+    kind: PatternPivotKind,
+    width: int,
+    *,
+    start_index: int = 0,
+    end_index: Optional[int] = None,
+) -> Tuple[PatternPivot, ...]:
+    if not isinstance(kind, PatternPivotKind):
+        raise ValueError("pivot kind must be PatternPivotKind")
+    if isinstance(width, bool) or not isinstance(width, int) or width < 1:
+        raise ValueError("pivot width must be a positive integer")
+    end = len(series) if end_index is None else end_index
+    if not 0 <= start_index <= end <= len(series):
+        raise ValueError("pivot search bounds are invalid")
+    values = tuple(
+        bar.high if kind is PatternPivotKind.HIGH else bar.low for bar in series
+    )
+    found = []
+    lower = max(start_index + width, width)
+    upper = min(end - width, len(series) - width)
+    for index in range(lower, upper):
+        center = values[index]
+        neighbours = values[index - width:index] + values[index + 1:index + width + 1]
+        is_pivot = (
+            all(center > value for value in neighbours)
+            if kind is PatternPivotKind.HIGH
+            else all(center < value for value in neighbours)
+        )
+        if is_pivot:
+            found.append(
+                PatternPivot(
+                    kind=kind,
+                    price=center,
+                    bar_close_time=series[index].close_time,
+                    confirmed_at=series[index + width].close_time,
+                    source_index=index,
+                )
+            )
+    return tuple(found)
+
+
+def fit_pattern_line(
+    pivots: Sequence[PatternPivot],
+    role: PatternLineRole,
+    *,
+    fit_start: datetime,
+    fit_end: datetime,
+    tolerance_price: float,
+    confirmation_index: int,
+) -> Optional[PatternLine]:
+    points = tuple(pivots)
+    if len(points) < 2:
+        return None
+    mean_x = sum(item.source_index for item in points) / len(points)
+    mean_y = sum(item.price for item in points) / len(points)
+    variance = sum((item.source_index - mean_x) ** 2 for item in points)
+    if variance <= 0:
+        return None
+    slope = sum(
+        (item.source_index - mean_x) * (item.price - mean_y) for item in points
+    ) / variance
+    intercept = mean_y - slope * mean_x
+    return PatternLine(
+        role=role,
+        slope_per_bar=slope,
+        intercept=intercept,
+        fit_start=fit_start,
+        fit_end=fit_end,
+        tolerance_price=tolerance_price,
+        value_at_confirmation=slope * confirmation_index + intercept,
+    )
+
+
+def pattern_apex_index(
+    upper_line: PatternLine,
+    lower_line: PatternLine,
+) -> Optional[float]:
+    denominator = upper_line.slope_per_bar - lower_line.slope_per_bar
+    if abs(denominator) <= 1e-15:
+        return None
+    value = (lower_line.intercept - upper_line.intercept) / denominator
+    return value if math.isfinite(value) else None
+
+
+def pattern_config_fingerprint(parameters: Mapping[str, float], names: Sequence[str]) -> str:
+    payload = {}
+    for name in sorted(set(names)):
+        value = parameters[name]
+        if not math.isfinite(float(value)):
+            raise ValueError("pattern configuration must contain finite numbers")
+        payload[name] = format(float(value), ".17g")
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+__all__ = [
+    "PatternGeometry",
+    "PatternLine",
+    "PatternLineRole",
+    "PatternPivot",
+    "PatternPivotKind",
+    "fit_pattern_line",
+    "pattern_apex_index",
+    "pattern_config_fingerprint",
+    "right_confirmed_pivots",
+    "wilder_adx",
+    "wilder_atr",
+]

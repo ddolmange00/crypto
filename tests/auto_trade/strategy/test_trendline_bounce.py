@@ -118,9 +118,9 @@ def test_support_bounce_emits_replayable_causal_trendline_anchor() -> None:
     anchor = opinion.micro_anchors[0]
     assert anchor.kind is AnchorKind.TRENDLINE
     assert anchor.role is LevelRole.SUPPORT
-    assert anchor.trendline_geometry is not None
-    assert anchor.trendline_geometry.slope_log_per_bar > 0
-    assert anchor.trendline_geometry.touch_count >= 3
+    assert anchor.geometry_payload is not None
+    assert anchor.geometry_payload.slope_log_per_bar > 0
+    assert anchor.geometry_payload.touch_count >= 3
     assert anchor.confirmed_at < opinion.detections[0].observed_at
     assert opinion.detections[0].facts["fit_horizon_close_time"] == bars[-2].close_time.isoformat()
     assert opinion.detections[0].facts["bounce_bar_close_time"] == bars[-1].close_time.isoformat()
@@ -149,8 +149,8 @@ def test_resistance_rejection_is_causal_short_mirror() -> None:
     assert opinion.disposition is OpinionDisposition.CANDIDATE
     anchor = opinion.micro_anchors[0]
     assert anchor.role is LevelRole.RESISTANCE
-    assert anchor.trendline_geometry is not None
-    assert anchor.trendline_geometry.slope_log_per_bar < 0
+    assert anchor.geometry_payload is not None
+    assert anchor.geometry_payload.slope_log_per_bar < 0
     assert anchor.confirmed_at == bars[-2].close_time
 
     result = materialize_scenario(
@@ -180,7 +180,7 @@ def test_trendline_blueprint_projects_next_retest_without_chasing_trigger_close(
     candidate = result.candidate
     assert candidate is not None
     anchor = opinion.micro_anchors[0]
-    geometry = anchor.trendline_geometry
+    geometry = anchor.geometry_payload
     next_value = geometry.value_at(geometry.projected_bar_index + 1)
     assert candidate.legs[0].anchor_id == anchor.anchor_id
     assert candidate.legs[0].band.reference == next_value

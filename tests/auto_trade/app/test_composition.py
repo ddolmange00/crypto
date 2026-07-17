@@ -22,6 +22,8 @@ ACTIVE_IDS = frozenset(
         "L3_trendline_bounce_day",
         "L4_scalp3m_mr_scalp",
         "BM1_momentum_burst_scalp",
+        "C1_topping_reversal_swing",
+        "C2_bear_continuation_swing",
     }
 )
 DISABLED_IDS = frozenset(

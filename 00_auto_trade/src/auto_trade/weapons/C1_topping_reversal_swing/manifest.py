@@ -1,0 +1,85 @@
+"""Manifest for the C1 topping-reversal weapon."""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup, Side
+from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.weapons.C1_topping_reversal_swing.blueprint import ToppingReversalSwingBlueprint
+from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
+    DoubleTopStructureDetector,
+    HeadShouldersStructureDetector,
+    RisingWedgeStructureDetector,
+)
+from auto_trade.weapons.C1_topping_reversal_swing.evaluators import (
+    INVALIDATION_EVALUATORS,
+    TRIGGER_EVALUATORS,
+)
+
+
+SPEC = StrategySpec(
+    strategy_id="C1_topping_reversal_swing",
+    label="Topping reversal chart patterns",
+    family="chart_pattern",
+    style="swing",
+    detector_ids=(
+        "c1_double_top_structure",
+        "c1_head_shoulders_structure",
+        "c1_rising_wedge_structure",
+    ),
+    blueprint_id="C1_TOPPING_REVERSAL_SWING_V1",
+    required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
+    state=StrategyState.ACTIVE,
+    supported_sides=frozenset({Side.SHORT}),
+    allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
+    field_requirements=(),
+    candle_requirements=(
+        CandleRequirement(
+            Timeframe.M15,
+            minimum_bars=60,
+            max_close_age_seconds=900.0,
+            gap_policy=GapPolicy.REJECT,
+            lookback_parameter="pattern_formation_lookback",
+            lookback_offset=15,
+        ),
+    ),
+    parameters={
+        "pattern_formation_lookback": 45.0,
+        "pattern_pivot_width": 3.0,
+        "pattern_atr_period": 14.0,
+        "prior_uptrend_lookback": 12.0,
+        "prior_trend_min_move_atr": 0.5,
+        "prior_directional_step_fraction": 0.60,
+        "pattern_neckline_tolerance_atr": 0.05,
+        "pattern_anchor_ttl_seconds": 4500.0,
+        "pattern_detection_ttl_seconds": 4500.0,
+        "pattern_reliability": 0.60,
+        "max_frame_age_seconds": 900.0,
+        "c1_double_min_separation": 5.0,
+        "c1_double_max_age": 40.0,
+        "c1_double_tolerance_atr": 1.0,
+        "c1_double_tolerance_fraction": 0.015,
+        "c1_head_min_separation": 4.0,
+        "c1_head_max_age": 45.0,
+        "c1_head_margin_atr": 0.5,
+        "c1_shoulder_tolerance_atr": 1.2,
+        "c1_shoulder_tolerance_fraction": 0.02,
+        "c1_wedge_slope_threshold_atr": 0.03,
+        "pattern_apex_max_horizon_bars": 45.0,
+    },
+)
+
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(
+        DoubleTopStructureDetector(),
+        HeadShouldersStructureDetector(),
+        RisingWedgeStructureDetector(),
+    ),
+    blueprint=ToppingReversalSwingBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]
