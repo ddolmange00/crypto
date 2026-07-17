@@ -1,0 +1,306 @@
+"""BM2_vol_contraction_scalp — Bollinger squeeze breakout weapon + organs.
+
+Fixture indicator values are probed (session_20260718 slice21): 24 volatile bars
+(+/-1.6 around 100) then 20 tight bars (+/-0.03) give a prior-window band of
+lower 99.94 / mid 100.0 / upper 100.06 with current bandwidth 0.0012 vs a 0.044
+history mean (squeeze < 0.55x), RSI14 == 55.9, prior ATR14 == 1.633; the 101.2
+long trigger breaks the upper band and the legacy structural stop resolves to the
+band mid 100.0.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
+from auto_trade.strategy.pattern_primitives import (
+    bollinger_bands,
+    bollinger_bandwidth_series,
+    prior_window_mean_volume,
+)
+from auto_trade.strategy.primitives import median_volume
+from auto_trade.weapons.BM2_vol_contraction_scalp.detectors import (
+    VolatilityContractionFlowDetector,
+    VolatilityContractionStructureDetector,
+)
+from auto_trade.weapons.BM2_vol_contraction_scalp.manifest import SPEC, WEAPON
+from auto_trade.weapons.L4_scalp3m_mr_scalp.detectors import _bollinger as _l4_bollinger
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
+from tests.auto_trade.weapon_fixtures import (
+    activated_spec,
+    all_blueprints,
+    all_detectors,
+    assembly,
+)
+
+
+_RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)
+_FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)
+_VOLATILE = [100.0 + (1.6 if index % 2 else -1.6) for index in range(24)]
+_TIGHT = [100.0 + (0.03 if index % 2 else -0.03) for index in range(20)]
+
+
+def _spec(**overrides):
+    base = activated_spec("BM2_vol_contraction_scalp")
+    if not overrides:
+        return base
+    return replace(base, parameters={**base.parameters, **overrides})
+
+
+def _context(closes, volumes, h1, *, regime=MarketRegime.RANGE, overlay=None, spec=None):
+    snapshot = _snapshot(regime=regime, m15=_bars(closes, minutes=15, volumes=volumes), h1=h1)
+    conditions = replace(
+        snapshot.market_conditions,
+        overlays=frozenset(() if overlay is None else {overlay}),
+    )
+    snapshot = replace(snapshot, market_conditions=conditions)
+    return DetectionContext(snapshot, _book(), spec or _spec(), NOW)
+
+
+def _long_closes():
+    return _VOLATILE + _TIGHT + [101.2]
+
+
+def _short_closes():
+    return _VOLATILE + _TIGHT + [98.8]
+
+
+def _vols(trigger=320.0):
+    return [100.0] * 44 + [trigger]
+
+
+def _opinions(closes, volumes, h1, *, regime=MarketRegime.RANGE, evaluated_at=NOW):
+    snapshot = _snapshot(regime=regime, m15=_bars(closes, minutes=15, volumes=volumes), h1=h1)
+    return StrategyEvaluator(all_detectors()).evaluate(
+        DetectionContext(snapshot, _book(), _spec(), evaluated_at),
+        situation_hint="volatility_contraction",
+    )
+
+
+def _candidate(opinions, side: Side):
+    return next(item for item in opinions if item.side is side)
+
+
+# ── Structure detector (squeeze + band break + 1h EMA + RSI) ─────────────────
+
+
+def test_long_structure_emits_three_anchors_on_a_squeeze_break() -> None:
+    detection = VolatilityContractionStructureDetector().evaluate(
+        _context(_long_closes(), _vols(), _RISING_H1)
+    )
+
+    assert detection is not None
+    assert detection.side is Side.LONG
+    assert tuple(anchor.kind for anchor in detection.micro_anchors) == (
+        AnchorKind.BOLLINGER_ENVELOPE,
+        AnchorKind.IMPULSE_LEG,
+        AnchorKind.PRIOR_STOP,
+    )
+    assert detection.facts["band_window_excludes_trigger"] is True
+    assert detection.facts["current_bandwidth"] < 0.55 * detection.facts["avg_bandwidth"]
+    assert detection.facts["trigger_close"] > detection.facts["bb_upper"]
+    # legacy SL = max(recent_low, close - 1.5*ATR, BB middle) → the band mid here.
+    assert detection.facts["structural_stop"] == pytest.approx(detection.facts["bb_middle"])
+
+
+def test_short_structure_is_the_mirror() -> None:
+    detection = VolatilityContractionStructureDetector().evaluate(
+        _context(_short_closes(), _vols(), _FALLING_H1)
+    )
+
+    assert detection is not None
+    assert detection.side is Side.SHORT
+    assert detection.facts["trigger_close"] < detection.facts["bb_lower"]
+
+
+def test_without_a_squeeze_the_structure_does_not_fire() -> None:
+    # Persistently volatile closes never contract below 0.55x the history mean.
+    volatile_only = [100.0 + (1.6 if index % 2 else -1.6) for index in range(44)] + [104.0]
+    assert VolatilityContractionStructureDetector().evaluate(
+        _context(volatile_only, _vols(), _RISING_H1)
+    ) is None
+
+
+def test_break_that_stays_inside_the_band_does_not_fire() -> None:
+    # trigger close 100.02 < band upper (~100.06): no closed band break.
+    inside = _VOLATILE + _TIGHT + [100.02]
+    assert VolatilityContractionStructureDetector().evaluate(
+        _context(inside, _vols(), _RISING_H1)
+    ) is None
+
+
+def test_break_against_the_1h_ema_bias_does_not_fire() -> None:
+    # Upward band break but a bearish 1h EMA bias — legacy trend_bull gate fails.
+    assert VolatilityContractionStructureDetector().evaluate(
+        _context(_long_closes(), _vols(), _FALLING_H1)
+    ) is None
+
+
+def test_exhausted_rsi_rejects_the_long_break() -> None:
+    # Fixture RSI14 == 55.9; a 40 ceiling reproduces the legacy overbought veto.
+    tight_spec = _spec(bm2_rsi_long_max=40.0)
+    assert VolatilityContractionStructureDetector().evaluate(
+        _context(_long_closes(), _vols(), _RISING_H1, spec=tight_spec)
+    ) is None
+
+
+# ── Flow detector (prior-window relative volume) ─────────────────────────────
+
+
+def test_flow_requires_prior_window_volume_expansion() -> None:
+    strong = VolatilityContractionFlowDetector().evaluate(
+        _context(_long_closes(), _vols(320.0), _RISING_H1)
+    )
+    assert strong is not None
+    assert strong.side is Side.LONG
+    assert strong.facts["volume_baseline_excludes_trigger"] is True
+    assert strong.facts["rvol"] == pytest.approx(3.2)
+
+    # 120 < 1.5 * 100 baseline → no expansion.
+    assert VolatilityContractionFlowDetector().evaluate(
+        _context(_long_closes(), _vols(120.0), _RISING_H1)
+    ) is None
+
+
+@pytest.mark.parametrize(
+    "detector",
+    (VolatilityContractionStructureDetector(), VolatilityContractionFlowDetector()),
+)
+def test_blocked_overlay_and_unsupported_regime_fail_closed(detector) -> None:
+    for overlay in MarketOverlay:
+        assert detector.evaluate(
+            _context(_long_closes(), _vols(), _RISING_H1, overlay=overlay)
+        ) is None
+    # UNKNOWN stays fail-closed; TREND is now allowed — direction is owned by the
+    # 1h EMA alignment, so the same long setup fires there (session_20260718 s21).
+    assert detector.evaluate(
+        _context(_long_closes(), _vols(), _RISING_H1, regime=MarketRegime.UNKNOWN)
+    ) is None
+    assert detector.evaluate(
+        _context(_long_closes(), _vols(), _RISING_H1, regime=MarketRegime.TREND)
+    ) is not None
+
+
+# ── Confluence + blueprint geometry ──────────────────────────────────────────
+
+
+def test_long_opinion_requires_both_squeeze_and_volume_and_materializes() -> None:
+    opinion = _candidate(_opinions(_long_closes(), _vols(), _RISING_H1), Side.LONG)
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    assert {item.detector_id for item in opinion.detections} == {
+        "bm2_squeeze_breakout_structure",
+        "bm2_squeeze_volume_expansion",
+    }
+
+    snapshot = _snapshot(regime=MarketRegime.RANGE, m15=_bars(_long_closes(), minutes=15, volumes=_vols()), h1=_RISING_H1)
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate.invalidation.boundary == pytest.approx(100.0)
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.invalidation.noise_buffer == 0.0
+    assert candidate.legs[0].band.high < candidate.payoff.targets[0].band.low
+    assert candidate.payoff.targets[0].anchor_id == "resistance-110"
+    assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
+
+
+def test_weak_volume_break_abstains() -> None:
+    opinion = _candidate(_opinions(_long_closes(), _vols(120.0), _RISING_H1), Side.LONG)
+    assert opinion.disposition is OpinionDisposition.ABSTAIN
+    assert "missing_required_evidence" in opinion.disqualifiers
+
+
+def test_short_blueprint_is_the_geometric_mirror() -> None:
+    opinion = _candidate(_opinions(_short_closes(), _vols(), _FALLING_H1), Side.SHORT)
+    snapshot = _snapshot(regime=MarketRegime.RANGE, m15=_bars(_short_closes(), minutes=15, volumes=_vols()), h1=_FALLING_H1)
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+    # entry.low is the 98.8 break close, so the only support below it is the deep one.
+    assert candidate.payoff.targets[0].anchor_id == "support-deep"
+
+
+def test_stale_frame_fails_closed() -> None:
+    opinions = _opinions(_long_closes(), _vols(), _RISING_H1, evaluated_at=NOW + timedelta(hours=2))
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+
+
+# ── Shared organ math (pattern_primitives) ───────────────────────────────────
+
+
+def test_bollinger_bands_uses_population_std_like_the_legacy_engine() -> None:
+    closes = [100.0 + (0.06 if index % 2 else -0.06) for index in range(28)] + [98.6, 101.2]
+    band = bollinger_bands(closes, 20, 2.0)
+    window = closes[-20:]
+    middle = sum(window) / 20
+    variance = sum((value - middle) ** 2 for value in window) / 20  # population (÷N)
+    std = math.sqrt(variance)
+    assert band.middle == pytest.approx(middle)
+    assert band.lower == pytest.approx(middle - 2.0 * std)
+    assert band.upper == pytest.approx(middle + 2.0 * std)
+    assert band.bandwidth == pytest.approx((band.upper - band.lower) / middle)
+
+
+def test_bollinger_bands_matches_the_l4_local_single_point_copy() -> None:
+    closes = [100.0 + math.sin(index * 0.3) for index in range(40)]
+    band = bollinger_bands(closes, 20, 2.0)
+    l4 = _l4_bollinger(closes, 20, 2.0)  # unchanged local copy (population std)
+    assert band.lower == pytest.approx(l4.low)
+    assert band.middle == pytest.approx(l4.mid)
+    assert band.upper == pytest.approx(l4.high)
+
+
+def test_bandwidth_series_last_equals_the_full_window_band() -> None:
+    closes = [100.0 + math.sin(index * 0.4) for index in range(60)]
+    series = bollinger_bandwidth_series(closes, 20, 2.0, 6)
+    assert len(series) == 6
+    assert series[-1] == pytest.approx(bollinger_bands(closes, 20, 2.0).bandwidth)
+    assert bollinger_bandwidth_series(closes, 20, 2.0, 42) is None  # needs period+count-1
+
+
+def test_prior_window_mean_volume_excludes_the_trigger_and_skips_zero_bars() -> None:
+    series = _bars([100.0] * 6, minutes=15, volumes=[10.0, 20.0, 30.0, 0.0, 40.0, 999.0])
+    # window = last 3 before trigger = [30, 0, 40] → skip 0 → (30+40)/2
+    assert prior_window_mean_volume(series, 3) == pytest.approx(35.0)
+    assert prior_window_mean_volume(series, 6) is None  # needs period+1 bars
+    # Distinct from median_volume (whole window incl. trigger).
+    assert median_volume(series) != prior_window_mean_volume(series, 3)
+
+
+# ── Arsenal wiring ───────────────────────────────────────────────────────────
+
+
+def test_bm2_is_a_discovered_active_weapon_with_a_registered_blueprint() -> None:
+    registry = assembly().strategy_registry
+    assert "BM2_vol_contraction_scalp" in {spec.strategy_id for spec in registry.active_specs}
+    spec = registry.require("BM2_vol_contraction_scalp")
+    assert spec.detector_ids == (
+        "bm2_squeeze_breakout_structure",
+        "bm2_squeeze_volume_expansion",
+    )
+    assert spec.allowed_regimes == frozenset(
+        {MarketRegime.RANGE, MarketRegime.TRANSITION, MarketRegime.TREND}
+    )
+    blueprint = assembly().blueprint_registry.require_exact(
+        "BM2_vol_contraction_scalp", spec.blueprint_id
+    )
+    assert blueprint.supported_sides == frozenset({Side.LONG, Side.SHORT})
+    assert WEAPON.strategy_id == "BM2_vol_contraction_scalp"
+    assert SPEC.style == "scalp"
+
+
+def test_bm2_detectors_declare_factual_anchor_kinds() -> None:
+    assert VolatilityContractionStructureDetector.produced_anchor_kinds == frozenset(
+        {"bollinger_envelope", "impulse_leg", "prior_stop"}
+    )
+    assert VolatilityContractionFlowDetector.produced_anchor_kinds == frozenset()

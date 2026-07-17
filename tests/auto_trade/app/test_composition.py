@@ -16,7 +16,9 @@ WEAPONS_ROOT = SOURCE_ROOT / "weapons"
 ACTIVE_IDS = frozenset(
     {
         "A_pullback_swing",
+        "A5_htf_day_pullback",
         "B_breakout_day",
+        "BM2_vol_contraction_scalp",
         "S_sweep_reversal_swing",
         "L1_fvg_reclaim_day",
         "L3_trendline_bounce_day",

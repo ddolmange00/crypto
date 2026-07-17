@@ -1,0 +1,87 @@
+"""Manifest for the active BM2_vol_contraction_scalp weapon."""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+
+from .blueprint import VolatilityContractionScalpBlueprint
+from .detectors import (
+    VolatilityContractionFlowDetector,
+    VolatilityContractionStructureDetector,
+)
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="BM2_vol_contraction_scalp",
+    label="Bollinger squeeze breakout scalp",
+    family="momentum_burst",
+    style="scalp",
+    detector_ids=("bm2_squeeze_breakout_structure", "bm2_squeeze_volume_expansion"),
+    blueprint_id="BM2_VOL_CONTRACTION_SCALP_V1",
+    required_evidence=frozenset(
+        {EvidenceGroup.STRUCTURE, EvidenceGroup.VOLUME_FLOW}
+    ),
+    state=StrategyState.ACTIVE,
+    # Legacy volatility_contraction.py carries no regime gate; direction is owned
+    # by the detector's 1h EMA20/50 alignment. Excluding TREND contradicted the
+    # long trigger's EMA20>EMA50 requirement (§3-J latent coupling), so
+    # {RANGE, TRANSITION, TREND} is allowed and only UNKNOWN stays fail-closed
+    # (session_20260718 slice21 lead call).
+    allowed_regimes=frozenset(
+        {MarketRegime.RANGE, MarketRegime.TRANSITION, MarketRegime.TREND}
+    ),
+    candle_requirements=(
+        CandleRequirement(
+            Timeframe.M15,
+            45,  # legacy minimum (volatility_contraction.py:120)
+            900.0,
+            GapPolicy.REJECT,
+            lookback_parameter="bm2_lookback_bars_15m",
+        ),
+        CandleRequirement(
+            Timeframe.H1,
+            52,  # legacy minimum (volatility_contraction.py:120); EMA50 seed
+            3600.0,
+            GapPolicy.REJECT,
+        ),
+    ),
+    parameters={
+        "bm2_lookback_bars_15m": 45.0,
+        "bm2_bb_period": 20.0,  # legacy _BB_PERIOD (:48)
+        "bm2_bb_num_std": 2.0,  # legacy _BB_STD_MULT (:49)
+        "bm2_squeeze_lookback": 20.0,  # legacy _bb_squeeze lookback (:82)
+        "bm2_squeeze_ratio": 0.55,  # legacy _SQUEEZE_RATIO (:51)
+        "bm2_volume_baseline_bars": 20.0,  # legacy _avg_volume period (:103)
+        "bm2_volume_mult": 1.5,  # legacy _VOL_MULT (:52)
+        "bm2_rsi_period": 14.0,  # legacy calc_rsi(closes, 14) (:147)
+        "bm2_rsi_long_max": 78.0,  # legacy _RSI_LONG_MAX (:53)
+        "bm2_rsi_short_min": 22.0,  # legacy _RSI_SHORT_MIN (:54)
+        "bm2_ema_fast_1h": 20.0,  # legacy ema_series(closes_1h, 20) (:151)
+        "bm2_ema_slow_1h": 50.0,  # legacy ema_series(closes_1h, 50) (:152)
+        "bm2_h1_history": 52.0,
+        "bm2_atr_period": 14.0,  # legacy wilder_atr(..., 14) (:156)
+        # legacy per-symbol dict (:41-46) collapses to the missing-symbol default
+        # 1.5; per-symbol divergence is calibration, not expressible as str->float.
+        "bm2_atr_sl_mult": 1.5,
+        "bm2_detection_ttl_bars": 3.0,
+        "bm2_structure_reliability": 0.60,
+        "bm2_flow_reliability": 0.62,
+        "max_frame_age_seconds": 900.0,
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(
+        VolatilityContractionStructureDetector(),
+        VolatilityContractionFlowDetector(),
+    ),
+    blueprint=VolatilityContractionScalpBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]

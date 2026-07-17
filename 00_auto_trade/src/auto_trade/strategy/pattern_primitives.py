@@ -309,6 +309,150 @@ def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
     return 100.0 - 100.0 / (1.0 + ratio)
 
 
+@dataclass(frozen=True)
+class BollingerBands:
+    """Population-standard-deviation Bollinger band snapshot on a closed window.
+
+    Parity organ for the legacy squeeze engine's ``_bollinger_bands``
+    (``trade/strategy/engines/volatility_contraction.py:67-79``): ``middle`` is the
+    simple mean of the last ``period`` closes and the deviation is the *population*
+    standard deviation (variance divided by ``period``, not ``period - 1``).
+    ``bandwidth`` is the normalized band span ``(upper - lower) / middle``. The
+    legacy engine stored ``4 * num_std * std / middle`` (twice this normalized
+    span); because the squeeze test is a scale-invariant ratio (``current <
+    ratio * mean(history)``) the judgment is identical under either constant, so
+    this organ keeps the mathematically clean normalized span (documented
+    divergence, no behavior change). Distinct from the L4 weapon's local
+    ``_bollinger`` (single-point ``AnchorBand``): L4 keeps its own copy for now;
+    folding it onto this organ is a follow-up.
+    """
+
+    lower: float
+    middle: float
+    upper: float
+    bandwidth: float
+
+    def __post_init__(self) -> None:
+        for name in ("lower", "middle", "upper", "bandwidth"):
+            _finite(getattr(self, name), name)
+        if not 0 < self.lower <= self.middle <= self.upper:
+            raise ValueError("bollinger band must satisfy 0 < lower <= middle <= upper")
+        if self.bandwidth < 0:
+            raise ValueError("bollinger bandwidth must be non-negative")
+
+
+def _bollinger_period(period: int) -> None:
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("bollinger period must be an integer of at least two")
+
+
+def _bollinger_num_std(num_std: float) -> None:
+    if not math.isfinite(num_std) or num_std <= 0:
+        raise ValueError("bollinger num_std must be finite and positive")
+
+
+def _bollinger_moments(window: Tuple[float, ...]) -> Optional[Tuple[float, float]]:
+    middle = sum(window) / len(window)
+    if not math.isfinite(middle) or middle <= 0:
+        return None
+    variance = sum((value - middle) ** 2 for value in window) / len(window)
+    if variance < 0:
+        variance = 0.0
+    std = math.sqrt(variance)
+    return middle, std
+
+
+def bollinger_bands(
+    closes: Sequence[float], period: int, num_std: float
+) -> Optional[BollingerBands]:
+    """Population-std Bollinger band over the last ``period`` closes.
+
+    Returns ``None`` when there are fewer than ``period`` closes or the band is
+    not finite/positive (a positive lower band is required to form a valid
+    breakout reference).
+    """
+    _bollinger_period(period)
+    _bollinger_num_std(num_std)
+    if len(closes) < period:
+        return None
+    moments = _bollinger_moments(tuple(closes[-period:]))
+    if moments is None:
+        return None
+    middle, std = moments
+    lower = middle - num_std * std
+    upper = middle + num_std * std
+    bandwidth = (upper - lower) / middle
+    if lower <= 0 or not all(math.isfinite(value) for value in (lower, upper, bandwidth)):
+        return None
+    return BollingerBands(lower, middle, upper, bandwidth)
+
+
+def bollinger_bandwidth_series(
+    closes: Sequence[float], period: int, num_std: float, count: int
+) -> Optional[Tuple[float, ...]]:
+    """The ``count`` most recent rolling normalized Bollinger bandwidths.
+
+    ``bandwidth_k`` is ``2 * num_std * std / middle`` over
+    ``closes[end - period:end]`` for ``end`` advancing across the final ``count``
+    closes (the last element uses the full ``closes`` window). Used for the legacy
+    squeeze ratio, where the current bandwidth is compared to the mean of the
+    preceding history; unlike :func:`bollinger_bands` this needs only ``middle > 0``
+    (a negative lower band still yields a valid span). ``None`` when there are
+    fewer than ``period + count - 1`` closes or a window mean is non-positive.
+    """
+    _bollinger_period(period)
+    _bollinger_num_std(num_std)
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError("bandwidth series count must be a positive integer")
+    total = len(closes)
+    if total < period + count - 1:
+        return None
+    widths = []
+    for offset in range(count):
+        end = total - count + 1 + offset
+        moments = _bollinger_moments(tuple(closes[end - period:end]))
+        if moments is None:
+            return None
+        middle, std = moments
+        widths.append(2.0 * num_std * std / middle)
+    return tuple(widths)
+
+
+def prior_window_mean_volume(
+    series: Sequence[CandleBar], period: int
+) -> Optional[float]:
+    """Mean volume of the ``period`` closed bars immediately *before* the trigger.
+
+    The trigger (last) bar is excluded by convention — a deliberate V3
+    normalisation, not a byte-parity port. Excluding the burst bar stops it from
+    inflating its own baseline (self-reference removed), giving a causal, standard
+    relative-volume denominator; zero-volume bars are dropped. The window boundary
+    matches ``multi_tf/_common.py::average_volume`` (:55-65), the sole parity
+    source.
+
+    This deliberately diverges from the legacy ``volatility_contraction.py``
+    ``_avg_volume`` (:103-104), which averaged ``candles[-20:]`` with the trigger
+    folded into the baseline. Net effect vs that legacy baseline: the
+    volume-expansion gate is slightly *looser* here — a large break bar raised the
+    legacy baseline along with itself, whereas excluding it keeps the baseline
+    flat, so the same trigger volume clears the ``vol_mult`` multiple more easily.
+
+    Deliberately distinct from ``strategy.primitives.median_volume`` (median over
+    the *whole* window, trigger included); existing ``median_volume`` consumers
+    are unchanged (no dual-sourcing). ``None`` when there are fewer than
+    ``period + 1`` bars or the prior window carries no positive-volume bar.
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 1:
+        raise ValueError("prior-window volume period must be a positive integer")
+    if len(series) < period + 1:
+        return None
+    window = tuple(series[-1 - period:-1])
+    volumes = [bar.volume for bar in window if bar.volume > 0]
+    if not volumes:
+        return None
+    return sum(volumes) / len(volumes)
+
+
 def vwap_sigma_band(
     series: Sequence[CandleBar], deviations: float
 ) -> Optional[Tuple[float, float, float]]:
@@ -519,15 +663,19 @@ def pattern_config_fingerprint(parameters: Mapping[str, float], names: Sequence[
 
 
 __all__ = [
+    "BollingerBands",
     "PatternGeometry",
     "PatternLine",
     "PatternLineRole",
     "PatternPivot",
     "PatternPivotKind",
+    "bollinger_bands",
+    "bollinger_bandwidth_series",
     "directional_reversal_pattern",
     "fit_pattern_line",
     "pattern_apex_index",
     "pattern_config_fingerprint",
+    "prior_window_mean_volume",
     "right_confirmed_pivots",
     "vwap_sigma_band",
     "wilder_adx",

@@ -1,0 +1,228 @@
+"""A5_htf_day_pullback — closed-bar HTF pullback continuation weapon.
+
+Fixture indicator values are probed (session_20260718 slice21): on the flat-104
+15m base the trigger-excluded EMA20 == 104.0, prior ATR14 == 1.0, so the long
+pullback has proximity 0.0 and the 106.0 trigger breaks prev.high (104.5) by
+1.5 ATR; the swing stop = min(prev.low, trigger.low) 103.5 - 0.5*ATR = 103.0.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
+from auto_trade.weapons.A5_htf_day_pullback.detectors import (
+    HtfDayPullbackStructureDetector,
+    HtfTrendAlignmentDetector,
+)
+from auto_trade.weapons.A5_htf_day_pullback.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
+from tests.auto_trade.weapon_fixtures import (
+    activated_spec,
+    all_blueprints,
+    all_detectors,
+    assembly,
+)
+
+
+_RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)  # ema20 > ema50
+_FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)  # ema20 < ema50
+
+
+def _context(m15, h1, *, regime=MarketRegime.TREND, overlay=None) -> DetectionContext:
+    from dataclasses import replace
+
+    snapshot = _snapshot(regime=regime, m15=m15, h1=h1)
+    conditions = replace(
+        snapshot.market_conditions,
+        overlays=frozenset(() if overlay is None else {overlay}),
+    )
+    snapshot = replace(snapshot, market_conditions=conditions)
+    return DetectionContext(snapshot, _book(), activated_spec("A5_htf_day_pullback"), NOW)
+
+
+def _opinions(m15, h1, *, regime=MarketRegime.TREND, evaluated_at=NOW):
+    snapshot = _snapshot(regime=regime, m15=m15, h1=h1)
+    return StrategyEvaluator(all_detectors()).evaluate(
+        DetectionContext(snapshot, _book(), activated_spec("A5_htf_day_pullback"), evaluated_at),
+        situation_hint="htf_day_pullback",
+    )
+
+
+def _candidate(opinions, side: Side):
+    return next(item for item in opinions if item.side is side)
+
+
+def _long_m15():
+    # flat 104 base, bar[-2] on the EMA20 mean, trigger closes above prev.high.
+    return _bars([104.0] * 28 + [104.0, 106.0], minutes=15)
+
+
+def _short_m15():
+    return _bars([104.0] * 28 + [104.0, 102.0], minutes=15)
+
+
+# ── Structure + trend detectors ──────────────────────────────────────────────
+
+
+def test_long_structure_emits_body_and_stop_anchors_after_pullback_break() -> None:
+    detection = HtfDayPullbackStructureDetector().evaluate(_context(_long_m15(), _RISING_H1))
+
+    assert detection is not None
+    assert detection.side is Side.LONG
+    assert tuple(anchor.kind for anchor in detection.micro_anchors) == (
+        AnchorKind.IMPULSE_LEG,
+        AnchorKind.PRIOR_STOP,
+    )
+    assert detection.facts["band_window_excludes_trigger"] is True
+    assert detection.facts["pullback_proximity"] == pytest.approx(0.0)
+    assert detection.facts["ema20_15m"] == pytest.approx(104.0)
+    # legacy SL = min(prev.low, last.low) - 0.5*ATR = 103.5 - 0.5*1.0
+    stop = detection.micro_anchors[1]
+    assert stop.band.mid == pytest.approx(103.5)
+    assert stop.band.low == pytest.approx(103.0)
+
+
+def test_short_structure_is_the_mirror() -> None:
+    detection = HtfDayPullbackStructureDetector().evaluate(_context(_short_m15(), _FALLING_H1))
+
+    assert detection is not None
+    assert detection.side is Side.SHORT
+    # legacy SL = max(prev.high, last.high) + 0.5*ATR = 104.5 + 0.5*1.0
+    stop = detection.micro_anchors[1]
+    assert stop.band.mid == pytest.approx(104.5)
+    assert stop.band.high == pytest.approx(105.0)
+
+
+def test_pullback_beyond_tolerance_does_not_fire() -> None:
+    # bar[-2] pushed to 108 (proximity > 1.0% of the ~104 EMA20 mean).
+    far = _bars([104.0] * 28 + [108.0, 109.0], minutes=15)
+    assert HtfDayPullbackStructureDetector().evaluate(_context(far, _RISING_H1)) is None
+
+
+def test_trigger_that_does_not_break_prior_high_does_not_fire() -> None:
+    # trigger close 104.2 < prev.high 104.5 — no closed break of the prior extreme.
+    no_break = _bars([104.0] * 28 + [104.0, 104.2], minutes=15)
+    assert HtfDayPullbackStructureDetector().evaluate(_context(no_break, _RISING_H1)) is None
+
+
+def test_trend_detector_reads_the_1h_ema_bias() -> None:
+    up = HtfTrendAlignmentDetector().evaluate(_context(_long_m15(), _RISING_H1))
+    down = HtfTrendAlignmentDetector().evaluate(_context(_long_m15(), _FALLING_H1))
+    assert up is not None and up.side is Side.LONG
+    assert down is not None and down.side is Side.SHORT
+    assert up.facts["ema_fast_1h"] > up.facts["ema_slow_1h"]
+
+
+@pytest.mark.parametrize(
+    "detector",
+    (HtfDayPullbackStructureDetector(), HtfTrendAlignmentDetector()),
+)
+def test_blocked_overlay_and_unsupported_regime_fail_closed(detector) -> None:
+    for overlay in MarketOverlay:
+        assert detector.evaluate(_context(_long_m15(), _RISING_H1, overlay=overlay)) is None
+    assert detector.evaluate(_context(_long_m15(), _RISING_H1, regime=MarketRegime.RANGE)) is None
+
+
+# ── Confluence (both evidence groups required, side must agree) ───────────────
+
+
+def test_aligned_long_opinion_is_a_candidate_with_both_evidence_groups() -> None:
+    opinion = _candidate(_opinions(_long_m15(), _RISING_H1), Side.LONG)
+
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    assert opinion.blueprint_id == "A5_HTF_DAY_PULLBACK_V1"
+    assert {item.detector_id for item in opinion.detections} == {
+        "a5_pullback_breakout_structure",
+        "a5_htf_trend_alignment",
+    }
+
+
+def test_15m_break_against_the_1h_bias_abstains() -> None:
+    # 15m breaks long but the 1h EMA bias is bearish → the long side is missing
+    # trend evidence and the short side is missing structure evidence.
+    opinions = _opinions(_long_m15(), _FALLING_H1)
+    long_opinion = _candidate(opinions, Side.LONG)
+    assert long_opinion.disposition is OpinionDisposition.ABSTAIN
+    assert "missing_required_evidence" in long_opinion.disqualifiers
+
+
+def test_stale_frame_fails_closed() -> None:
+    opinions = _opinions(_long_m15(), _RISING_H1, evaluated_at=NOW + timedelta(hours=2))
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+
+
+# ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
+
+
+def test_long_blueprint_targets_the_nearest_structure_above_entry() -> None:
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=_long_m15(), h1=_RISING_H1)
+    opinion = _candidate(_opinions(_long_m15(), _RISING_H1), Side.LONG)
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert len(candidate.legs) == 1
+    assert candidate.invalidation.boundary == pytest.approx(103.0)
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.invalidation.noise_buffer == pytest.approx(0.5)  # 0.5*ATR
+    assert candidate.legs[0].band.high < candidate.payoff.targets[0].band.low
+    assert candidate.payoff.targets[0].anchor_id == "resistance-110"
+    assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
+
+
+def test_short_blueprint_is_the_geometric_mirror() -> None:
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=_short_m15(), h1=_FALLING_H1)
+    opinion = _candidate(_opinions(_short_m15(), _FALLING_H1), Side.SHORT)
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+    assert candidate.payoff.targets[0].anchor_id == "support-100"
+
+
+def test_blueprint_defers_outside_supported_regimes() -> None:
+    from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+
+    opinion = _candidate(_opinions(_long_m15(), _RISING_H1), Side.LONG)
+    ranging = _snapshot(regime=MarketRegime.RANGE, m15=_long_m15(), h1=_RISING_H1)
+    with pytest.raises(BlueprintCannotMaterialize) as exc_info:
+        all_blueprints().require("A5_HTF_DAY_PULLBACK_V1").materialize(opinion, _book(), ranging)
+    assert "regime" in str(exc_info.value)
+
+
+# ── Arsenal wiring ───────────────────────────────────────────────────────────
+
+
+def test_a5_is_a_discovered_active_weapon_with_a_registered_blueprint() -> None:
+    registry = assembly().strategy_registry
+    assert "A5_htf_day_pullback" in {spec.strategy_id for spec in registry.active_specs}
+    spec = registry.require("A5_htf_day_pullback")
+    assert spec.detector_ids == (
+        "a5_pullback_breakout_structure",
+        "a5_htf_trend_alignment",
+    )
+    assert spec.allowed_regimes == frozenset(
+        {MarketRegime.TREND, MarketRegime.TRANSITION}
+    )
+    blueprint = assembly().blueprint_registry.require_exact(
+        "A5_htf_day_pullback", spec.blueprint_id
+    )
+    assert blueprint.supported_sides == frozenset({Side.LONG, Side.SHORT})
+    assert WEAPON.strategy_id == "A5_htf_day_pullback"
+    assert SPEC.style == "day"
+
+
+def test_a5_detectors_declare_factual_anchor_kinds() -> None:
+    assert HtfDayPullbackStructureDetector.produced_anchor_kinds == frozenset(
+        {"impulse_leg", "prior_stop"}
+    )
+    assert HtfTrendAlignmentDetector.produced_anchor_kinds == frozenset()

@@ -1,0 +1,450 @@
+"""Closed-bar evidence for BM2_vol_contraction_scalp (BB squeeze breakout).
+
+Parity port of the legacy ``volatility_contraction.py`` engine: a Bollinger-band
+squeeze (current bandwidth < 0.55 x the prior 20-window mean) that resolves with
+a closed 15m break of the band, confirmed by an expanding relative volume, a
+non-exhausted RSI, and a 1h EMA20/50 alignment in the break direction. Two
+detectors emit one opinion — the STRUCTURE detector owns the squeeze/break
+geometry (BOLLINGER_ENVELOPE + IMPULSE_LEG + PRIOR_STOP anchors) and the RSI
+filter, the VOLUME_FLOW detector owns the prior-window volume expansion.
+Confluence requires both to agree on side. Bollinger bands, bandwidth history and
+the ATR are computed on the prior (trigger-excluded) window (RF1 closed-bar
+doctrine); the legacy engine folded the trigger into its band, bandwidth history
+and volume baseline, a documented parity difference (session_20260718 note 4).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import ClassVar, Optional, Tuple
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
+from auto_trade.strategy.models import (
+    AnchorBand,
+    AnchorKind,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+)
+from auto_trade.strategy.pattern_primitives import (
+    BollingerBands,
+    bollinger_bands,
+    bollinger_bandwidth_series,
+    prior_window_mean_volume,
+    wilder_atr,
+    wilder_rsi,
+)
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    ema,
+    integer_parameter,
+    parameter,
+    usable,
+)
+
+
+_STRATEGY = "BM2_vol_contraction_scalp"
+# Legacy volatility_contraction.py has no regime gate; direction is owned by the
+# detector's 1h EMA20/50 alignment, so {RANGE, TRANSITION, TREND} is allowed and
+# only UNKNOWN stays fail-closed (session_20260718 slice21 lead; §3-J: excluding
+# TREND contradicted the long trigger's EMA20>EMA50 requirement).
+_ALLOWED_REGIMES = frozenset(
+    {MarketRegime.RANGE, MarketRegime.TRANSITION, MarketRegime.TREND}
+)
+_BLOCKED_OVERLAYS = frozenset(MarketOverlay)
+_ANCHOR_KINDS = frozenset(
+    {
+        AnchorKind.BOLLINGER_ENVELOPE.value,
+        AnchorKind.IMPULSE_LEG.value,
+        AnchorKind.PRIOR_STOP.value,
+    }
+)
+
+
+@dataclass(frozen=True)
+class _Config:
+    lookback_bars_15m: int
+    bb_period: int
+    bb_num_std: float
+    squeeze_lookback: int
+    squeeze_ratio: float
+    vol_period: int
+    vol_mult: float
+    rsi_period: int
+    rsi_long_max: float
+    rsi_short_min: float
+    ema_fast_1h: int
+    ema_slow_1h: int
+    h1_history: int
+    atr_period: int
+    sl_mult: float
+    ttl_bars: int
+    structure_reliability: float
+    flow_reliability: float
+    max_frame_age_seconds: float
+
+
+@dataclass(frozen=True)
+class _Setup:
+    bars: Tuple[CandleBar, ...]
+    prior: Tuple[CandleBar, ...]
+    trigger: CandleBar
+    band: BollingerBands
+    side: Side
+    ema_fast_1h: float
+    ema_slow_1h: float
+    atr: float
+    current_bandwidth: float
+    avg_bandwidth: float
+    expires_at: object
+
+
+def _config(context: DetectionContext) -> _Config:
+    config = _Config(
+        lookback_bars_15m=integer_parameter(
+            context, "bm2_lookback_bars_15m", 45, lower=41, upper=1000
+        ),
+        bb_period=integer_parameter(context, "bm2_bb_period", 20, lower=5, upper=100),
+        bb_num_std=parameter(context, "bm2_bb_num_std", 2.0, lower=0.5, upper=5.0),
+        squeeze_lookback=integer_parameter(
+            context, "bm2_squeeze_lookback", 20, lower=2, upper=200
+        ),
+        squeeze_ratio=parameter(context, "bm2_squeeze_ratio", 0.55, lower=0.0, upper=1.0),
+        vol_period=integer_parameter(context, "bm2_volume_baseline_bars", 20, lower=2, upper=200),
+        vol_mult=parameter(context, "bm2_volume_mult", 1.5, lower=1.0, upper=20.0),
+        rsi_period=integer_parameter(context, "bm2_rsi_period", 14, lower=2, upper=100),
+        rsi_long_max=parameter(
+            context, "bm2_rsi_long_max", 78.0, lower=0.0, upper=100.0, lower_inclusive=True
+        ),
+        rsi_short_min=parameter(
+            context, "bm2_rsi_short_min", 22.0, lower=0.0, upper=100.0, lower_inclusive=True
+        ),
+        ema_fast_1h=integer_parameter(context, "bm2_ema_fast_1h", 20, lower=2, upper=100),
+        ema_slow_1h=integer_parameter(context, "bm2_ema_slow_1h", 50, lower=3, upper=250),
+        h1_history=integer_parameter(context, "bm2_h1_history", 52, lower=50, upper=1000),
+        atr_period=integer_parameter(context, "bm2_atr_period", 14, lower=2, upper=100),
+        sl_mult=parameter(context, "bm2_atr_sl_mult", 1.5, lower=0.0, upper=10.0),
+        ttl_bars=integer_parameter(context, "bm2_detection_ttl_bars", 3, lower=1, upper=48),
+        structure_reliability=parameter(
+            context, "bm2_structure_reliability", 0.60, lower=0.0, upper=1.0
+        ),
+        flow_reliability=parameter(context, "bm2_flow_reliability", 0.62, lower=0.0, upper=1.0),
+        max_frame_age_seconds=parameter(
+            context, "max_frame_age_seconds", 900.0, lower=0.0, upper=3600.0
+        ),
+    )
+    if config.ema_fast_1h >= config.ema_slow_1h:
+        raise DetectorConfigurationError("bm2 1h EMA periods must be ordered")
+    if not 0 < config.rsi_short_min < config.rsi_long_max < 100:
+        raise DetectorConfigurationError("bm2 RSI thresholds must be ordered")
+    required_m15 = max(
+        config.bb_period + config.squeeze_lookback + 1,  # prior window for bandwidth series
+        config.atr_period + 2,
+        config.rsi_period + 1,
+        6,  # recent 5 lows/highs + trigger
+    )
+    if config.lookback_bars_15m < required_m15:
+        raise DetectorConfigurationError("bm2 15m lookback is shorter than configured indicators")
+    if config.h1_history < config.ema_slow_1h:
+        raise DetectorConfigurationError("bm2 1h history is shorter than the slow EMA")
+    return config
+
+
+def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
+    available_m15 = candles(context, Timeframe.M15, config.lookback_bars_15m)
+    available_h1 = candles(context, Timeframe.H1, config.h1_history)
+    if available_m15 is None or available_h1 is None:
+        return None
+    bars = available_m15[-config.lookback_bars_15m:]
+    h1 = available_h1[-config.h1_history:]
+    if len(bars) < config.lookback_bars_15m or len(h1) < config.ema_slow_1h:
+        return None
+    prior, trigger = bars[:-1], bars[-1]
+    prior_closes = tuple(bar.close for bar in prior)
+
+    # BB squeeze on the trigger-excluded prior window.
+    widths = bollinger_bandwidth_series(
+        prior_closes, config.bb_period, config.bb_num_std, config.squeeze_lookback + 1
+    )
+    band = bollinger_bands(prior_closes, config.bb_period, config.bb_num_std)
+    if widths is None or band is None:
+        return None
+    current_bandwidth = widths[-1]
+    history = widths[:-1]
+    avg_bandwidth = sum(history) / len(history)
+    if not (avg_bandwidth > 0 and current_bandwidth < config.squeeze_ratio * avg_bandwidth):
+        return None
+
+    h1_closes = [bar.close for bar in h1]
+    ema_fast = ema(h1_closes, config.ema_fast_1h)
+    ema_slow = ema(h1_closes, config.ema_slow_1h)
+    if not ema_slow > 0:
+        return None
+    atr = wilder_atr(prior, config.atr_period)
+    if atr is None or atr <= 0:
+        return None
+
+    if trigger.close > band.upper and ema_fast > ema_slow:
+        side = Side.LONG
+    elif trigger.close < band.lower and ema_fast < ema_slow:
+        side = Side.SHORT
+    else:
+        return None
+
+    tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
+    expires_at = trigger.close_time + timedelta(seconds=tf_seconds * config.ttl_bars)
+    if expires_at <= context.evaluated_at:
+        return None
+
+    return _Setup(
+        bars=bars,
+        prior=prior,
+        trigger=trigger,
+        band=band,
+        side=side,
+        ema_fast_1h=ema_fast,
+        ema_slow_1h=ema_slow,
+        atr=atr,
+        current_bandwidth=current_bandwidth,
+        avg_bandwidth=avg_bandwidth,
+        expires_at=expires_at,
+    )
+
+
+def _config_fingerprint(config: _Config) -> str:
+    return hashlib.sha256(
+        json.dumps(config.__dict__, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _structural_stop(setup: _Setup, config: _Config) -> Optional[float]:
+    """Legacy volatility_contraction SL (:189-194 long / :238-243 short)."""
+    trigger = setup.trigger
+    last5 = setup.bars[-5:]
+    if setup.side is Side.LONG:
+        recent_low = min(bar.low for bar in last5)
+        sl_atr = trigger.close - config.sl_mult * setup.atr
+        stop = max(recent_low, sl_atr, setup.band.middle)
+        if stop >= trigger.close:
+            stop = trigger.close - config.sl_mult * setup.atr
+        return stop if stop > 0 else None
+    recent_high = max(bar.high for bar in last5)
+    sl_atr = trigger.close + config.sl_mult * setup.atr
+    stop = min(recent_high, sl_atr, setup.band.middle)
+    if stop <= trigger.close:
+        stop = trigger.close + config.sl_mult * setup.atr
+    return stop if stop > 0 else None
+
+
+@dataclass(frozen=True)
+class VolatilityContractionStructureDetector:
+    """Squeeze + closed band break + 1h-EMA alignment + non-exhausted RSI."""
+
+    produced_anchor_kinds: ClassVar[frozenset[str]] = _ANCHOR_KINDS
+    detector_id: str = "bm2_squeeze_breakout_structure"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
+
+    def evaluate(self, context: DetectionContext) -> Optional[SignalDetection]:
+        if context.strategy.strategy_id != self.strategy_id:
+            return None
+        config = _config(context)
+        if not usable(
+            context, regimes=_ALLOWED_REGIMES, max_age_seconds=config.max_frame_age_seconds
+        ):
+            return None
+        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+            return None
+        setup = _setup(context, config)
+        if setup is None:
+            return None
+
+        # RSI on the trigger-included closes: the legacy "not chasing an exhausted
+        # break" filter evaluates the break bar itself (volatility_contraction.py
+        # :147,184-185/234-235). Long rejects >= 78, short rejects <= 22.
+        all_closes = tuple(bar.close for bar in setup.bars)
+        rsi = wilder_rsi(all_closes, config.rsi_period)
+        if rsi is None:
+            return None
+        if setup.side is Side.LONG and rsi >= config.rsi_long_max:
+            return None
+        if setup.side is Side.SHORT and rsi <= config.rsi_short_min:
+            return None
+
+        stop = _structural_stop(setup, config)
+        if stop is None:
+            return None
+        trigger = setup.trigger
+
+        # Entry leg = the break leg from the broken band edge to the trigger close
+        # (a retest toward the broken band, not the full pre-break candle body);
+        # this keeps the structural stop beyond the entry when a wide break bar
+        # straddles the band mid.
+        if setup.side is Side.LONG:
+            broken_level = setup.band.upper
+            leg_band = AnchorBand(
+                broken_level, (broken_level + trigger.close) / 2.0, trigger.close
+            )
+        else:
+            broken_level = setup.band.lower
+            leg_band = AnchorBand(
+                trigger.close, (trigger.close + broken_level) / 2.0, broken_level
+            )
+
+        fingerprint = _config_fingerprint(config)
+        source_id = (
+            f"{context.snapshot.symbol}:bm2-squeeze:"
+            f"{trigger.close_time.isoformat()}:{fingerprint[:16]}"
+        )
+        role = LevelRole.SUPPORT if setup.side is Side.LONG else LevelRole.RESISTANCE
+        window_open = setup.prior[-config.bb_period]
+        envelope_anchor = MicroAnchor(
+            anchor_id=f"{source_id}:env",
+            kind=AnchorKind.BOLLINGER_ENVELOPE,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.NODE,
+            band=AnchorBand(setup.band.lower, setup.band.middle, setup.band.upper),
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source="closed_15m_bollinger_prior_window:trigger_excluded",
+            observed_at=window_open.open_time,
+            confirmed_at=setup.prior[-1].close_time,
+            expires_at=setup.expires_at,
+        )
+        leg_anchor = MicroAnchor(
+            anchor_id=f"{source_id}:leg",
+            kind=AnchorKind.IMPULSE_LEG,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.NODE,
+            band=leg_band,
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source="closed_15m_squeeze_break_leg:band_edge_to_trigger_close",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=setup.expires_at,
+        )
+        stop_anchor = MicroAnchor(
+            anchor_id=f"{source_id}:stop",
+            kind=AnchorKind.PRIOR_STOP,
+            symbol=context.snapshot.symbol,
+            role=role,
+            band=AnchorBand(stop, stop, stop),
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source="legacy_volcon_structural_stop:max_recent_low_atr_bbmid",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=setup.expires_at,
+        )
+        if setup.side is Side.LONG:
+            excursion_atr = (trigger.close - setup.band.upper) / setup.atr
+        else:
+            excursion_atr = (setup.band.lower - trigger.close) / setup.atr
+        squeeze_tightness = clamp01(
+            1.0 - setup.current_bandwidth / (config.squeeze_ratio * setup.avg_bandwidth)
+        )
+        facts = {
+            "event": "closed_15m_bollinger_squeeze_break",
+            "band_window_excludes_trigger": True,
+            "timeframe": Timeframe.M15.value,
+            "config_fingerprint": fingerprint,
+            "bb_lower": setup.band.lower,
+            "bb_middle": setup.band.middle,
+            "bb_upper": setup.band.upper,
+            "current_bandwidth": setup.current_bandwidth,
+            "avg_bandwidth": setup.avg_bandwidth,
+            "squeeze_ratio": config.squeeze_ratio,
+            "rsi": rsi,
+            "ema_fast_1h": setup.ema_fast_1h,
+            "ema_slow_1h": setup.ema_slow_1h,
+            "atr": setup.atr,
+            "structural_stop": stop,
+            "excursion_atr": excursion_atr,
+            "trigger_close": trigger.close,
+            "trigger_close_time": trigger.close_time.isoformat(),
+        }
+        return detection(
+            context,
+            detector_id=self.detector_id,
+            side=setup.side,
+            group=self.evidence_group,
+            strength=clamp01(0.55 + 0.20 * squeeze_tightness + 0.10 * min(max(excursion_atr, 0.0), 1.0)),
+            reliability=config.structure_reliability,
+            facts=facts,
+            reason="closed 15m Bollinger squeeze breaks the band with a 1h-EMA-aligned bias",
+            anchor_id=None,
+            micro_anchors=(envelope_anchor, leg_anchor, stop_anchor),
+            invalidation_hint="a closed 15m bar returns through the structural stop",
+            expires_at=setup.expires_at,
+        )
+
+
+@dataclass(frozen=True)
+class VolatilityContractionFlowDetector:
+    """Prior-window relative-volume expansion on the break bar (>= 1.5x)."""
+
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
+    detector_id: str = "bm2_squeeze_volume_expansion"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.VOLUME_FLOW
+
+    def evaluate(self, context: DetectionContext) -> Optional[SignalDetection]:
+        if context.strategy.strategy_id != self.strategy_id:
+            return None
+        config = _config(context)
+        if not usable(
+            context, regimes=_ALLOWED_REGIMES, max_age_seconds=config.max_frame_age_seconds
+        ):
+            return None
+        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+            return None
+        setup = _setup(context, config)
+        if setup is None:
+            return None
+
+        baseline = prior_window_mean_volume(setup.bars, config.vol_period)
+        if baseline is None or baseline <= 0:
+            return None
+        trigger = setup.trigger
+        if trigger.volume < config.vol_mult * baseline:
+            return None
+        rvol = trigger.volume / baseline
+
+        return detection(
+            context,
+            detector_id=self.detector_id,
+            side=setup.side,
+            group=self.evidence_group,
+            strength=clamp01(0.55 + 0.45 * min((rvol - config.vol_mult) / config.vol_mult, 1.0)),
+            reliability=config.flow_reliability,
+            facts={
+                "event": "closed_15m_squeeze_break_volume_expansion",
+                "volume_baseline": baseline,
+                "volume_baseline_statistic": "prior_window_mean",
+                "volume_baseline_bars": config.vol_period,
+                "volume_baseline_excludes_trigger": True,
+                "trigger_volume": trigger.volume,
+                "rvol": rvol,
+                "volume_mult": config.vol_mult,
+                "trigger_close_time": trigger.close_time.isoformat(),
+            },
+            reason=f"squeeze break volume expanded {rvol:.2f}x above the prior-window baseline",
+            anchor_id=None,
+            invalidation_hint="the squeeze break lacks sustained relative volume",
+            expires_at=setup.expires_at,
+        )
+
+
+__all__ = [
+    "VolatilityContractionFlowDetector",
+    "VolatilityContractionStructureDetector",
+]

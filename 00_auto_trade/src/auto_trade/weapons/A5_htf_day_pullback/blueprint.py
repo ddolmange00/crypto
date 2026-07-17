@@ -1,0 +1,203 @@
+"""S6 geometry for A5_htf_day_pullback closed-bar continuation entries.
+
+The STRUCTURE detector owns the break-leg entry (broken prior extreme -> trigger
+close) and the pullback-swing stop (legacy day_15m_signal.py SL =
+swing_low/high -/+ 0.5·ATR, :150-161); this blueprint places one entry leg on that
+break leg, invalidation at the prior-swing ATR boundary, and one target at the
+nearest structural level in the trend direction (the legacy fixed-R:R target is
+replaced by the LevelBook, per the slice brief). Geometry is fail-closed (04
+contract).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.scenario.blueprint import (
+    AnchorContract,
+    BlueprintCannotMaterialize,
+    ScenarioBlueprint,
+)
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import (
+    AllocationPlan,
+    InvalidationSpec,
+    LegRole,
+    LegSpec,
+    PayoffPlan,
+    PriceBand,
+    ScenarioCandidate,
+    TargetSpec,
+    ThesisPlan,
+    TriggerSpec,
+)
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+_TRIGGER_KEY = ("a5_pullback_breakout_limit", "mark_inside_pullback_breakout_leg")
+_INVALIDATION_RULE = "a5_closed_bar_breaks_pullback_swing"
+_ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
+_RETEST_BARS = 4
+_MAX_HOLDING_BARS = 8
+_TF_SECONDS = 900  # M15 trigger cadence
+
+
+class HtfDayPullbackBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset({_TRIGGER_KEY})
+    declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+
+    def __init__(self) -> None:
+        super().__init__(
+            blueprint_id="A5_HTF_DAY_PULLBACK_V1",
+            version=1,
+            owner_strategy_id="A5_htf_day_pullback",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(
+                all_of=frozenset(
+                    {AnchorKind.IMPULSE_LEG.value, AnchorKind.PRIOR_STOP.value}
+                )
+            ),
+        )
+
+    def materialize(self, opinion, level_book, snapshot):
+        if snapshot.market_conditions.primary_regime not in _ALLOWED_REGIMES:
+            raise BlueprintCannotMaterialize("a5_regime_unsupported", defer=True)
+        leg = require_micro_anchor(opinion, AnchorKind.IMPULSE_LEG)
+        stop = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)
+        if any(
+            anchor.owner_strategy_id != self.owner_strategy_id
+            for anchor in (leg, stop)
+        ):
+            raise BlueprintCannotMaterialize("a5_micro_anchor_owner_mismatch")
+
+        entry = PriceBand(leg.band.low, leg.band.high, leg.band.mid)
+        if opinion.side is Side.LONG:
+            boundary = stop.band.low
+            extreme = stop.band.mid
+            if boundary >= entry.low:
+                raise BlueprintCannotMaterialize("a5_long_stop_invalid")
+        else:
+            boundary = stop.band.high
+            extreme = stop.band.mid
+            if boundary <= entry.high:
+                raise BlueprintCannotMaterialize("a5_short_stop_invalid")
+        noise_buffer = abs(boundary - extreme)
+        if noise_buffer <= 0:
+            raise BlueprintCannotMaterialize("a5_stop_buffer_invalid")
+
+        target = self._select_target(opinion.side, entry, level_book)
+        if target is None:
+            raise BlueprintCannotMaterialize("a5_no_valid_target")
+        target_anchor_id, target_band = target
+
+        created_at = snapshot.captured_at
+        expires_at = min(
+            min(item.expires_at for item in opinion.detections),
+            leg.expires_at,
+            stop.expires_at,
+        )
+        if expires_at <= created_at:
+            raise BlueprintCannotMaterialize("a5_opinion_expired")
+
+        payload = {
+            "blueprint": self.blueprint_id,
+            "version": self.version,
+            "opinion": opinion.opinion_id,
+            "leg": leg.anchor_id,
+            "stop": stop.anchor_id,
+            "target": target_anchor_id,
+            "boundary": boundary,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        legs = (
+            LegSpec(
+                leg_id="leg1",
+                role=LegRole.LEG1,
+                anchor_id=leg.anchor_id,
+                band=entry,
+                trigger=TriggerSpec(
+                    _TRIGGER_KEY[0],
+                    _TRIGGER_KEY[1],
+                    _TF_SECONDS * _RETEST_BARS,
+                    Timeframe.M15.value,
+                    leg.confirmed_at,
+                ),
+                allocation_frac=1.0,
+                on_fail="cancel_scenario",
+            ),
+        )
+        claim = (
+            "a HTF-aligned 15m pullback breaks the prior bar's extreme and "
+            "continues toward the nearest structural level"
+        )
+        return ScenarioCandidate(
+            scenario_id=f"scenario-{digest[:20]}",
+            input_digest=digest,
+            strategy_id=opinion.strategy_id,
+            blueprint_id=self.blueprint_id,
+            blueprint_version=self.version,
+            opinion_id=opinion.opinion_id,
+            frame_id=opinion.frame_id,
+            symbol=opinion.symbol,
+            side=opinion.side,
+            style=opinion.style,
+            created_at=created_at,
+            expires_at=expires_at,
+            legs=legs,
+            invalidation=InvalidationSpec(
+                anchor_id=stop.anchor_id,
+                boundary=boundary,
+                observation_rule=_INVALIDATION_RULE,
+                noise_buffer=noise_buffer,
+            ),
+            payoff=PayoffPlan(
+                (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
+                "structure_trail_while_htf_bias_holds",
+                _TF_SECONDS * _MAX_HOLDING_BARS,
+            ),
+            allocation=AllocationPlan(
+                {LegRole.LEG1: 1.0},
+                0.0,
+                "single closed-bar pullback-break entry toward the nearest structure",
+            ),
+            thesis_plan=ThesisPlan(
+                thesis_id=f"thesis-{digest[:16]}",
+                claim=claim,
+                evidence_refs=evidence_refs + (leg.anchor_id, stop.anchor_id),
+                disqualifiers=(
+                    "htf_trend_bias_flipped",
+                    "pullback_swing_failed",
+                    "target_distance_consumed_by_execution_cost",
+                ),
+                eligibility_conditions=(
+                    "closed_bar_data_healthy",
+                    "risk_overlays_absent",
+                    "cost_edge_pending",
+                ),
+                geometry_refs=(leg.anchor_id, stop.anchor_id, target_anchor_id),
+                expected_path="the pullback break holds and price extends to the nearest structure",
+                invalidation_ref=stop.anchor_id,
+            ),
+        )
+
+    @staticmethod
+    def _select_target(side, entry, level_book):
+        if side is Side.LONG:
+            candidates = [level for level in level_book.resistances if level.lo > entry.high]
+            if candidates:
+                level = min(candidates, key=lambda item: item.lo)
+                return level.id, PriceBand(level.lo, level.hi, level.mid)
+            return None
+        candidates = [level for level in level_book.supports if level.hi < entry.low]
+        if candidates:
+            level = max(candidates, key=lambda item: item.hi)
+            return level.id, PriceBand(level.lo, level.hi, level.mid)
+        return None
+
+
+__all__ = ["HtfDayPullbackBlueprint"]

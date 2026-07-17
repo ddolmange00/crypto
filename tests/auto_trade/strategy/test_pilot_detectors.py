@@ -426,6 +426,10 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
     assert set(detectors) == {
         "pullback_structure",
         "trend_continuation_quality",
+        "a5_pullback_breakout_structure",
+        "a5_htf_trend_alignment",
+        "bm2_squeeze_breakout_structure",
+        "bm2_squeeze_volume_expansion",
         "breakout_acceptance",
         "breakout_flow_quality",
         "range_edge_sweep",

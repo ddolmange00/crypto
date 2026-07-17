@@ -265,7 +265,11 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
    - **H2a = RF1**(KeltnerRSI+VWAPBandReversion): **순수 캔들 = gap ∅ TRUE**. 지금 구현 가능. 공유 band/RSI/VWAP-σ organ primitive 추출(L4 로컬 중복 흡수). BOTH sides.
    - [x] **H2b = RF4·RF6**: ✅ 2026-07-18 구현 완료(슬라이스 20 — O2 완료로 언블록). 첫 `StrategyFieldRequirement` 소비 + requirements 게이트 경로 첫 실검증(probe로 detector 미실행 증명). 로스터 12 ACTIVE. 2렌즈(grok+quant) S0=0·S1=0. 이관=LSR 600s×watermark(Stage 3)·RF4 동적 funding 임계(캘리브레이션). 결과=`session_20260718_stage2_slice20_h2b_rf4_rf6.md`.
    - **H2c = RF3**: NOT READY — ①`topLongShortPositionRatio` allowlist 부재 ②stateful rolling-z baseline의 observe causal-fact 아키텍처 결정(lookahead 보존 필수 — S1) ③crowd LSR/taker 생산자. 별도 판정.
-4. [ ] **H3 MTF 모멘텀**(A5·A6·BM3·BM7·BM2): 기존 primitive 재사용, 좌표만 04 분리. gap ∅.
+4. [~] **H3 MTF 모멘텀**(A5·A6·BM3·BM7·BM2): **⚠정정 2026-07-18(researcher 실측): "gap ∅" 거짓 — A5만 깨끗.** → **H3 분할 + BM7 보류**(세션결과 `session_20260718_stage2_slice21_h3_research` 참조·lead 판정):
+   - [x] **H3a = A5 + BM2**: ✅ 2026-07-18 완료(슬라이스 21). organ 2종 가산(bollinger·prior_window_mean_volume — 138+/삭제0). 2렌즈 S0=0·S1=0, 보완=BM2 regime 3중 소스 {R,T,TREND} 확장·docstring parity 정정. 로스터 14 ACTIVE. 페이퍼 관찰 이관=retest fill rate·vol baseline 완화. 결과=`session_20260718_stage2_slice21_h3a_a5_bm2.md`.
+   - [ ] **H3b = BM3**(Day5m SuperTrend): ①SuperTrend organ 신설(`day_5m_signal.py:59-153`) ②**M5 CandleRequirement 최초 선언**+producer 공급 확인(legacy 15m silent fallback은 V3 금지 패턴) ③htf_chop 게이트의 V3 등가(O5 regime 대체 여부) 판정.
+   - [ ] **H3c = A6**(Breakdown short): ①H4·D1 캔들 최초 선언+producer 확인 ②organ 갭 3종(analyze_volume strong_buy·short_setup_quality·find_divergence) ③threshold_resolver YAML→spec.parameters 재표현 ④**funding 게이트 독트린 역방향 문제**(`breakdown_signal.py:56-59` — 복제 vs 교정, 백테 미입증 상태 default 변경 금지 주석) — 별도 설계 패스 후.
+   - **BM7 = 이식 보류**: 구성 엔진 2종(Scalp1m·Scalp1mAlma) 모두 V2 **라이브 페이퍼 실측** −EV(−2.19R/−1.12R)·"수리불가" 판정·default OFF 폐기(2026-07-13 cull). 실측 기반 kill이므로 "오프라인으로 죽이지마" 도리의 예외 — 알고리즘 보완 근거 확보 전 이식 금지. 로스터 목록에 든 근거 재확인 필요(대표님 판단 사안으로 보고).
 5. [ ] **H4 split-gated**(RF2·RF5·BM4·BM5·BM6·R_gex·Z_counter·S_sweep_scalp): **01 O7 생산자 배선 확인 후에만 착수**.
 6. [ ] 특수(A2 CVD div·A3 elliott WAVE anchor·A4/R_range 합성 detector 계약·SW1 execution-state).
 7. [ ] R_research catchall 삭제 + TrendInitiation owner 승격/기각.
