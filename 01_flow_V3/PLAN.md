@@ -286,8 +286,9 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 19 | O2 코어필드 생산자 (5 필드 Observed — H2b/H4 언블록) | ✅ 07-18 | c0f04e2 | 754 |
 > | 20 | H2b RF4·RF6 (첫 field-based 무기 — 로스터 12 ACTIVE, 2렌즈 S0=0) | ✅ 07-18 | 0822998 | 809 |
 > | 21 | H3a A5·BM2 + organ 2종 (로스터 14 ACTIVE·H3 분할·BM7 보류 판정) | ✅ 07-18 | a49a4d6 | 843 |
-> | 22 | H3b BM3 SuperTrend + M5 최초 선언 (로스터 15 ACTIVE·H1 절단 버그 봉합) | ✅ 07-18 | (직전) | 863 |
-> | 23 | **H3c A6 설계 패스 ← 현재** (H4/D1 최초·organ 3종·funding 독트린 판정) | ⏳ | — | — |
+> | 22 | H3b BM3 SuperTrend + M5 최초 선언 (로스터 15 ACTIVE·H1 절단 버그 봉합) | ✅ 07-18 | 5ed32a3 | 863 |
+> | 23 | H3c A6 설계 패스 (스코프 컷 판정 10건 — score/D1/div/strong_buy 제외·H4 최초·organ 2종 확정) | ✅ 07-18 | 91d8262 | (설계) |
+> | 24 | **H3c A6 구현 ← 현재** (SHORT 단방향·H4 최초 선언·approach/vol-decay organ) | ⏳ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
 > **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).
@@ -485,7 +486,7 @@ boot adapter·migration 잔여
 ### 다음 1칸 (2026-07-18)
 
 **= Stage 2 진행 중 — 현재 위치·다음 대기열은 §2 Stage 2 "슬라이스 진행 현황" 표가 SSOT.**
-현재: 슬라이스 23(H3c A6 설계 패스 — H4/D1 최초·organ 3종·funding 독트린 판정). 직전 완료: 슬라이스 22 H3b BM3(로스터 15 ACTIVE). 다음: L2 fact → X7 → H2c 판정 → Stage 3 통합.
+현재: 슬라이스 24(H3c A6 구현). 직전 완료: 슬라이스 23 A6 설계 패스(판정 10건·91d8262). 다음: L2 fact → X7 → H2c 판정 → Stage 3 통합.
 *(구 Stage 0 순서 4항목은 전부 완료 — Stage 0 ✅·Stage 1 승인 ✅·기초 봉합 4/4 ✅.)*
 
 ---
