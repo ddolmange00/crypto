@@ -300,7 +300,7 @@ def test_entry_builder_still_rejects_protect_reduce() -> None:
             )
 
 
-def test_entry_builder_preserves_legacy_payload_digest() -> None:
+def test_entry_builder_digest_adds_the_point_in_time_cell_key() -> None:
     decision, intent = _decision_and_intent()
     order = build_approved_order(
         intent=intent,
@@ -342,6 +342,15 @@ def test_entry_builder_preserves_legacy_payload_digest() -> None:
         "kill_epoch": order.kill_epoch,
         "policy_version": order.policy_version,
         "expires_at": order.expires_at.isoformat(),
+        "cell_key": {
+            "strategy_id": order.cell_key.strategy_id,
+            "regime": order.cell_key.regime,
+            "side": order.cell_key.side.value,
+            "style": order.cell_key.style,
+        },
+        "approved_at": order.approved_at.isoformat(),
+        "arming_state": order.arming_state,
+        "constraint_bindings": order.constraint_bindings,
     }
     encoded = json.dumps(legacy_fields, sort_keys=True, separators=(",", ":"))
 

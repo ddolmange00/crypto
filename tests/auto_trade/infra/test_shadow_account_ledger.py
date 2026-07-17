@@ -22,9 +22,13 @@ from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.models import PriceBand
 from auto_trade.strategy.models import Side
-from tests.auto_trade.entry.test_models_idempotency import _evidence, _scenario
+from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
 from tests.auto_trade.execute.test_models_approval import NOW, _order
 from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _portfolio
+
+
+def _all_shadow_fills(store: SqliteEffectStore):
+    return store.read_shadow_fills(as_of=NOW + timedelta(days=1))
 
 
 def _lease(path):
@@ -94,6 +98,7 @@ def _entry_order_for_side(side: Side):
         scenario.legs[0],
         _evidence(),
         decision_id="decision-short",
+        cell_key=_cell_key(side=Side.SHORT),
     )
     decision = evaluate_entry_intent(
         intent,
@@ -242,8 +247,15 @@ def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_
     close_projection = store.record_execution(events[0], lease)
 
     assert close_projection.status is ExecutionStatus.FILLED
-    fills = store.read_shadow_fills()
+    before_close = store.read_shadow_fills(as_of=NOW + timedelta(seconds=1))
+    assert all(item.event_id != events[0].event_id for item in before_close)
+    fills = _all_shadow_fills(store)
     close = next(item for item in fills if item.event_id == events[0].event_id)
+    assert close.strategy_id == entry_order.cell_key.strategy_id
+    assert close.regime == entry_order.cell_key.regime
+    assert close.position_side is entry_order.cell_key.side
+    assert close.style == entry_order.cell_key.style
+    assert close.correlation_cluster == decision.reservation.correlation_cluster
     realized = (stop_price - entry_order.reference_price) * entry_order.quantity
     entry_fee = entry_order.reference_price * entry_order.quantity * fee_rate
     exit_fee = stop_price * entry_order.quantity * fee_rate
@@ -253,10 +265,15 @@ def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_
     assert close.net_r == pytest.approx(expected_net_r)
     assert close.net_r < 0
 
+    with pytest.raises(ValueError, match="as_of must be timezone-aware"):
+        store.read_shadow_fills(as_of=NOW.replace(tzinfo=None))
+
     before = store.read_shadow_account()
     assert store.record_execution(events[0], lease) == close_projection
     assert store.read_shadow_account() == before
-    assert SqliteEffectStore(path, shadow_fee_rate=fee_rate).read_shadow_fills() == fills
+    assert _all_shadow_fills(
+        SqliteEffectStore(path, shadow_fee_rate=fee_rate)
+    ) == fills
 
 
 def test_same_bar_bracket_fill_and_sibling_cancel_commit_atomically(tmp_path) -> None:
@@ -499,7 +516,7 @@ def test_stop_and_take_profit_net_r_are_symmetric_for_long_and_short(
     store.record_execution(event, lease)
 
     close = next(
-        item for item in store.read_shadow_fills() if item.event_id == event.event_id
+        item for item in _all_shadow_fills(store) if item.event_id == event.event_id
     )
     assert close.net_r == pytest.approx(expected_net_r)
     assert store.read_shadow_account().open_positions == ()
@@ -549,7 +566,7 @@ def test_mark_price_rejection_persists_working_type_without_account_mutation(
     assert not replay.acquired
     protective_projection = store.read_projection(protective.client_order_id)
     before_account = store.read_shadow_account()
-    before_fills = store.read_shadow_fills()
+    before_fills = _all_shadow_fills(store)
 
     with pytest.raises(ApprovalConflict, match="MARK_PRICE"):
         store.record_execution(
@@ -578,7 +595,7 @@ def test_mark_price_rejection_persists_working_type_without_account_mutation(
 
     assert projection.status is ExecutionStatus.REJECTED
     assert store.read_shadow_account() == before_account
-    assert store.read_shadow_fills() == before_fills
+    assert _all_shadow_fills(store) == before_fills
     with sqlite3.connect(path) as connection:
         persisted = connection.execute(
             "SELECT working_type FROM execution_order_facts WHERE client_order_id = ?",
@@ -716,18 +733,8 @@ def test_protection_ack_rejects_cross_position_order_facts(tmp_path) -> None:
         entry_projection,
         client_order_id="cross-position-stop",
     )
-    store.prepare_management(wrong_position_stop)
-
     with pytest.raises(ApprovalConflict, match="position identity"):
-        store.record_protection(
-            protection_ack_event(
-                entry_projection,
-                wrong_position_stop,
-                source_sequence=2,
-                observed_at=NOW + timedelta(seconds=2),
-            ),
-            lease,
-        )
+        store.prepare_management(wrong_position_stop)
 
 
 def test_protective_execution_rejects_parent_position_identity_mismatch(
@@ -777,19 +784,13 @@ def test_protective_execution_rejects_parent_position_identity_mismatch(
         long_projection,
         client_order_id="cross-parent-stop",
     )
-    store.prepare_management(wrong_parent_stop)
-    prepared = store.read_projection(wrong_parent_stop.client_order_id)
     before_account = store.read_shadow_account()
 
     with pytest.raises(ApprovalConflict, match="position identity"):
-        _activate_protective(
-            store,
-            wrong_parent_stop,
-            lease,
-            observed_at=NOW + timedelta(seconds=2),
-        )
+        store.prepare_management(wrong_parent_stop)
 
-    assert store.read_projection(wrong_parent_stop.client_order_id) == prepared
+    with pytest.raises(KeyError, match="unknown client_order_id"):
+        store.read_projection(wrong_parent_stop.client_order_id)
     assert store.read_shadow_account() == before_account
 
 
@@ -971,7 +972,7 @@ def test_close_position_stop_after_reduce_closes_current_quantity_and_records_ne
     assert closed.cumulative_filled_quantity == pytest.approx(remaining)
     assert store.read_shadow_account().open_positions == ()
     stop_fill = next(
-        fill for fill in store.read_shadow_fills() if fill.event_id == stop_event.event_id
+        fill for fill in _all_shadow_fills(store) if fill.event_id == stop_event.event_id
     )
     assert stop_fill.quantity == pytest.approx(remaining)
     assert stop_fill.net_r is not None and stop_fill.net_r < 0
@@ -1076,7 +1077,7 @@ def test_legacy_open_position_without_immutable_risk_still_closes_with_null_net_
     assert closed.status is ExecutionStatus.FILLED
     assert store.read_shadow_account().open_positions == ()
     close_fill = next(
-        fill for fill in store.read_shadow_fills() if fill.event_id == "legacy-risk-stop"
+        fill for fill in _all_shadow_fills(store) if fill.event_id == "legacy-risk-stop"
     )
     assert close_fill.net_pnl is not None
     assert close_fill.initial_risk_cash == 0.0

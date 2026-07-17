@@ -16,6 +16,30 @@ def _aware(value: datetime, name: str) -> None:
 
 
 @dataclass(frozen=True)
+class CellKey:
+    """Reusable calibration identity; reporting axes are intentionally excluded."""
+
+    strategy_id: str
+    regime: str
+    side: Side
+    style: str
+
+    def __post_init__(self) -> None:
+        for name in ("strategy_id", "regime", "style"):
+            value = getattr(self, name).strip()
+            if not value:
+                raise ValueError(f"{name} must be non-empty")
+            # regime/style are lowercase namespaces; a case variant would
+            # silently split one cell's history into two. strategy_id keeps
+            # its exact roster casing (weapon ids are case-sensitive).
+            if name in ("regime", "style"):
+                value = value.lower()
+            object.__setattr__(self, name, value)
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be LONG or SHORT")
+
+
+@dataclass(frozen=True)
 class EdgeEstimate:
     strategy_id: str
     scenario_id: str
@@ -121,6 +145,15 @@ class EdgeEstimate:
             and self.style == style
         )
 
+    @property
+    def cell_key(self) -> CellKey:
+        return CellKey(
+            strategy_id=self.strategy_id,
+            regime=self.regime,
+            side=self.side,
+            style=self.style,
+        )
+
     def economically_selectable(self, execution_cost_tail_r: float) -> bool:
         return (
             self.capacity_notional > 0
@@ -137,4 +170,4 @@ class EdgeEstimate:
         )
 
 
-__all__ = ["EdgeEstimate"]
+__all__ = ["CellKey", "EdgeEstimate"]

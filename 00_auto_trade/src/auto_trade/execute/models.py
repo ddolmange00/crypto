@@ -13,6 +13,7 @@ from typing import Optional
 from auto_trade.entry.models import EntryIntent
 from auto_trade.execute.lifecycle import ExecutionProjection
 from auto_trade.risk.models import RiskApproval
+from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
 
@@ -78,7 +79,11 @@ def _payload_fields(
     health_version: str,
     kill_epoch: int,
     policy_version: str,
+    approved_at: datetime,
+    arming_state: str,
+    constraint_bindings: tuple[str, ...],
     expires_at: datetime,
+    cell_key: Optional[CellKey],
     legacy_compat: bool = False,
 ) -> dict[str, object]:
     fields = {
@@ -119,6 +124,18 @@ def _payload_fields(
         fields["close_position"] = close_position
         if not legacy_compat:
             fields["parent_client_order_id"] = parent_client_order_id
+    else:
+        if cell_key is None:
+            raise ValueError("risk-increasing payload requires a CellKey")
+        fields["cell_key"] = {
+            "strategy_id": cell_key.strategy_id,
+            "regime": cell_key.regime,
+            "side": cell_key.side.value,
+            "style": cell_key.style,
+        }
+        fields["approved_at"] = approved_at.isoformat()
+        fields["arming_state"] = arming_state
+        fields["constraint_bindings"] = constraint_bindings
     if order_kind in (OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET) and not legacy_compat:
         fields["working_type"] = working_type.value
     return fields
@@ -240,7 +257,11 @@ class ApprovedOrder:
     health_version: str
     kill_epoch: int
     policy_version: str
+    approved_at: datetime
+    arming_state: str
+    constraint_bindings: tuple[str, ...]
     expires_at: datetime
+    cell_key: Optional[CellKey] = None
     working_type: WorkingType = WorkingType.CONTRACT_PRICE
     parent_client_order_id: Optional[str] = None
 
@@ -260,11 +281,33 @@ class ApprovedOrder:
             "health_version",
             "policy_version",
             "time_in_force",
+            "arming_state",
         ):
             object.__setattr__(self, name, _text(getattr(self, name), name))
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
-        if self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None:
-            raise ValueError("expires_at must be timezone-aware")
+        for value, name in (
+            (self.approved_at, "approved_at"),
+            (self.expires_at, "expires_at"),
+        ):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if self.expires_at <= self.approved_at:
+            raise ValueError("order expiry must follow approval")
+        bindings = tuple(
+            _text(value, "constraint binding") for value in self.constraint_bindings
+        )
+        if self.action in (OrderAction.ENTRY, OrderAction.ADD):
+            if not isinstance(self.cell_key, CellKey):
+                raise ValueError("risk-increasing order requires a CellKey")
+            if self.cell_key.side is not self.side:
+                raise ValueError("order side and CellKey side mismatch")
+            if self.arming_state not in {"bootstrap", "armed_tiered"}:
+                raise ValueError("risk-increasing order arming_state is invalid")
+            if not bindings:
+                raise ValueError("risk-increasing order requires constraint bindings")
+        elif self.cell_key is not None:
+            raise ValueError("management order inherits CellKey in durable facts")
+        object.__setattr__(self, "constraint_bindings", bindings)
         if not isinstance(self.working_type, WorkingType):
             raise ValueError("working_type must be a WorkingType")
         if self.parent_client_order_id is not None:
@@ -373,7 +416,11 @@ class ApprovedOrder:
                 health_version=self.health_version,
                 kill_epoch=self.kill_epoch,
                 policy_version=self.policy_version,
+                approved_at=self.approved_at,
+                arming_state=self.arming_state,
+                constraint_bindings=self.constraint_bindings,
                 expires_at=self.expires_at,
+                cell_key=self.cell_key,
             )
         )
         if self.payload_digest != expected:
@@ -423,7 +470,11 @@ def legacy_contract_payload_digest(order: ApprovedOrder) -> str:
             health_version=order.health_version,
             kill_epoch=order.kill_epoch,
             policy_version=order.policy_version,
+            approved_at=order.approved_at,
+            arming_state=order.arming_state,
+            constraint_bindings=order.constraint_bindings,
             expires_at=order.expires_at,
+            cell_key=order.cell_key,
             legacy_compat=True,
         )
     )
@@ -495,7 +546,11 @@ def build_approved_order(
         health_version=approval.health_version,
         kill_epoch=approval.kill_epoch,
         policy_version=approval.policy_version,
+        approved_at=approval.issued_at,
+        arming_state=approval.arming_state,
+        constraint_bindings=approval.constraint_bindings,
         expires_at=approval.expires_at,
+        cell_key=intent.cell_key,
     )
     return ApprovedOrder(
         approval_id=approval.approval_id,
@@ -531,7 +586,11 @@ def build_approved_order(
         health_version=approval.health_version,
         kill_epoch=approval.kill_epoch,
         policy_version=approval.policy_version,
+        approved_at=approval.issued_at,
+        arming_state=approval.arming_state,
+        constraint_bindings=approval.constraint_bindings,
         expires_at=approval.expires_at,
+        cell_key=intent.cell_key,
     )
 
 
@@ -642,7 +701,11 @@ def _build_management_order(
         health_version="mgmt:not-applicable",
         kill_epoch=0,
         policy_version="mgmt:risk-reducing:v1",
+        approved_at=approval.issued_at,
+        arming_state="management",
+        constraint_bindings=("management:risk-reducing",),
         expires_at=approval.expires_at,
+        cell_key=None,
     )
     return ApprovedOrder(
         approval_id=approval.management_approval_id,
@@ -678,7 +741,11 @@ def _build_management_order(
         health_version=core["health_version"],
         kill_epoch=0,
         policy_version=core["policy_version"],
+        approved_at=approval.issued_at,
+        arming_state="management",
+        constraint_bindings=("management:risk-reducing",),
         expires_at=approval.expires_at,
+        cell_key=None,
         working_type=working_type,
         parent_client_order_id=projection.client_order_id,
     )

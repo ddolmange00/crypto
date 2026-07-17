@@ -206,6 +206,8 @@ class SymbolSnapshot:
         _aware(self.coherent_watermark, "coherent_watermark")
         if self.captured_at < self.coherent_watermark:
             raise ValueError("captured_at cannot precede coherent_watermark")
+        if self.market_conditions.entered_at > self.captured_at:
+            raise ValueError("market condition entered_at cannot follow captured_at")
 
         copied_fields = dict(self.fields)
         if any(not name.strip() for name in copied_fields):

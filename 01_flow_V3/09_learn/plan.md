@@ -169,13 +169,13 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 ### L4b cell ledger + bootstrap graduation (구조확정 3 — 최중검수)
 - [ ] PIT wire: `attribution.py` 셀 라벨링(regime·side·liquidity·event_state)을 `decision_at` 기준 `latest_available`로만 resolve. `__init__.py`에 point_in_time·trials export(현재 미export — lead 확인). 배선 후 `/deep-review learning-loop` 필수.
-- [ ] `CellKey(strategy_id, regime, side, style, liquidity_state)` + `CellObservation`(net_R=**reconstructor 산출**·correlation_cluster·quality_flag). 졸업 키=strategy×regime×side×style(base_R이 스타일별이라 style 필수), liquidity=보고 축, 희소=계층 shrinkage.
-- [ ] `effective_n.py`: n_eff = temporal-AC + correlation-cluster/concurrent 감쇠. **cluster 소스 = 06 correlation map 단일 재사용**(이원화 금지). RED: raw fill 수 ≠ n_eff.
-- [ ] `calibration.py`: `ê=μ0+(raw−μ0)·n_eff/(n_eff+k)`, μ0=0, k=A2 후보{50,100,200}(하드코딩 금지·env). LCB=eligibility 전용(size 계수 아님). `calibration_band{A,B,C}` + **단조 A≥B≥C assert**(위반=boot fail — 06 R4-d 쌍).
-- [ ] `GraduationState` BOOTSTRAP/ARMED_TIERED/DEMOTED (AcceptanceDisposition 3상태 재사용). RED: insufficient → **BOOTSTRAP(INCONCLUSIVE), 절대 DEMOTE 아님**(base-rate first). armed+롤링 LCB≤0 → DEMOTE. **arm은 T 이후 진입에만**(사후 재사이징 0 — lookahead 방어).
-- [ ] durable 전이 원장(append-only + code/data/config digest — silent re-arm 차단).
-- [ ] `CalibrationStore.lookup(CellKey, now) → EdgeEstimate|None` — EdgeEstimate에 style+graduated+calibration_band 추가(06 R4-a), `expires_at` 재사용=재졸업 강제. 미조회/미졸업 → bootstrap 경로.
-- [ ] `BindingTelemetry`: 06 constraint_bindings+arming_state 셀별 집계 — "이 셀 매매 0의 원인"을 edge 부족 vs depth 부족 vs 미졸업으로 분해(V2 매매0 원인불명의 직접 처방).
+- [x] `CellKey(strategy_id, regime, side, style)` + durable complete-position observation(net_R=shadow reconstructor 산출·correlation_cluster). 졸업 PK=strategy×regime×side×style(base_R이 스타일별이라 style 필수). liquidity·event는 Stage 4 AcceptanceSpec 검증/보고 축이며 졸업 PK에서 제외. `quality_flag`·계층 shrinkage는 후속 L4 전체 귀속 범위. (E5c, 2026-07-17)
+- [x] `effective_n.py`: n_eff = positive lag-1 temporal-AC와 correlation-cluster/concurrent overlap의 보수적 min 감쇠. **cluster 소스 = 06 reservation correlation map 단일 재사용**. campaign estimator/block length 동결은 Stage 4 AcceptanceSpec 소관. RED: raw completed-position 수 ≠ n_eff. (E5c)
+- [x] `calibration.py`: `ê=μ0+(raw−μ0)·n_eff/(n_eff+k)`, μ0=0, k=150(06 research 보수범위 150–300 하단). minimum_n_eff=20, shrunk-EV A/B/C lower cuts=0.20/0.10/0.00은 근거 부재를 명시한 constructor dials이고 A>B>C를 boot fail-closed한다. LCB=eligibility 전용(size 계수 아님). (E5c)
+- [x] `GraduationState` BOOTSTRAP/ARMED_TIERED/DEMOTED. insufficient/무증거 → typed BOOTSTRAP(n_eff=0), armed 이후 LCB≤0 또는 상충 proof → DEMOTED. **arm/demote 전이는 T 이후 진입에만 반영**한다. (E5c)
+- [x] durable 전이 원장(append-only + code/data/config digest, proof data_as_of binding, same-timestamp conflict 거부, explicit newer proof 없는 silent re-arm 차단). (E5c)
+- [x] `CalibrationStore.lookup(CellKey, now) → EdgeEstimate`를 05 EntryPreparationService 단일 생산경로에 배선. 졸업 셀=실측 n_eff+shrunk band, 미조회/미졸업=typed `graduated=False,n_eff=0` bootstrap. (E5c)
+- [x] `BindingTelemetry`: approve는 effect prepare와 같은 SQLite transaction에 exactly-once append, deny는 반환 전 durable append. cell_key·constraint_bindings/reasons·arming_state·observed_at을 보존한다. (E5c)
 
 ### acceptance 결함 봉합 (findings 3·4·5)
 - [ ] insufficient 단락(INCONCLUSIVE) → rejected 평가 **앞**(n_eff=5∧LCB≤0 → INCONCLUSIVE, REJECT 아님).
@@ -186,3 +186,9 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 ### 미확인
 k·졸업 임계·band threshold = Stage 2 실측(캠페인 n_eff=200은 캠페인용 — 셀 졸업 임계는 더 작아야 부트스트랩 작동). 2차진입 blended-R 셀 귀속 = reconstructor 완성 후 검증.
+
+## E5c 구현 판정 4건 (2026-07-17 lead — codex STOP 해소, 이 계약으로 구현)
+1. **CellKey PK = strategy_id×regime×side×style 4축**(구조확정 3 "전략×regime×side" + R4 style 권위 편입). liquidity·event 세분은 Stage 4 AcceptanceSpec 검증·보고 축이지 졸업 PK 아님(PLAN Phase 5 셀과 구분 — 해당 문구 이 판정이 override).
+2. **shrinkage/임계 수치**: 09 research 후보 범위 우선 추출. 부재 시 표준 credibility 형 `shrunk = prior + (raw − prior)·n/(n+k)`(PRINCIPLES §7-8② 명문) 채택, k·minimum_n_eff·A/B/C 밴드 경계 = **보수 하단 + 다이얼 명시**(임의 발명 금지 — 단조성이 밴드 정의에 내장되도록 경계는 shrunk-EV 단조 컷).
+3. **durable binding**: `execution_order_facts`에 strategy_id·regime·style(+기존 side) **prepare 시점 사실 고정**(PIT — regime은 주문 시점 관측값, 사후 재계산 금지) → fill join = client_order_id. `read_shadow_fills(as_of=...)` PIT 파라미터 신설(미래 fill 제외).
+4. **BindingTelemetry 최소 스키마 신설**(구조확정 5 deny 영속): cell_key·decision(approve/deny)·reasons·arming_state·observed_at — durable append. 확장(09 전체 원장)은 별도 슬라이스.

@@ -89,6 +89,13 @@ def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_
     store.prepare(order, decision.reservation)
 
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+    telemetry = store.read_binding_telemetry()
+    assert len(telemetry) == 1
+    assert telemetry[0].cell_key == order.cell_key
+    assert telemetry[0].decision == "approve"
+    assert telemetry[0].reasons == decision.approval.constraint_bindings
+    assert telemetry[0].arming_state == decision.approval.arming_state
+    assert telemetry[0].observed_at == decision.approval.issued_at
     with sqlite3.connect(path) as connection:
         assert connection.execute(
             "SELECT action FROM effect_outbox WHERE approval_id = ?",
@@ -99,6 +106,32 @@ def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
 
 
+def test_prepare_replay_repairs_missing_approve_telemetry(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "DELETE FROM binding_telemetry_effects WHERE approval_id = ?",
+            (order.approval_id,),
+        )
+        connection.execute("DELETE FROM binding_telemetry")
+
+    replay = SqliteEffectStore(path).prepare(order, decision.reservation)
+
+    assert replay == type(replay)(False, EffectState.READY, "replay")
+    assert SqliteEffectStore(path).read_binding_telemetry() == (
+        effect_store_module.BindingTelemetryRecord(
+            cell_key=order.cell_key,
+            decision="approve",
+            reasons=order.constraint_bindings,
+            arming_state=order.arming_state,
+            observed_at=order.approved_at,
+        ),
+    )
+
+
 def test_prepare_crash_rolls_back_all_three_records(tmp_path) -> None:
     order, decision = _order()
     store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
@@ -107,6 +140,21 @@ def test_prepare_crash_rolls_back_all_three_records(tmp_path) -> None:
         store.prepare(order, decision.reservation, fail_after_statement=2)
 
     assert store.counts() == {"reservations": 0, "approvals": 0, "outbox": 0}
+
+
+def test_approve_telemetry_and_effect_roll_back_in_one_transaction(tmp_path) -> None:
+    order, decision = _order()
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
+
+    with pytest.raises(RuntimeError, match="injected crash"):
+        store.prepare(
+            order,
+            decision.reservation,
+            fail_after_statement=5,
+        )
+
+    assert store.counts() == {"reservations": 0, "approvals": 0, "outbox": 0}
+    assert store.read_binding_telemetry() == ()
 
 
 def test_prepare_atomically_rejects_concurrent_same_group_overallocation(tmp_path) -> None:

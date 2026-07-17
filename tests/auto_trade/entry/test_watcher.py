@@ -145,6 +145,10 @@ def test_watcher_advances_one_event_per_tick_then_emits_one_intent():
     assert fired.intent is not None
     assert fired.intent.entry_band == scenario.legs[0].band
     assert fired.intent.frame_id == snapshot.frame_id
+    assert fired.intent.cell_key.strategy_id == scenario.strategy_id
+    assert fired.intent.cell_key.regime == MarketRegime.TREND.value
+    assert fired.intent.cell_key.side is scenario.side
+    assert fired.intent.cell_key.style == scenario.style
     runtime = reduce_leg(runtime, fired.event)
     assert runtime.state is LegState.INTENT_EMITTED
 

@@ -3,6 +3,7 @@ from dataclasses import replace
 import pytest
 
 import auto_trade.risk.edge_policy as edge_policy
+from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import PositionRisk, RiskLimits
@@ -94,7 +95,16 @@ def test_non_monotone_tier_table_fails_closed_at_configuration_load():
     ),
 )
 def test_every_style_band_has_a_live_liquidation_safe_cell(style, band):
-    intent = replace(_intent(), style=style)
+    base_intent = _intent()
+    intent = replace(
+        base_intent,
+        style=style,
+        cell_key=replace(base_intent.cell_key, style=style),
+    )
+    intent = replace(
+        intent,
+        payload_digest=expected_entry_intent_payload_digest(intent),
+    )
     decision = evaluate_entry_intent(
         intent,
         _edge(style=style, calibration_band=band),

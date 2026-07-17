@@ -1,11 +1,31 @@
 from datetime import datetime, timedelta, timezone
+from dataclasses import fields
 
 import auto_trade.learn as learn
+import auto_trade.scenario.edge as edge_contract
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.strategy.models import Side
 
 
 NOW = datetime(2026, 7, 17, 9, tzinfo=timezone.utc)
+
+
+def test_cell_key_primary_key_is_exactly_strategy_regime_side_style():
+    assert hasattr(edge_contract, "CellKey")
+    key = edge_contract.CellKey(
+        strategy_id="A_pullback_swing",
+        regime="trend",
+        side=Side.LONG,
+        style="swing",
+    )
+
+    assert tuple(item.name for item in fields(key)) == (
+        "strategy_id",
+        "regime",
+        "side",
+        "style",
+    )
+    assert not hasattr(key, "liquidity_state")
 
 
 def test_missing_ungraduated_cell_resolves_to_typed_bootstrap_edge():

@@ -1,7 +1,14 @@
 """Point-in-time evidence and validation contracts."""
 
 from auto_trade.learn.events import EventEnvelope, build_event
-from auto_trade.learn.calibration import resolve_edge_estimate
+from auto_trade.learn.calibration import (
+    CalibrationConfig,
+    CalibrationStore,
+    GraduationState,
+    SqliteCalibrationStore,
+    resolve_edge_estimate,
+)
+from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
 from auto_trade.learn.acceptance import (
     AcceptanceDisposition,
     AcceptanceMetrics,
@@ -15,8 +22,14 @@ __all__ = [
     "AcceptanceMetrics",
     "AcceptanceResult",
     "AcceptanceSpec",
+    "CalibrationConfig",
+    "CalibrationStore",
+    "EffectiveObservation",
     "EventEnvelope",
+    "GraduationState",
+    "SqliteCalibrationStore",
     "build_event",
     "evaluate_acceptance",
+    "effective_sample_size",
     "resolve_edge_estimate",
 ]

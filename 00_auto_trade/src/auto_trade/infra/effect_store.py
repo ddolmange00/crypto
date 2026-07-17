@@ -38,6 +38,7 @@ from auto_trade.execute.protection import (
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 from auto_trade.risk.models import ReservationState, RiskReservation
+from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
 
@@ -87,6 +88,11 @@ class ShadowFillRecord:
     position_id: str
     action: OrderAction
     side: Side
+    strategy_id: str | None
+    regime: str | None
+    position_side: Side | None
+    style: str | None
+    correlation_cluster: str | None
     quantity: float
     price: float
     realized_pnl: float
@@ -96,6 +102,33 @@ class ShadowFillRecord:
     net_pnl: float | None
     net_r: float | None
     observed_at: datetime
+
+
+@dataclass(frozen=True)
+class BindingTelemetryRecord:
+    cell_key: CellKey
+    decision: str
+    reasons: tuple[str, ...]
+    arming_state: str
+    observed_at: datetime
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.cell_key, CellKey):
+            raise ValueError("cell_key must be a CellKey")
+        decision = self.decision.strip()
+        if decision not in {"approve", "deny"}:
+            raise ValueError("decision must be approve or deny")
+        reasons = tuple(reason.strip() for reason in self.reasons if reason.strip())
+        if not reasons:
+            raise ValueError("binding telemetry requires reasons")
+        arming_state = self.arming_state.strip()
+        if not arming_state:
+            raise ValueError("arming_state must be non-empty")
+        if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
+            raise ValueError("observed_at must be timezone-aware")
+        object.__setattr__(self, "decision", decision)
+        object.__setattr__(self, "reasons", reasons)
+        object.__setattr__(self, "arming_state", arming_state)
 
 
 def current_open_protection_debt_quantity(
@@ -268,6 +301,9 @@ class SqliteEffectStore:
                     leg_id TEXT NOT NULL,
                     symbol TEXT NOT NULL,
                     position_side TEXT NOT NULL,
+                    strategy_id TEXT,
+                    regime TEXT,
+                    style TEXT,
                     leverage INTEGER NOT NULL,
                     order_kind TEXT NOT NULL,
                     stop_price REAL,
@@ -315,6 +351,19 @@ class SqliteEffectStore:
                     net_pnl REAL,
                     net_r REAL,
                     observed_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS binding_telemetry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    cell_key TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    reasons TEXT NOT NULL,
+                    arming_state TEXT NOT NULL,
+                    observed_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS binding_telemetry_effects (
+                    approval_id TEXT PRIMARY KEY,
+                    telemetry_id INTEGER NOT NULL UNIQUE,
+                    FOREIGN KEY(telemetry_id) REFERENCES binding_telemetry(id)
                 );
                 """
             )
@@ -409,6 +458,13 @@ class SqliteEffectStore:
                         "ALTER TABLE execution_order_facts "
                         "ADD COLUMN parent_client_order_id TEXT"
                     )
+                for name in ("strategy_id", "regime", "style"):
+                    if name not in fact_columns:
+                        # Legacy rows remain NULL: reconstructing a historical
+                        # regime/style now would violate point-in-time binding.
+                        connection.execute(
+                            f"ALTER TABLE execution_order_facts ADD COLUMN {name} TEXT"
+                        )
                 fill_columns = {
                     row["name"]
                     for row in connection.execute(
@@ -542,6 +598,13 @@ class SqliteEffectStore:
             raise ValueError(
                 "prepare accepts only risk-increasing orders; use prepare_management"
             )
+        binding_telemetry = BindingTelemetryRecord(
+            cell_key=order.cell_key,
+            decision="approve",
+            reasons=order.constraint_bindings,
+            arming_state=order.arming_state,
+            observed_at=order.approved_at,
+        )
         self._validate_binding(order, reservation)
         connection = self._connect()
         statements = 0
@@ -576,6 +639,11 @@ class SqliteEffectStore:
                     connection,
                     order,
                     correlation_cluster=reservation.correlation_cluster,
+                )
+                self._append_effect_binding_telemetry(
+                    connection,
+                    approval_id=order.approval_id,
+                    record=binding_telemetry,
                 )
                 connection.execute("COMMIT")
                 return EffectOutcome(False, EffectState(row["outbox_state"]), "replay")
@@ -750,6 +818,13 @@ class SqliteEffectStore:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._projection_values(projection),
+            )
+            statements += 1
+            self._inject_failure(statements, fail_after_statement)
+            self._append_effect_binding_telemetry(
+                connection,
+                approval_id=order.approval_id,
+                record=binding_telemetry,
             )
             statements += 1
             self._inject_failure(statements, fail_after_statement)
@@ -1150,11 +1225,27 @@ class SqliteEffectStore:
             ),
         )
 
-    def read_shadow_fills(self) -> tuple[ShadowFillRecord, ...]:
+    def read_shadow_fills(
+        self, *, as_of: datetime
+    ) -> tuple[ShadowFillRecord, ...]:
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM shadow_account_fills ORDER BY observed_at, event_id"
+                """
+                SELECT s.*, f.strategy_id, f.regime, f.position_side, f.style,
+                       f.correlation_cluster
+                FROM shadow_account_fills s
+                LEFT JOIN execution_order_facts f
+                  ON f.client_order_id = s.client_order_id
+                ORDER BY s.observed_at, s.event_id
+                """
             ).fetchall()
+        rows = tuple(
+            row
+            for row in rows
+            if datetime.fromisoformat(row["observed_at"]) <= as_of
+        )
         return tuple(
             ShadowFillRecord(
                 event_id=row["event_id"],
@@ -1162,6 +1253,13 @@ class SqliteEffectStore:
                 position_id=row["position_id"],
                 action=OrderAction(row["action"]),
                 side=Side(row["side"]),
+                strategy_id=row["strategy_id"],
+                regime=row["regime"],
+                position_side=(
+                    None if row["position_side"] is None else Side(row["position_side"])
+                ),
+                style=row["style"],
+                correlation_cluster=row["correlation_cluster"],
                 quantity=float(row["quantity"]),
                 price=float(row["price"]),
                 realized_pnl=float(row["realized_pnl"]),
@@ -1174,6 +1272,90 @@ class SqliteEffectStore:
             )
             for row in rows
         )
+
+    @staticmethod
+    def _append_binding_telemetry(
+        connection: sqlite3.Connection,
+        record: BindingTelemetryRecord,
+    ) -> None:
+        if not isinstance(record, BindingTelemetryRecord):
+            raise TypeError("record must be BindingTelemetryRecord")
+        encoded_key = json.dumps(
+            {
+                "strategy_id": record.cell_key.strategy_id,
+                "regime": record.cell_key.regime,
+                "side": record.cell_key.side.value,
+                "style": record.cell_key.style,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        connection.execute(
+            """
+            INSERT INTO binding_telemetry (
+                cell_key, decision, reasons, arming_state, observed_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                encoded_key,
+                record.decision,
+                json.dumps(record.reasons, separators=(",", ":")),
+                record.arming_state,
+                record.observed_at.isoformat(),
+            ),
+        )
+
+    @classmethod
+    def _append_effect_binding_telemetry(
+        cls,
+        connection: sqlite3.Connection,
+        *,
+        approval_id: str,
+        record: BindingTelemetryRecord,
+    ) -> None:
+        existing = connection.execute(
+            "SELECT telemetry_id FROM binding_telemetry_effects WHERE approval_id = ?",
+            (approval_id,),
+        ).fetchone()
+        if existing is not None:
+            return
+        cls._append_binding_telemetry(connection, record)
+        telemetry_id = int(connection.execute("SELECT last_insert_rowid()").fetchone()[0])
+        connection.execute(
+            """
+            INSERT INTO binding_telemetry_effects (approval_id, telemetry_id)
+            VALUES (?, ?)
+            """,
+            (approval_id, telemetry_id),
+        )
+
+    def append_binding_telemetry(self, record: BindingTelemetryRecord) -> None:
+        with self._connect() as connection:
+            self._append_binding_telemetry(connection, record)
+
+    def read_binding_telemetry(self) -> tuple[BindingTelemetryRecord, ...]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM binding_telemetry ORDER BY id"
+            ).fetchall()
+        records = []
+        for row in rows:
+            raw_key = json.loads(row["cell_key"])
+            records.append(
+                BindingTelemetryRecord(
+                    cell_key=CellKey(
+                        strategy_id=raw_key["strategy_id"],
+                        regime=raw_key["regime"],
+                        side=Side(raw_key["side"]),
+                        style=raw_key["style"],
+                    ),
+                    decision=row["decision"],
+                    reasons=tuple(json.loads(row["reasons"])),
+                    arming_state=row["arming_state"],
+                    observed_at=datetime.fromisoformat(row["observed_at"]),
+                )
+            )
+        return tuple(records)
 
     def total_protection_debt_quantity(self) -> float:
         with self._connect() as connection:
@@ -1426,7 +1608,10 @@ class SqliteEffectStore:
         ).fetchone()
         if facts is None:
             raise ApprovalConflict("execution order facts are unavailable")
-        if facts["action"] != OrderAction.PROTECT.value:
+        if facts["action"] not in (
+            OrderAction.PROTECT.value,
+            OrderAction.REDUCE.value,
+        ):
             return
         parent_id = facts["parent_client_order_id"]
         parent = (
@@ -1438,10 +1623,12 @@ class SqliteEffectStore:
             ).fetchone()
         )
         if parent is None:
-            raise ApprovalConflict("protective execution parent binding mismatch")
+            raise ApprovalConflict("management execution parent binding mismatch")
         identity_columns = ("scenario_id", "leg_id", "symbol", "position_side")
         if any(facts[name] != parent[name] for name in identity_columns):
-            raise ApprovalConflict("protective execution position identity mismatch")
+            raise ApprovalConflict("management execution position identity mismatch")
+        if facts["action"] == OrderAction.REDUCE.value:
+            return
         if facts["working_type"] == WorkingType.MARK_PRICE.value:
             if (
                 event.status is not ExecutionStatus.REJECTED
@@ -1961,12 +2148,48 @@ class SqliteEffectStore:
         *,
         correlation_cluster: str | None,
     ) -> None:
+        strategy_id: str | None = None
+        regime: str | None = None
+        style: str | None = None
+        if order.cell_key is not None:
+            strategy_id = order.cell_key.strategy_id
+            regime = order.cell_key.regime
+            style = order.cell_key.style
+        elif order.parent_client_order_id is not None:
+            parent = connection.execute(
+                "SELECT scenario_id, leg_id, symbol, position_side, "
+                "strategy_id, regime, style, correlation_cluster "
+                "FROM execution_order_facts WHERE client_order_id = ?",
+                (order.parent_client_order_id,),
+            ).fetchone()
+            if parent is None:
+                raise ApprovalConflict("management parent order facts are unavailable")
+            expected_identity = (
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                cls._position_side(order).value,
+            )
+            actual_identity = tuple(
+                parent[name]
+                for name in ("scenario_id", "leg_id", "symbol", "position_side")
+            )
+            if actual_identity != expected_identity:
+                raise ApprovalConflict("management parent position identity mismatch")
+            strategy_id = parent["strategy_id"]
+            regime = parent["regime"]
+            style = parent["style"]
+            if correlation_cluster is None:
+                correlation_cluster = parent["correlation_cluster"]
         values = (
             order.client_order_id,
             order.scenario_id,
             order.leg_id,
             order.symbol,
             cls._position_side(order).value,
+            strategy_id,
+            regime,
+            style,
             order.leverage,
             order.order_kind.value,
             order.stop_price,
@@ -1986,10 +2209,11 @@ class SqliteEffectStore:
                 """
                 INSERT INTO execution_order_facts (
                     client_order_id, scenario_id, leg_id, symbol, position_side,
-                    leverage, order_kind, stop_price, take_profit_price,
+                    strategy_id, regime, style, leverage, order_kind,
+                    stop_price, take_profit_price,
                     correlation_cluster, working_type, order_quantity,
                     initial_risk_cash, parent_client_order_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -2002,6 +2226,9 @@ class SqliteEffectStore:
                 "leg_id",
                 "symbol",
                 "position_side",
+                "strategy_id",
+                "regime",
+                "style",
                 "leverage",
                 "order_kind",
                 "stop_price",
@@ -2038,7 +2265,12 @@ class SqliteEffectStore:
                 order.risk_cash,
                 order.parent_client_order_id,
             )
-        if actual != values:
+        comparison_values = values
+        if actual[5:8] == (None, None, None):
+            # A migrated legacy row has no causal CellKey. Preserve unknown
+            # instead of backfilling it from a present-day replay payload.
+            comparison_values = values[:5] + (None, None, None) + values[8:]
+        if actual != comparison_values:
             raise ApprovalConflict("execution order facts conflict")
 
     @staticmethod

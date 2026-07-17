@@ -3,7 +3,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.entry.idempotency import build_entry_intent
+from auto_trade.entry.idempotency import (
+    build_entry_intent,
+    expected_entry_intent_payload_digest,
+)
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import (
     PortfolioRiskSnapshot,
@@ -16,7 +19,7 @@ from auto_trade.risk.models import (
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
 from auto_trade.strategy.models import Side
-from tests.auto_trade.entry.test_models_idempotency import _evidence, _scenario
+from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
 
 
 NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
@@ -25,7 +28,13 @@ NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
 def _intent():
     scenario = _scenario()
     evidence = _evidence()
-    return build_entry_intent(scenario, scenario.legs[0], evidence, decision_id="decision-1")
+    return build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        evidence,
+        decision_id="decision-1",
+        cell_key=_cell_key(),
+    )
 
 
 def _edge(**overrides):
@@ -257,6 +266,40 @@ def test_edge_style_must_match_entry_intent_style():
     assert "edge_style_mismatch" in decision.reasons
 
 
+def test_edge_cell_key_must_exactly_match_the_point_in_time_intent_key():
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(regime="range"),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert not decision.allowed
+    assert "edge_cell_key_mismatch" in decision.reasons
+
+
+def test_matching_forged_cell_key_pair_cannot_reuse_stale_intent_digest():
+    intent = _intent()
+    forged_key = replace(intent.cell_key, regime="range")
+    forged_intent = replace(intent, cell_key=forged_key)
+
+    decision = evaluate_entry_intent(
+        forged_intent,
+        _edge(regime="range"),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert not decision.allowed
+    assert "intent_payload_digest_mismatch" in decision.reasons
+
+
 def test_capacity_and_existing_heat_shrink_via_min_combine():
     capacity_limited = evaluate_entry_intent(
         _intent(),
@@ -327,8 +370,11 @@ def test_distinct_leg_intent_consumes_shared_ladder_budget():
     second_intent = replace(
         _intent(),
         intent_id="intent-leg-2",
-        payload_digest="intent-leg-2-digest",
         leg_id="leg-2",
+    )
+    second_intent = replace(
+        second_intent,
+        payload_digest=expected_entry_intent_payload_digest(second_intent),
     )
     second = evaluate_entry_intent(
         second_intent,

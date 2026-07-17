@@ -13,6 +13,7 @@ from auto_trade.scenario.models import (
     PayoffPlan,
     PriceBand,
 )
+from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
 
@@ -53,6 +54,7 @@ class EntryIntent:
     payload_digest: str
     decision_id: str
     scenario_id: str
+    scenario_digest: str
     thesis_id: str
     strategy_id: str
     blueprint_id: str
@@ -62,6 +64,7 @@ class EntryIntent:
     symbol: str
     side: Side
     style: str
+    cell_key: CellKey
     leg_id: str
     leg_role: LegRole
     entry_band: PriceBand
@@ -79,6 +82,7 @@ class EntryIntent:
             "payload_digest",
             "decision_id",
             "scenario_id",
+            "scenario_digest",
             "thesis_id",
             "strategy_id",
             "blueprint_id",
@@ -92,6 +96,14 @@ class EntryIntent:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
         if self.blueprint_version <= 0:
             raise ValueError("blueprint_version must be positive")
+        if not isinstance(self.cell_key, CellKey):
+            raise ValueError("cell_key must be a CellKey")
+        if (
+            self.cell_key.strategy_id != self.strategy_id
+            or self.cell_key.side is not self.side
+            or self.cell_key.style != self.style
+        ):
+            raise ValueError("entry intent and CellKey identity mismatch")
         if not 0 < self.allocation_frac <= 1:
             raise ValueError("allocation_frac must be in (0, 1]")
         if self.frame_id != self.trigger_evidence.frame_id:

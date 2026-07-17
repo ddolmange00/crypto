@@ -5,6 +5,7 @@ import pytest
 
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -78,6 +79,15 @@ def _evidence():
     )
 
 
+def _cell_key(*, regime: str = "trend", side: Side = Side.LONG, style: str = "swing"):
+    return CellKey(
+        strategy_id="A_pullback_swing",
+        regime=regime,
+        side=side,
+        style=style,
+    )
+
+
 def test_entry_intent_has_no_sizing_execution_or_broker_authority():
     names = {field.name for field in fields(EntryIntent)}
     assert names.isdisjoint(
@@ -87,8 +97,12 @@ def test_entry_intent_has_no_sizing_execution_or_broker_authority():
 
 def test_entry_intent_is_deterministic_for_same_logical_attempt():
     scenario = _scenario()
-    first = build_entry_intent(scenario, scenario.legs[0], _evidence(), decision_id="decision-1")
-    second = build_entry_intent(scenario, scenario.legs[0], _evidence(), decision_id="decision-1")
+    first = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(), decision_id="decision-1", cell_key=_cell_key()
+    )
+    second = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(), decision_id="decision-1", cell_key=_cell_key()
+    )
     assert first == second
     assert first.intent_id.startswith("entry-")
     assert first.payload_digest
@@ -99,13 +113,18 @@ def test_entry_intent_is_deterministic_for_same_logical_attempt():
 def test_entry_intent_payload_is_bound_to_scenario_style():
     scenario = _scenario()
     first = build_entry_intent(
-        scenario, scenario.legs[0], _evidence(), decision_id="decision-1"
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-1",
+        cell_key=_cell_key(),
     )
     changed = build_entry_intent(
         replace(scenario, style="day"),
         scenario.legs[0],
         _evidence(),
         decision_id="decision-1",
+        cell_key=_cell_key(style="day"),
     )
 
     assert first.intent_id == changed.intent_id
@@ -114,16 +133,42 @@ def test_entry_intent_payload_is_bound_to_scenario_style():
     assert first.payload_digest != changed.payload_digest
 
 
+def test_entry_intent_payload_binds_the_full_point_in_time_cell_key():
+    scenario = _scenario()
+    first = build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-1",
+        cell_key=_cell_key(),
+    )
+    changed = build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-1",
+        cell_key=_cell_key(regime="range"),
+    )
+
+    assert first.cell_key == _cell_key()
+    assert first.intent_id == changed.intent_id
+    assert first.payload_digest != changed.payload_digest
+
+
 def test_same_logical_key_changes_digest_when_payload_changes():
     scenario = _scenario()
-    first = build_entry_intent(scenario, scenario.legs[0], _evidence(), decision_id="decision-1")
+    first = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(), decision_id="decision-1", cell_key=_cell_key()
+    )
     changed = TriggerEvidence(
         frame_id="frame-2",
         observed_at=_evidence().observed_at,
         evidence_refs=_evidence().evidence_refs,
         facts={"mark": 100.8, "closed_reclaim": True},
     )
-    second = build_entry_intent(scenario, scenario.legs[0], changed, decision_id="decision-1")
+    second = build_entry_intent(
+        scenario, scenario.legs[0], changed, decision_id="decision-1", cell_key=_cell_key()
+    )
     assert first.intent_id == second.intent_id
     assert first.payload_digest != second.payload_digest
 
@@ -140,4 +185,10 @@ def test_intent_rejects_leg_not_owned_by_scenario():
         "cancel",
     )
     with pytest.raises(ValueError, match="scenario"):
-        build_entry_intent(scenario, alien, _evidence(), decision_id="decision-1")
+        build_entry_intent(
+            scenario,
+            alien,
+            _evidence(),
+            decision_id="decision-1",
+            cell_key=_cell_key(),
+        )

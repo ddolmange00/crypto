@@ -8,6 +8,7 @@ import math
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
+from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.models import EntryIntent
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.heat import project_heat
@@ -54,6 +55,8 @@ def evaluate_entry_intent(
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     reasons = []
+    if intent.payload_digest != expected_entry_intent_payload_digest(intent):
+        reasons.append("intent_payload_digest_mismatch")
     active_reservation_states = {
         ReservationState.RESERVED,
         ReservationState.PARTIALLY_CONSUMED,
@@ -70,6 +73,8 @@ def evaluate_entry_intent(
         reasons.append("edge_not_selectable")
     if edge.style != intent.style:
         reasons.append("edge_style_mismatch")
+    if edge.cell_key != intent.cell_key:
+        reasons.append("edge_cell_key_mismatch")
     if not edge.fresh_and_matched(
         now,
         strategy_id=intent.strategy_id,

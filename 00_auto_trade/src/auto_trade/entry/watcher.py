@@ -16,6 +16,7 @@ from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FieldQuality
+from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 from auto_trade.strategy.models import Side
 
@@ -174,7 +175,16 @@ def watch_leg(
     )
     decision_id = f"decision-{scenario.scenario_id}-{leg.leg_id}"
     intent = build_entry_intent(
-        scenario, leg, evidence, decision_id=decision_id
+        scenario,
+        leg,
+        evidence,
+        decision_id=decision_id,
+        cell_key=CellKey(
+            strategy_id=scenario.strategy_id,
+            regime=snapshot.market_conditions.primary_regime.value,
+            side=scenario.side,
+            style=scenario.style,
+        ),
     )
     return WatchResult(
         WatchAction.INTENT,

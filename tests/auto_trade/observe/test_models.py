@@ -110,6 +110,26 @@ def test_snapshot_never_replaces_missing_mark_with_zero_or_candle_close():
     assert snapshot.candles[Timeframe.M1][-1].close == 101.0
 
 
+def test_snapshot_rejects_future_regime_state():
+    with pytest.raises(ValueError, match="market condition entered_at"):
+        SymbolSnapshot(
+            frame_id="future-regime",
+            symbol="BTCUSDT",
+            captured_at=NOW,
+            coherent_watermark=NOW,
+            fields={},
+            candles={Timeframe.M1: (_bar(),)},
+            data_health=DataHealth(DataHealthState.HEALTHY),
+            market_conditions=MarketConditionSet(
+                primary_regime=MarketRegime.TREND,
+                overlays=frozenset(),
+                evidence=("future-regime",),
+                entered_at=NOW + timedelta(microseconds=1),
+                revision=1,
+            ),
+        )
+
+
 def test_snapshot_collections_are_immutable_copies():
     fields = {}
     candles = {Timeframe.M1: [_bar()]}

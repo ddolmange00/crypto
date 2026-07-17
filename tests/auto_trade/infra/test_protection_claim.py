@@ -22,7 +22,7 @@ from tests.auto_trade.execute.test_models_approval import (
 
 
 def _filled_projection() -> ExecutionProjection:
-    projection = ExecutionProjection.new("entry-order-1", requested_quantity=1.0)
+    projection = ExecutionProjection.new("v3-approval-1", requested_quantity=1.0)
     return apply_execution_event(
         projection,
         ExecutionEvent(
@@ -106,10 +106,45 @@ def _risk_increasing_order(action: OrderAction):
     )
 
 
+def _seed_default_parent_facts(path) -> None:
+    order, decision = _order()
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO execution_order_facts (
+                client_order_id, scenario_id, leg_id, symbol, position_side,
+                strategy_id, regime, style, leverage, order_kind,
+                stop_price, take_profit_price, correlation_cluster, working_type,
+                order_quantity, initial_risk_cash, parent_client_order_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                order.client_order_id,
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side.value,
+                order.cell_key.strategy_id,
+                order.cell_key.regime,
+                order.cell_key.style,
+                order.leverage,
+                order.order_kind.value,
+                order.stop_price,
+                order.take_profit_price,
+                decision.reservation.correlation_cluster,
+                order.working_type.value,
+                order.quantity,
+                order.risk_cash,
+                None,
+            ),
+        )
+
+
 def test_management_prepare_requires_no_reservation(tmp_path) -> None:
     path = tmp_path / "management.sqlite3"
     order = _protective_order()
     store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
 
     prepared = store.prepare_management(order)
     replay = store.prepare_management(order)
@@ -131,6 +166,13 @@ def test_management_prepare_requires_no_reservation(tmp_path) -> None:
             (order.approval_id,),
         ).fetchone()
     assert row == (None, OrderAction.PROTECT.value)
+
+
+def test_management_prepare_rejects_missing_parent_facts(tmp_path) -> None:
+    store = SqliteEffectStore(tmp_path / "missing-parent.sqlite3")
+
+    with pytest.raises(ApprovalConflict, match="parent order facts are unavailable"):
+        store.prepare_management(_protective_order())
 
 
 def test_filled_protective_projection_creates_no_protection_debt(tmp_path) -> None:
@@ -248,6 +290,7 @@ def test_bracket_stop_and_tp_prepare_without_collision(tmp_path) -> None:
         take_profit_price=105.0,
     )
     store = SqliteEffectStore(tmp_path / "bracket.sqlite3")
+    _seed_default_parent_facts(tmp_path / "bracket.sqlite3")
 
     stop = store.prepare_management(stop_order)
     take_profit = store.prepare_management(take_profit_order)
@@ -267,6 +310,7 @@ def test_rearm_sequence_prepares_unique_effects(tmp_path) -> None:
         client_order_id="protect-order-2",
     )
     store = SqliteEffectStore(tmp_path / "rearm.sqlite3")
+    _seed_default_parent_facts(tmp_path / "rearm.sqlite3")
 
     first = store.prepare_management(first_order)
     second = store.prepare_management(second_order)
@@ -325,6 +369,7 @@ def test_reduce_prepare_and_claim_requires_no_reservation(tmp_path) -> None:
     path = tmp_path / "reduce.sqlite3"
     order = _reduce_order()
     store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
     prepared = store.prepare_management(order)
     authority = store.authority_store()
     authority.initialize(
@@ -362,6 +407,7 @@ def test_protect_claim_passes_during_kill_trip_without_reservation(tmp_path) -> 
     protect_path = tmp_path / "protect.sqlite3"
     protect_order = _protective_order()
     protect_store = SqliteEffectStore(protect_path)
+    _seed_default_parent_facts(protect_path)
     protect_store.prepare_management(protect_order)
     assert protect_store.counts()["reservations"] == 0
     protect_authority = protect_store.authority_store()
@@ -422,6 +468,7 @@ def test_protective_claim_never_counts_toward_entry_rate(tmp_path) -> None:
     path = tmp_path / "protect-rate.sqlite3"
     order = _protective_order()
     store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
     store.prepare_management(order)
     authority = store.authority_store()
     authority.initialize(
@@ -505,6 +552,7 @@ def test_legacy_not_null_schema_migrates_for_management_lane(tmp_path) -> None:
         )
 
     store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
     prepared = store.prepare_management(_protective_order())
 
     assert prepared.acquired
@@ -526,6 +574,7 @@ def test_legacy_contract_protective_without_parent_fails_closed(tmp_path) -> Non
     path = tmp_path / "legacy-protective-digest.sqlite3"
     order = _protective_order()
     store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
     store.prepare_management(order)
     legacy_digest = models.legacy_contract_payload_digest(order)
     with sqlite3.connect(path) as connection:
@@ -577,6 +626,7 @@ def test_legacy_contract_digest_upgrades_only_with_durable_parent_binding(
     path = tmp_path / "legacy-protective-bound.sqlite3"
     order = _protective_order()
     store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
     store.prepare_management(order)
     legacy_digest = models.legacy_contract_payload_digest(order)
     with sqlite3.connect(path) as connection:

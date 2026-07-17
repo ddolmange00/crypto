@@ -4,7 +4,12 @@ from dataclasses import dataclass
 
 from auto_trade.app.entry_service import EntryPreparationAction, EntryPreparationService
 from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.infra.effect_store import EffectOutcome, EffectState
+from auto_trade.infra.effect_store import (
+    BindingTelemetryRecord,
+    EffectOutcome,
+    EffectState,
+    SqliteEffectStore,
+)
 from auto_trade.risk.models import RiskLimits
 from tests.auto_trade.risk.test_engine import (
     NOW,
@@ -18,20 +23,66 @@ from tests.auto_trade.risk.test_engine import (
 
 @dataclass
 class EffectStoreSpy:
-    calls: list[tuple[object, object]]
+    calls: list[tuple[object, object, object]]
+    telemetry: list[object]
 
     def prepare(self, order, reservation):
-        self.calls.append((order, reservation))
+        binding_telemetry = BindingTelemetryRecord(
+            order.cell_key,
+            "approve",
+            order.constraint_bindings,
+            order.arming_state,
+            order.approved_at,
+        )
+        self.calls.append((order, reservation, binding_telemetry))
+        self.telemetry.append(binding_telemetry)
         return EffectOutcome(True, EffectState.READY, "prepared")
+
+    def append_binding_telemetry(self, record):
+        self.telemetry.append(record)
+
+
+@dataclass
+class CalibrationStoreSpy:
+    edge: object
+    calls: list[tuple[object, ...]]
+
+    def lookup(
+        self,
+        cell_key,
+        now,
+        *,
+        scenario_id,
+        liquidity_state,
+        expires_at,
+        capacity_notional,
+    ):
+        self.calls.append(
+            (
+                cell_key,
+                now,
+                scenario_id,
+                liquidity_state,
+                expires_at,
+                capacity_notional,
+            )
+        )
+        return self.edge
+
+
+def _service(store, *, edge=None):
+    return EntryPreparationService(
+        effect_store=store,
+        calibration_store=CalibrationStoreSpy(edge or _edge(), []),
+    )
 
 
 def test_entry_service_is_the_typed_05_to_06_to_07_prepare_path() -> None:
-    store = EffectStoreSpy([])
-    service = EntryPreparationService(effect_store=store)
+    store = EffectStoreSpy([], [])
+    service = _service(store)
 
     result = service.prepare(
         intent=_intent(),
-        edge=_edge(),
         feasibility=_feasibility(),
         portfolio=_portfolio(),
         bracket=_bracket(),
@@ -45,16 +96,26 @@ def test_entry_service_is_the_typed_05_to_06_to_07_prepare_path() -> None:
     assert result.order.intent_id == _intent().intent_id
     assert result.order.client_order_id.startswith("v3e-")
     assert len(store.calls) == 1
-    assert store.calls[0] == (result.order, result.decision.reservation)
+    assert store.calls[0][:2] == (result.order, result.decision.reservation)
+    assert store.calls[0][2].decision == "approve"
+    assert service._calibration_store.calls == [
+        (
+            _intent().cell_key,
+            NOW,
+            _intent().scenario_id,
+            _feasibility().liquidity_state,
+            min(_intent().expires_at, _feasibility().expires_at),
+            _feasibility().capacity_notional,
+        )
+    ]
 
 
 def test_risk_denial_cannot_create_an_effect_record() -> None:
-    store = EffectStoreSpy([])
-    service = EntryPreparationService(effect_store=store)
+    store = EffectStoreSpy([], [])
+    service = _service(store)
 
     result = service.prepare(
         intent=_intent(),
-        edge=_edge(),
         feasibility=_feasibility(),
         portfolio=_portfolio(kill=True),
         bracket=_bracket(),
@@ -66,20 +127,29 @@ def test_risk_denial_cannot_create_an_effect_record() -> None:
     assert "kill_entries" in result.decision.reasons
     assert result.order is None
     assert store.calls == []
+    assert tuple(item.decision for item in store.telemetry) == ("deny",)
 
 
 def test_exact_replay_uses_the_same_client_order_identity() -> None:
     class ReplayStore(EffectStoreSpy):
         def prepare(self, order, reservation):
-            self.calls.append((order, reservation))
+            binding_telemetry = BindingTelemetryRecord(
+                order.cell_key,
+                "approve",
+                order.constraint_bindings,
+                order.arming_state,
+                order.approved_at,
+            )
+            self.calls.append((order, reservation, binding_telemetry))
             acquired = len(self.calls) == 1
+            if acquired:
+                self.telemetry.append(binding_telemetry)
             return EffectOutcome(acquired, EffectState.READY, "prepared" if acquired else "replay")
 
-    store = ReplayStore([])
-    service = EntryPreparationService(effect_store=store)
+    store = ReplayStore([], [])
+    service = _service(store)
     values = dict(
         intent=_intent(),
-        edge=_edge(),
         feasibility=_feasibility(),
         portfolio=_portfolio(),
         bracket=_bracket(),
@@ -92,17 +162,24 @@ def test_exact_replay_uses_the_same_client_order_identity() -> None:
 
     assert first.order.client_order_id == replay.order.client_order_id
     assert replay.action is EntryPreparationAction.REPLAY
+    assert tuple(item.decision for item in store.telemetry) == ("approve",)
 
 
 def test_atomic_capacity_contention_returns_typed_risk_denial() -> None:
     class ContendedStore(EffectStoreSpy):
         def prepare(self, order, reservation):
-            self.calls.append((order, reservation))
+            binding_telemetry = BindingTelemetryRecord(
+                order.cell_key,
+                "approve",
+                order.constraint_bindings,
+                order.arming_state,
+                order.approved_at,
+            )
+            self.calls.append((order, reservation, binding_telemetry))
             raise ApprovalConflict("reservation portfolio risk cap exceeded")
 
-    result = EntryPreparationService(effect_store=ContendedStore([])).prepare(
+    result = _service(ContendedStore([], [])).prepare(
         intent=_intent(),
-        edge=_edge(),
         feasibility=_feasibility(),
         portfolio=_portfolio(),
         bracket=_bracket(),
@@ -113,3 +190,47 @@ def test_atomic_capacity_contention_returns_typed_risk_denial() -> None:
     assert result.action is EntryPreparationAction.RISK_DENIED
     assert result.decision.reasons == ("reservation_contention",)
     assert result.order is None
+
+
+def test_approve_and_deny_binding_telemetry_is_append_only_and_durable(tmp_path) -> None:
+    path = tmp_path / "binding-telemetry.sqlite3"
+    store = SqliteEffectStore(path)
+    service = _service(store)
+
+    denied = service.prepare(
+        intent=_intent(),
+        feasibility=_feasibility(),
+        portfolio=_portfolio(kill=True),
+        bracket=_bracket(),
+        limits=RiskLimits(),
+        now=NOW,
+    )
+    approved = service.prepare(
+        intent=_intent(),
+        feasibility=_feasibility(),
+        portfolio=_portfolio(),
+        bracket=_bracket(),
+        limits=RiskLimits(),
+        now=NOW,
+    )
+
+    assert denied.action is EntryPreparationAction.RISK_DENIED
+    assert approved.action is EntryPreparationAction.PREPARED
+    records = SqliteEffectStore(path).read_binding_telemetry()
+    assert tuple(record.decision for record in records) == ("deny", "approve")
+    assert "kill_entries" in records[0].reasons
+    assert set(records[1].reasons) == set(approved.decision.approval.constraint_bindings)
+    assert all(record.cell_key == _intent().cell_key for record in records)
+    assert all(record.arming_state == "armed_tiered" for record in records)
+    assert all(record.observed_at == NOW for record in records)
+
+    replay = service.prepare(
+        intent=_intent(),
+        feasibility=_feasibility(),
+        portfolio=_portfolio(),
+        bracket=_bracket(),
+        limits=RiskLimits(),
+        now=NOW,
+    )
+    assert replay.action is EntryPreparationAction.REPLAY
+    assert len(SqliteEffectStore(path).read_binding_telemetry()) == 2

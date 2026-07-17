@@ -21,7 +21,7 @@ from auto_trade.scenario.models import (
     TriggerSpec,
 )
 from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.scenario.edge import EdgeEstimate
+from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
 from auto_trade.scenario.materializer import (
     MaterializationAction,
@@ -35,6 +35,7 @@ __all__ = [
     "ArbitrationDecision",
     "BlueprintRegistry",
     "InvalidationSpec",
+    "CellKey",
     "EdgeEstimate",
     "ExecutionFeasibility",
     "FeasibilityQuality",

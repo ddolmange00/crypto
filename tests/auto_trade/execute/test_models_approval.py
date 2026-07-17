@@ -12,7 +12,7 @@ from auto_trade.execute.approval import (
 from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits, VenueBracket
-from tests.auto_trade.entry.test_models_idempotency import _evidence, _scenario
+from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
 from tests.auto_trade.risk.test_engine import _edge, _feasibility
 
 
@@ -22,7 +22,11 @@ NOW = datetime(2026, 7, 16, 12, 3, tzinfo=timezone.utc)
 def _decision_and_intent():
     scenario = _scenario()
     intent = build_entry_intent(
-        scenario, scenario.legs[0], _evidence(), decision_id="decision-1"
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-1",
+        cell_key=_cell_key(),
     )
     portfolio = PortfolioRiskSnapshot(
         version=9,
@@ -100,7 +104,9 @@ def test_legacy_approval_ledgers_are_not_authority_gates():
 
 def test_approved_order_binds_all_upstream_proofs_and_never_increases_quantity():
     order, decision = _order()
+    _, intent = _decision_and_intent()
     assert order.payload_digest
+    assert order.cell_key == intent.cell_key
     assert order.edge_digest == decision.approval.edge_digest
     assert order.feasibility_digest == decision.approval.feasibility_digest
     assert order.quantity <= decision.approval.quantity
@@ -115,6 +121,13 @@ def test_approved_order_binds_all_upstream_proofs_and_never_increases_quantity()
             client_order_id="v3-too-large",
             quantity=decision.approval.quantity + 0.0001,
         )
+
+
+def test_order_payload_digest_binds_the_point_in_time_cell_key():
+    order, _ = _order()
+
+    with pytest.raises(ValueError, match="payload digest mismatch"):
+        replace(order, cell_key=replace(order.cell_key, regime="range"))
 
 
 @pytest.mark.parametrize(
