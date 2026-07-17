@@ -1,0 +1,459 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketOverlay,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.confluence import combine_detections
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.models import AnchorKind, EvidenceGroup, OpinionDisposition, Side
+from auto_trade.weapons.RF4_funding_fade_scalp.blueprint import FundingFadeScalpBlueprint
+from auto_trade.weapons.RF4_funding_fade_scalp.detectors import FundingContrarianFadeDetector
+from auto_trade.weapons.RF4_funding_fade_scalp.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
+from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly
+
+
+# Legacy-inherited dials under test (trade/strategy/engines/funding_contrarian_signal.py):
+# |funding| >= 0.0005 fires (:40,:65), 1h ADX(14) < 25 (:41,:83-84), EMA20/50 weak/strong
+# multipliers 1.005/0.995 (:99,:136), 15m RSI guards 25/75 (:42-43,:102,:139), SL = 1.2 x ATR
+# (:104,:140).
+_OVERHEATED = 0.0005
+_STOP_ATR_MULT = 1.2
+
+
+def _bars(closes, *, minutes, wick=0.15, volumes=None):
+    volumes = volumes or [100.0] * len(closes)
+    start = NOW - timedelta(minutes=minutes * len(closes))
+    result = []
+    previous = closes[0]
+    for index, close in enumerate(closes):
+        open_time = start + timedelta(minutes=minutes * index)
+        result.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=open_time + timedelta(minutes=minutes),
+                open=previous,
+                high=max(previous, close) + wick,
+                low=min(previous, close) - wick,
+                close=close,
+                volume=volumes[index],
+            )
+        )
+        previous = close
+    return tuple(result)
+
+
+def _m15_flat():
+    # Mid-RSI oscillation: alternating +/-0.06 around 100 keeps RSI(14) near 50
+    # (inside the 25/75 legacy guards) with a positive ATR.
+    return _bars([100.0 + (0.06 if i % 2 else -0.06) for i in range(50)], minutes=15)
+
+
+def _m15_falling():
+    # Monotonic losses drive Wilder RSI(14) to ~0, below the short guard (25).
+    return _bars([115.0 - 0.5 * i for i in range(50)], minutes=15)
+
+
+def _m15_rising():
+    # Monotonic gains drive Wilder RSI(14) to ~100, above the long guard (75).
+    return _bars([90.0 + 0.5 * i for i in range(50)], minutes=15)
+
+
+def _h1_flat():
+    # Sine oscillation around 100: two-sided directional movement keeps ADX(14)
+    # far below 25 (probe: 7.8) and EMA20 ~= EMA50 (probe ratio 1.0003 — inside
+    # both the 1.005 and 0.995 multipliers).
+    return _bars([100.0 + 2.0 * math.sin(i * 1.3) for i in range(52)], minutes=60)
+
+
+def _h1_trending():
+    # Monotonic rise: one-sided directional movement pushes ADX(14) to ~100.
+    return _bars([60.0 + 1.0 * i for i in range(52)], minutes=60)
+
+
+def _h1_drift_up():
+    # Two-sided oscillation on a persistent upward drift: ADX(14) stays below 25
+    # (probe: 13.3) while EMA20 rises above EMA50 x 1.005 (probe ratio 1.022) —
+    # isolates the legacy weak-trend EMA gate for shorts.
+    return _bars(
+        [100.0 + 0.15 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        minutes=60,
+    )
+
+
+def _h1_drift_down():
+    # Geometric mirror of _h1_drift_up: two-sided oscillation on a persistent
+    # downward drift keeps ADX(14) below 25 (probe: 8.0) while EMA20 falls below
+    # EMA50 x 0.995 (probe ratio 0.977) — isolates the legacy strong-trend EMA
+    # gate for longs.
+    return _bars(
+        [100.0 - 0.15 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        minutes=60,
+    )
+
+
+def _h1_adx_just_below_25():
+    # Downward drift tuned to sit just under the legacy 1h ADX(14) < 25 gate
+    # (probe: ADX 24.726, ema20/ema50 0.926). The short EMA gate (<= 1.005) is
+    # satisfied here and in _h1_adx_at_25, so ADX is the sole boundary under test.
+    return _bars(
+        [100.0 - 0.44 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        minutes=60,
+    )
+
+
+def _h1_adx_at_25():
+    # One drift step stronger: ADX(14) crosses to 25.374 (probe) — legacy :84
+    # blocks inclusively at adx >= 25 while the EMA gate (ema20/ema50 0.924) is
+    # unchanged from _h1_adx_just_below_25.
+    return _bars(
+        [100.0 - 0.45 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        minutes=60,
+    )
+
+
+def _observed(
+    value,
+    *,
+    source=SOURCE_NAME,
+    quality=FieldQuality.VALID,
+    event_age=0.0,
+    receive_age=0.0,
+):
+    return Observed(
+        value,
+        FieldMeta(
+            source=source,
+            event_time=NOW - timedelta(seconds=event_age),
+            received_time=NOW - timedelta(seconds=receive_age),
+            received_monotonic=1.0,
+            sequence=None,
+            quality=quality,
+        ),
+    )
+
+
+def _snapshot(*, funding, m15=None, h1=None, fields=None, regime=MarketRegime.RANGE):
+    if fields is None:
+        fields = {"funding_rate": _observed(funding)}
+    return SymbolSnapshot(
+        frame_id="frame-1",
+        symbol="BTCUSDT",
+        captured_at=NOW,
+        coherent_watermark=NOW,
+        fields=fields,
+        candles={
+            Timeframe.M15: m15 if m15 is not None else _m15_flat(),
+            Timeframe.H1: h1 if h1 is not None else _h1_flat(),
+        },
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
+    )
+
+
+def _context(snapshot):
+    return DetectionContext(snapshot, _book(), SPEC, NOW)
+
+
+def _detect(funding, **kwargs):
+    return FundingContrarianFadeDetector().evaluate(
+        _context(_snapshot(funding=funding, **kwargs))
+    )
+
+
+@dataclass
+class _Probe:
+    detector_id: str = "rf4_funding_contrarian_fade"
+    strategy_id: str = "RF4_funding_fade_scalp"
+    evidence_group: EvidenceGroup = EvidenceGroup.POSITIONING_SENTIMENT
+    calls: int = 0
+
+    def evaluate(self, context):
+        self.calls += 1
+        return None
+
+
+def _evaluate_with(detector, snapshot):
+    return StrategyEvaluator({"rf4_funding_contrarian_fade": detector}).evaluate(
+        DetectionContext(snapshot, _book(), SPEC, NOW),
+        situation_hint="funding_contrarian_fade",
+    )
+
+
+# ── First-use field gate: requirements.py must block the detector ────────────
+
+
+def test_missing_funding_field_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    opinions = _evaluate_with(probe, _snapshot(funding=0.0008, fields={}))
+
+    assert probe.calls == 0
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+    assert all(
+        "required_field_missing:funding_rate" in item.disqualifiers for item in opinions
+    )
+
+
+def test_invalid_quality_funding_field_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    fields = {"funding_rate": _observed(0.0008, quality=FieldQuality.INVALID)}
+    opinions = _evaluate_with(probe, _snapshot(funding=0.0008, fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_quality:funding_rate:invalid" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_stale_funding_event_time_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    fields = {"funding_rate": _observed(0.0008, event_age=200.0, receive_age=200.0)}
+    opinions = _evaluate_with(probe, _snapshot(funding=0.0008, fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_event_stale:funding_rate" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_wrong_source_funding_field_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    fields = {"funding_rate": _observed(0.0008, source="legacy_client")}
+    opinions = _evaluate_with(probe, _snapshot(funding=0.0008, fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_source:funding_rate" in item.disqualifiers for item in opinions
+    )
+
+
+def test_valid_funding_field_passes_the_gate_and_runs_the_detector() -> None:
+    probe = _Probe()
+    opinions = _evaluate_with(probe, _snapshot(funding=0.0008))
+
+    assert probe.calls == 1
+    assert all(
+        not any(reason.startswith("required_field") for reason in item.disqualifiers)
+        for item in opinions
+    )
+
+
+def test_full_gate_plus_real_detector_yields_a_short_candidate() -> None:
+    opinions = _evaluate_with(FundingContrarianFadeDetector(), _snapshot(funding=0.0008))
+    by_side = {item.side: item for item in opinions}
+
+    short = by_side[Side.SHORT]
+    assert short.disposition is OpinionDisposition.CANDIDATE
+    assert {item.detector_id for item in short.detections} == {
+        "rf4_funding_contrarian_fade"
+    }
+    assert by_side[Side.LONG].disposition is OpinionDisposition.ABSTAIN
+
+
+# ── Legacy firing conditions (funding_contrarian_signal.py:51-170) ───────────
+
+
+def test_positive_overheated_funding_with_weak_trend_fires_short() -> None:
+    detection = _detect(0.0008)
+
+    assert detection is not None
+    assert detection.side is Side.SHORT
+    assert detection.facts["funding_rate"] == pytest.approx(0.0008)
+    assert tuple(anchor.kind for anchor in detection.micro_anchors) == (
+        AnchorKind.REJECTION_BODY,
+        AnchorKind.PRIOR_STOP,
+    )
+
+
+def test_negative_overheated_funding_with_intact_trend_fires_long() -> None:
+    detection = _detect(-0.0008)
+
+    assert detection is not None
+    assert detection.side is Side.LONG
+
+
+def test_funding_boundary_is_inclusive_exactly_at_the_legacy_threshold() -> None:
+    # Legacy :65 skips only abs(funding) < threshold, so exactly 0.0005 fires.
+    assert _detect(_OVERHEATED) is not None
+    assert _detect(-_OVERHEATED) is not None
+    assert _detect(_OVERHEATED - 1e-6) is None
+    assert _detect(-_OVERHEATED + 1e-6) is None
+
+
+def test_strong_1h_trend_blocks_the_contrarian_fade() -> None:
+    # Legacy :84 blocks when ADX(14) >= 25.
+    assert _detect(0.0008, h1=_h1_trending()) is None
+
+
+def test_adx_boundary_fires_just_below_and_blocks_inclusively_at_25() -> None:
+    # Legacy :84 (and detectors.py:156) block inclusively at ADX(14) >= 25. Two
+    # downward-drift 1h fixtures differ only in ADX (probe 24.726 vs 25.374);
+    # both keep the short EMA gate satisfied (ema20/ema50 ~0.92 <= 1.005), so the
+    # fire -> block flip isolates the inclusive-block ADX boundary.
+    fires = _detect(0.0008, h1=_h1_adx_just_below_25())
+    assert fires is not None and fires.side is Side.SHORT
+    assert _detect(0.0008, h1=_h1_adx_at_25()) is None
+
+
+def test_short_requires_the_weak_trend_ema_condition() -> None:
+    # Legacy :99 requires ema20_1h <= ema50_1h * 1.005 for shorts; a persistent
+    # upward drift (low ADX, EMA20 above the multiplier) must not fire.
+    assert _detect(0.0008, h1=_h1_drift_up()) is None
+
+
+def test_long_requires_the_intact_trend_ema_condition() -> None:
+    # Legacy :136 (detectors.py:181) allows longs only while ema20_1h >=
+    # ema50_1h * 0.995; a persistent downward drift (low ADX 8.0, so ADX does not
+    # block, but EMA20 below the 0.995 multiplier at probe ratio 0.977) must not
+    # fire the long fade — the mirror of the short EMA gate above.
+    assert _detect(-0.0008, h1=_h1_drift_down()) is None
+
+
+def test_oversold_rsi_blocks_short_and_overbought_rsi_blocks_long() -> None:
+    # Legacy :102/:139 guards (short at RSI <= 25, long at RSI >= 75).
+    assert _detect(0.0008, m15=_m15_falling()) is None
+    assert _detect(-0.0008, m15=_m15_rising()) is None
+
+
+@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
+def test_blocked_overlay_fails_closed(overlay) -> None:
+    snapshot = _snapshot(funding=0.0008)
+    snapshot = replace(
+        snapshot,
+        market_conditions=replace(
+            snapshot.market_conditions, overlays=frozenset({overlay})
+        ),
+    )
+    assert FundingContrarianFadeDetector().evaluate(_context(snapshot)) is None
+
+
+def test_trend_and_unknown_regimes_fail_closed() -> None:
+    for regime in (MarketRegime.TREND, MarketRegime.UNKNOWN):
+        assert _detect(0.0008, regime=regime) is None
+
+
+# ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
+
+
+def _materialize(detection, snapshot, book=None):
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=detection.side,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="funding_contrarian_fade",
+    )
+    return materialize_scenario(opinion, book or _book(), snapshot, all_blueprints())
+
+
+def test_short_blueprint_places_stop_and_structural_target_legacy_distances() -> None:
+    snapshot = _snapshot(funding=0.0008)
+    detection = FundingContrarianFadeDetector().evaluate(_context(snapshot))
+    result = _materialize(detection, snapshot)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    atr = detection.facts["atr_15m"]
+    trigger_close = detection.facts["trigger_close"]
+    assert candidate.invalidation.boundary == pytest.approx(
+        trigger_close + _STOP_ATR_MULT * atr
+    )
+    assert candidate.invalidation.noise_buffer == pytest.approx(_STOP_ATR_MULT * atr)
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
+    # Fade-direction structural target: nearest support below the entry body.
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+    assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
+
+
+def test_long_blueprint_is_the_geometric_mirror() -> None:
+    snapshot = _snapshot(funding=-0.0008)
+    detection = FundingContrarianFadeDetector().evaluate(_context(snapshot))
+    result = _materialize(detection, snapshot)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    atr = detection.facts["atr_15m"]
+    trigger_close = detection.facts["trigger_close"]
+    assert candidate.invalidation.boundary == pytest.approx(
+        trigger_close - _STOP_ATR_MULT * atr
+    )
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
+
+
+def test_blueprint_fails_closed_without_a_fade_direction_level() -> None:
+    snapshot = _snapshot(funding=-0.0008)
+    detection = FundingContrarianFadeDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.LONG,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="funding_contrarian_fade",
+    )
+    book = replace(_book(), resistances=())
+
+    with pytest.raises(BlueprintCannotMaterialize) as exc_info:
+        FundingFadeScalpBlueprint().materialize(opinion, book, snapshot)
+    assert exc_info.value.code == "rf4_no_valid_target"
+
+
+def test_blueprint_defers_outside_its_regimes() -> None:
+    snapshot = _snapshot(funding=0.0008)
+    detection = FundingContrarianFadeDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="funding_contrarian_fade",
+    )
+    trending = _snapshot(funding=0.0008, regime=MarketRegime.TREND)
+
+    with pytest.raises(BlueprintCannotMaterialize) as exc_info:
+        FundingFadeScalpBlueprint().materialize(opinion, _book(), trending)
+    assert "regime" in exc_info.value.code
+
+
+# ── Arsenal wiring ───────────────────────────────────────────────────────────
+
+
+def test_rf4_is_a_discovered_active_weapon_with_typed_field_requirements() -> None:
+    registry = assembly().strategy_registry
+    assert "RF4_funding_fade_scalp" in {
+        spec.strategy_id for spec in registry.active_specs
+    }
+    spec = registry.require("RF4_funding_fade_scalp")
+    assert [item.name for item in spec.field_requirements] == ["funding_rate"]
+    assert spec.field_requirements[0].allowed_sources == frozenset({SOURCE_NAME})
+    assert WEAPON.strategy_id == "RF4_funding_fade_scalp"
+    assert "rf4_funding_contrarian_fade" in all_detectors()
+    assert all_blueprints().require("RF4_FUNDING_FADE_SCALP_V1") is not None
+    assert FundingContrarianFadeDetector.produced_anchor_kinds == frozenset(
+        {"rejection_body", "prior_stop"}
+    )

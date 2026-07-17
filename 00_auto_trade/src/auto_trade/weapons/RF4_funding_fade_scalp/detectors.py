@@ -1,0 +1,288 @@
+"""Closed-bar extreme-funding contrarian fade evidence for RF4.
+
+First field-based detector: it consumes the ``funding_rate`` Observed field that
+the manifest declares as a :class:`StrategyFieldRequirement`. Quality, freshness
+and source enforcement is owned by ``strategy/requirements.py`` (the gate runs
+before any detector — ``strategy/evaluator.py``); this detector only reads the
+admitted value, so there is no duplicated field validation here.
+
+All firing thresholds are legacy-inherited dials from
+``trade/strategy/engines/funding_contrarian_signal.py``: |funding| >= 0.0005
+(:40,:65), 1h ADX(14) < 25 (:41,:83-84), 1h EMA20/50 weak/strong multipliers
+1.005/0.995 (:99,:136), 15m RSI guards 25/75 (:42-43,:102,:139), min bars 50/52
+(:44-45), stop distance 1.2 x ATR(15m) (:104,:140). The 15m ATR is computed on
+the prior (trigger-excluded) window per the RF1 closed-bar discipline so the
+trigger bar cannot move its own stop distance; the 1h gate series is the legacy
+full closed series.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import ClassVar, Optional
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
+from auto_trade.strategy.models import (
+    AnchorBand,
+    AnchorKind,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+)
+from auto_trade.strategy.pattern_primitives import wilder_adx, wilder_atr, wilder_rsi
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    ema,
+    integer_parameter,
+    parameter,
+    usable,
+)
+
+
+_STRATEGY = "RF4_funding_fade_scalp"
+_ANCHOR_KINDS = frozenset(
+    {AnchorKind.REJECTION_BODY.value, AnchorKind.PRIOR_STOP.value}
+)
+# Legacy had no primary-regime concept — its only trend gate was 1h ADX < 25.
+# In the V3 regime vocabulary that gate maps to the non-trending regimes;
+# UNKNOWN is excluded fail-closed (mirrors the requirement gate in the spec).
+_ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
+_BLOCKED_OVERLAYS = frozenset(
+    {
+        MarketOverlay.VOL_SHOCK,
+        MarketOverlay.LIQUIDITY_DROUGHT,
+        MarketOverlay.LIQUIDATION_CASCADE,
+        MarketOverlay.DERIVATIVE_DISLOCATION,
+        MarketOverlay.CONTAGION,
+        MarketOverlay.EVENT_WINDOW,
+        MarketOverlay.DATA_DEGRADED,
+        MarketOverlay.EXCHANGE_DEGRADED,
+    }
+)
+_TIMEFRAME_TTL_BARS = 2
+
+
+def _config_fingerprint(config: dict[str, object]) -> str:
+    return hashlib.sha256(
+        json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _gated_field_value(context: DetectionContext, name: str) -> float:
+    """Read a requirement-gated Observed field value.
+
+    The StrategyFieldRequirement gate (strategy/requirements.py) has already
+    proven presence, VALID quality, an allowed source, numeric type and
+    freshness before this detector runs. A missing key or None value here is an
+    upstream contract violation and fails loudly — no silent fallback.
+    """
+    return float(context.snapshot.fields[name].value)
+
+
+def _body_band(trigger: CandleBar) -> AnchorBand:
+    return AnchorBand(
+        min(trigger.open, trigger.close),
+        trigger.close,
+        max(trigger.open, trigger.close),
+    )
+
+
+def _stop_band(trigger_close: float, buffer: float, side: Side) -> Optional[AnchorBand]:
+    # Legacy stop anchor is the entry close itself (SL = close -/+ k x ATR,
+    # funding_contrarian_signal.py:104,:140) — band mid carries the extreme,
+    # the far edge carries the boundary (RF1 PRIOR_STOP shape).
+    if side is Side.LONG:
+        boundary = trigger_close - buffer
+        if boundary <= 0:
+            return None
+        return AnchorBand(boundary, trigger_close, trigger_close)
+    return AnchorBand(trigger_close, trigger_close, trigger_close + buffer)
+
+
+@dataclass(frozen=True)
+class FundingContrarianFadeDetector:
+    """Extreme funding + weak 1h trend fades the crowded side on the closed bar."""
+
+    produced_anchor_kinds: ClassVar[frozenset[str]] = _ANCHOR_KINDS
+    detector_id: str = "rf4_funding_contrarian_fade"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.POSITIONING_SENTIMENT
+
+    def evaluate(self, context: DetectionContext) -> Optional[SignalDetection]:
+        if context.strategy.strategy_id != self.strategy_id:
+            return None
+        max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
+        if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
+            return None
+        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+            return None
+
+        lookback_15m = integer_parameter(context, "rf4_lookback_15m", 50, lower=1, upper=500)
+        lookback_1h = integer_parameter(context, "rf4_lookback_1h", 52, lower=1, upper=500)
+        adx_period = integer_parameter(context, "rf4_adx_period", 14, lower=5, upper=50)
+        ema_fast_period = integer_parameter(context, "rf4_ema_fast_period", 20, lower=2, upper=100)
+        ema_slow_period = integer_parameter(context, "rf4_ema_slow_period", 50, lower=2, upper=200)
+        rsi_period = integer_parameter(context, "rf4_rsi_period", 14, lower=5, upper=50)
+        atr_period = integer_parameter(context, "rf4_atr_period", 14, lower=5, upper=50)
+        if ema_fast_period >= ema_slow_period:
+            raise DetectorConfigurationError("rf4 EMA periods must be ordered fast < slow")
+        if lookback_15m < max(rsi_period + 1, atr_period + 2):
+            raise DetectorConfigurationError("rf4 15m lookback is shorter than configured indicators")
+        if lookback_1h < max(ema_slow_period, 2 * adx_period + 1):
+            raise DetectorConfigurationError("rf4 1h lookback is shorter than configured indicators")
+
+        available_15m = candles(context, Timeframe.M15, lookback_15m)
+        available_1h = candles(context, Timeframe.H1, lookback_1h)
+        if available_15m is None or available_1h is None:
+            return None
+        bars_15m = available_15m[-lookback_15m:]
+        bars_1h = available_1h[-lookback_1h:]
+
+        funding = _gated_field_value(context, "funding_rate")
+        overheated = parameter(context, "rf4_funding_overheated", 0.0005, lower=0.0, upper=0.05)
+        if abs(funding) < overheated:  # legacy :65 — exactly the threshold fires
+            return None
+
+        adx_max = parameter(context, "rf4_adx_max", 25.0, lower=1.0, upper=100.0)
+        adx_value = wilder_adx(bars_1h, adx_period)
+        if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
+            return None
+
+        closes_1h = tuple(bar.close for bar in bars_1h)
+        ema_fast_1h = ema(closes_1h, ema_fast_period)
+        ema_slow_1h = ema(closes_1h, ema_slow_period)
+
+        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        atr = wilder_atr(prior, atr_period)  # prior-window: trigger excluded
+        if atr is None or atr <= 0:
+            return None
+        rsi_value = wilder_rsi(tuple(bar.close for bar in bars_15m), rsi_period)
+        if rsi_value is None:
+            return None
+
+        weak_mult = parameter(context, "rf4_ema_weak_mult", 1.005, lower=1.0, upper=1.1, lower_inclusive=True)
+        strong_mult = parameter(context, "rf4_ema_strong_mult", 0.995, lower=0.5, upper=1.0)
+        rsi_short_min = parameter(context, "rf4_rsi_short_min", 25.0, lower=0.0, upper=50.0)
+        rsi_long_max = parameter(context, "rf4_rsi_long_max", 75.0, lower=50.0, upper=100.0)
+
+        if funding >= overheated and ema_fast_1h <= ema_slow_1h * weak_mult:
+            # Crowded longs + weak 1h trend -> fade short (legacy :96-105).
+            if rsi_value <= rsi_short_min:  # already oversold — no chase (legacy :102)
+                return None
+            side = Side.SHORT
+        elif funding <= -overheated and ema_fast_1h >= ema_slow_1h * strong_mult:
+            # Crowded shorts + intact 1h trend -> fade long (legacy :133-141).
+            if rsi_value >= rsi_long_max:  # already overbought (legacy :139)
+                return None
+            side = Side.LONG
+        else:
+            return None
+
+        buffer = atr * parameter(context, "rf4_stop_atr_mult", 1.2, lower=0.0, upper=5.0)
+        stop = _stop_band(trigger.close, buffer, side)
+        if stop is None:
+            return None
+
+        tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
+        expires_at = trigger.close_time + timedelta(seconds=tf_seconds * _TIMEFRAME_TTL_BARS)
+        if expires_at <= context.evaluated_at:
+            return None
+
+        excess = (abs(funding) - overheated) / overheated
+        reliability = parameter(context, "rf4_reliability", 0.55, lower=0.0, upper=1.0)
+        strength = clamp01(0.50 + 0.15 * min(excess, 1.0))  # RF1-inherited shape
+        config = {
+            "timeframe": Timeframe.M15.value,
+            "lookback_15m": lookback_15m,
+            "lookback_1h": lookback_1h,
+            "funding_overheated": overheated,
+            "adx_period": adx_period,
+            "adx_max": adx_max,
+            "ema_fast_period": ema_fast_period,
+            "ema_slow_period": ema_slow_period,
+            "ema_weak_mult": weak_mult,
+            "ema_strong_mult": strong_mult,
+            "rsi_period": rsi_period,
+            "rsi_short_min": rsi_short_min,
+            "rsi_long_max": rsi_long_max,
+            "atr_period": atr_period,
+            "stop_atr_mult": buffer / atr,
+            "reliability": reliability,
+            "max_frame_age_seconds": max_age,
+        }
+        fingerprint = _config_fingerprint(config)
+        facts = {
+            "event": "closed_bar_extreme_funding_contrarian_fade",
+            "timeframe": Timeframe.M15.value,
+            "config_fingerprint": fingerprint,
+            "prior_window_excludes_trigger": True,
+            "funding_rate": funding,
+            "funding_overheated": overheated,
+            "adx_1h": adx_value,
+            "ema_fast_1h": ema_fast_1h,
+            "ema_slow_1h": ema_slow_1h,
+            "rsi_15m": rsi_value,
+            "atr_15m": atr,
+            "funding_excess_ratio": excess,
+            "trigger_close": trigger.close,
+            "trigger_close_time": trigger.close_time.isoformat(),
+        }
+        base_id = (
+            f"{context.snapshot.symbol}:{self.detector_id}:"
+            f"{trigger.close_time.isoformat()}:{fingerprint[:16]}"
+        )
+        body_anchor = MicroAnchor(
+            anchor_id=f"{base_id}:body",
+            kind=AnchorKind.REJECTION_BODY,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.NODE,
+            band=_body_band(trigger),
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source=f"{self.detector_id}:closed_bar_entry_reference",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=expires_at,
+        )
+        stop_anchor = MicroAnchor(
+            anchor_id=f"{base_id}:stop",
+            kind=AnchorKind.PRIOR_STOP,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.SUPPORT if side is Side.LONG else LevelRole.RESISTANCE,
+            band=stop,
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source=f"{self.detector_id}:legacy_atr_stop_distance",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=expires_at,
+        )
+        return detection(
+            context,
+            detector_id=self.detector_id,
+            side=side,
+            group=self.evidence_group,
+            strength=strength,
+            reliability=reliability,
+            facts=facts,
+            reason=(
+                "extreme funding marks a crowded side while the 1h trend is weak — "
+                "fade the crowd on the closed bar"
+            ),
+            anchor_id=None,
+            micro_anchors=(body_anchor, stop_anchor),
+            invalidation_hint="a closed bar moves the legacy ATR stop distance against the fade",
+            ttl_seconds=max(1, tf_seconds * _TIMEFRAME_TTL_BARS),
+            expires_at=expires_at,
+        )
+
+
+__all__ = ["FundingContrarianFadeDetector"]

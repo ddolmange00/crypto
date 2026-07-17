@@ -1,0 +1,283 @@
+"""Closed-bar LSR-extreme x funding-flat fade evidence for RF6.
+
+Field-based detector: it consumes the ``long_short_ratio`` and ``funding_rate``
+Observed fields declared as :class:`StrategyFieldRequirement` in the manifest.
+Quality, freshness and source enforcement is owned by
+``strategy/requirements.py`` (the gate runs before any detector —
+``strategy/evaluator.py``); this detector only reads the admitted values.
+
+The funding-flat gate is the weapon identity: the LSR crowd fade was -EV
+overall and its only +EV pocket was ``LongShortRatioExtreme x funding_flat``
+(legacy extraction — trade/strategy/engines/long_short_ratio_signal.py:156-186).
+All thresholds are legacy-inherited dials: LSR >= 2.5 short / <= 0.4 long
+(:36-37,:56), 1h ADX(14) < 28 (:38,:73), 15m RSI guards 28/72 (:39-40,:87,
+:121), min bars 50/52 (:41-42), stop distance 1.0 x ATR(15m) (:89,:123).
+Funding flat boundary = funding_sign's +/-0.00005 inclusive
+(trade/observe/regime/regime_classifier.py:47-48,194-198). The 15m ATR uses the
+prior (trigger-excluded) window per the RF1 closed-bar discipline.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import ClassVar, Optional
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
+from auto_trade.strategy.models import (
+    AnchorBand,
+    AnchorKind,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+)
+from auto_trade.strategy.pattern_primitives import wilder_adx, wilder_atr, wilder_rsi
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    integer_parameter,
+    parameter,
+    usable,
+)
+
+
+_STRATEGY = "RF6_lsr_flat_funding_scalp"
+_ANCHOR_KINDS = frozenset(
+    {AnchorKind.REJECTION_BODY.value, AnchorKind.PRIOR_STOP.value}
+)
+# Legacy had no primary-regime concept — its only trend gate was 1h ADX < 28.
+# Mapped to the non-trending V3 regimes; UNKNOWN excluded fail-closed.
+_ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
+_BLOCKED_OVERLAYS = frozenset(
+    {
+        MarketOverlay.VOL_SHOCK,
+        MarketOverlay.LIQUIDITY_DROUGHT,
+        MarketOverlay.LIQUIDATION_CASCADE,
+        MarketOverlay.DERIVATIVE_DISLOCATION,
+        MarketOverlay.CONTAGION,
+        MarketOverlay.EVENT_WINDOW,
+        MarketOverlay.DATA_DEGRADED,
+        MarketOverlay.EXCHANGE_DEGRADED,
+    }
+)
+_TIMEFRAME_TTL_BARS = 2
+
+
+def _config_fingerprint(config: dict[str, object]) -> str:
+    return hashlib.sha256(
+        json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _gated_field_value(context: DetectionContext, name: str) -> float:
+    """Read a requirement-gated Observed field value.
+
+    The StrategyFieldRequirement gate (strategy/requirements.py) has already
+    proven presence, VALID quality, an allowed source, numeric type and
+    freshness before this detector runs. A missing key or None value here is an
+    upstream contract violation and fails loudly — no silent fallback.
+    """
+    return float(context.snapshot.fields[name].value)
+
+
+def _body_band(trigger: CandleBar) -> AnchorBand:
+    return AnchorBand(
+        min(trigger.open, trigger.close),
+        trigger.close,
+        max(trigger.open, trigger.close),
+    )
+
+
+def _stop_band(trigger_close: float, buffer: float, side: Side) -> Optional[AnchorBand]:
+    # Legacy stop anchor is the entry close itself (SL = close -/+ k x ATR,
+    # long_short_ratio_signal.py:89,:123) — band mid carries the extreme, the
+    # far edge carries the boundary (RF1 PRIOR_STOP shape).
+    if side is Side.LONG:
+        boundary = trigger_close - buffer
+        if boundary <= 0:
+            return None
+        return AnchorBand(boundary, trigger_close, trigger_close)
+    return AnchorBand(trigger_close, trigger_close, trigger_close + buffer)
+
+
+@dataclass(frozen=True)
+class LsrFlatFundingFadeDetector:
+    """LSR crowd extreme with flat funding fades the crowd on the closed bar."""
+
+    produced_anchor_kinds: ClassVar[frozenset[str]] = _ANCHOR_KINDS
+    detector_id: str = "rf6_lsr_flat_funding_fade"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.POSITIONING_SENTIMENT
+
+    def evaluate(self, context: DetectionContext) -> Optional[SignalDetection]:
+        if context.strategy.strategy_id != self.strategy_id:
+            return None
+        max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
+        if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
+            return None
+        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+            return None
+
+        lookback_15m = integer_parameter(context, "rf6_lookback_15m", 50, lower=1, upper=500)
+        lookback_1h = integer_parameter(context, "rf6_lookback_1h", 52, lower=1, upper=500)
+        adx_period = integer_parameter(context, "rf6_adx_period", 14, lower=5, upper=50)
+        rsi_period = integer_parameter(context, "rf6_rsi_period", 14, lower=5, upper=50)
+        atr_period = integer_parameter(context, "rf6_atr_period", 14, lower=5, upper=50)
+        if lookback_15m < max(rsi_period + 1, atr_period + 2):
+            raise DetectorConfigurationError("rf6 15m lookback is shorter than configured indicators")
+        if lookback_1h < 2 * adx_period + 1:
+            raise DetectorConfigurationError("rf6 1h lookback is shorter than configured indicators")
+        long_extreme = parameter(context, "rf6_lsr_long_extreme", 2.5, lower=1.0, upper=10.0)
+        short_extreme = parameter(context, "rf6_lsr_short_extreme", 0.4, lower=0.0, upper=1.0)
+        if short_extreme >= long_extreme:
+            raise DetectorConfigurationError("rf6 LSR extremes must be ordered short < long")
+
+        available_15m = candles(context, Timeframe.M15, lookback_15m)
+        available_1h = candles(context, Timeframe.H1, lookback_1h)
+        if available_15m is None or available_1h is None:
+            return None
+        bars_15m = available_15m[-lookback_15m:]
+        bars_1h = available_1h[-lookback_1h:]
+
+        funding = _gated_field_value(context, "funding_rate")
+        lsr = _gated_field_value(context, "long_short_ratio")
+        flat_bound = parameter(context, "rf6_funding_flat_bound", 0.00005, lower=0.0, upper=0.01)
+        # funding_sign flat = -bound <= funding <= +bound inclusive
+        # (regime_classifier.py:194-198) — the +EV pocket identity gate.
+        if abs(funding) > flat_bound:
+            return None
+        # Legacy :56 — crowd extreme is inclusive on both boundaries.
+        if not (lsr >= long_extreme or lsr <= short_extreme):
+            return None
+
+        adx_max = parameter(context, "rf6_adx_max", 28.0, lower=1.0, upper=100.0)
+        adx_value = wilder_adx(bars_1h, adx_period)
+        if adx_value is None or adx_value >= adx_max:  # legacy :73 — strong trend blocked
+            return None
+
+        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        atr = wilder_atr(prior, atr_period)  # prior-window: trigger excluded
+        if atr is None or atr <= 0:
+            return None
+        rsi_value = wilder_rsi(tuple(bar.close for bar in bars_15m), rsi_period)
+        if rsi_value is None:
+            return None
+
+        rsi_short_min = parameter(context, "rf6_rsi_short_min", 28.0, lower=0.0, upper=50.0)
+        rsi_long_max = parameter(context, "rf6_rsi_long_max", 72.0, lower=50.0, upper=100.0)
+
+        if lsr >= long_extreme:
+            # Crowded longs -> liquidation pressure -> fade short (legacy :85-96).
+            if rsi_value <= rsi_short_min:  # already oversold (legacy :87)
+                return None
+            side = Side.SHORT
+            excess = (lsr - long_extreme) / long_extreme
+        else:
+            # Crowded shorts -> squeeze potential -> fade long (legacy :119-130).
+            if rsi_value >= rsi_long_max:  # already overbought (legacy :121)
+                return None
+            side = Side.LONG
+            excess = (short_extreme - lsr) / short_extreme
+
+        buffer = atr * parameter(context, "rf6_stop_atr_mult", 1.0, lower=0.0, upper=5.0)
+        stop = _stop_band(trigger.close, buffer, side)
+        if stop is None:
+            return None
+
+        tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
+        expires_at = trigger.close_time + timedelta(seconds=tf_seconds * _TIMEFRAME_TTL_BARS)
+        if expires_at <= context.evaluated_at:
+            return None
+
+        reliability = parameter(context, "rf6_reliability", 0.55, lower=0.0, upper=1.0)
+        strength = clamp01(0.50 + 0.15 * min(excess, 1.0))  # RF1-inherited shape
+        config = {
+            "timeframe": Timeframe.M15.value,
+            "lookback_15m": lookback_15m,
+            "lookback_1h": lookback_1h,
+            "lsr_long_extreme": long_extreme,
+            "lsr_short_extreme": short_extreme,
+            "funding_flat_bound": flat_bound,
+            "adx_period": adx_period,
+            "adx_max": adx_max,
+            "rsi_period": rsi_period,
+            "rsi_short_min": rsi_short_min,
+            "rsi_long_max": rsi_long_max,
+            "atr_period": atr_period,
+            "stop_atr_mult": buffer / atr,
+            "reliability": reliability,
+            "max_frame_age_seconds": max_age,
+        }
+        fingerprint = _config_fingerprint(config)
+        facts = {
+            "event": "closed_bar_lsr_extreme_flat_funding_fade",
+            "timeframe": Timeframe.M15.value,
+            "config_fingerprint": fingerprint,
+            "prior_window_excludes_trigger": True,
+            "long_short_ratio": lsr,
+            "funding_rate": funding,
+            "funding_flat_bound": flat_bound,
+            "adx_1h": adx_value,
+            "rsi_15m": rsi_value,
+            "atr_15m": atr,
+            "lsr_excess_ratio": excess,
+            "trigger_close": trigger.close,
+            "trigger_close_time": trigger.close_time.isoformat(),
+        }
+        base_id = (
+            f"{context.snapshot.symbol}:{self.detector_id}:"
+            f"{trigger.close_time.isoformat()}:{fingerprint[:16]}"
+        )
+        body_anchor = MicroAnchor(
+            anchor_id=f"{base_id}:body",
+            kind=AnchorKind.REJECTION_BODY,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.NODE,
+            band=_body_band(trigger),
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source=f"{self.detector_id}:closed_bar_entry_reference",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=expires_at,
+        )
+        stop_anchor = MicroAnchor(
+            anchor_id=f"{base_id}:stop",
+            kind=AnchorKind.PRIOR_STOP,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.SUPPORT if side is Side.LONG else LevelRole.RESISTANCE,
+            band=stop,
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source=f"{self.detector_id}:legacy_atr_stop_distance",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=expires_at,
+        )
+        return detection(
+            context,
+            detector_id=self.detector_id,
+            side=side,
+            group=self.evidence_group,
+            strength=strength,
+            reliability=reliability,
+            facts=facts,
+            reason=(
+                "an LSR crowd extreme with flat funding is the extracted +EV pocket — "
+                "fade the crowd on the closed bar"
+            ),
+            anchor_id=None,
+            micro_anchors=(body_anchor, stop_anchor),
+            invalidation_hint="a closed bar moves the legacy ATR stop distance against the fade",
+            ttl_seconds=max(1, tf_seconds * _TIMEFRAME_TTL_BARS),
+            expires_at=expires_at,
+        )
+
+
+__all__ = ["LsrFlatFundingFadeDetector"]

@@ -1,0 +1,112 @@
+"""Manifest for the active RF6_lsr_flat_funding_scalp weapon (field-based spec).
+
+Declares two :class:`StrategyFieldRequirement` entries — ``long_short_ratio``
+and ``funding_rate`` — both must pass the strategy requirement gate
+(``strategy/requirements.py``) before any RF6 detector runs.
+
+Freshness dials (cadence facts, not profit constants):
+- long_short_ratio ``event_time`` is the 5m-bucket timestamp of
+  ``/futures/data/globalLongShortAccountRatio`` (legacy period=5m —
+  trade/observe/scanner/binance_live_client.py:504; V3 producer default —
+  observe/sources/binance_rest.py:63). A fresh fetch can legitimately carry a
+  bucket up to ~300s old, so the event dial is two bucket cadences = 600s
+  (the RF1 two-cadence tolerance pattern, _TIMEFRAME_TTL_BARS=2). The receive
+  dial stays at the 180s scalp frame tolerance.
+- funding_rate dials mirror RF4 (premiumIndex response time; legacy 60s cache
+  + 30s scan worst case, capped at the 180s scalp frame dial).
+"""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    FieldValueKind,
+    GapPolicy,
+    StrategyFieldRequirement,
+    StrategySpec,
+    StrategyState,
+)
+
+from .blueprint import LsrFlatFundingScalpBlueprint
+from .detectors import LsrFlatFundingFadeDetector
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="RF6_lsr_flat_funding_scalp",
+    label="LSR crowd-extreme fade scalp (extracted funding-flat +EV pocket)",
+    family="positioning_fade",
+    style="scalp",
+    detector_ids=("rf6_lsr_flat_funding_fade",),
+    blueprint_id="RF6_LSR_FLAT_FUNDING_SCALP_V1",
+    required_evidence=frozenset({EvidenceGroup.POSITIONING_SENTIMENT}),
+    state=StrategyState.ACTIVE,
+    # Legacy gate = 1h ADX(14) < 28 only (no primary-regime concept); mapped to
+    # the non-trending V3 regimes, UNKNOWN excluded fail-closed.
+    allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
+    field_requirements=(
+        StrategyFieldRequirement(
+            name="long_short_ratio",
+            allowed_sources=frozenset({SOURCE_NAME}),
+            max_event_age_seconds=600.0,
+            max_receive_age_seconds=180.0,
+            value_kind=FieldValueKind.NUMBER,
+        ),
+        StrategyFieldRequirement(
+            name="funding_rate",
+            allowed_sources=frozenset({SOURCE_NAME}),
+            max_event_age_seconds=180.0,
+            max_receive_age_seconds=180.0,
+            value_kind=FieldValueKind.NUMBER,
+        ),
+    ),
+    candle_requirements=(
+        # Legacy minimum bars (long_short_ratio_signal.py:41-42); freshness =
+        # one closed bar of the respective timeframe.
+        CandleRequirement(
+            Timeframe.M15,
+            50,
+            900.0,
+            GapPolicy.REJECT,
+            lookback_parameter="rf6_lookback_15m",
+        ),
+        CandleRequirement(
+            Timeframe.H1,
+            52,
+            3600.0,
+            GapPolicy.REJECT,
+            lookback_parameter="rf6_lookback_1h",
+        ),
+    ),
+    parameters={
+        # Legacy-inherited dials — trade/strategy/engines/long_short_ratio_signal.py
+        "rf6_lookback_15m": 50.0,  # :41 _MIN_BARS_15M
+        "rf6_lookback_1h": 52.0,  # :42 _MIN_BARS_1H
+        "rf6_lsr_long_extreme": 2.5,  # :36 _LSR_LONG_EXTREME
+        "rf6_lsr_short_extreme": 0.4,  # :37 _LSR_SHORT_EXTREME
+        # funding_sign flat boundary (regime_classifier.py:47-48) — pocket identity.
+        "rf6_funding_flat_bound": 0.00005,
+        "rf6_adx_period": 14.0,  # :72
+        "rf6_adx_max": 28.0,  # :38 _ADX_TREND_LIMIT
+        "rf6_rsi_period": 14.0,  # :78
+        "rf6_rsi_short_min": 28.0,  # :40 _RSI_SHORT_MIN
+        "rf6_rsi_long_max": 72.0,  # :39 _RSI_LONG_MAX
+        "rf6_atr_period": 14.0,  # :79
+        "rf6_stop_atr_mult": 1.0,  # :89,:123 SL = 1.0 x ATR
+        "rf6_reliability": 0.55,  # RF1-inherited dial
+        "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(LsrFlatFundingFadeDetector(),),
+    blueprint=LsrFlatFundingScalpBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]

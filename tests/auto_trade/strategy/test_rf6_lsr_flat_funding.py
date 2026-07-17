@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketOverlay,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.confluence import combine_detections
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.manifest import validate_arsenal
+from auto_trade.strategy.models import AnchorKind, EvidenceGroup, OpinionDisposition, Side
+from auto_trade.strategy.spec import FieldValueKind, StrategyState
+from auto_trade.weapons.RF6_lsr_flat_funding_scalp.blueprint import LsrFlatFundingScalpBlueprint
+from auto_trade.weapons.RF6_lsr_flat_funding_scalp.detectors import LsrFlatFundingFadeDetector
+from auto_trade.weapons.RF6_lsr_flat_funding_scalp.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
+from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
+
+# Legacy-inherited dials under test (trade/strategy/engines/long_short_ratio_signal.py):
+# LSR >= 2.5 short / <= 0.4 long (:36-37,:56), 1h ADX(14) < 28 (:38,:73), 15m RSI guards
+# 28/72 (:39-40,:87,:121), SL = 1.0 x ATR (:89,:123). Funding-flat identity gate =
+# regime_classifier funding_sign boundary +/-0.00005 inclusive
+# (trade/observe/regime/regime_classifier.py:47-48,194-198).
+_LSR_LONG_EXTREME = 2.5
+_LSR_SHORT_EXTREME = 0.4
+_FLAT_BOUND = 0.00005
+_STOP_ATR_MULT = 1.0
+
+
+def _bars(closes, *, minutes, wick=0.15, volumes=None):
+    volumes = volumes or [100.0] * len(closes)
+    start = NOW - timedelta(minutes=minutes * len(closes))
+    result = []
+    previous = closes[0]
+    for index, close in enumerate(closes):
+        open_time = start + timedelta(minutes=minutes * index)
+        result.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=open_time + timedelta(minutes=minutes),
+                open=previous,
+                high=max(previous, close) + wick,
+                low=min(previous, close) - wick,
+                close=close,
+                volume=volumes[index],
+            )
+        )
+        previous = close
+    return tuple(result)
+
+
+def _m15_flat():
+    return _bars([100.0 + (0.06 if i % 2 else -0.06) for i in range(50)], minutes=15)
+
+
+def _m15_falling():
+    return _bars([115.0 - 0.5 * i for i in range(50)], minutes=15)
+
+
+def _m15_rising():
+    return _bars([90.0 + 0.5 * i for i in range(50)], minutes=15)
+
+
+def _h1_flat():
+    # Sine oscillation: ADX(14) ~7.8 (probe), far below the 28 legacy gate.
+    return _bars([100.0 + 2.0 * math.sin(i * 1.3) for i in range(52)], minutes=60)
+
+
+def _h1_trending():
+    # Monotonic rise: one-sided directional movement pushes ADX(14) to ~100.
+    return _bars([60.0 + 1.0 * i for i in range(52)], minutes=60)
+
+
+def _h1_adx_just_below_28():
+    # Downward drift tuned to sit just under the legacy 1h ADX(14) < 28 gate
+    # (probe: ADX 27.956). RF6 has no EMA gate, so ADX is the sole 1h boundary.
+    return _bars(
+        [100.0 - 0.49 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        minutes=60,
+    )
+
+
+def _h1_adx_at_28():
+    # One drift step stronger: ADX(14) crosses to 28.599 (probe) — legacy :73
+    # (detectors.py:161) blocks inclusively at adx >= 28.
+    return _bars(
+        [100.0 - 0.50 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        minutes=60,
+    )
+
+
+def _observed(
+    value,
+    *,
+    source=SOURCE_NAME,
+    quality=FieldQuality.VALID,
+    event_age=0.0,
+    receive_age=0.0,
+):
+    return Observed(
+        value,
+        FieldMeta(
+            source=source,
+            event_time=NOW - timedelta(seconds=event_age),
+            received_time=NOW - timedelta(seconds=receive_age),
+            received_monotonic=1.0,
+            sequence=None,
+            quality=quality,
+        ),
+    )
+
+
+def _fields(*, lsr=3.0, funding=0.0, lsr_observed=None, funding_observed=None):
+    return {
+        "long_short_ratio": lsr_observed or _observed(lsr),
+        "funding_rate": funding_observed or _observed(funding),
+    }
+
+
+def _snapshot(*, fields, m15=None, h1=None, regime=MarketRegime.RANGE):
+    return SymbolSnapshot(
+        frame_id="frame-1",
+        symbol="BTCUSDT",
+        captured_at=NOW,
+        coherent_watermark=NOW,
+        fields=fields,
+        candles={
+            Timeframe.M15: m15 if m15 is not None else _m15_flat(),
+            Timeframe.H1: h1 if h1 is not None else _h1_flat(),
+        },
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
+    )
+
+
+def _context(snapshot):
+    return DetectionContext(snapshot, _book(), SPEC, NOW)
+
+
+def _detect(*, lsr, funding, **kwargs):
+    return LsrFlatFundingFadeDetector().evaluate(
+        _context(_snapshot(fields=_fields(lsr=lsr, funding=funding), **kwargs))
+    )
+
+
+@dataclass
+class _Probe:
+    detector_id: str = "rf6_lsr_flat_funding_fade"
+    strategy_id: str = "RF6_lsr_flat_funding_scalp"
+    evidence_group: EvidenceGroup = EvidenceGroup.POSITIONING_SENTIMENT
+    calls: int = 0
+
+    def evaluate(self, context):
+        self.calls += 1
+        return None
+
+
+def _evaluate_with(detector, snapshot):
+    return StrategyEvaluator({"rf6_lsr_flat_funding_fade": detector}).evaluate(
+        DetectionContext(snapshot, _book(), SPEC, NOW),
+        situation_hint="lsr_flat_funding_fade",
+    )
+
+
+# ── First-use field gate: both fields must pass requirements.py ──────────────
+
+
+def test_missing_lsr_field_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    fields = {"funding_rate": _observed(0.0)}
+    opinions = _evaluate_with(probe, _snapshot(fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_missing:long_short_ratio" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_missing_funding_field_abstains_even_with_a_valid_lsr() -> None:
+    probe = _Probe()
+    fields = {"long_short_ratio": _observed(3.0)}
+    opinions = _evaluate_with(probe, _snapshot(fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_missing:funding_rate" in item.disqualifiers for item in opinions
+    )
+
+
+def test_invalid_quality_lsr_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    fields = _fields(lsr_observed=_observed(3.0, quality=FieldQuality.INVALID))
+    opinions = _evaluate_with(probe, _snapshot(fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_quality:long_short_ratio:invalid" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_stale_lsr_bucket_abstains_without_running_detector() -> None:
+    # The 5m-bucket event tolerance is 600s: a 601s-old bucket is stale.
+    probe = _Probe()
+    fields = _fields(lsr_observed=_observed(3.0, event_age=601.0, receive_age=100.0))
+    opinions = _evaluate_with(probe, _snapshot(fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_event_stale:long_short_ratio" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_fresh_bucket_with_stale_receive_clock_abstains() -> None:
+    # A 300s-old bucket is inside the event tolerance, but a fetch older than
+    # the 180s receive tolerance must still be rejected.
+    probe = _Probe()
+    fields = _fields(lsr_observed=_observed(3.0, event_age=300.0, receive_age=181.0))
+    opinions = _evaluate_with(probe, _snapshot(fields=fields))
+
+    assert probe.calls == 0
+    assert all(
+        "required_field_receive_stale:long_short_ratio" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_valid_fields_pass_the_gate_and_run_the_detector() -> None:
+    probe = _Probe()
+    opinions = _evaluate_with(probe, _snapshot(fields=_fields(lsr=3.0, funding=0.0)))
+
+    assert probe.calls == 1
+    assert all(
+        not any(reason.startswith("required_field") for reason in item.disqualifiers)
+        for item in opinions
+    )
+
+
+def test_full_gate_plus_real_detector_yields_a_short_candidate() -> None:
+    opinions = _evaluate_with(
+        LsrFlatFundingFadeDetector(), _snapshot(fields=_fields(lsr=3.0, funding=0.0))
+    )
+    by_side = {item.side: item for item in opinions}
+
+    short = by_side[Side.SHORT]
+    assert short.disposition is OpinionDisposition.CANDIDATE
+    assert {item.detector_id for item in short.detections} == {
+        "rf6_lsr_flat_funding_fade"
+    }
+    assert by_side[Side.LONG].disposition is OpinionDisposition.ABSTAIN
+
+
+# ── Legacy firing conditions (long_short_ratio_signal.py:45-186) ─────────────
+
+
+def test_crowded_long_extreme_with_flat_funding_fires_short() -> None:
+    detection = _detect(lsr=3.0, funding=0.0)
+
+    assert detection is not None
+    assert detection.side is Side.SHORT
+    assert detection.facts["long_short_ratio"] == pytest.approx(3.0)
+    assert tuple(anchor.kind for anchor in detection.micro_anchors) == (
+        AnchorKind.REJECTION_BODY,
+        AnchorKind.PRIOR_STOP,
+    )
+
+
+def test_crowded_short_extreme_with_flat_funding_fires_long() -> None:
+    detection = _detect(lsr=0.3, funding=0.0)
+
+    assert detection is not None
+    assert detection.side is Side.LONG
+
+
+def test_lsr_boundaries_are_inclusive_exactly_at_the_legacy_extremes() -> None:
+    # Legacy :56 fires on lsr >= 2.5 or lsr <= 0.4 (both inclusive).
+    short = _detect(lsr=_LSR_LONG_EXTREME, funding=0.0)
+    long = _detect(lsr=_LSR_SHORT_EXTREME, funding=0.0)
+
+    assert short is not None and short.side is Side.SHORT
+    assert long is not None and long.side is Side.LONG
+    assert _detect(lsr=_LSR_LONG_EXTREME - 1e-4, funding=0.0) is None
+    assert _detect(lsr=_LSR_SHORT_EXTREME + 1e-4, funding=0.0) is None
+
+
+def test_funding_flat_gate_is_the_weapon_identity() -> None:
+    # funding_sign is flat only for -0.00005 <= funding <= +0.00005 (inclusive,
+    # regime_classifier.py:194-198); anything beyond must not fire.
+    assert _detect(lsr=3.0, funding=_FLAT_BOUND) is not None
+    assert _detect(lsr=3.0, funding=-_FLAT_BOUND) is not None
+    assert _detect(lsr=3.0, funding=_FLAT_BOUND + 1e-6) is None
+    assert _detect(lsr=3.0, funding=-_FLAT_BOUND - 1e-6) is None
+
+
+def test_strong_1h_trend_blocks_the_crowd_fade() -> None:
+    # Legacy :73 blocks when ADX(14) >= 28.
+    assert _detect(lsr=3.0, funding=0.0, h1=_h1_trending()) is None
+
+
+def test_adx_boundary_fires_just_below_and_blocks_inclusively_at_28() -> None:
+    # Legacy :73 (and detectors.py:161) block inclusively at ADX(14) >= 28. Two
+    # downward-drift 1h fixtures differ only in ADX (probe 27.956 vs 28.599); RF6
+    # has no EMA gate, so the fire -> block flip isolates the inclusive-block ADX
+    # boundary.
+    fires = _detect(lsr=3.0, funding=0.0, h1=_h1_adx_just_below_28())
+    assert fires is not None and fires.side is Side.SHORT
+    assert _detect(lsr=3.0, funding=0.0, h1=_h1_adx_at_28()) is None
+
+
+def test_oversold_rsi_blocks_short_and_overbought_rsi_blocks_long() -> None:
+    # Legacy :87/:121 guards (short at RSI <= 28, long at RSI >= 72).
+    assert _detect(lsr=3.0, funding=0.0, m15=_m15_falling()) is None
+    assert _detect(lsr=0.3, funding=0.0, m15=_m15_rising()) is None
+
+
+def test_trend_and_unknown_regimes_fail_closed() -> None:
+    for regime in (MarketRegime.TREND, MarketRegime.UNKNOWN):
+        assert _detect(lsr=3.0, funding=0.0, regime=regime) is None
+
+
+@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
+def test_blocked_overlay_fails_closed(overlay) -> None:
+    # detectors.py:57-68 _BLOCKED_OVERLAYS is consumed at :124 — mirrors RF4's
+    # overlay veto. Every MarketOverlay member is blocked, so a stressed regime
+    # vetoes the crowd fade regardless of the LSR/funding/trend evidence.
+    snapshot = _snapshot(fields=_fields(lsr=3.0, funding=0.0))
+    snapshot = replace(
+        snapshot,
+        market_conditions=replace(
+            snapshot.market_conditions, overlays=frozenset({overlay})
+        ),
+    )
+    assert LsrFlatFundingFadeDetector().evaluate(_context(snapshot)) is None
+
+
+# ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
+
+
+def test_short_blueprint_uses_the_one_atr_legacy_stop_distance() -> None:
+    snapshot = _snapshot(fields=_fields(lsr=3.0, funding=0.0))
+    detection = LsrFlatFundingFadeDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="lsr_flat_funding_fade",
+    )
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    atr = detection.facts["atr_15m"]
+    trigger_close = detection.facts["trigger_close"]
+    assert candidate.invalidation.boundary == pytest.approx(
+        trigger_close + _STOP_ATR_MULT * atr
+    )
+    assert candidate.invalidation.noise_buffer == pytest.approx(_STOP_ATR_MULT * atr)
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+    assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
+
+
+def test_blueprint_fails_closed_without_a_fade_direction_level() -> None:
+    snapshot = _snapshot(fields=_fields(lsr=0.3, funding=0.0))
+    detection = LsrFlatFundingFadeDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.LONG,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="lsr_flat_funding_fade",
+    )
+    book = replace(_book(), resistances=())
+
+    with pytest.raises(BlueprintCannotMaterialize) as exc_info:
+        LsrFlatFundingScalpBlueprint().materialize(opinion, book, snapshot)
+    assert exc_info.value.code == "rf6_no_valid_target"
+
+
+# ── Arsenal wiring: 12 ACTIVE with the first field-based weapons ─────────────
+
+
+def test_arsenal_validates_twelve_active_weapons_including_rf4_and_rf6() -> None:
+    active = tuple(
+        manifest
+        for manifest in manifests()
+        if manifest.spec.state is StrategyState.ACTIVE
+    )
+    validate_arsenal(active)
+
+    active_ids = {spec.strategy_id for spec in assembly().strategy_registry.active_specs}
+    assert len(active_ids) == 12
+    assert {"RF4_funding_fade_scalp", "RF6_lsr_flat_funding_scalp"} <= active_ids
+
+
+def test_rf6_declares_both_typed_field_requirements() -> None:
+    spec = assembly().strategy_registry.require("RF6_lsr_flat_funding_scalp")
+    by_name = {item.name: item for item in spec.field_requirements}
+
+    assert set(by_name) == {"funding_rate", "long_short_ratio"}
+    for requirement in by_name.values():
+        assert requirement.allowed_sources == frozenset({SOURCE_NAME})
+        assert requirement.value_kind is FieldValueKind.NUMBER
+    assert WEAPON.strategy_id == "RF6_lsr_flat_funding_scalp"
+    assert all_blueprints().require("RF6_LSR_FLAT_FUNDING_SCALP_V1") is not None

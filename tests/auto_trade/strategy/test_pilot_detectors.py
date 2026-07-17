@@ -443,6 +443,8 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "c2_descending_triangle_structure",
         "rf1_keltner_rsi_band_reentry",
         "rf1_vwap_sigma_band_reversion",
+        "rf4_funding_contrarian_fade",
+        "rf6_lsr_flat_funding_fade",
     }
     registry = assembly().strategy_registry
     for spec in registry.specs:

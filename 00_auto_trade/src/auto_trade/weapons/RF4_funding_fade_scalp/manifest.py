@@ -1,0 +1,104 @@
+"""Manifest for the active RF4_funding_fade_scalp weapon (first field-based spec).
+
+``field_requirements`` is consumed for the first time in the arsenal here: the
+``funding_rate`` Observed field must pass the strategy requirement gate
+(``strategy/requirements.py`` — presence, VALID quality, allowed source, numeric
+type, event/receive freshness) before any RF4 detector runs.
+
+Freshness dials (cadence facts, not profit constants):
+- funding_rate ``event_time`` is the premiumIndex response time — effectively
+  the fetch time (observe/sources/binance_rest.py:57-60). The legacy runtime
+  tolerated a 60s response cache (trade/observe/scanner/binance_live_client.py:4,226)
+  on a 30s scan cadence (config/settings.py:117) = 90s worst case; the dial is
+  capped at 180s, the RF1 scalp frame-age dial (max_frame_age_seconds), so a
+  funding observation is never accepted older than the frame tolerance itself.
+"""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    FieldValueKind,
+    GapPolicy,
+    StrategyFieldRequirement,
+    StrategySpec,
+    StrategyState,
+)
+
+from .blueprint import FundingFadeScalpBlueprint
+from .detectors import FundingContrarianFadeDetector
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="RF4_funding_fade_scalp",
+    label="Extreme-funding contrarian fade scalp (weak 1h trend)",
+    family="positioning_fade",
+    style="scalp",
+    detector_ids=("rf4_funding_contrarian_fade",),
+    blueprint_id="RF4_FUNDING_FADE_SCALP_V1",
+    required_evidence=frozenset({EvidenceGroup.POSITIONING_SENTIMENT}),
+    state=StrategyState.ACTIVE,
+    # Legacy gate = 1h ADX(14) < 25 only (no primary-regime concept); mapped to
+    # the non-trending V3 regimes, UNKNOWN excluded fail-closed.
+    allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
+    field_requirements=(
+        StrategyFieldRequirement(
+            name="funding_rate",
+            allowed_sources=frozenset({SOURCE_NAME}),
+            max_event_age_seconds=180.0,
+            max_receive_age_seconds=180.0,
+            value_kind=FieldValueKind.NUMBER,
+        ),
+    ),
+    candle_requirements=(
+        # Legacy minimum bars (funding_contrarian_signal.py:44-45); freshness =
+        # one closed bar of the respective timeframe.
+        CandleRequirement(
+            Timeframe.M15,
+            50,
+            900.0,
+            GapPolicy.REJECT,
+            lookback_parameter="rf4_lookback_15m",
+        ),
+        CandleRequirement(
+            Timeframe.H1,
+            52,
+            3600.0,
+            GapPolicy.REJECT,
+            lookback_parameter="rf4_lookback_1h",
+        ),
+    ),
+    parameters={
+        # Legacy-inherited dials — trade/strategy/engines/funding_contrarian_signal.py
+        "rf4_lookback_15m": 50.0,  # :44 _MIN_BARS_15M
+        "rf4_lookback_1h": 52.0,  # :45 _MIN_BARS_1H
+        "rf4_funding_overheated": 0.0005,  # :40 _FUNDING_OVERHEATED (static baseline)
+        "rf4_adx_period": 14.0,  # :83
+        "rf4_adx_max": 25.0,  # :41 _ADX_TREND_LIMIT
+        "rf4_ema_fast_period": 20.0,  # :79
+        "rf4_ema_slow_period": 50.0,  # :80
+        "rf4_ema_weak_mult": 1.005,  # :99 short weak-trend multiplier
+        "rf4_ema_strong_mult": 0.995,  # :136 long intact-trend multiplier
+        "rf4_rsi_period": 14.0,  # :89
+        "rf4_rsi_short_min": 25.0,  # :43 _RSI_SHORT_MIN
+        "rf4_rsi_long_max": 75.0,  # :42 _RSI_LONG_MAX
+        "rf4_atr_period": 14.0,  # :90
+        "rf4_stop_atr_mult": 1.2,  # :104,:140 SL = 1.2 x ATR
+        "rf4_reliability": 0.55,  # RF1-inherited dial
+        "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(FundingContrarianFadeDetector(),),
+    blueprint=FundingFadeScalpBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]
