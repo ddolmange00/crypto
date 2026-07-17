@@ -283,7 +283,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 16 | S10-H1 구현 (C1/C2 무기, 로스터 9 ACTIVE) | ✅ 07-18 | 5292cc9 | 685 |
 > | 17 | H2 gap 정정 (RF4/RF6/RF3 = O2 생산자 선행 확정) | ✅ 07-18 | 1da3341 | — |
 > | 18 | H2a RF1_band_fade (로스터 10 ACTIVE — 역할배분 v2 첫 완주) | ✅ 07-18 | 4d49742 | 707 |
-> | 19 | **O2 코어필드 생산자 설계 패스 ← 현재** (funding·LSR·taker → H2b/H4 언블록) | ⏳ | — | — |
+> | 19 | O2 코어필드 생산자 (5 필드 Observed — H2b/H4 언블록) | ✅ 07-18 | (직전) | 754 |
+> | 20 | **H2b RF4·RF6 구현 ← 현재** (첫 field-based 무기 — StrategyFieldRequirement 첫 소비) | ⏳ | — | — |
 >
 > **다음 대기열(의존 순)**: O2 코어필드 생산자(funding·LSR·taker → H2b/H4 언블록) → H2b(RF4·RF6) → H3 MTF 모멘텀(A5·A6·BM3·BM7·BM2) → L2 fact lifecycle → X7 passive fill → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴).
 > **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).
