@@ -24,6 +24,7 @@ ACTIVE_IDS = frozenset(
         "BM1_momentum_burst_scalp",
         "C1_topping_reversal_swing",
         "C2_bear_continuation_swing",
+        "RF1_band_fade_scalp",
     }
 )
 DISABLED_IDS = frozenset(

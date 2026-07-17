@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Optional, Tuple
 
 from auto_trade.observe.models import CandleBar, Timeframe
+from auto_trade.strategy.models import Side
 
 
 def _aware(value: datetime, name: str) -> None:
@@ -283,6 +284,144 @@ def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
     return value if math.isfinite(value) else None
 
 
+def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
+    """Wilder's smoothed RSI at the last closed value.
+
+    Byte-parity with the L4 weapon's local ``_wilder_rsi`` (extracted here as a
+    shared organ so band-fade weapons reuse one RSI definition). The L4 detector
+    keeps its own copy for now; migrating it to this organ is a follow-up.
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("RSI period must be an integer of at least two")
+    if len(values) < period + 1:
+        return None
+    changes = tuple(current - previous for previous, current in zip(values, values[1:]))
+    gains = tuple(max(change, 0.0) for change in changes)
+    losses = tuple(max(-change, 0.0) for change in changes)
+    average_gain = sum(gains[:period]) / period
+    average_loss = sum(losses[:period]) / period
+    for gain, loss in zip(gains[period:], losses[period:]):
+        average_gain = ((period - 1) * average_gain + gain) / period
+        average_loss = ((period - 1) * average_loss + loss) / period
+    if average_loss == 0:
+        return 100.0
+    ratio = average_gain / average_loss
+    return 100.0 - 100.0 / (1.0 + ratio)
+
+
+def vwap_sigma_band(
+    series: Sequence[CandleBar], deviations: float
+) -> Optional[Tuple[float, float, float]]:
+    """Volume-weighted average price with a symmetric ``deviations``-sigma band.
+
+    Returns ``(lower, vwap, upper)`` using the same weighted population-variance
+    identity as the legacy ``compute_vwap`` (typical price = (H+L+C)/3, weight =
+    volume, zero-volume bars skipped). ``None`` when the window carries no
+    positive-volume bars or the band is not finite/positive.
+    """
+    if not math.isfinite(deviations) or deviations <= 0:
+        raise ValueError("vwap band deviations must be finite and positive")
+    typical_prices = []
+    weights = []
+    for bar in series:
+        if bar.volume <= 0:
+            continue
+        typical_prices.append((bar.high + bar.low + bar.close) / 3.0)
+        weights.append(bar.volume)
+    total_weight = sum(weights)
+    if not typical_prices or total_weight <= 0:
+        return None
+    vwap = sum(tp * w for tp, w in zip(typical_prices, weights)) / total_weight
+    variance = (
+        sum(w * (tp - vwap) ** 2 for tp, w in zip(typical_prices, weights)) / total_weight
+    )
+    if variance < 0:
+        variance = 0.0
+    sigma = math.sqrt(variance)
+    lower = vwap - deviations * sigma
+    upper = vwap + deviations * sigma
+    if not all(math.isfinite(value) for value in (lower, vwap, upper)):
+        return None
+    if not 0 < lower <= vwap <= upper:
+        return None
+    return (lower, vwap, upper)
+
+
+def directional_reversal_pattern(series: Sequence[CandleBar], side: Side) -> bool:
+    """Legacy directional reversal-candle judgment at the last closed bar.
+
+    Parity port of the legacy VWAP band-fade gate
+    (``trade/strategy/engines/vwap_band_reversion_signal.py::_directional_reversal``
+    over ``trade/observe/analysis/reversal_candle.py::detect_reversal_candles``):
+    fires when the last bar completes at least one directional pattern for the
+    given side — hammer / pin bar / engulfing / three-bar star (mirrored for
+    shorts as shooting star / bearish pin / bearish engulfing / evening star).
+    Doji and inside-bar are direction-ambiguous and are excluded as evidence,
+    not applied as a veto (a hammer that is also an inside bar still fires).
+    Requires at least three closed bars, matching the legacy minimum.
+    """
+    if not isinstance(side, Side):
+        raise ValueError("side must be Side")
+    bars = tuple(series)
+    if len(bars) < 3:
+        return False
+    first, previous, trigger = bars[-3], bars[-2], bars[-1]
+    body = abs(trigger.close - trigger.open)
+    full_range = trigger.high - trigger.low
+    lower_shadow = min(trigger.close, trigger.open) - trigger.low
+    upper_shadow = trigger.high - max(trigger.close, trigger.open)
+    prev_body_hi = max(previous.open, previous.close)
+    prev_body_lo = min(previous.open, previous.close)
+    star_middle_small = (
+        abs(previous.close - previous.open) < (previous.high - previous.low) * 0.3
+    )
+    if side is Side.LONG:
+        if full_range > 0:
+            # Hammer: lower shadow >= 2x body, upper shadow <= 0.5x body.
+            if body > 0 and lower_shadow >= 2 * body and upper_shadow <= body * 0.5:
+                return True
+            # Bullish pin bar: lower shadow >= 60% of range, upper shadow <= 20%.
+            if lower_shadow >= full_range * 0.60 and upper_shadow <= full_range * 0.20:
+                return True
+        # Bullish engulfing: bull body wraps the prior bear body.
+        if (
+            trigger.close > trigger.open
+            and previous.close < previous.open
+            and trigger.open <= prev_body_lo
+            and trigger.close >= prev_body_hi
+        ):
+            return True
+        # Morning star: bear + small middle + bull closing above the first body midpoint.
+        return (
+            first.close < first.open
+            and star_middle_small
+            and trigger.close > trigger.open
+            and trigger.close > (first.open + first.close) / 2
+        )
+    if full_range > 0:
+        # Shooting star: upper shadow >= 2x body, lower shadow <= 0.5x body.
+        if body > 0 and upper_shadow >= 2 * body and lower_shadow <= body * 0.5:
+            return True
+        # Bearish pin bar: upper shadow >= 60% of range, lower shadow <= 20%.
+        if upper_shadow >= full_range * 0.60 and lower_shadow <= full_range * 0.20:
+            return True
+    # Bearish engulfing: bear body wraps the prior bull body.
+    if (
+        trigger.close < trigger.open
+        and previous.close > previous.open
+        and trigger.open >= prev_body_hi
+        and trigger.close <= prev_body_lo
+    ):
+        return True
+    # Evening star: bull + small middle + bear closing below the first body midpoint.
+    return (
+        first.close > first.open
+        and star_middle_small
+        and trigger.close < trigger.open
+        and trigger.close < (first.open + first.close) / 2
+    )
+
+
 def right_confirmed_pivots(
     series: Sequence[CandleBar],
     kind: PatternPivotKind,
@@ -385,10 +524,13 @@ __all__ = [
     "PatternLineRole",
     "PatternPivot",
     "PatternPivotKind",
+    "directional_reversal_pattern",
     "fit_pattern_line",
     "pattern_apex_index",
     "pattern_config_fingerprint",
     "right_confirmed_pivots",
+    "vwap_sigma_band",
     "wilder_adx",
     "wilder_atr",
+    "wilder_rsi",
 ]

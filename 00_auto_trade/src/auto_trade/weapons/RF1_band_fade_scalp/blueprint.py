@@ -1,0 +1,226 @@
+"""S7 geometry for RF1 closed-bar band-fade mean reversion.
+
+Both RF1 subtypes (Keltner/RSI re-entry and VWAP +/-2sigma reversal) feed the
+same anchor triple, so this single blueprint owns the SL/TP coordinates: a single
+entry leg at the trigger-body band, invalidation beyond the band-edge ATR buffer,
+and one mean target at the envelope mid. Geometry is fail-closed (04 contract).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import (
+    AllocationPlan,
+    InvalidationSpec,
+    LegRole,
+    LegSpec,
+    PayoffPlan,
+    PriceBand,
+    ScenarioCandidate,
+    TargetSpec,
+    ThesisPlan,
+    TriggerSpec,
+)
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+_TRIGGER_KEY = ("rf1_band_reentry_limit", "mark_inside_band_fade_entry")
+_INVALIDATION_RULE = "closed_bar_breaks_band_fade_boundary"
+_RETEST_BARS = 3
+_MAX_HOLDING_BARS = 8
+_SUPPORTED_TIMEFRAMES = {Timeframe.M5.value, Timeframe.M15.value}
+
+
+class BandFadeReversionBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset({_TRIGGER_KEY})
+    declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+
+    def __init__(self) -> None:
+        super().__init__(
+            blueprint_id="RF1_BAND_FADE_SCALP_V1",
+            version=1,
+            owner_strategy_id="RF1_band_fade_scalp",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(
+                all_of=frozenset(
+                    {
+                        AnchorKind.BOLLINGER_ENVELOPE.value,
+                        AnchorKind.REJECTION_BODY.value,
+                        AnchorKind.PRIOR_STOP.value,
+                    }
+                )
+            ),
+        )
+
+    def materialize(self, opinion, level_book, snapshot):
+        if snapshot.market_conditions.primary_regime is not MarketRegime.RANGE:
+            raise BlueprintCannotMaterialize("rf1_regime_unsupported", defer=True)
+        envelope = require_micro_anchor(opinion, AnchorKind.BOLLINGER_ENVELOPE)
+        body = require_micro_anchor(opinion, AnchorKind.REJECTION_BODY)
+        stop = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)
+        if any(
+            anchor.owner_strategy_id != self.owner_strategy_id
+            for anchor in (envelope, body, stop)
+        ):
+            raise BlueprintCannotMaterialize("micro_anchor_owner_mismatch")
+
+        timeframe = self._resolve_timeframe(opinion)
+        tf_seconds = self._timeframe_seconds(timeframe)
+
+        entry = PriceBand(body.band.low, body.band.high, body.band.mid)
+        if opinion.side is Side.LONG:
+            boundary = stop.band.low
+            extreme = stop.band.mid
+            if boundary >= entry.low:
+                raise BlueprintCannotMaterialize("rf1_long_stop_invalid")
+        else:
+            boundary = stop.band.high
+            extreme = stop.band.mid
+            if boundary <= entry.high:
+                raise BlueprintCannotMaterialize("rf1_short_stop_invalid")
+        noise_buffer = abs(boundary - extreme)
+        if noise_buffer <= 0:
+            raise BlueprintCannotMaterialize("rf1_stop_buffer_invalid")
+
+        # Target: range mean first, then the nearest structural level beyond the
+        # entry (the RSI-50 re-entry often reclaims the mean, so the structural
+        # fallback keeps the fade tradeable). Fail-closed when neither is valid.
+        target = self._select_target(opinion.side, entry, envelope, level_book)
+        if target is None:
+            raise BlueprintCannotMaterialize("rf1_no_valid_target")
+        target_anchor_id, target_band = target
+
+        created_at = snapshot.captured_at
+        expires_at = min(
+            min(item.expires_at for item in opinion.detections),
+            envelope.expires_at,
+            body.expires_at,
+            stop.expires_at,
+        )
+        if expires_at <= created_at:
+            raise BlueprintCannotMaterialize("rf1_opinion_expired")
+
+        payload = {
+            "blueprint": self.blueprint_id,
+            "version": self.version,
+            "opinion": opinion.opinion_id,
+            "timeframe": timeframe,
+            "envelope": envelope.anchor_id,
+            "body": body.anchor_id,
+            "stop": stop.anchor_id,
+            "target": target_anchor_id,
+            "boundary": boundary,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        legs = (
+            LegSpec(
+                leg_id="leg1",
+                role=LegRole.LEG1,
+                anchor_id=body.anchor_id,
+                band=entry,
+                trigger=TriggerSpec(
+                    _TRIGGER_KEY[0],
+                    _TRIGGER_KEY[1],
+                    tf_seconds * _RETEST_BARS,
+                    timeframe,
+                    body.confirmed_at,
+                ),
+                allocation_frac=1.0,
+                on_fail="cancel_all_legs",
+            ),
+        )
+        claim = "a closed-bar band-edge rejection fades back into the range toward its mean or nearest structure"
+        return ScenarioCandidate(
+            scenario_id=f"scenario-{digest[:20]}",
+            input_digest=digest,
+            strategy_id=opinion.strategy_id,
+            blueprint_id=self.blueprint_id,
+            blueprint_version=self.version,
+            opinion_id=opinion.opinion_id,
+            frame_id=opinion.frame_id,
+            symbol=opinion.symbol,
+            side=opinion.side,
+            style=opinion.style,
+            created_at=created_at,
+            expires_at=expires_at,
+            legs=legs,
+            invalidation=InvalidationSpec(
+                anchor_id=stop.anchor_id,
+                boundary=boundary,
+                observation_rule=_INVALIDATION_RULE,
+                noise_buffer=noise_buffer,
+            ),
+            payoff=PayoffPlan(
+                (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
+                "close_full_position_at_fade_target",
+                tf_seconds * _MAX_HOLDING_BARS,
+            ),
+            allocation=AllocationPlan(
+                {LegRole.LEG1: 1.0},
+                0.0,
+                "single closed-bar band-fade entry rotating to the range mean",
+            ),
+            thesis_plan=ThesisPlan(
+                thesis_id=f"thesis-{digest[:16]}",
+                claim=claim,
+                evidence_refs=evidence_refs + (envelope.anchor_id, body.anchor_id, stop.anchor_id),
+                disqualifiers=(
+                    "range_regime_ended",
+                    "band_extreme_failed",
+                    "mean_distance_consumed_by_execution_cost",
+                ),
+                eligibility_conditions=(
+                    "closed_bar_data_healthy",
+                    "risk_overlays_absent",
+                    "cost_edge_pending",
+                ),
+                geometry_refs=(body.anchor_id, envelope.anchor_id, stop.anchor_id),
+                expected_path="the band-edge rejection holds and price rotates to the range mean",
+                invalidation_ref=stop.anchor_id,
+            ),
+        )
+
+    @staticmethod
+    def _select_target(side, entry, envelope, level_book):
+        if side is Side.LONG:
+            mean = envelope.band.mid
+            if mean > entry.high:
+                return envelope.anchor_id, PriceBand(mean, mean, mean)
+            candidates = [level for level in level_book.resistances if level.lo > entry.high]
+            if candidates:
+                level = min(candidates, key=lambda item: item.lo)
+                return level.id, PriceBand(level.lo, level.hi, level.mid)
+            return None
+        mean = envelope.band.mid
+        if mean < entry.low:
+            return envelope.anchor_id, PriceBand(mean, mean, mean)
+        candidates = [level for level in level_book.supports if level.hi < entry.low]
+        if candidates:
+            level = max(candidates, key=lambda item: item.hi)
+            return level.id, PriceBand(level.lo, level.hi, level.mid)
+        return None
+
+    @staticmethod
+    def _resolve_timeframe(opinion) -> str:
+        timeframes = {str(item.facts.get("timeframe")) for item in opinion.detections}
+        if len(timeframes) != 1:
+            raise BlueprintCannotMaterialize("rf1_timeframe_ambiguous", defer=True)
+        timeframe = next(iter(timeframes))
+        if timeframe not in _SUPPORTED_TIMEFRAMES:
+            raise BlueprintCannotMaterialize("rf1_timeframe_unsupported")
+        return timeframe
+
+    @staticmethod
+    def _timeframe_seconds(timeframe: str) -> int:
+        return 300 if timeframe == Timeframe.M5.value else 900
+
+
+__all__ = ["BandFadeReversionBlueprint"]

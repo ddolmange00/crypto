@@ -1,0 +1,67 @@
+"""Manifest for the active RF1_band_fade_scalp weapon."""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+
+from .blueprint import BandFadeReversionBlueprint
+from .detectors import KeltnerRsiBandReentryDetector, VwapSigmaBandReversionDetector
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="RF1_band_fade_scalp",
+    label="Range band-fade scalp (Keltner/RSI re-entry + VWAP sigma reversion)",
+    family="level",
+    style="scalp",
+    detector_ids=(
+        "rf1_keltner_rsi_band_reentry",
+        "rf1_vwap_sigma_band_reversion",
+    ),
+    blueprint_id="RF1_BAND_FADE_SCALP_V1",
+    required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
+    state=StrategyState.ACTIVE,
+    allowed_regimes=frozenset({MarketRegime.RANGE}),
+    candle_requirements=(
+        CandleRequirement(
+            Timeframe.M15,
+            30,
+            900.0,
+            GapPolicy.REJECT,
+            lookback_parameter="rf1_lookback_bars",
+        ),
+    ),
+    parameters={
+        "rf1_lookback_bars": 30.0,
+        "rf1_keltner_period": 20.0,
+        "rf1_keltner_atr_period": 14.0,
+        "rf1_keltner_multiplier": 2.0,
+        "rf1_rsi_period": 14.0,
+        "rf1_rsi_low": 30.0,
+        "rf1_rsi_high": 70.0,
+        "rf1_keltner_stop_buffer_atr": 1.0,
+        "rf1_keltner_reliability": 0.55,
+        "rf1_vwap_deviations": 2.0,
+        "rf1_vwap_adx_period": 14.0,
+        "rf1_vwap_adx_max": 20.0,
+        "rf1_vwap_min_band_half_pct": 0.0015,
+        "rf1_vwap_climax_mult": 2.0,
+        "rf1_vwap_vol_avg_period": 20.0,
+        "rf1_vwap_atr_period": 14.0,
+        "rf1_vwap_stop_buffer_atr": 0.5,
+        "rf1_vwap_reliability": 0.55,
+        "max_frame_age_seconds": 180.0,
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(KeltnerRsiBandReentryDetector(), VwapSigmaBandReversionDetector()),
+    blueprint=BandFadeReversionBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]
