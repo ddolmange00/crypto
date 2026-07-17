@@ -1,4 +1,4 @@
-"""Evaluator declarations for the disabled L1_fvg_reclaim_day weapon."""
+"""Evaluator declarations for blocked L1_fvg_reclaim_day semantics."""
 
 TRIGGER_EVALUATORS = {}
 INVALIDATION_EVALUATORS = {}

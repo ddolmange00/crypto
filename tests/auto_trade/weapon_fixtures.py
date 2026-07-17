@@ -2,7 +2,8 @@
 
 ``assembly()`` preserves production behavior, while ``all_detectors()``,
 ``all_blueprints()``, and ``activated_spec()`` intentionally include DISABLED
-weapons so their dormant logic remains covered until the R1b-2 implementation.
+weapons so their dormant logic remains covered until their recorded contract
+conflicts are resolved.
 """
 
 from __future__ import annotations

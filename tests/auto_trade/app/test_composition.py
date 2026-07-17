@@ -29,6 +29,25 @@ DISABLED_IDS = frozenset(
         "L2_naked_poc_magnet_scalp",
     }
 )
+DISABLED_REASONS = {
+    "B_breakout_day": (
+        "R1b-2 blocked: M15 breakout event conflicts with H1 TriggerSpec "
+        "and lacks post-scenario bar boundary"
+    ),
+    "S_sweep_reversal_swing": (
+        "R1b-2 blocked: M15 sweep-reclaim sequence conflicts with H1 TriggerSpec "
+        "and lacks post-scenario event boundary"
+    ),
+    "L1_fvg_reclaim_day": (
+        "R1b-2 blocked: mark-only entry window conflicts with closed-bar evaluator contract"
+    ),
+    "L3_trendline_bounce_day": (
+        "R1b-2 blocked: next-index retest timing absent from evaluator input"
+    ),
+    "L2_naked_poc_magnet_scalp": (
+        "R1b-2 blocked: untouched POC lifecycle absent from watcher contract"
+    ),
+}
 
 
 def _composition_module():
@@ -109,7 +128,7 @@ def _weapon_import_violations(weapons_root: Path) -> tuple[str, ...]:
     return tuple(violations)
 
 
-def test_discovery_assembles_three_active_weapons_and_reports_five_disabled() -> None:
+def test_discovery_assembles_grounded_active_weapons_and_reports_blocked_disabled() -> None:
     composition = _composition_module()
     manifests = composition.discover_weapon_manifests()
     assembly = composition.assemble_weapons()
@@ -124,7 +143,7 @@ def test_discovery_assembles_three_active_weapons_and_reports_five_disabled() ->
     } == DISABLED_IDS
     assert all(
         by_id[strategy_id].spec.state is StrategyState.DISABLED_MAINTENANCE
-        and by_id[strategy_id].spec.disabled_reason == "evaluator 미구현 — R1b-2"
+        and by_id[strategy_id].spec.disabled_reason == DISABLED_REASONS[strategy_id]
         for strategy_id in DISABLED_IDS
     )
     assert {field.name for field in fields(composition.WeaponAssembly)} == {

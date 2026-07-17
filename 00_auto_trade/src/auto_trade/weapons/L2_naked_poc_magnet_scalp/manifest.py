@@ -19,7 +19,9 @@ SPEC = StrategySpec(
     blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
     state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason="evaluator 미구현 — R1b-2",
+    disabled_reason=(
+        "R1b-2 blocked: untouched POC lifecycle absent from watcher contract"
+    ),
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(Timeframe.H1, 264, 3600.0, GapPolicy.REJECT),

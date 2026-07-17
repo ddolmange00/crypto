@@ -19,7 +19,9 @@ SPEC = StrategySpec(
     blueprint_id="L3_TRENDLINE_BOUNCE_DAY_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
     state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason="evaluator 미구현 — R1b-2",
+    disabled_reason=(
+        "R1b-2 blocked: next-index retest timing absent from evaluator input"
+    ),
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(
