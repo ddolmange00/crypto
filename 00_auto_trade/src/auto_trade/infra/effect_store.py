@@ -50,6 +50,14 @@ class EffectState(str, Enum):
     TERMINAL = "terminal"
 
 
+class ReleasedReservationConflict(RuntimeError):
+    """A fill arrived for a reservation whose cap was already released.
+
+    Cap truth outranks progress: recording the fill would create real exposure
+    that no cap formula counts anymore, so the whole transaction fails closed.
+    """
+
+
 @dataclass(frozen=True)
 class EffectOutcome:
     acquired: bool
@@ -250,7 +258,8 @@ class SqliteEffectStore:
                     risk_cash REAL NOT NULL,
                     notional REAL NOT NULL,
                     initial_margin REAL NOT NULL,
-                    state TEXT NOT NULL
+                    state TEXT NOT NULL,
+                    expires_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS effect_approvals (
                     approval_id TEXT PRIMARY KEY,
@@ -369,6 +378,18 @@ class SqliteEffectStore:
             )
             connection.execute("BEGIN IMMEDIATE")
             try:
+                reservation_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(risk_reservations)"
+                    )
+                }
+                if "expires_at" not in reservation_columns:
+                    # Existing rows intentionally remain NULL: historical
+                    # reservations have no trustworthy expiry evidence.
+                    connection.execute(
+                        "ALTER TABLE risk_reservations ADD COLUMN expires_at TEXT"
+                    )
                 columns = {
                     row["name"]
                     for row in connection.execute(
@@ -561,6 +582,73 @@ class SqliteEffectStore:
                     """,
                     (OrderAction.ENTRY.value,),
                 )
+                # I3b-a convergence: durable rows written before the atomic
+                # DENIED-release / terminal-transition wiring must converge to
+                # the states the live path now guarantees. Every rule is
+                # guarded on RESERVED, so reruns are idempotent no-ops and
+                # management approvals (NULL reservation_id) are never touched.
+                connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE state = ?
+                      AND reservation_id IN (
+                          SELECT a.reservation_id
+                          FROM effect_approvals a
+                          JOIN effect_outbox o ON o.approval_id = a.approval_id
+                          WHERE a.reservation_id IS NOT NULL
+                            AND o.state = ?
+                      )
+                    """,
+                    (
+                        ReservationState.RELEASED.value,
+                        ReservationState.RESERVED.value,
+                        EffectState.DENIED.value,
+                    ),
+                )
+                connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE state = ?
+                      AND reservation_id IN (
+                          SELECT a.reservation_id
+                          FROM effect_approvals a
+                          JOIN execution_projections p
+                            ON p.client_order_id = a.client_order_id
+                          WHERE a.reservation_id IS NOT NULL
+                            AND p.status = ?
+                      )
+                    """,
+                    (
+                        ReservationState.CONSUMED.value,
+                        ReservationState.RESERVED.value,
+                        ExecutionStatus.FILLED.value,
+                    ),
+                )
+                connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE state = ?
+                      AND reservation_id IN (
+                          SELECT a.reservation_id
+                          FROM effect_approvals a
+                          JOIN execution_projections p
+                            ON p.client_order_id = a.client_order_id
+                          WHERE a.reservation_id IS NOT NULL
+                            AND p.status IN (?, ?, ?)
+                            AND p.cumulative_filled_quantity = 0
+                      )
+                    """,
+                    (
+                        ReservationState.RELEASE_PENDING.value,
+                        ReservationState.RESERVED.value,
+                        ExecutionStatus.CANCELED.value,
+                        ExecutionStatus.REJECTED.value,
+                        ExecutionStatus.EXPIRED.value,
+                    ),
+                )
                 AuthorityVersionStore.initialize_schema(connection)
                 connection.execute(
                     """
@@ -586,6 +674,58 @@ class SqliteEffectStore:
     @staticmethod
     def _active_reservation_filter() -> tuple[str, str]:
         return (ReservationState.RELEASED.value, ReservationState.CONSUMED.value)
+
+    def reap_expired_reservations(self, now: datetime) -> int:
+        """Release expired prepared reservations that were never claimed."""
+
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            candidates = connection.execute(
+                """
+                SELECT r.reservation_id, r.expires_at
+                FROM risk_reservations r
+                JOIN effect_approvals a
+                  ON a.reservation_id = r.reservation_id
+                JOIN effect_outbox o
+                  ON o.approval_id = a.approval_id
+                WHERE r.state = ?
+                  AND r.expires_at IS NOT NULL
+                  AND o.state = ?
+                  AND o.claimed_at IS NULL
+                """,
+                (ReservationState.RESERVED.value, EffectState.READY.value),
+            ).fetchall()
+            expired_ids = []
+            for row in candidates:
+                expires_at = datetime.fromisoformat(row["expires_at"])
+                if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+                    raise ValueError("stored reservation expiry must be timezone-aware")
+                if expires_at < now:
+                    expired_ids.append(row["reservation_id"])
+            released = 0
+            for reservation_id in expired_ids:
+                released += connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE reservation_id = ? AND state = ?
+                    """,
+                    (
+                        ReservationState.RELEASED.value,
+                        reservation_id,
+                        ReservationState.RESERVED.value,
+                    ),
+                ).rowcount
+            connection.execute("COMMIT")
+            return released
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def prepare(
         self,
@@ -739,7 +879,13 @@ class SqliteEffectStore:
 
             connection.execute(
                 """
-                INSERT INTO risk_reservations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO risk_reservations (
+                    reservation_id, version, group_id, group_risk_cap_cash,
+                    portfolio_risk_cap_cash, cluster_risk_cap_cash,
+                    portfolio_margin_cap_cash, intent_id, intent_payload_digest,
+                    symbol, side, correlation_cluster, risk_cash, notional,
+                    initial_margin, state, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     reservation.reservation_id,
@@ -758,6 +904,7 @@ class SqliteEffectStore:
                     reservation.notional,
                     reservation.initial_margin,
                     reservation.state.value,
+                    reservation.expires_at.isoformat(),
                 ),
             )
             self._ensure_order_facts(
@@ -1057,6 +1204,19 @@ class SqliteEffectStore:
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (next_state.value, next_reason, order.approval_id),
             )
+            if reason is not None and row["reservation_id"] is not None:
+                connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE reservation_id = ? AND state = ?
+                    """,
+                    (
+                        ReservationState.RELEASED.value,
+                        row["reservation_id"],
+                        ReservationState.RESERVED.value,
+                    ),
+                )
             connection.execute("COMMIT")
             return EffectOutcome(reason is None, next_state, next_reason)
         except Exception:
@@ -1421,6 +1581,11 @@ class SqliteEffectStore:
             else apply_execution_event(projection, event)
         )
         if not protection:
+            self._assert_fill_reservation_not_released(
+                connection,
+                before=projection,
+                after=updated,
+            )
             self._record_shadow_fill(
                 connection,
                 event,
@@ -1444,6 +1609,8 @@ class SqliteEffectStore:
             ),
         )
         self._write_projection(connection, updated)
+        if not protection:
+            self._transition_reservation_for_projection(connection, updated)
         if automatic_retirement is not None:
             retirement_event, parent_updated = automatic_retirement
             existing_retirement = connection.execute(
@@ -1463,6 +1630,68 @@ class SqliteEffectStore:
             )
             self._write_projection(connection, parent_updated)
         return updated
+
+    @staticmethod
+    def _assert_fill_reservation_not_released(
+        connection: sqlite3.Connection,
+        *,
+        before: ExecutionProjection,
+        after: ExecutionProjection,
+    ) -> None:
+        """Fail closed when a fill lands on a released (reaped) reservation."""
+
+        delta = after.cumulative_filled_quantity - before.cumulative_filled_quantity
+        if delta <= 0:
+            return
+        row = connection.execute(
+            """
+            SELECT r.state
+            FROM effect_approvals a
+            JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+            WHERE a.client_order_id = ?
+            """,
+            (after.client_order_id,),
+        ).fetchone()
+        if row is not None and row["state"] == ReservationState.RELEASED.value:
+            raise ReleasedReservationConflict(
+                "fill recorded against a released reservation cap"
+            )
+
+    @staticmethod
+    def _transition_reservation_for_projection(
+        connection: sqlite3.Connection,
+        projection: ExecutionProjection,
+    ) -> None:
+        if projection.status is ExecutionStatus.FILLED:
+            next_state = ReservationState.CONSUMED
+            previous_states = (
+                ReservationState.RESERVED,
+                ReservationState.PARTIALLY_CONSUMED,
+                ReservationState.RELEASE_PENDING,
+            )
+        elif projection.terminal and projection.cumulative_filled_quantity == 0.0:
+            next_state = ReservationState.RELEASE_PENDING
+            previous_states = (ReservationState.RESERVED,)
+        else:
+            return
+        placeholders = ", ".join("?" for _ in previous_states)
+        connection.execute(
+            f"""
+            UPDATE risk_reservations
+            SET state = ?
+            WHERE reservation_id = (
+                SELECT reservation_id
+                FROM effect_approvals
+                WHERE client_order_id = ?
+            )
+              AND state IN ({placeholders})
+            """,
+            (
+                next_state.value,
+                projection.client_order_id,
+                *(state.value for state in previous_states),
+            ),
+        )
 
     @staticmethod
     def _assert_protective_batch_completeness(

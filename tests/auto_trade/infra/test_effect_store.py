@@ -21,6 +21,7 @@ from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus, Protec
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.risk.models import ReservationState
 from tests.auto_trade.execute.test_models_approval import (
     NOW,
     _context,
@@ -81,6 +82,48 @@ def _active_stop(store, order, projection, lease):
     return stop
 
 
+def _same_group_order_and_reservation(suffix: str):
+    decision, intent = _decision_and_intent()
+    intent = replace(
+        intent,
+        intent_id=f"entry-{suffix}",
+        payload_digest=f"intent-digest-{suffix}",
+        leg_id=f"leg-{suffix}",
+    )
+    reservation = replace(
+        decision.reservation,
+        reservation_id=f"reservation-{suffix}",
+        intent_id=intent.intent_id,
+        intent_payload_digest=intent.payload_digest,
+    )
+    approval = replace(
+        decision.approval,
+        approval_id=f"approval-{suffix}",
+        intent_id=intent.intent_id,
+        intent_payload_digest=intent.payload_digest,
+        reservation_id=reservation.reservation_id,
+        leg_id=intent.leg_id,
+    )
+    order = build_approved_order(
+        intent=intent,
+        approval=approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.MARKET,
+        client_order_id=f"v3-{suffix}",
+        quantity=approval.quantity,
+    )
+    return order, reservation
+
+
+def _reservation_state(path, reservation_id: str) -> ReservationState:
+    with sqlite3.connect(path) as connection:
+        value = connection.execute(
+            "SELECT state FROM risk_reservations WHERE reservation_id = ?",
+            (reservation_id,),
+        ).fetchone()[0]
+    return ReservationState(value)
+
+
 def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_path) -> None:
     path = tmp_path / "runtime.sqlite3"
     order, decision = _order()
@@ -104,6 +147,347 @@ def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_
     replay = SqliteEffectStore(path).prepare(order, decision.reservation)
     assert replay.state is EffectState.READY
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
+def test_prepare_crash_reaper_releases_expired_unclaimed_cap_exclusively(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    blocked_order, blocked_reservation = _same_group_order_and_reservation("blocked")
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT expires_at FROM risk_reservations WHERE reservation_id = ?",
+            (decision.reservation.reservation_id,),
+        ).fetchone() == (decision.reservation.expires_at.isoformat(),)
+    with pytest.raises(ApprovalConflict, match="group risk cap"):
+        store.prepare(blocked_order, blocked_reservation)
+
+    restarted = SqliteEffectStore(path)
+    assert restarted.reap_expired_reservations(decision.reservation.expires_at) == 0
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+    assert restarted.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(microseconds=1)
+    ) == 1
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+
+    prepared = restarted.prepare(blocked_order, blocked_reservation)
+
+    assert prepared.acquired
+    assert prepared.state is EffectState.READY
+
+
+def test_legacy_null_expiry_is_migrated_as_never_expiring_and_not_reaped(tmp_path) -> None:
+    path = tmp_path / "legacy-null-expiry.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE risk_reservations (
+                reservation_id TEXT PRIMARY KEY, version INTEGER NOT NULL,
+                group_id TEXT NOT NULL, group_risk_cap_cash REAL NOT NULL,
+                portfolio_risk_cap_cash REAL NOT NULL,
+                cluster_risk_cap_cash REAL NOT NULL,
+                portfolio_margin_cap_cash REAL NOT NULL, intent_id TEXT NOT NULL,
+                intent_payload_digest TEXT NOT NULL, symbol TEXT NOT NULL,
+                side TEXT NOT NULL, correlation_cluster TEXT NOT NULL,
+                risk_cash REAL NOT NULL, notional REAL NOT NULL,
+                initial_margin REAL NOT NULL, state TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO risk_reservations VALUES "
+            "('legacy-reservation', 1, 'legacy-group', 10.0, 10.0, 10.0, 10.0, "
+            "'legacy-intent', 'legacy-digest', 'BTCUSDT', 'long', 'btc-beta', "
+            "1.0, 10.0, 1.0, 'reserved')"
+        )
+    store = SqliteEffectStore(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO effect_approvals VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-approval",
+                "legacy-order",
+                "legacy-payload",
+                "legacy-reservation",
+                EffectState.READY.value,
+                "ready",
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO effect_outbox (
+                effect_id, approval_id, client_order_id, payload_digest,
+                state, owner_fencing_token, claimed_at, action, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy-effect",
+                "legacy-approval",
+                "legacy-order",
+                "legacy-payload",
+                EffectState.READY.value,
+                None,
+                None,
+                OrderAction.ENTRY.value,
+                "ready",
+            ),
+        )
+
+    assert store.reap_expired_reservations(NOW + timedelta(days=3650)) == 0
+    with sqlite3.connect(path) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(risk_reservations)")
+        }
+        row = connection.execute(
+            "SELECT expires_at, state FROM risk_reservations "
+            "WHERE reservation_id = 'legacy-reservation'"
+        ).fetchone()
+    assert "expires_at" in columns
+    assert row == (None, ReservationState.RESERVED.value)
+
+
+def test_reaper_leaves_expired_claimed_reservation_reserved(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=1)
+    ) == 0
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+
+
+def _regress_reservation_to_reserved(path, reservation_id: str) -> None:
+    """Simulate a pre-I3b-a database whose durable row missed the transition."""
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE risk_reservations SET state = ? WHERE reservation_id = ?",
+            (ReservationState.RESERVED.value, reservation_id),
+        )
+
+
+def test_initialize_migration_releases_stale_denied_reservation(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    authority.trip("manual trip")
+    assert store.claim(order, _context(decision), lease).state is EffectState.DENIED
+    _regress_reservation_to_reserved(path, decision.reservation.reservation_id)
+
+    SqliteEffectStore(path)
+
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+
+
+def test_initialize_migration_consumes_stale_filled_reservation(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    store.record_execution(
+        ExecutionEvent(
+            event_id="filled-entry",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-entry",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    _regress_reservation_to_reserved(path, decision.reservation.reservation_id)
+
+    SqliteEffectStore(path)
+
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.CONSUMED
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    (
+        ExecutionStatus.CANCELED,
+        ExecutionStatus.REJECTED,
+        ExecutionStatus.EXPIRED,
+    ),
+)
+def test_initialize_migration_moves_stale_zero_fill_reservation_to_release_pending(
+    tmp_path, status
+) -> None:
+    path = tmp_path / f"runtime-{status.value}.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    store.record_execution(
+        ExecutionEvent(
+            event_id=f"zero-fill-{status.value}",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-entry",
+            status=status,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    _regress_reservation_to_reserved(path, decision.reservation.reservation_id)
+
+    SqliteEffectStore(path)
+
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASE_PENDING
+    )
+
+
+def test_initialize_migration_rerun_is_idempotent_and_skips_management_rows(
+    tmp_path,
+) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    parent = store.record_execution(
+        ExecutionEvent(
+            event_id="filled-parent",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-parent",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    stop = _active_stop(store, order, parent, lease)
+    _regress_reservation_to_reserved(path, decision.reservation.reservation_id)
+
+    SqliteEffectStore(path)
+
+    def _snapshot():
+        with sqlite3.connect(path) as connection:
+            reservations = connection.execute(
+                "SELECT * FROM risk_reservations ORDER BY reservation_id"
+            ).fetchall()
+            approvals = connection.execute(
+                "SELECT approval_id, reservation_id, state "
+                "FROM effect_approvals ORDER BY approval_id"
+            ).fetchall()
+        return reservations, approvals
+
+    first = _snapshot()
+    _, approvals = first
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT reservation_id, state FROM risk_reservations"
+        ).fetchall() == [
+            (decision.reservation.reservation_id, ReservationState.CONSUMED.value)
+        ]
+    management = [row for row in approvals if row[0] == f"stop-approval:{order.client_order_id}"]
+    assert management == [
+        (f"stop-approval:{order.client_order_id}", None, EffectState.READY.value)
+    ]
+
+    SqliteEffectStore(path)
+
+    assert _snapshot() == first
+
+
+def test_fill_after_reaper_release_fails_closed_and_rolls_back(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=1)
+    ) == 1
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    with pytest.raises(
+        effect_store_module.ReleasedReservationConflict, match="released reservation"
+    ):
+        store.record_execution(
+            ExecutionEvent(
+                event_id="fill-after-reap",
+                client_order_id=order.client_order_id,
+                exchange_order_id="exchange-entry",
+                status=ExecutionStatus.FILLED,
+                cumulative_filled_quantity=order.quantity,
+                average_fill_price=order.reference_price,
+                source_sequence=1,
+                observed_at=NOW + timedelta(seconds=2),
+            ),
+            lease,
+        )
+
+    projection = store.read_projection(order.client_order_id)
+    assert projection.status is ExecutionStatus.PREPARED
+    assert projection.cumulative_filled_quantity == 0.0
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM execution_events"
+        ).fetchone() == (0,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM shadow_account_fills"
+        ).fetchone() == (0,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM shadow_account_positions"
+        ).fetchone() == (0,)
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
 
 
 def test_prepare_replay_repairs_missing_approve_telemetry(tmp_path) -> None:
@@ -301,6 +685,81 @@ def test_kill_trips_between_prepare_and_claim(tmp_path) -> None:
     assert not outcome.acquired
     assert outcome.state is EffectState.DENIED
     assert outcome.reason == "kill_entries"
+
+
+def test_denied_effect_releases_reservation_in_same_commit(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    authority.trip("manual trip")
+
+    outcome = store.claim(order, _context(decision), lease)
+
+    assert outcome == type(outcome)(False, EffectState.DENIED, "kill_entries")
+    with sqlite3.connect(path) as connection:
+        persisted = connection.execute(
+            """
+            SELECT o.state, a.state, r.state
+            FROM effect_outbox o
+            JOIN effect_approvals a ON a.approval_id = o.approval_id
+            JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+            WHERE a.approval_id = ?
+            """,
+            (order.approval_id,),
+        ).fetchone()
+    assert persisted == (
+        EffectState.DENIED.value,
+        EffectState.DENIED.value,
+        ReservationState.RELEASED.value,
+    )
+
+
+def test_denial_release_failure_rolls_back_effect_and_reservation_together(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    authority.trip("manual trip")
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER abort_reservation_release
+            BEFORE UPDATE OF state ON risk_reservations
+            WHEN NEW.state = 'released'
+            BEGIN
+                SELECT RAISE(ABORT, 'release crash');
+            END
+            """
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="release crash"):
+        store.claim(order, _context(decision), lease)
+
+    with sqlite3.connect(path) as connection:
+        persisted = connection.execute(
+            """
+            SELECT o.state, a.state, r.state
+            FROM effect_outbox o
+            JOIN effect_approvals a ON a.approval_id = o.approval_id
+            JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+            WHERE a.approval_id = ?
+            """,
+            (order.approval_id,),
+        ).fetchone()
+    assert persisted == (
+        EffectState.READY.value,
+        EffectState.READY.value,
+        ReservationState.RESERVED.value,
+    )
 
 
 def test_effect_authority_store_trip_is_seen_by_same_effect_claim(tmp_path) -> None:
@@ -516,6 +975,174 @@ def test_execution_and_protection_projection_survive_restart_and_are_idempotent(
     )
     assert protected.protection_debt_quantity == 0
     assert SqliteEffectStore(path).total_protection_debt_quantity() == 0
+
+
+def test_filled_projection_consumes_reservation_exactly_once(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    filled = ExecutionEvent(
+        event_id="filled-entry",
+        client_order_id=order.client_order_id,
+        exchange_order_id="exchange-entry",
+        status=ExecutionStatus.FILLED,
+        cumulative_filled_quantity=order.quantity,
+        average_fill_price=order.reference_price,
+        source_sequence=1,
+        observed_at=NOW + timedelta(seconds=2),
+    )
+
+    projection = store.record_execution(filled, lease)
+
+    assert projection.status is ExecutionStatus.FILLED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.CONSUMED
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER reject_consumed_retransition
+            BEFORE UPDATE OF state ON risk_reservations
+            WHEN OLD.state = 'consumed'
+            BEGIN
+                SELECT RAISE(ABORT, 'consumed twice');
+            END
+            """
+        )
+
+    assert store.record_execution(filled, lease) == projection
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.CONSUMED
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    (
+        ExecutionStatus.CANCELED,
+        ExecutionStatus.REJECTED,
+        ExecutionStatus.EXPIRED,
+    ),
+)
+def test_zero_fill_terminal_holds_cap_in_release_pending(tmp_path, status) -> None:
+    path = tmp_path / f"runtime-{status.value}.sqlite3"
+    order, decision = _order()
+    blocked_order, blocked_reservation = _same_group_order_and_reservation(status.value)
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+
+    projection = store.record_execution(
+        ExecutionEvent(
+            event_id=f"zero-fill-{status.value}",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-entry",
+            status=status,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+
+    assert projection.status is status
+    assert projection.cumulative_filled_quantity == 0.0
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASE_PENDING
+    )
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=1)
+    ) == 0
+    with pytest.raises(ApprovalConflict, match="group risk cap"):
+        store.prepare(blocked_order, blocked_reservation)
+
+    late_fill = store.record_execution(
+        ExecutionEvent(
+            event_id=f"late-fill-{status.value}",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-entry",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+
+    assert late_fill.status is ExecutionStatus.FILLED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.CONSUMED
+    )
+
+
+def test_management_null_reservation_is_untouched_by_terminal_and_reaper(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    parent = store.record_execution(
+        ExecutionEvent(
+            event_id="filled-parent",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-parent",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    stop = _active_stop(store, order, parent, lease)
+
+    store.record_execution(
+        ExecutionEvent(
+            event_id="canceled-management",
+            client_order_id=stop.client_order_id,
+            exchange_order_id=f"exchange:{stop.client_order_id}",
+            status=ExecutionStatus.CANCELED,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=1)
+    ) == 0
+    with sqlite3.connect(path) as connection:
+        management_reservation = connection.execute(
+            "SELECT reservation_id FROM effect_approvals WHERE client_order_id = ?",
+            (stop.client_order_id,),
+        ).fetchone()
+        reservations = connection.execute(
+            "SELECT reservation_id, state FROM risk_reservations"
+        ).fetchall()
+    assert management_reservation == (None,)
+    assert reservations == [
+        (decision.reservation.reservation_id, ReservationState.CONSUMED.value)
+    ]
 
 
 def test_total_protection_debt_reads_one_sqlite_snapshot(tmp_path, monkeypatch) -> None:

@@ -208,3 +208,7 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths 00_auto_trade/src/
 rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
   00_auto_trade/src/auto_trade/execute 00_auto_trade/src/auto_trade/infra
 ```
+
+### I3b-a 부분 판정 (2026-07-18 lead — codex STOP 해소: adapter-독립 부분만 슬라이스 14, 수렴은 X9 이관)
+1. **지금(I3b-a)**: ①`risk_reservations.expires_at` persistence(claimed_at 패턴 migration — **기존 NULL 행 = 만료 없음 취급**, reaper 대상 제외) ②만료 reaper: `RESERVED ∧ expires_at<now ∧ 미claim` → RELEASED(cap 회수 — prepare-crash 매매0 봉합 핵심). 경계 = exclusive(expires_at 정각은 유효) ③**DENIED effect의 reservation = 같은 트랜잭션 내 원자 RELEASED**(거부된 진입이 cap을 잡을 이유 없음) ④projection FILLED terminal → reservation CONSUMED(late-fill 단조 수렴이 lifecycle에 기구현이라 filled 방향 안전) ⑤관리 NULL-reservation 행 = reaper/전이 무접촉.
+2. **X9 이관(명시)**: zero-fill terminal의 RELEASED 확정(late-fill 허용과 충돌 — settlement horizon 결정 필요. 그 전까지 zero-fill terminal = RELEASE_PENDING 유지 = active 집합에 남아 cap 보수 점유) · CLAIMED→UNKNOWN_RECONCILE 원자 경계 · shadow requery port 대수·client_order_id 재조회 권위.
