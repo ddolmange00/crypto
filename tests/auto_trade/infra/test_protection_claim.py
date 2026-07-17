@@ -122,10 +122,86 @@ def test_management_prepare_requires_no_reservation(tmp_path) -> None:
     assert projection.requested_quantity == order.quantity
     with sqlite3.connect(path) as connection:
         row = connection.execute(
-            "SELECT reservation_id FROM effect_approvals WHERE approval_id = ?",
+            """
+            SELECT a.reservation_id, o.action
+            FROM effect_approvals a
+            JOIN effect_outbox o ON o.approval_id = a.approval_id
+            WHERE a.approval_id = ?
+            """,
             (order.approval_id,),
         ).fetchone()
-    assert row == (None,)
+    assert row == (None, OrderAction.PROTECT.value)
+
+
+def test_filled_protective_projection_creates_no_protection_debt(tmp_path) -> None:
+    path = tmp_path / "protective-fill.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-protect", NOW, timedelta(minutes=1)
+    )
+    entry_projection = store.record_execution(
+        ExecutionEvent(
+            event_id="entry-fill-before-protect",
+            client_order_id=entry_order.client_order_id,
+            exchange_order_id="exchange-entry-before-protect",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=entry_order.quantity,
+            average_fill_price=entry_order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    store.record_protection(
+        import_module("auto_trade.execute.lifecycle").ProtectionEvent(
+            event_id="entry-protection-ack",
+            client_order_id=entry_order.client_order_id,
+            protected_quantity=entry_order.quantity,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    models = import_module("auto_trade.execute.models")
+    order = models.build_protective_order(
+        models.ManagementApproval(
+            management_approval_id="management-protect-fill",
+            position_ref=models.PositionRef(
+                scenario_id=entry_order.scenario_id,
+                leg_id=entry_order.leg_id,
+                symbol=entry_order.symbol,
+                side=entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=entry_order.reference_price * 0.99,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="protect-fill-order",
+    )
+    store.prepare_management(order)
+
+    projection = store.record_execution(
+        ExecutionEvent(
+            event_id="protect-fill-1",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-protect-1",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.stop_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+
+    assert projection.cumulative_filled_quantity == order.quantity
+    assert store.total_protection_debt_quantity() == 0.0
 
 
 def test_management_prepare_consumes_no_risk_cap(tmp_path) -> None:

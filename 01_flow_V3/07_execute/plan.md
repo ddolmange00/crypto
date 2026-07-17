@@ -217,3 +217,22 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 ### 미확인
 - entry_service.py:109 substring 분기가 실제 도달하는지(prepare cap 메시지 대조 미완 — I3d typed로 교체 시 무관).
 - ~~demo-fapi closePosition 스펙~~ → 무관(구조확정 4 — 보호주문은 shadow가 mainnet 데이터로 트리거 시뮬, X4b). Binance mainnet closePosition 의미론은 공개 문서로 확인(cutover 먼 미래 대비 참고만).
+
+## X-ACC 섀도우 계좌 원장 판정 (2026-07-17 lead — reducer 선행 계약, codex 0-A STOP 해소)
+
+> 근거: PortfolioRiskSnapshot reducer(00 Task 4.9)가 요구하는 equity/available_balance/daily_pnl의 권위 원천이 V3에 부재(codex 확인 — 전 생산 코드에 생산자 0, 테스트 fixture뿐). 구조확정 4의 페이퍼 섀도우 계좌 = 이 원장. PLAN §3 Phase 2 "position/accounting projection 잔여"의 착지.
+
+1. **equity 권위 = 신설 durable shadow account ledger**(effect store와 같은 DB — claim/projection과 원자 정합). 초기 시드 = config 다이얼(env 튜닝 수치). 갱신 = 체결 이벤트(fill) 기반 realized PnL·수수료 회계. V2 `trade/execute/paper_broker.py` 회계(롱/숏·수수료) = 참조 소스(이식하되 V3 계약 재작성).
+2. **daily_pnl = realized + unrealized + fees + funding, UTC 일자 리셋**(가장 넓은 정의 = 보수/fail-closed 방향 — kill daily_loss 의미론과 동일 경계). funding은 페이퍼 시뮬 배선 전까지 0 허용(누락이 아니라 미발생 — 명시).
+3. **positions/mark/stop 원천**: positions = execution projections fold(entry fill − reduce/protect fill, action 구분 — X4b 계약과 동일 필터), mark = 01 observe 스냅샷 주입, stop = 보호주문 projection.
+4. **equity peak = 원장 durable 보존** + implausibility 가드(V2 live_dd P3-⑤ 교훈: 시드 리셋 대비 sanity 상한, 허위 dd-kill 방지).
+5. 부수 봉합: effect_outbox에 action 컬럼(claimed_at 패턴 migration) — debt reader·freq 카운트·positions fold가 전부 이 구분을 요구(3소비자 합류 — 이제 신설 정당). reservation 저장 스키마의 모델 필드 보존은 I3b 소관 유지(이번엔 reducer가 필요한 최소만).
+
+### X-ACC 검수 보완 판정 (2026-07-17 lead — 2렌즈 S0=0·회계 손계산 일치·crash 원자성 pass. 보완 6건)
+1. **[S1] stop 관통 시 reducer 붕괴 금지**: mark가 활성 stop을 관통한 포지션은 fold에서 stop=None 강등(보호 상실 사실 표현 — debt로 잡힘, fail-closed) — 스냅샷 생산은 계속(관리·kill이 눈을 잃으면 안 됨).
+2. **[S1·양 렌즈 합치] protection_debt = 현재 open 수량 기준 재정의**: 청산/축소된 포지션이 phantom debt로 신규 진입 영구 브릭하는 경로 제거 — reducer와 effect_store 헬퍼 동일 식 유지(이원화 금지).
+3. **[S2] `_shadow_peak_sanity_max` 실배선**(현재 저장만 — 죽은 설정) + peak 가드 트레이드오프(재시작 대DD 소거 가능)는 V2 P3-⑤ 판정 계승 수용: kill 영속이 backstop, 사유 기록 유지.
+4. **[S2] utc_day 미초기화 후 일자 경과 시 daily baseline 영구 거부 경로 보완**(첫 관측에서 초기화).
+5. **[S0-uncertain lock] 원장·shadow_account_fills = live-only**: replay/학습 재사용 금지(재사용 시 observed_at≤watermark 필터 선행 필수) — 코드 주석+이 문서 lock.
+6. **[S2] `PortfolioSnapshotPort.current` = checkpoint-on-read**(durable mutation+단조 watermark) docstring 명시 — 단일 소비자·단조 호출 전제.
+defer: PROTECT-after-partial 수량 계약(08 TIGHTEN/배선 슬라이스 — plan_protection 잔여수량 기준 확장) · scenario_id 에피소드 유일성 · 비원자 version read(배선 시 churn 관측).

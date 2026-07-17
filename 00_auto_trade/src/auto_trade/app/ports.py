@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from auto_trade.app.types import RuntimePhase, TickContext
+from auto_trade.risk.models import PortfolioRiskSnapshot
 
 
 @dataclass(frozen=True)
@@ -59,3 +61,13 @@ class WorkerGroupPort(Protocol):
 
 class ScanPipelinePort(Protocol):
     async def run_scan(self, tick: TickContext) -> Any: ...
+
+
+class PortfolioSnapshotPort(Protocol):
+    def current(self, watermark: datetime) -> PortfolioRiskSnapshot:
+        """Checkpoint-on-read durable state for one single consumer.
+
+        Calls require a monotonically nondecreasing watermark because reading
+        also advances the durable portfolio checkpoint.
+        """
+        ...

@@ -1,0 +1,719 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.app import ports as app_ports
+from auto_trade.execute.lifecycle import (
+    ExecutionEvent,
+    ExecutionStatus,
+    ProtectionEvent,
+)
+from auto_trade.execute.models import (
+    ManagementApproval,
+    OrderAction,
+    PositionRef,
+    build_protective_order,
+    build_reduce_order,
+)
+from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.kill import (
+    AuthorityVersionSnapshot,
+    KillPolicyTuning,
+)
+from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+import auto_trade.risk.portfolio_reducer as reducer_module
+from auto_trade.risk.engine import evaluate_entry_intent
+from auto_trade.risk.models import RiskLimits
+from tests.auto_trade.execute.test_models_approval import NOW, _order
+from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _intent
+
+
+def _snapshot(symbol: str, mark: float | None, watermark: datetime) -> SymbolSnapshot:
+    quality = FieldQuality.VALID if mark is not None else FieldQuality.MISSING
+    health = DataHealthState.HEALTHY if mark is not None else DataHealthState.UNUSABLE
+    return SymbolSnapshot(
+        frame_id=f"frame:{symbol}:{watermark.isoformat()}",
+        symbol=symbol,
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={
+            "mark": Observed(
+                mark,
+                FieldMeta(
+                    source="binance_futures_public",
+                    event_time=watermark,
+                    received_time=watermark,
+                    received_monotonic=1.0,
+                    sequence=1,
+                    quality=quality,
+                ),
+            )
+        },
+        candles={},
+        data_health=DataHealth(
+            health,
+            missing_fields=("mark",) if mark is None else (),
+        ),
+        market_conditions=MarketConditionSet(
+            MarketRegime.TREND,
+            frozenset(),
+            ("portfolio-test",),
+            watermark,
+            1,
+        ),
+    )
+
+
+class MutableMarkReader:
+    def __init__(self, symbol: str, price: float) -> None:
+        self.symbol = symbol
+        self.price = price
+        self.calls: list[datetime] = []
+
+    def current(self, watermark: datetime):
+        self.calls.append(watermark)
+        return {self.symbol: _snapshot(self.symbol, self.price, watermark)}
+
+
+class EmptyReservationReader:
+    def current(self, watermark: datetime):
+        return ()
+
+
+class SpyAuthorityStore:
+    def __init__(self, state: AuthorityVersionSnapshot) -> None:
+        self.state = state
+        self.read_calls = 0
+
+    def read(self) -> AuthorityVersionSnapshot:
+        self.read_calls += 1
+        return self.state
+
+
+class SpyClaimCounter:
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.cutoffs: list[datetime] = []
+
+    def count_claims_since(self, cutoff: datetime) -> int:
+        self.cutoffs.append(cutoff)
+        return self.count
+
+
+def _filled_entry(
+    tmp_path,
+    *,
+    seed: float = 1_000.0,
+    fee_rate: float = 0.0,
+    peak_sanity_max: float = 0.25,
+):
+    path = tmp_path / "portfolio.sqlite3"
+    store = SqliteEffectStore(
+        path,
+        shadow_seed_equity=seed,
+        shadow_fee_rate=fee_rate,
+        shadow_peak_sanity_max=peak_sanity_max,
+    )
+    order, decision = _order()
+    store.prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "portfolio-test", NOW, timedelta(hours=2)
+    )
+    projection = store.record_execution(
+        ExecutionEvent(
+            event_id="portfolio-entry-fill",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-portfolio-entry",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    return path, store, order, projection, lease
+
+
+def _adapter(path, marks, authority, claims):
+    return reducer_module.SqlitePortfolioSnapshotStore(
+        path,
+        mark_reader=marks,
+        reservation_reader=EmptyReservationReader(),
+        authority_store=authority,
+        claim_counter=claims,
+        allowed_symbols=frozenset({"BTCUSDT"}),
+        correlation_clusters={"BTCUSDT": "btc-beta"},
+        kill_tuning=KillPolicyTuning(window_minutes=10, count=5),
+    )
+
+
+def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kill_fields(
+    tmp_path,
+) -> None:
+    path, store, order, projection, lease = _filled_entry(tmp_path)
+    store.record_protection(
+        ProtectionEvent(
+            event_id="portfolio-protection-ack",
+            client_order_id=order.client_order_id,
+            protected_quantity=order.quantity,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    stop_price = order.reference_price * 0.98
+    stop_order = build_protective_order(
+        ManagementApproval(
+            management_approval_id="portfolio-stop-approval",
+            position_ref=PositionRef(
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=30),
+        ),
+        projection,
+        client_order_id="portfolio-stop-order",
+    )
+    store.prepare_management(stop_order)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="portfolio-stop-new",
+            client_order_id=stop_order.client_order_id,
+            exchange_order_id="exchange-portfolio-stop",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+    authority_state = AuthorityVersionSnapshot(
+        kill_entries=True,
+        kill_epoch=11,
+        portfolio_version=13,
+        bracket_version="bracket-authority-13",
+        health_version="health-authority-13",
+        kill_reason="manual:test",
+    )
+    authority = SpyAuthorityStore(authority_state)
+    claims = SpyClaimCounter(3)
+    marks = MutableMarkReader(order.symbol, order.reference_price * 1.02)
+    watermark = NOW + timedelta(minutes=1)
+
+    reduction = _adapter(path, marks, authority, claims).current_reduction(watermark)
+
+    snapshot = reduction.snapshot
+    assert len(snapshot.positions) == 1
+    position = snapshot.positions[0]
+    assert position.position_id.endswith(":long")
+    assert position.side is order.side
+    assert position.quantity == pytest.approx(order.quantity)
+    assert position.entry_price == pytest.approx(order.reference_price)
+    assert position.mark_price == pytest.approx(marks.price)
+    assert position.stop_price == pytest.approx(stop_price)
+    assert snapshot.protection_debt_quantity == 0.0
+    assert snapshot.kill_entries is authority_state.kill_entries
+    assert snapshot.kill_epoch == authority_state.kill_epoch
+    assert snapshot.version == authority_state.portfolio_version
+    assert snapshot.bracket_version == authority_state.bracket_version
+    assert snapshot.health_version == authority_state.health_version
+    assert authority.read_calls == 1
+
+    facts = reduction.kill_facts
+    assert facts.equity == snapshot.equity
+    assert facts.daily_pnl == snapshot.daily_pnl
+    assert facts.drawdown_fraction == snapshot.drawdown_fraction
+    assert facts.claims_in_window == 3
+    assert facts.now == watermark
+    assert claims.cutoffs == [watermark - timedelta(minutes=10)]
+
+
+def test_stop_through_demotes_stop_to_debt_without_losing_snapshot(tmp_path) -> None:
+    path, store, order, projection, lease = _filled_entry(tmp_path)
+    store.record_protection(
+        ProtectionEvent(
+            event_id="stop-through-protection-ack",
+            client_order_id=order.client_order_id,
+            protected_quantity=order.quantity,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    stop_price = order.reference_price * 0.98
+    stop_order = build_protective_order(
+        ManagementApproval(
+            management_approval_id="stop-through-approval",
+            position_ref=PositionRef(
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=30),
+        ),
+        projection,
+        client_order_id="stop-through-order",
+    )
+    store.prepare_management(stop_order)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="stop-through-new",
+            client_order_id=stop_order.client_order_id,
+            exchange_order_id="exchange-stop-through",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    marks = MutableMarkReader(order.symbol, stop_price)
+
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(
+        NOW + timedelta(minutes=1)
+    )
+
+    assert len(snapshot.positions) == 1
+    assert snapshot.positions[0].stop_price is None
+    assert snapshot.protection_debt_quantity == pytest.approx(order.quantity)
+
+
+def test_partial_reduce_debt_tracks_only_current_open_quantity(tmp_path) -> None:
+    path, store, order, projection, lease = _filled_entry(tmp_path)
+    reduce_quantity = order.quantity / 2
+    reduce_order = build_reduce_order(
+        ManagementApproval(
+            management_approval_id="portfolio-partial-reduce-approval",
+            position_ref=PositionRef(
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side,
+            ),
+            action=OrderAction.REDUCE,
+            quantity=reduce_quantity,
+            close_position=False,
+            stop_price=None,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=30),
+        ),
+        projection,
+        client_order_id="portfolio-partial-reduce-order",
+    )
+    store.prepare_management(reduce_order)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="portfolio-partial-reduce-fill",
+            client_order_id=reduce_order.client_order_id,
+            exchange_order_id="exchange-portfolio-partial-reduce",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=reduce_quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=4),
+        ),
+        lease,
+    )
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(
+        NOW + timedelta(minutes=1)
+    )
+
+    assert snapshot.positions[0].quantity == pytest.approx(order.quantity - reduce_quantity)
+    assert snapshot.protection_debt_quantity == pytest.approx(
+        order.quantity - reduce_quantity
+    )
+    assert store.total_protection_debt_quantity() == pytest.approx(
+        snapshot.protection_debt_quantity
+    )
+
+
+def test_closed_position_has_no_phantom_debt_and_new_entry_unblocks(tmp_path) -> None:
+    path, store, order, projection, lease = _filled_entry(tmp_path)
+    close_order = build_protective_order(
+        ManagementApproval(
+            management_approval_id="portfolio-full-close-approval",
+            position_ref=PositionRef(
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=order.reference_price * 0.99,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=30),
+        ),
+        projection,
+        client_order_id="portfolio-full-close-order",
+    )
+    store.prepare_management(close_order)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="portfolio-full-close-fill",
+            client_order_id=close_order.client_order_id,
+            exchange_order_id="exchange-portfolio-full-close",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=4),
+        ),
+        lease,
+    )
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    watermark = NOW + timedelta(minutes=1)
+
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(watermark)
+
+    assert snapshot.positions == ()
+    assert snapshot.protection_debt_quantity == 0.0
+    assert store.total_protection_debt_quantity() == 0.0
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(expires_at=watermark + timedelta(hours=1)),
+        _feasibility(
+            as_of=watermark - timedelta(seconds=1),
+            expires_at=watermark + timedelta(seconds=30),
+        ),
+        snapshot,
+        _bracket(expires_at=watermark + timedelta(hours=1)),
+        RiskLimits(),
+        watermark,
+    )
+    assert decision.allowed, decision.reasons
+
+
+def test_unfilled_add_facts_do_not_make_open_position_metadata_ambiguous(
+    tmp_path,
+) -> None:
+    path, _, order, _, _ = _filled_entry(tmp_path)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            INSERT INTO effect_outbox (
+                effect_id, approval_id, client_order_id, payload_digest, state,
+                owner_fencing_token, claimed_at, action, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "effect:unfilled-add",
+                "approval:unfilled-add",
+                "unfilled-add-order",
+                "digest:unfilled-add",
+                "ready",
+                None,
+                None,
+                OrderAction.ADD.value,
+                "",
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO execution_order_facts (
+                client_order_id, scenario_id, leg_id, symbol, position_side,
+                leverage, order_kind, stop_price, take_profit_price,
+                correlation_cluster
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "unfilled-add-order",
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side.value,
+                order.leverage + 1,
+                "market",
+                None,
+                None,
+                "btc-beta",
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "unfilled-add-order",
+                order.quantity,
+                None,
+                ExecutionStatus.CANCELED.value,
+                0.0,
+                None,
+                0.0,
+                1,
+                "[]",
+                "[]",
+            ),
+        )
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(
+        NOW + timedelta(minutes=1)
+    )
+
+    assert len(snapshot.positions) == 1
+    assert snapshot.positions[0].leverage == order.leverage
+
+
+def test_utc_rollover_resets_durable_daily_equity_basis(tmp_path) -> None:
+    path, _, order, _, _ = _filled_entry(tmp_path)
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, marks, authority, SpyClaimCounter(0))
+    before_midnight = datetime(2026, 7, 16, 23, 59, tzinfo=timezone.utc)
+
+    assert adapter.current(before_midnight).daily_pnl == 0.0
+    marks.price = order.reference_price * 1.01
+    same_day = adapter.current(before_midnight + timedelta(seconds=30))
+    assert same_day.daily_pnl == pytest.approx(
+        (marks.price - order.reference_price) * order.quantity
+    )
+
+    after_midnight = datetime(2026, 7, 17, 0, 0, tzinfo=timezone.utc)
+    assert adapter.current(after_midnight).daily_pnl == 0.0
+    marks.price = order.reference_price * 1.005
+    next_tick = adapter.current(after_midnight + timedelta(seconds=30))
+    assert next_tick.daily_pnl == pytest.approx(
+        (marks.price - order.reference_price * 1.01) * order.quantity
+    )
+
+    restarted = _adapter(path, marks, authority, SpyClaimCounter(0))
+    assert restarted.current(after_midnight + timedelta(minutes=1)).daily_pnl == pytest.approx(
+        next_tick.daily_pnl
+    )
+
+
+def test_first_same_utc_day_reduction_includes_fees_already_paid(tmp_path) -> None:
+    fee_rate = 0.001
+    path, _, order, _, _ = _filled_entry(tmp_path, fee_rate=fee_rate)
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(
+        NOW + timedelta(minutes=1)
+    )
+
+    assert snapshot.daily_pnl == pytest.approx(
+        -(order.reference_price * order.quantity * fee_rate)
+    )
+
+
+def test_utc_rollover_keeps_fill_between_midnight_and_first_tick(tmp_path) -> None:
+    path, store, order, projection, _ = _filled_entry(tmp_path)
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, marks, authority, SpyClaimCounter(0))
+    before_midnight = datetime(2026, 7, 16, 23, 59, tzinfo=timezone.utc)
+    assert adapter.current(before_midnight).daily_pnl == 0.0
+
+    after_midnight = datetime(2026, 7, 17, 0, 0, tzinfo=timezone.utc)
+    stop_price = order.reference_price * 0.99
+    stop_order = build_protective_order(
+        ManagementApproval(
+            management_approval_id="rollover-stop-approval",
+            position_ref=PositionRef(
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=None,
+            issued_at=after_midnight,
+            expires_at=after_midnight + timedelta(minutes=10),
+        ),
+        projection,
+        client_order_id="rollover-stop-order",
+    )
+    store.prepare_management(stop_order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox",
+        "portfolio-rollover-test",
+        after_midnight,
+        timedelta(minutes=10),
+    )
+    store.record_execution(
+        ExecutionEvent(
+            event_id="rollover-stop-fill",
+            client_order_id=stop_order.client_order_id,
+            exchange_order_id="exchange-rollover-stop",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=stop_price,
+            source_sequence=1,
+            observed_at=after_midnight + timedelta(seconds=1),
+        ),
+        lease,
+    )
+
+    snapshot = adapter.current(after_midnight + timedelta(seconds=2))
+
+    assert snapshot.daily_pnl == pytest.approx(
+        (stop_price - order.reference_price) * order.quantity
+    )
+
+
+def test_uninitialized_utc_day_after_day_passes_establishes_baseline(tmp_path) -> None:
+    path, store, order, _, _ = _filled_entry(tmp_path)
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, marks, authority, SpyClaimCounter(0))
+    first_observation = NOW + timedelta(days=1)
+
+    first = adapter.current(first_observation)
+
+    assert first.daily_pnl == 0.0
+    state = store.read_shadow_account()
+    assert state.utc_day == first_observation.date().isoformat()
+    assert state.daily_start_equity == pytest.approx(first.equity)
+    marks.price = order.reference_price * 1.01
+    second = adapter.current(first_observation + timedelta(seconds=30))
+    assert second.daily_pnl == pytest.approx(
+        (marks.price - order.reference_price) * order.quantity
+    )
+
+
+def test_equity_peak_survives_restart_and_implausible_peak_is_discarded_with_reason(
+    tmp_path,
+) -> None:
+    seed = 1_000.0
+    path, _, order, _, _ = _filled_entry(tmp_path, seed=seed)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    marks = MutableMarkReader(order.symbol, order.reference_price + 100.0 / order.quantity)
+    first = _adapter(path, marks, authority, SpyClaimCounter(0))
+    plausible_peak = first.current_reduction(NOW + timedelta(minutes=1))
+    assert plausible_peak.snapshot.equity == pytest.approx(seed + 100.0)
+
+    marks.price = order.reference_price
+    plausible_restart = _adapter(path, marks, authority, SpyClaimCounter(0))
+    retained = plausible_restart.current_reduction(NOW + timedelta(minutes=2))
+    assert retained.snapshot.drawdown_fraction == pytest.approx(100.0 / (seed + 100.0))
+    assert retained.peak_guard_reason == ""
+
+    marks.price = order.reference_price + seed / order.quantity
+    implausible_peak = plausible_restart.current_reduction(NOW + timedelta(minutes=3))
+    assert implausible_peak.snapshot.equity == pytest.approx(seed * 2)
+    marks.price = order.reference_price
+    discarded = _adapter(path, marks, authority, SpyClaimCounter(0)).current_reduction(
+        NOW + timedelta(minutes=4)
+    )
+    assert discarded.snapshot.drawdown_fraction == 0.0
+    assert discarded.peak_guard_reason == "implausible_peak_discarded"
+    assert SqliteEffectStore(path).read_shadow_account().equity_peak == pytest.approx(seed)
+
+
+@pytest.mark.parametrize(
+    ("configured_threshold", "expected_reason"),
+    ((0.05, "implausible_peak_discarded"), (0.15, "")),
+)
+def test_effect_store_peak_sanity_parameter_actually_gates(
+    tmp_path, configured_threshold, expected_reason
+) -> None:
+    seed = 1_000.0
+    path, _, order, _, _ = _filled_entry(
+        tmp_path,
+        seed=seed,
+        peak_sanity_max=configured_threshold,
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE shadow_account_state SET equity_peak = ? WHERE singleton_id = 1",
+            (seed * 1.1,),
+        )
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+
+    reduction = _adapter(path, marks, authority, SpyClaimCounter(0)).current_reduction(
+        NOW + timedelta(minutes=1)
+    )
+
+    assert reduction.peak_guard_reason == expected_reason
+    if expected_reason:
+        assert reduction.snapshot.drawdown_fraction == 0.0
+    else:
+        assert reduction.snapshot.drawdown_fraction == pytest.approx(1.0 / 11.0)
+
+
+def test_missing_observe_mark_fails_closed_without_candle_fallback(tmp_path) -> None:
+    path, _, order, _, _ = _filled_entry(tmp_path)
+
+    class MissingMarkReader:
+        def current(self, watermark: datetime):
+            return {order.symbol: _snapshot(order.symbol, None, watermark)}
+
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, MissingMarkReader(), authority, SpyClaimCounter(0))
+
+    with pytest.raises(ValueError, match="mark"):
+        adapter.current(NOW + timedelta(minutes=1))
+
+
+def test_portfolio_snapshot_port_declares_current_watermark_contract() -> None:
+    assert hasattr(app_ports, "PortfolioSnapshotPort")
+    assert "current" in app_ports.PortfolioSnapshotPort.__dict__
+    contract = (app_ports.PortfolioSnapshotPort.current.__doc__ or "").lower()
+    assert "checkpoint-on-read" in contract
+    assert "durable" in contract
+    assert "single consumer" in contract
+    assert "monotonically nondecreasing watermark" in contract

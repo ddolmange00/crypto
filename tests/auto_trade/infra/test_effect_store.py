@@ -7,6 +7,7 @@ import sqlite3
 
 import pytest
 
+import auto_trade.infra.effect_store as effect_store_module
 from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
 from auto_trade.execute.lifecycle import ExecutionStatus, ProtectionEvent
@@ -43,6 +44,11 @@ def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_
     store.prepare(order, decision.reservation)
 
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT action FROM effect_outbox WHERE approval_id = ?",
+            (order.approval_id,),
+        ).fetchone() == (OrderAction.ENTRY.value,)
     replay = SqliteEffectStore(path).prepare(order, decision.reservation)
     assert replay.state is EffectState.READY
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
@@ -414,3 +420,54 @@ def test_execution_and_protection_projection_survive_restart_and_are_idempotent(
     )
     assert protected.protection_debt_quantity == 0
     assert SqliteEffectStore(path).total_protection_debt_quantity() == 0
+
+
+def test_total_protection_debt_reads_one_sqlite_snapshot(tmp_path, monkeypatch) -> None:
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
+    original = effect_store_module.current_open_protection_debt_quantity
+    transaction_states = []
+
+    def assert_transaction(connection, **kwargs):
+        transaction_states.append(connection.in_transaction)
+        return original(connection, **kwargs)
+
+    monkeypatch.setattr(
+        effect_store_module,
+        "current_open_protection_debt_quantity",
+        assert_transaction,
+    )
+
+    assert store.total_protection_debt_quantity() == 0.0
+    assert transaction_states == [True]
+
+
+def test_current_open_debt_normalizes_sub_epsilon_float_dust(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            INSERT INTO shadow_account_positions (
+                position_id, symbol, side, quantity, average_entry_price
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                f"{order.scenario_id}:{order.leg_id}:{order.symbol}:{order.side.value}",
+                order.symbol,
+                order.side.value,
+                0.1 + 0.2,
+                order.reference_price,
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE execution_projections
+            SET cumulative_filled_quantity = ?, protected_quantity = ?
+            WHERE client_order_id = ?
+            """,
+            (0.3, 0.3, order.client_order_id),
+        )
+
+    assert store.total_protection_debt_quantity() == 0.0

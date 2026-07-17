@@ -219,7 +219,7 @@ def test_effect_store_migrates_claimed_at_for_existing_database(tmp_path) -> Non
         columns = {
             row[1] for row in connection.execute("PRAGMA table_info(effect_outbox)")
         }
-    assert "claimed_at" in columns
+    assert {"claimed_at", "action"} <= columns
 
 
 def test_effect_store_claimed_at_migration_is_concurrency_safe(
@@ -501,13 +501,38 @@ def test_count_claims_since_counts_unparseable_claimed_at(tmp_path) -> None:
             """
             INSERT INTO effect_outbox (
                 effect_id, approval_id, client_order_id, payload_digest,
-                state, owner_fencing_token, claimed_at, reason
+                state, owner_fencing_token, claimed_at, action, reason
             ) VALUES ('effect:x', 'approval-x', 'order-x', 'digest-x',
-                      'claimed', 1, 'not-a-timestamp', 'claimed')
+                      'claimed', 1, 'not-a-timestamp', 'entry', 'claimed')
             """
         )
 
     assert effect_store.count_claims_since(EFFECT_NOW) == 1
+
+
+def test_claim_counter_filters_non_entry_actions_even_with_claimed_at(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    effect_store = SqliteEffectStore(path)
+    with sqlite3.connect(path) as connection:
+        for action in ("protect", "reduce"):
+            connection.execute(
+                """
+                INSERT INTO effect_outbox (
+                    effect_id, approval_id, client_order_id, payload_digest,
+                    state, owner_fencing_token, claimed_at, action, reason
+                ) VALUES (?, ?, ?, ?, 'claimed', 1, ?, ?, 'claimed')
+                """,
+                (
+                    f"effect:{action}",
+                    f"approval-{action}",
+                    f"order-{action}",
+                    f"digest-{action}",
+                    EFFECT_NOW.isoformat(),
+                    action,
+                ),
+            )
+
+    assert effect_store.count_claims_since(EFFECT_NOW) == 0
 
 
 def test_claims_in_window_derives_cutoff_from_tuning(tmp_path) -> None:
