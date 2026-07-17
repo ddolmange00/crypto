@@ -249,14 +249,14 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 > 핵심 판정: organ(models·detector·spec클래스·registry·evaluator·requirements·primitives)=유지, **전략 4부품(spec/detector/blueprint/trigger-evaluator)이 4개 디렉터리에 스미어링** — 죽은 blueprint 5/8 표(lead 초기 검증과 완전 일치)로 재실증. **★lead 채택 3건:** ①`declared_trigger_keys` 정적 선언(콜로케이션만으론 R1이 런타임 KeyError로 남음 — 정적 선언+boot 검사로 **boot error 승격**) ②confluence dead 필드 **삭제**(via-negativa — confluence_score/grade/breadth 소비자 현재 0 + 미래 0(06=calibration_band·09=numeric prior 확정) 실증. group_scores·disposition은 유지) ③latent S2 2건 분리(AnchorKind 닫힌 enum → 열린 kind+소유검증 / TrendlineGeometry(L3 전용)가 organ 상주 → weapon 이동).
 
 ### S9. weapons/ 콜로케이션 재배치 (R1 원천 봉쇄 — 구조확정 1)
-1. [ ] organ 확정 + `families/common.py`→`strategy/primitives.py` 개명. `_single_leg`/`_opinion_anchor`→`scenario/geometry_primitives/`(organ).
-2. [ ] `WeaponManifest`(spec+detectors+blueprint+trigger_evaluators+**invalidation_evaluators**) + **boot 불변식 8**: ①spec.strategy_id=blueprint.owner ②spec.blueprint_id 전단사 ③detector 전단사 ④sides 포함 ⑤**declared_trigger_keys ⊆ evaluators.keys()** ⑥anchor 생산가능 ⑦weapon↔weapon import 금지(lint) **⑧declared_invalidation_rules ⊆ invalidation_registry**(05 3-part 발견 — watcher._INVALIDATION_EVALUATORS가 trigger와 대칭인 2번째 하드코딩 레지스트리, 이것 없으면 R1 절반 봉합).
-3. [ ] `ScenarioBlueprint.declared_trigger_keys` 정적 선언 + materialize에서 emit⊆declared assert.
-4. [ ] 8 활성 전략 4부품 → `weapons/<id>/{manifest,detectors,blueprint,evaluators}.py` 이동(families 8·blueprints 8·trigger+invalidation evaluator — 불변식 ⑧ 발견으로 trigger.py→evaluators.py 개칭, 2026-07-17 R1b-1 판정).
-5. [ ] app discovery: `weapons/*/manifest.py`의 `WEAPON` 심볼 스캔→조립→완전성 boot fail-closed. defaults 3종(strategy/scenario/trigger) 해체.
-6. [ ] latent 분리: AnchorKind 개방화(S2-a — weapon 추가가 organ 수정 강제하는 구조 해소) · TrendlineGeometry→weapons/L3(S2-b, organ MicroAnchor는 불투명 geometry_payload).
-7. [ ] confluence dead 삭제: confluence_score·evidence_breadth_eff·grade·OpinionGrade + _confluence/_grade/_breadth. group_scores(09 attribution 재료 후보)·disposition 유지. 재도입 조건 = 09가 그룹 증거 소비 확정 시 **09 소유 ρ̂-shrinkage로**.
-8. [ ] 검증: 죽은 blueprint 0 회귀(boot가 5/8 死 재현 차단) · pytest strategy+scenario+entry · import-lint 0.
+1. [x] (07-17 R1b-1) organ 확정 + `families/common.py`→`strategy/primitives.py` 개명. `_single_leg`/`_opinion_anchor`→`scenario/geometry_primitives/`(organ).
+2. [x] (07-17 R1a d863b17) `WeaponManifest`(spec+detectors+blueprint+trigger_evaluators+**invalidation_evaluators**) + **boot 불변식 8**: ①spec.strategy_id=blueprint.owner ②spec.blueprint_id 전단사 ③detector 전단사 ④sides 포함 ⑤**declared_trigger_keys ⊆ evaluators.keys()** ⑥anchor 생산가능 ⑦weapon↔weapon import 금지(lint) **⑧declared_invalidation_rules ⊆ invalidation_registry**(05 3-part 발견 — watcher._INVALIDATION_EVALUATORS가 trigger와 대칭인 2번째 하드코딩 레지스트리, 이것 없으면 R1 절반 봉합).
+3. [x] (07-17 R1a) `ScenarioBlueprint.declared_trigger_keys` 정적 선언 + materialize에서 emit⊆declared assert.
+4. [x] (07-17 R1b-1 d4dcf9b — 이관 무손실 8/8 삼중확정) 8 활성 전략 4부품 → `weapons/<id>/{manifest,detectors,blueprint,evaluators}.py` 이동(families 8·blueprints 8·trigger+invalidation evaluator — 불변식 ⑧ 발견으로 trigger.py→evaluators.py 개칭, 2026-07-17 R1b-1 판정).
+5. [x] (07-17 R1b-1 — 부분누락 fail-closed 보완 포함) app discovery: `weapons/*/manifest.py`의 `WEAPON` 심볼 스캔→조립→완전성 boot fail-closed. defaults 3종(strategy/scenario/trigger) 해체.
+6. [x] (07-18 슬라이스16 5292cc9 — PatternGeometry opaque payload) latent 분리: AnchorKind 개방화(S2-a — weapon 추가가 organ 수정 강제하는 구조 해소) · TrendlineGeometry→weapons/L3(S2-b, organ MicroAnchor는 불투명 geometry_payload).
+7. [x] (07-17 R1b-1) confluence dead 삭제: confluence_score·evidence_breadth_eff·grade·OpinionGrade + _confluence/_grade/_breadth. group_scores(09 attribution 재료 후보)·disposition 유지. 재도입 조건 = 09가 그룹 증거 소비 확정 시 **09 소유 ρ̂-shrinkage로**.
+8. [x] (07-17~18 — validate_arsenal 9 ACTIVE·import-lint 0·pytest 685) 검증: 죽은 blueprint 0 회귀(boot가 5/8 死 재현 차단) · pytest strategy+scenario+entry · import-lint 0.
 
 ### S10. 로스터 24 하베스트 웨이브 (원자 단위 — detector+blueprint+trigger+replay fixture 완비 전 ACTIVE 금지)
 1. [ ] manifest 축: `layer_target`+`observe_producer_gap` + `assert_cutover_ready(available_observe_fields)` — gap 미해소 REWRITTEN 승격 금지(S7 item-7 machine-check).

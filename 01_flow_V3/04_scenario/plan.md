@@ -197,10 +197,10 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 - [ ] **G4 canonical ATR 필드** (선행 의존): SymbolSnapshot.fields에 "atr" 0건(lead 재확인 필요 probe) → 01 O7 field registry에 atr_<tf> 등재 후 pullback/sweep/breakout atr_floor 강제 가능. G4 전까지 atr_floor는 ATR 보유 blueprint(trendline·momentum)만.
 - [ ] **G5 target 사다리**: `build_target_ladder` T1(최근접 반대 HVN|POC)/T2(VAH·VAL|next HVN)/T3(measured_move∩nPOC) + **LVN-skip**(LVN 안 TP 배치 금지, 다음 HVN 연장). 8 blueprint 단일-TP → 등급 exit_frac(T1 30-50%) PayoffPlan.
 - [ ] **G6 fee 2분할**: feasibility에 `commission_r` 신설 → `net_lcb = gross_lcb − max(cost_r_tail, variable_tail) − funding − commission_r`(fee는 tail-max 아닌 명시 가산). (S2-5)
-- [ ] **G7 EdgeEstimate 재역할**: style/graduated/calibration_band 3필드 추가(현재 전부 부재 — grep 확인). 항등식 검증·identity 체크 유지. 생산자=09 CalibrationStore. (S2-4)
-- [ ] **G8 arbiter heat 단일화 (A안 확정)**: marginal_heat[0,1] 폐기(arbiter:30,52,149,158) → provisional_risk_cash 주입 + heat_budget_cash 비교. SELECT/DEFER/FLAT 로직 불변(입력 기저만 교체). (06 R4' 쌍)
+- [x] **G7 EdgeEstimate 재역할 — 완료 2026-07-17(Stage2 slices10+13)**: style/graduated/calibration_band, typed 미졸업 fallback, 4축 CellKey와 durable CalibrationStore resolve를 구현했다. 항등식 검증·identity 체크 유지. (S2-4)
+- [x] **G8 arbiter heat 단일화 — 구현 2026-07-17(Stage2 slice10)**: `marginal_heat[0,1]` 폐기 → 06 risk-owned `provisional_risk_cash` + `project_heat` cash `HeatBudget` 비교. 미등록 cluster fail-closed, SELECT/DEFER/FLAT 로직 유지. Runtime composition은 Stage 3 통합 소관. (06 R4′ 쌍)
 - [ ] **G9 2-leg blended worst-fill RR/atr_floor 재계산**: geometry(legs+allocation 기보유). blended 관례(allocation-가중 평단 vs leg별 최악 합)는 구현 시 명세 확정.
 - [ ] **G10 trendline log-tolerance drift 정정**. (S3-3)
 
 ### 미확인
-CalibrationStore/CellKey = 09 계약 텍스트만(코드 0) — G7은 forward-declared. snapshot ATR 필드 = 런타임 dict라 정적 확정 불가(probe). G9 blended 관례 명세.
+CalibrationStore/CellKey = 09 E5c에서 구현·05→09→06 생산경로 배선 완료. snapshot ATR 필드 = 런타임 dict라 정적 확정 불가(probe). G9 blended 관례 명세.

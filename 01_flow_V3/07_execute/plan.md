@@ -134,6 +134,9 @@ open order/position reconcile, safety scan, 대표님 cutover 승인이 확인�
   durable projection 구현; 실제 adapter query loop 잔여)
 - [~] X5 partial/protection (누적 fill·보호 debt 단조 reducer와 SQLite restart 복원 구현;
   position aggregate/native protection rearm adapter 잔여)
+- [x] X4b 보호 stop/TP 트리거 시뮬 (07-17 슬라이스12 33f23f3 — working_type 계약·TP=trigger clamp·
+  보호 credit 주문별 원장화·protection_lost. §X4b 헤더·세션결과 참조)
+- [x] X5b/X5c/X5b-b 보호주문 경로 substrate+관리 prepare 레인 (07-17 슬라이스4·5 — §X5b 헤더 참조)
 - [x] X6 aggressive shadow (public-book depth walk, size-dependent partial fill, taker fee,
   latency adverse move pure simulator; network effect 0)
 - [ ] X7 passive shadow

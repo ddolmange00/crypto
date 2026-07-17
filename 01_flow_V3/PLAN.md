@@ -30,7 +30,7 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 **★ 구조 확정 5건 (2026-07-17 — 각 층 설계가 이를 따른다):**
 1. **2축 구조 = organ × weapon.** 11층 = 공유 장기(organ: 계약·기하검증·게이트·워처·브로커). 전략 = **`weapons/<strategy_id>/` 수직 플러그인 1폴더**(spec + detectors + blueprint + trigger/invalidation 선언 = `WeaponManifest` 1개 export). app이 discovery→레지스트리 조립→**완전성 boot fail-closed**(하나라도 미해결 = 기동 실패). *근거: R1(blueprint 5/8 사망) = 전략이 4곳(families·blueprints·trigger registry·watcher)에 발려 있던 스미어링의 구조적 필연 — 콜로케이션으로 원천 봉쇄. "폴더에 넣으면 발화"의 literal 구현.*
 2. **mutation 단일경로 재정의.** 모든 포지션 mutation = 07 경유. **리스크-증가**(진입·불타기) = `(05|08)→06 승인 필수→07`. **리스크-감소**(청산·SL 타이트닝) = `08→07 보호경로 — kill도 차단 불가`(kill=진입 차단이지 탈출 차단 아님). 보호주문 생애: **07이 체결과 원자 배치 → 08 tighten-only 수정 → 06은 증가만 게이트** (R3 소유권 확정).
-3. **edge 게이트 부트스트랩.** 페이퍼 학습기 = 스타일 base_R 고정(grade 배율 1.0×)·edge **기록**, 셀(전략×regime×side)별 `n_eff≥임계` 졸업 시 **그 셀부터** edge 게이트+티어 배율 arm(단조 검증 후). *근거: "net_lcb>0 통과 뒤"는 n=0에서 충족 불가 → 설계된 매매0(V2 병 재발). 셀별 명시 졸업 기준 = anti-idea "record-only 무기한 shadow"와 구분.*
+3. **edge 게이트 부트스트랩.** 페이퍼 학습기 = 스타일 base_R 고정(grade 배율 1.0×)·edge **기록**, 셀(전략×regime×side×style)별 `n_eff≥임계` 졸업 시 **그 셀부터** edge 게이트+티어 배율 arm(단조 검증 후). liquidity·event는 Stage 4 검증/보고 축이며 졸업 PK가 아니다. *근거: "net_lcb>0 통과 뒤"는 n=0에서 충족 불가 → 설계된 매매0(V2 병 재발). 셀별 명시 졸업 기준 = anti-idea "record-only 무기한 shadow"와 구분.*
 4. **venue = paper 섀도우 @ mainnet 실환경, 단일 (대표님 2026-07-17 — testnet 완전 제거).** testnet 호가창은 얇아 검증 무효(2026-06-29 기판정 — codex 설계가 재도입한 것 교정). **mainnet 실거래 환경과 똑같이 구현하되(mainnet 공개 데이터·실호가·실체결 스트림 기반 fill/보호주문 시뮬), 매매 기록 = 섀도우, 실거래 발주만 구조적 차단.** 결과: 외부 주문 어댑터 = **0**(testnet 포함 — 유일 executor는 섀도우 시뮬레이터), `RuntimeMode.BINANCE_VIRTUAL`·`EffectEndpoint(demo-fapi)`·X8 testnet adapter = **삭제 처분**, testnet API 키 = **.env에서 삭제 완료**. mainnet 실발주 차단 불변식은 "주문/서명 코드 부재 + arch test(S2-9)"로 강제 — 하위 문서의 testnet/binance_virtual 문구는 이 확정이 override하며 Stage 2 착수 시 각 문서 정정.
 5. **진입 차단 권한 = 무효화 조건만, 점수는 차단 금지 (대표님 2026-07-17).** 진입을 차단할 수 있는 것은 **binary·검증가능한 사유 둘뿐**: ①**하드 안전선**(kill·청산버퍼·heat/margin cap·mainnet) ②**구조적 무효화/결격**(무효화 가격 이탈 · 전략 선언 required evidence 부재/상충 · anchor 부재 · geometry 불가(target≤entry, gross RR<1) · 구조<노이즈(atr_floor) · TTL 만료 · 데이터 stale/gap). **연속 점수(strength·confluence·conviction·grade)로는 진입을 차단하지 않는다** — 점수의 권한 = 기록·귀속·(셀 졸업 후) 사이징 티어 입력뿐. *근거: 점수 기준이 캘리브레이션되기 전의 점수-임계 하드게이트 = 검열(censoring) — 차단된 진입의 결과가 안 남아 그 점수가 진짜 나쁜지 영원히 검증 불가(기준을 잡을 데이터가 안 쌓이는 순환 = V2 매매0 변형).* **구분선**: 탐지기의 정의적 발화 조건(예: RSI<35에서만 탐지 — 탐지의 정체성)은 허용, **발화된 CANDIDATE를 후단에서 점수로 죽이는 필터는 금지.** 철학의 "저품질=진입 0"에서 저품질 = **구조적 결격**이지 낮은 점수가 아니다. **모든 차단(deny)은 사유와 함께 09 원장 기록**(BindingTelemetry) — 졸업 후 edge 게이트 deny도 기록해 사후 검증 가능(검열 방지). 졸업 후 LCB 게이트는 실측 기반이라 예외가 아니라 이 원칙의 적용례(실측 n_eff가 쌓인 셀에서만·deny 기록 유지).
 
@@ -260,6 +260,32 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 - Stage 0 **전체 설계 완성 → 단일 승인**(대표님 2026-07-16: 조각별 승인 아님). 설계파일 검토 → 승인. **승인 전 구현 착수 금지.**
 
 ### Stage 2 — 구현 (bot off · 순서 중요) — ✅ 대표님 착수 승인 2026-07-17
+
+> **★ 슬라이스 진행 현황 (SSOT — 매 슬라이스 완료 시 이 표 즉시 갱신. 상세 증거 = pipeline/results/session_*)**
+>
+> | # | 슬라이스 | 상태 | 커밋 | 테스트 |
+> |---|---|---|---|---|
+> | 1 | R6 lookahead 봉합 (field watermark gate) | ✅ 07-17 | 0f45bd9 | — |
+> | 2 | R7 kill CAS + R2 store (AuthorityVersionStore 4축) | ✅ 07-17 | 6819fd5 | 416 |
+> | 3 | R2 kill 생산자 (KillPolicy·5사유·recovery 브리지) | ✅ 07-17 | 02533b9 | 439 |
+> | 4 | R3 보호주문 substrate (X5b 빌더·X5c 보호레인) | ✅ 07-17 | 22b64cc | 455 |
+> | 5 | X5b-b 관리 prepare 레인 (reservation-free·cap 불소비) | ✅ 07-17 | 515e3fa | 467 |
+> | 6 | R1a WeaponManifest + boot 불변식 8종 | ✅ 07-17 | d863b17 | 496 |
+> | 7 | R1b-1 weapons/ 콜로케이션 + discovery + defaults 해체 | ✅ 07-17 | d4dcf9b | 508 |
+> | 8 | R1b-2 → 0-A STOP (죽은 5종 blocker 확정, 승격 0) | ✅ 07-17 | dba5471 | 509 |
+> | 9 | 트리거 계약 확장(E-TC) + 4종 승격 → 7/8 ACTIVE | ✅ 07-17 | e10dc6a | 522 |
+> | 10 | R4 사이징 티어 + EdgeEstimate 부트스트랩 | ✅ 07-17 | 6a05f5f | 550 |
+> | 11 | 섀도우 계좌 원장 + PortfolioSnapshot reducer (R2 종결) | ✅ 07-17 | ac69842 | 569 |
+> | 12 | X4b 보호 stop/TP 체결 시뮬 (부트스트랩 순환 차단) | ✅ 07-17 | 33f23f3 | 614 |
+> | 13 | E5c CellKey + CalibrationStore 졸업 생산자 | ✅ 07-18 | 89fb55f | 634 |
+> | 14 | I3b-a reservation lifecycle (prepare-crash cap 봉합) | ✅ 07-18 | 0805711 | 651 |
+> | 15 | S10-H1 설계 패스 (C1/C2 — 판정 10+2건) | ✅ 07-18 | (설계) | — |
+> | 16 | S10-H1 구현 (C1/C2 무기, 로스터 9 ACTIVE) | ✅ 07-18 | 5292cc9 | 685 |
+> | 17 | H2 gap 정정 (RF4/RF6/RF3 = O2 생산자 선행 확정) | ✅ 07-18 | 1da3341 | — |
+> | 18 | **H2a RF1_band_fade 구현 ← 현재 진행 중** (구현=opus coder) | ⏳ | — | — |
+>
+> **다음 대기열(의존 순)**: O2 코어필드 생산자(funding·LSR·taker → H2b/H4 언블록) → H2b(RF4·RF6) → H3 MTF 모멘텀(A5·A6·BM3·BM7·BM2) → L2 fact lifecycle → X7 passive fill → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴).
+> **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
 - **★ 구현 도리 (대표님 2026-07-17 — "20년차 전문 트레이더"):**
@@ -427,11 +453,11 @@ boot adapter·migration 잔여
 | **R1** | 트리거/무효화 레지스트리 갭 → **R1a+R1b-1 완료 2026-07-17**(Stage2 슬라이스6·7): WeaponManifest 계약+8전략 weapons/ 콜로케이션+discovery=production registry SSOT+boot fail-closed. **R1b-2 E-TC 완료 2026-07-17**(Stage2 슬라이스9): 전략 소유 timeframe/patience/not_before, B/S M15·4500s TTL·4후속 종가, L3 exact-not_before 포함·TTL1800s, L1 mark-window evaluator를 구현·경계검증하고 B/S/L3/L1을 ACTIVE로 승격했다. detector TTL split-authority는 B/S≥4500·L3≥1800 fail-closed 계약으로 봉합했다. **현재 정적 production WeaponAssembly ACTIVE=7/8, L2만 canonical NakedPocFact watcher input 부재로 DISABLED.** 잔여=L2 fact lifecycle + AnchorKind 개방화 + 실제 production scan composition 배선(Phase3 line 378); 정적 registry 조립을 런타임 배선으로 과장하지 않는다. | 05/04/03/00 | **PARTIAL→L2 fact+Stage3 배선** |
 | **R2** | kill 생산자 → **✅ 완전 종결 2026-07-17**(Stage2 슬라이스3+11): KillPolicy/Producer(5사유)+durable 섀도우 계좌 원장(회계 손계산 검증·crash 원자성)+PortfolioRiskSnapshot reducer(KillFacts 실조립·kill 필드 AuthorityStore 기원·debt=open 기준) — 2렌즈 S0=0. 잔여=app tick 배선(Stage 3, run_kill_producers 단일 진입점) | 06/07/10 | **CLOSED(배선=Stage3)** |
 | **R3** | 보호주문 구성 불가 → **substrate+prepare 레인 완결 2026-07-17**(Stage2 슬라이스4·5): X5b 빌더/생산자(debt exact 0)+X5c 보호레인(kill 불차단)+X5b-b 관리 prepare 레인(reservation-free·cap 불소비·브래킷/재arm 충돌 해소·단일경로 가드·구스키마 migration) — 슬라이스별 2렌즈+2R 검수 S0=0. **잔여=배선**: 데드맨·protection_lost·adapter 계약·⚠️X4b debt 합산에서 보호 projection 제외(07 plan §X5b) | 07 | **PARTIAL→배선만** |
-| **R4** | edge_risk_slope 과민 → **✅ 봉합 2026-07-17**(Stage2 슬라이스10, 6a05f5f): style×calibration_band 티어(research 하단 다이얼)+부트스트랩 분기(구조확정 3)+HeatBudget 단일소스 — 2렌즈 S0=0·하드천장 관통 없음. 잔여=E5c CellKey 권위(09 CalibrationStore=learning-loop 최중검수)·부트스트랩 기아 Stage4 전 실측 | 06 | **CLOSED(잔여 E5c)** |
-| R5     | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-hard·RR바닥) | 03~09       | OPEN (층 plan §검수반영) |
+| **R4** | edge_risk_slope 과민 → **✅ 봉합 2026-07-17**(Stage2 slices10+13): style×calibration_band 티어+부트스트랩 분기+HeatBudget 단일소스에 이어 digest-bound 4축 CellKey, PIT CalibrationStore, per-cell graduation/전이원장까지 배선. 잔여는 부트스트랩 기아 여부의 Stage4 실측뿐 | 06·09 | **CLOSED** |
+| R5     | 생산자·계약 미강제 패턴 → **부분 해소 07-17~18**: units/heat 이원화=R4′ 해소(슬라이스10)·PIT=E5c 배선(13)·fee=원장 회계(11). 잔여=holdout영속·geometry fail-hard·RR바닥(층 plan §검수반영) | 03~09 | **PARTIAL** |
 | **R6** | 미래 필드 lookahead → **✅ 봉합 2026-07-17** (Stage2 슬라이스1 — skew 공유 경계·HEALTHY 불변식·2렌즈 2라운드 검수) | 01          | **CLOSED** |
 | **R7** | kill claim TOCTOU → **✅ 봉합 2026-07-17**(Stage2 슬라이스2): claim BEGIN IMMEDIATE 내 4축 durable CAS + 레거시 context-gate 삭제 + 단일 DB 소유(split-brain 차단). 2렌즈(grok+codex) REFUTE S0=0 | 07 | **CLOSED** |
-| R8     | 상태전이·동시성·복구 결함 묶음(동시 watcher 다른 identity·intent후 invalidation 소실·cancel/partial 경합·outbox dead-end·float dust 보호부채·tick예외 미전달·음수 ES ACCEPT) | 05/07/09 | OPEN (codex, 개별 확정 대기) |
+| R8     | 상태전이·동시성·복구 묶음 → **부분 해소 07-18**: outbox dead-end/reservation cap=I3b-a(슬라이스14)·float dust=X5b same-float(4). 잔여=동시 watcher identity·intent후 invalidation 소실·cancel/partial 경합·tick예외 미전달·음수 ES(X9/Stage3 배선과 동시) | 05/07/09 | **PARTIAL** |
 
 > **R6~R8 = codex 4번째 채널(모델-독립) 재검수 발견** — Grok·Claude가 공유한 맹점. 상세·lead 검증 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../pipeline/results/session_20260716_codex_4th_channel_review.md). **R6(lookahead)은 quant/Grok이 candle만 확인하고 field 우회를 놓친 것** — 4채널 프로토콜의 순가치 실증.
 
@@ -440,7 +466,7 @@ boot adapter·migration 잔여
 
 ---
 
-## 6. 현재 스냅샷 (2026-07-16)
+## 6. 현재 스냅샷 (2026-07-18 갱신 — 상세 = §2 Stage 2 슬라이스 진행 현황 표)
 
 
 | 항목       | 상태                                                             |
@@ -451,15 +477,11 @@ boot adapter·migration 잔여
 | 현재 운영 코드 | `trade/` · `bot_app/`; V3는 아직 미배선                              |
 
 
-### 다음 1칸
+### 다음 1칸 (2026-07-18)
 
-**= §2 마스터 로드맵 Stage 0 (설계·조사 완성).** 순서:
-1. [ ] 엔진 분배 확정 (57 → observe/strategy, §S7-0) ★기초
-2. [ ] 로스터 하베스트 설계 (24 전략) ◄ 1
-3. [ ] R4 사이징 + EdgeEstimate 키축 · SL/TP 산출 설계 ∥
-4. [ ] S0/S1 봉합 설계 (R1·R2+R7·R3·R6 — 브리프 `pipeline/tasks/`) ∥
-
-→ Stage 1 대표님 설계 승인 → Stage 2 구현.
+**= Stage 2 진행 중 — 현재 위치·다음 대기열은 §2 Stage 2 "슬라이스 진행 현황" 표가 SSOT.**
+현재: 슬라이스 18(H2a RF1 구현, opus coder 진행 중). 다음: O2 코어필드 생산자 → H2b → H3 → Stage 3 통합.
+*(구 Stage 0 순서 4항목은 전부 완료 — Stage 0 ✅·Stage 1 승인 ✅·기초 봉합 4/4 ✅.)*
 
 ---
 

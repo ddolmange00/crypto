@@ -195,12 +195,12 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 - [ ] payload_digest = **drift/conflict 탐지 전용 강등**(같은 intent_id·다른 digest = conflict — approval.py:71 기존 검사가 같은 row에서 비로소 정상 발화). 이중예약/이중주문 재현 테스트. conflict 처리 정책(reject vs 재조정) = E6 확정.
 
 ### E5c CellKey PIT resolve (부트스트랩 — 05 신책무)
-- [ ] intent 발화 시점 `CellKey`(strategy×regime×side×style×liquidity)를 snapshot.captured_at 기준 PIT resolve → `CalibrationStore.lookup`(09 L4b) → EdgeEstimate(미졸업=bootstrap base_R). 05는 resolve만(크기=06). EntryIntent에 CellKey/edge_ref 필드 여부 = 06/09 스키마 교차확정.
+- [x] intent 발화 시점 `CellKey`(strategy×regime×side×style)를 snapshot.captured_at 기준 PIT resolve → `CalibrationStore.lookup`(09 L4b) → EdgeEstimate(미졸업=bootstrap base_R). liquidity·event는 Stage 4 검증/보고 축이며 졸업 PK가 아니다. 05는 resolve만(크기=06), EntryIntent는 CellKey를 전체 intent payload digest에 묶어 보존한다. (Stage2 slice13, 2026-07-17)
 
 ### E4c 구간 진입 관측 (record-only)
 - [ ] TriggerAssessment에 band_quality(밴드 내 상대위치·마찰) record-only — 06 참조용, EV 소스 전제 금지. 05는 발화 판정만.
 
-## E-TC 트리거 계약 확장 (2026-07-17 lead 설계 — R1b-2 blocker 봉합, Stage2 슬라이스9)
+## E-TC 트리거 계약 확장 (2026-07-17 lead 설계 — R1b-2 blocker 봉합, Stage2 슬라이스9) — ✅ 구현·검수 완료 07-17 (e10dc6a: B/S/L3/L1 승격 7/8 ACTIVE. 판정 1~9 전부 코드화. 검수 S0=0·기존 3종 회귀 없음. 증거 = session_20260717_1531)
 
 > 근거 = R1b-2 0-A STOP(`pipeline/results/session_20260717_1426_stage2_slice8_r1b2_0a_blocked.md`): 죽은 5종의 근본 = 트리거/워처 계약이 전략 의미론을 표현 불가. 원칙 = **트리거 타이밍 의미론은 전략(weapon)이 소유**(구조확정 1) — 공용 빌더 하드코딩 금지.
 

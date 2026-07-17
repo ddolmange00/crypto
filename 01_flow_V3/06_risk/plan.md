@@ -174,6 +174,6 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 ### R4 구현 판정 4건 (2026-07-17 lead — codex STOP 승인, 이 계약으로 구현)
 1. **부트스트랩 생산 계약**: 09 lookup은 미졸업 셀에도 **typed EdgeEstimate 반환**(Optional 폐지·n_eff=0 허용 — edge.py 제약 완화). 경제 LCB deny와 edge_capacity min-combine 후보는 **graduated=True에서만** 적용(부트스트랩=구조 요건만, 구조확정 3).
-2. **style 권한 바인딩(최소)**: `EntryIntent`에 `style` 필드 추가 + 06이 `edge.style == intent.style` 검증(불일치=deny). **full CellKey resolve는 E5c 슬라이스 소관 유지** — 이번엔 최소 계약만.
+2. **style 권한 바인딩**: `EntryIntent`의 digest-bound 4축 CellKey와 `EdgeEstimate.cell_key`를 06이 exact equality로 검증하고, stale intent digest도 별도 deny한다. **full CellKey resolve는 E5c(Stage2 slice13)에서 완료**.
 3. **tier_mult[style][band] 채택**: scalp base_R 0.5%·C/B/A=0.6/1.0/1.3 · day/swing base_R 1.0%·C/B/A=0.7/1.0/1.4 (research 하단 후보 — paper-measurement 다이얼 명시). position/event style은 활성 계약 생길 때까지 기본표 제외. **C-티어 skip 금지**(구조확정 5 — C도 진입, 배수만 축소).
 4. **HeatBudget 06 소유**: `project_heat`가 `HeatBudget(portfolio_remaining_cash, cluster_remaining_cash)` 산출 → arbiter 주입(marginal_heat[0,1] 폐기). 미등록 cluster = fail-closed. cluster 안전선 불변.
