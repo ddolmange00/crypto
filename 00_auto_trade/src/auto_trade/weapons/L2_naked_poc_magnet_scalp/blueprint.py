@@ -1,0 +1,113 @@
+"""Exact structural geometry for L2 untouched session-POC magnet setups."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body")}
+    )
+    declared_invalidation_rules = frozenset({"closed_bar_breaks_reversal_extreme"})
+
+    def __init__(self) -> None:
+        super().__init__(
+            blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",
+            version=1,
+            owner_strategy_id="L2_naked_poc_magnet_scalp",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(
+                all_of=frozenset(
+                    {
+                        AnchorKind.NAKED_POC.value,
+                        AnchorKind.BAND.value,
+                        AnchorKind.PRIOR_STOP.value,
+                    }
+                )
+            ),
+        )
+
+    def materialize(self, opinion, level_book, snapshot):
+        target = require_micro_anchor(opinion, AnchorKind.NAKED_POC)
+        entry_anchor = require_micro_anchor(opinion, AnchorKind.BAND)
+        invalidation_anchor = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)
+        if any(
+            anchor.owner_strategy_id != self.owner_strategy_id
+            for anchor in (target, entry_anchor, invalidation_anchor)
+        ):
+            raise BlueprintCannotMaterialize("micro_anchor_owner_mismatch")
+        entry = PriceBand(entry_anchor.band.low, entry_anchor.band.high, entry_anchor.band.mid)
+        target_band = PriceBand(target.band.low, target.band.high, target.band.mid)
+        boundary = invalidation_anchor.band.mid
+        if opinion.side is Side.LONG:
+            if entry.high >= target_band.low:
+                raise BlueprintCannotMaterialize("npoc_long_entry_target_overlap")
+            if boundary >= entry.low:
+                raise BlueprintCannotMaterialize("npoc_long_invalidation_not_structural")
+            claim = "a closed bullish rejection rotates toward an untouched higher UTC-session POC"
+        else:
+            if entry.low <= target_band.high:
+                raise BlueprintCannotMaterialize("npoc_short_entry_target_overlap")
+            if boundary <= entry.high:
+                raise BlueprintCannotMaterialize("npoc_short_invalidation_not_structural")
+            claim = "a closed bearish rejection rotates toward an untouched lower UTC-session POC"
+        payload = {
+            "blueprint": self.blueprint_id,
+            "version": self.version,
+            "opinion": opinion.opinion_id,
+            "target": target.anchor_id,
+            "target_source": target.source,
+            "entry": entry_anchor.anchor_id,
+            "invalidation": invalidation_anchor.anchor_id,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        created_at = snapshot.captured_at
+        expires_at = min(
+            min(item.expires_at for item in opinion.detections),
+            target.expires_at,
+            entry_anchor.expires_at,
+            invalidation_anchor.expires_at,
+        )
+        if expires_at <= created_at:
+            raise BlueprintCannotMaterialize("npoc_opinion_expired")
+        evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        return ScenarioCandidate(
+            scenario_id=f"scenario-{digest[:20]}", input_digest=digest,
+            strategy_id=opinion.strategy_id, blueprint_id=self.blueprint_id,
+            blueprint_version=self.version, opinion_id=opinion.opinion_id,
+            frame_id=opinion.frame_id, symbol=opinion.symbol, side=opinion.side,
+            style=opinion.style, created_at=created_at, expires_at=expires_at,
+            legs=(LegSpec(
+                leg_id="leg1", role=LegRole.LEG1, anchor_id=entry_anchor.anchor_id,
+                band=entry,
+                trigger=TriggerSpec("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body", 900, "15m"),
+                allocation_frac=0.90, on_fail="cancel_leg",
+            ),),
+            invalidation=InvalidationSpec(
+                anchor_id=invalidation_anchor.anchor_id, boundary=boundary,
+                observation_rule="closed_bar_breaks_reversal_extreme", noise_buffer=0.0,
+            ),
+            payoff=PayoffPlan((TargetSpec("tp1", target.anchor_id, target_band, 0.90),), "post_poc_structure_trail", 3600),
+            allocation=AllocationPlan({LegRole.LEG1: 0.90}, 0.10, "single closed-reversal entry toward exact untouched POC"),
+            thesis_plan=ThesisPlan(
+                thesis_id=f"thesis-{digest[:16]}", claim=claim,
+                evidence_refs=evidence_refs + (target.anchor_id, entry_anchor.anchor_id),
+                disqualifiers=("session_poc_touched", "reversal_structure_failed"),
+                eligibility_conditions=("data_healthy", "npoc_untouched", "cost_edge_pending"),
+                geometry_refs=(entry_anchor.anchor_id, target.anchor_id, invalidation_anchor.anchor_id),
+                expected_path="closed reversal rotates through the prior value void into the untouched POC band",
+                invalidation_ref=invalidation_anchor.anchor_id,
+            ),
+        )
+
+
+__all__ = ["NakedPocMagnetScalpBlueprint"]

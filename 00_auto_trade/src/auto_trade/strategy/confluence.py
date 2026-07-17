@@ -1,4 +1,4 @@
-"""Correlation-aware evidence grouping and explicit abstention."""
+"""Evidence grouping and explicit abstention without sizing authority."""
 
 from __future__ import annotations
 
@@ -13,22 +13,11 @@ from typing import Dict, Iterable, Tuple
 from auto_trade.strategy.models import (
     EvidenceGroup,
     OpinionDisposition,
-    OpinionGrade,
     Side,
     SignalDetection,
     StrategyOpinion,
 )
 from auto_trade.strategy.spec import StrategySpec
-
-
-def _grade(score: float) -> OpinionGrade:
-    if score >= 0.85:
-        return OpinionGrade.S
-    if score >= 0.70:
-        return OpinionGrade.A
-    if score >= 0.45:
-        return OpinionGrade.B
-    return OpinionGrade.C
 
 
 def _group_scores(detections: Iterable[SignalDetection]) -> Dict[EvidenceGroup, float]:
@@ -37,21 +26,6 @@ def _group_scores(detections: Iterable[SignalDetection]) -> Dict[EvidenceGroup, 
         score = detection.strength * detection.reliability
         scores[detection.evidence_group] = max(scores.get(detection.evidence_group, 0.0), score)
     return scores
-
-
-def _breadth(scores: Dict[EvidenceGroup, float]) -> float:
-    values = [value for value in scores.values() if value > 0]
-    if not values:
-        return 0.0
-    denominator = sum(value * value for value in values)
-    return (sum(values) ** 2) / denominator if denominator > 0 else 0.0
-
-
-def _confluence(scores: Dict[EvidenceGroup, float]) -> float:
-    remaining = 1.0
-    for group in sorted(scores, key=lambda item: item.value):
-        remaining *= 1.0 - scores[group]
-    return max(0.0, min(1.0, 1.0 - remaining))
 
 
 def _opinion_id(
@@ -196,7 +170,6 @@ def combine_detections(
         if invalidation_hints
         else "strategy evidence no longer holds"
     )
-    score = _confluence(scores)
     reason = (
         "strategy evidence candidate"
         if disposition is OpinionDisposition.CANDIDATE
@@ -220,9 +193,6 @@ def combine_detections(
         situation_hint=situation_hint,
         detections=opinion_detections,
         group_scores=scores,
-        evidence_breadth_eff=_breadth(scores),
-        confluence_score=score,
-        grade=_grade(score),
         anchor_hints=anchors,
         invalidation_intent=invalidation_intent,
         reason=reason,

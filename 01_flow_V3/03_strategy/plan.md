@@ -252,7 +252,7 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 1. [ ] organ 확정 + `families/common.py`→`strategy/primitives.py` 개명. `_single_leg`/`_opinion_anchor`→`scenario/geometry_primitives/`(organ).
 2. [ ] `WeaponManifest`(spec+detectors+blueprint+trigger_evaluators+**invalidation_evaluators**) + **boot 불변식 8**: ①spec.strategy_id=blueprint.owner ②spec.blueprint_id 전단사 ③detector 전단사 ④sides 포함 ⑤**declared_trigger_keys ⊆ evaluators.keys()** ⑥anchor 생산가능 ⑦weapon↔weapon import 금지(lint) **⑧declared_invalidation_rules ⊆ invalidation_registry**(05 3-part 발견 — watcher._INVALIDATION_EVALUATORS가 trigger와 대칭인 2번째 하드코딩 레지스트리, 이것 없으면 R1 절반 봉합).
 3. [ ] `ScenarioBlueprint.declared_trigger_keys` 정적 선언 + materialize에서 emit⊆declared assert.
-4. [ ] 8 활성 전략 4부품 → `weapons/<id>/{manifest,detectors,blueprint,trigger}.py` 이동(families 8·blueprints 8·trigger evaluator 함수).
+4. [ ] 8 활성 전략 4부품 → `weapons/<id>/{manifest,detectors,blueprint,evaluators}.py` 이동(families 8·blueprints 8·trigger+invalidation evaluator — 불변식 ⑧ 발견으로 trigger.py→evaluators.py 개칭, 2026-07-17 R1b-1 판정).
 5. [ ] app discovery: `weapons/*/manifest.py`의 `WEAPON` 심볼 스캔→조립→완전성 boot fail-closed. defaults 3종(strategy/scenario/trigger) 해체.
 6. [ ] latent 분리: AnchorKind 개방화(S2-a — weapon 추가가 organ 수정 강제하는 구조 해소) · TrendlineGeometry→weapons/L3(S2-b, organ MicroAnchor는 불투명 geometry_payload).
 7. [ ] confluence dead 삭제: confluence_score·evidence_breadth_eff·grade·OpinionGrade + _confluence/_grade/_breadth. group_scores(09 attribution 재료 후보)·disposition 유지. 재도입 조건 = 09가 그룹 증거 소비 확정 시 **09 소유 ρ̂-shrinkage로**.

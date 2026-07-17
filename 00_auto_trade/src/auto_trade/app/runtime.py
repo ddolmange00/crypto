@@ -6,6 +6,7 @@ import asyncio
 import time
 from typing import Any, Optional
 
+from auto_trade.app.composition import WeaponAssembly
 from auto_trade.app.ports import BootPort, LeasePort, ScanPipelinePort, WorkerGroupPort
 from auto_trade.app.types import AppHealth, RuntimePhase, TickContext
 from auto_trade.infra.config import RuntimeConfig
@@ -26,11 +27,17 @@ class RuntimeController:
         boot: BootPort,
         workers: WorkerGroupPort,
         scan: ScanPipelinePort,
+        weapons: WeaponAssembly,
     ) -> None:
         self._config = config
         self._boot = boot
         self._workers = workers
         self._scan = scan
+        if not isinstance(weapons, WeaponAssembly):
+            raise TypeError("weapons must be a validated WeaponAssembly")
+        if not weapons.weapon_ids:
+            raise ValueError("weapons must contain at least one strategy")
+        self._weapons = weapons
         self._phase = RuntimePhase.CREATED
         self._stop_reason: Optional[str] = None
         self._lease: Optional[LeasePort] = None
@@ -53,6 +60,7 @@ class RuntimeController:
                 self._store_open = True
                 self._phase = RuntimePhase.RECONCILING
                 await self._boot.publish_health(self._phase)
+                await self._boot.set_weapon_ids(self._weapons.weapon_ids)
                 report = await self._boot.reconcile()
                 self._phase = (
                     RuntimePhase.RUNNING

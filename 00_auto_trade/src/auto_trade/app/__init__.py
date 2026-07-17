@@ -7,6 +7,12 @@ from auto_trade.app.entry_service import (
     EntryPreparationService,
 )
 from auto_trade.app.runtime import RuntimeCleanupError, RuntimeController
+from auto_trade.app.composition import (
+    WeaponAssembly,
+    WeaponAssemblyError,
+    assemble_weapons,
+    discover_weapon_manifests,
+)
 from auto_trade.app.supervisor import (
     RestartPolicy,
     TaskSupervisor,
@@ -33,4 +39,8 @@ __all__ = [
     "WorkerHealth",
     "WorkerSpec",
     "WorkerState",
+    "WeaponAssembly",
+    "WeaponAssemblyError",
+    "assemble_weapons",
+    "discover_weapon_manifests",
 ]

@@ -1,0 +1,191 @@
+"""Exact S7 geometry for L4 native-M3 closed-band mean reversion."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from auto_trade.observe.models import MarketRegime
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {
+            (
+                "scalp3m_closed_rejection_entry",
+                "mark_remains_inside_closed_rejection_body",
+            ),
+            (
+                "scalp3m_outer_band_deeper_pocket",
+                "new_closed_3m_outer_band_reclaim_after_source_trigger",
+            ),
+        }
+    )
+    declared_invalidation_rules = frozenset(
+        {"closed_3m_breaks_rejection_extreme_with_prior_atr_buffer"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__(
+            blueprint_id="L4_SCALP3M_MR_SCALP_V1",
+            version=1,
+            owner_strategy_id="L4_scalp3m_mr_scalp",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(
+                all_of=frozenset(
+                    {
+                        AnchorKind.BOLLINGER_ENVELOPE.value,
+                        AnchorKind.REJECTION_BODY.value,
+                        AnchorKind.PRIOR_STOP.value,
+                    }
+                )
+            ),
+        )
+
+    def materialize(self, opinion, level_book, snapshot):
+        if snapshot.market_conditions.primary_regime is not MarketRegime.RANGE:
+            raise BlueprintCannotMaterialize("scalp3m_regime_unsupported", defer=True)
+        envelope = require_micro_anchor(opinion, AnchorKind.BOLLINGER_ENVELOPE)
+        body = require_micro_anchor(opinion, AnchorKind.REJECTION_BODY)
+        stop = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)
+        if any(
+            anchor.owner_strategy_id != self.owner_strategy_id
+            for anchor in (envelope, body, stop)
+        ):
+            raise BlueprintCannotMaterialize("micro_anchor_owner_mismatch")
+
+        leg1 = PriceBand(body.band.low, body.band.high, body.band.mid)
+        mean_target = PriceBand(envelope.band.mid, envelope.band.mid, envelope.band.mid)
+        if opinion.side is Side.LONG:
+            extreme = stop.band.mid
+            boundary = stop.band.low
+            pocket_low = extreme + 0.25 * (envelope.band.low - extreme)
+            pocket_high = envelope.band.low
+            if not boundary < pocket_low < pocket_high <= leg1.low < leg1.high < mean_target.low:
+                raise BlueprintCannotMaterialize("scalp3m_long_geometry_invalid")
+            claim = "a native 3m lower-envelope rejection rotates back to the frozen range mean"
+        else:
+            extreme = stop.band.mid
+            boundary = stop.band.high
+            pocket_low = envelope.band.high
+            pocket_high = extreme - 0.25 * (extreme - envelope.band.high)
+            if not mean_target.high < leg1.low < leg1.high <= pocket_low < pocket_high < boundary:
+                raise BlueprintCannotMaterialize("scalp3m_short_geometry_invalid")
+            claim = "a native 3m upper-envelope rejection rotates back to the frozen range mean"
+        pocket = PriceBand(pocket_low, pocket_high, (pocket_low + pocket_high) / 2.0)
+        noise_buffer = abs(boundary - extreme)
+        if noise_buffer <= 0:
+            raise BlueprintCannotMaterialize("scalp3m_stop_buffer_invalid")
+
+        payload = {
+            "blueprint": self.blueprint_id,
+            "version": self.version,
+            "opinion": opinion.opinion_id,
+            "envelope": envelope.anchor_id,
+            "envelope_source": envelope.source,
+            "body": body.anchor_id,
+            "stop": stop.anchor_id,
+            "leg2": (pocket.low, pocket.reference, pocket.high),
+            "boundary": boundary,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        created_at = snapshot.captured_at
+        expires_at = min(
+            min(item.expires_at for item in opinion.detections),
+            envelope.expires_at,
+            body.expires_at,
+            stop.expires_at,
+        )
+        if expires_at <= created_at:
+            raise BlueprintCannotMaterialize("scalp3m_opinion_expired")
+        evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        legs = (
+            LegSpec(
+                leg_id="leg1",
+                role=LegRole.LEG1,
+                anchor_id=body.anchor_id,
+                band=leg1,
+                trigger=TriggerSpec(
+                    "scalp3m_closed_rejection_entry",
+                    "mark_remains_inside_closed_rejection_body",
+                    360,
+                    "3m",
+                    body.confirmed_at,
+                ),
+                allocation_frac=0.65,
+                on_fail="cancel_all_legs",
+            ),
+            LegSpec(
+                leg_id="leg2",
+                role=LegRole.LEG2,
+                anchor_id=envelope.anchor_id,
+                band=pocket,
+                trigger=TriggerSpec(
+                    "scalp3m_outer_band_deeper_pocket",
+                    "new_closed_3m_outer_band_reclaim_after_source_trigger",
+                    360,
+                    "3m",
+                    body.confirmed_at,
+                ),
+                allocation_frac=0.25,
+                on_fail="cancel_leg",
+            ),
+        )
+        return ScenarioCandidate(
+            scenario_id=f"scenario-{digest[:20]}",
+            input_digest=digest,
+            strategy_id=opinion.strategy_id,
+            blueprint_id=self.blueprint_id,
+            blueprint_version=self.version,
+            opinion_id=opinion.opinion_id,
+            frame_id=opinion.frame_id,
+            symbol=opinion.symbol,
+            side=opinion.side,
+            style=opinion.style,
+            created_at=created_at,
+            expires_at=expires_at,
+            legs=legs,
+            invalidation=InvalidationSpec(
+                anchor_id=stop.anchor_id,
+                boundary=boundary,
+                observation_rule="closed_3m_breaks_rejection_extreme_with_prior_atr_buffer",
+                noise_buffer=noise_buffer,
+            ),
+            payoff=PayoffPlan(
+                (TargetSpec("tp1", envelope.anchor_id, mean_target, 0.85),),
+                "trail_remainder_only_while_range_envelope_remains_valid",
+                1800,
+            ),
+            allocation=AllocationPlan(
+                {LegRole.LEG1: 0.65, LegRole.LEG2: 0.25},
+                0.10,
+                "confirmed body first, finite outer-envelope pocket second",
+            ),
+            thesis_plan=ThesisPlan(
+                thesis_id=f"thesis-{digest[:16]}",
+                claim=claim,
+                evidence_refs=evidence_refs + (envelope.anchor_id, body.anchor_id, stop.anchor_id),
+                disqualifiers=(
+                    "range_regime_ended",
+                    "rejection_extreme_failed",
+                    "mean_distance_consumed_by_execution_cost",
+                ),
+                eligibility_conditions=(
+                    "native_m3_data_healthy",
+                    "risk_overlays_absent",
+                    "cost_edge_pending",
+                ),
+                geometry_refs=(body.anchor_id, envelope.anchor_id, stop.anchor_id),
+                expected_path="outer-band rejection holds and price rotates to the frozen pre-trigger mean",
+                invalidation_ref=stop.anchor_id,
+            ),
+        )
+
+
+__all__ = ["Scalp3mMeanReversionBlueprint"]

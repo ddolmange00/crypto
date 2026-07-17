@@ -6,42 +6,38 @@ from types import SimpleNamespace
 import pytest
 
 import auto_trade.strategy.manifest as manifest_module
-from auto_trade.entry.trigger import build_default_trigger_evaluator_registry
-from auto_trade.entry.watcher import _INVALIDATION_EVALUATORS
+from auto_trade.app.composition import assemble_weapons, discover_weapon_manifests
 from auto_trade.levels.models import LevelKind
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
-from auto_trade.scenario.blueprints import PullbackSwingBlueprint
-from auto_trade.scenario.defaults import build_default_blueprint_registry
+from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
 from auto_trade.scenario.materializer import (
     MaterializationAction,
     materialize_scenario,
 )
 from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.strategy.defaults import build_default_strategy_registry
-from auto_trade.strategy.families import build_default_detectors
-from auto_trade.strategy.families.breakout_retest import (
+from auto_trade.weapons.B_breakout_day.detectors import (
     BreakoutAcceptanceDetector,
     BreakoutFlowQualityDetector,
 )
-from auto_trade.strategy.families.fvg_reclaim import FVGReclaimDetector
-from auto_trade.strategy.families.momentum_burst import (
+from auto_trade.weapons.L1_fvg_reclaim_day.detectors import FVGReclaimDetector
+from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import (
     MomentumBurstFlowDetector,
     MomentumBurstTrendDetector,
 )
-from auto_trade.strategy.families.naked_poc import NakedPocMagnetDetector
-from auto_trade.strategy.families.scalp3m_mean_reversion import (
+from auto_trade.weapons.L2_naked_poc_magnet_scalp.detectors import NakedPocMagnetDetector
+from auto_trade.weapons.L4_scalp3m_mr_scalp.detectors import (
     Scalp3mMeanReversionDetector,
 )
-from auto_trade.strategy.families.sweep_reversal import (
+from auto_trade.weapons.S_sweep_reversal_swing.detectors import (
     RangeEdgeSweepDetector,
     SweepReclaimQualityDetector,
 )
-from auto_trade.strategy.families.trend_pullback import (
+from auto_trade.weapons.A_pullback_swing.detectors import (
     PullbackStructureDetector,
     TrendContinuationQualityDetector,
 )
-from auto_trade.strategy.families.trendline_bounce import TrendlineBounceDetector
+from auto_trade.weapons.L3_trendline_bounce_day.detectors import TrendlineBounceDetector
 from auto_trade.strategy.manifest import (
     WeaponInvariantError,
     WeaponManifest,
@@ -527,45 +523,23 @@ def test_detector_anchor_declarations_are_factual(detector_type, expected) -> No
     assert detector_type.produced_anchor_kinds == expected
 
 
-def test_current_arsenal_reproduces_exact_five_evaluator_dead_blueprints() -> None:
-    strategy_registry = build_default_strategy_registry()
-    blueprint_registry = build_default_blueprint_registry()
-    detectors = build_default_detectors()
-    trigger_evaluators = build_default_trigger_evaluator_registry()._evaluators
-    manifests = tuple(
-        WeaponManifest(
-            strategy_id=spec.strategy_id,
-            spec=spec,
-            detectors=tuple(detectors[item] for item in spec.detector_ids),
-            blueprint=blueprint_registry.require_exact(
-                spec.strategy_id,
-                spec.blueprint_id,
-            ),
-            trigger_evaluators=trigger_evaluators,
-            invalidation_evaluators=_INVALIDATION_EVALUATORS,
-        )
-        for spec in strategy_registry.specs
+def test_discovered_arsenal_validates_only_active_and_reports_exact_disabled_set() -> None:
+    manifests = discover_weapon_manifests()
+    assembly = assemble_weapons()
+    active = tuple(
+        manifest for manifest in manifests if manifest.spec.state is StrategyState.ACTIVE
     )
+    validate_arsenal(active)
 
-    with pytest.raises(WeaponInvariantError) as exc_info:
-        validate_arsenal(manifests)
-
-    evaluator_dead = {
-        item.strategy_id
-        for item in exc_info.value.violations
-        if item.invariant in {5, 8}
+    disabled = {
+        item.strategy_id for item in assembly.strategy_registry.disabled_specs
     }
-    assert evaluator_dead == {
+    assert disabled == {
         "B_breakout_day",
         "S_sweep_reversal_swing",
         "L1_fvg_reclaim_day",
         "L3_trendline_bounce_day",
         "L2_naked_poc_magnet_scalp",
-    }
-    anchor_contract_red = {
-        item.strategy_id
-        for item in exc_info.value.violations
-        if item.invariant == 6
     }
     level_kind_values = frozenset(item.value for item in LevelKind)
     level_sourced = {
@@ -581,5 +555,3 @@ def test_current_arsenal_reproduces_exact_five_evaluator_dead_blueprints() -> No
         "B_breakout_day",
         "S_sweep_reversal_swing",
     }
-    assert anchor_contract_red.isdisjoint(level_sourced)
-    assert anchor_contract_red == set()

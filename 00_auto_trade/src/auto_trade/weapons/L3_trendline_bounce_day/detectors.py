@@ -1,0 +1,351 @@
+"""Causal constrained-log trendline bounce evidence for L3."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import ClassVar
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
+from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    integer_parameter,
+    parameter,
+    usable,
+)
+from auto_trade.strategy.models import (
+    AnchorBand,
+    AnchorKind,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+    TrendlineGeometry,
+)
+
+
+_STRATEGY = "L3_trendline_bounce_day"
+
+
+def _atr(series: tuple[CandleBar, ...], period: int) -> float | None:
+    if len(series) < period + 1:
+        return None
+    ranges = []
+    for previous, current in zip(series, series[1:]):
+        ranges.append(
+            max(
+                current.high - current.low,
+                abs(current.high - previous.close),
+                abs(current.low - previous.close),
+            )
+        )
+    value = sum(ranges[:period]) / period
+    for item in ranges[period:]:
+        value = ((period - 1) * value + item) / period
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _pivots(values: tuple[float, ...], width: int, *, support: bool) -> tuple[int, ...]:
+    found = []
+    for index in range(width, len(values) - width):
+        center = values[index]
+        neighbours = values[index - width : index] + values[index + 1 : index + width + 1]
+        if support and all(center < value for value in neighbours):
+            found.append(index)
+        if not support and all(center > value for value in neighbours):
+            found.append(index)
+    return tuple(found)
+
+
+def _ols(xs: tuple[int, ...], ys: tuple[float, ...]) -> float | None:
+    if len(xs) < 2:
+        return None
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys[index] for index in xs) / len(xs)
+    variance = sum((index - mean_x) ** 2 for index in xs)
+    if variance <= 0:
+        return None
+    return sum((index - mean_x) * (ys[index] - mean_y) for index in xs) / variance
+
+
+def _fit(
+    prices: tuple[float, ...],
+    pivots: tuple[int, ...],
+    *,
+    support: bool,
+    tolerance_log: float,
+    minimum_touches: int,
+    slope_steps: int,
+) -> tuple[float, float, int, int] | None:
+    logs = tuple(math.log(value) for value in prices)
+    seed = _ols(pivots, logs)
+    if seed is None:
+        return None
+    unit = (max(logs) - min(logs)) / max(1, len(logs) - 1)
+    span = unit
+    if slope_steps == 1 or span == 0:
+        slopes = (seed,)
+    else:
+        step = 2.0 * span / (slope_steps - 1)
+        slopes = tuple(seed - span + step * index for index in range(slope_steps))
+    best = None
+    for slope in slopes:
+        offsets = tuple(value - slope * index for index, value in enumerate(logs))
+        intercept = min(offsets) if support else max(offsets)
+        error = sum(
+            (logs[index] - (slope * index + intercept)) ** 2 for index in pivots
+        )
+        candidate = (error, slope, intercept)
+        if best is None or candidate < best:
+            best = candidate
+    if best is None:
+        return None
+    _, slope, intercept = best
+    touches = 0
+    touching = False
+    for index, price_log in enumerate(logs):
+        current = abs(price_log - (slope * index + intercept)) <= tolerance_log
+        if current and not touching:
+            touches += 1
+        touching = current
+    if touches < minimum_touches:
+        return None
+    return slope, intercept, touches, pivots[0]
+
+
+def _geometry_fingerprint(geometry: TrendlineGeometry, side: Side) -> str:
+    payload = (
+        f"{geometry.timeframe.value}:{geometry.slope_log_per_bar:.17g}:"
+        f"{geometry.intercept_log:.17g}:{geometry.fit_bars}:"
+        f"{geometry.projected_bar_index}:{geometry.touch_count}:"
+        f"{geometry.tolerance_price:.17g}:{geometry.atr_at_confirmation:.17g}:"
+        f"{geometry.swing_width}:{geometry.minimum_touches}:{geometry.slope_steps}:"
+        f"{geometry.fit_tolerance_atr:.17g}:{side.value}"
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class TrendlineBounceDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
+        {AnchorKind.TRENDLINE.value}
+    )
+    detector_id: str = "trendline_bounce_structure"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
+
+    def evaluate(self, context: DetectionContext) -> SignalDetection | None:
+        if context.strategy.strategy_id != self.strategy_id:
+            return None
+        max_age = parameter(
+            context, "max_frame_age_seconds", 900.0, lower=0.0, upper=3600.0
+        )
+        if not usable(
+            context,
+            regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
+            max_age_seconds=max_age,
+        ):
+            return None
+        lookback = integer_parameter(
+            context, "trendline_lookback", 40, lower=20, upper=200
+        )
+        series = candles(context, Timeframe.M15, lookback + 1)
+        if series is None:
+            return None
+        fit = tuple(series[-(lookback + 1) : -1])
+        trigger = series[-1]
+        atr_period = integer_parameter(
+            context, "trendline_atr_period", 14, lower=5, upper=50
+        )
+        atr = _atr(fit, atr_period)
+        if atr is None:
+            return None
+        swing_width = integer_parameter(
+            context, "trendline_swing_width", 3, lower=2, upper=10
+        )
+        minimum_touches = integer_parameter(
+            context, "trendline_minimum_touches", 3, lower=2, upper=10
+        )
+        slope_steps = integer_parameter(
+            context, "trendline_slope_steps", 41, lower=1, upper=101
+        )
+        if slope_steps % 2 == 0:
+            raise DetectorConfigurationError("trendline_slope_steps must be odd")
+        fit_tolerance = parameter(
+            context, "trendline_fit_tolerance_atr", 0.5, lower=0.0, upper=2.0
+        )
+        touch_tolerance = parameter(
+            context, "trendline_touch_tolerance_atr", 0.1, lower=0.0, upper=1.0
+        )
+        reclaim_margin = parameter(
+            context, "trendline_reclaim_margin_atr", 0.25, lower=0.0, upper=2.0
+        )
+        if touch_tolerance >= reclaim_margin:
+            raise DetectorConfigurationError(
+                "trendline touch tolerance must be below reclaim margin"
+            )
+        volume_lookback = integer_parameter(
+            context, "trendline_volume_lookback", 20, lower=5, upper=100
+        )
+        volume_ratio_minimum = parameter(
+            context, "trendline_volume_ratio", 1.2, lower=1.0, upper=10.0,
+            lower_inclusive=True,
+        )
+        if lookback < max(atr_period + 1, volume_lookback, 2 * swing_width + 3):
+            raise DetectorConfigurationError(
+                "trendline lookback is shorter than dependent detector windows"
+            )
+        if len(fit) < volume_lookback:
+            return None
+        baseline = sum(bar.volume for bar in fit[-volume_lookback:]) / volume_lookback
+        if baseline <= 0 or trigger.volume < baseline * volume_ratio_minimum:
+            return None
+
+        reference = fit[-1].close
+        tolerance_log = fit_tolerance * atr / reference
+        lines = []
+        for side, role, support in (
+            (Side.LONG, LevelRole.SUPPORT, True),
+            (Side.SHORT, LevelRole.RESISTANCE, False),
+        ):
+            prices = tuple(bar.low if support else bar.high for bar in fit)
+            pivots = _pivots(prices, swing_width, support=support)
+            fitted = _fit(
+                prices,
+                pivots,
+                support=support,
+                tolerance_log=tolerance_log,
+                minimum_touches=minimum_touches,
+                slope_steps=slope_steps,
+            )
+            if fitted is None:
+                continue
+            slope, intercept, touches, anchor_index = fitted
+            if (side is Side.LONG and slope < 0) or (side is Side.SHORT and slope > 0):
+                continue
+            projected_index = len(fit)
+            line_value = math.exp(slope * projected_index + intercept)
+            tolerance_price = touch_tolerance * atr
+            touched = (
+                abs(trigger.low - line_value) <= tolerance_price
+                if side is Side.LONG
+                else abs(trigger.high - line_value) <= tolerance_price
+            )
+            directional_close = (
+                trigger.close > trigger.open
+                and trigger.close > line_value + reclaim_margin * atr
+                if side is Side.LONG
+                else trigger.close < trigger.open
+                and trigger.close < line_value - reclaim_margin * atr
+            )
+            if not touched or not directional_close:
+                continue
+            volume_ratio = trigger.volume / baseline
+            quality = clamp01(
+                0.45
+                + 0.08 * min(touches, 5)
+                + 0.15 * min((volume_ratio - 1.0) / 2.0, 1.0)
+            )
+            lines.append(
+                (
+                    quality,
+                    side,
+                    role,
+                    slope,
+                    intercept,
+                    touches,
+                    anchor_index,
+                    line_value,
+                    tolerance_price,
+                    volume_ratio,
+                )
+            )
+        if not lines:
+            return None
+        (
+            quality,
+            side,
+            role,
+            slope,
+            intercept,
+            touches,
+            anchor_index,
+            line_value,
+            tolerance_price,
+            volume_ratio,
+        ) = max(lines, key=lambda item: (item[0], item[1].value))
+        geometry = TrendlineGeometry(
+            timeframe=Timeframe.M15,
+            slope_log_per_bar=slope,
+            intercept_log=intercept,
+            fit_bars=len(fit),
+            projected_bar_index=len(fit),
+            touch_count=touches,
+            tolerance_price=tolerance_price,
+            atr_at_confirmation=atr,
+            swing_width=swing_width,
+            minimum_touches=minimum_touches,
+            slope_steps=slope_steps,
+            fit_tolerance_atr=fit_tolerance,
+        )
+        fingerprint = _geometry_fingerprint(geometry, side)
+        expiry = parameter(
+            context,
+            "trendline_anchor_expiry_seconds",
+            14400.0,
+            lower=900.0,
+            upper=86400.0,
+            lower_inclusive=True,
+        )
+        anchor = MicroAnchor(
+            anchor_id=(
+                f"trendline:{context.snapshot.symbol}:{Timeframe.M15.value}:"
+                f"{side.value}:{fit[-1].close_time.isoformat()}:{fingerprint}"
+            ),
+            kind=AnchorKind.TRENDLINE,
+            symbol=context.snapshot.symbol,
+            role=role,
+            band=AnchorBand(
+                line_value - tolerance_price,
+                line_value,
+                line_value + tolerance_price,
+            ),
+            owner_strategy_id=self.strategy_id,
+            frame_id=context.snapshot.frame_id,
+            source="closed_candle_constrained_log_trendline",
+            observed_at=fit[anchor_index].close_time,
+            confirmed_at=fit[-1].close_time,
+            expires_at=context.evaluated_at + timedelta(seconds=expiry),
+            trendline_geometry=geometry,
+        )
+        reliability = parameter(
+            context, "trendline_reliability", 0.60, lower=0.0, upper=1.0
+        )
+        return detection(
+            context,
+            detector_id=self.detector_id,
+            side=side,
+            group=self.evidence_group,
+            strength=quality,
+            reliability=reliability,
+            facts={
+                "event": "closed_trendline_touch_bounce",
+                "touch_count": touches,
+                "volume_ratio": volume_ratio,
+                "fit_horizon_close_time": fit[-1].close_time.isoformat(),
+                "bounce_bar_close_time": trigger.close_time.isoformat(),
+            },
+            reason="closed candle touched and rejected a causal projected trendline",
+            anchor_id=None,
+            micro_anchors=(anchor,),
+            invalidation_hint="closed candle loses the projected trendline beyond its ATR buffer",
+        )
+
+
+__all__ = ["TrendlineBounceDetector"]

@@ -3,8 +3,7 @@ import pytest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.registry import StrategyRegistry
 from auto_trade.strategy.spec import StrategySpec, StrategyState
-from auto_trade.strategy.defaults import build_default_strategy_registry
-from auto_trade.scenario.defaults import build_default_blueprint_registry
+from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
 
 
 def _spec(**overrides):
@@ -61,7 +60,10 @@ def test_registry_rejects_duplicate_or_unowned_blueprints():
 
 
 def test_registry_unknown_is_fail_closed_and_disabled_is_excluded():
-    disabled = _spec(state=StrategyState.DISABLED_MAINTENANCE)
+    disabled = _spec(
+        state=StrategyState.DISABLED_MAINTENANCE,
+        disabled_reason="fixture maintenance",
+    )
     registry = StrategyRegistry(
         specs=(disabled,),
         blueprint_ids=frozenset({"A_PULLBACK_SWING_V1"}),
@@ -83,9 +85,9 @@ def test_spec_rejects_empty_or_duplicate_detector_ids_and_invalid_parameters():
         _spec(parameters={"bad": float("nan")})
 
 
-def test_default_rosters_have_exact_strategy_blueprint_pairs() -> None:
-    strategies = build_default_strategy_registry()
-    blueprints = build_default_blueprint_registry()
+def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
+    strategies = assembly().strategy_registry
+    blueprints = all_blueprints()
     expected = {
         "A_pullback_swing": "A_PULLBACK_SWING_V1",
         "B_breakout_day": "B_BREAKOUT_DAY_V1",

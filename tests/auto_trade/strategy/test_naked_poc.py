@@ -5,11 +5,11 @@ from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelRole
 from auto_trade.levels.naked_poc import NakedPocFact, NakedPocState, PocBand
 from auto_trade.observe.models import MarketRegime
-from auto_trade.scenario.defaults import build_default_blueprint_registry
+from tests.auto_trade.weapon_fixtures import all_blueprints
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
-from auto_trade.strategy.families.naked_poc import NakedPocMagnetDetector
+from auto_trade.weapons.L2_naked_poc_magnet_scalp.detectors import NakedPocMagnetDetector
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from auto_trade.strategy.spec import StrategySpec, StrategyState
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
@@ -109,7 +109,7 @@ def test_closed_bearish_reversal_above_untouched_poc_emits_short_anchor() -> Non
         evaluated_at=NOW, situation_hint="untouched_poc_magnet",
     )
     result = materialize_scenario(
-        opinion, context.level_book, context.snapshot, build_default_blueprint_registry()
+        opinion, context.level_book, context.snapshot, all_blueprints()
     )
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate.payoff.targets[0].band.high < result.candidate.legs[0].band.low
@@ -133,7 +133,7 @@ def test_l2_blueprint_uses_reversal_body_stop_extreme_and_exact_poc_target() -> 
         opinion,
         context.level_book,
         context.snapshot,
-        build_default_blueprint_registry(),
+        all_blueprints(),
     )
 
     assert result.action is MaterializationAction.MATERIALIZED

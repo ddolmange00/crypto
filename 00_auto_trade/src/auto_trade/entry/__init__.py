@@ -9,7 +9,8 @@ from auto_trade.entry.lifecycle import (
     reduce_leg,
 )
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
-from auto_trade.entry.trigger import TriggerEvaluatorRegistry, build_default_trigger_evaluator_registry
+from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
+from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.entry.watcher import WatchAction, WatchResult, watch_leg
 
 __all__ = [
@@ -20,7 +21,7 @@ __all__ = [
     "LegState",
     "TriggerEvidence",
     "TriggerEvaluatorRegistry",
-    "build_default_trigger_evaluator_registry",
+    "InvalidationEvaluatorRegistry",
     "WatchAction",
     "WatchResult",
     "build_entry_intent",

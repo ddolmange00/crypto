@@ -6,7 +6,6 @@ import pytest
 from auto_trade.strategy.models import (
     EvidenceGroup,
     OpinionDisposition,
-    OpinionGrade,
     Side,
     SignalDetection,
     StrategyOpinion,
@@ -47,9 +46,6 @@ def _opinion(**overrides):
         "situation_hint": "trend_pullback",
         "detections": (_detection(),),
         "group_scores": {EvidenceGroup.STRUCTURE: 0.56},
-        "evidence_breadth_eff": 1.0,
-        "confluence_score": 0.56,
-        "grade": OpinionGrade.B,
         "anchor_hints": ("level-1",),
         "invalidation_intent": "close below confirmed support",
         "reason": "candidate pullback",
@@ -98,6 +94,9 @@ def test_opinion_schema_has_no_execution_or_final_geometry_fields():
         "qty",
         "leverage",
         "order_type",
+        "evidence_breadth_eff",
+        "confluence_score",
+        "grade",
     }
     assert names.isdisjoint(forbidden)
 
@@ -130,4 +129,3 @@ def test_abstain_requires_reason_or_disqualifier_but_not_detection():
             reason="",
             disqualifiers=(),
         )
-

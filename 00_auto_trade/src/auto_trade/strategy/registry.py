@@ -52,6 +52,12 @@ class StrategyRegistry:
     def active_specs(self) -> Tuple[StrategySpec, ...]:
         return tuple(spec for spec in self.specs if spec.state is StrategyState.ACTIVE)
 
+    @property
+    def disabled_specs(self) -> Tuple[StrategySpec, ...]:
+        return tuple(
+            spec for spec in self.specs if spec.state is StrategyState.DISABLED_MAINTENANCE
+        )
+
     def require(self, strategy_id: str) -> StrategySpec:
         try:
             return self._by_strategy[strategy_id]

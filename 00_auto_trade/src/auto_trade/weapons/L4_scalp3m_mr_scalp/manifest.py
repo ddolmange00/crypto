@@ -1,0 +1,58 @@
+"""Manifest for the active L4_scalp3m_mr_scalp weapon."""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+
+from .blueprint import Scalp3mMeanReversionBlueprint
+from .detectors import Scalp3mMeanReversionDetector
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="L4_scalp3m_mr_scalp",
+    label="Native 3m closed-rejection mean reversion",
+    family="level",
+    style="scalp",
+    detector_ids=("scalp3m_closed_band_rejection",),
+    blueprint_id="L4_SCALP3M_MR_SCALP_V1",
+    required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
+    state=StrategyState.ACTIVE,
+    allowed_regimes=frozenset({MarketRegime.RANGE}),
+    candle_requirements=(
+        CandleRequirement(
+            Timeframe.M3,
+            26,
+            180.0,
+            GapPolicy.REJECT,
+            lookback_parameter="scalp3m_lookback_bars",
+        ),
+    ),
+    parameters={
+        "scalp3m_lookback_bars": 26.0,
+        "scalp3m_bb_period": 20.0,
+        "scalp3m_bb_std": 2.0,
+        "scalp3m_rsi_period": 14.0,
+        "scalp3m_rsi_low": 30.0,
+        "scalp3m_rsi_high": 70.0,
+        "scalp3m_atr_period": 14.0,
+        "scalp3m_min_wick_ratio": 0.30,
+        "scalp3m_max_trigger_range_atr": 2.5,
+        "scalp3m_max_directional_run": 5.0,
+        "scalp3m_stop_buffer_atr": 0.15,
+        "scalp3m_reliability": 0.55,
+        "max_frame_age_seconds": 180.0,
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(Scalp3mMeanReversionDetector(),),
+    blueprint=Scalp3mMeanReversionBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]

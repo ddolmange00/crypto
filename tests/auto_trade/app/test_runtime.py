@@ -5,10 +5,14 @@ from dataclasses import dataclass
 
 import pytest
 
+from auto_trade.app.composition import assemble_weapons
 from auto_trade.app.ports import ReconcileReport
 from auto_trade.app.runtime import RuntimeCleanupError, RuntimeController
 from auto_trade.app.types import RuntimePhase
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+
+
+WEAPON_ASSEMBLY = assemble_weapons()
 
 
 @dataclass
@@ -29,6 +33,7 @@ class BootSpy:
         self.events: list[str] = []
         self.fail_reconcile = fail_reconcile
         self.report = report or ReconcileReport.ready()
+        self.weapon_ids: frozenset[str] | None = None
 
     async def acquire_singleton(self) -> Lease:
         self.events.append("singleton.acquire")
@@ -39,6 +44,10 @@ class BootSpy:
 
     async def close_store(self) -> None:
         self.events.append("store.close")
+
+    async def set_weapon_ids(self, weapon_ids: frozenset[str]) -> None:
+        self.events.append("weapons.set")
+        self.weapon_ids = weapon_ids
 
     async def reconcile(self) -> ReconcileReport:
         self.events.append("reconcile")
@@ -76,6 +85,19 @@ class ScanSpy:
         return "scan-result"
 
 
+def test_runtime_rejects_unvalidated_weapon_id_set() -> None:
+    boot = BootSpy()
+
+    with pytest.raises(TypeError, match="validated WeaponAssembly"):
+        RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=WorkerSpy(boot.events),
+            scan=ScanSpy(),
+            weapons=frozenset({"A_pullback_swing"}),  # type: ignore[arg-type]
+        )
+
+
 def test_boot_order_reconciles_before_workers_and_stop_cleans_up_in_reverse() -> None:
     async def exercise() -> tuple[RuntimeController, BootSpy, WorkerSpy]:
         boot = BootSpy()
@@ -85,6 +107,7 @@ def test_boot_order_reconciles_before_workers_and_stop_cleans_up_in_reverse() ->
             boot=boot,
             workers=workers,
             scan=ScanSpy(),
+            weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
         await controller.stop("test")
@@ -96,6 +119,7 @@ def test_boot_order_reconciles_before_workers_and_stop_cleans_up_in_reverse() ->
         "singleton.acquire",
         "store.open",
         "health.reconciling",
+        "weapons.set",
         "reconcile",
         "health.running",
         "workers.start",
@@ -107,6 +131,8 @@ def test_boot_order_reconciles_before_workers_and_stop_cleans_up_in_reverse() ->
     ]
     assert controller.health().phase is RuntimePhase.STOPPED
     assert workers.started and workers.stopped
+    assert boot.weapon_ids == WEAPON_ASSEMBLY.weapon_ids
+    assert boot.events.index("weapons.set") < boot.events.index("reconcile")
 
 
 def test_boot_failure_never_starts_workers_and_releases_resources() -> None:
@@ -118,6 +144,7 @@ def test_boot_failure_never_starts_workers_and_releases_resources() -> None:
             boot=boot,
             workers=workers,
             scan=ScanSpy(),
+            weapons=WEAPON_ASSEMBLY,
         )
         with pytest.raises(RuntimeError, match="reconcile failed"):
             await controller.start()
@@ -141,6 +168,7 @@ def test_start_and_stop_are_idempotent_and_scan_uses_one_public_port() -> None:
             boot=boot,
             workers=workers,
             scan=scan,
+            weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
         await controller.start()
@@ -173,6 +201,7 @@ def test_incomplete_reconcile_starts_protective_workers_but_never_entry(report) 
             boot=boot,
             workers=workers,
             scan=ScanSpy(),
+            weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
         phase = controller.health().phase
@@ -199,6 +228,7 @@ def test_partial_worker_start_failure_still_stops_children_closes_store_and_rele
             boot=boot,
             workers=workers,
             scan=ScanSpy(),
+            weapons=WEAPON_ASSEMBLY,
         )
         with pytest.raises(RuntimeError, match="child start failed"):
             await controller.start()
@@ -230,6 +260,7 @@ def test_stop_cleanup_attempts_every_resource_and_reports_all_failures() -> None
             boot=boot,
             workers=workers,
             scan=ScanSpy(),
+            weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
         with pytest.raises(RuntimeCleanupError) as captured:

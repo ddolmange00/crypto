@@ -19,9 +19,9 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
-from auto_trade.scenario.blueprints.pullback import PullbackSwingBlueprint
-from auto_trade.scenario.blueprints.breakout import BreakoutDayBlueprint
-from auto_trade.scenario.blueprints.sweep_reversal import SweepReversalSwingBlueprint
+from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
+from auto_trade.weapons.B_breakout_day.blueprint import BreakoutDayBlueprint
+from auto_trade.weapons.S_sweep_reversal_swing.blueprint import SweepReversalSwingBlueprint
 from auto_trade.scenario.materializer import (
     MaterializationAction,
     materialize_scenario,
@@ -30,7 +30,6 @@ from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import (
     EvidenceGroup,
     OpinionDisposition,
-    OpinionGrade,
     Side,
     SignalDetection,
     StrategyOpinion,
@@ -159,9 +158,6 @@ def _opinion(
         situation_hint=situation_hint,
         detections=(detection,) if disposition is OpinionDisposition.CANDIDATE else (),
         group_scores={EvidenceGroup.STRUCTURE: 0.85},
-        evidence_breadth_eff=1.0,
-        confluence_score=0.85,
-        grade=OpinionGrade.A,
         anchor_hints=anchor_hints,
         invalidation_intent="close below deeper support",
         reason="candidate" if disposition is OpinionDisposition.CANDIDATE else "no edge",

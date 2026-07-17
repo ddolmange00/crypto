@@ -49,13 +49,6 @@ class OpinionDisposition(str, Enum):
     ABSTAIN = "abstain"
 
 
-class OpinionGrade(str, Enum):
-    S = "S"
-    A = "A"
-    B = "B"
-    C = "C"
-
-
 class AnchorKind(str, Enum):
     FVG = "fvg"
     TRENDLINE = "trendline"
@@ -267,9 +260,6 @@ class StrategyOpinion:
     situation_hint: str
     detections: Tuple[SignalDetection, ...]
     group_scores: Mapping[EvidenceGroup, float]
-    evidence_breadth_eff: float
-    confluence_score: float
-    grade: OpinionGrade
     anchor_hints: Tuple[str, ...]
     invalidation_intent: str
     reason: str
@@ -289,13 +279,6 @@ class StrategyOpinion:
         ):
             object.__setattr__(self, name, _text(getattr(self, name), name))
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
-        _unit(self.confluence_score, "confluence_score")
-        if (
-            not math.isfinite(self.evidence_breadth_eff)
-            or not 0 <= self.evidence_breadth_eff <= len(EvidenceGroup)
-        ):
-            raise ValueError("evidence_breadth_eff is outside the evidence-group range")
-
         detections = tuple(self.detections)
         if self.disposition is OpinionDisposition.CANDIDATE and not detections:
             raise ValueError("candidate opinion requires at least one detection")
@@ -350,7 +333,6 @@ __all__ = [
     "EvidenceGroup",
     "MicroAnchor",
     "OpinionDisposition",
-    "OpinionGrade",
     "Side",
     "SignalDetection",
     "StrategyOpinion",

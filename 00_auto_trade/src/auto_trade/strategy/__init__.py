@@ -9,7 +9,6 @@ from auto_trade.strategy.models import (
     EvidenceGroup,
     MicroAnchor,
     OpinionDisposition,
-    OpinionGrade,
     Side,
     SignalDetection,
     StrategyOpinion,
@@ -24,7 +23,6 @@ from auto_trade.strategy.spec import (
     StrategySpec,
     StrategyState,
 )
-from auto_trade.strategy.defaults import build_default_strategy_registry
 
 __all__ = [
     "AnchorBand",
@@ -35,7 +33,6 @@ __all__ = [
     "GapPolicy",
     "MicroAnchor",
     "OpinionDisposition",
-    "OpinionGrade",
     "Side",
     "SignalDetection",
     "StrategyEvaluator",
@@ -48,5 +45,4 @@ __all__ = [
     "combine_detections",
     "DetectionContext",
     "Detector",
-    "build_default_strategy_registry",
 ]

@@ -9,7 +9,7 @@ from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     ScenarioBlueprint,
 )
-from auto_trade.scenario.blueprints._opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.confluence import combine_detections

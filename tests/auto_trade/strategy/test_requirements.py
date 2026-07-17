@@ -6,7 +6,6 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
-from auto_trade.strategy.defaults import build_default_strategy_registry
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
@@ -20,6 +19,7 @@ from auto_trade.strategy.spec import (
     StrategyState,
 )
 from tests.auto_trade.scenario.test_materializer import NOW, _book, _snapshot
+from tests.auto_trade.weapon_fixtures import assembly
 
 
 def _spec(**overrides) -> StrategySpec:
@@ -201,7 +201,7 @@ def test_unsupported_side_is_explicit_abstain_while_supported_side_evaluates() -
 
 
 def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> None:
-    registry = build_default_strategy_registry()
+    registry = assembly().strategy_registry
     expected = {
         "A_pullback_swing": (
             frozenset({MarketRegime.TREND}),
@@ -311,7 +311,7 @@ def test_timeframe_label_cannot_hide_wrong_candle_duration() -> None:
         _valid_snapshot(regime=MarketRegime.RANGE),
         candles={Timeframe.M3: bars},
     )
-    spec = build_default_strategy_registry().require("L4_scalp3m_mr_scalp")
+    spec = assembly().strategy_registry.require("L4_scalp3m_mr_scalp")
 
     reasons = requirement_disqualifiers(DetectionContext(snapshot, _book(), spec, NOW))
 

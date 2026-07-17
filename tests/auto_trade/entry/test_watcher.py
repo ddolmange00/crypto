@@ -1,6 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
+import inspect
 
+import pytest
+
+from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry, touch_reclaim_evaluator
 from auto_trade.entry.watcher import WatchAction, watch_leg
@@ -14,11 +18,10 @@ from auto_trade.observe.models import (
     Timeframe,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
-from auto_trade.scenario.blueprints.pullback import PullbackSwingBlueprint
+from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
 from auto_trade.strategy.models import (
     EvidenceGroup,
     OpinionDisposition,
-    OpinionGrade,
     Side,
     SignalDetection,
     StrategyOpinion,
@@ -91,22 +94,53 @@ def _registry():
     )
 
 
+def _invalidation_registry():
+    try:
+        module = __import__(
+            "auto_trade.entry.invalidation",
+            fromlist=[
+                "InvalidationEvaluatorRegistry",
+                "closed_boundary_invalidation_evaluator",
+            ],
+        )
+    except ModuleNotFoundError as exc:
+        raise AssertionError(f"typed invalidation registry is unavailable: {exc}") from exc
+    return module.InvalidationEvaluatorRegistry(
+        {
+            "closed_bar_beyond_boundary": module.closed_boundary_invalidation_evaluator,
+        }
+    )
+
+
+def _watch(*args):
+    return watch_leg(*args, _registry(), _invalidation_registry())
+
+
+def test_watcher_requires_explicit_trigger_and_invalidation_registries() -> None:
+    assert tuple(inspect.signature(watch_leg).parameters)[-2:] == (
+        "trigger_evaluators",
+        "invalidation_evaluators",
+    )
+    watcher = __import__("auto_trade.entry.watcher", fromlist=["watch_leg"])
+    assert not hasattr(watcher, "_INVALIDATION_EVALUATORS")
+
+
 def test_watcher_advances_one_event_per_tick_then_emits_one_intent():
     scenario = _scenario()
     snapshot = _snapshot()
     runtime = _runtime(scenario)
 
-    approached = watch_leg(scenario, scenario.legs[0], runtime, snapshot, _registry())
+    approached = _watch(scenario, scenario.legs[0], runtime, snapshot)
     assert approached.action is WatchAction.EVENT
     assert approached.intent is None
     runtime = reduce_leg(runtime, approached.event)
     assert runtime.state is LegState.APPROACHING
 
-    armed = watch_leg(scenario, scenario.legs[0], runtime, snapshot, _registry())
+    armed = _watch(scenario, scenario.legs[0], runtime, snapshot)
     runtime = reduce_leg(runtime, armed.event)
     assert runtime.state is LegState.ARMED
 
-    fired = watch_leg(scenario, scenario.legs[0], runtime, snapshot, _registry())
+    fired = _watch(scenario, scenario.legs[0], runtime, snapshot)
     assert fired.action is WatchAction.INTENT
     assert fired.intent is not None
     assert fired.intent.entry_band == scenario.legs[0].band
@@ -114,7 +148,7 @@ def test_watcher_advances_one_event_per_tick_then_emits_one_intent():
     runtime = reduce_leg(runtime, fired.event)
     assert runtime.state is LegState.INTENT_EMITTED
 
-    repeat = watch_leg(scenario, scenario.legs[0], runtime, snapshot, _registry())
+    repeat = _watch(scenario, scenario.legs[0], runtime, snapshot)
     assert repeat.action is WatchAction.NOOP
     assert repeat.intent is None
 
@@ -122,12 +156,11 @@ def test_watcher_advances_one_event_per_tick_then_emits_one_intent():
 def test_closed_bar_invalidation_beats_trigger_and_emits_no_intent():
     scenario = _scenario()
     runtime = _runtime(scenario, LegState.APPROACHING)
-    result = watch_leg(
+    result = _watch(
         scenario,
         scenario.legs[0],
         runtime,
         _snapshot(mark=94.0, close=94.0),
-        _registry(),
     )
     assert result.action is WatchAction.EVENT
     assert result.code == "scenario_invalidated"
@@ -138,12 +171,11 @@ def test_closed_bar_invalidation_beats_trigger_and_emits_no_intent():
 def test_intrabar_mark_breach_does_not_override_closed_bar_rule():
     scenario = _scenario()
     runtime = _runtime(scenario, LegState.APPROACHING)
-    result = watch_leg(
+    result = _watch(
         scenario,
         scenario.legs[0],
         runtime,
         _snapshot(mark=94.0, close=101.5),
-        _registry(),
     )
     assert result.code != "scenario_invalidated"
 
@@ -157,13 +189,56 @@ def test_unknown_invalidation_observation_rule_defers_fail_closed():
             observation_rule="unregistered_observation_rule",
         ),
     )
-    result = watch_leg(
+    result = _watch(
         scenario,
         scenario.legs[0],
         _runtime(scenario),
         _snapshot(mark=94.0, close=94.0),
-        _registry(),
     )
+    assert result.action is WatchAction.DEFER
+    assert result.code == "invalidation_rule_unavailable"
+
+
+def test_non_bool_invalidation_result_raises_instead_of_deferring():
+    scenario = _scenario()
+    invalidations = InvalidationEvaluatorRegistry(
+        {
+            "closed_bar_beyond_boundary": (
+                lambda _scenario, _leg, _snapshot: None
+            )
+        }
+    )
+
+    with pytest.raises(TypeError, match="invalidation evaluator must return bool"):
+        watch_leg(
+            scenario,
+            scenario.legs[0],
+            _runtime(scenario),
+            _snapshot(),
+            _registry(),
+            invalidations,
+        )
+
+
+def test_invalidation_evaluator_value_error_still_defers_fail_closed():
+    scenario = _scenario()
+
+    def unavailable(_scenario, _leg, _snapshot):
+        raise ValueError("invalidation input unavailable")
+
+    invalidations = InvalidationEvaluatorRegistry(
+        {"closed_bar_beyond_boundary": unavailable}
+    )
+
+    result = watch_leg(
+        scenario,
+        scenario.legs[0],
+        _runtime(scenario),
+        _snapshot(),
+        _registry(),
+        invalidations,
+    )
+
     assert result.action is WatchAction.DEFER
     assert result.code == "invalidation_rule_unavailable"
 
@@ -171,22 +246,20 @@ def test_unknown_invalidation_observation_rule_defers_fail_closed():
 def test_degraded_or_unsupported_market_state_defers_new_risk():
     scenario = _scenario()
     runtime = _runtime(scenario)
-    degraded = watch_leg(
+    degraded = _watch(
         scenario,
         scenario.legs[0],
         runtime,
         _snapshot(health=DataHealthState.DEGRADED),
-        _registry(),
     )
     assert degraded.action is WatchAction.DEFER
     assert degraded.event is None
 
-    shock = watch_leg(
+    shock = _watch(
         scenario,
         scenario.legs[0],
         runtime,
         _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)),
-        _registry(),
     )
     assert shock.action is WatchAction.DEFER
     assert shock.code == "market_state_unsupported"
@@ -195,12 +268,11 @@ def test_degraded_or_unsupported_market_state_defers_new_risk():
 def test_expiry_is_terminal_before_trigger_evaluation():
     scenario = _scenario()
     runtime = _runtime(scenario)
-    result = watch_leg(
+    result = _watch(
         scenario,
         scenario.legs[0],
         runtime,
         _snapshot(at=scenario.expires_at + timedelta(seconds=1)),
-        _registry(),
     )
     assert result.code == "scenario_expired"
     assert reduce_leg(runtime, result.event).state is LegState.EXPIRED

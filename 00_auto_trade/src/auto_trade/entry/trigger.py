@@ -45,6 +45,10 @@ class TriggerEvaluatorRegistry:
             raise ValueError("trigger evaluator registry must be non-empty")
         self._evaluators = MappingProxyType(copied)
 
+    @property
+    def keys(self) -> frozenset[Tuple[str, str]]:
+        return frozenset(self._evaluators)
+
     def evaluate(
         self, leg: LegSpec, side: Side, snapshot: SymbolSnapshot
     ) -> TriggerAssessment:
@@ -176,31 +180,10 @@ def new_closed_reclaim_evaluator(
     )
 
 
-def build_default_trigger_evaluator_registry() -> TriggerEvaluatorRegistry:
-    return TriggerEvaluatorRegistry(
-        {
-            ("touch_anchor", "close_reclaims_anchor"): touch_reclaim_evaluator,
-            (
-                "scalp3m_closed_rejection_entry",
-                "mark_remains_inside_closed_rejection_body",
-            ): mark_inside_band_evaluator,
-            (
-                "scalp3m_outer_band_deeper_pocket",
-                "new_closed_3m_outer_band_reclaim_after_source_trigger",
-            ): new_closed_reclaim_evaluator,
-            (
-                "bm1_shallow_impulse_retrace",
-                "new_closed_15m_reclaims_retrace_after_source_impulse",
-            ): new_closed_reclaim_evaluator,
-        }
-    )
-
-
 __all__ = [
     "TriggerAssessment",
     "TriggerEvaluator",
     "TriggerEvaluatorRegistry",
-    "build_default_trigger_evaluator_registry",
     "mark_inside_band_evaluator",
     "new_closed_reclaim_evaluator",
     "touch_reclaim_evaluator",

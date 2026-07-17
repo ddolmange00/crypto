@@ -6,15 +6,15 @@ import hashlib
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
-from types import MappingProxyType
 from typing import Optional
 
 from auto_trade.entry.idempotency import build_entry_intent
+from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, LegRuntime, LegState
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.models import SymbolSnapshot, Timeframe
+from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 from auto_trade.strategy.models import Side
@@ -82,55 +82,13 @@ def _defer(code: str) -> WatchResult:
     return WatchResult(WatchAction.DEFER, code)
 
 
-def _closed_boundary_invalidated(
-    scenario: ScenarioCandidate,
-    leg: LegSpec,
-    snapshot: SymbolSnapshot,
-) -> bool:
-    try:
-        timeframe = Timeframe(leg.trigger.timeframe)
-    except ValueError:
-        raise ValueError("unsupported invalidation timeframe") from None
-    closed = tuple(
-        candle
-        for candle in snapshot.candles.get(timeframe, ())
-        if candle.close_time <= snapshot.coherent_watermark
-    )
-    if not closed:
-        raise ValueError("closed invalidation bar unavailable")
-    close = closed[-1].close
-    if scenario.side is Side.LONG:
-        return close < scenario.invalidation.boundary
-    return close > scenario.invalidation.boundary
-
-
-_INVALIDATION_EVALUATORS = MappingProxyType(
-    {
-        "closed_bar_beyond_boundary": _closed_boundary_invalidated,
-        "closed_3m_breaks_rejection_extreme_with_prior_atr_buffer": _closed_boundary_invalidated,
-        "closed_15m_breaks_impulse_origin_with_prior_atr_buffer": _closed_boundary_invalidated,
-    }
-)
-
-
-def _closed_bar_invalidated(
-    scenario: ScenarioCandidate,
-    leg: LegSpec,
-    snapshot: SymbolSnapshot,
-) -> bool:
-    try:
-        evaluator = _INVALIDATION_EVALUATORS[scenario.invalidation.observation_rule]
-    except KeyError:
-        raise ValueError("unregistered invalidation observation rule") from None
-    return evaluator(scenario, leg, snapshot)
-
-
 def watch_leg(
     scenario: ScenarioCandidate,
     leg: LegSpec,
     runtime: LegRuntime,
     snapshot: SymbolSnapshot,
-    evaluators: TriggerEvaluatorRegistry,
+    trigger_evaluators: TriggerEvaluatorRegistry,
+    invalidation_evaluators: InvalidationEvaluatorRegistry,
 ) -> WatchResult:
     owned = next((item for item in scenario.legs if item.leg_id == leg.leg_id), None)
     if owned is None or owned != leg:
@@ -160,8 +118,8 @@ def watch_leg(
         return _defer("market_state_unsupported")
 
     try:
-        invalidated = _closed_bar_invalidated(scenario, leg, snapshot)
-    except ValueError:
+        invalidated = invalidation_evaluators.evaluate(scenario, leg, snapshot)
+    except (KeyError, ValueError):
         return _defer("invalidation_rule_unavailable")
     if invalidated:
         return WatchResult(
@@ -179,7 +137,7 @@ def watch_leg(
         return _defer("mark_unavailable")
     mark = float(mark_observed.value)
     try:
-        assessment = evaluators.evaluate(leg, scenario.side, snapshot)
+        assessment = trigger_evaluators.evaluate(leg, scenario.side, snapshot)
     except (KeyError, ValueError):
         return _defer("trigger_unavailable")
 

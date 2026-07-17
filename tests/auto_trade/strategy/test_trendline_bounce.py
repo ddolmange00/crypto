@@ -6,15 +6,13 @@ from datetime import timedelta
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import CandleBar, MarketRegime
-from auto_trade.scenario.defaults import build_default_blueprint_registry
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
-from auto_trade.strategy.defaults import build_default_strategy_registry
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.strategy.families import build_default_detectors
-from auto_trade.strategy.families.trendline_bounce import _fit, _pivots
+from auto_trade.weapons.L3_trendline_bounce_day.detectors import _fit, _pivots
 from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
+from tests.auto_trade.weapon_fixtures import activated_spec, all_blueprints, all_detectors
 
 
 def _bar(index: int, open_: float, high: float, low: float, close: float, volume: float):
@@ -72,9 +70,9 @@ def _resistance_rejection():
 
 
 def _evaluate(bars):
-    spec = build_default_strategy_registry().require("L3_trendline_bounce_day")
+    spec = activated_spec("L3_trendline_bounce_day")
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=bars)
-    return StrategyEvaluator(build_default_detectors()).evaluate(
+    return StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(snapshot, _book(), spec, NOW),
         situation_hint="trendline_bounce",
     )
@@ -159,7 +157,7 @@ def test_resistance_rejection_is_causal_short_mirror() -> None:
         opinion,
         _book(),
         _snapshot(regime=MarketRegime.TREND, m15=bars),
-        build_default_blueprint_registry(),
+        all_blueprints(),
     )
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate.invalidation.boundary > result.candidate.legs[0].band.high
@@ -175,7 +173,7 @@ def test_trendline_blueprint_projects_next_retest_without_chasing_trigger_close(
         opinion,
         _book(),
         snapshot,
-        build_default_blueprint_registry(),
+        all_blueprints(),
     )
 
     assert result.action is MaterializationAction.MATERIALIZED
@@ -209,8 +207,7 @@ def test_trigger_bar_cannot_move_the_fitted_trendline_geometry() -> None:
 
 
 def test_trendline_anchor_identity_binds_fit_configuration() -> None:
-    registry = build_default_strategy_registry()
-    original = registry.require("L3_trendline_bounce_day")
+    original = activated_spec("L3_trendline_bounce_day")
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=_support_bounce())
 
     anchor_ids = []
@@ -219,7 +216,7 @@ def test_trendline_anchor_identity_binds_fit_configuration() -> None:
             original,
             parameters={**original.parameters, "trendline_swing_width": width},
         )
-        opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+        opinions = StrategyEvaluator(all_detectors()).evaluate(
             DetectionContext(snapshot, _book(), configured, NOW),
             situation_hint="trendline_bounce",
         )
@@ -230,15 +227,14 @@ def test_trendline_anchor_identity_binds_fit_configuration() -> None:
 
 
 def test_invalid_trendline_window_relationship_abstains_with_typed_config_error() -> None:
-    registry = build_default_strategy_registry()
-    original = registry.require("L3_trendline_bounce_day")
+    original = activated_spec("L3_trendline_bounce_day")
     invalid = replace(
         original,
         parameters={**original.parameters, "trendline_volume_lookback": 50.0},
     )
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=_support_bounce())
 
-    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+    opinions = StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(snapshot, _book(), invalid, NOW),
         situation_hint="trendline_bounce",
     )

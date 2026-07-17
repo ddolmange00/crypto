@@ -23,11 +23,10 @@ from auto_trade.observe.models import (
     Timeframe,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
-from auto_trade.strategy.defaults import build_default_strategy_registry
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.strategy.families import build_default_detectors
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
+from tests.auto_trade.weapon_fixtures import activated_spec, all_detectors, assembly
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -147,9 +146,8 @@ def _snapshot(
 
 
 def _opinions(strategy_id: str, snapshot: SymbolSnapshot, *, evaluated_at=NOW):
-    registry = build_default_strategy_registry()
-    spec = registry.require(strategy_id)
-    evaluator = StrategyEvaluator(build_default_detectors())
+    spec = activated_spec(strategy_id)
+    evaluator = StrategyEvaluator(all_detectors())
     return evaluator.evaluate(
         DetectionContext(snapshot, _book(), spec, evaluated_at),
         situation_hint={
@@ -311,9 +309,8 @@ def test_sweep_prefers_stronger_interacted_edge_not_the_deepest_valid_pierce() -
         lows=[103.5] * 22 + [97.5, 100.0],
         highs=[104.5] * 22 + [103.5, 102.0],
     )
-    registry = build_default_strategy_registry()
-    spec = registry.require("S_sweep_reversal_swing")
-    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+    spec = activated_spec("S_sweep_reversal_swing")
+    opinions = StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(
             _snapshot(regime=MarketRegime.RANGE, m15=series), custom_book, spec, NOW
         ),
@@ -324,8 +321,7 @@ def test_sweep_prefers_stronger_interacted_edge_not_the_deepest_valid_pierce() -
 
 
 def test_bad_ema_configuration_abstains_instead_of_aborting_strategy_evaluation() -> None:
-    registry = build_default_strategy_registry()
-    original = registry.require("A_pullback_swing")
+    original = assembly().strategy_registry.require("A_pullback_swing")
     bad = replace(
         original,
         parameters={**original.parameters, "trend_fast_ema": 50.0, "trend_slow_ema": 20.0},
@@ -337,7 +333,7 @@ def test_bad_ema_configuration_abstains_instead_of_aborting_strategy_evaluation(
         lows=[103.5] * 22 + [101.5, 99.8, 100.2],
     )
 
-    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+    opinions = StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(
             _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1), _book(), bad, NOW
         ),
@@ -425,8 +421,8 @@ def test_pilot_detectors_fail_closed_on_stale_frame(strategy_id, regime) -> None
     assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
 
 
-def test_default_detector_registry_has_exact_owned_detectors() -> None:
-    detectors = build_default_detectors()
+def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
+    detectors = all_detectors()
     assert set(detectors) == {
         "pullback_structure",
         "trend_continuation_quality",
@@ -441,6 +437,6 @@ def test_default_detector_registry_has_exact_owned_detectors() -> None:
         "bm1_m15_trend_momentum",
         "bm1_m15_volume_flow",
     }
-    registry = build_default_strategy_registry()
+    registry = assembly().strategy_registry
     for spec in registry.specs:
         assert all(detectors[item].strategy_id == spec.strategy_id for item in spec.detector_ids)

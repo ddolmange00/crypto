@@ -6,17 +6,16 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
-from auto_trade.entry.trigger import build_default_trigger_evaluator_registry
 from auto_trade.entry.watcher import WatchAction, watch_leg
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
-from auto_trade.scenario.defaults import build_default_blueprint_registry
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
-from auto_trade.strategy.families.scalp3m_mean_reversion import Scalp3mMeanReversionDetector
+from auto_trade.weapons.L4_scalp3m_mr_scalp.detectors import Scalp3mMeanReversionDetector
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
+from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
 
 
 def _spec() -> StrategySpec:
@@ -127,7 +126,7 @@ def _materialize(context: DetectionContext, side: Side):
         evaluated_at=NOW, situation_hint="range_mean_reversion",
     )
     return detected, materialize_scenario(
-        opinion, context.level_book, context.snapshot, build_default_blueprint_registry()
+        opinion, context.level_book, context.snapshot, all_blueprints()
     )
 
 
@@ -280,7 +279,8 @@ def test_l4_default_watchers_register_both_legs_and_require_new_bar_for_leg2() -
     context = _context(Side.LONG)
     _, result = _materialize(context, Side.LONG)
     scenario = result.candidate
-    registry = build_default_trigger_evaluator_registry()
+    registry = assembly().trigger_evaluator_registry
+    invalidations = assembly().invalidation_evaluator_registry
 
     leg1 = scenario.legs[0]
     source = _watch_snapshot(
@@ -293,10 +293,10 @@ def test_l4_default_watchers_register_both_legs_and_require_new_bar_for_leg2() -
         scenario.scenario_id, leg1.leg_id, LegState.WAITING, 0,
         scenario.created_at, frozenset(),
     )
-    approached = watch_leg(scenario, leg1, runtime, source, registry)
+    approached = watch_leg(scenario, leg1, runtime, source, registry, invalidations)
     assert approached.action is WatchAction.EVENT
     runtime = reduce_leg(runtime, approached.event)
-    armed = watch_leg(scenario, leg1, runtime, source, registry)
+    armed = watch_leg(scenario, leg1, runtime, source, registry, invalidations)
     assert armed.code == "leg_armed"
 
     leg2 = scenario.legs[1]
@@ -310,9 +310,9 @@ def test_l4_default_watchers_register_both_legs_and_require_new_bar_for_leg2() -
         scenario.scenario_id, leg2.leg_id, LegState.WAITING, 0,
         scenario.created_at, frozenset(),
     )
-    approached = watch_leg(scenario, leg2, runtime, source, registry)
+    approached = watch_leg(scenario, leg2, runtime, source, registry, invalidations)
     runtime = reduce_leg(runtime, approached.event)
-    same_source = watch_leg(scenario, leg2, runtime, source, registry)
+    same_source = watch_leg(scenario, leg2, runtime, source, registry, invalidations)
     assert same_source.action is WatchAction.NOOP
     assert same_source.code == "waiting_for_confirmation"
 
@@ -332,6 +332,6 @@ def test_l4_default_watchers_register_both_legs_and_require_new_bar_for_leg2() -
         at=close_time,
         candles=context.snapshot.candles[Timeframe.M3] + (reclaim,),
     )
-    armed = watch_leg(scenario, leg2, runtime, future, registry)
+    armed = watch_leg(scenario, leg2, runtime, future, registry, invalidations)
     assert armed.action is WatchAction.EVENT
     assert armed.code == "leg_armed"

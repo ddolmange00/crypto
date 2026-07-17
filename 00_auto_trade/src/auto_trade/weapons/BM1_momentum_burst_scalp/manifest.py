@@ -1,0 +1,81 @@
+"""Manifest for the active BM1_momentum_burst_scalp weapon."""
+
+from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+
+from .blueprint import MomentumBurstScalpBlueprint
+from .detectors import MomentumBurstFlowDetector, MomentumBurstTrendDetector
+from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
+
+
+SPEC = StrategySpec(
+    strategy_id="BM1_momentum_burst_scalp",
+    label="Controlled M15 momentum impulse",
+    family="momentum",
+    style="scalp",
+    detector_ids=("bm1_m15_trend_momentum", "bm1_m15_volume_flow"),
+    blueprint_id="BM1_MOMENTUM_BURST_SCALP_V1",
+    required_evidence=frozenset(
+        {EvidenceGroup.TREND_MOMENTUM, EvidenceGroup.VOLUME_FLOW}
+    ),
+    state=StrategyState.ACTIVE,
+    allowed_regimes=frozenset({MarketRegime.TREND}),
+    candle_requirements=(
+        CandleRequirement(
+            Timeframe.M15,
+            100,
+            900.0,
+            GapPolicy.REJECT,
+            lookback_parameter="bm1_m15_history",
+        ),
+        CandleRequirement(
+            Timeframe.H1,
+            60,
+            3600.0,
+            GapPolicy.REJECT,
+            lookback_parameter="bm1_h1_history",
+        ),
+    ),
+    parameters={
+        "bm1_m15_history": 100.0,
+        "bm1_h1_history": 60.0,
+        "bm1_h1_ema_fast": 20.0,
+        "bm1_h1_ema_slow": 50.0,
+        "bm1_macd_fast": 12.0,
+        "bm1_macd_slow": 26.0,
+        "bm1_macd_signal": 9.0,
+        "bm1_stoch_period": 14.0,
+        "bm1_stoch_smooth_k": 3.0,
+        "bm1_stoch_smooth_d": 3.0,
+        "bm1_stoch_low": 20.0,
+        "bm1_stoch_high": 80.0,
+        "bm1_adx_period": 14.0,
+        "bm1_adx_minimum": 20.0,
+        "bm1_volume_baseline_bars": 20.0,
+        "bm1_rvol_minimum": 2.0,
+        "bm1_rvol_maximum": 5.0,
+        "bm1_origin_bars": 3.0,
+        "bm1_atr_period": 14.0,
+        "bm1_min_trigger_range_atr": 1.0,
+        "bm1_max_trigger_range_atr": 3.5,
+        "bm1_min_body_ratio": 0.60,
+        "bm1_max_counter_wick_ratio": 0.25,
+        "bm1_stop_buffer_atr": 0.25,
+        "bm1_reliability": 0.60,
+        "bm1_ttl_seconds": 1800.0,
+        "max_frame_age_seconds": 900.0,
+    },
+)
+WEAPON = WeaponManifest(
+    strategy_id=SPEC.strategy_id,
+    spec=SPEC,
+    detectors=(MomentumBurstTrendDetector(), MomentumBurstFlowDetector()),
+    blueprint=MomentumBurstScalpBlueprint(),
+    trigger_evaluators=TRIGGER_EVALUATORS,
+    invalidation_evaluators=INVALIDATION_EVALUATORS,
+)
+
+
+__all__ = ["WEAPON"]

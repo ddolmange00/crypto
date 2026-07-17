@@ -62,7 +62,9 @@ def _combine(spec, detections):
 def test_single_core_detection_can_be_candidate_without_universal_k_gate():
     opinion = _combine(_spec(), (_detection(),))
     assert opinion.disposition is OpinionDisposition.CANDIDATE
-    assert opinion.evidence_breadth_eff == 1.0
+    assert not hasattr(opinion, "evidence_breadth_eff")
+    assert not hasattr(opinion, "confluence_score")
+    assert not hasattr(opinion, "grade")
 
 
 def test_many_correlated_detections_in_one_group_do_not_stack_votes():
@@ -74,11 +76,9 @@ def test_many_correlated_detections_in_one_group_do_not_stack_votes():
         tuple(_detection(detector_id) for detector_id in detector_ids),
     )
     assert many.group_scores[EvidenceGroup.STRUCTURE] == one.group_scores[EvidenceGroup.STRUCTURE]
-    assert many.confluence_score == one.confluence_score
-    assert many.evidence_breadth_eff == 1.0
 
 
-def test_distinct_groups_raise_effective_breadth_without_becoming_size_authority():
+def test_distinct_groups_remain_attribution_evidence_without_becoming_size_authority():
     spec = _spec(
         required=frozenset({EvidenceGroup.STRUCTURE}),
         detector_ids=("structure", "flow"),
@@ -91,8 +91,7 @@ def test_distinct_groups_raise_effective_breadth_without_becoming_size_authority
             _detection("flow", EvidenceGroup.VOLUME_FLOW),
         ),
     )
-    assert two.evidence_breadth_eff > one.evidence_breadth_eff
-    assert two.confluence_score > one.confluence_score
+    assert set(two.group_scores) > set(one.group_scores)
     assert not hasattr(two, "risk_fraction")
     assert not hasattr(two, "leverage")
 

@@ -7,11 +7,11 @@ from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.strategy.families import build_default_detectors
 from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
 from auto_trade.levels.models import LevelRole
 from tests.auto_trade.scenario.test_materializer import _book
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _snapshot
+from tests.auto_trade.weapon_fixtures import activated_spec, all_blueprints, all_detectors
 
 
 def _bar(index: int, *, open_: float, high: float, low: float, close: float) -> CandleBar:
@@ -56,12 +56,9 @@ def _bearish_reclaim_bars() -> tuple[CandleBar, ...]:
 
 
 def _evaluate(bars: tuple[CandleBar, ...]):
-    registry = __import__(
-        "auto_trade.strategy.defaults", fromlist=["build_default_strategy_registry"]
-    ).build_default_strategy_registry()
-    spec = registry.require("L1_fvg_reclaim_day")
+    spec = activated_spec("L1_fvg_reclaim_day")
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=bars)
-    return StrategyEvaluator(build_default_detectors()).evaluate(
+    return StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(snapshot, _book(), spec, NOW),
         situation_hint="fvg_reclaim",
     )
@@ -104,8 +101,6 @@ def test_fvg_reclaim_does_not_use_trigger_bar_as_gap_confirmation() -> None:
 
 
 def test_fvg_blueprint_materializes_exact_micro_anchor_band() -> None:
-    from auto_trade.scenario.defaults import build_default_blueprint_registry
-
     bars = _bullish_reclaim_bars()
     opinion = next(item for item in _evaluate(bars) if item.side is Side.LONG)
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=bars)
@@ -113,7 +108,7 @@ def test_fvg_blueprint_materializes_exact_micro_anchor_band() -> None:
         opinion,
         _book(),
         snapshot,
-        build_default_blueprint_registry(),
+        all_blueprints(),
     )
 
     assert result.action is MaterializationAction.MATERIALIZED
@@ -127,8 +122,6 @@ def test_fvg_blueprint_materializes_exact_micro_anchor_band() -> None:
 
 
 def test_bearish_fvg_uses_nonoverlapping_support_target_and_mirrored_invalidation() -> None:
-    from auto_trade.scenario.defaults import build_default_blueprint_registry
-
     bars = _bearish_reclaim_bars()
     opinion = next(item for item in _evaluate(bars) if item.side is Side.SHORT)
     assert opinion.disposition is OpinionDisposition.CANDIDATE
@@ -144,7 +137,7 @@ def test_bearish_fvg_uses_nonoverlapping_support_target_and_mirrored_invalidatio
         opinion,
         _book(),
         _snapshot(regime=MarketRegime.TREND, m15=bars),
-        build_default_blueprint_registry(),
+        all_blueprints(),
     )
 
     assert result.action is MaterializationAction.MATERIALIZED

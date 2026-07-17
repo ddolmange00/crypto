@@ -6,24 +6,21 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
-from auto_trade.entry.trigger import build_default_trigger_evaluator_registry
 from auto_trade.entry.watcher import WatchAction, watch_leg
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
-from auto_trade.scenario.defaults import build_default_blueprint_registry
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
-from auto_trade.strategy.defaults import build_default_strategy_registry
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
-from auto_trade.strategy.families.momentum_burst import (
+from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import (
     MomentumBurstFlowDetector,
     MomentumBurstTrendDetector,
     _adx,
     _stochastic,
 )
 from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.strategy.families import build_default_detectors
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
+from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
 
 
 def _long_m15(*, trigger_volume: float = 250.0, upper_wick: float = 0.25):
@@ -93,7 +90,7 @@ def _context(
             overlays=frozenset(() if overlay is None else {overlay}),
         ),
     )
-    spec = build_default_strategy_registry().require("BM1_momentum_burst_scalp")
+    spec = assembly().strategy_registry.require("BM1_momentum_burst_scalp")
     return DetectionContext(snapshot, _book(), spec, NOW)
 
 
@@ -119,7 +116,7 @@ def _materialize(context: DetectionContext, side: Side):
         opinion,
         context.level_book,
         context.snapshot,
-        build_default_blueprint_registry(),
+        all_blueprints(),
     )
     return detections, opinion, result
 
@@ -270,7 +267,7 @@ def test_bm1_nontrend_and_parameter_bound_history_fail_closed() -> None:
 
 def test_bm1_default_evaluator_runs_requirement_gate_and_exact_detectors() -> None:
     context = _context(Side.LONG)
-    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+    opinions = StrategyEvaluator(assembly().detectors).evaluate(
         context,
         situation_hint="controlled_momentum_impulse",
     )
@@ -326,7 +323,8 @@ def test_bm1_watcher_requires_new_closed_retrace_reclaim() -> None:
     _, _, result = _materialize(context, Side.LONG)
     scenario = result.candidate
     leg = scenario.legs[0]
-    registry = build_default_trigger_evaluator_registry()
+    registry = assembly().trigger_evaluator_registry
+    invalidations = assembly().invalidation_evaluator_registry
     source = _watch_snapshot(
         context.snapshot,
         at=NOW,
@@ -341,10 +339,10 @@ def test_bm1_watcher_requires_new_closed_retrace_reclaim() -> None:
         scenario.created_at,
         frozenset(),
     )
-    approached = watch_leg(scenario, leg, runtime, source, registry)
+    approached = watch_leg(scenario, leg, runtime, source, registry, invalidations)
     assert approached.action is WatchAction.EVENT
     runtime = reduce_leg(runtime, approached.event)
-    same_bar = watch_leg(scenario, leg, runtime, source, registry)
+    same_bar = watch_leg(scenario, leg, runtime, source, registry, invalidations)
     assert same_bar.code == "waiting_for_confirmation"
 
     close_time = NOW + timedelta(minutes=15)
@@ -363,7 +361,7 @@ def test_bm1_watcher_requires_new_closed_retrace_reclaim() -> None:
         candles=context.snapshot.candles[Timeframe.M15] + (reclaim,),
         mark=leg.band.reference,
     )
-    armed = watch_leg(scenario, leg, runtime, future, registry)
+    armed = watch_leg(scenario, leg, runtime, future, registry, invalidations)
     assert armed.action is WatchAction.EVENT
     assert armed.code == "leg_armed"
 
@@ -418,7 +416,8 @@ def test_bm1_watcher_rejects_wrong_duration_alignment_and_gap(
         leg,
         runtime,
         snapshot,
-        build_default_trigger_evaluator_registry(),
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
     )
     assert result.action is WatchAction.DEFER
     assert result.code == "trigger_unavailable"
@@ -453,7 +452,8 @@ def test_bm1_trigger_max_wait_is_enforced_when_detector_ttl_is_longer() -> None:
         leg,
         runtime,
         snapshot,
-        build_default_trigger_evaluator_registry(),
+        assembly().trigger_evaluator_registry,
+        assembly().invalidation_evaluator_registry,
     )
     assert expired.action is WatchAction.EVENT
     assert expired.code == "scenario_expired"

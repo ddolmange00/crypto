@@ -106,6 +106,7 @@ class StrategySpec:
     )
     field_requirements: Tuple[StrategyFieldRequirement, ...] = ()
     candle_requirements: Tuple[CandleRequirement, ...] = ()
+    disabled_reason: str = ""
 
     def __post_init__(self) -> None:
         for name in ("strategy_id", "label", "family", "style", "blueprint_id"):
@@ -136,6 +137,13 @@ class StrategySpec:
             raise ValueError("candle_requirements must contain typed requirements")
         if len({item.timeframe for item in candle_requirements}) != len(candle_requirements):
             raise ValueError("duplicate candle requirement")
+        if not isinstance(self.disabled_reason, str):
+            raise ValueError("disabled_reason must be a string")
+        disabled_reason = self.disabled_reason.strip()
+        if self.state is StrategyState.ACTIVE and disabled_reason:
+            raise ValueError("active strategy cannot carry a disabled_reason")
+        if self.state is StrategyState.DISABLED_MAINTENANCE and not disabled_reason:
+            raise ValueError("disabled strategy requires a disabled_reason")
 
         parameters = dict(self.parameters)
         for name, value in parameters.items():
@@ -160,6 +168,7 @@ class StrategySpec:
         object.__setattr__(self, "allowed_regimes", allowed_regimes)
         object.__setattr__(self, "field_requirements", field_requirements)
         object.__setattr__(self, "candle_requirements", candle_requirements)
+        object.__setattr__(self, "disabled_reason", disabled_reason)
 
 
 __all__ = [

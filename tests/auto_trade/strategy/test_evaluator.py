@@ -30,6 +30,11 @@ def _spec(state=StrategyState.ACTIVE):
             {EvidenceGroup.STRUCTURE, EvidenceGroup.TREND_MOMENTUM}
         ),
         state=state,
+        disabled_reason=(
+            "fixture maintenance"
+            if state is StrategyState.DISABLED_MAINTENANCE
+            else ""
+        ),
     )
 
 

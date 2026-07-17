@@ -28,7 +28,6 @@ from auto_trade.scenario.materializer import (
     MaterializationResult,
     materialize_scenario,
 )
-from auto_trade.scenario.defaults import build_default_blueprint_registry
 
 __all__ = [
     "AllocationPlan",
@@ -54,5 +53,4 @@ __all__ = [
     "TriggerSpec",
     "materialize_scenario",
     "validate_scenario_geometry",
-    "build_default_blueprint_registry",
 ]
