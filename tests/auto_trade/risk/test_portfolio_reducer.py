@@ -162,15 +162,6 @@ def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kil
     tmp_path,
 ) -> None:
     path, store, order, projection, lease = _filled_entry(tmp_path)
-    store.record_protection(
-        ProtectionEvent(
-            event_id="portfolio-protection-ack",
-            client_order_id=order.client_order_id,
-            protected_quantity=order.quantity,
-            observed_at=NOW + timedelta(seconds=2),
-        ),
-        lease,
-    )
     stop_price = order.reference_price * 0.98
     stop_order = build_protective_order(
         ManagementApproval(
@@ -202,6 +193,17 @@ def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kil
             cumulative_filled_quantity=0.0,
             average_fill_price=None,
             source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    from auto_trade.execute.protection import protection_ack_event
+
+    store.record_protection(
+        protection_ack_event(
+            projection,
+            stop_order,
+            source_sequence=2,
             observed_at=NOW + timedelta(seconds=3),
         ),
         lease,
@@ -249,15 +251,6 @@ def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kil
 
 def test_stop_through_demotes_stop_to_debt_without_losing_snapshot(tmp_path) -> None:
     path, store, order, projection, lease = _filled_entry(tmp_path)
-    store.record_protection(
-        ProtectionEvent(
-            event_id="stop-through-protection-ack",
-            client_order_id=order.client_order_id,
-            protected_quantity=order.quantity,
-            observed_at=NOW + timedelta(seconds=2),
-        ),
-        lease,
-    )
     stop_price = order.reference_price * 0.98
     stop_order = build_protective_order(
         ManagementApproval(
@@ -289,6 +282,17 @@ def test_stop_through_demotes_stop_to_debt_without_losing_snapshot(tmp_path) -> 
             cumulative_filled_quantity=0.0,
             average_fill_price=None,
             source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    from auto_trade.execute.protection import protection_ack_event
+
+    store.record_protection(
+        protection_ack_event(
+            projection,
+            stop_order,
+            source_sequence=2,
             observed_at=NOW + timedelta(seconds=3),
         ),
         lease,
@@ -387,13 +391,26 @@ def test_closed_position_has_no_phantom_debt_and_new_entry_unblocks(tmp_path) ->
     store.prepare_management(close_order)
     store.record_execution(
         ExecutionEvent(
+            event_id="portfolio-full-close-new",
+            client_order_id=close_order.client_order_id,
+            exchange_order_id="exchange-portfolio-full-close",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+    store.record_execution(
+        ExecutionEvent(
             event_id="portfolio-full-close-fill",
             client_order_id=close_order.client_order_id,
             exchange_order_id="exchange-portfolio-full-close",
             status=ExecutionStatus.FILLED,
             cumulative_filled_quantity=order.quantity,
             average_fill_price=order.reference_price,
-            source_sequence=1,
+            source_sequence=2,
             observed_at=NOW + timedelta(seconds=4),
         ),
         lease,
@@ -471,7 +488,7 @@ def test_unfilled_add_facts_do_not_make_open_position_metadata_ambiguous(
         )
         connection.execute(
             """
-            INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "unfilled-add-order",
@@ -484,6 +501,10 @@ def test_unfilled_add_facts_do_not_make_open_position_metadata_ambiguous(
                 1,
                 "[]",
                 "[]",
+                "[]",
+                "[]",
+                0,
+                None,
             ),
         )
     authority = SpyAuthorityStore(
@@ -587,13 +608,26 @@ def test_utc_rollover_keeps_fill_between_midnight_and_first_tick(tmp_path) -> No
     )
     store.record_execution(
         ExecutionEvent(
+            event_id="rollover-stop-new",
+            client_order_id=stop_order.client_order_id,
+            exchange_order_id="exchange-rollover-stop",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=after_midnight,
+        ),
+        lease,
+    )
+    store.record_execution(
+        ExecutionEvent(
             event_id="rollover-stop-fill",
             client_order_id=stop_order.client_order_id,
             exchange_order_id="exchange-rollover-stop",
             status=ExecutionStatus.FILLED,
             cumulative_filled_quantity=order.quantity,
             average_fill_price=stop_price,
-            source_sequence=1,
+            source_sequence=2,
             observed_at=after_midnight + timedelta(seconds=1),
         ),
         lease,

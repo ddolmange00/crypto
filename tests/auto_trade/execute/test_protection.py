@@ -348,6 +348,55 @@ def test_entry_builder_preserves_legacy_payload_digest() -> None:
     assert order.payload_digest == hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def test_contract_price_protective_builder_preserves_legacy_payload_digest() -> None:
+    models = import_module("auto_trade.execute.models")
+    order = models.build_protective_order(
+        _management_approval(),
+        _projection(0.4),
+        client_order_id="legacy-digest-protective",
+    )
+    legacy_fields = {
+        "approval_id": order.approval_id,
+        "reservation_id": order.reservation_id,
+        "reservation_version": order.reservation_version,
+        "intent_id": order.intent_id,
+        "intent_payload_digest": order.intent_payload_digest,
+        "decision_id": order.decision_id,
+        "scenario_id": order.scenario_id,
+        "leg_id": order.leg_id,
+        "client_order_id": order.client_order_id,
+        "symbol": order.symbol,
+        "side": order.side.value,
+        "action": order.action.value,
+        "order_kind": order.order_kind.value,
+        "quantity": order.quantity,
+        "reference_price": order.reference_price,
+        "limit_price": order.limit_price,
+        "stop_price": order.stop_price,
+        "notional": order.notional,
+        "risk_cash": order.risk_cash,
+        "leverage": order.leverage,
+        "reduce_only": order.reduce_only,
+        "post_only": order.post_only,
+        "time_in_force": order.time_in_force,
+        "edge_digest": order.edge_digest,
+        "feasibility_digest": order.feasibility_digest,
+        "portfolio_version": order.portfolio_version,
+        "bracket_version": order.bracket_version,
+        "health_version": order.health_version,
+        "kill_epoch": order.kill_epoch,
+        "policy_version": order.policy_version,
+        "expires_at": order.expires_at.isoformat(),
+        "take_profit_price": order.take_profit_price,
+        "close_position": order.close_position,
+    }
+    encoded = json.dumps(legacy_fields, sort_keys=True, separators=(",", ":"))
+
+    legacy_digest = models.legacy_contract_payload_digest(order)
+    assert legacy_digest == hashlib.sha256(encoded.encode()).hexdigest()
+    assert order.payload_digest != legacy_digest
+
+
 def test_reduce_builder_rejects_full_position_quantity() -> None:
     models = import_module("auto_trade.execute.models")
     projection = _projection(0.4)
@@ -441,3 +490,87 @@ def test_ack_credits_plan_time_quantity_not_current_fill() -> None:
 def test_management_approval_rejects_bool_quantity() -> None:
     with pytest.raises(ValueError, match="quantity"):
         replace(_management_approval(action=OrderAction.REDUCE), quantity=True)
+
+
+def test_protective_order_working_type_defaults_and_is_digest_bound() -> None:
+    models = import_module("auto_trade.execute.models")
+    projection = _projection(0.4)
+
+    order = models.build_protective_order(
+        _management_approval(),
+        projection,
+        client_order_id="protect-working-type-default",
+    )
+
+    assert order.working_type is models.WorkingType.CONTRACT_PRICE
+    assert {item.value for item in models.WorkingType} == {
+        "CONTRACT_PRICE",
+        "MARK_PRICE",
+    }
+    with pytest.raises(ValueError, match="payload digest mismatch"):
+        replace(order, working_type=models.WorkingType.MARK_PRICE)
+
+
+def test_mark_price_protective_order_is_valid_but_invalid_type_is_rejected() -> None:
+    models = import_module("auto_trade.execute.models")
+    projection = _projection(0.4)
+
+    order = models.build_protective_order(
+        _management_approval(),
+        projection,
+        client_order_id="protect-working-type-mark",
+        working_type=models.WorkingType.MARK_PRICE,
+    )
+
+    assert order.working_type is models.WorkingType.MARK_PRICE
+    with pytest.raises(ValueError, match="working_type"):
+        replace(order, working_type="MARK_PRICE")
+
+
+def test_mark_price_stop_cannot_credit_contract_stream_protection() -> None:
+    models = import_module("auto_trade.execute.models")
+    *_, protection_ack_event = _protection_api()
+    projection = _projection(0.4)
+    order = models.build_protective_order(
+        _management_approval(),
+        projection,
+        client_order_id="protect-working-type-mark-ack",
+        working_type=models.WorkingType.MARK_PRICE,
+    )
+
+    with pytest.raises(ValueError, match="MARK_PRICE.*mark stream"):
+        protection_ack_event(projection, order, source_sequence=2, observed_at=NOW)
+
+
+def test_protection_ack_identity_binds_parent_and_protective_order() -> None:
+    models = import_module("auto_trade.execute.models")
+    *_, protection_ack_event = _protection_api()
+    projection = _projection(0.4)
+    first = models.build_protective_order(
+        _management_approval(),
+        projection,
+        client_order_id="protect-ack-identity-a",
+    )
+    second = models.build_protective_order(
+        replace(
+            _management_approval(),
+            management_approval_id="management-protect-ack-identity-b",
+        ),
+        projection,
+        client_order_id="protect-ack-identity-b",
+    )
+
+    assert first.parent_client_order_id == projection.client_order_id
+    assert protection_ack_event(
+        projection, first, source_sequence=2, observed_at=NOW
+    ).event_id != protection_ack_event(
+        projection, second, source_sequence=2, observed_at=NOW
+    ).event_id
+    wrong_parent = _projection(0.4, sequence=3)
+    wrong_parent = replace(wrong_parent, client_order_id="different-entry-order")
+    with pytest.raises(ValueError, match="parent"):
+        protection_ack_event(
+            wrong_parent, first, source_sequence=4, observed_at=NOW
+        )
+    with pytest.raises(ValueError, match="payload digest mismatch"):
+        replace(first, parent_client_order_id="tampered-parent-order")

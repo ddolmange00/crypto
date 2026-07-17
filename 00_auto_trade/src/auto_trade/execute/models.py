@@ -30,6 +30,11 @@ class OrderKind(str, Enum):
     TAKE_PROFIT_MARKET = "take_profit_market"
 
 
+class WorkingType(str, Enum):
+    CONTRACT_PRICE = "CONTRACT_PRICE"
+    MARK_PRICE = "MARK_PRICE"
+
+
 def _text(value: str, name: str) -> str:
     normalized = value.strip()
     if not normalized:
@@ -52,6 +57,8 @@ def _payload_fields(
     side: Side,
     action: OrderAction,
     order_kind: OrderKind,
+    working_type: WorkingType,
+    parent_client_order_id: Optional[str],
     quantity: float,
     reference_price: float,
     limit_price: Optional[float],
@@ -72,6 +79,7 @@ def _payload_fields(
     kill_epoch: int,
     policy_version: str,
     expires_at: datetime,
+    legacy_compat: bool = False,
 ) -> dict[str, object]:
     fields = {
         "approval_id": approval_id,
@@ -109,6 +117,10 @@ def _payload_fields(
     if action in (OrderAction.REDUCE, OrderAction.PROTECT):
         fields["take_profit_price"] = take_profit_price
         fields["close_position"] = close_position
+        if not legacy_compat:
+            fields["parent_client_order_id"] = parent_client_order_id
+    if order_kind in (OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET) and not legacy_compat:
+        fields["working_type"] = working_type.value
     return fields
 
 
@@ -229,6 +241,8 @@ class ApprovedOrder:
     kill_epoch: int
     policy_version: str
     expires_at: datetime
+    working_type: WorkingType = WorkingType.CONTRACT_PRICE
+    parent_client_order_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -251,6 +265,14 @@ class ApprovedOrder:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
         if self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None:
             raise ValueError("expires_at must be timezone-aware")
+        if not isinstance(self.working_type, WorkingType):
+            raise ValueError("working_type must be a WorkingType")
+        if self.parent_client_order_id is not None:
+            object.__setattr__(
+                self,
+                "parent_client_order_id",
+                _text(self.parent_client_order_id, "parent_client_order_id"),
+            )
         for name in ("quantity", "reference_price", "notional"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
@@ -290,6 +312,11 @@ class ApprovedOrder:
             raise ValueError("protective action must close the full position")
         if self.action is OrderAction.REDUCE and self.close_position:
             raise ValueError("partial reduction cannot close the full position")
+        if self.action in (OrderAction.ENTRY, OrderAction.ADD):
+            if self.parent_client_order_id is not None:
+                raise ValueError("risk-increasing order cannot have a parent order")
+        elif self.parent_client_order_id is None:
+            raise ValueError("management order requires a parent client order id")
         if self.action in (OrderAction.ENTRY, OrderAction.ADD) and self.order_kind in (
             OrderKind.STOP_MARKET,
             OrderKind.TAKE_PROFIT_MARKET,
@@ -305,6 +332,11 @@ class ApprovedOrder:
             OrderKind.LIMIT,
         ):
             raise ValueError("reduce action requires a market or limit order kind")
+        if (
+            self.order_kind not in (OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET)
+            and self.working_type is not WorkingType.CONTRACT_PRICE
+        ):
+            raise ValueError("working_type applies only to conditional protective orders")
         expected = _digest(
             **_payload_fields(
                 approval_id=self.approval_id,
@@ -320,6 +352,8 @@ class ApprovedOrder:
                 side=self.side,
                 action=self.action,
                 order_kind=self.order_kind,
+                working_type=self.working_type,
+                parent_client_order_id=self.parent_client_order_id,
                 quantity=self.quantity,
                 reference_price=self.reference_price,
                 limit_price=self.limit_price,
@@ -344,6 +378,55 @@ class ApprovedOrder:
         )
         if self.payload_digest != expected:
             raise ValueError("payload digest mismatch")
+
+
+def legacy_contract_payload_digest(order: ApprovedOrder) -> str:
+    """Return the pre-X4b digest only for explicit CONTRACT management replay."""
+
+    if order.action not in (OrderAction.PROTECT, OrderAction.REDUCE):
+        raise ValueError("legacy compatibility applies only to management orders")
+    if order.working_type is not WorkingType.CONTRACT_PRICE:
+        raise ValueError("legacy compatibility cannot substitute MARK_PRICE")
+    return _digest(
+        **_payload_fields(
+            approval_id=order.approval_id,
+            reservation_id=order.reservation_id,
+            reservation_version=order.reservation_version,
+            intent_id=order.intent_id,
+            intent_payload_digest=order.intent_payload_digest,
+            decision_id=order.decision_id,
+            scenario_id=order.scenario_id,
+            leg_id=order.leg_id,
+            client_order_id=order.client_order_id,
+            symbol=order.symbol,
+            side=order.side,
+            action=order.action,
+            order_kind=order.order_kind,
+            working_type=order.working_type,
+            parent_client_order_id=order.parent_client_order_id,
+            quantity=order.quantity,
+            reference_price=order.reference_price,
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            take_profit_price=order.take_profit_price,
+            notional=order.notional,
+            risk_cash=order.risk_cash,
+            leverage=order.leverage,
+            reduce_only=order.reduce_only,
+            close_position=order.close_position,
+            post_only=order.post_only,
+            time_in_force=order.time_in_force,
+            edge_digest=order.edge_digest,
+            feasibility_digest=order.feasibility_digest,
+            portfolio_version=order.portfolio_version,
+            bracket_version=order.bracket_version,
+            health_version=order.health_version,
+            kill_epoch=order.kill_epoch,
+            policy_version=order.policy_version,
+            expires_at=order.expires_at,
+            legacy_compat=True,
+        )
+    )
 
 
 def build_approved_order(
@@ -391,6 +474,8 @@ def build_approved_order(
         side=intent.side,
         action=action,
         order_kind=order_kind,
+        working_type=WorkingType.CONTRACT_PRICE,
+        parent_client_order_id=None,
         quantity=quantity,
         reference_price=reference_price,
         limit_price=limit_price,
@@ -474,6 +559,7 @@ def _build_management_order(
     client_order_id: str,
     quantity: float,
     order_kind: OrderKind,
+    working_type: WorkingType = WorkingType.CONTRACT_PRICE,
 ) -> ApprovedOrder:
     if projection.average_fill_price is None:
         raise ValueError("management order requires a filled average price")
@@ -535,6 +621,8 @@ def _build_management_order(
         side=order_side,
         action=approval.action,
         order_kind=order_kind,
+        working_type=working_type,
+        parent_client_order_id=projection.client_order_id,
         quantity=quantity,
         reference_price=reference_price,
         limit_price=None,
@@ -591,6 +679,8 @@ def _build_management_order(
         kill_epoch=0,
         policy_version=core["policy_version"],
         expires_at=approval.expires_at,
+        working_type=working_type,
+        parent_client_order_id=projection.client_order_id,
     )
 
 
@@ -599,6 +689,7 @@ def build_protective_order(
     projection: ExecutionProjection,
     *,
     client_order_id: str,
+    working_type: WorkingType = WorkingType.CONTRACT_PRICE,
 ) -> ApprovedOrder:
     if management_approval.action is not OrderAction.PROTECT:
         raise ValueError("protective order requires a PROTECT management approval")
@@ -613,6 +704,7 @@ def build_protective_order(
         client_order_id=client_order_id,
         quantity=projection.cumulative_filled_quantity,
         order_kind=order_kind,
+        working_type=working_type,
     )
 
 
@@ -646,7 +738,9 @@ __all__ = [
     "OrderAction",
     "OrderKind",
     "PositionRef",
+    "WorkingType",
     "build_approved_order",
     "build_protective_order",
     "build_reduce_order",
+    "legacy_contract_payload_digest",
 ]

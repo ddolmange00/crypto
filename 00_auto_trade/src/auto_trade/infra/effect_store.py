@@ -15,14 +15,25 @@ from auto_trade.execute.approval import (
     ApprovalConflict,
     ApprovalContext,
 )
-from auto_trade.execute.models import ApprovedOrder, OrderAction
+from auto_trade.execute.models import (
+    ApprovedOrder,
+    OrderAction,
+    OrderKind,
+    WorkingType,
+    legacy_contract_payload_digest,
+)
 from auto_trade.execute.lifecycle import (
     ExecutionEvent,
     ExecutionProjection,
     ExecutionStatus,
     ProtectionEvent,
+    ProtectionEventKind,
     apply_execution_event,
     apply_protection_event,
+)
+from auto_trade.execute.protection import (
+    protection_consumed_from_fill,
+    protection_lost_from_cancellation,
 )
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
@@ -67,6 +78,24 @@ class ShadowAccountState:
     utc_day: str | None
     daily_start_equity: float | None
     open_positions: tuple[ShadowOpenPosition, ...]
+
+
+@dataclass(frozen=True)
+class ShadowFillRecord:
+    event_id: str
+    client_order_id: str
+    position_id: str
+    action: OrderAction
+    side: Side
+    quantity: float
+    price: float
+    realized_pnl: float
+    fee_quote: float
+    initial_risk_cash: float
+    allocated_entry_fee_quote: float
+    net_pnl: float | None
+    net_r: float | None
+    observed_at: datetime
 
 
 def current_open_protection_debt_quantity(
@@ -221,7 +250,11 @@ class SqliteEffectStore:
                     protected_quantity REAL NOT NULL,
                     last_source_sequence INTEGER NOT NULL,
                     execution_event_digests TEXT NOT NULL,
-                    protection_event_digests TEXT NOT NULL
+                    protection_event_digests TEXT NOT NULL,
+                    active_protection_quantities TEXT NOT NULL,
+                    retired_protection_ids TEXT NOT NULL,
+                    close_position INTEGER NOT NULL,
+                    last_observed_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS execution_events (
                     event_id TEXT PRIMARY KEY,
@@ -239,7 +272,11 @@ class SqliteEffectStore:
                     order_kind TEXT NOT NULL,
                     stop_price REAL,
                     take_profit_price REAL,
-                    correlation_cluster TEXT
+                    correlation_cluster TEXT,
+                    working_type TEXT NOT NULL DEFAULT 'CONTRACT_PRICE',
+                    order_quantity REAL NOT NULL DEFAULT 0,
+                    initial_risk_cash REAL NOT NULL DEFAULT 0,
+                    parent_client_order_id TEXT
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_state (
                     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
@@ -273,6 +310,10 @@ class SqliteEffectStore:
                     price REAL NOT NULL,
                     realized_pnl REAL NOT NULL,
                     fee_quote REAL NOT NULL,
+                    initial_risk_cash REAL NOT NULL,
+                    allocated_entry_fee_quote REAL NOT NULL,
+                    net_pnl REAL,
+                    net_r REAL,
                     observed_at TEXT NOT NULL
                 );
                 """
@@ -293,6 +334,97 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE effect_outbox ADD COLUMN action TEXT"
                     )
+                projection_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(execution_projections)"
+                    )
+                }
+                if "active_protection_quantities" not in projection_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_projections "
+                        "ADD COLUMN active_protection_quantities TEXT NOT NULL DEFAULT '[]'"
+                    )
+                    # The old scalar does not identify which stop is still active.
+                    # Treat ambiguous migrated protection as lost until re-armed.
+                    connection.execute(
+                        "UPDATE execution_projections SET protected_quantity = 0 "
+                        "WHERE protected_quantity > 0"
+                    )
+                if "retired_protection_ids" not in projection_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_projections "
+                        "ADD COLUMN retired_protection_ids TEXT NOT NULL DEFAULT '[]'"
+                    )
+                if "close_position" not in projection_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_projections "
+                        "ADD COLUMN close_position INTEGER NOT NULL DEFAULT 0"
+                    )
+                    connection.execute(
+                        """
+                        UPDATE execution_projections
+                        SET close_position = 1
+                        WHERE client_order_id IN (
+                            SELECT client_order_id FROM effect_outbox
+                            WHERE action = ?
+                        )
+                        """,
+                        (OrderAction.PROTECT.value,),
+                    )
+                if "last_observed_at" not in projection_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_projections ADD COLUMN last_observed_at TEXT"
+                    )
+                fact_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(execution_order_facts)"
+                    )
+                }
+                if "working_type" not in fact_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_order_facts ADD COLUMN working_type TEXT "
+                        "NOT NULL DEFAULT 'CONTRACT_PRICE'"
+                    )
+                if "order_quantity" not in fact_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_order_facts ADD COLUMN order_quantity REAL"
+                    )
+                    connection.execute(
+                        """
+                        UPDATE execution_order_facts
+                        SET order_quantity = (
+                            SELECT requested_quantity FROM execution_projections p
+                            WHERE p.client_order_id = execution_order_facts.client_order_id
+                        )
+                        """
+                    )
+                if "initial_risk_cash" not in fact_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_order_facts ADD COLUMN initial_risk_cash REAL"
+                    )
+                if "parent_client_order_id" not in fact_columns:
+                    connection.execute(
+                        "ALTER TABLE execution_order_facts "
+                        "ADD COLUMN parent_client_order_id TEXT"
+                    )
+                fill_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(shadow_account_fills)"
+                    )
+                }
+                for name, declaration in (
+                    ("initial_risk_cash", "REAL NOT NULL DEFAULT 0"),
+                    ("allocated_entry_fee_quote", "REAL NOT NULL DEFAULT 0"),
+                    ("net_pnl", "REAL"),
+                    ("net_r", "REAL"),
+                ):
+                    if name not in fill_columns:
+                        connection.execute(
+                            f"ALTER TABLE shadow_account_fills ADD COLUMN {name} {declaration}"
+                        )
                 shadow_columns = {
                     row["name"]
                     for row in connection.execute(
@@ -418,7 +550,8 @@ class SqliteEffectStore:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT a.*, o.state AS outbox_state, o.action AS outbox_action
+                SELECT a.*, o.state AS outbox_state, o.action AS outbox_action,
+                       o.payload_digest AS outbox_payload_digest
                 FROM effect_approvals a
                 JOIN effect_outbox o ON o.approval_id = a.approval_id
                 WHERE a.approval_id = ? OR a.client_order_id = ?
@@ -603,9 +736,19 @@ class SqliteEffectStore:
             projection = ExecutionProjection.new(
                 order.client_order_id,
                 requested_quantity=order.quantity,
+                close_position=order.close_position,
             )
             connection.execute(
-                "INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                """
+                INSERT INTO execution_projections (
+                    client_order_id, requested_quantity, exchange_order_id, status,
+                    cumulative_filled_quantity, average_fill_price,
+                    protected_quantity, last_source_sequence,
+                    execution_event_digests, protection_event_digests,
+                    active_protection_quantities, retired_protection_ids,
+                    close_position, last_observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 self._projection_values(projection),
             )
             statements += 1
@@ -627,7 +770,8 @@ class SqliteEffectStore:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT a.*, o.state AS outbox_state, o.action AS outbox_action
+                SELECT a.*, o.state AS outbox_state, o.action AS outbox_action,
+                       o.payload_digest AS outbox_payload_digest
                 FROM effect_approvals a
                 JOIN effect_outbox o ON o.approval_id = a.approval_id
                 WHERE a.approval_id = ? OR a.client_order_id = ?
@@ -635,20 +779,57 @@ class SqliteEffectStore:
                 (order.approval_id, order.client_order_id),
             ).fetchone()
             if row is not None:
+                stored_digests = {
+                    row["payload_digest"],
+                    row["outbox_payload_digest"],
+                }
+                allowed_digests = ({order.payload_digest},)
+                legacy_digest = None
+                if order.working_type is WorkingType.CONTRACT_PRICE:
+                    legacy_digest = legacy_contract_payload_digest(order)
+                    allowed_digests += ({legacy_digest},)
                 if (
                     row["approval_id"] != order.approval_id
                     or row["client_order_id"] != order.client_order_id
-                    or row["payload_digest"] != order.payload_digest
                     or row["reservation_id"] is not None
                     or row["outbox_action"] not in (None, order.action.value)
+                    or stored_digests not in allowed_digests
                 ):
                     raise ApprovalConflict("approval or client order payload conflict")
+                if legacy_digest is not None and stored_digests == {legacy_digest}:
+                    legacy_parent = connection.execute(
+                        "SELECT parent_client_order_id FROM execution_order_facts "
+                        "WHERE client_order_id = ?",
+                        (order.client_order_id,),
+                    ).fetchone()
+                    if (
+                        legacy_parent is None
+                        or legacy_parent["parent_client_order_id"] is None
+                        or legacy_parent["parent_client_order_id"]
+                        != order.parent_client_order_id
+                    ):
+                        raise ApprovalConflict(
+                            "legacy management parent binding is unavailable"
+                        )
+                    connection.execute(
+                        "UPDATE effect_approvals SET payload_digest = ? WHERE approval_id = ?",
+                        (order.payload_digest, order.approval_id),
+                    )
+                    connection.execute(
+                        "UPDATE effect_outbox SET payload_digest = ? WHERE approval_id = ?",
+                        (order.payload_digest, order.approval_id),
+                    )
                 if row["outbox_action"] is None:
                     connection.execute(
                         "UPDATE effect_outbox SET action = ? WHERE approval_id = ?",
                         (order.action.value, order.approval_id),
                     )
                 self._ensure_order_facts(connection, order, correlation_cluster=None)
+                connection.execute(
+                    "UPDATE execution_projections SET close_position = ? "
+                    "WHERE client_order_id = ?",
+                    (int(order.close_position), order.client_order_id),
+                )
                 connection.execute("COMMIT")
                 return EffectOutcome(False, EffectState(row["outbox_state"]), "replay")
 
@@ -691,9 +872,19 @@ class SqliteEffectStore:
             projection = ExecutionProjection.new(
                 order.client_order_id,
                 requested_quantity=order.quantity,
+                close_position=order.close_position,
             )
             connection.execute(
-                "INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                """
+                INSERT INTO execution_projections (
+                    client_order_id, requested_quantity, exchange_order_id, status,
+                    cumulative_filled_quantity, average_fill_price,
+                    protected_quantity, last_source_sequence,
+                    execution_event_digests, protection_event_digests,
+                    active_protection_quantities, retired_protection_ids,
+                    close_position, last_observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 self._projection_values(projection),
             )
             connection.execute("COMMIT")
@@ -841,7 +1032,69 @@ class SqliteEffectStore:
         event: ExecutionEvent,
         lease: OwnerLease,
     ) -> ExecutionProjection:
-        return self._record_lifecycle_event(event, lease, protection=False)
+        return self.record_execution_batch((event,), lease)[0]
+
+    def record_execution_batch(
+        self,
+        events: tuple[ExecutionEvent, ...],
+        lease: OwnerLease,
+    ) -> tuple[ExecutionProjection, ...]:
+        normalized = tuple(events)
+        if not normalized:
+            raise ValueError("execution batch must be non-empty")
+        if any(not isinstance(event, ExecutionEvent) for event in normalized):
+            raise ValueError("execution batch accepts ExecutionEvent values only")
+        if len({event.client_order_id for event in normalized}) != len(normalized):
+            raise ValueError("execution batch requires one event per client order id")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            for event in normalized:
+                self._assert_effect_fence(connection, lease, event.observed_at)
+            replayed: list[ExecutionProjection] = []
+            existing_count = 0
+            for event in normalized:
+                existing = connection.execute(
+                    "SELECT * FROM execution_events WHERE event_id = ?",
+                    (event.event_id,),
+                ).fetchone()
+                if existing is None:
+                    continue
+                existing_count += 1
+                if (
+                    existing["client_order_id"] != event.client_order_id
+                    or existing["event_digest"] != event.digest
+                    or existing["event_kind"] != "execution"
+                ):
+                    raise ApprovalConflict("execution event id payload conflict")
+                projection_row = connection.execute(
+                    "SELECT * FROM execution_projections WHERE client_order_id = ?",
+                    (event.client_order_id,),
+                ).fetchone()
+                if projection_row is None:
+                    raise ApprovalConflict("execution projection was not prepared")
+                replayed.append(self._projection_from_row(projection_row))
+            if existing_count:
+                if existing_count != len(normalized):
+                    raise ApprovalConflict("execution batch cannot partially replay")
+                connection.execute("COMMIT")
+                return tuple(replayed)
+            self._assert_protective_batch_completeness(connection, normalized)
+            updated = tuple(
+                self._record_lifecycle_event_in_transaction(
+                    connection,
+                    event,
+                    protection=False,
+                )
+                for event in normalized
+            )
+            connection.execute("COMMIT")
+            return updated
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def record_protection(
         self,
@@ -897,6 +1150,31 @@ class SqliteEffectStore:
             ),
         )
 
+    def read_shadow_fills(self) -> tuple[ShadowFillRecord, ...]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM shadow_account_fills ORDER BY observed_at, event_id"
+            ).fetchall()
+        return tuple(
+            ShadowFillRecord(
+                event_id=row["event_id"],
+                client_order_id=row["client_order_id"],
+                position_id=row["position_id"],
+                action=OrderAction(row["action"]),
+                side=Side(row["side"]),
+                quantity=float(row["quantity"]),
+                price=float(row["price"]),
+                realized_pnl=float(row["realized_pnl"]),
+                fee_quote=float(row["fee_quote"]),
+                initial_risk_cash=float(row["initial_risk_cash"]),
+                allocated_entry_fee_quote=float(row["allocated_entry_fee_quote"]),
+                net_pnl=None if row["net_pnl"] is None else float(row["net_pnl"]),
+                net_r=None if row["net_r"] is None else float(row["net_r"]),
+                observed_at=datetime.fromisoformat(row["observed_at"]),
+            )
+            for row in rows
+        )
+
     def total_protection_debt_quantity(self) -> float:
         with self._connect() as connection:
             connection.execute("BEGIN")
@@ -913,56 +1191,10 @@ class SqliteEffectStore:
         try:
             connection.execute("BEGIN IMMEDIATE")
             self._assert_effect_fence(connection, lease, event.observed_at)
-            row = connection.execute(
-                "SELECT * FROM execution_projections WHERE client_order_id = ?",
-                (event.client_order_id,),
-            ).fetchone()
-            if row is None:
-                raise ApprovalConflict("execution projection was not prepared")
-            projection = self._projection_from_row(row)
-            updated = (
-                apply_protection_event(projection, event)
-                if protection
-                else apply_execution_event(projection, event)
-            )
-            existing = connection.execute(
-                "SELECT * FROM execution_events WHERE event_id = ?",
-                (event.event_id,),
-            ).fetchone()
-            if existing is not None:
-                if (
-                    existing["client_order_id"] != event.client_order_id
-                    or existing["event_digest"] != event.digest
-                ):
-                    raise ApprovalConflict("execution event id payload conflict")
-                connection.execute("COMMIT")
-                return projection
-            if not protection:
-                self._record_shadow_fill(
-                    connection,
-                    event,
-                    before=projection,
-                    after=updated,
-                )
-            connection.execute(
-                "INSERT INTO execution_events VALUES (?, ?, ?, ?)",
-                (
-                    event.event_id,
-                    event.client_order_id,
-                    event.digest,
-                    "protection" if protection else "execution",
-                ),
-            )
-            connection.execute(
-                """
-                UPDATE execution_projections SET
-                    requested_quantity = ?, exchange_order_id = ?, status = ?,
-                    cumulative_filled_quantity = ?, average_fill_price = ?,
-                    protected_quantity = ?, last_source_sequence = ?,
-                    execution_event_digests = ?, protection_event_digests = ?
-                WHERE client_order_id = ?
-                """,
-                self._projection_values(updated)[1:] + (updated.client_order_id,),
+            updated = self._record_lifecycle_event_in_transaction(
+                connection,
+                event,
+                protection=protection,
             )
             connection.execute("COMMIT")
             return updated
@@ -971,6 +1203,380 @@ class SqliteEffectStore:
             raise
         finally:
             connection.close()
+
+    def _record_lifecycle_event_in_transaction(
+        self,
+        connection: sqlite3.Connection,
+        event: ExecutionEvent | ProtectionEvent,
+        *,
+        protection: bool,
+    ) -> ExecutionProjection:
+        row = connection.execute(
+            "SELECT * FROM execution_projections WHERE client_order_id = ?",
+            (event.client_order_id,),
+        ).fetchone()
+        if row is None:
+            raise ApprovalConflict("execution projection was not prepared")
+        projection = self._projection_from_row(row)
+        existing = connection.execute(
+            "SELECT * FROM execution_events WHERE event_id = ?",
+            (event.event_id,),
+        ).fetchone()
+        if existing is not None:
+            if (
+                existing["client_order_id"] != event.client_order_id
+                or existing["event_digest"] != event.digest
+            ):
+                raise ApprovalConflict("execution event id payload conflict")
+            return projection
+        if protection and isinstance(event, ProtectionEvent):
+            self._assert_protection_event_binding(connection, event)
+        elif isinstance(event, ExecutionEvent):
+            self._assert_execution_event_binding(connection, projection, event)
+        updated = (
+            apply_protection_event(projection, event)
+            if protection
+            else apply_execution_event(projection, event)
+        )
+        if not protection:
+            self._record_shadow_fill(
+                connection,
+                event,
+                before=projection,
+                after=updated,
+            )
+        automatic_retirement = None
+        if not protection and isinstance(event, ExecutionEvent):
+            automatic_retirement = self._automatic_protection_retirement(
+                connection,
+                event,
+                updated,
+            )
+        connection.execute(
+            "INSERT INTO execution_events VALUES (?, ?, ?, ?)",
+            (
+                event.event_id,
+                event.client_order_id,
+                event.digest,
+                "protection" if protection else "execution",
+            ),
+        )
+        self._write_projection(connection, updated)
+        if automatic_retirement is not None:
+            retirement_event, parent_updated = automatic_retirement
+            existing_retirement = connection.execute(
+                "SELECT * FROM execution_events WHERE event_id = ?",
+                (retirement_event.event_id,),
+            ).fetchone()
+            if existing_retirement is not None:
+                raise ApprovalConflict("automatic protection retirement id conflict")
+            connection.execute(
+                "INSERT INTO execution_events VALUES (?, ?, ?, ?)",
+                (
+                    retirement_event.event_id,
+                    retirement_event.client_order_id,
+                    retirement_event.digest,
+                    "protection",
+                ),
+            )
+            self._write_projection(connection, parent_updated)
+        return updated
+
+    @staticmethod
+    def _assert_protective_batch_completeness(
+        connection: sqlite3.Connection,
+        events: tuple[ExecutionEvent, ...],
+    ) -> None:
+        facts_by_client_id: dict[str, sqlite3.Row] = {}
+        filled_protective = []
+        for event in events:
+            facts = connection.execute(
+                """
+                SELECT f.*, o.action
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                WHERE f.client_order_id = ?
+                """,
+                (event.client_order_id,),
+            ).fetchone()
+            if facts is not None:
+                facts_by_client_id[event.client_order_id] = facts
+            if (
+                event.status is ExecutionStatus.FILLED
+                and facts is not None
+                and facts["action"] == OrderAction.PROTECT.value
+                and facts["working_type"] == WorkingType.CONTRACT_PRICE.value
+            ):
+                filled_protective.append((event, facts))
+        if not filled_protective:
+            return
+        if len(filled_protective) != 1:
+            raise ApprovalConflict("protective bracket requires exactly one filled leg")
+        filled_event, filled_facts = filled_protective[0]
+        parent_id = filled_facts["parent_client_order_id"]
+        if parent_id is None:
+            raise ApprovalConflict("protective bracket parent identity is unavailable")
+        active_rows = connection.execute(
+            """
+            SELECT f.client_order_id
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            JOIN execution_projections p ON p.client_order_id = f.client_order_id
+            WHERE f.parent_client_order_id = ?
+              AND o.action = ?
+              AND f.working_type = ?
+              AND p.status IN (?, ?)
+            """,
+            (
+                parent_id,
+                OrderAction.PROTECT.value,
+                WorkingType.CONTRACT_PRICE.value,
+                ExecutionStatus.NEW.value,
+                ExecutionStatus.PARTIALLY_FILLED.value,
+            ),
+        ).fetchall()
+        active_ids = {row["client_order_id"] for row in active_rows}
+        unresolved_mark_rows = connection.execute(
+            """
+            SELECT f.client_order_id
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            JOIN execution_projections p ON p.client_order_id = f.client_order_id
+            WHERE f.parent_client_order_id = ?
+              AND o.action = ?
+              AND f.working_type = ?
+              AND p.status IN (?, ?, ?)
+            """,
+            (
+                parent_id,
+                OrderAction.PROTECT.value,
+                WorkingType.MARK_PRICE.value,
+                ExecutionStatus.PREPARED.value,
+                ExecutionStatus.NEW.value,
+                ExecutionStatus.PARTIALLY_FILLED.value,
+            ),
+        ).fetchall()
+        unresolved_mark_ids = {
+            row["client_order_id"] for row in unresolved_mark_rows
+        }
+        contract_events = []
+        mark_rejection_ids = set()
+        for event in events:
+            facts = facts_by_client_id.get(event.client_order_id)
+            if (
+                facts is not None
+                and facts["action"] == OrderAction.PROTECT.value
+                and facts["working_type"] == WorkingType.CONTRACT_PRICE.value
+            ):
+                if facts["parent_client_order_id"] != parent_id:
+                    raise ApprovalConflict(
+                        "protective batch cannot span multiple parent positions"
+                    )
+                contract_events.append(event)
+                continue
+            if not (
+                facts is not None
+                and facts["action"] == OrderAction.PROTECT.value
+                and facts["working_type"] == WorkingType.MARK_PRICE.value
+                and facts["parent_client_order_id"] == parent_id
+                and event.status is ExecutionStatus.REJECTED
+                and event.cumulative_filled_quantity == 0.0
+            ):
+                raise ApprovalConflict(
+                    "protective batch extras must be same-parent MARK_PRICE rejections"
+                )
+            mark_rejection_ids.add(event.client_order_id)
+        contract_ids = {event.client_order_id for event in contract_events}
+        if contract_ids != active_ids:
+            raise ApprovalConflict(
+                "protective fill requires the complete active bracket batch"
+            )
+        if mark_rejection_ids != unresolved_mark_ids:
+            raise ApprovalConflict(
+                "protective fill requires every unresolved MARK_PRICE leg rejection"
+            )
+        if any(
+            event.status
+            is not (
+                ExecutionStatus.FILLED
+                if event.client_order_id == filled_event.client_order_id
+                else ExecutionStatus.CANCELED
+            )
+            for event in contract_events
+        ):
+            raise ApprovalConflict("protective bracket siblings must be canceled")
+        observed_times = {event.observed_at for event in events}
+        if len(observed_times) != 1:
+            raise ApprovalConflict("protective bracket events must share one market fact")
+
+    @staticmethod
+    def _assert_execution_event_binding(
+        connection: sqlite3.Connection,
+        projection: ExecutionProjection,
+        event: ExecutionEvent,
+    ) -> None:
+        facts = connection.execute(
+            """
+            SELECT f.*, o.action
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            WHERE f.client_order_id = ?
+            """,
+            (event.client_order_id,),
+        ).fetchone()
+        if facts is None:
+            raise ApprovalConflict("execution order facts are unavailable")
+        if facts["action"] != OrderAction.PROTECT.value:
+            return
+        parent_id = facts["parent_client_order_id"]
+        parent = (
+            None
+            if parent_id is None
+            else connection.execute(
+                "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
+                (parent_id,),
+            ).fetchone()
+        )
+        if parent is None:
+            raise ApprovalConflict("protective execution parent binding mismatch")
+        identity_columns = ("scenario_id", "leg_id", "symbol", "position_side")
+        if any(facts[name] != parent[name] for name in identity_columns):
+            raise ApprovalConflict("protective execution position identity mismatch")
+        if facts["working_type"] == WorkingType.MARK_PRICE.value:
+            if (
+                event.status is not ExecutionStatus.REJECTED
+                or event.cumulative_filled_quantity != 0
+            ):
+                raise ApprovalConflict(
+                    "MARK_PRICE protection accepts only fail-closed REJECTED events"
+                )
+            return
+        if event.status is ExecutionStatus.NEW and event.exchange_order_id is None:
+            raise ApprovalConflict("protective NEW event requires an exchange order id")
+        if event.status in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.CANCELED,
+            ExecutionStatus.EXPIRED,
+        ) and projection.status not in (
+            ExecutionStatus.NEW,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            raise ApprovalConflict("protective terminal event requires an active order")
+
+    @staticmethod
+    def _assert_protection_event_binding(
+        connection: sqlite3.Connection,
+        event: ProtectionEvent,
+    ) -> None:
+        protective_id = event.protective_client_order_id
+        if protective_id is None or protective_id.startswith("legacy:"):
+            raise ApprovalConflict("protection event requires a durable stop identity")
+        protective = connection.execute(
+            """
+            SELECT f.*, o.action,
+                   p.status AS protective_status,
+                   p.exchange_order_id AS protective_exchange_order_id,
+                   p.cumulative_filled_quantity AS protective_filled_quantity
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            JOIN execution_projections p ON p.client_order_id = f.client_order_id
+            WHERE f.client_order_id = ?
+            """,
+            (protective_id,),
+        ).fetchone()
+        parent = connection.execute(
+            "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
+            (event.client_order_id,),
+        ).fetchone()
+        if (
+            protective is None
+            or parent is None
+            or protective["action"] != OrderAction.PROTECT.value
+            or protective["parent_client_order_id"] != event.client_order_id
+        ):
+            raise ApprovalConflict("protection event order binding mismatch")
+        identity_columns = ("scenario_id", "leg_id", "symbol", "position_side")
+        if any(protective[name] != parent[name] for name in identity_columns):
+            raise ApprovalConflict("protection event position identity mismatch")
+        if (
+            protective["order_kind"] != OrderKind.STOP_MARKET.value
+            or protective["stop_price"] is None
+        ):
+            raise ApprovalConflict("protection credit requires a stop-side order")
+        if protective["working_type"] != WorkingType.CONTRACT_PRICE.value:
+            raise ApprovalConflict("protection credit requires CONTRACT_PRICE support")
+        if event.kind not in (
+            ProtectionEventKind.ACKNOWLEDGED,
+            ProtectionEventKind.LOST,
+            ProtectionEventKind.CONSUMED,
+        ):
+            raise ApprovalConflict("unsupported protection event kind")
+        if event.kind is ProtectionEventKind.ACKNOWLEDGED and (
+            protective["protective_status"] != ExecutionStatus.NEW.value
+            or protective["protective_exchange_order_id"] is None
+            or float(protective["protective_filled_quantity"]) != 0.0
+        ):
+            raise ApprovalConflict("protection ACK requires an active NEW stop")
+        if event.kind is ProtectionEventKind.LOST and (
+            protective["protective_status"] != ExecutionStatus.CANCELED.value
+            or float(protective["protective_filled_quantity"]) != 0.0
+        ):
+            raise ApprovalConflict("protection LOST requires a canceled zero-fill stop")
+        if event.kind is ProtectionEventKind.CONSUMED and (
+            protective["protective_status"] != ExecutionStatus.FILLED.value
+            or float(protective["protective_filled_quantity"]) <= 0.0
+        ):
+            raise ApprovalConflict("protection CONSUMED requires a filled stop")
+        if float(protective["order_quantity"]) != event.protected_quantity:
+            raise ApprovalConflict("protection event quantity mismatch")
+
+    @staticmethod
+    def _automatic_protection_retirement(
+        connection: sqlite3.Connection,
+        event: ExecutionEvent,
+        protective_projection: ExecutionProjection,
+    ) -> tuple[ProtectionEvent, ExecutionProjection] | None:
+        canceled_without_fill = (
+            event.status is ExecutionStatus.CANCELED
+            and protective_projection.cumulative_filled_quantity == 0
+        )
+        filled = (
+            event.status is ExecutionStatus.FILLED
+            and protective_projection.cumulative_filled_quantity > 0
+        )
+        if not canceled_without_fill and not filled:
+            return None
+        facts = connection.execute(
+            """
+            SELECT f.*, o.action
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            WHERE f.client_order_id = ?
+            """,
+            (event.client_order_id,),
+        ).fetchone()
+        if (
+            facts is None
+            or facts["action"] != OrderAction.PROTECT.value
+            or facts["stop_price"] is None
+            or facts["parent_client_order_id"] is None
+        ):
+            return None
+        parent_row = connection.execute(
+            "SELECT * FROM execution_projections WHERE client_order_id = ?",
+            (facts["parent_client_order_id"],),
+        ).fetchone()
+        if parent_row is None:
+            raise ApprovalConflict("protective order parent projection is unavailable")
+        parent = SqliteEffectStore._projection_from_row(parent_row)
+        if event.client_order_id not in dict(parent.active_protection_quantities):
+            return None
+        retirement = (
+            protection_lost_from_cancellation(parent, protective_projection, event)
+            if canceled_without_fill
+            else protection_consumed_from_fill(parent, protective_projection, event)
+        )
+        return retirement, apply_protection_event(parent, retirement)
 
     def _record_shadow_fill(
         self,
@@ -1021,7 +1627,20 @@ class SqliteEffectStore:
             (position_id,),
         ).fetchone()
         realized_pnl = 0.0
+        initial_risk_cash = 0.0
+        allocated_entry_fee_quote = 0.0
+        net_pnl = None
+        net_r = None
         if action in (OrderAction.ENTRY, OrderAction.ADD):
+            order_quantity = order["order_quantity"]
+            order_risk_cash = order["initial_risk_cash"]
+            if order_quantity is None or order_risk_cash is None:
+                raise RuntimeError("initial strategy risk facts are unavailable")
+            order_quantity = float(order_quantity)
+            order_risk_cash = float(order_risk_cash)
+            if order_quantity <= 0 or order_risk_cash <= 0:
+                raise ValueError("initial strategy risk facts must be positive")
+            initial_risk_cash = order_risk_cash * delta_quantity / order_quantity
             if position is None:
                 connection.execute(
                     """
@@ -1056,6 +1675,15 @@ class SqliteEffectStore:
             if position is None:
                 raise ValueError("risk-reducing fill has no open shadow position")
             current_quantity = float(position["quantity"])
+            if action is OrderAction.PROTECT and not math.isclose(
+                delta_quantity,
+                current_quantity,
+                rel_tol=1e-12,
+                abs_tol=1e-12,
+            ):
+                raise ValueError(
+                    "close-position protective fill must equal the full current position"
+                )
             if delta_quantity > current_quantity + 1e-12:
                 raise ValueError("risk-reducing fill exceeds the open shadow position")
             entry_price = float(position["average_entry_price"])
@@ -1065,6 +1693,56 @@ class SqliteEffectStore:
                 if position_side is Side.LONG
                 else (entry_price - fill_price) * delta_quantity
             )
+            allocations = connection.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN action IN (?, ?) THEN initial_risk_cash ELSE 0 END), 0)
+                        AS total_initial_risk,
+                    COALESCE(SUM(CASE WHEN action IN (?, ?) THEN fee_quote ELSE 0 END), 0)
+                        AS total_entry_fee,
+                    COALESCE(SUM(CASE WHEN action IN (?, ?) THEN initial_risk_cash ELSE 0 END), 0)
+                        AS allocated_initial_risk,
+                    COALESCE(SUM(CASE WHEN action IN (?, ?) THEN allocated_entry_fee_quote ELSE 0 END), 0)
+                        AS allocated_entry_fee,
+                    COALESCE(SUM(CASE WHEN action IN (?, ?) AND initial_risk_cash <= 0 THEN 1 ELSE 0 END), 0)
+                        AS incomplete_initial_risk_count
+                FROM shadow_account_fills
+                WHERE position_id = ?
+                """,
+                (
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    OrderAction.REDUCE.value,
+                    OrderAction.PROTECT.value,
+                    OrderAction.REDUCE.value,
+                    OrderAction.PROTECT.value,
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    position_id,
+                ),
+            ).fetchone()
+            remaining_initial_risk = float(allocations["total_initial_risk"]) - float(
+                allocations["allocated_initial_risk"]
+            )
+            remaining_entry_fee = float(allocations["total_entry_fee"]) - float(
+                allocations["allocated_entry_fee"]
+            )
+            allocation_fraction = min(1.0, delta_quantity / current_quantity)
+            allocated_entry_fee_quote = remaining_entry_fee * allocation_fraction
+            net_pnl = realized_pnl - allocated_entry_fee_quote - fee_quote
+            if int(allocations["incomplete_initial_risk_count"]) > 0:
+                # Pre-X4b fills do not contain enough immutable approval detail to
+                # reconstruct strategy R without fabrication. Risk reduction must
+                # still complete; publish NULL net-R until a rehydrated episode.
+                initial_risk_cash = 0.0
+                net_r = None
+            else:
+                initial_risk_cash = remaining_initial_risk * allocation_fraction
+                if not math.isfinite(initial_risk_cash) or initial_risk_cash <= 0:
+                    raise ValueError("closing fill requires positive immutable initial risk")
+                net_r = net_pnl / initial_risk_cash
             remaining = current_quantity - delta_quantity
             if remaining <= 1e-12:
                 connection.execute(
@@ -1080,8 +1758,9 @@ class SqliteEffectStore:
             """
             INSERT INTO shadow_account_fills (
                 event_id, client_order_id, position_id, action, side, quantity,
-                price, realized_pnl, fee_quote, observed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                price, realized_pnl, fee_quote, initial_risk_cash,
+                allocated_entry_fee_quote, net_pnl, net_r, observed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -1093,6 +1772,10 @@ class SqliteEffectStore:
                 fill_price,
                 realized_pnl,
                 fee_quote,
+                initial_risk_cash,
+                allocated_entry_fee_quote,
+                net_pnl,
+                net_r,
                 event.observed_at.isoformat(),
             ),
         )
@@ -1140,6 +1823,34 @@ class SqliteEffectStore:
             projection.last_source_sequence,
             json.dumps(projection.execution_event_digests, separators=(",", ":")),
             json.dumps(projection.protection_event_digests, separators=(",", ":")),
+            json.dumps(projection.active_protection_quantities, separators=(",", ":")),
+            json.dumps(projection.retired_protection_ids, separators=(",", ":")),
+            int(projection.close_position),
+            (
+                None
+                if projection.last_observed_at is None
+                else projection.last_observed_at.isoformat()
+            ),
+        )
+
+    @classmethod
+    def _write_projection(
+        cls,
+        connection: sqlite3.Connection,
+        projection: ExecutionProjection,
+    ) -> None:
+        connection.execute(
+            """
+            UPDATE execution_projections SET
+                requested_quantity = ?, exchange_order_id = ?, status = ?,
+                cumulative_filled_quantity = ?, average_fill_price = ?,
+                protected_quantity = ?, last_source_sequence = ?,
+                execution_event_digests = ?, protection_event_digests = ?,
+                active_protection_quantities = ?, retired_protection_ids = ?,
+                close_position = ?, last_observed_at = ?
+            WHERE client_order_id = ?
+            """,
+            cls._projection_values(projection)[1:] + (projection.client_order_id,),
         )
 
     @staticmethod
@@ -1162,6 +1873,19 @@ class SqliteEffectStore:
             ),
             protection_event_digests=tuple(
                 tuple(item) for item in json.loads(row["protection_event_digests"])
+            ),
+            active_protection_quantities=tuple(
+                (str(item[0]), float(item[1]))
+                for item in json.loads(row["active_protection_quantities"])
+            ),
+            retired_protection_ids=tuple(
+                str(item) for item in json.loads(row["retired_protection_ids"])
+            ),
+            close_position=bool(row["close_position"]),
+            last_observed_at=(
+                None
+                if row["last_observed_at"] is None
+                else datetime.fromisoformat(row["last_observed_at"])
             ),
         )
 
@@ -1248,6 +1972,10 @@ class SqliteEffectStore:
             order.stop_price,
             order.take_profit_price,
             correlation_cluster,
+            order.working_type.value,
+            order.quantity,
+            order.risk_cash,
+            order.parent_client_order_id,
         )
         existing = connection.execute(
             "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
@@ -1255,11 +1983,61 @@ class SqliteEffectStore:
         ).fetchone()
         if existing is None:
             connection.execute(
-                "INSERT INTO execution_order_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                """
+                INSERT INTO execution_order_facts (
+                    client_order_id, scenario_id, leg_id, symbol, position_side,
+                    leverage, order_kind, stop_price, take_profit_price,
+                    correlation_cluster, working_type, order_quantity,
+                    initial_risk_cash, parent_client_order_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 values,
             )
             return
-        actual = tuple(existing[key] for key in existing.keys())
+        actual = tuple(
+            existing[key]
+            for key in (
+                "client_order_id",
+                "scenario_id",
+                "leg_id",
+                "symbol",
+                "position_side",
+                "leverage",
+                "order_kind",
+                "stop_price",
+                "take_profit_price",
+                "correlation_cluster",
+                "working_type",
+                "order_quantity",
+                "initial_risk_cash",
+                "parent_client_order_id",
+            )
+        )
+        if (
+            actual[-3] is None
+            or actual[-2] is None
+            or (actual[-1] is None and order.parent_client_order_id is not None)
+        ):
+            connection.execute(
+                """
+                UPDATE execution_order_facts
+                SET order_quantity = COALESCE(order_quantity, ?),
+                    initial_risk_cash = COALESCE(initial_risk_cash, ?),
+                    parent_client_order_id = COALESCE(parent_client_order_id, ?)
+                WHERE client_order_id = ?
+                """,
+                (
+                    order.quantity,
+                    order.risk_cash,
+                    order.parent_client_order_id,
+                    order.client_order_id,
+                ),
+            )
+            actual = actual[:-3] + (
+                order.quantity,
+                order.risk_cash,
+                order.parent_client_order_id,
+            )
         if actual != values:
             raise ApprovalConflict("execution order facts conflict")
 

@@ -9,8 +9,15 @@ import pytest
 
 import auto_trade.infra.effect_store as effect_store_module
 from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
-from auto_trade.execute.lifecycle import ExecutionStatus, ProtectionEvent
+from auto_trade.execute.models import (
+    ManagementApproval,
+    OrderAction,
+    OrderKind,
+    PositionRef,
+    build_approved_order,
+    build_protective_order,
+)
+from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus, ProtectionEvent
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
@@ -34,6 +41,44 @@ def _ready_authority(effect: SqliteEffectStore, order) -> AuthorityVersionStore:
     state = store.clear()
     assert not state.kill_entries
     return store
+
+
+def _active_stop(store, order, projection, lease):
+    stop = build_protective_order(
+        ManagementApproval(
+            management_approval_id=f"stop-approval:{order.client_order_id}",
+            position_ref=PositionRef(
+                order.scenario_id,
+                order.leg_id,
+                order.symbol,
+                order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=projection.average_fill_price * 0.98,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        projection,
+        client_order_id=f"stop:{order.client_order_id}",
+    )
+    store.prepare_management(stop)
+    store.record_execution(
+        ExecutionEvent(
+            event_id=f"new:{stop.client_order_id}",
+            client_order_id=stop.client_order_id,
+            exchange_order_id=f"exchange:{stop.client_order_id}",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    return stop
 
 
 def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_path) -> None:
@@ -409,11 +454,14 @@ def test_execution_and_protection_projection_survive_restart_and_are_idempotent(
     assert restarted.record_execution(partial, lease) == projection
     assert restarted.total_protection_debt_quantity() == pytest.approx(order.quantity / 2)
 
+    stop = _active_stop(restarted, order, projection, lease)
+    from auto_trade.execute.protection import protection_ack_event
+
     protected = restarted.record_protection(
-        ProtectionEvent(
-            event_id="p1",
-            client_order_id=order.client_order_id,
-            protected_quantity=order.quantity / 2,
+        protection_ack_event(
+            projection,
+            stop,
+            source_sequence=3,
             observed_at=NOW + timedelta(seconds=3),
         ),
         lease,

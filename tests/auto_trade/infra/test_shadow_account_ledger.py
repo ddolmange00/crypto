@@ -1,19 +1,30 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
+from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.execute.models import (
     ManagementApproval,
     OrderAction,
+    OrderKind,
     PositionRef,
+    build_approved_order,
     build_protective_order,
+    build_reduce_order,
 )
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.risk.engine import evaluate_entry_intent
+from auto_trade.risk.models import RiskLimits
+from auto_trade.scenario.models import PriceBand
+from auto_trade.strategy.models import Side
+from tests.auto_trade.entry.test_models_idempotency import _evidence, _scenario
 from tests.auto_trade.execute.test_models_approval import NOW, _order
+from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _portfolio
 
 
 def _lease(path):
@@ -59,6 +70,85 @@ def _protective_close(entry_order, projection, *, stop_price: float):
     )
 
 
+def _entry_order_for_side(side: Side):
+    if side is Side.LONG:
+        return _order()
+    base = _scenario()
+    scenario = replace(
+        base,
+        input_digest="scenario-short-digest",
+        side=Side.SHORT,
+        invalidation=replace(base.invalidation, boundary=105.0),
+        payoff=replace(
+            base.payoff,
+            targets=(
+                replace(
+                    base.payoff.targets[0],
+                    band=PriceBand(89.0, 91.0, 90.0),
+                ),
+            ),
+        ),
+    )
+    intent = build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-short",
+    )
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(side=Side.SHORT),
+        _feasibility(
+            as_of=NOW - timedelta(seconds=1),
+            expires_at=NOW + timedelta(seconds=30),
+        ),
+        _portfolio(as_of=NOW),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    return (
+        build_approved_order(
+            intent=intent,
+            approval=decision.approval,
+            action=OrderAction.ENTRY,
+            order_kind=OrderKind.MARKET,
+            client_order_id="v3-approval-short",
+            quantity=decision.approval.quantity,
+        ),
+        decision,
+    )
+
+
+def _activate_protective(store, order, lease, *, observed_at=NOW + timedelta(seconds=1)):
+    return store.record_execution(
+        ExecutionEvent(
+            event_id=f"new:{order.client_order_id}",
+            client_order_id=order.client_order_id,
+            exchange_order_id=f"shadow:{order.client_order_id}",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=observed_at,
+        ),
+        lease,
+    )
+
+
+def _protective_position(entry_order, *, quantity=None):
+    from auto_trade.execute.shadow import ProtectivePositionSnapshot
+
+    return ProtectivePositionSnapshot(
+        entry_order.scenario_id,
+        entry_order.leg_id,
+        entry_order.symbol,
+        entry_order.side,
+        entry_order.quantity if quantity is None else quantity,
+    )
+
+
 def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_path) -> None:
     path = tmp_path / "account.sqlite3"
     seed = 1_000.0
@@ -79,7 +169,16 @@ def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_p
     stop_price = entry_price * 0.99
     protective = _protective_close(entry_order, entry_projection, stop_price=stop_price)
     store.prepare_management(protective)
-    close_fill = _fill(protective, event_id="account-stop-fill", price=stop_price)
+    protective_projection = _activate_protective(store, protective, lease)
+    close_fill = replace(
+        _fill(
+            protective,
+            event_id="account-stop-fill",
+            price=stop_price,
+            sequence=2,
+        ),
+        exchange_order_id=protective_projection.exchange_order_id,
+    )
     store.record_execution(close_fill, lease)
 
     state = store.read_shadow_account()
@@ -104,3 +203,881 @@ def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_p
         protective.client_order_id
     )
     assert restarted.read_shadow_account() == state
+
+
+def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_path) -> None:
+    from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+
+    path = tmp_path / "net-r.sqlite3"
+    fee_rate = 0.001
+    store = SqliteEffectStore(path, shadow_fee_rate=fee_rate)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_fill = _fill(
+        entry_order,
+        event_id="net-r-entry-fill",
+        price=entry_order.reference_price,
+    )
+    entry_projection = store.record_execution(entry_fill, lease)
+    stop_price = entry_order.reference_price * 0.99
+    protective = _protective_close(entry_order, entry_projection, stop_price=stop_price)
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+
+    events = simulate_protective_triggers(
+        (protective,),
+        PublicTrade(
+            entry_order.symbol,
+            "net-r-stop-trade",
+            stop_price,
+            entry_order.quantity,
+            NOW + timedelta(seconds=2),
+            2,
+        ),
+        projections=(protective_projection,),
+        position=_protective_position(entry_order),
+    )
+    assert len(events) == 1
+    close_projection = store.record_execution(events[0], lease)
+
+    assert close_projection.status is ExecutionStatus.FILLED
+    fills = store.read_shadow_fills()
+    close = next(item for item in fills if item.event_id == events[0].event_id)
+    realized = (stop_price - entry_order.reference_price) * entry_order.quantity
+    entry_fee = entry_order.reference_price * entry_order.quantity * fee_rate
+    exit_fee = stop_price * entry_order.quantity * fee_rate
+    expected_net_r = (realized - entry_fee - exit_fee) / entry_order.risk_cash
+    assert close.initial_risk_cash == pytest.approx(entry_order.risk_cash)
+    assert close.net_pnl == pytest.approx(realized - entry_fee - exit_fee)
+    assert close.net_r == pytest.approx(expected_net_r)
+    assert close.net_r < 0
+
+    before = store.read_shadow_account()
+    assert store.record_execution(events[0], lease) == close_projection
+    assert store.read_shadow_account() == before
+    assert SqliteEffectStore(path, shadow_fee_rate=fee_rate).read_shadow_fills() == fills
+
+
+def test_same_bar_bracket_fill_and_sibling_cancel_commit_atomically(tmp_path) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.protection import protection_ack_event
+    from auto_trade.execute.shadow import PublicCandle, simulate_protective_triggers
+    from auto_trade.observe.models import CandleBar
+
+    path = tmp_path / "atomic-protective-bracket.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="atomic-bracket-entry", price=100.0),
+        lease,
+    )
+    stop = _protective_close(entry_order, entry_projection, stop_price=90.0)
+    take_profit = build_protective_order(
+        ManagementApproval(
+            management_approval_id="atomic-take-profit-approval",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=None,
+            take_profit_price=110.0,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="atomic-take-profit-order",
+    )
+    store.prepare_management(stop)
+    store.prepare_management(take_profit)
+    stop_projection = _activate_protective(
+        store, stop, lease, observed_at=NOW + timedelta(seconds=1)
+    )
+    take_profit_projection = _activate_protective(
+        store, take_profit, lease, observed_at=NOW + timedelta(seconds=1)
+    )
+    protected_parent = store.record_protection(
+        protection_ack_event(
+            entry_projection,
+            stop,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    source = PublicCandle(
+        entry_order.symbol,
+        "atomic-both-touched",
+        CandleBar(
+            open_time=NOW + timedelta(seconds=3),
+            close_time=NOW + timedelta(minutes=1),
+            open=100.0,
+            high=111.0,
+            low=89.0,
+            close=100.0,
+            volume=10.0,
+        ),
+        NOW + timedelta(minutes=1),
+        3,
+    )
+    events = simulate_protective_triggers(
+        (take_profit, stop),
+        source,
+        projections=(take_profit_projection, stop_projection),
+        position=_protective_position(entry_order),
+    )
+    assert [event.status for event in events] == [
+        ExecutionStatus.FILLED,
+        ExecutionStatus.CANCELED,
+    ]
+    assert events[0].client_order_id == stop.client_order_id
+
+    with pytest.raises(ApprovalConflict, match="complete active bracket"):
+        store.record_execution(events[0], lease)
+    assert store.read_projection(stop.client_order_id) == stop_projection
+    assert store.read_projection(take_profit.client_order_id) == take_profit_projection
+    assert store.read_projection(entry_order.client_order_id) == protected_parent
+    assert store.read_shadow_account().open_positions
+
+    bad_events = (events[0], replace(events[1], exchange_order_id="wrong-sibling-id"))
+    with pytest.raises(ValueError, match="exchange order id"):
+        store.record_execution_batch(bad_events, lease)
+    assert store.read_projection(stop.client_order_id) == stop_projection
+    assert store.read_projection(take_profit.client_order_id) == take_profit_projection
+    assert store.read_projection(entry_order.client_order_id) == protected_parent
+    assert store.read_shadow_account().open_positions
+
+    terminal = store.record_execution_batch(events, lease)
+    assert terminal[0].status is ExecutionStatus.FILLED
+    assert terminal[1].status is ExecutionStatus.CANCELED
+    assert store.read_shadow_account().open_positions == ()
+    retired_parent = store.read_projection(entry_order.client_order_id)
+    assert retired_parent.active_protection_quantities == ()
+    assert stop.client_order_id in retired_parent.retired_protection_ids
+
+    restarted = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    assert restarted.record_execution_batch(events, lease) == terminal
+    assert restarted.read_projection(entry_order.client_order_id) == retired_parent
+    assert restarted.read_shadow_account().open_positions == ()
+
+
+def test_canceled_unfilled_stop_produces_durable_protection_loss(tmp_path) -> None:
+    from auto_trade.execute.protection import protection_ack_event
+
+    path = tmp_path / "protection-loss.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="loss-entry-fill", price=entry_order.reference_price),
+        lease,
+    )
+    stop_price = entry_order.reference_price * 0.99
+    protective = _protective_close(entry_order, entry_projection, stop_price=stop_price)
+    store.prepare_management(protective)
+    working = store.record_execution(
+        ExecutionEvent(
+            event_id="loss-stop-new",
+            client_order_id=protective.client_order_id,
+            exchange_order_id="shadow-loss-stop",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    entry_projection = store.record_protection(
+        protection_ack_event(
+            entry_projection,
+            protective,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+    assert entry_projection.protection_debt_quantity == 0.0
+    canceled = store.record_execution(
+        ExecutionEvent(
+            event_id="loss-stop-canceled",
+            client_order_id=protective.client_order_id,
+            exchange_order_id=working.exchange_order_id,
+            status=ExecutionStatus.CANCELED,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=4),
+        ),
+        lease,
+    )
+
+    updated = store.read_projection(entry_order.client_order_id)
+    assert updated.protected_quantity == 0.0
+    assert updated.protection_debt_quantity == pytest.approx(entry_order.quantity)
+    restarted = SqliteEffectStore(path)
+    assert restarted.read_projection(entry_order.client_order_id) == updated
+    assert restarted.total_protection_debt_quantity() == pytest.approx(entry_order.quantity)
+
+
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+@pytest.mark.parametrize("outcome", ("stop", "take_profit"))
+def test_stop_and_take_profit_net_r_are_symmetric_for_long_and_short(
+    tmp_path, side, outcome
+) -> None:
+    from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+
+    path = tmp_path / f"net-r-{side.value}-{outcome}.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _entry_order_for_side(side)
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(
+            entry_order,
+            event_id=f"entry-{side.value}-{outcome}",
+            price=entry_order.reference_price,
+        ),
+        lease,
+    )
+    risk_per_unit = entry_order.risk_cash / entry_order.quantity
+    if outcome == "stop":
+        exit_price = entry_order.stop_price
+        stop_price = exit_price
+        take_profit_price = None
+        expected_net_r = -1.0
+    else:
+        direction = 1.0 if side is Side.LONG else -1.0
+        exit_price = entry_order.reference_price + direction * 2.0 * risk_per_unit
+        stop_price = None
+        take_profit_price = exit_price
+        expected_net_r = 2.0
+    protective = build_protective_order(
+        ManagementApproval(
+            management_approval_id=f"approval-{side.value}-{outcome}",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=take_profit_price,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id=f"protective-{side.value}-{outcome}",
+    )
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+    event = simulate_protective_triggers(
+        (protective,),
+        PublicTrade(
+            entry_order.symbol,
+            f"trigger-{side.value}-{outcome}",
+            exit_price,
+            entry_order.quantity,
+            NOW + timedelta(seconds=2),
+            2,
+        ),
+        projections=(protective_projection,),
+        position=_protective_position(entry_order),
+    )[0]
+
+    store.record_execution(event, lease)
+
+    close = next(
+        item for item in store.read_shadow_fills() if item.event_id == event.event_id
+    )
+    assert close.net_r == pytest.approx(expected_net_r)
+    assert store.read_shadow_account().open_positions == ()
+
+
+def test_mark_price_rejection_persists_working_type_without_account_mutation(
+    tmp_path,
+) -> None:
+    import sqlite3
+
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.models import WorkingType
+    from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+
+    path = tmp_path / "mark-reject.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="mark-entry-fill", price=entry_order.reference_price),
+        lease,
+    )
+    protective = build_protective_order(
+        ManagementApproval(
+            management_approval_id="mark-stop-approval",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=entry_order.stop_price,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="mark-stop-order",
+        working_type=WorkingType.MARK_PRICE,
+    )
+    store.prepare_management(protective)
+    replay = store.prepare_management(protective)
+    assert not replay.acquired
+    protective_projection = store.read_projection(protective.client_order_id)
+    before_account = store.read_shadow_account()
+    before_fills = store.read_shadow_fills()
+
+    with pytest.raises(ApprovalConflict, match="MARK_PRICE"):
+        store.record_execution(
+            _fill(
+                protective,
+                event_id="forged-mark-fill",
+                price=protective.stop_price,
+            ),
+            lease,
+        )
+
+    rejected = simulate_protective_triggers(
+        (protective,),
+        PublicTrade(
+            entry_order.symbol,
+            "contract-through-mark-order",
+            entry_order.stop_price * 0.99,
+            entry_order.quantity,
+            NOW + timedelta(seconds=2),
+            2,
+        ),
+        projections=(protective_projection,),
+        position=_protective_position(entry_order),
+    )[0]
+    projection = store.record_execution(rejected, lease)
+
+    assert projection.status is ExecutionStatus.REJECTED
+    assert store.read_shadow_account() == before_account
+    assert store.read_shadow_fills() == before_fills
+    with sqlite3.connect(path) as connection:
+        persisted = connection.execute(
+            "SELECT working_type FROM execution_order_facts WHERE client_order_id = ?",
+            (protective.client_order_id,),
+        ).fetchone()[0]
+    assert persisted == WorkingType.MARK_PRICE.value
+    assert SqliteEffectStore(path).read_projection(protective.client_order_id) == projection
+
+
+def test_mixed_working_type_bracket_rejects_mark_leg_and_fills_contract_leg(
+    tmp_path,
+) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.models import WorkingType
+    from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+
+    path = tmp_path / "mixed-working-type-bracket.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="mixed-working-entry", price=100.0),
+        lease,
+    )
+    mark_stop = build_protective_order(
+        ManagementApproval(
+            management_approval_id="mixed-mark-stop-approval",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=95.0,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="mixed-mark-stop",
+        working_type=WorkingType.MARK_PRICE,
+    )
+    contract_take_profit = build_protective_order(
+        ManagementApproval(
+            management_approval_id="mixed-contract-tp-approval",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=None,
+            take_profit_price=105.0,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="mixed-contract-tp",
+    )
+    store.prepare_management(mark_stop)
+    store.prepare_management(contract_take_profit)
+    contract_projection = _activate_protective(
+        store,
+        contract_take_profit,
+        lease,
+        observed_at=NOW + timedelta(seconds=1),
+    )
+    events = simulate_protective_triggers(
+        (mark_stop, contract_take_profit),
+        PublicTrade(
+            entry_order.symbol,
+            "mixed-working-trigger",
+            105.0,
+            entry_order.quantity,
+            NOW + timedelta(seconds=2),
+            2,
+        ),
+        projections=(
+            store.read_projection(mark_stop.client_order_id),
+            contract_projection,
+        ),
+        position=_protective_position(entry_order),
+    )
+    assert [(event.client_order_id, event.status) for event in events] == [
+        (contract_take_profit.client_order_id, ExecutionStatus.FILLED),
+        (mark_stop.client_order_id, ExecutionStatus.REJECTED),
+    ]
+
+    with pytest.raises(ApprovalConflict, match="MARK_PRICE"):
+        store.record_execution_batch((events[0],), lease)
+    store.record_execution_batch(events, lease)
+
+    assert store.read_projection(contract_take_profit.client_order_id).status is ExecutionStatus.FILLED
+    assert store.read_projection(mark_stop.client_order_id).status is ExecutionStatus.REJECTED
+    assert store.read_shadow_account().open_positions == ()
+
+
+def test_protection_ack_rejects_cross_position_order_facts(tmp_path) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.protection import protection_ack_event
+
+    path = tmp_path / "cross-position-protection.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="cross-position-entry", price=entry_order.reference_price),
+        lease,
+    )
+    wrong_position_stop = build_protective_order(
+        ManagementApproval(
+            management_approval_id="cross-position-stop-approval",
+            position_ref=PositionRef(
+                "different-scenario",
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=entry_order.reference_price * 0.99,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="cross-position-stop",
+    )
+    store.prepare_management(wrong_position_stop)
+
+    with pytest.raises(ApprovalConflict, match="position identity"):
+        store.record_protection(
+            protection_ack_event(
+                entry_projection,
+                wrong_position_stop,
+                source_sequence=2,
+                observed_at=NOW + timedelta(seconds=2),
+            ),
+            lease,
+        )
+
+
+def test_protective_execution_rejects_parent_position_identity_mismatch(
+    tmp_path,
+) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+
+    path = tmp_path / "cross-parent-execution.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    long_order, long_decision = _order()
+    short_order, short_decision = _entry_order_for_side(Side.SHORT)
+    store.prepare(long_order, long_decision.reservation)
+    store.prepare(
+        short_order,
+        replace(
+            short_decision.reservation,
+            group_id="reserve-scenario-short-cross-parent",
+            correlation_cluster="cluster-short-cross-parent",
+        ),
+    )
+    lease = _lease(path)
+    long_projection = store.record_execution(
+        _fill(long_order, event_id="cross-parent-long-entry", price=100.0),
+        lease,
+    )
+    store.record_execution(
+        _fill(short_order, event_id="cross-parent-short-entry", price=100.0),
+        lease,
+    )
+    wrong_parent_stop = build_protective_order(
+        ManagementApproval(
+            management_approval_id="cross-parent-stop-approval",
+            position_ref=PositionRef(
+                short_order.scenario_id,
+                short_order.leg_id,
+                short_order.symbol,
+                short_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=105.0,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        long_projection,
+        client_order_id="cross-parent-stop",
+    )
+    store.prepare_management(wrong_parent_stop)
+    prepared = store.read_projection(wrong_parent_stop.client_order_id)
+    before_account = store.read_shadow_account()
+
+    with pytest.raises(ApprovalConflict, match="position identity"):
+        _activate_protective(
+            store,
+            wrong_parent_stop,
+            lease,
+            observed_at=NOW + timedelta(seconds=2),
+        )
+
+    assert store.read_projection(wrong_parent_stop.client_order_id) == prepared
+    assert store.read_shadow_account() == before_account
+
+
+def test_store_rejects_forged_take_profit_as_stop_protection_credit(tmp_path) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.lifecycle import ProtectionEvent, ProtectionEventKind
+
+    path = tmp_path / "forged-tp-protection.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="forged-tp-entry", price=entry_order.reference_price),
+        lease,
+    )
+    take_profit = build_protective_order(
+        ManagementApproval(
+            management_approval_id="forged-tp-approval",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=None,
+            take_profit_price=entry_order.reference_price * 1.01,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="forged-tp-order",
+    )
+    store.prepare_management(take_profit)
+    forged = ProtectionEvent(
+        event_id="forged-tp-ack",
+        client_order_id=entry_order.client_order_id,
+        protective_client_order_id=take_profit.client_order_id,
+        kind=ProtectionEventKind.ACKNOWLEDGED,
+        protected_quantity=take_profit.quantity,
+        observed_at=NOW + timedelta(seconds=2),
+    )
+
+    with pytest.raises(ApprovalConflict, match="stop-side"):
+        store.record_protection(forged, lease)
+
+
+def test_store_rejects_protection_credit_without_durable_stop_identity(tmp_path) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.lifecycle import ProtectionEvent
+
+    path = tmp_path / "missing-stop-identity.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    store.record_execution(
+        _fill(entry_order, event_id="missing-stop-entry", price=entry_order.reference_price),
+        lease,
+    )
+
+    with pytest.raises(ApprovalConflict, match="durable stop identity"):
+        store.record_protection(
+            ProtectionEvent(
+                event_id="missing-stop-ack",
+                client_order_id=entry_order.client_order_id,
+                protected_quantity=entry_order.quantity,
+                observed_at=NOW + timedelta(seconds=2),
+            ),
+            lease,
+        )
+
+
+def test_store_requires_new_stop_before_protection_ack(tmp_path) -> None:
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execute.protection import protection_ack_event
+
+    path = tmp_path / "prepared-stop-ack.sqlite3"
+    store = SqliteEffectStore(path)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="prepared-stop-entry", price=entry_order.reference_price),
+        lease,
+    )
+    protective = _protective_close(
+        entry_order,
+        entry_projection,
+        stop_price=entry_order.reference_price * 0.99,
+    )
+    store.prepare_management(protective)
+    ack = protection_ack_event(
+        entry_projection,
+        protective,
+        source_sequence=2,
+        observed_at=NOW + timedelta(seconds=2),
+    )
+
+    with pytest.raises(ApprovalConflict, match="active NEW stop"):
+        store.record_protection(ack, lease)
+
+    _activate_protective(store, protective, lease)
+    updated = store.record_protection(ack, lease)
+    assert updated.protection_debt_quantity == 0.0
+
+
+def test_close_position_stop_after_reduce_closes_current_quantity_and_records_net_r(
+    tmp_path,
+) -> None:
+    from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+
+    path = tmp_path / "close-position-after-reduce.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="reduce-first-entry", price=entry_order.reference_price),
+        lease,
+    )
+    protective = _protective_close(
+        entry_order,
+        entry_projection,
+        stop_price=entry_order.reference_price * 0.99,
+    )
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+    reduce_quantity = entry_order.quantity * 0.4
+    reduce_order = build_reduce_order(
+        ManagementApproval(
+            management_approval_id="reduce-before-stop-approval",
+            position_ref=PositionRef(
+                entry_order.scenario_id,
+                entry_order.leg_id,
+                entry_order.symbol,
+                entry_order.side,
+            ),
+            action=OrderAction.REDUCE,
+            quantity=reduce_quantity,
+            close_position=False,
+            stop_price=None,
+            take_profit_price=None,
+            issued_at=NOW,
+            expires_at=NOW + timedelta(minutes=5),
+        ),
+        entry_projection,
+        client_order_id="reduce-before-stop-order",
+    )
+    store.prepare_management(reduce_order)
+    store.record_execution(
+        _fill(
+            reduce_order,
+            event_id="reduce-before-stop-fill",
+            price=entry_order.reference_price,
+        ),
+        lease,
+    )
+    remaining = entry_order.quantity - reduce_quantity
+    stop_event = simulate_protective_triggers(
+        (protective,),
+        PublicTrade(
+            entry_order.symbol,
+            "stop-after-reduce",
+            protective.stop_price,
+            remaining,
+            NOW + timedelta(seconds=2),
+            99,
+        ),
+        projections=(protective_projection,),
+        position=_protective_position(entry_order, quantity=remaining),
+    )[0]
+
+    closed = store.record_execution(stop_event, lease)
+
+    assert closed.cumulative_filled_quantity == pytest.approx(remaining)
+    assert store.read_shadow_account().open_positions == ()
+    stop_fill = next(
+        fill for fill in store.read_shadow_fills() if fill.event_id == stop_event.event_id
+    )
+    assert stop_fill.quantity == pytest.approx(remaining)
+    assert stop_fill.net_r is not None and stop_fill.net_r < 0
+
+
+def test_store_rejects_stale_low_close_position_snapshot_without_partial_close(
+    tmp_path,
+) -> None:
+    from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+
+    path = tmp_path / "stale-close-position.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="stale-close-entry", price=entry_order.reference_price),
+        lease,
+    )
+    protective = _protective_close(
+        entry_order,
+        entry_projection,
+        stop_price=entry_order.reference_price * 0.99,
+    )
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+    source = PublicTrade(
+        entry_order.symbol,
+        "stale-close-trigger",
+        protective.stop_price,
+        entry_order.quantity,
+        NOW + timedelta(seconds=2),
+        2,
+    )
+    stale_event = simulate_protective_triggers(
+        (protective,),
+        source,
+        projections=(protective_projection,),
+        position=_protective_position(
+            entry_order,
+            quantity=entry_order.quantity * 0.6,
+        ),
+    )[0]
+
+    with pytest.raises(ValueError, match="full current position"):
+        store.record_execution(stale_event, lease)
+    assert store.read_projection(protective.client_order_id) == protective_projection
+    assert store.read_shadow_account().open_positions[0].quantity == pytest.approx(
+        entry_order.quantity
+    )
+
+    exact_event = simulate_protective_triggers(
+        (protective,),
+        source,
+        projections=(protective_projection,),
+        position=_protective_position(entry_order),
+    )[0]
+    store.record_execution(exact_event, lease)
+    assert store.read_shadow_account().open_positions == ()
+
+
+def test_legacy_open_position_without_immutable_risk_still_closes_with_null_net_r(
+    tmp_path,
+) -> None:
+    import sqlite3
+
+    path = tmp_path / "legacy-risk-unavailable.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="legacy-risk-entry", price=entry_order.reference_price),
+        lease,
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE shadow_account_fills SET initial_risk_cash = 0 WHERE event_id = ?",
+            ("legacy-risk-entry",),
+        )
+    protective = _protective_close(
+        entry_order,
+        entry_projection,
+        stop_price=entry_order.reference_price * 0.99,
+    )
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+
+    closed = store.record_execution(
+        replace(
+            _fill(
+                protective,
+                event_id="legacy-risk-stop",
+                price=protective.stop_price,
+                sequence=2,
+            ),
+            exchange_order_id=protective_projection.exchange_order_id,
+        ),
+        lease,
+    )
+
+    assert closed.status is ExecutionStatus.FILLED
+    assert store.read_shadow_account().open_positions == ()
+    close_fill = next(
+        fill for fill in store.read_shadow_fills() if fill.event_id == "legacy-risk-stop"
+    )
+    assert close_fill.net_pnl is not None
+    assert close_fill.initial_risk_cash == 0.0
+    assert close_fill.net_r is None

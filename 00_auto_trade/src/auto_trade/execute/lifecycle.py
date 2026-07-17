@@ -22,6 +22,12 @@ class ExecutionStatus(str, Enum):
     EXPIRED = "expired"
 
 
+class ProtectionEventKind(str, Enum):
+    ACKNOWLEDGED = "acknowledged"
+    LOST = "lost"
+    CONSUMED = "consumed"
+
+
 _TERMINAL = frozenset(
     {
         ExecutionStatus.FILLED,
@@ -153,12 +159,24 @@ class ProtectionEvent:
     client_order_id: str
     protected_quantity: float
     observed_at: datetime
+    protective_client_order_id: Optional[str] = None
+    kind: ProtectionEventKind = ProtectionEventKind.ACKNOWLEDGED
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "event_id", _text(self.event_id, "event_id"))
         object.__setattr__(
             self, "client_order_id", _text(self.client_order_id, "client_order_id")
         )
+        protective_client_order_id = self.protective_client_order_id
+        if protective_client_order_id is None:
+            protective_client_order_id = f"legacy:{self.event_id}"
+        object.__setattr__(
+            self,
+            "protective_client_order_id",
+            _text(protective_client_order_id, "protective_client_order_id"),
+        )
+        if not isinstance(self.kind, ProtectionEventKind):
+            raise ValueError("protection event kind must be a ProtectionEventKind")
         if not math.isfinite(self.protected_quantity) or self.protected_quantity < 0:
             raise ValueError("protected quantity must be finite and non-negative")
         _aware(self.observed_at, "observed_at")
@@ -169,6 +187,8 @@ class ProtectionEvent:
             {
                 "event_id": self.event_id,
                 "client_order_id": self.client_order_id,
+                "protective_client_order_id": self.protective_client_order_id,
+                "kind": self.kind.value,
                 "protected_quantity": self.protected_quantity,
                 "observed_at": self.observed_at.isoformat(),
             }
@@ -187,12 +207,24 @@ class ExecutionProjection:
     last_source_sequence: int
     execution_event_digests: Tuple[Tuple[str, str], ...]
     protection_event_digests: Tuple[Tuple[str, str], ...]
+    active_protection_quantities: Tuple[Tuple[str, float], ...] = ()
+    retired_protection_ids: Tuple[str, ...] = ()
+    close_position: bool = False
+    last_observed_at: Optional[datetime] = None
 
     @classmethod
-    def new(cls, client_order_id: str, *, requested_quantity: float) -> "ExecutionProjection":
+    def new(
+        cls,
+        client_order_id: str,
+        *,
+        requested_quantity: float,
+        close_position: bool = False,
+    ) -> "ExecutionProjection":
         order_id = _text(client_order_id, "client_order_id")
         if not math.isfinite(requested_quantity) or requested_quantity <= 0:
             raise ValueError("requested quantity must be finite and positive")
+        if not isinstance(close_position, bool):
+            raise ValueError("close_position must be boolean")
         return cls(
             client_order_id=order_id,
             requested_quantity=requested_quantity,
@@ -204,6 +236,10 @@ class ExecutionProjection:
             last_source_sequence=0,
             execution_event_digests=(),
             protection_event_digests=(),
+            active_protection_quantities=(),
+            retired_protection_ids=(),
+            close_position=close_position,
+            last_observed_at=None,
         )
 
     @property
@@ -258,9 +294,17 @@ def apply_execution_event(
         raise ValueError("illegal execution transition")
     if event.source_sequence <= projection.last_source_sequence:
         raise ValueError("source sequence must increase")
+    if (
+        projection.last_observed_at is not None
+        and event.observed_at < projection.last_observed_at
+    ):
+        raise ValueError("observed_at cannot regress")
     if event.cumulative_filled_quantity < projection.cumulative_filled_quantity:
         raise ValueError("cumulative fill cannot regress")
-    if event.cumulative_filled_quantity > projection.requested_quantity:
+    if (
+        not projection.close_position
+        and event.cumulative_filled_quantity > projection.requested_quantity
+    ):
         raise ValueError("cumulative fill cannot exceed requested quantity")
     if (
         projection.exchange_order_id is not None
@@ -268,13 +312,23 @@ def apply_execution_event(
         and event.exchange_order_id != projection.exchange_order_id
     ):
         raise ValueError("exchange order id cannot change")
-    if event.status is ExecutionStatus.FILLED and not math.isclose(
-        event.cumulative_filled_quantity,
-        projection.requested_quantity,
-        rel_tol=1e-12,
-        abs_tol=1e-12,
+    if (
+        event.status is ExecutionStatus.FILLED
+        and not projection.close_position
+        and not math.isclose(
+            event.cumulative_filled_quantity,
+            projection.requested_quantity,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
     ):
         raise ValueError("FILLED requires the full requested quantity")
+    if (
+        event.status is ExecutionStatus.FILLED
+        and projection.close_position
+        and event.cumulative_filled_quantity <= 0
+    ):
+        raise ValueError("close-position FILLED requires a positive filled quantity")
     if event.status is ExecutionStatus.PARTIALLY_FILLED and not (
         0 < event.cumulative_filled_quantity < projection.requested_quantity
     ):
@@ -287,6 +341,7 @@ def apply_execution_event(
         cumulative_filled_quantity=event.cumulative_filled_quantity,
         average_fill_price=event.average_fill_price,
         last_source_sequence=event.source_sequence,
+        last_observed_at=event.observed_at,
         execution_event_digests=projection.execution_event_digests
         + ((event.event_id, event.digest),),
     )
@@ -302,13 +357,37 @@ def apply_protection_event(
         projection.protection_event_digests, event.event_id, event.digest
     ):
         return projection
-    if event.protected_quantity < projection.protected_quantity:
-        raise ValueError("protected quantity cannot regress")
-    if event.protected_quantity > projection.cumulative_filled_quantity:
+    if (
+        event.kind is ProtectionEventKind.ACKNOWLEDGED
+        and event.protected_quantity > projection.cumulative_filled_quantity
+    ):
         raise ValueError("protected quantity cannot exceed filled quantity")
+    active = dict(projection.active_protection_quantities)
+    retired = set(projection.retired_protection_ids)
+    protective_id = event.protective_client_order_id
+    if protective_id is None:  # normalized by ProtectionEvent.__post_init__
+        raise RuntimeError("protective client order id is unavailable")
+    if event.kind is ProtectionEventKind.ACKNOWLEDGED:
+        if protective_id in retired:
+            raise ValueError("retired protection identity cannot be acknowledged")
+        existing_quantity = active.get(protective_id)
+        if existing_quantity is not None and existing_quantity != event.protected_quantity:
+            raise ValueError("protective order quantity cannot change")
+        active[protective_id] = event.protected_quantity
+    else:
+        existing_quantity = active.get(protective_id)
+        if existing_quantity is None:
+            raise ValueError("lost protection is not active")
+        if existing_quantity != event.protected_quantity:
+            raise ValueError("lost protection quantity mismatch")
+        del active[protective_id]
+        retired.add(protective_id)
+    active_items = tuple(sorted(active.items()))
     return replace(
         projection,
-        protected_quantity=event.protected_quantity,
+        protected_quantity=max(active.values(), default=0.0),
         protection_event_digests=projection.protection_event_digests
         + ((event.event_id, event.digest),),
+        active_protection_quantities=active_items,
+        retired_protection_ids=tuple(sorted(retired)),
     )

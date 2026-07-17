@@ -154,15 +154,6 @@ def test_filled_protective_projection_creates_no_protection_debt(tmp_path) -> No
         ),
         lease,
     )
-    store.record_protection(
-        import_module("auto_trade.execute.lifecycle").ProtectionEvent(
-            event_id="entry-protection-ack",
-            client_order_id=entry_order.client_order_id,
-            protected_quantity=entry_order.quantity,
-            observed_at=NOW + timedelta(seconds=2),
-        ),
-        lease,
-    )
     models = import_module("auto_trade.execute.models")
     order = models.build_protective_order(
         models.ManagementApproval(
@@ -185,6 +176,30 @@ def test_filled_protective_projection_creates_no_protection_debt(tmp_path) -> No
         client_order_id="protect-fill-order",
     )
     store.prepare_management(order)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="protect-fill-new",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-protect-1",
+            status=ExecutionStatus.NEW,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    from auto_trade.execute.protection import protection_ack_event
+
+    store.record_protection(
+        protection_ack_event(
+            entry_projection,
+            order,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
 
     projection = store.record_execution(
         ExecutionEvent(
@@ -194,14 +209,17 @@ def test_filled_protective_projection_creates_no_protection_debt(tmp_path) -> No
             status=ExecutionStatus.FILLED,
             cumulative_filled_quantity=order.quantity,
             average_fill_price=order.stop_price,
-            source_sequence=1,
-            observed_at=NOW + timedelta(seconds=3),
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=4),
         ),
         lease,
     )
 
     assert projection.cumulative_filled_quantity == order.quantity
     assert store.total_protection_debt_quantity() == 0.0
+    entry_after_close = store.read_projection(entry_order.client_order_id)
+    assert entry_after_close.active_protection_quantities == ()
+    assert order.client_order_id in entry_after_close.retired_protection_ids
 
 
 def test_management_prepare_consumes_no_risk_cap(tmp_path) -> None:
@@ -501,3 +519,162 @@ def test_legacy_not_null_schema_migrates_for_management_lane(tmp_path) -> None:
         ).fetchone()
     assert notnull["reservation_id"] == 0
     assert legacy_row == ("order-legacy", "res-legacy")
+
+
+def test_legacy_contract_protective_without_parent_fails_closed(tmp_path) -> None:
+    models = import_module("auto_trade.execute.models")
+    path = tmp_path / "legacy-protective-digest.sqlite3"
+    order = _protective_order()
+    store = SqliteEffectStore(path)
+    store.prepare_management(order)
+    legacy_digest = models.legacy_contract_payload_digest(order)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_approvals SET payload_digest = ? WHERE approval_id = ?",
+            (legacy_digest, order.approval_id),
+        )
+        connection.execute(
+            "UPDATE effect_outbox SET payload_digest = ?, action = NULL "
+            "WHERE approval_id = ?",
+            (legacy_digest, order.approval_id),
+        )
+        connection.execute(
+            "UPDATE execution_projections SET close_position = 0 "
+            "WHERE client_order_id = ?",
+            (order.client_order_id,),
+        )
+        connection.execute(
+            "UPDATE execution_order_facts SET parent_client_order_id = NULL "
+            "WHERE client_order_id = ?",
+            (order.client_order_id,),
+        )
+
+    with pytest.raises(ApprovalConflict, match="parent binding is unavailable"):
+        SqliteEffectStore(path).prepare_management(order)
+
+    with sqlite3.connect(path) as connection:
+        approval_digest = connection.execute(
+            "SELECT payload_digest FROM effect_approvals WHERE approval_id = ?",
+            (order.approval_id,),
+        ).fetchone()[0]
+        outbox_digest = connection.execute(
+            "SELECT payload_digest FROM effect_outbox WHERE approval_id = ?",
+            (order.approval_id,),
+        ).fetchone()[0]
+        parent_id = connection.execute(
+            "SELECT parent_client_order_id FROM execution_order_facts "
+            "WHERE client_order_id = ?",
+            (order.client_order_id,),
+        ).fetchone()[0]
+    assert approval_digest == outbox_digest == legacy_digest
+    assert parent_id is None
+
+
+def test_legacy_contract_digest_upgrades_only_with_durable_parent_binding(
+    tmp_path,
+) -> None:
+    models = import_module("auto_trade.execute.models")
+    path = tmp_path / "legacy-protective-bound.sqlite3"
+    order = _protective_order()
+    store = SqliteEffectStore(path)
+    store.prepare_management(order)
+    legacy_digest = models.legacy_contract_payload_digest(order)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_approvals SET payload_digest = ? WHERE approval_id = ?",
+            (legacy_digest, order.approval_id),
+        )
+        connection.execute(
+            "UPDATE effect_outbox SET payload_digest = ?, action = NULL "
+            "WHERE approval_id = ?",
+            (legacy_digest, order.approval_id),
+        )
+        connection.execute(
+            "UPDATE execution_projections SET close_position = 0 "
+            "WHERE client_order_id = ?",
+            (order.client_order_id,),
+        )
+
+    replay = SqliteEffectStore(path).prepare_management(order)
+
+    assert replay == type(replay)(False, EffectState.READY, "replay")
+    with sqlite3.connect(path) as connection:
+        digests = connection.execute(
+            """
+            SELECT a.payload_digest, o.payload_digest
+            FROM effect_approvals a
+            JOIN effect_outbox o ON o.approval_id = a.approval_id
+            WHERE a.approval_id = ?
+            """,
+            (order.approval_id,),
+        ).fetchone()
+    assert digests == (order.payload_digest, order.payload_digest)
+    assert SqliteEffectStore(path).read_projection(order.client_order_id).close_position
+
+
+def test_legacy_protect_projection_backfills_close_position_but_not_activation(
+    tmp_path,
+) -> None:
+    path = tmp_path / "legacy-protect-projection.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE effect_outbox (
+                effect_id TEXT PRIMARY KEY,
+                approval_id TEXT NOT NULL UNIQUE,
+                client_order_id TEXT NOT NULL UNIQUE,
+                payload_digest TEXT NOT NULL,
+                state TEXT NOT NULL,
+                owner_fencing_token INTEGER,
+                claimed_at TEXT,
+                action TEXT,
+                reason TEXT NOT NULL
+            );
+            CREATE TABLE execution_projections (
+                client_order_id TEXT PRIMARY KEY,
+                requested_quantity REAL NOT NULL,
+                exchange_order_id TEXT,
+                status TEXT NOT NULL,
+                cumulative_filled_quantity REAL NOT NULL,
+                average_fill_price REAL,
+                protected_quantity REAL NOT NULL,
+                last_source_sequence INTEGER NOT NULL,
+                execution_event_digests TEXT NOT NULL,
+                protection_event_digests TEXT NOT NULL
+            );
+            """
+        )
+        connection.execute(
+            "INSERT INTO effect_outbox VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-effect",
+                "legacy-approval",
+                "legacy-protect-order",
+                "legacy-digest",
+                "ready",
+                None,
+                None,
+                OrderAction.PROTECT.value,
+                "ready",
+            ),
+        )
+        connection.execute(
+            "INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-protect-order",
+                1.0,
+                "legacy-exchange-order",
+                ExecutionStatus.NEW.value,
+                0.0,
+                None,
+                0.0,
+                1,
+                "[]",
+                "[]",
+            ),
+        )
+
+    projection = SqliteEffectStore(path).read_projection("legacy-protect-order")
+
+    assert projection.close_position
+    assert projection.last_observed_at is None

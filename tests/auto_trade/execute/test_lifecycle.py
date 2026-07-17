@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -143,3 +144,105 @@ def test_cancel_then_late_fill_is_adopted_but_status_regression_is_rejected() ->
             projection,
             event("e3", ExecutionStatus.NEW, 0.4, sequence=3),
         )
+
+
+def test_protection_loss_is_scoped_to_the_canceled_stop_identity() -> None:
+    import auto_trade.execute.lifecycle as lifecycle
+
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    projection = apply_execution_event(
+        projection,
+        event("fill-1", ExecutionStatus.PARTIALLY_FILLED, 0.4, sequence=1),
+    )
+    projection = apply_protection_event(
+        projection,
+        ProtectionEvent(
+            event_id="protect-a-ack",
+            client_order_id="v3-order-1",
+            protective_client_order_id="protect-a",
+            kind=lifecycle.ProtectionEventKind.ACKNOWLEDGED,
+            protected_quantity=0.4,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+    )
+    projection = apply_execution_event(
+        projection,
+        event("fill-2", ExecutionStatus.FILLED, 1.0, sequence=3),
+    )
+    projection = apply_protection_event(
+        projection,
+        ProtectionEvent(
+            event_id="protect-b-ack",
+            client_order_id="v3-order-1",
+            protective_client_order_id="protect-b",
+            kind=lifecycle.ProtectionEventKind.ACKNOWLEDGED,
+            protected_quantity=1.0,
+            observed_at=NOW + timedelta(seconds=4),
+        ),
+    )
+    assert projection.protected_quantity == 1.0
+
+    projection = apply_protection_event(
+        projection,
+        ProtectionEvent(
+            event_id="protect-b-lost",
+            client_order_id="v3-order-1",
+            protective_client_order_id="protect-b",
+            kind=lifecycle.ProtectionEventKind.LOST,
+            protected_quantity=1.0,
+            observed_at=NOW + timedelta(seconds=5),
+        ),
+    )
+    assert projection.protected_quantity == 0.4
+    assert projection.protection_debt_quantity == 0.6
+
+    projection = apply_protection_event(
+        projection,
+        ProtectionEvent(
+            event_id="protect-a-lost",
+            client_order_id="v3-order-1",
+            protective_client_order_id="protect-a",
+            kind=lifecycle.ProtectionEventKind.LOST,
+            protected_quantity=0.4,
+            observed_at=NOW + timedelta(seconds=6),
+        ),
+    )
+    assert projection.protected_quantity == 0.0
+    assert projection.protection_debt_quantity == 1.0
+
+
+def test_lost_stop_identity_is_tombstoned_against_delayed_ack() -> None:
+    import auto_trade.execute.lifecycle as lifecycle
+
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    projection = apply_execution_event(
+        projection,
+        event("fill-1", ExecutionStatus.FILLED, 1.0, sequence=1),
+    )
+    ack = ProtectionEvent(
+        event_id="protect-a-ack",
+        client_order_id="v3-order-1",
+        protective_client_order_id="protect-a",
+        kind=lifecycle.ProtectionEventKind.ACKNOWLEDGED,
+        protected_quantity=1.0,
+        observed_at=NOW + timedelta(seconds=2),
+    )
+    projection = apply_protection_event(projection, ack)
+    projection = apply_protection_event(
+        projection,
+        ProtectionEvent(
+            event_id="protect-a-lost",
+            client_order_id="v3-order-1",
+            protective_client_order_id="protect-a",
+            kind=lifecycle.ProtectionEventKind.LOST,
+            protected_quantity=1.0,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="retired"):
+        apply_protection_event(
+            projection,
+            replace(ack, event_id="protect-a-delayed-ack"),
+        )
+    assert projection.protection_debt_quantity == 1.0

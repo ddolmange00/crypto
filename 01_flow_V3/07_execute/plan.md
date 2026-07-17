@@ -236,3 +236,10 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 5. **[S0-uncertain lock] 원장·shadow_account_fills = live-only**: replay/학습 재사용 금지(재사용 시 observed_at≤watermark 필터 선행 필수) — 코드 주석+이 문서 lock.
 6. **[S2] `PortfolioSnapshotPort.current` = checkpoint-on-read**(durable mutation+단조 watermark) docstring 명시 — 단일 소비자·단조 호출 전제.
 defer: PROTECT-after-partial 수량 계약(08 TIGHTEN/배선 슬라이스 — plan_protection 잔여수량 기준 확장) · scenario_id 에피소드 유일성 · 비원자 version read(배선 시 churn 관측).
+
+### X4b 트리거 가격 기준 판정 (2026-07-17 lead — codex STOP 해소)
+- **주문별 immutable `working_type ∈ {CONTRACT_PRICE, MARK_PRICE}` 계약 신설**(Binance USDT-M workingType 충실 — 구조확정 4 "실환경과 똑같이"). 기본 = `CONTRACT_PRICE`(Binance 기본값 동일·현 배선 데이터=trade/candle).
+- `MARK_PRICE` 주문은 mark 스트림 시뮬 배선 전까지 **시뮬 거부(fail-closed)** — 조용히 contract로 대체 금지(silent substitution = 검증 오염). mark 배선 시 별도 슬라이스에서 지원.
+- same-bar 모호성 = stop-first(보수) 확정. gap-through = through price 체결(보수) 확정.
+- **(검수 확정 2026-07-17) TP 체결가 = trigger clamp**: 양 렌즈 수렴 — TP 갭/아웃라이어 프린트의 through 체결은 유리 편향(net-R 상향 → 졸업 게이트 낙관 오염). stop=through(불리=보수) 유지, **TP=trigger 고정**(windfall 선취 금지 — 실측에서 나타나면 보너스이지 시뮬이 미리 계상 금지). §X4b "gap-through=보수" 문구는 stop 한정으로 정정.
+- **X9 배선 필수 계약(latent lock)**: ①ProtectivePositionSnapshot = durable positions fold와 동일 트랜잭션 유도(수량 이중 진실원 — 동시 reduce 시 청산 소실 방지) ②MARK_PRICE 실트리거는 mark 스트림 배선 슬라이스에서(첫 틱 REJECTED terminal 잔존 — 현 생산자 0이라 무해) ③부분보호(08 TIGHTEN) 도입 시 protected=max(active) 집계 재설계(sum 아님 — 과소집계 phantom debt 방지).

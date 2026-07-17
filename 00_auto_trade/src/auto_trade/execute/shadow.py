@@ -2,11 +2,116 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Tuple
 
+from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionProjection, ExecutionStatus
+from auto_trade.execute.models import ApprovedOrder, OrderAction, OrderKind, WorkingType
+from auto_trade.observe.models import CandleBar, validate_closed_candles
 from auto_trade.strategy.models import Side
+
+
+_PROTECTIVE_TRIGGER_MODEL_VERSION = "protective-trigger-v1"
+
+
+def _text(value: str, name: str) -> str:
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{name} must be non-empty")
+    return normalized
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _source_sequence(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("source_sequence must be a positive integer")
+    return value
+
+
+@dataclass(frozen=True)
+class PublicTrade:
+    symbol: str
+    trade_id: str
+    price: float
+    quantity: float
+    event_time: datetime
+    source_sequence: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        object.__setattr__(self, "trade_id", _text(self.trade_id, "trade_id"))
+        if not math.isfinite(self.price) or self.price <= 0:
+            raise ValueError("trade price must be finite and positive")
+        if not math.isfinite(self.quantity) or self.quantity <= 0:
+            raise ValueError("trade quantity must be finite and positive")
+        _aware(self.event_time, "event_time")
+        _source_sequence(self.source_sequence)
+
+    @property
+    def source_id(self) -> str:
+        return f"trade:{self.trade_id}"
+
+    @property
+    def observed_at(self) -> datetime:
+        return self.event_time
+
+
+@dataclass(frozen=True)
+class PublicCandle:
+    symbol: str
+    source_frame_id: str
+    candle: CandleBar
+    coherent_watermark: datetime
+    source_sequence: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        object.__setattr__(
+            self,
+            "source_frame_id",
+            _text(self.source_frame_id, "source_frame_id"),
+        )
+        if not isinstance(self.candle, CandleBar):
+            raise ValueError("candle must be a CandleBar")
+        _aware(self.coherent_watermark, "coherent_watermark")
+        validate_closed_candles((self.candle,), watermark=self.coherent_watermark)
+        _source_sequence(self.source_sequence)
+
+    @property
+    def source_id(self) -> str:
+        return (
+            f"candle:{self.source_frame_id}:{self.candle.open_time.isoformat()}:"
+            f"{self.candle.close_time.isoformat()}"
+        )
+
+    @property
+    def observed_at(self) -> datetime:
+        return self.candle.close_time
+
+
+@dataclass(frozen=True)
+class ProtectivePositionSnapshot:
+    scenario_id: str
+    leg_id: str
+    symbol: str
+    side: Side
+    quantity: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "scenario_id", _text(self.scenario_id, "scenario_id"))
+        object.__setattr__(self, "leg_id", _text(self.leg_id, "leg_id"))
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        if not isinstance(self.side, Side):
+            raise ValueError("position side must be LONG or SHORT")
+        if not math.isfinite(self.quantity) or self.quantity <= 0:
+            raise ValueError("position quantity must be finite and positive")
 
 
 @dataclass(frozen=True)
@@ -123,9 +228,251 @@ def simulate_aggressive_fill(
     )
 
 
+def _position_side(order: ApprovedOrder) -> Side:
+    return Side.SHORT if order.side is Side.LONG else Side.LONG
+
+
+def _trigger_fill_price(
+    order: ApprovedOrder,
+    source: PublicTrade | PublicCandle,
+) -> float | None:
+    if order.order_kind is OrderKind.STOP_MARKET:
+        trigger_price = order.stop_price
+    elif order.order_kind is OrderKind.TAKE_PROFIT_MARKET:
+        trigger_price = order.take_profit_price
+    else:
+        raise ValueError("protective trigger simulator requires STOP/TP market orders")
+    if trigger_price is None:
+        raise ValueError("protective trigger price is unavailable")
+
+    sell_close = order.side is Side.SHORT
+    stop = order.order_kind is OrderKind.STOP_MARKET
+    triggers_below = (stop and sell_close) or (not stop and not sell_close)
+    if isinstance(source, PublicTrade):
+        crossed = source.price <= trigger_price if triggers_below else source.price >= trigger_price
+        if not crossed:
+            return None
+        # Stops keep the through price (worse fill = conservative). A TP gap
+        # or outlier print through the target would fill BETTER than the
+        # target — crediting that windfall inflates net-R and contaminates
+        # cell graduation, so TP fills clamp to the trigger price.
+        return source.price if stop else trigger_price
+
+    candle = source.candle
+    crossed = candle.low <= trigger_price if triggers_below else candle.high >= trigger_price
+    if not crossed:
+        return None
+    open_through = candle.open <= trigger_price if triggers_below else candle.open >= trigger_price
+    if not open_through:
+        return trigger_price
+    return candle.open if stop else trigger_price
+
+
+def _event_id(
+    order: ApprovedOrder,
+    source: PublicTrade | PublicCandle,
+    status: ExecutionStatus,
+) -> str:
+    identity = "|".join(
+        (
+            _PROTECTIVE_TRIGGER_MODEL_VERSION,
+            source.source_id,
+            order.client_order_id,
+            status.value,
+        )
+    )
+    return f"shadow-{hashlib.sha256(identity.encode()).hexdigest()[:32]}"
+
+
+def _execution_event(
+    order: ApprovedOrder,
+    projection: ExecutionProjection,
+    source: PublicTrade | PublicCandle,
+    status: ExecutionStatus,
+    *,
+    fill_price: float | None = None,
+    fill_quantity: float | None = None,
+) -> ExecutionEvent:
+    filled = status is ExecutionStatus.FILLED
+    if filled != (fill_price is not None and fill_quantity is not None):
+        raise ValueError("fill price and quantity must exist exactly for FILLED events")
+    event_id = _event_id(order, source, status)
+    exchange_order_id = projection.exchange_order_id
+    return ExecutionEvent(
+        event_id=event_id,
+        client_order_id=order.client_order_id,
+        exchange_order_id=exchange_order_id,
+        status=status,
+        cumulative_filled_quantity=(
+            projection.cumulative_filled_quantity + fill_quantity
+            if filled and fill_quantity is not None
+            else projection.cumulative_filled_quantity
+        ),
+        average_fill_price=fill_price,
+        source_sequence=projection.last_source_sequence + 1,
+        observed_at=source.observed_at,
+    )
+
+
+def simulate_protective_triggers(
+    orders: Tuple[ApprovedOrder, ...],
+    source: PublicTrade | PublicCandle,
+    *,
+    projections: Tuple[ExecutionProjection, ...],
+    position: ProtectivePositionSnapshot,
+) -> tuple[ExecutionEvent, ...]:
+    """Produce deterministic lifecycle events from one contract-price market fact.
+
+    The function consumes a whole protective bracket so candle ambiguity is
+    resolved once, independent of caller iteration order. MARK_PRICE is a valid
+    order contract but is rejected until a normalized mark stream is wired.
+    """
+
+    if not isinstance(source, (PublicTrade, PublicCandle)):
+        raise ValueError("source must be a public trade or closed candle")
+    normalized = tuple(orders)
+    normalized_projections = tuple(projections)
+    if not normalized:
+        if normalized_projections:
+            raise ValueError("projections cannot exist without protective orders")
+        return ()
+    if not isinstance(position, ProtectivePositionSnapshot):
+        raise ValueError("position must be a ProtectivePositionSnapshot")
+    client_ids = {order.client_order_id for order in normalized}
+    if len(client_ids) != len(normalized):
+        raise ValueError("protective orders must have unique client_order_id values")
+    projection_by_id = {
+        projection.client_order_id: projection for projection in normalized_projections
+    }
+    if len(projection_by_id) != len(normalized_projections):
+        raise ValueError("protective projections must have unique client_order_id values")
+    if set(projection_by_id) != client_ids:
+        raise ValueError("every protective order requires its current projection")
+    identity = None
+    for order in normalized:
+        if not isinstance(order, ApprovedOrder):
+            raise ValueError("orders must contain ApprovedOrder values")
+        if order.action is not OrderAction.PROTECT or not order.reduce_only:
+            raise ValueError("protective trigger simulator accepts PROTECT orders only")
+        if order.order_kind not in (OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET):
+            raise ValueError("protective trigger simulator requires STOP/TP market orders")
+        if order.symbol != source.symbol:
+            raise ValueError("protective order and market source symbol mismatch")
+        order_identity = (
+            order.scenario_id,
+            order.leg_id,
+            order.symbol,
+            _position_side(order),
+        )
+        if identity is None:
+            identity = order_identity
+        elif order_identity != identity:
+            raise ValueError("protective bracket orders must reference one position")
+        projection = projection_by_id[order.client_order_id]
+        if projection.close_position is not order.close_position:
+            raise ValueError("protective projection close-position contract mismatch")
+        if projection.terminal:
+            raise ValueError("terminal protective projection cannot be triggered")
+        if order.working_type is WorkingType.CONTRACT_PRICE:
+            if projection.status is not ExecutionStatus.NEW:
+                raise ValueError("contract-price protective order must be NEW before trigger")
+            if projection.exchange_order_id is None:
+                raise ValueError("contract-price NEW order requires an exchange order id")
+            if projection.last_observed_at is None:
+                raise ValueError("protective order activation time is unavailable")
+
+    position_identity = (
+        position.scenario_id,
+        position.leg_id,
+        position.symbol,
+        position.side,
+    )
+    if identity != position_identity:
+        raise ValueError("protective bracket and position snapshot identity mismatch")
+
+    events = [
+        _execution_event(
+            order,
+            projection_by_id[order.client_order_id],
+            source,
+            ExecutionStatus.REJECTED,
+        )
+        for order in sorted(normalized, key=lambda item: item.client_order_id)
+        if order.working_type is WorkingType.MARK_PRICE
+    ]
+    contract_orders = tuple(
+        order for order in normalized if order.working_type is WorkingType.CONTRACT_PRICE
+    )
+    if contract_orders:
+        activation_times = tuple(
+            projection_by_id[order.client_order_id].last_observed_at
+            for order in contract_orders
+        )
+        if isinstance(source, PublicTrade):
+            if any(
+                activation is None or source.event_time < activation
+                for activation in activation_times
+            ):
+                raise ValueError("public trade predates protective order activation")
+        elif any(
+            activation is None or source.candle.open_time < activation
+            for activation in activation_times
+        ):
+            return tuple(events)
+    triggered = []
+    for order in contract_orders:
+        fill_price = _trigger_fill_price(order, source)
+        if fill_price is not None:
+            triggered.append((order, fill_price))
+    if not triggered:
+        return tuple(events)
+
+    position_side = identity[3] if identity is not None else None
+    triggered.sort(
+        key=lambda item: (
+            0 if item[0].order_kind is OrderKind.STOP_MARKET else 1,
+            item[1] if position_side is Side.LONG else -item[1],
+            item[0].client_order_id,
+        )
+    )
+    selected, fill_price = triggered[0]
+    events.append(
+        _execution_event(
+            selected,
+            projection_by_id[selected.client_order_id],
+            source,
+            ExecutionStatus.FILLED,
+            fill_price=fill_price,
+            fill_quantity=position.quantity,
+        )
+    )
+    events.extend(
+        _execution_event(
+            order,
+            projection_by_id[order.client_order_id],
+            source,
+            ExecutionStatus.CANCELED,
+        )
+        for order in sorted(contract_orders, key=lambda item: item.client_order_id)
+        if order.client_order_id != selected.client_order_id
+    )
+    events.sort(
+        key=lambda event: (
+            0 if event.status is ExecutionStatus.FILLED else 1,
+            event.client_order_id,
+            event.status.value,
+        )
+    )
+    return tuple(events)
+
+
 __all__ = [
+    "PublicCandle",
+    "PublicTrade",
+    "ProtectivePositionSnapshot",
     "ShadowBook",
     "ShadowFill",
     "ShadowLevel",
     "simulate_aggressive_fill",
+    "simulate_protective_triggers",
 ]

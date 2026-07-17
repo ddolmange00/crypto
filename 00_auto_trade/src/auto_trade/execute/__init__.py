@@ -4,6 +4,7 @@ from auto_trade.execute.models import (
     ApprovedOrder,
     OrderAction,
     OrderKind,
+    WorkingType,
     build_approved_order,
 )
 from auto_trade.execute.lifecycle import (
@@ -11,14 +12,19 @@ from auto_trade.execute.lifecycle import (
     ExecutionProjection,
     ExecutionStatus,
     ProtectionEvent,
+    ProtectionEventKind,
     apply_execution_event,
     apply_protection_event,
 )
 from auto_trade.execute.shadow import (
+    ProtectivePositionSnapshot,
+    PublicCandle,
+    PublicTrade,
     ShadowBook,
     ShadowFill,
     ShadowLevel,
     simulate_aggressive_fill,
+    simulate_protective_triggers,
 )
 
 __all__ = [
@@ -28,7 +34,12 @@ __all__ = [
     "ExecutionStatus",
     "OrderAction",
     "OrderKind",
+    "WorkingType",
     "ProtectionEvent",
+    "ProtectionEventKind",
+    "ProtectivePositionSnapshot",
+    "PublicCandle",
+    "PublicTrade",
     "ShadowBook",
     "ShadowFill",
     "ShadowLevel",
@@ -36,4 +47,5 @@ __all__ = [
     "apply_protection_event",
     "build_approved_order",
     "simulate_aggressive_fill",
+    "simulate_protective_triggers",
 ]
