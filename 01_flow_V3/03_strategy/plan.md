@@ -261,7 +261,10 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 ### S10. 로스터 24 하베스트 웨이브 (원자 단위 — detector+blueprint+trigger+replay fixture 완비 전 ACTIVE 금지)
 1. [ ] manifest 축: `layer_target`+`observe_producer_gap` + `assert_cutover_ready(available_observe_fields)` — gap 미해소 REWRITTEN 승격 금지(S7 item-7 machine-check).
 2. [ ] **H1 차트기하**(C1_topping·C2_bear_cont): pattern primitive(pivot·neckline·apex) organ 추출 — 13 차트패턴 공유. gap ∅.
-3. [ ] **H2 필드 fade**(RF1·RF3·RF4·RF6): z-score/band-reversion primitive. snapshot 필드만 = 빠른 대량. gap ∅.
+3. [~] **H2 필드 fade**(RF1·RF3·RF4·RF6): z-score/band-reversion primitive. **⚠️정정 2026-07-18(researcher 실측): "gap ∅"는 split-9 O7 의미에서만 참 — 운영 의미(필드가 V3에 실제 생산됨)로는 거짓.** V3 observe에 funding/LSR/taker의 **코어필드 생산자(O2 REST→Observed 필드) 미구축**(`01_observe/plan.md` O2=[~]) + `StrategyFieldRequirement` 소비 경로 무선례(전 무기 field_requirements=()). → **H2 분할**:
+   - **H2a = RF1**(KeltnerRSI+VWAPBandReversion): **순수 캔들 = gap ∅ TRUE**. 지금 구현 가능. 공유 band/RSI/VWAP-σ organ primitive 추출(L4 로컬 중복 흡수). BOTH sides.
+   - **H2b = RF4·RF6**: 의미론 READY, **O2 코어필드 생산자(funding·long_short_ratio) 선행 필수** — 그 슬라이스 후 착수.
+   - **H2c = RF3**: NOT READY — ①`topLongShortPositionRatio` allowlist 부재 ②stateful rolling-z baseline의 observe causal-fact 아키텍처 결정(lookahead 보존 필수 — S1) ③crowd LSR/taker 생산자. 별도 판정.
 4. [ ] **H3 MTF 모멘텀**(A5·A6·BM3·BM7·BM2): 기존 primitive 재사용, 좌표만 04 분리. gap ∅.
 5. [ ] **H4 split-gated**(RF2·RF5·BM4·BM5·BM6·R_gex·Z_counter·S_sweep_scalp): **01 O7 생산자 배선 확인 후에만 착수**.
 6. [ ] 특수(A2 CVD div·A3 elliott WAVE anchor·A4/R_range 합성 detector 계약·SW1 execution-state).
