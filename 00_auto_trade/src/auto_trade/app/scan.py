@@ -5,13 +5,17 @@ coherent :class:`SymbolSnapshot` from injected public GETs, builds the level boo
 every active weapon for a side-wise opinion, and runs the materialization boundary on
 each CANDIDATE. The result is a :class:`ScanReport` of observations only.
 
-Boundaries (unchanged by this slice):
-  * No scenario is stored. The ScenarioStore write + scenario-watch loop are the I-3/I-4
-    mutation lane (single write path, coupled with the X9 authority store) — wiring them
-    here would fork the mutation path, so materialized candidates are counted, not
-    persisted.
-  * No EntryIntent / risk / execution. ``run_scan`` stops at materialization; the
-    05->06->07 order path stays behind the entry service.
+Boundaries:
+  * Persistence stops at the ScenarioStore. When a store is injected (I-3b) each
+    MATERIALIZED candidate is written durably (INSERT-OR-IGNORE). That ignore is
+    intra-frame replay-safety ONLY, not cross-tick dedup: scenario_id embeds frame_id, so a
+    persistent setup writes a fresh scenario_id every tick and accumulates (capped only by
+    the store's TTL reaper); frame-independent setup dedup is an I-3c decision. With no store
+    the scan stays read-only and candidates are only counted. The write is the sole scenario
+    mutation — leg CAS advancement is the scenario-watch loop (I-3b watch tick), and the full
+    loop wiring is I-4.
+  * No EntryIntent / risk / execution. ``run_scan`` stops at materialization+persistence;
+    the 05->06->07 order path stays behind the entry service / watch tick (I-3c).
   * Read-only public GETs only (the transport allowlist is the hard boundary).
 
 The blocking synchronous transport is bridged to asyncio with ``run_in_executor`` (the
@@ -32,6 +36,7 @@ from typing import Awaitable, Callable, Mapping, Optional, Tuple
 from auto_trade.app.composition import WeaponAssembly
 from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
 from auto_trade.infra.config import RuntimeConfig
+from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.observe.capture import (
@@ -121,6 +126,7 @@ class ScanPipeline:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         max_concurrency: int = _DEFAULT_SCAN_CONCURRENCY,
+        scenario_store: Optional[SqliteScenarioStore] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -129,6 +135,10 @@ class ScanPipeline:
         self._source = source
         self._assembly = assembly
         self._config = config
+        # When present, MATERIALIZED candidates are persisted (I-3b); each per-symbol scan
+        # runs in its own executor thread and the store opens a fresh connection per write,
+        # so concurrent symbol writes serialize on BEGIN IMMEDIATE without a shared handle.
+        self._scenario_store = scenario_store
         self._level_config = level_config or LevelConfig()
         self._retry_policy = retry_policy or CooldownRetryPolicy()
         self._clock = clock
@@ -209,7 +219,7 @@ class ScanPipeline:
         level_book = build_level_book(snapshot, self._level_config)
         evaluated_at = snapshot.captured_at
 
-        candidates = abstained = materialized = deferred = rejected = 0
+        candidates = abstained = materialized = deferred = rejected = stored = 0
         disqualifiers: list = []
         weapon_errors: list = []
         for spec in self._assembly.strategy_registry.active_specs:
@@ -238,6 +248,13 @@ class ScanPipeline:
                     )
                     if result.action is MaterializationAction.MATERIALIZED:
                         materialized += 1
+                        # Persist the candidate on the durable scenario lane (I-3b). A
+                        # duplicate scenario_id (replayed scan) is a UNIQUE no-op, so
+                        # ``stored`` counts only newly-persisted scenarios.
+                        if self._scenario_store is not None and (
+                            self._scenario_store.write_candidate(result.candidate)
+                        ):
+                            stored += 1
                     elif result.action is MaterializationAction.DEFER:
                         deferred += 1
                     else:
@@ -256,6 +273,7 @@ class ScanPipeline:
             materialized=materialized,
             deferred=deferred,
             rejected=rejected,
+            stored=stored,
             error=None,
             weapon_errors=tuple(weapon_errors),
         )

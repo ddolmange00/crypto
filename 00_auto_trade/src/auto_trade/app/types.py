@@ -16,6 +16,13 @@ from typing import Optional, Tuple
 DEFAULT_SCAN_INTERVAL_SECONDS: float = 30.0
 DEFAULT_SCAN_TIMEOUT_SECONDS: float = 20.0
 
+# Consumer-side default for the scenario-watch cadence dial (``APP_WATCH_INTERVAL_KEY``).
+# The watch loop advances stored scenario legs; a 5s interval reacts to intrabar trigger
+# state faster than the 30s scan cadence without adding public-GET load (the watch tick
+# reads durable state + an injected snapshot, it does not fetch). The CadencedLoop that
+# consumes this is assembled in I-4.
+DEFAULT_WATCH_INTERVAL_SECONDS: float = 5.0
+
 
 class RuntimePhase(str, Enum):
     CREATED = "created"
@@ -68,6 +75,10 @@ class SymbolScanOutcome:
     materialized: int
     deferred: int
     rejected: int
+    # Materialized candidates newly persisted to the ScenarioStore this tick (I-3b). 0 when
+    # no store is wired (scan stays read-only) or when every candidate was a UNIQUE-conflict
+    # replay of an already-stored scenario.
+    stored: int = 0
     error: Optional[str] = None
     # (strategy_id, error) for any weapon whose evaluation raised this tick — a per-weapon
     # exception is isolated (fail-closed: that weapon abstains) and never aborts the symbol.
@@ -80,6 +91,7 @@ class SymbolScanOutcome:
             self.materialized,
             self.deferred,
             self.rejected,
+            self.stored,
         )
         if any(value < 0 for value in counts):
             raise ValueError("scan outcome counts must be non-negative")
@@ -89,8 +101,13 @@ class SymbolScanOutcome:
 class ScanReport:
     """Structured result of one scan tick (``ScanPipelinePort.run_scan`` return).
 
-    Carries only observations — no scenario is stored (the ScenarioStore/watch wiring
-    is the I-3/I-4 mutation lane). ``top_disqualifiers`` is the highest-frequency abstain
+    Carries observations plus a ``stored`` count: when a ScenarioStore is wired (I-3b) each
+    MATERIALIZED candidate is persisted (the durable scenario/watch mutation lane); with no
+    store the scan stays read-only and ``total_stored`` is 0. That persistence is INSERT-OR-
+    IGNORE — intra-frame replay-safe only, NOT cross-tick dedup: scenario_id embeds frame_id,
+    so a persistent setup accrues a fresh scenario_id every tick (capped only by TTL), and
+    frame-independent setup dedup is an I-3c decision. ``top_disqualifiers`` is the
+    highest-frequency abstain
     reasons across all symbols this tick, for scan-health telemetry. ``deadline_skipped``
     is the symbols the scheduler skipped because the per-tick deadline was reached before
     their turn (the ``TickContext.deadline_monotonic`` budget is honored, not decorative).
@@ -138,4 +155,8 @@ class ScanReport:
     @property
     def total_rejected(self) -> int:
         return sum(outcome.rejected for outcome in self.outcomes)
+
+    @property
+    def total_stored(self) -> int:
+        return sum(outcome.stored for outcome in self.outcomes)
 

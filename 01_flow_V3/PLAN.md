@@ -298,7 +298,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 31 | O5 MarketConditionSet 생산자 (regime 2축+overlay 2종·observe/indicators 신설 — I-2 STOP 해소) | ✅ 07-18 | (직전) | 1137 |
 > | 32 | I-2 ScanPipeline 조립 (**첫 회로 통전** — capture·scan·ScanReport·arsenal-유도 limits·per-weapon 격리) | ✅ 07-18 | (직전) | 1173 |
 > | 33 | I-3a 배선-전 계약 수정 6건 (deny-마스킹 봉합·fee flow-through·as_of 가드·freshness 게이트) | ✅ 07-18 | (직전) | 1193 |
-> | 34 | **I-3b ScenarioStore+watch 루프 ← 현재** (scan→영속→watch_leg 배선·(scenario,leg) UNIQUE+revision CAS·freshness 3종 주입 의무·재무장 cap release) | ⏳ | — | — |
+> | 34 | I-3b ScenarioStore+watch tick (durable lane·CAS·per-leg 격리 — intent 증폭=I-3c 1급 판정 이관) | ✅ 07-18 | (직전) | 1216 |
+> | 35 | **I-3c 설계 패스 ← 현재** (1급 판정 4건: 셋업 frame-독립 dedup·ExecutionFeasibility 생산자·intent durable seam·event_id 스킴) | ⏳ | — | — |
 > | 35 | I-3c 실행 오케스트레이션 (INTENT→prepare→claim→X6 fill→record→protection + ExecutionFeasibility 생산자 설계) | ⏸ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).

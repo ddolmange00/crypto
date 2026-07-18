@@ -39,8 +39,11 @@ class RuntimeMode(str, Enum):
 #
 # I-2 scan-loop cadence dials follow the same pattern: keys + bounds register here, the
 # default *values* live consumer-side in ``app/types.py`` (``DEFAULT_SCAN_*_SECONDS``).
+# I-3b adds the scenario-watch cadence dial the same way; its CadencedLoop is assembled
+# in I-4 (``DEFAULT_WATCH_INTERVAL_SECONDS`` lives consumer-side in ``app/types.py``).
 APP_SCAN_INTERVAL_KEY = "app.scan_interval_seconds"
 APP_SCAN_TIMEOUT_KEY = "app.scan_timeout_seconds"
+APP_WATCH_INTERVAL_KEY = "app.watch_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
@@ -58,6 +61,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         # funding *series* makes genuine exit hysteresis evaluable.
         APP_SCAN_INTERVAL_KEY,
         APP_SCAN_TIMEOUT_KEY,
+        APP_WATCH_INTERVAL_KEY,
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -76,6 +80,9 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # validation instead of freezing or thrashing the poller.
         APP_SCAN_INTERVAL_KEY: (0.0, 3600.0),
         APP_SCAN_TIMEOUT_KEY: (0.0, 600.0),
+        # Scenario-watch cadence must be positive; ceiling matches the scan interval
+        # sanity bound (up to 1h) so a fat-fingered dial fails config validation.
+        APP_WATCH_INTERVAL_KEY: (0.0, 3600.0),
     }
 )
 

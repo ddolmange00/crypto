@@ -1,0 +1,204 @@
+"""Scenario watch tick — store-backed leg advancement with mandatory freshness.
+
+One tick: reap expired scenarios, then for each active (non-expired) scenario/leg run
+the pure :func:`watch_leg` verdict and reflect it durably.
+
+  * NOOP / DEFER        → leave the leg row untouched.
+  * EVENT               → ``reduce_leg`` then CAS-write the new runtime (a lost CAS is
+                          skipped; the frame re-reads next tick — at-least-once safe).
+  * INTENT              → same CAS advance, and the emitted :class:`EntryIntent` is
+                          collected into the return list (only when the CAS lands).
+
+Freshness triple (``now`` / ``monotonic_now`` / ``mark_freshness_policy``) is a MANDATORY
+injection: I-3a moved the entry-lane freshness gate into ``watch_leg`` as all-or-none, and
+this tick is the sole caller — there is no code path here that evaluates a leg without the
+triple (guarded below), so a stale-but-VALID mark can never silently arm new risk.
+
+Boundary (I-3b): the tick stops at returning the intent list. ``prepare`` / 06 risk / 07
+execution are the I-3c order lane — this module never touches them. Re-arm cap release is
+also I-3c+ (no ARMED re-entry exists in the current state machine — researcher confirmed).
+
+Handoff durability (I-3c obligation): the INTENT_EMITTED leg CAS commit and the caller's
+consumption of the returned intent are NOT atomic — a crash between them loses the intent
+(fail-closed: a missed entry, never a duplicate), so I-3c must supply a durable consumption
+seam (an outbox, or re-derivation from the INTENT_EMITTED leg state) before the order lane.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Mapping, Optional, Tuple
+
+from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
+from auto_trade.entry.lifecycle import reduce_leg
+from auto_trade.entry.models import EntryIntent
+from auto_trade.entry.trigger import TriggerEvaluatorRegistry
+from auto_trade.entry.watcher import WatchAction, watch_leg
+from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.observe.models import SymbolSnapshot
+from auto_trade.observe.quality import FreshnessPolicy
+
+
+@dataclass(frozen=True)
+class WatchTickReport:
+    """Structured result of one scenario watch tick.
+
+    ``active_scenarios`` is the total non-expired scenario count read from the store this
+    tick — the proliferation gauge: because ``scenario_id`` embeds ``frame_id`` a persistent
+    setup accumulates a distinct row every scan tick (capped only by TTL), so this count
+    growing without matching ``reaped`` surfaces that accumulation. ``scenarios_watched`` is
+    the subset whose legs were actually evaluated (a snapshot was present); the invariant
+    ``scenarios_watched + missing_snapshot == active_scenarios`` holds. ``leg_errors`` carries
+    ``(scenario_id, leg_id, error)`` for any leg whose evaluation raised — per-leg isolation
+    means that leg is skipped (fail-closed) without aborting the tick.
+    """
+
+    scenarios_watched: int
+    active_scenarios: int
+    legs_evaluated: int
+    events_applied: int
+    events_conflicted: int
+    deferred: int
+    noop: int
+    reaped: int
+    missing_snapshot: int
+    intents: Tuple[EntryIntent, ...]
+    leg_errors: Tuple[Tuple[str, str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in (
+            "scenarios_watched",
+            "active_scenarios",
+            "legs_evaluated",
+            "events_applied",
+            "events_conflicted",
+            "deferred",
+            "noop",
+            "reaped",
+            "missing_snapshot",
+        ):
+            if getattr(self, name) < 0:
+                raise ValueError("watch tick counts must be non-negative")
+
+
+def run_scenario_watch_tick(
+    store: SqliteScenarioStore,
+    snapshots: Mapping[str, SymbolSnapshot],
+    trigger_evaluators: TriggerEvaluatorRegistry,
+    invalidation_evaluators: InvalidationEvaluatorRegistry,
+    *,
+    now: datetime,
+    monotonic_now: float,
+    mark_freshness_policy: FreshnessPolicy,
+) -> WatchTickReport:
+    # Freshness triple is not optional here (I-3a ownership): refuse to run rather than
+    # evaluate any leg without the decision clock + mark policy that watch_leg re-grades
+    # against. This is the single guard that forbids an un-injected watch path.
+    if now is None or monotonic_now is None or mark_freshness_policy is None:
+        raise ValueError(
+            "watch tick requires the freshness triple (now, monotonic_now, "
+            "mark_freshness_policy) — no un-injected path"
+        )
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+
+    reaped = store.reap_expired(now)
+    active = store.active_scenarios(now)
+
+    scenarios_watched = 0
+    legs_evaluated = 0
+    events_applied = 0
+    events_conflicted = 0
+    deferred = 0
+    noop = 0
+    missing_snapshot = 0
+    intents: list[EntryIntent] = []
+    leg_errors: list[Tuple[str, str, str]] = []
+
+    for stored in active:
+        snapshot = snapshots.get(stored.candidate.symbol)
+        if snapshot is None:
+            missing_snapshot += 1
+            continue
+        scenarios_watched += 1
+        legs_by_id = {leg.leg_id: leg for leg in stored.candidate.legs}
+        for stored_leg in stored.legs:
+            # Per-leg isolation (fail-closed, mirrors scan's per-weapon isolation): one
+            # leg's evaluate/reduce/CAS exception must not abort the whole tick — record
+            # it and skip only that leg so every other leg still advances.
+            try:
+                leg_spec = legs_by_id.get(stored_leg.leg_id)
+                if leg_spec is None:
+                    # A leg row without its owning spec is a corrupt pairing, not a normal
+                    # tick outcome; skip it rather than fabricate a spec.
+                    continue
+                legs_evaluated += 1
+                result = watch_leg(
+                    stored.candidate,
+                    leg_spec,
+                    stored_leg.runtime,
+                    snapshot,
+                    trigger_evaluators,
+                    invalidation_evaluators,
+                    now=now,
+                    monotonic_now=monotonic_now,
+                    mark_freshness_policy=mark_freshness_policy,
+                )
+                if result.action is WatchAction.NOOP:
+                    noop += 1
+                    continue
+                if result.action is WatchAction.DEFER:
+                    deferred += 1
+                    continue
+
+                # Reverse-snapshot guard (second line of defence): watch_leg already
+                # defers a snapshot older than the scenario's creation, but a leg that has
+                # since advanced carries a later ``last_occurred_at`` — an out-of-order
+                # snapshot between the two would regress ``reduce_leg`` (event time cannot
+                # regress). Defer here so the reduce is never even reached.
+                if snapshot.captured_at < stored_leg.runtime.last_occurred_at:
+                    deferred += 1
+                    continue
+
+                # EVENT and INTENT both carry a lifecycle event: reduce then CAS-advance.
+                new_runtime = reduce_leg(stored_leg.runtime, result.event)
+                applied = store.apply_leg_event(
+                    stored.candidate.scenario_id,
+                    stored_leg.leg_id,
+                    new_runtime,
+                    expected_revision=stored_leg.runtime.revision,
+                )
+                if not applied:
+                    events_conflicted += 1
+                    continue
+                events_applied += 1
+                if result.action is WatchAction.INTENT:
+                    # Emit only on a landed CAS (at-most-once per revision advance); the
+                    # I-3c order lane is idempotent on intent_id/payload_digest.
+                    intents.append(result.intent)
+            except Exception as exc:
+                leg_errors.append(
+                    (
+                        stored.candidate.scenario_id,
+                        stored_leg.leg_id,
+                        f"{type(exc).__name__}: {exc}",
+                    )
+                )
+
+    return WatchTickReport(
+        scenarios_watched=scenarios_watched,
+        active_scenarios=len(active),
+        legs_evaluated=legs_evaluated,
+        events_applied=events_applied,
+        events_conflicted=events_conflicted,
+        deferred=deferred,
+        noop=noop,
+        reaped=reaped,
+        missing_snapshot=missing_snapshot,
+        intents=tuple(intents),
+        leg_errors=tuple(leg_errors),
+    )
+
+
+__all__ = ["WatchTickReport", "run_scenario_watch_tick"]

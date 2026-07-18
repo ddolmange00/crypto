@@ -11,14 +11,19 @@ from auto_trade.app.composition import assemble_weapons
 from auto_trade.app.runtime import RuntimeController
 from auto_trade.app.scan import ScanPipeline, _derive_fetch_limits
 from auto_trade.app.types import DEFAULT_SCAN_TIMEOUT_SECONDS, ScanReport, TickContext
-from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
+from auto_trade.app.types import (
+    DEFAULT_SCAN_INTERVAL_SECONDS,
+    DEFAULT_WATCH_INTERVAL_SECONDS,
+)
 from auto_trade.infra.config import (
     APP_SCAN_INTERVAL_KEY,
     APP_SCAN_TIMEOUT_KEY,
+    APP_WATCH_INTERVAL_KEY,
     NUMERIC_TUNING_BOUNDS,
     RuntimeConfig,
     RuntimeMode,
 )
+from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.models import Timeframe
 from auto_trade.observe.sources.base import CooldownRetryPolicy
 from auto_trade.observe.sources.binance_rest import (
@@ -371,3 +376,58 @@ def test_runtime_config_accepts_registered_scan_dials() -> None:
 def test_out_of_bounds_scan_dial_is_rejected() -> None:
     with pytest.raises(ValueError, match="outside registered bounds"):
         _config(tuning={APP_SCAN_TIMEOUT_KEY: 9999.0})
+
+
+# ── I-3b: scan -> ScenarioStore persistence (materialized candidate is stored) ──
+
+
+def test_scan_without_store_leaves_stored_count_zero(tmp_path) -> None:
+    pipeline = _pipeline(fake_source(), fake_materializing_assembly(), _config())
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    assert report.outcomes[0].materialized == 1
+    assert report.outcomes[0].stored == 0
+    assert report.total_stored == 0
+
+
+def test_scan_persists_materialized_candidate_and_is_replay_safe(tmp_path) -> None:
+    store = SqliteScenarioStore(tmp_path / "scenarios.db")
+    pipeline = _pipeline(
+        fake_source(),
+        fake_materializing_assembly(),
+        _config(),
+        scenario_store=store,
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.materialized == 1
+    assert outcome.stored == 1
+    assert report.total_stored == 1
+    stored = store.active_scenarios(BASE)
+    assert len(stored) == 1
+    assert stored[0].candidate.scenario_id == "scn-1"
+
+    # A second identical scan re-materializes the same scenario; the UNIQUE store write
+    # ignores the duplicate (replay-safe) so nothing new is persisted.
+    replay = asyncio.run(pipeline.run_scan(tick))
+    assert replay.outcomes[0].materialized == 1
+    assert replay.outcomes[0].stored == 0
+    assert len(store.active_scenarios(BASE)) == 1
+
+
+# ── I-3b: watch-loop cadence dial (registered like the scan dials, consumed by I-4) ──
+
+
+def test_watch_dial_default_sits_within_registered_bounds() -> None:
+    lower, upper = NUMERIC_TUNING_BOUNDS[APP_WATCH_INTERVAL_KEY]
+    assert lower < DEFAULT_WATCH_INTERVAL_SECONDS <= upper
+
+
+def test_runtime_config_accepts_registered_watch_dial() -> None:
+    config = _config(tuning={APP_WATCH_INTERVAL_KEY: 12.0})
+    assert config.numeric_tuning[APP_WATCH_INTERVAL_KEY] == 12.0

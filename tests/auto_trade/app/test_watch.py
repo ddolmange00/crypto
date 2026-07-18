@@ -1,0 +1,256 @@
+"""I-3b scenario watch tick: store-backed leg advancement with mandatory freshness.
+
+The tick reads active (non-expired) scenarios from the store, evaluates each leg via
+``watch_leg`` with the freshness triple ALWAYS injected (no un-injected path), and
+reflects the verdict: NOOP/DEFER leave the row untouched, EVENT/INTENT reduce+CAS-write
+the leg runtime, and INTENT additionally returns the emitted intent (no prepare/06/07 —
+that is the I-3c order lane). Expired scenarios are reaped (row deletion).
+"""
+
+from __future__ import annotations
+
+import inspect
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.app.watch import WatchTickReport, run_scenario_watch_tick
+from auto_trade.entry.invalidation import (
+    InvalidationEvaluatorRegistry,
+    closed_boundary_invalidation_evaluator,
+)
+from auto_trade.entry.lifecycle import LegState
+from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.observe.quality import FreshnessPolicy
+
+from tests.auto_trade.entry.test_watcher import (
+    _invalidation_registry,
+    _registry,
+    _scenario,
+    _snapshot,
+)
+
+
+POLICY = FreshnessPolicy(5.0, 5.0)
+
+
+def _store(tmp_path) -> SqliteScenarioStore:
+    return SqliteScenarioStore(tmp_path / "scenarios.db")
+
+
+def _tick(store, snapshots, **overrides):
+    kwargs = dict(now=None, monotonic_now=2.0, mark_freshness_policy=POLICY)
+    kwargs.update(overrides)
+    return run_scenario_watch_tick(
+        store,
+        snapshots,
+        _registry(),
+        _invalidation_registry(),
+        **kwargs,
+    )
+
+
+# ── freshness triple is mandatory (no un-injected path — I-3a ownership) ──
+
+
+def test_freshness_triple_params_are_required_keyword_only() -> None:
+    params = inspect.signature(run_scenario_watch_tick).parameters
+    for name in ("now", "monotonic_now", "mark_freshness_policy"):
+        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
+        assert params[name].default is inspect.Parameter.empty
+
+
+def test_missing_freshness_policy_raises_instead_of_watching(tmp_path) -> None:
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    with pytest.raises(ValueError, match="freshness"):
+        run_scenario_watch_tick(
+            store,
+            {scenario.symbol: snapshot},
+            _registry(),
+            _invalidation_registry(),
+            now=snapshot.captured_at,
+            monotonic_now=2.0,
+            mark_freshness_policy=None,
+        )
+
+
+def test_tick_defers_a_stale_mark_because_freshness_is_injected(tmp_path) -> None:
+    # The mark was VALID at capture; evaluating it against a later decision clock (still
+    # inside the scenario TTL) must re-grade it STALE and DEFER — proving the tick fed the
+    # freshness triple into watch_leg rather than bypassing the gate.
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    stale_now = snapshot.captured_at + timedelta(minutes=2)  # < expires (12:05), > 5s bound
+
+    report = _tick(store, {scenario.symbol: snapshot}, now=stale_now)
+
+    assert report.deferred == 1
+    assert report.events_applied == 0
+    assert report.intents == ()
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.WAITING
+    assert leg.runtime.revision == 0
+
+
+# ── EVENT reflection: reduce -> CAS write -> re-query consistency ──
+
+
+def test_tick_advances_waiting_leg_and_persists_event(tmp_path) -> None:
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+
+    report = _tick(store, {scenario.symbol: snapshot}, now=snapshot.captured_at)
+
+    assert isinstance(report, WatchTickReport)
+    assert report.events_applied == 1
+    assert report.intents == ()
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.APPROACHING
+    assert leg.runtime.revision == 1
+
+
+def test_tick_walks_leg_to_intent_and_returns_emission(tmp_path) -> None:
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    snapshots = {scenario.symbol: snapshot}
+    kw = dict(now=snapshot.captured_at)
+
+    first = _tick(store, snapshots, **kw)  # WAITING -> APPROACHING
+    assert first.events_applied == 1 and first.intents == ()
+    second = _tick(store, snapshots, **kw)  # APPROACHING -> ARMED
+    assert second.events_applied == 1 and second.intents == ()
+    third = _tick(store, snapshots, **kw)  # ARMED -> INTENT_EMITTED (+ emit)
+
+    assert len(third.intents) == 1
+    intent = third.intents[0]
+    assert intent.scenario_id == scenario.scenario_id
+    assert intent.leg_id == scenario.legs[0].leg_id
+    assert intent.cell_key.strategy_id == scenario.strategy_id
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.INTENT_EMITTED
+
+
+def test_tick_skips_scenarios_without_a_snapshot(tmp_path) -> None:
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+
+    report = _tick(store, {}, now=scenario.created_at + timedelta(minutes=2))
+
+    assert report.legs_evaluated == 0
+    assert report.missing_snapshot == 1
+    assert report.intents == ()
+
+
+# ── per-leg isolation + reverse-snapshot guard (grok S1 / quant #2) ──
+
+
+def test_reverse_snapshot_defers_instead_of_regressing_and_tick_survives(tmp_path) -> None:
+    # grok reproduction: a late tick advances a leg (last_occurred_at moves forward), then
+    # an EARLIER snapshot arrives. Without the guard the out-of-order snapshot would drive
+    # reduce_leg past its "event time cannot regress" check and raise; the guard must DEFER
+    # that leg instead so the tick survives — while a still-fresh leg advances normally.
+    store = _store(tmp_path)
+    advanced = _scenario()
+    store.write_candidate(advanced)
+
+    late = _snapshot()  # captured_at = 12:02 (default)
+    first = _tick(store, {advanced.symbol: late}, now=late.captured_at)
+    assert first.events_applied == 1
+    adv_leg = store.read_leg(advanced.scenario_id, advanced.legs[0].leg_id)
+    assert adv_leg.runtime.state is LegState.APPROACHING
+    assert adv_leg.runtime.last_occurred_at == late.captured_at
+
+    # A second scenario added after the first advanced, so it is still WAITING.
+    fresh = replace(advanced, scenario_id="scenario-fresh-000000")
+    store.write_candidate(fresh)
+
+    early_at = advanced.created_at + timedelta(minutes=1)  # 12:01: after created, before 12:02
+    early = _snapshot(at=early_at)
+    report = _tick(store, {advanced.symbol: early}, now=early_at)
+
+    # Tick survived with NO leg_error (the guard deferred cleanly rather than letting
+    # reduce_leg raise into the per-leg net): advanced leg deferred, fresh leg advanced.
+    assert report.leg_errors == ()
+    assert report.deferred == 1
+    assert report.events_applied == 1
+    assert report.active_scenarios == 2
+    adv_after = store.read_leg(advanced.scenario_id, advanced.legs[0].leg_id)
+    assert adv_after.runtime.state is LegState.APPROACHING  # unchanged (deferred, not regressed)
+    assert adv_after.runtime.revision == 1
+    fresh_after = store.read_leg("scenario-fresh-000000", fresh.legs[0].leg_id)
+    assert fresh_after.runtime.state is LegState.APPROACHING  # advanced WAITING -> APPROACHING
+
+
+def test_tick_isolates_a_raising_leg_and_continues_the_others(tmp_path) -> None:
+    # A leg whose evaluation raises an unexpected exception (not the KeyError/ValueError
+    # watch_leg itself catches) must be surfaced in leg_errors and skipped — the tick and
+    # every other leg keep going (fail-closed per-leg isolation, mirrors scan's per-weapon).
+    store = _store(tmp_path)
+    good = _scenario()
+    boom = replace(
+        good,
+        scenario_id="scenario-boom-0000000",
+        invalidation=replace(good.invalidation, observation_rule="boom_rule"),
+    )
+    store.write_candidate(good)
+    store.write_candidate(boom)
+
+    def _explode(_scenario, _leg, _snapshot):
+        raise RuntimeError("evaluator blew up")
+
+    invalidations = InvalidationEvaluatorRegistry(
+        {
+            "closed_bar_beyond_boundary": closed_boundary_invalidation_evaluator,
+            "boom_rule": _explode,
+        }
+    )
+    snapshot = _snapshot()
+    report = run_scenario_watch_tick(
+        store,
+        {good.symbol: snapshot},
+        _registry(),
+        invalidations,
+        now=snapshot.captured_at,
+        monotonic_now=2.0,
+        mark_freshness_policy=POLICY,
+    )
+
+    assert len(report.leg_errors) == 1
+    assert report.leg_errors[0][0] == "scenario-boom-0000000"
+    assert report.leg_errors[0][1] == boom.legs[0].leg_id
+    assert "RuntimeError" in report.leg_errors[0][2]
+    # The healthy scenario still advanced despite the sibling raising.
+    assert report.events_applied == 1
+    assert store.read_leg(good.scenario_id, good.legs[0].leg_id).runtime.state is (
+        LegState.APPROACHING
+    )
+    # The failing leg was left untouched (skipped, not half-written).
+    assert store.read_leg("scenario-boom-0000000", boom.legs[0].leg_id).runtime.state is (
+        LegState.WAITING
+    )
+
+
+# ── TTL reaper wired into the tick ──
+
+
+def test_tick_reaps_expired_scenarios(tmp_path) -> None:
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+
+    report = _tick(store, {}, now=scenario.expires_at + timedelta(minutes=1))
+
+    assert report.reaped == 1
+    assert report.legs_evaluated == 0
+    assert store.active_scenarios(scenario.expires_at + timedelta(minutes=1)) == ()
