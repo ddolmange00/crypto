@@ -8,7 +8,12 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional, Tuple
 
-from auto_trade.manage.models import ManageAction, ManageDecision, Priority
+from auto_trade.manage.models import (
+    ACTION_RISK_ORDER,
+    ManageAction,
+    ManageDecision,
+    Priority,
+)
 from auto_trade.manage.stops import enforce_no_retreat
 from auto_trade.strategy.models import Side
 
@@ -90,19 +95,6 @@ class ClampedManagementProposal:
     proposal_id: Optional[str]
 
 
-_RISK_REDUCTION_ORDER = {
-    ManageAction.FULL_EXIT: 0,
-    ManageAction.EXIT_ONLY: 1,
-    ManageAction.PROTECT_OR_EXIT: 2,
-    ManageAction.PARTIAL_EXIT: 3,
-    ManageAction.CANCEL_RESTING: 4,
-    ManageAction.REARM_PROTECTION: 5,
-    ManageAction.TIGHTEN_STOP: 6,
-    ManageAction.HOLD: 7,
-    ManageAction.ADD_PARTIAL: 8,
-}
-
-
 def _fallback(
     decision: ManageDecision,
     source: ProposalSource,
@@ -158,8 +150,8 @@ def clamp_management_proposal(
     ):
         return _fallback(decision, ProposalSource.DETERMINISTIC_FALLBACK, "unplanned_add")
 
-    deterministic_rank = _RISK_REDUCTION_ORDER[decision.action]
-    proposal_rank = _RISK_REDUCTION_ORDER[proposal.action]
+    deterministic_rank = ACTION_RISK_ORDER[decision.action]
+    proposal_rank = ACTION_RISK_ORDER[proposal.action]
     if proposal_rank > deterministic_rank:
         return _fallback(
             decision,

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from typing import Mapping, NamedTuple, Optional
 
 from auto_trade.manage.models import (
+    ACTION_RISK_ORDER,
     ManageAction,
     ManageDecision,
     Priority,
@@ -13,65 +15,142 @@ from auto_trade.manage.models import (
 )
 
 
+class _PolicyEntry(NamedTuple):
+    """Default ``(priority, action)`` for a situation, plus an optional
+    ``conviction_action`` that expresses a Goal-table ``X_OR_Y`` degree (the 42d
+    conviction seam).
+
+    The base ``action`` is the conservative default and always drives fact
+    ranking. ``conviction_action`` is the alternate taken only when the resolver
+    is told the conviction layer permits it. For ``EXIT_OR_REDUCE`` /
+    ``TIGHTEN_OR_REDUCE`` / ``REDUCE_OR_HOLD`` it is a *softer* risk reduction;
+    for ``HOLD_OR_ADD`` it is a risk-*increasing* upgrade. Which direction is
+    allowed in which priority band is enforced at import by
+    :func:`_validate_policy`.
+    """
+
+    priority: Priority
+    action: ManageAction
+    conviction_action: Optional[ManageAction] = None
+
+
 _POLICY = {
-    Situation.LIQUIDATION_IMMINENT: (Priority.P0_SAFETY, ManageAction.FULL_EXIT),
-    Situation.EXCHANGE_DEGRADED_WITH_POSITION: (
+    Situation.LIQUIDATION_IMMINENT: _PolicyEntry(Priority.P0_SAFETY, ManageAction.FULL_EXIT),
+    Situation.EXCHANGE_DEGRADED_WITH_POSITION: _PolicyEntry(
         Priority.P0_SAFETY,
         ManageAction.PROTECT_OR_EXIT,
     ),
-    Situation.PROTECTION_DEBT: (Priority.P0_SAFETY, ManageAction.REARM_PROTECTION),
-    Situation.KILL_EXIT_REQUIRED: (Priority.P1_HARD_INVALIDATION, ManageAction.FULL_EXIT),
-    Situation.STRUCTURAL_INVALIDATION: (
+    Situation.PROTECTION_DEBT: _PolicyEntry(Priority.P0_SAFETY, ManageAction.REARM_PROTECTION),
+    Situation.KILL_EXIT_REQUIRED: _PolicyEntry(
+        Priority.P1_HARD_INVALIDATION, ManageAction.FULL_EXIT
+    ),
+    Situation.STRUCTURAL_INVALIDATION: _PolicyEntry(
         Priority.P1_HARD_INVALIDATION,
         ManageAction.FULL_EXIT,
     ),
-    Situation.THESIS_DISQUALIFIER_FIRED: (
+    Situation.THESIS_DISQUALIFIER_FIRED: _PolicyEntry(
         Priority.P1_HARD_INVALIDATION,
         ManageAction.FULL_EXIT,
     ),
-    Situation.SCENARIO_EXPIRED: (Priority.P2_FORCED_REDUCE, ManageAction.FULL_EXIT),
-    Situation.ADVERSE_LIQUIDITY_SHIFT: (
+    # Goal 3 #7 SCENARIO_EXPIRED = EXIT_OR_REDUCE. Conservative default is
+    # FULL_EXIT; when 42d supplies conviction that the runner is still valid the
+    # resolver softens to PARTIAL_EXIT via conviction_action.
+    Situation.SCENARIO_EXPIRED: _PolicyEntry(
+        Priority.P2_FORCED_REDUCE,
+        ManageAction.FULL_EXIT,
+        conviction_action=ManageAction.PARTIAL_EXIT,
+    ),
+    Situation.ADVERSE_LIQUIDITY_SHIFT: _PolicyEntry(
         Priority.P2_FORCED_REDUCE,
         ManageAction.PARTIAL_EXIT,
     ),
-    Situation.REVERSAL_EVIDENCE: (Priority.P2_FORCED_REDUCE, ManageAction.EXIT_ONLY),
-    Situation.TP1_REACHED: (Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
-    Situation.BREAKEVEN_EARNED: (Priority.P3_PROFIT_PROTECT, ManageAction.TIGHTEN_STOP),
-    Situation.EXHAUSTION_GIVEBACK: (
+    Situation.REVERSAL_EVIDENCE: _PolicyEntry(
+        Priority.P2_FORCED_REDUCE, ManageAction.EXIT_ONLY
+    ),
+    Situation.TP1_REACHED: _PolicyEntry(Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
+    Situation.BREAKEVEN_EARNED: _PolicyEntry(
+        Priority.P3_PROFIT_PROTECT, ManageAction.TIGHTEN_STOP
+    ),
+    Situation.EXHAUSTION_GIVEBACK: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT,
         ManageAction.TIGHTEN_STOP,
     ),
-    Situation.TIME_BUDGET_EXHAUSTED: (
+    # Goal 3 #13 TIME_BUDGET_EXHAUSTED = EXIT_OR_REDUCE. Conservative default is
+    # FULL_EXIT; conviction that the thesis path is merely delayed (not dead)
+    # softens to PARTIAL_EXIT.
+    Situation.TIME_BUDGET_EXHAUSTED: _PolicyEntry(
+        Priority.P3_PROFIT_PROTECT,
+        ManageAction.FULL_EXIT,
+        conviction_action=ManageAction.PARTIAL_EXIT,
+    ),
+    Situation.TREND_ALIVE: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
+    Situation.HEALTHY_PULLBACK: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
+    # Goal 3 #16 EVENT_WINDOW_APPROACHING = TIGHTEN_OR_REDUCE. The more
+    # risk-reducing leg (PARTIAL_EXIT) is the conservative base; conviction that
+    # the runner is healthy softens to merely TIGHTEN_STOP.
+    Situation.EVENT_WINDOW_APPROACHING: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT,
         ManageAction.PARTIAL_EXIT,
+        conviction_action=ManageAction.TIGHTEN_STOP,
     ),
-    Situation.TREND_ALIVE: (Priority.P4_HOLD, ManageAction.HOLD),
-    Situation.HEALTHY_PULLBACK: (Priority.P4_HOLD, ManageAction.HOLD),
-    Situation.EVENT_WINDOW_APPROACHING: (
-        Priority.P3_PROFIT_PROTECT,
-        ManageAction.TIGHTEN_STOP,
-    ),
-    Situation.REGIME_TRANSITION: (
+    # Goal 3 #17 REGIME_TRANSITION = REDUCE_OR_HOLD. PARTIAL_EXIT is the
+    # conservative base; conviction that the regime shift is benign softens to
+    # HOLD.
+    Situation.REGIME_TRANSITION: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT,
         ManageAction.PARTIAL_EXIT,
+        conviction_action=ManageAction.HOLD,
     ),
-    Situation.PLANNED_LADDER_READY: (Priority.P5_PLANNED_ADD, ManageAction.ADD_PARTIAL),
-    Situation.PYRAMID_PROOF_READY: (Priority.P5_PLANNED_ADD, ManageAction.ADD_PARTIAL),
-    Situation.SECONDARY_SIGNAL_SUPPORTS: (Priority.P5_PLANNED_ADD, ManageAction.ADD_PARTIAL),
-    Situation.NO_MATERIAL_CHANGE: (Priority.P4_HOLD, ManageAction.HOLD),
+    Situation.PLANNED_LADDER_READY: _PolicyEntry(
+        Priority.P5_PLANNED_ADD, ManageAction.ADD_PARTIAL
+    ),
+    Situation.PYRAMID_PROOF_READY: _PolicyEntry(
+        Priority.P5_PLANNED_ADD, ManageAction.ADD_PARTIAL
+    ),
+    # Goal 3 #20 SECONDARY_SIGNAL_SUPPORTS = HOLD_OR_ADD. HOLD is the
+    # conservative base (never collapse to a risk-increasing ADD by default);
+    # conviction upgrades to ADD_PARTIAL. The risk-increasing alternate is only
+    # legal in the P4/P5 bands (enforced by _validate_policy).
+    Situation.SECONDARY_SIGNAL_SUPPORTS: _PolicyEntry(
+        Priority.P5_PLANNED_ADD,
+        ManageAction.HOLD,
+        conviction_action=ManageAction.ADD_PARTIAL,
+    ),
+    Situation.NO_MATERIAL_CHANGE: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
 }
 
-_ACTION_RISK_ORDER = {
-    ManageAction.FULL_EXIT: 0,
-    ManageAction.EXIT_ONLY: 1,
-    ManageAction.PROTECT_OR_EXIT: 2,
-    ManageAction.PARTIAL_EXIT: 3,
-    ManageAction.CANCEL_RESTING: 4,
-    ManageAction.REARM_PROTECTION: 5,
-    ManageAction.TIGHTEN_STOP: 6,
-    ManageAction.HOLD: 7,
-    ManageAction.ADD_PARTIAL: 8,
-}
+
+def _validate_policy(policy: Mapping[Situation, _PolicyEntry]) -> None:
+    """Fail-fast integrity guard for the conviction seam (run at import).
+
+    1. ``conviction_action`` is forbidden in the hard bands P0/P1 — a soft
+       conviction score must never soften a safety / hard-invalidation action
+       (Goal §2, 54 · §4.1).
+    2. A *risk-increasing* ``conviction_action`` (an ADD, ranked weaker than
+       ``HOLD``) is only allowed in the low-precedence P4/P5 bands — conviction
+       may never escalate risk inside a forced-reduce / profit-protect band.
+
+    A violating table raises immediately so a corrupt policy can never ship.
+    """
+    hold_rank = ACTION_RISK_ORDER[ManageAction.HOLD]
+    for situation, entry in policy.items():
+        if entry.conviction_action is None:
+            continue
+        if int(entry.priority) < int(Priority.P2_FORCED_REDUCE):
+            raise ValueError(
+                f"_POLICY[{situation.value}]: conviction_action is forbidden in "
+                "the hard P0/P1 bands"
+            )
+        if ACTION_RISK_ORDER[entry.conviction_action] > hold_rank and int(
+            entry.priority
+        ) < int(Priority.P4_HOLD):
+            raise ValueError(
+                f"_POLICY[{situation.value}]: a risk-increasing conviction_action "
+                "is only allowed in the P4/P5 bands"
+            )
+
+
+_validate_policy(_POLICY)
 
 
 def resolve_manage_action(
@@ -79,7 +158,20 @@ def resolve_manage_action(
     frame_id: str,
     position_version: int,
     facts: tuple[SituationFact, ...],
+    *,
+    conviction_permits_alternate: bool = False,
 ) -> ManageDecision:
+    """Select the single management action for one tick.
+
+    ``conviction_permits_alternate`` is the 42d conviction-degree seam: when the
+    selected situation declares a ``conviction_action`` and this flag is set, the
+    resolver takes that alternate instead of the conservative base — a softer
+    risk reduction for the ``*_OR_REDUCE`` situations, or a planned ADD upgrade
+    for ``HOLD_OR_ADD``. The alternate is clamped so it can never fall below the
+    strongest risk reduction demanded by a co-firing same-priority fact
+    (Goal §2, 55): if it would, the softening is abandoned and the conservative
+    base is kept. Unsupplied (the default) keeps the conservative base action.
+    """
     position_id = position_id.strip()
     frame_id = frame_id.strip()
     if not position_id or not frame_id or position_version < 0:
@@ -94,13 +186,33 @@ def resolve_manage_action(
     ranked = sorted(
         facts,
         key=lambda fact: (
-            int(_POLICY[fact.situation][0]),
-            _ACTION_RISK_ORDER[_POLICY[fact.situation][1]],
+            int(_POLICY[fact.situation].priority),
+            ACTION_RISK_ORDER[_POLICY[fact.situation].action],
             fact.situation.value,
         ),
     )
     selected = ranked[0]
-    priority, action = _POLICY[selected.situation]
+    entry = _POLICY[selected.situation]
+    priority = entry.priority
+    action = entry.action
+    if conviction_permits_alternate and entry.conviction_action is not None:
+        alt = entry.conviction_action
+        # Same-priority co-firing floor: the strongest risk reduction any other
+        # fact in the SAME priority band demands (Goal §2, 55 lattice). The
+        # conviction alternate must never fall *below* this floor, otherwise the
+        # rank-then-soften step would silently invert the lattice — a suppressed
+        # peer would have required more risk reduction than the softened winner.
+        # If it would, abandon the softening and keep the conservative base.
+        same_priority_floor = min(
+            (
+                ACTION_RISK_ORDER[_POLICY[fact.situation].action]
+                for fact in ranked[1:]
+                if _POLICY[fact.situation].priority == priority
+            ),
+            default=None,
+        )
+        if same_priority_floor is None or ACTION_RISK_ORDER[alt] <= same_priority_floor:
+            action = alt
     suppressed = tuple(sorted((fact.situation for fact in ranked[1:]), key=lambda item: item.value))
     identity = "|".join(
         (

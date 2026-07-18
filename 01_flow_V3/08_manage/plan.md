@@ -126,7 +126,15 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
 - [~] classifier hard subset (42b): `classifier.py` `ManageFrame`→`tuple[SituationFact,...]` 순수
   함수 — hard fact 7종(LIQUIDATION_IMMINENT·KILL_EXIT_REQUIRED·STRUCTURAL_INVALIDATION·
   PROTECTION_DEBT·SCENARIO_EXPIRED·TP1_REACHED·TIME_BUDGET_EXHAUSTED) side-symmetric·None-abstain +
-  resolver 통합 테스트 완료. soft/conviction fact(나머지 14)·EXCHANGE_DEGRADED = 후속 슬라이스
+  guard-None→EXCHANGE_DEGRADED_WITH_POSITION(P0)·NO_MATERIAL_CHANGE 폴백 + resolver 통합 테스트
+  완료. soft/conviction fact(나머지) = 후속 슬라이스
+- [x] MF1 resolver/LLM 봉합 (42c): X_OR_Y 액션 degree = `_PolicyEntry(conviction_action)` seam
+  전수(#7/#13/#16/#17/#20 — #20 base HOLD 교정), 완화 하한=동순위 suppressed 최강 risk-rank,
+  P0/P1 conviction_action 금지 불변식(import-시 fail-fast), ACTION_RISK_ORDER SSOT=models.py 단일화,
+  CANCEL_RESTING orphan 42j 예정 명시
+- [x] MF2 conviction (42d): `conviction.py` 6 직교 그룹(momentum/structure/volume_flow/derivatives/
+  liquidity/event) 순수 종합기 — delta∈[-1,+1]·missingness 재정규화·half-life 감쇠(age=0=fresh)·
+  odd 대칭·오염 drop. 가중 prior=V2 검증값(liquidity 0.3=forward-reweight prior 명시). 소비 배선=42e~42h
 - [~] M4 stop/payoff (long/short no-retreat pure clamp 완료; version CAS/payoff 잔여)
 - [ ] M5 add
 - [ ] M6 secondary/reverse

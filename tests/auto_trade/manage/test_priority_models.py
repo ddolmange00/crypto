@@ -2,8 +2,15 @@ from datetime import datetime, timezone
 
 import pytest
 
-from auto_trade.manage.models import ManageAction, Priority, Situation, SituationFact
-from auto_trade.manage.priority import resolve_manage_action
+from auto_trade.manage import llm, models, priority
+from auto_trade.manage.models import (
+    ACTION_RISK_ORDER,
+    ManageAction,
+    Priority,
+    Situation,
+    SituationFact,
+)
+from auto_trade.manage.priority import _POLICY, resolve_manage_action
 from auto_trade.manage.stops import enforce_no_retreat
 from auto_trade.strategy.models import Side
 
@@ -53,7 +60,10 @@ def test_priority_resolution_is_deterministic_and_order_independent():
     first = resolve_manage_action("position-1", "frame-1", 7, facts)
     second = resolve_manage_action("position-1", "frame-1", 7, tuple(reversed(facts)))
     assert first == second
-    assert first.action is ManageAction.PARTIAL_EXIT
+    # TIME_BUDGET_EXHAUSTED (EXIT_OR_REDUCE) now defaults to the conservative
+    # FULL_EXIT (rank 0), which wins the P3 tie over TP1's PARTIAL_EXIT.
+    assert first.situation is Situation.TIME_BUDGET_EXHAUSTED
+    assert first.action is ManageAction.FULL_EXIT
 
 
 def test_same_priority_prefers_stronger_risk_reduction():
@@ -81,3 +91,132 @@ def test_same_priority_prefers_stronger_risk_reduction():
 )
 def test_stop_no_retreat_is_symmetric(side, current, proposed, expected):
     assert enforce_no_retreat(side, current, proposed) == expected
+
+
+def test_scenario_expired_defaults_to_full_exit_without_conviction():
+    decision = resolve_manage_action(
+        "position-1",
+        "frame-1",
+        7,
+        (_fact(Situation.SCENARIO_EXPIRED),),
+    )
+    assert decision.action is ManageAction.FULL_EXIT
+    assert decision.priority is Priority.P2_FORCED_REDUCE
+
+
+def test_scenario_expired_reduces_when_conviction_allows():
+    decision = resolve_manage_action(
+        "position-1",
+        "frame-1",
+        7,
+        (_fact(Situation.SCENARIO_EXPIRED),),
+        conviction_permits_alternate=True,
+    )
+    assert decision.action is ManageAction.PARTIAL_EXIT
+    assert decision.priority is Priority.P2_FORCED_REDUCE
+
+
+def test_conviction_reduce_seam_never_softens_hard_invalidation():
+    decision = resolve_manage_action(
+        "position-1",
+        "frame-1",
+        7,
+        (_fact(Situation.STRUCTURAL_INVALIDATION),),
+        conviction_permits_alternate=True,
+    )
+    assert decision.action is ManageAction.FULL_EXIT
+    assert decision.priority is Priority.P1_HARD_INVALIDATION
+
+
+def test_conviction_softening_never_falls_below_same_priority_floor():
+    # SCENARIO_EXPIRED (P2, base FULL_EXIT, conviction PARTIAL_EXIT) co-fires with
+    # REVERSAL_EVIDENCE (P2, base EXIT_ONLY). Softening the winner to PARTIAL_EXIT
+    # (rank 3) would fall below the co-firing EXIT_ONLY floor (rank 1) — the
+    # rank-then-soften lattice inversion. The resolver must abandon the softening
+    # and keep FULL_EXIT; PARTIAL_EXIT must never be the sole confirmed action.
+    decision = resolve_manage_action(
+        "position-1",
+        "frame-1",
+        7,
+        (_fact(Situation.SCENARIO_EXPIRED), _fact(Situation.REVERSAL_EVIDENCE)),
+        conviction_permits_alternate=True,
+    )
+    assert decision.situation is Situation.SCENARIO_EXPIRED
+    assert decision.action is ManageAction.FULL_EXIT
+    assert decision.action is not ManageAction.PARTIAL_EXIT
+
+
+@pytest.mark.parametrize(
+    ("situation", "base_action", "alternate_action"),
+    (
+        (Situation.SCENARIO_EXPIRED, ManageAction.FULL_EXIT, ManageAction.PARTIAL_EXIT),
+        (
+            Situation.TIME_BUDGET_EXHAUSTED,
+            ManageAction.FULL_EXIT,
+            ManageAction.PARTIAL_EXIT,
+        ),
+        (
+            Situation.EVENT_WINDOW_APPROACHING,
+            ManageAction.PARTIAL_EXIT,
+            ManageAction.TIGHTEN_STOP,
+        ),
+        (Situation.REGIME_TRANSITION, ManageAction.PARTIAL_EXIT, ManageAction.HOLD),
+        (Situation.SECONDARY_SIGNAL_SUPPORTS, ManageAction.HOLD, ManageAction.ADD_PARTIAL),
+    ),
+)
+def test_x_or_y_seam_uses_base_by_default_and_alternate_with_conviction(
+    situation, base_action, alternate_action
+):
+    facts = (_fact(situation),)
+    conservative = resolve_manage_action("position-1", "frame-1", 7, facts)
+    assert conservative.action is base_action
+    permitted = resolve_manage_action(
+        "position-1", "frame-1", 7, facts, conviction_permits_alternate=True
+    )
+    assert permitted.action is alternate_action
+
+
+def test_validate_policy_rejects_conviction_action_in_hard_band():
+    from auto_trade.manage import priority as priority_mod
+
+    bad = {
+        Situation.KILL_EXIT_REQUIRED: priority_mod._PolicyEntry(
+            Priority.P1_HARD_INVALIDATION,
+            ManageAction.FULL_EXIT,
+            conviction_action=ManageAction.PARTIAL_EXIT,
+        ),
+    }
+    with pytest.raises(ValueError):
+        priority_mod._validate_policy(bad)
+
+
+def test_validate_policy_rejects_risk_increase_alternate_outside_low_bands():
+    from auto_trade.manage import priority as priority_mod
+
+    bad = {
+        Situation.REGIME_TRANSITION: priority_mod._PolicyEntry(
+            Priority.P3_PROFIT_PROTECT,
+            ManageAction.PARTIAL_EXIT,
+            conviction_action=ManageAction.ADD_PARTIAL,
+        ),
+    }
+    with pytest.raises(ValueError):
+        priority_mod._validate_policy(bad)
+
+
+def test_action_risk_order_has_single_source_of_truth():
+    assert priority.ACTION_RISK_ORDER is models.ACTION_RISK_ORDER
+    assert llm.ACTION_RISK_ORDER is models.ACTION_RISK_ORDER
+    assert not hasattr(priority, "_ACTION_RISK_ORDER")
+    assert not hasattr(llm, "_RISK_REDUCTION_ORDER")
+
+
+def test_cancel_resting_is_ranked_but_has_no_producing_situation():
+    # Declared and ranked as the 42j (MF6) seam, but no policy emits it yet.
+    assert ManageAction.CANCEL_RESTING in ACTION_RISK_ORDER
+    assert ManageAction.CANCEL_RESTING not in {
+        entry.action for entry in _POLICY.values()
+    }
+    assert ManageAction.CANCEL_RESTING not in {
+        entry.conviction_action for entry in _POLICY.values()
+    }

@@ -1,6 +1,12 @@
 """Deterministic position-management decision core."""
 
 from auto_trade.manage.classifier import classify_hard_situations
+from auto_trade.manage.conviction import (
+    Conviction,
+    ConvictionGroup,
+    GroupEvidence,
+    synthesize_conviction,
+)
 from auto_trade.manage.lifecycle import LifecycleState, classify_lifecycle
 from auto_trade.manage.models import (
     ManageAction,
@@ -21,6 +27,9 @@ from auto_trade.manage.stops import enforce_no_retreat
 
 __all__ = [
     "ClampedManagementProposal",
+    "Conviction",
+    "ConvictionGroup",
+    "GroupEvidence",
     "LLMManagementProposal",
     "LifecycleState",
     "ManageAction",
@@ -36,4 +45,5 @@ __all__ = [
     "clamp_management_proposal",
     "enforce_no_retreat",
     "resolve_manage_action",
+    "synthesize_conviction",
 ]

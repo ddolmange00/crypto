@@ -33,6 +33,15 @@ class Situation(str, Enum):
 
 
 class ManageAction(str, Enum):
+    """Atomic management actions, ranked by :data:`ACTION_RISK_ORDER`.
+
+    ``CANCEL_RESTING`` is intentionally an orphan for now: it is not the default
+    action of any of the Goal 3 21-situation table entries, so no policy in
+    :mod:`auto_trade.manage.priority` produces it yet. It stays declared (and
+    ranked) as the seam that 42j (MF6 resting-order conflict pair) will consume
+    once resting-leg invalidation is wired.
+    """
+
     FULL_EXIT = "full_exit"
     EXIT_ONLY = "exit_only"
     PROTECT_OR_EXIT = "protect_or_exit"
@@ -81,7 +90,24 @@ class ManageDecision:
     suppressed_situations: Tuple[Situation, ...]
 
 
+# Same-priority tie-break order (Goal 2 lattice: strongest risk reduction first).
+# Single source of truth — imported by both priority.py (fact ranking) and
+# llm.py (proposal-relaxation clamp) so the two never drift.
+ACTION_RISK_ORDER = {
+    ManageAction.FULL_EXIT: 0,
+    ManageAction.EXIT_ONLY: 1,
+    ManageAction.PROTECT_OR_EXIT: 2,
+    ManageAction.PARTIAL_EXIT: 3,
+    ManageAction.CANCEL_RESTING: 4,
+    ManageAction.REARM_PROTECTION: 5,
+    ManageAction.TIGHTEN_STOP: 6,
+    ManageAction.HOLD: 7,
+    ManageAction.ADD_PARTIAL: 8,
+}
+
+
 __all__ = [
+    "ACTION_RISK_ORDER",
     "ManageAction",
     "ManageDecision",
     "Priority",

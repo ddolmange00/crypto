@@ -197,7 +197,7 @@ def test_each_fact_carries_frame_scoped_evidence():
 
 
 def test_end_to_end_liquidation_beats_lower_priority_via_resolver():
-    # Liquidation (P0/FULL_EXIT) and a concurrent time-budget fact (P3/PARTIAL_EXIT) fire on the
+    # Liquidation (P0/FULL_EXIT) and a concurrent time-budget fact (P3/FULL_EXIT default) fire on the
     # same tick; the resolver selects the safety action and suppresses the lower-priority one.
     # (Liquidation and TP1 cannot co-fire under valid geometry — they sit on opposite sides of
     # entry — so a lower-priority *time* fact carries the concurrency case here.)

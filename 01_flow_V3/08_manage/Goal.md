@@ -124,6 +124,9 @@ Lifecycle은 `SEED | PROOF | TREND_ALIVE | EXHAUSTION | EXIT_PENDING | CLOSED | 
 state는 한번만 분류해 모든 소비자에 주입한다.
 
 conviction은 hard gate가 아니라 P3-P5 안에서 거리·시간·부분비율의 soft preference를 정하는 evidence다.
+동일하게, **P2+의 `EXIT_OR_REDUCE`류 액션은 conviction이 degree를 고른다** — 보수 base(예: `FULL_EXIT`)가 기본이고
+conviction이 허용할 때만 더 약한 대체 액션(`PARTIAL_EXIT` 등)으로 완화하되, 그 완화의 **하한 = 같은 priority 밴드에서
+동시 발화한 suppressed fact가 요구하는 최강 risk-reduction rank**다(하한 미달이면 완화를 포기하고 base 유지 — §2 lattice 정합).
 momentum, structure, volume/order flow, derivatives, liquidity, event/macro, execution quality를 서로 다른
 factor group으로 정규화하고 missingness와 freshness를 함께 기록한다. invalidation과 liquidation은 conviction
 구성요소가 아니라 별도 hard fact다.
