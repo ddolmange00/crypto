@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Optional
 
@@ -15,7 +15,7 @@ from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 from auto_trade.strategy.models import Side
@@ -90,7 +90,20 @@ def watch_leg(
     snapshot: SymbolSnapshot,
     trigger_evaluators: TriggerEvaluatorRegistry,
     invalidation_evaluators: InvalidationEvaluatorRegistry,
+    *,
+    now: Optional[datetime] = None,
+    monotonic_now: Optional[float] = None,
+    mark_freshness_policy: Optional[FreshnessPolicy] = None,
 ) -> WatchResult:
+    # Entry-lane freshness gate (all-or-none, clock is a pure input): when the
+    # decision clock and a mark policy are supplied the mark is re-graded against
+    # decision time; supplying only part of the triple is a wiring error.
+    freshness_inputs = (now, monotonic_now, mark_freshness_policy)
+    freshness_gate = any(item is not None for item in freshness_inputs)
+    if freshness_gate and any(item is None for item in freshness_inputs):
+        raise ValueError(
+            "freshness gate requires now, monotonic_now, and mark_freshness_policy together"
+        )
     owned = next((item for item in scenario.legs if item.leg_id == leg.leg_id), None)
     if owned is None or owned != leg:
         raise ValueError("leg is not owned by scenario")
@@ -142,6 +155,27 @@ def watch_leg(
         or not isinstance(mark_observed.value, (int, float))
     ):
         return _defer("mark_unavailable")
+    if freshness_gate:
+        # The mark was VALID when captured; re-grade it against the decision-time
+        # clock so a mark that has since aged past its freshness bound cannot arm
+        # new risk. A re-grade that cannot run fails closed (defer, never proceed).
+        try:
+            effective_quality = assess_quality(
+                mark_observed,
+                mark_freshness_policy,
+                now=now,
+                monotonic_now=monotonic_now,
+            )
+        except (ValueError, TypeError):
+            return _defer("mark_freshness_unavailable")
+        if effective_quality is not FieldQuality.VALID:
+            # De-mask the re-grade cause: a mark that merely aged (STALE) is a
+            # different failure than one that is arithmetically unusable or arrived
+            # before it was sent (INVALID: non-finite value / clock regression /
+            # future skew) or lacks an event_time (UNKNOWN_TIME). Report the true
+            # cause (mark_<quality>) instead of collapsing everything to "mark_stale",
+            # which would hide clock/skew faults behind a benign staleness label.
+            return _defer(f"mark_{effective_quality.value}")
     mark = float(mark_observed.value)
     try:
         assessment = trigger_evaluators.evaluate(leg, scenario.side, snapshot)
@@ -173,7 +207,11 @@ def watch_leg(
         evidence_refs=assessment.evidence_refs,
         facts=assessment.facts,
     )
-    decision_id = f"decision-{scenario.scenario_id}-{leg.leg_id}"
+    # Include the arming revision (matches the INTENT_EMITTED event revision below)
+    # so a re-armed leg derives a distinct intent_id instead of colliding a fresh
+    # payload_digest onto a reused intent_id (I-3b CAS integrity).
+    revision = runtime.revision + 1
+    decision_id = f"decision-{scenario.scenario_id}-{leg.leg_id}-{revision}"
     intent = build_entry_intent(
         scenario,
         leg,

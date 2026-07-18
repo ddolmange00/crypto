@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from auto_trade.app.entry_service import EntryPreparationAction, EntryPreparationService
 from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.infra.effect_store import (
     BindingTelemetryRecord,
     EffectOutcome,
     EffectState,
+    ReservationCapExceeded,
     SqliteEffectStore,
 )
 from auto_trade.risk.models import RiskLimits
@@ -176,9 +179,10 @@ def test_atomic_capacity_contention_returns_typed_risk_denial() -> None:
                 order.approved_at,
             )
             self.calls.append((order, reservation, binding_telemetry))
-            raise ApprovalConflict("reservation portfolio risk cap exceeded")
+            raise ReservationCapExceeded("reservation portfolio risk cap exceeded")
 
-    result = _service(ContendedStore([], [])).prepare(
+    store = ContendedStore([], [])
+    result = _service(store).prepare(
         intent=_intent(),
         feasibility=_feasibility(),
         portfolio=_portfolio(),
@@ -190,6 +194,34 @@ def test_atomic_capacity_contention_returns_typed_risk_denial() -> None:
     assert result.action is EntryPreparationAction.RISK_DENIED
     assert result.decision.reasons == ("reservation_contention",)
     assert result.order is None
+    # Contention deny is durable and carries the observation clock.
+    assert tuple(item.decision for item in store.telemetry) == ("deny",)
+    assert store.telemetry[0].observed_at == NOW
+
+
+def test_integrity_abort_writes_durable_deny_before_reraising() -> None:
+    class IntegrityAbortStore(EffectStoreSpy):
+        def prepare(self, order, reservation):
+            raise ApprovalConflict("approval or client order payload conflict")
+
+    store = IntegrityAbortStore([], [])
+    service = _service(store)
+
+    # 구조확정 5: an integrity abort must surface AS ApprovalConflict (not a
+    # TypeError from a mis-built deny record) and leave a durable deny first.
+    with pytest.raises(ApprovalConflict, match="payload conflict"):
+        service.prepare(
+            intent=_intent(),
+            feasibility=_feasibility(),
+            portfolio=_portfolio(),
+            bracket=_bracket(),
+            limits=RiskLimits(),
+            now=NOW,
+        )
+
+    assert tuple(item.decision for item in store.telemetry) == ("deny",)
+    assert store.telemetry[0].reasons == ("approval_conflict",)
+    assert store.telemetry[0].observed_at == NOW
 
 
 def test_approve_and_deny_binding_telemetry_is_append_only_and_durable(tmp_path) -> None:

@@ -48,6 +48,12 @@ foreign symbol all raise rather than guess. NOTE (X6 transfer, shadow.py 무접�
 sequence — it shares this gap and needs the same fail-closed guard in a later
 slice (not modified here).
 
+Execution-cost convention (shared with X6 ``execute/shadow.py``): a cost field is
+**positive = adverse to us**. ``markout_bps`` here is the signed adverse-selection
+signal (negative = adverse), while ``adverse_cost_bps`` is its cost representation
+``max(0.0, -markout_bps)`` — the field 09 consumes so maker (X7) and taker
+(X6 ``ShadowFill.slippage_bps``) fills carry one cost polarity.
+
 Lifecycle wiring (X4b/X5 protective orders, X9 integration) is out of scope for
 this slice — this module only produces the conservative fill evidence that 09
 scoring consumes.
@@ -244,6 +250,13 @@ class PassiveFill:
     queue_remaining_quantity: float
     outcome: PassiveOutcome
     markout_bps: Optional[float]
+    # Execution-cost convention (positive = adverse to us): the worst-adverse
+    # markout expressed as a non-negative cost. markout_bps is the signed
+    # adverse-selection SIGNAL (<= 0 for a maker fill); adverse_cost_bps is its
+    # cost view = max(0.0, -markout_bps), aligned in sign with X6
+    # ShadowFill.slippage_bps so 09 consumes one cost polarity across maker and
+    # taker fills (no fill => None).
+    adverse_cost_bps: Optional[float]
     source_frame_id: str
 
     @property
@@ -281,6 +294,8 @@ def simulate_passive_fill(
         raise ValueError("symbol must be non-empty")
     if accepted_at.tzinfo is None or accepted_at.utcoffset() is None:
         raise ValueError("accepted_at must be timezone-aware")
+    if book.as_of > accepted_at:
+        raise ValueError("shadow book as_of cannot follow order acceptance (lookahead)")
     if not isinstance(max_wait, timedelta) or max_wait <= timedelta(0):
         raise ValueError("max_wait must be a positive timedelta")
     if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -341,6 +356,7 @@ def simulate_passive_fill(
     fee_quote = filled_notional * maker_fee_rate
     queue_remaining = max(effective_queue - cumulative_through, 0.0)
     markout_bps = worst_markout_bps if filled > 0 else None
+    adverse_cost_bps = None if markout_bps is None else max(0.0, -markout_bps)
 
     return PassiveFill(
         symbol=normalized_symbol,
@@ -360,6 +376,7 @@ def simulate_passive_fill(
         queue_remaining_quantity=queue_remaining,
         outcome=terminal,
         markout_bps=markout_bps,
+        adverse_cost_bps=adverse_cost_bps,
         source_frame_id=book.source_frame_id,
     )
 

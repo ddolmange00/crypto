@@ -16,7 +16,11 @@ from auto_trade.execute.models import (
     OrderKind,
     build_approved_order,
 )
-from auto_trade.infra.effect_store import BindingTelemetryRecord, EffectOutcome
+from auto_trade.infra.effect_store import (
+    BindingTelemetryRecord,
+    EffectOutcome,
+    ReservationCapExceeded,
+)
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import (
@@ -167,17 +171,9 @@ class EntryPreparationService:
         )
         try:
             outcome = self._effect_store.prepare(order, reservation)
-        except ApprovalConflict as exc:
-            if "risk cap exceeded" not in str(exc) and "margin cap exceeded" not in str(exc):
-                # Integrity aborts must still leave a durable deny record
-                # (구조확정 5: every deny is written before it surfaces).
-                self._record_binding(
-                    intent=intent,
-                    decision="deny",
-                    reasons=("approval_conflict",),
-                    arming_state=approval.arming_state,
-                )
-                raise
+        except ReservationCapExceeded:
+            # Capacity contention (group/portfolio/cluster cap full): a soft risk
+            # denial, resolved via a typed exception rather than message sniffing.
             contention = RiskDecision(False, ("reservation_contention",))
             self._record_binding(
                 intent=intent,
@@ -192,6 +188,17 @@ class EntryPreparationService:
                 None,
                 None,
             )
+        except ApprovalConflict:
+            # Integrity aborts must still leave a durable deny record
+            # (구조확정 5: every deny is written before it surfaces).
+            self._record_binding(
+                intent=intent,
+                decision="deny",
+                reasons=("approval_conflict",),
+                arming_state=approval.arming_state,
+                observed_at=now,
+            )
+            raise
         result_action = (
             EntryPreparationAction.PREPARED
             if outcome.acquired

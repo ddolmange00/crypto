@@ -1,4 +1,9 @@
-"""Monotonic execution and protection projection reducers."""
+"""Monotonic execution and protection projection reducers.
+
+I-3c brief (carried, not resolved here): the X6/X7 fee-carrying event_id scheme
+stays distinct from feeless ids (digest-collision contract) · fee-producer +
+monotonic-epoch wiring · non-empty arming_state invariant.
+"""
 
 from __future__ import annotations
 
@@ -107,6 +112,20 @@ class ExecutionEvent:
     average_fill_price: Optional[float]
     source_sequence: int
     observed_at: datetime
+    # Simulated fill economics carried from the fill model (X6 taker / X7 maker) so
+    # the shadow ledger persists the maker/taker fee the simulator computed instead
+    # of re-deriving one blended rate (fee dualization). Both are provided together
+    # or not at all; legacy / protective-trigger events leave them None and keep a
+    # byte-identical digest (fee keys are added only when present).
+    #
+    # CONTRACT — fee_quote is the fee for THIS event's fill *delta* (the incremental
+    # quantity this event adds), never the order's cumulative running fee. The shadow
+    # ledger (_record_shadow_fill) SUMS fee_quote across an order's fills, so loading a
+    # cumulative fee onto a PARTIALLY_FILLED->FILLED sequence re-charges the earlier
+    # partials' units (double count). See test_shadow_account_ledger for the
+    # delta-vs-cumulative pin that fixes this contract's reason to exist.
+    fee_quote: Optional[float] = None
+    liquidity_role: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "event_id", _text(self.event_id, "event_id"))
@@ -136,21 +155,32 @@ class ExecutionEvent:
         if self.source_sequence < 1:
             raise ValueError("source sequence must be positive")
         _aware(self.observed_at, "observed_at")
+        if (self.fee_quote is None) != (self.liquidity_role is None):
+            raise ValueError("fee_quote and liquidity_role must be provided together")
+        if self.fee_quote is not None:
+            if not math.isfinite(self.fee_quote) or self.fee_quote < 0:
+                raise ValueError("fee_quote must be finite and non-negative")
+            role = _text(self.liquidity_role, "liquidity_role")
+            if role not in ("maker", "taker"):
+                raise ValueError("liquidity_role must be 'maker' or 'taker'")
+            object.__setattr__(self, "liquidity_role", role)
 
     @property
     def digest(self) -> str:
-        return _digest(
-            {
-                "event_id": self.event_id,
-                "client_order_id": self.client_order_id,
-                "exchange_order_id": self.exchange_order_id,
-                "status": self.status.value,
-                "cumulative_filled_quantity": self.cumulative_filled_quantity,
-                "average_fill_price": self.average_fill_price,
-                "source_sequence": self.source_sequence,
-                "observed_at": self.observed_at.isoformat(),
-            }
-        )
+        payload = {
+            "event_id": self.event_id,
+            "client_order_id": self.client_order_id,
+            "exchange_order_id": self.exchange_order_id,
+            "status": self.status.value,
+            "cumulative_filled_quantity": self.cumulative_filled_quantity,
+            "average_fill_price": self.average_fill_price,
+            "source_sequence": self.source_sequence,
+            "observed_at": self.observed_at.isoformat(),
+        }
+        if self.fee_quote is not None:
+            payload["fee_quote"] = self.fee_quote
+            payload["liquidity_role"] = self.liquidity_role
+        return _digest(payload)
 
 
 @dataclass(frozen=True)

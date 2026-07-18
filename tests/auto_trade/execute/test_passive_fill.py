@@ -20,11 +20,12 @@ MAX_WAIT = timedelta(minutes=5)
 SYMBOL = "BTCUSDT"
 
 
-def _book() -> ShadowBook:
+def _book(*, as_of: datetime = NOW - timedelta(seconds=1)) -> ShadowBook:
     return ShadowBook(
         bids=(ShadowLevel(100.0, 5.0), ShadowLevel(99.0, 8.0)),
         asks=(ShadowLevel(100.5, 4.0), ShadowLevel(101.0, 6.0)),
         source_frame_id="book-x7",
+        as_of=as_of,
     )
 
 
@@ -341,6 +342,34 @@ def test_no_fill_has_no_markout() -> None:
     result = _sim(trades=(_trade(100.0, 3.0, 1, 10),))
     assert result.filled_quantity == 0.0
     assert result.markout_bps is None
+    assert result.adverse_cost_bps is None  # no fill => no cost signal
+
+
+def test_adverse_markout_becomes_positive_adverse_cost() -> None:
+    # markout is negative (adverse); adverse_cost_bps is its positive cost view.
+    result = _sim(
+        requested_quantity=1.0,
+        trades=(
+            _trade(100.0, 7.0, 1, 10),  # fills the buy at 100
+            _trade(99.0, 1.0, 2, 60),   # price fell after fill → adverse
+        ),
+    )
+    assert result.markout_bps < 0
+    assert result.adverse_cost_bps == pytest.approx(-result.markout_bps)
+    assert result.adverse_cost_bps > 0
+
+
+def test_favorable_markout_clamps_adverse_cost_to_zero() -> None:
+    # worst-adverse markout clamps to 0.0 → adverse cost is exactly 0.0, never negative.
+    result = _sim(
+        requested_quantity=1.0,
+        trades=(
+            _trade(100.0, 7.0, 1, 10),
+            _trade(101.0, 1.0, 2, 60),  # away side, favourable — clamped out
+        ),
+    )
+    assert result.markout_bps == 0.0
+    assert result.adverse_cost_bps == 0.0
 
 
 # ── input validation ─────────────────────────────────────────────────────────
@@ -359,6 +388,29 @@ def test_credit_ratio_at_or_above_one_is_rejected() -> None:
 def test_non_positive_max_wait_is_rejected() -> None:
     with pytest.raises(ValueError, match="max_wait"):
         _sim(max_wait=timedelta(0), trades=(_trade(100.0, 1.0, 1, 10),))
+
+
+def test_future_book_as_of_is_lookahead_fail_closed() -> None:
+    # A book snapshot captured after acceptance is future liquidity → rejected.
+    with pytest.raises(ValueError, match="lookahead"):
+        _sim(
+            book=_book(as_of=NOW + timedelta(seconds=1)),
+            trades=(_trade(100.0, 1.0, 1, 10),),
+        )
+
+
+def test_book_as_of_equal_to_acceptance_is_admissible_not_lookahead() -> None:
+    # Boundary complement to the lookahead guard (strict >). A book snapshot captured
+    # at the EXACT acceptance instant (as_of == accepted_at) reflects liquidity already
+    # known at decision time, not future liquidity — only a strictly-later snapshot is
+    # lookahead. Equality must be admitted, so the resting buy fills without raising.
+    result = _sim(
+        book=_book(as_of=NOW),  # == accepted_at (NOW)
+        requested_quantity=1.0,
+        trades=(_trade(100.0, 8.0, 1, 10),),  # clears the 5.0 queue with 3.0 excess
+    )
+    assert result.filled_quantity == 1.0
+    assert result.outcome is PassiveOutcome.FILLED
 
 
 def test_as_of_predating_acceptance_is_rejected() -> None:

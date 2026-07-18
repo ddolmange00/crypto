@@ -58,6 +58,18 @@ class ReleasedReservationConflict(RuntimeError):
     """
 
 
+class ReservationCapExceeded(ApprovalConflict):
+    """A reservation cap (group / portfolio / cluster risk or margin) is full.
+
+    This is capacity contention, not an integrity abort: the caller may resolve
+    it as a soft risk denial (reservation_contention) rather than a durable
+    payload-integrity conflict. It subclasses ApprovalConflict so existing
+    catchers still treat an exhausted book as a conflict, while callers that
+    need to separate contention from integrity aborts can catch this type
+    (07 plan I3d — replaces entry_service substring sniffing).
+    """
+
+
 @dataclass(frozen=True)
 class EffectOutcome:
     acquired: bool
@@ -110,6 +122,12 @@ class ShadowFillRecord:
     net_pnl: float | None
     net_r: float | None
     observed_at: datetime
+    # Liquidity role and the fill-model's own fee. fee_quote (above) is the fee
+    # actually accounted; simulated_fee_quote is what the maker/taker fill model
+    # reported, kept distinct so a divergence (fee dualization) is auditable.
+    # Legacy rows and events without simulated economics leave both NULL.
+    liquidity_role: str | None = None
+    simulated_fee_quote: float | None = None
 
 
 @dataclass(frozen=True)
@@ -359,7 +377,9 @@ class SqliteEffectStore:
                     allocated_entry_fee_quote REAL NOT NULL,
                     net_pnl REAL,
                     net_r REAL,
-                    observed_at TEXT NOT NULL
+                    observed_at TEXT NOT NULL,
+                    liquidity_role TEXT,
+                    simulated_fee_quote REAL
                 );
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -497,6 +517,8 @@ class SqliteEffectStore:
                     ("allocated_entry_fee_quote", "REAL NOT NULL DEFAULT 0"),
                     ("net_pnl", "REAL"),
                     ("net_r", "REAL"),
+                    ("liquidity_role", "TEXT"),
+                    ("simulated_fee_quote", "REAL"),
                 ):
                     if name not in fill_columns:
                         connection.execute(
@@ -818,7 +840,7 @@ class SqliteEffectStore:
                 float(group_row["reserved_risk_cash"]) + reservation.risk_cash
             )
             if projected_group_risk > effective_group_cap + 1e-9:
-                raise ApprovalConflict("reservation group risk cap exceeded")
+                raise ReservationCapExceeded("reservation group risk cap exceeded")
 
             inactive = self._active_reservation_filter()
             portfolio_row = connection.execute(
@@ -842,7 +864,7 @@ class SqliteEffectStore:
                 float(portfolio_row["reserved_risk_cash"]) + reservation.risk_cash
                 > effective_portfolio_cap + 1e-9
             ):
-                raise ApprovalConflict("reservation portfolio risk cap exceeded")
+                raise ReservationCapExceeded("reservation portfolio risk cap exceeded")
             effective_margin_cap = reservation.portfolio_margin_cap_cash
             if portfolio_row["existing_margin_cap"] is not None:
                 effective_margin_cap = min(
@@ -854,7 +876,7 @@ class SqliteEffectStore:
                 + reservation.initial_margin
                 > effective_margin_cap + 1e-9
             ):
-                raise ApprovalConflict("reservation portfolio margin cap exceeded")
+                raise ReservationCapExceeded("reservation portfolio margin cap exceeded")
 
             cluster_row = connection.execute(
                 """
@@ -875,7 +897,7 @@ class SqliteEffectStore:
                 float(cluster_row["reserved_risk_cash"]) + reservation.risk_cash
                 > effective_cluster_cap + 1e-9
             ):
-                raise ApprovalConflict("reservation cluster risk cap exceeded")
+                raise ReservationCapExceeded("reservation cluster risk cap exceeded")
 
             connection.execute(
                 """
@@ -1429,6 +1451,12 @@ class SqliteEffectStore:
                 net_pnl=None if row["net_pnl"] is None else float(row["net_pnl"]),
                 net_r=None if row["net_r"] is None else float(row["net_r"]),
                 observed_at=datetime.fromisoformat(row["observed_at"]),
+                liquidity_role=row["liquidity_role"],
+                simulated_fee_quote=(
+                    None
+                    if row["simulated_fee_quote"] is None
+                    else float(row["simulated_fee_quote"])
+                ),
             )
             for row in rows
         )
@@ -2023,7 +2051,17 @@ class SqliteEffectStore:
         if not math.isfinite(delta_notional) or delta_notional <= 0:
             raise ValueError("incremental fill notional must be finite and positive")
         fill_price = delta_notional / delta_quantity
-        fee_quote = delta_notional * self._shadow_fee_rate
+        # Prefer the fill model's own maker/taker fee (X6 taker / X7 maker); the
+        # single blended-rate recompute is only a fallback for events with no
+        # simulated economics (protective triggers, legacy replays). This heals
+        # the fee dualization where a persisted maker fill would be re-priced at a
+        # blended rate. ExecutionEvent enforces fee_quote/liquidity_role together.
+        simulated_fee_quote = event.fee_quote
+        liquidity_role = event.liquidity_role
+        if simulated_fee_quote is not None:
+            fee_quote = simulated_fee_quote
+        else:
+            fee_quote = delta_notional * self._shadow_fee_rate
         order = connection.execute(
             """
             SELECT o.action, f.*
@@ -2175,8 +2213,9 @@ class SqliteEffectStore:
             INSERT INTO shadow_account_fills (
                 event_id, client_order_id, position_id, action, side, quantity,
                 price, realized_pnl, fee_quote, initial_risk_cash,
-                allocated_entry_fee_quote, net_pnl, net_r, observed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                allocated_entry_fee_quote, net_pnl, net_r, observed_at,
+                liquidity_role, simulated_fee_quote
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -2193,6 +2232,8 @@ class SqliteEffectStore:
                 net_pnl,
                 net_r,
                 event.observed_at.isoformat(),
+                liquidity_role,
+                simulated_fee_quote,
             ),
         )
         connection.execute(

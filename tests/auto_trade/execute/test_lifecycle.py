@@ -246,3 +246,32 @@ def test_lost_stop_identity_is_tombstoned_against_delayed_ack() -> None:
             replace(ack, event_id="protect-a-delayed-ack"),
         )
     assert projection.protection_debt_quantity == 1.0
+
+
+# LEGACY REPLAY CONTRACT: a feeless ExecutionEvent's payload digest must stay
+# byte-for-byte stable. Durable rows persisted before X6/X7 fee economics carry no
+# fee keys; a refactor that changes the digest payload (key order, added keys,
+# serialisation) would silently break their exactly-once replay. The constant below
+# is the CURRENT implementation's digest for the canonical feeless event — a drift
+# fails here first instead of corrupting durable replay downstream.
+_FEELESS_DIGEST = "810fcc6ba5de0bb75c20d92a0a78919bb148a6996b2ea137e67dfd0e234af294"
+
+
+def test_feeless_execution_event_digest_is_byte_stable_for_legacy_replay() -> None:
+    feeless = ExecutionEvent(
+        event_id="digest-contract-event",
+        client_order_id="digest-contract-order",
+        exchange_order_id="digest-contract-exchange",
+        status=ExecutionStatus.FILLED,
+        cumulative_filled_quantity=1.0,
+        average_fill_price=100.0,
+        source_sequence=1,
+        observed_at=datetime(2026, 7, 16, 12, 0, tzinfo=timezone.utc),
+    )
+    assert feeless.fee_quote is None and feeless.liquidity_role is None
+    assert feeless.digest == _FEELESS_DIGEST
+
+    # Fee keys are appended only when present, so a fee-carrying event necessarily
+    # yields a different digest and can never replay onto a feeless durable row.
+    fee_carrying = replace(feeless, fee_quote=0.02, liquidity_role="maker")
+    assert fee_carrying.digest != _FEELESS_DIGEST

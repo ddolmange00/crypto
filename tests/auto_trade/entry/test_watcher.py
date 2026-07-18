@@ -17,7 +17,7 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
     Timeframe,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.quality import FieldMeta, FieldQuality, FreshnessPolicy, Observed
 from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
 from auto_trade.strategy.models import (
     EvidenceGroup,
@@ -117,12 +117,104 @@ def _watch(*args):
 
 
 def test_watcher_requires_explicit_trigger_and_invalidation_registries() -> None:
-    assert tuple(inspect.signature(watch_leg).parameters)[-2:] == (
-        "trigger_evaluators",
-        "invalidation_evaluators",
-    )
+    params = tuple(inspect.signature(watch_leg).parameters)
+    # Registries are explicit positional params (no module-global fallback); the
+    # freshness clock/policy follow as keyword-only inputs.
+    assert "trigger_evaluators" in params
+    assert "invalidation_evaluators" in params
+    assert params.index("trigger_evaluators") < params.index("now")
     watcher = __import__("auto_trade.entry.watcher", fromlist=["watch_leg"])
     assert not hasattr(watcher, "_INVALIDATION_EVALUATORS")
+
+
+def test_freshness_gate_passes_a_fresh_mark() -> None:
+    scenario = _scenario()
+    snapshot = _snapshot()
+    result = watch_leg(
+        scenario,
+        scenario.legs[0],
+        _runtime(scenario),
+        snapshot,
+        _registry(),
+        _invalidation_registry(),
+        now=snapshot.captured_at,
+        monotonic_now=2.0,
+        mark_freshness_policy=FreshnessPolicy(5.0, 5.0),
+    )
+    assert result.action is WatchAction.EVENT
+    assert result.code == "leg_approached"
+
+
+def test_freshness_gate_defers_a_stale_but_valid_mark() -> None:
+    scenario = _scenario()
+    snapshot = _snapshot()
+    result = watch_leg(
+        scenario,
+        scenario.legs[0],
+        _runtime(scenario),
+        snapshot,
+        _registry(),
+        _invalidation_registry(),
+        now=snapshot.captured_at + timedelta(hours=1),
+        monotonic_now=2.0,
+        mark_freshness_policy=FreshnessPolicy(5.0, 5.0),
+    )
+    assert result.action is WatchAction.DEFER
+    assert result.code == "mark_stale"
+
+
+def test_freshness_gate_names_invalid_mark_distinctly_from_merely_stale() -> None:
+    # De-mask: a re-grade can return STALE (aged) OR INVALID (arithmetically unusable
+    # / clock regression). Here the decision-time monotonic clock (1.0) regressed
+    # below the mark's capture monotonic (2.0) → negative cache age → INVALID. The
+    # defer code must name that true cause (mark_invalid), not collapse a clock fault
+    # into the benign "mark_stale" label.
+    scenario = _scenario()
+    snapshot = _snapshot()  # mark received_monotonic == 2.0
+    result = watch_leg(
+        scenario,
+        scenario.legs[0],
+        _runtime(scenario),
+        snapshot,
+        _registry(),
+        _invalidation_registry(),
+        now=snapshot.captured_at,
+        monotonic_now=1.0,
+        mark_freshness_policy=FreshnessPolicy(5.0, 5.0),
+    )
+    assert result.action is WatchAction.DEFER
+    assert result.code == "mark_invalid"
+
+
+def test_freshness_gate_requires_all_three_inputs_together() -> None:
+    scenario = _scenario()
+    with pytest.raises(ValueError, match="together"):
+        watch_leg(
+            scenario,
+            scenario.legs[0],
+            _runtime(scenario),
+            _snapshot(),
+            _registry(),
+            _invalidation_registry(),
+            now=NOW,
+        )
+
+
+def test_decision_id_includes_arming_revision_for_cas_uniqueness() -> None:
+    scenario = _scenario()
+    snapshot = _snapshot()
+    leg = scenario.legs[0]
+
+    first = _watch(scenario, leg, _runtime(scenario, LegState.ARMED, revision=0), snapshot)
+    second = _watch(scenario, leg, _runtime(scenario, LegState.ARMED, revision=1), snapshot)
+
+    assert first.action is WatchAction.INTENT
+    assert second.action is WatchAction.INTENT
+    assert first.intent.decision_id == f"decision-{scenario.scenario_id}-{leg.leg_id}-1"
+    assert second.intent.decision_id == f"decision-{scenario.scenario_id}-{leg.leg_id}-2"
+    # A re-armed leg (new revision) must derive a distinct intent_id, not collide a
+    # fresh payload digest onto a reused id.
+    assert first.intent.intent_id != second.intent.intent_id
 
 
 def test_watcher_advances_one_event_per_tick_then_emits_one_intent():

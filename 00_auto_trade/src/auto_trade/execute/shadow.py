@@ -131,6 +131,11 @@ class ShadowBook:
     bids: Tuple[ShadowLevel, ...]
     asks: Tuple[ShadowLevel, ...]
     source_frame_id: str
+    # Coherent-field watermark: when this depth snapshot was captured. A fill
+    # simulated against a book captured AFTER order acceptance would inject future
+    # liquidity into a past decision (lookahead), so the fill simulators fail
+    # closed on ``as_of > accepted_at`` (R6 discipline extended to the book).
+    as_of: datetime
 
     def __post_init__(self) -> None:
         bids = tuple(self.bids)
@@ -145,6 +150,7 @@ class ShadowBook:
             raise ValueError("shadow book is crossed")
         if not self.source_frame_id.strip():
             raise ValueError("source frame id must be non-empty")
+        _aware(self.as_of, "as_of")
         object.__setattr__(self, "bids", bids)
         object.__setattr__(self, "asks", asks)
 
@@ -157,6 +163,9 @@ class ShadowFill:
     average_fill_price: float
     filled_notional: float
     fee_quote: float
+    # Execution-cost convention: positive = adverse to us (taker pays up walking
+    # the book). Same polarity as X7 PassiveFill.adverse_cost_bps so 09 consumes
+    # one cost sign across maker and taker fills.
     slippage_bps: float
     source_frame_id: str
 
@@ -171,6 +180,7 @@ def simulate_aggressive_fill(
     requested_quantity: float,
     reference_price: float,
     book: ShadowBook,
+    accepted_at: datetime,
     taker_fee_rate: float,
     latency_adverse_move_bps: float,
 ) -> ShadowFill:
@@ -180,6 +190,9 @@ def simulate_aggressive_fill(
     ):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
+    _aware(accepted_at, "accepted_at")
+    if book.as_of > accepted_at:
+        raise ValueError("shadow book as_of cannot follow order acceptance (lookahead)")
     if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
         raise ValueError("taker fee rate must be in [0, 1)")
     if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:

@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 from auto_trade.strategy.models import Side
 
 
-def book() -> ShadowBook:
+ACCEPTED = datetime(2026, 7, 18, tzinfo=timezone.utc)
+AS_OF = ACCEPTED - timedelta(seconds=1)  # book captured before acceptance
+
+
+def book(*, as_of: datetime = AS_OF) -> ShadowBook:
     return ShadowBook(
         bids=(ShadowLevel(99.9, 2.0), ShadowLevel(99.8, 3.0)),
         asks=(ShadowLevel(100.1, 1.0), ShadowLevel(100.2, 2.0)),
         source_frame_id="book-1",
+        as_of=as_of,
     )
 
 
@@ -20,6 +27,7 @@ def test_long_market_shadow_fill_walks_asks_and_computes_realized_cost() -> None
         requested_quantity=2.0,
         reference_price=100.0,
         book=book(),
+        accepted_at=ACCEPTED,
         taker_fee_rate=0.0004,
         latency_adverse_move_bps=0.0,
     )
@@ -37,6 +45,7 @@ def test_insufficient_visible_depth_is_partial_not_phantom_full_fill() -> None:
         requested_quantity=10.0,
         reference_price=100.0,
         book=book(),
+        accepted_at=ACCEPTED,
         taker_fee_rate=0.0004,
         latency_adverse_move_bps=0.0,
     )
@@ -52,6 +61,7 @@ def test_latency_adverse_move_worsens_fill_for_both_sides(side) -> None:
         requested_quantity=1.0,
         reference_price=100.0,
         book=book(),
+        accepted_at=ACCEPTED,
         taker_fee_rate=0.0,
         latency_adverse_move_bps=0.0,
     )
@@ -60,6 +70,7 @@ def test_latency_adverse_move_worsens_fill_for_both_sides(side) -> None:
         requested_quantity=1.0,
         reference_price=100.0,
         book=book(),
+        accepted_at=ACCEPTED,
         taker_fee_rate=0.0,
         latency_adverse_move_bps=10.0,
     )
@@ -76,10 +87,37 @@ def test_shadow_book_rejects_crossed_or_unsorted_depth() -> None:
             bids=(ShadowLevel(99.0, 1.0),),
             asks=(ShadowLevel(101.0, 1.0), ShadowLevel(100.0, 1.0)),
             source_frame_id="bad",
+            as_of=AS_OF,
         )
     with pytest.raises(ValueError, match="crossed"):
         ShadowBook(
             bids=(ShadowLevel(101.0, 1.0),),
             asks=(ShadowLevel(100.0, 1.0),),
             source_frame_id="crossed",
+            as_of=AS_OF,
+        )
+
+
+def test_shadow_book_rejects_naive_as_of() -> None:
+    with pytest.raises(ValueError, match="as_of"):
+        ShadowBook(
+            bids=(ShadowLevel(99.9, 1.0),),
+            asks=(ShadowLevel(100.1, 1.0),),
+            source_frame_id="naive",
+            as_of=datetime(2026, 7, 18),
+        )
+
+
+def test_future_book_as_of_is_lookahead_fail_closed() -> None:
+    # A book captured after acceptance would inject future liquidity → rejected.
+    future_book = book(as_of=ACCEPTED + timedelta(seconds=1))
+    with pytest.raises(ValueError, match="lookahead"):
+        simulate_aggressive_fill(
+            side=Side.LONG,
+            requested_quantity=1.0,
+            reference_price=100.0,
+            book=future_book,
+            accepted_at=ACCEPTED,
+            taker_fee_rate=0.0,
+            latency_adverse_move_bps=0.0,
         )

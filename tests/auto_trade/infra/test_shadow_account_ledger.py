@@ -23,7 +23,7 @@ from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.models import PriceBand
 from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
-from tests.auto_trade.execute.test_models_approval import NOW, _order
+from tests.auto_trade.execute.test_models_approval import NOW, _decision_and_intent, _order
 from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _portfolio
 
 
@@ -72,6 +72,67 @@ def _protective_close(entry_order, projection, *, stop_price: float):
         projection,
         client_order_id="account-stop-order",
     )
+
+
+def _entry_order_qty_10(client_order_id: str):
+    # A controlled LONG entry of exactly 10 units at reference 100 (notional 1000,
+    # risk_cash 50 — both within the shared reservation's 1800/90 envelope) so the
+    # fee-identity and delta-vs-cumulative pins can assert quant hand-calc figures
+    # against round numbers instead of the sizing-derived default quantity.
+    decision, intent = _decision_and_intent()
+    order = build_approved_order(
+        intent=intent,
+        approval=decision.approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.MARKET,
+        client_order_id=client_order_id,
+        quantity=10.0,
+    )
+    return order, decision
+
+
+def _take_profit_close(entry_order, projection, *, take_profit_price: float):
+    approval = ManagementApproval(
+        management_approval_id="account-tp-close",
+        position_ref=PositionRef(
+            scenario_id=entry_order.scenario_id,
+            leg_id=entry_order.leg_id,
+            symbol=entry_order.symbol,
+            side=entry_order.side,
+        ),
+        action=OrderAction.PROTECT,
+        quantity=None,
+        close_position=True,
+        stop_price=None,
+        take_profit_price=take_profit_price,
+        issued_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    return build_protective_order(
+        approval,
+        projection,
+        client_order_id="account-tp-order",
+    )
+
+
+def _reduce(entry_order, projection, *, quantity: float, client_order_id: str):
+    approval = ManagementApproval(
+        management_approval_id=f"reduce-{client_order_id}",
+        position_ref=PositionRef(
+            scenario_id=entry_order.scenario_id,
+            leg_id=entry_order.leg_id,
+            symbol=entry_order.symbol,
+            side=entry_order.side,
+        ),
+        action=OrderAction.REDUCE,
+        quantity=quantity,
+        close_position=False,
+        stop_price=None,
+        take_profit_price=None,
+        issued_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    return build_reduce_order(approval, projection, client_order_id=client_order_id)
 
 
 def _entry_order_for_side(side: Side):
@@ -1082,3 +1143,243 @@ def test_legacy_open_position_without_immutable_risk_still_closes_with_null_net_
     assert close_fill.net_pnl is not None
     assert close_fill.initial_risk_cash == 0.0
     assert close_fill.net_r is None
+
+
+def test_simulated_maker_fee_flows_through_instead_of_blended_recompute(tmp_path) -> None:
+    path = tmp_path / "maker-fee.sqlite3"
+    blended_rate = 0.001
+    store = SqliteEffectStore(path, shadow_fee_rate=blended_rate)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_price = entry_order.reference_price
+    quantity = entry_order.quantity
+    # A maker fill priced at a rate distinct from the store's blended rate.
+    maker_fee = entry_price * quantity * 0.0002
+    entry_fill = replace(
+        _fill(entry_order, event_id="maker-entry-fill", price=entry_price),
+        fee_quote=maker_fee,
+        liquidity_role="maker",
+    )
+    store.record_execution(entry_fill, lease)
+
+    entry = next(
+        item for item in _all_shadow_fills(store) if item.event_id == "maker-entry-fill"
+    )
+    assert entry.fee_quote == pytest.approx(maker_fee)
+    assert entry.fee_quote != pytest.approx(entry_price * quantity * blended_rate)
+    assert entry.liquidity_role == "maker"
+    assert entry.simulated_fee_quote == pytest.approx(maker_fee)
+    # Account fees reflect the maker fee that flowed through, not a re-derived rate.
+    assert store.read_shadow_account().fees_paid == pytest.approx(maker_fee)
+
+
+def test_fill_without_simulated_fee_falls_back_to_blended_rate(tmp_path) -> None:
+    path = tmp_path / "blended-fallback.sqlite3"
+    blended_rate = 0.001
+    store = SqliteEffectStore(path, shadow_fee_rate=blended_rate)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    entry_price = entry_order.reference_price
+    quantity = entry_order.quantity
+    store.record_execution(
+        _fill(entry_order, event_id="blended-entry-fill", price=entry_price), lease
+    )
+
+    entry = next(
+        item for item in _all_shadow_fills(store) if item.event_id == "blended-entry-fill"
+    )
+    assert entry.fee_quote == pytest.approx(entry_price * quantity * blended_rate)
+    assert entry.liquidity_role is None
+    assert entry.simulated_fee_quote is None
+
+
+def test_cumulative_fee_on_filled_event_double_counts_the_partial_delta(tmp_path) -> None:
+    # DOCUMENTATION PIN for the ExecutionEvent.fee_quote contract (delta, not
+    # cumulative). An entry fills in two steps: PARTIALLY_FILLED (4 of 10) then
+    # FILLED (10). The ledger SUMS fee_quote across an order's fills, so each event
+    # must carry only its incremental fee. Loading the FILLED event with the whole
+    # order's cumulative fee re-charges the first partial's 4 units — the exact
+    # footgun the field docstring warns about. This pins the correct delta path
+    # (fees_paid == notional*rate) against the mis-count so a future producer that
+    # emits cumulative fees fails here instead of silently over-charging the account.
+    maker_rate = 0.0002
+
+    def _run(filled_event_fee: float) -> float:
+        path = tmp_path / f"delta-fee-{filled_event_fee}.sqlite3"
+        store = SqliteEffectStore(path, shadow_fee_rate=0.0004)
+        entry_order, decision = _entry_order_qty_10(f"delta-fee-entry-{filled_event_fee}")
+        store.prepare(entry_order, decision.reservation)
+        lease = _lease(path)
+        client_order_id = entry_order.client_order_id
+        store.record_execution(
+            ExecutionEvent(
+                event_id=f"partial-{filled_event_fee}",
+                client_order_id=client_order_id,
+                exchange_order_id=f"exchange:{client_order_id}",
+                status=ExecutionStatus.PARTIALLY_FILLED,
+                cumulative_filled_quantity=4.0,
+                average_fill_price=100.0,
+                source_sequence=1,
+                observed_at=NOW + timedelta(seconds=1),
+                fee_quote=4.0 * 100.0 * maker_rate,  # 0.08 delta for the first 4 units
+                liquidity_role="maker",
+            ),
+            lease,
+        )
+        store.record_execution(
+            ExecutionEvent(
+                event_id=f"filled-{filled_event_fee}",
+                client_order_id=client_order_id,
+                exchange_order_id=f"exchange:{client_order_id}",
+                status=ExecutionStatus.FILLED,
+                cumulative_filled_quantity=10.0,
+                average_fill_price=100.0,
+                source_sequence=2,
+                observed_at=NOW + timedelta(seconds=2),
+                fee_quote=filled_event_fee,
+                liquidity_role="maker",
+            ),
+            lease,
+        )
+        return store.read_shadow_account().fees_paid
+
+    # Correct: FILLED carries only the remaining 6 units' delta fee (0.12).
+    correct_fees = _run(6.0 * 100.0 * maker_rate)
+    # Footgun: FILLED carries the whole order's cumulative fee (0.20) — the partial's
+    # 4 units are charged twice.
+    over_charged_fees = _run(10.0 * 100.0 * maker_rate)
+
+    assert correct_fees == pytest.approx(10.0 * 100.0 * maker_rate)  # 0.20 == notional*rate
+    assert over_charged_fees == pytest.approx(0.28)  # 0.08 partial + 0.20 cumulative
+    assert over_charged_fees > correct_fees
+
+
+def _record_qty_10_round_trip(
+    tmp_path,
+    *,
+    tag: str,
+    entry_role: str,
+    exit_role: str,
+    exit_price: float,
+):
+    # Entry 10 @ 100 LONG, close at exit_price. maker fees flow through explicitly
+    # (rate 0.0002); "blended" legs leave fee_quote None and fall back to the store's
+    # 0.0004 rate. Returns the closing shadow fill for net-pnl identity assertions.
+    path = tmp_path / f"fee-identity-{tag}.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0004)
+    entry_order, decision = _entry_order_qty_10(f"fee-identity-entry-{tag}")
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+
+    entry_fill = _fill(entry_order, event_id=f"fee-identity-entry-fill-{tag}", price=100.0)
+    if entry_role == "maker":
+        entry_fill = replace(
+            entry_fill, fee_quote=100.0 * 10.0 * 0.0002, liquidity_role="maker"
+        )
+    entry_projection = store.record_execution(entry_fill, lease)
+
+    protective = _take_profit_close(
+        entry_order, entry_projection, take_profit_price=exit_price
+    )
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+    close_fill = replace(
+        _fill(protective, event_id=f"fee-identity-close-{tag}", price=exit_price, sequence=2),
+        exchange_order_id=protective_projection.exchange_order_id,
+    )
+    if exit_role == "maker":
+        close_fill = replace(
+            close_fill, fee_quote=exit_price * 10.0 * 0.0002, liquidity_role="maker"
+        )
+    store.record_execution(close_fill, lease)
+    return next(
+        item for item in _all_shadow_fills(store) if item.event_id == close_fill.event_id
+    )
+
+
+@pytest.mark.parametrize(
+    "entry_role, exit_role, expected_net_pnl",
+    (
+        # gross = (110-100)*10 = 100; entry_fee: maker 0.20 / blended 0.40;
+        # exit_fee: maker 110*10*0.0002 = 0.22 / blended 110*10*0.0004 = 0.44.
+        ("maker", "maker", 99.58),      # 100 - 0.20 - 0.22
+        ("maker", "blended", 99.36),    # 100 - 0.20 - 0.44
+        ("blended", "maker", 99.38),    # 100 - 0.40 - 0.22
+    ),
+)
+def test_mixed_maker_blended_fee_net_pnl_identity(
+    tmp_path, entry_role, exit_role, expected_net_pnl
+) -> None:
+    # net_pnl == gross - entry_fee - exit_fee held exactly across the maker/blended
+    # fee matrix, locked to quant hand-calc figures (entry 100x10 LONG).
+    close = _record_qty_10_round_trip(
+        tmp_path,
+        tag=f"{entry_role}-{exit_role}",
+        entry_role=entry_role,
+        exit_role=exit_role,
+        exit_price=110.0,
+    )
+    entry_fee = 0.20 if entry_role == "maker" else 0.40
+    exit_fee = 0.22 if exit_role == "maker" else 0.44
+    gross = (110.0 - 100.0) * 10.0
+    assert close.net_pnl == pytest.approx(expected_net_pnl)
+    assert close.net_pnl == pytest.approx(gross - entry_fee - exit_fee)
+    assert close.allocated_entry_fee_quote == pytest.approx(entry_fee)  # full-close allocation
+    assert close.fee_quote == pytest.approx(exit_fee)
+
+
+def test_partial_close_telescoping_allocates_entry_fee_exactly_once(tmp_path) -> None:
+    # Partial-close telescoping: a maker entry (10 @ 100, fee 0.20) is closed in two
+    # reduces — 6 @ 120 then 4 @ 110, both blended exits (0.0004 fallback). The entry
+    # fee must be allocated across the reduces and sum to exactly 0.20 (charged once),
+    # so Σ net_pnl == gross - entry_fee - Σ exit_fee = 160 - 0.20 - 0.464 = 159.336.
+    path = tmp_path / "telescope.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0004)
+    entry_order, decision = _entry_order_qty_10("telescope-entry")
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+
+    entry_fill = replace(
+        _fill(entry_order, event_id="telescope-entry-fill", price=100.0),
+        fee_quote=0.20,
+        liquidity_role="maker",
+    )
+    entry_projection = store.record_execution(entry_fill, lease)
+
+    reduce_first = _reduce(
+        entry_order, entry_projection, quantity=6.0, client_order_id="telescope-reduce-1"
+    )
+    store.prepare_management(reduce_first)
+    store.record_execution(
+        _fill(reduce_first, event_id="telescope-reduce-1-fill", price=120.0, sequence=2),
+        lease,
+    )
+    reduce_second = _reduce(
+        entry_order, entry_projection, quantity=4.0, client_order_id="telescope-reduce-2"
+    )
+    store.prepare_management(reduce_second)
+    store.record_execution(
+        _fill(reduce_second, event_id="telescope-reduce-2-fill", price=110.0, sequence=3),
+        lease,
+    )
+
+    exits = [
+        item for item in _all_shadow_fills(store) if item.action is OrderAction.REDUCE
+    ]
+    assert [item.event_id for item in exits] == [
+        "telescope-reduce-1-fill",
+        "telescope-reduce-2-fill",
+    ]
+    # 6 @ 120: realized 120 - alloc 0.20*0.6=0.12 - exit 720*0.0004=0.288 = 119.592
+    # 4 @ 110: realized 40 - alloc (0.20-0.12)*1.0=0.08 - exit 440*0.0004=0.176 = 39.744
+    assert exits[0].net_pnl == pytest.approx(119.592)
+    assert exits[1].net_pnl == pytest.approx(39.744)
+    assert sum(item.allocated_entry_fee_quote for item in exits) == pytest.approx(0.20)
+    total_net = sum(item.net_pnl for item in exits)
+    gross = (120.0 - 100.0) * 6.0 + (110.0 - 100.0) * 4.0
+    exit_fees = 720.0 * 0.0004 + 440.0 * 0.0004
+    assert total_net == pytest.approx(159.336)
+    assert total_net == pytest.approx(gross - 0.20 - exit_fees)
+    assert store.read_shadow_account().open_positions == ()
