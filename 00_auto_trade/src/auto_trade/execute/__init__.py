@@ -26,6 +26,11 @@ from auto_trade.execute.shadow import (
     simulate_aggressive_fill,
     simulate_protective_triggers,
 )
+from auto_trade.execute.queue_model import (
+    PassiveFill,
+    PassiveOutcome,
+    simulate_passive_fill,
+)
 
 __all__ = [
     "ApprovedOrder",
@@ -35,6 +40,8 @@ __all__ = [
     "OrderAction",
     "OrderKind",
     "WorkingType",
+    "PassiveFill",
+    "PassiveOutcome",
     "ProtectionEvent",
     "ProtectionEventKind",
     "ProtectivePositionSnapshot",
@@ -47,5 +54,6 @@ __all__ = [
     "apply_protection_event",
     "build_approved_order",
     "simulate_aggressive_fill",
+    "simulate_passive_fill",
     "simulate_protective_triggers",
 ]

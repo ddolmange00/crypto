@@ -290,7 +290,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 23 | H3c A6 설계 패스 (스코프 컷 판정 10건 — score/D1/div/strong_buy 제외·H4 최초·organ 2종 확정) | ✅ 07-18 | e523f00 | (설계) |
 > | 24 | H3c A6 구현 (로스터 16 ACTIVE·SL 앵커 번역·H4 최초 — **H3 완주**, BM7 보류) | ✅ 07-18 | (직전) | 898 |
 > | 25 | L2 evaluator 2종+선터치 3구간 불변식 (**로스터 17 ACTIVE 전 가동·DISABLED 0**) | ✅ 07-18 | (직전) | 916 |
-> | 26 | **X7 passive fill ← 현재** (섀도우 passive/aggressive fill 시뮬 정합) | ⏳ | — | — |
+> | 26 | X7 passive maker 큐 시뮬 (worst-adverse markout·X9 배선 차단항 3건 이관) | ✅ 07-18 | (직전) | 955 |
+> | 27 | **H2c RF3 판정 ← 현재** (3전제: topLSR allowlist·rolling-z 아키텍처·crowd 생산자) | ⏳ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
 > **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).
@@ -488,7 +489,7 @@ boot adapter·migration 잔여
 ### 다음 1칸 (2026-07-18)
 
 **= Stage 2 진행 중 — 현재 위치·다음 대기열은 §2 Stage 2 "슬라이스 진행 현황" 표가 SSOT.**
-현재: 슬라이스 26(X7 passive fill). 직전 완료: 슬라이스 25 L2 승격(17 ACTIVE 전 가동). 다음: H2c(RF3) 판정 → Stage 3 통합.
+현재: 슬라이스 27(H2c RF3 판정). 직전 완료: 슬라이스 26 X7(955). 다음: Stage 3 통합(X9 차단항 3건·producer 실공급·ScanPipeline 조립).
 *(구 Stage 0 순서 4항목은 전부 완료 — Stage 0 ✅·Stage 1 승인 ✅·기초 봉합 4/4 ✅.)*
 
 ---

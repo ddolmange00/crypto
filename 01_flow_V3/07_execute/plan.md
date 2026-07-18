@@ -139,7 +139,7 @@ open order/position reconcile, safety scan, 대표님 cutover 승인이 확인�
 - [x] X5b/X5c/X5b-b 보호주문 경로 substrate+관리 prepare 레인 (07-17 슬라이스4·5 — §X5b 헤더 참조)
 - [x] X6 aggressive shadow (public-book depth walk, size-dependent partial fill, taker fee,
   latency adverse move pure simulator; network effect 0)
-- [ ] X7 passive shadow
+- [x] X7 passive shadow (07-18 슬라이스26 — queue_model.py: back-of-queue·strict 초과·worst-adverse markout·as_of terminal·gap fail-closed·front/back telemetry. X9 배선 차단항 3건=markout↔X6 부호 단일화·book watermark 가드·maker fee flow-through. 결과=session_20260718_stage2_slice26)
 - [-] X8 testnet adapter (폐기 — 구조확정 4)
 - [ ] X9 integration
 - [ ] X10 stress/property
