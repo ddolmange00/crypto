@@ -1,4 +1,4 @@
-"""Manifest for the disabled L2_naked_poc_magnet_scalp weapon."""
+"""Manifest for the L2_naked_poc_magnet_scalp weapon."""
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -18,10 +18,7 @@ SPEC = StrategySpec(
     detector_ids=("naked_poc_magnet_reversal",),
     blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
-    state=StrategyState.DISABLED_MAINTENANCE,
-    disabled_reason=(
-        "R1b-2 blocked: untouched POC lifecycle absent from watcher contract"
-    ),
+    state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(Timeframe.H1, 264, 3600.0, GapPolicy.REJECT),

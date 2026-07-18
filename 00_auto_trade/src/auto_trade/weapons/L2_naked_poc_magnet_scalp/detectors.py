@@ -31,6 +31,28 @@ def _atr(series: tuple[CandleBar, ...], period: int) -> Optional[float]:
     return value if math.isfinite(value) and value > 0 else None
 
 
+def _poc_pretouched_after_fact(series: tuple[CandleBar, ...], fact) -> bool:
+    """True when a closed M15 bar strictly after the hourly fact's touch window
+    already overlaps the POC band (the untouched thesis is consumed).
+
+    Three-region touch-coverage invariant (no gap, no double count) — see the
+    detector class docstring: the hourly ``NakedPocFact`` observes touches
+    through ``untouched_through`` (inclusive; an hourly bar subsumes its four
+    M15 bars, so it is sound at M15 resolution), this detector observes the
+    ``(untouched_through, trigger]`` window at M15 resolution *before firing*,
+    and the scenario invalidation evaluator observes ``(created_at, watermark]``.
+    """
+    band = fact.poc_band
+    for bar in series:
+        if bar.close_time <= fact.untouched_through:
+            continue
+        # Identical band-overlap regula to levels/naked_poc.py:182 and the L2
+        # invalidation evaluator: bar.low <= band.high and bar.high >= band.low.
+        if bar.low <= band.high and bar.high >= band.low:
+            return True
+    return False
+
+
 def _reversal(bar: CandleBar, side: Side, minimum_wick_ratio: float) -> bool:
     span = bar.high - bar.low
     if span <= 0:
@@ -44,6 +66,26 @@ def _reversal(bar: CandleBar, side: Side, minimum_wick_ratio: float) -> bool:
 
 @dataclass(frozen=True)
 class NakedPocMagnetDetector:
+    """Closed-reversal evidence pointing at an untouched UTC-session POC.
+
+    Sub-hourly touch coverage is partitioned across three producers with no gap
+    and no double count, tiling ``[session_close, +inf)``:
+
+      * ``NakedPocFact`` (levels/naked_poc.py) observes touches at hourly
+        resolution through ``fact.untouched_through`` (inclusive). An hourly bar
+        subsumes its four M15 bars, so an untouched hourly fact is also untouched
+        at M15 resolution through that instant.
+      * this detector observes the ``(untouched_through, trigger]`` window at M15
+        resolution — including the trigger bar's own wick — and refuses to fire
+        when any closed M15 bar there already grazed the POC band.
+      * the L2 invalidation evaluator (evaluators.py) observes
+        ``(created_at, coherent_watermark]`` on every later frame.
+
+    Without the middle region a wick that grazes the POC in ``(untouched_through,
+    trigger]`` would be seen by neither the hourly fact nor the evaluator, letting
+    a non-naked magnet fire and survive.
+    """
+
     produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
         {AnchorKind.NAKED_POC.value, AnchorKind.BAND.value, AnchorKind.PRIOR_STOP.value}
     )
@@ -80,6 +122,10 @@ class NakedPocMagnetDetector:
             if fact.state is not NakedPocState.UNTOUCHED:
                 continue
             if fact.profile_config_fingerprint != context.level_book.config_fingerprint:
+                continue
+            if _poc_pretouched_after_fact(series, fact):
+                # Sub-hourly pre-touch in (untouched_through, trigger]: the POC is
+                # no longer naked, so this fact cannot seed a magnet setup.
                 continue
             if current < fact.poc_band.low:
                 side = Side.LONG

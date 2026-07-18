@@ -157,6 +157,7 @@ class Detector(Protocol):
     reversal extreme을 typed micro-anchor로 전달하고
     rolling 36/12 surrogate, env toggle, detector SL/TP를 금지한다. NPOC fact의 다일 수명과 M15 setup의
     15분 TTL을 분리하며, 만료 setup 재사용 없이 새 폐쇄 반전봉에서만 재탐지한다.
+    **→ ✅ 2026-07-18 ACTIVE 승격 완료(슬라이스 25)**: evaluator 2종 배선(trigger=mark_inside_band 재사용·invalidation=`closed_break_or_poc_pretouch`) + 선터치 3구간 분담 불변식(fact≤untouched_through·detector (untouched_through,탐지]·evaluator >created_at — 2렌즈 수렴 S1 봉합). 로스터 17 ACTIVE·DISABLED 0. 결과=`session_20260718_stage2_slice25_l2_activate.md`.
 14. [x] `L4_scalp3m_mr_scalp`: 15m fallback과 detector-owned ATR/RR 좌표를 폐기하고 native closed M3만
     요구한다. trigger-excluded BB envelope, RSI extreme, bounded rejection wick, prior ATR shock cap을 pure
     evidence로 만들고 `BOLLINGER_ENVELOPE/REJECTION_BODY/PRIOR_STOP` anchor를 exact S7 Blueprint에 넘긴다.

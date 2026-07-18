@@ -23,6 +23,7 @@ ACTIVE_IDS = frozenset(
         "BM3_day5m_transition_day",
         "S_sweep_reversal_swing",
         "L1_fvg_reclaim_day",
+        "L2_naked_poc_magnet_scalp",
         "L3_trendline_bounce_day",
         "L4_scalp3m_mr_scalp",
         "BM1_momentum_burst_scalp",
@@ -33,16 +34,8 @@ ACTIVE_IDS = frozenset(
         "RF6_lsr_flat_funding_scalp",
     }
 )
-DISABLED_IDS = frozenset(
-    {
-        "L2_naked_poc_magnet_scalp",
-    }
-)
-DISABLED_REASONS = {
-    "L2_naked_poc_magnet_scalp": (
-        "R1b-2 blocked: untouched POC lifecycle absent from watcher contract"
-    ),
-}
+DISABLED_IDS = frozenset()
+DISABLED_REASONS: dict[str, str] = {}
 
 
 def _composition_module():
@@ -209,7 +202,7 @@ def test_discovery_rejects_duplicate_directory_name_across_package_roots(
     assert {item.invariant for item in exc_info.value.violations} == {1}
 
 
-def test_promoting_incomplete_l2_fails_boot_with_typed_violations(
+def test_active_weapon_missing_evaluators_fails_boot_with_typed_violations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     composition = _composition_module()
@@ -220,13 +213,13 @@ def test_promoting_incomplete_l2_fails_boot_with_typed_violations(
         if manifest.strategy_id == "L2_naked_poc_magnet_scalp"
     )
     manifest = manifests[index]
+    assert manifest.spec.state is StrategyState.ACTIVE
+    # Strip the owned evaluators to simulate an active weapon whose declared
+    # trigger/invalidation rules lack backing evaluators (invariants 5 and 8).
     manifests[index] = replace(
         manifest,
-        spec=replace(
-            manifest.spec,
-            state=StrategyState.ACTIVE,
-            disabled_reason="",
-        ),
+        trigger_evaluators={},
+        invalidation_evaluators={},
     )
 
     monkeypatch.setattr(

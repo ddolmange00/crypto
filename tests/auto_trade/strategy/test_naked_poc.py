@@ -37,7 +37,12 @@ def _spec():
     )
 
 
-def _fact(state=NakedPocState.UNTOUCHED, band=PocBand(102.0, 102.1, 102.2)):
+def _fact(
+    state=NakedPocState.UNTOUCHED,
+    band=PocBand(102.0, 102.1, 102.2),
+    *,
+    untouched_through=None,
+):
     config = LevelConfig()
     touched = NOW - timedelta(hours=1) if state is NakedPocState.TOUCHED else None
     return NakedPocFact(
@@ -52,7 +57,7 @@ def _fact(state=NakedPocState.UNTOUCHED, band=PocBand(102.0, 102.1, 102.2)):
         allocation_method="range_overlap_uniform",
         poc_band=band,
         state=state,
-        untouched_through=touched or NOW,
+        untouched_through=untouched_through or touched or NOW,
         first_touch_at=touched,
         age_sessions=1,
         source_frame_id="frame-1",
@@ -154,3 +159,58 @@ def test_touched_or_already_reached_poc_never_emits_magnet_evidence() -> None:
     assert NakedPocMagnetDetector().evaluate(
         _context(_fact(band=PocBand(100.9, 101.0, 101.1)))
     ) is None
+
+
+# ── Sub-hourly pre-touch gap: the (untouched_through, trigger] window ───────────
+
+_PRETOUCH_UNTOUCHED_THROUGH = NOW - timedelta(minutes=30)
+
+
+def test_trigger_wick_that_grazes_poc_does_not_fire_magnet() -> None:
+    # grok reproduction: the trigger bar closes below the POC band [102.0, 102.2]
+    # (a valid distant bullish reversal) but its own high wick (102.1) already
+    # grazed the still-"naked" POC — the fact only observed touches through the
+    # hourly untouched_through, so without the detector window this fires and
+    # survives. It must now be rejected before firing.
+    fact = _fact(untouched_through=_PRETOUCH_UNTOUCHED_THROUGH)
+    m15 = _bars(
+        [101.5] * 15 + [101.8],
+        minutes=15,
+        lows=[101.25] * 15 + [101.0],
+        highs=[101.75] * 15 + [102.1],
+    )
+    assert m15[-1].high == 102.1  # trigger wick pokes into the POC band
+    assert NakedPocMagnetDetector().evaluate(_context(fact, m15)) is None
+
+
+def test_intermediate_window_bar_touching_poc_does_not_fire_magnet() -> None:
+    # A closed M15 bar right after untouched_through touches the POC while the
+    # later trigger bar is a clean reversal below it: the POC is consumed in the
+    # window, so no magnet may fire even though the trigger itself never grazes.
+    fact = _fact(untouched_through=_PRETOUCH_UNTOUCHED_THROUGH)
+    m15 = _bars(
+        [101.5] * 15 + [101.8],
+        minutes=15,
+        lows=[101.25] * 15 + [101.0],
+        highs=[101.75] * 14 + [102.1, 101.9],
+    )
+    assert m15[-2].high == 102.1  # intermediate window bar pokes the POC band
+    assert m15[-1].high < 102.0  # trigger bar itself is clean
+    assert NakedPocMagnetDetector().evaluate(_context(fact, m15)) is None
+
+
+def test_untouched_window_still_emits_magnet_when_no_bar_grazes_poc() -> None:
+    # Positive control: untouched_through precedes the trigger (a non-empty window)
+    # yet no window bar reaches the POC band, so the detector must still fire — the
+    # window check closes the gap without over-rejecting healthy magnets.
+    fact = _fact(untouched_through=_PRETOUCH_UNTOUCHED_THROUGH)
+    m15 = _bars(
+        [101.5] * 15 + [101.8],
+        minutes=15,
+        lows=[101.25] * 15 + [101.0],
+        highs=[101.75] * 15 + [101.9],
+    )
+    detection = NakedPocMagnetDetector().evaluate(_context(fact, m15))
+    assert detection is not None
+    assert detection.side is Side.LONG
+    assert detection.micro_anchors[0].kind is AnchorKind.NAKED_POC

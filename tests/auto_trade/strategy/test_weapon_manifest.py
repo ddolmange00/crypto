@@ -563,9 +563,7 @@ def test_discovered_arsenal_validates_only_active_and_reports_exact_disabled_set
     disabled = {
         item.strategy_id for item in assembly.strategy_registry.disabled_specs
     }
-    assert disabled == {
-        "L2_naked_poc_magnet_scalp",
-    }
+    assert disabled == set()
     level_kind_values = frozenset(item.value for item in LevelKind)
     level_sourced = {
         manifest.strategy_id

@@ -15,7 +15,7 @@ class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
         {("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body")}
     )
-    declared_invalidation_rules = frozenset({"closed_bar_breaks_reversal_extreme"})
+    declared_invalidation_rules = frozenset({"closed_break_or_poc_pretouch"})
 
     def __init__(self) -> None:
         super().__init__(
@@ -94,7 +94,7 @@ class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
             ),),
             invalidation=InvalidationSpec(
                 anchor_id=invalidation_anchor.anchor_id, boundary=boundary,
-                observation_rule="closed_bar_breaks_reversal_extreme", noise_buffer=0.0,
+                observation_rule="closed_break_or_poc_pretouch", noise_buffer=0.0,
             ),
             payoff=PayoffPlan((TargetSpec("tp1", target.anchor_id, target_band, 0.90),), "post_poc_structure_trail", 3600),
             allocation=AllocationPlan({LegRole.LEG1: 0.90}, 0.10, "single closed-reversal entry toward exact untouched POC"),

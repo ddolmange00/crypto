@@ -487,7 +487,7 @@ def test_a6_is_a_discovered_active_short_only_weapon() -> None:
     registry = assembly().strategy_registry
     active = {spec.strategy_id for spec in registry.active_specs}
     assert "A6_breakdown_short_swing" in active
-    assert len(active) == 16  # roster after adding A6
+    assert len(active) == 17  # active roster including the promoted L2
 
     spec = registry.require("A6_breakdown_short_swing")
     assert spec.style == "swing"
