@@ -1,0 +1,291 @@
+"""Closed-bar crowd<->smart-money divergence fade evidence for RF3.
+
+Field-based detector: it consumes the derived ``crowd_top_divergence`` and
+``crowd_top_divergence_z`` scalars plus the ``taker_buy_sell_ratio`` Observed
+field declared as :class:`StrategyFieldRequirement` in the manifest. Quality,
+freshness and source enforcement is owned by ``strategy/requirements.py`` (the
+gate runs before any detector — ``strategy/evaluator.py``); this detector only
+reads the admitted values, so there is no duplicated field validation here.
+
+Legacy edge (trade/strategy/engines/crowd_fade_signal.py): a crowd of small
+accounts (global LSR) piles onto one side while top traders (top-position LSR =
+"smart money") do not follow; the log divergence ``ln(crowd/top)`` is scored by a
+symbol-self robust z (observe producer) and, when |z| is extreme and the active
+taker flow has flipped to the fade side with a directional reversal candle, the
+crowd is getting trapped -> fade. All firing dials are legacy-inherited:
+- |z| >= 2.0 z-extreme (crowd_fade_signal.py:48-56,98-99)
+- direction from the div sign with div/z same-sign required (:102-112): div>0 &
+  z>0 -> SHORT fade, div<0 & z<0 -> LONG fade (z sign alone is unsafe because a
+  non-zero baseline median can flip it against div)
+- taker aggressor flip to the fade side (:119-126): SHORT needs taker<1, LONG
+  needs taker>1; taker==1 (neutral) does not confirm
+- directional reversal candle, doji/inside-bar excluded (:73-75, full parity via
+  ``directional_reversal_pattern``)
+- panic maps to ``_BLOCKED_OVERLAYS`` (RF-family overlay veto; legacy non-panic
+  vol_state gate :114-116)
+
+Geometry dial: the stop distance is the legacy fade ATR multiplier 1.30 x ATR
+(``fade_sl_tp`` sl_mult default — setup_primitives.py:468), floored by the trigger
+wick extreme plus a 0.10 x ATR wick buffer (``fade_sl_tp`` wick term —
+setup_primitives.py:482,491) whenever the rejection wick reaches past the ATR
+stop; the blueprint owns the SL/TP coordinates. A reversal-candle fade is defined
+by that long wick, so the wick is the real risk distance. The 15m ATR is the prior
+(trigger-excluded) window per the RF1/RF4/RF6 closed-bar discipline so the trigger
+cannot move its own stop.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import ClassVar, Optional
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
+from auto_trade.strategy.models import (
+    AnchorBand,
+    AnchorKind,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+)
+from auto_trade.strategy.pattern_primitives import directional_reversal_pattern, wilder_atr
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    integer_parameter,
+    parameter,
+    usable,
+)
+
+
+_STRATEGY = "RF3_crowd_fade_scalp"
+_ANCHOR_KINDS = frozenset(
+    {AnchorKind.REJECTION_BODY.value, AnchorKind.PRIOR_STOP.value}
+)
+# Legacy had no primary-regime concept — it relied on a confluence directional
+# block. In the V3 regime vocabulary a counter-trend crowd fade maps to the
+# non-trending regimes; UNKNOWN is excluded fail-closed (mirrors the spec gate).
+_ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
+_BLOCKED_OVERLAYS = frozenset(
+    {
+        MarketOverlay.VOL_SHOCK,
+        MarketOverlay.LIQUIDITY_DROUGHT,
+        MarketOverlay.LIQUIDATION_CASCADE,
+        MarketOverlay.DERIVATIVE_DISLOCATION,
+        MarketOverlay.CONTAGION,
+        MarketOverlay.EVENT_WINDOW,
+        MarketOverlay.DATA_DEGRADED,
+        MarketOverlay.EXCHANGE_DEGRADED,
+    }
+)
+_TIMEFRAME_TTL_BARS = 2
+
+
+def _config_fingerprint(config: dict[str, object]) -> str:
+    return hashlib.sha256(
+        json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _gated_field_value(context: DetectionContext, name: str) -> float:
+    """Read a requirement-gated Observed field value.
+
+    The StrategyFieldRequirement gate (strategy/requirements.py) has already
+    proven presence, VALID quality, an allowed source, numeric type and freshness
+    before this detector runs. A missing key or None value here is an upstream
+    contract violation and fails loudly — no silent fallback.
+    """
+    return float(context.snapshot.fields[name].value)
+
+
+def _body_band(trigger: CandleBar) -> AnchorBand:
+    return AnchorBand(
+        min(trigger.open, trigger.close),
+        trigger.close,
+        max(trigger.open, trigger.close),
+    )
+
+
+def _stop_band(
+    trigger: CandleBar, buffer: float, wick_buffer: float, side: Side
+) -> Optional[AnchorBand]:
+    # Legacy fade stop anchor is the entry close +/- k x ATR *or* the trigger wick
+    # extreme +/- a small wick buffer, whichever sits farther from the entry
+    # (crowd_fade_signal.py:143 -> fade_sl_tp, setup_primitives.py:481-491). A
+    # reversal-candle fade is defined by its long rejection wick, so the wick floor
+    # is the real risk distance whenever the wick reaches past the ATR stop. Band
+    # mid carries the entry reference, the far edge carries the boundary (RF4/RF6
+    # PRIOR_STOP shape).
+    entry = trigger.close
+    if side is Side.LONG:
+        boundary = min(entry - buffer, trigger.low - wick_buffer)
+        if boundary <= 0:
+            return None
+        return AnchorBand(boundary, entry, entry)
+    boundary = max(entry + buffer, trigger.high + wick_buffer)
+    return AnchorBand(entry, entry, boundary)
+
+
+@dataclass(frozen=True)
+class CrowdTopDivergenceFadeDetector:
+    """Crowd<->smart-money divergence extreme with taker flip fades the crowd."""
+
+    produced_anchor_kinds: ClassVar[frozenset[str]] = _ANCHOR_KINDS
+    detector_id: str = "rf3_crowd_top_divergence_fade"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.POSITIONING_SENTIMENT
+
+    def evaluate(self, context: DetectionContext) -> Optional[SignalDetection]:
+        if context.strategy.strategy_id != self.strategy_id:
+            return None
+        max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
+        if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
+            return None
+        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+            return None
+
+        lookback_15m = integer_parameter(context, "rf3_lookback_15m", 30, lower=1, upper=500)
+        atr_period = integer_parameter(context, "rf3_atr_period", 14, lower=5, upper=50)
+        if lookback_15m < atr_period + 2:
+            raise DetectorConfigurationError("rf3 15m lookback is shorter than the ATR window")
+
+        available_15m = candles(context, Timeframe.M15, lookback_15m)
+        if available_15m is None:
+            return None
+        bars_15m = available_15m[-lookback_15m:]
+
+        divergence = _gated_field_value(context, "crowd_top_divergence")
+        z_score = _gated_field_value(context, "crowd_top_divergence_z")
+        taker = _gated_field_value(context, "taker_buy_sell_ratio")
+
+        threshold = parameter(context, "rf3_z_threshold", 2.0, lower=0.0, upper=10.0)
+        if abs(z_score) < threshold:  # legacy :99 — inclusive z-extreme gate
+            return None
+
+        # Direction = div (economic signal) sign; z is the extremity gate and must
+        # share the div sign (legacy :102-112 — z sign alone can flip against div
+        # when the baseline median is non-zero, which would chase the crowd).
+        if divergence > 0 and z_score > 0:
+            side = Side.SHORT  # crowd over-long vs smart money -> fade short
+        elif divergence < 0 and z_score < 0:
+            side = Side.LONG  # crowd over-short -> fade long
+        else:
+            return None
+
+        # Taker aggressor flip to the fade side (legacy :119-126). taker == 1 is
+        # neutral and does not confirm either fade.
+        if side is Side.SHORT and taker >= 1.0:
+            return None
+        if side is Side.LONG and taker <= 1.0:
+            return None
+
+        # Directional reversal candle (crowd getting trapped); doji/inside-bar are
+        # direction-ambiguous and excluded (legacy :73-75, full parity).
+        if not directional_reversal_pattern(bars_15m, side):
+            return None
+
+        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        atr = wilder_atr(prior, atr_period)  # prior-window: trigger excluded
+        if atr is None or atr <= 0:
+            return None
+
+        buffer = atr * parameter(context, "rf3_stop_atr_mult", 1.30, lower=0.0, upper=5.0)
+        wick_buffer = atr * parameter(
+            context, "rf3_wick_buffer_mult", 0.10, lower=0.0, upper=5.0
+        )
+        stop = _stop_band(trigger, buffer, wick_buffer, side)
+        if stop is None:
+            return None
+
+        tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
+        expires_at = trigger.close_time + timedelta(seconds=tf_seconds * _TIMEFRAME_TTL_BARS)
+        if expires_at <= context.evaluated_at:
+            return None
+
+        reliability = parameter(context, "rf3_reliability", 0.55, lower=0.0, upper=1.0)
+        excess = (abs(z_score) - threshold) / threshold if threshold > 0 else 0.0
+        strength = clamp01(0.50 + 0.15 * min(max(excess, 0.0), 1.0))  # RF1-inherited shape
+        config = {
+            "timeframe": Timeframe.M15.value,
+            "lookback_15m": lookback_15m,
+            "z_threshold": threshold,
+            "atr_period": atr_period,
+            "stop_atr_mult": buffer / atr,
+            "wick_buffer_mult": wick_buffer / atr,
+            "reliability": reliability,
+            "max_frame_age_seconds": max_age,
+        }
+        fingerprint = _config_fingerprint(config)
+        facts = {
+            "event": "closed_bar_crowd_top_divergence_fade",
+            "timeframe": Timeframe.M15.value,
+            "config_fingerprint": fingerprint,
+            "prior_window_excludes_trigger": True,
+            "crowd_top_divergence": divergence,
+            "crowd_top_divergence_z": z_score,
+            "taker_buy_sell_ratio": taker,
+            "z_threshold": threshold,
+            "z_excess_ratio": excess,
+            "atr_15m": atr,
+            "trigger_close": trigger.close,
+            "trigger_high": trigger.high,
+            "trigger_low": trigger.low,
+            "trigger_close_time": trigger.close_time.isoformat(),
+        }
+        base_id = (
+            f"{context.snapshot.symbol}:{self.detector_id}:"
+            f"{trigger.close_time.isoformat()}:{fingerprint[:16]}"
+        )
+        body_anchor = MicroAnchor(
+            anchor_id=f"{base_id}:body",
+            kind=AnchorKind.REJECTION_BODY,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.NODE,
+            band=_body_band(trigger),
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source=f"{self.detector_id}:closed_bar_entry_reference",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=expires_at,
+        )
+        stop_anchor = MicroAnchor(
+            anchor_id=f"{base_id}:stop",
+            kind=AnchorKind.PRIOR_STOP,
+            symbol=context.snapshot.symbol,
+            role=LevelRole.SUPPORT if side is Side.LONG else LevelRole.RESISTANCE,
+            band=stop,
+            owner_strategy_id=_STRATEGY,
+            frame_id=context.snapshot.frame_id,
+            source=f"{self.detector_id}:legacy_fade_atr_stop_distance",
+            observed_at=trigger.open_time,
+            confirmed_at=trigger.close_time,
+            expires_at=expires_at,
+        )
+        return detection(
+            context,
+            detector_id=self.detector_id,
+            side=side,
+            group=self.evidence_group,
+            strength=strength,
+            reliability=reliability,
+            facts=facts,
+            reason=(
+                "a crowd<->smart-money divergence z-extreme with a taker aggressor "
+                "flip and a directional reversal candle fades the trapped crowd"
+            ),
+            anchor_id=None,
+            micro_anchors=(body_anchor, stop_anchor),
+            invalidation_hint="a closed bar moves the legacy fade ATR stop distance against the fade",
+            ttl_seconds=max(1, tf_seconds * _TIMEFRAME_TTL_BARS),
+            expires_at=expires_at,
+        )
+
+
+__all__ = ["CrowdTopDivergenceFadeDetector"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List
@@ -22,8 +23,17 @@ from auto_trade.observe.sources.base import (
 )
 from auto_trade.observe.sources.binance_rest import (
     CORE_FIELD_NAMES,
+    CROWD_TOP_DIVERGENCE_FIELD,
+    CROWD_TOP_DIVERGENCE_Z_FIELD,
+    TOP_LONG_SHORT_RATIO_FIELD,
+    TOP_LSR_PATH,
     BinancePublicRestSource,
+    _robust_zscore,
 )
+
+# Legacy pure z-score (trade/observe/analysis/positioning.py:111-135): the V3
+# producer must reproduce it byte-for-byte on identical inputs (parity proof).
+from trade.observe.analysis.positioning import divergence_zscore as _legacy_divergence_zscore
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "binance"
@@ -646,3 +656,359 @@ def test_invalid_field_cannot_bypass_builder_quality_gate() -> None:
 
     assert snapshot.data_health.state is DataHealthState.UNUSABLE
     assert "mark_price" in snapshot.data_health.invalid_fields
+
+
+# ---------------------------------------------------------------------------
+# H2c: top-trader ("smart money") position ratio + derived crowd<->top divergence
+# ---------------------------------------------------------------------------
+
+
+DERIVED_NOW = datetime(2026, 7, 16, 12, 0, 0, tzinfo=timezone.utc)
+DERIVED_RECEIVED_AT = DERIVED_NOW + timedelta(seconds=5)
+
+
+def _lsr_history_rows(values, *, newest=DERIVED_NOW, step=timedelta(minutes=5)):
+    """Ascending (oldest -> newest) LSR rows; the last value maps to ``newest``."""
+    count = len(values)
+    rows = []
+    for index, value in enumerate(values):
+        bucket = newest - step * (count - 1 - index)
+        rows.append(
+            {
+                "symbol": "BTCUSDT",
+                "longShortRatio": str(value),
+                "timestamp": int(bucket.timestamp() * 1000),
+            }
+        )
+    return rows
+
+
+def _derived_response(body, *, received_time=DERIVED_RECEIVED_AT, status=200):
+    return TransportResponse(
+        status_code=status,
+        body=body,
+        headers=(),
+        received_time=received_time,
+        received_monotonic=MONOTONIC,
+    )
+
+
+def _divergence_source(crowd_values, top_values, **response_kwargs):
+    transport = RecordingTransport(
+        {
+            LSR_PATH: _derived_response(
+                json.dumps(_lsr_history_rows(crowd_values)), **response_kwargs
+            ),
+            TOP_LSR_PATH: _derived_response(
+                json.dumps(_lsr_history_rows(top_values)), **response_kwargs
+            ),
+        }
+    )
+    return BinancePublicRestSource(transport=transport), transport
+
+
+def _divergences(crowd_values, top_values):
+    """Expected aligned ln(crowd/top) series when both share the same buckets."""
+    return [math.log(c) - math.log(t) for c, t in zip(crowd_values, top_values)]
+
+
+# ── robust z parity (verdict 1: legacy pure-function port) ───────────────────
+
+
+def test_robust_zscore_matches_hand_calculation_and_legacy_function() -> None:
+    # Baseline of ten 1.0 + ten 3.0 -> median 2.0, |v-median| all 1.0 -> MAD 1.0.
+    baseline = [1.0] * 10 + [3.0] * 10
+    current = 5.0
+    hand = (current - 2.0) / (1.0 * 1.4826)
+
+    result = _robust_zscore(current, baseline, min_samples=20)
+
+    assert result == pytest.approx(hand)
+    assert result == pytest.approx(2.023472278429786)
+    # Byte-identical to the legacy pure function on the same inputs.
+    assert result == _legacy_divergence_zscore(current, baseline, min_samples=20)
+
+
+def test_robust_zscore_fail_closed_below_min_samples_and_on_zero_mad() -> None:
+    assert _robust_zscore(1.0, [0.0] * 19, min_samples=20) is None  # < min_samples
+    assert _robust_zscore(1.0, [0.5] * 20, min_samples=20) is None  # MAD == 0
+    assert _robust_zscore(float("nan"), [0.0, 2.0] * 10, min_samples=20) is None
+    for current in (1.0,):
+        mine = _robust_zscore(current, [0.5] * 20, min_samples=20)
+        assert mine == _legacy_divergence_zscore(current, [0.5] * 20, min_samples=20)
+
+
+# ── top-trader ratio field (reuses _latest_row_field) ────────────────────────
+
+
+def test_top_long_short_ratio_uses_latest_row_by_timestamp() -> None:
+    source, _ = _divergence_source([1.5, 1.6, 1.62], [1.4, 1.45, 1.48])
+
+    observed = source.top_long_short_ratio_field("BTCUSDT")[TOP_LONG_SHORT_RATIO_FIELD]
+
+    assert observed.value == pytest.approx(1.48)
+    assert observed.meta.event_time == DERIVED_NOW
+    assert observed.meta.quality is FieldQuality.VALID
+
+
+def test_top_long_short_ratio_non_positive_is_invalid() -> None:
+    rows = [{"longShortRatio": "0", "timestamp": int(DERIVED_NOW.timestamp() * 1000)}]
+    transport = RecordingTransport({TOP_LSR_PATH: _derived_response(json.dumps(rows))})
+    source = BinancePublicRestSource(transport=transport)
+
+    observed = source.top_long_short_ratio_field("BTCUSDT")[TOP_LONG_SHORT_RATIO_FIELD]
+
+    assert observed.meta.quality is FieldQuality.INVALID
+    assert observed.value is None
+
+
+# ── derived divergence pair: happy path (values + dual timestamps) ───────────
+
+
+def test_divergence_pair_is_valid_and_matches_legacy_zscore() -> None:
+    # 21 aligned buckets: 20 oscillating baseline + one extreme current bucket.
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    top = [1.6] * 21
+    source, _ = _divergence_source(crowd, top)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+    divergence = fields[CROWD_TOP_DIVERGENCE_FIELD]
+    z_score = fields[CROWD_TOP_DIVERGENCE_Z_FIELD]
+
+    divs = _divergences(crowd, top)
+    assert divergence.value == pytest.approx(divs[-1])
+    assert z_score.value == pytest.approx(
+        _legacy_divergence_zscore(divs[-1], divs[:-1], min_samples=20)
+    )
+    for observed in (divergence, z_score):
+        assert observed.meta.quality is FieldQuality.VALID
+        assert observed.meta.event_time == DERIVED_NOW  # newest common bucket
+        assert observed.meta.received_time == DERIVED_RECEIVED_AT
+        assert observed.value is not None
+
+
+def test_divergence_requests_are_allowlisted_public_get_only() -> None:
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    source, transport = _divergence_source(crowd, [1.6] * 21)
+
+    source.positioning_divergence_fields("BTCUSDT")
+
+    assert {urlsplit(r.url).path for r in transport.requests} == {LSR_PATH, TOP_LSR_PATH}
+    for request in transport.requests:
+        assert request.method == "GET"
+        assert request.url.startswith("https://fapi.binance.com/")
+        query_keys = {key for key, _ in parse_qsl(urlsplit(request.url).query)}
+        assert query_keys <= {"symbol", "period", "limit"}
+        assert ("limit", "288") in parse_qsl(urlsplit(request.url).query)
+
+
+# ── timestamp-aligned zip (only common buckets; wire order untrusted) ────────
+
+
+def test_only_common_buckets_align_and_newest_drives_the_current_value() -> None:
+    # Crowd and top share 21 buckets; each carries one extra non-common bucket
+    # that must be dropped by the join (crowd oldest-only, top newest-only).
+    shared_crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    shared_top = [1.6] * 21
+    crowd_rows = _lsr_history_rows(shared_crowd)
+    top_rows = _lsr_history_rows(shared_top)
+    # Top gets an extra newer, unmatched bucket (5m past the shared newest).
+    top_rows.append(
+        {
+            "longShortRatio": "9.9",
+            "timestamp": int((DERIVED_NOW + timedelta(minutes=5)).timestamp() * 1000),
+        }
+    )
+    # Crowd rows reversed on the wire — ordering must not be trusted.
+    crowd_rows.reverse()
+    transport = RecordingTransport(
+        {
+            LSR_PATH: _derived_response(json.dumps(crowd_rows)),
+            TOP_LSR_PATH: _derived_response(
+                json.dumps(top_rows),
+                received_time=DERIVED_RECEIVED_AT + timedelta(minutes=5),
+            ),
+        }
+    )
+    source = BinancePublicRestSource(transport=transport)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+    divergence = fields[CROWD_TOP_DIVERGENCE_FIELD]
+
+    # The unmatched top 9.9 bucket has no crowd partner -> excluded; the newest
+    # *common* bucket (crowd 2.4 vs top 1.6 at DERIVED_NOW) is the current value.
+    assert divergence.meta.event_time == DERIVED_NOW
+    assert divergence.value == pytest.approx(math.log(2.4) - math.log(1.6))
+
+
+def test_no_common_bucket_fails_closed_missing() -> None:
+    # Offset top buckets by 1 minute so no timestamp matches crowd.
+    crowd_rows = _lsr_history_rows([1.6] * 21)
+    top_rows = _lsr_history_rows(
+        [1.5] * 21, newest=DERIVED_NOW + timedelta(minutes=1)
+    )
+    transport = RecordingTransport(
+        {
+            LSR_PATH: _derived_response(json.dumps(crowd_rows)),
+            TOP_LSR_PATH: _derived_response(
+                json.dumps(top_rows),
+                received_time=DERIVED_RECEIVED_AT + timedelta(minutes=1),
+            ),
+        }
+    )
+    source = BinancePublicRestSource(transport=transport)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.MISSING
+        assert observed.value is None
+        assert "no_aligned_divergence_bucket" in observed.meta.errors
+
+
+# ── fail-closed: min_samples, MAD, fetch failure, future skew ────────────────
+
+
+def test_insufficient_baseline_fails_closed_missing() -> None:
+    # 20 aligned buckets -> baseline of 19 (< min_samples 20) -> z undefined.
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(19)] + [2.4]
+    source, _ = _divergence_source(crowd, [1.6] * 20)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.MISSING
+        assert observed.value is None
+        assert "insufficient_divergence_baseline" in observed.meta.errors
+
+
+def test_zero_mad_baseline_fails_closed_missing() -> None:
+    # A flat baseline (all divergences identical) has MAD 0 -> z undefined.
+    source, _ = _divergence_source([1.6] * 20 + [2.4], [1.6] * 21)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.MISSING
+        assert observed.value is None
+        assert "insufficient_divergence_baseline" in observed.meta.errors
+
+
+@pytest.mark.parametrize("failing_path", (LSR_PATH, TOP_LSR_PATH))
+def test_either_fetch_failure_fails_closed_both_fields(failing_path) -> None:
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    responses = {
+        LSR_PATH: _derived_response(json.dumps(_lsr_history_rows(crowd))),
+        TOP_LSR_PATH: _derived_response(json.dumps(_lsr_history_rows([1.6] * 21))),
+    }
+    responses[failing_path] = _derived_response("oops", status=500)
+    source = BinancePublicRestSource(transport=RecordingTransport(responses))
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    assert set(fields) == {CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD}
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.UNAVAILABLE
+        assert observed.value is None
+
+
+def test_empty_top_history_fails_closed_missing() -> None:
+    transport = RecordingTransport(
+        {
+            LSR_PATH: _derived_response(json.dumps(_lsr_history_rows([1.6] * 21))),
+            TOP_LSR_PATH: _derived_response("[]"),
+        }
+    )
+    source = BinancePublicRestSource(transport=transport)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.MISSING
+        assert observed.value is None
+
+
+def test_future_newest_bucket_beyond_skew_is_invalid_not_valid() -> None:
+    # Newest common bucket 120s ahead of the receive clock -> lookahead guard.
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    received = DERIVED_NOW - timedelta(seconds=120)
+    source, _ = _divergence_source(crowd, [1.6] * 21, received_time=received)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.INVALID
+        assert observed.value is None
+        assert "future_source_timestamp" in observed.meta.errors
+
+
+@pytest.mark.parametrize(
+    ("crowd_received", "top_received"),
+    (
+        (DERIVED_RECEIVED_AT, DERIVED_RECEIVED_AT + timedelta(seconds=60)),
+        (DERIVED_RECEIVED_AT + timedelta(seconds=60), DERIVED_RECEIVED_AT),
+    ),
+)
+def test_derived_receive_clock_is_the_earlier_leg_conservative(
+    crowd_received, top_received
+) -> None:
+    # The pair fuses two independent fetches, so its emitted receive clock must be
+    # the *earlier*-received leg — never the top leg alone. Reporting the earlier
+    # clock keeps the downstream receive-age gate conservative: a laggard fetch
+    # cannot look fresh behind a newer one.
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    transport = RecordingTransport(
+        {
+            LSR_PATH: _derived_response(
+                json.dumps(_lsr_history_rows(crowd)), received_time=crowd_received
+            ),
+            TOP_LSR_PATH: _derived_response(
+                json.dumps(_lsr_history_rows([1.6] * 21)), received_time=top_received
+            ),
+        }
+    )
+    source = BinancePublicRestSource(transport=transport)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    earliest = min(crowd_received, top_received)
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.VALID
+        assert observed.meta.received_time == earliest
+
+
+def test_derived_skew_guard_binds_on_the_earlier_leg() -> None:
+    # Newest bucket 5s ahead of the earlier receive clock (skew > 1s tolerance) but
+    # behind the later one. Using the earlier leg (conservative) grades the
+    # lookahead INVALID; the older top-only clock would have wrongly passed it.
+    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
+    early = DERIVED_NOW - timedelta(seconds=5)  # earlier leg -> event is +5s ahead
+    late = DERIVED_NOW + timedelta(seconds=5)  # later leg -> event is 5s behind
+    transport = RecordingTransport(
+        {
+            LSR_PATH: _derived_response(
+                json.dumps(_lsr_history_rows(crowd)), received_time=early
+            ),
+            TOP_LSR_PATH: _derived_response(
+                json.dumps(_lsr_history_rows([1.6] * 21)), received_time=late
+            ),
+        }
+    )
+    source = BinancePublicRestSource(transport=transport)
+
+    fields = source.positioning_divergence_fields("BTCUSDT")
+
+    for observed in fields.values():
+        assert observed.meta.quality is FieldQuality.INVALID
+        assert "future_source_timestamp" in observed.meta.errors
+
+
+@pytest.mark.parametrize(
+    "method_name", ("top_long_short_ratio_field", "positioning_divergence_fields")
+)
+def test_derived_methods_reject_malformed_symbol_before_any_request(method_name) -> None:
+    source, transport = _divergence_source([1.6] * 21, [1.5] * 21)
+
+    with pytest.raises(ValueError):
+        getattr(source, method_name)("btcusdt")
+    assert transport.requests == []

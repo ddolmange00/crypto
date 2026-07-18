@@ -30,6 +30,7 @@ ACTIVE_IDS = frozenset(
         "C1_topping_reversal_swing",
         "C2_bear_continuation_swing",
         "RF1_band_fade_scalp",
+        "RF3_crowd_fade_scalp",
         "RF4_funding_fade_scalp",
         "RF6_lsr_flat_funding_scalp",
     }

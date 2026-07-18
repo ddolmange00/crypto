@@ -104,6 +104,7 @@ def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
         "C1_topping_reversal_swing": "C1_TOPPING_REVERSAL_SWING_V1",
         "C2_bear_continuation_swing": "C2_BEAR_CONTINUATION_SWING_V1",
         "RF1_band_fade_scalp": "RF1_BAND_FADE_SCALP_V1",
+        "RF3_crowd_fade_scalp": "RF3_CROWD_FADE_SCALP_V1",
         "RF4_funding_fade_scalp": "RF4_FUNDING_FADE_SCALP_V1",
         "RF6_lsr_flat_funding_scalp": "RF6_LSR_FLAT_FUNDING_SCALP_V1",
     }

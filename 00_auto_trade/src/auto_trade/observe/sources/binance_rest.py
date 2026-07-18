@@ -25,7 +25,7 @@ import json
 import math
 import re
 from datetime import datetime, timezone
-from typing import List, Mapping, Optional, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
@@ -44,6 +44,7 @@ SOURCE_NAME = "binance_usdm_public_rest"
 PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
 OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
 GLOBAL_LSR_PATH = "/futures/data/globalLongShortAccountRatio"
+TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
 
 CORE_FIELD_NAMES = (
@@ -53,6 +54,11 @@ CORE_FIELD_NAMES = (
     "taker_buy_sell_ratio",
     "open_interest",
 )
+# Additive positioning fields (not part of the CORE contract): the top-trader
+# ("smart money") ratio and the derived crowd<->smart-money divergence pair.
+TOP_LONG_SHORT_RATIO_FIELD = "top_long_short_ratio"
+CROWD_TOP_DIVERGENCE_FIELD = "crowd_top_divergence"
+CROWD_TOP_DIVERGENCE_Z_FIELD = "crowd_top_divergence_z"
 
 _PREMIUM_FIELD_KEYS = (
     ("mark_price", "markPrice"),
@@ -61,6 +67,17 @@ _PREMIUM_FIELD_KEYS = (
 # Legacy default sampling window for both positioning-ratio endpoints
 # (binance_live_client.py:504,632).
 _DEFAULT_RATIO_PERIOD = "5m"
+# MAD -> sigma consistency constant for a normal distribution (statistical
+# standard, not a tuned dial) — robust z standardization
+# (trade/observe/analysis/positioning.py:30 _MAD_TO_SIGMA).
+_MAD_TO_SIGMA = 1.4826
+# Divergence rolling window: 288 buckets x ~5m ~= 24h, the legacy rolling baseline
+# maxlen (trade/observe/analysis/divergence_baseline.py:42-44). A single GET with
+# limit=288 fetches the whole window (30-day retention, 500-limit headroom).
+_DIVERGENCE_HISTORY_LIMIT = 288
+# Minimum finite baseline sample size before a robust z is trustworthy — the
+# legacy divergence_zscore default (positioning.py:115). Below it the pair drops.
+_DIVERGENCE_MIN_SAMPLES = 20
 # Mirrors the public-stream symbol shape enforced by the allowlist SSOT
 # (auto_trade/infra/market_data.py:39 ``_SYMBOL``) so malformed symbols fail
 # loudly here instead of travelling to the wire as a query parameter.
@@ -82,6 +99,7 @@ _FIELD_DOMAIN_MIN: Mapping[str, Tuple[float, bool]] = {
     "mark_price": (0.0, False),
     "open_interest": (0.0, True),
     "long_short_ratio": (0.0, False),
+    "top_long_short_ratio": (0.0, False),
     "taker_buy_sell_ratio": (0.0, False),
 }
 
@@ -132,6 +150,79 @@ def _parse_finite(raw: object) -> Optional[float]:
     if not math.isfinite(value):
         return None
     return value
+
+
+def _median_sorted(values: Sequence[float]) -> float:
+    """Median of an already-sorted sequence (port of positioning.py:138-144)."""
+    count = len(values)
+    mid = count // 2
+    if count % 2 == 1:
+        return values[mid]
+    return (values[mid - 1] + values[mid]) / 2.0
+
+
+def _log_divergence(crowd: Optional[float], top: Optional[float]) -> Optional[float]:
+    """Crowd<->smart-money log divergence = ln(crowd/top); None on non-finite or
+    non-positive inputs. Verbatim port of positioning.py:33-48 compute_divergence
+    (ln(a)-ln(b) form avoids dividing before the log — no overflow/underflow)."""
+    if crowd is None or top is None:
+        return None
+    if not (math.isfinite(crowd) and math.isfinite(top)):
+        return None
+    if crowd <= 0.0 or top <= 0.0:
+        return None
+    return math.log(crowd) - math.log(top)
+
+
+def _robust_zscore(
+    current: Optional[float], baseline: Sequence[float], *, min_samples: int
+) -> Optional[float]:
+    """Robust z of ``current`` against the ``baseline`` sample =
+    (current - median) / (MAD * 1.4826).
+
+    Verbatim port of the legacy pure function (trade/observe/analysis/
+    positioning.py:111-135 divergence_zscore): median + median-absolute-deviation,
+    MAD scaled to sigma by 1.4826 (outlier-robust vs mean/stdev). Returns None when
+    ``current`` is non-finite, the finite baseline is shorter than ``min_samples``,
+    or the MAD is zero (no dispersion -> z undefined) — the caller then drops the
+    derived field fail-closed.
+    """
+    if current is None or not math.isfinite(current):
+        return None
+    values = [value for value in baseline if value is not None and math.isfinite(value)]
+    if not values or len(values) < max(1, min_samples):
+        return None
+    ordered = sorted(values)
+    median = _median_sorted(ordered)
+    absolute_deviations = sorted(abs(value - median) for value in values)
+    mad = _median_sorted(absolute_deviations)
+    if mad <= 0.0:
+        return None
+    return (current - median) / (mad * _MAD_TO_SIGMA)
+
+
+def _aligned_divergences(
+    crowd_rows: Sequence[Tuple[datetime, float]],
+    top_rows: Sequence[Tuple[datetime, float]],
+) -> List[Tuple[datetime, float]]:
+    """Timestamp-aligned ln(crowd/top) series, ascending by bucket time.
+
+    Matches the legacy warmstart alignment (baseline_warmstart.py:56-79): join the
+    crowd and top ratio series on the exact bucket timestamp and take the
+    ln-divergence per common bucket. Wire order is untrusted, so the result is
+    sorted by timestamp — ``rows[-1]`` is the newest bucket (current) and
+    ``rows[:-1]`` is the strictly-past baseline (legacy "z-score before record"
+    lookahead ordering reproduced statelessly).
+    """
+    crowd_by_time = dict(crowd_rows)
+    top_by_time = dict(top_rows)
+    aligned: List[Tuple[datetime, float]] = []
+    for event_time in crowd_by_time.keys() & top_by_time.keys():
+        divergence = _log_divergence(crowd_by_time[event_time], top_by_time[event_time])
+        if divergence is not None:
+            aligned.append((event_time, divergence))
+    aligned.sort(key=lambda item: item[0])
+    return aligned
 
 
 class BinancePublicRestSource:
@@ -203,6 +294,109 @@ class BinancePublicRestSource:
             TAKER_RATIO_PATH, symbol, period, "taker_buy_sell_ratio", "buySellRatio"
         )
 
+    def top_long_short_ratio_field(
+        self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
+    ) -> Mapping[str, Observed[float]]:
+        # Top-trader position ratio ("smart money"), same wire shape and grading
+        # contract as the global crowd LSR — value key ``longShortRatio``
+        # (binance_live_client.py:604-616).
+        return self._latest_row_field(
+            TOP_LSR_PATH, symbol, period, TOP_LONG_SHORT_RATIO_FIELD, "longShortRatio"
+        )
+
+    def positioning_divergence_fields(
+        self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
+    ) -> Mapping[str, Observed[float]]:
+        """Derived crowd<->smart-money divergence scalar pair.
+
+        Produces two ``Observed[float]`` fields from the aligned global (crowd)
+        and top-trader (smart-money) LSR histories:
+        - ``crowd_top_divergence`` = ln(crowd/top) at the newest common bucket
+        - ``crowd_top_divergence_z`` = robust z of that value against the strictly
+          prior aligned buckets (baseline)
+
+        The pair is atomic: it grades VALID only when a newest common bucket exists
+        AND the robust z is computable (>= ``_DIVERGENCE_MIN_SAMPLES`` finite
+        baseline buckets with non-zero MAD). Any shortfall — fetch/decode failure,
+        no common bucket, insufficient baseline, or zero MAD — drops both fields
+        fail-closed (value discarded alongside the label, slice-19 discipline), so
+        the strategy requirement gate abstains rather than reads a partial signal.
+
+        Lookahead discipline: baseline = ``rows[:-1]``, current = ``rows[-1]`` of
+        the timestamp-sorted aligned series, reproducing the legacy "z-score before
+        record" ordering (divergence_baseline.py:14,106-108) statelessly — the
+        current bucket never enters its own baseline. ``event_time`` is the newest
+        common bucket timestamp (R6 watermark consistency).
+
+        Unclosed-bucket note: /futures/data ratio rows are point-in-time snapshots,
+        not OHLC bars, so ``current`` = the newest observation graded against the
+        strictly-prior baseline — matching the legacy runtime (z-score before record)
+        and the O2 field-layer contract; the closed-bar candle discipline does not
+        apply to these ratio buckets.
+
+        Distribution note (verdict 3): unlike the legacy runtime baseline, which
+        deduped consecutive equal divergences to counter 15s-scan bucket repetition
+        (divergence_baseline.py:82-94), the 5m-bucket series carries one distinct
+        value per bucket, so no dedup is applied and the raw distribution is more
+        faithful. Absent dedup can shrink the MAD relative to the legacy deduped
+        baseline (biasing |z| upward); the 2.0 detector threshold is inherited
+        as-is and recalibration is deferred to paper measurement.
+        """
+        _validate_symbol(symbol)
+        _validate_period(period)
+        crowd_rows, crowd_response, crowd_failure = self._ratio_history(
+            GLOBAL_LSR_PATH, symbol, period
+        )
+        if crowd_failure is not None:
+            return self._divergence_failure_pair(crowd_failure)
+        top_rows, top_response, top_failure = self._ratio_history(TOP_LSR_PATH, symbol, period)
+        if top_failure is not None:
+            return self._divergence_failure_pair(top_failure)
+        # The derived pair fuses two independent fetches, so its receive freshness is
+        # bounded by the *earlier*-received leg — never the top leg alone. Emitting
+        # the earlier receive clock keeps both the downstream receive-age gate
+        # (strategy/requirements.py:62 — age = evaluated_at - received_time) and the
+        # skew guard below conservative: a laggard crowd fetch cannot masquerade as
+        # fresh behind a newer top fetch.
+        receive_response = (
+            crowd_response
+            if crowd_response.received_time <= top_response.received_time
+            else top_response
+        )
+        aligned = _aligned_divergences(crowd_rows, top_rows)
+        if not aligned:
+            return self._divergence_failure_pair(
+                self._failure(
+                    receive_response, FieldQuality.MISSING, "no_aligned_divergence_bucket"
+                )
+            )
+        event_time, current = aligned[-1]
+        baseline = [divergence for _, divergence in aligned[:-1]]
+        z_score = _robust_zscore(current, baseline, min_samples=_DIVERGENCE_MIN_SAMPLES)
+        if z_score is None:
+            return self._divergence_failure_pair(
+                self._failure(
+                    receive_response, FieldQuality.MISSING, "insufficient_divergence_baseline"
+                )
+            )
+        if (
+            (event_time - receive_response.received_time).total_seconds()
+            > FUTURE_SKEW_TOLERANCE_SECONDS
+        ):
+            # Defence-in-depth: the newest common bucket must not lead the clock —
+            # a VALID lookahead observation is never emitted (same tolerance as the
+            # quality contract, no dual standard). The earlier receive clock makes
+            # this guard the stricter of the two legs.
+            return self._divergence_failure_pair(
+                self._failure(receive_response, FieldQuality.INVALID, "future_source_timestamp")
+            )
+        return {
+            CROWD_TOP_DIVERGENCE_FIELD: self._valid_observed(current, receive_response, event_time),
+            CROWD_TOP_DIVERGENCE_Z_FIELD: self._valid_observed(
+                z_score, receive_response, event_time
+            ),
+        }
+
     # -- internals -----------------------------------------------------------
 
     def _latest_row_field(
@@ -250,6 +444,60 @@ class BinancePublicRestSource:
                 row, response, name=field_name, value_key=value_key, ts_key="timestamp"
             )
         }
+
+    def _ratio_history(
+        self, path: str, symbol: str, period: str
+    ) -> Tuple[Tuple[Tuple[datetime, float], ...], TransportResponse, Optional[Observed[float]]]:
+        """Fetch a full ratio window; returns (rows, response, failure).
+
+        ``rows`` = ``(event_time, ratio)`` pairs for rows carrying a valid ms
+        timestamp and a finite positive ``longShortRatio`` (unordered — wire order
+        is untrusted). ``failure`` is a graded ``Observed[float]`` when the
+        fetch/decode fails, else None. ``response`` is always the live transport
+        response (429/418 raise a shared cooldown before returning).
+        """
+        response = self._request(
+            path,
+            {"symbol": symbol, "period": period, "limit": _DIVERGENCE_HISTORY_LIMIT},
+        )
+        payload, failure = self._decode(response, list)
+        if failure is not None:
+            return (), response, failure
+        if any(not isinstance(row, dict) for row in payload):
+            return (), response, self._failure(response, FieldQuality.INVALID, "malformed_row")
+        rows: List[Tuple[datetime, float]] = []
+        for candidate in payload:
+            event_time, _ = _parse_epoch_ms(candidate.get("timestamp"))
+            ratio = _parse_finite(candidate.get("longShortRatio"))
+            if event_time is None or ratio is None or ratio <= 0.0:
+                continue
+            rows.append((event_time, ratio))
+        return tuple(rows), response, None
+
+    def _divergence_failure_pair(
+        self, failure: Observed[float]
+    ) -> Mapping[str, Observed[float]]:
+        # Atomic pair: a single shortfall drops both derived fields fail-closed.
+        return {
+            CROWD_TOP_DIVERGENCE_FIELD: failure,
+            CROWD_TOP_DIVERGENCE_Z_FIELD: failure,
+        }
+
+    def _valid_observed(
+        self, value: float, response: TransportResponse, event_time: datetime
+    ) -> Observed[float]:
+        return Observed(
+            value,
+            FieldMeta(
+                source=SOURCE_NAME,
+                event_time=event_time,
+                received_time=response.received_time,
+                received_monotonic=response.received_monotonic,
+                sequence=None,
+                quality=FieldQuality.VALID,
+                errors=(),
+            ),
+        )
 
     def _request(self, path: str, parameters: Mapping[str, object]) -> TransportResponse:
         request = self._builder.rest(path, parameters)
@@ -371,10 +619,14 @@ class BinancePublicRestSource:
 
 __all__ = [
     "CORE_FIELD_NAMES",
+    "CROWD_TOP_DIVERGENCE_FIELD",
+    "CROWD_TOP_DIVERGENCE_Z_FIELD",
     "GLOBAL_LSR_PATH",
     "OPEN_INTEREST_PATH",
     "PREMIUM_INDEX_PATH",
     "SOURCE_NAME",
     "TAKER_RATIO_PATH",
+    "TOP_LONG_SHORT_RATIO_FIELD",
+    "TOP_LSR_PATH",
     "BinancePublicRestSource",
 ]

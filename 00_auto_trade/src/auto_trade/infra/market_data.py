@@ -19,6 +19,10 @@ _PUBLIC_REST_PATHS = frozenset(
         "/fapi/v1/ticker/bookTicker",
         "/fapi/v1/exchangeInfo",
         "/futures/data/globalLongShortAccountRatio",
+        # Top-trader position long/short ratio ("smart money" exposure). Public,
+        # unauthenticated GET — same market-data read carve-out as the other
+        # /futures/data/* ratio endpoints (no /order, /account, api-key or HMAC).
+        "/futures/data/topLongShortPositionRatio",
         "/futures/data/openInterestHist",
         "/futures/data/takerlongshortRatio",
     }
