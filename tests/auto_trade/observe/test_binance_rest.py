@@ -321,6 +321,22 @@ def test_garbage_source_timestamp_is_invalid() -> None:
     assert "invalid_source_timestamp" in observed.meta.errors
 
 
+def test_overflow_source_timestamp_is_invalid_not_uncaught_overflow() -> None:
+    # A finite but absurd ms (1.78e18 -> year ~5.6e7) overflows datetime.fromtimestamp;
+    # it must grade INVALID through the field contract, never escape the producer as
+    # an unhandled OverflowError/OSError.
+    payload = json.loads(_fixture("open_interest.json"))
+    payload["time"] = int(1.78e18)
+    transport = RecordingTransport({OPEN_INTEREST_PATH: _response(json.dumps(payload))})
+    source = BinancePublicRestSource(transport=transport)
+
+    observed = source.open_interest_field("BTCUSDT")["open_interest"]
+
+    assert observed.meta.quality is FieldQuality.INVALID
+    assert observed.value is None
+    assert "invalid_source_timestamp" in observed.meta.errors
+
+
 def test_future_source_timestamp_beyond_skew_is_invalid() -> None:
     payload = json.loads(_fixture("premium_index.json"))
     payload["time"] = int((RECEIVED_AT + timedelta(seconds=120)).timestamp() * 1000)

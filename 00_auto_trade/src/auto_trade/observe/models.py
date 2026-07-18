@@ -53,6 +53,21 @@ _TIMEFRAME_SECONDS = {
 }
 
 
+def timeframe_seconds(timeframe: Timeframe) -> int:
+    """Cadence length of a closed bar, in seconds (SSOT for close_time derivation).
+
+    Shares the ``_TIMEFRAME_SECONDS`` map that ``candle_cadence_errors`` grades
+    against, so a converter that stamps ``close_time = open_time + interval`` and the
+    cadence validator can never disagree. Timeframes without a fixed cadence length
+    (e.g. calendar month ``MO1``) raise — a fixed close_time cannot be derived, so
+    fail closed rather than guess.
+    """
+    seconds = _TIMEFRAME_SECONDS.get(timeframe)
+    if seconds is None:
+        raise ValueError(f"timeframe has no fixed cadence length: {timeframe.value}")
+    return seconds
+
+
 class MarketRegime(str, Enum):
     TREND = "trend"
     RANGE = "range"

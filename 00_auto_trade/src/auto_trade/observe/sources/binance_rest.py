@@ -24,11 +24,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
+from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.sources.base import (
     COOLDOWN_STATUS_CODES,
@@ -43,6 +44,7 @@ SOURCE_NAME = "binance_usdm_public_rest"
 
 PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
 OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
+KLINES_PATH = "/fapi/v1/klines"
 GLOBAL_LSR_PATH = "/futures/data/globalLongShortAccountRatio"
 TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
@@ -59,6 +61,53 @@ CORE_FIELD_NAMES = (
 TOP_LONG_SHORT_RATIO_FIELD = "top_long_short_ratio"
 CROWD_TOP_DIVERGENCE_FIELD = "crowd_top_divergence"
 CROWD_TOP_DIVERGENCE_Z_FIELD = "crowd_top_divergence_z"
+
+# ── LSR-type non-registration contract (lock: tests/auto_trade/observe/
+# test_lsr_requirement_contract.py) ──────────────────────────────────────────
+# These positioning ratios (and the derived divergence pair) are point-in-time
+# 5-minute-bucket snapshots: their event_time lags the capture clock by up to one
+# bucket (~5m). The builder derives the coherent watermark from the *required*
+# fields' event_times (builder.py:91-98) and truncates every candle newer than that
+# watermark (builder.py:99-102). Registering any of these as a required builder
+# ``FieldRequirement`` would therefore (1) drag the watermark back to the stale
+# bucket time, (2) evict every fresher candle from the snapshot, and (3) under a
+# realistic transport-age contract grade the field STALE -> UNUSABLE
+# (health.py:93-116), blocking *every* weapon on one laggy ratio. Even an optional
+# (required=False) registration still propagates a stale bucket into
+# DataHealthState.PARTIAL. Freshness for these fields is instead owned by the
+# consuming weapon's StrategyFieldRequirement (strategy/requirements.py:48-66) —
+# they must never be builder requirements.
+#
+# Deferred (slice-30 safety review, accepted): an *assembly-time* assert that the
+# weapon-owned set is never wired as a builder FieldRequirement is an I-2 call-site
+# obligation (the requirement wiring lives there, not in this producer). This
+# documented constant plus its lock regression test
+# (tests/auto_trade/observe/test_lsr_requirement_contract.py) are the valid anchor
+# for the contract until that call site exists.
+WEAPON_OWNED_FRESHNESS_FIELDS = (
+    "long_short_ratio",
+    "taker_buy_sell_ratio",
+    TOP_LONG_SHORT_RATIO_FIELD,
+    CROWD_TOP_DIVERGENCE_FIELD,
+    CROWD_TOP_DIVERGENCE_Z_FIELD,
+)
+
+# Binance USD-M kline row layout (index -> field). Only 0..5 are consumed; the wire
+# closeTime (index 6 = openTime + interval - 1ms) is intentionally NOT trusted (see
+# klines_to_candles). https://binance-docs.github.io/apidocs/futures/en/#kline-candlestick-data
+_KLINE_OPEN_TIME = 0
+_KLINE_OPEN = 1
+_KLINE_HIGH = 2
+_KLINE_LOW = 3
+_KLINE_CLOSE = 4
+_KLINE_VOLUME = 5
+_KLINE_MIN_FIELDS = 6
+_KLINE_PRICE_FIELDS = (
+    ("open", _KLINE_OPEN),
+    ("high", _KLINE_HIGH),
+    ("low", _KLINE_LOW),
+    ("close", _KLINE_CLOSE),
+)
 
 _PREMIUM_FIELD_KEYS = (
     ("mark_price", "markPrice"),
@@ -118,7 +167,15 @@ def _parse_epoch_ms(raw: object) -> Tuple[Optional[datetime], Tuple[str, ...]]:
         return None, ("invalid_source_timestamp",)
     if ms < _EPOCH_MS_LOWER_BOUND:
         return None, ("non_millisecond_source_timestamp",)
-    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc), ()
+    try:
+        return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc), ()
+    except (OverflowError, OSError, ValueError):
+        # A finite but absurd ms (e.g. 1.78e18 -> year ~5.6e7) overflows the
+        # platform's time conversion. Grade it INVALID (fail-closed) instead of
+        # letting an unhandled OverflowError/OSError escape the grading contract;
+        # klines_to_candles then normalizes the (None, reason) to its ValueError
+        # fail-closed contract, so no unmarshalled overflow leaks out of either path.
+        return None, ("invalid_source_timestamp",)
 
 
 def _violates_domain(name: str, value: float) -> bool:
@@ -223,6 +280,67 @@ def _aligned_divergences(
             aligned.append((event_time, divergence))
     aligned.sort(key=lambda item: item[0])
     return aligned
+
+
+# Deferred (slice-30 safety review, accepted): this is the pure klines *converter*
+# only. The klines producer *fetch* method — the one that calls the transport for
+# ``KLINES_PATH`` and hands the rows to this converter — is an I-2 responsibility
+# (scheduler/assembly), not this slice; it is intentionally not implemented here.
+def klines_to_candles(
+    rows: Sequence[Sequence[object]], *, timeframe: Timeframe
+) -> Tuple[CandleBar, ...]:
+    """Convert ``/fapi/v1/klines`` rows into closed :class:`CandleBar` bars.
+
+    closeTime normalization (the reason this converter exists): Binance stamps
+    ``closeTime = openTime + interval - 1ms``. Mapping that wire value straight onto
+    ``CandleBar.close_time`` makes each bar one millisecond short of a full interval
+    *and* one millisecond apart from the next bar's open — tripping BOTH
+    ``wrong_duration`` and ``gapped`` in the cadence contract (models.py:134-139).
+    So ``close_time = open_time + interval`` is derived from the requested timeframe
+    (the SSOT ``timeframe_seconds``), never the wire closeTime. The converter is
+    timeframe-agnostic — it works for any timeframe with a fixed cadence length.
+
+    Fail-closed on any anomaly: a short/non-array row, an invalid or seconds-scale
+    open timestamp, a non-finite/non-positive OHLC price, or a non-strictly-
+    increasing open_time all raise ``ValueError`` rather than emit a corrupt series.
+    OHLC coherence, aware-tz, and positivity are enforced by ``CandleBar.__post_init__``.
+
+    Every row is returned, including the last (possibly still-forming) bar — pruning
+    unclosed bars is the builder's job against the coherent watermark
+    (builder.py:99-102), not the converter's.
+    """
+    interval = timedelta(seconds=timeframe_seconds(timeframe))
+    candles: List[CandleBar] = []
+    previous_open: Optional[datetime] = None
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < _KLINE_MIN_FIELDS:
+            raise ValueError("malformed kline row: expected an array of >= 6 fields")
+        open_time, ts_errors = _parse_epoch_ms(row[_KLINE_OPEN_TIME])
+        if open_time is None:
+            raise ValueError(f"invalid kline open time: {ts_errors[0]}")
+        prices = {}
+        for label, index in _KLINE_PRICE_FIELDS:
+            value = _parse_finite(row[index])
+            if value is None:
+                raise ValueError(f"invalid kline {label} price")
+            prices[label] = value
+        volume = _parse_finite(row[_KLINE_VOLUME])
+        if volume is None:
+            raise ValueError("invalid kline volume")
+        candle = CandleBar(
+            open_time=open_time,
+            close_time=open_time + interval,
+            open=prices["open"],
+            high=prices["high"],
+            low=prices["low"],
+            close=prices["close"],
+            volume=volume,
+        )
+        if previous_open is not None and open_time <= previous_open:
+            raise ValueError("kline open_time must be strictly increasing")
+        previous_open = open_time
+        candles.append(candle)
+    return tuple(candles)
 
 
 class BinancePublicRestSource:
@@ -622,11 +740,14 @@ __all__ = [
     "CROWD_TOP_DIVERGENCE_FIELD",
     "CROWD_TOP_DIVERGENCE_Z_FIELD",
     "GLOBAL_LSR_PATH",
+    "KLINES_PATH",
     "OPEN_INTEREST_PATH",
     "PREMIUM_INDEX_PATH",
     "SOURCE_NAME",
     "TAKER_RATIO_PATH",
     "TOP_LONG_SHORT_RATIO_FIELD",
     "TOP_LSR_PATH",
+    "WEAPON_OWNED_FRESHNESS_FIELDS",
     "BinancePublicRestSource",
+    "klines_to_candles",
 ]

@@ -47,12 +47,28 @@ class PublicRestTransport(Protocol):
     def fetch(self, request: PublicRestRequest) -> TransportResponse: ...
 
 
+class TransportNetworkError(Exception):
+    """Non-HTTP network failure in a public REST transport (DNS/connect/timeout).
+
+    An HTTP response — *including* 4xx/5xx and 429/418 — is never a transport
+    error: it is returned verbatim as a :class:`TransportResponse` so the producer
+    owns grading. This is raised only when no HTTP status was obtained at all, so a
+    caller must never confuse "server said no" with "the wire was dead".
+    """
+
+    def __init__(self, url: str, *, reason: str) -> None:
+        super().__init__(f"public REST transport network failure for {url}: {reason}")
+        self.url = url
+        self.reason = reason
+
+
 class CooldownRequired(Exception):
     """Shared cooldown event raised on HTTP 429/418 from the public REST API.
 
-    Type-only in this slice — the live scheduler wiring lands in Stage 3.
     Carries the parsed ``Retry-After`` wait (seconds, ``None`` when the header
     is absent/unparseable) so the consumer never has to re-read raw headers.
+    The retry *judgment* is :class:`CooldownRetryPolicy` (pure); the polling loop
+    that actually sleeps lands in the I-2 scheduler assembly.
     """
 
     def __init__(
@@ -72,6 +88,59 @@ class CooldownRequired(Exception):
         self.retry_after_seconds = retry_after_seconds
         self.path = path
         self.received_time = received_time
+
+
+@dataclass(frozen=True)
+class CooldownRetryPlan:
+    """Pure verdict for one cooldown: whether to retry and how long to wait."""
+
+    should_retry: bool
+    wait_seconds: float
+    attempt: int
+
+
+@dataclass(frozen=True)
+class CooldownRetryPolicy:
+    """Stateless retry judgment for :class:`CooldownRequired` (no sleep, no loop).
+
+    ``plan`` honours the exchange ``Retry-After`` when present, else falls back to
+    capped exponential backoff (``base_seconds * 2**(attempt-1)``, mirroring the V2
+    governor's base->x2->cap escalation). It only *computes* the wait — the caller
+    (I-2 scheduler) owns the actual sleeping and looping, so this stays pure and
+    deterministic for identical inputs.
+    """
+
+    base_seconds: float = 2.0
+    cap_seconds: float = 60.0
+    max_attempts: int = 4
+
+    def __post_init__(self) -> None:
+        for name in ("base_seconds", "cap_seconds"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if self.cap_seconds < self.base_seconds:
+            raise ValueError("cap_seconds must be >= base_seconds")
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+
+    def plan(self, event: CooldownRequired, *, attempt: int) -> CooldownRetryPlan:
+        if attempt < 1:
+            raise ValueError("attempt is 1-based and must be >= 1")
+        if event.retry_after_seconds is not None:
+            # Honour the server's Retry-After but cap it at cap_seconds: a broken or
+            # hostile header (e.g. Retry-After: 99999) must never freeze the poller
+            # for hours. Any residual server-mandated wait beyond the cap is handled
+            # naturally on retry — the next attempt simply re-hits the 429 and cools
+            # down again, so no legitimate backpressure is lost.
+            wait = min(event.retry_after_seconds, self.cap_seconds)
+        else:
+            wait = min(self.cap_seconds, self.base_seconds * 2.0 ** (attempt - 1))
+        return CooldownRetryPlan(
+            should_retry=attempt < self.max_attempts,
+            wait_seconds=wait,
+            attempt=attempt,
+        )
 
 
 def parse_retry_after(
@@ -114,7 +183,10 @@ def parse_retry_after(
 __all__ = [
     "COOLDOWN_STATUS_CODES",
     "CooldownRequired",
+    "CooldownRetryPlan",
+    "CooldownRetryPolicy",
     "PublicRestTransport",
+    "TransportNetworkError",
     "TransportResponse",
     "parse_retry_after",
 ]
