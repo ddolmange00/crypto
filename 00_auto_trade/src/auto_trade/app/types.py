@@ -23,6 +23,26 @@ DEFAULT_SCAN_TIMEOUT_SECONDS: float = 20.0
 # consumes this is assembled in I-4.
 DEFAULT_WATCH_INTERVAL_SECONDS: float = 5.0
 
+# I-4b consumer-side loop cadence + timeout defaults (dial keys/bounds registered in
+# ``infra.config``; the CadencedLoops are assembled in ``app/worker_group.py``). The interval
+# is the loop period; the timeout is a conservative per-tick ceiling BELOW the interval so a
+# slow tick is coalesced (loops.py) rather than overlapping the next — the same relationship
+# the scan interval(30s)/timeout(20s) pair uses.
+#   * entry: drains the durable intent outbox; matched to the 5s watch cadence so a freshly
+#     emitted intent is picked up within one watch period.
+#   * kill: re-evaluates the authority kill/recovery from the portfolio reduction; 10s reacts
+#     to a breach well inside the freq-kill window (V2 CRYPTO_FREQ_KILL_WINDOW_MIN=10) without
+#     hammering the durable authority store.
+#   * calibration: folds completed shadow fills into cell statistics; 300s (5m) matches the
+#     positioning-ratio bucket cadence and is a learning-loop refresh, not a hot path.
+DEFAULT_WATCH_TIMEOUT_SECONDS: float = 4.0
+DEFAULT_ENTRY_INTERVAL_SECONDS: float = 5.0
+DEFAULT_ENTRY_TIMEOUT_SECONDS: float = 4.0
+DEFAULT_KILL_INTERVAL_SECONDS: float = 10.0
+DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
+DEFAULT_CALIBRATION_INTERVAL_SECONDS: float = 300.0
+DEFAULT_CALIBRATION_TIMEOUT_SECONDS: float = 60.0
+
 
 class RuntimePhase(str, Enum):
     CREATED = "created"

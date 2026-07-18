@@ -303,7 +303,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 36 | I-3c-1 계약·생산자 (symbol_position_exists dedup·feasibility·intent outbox — 2렌즈 S0=0) | ✅ 07-18 | (직전) | 1256 |
 > | 37 | I-3c-2 오케스트레이터 (**X9 완성** — 첫 완전 주문 체인·kill resume 차단·crash 멱등) | ✅ 07-18 | (직전) | 1277 |
 > | 38 | I-4a concrete 5건 (snapshot SSOT·ReservationReader·bracket·health·fee — 2렌즈 S0=0) | ✅ 07-18 | (직전) | 1316 |
-> | 39 | I-4b 조립·엔트리포인트 (CadencedLoop/TaskSupervisor·kill tick·calibration cadence·Boot/WorkerGroup concrete·run_forever·다이얼 소비) | ⏸ | — | — |
+> | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
+> | 40 | **I-5 섀도우 한 바퀴+X10 ← 현재** (스모크·crash/fault — Stage 3 마지막. 이후 reconcile 실로직·proof 실행기·08 manage tick) | ⏳ | — | — |
 > | 35 | I-3c 실행 오케스트레이션 (INTENT→prepare→claim→X6 fill→record→protection + ExecutionFeasibility 생산자 설계) | ⏸ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).

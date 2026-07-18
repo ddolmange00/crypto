@@ -58,6 +58,19 @@ class ReleasedReservationConflict(RuntimeError):
     """
 
 
+class KillReTripConflict(RuntimeError):
+    """The entry authority kill epoch advanced between claim and the entry fill.
+
+    정책3 (kill blocks every new entry — no exception) outranks a fill that races
+    the kill: the claim CAS verified an epoch, but the durable authority epoch
+    (monotonic — advanced by every trip, and never rewound by a clear) differs at
+    fill time, so a kill was tripped (or tripped then cleared) in the claim->fill
+    window. Recording the fill would open a shadow position the kill forbids, so the
+    whole record_execution transaction fails closed — the entry is not opened and the
+    reservation is left for the reapers (no position, no leaked cap).
+    """
+
+
 class ReservationCapExceeded(ApprovalConflict):
     """A reservation cap (group / portfolio / cluster risk or margin) is full.
 
@@ -307,6 +320,7 @@ class SqliteEffectStore:
                     claimed_at TEXT,
                     action TEXT,
                     reason TEXT NOT NULL,
+                    kill_epoch INTEGER,
                     FOREIGN KEY (approval_id) REFERENCES effect_approvals(approval_id)
                 );
                 CREATE TABLE IF NOT EXISTS execution_projections (
@@ -515,6 +529,19 @@ class SqliteEffectStore:
                         connection.execute(
                             f"ALTER TABLE execution_order_facts ADD COLUMN {name} TEXT"
                         )
+                outbox_columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(effect_outbox)")
+                }
+                if "kill_epoch" not in outbox_columns:
+                    # Durable claim-time kill epoch: the entry-authority epoch the claim
+                    # CAS verified equal (monotonic — a trip always advances it). The fill
+                    # transaction (record_execution) re-reads the live authority and aborts
+                    # if the epoch advanced in the claim->fill window, closing the kill
+                    # TOCTOU. Legacy rows stay NULL (their entry already resolved).
+                    connection.execute(
+                        "ALTER TABLE effect_outbox ADD COLUMN kill_epoch INTEGER"
+                    )
                 fill_columns = {
                     row["name"]
                     for row in connection.execute(
@@ -1230,7 +1257,7 @@ class SqliteEffectStore:
                 """
                 UPDATE effect_outbox
                 SET state = ?, owner_fencing_token = ?, claimed_at = ?,
-                    action = COALESCE(action, ?), reason = ?
+                    action = COALESCE(action, ?), reason = ?, kill_epoch = ?
                 WHERE approval_id = ? AND state = ?
                 """,
                 (
@@ -1246,6 +1273,10 @@ class SqliteEffectStore:
                     ),
                     order.action.value,
                     next_reason,
+                    # Durable claim-time kill epoch (== the authority epoch this CAS just
+                    # verified equal). The fill transaction compares the live epoch against
+                    # it and aborts on any advance, closing the kill claim->fill TOCTOU.
+                    order.kill_epoch,
                     order.approval_id,
                     EffectState.READY.value,
                 ),
@@ -1341,6 +1372,7 @@ class SqliteEffectStore:
                 """
                 SELECT a.approval_id, a.reservation_id,
                        o.state AS outbox_state,
+                       o.kill_epoch AS approved_kill_epoch,
                        r.state AS reservation_state
                 FROM effect_approvals a
                 JOIN effect_outbox o ON o.approval_id = a.approval_id
@@ -1360,8 +1392,18 @@ class SqliteEffectStore:
             reservation_active = (
                 row["reservation_state"] == ReservationState.RESERVED.value
             )
+            approved_kill_epoch = row["approved_kill_epoch"]
             if authority.kill_entries:
                 reason = "kill_entries"
+            elif (
+                approved_kill_epoch is not None
+                and authority.kill_epoch != approved_kill_epoch
+            ):
+                # A kill tripped (advancing the monotonic epoch) then cleared during the
+                # downtime — kill_entries reads clear now, but the epoch drift proves an
+                # entry-kill fired in the claim->resume window (정책3). Abandon rather than
+                # resume-fill (also the record_execution guard's belt-and-suspenders).
+                reason = "kill_epoch_changed"
             elif not reservation_active:
                 reason = "reservation_released"
             else:
@@ -1527,6 +1569,36 @@ class SqliteEffectStore:
         if row is None:
             raise KeyError(f"unknown client_order_id: {client_order_id}")
         return self._projection_from_row(row)
+
+    def intent_ids_with_protection_debt(self) -> frozenset[str]:
+        """Intent ids of open (FILLED/PARTIALLY_FILLED) entries still owing stop protection.
+
+        A read-only guard input for the durable-outbox intent reaper: a fill that landed
+        but whose protective stop has not yet been credited (a crash in the fill->protection
+        window) MUST keep its intent so a later tick can re-drive ``_place_protection`` — the
+        intent + projection are the only recovery material. Pruning it at TTL (the reaper's
+        default) would strand an unprotected shadow position forever. Once protection is
+        credited the debt is zero (excluded here) and the intent consumes/reaps normally.
+
+        The link is ``risk_reservations.intent_id`` (== the durable outbox intent id,
+        risk/engine.py:339,360) -> ``effect_approvals`` -> ``execution_projections``.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.intent_id
+                FROM risk_reservations r
+                JOIN effect_approvals a ON a.reservation_id = r.reservation_id
+                JOIN execution_projections p ON p.client_order_id = a.client_order_id
+                WHERE p.status IN (?, ?)
+                  AND p.cumulative_filled_quantity > p.protected_quantity
+                """,
+                (
+                    ExecutionStatus.FILLED.value,
+                    ExecutionStatus.PARTIALLY_FILLED.value,
+                ),
+            ).fetchall()
+        return frozenset(row["intent_id"] for row in rows)
 
     def outbox_state(self, client_order_id: str) -> "EffectState | None":
         """Return the current effect-outbox state for an order (None if never prepared).
@@ -1872,6 +1944,7 @@ class SqliteEffectStore:
             self._assert_protection_event_binding(connection, event)
         elif isinstance(event, ExecutionEvent):
             self._assert_execution_event_binding(connection, projection, event)
+            self._assert_entry_authority_unchanged(connection, event)
         updated = (
             apply_protection_event(projection, event)
             if protection
@@ -1959,7 +2032,16 @@ class SqliteEffectStore:
         connection: sqlite3.Connection,
         projection: ExecutionProjection,
     ) -> None:
-        if projection.status is ExecutionStatus.FILLED:
+        # A PARTIALLY_FILLED entry is a single-shot X6 market fill that opened a real
+        # (partial) shadow position — the reservation converted to that position, exactly
+        # like a full FILL, so it retires to CONSUMED. Leaving it RESERVED/PARTIALLY_CONSUMED
+        # (an active cap) would double-count risk (position + reservation) against the caps.
+        # (X7 remainder repetition is deferred; when laddering is wired a multi-leg partial
+        # would instead move to PARTIALLY_CONSUMED — this single-shot lane never does.)
+        if projection.status in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
             next_state = ReservationState.CONSUMED
             previous_states = (
                 ReservationState.RESERVED,
@@ -2116,6 +2198,52 @@ class SqliteEffectStore:
         observed_times = {event.observed_at for event in events}
         if len(observed_times) != 1:
             raise ApprovalConflict("protective bracket events must share one market fact")
+
+    @staticmethod
+    def _assert_entry_authority_unchanged(
+        connection: sqlite3.Connection,
+        event: ExecutionEvent,
+    ) -> None:
+        """Fail closed when a kill tripped in the claim->fill window (kill TOCTOU).
+
+        Only an opening entry fill (ENTRY/ADD reaching FILLED or PARTIALLY_FILLED) is
+        gated — protection/exit fills are the 구조확정2 risk-reduction carve-out. The
+        authority is re-read INSIDE this fill transaction, so there is no window between
+        the check and the commit (atomic): the fill and the epoch verdict succeed or
+        roll back together. The stored ``kill_epoch`` is the epoch the claim CAS verified
+        equal; the live epoch is monotonic, so any difference means a trip (or a trip then
+        clear) landed after the claim — both forbid the entry (정책3, no exception).
+        """
+        if event.status not in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            return
+        row = connection.execute(
+            "SELECT action, kill_epoch FROM effect_outbox WHERE client_order_id = ?",
+            (event.client_order_id,),
+        ).fetchone()
+        if row is None or row["action"] not in (
+            OrderAction.ENTRY.value,
+            OrderAction.ADD.value,
+        ):
+            return
+        approved_kill_epoch = row["kill_epoch"]
+        if approved_kill_epoch is None:
+            # An ENTRY/ADD reaching a fill with no claim-time kill epoch never passed the
+            # claim gate (the production fill path always claims first, writing
+            # order.kill_epoch). On the V3 greenfield schema kill_epoch exists from table
+            # creation, so no pre-migration CLAIMED row can carry a NULL epoch — a NULL here
+            # is a direct prepare->record bypass of the durable kill CAS. Fail closed (정책3,
+            # no exception) rather than silently skip the claim->fill TOCTOU guard.
+            raise KillReTripConflict(
+                "entry fill carries no claim-time kill epoch (claim gate bypassed)"
+            )
+        authority = AuthorityVersionStore.read_from_connection(connection)
+        if authority.kill_entries or authority.kill_epoch != approved_kill_epoch:
+            raise KillReTripConflict(
+                "entry authority kill epoch advanced between claim and fill"
+            )
 
     @staticmethod
     def _assert_execution_event_binding(

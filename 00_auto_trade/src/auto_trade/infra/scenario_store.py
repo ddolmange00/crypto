@@ -733,7 +733,12 @@ class SqliteScenarioStore:
         finally:
             connection.close()
 
-    def reap_intents(self, now: datetime) -> int:
+    def reap_intents(
+        self,
+        now: datetime,
+        *,
+        protected_intent_ids: "frozenset[str] | None" = None,
+    ) -> int:
         """Delete outbox intents that are done or stale, capping the intents table.
 
         Mirrors ``reap_expired`` / ``reap_expired_reservations`` (BEGIN IMMEDIATE, row
@@ -748,10 +753,18 @@ class SqliteScenarioStore:
             serialized intent (there is no expiry column), so a READY row is deserialized to
             read ``expires_at``; a CONSUMED row is pruned without deserializing.
 
+        ``protected_intent_ids`` are READY intents whose entry already FILLED but whose stop
+        protection is not yet credited (a crash in the fill->protection window). They are the
+        only recovery material for a later ``_place_protection``, so an expiry-passing one is
+        PRESERVED rather than pruned — otherwise the reaper would strand an unprotected
+        shadow position forever. A CONSUMED protected intent is still prunable (its lane
+        finished); the guard covers the READY class only.
+
         This is the frame-independent bound the I-3c judgment ("intent 증폭 ... TTL 상한")
         assigned to the durable outbox — deletion, not a status flip, is what caps growth.
         """
         _require_aware(now, "now")
+        protected = protected_intent_ids or frozenset()
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -764,6 +777,11 @@ class SqliteScenarioStore:
                     doomed.append(row["intent_id"])
                     continue
                 if row["state"] == INTENT_READY:
+                    if row["intent_id"] in protected:
+                        # A filled-but-unprotected entry: keep it so a later tick can place
+                        # the deferred stop (an unprotected shadow position must never be
+                        # stranded by the TTL reaper).
+                        continue
                     expires_at = deserialize_intent(row["intent_json"]).expires_at
                     _require_aware(expires_at, "stored intent expires_at")
                     if expires_at <= now:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from types import MappingProxyType
-from typing import Iterable, Mapping, Tuple
+from typing import Iterable, Mapping, Optional, Tuple
 
 from auto_trade.observe.health import (
     FUTURE_SKEW_TOLERANCE_SECONDS,
@@ -187,6 +187,13 @@ class OrderBookSnapshot:
     last_update_id: int
     bids: Tuple[BookLevel, ...]
     asks: Tuple[BookLevel, ...]
+    # Local wall-clock instant the book was received (the fetcher stamps it from
+    # ``TransportResponse.received_time``). A shadow fill anchors its acceptance and
+    # lookahead guard to this real receive time — never a re-labelled tick clock — so a
+    # book that arrived AFTER a decision cannot masquerade as coincident with it. Left
+    # ``None`` only by non-fill producers (the WS diff-stream view) that never feed the
+    # lookahead-sensitive fill path; the fill assembler fails closed on a ``None`` here.
+    received_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if self.last_update_id < 0:
@@ -197,6 +204,8 @@ class OrderBookSnapshot:
             raise ValueError("asks must be strictly ascending and unique")
         if self.bids and self.asks and self.bids[0].price >= self.asks[0].price:
             raise ValueError("crossed order book")
+        if self.received_at is not None:
+            _aware(self.received_at, "received_at")
 
 
 @dataclass(frozen=True)

@@ -1169,15 +1169,22 @@ def test_depth_skips_zero_size_levels() -> None:
             "lastUpdateId": 1,
             "bids": [["99.9", "5.0"], ["99.8", "0"]],
             "asks": [["100.1", "7.0"]],
-        }
+        },
+        received_at=RECEIVED_AT,
     )
     assert len(book.bids) == 1
     assert book.bids[0] == BookLevel(99.9, 5.0)
+    # The transport receive clock is stamped onto the book for the honest shadow-fill
+    # lookahead anchor (no timestamp laundering).
+    assert book.received_at == RECEIVED_AT
 
 
 def test_depth_rejects_missing_last_update_id() -> None:
     with pytest.raises(ValueError):
-        depth_to_book({"bids": [["99.9", "5.0"]], "asks": [["100.1", "7.0"]]})
+        depth_to_book(
+            {"bids": [["99.9", "5.0"]], "asks": [["100.1", "7.0"]]},
+            received_at=RECEIVED_AT,
+        )
 
 
 def test_depth_rejects_non_positive_limit() -> None:

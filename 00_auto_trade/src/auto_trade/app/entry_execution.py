@@ -93,7 +93,11 @@ from auto_trade.execute.shadow import (
     ShadowLevel,
     simulate_aggressive_fill,
 )
-from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.effect_store import (
+    EffectState,
+    KillReTripConflict,
+    SqliteEffectStore,
+)
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.models import OrderBookSnapshot
@@ -135,6 +139,10 @@ class EntryExecutionOutcome(str, Enum):
     RISK_DENIED = "risk_denied"
     CLAIM_DENIED = "claim_denied"
     FILLED = "filled"
+    # A single-shot X6 market entry that took only part of its size off the visible
+    # book: the executed units + fee are recorded honestly (PARTIALLY_FILLED) and a
+    # real partial position is opened + protected — not censored as a zero-fill.
+    PARTIALLY_FILLED = "partially_filled"
     ZERO_FILL = "zero_fill"
     # Prepared-but-never-claimed after a crash: cannot be re-claimed (the order clock is
     # unreproducible), left for the reservation/intent reapers. NOT consumed.
@@ -146,6 +154,7 @@ _CONSUMING_OUTCOMES = frozenset(
         EntryExecutionOutcome.RISK_DENIED,
         EntryExecutionOutcome.CLAIM_DENIED,
         EntryExecutionOutcome.FILLED,
+        EntryExecutionOutcome.PARTIALLY_FILLED,
         EntryExecutionOutcome.ZERO_FILL,
     }
 )
@@ -158,6 +167,7 @@ class EntryExecutionReport:
     ready: int
     reaped: int
     filled: int
+    partially_filled: int
     risk_denied: int
     claim_denied: int
     zero_fill: int
@@ -170,6 +180,7 @@ class EntryExecutionReport:
             "ready",
             "reaped",
             "filled",
+            "partially_filled",
             "risk_denied",
             "claim_denied",
             "zero_fill",
@@ -244,7 +255,14 @@ class EntryExecutionPipeline:
         # CLAIMED-but-unfilled orphan whose intent already expired) — the documented
         # reservation reaper the tick had never actually driven. Then read what is still
         # awaiting the order lane.
-        reaped = self._scenario_store.reap_intents(now)
+        # A filled-but-unprotected entry (crash in the fill->protection window) keeps its
+        # intent past TTL so this or a later tick can place the deferred stop — pruning it
+        # would strand an unprotected shadow position. Compute that preserve-set before the
+        # reaper runs.
+        protected_intent_ids = self._effect_store.intent_ids_with_protection_debt()
+        reaped = self._scenario_store.reap_intents(
+            now, protected_intent_ids=protected_intent_ids
+        )
         self._effect_store.reap_expired_reservations(now)
         intents = self._scenario_store.read_ready_intents()
         if not intents:
@@ -252,6 +270,7 @@ class EntryExecutionPipeline:
                 ready=0,
                 reaped=reaped,
                 filled=0,
+                partially_filled=0,
                 risk_denied=0,
                 claim_denied=0,
                 zero_fill=0,
@@ -285,6 +304,7 @@ class EntryExecutionPipeline:
             ready=len(intents),
             reaped=reaped,
             filled=tally[EntryExecutionOutcome.FILLED],
+            partially_filled=tally[EntryExecutionOutcome.PARTIALLY_FILLED],
             risk_denied=tally[EntryExecutionOutcome.RISK_DENIED],
             claim_denied=tally[EntryExecutionOutcome.CLAIM_DENIED],
             zero_fill=tally[EntryExecutionOutcome.ZERO_FILL],
@@ -347,19 +367,46 @@ class EntryExecutionPipeline:
                 if abandon_reason is not None:
                     self._scenario_store.mark_consumed(intent.intent_id)
                     return EntryExecutionOutcome.CLAIM_DENIED
-            filled = self._fill_entry(intent, projection, lease, now)
-            if filled is None:
+            # The single-shot X6 fill always takes at least the visible touch (it raises
+            # on an empty book), so it opens a real position — FILLED (full) or
+            # PARTIALLY_FILLED (a thinner execution book than the decision book). Neither
+            # is censored as a zero-fill.
+            try:
+                projection = self._fill_entry(intent, projection, lease, now)
+            except KillReTripConflict:
+                # A kill tripped in the claim->fill window fail-closed the fill transaction
+                # (record_execution rolled back: no position, outbox still CLAIMED,
+                # reservation still RESERVED). Recover in THIS tick rather than leaving the
+                # orphan for the next resume (a ≤5s TTL window where the released cap is not
+                # yet reclaimed): resume_entry_or_abandon re-reads the same durable authority,
+                # denies the CLAIMED outbox and releases the reservation in one transaction.
+                # It is idempotent with the next-tick resume path (guarded CLAIMED->DENIED /
+                # RESERVED->RELEASED CAS), so this same-tick call and any later resume converge.
+                abandon_reason = self._effect_store.resume_entry_or_abandon(
+                    client_order_id, now, lease
+                )
+                if abandon_reason is None:
+                    # The kill that aborted the fill no longer denies the entry: leave the
+                    # intent unconsumed and re-raise so the next tick retries (never consume
+                    # an entry whose CLAIMED outbox is still live).
+                    raise
                 self._scenario_store.mark_consumed(intent.intent_id)
-                return EntryExecutionOutcome.ZERO_FILL
-            projection = filled
+                return EntryExecutionOutcome.CLAIM_DENIED
 
-        if projection.status is ExecutionStatus.FILLED:
-            self._place_protection(intent, projection, lease)
+        if projection.status in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            self._place_protection(intent, projection, lease, now)
             self._scenario_store.mark_consumed(intent.intent_id)
-            return EntryExecutionOutcome.FILLED
+            return (
+                EntryExecutionOutcome.FILLED
+                if projection.status is ExecutionStatus.FILLED
+                else EntryExecutionOutcome.PARTIALLY_FILLED
+            )
 
-        # Terminal non-FILLED with zero fill: a prior tick already backed out (crash
-        # replay). Just retire the intent.
+        # Terminal non-fill (only a pre-existing REJECTED zero-fill projection from an
+        # older tick replays here — the live fill path no longer produces one). Retire it.
         self._scenario_store.mark_consumed(intent.intent_id)
         return EntryExecutionOutcome.ZERO_FILL
 
@@ -386,6 +433,13 @@ class EntryExecutionPipeline:
         # incomplete single-shot fill reachable — the capacity gate caps the order at a
         # fraction of the decision book, so a same-snapshot fill could never be partial.
         feasibility_depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        # DOC-LOCK (§3-J latent coupling, S3): as_of=now is the DECISION clock, not the book's
+        # receive time. This is a deliberate tension with the fill path's usable(now) contract,
+        # which rejects a book stamped received>now — but feasibility feeds ONLY the risk
+        # gate / sizing (06), never the persisted learning ledger, so a now-stamp here cannot
+        # launder a lookahead feature into calibration. If a feasibility snapshot is ever
+        # promoted to a durable learning feature, it MUST be redesigned to carry the honest
+        # receive-time stamp first (as _shadow_book already does), or it forks the lookahead SSOT.
         feasibility = build_execution_feasibility(
             scenario_id=intent.scenario_id,
             side=intent.side,
@@ -440,63 +494,56 @@ class EntryExecutionPipeline:
         projection: ExecutionProjection,
         lease: OwnerLease,
         now: datetime,
-    ) -> Optional[ExecutionProjection]:
+    ) -> ExecutionProjection:
         # All fill inputs are time-independent and reconstructable from the intent + the
         # stored projection (approved_entry_price == entry_band.reference, requested_quantity
         # == the sized order quantity), so the fill is driven WITHOUT the stale-clock order —
         # the crux of the crash-retry idempotency.
         client_order_id = projection.client_order_id
         depth = self._book_source.depth(intent.symbol, self._depth_limit)
-        book = self._shadow_book(intent.symbol, depth, now)
+        book = self._shadow_book(intent.symbol, depth)
+        # Honest timestamp (no laundering): the order is accepted at the instant the
+        # executing book was actually received (its real transport receive clock), so
+        # ``as_of == accepted_at`` is a true coincidence — never a book re-labelled to this
+        # tick's ``now``. A depth that arrived AFTER ``now`` records that later instant, and
+        # the shadow lookahead guard (``as_of > accepted_at``) stays live for a genuine
+        # future book.
+        accepted_at = book.as_of
         fill = simulate_aggressive_fill(
             side=intent.side,
             requested_quantity=projection.requested_quantity,
             reference_price=intent.entry_band.reference,
             book=book,
-            accepted_at=now,
+            accepted_at=accepted_at,
             taker_fee_rate=self._taker_fee_rate,
             latency_adverse_move_bps=self._latency_adverse_move_bps,
         )
-        if fill.unfilled_quantity > _FILL_COMPLETE_TOLERANCE:
-            # Single-shot market fill could not take the full size off the visible book
-            # (X6 MARKET single-fill premise; X7 partial repetition is deferred). Back out:
-            # record a terminal zero-fill event so the existing transition releases the
-            # reservation (RESERVED -> RELEASE_PENDING). No shadow position is opened.
-            self._effect_store.record_execution(
-                ExecutionEvent(
-                    event_id=self._event_id(
-                        _FEE_EVENT_MODEL_VERSION,
-                        client_order_id,
-                        ExecutionStatus.REJECTED,
-                    ),
-                    client_order_id=client_order_id,
-                    exchange_order_id=None,
-                    status=ExecutionStatus.REJECTED,
-                    cumulative_filled_quantity=0.0,
-                    average_fill_price=None,
-                    source_sequence=1,
-                    observed_at=now,
-                ),
-                lease,
-            )
-            return None
-
+        # simulate_aggressive_fill never returns a zero fill (it raises on an empty book),
+        # so any residual is a genuine PARTIAL. Record the executed units + their taker fee
+        # honestly — a REJECTED zero-fill would delete a real fill (and its fee) from the
+        # shadow ledger, starving the calibration loop. Single-shot X6: the remainder is not
+        # repeated (X7 repetition is deferred); the partial position is opened and protected.
+        complete = fill.unfilled_quantity <= _FILL_COMPLETE_TOLERANCE
+        status = (
+            ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
+        )
         return self._effect_store.record_execution(
             ExecutionEvent(
                 event_id=self._event_id(
                     _FEE_EVENT_MODEL_VERSION,
                     client_order_id,
-                    ExecutionStatus.FILLED,
+                    status,
                 ),
                 client_order_id=client_order_id,
                 exchange_order_id=self._exchange_order_id(client_order_id),
-                status=ExecutionStatus.FILLED,
+                status=status,
                 cumulative_filled_quantity=fill.filled_quantity,
                 average_fill_price=fill.average_fill_price,
                 source_sequence=1,
-                observed_at=now,
-                # fee_quote is the taker fee for THIS event's fill delta (the full fill);
-                # the shadow ledger sums it, so a single FILLED entry carries the whole fee.
+                observed_at=accepted_at,
+                # fee_quote is the taker fee for THIS event's fill delta (the filled units,
+                # full or partial); the shadow ledger sums it, so this single event carries
+                # the whole fee for the executed quantity.
                 fee_quote=fill.fee_quote,
                 liquidity_role="taker",
             ),
@@ -508,16 +555,29 @@ class EntryExecutionPipeline:
         intent: EntryIntent,
         entry_projection: ExecutionProjection,
         lease: OwnerLease,
+        now: datetime,
     ) -> None:
         # Idempotent skip: on a crash replay the entry stop is already credited, so there
         # is no protection debt to place.
         if entry_projection.cumulative_filled_quantity <= entry_projection.protected_quantity:
             return
-        base = entry_projection.last_observed_at
-        if base is None:
+        # The protective ORDER's approval clock is the durable entry-fill instant (stable
+        # once the fill commits, before any protection txn), so its payload_digest is
+        # reproducible across every resume — prepare_management always replays as a no-op,
+        # even from the prepare->activate crash window.
+        order_base = entry_projection.last_observed_at
+        if order_base is None:
             raise RuntimeError("filled entry projection must carry an observation time")
-
         client_order_id = entry_projection.client_order_id
+        protect_client_order_id = f"protect:{client_order_id}"
+        # The protection LEDGER events are stamped at the current tick ``now`` — the moment
+        # the stop is actually placed — never backdated to the (possibly long-past) fill
+        # instant, so a late resume never records an expired stop as if it had existed since
+        # the fill. On a resume that lands after the NEW activation already committed, the
+        # event time is recovered from the durable protect projection so the re-recorded
+        # event stays byte-identical (idempotent).
+        event_observed_at = self._protection_event_time(protect_client_order_id, now)
+
         # The protective stop is the intent's invalidation boundary (== the approved stop):
         # time-independent, so protection is also driven from the intent + projection.
         # LATENT COUPLING (upstream ownership): the invalidation direction/level is OWNED by
@@ -538,10 +598,18 @@ class EntryExecutionPipeline:
             close_position=True,
             stop_price=intent.invalidation.boundary,
             take_profit_price=None,
-            issued_at=base,
-            expires_at=base + self._protection_expiry,
+            # DOC-LOCK (§3-J latent coupling, S3): the approval window is anchored to the
+            # durable fill instant (order_base == entry_projection.last_observed_at) for a
+            # reproducible payload_digest across resumes. On a late resume this places a
+            # protective approval whose expires_at is already in the past. Currently HARMLESS:
+            # ManagementApproval only checks expires_at > issued_at, and the shadow fill sim
+            # never consults expires_at. But a future venue-bracket adapter that rejects a
+            # past-expiry approval would silently drop the stop and reopen the unprotected-
+            # position hole this lane closes — such an adapter MUST tolerate a past window for
+            # protective re-arms, or clamp the clock on a late resume (never the fill path).
+            issued_at=order_base,
+            expires_at=order_base + self._protection_expiry,
         )
-        protect_client_order_id = f"protect:{client_order_id}"
         protective_order = plan_protection(
             entry_projection,
             management_approval,
@@ -553,10 +621,12 @@ class EntryExecutionPipeline:
         # Protective placement is THREE sequential effect-store transactions, not one atomic
         # write: prepare the stop, activate it (NEW), then credit the entry's protection debt
         # with the acknowledgement. It is crash-safe by resume, not by atomicity — every event
-        # id is digest-keyed and every timestamp derives from the stored fill instant
-        # (``base``), so a crash between any two of the three transactions replays each prior
-        # one as a byte-identical no-op and re-drives to the same durable state. Together with
-        # the entry fill this is the "4-txn crash-safe by resume" entry lane.
+        # id is digest-keyed; the protective order clock (``order_base``) is the stable fill
+        # instant and the ledger event time (``event_observed_at``) is recovered from the
+        # durable projection once the NEW leg commits, so a crash between any two of the three
+        # transactions replays each prior one as a byte-identical no-op and re-drives to the
+        # same durable state. Together with the entry fill this is the "4-txn crash-safe by
+        # resume" entry lane.
         self._effect_store.prepare_management(protective_order)
         self._effect_store.record_execution(
             ExecutionEvent(
@@ -571,7 +641,7 @@ class EntryExecutionPipeline:
                 cumulative_filled_quantity=0.0,
                 average_fill_price=None,
                 source_sequence=1,
-                observed_at=base + timedelta(microseconds=1),
+                observed_at=event_observed_at,
             ),
             lease,
         )
@@ -580,21 +650,43 @@ class EntryExecutionPipeline:
                 entry_projection,
                 protective_order,
                 source_sequence=2,
-                observed_at=base + timedelta(microseconds=2),
+                observed_at=event_observed_at,
             ),
             lease,
         )
+
+    def _protection_event_time(
+        self, protect_client_order_id: str, now: datetime
+    ) -> datetime:
+        # Fresh placement stamps the protection ledger at ``now`` (no backdating). A resume
+        # that lands after the NEW activation already committed reuses that durable instant
+        # (the protect projection's last_observed_at) so the re-recorded NEW event and the
+        # acknowledgement stay byte-identical — idempotent without backdating to the fill.
+        try:
+            protect_projection = self._effect_store.read_projection(
+                protect_client_order_id
+            )
+        except KeyError:
+            return now
+        if protect_projection.last_observed_at is None:
+            return now
+        return protect_projection.last_observed_at
 
     def _shadow_book(
         self,
         symbol: str,
         depth: OrderBookSnapshot,
-        now: datetime,
     ) -> ShadowBook:
-        # The depth snapshot was captured at ``now`` (the tick clock) and the order is
-        # accepted at ``now`` — coincident, so ``as_of == accepted_at`` clears the shadow
-        # lookahead guard (``as_of > accepted_at`` is False). A degenerate one-sided book
-        # fails ShadowBook construction (propagates -> not consumed -> retried).
+        # The book's ``as_of`` is its REAL transport receive instant (``received_at``),
+        # never a re-labelled tick clock: a depth that arrived after this tick's ``now``
+        # honestly records that later instant, so the shadow lookahead guard
+        # (``as_of > accepted_at``) is anchored to truth rather than laundered around. A
+        # public GET depth always carries a receive time; a ``None`` here would be a
+        # non-fill (WS-view) producer wired into the fill path by mistake — fail closed.
+        # A degenerate one-sided book fails ShadowBook construction (propagates -> not
+        # consumed -> retried).
+        if depth.received_at is None:
+            raise ValueError("depth snapshot must carry a receive time for a shadow fill")
         return ShadowBook(
             bids=tuple(
                 ShadowLevel(price=level.price, quantity=level.quantity)
@@ -605,7 +697,7 @@ class EntryExecutionPipeline:
                 for level in depth.asks
             ),
             source_frame_id=f"depth:{symbol}",
-            as_of=now,
+            as_of=depth.received_at,
         )
 
     @staticmethod

@@ -159,12 +159,16 @@ def test_default_cancellation_credit_is_zero_conservative() -> None:
 
 def test_trades_after_timeout_do_not_fill_and_order_expires() -> None:
     # queue clears (7-5=2 fillable) but the filling volume prints AFTER max_wait.
+    # as_of (the coherent watermark) must cover every observed trade — a print can
+    # never precede the watermark that admitted it — so as_of advances past the last
+    # (post-deadline) trade while the deadline stays at accepted_at + max_wait.
     result = _sim(
         requested_quantity=1.5,
         trades=(
             _trade(100.0, 5.0, 1, 60),
             _trade(100.0, 2.0, 2, 400),  # 400s > 300s deadline
         ),
+        as_of=NOW + timedelta(seconds=400),
     )
     assert result.trade_through_quantity == 5.0  # post-deadline volume dropped
     assert result.filled_quantity == 0.0
@@ -179,6 +183,7 @@ def test_partial_before_timeout_is_kept_and_residual_expires() -> None:
             _trade(100.0, 2.0, 2, 120),
             _trade(100.0, 5.0, 3, 400),  # after deadline
         ),
+        as_of=NOW + timedelta(seconds=400),
     )
     assert result.filled_quantity == 2.0  # only in-window through counts
     assert result.partial is True
@@ -440,6 +445,7 @@ def test_event_time_equal_to_deadline_is_in_window_inclusive() -> None:
     past_deadline = _sim(
         requested_quantity=1.0,
         trades=(_trade(100.0, 7.0, 1, 301),),  # 301s > deadline
+        as_of=NOW + timedelta(seconds=301),  # watermark covers the post-deadline print
     )
     assert past_deadline.filled_quantity == 0.0
     assert past_deadline.outcome is PassiveOutcome.EXPIRED
@@ -453,6 +459,18 @@ def test_sequence_gap_is_fail_closed() -> None:
     # harmless, so it raises rather than under-counting trade-through.
     with pytest.raises(ValueError, match="gap"):
         _sim(trades=(_trade(100.0, 1.0, 1, 10), _trade(100.0, 1.0, 3, 20)))
+
+
+def test_trade_after_as_of_is_fail_closed_lookahead() -> None:
+    # X7 as_of guard: a trade whose event_time follows the coherent watermark is a
+    # future print the decision could not have observed — consuming it would fill /
+    # mark out against beyond-watermark evidence, so the stream is refused. Locked
+    # before any consumer is wired (queue_model has no runtime producer yet).
+    with pytest.raises(ValueError, match="watermark"):
+        _sim(
+            trades=(_trade(100.0, 7.0, 1, 120),),  # 120s
+            as_of=NOW + timedelta(seconds=60),  # watermark only reaches 60s
+        )
 
 
 # ── front / back queue interval telemetry ────────────────────────────────────

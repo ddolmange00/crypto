@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from auto_trade.infra.config import (
+    EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
     EXECUTION_MAKER_FEE_KEY,
     EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
@@ -34,6 +35,11 @@ from auto_trade.infra.effect_store import SqliteEffectStore
 # Binance USDⓈ-M VIP0 published schedule (taker 0.04% / maker 0.02%), inherited from V2.
 DEFAULT_TAKER_FEE_RATE: float = 0.0004
 DEFAULT_MAKER_FEE_RATE: float = 0.0002
+# Conservative shadow taker latency-slippage assumption (bps of mid) for the decide->execute
+# gap, inherited from the V2 execution model — a paper-tuning target, NOT a performance claim.
+# One basis point is a deliberately small, conservative cost; the real value is a paper
+# measurement of the shadow fill's realized adverse move.
+DEFAULT_LATENCY_ADVERSE_MOVE_BPS: float = 1.0
 
 
 def resolve_taker_fee(config: RuntimeConfig) -> float:
@@ -44,6 +50,15 @@ def resolve_taker_fee(config: RuntimeConfig) -> float:
 def resolve_maker_fee(config: RuntimeConfig) -> float:
     """Return the maker fee rate for this config (registered dial override, else default)."""
     return float(config.numeric_tuning.get(EXECUTION_MAKER_FEE_KEY, DEFAULT_MAKER_FEE_RATE))
+
+
+def resolve_latency_adverse_move_bps(config: RuntimeConfig) -> float:
+    """Return the latency-slippage bps for this config (registered dial override, else default)."""
+    return float(
+        config.numeric_tuning.get(
+            EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY, DEFAULT_LATENCY_ADVERSE_MOVE_BPS
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -95,10 +110,12 @@ def build_fee_injected_stores(
 
 
 __all__ = [
+    "DEFAULT_LATENCY_ADVERSE_MOVE_BPS",
     "DEFAULT_MAKER_FEE_RATE",
     "DEFAULT_TAKER_FEE_RATE",
     "FeeInjectedStores",
     "build_fee_injected_stores",
+    "resolve_latency_adverse_move_bps",
     "resolve_maker_fee",
     "resolve_taker_fee",
 ]

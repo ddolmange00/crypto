@@ -1,0 +1,209 @@
+"""Concrete WorkerGroupPort — five CadencedLoops under one TaskSupervisor (I-4b).
+
+Wraps the assembled :class:`RuntimeTicks` in five ``CadencedLoop``s (scan / watch / entry /
+kill / calibration) supervised by one :class:`TaskSupervisor`:
+
+  * each loop's interval comes from its registered config dial (falling back to the
+    consumer-side default in ``app/types.py``); the per-tick timeout is a conservative
+    consumer-side ceiling below the interval so a slow tick coalesces instead of overlapping;
+  * scan/watch/entry/kill are CRITICAL (a trading loop that exhausts its restart budget must
+    escalate); calibration is non-critical (a learning refresh failure must not kill trading);
+  * ``on_critical_failure`` TRIPS the durable kill authority (blocks new entries) — it reacts
+    through the gate's own atomic operation, never bypassing it;
+  * ``stop`` sets the shared stop event and awaits the supervisor within a bounded deadline so
+    a hung worker can never block shutdown indefinitely.
+
+``start(allow_new)`` forwards the reconcile-ready signal into ``RuntimeTicks`` (the health
+build's ``reconcile_complete``/``market_baseline_ready`` inputs) before the loops run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Mapping, Tuple
+
+from auto_trade.app.loops import CadencedLoop, LoopPolicy
+from auto_trade.app.supervisor import RestartPolicy, TaskSupervisor, WorkerSpec
+from auto_trade.app.ticks import RuntimeTicks
+from auto_trade.app.types import (
+    DEFAULT_CALIBRATION_INTERVAL_SECONDS,
+    DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
+    DEFAULT_ENTRY_INTERVAL_SECONDS,
+    DEFAULT_ENTRY_TIMEOUT_SECONDS,
+    DEFAULT_KILL_INTERVAL_SECONDS,
+    DEFAULT_KILL_TIMEOUT_SECONDS,
+    DEFAULT_SCAN_INTERVAL_SECONDS,
+    DEFAULT_SCAN_TIMEOUT_SECONDS,
+    DEFAULT_WATCH_INTERVAL_SECONDS,
+    DEFAULT_WATCH_TIMEOUT_SECONDS,
+    LoopHealth,
+)
+from auto_trade.infra.config import (
+    APP_CALIBRATION_INTERVAL_KEY,
+    APP_ENTRY_INTERVAL_KEY,
+    APP_KILL_INTERVAL_KEY,
+    APP_SCAN_INTERVAL_KEY,
+    APP_SCAN_TIMEOUT_KEY,
+    APP_WATCH_INTERVAL_KEY,
+    RuntimeConfig,
+)
+from auto_trade.infra.kill import AuthorityVersionStore
+
+logger = logging.getLogger(__name__)
+
+# Ops-resilience restart budget (structural, not financial): a critical loop may restart up to
+# 5 times inside a 60s rolling window before it escalates (GIVEN_UP -> kill trip); backoff
+# grows 1s -> 30s. Conservative defaults; a dedicated dial set is a follow-up if needed.
+_DEFAULT_RESTART_POLICY = RestartPolicy(
+    max_restarts=5,
+    window_seconds=60.0,
+    initial_backoff_seconds=1.0,
+    max_backoff_seconds=30.0,
+)
+# Bounded graceful-shutdown deadline: on stop, the supervisor is awaited this long before its
+# task is cancelled, so a worker stuck mid-executor-call can never block shutdown forever
+# (the async side unblocks on cancel; the loop's own per-tick timeout bounds any in-flight
+# tick). 15s comfortably exceeds the non-calibration per-tick timeouts.
+_SHUTDOWN_DEADLINE_SECONDS = 15.0
+
+
+class AppWorkerGroup:
+    """Concrete ``WorkerGroupPort`` — five cadenced trading/learning loops."""
+
+    def __init__(
+        self,
+        *,
+        ticks: RuntimeTicks,
+        config: RuntimeConfig,
+        authority_store: AuthorityVersionStore,
+        restart_policy: RestartPolicy = _DEFAULT_RESTART_POLICY,
+        shutdown_deadline_seconds: float = _SHUTDOWN_DEADLINE_SECONDS,
+    ) -> None:
+        self._ticks = ticks
+        self._config = config
+        self._authority = authority_store
+        self._restart_policy = restart_policy
+        self._shutdown_deadline = shutdown_deadline_seconds
+        self._loops: dict[str, CadencedLoop] = self._build_loops(ticks, config)
+        self._critical = {
+            "scan": True,
+            "watch": True,
+            "entry": True,
+            "kill": True,
+            "calibration": False,
+        }
+        self._stop: asyncio.Event | None = None
+        self._task: asyncio.Task | None = None
+
+    def _build_loops(
+        self, ticks: RuntimeTicks, config: RuntimeConfig
+    ) -> dict[str, CadencedLoop]:
+        dials = config.numeric_tuning
+
+        def interval(key: str, default: float) -> float:
+            return float(dials.get(key, default))
+
+        specs: Tuple[Tuple[str, float, float, object], ...] = (
+            (
+                "scan",
+                interval(APP_SCAN_INTERVAL_KEY, DEFAULT_SCAN_INTERVAL_SECONDS),
+                interval(APP_SCAN_TIMEOUT_KEY, DEFAULT_SCAN_TIMEOUT_SECONDS),
+                ticks.scan_tick,
+            ),
+            (
+                "watch",
+                interval(APP_WATCH_INTERVAL_KEY, DEFAULT_WATCH_INTERVAL_SECONDS),
+                DEFAULT_WATCH_TIMEOUT_SECONDS,
+                ticks.watch_tick,
+            ),
+            (
+                "entry",
+                interval(APP_ENTRY_INTERVAL_KEY, DEFAULT_ENTRY_INTERVAL_SECONDS),
+                DEFAULT_ENTRY_TIMEOUT_SECONDS,
+                ticks.entry_tick,
+            ),
+            (
+                "kill",
+                interval(APP_KILL_INTERVAL_KEY, DEFAULT_KILL_INTERVAL_SECONDS),
+                DEFAULT_KILL_TIMEOUT_SECONDS,
+                ticks.kill_tick,
+            ),
+            (
+                "calibration",
+                interval(
+                    APP_CALIBRATION_INTERVAL_KEY, DEFAULT_CALIBRATION_INTERVAL_SECONDS
+                ),
+                DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
+                ticks.calibration_tick,
+            ),
+        )
+        return {
+            name: CadencedLoop(
+                policy=LoopPolicy(
+                    name=name,
+                    interval_seconds=interval_seconds,
+                    timeout_seconds=timeout_seconds,
+                ),
+                tick=tick,
+            )
+            for name, interval_seconds, timeout_seconds, tick in specs
+        }
+
+    async def start(self, *, allow_new: bool) -> None:
+        if self._task is not None:
+            raise RuntimeError("worker group is already started")
+        self._ticks.set_boot_ready(allow_new)
+        stop = asyncio.Event()
+        supervisor = TaskSupervisor(
+            policy=self._restart_policy,
+            on_critical_failure=self._on_critical_failure,
+        )
+        for name, loop in self._loops.items():
+            supervisor.register(
+                WorkerSpec(
+                    name=name,
+                    factory=loop.run,
+                    critical=self._critical[name],
+                )
+            )
+        self._stop = stop
+        self._supervisor = supervisor
+        self._task = asyncio.create_task(supervisor.run(stop), name="worker-group")
+
+    async def stop(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        task = self._task
+        self._task = None
+        if task is None:
+            return
+        try:
+            await asyncio.wait_for(task, timeout=self._shutdown_deadline)
+        except asyncio.TimeoutError:
+            logger.error(
+                "worker group did not stop within %.1fs; workers cancelled",
+                self._shutdown_deadline,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("worker group supervisor raised during stop")
+        finally:
+            # Loops are stopped: release the dedicated reducer executor thread.
+            self._ticks.close()
+
+    def loop_health(self) -> Mapping[str, LoopHealth]:
+        return {name: loop.health() for name, loop in self._loops.items()}
+
+    async def _on_critical_failure(self, name: str) -> None:
+        logger.error(
+            "critical worker %s exhausted its restart budget; tripping kill authority", name
+        )
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None, self._authority.trip_if_clear, f"worker_critical:{name}"
+        )
+
+
+__all__ = ["AppWorkerGroup"]

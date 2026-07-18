@@ -108,8 +108,8 @@ class _FlakyConsumeStore:
     fail_first: bool = True
     consume_calls: int = 0
 
-    def reap_intents(self, now):
-        return self.inner.reap_intents(now)
+    def reap_intents(self, now, *, protected_intent_ids=None):
+        return self.inner.reap_intents(now, protected_intent_ids=protected_intent_ids)
 
     def read_ready_intents(self):
         return self.inner.read_ready_intents()
@@ -161,6 +161,34 @@ class _FlakyProtectionStore(SqliteEffectStore):
         if self._prepare_management_calls == 1:
             raise RuntimeError("simulated crash before protection commit")
         return super().prepare_management(order)
+
+
+class _KillRaceStore(SqliteEffectStore):
+    """Trip the durable kill in the claim->fill window (kill TOCTOU race).
+
+    The claim has already committed (verifying + storing the epoch); this store trips the
+    entry kill *just before* the entry fill's record_execution commit — the exact window
+    the record_execution epoch guard must fail closed on. ``clear_after_trip`` additionally
+    clears the kill (kill_entries back to False, epoch left advanced) to prove the guard
+    compares the monotonic epoch, not only the boolean flag.
+    """
+
+    def __init__(self, path, *, clear_after_trip: bool = False) -> None:
+        super().__init__(path)
+        self._raced = False
+        self._clear_after_trip = clear_after_trip
+
+    def record_execution(self, event, lease):
+        if not self._raced and event.status in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            self._raced = True
+            authority = self.authority_store()
+            authority.trip("kill during claim->fill race")
+            if self._clear_after_trip:
+                authority.clear()
+        return super().record_execution(event, lease)
 
 
 @dataclass
@@ -238,20 +266,22 @@ def _quote() -> BookTickerQuote:
     )
 
 
-def _deep_book() -> OrderBookSnapshot:
+def _deep_book(received_at: datetime = NOW) -> OrderBookSnapshot:
     return OrderBookSnapshot(
         last_update_id=1,
         bids=(BookLevel(99.9, 1000.0), BookLevel(99.8, 1000.0)),
         asks=(BookLevel(100.1, 1000.0), BookLevel(100.2, 1000.0)),
+        received_at=received_at,
     )
 
 
-def _thin_book() -> OrderBookSnapshot:
-    # Only a sliver of ask depth — a market entry of ~18 units cannot fully fill.
+def _thin_book(received_at: datetime = NOW) -> OrderBookSnapshot:
+    # Only a sliver of ask depth — a market entry of ~18 units fills only partially.
     return OrderBookSnapshot(
         last_update_id=2,
         bids=(BookLevel(99.9, 1000.0),),
         asks=(BookLevel(100.1, 0.5),),
+        received_at=received_at,
     )
 
 
@@ -299,12 +329,13 @@ def _build(
     scenario_store=None,
     trip_kill=False,
     effect_store_cls=SqliteEffectStore,
+    effect_store_kwargs=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent()
     portfolio = portfolio if portfolio is not None else _portfolio()
 
-    effect_store = effect_store_cls(path)
+    effect_store = effect_store_cls(path, **(effect_store_kwargs or {}))
     real_scenario_store = SqliteScenarioStore(path)
     ownership_store = SqliteOwnershipStore(path)
     _seed_ready_intent(path, intent)
@@ -426,24 +457,41 @@ def test_claim_kill_trip_denies_releases_reservation_and_consumes(tmp_path) -> N
     assert harness.scenario_store.read_ready_intents() == ()
 
 
-def test_incomplete_fill_backs_out_and_releases_the_reservation(tmp_path) -> None:
-    # Deep decision book (sizes the order), thin execution book (cannot fully fill).
+def test_incomplete_fill_records_partial_position_honestly(tmp_path) -> None:
+    # Deep decision book (sizes the order), thin execution book (fills only partially).
+    # X6 single-shot: the executed sliver + its taker fee are recorded honestly as
+    # PARTIALLY_FILLED and a real partial position is opened and protected — the fill is
+    # NOT censored as a REJECTED zero-fill (which would delete real units + fee from the
+    # shadow ledger and starve calibration).
     harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
 
     report = harness.pipeline.run_once(NOW)
 
-    assert report.zero_fill == 1
-    assert report.consumed == 1
+    assert report.partially_filled == 1
+    assert report.zero_fill == 0
     assert report.filled == 0
+    assert report.consumed == 1
     projection = harness.effect_store.read_projection(harness.client_order_id)
-    assert projection.status is ExecutionStatus.REJECTED
-    assert projection.cumulative_filled_quantity == 0
-    # Terminal zero-fill releases the reservation cap via the existing transition.
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    # Only the visible 0.5 units filled (thin ask), strictly below the requested size.
+    assert 0 < projection.cumulative_filled_quantity < projection.requested_quantity
+    assert projection.cumulative_filled_quantity == pytest.approx(0.5)
+    # The partial stop protection was atomically placed for the executed quantity.
+    assert projection.protected_quantity == pytest.approx(
+        projection.cumulative_filled_quantity
+    )
+    # The real (partial) fill and its taker fee reached the shadow ledger.
+    account = harness.effect_store.read_shadow_account()
+    assert account.fees_paid > 0
+    assert len(account.open_positions) == 1
+    assert account.open_positions[0].quantity == pytest.approx(0.5)
+    # The reservation converted to the (partial) position — CONSUMED, not left active
+    # (which would double-count risk against the caps).
     with sqlite3.connect(harness.path) as connection:
         state = connection.execute(
             "SELECT state FROM risk_reservations"
         ).fetchone()
-    assert state[0] == ReservationState.RELEASE_PENDING.value
+    assert state[0] == ReservationState.CONSUMED.value
     assert harness.scenario_store.read_ready_intents() == ()
 
 
@@ -760,3 +808,145 @@ def test_crash_between_fill_and_protection_resumes_and_places_protection(tmp_pat
         projection_after_second.cumulative_filled_quantity
     )
     assert harness.scenario_store.read_ready_intents() == ()
+
+
+def _sole_reservation_id(path) -> str:
+    with sqlite3.connect(path) as connection:
+        return connection.execute(
+            "SELECT reservation_id FROM risk_reservations"
+        ).fetchone()[0]
+
+
+def test_kill_tripped_between_claim_and_fill_recovers_in_the_same_tick(tmp_path) -> None:
+    # S0-1 kill TOCTOU + S1-2 same-tick recovery: the claim committed (storing the verified
+    # epoch), then the kill trips before the fill commits. The record_execution epoch guard
+    # re-reads the live authority INSIDE the fill transaction and fails closed — no shadow
+    # position opens, the fill rolls back. The entry lane then recovers in THIS SAME tick
+    # (not the next resume): it denies the CLAIMED outbox and releases the reservation, so
+    # the released cap is never left dangling across the ≤TTL resume window.
+    harness = _build(tmp_path, effect_store_cls=_KillRaceStore)
+
+    first = harness.pipeline.run_once(NOW)
+
+    assert first.filled == 0
+    assert first.partially_filled == 0
+    assert first.claim_denied == 1
+    assert first.consumed == 1
+    assert first.intent_errors == ()  # recovered gracefully — no per-intent error
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PREPARED  # fill rolled back
+    assert projection.cumulative_filled_quantity == 0
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+    # The reservation is released in the SAME tick as the abort (the S1-2 fix).
+    assert (
+        _reservation_state(harness.path, _sole_reservation_id(harness.path))
+        == ReservationState.RELEASED.value
+    )
+
+    # A follow-up tick is a no-op: the intent is already consumed and the outbox DENIED.
+    second = harness.pipeline.run_once(NOW + timedelta(seconds=1))
+    assert second.claim_denied == 0
+    assert second.filled == 0
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_kill_tripped_then_cleared_between_claim_and_fill_recovers_on_epoch(tmp_path) -> None:
+    # S0-1 epoch comparison + S1-2 same-tick recovery: the kill trips AND clears in the
+    # claim->fill window, so kill_entries reads False at fill time — but the monotonic epoch
+    # advanced. The guard compares the epoch (not just the boolean), so the fill still fails
+    # closed, and the same-tick recovery denies + releases on the epoch DRIFT (kill_epoch_
+    # changed), not the boolean flag. Without the epoch check a trip->clear race would slip a
+    # forbidden entry through.
+    harness = _build(
+        tmp_path,
+        effect_store_cls=_KillRaceStore,
+        effect_store_kwargs={"clear_after_trip": True},
+    )
+
+    first = harness.pipeline.run_once(NOW)
+
+    assert first.filled == 0
+    assert first.claim_denied == 1
+    assert first.consumed == 1
+    assert first.intent_errors == ()
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PREPARED
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+    # Released in the same tick despite kill_entries reading clear — the epoch drift drives it.
+    assert (
+        _reservation_state(harness.path, _sole_reservation_id(harness.path))
+        == ReservationState.RELEASED.value
+    )
+
+
+def test_depth_received_after_now_is_stamped_honestly_not_laundered(tmp_path) -> None:
+    # S0-2 timestamp laundering: a depth that arrives AFTER this tick's ``now`` must record
+    # its real (post-now) receive instant as the fill's acceptance clock — never be
+    # re-labelled to ``now``. The shadow lookahead guard then anchors to truth: as_of ==
+    # accepted_at == the real receive time, and a genuinely future book could no longer
+    # masquerade as coincident with an earlier decision.
+    late_receive = NOW + timedelta(seconds=5)
+    harness = _build(tmp_path, depth_books=[_deep_book(received_at=late_receive)])
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    # The fill's observed instant is the real receive time (after ``now``) — honest, not
+    # laundered back to the tick clock.
+    assert projection.last_observed_at == late_receive
+    assert projection.last_observed_at > NOW
+
+
+def test_filled_but_unprotected_intent_survives_ttl_and_protects_on_late_resume(
+    tmp_path,
+) -> None:
+    # S1-5 unprotected-position permanence: the entry fills but the protection placement
+    # crashes, then the process is down past the intent TTL. The tick-head reaper must
+    # PRESERVE the filled-but-unprotected intent (not prune it as stale) so a late resume can
+    # place the deferred stop — otherwise the shadow position is stranded unprotected forever.
+    harness = _build(tmp_path, effect_store_cls=_FlakyProtectionStore)
+
+    first = harness.pipeline.run_once(NOW)
+    assert first.filled == 0
+    assert first.consumed == 0
+    projection_after_first = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection_after_first.status is ExecutionStatus.FILLED
+    assert projection_after_first.protected_quantity == 0
+
+    # Late resume, PAST the intent TTL: the reaper preserves the unprotected intent, and the
+    # deferred protection is placed (the flaky store's second prepare_management succeeds).
+    late = harness.intent.expires_at + timedelta(seconds=1)
+    second = harness.pipeline.run_once(late)
+
+    assert second.filled == 1
+    assert second.consumed == 1
+    assert second.intent_errors == ()
+    projection_after_second = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection_after_second.protected_quantity == pytest.approx(
+        projection_after_second.cumulative_filled_quantity
+    )
+    assert harness.scenario_store.read_ready_intents() == ()
+
+
+def test_late_resume_protection_is_timestamped_now_not_backdated_to_the_fill(
+    tmp_path,
+) -> None:
+    # S1-6 protection backdate: a late resume must stamp the protection ledger at the resume
+    # ``now`` — NOT backdate it to the (long-past) fill instant, which would record an
+    # already-expired stop as if it had existed since the fill.
+    harness = _build(tmp_path, effect_store_cls=_FlakyProtectionStore)
+
+    harness.pipeline.run_once(NOW)  # fill commits; protection crashes
+    fill_projection = harness.effect_store.read_projection(harness.client_order_id)
+    fill_instant = fill_projection.last_observed_at
+
+    late = harness.intent.expires_at + timedelta(seconds=1)
+    harness.pipeline.run_once(late)
+
+    protect_projection = harness.effect_store.read_projection(
+        f"protect:{harness.client_order_id}"
+    )
+    # The stop's activation (NEW) event was stamped at the resume ``now``, not backdated.
+    assert protect_projection.last_observed_at == late
+    assert protect_projection.last_observed_at != fill_instant

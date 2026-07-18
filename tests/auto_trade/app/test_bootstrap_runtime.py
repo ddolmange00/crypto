@@ -1,0 +1,274 @@
+"""I-4b full-runtime assembly + entrypoint tests (fake transport, no real network).
+
+These lock the loop TOTAL wiring: fee co-injection real path, single mark source (dual-view
+resolution), bracket_version publish -> usable, boot fail-closed, the five supervised loops
+starting, the kill tick's ordered kill-producer contract, and an end-to-end run_forever that
+ticks every loop and never leaves a public-GET wire. Nothing here touches a real venue.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlsplit
+
+import pytest
+
+from auto_trade.app.bootstrap import AssembledRuntime, build_runtime, config_bracket_version
+from auto_trade.app.fees import resolve_taker_fee
+from auto_trade.app.types import RuntimePhase
+from auto_trade.infra.config import (
+    APP_CALIBRATION_INTERVAL_KEY,
+    APP_ENTRY_INTERVAL_KEY,
+    APP_KILL_INTERVAL_KEY,
+    APP_SCAN_INTERVAL_KEY,
+    APP_WATCH_INTERVAL_KEY,
+    RuntimeConfig,
+    RuntimeMode,
+)
+from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld
+from auto_trade.observe.sources.binance_rest import BOOK_TICKER_PATH, DEPTH_PATH
+from tests.auto_trade.scan_fixtures import (
+    BASE_MS,
+    BASE_PRICE,
+    FakeScanTransport,
+    _response,
+)
+
+
+class FakeRuntimeTransport(FakeScanTransport):
+    """Scan fake + canned depth/bookTicker so the entry lane's book reads never hit a wire."""
+
+    def fetch(self, request):
+        split = urlsplit(request.url)
+        path = split.path
+        query = dict(parse_qsl(split.query))
+        if path == BOOK_TICKER_PATH:
+            self.requests.append(request)
+            return _response(
+                json.dumps(
+                    {
+                        "symbol": query.get("symbol", "BTCUSDT"),
+                        "bidPrice": f"{BASE_PRICE - 1.0}",
+                        "bidQty": "50",
+                        "askPrice": f"{BASE_PRICE + 1.0}",
+                        "askQty": "50",
+                        "time": BASE_MS,
+                    }
+                )
+            )
+        if path == DEPTH_PATH:
+            self.requests.append(request)
+            return _response(
+                json.dumps(
+                    {
+                        "lastUpdateId": 1,
+                        "bids": [
+                            [f"{BASE_PRICE - 1.0}", "1000"],
+                            [f"{BASE_PRICE - 2.0}", "1000"],
+                        ],
+                        "asks": [
+                            [f"{BASE_PRICE + 1.0}", "1000"],
+                            [f"{BASE_PRICE + 2.0}", "1000"],
+                        ],
+                    }
+                )
+            )
+        return super().fetch(request)
+
+
+def _config(**tuning) -> RuntimeConfig:
+    return RuntimeConfig(
+        mode=RuntimeMode.SHADOW,
+        symbols=("BTCUSDT", "ETHUSDT"),
+        numeric_tuning=tuning,
+    )
+
+
+def _build(tmp_path, config=None, transport=None) -> AssembledRuntime:
+    return build_runtime(
+        config or _config(),
+        base_path=tmp_path,
+        transport=transport or FakeRuntimeTransport(),
+    )
+
+
+def test_build_runtime_assembles_every_port(tmp_path) -> None:
+    assembled = _build(tmp_path)
+    assert assembled.controller is not None
+    assert assembled.weapons.weapon_ids  # discovered arsenal wired in
+    # The scan pipeline the controller runs is the same one the ticks drive.
+    assert assembled.ticks._scan_pipeline is assembled.controller._scan
+
+
+def test_fee_co_injection_is_the_real_path(tmp_path) -> None:
+    config = _config()
+    assembled = _build(tmp_path, config=config)
+    # The shadow ledger fee is the resolved taker rate (build_fee_injected_stores), the SAME
+    # value the entry pipeline charges — one resolve, both sinks, no dualization.
+    assert assembled.effect_store.shadow_fee_rate == resolve_taker_fee(config)
+    assert assembled.ticks._entry_pipeline._taker_fee_rate == resolve_taker_fee(config)
+
+
+def test_snapshot_registry_is_the_single_mark_source(tmp_path) -> None:
+    assembled = _build(tmp_path)
+    # dual-view resolution: the scan publisher, the watch input, and the reducer's mark reader
+    # are ONE registry object (no forked snapshot store).
+    registry = assembled.snapshot_registry
+    assert assembled.ticks._snapshot_registry is registry
+    assert assembled.ticks._scan_pipeline._snapshot_registry is registry
+    assert assembled.portfolio_store._mark_reader is registry
+
+
+def test_bracket_version_publish_makes_bracket_usable(tmp_path) -> None:
+    config = _config()
+    assembled = _build(tmp_path, config=config)
+
+    async def boot_only() -> None:
+        await assembled.controller.start()
+        await assembled.controller.stop("test")
+
+    asyncio.run(boot_only())
+
+    published = assembled.authority_store.read()
+    assert published.bracket_version == config_bracket_version(config)
+    # The static bracket stamps the SAME version, so usable() passes against the published
+    # authority version — the real entry-path lock (else every entry fails closed).
+    now = datetime.now(timezone.utc)
+    for symbol in config.symbols:
+        bracket = assembled.bracket_port.current(symbol, now)
+        assert bracket.usable(now, version=published.bracket_version, symbol=symbol)
+
+
+def test_fresh_clean_boot_arms_entries_and_reports_running(tmp_path) -> None:
+    assembled = _build(tmp_path)
+
+    async def boot_only():
+        await assembled.controller.start()
+        phase = assembled.controller.health().phase
+        killed = assembled.authority_store.read().kill_entries
+        await assembled.controller.stop("test")
+        return phase, killed
+
+    phase, killed = asyncio.run(boot_only())
+    assert phase is RuntimePhase.RUNNING
+    # A fresh clean boot clears the UNINITIALIZED kill so entries can arm.
+    assert killed is False
+
+
+def test_boot_fails_closed_when_singleton_is_already_held(tmp_path) -> None:
+    assembled = _build(tmp_path)
+    lock_path = tmp_path / "runtime.lock"
+    holder = ProcessLease.acquire(lock_path)
+    try:
+
+        async def start():
+            with pytest.raises(SingletonAlreadyHeld):
+                await assembled.controller.start()
+
+        asyncio.run(start())
+    finally:
+        holder.release()
+    assert assembled.controller.health().phase is RuntimePhase.FAILED
+
+
+def test_kill_tick_uses_the_ordered_kill_producer_not_the_bridge_alone() -> None:
+    # Contract (infra/kill.py:568-586): the recovery bridge must never be called alone; the
+    # tick must go through run_kill_producers (bridge THEN metric, one call). Lock it
+    # statically — the ticks module imports the combined entry, not the bridge.
+    import auto_trade.app.ticks as ticks_module
+
+    assert hasattr(ticks_module, "run_kill_producers")
+    assert not hasattr(ticks_module, "apply_recovery_kill")
+
+
+def test_kill_tick_trips_fail_closed_when_reduction_unavailable(tmp_path) -> None:
+    config = _config()
+    assembled = _build(tmp_path, config=config)
+    authority = assembled.authority_store
+    authority.publish_versions(
+        portfolio_version=0,
+        bracket_version=config_bracket_version(config),
+        health_version="boot-health-test",
+    )
+    authority.clear()
+    assert authority.read().kill_entries is False
+
+    class _RaisingReducer:
+        def current_reduction(self, watermark):
+            raise RuntimeError("shadow account unreadable")
+
+    assembled.ticks._portfolio_store = _RaisingReducer()
+    with pytest.raises(RuntimeError, match="shadow account unreadable"):
+        assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
+
+    state = authority.read()
+    assert state.kill_entries is True
+    assert state.kill_reason.startswith("reducer_unavailable")
+
+
+def test_run_forever_ticks_all_five_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
+    transport = FakeRuntimeTransport()
+    # Moderate cadences: the scan loop idles between ticks (it is the only continuous SQLite/
+    # executor user), leaving room for the reducer-serialized entry/kill ticks. A tighter hammer
+    # merely stresses SQLite/executor contention, not the wiring under test.
+    config = _config(
+        **{
+            APP_SCAN_INTERVAL_KEY: 0.2,
+            APP_WATCH_INTERVAL_KEY: 0.1,
+            APP_ENTRY_INTERVAL_KEY: 0.1,
+            APP_KILL_INTERVAL_KEY: 0.1,
+            APP_CALIBRATION_INTERVAL_KEY: 0.1,
+        }
+    )
+    assembled = _build(tmp_path, config=config, transport=transport)
+
+    async def exercise() -> None:
+        shutdown = asyncio.Event()
+
+        async def stopper() -> None:
+            # Run until every loop has completed a tick (load-robust), with a generous cap so
+            # a genuine starvation/deadlock would still fail the test rather than hang.
+            deadline = asyncio.get_running_loop().time() + 10.0
+            while asyncio.get_running_loop().time() < deadline:
+                health = assembled.workers.loop_health()
+                if all(loop.completed_ticks >= 1 for loop in health.values()):
+                    break
+                await asyncio.sleep(0.05)
+            shutdown.set()
+
+        await asyncio.gather(
+            assembled.controller.run_forever(shutdown=shutdown),
+            stopper(),
+        )
+
+    asyncio.run(exercise())
+
+    health = assembled.workers.loop_health()
+    assert set(health) == {"scan", "watch", "entry", "kill", "calibration"}
+    for name, loop in health.items():
+        assert loop.completed_ticks >= 1, f"{name} never completed a tick"
+
+    assert assembled.controller.health().phase is RuntimePhase.STOPPED
+    # Safety: every wire call was an allowlisted public GET — no order / signed / POST path
+    # ever left, regardless of what the shadow lane simulated.
+    assert transport.requests
+    assert all(request.method == "GET" for request in transport.requests)
+    assert assembled.effect_store.read_shadow_account() is not None
+
+
+def test_scan_once_command_boots_and_scans(tmp_path, monkeypatch) -> None:
+    # The __main__ scan-once path assembles, boots, runs one scan tick, and stops — with the
+    # fake transport injected so no real network is touched.
+    import auto_trade.app.__main__ as entry
+
+    transport = FakeRuntimeTransport()
+
+    def _fake_build(config, *, base_path):
+        return build_runtime(config, base_path=base_path, transport=transport)
+
+    monkeypatch.setattr(entry, "build_runtime", _fake_build)
+    entry.main(["scan-once", "--data-dir", str(tmp_path)])
+    assert transport.requests
+    assert all(request.method == "GET" for request in transport.requests)

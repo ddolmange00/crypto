@@ -415,6 +415,31 @@ class AuthorityVersionStore:
         finally:
             connection.close()
 
+    def is_uninitialized(self) -> bool:
+        """True ONLY when the durable authority row is genuinely absent (first boot).
+
+        Row existence is queried DIRECTLY, so this is distinct from a fail-closed
+        ``read()``: a corrupt/unreadable store — or an invalid/duplicate row — raises
+        :class:`AuthorityStoreUnavailable`, and a valid present row returns ``False``,
+        even when that row is a real durable kill whose ``bracket_version`` is still the
+        pre-publish ``unavailable`` placeholder (the same value ``fail_closed_snapshot``
+        carries). Callers must not infer "fresh init" from the fail-closed marker: a
+        marker check would misread a corrupt read (or a kill tripped before publish) as a
+        first boot and clear a real kill (정책3). Only genuine row absence is fresh here.
+        """
+        try:
+            with self._connect() as connection:
+                rows = self._rows(connection)
+        except (OSError, sqlite3.Error) as error:
+            raise AuthorityStoreUnavailable(_UNREADABLE_REASON) from error
+        if not rows:
+            return True
+        try:
+            self._snapshot(rows)
+        except (KeyError, TypeError, ValueError, sqlite3.Error) as error:
+            raise AuthorityStoreUnavailable(_UNREADABLE_REASON) from error
+        return False
+
     def read(self) -> AuthorityVersionSnapshot:
         try:
             with self._connect() as connection:

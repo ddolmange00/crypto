@@ -18,7 +18,11 @@ from auto_trade.execute.models import (
     build_protective_order,
 )
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus, ProtectionEvent
-from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.effect_store import (
+    EffectState,
+    KillReTripConflict,
+    SqliteEffectStore,
+)
 from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.risk.models import ReservationState
@@ -390,6 +394,42 @@ def test_initialize_migration_releases_stale_denied_reservation(tmp_path) -> Non
     )
 
 
+def test_entry_fill_with_null_claim_epoch_fails_closed(tmp_path) -> None:
+    # An ENTRY reaching a fill with NULL kill_epoch never passed the claim gate (a direct
+    # prepare->record bypass of the durable kill CAS). On the V3 greenfield schema kill_epoch
+    # exists from table creation, so a NULL here is a bypass — fail closed (정책3), not skip.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    # Simulate the bypass: strip the claim-time epoch the claim CAS wrote.
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_outbox SET kill_epoch = NULL WHERE client_order_id = ?",
+            (order.client_order_id,),
+        )
+
+    with pytest.raises(KillReTripConflict):
+        store.record_execution(
+            ExecutionEvent(
+                event_id="filled-entry-null-epoch",
+                client_order_id=order.client_order_id,
+                exchange_order_id="exchange-entry",
+                status=ExecutionStatus.FILLED,
+                cumulative_filled_quantity=order.quantity,
+                average_fill_price=order.reference_price,
+                source_sequence=1,
+                observed_at=NOW + timedelta(seconds=2),
+            ),
+            lease,
+        )
+
+
 def test_initialize_migration_consumes_stale_filled_reservation(tmp_path) -> None:
     path = tmp_path / "runtime.sqlite3"
     order, decision = _order()
@@ -473,9 +513,11 @@ def test_initialize_migration_rerun_is_idempotent_and_skips_management_rows(
     order, decision = _order()
     store = SqliteEffectStore(path)
     store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
     )
+    assert store.claim(order, _context(decision), lease).acquired
     parent = store.record_execution(
         ExecutionEvent(
             event_id="filled-parent",
@@ -528,15 +570,20 @@ def test_fill_after_reaper_release_fails_closed_and_rolls_back(tmp_path) -> None
     order, decision = _order()
     store = SqliteEffectStore(path)
     store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    # Claim (writing the claim-time kill epoch) so the late fill reaches the reservation
+    # guard rather than the NULL-epoch fail-closed; then reap the CLAIMED-but-unfilled
+    # reservation before the fill — the exact "resume of a reaped claim" the guard defends.
+    assert store.claim(order, _context(decision), lease).acquired
     assert store.reap_expired_reservations(
         decision.reservation.expires_at + timedelta(seconds=1)
     ) == 1
     assert (
         _reservation_state(path, decision.reservation.reservation_id)
         is ReservationState.RELEASED
-    )
-    lease = SqliteOwnershipStore(path).acquire(
-        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
     )
 
     with pytest.raises(
@@ -1051,9 +1098,11 @@ def test_execution_and_protection_projection_survive_restart_and_are_idempotent(
     order, decision = _order()
     store = SqliteEffectStore(path)
     store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
     )
+    assert store.claim(order, _context(decision), lease).acquired
 
     unknown = event("e1", ExecutionStatus.UNKNOWN, 0.0, sequence=1)
     partial = event("e2", ExecutionStatus.PARTIALLY_FILLED, order.quantity / 2, sequence=2)
@@ -1211,9 +1260,11 @@ def test_management_null_reservation_is_untouched_by_terminal_and_reaper(tmp_pat
     order, decision = _order()
     store = SqliteEffectStore(path)
     store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
     )
+    assert store.claim(order, _context(decision), lease).acquired
     parent = store.record_execution(
         ExecutionEvent(
             event_id="filled-parent",

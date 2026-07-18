@@ -34,7 +34,7 @@ from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 import auto_trade.risk.portfolio_reducer as reducer_module
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import RiskLimits
-from tests.auto_trade.execute.test_models_approval import NOW, _order
+from tests.auto_trade.execute.test_models_approval import NOW, _context, _order
 from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _intent
 
 
@@ -126,9 +126,22 @@ def _filled_entry(
     )
     order, decision = _order()
     store.prepare(order, decision.reservation)
+    # Claim first so the entry fill carries the claim-time kill epoch the record_execution
+    # TOCTOU guard requires (the production path always claims; a direct prepare->fill would
+    # now fail closed). The durable authority row is unused by the reducer (it reads a spy
+    # authority), so priming it here is transparent to every assertion below.
+    authority = store.authority_store()
+    authority.initialize(
+        kill_epoch=order.kill_epoch,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+    )
+    authority.clear()
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "portfolio-test", NOW, timedelta(hours=2)
     )
+    assert store.claim(order, _context(decision), lease).acquired
     projection = store.record_execution(
         ExecutionEvent(
             event_id="portfolio-entry-fill",

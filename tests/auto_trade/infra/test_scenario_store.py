@@ -522,6 +522,30 @@ def test_reap_intents_prunes_expired_ready_but_keeps_live_ones(tmp_path) -> None
     assert store.read_ready_intents() == ()
 
 
+def test_reap_intents_preserves_a_protected_ready_intent_past_expiry(tmp_path) -> None:
+    # S1-5: a filled-but-unprotected entry keeps its intent past expiry so a later tick can
+    # place the deferred stop — pruning it would strand an unprotected shadow position.
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    store.apply_leg_event("scn-1", "leg-1", advanced, expected_revision=0, intent=intent)
+
+    # Past expiry but flagged as protection-owing: preserved, not pruned.
+    reaped = store.reap_intents(
+        intent.expires_at + timedelta(seconds=1),
+        protected_intent_ids=frozenset({intent.intent_id}),
+    )
+    assert reaped == 0
+    assert len(store.read_ready_intents()) == 1
+
+    # Once protection is credited (no longer in the preserve set), the reaper prunes it.
+    assert store.reap_intents(intent.expires_at + timedelta(seconds=1)) == 1
+    assert store.read_ready_intents() == ()
+
+
 def test_reap_intents_prunes_a_consumed_intent_regardless_of_expiry(tmp_path) -> None:
     store = _store(tmp_path)
     candidate = _candidate()

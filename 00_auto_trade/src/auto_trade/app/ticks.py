@@ -1,0 +1,336 @@
+"""The five loop ticks, wired to the assembled concrete ports (I-4b).
+
+One :class:`RuntimeTicks` holds the shared runtime state the loops mutate and exposes the
+five async ticks the ``AppWorkerGroup`` drives through ``CadencedLoop``s:
+
+  * ``scan_tick``        — awaits ``ScanPipeline.run_scan`` (itself async, bounded-concurrent
+    public GETs) and folds the report into two cross-loop signals: the aggregate market-data
+    health (``market_data_health`` for the health snapshot) and a rate-pressure observation
+    (a ``cooldown_exhausted`` outcome flips ``rate_budget_available`` off for a window).
+  * ``watch_tick``       — runs ``run_scenario_watch_tick`` over the shared snapshot registry's
+    latest per-symbol snapshot, with the MANDATORY freshness triple. The registry is the SAME
+    object the reducer marks from (single mark source — see below).
+  * ``entry_tick``       — drains the durable intent outbox via ``EntryExecutionPipeline``.
+  * ``kill_tick``        — reduces the portfolio, assembles a coherent ``HealthSnapshot``,
+    ``decide_recovery`` + ``run_kill_producers`` (recovery bridge THEN metric policy, one call).
+  * ``calibration_tick`` — folds completed shadow fills into cell statistics.
+
+Two assembly invariants this module enforces (slice-38 hand-off obligations):
+
+  * SINGLE MARK SOURCE / dual-view: the scenario-watch input (``registry.latest()``) and the
+    portfolio reducer's ``MarkSnapshotReader`` (``registry.current(watermark)``) are the SAME
+    ``CoherentSnapshotRegistry`` — there is no forked snapshot store. The reducer's own
+    ``coherent_watermark == watermark`` guard is the fail-closed enforcement that a mark not
+    coherent at the requested watermark is never used. Residual (documented, safe): under the
+    current per-symbol capture clock a held open position is markable only when a snapshot
+    coherent at the reducer's watermark exists; otherwise the reducer fails closed. A pinned
+    single-watermark scan publish that makes multi-symbol marks coherent is a capture-layer
+    follow-up, not this assembly slice.
+  * REDUCER WATERMARK SEQUENCING: the entry and kill ticks are the only reducer consumers and
+    share one ``_reducer_lock`` (never concurrent) plus one monotonic wall clock, so the
+    reducer's durable checkpoint never observes a backward watermark across loops.
+
+Safety: nothing here places or signs an order. Every fill is the entry pipeline's public-book
+shadow simulation; the kill gate is only TRIPPED/CLEARED through its own atomic authority
+operations (never bypassed). Public GETs are the only network I/O (in the scan/entry sources).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from typing import Mapping, Optional
+
+from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
+from auto_trade.app.entry_execution import EntryExecutionPipeline
+from auto_trade.app.types import TickContext
+from auto_trade.app.watch import run_scenario_watch_tick
+from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
+from auto_trade.entry.trigger import TriggerEvaluatorRegistry
+from auto_trade.infra.health import build_health_snapshot
+from auto_trade.infra.kill import (
+    AuthorityVersionStore,
+    KillPolicyTuning,
+    run_kill_producers,
+)
+from auto_trade.infra.recovery import decide_recovery
+from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.risk.models import RiskLimits
+from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
+
+logger = logging.getLogger(__name__)
+
+# Recent-rate-pressure window: once the scan lane exhausts its per-symbol cooldown retries
+# (HTTP 429/418), the runtime reports rate budget as UNAVAILABLE for this many seconds so the
+# health snapshot cannot read "budget available" while the exchange is actively throttling. A
+# structural ops signal (not a financial dial); one minute comfortably covers a cluster of
+# throttled scan ticks at the default 30s cadence.
+_COOLDOWN_OBSERVATION_WINDOW_SECONDS: float = 60.0
+
+
+class RuntimeTicks:
+    """Shared runtime state + the five async loop ticks (constructor-injected ports)."""
+
+    def __init__(
+        self,
+        *,
+        scan_pipeline: ScanPipeline,
+        scenario_store: SqliteScenarioStore,
+        trigger_evaluators: TriggerEvaluatorRegistry,
+        invalidation_evaluators: InvalidationEvaluatorRegistry,
+        snapshot_registry: CoherentSnapshotRegistry,
+        mark_freshness_policy: FreshnessPolicy,
+        entry_pipeline: EntryExecutionPipeline,
+        portfolio_store: SqlitePortfolioSnapshotStore,
+        authority_store: AuthorityVersionStore,
+        limits: RiskLimits,
+        kill_tuning: KillPolicyTuning,
+        calibration_store: SqliteCalibrationStore,
+        shadow_fill_reader,
+    ) -> None:
+        self._scan_pipeline = scan_pipeline
+        self._scenario_store = scenario_store
+        self._trigger_evaluators = trigger_evaluators
+        self._invalidation_evaluators = invalidation_evaluators
+        self._snapshot_registry = snapshot_registry
+        self._mark_freshness_policy = mark_freshness_policy
+        self._entry_pipeline = entry_pipeline
+        self._portfolio_store = portfolio_store
+        self._authority = authority_store
+        self._limits = limits
+        self._kill_tuning = kill_tuning
+        self._calibration_store = calibration_store
+        self._shadow_fill_reader = shadow_fill_reader
+
+        # Serializes the only two reducer consumers (entry, kill) so the durable portfolio
+        # checkpoint never observes a backward watermark across loops. Created lazily inside a
+        # running loop (Python 3.9 binds asyncio.Lock to the loop at construction).
+        self._reducer_lock: Optional[asyncio.Lock] = None
+        # Dedicated single-thread executor for the reducer-serialized ticks (entry, kill). It
+        # keeps the safety-critical kill loop off the shared default executor, so a busy scan
+        # (many public-GET symbol threads) can never starve the kill loop while entry holds the
+        # reducer lock. The single worker also runs entry/kill in submission order. Threads are
+        # spawned lazily on first submit; ``close`` shuts it down at runtime stop.
+        self._reducer_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="v3-reducer"
+        )
+        # Guards cross-thread state (kill tick runs in an executor thread; scan/boot signals
+        # are set on the event loop). Monotonic wall clock lives here too.
+        self._state_lock = threading.Lock()
+        self._last_now: Optional[datetime] = None
+        self._last_cooldown_at: Optional[datetime] = None
+        self._market_health: DataHealthState = DataHealthState.UNUSABLE
+        self._boot_ready = False
+        # Kill-tick-only state (kill ticks are reducer-lock serialized -> single-threaded).
+        self._consecutive_healthy = 0
+        self._health_revision = 0
+
+    # -- boot-ready handoff --------------------------------------------------
+
+    def set_boot_ready(self, ready: bool) -> None:
+        """Record the reconcile-ready signal (workers.start(allow_new)) for the health build."""
+        with self._state_lock:
+            self._boot_ready = ready
+
+    # -- ticks ---------------------------------------------------------------
+
+    async def scan_tick(self, tick: TickContext) -> None:
+        report = await self._scan_pipeline.run_scan(tick)
+        self._observe_scan(report)
+
+    async def watch_tick(self, tick: TickContext) -> None:
+        snapshots = self._snapshot_registry.latest()
+        now = self._wall_now()
+        monotonic_now = time.monotonic()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None, self._run_watch_sync, snapshots, now, monotonic_now
+        )
+
+    async def entry_tick(self, tick: TickContext) -> None:
+        loop = asyncio.get_running_loop()
+        async with self._reducer_guard():
+            now = self._monotonic_now()
+            await loop.run_in_executor(
+                self._reducer_executor, self._entry_pipeline.run_once, now
+            )
+
+    async def kill_tick(self, tick: TickContext) -> None:
+        loop = asyncio.get_running_loop()
+        async with self._reducer_guard():
+            now = self._monotonic_now()
+            await loop.run_in_executor(self._reducer_executor, self._run_kill_sync, now)
+
+    def close(self) -> None:
+        """Shut down the dedicated reducer executor (called once at runtime stop)."""
+        self._reducer_executor.shutdown(wait=False)
+
+    def _reducer_guard(self) -> asyncio.Lock:
+        # Lazy single-loop lock (Python 3.9): the first entry/kill tick creates it inside the
+        # running loop. Both callers run on the event-loop thread, so the create-if-None has no
+        # await between check and set — no race.
+        if self._reducer_lock is None:
+            self._reducer_lock = asyncio.Lock()
+        return self._reducer_lock
+
+    async def calibration_tick(self, tick: TickContext) -> None:
+        now = self._wall_now()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._run_calibration_sync, now)
+
+    # -- sync tick bodies (executor-bridged) ---------------------------------
+
+    def _run_watch_sync(
+        self,
+        snapshots: Mapping[str, object],
+        now: datetime,
+        monotonic_now: float,
+    ) -> None:
+        run_scenario_watch_tick(
+            self._scenario_store,
+            snapshots,
+            self._trigger_evaluators,
+            self._invalidation_evaluators,
+            now=now,
+            monotonic_now=monotonic_now,
+            mark_freshness_policy=self._mark_freshness_policy,
+        )
+
+    def _run_calibration_sync(self, now: datetime) -> None:
+        # Fold completed shadow-fill positions into cell statistics. The monotonicity PROOF
+        # runner (record_monotonicity_verification) is NOT wired in this slice, so every cell
+        # stays ungraduated (fail-closed: no arming) until the proof executor is a follow-up.
+        self._calibration_store.refresh_from_shadow_fills(
+            self._shadow_fill_reader, as_of=now
+        )
+
+    def _run_kill_sync(self, now: datetime) -> None:
+        try:
+            reduction = self._portfolio_store.current_reduction(now)
+        except Exception:
+            # The portfolio reduction (durable account read) is unavailable: block new entries
+            # fail-closed and surface the failure (retried next tick). The entry claim's own
+            # fail-closed authority read also blocks entries while the store is unreadable.
+            with self._state_lock:
+                self._consecutive_healthy = 0
+            self._authority.trip_if_clear("reducer_unavailable")
+            raise
+
+        snapshot = reduction.snapshot
+        protection_debt = snapshot.protection_debt_quantity
+        with self._state_lock:
+            market_health = self._market_health
+            boot_ready = self._boot_ready
+        rate_budget = self._rate_budget(now)
+        coherent_watermark = self._coherent_watermark(now)
+        self._health_revision += 1
+
+        def _build(samples: int):
+            return build_health_snapshot(
+                revision=self._health_revision,
+                as_of=now,
+                coherent_watermark=coherent_watermark,
+                market_data_health=market_health,
+                market_baseline_ready=boot_ready,
+                account_known=True,
+                store_healthy=True,
+                reconcile_complete=boot_ready,
+                protection_debt_quantity=protection_debt,
+                owner_fenced=True,
+                rate_budget_available=rate_budget,
+                consecutive_healthy_samples=samples,
+            )
+
+        # Single SSOT for "healthy": probe with the sample gate forced satisfied so the run
+        # counter is driven off HealthSnapshot.ready itself (no hand-duplicated flag AND).
+        base_ok = _build(3).ready
+        if base_ok:
+            self._consecutive_healthy += 1
+        else:
+            self._consecutive_healthy = 0
+        health = _build(self._consecutive_healthy)
+
+        decision = decide_recovery(
+            health,
+            has_open_position=bool(snapshot.positions),
+            kill_entries=snapshot.kill_entries,
+        )
+        run_kill_producers(
+            self._authority,
+            decision=decision,
+            health_ready=health.ready,
+            facts=reduction.kill_facts,
+            limits=self._limits,
+            tuning=self._kill_tuning,
+        )
+
+    # -- scan signal folding -------------------------------------------------
+
+    def _observe_scan(self, report) -> None:
+        market_health = self._aggregate_market_health(report)
+        cooldown = any(
+            outcome.error is not None
+            and outcome.error.startswith("cooldown_exhausted")
+            for outcome in report.outcomes
+        )
+        with self._state_lock:
+            self._market_health = market_health
+            if cooldown:
+                self._last_cooldown_at = datetime.now(timezone.utc)
+
+    @staticmethod
+    def _aggregate_market_health(report) -> DataHealthState:
+        if report.failed_symbols or report.deadline_skipped:
+            return DataHealthState.DEGRADED
+        states = tuple(
+            outcome.data_health
+            for outcome in report.outcomes
+            if outcome.data_health is not None
+        )
+        if not states or len(states) != report.symbols_scanned:
+            return DataHealthState.UNUSABLE
+        if all(state == DataHealthState.HEALTHY.value for state in states):
+            return DataHealthState.HEALTHY
+        return DataHealthState.DEGRADED
+
+    # -- clocks + signals ----------------------------------------------------
+
+    def _rate_budget(self, now: datetime) -> bool:
+        with self._state_lock:
+            last = self._last_cooldown_at
+        if last is None:
+            return True
+        return (now - last).total_seconds() >= _COOLDOWN_OBSERVATION_WINDOW_SECONDS
+
+    def _coherent_watermark(self, now: datetime) -> datetime:
+        watermarks = [
+            snapshot.coherent_watermark
+            for snapshot in self._snapshot_registry.latest().values()
+        ]
+        if not watermarks:
+            return now
+        # Clamp to as_of (now): HealthSnapshot requires coherent_watermark <= as_of.
+        return min(max(watermarks), now)
+
+    def _monotonic_now(self) -> datetime:
+        with self._state_lock:
+            candidate = datetime.now(timezone.utc)
+            if self._last_now is not None and candidate <= self._last_now:
+                candidate = self._last_now + timedelta(microseconds=1)
+            self._last_now = candidate
+            return candidate
+
+    @staticmethod
+    def _wall_now() -> datetime:
+        return datetime.now(timezone.utc)
+
+
+__all__ = ["RuntimeTicks"]

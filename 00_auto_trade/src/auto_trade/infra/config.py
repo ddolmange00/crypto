@@ -58,6 +58,18 @@ EXECUTION_MAKER_FEE_KEY = "execution.maker_fee_rate"
 # matching how conditions/scan/fee dials keep their defaults at the consumer); only the key +
 # sanity bounds register here.
 VENUE_MAX_NOTIONAL_KEY = "venue.max_notional_usdt"
+# Execution latency-slippage dial (I-4b): the assumed adverse mid-move (bps) a shadow taker
+# fill pays for decide->execute latency (``EntryExecutionPipeline.latency_adverse_move_bps``).
+# Same execution-economics family as the fee dials; the default *value* lives consumer-side in
+# ``app/fees.py`` (``DEFAULT_LATENCY_ADVERSE_MOVE_BPS``, a conservative paper-tuning target),
+# only the key + sanity bounds register here.
+EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY = "execution.latency_adverse_move_bps"
+# I-4b loop cadence dials: the scenario-entry / kill-recovery / calibration loops each consume
+# an interval dial the same way scan/watch do. Default *values* live consumer-side in
+# ``app/types.py`` (``DEFAULT_*_INTERVAL_SECONDS``); only the keys + sanity bounds register here.
+APP_ENTRY_INTERVAL_KEY = "app.entry_interval_seconds"
+APP_KILL_INTERVAL_KEY = "app.kill_interval_seconds"
+APP_CALIBRATION_INTERVAL_KEY = "app.calibration_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
@@ -76,8 +88,12 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_SCAN_INTERVAL_KEY,
         APP_SCAN_TIMEOUT_KEY,
         APP_WATCH_INTERVAL_KEY,
+        APP_ENTRY_INTERVAL_KEY,
+        APP_KILL_INTERVAL_KEY,
+        APP_CALIBRATION_INTERVAL_KEY,
         EXECUTION_TAKER_FEE_KEY,
         EXECUTION_MAKER_FEE_KEY,
+        EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
         VENUE_MAX_NOTIONAL_KEY,
     }
 )
@@ -100,12 +116,21 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # Scenario-watch cadence must be positive; ceiling matches the scan interval
         # sanity bound (up to 1h) so a fat-fingered dial fails config validation.
         APP_WATCH_INTERVAL_KEY: (0.0, 3600.0),
+        # Entry/kill/calibration cadences share the same positive-and-<=1h sanity bound as
+        # the scan/watch intervals so a fat-fingered cadence fails config validation.
+        APP_ENTRY_INTERVAL_KEY: (0.0, 3600.0),
+        APP_KILL_INTERVAL_KEY: (0.0, 3600.0),
+        APP_CALIBRATION_INTERVAL_KEY: (0.0, 3600.0),
         # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0
         # taker is 0.04%, far below) so a fat-fingered fee fails config validation instead
         # of silently draining the shadow ledger. A literal zero-fee run is set by direct
         # constructor injection in tests, not via config (0.0 is outside these bounds).
         EXECUTION_TAKER_FEE_KEY: (0.0, 0.01),
         EXECUTION_MAKER_FEE_KEY: (0.0, 0.01),
+        # Latency slippage must be positive; the 100 bps ceiling is a generous sanity bound
+        # (the conservative default is 1 bps, far below) so a fat-fingered value fails config
+        # validation instead of silently modelling an implausible fill cost.
+        EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY: (0.0, 100.0),
         # Venue notional cap must be positive; the 100M USDT ceiling is a generous sanity
         # bound for the placeholder single-tier bracket (default 1M, far below) so a
         # fat-fingered dial fails config validation instead of silently over-permitting size.

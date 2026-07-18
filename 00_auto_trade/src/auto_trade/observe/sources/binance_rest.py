@@ -440,12 +440,19 @@ def _depth_levels(rows: object, side_name: str) -> Tuple[BookLevel, ...]:
     return tuple(levels)
 
 
-def depth_to_book(payload: Mapping[str, object]) -> OrderBookSnapshot:
+def depth_to_book(
+    payload: Mapping[str, object], *, received_at: datetime
+) -> OrderBookSnapshot:
     """Convert a ``/fapi/v1/depth`` object into a closed :class:`OrderBookSnapshot`.
 
     ``OrderBookSnapshot.__post_init__`` enforces strictly monotone, non-crossed
     levels, so a corrupt or crossed wire book raises rather than parsing into a
     tradable structure. ``lastUpdateId`` must be a non-negative integer.
+
+    ``received_at`` is the transport's real receive wall-clock (``TransportResponse.
+    received_time``); it is stamped onto the book so a downstream shadow fill anchors
+    its acceptance and lookahead guard to the true receive instant (never a re-labelled
+    tick clock) — the honest-timestamp contract (no timestamp laundering).
     """
     last_update_id = payload.get("lastUpdateId")
     if (
@@ -458,6 +465,7 @@ def depth_to_book(payload: Mapping[str, object]) -> OrderBookSnapshot:
         last_update_id=last_update_id,
         bids=_depth_levels(payload.get("bids"), "bids"),
         asks=_depth_levels(payload.get("asks"), "asks"),
+        received_at=received_at,
     )
 
 
@@ -694,7 +702,7 @@ class BinancePublicRestSource:
         if failure is not None:
             reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
             raise ValueError(f"depth fetch failed for {symbol}: {reason}")
-        return depth_to_book(payload)
+        return depth_to_book(payload, received_at=response.received_time)
 
     # -- internals -----------------------------------------------------------
 

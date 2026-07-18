@@ -6,6 +6,7 @@ from auto_trade.app.entry_service import (
     EntryPreparationResult,
     EntryPreparationService,
 )
+from auto_trade.app.bootstrap import AssembledRuntime, build_runtime
 from auto_trade.app.runtime import RuntimeCleanupError, RuntimeController
 from auto_trade.app.composition import (
     WeaponAssembly,
@@ -24,7 +25,9 @@ from auto_trade.app.types import AppHealth, LoopHealth, RuntimePhase, TickContex
 
 __all__ = [
     "AppHealth",
+    "AssembledRuntime",
     "CadencedLoop",
+    "build_runtime",
     "EntryPreparationAction",
     "EntryPreparationResult",
     "EntryPreparationService",

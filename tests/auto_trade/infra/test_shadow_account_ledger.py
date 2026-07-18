@@ -23,7 +23,12 @@ from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.models import PriceBand
 from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
-from tests.auto_trade.execute.test_models_approval import NOW, _decision_and_intent, _order
+from tests.auto_trade.execute.test_models_approval import (
+    NOW,
+    _context,
+    _decision_and_intent,
+    _order,
+)
 from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _portfolio
 
 
@@ -35,6 +40,25 @@ def _lease(path):
     return SqliteOwnershipStore(path).acquire(
         "effect-outbox", "shadow-account-test", NOW, timedelta(minutes=10)
     )
+
+
+def _claim_entry(store, order, decision, lease) -> None:
+    """Claim a prepared entry (priming the durable authority to its versions) so the entry
+    fill carries the claim-time kill epoch the record_execution TOCTOU guard requires.
+
+    The production entry lane always claims before filling; a direct prepare->fill now fails
+    closed (정책3). The durable authority row is otherwise unused by these ledger tests, so
+    priming it is transparent to every fee/net-r/account assertion.
+    """
+    authority = store.authority_store()
+    authority.initialize(
+        kill_epoch=order.kill_epoch,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+    )
+    authority.clear()
+    assert store.claim(order, _context(decision), lease).acquired
 
 
 def _fill(order, *, event_id: str, price: float, sequence: int = 1):
@@ -228,6 +252,7 @@ def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_p
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_price = entry_order.reference_price
     entry_fill = _fill(entry_order, event_id="account-entry-fill", price=entry_price)
     entry_projection = store.record_execution(entry_fill, lease)
@@ -280,6 +305,7 @@ def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_fill = _fill(
         entry_order,
         event_id="net-r-entry-fill",
@@ -348,6 +374,7 @@ def test_same_bar_bracket_fill_and_sibling_cancel_commit_atomically(tmp_path) ->
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="atomic-bracket-entry", price=100.0),
         lease,
@@ -454,6 +481,7 @@ def test_canceled_unfilled_stop_produces_durable_protection_loss(tmp_path) -> No
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="loss-entry-fill", price=entry_order.reference_price),
         lease,
@@ -518,6 +546,7 @@ def test_stop_and_take_profit_net_r_are_symmetric_for_long_and_short(
     entry_order, decision = _entry_order_for_side(side)
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(
             entry_order,
@@ -597,6 +626,7 @@ def test_mark_price_rejection_persists_working_type_without_account_mutation(
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="mark-entry-fill", price=entry_order.reference_price),
         lease,
@@ -678,6 +708,7 @@ def test_mixed_working_type_bracket_rejects_mark_leg_and_fills_contract_leg(
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="mixed-working-entry", price=100.0),
         lease,
@@ -770,6 +801,7 @@ def test_protection_ack_rejects_cross_position_order_facts(tmp_path) -> None:
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="cross-position-entry", price=entry_order.reference_price),
         lease,
@@ -817,6 +849,19 @@ def test_protective_execution_rejects_parent_position_identity_mismatch(
         ),
     )
     lease = _lease(path)
+    _claim_entry(store, long_order, long_decision, lease)
+    # The short entry is built against a divergent test portfolio (different kill_epoch/
+    # versions), but in production both entries share the ONE live authority. Rather than
+    # route it through a version-mismatched claim, stamp its claim-time kill epoch to the
+    # single (cleared) authority the long claim just published so its fill clears the same
+    # record_execution TOCTOU guard.
+    import sqlite3
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_outbox SET kill_epoch = ? WHERE client_order_id = ?",
+            (long_order.kill_epoch, short_order.client_order_id),
+        )
     long_projection = store.record_execution(
         _fill(long_order, event_id="cross-parent-long-entry", price=100.0),
         lease,
@@ -864,6 +909,7 @@ def test_store_rejects_forged_take_profit_as_stop_protection_credit(tmp_path) ->
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="forged-tp-entry", price=entry_order.reference_price),
         lease,
@@ -911,6 +957,7 @@ def test_store_rejects_protection_credit_without_durable_stop_identity(tmp_path)
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     store.record_execution(
         _fill(entry_order, event_id="missing-stop-entry", price=entry_order.reference_price),
         lease,
@@ -937,6 +984,7 @@ def test_store_requires_new_stop_before_protection_ack(tmp_path) -> None:
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="prepared-stop-entry", price=entry_order.reference_price),
         lease,
@@ -972,6 +1020,7 @@ def test_close_position_stop_after_reduce_closes_current_quantity_and_records_ne
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="reduce-first-entry", price=entry_order.reference_price),
         lease,
@@ -1049,6 +1098,7 @@ def test_store_rejects_stale_low_close_position_snapshot_without_partial_close(
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="stale-close-entry", price=entry_order.reference_price),
         lease,
@@ -1105,6 +1155,7 @@ def test_legacy_open_position_without_immutable_risk_still_closes_with_null_net_
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_projection = store.record_execution(
         _fill(entry_order, event_id="legacy-risk-entry", price=entry_order.reference_price),
         lease,
@@ -1152,6 +1203,7 @@ def test_simulated_maker_fee_flows_through_instead_of_blended_recompute(tmp_path
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_price = entry_order.reference_price
     quantity = entry_order.quantity
     # A maker fill priced at a rate distinct from the store's blended rate.
@@ -1181,6 +1233,7 @@ def test_fill_without_simulated_fee_falls_back_to_blended_rate(tmp_path) -> None
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
     entry_price = entry_order.reference_price
     quantity = entry_order.quantity
     store.record_execution(
@@ -1212,6 +1265,7 @@ def test_cumulative_fee_on_filled_event_double_counts_the_partial_delta(tmp_path
         entry_order, decision = _entry_order_qty_10(f"delta-fee-entry-{filled_event_fee}")
         store.prepare(entry_order, decision.reservation)
         lease = _lease(path)
+        _claim_entry(store, entry_order, decision, lease)
         client_order_id = entry_order.client_order_id
         store.record_execution(
             ExecutionEvent(
@@ -1272,6 +1326,7 @@ def _record_qty_10_round_trip(
     entry_order, decision = _entry_order_qty_10(f"fee-identity-entry-{tag}")
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
 
     entry_fill = _fill(entry_order, event_id=f"fee-identity-entry-fill-{tag}", price=100.0)
     if entry_role == "maker":
@@ -1340,6 +1395,7 @@ def test_partial_close_telescoping_allocates_entry_fee_exactly_once(tmp_path) ->
     entry_order, decision = _entry_order_qty_10("telescope-entry")
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
 
     entry_fill = replace(
         _fill(entry_order, event_id="telescope-entry-fill", price=100.0),

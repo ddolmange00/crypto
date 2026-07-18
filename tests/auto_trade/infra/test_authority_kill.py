@@ -12,7 +12,7 @@ from auto_trade.execute.models import OrderAction, OrderKind, build_approved_ord
 import auto_trade.infra.effect_store as effect_store_module
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 import auto_trade.infra.kill as kill_module
-from auto_trade.infra.kill import AuthorityVersionStore
+from auto_trade.infra.kill import AuthorityStoreUnavailable, AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.recovery import (
     RecoveryAction,
@@ -132,6 +132,41 @@ def test_kill_store_unreadable_fails_closed(tmp_path) -> None:
 
     assert state.kill_entries
     assert state.kill_reason == "authority_store_unreadable"
+
+
+def test_is_uninitialized_true_only_on_absent_row(tmp_path) -> None:
+    store = AuthorityVersionStore(tmp_path / "runtime.sqlite3")
+
+    assert store.is_uninitialized() is True
+
+    store.initialize(
+        kill_epoch=0,
+        portfolio_version=0,
+        bracket_version="brackets-v1",
+        health_version="health-v1",
+    )
+    assert store.is_uninitialized() is False
+
+
+def test_is_uninitialized_false_for_kill_tripped_before_publish(tmp_path) -> None:
+    # A kill tripped before the bracket publish inserts a REAL row whose bracket_version is
+    # still the ``unavailable`` placeholder (== the fail-closed marker's value). Row existence
+    # is queried directly, so this is an existing row (restart), never a fresh init.
+    store = AuthorityVersionStore(tmp_path / "runtime.sqlite3")
+    tripped = store.trip("drawdown:limit")
+
+    assert tripped.bracket_version == "unavailable"
+    assert store.is_uninitialized() is False
+
+
+def test_is_uninitialized_raises_when_store_unreadable(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    store = _initialized_store(path)
+    path.unlink()
+    path.mkdir()
+
+    with pytest.raises(AuthorityStoreUnavailable):
+        store.is_uninitialized()
 
 
 def test_clear_preserves_epoch_and_published_versions(tmp_path) -> None:

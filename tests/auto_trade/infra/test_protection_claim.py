@@ -180,9 +180,20 @@ def test_filled_protective_projection_creates_no_protection_debt(tmp_path) -> No
     store = SqliteEffectStore(path)
     entry_order, decision = _order()
     store.prepare(entry_order, decision.reservation)
+    authority = store.authority_store()
+    authority.initialize(
+        kill_epoch=entry_order.kill_epoch,
+        portfolio_version=entry_order.portfolio_version,
+        bracket_version=entry_order.bracket_version,
+        health_version=entry_order.health_version,
+    )
+    authority.clear()
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "executor-protect", NOW, timedelta(minutes=1)
     )
+    # Claim first so the entry fill carries the claim-time kill epoch the record_execution
+    # TOCTOU guard requires (production always claims; a direct prepare->fill fails closed).
+    assert store.claim(entry_order, _context(decision), lease).acquired
     entry_projection = store.record_execution(
         ExecutionEvent(
             event_id="entry-fill-before-protect",

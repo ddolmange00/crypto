@@ -1,0 +1,239 @@
+"""Full runtime assembly — the single site that wires every concrete port (I-4b).
+
+``build_runtime`` is the one place the paper-shadow runtime is composed from the concrete
+01..10 adapters: the public REST transport -> source -> scan pipeline (+ scenario store +
+coherent snapshot registry), the fee-co-injected durable stores, the calibration store, the
+portfolio reducer, the entry-execution pipeline, the venue bracket, the boot lifecycle, and
+the five supervised loops. ``app/composition.py`` stays the weapon-discovery SSOT; this module
+imports it plus the concrete adapters (``runtime.py`` and ``loops.py`` remain ports-only).
+
+Assembly invariants enforced here (slice-38 hand-off obligations):
+
+  * FEE CO-INJECTION (real path): the shadow ledger fee and the entry taker fill are fed from
+    ONE ``build_fee_injected_stores`` resolve — the effect store is constructed with
+    ``shadow_fee_rate == taker_fee_rate`` and the SAME value flows into the pipeline, so a
+    persisted fill and a feeless-event recompute can never price at two rates.
+  * SINGLE MARK SOURCE: one ``CoherentSnapshotRegistry`` is the scan publisher target, the
+    scenario-watch input, AND the reducer's ``MarkSnapshotReader`` (no forked snapshot store).
+  * BRACKET VERSION PUBLISH: the boot lifecycle publishes ``config_bracket_version`` to the
+    authority ``bracket_version`` so ``VenueBracket.usable`` matches (else every entry fails
+    closed). The static ``ConfigVenueBracketPort`` stamps the SAME version.
+
+Correlation clustering: the reducer requires a cluster per allowed symbol. Until a measured
+per-symbol correlation map exists, one conservative all-in-one cluster is used (maximum-
+correlation assumption -> the tightest cluster-heat cap = the SAFE default). This is a
+documented placeholder, not a correlation-edge claim.
+
+Safety: no real orders, no signing. The only network I/O is public unauthenticated GETs in
+the REST source; every fill is a public-book shadow simulation.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Optional
+
+from auto_trade.app.boot import AppBoot
+from auto_trade.app.composition import WeaponAssembly, assemble_weapons
+from auto_trade.app.entry_execution import EntryExecutionPipeline
+from auto_trade.app.entry_service import EntryPreparationService
+from auto_trade.app.fees import (
+    build_fee_injected_stores,
+    resolve_latency_adverse_move_bps,
+)
+from auto_trade.app.reservation_reader import EffectStoreReservationReader
+from auto_trade.app.runtime import RuntimeController
+from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
+from auto_trade.app.ticks import RuntimeTicks
+from auto_trade.app.venue_bracket import ConfigVenueBracketPort, config_bracket_version
+from auto_trade.app.worker_group import AppWorkerGroup
+from auto_trade.infra.config import RuntimeConfig
+from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
+from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.observe.capture import MARK_FIELD, builder_requirements
+from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.observe.sources.base import PublicRestTransport
+from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
+from auto_trade.risk.models import RiskLimits
+from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
+
+# Conservative all-in-one correlation cluster (see module docstring): every configured symbol
+# shares this cluster, so the cluster-heat cap governs the WHOLE portfolio (the tightest, safe
+# default). Replace with a measured per-symbol correlation map in a follow-up slice.
+_DEFAULT_CORRELATION_CLUSTER = "crypto-majors"
+# Owner identities for the two lease surfaces (the runtime singleton vs the entry lane's
+# per-tick effect-outbox fencing lease) — kept distinct so their fences never collide.
+_RUNTIME_OWNER_ID = "v3-runtime"
+_ENTRY_LEASE_OWNER_ID = "v3-entry"
+_MAIN_DB_FILENAME = "runtime.sqlite3"
+_CALIBRATION_DB_FILENAME = "calibration.sqlite3"
+_PROCESS_LOCK_FILENAME = "runtime.lock"
+
+
+@dataclass(frozen=True)
+class AssembledRuntime:
+    """The composed runtime plus the concrete parts a caller/test introspects."""
+
+    controller: RuntimeController
+    workers: AppWorkerGroup
+    ticks: RuntimeTicks
+    boot: AppBoot
+    weapons: WeaponAssembly
+    effect_store: SqliteEffectStore
+    scenario_store: SqliteScenarioStore
+    ownership_store: SqliteOwnershipStore
+    authority_store: AuthorityVersionStore
+    portfolio_store: SqlitePortfolioSnapshotStore
+    bracket_port: ConfigVenueBracketPort
+    snapshot_registry: CoherentSnapshotRegistry
+    source: BinancePublicRestSource
+
+
+def _mark_freshness_policy() -> FreshnessPolicy:
+    """Derive the watch tick's mark freshness policy from the builder's mark requirement SSOT.
+
+    The scenario watcher re-grades the mark against this policy; sourcing it from
+    ``observe.capture.builder_requirements()`` (rather than a new dial) keeps the mark freshness
+    a single SSOT — the same contract the builder graded the mark under at capture time, no dual
+    standard.
+    """
+    for requirement in builder_requirements():
+        if requirement.name == MARK_FIELD:
+            return FreshnessPolicy(
+                requirement.max_transport_age_seconds,
+                requirement.max_cache_age_seconds,
+            )
+    raise RuntimeError("builder requirements are missing the mark field")
+
+
+def _correlation_clusters(config: RuntimeConfig) -> Mapping[str, str]:
+    return {symbol: _DEFAULT_CORRELATION_CLUSTER for symbol in config.symbols}
+
+
+def build_runtime(
+    config: RuntimeConfig,
+    *,
+    base_path: str | Path,
+    transport: Optional[PublicRestTransport] = None,
+) -> AssembledRuntime:
+    """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test."""
+    base = Path(base_path)
+    base.mkdir(parents=True, exist_ok=True)
+    main_db = base / _MAIN_DB_FILENAME
+    calibration_db = base / _CALIBRATION_DB_FILENAME
+    process_lock_path = base / _PROCESS_LOCK_FILENAME
+
+    weapons = assemble_weapons()
+    rest_transport = transport if transport is not None else UrllibPublicRestTransport()
+    source = BinancePublicRestSource(rest_transport)
+    registry = CoherentSnapshotRegistry()
+
+    # Fee co-injection: one resolve feeds both the shadow ledger and the entry taker fill.
+    fee_stores = build_fee_injected_stores(config, main_db)
+    effect_store = fee_stores.effect_store
+    scenario_store = SqliteScenarioStore(main_db)
+    ownership_store = SqliteOwnershipStore(main_db)
+    authority_store = effect_store.authority_store()
+
+    scan_pipeline = ScanPipeline(
+        source=source,
+        assembly=weapons,
+        config=config,
+        scenario_store=scenario_store,
+        snapshot_registry=registry,
+    )
+
+    calibration_store = SqliteCalibrationStore(calibration_db)
+    entry_service = EntryPreparationService(
+        effect_store=effect_store,
+        calibration_store=calibration_store,
+    )
+
+    limits = RiskLimits()
+    kill_tuning = KillPolicyTuning()
+    portfolio_store = SqlitePortfolioSnapshotStore(
+        main_db,
+        mark_reader=registry,
+        reservation_reader=EffectStoreReservationReader(effect_store),
+        authority_store=authority_store,
+        claim_counter=effect_store,
+        allowed_symbols=frozenset(config.symbols),
+        correlation_clusters=_correlation_clusters(config),
+        kill_tuning=kill_tuning,
+    )
+    bracket_port = ConfigVenueBracketPort(config)
+
+    entry_pipeline = EntryExecutionPipeline(
+        scenario_store=scenario_store,
+        effect_store=effect_store,
+        entry_service=entry_service,
+        book_source=source,
+        portfolio_port=portfolio_store,
+        bracket_port=bracket_port,
+        lease_store=ownership_store,
+        limits=limits,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=fee_stores.taker_fee_rate,
+        latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+    )
+
+    ticks = RuntimeTicks(
+        scan_pipeline=scan_pipeline,
+        scenario_store=scenario_store,
+        trigger_evaluators=weapons.trigger_evaluator_registry,
+        invalidation_evaluators=weapons.invalidation_evaluator_registry,
+        snapshot_registry=registry,
+        mark_freshness_policy=_mark_freshness_policy(),
+        entry_pipeline=entry_pipeline,
+        portfolio_store=portfolio_store,
+        authority_store=authority_store,
+        limits=limits,
+        kill_tuning=kill_tuning,
+        calibration_store=calibration_store,
+        shadow_fill_reader=effect_store,
+    )
+
+    boot = AppBoot(
+        config=config,
+        effect_store=effect_store,
+        ownership_store=ownership_store,
+        process_lock_path=str(process_lock_path),
+        owner_id=_RUNTIME_OWNER_ID,
+    )
+    workers = AppWorkerGroup(
+        ticks=ticks,
+        config=config,
+        authority_store=authority_store,
+    )
+    controller = RuntimeController(
+        config=config,
+        boot=boot,
+        workers=workers,
+        scan=scan_pipeline,
+        weapons=weapons,
+    )
+
+    return AssembledRuntime(
+        controller=controller,
+        workers=workers,
+        ticks=ticks,
+        boot=boot,
+        weapons=weapons,
+        effect_store=effect_store,
+        scenario_store=scenario_store,
+        ownership_store=ownership_store,
+        authority_store=authority_store,
+        portfolio_store=portfolio_store,
+        bracket_port=bracket_port,
+        snapshot_registry=registry,
+        source=source,
+    )
+
+
+__all__ = ["AssembledRuntime", "build_runtime", "config_bracket_version"]

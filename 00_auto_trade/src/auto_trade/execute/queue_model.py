@@ -147,6 +147,7 @@ def _validate_stream(
     trades: Tuple[PublicTrade, ...],
     symbol: str,
     accepted_at: datetime,
+    as_of: datetime,
 ) -> None:
     """Fail-closed integrity gate over the ordered trade stream (raises, no fill).
 
@@ -154,6 +155,14 @@ def _validate_stream(
     already-validated stream. Gap fail-closed: after the first print, source
     sequence must be *contiguous* — a hole means a dropped event we cannot prove
     was harmless, so we refuse rather than guess.
+
+    Lookahead fail-closed (X7 as_of guard): a trade whose ``event_time`` follows
+    the caller's coherent watermark ``as_of`` is a future print that this decision
+    could not have observed. Consuming it would fill / mark out against evidence from
+    beyond the watermark (the same R6 discipline the shadow book already enforces via
+    ``as_of``), so the stream is refused rather than replayed. This contract is locked
+    before any consumer is wired so a future producer cannot inject an as_of-following
+    trade.
     """
 
     previous_sequence = 0
@@ -169,6 +178,8 @@ def _validate_stream(
             raise ValueError("trade source sequence gap (non-contiguous) is fail-closed")
         if trade.event_time < accepted_at:
             raise ValueError("trade predates order acceptance")
+        if trade.event_time > as_of:
+            raise ValueError("trade event_time cannot follow the coherent watermark (lookahead)")
         if previous_time is not None and trade.event_time < previous_time:
             raise ValueError("trade event_time cannot regress")
         previous_sequence = trade.source_sequence
@@ -321,7 +332,7 @@ def simulate_passive_fill(
     deadline = accepted_at + max_wait
 
     # Validate the ordered stream once, then evaluate the pure fill twice.
-    _validate_stream(trades, normalized_symbol, accepted_at)
+    _validate_stream(trades, normalized_symbol, accepted_at, as_of)
     filled, cumulative_through, terminal, worst_markout_bps = _accumulate_fill(
         trades,
         effective_queue=effective_queue,
