@@ -44,6 +44,20 @@ class RuntimeMode(str, Enum):
 APP_SCAN_INTERVAL_KEY = "app.scan_interval_seconds"
 APP_SCAN_TIMEOUT_KEY = "app.scan_timeout_seconds"
 APP_WATCH_INTERVAL_KEY = "app.watch_interval_seconds"
+# Execution fee SSOT (I-4a): the single taker/maker rate every fee sink must charge. The
+# default *values* live consumer-side in ``app/fees.py`` (matching how conditions/scan dials
+# keep defaults at the consumer); only the keys + sanity bounds register here. Both the
+# shadow ledger fallback fee (SqliteEffectStore.shadow_fee_rate) and the entry-execution
+# taker fill (EntryExecutionPipeline.taker_fee_rate) resolve from this one source so a
+# persisted fill and a feeless-event fallback can never price at two different rates.
+EXECUTION_TAKER_FEE_KEY = "execution.taker_fee_rate"
+EXECUTION_MAKER_FEE_KEY = "execution.maker_fee_rate"
+# Venue bracket notional cap (I-4a): the per-symbol notional ceiling the static
+# ConfigVenueBracketPort serves until a real per-tier ``leverageBracket`` source exists. The
+# default *value* lives consumer-side in ``app/venue_bracket.py`` (``_CONSERVATIVE_MAX_NOTIONAL``,
+# matching how conditions/scan/fee dials keep their defaults at the consumer); only the key +
+# sanity bounds register here.
+VENUE_MAX_NOTIONAL_KEY = "venue.max_notional_usdt"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
@@ -62,6 +76,9 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_SCAN_INTERVAL_KEY,
         APP_SCAN_TIMEOUT_KEY,
         APP_WATCH_INTERVAL_KEY,
+        EXECUTION_TAKER_FEE_KEY,
+        EXECUTION_MAKER_FEE_KEY,
+        VENUE_MAX_NOTIONAL_KEY,
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -83,6 +100,16 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # Scenario-watch cadence must be positive; ceiling matches the scan interval
         # sanity bound (up to 1h) so a fat-fingered dial fails config validation.
         APP_WATCH_INTERVAL_KEY: (0.0, 3600.0),
+        # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0
+        # taker is 0.04%, far below) so a fat-fingered fee fails config validation instead
+        # of silently draining the shadow ledger. A literal zero-fee run is set by direct
+        # constructor injection in tests, not via config (0.0 is outside these bounds).
+        EXECUTION_TAKER_FEE_KEY: (0.0, 0.01),
+        EXECUTION_MAKER_FEE_KEY: (0.0, 0.01),
+        # Venue notional cap must be positive; the 100M USDT ceiling is a generous sanity
+        # bound for the placeholder single-tier bracket (default 1M, far below) so a
+        # fat-fingered dial fails config validation instead of silently over-permitting size.
+        VENUE_MAX_NOTIONAL_KEY: (0.0, 100_000_000.0),
     }
 )
 

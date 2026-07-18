@@ -34,6 +34,7 @@ from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping, Optional, Tuple
 
 from auto_trade.app.composition import WeaponAssembly
+from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
 from auto_trade.infra.config import RuntimeConfig
 from auto_trade.infra.scenario_store import SqliteScenarioStore
@@ -127,6 +128,7 @@ class ScanPipeline:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         max_concurrency: int = _DEFAULT_SCAN_CONCURRENCY,
         scenario_store: Optional[SqliteScenarioStore] = None,
+        snapshot_registry: Optional[CoherentSnapshotRegistry] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -139,6 +141,11 @@ class ScanPipeline:
         # runs in its own executor thread and the store opens a fresh connection per write,
         # so concurrent symbol writes serialize on BEGIN IMMEDIATE without a shared handle.
         self._scenario_store = scenario_store
+        # When present, each captured coherent SymbolSnapshot is published to the shared
+        # latest-snapshot registry (I-4a) so the scenario-watch tick and the portfolio
+        # reducer read one mark source; per-symbol executor threads publish concurrently
+        # (the registry is thread-safe). No effect on the ScanReport return contract.
+        self._snapshot_registry = snapshot_registry
         self._level_config = level_config or LevelConfig()
         self._retry_policy = retry_policy or CooldownRetryPolicy()
         self._clock = clock
@@ -216,6 +223,11 @@ class ScanPipeline:
             fetch_limits=self._fetch_limits,
             conditions_dials=self._config.numeric_tuning,
         )
+        # Publish the coherent capture before downstream weapon evaluation: the snapshot is
+        # the successful product of symbol capture, and a later weapon-loop failure is
+        # per-weapon isolated (it never invalidates the mark this snapshot carries).
+        if self._snapshot_registry is not None:
+            self._snapshot_registry.publish(snapshot)
         level_book = build_level_book(snapshot, self._level_config)
         evaluated_at = snapshot.captured_at
 

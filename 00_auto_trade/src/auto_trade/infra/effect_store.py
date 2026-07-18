@@ -7,7 +7,7 @@ import json
 import math
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 
@@ -209,6 +209,15 @@ def current_open_protection_debt_quantity(
     if not math.isfinite(total):
         raise ValueError("protection debt must be finite")
     return total
+
+
+# The write path (risk/engine.py:329-335) caps a reservation's expiry at now+5s, so a
+# reservation's true lifetime is at most 5s. created_at is NOT persisted (prepare stores only
+# expires_at) and is not consumed by any reservation consumer (heat/dedup/snapshot read
+# state/symbol/cluster/risk_cash/margin/ids only); it is reconstructed as expires_at minus
+# this bound so the reconstructed value is <= the true created_at and strictly < expires_at
+# (the only ordering the RiskReservation invariant checks).
+_RECONSTRUCTED_RESERVATION_LIFETIME = timedelta(seconds=5)
 
 
 class SqliteEffectStore:
@@ -1534,6 +1543,101 @@ class SqliteEffectStore:
                 (client_order_id,),
             ).fetchone()
         return None if row is None else EffectState(row["state"])
+
+    @property
+    def shadow_fee_rate(self) -> float:
+        """Read-only view of the configured shadow fallback fee rate (fee-SSOT audit).
+
+        Exposes the constructor's ``shadow_fee_rate`` so the fee dualization audit
+        (``tests/auto_trade/app/test_fees.py``) can lock this sink's value equal to the
+        entry-execution taker rate resolved from the same config (``app/fees.py``).
+        """
+        return self._shadow_fee_rate
+
+    def read_active_reservations(self) -> tuple[RiskReservation, ...]:
+        """Return active (non-terminal) reservations bound to the current portfolio version.
+
+        Read-only fold for the portfolio reducer's ``ReservationSnapshotReader``
+        (``risk/portfolio_reducer.py:37-38,105-107``). Reads the ``risk_reservations`` rows in
+        the active states (RESERVED / PARTIALLY_CONSUMED / RELEASE_PENDING / UNKNOWN_RECONCILE
+        — the same set heat/dedup count, ``risk/heat.py:14-19`` / ``risk/engine.py:61-66``,
+        i.e. every state except RELEASED/CONSUMED) together with the authority
+        ``portfolio_version`` in ONE transaction, so the stamped version is coherent with the
+        reservations read.
+
+        Two RiskReservation fields the write path does not persist are reconstructed here;
+        neither is consumed by any reservation consumer, they exist only to satisfy the
+        RiskReservation invariants:
+          * ``portfolio_version`` — stamped with the CURRENT authority portfolio_version, which
+            is exactly what the reducer folds the snapshot under (``PortfolioRiskSnapshot``
+            requires every reservation to carry ``snapshot.version``, ``risk/models.py:305``).
+            A concurrent ``publish_versions`` between this read and the reducer's own authority
+            read is fail-closed (the fold raises version mismatch and the tick retries) — safe
+            under the single-consumer checkpoint contract.
+          * ``created_at`` — reconstructed as ``expires_at - 5s`` (see
+            ``_RECONSTRUCTED_RESERVATION_LIFETIME``).
+        ``allocation_frac`` defaults to 1.0 (also unpersisted and unconsumed).
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            portfolio_version = AuthorityVersionStore.read_from_connection(
+                connection
+            ).portfolio_version
+            rows = connection.execute(
+                """
+                SELECT * FROM risk_reservations
+                WHERE state NOT IN (?, ?)
+                ORDER BY reservation_id
+                """,
+                self._active_reservation_filter(),
+            ).fetchall()
+            connection.execute("COMMIT")
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+        return tuple(
+            self._reservation_from_row(row, portfolio_version) for row in rows
+        )
+
+    @staticmethod
+    def _reservation_from_row(
+        row: sqlite3.Row, portfolio_version: int
+    ) -> RiskReservation:
+        expires_at_raw = row["expires_at"]
+        if expires_at_raw is None:
+            # A legacy row with no durable expiry evidence cannot be reconstructed into a
+            # RiskReservation (expires_at is required and the reaper only handles non-NULL
+            # rows). Fail closed rather than fabricate an expiry — the V3 write path always
+            # stores expires_at, so this only guards pre-migration legacy rows.
+            raise ValueError("active reservation is missing durable expiry evidence")
+        expires_at = datetime.fromisoformat(expires_at_raw)
+        if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+            raise ValueError("stored reservation expiry must be timezone-aware")
+        return RiskReservation(
+            reservation_id=row["reservation_id"],
+            group_id=row["group_id"],
+            intent_id=row["intent_id"],
+            intent_payload_digest=row["intent_payload_digest"],
+            portfolio_version=portfolio_version,
+            version=int(row["version"]),
+            symbol=row["symbol"],
+            side=Side(row["side"]),
+            correlation_cluster=row["correlation_cluster"],
+            risk_cash=float(row["risk_cash"]),
+            notional=float(row["notional"]),
+            initial_margin=float(row["initial_margin"]),
+            state=ReservationState(row["state"]),
+            created_at=expires_at - _RECONSTRUCTED_RESERVATION_LIFETIME,
+            expires_at=expires_at,
+            group_risk_cap_cash=float(row["group_risk_cap_cash"]),
+            portfolio_risk_cap_cash=float(row["portfolio_risk_cap_cash"]),
+            cluster_risk_cap_cash=float(row["cluster_risk_cap_cash"]),
+            portfolio_margin_cap_cash=float(row["portfolio_margin_cap_cash"]),
+        )
 
     def read_shadow_account(self) -> ShadowAccountState:
         with self._connect() as connection:
