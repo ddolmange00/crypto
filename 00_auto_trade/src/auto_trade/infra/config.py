@@ -36,6 +36,11 @@ class RuntimeMode(str, Enum):
 # consumer-side in ``observe/conditions.py`` (matching how ``entry.buffer_atr`` /
 # ``risk.edge_slope`` keep their defaults at the consumer); ``test_conditions`` asserts
 # every conditions default sits inside these registered bounds so the two never drift.
+#
+# I-2 scan-loop cadence dials follow the same pattern: keys + bounds register here, the
+# default *values* live consumer-side in ``app/types.py`` (``DEFAULT_SCAN_*_SECONDS``).
+APP_SCAN_INTERVAL_KEY = "app.scan_interval_seconds"
+APP_SCAN_TIMEOUT_KEY = "app.scan_timeout_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
@@ -51,6 +56,8 @@ NUMERIC_TUNING_KEYS = frozenset(
         # single point-in-time funding sample has no series to run exit hysteresis over, so
         # the key was inert. Re-register it (here and in observe.conditions) once an O6+
         # funding *series* makes genuine exit hysteresis evaluable.
+        APP_SCAN_INTERVAL_KEY,
+        APP_SCAN_TIMEOUT_KEY,
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -64,6 +71,11 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "conditions.vol_shock_enter_pct": (0.0, 100.0),
         "conditions.vol_shock_exit_pct": (0.0, 100.0),
         "conditions.derivative_dislocation_enter": (0.0, 1.0),
+        # Scan cadence must be positive; ceilings are generous sanity bounds (interval
+        # up to 1h, one scan tick up to 10m) so a fat-fingered dial fails config
+        # validation instead of freezing or thrashing the poller.
+        APP_SCAN_INTERVAL_KEY: (0.0, 3600.0),
+        APP_SCAN_TIMEOUT_KEY: (0.0, 600.0),
     }
 )
 

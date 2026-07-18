@@ -1,0 +1,279 @@
+"""Concrete ScanPipelinePort — observe.capture -> levels -> strategy -> materialize.
+
+Assembles the read-only scan lane for one tick: for each configured symbol it captures a
+coherent :class:`SymbolSnapshot` from injected public GETs, builds the level book, asks
+every active weapon for a side-wise opinion, and runs the materialization boundary on
+each CANDIDATE. The result is a :class:`ScanReport` of observations only.
+
+Boundaries (unchanged by this slice):
+  * No scenario is stored. The ScenarioStore write + scenario-watch loop are the I-3/I-4
+    mutation lane (single write path, coupled with the X9 authority store) — wiring them
+    here would fork the mutation path, so materialized candidates are counted, not
+    persisted.
+  * No EntryIntent / risk / execution. ``run_scan`` stops at materialization; the
+    05->06->07 order path stays behind the entry service.
+  * Read-only public GETs only (the transport allowlist is the hard boundary).
+
+The blocking synchronous transport is bridged to asyncio with ``run_in_executor`` (the
+observe transport Protocol is synchronous by design — I-1a). A per-symbol failure is
+isolated so one bad symbol never aborts the tick, and HTTP 429/418 cooldowns are consumed
+with the pure :class:`CooldownRetryPolicy` verdict.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from types import MappingProxyType
+from typing import Awaitable, Callable, Mapping, Optional, Tuple
+
+from auto_trade.app.composition import WeaponAssembly
+from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
+from auto_trade.infra.config import RuntimeConfig
+from auto_trade.levels.book import build_level_book
+from auto_trade.levels.config import LevelConfig
+from auto_trade.observe.capture import (
+    CLOSED_BAR_FETCH_MARGIN,
+    O5_H1_MIN_HISTORY_BARS,
+    build_symbol_frame,
+)
+from auto_trade.observe.models import Timeframe
+from auto_trade.observe.sources.base import CooldownRequired, CooldownRetryPolicy
+from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+from auto_trade.scenario.materializer import (
+    MaterializationAction,
+    materialize_scenario,
+)
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.models import OpinionDisposition
+
+
+# Bounded per-tick symbol concurrency. Each symbol issues ~12 public GETs (one per
+# fetch_limits timeframe [5 today] + 7 field-producer fetches). At the default 30s cadence
+# that is ~72 GETs/tick for the 6-symbol core universe (~144/min) — well under the Binance
+# USD-M per-IP weight budget. A cooldown (HTTP 429/418) retry re-runs the *entire*
+# per-symbol fetch batch (``_scan_symbol_sync`` is retried whole), so each retry re-issues
+# all ~12 of that symbol's GETs — the retry cost is bounded by
+# ``CooldownRetryPolicy.max_attempts``, not a couple of extra calls. Concurrency bounds the
+# in-flight burst without changing the per-tick total.
+_DEFAULT_SCAN_CONCURRENCY = 2
+_TOP_DISQUALIFIERS = 8
+
+
+def _default_clock() -> Tuple[datetime, float]:
+    """Single wall+monotonic clock reading (one instant) for one snapshot."""
+    return datetime.now(timezone.utc), time.monotonic()
+
+
+def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
+    """Per-timeframe kline fetch limit derived from the assembled arsenal (layer-clean:
+    capture must not know the strategy layer, so the scheduler folds it here and injects
+    the result into ``build_symbol_frame``).
+
+    For each timeframe the limit is the maximum closed-bar requirement any ACTIVE weapon
+    declares — ``CandleRequirement.minimum_bars`` folded with any ``lookback_parameter`` +
+    ``lookback_offset`` (the same effective-bars rule the requirement gate applies,
+    strategy/requirements.py:71-77) — floored for H1 at the O5 VOL_SHOCK history
+    (``O5_H1_MIN_HISTORY_BARS``) and topped with the still-forming-bar margin
+    (``CLOSED_BAR_FETCH_MARGIN``). A future weapon that raises a timeframe's requirement
+    lifts the fetched window automatically; H1 is always fetched because the O5 classifier
+    needs it even if no weapon declares an H1 requirement.
+    """
+    per_timeframe: dict[Timeframe, int] = {}
+    for spec in assembly.strategy_registry.active_specs:
+        for requirement in spec.candle_requirements:
+            effective = requirement.minimum_bars
+            if requirement.lookback_parameter is not None:
+                effective = max(
+                    effective,
+                    int(spec.parameters[requirement.lookback_parameter])
+                    + requirement.lookback_offset,
+                )
+            per_timeframe[requirement.timeframe] = max(
+                per_timeframe.get(requirement.timeframe, 0), effective
+            )
+    per_timeframe[Timeframe.H1] = max(
+        per_timeframe.get(Timeframe.H1, 0), O5_H1_MIN_HISTORY_BARS
+    )
+    return MappingProxyType(
+        {
+            timeframe: bars + CLOSED_BAR_FETCH_MARGIN
+            for timeframe, bars in per_timeframe.items()
+        }
+    )
+
+
+class ScanPipeline:
+    """Production ``ScanPipelinePort`` implementation."""
+
+    def __init__(
+        self,
+        *,
+        source: BinancePublicRestSource,
+        assembly: WeaponAssembly,
+        config: RuntimeConfig,
+        level_config: Optional[LevelConfig] = None,
+        retry_policy: Optional[CooldownRetryPolicy] = None,
+        clock: Callable[[], Tuple[datetime, float]] = _default_clock,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        max_concurrency: int = _DEFAULT_SCAN_CONCURRENCY,
+    ) -> None:
+        if not isinstance(assembly, WeaponAssembly):
+            raise TypeError("assembly must be a validated WeaponAssembly")
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be >= 1")
+        self._source = source
+        self._assembly = assembly
+        self._config = config
+        self._level_config = level_config or LevelConfig()
+        self._retry_policy = retry_policy or CooldownRetryPolicy()
+        self._clock = clock
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._max_concurrency = max_concurrency
+        self._evaluator = StrategyEvaluator(assembly.detectors)
+        # Derived once from the assembled arsenal (immutable per pipeline): the per-tick
+        # kline window that auto-tracks the active weapons' bar requirements + O5 floor.
+        self._fetch_limits = _derive_fetch_limits(assembly)
+
+    async def run_scan(self, tick: TickContext) -> ScanReport:
+        semaphore = asyncio.Semaphore(self._max_concurrency)
+
+        async def scan_one(
+            symbol: str,
+        ) -> Tuple[str, Optional[Tuple[SymbolScanOutcome, Tuple[str, ...]]]]:
+            async with semaphore:
+                # Deadline honored per symbol at its turn (once the semaphore admits it):
+                # if the per-tick budget is already spent, skip this and every later symbol
+                # rather than overrun into the next tick. Symbols already in flight finish.
+                if self._monotonic() >= tick.deadline_monotonic:
+                    return symbol, None
+                return symbol, await self._scan_symbol(symbol)
+
+        results = await asyncio.gather(
+            *(scan_one(symbol) for symbol in self._config.symbols)
+        )
+        outcomes = []
+        deadline_skipped = []
+        disqualifiers: Counter = Counter()
+        for symbol, result in results:
+            if result is None:
+                deadline_skipped.append(symbol)
+                continue
+            outcome, codes = result
+            outcomes.append(outcome)
+            disqualifiers.update(codes)
+        return ScanReport(
+            tick_id=tick.tick_id,
+            outcomes=tuple(outcomes),
+            top_disqualifiers=tuple(disqualifiers.most_common(_TOP_DISQUALIFIERS)),
+            deadline_skipped=tuple(deadline_skipped),
+        )
+
+    async def _scan_symbol(
+        self, symbol: str
+    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...]]:
+        loop = asyncio.get_running_loop()
+        attempt = 1
+        while True:
+            try:
+                return await loop.run_in_executor(None, self._scan_symbol_sync, symbol)
+            except CooldownRequired as cooldown:
+                plan = self._retry_policy.plan(cooldown, attempt=attempt)
+                if not plan.should_retry:
+                    return (
+                        self._error_outcome(
+                            symbol, f"cooldown_exhausted:http_{cooldown.status_code}"
+                        ),
+                        (),
+                    )
+                await self._sleep(plan.wait_seconds)
+                attempt += 1
+            except Exception as exc:  # per-symbol isolation — never abort the tick
+                return self._error_outcome(symbol, f"{type(exc).__name__}: {exc}"), ()
+
+    def _scan_symbol_sync(
+        self, symbol: str
+    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...]]:
+        snapshot = build_symbol_frame(
+            self._source,
+            symbol,
+            clock=self._clock,
+            fetch_limits=self._fetch_limits,
+            conditions_dials=self._config.numeric_tuning,
+        )
+        level_book = build_level_book(snapshot, self._level_config)
+        evaluated_at = snapshot.captured_at
+
+        candidates = abstained = materialized = deferred = rejected = 0
+        disqualifiers: list = []
+        weapon_errors: list = []
+        for spec in self._assembly.strategy_registry.active_specs:
+            # Per-weapon isolation (fail-closed): one weapon's evaluate/materialize
+            # exception must not abort the whole symbol — record it and abstain that
+            # weapon only, so every other weapon still produces its opinion.
+            try:
+                context = DetectionContext(
+                    snapshot=snapshot,
+                    level_book=level_book,
+                    strategy=spec,
+                    evaluated_at=evaluated_at,
+                )
+                opinions = self._evaluator.evaluate(context, situation_hint=spec.family)
+                for opinion in opinions:
+                    if opinion.disposition is not OpinionDisposition.CANDIDATE:
+                        abstained += 1
+                        disqualifiers.extend(opinion.disqualifiers)
+                        continue
+                    candidates += 1
+                    result = materialize_scenario(
+                        opinion,
+                        level_book,
+                        snapshot,
+                        self._assembly.blueprint_registry,
+                    )
+                    if result.action is MaterializationAction.MATERIALIZED:
+                        materialized += 1
+                    elif result.action is MaterializationAction.DEFER:
+                        deferred += 1
+                    else:
+                        rejected += 1
+            except Exception as exc:
+                weapon_errors.append(
+                    (spec.strategy_id, f"{type(exc).__name__}: {exc}")
+                )
+
+        outcome = SymbolScanOutcome(
+            symbol=symbol,
+            frame_id=snapshot.frame_id,
+            data_health=snapshot.data_health.state.value,
+            candidate_opinions=candidates,
+            abstained_opinions=abstained,
+            materialized=materialized,
+            deferred=deferred,
+            rejected=rejected,
+            error=None,
+            weapon_errors=tuple(weapon_errors),
+        )
+        return outcome, tuple(disqualifiers)
+
+    @staticmethod
+    def _error_outcome(symbol: str, error: str) -> SymbolScanOutcome:
+        return SymbolScanOutcome(
+            symbol=symbol,
+            frame_id=None,
+            data_health=None,
+            candidate_opinions=0,
+            abstained_opinions=0,
+            materialized=0,
+            deferred=0,
+            rejected=0,
+            error=error,
+        )
+
+
+__all__ = ["ScanPipeline"]

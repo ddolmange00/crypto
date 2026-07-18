@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Optional, Tuple
+
+
+# Consumer-side defaults for the scan-loop cadence dials whose keys+bounds are
+# registered in ``infra.config`` (``APP_SCAN_INTERVAL_KEY`` / ``APP_SCAN_TIMEOUT_KEY``),
+# mirroring how ``observe.conditions`` keeps the O5 dial defaults at the consumer. The
+# 30s interval is the V2 SSOT (``config/settings.py`` ``scan_interval_seconds=30``); the
+# 20s per-tick timeout is a conservative ceiling below the interval so a slow tick is
+# coalesced (loops.py) rather than overlapping the next.
+DEFAULT_SCAN_INTERVAL_SECONDS: float = 30.0
+DEFAULT_SCAN_TIMEOUT_SECONDS: float = 20.0
 
 
 class RuntimePhase(str, Enum):
@@ -42,4 +52,90 @@ class AppHealth:
     phase: RuntimePhase
     mode: str
     stop_reason: Optional[str]
+
+
+@dataclass(frozen=True)
+class SymbolScanOutcome:
+    """Per-symbol result of one scan tick (fail-isolated — a failed symbol carries an
+    ``error`` and never aborts the tick). Counts are the ``StrategyOpinion`` dispositions
+    and ``MaterializationAction`` outcomes observed for the symbol this tick."""
+
+    symbol: str
+    frame_id: Optional[str]
+    data_health: Optional[str]
+    candidate_opinions: int
+    abstained_opinions: int
+    materialized: int
+    deferred: int
+    rejected: int
+    error: Optional[str] = None
+    # (strategy_id, error) for any weapon whose evaluation raised this tick — a per-weapon
+    # exception is isolated (fail-closed: that weapon abstains) and never aborts the symbol.
+    weapon_errors: Tuple[Tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        counts = (
+            self.candidate_opinions,
+            self.abstained_opinions,
+            self.materialized,
+            self.deferred,
+            self.rejected,
+        )
+        if any(value < 0 for value in counts):
+            raise ValueError("scan outcome counts must be non-negative")
+
+
+@dataclass(frozen=True)
+class ScanReport:
+    """Structured result of one scan tick (``ScanPipelinePort.run_scan`` return).
+
+    Carries only observations — no scenario is stored (the ScenarioStore/watch wiring
+    is the I-3/I-4 mutation lane). ``top_disqualifiers`` is the highest-frequency abstain
+    reasons across all symbols this tick, for scan-health telemetry. ``deadline_skipped``
+    is the symbols the scheduler skipped because the per-tick deadline was reached before
+    their turn (the ``TickContext.deadline_monotonic`` budget is honored, not decorative).
+    """
+
+    tick_id: str
+    outcomes: Tuple[SymbolScanOutcome, ...]
+    top_disqualifiers: Tuple[Tuple[str, int], ...] = ()
+    deadline_skipped: Tuple[str, ...] = ()
+
+    @property
+    def symbols_scanned(self) -> int:
+        return len(self.outcomes)
+
+    @property
+    def weapon_errors(self) -> Tuple[Tuple[str, str, str], ...]:
+        """Flattened ``(symbol, strategy_id, error)`` for every per-weapon evaluation
+        failure isolated this tick (a weapon exception abstains only that weapon)."""
+        return tuple(
+            (outcome.symbol, strategy_id, error)
+            for outcome in self.outcomes
+            for strategy_id, error in outcome.weapon_errors
+        )
+
+    @property
+    def failed_symbols(self) -> int:
+        return sum(1 for outcome in self.outcomes if outcome.error is not None)
+
+    @property
+    def total_candidates(self) -> int:
+        return sum(outcome.candidate_opinions for outcome in self.outcomes)
+
+    @property
+    def total_abstained(self) -> int:
+        return sum(outcome.abstained_opinions for outcome in self.outcomes)
+
+    @property
+    def total_materialized(self) -> int:
+        return sum(outcome.materialized for outcome in self.outcomes)
+
+    @property
+    def total_deferred(self) -> int:
+        return sum(outcome.deferred for outcome in self.outcomes)
+
+    @property
+    def total_rejected(self) -> int:
+        return sum(outcome.rejected for outcome in self.outcomes)
 

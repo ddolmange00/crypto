@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Protocol
 
-from auto_trade.app.types import RuntimePhase, TickContext
+from auto_trade.app.types import RuntimePhase, ScanReport, TickContext
 from auto_trade.risk.models import PortfolioRiskSnapshot
 
 
@@ -60,7 +60,7 @@ class WorkerGroupPort(Protocol):
 
 
 class ScanPipelinePort(Protocol):
-    async def run_scan(self, tick: TickContext) -> Any: ...
+    async def run_scan(self, tick: TickContext) -> ScanReport: ...
 
 
 class PortfolioSnapshotPort(Protocol):

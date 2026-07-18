@@ -56,10 +56,12 @@ DEFERs an entire symbol, so the implemented pair is minimal and conservative:
 Wiring contract (the I-2 integrator that calls this producer MUST honor these three — they
 are what keeps the re-derived facts replay-deterministic and lookahead-free):
 
-  1. Input = builder watermark-truncated closed H1 series ONLY. Pass the same
-     ``candles_1h`` the snapshot builder already clipped to ``coherent_watermark`` (bars
-     with ``close_time <= captured_at``). Guard 1 re-asserts this producer-side, but the
-     caller must not hand in un-truncated or mixed-timeframe candles.
+  1. Input = watermark-truncated closed H1 series ONLY. Pass the same ``candles_1h`` the
+     capture call-site already clipped to ``coherent_watermark`` (bars with
+     ``close_time <= coherent_watermark``, which is itself ``<= captured_at``). That
+     call-site truncation is the PRIMARY lookahead defense; Guard 1 below only re-asserts it
+     producer-side (defense-in-depth), so the caller must still never hand in un-truncated
+     or mixed-timeframe candles.
 
   2. Fixed-length window. VOL_SHOCK is path-dependent (bar-by-bar hysteresis seeded from
      the oldest bar) and Wilder ADX carries a length-dependent recursive seed, so a symbol
@@ -414,10 +416,11 @@ def classify_market_conditions(
         raise ValueError("captured_at must be timezone-aware")
     candles = tuple(candles_1h)
 
-    # Guard 1 (defense-in-depth lookahead): the builder truncates to the coherent
-    # watermark upstream, but re-assert it here so a wiring mistake that leaks a bar with
-    # close_time > captured_at into the regime / CellKey cannot pass silently (an S0-class
-    # future-bar leak). This producer is the last gate before the fact is minted.
+    # Guard 1 (defense-in-depth lookahead): the capture call-site truncates to the coherent
+    # watermark upstream (the primary defense), but re-assert it here so a wiring mistake
+    # that leaks a bar with close_time > captured_at into the regime / CellKey cannot pass
+    # silently (an S0-class future-bar leak). This producer is the last gate before the fact
+    # is minted.
     for candle in candles:
         if candle.close_time > captured_at:
             raise ValueError(

@@ -18,6 +18,29 @@ from auto_trade.observe.models import CandleBar, MarketConditionSet, SymbolSnaps
 from auto_trade.observe.quality import Observed
 
 
+def coherent_watermark(
+    fields: Mapping[str, Observed[object]],
+    requirements: Tuple[FieldRequirement, ...],
+    captured_at: datetime,
+) -> datetime:
+    """The coherent watermark = ``min(captured_at, required-field event_times)``.
+
+    Every closed candle newer than this is truncated (below, and at the capture
+    call-site before it hands the H1 window to the O5 classifier). This is the single
+    SSOT both truncation sites derive from — capture re-derives it against the same
+    ``fields``/``requirements`` so the H1 the classifier sees is byte-identical to the
+    H1 the snapshot stores (double-locked by test_capture rederivation + this SSOT).
+    """
+    required_times = []
+    for requirement in requirements:
+        if not requirement.required:
+            continue
+        observed = fields.get(requirement.name)
+        if observed is not None and observed.meta.event_time is not None:
+            required_times.append(observed.meta.event_time)
+    return min((captured_at, *required_times))
+
+
 def build_symbol_snapshot(
     *,
     symbol: str,
@@ -88,14 +111,7 @@ def build_symbol_snapshot(
                 if name not in integrity_violations
             ),
         )
-    required_times = []
-    for requirement in requirements:
-        if not requirement.required:
-            continue
-        observed = copied_fields.get(requirement.name)
-        if observed is not None and observed.meta.event_time is not None:
-            required_times.append(observed.meta.event_time)
-    watermark = min((captured_at, *required_times))
+    watermark = coherent_watermark(copied_fields, requirements, captured_at)
     closed_candles = {
         timeframe: tuple(candle for candle in series if candle.close_time <= watermark)
         for timeframe, series in candles.items()
@@ -154,4 +170,4 @@ def build_symbol_snapshot(
     )
 
 
-__all__ = ["build_symbol_snapshot"]
+__all__ = ["build_symbol_snapshot", "coherent_watermark"]

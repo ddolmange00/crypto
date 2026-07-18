@@ -515,6 +515,35 @@ class BinancePublicRestSource:
             ),
         }
 
+    def klines(
+        self, symbol: str, timeframe: Timeframe, limit: int
+    ) -> Tuple[CandleBar, ...]:
+        """Fetch the newest ``limit`` USD-M klines for ``timeframe`` -> closed bars.
+
+        The pure ``klines_to_candles`` converter (this module) owns closeTime
+        normalization and per-row fail-closed grading; this method owns only the
+        allowlisted GET + fail-closed handling of a whole-response failure. HTTP
+        429/418 raises :class:`CooldownRequired` (shared cooldown) before any parsing;
+        a non-200/empty payload raises ``ValueError`` (same fail-closed stance as the
+        converter) rather than emitting an empty or partial series. The last row may
+        still be forming — pruning it against the coherent watermark is the builder's
+        job (builder.py:99-102), not this producer's.
+        """
+        _validate_symbol(symbol)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("klines limit must be a positive integer")
+        response = self._request(
+            KLINES_PATH,
+            {"symbol": symbol, "interval": timeframe.value, "limit": limit},
+        )
+        payload, failure = self._decode(response, list)
+        if failure is not None:
+            reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
+            raise ValueError(
+                f"klines fetch failed for {symbol} {timeframe.value}: {reason}"
+            )
+        return klines_to_candles(payload, timeframe=timeframe)
+
     # -- internals -----------------------------------------------------------
 
     def _latest_row_field(

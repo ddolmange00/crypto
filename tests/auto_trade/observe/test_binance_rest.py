@@ -13,7 +13,7 @@ import pytest
 from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import DataHealthState, FieldRequirement
-from auto_trade.observe.models import MarketConditionSet, MarketRegime
+from auto_trade.observe.models import MarketConditionSet, MarketRegime, Timeframe
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
 from auto_trade.observe.sources.base import (
     COOLDOWN_STATUS_CODES,
@@ -25,6 +25,7 @@ from auto_trade.observe.sources.binance_rest import (
     CORE_FIELD_NAMES,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
+    KLINES_PATH,
     TOP_LONG_SHORT_RATIO_FIELD,
     TOP_LSR_PATH,
     BinancePublicRestSource,
@@ -597,6 +598,43 @@ def test_retry_after_parsing_variants() -> None:
     assert parse_retry_after((("Retry-After", "garbage"),), received_time=at) is None
     assert parse_retry_after((("Retry-After", "nan"),), received_time=at) is None
     assert parse_retry_after((("Retry-After", ""),), received_time=at) is None
+
+
+# ---------------------------------------------------------------------------
+# klines() fetch method fail-closed (429/418 -> cooldown, non-200/empty -> ValueError)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", (429, 418))
+def test_klines_http_429_and_418_raise_shared_cooldown(status) -> None:
+    transport = RecordingTransport(
+        {KLINES_PATH: _response("", status=status, headers=(("Retry-After", "5"),))}
+    )
+    source = BinancePublicRestSource(transport=transport)
+
+    with pytest.raises(CooldownRequired) as exc_info:
+        source.klines("BTCUSDT", Timeframe.H1, 100)
+
+    assert exc_info.value.status_code == status
+    assert exc_info.value.path == KLINES_PATH
+    assert exc_info.value.retry_after_seconds == 5.0
+
+
+def test_klines_non_200_raises_value_error_not_empty_series() -> None:
+    transport = RecordingTransport({KLINES_PATH: _response("oops", status=500)})
+    source = BinancePublicRestSource(transport=transport)
+
+    with pytest.raises(ValueError, match="klines fetch failed"):
+        source.klines("BTCUSDT", Timeframe.H1, 100)
+
+
+@pytest.mark.parametrize("body", ("[]", ""))
+def test_klines_empty_payload_raises_value_error_not_empty_series(body) -> None:
+    transport = RecordingTransport({KLINES_PATH: _response(body)})
+    source = BinancePublicRestSource(transport=transport)
+
+    with pytest.raises(ValueError, match="klines fetch failed"):
+        source.klines("BTCUSDT", Timeframe.H1, 100)
 
 
 # ---------------------------------------------------------------------------

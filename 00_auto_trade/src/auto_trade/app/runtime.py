@@ -8,8 +8,13 @@ from typing import Any, Optional
 
 from auto_trade.app.composition import WeaponAssembly
 from auto_trade.app.ports import BootPort, LeasePort, ScanPipelinePort, WorkerGroupPort
-from auto_trade.app.types import AppHealth, RuntimePhase, TickContext
-from auto_trade.infra.config import RuntimeConfig
+from auto_trade.app.types import (
+    DEFAULT_SCAN_TIMEOUT_SECONDS,
+    AppHealth,
+    RuntimePhase,
+    TickContext,
+)
+from auto_trade.infra.config import APP_SCAN_TIMEOUT_KEY, RuntimeConfig
 
 
 class RuntimeCleanupError(RuntimeError):
@@ -82,10 +87,16 @@ class RuntimeController:
         async with self._scan_lock:
             self._scan_counter += 1
             started = time.monotonic()
+            scan_timeout = self._config.numeric_tuning.get(
+                APP_SCAN_TIMEOUT_KEY, DEFAULT_SCAN_TIMEOUT_SECONDS
+            )
             context = TickContext(
                 tick_id=f"scan-once:{self._scan_counter}",
                 started_monotonic=started,
-                deadline_monotonic=started,
+                # deadline = start + one scan-tick budget (was `started`, which expired
+                # immediately). The dial is registered in infra.config; the default lives
+                # consumer-side in app.types (DEFAULT_SCAN_TIMEOUT_SECONDS).
+                deadline_monotonic=started + scan_timeout,
             )
             return await self._scan.run_scan(context)
 

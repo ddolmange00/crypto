@@ -1,0 +1,168 @@
+"""I-2 snapshot call-site (observe.capture) contract tests."""
+
+from __future__ import annotations
+
+import pytest
+
+from auto_trade.observe.builder import coherent_watermark
+from auto_trade.observe.capture import (
+    MARK_FIELD,
+    assert_no_weapon_owned_freshness_requirements,
+    build_symbol_frame,
+    builder_requirements,
+)
+from auto_trade.observe.health import DataHealthState, FieldRequirement
+from auto_trade.observe.models import MarketOverlay, Timeframe
+from auto_trade.observe.sources.binance_rest import (
+    BinancePublicRestSource,
+    WEAPON_OWNED_FRESHNESS_FIELDS,
+)
+
+from tests.auto_trade.scan_fixtures import (
+    BASE,
+    SCAN_FETCH_LIMITS,
+    FakeScanTransport,
+    GLOBAL_LSR_PATH,
+    KLINES_PATH,
+    TAKER_RATIO_PATH,
+    clock,
+    fake_source,
+)
+
+
+# ── weapon-owned freshness guard (binance_rest.py:65-93 obligation) ──
+
+
+@pytest.mark.parametrize("field_name", WEAPON_OWNED_FRESHNESS_FIELDS)
+def test_weapon_owned_field_rejected_as_builder_requirement(field_name) -> None:
+    requirements = (
+        FieldRequirement(MARK_FIELD, 90, 90),
+        FieldRequirement(field_name, 900, 900),
+    )
+    with pytest.raises(ValueError, match="weapon-owned freshness fields"):
+        assert_no_weapon_owned_freshness_requirements(requirements)
+
+
+def test_builder_requirements_are_mark_only_and_pass_the_guard() -> None:
+    requirements = builder_requirements()
+    assert tuple(requirement.name for requirement in requirements) == (MARK_FIELD,)
+    assert requirements[0].required is True
+    # Does not raise — the produced requirement set is guard-clean.
+    assert_no_weapon_owned_freshness_requirements(requirements)
+
+
+# ── field-name reconciliation (producer mark_price -> canonical mark) ──
+
+
+def test_producer_mark_price_is_stored_under_canonical_mark_key() -> None:
+    snapshot = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+    assert MARK_FIELD in snapshot.fields
+    assert "mark_price" not in snapshot.fields
+    assert snapshot.fields[MARK_FIELD].value == pytest.approx(64000.0)
+
+
+# ── O5 wiring contract: watermark-truncated closed H1, fixed window, fraction ──
+
+
+def test_h1_handed_to_o5_is_watermark_truncated_and_matches_stored_h1() -> None:
+    # The synthetic klines end in a still-forming bar (close_time > captured_at). If the
+    # wiring passed it to classify_market_conditions the O5 lookahead guard would raise;
+    # a successful HEALTHY snapshot whose stored H1 excludes the forming bar proves the
+    # truncation happens before the classifier (and matches what the snapshot stores).
+    snapshot = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+    stored_h1 = snapshot.candles[Timeframe.H1]
+    assert stored_h1  # non-empty
+    assert all(candle.close_time <= snapshot.captured_at for candle in stored_h1)
+    # forming bar (open_time == captured_at) was truncated out.
+    assert all(candle.open_time < snapshot.captured_at for candle in stored_h1)
+    assert snapshot.data_health.state is DataHealthState.HEALTHY
+
+
+def test_fixed_length_window_fetches_exactly_the_injected_limits() -> None:
+    # capture is strategy-layer-agnostic: it fetches exactly the injected fetch_limits
+    # window (derived by ScanPipeline from the arsenal), every frame, one GET per timeframe.
+    transport = FakeScanTransport()
+    source = BinancePublicRestSource(transport=transport)
+    build_symbol_frame(source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+    kline_limits = {}
+    for request in transport.requests:
+        from urllib.parse import parse_qsl, urlsplit
+
+        split = urlsplit(request.url)
+        if split.path == KLINES_PATH:
+            params = dict(parse_qsl(split.query))
+            kline_limits[params["interval"]] = int(params["limit"])
+    assert kline_limits[Timeframe.H1.value] == SCAN_FETCH_LIMITS[Timeframe.H1]
+    assert set(kline_limits) == {tf.value for tf in SCAN_FETCH_LIMITS}
+    assert kline_limits == {tf.value: limit for tf, limit in SCAN_FETCH_LIMITS.items()}
+
+
+def test_extreme_funding_fraction_fires_derivative_dislocation() -> None:
+    snapshot = build_symbol_frame(
+        fake_source(funding=0.005),
+        "BTCUSDT",
+        clock=clock,
+        fetch_limits=SCAN_FETCH_LIMITS,
+    )
+    assert MarketOverlay.DERIVATIVE_DISLOCATION in snapshot.market_conditions.overlays
+
+
+def test_normal_funding_fraction_does_not_fire_overlay() -> None:
+    # 0.0001 is below the 0.003 enter threshold; if the wiring scaled the fraction (e.g.
+    # x100 -> 0.01) this would false-positive. Absence proves the raw fraction is passed.
+    snapshot = build_symbol_frame(
+        fake_source(funding=0.0001),
+        "BTCUSDT",
+        clock=clock,
+        fetch_limits=SCAN_FETCH_LIMITS,
+    )
+    assert MarketOverlay.DERIVATIVE_DISLOCATION not in snapshot.market_conditions.overlays
+
+
+# ── failed uncontracted fields are dropped, not fatal ──
+
+
+def test_failed_positioning_fields_are_dropped_and_snapshot_stays_healthy() -> None:
+    # LSR + taker endpoints fail -> those fields must not ride along as None-time
+    # placeholders (which would force UNUSABLE via the builder temporal guard); mark is
+    # still VALID so the snapshot stays HEALTHY and only the failed fields go missing.
+    source = BinancePublicRestSource(
+        transport=FakeScanTransport(fail_paths=frozenset({GLOBAL_LSR_PATH, TAKER_RATIO_PATH}))
+    )
+    snapshot = build_symbol_frame(source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+    assert snapshot.data_health.state is DataHealthState.HEALTHY
+    assert "long_short_ratio" not in snapshot.fields
+    assert "taker_buy_sell_ratio" not in snapshot.fields
+    assert MARK_FIELD in snapshot.fields
+
+
+def test_clock_is_read_once_after_fetches_for_a_single_watermark() -> None:
+    snapshot = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+    assert snapshot.captured_at == BASE
+    assert snapshot.coherent_watermark <= snapshot.captured_at
+
+
+def test_capture_watermark_rederivation_matches_builder_stored_watermark() -> None:
+    # Latent-coupling lock (retained after the watermark SSOT was unified into
+    # builder.coherent_watermark — double drift-defense): the H1 the O5 classifier sees is
+    # truncated against the coherent watermark, which must equal the watermark the builder
+    # stamps into the snapshot. Re-deriving from the shared SSOT here must match; if the
+    # builder ever stopped using coherent_watermark this fails loudly.
+    snapshot = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+    assert snapshot.coherent_watermark == coherent_watermark(
+        snapshot.fields, builder_requirements(), snapshot.captured_at
+    )
+
+
+def test_o5_classifier_guard_raise_propagates_and_is_not_swallowed(monkeypatch) -> None:
+    # The wiring must not swallow the O5 lookahead guard (conditions.py Guard 1). If a
+    # wiring mistake ever fed un-truncated candles, the classifier raises and the capture
+    # call-site must surface it (the scan lane then isolates it into an error outcome).
+    def _raise(**_kwargs):
+        raise ValueError("candle close_time must not exceed captured_at (lookahead guard)")
+
+    monkeypatch.setattr(
+        "auto_trade.observe.capture.classify_market_conditions", _raise
+    )
+    with pytest.raises(ValueError, match="lookahead guard"):
+        build_symbol_frame(fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)

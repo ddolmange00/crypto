@@ -1,0 +1,373 @@
+"""I-2 ScanPipeline (app.scan) end-to-end + scheduler contract tests."""
+
+from __future__ import annotations
+
+import asyncio
+from urllib.parse import urlsplit
+
+import pytest
+
+from auto_trade.app.composition import assemble_weapons
+from auto_trade.app.runtime import RuntimeController
+from auto_trade.app.scan import ScanPipeline, _derive_fetch_limits
+from auto_trade.app.types import DEFAULT_SCAN_TIMEOUT_SECONDS, ScanReport, TickContext
+from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
+from auto_trade.infra.config import (
+    APP_SCAN_INTERVAL_KEY,
+    APP_SCAN_TIMEOUT_KEY,
+    NUMERIC_TUNING_BOUNDS,
+    RuntimeConfig,
+    RuntimeMode,
+)
+from auto_trade.observe.models import Timeframe
+from auto_trade.observe.sources.base import CooldownRetryPolicy
+from auto_trade.observe.sources.binance_rest import (
+    BinancePublicRestSource,
+    PREMIUM_INDEX_PATH,
+)
+from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.strategy.models import Side
+
+from tests.auto_trade.app.test_runtime import BootSpy, WorkerSpy, WEAPON_ASSEMBLY
+from tests.auto_trade.scan_fixtures import (
+    BASE,
+    RECEIVED_MONOTONIC,
+    FakeScanTransport,
+    clock,
+    fake_firing_assembly,
+    fake_materializing_assembly,
+    fake_mixed_assembly,
+    fake_source,
+)
+
+
+def _config(symbols=("BTCUSDT",), tuning=None):
+    return RuntimeConfig(
+        mode=RuntimeMode.SHADOW,
+        symbols=tuple(symbols),
+        numeric_tuning=tuning or {},
+    )
+
+
+def _pipeline(source, assembly, config, **kwargs):
+    # Default a monotonic clock well before any test deadline so the per-symbol deadline
+    # gate never skips; the deadline tests override ``monotonic`` explicitly.
+    kwargs.setdefault("monotonic", lambda: 0.0)
+    return ScanPipeline(
+        source=source,
+        assembly=assembly,
+        config=config,
+        clock=clock,
+        **kwargs,
+    )
+
+
+class RecordingSleep:
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+# ── end-to-end: fake responses -> snapshot -> opinion -> materialize -> ScanReport ──
+
+
+def test_end_to_end_firing_strategy_produces_scan_report() -> None:
+    pipeline = _pipeline(fake_source(), fake_firing_assembly(side=Side.LONG), _config())
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    assert isinstance(report, ScanReport)
+    assert report.symbols_scanned == 1
+    outcome = report.outcomes[0]
+    assert outcome.symbol == "BTCUSDT"
+    assert outcome.error is None
+    assert outcome.data_health == "healthy"  # HEALTHY snapshot -> materialize reached anchor check
+    assert outcome.candidate_opinions == 1  # LONG fired
+    assert outcome.abstained_opinions >= 1  # SHORT unsupported -> abstain
+    # Unsatisfiable anchor contract -> DEFER at the materialization boundary.
+    assert outcome.deferred == 1
+    assert outcome.materialized == 0
+    assert outcome.rejected == 0
+    assert report.total_candidates == 1
+    assert report.total_deferred == 1
+
+
+def test_abstain_disqualifiers_surface_in_top_disqualifiers() -> None:
+    pipeline = _pipeline(fake_source(), fake_firing_assembly(side=Side.LONG), _config())
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    codes = {code for code, _ in report.top_disqualifiers}
+    assert "unsupported_side" in codes
+
+
+def test_end_to_end_materializing_strategy_reaches_materialized() -> None:
+    # Satisfiable anchor (vpvr_poc — always emitted by the synthetic level book) + HEALTHY
+    # snapshot + no overlay -> materialize_scenario returns MATERIALIZED and the scan lane
+    # counts it (the materializer pass-through exercised end-to-end, not just at unit level).
+    pipeline = _pipeline(fake_source(), fake_materializing_assembly(), _config())
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error is None
+    assert outcome.data_health == "healthy"
+    assert outcome.candidate_opinions == 1
+    assert outcome.materialized == 1
+    assert outcome.deferred == 0
+    assert outcome.rejected == 0
+    assert report.total_materialized == 1
+
+
+# ── fetch-limit derivation (arsenal-driven, replaces the old static map) ──
+
+
+def test_derive_fetch_limits_matches_the_prior_static_arsenal_map() -> None:
+    # The kline window is now derived from the active arsenal's CandleRequirements (each
+    # timeframe's max effective bars, folded with lookback params/offsets), floored for H1
+    # at the O5 VOL_SHOCK history and topped with the truncation margin. On the current
+    # arsenal the result must reproduce the exact values the hand-maintained static map
+    # carried — and only those timeframes.
+    limits = _derive_fetch_limits(assemble_weapons())
+
+    assert {tf.value: limits[tf] for tf in limits} == {
+        "3m": 31,
+        "5m": 45,
+        "15m": 105,
+        "1h": 269,
+        "4h": 55,
+    }
+    # H1 is always present (the O5 classifier needs it even if no weapon requires H1).
+    assert Timeframe.H1 in limits
+
+
+# ── per-tick deadline consumption (was a decorative TickContext field) ──
+
+
+def test_deadline_reached_skips_all_symbols_and_surfaces_them() -> None:
+    pipeline = _pipeline(
+        fake_source(),
+        fake_firing_assembly(side=Side.LONG),
+        _config(("BTCUSDT", "ETHUSDT")),
+        monotonic=lambda: 100.0,  # already past the 21.0 deadline
+        max_concurrency=1,
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    assert report.outcomes == ()
+    assert report.symbols_scanned == 0
+    assert report.deadline_skipped == ("BTCUSDT", "ETHUSDT")
+
+
+def test_deadline_partial_scans_until_budget_then_skips_the_rest() -> None:
+    calls = {"n": 0}
+
+    def monotonic() -> float:
+        calls["n"] += 1
+        # First admitted symbol is under budget; every later symbol is over it.
+        return 0.0 if calls["n"] == 1 else 100.0
+
+    pipeline = _pipeline(
+        fake_source(),
+        fake_firing_assembly(side=Side.LONG),
+        _config(("BTCUSDT", "ETHUSDT")),
+        monotonic=monotonic,
+        max_concurrency=1,
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    assert report.symbols_scanned == 1
+    assert len(report.deadline_skipped) == 1
+    scanned = {outcome.symbol for outcome in report.outcomes}
+    assert scanned | set(report.deadline_skipped) == {"BTCUSDT", "ETHUSDT"}
+
+
+# ── per-weapon failure isolation (one detector exception must not kill the symbol) ──
+
+
+def test_one_weapon_exception_is_isolated_and_surfaced_not_symbol_fatal() -> None:
+    # fake_mixed_assembly = one firing weapon + one weapon whose detector raises. The
+    # raising weapon must abstain (fail-closed) and surface its error, while the firing
+    # weapon still produces its candidate; the symbol itself is never aborted.
+    pipeline = _pipeline(fake_source(), fake_mixed_assembly(), _config())
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error is None  # symbol not aborted by the raising weapon
+    assert outcome.candidate_opinions == 1  # firing weapon still evaluated
+    assert outcome.deferred == 1  # its unsatisfiable anchor DEFERs
+    assert {sid for sid, _ in outcome.weapon_errors} == {"boom_strat"}
+    assert "RuntimeError" in outcome.weapon_errors[0][1]
+    # ScanReport flattens weapon errors to (symbol, strategy_id, error).
+    assert report.weapon_errors == (
+        ("BTCUSDT", "boom_strat", outcome.weapon_errors[0][1]),
+    )
+
+
+# ── per-symbol failure isolation ──
+
+
+def test_one_symbol_failure_is_isolated_from_the_rest() -> None:
+    source = BinancePublicRestSource(
+        transport=FakeScanTransport(raise_on_symbol_path=("ETH", PREMIUM_INDEX_PATH))
+    )
+    pipeline = _pipeline(
+        source, fake_firing_assembly(side=Side.LONG), _config(("BTCUSDT", "ETHUSDT")), max_concurrency=1
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    assert report.symbols_scanned == 2
+    assert report.failed_symbols == 1
+    by_symbol = {outcome.symbol: outcome for outcome in report.outcomes}
+    assert by_symbol["BTCUSDT"].error is None
+    assert by_symbol["BTCUSDT"].candidate_opinions == 1
+    assert by_symbol["ETHUSDT"].error is not None
+    assert "ConnectionError" in by_symbol["ETHUSDT"].error
+
+
+# ── cooldown (429) retry consumption ──
+
+
+def test_cooldown_exhaustion_records_error_and_sleeps() -> None:
+    source = BinancePublicRestSource(
+        transport=FakeScanTransport(cooldown_paths=frozenset({PREMIUM_INDEX_PATH}))
+    )
+    sleep = RecordingSleep()
+    pipeline = _pipeline(
+        source,
+        fake_firing_assembly(side=Side.LONG),
+        _config(),
+        retry_policy=CooldownRetryPolicy(base_seconds=0.01, cap_seconds=0.01, max_attempts=2),
+        sleep=sleep,
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error is not None
+    assert outcome.error.startswith("cooldown_exhausted:http_429")
+    assert len(sleep.waits) == 1  # one retry consumed the pure policy verdict
+
+
+class _CooldownOnceTransport:
+    """Return HTTP 429 for ``cooldown_path`` on the first hit, then delegate (200)."""
+
+    def __init__(self, inner: FakeScanTransport, cooldown_path: str) -> None:
+        self._inner = inner
+        self._cooldown_path = cooldown_path
+        self._fired = False
+        self.requests = inner.requests
+
+    def fetch(self, request):
+        if urlsplit(request.url).path == self._cooldown_path and not self._fired:
+            self._fired = True
+            self.requests.append(request)
+            return TransportResponse(429, "", (), BASE, RECEIVED_MONOTONIC)
+        return self._inner.fetch(request)
+
+
+def test_cooldown_retry_then_success() -> None:
+    source = BinancePublicRestSource(
+        transport=_CooldownOnceTransport(FakeScanTransport(), PREMIUM_INDEX_PATH)
+    )
+    sleep = RecordingSleep()
+    pipeline = _pipeline(
+        source,
+        fake_firing_assembly(side=Side.LONG),
+        _config(),
+        retry_policy=CooldownRetryPolicy(base_seconds=0.01, cap_seconds=0.01, max_attempts=3),
+        sleep=sleep,
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error is None
+    assert outcome.candidate_opinions == 1
+    assert outcome.deferred == 1
+    assert len(sleep.waits) == 1
+
+
+# ── runtime deadline fix (was `started`, immediate expiry) ──
+
+
+class _RecordingScan:
+    def __init__(self) -> None:
+        self.tick = None
+
+    async def run_scan(self, tick: TickContext) -> ScanReport:
+        self.tick = tick
+        return ScanReport(tick_id=tick.tick_id, outcomes=())
+
+
+def _run_once_and_capture(config: RuntimeConfig) -> TickContext:
+    async def exercise() -> TickContext:
+        boot = BootSpy()
+        scan = _RecordingScan()
+        controller = RuntimeController(
+            config=config,
+            boot=boot,
+            workers=WorkerSpy(boot.events),
+            scan=scan,
+            weapons=WEAPON_ASSEMBLY,
+        )
+        await controller.start()
+        await controller.run_once_scan()
+        await controller.stop("test")
+        return scan.tick
+
+    return asyncio.run(exercise())
+
+
+def test_run_once_scan_deadline_uses_default_timeout_not_start() -> None:
+    tick = _run_once_and_capture(_config())
+    assert tick.deadline_monotonic == tick.started_monotonic + DEFAULT_SCAN_TIMEOUT_SECONDS
+    assert tick.deadline_monotonic > tick.started_monotonic
+
+
+def test_run_once_scan_deadline_honors_configured_timeout() -> None:
+    tick = _run_once_and_capture(_config(tuning={APP_SCAN_TIMEOUT_KEY: 12.0}))
+    assert tick.deadline_monotonic == tick.started_monotonic + 12.0
+
+
+# ── scan cadence dial registration/coherence ──
+
+
+@pytest.mark.parametrize(
+    "key, default",
+    (
+        (APP_SCAN_INTERVAL_KEY, DEFAULT_SCAN_INTERVAL_SECONDS),
+        (APP_SCAN_TIMEOUT_KEY, DEFAULT_SCAN_TIMEOUT_SECONDS),
+    ),
+)
+def test_scan_dial_default_sits_within_registered_bounds(key, default) -> None:
+    lower, upper = NUMERIC_TUNING_BOUNDS[key]
+    assert lower < default <= upper
+
+
+def test_runtime_config_accepts_registered_scan_dials() -> None:
+    config = _config(
+        tuning={APP_SCAN_INTERVAL_KEY: 45.0, APP_SCAN_TIMEOUT_KEY: 25.0}
+    )
+    assert config.numeric_tuning[APP_SCAN_INTERVAL_KEY] == 45.0
+    assert config.numeric_tuning[APP_SCAN_TIMEOUT_KEY] == 25.0
+
+
+def test_out_of_bounds_scan_dial_is_rejected() -> None:
+    with pytest.raises(ValueError, match="outside registered bounds"):
+        _config(tuning={APP_SCAN_TIMEOUT_KEY: 9999.0})
