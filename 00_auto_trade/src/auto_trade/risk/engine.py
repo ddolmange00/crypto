@@ -25,6 +25,7 @@ from auto_trade.risk.models import (
 from auto_trade.risk.units import quantity_from_risk, risk_from_quantity, risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
+from auto_trade.scenario.models import LegRole
 
 
 def _deny(*reasons: str) -> RiskDecision:
@@ -108,6 +109,45 @@ def evaluate_entry_intent(
         for reservation in portfolio.reservations
     ):
         reasons.append("intent_already_reserved")
+    # Setup dedup — port of V2 duplicate_position_guard
+    # (trade/risk/duplicate_position_guard.py:84-109 side-agnostic same-symbol blocker +
+    # :158-199 scale-in carve-out, which only exempts a *same-side parent*). A LEG1 is the
+    # primary, independent entry of a setup: if the symbol already carries an open position
+    # (any side) or a foreign-scenario active reservation, this is a second *independent*
+    # setup stacking on one symbol (portfolio heat alone would otherwise permit ~6 stacks)
+    # — deny. A same-group reservation is this setup's own other leg, so it is exempt (the
+    # group carve-out). LEG2/ADD are planned follow-on legs, but the follow-on role alone
+    # is not a licence to stack: they are exempt only with own-setup attribution — a
+    # same-group active reservation, or a *same-direction* open position (V2 :187-198
+    # same-side parent). A LEG2/ADD with no parent, or one facing an opposite-direction
+    # position, is an independent stack wearing a follow-on role, so it is denied exactly
+    # like a LEG1 (V2 no_parent_position / opposite_side_open). The deny reason is
+    # auto-recorded as BindingTelemetry by the entry service (app/entry_service.py:143-150).
+    same_symbol_position = any(
+        position.symbol == intent.symbol for position in portfolio.positions
+    )
+    foreign_group_reservation = any(
+        reservation.symbol == intent.symbol
+        and reservation.group_id != intent.reservation_group_id
+        and reservation.state in active_reservation_states
+        for reservation in portfolio.reservations
+    )
+    if intent.leg_role is LegRole.LEG1:
+        if same_symbol_position or foreign_group_reservation:
+            reasons.append("symbol_position_exists")
+    else:
+        own_group_reservation = any(
+            reservation.symbol == intent.symbol
+            and reservation.group_id == intent.reservation_group_id
+            and reservation.state in active_reservation_states
+            for reservation in portfolio.reservations
+        )
+        same_side_parent_position = any(
+            position.symbol == intent.symbol and position.side is intent.side
+            for position in portfolio.positions
+        )
+        if not (own_group_reservation or same_side_parent_position):
+            reasons.append("symbol_position_exists")
     if portfolio.kill_entries:
         reasons.append("kill_entries")
     if intent.symbol not in portfolio.allowed_symbols:

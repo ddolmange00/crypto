@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState
+from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -48,6 +50,8 @@ from auto_trade.strategy.models import Side
 
 
 STATUS_ACTIVE = "active"
+INTENT_READY = "ready"
+INTENT_CONSUMED = "consumed"
 
 
 # ── frozen-contract codec (JSON, deterministic ordering for byte-stable round-trip) ──
@@ -283,6 +287,111 @@ def deserialize_runtime(encoded: str) -> LegRuntime:
     )
 
 
+# ── EntryIntent codec (durable intent outbox — byte-stable round-trip) ──
+
+
+def _cell_key_payload(cell_key: CellKey) -> dict:
+    return {
+        "strategy_id": cell_key.strategy_id,
+        "regime": cell_key.regime,
+        "side": cell_key.side.value,
+        "style": cell_key.style,
+    }
+
+
+def _cell_key_from(payload: dict) -> CellKey:
+    return CellKey(
+        strategy_id=payload["strategy_id"],
+        regime=payload["regime"],
+        side=Side(payload["side"]),
+        style=payload["style"],
+    )
+
+
+def _trigger_evidence_payload(evidence: TriggerEvidence) -> dict:
+    return {
+        "frame_id": evidence.frame_id,
+        "observed_at": evidence.observed_at.isoformat(),
+        "evidence_refs": list(evidence.evidence_refs),
+        "facts": dict(evidence.facts),
+    }
+
+
+def _trigger_evidence_from(payload: dict) -> TriggerEvidence:
+    return TriggerEvidence(
+        frame_id=payload["frame_id"],
+        observed_at=datetime.fromisoformat(payload["observed_at"]),
+        evidence_refs=tuple(payload["evidence_refs"]),
+        facts=payload["facts"],
+    )
+
+
+def _intent_payload(intent: EntryIntent) -> dict:
+    return {
+        "intent_id": intent.intent_id,
+        "payload_digest": intent.payload_digest,
+        "decision_id": intent.decision_id,
+        "scenario_id": intent.scenario_id,
+        "scenario_digest": intent.scenario_digest,
+        "thesis_id": intent.thesis_id,
+        "strategy_id": intent.strategy_id,
+        "blueprint_id": intent.blueprint_id,
+        "blueprint_version": intent.blueprint_version,
+        "scenario_frame_id": intent.scenario_frame_id,
+        "frame_id": intent.frame_id,
+        "symbol": intent.symbol,
+        "side": intent.side.value,
+        "style": intent.style,
+        "cell_key": _cell_key_payload(intent.cell_key),
+        "leg_id": intent.leg_id,
+        "leg_role": intent.leg_role.value,
+        "entry_band": _band_payload(intent.entry_band),
+        "trigger_evidence": _trigger_evidence_payload(intent.trigger_evidence),
+        "allocation_frac": intent.allocation_frac,
+        "reservation_group_id": intent.reservation_group_id,
+        "invalidation": _invalidation_payload(intent.invalidation),
+        "payoff": _payoff_payload(intent.payoff),
+        "created_at": intent.created_at.isoformat(),
+        "expires_at": intent.expires_at.isoformat(),
+    }
+
+
+def serialize_intent(intent: EntryIntent) -> str:
+    """Serialize an EntryIntent to deterministic JSON (byte-stable round-trip)."""
+    return json.dumps(_intent_payload(intent), sort_keys=True, separators=(",", ":"))
+
+
+def deserialize_intent(encoded: str) -> EntryIntent:
+    payload = json.loads(encoded)
+    return EntryIntent(
+        intent_id=payload["intent_id"],
+        payload_digest=payload["payload_digest"],
+        decision_id=payload["decision_id"],
+        scenario_id=payload["scenario_id"],
+        scenario_digest=payload["scenario_digest"],
+        thesis_id=payload["thesis_id"],
+        strategy_id=payload["strategy_id"],
+        blueprint_id=payload["blueprint_id"],
+        blueprint_version=payload["blueprint_version"],
+        scenario_frame_id=payload["scenario_frame_id"],
+        frame_id=payload["frame_id"],
+        symbol=payload["symbol"],
+        side=Side(payload["side"]),
+        style=payload["style"],
+        cell_key=_cell_key_from(payload["cell_key"]),
+        leg_id=payload["leg_id"],
+        leg_role=LegRole(payload["leg_role"]),
+        entry_band=_band_from(payload["entry_band"]),
+        trigger_evidence=_trigger_evidence_from(payload["trigger_evidence"]),
+        allocation_frac=payload["allocation_frac"],
+        reservation_group_id=payload["reservation_group_id"],
+        invalidation=_invalidation_from(payload["invalidation"]),
+        payoff=_payoff_from(payload["payoff"]),
+        created_at=datetime.fromisoformat(payload["created_at"]),
+        expires_at=datetime.fromisoformat(payload["expires_at"]),
+    )
+
+
 # ── read-model rows ──
 
 
@@ -359,6 +468,12 @@ class SqliteScenarioStore:
                     revision INTEGER NOT NULL,
                     UNIQUE (scenario_id, leg_id),
                     FOREIGN KEY (scenario_id) REFERENCES scenarios(scenario_id)
+                );
+                CREATE TABLE IF NOT EXISTS intents (
+                    intent_id TEXT PRIMARY KEY,
+                    intent_json TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    created_at TEXT NOT NULL
                 );
                 """
             )
@@ -490,6 +605,7 @@ class SqliteScenarioStore:
         runtime: LegRuntime,
         *,
         expected_revision: int,
+        intent: Optional[EntryIntent] = None,
     ) -> bool:
         """Compare-and-swap the leg runtime forward by exactly one revision.
 
@@ -498,6 +614,18 @@ class SqliteScenarioStore:
         A concurrent frame that already advanced the row loses the CAS (rowcount 0 →
         returns False), and re-reads next tick — at-least-once safe, no divergent
         second payload. Enforces the +1 monotonic contract (reduce_leg advances by one).
+
+        Durable intent handoff (I-3c): when ``intent`` is supplied (an INTENT_EMITTED
+        transition), it is written to the ``intents`` outbox READY **inside the same
+        transaction as the CAS** — so a landed CAS atomically persists the intent, and a
+        lost CAS writes nothing (the crash between CAS-commit and consumption that
+        watch.py flagged can no longer drop an emitted intent). ``INSERT OR IGNORE`` on
+        the ``intent_id`` PK keeps the write idempotent under at-least-once replay: a
+        conflicting row is tolerated **only when its payload_digest matches** the emitting
+        intent. A same-``intent_id`` row carrying a *different* payload_digest is a
+        crash-replay divergence (the outbox already holds a different payload for this
+        logical key), so the write raises and the transaction rolls back — including the
+        CAS — restoring the "a landed CAS means *this* payload was recorded" contract.
         """
         if runtime.revision != expected_revision + 1:
             raise ValueError(
@@ -505,6 +633,10 @@ class SqliteScenarioStore:
             )
         if runtime.scenario_id != scenario_id or runtime.leg_id != leg_id:
             raise ValueError("runtime identity does not match target leg")
+        if intent is not None and (
+            intent.scenario_id != scenario_id or intent.leg_id != leg_id
+        ):
+            raise ValueError("intent does not belong to the advancing leg")
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -521,6 +653,77 @@ class SqliteScenarioStore:
                     leg_id,
                     expected_revision,
                 ),
+            ).rowcount
+            if updated == 1 and intent is not None:
+                inserted = connection.execute(
+                    """
+                    INSERT OR IGNORE INTO intents (
+                        intent_id, intent_json, state, created_at
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        intent.intent_id,
+                        serialize_intent(intent),
+                        INTENT_READY,
+                        intent.created_at.isoformat(),
+                    ),
+                ).rowcount
+                if inserted == 0:
+                    existing_row = connection.execute(
+                        "SELECT intent_json FROM intents WHERE intent_id = ?",
+                        (intent.intent_id,),
+                    ).fetchone()
+                    existing_digest = deserialize_intent(
+                        existing_row["intent_json"]
+                    ).payload_digest
+                    if existing_digest != intent.payload_digest:
+                        raise ValueError(
+                            "intent outbox payload digest conflict for intent_id="
+                            f"{intent.intent_id}: stored={existing_digest} "
+                            f"emitting={intent.payload_digest}"
+                        )
+            connection.execute("COMMIT")
+            return updated == 1
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def read_ready_intents(self) -> Tuple[EntryIntent, ...]:
+        """Return the durable outbox intents still awaiting consumption (READY).
+
+        Ordered by ``created_at`` then ``intent_id`` so the order lane consumes emitted
+        intents in a stable, oldest-first sequence.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT intent_json
+                FROM intents
+                WHERE state = ?
+                ORDER BY created_at, intent_id
+                """,
+                (INTENT_READY,),
+            ).fetchall()
+        return tuple(deserialize_intent(row["intent_json"]) for row in rows)
+
+    def mark_consumed(self, intent_id: str) -> bool:
+        """Compare-and-swap one outbox intent READY → CONSUMED.
+
+        Returns True only when a READY row transitioned (exactly-once consumption); a
+        second call, or a missing/already-consumed intent, returns False.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = connection.execute(
+                """
+                UPDATE intents
+                SET state = ?
+                WHERE intent_id = ? AND state = ?
+                """,
+                (INTENT_CONSUMED, intent_id, INTENT_READY),
             ).rowcount
             connection.execute("COMMIT")
             return updated == 1
@@ -566,11 +769,15 @@ class SqliteScenarioStore:
 
 
 __all__ = [
+    "INTENT_CONSUMED",
+    "INTENT_READY",
     "SqliteScenarioStore",
     "StoredLeg",
     "StoredScenario",
     "deserialize_candidate",
+    "deserialize_intent",
     "deserialize_runtime",
     "serialize_candidate",
+    "serialize_intent",
     "serialize_runtime",
 ]

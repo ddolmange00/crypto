@@ -24,12 +24,19 @@ from __future__ import annotations
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
-from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
+from auto_trade.observe.models import (
+    BookLevel,
+    CandleBar,
+    OrderBookSnapshot,
+    Timeframe,
+    timeframe_seconds,
+)
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.sources.base import (
     COOLDOWN_STATUS_CODES,
@@ -45,6 +52,8 @@ SOURCE_NAME = "binance_usdm_public_rest"
 PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
 OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
 KLINES_PATH = "/fapi/v1/klines"
+BOOK_TICKER_PATH = "/fapi/v1/ticker/bookTicker"
+DEPTH_PATH = "/fapi/v1/depth"
 GLOBAL_LSR_PATH = "/futures/data/globalLongShortAccountRatio"
 TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
@@ -112,6 +121,14 @@ _KLINE_PRICE_FIELDS = (
 _PREMIUM_FIELD_KEYS = (
     ("mark_price", "markPrice"),
     ("funding_rate", "lastFundingRate"),
+)
+# Top-of-book wire keys for /fapi/v1/ticker/bookTicker (single-symbol object):
+# string bidPrice/bidQty/askPrice/askQty plus a ms ``time`` (Binance USD-M docs).
+_BOOK_TICKER_FIELD_KEYS = (
+    ("bid_price", "bidPrice"),
+    ("bid_quantity", "bidQty"),
+    ("ask_price", "askPrice"),
+    ("ask_quantity", "askQty"),
 )
 # Legacy default sampling window for both positioning-ratio endpoints
 # (binance_live_client.py:504,632).
@@ -343,6 +360,107 @@ def klines_to_candles(
     return tuple(candles)
 
 
+@dataclass(frozen=True)
+class BookTickerQuote:
+    """Parsed top-of-book quote from ``/fapi/v1/ticker/bookTicker`` (public GET).
+
+    Fail-closed like the candle converter: a non-finite/non-positive price, a
+    negative size, or a crossed book is a corrupt quote, not a tradable touch —
+    ``__post_init__`` raises rather than let it reach the feasibility producer.
+    """
+
+    symbol: str
+    bid_price: float
+    bid_quantity: float
+    ask_price: float
+    ask_quantity: float
+    event_time: datetime
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "symbol", self.symbol.strip().upper())
+        if not self.symbol:
+            raise ValueError("book ticker symbol must be non-empty")
+        for name in ("bid_price", "ask_price"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"book ticker {name} must be finite and positive")
+        for name in ("bid_quantity", "ask_quantity"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"book ticker {name} must be finite and non-negative")
+        if self.bid_price >= self.ask_price:
+            raise ValueError("book ticker is crossed (bid >= ask)")
+        if self.event_time.tzinfo is None or self.event_time.utcoffset() is None:
+            raise ValueError("book ticker event_time must be timezone-aware")
+
+
+def book_ticker_from_payload(payload: Mapping[str, object]) -> BookTickerQuote:
+    """Convert a single-symbol bookTicker object into a :class:`BookTickerQuote`.
+
+    Every missing key, non-finite value, or invalid/seconds-scale timestamp raises
+    ``ValueError`` — the same fail-closed stance as ``klines_to_candles``.
+    """
+    symbol = payload.get("symbol")
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError("book ticker payload missing symbol")
+    values = {}
+    for name, key in _BOOK_TICKER_FIELD_KEYS:
+        if key not in payload:
+            raise ValueError(f"book ticker payload missing {key}")
+        parsed = _parse_finite(payload[key])
+        if parsed is None:
+            raise ValueError(f"book ticker {key} is non-finite")
+        values[name] = parsed
+    event_time, ts_errors = _parse_epoch_ms(payload.get("time"))
+    if event_time is None:
+        raise ValueError(f"book ticker timestamp invalid: {ts_errors[0]}")
+    return BookTickerQuote(symbol=symbol, event_time=event_time, **values)
+
+
+def _depth_levels(rows: object, side_name: str) -> Tuple[BookLevel, ...]:
+    """Convert raw ``[price, qty]`` depth rows into ordered :class:`BookLevel`s.
+
+    Zero/negative sizes are skipped (REST snapshots return only positive aggregated
+    levels; the diff-stream delete-on-zero semantics do not apply here — mirrors
+    LocalOrderBook.apply_snapshot). Malformed rows or non-finite numbers fail closed.
+    """
+    if not isinstance(rows, list):
+        raise ValueError(f"depth {side_name} must be an array")
+    levels: List[BookLevel] = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            raise ValueError(f"malformed depth {side_name} row")
+        price = _parse_finite(row[0])
+        quantity = _parse_finite(row[1])
+        if price is None or quantity is None:
+            raise ValueError(f"non-finite depth {side_name} level")
+        if quantity <= 0:
+            continue
+        levels.append(BookLevel(price=price, quantity=quantity))
+    return tuple(levels)
+
+
+def depth_to_book(payload: Mapping[str, object]) -> OrderBookSnapshot:
+    """Convert a ``/fapi/v1/depth`` object into a closed :class:`OrderBookSnapshot`.
+
+    ``OrderBookSnapshot.__post_init__`` enforces strictly monotone, non-crossed
+    levels, so a corrupt or crossed wire book raises rather than parsing into a
+    tradable structure. ``lastUpdateId`` must be a non-negative integer.
+    """
+    last_update_id = payload.get("lastUpdateId")
+    if (
+        not isinstance(last_update_id, int)
+        or isinstance(last_update_id, bool)
+        or last_update_id < 0
+    ):
+        raise ValueError("depth payload missing a valid lastUpdateId")
+    return OrderBookSnapshot(
+        last_update_id=last_update_id,
+        bids=_depth_levels(payload.get("bids"), "bids"),
+        asks=_depth_levels(payload.get("asks"), "asks"),
+    )
+
+
 class BinancePublicRestSource:
     """Assemble ``Observed[float]`` core fields from injected public GET responses.
 
@@ -543,6 +661,40 @@ class BinancePublicRestSource:
                 f"klines fetch failed for {symbol} {timeframe.value}: {reason}"
             )
         return klines_to_candles(payload, timeframe=timeframe)
+
+    def book_ticker(self, symbol: str) -> BookTickerQuote:
+        """Fetch the public top-of-book quote for ``symbol`` -> BookTickerQuote.
+
+        The pure ``book_ticker_from_payload`` converter owns per-field fail-closed
+        grading; this method owns the allowlisted GET + whole-response failure. HTTP
+        429/418 raises :class:`CooldownRequired` before parsing; a non-200/empty
+        payload raises ``ValueError`` (same fail-closed stance as ``klines``).
+        """
+        _validate_symbol(symbol)
+        response = self._request(BOOK_TICKER_PATH, {"symbol": symbol})
+        payload, failure = self._decode(response, dict)
+        if failure is not None:
+            reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
+            raise ValueError(f"book ticker fetch failed for {symbol}: {reason}")
+        return book_ticker_from_payload(payload)
+
+    def depth(self, symbol: str, limit: int) -> OrderBookSnapshot:
+        """Fetch the public order-book depth for ``symbol`` -> OrderBookSnapshot.
+
+        The pure ``depth_to_book`` converter owns level parsing and the closed-book
+        invariants; this method owns only the allowlisted GET + fail-closed handling
+        of a whole-response failure. HTTP 429/418 raises :class:`CooldownRequired`
+        before any parsing.
+        """
+        _validate_symbol(symbol)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("depth limit must be a positive integer")
+        response = self._request(DEPTH_PATH, {"symbol": symbol, "limit": limit})
+        payload, failure = self._decode(response, dict)
+        if failure is not None:
+            reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
+            raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+        return depth_to_book(payload)
 
     # -- internals -----------------------------------------------------------
 
@@ -765,9 +917,11 @@ class BinancePublicRestSource:
 
 
 __all__ = [
+    "BOOK_TICKER_PATH",
     "CORE_FIELD_NAMES",
     "CROWD_TOP_DIVERGENCE_FIELD",
     "CROWD_TOP_DIVERGENCE_Z_FIELD",
+    "DEPTH_PATH",
     "GLOBAL_LSR_PATH",
     "KLINES_PATH",
     "OPEN_INTEREST_PATH",
@@ -778,5 +932,8 @@ __all__ = [
     "TOP_LSR_PATH",
     "WEAPON_OWNED_FRESHNESS_FIELDS",
     "BinancePublicRestSource",
+    "BookTickerQuote",
+    "book_ticker_from_payload",
+    "depth_to_book",
     "klines_to_candles",
 ]

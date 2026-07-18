@@ -1066,3 +1066,123 @@ def test_derived_methods_reject_malformed_symbol_before_any_request(method_name)
     with pytest.raises(ValueError):
         getattr(source, method_name)("btcusdt")
     assert transport.requests == []
+
+
+# ── bookTicker / depth fetchers (I-3c feasibility inputs) ────────────────────
+
+from auto_trade.observe.models import BookLevel, OrderBookSnapshot  # noqa: E402
+from auto_trade.observe.sources.binance_rest import (  # noqa: E402
+    BOOK_TICKER_PATH,
+    DEPTH_PATH,
+    BookTickerQuote,
+    book_ticker_from_payload,
+    depth_to_book,
+)
+
+_BOOK_TICKER_MS = 1784319146000
+_BOOK_TICKER_BODY = json.dumps(
+    {
+        "symbol": "BTCUSDT",
+        "bidPrice": "99.90",
+        "bidQty": "5.0",
+        "askPrice": "100.10",
+        "askQty": "7.0",
+        "time": _BOOK_TICKER_MS,
+        "lastUpdateId": 123,
+    }
+)
+_DEPTH_BODY = json.dumps(
+    {
+        "lastUpdateId": 456,
+        "E": _BOOK_TICKER_MS,
+        "T": _BOOK_TICKER_MS,
+        "bids": [["99.90", "5.0"], ["99.80", "3.0"]],
+        "asks": [["100.10", "7.0"], ["100.20", "4.0"]],
+    }
+)
+
+
+def test_book_ticker_parses_touch_and_is_non_crossed() -> None:
+    transport = RecordingTransport({BOOK_TICKER_PATH: _response(_BOOK_TICKER_BODY)})
+    source = BinancePublicRestSource(transport=transport)
+
+    quote = source.book_ticker("BTCUSDT")
+
+    assert isinstance(quote, BookTickerQuote)
+    assert quote.symbol == "BTCUSDT"
+    assert quote.bid_price == pytest.approx(99.90)
+    assert quote.ask_price == pytest.approx(100.10)
+    assert quote.bid_quantity == pytest.approx(5.0)
+    assert quote.ask_quantity == pytest.approx(7.0)
+    assert quote.event_time == datetime.fromtimestamp(
+        _BOOK_TICKER_MS / 1000.0, tz=timezone.utc
+    )
+
+
+def test_book_ticker_rejects_crossed_wire_book() -> None:
+    with pytest.raises(ValueError):
+        book_ticker_from_payload(
+            {
+                "symbol": "BTCUSDT",
+                "bidPrice": "101.0",
+                "bidQty": "1.0",
+                "askPrice": "100.0",
+                "askQty": "1.0",
+                "time": _BOOK_TICKER_MS,
+            }
+        )
+
+
+def test_book_ticker_missing_key_fails_closed() -> None:
+    with pytest.raises(ValueError):
+        book_ticker_from_payload(
+            {"symbol": "BTCUSDT", "bidPrice": "100.0", "time": _BOOK_TICKER_MS}
+        )
+
+
+def test_book_ticker_http_error_raises_value_error() -> None:
+    transport = RecordingTransport(
+        {BOOK_TICKER_PATH: _response("", status=500)}
+    )
+    source = BinancePublicRestSource(transport=transport)
+    with pytest.raises(ValueError):
+        source.book_ticker("BTCUSDT")
+
+
+def test_depth_parses_into_ordered_non_crossed_snapshot() -> None:
+    transport = RecordingTransport({DEPTH_PATH: _response(_DEPTH_BODY)})
+    source = BinancePublicRestSource(transport=transport)
+
+    book = source.depth("BTCUSDT", 10)
+
+    assert isinstance(book, OrderBookSnapshot)
+    assert book.last_update_id == 456
+    assert book.bids[0] == BookLevel(99.90, 5.0)
+    assert book.asks[0] == BookLevel(100.10, 7.0)
+    # Best bid strictly below best ask (non-crossed invariant enforced by the model).
+    assert book.bids[0].price < book.asks[0].price
+
+
+def test_depth_skips_zero_size_levels() -> None:
+    book = depth_to_book(
+        {
+            "lastUpdateId": 1,
+            "bids": [["99.9", "5.0"], ["99.8", "0"]],
+            "asks": [["100.1", "7.0"]],
+        }
+    )
+    assert len(book.bids) == 1
+    assert book.bids[0] == BookLevel(99.9, 5.0)
+
+
+def test_depth_rejects_missing_last_update_id() -> None:
+    with pytest.raises(ValueError):
+        depth_to_book({"bids": [["99.9", "5.0"]], "asks": [["100.1", "7.0"]]})
+
+
+def test_depth_rejects_non_positive_limit() -> None:
+    transport = RecordingTransport({DEPTH_PATH: _response(_DEPTH_BODY)})
+    source = BinancePublicRestSource(transport=transport)
+    with pytest.raises(ValueError):
+        source.depth("BTCUSDT", 0)
+    assert transport.requests == []

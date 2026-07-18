@@ -18,6 +18,7 @@ from auto_trade.risk.models import (
 )
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
+from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
 
@@ -35,6 +36,24 @@ def _intent():
         decision_id="decision-1",
         cell_key=_cell_key(),
     )
+
+
+def _add_intent():
+    """A LEG1 intent re-roled to a follow-on ADD leg (same setup identity/allocation).
+
+    ADD/LEG2 are exempt from the same-symbol setup dedup *only with own-setup
+    attribution* (a same-side parent position or a same-group reservation), so this is
+    the canonical intent for exercising min-combine against same-side same-symbol
+    exposure.
+    """
+    base = replace(_intent(), leg_role=LegRole.ADD)
+    return replace(base, payload_digest=expected_entry_intent_payload_digest(base))
+
+
+def _leg2_intent():
+    """A LEG1 intent re-roled to a follow-on LEG2 leg (same setup identity)."""
+    base = replace(_intent(), leg_role=LegRole.LEG2)
+    return replace(base, payload_digest=expected_entry_intent_payload_digest(base))
 
 
 def _edge(**overrides):
@@ -475,7 +494,7 @@ def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
         max_cluster_heat_fraction=0.04,
     )
     decision = evaluate_entry_intent(
-        _intent(),
+        _add_intent(),
         _edge(),
         _feasibility(),
         _portfolio(positions=(existing,)),
@@ -519,7 +538,7 @@ def test_symbol_notional_cap_subtracts_open_and_reserved_same_symbol_exposure():
         expires_at=NOW + timedelta(minutes=5),
     )
     decision = evaluate_entry_intent(
-        _intent(),
+        _add_intent(),
         _edge(),
         _feasibility(),
         _portfolio(positions=(existing,), reservations=(pending,)),
@@ -546,7 +565,7 @@ def test_venue_bracket_cap_subtracts_existing_same_symbol_exposure():
         "btc-beta",
     )
     decision = evaluate_entry_intent(
-        _intent(),
+        _add_intent(),
         _edge(),
         _feasibility(),
         _portfolio(positions=(existing,)),
@@ -572,3 +591,239 @@ def test_unknown_candidate_correlation_cluster_fails_closed() -> None:
     )
     assert not decision.allowed
     assert "correlation_cluster_unknown" in decision.reasons
+
+
+def test_open_same_symbol_position_denies_a_new_primary_entry():
+    existing = PositionRisk(
+        "position-1", "BTCUSDT", Side.LONG, 1.0, 100.0, 100.0, 99.0, 10, "btc-beta"
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(existing,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "symbol_position_exists" in decision.reasons
+
+
+def test_add_leg_is_exempt_from_the_same_symbol_setup_dedup():
+    existing = PositionRisk(
+        "position-1", "BTCUSDT", Side.LONG, 1.0, 100.0, 100.0, 99.0, 10, "btc-beta"
+    )
+    decision = evaluate_entry_intent(
+        _add_intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(existing,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    assert "symbol_position_exists" not in decision.reasons
+
+
+def test_leg2_follow_on_is_exempt_even_when_leg1_already_filled():
+    # V2 leg2 carve-out parity: a planned second leg adding to the *same* setup must
+    # not be deduped against its own leg1 position (the ladder deepens after leg1 fills).
+    filled_leg1 = PositionRisk(
+        "position-1", "BTCUSDT", Side.LONG, 1.0, 100.0, 100.0, 99.0, 10, "btc-beta"
+    )
+    base = replace(_intent(), leg_role=LegRole.LEG2)
+    leg2 = replace(base, payload_digest=expected_entry_intent_payload_digest(base))
+    decision = evaluate_entry_intent(
+        leg2,
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(filled_leg1,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    assert "symbol_position_exists" not in decision.reasons
+
+
+def test_open_position_on_a_different_symbol_does_not_dedup():
+    other = PositionRisk(
+        "position-1", "ETHUSDT", Side.LONG, 1.0, 100.0, 100.0, 99.0, 10, "eth-beta"
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(
+            positions=(other,),
+            correlation_clusters={"BTCUSDT": "btc-beta", "ETHUSDT": "eth-beta"},
+        ),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    assert "symbol_position_exists" not in decision.reasons
+
+
+def test_foreign_scenario_reservation_alone_denies_a_new_primary_entry():
+    foreign = RiskReservation(
+        reservation_id="foreign-btc",
+        group_id="reserve-other-scenario",
+        intent_id="other-intent",
+        intent_payload_digest="other-digest",
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=10.0,
+        notional=500.0,
+        initial_margin=50.0,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(minutes=1),
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(reservations=(foreign,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "symbol_position_exists" in decision.reasons
+
+
+def test_opposite_side_same_symbol_position_denies_a_primary_leg1():
+    # The LEG1 same-symbol blocker is side-agnostic (V2 duplicate_position_guard.py:104-107
+    # matches on symbol + qty > 0 only): a SHORT already open on BTCUSDT still blocks a
+    # fresh LONG LEG1 from stacking on the same symbol.
+    opposite = PositionRisk(
+        "position-1", "BTCUSDT", Side.SHORT, 1.0, 100.0, 100.0, 101.0, 10, "btc-beta"
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(opposite,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "symbol_position_exists" in decision.reasons
+
+
+def _own_group_reservation():
+    return RiskReservation(
+        reservation_id="own-group-reservation",
+        group_id="reserve-scenario-1",
+        intent_id="own-group-intent",
+        intent_payload_digest="own-group-digest",
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=10.0,
+        notional=500.0,
+        initial_margin=50.0,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(minutes=1),
+        expires_at=NOW + timedelta(minutes=5),
+        group_risk_cap_cash=100.0,
+    )
+
+
+def test_same_group_reservation_does_not_block_a_primary_leg1():
+    # A same reservation_group_id active reservation is this setup's own other leg, so the
+    # LEG1 dedup exempts it (only a *foreign*-group same-symbol reservation blocks). This
+    # is the group carve-out branch: reserve-scenario-1 == the intent's group.
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(reservations=(_own_group_reservation(),)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    assert "symbol_position_exists" not in decision.reasons
+
+
+def test_leg2_facing_an_opposite_direction_position_is_denied_like_a_stack():
+    # grok reproduction: a LEG2 LONG must NOT be waved through onto an existing SHORT on
+    # the same symbol. The follow-on role alone is not own-setup attribution — with no
+    # same-side parent and no same-group reservation this is an independent stack (V2
+    # duplicate_position_guard.py:194 opposite_side_open).
+    opposite = PositionRisk(
+        "position-1", "BTCUSDT", Side.SHORT, 1.0, 100.0, 100.0, 101.0, 10, "btc-beta"
+    )
+    decision = evaluate_entry_intent(
+        _leg2_intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(opposite,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "symbol_position_exists" in decision.reasons
+
+
+def test_leg2_with_a_same_side_parent_position_is_exempt():
+    # Normal scale-in: a same-direction open position is own-setup attribution (V2
+    # duplicate_position_guard.py:196 scale_in_leg2_same_side), so the LEG2 add is allowed.
+    parent = PositionRisk(
+        "position-1", "BTCUSDT", Side.LONG, 1.0, 100.0, 100.0, 99.0, 10, "btc-beta"
+    )
+    decision = evaluate_entry_intent(
+        _leg2_intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(parent,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    assert "symbol_position_exists" not in decision.reasons
+
+
+def test_leg2_with_a_same_group_reservation_is_exempt():
+    # The setup's own other leg (same reservation_group_id) is own-setup attribution, so a
+    # LEG2 is not deduped against it even before any position of this setup is open.
+    decision = evaluate_entry_intent(
+        _leg2_intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(reservations=(_own_group_reservation(),)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    assert "symbol_position_exists" not in decision.reasons
+
+
+def test_a_parentless_leg2_is_denied_like_a_primary_entry():
+    # No same-side parent and no same-group reservation -> the LEG2 has no setup to add to,
+    # so it is treated exactly like a new primary entry (V2 no_parent_position).
+    decision = evaluate_entry_intent(
+        _leg2_intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "symbol_position_exists" in decision.reasons

@@ -18,10 +18,12 @@ Boundary (I-3b): the tick stops at returning the intent list. ``prepare`` / 06 r
 execution are the I-3c order lane — this module never touches them. Re-arm cap release is
 also I-3c+ (no ARMED re-entry exists in the current state machine — researcher confirmed).
 
-Handoff durability (I-3c obligation): the INTENT_EMITTED leg CAS commit and the caller's
-consumption of the returned intent are NOT atomic — a crash between them loses the intent
-(fail-closed: a missed entry, never a duplicate), so I-3c must supply a durable consumption
-seam (an outbox, or re-derivation from the INTENT_EMITTED leg state) before the order lane.
+Handoff durability (I-3c, satisfied): the INTENT_EMITTED leg CAS and the intent outbox
+write now land in ONE transaction (``apply_leg_event(..., intent=...)``), so a landed CAS
+atomically persists the intent READY and a lost CAS persists nothing. The returned list is
+a same-tick convenience mirror; the crash-safe seam for the order lane is the durable
+outbox (``read_ready_intents`` / ``mark_consumed`` CAS). Issuing the order itself (prepare/
+06 risk/07 execution) remains the I-3c-2 orchestrator's job, not this tick's.
 """
 
 from __future__ import annotations
@@ -162,21 +164,31 @@ def run_scenario_watch_tick(
                     continue
 
                 # EVENT and INTENT both carry a lifecycle event: reduce then CAS-advance.
+                # An INTENT_EMITTED transition also hands its intent to apply_leg_event so
+                # the durable outbox row is written in the SAME transaction as the CAS
+                # (atomic handoff — see below).
                 new_runtime = reduce_leg(stored_leg.runtime, result.event)
+                emitted_intent = (
+                    result.intent if result.action is WatchAction.INTENT else None
+                )
                 applied = store.apply_leg_event(
                     stored.candidate.scenario_id,
                     stored_leg.leg_id,
                     new_runtime,
                     expected_revision=stored_leg.runtime.revision,
+                    intent=emitted_intent,
                 )
                 if not applied:
                     events_conflicted += 1
                     continue
                 events_applied += 1
-                if result.action is WatchAction.INTENT:
-                    # Emit only on a landed CAS (at-most-once per revision advance); the
-                    # I-3c order lane is idempotent on intent_id/payload_digest.
-                    intents.append(result.intent)
+                if emitted_intent is not None:
+                    # Emitted only on a landed CAS (at-most-once per revision advance) and
+                    # already durably persisted READY in the outbox by apply_leg_event; the
+                    # returned list mirrors the outbox for the same-tick caller, while the
+                    # I-3c order lane consumes it from read_ready_intents (crash-safe) and
+                    # is idempotent on intent_id/payload_digest.
+                    intents.append(emitted_intent)
             except Exception as exc:
                 leg_errors.append(
                     (

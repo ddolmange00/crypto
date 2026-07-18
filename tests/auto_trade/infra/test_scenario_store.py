@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.entry.idempotency import (
+    build_entry_intent,
+    expected_entry_intent_payload_digest,
+)
 from auto_trade.entry.lifecycle import (
     EntryEvent,
     EntryEventType,
@@ -21,16 +25,20 @@ from auto_trade.entry.lifecycle import (
     LegState,
     reduce_leg,
 )
+from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.infra import scenario_store as _store_mod
 from auto_trade.infra.scenario_store import (
     SqliteScenarioStore,
     StoredLeg,
     StoredScenario,
     deserialize_candidate,
+    deserialize_intent,
     deserialize_runtime,
     serialize_candidate,
+    serialize_intent,
     serialize_runtime,
 )
+from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -367,3 +375,209 @@ def test_active_scenarios_excludes_expired_without_reaping(tmp_path) -> None:
     store.write_candidate(candidate)
     # At/after expiry the scenario is not returned as active even before the reaper runs.
     assert store.active_scenarios(NOW + timedelta(hours=2)) == ()
+
+
+# ── durable intent outbox (I-3c) ──
+
+
+def _intent_for(candidate: ScenarioCandidate, leg_id: str = "leg-1") -> EntryIntent:
+    leg = next(item for item in candidate.legs if item.leg_id == leg_id)
+    evidence = TriggerEvidence(
+        frame_id=candidate.frame_id,
+        observed_at=candidate.created_at + timedelta(minutes=1),
+        evidence_refs=("vpvr_poc", "swing_low"),
+        facts={"reclaim": True, "rvol": 2.5, "levels": 3},
+    )
+    cell_key = CellKey(
+        strategy_id=candidate.strategy_id,
+        regime="trend",
+        side=candidate.side,
+        style=candidate.style,
+    )
+    return build_entry_intent(
+        candidate, leg, evidence, decision_id="dec-1", cell_key=cell_key
+    )
+
+
+def _approach(leg_id: str = "leg-1") -> EntryEvent:
+    return EntryEvent(
+        event_id=f"e-approach-{leg_id}",
+        scenario_id="scn-1",
+        leg_id=leg_id,
+        kind=EntryEventType.APPROACHED,
+        revision=1,
+        occurred_at=NOW + timedelta(minutes=1),
+    )
+
+
+def test_intent_round_trip_is_byte_identical_and_preserves_digest() -> None:
+    intent = _intent_for(_candidate())
+    encoded = serialize_intent(intent)
+    decoded = deserialize_intent(encoded)
+    assert decoded == intent
+    assert decoded.payload_digest == intent.payload_digest
+    # Deterministic ordering keeps the reconstructed intent byte-identical through the DB.
+    assert serialize_intent(decoded) == encoded
+
+
+def test_intent_payload_covers_every_dataclass_field() -> None:
+    # Coverage lock: every field of EntryIntent (and the nested CellKey / TriggerEvidence)
+    # must have a payload key, else a new defaulted field would silently round-trip to its
+    # default (quiet data loss).
+    intent = _intent_for(_candidate())
+    assert set(_store_mod._intent_payload(intent)) == {
+        f.name for f in fields(EntryIntent)
+    }
+    assert set(_store_mod._cell_key_payload(intent.cell_key)) == {
+        f.name for f in fields(CellKey)
+    }
+    assert set(_store_mod._trigger_evidence_payload(intent.trigger_evidence)) == {
+        f.name for f in fields(TriggerEvidence)
+    }
+
+
+def test_landed_cas_persists_the_intent_atomically(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", advanced, expected_revision=0, intent=intent
+    ) is True
+
+    ready = store.read_ready_intents()
+    assert len(ready) == 1
+    assert ready[0] == intent
+
+
+def test_lost_cas_writes_no_intent(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+
+    # An unrelated writer advances the leg to revision 1 first (no intent).
+    assert store.apply_leg_event("scn-1", "leg-1", advanced, expected_revision=0) is True
+    # The intent-carrying frame still expects revision 0 -> loses the CAS -> no outbox row.
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", advanced, expected_revision=0, intent=intent
+    ) is False
+    assert store.read_ready_intents() == ()
+
+
+def test_intent_must_belong_to_the_advancing_leg(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate, leg_id="leg-1")
+    leg2 = store.read_leg("scn-1", "leg-2")
+    advanced_leg2 = reduce_leg(leg2.runtime, _approach("leg-2"))
+
+    with pytest.raises(ValueError, match="belong"):
+        store.apply_leg_event(
+            "scn-1", "leg-2", advanced_leg2, expected_revision=0, intent=intent
+        )
+    # Failed transaction leaves no outbox row and no leg advance.
+    assert store.read_ready_intents() == ()
+    assert store.read_leg("scn-1", "leg-2").revision == 0
+
+
+def test_mark_consumed_is_an_exactly_once_cas(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    store.apply_leg_event("scn-1", "leg-1", advanced, expected_revision=0, intent=intent)
+
+    assert len(store.read_ready_intents()) == 1
+    assert store.mark_consumed(intent.intent_id) is True
+    assert store.read_ready_intents() == ()
+    # A second consume (or an unknown id) is a no-op CAS.
+    assert store.mark_consumed(intent.intent_id) is False
+    assert store.mark_consumed("entry-does-not-exist") is False
+
+
+def test_replayed_intent_insert_is_idempotent(tmp_path) -> None:
+    # A crash-recovery replay of the same emitted intent must not duplicate the outbox row
+    # (INSERT OR IGNORE on the intent_id PK). Simulated via a direct duplicate CAS lane by
+    # re-seeding the leg to revision 0 and re-applying the identical intent.
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", advanced, expected_revision=0, intent=intent
+    ) is True
+
+    connection = sqlite3.connect(tmp_path / "scenarios.db")
+    try:
+        connection.execute(
+            "UPDATE scenario_legs SET runtime_json = ?, revision = 0 "
+            "WHERE scenario_id = ? AND leg_id = ?",
+            (serialize_runtime(leg.runtime), "scn-1", "leg-1"),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", advanced, expected_revision=0, intent=intent
+    ) is True
+    assert len(store.read_ready_intents()) == 1
+
+
+def test_conflicting_payload_for_same_intent_id_raises_and_rolls_back_cas(tmp_path):
+    # Crash-replay defense: a same-intent_id row carrying a DIFFERENT payload_digest is a
+    # divergence. INSERT OR IGNORE would silently keep the stale row while the CAS lands,
+    # breaking the "a landed CAS means THIS payload was recorded" contract. The conflict
+    # must raise and roll the whole transaction back (CAS included).
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", advanced, expected_revision=0, intent=intent
+    ) is True
+
+    # Re-seed the leg to revision 0 so the CAS could land again on replay.
+    connection = sqlite3.connect(tmp_path / "scenarios.db")
+    try:
+        connection.execute(
+            "UPDATE scenario_legs SET runtime_json = ?, revision = 0 "
+            "WHERE scenario_id = ? AND leg_id = ?",
+            (serialize_runtime(leg.runtime), "scn-1", "leg-1"),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    # Same intent_id (logical key unchanged), different payload -> different digest.
+    forged = replace(intent, allocation_frac=intent.allocation_frac / 2)
+    forged = replace(
+        forged, payload_digest=expected_entry_intent_payload_digest(forged)
+    )
+    assert forged.intent_id == intent.intent_id
+    assert forged.payload_digest != intent.payload_digest
+
+    with pytest.raises(ValueError, match="payload digest conflict"):
+        store.apply_leg_event(
+            "scn-1", "leg-1", advanced, expected_revision=0, intent=forged
+        )
+
+    # Rollback: the CAS did not land (leg still at revision 0) and the outbox still holds
+    # only the original payload — the forged one never touched the store.
+    assert store.read_leg("scn-1", "leg-1").revision == 0
+    ready = store.read_ready_intents()
+    assert len(ready) == 1
+    assert ready[0] == intent
