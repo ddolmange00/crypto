@@ -377,6 +377,35 @@ def test_active_scenarios_excludes_expired_without_reaping(tmp_path) -> None:
     assert store.active_scenarios(NOW + timedelta(hours=2)) == ()
 
 
+def test_reap_expired_skips_scenarios_with_a_live_open_position(tmp_path) -> None:
+    # A scenario with a live shadow position (in protected_scenario_ids) must survive the TTL
+    # reaper even when expired: the exit/manage lanes still read its SL/TP/invalidation while
+    # the position is open. Its expired sibling with no open position is still reaped.
+    store = _store(tmp_path)
+    held = _candidate(
+        scenario_id="scn-held",
+        created_at=NOW - timedelta(hours=3),
+        ttl_hours=1.0,
+    )
+    orphan = _candidate(
+        scenario_id="scn-orphan",
+        symbol="ETHUSDT",
+        created_at=NOW - timedelta(hours=3),
+        ttl_hours=1.0,
+    )
+    store.write_candidate(held)
+    store.write_candidate(orphan)
+
+    reaped = store.reap_expired(NOW, protected_scenario_ids=frozenset({"scn-held"}))
+    assert reaped == 1
+
+    # Row survival is what the protection guarantees (active_scenarios still filters expired
+    # regardless of reaping): the protected scenario's rows remain readable for the exit/manage
+    # lanes, the unprotected orphan's rows are deleted.
+    assert store.read_leg("scn-held", "leg-1") is not None
+    assert store.read_leg("scn-orphan", "leg-1") is None
+
+
 # ── durable intent outbox (I-3c) ──
 
 

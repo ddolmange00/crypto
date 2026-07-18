@@ -281,6 +281,30 @@ def _trigger_fill_price(
     return candle.open if stop else trigger_price
 
 
+def _opened_through(order: ApprovedOrder, source: PublicTrade | PublicCandle) -> bool:
+    """True when a CANDLE opened already beyond this order's trigger (a gap-through open).
+
+    Only meaningful for candles (a point trade has no open/gap concept). Mirrors the
+    ``open_through`` branch of ``_trigger_fill_price``: the open is on the filled side of the
+    trigger, so the order would have filled at the open before any later intrabar print.
+    """
+    if not isinstance(source, PublicCandle):
+        return False
+    if order.order_kind is OrderKind.STOP_MARKET:
+        trigger_price = order.stop_price
+    elif order.order_kind is OrderKind.TAKE_PROFIT_MARKET:
+        trigger_price = order.take_profit_price
+    else:
+        return False
+    if trigger_price is None:
+        return False
+    sell_close = order.side is Side.SHORT
+    stop = order.order_kind is OrderKind.STOP_MARKET
+    triggers_below = (stop and sell_close) or (not stop and not sell_close)
+    open_price = source.candle.open
+    return open_price <= trigger_price if triggers_below else open_price >= trigger_price
+
+
 def _event_id(
     order: ApprovedOrder,
     source: PublicTrade | PublicCandle,
@@ -416,24 +440,31 @@ def simulate_protective_triggers(
     contract_orders = tuple(
         order for order in normalized if order.working_type is WorkingType.CONTRACT_PRICE
     )
-    if contract_orders:
+    if contract_orders and isinstance(source, PublicTrade):
+        # A point trade that predates ANY leg's activation is a stale-trade lookahead the
+        # caller must never feed (the exit lane drives candles, not trades); fail closed.
         activation_times = tuple(
             projection_by_id[order.client_order_id].last_observed_at
             for order in contract_orders
         )
-        if isinstance(source, PublicTrade):
-            if any(
-                activation is None or source.event_time < activation
-                for activation in activation_times
-            ):
-                raise ValueError("public trade predates protective order activation")
-        elif any(
-            activation is None or source.candle.open_time < activation
+        if any(
+            activation is None or source.event_time < activation
             for activation in activation_times
         ):
-            return tuple(events)
+            raise ValueError("public trade predates protective order activation")
     triggered = []
     for order in contract_orders:
+        # Per-leg activation gate (candles): a leg armed AFTER this candle opened was not live
+        # for the whole bar, so its price action cannot trigger it (lookahead). Excluding only
+        # THAT leg — rather than skipping the whole bracket (the old any()-guard bug) — lets an
+        # already-active sibling (e.g. the STOP) still fill on this candle; the inactive leg
+        # stays NEW for a later bar, and if an active leg does fill, the inactive leg is
+        # canceled below as the OCO sibling (so the recorded batch is still the complete active
+        # bracket the effect-store completeness contract requires — no assert change needed).
+        if isinstance(source, PublicCandle):
+            activation = projection_by_id[order.client_order_id].last_observed_at
+            if activation is None or source.candle.open_time < activation:
+                continue
         fill_price = _trigger_fill_price(order, source)
         if fill_price is not None:
             triggered.append((order, fill_price))
@@ -441,9 +472,26 @@ def simulate_protective_triggers(
         return tuple(events)
 
     position_side = identity[3] if identity is not None else None
+    # Physical intrabar ordering for a candle that triggers BOTH legs. Default is STOP-first
+    # (conservative — a within-bar TP cannot be proven to have printed before the stop, so we
+    # never credit a win we cannot order). EXCEPTION: a candle whose OPEN already gapped through
+    # the take-profit filled the TP at the open, before any intrabar stop could print — that TP
+    # wins physical priority. (A stop-side gap needs no special case: the STOP-first default
+    # already selects the stop, which fills at the gapped open via ``_trigger_fill_price``.)
+    tp_gapped_open = any(
+        order.order_kind is OrderKind.TAKE_PROFIT_MARKET and _opened_through(order, source)
+        for order, _ in triggered
+    )
+
+    def _selection_rank(order: ApprovedOrder) -> int:
+        is_stop = order.order_kind is OrderKind.STOP_MARKET
+        if tp_gapped_open:
+            return 1 if is_stop else 0
+        return 0 if is_stop else 1
+
     triggered.sort(
         key=lambda item: (
-            0 if item[0].order_kind is OrderKind.STOP_MARKET else 1,
+            _selection_rank(item[0]),
             item[1] if position_side is Side.LONG else -item[1],
             item[0].client_order_id,
         )

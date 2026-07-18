@@ -798,13 +798,22 @@ class SqliteScenarioStore:
         finally:
             connection.close()
 
-    def reap_expired(self, now: datetime) -> int:
+    def reap_expired(
+        self,
+        now: datetime,
+        *,
+        protected_scenario_ids: Optional[frozenset[str]] = None,
+    ) -> int:
         """Delete scenarios (and their legs) whose TTL has lapsed.
 
         Row deletion — not a status flip — is what caps the ``seen_event_ids`` growth
-        carried inside each leg runtime.
+        carried inside each leg runtime. ``protected_scenario_ids`` is never reaped even when
+        expired: a scenario with a live shadow position must survive so the exit/manage lanes
+        can still read its SL/TP/invalidation spec (its deletion would strand the open
+        position's protective reconstruction and management).
         """
         _require_aware(now, "now")
+        protected = protected_scenario_ids or frozenset()
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -813,6 +822,8 @@ class SqliteScenarioStore:
             ).fetchall()
             expired = []
             for row in rows:
+                if row["scenario_id"] in protected:
+                    continue
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 _require_aware(expires_at, "stored expires_at")
                 if expires_at <= now:

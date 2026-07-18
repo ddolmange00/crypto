@@ -38,6 +38,7 @@ from auto_trade.app.boot import AppBoot
 from auto_trade.app.composition import WeaponAssembly, assemble_weapons
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService
+from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.fees import (
     build_fee_injected_stores,
     resolve_latency_adverse_move_bps,
@@ -183,6 +184,16 @@ def build_runtime(
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
     )
 
+    # The exit lane shares the entry lane's effect-outbox owner (they are reducer-serialized,
+    # so they never hold the fencing lease at the same instant); it closes open positions off
+    # the SAME durable effect store + scan-published snapshot registry.
+    exit_pipeline = ExitExecutionPipeline(
+        effect_store=effect_store,
+        snapshot_source=registry,
+        lease_store=ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+    )
+
     ticks = RuntimeTicks(
         scan_pipeline=scan_pipeline,
         scenario_store=scenario_store,
@@ -191,6 +202,8 @@ def build_runtime(
         snapshot_registry=registry,
         mark_freshness_policy=_mark_freshness_policy(),
         entry_pipeline=entry_pipeline,
+        exit_pipeline=exit_pipeline,
+        effect_store=effect_store,
         portfolio_store=portfolio_store,
         authority_store=authority_store,
         limits=limits,

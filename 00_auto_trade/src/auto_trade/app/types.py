@@ -30,6 +30,9 @@ DEFAULT_WATCH_INTERVAL_SECONDS: float = 5.0
 # the scan interval(30s)/timeout(20s) pair uses.
 #   * entry: drains the durable intent outbox; matched to the 5s watch cadence so a freshly
 #     emitted intent is picked up within one watch period.
+#   * exit: closes open positions whose STOP/TP bracket a closed candle triggers; a 5s cadence
+#     (matching entry/watch) reacts to a protective trigger promptly — a fast protective loop
+#     is safety-critical, so the cadence is on the hot side, not a slow learning refresh.
 #   * kill: re-evaluates the authority kill/recovery from the portfolio reduction; 10s reacts
 #     to a breach well inside the freq-kill window (V2 CRYPTO_FREQ_KILL_WINDOW_MIN=10) without
 #     hammering the durable authority store.
@@ -38,6 +41,8 @@ DEFAULT_WATCH_INTERVAL_SECONDS: float = 5.0
 DEFAULT_WATCH_TIMEOUT_SECONDS: float = 4.0
 DEFAULT_ENTRY_INTERVAL_SECONDS: float = 5.0
 DEFAULT_ENTRY_TIMEOUT_SECONDS: float = 4.0
+DEFAULT_EXIT_INTERVAL_SECONDS: float = 5.0
+DEFAULT_EXIT_TIMEOUT_SECONDS: float = 4.0
 DEFAULT_KILL_INTERVAL_SECONDS: float = 10.0
 DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
 DEFAULT_CALIBRATION_INTERVAL_SECONDS: float = 300.0

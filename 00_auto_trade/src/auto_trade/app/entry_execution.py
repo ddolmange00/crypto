@@ -10,9 +10,13 @@ fill economics of its own):
       -> claim (OwnerLease)       (07 durable kill/version re-read owns the gate)
       -> simulate_aggressive_fill (X6 shadow taker fill against the public depth snapshot)
       -> record_execution         (fee-carrying entry-fill-v1 ExecutionEvent)
-      -> plan/prepare/ack stop     (07 protective placement — 3 sequential effect-store
-                                    transactions, not one atomic write; made crash-safe by
-                                    idempotent digest-keyed resume, see _place_protection)
+      -> arm stop + TP bracket     (07 protective placement — a STOP (invalidation) and an OCO
+                                    TAKE-PROFIT (payoff target) leg, each armed as prepare+NEW,
+                                    then the stop protection debt credited LAST; sequential
+                                    effect-store transactions, not one atomic write; made
+                                    crash-safe by idempotent digest-keyed resume, see
+                                    _place_protection. The TP leg makes a WINNING exit
+                                    recordable — closing the loss-only calibration bias.)
       -> mark_consumed             (04 outbox CAS — exactly-once terminal disposition)
 
 Safety invariants (non-negotiable):
@@ -83,9 +87,11 @@ from auto_trade.execute.lifecycle import (
     ExecutionStatus,
 )
 from auto_trade.execute.models import (
+    ApprovedOrder,
     ManagementApproval,
     OrderAction,
     PositionRef,
+    build_protective_order,
 )
 from auto_trade.execute.protection import plan_protection, protection_ack_event
 from auto_trade.execute.shadow import (
@@ -104,6 +110,7 @@ from auto_trade.observe.models import OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
+from auto_trade.strategy.models import Side
 
 _FILL_COMPLETE_TOLERANCE = 1e-9
 _FEE_EVENT_MODEL_VERSION = "entry-fill-v1"
@@ -557,8 +564,21 @@ class EntryExecutionPipeline:
         lease: OwnerLease,
         now: datetime,
     ) -> None:
-        # Idempotent skip: on a crash replay the entry stop is already credited, so there
-        # is no protection debt to place.
+        # Closed-position skip (crash-resume safety): if the exit lane already closed this
+        # position during downtime — a crash landed between the fill and the protection
+        # commit, and while down the exit tick's STOP fired and settled the position (its
+        # shadow_account_positions row deleted) — there is nothing left to protect. Re-arming
+        # would record a NEW leg over a now-terminal protective projection (an error that
+        # would strand this intent unconsumed = a permanent retry loop) and arm a phantom TP against a
+        # nonexistent position. Return so the caller consumes the intent cleanly; the ledger
+        # already carries the settled close.
+        if not self._effect_store.has_open_shadow_position(
+            entry_projection.client_order_id
+        ):
+            return
+        # Idempotent skip: on a crash replay the entry stop is already credited (the stop-ack
+        # below is this method's SINGLE, FINAL idempotency barrier — it is credited only after
+        # BOTH bracket legs are armed), so there is no protection debt to (re)place.
         if entry_projection.cumulative_filled_quantity <= entry_projection.protected_quantity:
             return
         # The protective ORDER's approval clock is the durable entry-fill instant (stable
@@ -570,14 +590,8 @@ class EntryExecutionPipeline:
             raise RuntimeError("filled entry projection must carry an observation time")
         client_order_id = entry_projection.client_order_id
         protect_client_order_id = f"protect:{client_order_id}"
-        # The protection LEDGER events are stamped at the current tick ``now`` — the moment
-        # the stop is actually placed — never backdated to the (possibly long-past) fill
-        # instant, so a late resume never records an expired stop as if it had existed since
-        # the fill. On a resume that lands after the NEW activation already committed, the
-        # event time is recovered from the durable protect projection so the re-recorded
-        # event stays byte-identical (idempotent).
-        event_observed_at = self._protection_event_time(protect_client_order_id, now)
 
+        # STOP leg (mandatory protection) — armed FIRST so the position is never unprotected.
         # The protective stop is the intent's invalidation boundary (== the approved stop):
         # time-independent, so protection is also driven from the intent + projection.
         # LATENT COUPLING (upstream ownership): the invalidation direction/level is OWNED by
@@ -585,8 +599,84 @@ class EntryExecutionPipeline:
         # it as the close-position stop. It never re-derives or flips it — a stop that faces
         # the wrong side of the fill is an upstream (scenario/risk) defect to fix there, not a
         # place to patch a direction here (that would fork the invalidation SSOT).
-        management_approval = ManagementApproval(
+        stop_approval = self._protective_approval(
+            intent,
+            order_base,
             management_approval_id=f"mgmt-protect:{client_order_id}",
+            stop_price=intent.invalidation.boundary,
+            take_profit_price=None,
+        )
+        stop_order = plan_protection(
+            entry_projection,
+            stop_approval,
+            client_order_id=protect_client_order_id,
+        )
+        if stop_order is None:
+            return
+        self._arm_protective_order(stop_order, lease, now)
+
+        # TAKE-PROFIT leg (bias-fix upside) — a full-close protective TP at the scenario's
+        # primary payoff target, so a WINNING exit is recorded (net_r>0), not only losing
+        # stop-outs. That closes the loss-only calibration-sample bias: with a stop as the
+        # only protective order the ledger could only ever settle a position at a loss, so the
+        # cell statistics learned a systematically negative net-R. The TP is placed only when
+        # the target is strictly on the GAIN side of the ACTUAL fill (a fill that slipped past
+        # the target has no protective TP to place — the stop still protects; wrong-side is not
+        # patched here, §3-J). Partial exits + runner (08 manage, slice 41b) are deferred — this
+        # is a single closePosition target (the OCO sibling of the stop). The target level is
+        # OWNED upstream (scenario payoff); this module only reads targets[0].
+        fill_price = entry_projection.average_fill_price
+        if fill_price is None:
+            raise RuntimeError("filled entry projection must carry an average price")
+        target_price = intent.payoff.targets[0].band.reference
+        tp_on_gain_side = (
+            target_price > fill_price
+            if intent.side is Side.LONG
+            else target_price < fill_price
+        )
+        if tp_on_gain_side:
+            take_profit_approval = self._protective_approval(
+                intent,
+                order_base,
+                management_approval_id=f"mgmt-take-profit:{client_order_id}",
+                stop_price=None,
+                take_profit_price=target_price,
+            )
+            take_profit_order = build_protective_order(
+                take_profit_approval,
+                entry_projection,
+                client_order_id=f"take-profit:{client_order_id}",
+            )
+            self._arm_protective_order(take_profit_order, lease, now)
+
+        # Credit the stop's protection debt LAST — the single idempotency barrier that fires
+        # only after BOTH bracket legs are armed, so a resume re-drives every prior txn as a
+        # byte-identical no-op and re-arms any missing leg before the debt clears (a crash
+        # anywhere in the bracket leaves debt>0, so the reaper keeps the intent and the next
+        # tick re-enters here). Together with the entry fill this is the crash-safe-by-resume
+        # entry lane; the ledger event time is recovered from the durable projection on a
+        # resume so the re-recorded acknowledgement stays byte-identical.
+        self._effect_store.record_protection(
+            protection_ack_event(
+                entry_projection,
+                stop_order,
+                source_sequence=2,
+                observed_at=self._protection_event_time(protect_client_order_id, now),
+            ),
+            lease,
+        )
+
+    def _protective_approval(
+        self,
+        intent: EntryIntent,
+        order_base: datetime,
+        *,
+        management_approval_id: str,
+        stop_price: Optional[float],
+        take_profit_price: Optional[float],
+    ) -> ManagementApproval:
+        return ManagementApproval(
+            management_approval_id=management_approval_id,
             position_ref=PositionRef(
                 scenario_id=intent.scenario_id,
                 leg_id=intent.leg_id,
@@ -596,37 +686,36 @@ class EntryExecutionPipeline:
             action=OrderAction.PROTECT,
             quantity=None,
             close_position=True,
-            stop_price=intent.invalidation.boundary,
-            take_profit_price=None,
+            stop_price=stop_price,
+            take_profit_price=take_profit_price,
             # DOC-LOCK (§3-J latent coupling, S3): the approval window is anchored to the
             # durable fill instant (order_base == entry_projection.last_observed_at) for a
             # reproducible payload_digest across resumes. On a late resume this places a
             # protective approval whose expires_at is already in the past. Currently HARMLESS:
             # ManagementApproval only checks expires_at > issued_at, and the shadow fill sim
             # never consults expires_at. But a future venue-bracket adapter that rejects a
-            # past-expiry approval would silently drop the stop and reopen the unprotected-
+            # past-expiry approval would silently drop the leg and reopen the unprotected-
             # position hole this lane closes — such an adapter MUST tolerate a past window for
             # protective re-arms, or clamp the clock on a late resume (never the fill path).
             issued_at=order_base,
             expires_at=order_base + self._protection_expiry,
         )
-        protective_order = plan_protection(
-            entry_projection,
-            management_approval,
-            client_order_id=protect_client_order_id,
-        )
-        if protective_order is None:
-            return
 
-        # Protective placement is THREE sequential effect-store transactions, not one atomic
-        # write: prepare the stop, activate it (NEW), then credit the entry's protection debt
-        # with the acknowledgement. It is crash-safe by resume, not by atomicity — every event
-        # id is digest-keyed; the protective order clock (``order_base``) is the stable fill
-        # instant and the ledger event time (``event_observed_at``) is recovered from the
-        # durable projection once the NEW leg commits, so a crash between any two of the three
-        # transactions replays each prior one as a byte-identical no-op and re-drives to the
-        # same durable state. Together with the entry fill this is the "4-txn crash-safe by
-        # resume" entry lane.
+    def _arm_protective_order(
+        self,
+        protective_order: ApprovedOrder,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> None:
+        # Arming one protective leg = two sequential effect-store transactions (prepare, then
+        # NEW activation), not one atomic write. It is crash-safe by resume, not by atomicity:
+        # every event id is digest-keyed; the protective order clock is the stable fill instant
+        # and the NEW ledger event time is stamped at ``now`` on a fresh placement, then
+        # recovered from the durable projection once the NEW leg commits (never backdated to
+        # the fill), so a crash between the two transactions replays the prepare as a
+        # byte-identical no-op and re-drives to the same durable state.
+        protect_client_order_id = protective_order.client_order_id
+        event_observed_at = self._protection_event_time(protect_client_order_id, now)
         self._effect_store.prepare_management(protective_order)
         self._effect_store.record_execution(
             ExecutionEvent(
@@ -641,15 +730,6 @@ class EntryExecutionPipeline:
                 cumulative_filled_quantity=0.0,
                 average_fill_price=None,
                 source_sequence=1,
-                observed_at=event_observed_at,
-            ),
-            lease,
-        )
-        self._effect_store.record_protection(
-            protection_ack_event(
-                entry_projection,
-                protective_order,
-                source_sequence=2,
                 observed_at=event_observed_at,
             ),
             lease,

@@ -93,6 +93,7 @@ def run_scenario_watch_tick(
     now: datetime,
     monotonic_now: float,
     mark_freshness_policy: FreshnessPolicy,
+    protected_scenario_ids: Optional[frozenset[str]] = None,
 ) -> WatchTickReport:
     # Freshness triple is not optional here (I-3a ownership): refuse to run rather than
     # evaluate any leg without the decision clock + mark policy that watch_leg re-grades
@@ -105,7 +106,9 @@ def run_scenario_watch_tick(
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
 
-    reaped = store.reap_expired(now)
+    # A scenario with a live shadow position is protected from the TTL reaper (its SL/TP/
+    # invalidation spec is still needed by the exit/manage lanes while the position is open).
+    reaped = store.reap_expired(now, protected_scenario_ids=protected_scenario_ids)
     active = store.active_scenarios(now)
 
     scenarios_watched = 0

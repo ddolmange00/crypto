@@ -1,7 +1,7 @@
-"""The five loop ticks, wired to the assembled concrete ports (I-4b).
+"""The six loop ticks, wired to the assembled concrete ports (I-4b + slice 41).
 
 One :class:`RuntimeTicks` holds the shared runtime state the loops mutate and exposes the
-five async ticks the ``AppWorkerGroup`` drives through ``CadencedLoop``s:
+six async ticks the ``AppWorkerGroup`` drives through ``CadencedLoop``s:
 
   * ``scan_tick``        — awaits ``ScanPipeline.run_scan`` (itself async, bounded-concurrent
     public GETs) and folds the report into two cross-loop signals: the aggregate market-data
@@ -9,8 +9,14 @@ five async ticks the ``AppWorkerGroup`` drives through ``CadencedLoop``s:
     (a ``cooldown_exhausted`` outcome flips ``rate_budget_available`` off for a window).
   * ``watch_tick``       — runs ``run_scenario_watch_tick`` over the shared snapshot registry's
     latest per-symbol snapshot, with the MANDATORY freshness triple. The registry is the SAME
-    object the reducer marks from (single mark source — see below).
-  * ``entry_tick``       — drains the durable intent outbox via ``EntryExecutionPipeline``.
+    object the reducer marks from (single mark source — see below). The scenario reaper it runs
+    is passed the effect store's open-position scenario ids so a scenario with a live shadow
+    position is not TTL-reaped out from under 08 manage.
+  * ``entry_tick``       — drains the durable intent outbox via ``EntryExecutionPipeline`` and
+    arms each fill's protective STOP + TP bracket.
+  * ``exit_tick``        — closes open positions whose STOP/TP bracket a closed candle triggers
+    via ``ExitExecutionPipeline`` (the risk-reducing protective-close lane — kill never blocks
+    it). A recorded close auto-settles net_r and feeds calibration.
   * ``kill_tick``        — reduces the portfolio, assembles a coherent ``HealthSnapshot``,
     ``decide_recovery`` + ``run_kill_producers`` (recovery bridge THEN metric policy, one call).
   * ``calibration_tick`` — folds completed shadow fills into cell statistics.
@@ -26,14 +32,16 @@ Two assembly invariants this module enforces (slice-38 hand-off obligations):
     coherent at the reducer's watermark exists; otherwise the reducer fails closed. A pinned
     single-watermark scan publish that makes multi-symbol marks coherent is a capture-layer
     follow-up, not this assembly slice.
-  * REDUCER WATERMARK SEQUENCING: the entry and kill ticks are the only reducer consumers and
-    share one ``_reducer_lock`` (never concurrent) plus one monotonic wall clock, so the
-    reducer's durable checkpoint never observes a backward watermark across loops.
+  * REDUCER WATERMARK SEQUENCING: the entry, exit, and kill ticks are the only effect/reducer
+    mutators and share one ``_reducer_lock`` (never concurrent) plus one monotonic wall clock,
+    so the reducer's durable checkpoint never observes a backward watermark across loops and no
+    two effect mutations race the same per-tick fencing lease (entry and exit share the
+    effect-outbox owner, so they must not overlap).
 
-Safety: nothing here places or signs an order. Every fill is the entry pipeline's public-book
-shadow simulation; the kill gate is only TRIPPED/CLEARED through its own atomic authority
-operations (never bypassed). Public GETs are the only network I/O (in the scan/entry sources).
-"""
+Safety: nothing here places or signs an order. Every fill is a public-book shadow simulation
+(entry: aggressive depth fill; exit: candle-triggered protective close); the kill gate is only
+TRIPPED/CLEARED through its own atomic authority operations (never bypassed) and never blocks a
+risk-reducing exit. Public GETs are the only network I/O (in the scan/entry sources)."""
 
 from __future__ import annotations
 
@@ -48,10 +56,12 @@ from typing import Mapping, Optional
 from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.entry_execution import EntryExecutionPipeline
+from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.types import TickContext
 from auto_trade.app.watch import run_scenario_watch_tick
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
+from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.health import build_health_snapshot
 from auto_trade.infra.kill import (
     AuthorityVersionStore,
@@ -89,6 +99,8 @@ class RuntimeTicks:
         snapshot_registry: CoherentSnapshotRegistry,
         mark_freshness_policy: FreshnessPolicy,
         entry_pipeline: EntryExecutionPipeline,
+        exit_pipeline: ExitExecutionPipeline,
+        effect_store: SqliteEffectStore,
         portfolio_store: SqlitePortfolioSnapshotStore,
         authority_store: AuthorityVersionStore,
         limits: RiskLimits,
@@ -103,6 +115,8 @@ class RuntimeTicks:
         self._snapshot_registry = snapshot_registry
         self._mark_freshness_policy = mark_freshness_policy
         self._entry_pipeline = entry_pipeline
+        self._exit_pipeline = exit_pipeline
+        self._effect_store = effect_store
         self._portfolio_store = portfolio_store
         self._authority = authority_store
         self._limits = limits
@@ -110,15 +124,18 @@ class RuntimeTicks:
         self._calibration_store = calibration_store
         self._shadow_fill_reader = shadow_fill_reader
 
-        # Serializes the only two reducer consumers (entry, kill) so the durable portfolio
-        # checkpoint never observes a backward watermark across loops. Created lazily inside a
-        # running loop (Python 3.9 binds asyncio.Lock to the loop at construction).
+        # Serializes the three reducer consumers (entry, exit, kill) so the durable portfolio
+        # checkpoint never observes a backward watermark across loops. The exit tick joined
+        # entry/kill here in slice 41: it MUTATES effects (records the protective-close batch)
+        # and shares the effect-outbox fencing lease with entry, so it must not overlap either.
+        # Created lazily inside a running loop (Python 3.9 binds asyncio.Lock to the loop at
+        # construction).
         self._reducer_lock: Optional[asyncio.Lock] = None
-        # Dedicated single-thread executor for the reducer-serialized ticks (entry, kill). It
-        # keeps the safety-critical kill loop off the shared default executor, so a busy scan
-        # (many public-GET symbol threads) can never starve the kill loop while entry holds the
-        # reducer lock. The single worker also runs entry/kill in submission order. Threads are
-        # spawned lazily on first submit; ``close`` shuts it down at runtime stop.
+        # Dedicated single-thread executor for the reducer-serialized ticks (entry, exit, kill).
+        # It keeps the safety-critical kill loop off the shared default executor, so a busy scan
+        # (many public-GET symbol threads) can never starve the kill loop while entry/exit holds
+        # the reducer lock. The single worker also runs entry/exit/kill in submission order.
+        # Threads are spawned lazily on first submit; ``close`` shuts it down at runtime stop.
         self._reducer_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="v3-reducer"
         )
@@ -163,6 +180,20 @@ class RuntimeTicks:
                 self._reducer_executor, self._entry_pipeline.run_once, now
             )
 
+    async def exit_tick(self, tick: TickContext) -> None:
+        # Reducer-serialized like entry/kill: the exit tick MUTATES effects (records the
+        # protective-close batch, closing a position and settling the shadow account), so it
+        # shares the same _reducer_lock + single reducer executor. That keeps it off any
+        # concurrent path with the entry tick (they share the effect-outbox fencing lease, so
+        # an overlap would stale one fence) and keeps the reducer's checkpoint watermark
+        # nondecreasing under the one monotonic clock.
+        loop = asyncio.get_running_loop()
+        async with self._reducer_guard():
+            now = self._monotonic_now()
+            await loop.run_in_executor(
+                self._reducer_executor, self._exit_pipeline.run_once, now
+            )
+
     async def kill_tick(self, tick: TickContext) -> None:
         loop = asyncio.get_running_loop()
         async with self._reducer_guard():
@@ -194,6 +225,11 @@ class RuntimeTicks:
         now: datetime,
         monotonic_now: float,
     ) -> None:
+        # A scenario with a live shadow position must survive the TTL reaper: 08 manage (and
+        # this slice's exit lane's reconstruction of the scenario's SL/TP) reads the live
+        # scenario while the position is open. The set is a read-only effect-store query (a
+        # closing position that races this read merely stays protected one extra tick).
+        protected_scenario_ids = self._effect_store.open_position_scenario_ids()
         run_scenario_watch_tick(
             self._scenario_store,
             snapshots,
@@ -202,6 +238,7 @@ class RuntimeTicks:
             now=now,
             monotonic_now=monotonic_now,
             mark_freshness_policy=self._mark_freshness_policy,
+            protected_scenario_ids=protected_scenario_ids,
         )
 
     def _run_calibration_sync(self, now: datetime) -> None:

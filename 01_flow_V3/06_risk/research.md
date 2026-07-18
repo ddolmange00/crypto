@@ -32,6 +32,19 @@ risk가 아니다. 사이즈는 `EdgeEstimate.net_r_lcb`, `ExecutionFeasibility`
    최대손실이 정의되지 않은 `UNKNOWN`이므로 risk increase를 차단해야 한다.
 2. `correlation_guard.py`는 unknown pair를 통과시키고 pairwise threshold만 사용한다. rho 0.70~0.79
    여러 포지션과 cold start crowding을 aggregate하지 못한다.
+   2-a. **[추가 확인 2026-07-19] 등록된 KNOWN 쌍 11개도 fail-open** — `_DEFAULT_CORRELATION`
+        리터럴 키 11개가 정렬 안 된 순서(a>b)로 저장돼 있고, 조회 `get_correlation`은
+        `_key(a,b)`(알파벳 정렬 튜플)로 `.get()` 하므로 이 11쌍은 항상 `None`(=미등록=무차단)
+        으로 샌다. 즉 결함은 "unknown pair 통과"에 그치지 않고 **등록된 고상관 쌍까지 통과**한다:
+        BTC·BNB(0.75)/BTC·ADA(0.72)/BTC·AVAX(0.80)/BTC·ATOM(0.74)/ETH·AVAX(0.85)/ETH·DOT(0.80)/
+        ETH·ATOM(0.78)/ETH·ADA(0.74)/SOL·AVAX(0.83)/SOL·NEAR(0.81)/SOL·DOT(0.78) (29쌍 중 11쌍).
+        라이브에서는 동적 rolling ρ(default ON, 첫 스캔 후 warm)가 정적 fallback보다 우선해 대체로
+        가려지나(→ inert), 콜드캐시(재시작 직후)·동적 OFF·히스토리<31 심볼·대시보드 export 프로세스
+        (별도 프로세스 빈 캐시)에서는 정적 fallback이 물려 실제로 fail-open 한다. S0 아님(fail-open,
+        하류 margin/concurrent/tier 캡이 추가 게이팅). **R4 PSD cluster model(심볼별 cluster 라벨 기반)
+        은 순서 의존 pairwise 조회 자체를 없애 이 버그 클래스를 구조적으로 제거**하므로, 재작성은
+        "미등록 pass-through"뿐 아니라 이 "등록 쌍 ordering fail-open"까지 함께 덮어야 한다.
+        (근거: `trade/risk/correlation_guard.py` 리터럴 33-67 vs `_key` 74-76·조회 116/126.)
 3. `liquidation_gate.py:170-185`는 blended add의 SL/entry/side/qty가 없을 때 fail-open한다.
 4. `config/settings.py:341-347,376-383`의 base risk와 scale, margin cap이 각각 검증되고 effective product
    상한이 없다. 감사에서 base 5%×scale 10과 margin 200% config가 validate를 통과했다.

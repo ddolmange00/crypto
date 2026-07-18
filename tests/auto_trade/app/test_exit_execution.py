@@ -1,0 +1,252 @@
+"""Slice 41 exit tick: the protective-close lane closes open positions on a closed candle.
+
+Drives the REAL wired ports (``build_runtime``) so a scenario walks the whole chain to an open
+shadow position with a STOP+TP bracket, then publishes a closed M3 candle that crosses one
+bracket leg and runs ``ExitExecutionPipeline.run_once``:
+
+  * a candle that crosses the take-profit closes the position at a WINNING net_r (>0) — the
+    loss-only calibration-sample bias this slice fixes (before it, only stop-outs could settle);
+  * a candle that crosses the invalidation stop closes it at a LOSING net_r (<0);
+  * either way the OCO sibling leg is CANCELED in the SAME batch and the ledger auto-settles;
+  * re-applying the same candle after the close is a no-op (the closed position is excluded).
+
+Safety: no real venue, no signing. Every close is a public-book candle simulation of an
+already-armed protective bracket; nothing here can place a real order, widen a stop, or ask 06.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
+from auto_trade.app.entry_service import _client_order_id
+from auto_trade.app.exit_execution import ExitExecutionPipeline
+from auto_trade.execute.lifecycle import ExecutionStatus
+from auto_trade.execute.models import OrderAction, OrderKind
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.strategy.models import Side
+
+from tests.auto_trade.app.test_shadow_e2e_smoke import (
+    _boot,
+    _build,
+    _config,
+    _run_pinned_scan,
+    _walk_leg_to_intent,
+)
+from tests.auto_trade.scan_fixtures import BASE
+
+# The materialized fixture scenario is LONG with these coordinates (scan_fixtures
+# SatisfiableAnchorBlueprint): entry band ~63500, invalidation stop 62000, payoff target 66500.
+_STOP_PRICE = 62000.0
+_TARGET_PRICE = 66500.0
+_EXIT_NOW = BASE + timedelta(minutes=6)
+
+
+def _open_bracketed_position(tmp_path):
+    """Open one real shadow LONG position with its STOP+TP bracket armed (whole chain)."""
+    config = _config()
+    assembled, weapons, _transport = _build(tmp_path)
+    _boot(assembled)
+    _run_pinned_scan(assembled, weapons, config)
+    snapshots = assembled.snapshot_registry.latest()
+    intents = _walk_leg_to_intent(assembled, weapons, snapshots)
+    assert len(intents) == 1
+    intent = intents[0]
+    report = assembled.ticks._entry_pipeline.run_once(BASE)
+    assert report.filled == 1
+    client_order_id = _client_order_id(intent)
+    entry_projection = assembled.effect_store.read_projection(client_order_id)
+    assert entry_projection.status is ExecutionStatus.FILLED
+    # Both bracket legs are armed NEW (the loss-only bias fix places a TP alongside the stop).
+    stop = assembled.effect_store.read_projection(f"protect:{client_order_id}")
+    take_profit = assembled.effect_store.read_projection(f"take-profit:{client_order_id}")
+    assert stop.status is ExecutionStatus.NEW
+    assert take_profit.status is ExecutionStatus.NEW
+    return assembled, intent, client_order_id, entry_projection
+
+
+def _candle_snapshot(symbol, *, open_, high, low, close):
+    """A SymbolSnapshot carrying one closed M3 candle (open_time>=fill activation @ BASE)."""
+    candle = CandleBar(
+        open_time=BASE,
+        close_time=BASE + timedelta(minutes=3),
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=12.0,
+    )
+    watermark = BASE + timedelta(minutes=6)
+    return SymbolSnapshot(
+        frame_id=f"exit-frame:{symbol}",
+        symbol=symbol,
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={},
+        candles={Timeframe.M3: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.RANGE, frozenset(), ("exit-test",), BASE, 1
+        ),
+    )
+
+
+def _exit_pipeline(assembled):
+    return ExitExecutionPipeline(
+        effect_store=assembled.effect_store,
+        snapshot_source=assembled.snapshot_registry,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+    )
+
+
+def test_take_profit_candle_closes_position_at_a_winning_net_r(tmp_path) -> None:
+    # THE bias-fix evidence: a take-profit exit is now recordable (net_r>0), not only stops.
+    assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
+
+    # A candle whose high crosses the target (66500) but whose low never reaches the stop.
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+    )
+
+    report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
+    assert report.position_errors == ()
+    assert report.open_positions == 1
+    assert report.closed == 1
+
+    # LEDGER: the position is fully closed; the take-profit leg settled a WINNING net_r.
+    account = assembled.effect_store.read_shadow_account()
+    assert account.open_positions == ()
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    close_fill = next(
+        item
+        for item in fills
+        if item.client_order_id == f"take-profit:{client_order_id}"
+    )
+    assert close_fill.action is OrderAction.PROTECT
+    assert close_fill.net_r is not None
+    assert close_fill.net_r > 0
+    # The TP clamps to the trigger price (windfall-free), so it fills at the target, not the
+    # candle high.
+    assert close_fill.price == pytest.approx(_TARGET_PRICE)
+
+    # The stop sibling was CANCELED in the same batch (OCO), never filled.
+    stop = assembled.effect_store.read_projection(f"protect:{client_order_id}")
+    assert stop.status is ExecutionStatus.CANCELED
+    assert stop.cumulative_filled_quantity == 0.0
+
+
+def test_stop_candle_closes_position_at_a_losing_net_r(tmp_path) -> None:
+    assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
+
+    # A candle whose low crosses the stop (62000) but whose high never reaches the target.
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=63000.0, high=63500.0, low=61000.0, close=61500.0)
+    )
+
+    report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
+    assert report.closed == 1
+
+    account = assembled.effect_store.read_shadow_account()
+    assert account.open_positions == ()
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    close_fill = next(
+        item for item in fills if item.client_order_id == f"protect:{client_order_id}"
+    )
+    assert close_fill.action is OrderAction.PROTECT
+    assert close_fill.net_r is not None
+    assert close_fill.net_r < 0
+
+    # The take-profit sibling was CANCELED in the same batch (OCO), never filled.
+    take_profit = assembled.effect_store.read_projection(f"take-profit:{client_order_id}")
+    assert take_profit.status is ExecutionStatus.CANCELED
+    assert take_profit.cumulative_filled_quantity == 0.0
+
+
+def test_reapplying_the_same_candle_is_idempotent_no_double_close(tmp_path) -> None:
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+    )
+    pipeline = _exit_pipeline(assembled)
+
+    first = pipeline.run_once(_EXIT_NOW)
+    assert first.closed == 1
+
+    # The position is now closed (its legs are terminal), so the reader excludes it: a second
+    # tick against the same latest candle finds nothing to close — no double settlement.
+    second = pipeline.run_once(_EXIT_NOW + timedelta(seconds=5))
+    assert second.open_positions == 0
+    assert second.closed == 0
+    account = assembled.effect_store.read_shadow_account()
+    assert account.open_positions == ()
+    winning_fills = [
+        item
+        for item in assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+        if item.client_order_id == f"take-profit:{client_order_id}"
+    ]
+    assert len(winning_fills) == 1
+
+
+def test_non_triggering_candle_leaves_the_position_open(tmp_path) -> None:
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    # A candle strictly inside the bracket (never reaches stop or target).
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=63800.0, high=64200.0, low=63400.0, close=63900.0)
+    )
+
+    report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
+    assert report.open_positions == 1
+    assert report.closed == 0
+    account = assembled.effect_store.read_shadow_account()
+    assert len(account.open_positions) == 1
+    # The bracket stays armed (both legs still NEW).
+    assert (
+        assembled.effect_store.read_projection(f"protect:{client_order_id}").status
+        is ExecutionStatus.NEW
+    )
+    assert (
+        assembled.effect_store.read_projection(f"take-profit:{client_order_id}").status
+        is ExecutionStatus.NEW
+    )
+
+
+def test_reader_returns_the_full_bracket_material(tmp_path) -> None:
+    assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
+    positions = assembled.effect_store.read_open_protective_positions()
+    assert len(positions) == 1
+    position = positions[0]
+    assert position.entry_client_order_id == client_order_id
+    assert position.scenario_id == intent.scenario_id
+    assert position.symbol == intent.symbol
+    assert position.position_side is Side.LONG
+    kinds = {leg.order_kind for leg in position.protective_legs}
+    assert kinds == {OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET}
+    stop_leg = next(
+        leg for leg in position.protective_legs if leg.order_kind is OrderKind.STOP_MARKET
+    )
+    tp_leg = next(
+        leg
+        for leg in position.protective_legs
+        if leg.order_kind is OrderKind.TAKE_PROFIT_MARKET
+    )
+    assert stop_leg.stop_price == pytest.approx(_STOP_PRICE)
+    assert tp_leg.take_profit_price == pytest.approx(_TARGET_PRICE)
+
+
+def test_no_open_positions_is_a_clean_no_op(tmp_path) -> None:
+    assembled, _weapons, _transport = _build(tmp_path)
+    _boot(assembled)
+    report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
+    assert report.open_positions == 0
+    assert report.closed == 0
+    assert report.position_errors == ()

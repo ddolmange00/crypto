@@ -68,6 +68,7 @@ EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY = "execution.latency_adverse_move_bps"
 # an interval dial the same way scan/watch do. Default *values* live consumer-side in
 # ``app/types.py`` (``DEFAULT_*_INTERVAL_SECONDS``); only the keys + sanity bounds register here.
 APP_ENTRY_INTERVAL_KEY = "app.entry_interval_seconds"
+APP_EXIT_INTERVAL_KEY = "app.exit_interval_seconds"
 APP_KILL_INTERVAL_KEY = "app.kill_interval_seconds"
 APP_CALIBRATION_INTERVAL_KEY = "app.calibration_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
@@ -89,6 +90,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_SCAN_TIMEOUT_KEY,
         APP_WATCH_INTERVAL_KEY,
         APP_ENTRY_INTERVAL_KEY,
+        APP_EXIT_INTERVAL_KEY,
         APP_KILL_INTERVAL_KEY,
         APP_CALIBRATION_INTERVAL_KEY,
         EXECUTION_TAKER_FEE_KEY,
@@ -116,9 +118,10 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # Scenario-watch cadence must be positive; ceiling matches the scan interval
         # sanity bound (up to 1h) so a fat-fingered dial fails config validation.
         APP_WATCH_INTERVAL_KEY: (0.0, 3600.0),
-        # Entry/kill/calibration cadences share the same positive-and-<=1h sanity bound as
-        # the scan/watch intervals so a fat-fingered cadence fails config validation.
+        # Entry/exit/kill/calibration cadences share the same positive-and-<=1h sanity bound
+        # as the scan/watch intervals so a fat-fingered cadence fails config validation.
         APP_ENTRY_INTERVAL_KEY: (0.0, 3600.0),
+        APP_EXIT_INTERVAL_KEY: (0.0, 3600.0),
         APP_KILL_INTERVAL_KEY: (0.0, 3600.0),
         APP_CALIBRATION_INTERVAL_KEY: (0.0, 3600.0),
         # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0

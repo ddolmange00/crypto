@@ -239,40 +239,58 @@ def _run_pinned_scan(assembled, weapons, config, *, tick_id="scan"):
     )
 
 
-def _stop_close(assembled, intent, entry_projection):
-    """Rebuild the entry lane's protective stop + return (order, projection, position snapshot).
+def _bracket_close(assembled, intent, entry_projection):
+    """Rebuild the entry lane's protective STOP+TP bracket + projections + position snapshot.
 
-    Mirrors ``EntryExecutionPipeline._place_protection`` so the X4b public-book trigger
-    simulator can close the position at its invalidation boundary deterministically.
+    Mirrors ``EntryExecutionPipeline._place_protection`` (now a STOP + take-profit bracket) so
+    the X4b public-book trigger simulator can close the position at its invalidation boundary
+    or its payoff target deterministically. Returns the WHOLE bracket so a triggered close
+    records a complete batch (one FILLED close + the OCO sibling CANCELED).
     """
     client_order_id = _client_order_id(intent)
-    protect_client_order_id = f"protect:{client_order_id}"
     order_base = entry_projection.last_observed_at
-    management_approval = ManagementApproval(
-        management_approval_id=f"mgmt-protect:{client_order_id}",
-        position_ref=PositionRef(
-            scenario_id=intent.scenario_id,
-            leg_id=intent.leg_id,
-            symbol=intent.symbol,
-            side=intent.side,
+
+    def _approval(management_approval_id, stop_price, take_profit_price):
+        return ManagementApproval(
+            management_approval_id=management_approval_id,
+            position_ref=PositionRef(
+                scenario_id=intent.scenario_id,
+                leg_id=intent.leg_id,
+                symbol=intent.symbol,
+                side=intent.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=take_profit_price,
+            issued_at=order_base,
+            expires_at=order_base + timedelta(minutes=5),
+        )
+
+    stop_order = build_protective_order(
+        _approval(f"mgmt-protect:{client_order_id}", intent.invalidation.boundary, None),
+        entry_projection,
+        client_order_id=f"protect:{client_order_id}",
+    )
+    take_profit_order = build_protective_order(
+        _approval(
+            f"mgmt-take-profit:{client_order_id}",
+            None,
+            intent.payoff.targets[0].band.reference,
         ),
-        action=OrderAction.PROTECT,
-        quantity=None,
-        close_position=True,
-        stop_price=intent.invalidation.boundary,
-        take_profit_price=None,
-        issued_at=order_base,
-        expires_at=order_base + timedelta(minutes=5),
+        entry_projection,
+        client_order_id=f"take-profit:{client_order_id}",
     )
-    protective_order = build_protective_order(
-        management_approval, entry_projection, client_order_id=protect_client_order_id
+    orders = (stop_order, take_profit_order)
+    projections = tuple(
+        assembled.effect_store.read_projection(order.client_order_id) for order in orders
     )
-    protect_projection = assembled.effect_store.read_projection(protect_client_order_id)
     filled_qty = entry_projection.cumulative_filled_quantity
     position = ProtectivePositionSnapshot(
         intent.scenario_id, intent.leg_id, intent.symbol, intent.side, filled_qty
     )
-    return protective_order, protect_projection, position
+    return orders, projections, position
 
 
 def test_shadow_end_to_end_opens_and_protects_one_real_position(tmp_path) -> None:
@@ -394,13 +412,12 @@ def test_shadow_round_trip_closes_position_and_feeds_ungraduated_calibration(tmp
     filled_qty = entry_projection.cumulative_filled_quantity
     assert filled_qty > 0
 
-    # The entry lane already fully protected the position; rebuild the same protective stop and
-    # drive the X4b public-book trigger simulator to close it at the invalidation boundary.
-    protective_order, protect_projection, position = _stop_close(
-        assembled, intent, entry_projection
-    )
+    # The entry lane already fully protected the position with a STOP+TP bracket; rebuild the
+    # whole bracket and drive the X4b public-book trigger simulator to close it at the
+    # invalidation boundary (the stop leg fires, the take-profit sibling is canceled).
+    orders, projections, position = _bracket_close(assembled, intent, entry_projection)
     close_events = simulate_protective_triggers(
-        (protective_order,),
+        orders,
         PublicTrade(
             intent.symbol,
             "smoke-stop-trade",
@@ -409,18 +426,25 @@ def test_shadow_round_trip_closes_position_and_feeds_ungraduated_calibration(tmp
             BASE + timedelta(seconds=2),
             2,
         ),
-        projections=(protect_projection,),
+        projections=projections,
         position=position,
     )
-    assert len(close_events) == 1
+    # One FILLED stop close + one CANCELED take-profit sibling (the complete bracket batch).
+    assert len(close_events) == 2
+    filled_event = next(
+        event for event in close_events if event.status is ExecutionStatus.FILLED
+    )
+    assert filled_event.client_order_id == f"protect:{client_order_id}"
 
     # Re-acquire the SAME effect-outbox lease the entry lane used (same owner -> a fresh
     # fencing token) so this out-of-band protective close carries the current fence.
     lease = assembled.ownership_store.acquire(
         "effect-outbox", _ENTRY_LEASE_OWNER_ID, BASE + timedelta(seconds=2), timedelta(minutes=10)
     )
-    close_projection = assembled.effect_store.record_execution(close_events[0], lease)
-    assert close_projection.status is ExecutionStatus.FILLED
+    close_projections = assembled.effect_store.record_execution_batch(close_events, lease)
+    assert any(
+        projection.status is ExecutionStatus.FILLED for projection in close_projections
+    )
 
     # LEDGER: the position is now fully closed with net accounting.
     account = assembled.effect_store.read_shadow_account()
@@ -428,7 +452,7 @@ def test_shadow_round_trip_closes_position_and_feeds_ungraduated_calibration(tmp
     close_fill = next(
         item
         for item in assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
-        if item.event_id == close_events[0].event_id
+        if item.event_id == filled_event.event_id
     )
     assert close_fill.action is OrderAction.PROTECT
     assert close_fill.net_r is not None

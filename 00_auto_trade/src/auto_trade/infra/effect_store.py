@@ -170,6 +170,35 @@ class BindingTelemetryRecord:
         object.__setattr__(self, "arming_state", arming_state)
 
 
+@dataclass(frozen=True)
+class ProtectiveLegFacts:
+    """Durable facts of one active protective leg (STOP or TP) — exit-tick material."""
+
+    client_order_id: str
+    order_kind: OrderKind
+    stop_price: float | None
+    take_profit_price: float | None
+    working_type: WorkingType
+    projection: ExecutionProjection
+
+
+@dataclass(frozen=True)
+class OpenProtectedPosition:
+    """An open shadow position plus its live protective bracket (exit-tick material).
+
+    The app-layer adapter rebuilds the ApprovedOrder bracket and the
+    ProtectivePositionSnapshot from these durable facts; the store returns facts only.
+    """
+
+    entry_client_order_id: str
+    entry_projection: ExecutionProjection
+    scenario_id: str
+    leg_id: str
+    symbol: str
+    position_side: Side
+    protective_legs: tuple[ProtectiveLegFacts, ...]
+
+
 def current_open_protection_debt_quantity(
     connection: sqlite3.Connection,
     *,
@@ -1571,7 +1600,7 @@ class SqliteEffectStore:
         return self._projection_from_row(row)
 
     def intent_ids_with_protection_debt(self) -> frozenset[str]:
-        """Intent ids of open (FILLED/PARTIALLY_FILLED) entries still owing stop protection.
+        """Intent ids of still-OPEN entries owing stop protection (open == a live position row).
 
         A read-only guard input for the durable-outbox intent reaper: a fill that landed
         but whose protective stop has not yet been credited (a crash in the fill->protection
@@ -1580,8 +1609,17 @@ class SqliteEffectStore:
         default) would strand an unprotected shadow position forever. Once protection is
         credited the debt is zero (excluded here) and the intent consumes/reaps normally.
 
+        "Open" is the LIVE position row in ``shadow_account_positions``, NOT the entry
+        projection status: a closed position (its row deleted by the settling reduce/close)
+        keeps a FILLED entry projection forever, and its ``cumulative_filled_quantity >
+        protected_quantity`` debt term can still read true, so gating on projection status
+        alone would REVIVE a closed position's debt and pin its intent unreapable. Joining the
+        live position row drops a closed position out of the preserve-set so its intent reaps
+        normally (the exit-lane close already retired the position).
+
         The link is ``risk_reservations.intent_id`` (== the durable outbox intent id,
-        risk/engine.py:339,360) -> ``effect_approvals`` -> ``execution_projections``.
+        risk/engine.py:339,360) -> ``effect_approvals`` -> ``execution_projections`` /
+        ``execution_order_facts`` -> ``shadow_account_positions`` (the position identity).
         """
         with self._connect() as connection:
             rows = connection.execute(
@@ -1590,15 +1628,185 @@ class SqliteEffectStore:
                 FROM risk_reservations r
                 JOIN effect_approvals a ON a.reservation_id = r.reservation_id
                 JOIN execution_projections p ON p.client_order_id = a.client_order_id
-                WHERE p.status IN (?, ?)
-                  AND p.cumulative_filled_quantity > p.protected_quantity
+                JOIN execution_order_facts f ON f.client_order_id = a.client_order_id
+                JOIN shadow_account_positions sp
+                  ON sp.position_id =
+                     f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
+                     || f.position_side
+                WHERE p.cumulative_filled_quantity > p.protected_quantity
+                """
+            ).fetchall()
+        return frozenset(row["intent_id"] for row in rows)
+
+    def read_open_protective_positions(self) -> tuple[OpenProtectedPosition, ...]:
+        """Open (FILLED/PARTIALLY) entries with their live CONTRACT_PRICE protective bracket.
+
+        The exit tick's reconstruction material: for every open position still carrying a
+        live protective leg (STOP and/or TP, NEW/PARTIALLY_FILLED) this returns the parent
+        entry projection, the position identity, and each active protective leg's facts +
+        projection. The app-layer adapter rebuilds the ApprovedOrder bracket (via
+        ``build_protective_order``) and the ProtectivePositionSnapshot from this material, so
+        the store returns durable facts only. "Open" is the LIVE position row in
+        ``shadow_account_positions`` (joined below), not the leg/projection status alone: a
+        closed position's legs are usually terminal (FILLED/CANCELED) and the NEW/PARTIALLY
+        filter excludes it, but a leg left NEW after the position closed some other way (e.g. a
+        crash between the fill and the second bracket leg, during which the first leg's stop
+        fired) would otherwise be simulated against a phantom position — the live-position join
+        drops it, so the exit tick never fabricates a close against a nonexistent position.
+        """
+        with self._connect() as connection:
+            leg_rows = connection.execute(
+                """
+                SELECT f.client_order_id, f.parent_client_order_id, f.order_kind,
+                       f.stop_price, f.take_profit_price, f.working_type,
+                       f.scenario_id, f.leg_id, f.symbol, f.position_side
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                JOIN shadow_account_positions sp
+                  ON sp.position_id =
+                     f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
+                     || f.position_side
+                WHERE o.action = ?
+                  AND f.working_type = ?
+                  AND p.status IN (?, ?)
+                ORDER BY f.parent_client_order_id, f.client_order_id
                 """,
                 (
-                    ExecutionStatus.FILLED.value,
+                    OrderAction.PROTECT.value,
+                    WorkingType.CONTRACT_PRICE.value,
+                    ExecutionStatus.NEW.value,
                     ExecutionStatus.PARTIALLY_FILLED.value,
                 ),
             ).fetchall()
-        return frozenset(row["intent_id"] for row in rows)
+            by_parent: dict[str, list[sqlite3.Row]] = {}
+            for row in leg_rows:
+                parent_id = row["parent_client_order_id"]
+                if parent_id is None:
+                    raise ApprovalConflict("active protective leg has no parent order")
+                by_parent.setdefault(parent_id, []).append(row)
+
+            positions: list[OpenProtectedPosition] = []
+            for parent_id, rows in by_parent.items():
+                entry_row = connection.execute(
+                    "SELECT * FROM execution_projections WHERE client_order_id = ?",
+                    (parent_id,),
+                ).fetchone()
+                if entry_row is None:
+                    raise ApprovalConflict(
+                        "protected position parent projection is unavailable"
+                    )
+                entry_projection = self._projection_from_row(entry_row)
+                if entry_projection.status not in (
+                    ExecutionStatus.FILLED,
+                    ExecutionStatus.PARTIALLY_FILLED,
+                ):
+                    # A live protective leg whose parent is not open is a corrupt pairing
+                    # (the position it protects does not exist). Skip rather than fabricate a
+                    # close against a phantom position.
+                    continue
+                legs: list[ProtectiveLegFacts] = []
+                for row in rows:
+                    leg_row = connection.execute(
+                        "SELECT * FROM execution_projections WHERE client_order_id = ?",
+                        (row["client_order_id"],),
+                    ).fetchone()
+                    if leg_row is None:
+                        raise ApprovalConflict(
+                            "protective leg projection is unavailable"
+                        )
+                    legs.append(
+                        ProtectiveLegFacts(
+                            client_order_id=row["client_order_id"],
+                            order_kind=OrderKind(row["order_kind"]),
+                            stop_price=(
+                                None
+                                if row["stop_price"] is None
+                                else float(row["stop_price"])
+                            ),
+                            take_profit_price=(
+                                None
+                                if row["take_profit_price"] is None
+                                else float(row["take_profit_price"])
+                            ),
+                            working_type=WorkingType(row["working_type"]),
+                            projection=self._projection_from_row(leg_row),
+                        )
+                    )
+                first = rows[0]
+                positions.append(
+                    OpenProtectedPosition(
+                        entry_client_order_id=parent_id,
+                        entry_projection=entry_projection,
+                        scenario_id=first["scenario_id"],
+                        leg_id=first["leg_id"],
+                        symbol=first["symbol"],
+                        position_side=Side(first["position_side"]),
+                        protective_legs=tuple(legs),
+                    )
+                )
+        return tuple(positions)
+
+    def open_position_scenario_ids(self) -> frozenset[str]:
+        """Scenario ids of every open (FILLED/PARTIALLY) entry position.
+
+        The scenario reaper's protect-set: a scenario with a live shadow position must not be
+        TTL-reaped while the position is open (08 manage reads the live scenario's SL/TP/
+        invalidation spec for that position). Broader than ``read_open_protective_positions``
+        — it covers an open position regardless of its protection state.
+
+        "Open" is the LIVE position row in ``shadow_account_positions``, not the entry
+        projection status: a closed position keeps a FILLED entry projection, so gating on
+        status alone would OVER-PRESERVE its scenario forever (blocking the TTL reaper). The
+        live-position join lets a closed position's scenario resume normal reaping the instant
+        the exit lane settles the close.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT f.scenario_id
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN shadow_account_positions sp
+                  ON sp.position_id =
+                     f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
+                     || f.position_side
+                WHERE o.action IN (?, ?)
+                """,
+                (
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                ),
+            ).fetchall()
+        return frozenset(row["scenario_id"] for row in rows)
+
+    def has_open_shadow_position(self, entry_client_order_id: str) -> bool:
+        """Whether the position this ENTRY/ADD order opened still has a LIVE position row.
+
+        The single "is this position still open" predicate the entry lane needs on a
+        crash-resume before re-arming protection: if the exit lane already closed the position
+        during downtime (its ``shadow_account_positions`` row deleted) the entry projection is
+        still FILLED, so a resume that keyed only off projection status would re-arm a bracket
+        against a nonexistent position — a phantom TP + a NEW leg recorded over a terminal
+        projection (an error that strands the intent unconsumed = a permanent retry loop). Reads the
+        live position row keyed by the order's own identity so the caller can skip the re-arm
+        and consume the intent cleanly.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM execution_order_facts f
+                JOIN shadow_account_positions sp
+                  ON sp.position_id =
+                     f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
+                     || f.position_side
+                WHERE f.client_order_id = ?
+                LIMIT 1
+                """,
+                (entry_client_order_id,),
+            ).fetchone()
+        return row is not None
 
     def outbox_state(self, client_order_id: str) -> "EffectState | None":
         """Return the current effect-outbox state for an order (None if never prepared).

@@ -305,7 +305,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 38 | I-4a concrete 5건 (snapshot SSOT·ReservationReader·bracket·health·fee — 2렌즈 S0=0) | ✅ 07-18 | (직전) | 1316 |
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
-> | 41 | **08 manage/exit tick 배선 ← 현재** (보호 트리거 체결 시뮬 loop 편입 — 포지션 닫힘=calibration 유입=Stage 4 전제) | ⏳ | — | — |
+> | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
+> | 42 | **08 manage 판정 전체 ← 현재** (41b 이관 — SituationFact classifier·resolve·partial exit/runner·06 R4''·07 X5b 관리 레인·MF6 매트릭스) | ⏳ | — | — |
 > | 35 | I-3c 실행 오케스트레이션 (INTENT→prepare→claim→X6 fill→record→protection + ExecutionFeasibility 생산자 설계) | ⏸ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
@@ -508,11 +509,11 @@ boot adapter·migration 잔여
 | 현재 운영 코드 | `trade/` · `bot_app/`; V3는 아직 미배선                              |
 
 
-### 다음 1칸 (2026-07-18)
+### 다음 1칸 (2026-07-19)
 
-**= Stage 2 진행 중 — 현재 위치·다음 대기열은 §2 Stage 2 "슬라이스 진행 현황" 표가 SSOT.**
-현재: 슬라이스 30(I-1 transport·producer 실공급 — Stage 3 첫 슬라이스). 직전: 슬라이스 29 Stage 3 착수 판정(I-1~I-5 SSOT = §Stage 3 착수 판정). Stage 2 = 슬라이스 1~28 완주(로스터 18 ACTIVE·테스트 391→1010).
-*(구 Stage 0 순서 4항목은 전부 완료 — Stage 0 ✅·Stage 1 승인 ✅·기초 봉합 4/4 ✅.)*
+**= Stage 3 완주(슬라이스 29~41) → Stage 4 진입 구간 — 현재 위치·다음 대기열은 §2 "슬라이스 진행 현황" 표가 SSOT.**
+현재: 슬라이스 42(08 manage 판정 전체 — 41b 이관: SituationFact·resolve·partial exit/runner). 직전: 슬라이스 41 exit tick+TP(닫힘 사이클 완성·calibration 유입 개시, 테스트 1360). Stage 3 잔여 이관 = proof 실행기·reconcile·X8 잔재·L2 fact lifecycle·전략 25 하베스트·R8 잔여 — Stage 4(수익 게이트)와 병행 처리.
+*(Stage 0 ✅·Stage 1 승인 ✅·Stage 2 슬라이스 1~28 ✅·Stage 3 I-1~I-5 ✅.)*
 
 ---
 

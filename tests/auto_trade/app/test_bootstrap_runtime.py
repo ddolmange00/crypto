@@ -1,7 +1,7 @@
 """I-4b full-runtime assembly + entrypoint tests (fake transport, no real network).
 
 These lock the loop TOTAL wiring: fee co-injection real path, single mark source (dual-view
-resolution), bracket_version publish -> usable, boot fail-closed, the five supervised loops
+resolution), bracket_version publish -> usable, boot fail-closed, the six supervised loops
 starting, the kill tick's ordered kill-producer contract, and an end-to-end run_forever that
 ticks every loop and never leaves a public-GET wire. Nothing here touches a real venue.
 """
@@ -21,6 +21,7 @@ from auto_trade.app.types import RuntimePhase
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
+    APP_EXIT_INTERVAL_KEY,
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_WATCH_INTERVAL_KEY,
@@ -208,16 +209,17 @@ def test_kill_tick_trips_fail_closed_when_reduction_unavailable(tmp_path) -> Non
     assert state.kill_reason.startswith("reducer_unavailable")
 
 
-def test_run_forever_ticks_all_five_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
+def test_run_forever_ticks_all_six_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
     transport = FakeRuntimeTransport()
     # Moderate cadences: the scan loop idles between ticks (it is the only continuous SQLite/
-    # executor user), leaving room for the reducer-serialized entry/kill ticks. A tighter hammer
-    # merely stresses SQLite/executor contention, not the wiring under test.
+    # executor user), leaving room for the reducer-serialized entry/exit/kill ticks. A tighter
+    # hammer merely stresses SQLite/executor contention, not the wiring under test.
     config = _config(
         **{
             APP_SCAN_INTERVAL_KEY: 0.2,
             APP_WATCH_INTERVAL_KEY: 0.1,
             APP_ENTRY_INTERVAL_KEY: 0.1,
+            APP_EXIT_INTERVAL_KEY: 0.1,
             APP_KILL_INTERVAL_KEY: 0.1,
             APP_CALIBRATION_INTERVAL_KEY: 0.1,
         }
@@ -246,7 +248,7 @@ def test_run_forever_ticks_all_five_loops_and_keeps_a_public_get_only_wire(tmp_p
     asyncio.run(exercise())
 
     health = assembled.workers.loop_health()
-    assert set(health) == {"scan", "watch", "entry", "kill", "calibration"}
+    assert set(health) == {"scan", "watch", "entry", "exit", "kill", "calibration"}
     for name, loop in health.items():
         assert loop.completed_ticks >= 1, f"{name} never completed a tick"
 

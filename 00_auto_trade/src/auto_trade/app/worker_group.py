@@ -1,13 +1,14 @@
-"""Concrete WorkerGroupPort — five CadencedLoops under one TaskSupervisor (I-4b).
+"""Concrete WorkerGroupPort — six CadencedLoops under one TaskSupervisor (I-4b + slice 41).
 
-Wraps the assembled :class:`RuntimeTicks` in five ``CadencedLoop``s (scan / watch / entry /
-kill / calibration) supervised by one :class:`TaskSupervisor`:
+Wraps the assembled :class:`RuntimeTicks` in six ``CadencedLoop``s (scan / watch / entry /
+exit / kill / calibration) supervised by one :class:`TaskSupervisor`:
 
   * each loop's interval comes from its registered config dial (falling back to the
     consumer-side default in ``app/types.py``); the per-tick timeout is a conservative
     consumer-side ceiling below the interval so a slow tick coalesces instead of overlapping;
-  * scan/watch/entry/kill are CRITICAL (a trading loop that exhausts its restart budget must
-    escalate); calibration is non-critical (a learning refresh failure must not kill trading);
+  * scan/watch/entry/exit/kill are CRITICAL (a trading loop that exhausts its restart budget
+    must escalate — the exit lane is a protective-close loop, so its failure is safety-
+    critical); calibration is non-critical (a learning refresh failure must not kill trading);
   * ``on_critical_failure`` TRIPS the durable kill authority (blocks new entries) — it reacts
     through the gate's own atomic operation, never bypassing it;
   * ``stop`` sets the shared stop event and awaits the supervisor within a bounded deadline so
@@ -31,6 +32,8 @@ from auto_trade.app.types import (
     DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
     DEFAULT_ENTRY_INTERVAL_SECONDS,
     DEFAULT_ENTRY_TIMEOUT_SECONDS,
+    DEFAULT_EXIT_INTERVAL_SECONDS,
+    DEFAULT_EXIT_TIMEOUT_SECONDS,
     DEFAULT_KILL_INTERVAL_SECONDS,
     DEFAULT_KILL_TIMEOUT_SECONDS,
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -42,6 +45,7 @@ from auto_trade.app.types import (
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
+    APP_EXIT_INTERVAL_KEY,
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_SCAN_TIMEOUT_KEY,
@@ -90,6 +94,7 @@ class AppWorkerGroup:
             "scan": True,
             "watch": True,
             "entry": True,
+            "exit": True,
             "kill": True,
             "calibration": False,
         }
@@ -122,6 +127,12 @@ class AppWorkerGroup:
                 interval(APP_ENTRY_INTERVAL_KEY, DEFAULT_ENTRY_INTERVAL_SECONDS),
                 DEFAULT_ENTRY_TIMEOUT_SECONDS,
                 ticks.entry_tick,
+            ),
+            (
+                "exit",
+                interval(APP_EXIT_INTERVAL_KEY, DEFAULT_EXIT_INTERVAL_SECONDS),
+                DEFAULT_EXIT_TIMEOUT_SECONDS,
+                ticks.exit_tick,
             ),
             (
                 "kill",
