@@ -1,0 +1,454 @@
+"""I-5 shadow end-to-end smoke: one full deterministic pass through the whole chain.
+
+Drives the REAL wired ports (``build_runtime``) with a fake public-GET transport and a
+deterministic firing weapon so a single scenario walks the ENTIRE loop once:
+
+    scan (snapshot -> opinion -> materialize -> store)
+      -> watch (leg WAITING -> APPROACHING -> ARMED -> INTENT_EMITTED, intent -> durable outbox)
+        -> entry (prepare -> claim -> shadow fill -> record -> protection)
+          -> ledger (a real shadow position with settled net accounting: fill + taker fee +
+             protection debt cleared to 0)
+            -> calibration refresh (cell observation fold stays UNGRADUATED — fail-closed
+               arming until the monotonicity-proof executor is wired).
+
+The ticks are driven MANUALLY (determinism-first) against ONE pinned clock so the capture,
+the mark-freshness re-grade, the reducer watermark, and the fill all agree; the background
+supervised loops are never started (no timing races). A second test closes the protected
+position through the X4b public-book protective-trigger simulator so the ledger carries a
+fully round-tripped (net-R) position and the calibration fold ingests that closed observation
+while still refusing to graduate it.
+
+Safety: no real venue, no signing. Every wire call is an allowlisted public GET; every fill
+is a public-book shadow simulation. Nothing here can place a real order.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+import auto_trade.app.bootstrap as bootstrap
+from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID, build_runtime
+from auto_trade.app.entry_service import _client_order_id
+from auto_trade.app.fees import (
+    FeeInjectedStores,
+    resolve_maker_fee,
+    resolve_taker_fee,
+)
+from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.types import TickContext
+from auto_trade.app.watch import run_scenario_watch_tick
+from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
+from auto_trade.entry.trigger import (
+    TriggerEvaluatorRegistry,
+    mark_inside_band_evaluator,
+)
+from auto_trade.execute.lifecycle import ExecutionStatus
+from auto_trade.execute.models import (
+    ManagementApproval,
+    OrderAction,
+    PositionRef,
+    build_protective_order,
+)
+from auto_trade.execute.shadow import (
+    ProtectivePositionSnapshot,
+    PublicTrade,
+    simulate_protective_triggers,
+)
+from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.scenario.blueprint import AnchorContract
+from auto_trade.scenario.registry import BlueprintRegistry
+from auto_trade.strategy.models import EvidenceGroup, Side
+from auto_trade.strategy.registry import StrategyRegistry
+
+from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport
+from tests.auto_trade.scan_fixtures import (
+    BASE,
+    RECEIVED_MONOTONIC,
+    FakeFiringDetector,
+    SatisfiableAnchorBlueprint,
+    _fake_spec,
+    clock,
+)
+from tests.auto_trade.weapon_fixtures import assembly
+
+
+# The materialized scenario's trigger key (SatisfiableAnchorBlueprint leg trigger) and its
+# invalidation rule. We register deterministic evaluators for BOTH so the store-backed leg
+# walks all the way to INTENT_EMITTED on the scan-published snapshot (mark inside band ->
+# approached AND confirmed each tick; the invalidation never fires).
+_TRIGGER_KEY = ("reclaim", "close")
+_INVALIDATION_RULE = "close_below"
+
+
+def _never_invalidated(scenario, leg, snapshot) -> bool:
+    return False
+
+
+def firing_assembly():
+    """A one-weapon assembly that fires LONG, materializes a satisfiable scenario, and whose
+    trigger/invalidation evaluators deterministically walk that scenario's leg to an intent."""
+    spec = _fake_spec("fake_strat", "fake_det", "FAKE_BP_V1", family="pilot_family")
+    detector = FakeFiringDetector(
+        detector_id="fake_det",
+        strategy_id="fake_strat",
+        evidence_group=EvidenceGroup.STRUCTURE,
+        side=Side.LONG,
+    )
+    blueprint = SatisfiableAnchorBlueprint(
+        blueprint_id="FAKE_BP_V1",
+        version=1,
+        owner_strategy_id="fake_strat",
+        supported_sides=frozenset({Side.LONG}),
+        anchor_contract=AnchorContract(one_of=frozenset({"vpvr_poc"})),
+    )
+    strategy_registry = StrategyRegistry(
+        specs=(spec,),
+        blueprint_ids=frozenset({spec.blueprint_id}),
+        revision=1,
+    )
+    return replace(
+        assembly(),
+        strategy_registry=strategy_registry,
+        blueprint_registry=BlueprintRegistry([blueprint]),
+        detectors={detector.detector_id: detector},
+        trigger_evaluator_registry=TriggerEvaluatorRegistry(
+            {_TRIGGER_KEY: mark_inside_band_evaluator}
+        ),
+        invalidation_evaluator_registry=InvalidationEvaluatorRegistry(
+            {_INVALIDATION_RULE: _never_invalidated}
+        ),
+    )
+
+
+def _config():
+    return RuntimeConfig(
+        mode=RuntimeMode.SHADOW,
+        symbols=("BTCUSDT",),
+        numeric_tuning={},
+    )
+
+
+@contextlib.contextmanager
+def _patched_effect_store(effect_store_cls):
+    """Swap the effect-store class used inside build_runtime's fee co-injection (crash tests).
+
+    Preserves the fee co-injection contract (the shadow ledger rate == the taker fill rate)
+    while letting a test inject a crash-injecting SqliteEffectStore subclass into the REAL
+    runtime wiring (not a hand-built pipeline) — the integration-level restart harness.
+    """
+
+    original = bootstrap.build_fee_injected_stores
+
+    def _patched(config, path, **kwargs):
+        if "shadow_fee_rate" in kwargs:
+            raise ValueError("shadow_fee_rate is co-injected")
+        taker = resolve_taker_fee(config)
+        store = effect_store_cls(path, shadow_fee_rate=taker, **kwargs)
+        return FeeInjectedStores(
+            effect_store=store,
+            taker_fee_rate=taker,
+            maker_fee_rate=resolve_maker_fee(config),
+        )
+
+    bootstrap.build_fee_injected_stores = _patched
+    try:
+        yield
+    finally:
+        bootstrap.build_fee_injected_stores = original
+
+
+def _build(tmp_path, *, transport=None, effect_store_cls=None):
+    """Compose the real runtime with the fake transport; return (assembled, weapons, transport).
+
+    ``transport`` reuse lets a restarted runtime share the same fake wire; ``effect_store_cls``
+    injects a crash-injecting store into the real fee co-injection (integration crash tests).
+    """
+    transport = transport if transport is not None else FakeRuntimeTransport()
+    config = _config()
+    if effect_store_cls is None:
+        assembled = build_runtime(config, base_path=tmp_path, transport=transport)
+    else:
+        with _patched_effect_store(effect_store_cls):
+            assembled = build_runtime(config, base_path=tmp_path, transport=transport)
+    return assembled, firing_assembly(), transport
+
+
+def _pinned_scan(assembled, weapons, config):
+    # Our own scan pipeline over the SAME durable stores + snapshot registry the runtime
+    # wired, but with the pinned fixture clock so capture stamps captured_at == BASE (aligned
+    # to the fake transport's BASE-based klines -> HEALTHY snapshot, no overlays).
+    return ScanPipeline(
+        source=assembled.source,
+        assembly=weapons,
+        config=config,
+        clock=clock,
+        monotonic=lambda: 0.0,
+        scenario_store=assembled.scenario_store,
+        snapshot_registry=assembled.snapshot_registry,
+    )
+
+
+async def _boot_authority(assembled) -> None:
+    # Publish the config bracket version + clear the fresh-boot kill WITHOUT starting the
+    # supervised loops (manual driving stays race-free). This is the boot lifecycle's
+    # authority obligation the entry claim re-reads.
+    await assembled.boot.open_store()
+    await assembled.boot.reconcile()
+
+
+def _walk_leg_to_intent(assembled, weapons, snapshots):
+    """Run the watch tick until it emits exactly one intent (WAITING->...->INTENT_EMITTED)."""
+    emitted = []
+    for _ in range(4):
+        report = run_scenario_watch_tick(
+            assembled.scenario_store,
+            snapshots,
+            weapons.trigger_evaluator_registry,
+            weapons.invalidation_evaluator_registry,
+            now=BASE,
+            monotonic_now=RECEIVED_MONOTONIC,
+            mark_freshness_policy=assembled.ticks._mark_freshness_policy,
+        )
+        assert report.leg_errors == ()
+        emitted.extend(report.intents)
+        if emitted:
+            break
+    return emitted
+
+
+# ── coarse-grained convenience wrappers (reused by the X10 crash/fault suite) ──
+
+
+def _boot(assembled) -> None:
+    """Publish the bracket version + clear the fresh-boot kill (no supervised loops)."""
+    asyncio.run(_boot_authority(assembled))
+
+
+def _run_pinned_scan(assembled, weapons, config, *, tick_id="scan"):
+    """Run one deterministic scan tick (publishes the coherent snapshot + stores scenario)."""
+    scan = _pinned_scan(assembled, weapons, config)
+    return asyncio.run(
+        scan.run_scan(
+            TickContext(tick_id=tick_id, started_monotonic=1.0, deadline_monotonic=1e9)
+        )
+    )
+
+
+def _stop_close(assembled, intent, entry_projection):
+    """Rebuild the entry lane's protective stop + return (order, projection, position snapshot).
+
+    Mirrors ``EntryExecutionPipeline._place_protection`` so the X4b public-book trigger
+    simulator can close the position at its invalidation boundary deterministically.
+    """
+    client_order_id = _client_order_id(intent)
+    protect_client_order_id = f"protect:{client_order_id}"
+    order_base = entry_projection.last_observed_at
+    management_approval = ManagementApproval(
+        management_approval_id=f"mgmt-protect:{client_order_id}",
+        position_ref=PositionRef(
+            scenario_id=intent.scenario_id,
+            leg_id=intent.leg_id,
+            symbol=intent.symbol,
+            side=intent.side,
+        ),
+        action=OrderAction.PROTECT,
+        quantity=None,
+        close_position=True,
+        stop_price=intent.invalidation.boundary,
+        take_profit_price=None,
+        issued_at=order_base,
+        expires_at=order_base + timedelta(minutes=5),
+    )
+    protective_order = build_protective_order(
+        management_approval, entry_projection, client_order_id=protect_client_order_id
+    )
+    protect_projection = assembled.effect_store.read_projection(protect_client_order_id)
+    filled_qty = entry_projection.cumulative_filled_quantity
+    position = ProtectivePositionSnapshot(
+        intent.scenario_id, intent.leg_id, intent.symbol, intent.side, filled_qty
+    )
+    return protective_order, protect_projection, position
+
+
+def test_shadow_end_to_end_opens_and_protects_one_real_position(tmp_path) -> None:
+    config = _config()
+    assembled, weapons, transport = _build(tmp_path)
+    scan = _pinned_scan(assembled, weapons, config)
+
+    async def exercise():
+        await _boot_authority(assembled)
+
+        # 1) SCAN: snapshot -> opinion -> materialize -> store (+ publish snapshot).
+        scan_report = await scan.run_scan(
+            TickContext(tick_id="smoke-scan", started_monotonic=1.0, deadline_monotonic=1e9)
+        )
+        return scan_report
+
+    scan_report = asyncio.run(exercise())
+
+    # Scan produced and durably stored exactly one materialized scenario.
+    assert scan_report.total_materialized == 1
+    assert scan_report.total_stored == 1
+    stored = assembled.scenario_store.active_scenarios(BASE)
+    assert len(stored) == 1
+    scenario = stored[0].candidate
+    assert scenario.symbol == "BTCUSDT"
+
+    # The scan published the coherent snapshot both watch and the reducer read.
+    snapshots = assembled.snapshot_registry.latest()
+    assert set(snapshots) == {"BTCUSDT"}
+    assert snapshots["BTCUSDT"].coherent_watermark == BASE
+
+    # 2) WATCH: the stored leg walks to INTENT_EMITTED and the intent lands in the outbox.
+    intents = _walk_leg_to_intent(assembled, weapons, snapshots)
+    assert len(intents) == 1
+    intent = intents[0]
+    assert intent.scenario_id == scenario.scenario_id
+    # Durable seam: the intent is READY in the crash-safe outbox for the order lane.
+    ready = assembled.scenario_store.read_ready_intents()
+    assert [item.intent_id for item in ready] == [intent.intent_id]
+
+    # 3) ENTRY: drain the outbox -> prepare -> claim -> shadow fill -> record -> protection.
+    entry_report = assembled.ticks._entry_pipeline.run_once(BASE)
+    assert entry_report.intent_errors == ()
+    assert entry_report.ready == 1
+    # A bootstrap-edge (ungraduated) cell still arms with conservative sizing, so the
+    # single-shot X6 market entry opens a real (full) position — not risk-denied.
+    assert entry_report.filled == 1
+    assert entry_report.consumed == 1
+
+    # 4) LEDGER: a real shadow position with settled net accounting.
+
+    client_order_id = _client_order_id(intent)
+    projection = assembled.effect_store.read_projection(client_order_id)
+    assert projection.status is ExecutionStatus.FILLED
+    assert projection.cumulative_filled_quantity > 0
+    # Protection debt cleared to 0 (the stop was atomically placed on the fill).
+    assert projection.protected_quantity == pytest.approx(
+        projection.cumulative_filled_quantity
+    )
+    account = assembled.effect_store.read_shadow_account()
+    assert len(account.open_positions) == 1
+    position = account.open_positions[0]
+    assert position.symbol == "BTCUSDT"
+    assert position.side is Side.LONG
+    assert position.quantity == pytest.approx(projection.cumulative_filled_quantity)
+    # Books balanced: the taker fee was debited from cash.
+    assert account.fees_paid > 0
+    assert account.cash_balance == pytest.approx(
+        account.seed_equity + account.realized_pnl - account.fees_paid
+    )
+    # The intent is retired from the outbox (exactly-once terminal disposition).
+    assert assembled.scenario_store.read_ready_intents() == ()
+
+    # 5) CALIBRATION: the refresh runs; with no CLOSED position yet nothing folds and no cell
+    # graduates (fail-closed arming stays intact).
+    inserted = assembled.ticks._calibration_store.refresh_from_shadow_fills(
+        assembled.effect_store, as_of=BASE
+    )
+    assert inserted == 0
+    edge = assembled.ticks._calibration_store.lookup(
+        intent.cell_key,
+        BASE,
+        scenario_id=intent.scenario_id,
+        liquidity_state="normal",
+        expires_at=BASE + timedelta(minutes=5),
+        capacity_notional=1_000.0,
+    )
+    assert edge.graduated is False
+
+    # Safety: every wire call was an allowlisted public GET (no order / signed / POST path).
+    assert transport.requests
+    assert all(request.method == "GET" for request in transport.requests)
+
+
+def test_shadow_round_trip_closes_position_and_feeds_ungraduated_calibration(tmp_path) -> None:
+    config = _config()
+    assembled, weapons, transport = _build(tmp_path)
+    scan = _pinned_scan(assembled, weapons, config)
+
+    async def exercise():
+        await _boot_authority(assembled)
+        await scan.run_scan(
+            TickContext(tick_id="smoke-rt-scan", started_monotonic=1.0, deadline_monotonic=1e9)
+        )
+
+    asyncio.run(exercise())
+
+    snapshots = assembled.snapshot_registry.latest()
+    intents = _walk_leg_to_intent(assembled, weapons, snapshots)
+    assert len(intents) == 1
+    intent = intents[0]
+
+    entry_report = assembled.ticks._entry_pipeline.run_once(BASE)
+    assert entry_report.filled == 1
+
+
+    client_order_id = _client_order_id(intent)
+    entry_projection = assembled.effect_store.read_projection(client_order_id)
+    filled_qty = entry_projection.cumulative_filled_quantity
+    assert filled_qty > 0
+
+    # The entry lane already fully protected the position; rebuild the same protective stop and
+    # drive the X4b public-book trigger simulator to close it at the invalidation boundary.
+    protective_order, protect_projection, position = _stop_close(
+        assembled, intent, entry_projection
+    )
+    close_events = simulate_protective_triggers(
+        (protective_order,),
+        PublicTrade(
+            intent.symbol,
+            "smoke-stop-trade",
+            intent.invalidation.boundary,
+            filled_qty,
+            BASE + timedelta(seconds=2),
+            2,
+        ),
+        projections=(protect_projection,),
+        position=position,
+    )
+    assert len(close_events) == 1
+
+    # Re-acquire the SAME effect-outbox lease the entry lane used (same owner -> a fresh
+    # fencing token) so this out-of-band protective close carries the current fence.
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, BASE + timedelta(seconds=2), timedelta(minutes=10)
+    )
+    close_projection = assembled.effect_store.record_execution(close_events[0], lease)
+    assert close_projection.status is ExecutionStatus.FILLED
+
+    # LEDGER: the position is now fully closed with net accounting.
+    account = assembled.effect_store.read_shadow_account()
+    assert account.open_positions == ()
+    close_fill = next(
+        item
+        for item in assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+        if item.event_id == close_events[0].event_id
+    )
+    assert close_fill.action is OrderAction.PROTECT
+    assert close_fill.net_r is not None
+    # A stop-out is a full-R loss (deterministic, negative).
+    assert close_fill.net_r < 0
+
+    # CALIBRATION: the closed observation folds into the cell, yet the cell stays UNGRADUATED
+    # (the monotonicity-proof executor that would arm it is not wired — fail-closed).
+    inserted = assembled.ticks._calibration_store.refresh_from_shadow_fills(
+        assembled.effect_store, as_of=BASE + timedelta(days=1)
+    )
+    assert inserted == 1
+    edge = assembled.ticks._calibration_store.lookup(
+        intent.cell_key,
+        BASE + timedelta(days=1),
+        scenario_id=intent.scenario_id,
+        liquidity_state="normal",
+        expires_at=BASE + timedelta(days=1, minutes=5),
+        capacity_notional=1_000.0,
+    )
+    assert edge.graduated is False
+
+    assert all(request.method == "GET" for request in transport.requests)
