@@ -131,6 +131,10 @@ def test_empty_take_side_grades_unusable():
         # otherwise propagate as NaN into the feasibility math -> reject it explicitly.
         ("risk_per_unit", float("nan")),
         ("assumed_notional", float("nan")),
+        # Same NaN-slip class on the impact-tail multiplier's bare ``< 1`` guard: NaN
+        # would ride into ``impact_tail_r = expected * mult`` and propagate.
+        ("impact_tail_mult", float("nan")),
+        ("impact_tail_mult", 0.5),
     ),
 )
 def test_invalid_caller_contract_raises(field, value):

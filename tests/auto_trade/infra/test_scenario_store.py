@@ -504,6 +504,39 @@ def test_mark_consumed_is_an_exactly_once_cas(tmp_path) -> None:
     assert store.mark_consumed("entry-does-not-exist") is False
 
 
+def test_reap_intents_prunes_expired_ready_but_keeps_live_ones(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    store.apply_leg_event("scn-1", "leg-1", advanced, expected_revision=0, intent=intent)
+
+    # A READY intent before its expiry survives the reaper.
+    assert store.reap_intents(intent.created_at) == 0
+    assert len(store.read_ready_intents()) == 1
+
+    # Past its expiry, an unconsumed READY intent is pruned (the order lane never took it).
+    assert store.reap_intents(intent.expires_at + timedelta(seconds=1)) == 1
+    assert store.read_ready_intents() == ()
+
+
+def test_reap_intents_prunes_a_consumed_intent_regardless_of_expiry(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    store.apply_leg_event("scn-1", "leg-1", advanced, expected_revision=0, intent=intent)
+    assert store.mark_consumed(intent.intent_id) is True
+
+    # A CONSUMED intent is history; it is pruned even though its expiry has not passed.
+    assert store.reap_intents(intent.created_at) == 1
+    assert store.reap_intents(intent.created_at) == 0
+
+
 def test_replayed_intent_insert_is_idempotent(tmp_path) -> None:
     # A crash-recovery replay of the same emitted intent must not duplicate the outbox row
     # (INSERT OR IGNORE on the intent_id PK). Simulated via a direct duplicate CAS lane by

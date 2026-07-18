@@ -733,6 +733,53 @@ class SqliteScenarioStore:
         finally:
             connection.close()
 
+    def reap_intents(self, now: datetime) -> int:
+        """Delete outbox intents that are done or stale, capping the intents table.
+
+        Mirrors ``reap_expired`` / ``reap_expired_reservations`` (BEGIN IMMEDIATE, row
+        deletion). Two disjoint reap classes:
+
+          * CONSUMED — the order lane finished with this intent (``mark_consumed`` CAS
+            landed); the row is history and can be pruned.
+          * READY but past its ``expires_at`` — an intent the order lane never consumed
+            (persistently risk-denied, structurally un-tradeable, or simply outlived its
+            window). It can no longer arm a fresh entry (06 denies a stale intent), so the
+            durable row is pruned rather than left to accumulate. Expiry lives inside the
+            serialized intent (there is no expiry column), so a READY row is deserialized to
+            read ``expires_at``; a CONSUMED row is pruned without deserializing.
+
+        This is the frame-independent bound the I-3c judgment ("intent 증폭 ... TTL 상한")
+        assigned to the durable outbox — deletion, not a status flip, is what caps growth.
+        """
+        _require_aware(now, "now")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT intent_id, intent_json, state FROM intents"
+            ).fetchall()
+            doomed = []
+            for row in rows:
+                if row["state"] == INTENT_CONSUMED:
+                    doomed.append(row["intent_id"])
+                    continue
+                if row["state"] == INTENT_READY:
+                    expires_at = deserialize_intent(row["intent_json"]).expires_at
+                    _require_aware(expires_at, "stored intent expires_at")
+                    if expires_at <= now:
+                        doomed.append(row["intent_id"])
+            for intent_id in doomed:
+                connection.execute(
+                    "DELETE FROM intents WHERE intent_id = ?", (intent_id,)
+                )
+            connection.execute("COMMIT")
+            return len(doomed)
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def reap_expired(self, now: datetime) -> int:
         """Delete scenarios (and their legs) whose TTL has lapsed.
 

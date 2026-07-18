@@ -142,7 +142,11 @@ def build_execution_feasibility(
         raise ValueError("assumed_notional must be finite and positive")
     if not 0 < participation_cap <= 1:
         raise ValueError("participation_cap must be in (0, 1]")
-    if impact_tail_mult < 1:
+    # Same NaN-slip class as ``risk_per_unit`` above: ``NaN < 1`` is False, so a bare
+    # ``< 1`` lets a non-finite multiplier through into ``impact_tail_r = expected * mult``
+    # and propagate an opaque NaN downstream. ``participation_cap`` already fails closed
+    # (``0 < NaN`` is False -> the ``not`` raises); this is the remaining slip point.
+    if not math.isfinite(impact_tail_mult) or impact_tail_mult < 1:
         raise ValueError("impact_tail_mult must be at least 1 (tail >= expected)")
 
     take_levels = book.asks if side is Side.LONG else book.bids

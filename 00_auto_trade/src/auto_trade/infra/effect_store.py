@@ -698,7 +698,25 @@ class SqliteEffectStore:
         return (ReservationState.RELEASED.value, ReservationState.CONSUMED.value)
 
     def reap_expired_reservations(self, now: datetime) -> int:
-        """Release expired prepared reservations that were never claimed."""
+        """Release expired reservations for entries that can no longer fill.
+
+        Two disjoint leak classes, both keyed on the reservation's own ``expires_at``
+        (the frame-independent bound set at prepare = min(intent, edge, feasibility,
+        bracket, now+5s), so an expired reservation means the entry window has lapsed):
+
+          * READY (never claimed) — a crash landed between the prepare and claim commits
+            (the DEFERRED outcome), leaving a prepared-but-unclaimed reservation. Its
+            order clock is unreproducible, so it can never be claimed; released here.
+          * CLAIMED (claimed but never filled) — a crash landed between the claim commit
+            and the fill. If downtime outran the intent TTL, ``reap_intents`` pruned the
+            intent, so no later tick can resume the fill; the RESERVED cap would leak
+            forever. A resume of an expired reservation is a *late* fill (forbidden), so
+            releasing here is correct and the resume gate (``resume_entry_or_abandon``)
+            abandons any still-live intent whose reservation was released. A filled entry
+            already drove its reservation to CONSUMED, so only unfilled claims are RESERVED.
+
+        The RESERVED -> RELEASED transition is guarded (idempotent no double release).
+        """
 
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -715,10 +733,13 @@ class SqliteEffectStore:
                   ON o.approval_id = a.approval_id
                 WHERE r.state = ?
                   AND r.expires_at IS NOT NULL
-                  AND o.state = ?
-                  AND o.claimed_at IS NULL
+                  AND o.state IN (?, ?)
                 """,
-                (ReservationState.RESERVED.value, EffectState.READY.value),
+                (
+                    ReservationState.RESERVED.value,
+                    EffectState.READY.value,
+                    EffectState.CLAIMED.value,
+                ),
             ).fetchall()
             expired_ids = []
             for row in candidates:
@@ -1239,8 +1260,136 @@ class SqliteEffectStore:
                         ReservationState.RESERVED.value,
                     ),
                 )
+            # 구조확정 5: every deny is durable telemetry, not only an outbox reason — so
+            # the learning loop observes every entry deny by reading binding_telemetry
+            # alone (prepare records approve/soft-deny telemetry; this covers the durable
+            # authority deny that only surfaces at claim). Cell-keyed entries only; a
+            # management order (cell_key is None) carries no learning cell to attribute.
+            if reason is not None and order.cell_key is not None:
+                self._append_binding_telemetry(
+                    connection,
+                    BindingTelemetryRecord(
+                        cell_key=order.cell_key,
+                        decision="deny",
+                        reasons=(reason,),
+                        arming_state=order.arming_state,
+                        observed_at=context.now,
+                    ),
+                )
             connection.execute("COMMIT")
             return EffectOutcome(reason is None, next_state, next_reason)
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def resume_entry_or_abandon(
+        self,
+        client_order_id: str,
+        now: datetime,
+        lease: OwnerLease,
+    ) -> str | None:
+        """Resume-time durable gate for a CLAIMED-but-unfilled entry.
+
+        A crash between the claim commit and the entry fill leaves a CLAIMED effect that a
+        later tick resumes at the fill (driven off the durable projection, since the rebuilt
+        order's clock no longer matches for a re-``claim``). But a resume fill is a *fresh*
+        public-book simulation, not an in-flight order, so the durable authority must be
+        re-read before it: 정책3 (kill blocks every new entry — no exception) outranks
+        구조확정2's risk-reduction carve-out, which applies only to protection/exit paths.
+
+        Returns the durable deny reason (and denies the outbox + releases the reservation in
+        one transaction) when the entry can no longer legitimately fill:
+
+          * ``kill_entries`` — the kill was tripped during downtime.
+          * ``reservation_released`` — the reservation is no longer RESERVED (released by
+            ``reap_expired_reservations`` once its window lapsed = a late fill is forbidden).
+
+        Returns ``None`` when the entry may still resume-fill (CLAIMED, reservation live,
+        no kill). Idempotent (guarded RESERVED -> RELEASED, CLAIMED -> DENIED CAS), fenced
+        by the effect-outbox lease like ``claim``.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if lease.aggregate_key != "effect-outbox":
+            raise OwnershipConflict("effect-outbox lease is required")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            owner = connection.execute(
+                "SELECT * FROM ownership_leases WHERE aggregate_key = ?",
+                (lease.aggregate_key,),
+            ).fetchone()
+            if (
+                owner is None
+                or owner["owner_id"] != lease.owner_id
+                or int(owner["fencing_token"]) != lease.fencing_token
+                or datetime.fromisoformat(owner["expires_at"]) < now
+            ):
+                raise OwnershipConflict("stale fencing token")
+            row = connection.execute(
+                """
+                SELECT a.approval_id, a.reservation_id,
+                       o.state AS outbox_state,
+                       r.state AS reservation_state
+                FROM effect_approvals a
+                JOIN effect_outbox o ON o.approval_id = a.approval_id
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                WHERE a.client_order_id = ?
+                """,
+                (client_order_id,),
+            ).fetchone()
+            if row is None:
+                raise ApprovalConflict("effect was not prepared")
+            if EffectState(row["outbox_state"]) is not EffectState.CLAIMED:
+                # Only a live claim can be abandoned here; any other state is a terminal
+                # disposition the resume caller already handles.
+                connection.execute("COMMIT")
+                return None
+            authority = AuthorityVersionStore.read_from_connection(connection)
+            reservation_active = (
+                row["reservation_state"] == ReservationState.RESERVED.value
+            )
+            if authority.kill_entries:
+                reason = "kill_entries"
+            elif not reservation_active:
+                reason = "reservation_released"
+            else:
+                connection.execute("COMMIT")
+                return None
+            connection.execute(
+                """
+                UPDATE effect_outbox
+                SET state = ?, reason = ?
+                WHERE approval_id = ? AND state = ?
+                """,
+                (
+                    EffectState.DENIED.value,
+                    reason,
+                    row["approval_id"],
+                    EffectState.CLAIMED.value,
+                ),
+            )
+            connection.execute(
+                "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
+                (EffectState.DENIED.value, reason, row["approval_id"]),
+            )
+            if reservation_active and row["reservation_id"] is not None:
+                connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE reservation_id = ? AND state = ?
+                    """,
+                    (
+                        ReservationState.RELEASED.value,
+                        row["reservation_id"],
+                        ReservationState.RESERVED.value,
+                    ),
+                )
+            connection.execute("COMMIT")
+            return reason
         except Exception:
             connection.execute("ROLLBACK")
             raise
@@ -1369,6 +1518,22 @@ class SqliteEffectStore:
         if row is None:
             raise KeyError(f"unknown client_order_id: {client_order_id}")
         return self._projection_from_row(row)
+
+    def outbox_state(self, client_order_id: str) -> "EffectState | None":
+        """Return the current effect-outbox state for an order (None if never prepared).
+
+        A read-only resume signal for the order-lane orchestrator: after a crash it lets
+        the tick tell an unclaimed effect (READY -> still needs claim) from an already
+        claimed one (CLAIMED -> resume at the fill) without re-invoking ``claim`` — whose
+        strict payload-digest check would reject a rebuilt order whose ``approved_at`` clock
+        advanced across ticks. Pairs with ``read_projection`` (the fill/terminal signal).
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT state FROM effect_outbox WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        return None if row is None else EffectState(row["state"])
 
     def read_shadow_account(self) -> ShadowAccountState:
         with self._connect() as connection:

@@ -1,0 +1,634 @@
+"""Entry execution tick — the durable 05->06->07 order lane (I-3c-2 orchestrator).
+
+One tick drains the durable intent outbox and drives each READY intent through the
+already-built order-lane parts (assembly only — this module invents no risk, sizing, or
+fill economics of its own):
+
+    read_ready_intents            (04 durable outbox — crash-safe seam, watch.py writes it)
+      -> build feasibility        (06 bootstrap producer from public book_ticker + depth)
+      -> EntryPreparationService  (05->06 prepare: risk gate + reservation + effect record)
+      -> claim (OwnerLease)       (07 durable kill/version re-read owns the gate)
+      -> simulate_aggressive_fill (X6 shadow taker fill against the public depth snapshot)
+      -> record_execution         (fee-carrying entry-fill-v1 ExecutionEvent)
+      -> plan/prepare/ack stop     (07 protective placement — 3 sequential effect-store
+                                    transactions, not one atomic write; made crash-safe by
+                                    idempotent digest-keyed resume, see _place_protection)
+      -> mark_consumed             (04 outbox CAS — exactly-once terminal disposition)
+
+Safety invariants (non-negotiable):
+  * No real orders / no signing. Every fill is a deterministic public-book shadow
+    simulation; every book read is a public unauthenticated GET. Nothing here can place an
+    order on a real venue.
+  * The kill gate is owned by ``claim``'s durable authority re-read (effect_store.claim
+    reads the AuthorityVersionStore inside its own transaction) — this module never
+    inspects or bypasses it; it only reacts to the CLAIMED / DENIED outcome.
+  * Per-intent isolation (fail-closed, mirrors scan/watch): one intent's exception is
+    recorded and skipped; the intent is NOT consumed, so it is retried next tick.
+  * Durable-state-first resume (crash idempotency): the rebuilt order's payload_digest
+    embeds ``approved_at`` (this tick's clock), so an order rebuilt at a later ``now`` no
+    longer matches a stored effect and cannot be re-prepared or re-claimed. Therefore prepare
+    + claim run ONLY for a fresh (never-prepared) effect; once an effect is durable, the tick
+    resumes from the intent + stored projection alone (every fill/protection input —
+    client_order_id, side, sized quantity, entry reference, stop — is time-independent and
+    reconstructable), so a crash between any two commits re-drives to the same durable state.
+    The fill is re-simulated only while the projection is still PREPARED; a committed FILLED
+    projection is reused verbatim and never re-filled.
+
+Consume policy (each is a terminal disposition of the intent for this attempt):
+  * RISK_DENIED   — the deny is durably recorded by ``prepare`` (binding telemetry, 09
+    lane) and no reservation/effect exists; the intent is consumed. A still-live setup
+    re-materializes as a fresh scenario/intent on the next scan, so no signal is lost and
+    the outbox does not accumulate re-deny noise.
+  * CLAIM_DENIED  — a durable authority re-read denied the entry. On the FRESH path this is
+    ``claim`` (kill / version drift), which releases the reservation in its own transaction.
+    On a genuine crash-RESUME it is ``resume_entry_or_abandon`` (kill tripped during downtime,
+    or the reservation was reaped once its window lapsed = a late fill is forbidden), which
+    denies the CLAIMED outbox and releases the reservation. Either way the intent is consumed
+    (the DENIED outbox row can never advance; retry is pointless).
+  * FILLED        — the full shadow fill was recorded and protection placed; consumed.
+  * ZERO_FILL     — the single-shot market fill was incomplete (thin book; X7 partial
+    handling is deferred), so the entry backs out: a terminal zero-fill event releases the
+    reservation via the existing transition (RESERVED -> RELEASE_PENDING) and the intent is
+    consumed. No shadow position is opened.
+  * DEFERRED      — a crash landed between the prepare and claim commits, leaving a
+    prepared-but-unclaimed effect whose order clock cannot be reproduced to re-claim; NOT
+    consumed. The unclaimed READY reservation is released by ``reap_expired_reservations``
+    and the intent is pruned by ``reap_intents`` at expiry — fail-closed, no double, no leak.
+  * exception     — NOT consumed; retried next tick.
+
+The venue bracket has no live producer yet (the research assigns it to a dedicated "venue
+bracket adapter"); it is injected as ``bracket_port`` so the concrete adapter stays a
+separate slice — this module fabricates no bracket values.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Optional, Protocol, Tuple
+
+from auto_trade.app.entry_service import (
+    EntryPreparationAction,
+    EntryPreparationService,
+    _client_order_id,
+)
+from auto_trade.app.ports import PortfolioSnapshotPort
+from auto_trade.entry.models import EntryIntent
+from auto_trade.execute.approval import ApprovalContext
+from auto_trade.execute.lifecycle import (
+    ExecutionEvent,
+    ExecutionProjection,
+    ExecutionStatus,
+)
+from auto_trade.execute.models import (
+    ManagementApproval,
+    OrderAction,
+    PositionRef,
+)
+from auto_trade.execute.protection import plan_protection, protection_ack_event
+from auto_trade.execute.shadow import (
+    ShadowBook,
+    ShadowLevel,
+    simulate_aggressive_fill,
+)
+from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.ownership import OwnerLease
+from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.observe.models import OrderBookSnapshot
+from auto_trade.observe.sources.binance_rest import BookTickerQuote
+from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
+from auto_trade.scenario.feasibility_builder import build_execution_feasibility
+
+_FILL_COMPLETE_TOLERANCE = 1e-9
+_FEE_EVENT_MODEL_VERSION = "entry-fill-v1"
+_PROTECT_EVENT_MODEL_VERSION = "entry-protect-v1"
+_EFFECT_OUTBOX_KEY = "effect-outbox"
+
+
+class DepthBookSource(Protocol):
+    """Public unauthenticated top-of-book + depth reads (BinancePublicRestSource)."""
+
+    def book_ticker(self, symbol: str) -> BookTickerQuote: ...
+
+    def depth(self, symbol: str, limit: int) -> OrderBookSnapshot: ...
+
+
+class VenueBracketPort(Protocol):
+    """Per-symbol venue leverage/maintenance bracket (adapter is a separate slice)."""
+
+    def current(self, symbol: str, now: datetime) -> object: ...
+
+
+class OwnerLeaseStore(Protocol):
+    def acquire(
+        self,
+        aggregate_key: str,
+        owner_id: str,
+        now: datetime,
+        ttl: timedelta,
+    ) -> OwnerLease: ...
+
+
+class EntryExecutionOutcome(str, Enum):
+    RISK_DENIED = "risk_denied"
+    CLAIM_DENIED = "claim_denied"
+    FILLED = "filled"
+    ZERO_FILL = "zero_fill"
+    # Prepared-but-never-claimed after a crash: cannot be re-claimed (the order clock is
+    # unreproducible), left for the reservation/intent reapers. NOT consumed.
+    DEFERRED = "deferred"
+
+
+_CONSUMING_OUTCOMES = frozenset(
+    {
+        EntryExecutionOutcome.RISK_DENIED,
+        EntryExecutionOutcome.CLAIM_DENIED,
+        EntryExecutionOutcome.FILLED,
+        EntryExecutionOutcome.ZERO_FILL,
+    }
+)
+
+
+@dataclass(frozen=True)
+class EntryExecutionReport:
+    """Structured result of one entry execution tick (all counts non-negative)."""
+
+    ready: int
+    reaped: int
+    filled: int
+    risk_denied: int
+    claim_denied: int
+    zero_fill: int
+    deferred: int
+    consumed: int
+    intent_errors: Tuple[Tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in (
+            "ready",
+            "reaped",
+            "filled",
+            "risk_denied",
+            "claim_denied",
+            "zero_fill",
+            "deferred",
+            "consumed",
+        ):
+            if getattr(self, name) < 0:
+                raise ValueError("entry execution tick counts must be non-negative")
+
+
+class EntryExecutionPipeline:
+    """Concrete entry execution tick — assembles the order lane from injected parts."""
+
+    def __init__(
+        self,
+        *,
+        scenario_store: SqliteScenarioStore,
+        effect_store: SqliteEffectStore,
+        entry_service: EntryPreparationService,
+        book_source: DepthBookSource,
+        portfolio_port: PortfolioSnapshotPort,
+        bracket_port: VenueBracketPort,
+        lease_store: OwnerLeaseStore,
+        limits: RiskLimits,
+        lease_owner_id: str,
+        taker_fee_rate: float,
+        latency_adverse_move_bps: float,
+        depth_limit: int = 100,
+        lease_ttl: timedelta = timedelta(seconds=60),
+        feasibility_ttl: timedelta = timedelta(seconds=30),
+        protection_expiry: timedelta = timedelta(minutes=5),
+    ) -> None:
+        if not lease_owner_id.strip():
+            raise ValueError("lease_owner_id must be non-empty")
+        # Execution economics are venue/config truths, not this module's to invent — they
+        # are required injections (the caller sources them from config), never defaulted.
+        if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
+            raise ValueError("taker_fee_rate must be in [0, 1)")
+        if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:
+            raise ValueError("latency_adverse_move_bps must be finite and non-negative")
+        if depth_limit < 1:
+            raise ValueError("depth_limit must be positive")
+        for name, value in (
+            ("lease_ttl", lease_ttl),
+            ("feasibility_ttl", feasibility_ttl),
+            ("protection_expiry", protection_expiry),
+        ):
+            if value.total_seconds() <= 0:
+                raise ValueError(f"{name} must be positive")
+        self._scenario_store = scenario_store
+        self._effect_store = effect_store
+        self._entry_service = entry_service
+        self._book_source = book_source
+        self._portfolio_port = portfolio_port
+        self._bracket_port = bracket_port
+        self._lease_store = lease_store
+        self._limits = limits
+        self._lease_owner_id = lease_owner_id.strip()
+        self._taker_fee_rate = taker_fee_rate
+        self._latency_adverse_move_bps = latency_adverse_move_bps
+        self._depth_limit = depth_limit
+        self._lease_ttl = lease_ttl
+        self._feasibility_ttl = feasibility_ttl
+        self._protection_expiry = protection_expiry
+
+    def run_once(self, now: datetime) -> EntryExecutionReport:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+
+        # Prune done/stale outbox rows first (the frame-independent TTL bound), then release
+        # any reservation whose entry can no longer fill (a DEFERRED unclaimed prepare, or a
+        # CLAIMED-but-unfilled orphan whose intent already expired) — the documented
+        # reservation reaper the tick had never actually driven. Then read what is still
+        # awaiting the order lane.
+        reaped = self._scenario_store.reap_intents(now)
+        self._effect_store.reap_expired_reservations(now)
+        intents = self._scenario_store.read_ready_intents()
+        if not intents:
+            return EntryExecutionReport(
+                ready=0,
+                reaped=reaped,
+                filled=0,
+                risk_denied=0,
+                claim_denied=0,
+                zero_fill=0,
+                deferred=0,
+                consumed=0,
+            )
+
+        # One lease (one fencing token) for every effect mutation this tick performs. The
+        # portfolio snapshot is re-read PER intent, not once for the tick: preparing one
+        # intent creates a durable reservation (and a fill an open position), and the next
+        # same-symbol LEG1 must see it — a stale tick-wide snapshot would let two independent
+        # entries stack on one symbol (both passing the duplicate-position gate). Each re-read
+        # uses ``now`` (== the reaper/lease instant), so as_of == now clears the risk engine's
+        # ``portfolio_snapshot_from_future`` guard and keeps the checkpoint watermark
+        # nondecreasing.
+        lease = self._lease_store.acquire(
+            _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
+        )
+
+        tally = {outcome: 0 for outcome in EntryExecutionOutcome}
+        errors: list[Tuple[str, str]] = []
+        for intent in intents:
+            try:
+                portfolio = self._portfolio_port.current(now)
+                outcome = self._process_intent(intent, portfolio, lease, now)
+                tally[outcome] += 1
+            except Exception as exc:  # per-intent isolation — never abort the tick
+                errors.append((intent.intent_id, f"{type(exc).__name__}: {exc}"))
+
+        return EntryExecutionReport(
+            ready=len(intents),
+            reaped=reaped,
+            filled=tally[EntryExecutionOutcome.FILLED],
+            risk_denied=tally[EntryExecutionOutcome.RISK_DENIED],
+            claim_denied=tally[EntryExecutionOutcome.CLAIM_DENIED],
+            zero_fill=tally[EntryExecutionOutcome.ZERO_FILL],
+            deferred=tally[EntryExecutionOutcome.DEFERRED],
+            consumed=sum(tally[outcome] for outcome in _CONSUMING_OUTCOMES),
+            intent_errors=tuple(errors),
+        )
+
+    def _process_intent(
+        self,
+        intent: EntryIntent,
+        portfolio: PortfolioRiskSnapshot,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> EntryExecutionOutcome:
+        client_order_id = _client_order_id(intent)
+        outbox = self._effect_store.outbox_state(client_order_id)
+
+        freshly_claimed = False
+        if outbox is None:
+            # FRESH: no durable effect for this intent yet. Size (06), prepare (05->06), and
+            # claim (07) here — the only place the order is rebuilt, and its digest matches
+            # because it was prepared this same tick.
+            outcome = self._prepare_and_claim(intent, portfolio, lease, now)
+            if outcome is not None:
+                return outcome
+            outbox = EffectState.CLAIMED
+            freshly_claimed = True
+
+        # From here the tick drives off the intent + the durable projection only — never the
+        # possibly-stale-clock order — so a crash-retry at a later ``now`` resumes
+        # idempotently (the rebuilt order's payload_digest embeds ``approved_at`` and would
+        # no longer match the stored effect, so re-prepare / re-claim is never attempted for
+        # an already-durable effect).
+        projection = self._effect_store.read_projection(client_order_id)
+
+        if projection.status is ExecutionStatus.PREPARED:
+            if outbox is EffectState.READY:
+                # Prepared but never claimed (a crash landed between the prepare and claim
+                # commits). The order's approved-at clock cannot be reproduced to re-claim,
+                # so leave the intent unconsumed: reap_expired_reservations releases the
+                # unclaimed READY reservation and reap_intents prunes the intent at expiry —
+                # fail-closed, no double fill, no leaked cap.
+                return EntryExecutionOutcome.DEFERRED
+            if outbox is not EffectState.CLAIMED:
+                # DENIED / terminal outbox with an unfilled projection: retire the intent.
+                self._scenario_store.mark_consumed(intent.intent_id)
+                return EntryExecutionOutcome.CLAIM_DENIED
+            if not freshly_claimed:
+                # Genuine crash-resume (CLAIMED on a prior tick): a resume fill is a fresh
+                # public-book simulation, not an in-flight order, so re-check the durable
+                # authority before it — 정책3 (kill blocks every new entry, no exception)
+                # outranks 구조확정2's risk-reduction carve-out (protection/exit only). This
+                # also abandons a CLAIMED entry whose reservation the reaper released once its
+                # window lapsed (a late fill is forbidden). A same-tick fresh claim already
+                # verified authority in ``claim``, so it skips this re-read.
+                abandon_reason = self._effect_store.resume_entry_or_abandon(
+                    client_order_id, now, lease
+                )
+                if abandon_reason is not None:
+                    self._scenario_store.mark_consumed(intent.intent_id)
+                    return EntryExecutionOutcome.CLAIM_DENIED
+            filled = self._fill_entry(intent, projection, lease, now)
+            if filled is None:
+                self._scenario_store.mark_consumed(intent.intent_id)
+                return EntryExecutionOutcome.ZERO_FILL
+            projection = filled
+
+        if projection.status is ExecutionStatus.FILLED:
+            self._place_protection(intent, projection, lease)
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.FILLED
+
+        # Terminal non-FILLED with zero fill: a prior tick already backed out (crash
+        # replay). Just retire the intent.
+        self._scenario_store.mark_consumed(intent.intent_id)
+        return EntryExecutionOutcome.ZERO_FILL
+
+    def _prepare_and_claim(
+        self,
+        intent: EntryIntent,
+        portfolio: PortfolioRiskSnapshot,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> Optional[EntryExecutionOutcome]:
+        """Fresh-effect path: prepare + claim. Returns a terminal outcome, or None to fill."""
+        # risk_per_unit>0 guard BEFORE the feasibility producer: the stop distance is the R
+        # denominator (spread/impact are normalized by it). A degenerate intent
+        # (reference == boundary) would raise deep inside the producer with an opaque
+        # message — fail closed here instead (not consumed -> reaped at expiry).
+        risk_per_unit = abs(intent.entry_band.reference - intent.invalidation.boundary)
+        if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
+            raise ValueError("intent risk_per_unit must be finite and positive")
+
+        quote = self._book_source.book_ticker(intent.symbol)
+        # Sizing (06) reads the book at decision time; the fill (X6) re-reads it at
+        # execution time (``_fill_entry``). Keeping the two snapshots distinct is both
+        # realistic (the book moves between decide and execute) and what makes an
+        # incomplete single-shot fill reachable — the capacity gate caps the order at a
+        # fraction of the decision book, so a same-snapshot fill could never be partial.
+        feasibility_depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        feasibility = build_execution_feasibility(
+            scenario_id=intent.scenario_id,
+            side=intent.side,
+            best_bid=quote.bid_price,
+            best_ask=quote.ask_price,
+            book=feasibility_depth,
+            risk_per_unit=risk_per_unit,
+            assumed_notional=portfolio.equity * self._limits.max_symbol_notional_fraction,
+            as_of=now,
+            expires_at=now + self._feasibility_ttl,
+            provenance=("public-depth-live",),
+        )
+        bracket = self._bracket_port.current(intent.symbol, now)
+
+        result = self._entry_service.prepare(
+            intent=intent,
+            feasibility=feasibility,
+            portfolio=portfolio,
+            bracket=bracket,
+            limits=self._limits,
+            now=now,
+        )
+        if result.action is EntryPreparationAction.RISK_DENIED:
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.RISK_DENIED
+
+        order = result.order
+        if order is None:
+            raise RuntimeError("prepared decision must carry an approved order")
+
+        # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore
+        # inside its own transaction). The context versions are advisory only; a DENIED
+        # outcome means the reservation was released in the same transaction.
+        context = ApprovalContext(
+            now=now,
+            portfolio_version=order.portfolio_version,
+            reservation_version=order.reservation_version,
+            bracket_version=order.bracket_version,
+            health_version=order.health_version,
+            kill_epoch=order.kill_epoch,
+            kill_entries=portfolio.kill_entries,
+        )
+        claim = self._effect_store.claim(order, context, lease)
+        if claim.state is not EffectState.CLAIMED:
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.CLAIM_DENIED
+        return None
+
+    def _fill_entry(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> Optional[ExecutionProjection]:
+        # All fill inputs are time-independent and reconstructable from the intent + the
+        # stored projection (approved_entry_price == entry_band.reference, requested_quantity
+        # == the sized order quantity), so the fill is driven WITHOUT the stale-clock order —
+        # the crux of the crash-retry idempotency.
+        client_order_id = projection.client_order_id
+        depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        book = self._shadow_book(intent.symbol, depth, now)
+        fill = simulate_aggressive_fill(
+            side=intent.side,
+            requested_quantity=projection.requested_quantity,
+            reference_price=intent.entry_band.reference,
+            book=book,
+            accepted_at=now,
+            taker_fee_rate=self._taker_fee_rate,
+            latency_adverse_move_bps=self._latency_adverse_move_bps,
+        )
+        if fill.unfilled_quantity > _FILL_COMPLETE_TOLERANCE:
+            # Single-shot market fill could not take the full size off the visible book
+            # (X6 MARKET single-fill premise; X7 partial repetition is deferred). Back out:
+            # record a terminal zero-fill event so the existing transition releases the
+            # reservation (RESERVED -> RELEASE_PENDING). No shadow position is opened.
+            self._effect_store.record_execution(
+                ExecutionEvent(
+                    event_id=self._event_id(
+                        _FEE_EVENT_MODEL_VERSION,
+                        client_order_id,
+                        ExecutionStatus.REJECTED,
+                    ),
+                    client_order_id=client_order_id,
+                    exchange_order_id=None,
+                    status=ExecutionStatus.REJECTED,
+                    cumulative_filled_quantity=0.0,
+                    average_fill_price=None,
+                    source_sequence=1,
+                    observed_at=now,
+                ),
+                lease,
+            )
+            return None
+
+        return self._effect_store.record_execution(
+            ExecutionEvent(
+                event_id=self._event_id(
+                    _FEE_EVENT_MODEL_VERSION,
+                    client_order_id,
+                    ExecutionStatus.FILLED,
+                ),
+                client_order_id=client_order_id,
+                exchange_order_id=self._exchange_order_id(client_order_id),
+                status=ExecutionStatus.FILLED,
+                cumulative_filled_quantity=fill.filled_quantity,
+                average_fill_price=fill.average_fill_price,
+                source_sequence=1,
+                observed_at=now,
+                # fee_quote is the taker fee for THIS event's fill delta (the full fill);
+                # the shadow ledger sums it, so a single FILLED entry carries the whole fee.
+                fee_quote=fill.fee_quote,
+                liquidity_role="taker",
+            ),
+            lease,
+        )
+
+    def _place_protection(
+        self,
+        intent: EntryIntent,
+        entry_projection: ExecutionProjection,
+        lease: OwnerLease,
+    ) -> None:
+        # Idempotent skip: on a crash replay the entry stop is already credited, so there
+        # is no protection debt to place.
+        if entry_projection.cumulative_filled_quantity <= entry_projection.protected_quantity:
+            return
+        base = entry_projection.last_observed_at
+        if base is None:
+            raise RuntimeError("filled entry projection must carry an observation time")
+
+        client_order_id = entry_projection.client_order_id
+        # The protective stop is the intent's invalidation boundary (== the approved stop):
+        # time-independent, so protection is also driven from the intent + projection.
+        # LATENT COUPLING (upstream ownership): the invalidation direction/level is OWNED by
+        # the scenario/thesis (entry.models.EntryIntent.invalidation); this module only reads
+        # it as the close-position stop. It never re-derives or flips it — a stop that faces
+        # the wrong side of the fill is an upstream (scenario/risk) defect to fix there, not a
+        # place to patch a direction here (that would fork the invalidation SSOT).
+        management_approval = ManagementApproval(
+            management_approval_id=f"mgmt-protect:{client_order_id}",
+            position_ref=PositionRef(
+                scenario_id=intent.scenario_id,
+                leg_id=intent.leg_id,
+                symbol=intent.symbol,
+                side=intent.side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=intent.invalidation.boundary,
+            take_profit_price=None,
+            issued_at=base,
+            expires_at=base + self._protection_expiry,
+        )
+        protect_client_order_id = f"protect:{client_order_id}"
+        protective_order = plan_protection(
+            entry_projection,
+            management_approval,
+            client_order_id=protect_client_order_id,
+        )
+        if protective_order is None:
+            return
+
+        # Protective placement is THREE sequential effect-store transactions, not one atomic
+        # write: prepare the stop, activate it (NEW), then credit the entry's protection debt
+        # with the acknowledgement. It is crash-safe by resume, not by atomicity — every event
+        # id is digest-keyed and every timestamp derives from the stored fill instant
+        # (``base``), so a crash between any two of the three transactions replays each prior
+        # one as a byte-identical no-op and re-drives to the same durable state. Together with
+        # the entry fill this is the "4-txn crash-safe by resume" entry lane.
+        self._effect_store.prepare_management(protective_order)
+        self._effect_store.record_execution(
+            ExecutionEvent(
+                event_id=self._event_id(
+                    _PROTECT_EVENT_MODEL_VERSION,
+                    protect_client_order_id,
+                    ExecutionStatus.NEW,
+                ),
+                client_order_id=protect_client_order_id,
+                exchange_order_id=self._exchange_order_id(protect_client_order_id),
+                status=ExecutionStatus.NEW,
+                cumulative_filled_quantity=0.0,
+                average_fill_price=None,
+                source_sequence=1,
+                observed_at=base + timedelta(microseconds=1),
+            ),
+            lease,
+        )
+        self._effect_store.record_protection(
+            protection_ack_event(
+                entry_projection,
+                protective_order,
+                source_sequence=2,
+                observed_at=base + timedelta(microseconds=2),
+            ),
+            lease,
+        )
+
+    def _shadow_book(
+        self,
+        symbol: str,
+        depth: OrderBookSnapshot,
+        now: datetime,
+    ) -> ShadowBook:
+        # The depth snapshot was captured at ``now`` (the tick clock) and the order is
+        # accepted at ``now`` — coincident, so ``as_of == accepted_at`` clears the shadow
+        # lookahead guard (``as_of > accepted_at`` is False). A degenerate one-sided book
+        # fails ShadowBook construction (propagates -> not consumed -> retried).
+        return ShadowBook(
+            bids=tuple(
+                ShadowLevel(price=level.price, quantity=level.quantity)
+                for level in depth.bids
+            ),
+            asks=tuple(
+                ShadowLevel(price=level.price, quantity=level.quantity)
+                for level in depth.asks
+            ),
+            source_frame_id=f"depth:{symbol}",
+            as_of=now,
+        )
+
+    @staticmethod
+    def _event_id(
+        model_version: str,
+        client_order_id: str,
+        status: ExecutionStatus,
+    ) -> str:
+        # Fee-carrying id axis (model_version | client_order_id | status), distinct from the
+        # feeless protective-trigger scheme so the two never collide in event_id space
+        # (record_execution's digest-collision contract).
+        return "|".join((model_version, client_order_id, status.value))
+
+    @staticmethod
+    def _exchange_order_id(client_order_id: str) -> str:
+        return f"shadow-x:{client_order_id}"
+
+
+__all__ = [
+    "DepthBookSource",
+    "EntryExecutionOutcome",
+    "EntryExecutionPipeline",
+    "EntryExecutionReport",
+    "OwnerLeaseStore",
+    "VenueBracketPort",
+]

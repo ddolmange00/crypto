@@ -254,7 +254,11 @@ def test_legacy_null_expiry_is_migrated_as_never_expiring_and_not_reaped(tmp_pat
     assert row == (None, ReservationState.RESERVED.value)
 
 
-def test_reaper_leaves_expired_claimed_reservation_reserved(tmp_path) -> None:
+def test_reaper_releases_expired_claimed_but_unfilled_orphan_reservation(tmp_path) -> None:
+    # A crash between the claim commit and the fill leaves a CLAIMED-but-unfilled effect.
+    # If downtime outran the intent TTL, reap_intents pruned the intent, so no tick can
+    # resume the fill: the RESERVED cap would leak forever. The reaper now releases it
+    # (a resume of an expired reservation would be a forbidden late fill).
     path = tmp_path / "runtime.sqlite3"
     order, decision = _order()
     store = SqliteEffectStore(path)
@@ -265,13 +269,94 @@ def test_reaper_leaves_expired_claimed_reservation_reserved(tmp_path) -> None:
     )
     assert store.claim(order, _context(decision), lease).acquired
 
-    assert store.reap_expired_reservations(
-        decision.reservation.expires_at + timedelta(seconds=1)
-    ) == 0
+    # Not yet expired: the reservation may still resume-fill, so it is left RESERVED.
+    assert store.reap_expired_reservations(decision.reservation.expires_at) == 0
     assert (
         _reservation_state(path, decision.reservation.reservation_id)
         is ReservationState.RESERVED
     )
+    # Past expiry: the claimed orphan's reservation is released (no leak).
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=1)
+    ) == 1
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+    # Idempotent: a second reap does not double-release.
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=2)
+    ) == 0
+
+
+def _claimed_entry(tmp_path):
+    path = tmp_path / "resume.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    return path, store, order, decision, lease, authority
+
+
+def test_resume_entry_or_abandon_allows_a_live_claimed_entry(tmp_path) -> None:
+    # A same-window resume with kill clear and reservation live may still fill: None.
+    path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
+    assert (
+        store.resume_entry_or_abandon(
+            order.client_order_id, NOW + timedelta(seconds=1), lease
+        )
+        is None
+    )
+    assert store.outbox_state(order.client_order_id) is EffectState.CLAIMED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+
+
+def test_resume_entry_or_abandon_denies_and_releases_on_kill(tmp_path) -> None:
+    # 정책3: a kill tripped during downtime blocks the resume fill (a fresh simulation,
+    # not an in-flight order) — the claimed entry is denied and its reservation released.
+    path, store, order, decision, lease, authority = _claimed_entry(tmp_path)
+    authority.trip("kill during downtime")
+
+    reason = store.resume_entry_or_abandon(
+        order.client_order_id, NOW + timedelta(seconds=1), lease
+    )
+
+    assert reason == "kill_entries"
+    assert store.outbox_state(order.client_order_id) is EffectState.DENIED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+    # Idempotent: the DENIED effect is no longer a live claim to abandon.
+    assert (
+        store.resume_entry_or_abandon(
+            order.client_order_id, NOW + timedelta(seconds=2), lease
+        )
+        is None
+    )
+
+
+def test_resume_entry_or_abandon_denies_on_released_reservation(tmp_path) -> None:
+    # A late resume is forbidden: once the reaper released the reservation (window lapsed),
+    # the claimed entry is denied rather than resume-filled against a released cap.
+    path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
+    assert store.reap_expired_reservations(
+        decision.reservation.expires_at + timedelta(seconds=1)
+    ) == 1
+
+    reason = store.resume_entry_or_abandon(
+        order.client_order_id, decision.reservation.expires_at + timedelta(seconds=2), lease
+    )
+
+    assert reason == "reservation_released"
+    assert store.outbox_state(order.client_order_id) is EffectState.DENIED
 
 
 def _regress_reservation_to_reserved(path, reservation_id: str) -> None:
@@ -717,6 +802,36 @@ def test_denied_effect_releases_reservation_in_same_commit(tmp_path) -> None:
         EffectState.DENIED.value,
         ReservationState.RELEASED.value,
     )
+
+
+def test_claim_deny_records_durable_binding_telemetry(tmp_path) -> None:
+    # 구조확정 5: every entry deny is durable telemetry, so the learning loop observes a
+    # claim-time authority deny by reading binding_telemetry alone (not only the outbox
+    # reason). prepare records the approve; the claim deny appends a matching deny row.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    authority.trip("manual trip")
+
+    outcome = store.claim(order, _context(decision), lease)
+    assert outcome.state is EffectState.DENIED
+
+    telemetry = store.read_binding_telemetry()
+    decisions = [record.decision for record in telemetry]
+    assert "approve" in decisions  # from prepare
+    deny_rows = [record for record in telemetry if record.decision == "deny"]
+    assert len(deny_rows) == 1
+    assert deny_rows[0].reasons == ("kill_entries",)
+    assert deny_rows[0].cell_key == order.cell_key
+
+    # Idempotent: re-claiming the now-DENIED effect does not append a second deny row.
+    assert store.claim(order, _context(decision), lease).state is EffectState.DENIED
+    assert sum(record.decision == "deny" for record in store.read_binding_telemetry()) == 1
 
 
 def test_denial_release_failure_rolls_back_effect_and_reservation_together(tmp_path) -> None:
