@@ -428,6 +428,7 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "trend_continuation_quality",
         "a5_pullback_breakout_structure",
         "a5_htf_trend_alignment",
+        "a6_breakdown_short_structure",
         "bm2_squeeze_breakout_structure",
         "bm2_squeeze_volume_expansion",
         "breakout_acceptance",

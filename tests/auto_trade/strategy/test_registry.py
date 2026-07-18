@@ -91,6 +91,7 @@ def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
     expected = {
         "A_pullback_swing": "A_PULLBACK_SWING_V1",
         "A5_htf_day_pullback": "A5_HTF_DAY_PULLBACK_V1",
+        "A6_breakdown_short_swing": "A6_BREAKDOWN_SHORT_SWING_V1",
         "B_breakout_day": "B_BREAKOUT_DAY_V1",
         "BM2_vol_contraction_scalp": "BM2_VOL_CONTRACTION_SCALP_V1",
         "S_sweep_reversal_swing": "S_SWEEP_REVERSAL_SWING_V1",

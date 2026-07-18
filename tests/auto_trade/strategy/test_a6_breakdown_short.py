@@ -1,0 +1,517 @@
+"""A6_breakdown_short_swing — dead-cat breakdown short weapon + its two organs.
+
+Fixture indicator values are probed (this slice) and annotated inline. The firing
+15m base is a flat ±0.5 oscillation (keeps Wilder RSI(14) mid-range ~47, not the
+oversold <30 floor) whose bar[-2] sits on the trigger-included 15m EMA20 and whose
+trigger closes just below it; the 1h/4h fixtures are gentle declines so the 1h
+downtrend and non-bullish-4h gates pass. H4 is a first-class requirement: with no
+4h candles the requirement gate emits ``required_candles_insufficient:4h`` and the
+detector fails closed (Stage 3 wires the producer).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    MarketConditionSet,
+    MarketOverlay,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.confluence import combine_detections
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.models import AnchorKind, EvidenceGroup, OpinionDisposition, Side
+from auto_trade.strategy.pattern_primitives import (
+    classify_approach_character,
+    short_bounce_vol_state,
+    wilder_rsi,
+)
+from auto_trade.strategy.requirements import requirement_disqualifiers
+from auto_trade.weapons.A6_breakdown_short_swing.blueprint import BreakdownShortSwingBlueprint
+from auto_trade.weapons.A6_breakdown_short_swing.detectors import BreakdownShortStructureDetector
+from auto_trade.weapons.A6_breakdown_short_swing.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _level
+from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly
+
+
+_MAX_FUNDING = 0.0005  # breakdown_signal.py:88; strict '>' block, so exactly this fires
+_SL_MULT = 1.50  # tier_thresholds.yaml:59,105 btc.{scalp,swing}.neutral.atr_sl_mult
+
+
+# ── Fixtures ─────────────────────────────────────────────────────────────────
+def _osc_base() -> list[float]:
+    # ±0.5 oscillation keeps Wilder RSI(14) mid-range while the EMA20 stays ~100.
+    return [100.0 + (0.5 if i % 2 else -0.5) for i in range(47)]
+
+
+def _m15_fire():
+    # bar[-2]=100.0 on the ~99.88 EMA20 (proximity 0.12%), trigger 99.3 breaks below.
+    # Last-3 volumes decay but the trigger is a falling (non-bouncing) leg, so the
+    # setup is healthy and the trigger is also a bearish reversal candle.
+    return _bars(
+        _osc_base() + [99.6, 100.0, 99.3],
+        minutes=15,
+        volumes=[100.0] * 45 + [100.0, 100.0, 80.0, 78.0, 80.0],
+    )
+
+
+def _m15_pullback_far():
+    # bar[-2]=104.0 pushes proximity to ~3.5% (> 1.00% tolerance).
+    return _bars(_osc_base() + [103.0, 104.0, 99.3], minutes=15)
+
+
+def _m15_no_breakdown():
+    # trigger 100.8 closes above the EMA20 — no closed breakdown.
+    return _bars(_osc_base() + [99.6, 100.0, 100.8], minutes=15)
+
+
+def _m15_deep_break():
+    # Deep dead-cat breakdown (grok's reproduction): bar[-2]=100.0 on the ~99.47
+    # EMA20 (proximity 0.53%), trigger 95.0 breaks ~3.1 ATR below it (probed
+    # depth_atr ~3.13). Under the old trigger-close stop anchor this pushed the stop
+    # (95.0 + 1.50*ATR ~97.15) at/below entry.high (the EMA20 ~99.47), so the
+    # blueprint silently rejected the strongest breakdown class (a6_short_stop_invalid).
+    return _bars(_osc_base() + [99.6, 100.0, 95.0], minutes=15)
+
+
+def _m15_rsi_block():
+    # >=50 15m bars so the M15 candle requirement passes (the old 47-bar fixture
+    # blocked on required_candles_insufficient:15m before the RSI gate ever ran). A
+    # steady decline with a shallow dead-cat: bar[-2]=97.0 on the ~97.21 EMA20
+    # (probed proximity ~0.22%), trigger 96.2 breaks below, but Wilder RSI(14) ~28.6
+    # < 30 floor — so the RSI gate is the genuine blocker.
+    return _bars([104.0 - 0.18 * i for i in range(47)] + [96.6, 97.0, 96.2], minutes=15)
+
+
+def _m15_setup_block():
+    # A deep dip then a benign descending tail: bar[-2] on the EMA20, trigger 99.3
+    # below it, RSI ~47, but the bounce carries high recent volume (vol_pct ~+72% >
+    # -10% -> not healthy) and the trigger candle is not a bearish reversal pattern.
+    closes = [100.0] * 40 + [100.0, 99.0, 96.0, 98.6, 99.6, 99.7, 99.6, 99.5, 99.4, 99.3]
+    return _bars(
+        closes,
+        minutes=15,
+        volumes=[100.0] * 45 + [100.0, 100.0, 300.0, 320.0, 310.0],
+        lows=[c - 0.2 for c in closes],
+        highs=[c + 0.2 for c in closes],
+    )
+
+
+def _h1_down():
+    return _bars([110.0 - 0.3 * i for i in range(50)], minutes=60)  # last close << EMA20
+
+
+def _h1_up():
+    return _bars([80.0 + 0.3 * i for i in range(50)], minutes=60)  # last close > EMA20
+
+
+def _h4_bear():
+    return _bars([120.0 - 0.5 * i for i in range(50)], minutes=240)  # EMA20 < EMA50
+
+
+def _h4_bull_block():
+    # Rising 4h where the 15m trigger (99.3) sits above the 4h EMA20 (~97.5) and
+    # EMA20 > EMA50 — the clear-uptrend block.
+    return _bars([90.0 + 0.2 * i for i in range(50)], minutes=240)
+
+
+def _observed(value, *, source=SOURCE_NAME, quality=FieldQuality.VALID, age=0.0):
+    return Observed(
+        value,
+        FieldMeta(
+            source=source,
+            event_time=NOW - timedelta(seconds=age),
+            received_time=NOW - timedelta(seconds=age),
+            received_monotonic=1.0,
+            sequence=None,
+            quality=quality,
+        ),
+    )
+
+
+def _snapshot(
+    *,
+    m15=None,
+    h1=None,
+    h4=_h4_bear,
+    funding=0.0003,
+    regime=MarketRegime.TREND,
+    overlay=None,
+    fields=None,
+    drop_h4=False,
+):
+    m15 = m15() if m15 is not None else _m15_fire()
+    h1 = h1() if h1 is not None else _h1_down()
+    candles = {Timeframe.M15: m15, Timeframe.H1: h1}
+    if not drop_h4:
+        candles[Timeframe.H4] = h4()
+    if fields is None:
+        fields = {
+            "mark": _observed(m15[-1].close, source="binance_public"),
+            "funding_rate": _observed(funding),
+        }
+    overlays = frozenset() if overlay is None else frozenset({overlay})
+    return SymbolSnapshot(
+        frame_id="frame-1",
+        symbol="BTCUSDT",
+        captured_at=NOW,
+        coherent_watermark=NOW,
+        fields=fields,
+        candles=candles,
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(regime, overlays, ("fixture",), NOW, 1),
+    )
+
+
+def _context(snapshot):
+    return DetectionContext(snapshot, _book(), SPEC, NOW)
+
+
+def _detect(**kwargs):
+    return BreakdownShortStructureDetector().evaluate(_context(_snapshot(**kwargs)))
+
+
+def _evaluate_with(detector, snapshot):
+    return StrategyEvaluator({"a6_breakdown_short_structure": detector}).evaluate(
+        DetectionContext(snapshot, _book(), SPEC, NOW),
+        situation_hint="breakdown_short",
+    )
+
+
+@dataclass
+class _Probe:
+    detector_id: str = "a6_breakdown_short_structure"
+    strategy_id: str = "A6_breakdown_short_swing"
+    evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
+    calls: int = 0
+
+    def evaluate(self, context):
+        self.calls += 1
+        return None
+
+
+# ── Organ 1: approach-character classification ───────────────────────────────
+def _org_bars(closes, *, volumes=None):
+    return _bars(closes, minutes=15, volumes=volumes)
+
+
+def test_approach_organ_needs_the_minimum_window() -> None:
+    assert classify_approach_character(_org_bars([100.0] * 20), Side.SHORT) is None
+    assert classify_approach_character(_org_bars([100.0] * 21), Side.SHORT) is not None
+
+
+def test_approach_organ_flags_a_panic_support_capitulation_as_aligned_for_a_short() -> None:
+    # Sharp fall (~-4%/6bar), RSI 0 < 30, last-bar volume 2.5x -> support panic that
+    # predicts a break down: a short is *aligned* (the capitulation short is kept).
+    ac = classify_approach_character(
+        _org_bars([100.0 - 0.6 * i for i in range(24)], volumes=[100.0] * 23 + [250.0]),
+        Side.SHORT,
+    )
+    assert ac.character == "panic"
+    assert ac.approaching == "support"
+    assert ac.thesis_aligned is True
+
+
+def test_approach_organ_flags_a_panic_resistance_breakout_as_misaligned_for_a_short() -> None:
+    # Sharp rally (~+4%/6bar), RSI 100 >= 70, last-bar volume 2.5x -> resistance panic
+    # predicting a break up: a short is *misaligned* (the exact predicate the A6
+    # orderly gate blocks) while a long agrees.
+    rally = _org_bars([90.0 + 0.7 * i for i in range(24)], volumes=[100.0] * 23 + [250.0])
+    short = classify_approach_character(rally, Side.SHORT)
+    long = classify_approach_character(rally, Side.LONG)
+    assert short.character == "panic" and short.approaching == "resistance"
+    assert short.thesis_aligned is False
+    assert long.thesis_aligned is True
+
+
+def test_approach_organ_volume_ratio_keeps_zero_volume_bars_in_the_mean() -> None:
+    # The denominator is the plain mean of the 20 pre-trigger bars (zero-volume bars
+    # kept): a single zero-volume bar halves a 2-bar-equivalent mean, unlike the
+    # zero-dropping prior_window_mean_volume. Probe: 19 bars of volume 100 and one 0
+    # give mean 95, so a last-bar volume of 190 reads as ratio 2.0.
+    volumes = [100.0] * 19 + [0.0] + [190.0]  # last is the trigger bar
+    ac = classify_approach_character(_org_bars([100.0] * 21, volumes=volumes), Side.SHORT)
+    assert ac.vol_ratio == pytest.approx(190.0 / 95.0)
+
+
+# ── Organ 2: short dead-cat volume-decay judgment ────────────────────────────
+def test_vol_decay_organ_needs_ten_bars() -> None:
+    assert short_bounce_vol_state(_org_bars([100.0] * 9), 100.0) is None
+    assert short_bounce_vol_state(_org_bars([100.0] * 10), 100.0) is not None
+
+
+def test_vol_decay_bounce_is_healthy_only_when_volume_decays() -> None:
+    # A bounce (price 2%+ above the 10-bar low) on decayed volume is a healthy
+    # dead-cat; the same bounce on rising volume is not.
+    closes = [100.0] * 18 + [96.0, 100.5]
+    # avg5 vs avg20: decayed to 70 (vol_pct ~-24% <= -10%) vs surged to 300 (+100%).
+    decay = short_bounce_vol_state(
+        _org_bars(closes, volumes=[100.0] * 15 + [70.0] * 5), 100.5
+    )
+    rising = short_bounce_vol_state(
+        _org_bars(closes, volumes=[100.0] * 15 + [300.0] * 5), 100.5
+    )
+    assert decay.bouncing is True and decay.healthy is True
+    assert rising.bouncing is True and rising.healthy is False
+
+
+def test_vol_decay_non_bounce_is_unconditionally_healthy() -> None:
+    state = short_bounce_vol_state(_org_bars([100.0 - 0.4 * i for i in range(22)]), 91.0)
+    assert state.bouncing is False and state.healthy is True
+
+
+# ── Detector gate chain ──────────────────────────────────────────────────────
+def test_dead_cat_breakdown_fires_a_short_structure_detection() -> None:
+    detection = _detect()
+
+    assert detection is not None
+    assert detection.side is Side.SHORT
+    assert tuple(anchor.kind for anchor in detection.micro_anchors) == (
+        AnchorKind.IMPULSE_LEG,
+        AnchorKind.PRIOR_STOP,
+    )
+    leg = detection.micro_anchors[0]
+    stop = detection.micro_anchors[1]
+    # Full break leg: trigger close -> rejected EMA20 (not the BM3 upper half).
+    assert leg.band.low == pytest.approx(detection.facts["trigger_close"])
+    assert leg.band.high == pytest.approx(detection.facts["ema20_15m"])
+    # Single hard breakdown stop = rejected EMA20 (the broken level, = entry.high)
+    # + 1.50 * prior-window ATR, re-anchored off the trigger close so ATR > 0 keeps
+    # the stop above entry.high even for a deep breakdown.
+    assert stop.band.mid == pytest.approx(
+        detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
+    )
+    assert detection.facts["prior_window_excludes_trigger"] is True
+
+
+def test_h4_requirement_fails_closed_when_the_producer_is_absent() -> None:
+    # Detector: no 4h candles -> the candle read returns None (no silent fallback).
+    assert BreakdownShortStructureDetector().evaluate(
+        _context(_snapshot(drop_h4=True))
+    ) is None
+    # Requirement gate: the declared H4 requirement is reported explicitly.
+    reasons = requirement_disqualifiers(_context(_snapshot(drop_h4=True)))
+    assert "required_candles_insufficient:4h" in reasons
+
+
+def test_funding_boundary_blocks_only_a_strictly_overheated_long_crowd() -> None:
+    # Legacy :105 strict '>': exactly the threshold fires, one tick above blocks.
+    assert _detect(funding=_MAX_FUNDING) is not None
+    assert _detect(funding=_MAX_FUNDING + 1e-6) is None
+
+
+def test_one_hour_uptrend_blocks_the_breakdown_short() -> None:
+    assert _detect(h1=_h1_up) is None
+
+
+def test_pullback_beyond_tolerance_does_not_fire() -> None:
+    assert _detect(m15=_m15_pullback_far) is None
+
+
+def test_trigger_that_does_not_close_below_the_ema20_does_not_fire() -> None:
+    assert _detect(m15=_m15_no_breakdown) is None
+
+
+def test_oversold_rsi_blocks_the_short() -> None:
+    # The RSI floor — not a bars shortfall — is the blocker. The fixture supplies
+    # >=50 15m bars (candle requirement satisfied, so no required_candles_insufficient
+    # short-circuit) and a probed Wilder RSI(14) below the 30 short floor.
+    bars = _m15_rsi_block()
+    assert len(bars) >= 50
+    assert wilder_rsi(tuple(bar.close for bar in bars), 14) < 30.0
+    assert "required_candles_insufficient:15m" not in requirement_disqualifiers(
+        _context(_snapshot(m15=_m15_rsi_block))
+    )
+    assert _detect(m15=_m15_rsi_block) is None
+
+
+def test_clear_four_hour_uptrend_blocks_the_short() -> None:
+    assert _detect(h4=_h4_bull_block) is None
+
+
+def test_setup_without_healthy_bounce_or_bearish_pattern_does_not_fire() -> None:
+    assert _detect(m15=_m15_setup_block) is None
+
+
+@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
+def test_blocked_overlay_fails_closed(overlay) -> None:
+    assert _detect(overlay=overlay) is None
+
+
+def test_range_and_unknown_regimes_fail_closed() -> None:
+    for regime in (MarketRegime.RANGE, MarketRegime.UNKNOWN):
+        assert _detect(regime=regime) is None
+
+
+def test_stale_frame_fails_closed() -> None:
+    snapshot = _snapshot()
+    assert BreakdownShortStructureDetector().evaluate(
+        DetectionContext(snapshot, _book(), SPEC, NOW + timedelta(hours=2))
+    ) is None
+
+
+# ── Requirement gate (field runs before the detector) ────────────────────────
+def test_missing_funding_field_abstains_without_running_detector() -> None:
+    probe = _Probe()
+    opinions = _evaluate_with(probe, _snapshot(fields={}))
+
+    assert probe.calls == 0
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+    assert all(
+        "required_field_missing:funding_rate" in item.disqualifiers for item in opinions
+    )
+
+
+def test_short_only_roster_abstains_the_long_side() -> None:
+    opinions = _evaluate_with(BreakdownShortStructureDetector(), _snapshot())
+    by_side = {item.side: item for item in opinions}
+
+    assert by_side[Side.SHORT].disposition is OpinionDisposition.CANDIDATE
+    assert by_side[Side.LONG].disposition is OpinionDisposition.ABSTAIN
+    assert "unsupported_side" in by_side[Side.LONG].disqualifiers
+
+
+# ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
+def _materialize(detection, snapshot, book=None):
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="breakdown_short",
+    )
+    return materialize_scenario(opinion, book or _book(), snapshot, all_blueprints())
+
+
+def test_short_blueprint_places_stop_above_entry_and_a_support_target_below() -> None:
+    snapshot = _snapshot()
+    detection = BreakdownShortStructureDetector().evaluate(_context(snapshot))
+    result = _materialize(detection, snapshot)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert len(candidate.legs) == 1
+    assert candidate.invalidation.boundary == pytest.approx(
+        detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
+    )
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
+    assert candidate.invalidation.noise_buffer == pytest.approx(0.0)
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+    assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
+    assert candidate.legs[0].trigger.max_wait_seconds == 4500  # swing patience
+
+
+def test_deep_breakdown_materializes_after_stop_reanchor() -> None:
+    # Regression (grok): a deep breakdown whose depth_atr > 1.50 put the old
+    # trigger-close stop (trigger + 1.50*ATR) at/below entry.high (the broken EMA20),
+    # so the blueprint silently rejected it with a6_short_stop_invalid. The EMA20-
+    # anchored stop keeps stop > entry.high for any ATR > 0, so the strongest
+    # breakdown class now materializes.
+    snapshot = _snapshot(m15=_m15_deep_break)
+    detection = BreakdownShortStructureDetector().evaluate(_context(snapshot))
+
+    assert detection is not None
+    # depth_atr > 1.50 is exactly the band the old trigger-close anchor rejected.
+    assert detection.facts["breakdown_depth_atr"] > 1.50
+    # A support below the deep trigger close (95.0) so a target exists.
+    book = replace(
+        _book(),
+        supports=_book().supports
+        + (_level("support-deeper", LevelRole.SUPPORT, 92.0, 93.0, 94.0),),
+    )
+    result = _materialize(detection, snapshot, book)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate.invalidation.boundary == pytest.approx(
+        detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
+    )
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
+    assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
+
+
+def test_blueprint_fails_closed_without_a_support_target() -> None:
+    snapshot = _snapshot()
+    detection = BreakdownShortStructureDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="breakdown_short",
+    )
+    book = replace(_book(), supports=())
+
+    with pytest.raises(BlueprintCannotMaterialize) as exc_info:
+        BreakdownShortSwingBlueprint().materialize(opinion, book, snapshot)
+    assert exc_info.value.code == "a6_no_valid_target"
+
+
+def test_blueprint_defers_outside_its_regimes() -> None:
+    snapshot = _snapshot()
+    detection = BreakdownShortStructureDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="breakdown_short",
+    )
+    ranging = _snapshot(regime=MarketRegime.RANGE)
+
+    with pytest.raises(BlueprintCannotMaterialize) as exc_info:
+        BreakdownShortSwingBlueprint().materialize(opinion, _book(), ranging)
+    assert "regime" in exc_info.value.code
+
+
+# ── Arsenal wiring ───────────────────────────────────────────────────────────
+def test_a6_is_a_discovered_active_short_only_weapon() -> None:
+    registry = assembly().strategy_registry
+    active = {spec.strategy_id for spec in registry.active_specs}
+    assert "A6_breakdown_short_swing" in active
+    assert len(active) == 16  # roster after adding A6
+
+    spec = registry.require("A6_breakdown_short_swing")
+    assert spec.style == "swing"
+    assert spec.detector_ids == ("a6_breakdown_short_structure",)
+    assert spec.supported_sides == frozenset({Side.SHORT})
+    assert spec.allowed_regimes == frozenset(
+        {MarketRegime.TREND, MarketRegime.TRANSITION}
+    )
+    assert [item.name for item in spec.field_requirements] == ["funding_rate"]
+    assert WEAPON.strategy_id == "A6_breakdown_short_swing"
+    assert "a6_breakdown_short_structure" in all_detectors()
+    assert all_blueprints().require("A6_BREAKDOWN_SHORT_SWING_V1") is not None
+
+
+def test_a6_declares_the_first_h4_candle_requirement() -> None:
+    spec = assembly().strategy_registry.require("A6_breakdown_short_swing")
+    timeframes = {req.timeframe for req in spec.candle_requirements}
+    assert Timeframe.H4 in timeframes
+    h4 = next(req for req in spec.candle_requirements if req.timeframe is Timeframe.H4)
+    assert h4.minimum_bars == 50
+    assert h4.max_close_age_seconds == pytest.approx(14400.0)  # one 4h bar
+
+
+def test_a6_detector_declares_factual_anchor_kinds() -> None:
+    assert BreakdownShortStructureDetector.produced_anchor_kinds == frozenset(
+        {"impulse_leg", "prior_stop"}
+    )

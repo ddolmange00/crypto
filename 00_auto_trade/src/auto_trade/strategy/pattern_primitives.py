@@ -675,6 +675,199 @@ def directional_reversal_pattern(series: Sequence[CandleBar], side: Side) -> boo
     )
 
 
+# ── Approach-character classification organ (legacy support/resistance study) ──
+_APPROACH_BARS = 6  # approach_character.py:44 _APPROACH_BARS — 6-bar speed window
+_APPROACH_VOL_LOOKBACK = 20  # approach_character.py:45 _VOL_LOOKBACK
+_APPROACH_RSI_PERIOD = 14  # approach_character.py:46 _RSI_PERIOD
+# approach_character.py:47 _MIN_CANDLES = max(RSI+1, APPROACH_BARS+1, VOL_LOOKBACK+1) = 21.
+_APPROACH_MIN_BARS = max(
+    _APPROACH_RSI_PERIOD + 1, _APPROACH_BARS + 1, _APPROACH_VOL_LOOKBACK + 1
+)
+_APPROACH_SPEED_SHARP_PCT = 3.0  # approach_character.py:43 |6-bar move| >= 3% is sharp
+_APPROACH_VOL_PANIC = 2.0  # approach_character.py:41 vol ratio >= 2x is panic
+_APPROACH_VOL_CALM = 1.3  # approach_character.py:42 vol ratio < 1.3x is orderly
+_APPROACH_RSI_OVERSOLD = 30.0  # approach_character.py:37 support panic RSI < 30
+_APPROACH_RSI_OVERBOUGHT = 70.0  # approach_character.py:38 resistance panic RSI >= 70
+_APPROACH_RSI_CALM_LO = 45.0  # approach_character.py:39 support orderly RSI >= 45
+_APPROACH_RSI_CALM_HI = 55.0  # approach_character.py:40 resistance orderly RSI <= 55
+_APPROACH_CHARACTERS = frozenset({"panic", "orderly", "neutral"})
+_APPROACH_PREDICTS = frozenset({"break", "hold", "ambiguous"})
+_APPROACH_APPROACHING = frozenset({"support", "resistance"})
+
+
+@dataclass(frozen=True)
+class ApproachCharacter:
+    """Closed-bar approach-character classification (panic vs orderly vs neutral).
+
+    Parity port of the legacy directional-approach classifier
+    (``trade/observe/analysis/approach_character.py::classify_approach_character``,
+    :50-140): a 6-bar price-speed, the last bar's volume ratio and Wilder RSI(14)
+    decide whether price *approached* the nearest structure in an orderly (holds)
+    or panic (breaks) manner, and ``thesis_aligned`` records whether the predicted
+    post-approach direction agrees with the entry ``side``. The empirical
+    thresholds are the legacy support/resistance study values (not tuned here).
+
+    Volume convention is deliberately distinct from
+    :func:`prior_window_mean_volume`: the ratio denominator is the *plain mean* of
+    the 20 bars before the trigger (``volumes[-21:-1]``) with zero-volume bars
+    *kept* (approach_character.py:84-86), whereas ``prior_window_mean_volume``
+    drops zero-volume bars. Both exclude the trigger; the zero-drop difference is
+    intentional and mirrors the legacy study, so this is not a dual source.
+    """
+
+    rsi: float
+    vol_ratio: float
+    approach_speed_pct: float
+    approaching: str
+    character: str
+    predicts: str
+    thesis_aligned: Optional[bool]
+
+    def __post_init__(self) -> None:
+        _finite(self.rsi, "approach rsi")
+        _finite(self.vol_ratio, "approach vol_ratio")
+        _finite(self.approach_speed_pct, "approach speed")
+        if self.approaching not in _APPROACH_APPROACHING:
+            raise ValueError("approach approaching must be support or resistance")
+        if self.character not in _APPROACH_CHARACTERS:
+            raise ValueError("approach character must be panic, orderly or neutral")
+        if self.predicts not in _APPROACH_PREDICTS:
+            raise ValueError("approach predicts must be break, hold or ambiguous")
+        if self.thesis_aligned is not None and not isinstance(self.thesis_aligned, bool):
+            raise ValueError("approach thesis_aligned must be a bool or None")
+
+
+def classify_approach_character(
+    series: Sequence[CandleBar], side: Side
+) -> Optional[ApproachCharacter]:
+    """Classify how price approached the nearest structure on the closed bar.
+
+    ``None`` when there are fewer than ``_APPROACH_MIN_BARS`` (21) bars — the
+    legacy insufficient-data path (approach_character.py:68-69), surfaced
+    explicitly rather than as a silent neutral. The RSI is Wilder-smoothed, matching
+    the legacy ``technical.rsi`` (SMA init then Wilder roll) reused as
+    :func:`wilder_rsi`.
+    """
+    if not isinstance(side, Side):
+        raise ValueError("side must be Side")
+    bars = tuple(series)
+    if len(bars) < _APPROACH_MIN_BARS:
+        return None
+    closes = [bar.close for bar in bars]
+    volumes = [bar.volume for bar in bars]
+    rsi_value = wilder_rsi(closes, _APPROACH_RSI_PERIOD)
+    if rsi_value is None:
+        return None
+    prior_close = closes[-1 - _APPROACH_BARS]  # closes[-7] with _APPROACH_BARS = 6
+    approach_speed_pct = 100.0 * (closes[-1] - prior_close) / prior_close
+    # Plain mean of the 20 pre-trigger bars, zero-volume bars kept (see docstring).
+    window = volumes[-1 - _APPROACH_VOL_LOOKBACK:-1]
+    vol_avg = sum(window) / len(window) if window else 0.0
+    vol_ratio = volumes[-1] / vol_avg if vol_avg > 0 else 1.0
+
+    approaching = "support" if approach_speed_pct < 0 else "resistance"
+    sharp = abs(approach_speed_pct) >= _APPROACH_SPEED_SHARP_PCT
+    if approaching == "support":
+        panic = vol_ratio >= _APPROACH_VOL_PANIC and sharp and rsi_value < _APPROACH_RSI_OVERSOLD
+        orderly = (
+            vol_ratio < _APPROACH_VOL_CALM and not sharp and rsi_value >= _APPROACH_RSI_CALM_LO
+        )
+    else:  # resistance mirror (approach_character.py:97-98; >=70 vs <30 asymmetry kept)
+        panic = vol_ratio >= _APPROACH_VOL_PANIC and sharp and rsi_value >= _APPROACH_RSI_OVERBOUGHT
+        orderly = (
+            vol_ratio < _APPROACH_VOL_CALM and not sharp and rsi_value <= _APPROACH_RSI_CALM_HI
+        )
+
+    if panic:
+        character, predicts = "panic", "break"
+    elif orderly:
+        character, predicts = "orderly", "hold"
+    else:
+        character, predicts = "neutral", "ambiguous"
+
+    if predicts == "hold":
+        post_dir = "up" if approaching == "support" else "down"
+    elif predicts == "break":
+        post_dir = "down" if approaching == "support" else "up"
+    else:
+        post_dir = None
+    if post_dir is None:
+        thesis_aligned: Optional[bool] = None
+    else:
+        thesis_aligned = (post_dir == "up" and side is Side.LONG) or (
+            post_dir == "down" and side is Side.SHORT
+        )
+    return ApproachCharacter(
+        rsi=rsi_value,
+        vol_ratio=vol_ratio,
+        approach_speed_pct=approach_speed_pct,
+        approaching=approaching,
+        character=character,
+        predicts=predicts,
+        thesis_aligned=thesis_aligned,
+    )
+
+
+# ── Short dead-cat volume-decay organ (legacy eval_short_setup_quality) ────────
+_SHORT_BOUNCE_MIN_BARS = 10  # reversal_candle.py:198 len(candles) < 10 -> not healthy
+_SHORT_BOUNCE_LONG_WINDOW = 20  # reversal_candle.py:203 avg20 = sum(vols[-20:]) / min(20, n)
+_SHORT_BOUNCE_SHORT_WINDOW = 5  # reversal_candle.py:204 avg5 = sum(vols[-5:]) / 5
+_SHORT_BOUNCE_RECENT_WINDOW = 10  # reversal_candle.py:209 min(close[-10:])
+_SHORT_BOUNCE_DECAY_PCT = -10.0  # reversal_candle.py:213 healthy when vol_pct <= -10%
+_SHORT_BOUNCE_FACTOR = 1.02  # reversal_candle.py:210 bouncing = price > recent_low * 1.02
+
+
+@dataclass(frozen=True)
+class ShortBounceVolState:
+    """Short-setup volume-decay judgment for a dead-cat bounce.
+
+    Parity port of the legacy volume half of
+    ``trade/observe/analysis/reversal_candle.py::eval_short_setup_quality``
+    (:196-224): a bounce (last close > the 10-bar low by 1.02x) is *healthy* for a
+    short only when the recent 5-bar average volume has decayed at least 10% below
+    the 20-bar average (a weak, low-conviction bounce); a non-bouncing (still
+    falling) leg is healthy unconditionally. The volume averages are
+    trigger-*included* (``vols[-20:]`` / ``vols[-5:]``) — the legacy convention —
+    which is deliberately distinct from the trigger-excluded
+    :func:`prior_window_mean_volume`; here the averages describe the bounce itself,
+    so the trigger belongs in the window.
+    """
+
+    vol_pct: float
+    bouncing: bool
+    healthy: bool
+
+    def __post_init__(self) -> None:
+        _finite(self.vol_pct, "short bounce vol_pct")
+        if not isinstance(self.bouncing, bool) or not isinstance(self.healthy, bool):
+            raise ValueError("short bounce flags must be bool")
+
+
+def short_bounce_vol_state(
+    series: Sequence[CandleBar], price: float
+) -> Optional[ShortBounceVolState]:
+    """Judge whether a short dead-cat bounce is healthy on the closed bar.
+
+    ``None`` when there are fewer than ``_SHORT_BOUNCE_MIN_BARS`` (10) bars — the
+    legacy silent ``healthy=False`` default (reversal_candle.py:198-199), surfaced
+    explicitly here so the caller fails closed rather than treating missing data as
+    a healthy setup.
+    """
+    _finite(price, "short bounce price", positive=True)
+    bars = tuple(series)
+    if len(bars) < _SHORT_BOUNCE_MIN_BARS:
+        return None
+    count = len(bars)
+    volumes = [bar.volume for bar in bars]
+    avg_long = sum(volumes[-_SHORT_BOUNCE_LONG_WINDOW:]) / min(_SHORT_BOUNCE_LONG_WINDOW, count)
+    avg_short = sum(volumes[-_SHORT_BOUNCE_SHORT_WINDOW:]) / _SHORT_BOUNCE_SHORT_WINDOW
+    vol_pct = (avg_short / avg_long - 1.0) * 100.0 if avg_long > 0 else 0.0
+    recent_low = min(bar.close for bar in bars[-_SHORT_BOUNCE_RECENT_WINDOW:])
+    bouncing = price > recent_low * _SHORT_BOUNCE_FACTOR
+    healthy = (vol_pct <= _SHORT_BOUNCE_DECAY_PCT) if bouncing else True
+    return ShortBounceVolState(vol_pct=vol_pct, bouncing=bouncing, healthy=healthy)
+
+
 def right_confirmed_pivots(
     series: Sequence[CandleBar],
     kind: PatternPivotKind,
@@ -772,21 +965,25 @@ def pattern_config_fingerprint(parameters: Mapping[str, float], names: Sequence[
 
 
 __all__ = [
+    "ApproachCharacter",
     "BollingerBands",
     "PatternGeometry",
     "PatternLine",
     "PatternLineRole",
     "PatternPivot",
     "PatternPivotKind",
+    "ShortBounceVolState",
     "SuperTrendPoint",
     "bollinger_bands",
     "bollinger_bandwidth_series",
+    "classify_approach_character",
     "directional_reversal_pattern",
     "fit_pattern_line",
     "pattern_apex_index",
     "pattern_config_fingerprint",
     "prior_window_mean_volume",
     "right_confirmed_pivots",
+    "short_bounce_vol_state",
     "supertrend",
     "vwap_sigma_band",
     "wilder_adx",

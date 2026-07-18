@@ -17,6 +17,7 @@ ACTIVE_IDS = frozenset(
     {
         "A_pullback_swing",
         "A5_htf_day_pullback",
+        "A6_breakdown_short_swing",
         "B_breakout_day",
         "BM2_vol_contraction_scalp",
         "BM3_day5m_transition_day",
