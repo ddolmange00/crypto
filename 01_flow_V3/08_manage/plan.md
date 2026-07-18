@@ -120,7 +120,13 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
 - [x] 21 situation과 priority 계약
 - [x] M1 models/21 enum
 - [x] M2 priority resolver
-- [ ] M3 idempotency/lifecycle
+- [~] M3 idempotency/lifecycle (42a: `ports.py` immutable PositionSnapshot/ManageFrame +
+  `lifecycle.py` 7-state pure reducer — same-tick idempotency/fixpoint + illegal-transition
+  reject 완료. hysteresis/cooldown·EXIT_PENDING/UNKNOWN second-mutation block = service-level 잔여)
+- [~] classifier hard subset (42b): `classifier.py` `ManageFrame`→`tuple[SituationFact,...]` 순수
+  함수 — hard fact 7종(LIQUIDATION_IMMINENT·KILL_EXIT_REQUIRED·STRUCTURAL_INVALIDATION·
+  PROTECTION_DEBT·SCENARIO_EXPIRED·TP1_REACHED·TIME_BUDGET_EXHAUSTED) side-symmetric·None-abstain +
+  resolver 통합 테스트 완료. soft/conviction fact(나머지 14)·EXCHANGE_DEGRADED = 후속 슬라이스
 - [~] M4 stop/payoff (long/short no-retreat pure clamp 완료; version CAS/payoff 잔여)
 - [ ] M5 add
 - [ ] M6 secondary/reverse

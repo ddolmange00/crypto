@@ -1,0 +1,143 @@
+"""Immutable read-only management frame assembled from already-read tick values.
+
+08_manage re-evaluates every open position on each coherent tick. The classifier and
+lifecycle reducer must see ONE internally-coherent, immutable view so that concurrent
+consumers never dualize a mark or a boundary (Goal.md §8 I/O, 124 "state는 한번만 분류").
+
+Two frozen records:
+
+* :class:`PositionSnapshot` — the position identity + geometry that persists across ticks:
+  entry, side, quantities, the protective stop, and the *original scenario* boundaries
+  (structural invalidation, TP1, liquidation guard) plus the fixed deadlines. Owned upstream
+  (04 Scenario / 06 Risk); 08 only reads these (§3-J), never re-derives or moves them.
+* :class:`ManageFrame` — the coherent per-tick observation: mark, observed instant, the kill
+  exit flag, and the currently protected quantity, wrapping the position snapshot.
+
+The *assembly is pure* (Goal 158-170): the app-layer manage tick (a later slice) reads the
+:class:`~auto_trade.infra.effect_store.OpenProtectedPosition`, the portfolio protection-debt
+quantity, and the coherent :class:`~auto_trade.observe.models.SymbolSnapshot`, then hands the
+already-read scalar values to these validating constructors. No I/O happens here.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional
+
+from auto_trade.strategy.models import Side
+
+
+def _require_aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _require_positive(value: float, name: str) -> None:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be finite and positive")
+
+
+def _require_non_negative(value: float, name: str) -> None:
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be finite and non-negative")
+
+
+@dataclass(frozen=True)
+class PositionSnapshot:
+    """Immutable position + original-scenario geometry read once per manage tick.
+
+    Optional geometry (``current_stop``, ``liquidation_guard_price``, ``take_profit_1``,
+    ``invalidation_price``, ``scenario_expiry``, ``time_budget_deadline``) is left ``None``
+    when the upstream input is unavailable; the classifier then abstains on the dependent
+    situation (conservative — a missing boundary never fabricates a hard exit).
+    """
+
+    position_id: str
+    position_version: int
+    symbol: str
+    side: Side
+    entry_price: float
+    open_quantity: float
+    scenario_id: str
+    current_stop: Optional[float] = None
+    liquidation_guard_price: Optional[float] = None
+    take_profit_1: Optional[float] = None
+    invalidation_price: Optional[float] = None
+    scenario_expiry: Optional[datetime] = None
+    time_budget_deadline: Optional[datetime] = None
+
+    def __post_init__(self) -> None:
+        position_id = self.position_id.strip()
+        if not position_id:
+            raise ValueError("position_id must be non-empty")
+        scenario_id = self.scenario_id.strip()
+        if not scenario_id:
+            raise ValueError("scenario_id must be non-empty")
+        symbol = self.symbol.strip().upper()
+        if not symbol:
+            raise ValueError("symbol must be non-empty")
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be a Side")
+        if self.position_version < 0:
+            raise ValueError("position_version must be non-negative")
+        _require_positive(self.entry_price, "entry_price")
+        _require_non_negative(self.open_quantity, "open_quantity")
+        for name in (
+            "current_stop",
+            "liquidation_guard_price",
+            "take_profit_1",
+            "invalidation_price",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                _require_positive(value, name)
+        # Side-correct geometry: TP1 sits beyond entry in the trade direction and the liquidation
+        # guard sits on the loss side of entry. A malformed level (e.g. a long TP1 below entry)
+        # would silently invert the classifier's downside/upside comparison, so reject it here.
+        if self.take_profit_1 is not None:
+            long_bad = self.side is Side.LONG and self.take_profit_1 <= self.entry_price
+            short_bad = self.side is Side.SHORT and self.take_profit_1 >= self.entry_price
+            if long_bad or short_bad:
+                raise ValueError("take_profit_1 must sit beyond entry in the trade direction")
+        if self.liquidation_guard_price is not None:
+            long_bad = self.side is Side.LONG and self.liquidation_guard_price >= self.entry_price
+            short_bad = self.side is Side.SHORT and self.liquidation_guard_price <= self.entry_price
+            if long_bad or short_bad:
+                raise ValueError("liquidation_guard_price must sit on the loss side of entry")
+        for name in ("scenario_expiry", "time_budget_deadline"):
+            value = getattr(self, name)
+            if value is not None:
+                _require_aware(value, name)
+        object.__setattr__(self, "position_id", position_id)
+        object.__setattr__(self, "scenario_id", scenario_id)
+        object.__setattr__(self, "symbol", symbol)
+
+
+@dataclass(frozen=True)
+class ManageFrame:
+    """Coherent per-tick observation wrapping the position snapshot (read-only)."""
+
+    frame_id: str
+    observed_at: datetime
+    mark_price: float
+    kill_exit_required: bool
+    protected_quantity: float
+    position: PositionSnapshot
+
+    def __post_init__(self) -> None:
+        frame_id = self.frame_id.strip()
+        if not frame_id:
+            raise ValueError("frame_id must be non-empty")
+        _require_aware(self.observed_at, "observed_at")
+        _require_positive(self.mark_price, "mark_price")
+        if not isinstance(self.kill_exit_required, bool):
+            raise ValueError("kill_exit_required must be boolean")
+        _require_non_negative(self.protected_quantity, "protected_quantity")
+        if not isinstance(self.position, PositionSnapshot):
+            raise ValueError("position must be a PositionSnapshot")
+        object.__setattr__(self, "frame_id", frame_id)
+
+
+__all__ = ["ManageFrame", "PositionSnapshot"]

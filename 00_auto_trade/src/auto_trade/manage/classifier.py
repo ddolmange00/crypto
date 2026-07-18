@@ -1,0 +1,144 @@
+"""Pure hard-fact classifier: ``ManageFrame`` -> concurrent ``SituationFact`` tuple.
+
+Goal.md §3 lists 21 concurrent situations; this slice extracts the **hard-fact subset (7)** —
+the safety/invalidation/forced-reduce/profit facts whose triggers are unambiguous geometry,
+time, kill state, or protection-debt comparisons:
+
+* ``LIQUIDATION_IMMINENT``     — mark breached the buffer-adjusted liquidation guard (owned by 06)
+* ``KILL_EXIT_REQUIRED``       — the kill authority demands exit
+* ``STRUCTURAL_INVALIDATION``  — mark breached the 04 scenario invalidation boundary
+* ``PROTECTION_DEBT``          — open quantity exceeds the protected quantity
+* ``SCENARIO_EXPIRED``         — the tick observed at/after the scenario expiry
+* ``TP1_REACHED``              — mark reached the first take-profit
+* ``TIME_BUDGET_EXHAUSTED``    — the tick observed at/after the time-budget deadline
+
+Price comparisons are side-correct (long invalidation/liquidation sit below entry, TP1 above;
+short is mirrored). A boundary left ``None`` on the snapshot means the input was unavailable, so
+the dependent *profit/invalidation* fact **abstains** (conservative — a missing upside boundary
+never fabricates a hard exit). The **liquidation guard is the exception**: a ``None`` guard on an
+*open* position is a safety blind spot, not a benign abstain, so it emits
+``EXCHANGE_DEGRADED_WITH_POSITION`` (P0 protect-or-exit) rather than staying silent. The soft/
+conviction facts remain out of this subset and are added by a later slice.
+
+The output is order-deterministic; :func:`resolve_manage_action` then selects the single
+highest-priority action. A position with no hard fact emits the single ``NO_MATERIAL_CHANGE``
+fallback (resolving to HOLD) so the tick always composes with the resolver, which rejects an
+empty fact tuple; later soft slices insert their facts ahead of that fallback.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import List
+
+from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.ports import ManageFrame
+from auto_trade.strategy.models import Side
+
+
+def _breached_downside(mark: float, level: float, side: Side) -> bool:
+    """True when a downside barrier is hit for this side (long: mark<=level, short: mark>=level)."""
+    return mark <= level if side is Side.LONG else mark >= level
+
+
+def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
+    position = frame.position
+    side = position.side
+    mark = frame.mark_price
+    observed_at = frame.observed_at
+    frame_ref = f"frame:{frame.frame_id}"
+    facts: List[SituationFact] = []
+
+    def _emit(situation: Situation, *evidence: str) -> None:
+        facts.append(
+            SituationFact(
+                situation=situation,
+                observed_at=observed_at,
+                evidence_refs=tuple(evidence),
+            )
+        )
+
+    guard = position.liquidation_guard_price
+    if guard is not None:
+        if _breached_downside(mark, guard, side):
+            _emit(
+                Situation.LIQUIDATION_IMMINENT,
+                frame_ref,
+                f"mark:{mark}",
+                f"liquidation_guard:{guard}",
+            )
+    elif position.open_quantity > 0:
+        # No liquidation guard on an open position: the 06 buffer read was unavailable. This is
+        # a safety blind spot (unguarded exposure), not a benign abstain, so emit the P0 degraded
+        # fact and let the resolver protect-or-exit rather than silently hold.
+        _emit(
+            Situation.EXCHANGE_DEGRADED_WITH_POSITION,
+            frame_ref,
+            "liquidation_guard:missing",
+            f"open_qty:{position.open_quantity}",
+        )
+
+    if frame.kill_exit_required:
+        _emit(Situation.KILL_EXIT_REQUIRED, frame_ref, "kill:exit_required")
+
+    invalidation = position.invalidation_price
+    if invalidation is not None and _breached_downside(mark, invalidation, side):
+        _emit(
+            Situation.STRUCTURAL_INVALIDATION,
+            frame_ref,
+            f"mark:{mark}",
+            f"invalidation:{invalidation}",
+        )
+
+    open_quantity = position.open_quantity
+    protected = frame.protected_quantity
+    # Tolerance aligned with the effect_store protection-coverage check
+    # (``infra/effect_store.py`` uncovered-quantity ``isclose(..., rel_tol=1e-12, abs_tol=1e-12)``)
+    # so classifier and store agree on what "fully protected" means. Dust above that band still
+    # fires a rearm request here (safety direction); the downstream min-quantity guard absorbs it.
+    if (
+        open_quantity > 0
+        and open_quantity > protected
+        and not math.isclose(open_quantity, protected, rel_tol=1e-12, abs_tol=1e-12)
+    ):
+        _emit(
+            Situation.PROTECTION_DEBT,
+            frame_ref,
+            f"open_qty:{open_quantity}",
+            f"protected_qty:{protected}",
+        )
+
+    expiry = position.scenario_expiry
+    if expiry is not None and observed_at >= expiry:
+        _emit(
+            Situation.SCENARIO_EXPIRED,
+            frame_ref,
+            f"observed_at:{observed_at.isoformat()}",
+            f"scenario_expiry:{expiry.isoformat()}",
+        )
+
+    tp1 = position.take_profit_1
+    if tp1 is not None:
+        reached = mark >= tp1 if side is Side.LONG else mark <= tp1
+        if reached:
+            _emit(Situation.TP1_REACHED, frame_ref, f"mark:{mark}", f"tp1:{tp1}")
+
+    deadline = position.time_budget_deadline
+    if deadline is not None and observed_at >= deadline:
+        _emit(
+            Situation.TIME_BUDGET_EXHAUSTED,
+            frame_ref,
+            f"observed_at:{observed_at.isoformat()}",
+            f"time_budget_deadline:{deadline.isoformat()}",
+        )
+
+    if not facts:
+        # No hard fact fired: emit the explicit NO_MATERIAL_CHANGE fallback so the tick still
+        # composes with resolve_manage_action (which rejects an empty fact tuple). Later soft
+        # slices add their facts ahead of this fallback rather than beside an empty tuple.
+        _emit(Situation.NO_MATERIAL_CHANGE, frame_ref, "no_material_change")
+
+    return tuple(facts)
+
+
+__all__ = ["classify_hard_situations"]
