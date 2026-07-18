@@ -295,8 +295,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 28 | H2c RF3 구현 (**로스터 18 ACTIVE — 전략층 하베스트 완주**·SL wick floor·min-clock) | ✅ 07-18 | (직전) | 1010 |
 > | 29 | Stage 3 착수 판정 (이관 원장 → I-1~I-5 의존 순 확정 — §Stage 3 착수 판정 SSOT) | ✅ 07-18 | (직전) | (판정) |
 > | 30 | I-1a REST transport+klines 변환기 (V3 최초 네트워크 seam·LSR 미등록 규약 lock) | ✅ 07-18 | (직전) | 1091 |
-> | 31 | **O5 MarketConditionSet 생산자 ← 현재** (regime/overlay classifier — I-2 STOP 지점 해소 선행: snapshot 필수 인자·생산 0건 실측) | ⏳ | — | — |
-> | 32 | I-2 ScanPipeline 조립 (snapshot call-site·klines fetch·스케줄러·WEAPON_OWNED assert·ScanReport/situation_hint/04 큐 판정) | ⏸ 대기 | — | — |
+> | 31 | O5 MarketConditionSet 생산자 (regime 2축+overlay 2종·observe/indicators 신설 — I-2 STOP 해소) | ✅ 07-18 | (직전) | 1137 |
+> | 32 | **I-2 ScanPipeline 조립 ← 현재** (snapshot call-site·klines fetch·스케줄러·O5 배선 계약 3건·WEAPON_OWNED assert·판정: ScanReport/situation_hint/04 큐/deadline) | ⏳ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
 > **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).

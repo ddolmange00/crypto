@@ -29,16 +29,41 @@ class RuntimeMode(str, Enum):
     BINANCE_VIRTUAL = "binance_virtual"
 
 
+# O5 market-condition dials register here as typed numeric dials. The plan (§6.1)
+# promised ``auto_trade.infra.settings`` but that module was never created, so the
+# dials land in this existing registry instead — the minimal-change extension of the
+# established typed-dial SSOT (lead judgment 2026-07-18). The default *values* live
+# consumer-side in ``observe/conditions.py`` (matching how ``entry.buffer_atr`` /
+# ``risk.edge_slope`` keep their defaults at the consumer); ``test_conditions`` asserts
+# every conditions default sits inside these registered bounds so the two never drift.
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
         "risk.edge_slope",
+        "conditions.regime_adx_trend",
+        "conditions.regime_adx_range",
+        "conditions.regime_hurst_trend",
+        "conditions.regime_hurst_range",
+        "conditions.vol_shock_enter_pct",
+        "conditions.vol_shock_exit_pct",
+        "conditions.derivative_dislocation_enter",
+        # NOTE: ``conditions.derivative_dislocation_exit`` was removed as a dead dial — a
+        # single point-in-time funding sample has no series to run exit hysteresis over, so
+        # the key was inert. Re-register it (here and in observe.conditions) once an O6+
+        # funding *series* makes genuine exit hysteresis evaluable.
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
     {
         "entry.buffer_atr": (0.0, 5.0),
         "risk.edge_slope": (0.0, 1.0),
+        "conditions.regime_adx_trend": (0.0, 100.0),
+        "conditions.regime_adx_range": (0.0, 100.0),
+        "conditions.regime_hurst_trend": (0.0, 1.0),
+        "conditions.regime_hurst_range": (0.0, 1.0),
+        "conditions.vol_shock_enter_pct": (0.0, 100.0),
+        "conditions.vol_shock_exit_pct": (0.0, 100.0),
+        "conditions.derivative_dislocation_enter": (0.0, 1.0),
     }
 )
 

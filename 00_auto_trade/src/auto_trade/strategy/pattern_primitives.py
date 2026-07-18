@@ -11,6 +11,7 @@ from enum import Enum
 from collections.abc import Mapping, Sequence
 from typing import Optional, Tuple
 
+from auto_trade.observe.indicators import wilder_adx  # re-export (relocated to observe, slice 31)
 from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.strategy.models import Side
 
@@ -347,50 +348,6 @@ def supertrend(
         final_lower_prev = final_lower
         trend_prev = direction
     return tuple(points)
-
-
-def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
-    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
-        raise ValueError("ADX period must be an integer of at least two")
-    if len(series) < 2 * period + 1:
-        return None
-    plus_dm = []
-    minus_dm = []
-    true_ranges = []
-    for previous, current in zip(series, series[1:]):
-        up = current.high - previous.high
-        down = previous.low - current.low
-        plus_dm.append(up if up > 0 and up > down else 0.0)
-        minus_dm.append(down if down > 0 and down > up else 0.0)
-        true_ranges.append(
-            max(
-                current.high - current.low,
-                abs(current.high - previous.close),
-                abs(current.low - previous.close),
-            )
-        )
-    smoothed_tr = sum(true_ranges[:period])
-    smoothed_plus = sum(plus_dm[:period])
-    smoothed_minus = sum(minus_dm[:period])
-    dx_values = []
-    for index in range(period, len(true_ranges)):
-        smoothed_tr = smoothed_tr - smoothed_tr / period + true_ranges[index]
-        smoothed_plus = smoothed_plus - smoothed_plus / period + plus_dm[index]
-        smoothed_minus = smoothed_minus - smoothed_minus / period + minus_dm[index]
-        if smoothed_tr <= 0:
-            continue
-        plus = 100.0 * smoothed_plus / smoothed_tr
-        minus = 100.0 * smoothed_minus / smoothed_tr
-        denominator = plus + minus
-        dx_values.append(
-            0.0 if denominator <= 0 else 100.0 * abs(plus - minus) / denominator
-        )
-    if len(dx_values) < period or smoothed_tr <= 0:
-        return None
-    value = sum(dx_values[:period]) / period
-    for item in dx_values[period:]:
-        value = ((period - 1) * value + item) / period
-    return value if math.isfinite(value) else None
 
 
 def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:

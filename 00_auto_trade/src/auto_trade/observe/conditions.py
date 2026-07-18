@@ -1,0 +1,503 @@
+"""Market-condition facts: 2-axis regime + hysteretic overlays (no-policy fact layer).
+
+``classify_market_conditions`` re-derives a :class:`MarketConditionSet` purely from a
+closed 1h candle window plus a point-in-time funding observation. It produces *facts*
+only — a regime label and a set of active overlays — never a decision or an action verb.
+The condition -> action map is built in the 06/08 layers, not here (plan Task 6.2).
+
+Purity: no wall-clock, no disk store, no mutable module state. The hysteresis state,
+``entered_at`` and ``revision`` are re-derived from the input window on every call, so
+the same input always yields the same output (replay-deterministic — the naked_poc/RF3
+precedent). ``entered_at`` is a closed-bar close_time (or ``captured_at`` when nothing is
+observable), guaranteeing ``entered_at <= captured_at`` (``models.py`` :224).
+
+Primary regime (2-axis consensus, ported from the legacy
+``trade/observe/regime/regime_classifier.py::classify_trend_range`` :127-183, ADX+Hurst
+only — the ER/VR 4-axis extension is deliberately *not* ported, it is a later
+calibration candidate):
+
+    axis           source                        trend        range
+    -------------- ----------------------------- ------------ ------------
+    Wilder ADX(14) observe.indicators.wilder_adx a > 25       a < 20
+    Hurst R/S      observe.indicators.hurst_exp  h > 0.55     h < 0.45
+
+    both axes agree -> TREND / RANGE ; disagree or middle -> TRANSITION ;
+    neither axis computable (too few bars / non-finite) -> UNKNOWN.
+
+    UNKNOWN is reserved for genuine *inability to compute* (legacy :148-160). Axis
+    disagreement or a middle reading is TRANSITION, never UNKNOWN — over-emitting
+    UNKNOWN would silence every downstream weapon (trade-0 regression), so the split
+    is locked by the test matrix.
+
+Overlay condition specs (implemented — 2 of 8; the other 6 are contract skeletons with
+coverage telemetry only, see ``_UNIMPLEMENTED_OVERLAYS``). An overlay false-positive
+DEFERs an entire symbol, so the implemented pair is minimal and conservative:
+
+    VOL_SHOCK
+      required facts   : >= atr_period+2 closed 1h candles (ATR%/price series)
+      enter threshold  : ATR(14)/price percentile > 85 (vol_state PANIC boundary)
+      exit threshold   : percentile <= 70 (NORMAL boundary; asymmetric hysteresis)
+      duration         : 1 closed bar (bar-by-bar hysteresis, no dwell requirement)
+      minimum evidence : >= 20 prior ATR% samples (vol_state _MIN_SAMPLE)
+      missing-data     : overlay off + coverage evidence, never UNKNOWN
+      revision rule    : each ON<->OFF flip in the bounded window increments revision
+
+    DERIVATIVE_DISLOCATION
+      required facts   : VALID finite funding_rate observation (point-in-time)
+      enter threshold  : |funding| >= 0.003 (legacy extreme-funding threshold)
+      exit threshold   : deferred — a single point-in-time funding sample has no series
+                         to run hysteresis over, so no exit dial is registered (see the
+                         ``_DERIV_ENTER`` note; re-add at O6+ when a funding series exists)
+      duration         : instantaneous (single sample — no funding series in O5)
+      minimum evidence : 1 VALID funding sample
+      missing-data     : overlay off + coverage evidence
+      revision rule    : point-in-time — does not enter the hysteresis timeline
+
+Wiring contract (the I-2 integrator that calls this producer MUST honor these three — they
+are what keeps the re-derived facts replay-deterministic and lookahead-free):
+
+  1. Input = builder watermark-truncated closed H1 series ONLY. Pass the same
+     ``candles_1h`` the snapshot builder already clipped to ``coherent_watermark`` (bars
+     with ``close_time <= captured_at``). Guard 1 re-asserts this producer-side, but the
+     caller must not hand in un-truncated or mixed-timeframe candles.
+
+  2. Fixed-length window. VOL_SHOCK is path-dependent (bar-by-bar hysteresis seeded from
+     the oldest bar) and Wilder ADX carries a length-dependent recursive seed, so a symbol
+     MUST be classified over a fixed-length H1 window every frame or the regime and
+     overlays (hence ``CellKey.regime`` and replay identity) will not reproduce. The window
+     also needs a min-history floor: percentile prior (100) + ATR period (14) + margin
+     => >= ~160 closed H1 bars recommended. Below that floor a VOL_SHOCK that entered
+     *before* the supplied window cannot be reconstructed (the seed state is forced OFF) —
+     a known false-OFF limitation; feed enough history rather than the bare minimum.
+
+  3. Funding unit = per-interval funding-rate fraction (e.g. 0.0003 = 0.03% per funding
+     interval), matching ``_DERIV_ENTER``. Do not pass an annualized or percent-scaled
+     value or the DERIVATIVE_DISLOCATION magnitude comparison is wrong.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime
+from typing import List, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+from auto_trade.observe.indicators import hurst_exponent, wilder_adx
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketOverlay,
+    MarketRegime,
+)
+from auto_trade.observe.quality import FieldQuality, Observed
+
+# ── Regime axis thresholds (typed dials; config keys in infra.config.NUMERIC_TUNING_KEYS) ──
+_ADX_TREND = 25.0    # regime_classifier.py:61 _ADX_TREND — Wilder ADX > 25 strong trend
+_ADX_RANGE = 20.0    # regime_classifier.py:62 _ADX_RANGE — ADX < 20 range/chop
+_HURST_TREND = 0.55  # regime_classifier.py:63 _HURST_TREND / hurst.py:91 — H > 0.55 persistent
+_HURST_RANGE = 0.45  # regime_classifier.py:64 _HURST_RANGE / hurst.py:91 — H < 0.45 mean-reverting
+
+# ── VOL_SHOCK overlay thresholds (ATR%/price percentile hysteresis) ──
+_VOL_SHOCK_ENTER_PCT = 85.0  # vol_state.py:31 _P_ELEVATED — PANIC boundary (enter)
+_VOL_SHOCK_EXIT_PCT = 70.0   # vol_state.py:30 _P_NORMAL — NORMAL boundary (exit; asymmetric)
+
+# ── DERIVATIVE_DISLOCATION overlay threshold (funding magnitude) ──
+_DERIV_ENTER = 0.003  # legacy CRYPTO_EXTREME_FUNDING_THRESHOLD — |funding| >= 0.3% extreme
+# The exit dial (~0.002) is intentionally NOT registered: with a single point-in-time
+# funding sample there is no series to run hysteresis over, so the value would be an inert
+# dead dial. Re-register a ``conditions.derivative_dislocation_exit`` key here and in
+# infra.config once an O6+ funding *series* makes genuine exit hysteresis evaluable.
+
+# Canonical dial SSOT — ``(config_key, _Dials field, default)`` for the 7 live conditions
+# dials. ``CONDITION_DIAL_DEFAULTS`` (config-bound coherence check) and the injection
+# lookup both derive from this one tuple, so the config registry, the consumer-side
+# defaults and the injected-override path cannot drift apart.
+_DIAL_SPECS: Tuple[Tuple[str, str, float], ...] = (
+    ("conditions.regime_adx_trend", "adx_trend", _ADX_TREND),
+    ("conditions.regime_adx_range", "adx_range", _ADX_RANGE),
+    ("conditions.regime_hurst_trend", "hurst_trend", _HURST_TREND),
+    ("conditions.regime_hurst_range", "hurst_range", _HURST_RANGE),
+    ("conditions.vol_shock_enter_pct", "vol_shock_enter", _VOL_SHOCK_ENTER_PCT),
+    ("conditions.vol_shock_exit_pct", "vol_shock_exit", _VOL_SHOCK_EXIT_PCT),
+    ("conditions.derivative_dislocation_enter", "deriv_enter", _DERIV_ENTER),
+)
+
+# Config-key -> default map (test_conditions asserts each default sits in its registered
+# bounds; keeps the config registry and these consumer-side defaults from drifting).
+CONDITION_DIAL_DEFAULTS = {key: default for key, _field, default in _DIAL_SPECS}
+_DIAL_FIELD_BY_KEY = {key: field for key, field, _default in _DIAL_SPECS}
+_DIAL_DEFAULTS = {field: default for _key, field, default in _DIAL_SPECS}
+
+
+class _Dials(NamedTuple):
+    """Resolved conditions thresholds — module defaults unless overridden by injection."""
+
+    adx_trend: float
+    adx_range: float
+    hurst_trend: float
+    hurst_range: float
+    vol_shock_enter: float
+    vol_shock_exit: float
+    deriv_enter: float
+
+
+def _resolve_dials(dials: Optional[Mapping[str, float]]) -> _Dials:
+    """Merge injected ``conditions.*`` overrides onto the module defaults and enforce
+    cross-key band coherence (fail closed).
+
+    Only ``conditions.*`` keys are consumed; keys in other namespaces belong to their own
+    consumers (``RuntimeConfig`` already validates the shared numeric-tuning map), but an
+    unrecognised ``conditions.*`` key raises rather than being silently ignored — a typo or
+    a removed dead dial must not pass unnoticed. The asymmetric-hysteresis and consensus
+    bands require exit < enter and range < trend on every axis; a violation would invert
+    the overlay/regime logic, so it raises."""
+    resolved = dict(_DIAL_DEFAULTS)
+    if dials:
+        for key, raw in dials.items():
+            if not key.startswith("conditions."):
+                continue
+            field = _DIAL_FIELD_BY_KEY.get(key)
+            if field is None:
+                raise ValueError(f"unknown conditions dial: {key}")
+            value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError(f"conditions dial must be finite: {key}")
+            resolved[field] = value
+    dial = _Dials(**resolved)
+    if dial.vol_shock_exit >= dial.vol_shock_enter:
+        raise ValueError("vol_shock_exit must be below vol_shock_enter")
+    if dial.adx_range >= dial.adx_trend:
+        raise ValueError("regime_adx_range must be below regime_adx_trend")
+    if dial.hurst_range >= dial.hurst_trend:
+        raise ValueError("regime_hurst_range must be below regime_hurst_trend")
+    return dial
+
+# ── Structural constants (legacy indicator structure — fixed, not tuning knobs) ──
+_ADX_PERIOD = 14        # regime_classifier.py:128 adx_period default
+_ATR_PERIOD = 14        # vol_state.py:32 _DEFAULT_ATR_PERIOD
+_VOL_LOOKBACK = 100     # vol_state.py:33 _DEFAULT_LOOKBACK — prior distribution window
+_VOL_MIN_SAMPLE = 20    # vol_state.py:35 _MIN_SAMPLE — prior sample floor (new-listing guard)
+_HURST_MIN_LAG = 10     # hurst.py:25 default min_lag
+_HURST_MAX_LAG_CAP = 50  # regime_classifier.py:145 min(50, n//2) adaptive cap
+# Bounded window for the hysteresis transition timeline (entered_at / revision). 48 bars
+# = 2 days of 1h candles; the window bounds re-derivation cost regardless of how many
+# candles the caller supplies, and entered_at is attributed within this window.
+_REPLAY_WINDOW = 48
+
+_REGIME_BY_LABEL = {
+    "trend": MarketRegime.TREND,
+    "range": MarketRegime.RANGE,
+    "transition": MarketRegime.TRANSITION,
+}
+
+# Six overlays kept as contract skeletons only (never activated) with a coverage reason.
+# Inventing thresholds/feeds for these would be a guess (0-A) or a duplicate.
+_UNIMPLEMENTED_OVERLAYS = {
+    MarketOverlay.CONTAGION: "no_formula_source(await_research)",
+    MarketOverlay.DATA_DEGRADED: "duplicate_of_materializer_non_healthy_defer(via_negativa)",
+    MarketOverlay.LIQUIDATION_CASCADE: "no_feed(ws_trade_stream_unbuilt)",
+    MarketOverlay.LIQUIDITY_DROUGHT: "no_feed(l2_depth_unbuilt)",
+    MarketOverlay.EVENT_WINDOW: "no_feed(o6_macro_calendar_unbuilt)",
+    MarketOverlay.EXCHANGE_DEGRADED: "no_feed(exchange_incident_unbuilt)",
+}
+_UNIMPLEMENTED_COVERAGE: Tuple[str, ...] = tuple(
+    f"{overlay.value} coverage=unimplemented:{reason}"
+    for overlay, reason in _UNIMPLEMENTED_OVERLAYS.items()
+)
+
+
+class _VolBar(NamedTuple):
+    close_time: datetime
+    on: bool
+    evaluable: bool
+    percentile: Optional[float]
+    candle_index: int
+
+
+def _true_ranges(candles: Sequence[CandleBar]) -> List[float]:
+    """True range per bar (len = n-1; index i is the TR of ``candles[i+1]``)."""
+    return [
+        max(
+            current.high - current.low,
+            abs(current.high - previous.close),
+            abs(current.low - previous.close),
+        )
+        for previous, current in zip(candles, candles[1:])
+    ]
+
+
+def _atr_pct_series(candles: Sequence[CandleBar]) -> List[Tuple[int, float]]:
+    """``(candle_index, ATR(14)/close)`` per bar — simple-mean ATR, parity with
+    ``vol_state.py::_atr_pct_series`` (:72-89). ``candle_index`` is the close bar the
+    ratio is normalised against, so the hysteresis timeline maps back to close_times."""
+    trs = _true_ranges(candles)
+    if len(trs) < _ATR_PERIOD:
+        return []
+    out: List[Tuple[int, float]] = []
+    for end in range(_ATR_PERIOD, len(trs) + 1):
+        window = trs[end - _ATR_PERIOD:end]
+        atr = sum(window) / _ATR_PERIOD
+        close = candles[end].close
+        if close > 0 and atr >= 0:
+            out.append((end, atr / close))
+    return out
+
+
+def _percentile_rank(values: Sequence[float], target: float) -> float:
+    """Midrank percentile (0..100) of ``target`` within ``values`` — parity with
+    ``vol_state.py::_percentile_rank`` (:62-69)."""
+    if not values:
+        return 50.0
+    below = sum(1 for value in values if value < target)
+    equal = sum(1 for value in values if value == target)
+    return 100.0 * (below + equal / 2.0) / len(values)
+
+
+def _hysteresis_step(
+    state: bool,
+    percentile: float,
+    enter: float = _VOL_SHOCK_ENTER_PCT,
+    exit_pct: float = _VOL_SHOCK_EXIT_PCT,
+) -> bool:
+    """Asymmetric VOL_SHOCK hysteresis transition: enter only above ``enter`` (default 85),
+    exit only at/below ``exit_pct`` (default 70). Inside the (exit, enter] band the state
+    is held — the crux of the asymmetry, so it is a testable pure step."""
+    if not state and percentile > enter:
+        return True
+    if state and percentile <= exit_pct:
+        return False
+    return state
+
+
+def _vol_shock_timeline(
+    candles: Sequence[CandleBar],
+    enter: float = _VOL_SHOCK_ENTER_PCT,
+    exit_pct: float = _VOL_SHOCK_EXIT_PCT,
+) -> List[_VolBar]:
+    """Bar-by-bar VOL_SHOCK hysteresis over the full ATR% series (stateful, seeded from
+    the oldest bar). Bars with fewer than ``_VOL_MIN_SAMPLE`` prior samples are not
+    evaluable (state stays OFF — such bars are always a leading prefix)."""
+    series = _atr_pct_series(candles)
+    values = [value for _, value in series]
+    timeline: List[_VolBar] = []
+    state = False
+    for step, (candle_index, current) in enumerate(series):
+        prior = values[:step]
+        window = prior[-_VOL_LOOKBACK:] if len(prior) > _VOL_LOOKBACK else prior
+        close_time = candles[candle_index].close_time
+        if len(window) < _VOL_MIN_SAMPLE:
+            timeline.append(_VolBar(close_time, state, False, None, candle_index))
+            continue
+        percentile = _percentile_rank(window, current)
+        state = _hysteresis_step(state, percentile, enter, exit_pct)
+        timeline.append(_VolBar(close_time, state, True, percentile, candle_index))
+    return timeline
+
+
+def _classify_regime(
+    candles: Sequence[CandleBar],
+    dials: _Dials,
+) -> Tuple[MarketRegime, Optional[float], Optional[float]]:
+    """2-axis ADX+Hurst consensus at the last bar. Returns ``(regime, adx, hurst)``."""
+    adx_value = wilder_adx(candles, _ADX_PERIOD)
+    if adx_value is not None and not math.isfinite(adx_value):
+        adx_value = None
+    closes = [candle.close for candle in candles]
+    count = len(closes)
+    hurst_value = (
+        hurst_exponent(closes, max_lag=min(_HURST_MAX_LAG_CAP, max(1, count // 2)))
+        if count >= 4
+        else None
+    )
+    if hurst_value is not None and not math.isfinite(hurst_value):
+        hurst_value = None
+    if adx_value is None and hurst_value is None:
+        return MarketRegime.UNKNOWN, None, None
+    adx_state = (
+        None
+        if adx_value is None
+        else "trend"
+        if adx_value > dials.adx_trend
+        else "range"
+        if adx_value < dials.adx_range
+        else "transition"
+    )
+    hurst_state = (
+        None
+        if hurst_value is None
+        else "trend"
+        if hurst_value > dials.hurst_trend
+        else "range"
+        if hurst_value < dials.hurst_range
+        else "transition"
+    )
+    states = [state for state in (adx_state, hurst_state) if state is not None]
+    if len(states) == 1:
+        label = states[0]
+    elif states and len(set(states)) == 1:
+        label = states[0]
+    else:
+        label = "transition"
+    return _REGIME_BY_LABEL[label], adx_value, hurst_value
+
+
+def _funding_value(funding: Optional[Observed[object]]) -> Tuple[bool, float]:
+    """``(usable, value)`` for a funding observation. Usable iff present, VALID quality
+    and finite numeric; otherwise the overlay cannot fire (coverage recorded upstream)."""
+    if funding is None:
+        return False, 0.0
+    if funding.meta.quality is not FieldQuality.VALID:
+        return False, 0.0
+    if funding.value is None:
+        return False, 0.0
+    try:
+        value = float(funding.value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False, 0.0
+    if not math.isfinite(value):
+        return False, 0.0
+    return True, value
+
+
+def _entered_at_and_revision(
+    candles: Sequence[CandleBar],
+    vol_timeline: List[_VolBar],
+    captured_at: datetime,
+    dials: _Dials,
+) -> Tuple[datetime, int]:
+    """Re-derive ``entered_at`` and ``revision`` from the bounded window.
+
+    The tracked signature is ``(regime_label, vol_shock_on)`` per bar over the last
+    ``_REPLAY_WINDOW`` (48) ATR% bars: ``revision`` counts signature flips in the window
+    and ``entered_at`` is the close_time of the bar that began the **window-local run
+    start** — the first bar of the current run *within the 48-bar window*, NOT a lifetime
+    run start. Because the window is bounded, a run that actually began before the window
+    is attributed to the window's first bar, so a consumer must read ``entered_at`` as
+    "stable since (at least) this bar within the replay window", never as a lifetime age.
+    When no ATR% bar exists (too few candles) the condition set has no observable history,
+    so it is stamped at ``captured_at`` (revision 0)."""
+    if not vol_timeline:
+        return captured_at, 0
+    window = vol_timeline[-_REPLAY_WINDOW:]
+    signatures = [
+        (_classify_regime(candles[: bar.candle_index + 1], dials)[0], bar.on)
+        for bar in window
+    ]
+    revision = sum(
+        1 for left, right in zip(signatures, signatures[1:]) if left != right
+    )
+    current = signatures[-1]
+    entered_index = 0
+    for index in range(len(signatures) - 1, -1, -1):
+        if signatures[index] == current:
+            entered_index = index
+        else:
+            break
+    return window[entered_index].close_time, revision
+
+
+def classify_market_conditions(
+    *,
+    candles_1h: Sequence[CandleBar],
+    funding: Optional[Observed[object]],
+    captured_at: datetime,
+    dials: Optional[Mapping[str, float]] = None,
+) -> MarketConditionSet:
+    """Re-derive market-condition facts from a closed 1h window + point-in-time funding.
+
+    ``candles_1h`` must be closed bars with ``close_time <= captured_at`` (the caller
+    truncates to the coherent watermark; Guard 1 below re-asserts it producer-side).
+    ``dials`` optionally injects ``conditions.*`` threshold overrides — module defaults
+    are used for any key not supplied (see ``_resolve_dials`` and the Wiring contract in
+    the module docstring). Pure and deterministic: same input, same ``MarketConditionSet``.
+    """
+    if captured_at.tzinfo is None or captured_at.utcoffset() is None:
+        raise ValueError("captured_at must be timezone-aware")
+    candles = tuple(candles_1h)
+
+    # Guard 1 (defense-in-depth lookahead): the builder truncates to the coherent
+    # watermark upstream, but re-assert it here so a wiring mistake that leaks a bar with
+    # close_time > captured_at into the regime / CellKey cannot pass silently (an S0-class
+    # future-bar leak). This producer is the last gate before the fact is minted.
+    for candle in candles:
+        if candle.close_time > captured_at:
+            raise ValueError(
+                "candle close_time must not exceed captured_at (lookahead guard)"
+            )
+
+    resolved = _resolve_dials(dials)
+
+    regime, adx_value, hurst_value = _classify_regime(candles, resolved)
+    vol_timeline = _vol_shock_timeline(
+        candles, resolved.vol_shock_enter, resolved.vol_shock_exit
+    )
+
+    overlays: set = set()
+    evidence: List[str] = []
+
+    vol_current = vol_timeline[-1] if vol_timeline else None
+    if vol_current is not None and vol_current.evaluable:
+        prev_on = vol_timeline[-2].on if len(vol_timeline) >= 2 else False
+        pct = vol_current.percentile
+        if not prev_on and vol_current.on:
+            transition = "entered"
+        elif prev_on and not vol_current.on:
+            transition = "exited"
+        else:
+            transition = "held"
+        if pct > resolved.vol_shock_enter:
+            band_pos = f">enter{resolved.vol_shock_enter:.0f}"
+        elif pct <= resolved.vol_shock_exit:
+            band_pos = f"<=exit{resolved.vol_shock_exit:.0f}"
+        else:
+            band_pos = (
+                f"in_band(exit{resolved.vol_shock_exit:.0f},"
+                f"enter{resolved.vol_shock_enter:.0f}]"
+            )
+        if vol_current.on:
+            overlays.add(MarketOverlay.VOL_SHOCK)
+        state_word = "on" if vol_current.on else "off"
+        evidence.append(
+            f"vol_shock {state_word} transition={transition} "
+            f"atr_pct_percentile={pct:.1f} {band_pos}"
+        )
+    else:
+        evidence.append(
+            f"vol_shock coverage=insufficient_sample(need>={_VOL_MIN_SAMPLE}_prior)"
+        )
+
+    funding_usable, funding_value = _funding_value(funding)
+    if not funding_usable:
+        evidence.append("derivative_dislocation coverage=funding_unavailable")
+    elif abs(funding_value) >= resolved.deriv_enter:
+        overlays.add(MarketOverlay.DERIVATIVE_DISLOCATION)
+        evidence.append(
+            f"derivative_dislocation abs_funding={abs(funding_value):.5f}"
+            f">=enter{resolved.deriv_enter}"
+        )
+    else:
+        evidence.append(
+            f"derivative_dislocation abs_funding={abs(funding_value):.5f}"
+            f"<enter{resolved.deriv_enter}"
+        )
+
+    adx_text = f"{adx_value:.2f}" if adx_value is not None else "none"
+    hurst_text = f"{hurst_value:.3f}" if hurst_value is not None else "none"
+    evidence.append(
+        f"regime={regime.value} adx={adx_text} hurst={hurst_text} bars={len(candles)}"
+    )
+    evidence.extend(_UNIMPLEMENTED_COVERAGE)
+
+    entered_at, revision = _entered_at_and_revision(
+        candles, vol_timeline, captured_at, resolved
+    )
+
+    return MarketConditionSet(
+        primary_regime=regime,
+        overlays=frozenset(overlays),
+        evidence=tuple(evidence),
+        entered_at=entered_at,
+        revision=revision,
+    )
+
+
+__all__ = ["CONDITION_DIAL_DEFAULTS", "classify_market_conditions"]
