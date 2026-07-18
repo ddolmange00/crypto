@@ -293,7 +293,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 26 | X7 passive maker 큐 시뮬 (worst-adverse markout·X9 배선 차단항 3건 이관) | ✅ 07-18 | (직전) | 955 |
 > | 27 | H2c RF3 판정 = READY (rolling-z=bounded-window 재유도·observe 파생 스칼라 소유) | ✅ 07-18 | 849a216 | (판정) |
 > | 28 | H2c RF3 구현 (**로스터 18 ACTIVE — 전략층 하베스트 완주**·SL wick floor·min-clock) | ✅ 07-18 | (직전) | 1010 |
-> | 29 | **Stage 3 통합 착수 판정 ← 현재** (ScanPipeline 조립·producer 실공급 목록·X9 차단항 3건) | ⏳ | — | — |
+> | 29 | Stage 3 착수 판정 (이관 원장 → I-1~I-5 의존 순 확정 — §Stage 3 착수 판정 SSOT) | ✅ 07-18 | (직전) | (판정) |
+> | 30 | **I-1 transport·producer 실공급 ← 현재** (M5·H4·topLSR·파생 2필드·LSR watermark 재설계) | ⏳ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
 > **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).
@@ -313,6 +314,13 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 ### Stage 3 — 통합 (single pipeline)
 - **방향**: `01→…→07` 섀도우 한 바퀴 + `fill→08→06→07` 단일 mutation.
 - **목표**: 모든 결정 09 원장 기록 · stale/restart에서 위험 증가 0.
+- **★ 착수 판정 (2026-07-18 슬라이스 29 — Stage 2 이관 원장 의존 순 정리, SSOT):**
+  1. **I-1 transport·producer 실공급**: klines bootstrap/WS 라이브 transport + M5(BM3)·H4(A6) 캔들 + topLSR·파생 2필드(RF3 — +2콜/심볼 예산 1000req/5min 내 스케줄) + **LSR 600s 다이얼×watermark frame 정책 동시 재설계**(슬라이스 20 이관 — required-field 등록 시 usable 180s가 600s를 사문화하는 충돌).
+  2. **I-2 ScanPipeline 조립**: `build_level_book`·`DetectionContext`·materializer·watcher의 생산 호출자 신설(현재 테스트만 — 전 무기 공통 dead-path 해소). noise_buffer 소비자 의미 확정 포함.
+  3. **I-3 X9 실행 통합**: 05 EntryIntent→06→07 + **차단항 3건 선해소**(markout↔X6 slippage 부호 단일화 · ShadowBook watermark/coherence 가드(lookahead-class, X6 공유) · maker fee flow-through(effect_store 단일 rate)) + X9 수렴(zero-fill RELEASED·requery) + G2 gross-RR 바닥(04 공유) + TIGHTEN 경로 분리 + protection_lost 배선.
+  4. **I-4 루프 배선**: run_kill_producers app tick(R2 잔여) · registry 실소비 · PortfolioRiskSnapshot reducer 소비 · calibration refresh↔proof cadence(REFUTE 재실행 lock).
+  5. **I-5 섀도우 한 바퀴 스모크 + X10 crash/fault** → Stage 4 진입.
+  - 규율: 각 I-슬라이스 = 기존 슬라이스 규율 동일(브리프→opus 구현→2렌즈→커밋). I-3 차단항은 배선 **전** 해소(quant blocking-at-wiring 판정 채택).
 
 ### Stage 4 — 검증·수익 게이트
 - **방향**: nested walk-forward + untouched holdout + AcceptanceSpec + (전략×상황) net-R/payoff.
@@ -491,7 +499,7 @@ boot adapter·migration 잔여
 ### 다음 1칸 (2026-07-18)
 
 **= Stage 2 진행 중 — 현재 위치·다음 대기열은 §2 Stage 2 "슬라이스 진행 현황" 표가 SSOT.**
-현재: 슬라이스 29(Stage 3 통합 착수 판정). 직전 완료: 슬라이스 28 RF3(18 ACTIVE — 전략층 완주). Stage 3 이관 원장: X9 차단항 3건(markout↔X6 부호·book watermark 가드·maker fee)·producer 실공급(M5·H4·topLSR·파생 2필드·LSR watermark×600s)·ScanPipeline 조립·run_kill_producers tick·registry/reducer 실소비·calibration cadence.
+현재: 슬라이스 30(I-1 transport·producer 실공급 — Stage 3 첫 슬라이스). 직전: 슬라이스 29 Stage 3 착수 판정(I-1~I-5 SSOT = §Stage 3 착수 판정). Stage 2 = 슬라이스 1~28 완주(로스터 18 ACTIVE·테스트 391→1010).
 *(구 Stage 0 순서 4항목은 전부 완료 — Stage 0 ✅·Stage 1 승인 ✅·기초 봉합 4/4 ✅.)*
 
 ---
