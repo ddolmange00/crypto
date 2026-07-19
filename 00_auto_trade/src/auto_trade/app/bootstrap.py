@@ -134,6 +134,21 @@ def _correlation_clusters(config: RuntimeConfig) -> Mapping[str, str]:
     return {symbol: _DEFAULT_CORRELATION_CLUSTER for symbol in config.symbols}
 
 
+def open_authority_store(base_path: str | Path) -> AuthorityVersionStore:
+    """Open ONLY the durable kill authority at a runtime data-dir (no full runtime assembly).
+
+    Used by the operator kill CLI (``python -m auto_trade.app kill-manual`` / ``kill-clear``) to
+    trip/clear the manual kill against a LIVE runtime's store: a separate lightweight sqlite WAL
+    writer whose ``BEGIN IMMEDIATE`` serializes with the runtime's own kill producers. It does NOT
+    take the runtime process lock (that guards the singleton runtime, not this one-shot admin write),
+    and it binds the SAME ``runtime.sqlite3`` file the effect store's ``authority_store()`` binds
+    (one authority-row SSOT — the filename is this module's single source of truth).
+    """
+    base = Path(base_path)
+    base.mkdir(parents=True, exist_ok=True)  # match build_runtime's data-dir convention
+    return AuthorityVersionStore(base / _MAIN_DB_FILENAME)
+
+
 def build_runtime(
     config: RuntimeConfig,
     *,
@@ -251,10 +266,11 @@ def build_runtime(
         # so an ADD re-approval sees one edge/portfolio SSOT (no dual source vs 05).
         calibration_store=calibration_store,
         portfolio_port=portfolio_store,
-        # 08 kill-exit axis (42i-h): the concrete durable-authority exit-demand source, injected with
-        # an EMPTY allowlist so it is byte-identical/zero-cost dormant (KILL_EXIT_REQUIRED never fires)
-        # until 대표님 approves the 건의 2026-07-19-01 처분표 (then a reason prefix — e.g. "drawdown:" —
-        # is added here). Reason-prefix hard-거부 (entry_rate / system-degradation) is enforced in code.
+        # 08 kill-exit axis (42i-h + 건의 2026-07-20 판정): the concrete durable-authority exit-demand
+        # source with its APPROVED default policy — ``manual:`` FLATTENs on demand (operator kill CLI),
+        # ``drawdown:`` stays dormant but is SHADOW-observed (would_flatten counterfactual), ``daily_
+        # loss:`` fully dormant. The class defaults ARE the policy SSOT; pass explicit prefixes here to
+        # override. Reason-prefix hard-거부 (entry_rate / system-degradation) is enforced in code.
         kill_exit_source=AuthorityKillExitSource(authority_store),
         # 42i-h flow reads: the SAME flow-observation store the scan lane writes, read as a rolling
         # z/percentile/run at each frame watermark. Dormant until the self-collected history clears

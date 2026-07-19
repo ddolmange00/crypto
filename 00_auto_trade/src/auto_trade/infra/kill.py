@@ -21,6 +21,12 @@ _UNAVAILABLE_VERSION = "unavailable"
 _UNREADABLE_REASON = "authority_store_unreadable"
 _UNINITIALIZED_REASON = "authority_uninitialized"
 
+# Operator (대표님) manual-kill reason namespace (건의 2026-07-20 판정: the manual channel is the ONLY
+# reason that flattens every open position on demand — the kill-exit allowlist default). Kept here as
+# the single source of truth so the trip helper, the reason-scoped clear, and the manage kill-exit
+# allowlist (``app/manage_execution.py``) all key on ONE string.
+MANUAL_KILL_REASON_PREFIX = "manual:"
+
 
 class AuthorityStoreUnavailable(RuntimeError):
     """The durable authority row could not be safely read or mutated."""
@@ -611,7 +617,49 @@ def run_kill_producers(
     return KillProducer.evaluate_and_apply(store, facts, limits, tuning)
 
 
+def trip_manual(store: AuthorityVersionStore, note: str) -> AuthorityVersionSnapshot:
+    """Operator-initiated (대표님) unconditional kill trip — the manual FULL-EXIT channel.
+
+    건의 2026-07-20 판정: a manual trip is the ONLY reason approved to flatten every open position on
+    demand (it is the manage kill-exit allowlist default). It uses the UNCONDITIONAL :meth:`trip`
+    (never :meth:`trip_if_clear`) so it OVERRIDES any active metric/system kill — the exit axis must
+    see the ``manual:`` reason in the kill slot to flatten; a conditional trip would leave a
+    pre-existing (dormant) reason in place and never flatten. The note is namespaced under
+    ``manual:`` so :func:`clear_manual` and the kill-exit allowlist match it and no metric-release
+    prefix (:meth:`KillPolicy.release_prefix`) ever auto-clears it — a manual halt persists until an
+    explicit :func:`clear_manual`.
+
+    Operator notes (single durable kill slot; the override is DELIBERATE):
+      * A manual trip flattens even DURING a system-degradation kill (``recovery:`` /
+        ``authority_facts_invalid:`` / …) that the code-hard veto blocks for AUTOMATED reasons — that
+        guard exists because a blind auto-flatten mid-degradation is dangerous, whereas a MANUAL
+        flatten is the operator's explicit, informed choice (reduce-only shadow), so it is
+        intentionally not vetoed.
+      * The override REPLACES the active reason, so a manual trip taken over a live metric/system kill
+        drops that reason. It is self-healing (the next runtime kill-producer tick re-trips a
+        still-breaching condition), but :func:`clear_manual` should be issued only AFTER the
+        underlying condition has resolved — else entries re-enable for the one-tick window before the
+        producer re-trips (paper-shadow: no real orders in that window).
+    """
+    normalized = note.strip()
+    if not normalized:
+        raise ValueError("manual kill note must be non-empty")
+    return store.trip(f"{MANUAL_KILL_REASON_PREFIX}{normalized}")
+
+
+def clear_manual(store: AuthorityVersionStore) -> bool:
+    """Release ONLY an active manual kill (reason-scoped clear, mirrors the metric-release pattern).
+
+    Returns False (no-op) when the active kill is not a ``manual:`` reason, so a concurrent
+    metric/system kill is never cleared by the manual channel. Issue this only after any underlying
+    metric/degradation condition has resolved (see :func:`trip_manual` operator notes) — a
+    still-breaching condition re-trips on the next runtime kill-producer tick.
+    """
+    return store.clear_if_reason(MANUAL_KILL_REASON_PREFIX)
+
+
 __all__ = [
+    "MANUAL_KILL_REASON_PREFIX",
     "AuthorityStoreUnavailable",
     "AuthorityVersionSnapshot",
     "AuthorityVersionStore",
@@ -621,5 +669,7 @@ __all__ = [
     "KillProducer",
     "apply_recovery_kill",
     "claims_in_window",
+    "clear_manual",
     "run_kill_producers",
+    "trip_manual",
 ]

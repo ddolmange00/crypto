@@ -62,7 +62,7 @@ import logging
 import math
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Mapping, Optional, Protocol, Tuple
+from typing import Mapping, NamedTuple, Optional, Protocol, Tuple
 
 from auto_trade.app.entry_service import EdgeCalibrationPort
 from auto_trade.app.ports import PortfolioSnapshotPort
@@ -89,11 +89,11 @@ from auto_trade.infra.effect_store import (
     PositionMarker,
     SqliteEffectStore,
 )
-from auto_trade.infra.kill import AuthorityVersionSnapshot
+from auto_trade.infra.kill import AuthorityVersionSnapshot, MANUAL_KILL_REASON_PREFIX
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.events import build_event
-from auto_trade.learn.ledger import SqliteEventLedger
+from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
@@ -276,10 +276,14 @@ class VenueBracketSource(Protocol):
 
 
 class KillExitSource(Protocol):
-    """Optional exit-demand kill axis (F4). No producer exists in 42h — the durable authority
-    carries only ``kill_entries`` (an entry gate) — so this is injected as ``None`` and
-    KILL_EXIT_REQUIRED stays dormant. 42i wires a real exit-demand axis; proxying ``kill_entries``
-    is forbidden (a freq-kill would flatten every open position)."""
+    """Exit-demand kill axis: the account-wide durable kill reason -> per-position exit demand.
+
+    Wired to :class:`AuthorityKillExitSource` (bootstrap). ``exit_required`` returns True ONLY for an
+    operator-approved flatten reason (건의 2026-07-20 판정: ``manual:`` active by default), never a
+    forbidden freq-kill / system-degradation reason (:data:`_FORBIDDEN_EXIT_KILL_PREFIXES`, a
+    code-hard veto). A concrete source MAY additionally expose ``observe_reason`` — the dormant
+    would-flatten counterfactual seam the manage tick calls via ``getattr`` — so an exit-only fake
+    (this minimal Protocol) stays a valid source."""
 
     def exit_required(self, symbol: str, now: datetime) -> bool: ...
 
@@ -311,9 +315,11 @@ class _KillAuthorityReader(Protocol):
 #     the two fail-closed markers (``authority_store_unreadable``, ``authority_uninitialized``) —
 #     system-degradation kills. A blind flatten mid-degradation is MORE dangerous, and the per-position
 #     P0 EXCHANGE_DEGRADED_WITH_POSITION already owns protect-or-exit for a genuinely unsafe position.
-# The remaining account-risk reasons (``drawdown:`` / ``daily_loss:``) are the ONLY exit-eligible
-# namespaces — and even those stay off until an operator adds the prefix (건의 승인 대기), so the
-# default empty allowlist keeps the axis dormant (현행 거동 불변).
+# 건의 2026-07-20 판정 (exit-axis 처분표): ``manual:`` FLATTENs on demand (allowlist default) · ``drawdown:``
+# stays DORMANT but is SHADOW-observed (would_flatten counterfactual, observe default) · ``daily_loss:``
+# stays fully dormant (유지 — neither flattened nor observed). The forbidden veto below guards ONLY the
+# real flatten path; the observe lane is free (record-only, no execution — safe to observe even a
+# forbidden reason if an operator opts in, e.g. to validate the veto with counterfactual data).
 _FORBIDDEN_EXIT_KILL_PREFIXES = frozenset(
     {
         "entry_rate:",
@@ -326,32 +332,61 @@ _FORBIDDEN_EXIT_KILL_PREFIXES = frozenset(
     }
 )
 
+# 건의 2026-07-20 판정 defaults (the approved exit-axis policy — the class IS the policy SSOT):
+#   * FLATTEN allowlist default = {``manual:``}  (역량 승인·수동 트립 시에만 전량청산)
+#   * OBSERVE  set       default = {``drawdown:``} (dormant + would-flatten 섀도우 관찰)
+# ``daily_loss:`` is in NEITHER -> fully dormant (유지). ``drawdown:`` 은 kill.py::KillPolicy.trip_reason
+# 이 "drawdown:limit" 로 생산하므로 접두사 "drawdown:" 로 매칭한다(사유 문자열 SSOT = kill.py).
+_DEFAULT_EXIT_FLATTEN_PREFIXES = frozenset({MANUAL_KILL_REASON_PREFIX})
+_DEFAULT_EXIT_OBSERVE_PREFIXES = frozenset({"drawdown:"})
+
+
+class KillExitObservation(NamedTuple):
+    """A DORMANT exit-eligible kill matched an observe prefix — a would-flatten counterfactual seed.
+
+    ``reason`` is the active durable ``kill_reason``; ``kill_epoch`` scopes the dedup (one would-flatten
+    per kill episode per position — a NEW episode advances the epoch and re-records)."""
+
+    reason: str
+    kill_epoch: int
+
 
 class AuthorityKillExitSource:
-    """Concrete exit-demand kill axis (42i-h): the durable authority kill_reason -> exit_required.
+    """Concrete exit-demand kill axis (42i-h + 건의 2026-07-20 판정): durable kill_reason -> 3 처분.
 
-    Reads the account-wide durable kill authority and demands a manage-time exit ONLY when the active
-    kill's ``kill_reason`` matches an operator-approved reason PREFIX (``exit_reason_prefixes``) AND is
-    not one of the code-hard forbidden prefixes (:data:`_FORBIDDEN_EXIT_KILL_PREFIXES`). The forbidden
-    veto is checked FIRST and always wins, so a forbidden prefix placed in the allowlist by mistake is
-    silently IGNORED (건의 2026-07-19-01 불변식 "entry_rate/시스템열화 = 전량청산 절대 금지" — a runtime
-    hard-거부, never overridable). A construction-time warning surfaces the misconfiguration without
-    changing behavior (§3-J 침묵 금지).
+    Reads the account-wide durable kill authority and classifies the active kill's ``kill_reason``
+    into three dispositions (건의 처분표):
 
-    Dormant by default: an EMPTY ``exit_reason_prefixes`` short-circuits to ``False`` with NO authority
-    read, so the axis is byte-identical AND zero-cost vs the pre-42i-h ``kill_exit_source=None`` path
-    (KILL_EXIT_REQUIRED never fires). The 건의 처분표 is pending 대표님 approval; wiring passes an empty
-    allowlist so approving a reason later is a one-line change to the injected prefix set (config seam).
+      * FLATTEN — ``exit_required`` is True when the reason matches an operator-approved flatten
+        PREFIX (``exit_reason_prefixes``, default ``{"manual:"}``) AND is not one of the code-hard
+        forbidden prefixes (:data:`_FORBIDDEN_EXIT_KILL_PREFIXES`). The forbidden veto is checked
+        FIRST and always wins, so a forbidden prefix placed in the allowlist by mistake is silently
+        IGNORED (건의 2026-07-19-01 불변식 "entry_rate/시스템열화 = 전량청산 절대 금지" — a runtime
+        hard-거부, never overridable). A construction-time warning surfaces the misconfiguration
+        without changing behavior (§3-J 침묵 금지).
+      * OBSERVE — ``observe_reason`` returns the reason (a would-flatten counterfactual seed) when it
+        matches an observe PREFIX (``observe_reason_prefixes``, default ``{"drawdown:"}``) AND does
+        NOT actually flatten. This axis is record-only (the manage tick keeps ``kill_exit_required``
+        False and appends a 09 event), so it is DELIBERATELY free of the forbidden veto — an operator
+        may observe even a forbidden reason to validate the veto with counterfactual data (the veto
+        guards only the real flatten path; observing never executes anything).
+      * IGNORE — a reason in neither set (e.g. ``daily_loss:`` under the default) is fully dormant.
+
+    Dormant short-circuit: an EMPTY flatten allowlist makes ``exit_required`` return False with NO
+    authority read; an EMPTY observe set makes ``observe_reason`` return None with NO read — each axis
+    is byte-identical AND zero-cost vs a ``None`` source when its set is empty. The defaults are the
+    approved policy (this class is the policy SSOT); passing explicit sets overrides it (config seam).
 
     The kill is ACCOUNT-WIDE (one durable row), so ``symbol`` / ``now`` are accepted for the port
-    signature but the same exit demand applies to every open position on a matching kill.
+    signature but the same disposition applies to every open position on a matching kill.
     """
 
     def __init__(
         self,
         authority: _KillAuthorityReader,
         *,
-        exit_reason_prefixes: frozenset[str] = frozenset(),
+        exit_reason_prefixes: frozenset[str] = _DEFAULT_EXIT_FLATTEN_PREFIXES,
+        observe_reason_prefixes: frozenset[str] = _DEFAULT_EXIT_OBSERVE_PREFIXES,
     ) -> None:
         cleaned = frozenset(
             prefix.strip() for prefix in exit_reason_prefixes if prefix and prefix.strip()
@@ -372,6 +407,15 @@ class AuthorityKillExitSource:
             )
         self._authority = authority
         self._allowlist = cleaned
+        self._observe = frozenset(
+            prefix.strip() for prefix in observe_reason_prefixes if prefix and prefix.strip()
+        )
+
+    def _flatten_active(self, reason: str) -> bool:
+        """True when ``reason`` would demand a real flatten (allowlist match, forbidden-vetoed off)."""
+        if any(reason.startswith(veto) for veto in _FORBIDDEN_EXIT_KILL_PREFIXES):
+            return False  # code-hard veto — freq-kill / system-degradation is NEVER flattened
+        return any(reason.startswith(prefix) for prefix in self._allowlist)
 
     def exit_required(self, symbol: str, now: datetime) -> bool:
         if not self._allowlist:
@@ -379,10 +423,28 @@ class AuthorityKillExitSource:
         snapshot = self._authority.read()
         if not snapshot.kill_entries:
             return False  # no active kill -> no exit demand
+        return self._flatten_active(snapshot.kill_reason)
+
+    def observe_reason(self, symbol: str, now: datetime) -> Optional[KillExitObservation]:
+        """The dormant would-flatten counterfactual for the active kill, or ``None`` (no observation).
+
+        Returns a :class:`KillExitObservation` when an active kill's reason matches an observe prefix
+        but does NOT actually flatten (``_flatten_active`` False) — i.e. the kill would have been a
+        candidate to flatten but the operator kept it dormant, so it is worth recording "what a
+        flatten would have looked like". A reason that DOES flatten returns None (the real exit is the
+        record, not a counterfactual). An empty observe set short-circuits with NO authority read.
+        """
+        if not self._observe:
+            return None  # dormant observe — no authority read
+        snapshot = self._authority.read()
+        if not snapshot.kill_entries:
+            return None  # no active kill -> nothing to observe
         reason = snapshot.kill_reason
-        if any(reason.startswith(veto) for veto in _FORBIDDEN_EXIT_KILL_PREFIXES):
-            return False  # code-hard veto — freq-kill / system-degradation is NEVER flattened
-        return any(reason.startswith(prefix) for prefix in self._allowlist)
+        if self._flatten_active(reason):
+            return None  # it really flattens — the exit lane records it, not a counterfactual
+        if any(reason.startswith(prefix) for prefix in self._observe):
+            return KillExitObservation(reason=reason, kill_epoch=snapshot.kill_epoch)
+        return None
 
 
 class ManageLeaseStore(Protocol):
@@ -609,6 +671,11 @@ class ManageExecutionPipeline:
         self._effect_store.note_position_mark(self._position_id(position), mark)
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
         frame = self._assemble_frame(position, snapshot, mark, scenarios, now)
+        # would-flatten SHADOW lane (건의 2026-07-20 판정): when the account kill matches an OBSERVE
+        # reason (default ``drawdown:``), the frame's ``kill_exit_required`` stays False (dormant, no
+        # exit) but a point-in-time counterfactual is recorded here — orthogonal to the directive,
+        # fail-soft, deduped per (reason, position, kill epoch).
+        self._record_would_flatten(position, frame, mark, favorable_r, now)
         # Build the real level book once (from the SAME published coherent snapshot the scan
         # produced, via the shared config SSOT) and reuse it for BOTH the soft-conviction evidence
         # and the payoff/trail routes a later slice reaches — one build per position, no dual book.
@@ -1057,11 +1124,109 @@ class ManageExecutionPipeline:
         )
 
     def _kill_exit_required(self, symbol: str, now: datetime) -> bool:
-        # F4: dormant unless a real exit-demand producer is injected (never proxied from
-        # kill_entries — that entry gate must not flatten open positions).
+        # Exit demand only for an operator-approved flatten reason (건의 2026-07-20: ``manual:`` active
+        # by default). Never proxied from kill_entries (that entry gate must not flatten positions);
+        # forbidden freq-kill / degradation reasons are code-hard vetoed inside the source.
         if self._kill_exit_source is None:
             return False
         return bool(self._kill_exit_source.exit_required(symbol, now))
+
+    def _record_would_flatten(
+        self,
+        position: OpenProtectedPosition,
+        frame: ManageFrame,
+        mark: float,
+        favorable_r: Optional[float],
+        now: datetime,
+    ) -> None:
+        """Append a point-in-time ``kill_exit.would_flatten`` 09 event for a DORMANT observe-kill.
+
+        건의 2026-07-20 판정: drawdown flattening is APPROVED-but-dormant + SHADOW-observed. When the
+        account kill's reason matches the source's observe set (default ``drawdown:``), the exit stays
+        dormant (``kill_exit_required`` False) but this records the counterfactual — the reason, this
+        position's mark / favorable_r / open quantity at the frame watermark — so Stage-4 attribution
+        can later compare "flattened here vs actually held" (M9-c seed).
+
+        Fail-soft by contract (mirrors :meth:`_record_decision`): the manage tick's job is to protect
+        an open position, so an observation-plane fault (a locked db, a reader raise) is logged and
+        swallowed, never aborting the tick. No-op when either the ledger or the kill source is unwired,
+        or the source is an exit-only fake without ``observe_reason`` (Protocol extension via getattr).
+
+        Dedup — one event per (reason, position, kill epoch): the ``source_sequence`` is deterministic
+        in exactly those three, so the FIRST observing tick appends and a later tick's differing
+        point-in-time snapshot (a new mark) collides on it -> the expected :class:`EventConflict` is
+        swallowed (a same-tick crash-retry reproduces the SAME event_id and is an idempotent no-op).
+
+        Clocks are the frame watermark (mirrors :meth:`_record_decision`), NOT wall-clock ``now``. This
+        is LOAD-BEARING for the crash-retry idempotency above — a wall-clock clock would make a retry a
+        distinct event_id (a spurious conflict) — and it keeps the counterfactual on the same
+        point-in-time plane as the decision events (the position state IS the watermark's). The kill
+        authority itself is read at ``now`` (>= watermark, the same read the decision-event lane uses
+        for ``kill_exit_required``): a sub-tick point-in-time replay of the 09 plane must treat the
+        ``kill_exit.would_flatten`` availability at watermark precision — the M9-c consumer is a
+        follow-up slice, so the semantics are documented here rather than forced now (§3-J).
+        """
+        if self._event_ledger is None or self._kill_exit_source is None:
+            return
+        observe = getattr(self._kill_exit_source, "observe_reason", None)
+        if observe is None:
+            return  # exit-only source (minimal Protocol) — no counterfactual seam
+        try:
+            observation = observe(position.symbol, now)
+        except Exception:
+            logger.debug("kill-exit observe unavailable for %s", position.symbol)
+            return
+        if observation is None:
+            return
+        watermark = frame.observed_at
+        position_id = frame.position.position_id
+        # Finite-symmetry with mark (upstream _mark gate) / favorable_r (_favorable_r gate): a non-finite
+        # open quantity would make build_event's allow_nan=False raise into the swallow below (a silent
+        # drop), so abstain explicitly instead (결측=기록 없음, never a masked exception). Practically
+        # unreachable (shadow fills persist finite positive qty) but closes the asymmetry at the source.
+        if not math.isfinite(position.open_quantity):
+            logger.debug(
+                "kill-exit would_flatten skipped (non-finite open_quantity) position=%s", position_id
+            )
+            return
+        try:
+            event = build_event(
+                event_type="kill_exit.would_flatten",
+                source="manage",
+                source_sequence=(
+                    f"kill_exit_would_flatten:{observation.kill_epoch}:"
+                    f"{observation.reason}:{position_id}"
+                ),
+                payload={
+                    "reason": observation.reason,
+                    "kill_epoch": observation.kill_epoch,
+                    "mark": mark,
+                    "favorable_r": favorable_r,
+                    "open_quantity": position.open_quantity,
+                },
+                event_time=watermark,
+                observed_at=watermark,
+                ingested_at=watermark,
+                available_at=watermark,
+                schema_version=1,
+                position_id=position_id,
+                frame_id=frame.frame_id,
+            )
+            self._event_ledger.append(event)
+        except EventConflict:
+            # Dedup no-op: this (reason, position, kill epoch) was already recorded on an earlier tick
+            # (the counterfactual is captured once, at the first observing tick).
+            logger.debug(
+                "kill-exit would_flatten already recorded position=%s epoch=%s",
+                position_id,
+                observation.kill_epoch,
+            )
+        except Exception:
+            logger.warning(
+                "kill-exit would_flatten append failed position=%s",
+                position_id,
+                exc_info=True,
+            )
 
     def _flow_reads(self, symbol: str, as_of: datetime) -> Optional[FlowReads]:
         """The 42i-h flow reads for ``symbol`` at the frame watermark, or ``None`` (dormant/abstain).

@@ -1,13 +1,20 @@
-"""Slice 42i-h kill-exit axis: AuthorityKillExitSource invariants (건의 2026-07-19-01 dormant seam).
+"""Kill-exit axis (42i-h + 건의 2026-07-20 판정): AuthorityKillExitSource 3-disposition invariants.
 
-The 건의 처분표 is pending 대표님 approval, so the ONLY guaranteed behavior is that the axis is
-byte-identical dormant by default and that the forbidden reasons (freq-kill + system-degradation) can
-NEVER demand a flatten. These tests lock:
-  (1) an empty allowlist never demands exit (현행 거동 불변), no matter the active kill;
+건의 2026-07-20 판정 exit-axis 처분표 (the APPROVED policy this source's defaults encode):
+  * ``manual:``    FLATTENs on demand (operator kill CLI) — allowlist default;
+  * ``drawdown:``  stays DORMANT but is SHADOW-observed (would-flatten counterfactual) — observe default;
+  * ``daily_loss:``stays fully dormant (유지 — neither flattened nor observed);
+  * the 7 forbidden reasons (freq-kill + system-degradation) can NEVER flatten (code-hard veto).
+
+These tests lock:
+  (1) an EXPLICIT empty allowlist/observe set never demands exit and never reads (dormant, opt-out);
   (2) ``entry_rate:`` is hard-거부 even when placed in the allowlist (freq-kill flatten 영구 금지);
   (3) every system-degradation reason is hard-거부 even when allowlisted;
-  (4) an approved ``drawdown:`` reason DOES demand exit and drives KILL_EXIT_REQUIRED (P1) -> FULL_EXIT
-      through the existing hard classifier + resolver (the consumption path is unchanged).
+  (4) an approved ``drawdown:`` reason (as a FLATTEN prefix) drives KILL_EXIT_REQUIRED (P1) -> FULL_EXIT
+      through the existing hard classifier + resolver (the consumption path is unchanged);
+  (5) the approved DEFAULTS: ``manual:`` flattens, ``drawdown:`` is observed-but-dormant, ``daily_loss:``
+      is fully dormant, a flattening reason is never double-observed, and observe is FREE of the forbidden
+      veto (record-only) while exit-require stays hard-vetoed.
 """
 
 from __future__ import annotations
@@ -16,7 +23,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from auto_trade.app.manage_execution import AuthorityKillExitSource
+from auto_trade.app.manage_execution import AuthorityKillExitSource, KillExitObservation
 from auto_trade.infra.kill import AuthorityVersionSnapshot
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.models import ManageAction, Priority, Situation
@@ -61,14 +68,20 @@ _SYSTEM_DEGRADATION_REASONS = [
 
 def test_empty_allowlist_never_demands_exit_and_never_reads() -> None:
     authority = _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit")
-    source = AuthorityKillExitSource(authority)  # empty allowlist (default)
+    source = AuthorityKillExitSource(
+        authority, exit_reason_prefixes=frozenset(), observe_reason_prefixes=frozenset()
+    )
     assert source.exit_required("BTCUSDT", NOW) is False
-    # Dormant short-circuit: an empty allowlist returns False WITHOUT touching the durable authority.
+    assert source.observe_reason("BTCUSDT", NOW) is None
+    # Dormant short-circuit: both empty sets return without touching the durable authority.
     assert authority.reads == 0
 
 
 def test_empty_allowlist_ignores_every_reason() -> None:
-    source = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="daily_loss:2026-07-19"))
+    source = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="daily_loss:2026-07-19"),
+        exit_reason_prefixes=frozenset(),
+    )
     assert source.exit_required("ETHUSDT", NOW) is False
 
 
@@ -163,3 +176,66 @@ def test_forbidden_prefix_in_allowlist_warns(caplog) -> None:
             exit_reason_prefixes=frozenset({"entry_rate:"}),
         )
     assert any("forbidden" in record.message for record in caplog.records)
+
+
+# --------------------------------------------------- (5) 건의 2026-07-20 approved defaults (처분표)
+
+
+def test_default_flatten_allowlist_is_manual_only() -> None:
+    # 건의 2026-07-20: the class DEFAULT flattens ONLY on a ``manual:`` reason.
+    manual = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="manual:panic"))
+    assert manual.exit_required("BTCUSDT", NOW) is True
+    # drawdown is NOT in the default flatten allowlist -> dormant (역량 승인·발동 보류).
+    drawdown = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"))
+    assert drawdown.exit_required("BTCUSDT", NOW) is False
+    # daily_loss is in NEITHER default set -> fully dormant (유지).
+    daily = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="daily_loss:2026-07-20")
+    )
+    assert daily.exit_required("BTCUSDT", NOW) is False
+    assert daily.observe_reason("BTCUSDT", NOW) is None
+
+
+def test_default_observe_records_drawdown_but_stays_dormant() -> None:
+    authority = _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit")
+    source = AuthorityKillExitSource(authority)  # approved defaults
+    assert source.exit_required("BTCUSDT", NOW) is False  # dormant: no real flatten
+    # ...but the would-flatten counterfactual is observable (reason + kill epoch for dedup).
+    assert source.observe_reason("BTCUSDT", NOW) == KillExitObservation(
+        reason="drawdown:limit", kill_epoch=1
+    )
+
+
+def test_manual_flatten_reason_is_not_observed() -> None:
+    # A reason that ACTUALLY flattens is not a counterfactual -> observe_reason abstains (no double).
+    source = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="manual:panic"))
+    assert source.exit_required("BTCUSDT", NOW) is True
+    assert source.observe_reason("BTCUSDT", NOW) is None
+
+
+def test_observe_none_when_kill_inactive() -> None:
+    source = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=False, kill_reason="drawdown:limit")
+    )
+    assert source.observe_reason("BTCUSDT", NOW) is None
+
+
+def test_empty_observe_set_never_reads() -> None:
+    authority = _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit")
+    source = AuthorityKillExitSource(authority, observe_reason_prefixes=frozenset())
+    assert source.observe_reason("BTCUSDT", NOW) is None
+    assert authority.reads == 0  # empty observe set short-circuits with no durable read
+
+
+def test_observe_is_free_for_a_forbidden_reason_but_never_flattens() -> None:
+    # POLICY (일관 결정 명시): the forbidden veto guards ONLY the real flatten path. The record-only
+    # observe lane is FREE — an operator MAY observe a forbidden reason (e.g. to validate the veto with
+    # counterfactual data). Observing executes nothing, so this stays safe while exit-require is vetoed.
+    authority = _FakeAuthority(kill_entries=True, kill_reason="entry_rate:6/10m")
+    source = AuthorityKillExitSource(
+        authority,
+        exit_reason_prefixes=frozenset({"manual:"}),
+        observe_reason_prefixes=frozenset({"entry_rate:"}),
+    )
+    assert source.exit_required("BTCUSDT", NOW) is False  # freq-kill flatten stays hard-vetoed
+    assert source.observe_reason("BTCUSDT", NOW) == KillExitObservation("entry_rate:6/10m", 1)

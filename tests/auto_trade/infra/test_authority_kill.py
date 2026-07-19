@@ -12,7 +12,13 @@ from auto_trade.execute.models import OrderAction, OrderKind, build_approved_ord
 import auto_trade.infra.effect_store as effect_store_module
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 import auto_trade.infra.kill as kill_module
-from auto_trade.infra.kill import AuthorityStoreUnavailable, AuthorityVersionStore
+from auto_trade.infra.kill import (
+    MANUAL_KILL_REASON_PREFIX,
+    AuthorityStoreUnavailable,
+    AuthorityVersionStore,
+    clear_manual,
+    trip_manual,
+)
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.recovery import (
     RecoveryAction,
@@ -615,3 +621,50 @@ def test_invalid_facts_fail_closed(tmp_path, changes) -> None:
 
     assert state.kill_entries
     assert state.kill_reason.startswith("authority_facts_invalid:")
+
+
+# --------------------------------- 건의 2026-07-20 판정: operator manual-kill channel (trip / clear)
+
+
+def test_trip_manual_namespaces_the_reason_and_kills(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    before = store.read().kill_epoch
+    state = trip_manual(store, "operator drill")
+    assert state.kill_entries is True
+    assert state.kill_reason == f"{MANUAL_KILL_REASON_PREFIX}operator drill"
+    assert state.kill_epoch == before + 1  # unconditional trip advances the monotonic epoch
+
+
+def test_trip_manual_overrides_an_active_metric_kill(tmp_path) -> None:
+    # A manual trip must OVERRIDE any active kill (unconditional trip, NOT trip_if_clear) so the exit
+    # axis sees the ``manual:`` reason and flattens — a conditional trip would leave the dormant
+    # metric reason in the slot and never flatten.
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    store.trip("drawdown:limit")
+    epoch_after_metric = store.read().kill_epoch
+    state = trip_manual(store, "override")
+    assert state.kill_reason == f"{MANUAL_KILL_REASON_PREFIX}override"
+    assert state.kill_epoch == epoch_after_metric + 1
+
+
+def test_trip_manual_rejects_an_empty_note(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    with pytest.raises(ValueError):
+        trip_manual(store, "   ")
+
+
+def test_clear_manual_releases_only_a_manual_kill(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    trip_manual(store, "operator drill")
+    assert clear_manual(store) is True
+    assert store.read().kill_entries is False
+
+
+def test_clear_manual_is_a_no_op_for_a_non_manual_reason(tmp_path) -> None:
+    # A concurrent metric/system kill is NEVER cleared by the manual channel (reason-scoped).
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    store.trip("drawdown:limit")
+    assert clear_manual(store) is False
+    active = store.read()
+    assert active.kill_entries is True
+    assert active.kill_reason == "drawdown:limit"

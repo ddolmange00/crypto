@@ -1351,3 +1351,105 @@ def test_manage_decision_event_identity_is_watermark_derived_not_wallclock(tmp_p
     pipeline.run_once(_WATERMARK + timedelta(seconds=60))
     # Byte-identical ledger — the later now produced no new event and no swallowed conflict.
     assert assembled.event_ledger.events() == events_first
+
+
+# --------------------------------------------- 건의 2026-07-20 판정: manual flatten + would-flatten 관찰
+
+
+def _kill_exit_pipeline(assembled, *, event_ledger=None):
+    """A manage pipeline wired with the concrete kill-exit axis (건의 2026-07-20 approved defaults:
+    ``manual:`` flattens, ``drawdown:`` observed-but-dormant) + the 09 ledger for the would-flatten seam."""
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+
+    return ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        event_ledger=event_ledger if event_ledger is not None else assembled.event_ledger,
+    )
+
+
+def _would_flatten_events(ledger):
+    return [e for e in ledger.events() if e.event_type == "kill_exit.would_flatten"]
+
+
+def test_manual_kill_trip_flattens_every_open_position(tmp_path) -> None:
+    # 건의 2026-07-20 e2e: an operator manual trip (``manual:`` reason) demands exit on the account-wide
+    # kill; the manage tick turns it into KILL_EXIT_REQUIRED (P1) -> FULL_EXIT and flattens the open
+    # position through the UNCHANGED reduce consumption path.
+    from auto_trade.infra.kill import trip_manual
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_manual(assembled.authority_store, "operator drill")
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))  # benign mark
+
+    report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assert _open_protective_count(assembled) == 0
+    # A manual reason FLATTENS (a real exit) -> it is NOT recorded as a would-flatten counterfactual.
+    assert _would_flatten_events(assembled.event_ledger) == []
+
+
+def test_drawdown_kill_records_would_flatten_and_stays_dormant(tmp_path) -> None:
+    # 대표님 판정: drawdown flattening is APPROVED-but-dormant + SHADOW-observed. A drawdown kill does
+    # NOT flatten (the position is HELD) but a point-in-time would-flatten counterfactual is recorded.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assembled.authority_store.trip("drawdown:limit")
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
+
+    # Dormant: the position is HELD, not flattened (kill_exit_required stayed False).
+    assert report.flattened == 0
+    assert report.held == 1
+    account = assembled.effect_store.read_shadow_account()
+    assert len(account.open_positions) == 1
+    assert account.open_positions[0].quantity == pytest.approx(open_before)
+    # A single would-flatten counterfactual carrying the reason + this position's point-in-time state.
+    events = _would_flatten_events(assembled.event_ledger)
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["reason"] == "drawdown:limit"
+    assert payload["mark"] == pytest.approx(63500.0)
+    assert payload["open_quantity"] == pytest.approx(open_before)
+    assert "favorable_r" in payload  # present (float or None), the counterfactual R at the mark
+    assert events[0].position_id is not None
+    assert events[0].frame_id is not None
+    # Point-in-time: the event clocks are the frame watermark (no lookahead).
+    assert events[0].available_at == _WATERMARK
+
+
+def test_would_flatten_is_deduped_per_kill_epoch(tmp_path) -> None:
+    # Spam guard: one would-flatten per (reason, position, kill epoch). A later tick's differing
+    # point-in-time snapshot (a new mark) collides on the deterministic source_sequence and is
+    # swallowed, so the counterfactual is captured ONCE (at the first observing tick).
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("drawdown:limit")
+    pipeline = _kill_exit_pipeline(assembled)
+
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline.run_once(_WATERMARK)
+    # A second tick at a DIFFERENT mark (same kill epoch) — bump only the capture instant so the fresh
+    # snapshot is accepted while the coherent watermark (frame identity) stays _WATERMARK.
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63600.0, captured_at=_WATERMARK + timedelta(seconds=30))
+    )
+    pipeline.run_once(_WATERMARK)
+
+    events = _would_flatten_events(assembled.event_ledger)
+    assert len(events) == 1  # deduped across the two ticks
+    # Captured at the FIRST observing tick (the first mark), not overwritten by the later tick.
+    assert events[0].payload["mark"] == pytest.approx(63500.0)
