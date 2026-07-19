@@ -166,7 +166,13 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   마이그레이션·initial_risk_cash/initial_qty/first_fill_at reader join·**favorable_r=가격기반
   R-multiple**((mark−평단)/초기 stop거리 — partial 불변, 수량 오염 제거)·lifecycle 실입력·
   PositionMarker generic 원자 마커(TP1 crash창 이중 partial 봉합)·peak position_id 스코프·
-  time_budget=최초 체결 관측. 2렌즈 S0=0·봉합 4건. 잔여 = c(conviction 4그룹 생산자+실 LevelBook)·
+  time_budget=최초 체결 관측. 2렌즈 S0=0·봉합 4건. **c 완료** — `manage/evidence.py` 4그룹 생산자
+  (momentum/structure/volume_flow/derivatives — anchor 전 수치 출처 명시: ADX25=Wilder·funding
+  0.003=V2 검증값 등)·실 LevelBook 배선(scan 동일 config fingerprint)·**ratio 로그 대칭**
+  (`tanh(log r/log 2)` — r↔1/r 홀함수, 양 렌즈 교차 적발한 곱셈 비대칭 봉합·1/r 미러 테스트)·
+  candle 실 age 감쇠(7200s)·quality 중립 prior·편측 VPVR 거리 감쇠. conviction이 중립 상수→실측
+  soft-band로(42e trail buffer·scale-out·42c EXIT_OR_REDUCE 완화 실작동). forward-tuning 다이얼
+  (log_scale·half_life·quality_floor·contrarian 부호)=09 IC 튜닝 대상 명기. 잔여 =
   d(soft fact 1차 4종+REGIME_TRANSITION)·e(disqualifier evaluator)·f(ADD 전제 — blended R 분모
   판정 포함)·g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)

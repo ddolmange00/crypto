@@ -25,7 +25,10 @@ from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import OrderKind
-from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.levels.models import LevelBookQuality
+from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.payoff import PayoffConfig, runner_trail_stop
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     CandleBar,
@@ -36,6 +39,7 @@ from auto_trade.observe.models import (
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.risk.models import RiskLimits
+from auto_trade.strategy.models import Side
 
 from tests.auto_trade.app.test_exit_execution import (
     _EXIT_NOW,
@@ -671,3 +675,189 @@ def test_tp1_marker_is_atomic_across_a_crash_after_the_reduce(tmp_path, monkeypa
     second = pipeline.run_once(_WATERMARK + timedelta(seconds=5))
     assert second.reduced == 0
     assert len(_reduce_fills(assembled)) == 1
+
+
+# ==================== 42i-c conviction evidence + real level book ====================
+
+
+def _rich_snapshot(symbol, mark, *, bullish, with_m3=False):
+    """A coherent snapshot with an HTF trend + positioning fields so the 4 soft groups fire.
+
+    40 closed H1 bars (a clean trend with pullbacks -> ADX/EMA/confirmed swings), plus the mark and
+    the four positioning fields oriented bullish or bearish. build_level_book turns the volume
+    profile into a real VPVR book (>= minimum_candles). When ``with_m3`` the snapshot also carries an
+    M3 window — the timeframe the manage tick's ``_closed_candles`` feeds the payoff trail (ATR/swing)
+    — so the trail can be exercised through the real wired candle source, not a manual H1 hand-off.
+    """
+    n = 40
+    if bullish:
+        closes = [61000.0 + i * 150.0 + (100.0 if i % 4 < 2 else -100.0) for i in range(n)]
+        ratios = dict(taker=1.4, divz=-1.0, funding=-0.001, lsr=0.8)
+    else:
+        closes = [68000.0 - i * 150.0 + (100.0 if i % 4 < 2 else -100.0) for i in range(n)]
+        ratios = dict(taker=0.6, divz=1.0, funding=0.001, lsr=1.2)
+
+    def _bars(count, cadence, series):
+        out = []
+        for i, close in enumerate(series):
+            open_time = BASE - cadence * (count - i)
+            out.append(
+                CandleBar(
+                    open_time=open_time,
+                    close_time=open_time + cadence,
+                    open=close,
+                    high=close + 220.0,
+                    low=close - 220.0,
+                    close=close,
+                    volume=50.0,
+                )
+            )
+        return tuple(out)
+
+    candles = {Timeframe.H1: _bars(n, timedelta(hours=1), closes)}
+    if with_m3:
+        # An M3 window (rising, so a confirmed swing low sits below the mark) ending at the
+        # watermark — the ATR/swing source the trail reads via _closed_candles.
+        m3_closes = [64000.0 + i * 60.0 for i in range(20)]
+        candles[Timeframe.M3] = _bars(20, timedelta(minutes=3), m3_closes)
+
+    def _obs(value):
+        return Observed(
+            value=value,
+            meta=FieldMeta(
+                source="rich-test",
+                event_time=_WATERMARK,
+                received_time=_WATERMARK,
+                received_monotonic=1.0,
+                sequence=1,
+                quality=FieldQuality.VALID,
+            ),
+        )
+
+    fields = {
+        "mark": _obs(mark),
+        "taker_buy_sell_ratio": _obs(ratios["taker"]),
+        "crowd_top_divergence_z": _obs(ratios["divz"]),
+        "funding_rate": _obs(ratios["funding"]),
+        "long_short_ratio": _obs(ratios["lsr"]),
+    }
+    return SymbolSnapshot(
+        frame_id=f"rich-frame:{symbol}",
+        symbol=symbol,
+        captured_at=_WATERMARK,
+        coherent_watermark=_WATERMARK,
+        fields=fields,
+        candles=candles,
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.TREND, frozenset(), ("rich-test",), BASE, 1
+        ),
+    )
+
+
+def _spy_conviction(monkeypatch):
+    """Capture the conviction threaded into run_manage_tick (list of the delta/n_groups seen)."""
+    import auto_trade.app.manage_execution as me
+
+    captured = []
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        captured.append(kwargs.get("conviction"))
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+    return captured
+
+
+def test_favorable_conviction_keeps_a_bigger_runner_at_tp1(tmp_path, monkeypatch) -> None:
+    # ① Favorable evidence -> conviction.delta > 0 -> a smaller TP1 scale-out (bigger runner), so the
+    # residual after the partial is MORE than the neutral half.
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assembled.snapshot_registry.publish(_rich_snapshot(intent.symbol, 67000.0, bullish=True))
+    captured = _spy_conviction(monkeypatch)
+
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.reduced == 1 and report.rearmed == 1
+    assert captured and captured[0].n_groups > 0
+    assert captured[0].delta > 0.0
+    residual = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assert (1.0 - residual / open_before) < 0.5  # banked less than the neutral base
+
+
+def test_adverse_conviction_banks_more_at_tp1(tmp_path, monkeypatch) -> None:
+    # ② Adverse evidence -> conviction.delta < 0 -> a larger TP1 scale-out (bank more), residual LESS
+    # than the neutral half.
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assembled.snapshot_registry.publish(_rich_snapshot(intent.symbol, 67000.0, bullish=False))
+    captured = _spy_conviction(monkeypatch)
+
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.reduced == 1 and report.rearmed == 1
+    assert captured and captured[0].n_groups > 0
+    assert captured[0].delta < 0.0
+    residual = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assert (1.0 - residual / open_before) > 0.5  # banked more than the neutral base
+
+
+def test_absent_evidence_is_neutral_and_matches_the_hard_fact_path(tmp_path, monkeypatch) -> None:
+    # ③ A bare frame (mark-only, one M3 candle) -> every group abstains -> neutral conviction
+    # (n_groups == 0, delta == 0) -> the TP1 scale-out is exactly the base half (hard-fact path
+    # unchanged: reduced + rearmed as before).
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    captured = _spy_conviction(monkeypatch)
+
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.reduced == 1 and report.rearmed == 1
+    assert captured and captured[0].n_groups == 0
+    assert captured[0].delta == pytest.approx(0.0)
+    residual = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assert (1.0 - residual / open_before) == pytest.approx(PayoffConfig().tp1_scaleout_base)
+
+
+def test_real_level_book_is_usable_and_trail_consumable(tmp_path) -> None:
+    # ④ The manage tick now rebuilds the REAL VPVR level book (not the removed UNUSABLE placeholder):
+    # it is usable with populated levels, and the payoff trail anchors on it. The trail is fed the
+    # SAME candle source the wired tick uses (``_closed_candles`` = M3), so the M3/H1 cross-lane
+    # dependency is exercised for real (not a manual H1 hand-off that would mask an M3-empty tick).
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    snapshot = _rich_snapshot(intent.symbol, 67000.0, bullish=True, with_m3=True)
+    pipeline = _manage_pipeline(assembled)
+
+    book = pipeline._level_book(snapshot)
+    assert book.quality is not LevelBookQuality.UNUSABLE
+    assert book.supports or book.resistances  # real VPVR structure, not an empty placeholder
+
+    candles = pipeline._closed_candles(snapshot)  # the M3 window the wired trail actually reads
+    assert candles  # the real trail candle source is present (an M3-empty tick would abstain)
+    frame = ManageFrame(
+        frame_id="trail-frame",
+        observed_at=_WATERMARK,
+        mark_price=67000.0,
+        kill_exit_required=False,
+        protected_quantity=1.0,
+        position=PositionSnapshot(
+            position_id="pos-trail",
+            position_version=1,
+            symbol=intent.symbol,
+            side=Side.LONG,
+            entry_price=63500.0,
+            open_quantity=1.0,
+            scenario_id="scn-trail",
+            leg_id="leg-trail",
+            current_stop=62000.0,
+        ),
+    )
+    trail = runner_trail_stop(frame, book, candles, Conviction(delta=0.0, n_groups=1), PayoffConfig())
+    assert trail is not None
+    assert 62000.0 < trail < 67000.0  # improves on the current stop, below the mark

@@ -83,8 +83,11 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.levels.models import LevelBook, LevelBookQuality
-from auto_trade.manage.conviction import Conviction
+from auto_trade.levels.book import build_level_book
+from auto_trade.levels.config import LevelConfig
+from auto_trade.levels.models import LevelBook
+from auto_trade.manage.conviction import synthesize_conviction
+from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
 from auto_trade.manage.intent import FlattenDirective, ReduceDirective, SupersedeScope
 from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
@@ -100,7 +103,6 @@ from auto_trade.strategy.models import Side
 logger = logging.getLogger(__name__)
 
 _EFFECT_OUTBOX_KEY = "effect-outbox"
-_NEUTRAL_CONVICTION = Conviction(delta=0.0, n_groups=0)
 _MANAGE_FILL_MODEL = "manage-reduce-fill"
 _MANAGE_PROTECT_MODEL = "manage-protect-new"
 _QTY_TOLERANCE = 1e-12
@@ -229,6 +231,8 @@ class ManageExecutionPipeline:
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
         kill_exit_source: Optional[KillExitSource] = None,
+        level_config: Optional[LevelConfig] = None,
+        evidence_config: Optional[ManageEvidenceConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
@@ -260,6 +264,14 @@ class ManageExecutionPipeline:
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
         self._kill_exit_source = kill_exit_source
+        # Level-book config SSOT: default LevelConfig() is byte-identical to the scan pipeline's
+        # default (app/scan.py::ScanPipeline uses ``level_config or LevelConfig()`` with no
+        # injection), so the book manage rebuilds from the same published snapshot has an identical
+        # config fingerprint — no dualization. The book is not published to the registry (only the
+        # SymbolSnapshot is), so rebuilding via the shared build_level_book seam + shared config is
+        # the single non-dual path.
+        self._level_config = level_config or LevelConfig()
+        self._evidence_config = evidence_config or ManageEvidenceConfig()
         self._candle_timeframe = candle_timeframe
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
@@ -324,11 +336,28 @@ class ManageExecutionPipeline:
         self._effect_store.note_position_mark(self._position_id(position), mark)
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
         frame = self._assemble_frame(position, snapshot, mark, scenarios, now)
+        # Build the real level book once (from the SAME published coherent snapshot the scan
+        # produced, via the shared config SSOT) and reuse it for BOTH the soft-conviction evidence
+        # and the payoff/trail routes a later slice reaches — one build per position, no dual book.
+        # Cross-lane TF dependency (latent): the payoff trail consumes ``_closed_candles`` (M3) for
+        # its ATR/swing while the soft evidence reads HTF (H1) candles + this VPVR book; if the M3
+        # window is not fetched the trail silently abstains (a valid fail-safe, but the reason lives
+        # in the fetch config, not here).
+        level_book = self._level_book(snapshot)
+        conviction = synthesize_conviction(
+            build_group_evidence(
+                frame,
+                snapshot.fields,
+                snapshot.candles,
+                level_book,
+                self._evidence_config,
+            )
+        )
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
-            level_book=self._level_book(snapshot),
-            conviction=_NEUTRAL_CONVICTION,
+            level_book=level_book,
+            conviction=conviction,
             config=self._payoff_config,
             now=now,
             directive_ttl_sec=self._protection_expiry.total_seconds(),
@@ -565,19 +594,14 @@ class ManageExecutionPipeline:
         return snapshot.candles.get(self._candle_timeframe, ())
 
     def _level_book(self, snapshot: SymbolSnapshot) -> LevelBook:
-        # Hard facts do not consume the level book (it feeds the soft payoff-stop routes a later
-        # slice reaches); a minimal UNUSABLE book satisfies the pure service's type contract.
-        return LevelBook(
-            symbol=snapshot.symbol,
-            frame_id=f"manage-lb:{snapshot.frame_id}",
-            as_of=snapshot.captured_at,
-            watermark=snapshot.coherent_watermark,
-            config_fingerprint="manage-hard-fact-v1",
-            supports=(),
-            resistances=(),
-            nodes=(),
-            quality=LevelBookQuality.UNUSABLE,
-        )
+        # The real VPVR level book, rebuilt from the published coherent snapshot via the shared
+        # build_level_book seam + the shared LevelConfig SSOT (same fingerprint as the scan build, so
+        # no dualization). It feeds the soft-conviction structure evidence now and the payoff-stop
+        # routes a later slice reaches. Fail-safe grading: build_level_book returns UNUSABLE only when
+        # the mark / observation health is unusable; a candle-poor snapshot (fewer than
+        # ``minimum_candles`` per TF) returns a DEGRADED book with EMPTY levels — the structure/trail
+        # routes then abstain on the absent anchors, not on an UNUSABLE flag.
+        return build_level_book(snapshot, self._level_config)
 
     # -- reduce (F2 durable-state-first) -------------------------------------
 
