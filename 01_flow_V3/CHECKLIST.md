@@ -15,10 +15,10 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 항목 | 판정 |
 |---|---|
-| V3 전체 | **🟡 진행 중 — Phase 1 이론적 완성** |
-| 현재 작업 | **Phase 1 완료 게이트 재검증(순서 8) — 게이트 7항목 실코드 전수 대조** |
-| 최신 완료 증거 | 🏁 슬라이스 42 완결(a~j), `1bb4e22`, `2209 passed` |
-| 아직 완료 아님 | Phase 1 게이트(M9 학습 귀인 등 열린 계약), 수익 게이트, cutover |
+| V3 전체 | **🏁 Phase 1(이론적 완성) 완료 — Phase 2 진입 승인 대기** |
+| 현재 작업 | **🔒 runtime 기동 승인 대기**([건의 2026-07-20-01](../건의사항.md)) — 승인 시 paper-shadow 기동 |
+| 최신 완료 증거 | M9 완결+게이트 통과, `cf27f83`, `2268 passed` |
+| 아직 완료 아님 | Phase 2 수익 게이트(runtime 데이터 필요), cutover(🔒) |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
 ✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
@@ -61,8 +61,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 5 | 42i-g ADD 06/07 실행 경로 | ✅ | [`a172f09` 결과](../pipeline/results/session_20260719_slice42ig_add_execution.md) — 1859 passed·전 채널 S0=0·다중-parent 보호 완결 |
 | 6 | 42i-h kill_exit·REVERSAL/ADVERSE detector | 🟡 | [`8564cf9` 결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md) — 1905 passed·전 축 dormant. 활성=🔒처분표 승인([건의 2026-07-19-01](../건의사항.md)) + flow 이력 생산자 슬라이스 |
 | 7 | 42j MF6 상황·액션 충돌 매트릭스 | ✅ | a+b [`4598041`](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)(231쌍 전수 잠금·CANCEL_RESTING) + c/d `1bb4e22`(F3-stale·§4.4 정밀화·kill 셀) — 2209 passed·전 채널 S0=0 |
-| 8 | Phase 1 전체 완료 게이트 재검증 | ⬜ | [PHASE 1 완료 게이트](../PHASE.md#4-phase-1--v3-이론적-완성) |
-| 9 | paper-shadow 수익 게이트 | ⬜ | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) |
+| 8 | Phase 1 전체 완료 게이트 재검증 | ✅ | 게이트 7항목 전부 통과 — [감사](../pipeline/results/session_20260720_phase1_gate_audit.md) · [M9 완결·통과 판정](../pipeline/results/session_20260720_m9_attribution_phase1_close.md) (2268 passed) |
+| 9 | paper-shadow 수익 게이트 | 🔒 | **Phase 2 진입 = runtime 기동 승인 대기**([건의 2026-07-20-01](../건의사항.md)) → 기동 후 판정 레코드 누적·PF/net-R 게이트 |
 | 10 | Dashboard → Telegram → 승인 후 cutover | 🔒 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 
 ## 갱신 규칙

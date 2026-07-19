@@ -16,8 +16,8 @@ tags: [crypto, phase, roadmap, ssot]
 
 | Field | Value |
 |---|---|
-| Active Phase | Phase 1 — V3 이론적 완성 |
-| Immediate next task | Phase 1 완료 게이트 재검증 (🏁 슬라이스 42 완결 — 42a~42j, 2209 passed) |
+| Active Phase | **Phase 2 — paper-shadow 검증·수익 게이트 (🔒 runtime 기동 승인 대기)** |
+| Immediate next task | V3 paper-shadow runtime 장기 기동 — 건의사항 2026-07-20-01 대표님 승인 대기 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 기존 runtime 보존 중 · V3 전환은 Phase 5까지 잠금 |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
@@ -78,13 +78,15 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
 
 ### 완료 게이트
 
-- [ ] 00~10 모든 계층의 필수 producer와 consumer가 단일 composition root에서 실제 연결됨
-- [ ] 전략별 detector → blueprint → watcher → trigger/invalidation → risk → shadow execution 1:1 추적
-- [ ] 진입·추가진입·축소·청산·보호주문이 승인된 06/07 단일 mutation 경로만 사용
-- [ ] 관리 soft facts·conviction·ADD·충돌 매트릭스와 learning 귀인이 닫힘
-- [ ] restart·stale·gap·partial fill·unknown·kill TOCTOU에서 위험 증가 0
-- [ ] `tests/auto_trade` 전체와 관련 아키텍처·안전 검사가 통과
-- [ ] 열린 항목이 `01_flow_V3/PLAN.md`와 계층 plan에만 존재하고 임시 task 문서가 누적되지 않음
+- [x] 00~10 모든 계층의 필수 producer와 consumer가 단일 composition root에서 실제 연결됨 (M9-b로 09 원장 배선 완료 — LLM(M7)·O6 feed=Phase 2 이월, lead 판정 2026-07-20)
+- [x] 전략별 detector → blueprint → watcher → trigger/invalidation → risk → shadow execution 1:1 추적 (18/18 ACTIVE·boot fail-closed 8불변식)
+- [x] 진입·추가진입·축소·청산·보호주문이 승인된 06/07 단일 mutation 경로만 사용 (호출자 전수=app 4파일·service arch test 잠금)
+- [x] 관리 soft facts·conviction·ADD·충돌 매트릭스와 learning 귀인이 닫힘 (42i-c/d/f/g·42j·M9-a/b/c)
+- [x] restart·stale·gap·partial fill·unknown·kill TOCTOU에서 위험 증가 0 (시나리오별 회귀 테스트 전수 매핑)
+- [x] `tests/auto_trade` 전체와 관련 아키텍처·안전 검사가 통과 (**2268 passed EXIT=0**, 2026-07-20)
+- [x] 열린 항목이 `01_flow_V3/PLAN.md`와 계층 plan에만 존재하고 임시 task 문서가 누적되지 않음
+
+> **Phase 1 완료 (2026-07-20)** — 감사·최종 판정 = [게이트 감사](pipeline/results/session_20260720_phase1_gate_audit.md) · [M9 완결·게이트 통과](pipeline/results/session_20260720_m9_attribution_phase1_close.md). 이월 항목(M6·M7·flow 이력·kill_exit 활성·O6·M10 잔여)은 PLAN·계층 plan에 기재.
 
 ## 5. Phase 2 — paper-shadow 검증·수익 게이트
 
