@@ -20,8 +20,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
-# 캔들·포지션 PnL 소스 단일화: mainnet base 는 fetcher SSOT 재사용(URL 하드코딩 이원화 금지).
-from trade.infra.ops.crypto_dashboard_fetch import _MAINNET_TICKER_BASE
+# Binance USDⓈ-M futures **mainnet** public base (klines/ticker — 무인증). 2026-07-20 인라인:
+# V2 cutover 로 은퇴하는 ``trade/`` 트리 의존을 끊기 위해 상수를 대시보드 자체 보유(단일 리터럴).
+_MAINNET_TICKER_BASE = "https://fapi.binance.com"
 
 CRYPTO_DASHBOARD_SCHEMA = "crypto_dashboard.v2"
 _VALID_INTERVALS = ("1m", "5m", "15m", "1h", "4h", "1d")
@@ -206,6 +207,20 @@ def _minutes_between(start: Any, end: Any) -> float | None:
     if b.tzinfo is None:
         b = b.replace(tzinfo=timezone.utc)
     return round((b - a).total_seconds() / 60.0, 1)
+
+
+def _load_v2_perf_daily(db_path: Path) -> list[dict[str, Any]]:
+    """보존된 V2 성과 히스토리의 일별 곡선(``<data_dir>/v2_perf_history.json``)을 읽는다.
+
+    V2 데이터는 cutover(2026-07-20)로 삭제됐으나, 성과 곡선 연속성을 위해 일별 요약만 이 파일로
+    보존한다(대표님 지시). 파일 부재/손상 → ``[]``(graceful: V3 단독 곡선). read-only.
+    """
+    p = Path(db_path).parent / "v2_perf_history.json"
+    raw = _read_json_or_none(p)
+    if not isinstance(raw, dict):
+        return []
+    daily = raw.get("daily")
+    return [d for d in daily if isinstance(d, dict)] if isinstance(daily, list) else []
 
 
 def _read_v3_account(
@@ -393,6 +408,20 @@ def _read_v3_account(
     win_rate = (100.0 * win / total_closed) if total_closed else None
     avg_r = (sum(r_vals) / len(r_vals)) if r_vals else None
 
+    # ── V2 성과 이음(대표님 2026-07-20): 보존된 V2 일별 곡선을 V3 앞에 prepend 해 누적곡선을
+    # 연속 표시(성과 변화 시각화). KPI/summary 는 V3 만(현 시스템 성과) — 곡선만 전체 히스토리.
+    # 파일 없으면 V3 단독(graceful). V3 누적은 V2 끝점에서 이어가도록 오프셋.
+    v3_start_date = daily[0]["date"] if daily else None
+    v2_daily = _load_v2_perf_daily(db_path)
+    if v2_daily:
+        v2_last_cum = float(v2_daily[-1].get("cumulative") or 0.0)
+        for _d in daily:
+            _d["cumulative"] = round(float(_d.get("cumulative") or 0.0) + v2_last_cum, 6)
+            _d["segment"] = "v3"
+        for _d in v2_daily:
+            _d["segment"] = "v2"
+        daily = v2_daily + daily
+
     account: dict[str, Any] = {}
     if state_row is not None:
         account = {
@@ -421,8 +450,12 @@ def _read_v3_account(
         "curve_meta": {
             "boundary": "v2_v3",
             "cutover_date": _V2_V3_CUTOVER_DATE,
-            "v3_start_date": daily[0]["date"] if daily else None,
-            "note": f"V2 구간은 {_V2_V3_CUTOVER_DATE} cutover 로 아카이브 — 차트는 V3 실현손익만",
+            "v3_start_date": v3_start_date,
+            "v2_stitched": bool(v2_daily),
+            "note": (
+                f"V2({v2_daily[0]['date']}~) + V3 누적 실현손익 연속 · {_V2_V3_CUTOVER_DATE} cutover 경계"
+                if v2_daily else "V3 실현손익(누적)"
+            ),
         },
     }
     return True, data, None
