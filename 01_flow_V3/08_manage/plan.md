@@ -188,7 +188,14 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   **f 후속(42i-g 이관)**: ①PYRAMID 격자 미도달 판정(P3/P4 co-fire 억압 — 선출 없이 firing
   P5+무금지 조립 허용 등 옵션) ②clean-cancel rung 재시도(durable per-rung fill 체크)
   ③06 build_open_position_context 실배선·07 reservation dedup 실거동 ④L4 LEG2 blended
-  재검 우회 검토. 잔여 = g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
+  재검 우회 검토(→전부 g에서 해소/판정). g ✅(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호
+  완결 — 증강 레인(P5 발화∧선출∈{HOLD,TIGHTEN}∧≤P2 부재)·keystone e2e(post-ADD 전량 close·
+  net-R blended·no-retreat)·크래시 회귀 3종(REARM orphan 회복·durable rung 소비·tighten-above-
+  fill)·grok probe S1 2건 봉합, `a172f09`,
+  [결과](../../pipeline/results/session_20260719_slice42ig_add_execution.md)).
+  **g 후속**: F3-stale tighten+add 동일틱 정밀 순서=42j · L4 LEG2=05 producer 배선 시 lock(휴면).
+  잔여 = h(kill_exit 축=건의 2026-07-19-01 승인 대기·REVERSAL/ADVERSE detector — research.md
+  §42i-h 문헌 착지 완료)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
 - [ ] legacy migration/delete
