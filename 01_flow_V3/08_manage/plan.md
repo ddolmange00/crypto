@@ -194,8 +194,13 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   fill)·grok probe S1 2건 봉합, `a172f09`,
   [결과](../../pipeline/results/session_20260719_slice42ig_add_execution.md)).
   **g 후속**: F3-stale tighten+add 동일틱 정밀 순서=42j · L4 LEG2=05 producer 배선 시 lock(휴면).
-  잔여 = h(kill_exit 축=건의 2026-07-19-01 승인 대기·REVERSAL/ADVERSE detector — research.md
-  §42i-h 문헌 착지 완료)
+  h ✅(dormant)(kill_exit allowlist seam=🔒건의 2026-07-19-01 승인 대기·forbidden 7종 하드거부 +
+  flow_facts.py: REVERSAL 이질 3-합류(H1 반전+볼륨·momentum 붕괴·flow)·ADVERSE flow 2-합류
+  (sign-flip 배제 — 문헌 반증)·결측=abstain, `8564cf9`,
+  [결과](../../pipeline/results/session_20260719_slice42ih_killexit_flow.md)).
+  **h 후속**: ①flow 이력 생산자 슬라이스(append-only 관측 테이블+rolling z/percentile+min-n —
+  ADVERSE/REVERSAL 활성 전제) ②kill_exit 활성=처분표 승인 시 config 한 줄 ③42i-g batch-3
+  (grok 델타: REARM loss-side 계약·F6 완전성 재정의 — 진행 중)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
 - [ ] legacy migration/delete
