@@ -536,7 +536,12 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         import logging as _lg
         _lg.getLogger(__name__).warning("trading_modes apply_mode failed: %s", _mode_exc)
 
-    selected_mode = (mode or os.getenv("BOT_MODE") or BINANCE_VIRTUAL_MODE).lower()
+    # default = paper (paper-shadow @ mainnet 섀도우 기본 러너, CLAUDE.md §2). 구 default
+    # binance_virtual 은 testnet 은퇴(BINANCE_TESTNET_* 삭제, 2026-07-17)로 동작 불가라 폐기.
+    # 런타임 경로(bot.py·main.py)는 mode 를 명시 전달하고 .env 는 BOT_MODE 를 명시하므로
+    # 이 default 는 bare load_settings() (테스트·프로그램적 호출)만 영향 → 실행 거동 무변화.
+    # binance_virtual 은 명시 opt-in(mode 인자 or BOT_MODE) 일 때만 선택된다.
+    selected_mode = (mode or os.getenv("BOT_MODE") or PAPER_MODE).lower()
     settings = Settings(
         mode=selected_mode,
         symbols=_env_symbols("SYMBOLS", ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT")),

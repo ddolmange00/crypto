@@ -17,8 +17,11 @@ IMP-280 (3d): 경험 로그가 손절 결과를 *어떤 방식의 스탑*에 귀
   (ii) executor 시점 stops.apply_stop_floor. **Wave 4 learn(L-E, 2026-07-12)에서 라벨 분리**:
   (i)→"entry_floor" · (ii)→"stop_floor". 구 저장 데이터의 "floor" 는 하위호환 유효 라벨로 계속 인식
   (신규 스탬프만 분리 — 소비자[engine_profile attribution·cohort report]는 문자열 그룹핑이라 화이트리스트 없음).
-- `"zone_scenario"` 문자열 = **전 carve-out 트리거 키**(stop_floor/structural_stop/regime_side_gate/
-  support_resistance_gate 분기 — 변경 시 동시 회귀). 절대 변경 금지.
+- carve-out 트리거(stop_floor/structural_stop/regime_side_gate/support_resistance_gate 분기)의
+  SSOT = `trade.strategy.scenario.types.SCENARIO_SL_BASIS` frozenset(현행 방출 라벨 own_level/
+  scenario_structural + legacy "zone_scenario" 하위호환). 소비자는 리터럴이 아니라 이 집합 멤버십을
+  본다 — 라벨 추가/변경은 SCENARIO_SL_BASIS 한 곳만 갱신하면 전 carve-out 이 동시 반영된다(§6 SSOT).
+  아래 "ZoneScenario" 엔진 매핑이 방출하는 legacy "zone_scenario" 도 그 frozenset 이 커버한다.
 - 비활성/미등록 → "" 계약(날조 대신 미상).
 
 통제 어휘 (categorical):
@@ -110,6 +113,8 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "RisingWedge": "combined:swing+atr", "FallingWedge": "combined:swing+atr",
     "CupAndHandle": "combined:swing+atr",
     # Phase 6 zone scenario-timed 진입 — SL = structural_sl(구조 너머). scenario_fire.py:65.
+    # legacy 라벨 유지(하위호환): 신규 fire 는 own_level/scenario_structural 를 방출하지만, 이 엔진
+    # 매핑이 뱉는 "zone_scenario" 는 SCENARIO_SL_BASIS frozenset 이 carve-out 대상으로 커버한다.
     "ZoneScenario": "zone_scenario",
 }
 

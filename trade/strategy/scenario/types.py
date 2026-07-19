@@ -99,7 +99,17 @@ OBS_FAMILY_VPVR = "vpvr_bounce"  # §7: 매물대 노드 반등(funnel 분리). 
 # 소비자 리터럴 하드코딩 대신 이 SSOT 로 이원화 제거(§6). fire.py 방출부도 아래 두 상수를 참조.
 SL_BASIS_OWN_LEVEL = "own_level"
 SL_BASIS_SCENARIO_STRUCTURAL = "scenario_structural"
-SCENARIO_SL_BASIS = frozenset({SL_BASIS_SCENARIO_STRUCTURAL, SL_BASIS_OWN_LEVEL})
+# legacy: 2026-07-16 이전(zone-funnel 시절) scenario 진입은 단일 라벨 "zone_scenario" 를 방출했다.
+# 신규 방출은 위 두 라벨만 쓰지만(fire.py), carve-out 소비자(stops.stop_floor/structural_stop·
+# regime_side_gate·support_resistance_gate·executor)는 SCENARIO_SL_BASIS 멤버십으로 "구조 SL 을
+# 이미 소유한 진입"을 판정한다. 재시작 복원 큐/구 레코드에 남은 "zone_scenario" 도 동일 보호(floor/
+# override skip)를 받도록 하위호환 유지 — carve-out 은 **보호 방향**(구조 SL 보존)이라 과대적용 위험 없음.
+SL_BASIS_ZONE_SCENARIO_LEGACY = "zone_scenario"
+SCENARIO_SL_BASIS = frozenset({
+    SL_BASIS_SCENARIO_STRUCTURAL,
+    SL_BASIS_OWN_LEVEL,
+    SL_BASIS_ZONE_SCENARIO_LEGACY,
+})
 
 
 def is_sweep_scenario_type(scenario_type) -> bool:
@@ -245,6 +255,7 @@ __all__ = [
     "OBS_FAMILY_VPVR",
     "SL_BASIS_OWN_LEVEL",
     "SL_BASIS_SCENARIO_STRUCTURAL",
+    "SL_BASIS_ZONE_SCENARIO_LEGACY",
     "SCENARIO_SL_BASIS",
     "archetype_for_scenario_type",
     "is_sweep_scenario_type",

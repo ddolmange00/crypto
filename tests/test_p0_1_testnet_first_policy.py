@@ -13,9 +13,12 @@ mainnet 정책 assert 로 재작성됐다. 문서가 아래 3계약을 명시하
     (b) mainnet 공개 시장데이터 read-only 만 허용,
     (c) 검증 = paper-shadow 내부 체결 전용.
 
-`test_p0_1_load_settings_default_is_binance_virtual` / `_mainnet_is_permanently_blocked`
-는 config-level (mode default·allowlist) 계약으로 별개 관심사이며 그대로 통과 —
-본 세션 범위 밖(파일명은 최소 변경 도리로 유지).
+config-level (mode default·allowlist) 계약:
+    · `test_p0_1_load_settings_default_is_paper` / `_binance_virtual_is_explicit_opt_in`
+      — 2026-07-19 testnet 은퇴 반영: load_settings() default = paper, binance_virtual 은
+      명시 opt-in(mode 인자 or BOT_MODE) 일 때만. 구 default binance_virtual assert 에서 재작성.
+    · `test_p0_1_mainnet_is_permanently_blocked` — allowlist 계약(불변, mainnet 영구 차단).
+파일명은 최소 변경 도리로 유지(구 "testnet_first" 히스토리 명).
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from config.settings import BINANCE_VIRTUAL_MODE, load_settings
+from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, load_settings
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -63,13 +66,27 @@ def test_p0_1_readme_states_paper_shadow_policy():
     assert "testnet/demo" in lowered and "fallback으로 두지 않" in text
 
 
-def test_p0_1_load_settings_default_is_binance_virtual(monkeypatch):
-    """load_settings() 의 default 모드는 binance_virtual 이어야 한다 (testnet-first)."""
+def test_p0_1_load_settings_default_is_paper(monkeypatch):
+    """load_settings() 의 default 모드는 paper 여야 한다 (paper-shadow @ mainnet 섀도우 기본 러너).
+
+    2026-07-19: testnet 은퇴(BINANCE_TESTNET_* 삭제 → binance_virtual 동작 불가) 반영 —
+    구 "testnet-first" default(binance_virtual) → paper. 런타임 경로(bot.py·main.py)는 mode 를
+    명시 전달하고 .env 는 BOT_MODE 를 명시하므로 실행 거동 무변화(default 는 bare load_settings()만 영향)."""
     monkeypatch.delenv("BOT_MODE", raising=False)
     s = load_settings()
-    assert s.mode == BINANCE_VIRTUAL_MODE, (
-        f"P0-1 회귀: load_settings() default mode={s.mode} (binance_virtual 여야 함)"
+    assert s.mode == PAPER_MODE, (
+        f"P0-1 회귀: load_settings() default mode={s.mode} (paper 여야 함)"
     )
+
+
+def test_p0_1_binance_virtual_is_explicit_opt_in(monkeypatch):
+    """binance_virtual 은 명시 opt-in(mode 인자 or BOT_MODE)일 때만 선택된다 (은퇴 venue 자동선택 금지)."""
+    monkeypatch.delenv("BOT_MODE", raising=False)
+    # (a) 명시 mode 인자 → binance_virtual.
+    assert load_settings(mode=BINANCE_VIRTUAL_MODE).mode == BINANCE_VIRTUAL_MODE
+    # (b) 명시 BOT_MODE env → binance_virtual.
+    monkeypatch.setenv("BOT_MODE", BINANCE_VIRTUAL_MODE)
+    assert load_settings().mode == BINANCE_VIRTUAL_MODE
 
 
 def test_p0_1_mainnet_is_permanently_blocked():

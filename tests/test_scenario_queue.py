@@ -516,3 +516,20 @@ def test_leg2_window_style_aware(monkeypatch):
     # invalid override → style 사다리 폴백(즉시만료 방지)
     monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "0")
     assert sq._leg2_window_min("swing") == 720.0
+
+
+def test_leg2_window_scale_in_floor_env_validity(monkeypatch):
+    """grok S1(2026-07-19): scale_in leg2 90분 하한 skip 판정이 env *유효성* 을 policy 와 동일
+    SSOT(leg2_window_env_override)로 본다. 구 "존재만"(비어있지 않음) 판정이면 env="0"/"abc"/
+    "nan"/" " 에서 base 는 policy 가 style 폴백(scalp 30)으로 주는데 하한을 skip → 창 30분 붕괴했다."""
+    # env 부재 → scale_in scalp 는 90분 하한 적용(scalp 30분 만료로 깊은 2차 굶주림 방지).
+    monkeypatch.delenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", raising=False)
+    assert sq._leg2_window_min("scalp", leg_policy="scale_in") == 90.0
+    # 무효 env(parse 실패/≤0/NaN/공백) → policy 는 style 폴백 → 하한 유지(90).
+    for bad in ("0", "abc", "nan", " ", "-5"):
+        monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", bad)
+        assert sq._leg2_window_min("scalp", leg_policy="scale_in") == 90.0, bad
+    # 유효 명시 축소(45<90) → 운영자 값이 하한을 이긴다(stale-leg2 만료 가드 유지).
+    monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "45")
+    assert sq._leg2_window_min("scalp", leg_policy="scale_in") == 45.0
+    assert sq._leg2_window_min("swing", leg_policy="scale_in") == 45.0

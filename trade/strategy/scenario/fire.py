@@ -308,7 +308,9 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         client_order_id=_scenario_entry_coid(rec, leg),
         sl_basis=(
             SL_BASIS_OWN_LEVEL
-            if str(rec.get("scenario_type") or "") in ("own_level", "ST_OWN_LEVEL")
+            # ST_OWN_LEVEL 상수의 실값 = "own_level"; rec 는 값을 저장하므로 리터럴 "ST_OWN_LEVEL"
+            # 비교는 dead 였다(grok 2026-07-19). 값 비교만 유지.
+            if str(rec.get("scenario_type") or "") == "own_level"
             or str(rec.get("observe_family") or "") == "own_level"
             else SL_BASIS_SCENARIO_STRUCTURAL
         ),

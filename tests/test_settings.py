@@ -3,7 +3,9 @@ import pytest
 from config.settings import BINANCE_VIRTUAL_MODE, ConfigurationError, Settings, load_settings
 
 
-def test_load_settings_defaults_to_binance_virtual(monkeypatch):
+def test_load_settings_defaults_to_paper(monkeypatch):
+    # 2026-07-19: testnet 은퇴(binance_virtual 동작 불가) 반영 — bare load_settings() default = paper
+    # (paper-shadow @ mainnet 섀도우 기본 러너). binance_virtual 은 명시 opt-in 만.
     monkeypatch.delenv("BOT_MODE", raising=False)
     # IMP-073: trading_modes preset 격리 — 모드 설정 시 17개 변수 자동 주입되므로
     # "no mode 환경에서의 코드 default" 를 검증하려면 mode + 주입 키들 모두 unset.
@@ -15,7 +17,7 @@ def test_load_settings_defaults_to_binance_virtual(monkeypatch):
 
     settings = load_settings()
 
-    assert settings.mode == "binance_virtual"
+    assert settings.mode == "paper"
     # 고정밀 차등 매매 (2026-05-16): 시그널 등급별 차등. max는 절대 상한.
     assert settings.max_leverage == 10
     assert settings.default_leverage == 3

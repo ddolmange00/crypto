@@ -191,8 +191,22 @@ def _leg2_window_min(style: Optional[str] = None, *, leg_policy: Any = None) -> 
     # 명시 env override(operator knob·캘리브 SSOT)는 scale_in 90분 하한보다 우선 —
     # 하한은 scalp 30분 *style default* 가 깊은 2차를 굶기는 것만 봉합하고, 운영자가
     # 창을 명시 축소했으면 그 값이 이긴다(stale-leg2 만료 가드 유지, Codex S1 2026-06-15).
-    _env_win = os.getenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN")
-    _env_set = _env_win is not None and str(_env_win).strip() != ""
+    # env override 유효성 = policy.scenario_leg2_window_min 의 채택 조건과 **동일 SSOT**
+    # (leg2_window_env_override: parse 성공 ∧ >0 ∧ non-NaN). "존재만" 판정(grok S1 2026-07-19:
+    # env="0"/"abc"/"nan" 이면 policy 는 style 폴백인데 여기선 90분 하한을 skip → scale_in 창
+    # 30분 붕괴)을 제거한다.
+    try:
+        from trade.strategy.scenario.policy import leg2_window_env_override
+        _env_set = leg2_window_env_override() is not None
+    except Exception:  # noqa: BLE001 — helper 부재 폴백: 동일 기준 로컬 복제(SSOT 미러)
+        _raw = os.getenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN")
+        _env_set = False
+        if _raw is not None and str(_raw).strip() != "":
+            try:
+                _v = float(_raw)
+                _env_set = _v > 0 and _v == _v
+            except (TypeError, ValueError):
+                _env_set = False
     lp = str(leg_policy or "").strip().lower().replace("-", "_")
     if not _env_set and lp in ("scale_in", "ladder", "two_leg", "2leg"):
         return max(base, 90.0)

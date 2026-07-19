@@ -173,13 +173,14 @@ def test_invalid_floor_pct_falls_back(monkeypatch):
 # 2026-07-19: fire.py 가 zone-funnel 폐기 후 구 단일 라벨 "zone_scenario" 를
 # own_level/scenario_structural(SCENARIO_SL_BASIS)로 분화 → carve-out 을 두 라벨 모두로 lock.
 
-@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level"])
+@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level", "zone_scenario"])
 def test_scenario_entry_skips_floor(monkeypatch, sl_basis):
     """scenario 진입(sl_basis ∈ SCENARIO_SL_BASIS)은 stop_floor skip — 구조 SL/TP 그대로 보존.
 
     ADA 재현: 구조 SL 0.18%(floor 0.35% 보다 tight) → carve-out 없으면 floor 가
     SL 을 0.40% 로 넓히고 TP 를 0.1797→0.19+ 로 스케일(=실제 ADA 롱 버그).
-    zone_scenario 시절과 동일하게 두 새 라벨 모두 면제되는지 lock(§6 라벨 리네임 회귀 가드)."""
+    zone_scenario 시절과 동일하게 두 새 라벨 + legacy "zone_scenario"(재시작 복원 큐/구 레코드
+    하위호환) 모두 면제되는지 lock(§6 라벨 리네임 회귀 가드)."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
     from trade.strategy.engines.trend_pullback import TradeSignal
@@ -248,10 +249,10 @@ def test_executor_applies_floor_when_on(monkeypatch, tmp_path):
     assert "stop_floor_applied" in kinds
 
 
-@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level"])
+@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level", "zone_scenario"])
 def test_executor_scenario_entry_skips_floor(monkeypatch, tmp_path, sl_basis):
     """통합(Phase 1-1): scenario 진입(sl_basis ∈ SCENARIO_SL_BASIS)은 executor 경로에서 stop_floor skip.
-    2026-07-19: 구 "zone_scenario" → own_level/scenario_structural 두 라벨 모두 lock."""
+    2026-07-19: own_level/scenario_structural + legacy "zone_scenario"(하위호환) 모두 lock."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "0")
     journal = _JournalStub()

@@ -8,7 +8,7 @@
 |---|---|---|
 | archetype | 출구/학습 귀속 버킷 | scenario_type → archetype_for_scenario_type |
 | trade_style | scalp/day/swing | ZoneScenario / signal |
-| sl_basis | 진입 SL 근거 라벨 | TradeSignal.sl_basis (zone_scenario 등) |
+| sl_basis | 진입 SL 근거 라벨 | TradeSignal.sl_basis (scenario_structural / own_level 등) |
 | planned_rr | 도면 계획 RR | enter1/sl/tp 기하 |
 | confirm_mode | zone_touch / retest_reclaim | confirm.py |
 | confirm_result | pending / confirmed / n/a | queue state + confirm_mode |
@@ -23,6 +23,8 @@ Settings.symbols (default 6: BTC ETH SOL XRP BNB DOGE).
 from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
+
+from trade.strategy.scenario.types import SL_BASIS_SCENARIO_STRUCTURAL
 
 # 스키마 버전 — 대시보드/export 소비자가 깨지지 않게 문서·테스트 pin
 OBSERVE_DECISION_SCHEMA_VERSION = "observe_decision.v1"
@@ -142,7 +144,7 @@ def build_decision_schema_fields(row: Mapping[str, Any]) -> Dict[str, Any]:
         "archetype": arch or None,
         "trade_style": row.get("trade_style") or None,
         "sl_basis": row.get("sl_basis") or (
-            "zone_scenario" if (e1 is not None and sl is not None) else None
+            SL_BASIS_SCENARIO_STRUCTURAL if (e1 is not None and sl is not None) else None
         ),
         "planned_rr": planned,
         "confirm_mode": cmode or None,

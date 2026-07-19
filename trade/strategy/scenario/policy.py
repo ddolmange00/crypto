@@ -390,22 +390,38 @@ def scenario_allows_leg2(
     return e2 > 0.0 and e2 == e2
 
 
+def leg2_window_env_override() -> Optional[float]:
+    """CRYPTO_SCENARIO_LEG2_WINDOW_MIN 이 *유효 override* 인지 판정하는 SSOT.
+
+    유효(parse 성공 ∧ >0 ∧ non-NaN)면 그 값(float), 아니면 None(비어있음/무효/≤0/NaN → style 폴백).
+    scenario_leg2_window_min 의 env 채택 조건과 queue._leg2_window_min 의 90분 하한 skip 판정이
+    **동일 기준**을 쓰도록(이원화 방지) 이 함수를 공유한다. grok S1(2026-07-19): 구 queue 의
+    "존재만"(비어있지 않음) 판정은 env="0"/"abc"/"nan" 이면 policy 는 style default 로 폴백하는데
+    queue 는 90분 하한을 skip → scale_in 대기창이 scalp 30분으로 silent 붕괴했다.
+    """
+    raw = os.getenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN")
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if v > 0 and v == v:
+        return v
+    return None
+
+
 def scenario_leg2_window_min(trade_style: Any = None) -> float:
     """ENTER_1 후 leg2 대기창(분). style-aware + 캘리브 덮어쓰기.
 
     calibration.leg2_window_min: {scalp, day, swing} 또는 숫자 전역.
-    env CRYPTO_SCENARIO_LEG2_WINDOW_MIN 전역 override (기존 queue 와 동일 키).
+    env CRYPTO_SCENARIO_LEG2_WINDOW_MIN 전역 override (기존 queue 와 동일 키, 유효성=leg2_window_env_override).
     """
     from trade.entry.trade_style_policy import normalize_style
 
-    raw = os.getenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN")
-    if raw is not None and str(raw).strip() != "":
-        try:
-            v = float(raw)
-            if v > 0 and v == v:
-                return v
-        except (TypeError, ValueError):
-            pass
+    override = leg2_window_env_override()
+    if override is not None:
+        return override
 
     defaults = {"scalp": 30.0, "day": 120.0, "swing": 720.0}
     cal = scenario_calibration().get("leg2_window_min")
