@@ -1,0 +1,335 @@
+"""R4'' — the single risk gate for 08-originated risk-increasing (ADD) intents.
+
+``evaluate_management_intent`` is the entry evaluator's mirror for a management ADD: same
+deterministic min-combine and reservation machinery (:mod:`auto_trade.risk.sizing`), but the
+add is *never* sized in isolation. The ADD grows an already-open isolated position, so every
+control is evaluated on the **blended** (existing + add) exposure — an add that would clear its
+own leg budgets is still denied if the combined position breaches a hard line:
+
+* **Single leverage (F1).** Isolated margin has one leverage per symbol; the add *inherits*
+  ``position.leverage``. A pin above the leg's safe leverage denies ``position_leverage_exceeds_safe``,
+  and the add margin is ``notional / position.leverage`` — the blended buffer re-check sees the
+  true (small) inherited margin, not a false-allow from an add's own free low leverage.
+* **Worst-fill sizing (F2).** Quantity/risk and the approved price use the loss-side band extreme
+  (LONG = band high, SHORT = band low), so any actual fill has risk <= budget.
+* **Full-band stop clearance (F3).** The *entire* add band must sit beyond the stop
+  (LONG ``stop < band_low``, SHORT ``stop > band_high``).
+* **Blended owns one per-trade R (F4).** The position's already-open risk is netted out of the
+  per-trade and group R budget (Goal.md §4.3 "blended 전체 재승인"); as a trail/BE shrinks the open
+  risk the add budget frees again (Turtle sequencing accounting), and an already-exhausted budget
+  denies ``no_addable_quantity``.
+* **Context↔portfolio consistency (F5).** The handed ``OpenPositionContext`` must match exactly one
+  same-symbol/same-side durable position (quantity + leverage), else ``position_context_mismatch``
+  (fail-closed against a phantom or stale context).
+* **Blended isolated liquidation buffer.** The whole position (existing + add) must keep MM+buffer
+  at the planned stop on the blended average / combined quantity.
+
+Directional discipline vs 07 (Goal.md §4.2-4.3): an ADD is a *risk increase*, so — unlike a
+risk-reducing exit — it is blocked by ``kill_entries``, ``protection_debt``, unknown orders, and
+an unprotected (stop-less) position. Layering: this module imports the ``ManageIntent`` contract
+and the ``manage_intent_payload_digest`` SSOT from ``manage.intent`` (a one-way risk->manage
+dependency; manage never imports risk, so no cycle) and reuses the pure ``_deny`` / ``_identity``
+/ ``_source_digest`` helpers from ``engine`` so the reservation/approval identity scheme is
+byte-identical to entry. No I/O, no order/broker surface.
+
+42h wiring contract (consumed by the later app-layer manage tick — not code here):
+  1. 42h posts ``resolved.initial_margin`` / ``resolved.leverage`` as the ADD's *actual* isolated
+     collateral — it must NOT re-leverage the fill (the inherited-leverage buffer proof above only
+     holds if the executed margin equals what 06 sized).
+  2. ``OpenPositionContext`` and the ``PortfolioRiskSnapshot`` must be reduced from the *same*
+     durable checkpoint (F5 rejects a drift, but same-source assembly is the contract).
+  3. ``consumed_leg_ids`` / ``unknown_order_count`` are real reconcile outputs — never a literal 0.
+Post-sizing denials return a single reason (entry pattern — a sizing/buffer stop is one fact); the
+identity/eligibility phase accumulates all reasons.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, timedelta
+
+from auto_trade.manage.intent import ManageIntent, manage_intent_payload_digest
+from auto_trade.risk.engine import _deny, _identity, _source_digest
+from auto_trade.risk.heat import project_heat
+from auto_trade.risk.models import (
+    OpenPositionContext,
+    PortfolioRiskSnapshot,
+    ReservationState,
+    RiskApproval,
+    RiskDecision,
+    RiskLimits,
+    RiskReservation,
+    VenueBracket,
+)
+from auto_trade.risk.sizing import resolve_leg_sizing
+from auto_trade.risk.units import risk_geometry
+from auto_trade.scenario.edge import EdgeEstimate
+from auto_trade.scenario.feasibility import ExecutionFeasibility
+from auto_trade.strategy.models import Side
+
+# 06's integrity self-check delegates to the manage-side canonical SSOT (F6) so the producer
+# (build_add_intent) and this verifier hash byte-identically — no hand-copied payload dict.
+expected_manage_intent_payload_digest = manage_intent_payload_digest
+
+
+def _worst_fill_price(intent: ManageIntent) -> float:
+    """Loss-side band extreme (F2): the max-risk fill within the add band.
+
+    LONG pays up to ``band_high`` (largest distance above the stop); SHORT sells down to
+    ``band_low`` (largest distance below the stop). Sizing and pricing at this extreme guarantees
+    any actual fill inside the band carries risk <= the sized budget. ``ManageIntent.add_band`` is
+    a bare ``(low, high)`` pair (no explicit reference), so the extreme is fully determined by side.
+    """
+    low, high = intent.add_band
+    return high if intent.side is Side.LONG else low
+
+
+def evaluate_management_intent(
+    intent: ManageIntent,
+    position: OpenPositionContext,
+    edge: EdgeEstimate,
+    feasibility: ExecutionFeasibility,
+    portfolio: PortfolioRiskSnapshot,
+    bracket: VenueBracket,
+    limits: RiskLimits,
+    now: datetime,
+) -> RiskDecision:
+    """Approve or deny an 08 risk-increasing ADD against blended portfolio state.
+
+    Accumulates *all* identity/eligibility denial reasons (never first-only, like entry). On
+    success returns a :class:`RiskDecision` carrying a position-bound RiskApproval (worst-fill add
+    price, existing stop, inherited leverage) and a RiskReservation sharing the scenario's group.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    reasons = []
+
+    # ---- identity / integrity ------------------------------------------------
+    if intent.payload_digest != expected_manage_intent_payload_digest(intent):
+        reasons.append("manage_intent_payload_digest_mismatch")
+    if now < intent.created_at or now > intent.expires_at:
+        reasons.append("intent_stale")
+    if position.position_id != intent.position_id:
+        reasons.append("position_identity_mismatch")
+    if position.symbol != intent.symbol:
+        reasons.append("position_symbol_mismatch")
+    if position.side is not intent.side:
+        reasons.append("position_side_mismatch")
+    if edge.cell_key != intent.cell_key:
+        reasons.append("edge_cell_key_mismatch")
+    if not edge.fresh_and_matched(
+        now,
+        strategy_id=intent.cell_key.strategy_id,
+        scenario_id=intent.scenario_id,
+        side=intent.side,
+        style=intent.cell_key.style,
+    ):
+        reasons.append("edge_not_selectable")
+
+    # ---- edge economics (graduated only) + feasibility -----------------------
+    current_net_r_lcb = edge.net_lcb_after_execution_cost(
+        feasibility.conservative_cost_tail_r
+    )
+    if edge.graduated:
+        if current_net_r_lcb <= 0:
+            reasons.append("edge_not_selectable_after_current_cost")
+        if edge.capacity_notional <= 0:
+            reasons.append("edge_capacity_unavailable")
+    if feasibility.scenario_id != intent.scenario_id or not feasibility.usable(now):
+        reasons.append("execution_not_feasible")
+    if intent.cell_key.style not in limits.style_base_r:
+        reasons.append("risk_style_unconfigured")
+
+    # ---- portfolio freshness + risk-increase safety line (Goal.md §4.3-4) ----
+    if portfolio.as_of > now:
+        reasons.append("portfolio_snapshot_from_future")
+    elif (now - portfolio.as_of).total_seconds() > limits.max_portfolio_age_seconds:
+        reasons.append("portfolio_snapshot_stale")
+    if portfolio.protection_debt_quantity > 0:
+        reasons.append("protection_debt")
+    if position.unknown_order_count > 0:
+        reasons.append("unknown_orders")
+    # An ADD is a risk increase, so kill blocks it — the polar opposite of the 07 risk-reduce
+    # lane, which stays open under kill (Goal.md §4.4).
+    if portfolio.kill_entries:
+        reasons.append("kill_entries")
+    if intent.symbol not in portfolio.allowed_symbols:
+        reasons.append("symbol_not_allowed")
+    candidate_cluster = portfolio.correlation_clusters.get(intent.symbol)
+    if candidate_cluster is None:
+        reasons.append("correlation_cluster_unknown")
+    if portfolio.daily_pnl <= -(portfolio.equity * limits.max_daily_loss_fraction):
+        reasons.append("daily_loss_limit")
+    if portfolio.drawdown_fraction >= limits.max_drawdown_fraction:
+        reasons.append("drawdown_limit")
+    if not bracket.usable(now, version=portfolio.bracket_version, symbol=intent.symbol):
+        reasons.append("venue_bracket_unusable")
+
+    # ---- context <-> portfolio consistency (F5, fail-closed) -----------------
+    same_symbol_side = [
+        item
+        for item in portfolio.positions
+        if item.symbol == intent.symbol and item.side is intent.side
+    ]
+    if (
+        len(same_symbol_side) != 1
+        or not math.isclose(
+            same_symbol_side[0].quantity, position.open_quantity, rel_tol=1e-9, abs_tol=1e-12
+        )
+        or not math.isclose(
+            same_symbol_side[0].leverage, position.leverage, rel_tol=1e-9, abs_tol=1e-12
+        )
+    ):
+        reasons.append("position_context_mismatch")
+
+    # ---- position idempotency / version / full-band protection ---------------
+    if intent.leg_id in position.consumed_leg_ids:
+        reasons.append("leg_already_consumed")
+    if intent.position_version != position.position_version:
+        reasons.append("stale_position_version")
+    band_low, band_high = intent.add_band
+    if position.current_stop is None:
+        # No live protective stop => risk increase is forbidden (Goal.md §4.2).
+        reasons.append("unprotected_position_add")
+    else:
+        # F3: the *entire* band must clear the stop on the profit side (mid-only would let a
+        # partial-band fill enter already past invalidation).
+        long_bad = intent.side is Side.LONG and not position.current_stop < band_low
+        short_bad = intent.side is Side.SHORT and not position.current_stop > band_high
+        if long_bad or short_bad:
+            reasons.append("add_band_crosses_stop")
+
+    heat = project_heat(portfolio, limits)
+    if heat.unknown_reason:
+        reasons.append(heat.unknown_reason.split(":", 1)[0])
+
+    if reasons:
+        return _deny(*reasons)
+
+    # ---- blended min-combine sizing (add is never evaluated alone) -----------
+    # The add leg is sized on its worst-fill (F2) -> existing stop geometry, through the shared
+    # min-combine whose caps already net out open positions + active reservations. F4 additionally
+    # nets the open leg risk out of the per-trade/group R budget (blended owns one R), and F1 pins
+    # the add to the position's inherited isolated leverage.
+    worst_fill = _worst_fill_price(intent)
+    geometry = risk_geometry(
+        entry_price=worst_fill,
+        stop_price=position.current_stop,
+        side=intent.side,
+    )
+    reservation_group_id = f"reserve-{intent.scenario_id}"
+    existing_leg_risk_cash = position.open_quantity * abs(
+        position.entry_price - position.current_stop
+    )
+    resolved = resolve_leg_sizing(
+        geometry=geometry,
+        symbol=intent.symbol,
+        allocation_frac=1.0,
+        reservation_group_id=reservation_group_id,
+        candidate_cluster=candidate_cluster,
+        edge=edge,
+        feasibility=feasibility,
+        portfolio=portfolio,
+        bracket=bracket,
+        limits=limits,
+        heat=heat,
+        capacity_exhausted_reason="no_addable_quantity",
+        zero_capacity_reason="no_addable_quantity",
+        existing_leg_risk_cash=existing_leg_risk_cash,
+        forced_leverage=position.leverage,
+    )
+    if isinstance(resolved, str):
+        return _deny(resolved)
+
+    # ---- blended isolated-margin liquidation buffer re-check -----------------
+    # Mirror the entry single-bracket buffer inequality (liquidation.isolated_stop_leverage_cap) on
+    # the *blended* coordinates: existing (@ inherited leverage, entry-posted margin) + add (@ the
+    # same leverage). This is the "add 단독 평가 금지" lock — a leg that cleared its own buffer is
+    # still denied when the combined isolated position cannot keep MM+buffer at the planned stop.
+    add_quantity = resolved.quantity
+    blended_quantity = position.open_quantity + add_quantity
+    blended_cost = position.open_quantity * position.entry_price + add_quantity * worst_fill
+    blended_avg = blended_cost / blended_quantity
+    blended_notional = blended_quantity * blended_avg
+    existing_margin = position.open_quantity * position.entry_price / position.leverage
+    blended_isolated_margin = existing_margin + resolved.initial_margin
+    blended_stop_loss_cash = blended_quantity * abs(blended_avg - position.current_stop)
+    stop_notional_ratio = position.current_stop / blended_avg
+    blended_maintenance_margin = max(
+        0.0,
+        blended_notional * stop_notional_ratio * bracket.maintenance_margin_rate
+        - bracket.maintenance_amount,
+    )
+    blended_required_buffer = blended_notional * limits.liquidation_buffer_fraction
+    blended_equity_at_stop = blended_isolated_margin - blended_stop_loss_cash
+    if (
+        blended_equity_at_stop + 1e-12
+        < blended_maintenance_margin + blended_required_buffer
+    ):
+        return _deny("liquidation_buffer_unavailable")
+
+    # ---- position-bound approval + scenario-group reservation ----------------
+    reservation_id = _identity(
+        "reservation", intent.manage_intent_id, intent.payload_digest, portfolio.version
+    )
+    expiry = min(
+        intent.expires_at,
+        edge.expires_at,
+        feasibility.expires_at,
+        bracket.expires_at,
+        now + timedelta(seconds=5),
+    )
+    reservation = RiskReservation(
+        reservation_id=reservation_id,
+        group_id=reservation_group_id,
+        intent_id=intent.manage_intent_id,
+        intent_payload_digest=intent.payload_digest,
+        portfolio_version=portfolio.version,
+        version=1,
+        symbol=intent.symbol,
+        side=intent.side,
+        correlation_cluster=candidate_cluster,
+        risk_cash=resolved.risk_cash,
+        notional=resolved.notional,
+        initial_margin=resolved.initial_margin,
+        state=ReservationState.RESERVED,
+        created_at=now,
+        expires_at=expiry,
+        allocation_frac=1.0,
+        group_risk_cap_cash=resolved.group_risk_cap_cash,
+        portfolio_risk_cap_cash=resolved.portfolio_risk_cap_cash,
+        cluster_risk_cap_cash=resolved.cluster_risk_cap_cash,
+        portfolio_margin_cap_cash=resolved.portfolio_margin_cap_cash,
+    )
+    approval = RiskApproval(
+        approval_id=_identity("approval", reservation_id, intent.payload_digest),
+        intent_id=intent.manage_intent_id,
+        intent_payload_digest=intent.payload_digest,
+        portfolio_version=portfolio.version,
+        kill_epoch=portfolio.kill_epoch,
+        bracket_version=portfolio.bracket_version,
+        health_version=portfolio.health_version,
+        reservation_id=reservation_id,
+        reservation_version=reservation.version,
+        edge_digest=_source_digest(edge),
+        feasibility_digest=_source_digest(feasibility),
+        symbol=intent.symbol,
+        side=intent.side,
+        leg_id=intent.leg_id,
+        approved_entry_price=geometry.entry_price,
+        stop_price=geometry.stop_price,
+        quantity=resolved.quantity,
+        notional=resolved.notional,
+        risk_cash=resolved.risk_cash,
+        leverage=resolved.leverage,
+        initial_margin=resolved.initial_margin,
+        arming_state=resolved.arming_state,
+        constraint_bindings=resolved.bindings,
+        issued_at=now,
+        expires_at=expiry,
+        policy_version="management-add-blended-buffer-v2",
+    )
+    return RiskDecision(True, (), approval, reservation)
+
+
+__all__ = ["evaluate_management_intent", "expected_manage_intent_payload_digest"]

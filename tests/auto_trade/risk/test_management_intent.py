@@ -1,0 +1,598 @@
+"""42g — R4'' management (ADD) intent evaluation: the single risk-increase gate.
+
+evaluate_management_intent mirrors the entry evaluator (same min-combine + reservation) but on
+*blended* coordinates and with the S1 hardening (F1-F5): an ADD inherits the position's single
+isolated leverage (F1), is sized at the worst-fill band extreme (F2), needs the whole band clear
+of the stop (F3), nets its already-open risk out of the per-trade R budget (F4), and requires a
+context that matches the durable portfolio exactly (F5). LONG/SHORT are symmetric.
+"""
+
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.manage.intent import ManageIntent, build_add_intent
+from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.manage.priority import resolve_manage_action
+from auto_trade.risk.management import (
+    evaluate_management_intent,
+    expected_manage_intent_payload_digest,
+)
+from auto_trade.risk.models import (
+    OpenPositionContext,
+    PortfolioRiskSnapshot,
+    PositionRisk,
+    RiskLimits,
+    VenueBracket,
+)
+from auto_trade.scenario.edge import CellKey, EdgeEstimate
+from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
+from auto_trade.strategy.models import Side
+
+
+NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
+
+
+def _cell_key(*, side: Side = Side.LONG):
+    return CellKey(strategy_id="A_pullback_swing", regime="trend", side=side, style="swing")
+
+
+def _intent(**overrides):
+    base = dict(
+        manage_intent_id="mngi-00000000000000000001",
+        payload_digest="digest-recomputed-below",
+        decision_id="decision-1",
+        idempotency_key="idem-1",
+        position_id="position-1",
+        position_version=7,
+        scenario_id="scenario-1",
+        leg_id="leg-2",
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        cell_key=_cell_key(),
+        add_band=(90.0, 100.0),
+        created_at=NOW - timedelta(seconds=1),
+        expires_at=NOW + timedelta(seconds=60),
+    )
+    base.update(overrides)
+    intent = ManageIntent(**base)
+    return replace(intent, payload_digest=expected_manage_intent_payload_digest(intent))
+
+
+def _position(**overrides):
+    base = dict(
+        position_id="position-1",
+        position_version=7,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        open_quantity=2.0,
+        entry_price=100.0,
+        current_stop=80.0,
+        leverage=4.0,
+        consumed_leg_ids=(),
+        unknown_order_count=0,
+    )
+    base.update(overrides)
+    return OpenPositionContext(**base)
+
+
+def _position_risk(**overrides):
+    base = dict(
+        position_id="position-1",
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        quantity=2.0,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=80.0,
+        leverage=4,
+        correlation_cluster="btc-beta",
+    )
+    base.update(overrides)
+    return PositionRisk(**base)
+
+
+def _edge(**overrides):
+    values = dict(
+        strategy_id="A_pullback_swing",
+        scenario_id="scenario-1",
+        regime="trend",
+        side=Side.LONG,
+        style="swing",
+        graduated=True,
+        calibration_band="B",
+        liquidity_state="normal",
+        n_eff=100.0,
+        gross_r_mean=1.2,
+        cost_r=0.1,
+        funding_r=0.0,
+        net_r_mean=1.1,
+        net_r_lcb=1.0,
+        gross_r_lcb=1.2,
+        cost_r_tail=0.2,
+        capacity_notional=100_000.0,
+        calibrated_at=NOW - timedelta(days=1),
+        expires_at=NOW + timedelta(hours=1),
+        model_version="edge-v1",
+        provenance=("locked-walk-forward",),
+    )
+    values.update(overrides)
+    if "gross_r_lcb" not in overrides:
+        values["gross_r_lcb"] = values["net_r_lcb"] + values["cost_r_tail"] + values["funding_r"]
+    return EdgeEstimate(**values)
+
+
+def _feasibility(**overrides):
+    values = dict(
+        scenario_id="scenario-1",
+        as_of=NOW - timedelta(seconds=1),
+        expires_at=NOW + timedelta(seconds=30),
+        liquidity_state="normal",
+        spread_r=0.01,
+        expected_impact_r=0.02,
+        impact_tail_r=0.05,
+        fill_probability=0.8,
+        adverse_selection_r=0.02,
+        participation_cap=0.1,
+        capacity_notional=100_000.0,
+        assumed_notional=100_000.0,
+        latency_budget_ms=500,
+        gap_through_r=0.1,
+        cancel_risk=0.05,
+        quality=FeasibilityQuality.VALID,
+        provenance=("public-depth-replay",),
+    )
+    values.update(overrides)
+    return ExecutionFeasibility(**values)
+
+
+def _portfolio(
+    *,
+    positions=None,
+    reservations=(),
+    kill=False,
+    daily=0.0,
+    drawdown=0.0,
+    as_of=NOW,
+    protection_debt_quantity=0.0,
+    correlation_clusters=None,
+    available_balance=8_000.0,
+):
+    if positions is None:
+        positions = (_position_risk(),)
+    return PortfolioRiskSnapshot(
+        version=3,
+        as_of=as_of,
+        equity=10_000.0,
+        available_balance=available_balance,
+        daily_pnl=daily,
+        drawdown_fraction=drawdown,
+        positions=positions,
+        reservations=reservations,
+        kill_entries=kill,
+        kill_epoch=4,
+        allowed_symbols=frozenset({"BTCUSDT"}),
+        bracket_version="brackets-v1",
+        health_version="health-v1",
+        correlation_clusters=correlation_clusters or {"BTCUSDT": "btc-beta"},
+        protection_debt_quantity=protection_debt_quantity,
+    )
+
+
+def _bracket(**overrides):
+    values = dict(
+        symbol="BTCUSDT",
+        version="brackets-v1",
+        max_notional=1_000_000.0,
+        max_leverage=20,
+        maintenance_margin_rate=0.004,
+        maintenance_amount=0.0,
+        margin_mode="isolated",
+        as_of=NOW - timedelta(minutes=1),
+        expires_at=NOW + timedelta(hours=1),
+    )
+    values.update(overrides)
+    return VenueBracket(**values)
+
+
+def _evaluate(**overrides):
+    kwargs = dict(
+        intent=_intent(),
+        position=_position(),
+        edge=_edge(),
+        feasibility=_feasibility(),
+        portfolio=_portfolio(),
+        bracket=_bracket(),
+        limits=RiskLimits(),
+        now=NOW,
+    )
+    kwargs.update(overrides)
+    return evaluate_management_intent(**kwargs)
+
+
+# ============================ allow path =====================================
+
+
+def test_add_produces_blended_approval_and_reservation():
+    # per-trade R = 10_000 * 0.01 = 100; existing open risk = 2 * |100-80| = 40 (F4),
+    # so the blended add budget is 60. worst-fill (F2) LONG = band high = 100, stop 80 =>
+    # stop distance 20 => qty 3, notional 300, risk 60. leverage is the position's 4 (F1).
+    decision = _evaluate()
+    assert decision.allowed
+    approval = decision.approval
+    reservation = decision.reservation
+    assert approval.intent_id == _intent().manage_intent_id
+    assert approval.intent_payload_digest == _intent().payload_digest
+    assert approval.approved_entry_price == pytest.approx(100.0)  # worst-fill band high (F2)
+    assert approval.stop_price == pytest.approx(80.0)  # existing current_stop
+    assert approval.quantity == pytest.approx(3.0)
+    assert approval.notional == pytest.approx(300.0)
+    assert approval.risk_cash == pytest.approx(60.0)  # per-trade R (100) minus open risk (40)
+    assert approval.leverage == pytest.approx(4.0)  # inherited (F1)
+    assert approval.initial_margin == pytest.approx(75.0)  # 300 / 4
+    assert approval.constraint_bindings == ("trade_risk", "group_budget")  # order fixed (F7)
+    assert reservation.group_id == "reserve-scenario-1"
+    assert reservation.allocation_frac == pytest.approx(1.0)
+
+
+def test_allow_is_deterministic():
+    first = _evaluate()
+    second = _evaluate()
+    assert first.allowed and second.allowed
+    assert first.approval.approval_id == second.approval.approval_id
+    assert first.reservation.reservation_id == second.reservation.reservation_id
+    assert first.approval.quantity == second.approval.quantity
+
+
+def test_reservation_expiry_is_min_of_all_horizons():
+    edge = _edge(expires_at=NOW + timedelta(seconds=3))
+    decision = _evaluate(edge=edge)
+    assert decision.allowed
+    assert decision.reservation.expires_at == NOW + timedelta(seconds=3)
+    assert decision.approval.expires_at == NOW + timedelta(seconds=3)
+
+
+def test_short_add_is_fully_symmetric_to_long():
+    # Mirror of the LONG base: LONG worst-fill = band high 100 with stop 80 (distance 20); the
+    # SHORT mirror is worst-fill = band low 100 with stop 120 (distance 20), so add_band (100, 110).
+    long_decision = _evaluate()
+    short_decision = _evaluate(
+        intent=_intent(side=Side.SHORT, cell_key=_cell_key(side=Side.SHORT), add_band=(100.0, 110.0)),
+        position=_position(side=Side.SHORT, current_stop=120.0),
+        edge=_edge(side=Side.SHORT),
+        portfolio=_portfolio(
+            positions=(_position_risk(side=Side.SHORT, mark_price=100.0, stop_price=120.0),)
+        ),
+    )
+    assert short_decision.allowed
+    assert short_decision.approval.side is Side.SHORT
+    assert short_decision.approval.approved_entry_price == pytest.approx(100.0)  # SHORT band low
+    assert short_decision.approval.stop_price == pytest.approx(120.0)
+    # F7: notional / risk / bindings must match the LONG case exactly (side-symmetric).
+    assert short_decision.approval.notional == pytest.approx(long_decision.approval.notional)
+    assert short_decision.approval.risk_cash == pytest.approx(long_decision.approval.risk_cash)
+    assert short_decision.approval.quantity == pytest.approx(long_decision.approval.quantity)
+    assert short_decision.approval.constraint_bindings == long_decision.approval.constraint_bindings
+
+
+# ============================ deny — identity / safety =======================
+
+
+def test_kill_entries_blocks_a_risk_increasing_add():
+    decision = _evaluate(portfolio=_portfolio(kill=True))
+    assert not decision.allowed
+    assert "kill_entries" in decision.reasons
+
+
+def test_expired_intent_is_stale():
+    expired = _intent(
+        created_at=NOW - timedelta(seconds=10), expires_at=NOW - timedelta(seconds=5)
+    )
+    decision = _evaluate(intent=expired)
+    assert not decision.allowed
+    assert "intent_stale" in decision.reasons
+
+
+def test_tampered_payload_digest_is_rejected():
+    forged = replace(_intent(), payload_digest="deadbeef")
+    decision = _evaluate(intent=forged)
+    assert not decision.allowed
+    assert "manage_intent_payload_digest_mismatch" in decision.reasons
+
+
+def test_edge_cell_key_must_match_intent_cell_key():
+    decision = _evaluate(edge=_edge(regime="range"))
+    assert not decision.allowed
+    assert "edge_cell_key_mismatch" in decision.reasons
+
+
+def test_protection_debt_blocks_add():
+    decision = _evaluate(portfolio=_portfolio(protection_debt_quantity=0.1))
+    assert not decision.allowed
+    assert "protection_debt" in decision.reasons
+
+
+def test_unknown_orders_block_add():
+    decision = _evaluate(position=_position(unknown_order_count=1))
+    assert not decision.allowed
+    assert "unknown_orders" in decision.reasons
+
+
+def test_already_consumed_leg_is_idempotently_blocked():
+    decision = _evaluate(position=_position(consumed_leg_ids=("leg-2",)))
+    assert not decision.allowed
+    assert "leg_already_consumed" in decision.reasons
+
+
+def test_stale_position_version_is_blocked():
+    decision = _evaluate(position=_position(position_version=6))
+    assert not decision.allowed
+    assert "stale_position_version" in decision.reasons
+
+
+def test_unprotected_position_cannot_take_risk_increase():
+    decision = _evaluate(
+        position=_position(current_stop=None),
+        portfolio=_portfolio(positions=(_position_risk(stop_price=None),)),
+    )
+    assert not decision.allowed
+    assert "unprotected_position_add" in decision.reasons
+
+
+def test_position_identity_mismatch_is_blocked():
+    decision = _evaluate(position=_position(position_id="other-position"))
+    assert not decision.allowed
+    assert "position_identity_mismatch" in decision.reasons
+
+
+def test_position_side_mismatch_is_blocked():
+    decision = _evaluate(position=_position(side=Side.SHORT, current_stop=120.0))
+    assert not decision.allowed
+    assert "position_side_mismatch" in decision.reasons
+
+
+def test_all_denials_accumulate_not_first_only():
+    forged = replace(
+        _intent(
+            created_at=NOW - timedelta(seconds=10),
+            expires_at=NOW - timedelta(seconds=5),
+        ),
+        payload_digest="deadbeef",
+    )
+    decision = _evaluate(intent=forged, portfolio=_portfolio(kill=True))
+    assert not decision.allowed
+    assert {
+        "intent_stale",
+        "manage_intent_payload_digest_mismatch",
+        "kill_entries",
+    } <= set(decision.reasons)
+
+
+# ===================== F1 — single inherited leverage ========================
+
+
+def test_position_leverage_above_leg_safe_leverage_is_denied():
+    # A 20x position + a 20% stop: the add leg's isolated buffer only survives to ~4x, so the
+    # inherited 20x is refused rather than sized (heterogeneous-IM false-allow closed, F1).
+    decision = _evaluate(
+        position=_position(leverage=20.0),
+        portfolio=_portfolio(positions=(_position_risk(leverage=20),)),
+    )
+    assert not decision.allowed
+    assert "position_leverage_exceeds_safe" in decision.reasons
+
+
+def test_blended_liquidation_denies_even_when_add_leg_alone_passes():
+    # Existing 200 @ 100, 20x (tiny 1_000 margin), stop 90. The add leg alone clears its own
+    # tight-stop buffer, but the add *inherits* 20x (F1) so its margin is small; the blended
+    # 300-unit position at avg 97 loses 2_100 to the stop against 1_455 blended margin => breach.
+    # (With a free 1x add this would have falsely passed — the grok repro.)
+    limits = RiskLimits(
+        max_trade_risk_fraction=0.25,
+        style_base_r={"scalp": 0.005, "day": 0.25, "swing": 0.21},
+        max_portfolio_heat_fraction=0.9,
+        max_cluster_heat_fraction=0.9,
+        max_total_margin_fraction=1.0,
+        max_symbol_notional_fraction=100.0,
+        max_leverage=25,
+    )
+    decision = _evaluate(
+        intent=_intent(add_band=(90.5, 91.0)),
+        position=_position(open_quantity=200.0, entry_price=100.0, current_stop=90.0, leverage=20.0),
+        portfolio=_portfolio(
+            positions=(
+                _position_risk(quantity=200.0, entry_price=100.0, stop_price=90.0, leverage=20),
+            )
+        ),
+        limits=limits,
+    )
+    assert not decision.allowed
+    assert "liquidation_buffer_unavailable" in decision.reasons
+
+
+def test_short_blended_liquidation_denies_with_stop_ratio_above_one():
+    # SHORT mirror of the blended breach: stop 110 above the 103 blended average => stop/avg > 1.
+    limits = RiskLimits(
+        max_trade_risk_fraction=0.25,
+        style_base_r={"scalp": 0.005, "day": 0.25, "swing": 0.21},
+        max_portfolio_heat_fraction=0.9,
+        max_cluster_heat_fraction=0.9,
+        max_total_margin_fraction=1.0,
+        max_symbol_notional_fraction=100.0,
+        max_leverage=25,
+    )
+    decision = _evaluate(
+        intent=_intent(
+            side=Side.SHORT, cell_key=_cell_key(side=Side.SHORT), add_band=(109.0, 109.5)
+        ),
+        position=_position(
+            side=Side.SHORT, open_quantity=200.0, entry_price=100.0, current_stop=110.0, leverage=20.0
+        ),
+        edge=_edge(side=Side.SHORT),
+        portfolio=_portfolio(
+            positions=(
+                _position_risk(
+                    side=Side.SHORT,
+                    quantity=200.0,
+                    entry_price=100.0,
+                    mark_price=100.0,
+                    stop_price=110.0,
+                    leverage=20,
+                ),
+            )
+        ),
+        limits=limits,
+    )
+    assert not decision.allowed
+    assert "liquidation_buffer_unavailable" in decision.reasons
+
+
+# ===================== F2 — worst-fill sizing ================================
+
+
+def test_worst_fill_price_not_midpoint_anchors_the_add():
+    # add_band (90, 100): midpoint would be 95, worst-fill LONG is 100. The approved price must
+    # reflect 100 (any actual fill <= 100 then has risk <= budget).
+    decision = _evaluate()
+    assert decision.allowed
+    assert decision.approval.approved_entry_price == pytest.approx(100.0)
+
+
+# ===================== F3 — full-band stop clearance =========================
+
+
+def test_stop_inside_the_band_is_rejected_even_if_midpoint_clears():
+    # stop 99.5 clears the midpoint (100) but not band low (99) — a partial-band fill would
+    # enter already past invalidation, so the whole band must clear the stop.
+    decision = _evaluate(
+        intent=_intent(add_band=(99.0, 101.0)),
+        position=_position(current_stop=99.5),
+        portfolio=_portfolio(positions=(_position_risk(stop_price=99.5),)),
+    )
+    assert not decision.allowed
+    assert "add_band_crosses_stop" in decision.reasons
+
+
+# ===================== F4 — blended owns one per-trade R =====================
+
+
+def test_open_risk_at_or_above_the_per_trade_budget_denies_no_addable():
+    # existing open risk = 20 * |100-95| = 100 == per-trade R (10_000 * 0.01), so the blended
+    # position already owns the full budget: no room to add.
+    decision = _evaluate(
+        intent=_intent(add_band=(96.0, 100.0)),
+        position=_position(open_quantity=20.0, current_stop=95.0),
+        portfolio=_portfolio(
+            positions=(_position_risk(quantity=20.0, stop_price=95.0),)
+        ),
+    )
+    assert not decision.allowed
+    assert "no_addable_quantity" in decision.reasons
+
+
+def test_existing_symbol_exposure_shrinks_add_to_remaining_symbol_cap():
+    # symbol cap = equity * 0.25 = 2_500; existing 20 @ 100 = 2_000 open notional => 500 room.
+    # (tight 99 stop keeps open risk small so the symbol cap, not F4, is the binding constraint.)
+    decision = _evaluate(
+        intent=_intent(add_band=(99.5, 100.0)),
+        position=_position(open_quantity=20.0, current_stop=99.0),
+        portfolio=_portfolio(positions=(_position_risk(quantity=20.0, stop_price=99.0),)),
+        limits=RiskLimits(max_symbol_notional_fraction=0.25),
+    )
+    assert decision.allowed
+    assert decision.approval.notional == pytest.approx(500.0)
+    assert "symbol_notional" in decision.approval.constraint_bindings
+
+
+def test_full_symbol_cap_denies_no_addable_even_though_add_alone_would_pass():
+    decision = _evaluate(
+        intent=_intent(add_band=(99.5, 100.0)),
+        position=_position(open_quantity=20.0, current_stop=99.0),
+        portfolio=_portfolio(positions=(_position_risk(quantity=20.0, stop_price=99.0),)),
+        limits=RiskLimits(max_symbol_notional_fraction=0.20),
+    )
+    assert not decision.allowed
+    assert "no_addable_quantity" in decision.reasons
+
+
+# ===================== F5 — context <-> portfolio match ======================
+
+
+def test_phantom_position_context_is_fail_closed():
+    decision = _evaluate(portfolio=_portfolio(positions=()))
+    assert not decision.allowed
+    assert "position_context_mismatch" in decision.reasons
+
+
+def test_open_quantity_mismatch_is_fail_closed():
+    decision = _evaluate(
+        position=_position(open_quantity=5.0),
+        portfolio=_portfolio(positions=(_position_risk(quantity=1.0),)),
+    )
+    assert not decision.allowed
+    assert "position_context_mismatch" in decision.reasons
+
+
+def test_leverage_mismatch_between_context_and_portfolio_is_fail_closed():
+    decision = _evaluate(
+        position=_position(leverage=8.0),
+        portfolio=_portfolio(positions=(_position_risk(leverage=4),)),
+    )
+    assert not decision.allowed
+    assert "position_context_mismatch" in decision.reasons
+
+
+# ===================== F6 — digest producer SSOT =============================
+
+
+def _real_intent(*, decision_id_wrap=lambda value: value):
+    fact = SituationFact(
+        situation=Situation.PLANNED_LADDER_READY,
+        observed_at=NOW,
+        evidence_refs=("evidence:planned_ladder_ready",),
+    )
+    decision = resolve_manage_action(
+        "position-1",
+        "frame-1",
+        7,
+        (fact,),
+        proposed_geometry=ProposedGeometry(add_band=(90.0, 100.0)),
+    )
+    decision = replace(decision, decision_id=decision_id_wrap(decision.decision_id))
+    snapshot = PositionSnapshot(
+        position_id="position-1",
+        position_version=7,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        entry_price=100.0,
+        open_quantity=2.0,
+        scenario_id="scenario-1",
+        current_stop=80.0,
+    )
+    frame = ManageFrame(
+        frame_id="frame-1",
+        observed_at=NOW,
+        mark_price=100.0,
+        kill_exit_required=False,
+        protected_quantity=0.0,
+        position=snapshot,
+    )
+    return build_add_intent(
+        decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+    )
+
+
+def test_real_build_add_intent_digest_is_accepted_by_the_evaluator():
+    result = _evaluate(intent=_real_intent())
+    assert "manage_intent_payload_digest_mismatch" not in result.reasons
+    assert result.allowed
+
+
+def test_whitespace_decision_id_does_not_drift_the_digest():
+    # Producer/verifier share one canonical payload built from the *normalized* intent (F6), so a
+    # raw decision_id carrying whitespace no longer hashes differently from the stripped verifier.
+    result = _evaluate(intent=_real_intent(decision_id_wrap=lambda value: f"  {value}  "))
+    assert "manage_intent_payload_digest_mismatch" not in result.reasons
+    assert result.allowed

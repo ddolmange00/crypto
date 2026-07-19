@@ -48,10 +48,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Optional, Tuple, Union
+from typing import Mapping, Optional, Tuple, Union
 
 from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
 from auto_trade.manage.models import DownstreamRoute, ManageAction, ManageDecision
@@ -232,6 +232,46 @@ class ManageIntent:
             raise ValueError("intent must expire after creation")
 
 
+# Sentinel digest for the pre-hash ManageIntent build below (must pass the non-empty field
+# guard). The real digest is stamped over the *normalized* intent immediately after (F6).
+_PENDING_DIGEST = "pending"
+
+
+def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]:
+    """The single canonical hashing payload for a ManageIntent (F6 SSOT).
+
+    Built from the intent's *already-normalized* fields, so the producer (:func:`build_add_intent`)
+    and 06's verifier (``risk.management.expected_manage_intent_payload_digest``) hash byte-for-byte
+    the same bytes — a raw-vs-``_text``-stripped ``decision_id`` (or any other stripped identity)
+    can no longer drift into a spurious digest-mismatch deny. Mirrors entry's canonical-payload
+    discipline. Consumers must not hand-copy this dict.
+    """
+    return {
+        "decision_id": intent.decision_id,
+        "idempotency_key": intent.idempotency_key,
+        "position_id": intent.position_id,
+        "position_version": intent.position_version,
+        "scenario_id": intent.scenario_id,
+        "leg_id": intent.leg_id,
+        "symbol": intent.symbol,
+        "side": intent.side.value,
+        "cell_key": {
+            "strategy_id": intent.cell_key.strategy_id,
+            "regime": intent.cell_key.regime,
+            "side": intent.cell_key.side.value,
+            "style": intent.cell_key.style,
+        },
+        "add_band": [intent.add_band[0], intent.add_band[1]],
+        "created_at": intent.created_at.isoformat(),
+        "expires_at": intent.expires_at.isoformat(),
+    }
+
+
+def manage_intent_payload_digest(intent: "ManageIntent") -> str:
+    """Deterministic sha256 over the canonical (normalized) ManageIntent payload."""
+    return _digest(canonical_add_intent_payload(intent))
+
+
 def build_add_intent(
     decision: ManageDecision,
     frame: ManageFrame,
@@ -244,7 +284,9 @@ def build_add_intent(
     """Assemble the risk-increasing ManageIntent for an ADD_PARTIAL decision.
 
     Raises ``ValueError`` on a non-RISK_INCREASE route, a non-ADD action, a missing
-    ``proposed_geometry.add_band`` (the single band source, F8), or a cell_key/side mismatch.
+    ``proposed_geometry.add_band`` (the single band source, F8), or a cell_key/side mismatch. The
+    intent is constructed first (so every identity field is normalized) and its digest is then
+    stamped from :func:`manage_intent_payload_digest` — the same SSOT 06 recomputes with (F6).
     """
     _require_route(decision, DownstreamRoute.RISK_INCREASE)
     if decision.action is not ManageAction.ADD_PARTIAL:
@@ -262,28 +304,9 @@ def build_add_intent(
     manage_intent_id = (
         f"mngi-{_sha24('|'.join((position.position_id, leg_id, decision.idempotency_key)))}"
     )
-    payload = {
-        "decision_id": decision.decision_id,
-        "idempotency_key": decision.idempotency_key,
-        "position_id": position.position_id,
-        "position_version": position.position_version,
-        "scenario_id": position.scenario_id,
-        "leg_id": leg_id,
-        "symbol": position.symbol,
-        "side": position.side.value,
-        "cell_key": {
-            "strategy_id": cell_key.strategy_id,
-            "regime": cell_key.regime,
-            "side": cell_key.side.value,
-            "style": cell_key.style,
-        },
-        "add_band": [low, high],
-        "created_at": created_at.isoformat(),
-        "expires_at": expires_at.isoformat(),
-    }
-    return ManageIntent(
+    intent = ManageIntent(
         manage_intent_id=manage_intent_id,
-        payload_digest=_digest(payload),
+        payload_digest=_PENDING_DIGEST,
         decision_id=decision.decision_id,
         idempotency_key=decision.idempotency_key,
         position_id=position.position_id,
@@ -297,6 +320,7 @@ def build_add_intent(
         created_at=created_at,
         expires_at=expires_at,
     )
+    return replace(intent, payload_digest=manage_intent_payload_digest(intent))
 
 
 # ===================== REDUCE / PROTECT lane (RISK_REDUCE) ====================
@@ -734,6 +758,8 @@ __all__ = [
     "SupersedeScope",
     "TightenDirective",
     "build_add_intent",
+    "canonical_add_intent_payload",
+    "manage_intent_payload_digest",
     "build_flatten_directive",
     "build_protect_or_exit_directive",
     "build_rearm_directive",

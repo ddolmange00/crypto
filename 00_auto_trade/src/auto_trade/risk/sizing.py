@@ -1,0 +1,296 @@
+"""Shared deterministic min-combine sizing core for risk-increasing legs.
+
+Both the entry evaluator (:mod:`auto_trade.risk.engine`) and the management/add evaluator
+(:mod:`auto_trade.risk.management`) size a risk-increasing leg the same way: an edge-tiered
+per-trade risk target min-combined against every *remaining* budget (group risk / portfolio
+heat / cluster heat / same-symbol notional / venue bracket / execution depth / edge capacity)
+and finally the isolated-margin liquidation buffer folded into a margin capacity. This module
+owns that resolution so the two evaluators cannot drift on the subtle float-exact
+leverage/margin arithmetic (the entry test suite is the byte-for-byte regression witness).
+
+Pure — no I/O, no order/broker surface. The caller assembles the geometry, resolves the
+identity/eligibility denials, computes the ``HeatBudget`` once, and then hands the shared
+context here; the caller owns building the reservation/approval from the result.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Optional, Tuple, Union
+
+from auto_trade.risk.edge_policy import edge_sizing
+from auto_trade.risk.heat import HeatBudget
+from auto_trade.risk.models import (
+    PortfolioRiskSnapshot,
+    ReservationState,
+    RiskLimits,
+    VenueBracket,
+)
+from auto_trade.risk.liquidation import isolated_stop_leverage_cap
+from auto_trade.risk.units import (
+    RiskGeometry,
+    quantity_from_risk,
+    risk_from_quantity,
+)
+from auto_trade.scenario.edge import EdgeEstimate
+from auto_trade.scenario.feasibility import ExecutionFeasibility
+
+# Reservation states that still consume live risk/margin budget (a released or consumed
+# reservation frees its capacity). Single source shared by both evaluators' deny phase.
+ACTIVE_RESERVATION_STATES = frozenset(
+    {
+        ReservationState.RESERVED,
+        ReservationState.PARTIALLY_CONSUMED,
+        ReservationState.RELEASE_PENDING,
+        ReservationState.UNKNOWN_RECONCILE,
+    }
+)
+
+
+@dataclass(frozen=True)
+class ResolvedSizing:
+    """The float-exact output of the shared min-combine, ready to build a reservation."""
+
+    quantity: float
+    notional: float
+    risk_cash: float
+    leverage: float
+    initial_margin: float
+    bindings: Tuple[str, ...]
+    arming_state: str
+    group_risk_cap_cash: float
+    portfolio_risk_cap_cash: float
+    cluster_risk_cap_cash: float
+    portfolio_margin_cap_cash: float
+
+
+def resolve_leg_sizing(
+    *,
+    geometry: RiskGeometry,
+    symbol: str,
+    allocation_frac: float,
+    reservation_group_id: str,
+    candidate_cluster: str,
+    edge: EdgeEstimate,
+    feasibility: ExecutionFeasibility,
+    portfolio: PortfolioRiskSnapshot,
+    bracket: VenueBracket,
+    limits: RiskLimits,
+    heat: HeatBudget,
+    capacity_exhausted_reason: str,
+    zero_capacity_reason: Optional[str] = None,
+    existing_leg_risk_cash: float = 0.0,
+    forced_leverage: Optional[float] = None,
+) -> Union[ResolvedSizing, str]:
+    """Min-combine an edge target against every remaining budget + liquidation buffer.
+
+    Returns a :class:`ResolvedSizing` on success or a denial-reason ``str``. ``allocation_frac``
+    is the leg's share of the per-trade risk (1.0 for an ADD, which carries no leg split).
+    ``zero_capacity_reason`` — when provided — short-circuits to that reason if the pre-margin
+    remaining capacity is already zero (a follow-on add whose blended exposure fills a cap),
+    leaving the entry caller (``None``) byte-identical.
+
+    ``existing_leg_risk_cash`` (F4) nets the position's already-open risk out of the per-trade
+    *and* group R budget so the *blended* position owns one per-trade R (Goal.md §4.3 "blended
+    전체 재승인"); as a trail/BE shrinks the open risk, add budget frees again (Turtle sequencing).
+    ``forced_leverage`` (F1) pins the leg to the position's inherited isolated leverage instead of
+    freely choosing one: a ``forced_leverage`` above the leg's safe leverage denies
+    ``position_leverage_exceeds_safe`` (conservative), and the add margin becomes
+    ``notional / forced_leverage`` (a smaller margin than a freely-chosen low leverage — the
+    false-allow the blended buffer re-check then catches). Entry passes neither (0.0 / None) and
+    stays byte-identical.
+    """
+    sizing = edge_sizing(edge, limits)
+    risk_fraction = sizing.risk_fraction
+    if risk_fraction <= 0:
+        return "edge_not_selectable"
+
+    group_risk_cap_cash = portfolio.equity * risk_fraction
+    if existing_leg_risk_cash > 0:
+        # ADD path (F4): the blended position owns one per-trade R; net the open risk out.
+        trade_risk_budget_cash = (
+            portfolio.equity * risk_fraction * allocation_frac - existing_leg_risk_cash
+        )
+        if trade_risk_budget_cash > 0:
+            _, target_notional = quantity_from_risk(
+                equity=portfolio.equity,
+                risk_fraction=trade_risk_budget_cash / portfolio.equity,
+                geometry=geometry,
+            )
+        else:
+            target_notional = 0.0
+    else:
+        _, target_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=risk_fraction * allocation_frac,
+            geometry=geometry,
+        )
+    existing_group_risk_cash = (
+        sum(
+            reservation.risk_cash
+            for reservation in portfolio.reservations
+            if reservation.group_id == reservation_group_id
+            and reservation.state in ACTIVE_RESERVATION_STATES
+        )
+        + existing_leg_risk_cash
+    )
+    remaining_group_risk_cash = max(0.0, group_risk_cap_cash - existing_group_risk_cash)
+    position_risk_cash = sum(position.risk_cash or 0.0 for position in portfolio.positions)
+    position_margin_cash = sum(position.initial_margin for position in portfolio.positions)
+    position_cluster_risk_cash = sum(
+        position.risk_cash or 0.0
+        for position in portfolio.positions
+        if position.correlation_cluster == candidate_cluster
+    )
+    portfolio_reservation_cap_cash = max(
+        0.0,
+        portfolio.equity * limits.max_portfolio_heat_fraction - position_risk_cash,
+    )
+    cluster_reservation_cap_cash = max(
+        0.0,
+        portfolio.equity * limits.max_cluster_heat_fraction - position_cluster_risk_cash,
+    )
+    portfolio_margin_reservation_cap_cash = max(
+        0.0,
+        min(
+            portfolio.available_balance,
+            portfolio.equity * limits.max_total_margin_fraction - position_margin_cash,
+        ),
+    )
+    remaining_heat_cash = heat.portfolio_remaining_cash
+    remaining_margin_cash = max(
+        0.0,
+        min(
+            portfolio.available_balance,
+            portfolio.equity * limits.max_total_margin_fraction
+            - heat.initial_margin_cash,
+        ),
+    )
+    remaining_cluster_cash = heat.cluster_remaining_cash[candidate_cluster]
+    if remaining_group_risk_cash > 0:
+        _, remaining_group_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=remaining_group_risk_cash / portfolio.equity,
+            geometry=geometry,
+        )
+    else:
+        remaining_group_notional = 0.0
+    if remaining_heat_cash > 0:
+        _, remaining_heat_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=remaining_heat_cash / portfolio.equity,
+            geometry=geometry,
+        )
+    else:
+        remaining_heat_notional = 0.0
+    if remaining_cluster_cash > 0:
+        _, remaining_cluster_notional = quantity_from_risk(
+            equity=portfolio.equity,
+            risk_fraction=remaining_cluster_cash / portfolio.equity,
+            geometry=geometry,
+        )
+    else:
+        remaining_cluster_notional = 0.0
+    active_same_symbol_notional = sum(
+        position.quantity * position.mark_price
+        for position in portfolio.positions
+        if position.symbol == symbol
+    ) + sum(
+        reservation.notional
+        for reservation in portfolio.reservations
+        if reservation.symbol == symbol
+        and reservation.state in ACTIVE_RESERVATION_STATES
+    )
+    remaining_symbol_notional = max(
+        0.0,
+        portfolio.equity * limits.max_symbol_notional_fraction
+        - active_same_symbol_notional,
+    )
+    candidates = {
+        "trade_risk": target_notional,
+        "group_budget": remaining_group_notional,
+        "execution_capacity": feasibility.capacity_notional,
+        "portfolio_heat": remaining_heat_notional,
+        "cluster_heat": remaining_cluster_notional,
+        "symbol_notional": remaining_symbol_notional,
+        "venue_bracket": max(0.0, bracket.max_notional - active_same_symbol_notional),
+    }
+    if edge.graduated:
+        candidates["edge_capacity"] = edge.capacity_notional
+    non_margin_notional_cap = min(candidates.values())
+    if zero_capacity_reason is not None and non_margin_notional_cap <= 0:
+        return zero_capacity_reason
+    safe_leverage = isolated_stop_leverage_cap(
+        geometry=geometry,
+        bracket=bracket,
+        max_leverage=limits.max_leverage,
+        notional_cap=non_margin_notional_cap,
+        available_margin_cash=remaining_margin_cash,
+        liquidation_buffer_fraction=limits.liquidation_buffer_fraction,
+    )
+    if safe_leverage < 1:
+        return "liquidation_buffer_unavailable"
+    if forced_leverage is not None:
+        # ADD path (F1): the leg inherits the position's single isolated leverage. A pinned
+        # leverage above the leg's safe leverage cannot keep the buffer -> deny (conservative).
+        if forced_leverage > safe_leverage and not math.isclose(
+            forced_leverage, safe_leverage, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            return "position_leverage_exceeds_safe"
+        candidates["margin_capacity"] = remaining_margin_cash * forced_leverage
+    else:
+        candidates["margin_capacity"] = remaining_margin_cash * safe_leverage
+    allowed_notional = min(candidates.values())
+    if not math.isfinite(allowed_notional) or allowed_notional <= 0:
+        return capacity_exhausted_reason
+    bindings = tuple(
+        name
+        for name, value in candidates.items()
+        if math.isclose(value, allowed_notional, rel_tol=1e-9, abs_tol=1e-12)
+    )
+    allowed_risk_fraction = (
+        allowed_notional * geometry.stop_fraction / portfolio.equity
+    )
+    quantity, allowed_notional = quantity_from_risk(
+        equity=portfolio.equity,
+        risk_fraction=allowed_risk_fraction,
+        geometry=geometry,
+    )
+    risk_cash = risk_from_quantity(quantity, geometry)
+    margin_basis = remaining_margin_cash
+    if margin_basis <= 0:
+        return "margin_capacity_exhausted"
+    if forced_leverage is not None:
+        # Leverage is fixed to the position's; margin_capacity already capped allowed_notional at
+        # remaining_margin * forced_leverage, so initial_margin <= remaining_margin_cash holds.
+        leverage: float = forced_leverage
+        initial_margin = allowed_notional / forced_leverage
+    else:
+        raw_leverage = allowed_notional / margin_basis
+        if math.isclose(raw_leverage, round(raw_leverage), rel_tol=1e-12, abs_tol=1e-12):
+            raw_leverage = float(round(raw_leverage))
+        if raw_leverage > safe_leverage and not math.isclose(
+            raw_leverage, safe_leverage, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            return "liquidation_buffer_unavailable"
+        leverage = max(1, min(safe_leverage, math.ceil(raw_leverage)))
+        if leverage > safe_leverage:
+            return "liquidation_buffer_unavailable"
+        initial_margin = allowed_notional / leverage
+    return ResolvedSizing(
+        quantity=quantity,
+        notional=allowed_notional,
+        risk_cash=risk_cash,
+        leverage=leverage,
+        initial_margin=initial_margin,
+        bindings=bindings,
+        arming_state=sizing.arming_state,
+        group_risk_cap_cash=group_risk_cap_cash,
+        portfolio_risk_cap_cash=portfolio_reservation_cap_cash,
+        cluster_risk_cap_cash=cluster_reservation_cap_cash,
+        portfolio_margin_cap_cash=portfolio_margin_reservation_cap_cash,
+    )
+
+
+__all__ = ["ACTIVE_RESERVATION_STATES", "ResolvedSizing", "resolve_leg_sizing"]

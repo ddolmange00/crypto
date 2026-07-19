@@ -161,6 +161,70 @@ class PositionRisk:
         return self.quantity * self.mark_price / self.leverage
 
 
+@dataclass(frozen=True)
+class OpenPositionContext:
+    """Risk-owned facts of the live position a management ADD would grow (42g input).
+
+    A deliberately distinct type from 08's ``manage.ports.PositionSnapshot``: 06 keeps its
+    add-evaluation contract explicit and imports no manage tick-frame model (08 carries
+    liquidation-guard / TP1 / scenario-deadline geometry 06 never reads, and lacks the
+    ``consumed_leg_ids`` / ``unknown_order_count`` 06 needs). risk already depends one-way on
+    ``manage.intent`` for the ``ManageIntent`` contract type; owning this record keeps that the
+    *only* manage import and rules out a manage->risk import cycle. Frozen and validated so a
+    malformed position fails at the risk boundary, never deep in sizing.
+
+    ``current_stop`` is ``None`` when the position carries no live protective stop; the
+    evaluator then denies the risk increase (a risk increase on an unprotected position is
+    forbidden, Goal.md §4.2). ``consumed_leg_ids`` are the add legs already filled for this
+    position (idempotency), and ``unknown_order_count`` is the number of unreconciled orders
+    (any > 0 blocks a risk increase, Goal.md §4.3-4). ``leverage`` is the position's single
+    isolated leverage — an ADD *inherits* it (isolated margin has one leverage per symbol), so
+    it caps the blended margin the buffer re-check sees (F1); false-allow from summing an add's
+    own free leverage onto the position is why this must be carried, not chosen.
+    """
+
+    position_id: str
+    position_version: int
+    symbol: str
+    side: Side
+    open_quantity: float
+    entry_price: float
+    current_stop: Optional[float]
+    leverage: float
+    consumed_leg_ids: Tuple[str, ...] = ()
+    unknown_order_count: int = 0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "position_id", _text(self.position_id, "position_id"))
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be a Side")
+        if self.position_version < 0:
+            raise ValueError("position_version must be non-negative")
+        _positive(self.open_quantity, "open_quantity")
+        _positive(self.entry_price, "entry_price")
+        if isinstance(self.leverage, bool) or not isinstance(self.leverage, (int, float)):
+            raise ValueError("leverage must be numeric")
+        if not math.isfinite(self.leverage) or self.leverage < 1:
+            raise ValueError("leverage must be finite and at least 1")
+        if self.current_stop is not None:
+            _positive(self.current_stop, "current_stop")
+            if self.side is Side.LONG and self.current_stop >= self.entry_price:
+                raise ValueError("long current_stop must sit below entry")
+            if self.side is Side.SHORT and self.current_stop <= self.entry_price:
+                raise ValueError("short current_stop must sit above entry")
+        legs = tuple(_text(value, "consumed_leg_id") for value in self.consumed_leg_ids)
+        if len(set(legs)) != len(legs):
+            raise ValueError("consumed_leg_ids must be unique")
+        object.__setattr__(self, "consumed_leg_ids", legs)
+        if isinstance(self.unknown_order_count, bool) or not isinstance(
+            self.unknown_order_count, int
+        ):
+            raise ValueError("unknown_order_count must be an int")
+        if self.unknown_order_count < 0:
+            raise ValueError("unknown_order_count must be non-negative")
+
+
 class ReservationState(str, Enum):
     RESERVED = "reserved"
     PARTIALLY_CONSUMED = "partially_consumed"
@@ -478,6 +542,7 @@ class RiskDecision:
 
 
 __all__ = [
+    "OpenPositionContext",
     "PortfolioRiskSnapshot",
     "PositionRisk",
     "ReservationState",

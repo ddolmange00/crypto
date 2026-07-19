@@ -162,8 +162,8 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 ### R4'' management 경로 신설 (구조확정 2 — grep 0, lead 확인)
 
-- [ ] `evaluate_management_intent`(불타기/add) 신설 — entry와 동일 min-combine·reservation, 단 blended entry/잔여 qty/bracket 재평가. `execute/models.py:234` position-bound 관리승인 계약 충족.
-- [ ] reduce-only carve-out: kill/protection_debt 중에도 보호 reduce-only는 항상 승인(07 §X5c와 쌍).
+- [x] `evaluate_management_intent` 신설 (42g 2026-07-19): `risk/management.py` — entry min-combine 골격을 `risk/sizing.py`로 추출 공유(entry bit-불변, 2렌즈 교차 확정) + blended 재평가 5불변식: ①단일 레버리지(add=position.leverage 상속·pin, 이질 IM 합산 false-allow 봉합) ②worst-fill 기준가(밴드 손실측 극단) ③밴드 전체 stop 클리어런스 ④blended risk가 per-trade R 소유(기존 open risk 차감 — 트레일로 risk 줄면 add 예산 자연 해제=Turtle 시퀀싱 회계) ⑤context↔portfolio 정합 게이트(팬텀 fail-closed). digest SSOT=manage/intent.py canonical 단일화. 2렌즈(grok+quant) S1 5 봉합·S0=0. 소비 배선=08 42h.
+- [x] reduce-only carve-out: kill/protection_debt 중에도 보호 reduce-only는 항상 승인 — 07 X5c action-aware claim(effect_store: PROTECT/REDUCE는 kill 검사 전면 skip)으로 이미 충족(42f flatten 포함), 06 경유 불필요(리스크-감소=08→07 보호경로, 구조확정 2).
 
 ### 부트스트랩 telemetry (채택-lite)
 

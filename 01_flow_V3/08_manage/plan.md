@@ -151,8 +151,9 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
 - [ ] M6 secondary/reverse
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence schema, hard-priority precedence,
   no-retreat/distance/action/fraction clamps 구현; prompt adapter·journal·06 intent routing 잔여)
-- [ ] M8 06/07 integration
-- [ ] M9 attribution/replay
+- [~] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
+  entry bit-불변 추출, 상세 06_risk/plan §R4''. 잔여 = 42h service+manage tick 배선)
+- [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
 - [ ] legacy migration/delete
 
@@ -205,7 +206,7 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [x] `ManageDecision` 확장 (42f): required_downstream_route(ACTION_ROUTE 전수표+import fail-fast)·proposed_geometry(typed)·idempotency_key(**geometry digest 편입** — fraction 변경이 같은 approval id로 삼켜지는 07 ledger 결함 봉합)·policy_version·lifecycle before/after.
 - [x] `intent.py` 2레인 조립기 (42f): ADD→수량-free ManageIntent(cell_key 필수, 06 edge 교차검증용)→06(42g) / REDUCE→ManagementApproval 보호레인(X5b/X5c, kill 불차단). **레인 4종**: REARM 전용(same-stop 재배치 진행 — no_improvement 삼킴 봉합, no_stop_source=P0 escalation)·TIGHTEN(CAS 깔때기)·**즉시 flatten**(execute 매트릭스에 REDUCE+close_position=True 전량 신설 — 42 설계패스 판정이 X5b "full close=PROTECT" override, FULL_EXIT/EXIT_ONLY가 resting 대기주문으로 치환되던 결함 봉합)·PROTECT_OR_EXIT(stop 소스 유무 결정 분기). BracketSupersede scope(STOP_LEG_ONLY/ALL_PROTECTIVE_LEGS)로 TP 유실·이중 브래킷 타입 봉쇄. DirectiveOutcome(reason 상수)로 silent None 제거. 2렌즈(grok+quant) S1 4·S2 다수 전부 봉합, S0=0.
 - [ ] `service.py` one-tick 오케스트레이션 + broker/executor import 0 arch test.
-- [ ] ⚠️의존: 06 R4''·07 X5b/X5c 선행 — 08 단독으로 못 닫음.
+- [x] 의존 해소: 06 R4''(42g)·07 X5b/X5c(슬라이스 4~5) 완비 — 42h는 배선만 남음.
 
 ### 미확인
 conviction factor 목록·정규화식·half-life 수치 = Stage 2 실측(계약 shape만 확정). 조기컷 임계·트레일 계수 = prior+shrinkage 대상.
