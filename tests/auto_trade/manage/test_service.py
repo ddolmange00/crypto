@@ -193,6 +193,32 @@ def test_no_material_change_resolves_to_a_hold_journal_only() -> None:
     assert entry.reason == REASON_HOLD
 
 
+def _run_with_r(favorable_r, max_favorable_r):
+    return run_manage_tick(
+        _frame(_position()),
+        candles=(),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+    )
+
+
+def test_favorable_r_drives_the_lifecycle_out_of_the_degenerate_proof() -> None:
+    # 42i-a: real favorable-R now feeds the lifecycle. No R data (the pre-42i-a None-fixed input)
+    # pins an open position at the pre-proof PROOF; a sub-proof favorable_r stays PROOF; a proven
+    # favorable_r (>= proof_r 0.5) with the trend unconfirmed reduces to EXHAUSTION — a state
+    # UNREACHABLE from the old None input, so it proves the value is really wired.
+    from auto_trade.manage.lifecycle import LifecycleState
+
+    assert _run(_frame(_position())).decision.lifecycle_after is LifecycleState.PROOF
+    assert _run_with_r(0.2, 0.3).decision.lifecycle_after is LifecycleState.PROOF
+    assert _run_with_r(0.7, 0.9).decision.lifecycle_after is LifecycleState.EXHAUSTION
+
+
 def test_exchange_degraded_missing_guard_rearms_when_a_stop_source_exists() -> None:
     # No liquidation guard on an open position -> EXCHANGE_DEGRADED (P0) -> PROTECT_OR_EXIT;
     # a recorded stop exists, so it re-arms rather than flattening.

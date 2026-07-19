@@ -78,6 +78,7 @@ from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressi
 from auto_trade.infra.effect_store import (
     EffectState,
     OpenProtectedPosition,
+    PositionMarker,
     SqliteEffectStore,
 )
 from auto_trade.infra.ownership import OwnerLease
@@ -85,6 +86,7 @@ from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.intent import FlattenDirective, ReduceDirective, SupersedeScope
+from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick
@@ -101,11 +103,44 @@ _EFFECT_OUTBOX_KEY = "effect-outbox"
 _NEUTRAL_CONVICTION = Conviction(delta=0.0, n_groups=0)
 _MANAGE_FILL_MODEL = "manage-reduce-fill"
 _MANAGE_PROTECT_MODEL = "manage-protect-new"
-# F7: no live position-version tracking is wired in the read model (a single coherent frame per
-# tick is the only writer), so the stop CAS never observes a stale version. A real per-position
-# version source is deferred to 42i; the constant makes the assumption explicit, not a silent 0.
-_SINGLE_FRAME_POSITION_VERSION = 0
 _QTY_TOLERANCE = 1e-12
+
+
+def _favorable_r(
+    side: Side,
+    price: float,
+    average_entry_price: float,
+    initial_risk_cash: Optional[float],
+    initial_quantity: Optional[float],
+) -> Optional[float]:
+    """Favorable excursion as a price-based R-multiple (42i-a, standard Turtle R unit):
+
+        stop_distance = initial_risk_cash / initial_quantity   (per-unit risk at entry)
+        favorable_r   = sign · (price − avg_entry) / stop_distance
+
+    ``sign`` is +1 for a LONG, −1 for a SHORT, so a favorable move is positive for both sides.
+    The denominator is the ORIGINAL entry's per-unit risk (immutable), so R is QUANTITY-INDEPENDENT
+    — a partial reduce (which drops open quantity but not ``avg_entry``) leaves R unchanged, and an
+    ADD moves ``avg_entry`` (a meaningful blended-basis change) without doubling R. Whether the
+    denominator should be re-based to the post-ADD blended risk is deferred to 42i-f (an ADD re-arm
+    that re-parents the position to a blended approval may resolve it naturally). Returns ``None``
+    (conservative abstain) when the risk denominator is unavailable/non-positive.
+    """
+    if (
+        initial_risk_cash is None
+        or initial_risk_cash <= 0
+        or initial_quantity is None
+        or initial_quantity <= 0
+    ):
+        return None
+    stop_distance = initial_risk_cash / initial_quantity
+    if not math.isfinite(stop_distance) or stop_distance <= 0:
+        return None
+    sign = 1.0 if side is Side.LONG else -1.0
+    value = sign * (price - average_entry_price) / stop_distance
+    if not math.isfinite(value):
+        return None
+    return value
 
 
 class DepthSource(Protocol):
@@ -283,6 +318,11 @@ class ManageExecutionPipeline:
         mark = self._mark(snapshot)
         if mark is None:
             return _HOLD  # mark not valid — cannot classify safely
+        # Persist the coherent mark into THIS position's durable favorable high-water mark (42i-a
+        # MFE ledger), scoped by position_id, BEFORE frame assembly so a peak reached this tick
+        # survives a later lower mark (and never bleeds into a co-symbol position).
+        self._effect_store.note_position_mark(self._position_id(position), mark)
+        favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
         frame = self._assemble_frame(position, snapshot, mark, scenarios, now)
         plan = run_manage_tick(
             frame,
@@ -292,6 +332,8 @@ class ManageExecutionPipeline:
             config=self._payoff_config,
             now=now,
             directive_ttl_sec=self._protection_expiry.total_seconds(),
+            favorable_r=favorable_r,
+            max_favorable_r=max_favorable_r,
         )
         for entry in plan.journal_entries:
             logger.info(
@@ -303,6 +345,31 @@ class ManageExecutionPipeline:
                 entry.reason,
             )
         return self._execute_plan(plan, position, mark, lease, now)
+
+    def _favorable_r_pair(
+        self, position: OpenProtectedPosition, mark: float
+    ) -> Tuple[Optional[float], Optional[float]]:
+        """(favorable_r at the mark, max_favorable_r at the peak) — 42i-a lifecycle inputs.
+
+        Both use the price-based R unit (quantity-independent, partial-invariant). The effective
+        peak for this tick folds the current mark into the durable peak (the same monotonic value
+        ``note_position_mark`` just persisted), so ``max_favorable_r`` is never below
+        ``favorable_r``. Both are ``None`` when the risk denominator is unavailable.
+        """
+        side = position.position_side
+        entry = position.average_entry_price
+        risk = position.initial_risk_cash
+        qty0 = position.initial_quantity
+        favorable_r = _favorable_r(side, mark, entry, risk, qty0)
+        peak = position.peak_favorable_price
+        if peak is None:
+            effective_peak = mark
+        elif side is Side.LONG:
+            effective_peak = max(peak, mark)
+        else:
+            effective_peak = min(peak, mark)
+        max_favorable_r = _favorable_r(side, effective_peak, entry, risk, qty0)
+        return favorable_r, max_favorable_r
 
     def _execute_plan(
         self,
@@ -329,7 +396,14 @@ class ManageExecutionPipeline:
             return _Outcome(flattened=True)
 
         if isinstance(directive, ReduceDirective):
-            result = self._market_reduce(plan, directive.approval, position, mark, lease, now)
+            # A TP1 partial banks the tp1_consumed marker ATOMICALLY with the reduce fill (42i-a
+            # repeated-TP1 fix) — committed only on a full fill, so the next tick's frame suppresses
+            # the target. Gated on TP1_REACHED so a future non-TP1 partial never falsely suppresses
+            # TP1. The atomic commit closes the crash window a separate marker-commit would leave.
+            tp1_partial = plan.decision.situation is Situation.TP1_REACHED
+            result = self._market_reduce(
+                plan, directive.approval, position, mark, lease, now, tp1_partial=tp1_partial
+            )
             if result == "denied":
                 return _HOLD
             if result == "partial":
@@ -364,6 +438,7 @@ class ManageExecutionPipeline:
         current_stop = self._stop_price(position)
         guard = self._liquidation_guard(position, side, now)
         invalidation_price = take_profit_1 = scenario_expiry = None
+        time_budget_deadline = None
         stored = scenarios.get(position.scenario_id)
         if stored is not None:
             candidate = stored.candidate
@@ -375,12 +450,25 @@ class ManageExecutionPipeline:
             target = candidate.payoff.targets[0].band.reference
             gain_side = target > entry if side is Side.LONG else target < entry
             take_profit_1 = target if gain_side else None
+            # 42i-a repeated-TP1 fix: once a TP1 partial has banked (durable marker), suppress the
+            # target so the classifier abstains — no re-partial each tick (the classifier is
+            # unmodified; the frame owns the suppression).
+            if position.tp1_consumed:
+                take_profit_1 = None
+            # 42i-b time budget: the EARLIEST entry-fill instant + the scenario's
+            # max_holding_seconds. Anchored on ``first_fill_at`` (not the projection's LAST
+            # observation, which a multi-fill entry would drift later = a fail-open budget); a
+            # missing first-fill instant leaves the deadline unset (classifier abstains).
+            if position.first_fill_at is not None:
+                time_budget_deadline = position.first_fill_at + timedelta(
+                    seconds=candidate.payoff.max_holding_seconds
+                )
         position_id = (
             f"{position.scenario_id}:{position.leg_id}:{position.symbol}:{side.value}"
         )
         snap = PositionSnapshot(
             position_id=position_id,
-            position_version=_SINGLE_FRAME_POSITION_VERSION,
+            position_version=position.position_version,
             symbol=position.symbol,
             side=side,
             entry_price=entry,
@@ -392,7 +480,7 @@ class ManageExecutionPipeline:
             take_profit_1=take_profit_1,
             invalidation_price=invalidation_price,
             scenario_expiry=scenario_expiry,
-            time_budget_deadline=None,
+            time_budget_deadline=time_budget_deadline,
         )
         return ManageFrame(
             frame_id=f"manage:{snapshot.frame_id}:{position_id}",
@@ -501,6 +589,8 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        tp1_partial: bool = False,
     ) -> str:
         """Prepare + claim + fill a market REDUCE. Returns ``"full"`` / ``"partial"`` / ``"denied"``.
 
@@ -508,7 +598,8 @@ class ManageExecutionPipeline:
         (the rebuilt order's clock cannot be reproduced to re-claim); a crash-resume drives off
         the durable projection alone. A committed fill is reused, never re-simulated, so a re-run
         never double-reduces. The claim enforces the residual bound on the fresh path; the effect
-        store's fill-time full-equality guard bounds any resume fill.
+        store's fill-time full-equality guard bounds any resume fill. ``tp1_partial`` banks the
+        tp1_consumed marker atomically with a fully-filled reduce (repeated-TP1 suppression).
         """
         reduce_coid = f"mng-reduce:{plan.decision.idempotency_key}"
         outbox = self._effect_store.outbox_state(reduce_coid)
@@ -532,7 +623,13 @@ class ManageExecutionPipeline:
         projection = self._effect_store.read_projection(reduce_coid)
         if projection.status is ExecutionStatus.PREPARED:
             self._fill_reduce(
-                reduce_coid, projection.requested_quantity, position, mark, lease, now
+                reduce_coid,
+                projection.requested_quantity,
+                position,
+                mark,
+                lease,
+                now,
+                tp1_partial=tp1_partial,
             )
             projection = self._effect_store.read_projection(reduce_coid)
         if projection.status is ExecutionStatus.FILLED:
@@ -549,6 +646,8 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        tp1_partial: bool = False,
     ) -> None:
         close_side = Side.SHORT if position.position_side is Side.LONG else Side.LONG
         depth = self._book_source.depth(position.symbol, self._depth_limit)
@@ -564,6 +663,13 @@ class ManageExecutionPipeline:
         )
         complete = fill.unfilled_quantity <= 1e-9
         status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
+        # Bank the tp1_consumed marker IN the reduce fill's transaction (atomic) only on a full
+        # fill — a thin partial (F3) does not suppress TP1 so the remainder can retry.
+        markers = (
+            (PositionMarker(self._position_id(position), "tp1_consumed", now),)
+            if tp1_partial and complete
+            else ()
+        )
         self._effect_store.record_execution_batch(
             (
                 ExecutionEvent(
@@ -580,6 +686,7 @@ class ManageExecutionPipeline:
                 ),
             ),
             lease,
+            position_markers=markers,
         )
 
     # -- supersede + re-arm --------------------------------------------------
@@ -741,11 +848,15 @@ class ManageExecutionPipeline:
         )
         return stop_coid
 
-    def _current_open_quantity(self, position: OpenProtectedPosition) -> float:
-        position_id = (
+    @staticmethod
+    def _position_id(position: OpenProtectedPosition) -> str:
+        return (
             f"{position.scenario_id}:{position.leg_id}:{position.symbol}:"
             f"{position.position_side.value}"
         )
+
+    def _current_open_quantity(self, position: OpenProtectedPosition) -> float:
+        position_id = self._position_id(position)
         for row in self._effect_store.read_shadow_account().open_positions:
             if row.position_id == position_id:
                 return row.quantity

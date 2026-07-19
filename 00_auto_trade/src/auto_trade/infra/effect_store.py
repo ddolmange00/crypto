@@ -182,6 +182,39 @@ class ProtectiveLegFacts:
     projection: ExecutionProjection
 
 
+# Fixed kind -> position-row column table for durable position markers (42i-a). A generic marker
+# keeps the execution recorder free of any single consumer's concept: the only current kind is the
+# TP1-banked marker, but the mechanism is not TP1-specific.
+_POSITION_MARKER_COLUMNS = {"tp1_consumed": "tp1_consumed_at"}
+
+
+@dataclass(frozen=True)
+class PositionMarker:
+    """A durable position-state marker committed in the SAME transaction as its causing fill (42i-a).
+
+    ``kind`` selects the target column via :data:`_POSITION_MARKER_COLUMNS` (currently only
+    ``tp1_consumed``); the store stamps it with COALESCE so a re-run keeps the first timestamp.
+    Committing the marker WITH its fill (a ``record_execution_batch`` keyword, not a separate
+    commit) closes the crash window where a fill lands but its marker does not — a re-partial the
+    frame suppression would otherwise miss. The recorder never learns the marker's meaning (kept
+    generic), so no single consumer's concept couples every entry/exit fill.
+    """
+
+    position_id: str
+    kind: str
+    at: datetime
+
+    def __post_init__(self) -> None:
+        position_id = self.position_id.strip()
+        if not position_id:
+            raise ValueError("position marker requires a position_id")
+        if self.kind not in _POSITION_MARKER_COLUMNS:
+            raise ValueError(f"unknown position marker kind: {self.kind}")
+        if self.at.tzinfo is None or self.at.utcoffset() is None:
+            raise ValueError("position marker at must be timezone-aware")
+        object.__setattr__(self, "position_id", position_id)
+
+
 @dataclass(frozen=True)
 class OpenProtectedPosition:
     """An open shadow position plus its live protective bracket (exit-tick material).
@@ -194,6 +227,19 @@ class OpenProtectedPosition:
     isolated leverage the durable entry facts recorded. The 08 manage frame assembly (slice 42h)
     reads these to derive the isolated projected-liquidation guard (margin = open_quantity ·
     average_entry_price / entry_leverage). Exposed read-only; no write path added.
+
+    42i-a R/MFE material: ``position_version`` is the durable mutation counter the stop CAS /
+    06 stale gate compare against (a fill advances it, so a stale manage decision is rejected);
+    ``peak_favorable_price`` is the running high-water mark (LONG max / SHORT min) for the
+    max-favorable-R the lifecycle reducer consumes; ``tp1_consumed`` is the idempotent
+    TP1-banked marker that suppresses a repeated partial. ``initial_risk_cash`` /
+    ``initial_quantity`` are the ORIGINAL entry order fact's immutable risk + requested quantity
+    (their ratio is the per-unit stop distance = the quantity-independent favorable-R denominator,
+    joined here rather than duplicated on the position row). ``first_fill_at`` is the earliest
+    ENTRY-fill observation for this position (the true position-open instant, distinct from the
+    entry projection's LAST observation which a multi-fill entry drifts later — the time-budget
+    deadline anchors here). All four Optionals are ``None`` when unavailable (legacy rows / missing
+    facts) — the consumer then abstains conservatively.
     """
 
     entry_client_order_id: str
@@ -205,6 +251,12 @@ class OpenProtectedPosition:
     open_quantity: float
     average_entry_price: float
     entry_leverage: int
+    position_version: int
+    peak_favorable_price: float | None
+    tp1_consumed: bool
+    initial_risk_cash: float | None
+    initial_quantity: float | None
+    first_fill_at: datetime | None
     protective_legs: tuple[ProtectiveLegFacts, ...]
 
 
@@ -422,7 +474,10 @@ class SqliteEffectStore:
                     symbol TEXT NOT NULL,
                     side TEXT NOT NULL,
                     quantity REAL NOT NULL,
-                    average_entry_price REAL NOT NULL
+                    average_entry_price REAL NOT NULL,
+                    position_version INTEGER NOT NULL DEFAULT 0,
+                    peak_favorable_price REAL,
+                    tp1_consumed_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_fills (
                     event_id TEXT PRIMARY KEY,
@@ -620,6 +675,31 @@ class SqliteEffectStore:
                         "UPDATE shadow_account_state SET peak_sanity_max = ? "
                         "WHERE peak_sanity_max IS NULL",
                         (self._shadow_peak_sanity_max,),
+                    )
+                # 42i-a R/MFE ledger: durable per-position tracking material. Legacy rows keep the
+                # conservative defaults — version 0 (a pre-CAS position, matched only by a fresh v0
+                # frame), NULL peak (the lifecycle reducer abstains on an unknown high), NULL
+                # tp1_consumed_at (TP1 may still fire, the prior behavior — never a false suppress).
+                position_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(shadow_account_positions)"
+                    )
+                }
+                if "position_version" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions "
+                        "ADD COLUMN position_version INTEGER NOT NULL DEFAULT 0"
+                    )
+                if "peak_favorable_price" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions "
+                        "ADD COLUMN peak_favorable_price REAL"
+                    )
+                if "tp1_consumed_at" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions "
+                        "ADD COLUMN tp1_consumed_at TEXT"
                     )
                 approval_columns = {
                     row["name"]: row
@@ -1541,6 +1621,8 @@ class SqliteEffectStore:
         self,
         events: tuple[ExecutionEvent, ...],
         lease: OwnerLease,
+        *,
+        position_markers: tuple["PositionMarker", ...] = (),
     ) -> tuple[ExecutionProjection, ...]:
         normalized = tuple(events)
         if not normalized:
@@ -1549,6 +1631,9 @@ class SqliteEffectStore:
             raise ValueError("execution batch accepts ExecutionEvent values only")
         if len({event.client_order_id for event in normalized}) != len(normalized):
             raise ValueError("execution batch requires one event per client order id")
+        markers = tuple(position_markers)
+        if any(not isinstance(marker, PositionMarker) for marker in markers):
+            raise ValueError("position_markers accepts PositionMarker values only")
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -1591,6 +1676,12 @@ class SqliteEffectStore:
                 )
                 for event in normalized
             )
+            # Stamp the position markers in THIS transaction (atomic with the fills that caused
+            # them). A crash-resume replays via the early-return replay path above, where the
+            # fills already exist AND their markers already committed atomically here — so markers
+            # are never re-applied out of band.
+            for marker in markers:
+                self._apply_position_marker(connection, marker)
             connection.execute("COMMIT")
             return updated
         except Exception:
@@ -1678,7 +1769,10 @@ class SqliteEffectStore:
                        f.stop_price, f.take_profit_price, f.working_type,
                        f.scenario_id, f.leg_id, f.symbol, f.position_side,
                        sp.quantity AS open_quantity,
-                       sp.average_entry_price AS average_entry_price
+                       sp.average_entry_price AS average_entry_price,
+                       sp.position_version AS position_version,
+                       sp.peak_favorable_price AS peak_favorable_price,
+                       sp.tp1_consumed_at AS tp1_consumed_at
                 FROM execution_order_facts f
                 JOIN effect_outbox o ON o.client_order_id = f.client_order_id
                 JOIN execution_projections p ON p.client_order_id = f.client_order_id
@@ -1725,7 +1819,8 @@ class SqliteEffectStore:
                     # close against a phantom position.
                     continue
                 entry_facts = connection.execute(
-                    "SELECT leverage FROM execution_order_facts WHERE client_order_id = ?",
+                    "SELECT leverage, initial_risk_cash, order_quantity "
+                    "FROM execution_order_facts WHERE client_order_id = ?",
                     (parent_id,),
                 ).fetchone()
                 if entry_facts is None:
@@ -1733,6 +1828,34 @@ class SqliteEffectStore:
                         "protected position parent order facts are unavailable"
                     )
                 entry_leverage = int(entry_facts["leverage"])
+                # The favorable-R denominator (per-unit risk = initial_risk_cash / initial_quantity)
+                # lives ONCE on the immutable entry order fact — no dual on the position row. A
+                # legacy/pre-X4b entry left either 0/NULL, so expose None and let the favorable-R
+                # computation abstain rather than dividing by a fabricated risk.
+                risk_cash_raw = entry_facts["initial_risk_cash"]
+                initial_risk_cash = (
+                    None
+                    if risk_cash_raw is None or float(risk_cash_raw) <= 0
+                    else float(risk_cash_raw)
+                )
+                quantity_raw = entry_facts["order_quantity"]
+                initial_quantity = (
+                    None
+                    if quantity_raw is None or float(quantity_raw) <= 0
+                    else float(quantity_raw)
+                )
+                # The true position-open instant = the EARLIEST entry fill (a multi-fill entry's
+                # projection ``last_observed_at`` is the LAST fill, which would push a time-budget
+                # deadline later = fail-open). NULL only if no entry fill is journaled yet.
+                first_fill_row = connection.execute(
+                    "SELECT MIN(observed_at) AS first_fill_at FROM shadow_account_fills "
+                    "WHERE client_order_id = ? AND action = ?",
+                    (parent_id, OrderAction.ENTRY.value),
+                ).fetchone()
+                first_fill_raw = first_fill_row["first_fill_at"]
+                first_fill_at = (
+                    None if first_fill_raw is None else datetime.fromisoformat(first_fill_raw)
+                )
                 legs: list[ProtectiveLegFacts] = []
                 for row in rows:
                     leg_row = connection.execute(
@@ -1762,6 +1885,7 @@ class SqliteEffectStore:
                         )
                     )
                 first = rows[0]
+                peak_raw = first["peak_favorable_price"]
                 positions.append(
                     OpenProtectedPosition(
                         entry_client_order_id=parent_id,
@@ -1773,10 +1897,69 @@ class SqliteEffectStore:
                         open_quantity=float(first["open_quantity"]),
                         average_entry_price=float(first["average_entry_price"]),
                         entry_leverage=entry_leverage,
+                        position_version=int(first["position_version"]),
+                        peak_favorable_price=(
+                            None if peak_raw is None else float(peak_raw)
+                        ),
+                        tp1_consumed=first["tp1_consumed_at"] is not None,
+                        initial_risk_cash=initial_risk_cash,
+                        initial_quantity=initial_quantity,
+                        first_fill_at=first_fill_at,
                         protective_legs=tuple(legs),
                     )
                 )
         return tuple(positions)
+
+    def note_position_mark(self, position_id: str, mark_price: float) -> None:
+        """Fold a coherent mark into ONE position's favorable high-water mark (by position_id).
+
+        42i-a MFE tracking seam: a monotonic UPDATE (LONG max / SHORT min, read from the row's own
+        ``side``) — an adverse mark never rewinds the peak, so it is idempotent and crash-safe. It
+        is scoped to the single ``position_id`` (NOT the symbol) so co-existing same-symbol
+        positions never cross-contaminate each other's peak. An append-only OBSERVATION record kept
+        distinct from the fill ledger (no fill economics, no lease/CAS): the manage tick calls it
+        each tick with the coherent mark so a peak reached this tick survives a later lower mark. A
+        NULL peak seeds directly from the mark.
+        """
+        if not math.isfinite(mark_price) or mark_price <= 0:
+            raise ValueError("mark_price must be finite and positive")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                UPDATE shadow_account_positions
+                SET peak_favorable_price = CASE
+                    WHEN peak_favorable_price IS NULL THEN ?
+                    WHEN side = ? THEN max(peak_favorable_price, ?)
+                    ELSE min(peak_favorable_price, ?)
+                END
+                WHERE position_id = ?
+                """,
+                (mark_price, Side.LONG.value, mark_price, mark_price, position_id),
+            )
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _apply_position_marker(
+        connection: sqlite3.Connection, marker: "PositionMarker"
+    ) -> None:
+        """Stamp one durable position marker inside the caller's transaction (COALESCE idempotent).
+
+        ``kind`` maps to a fixed column (no injection — the column comes from a constant table), and
+        COALESCE keeps the first timestamp so a re-run never moves it.
+        """
+        column = _POSITION_MARKER_COLUMNS[marker.kind]
+        connection.execute(
+            f"UPDATE shadow_account_positions "
+            f"SET {column} = COALESCE({column}, ?) WHERE position_id = ?",
+            (marker.at.isoformat(), marker.position_id),
+        )
 
     def open_position_scenario_ids(self) -> frozenset[str]:
         """Scenario ids of every open (FILLED/PARTIALLY) entry position.
@@ -2658,6 +2841,20 @@ class SqliteEffectStore:
         )
         return retirement, apply_protection_event(parent, retirement)
 
+    @staticmethod
+    def _monotonic_peak(
+        existing: float | None, price: float, side: Side
+    ) -> float:
+        """Fold ``price`` into the favorable high-water mark (LONG max / SHORT min).
+
+        Monotonic and idempotent: an adverse move (a lower LONG price / higher SHORT price)
+        never rewinds the recorded peak, so re-applying any fill or mark converges. A ``None``
+        existing peak seeds directly from ``price``.
+        """
+        if existing is None:
+            return price
+        return max(existing, price) if side is Side.LONG else min(existing, price)
+
     def _record_shadow_fill(
         self,
         connection: sqlite3.Connection,
@@ -2732,17 +2929,22 @@ class SqliteEffectStore:
                 raise ValueError("initial strategy risk facts must be positive")
             initial_risk_cash = order_risk_cash * delta_quantity / order_quantity
             if position is None:
+                # First fill opens the row at version 1 (the entry fill IS the first mutation) and
+                # seeds the favorable peak from the fill price (42i-a R/MFE ledger).
                 connection.execute(
                     """
                     INSERT INTO shadow_account_positions (
-                        position_id, symbol, side, quantity, average_entry_price
-                    ) VALUES (?, ?, ?, ?, ?)
+                        position_id, symbol, side, quantity, average_entry_price,
+                        position_version, peak_favorable_price
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         position_id,
                         order["symbol"],
                         order["position_side"],
                         delta_quantity,
+                        fill_price,
+                        1,
                         fill_price,
                     ),
                 )
@@ -2753,13 +2955,20 @@ class SqliteEffectStore:
                     float(position["average_entry_price"]) * current_quantity
                     + fill_price * delta_quantity
                 ) / next_quantity
+                # An ADD advances the mutation counter (a manage decision computed before it is
+                # stale) and folds the fill price into the monotonic favorable peak.
+                next_peak = self._monotonic_peak(
+                    position["peak_favorable_price"], fill_price, Side(position["side"])
+                )
                 connection.execute(
                     """
                     UPDATE shadow_account_positions
-                    SET quantity = ?, average_entry_price = ?
+                    SET quantity = ?, average_entry_price = ?,
+                        position_version = position_version + 1,
+                        peak_favorable_price = ?
                     WHERE position_id = ?
                     """,
-                    (next_quantity, weighted_entry, position_id),
+                    (next_quantity, weighted_entry, next_peak, position_id),
                 )
         else:
             if position is None:
@@ -2835,14 +3044,28 @@ class SqliteEffectStore:
                 net_r = net_pnl / initial_risk_cash
             remaining = current_quantity - delta_quantity
             if remaining <= 1e-12:
+                # Full close: the row is retired, so no version/peak survives (a decision that
+                # targeted this position is moot once it is gone).
                 connection.execute(
                     "DELETE FROM shadow_account_positions WHERE position_id = ?",
                     (position_id,),
                 )
             else:
+                # A partial reduce advances the mutation counter (the residual is a new position
+                # state a stale manage decision must not act on) and folds the exit price into the
+                # monotonic favorable peak (a reduce at a favorable price is a real excursion).
+                next_peak = self._monotonic_peak(
+                    position["peak_favorable_price"], fill_price, position_side
+                )
                 connection.execute(
-                    "UPDATE shadow_account_positions SET quantity = ? WHERE position_id = ?",
-                    (remaining, position_id),
+                    """
+                    UPDATE shadow_account_positions
+                    SET quantity = ?,
+                        position_version = position_version + 1,
+                        peak_favorable_price = ?
+                    WHERE position_id = ?
+                    """,
+                    (remaining, next_peak, position_id),
                 )
         connection.execute(
             """

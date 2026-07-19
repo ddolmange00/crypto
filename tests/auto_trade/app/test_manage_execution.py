@@ -456,3 +456,218 @@ def test_wrong_side_take_profit_abstains_instead_of_crash_skipping(tmp_path, mon
     assert report.position_errors == ()  # abstained, never crash-skipped
     assert report.held == 1
     assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
+
+
+# ============================ 42i-a/b R/MFE wiring ============================
+
+
+def _reduce_fills(assembled):
+    return [
+        f
+        for f in assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+        if f.action.value == "reduce"
+    ]
+
+
+def test_repeated_tp1_partial_reduces_exactly_once(tmp_path) -> None:
+    # 42i-a repeated-TP1 fix: a mark held at the take-profit banks the partial ONCE. The durable
+    # tp1_consumed marker suppresses the target on the next tick (a fresh frame_id would otherwise
+    # re-fire TP1_REACHED and re-partial every tick).
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    first = pipeline.run_once(_WATERMARK)
+    assert first.position_errors == ()
+    assert first.reduced == 1
+    assert len(_reduce_fills(assembled)) == 1
+
+    # Second tick, mark still at the target: tp1_consumed abstains the target — no second partial.
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    second = pipeline.run_once(_WATERMARK + timedelta(seconds=5))
+    assert second.position_errors == ()
+    assert second.reduced == 0
+    assert second.flattened == 0
+    assert len(_reduce_fills(assembled)) == 1  # still exactly one banked partial
+
+
+def test_time_budget_exhausted_flattens_the_position(tmp_path, monkeypatch, caplog) -> None:
+    # 42i-b time budget wiring: entry_fill_instant + max_holding_seconds is the deadline. A benign
+    # mark (above invalidation, below TP, above the liq guard, fully protected) fires no other hard
+    # fact, so only TIME_BUDGET_EXHAUSTED can flatten the position.
+    from dataclasses import replace as _replace
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 64500.0))
+    stored = assembled.scenario_store.active_scenarios(BASE)[0]
+    # Shrink the holding budget so the deadline (fill @ BASE + 60s) precedes the tick watermark
+    # (BASE + 6m); expires_at stays far, so SCENARIO_EXPIRED never preempts.
+    short_budget = _replace(
+        stored,
+        candidate=_replace(
+            stored.candidate,
+            payoff=_replace(stored.candidate.payoff, max_holding_seconds=60),
+        ),
+    )
+    pipeline = _manage_pipeline(assembled)
+    monkeypatch.setattr(
+        pipeline._scenario_store, "active_scenarios", lambda now: (short_budget,)
+    )
+
+    with caplog.at_level("INFO", logger="auto_trade.app.manage_execution"):
+        report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1
+    assert "time_budget_exhausted" in caplog.text
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_stale_manage_decision_is_rejected_by_the_real_position_version(tmp_path) -> None:
+    # 42i-a CAS is real now (was pinned at 0): a fill advances position_version, so a tighten
+    # decision computed at the stale version is CAS-rejected while the current-version one is not.
+    from auto_trade.manage.intent import build_tighten_directive
+    from auto_trade.manage.models import ProposedGeometry, Situation
+    from tests.auto_trade.manage.test_intent import (
+        NOW as _INTENT_NOW,
+        _decision,
+        _frame as _intent_frame,
+        _position as _intent_position,
+    )
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    v1 = assembled.effect_store.read_open_protective_positions()[0].position_version
+    assert v1 == 1
+
+    # A manage TP1 partial advances the version through a real reduce fill.
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    _manage_pipeline(assembled).run_once(_WATERMARK)
+    v2 = assembled.effect_store.read_open_protective_positions()[0].position_version
+    assert v2 == v1 + 1
+
+    frame_v2 = _intent_frame(
+        _intent_position(side=intent.side, current_stop=95.0, position_version=v2)
+    )
+    stale = _decision(
+        Situation.BREAKEVEN_EARNED,
+        position_version=v1,
+        geometry=ProposedGeometry(stop_price=96.0),
+    )
+    rejected = build_tighten_directive(stale, frame_v2, issued_at=_INTENT_NOW, ttl_sec=60)
+    assert rejected.directive is None
+    assert rejected.reason == "stale_version"
+
+    fresh = _decision(
+        Situation.BREAKEVEN_EARNED,
+        position_version=v2,
+        geometry=ProposedGeometry(stop_price=96.0),
+    )
+    accepted = build_tighten_directive(fresh, frame_v2, issued_at=_INTENT_NOW, ttl_sec=60)
+    assert accepted.directive is not None
+    assert accepted.reason == "accepted"
+
+
+def test_favorable_r_is_a_quantity_independent_r_multiple() -> None:
+    # F2: R is price-based (Turtle R unit) — stop_distance = initial_risk_cash / initial_quantity,
+    # favorable_r = sign·(price−entry)/stop_distance. No open-quantity term (partial-invariant).
+    from auto_trade.app.manage_execution import _favorable_r
+    from auto_trade.strategy.models import Side
+
+    # stop_distance = 100/10 = 10.  LONG +8 -> 0.8 ; SHORT favorable is a price drop -> 0.8 ;
+    # LONG adverse -> -0.5.
+    assert _favorable_r(Side.LONG, 108.0, 100.0, 100.0, 10.0) == pytest.approx(0.8)
+    assert _favorable_r(Side.SHORT, 92.0, 100.0, 100.0, 10.0) == pytest.approx(0.8)
+    assert _favorable_r(Side.LONG, 95.0, 100.0, 100.0, 10.0) == pytest.approx(-0.5)
+    # Same per-unit risk (10) at half the absolute size -> identical R (grok's halving repro guard).
+    assert _favorable_r(Side.LONG, 108.0, 100.0, 100.0, 10.0) == _favorable_r(
+        Side.LONG, 108.0, 100.0, 50.0, 5.0
+    )
+    # Abstain when the risk denominator is unavailable / non-positive.
+    assert _favorable_r(Side.LONG, 108.0, 100.0, None, 10.0) is None
+    assert _favorable_r(Side.LONG, 108.0, 100.0, 0.0, 10.0) is None
+    assert _favorable_r(Side.LONG, 108.0, 100.0, 100.0, None) is None
+    assert _favorable_r(Side.LONG, 108.0, 100.0, 100.0, 0.0) is None
+
+
+def test_pipeline_wires_favorable_r_from_the_position_and_mark(tmp_path, monkeypatch) -> None:
+    # End-to-end wiring: the pipeline computes favorable_r from the real position + coherent mark
+    # and threads it into run_manage_tick (max_favorable_r never below favorable_r).
+    import auto_trade.app.manage_execution as me
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    pos = assembled.effect_store.read_open_protective_positions()[0]
+    mark = 67000.0
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, mark))
+
+    captured = {}
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        captured["favorable_r"] = kwargs.get("favorable_r")
+        captured["max_favorable_r"] = kwargs.get("max_favorable_r")
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+    _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    stop_distance = pos.initial_risk_cash / pos.initial_quantity
+    expected = (mark - pos.average_entry_price) / stop_distance
+    assert captured["favorable_r"] == pytest.approx(expected)
+    assert captured["max_favorable_r"] >= captured["favorable_r"]
+
+
+def test_favorable_r_is_invariant_across_a_partial_reduce(tmp_path, monkeypatch) -> None:
+    # F2 keystone: a partial reduce drops open quantity, but favorable_r at the SAME mark is
+    # UNCHANGED (price-based R). The quantity-polluted form would halve it (lifecycle reversal —
+    # grok repro). Two ticks at 67000: the first banks a TP1 partial, the second re-reads.
+    import auto_trade.app.manage_execution as me
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    captured = []
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        captured.append(kwargs.get("favorable_r"))
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+    pipeline = _manage_pipeline(assembled)
+
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    first = pipeline.run_once(_WATERMARK)
+    assert first.reduced == 1  # a TP1 partial banked -> open quantity halved
+
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    pipeline.run_once(_WATERMARK + timedelta(seconds=5))
+
+    assert len(captured) == 2
+    assert captured[0] is not None
+    assert captured[1] == pytest.approx(captured[0])  # invariant despite the reduced quantity
+
+
+def test_tp1_marker_is_atomic_across_a_crash_after_the_reduce(tmp_path, monkeypatch) -> None:
+    # F1 (직후-crash case): the tp1_consumed marker rides the reduce fill's transaction, so a crash
+    # right AFTER the atomic reduce+marker commit (here inside the residual re-arm) still leaves
+    # the marker set — a recovered re-run does NOT re-partial (no lost-marker window).
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    pipeline = _manage_pipeline(assembled)
+
+    original = pipeline._arm_residual_stop
+
+    def _crashing(*args, **kwargs):
+        raise RuntimeError("crash right after the reduce+marker commit")
+
+    monkeypatch.setattr(pipeline, "_arm_residual_stop", _crashing)
+    first = pipeline.run_once(_WATERMARK)
+    assert first.position_errors  # the crash was captured (per-position isolation)
+    # The reduce fill AND its marker committed together (fill present, tp1_consumed set).
+    assert len(_reduce_fills(assembled)) == 1
+    assert assembled.effect_store.read_open_protective_positions()[0].tp1_consumed is True
+
+    # Recovered re-run: the marker suppresses TP1 -> no second partial.
+    monkeypatch.setattr(pipeline, "_arm_residual_stop", original)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    second = pipeline.run_once(_WATERMARK + timedelta(seconds=5))
+    assert second.reduced == 0
+    assert len(_reduce_fills(assembled)) == 1

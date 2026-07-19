@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 
@@ -16,7 +17,7 @@ from auto_trade.execute.models import (
     build_protective_order,
     build_reduce_order,
 )
-from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.effect_store import PositionMarker, SqliteEffectStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import RiskLimits
@@ -237,6 +238,305 @@ def _protective_position(entry_order, *, quantity=None):
         entry_order.side,
         entry_order.quantity if quantity is None else quantity,
     )
+
+
+def _position_id(order) -> str:
+    return f"{order.scenario_id}:{order.leg_id}:{order.symbol}:{order.side.value}"
+
+
+def _position_row(path, position_id):
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        return connection.execute(
+            "SELECT * FROM shadow_account_positions WHERE position_id = ?",
+            (position_id,),
+        ).fetchone()
+
+
+# ============================ 42i-a R/MFE ledger ============================
+
+
+def test_position_version_and_peak_track_each_fill(tmp_path) -> None:
+    # A fill advances the mutation counter (the CAS token) and folds a favorable price into the
+    # monotonic peak: the entry opens at version 1 seeded at the fill price; a partial reduce at a
+    # higher price advances to version 2 and lifts the peak.
+    path = tmp_path / "version-peak.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _entry_order_qty_10("vp-entry")
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="vp-entry-fill", price=100.0), lease
+    )
+    position_id = _position_id(entry_order)
+    opened = _position_row(path, position_id)
+    assert opened["position_version"] == 1
+    assert opened["peak_favorable_price"] == pytest.approx(100.0)
+
+    reduce_order = _reduce(
+        entry_order, entry_projection, quantity=4.0, client_order_id="vp-reduce"
+    )
+    store.prepare_management(reduce_order)
+    store.record_execution(
+        _fill(reduce_order, event_id="vp-reduce-fill", price=120.0, sequence=2), lease
+    )
+    reduced = _position_row(path, position_id)
+    assert reduced["position_version"] == 2
+    assert reduced["peak_favorable_price"] == pytest.approx(120.0)  # max(100, 120)
+
+
+def test_note_position_mark_tracks_long_high_water_mark(tmp_path) -> None:
+    path = tmp_path / "peak-long.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    order, decision = _order()
+    store.prepare(order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, order, decision, lease)
+    store.record_execution(_fill(order, event_id="pm-long-entry", price=100.0), lease)
+    position_id = _position_id(order)
+
+    store.note_position_mark(position_id, 110.0)
+    store.note_position_mark(position_id, 105.0)  # a lower mark never rewinds the peak
+    assert _position_row(path, position_id)["peak_favorable_price"] == pytest.approx(110.0)
+    store.note_position_mark(position_id, 115.0)  # a higher mark advances it
+    assert _position_row(path, position_id)["peak_favorable_price"] == pytest.approx(115.0)
+
+    with pytest.raises(ValueError, match="finite and positive"):
+        store.note_position_mark(position_id, 0.0)
+
+
+def test_note_position_mark_tracks_short_low_water_mark(tmp_path) -> None:
+    path = tmp_path / "peak-short.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    order, decision = _entry_order_for_side(Side.SHORT)
+    store.prepare(order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, order, decision, lease)
+    store.record_execution(_fill(order, event_id="pm-short-entry", price=100.0), lease)
+    position_id = _position_id(order)
+
+    store.note_position_mark(position_id, 95.0)
+    store.note_position_mark(position_id, 97.0)  # a higher mark is adverse for a short — ignored
+    assert _position_row(path, position_id)["peak_favorable_price"] == pytest.approx(95.0)
+    store.note_position_mark(position_id, 90.0)  # a lower mark is favorable — advances
+    assert _position_row(path, position_id)["peak_favorable_price"] == pytest.approx(90.0)
+
+
+def test_note_position_mark_scopes_by_position_id_not_symbol(tmp_path) -> None:
+    # F3: two positions on the SAME symbol must not share a peak (a symbol-scoped update bled one
+    # position's mark into the other). Scoping by position_id isolates them.
+    path = tmp_path / "peak-isolation.sqlite3"
+    store = SqliteEffectStore(path)
+    first_id = "s1:leg:BTCUSDT:long"
+    second_id = "s2:leg:BTCUSDT:long"
+    with sqlite3.connect(path) as connection:
+        for position_id in (first_id, second_id):
+            connection.execute(
+                "INSERT INTO shadow_account_positions (position_id, symbol, side, quantity, "
+                "average_entry_price, position_version, peak_favorable_price) "
+                "VALUES (?, 'BTCUSDT', 'long', 1.0, 100.0, 1, 100.0)",
+                (position_id,),
+            )
+
+    store.note_position_mark(first_id, 130.0)
+
+    assert _position_row(path, first_id)["peak_favorable_price"] == pytest.approx(130.0)
+    assert _position_row(path, second_id)["peak_favorable_price"] == pytest.approx(100.0)
+
+
+def test_position_marker_commits_atomically_with_the_fill(tmp_path, monkeypatch) -> None:
+    # F1: a tp1_consumed marker rides the reduce fill's transaction. Both persist together, a
+    # marker-apply failure rolls back the fill too, and a replay stays idempotent.
+    path = tmp_path / "atomic-marker.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _entry_order_qty_10("marker-entry")
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="marker-entry-fill", price=100.0), lease
+    )
+    position_id = _position_id(entry_order)
+    reduce_order = _reduce(
+        entry_order, entry_projection, quantity=4.0, client_order_id="marker-reduce"
+    )
+    store.prepare_management(reduce_order)
+    reduce_fill = _fill(reduce_order, event_id="marker-reduce-fill", price=120.0, sequence=2)
+    marker = PositionMarker(position_id, "tp1_consumed", NOW + timedelta(seconds=5))
+
+    # A marker-application failure rolls back the whole batch — the fill does NOT persist.
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("marker boom")
+
+    monkeypatch.setattr(store, "_apply_position_marker", _boom)
+    with pytest.raises(RuntimeError, match="marker boom"):
+        store.record_execution_batch((reduce_fill,), lease, position_markers=(marker,))
+    assert _position_row(path, position_id)["quantity"] == pytest.approx(10.0)  # un-reduced
+    assert _position_row(path, position_id)["tp1_consumed_at"] is None
+    assert store.read_projection("marker-reduce").status is ExecutionStatus.PREPARED
+
+    # Without the failure: fill + marker commit together.
+    monkeypatch.undo()
+    store.record_execution_batch((reduce_fill,), lease, position_markers=(marker,))
+    row = _position_row(path, position_id)
+    assert row["quantity"] == pytest.approx(6.0)  # reduced
+    assert row["tp1_consumed_at"] == marker.at.isoformat()
+
+    # Replay is idempotent — no double reduce, marker unchanged.
+    store.record_execution_batch((reduce_fill,), lease, position_markers=(marker,))
+    row = _position_row(path, position_id)
+    assert row["quantity"] == pytest.approx(6.0)
+    assert row["tp1_consumed_at"] == marker.at.isoformat()
+
+
+def test_position_marker_rejects_unknown_kind_and_naive_time() -> None:
+    with pytest.raises(ValueError, match="unknown position marker kind"):
+        PositionMarker("s:leg:BTCUSDT:long", "not_a_kind", NOW)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        PositionMarker("s:leg:BTCUSDT:long", "tp1_consumed", NOW.replace(tzinfo=None))
+
+
+def test_legacy_shadow_positions_migrate_preserving_data(tmp_path) -> None:
+    # A pre-42i-a DB (5-column shadow_account_positions) opened by the new code gains the three
+    # R/MFE columns at their conservative defaults, and the existing position row is preserved.
+    path = tmp_path / "legacy-positions.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE shadow_account_positions (
+                position_id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                quantity REAL NOT NULL,
+                average_entry_price REAL NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO shadow_account_positions VALUES "
+            "('legacy:leg:BTCUSDT:long', 'BTCUSDT', 'long', 3.0, 100.0)"
+        )
+
+    SqliteEffectStore(path)
+
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(shadow_account_positions)")
+        }
+        row = connection.execute(
+            "SELECT * FROM shadow_account_positions "
+            "WHERE position_id = 'legacy:leg:BTCUSDT:long'"
+        ).fetchone()
+    assert {"position_version", "peak_favorable_price", "tp1_consumed_at"} <= columns
+    assert row["quantity"] == pytest.approx(3.0)  # existing data untouched
+    assert row["average_entry_price"] == pytest.approx(100.0)
+    assert row["position_version"] == 0  # conservative default (pre-CAS position)
+    assert row["peak_favorable_price"] is None
+    assert row["tp1_consumed_at"] is None
+
+
+def test_open_protected_position_exposes_r_mfe_ledger_fields(tmp_path) -> None:
+    path = tmp_path / "opp-fields.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
+    entry_fill = _fill(entry_order, event_id="opp-entry", price=entry_order.reference_price)
+    entry_projection = store.record_execution(entry_fill, lease)
+    protective = _protective_close(
+        entry_order, entry_projection, stop_price=entry_order.reference_price * 0.99
+    )
+    store.prepare_management(protective)
+    _activate_protective(store, protective, lease)  # STOP leg NEW -> position is now readable
+
+    (pos,) = store.read_open_protective_positions()
+    # initial_risk_cash / initial_quantity are JOINED from the entry order fact (no dual on the
+    # position row); their ratio is the favorable-R denominator.
+    assert pos.initial_risk_cash == pytest.approx(entry_order.risk_cash)
+    assert pos.initial_quantity == pytest.approx(entry_order.quantity)
+    assert pos.first_fill_at == entry_fill.observed_at  # the position-open instant
+    assert pos.position_version == 1
+    assert pos.peak_favorable_price == pytest.approx(entry_order.reference_price)
+    assert pos.tp1_consumed is False
+
+    # A mark move (position-id scoped) and a tp1_consumed marker on a partial reduce both round-trip.
+    store.note_position_mark(_position_id(entry_order), entry_order.reference_price * 1.05)
+    reduce_order = _reduce(
+        entry_order,
+        entry_projection,
+        quantity=entry_order.quantity * 0.4,
+        client_order_id="opp-reduce",
+    )
+    store.prepare_management(reduce_order)
+    store.record_execution_batch(
+        (
+            _fill(
+                reduce_order,
+                event_id="opp-reduce-fill",
+                price=entry_order.reference_price * 1.05,
+                sequence=2,
+            ),
+        ),
+        lease,
+        position_markers=(
+            PositionMarker(_position_id(entry_order), "tp1_consumed", NOW + timedelta(seconds=10)),
+        ),
+    )
+    (updated,) = store.read_open_protective_positions()
+    assert updated.peak_favorable_price == pytest.approx(entry_order.reference_price * 1.05)
+    assert updated.tp1_consumed is True
+    # initial_quantity stays the ORIGINAL entry qty (denominator is partial-invariant).
+    assert updated.initial_quantity == pytest.approx(entry_order.quantity)
+
+
+def test_first_fill_at_is_the_earliest_entry_fill(tmp_path) -> None:
+    # F4: a multi-fill entry anchors first_fill_at on the EARLIEST fill, distinct from the entry
+    # projection's last_observed_at (the LAST fill) — the time-budget must not drift open.
+    path = tmp_path / "multi-fill.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, decision = _entry_order_qty_10("mf-entry")
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
+    first_at = NOW + timedelta(seconds=1)
+    last_at = NOW + timedelta(seconds=5)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="mf-partial",
+            client_order_id=entry_order.client_order_id,
+            exchange_order_id=f"exchange:{entry_order.client_order_id}",
+            status=ExecutionStatus.PARTIALLY_FILLED,
+            cumulative_filled_quantity=4.0,
+            average_fill_price=100.0,
+            source_sequence=1,
+            observed_at=first_at,
+        ),
+        lease,
+    )
+    entry_projection = store.record_execution(
+        ExecutionEvent(
+            event_id="mf-full",
+            client_order_id=entry_order.client_order_id,
+            exchange_order_id=f"exchange:{entry_order.client_order_id}",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=10.0,
+            average_fill_price=100.0,
+            source_sequence=2,
+            observed_at=last_at,
+        ),
+        lease,
+    )
+    protective = _protective_close(entry_order, entry_projection, stop_price=99.0)
+    store.prepare_management(protective)
+    _activate_protective(store, protective, lease)
+
+    (pos,) = store.read_open_protective_positions()
+    assert pos.first_fill_at == first_at  # earliest fill (the true open instant)
+    assert pos.entry_projection.last_observed_at == last_at  # contrast: the LAST observation
 
 
 def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_path) -> None:

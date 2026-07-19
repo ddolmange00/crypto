@@ -150,6 +150,8 @@ def run_manage_tick(
     config: PayoffConfig,
     now: datetime,
     directive_ttl_sec: float,
+    favorable_r: Optional[float] = None,
+    max_favorable_r: Optional[float] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -174,18 +176,22 @@ def run_manage_tick(
     position = frame.position
     facts = classify_hard_situations(frame)
 
-    # Lifecycle from the frame-derivable inputs only (Goal §5 "classified once, injected"): the
-    # frame carries the open quantity but not the R-history / process signals (unknown orders,
-    # in-flight exit, fill grace), so those stay conservatively unset — an open position reduces
-    # to PROOF, a flattened one to CLOSED. It is stamped on the decision for downstream consumers.
+    # Lifecycle from the frame-derivable inputs (Goal §5 "classified once, injected"): 42i-a
+    # wires the real favorable-R / peak (from the R/MFE ledger), so a proven runner
+    # (``favorable_r >= proof_r``) reduces past PROOF instead of being pinned there. The remaining
+    # process signals (unknown orders, in-flight exit, fill grace, trend alignment) have no
+    # frame-derivable producer yet and stay conservatively unset — so a proven-but-trend-unknown
+    # position reduces to EXHAUSTION, an unproven open one to PROOF, a flattened one to CLOSED.
+    # ``favorable_r`` / ``max_favorable_r`` are ``None`` when the risk denominator is unavailable
+    # (the reducer then abstains to the pre-proof states). Stamped on the decision downstream.
     lifecycle_after = classify_lifecycle(
         prior=None,
         is_closed=position.open_quantity <= 0,
         has_unknown_orders=False,
         exit_pending=False,
         within_grace=False,
-        favorable_r=None,
-        max_favorable_r=None,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
         trend_aligned=None,
     )
 

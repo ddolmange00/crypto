@@ -161,6 +161,14 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   ③thin-book partial 정직화(old bracket 유지·성공 집계 금지) ④kill_exit typed port 승격.
   잔여 42i: ADD 실행·soft facts·conviction 생산자·runner TP 재무장·kill_exit 생산자·
   position_version 소스·repeated-TP1 멱등·X7 잔량 재체결)
+- [~] 42i (a~h 분해 = session_20260719_slice42i_design_pass): **a+b 완료** — R/MFE 원장 keystone:
+  shadow_account_positions 3컬럼(position_version 단조·peak_favorable_price·tp1_consumed_at)+ALTER
+  마이그레이션·initial_risk_cash/initial_qty/first_fill_at reader join·**favorable_r=가격기반
+  R-multiple**((mark−평단)/초기 stop거리 — partial 불변, 수량 오염 제거)·lifecycle 실입력·
+  PositionMarker generic 원자 마커(TP1 crash창 이중 partial 봉합)·peak position_id 스코프·
+  time_budget=최초 체결 관측. 2렌즈 S0=0·봉합 4건. 잔여 = c(conviction 4그룹 생산자+실 LevelBook)·
+  d(soft fact 1차 4종+REGIME_TRANSITION)·e(disqualifier evaluator)·f(ADD 전제 — blended R 분모
+  판정 포함)·g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
 - [ ] legacy migration/delete
