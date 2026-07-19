@@ -422,6 +422,38 @@ def test_reduce_builder_rejects_full_position_quantity() -> None:
         )
 
 
+def test_reduce_builder_allows_full_flatten_with_close_position() -> None:
+    # F2: REDUCE + close_position=True is the immediate full-flatten path — a market
+    # reduce_only order sized to the full filled quantity.
+    models = import_module("auto_trade.execute.models")
+    projection = _projection(0.4)
+    flatten = replace(
+        _management_approval(action=OrderAction.REDUCE),
+        quantity=projection.cumulative_filled_quantity,
+        close_position=True,
+    )
+    order = models.build_reduce_order(
+        flatten, projection, client_order_id="flatten-order-1"
+    )
+    assert order.action is OrderAction.REDUCE
+    assert order.close_position is True
+    assert order.order_kind is OrderKind.MARKET
+    assert order.reduce_only is True
+    assert order.quantity == pytest.approx(projection.cumulative_filled_quantity)
+
+
+def test_reduce_flatten_quantity_cannot_exceed_filled() -> None:
+    models = import_module("auto_trade.execute.models")
+    projection = _projection(0.4)
+    flatten = replace(
+        _management_approval(action=OrderAction.REDUCE),
+        quantity=projection.cumulative_filled_quantity + 0.1,
+        close_position=True,
+    )
+    with pytest.raises(ValueError, match="flatten quantity cannot exceed"):
+        models.build_reduce_order(flatten, projection, client_order_id="flatten-over")
+
+
 def test_protective_stop_must_sit_on_loss_side() -> None:
     models = import_module("auto_trade.execute.models")
     projection = _projection(0.4)  # avg fill 100.0, LONG position

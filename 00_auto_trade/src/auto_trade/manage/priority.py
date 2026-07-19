@@ -5,13 +5,18 @@ from __future__ import annotations
 import hashlib
 from typing import Mapping, NamedTuple, Optional
 
+from auto_trade.manage.lifecycle import LifecycleState
 from auto_trade.manage.models import (
     ACTION_RISK_ORDER,
+    ACTION_ROUTE,
+    MANAGE_POLICY_VERSION,
     ManageAction,
     ManageDecision,
     Priority,
+    ProposedGeometry,
     Situation,
     SituationFact,
+    proposed_geometry_digest,
 )
 
 
@@ -160,6 +165,9 @@ def resolve_manage_action(
     facts: tuple[SituationFact, ...],
     *,
     conviction_permits_alternate: bool = False,
+    proposed_geometry: Optional[ProposedGeometry] = None,
+    lifecycle_before: Optional[LifecycleState] = None,
+    lifecycle_after: Optional[LifecycleState] = None,
 ) -> ManageDecision:
     """Select the single management action for one tick.
 
@@ -171,6 +179,14 @@ def resolve_manage_action(
     strongest risk reduction demanded by a co-firing same-priority fact
     (Goal §2, 55): if it would, the softening is abandoned and the conservative
     base is kept. Unsupplied (the default) keeps the conservative base action.
+
+    The MF5 downstream-routing fields (42f) are stamped from the *final* action:
+    ``required_downstream_route = ACTION_ROUTE[action]`` (so a conviction-softened
+    action routes on its final form, never its base), a deterministic
+    ``idempotency_key`` over ``decision_id|action|route``, the module policy version,
+    and the caller-supplied ``proposed_geometry`` / ``lifecycle_before`` /
+    ``lifecycle_after`` passed through unchanged. The positional signature and the
+    base action selection are unchanged.
     """
     position_id = position_id.strip()
     frame_id = frame_id.strip()
@@ -225,6 +241,16 @@ def resolve_manage_action(
         )
     )
     decision_id = f"manage-{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
+    route = ACTION_ROUTE[action]
+    # decision_id is the invariant logical identity (Goal §2); idempotency_key additionally
+    # folds the proposed geometry digest so an economically different effect (moved stop,
+    # changed fraction/band) is a distinct exactly-once key even at the same decision_id.
+    idempotency_identity = "|".join(
+        (decision_id, action.value, route.value, proposed_geometry_digest(proposed_geometry))
+    )
+    idempotency_key = (
+        f"mng-{hashlib.sha256(idempotency_identity.encode()).hexdigest()[:24]}"
+    )
     return ManageDecision(
         decision_id=decision_id,
         position_id=position_id,
@@ -235,6 +261,12 @@ def resolve_manage_action(
         priority=priority,
         evidence_refs=selected.evidence_refs,
         suppressed_situations=suppressed,
+        required_downstream_route=route,
+        proposed_geometry=proposed_geometry,
+        idempotency_key=idempotency_key,
+        policy_version=MANAGE_POLICY_VERSION,
+        lifecycle_before=lifecycle_before,
+        lifecycle_after=lifecycle_after,
     )
 
 

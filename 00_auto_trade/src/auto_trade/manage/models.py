@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, IntEnum
-from typing import Tuple
+from typing import Mapping, Optional, Tuple
+
+from auto_trade.manage.lifecycle import LifecycleState
 
 
 class Situation(str, Enum):
@@ -53,6 +58,20 @@ class ManageAction(str, Enum):
     ADD_PARTIAL = "add_partial"
 
 
+class DownstreamRoute(str, Enum):
+    """Where a decision's effect must be routed after 08 produces it (Goal.md §8).
+
+    ``NONE`` — HOLD/DEFER, no order effect (journal only).
+    ``RISK_INCREASE`` — an ADD that must obtain a fresh 06 RiskApproval before 07.
+    ``RISK_REDUCE`` — an exit / protection re-arm that takes the 07 protective lane;
+    the kill gate never blocks it (구조확정 2 carve-out).
+    """
+
+    NONE = "none"
+    RISK_INCREASE = "risk_increase"
+    RISK_REDUCE = "risk_reduce"
+
+
 class Priority(IntEnum):
     P0_SAFETY = 0
     P1_HARD_INVALIDATION = 1
@@ -77,6 +96,86 @@ class SituationFact:
         object.__setattr__(self, "evidence_refs", refs)
 
 
+# Deterministic-resolver policy version stamped onto every ManageDecision. Mirrors the
+# execute-layer naming convention (``mgmt:risk-reducing:v1`` in execute/models.py). The LLM
+# ``model_version`` is a *separate* provenance handled by the M7 proposal-routing seam and is
+# never folded into this field (Goal.md §8 "policy/model versions" collapses to policy here).
+MANAGE_POLICY_VERSION = "manage:resolve:v1"
+
+
+@dataclass(frozen=True)
+class ProposedGeometry:
+    """Declarative geometry the resolver proposes for a decision — never an order itself.
+
+    Every field is optional: a HOLD-class decision carries all ``None``. When present a
+    price (``stop_price`` / ``take_profit_price``) must be finite and positive, an
+    ``exit_fraction`` must lie strictly inside ``(0, 1)``, and ``add_band`` must be an
+    ordered ``(low, high)`` pair of finite positive prices. The 42f/42g/42h assemblers turn
+    these numbers into typed approvals/intents; this record only validates the shape so a
+    malformed geometry fails at the decision boundary rather than deep in the execute layer.
+    """
+
+    stop_price: Optional[float] = None
+    take_profit_price: Optional[float] = None
+    exit_fraction: Optional[float] = None
+    add_band: Optional[Tuple[float, float]] = None
+
+    def __post_init__(self) -> None:
+        for name in ("stop_price", "take_profit_price"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+        if self.exit_fraction is not None:
+            if (
+                isinstance(self.exit_fraction, bool)
+                or not isinstance(self.exit_fraction, (int, float))
+                or not math.isfinite(self.exit_fraction)
+                or not 0 < self.exit_fraction < 1
+            ):
+                raise ValueError("exit_fraction must be in (0, 1)")
+        if self.add_band is not None:
+            band = self.add_band
+            if not isinstance(band, tuple) or len(band) != 2:
+                raise ValueError("add_band must be a (low, high) tuple")
+            for value in band:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value <= 0
+                ):
+                    raise ValueError("add_band bounds must be finite and positive")
+            if not band[0] < band[1]:
+                raise ValueError("add_band low must be below high")
+
+
+def proposed_geometry_digest(geometry: Optional[ProposedGeometry]) -> str:
+    """Canonical digest of a proposed geometry (``"∅"`` for ``None``).
+
+    Folded into ``idempotency_key`` so a decision whose *numbers* changed (a different exit
+    fraction, a moved stop, a new add band) yields a distinct idempotency key even though its
+    logical ``decision_id`` is invariant (Goal §2 identity). Without this, 07's ledger would
+    dedup two economically different management effects onto one key.
+    """
+    if geometry is None:
+        return "∅"
+    payload = {
+        "stop_price": geometry.stop_price,
+        "take_profit_price": geometry.take_profit_price,
+        "exit_fraction": geometry.exit_fraction,
+        "add_band": list(geometry.add_band) if geometry.add_band is not None else None,
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 @dataclass(frozen=True)
 class ManageDecision:
     decision_id: str
@@ -88,6 +187,15 @@ class ManageDecision:
     priority: Priority
     evidence_refs: Tuple[str, ...]
     suppressed_situations: Tuple[Situation, ...]
+    # MF5 downstream-routing fields. Optional defaults keep decisions constructed without them
+    # valid (backward compatibility), but the sole producer (resolve_manage_action) always
+    # fills all six so a live decision is never routed on a default.
+    required_downstream_route: DownstreamRoute = DownstreamRoute.NONE
+    proposed_geometry: Optional[ProposedGeometry] = None
+    idempotency_key: str = ""
+    policy_version: str = ""
+    lifecycle_before: Optional[LifecycleState] = None
+    lifecycle_after: Optional[LifecycleState] = None
 
 
 # Same-priority tie-break order (Goal 2 lattice: strongest risk reduction first).
@@ -106,11 +214,53 @@ ACTION_RISK_ORDER = {
 }
 
 
+# Exhaustive action -> downstream route table. Every ManageAction has exactly one route so an
+# assembler can never misroute; only ADD increases risk (06 reapproval), HOLD is a no-op, and
+# every exit / protection-move reduces risk (07 protective lane). ``PROTECT_OR_EXIT`` and
+# ``CANCEL_RESTING`` are risk-reducing seams consumed by later slices (42g-42j).
+ACTION_ROUTE: Mapping[ManageAction, DownstreamRoute] = {
+    ManageAction.FULL_EXIT: DownstreamRoute.RISK_REDUCE,
+    ManageAction.EXIT_ONLY: DownstreamRoute.RISK_REDUCE,
+    ManageAction.PROTECT_OR_EXIT: DownstreamRoute.RISK_REDUCE,
+    ManageAction.REARM_PROTECTION: DownstreamRoute.RISK_REDUCE,
+    ManageAction.PARTIAL_EXIT: DownstreamRoute.RISK_REDUCE,
+    ManageAction.CANCEL_RESTING: DownstreamRoute.RISK_REDUCE,
+    ManageAction.TIGHTEN_STOP: DownstreamRoute.RISK_REDUCE,
+    ManageAction.HOLD: DownstreamRoute.NONE,
+    ManageAction.ADD_PARTIAL: DownstreamRoute.RISK_INCREASE,
+}
+
+def _validate_route_totality(mapping: Mapping[ManageAction, DownstreamRoute]) -> None:
+    """Fail-fast integrity guard for the route table (run at import).
+
+    Mirrors priority.py's ``_validate_policy`` discipline: a newly declared action without a
+    route would otherwise be silently misrouted at assembly. Raises ``ValueError`` (not a bare
+    ``assert`` that ``python -O`` strips) so the guard is real in every runtime and directly
+    unit-testable with a mutated mapping.
+    """
+    missing = set(ManageAction) - set(mapping)
+    extra = set(mapping) - set(ManageAction)
+    if missing or extra:
+        raise ValueError(
+            f"ACTION_ROUTE must map every ManageAction exactly "
+            f"(missing={sorted(getattr(a, 'value', a) for a in missing)}, "
+            f"extra={sorted(getattr(a, 'value', a) for a in extra)})"
+        )
+
+
+_validate_route_totality(ACTION_ROUTE)
+
+
 __all__ = [
     "ACTION_RISK_ORDER",
+    "ACTION_ROUTE",
+    "DownstreamRoute",
+    "MANAGE_POLICY_VERSION",
     "ManageAction",
     "ManageDecision",
     "Priority",
+    "ProposedGeometry",
     "Situation",
     "SituationFact",
+    "proposed_geometry_digest",
 ]

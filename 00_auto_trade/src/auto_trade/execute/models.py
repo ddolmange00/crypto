@@ -199,10 +199,12 @@ class ManagementApproval:
         if self.action is OrderAction.REDUCE:
             if self.quantity is None:
                 raise ValueError("REDUCE approval requires quantity")
-            if self.close_position:
-                raise ValueError("REDUCE approval cannot close the full position")
             if self.stop_price is not None or self.take_profit_price is not None:
                 raise ValueError("REDUCE approval cannot carry protection prices")
+            # F2 (42 design pass): REDUCE + close_position=True is an immediate full
+            # market flatten (quantity = full open) that supersedes a resting bracket;
+            # close_position=False is a partial reduce. Both carry the positive quantity
+            # validated above and no protective price — the only difference is scope.
         else:
             if self.quantity is not None:
                 raise ValueError("PROTECT approval uses the filled position quantity")
@@ -353,8 +355,14 @@ class ApprovedOrder:
             raise ValueError("risk-increasing action cannot close a position")
         if self.action is OrderAction.PROTECT and not self.close_position:
             raise ValueError("protective action must close the full position")
-        if self.action is OrderAction.REDUCE and self.close_position:
-            raise ValueError("partial reduction cannot close the full position")
+        if (
+            self.action is OrderAction.REDUCE
+            and self.close_position
+            and self.order_kind is not OrderKind.MARKET
+        ):
+            # A full-flatten reduce (F2) closes the position immediately, so it must be a
+            # market order — a resting LIMIT close_position reduce is not a valid flatten.
+            raise ValueError("a full-flatten reduce must be an immediate market order")
         if self.action in (OrderAction.ENTRY, OrderAction.ADD):
             if self.parent_client_order_id is not None:
                 raise ValueError("risk-increasing order cannot have a parent order")
@@ -786,7 +794,16 @@ def build_reduce_order(
     quantity = management_approval.quantity
     if quantity is None:
         raise ValueError("reduce order requires an approved quantity")
-    if quantity >= projection.cumulative_filled_quantity:
+    filled = projection.cumulative_filled_quantity
+    if management_approval.close_position:
+        # F2 immediate full flatten: quantity is the full open, bounded above only by the
+        # filled quantity. A snapshot drift where quantity > filled fails closed here and is
+        # retried next tick against a fresher projection (intended self-healing — the effect
+        # store's own reduce guard, effect_store.py:2734-2747, also rejects delta > current),
+        # never a silently lost flatten.
+        if quantity > filled + 1e-12:
+            raise ValueError("flatten quantity cannot exceed the filled quantity")
+    elif quantity >= filled:
         raise ValueError(
             "reduce quantity must stay below the filled quantity; full close is PROTECT"
         )

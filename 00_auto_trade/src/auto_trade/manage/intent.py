@@ -1,0 +1,742 @@
+"""Pure lane assemblers: ManageDecision -> typed downstream directive (42f).
+
+08 manage produces exactly one :class:`~auto_trade.manage.models.ManageDecision` per tick.
+This module turns that decision into the *declarative* payload the downstream layer consumes —
+no I/O, no order submission, no broker/effect-store access. Lanes are keyed by the decision's
+``required_downstream_route``:
+
+* ``RISK_INCREASE`` (ADD_PARTIAL) -> :class:`ManageIntent`, a quantity- and leverage-free
+  entry mirror handed to 06. Sizing/leverage are 06's alone (Goal.md §4.3); this intent only
+  carries the logical identity, the ``cell_key`` (06 edge cross-check), and the add band.
+* ``RISK_REDUCE`` -> a directive bound to a :class:`BracketSupersede` so the live protective
+  bracket is always reconciled with the post-action residual:
+    - PARTIAL_EXIT -> :class:`ReduceDirective` (partial market REDUCE + all-legs supersede)
+    - FULL_EXIT / EXIT_ONLY -> :class:`FlattenDirective` (immediate full REDUCE close_position
+      flatten + all-legs supersede, no re-arm — the 42-design-pass full-close contract that
+      supersedes the older resting-PROTECT scheme)
+    - TIGHTEN_STOP -> :class:`TightenDirective` (CAS-improved PROTECT stop, stop-leg supersede)
+    - REARM_PROTECTION -> :class:`RearmDirective` (protection-debt recovery; re-arms a stop even
+      when it does not improve, only a *retreat* is blocked)
+    - PROTECT_OR_EXIT -> re-arm when a stop source exists, else flatten (protection impossible)
+  The soft (CAS/routing) builders return a :class:`DirectiveOutcome` (``directive`` + ``reason``)
+  so 42h can journal *why* a P0 protective move did or did not assemble.
+
+Import discipline (08 purity): this layer imports only *frozen data types* from
+:mod:`auto_trade.execute.models` (``ManagementApproval`` / ``OrderAction`` / ``PositionRef``)
+and a :class:`~auto_trade.scenario.edge.CellKey` — never a broker, effect store, or an
+order-submission path — so the manage layer stays free of any execution surface.
+
+42h wiring contract (consumed by the later app-layer manage tick — not code here):
+  1. ``supersede.residual_quantity`` is derived from the *snapshot* open quantity. 42h must
+     re-compute the residual from the real post-fill quantity and re-arm against that; a
+     residual/bracket mismatch fails closed (effect_store.py:2737-2745) and is retried next
+     tick — intended self-healing, never a lost protective move.
+  2. 42h claims with a residual-quantity bound and re-confirms the open position before placing
+     the reduce/flatten; a snapshot drift where the sized quantity exceeds the fresh fill is
+     rejected (execute build_reduce_order) and retried.
+  3. ``CANCEL_RESTING`` (MF6 resting-order conflict) is the remaining unbuilt seam — its third
+     assembler is 42j, not this slice.
+
+Digest note: the canonical payload hasher below is re-implemented (not imported from
+``entry/idempotency.py``) on purpose — importing it would add a manage(08) -> entry(05)
+dependency for a pure stdlib hashing primitive. The payloads here are built from primitives, so
+the small ``_digest`` is self-contained and cannot drift on business logic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Optional, Tuple, Union
+
+from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+from auto_trade.manage.models import DownstreamRoute, ManageAction, ManageDecision
+from auto_trade.manage.ports import ManageFrame
+from auto_trade.manage.stops import apply_stop_update, enforce_no_retreat
+from auto_trade.scenario.edge import CellKey
+from auto_trade.strategy.models import Side
+
+# Residual smaller than this fraction of the open is step-size-class dust: 42h could not place a
+# reduce that small, and a dust re-arm would trip the exit-tick full-position balance — so a
+# PARTIAL_EXIT that would leave sub-dust residual is a full close and must take that path.
+DUST_RESIDUAL_FRACTION = 1e-4
+
+# Typed outcome reasons (42h journals these; the CAS pair mirrors stops.apply_stop_update).
+REASON_ACCEPTED = "accepted"
+REASON_STALE_VERSION = "stale_version"
+REASON_NO_IMPROVEMENT = "no_improvement"
+REASON_NO_IMPROVEMENT_REARM_PROCEEDED = "no_improvement_rearm_proceeded"
+REASON_NO_STOP_SOURCE = "no_stop_source"
+
+
+class SupersedeScope(str, Enum):
+    """Which protective legs a supersede cancels before 42h re-arms.
+
+    ``STOP_LEG_ONLY`` — a tighten / re-arm replaces the STOP leg while any TP leg is preserved
+    (avoids the TP-loss / double-bracket class). ``ALL_PROTECTIVE_LEGS`` — a partial reduce or a
+    full flatten cancels every protective leg (the residual, or nothing, is re-armed).
+    """
+
+    STOP_LEG_ONLY = "stop_leg_only"
+    ALL_PROTECTIVE_LEGS = "all_protective_legs"
+
+
+def _text(value: str, name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{name} must be non-empty")
+    return normalized
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _ttl(ttl_sec: float) -> timedelta:
+    if (
+        isinstance(ttl_sec, bool)
+        or not isinstance(ttl_sec, (int, float))
+        or not math.isfinite(ttl_sec)
+        or ttl_sec <= 0
+    ):
+        raise ValueError("ttl_sec must be finite and positive")
+    return timedelta(seconds=ttl_sec)
+
+
+def _validate_band(band: Tuple[float, float]) -> Tuple[float, float]:
+    if not isinstance(band, tuple) or len(band) != 2:
+        raise ValueError("add_band must be a (low, high) tuple")
+    for value in band:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError("add_band bounds must be finite and positive")
+    if not band[0] < band[1]:
+        raise ValueError("add_band low must be below high")
+    return float(band[0]), float(band[1])
+
+
+def _digest(payload: dict) -> str:
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _sha24(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+def _require_route(decision: ManageDecision, expected: DownstreamRoute) -> None:
+    if decision.required_downstream_route is not expected:
+        raise ValueError(
+            f"decision route {decision.required_downstream_route.value} is not "
+            f"{expected.value} for this assembler lane"
+        )
+
+
+def _open_qty(position) -> float:
+    quantity = position.open_quantity
+    if not math.isfinite(quantity) or quantity <= 0:
+        raise ValueError("directive requires a positive open quantity")
+    return float(quantity)
+
+
+def _require_loss_side(side: Side, stop: float, mark: float) -> None:
+    """Reject a protective stop on the wrong side of the mark (would fire immediately)."""
+    if side is Side.LONG and not stop < mark:
+        raise ValueError("long protective stop must sit below the mark")
+    if side is Side.SHORT and not stop > mark:
+        raise ValueError("short protective stop must sit above the mark")
+
+
+def _position_ref(frame: ManageFrame, leg_id: str) -> PositionRef:
+    position = frame.position
+    return PositionRef(
+        scenario_id=position.scenario_id,
+        leg_id=leg_id,
+        symbol=position.symbol,
+        side=position.side,
+    )
+
+
+def _approval_id(decision: ManageDecision, leg_id: str) -> str:
+    # Derives from idempotency_key (which folds the geometry digest, F3) so a moved stop or a
+    # changed fraction yields a distinct approval id — 07's ledger cannot dedup two economically
+    # different management effects onto one approval.
+    return f"mnga-{_sha24('|'.join((decision.idempotency_key, leg_id, decision.action.value)))}"
+
+
+# ============================ ADD lane (RISK_INCREASE) =======================
+
+
+@dataclass(frozen=True)
+class ManageIntent:
+    """Quantity- and leverage-free add intent handed to 06 (EntryIntent mirror).
+
+    Carries no sizing field (quantity/leverage are 06's alone, Goal.md §4.3). It carries the
+    logical identity, the ``cell_key`` (so 06 can cross-check ``edge.cell_key == intent.cell_key``),
+    the concrete add band (single source: ``decision.proposed_geometry.add_band``), and a
+    deterministic id/digest for exactly-once.
+    """
+
+    manage_intent_id: str
+    payload_digest: str
+    decision_id: str
+    idempotency_key: str
+    position_id: str
+    position_version: int
+    scenario_id: str
+    leg_id: str
+    symbol: str
+    side: Side
+    cell_key: CellKey
+    add_band: Tuple[float, float]
+    created_at: datetime
+    expires_at: datetime
+
+    def __post_init__(self) -> None:
+        for name in (
+            "manage_intent_id",
+            "payload_digest",
+            "decision_id",
+            "idempotency_key",
+            "position_id",
+            "scenario_id",
+            "leg_id",
+        ):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be a Side")
+        if not isinstance(self.cell_key, CellKey):
+            raise ValueError("cell_key must be a CellKey")
+        if self.cell_key.side is not self.side:
+            raise ValueError("intent and cell_key side mismatch")
+        if self.position_version < 0:
+            raise ValueError("position_version must be non-negative")
+        object.__setattr__(self, "add_band", _validate_band(self.add_band))
+        _aware(self.created_at, "created_at")
+        _aware(self.expires_at, "expires_at")
+        if self.expires_at <= self.created_at:
+            raise ValueError("intent must expire after creation")
+
+
+def build_add_intent(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    cell_key: CellKey,
+    created_at: datetime,
+    ttl_sec: float,
+) -> ManageIntent:
+    """Assemble the risk-increasing ManageIntent for an ADD_PARTIAL decision.
+
+    Raises ``ValueError`` on a non-RISK_INCREASE route, a non-ADD action, a missing
+    ``proposed_geometry.add_band`` (the single band source, F8), or a cell_key/side mismatch.
+    """
+    _require_route(decision, DownstreamRoute.RISK_INCREASE)
+    if decision.action is not ManageAction.ADD_PARTIAL:
+        raise ValueError("build_add_intent requires an ADD_PARTIAL decision")
+    if not isinstance(cell_key, CellKey):
+        raise ValueError("cell_key must be a CellKey")
+    geometry = decision.proposed_geometry
+    if geometry is None or geometry.add_band is None:
+        raise ValueError("ADD requires proposed_geometry.add_band")
+    leg_id = _text(leg_id, "leg_id")
+    low, high = _validate_band(geometry.add_band)
+    _aware(created_at, "created_at")
+    expires_at = created_at + _ttl(ttl_sec)
+    position = frame.position
+    manage_intent_id = (
+        f"mngi-{_sha24('|'.join((position.position_id, leg_id, decision.idempotency_key)))}"
+    )
+    payload = {
+        "decision_id": decision.decision_id,
+        "idempotency_key": decision.idempotency_key,
+        "position_id": position.position_id,
+        "position_version": position.position_version,
+        "scenario_id": position.scenario_id,
+        "leg_id": leg_id,
+        "symbol": position.symbol,
+        "side": position.side.value,
+        "cell_key": {
+            "strategy_id": cell_key.strategy_id,
+            "regime": cell_key.regime,
+            "side": cell_key.side.value,
+            "style": cell_key.style,
+        },
+        "add_band": [low, high],
+        "created_at": created_at.isoformat(),
+        "expires_at": expires_at.isoformat(),
+    }
+    return ManageIntent(
+        manage_intent_id=manage_intent_id,
+        payload_digest=_digest(payload),
+        decision_id=decision.decision_id,
+        idempotency_key=decision.idempotency_key,
+        position_id=position.position_id,
+        position_version=position.position_version,
+        scenario_id=position.scenario_id,
+        leg_id=leg_id,
+        symbol=position.symbol,
+        side=position.side,
+        cell_key=cell_key,
+        add_band=(low, high),
+        created_at=created_at,
+        expires_at=expires_at,
+    )
+
+
+# ===================== REDUCE / PROTECT lane (RISK_REDUCE) ====================
+
+
+@dataclass(frozen=True)
+class BracketSupersede:
+    """Declarative bracket reconciliation paired with every risk-reducing directive.
+
+    Execution (42h) cancels the protective legs named by ``scope`` then re-arms protection for
+    ``residual_quantity``; ``full_close`` means no re-arm. The residual must match the post-action
+    open quantity, otherwise a close-position protective fill trips the exit-tick full-position
+    assertion (effect_store.py:2737-2745) and the tick fails closed forever. Enforced at
+    construction: a full close leaves zero residual and supersedes all legs; a partial supersede
+    leaves a positive residual to re-arm.
+    """
+
+    reason: str
+    residual_quantity: float
+    full_close: bool
+    scope: SupersedeScope
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reason", _text(self.reason, "reason"))
+        if not isinstance(self.full_close, bool):
+            raise ValueError("full_close must be boolean")
+        if not isinstance(self.scope, SupersedeScope):
+            raise ValueError("scope must be a SupersedeScope")
+        if (
+            isinstance(self.residual_quantity, bool)
+            or not isinstance(self.residual_quantity, (int, float))
+            or not math.isfinite(self.residual_quantity)
+            or self.residual_quantity < 0
+        ):
+            raise ValueError("residual_quantity must be finite and non-negative")
+        if self.full_close:
+            if self.residual_quantity != 0:
+                raise ValueError("full_close supersede leaves no residual to re-arm")
+            if self.scope is not SupersedeScope.ALL_PROTECTIVE_LEGS:
+                raise ValueError("full_close supersede must cancel all protective legs")
+        elif self.residual_quantity <= 0:
+            raise ValueError("partial supersede must carry a positive residual to re-arm")
+
+
+def _validate_directive(approval: ManagementApproval, supersede: BracketSupersede) -> None:
+    if not isinstance(approval, ManagementApproval):
+        raise ValueError("approval must be a ManagementApproval")
+    if not isinstance(supersede, BracketSupersede):
+        raise ValueError("supersede must be a BracketSupersede")
+
+
+@dataclass(frozen=True)
+class ReduceDirective:
+    """A partial risk-reducing exit approval bound to its bracket reconciliation (co-mandated)."""
+
+    approval: ManagementApproval
+    supersede: BracketSupersede
+
+    def __post_init__(self) -> None:
+        _validate_directive(self.approval, self.supersede)
+
+
+@dataclass(frozen=True)
+class FlattenDirective:
+    """An immediate full-flatten (REDUCE close_position) bound to a full-close supersede."""
+
+    approval: ManagementApproval
+    supersede: BracketSupersede
+
+    def __post_init__(self) -> None:
+        _validate_directive(self.approval, self.supersede)
+
+
+@dataclass(frozen=True)
+class TightenDirective:
+    """A CAS-validated protective re-arm (strictly tighter stop) + stop-leg supersede."""
+
+    approval: ManagementApproval
+    supersede: BracketSupersede
+
+    def __post_init__(self) -> None:
+        _validate_directive(self.approval, self.supersede)
+
+
+@dataclass(frozen=True)
+class RearmDirective:
+    """A protection-debt re-arm (no improvement required, retreat blocked) + stop-leg supersede."""
+
+    approval: ManagementApproval
+    supersede: BracketSupersede
+
+    def __post_init__(self) -> None:
+        _validate_directive(self.approval, self.supersede)
+
+
+ManageProtectiveDirective = Union[
+    ReduceDirective, FlattenDirective, TightenDirective, RearmDirective
+]
+
+
+@dataclass(frozen=True)
+class DirectiveOutcome:
+    """Typed assembler result so 42h can journal why a soft (CAS/routing) directive resolved.
+
+    A ``None`` directive is never silent: ``reason`` is one of the module ``REASON_*`` constants
+    (``stale_version`` / ``no_improvement`` / ``no_stop_source`` / ...). A present directive is
+    always paired with ``reason == "accepted"`` or ``"no_improvement_rearm_proceeded"``.
+    """
+
+    directive: Optional[ManageProtectiveDirective]
+    reason: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reason", _text(self.reason, "reason"))
+        if self.directive is not None and not isinstance(
+            self.directive,
+            (ReduceDirective, FlattenDirective, TightenDirective, RearmDirective),
+        ):
+            raise ValueError("directive must be a management directive or None")
+
+
+def _protect_stop_approval(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    leg_id: str,
+    stop_price: float,
+    issued_at: datetime,
+    expires_at: datetime,
+) -> ManagementApproval:
+    return ManagementApproval(
+        management_approval_id=_approval_id(decision, leg_id),
+        position_ref=_position_ref(frame, leg_id),
+        action=OrderAction.PROTECT,
+        quantity=None,
+        close_position=True,
+        stop_price=stop_price,
+        take_profit_price=None,
+        issued_at=issued_at,
+        expires_at=expires_at,
+    )
+
+
+def build_reduce_directive(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> ReduceDirective:
+    """Assemble the partial risk-reducing directive for a PARTIAL_EXIT decision.
+
+    Reduces ``exit_fraction * open_quantity`` (must leave more than dust residual — a sub-dust
+    residual is a full close and must take the FULL_EXIT/flatten path) and supersedes every
+    protective leg so the residual bracket is re-armed to match. Raises on a non-RISK_REDUCE
+    route or any action other than PARTIAL_EXIT.
+    """
+    _require_route(decision, DownstreamRoute.RISK_REDUCE)
+    if decision.action is not ManageAction.PARTIAL_EXIT:
+        raise ValueError("build_reduce_directive handles PARTIAL_EXIT only")
+    geometry = decision.proposed_geometry
+    if geometry is None or geometry.exit_fraction is None:
+        raise ValueError("PARTIAL_EXIT requires proposed_geometry.exit_fraction")
+    leg_id = _text(leg_id, "leg_id")
+    _aware(issued_at, "issued_at")
+    expires_at = issued_at + _ttl(ttl_sec)
+    position = frame.position
+    open_quantity = _open_qty(position)
+    quantity = geometry.exit_fraction * open_quantity
+    if not math.isfinite(quantity) or quantity <= 0:
+        raise ValueError("partial exit quantity must be positive")
+    residual = open_quantity - quantity
+    if residual <= 0 or residual / open_quantity < DUST_RESIDUAL_FRACTION:
+        raise ValueError(
+            "partial exit leaves dust residual (full close); use FULL_EXIT / EXIT_ONLY"
+        )
+    approval = ManagementApproval(
+        management_approval_id=_approval_id(decision, leg_id),
+        position_ref=_position_ref(frame, leg_id),
+        action=OrderAction.REDUCE,
+        quantity=quantity,
+        close_position=False,
+        stop_price=None,
+        take_profit_price=None,
+        issued_at=issued_at,
+        expires_at=expires_at,
+    )
+    supersede = BracketSupersede(
+        reason="partial reduce residual re-arm",
+        residual_quantity=residual,
+        full_close=False,
+        scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
+    )
+    return ReduceDirective(approval=approval, supersede=supersede)
+
+
+def _assemble_flatten(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> FlattenDirective:
+    leg_id = _text(leg_id, "leg_id")
+    _aware(issued_at, "issued_at")
+    expires_at = issued_at + _ttl(ttl_sec)
+    position = frame.position
+    approval = ManagementApproval(
+        management_approval_id=_approval_id(decision, leg_id),
+        position_ref=_position_ref(frame, leg_id),
+        action=OrderAction.REDUCE,
+        quantity=_open_qty(position),
+        close_position=True,
+        stop_price=None,
+        take_profit_price=None,
+        issued_at=issued_at,
+        expires_at=expires_at,
+    )
+    supersede = BracketSupersede(
+        reason="flatten full close supersede",
+        residual_quantity=0.0,
+        full_close=True,
+        scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
+    )
+    return FlattenDirective(approval=approval, supersede=supersede)
+
+
+def build_flatten_directive(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> FlattenDirective:
+    """Assemble the immediate full-flatten directive for a FULL_EXIT / EXIT_ONLY decision.
+
+    A market REDUCE close_position for the full open quantity plus a full-close supersede (cancel
+    all protective legs, no re-arm). EXIT_ONLY is also an immediate exit — a reverse re-entry, if
+    any, goes through a fresh 03-07 pipeline (Goal.md §1). Raises on a non-RISK_REDUCE route or an
+    action outside FULL_EXIT / EXIT_ONLY.
+    """
+    _require_route(decision, DownstreamRoute.RISK_REDUCE)
+    if decision.action not in (ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
+        raise ValueError("build_flatten_directive handles FULL_EXIT / EXIT_ONLY only")
+    return _assemble_flatten(
+        decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
+    )
+
+
+def build_tighten_directive(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> DirectiveOutcome:
+    """Assemble a CAS-validated protective re-arm for a TIGHTEN_STOP decision.
+
+    The version CAS is the single funnel: a stale manager yields ``stale_version`` and a
+    non-improving / retreating stop yields ``no_improvement`` — both a ``None`` directive with
+    that reason (no bypass around no-retreat). On acceptance the clamped stop must sit on the
+    loss side of the mark (F5) or the directive is rejected. First install (no current stop) is
+    version-checked then arms the proposed stop directly. Raises on a non-RISK_REDUCE route or a
+    non-TIGHTEN action.
+    """
+    _require_route(decision, DownstreamRoute.RISK_REDUCE)
+    if decision.action is not ManageAction.TIGHTEN_STOP:
+        raise ValueError("build_tighten_directive handles TIGHTEN_STOP only")
+    geometry = decision.proposed_geometry
+    if geometry is None or geometry.stop_price is None:
+        raise ValueError("tighten requires proposed_geometry.stop_price")
+    leg_id = _text(leg_id, "leg_id")
+    _aware(issued_at, "issued_at")
+    expires_at = issued_at + _ttl(ttl_sec)
+    position = frame.position
+    proposed = geometry.stop_price
+    current = position.current_stop
+
+    if current is not None:
+        outcome = apply_stop_update(
+            position.side,
+            current,
+            proposed,
+            position_version=position.position_version,
+            expected_position_version=decision.position_version,
+        )
+        if not outcome.accepted:
+            return DirectiveOutcome(None, outcome.reason)
+        effective = outcome.effective_stop
+    else:
+        if position.position_version != decision.position_version:
+            return DirectiveOutcome(None, REASON_STALE_VERSION)
+        effective = proposed
+    _require_loss_side(position.side, effective, frame.mark_price)
+
+    approval = _protect_stop_approval(decision, frame, leg_id, effective, issued_at, expires_at)
+    supersede = BracketSupersede(
+        reason="tighten stop re-arm",
+        residual_quantity=_open_qty(position),
+        full_close=False,
+        scope=SupersedeScope.STOP_LEG_ONLY,
+    )
+    return DirectiveOutcome(
+        TightenDirective(approval=approval, supersede=supersede), REASON_ACCEPTED
+    )
+
+
+def _assemble_rearm(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> DirectiveOutcome:
+    """Core protection re-arm shared by REARM_PROTECTION and PROTECT_OR_EXIT (stop-source branch).
+
+    Stop source priority: proposed geometry stop (blocked on retreat by no-retreat, re-arms even
+    when it does not improve) -> the recorded ``current_stop`` (re-armed verbatim) -> neither,
+    which is unassemblable (``no_stop_source`` — 42h escalates to a P0 exit). Loss-side sanity is
+    applied only to a genuinely new proposed level, never to the recorded protective level (which
+    is re-armed as-is during protection-debt recovery).
+    """
+    leg_id = _text(leg_id, "leg_id")
+    _aware(issued_at, "issued_at")
+    expires_at = issued_at + _ttl(ttl_sec)
+    position = frame.position
+    geometry = decision.proposed_geometry
+    proposed = geometry.stop_price if geometry is not None else None
+    current = position.current_stop
+
+    if position.position_version != decision.position_version:
+        return DirectiveOutcome(None, REASON_STALE_VERSION)
+
+    if proposed is not None:
+        if current is not None:
+            effective = enforce_no_retreat(position.side, current, proposed)
+            if effective != current:
+                _require_loss_side(position.side, effective, frame.mark_price)
+                reason = REASON_ACCEPTED
+            else:
+                reason = REASON_NO_IMPROVEMENT_REARM_PROCEEDED
+        else:
+            effective = proposed
+            _require_loss_side(position.side, effective, frame.mark_price)
+            reason = REASON_ACCEPTED
+    elif current is not None:
+        effective = current
+        reason = REASON_ACCEPTED
+    else:
+        return DirectiveOutcome(None, REASON_NO_STOP_SOURCE)
+
+    approval = _protect_stop_approval(decision, frame, leg_id, effective, issued_at, expires_at)
+    supersede = BracketSupersede(
+        reason="protection re-arm",
+        residual_quantity=_open_qty(position),
+        full_close=False,
+        scope=SupersedeScope.STOP_LEG_ONLY,
+    )
+    return DirectiveOutcome(RearmDirective(approval=approval, supersede=supersede), reason)
+
+
+def build_rearm_directive(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> DirectiveOutcome:
+    """Assemble a protection-debt re-arm for a REARM_PROTECTION decision (see :func:`_assemble_rearm`).
+
+    Unlike tighten, REARM does not require improvement: PROTECTION_DEBT is "the exchange STOP was
+    lost while the logical stop is unchanged", so a same-stop re-arm must proceed
+    (``no_improvement_rearm_proceeded``), only a retreat is blocked. Raises on a non-RISK_REDUCE
+    route or a non-REARM action.
+    """
+    _require_route(decision, DownstreamRoute.RISK_REDUCE)
+    if decision.action is not ManageAction.REARM_PROTECTION:
+        raise ValueError("build_rearm_directive handles REARM_PROTECTION only")
+    return _assemble_rearm(
+        decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
+    )
+
+
+def build_protect_or_exit_directive(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    leg_id: str,
+    issued_at: datetime,
+    ttl_sec: float,
+) -> DirectiveOutcome:
+    """Assemble the P0 EXCHANGE_DEGRADED directive for a PROTECT_OR_EXIT decision.
+
+    Deterministic branch: a protective stop source exists (proposed geometry stop or the recorded
+    current stop) -> re-arm protection (:func:`_assemble_rearm`); no stop source -> flatten (if
+    protection cannot be armed the safe action is to exit). Raises on a non-RISK_REDUCE route or a
+    non-PROTECT_OR_EXIT action.
+    """
+    _require_route(decision, DownstreamRoute.RISK_REDUCE)
+    if decision.action is not ManageAction.PROTECT_OR_EXIT:
+        raise ValueError("build_protect_or_exit_directive handles PROTECT_OR_EXIT only")
+    geometry = decision.proposed_geometry
+    has_stop_source = (
+        geometry is not None and geometry.stop_price is not None
+    ) or frame.position.current_stop is not None
+    if has_stop_source:
+        return _assemble_rearm(
+            decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
+        )
+    flatten = _assemble_flatten(
+        decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
+    )
+    return DirectiveOutcome(flatten, REASON_ACCEPTED)
+
+
+__all__ = [
+    "DUST_RESIDUAL_FRACTION",
+    "REASON_ACCEPTED",
+    "REASON_NO_IMPROVEMENT",
+    "REASON_NO_IMPROVEMENT_REARM_PROCEEDED",
+    "REASON_NO_STOP_SOURCE",
+    "REASON_STALE_VERSION",
+    "BracketSupersede",
+    "DirectiveOutcome",
+    "FlattenDirective",
+    "ManageIntent",
+    "ManageProtectiveDirective",
+    "RearmDirective",
+    "ReduceDirective",
+    "SupersedeScope",
+    "TightenDirective",
+    "build_add_intent",
+    "build_flatten_directive",
+    "build_protect_or_exit_directive",
+    "build_rearm_directive",
+    "build_reduce_directive",
+    "build_tighten_directive",
+]
