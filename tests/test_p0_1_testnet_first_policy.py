@@ -1,17 +1,21 @@
-"""P0-1 회귀 가드 (IR-P0-1 — testnet-first 정책 문서 정렬).
+"""P0-1 회귀 가드 — 실행정책 문서 정렬.
 
-LEAD.md IR-P0-1 진단:
-    프로젝트 방향이 "paper 제거 + binance_virtual/testnet 중심" 으로 바뀌었는데
-    AGENTS.md / README.md / SYSTEM_ARCHITECTURE.md 에 "default paper" 잔류 →
-    외부 AI 가 paper 복구 시도하거나 다른 정책 기준으로 수정할 위험.
+정책 변경 이력:
+    (구) IR-P0-1: "testnet-first" — binance_virtual/testnet 중심, paper=smoke 한정.
+    (현) 2026-07-17: testnet 은퇴 (BINANCE_TESTNET_* 키 삭제) → **paper-shadow @
+        mainnet 공개데이터** 단일 정책 (CLAUDE.md §2 · README.md · AGENTS.md).
+        testnet 호가창이 얇아 성능측정이 무효라 페이퍼-섀도우(mainnet REST 가격
+        기반)로 대체됨.
 
-영구 해결:
-    1. AGENTS.md / README.md: "Recommended mode = binance_virtual" 명시,
-       "paper = offline smoke tests only" 명시.
-    2. config/settings.py: `load_settings()` 의 default = BINANCE_VIRTUAL_MODE.
-    3. Binance mainnet 영구 차단 정책 명시.
+아래 두 문서-정렬 테스트는 (구) "testnet-first" assert 에서 (현) paper-shadow @
+mainnet 정책 assert 로 재작성됐다. 문서가 아래 3계약을 명시하는지 lock-in 한다:
+    (a) 실거래 = 계정·주문·취소·서명/private endpoint capability 금지,
+    (b) mainnet 공개 시장데이터 read-only 만 허용,
+    (c) 검증 = paper-shadow 내부 체결 전용.
 
-본 테스트는 문서·코드 정렬을 lock-in 한다 (재발 시 fail).
+`test_p0_1_load_settings_default_is_binance_virtual` / `_mainnet_is_permanently_blocked`
+는 config-level (mode default·allowlist) 계약으로 별개 관심사이며 그대로 통과 —
+본 세션 범위 밖(파일명은 최소 변경 도리로 유지).
 """
 
 from __future__ import annotations
@@ -30,34 +34,33 @@ def _read(path: str) -> str:
     return (REPO_ROOT / path).read_text(encoding="utf-8")
 
 
-def test_p0_1_agents_md_states_testnet_first():
+def test_p0_1_agents_md_states_paper_shadow_policy():
+    """AGENTS.md 가 현행 paper-shadow @ mainnet 정책 3계약을 명시하는지 lock-in."""
     text = _read("AGENTS.md")
-    assert "binance_virtual" in text.lower()
-    assert "testnet" in text.lower()
-    # "paper" 는 smoke test 한정으로 언급되어야 한다.
-    assert "offline smoke" in text.lower() or "smoke test" in text.lower()
-    # mainnet 차단 명시.
-    assert "mainnet" in text.lower()
-    # "default paper" 같은 옛 정책 표현이 잔류하면 fail.
     lowered = text.lower()
-    assert "default paper" not in lowered, (
-        "P0-1 회귀: AGENTS.md 에 'default paper' 잔류"
-    )
-    assert "default mode: paper" not in lowered
+    # (a) 실거래/주문·서명 capability 금지.
+    assert "주문/서명 코드 0" in text or "주문·서명 capability가 없는" in text
+    # (b) mainnet 공개 시장데이터 read-only 만 허용.
+    assert "mainnet 공개 시장데이터" in text
+    assert "읽기만 허용" in text
+    # (c) 검증 = paper-shadow 내부 체결 전용.
+    assert "paper-shadow" in lowered
+    assert "paper-shadow 내부 체결만" in text or "paper-shadow 전용" in text
 
 
-def test_p0_1_readme_states_testnet_first():
+def test_p0_1_readme_states_paper_shadow_policy():
+    """README.md 가 현행 paper-shadow @ mainnet 정책 3계약을 명시하는지 lock-in."""
     text = _read("README.md")
     lowered = text.lower()
-    assert "recommended execution mode" in lowered
-    assert "binance_virtual" in lowered
-    assert "testnet" in lowered
-    # mainnet 영구 차단 명시.
-    assert "mainnet" in lowered
-    assert "permanently blocked" in lowered or "blocked" in lowered
-    assert "default paper" not in lowered, (
-        "P0-1 회귀: README.md 에 'default paper' 잔류"
-    )
+    # (a) 실거래/주문·서명 capability 금지.
+    assert "주문·서명 capability가 없는" in text
+    assert "서명/private endpoint" in text
+    # (b) mainnet 공개 시장데이터 read-only (GET/WebSocket) 만 허용.
+    assert "mainnet 공개 시장데이터" in text
+    assert "get/websocket만 허용" in lowered
+    # (c) 검증 = 내부 paper-shadow 원장 · testnet/demo 주문 adapter fallback 없음.
+    assert "paper-shadow" in lowered
+    assert "testnet/demo" in lowered and "fallback으로 두지 않" in text
 
 
 def test_p0_1_load_settings_default_is_binance_virtual(monkeypatch):
