@@ -8,6 +8,7 @@ reader state. Uses tmp_path only — never reads or writes the real data file.
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -141,3 +142,147 @@ def test_crypto_routes_read_only(tmp_path):
     assert client.post("/api/crypto").status_code == 405
     assert client.post("/api/crypto/alerts").status_code == 405
     assert client.post("/api/crypto/analysis").status_code == 405
+
+
+# ─── V3 manage-decision journal direct read (learning.sqlite3, read-only) ────
+# The V3 runtime writes durable manage decisions to ``manage_decisions``; the dashboard opens the
+# DB read-only and quotes it. These tests build a schema-accurate journal (no auto_trade import —
+# mirrors the reader's stdlib-only decoupling) and assert honest fallbacks + verbatim projection.
+
+def _v3_record(decision_id, position_id, observed_at, situation, action, **kw):
+    """One ManageDecisionRecord-shaped payload (matches auto_trade.manage.journal schema)."""
+    return {
+        "decision_id": decision_id, "position_id": position_id,
+        "frame_id": "f-" + decision_id, "observed_at": observed_at, "position_version": 1,
+        "situation": situation, "action": action, "route": kw.get("route", "NONE"),
+        "reason": kw.get("reason", "elected"),
+        "suppressed_situations": kw.get("suppressed", []),
+        "favorable_r": kw.get("favorable_r"), "max_favorable_r": kw.get("max_favorable_r"),
+        "directive_action": kw.get("directive_action"), "directive_quantity": None,
+        "directive_close_position": kw.get("directive_close_position"),
+        "directive_stop_price": kw.get("directive_stop_price"),
+        "directive_residual_quantity": None, "directive_full_close": kw.get("directive_full_close"),
+        "add_planned_leg_id": kw.get("add_planned_leg_id"),
+        "add_band_low": kw.get("add_band_low"), "add_band_high": kw.get("add_band_high"),
+    }
+
+
+def _make_v3_journal(path, records):
+    """Create a learning.sqlite3-shaped DB with the real manage_decisions columns + given rows."""
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE manage_decisions (decision_id TEXT PRIMARY KEY, position_id TEXT NOT NULL, "
+        "observed_at TEXT NOT NULL, payload_digest TEXT NOT NULL, record_json TEXT NOT NULL, seq INTEGER)"
+    )
+    for i, rec in enumerate(records, start=1):
+        conn.execute(
+            "INSERT INTO manage_decisions (decision_id, position_id, observed_at, payload_digest, "
+            "record_json, seq) VALUES (?, ?, ?, ?, ?, ?)",
+            (rec["decision_id"], rec["position_id"], rec["observed_at"],
+             "digest%d" % i, json.dumps(rec), i),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_v3_decisions_missing_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(tmp_path / "learning.sqlite3"))
+    d = CryptoReader(tmp_path / "x.json").v3_decisions()
+    assert d["available"] is False and d["count"] == 0 and d["decisions"] == []
+    assert "runtime 대기" in d["reason"]
+
+
+def test_v3_decisions_empty_db(tmp_path, monkeypatch):
+    db = tmp_path / "learning.sqlite3"
+    _make_v3_journal(db, [])
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
+    d = CryptoReader(tmp_path / "x.json").v3_decisions()
+    assert d["available"] is True and d["count"] == 0 and d["decisions"] == []
+    assert "기록 없음" in d["reason"]
+
+
+def test_v3_decisions_with_rows_newest_first_verbatim(tmp_path, monkeypatch):
+    db = tmp_path / "learning.sqlite3"
+    _make_v3_journal(db, [
+        _v3_record("d1", "pos-BTC", "2026-07-20T01:00:00+00:00", "TP1_REACHED", "REDUCE",
+                   route="RISK_REDUCING", reason="tp1 partial", favorable_r=1.2, max_favorable_r=1.5,
+                   suppressed=["REGIME_TRANSITION"], directive_action="Reduce", directive_stop_price=95.0),
+        _v3_record("d2", "pos-BTC", "2026-07-20T02:00:00+00:00", "TREND_ALIVE", "HOLD",
+                   reason="hold", favorable_r=1.8, max_favorable_r=2.0),
+    ])
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
+    d = CryptoReader(tmp_path / "x.json").v3_decisions()
+    assert d["available"] is True and d["count"] == 2 and d["reason"] is None
+    # durable seq desc → newest (d2) first
+    assert d["decisions"][0]["situation"] == "TREND_ALIVE" and d["decisions"][0]["action"] == "HOLD"
+    first = d["decisions"][1]
+    assert first["situation"] == "TP1_REACHED" and first["action"] == "REDUCE"
+    assert first["route"] == "RISK_REDUCING" and first["reason"] == "tp1 partial"
+    assert first["suppressed"] == ["REGIME_TRANSITION"]
+    assert first["favorable_r"] == 1.2 and first["max_favorable_r"] == 1.5
+    assert first["directive_action"] == "Reduce" and first["directive_stop_price"] == 95.0
+
+
+def test_v3_decisions_corrupt_db_fail_soft(tmp_path, monkeypatch):
+    db = tmp_path / "learning.sqlite3"
+    db.write_text("not a sqlite file at all", encoding="utf-8")
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
+    d = CryptoReader(tmp_path / "x.json").v3_decisions()  # must not raise
+    assert d["available"] is False and d["decisions"] == [] and d["count"] == 0
+
+
+def test_v3_decisions_missing_table_fail_soft(tmp_path, monkeypatch):
+    db = tmp_path / "learning.sqlite3"
+    conn = sqlite3.connect(str(db)); conn.execute("CREATE TABLE other(x)"); conn.commit(); conn.close()
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
+    d = CryptoReader(tmp_path / "x.json").v3_decisions()  # must not raise
+    assert d["available"] is False and d["decisions"] == []
+
+
+def test_v3_decisions_limit_and_read_only_no_write(tmp_path, monkeypatch):
+    db = tmp_path / "learning.sqlite3"
+    _make_v3_journal(db, [
+        _v3_record("d%d" % i, "pos", "2026-07-20T0%d:00:00+00:00" % (i % 10), "S", "HOLD")
+        for i in range(5)
+    ])
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
+    before = db.read_bytes()
+    d = CryptoReader(tmp_path / "x.json").v3_decisions(limit=2)
+    assert d["count"] == 2  # limit honored
+    # read-only proof: mode=ro left the DB file byte-identical and created no -wal/-shm sidecar
+    assert db.read_bytes() == before
+    assert not (tmp_path / "learning.sqlite3-wal").exists()
+
+
+def test_v3_decisions_api_and_read_only(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    db = tmp_path / "learning.sqlite3"
+    _make_v3_journal(db, [
+        _v3_record("d1", "pos-ETH", "2026-07-20T01:00:00+00:00", "TP1_REACHED", "REDUCE",
+                   directive_action="Reduce", directive_stop_price=1800.0),
+    ])
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
+    client = TestClient(create_app(str(tmp_path / "x.json")))
+    body = client.get("/api/crypto/v3_decisions").json()
+    assert body["available"] is True and body["count"] == 1
+    assert body["decisions"][0]["action"] == "REDUCE"
+    assert body["decisions"][0]["directive_stop_price"] == 1800.0
+    # read-only by construction (no write route)
+    assert client.post("/api/crypto/v3_decisions").status_code == 405
+
+
+def test_index_has_v3_decision_panel(tmp_path):
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    client = TestClient(create_app(str(tmp_path / "x.json")))
+    html = client.get("/").text
+    assert "V3 관리 판정 저널" in html
+    assert "ccV3Decisions" in html
+    assert "/api/crypto/v3_decisions" in html

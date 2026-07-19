@@ -66,6 +66,19 @@ def create_app(crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE) -> FastAPI:
         """Per-symbol candlestick (live testnet klines) + entry/exit markers."""
         return JSONResponse(crypto.chart(symbol, interval, limit))
 
+    @app.get("/api/crypto/v3_decisions")
+    def crypto_v3_decisions(limit: int = 50) -> JSONResponse:
+        """V3 manage-decision journal — read DIRECTLY from ``learning.sqlite3`` (read-only).
+
+        NOT a passthrough of the V2 export snapshot (``/api/crypto``). The V3 decision journal is
+        the runtime's own durable CONTENT SSOT (``auto_trade.infra.decision_journal``), so the
+        dashboard opens it read-only and quotes it verbatim. Wiring V3-journal reads into the V2
+        bot export loop would couple two independent planes (V2 export ↔ V3 durable store); the
+        direct read keeps them decoupled. Absent file / empty DB → honest "runtime 대기" (never
+        raises). Read-only by construction: GET only, ``mode=ro`` sqlite, no write path.
+        """
+        return JSONResponse(crypto.v3_decisions(limit))
+
     return app
 
 

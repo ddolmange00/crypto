@@ -680,6 +680,12 @@
         </div>
       </section>
 
+      <!-- V3 관리 판정 저널 (learning.sqlite3 직독 · 봇 사고의 거울 — 원문 인용, 재해석 0) -->
+      <section id="ccV3Card">
+        <h2>V3 관리 판정 저널 <span class="hint muted" id="ccV3Meta">learning.sqlite3 직독 · 원문</span></h2>
+        <div class="body"><div id="ccV3Decisions"></div></div>
+      </section>
+
       <!-- ── 실험 · 진단 (구 04 탭 병합 — 시스템 하부) ── -->
       <section>
         <h2>변경일지 · epoch · A/B 실험</h2>
@@ -2414,6 +2420,52 @@
       renderPolicy(a.policy_lab); renderReviews(a.reviews);
     }
 
+    // ════════ V3 관리 판정 저널 (learning.sqlite3 직독 · 봇 사고의 거울) ════════
+    // 저널 원문만 인용 — 대시보드 재판정·훈수 0. 아래 셀은 record 필드를 포맷만 할 뿐 재계산 없음.
+    const _v3Action = (a) => { a = String(a || "");
+      if (/FLATTEN|EXIT|CLOSE|KILL|STOP/i.test(a)) return "var(--red)";
+      if (/REDUCE|TIGHTEN|TRAIL|REARM/i.test(a)) return "var(--amber)";
+      if (/ADD|SCALE/i.test(a)) return "var(--blue)"; return "var(--muted)"; };
+    function _v3Manage(r) {
+      if (r.directive_action) {                                   // 리스크 축소 지시(원문 파라미터)
+        const bits = [`<b>${esc(r.directive_action)}</b>`];
+        if (r.directive_full_close || r.directive_close_position) bits.push("close");
+        if (r.directive_stop_price != null) bits.push("SL " + num(r.directive_stop_price, 2));
+        return bits.join(" · ");
+      }
+      if (r.add_planned_leg_id) {                                 // 리스크 증가 add 의도(밴드)
+        const band = (r.add_band_low != null && r.add_band_high != null)
+          ? ` [${num(r.add_band_low, 2)}~${num(r.add_band_high, 2)}]` : "";
+        return `<span style="color:var(--blue)">ADD ${esc(r.add_planned_leg_id)}${band}</span>`;
+      }
+      return '<span class="muted">HOLD</span>';                  // 지시·add 없음(HOLD/soft-abstain)
+    }
+    async function paintV3Decisions() {
+      const el = $("ccV3Decisions"); if (!el) return;
+      const meta = $("ccV3Meta");
+      let d = null;
+      try { d = await getJSON("/api/crypto/v3_decisions?limit=50"); } catch (e) { d = null; }
+      if (!d) { el.innerHTML = '<div class="empty">V3 저널 응답 없음</div>';
+        if (meta) meta.textContent = "learning.sqlite3 직독 · 원문"; return; }
+      if (meta) meta.textContent = d.available
+        ? `learning.sqlite3 직독 · ${fmt(d.count)}건` : "learning.sqlite3 직독 · runtime 대기";
+      const rows = d.decisions || [];
+      if (!rows.length) { el.innerHTML = `<div class="empty">${esc(d.reason || "V3 판정 기록 없음")}</div>`; return; }
+      el.innerHTML = table(rows, [
+        { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+        { key:"position_id", label:"포지션", render:v=>`<b>${esc(v||"—")}</b>` },
+        { key:"situation", label:"상황 → 액션", render:(v,r)=>
+          `${esc(v||"—")} <span style="color:${_v3Action(r.action)};font-weight:600">→ ${esc(r.action||"—")}</span>` },
+        { key:"route", label:"경로", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+        { key:"favorable_r", label:"R (현/최대)", num:true, render:(v,r)=>
+          `<span class="${cls(v)}">${v==null?"—":num(v,2)}</span> / ${r.max_favorable_r==null?"—":num(r.max_favorable_r,2)}` },
+        { key:"directive_action", label:"관리", render:(v,r)=>_v3Manage(r) },
+        { key:"suppressed", label:"억제(suppressed)", render:v=>(v&&v.length)
+          ? v.map(s=>`<span class="rq-badge">${esc(s)}</span>`).join(" ") : '<span class="muted">—</span>' },
+        { key:"reason", label:"근거(원문)", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+      ], true);
+    }
+
     async function refresh() {
       // crypto snapshot (fetch failure → honest offline pill, page never blanks)
       let crypto = null;
@@ -2439,6 +2491,7 @@
       paintCryptoObserve(crypto);
       paintCryptoCore(crypto);
       paintCryptoDetail(crypto.analysis || {});
+      paintV3Decisions();                                         // V3 저널 직독(별 endpoint · 독립 fail-soft)
       if ($("cryptoObserve").classList.contains("active")) renderEntryChart();
       $("lastUpdate").textContent = new Date().toLocaleTimeString();
       flashChanges();                                              // 값 변화 셀 점멸(모든 paint 후)

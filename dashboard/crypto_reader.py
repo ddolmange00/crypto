@@ -11,7 +11,9 @@ Path comes from the caller (env ``CRYPTO_DASHBOARD_STATE``); this file hardcodes
 from __future__ import annotations
 
 import json
+import os
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -22,6 +24,110 @@ from trade.infra.ops.crypto_dashboard_fetch import _MAINNET_TICKER_BASE
 
 CRYPTO_DASHBOARD_SCHEMA = "crypto_dashboard.v2"
 _VALID_INTERVALS = ("1m", "5m", "15m", "1h", "4h", "1d")
+
+# ── V3 결정 저널 직독 (learning.sqlite3 · read-only) ─────────────────────────
+# V3 runtime 은 elected manage 결정을 durable append-only 저널에 기록한다
+# (``auto_trade.infra.decision_journal.SqliteDecisionJournal`` → ``manage_decisions`` 테이블).
+# 그 저널이 판정의 CONTENT SSOT 이므로, 대시보드는 봇 export(crypto_dashboard.v2)를 **경유하지 않고**
+# 이 DB 를 read-only 로 직접 열어 원문을 인용한다(§C 계약: "V3 판정 레코드를 그대로 노출, 읽기만").
+#
+# 왜 직독인가(V2 export 루프에 넣지 않는 이유): V2 봇 export 는 V2 원장 파일을 읽어
+# crypto_dashboard.v2 를 만드는 별개 plane 이다. 거기에 V3 learning.sqlite3 읽기를 넣으면 V2 봇의
+# 스냅샷 생산이 V3 runtime 의 durable store 에 의존하게 되어 V2↔V3 가 결합된다. reader 직독은 두
+# plane 을 분리한 채 유지한다. auto_trade 를 import 하지도 않는다(대시보드는 프로젝트 루트 경로에서
+# 돌고 ``00_auto_trade/src`` 는 PYTHONPATH 에 없음 — record_json 을 stdlib 로만 파싱).
+_V3_DECISIONS_TABLE = "manage_decisions"
+_V3_CONNECT_TIMEOUT = 0.5
+
+
+def _v3_learning_db_path() -> Path:
+    """V3 결정 저널 DB 경로 — V3 runtime 과 동일한 경로 규칙으로 해석한다.
+
+    규칙 = ``<data_dir>/learning.sqlite3``. data_dir 기본값은
+    ``data/auto_trade_runtime`` (``auto_trade.app.__main__._DEFAULT_DATA_DIR``), 파일명은
+    ``auto_trade.app.bootstrap._LEARNING_DB_FILENAME`` = ``learning.sqlite3``. 프로젝트 루트는
+    V2 대시보드 경로 SSOT(``config.settings.PROJECT_ROOT``)와 동일 기준.
+    env ``CRYPTO_V3_LEARNING_DB`` 로 절대경로 override(테스트·비표준 배치용).
+    """
+    env = os.environ.get("CRYPTO_V3_LEARNING_DB")
+    if env:
+        return Path(env)
+    try:
+        from config.settings import PROJECT_ROOT
+        root = Path(PROJECT_ROOT)
+    except Exception:  # noqa: BLE001 — settings 부재여도 상대 폴백
+        root = Path(".")
+    return root / "data" / "auto_trade_runtime" / "learning.sqlite3"
+
+
+def _v3_decision_view(rec: dict[str, Any]) -> dict[str, Any]:
+    """One ``ManageDecisionRecord`` (parsed ``record_json``) → flat display dict (원문 인용).
+
+    필드는 저널 스키마(``auto_trade.manage.journal.ManageDecisionRecord``)를 그대로 옮긴다 —
+    재계산·재판정 없음(봇 사고의 거울). 알 수 없는/누락 필드는 ``.get`` 으로 None.
+    """
+    return {
+        "ts": rec.get("observed_at"),
+        "position_id": rec.get("position_id"),
+        "frame_id": rec.get("frame_id"),
+        "position_version": rec.get("position_version"),
+        "situation": rec.get("situation"),
+        "action": rec.get("action"),
+        "route": rec.get("route"),
+        "reason": rec.get("reason"),
+        "suppressed": list(rec.get("suppressed_situations") or []),
+        "favorable_r": rec.get("favorable_r"),
+        "max_favorable_r": rec.get("max_favorable_r"),
+        "directive_action": rec.get("directive_action"),
+        "directive_close_position": rec.get("directive_close_position"),
+        "directive_stop_price": rec.get("directive_stop_price"),
+        "directive_full_close": rec.get("directive_full_close"),
+        "add_planned_leg_id": rec.get("add_planned_leg_id"),
+        "add_band_low": rec.get("add_band_low"),
+        "add_band_high": rec.get("add_band_high"),
+    }
+
+
+def _read_v3_decisions(
+    db_path: Path, limit: int,
+) -> tuple[bool, list[dict[str, Any]], str | None]:
+    """Read the latest N manage decisions from learning.sqlite3 (read-only, fail-soft).
+
+    Returns ``(ok, decisions, err)`` — ``ok`` True only when the DB opened AND the query ran; a
+    connect/query error (corrupt / locked / missing table) → ``(False, [], msg)`` (never raises).
+    ``decisions`` are newest-first (durable ``seq`` desc). Caller pre-checks file existence, so a
+    missing file is reported as "runtime 대기" separately rather than as a read error here.
+    """
+    try:
+        lim = max(1, min(int(limit or 50), 500))
+    except (TypeError, ValueError):
+        lim = 50
+    # mode=ro: 절대 쓰지 않음(파일 잠금·WAL 미변경). as_uri() 로 경로 percent-encode(공백·특수문자 안전).
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        return False, [], str(exc)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT record_json FROM {_V3_DECISIONS_TABLE} "
+            "ORDER BY seq DESC, decision_id DESC LIMIT ?",
+            (lim,),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        return False, [], str(exc)
+    finally:
+        conn.close()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            rec = json.loads(row["record_json"])
+        except (json.JSONDecodeError, TypeError, IndexError, KeyError):
+            continue  # 손상 행은 건너뜀(표시 레이어 — 저널 무결 판정은 V3 소관)
+        if isinstance(rec, dict):
+            out.append(_v3_decision_view(rec))
+    return True, out, None
 
 
 def _read_json_or_none(path: str | Path) -> Any:
@@ -452,4 +558,43 @@ class CryptoReader:
             "markers": markers if isinstance(markers, list) else [],
             "symbols": sorted(cm.keys()),
             "source": "mainnet" if candles else "unavailable",
+        }
+
+    def v3_decisions(self, limit: int = 50) -> dict[str, Any]:
+        """V3 manage-decision journal (learning.sqlite3) — read-only direct read.
+
+        봇 export(crypto_dashboard.v2)를 경유하지 않고 V3 runtime 의 durable 저널을 직접 연다
+        (모듈 상단 주석 참조 — V2↔V3 결합 회피). 파일 부재/빈 DB/손상은 모두 정직하게 표시하고
+        절대 raise 하지 않는다:
+
+          * 파일 부재 → ``available=False`` + "V3 runtime 대기"(runtime 기동 승인 대기 상태와 정합).
+          * 파일 존재·읽기 성공·0행 → ``available=True`` + "관리 판정 기록 없음"(tick 대기).
+          * 파일 존재·읽기 실패(손상/잠금/테이블 없음) → ``available=False`` + fail-soft 사유.
+        """
+        path = _v3_learning_db_path()
+        if not path.exists():
+            return {
+                "available": False,
+                "reason": "V3 runtime 대기 — 결정 저널(learning.sqlite3) 미생성. "
+                "runtime 기동 승인 후 관리 판정 기록이 시작됩니다.",
+                "count": 0,
+                "decisions": [],
+                "db_path": str(path),
+            }
+        ok, decisions, err = _read_v3_decisions(path, limit)
+        if not ok:
+            return {
+                "available": False,
+                "reason": f"V3 저널 읽기 실패(fail-soft): {err}",
+                "count": 0,
+                "decisions": [],
+                "db_path": str(path),
+            }
+        reason = None if decisions else "V3 저널 대기 — 관리 판정 기록 없음(보유 포지션 tick 대기)."
+        return {
+            "available": True,
+            "reason": reason,
+            "count": len(decisions),
+            "decisions": decisions,
+            "db_path": str(path),
         }
