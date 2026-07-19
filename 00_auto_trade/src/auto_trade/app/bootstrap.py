@@ -60,6 +60,7 @@ from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
+from auto_trade.infra.notify import TelegramNotifier, build_telegram_notifier_from_env
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
@@ -154,8 +155,15 @@ def build_runtime(
     *,
     base_path: str | Path,
     transport: Optional[PublicRestTransport] = None,
+    notifier: Optional[TelegramNotifier] = None,
 ) -> AssembledRuntime:
-    """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test."""
+    """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
+
+    ``notifier`` is the minimal Telegram alert layer (entry/exit fills, kill trip/clear, worker
+    death). Default = built from the runtime env credentials (inert when unset — 미설정 시 조용히
+    비활성); a test injects a spy. It is OBSERVATION-ONLY: attached post-commit / at the
+    supervisor's critical-failure hook, it never touches the judgment or order path.
+    """
     base = Path(base_path)
     base.mkdir(parents=True, exist_ok=True)
     main_db = base / _MAIN_DB_FILENAME
@@ -169,9 +177,17 @@ def build_runtime(
     source = BinancePublicRestSource(rest_transport)
     registry = CoherentSnapshotRegistry()
 
+    # Minimal Telegram alerts (V3-self-contained; inert when credentials are unset). Attached as
+    # OBSERVATION-ONLY: the effect store's post-commit fill seam (entry/exit), the kill-tick
+    # transition, and the supervisor's critical-failure hook — never on the judgment/order path.
+    notifier = notifier if notifier is not None else build_telegram_notifier_from_env()
+
     # Fee co-injection: one resolve feeds both the shadow ledger and the entry taker fill.
     fee_stores = build_fee_injected_stores(config, main_db)
     effect_store = fee_stores.effect_store
+    # Post-commit fill observation (fail-soft): every recorded entry/add/reduce/protect-close
+    # fill routes to the notifier. No-op when the notifier is inert.
+    effect_store.set_fill_observer(notifier.on_fill)
     scenario_store = SqliteScenarioStore(main_db)
     ownership_store = SqliteOwnershipStore(main_db)
     authority_store = effect_store.authority_store()
@@ -300,6 +316,10 @@ def build_runtime(
         kill_tuning=kill_tuning,
         calibration_store=calibration_store,
         shadow_fill_reader=effect_store,
+        # Kill-transition alerts (trip/clear) are observed at the kill tick — the notifier
+        # dedups on the authority snapshot and skips worker_critical (that is the worker-death
+        # alert). Inert when the notifier is unconfigured.
+        notifier=notifier,
     )
 
     boot = AppBoot(
@@ -318,6 +338,9 @@ def build_runtime(
         ticks=ticks,
         config=config,
         authority_store=authority_store,
+        # Worker-death alert: when a critical loop exhausts its restart budget the supervisor
+        # trips the kill AND (here) notifies which worker died. Inert when unconfigured.
+        notifier=notifier,
     )
     controller = RuntimeController(
         config=config,

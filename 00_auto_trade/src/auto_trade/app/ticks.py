@@ -109,6 +109,7 @@ class RuntimeTicks:
         kill_tuning: KillPolicyTuning,
         calibration_store: SqliteCalibrationStore,
         shadow_fill_reader,
+        notifier=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -126,6 +127,9 @@ class RuntimeTicks:
         self._kill_tuning = kill_tuning
         self._calibration_store = calibration_store
         self._shadow_fill_reader = shadow_fill_reader
+        # Observation-only Telegram alert layer (None -> disabled). Kill trip/clear transitions
+        # are observed here (fail-soft, dedup'd on the authority snapshot); it never gates a kill.
+        self._notifier = notifier
 
         # Serializes the three reducer consumers (entry, exit, kill) so the durable portfolio
         # checkpoint never observes a backward watermark across loops. The exit tick joined
@@ -277,7 +281,8 @@ class RuntimeTicks:
             # fail-closed authority read also blocks entries while the store is unreadable.
             with self._state_lock:
                 self._consecutive_healthy = 0
-            self._authority.trip_if_clear("reducer_unavailable")
+            tripped = self._authority.trip_if_clear("reducer_unavailable")
+            self._observe_kill(tripped)
             raise
 
         snapshot = reduction.snapshot
@@ -319,7 +324,7 @@ class RuntimeTicks:
             has_open_position=bool(snapshot.positions),
             kill_entries=snapshot.kill_entries,
         )
-        run_kill_producers(
+        after = run_kill_producers(
             self._authority,
             decision=decision,
             health_ready=health.ready,
@@ -327,6 +332,13 @@ class RuntimeTicks:
             limits=self._limits,
             tuning=self._kill_tuning,
         )
+        # Observation-only: alert on a kill trip/clear transition (never gates the kill; the
+        # authority mutation above already happened). Fail-soft inside the notifier.
+        self._observe_kill(after)
+
+    def _observe_kill(self, snapshot) -> None:
+        if self._notifier is not None:
+            self._notifier.observe_kill_state(snapshot)
 
     # -- scan signal folding -------------------------------------------------
 

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import logging
 import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
+from typing import Callable, Optional
 
 from auto_trade.execute.approval import (
     ApprovalConflict,
@@ -41,6 +43,8 @@ from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 from auto_trade.risk.models import ReservationState, RiskReservation
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
+
+logger = logging.getLogger(__name__)
 
 
 class EffectState(str, Enum):
@@ -142,6 +146,39 @@ class ShadowFillRecord:
     # Legacy rows and events without simulated economics leave both NULL.
     liquidity_role: str | None = None
     simulated_fee_quote: float | None = None
+
+
+@dataclass(frozen=True)
+class RecordedFill:
+    """A just-committed shadow fill, emitted to an optional post-commit observer.
+
+    This is a NEUTRAL notification-agnostic payload (the store owns no notification concept):
+    it carries exactly the immutable facts a downstream observer needs to describe one fill —
+    ``symbol`` / ``order_kind`` (STOP vs TAKE_PROFIT distinguishes an SL from a TP close) /
+    ``is_close`` (a REDUCE/PROTECT risk-reduction vs an ENTRY/ADD open) / ``is_full_close`` (the
+    position row was retired) and the ledger-computed ``net_pnl`` / ``net_r`` (None for an open,
+    or a legacy/incomplete-risk close). Built inside ``_record_shadow_fill`` from local facts and
+    fired only AFTER the enclosing transaction COMMITs, so an observer can never see (or affect)
+    an uncommitted or rolled-back fill.
+    """
+
+    event_id: str
+    client_order_id: str
+    position_id: str
+    symbol: str
+    action: OrderAction
+    position_side: Side
+    order_kind: OrderKind
+    quantity: float
+    price: float
+    realized_pnl: float
+    net_pnl: float | None
+    net_r: float | None
+    is_close: bool
+    is_full_close: bool
+    scenario_id: str
+    strategy_id: str | None
+    observed_at: datetime
 
 
 @dataclass(frozen=True)
@@ -353,6 +390,7 @@ class SqliteEffectStore:
         shadow_seed_equity: float = 10_000.0,
         shadow_fee_rate: float = 0.0004,
         shadow_peak_sanity_max: float = 0.25,
+        fill_observer: Optional[Callable[["RecordedFill"], None]] = None,
     ) -> None:
         self._path = str(path)
         self._shadow_seed_equity = self._positive_config(
@@ -364,7 +402,59 @@ class SqliteEffectStore:
         self._shadow_peak_sanity_max = self._fraction_config(
             shadow_peak_sanity_max, "shadow_peak_sanity_max", allow_zero=False
         )
+        # Optional observation-only seam: fired post-commit for every recorded ExecutionEvent
+        # fill (entry/add/reduce/protect-close). None by default -> byte-identical behavior; the
+        # runtime wires a fail-soft Telegram notifier here (never on the durable write path).
+        self._fill_observer: Optional[Callable[["RecordedFill"], None]] = fill_observer
         self._initialize()
+
+    def set_fill_observer(
+        self, observer: Optional[Callable[["RecordedFill"], None]]
+    ) -> None:
+        """Attach (or clear) the post-commit fill observer — assembly-time wiring only.
+
+        Set once at composition (bootstrap) before the supervised loops start; the effect
+        writers are reducer-serialized single-threaded thereafter.
+        """
+        self._fill_observer = observer
+
+    def _emit_recorded_fills(self, staged: "list[dict]") -> None:
+        """Build the RecordedFill payload and fire the observer — fully OFF the write path.
+
+        Called AFTER COMMIT and OUTSIDE the write transaction's try/except. The payload (including
+        the ``Side`` / ``OrderKind`` parsing) is built HERE, not inside ``_record_shadow_fill``, so
+        no notification-construction step can ever sit on the durable-write abort path (§3-J: the
+        write transaction never depends on a notification concern). Every step is isolated — a bad
+        payload or a slow observer is swallowed; the durable state is already committed.
+        """
+        observer = self._fill_observer
+        if observer is None or not staged:
+            return
+        for raw in staged:
+            try:
+                observer(
+                    RecordedFill(
+                        event_id=raw["event_id"],
+                        client_order_id=raw["client_order_id"],
+                        position_id=raw["position_id"],
+                        symbol=raw["symbol"],
+                        action=raw["action"],
+                        position_side=Side(raw["position_side"]),
+                        order_kind=OrderKind(raw["order_kind"]),
+                        quantity=raw["quantity"],
+                        price=raw["price"],
+                        realized_pnl=raw["realized_pnl"],
+                        net_pnl=raw["net_pnl"],
+                        net_r=raw["net_r"],
+                        is_close=raw["is_close"],
+                        is_full_close=raw["is_full_close"],
+                        scenario_id=raw["scenario_id"],
+                        strategy_id=raw["strategy_id"],
+                        observed_at=raw["observed_at"],
+                    )
+                )
+            except Exception:  # noqa: BLE001 — observation must never break the record path
+                logger.debug("fill observer swallowed", exc_info=True)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
@@ -1678,6 +1768,9 @@ class SqliteEffectStore:
         markers = tuple(position_markers)
         if any(not isinstance(marker, PositionMarker) for marker in markers):
             raise ValueError("position_markers accepts PositionMarker values only")
+        # Raw fill facts staged inside the transaction, emitted AFTER it (outside the try) — empty
+        # on the replay/no-fill paths. Never mutated on a rolled-back batch (a raise skips the emit).
+        notify_sink: list = []
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -1717,6 +1810,7 @@ class SqliteEffectStore:
                     connection,
                     event,
                     protection=False,
+                    notify_sink=notify_sink,
                 )
                 for event in normalized
             )
@@ -1727,12 +1821,16 @@ class SqliteEffectStore:
             for marker in markers:
                 self._apply_position_marker(connection, marker)
             connection.execute("COMMIT")
-            return updated
         except Exception:
             connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
+        # Post-commit AND outside the transaction try: a rolled-back batch raises above and never
+        # reaches here (no phantom alert); the replay path early-returns with the sink empty. The
+        # observation seam thus sits entirely off the durable-write abort path (fully fail-soft).
+        self._emit_recorded_fills(notify_sink)
+        return updated
 
     def record_protection(
         self,
@@ -2601,6 +2699,7 @@ class SqliteEffectStore:
         event: ExecutionEvent | ProtectionEvent,
         *,
         protection: bool,
+        notify_sink: "Optional[list]" = None,  # raw fill facts staged for post-commit emit
     ) -> ExecutionProjection:
         row = connection.execute(
             "SELECT * FROM execution_projections WHERE client_order_id = ?",
@@ -2641,6 +2740,7 @@ class SqliteEffectStore:
                 event,
                 before=projection,
                 after=updated,
+                notify_sink=notify_sink,
             )
         automatic_retirement = None
         if not protection and isinstance(event, ExecutionEvent):
@@ -3141,6 +3241,7 @@ class SqliteEffectStore:
         *,
         before: ExecutionProjection,
         after: ExecutionProjection,
+        notify_sink: "Optional[list]" = None,  # raw fill facts staged for post-commit emit
     ) -> None:
         # LIVE-PAPER ONLY: this operational accounting journal is not a
         # replay/learning input. Reuse requires observed_at <= watermark filtering.
@@ -3197,6 +3298,7 @@ class SqliteEffectStore:
         allocated_entry_fee_quote = 0.0
         net_pnl = None
         net_r = None
+        is_full_close = False
         if action in (OrderAction.ENTRY, OrderAction.ADD):
             order_quantity = order["order_quantity"]
             order_risk_cash = order["initial_risk_cash"]
@@ -3332,6 +3434,7 @@ class SqliteEffectStore:
             if remaining <= 1e-12:
                 # Full close: the row is retired, so no version/peak survives (a decision that
                 # targeted this position is moot once it is gone).
+                is_full_close = True
                 connection.execute(
                     "DELETE FROM shadow_account_positions WHERE position_id = ?",
                     (position_id,),
@@ -3391,6 +3494,32 @@ class SqliteEffectStore:
             """,
             (realized_pnl, fee_quote, realized_pnl, fee_quote),
         )
+        # Stage the just-recorded fill's RAW facts for the post-commit observation seam (built
+        # into a RecordedFill by the caller AFTER COMMIT, off the write path). Raw strings only —
+        # no ``Side``/``OrderKind`` parse here, so a notification concern can never abort this
+        # durable write. None sink -> skip (byte-identical for the protection/replay paths).
+        if notify_sink is not None:
+            notify_sink.append(
+                {
+                    "event_id": event.event_id,
+                    "client_order_id": event.client_order_id,
+                    "position_id": position_id,
+                    "symbol": order["symbol"],
+                    "action": action,
+                    "position_side": order["position_side"],
+                    "order_kind": order["order_kind"],
+                    "quantity": delta_quantity,
+                    "price": fill_price,
+                    "realized_pnl": realized_pnl,
+                    "net_pnl": net_pnl,
+                    "net_r": net_r,
+                    "is_close": action in (OrderAction.REDUCE, OrderAction.PROTECT),
+                    "is_full_close": is_full_close,
+                    "scenario_id": order["scenario_id"],
+                    "strategy_id": order["strategy_id"],
+                    "observed_at": event.observed_at,
+                }
+            )
 
     @staticmethod
     def _assert_effect_fence(

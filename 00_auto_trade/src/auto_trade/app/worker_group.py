@@ -86,10 +86,14 @@ class AppWorkerGroup:
         authority_store: AuthorityVersionStore,
         restart_policy: RestartPolicy = _DEFAULT_RESTART_POLICY,
         shutdown_deadline_seconds: float = _SHUTDOWN_DEADLINE_SECONDS,
+        notifier=None,
     ) -> None:
         self._ticks = ticks
         self._config = config
         self._authority = authority_store
+        # Observation-only alert layer (None -> disabled). A critical worker's death is alerted
+        # here in addition to the kill trip below; fail-soft inside the notifier.
+        self._notifier = notifier
         self._restart_policy = restart_policy
         self._shutdown_deadline = shutdown_deadline_seconds
         self._loops: dict[str, CadencedLoop] = self._build_loops(ticks, config)
@@ -221,6 +225,10 @@ class AppWorkerGroup:
         logger.error(
             "critical worker %s exhausted its restart budget; tripping kill authority", name
         )
+        # Alert the operator that a critical worker died (observation-only; fail-soft inside the
+        # notifier). Sent BEFORE the trip so the alert lands even if the trip write is slow.
+        if self._notifier is not None:
+            self._notifier.notify_worker_death(name)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(
             None, self._authority.trip_if_clear, f"worker_critical:{name}"
