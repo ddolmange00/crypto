@@ -176,6 +176,20 @@ def _validate_policy(policy: Mapping[Situation, _PolicyEntry]) -> None:
 _validate_policy(_POLICY)
 
 
+# 42j-c batch-2 (grok MAJOR): the P1 hard-invalidation situations whose base action is FULL_EXIT
+# (KILL_EXIT_REQUIRED / STRUCTURAL_INVALIDATION / THESIS_DISQUALIFIER_FIRED). Derived from _POLICY (not
+# hand-listed) so a future P1 FULL_EXIT auto-joins the DEBT carve-out. These are exactly the "dead
+# thesis / forced immediate exit" facts a co-firing PROTECTION_DEBT (P0 REARM) would otherwise out-rank
+# into a needless REARM-then-flatten; the carve-out lets any of them flatten now (Goal §4.4). LIQUIDATION
+# is P0 FULL_EXIT (rank 0) so it already out-ranks DEBT (P0 REARM rank 5) naturally — not in this set.
+_P1_FULL_EXIT_SITUATIONS = frozenset(
+    situation
+    for situation, entry in _POLICY.items()
+    if entry.priority is Priority.P1_HARD_INVALIDATION
+    and entry.action is ManageAction.FULL_EXIT
+)
+
+
 def situation_priority(situation: Situation) -> Priority:
     """The lattice priority of a situation (public accessor over the ``_POLICY`` SSOT).
 
@@ -193,7 +207,7 @@ def resolve_manage_action(
     facts: tuple[SituationFact, ...],
     *,
     conviction_permits_alternate: bool = False,
-    kill_exit_overrides_protection_debt: bool = False,
+    p1_full_exit_overrides_protection_debt: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
     lifecycle_before: Optional[LifecycleState] = None,
     lifecycle_after: Optional[LifecycleState] = None,
@@ -209,20 +223,26 @@ def resolve_manage_action(
     (Goal §2, 55): if it would, the softening is abandoned and the conservative
     base is kept. Unsupplied (the default) keeps the conservative base action.
 
-    ``kill_exit_overrides_protection_debt`` is the 42j-d #1 co-fire carve-out
-    (lead judgment): the base lattice elects ``PROTECTION_DEBT`` (P0 REARM) over a
-    co-firing ``KILL_EXIT_REQUIRED`` (P1 FULL_EXIT) by band, but a KILL flatten
-    ELIMINATES the debt (it closes the position and reaps its brackets), so
-    re-arming protection first is a needless 1-tick delay + protective-order churn.
-    When this flag is set AND both facts co-fire, the resolver re-elects
-    ``KILL_EXIT_REQUIRED`` (flatten) and demotes ``PROTECTION_DEBT`` (and the rest)
+    ``p1_full_exit_overrides_protection_debt`` is the 42j-d #1 co-fire carve-out
+    (lead judgment, 42j-c batch-2 generalized from KILL-only per grok MAJOR): the
+    base lattice elects ``PROTECTION_DEBT`` (P0 REARM) over any co-firing P1 FULL_EXIT
+    fact (``KILL_EXIT_REQUIRED`` / ``STRUCTURAL_INVALIDATION`` /
+    ``THESIS_DISQUALIFIER_FIRED`` — :data:`_P1_FULL_EXIT_SITUATIONS`) by band, but
+    that flatten ELIMINATES the debt (it closes the position on its real residual and
+    reaps its brackets), so re-arming protection first is a needless 1-tick delay +
+    protective-order churn — and Goal §4.4 already promises a P0/P1 flatten does not
+    wait on a residual match. When this flag is set AND the base election is
+    ``PROTECTION_DEBT`` while a P1 FULL_EXIT fact co-fires, the resolver re-elects the
+    highest-ranked such fact (flatten) and demotes ``PROTECTION_DEBT`` (and the rest)
     to ``suppressed_situations``. The base ``_POLICY`` band order is UNCHANGED — this
     is an opt-in the manage service turns on, never a global re-rank — and it is
-    scoped to ``PROTECTION_DEBT`` alone: it never fires for ``EXCHANGE_DEGRADED``
-    (PROTECT_OR_EXIT), so a DEGRADED∩KILL (or a 3-way DEBT∩DEGRADED∩KILL, where the
-    P0 risk-rank already elects DEGRADED) keeps DEGRADED winning (cell #4 — a blind
-    flatten mid-degradation is more dangerous). Unsupplied (the default) keeps the
-    base lattice, so every existing caller is byte-identical.
+    scoped to a ``PROTECTION_DEBT`` election: it never fires for ``EXCHANGE_DEGRADED``
+    (PROTECT_OR_EXIT, P0 rank 2), so a DEGRADED∩KILL (or a 3-way DEBT∩DEGRADED∩KILL,
+    where the P0 risk-rank already elects DEGRADED) keeps DEGRADED winning (cell #4 —
+    a blind flatten mid-degradation is more dangerous). ``LIQUIDATION_IMMINENT`` (P0
+    FULL_EXIT rank 0) already out-ranks DEBT naturally, so it is never DEBT-elected and
+    needs no carve-out. Unsupplied (the default) keeps the base lattice, so every
+    existing caller is byte-identical.
 
     The MF5 downstream-routing fields (42f) are stamped from the *final* action:
     ``required_downstream_route = ACTION_ROUTE[action]`` (so a conviction-softened
@@ -252,21 +272,24 @@ def resolve_manage_action(
         ),
     )
     selected = ranked[0]
-    # 42j-d #1 carve-out (lead judgment, opt-in): when the service permits it and the base lattice
-    # elected PROTECTION_DEBT (P0 REARM) while KILL_EXIT_REQUIRED (P1 FULL_EXIT) co-fired, re-elect the
-    # KILL flatten — it eliminates the debt in one action, so a REARM-first is a needless delay + churn.
-    # Scoped to PROTECTION_DEBT only (EXCHANGE_DEGRADED keeps winning, cell #4). ``others`` is then every
+    # 42j-d #1 carve-out (lead judgment, opt-in; 42j-c batch-2 generalized to every P1 FULL_EXIT per
+    # grok MAJOR): when the service permits it and the base lattice elected PROTECTION_DEBT (P0 REARM)
+    # while any P1 FULL_EXIT fact (kill / structural / disqualifier) co-fired, re-elect that flatten — it
+    # eliminates the debt in one action on the real residual, so a REARM-then-flatten is a needless delay
+    # + churn + 1-tick exposure of a dead thesis. ``ranked`` is already sorted, so the FIRST P1 FULL_EXIT
+    # in it is the one the resolver would elect among them (its own tiebreak). Scoped to a PROTECTION_DEBT
+    # election only (EXCHANGE_DEGRADED, P0 rank 2, keeps winning — cell #4). ``others`` is then every
     # non-selected fact (== ranked[1:] on the default path), so suppressed telemetry stays complete.
     if (
-        kill_exit_overrides_protection_debt
+        p1_full_exit_overrides_protection_debt
         and selected.situation is Situation.PROTECTION_DEBT
     ):
-        kill_fact = next(
-            (fact for fact in ranked if fact.situation is Situation.KILL_EXIT_REQUIRED),
+        flatten_fact = next(
+            (fact for fact in ranked if fact.situation in _P1_FULL_EXIT_SITUATIONS),
             None,
         )
-        if kill_fact is not None:
-            selected = kill_fact
+        if flatten_fact is not None:
+            selected = flatten_fact
     entry = _POLICY[selected.situation]
     priority = entry.priority
     action = entry.action

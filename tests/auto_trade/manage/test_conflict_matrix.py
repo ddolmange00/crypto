@@ -333,57 +333,90 @@ def test_invalidation_flatten_outranks_a_concurrent_partial(invalidation, partia
     # 42j-c #7 (Goal §4.4 정밀화 — the lattice half): a partial-class reduce (TP1 P3 / ADVERSE P2)
     # co-firing a P0/P1 invalidation is out-ranked — the FLATTEN is elected and the partial suppressed.
     # This is the exception the doc now spells out: a P0/P1 flatten does NOT wait on a partial-fill
-    # residual match; it closes the real current residual (app _assemble_flatten sizes on the durable
-    # ``open_quantity`` + a full-close supersede that re-arms nothing, so the accounting self-converges).
+    # residual match; it closes the real current residual (``manage/intent.py`` _assemble_flatten sizes
+    # on the durable ``open_quantity`` + a full-close supersede that re-arms nothing -> accounting
+    # self-converges).
     decision = resolve_manage_action("pos-1", "frame-1", 3, (_fact(invalidation), _fact(partial)))
     assert decision.action is ManageAction.FULL_EXIT
     assert partial in decision.suppressed_situations
 
 
-# ================= 42j-d — PROTECTION_DEBT ∩ KILL / EXCHANGE_DEGRADED ∩ KILL carve-out ==============
+# ============ 42j-d / 42j-c batch-2 — PROTECTION_DEBT ∩ every FULL_EXIT carve-out ============
+#
+# DUAL-NATURE WARNING (grok S2, false-comfort guard): the BASE-lattice tests below document the
+# resolver's DEFAULT (flag-off) election — the same lattice ``test_every_pair_resolves_to_the_expected_
+# winner`` locks. They are NOT the LIVE service behavior: ``manage.service.run_manage_tick`` ALWAYS
+# passes ``p1_full_exit_overrides_protection_debt=True``, so the REAL runtime election for a
+# DEBT ∩ (KILL/STRUCTURAL/THESIS) tick is the FLATTEN (the carve-out tests). Do not read a base test as
+# "what the bot does" — it is the documented base grid the service opts out of for this co-fire.
+
+# Each P1 FULL_EXIT fact the carve-out lets flatten a co-firing PROTECTION_DEBT (grok MAJOR — the
+# batch-1 KILL-only carve-out left STRUCTURAL/THESIS falsely REARM-first under DEBT, breaking §4.4).
+_P1_FLATTEN_UNDER_DEBT = (
+    Situation.KILL_EXIT_REQUIRED,
+    Situation.STRUCTURAL_INVALIDATION,
+    Situation.THESIS_DISQUALIFIER_FIRED,
+)
 
 
-def test_debt_kill_base_lattice_elects_debt():
-    # BASE (carve-out flag OFF — the matrix default, what test_every_pair_resolves_to_the_expected_winner
-    # asserts): P0 DEBT out-ranks P1 KILL by band. The 42j-d carve-out NEVER changes this base lattice.
+@pytest.mark.parametrize("flatten", _P1_FLATTEN_UNDER_DEBT)
+def test_debt_p1_full_exit_base_lattice_elects_debt(flatten):
+    # BASE (flag OFF — the matrix default): P0 DEBT out-ranks every P1 FULL_EXIT by band. This is the
+    # documented base grid (NOT the live service — see the DUAL-NATURE WARNING above).
     decision = resolve_manage_action(
-        "pos-1", "frame-1", 3,
-        (_fact(Situation.PROTECTION_DEBT), _fact(Situation.KILL_EXIT_REQUIRED)),
+        "pos-1", "frame-1", 3, (_fact(Situation.PROTECTION_DEBT), _fact(flatten))
     )
     assert decision.situation is Situation.PROTECTION_DEBT
     assert decision.action is ManageAction.REARM_PROTECTION
 
 
-def test_debt_kill_carveout_elects_the_kill_flatten():
-    # 42j-d #1 (opt-in, lead judgment): with ``kill_exit_overrides_protection_debt`` the KILL flatten
-    # wins and DEBT is demoted to suppressed — a flatten eliminates the debt, so REARM-first is churn.
+@pytest.mark.parametrize("flatten", _P1_FLATTEN_UNDER_DEBT)
+def test_debt_yields_to_every_p1_full_exit_when_carveout_on(flatten):
+    # 42j-c batch-2 (grok MAJOR — the whole table, no false comfort): with the carve-out ON, EACH P1
+    # FULL_EXIT (kill / structural / thesis-disqualifier) beats a co-firing DEBT — a flatten closes the
+    # real residual and eliminates the debt, so re-arming a dead thesis first is churn + 1-tick exposure.
     decision = resolve_manage_action(
         "pos-1", "frame-1", 3,
-        (_fact(Situation.PROTECTION_DEBT), _fact(Situation.KILL_EXIT_REQUIRED)),
-        kill_exit_overrides_protection_debt=True,
+        (_fact(Situation.PROTECTION_DEBT), _fact(flatten)),
+        p1_full_exit_overrides_protection_debt=True,
     )
-    assert decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert decision.situation is flatten
     assert decision.action is ManageAction.FULL_EXIT
     assert decision.suppressed_situations == (Situation.PROTECTION_DEBT,)
 
 
+@pytest.mark.parametrize("carveout", (False, True))
+def test_liquidation_beats_debt_regardless_of_the_carveout(carveout):
+    # LIQUIDATION_IMMINENT (P0 FULL_EXIT rank 0) out-ranks DEBT (P0 REARM rank 5) NATURALLY, so it is
+    # never DEBT-elected — the carve-out is a no-op for it (flatten wins both flag states, no false gap).
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (_fact(Situation.PROTECTION_DEBT), _fact(Situation.LIQUIDATION_IMMINENT)),
+        p1_full_exit_overrides_protection_debt=carveout,
+    )
+    assert decision.situation is Situation.LIQUIDATION_IMMINENT
+    assert decision.action is ManageAction.FULL_EXIT
+    assert Situation.PROTECTION_DEBT in decision.suppressed_situations
+
+
 def test_debt_alone_carveout_is_a_no_op():
-    # The carve-out only fires when KILL co-fires: DEBT alone (flag on) still REARMs (unchanged).
+    # The carve-out only fires when a P1 FULL_EXIT co-fires: DEBT alone (flag on) still REARMs (unchanged).
     decision = resolve_manage_action(
         "pos-1", "frame-1", 3, (_fact(Situation.PROTECTION_DEBT),),
-        kill_exit_overrides_protection_debt=True,
+        p1_full_exit_overrides_protection_debt=True,
     )
     assert decision.situation is Situation.PROTECTION_DEBT
     assert decision.action is ManageAction.REARM_PROTECTION
 
 
 def test_degraded_kill_carveout_keeps_degraded():
-    # 42j-d #2: the carve-out is scoped to PROTECTION_DEBT — EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT,
-    # risk-rank 2) is untouched, so DEGRADED keeps winning over KILL even with the flag on (cell #4).
+    # 42j-d #2: the carve-out is scoped to a PROTECTION_DEBT election — EXCHANGE_DEGRADED (P0
+    # PROTECT_OR_EXIT, risk-rank 2) is untouched, so DEGRADED keeps winning over KILL even with the flag
+    # on (cell #4 — a blind flatten mid-degradation is more dangerous).
     decision = resolve_manage_action(
         "pos-1", "frame-1", 3,
         (_fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION), _fact(Situation.KILL_EXIT_REQUIRED)),
-        kill_exit_overrides_protection_debt=True,
+        p1_full_exit_overrides_protection_debt=True,
     )
     assert decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
     assert decision.action is ManageAction.PROTECT_OR_EXIT
@@ -400,7 +433,7 @@ def test_three_way_debt_degraded_kill_carveout_keeps_degraded():
             _fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION),
             _fact(Situation.KILL_EXIT_REQUIRED),
         ),
-        kill_exit_overrides_protection_debt=True,
+        p1_full_exit_overrides_protection_debt=True,
     )
     assert decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
     assert decision.action is ManageAction.PROTECT_OR_EXIT

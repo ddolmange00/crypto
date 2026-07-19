@@ -575,6 +575,13 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band() -> Non
     # (100) invades the add band (100 >= band_low 99 = the F3 deny geometry), so the augmentation ADD is
     # SUPPRESSED here (not just denied later at 06) with a visible journal reason. The protective TIGHTEN
     # still executes.
+    #
+    # STRUCTURAL DEAD PATH (grok rec 3 — NOT over-suppression): BREAKEVEN_EARNED (BE stop = entry) ∩ a
+    # PULLBACK LADDER (its band always reaches at/below entry, adds.py ``_is_pullback_band``) is a
+    # STRUCTURALLY dead pair — the BE-to-entry stop ALWAYS invades a band whose low <= entry, so the add
+    # would ALWAYS be denied by 06 F3 anyway. Suppressing it is F3-correct, not an over-block. The
+    # PYRAMID path stays open: a winner's dynamic band sits ABOVE entry, so a BE/trail stop below the
+    # band's low does NOT invade and the augmentation add assembles (covered by the helper's clear cases).
     from auto_trade.manage.adds import PlannedAddLeg
     from auto_trade.manage.intent import TightenDirective
     from auto_trade.manage.service import REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
@@ -685,3 +692,80 @@ def test_three_way_debt_degraded_kill_keeps_degraded() -> None:
     assert {Situation.PROTECTION_DEBT, Situation.KILL_EXIT_REQUIRED} <= set(
         plan.decision.suppressed_situations
     )
+
+
+def _short_straddle_ladder_bar():
+    # A SHORT dip-hold-resume (bearish) bar inside a rung band (99, 101) straddling entry (100).
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=3),
+        close_time=NOW,
+        open=100.5,
+        high=100.8,
+        low=98.9,
+        close=99.4,
+        volume=5.0,
+    )
+
+
+def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() -> None:
+    # 42j-c #1 SHORT e2e (grok rec 3): the mirror of the LONG invasion. A SHORT BREAKEVEN tighten moves
+    # the stop DOWN to entry (100) while a SHORT pullback LADDER rung (band 99, 101, reaching at/above
+    # entry) co-fires. The BE stop (100) invades the band on the SHORT profit side (100 <= band_high 101),
+    # so the augmentation ADD is suppressed with the same visible journal reason; the TIGHTEN still runs.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.intent import TightenDirective
+    from auto_trade.manage.ports import PositionSnapshot
+    from auto_trade.manage.service import REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+    from auto_trade.scenario.edge import CellKey
+
+    position = PositionSnapshot(
+        position_id="pos-1",
+        position_version=3,
+        symbol="BTCUSDT",
+        side=Side.SHORT,
+        entry_price=100.0,
+        open_quantity=1.0,
+        scenario_id="scenario-1",
+        leg_id="leg-1",
+        current_stop=115.0,             # a SHORT stop above entry (loss side)
+        liquidation_guard_price=130.0,  # loss side (above), not breached at mark 99.5
+    )
+    plan = run_manage_tick(
+        _frame(position, mark_price=99.5),
+        candles=(_short_straddle_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        favorable_r=1.2,
+        max_favorable_r=1.4,
+        bars_held=5,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.SHORT, style="swing"),
+    )
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert isinstance(plan.directive, TightenDirective)
+    assert plan.directive.approval.stop_price == pytest.approx(100.0)  # BE-to-entry (SHORT tighter=lower)
+    assert plan.add_intent is None
+    suppressed_journal = next(
+        e for e in plan.journal_entries
+        if e.reason == REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+    )
+    assert suppressed_journal.situation == "planned_ladder_ready"
+
+
+def test_structural_invalidation_and_debt_cofire_flattens_through_the_service() -> None:
+    # 42j-c batch-2 (grok MAJOR — the EXTENSION through the live service): STRUCTURAL_INVALIDATION (P1
+    # FULL_EXIT) co-fires PROTECTION_DEBT (P0 REARM). run_manage_tick ALWAYS opts into the carve-out, so
+    # the flatten wins end to end — a dead thesis is closed now (the flatten eliminates the debt), NOT
+    # re-armed then flattened next tick. This is the case batch-1 (KILL-only) left falsely REARM-first.
+    position = _position(invalidation_price=98.0)  # guard 90 set, not breached at mark 97
+    plan = _run(_frame(position, mark_price=97.0, protected_quantity=0.5))  # mark<=98 -> STRUCTURAL; open 1>0.5 -> DEBT
+    assert plan.decision.situation is Situation.STRUCTURAL_INVALIDATION
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert Situation.PROTECTION_DEBT in plan.decision.suppressed_situations
+    assert isinstance(plan.directive, FlattenDirective)
+    assert plan.directive.supersede.full_close is True

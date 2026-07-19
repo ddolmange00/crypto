@@ -273,11 +273,15 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 >   분모(42i-f lock)라 giveback=(peak−mark)/원stop거리 평단-불변 → soft_facts docstring lock + invariance
 >   테스트. ③partial∩invalidation(#7) — Goal §4.4 정밀화(P2 이하 관리효과에 한함·P0/P1 즉시 flatten 예외,
 >   flatten=실잔량 close라 회계 자기수렴)+lattice 락(P0/P1 flatten이 partial 상위).
-> - **42j-d ✅(설계·락, 활성=처분표 승인 후)**: #3 DEBT∩KILL — `resolve_manage_action`
->   `kill_exit_overrides_protection_debt`(default-off opt-in, base _POLICY 불변·2209 회귀0) 서비스 상시 주입 →
->   KILL flatten이 debt 동반소거(REARM churn 제거). #4 DEGRADED∩KILL — carve-out이 PROTECTION_DEBT 한정이라
->   DEGRADED(PROTECT_OR_EXIT) 유지(코드무변경)·3중 co-fire서도 DEGRADED 승. 매 셀 resolver+service 락.
->   검증: `pytest tests/auto_trade` 2209 passed(2182+27), 2렌즈 셀프 REFUTE S0=0.
+> - **42j-d ✅(설계·락, 활성=처분표 승인 후)**: #3 DEBT∩(P1 FULL_EXIT) — `resolve_manage_action`
+>   `p1_full_exit_overrides_protection_debt`(default-off opt-in, base _POLICY 불변) 서비스 상시 주입 →
+>   P1 flatten(KILL·STRUCTURAL·THESIS)이 debt 동반소거(REARM churn+1틱 dead-thesis 노출 제거). **batch-2
+>   (grok MAJOR)**: batch-1의 KILL 한정이 STRUCTURAL/THESIS를 DEBT 하에서 거짓 REARM-first로 남겨 §4.4
+>   위반 → carve-out을 P1 FULL_EXIT 전체(`_P1_FULL_EXIT_SITUATIONS`, _POLICY 유도)로 확장. LIQUIDATION(P0
+>   rank1) 자연우선 무변경. #4 DEGRADED∩KILL — carve-out이 DEBT 선출 한정이라 DEGRADED(PROTECT_OR_EXIT)
+>   유지(코드무변경)·3중 co-fire서도 DEGRADED 승. DEBT×전 FULL_EXIT 표(on/off)+매트릭스 base-vs-service
+>   dual-nature 주석+SHORT invade e2e로 락. 검증: `pytest tests/auto_trade` 2217 passed(2182+35), 2렌즈
+>   셀프 REFUTE S0=0.
 > - EVENT_WINDOW·SECONDARY = 생산자 부재로 범위 밖(정책-only 행 + 후속 포인터). Goal 라벨 괴리
 >   2건(#12 PROTECT_PROFIT·#14 HOLD_RUNNER)은 매트릭스 문서화 시 정합화.
 

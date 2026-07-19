@@ -132,7 +132,12 @@ unplanned averaging은 영구 금지다.
   reduce 등)** 다음 관리 효과를 내지 않는다. 단 **P0/P1(안전·hard 무효화)의 즉시 flatten은 예외**다(42j-c #7,
   대표님 판정): flatten은 현재 실잔량(effect-store read model) 기준 close라 회계를 스스로 수렴시키고, 재무장할
   보호수량이 없다(full-close supersede·no re-arm). 안전이 회계 정합보다 우선하므로 부분체결 residual 일치를
-  기다리지 않는다 — 리스크-감소 우선 lattice(P0/P1 > P3+)가 이 우선관계를 이미 집행한다.
+  기다리지 않는다 — partial/P3+와의 충돌은 리스크-감소 우선 lattice(P0/P1 > P3+)가 이미 집행한다.
+  **PROTECTION_DEBT(P0 REARM) co-fire 예외 집행(42j-c batch-2, grok MAJOR)**: base 격자는 DEBT를 우선(P0
+  rank)하므로 P1 FULL_EXIT(KILL·STRUCTURAL·THESIS)가 밀린다. 이때 resolver carve-out
+  (`p1_full_exit_overrides_protection_debt`, service 상시 주입)이 그 flatten을 재선출한다 — **P1 flatten이
+  실잔량 close로 DEBT를 동반 소거**하므로(REARM 후 다음 틱 flatten = 순수 churn + 1틱 dead-thesis 노출) 본
+  §4.4 예외가 DEBT 하에서도 참이 된다. LIQUIDATION(P0 FULL_EXIT rank 0)은 자연 우선이라 carve-out 불필요.
 
 ## 5. Lifecycle과 연속 conviction
 
