@@ -320,6 +320,20 @@ def known_disqualifier_labels() -> frozenset[str]:
     return frozenset(_REGISTERED) | frozenset(_UNEVALUABLE)
 
 
+def unevaluable_disqualifier_labels() -> Mapping[str, str]:
+    """The declared-but-unevaluable P1 labels (paper tigers) with their honest deferral reason.
+
+    Read-only view of :data:`_UNEVALUABLE`. This is the BUILD-level paper-tiger surface M9-c
+    attribution reports: a label here is in the disqualifier vocabulary but structurally cannot fire
+    in this build (its entry-time anchor is not rehydrated at manage time). Per-decision skip traces
+    (which of these a specific tick co-declared) are NOT durable — the M9-a decision record carries
+    situation values only, not the ``unevaluable:`` evidence annotation — so attribution surfaces the
+    build-global set here rather than per position. Rehydrating the anchors (42i-e follow-up ②) is
+    what shrinks this set; a future record-expansion slice would make it per-decision.
+    """
+    return dict(_UNEVALUABLE)
+
+
 def classify_disqualifier_situations(
     frame: ManageFrame,
     declared_labels: Tuple[str, ...],

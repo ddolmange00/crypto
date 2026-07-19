@@ -1,0 +1,415 @@
+"""M9-c attribution/replay core tests: net-R parity, markout lookahead, regret, replay, join."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import auto_trade.learn.calibration as calibration
+from auto_trade.execute.models import OrderAction
+from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.learn.attribution import (
+    DEFAULT_REGRET_THRESHOLD_R,
+    ExitChannel,
+    RegretKind,
+    aggregate_realized_economics,
+    attribute_position,
+    classify_exit_regret,
+    compute_markout,
+    paper_tiger_disqualifier_labels,
+    replay_decision_journal,
+)
+from auto_trade.manage.disqualifiers import unevaluable_disqualifier_labels
+from auto_trade.manage.journal import ManageDecisionRecord
+from auto_trade.observe.models import CandleBar
+from auto_trade.strategy.models import Side
+
+
+NOW = datetime(2026, 7, 20, 10, tzinfo=timezone.utc)
+POSITION_ID = "scenario-1:leg1:BTCUSDT:LONG"
+
+
+# --------------------------------------------------------------------------- fixtures
+
+
+def _fill(
+    event_id: str,
+    action: OrderAction,
+    quantity: float,
+    observed_at: datetime,
+    *,
+    price: float = 100.0,
+    realized_pnl: float = 0.0,
+    net_pnl: float | None = None,
+    net_r: float | None = None,
+    initial_risk_cash: float = 100.0,
+    fee_quote: float = 0.0,
+    allocated_entry_fee_quote: float = 0.0,
+    position_id: str = POSITION_ID,
+) -> ShadowFillRecord:
+    return ShadowFillRecord(
+        event_id=event_id,
+        client_order_id=f"order-{event_id}",
+        position_id=position_id,
+        action=action,
+        side=Side.LONG if action in (OrderAction.ENTRY, OrderAction.ADD) else Side.SHORT,
+        strategy_id="A_pullback_swing",
+        regime="trend",
+        position_side=Side.LONG,
+        style="swing",
+        correlation_cluster="btc-beta",
+        quantity=quantity,
+        price=price,
+        realized_pnl=realized_pnl,
+        fee_quote=fee_quote,
+        initial_risk_cash=initial_risk_cash,
+        allocated_entry_fee_quote=allocated_entry_fee_quote,
+        net_pnl=net_pnl,
+        net_r=net_r,
+        observed_at=observed_at,
+    )
+
+
+def _closed_position_fills() -> tuple[ShadowFillRecord, ...]:
+    """One LONG opened qty=1 @100 (risk 100), closed in TWO half exits (the double-count trap).
+
+    exit1: +40 net_pnl over its 50 risk slice -> net_r 0.8; exit2: +60 over 50 -> net_r 1.2.
+    Position net-R must be (40+60)/100 = 1.0, NOT the naive 0.8+1.2 = 2.0.
+    """
+    return (
+        _fill("e1", OrderAction.ENTRY, 1.0, NOW, price=100.0, initial_risk_cash=100.0,
+              fee_quote=0.5),
+        _fill("x1", OrderAction.REDUCE, 0.5, NOW + timedelta(minutes=30), price=140.0,
+              realized_pnl=20.0, net_pnl=40.0, net_r=0.8, initial_risk_cash=50.0,
+              fee_quote=1.0, allocated_entry_fee_quote=0.25),
+        _fill("x2", OrderAction.REDUCE, 0.5, NOW + timedelta(minutes=60), price=160.0,
+              realized_pnl=30.0, net_pnl=60.0, net_r=1.2, initial_risk_cash=50.0,
+              fee_quote=1.0, allocated_entry_fee_quote=0.25),
+    )
+
+
+def _record(
+    decision_id: str,
+    observed_at: datetime,
+    *,
+    situation: str,
+    action: str = "hold",
+    route: str = "none",
+    reason: str = "accepted",
+    suppressed: tuple[str, ...] = (),
+    position_id: str = POSITION_ID,
+) -> ManageDecisionRecord:
+    return ManageDecisionRecord(
+        decision_id=decision_id,
+        position_id=position_id,
+        frame_id=f"manage:{decision_id}:{position_id}",
+        observed_at=observed_at,
+        position_version=1,
+        situation=situation,
+        action=action,
+        route=route,
+        reason=reason,
+        suppressed_situations=suppressed,
+        favorable_r=0.5,
+        max_favorable_r=1.0,
+    )
+
+
+def _candle(minutes_after_now: int, close: float) -> CandleBar:
+    open_time = NOW + timedelta(minutes=minutes_after_now)
+    return CandleBar(
+        open_time=open_time,
+        close_time=open_time + timedelta(minutes=1),
+        open=close,
+        high=close + 1.0,
+        low=close - 1.0,
+        close=close,
+        volume=10.0,
+    )
+
+
+# --------------------------------------------------------------------------- realized economics
+
+
+def test_realized_net_r_aggregates_pnl_over_summed_risk_not_summed_per_fill_net_r():
+    econ = aggregate_realized_economics(_closed_position_fills())
+    assert econ.is_closed is True
+    # The critical parity/anti-double-count property: 1.0, not 2.0.
+    assert econ.realized_net_r == pytest.approx(1.0)
+    assert econ.total_initial_risk_cash == pytest.approx(100.0)
+    assert econ.realized_net_pnl == pytest.approx(50.0)  # 20 + 30 realized_pnl over exits
+    # cost_r = (fee + allocated_entry_fee) over exits / total risk = (1+0.25 + 1+0.25)/100.
+    assert econ.cost_r == pytest.approx(2.5 / 100.0)
+    # total_fees = actual cash fees (entry 0.5 + exit 1.0 + exit 1.0) = 2.5 — NOT 3.0. The exits'
+    # allocated_entry_fee (0.25+0.25=0.5) is the entry fee re-attributed, not new money; adding it
+    # to the entry fill's own 0.5 would double-count. cost_r * total_risk must equal total_fees.
+    assert econ.total_fees == pytest.approx(2.5)
+    assert econ.cost_r * econ.total_initial_risk_cash == pytest.approx(econ.total_fees)
+    # One R in price = 100 risk / 1.0 qty.
+    assert econ.per_unit_risk_price == pytest.approx(100.0)
+
+
+def test_open_position_has_no_realized_net_r():
+    fills = (
+        _fill("e1", OrderAction.ENTRY, 1.0, NOW, initial_risk_cash=100.0),
+        _fill("x1", OrderAction.REDUCE, 0.4, NOW + timedelta(minutes=30), price=120.0,
+              net_pnl=20.0, net_r=0.5, initial_risk_cash=40.0),
+    )
+    econ = aggregate_realized_economics(fills)
+    assert econ.is_closed is False
+    assert econ.realized_net_r is None
+    assert econ.per_unit_risk_price is None
+
+
+def test_missing_per_fill_net_r_yields_none_not_zero():
+    fills = (
+        _fill("e1", OrderAction.ENTRY, 1.0, NOW, initial_risk_cash=100.0),
+        _fill("x1", OrderAction.REDUCE, 1.0, NOW + timedelta(minutes=30), price=120.0,
+              realized_pnl=20.0, net_pnl=None, net_r=None, initial_risk_cash=100.0),
+    )
+    econ = aggregate_realized_economics(fills)
+    assert econ.is_closed is True
+    assert econ.realized_net_r is None  # honest missing, never 0.0
+    assert econ.cost_r is None
+
+
+# --------------------------------------------------------------------------- calibration parity
+
+
+@dataclass
+class _StaticReader:
+    fills: tuple[ShadowFillRecord, ...]
+
+    def read_shadow_fills(self, *, as_of: datetime):
+        return self.fills
+
+
+def test_net_r_and_cost_r_byte_parity_with_calibration_store(tmp_path):
+    """The SSOT drift-lock: feed identical fills to the calibration store and to attribution;
+    the persisted net_r/cost_r must equal attribution's realized_net_r/cost_r (§3-J latent coupling).
+    """
+    fills = _closed_position_fills()
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "calibration.sqlite3",
+        config=calibration.CalibrationConfig(model_version="parity-v1"),
+    )
+    inserted = store.refresh_from_shadow_fills(
+        _StaticReader(fills), as_of=NOW + timedelta(hours=2)
+    )
+    assert inserted == 1
+
+    import sqlite3
+
+    connection = sqlite3.connect(tmp_path / "calibration.sqlite3")
+    connection.row_factory = sqlite3.Row
+    row = connection.execute(
+        "SELECT net_r, cost_r FROM calibration_observations WHERE position_id = ?",
+        (POSITION_ID,),
+    ).fetchone()
+    connection.close()
+
+    econ = aggregate_realized_economics(fills)
+    assert econ.realized_net_r == pytest.approx(float(row["net_r"]), rel=1e-12, abs=1e-12)
+    assert econ.cost_r == pytest.approx(float(row["cost_r"]), rel=1e-12, abs=1e-12)
+
+
+# --------------------------------------------------------------------------- markout (lookahead)
+
+
+def test_markout_uses_only_post_exit_candles_and_measures_favorable_direction():
+    econ = aggregate_realized_economics(_closed_position_fills())
+    closed_at = NOW + timedelta(minutes=60)
+    exit_price = 160.0
+    candles = (
+        _candle(30, 150.0),  # BEFORE close -> must be ignored (lookahead guard)
+        _candle(59, 155.0),  # BEFORE close -> ignored
+        _candle(70, 180.0),  # after: +20 price -> +0.2 R
+        _candle(80, 200.0),  # after: +40 price -> +0.4 R
+    )
+    markout = compute_markout(
+        exit_price=exit_price,
+        position_side=Side.LONG,
+        per_unit_risk_price=econ.per_unit_risk_price,
+        closed_at=closed_at,
+        post_exit_candles=candles,
+        horizon_bars=6,
+    )
+    assert markout.evaluable is True
+    assert markout.horizon_bars == 2  # only the two post-exit candles
+    assert markout.series == pytest.approx((0.2, 0.4))
+    assert markout.final_r == pytest.approx(0.4)
+
+
+def test_markout_short_direction_and_honest_absence():
+    # SHORT: price FALLING after exit is favorable (positive markout).
+    markout = compute_markout(
+        exit_price=100.0,
+        position_side=Side.SHORT,
+        per_unit_risk_price=50.0,
+        closed_at=NOW,
+        post_exit_candles=(_candle(10, 75.0),),  # -25 price / 50 risk -> +0.5 R favorable for short
+        horizon_bars=6,
+    )
+    assert markout.final_r == pytest.approx(0.5)
+
+    absent = compute_markout(
+        exit_price=100.0,
+        position_side=Side.LONG,
+        per_unit_risk_price=50.0,
+        closed_at=NOW,
+        post_exit_candles=(),
+        horizon_bars=6,
+    )
+    assert absent.evaluable is False
+    assert absent.final_r is None
+
+
+# --------------------------------------------------------------------------- exit-regret buckets
+
+
+def _markout_with(final_r: float):
+    return compute_markout(
+        exit_price=100.0,
+        position_side=Side.LONG,
+        per_unit_risk_price=1.0,
+        closed_at=NOW,
+        post_exit_candles=(_candle(10, 100.0 + final_r),),
+        horizon_bars=1,
+    )
+
+
+def test_exit_regret_four_bucket_arithmetic():
+    tau = DEFAULT_REGRET_THRESHOLD_R
+    # winner + large favorable continuation -> missed runner
+    assert classify_exit_regret(
+        realized_net_r=1.0, markout=_markout_with(tau + 0.5)
+    ).kind is RegretKind.MISSED_RUNNER
+    # winner + little continuation -> captured
+    assert classify_exit_regret(
+        realized_net_r=1.0, markout=_markout_with(tau - 0.1)
+    ).kind is RegretKind.CAPTURED
+    # loser + favorable recovery after cut -> premature stop
+    assert classify_exit_regret(
+        realized_net_r=-0.5, markout=_markout_with(tau + 0.5)
+    ).kind is RegretKind.PREMATURE_STOP
+    # loser + kept going against -> correct invalidation
+    assert classify_exit_regret(
+        realized_net_r=-0.5, markout=_markout_with(-1.0)
+    ).kind is RegretKind.CORRECT_INVALIDATION
+
+
+def test_exit_regret_unevaluable_when_net_r_or_markout_absent():
+    assert classify_exit_regret(
+        realized_net_r=None, markout=_markout_with(1.0)
+    ).kind is RegretKind.UNEVALUABLE
+    absent = compute_markout(
+        exit_price=100.0, position_side=Side.LONG, per_unit_risk_price=1.0,
+        closed_at=NOW, post_exit_candles=(), horizon_bars=1,
+    )
+    assert classify_exit_regret(
+        realized_net_r=1.0, markout=absent
+    ).kind is RegretKind.UNEVALUABLE
+
+
+def test_negative_regret_threshold_rejected():
+    with pytest.raises(ValueError):
+        classify_exit_regret(realized_net_r=1.0, markout=_markout_with(1.0),
+                             regret_threshold_r=-0.1)
+
+
+# --------------------------------------------------------------------------- position attribution
+
+
+def test_attribute_position_joins_decisions_fills_and_suppressed_distribution():
+    records = (
+        _record("d1", NOW, situation="no_material_change", suppressed=("tp1_reached",)),
+        _record("d2", NOW + timedelta(minutes=30), situation="tp1_reached",
+                action="reduce_position", route="risk_reduce",
+                suppressed=("breakeven_earned", "tp1_reached")),
+        _record("d3", NOW + timedelta(minutes=60), situation="structural_invalidation",
+                action="full_exit", route="risk_reduce", reason="accepted",
+                suppressed=("tp1_reached",)),
+    )
+    attribution = attribute_position(
+        position_id=POSITION_ID,
+        records=records,
+        fills=_closed_position_fills(),
+        post_exit_candles=(_candle(70, 180.0),),
+        horizon_bars=6,
+    )
+    assert attribution.economics.realized_net_r == pytest.approx(1.0)
+    assert attribution.decision_count == 3
+    assert attribution.opened_at == NOW
+    assert attribution.closed_at == NOW + timedelta(minutes=60)
+    assert attribution.holding_seconds == pytest.approx(3600.0)
+    # terminal (nearest close) decision is the exit attribution.
+    assert attribution.terminal_situation == "structural_invalidation"
+    assert attribution.terminal_action == "full_exit"
+    # physical exit channel: the last exit fill here is a REDUCE.
+    assert attribution.exit_channel is ExitChannel.MANAGE_REDUCE
+    # suppressed consumption is aggregated across every tick (tp1_reached pressed down 3x).
+    assert attribution.suppressed_consumption["tp1_reached"] == 3
+    assert attribution.suppressed_consumption["breakeven_earned"] == 1
+    assert attribution.elected_situation_counts["structural_invalidation"] == 1
+    assert attribution.markout.final_r == pytest.approx(0.2)  # (180-160)/100
+
+
+def test_attribute_position_protective_leg_exit_channel():
+    fills = (
+        _fill("e1", OrderAction.ENTRY, 1.0, NOW, initial_risk_cash=100.0),
+        _fill("x1", OrderAction.PROTECT, 1.0, NOW + timedelta(minutes=20), price=90.0,
+              realized_pnl=-10.0, net_pnl=-10.0, net_r=-0.1, initial_risk_cash=100.0),
+    )
+    records = (_record("d1", NOW, situation="no_material_change"),)
+    attribution = attribute_position(
+        position_id=POSITION_ID, records=records, fills=fills
+    )
+    assert attribution.exit_channel is ExitChannel.PROTECTIVE_LEG
+    assert attribution.economics.realized_net_r == pytest.approx(-0.1)
+
+
+def test_attribute_position_rejects_foreign_position_rows():
+    with pytest.raises(ValueError):
+        attribute_position(
+            position_id=POSITION_ID,
+            records=(_record("d1", NOW, situation="hold", position_id="OTHER:leg:X:LONG"),),
+            fills=(),
+        )
+
+
+# --------------------------------------------------------------------------- deterministic replay
+
+
+def test_replay_is_deterministic_and_verifies_integrity():
+    records = (
+        _record("d1", NOW, situation="hold"),
+        _record("d2", NOW + timedelta(minutes=15), situation="tp1_reached"),
+    )
+    first = replay_decision_journal(records)
+    second = replay_decision_journal(records)
+    assert first.is_consistent is True
+    assert first.divergences == ()
+    # Determinism: identical digests on a re-run.
+    assert first.digests == second.digests
+    assert len(first.digests) == 2
+
+
+def test_replay_detects_conflicting_digest_for_same_decision_id():
+    base = _record("dup", NOW, situation="hold")
+    conflicting = _record("dup", NOW, situation="tp1_reached")  # same id, different payload
+    result = replay_decision_journal((base, conflicting))
+    assert result.is_consistent is False
+    assert any("conflicting digest" in message for message in result.divergences)
+
+
+# --------------------------------------------------------------------------- paper-tiger visibility
+
+
+def test_paper_tiger_labels_reexport_the_unevaluable_registry():
+    labels = paper_tiger_disqualifier_labels()
+    assert labels == unevaluable_disqualifier_labels()
+    assert labels  # non-empty in this build
+    # Each entry carries an honest deferral reason string.
+    assert all(isinstance(reason, str) and reason for reason in labels.values())
