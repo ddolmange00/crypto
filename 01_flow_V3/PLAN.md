@@ -442,11 +442,11 @@ boot adapter·migration 잔여
 
 ### Phase 4 - 단일 파이프라인 조립
 
-- [ ] public mainnet read-only collector -&gt; 01 coherent snapshot
-- [ ] 01 -&gt; 02 -&gt; 03 -&gt; 04 -&gt; 05 -&gt; 06 -&gt; 07 shadow effect 한 바퀴
-- [ ] fill/position -&gt; 08 -&gt; 06 -&gt; 07 단일 mutation path
-- [ ] 모든 결정을 09 raw event에 point-in-time 기록
-- [ ] stale/UNKNOWN/protection debt/restart에서 신규 위험 증가 0
+- [x] public mainnet read-only collector -&gt; 01 coherent snapshot (Stage 3 I-1~I-2)
+- [x] 01 -&gt; 02 -&gt; 03 -&gt; 04 -&gt; 05 -&gt; 06 -&gt; 07 shadow effect 한 바퀴 (Stage 3 I-5 스모크)
+- [x] fill/position -&gt; 08 -&gt; 06 -&gt; 07 단일 mutation path (42h~42i-g — 게이트 감사 2026-07-20 PASS)
+- [ ] 모든 결정을 09 raw event에 point-in-time 기록 (**M9-b — Phase 1 크리티컬 패스 잔여**)
+- [x] stale/UNKNOWN/protection debt/restart에서 신규 위험 증가 0 (게이트 5 회귀 테스트 전수 매핑 PASS)
 
 ### Phase 5 - 검증·cutover
 

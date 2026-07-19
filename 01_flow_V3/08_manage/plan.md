@@ -147,8 +147,10 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
 - [x] MF5 계약 절반 (42f): ManageDecision +6필드 + intent.py 2레인 조립기(REARM/TIGHTEN/flatten/
   PROTECT_OR_EXIT + ADD ManageIntent) — 상세 §MF5. 42h 배선 계약 3항(supersede residual 실fill
   재계산·claim-time residual 바운드·CANCEL_RESTING 42j) = intent.py docstring 명시
-- [ ] M5 add
-- [ ] M6 secondary/reverse
+- [x] M5 add (42i-f/g 완료 — adds.py P5 생산자·이중 ADD 잠금·06 R4'' 관문·07 실행·다중-parent
+  보호. 잔여=PYRAMID 선출 승격(의도된 fail-safe 억제)·L4 LEG2 lock(05 producer 대기)뿐)
+- [ ] M6 secondary/reverse (**Phase 2 이월 — lead 판정 2026-07-20**: REVERSAL_EVIDENCE dormant
+  (flow 이력 대기)라 EXIT_ONLY 라이브 미발화 → 위험 0. REVERSAL 활성 슬라이스에 동반)
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence schema, hard-priority precedence,
   no-retreat/distance/action/fraction clamps 구현; prompt adapter·journal·06 intent routing 잔여)
 - [~] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
@@ -202,8 +204,12 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   ADVERSE/REVERSAL 활성 전제) ②kill_exit 활성=처분표 승인 시 config 한 줄 ③42i-g batch-3
   (grok 델타: REARM loss-side 계약·F6 완전성 재정의 — 진행 중)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
-- [ ] M10 property/stress
-- [ ] legacy migration/delete
+  — **Phase 1 크리티컬 패스(게이트 감사 2026-07-20)**: M9-a durable 결정 저널(logger.info→영속,
+  suppressed 포함) → M9-b 09 point-in-time 이벤트 원장 배선(InMemory→durable+bootstrap) →
+  M9-c attribution/replay 코어
+- [~] M10 property/stress (42j-a 231쌍 property-lock+대칭이 상당 커버 — 잔여 축: NaN frame
+  matrix·concurrent version 갱신·전 pending 상태 restart 전수. M9 뒤 마무리 슬라이스)
+- [ ] legacy migration/delete (Phase 5 cutover 잠금 소관)
 
 ## 5. 검증
 
