@@ -306,7 +306,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
 > | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
-> | 42 | **08 manage 판정 전체 ← 현재** (41b 이관 — SituationFact classifier·resolve·partial exit/runner·06 R4''·07 X5b 관리 레인·MF6 매트릭스) | ⏳ | — | — |
+> | 42 | **08 manage 판정 전체 ← 현재** (41b 이관) — 크리티컬 패스 42a~42h ✅ 완주 07-19: 42a+42b(Frame·lifecycle·하드 classifier, f959306)·42c+42d(MF1 봉합·conviction, ba15dba)·42e(stops CAS+payoff, 5ae8fdc)·42f(라우팅+intent 2레인, c52e4f1)·42g(06 R4'' blended, 7166339)·42h(manage tick 배선·crash-safe, 14e0cdb). 잔여=42i(soft facts·conviction 생산자·ADD 실행·runner TP — 이관 원장 8항은 session_42h 결과)·42j(MF6 매트릭스) | ⏳→[~] | 14e0cdb | 1696 |
 > | 35 | I-3c 실행 오케스트레이션 (INTENT→prepare→claim→X6 fill→record→protection + ExecutionFeasibility 생산자 설계) | ⏸ | — | — |
 >
 > **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
