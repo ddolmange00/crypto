@@ -31,7 +31,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | (07-19) 미커밋 작업 정리·커밋 + 워크트리 정리 | ✅ | V2 4일치 56파일 회귀 6건 근본수정 후 주제별 4커밋(`aca22a2`·`6fee37b`·`1ab1d03`·`10e9915`) + grok S1 봉합(`ccbb83f`) · 워크트리 3개 백업 후 제거·고아 테스트 삭제 | [42i-d 세션 결과 선행 작업 절](../pipeline/results/session_20260719_slice42id_soft_facts.md) |
 | (07-19) 대시보드 제대로 싹 업그레이드 | 🟡 | S1 표시결함 5종(`693d312`)+S2 거울 1차(도면 생애·조기컷 표면화)+S3 도리 정합(합성 라벨 격리·카탈로그 드리프트 2건 정정·SEQ 게이지 단일소스, `d25a2a6`) 완료. 잔여=B3~B6(성과 티어시트·엣지 스트립 등)은 백로그 SSOT 권고대로 V3 정산 스키마 확정 후 일괄 | [백로그 SSOT](../ops/dashboard.md) |
 | (07-19) 텔레그램 알림 손보기 | ✅ | S4 신뢰성 근본(전송 SSOT·429/4096 가드·dead 3종 판정) `725af6e` + S5 내용 풍부화(closed R/MFE·일일 결산 00:05 KST) `f68a7b7`. 라이브 반영은 봇 재시작 필요 | 커밋 `725af6e`·`f68a7b7` |
-| (07-19) V2→V3 전면 교체까지 | ⬜ | 선행 게이트 순서 준수: 42i-f~h·42j → Phase 1 완료 게이트 → paper-shadow 수익 게이트 → 🔒 승인 후 cutover(아래 실행 순서 8~10) | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
+| (07-20) kill_exit 판정 이행(would-flatten 관찰·manual 채널) | ✅ | `6326a27` — 2308 passed·2-lens S0=0. 트립: `python3 -m auto_trade.app kill-manual --reason ...` | 커밋 `6326a27` |
+| (07-19) V2→V3 전면 교체까지 | 🟡 | Phase 1 완료(✅)·runtime 라이브(✅) — 잔여=수익 게이트 데이터 누적 → 🔒 cutover 승인 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 | 전체 설계 승인 후 구현 착수 | ✅ | Stage 0 설계 완료와 대표님 착수 승인 기록 확인 | [Stage 0~2](PLAN.md#stage-0--전-11층-설계조사-완성--완료-2026-07-17-증거--pipelineresultssession_20260717_stage0_design_completemd) |
 | V3 코드는 `00_auto_trade`, V2는 cutover 전 무손상 보존 | ✅ | V3 생산·테스트 경로 분리, V2 삭제 금지 유지 | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
 | mainnet 공개데이터 + 내부 paper-shadow, 외부 주문·서명·testnet adapter 0 | ✅ | X9/X10과 architecture/safety 검증 완료. mainnet 주문 경로 추가 없음 | [최종 목표 구조확정 4](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [슬라이스 37~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
