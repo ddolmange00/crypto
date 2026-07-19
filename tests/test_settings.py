@@ -102,41 +102,6 @@ def test_imp035_entry_block_start_must_be_le_end():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# IMP-036: 심볼별 프리셋 매핑 테스트
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-def test_imp036_preset_per_symbol_default_none():
-    """default None — 기존 active_preset 동작 보호."""
-    s = Settings().validate()
-    assert s.preset_per_symbol is None
-
-
-def test_imp036_preset_per_symbol_valid_dict():
-    """유효한 프리셋 매핑 통과."""
-    s = Settings(preset_per_symbol={"BTCUSDT": "TRIPLE_CROWN", "ETHUSDT": "ETH_CROWN"}).validate()
-    assert s.preset_per_symbol == {"BTCUSDT": "TRIPLE_CROWN", "ETHUSDT": "ETH_CROWN"}
-
-
-def test_imp036_preset_per_symbol_unknown_preset_rejected():
-    """존재하지 않는 프리셋 이름 거부."""
-    with pytest.raises(ConfigurationError, match="unknown preset"):
-        Settings(preset_per_symbol={"BTCUSDT": "NONEXISTENT_PRESET"}).validate()
-
-
-def test_imp036_preset_per_symbol_invalid_type_rejected():
-    """dict 아닌 타입 거부."""
-    with pytest.raises(ConfigurationError, match="must be a dict"):
-        Settings(preset_per_symbol="not a dict").validate()
-
-
-def test_imp036_preset_per_symbol_non_string_value_rejected():
-    """값이 문자열 아니면 거부."""
-    with pytest.raises(ConfigurationError, match="must be strings"):
-        Settings(preset_per_symbol={"BTCUSDT": 123}).validate()
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # IMP-039: 심볼별 risk multiplier 테스트
 # ─────────────────────────────────────────────────────────────────────────────
 

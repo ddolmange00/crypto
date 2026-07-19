@@ -221,13 +221,6 @@ class Settings:
     # 변경: config/settings.py 이 필드만 수정하면 bot.py 엔진 구성 자동 반영.
     active_preset: Optional[str] = "TRIPLE_CROWN"
 
-    # IMP-036: 심볼별 프리셋 매핑 (멀티 챔피언 동시 운영)
-    # None 또는 빈 dict → active_preset 단일값 사용 (기존 동작)
-    # 채워져 있으면 심볼별 매핑 우선. 매핑 없는 심볼은 active_preset로 fallback.
-    # 예: {"BTCUSDT": "TRIPLE_CROWN", "ETHUSDT": "ETH_CROWN"}
-    # 환경변수: PRESET_PER_SYMBOL='{"BTCUSDT":"TRIPLE_CROWN","ETHUSDT":"ETH_CROWN"}'
-    preset_per_symbol: Optional[dict] = None
-
     # IMP-039: 심볼별 risk multiplier (포지션 cap 단계 상향용)
     # None 또는 빈 dict → 모든 심볼 1.0 (기존 동작)
     # 예: {"SOLUSDT": 0.5} → SOL은 max_risk_per_trade_pct × 0.5 적용 (cap 50%)
@@ -467,22 +460,6 @@ class Settings:
         # IMP-050
         if not 0 <= self.max_portfolio_heat_pct < 1:
             raise ConfigurationError("max_portfolio_heat_pct must be in [0, 1)")
-        # IMP-036 심볼별 프리셋 매핑: None 또는 dict[str, str], dict 값은 PRESETS 키여야 함
-        if self.preset_per_symbol is not None:
-            if not isinstance(self.preset_per_symbol, dict):
-                raise ConfigurationError("preset_per_symbol must be a dict or None")
-            # PRESETS는 engine_presets에 정의 — 순환 import 회피 위해 지연 import
-            from trade.infra.backtest.engine_presets import PRESETS  # noqa: WPS433
-            for sym, preset in self.preset_per_symbol.items():
-                if not isinstance(sym, str) or not isinstance(preset, str):
-                    raise ConfigurationError(
-                        "preset_per_symbol keys/values must be strings"
-                    )
-                if preset.upper() not in PRESETS:
-                    raise ConfigurationError(
-                        f"preset_per_symbol['{sym}']: unknown preset '{preset}'. "
-                        f"Available: {sorted(PRESETS.keys())}"
-                    )
         # IMP-039 심볼별 risk multiplier: None 또는 dict[str, float in (0, 1]]
         if self.symbol_risk_multiplier is not None:
             if not isinstance(self.symbol_risk_multiplier, dict):
@@ -599,7 +576,6 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         ),
         entry_block_soft_penalty=_env_int("CRYPTO_ENTRY_BLOCK_SOFT_PENALTY", 0),
         active_preset=(os.getenv("ACTIVE_PRESET") or "TRIPLE_CROWN"),
-        preset_per_symbol=_env_preset_per_symbol("PRESET_PER_SYMBOL"),
         symbol_risk_multiplier=_env_symbol_risk_multiplier("SYMBOL_RISK_MULTIPLIER"),
         use_websocket_cvd=_env_bool("USE_WEBSOCKET_CVD", True),
         universe_tier=(os.getenv("CRYPTO_UNIVERSE_TIER") or None),
@@ -660,19 +636,3 @@ def _env_symbol_risk_multiplier(name: str) -> Optional[dict]:
         raise ConfigurationError(f"{name} values must be numeric") from exc
 
 
-def _env_preset_per_symbol(name: str) -> Optional[dict]:
-    """JSON 형식 환경변수 → dict[str, str]. 비어있거나 미설정이면 None."""
-    import json  # noqa: WPS433
-
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ConfigurationError(
-            f"{name} must be valid JSON dict (e.g. '{{\"BTCUSDT\":\"TRIPLE_CROWN\"}}')"
-        ) from exc
-    if not isinstance(parsed, dict):
-        raise ConfigurationError(f"{name} must decode to a JSON object/dict")
-    return {str(k).upper(): str(v).upper() for k, v in parsed.items()}
