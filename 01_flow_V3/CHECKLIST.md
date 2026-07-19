@@ -16,9 +16,9 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🟡 진행 중 — Phase 1 이론적 완성** |
-| 현재 작업 | **42j — MF6 상황·액션 충돌 매트릭스(+42i-g batch-3 봉합 병행)** |
-| 최신 완료 증거 | 42i-h, `8564cf9`, `1905 passed` |
-| 아직 완료 아님 | 42j, 수익 게이트, cutover (42i-h 활성=🔒처분표+flow 이력) |
+| 현재 작업 | **42j-c/d — F3-stale·partial∩invalidation·kill 셀(마지막 서브슬라이스)** |
+| 최신 완료 증거 | 42j-a+b, `4598041`, `2182 passed` |
+| 아직 완료 아님 | 42j-c/d, Phase 1 게이트, 수익 게이트, cutover |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
 ✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
@@ -60,7 +60,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 4 | 42i-f ADD 계획 조립 | ✅ | [`c55d8bd` 결과](../pipeline/results/session_20260719_slice42if_add_assembly.md) — 1847 passed·전 채널 S0=0·이중 ADD 잠금 완성 |
 | 5 | 42i-g ADD 06/07 실행 경로 | ✅ | [`a172f09` 결과](../pipeline/results/session_20260719_slice42ig_add_execution.md) — 1859 passed·전 채널 S0=0·다중-parent 보호 완결 |
 | 6 | 42i-h kill_exit·REVERSAL/ADVERSE detector | 🟡 | [`8564cf9` 결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md) — 1905 passed·전 축 dormant. 활성=🔒처분표 승인([건의 2026-07-19-01](../건의사항.md)) + flow 이력 생산자 슬라이스 |
-| 7 | 42j MF6 상황·액션 충돌 매트릭스 | ⬜ | [MF6](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
+| 7 | 42j MF6 상황·액션 충돌 매트릭스 | 🟡 | a+b ✅([`4598041` 결과](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md) — 231쌍 전수 잠금·CANCEL_RESTING·2182 passed) · c/d(F3-stale·partial∩inv·kill 셀) 구현 중 |
 | 8 | Phase 1 전체 완료 게이트 재검증 | ⬜ | [PHASE 1 완료 게이트](../PHASE.md#4-phase-1--v3-이론적-완성) |
 | 9 | paper-shadow 수익 게이트 | ⬜ | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) |
 | 10 | Dashboard → Telegram → 승인 후 cutover | 🔒 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |

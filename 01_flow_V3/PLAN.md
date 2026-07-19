@@ -307,9 +307,9 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
 > | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
-> | 42 | **08 manage 판정 전체 ← 현재** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)), **42i-e ✅**(THESIS_DISQUALIFIER P1 registry·평가5/unevaluable26 정직 이관·만료 시나리오 join 갭 봉합·grok S1 3건 봉합, `a30e00f`, 1809 — [결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md)), **42i-f ✅**(ADD 전제 조립 — P5 생산자 2종·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제, `c55d8bd`, 1847 — [결과](../pipeline/results/session_20260719_slice42if_add_assembly.md)), **42i-g ✅**(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호 완결 — 증강 레인·keystone e2e·크래시 회귀 3종·grok probe S1 2건 봉합, `a172f09`, 1859 — [결과](../pipeline/results/session_20260719_slice42ig_add_execution.md)), **42i-h ✅(dormant)**(kill_exit allowlist seam(🔒처분표=건의 2026-07-19-01)·REVERSAL 3-합류·ADVERSE flow 2-합류(sign-flip 배제) — 활성=승인+flow 이력 생산자, `8564cf9`, 1905 — [결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md)). 다음=42j(MF6 매트릭스)+42i-g batch-3(grok 델타 MAJOR 2건) | [~] | 8564cf9 | 1905 |
+> | 42 | **08 manage 판정 전체 ← 현재** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)), **42i-e ✅**(THESIS_DISQUALIFIER P1 registry·평가5/unevaluable26 정직 이관·만료 시나리오 join 갭 봉합·grok S1 3건 봉합, `a30e00f`, 1809 — [결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md)), **42i-f ✅**(ADD 전제 조립 — P5 생산자 2종·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제, `c55d8bd`, 1847 — [결과](../pipeline/results/session_20260719_slice42if_add_assembly.md)), **42i-g ✅**(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호 완결 — 증강 레인·keystone e2e·크래시 회귀 3종·grok probe S1 2건 봉합, `a172f09`, 1859 — [결과](../pipeline/results/session_20260719_slice42ig_add_execution.md)), **42i-h ✅(dormant)**(kill_exit allowlist seam(🔒처분표=건의 2026-07-19-01)·REVERSAL 3-합류·ADVERSE flow 2-합류(sign-flip 배제) — 활성=승인+flow 이력 생산자, `8564cf9`, 1905 — [결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md)). **batch-3 ✅**(grok 델타 MAJOR 2건+blended reduce 사이징 결함, `60e91e5`, 1909), **42j-a+b ✅**(MF6 231쌍 전수 property-lock(feasible 169)·carve-out 2쌍(TP1∩BE graft·LADDER 우선)·CANCEL_RESTING companion 레인(#22 SCALE_IN_INVALIDATED·rung CAS 은퇴)·grok S1 봉합, `4598041`, 2182 — [결과](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)). 다음=42j-c/d(F3-stale·partial∩invalidation·kill 셀 — 진행 중) | [~] | 4598041 | 2182 |
 >
-> **다음 대기열(의존 순):** 42i-g batch-3 → 42j.
+> **다음 대기열(의존 순):** 42j-c/d → Phase 1 완료 게이트.
 > 세부 계약과 이관 원장은 [`08_manage/plan.md`](08_manage/plan.md) §4가 소유한다.
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
@@ -505,7 +505,7 @@ boot adapter·migration 잔여
 | -------- | -------------------------------------------------------------- |
 | 문서 00~10 | 각 층 Goal/research/plan 존재                                      |
 | 생산 코드    | `src/auto_trade` 11 package + 단일 app composition + durable shadow effect/position 원장 |
-| 자동 검증    | 최신 완료 슬라이스 42i-h 기준 `tests/auto_trade` **1905 passed** |
+| 자동 검증    | 최신 완료 슬라이스 42j-a+b 기준 `tests/auto_trade` **2182 passed** |
 | 현재 운영 코드 | 라이브 V2=`trade/`·`bot_app/` 유지; V3=`run_forever` 조립 완료, 장기 runtime 시작은 별도 승인 대상 |
 
 
