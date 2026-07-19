@@ -52,7 +52,15 @@ from tests.auto_trade.scan_fixtures import BASE
 _WATERMARK = BASE + timedelta(minutes=6)  # == _EXIT_NOW; the fixture scenario expires at +30m
 
 
-def _mark_snapshot(symbol, mark, *, regime=MarketRegime.TREND, captured_at=None):
+def _mark_snapshot(
+    symbol,
+    mark,
+    *,
+    regime=MarketRegime.TREND,
+    captured_at=None,
+    funding=None,
+    funding_quality=FieldQuality.VALID,
+):
     """A coherent SymbolSnapshot carrying a VALID mark + one closed M3 candle.
 
     Hard facts read only the mark field (the closed candle feeds the deferred soft payoff-stop
@@ -86,12 +94,19 @@ def _mark_snapshot(symbol, mark, *, regime=MarketRegime.TREND, captured_at=None)
         close=64000.0,
         volume=10.0,
     )
+    fields = {"mark": Observed(value=mark, meta=meta)}
+    if funding is not None:
+        # A funding_rate field so the 42i-e funding_extreme_normalized disqualifier can read it
+        # (FUNDING_FIELD == "funding_rate"). ``funding_quality`` lets a test drive a STALE grade so
+        # _valid_field_value returns None and the predicate abstains (결측=발화 없음).
+        funding_meta = replace(meta, quality=funding_quality)
+        fields["funding_rate"] = Observed(value=funding, meta=funding_meta)
     return SymbolSnapshot(
         frame_id=f"manage-frame:{symbol}",
         symbol=symbol,
         captured_at=captured_at,
         coherent_watermark=_WATERMARK,
-        fields={"mark": Observed(value=mark, meta=meta)},
+        fields=fields,
         candles={Timeframe.M3: (candle,)},
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(
@@ -107,7 +122,7 @@ class _RaisingBracket:
         raise RuntimeError("venue bracket unavailable")
 
 
-def _manage_pipeline(assembled, *, bracket_source=None):
+def _manage_pipeline(assembled, *, bracket_source=None, disqualifier_config=None):
     return ManageExecutionPipeline(
         effect_store=assembled.effect_store,
         scenario_store=assembled.scenario_store,
@@ -120,6 +135,7 @@ def _manage_pipeline(assembled, *, bracket_source=None):
         payoff_config=PayoffConfig(),
         taker_fee_rate=0.0,
         latency_adverse_move_bps=0.0,
+        disqualifier_config=disqualifier_config,
     )
 
 
@@ -464,7 +480,11 @@ def test_wrong_side_take_profit_abstains_instead_of_crash_skipping(tmp_path, mon
         ),
     )
     pipeline = _manage_pipeline(assembled)
-    monkeypatch.setattr(pipeline._scenario_store, "active_scenarios", lambda now: (wrong,))
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids=None: (wrong,),
+    )
 
     report = pipeline.run_once(_WATERMARK)
 
@@ -526,7 +546,9 @@ def test_time_budget_exhausted_flattens_the_position(tmp_path, monkeypatch, capl
     )
     pipeline = _manage_pipeline(assembled)
     monkeypatch.setattr(
-        pipeline._scenario_store, "active_scenarios", lambda now: (short_budget,)
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids=None: (short_budget,),
     )
 
     with caplog.at_level("INFO", logger="auto_trade.app.manage_execution"):
@@ -536,6 +558,95 @@ def test_time_budget_exhausted_flattens_the_position(tmp_path, monkeypatch, capl
     assert report.flattened == 1
     assert "time_budget_exhausted" in caplog.text
     assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_declared_funding_disqualifier_flattens_through_the_pipeline(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    # 42i-e: the scenario's DECLARED thesis disqualifier is evaluated by the manage tick end to end.
+    # A VALID funding_rate that has normalized (abs < 0.0005) fires the declared
+    # "funding_extreme_normalized" P1 -> FULL_EXIT. This exercises the REAL app-layer wiring:
+    # declared_disqualifiers (from the scenario thesis) + the VALID positioning-field read.
+    from dataclasses import replace as _replace
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    stored = assembled.scenario_store.active_scenarios(BASE)[0]
+    tweaked = _replace(
+        stored,
+        candidate=_replace(
+            stored.candidate,
+            thesis_plan=_replace(
+                stored.candidate.thesis_plan,
+                disqualifiers=("funding_extreme_normalized",),
+            ),
+        ),
+    )
+    # A benign mark (above invalidation 62000, below TP 66500, above the liq guard) fires no other
+    # hard fact; the funding field is VALID and deeply normalized (0.0002 < 0.5*0.0005) so only the
+    # disqualifier can flatten. min_dwell_bars=0 isolates the WIRING (the dwell/hysteresis gates are
+    # unit-tested in test_disqualifiers.py; the fixture's ~2 bars would otherwise block the dwell).
+    from auto_trade.manage.disqualifiers import DisqualifierConfig
+
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 64500.0, funding=0.0002))
+    pipeline = _manage_pipeline(
+        assembled, disqualifier_config=DisqualifierConfig(min_dwell_bars=0)
+    )
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids=None: (tweaked,),
+    )
+
+    with caplog.at_level("INFO", logger="auto_trade.app.manage_execution"):
+        report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1
+    assert "thesis_disqualifier_fired" in caplog.text
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_stale_positioning_field_abstains_the_disqualifier(tmp_path, monkeypatch) -> None:
+    # 42i-e: a STALE funding field must NOT drive a P1. _valid_field_value gates on FieldQuality.VALID
+    # (same as the mark read), so a STALE grade -> None -> the disqualifier abstains and the position
+    # is HELD, not flattened (결측=발화 없음, end-to-end through the real pipeline).
+    from dataclasses import replace as _replace
+
+    from auto_trade.manage.disqualifiers import DisqualifierConfig
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    stored = assembled.scenario_store.active_scenarios(BASE)[0]
+    tweaked = _replace(
+        stored,
+        candidate=_replace(
+            stored.candidate,
+            thesis_plan=_replace(
+                stored.candidate.thesis_plan,
+                disqualifiers=("funding_extreme_normalized",),
+            ),
+        ),
+    )
+    # Same deeply-normalized funding value, but STALE grade -> the read returns None -> abstain.
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(
+            intent.symbol, 64500.0, funding=0.0002, funding_quality=FieldQuality.STALE
+        )
+    )
+    pipeline = _manage_pipeline(
+        assembled, disqualifier_config=DisqualifierConfig(min_dwell_bars=0)
+    )
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids=None: (tweaked,),
+    )
+
+    report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 0
+    assert report.held == 1  # abstained -> held, never flattened
+    assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
 
 
 def test_stale_manage_decision_is_rejected_by_the_real_position_version(tmp_path) -> None:

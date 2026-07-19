@@ -377,6 +377,41 @@ def test_active_scenarios_excludes_expired_without_reaping(tmp_path) -> None:
     assert store.active_scenarios(NOW + timedelta(hours=2)) == ()
 
 
+def test_active_scenarios_surfaces_expired_scenario_in_include_set(tmp_path) -> None:
+    # 42i-e join-gap fix: a scenario held by a live position (in the reaper's protect-set) survives
+    # past expiry, but the plain expiry filter would still hide it from the manage join. The
+    # include_scenario_ids carve-out surfaces exactly that expired-but-protected scenario so the
+    # manage tick keeps reading its thesis/SL/TP spec — the same open-position SSOT the reaper uses.
+    store = _store(tmp_path)
+    held = _candidate(scenario_id="scn-held", created_at=NOW - timedelta(hours=3), ttl_hours=1.0)
+    orphan = _candidate(
+        scenario_id="scn-orphan",
+        symbol="ETHUSDT",
+        created_at=NOW - timedelta(hours=3),
+        ttl_hours=1.0,
+    )
+    store.write_candidate(held)
+    store.write_candidate(orphan)
+
+    # Both are expired at NOW. Without the include set the join is empty (pure expiry semantics).
+    assert store.active_scenarios(NOW) == ()
+    # With the held scenario in the include set it is surfaced; the unprotected orphan stays hidden.
+    surfaced = store.active_scenarios(NOW, include_scenario_ids=frozenset({"scn-held"}))
+    assert {s.candidate.scenario_id for s in surfaced} == {"scn-held"}
+    # The surfaced scenario carries its full thesis spec (disqualifiers reach the manage tick).
+    assert surfaced[0].candidate.thesis_plan.disqualifiers
+
+
+def test_active_scenarios_include_set_does_not_duplicate_live_scenario(tmp_path) -> None:
+    # A still-active scenario whose id is ALSO in the include set is returned exactly once (the
+    # expiry branch and the include branch must not both admit it).
+    store = _store(tmp_path)
+    live = _candidate(scenario_id="scn-live", ttl_hours=2.0)
+    store.write_candidate(live)
+    surfaced = store.active_scenarios(NOW, include_scenario_ids=frozenset({"scn-live"}))
+    assert [s.candidate.scenario_id for s in surfaced] == ["scn-live"]
+
+
 def test_reap_expired_skips_scenarios_with_a_live_open_position(tmp_path) -> None:
     # A scenario with a live shadow position (in protected_scenario_ids) must survive the TTL
     # reaper even when expired: the exit/manage lanes still read its SL/TP/invalidation while

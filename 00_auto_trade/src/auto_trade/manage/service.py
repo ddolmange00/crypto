@@ -14,13 +14,20 @@ risk-reducing directive (flatten / reduce / tighten / rearm), a structured journ
 EVERY outcome (HOLD and a deferred ADD included — never a silent no-op), and the
 ``add_lane_deferred`` flag.
 
-Scope (slice 42i-d — hard + soft facts, real conviction, momentum-derived trend):
+Scope (slice 42i-d soft facts + 42i-e thesis disqualifiers):
 
 * The **five 42i-d soft facts** (BREAKEVEN_EARNED / EXHAUSTION_GIVEBACK / TREND_ALIVE /
   HEALTHY_PULLBACK / REGIME_TRANSITION) are classified from the caller-supplied payoff/context
   reads and concatenated onto the hard subset before the single-action resolve. A caller that
   supplies no soft data keeps the pre-42i-d hard-only path byte-identical (every soft fact
   abstains).
+* The **42i-e thesis disqualifiers** (``declared_disqualifiers`` + the positioning/regime
+  reads) are evaluated into a single P1 ``THESIS_DISQUALIFIER_FIRED`` (a hard invalidation the
+  resolver maps to FULL_EXIT) and concatenated after the soft facts. An empty
+  ``declared_disqualifiers`` (an existing caller) yields no disqualifier fact, so that path is
+  byte-identical too. When a disqualifier co-fires with STRUCTURAL_INVALIDATION the resolver's
+  ``situation.value`` tiebreak elects structural and preserves the disqualifier in
+  ``suppressed_situations`` (both are P1 FULL_EXIT, so the action is invariant; M9 reads suppressed).
 * Conviction is **consumed from the real 42i-c group-evidence producer** the caller synthesizes
   (no longer a hard neutral default): a live conviction (``n_groups > 0`` and alive) permits the
   resolver's 42d soft alternate; a neutral/absent one (``n_groups == 0``) keeps the conservative
@@ -57,6 +64,10 @@ from typing import Optional, Tuple
 from auto_trade.levels.models import LevelBook
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.disqualifiers import (
+    DisqualifierConfig,
+    classify_disqualifier_situations,
+)
 from auto_trade.manage.intent import (
     REASON_ACCEPTED,
     ManageProtectiveDirective,
@@ -179,6 +190,11 @@ def run_manage_tick(
     birth_regime: Optional[MarketRegime] = None,
     bars_held: Optional[int] = None,
     soft_config: Optional[SoftFactConfig] = None,
+    declared_disqualifiers: Tuple[str, ...] = (),
+    funding_rate: Optional[float] = None,
+    long_short_ratio: Optional[float] = None,
+    crowd_divergence_z: Optional[float] = None,
+    disqualifier_config: Optional[DisqualifierConfig] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -227,11 +243,28 @@ def run_manage_tick(
         birth_regime=birth_regime,
         config=resolved_soft_config,
     )
-    if soft_facts:
+    # 42i-e: the scenario's declared thesis disqualifiers -> 0-or-1 P1 THESIS_DISQUALIFIER_FIRED
+    # (a hard invalidation the resolver maps to FULL_EXIT, un-overridable by conviction). An empty
+    # ``declared_disqualifiers`` (an existing caller) yields () so the pre-42i-e path is unchanged.
+    disqualifier_facts = classify_disqualifier_situations(
+        frame,
+        declared_disqualifiers,
+        current_regime=current_regime,
+        birth_regime=birth_regime,
+        funding_rate=funding_rate,
+        long_short_ratio=long_short_ratio,
+        crowd_divergence_z=crowd_divergence_z,
+        bars_held=bars_held,
+        config=disqualifier_config or DisqualifierConfig(),
+    )
+    if soft_facts or disqualifier_facts:
+        # Any soft OR disqualifier fact firing means the tick is NOT "no material change", so the
+        # hard classifier's fallback is dropped (else it would tie a P4-HOLD soft fact or, worse,
+        # sit beside the P1 disqualifier and mislabel the journal as an empty tick).
         hard_facts = tuple(
             fact for fact in hard_facts if fact.situation is not Situation.NO_MATERIAL_CHANGE
         )
-    facts = hard_facts + soft_facts
+    facts = hard_facts + soft_facts + disqualifier_facts
 
     # Lifecycle from the frame-derivable inputs (Goal §5 "classified once, injected"): 42i-a
     # wires the real favorable-R / peak (from the R/MFE ledger), so a proven runner

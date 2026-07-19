@@ -91,6 +91,7 @@ from auto_trade.manage.conviction import (
     GroupEvidence,
     synthesize_conviction,
 )
+from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
 from auto_trade.manage.intent import FlattenDirective, ReduceDirective, SupersedeScope
 from auto_trade.manage.models import Situation
@@ -98,7 +99,7 @@ from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick
 from auto_trade.manage.soft_facts import SoftFactConfig
-from auto_trade.observe.capture import MARK_FIELD
+from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.models import (
     MarketRegime,
     OrderBookSnapshot,
@@ -106,6 +107,7 @@ from auto_trade.observe.models import (
     Timeframe,
     timeframe_seconds,
 )
+from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskLimits
@@ -117,6 +119,11 @@ _EFFECT_OUTBOX_KEY = "effect-outbox"
 _MANAGE_FILL_MODEL = "manage-reduce-fill"
 _MANAGE_PROTECT_MODEL = "manage-protect-new"
 _QTY_TOLERANCE = 1e-12
+
+# LSR positioning field name (mirrors manage/evidence.py::_LSR_FIELD; both drift-locked against the
+# producer SSOT ``binance_rest.CORE_FIELD_NAMES`` by a unit test). ``funding_rate`` and the crowd
+# divergence-z name are imported as public constants above; LSR has no exported per-name constant.
+_LSR_FIELD = "long_short_ratio"
 
 
 def _favorable_r(
@@ -276,6 +283,7 @@ class ManageExecutionPipeline:
         level_config: Optional[LevelConfig] = None,
         evidence_config: Optional[ManageEvidenceConfig] = None,
         soft_config: Optional[SoftFactConfig] = None,
+        disqualifier_config: Optional[DisqualifierConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
@@ -316,6 +324,7 @@ class ManageExecutionPipeline:
         self._level_config = level_config or LevelConfig()
         self._evidence_config = evidence_config or ManageEvidenceConfig()
         self._soft_config = soft_config or SoftFactConfig()
+        self._disqualifier_config = disqualifier_config or DisqualifierConfig()
         self._candle_timeframe = candle_timeframe
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
@@ -331,9 +340,18 @@ class ManageExecutionPipeline:
             return ManageExecutionReport(0, 0, 0, 0, 0, 0)
 
         snapshots = self._snapshot_source.latest()
+        # Join-gap fix (42i-e): a live position may hold a scenario that has already expired. The
+        # TTL reaper preserves that row (``reap_expired``'s ``protected_scenario_ids``), but the
+        # plain expiry filter in ``active_scenarios`` would still drop it — so this join would lose
+        # the SL/TP/invalidation/thesis spec the manage tick reads. Pass the SAME open-position set
+        # the reaper protects (``open_position_scenario_ids``) so the reaper's protect-set and this
+        # join stay on one SSOT: every scenario the reaper keeps alive, this join can still surface.
+        protected_scenario_ids = self._effect_store.open_position_scenario_ids()
         scenarios = {
             stored.candidate.scenario_id: stored
-            for stored in self._scenario_store.active_scenarios(now)
+            for stored in self._scenario_store.active_scenarios(
+                now, include_scenario_ids=protected_scenario_ids
+            )
         }
         lease = self._lease_store.acquire(
             _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
@@ -400,6 +418,13 @@ class ManageExecutionPipeline:
             self._evidence_config,
         )
         conviction = synthesize_conviction(evidence)
+        # 42i-e: the scenario's DECLARED thesis disqualifiers + the positioning reads their
+        # (regime/positioning) predicates evaluate. ``stored`` is the live scenario (now surfaced
+        # past expiry via the protected-scenario join above); an absent one leaves the labels empty
+        # so the disqualifier lane abstains. Positioning fields are read with the SAME VALID/finite
+        # gate as the mark, so a STALE/MISSING field -> None -> the predicate abstains (결측=발화 없음).
+        stored = scenarios.get(position.scenario_id)
+        declared_disqualifiers = self._declared_disqualifiers(stored)
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -421,6 +446,13 @@ class ManageExecutionPipeline:
             birth_regime=_regime_from_stored(position.birth_regime),
             bars_held=self._bars_held(position, snapshot),
             soft_config=self._soft_config,
+            declared_disqualifiers=declared_disqualifiers,
+            funding_rate=self._valid_field_value(snapshot, FUNDING_FIELD),
+            long_short_ratio=self._valid_field_value(snapshot, _LSR_FIELD),
+            crowd_divergence_z=self._valid_field_value(
+                snapshot, CROWD_TOP_DIVERGENCE_Z_FIELD
+            ),
+            disqualifier_config=self._disqualifier_config,
         )
         for entry in plan.journal_entries:
             logger.info(
@@ -673,6 +705,33 @@ class ManageExecutionPipeline:
         ):
             return None
         return float(value)
+
+    def _valid_field_value(self, snapshot: SymbolSnapshot, name: str) -> Optional[float]:
+        """A finite VALID positioning field value (any sign), or ``None`` to abstain (42i-e).
+
+        Same VALID/finite gate as ``_mark`` but WITHOUT the positivity guard: funding and the crowd
+        divergence-z are legitimately negative and long_short_ratio is a positive ratio, so a sign
+        constraint belongs in each disqualifier predicate, not here. A STALE/MISSING field (absent
+        by key or non-VALID grade) -> ``None`` -> the predicate abstains (결측=발화 없음).
+        """
+        observed = snapshot.fields.get(name)
+        if observed is None or observed.meta.quality is not FieldQuality.VALID:
+            return None
+        value = observed.value
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            return None
+        return float(value)
+
+    @staticmethod
+    def _declared_disqualifiers(stored: Optional[object]) -> Tuple[str, ...]:
+        """The live scenario's declared thesis disqualifier labels, or ``()`` (abstain) if absent."""
+        if stored is None:
+            return ()
+        return tuple(stored.candidate.thesis_plan.disqualifiers)
 
     def _closed_candles(self, snapshot: SymbolSnapshot):
         # Already truncated to the coherent watermark by SymbolSnapshot construction (closed

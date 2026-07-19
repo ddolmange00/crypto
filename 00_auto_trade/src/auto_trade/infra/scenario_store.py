@@ -540,9 +540,28 @@ class SqliteScenarioStore:
         finally:
             connection.close()
 
-    def active_scenarios(self, now: datetime) -> Tuple[StoredScenario, ...]:
-        """Return active scenarios whose ``expires_at`` is still after ``now``."""
+    def active_scenarios(
+        self,
+        now: datetime,
+        *,
+        include_scenario_ids: "frozenset[str] | None" = None,
+    ) -> Tuple[StoredScenario, ...]:
+        """Return active-status scenarios whose ``expires_at`` is still after ``now``, PLUS any
+        active-status scenario whose id is in ``include_scenario_ids`` even after it expired.
+
+        ``include_scenario_ids`` is the manage/exit join's expiry carve-out. A scenario held by a
+        live shadow position is protected from the TTL reaper (``reap_expired``'s
+        ``protected_scenario_ids``), so its row survives past expiry — but the plain expiry filter
+        here would still drop it, and then the manage lane could no longer read the live position's
+        SL/TP/invalidation/thesis spec (a join gap: reap protects the row, this join hides it). Pass
+        the SAME open-position set the reaper protects (``effect_store.open_position_scenario_ids()``)
+        so the two lanes stay on ONE SSOT — everything the reaper preserves this join can still
+        surface, no divergent second source. Default ``None`` keeps the pure expiry semantics (the
+        watch lane's call is unchanged and its ``active_scenarios`` count stays a pure non-expired
+        count).
+        """
         _require_aware(now, "now")
+        include = include_scenario_ids or frozenset()
         with self._connect() as connection:
             scenario_rows = connection.execute(
                 """
@@ -557,7 +576,7 @@ class SqliteScenarioStore:
             for srow in scenario_rows:
                 expires_at = datetime.fromisoformat(srow["expires_at"])
                 _require_aware(expires_at, "stored expires_at")
-                if expires_at <= now:
+                if expires_at <= now and srow["scenario_id"] not in include:
                     continue
                 leg_rows = connection.execute(
                     """
