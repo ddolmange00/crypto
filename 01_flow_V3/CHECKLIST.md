@@ -1,7 +1,7 @@
 ---
 type: checklist
 status: active
-updated: 2026-07-19
+updated: 2026-07-20
 tags: [crypto, flow_v3, owner, command, verification]
 ---
 
@@ -17,8 +17,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 |---|---|
 | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04, 대표님 지시) — V2 봇 중단·코드 보존** |
 | 현재 작업 | V3 단독 가동(runtime+대시보드) — 수익 게이트 데이터 누적·라이브 관찰 |
-| 최신 완료 증거 | flow 이력 생산자+대시보드 V3 패널, `bbc9383`, `2294 passed` · scan-once 스모크 PASS(6심볼·시나리오 5 저장) |
-| 아직 완료 아님 | Phase 2 수익 게이트(누적 대기), cutover(🔒 수익 게이트 후 승인) |
+| 최신 완료 증거 | Phase 1 게이트 7/7 통과·슬라이스 42 완결·M9 학습 귀인 후 V3 단독 cutover + 대시보드 V3 직독 전환, `5de39de`, `tests/auto_trade` **2343 passed**(2026-07-20 lead 실행) |
+| 아직 완료 아님 | Phase 2 수익 게이트(V3 단독 데이터 누적 대기), V2 코드 정리(Phase 5, 🔒 대표님 승인) |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
 ✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
@@ -27,7 +27,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 대표님 지시·의도 | 상태 | 확인 결과 | 상세·증거 |
 |---|---:|---|---|
-| V3를 00~10 단일 구조로 처음부터 재구축 | 🟡 | 전 층 설계와 기본 폐회로는 완료. 08 manage 심화와 learning 귀인 잔여 | [V3 PLAN 작업 순서](PLAN.md#2-작업-순서-마스터-로드맵--현-위치--cutover) · [현재 스냅샷](PLAN.md#6-현재-스냅샷-2026-07-19-갱신--상세--2-슬라이스-진행-현황-표) |
+| V3를 00~10 단일 구조로 처음부터 재구축 | ✅ | Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20)·V3 단독 cutover 완료. M6·M7·O6=Phase 2 이월 | [게이트 감사](../pipeline/results/session_20260720_phase1_gate_audit.md) · [현재 스냅샷](PLAN.md#6-현재-스냅샷-2026-07-20-갱신--상세--2-슬라이스-진행-현황-표) |
 | (07-19) 미커밋 작업 정리·커밋 + 워크트리 정리 | ✅ | V2 4일치 56파일 회귀 6건 근본수정 후 주제별 4커밋(`aca22a2`·`6fee37b`·`1ab1d03`·`10e9915`) + grok S1 봉합(`ccbb83f`) · 워크트리 3개 백업 후 제거·고아 테스트 삭제 | [42i-d 세션 결과 선행 작업 절](../pipeline/results/session_20260719_slice42id_soft_facts.md) |
 | (07-19) 대시보드 제대로 싹 업그레이드 | 🟡 | S1 표시결함 5종(`693d312`)+S2 거울 1차(도면 생애·조기컷 표면화)+S3 도리 정합(합성 라벨 격리·카탈로그 드리프트 2건 정정·SEQ 게이지 단일소스, `d25a2a6`) 완료. 잔여=B3~B6(성과 티어시트·엣지 스트립 등)은 백로그 SSOT 권고대로 V3 정산 스키마 확정 후 일괄 | [백로그 SSOT](../ops/dashboard.md) |
 | (07-19) 텔레그램 알림 손보기 | ✅ | S4 신뢰성 근본(전송 SSOT·429/4096 가드·dead 3종 판정) `725af6e` + S5 내용 풍부화(closed R/MFE·일일 결산 00:05 KST) `f68a7b7`. 라이브 반영은 봇 재시작 필요 | 커밋 `725af6e`·`f68a7b7` |
@@ -36,13 +36,13 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 전체 설계 승인 후 구현 착수 | ✅ | Stage 0 설계 완료와 대표님 착수 승인 기록 확인 | [Stage 0~2](PLAN.md#stage-0--전-11층-설계조사-완성--완료-2026-07-17-증거--pipelineresultssession_20260717_stage0_design_completemd) |
 | V3 코드는 `00_auto_trade`, V2는 cutover 전 무손상 보존 | ✅ | V3 생산·테스트 경로 분리, V2 삭제 금지 유지 | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
 | mainnet 공개데이터 + 내부 paper-shadow, 외부 주문·서명·testnet adapter 0 | ✅ | X9/X10과 architecture/safety 검증 완료. mainnet 주문 경로 추가 없음 | [최종 목표 구조확정 4](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [슬라이스 37~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
-| 전략은 의견 생산자이며 주문은 단일 Risk→Execute 경로 | 🟡 | 기본 05→06→07 폐회로는 연결. 관리 ADD의 06/07 경로는 42i-f~g 잔여 | [파이프라인 맵](PLAN.md#1-파이프라인-맵-번호-ssot) · [08 manage MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
+| 전략은 의견 생산자이며 주문은 단일 Risk→Execute 경로 | ✅ | 05→06→07 폐회로 + 관리 ADD의 06/07 경로까지 완결(42i-f/g) | [파이프라인 맵](PLAN.md#1-파이프라인-맵-번호-ssot) · [08 manage MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
 | 적은 심볼·고품질 진입·공격형 수익 구조 | 🟡 | 구조적 결격/하드 안전선과 sizing 기반은 구현. 최종 net-R 수익 검증은 Phase 2 대기 | [공격성×선별](PLAN.md#-설계-철학--공격성--선별-대표님-2026-07-16-캠페인-상위-계약) · [수익 게이트](PLAN.md#수익-게이트-배관검증--수익검증) |
-| 연속 점수로 진입을 차단하지 않고 binary 무효화만 차단 | 🟡 | 기본 계약·telemetry는 반영. manage disqualifier 연결은 42i-e 잔여 | [구조확정 5](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [42i-e](08_manage/plan.md#mf3--payoff-계산기-winner-크게--loser-빨리) |
+| 연속 점수로 진입을 차단하지 않고 binary 무효화만 차단 | ✅ | 계약·telemetry + manage disqualifier 연결 완결(42i-e — 평가5/unevaluable26 정직 이관) | [구조확정 5](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [42i-e](08_manage/plan.md#mf3--payoff-계산기-winner-크게--loser-빨리) |
 | 전략별 weapon 콜로케이션과 boot fail-closed | ✅ | weapon manifest/discovery와 18 ACTIVE 전략 하베스트 완료 | [슬라이스 6~28](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) · [03 strategy plan](03_strategy/plan.md) |
 | Observe→Scenario→Entry→Risk→Execute 한 바퀴 실제 조립 | ✅ | Stage 3 I-5, X9/X10, crash 복원까지 완료 | [슬라이스 30~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
-| 포지션 관리가 노련한 트레이더처럼 conviction·눌림재개·ADD·충돌을 처리 | 🟡 | R/MFE·TP1·time budget·conviction 실측 생산자까지 완료. soft facts/ADD/MF6 잔여 | [08 manage 상태](08_manage/plan.md#4-상태) · [MF2~MF6](08_manage/plan.md#3-part-설계-반영-2026-07-17--기존구현-검토payoff-보완-lead-실코드-재검증) |
-| 매매 상황 21개는 하한이며 충돌 상황을 계속 확장 | 🟡 | enum/lattice 기반은 존재. 42j 전수 매트릭스가 최종 잔여 | [MF6 상황 매트릭스](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
+| 포지션 관리가 노련한 트레이더처럼 conviction·눌림재개·ADD·충돌을 처리 | ✅ | conviction·soft facts·ADD·MF6 충돌 매트릭스(231쌍)까지 완결(42i-d~g·42j) | [08 manage 상태](08_manage/plan.md#4-상태) · [MF2~MF6](08_manage/plan.md#3-part-설계-반영-2026-07-17--기존구현-검토payoff-보완-lead-실코드-재검증) |
+| 매매 상황 21개는 하한이며 충돌 상황을 계속 확장 | ✅ | 42j MF6 231쌍 전수 property-lock 완결(feasible 169·carve-out 포함) | [MF6 상황 매트릭스](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
 | 전 계층 이론 완성 뒤 성능·수익 검증 | ⬜ | 의도대로 아직 실행하지 않음. Phase 1 완료 후 nested WFA/holdout/net-R 검증 | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) · [Stage 4](PLAN.md#stage-4--검증수익-게이트) |
 | V3 Dashboard 구축 | ⬜ | Phase 3 대기. V3 원장 read-only consumer로 구축 예정 | [제품 Phase 3](../PHASE.md#3-전체-승격-순서) |
 | Telegram 알림·조회 관제 | ⬜ | Phase 4 대기. 주문·kill 해제 권한 없이 구축 예정 | [제품 Phase 4](../PHASE.md#3-전체-승격-순서) |
@@ -60,11 +60,11 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 3 | 42i-e disqualifier evaluator (조기컷 arming·귀인=M9 이관) | ✅ | [`a30e00f` 결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md) — 1809 passed·전 채널 S0=0 |
 | 4 | 42i-f ADD 계획 조립 | ✅ | [`c55d8bd` 결과](../pipeline/results/session_20260719_slice42if_add_assembly.md) — 1847 passed·전 채널 S0=0·이중 ADD 잠금 완성 |
 | 5 | 42i-g ADD 06/07 실행 경로 | ✅ | [`a172f09` 결과](../pipeline/results/session_20260719_slice42ig_add_execution.md) — 1859 passed·전 채널 S0=0·다중-parent 보호 완결 |
-| 6 | 42i-h kill_exit·REVERSAL/ADVERSE detector | 🟡 | [`8564cf9` 결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md) — 1905 passed·전 축 dormant. 활성=🔒처분표 승인([건의 2026-07-19-01](../건의사항.md)) + flow 이력 생산자 슬라이스 |
+| 6 | 42i-h kill_exit·REVERSAL/ADVERSE detector | 🟡 | seam 완결(dormant) [`8564cf9` 결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md) — 1905 passed. **활성=Phase 2 이월**(🔒처분표 승인([건의 2026-07-19-01](../건의사항.md)) + flow 이력 생산자 슬라이스). kill_exit manual 채널은 `6326a27`로 별도 배선 |
 | 7 | 42j MF6 상황·액션 충돌 매트릭스 | ✅ | a+b [`4598041`](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)(231쌍 전수 잠금·CANCEL_RESTING) + c/d `1bb4e22`(F3-stale·§4.4 정밀화·kill 셀) — 2209 passed·전 채널 S0=0 |
 | 8 | Phase 1 전체 완료 게이트 재검증 | ✅ | 게이트 7항목 전부 통과 — [감사](../pipeline/results/session_20260720_phase1_gate_audit.md) · [M9 완결·통과 판정](../pipeline/results/session_20260720_m9_attribution_phase1_close.md) (2268 passed) |
-| 9 | paper-shadow 수익 게이트 | 🟡 | **runtime 기동 완료(2026-07-20 03:10, 승인)** — V2/V3 병행·데이터 누적 시작. 게이트 판정=PF/net-R 누적 후 |
-| 10 | Dashboard → Telegram → 승인 후 cutover | 🔒 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
+| 9 | paper-shadow 수익 게이트 | 🟡 | **V3 단독 가동(cutover 07-20 05:04)** — V2 중단, V3 단독 데이터 누적. 게이트 판정=PF/net-R 누적 후 |
+| 10 | Phase 3 Dashboard·Phase 4 Telegram 관제·Phase 5 V2 정리 | 🔒 | 최소 V3 대시보드 직독·텔레그램 4종은 cutover 동반 완료. 전용 제품 표면 + V2 코드 정리 cutover=대표님 승인 후 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 
 ## 갱신 규칙
 

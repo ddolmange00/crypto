@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-07-19
+updated: 2026-07-20
 tags: [crypto, phase, roadmap, ssot]
 ---
 
@@ -19,12 +19,14 @@ tags: [crypto, phase, roadmap, ssot]
 | Active Phase | **Phase 2 — V3 단독 paper-shadow 검증·수익 게이트 (운영 cutover 07-20 05:04, 대표님 지시)** |
 | Immediate next task | V3 단독 데이터 누적·라이브 관찰 + 일일 다이제스트 등 후속 알림 슬라이스 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
-| V2 cutover state | 기존 runtime 보존 중 · V3 전환은 Phase 5까지 잠금 |
+| V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단·코드 보존 · V2 코드 정리는 Phase 5 |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
 | Phase update source | 실코드 + `python3 -m pytest` 결과 + `pipeline/results/session_*` |
 
-현재 확인된 최신 증거는 슬라이스 42i-c 완료(`3379de9`, `1740 passed`)다. 다음 세부 작업과
-잔여 계약은 `01_flow_V3/08_manage/plan.md`가 소유한다.
+Phase 1(V3 이론적 완성)은 2026-07-20 완료됐고(§4 게이트 7/7), 같은 날 05:04 대표님 지시로 V3 단독
+운영 cutover가 이뤄졌다(V2 봇 중단·코드 보존). 최신 증거 = 슬라이스 42 전체(a~j) 완결·M9-a/b/c 학습
+귀인 완결(`1bb4e22`·`87d3df6`)이고, 현재 `tests/auto_trade` `2343 passed`(2026-07-20 lead 실행)다.
+잔여 계약은 `01_flow_V3/PLAN.md`와 `01_flow_V3/08_manage/plan.md`가 소유한다.
 
 ## 2. 문서 권위와 읽는 순서
 
@@ -52,8 +54,8 @@ PHASE.md
 
 | Phase | 목표 | 현재 판정 | 상세 |
 |---|---|---|---|
-| **1** | V3 단일 폐회로의 이론적 완성 | **진행 중** | `01_flow_V3/PLAN.md` |
-| **2** | paper-shadow 최종 검증·수익 게이트 | 대기 | 전 계층 완성 뒤 Stage 4 |
+| **1** | V3 단일 폐회로의 이론적 완성 | **✅ 완료 (2026-07-20)** | §4 게이트 7/7 · `01_flow_V3/PLAN.md` |
+| **2** | paper-shadow 최종 검증·수익 게이트 | **진행 중** (cutover 07-20 05:04 · 데이터 누적) | 전 계층 완성 뒤 Stage 4 |
 | **3** | V3 정본을 읽는 전용 Dashboard | 대기 · V2 화면은 참고만 | V3 상태/원장 소비자로 재구축 |
 | **4** | Telegram 알림·조회 관제 | 대기 | 주문·kill 해제 권한 없음 |
 | **5** | V3 paper-shadow cutover와 V2 정리 | **잠금** | 대표님 명시 승인 후 |
