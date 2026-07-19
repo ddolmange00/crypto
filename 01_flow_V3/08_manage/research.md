@@ -151,3 +151,28 @@ stop mutation은 `expected_position_version` CAS와 side monotonic 조건을 동
 9. 모든 effect intent가 06 approval과 07 ledger를 통과.
 10. strategy-specific manager/broker/mainnet order path 0.
 
+
+## 42i-h detector 임계 — 외부 문헌 조사 착지 (2026-07-19, 다출처 교차)
+
+> 결론: ADVERSE/REVERSAL의 **절대 임계 공표 학술 합의 = 부재.** 합의된 것은 구조 원칙 4가지 —
+> 구현은 전부 rolling 분포 기반 forward-tuning 다이얼 + paper 실측 캘리브레이션 선행(§7-8②).
+
+1. **OI unwind**: 방향 분해(price×OI 4상한)가 방법론 합의 — long 보유엔 price↓+OI↓만 불리.
+   절대 % 금지, 1h ΔOI(코인 단위 — binance_rest가 이미 코인 단위) z≤−2.5~−3 AND 가격 역행.
+   15m 창은 근거 全無(노이즈). [BIS WP1087: carry 과밀→그 방향 청산 +22% 실증]
+2. **taker flip**: 1.0 교차 트리거 금지(base rate ~절반). 보유 반대 연속 ≥3봉(@5m) AND rolling
+   z≤−1.5~−2, **합류 인자 전용**(VPIN 계열은 학계 contested·AUC 0.55 실증 — 단독 사용 반증).
+   고변동 국면 게이트 채택 권장(RIBAF 2026 정합).
+3. **funding**: **sign-flip 트리거 채택 금지** — 음전 flip은 역사적으로 local bottom과 겹침
+   (winner를 바닥에서 죽임). 대신 crowding: 보유 방향 funding ≥30d 95pct(예 0.05%/8h) AND
+   가격 역행 시작 → ADVERSE 가중 인자.
+4. **REVERSAL confluence**: 캔들 패턴 단독=예측력 없음(crypto 학술 합의 근접). **이질 카테고리
+   ≥3 합류 필수**(①상위 TF 반전 패턴+볼륨 확장 ②모멘텀 붕괴 ③flow 인자 1+) → EXIT_ONLY.
+   2카테고리면 ADVERSE(PARTIAL)로 강등 — priority.py 2단 구조와 정합.
+5. **base rate 통제**: percentile/z 기반이 유일한 문헌-정합 방법(95pct→5%, z−2.5→~0.6%).
+   1h ΔOI·taker 연속봉의 실분포는 frame 수집 데이터로 자체 실측 후 확정(미실측=미확정 명시).
+
+출처(대표): BIS WP1087 · Easley/López de Prado/O'Hara VPIN(SSRN 1695596) + Andersen&Bondarenko
+반박 · RIBAF 2026 BTC jumps · FRL 2025 multi-source reversal · Glassnode LPOC · Amberdata
+$31B deleveraging(단일출처 주의) · CryptoQuant taker 가이드 · Binance funding 공식.
+상세·전체 URL = 세션 조사 원문(2026-07-19 researcher 산출).
