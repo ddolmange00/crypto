@@ -16,8 +16,8 @@ tags: [crypto, phase, roadmap, ssot]
 
 | Field | Value |
 |---|---|
-| Active Phase | **Phase 2 — paper-shadow 검증·수익 게이트 (🔒 runtime 기동 승인 대기)** |
-| Immediate next task | V3 paper-shadow runtime 장기 기동 — 건의사항 2026-07-20-01 대표님 승인 대기 |
+| Active Phase | **Phase 2 — paper-shadow 검증·수익 게이트 (runtime 라이브 2026-07-20 03:10, 승인 기동)** |
+| Immediate next task | V2/V3 병행 데이터 누적 + kill_exit would-flatten 관찰·manual 채널 슬라이스 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 기존 runtime 보존 중 · V3 전환은 Phase 5까지 잠금 |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
