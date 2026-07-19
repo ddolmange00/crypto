@@ -39,7 +39,10 @@ from auto_trade.app.composition import WeaponAssembly, assemble_weapons
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService
 from auto_trade.app.exit_execution import ExitExecutionPipeline
-from auto_trade.app.manage_execution import ManageExecutionPipeline
+from auto_trade.app.manage_execution import (
+    AuthorityKillExitSource,
+    ManageExecutionPipeline,
+)
 from auto_trade.app.fees import (
     build_fee_injected_stores,
     resolve_latency_adverse_move_bps,
@@ -215,6 +218,11 @@ def build_runtime(
         # so an ADD re-approval sees one edge/portfolio SSOT (no dual source vs 05).
         calibration_store=calibration_store,
         portfolio_port=portfolio_store,
+        # 08 kill-exit axis (42i-h): the concrete durable-authority exit-demand source, injected with
+        # an EMPTY allowlist so it is byte-identical/zero-cost dormant (KILL_EXIT_REQUIRED never fires)
+        # until 대표님 approves the 건의 2026-07-19-01 처분표 (then a reason prefix — e.g. "drawdown:" —
+        # is added here). Reason-prefix hard-거부 (entry_rate / system-degradation) is enforced in code.
+        kill_exit_source=AuthorityKillExitSource(authority_store),
     )
 
     ticks = RuntimeTicks(

@@ -77,6 +77,13 @@ from auto_trade.manage.disqualifiers import (
     DisqualifierConfig,
     classify_disqualifier_situations,
 )
+from auto_trade.manage.flow_facts import (
+    AdverseFlowConfig,
+    FlowReads,
+    ReversalConfig,
+    classify_adverse_situation,
+    classify_reversal_situation,
+)
 from auto_trade.manage.intent import (
     REASON_ACCEPTED,
     ManageIntent,
@@ -231,6 +238,10 @@ def run_manage_tick(
     long_short_ratio: Optional[float] = None,
     crowd_divergence_z: Optional[float] = None,
     disqualifier_config: Optional[DisqualifierConfig] = None,
+    htf_candles: Sequence[CandleBar] = (),
+    flow_reads: Optional[FlowReads] = None,
+    reversal_config: Optional[ReversalConfig] = None,
+    adverse_flow_config: Optional[AdverseFlowConfig] = None,
     has_unknown_orders: bool,
     planned_add_leg: Optional[PlannedAddLeg] = None,
     cell_key: Optional[CellKey] = None,
@@ -263,6 +274,9 @@ def run_manage_tick(
     if not isinstance(level_book, LevelBook):
         raise ValueError("level_book must be a LevelBook")
     _validate_closed_bars(candles, frame.observed_at)
+    # 42i-h: the REVERSAL detector reads the LAST htf bar as the reversal trigger, so an unclosed
+    # (repainting) HTF bar would be a lookahead-class error — fail closed on it too (same 42e contract).
+    _validate_closed_bars(htf_candles, frame.observed_at)
 
     position = frame.position
     # Concatenate the hard subset with the 42i-d soft facts (disjoint situation namespaces, so no
@@ -298,6 +312,28 @@ def run_manage_tick(
         bars_held=bars_held,
         config=disqualifier_config or DisqualifierConfig(),
     )
+    # 42i-h: the two P2 forced-reduce detector facts (ADVERSE_LIQUIDITY_SHIFT PARTIAL_EXIT /
+    # REVERSAL_EVIDENCE EXIT_ONLY). Both read the caller-supplied flow SSOT (all None at the app layer
+    # today -> both abstain: 현행 거동 불변 dormant seam) plus, for REVERSAL, the HTF candles and the
+    # SAME momentum evidence the soft classifier splits on. An absent flow_reads / empty htf_candles (an
+    # existing caller) yields () for both, so the pre-42i-h path is byte-identical. Classified BEFORE
+    # the P5 add-suppression gate so a firing P2 detector blocks an ADD (thesis compromised).
+    resolved_flow_reads = flow_reads or FlowReads()
+    resolved_reversal_config = reversal_config or ReversalConfig()
+    resolved_adverse_flow_config = adverse_flow_config or AdverseFlowConfig()
+    adverse_facts = classify_adverse_situation(
+        frame,
+        flow_reads=resolved_flow_reads,
+        config=resolved_adverse_flow_config,
+    )
+    reversal_facts = classify_reversal_situation(
+        frame,
+        htf_candles=htf_candles,
+        momentum_value=momentum_value,
+        flow_reads=resolved_flow_reads,
+        reversal_config=resolved_reversal_config,
+        flow_config=resolved_adverse_flow_config,
+    )
     # Thesis-intact gate (grok S1-2, generalized): an add is not even PRODUCED when ANY fact of
     # priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis disqualifier OR any future
     # adverse producer) fired this tick, so an ADD fact never sits beside a compromised thesis in the
@@ -308,7 +344,7 @@ def run_manage_tick(
     # fallback drop below); NO_MATERIAL_CHANGE is P4 so it never trips the <=P2 test.
     blocking_fact_present = any(
         situation_priority(fact.situation) <= Priority.P2_FORCED_REDUCE
-        for fact in (*hard_facts, *soft_facts, *disqualifier_facts)
+        for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
     )
     # 42i-f: the P5 planned-add facts. Abstains unless an unconsumed planned add leg exists, the
     # thesis is intact (no <=P2 fact), no unknown orders, and a trigger confirms with a resume bar
@@ -325,15 +361,15 @@ def run_manage_tick(
         candles=candles,
         config=resolved_add_config,
     )
-    if soft_facts or disqualifier_facts or add_facts:
-        # Any soft / disqualifier / add fact firing means the tick is NOT "no material change", so the
-        # hard classifier's fallback is dropped (else it would tie a P4-HOLD soft fact or, worse,
-        # sit beside a real fact and mislabel the journal as an empty tick). A P5 add fact left beside
-        # NO_MATERIAL_CHANGE (P4) would also be suppressed by the P4>P5 lattice and never resolve.
+    if soft_facts or disqualifier_facts or adverse_facts or reversal_facts or add_facts:
+        # Any soft / disqualifier / detector / add fact firing means the tick is NOT "no material
+        # change", so the hard classifier's fallback is dropped (else it would tie a P4-HOLD soft fact
+        # or, worse, sit beside a real fact and mislabel the journal as an empty tick). A P5 add fact
+        # left beside NO_MATERIAL_CHANGE (P4) would also be suppressed by the P4>P5 lattice.
         hard_facts = tuple(
             fact for fact in hard_facts if fact.situation is not Situation.NO_MATERIAL_CHANGE
         )
-    facts = hard_facts + soft_facts + disqualifier_facts + add_facts
+    facts = hard_facts + soft_facts + disqualifier_facts + adverse_facts + reversal_facts + add_facts
 
     # Lifecycle from the frame-derivable inputs (Goal §5 "classified once, injected"): 42i-a
     # wires the real favorable-R / peak (from the R/MFE ledger), so a proven runner
@@ -717,6 +753,10 @@ def _assemble_directive(
 
     action = decision.action
     if action in (ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
+        # EXIT_ONLY (a fired REVERSAL_EVIDENCE) is a TERMINAL flatten only. The opposite (reverse)
+        # entry must re-enter through a fresh 03->07 pipeline in a NEW frame (Goal §1 REVERSE / §9 #5);
+        # 08 never emits an opposite entry here, so "종결 전 반대 진입 0" holds — the reverse re-entry
+        # is M6's (secondary/reverse) responsibility, not this flatten assembler's.
         directive = build_flatten_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )

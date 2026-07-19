@@ -85,6 +85,7 @@ from auto_trade.infra.effect_store import (
     PositionMarker,
     SqliteEffectStore,
 )
+from auto_trade.infra.kill import AuthorityVersionSnapshot
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
@@ -99,6 +100,7 @@ from auto_trade.manage.conviction import (
 )
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
+from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 from auto_trade.manage.intent import (
     FlattenDirective,
     ManageIntent,
@@ -268,6 +270,96 @@ class KillExitSource(Protocol):
     def exit_required(self, symbol: str, now: datetime) -> bool: ...
 
 
+class _KillAuthorityReader(Protocol):
+    """The narrow read the exit-demand axis needs from the durable authority (AuthorityVersionStore)."""
+
+    def read(self) -> AuthorityVersionSnapshot: ...
+
+
+# Kill reasons that must NEVER demand a manage-time position exit, regardless of the operator
+# allowlist (a code-hard veto — defense-in-depth, so a mis-set allowlist can never flatten on these).
+# Each is a reason PREFIX produced by a known kill source (infra/kill.py + app worker/tick):
+#   * ``entry_rate:``            freq-kill (KillPolicy.trip_reason). 건의 2026-07-19-01 불변식: flattening
+#                                a network-oversensitive misfire would transfer a phantom kill into a
+#                                real realized loss — 전량청산 절대 금지.
+#   * ``recovery:`` / ``worker_critical:`` / ``reducer_unavailable`` / ``authority_facts_invalid:`` /
+#     the two fail-closed markers (``authority_store_unreadable``, ``authority_uninitialized``) —
+#     system-degradation kills. A blind flatten mid-degradation is MORE dangerous, and the per-position
+#     P0 EXCHANGE_DEGRADED_WITH_POSITION already owns protect-or-exit for a genuinely unsafe position.
+# The remaining account-risk reasons (``drawdown:`` / ``daily_loss:``) are the ONLY exit-eligible
+# namespaces — and even those stay off until an operator adds the prefix (건의 승인 대기), so the
+# default empty allowlist keeps the axis dormant (현행 거동 불변).
+_FORBIDDEN_EXIT_KILL_PREFIXES = frozenset(
+    {
+        "entry_rate:",
+        "recovery:",
+        "worker_critical:",
+        "reducer_unavailable",
+        "authority_facts_invalid:",
+        "authority_store_unreadable",
+        "authority_uninitialized",
+    }
+)
+
+
+class AuthorityKillExitSource:
+    """Concrete exit-demand kill axis (42i-h): the durable authority kill_reason -> exit_required.
+
+    Reads the account-wide durable kill authority and demands a manage-time exit ONLY when the active
+    kill's ``kill_reason`` matches an operator-approved reason PREFIX (``exit_reason_prefixes``) AND is
+    not one of the code-hard forbidden prefixes (:data:`_FORBIDDEN_EXIT_KILL_PREFIXES`). The forbidden
+    veto is checked FIRST and always wins, so a forbidden prefix placed in the allowlist by mistake is
+    silently IGNORED (건의 2026-07-19-01 불변식 "entry_rate/시스템열화 = 전량청산 절대 금지" — a runtime
+    hard-거부, never overridable). A construction-time warning surfaces the misconfiguration without
+    changing behavior (§3-J 침묵 금지).
+
+    Dormant by default: an EMPTY ``exit_reason_prefixes`` short-circuits to ``False`` with NO authority
+    read, so the axis is byte-identical AND zero-cost vs the pre-42i-h ``kill_exit_source=None`` path
+    (KILL_EXIT_REQUIRED never fires). The 건의 처분표 is pending 대표님 approval; wiring passes an empty
+    allowlist so approving a reason later is a one-line change to the injected prefix set (config seam).
+
+    The kill is ACCOUNT-WIDE (one durable row), so ``symbol`` / ``now`` are accepted for the port
+    signature but the same exit demand applies to every open position on a matching kill.
+    """
+
+    def __init__(
+        self,
+        authority: _KillAuthorityReader,
+        *,
+        exit_reason_prefixes: frozenset[str] = frozenset(),
+    ) -> None:
+        cleaned = frozenset(
+            prefix.strip() for prefix in exit_reason_prefixes if prefix and prefix.strip()
+        )
+        forbidden_in_allowlist = {
+            prefix
+            for prefix in cleaned
+            if any(
+                prefix.startswith(veto) or veto.startswith(prefix)
+                for veto in _FORBIDDEN_EXIT_KILL_PREFIXES
+            )
+        }
+        if forbidden_in_allowlist:
+            # Ignored at eval (the forbidden veto wins), but surfaced so an operator sees the mistake.
+            logger.warning(
+                "kill-exit allowlist contains forbidden prefixes (ignored, never flatten): %s",
+                sorted(forbidden_in_allowlist),
+            )
+        self._authority = authority
+        self._allowlist = cleaned
+
+    def exit_required(self, symbol: str, now: datetime) -> bool:
+        if not self._allowlist:
+            return False  # dormant (empty allowlist) — no authority read, byte-identical to None source
+        snapshot = self._authority.read()
+        if not snapshot.kill_entries:
+            return False  # no active kill -> no exit demand
+        reason = snapshot.kill_reason
+        if any(reason.startswith(veto) for veto in _FORBIDDEN_EXIT_KILL_PREFIXES):
+            return False  # code-hard veto — freq-kill / system-degradation is NEVER flattened
+        return any(reason.startswith(prefix) for prefix in self._allowlist)
+
+
 class ManageLeaseStore(Protocol):
     def acquire(
         self, aggregate_key: str, owner_id: str, now: datetime, ttl: timedelta
@@ -346,7 +438,10 @@ class ManageExecutionPipeline:
         soft_config: Optional[SoftFactConfig] = None,
         disqualifier_config: Optional[DisqualifierConfig] = None,
         add_config: Optional[AddConfig] = None,
+        reversal_config: Optional[ReversalConfig] = None,
+        adverse_flow_config: Optional[AdverseFlowConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
+        reversal_htf_timeframe: Timeframe = Timeframe.H1,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
@@ -396,7 +491,10 @@ class ManageExecutionPipeline:
         self._soft_config = soft_config or SoftFactConfig()
         self._disqualifier_config = disqualifier_config or DisqualifierConfig()
         self._add_config = add_config or AddConfig()
+        self._reversal_config = reversal_config or ReversalConfig()
+        self._adverse_flow_config = adverse_flow_config or AdverseFlowConfig()
         self._candle_timeframe = candle_timeframe
+        self._reversal_htf_timeframe = reversal_htf_timeframe
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
         self._depth_limit = depth_limit
@@ -532,6 +630,17 @@ class ManageExecutionPipeline:
                 snapshot, CROWD_TOP_DIVERGENCE_Z_FIELD
             ),
             disqualifier_config=self._disqualifier_config,
+            # 42i-h P2 detectors. ``htf_candles`` (REVERSAL category (1) pattern+volume) is the live
+            # HTF series; ``momentum_value`` above is reused for category (2). ``flow_reads`` is left
+            # None (dormant): V3 persists no OI/taker/funding TIME-SERIES yet (registry is latest-only,
+            # effect store holds only execution/shadow rows), and research.md §5 requires the rolling
+            # distributions be self-measured before any z/percentile threshold is load-bearing — so the
+            # flow producer is a follow-up slice. With flow_reads None, ADVERSE (needs >=2 flow factors)
+            # AND REVERSAL (needs a flow category) both abstain, so live behavior is byte-identical.
+            htf_candles=snapshot.candles.get(self._reversal_htf_timeframe, ()),
+            flow_reads=None,
+            reversal_config=self._reversal_config,
+            adverse_flow_config=self._adverse_flow_config,
             planned_add_leg=planned_add_leg,
             has_unknown_orders=has_unknown_orders,
             cell_key=add_cell_key,
@@ -1681,6 +1790,7 @@ class ManageExecutionPipeline:
 
 
 __all__ = [
+    "AuthorityKillExitSource",
     "DepthSource",
     "KillExitSource",
     "ManageExecutionPipeline",
