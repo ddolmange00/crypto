@@ -23,9 +23,11 @@ The high-level policy helpers (:func:`should_block_entry`,
 :func:`entry_size_multiplier`) implement the scalping policy stated in
 the round brief:
 
-* **D-3h → D+1h** of a *high*-volatility event → ``block_entry = True``.
-* **D+1h → D+6h** after a *high*-volatility event → ``entry_size_multiplier =
-  1.3`` (catch the post-release vol expansion).
+* **FOMC / CPI / NFP** D-pre → D+post → **진입 허용 · size 축소만**
+  (``CRYPTO_ECON_RELEASE_SIZE_MULT`` default 0.5) — 대표님 2026-07-15
+  (하드 진입 차단 폐기).
+* **D+1h → D+6h** after high-vol → ``entry_size_multiplier`` boost 1.3
+  (post-release vol catch).
 * Anything else → no override.
 
 Buffers are configurable via env vars (defaults from CLAUDE.md):
@@ -46,7 +48,11 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from trade.observe.scanner.event_calendar_client import _ALL_FOMC
+from trade.observe.scanner.event_calendar_client import (
+    _ALL_CPI,
+    _ALL_FOMC,
+    _ALL_NFP,
+)
 
 
 _FINNHUB_BASE = "https://finnhub.io/api/v1"
@@ -67,6 +73,10 @@ _HIGH_VOL_FRED_KEYS = {
 
 _HIGH_VOL_KINDS = {"fomc", "cpi", "core_cpi", "core_pce", "nfp"}
 _MEDIUM_VOL_KINDS = {"ppi", "earnings"}
+# 하드 진입 차단 없음 (FOMC 포함 전부 size reduce — 대표님 2026-07-15).
+_HARD_BLOCK_KINDS = frozenset()
+# 발표 창 size 축소 대상 (FOMC + BLS 계열).
+_SIZE_REDUCE_KINDS = frozenset({"fomc", "cpi", "nfp", "core_cpi", "core_pce", "ppi"})
 
 
 def _env_float(name: str, default: float) -> float:
@@ -110,6 +120,7 @@ class EventCalendar:
         events: List[Dict[str, Any]] = []
 
         events.extend(self._fomc_events(ref, window_hours))
+        events.extend(self._bls_macro_events(ref, window_hours))
         events.extend(self._earnings_events(ref, window_hours))
 
         events.sort(key=lambda e: e["d_to_event_h"])
@@ -138,6 +149,39 @@ class EventCalendar:
                         "kind": "fomc",
                         "ticker": None,
                         "event": "FOMC Rate Decision",
+                        "d_to_event_h": round(delta_h, 3),
+                        "expected_volatility": "high",
+                        "timestamp": release_dt.isoformat(),
+                    }
+                )
+        return out
+
+    # ------------------------------------------------------------------
+    # BLS CPI / NFP (no key — offline schedule; FRED = surprise only)
+    # ------------------------------------------------------------------
+
+    def _bls_macro_events(
+        self, ref: datetime, window_hours: float
+    ) -> List[Dict[str, Any]]:
+        from trade.observe.analysis.session_risk_schedule import _is_us_dst
+
+        out: List[Dict[str, Any]] = []
+        for date_str, kind, label in (
+            *[(d, "cpi", "CPI") for d in _ALL_CPI],
+            *[(d, "nfp", "NFP") for d in _ALL_NFP],
+        ):
+            seed = datetime.fromisoformat(f"{date_str}T00:00:00+00:00")
+            hour = 12 if _is_us_dst(seed) else 13  # 08:30 ET
+            release_dt = datetime.fromisoformat(
+                f"{date_str}T{hour:02d}:30:00+00:00"
+            )
+            delta_h = (release_dt - ref).total_seconds() / 3600.0
+            if -window_hours <= delta_h <= window_hours:
+                out.append(
+                    {
+                        "kind": kind,
+                        "ticker": None,
+                        "event": label,
                         "d_to_event_h": round(delta_h, 3),
                         "expected_volatility": "high",
                         "timestamp": release_dt.isoformat(),
@@ -325,15 +369,21 @@ def should_block_entry(
 ) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """Return ``(block, triggering_event)``.
 
-    Blocks when any **high**-volatility event falls inside the
-    ``D-pre_buffer_h .. D+post_buffer_h`` window.
+    매크로 이벤트(FOMC/CPI/NFP) **하드 진입 차단 없음** — 전부 size reduce
+    (:func:`entry_size_multiplier`). ``_HARD_BLOCK_KINDS`` 비어 있으면 항상
+    ``(False, None)`` (API 호환 유지).
     """
+    if not _HARD_BLOCK_KINDS:
+        return False, None
     pre = pre_buffer_h if pre_buffer_h is not None else _env_float("CRYPTO_EVENT_PRE_BUFFER_H", 3.0)
     post = post_buffer_h if post_buffer_h is not None else _env_float("CRYPTO_EVENT_POST_BUFFER_H", 1.0)
     if events is None:
         events = upcoming_events(max(pre, post) + 1.0, now=now, client=client)
 
     for ev in events:
+        kind = str(ev.get("kind") or "").lower()
+        if kind not in _HARD_BLOCK_KINDS:
+            continue
         if ev.get("expected_volatility") != "high":
             continue
         delta_h = float(ev.get("d_to_event_h", 0.0))
@@ -350,27 +400,46 @@ def entry_size_multiplier(
     post_vol_window_h: Optional[float] = None,
     multiplier: Optional[float] = None,
     client: Optional[EventCalendar] = None,
+    pre_buffer_h: Optional[float] = None,
 ) -> Tuple[float, Optional[Dict[str, Any]]]:
     """Return ``(multiplier, triggering_event)``.
 
-    Yields the configured boost (default 1.3) when a recent high-volatility
-    event released between ``post_buffer_h`` and ``post_buffer_h + post_vol_window_h``
-    ago. Returns ``(1.0, None)`` otherwise.
+    우선순위:
+      1) FOMC/CPI/NFP 등 **발표 창** (D-pre..D+post) → size *reduce*
+         (``CRYPTO_ECON_RELEASE_SIZE_MULT`` default 0.5)
+      2) high-vol **post vol-catch** (D+post..D+post+window) → size *boost*
+         (``CRYPTO_EVENT_SIZE_MULT`` default 1.3)
+      3) else → (1.0, None)
     """
+    pre = pre_buffer_h if pre_buffer_h is not None else _env_float("CRYPTO_EVENT_PRE_BUFFER_H", 3.0)
     post = post_buffer_h if post_buffer_h is not None else _env_float("CRYPTO_EVENT_POST_BUFFER_H", 1.0)
     window = post_vol_window_h if post_vol_window_h is not None else _env_float("CRYPTO_EVENT_VOL_WINDOW_H", 6.0)
-    mult = multiplier if multiplier is not None else _env_float("CRYPTO_EVENT_SIZE_MULT", 1.3)
+    boost = multiplier if multiplier is not None else _env_float("CRYPTO_EVENT_SIZE_MULT", 1.3)
+    reduce = _env_float("CRYPTO_ECON_RELEASE_SIZE_MULT", 0.5)
+    if not (0.0 < reduce <= 1.0):
+        reduce = 0.5
 
     if events is None:
-        events = upcoming_events(post + window + 1.0, now=now, client=client)
+        events = upcoming_events(max(pre, post + window) + 1.0, now=now, client=client)
 
+    # 1) FOMC/BLS 발표 창 → 축소 (진입 허용)
+    for ev in events:
+        kind = str(ev.get("kind") or "").lower()
+        if kind not in _SIZE_REDUCE_KINDS:
+            continue
+        if ev.get("expected_volatility") not in ("high", "medium"):
+            continue
+        delta_h = float(ev.get("d_to_event_h", 0.0))
+        if -post < delta_h <= pre:
+            return reduce, dict(ev)
+
+    # 2) post-release vol catch → 확대
     for ev in events:
         if ev.get("expected_volatility") != "high":
             continue
         delta_h = float(ev.get("d_to_event_h", 0.0))
-        # Already-released window: delta_h is negative.
         if -(post + window) <= delta_h < -post:
-            return mult, dict(ev)
+            return boost, dict(ev)
     return 1.0, None
 
 

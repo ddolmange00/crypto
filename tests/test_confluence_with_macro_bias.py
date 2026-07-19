@@ -121,8 +121,15 @@ def test_event_no_block_payload_does_not_change_block_flags():
     assert report.block_short == base.block_short
 
 
-def test_event_list_form_with_imminent_fomc_blocks():
-    """List-of-events form also triggers the gate via the module helper."""
+def test_event_list_form_with_imminent_fomc_downsizes_not_blocks():
+    """List-of-events form: an imminent FOMC no longer *hard-blocks*.
+
+    대표님 2026-07-15 — FOMC/CPI/NFP 하드 진입 차단은 폐기되고 size-reduce 로
+    대체됐다 (``event_calendar._HARD_BLOCK_KINDS`` 비어 있음;
+    ``entry_size_multiplier`` 가 발표 창에서 축소 배수를 돌려줌). 따라서 list
+    형태의 imminent FOMC 는 block_long/block_short 를 baseline 대비 바꾸지 않고,
+    size-down 이 reasons 로만 표면화된다. (dict-form 사전집계 payload 의
+    ``block_entry=True`` 하드블록 계약은 위 테스트에서 그대로 유지된다.)"""
     snap = _with_extra(
         _base_snapshot(),
         events=[
@@ -137,8 +144,12 @@ def test_event_list_form_with_imminent_fomc_blocks():
         ],
     )
     report = analyze_snapshot(snap)
-    assert report.block_long is True
-    assert report.block_short is True
+    base = analyze_snapshot(_base_snapshot())
+    # 하드 진입 차단 폐기 — block 플래그는 baseline 과 동일해야 한다.
+    assert report.block_long == base.block_long
+    assert report.block_short == base.block_short
+    # 발표 창 size-down 은 reasons 로 표면화된다.
+    assert any("size-down" in r.lower() for r in report.reasons)
 
 
 # ----------------------------------------------------------------------

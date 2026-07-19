@@ -183,20 +183,22 @@ def test_session_weekend_is_cautious():
     assert ctx.entry_permission == "CAUTIOUS"
 
 
-def test_session_fomc_window_is_blocked():
-    """has_fomc_today=True + UTC 19:00 → fomc_window 세션, BLOCKED."""
+def test_session_fomc_window_size_down_not_blocked():
+    """has_fomc_today=True + UTC 19:00 → fomc_window · CAUTIOUS · size reduce."""
     now_utc = datetime(2026, 1, 5, 19, 0, 0, tzinfo=timezone.utc)  # 월요일 19:00 UTC
     ctx = get_session_context(now=now_utc, has_fomc_today=True)
     assert ctx.session == "fomc_window"
-    assert ctx.entry_permission == "BLOCKED"
+    assert ctx.entry_permission == "CAUTIOUS"
+    assert ctx.size_multiplier < 1.0
 
 
-def test_session_econ_release_window_is_blocked():
-    """has_major_econ_release=True + UTC 13:30 → econ_release 세션, BLOCKED."""
+def test_session_econ_release_window_size_down_not_blocked():
+    """has_major_econ_release=True + UTC 13:30 → econ_release · CAUTIOUS · size×0.5 (차단 아님)."""
     now_utc = datetime(2026, 1, 5, 13, 30, 0, tzinfo=timezone.utc)
     ctx = get_session_context(now=now_utc, has_major_econ_release=True)
     assert ctx.session == "econ_release"
-    assert ctx.entry_permission == "BLOCKED"
+    assert ctx.entry_permission == "CAUTIOUS"
+    assert ctx.size_multiplier < 1.0
 
 
 # ── DailyBiasReport 테스트 ────────────────────────────────────────────────────

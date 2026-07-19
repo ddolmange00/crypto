@@ -49,18 +49,24 @@ def test_rollback_identity_us_regular(monkeypatch):
     assert c.dynamic_applied is False
 
 
-# ── B. 이벤트 BLOCK sacred (동적 상향 절대 불가) ──────────────────────
-def test_fomc_block_not_overridden_by_elevated_rvol(monkeypatch):
+# ── B. 이벤트 창 sacred (동적 상향으로 ALLOWED 만들지 않음) ────────────
+def test_fomc_size_down_not_overridden_to_allowed(monkeypatch):
     _enable(monkeypatch, enforce=True)
     c = S.get_session_context(_FOMC, has_fomc_today=True, btc_rvol_ratio=5.0, regime="ON")
-    assert c.session == "fomc_window" and c.entry_permission == "BLOCKED"
+    assert c.session == "fomc_window"
+    assert c.entry_permission == "CAUTIOUS"
+    assert c.size_multiplier < 1.0
     assert c.dynamic_applied is False
 
 
-def test_econ_block_not_overridden(monkeypatch):
+def test_econ_size_down_not_overridden_to_allowed(monkeypatch):
+    """CPI 창 = CAUTIOUS+size (차단 아님). 동적 레이어가 ALLOWED 로 올리지 않음(sacred)."""
     _enable(monkeypatch, enforce=True)
     c = S.get_session_context(_ECON, has_major_econ_release=True, btc_rvol_ratio=5.0, regime="ON")
-    assert c.entry_permission == "BLOCKED"
+    assert c.session == "econ_release"
+    assert c.entry_permission == "CAUTIOUS"
+    assert c.size_multiplier < 1.0
+    assert c.dynamic_applied is False
 
 
 # ── C. 상향 (enforce) ─────────────────────────────────────────────────
@@ -215,4 +221,6 @@ def test_resolve_events_on_detects_fomc(monkeypatch):
     assert "2026-01-28" in _ALL_FOMC, "테스트 전제: 2026-01-28 ∈ _ALL_FOMC"
     fomc_date = datetime(2026, 1, 28, 19, 0, tzinfo=timezone.utc)
     c = S.get_session_context(fomc_date, regime="NEUTRAL", resolve_events=True)
-    assert c.entry_permission == "BLOCKED" and c.session == "fomc_window"
+    assert c.session == "fomc_window"
+    assert c.entry_permission == "CAUTIOUS"
+    assert c.size_multiplier < 1.0

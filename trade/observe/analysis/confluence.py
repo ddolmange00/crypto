@@ -610,5 +610,6 @@ def _score_events(
         return True, 1.0, f"event block ({ev.get('event', '')})"
     size_mult, ev = _ev_size(events=events)
     if size_mult != 1.0 and ev is not None:
-        return False, size_mult, f"event vol-catch ×{size_mult:.2f}"
+        tag = "event size-down" if size_mult < 1.0 else "event vol-catch"
+        return False, size_mult, f"{tag} ×{size_mult:.2f}"
     return False, 1.0, ""

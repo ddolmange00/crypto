@@ -281,6 +281,34 @@ _news_cache_lock = threading.Lock()
 _NEWS_CACHE_MAX = 64  # 키 폭주 가드(심볼조합 다양성 상한)
 
 
+def _persist_news_pool(pool: List["NewsItem"]) -> None:
+    """대시보드 '주요 뉴스' 패널용 스냅샷 영속(data/state/news_feed.json).
+
+    전역 pool 이 새로 fetch 될 때(캐시 miss)에만 호출 → **추가 네트워크 0**, TTL(기본 180s)당
+    최대 1회. 표시 전용·fail-soft·주문/전략 무영향. CRYPTO_NEWS_FEED_PERSIST_ENABLED=0 이면 비활성.
+    """
+    if os.getenv("CRYPTO_NEWS_FEED_PERSIST_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    try:
+        from pathlib import Path as _Path
+        from config.settings import PROJECT_ROOT as _ROOT
+        try:
+            _cap = int(os.getenv("CRYPTO_NEWS_FEED_PERSIST_LIMIT", "30"))
+        except (TypeError, ValueError):
+            _cap = 30
+        payload = {
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "items": [it.as_dict() for it in (pool or [])[:_cap]],
+        }
+        p = _Path(_ROOT) / "data" / "state" / "news_feed.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    except Exception:  # noqa: BLE001 — 표시용 영속 실패는 라이브 흐름 무영향
+        pass
+
+
 def get_recent_news_cached(
     symbols: Optional[Sequence[str]] = None,
     *,
@@ -314,6 +342,7 @@ def get_recent_news_cached(
         else:
             with _news_cache_lock:
                 _news_cache[pool_key] = (now, pool)
+            _persist_news_pool(pool)   # 대시보드 스냅샷(fetch 직후 1회·표시 전용)
     if not symbols:
         return pool[:limit]
     bases = {_base_symbol(s) for s in symbols}

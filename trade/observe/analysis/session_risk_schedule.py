@@ -38,6 +38,20 @@ class SessionContext:
     regime: Optional[str] = None             # ON | OFF | NEUTRAL (동적 적용 시)
     base_permission: Optional[str] = None    # 정적(조정 전) entry_permission — observe/audit
     dynamic_applied: bool = False            # 동적 레이어가 base 를 바꿨는가(observe 로깅)
+    # 대표님 2026-07-15: CPI/NFP 창 = 진입 차단 금지 · 사이즈만 축소 (1.0 = 무영향).
+    size_multiplier: float = 1.0
+
+
+def _econ_release_size_mult() -> float:
+    """CPI/NFP 발표 창 사이즈 배수 (0 < mult ≤ 1). env CRYPTO_ECON_RELEASE_SIZE_MULT default 0.5."""
+    raw = os.getenv("CRYPTO_ECON_RELEASE_SIZE_MULT", "0.5")
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 0.5
+    if not math.isfinite(v) or v <= 0:
+        return 0.5
+    return min(1.0, v)
 
 
 # US market sessions (UTC)
@@ -86,32 +100,44 @@ def _compute_static_context(
     is_dst = _is_us_dst(now)
 
     # FOMC decision window: 발표 전 1시간 + 발표 후 2시간
-    # EDT: 18:00 UTC 발표 → 17:00-20:00 UTC 차단 / EST: 19:00 UTC 발표 → 18:00-21:00 UTC 차단
+    # EDT: 18:00 UTC 발표 → 17:00-20:00 UTC / EST: 19:00 UTC 발표 → 18:00-21:00 UTC
+    # 대표님 2026-07-15: FOMC 도 진입 차단 금지 — CAUTIOUS + size 축소만.
     fomc_block_start = 17 if is_dst else 18
     fomc_block_end = 19 if is_dst else 20  # inclusive
     if has_fomc_today and fomc_block_start <= h <= fomc_block_end:
+        _sm = _econ_release_size_mult()
         return SessionContext(
             session="fomc_window",
-            entry_permission="BLOCKED",
-            reason=f"FOMC rate decision window ({fomc_block_start:02d}:00-{fomc_block_end + 1:02d}:00 UTC) — stand down",
-            liquidity_score=20,
+            entry_permission="CAUTIOUS",
+            reason=(
+                f"FOMC rate decision window ({fomc_block_start:02d}:00-"
+                f"{fomc_block_end + 1:02d}:00 UTC) — size×{_sm:.2f} (no entry block)"
+            ),
+            liquidity_score=30,
             kst_hour=kst_hour,
             utc_hour=h,
+            size_multiplier=_sm,
         )
 
     # Major economic release window (NFP/CPI): 발표 전 30분 + 발표 후 1시간
     # EDT: 12:30 UTC 발표 → 12:00-13:30 UTC / EST: 13:30 UTC 발표 → 13:00-14:30 UTC
+    # 진입 차단 금지 — CAUTIOUS + size_multiplier 축소만.
     econ_release_hour = 12 if is_dst else 13
     if has_major_econ_release and (
         h == econ_release_hour or (h == econ_release_hour + 1 and m < 30)
     ):
+        _sm = _econ_release_size_mult()
         return SessionContext(
             session="econ_release",
-            entry_permission="BLOCKED",
-            reason=f"Major economic release window (CPI/NFP, {econ_release_hour:02d}:00-{econ_release_hour + 1:02d}:30 UTC) — stand down",
-            liquidity_score=30,
+            entry_permission="CAUTIOUS",
+            reason=(
+                f"Major economic release window (CPI/NFP, {econ_release_hour:02d}:00-"
+                f"{econ_release_hour + 1:02d}:30 UTC) — size×{_sm:.2f} (no entry block)"
+            ),
+            liquidity_score=40,
             kst_hour=kst_hour,
             utc_hour=h,
+            size_multiplier=_sm,
         )
 
     # US premarket (13:00-14:30 UTC = 22:00-23:30 KST)
@@ -289,16 +315,26 @@ def resolve_event_flags(now: datetime) -> Tuple[bool, bool]:
 
     CRYPTO_SESSION_EVENT_RESOLVE_ENABLED 일 때만 wrapper 가 호출. 실패=False(보수: 추가 차단 X).
     Codex S2: should_block_entry(events=None) 는 FINNHUB HTTP(≤8s) 를 탈 수 있어 scan hot-path
-    지연 위험 → **사용 안 함**. FOMC 는 hardcoded `_ALL_FOMC`(offline) 날짜 멤버십으로 감지.
-    econ(CPI/NFP) 자동감지는 네트워크-free 캐시 소스 배선 후 별도(현재 False).
+    지연 위험 → **사용 안 함**.
+
+    · FOMC — hardcoded ``_ALL_FOMC`` 날짜 멤버십
+    · CPI/NFP — hardcoded BLS 일정 ``is_major_econ_release_day`` (2026-07-15 배선;
+      이전 ``False`` 고정 dead 분기 해소). 네트워크/FRED 불필요.
+    · FRED 는 surprise 전용 — 이 플래그와 무관.
     """
     has_fomc = False
+    has_econ = False
     try:
-        from trade.observe.scanner.event_calendar_client import _ALL_FOMC  # hardcoded FOMC 날짜
-        has_fomc = now.date().isoformat() in _ALL_FOMC
+        from trade.observe.scanner.event_calendar_client import (
+            _ALL_FOMC,
+            is_major_econ_release_day,
+        )
+        day = now.date().isoformat()
+        has_fomc = day in _ALL_FOMC
+        has_econ = is_major_econ_release_day(day)
     except Exception:  # noqa: BLE001
         pass
-    return has_fomc, False
+    return has_fomc, has_econ
 
 
 def _safe_ratio(ratio: Optional[float]) -> Optional[float]:
@@ -333,11 +369,11 @@ def get_session_context(
     Args:
         btc_rvol_ratio: 시장 bellwether RVOL(현재 closed 15m 볼륨 / tod중앙값). 호출부 산출.
         regime: 테스트 override. None+ENABLED 면 macro_regime_provider 내부 조회.
-        resolve_events: True+EVENT_RESOLVE_ENABLED 면 FOMC/econ 자동감지(현재 dead 분기 활성).
+        resolve_events: True+EVENT_RESOLVE_ENABLED 면 FOMC/CPI/NFP offline 자동감지.
     """
     now = now or datetime.now(timezone.utc)
 
-    # 이벤트 자동감지 (별도 flag, default OFF — dead BLOCK 분기 무단 활성 방지)
+    # 이벤트 자동감지 (offline 일정; CRYPTO_SESSION_EVENT_RESOLVE_ENABLED default ON)
     if resolve_events and _event_resolve_enabled():
         ef, ee = resolve_event_flags(now)
         has_fomc_today = has_fomc_today or ef

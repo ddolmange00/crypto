@@ -30,17 +30,22 @@ def _ev(kind: str, delta_h: float, *, ticker=None, vol="high") -> Dict[str, Any]
     }
 
 
-def test_block_when_high_vol_event_inside_pre_buffer():
+def test_fomc_does_not_hard_block_entry():
+    """대표님 2026-07-15: FOMC 도 차단 금지 · size reduce 만."""
     events = [_ev("fomc", delta_h=2.0)]  # D-2h within D-3h
     block, ev = should_block_entry(events=events)
-    assert block is True
-    assert ev is not None and ev["kind"] == "fomc"
+    assert block is False
+    assert ev is None
+    mult, mev = entry_size_multiplier(events=events)
+    assert mult < 1.0
+    assert mev is not None and mev["kind"] == "fomc"
 
 
-def test_block_when_high_vol_event_just_released():
+def test_cpi_does_not_hard_block_entry():
+    """대표님 2026-07-15: CPI/NFP 는 차단 금지 · size reduce 만."""
     events = [_ev("cpi", delta_h=-0.5)]  # 30 min after release, inside D+1h
     block, _ = should_block_entry(events=events)
-    assert block is True
+    assert block is False
 
 
 def test_no_block_outside_buffer_window():
@@ -72,12 +77,12 @@ def test_size_multiplier_default_outside_catch_window():
     assert ev is None
 
 
-def test_size_multiplier_not_in_block_window():
-    # Inside block window (D+0.5h after release) → block, not vol-catch
+def test_cpi_window_size_reduce():
+    # Inside CPI window → reduce size (default 0.5), not hard block / not vol-catch boost
     events = [_ev("cpi", delta_h=-0.5)]
-    mult, _ = entry_size_multiplier(events=events)
-    # Within post_buffer (1.0h) so vol-catch should NOT engage
-    assert mult == 1.0
+    mult, ev = entry_size_multiplier(events=events)
+    assert mult < 1.0
+    assert ev is not None and ev["kind"] == "cpi"
 
 
 def test_size_multiplier_only_for_high_volatility():
