@@ -1,0 +1,358 @@
+"""Slice 42i-d service integration: soft facts flow into ``run_manage_tick`` end to end.
+
+These assert the *composed* behavior the hard-fact ``test_service.py`` does not cover: the soft
+classifier's facts join the hard tuple, the resolver ranks them in the shared lattice, and the
+service injects the profit-protect geometry (breakeven move / structure trail) the selected TIGHTEN
+needs — or journals a visible skip when no stop candidate improves. A hard fact always outranks a
+concurrent soft fact (lattice no-regression).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+)
+from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.intent import FlattenDirective, ReduceDirective, TightenDirective
+from auto_trade.manage.models import ManageAction, Situation
+from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.manage.service import (
+    REASON_NO_STOP_CANDIDATE,
+    ManageTickPlan,
+    run_manage_tick,
+)
+from auto_trade.observe.models import CandleBar, MarketRegime
+from auto_trade.strategy.models import Side
+
+BASE = datetime(2026, 7, 1, tzinfo=timezone.utc)
+NOW = datetime(2026, 7, 1, 5, 0, tzinfo=timezone.utc)
+_TRAIL_CFG = PayoffConfig(atr_period=2, swing_pivot_k=1)
+_NEUTRAL = Conviction(delta=0.0, n_groups=0)
+_TTL = 300.0
+
+
+# ---------------------------------------------------------------- builders
+
+
+def _bar(index: int, low: float, high: float) -> CandleBar:
+    mid = (low + high) / 2.0
+    return CandleBar(
+        open_time=BASE + timedelta(hours=index),
+        close_time=BASE + timedelta(hours=index + 1),
+        open=mid,
+        high=high,
+        low=low,
+        close=mid,
+        volume=10.0,
+    )
+
+
+def _flat_rising_candles(width: float = 30.0):
+    # Strictly rising lows -> no confirmed swing pivots; wide range -> ATR == width (parity with
+    # test_payoff::_flat_rising_candles), so the trail rests on the VPVR anchor alone.
+    lows = [100.0, 101.0, 102.0, 103.0, 104.0]
+    # Truncate to the coherent watermark: the last close_time must be <= NOW (5h). Index 4 closes at
+    # BASE+5h == NOW, so the series is closed-bar-valid for the service's lookahead guard.
+    return tuple(_bar(i, low, low + width) for i, low in enumerate(lows))
+
+
+def _hvn_support(lo: float, mid: float, hi: float) -> Level:
+    return Level(
+        id=f"lvl-support-{lo}",
+        symbol="BTCUSDT",
+        role=LevelRole.SUPPORT,
+        kind=LevelKind.VPVR_HVN,
+        lo=lo,
+        mid=mid,
+        hi=hi,
+        base_strength=0.8,
+        uncertainty=0.1,
+        evidence=LevelEvidence(),
+        provenance=(
+            LevelProvenance(
+                source="vpvr",
+                timeframe="1h",
+                observed_at=NOW,
+                confirmed_at=NOW,
+                input_frame_id="frame-lvl",
+            ),
+        ),
+    )
+
+
+def _book(*, supports=(), quality=LevelBookQuality.VALID) -> LevelBook:
+    return LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-lvl",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="fp",
+        supports=tuple(supports),
+        resistances=(),
+        nodes=(),
+        quality=quality,
+    )
+
+
+def _unusable_book() -> LevelBook:
+    return _book(quality=LevelBookQuality.UNUSABLE)
+
+
+def _position(
+    *,
+    side: Side = Side.LONG,
+    entry_price: float = 100.0,
+    open_quantity: float = 1.0,
+    current_stop=None,
+    liquidation_guard_price=70.0,
+    take_profit_1=None,
+) -> PositionSnapshot:
+    return PositionSnapshot(
+        position_id="pos-1",
+        position_version=1,
+        symbol="BTCUSDT",
+        side=side,
+        entry_price=entry_price,
+        open_quantity=open_quantity,
+        scenario_id="scn-1",
+        leg_id="leg-1",
+        current_stop=current_stop,
+        liquidation_guard_price=liquidation_guard_price,
+        take_profit_1=take_profit_1,
+    )
+
+
+def _frame(position: PositionSnapshot, *, mark_price: float, kill: bool = False) -> ManageFrame:
+    return ManageFrame(
+        frame_id="frame-1",
+        observed_at=NOW,
+        mark_price=mark_price,
+        kill_exit_required=kill,
+        protected_quantity=position.open_quantity,
+        position=position,
+    )
+
+
+def _run(frame: ManageFrame, *, candles=(), level_book=None, conviction=_NEUTRAL, config=None, **soft) -> ManageTickPlan:
+    return run_manage_tick(
+        frame,
+        candles=candles,
+        level_book=level_book if level_book is not None else _unusable_book(),
+        conviction=conviction,
+        config=config or PayoffConfig(),
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        **soft,
+    )
+
+
+# ---------------------------------------------------- BREAKEVEN_EARNED -> BE tighten
+
+
+def test_breakeven_earned_tightens_the_stop_to_breakeven() -> None:
+    # favorable_r 1.0 >= be_earn_r, stop below entry, survived enough bars -> BE move to entry.
+    position = _position(current_stop=98.0)
+    plan = _run(
+        _frame(position, mark_price=105.0),
+        favorable_r=1.0,
+        max_favorable_r=1.0,
+        bars_held=5,
+    )
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert isinstance(plan.directive, TightenDirective)
+    # The BE move is to entry (100), CAS-improved from the recorded 98.
+    assert plan.directive.approval.stop_price == pytest.approx(100.0)
+    assert plan.reason == "accepted"
+
+
+def test_breakeven_earned_without_a_bar_count_journals_a_skip() -> None:
+    # BREAKEVEN fires but no survived-bar count -> breakeven_stop cannot compute -> journaled skip
+    # (no crash on a None stop).
+    position = _position(current_stop=98.0)
+    plan = _run(_frame(position, mark_price=105.0), favorable_r=1.0, max_favorable_r=1.0)
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert plan.directive is None
+    assert plan.reason == REASON_NO_STOP_CANDIDATE
+
+
+# ------------------------------------------------ EXHAUSTION_GIVEBACK -> structure trail
+
+
+def test_exhaustion_giveback_tightens_to_the_structure_trail() -> None:
+    # peak 1.2 >= proof, giveback 0.6 >= cap -> EXHAUSTION -> the structure-anchored trail.
+    position = _position(current_stop=80.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        candles=_flat_rising_candles(),
+        level_book=_book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        config=_TRAIL_CFG,
+        favorable_r=0.6,
+        max_favorable_r=1.2,
+    )
+    assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert isinstance(plan.directive, TightenDirective)
+    # Anchor 100 (HVN lo) minus a 15 ATR buffer (ATR 30 * 0.5 * conviction-scale 1.0) = 85.
+    assert plan.directive.approval.stop_price == pytest.approx(85.0)
+
+
+def test_exhaustion_giveback_without_a_structural_anchor_journals_a_skip() -> None:
+    # EXHAUSTION fires but the book is unusable and there are no candles -> the trail abstains ->
+    # a visible journaled skip, never a crash.
+    position = _position(current_stop=80.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        favorable_r=0.6,
+        max_favorable_r=1.2,
+    )
+    assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert plan.directive is None
+    assert plan.reason == REASON_NO_STOP_CANDIDATE
+
+
+def test_exhaustion_giveback_loses_the_p3_tiebreak_to_a_concurrent_tp1() -> None:
+    # Same-priority P3 competition: TP1_REACHED (PARTIAL_EXIT) outranks EXHAUSTION_GIVEBACK
+    # (TIGHTEN_STOP) by the lower risk-order, so the partial wins and exhaustion is suppressed.
+    position = _position(take_profit_1=105.0)
+    plan = _run(
+        _frame(position, mark_price=106.0),
+        favorable_r=0.6,
+        max_favorable_r=1.2,
+    )
+    assert plan.decision.situation is Situation.TP1_REACHED
+    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    assert Situation.EXHAUSTION_GIVEBACK in plan.decision.suppressed_situations
+
+
+# ------------------------------------------------------- REGIME_TRANSITION -> _POLICY action
+
+
+def test_regime_transition_resolves_to_the_policy_partial_exit() -> None:
+    # A neutral conviction (n_groups 0) keeps the conservative base action (PARTIAL_EXIT).
+    plan = _run(
+        _frame(_position(), mark_price=100.0),
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
+    assert plan.decision.situation is Situation.REGIME_TRANSITION
+    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    assert isinstance(plan.directive, ReduceDirective)
+
+
+def test_regime_transition_softens_to_hold_when_conviction_permits() -> None:
+    # A live conviction (n_groups>0, delta>=0) takes REGIME_TRANSITION's conviction_action (HOLD).
+    plan = _run(
+        _frame(_position(), mark_price=100.0),
+        conviction=Conviction(delta=0.3, n_groups=2),
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
+    assert plan.decision.situation is Situation.REGIME_TRANSITION
+    assert plan.decision.action is ManageAction.HOLD
+    assert plan.directive is None
+
+
+# ------------------------------------------------------------ hard beats soft (no regression)
+
+
+def test_a_hard_kill_fact_outranks_a_concurrent_soft_breakeven() -> None:
+    # KILL_EXIT_REQUIRED (P1) co-fires with BREAKEVEN_EARNED (P3); the hard fact wins and the soft
+    # fact is recorded as suppressed.
+    position = _position(current_stop=98.0)
+    plan = _run(
+        _frame(position, mark_price=105.0, kill=True),
+        favorable_r=1.0,
+        max_favorable_r=1.0,
+        bars_held=5,
+    )
+    assert plan.decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert isinstance(plan.directive, FlattenDirective)
+    assert Situation.BREAKEVEN_EARNED in plan.decision.suppressed_situations
+
+
+def test_trend_alive_currently_holds_pending_the_p4_conviction_seam() -> None:
+    # 상신 lock: with TREND_ALIVE the only fact and no P4 conviction_action in _POLICY, the resolver
+    # keeps HOLD (the runner trail is NOT yet an executable TIGHTEN). This test pins the CURRENT
+    # behavior so the escalated _POLICY seam addition is a visible, intentional change when applied.
+    position = _position(current_stop=80.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        candles=_flat_rising_candles(),
+        level_book=_book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        config=_TRAIL_CFG,
+        conviction=Conviction(delta=0.3, n_groups=2),
+        favorable_r=0.7,
+        max_favorable_r=0.8,
+        momentum_value=0.3,
+    )
+    assert plan.decision.situation is Situation.TREND_ALIVE
+    assert plan.decision.action is ManageAction.HOLD
+    assert plan.directive is None
+
+
+def test_trend_alive_reduces_the_lifecycle_out_of_a_false_exhaustion() -> None:
+    # 42i-d 보완: ``trend_aligned`` is derived from the SAME momentum evidence the TREND_ALIVE soft
+    # fact splits on, so a proven runner (favorable_r >= proof_r 0.5, giveback within cap) with
+    # thesis-aligned momentum reduces to the TREND_ALIVE lifecycle — NOT the EXHAUSTION a hard-coded
+    # ``trend_aligned=None`` used to force while the same tick's soft fact narrated TREND_ALIVE.
+    # Dropping the momentum reverts to the conservative EXHAUSTION fallback, proving the momentum is
+    # what drives the state (load-bearing, not cosmetic).
+    from auto_trade.manage.lifecycle import LifecycleState
+
+    aligned = _run(
+        _frame(_position(current_stop=80.0), mark_price=110.0),
+        conviction=Conviction(delta=0.3, n_groups=2),
+        favorable_r=0.7,
+        max_favorable_r=0.8,
+        momentum_value=0.3,
+    )
+    assert aligned.decision.situation is Situation.TREND_ALIVE
+    assert aligned.decision.lifecycle_after is LifecycleState.TREND_ALIVE
+
+    no_momentum = _run(
+        _frame(_position(current_stop=80.0), mark_price=110.0),
+        favorable_r=0.7,
+        max_favorable_r=0.8,
+    )
+    assert no_momentum.decision.lifecycle_after is LifecycleState.EXHAUSTION
+
+
+def test_breakeven_and_exhaustion_cofire_elects_the_more_protective_trail() -> None:
+    # grok repro (S1): BREAKEVEN_EARNED and EXHAUSTION_GIVEBACK share P3 + TIGHTEN_STOP, so the
+    # resolver's alphabetical ``situation.value`` tiebreak ELECTS BREAKEVEN_EARNED. For this
+    # giving-back LONG runner the BE-to-entry stop (100) is LOOSER than the exhaustion structure
+    # trail (106); electing BE's geometry alone would install the weaker protection. The service now
+    # computes BOTH candidates and keeps the more protective (LONG = higher) stop.
+    position = _position(entry_price=100.0, current_stop=80.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        candles=_flat_rising_candles(4.0),
+        level_book=_book(supports=(_hvn_support(108.0, 108.5, 109.0),)),
+        config=_TRAIL_CFG,
+        favorable_r=1.0,  # >= be_earn_r 1.0 -> BREAKEVEN_EARNED (stop 80 < entry 100)
+        max_favorable_r=1.6,  # peak 1.6, giveback 0.6 > cap 0.5 -> EXHAUSTION_GIVEBACK co-fires
+        bars_held=5,
+    )
+    # BREAKEVEN_EARNED is the elected situation (alphabetical), EXHAUSTION_GIVEBACK is suppressed.
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert Situation.EXHAUSTION_GIVEBACK in plan.decision.suppressed_situations
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert isinstance(plan.directive, TightenDirective)
+    # Anchor 108 (HVN lo) - buffer (ATR 4 * 0.5 * conviction-scale 1.0 = 2) = 106, the exhaustion
+    # trail — NOT the looser breakeven-to-entry (100).
+    assert plan.directive.approval.stop_price == pytest.approx(106.0)

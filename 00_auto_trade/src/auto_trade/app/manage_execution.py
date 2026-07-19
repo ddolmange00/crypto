@@ -86,15 +86,26 @@ from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
-from auto_trade.manage.conviction import synthesize_conviction
+from auto_trade.manage.conviction import (
+    ConvictionGroup,
+    GroupEvidence,
+    synthesize_conviction,
+)
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
 from auto_trade.manage.intent import FlattenDirective, ReduceDirective, SupersedeScope
 from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick
+from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.observe.capture import MARK_FIELD
-from auto_trade.observe.models import OrderBookSnapshot, SymbolSnapshot, Timeframe
+from auto_trade.observe.models import (
+    MarketRegime,
+    OrderBookSnapshot,
+    SymbolSnapshot,
+    Timeframe,
+    timeframe_seconds,
+)
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskLimits
@@ -143,6 +154,37 @@ def _favorable_r(
     if not math.isfinite(value):
         return None
     return value
+
+
+def _group_value(
+    evidence: Mapping[ConvictionGroup, GroupEvidence], group: ConvictionGroup
+) -> Optional[float]:
+    """The finite thesis-support scalar of one soft group, or ``None`` (missing/corrupt/absent).
+
+    Reads the SAME ``build_group_evidence`` mapping the conviction synthesizer consumes, so the
+    42i-d soft classifier's momentum/structure inputs are never a second, drifting computation of
+    the group evidence (dualization guard §3-J).
+    """
+    observed = evidence.get(group)
+    if observed is None or observed.value is None or not math.isfinite(observed.value):
+        return None
+    return float(observed.value)
+
+
+def _regime_from_stored(value: Optional[str]) -> Optional[MarketRegime]:
+    """Map the durable birth-regime string (entry ``CellKey.regime``) back to a ``MarketRegime``.
+
+    The entry lane stamps ``snapshot.market_conditions.primary_regime.value`` — the SAME taxonomy
+    the manage tick reads as ``current_regime`` — so a stored value round-trips through the enum.
+    ``None`` for a legacy/absent stamp OR an unrecognized string, so REGIME_TRANSITION abstains
+    (판정 불가) rather than firing on a fabricated regime.
+    """
+    if value is None:
+        return None
+    try:
+        return MarketRegime(value)
+    except ValueError:
+        return None
 
 
 class DepthSource(Protocol):
@@ -233,6 +275,7 @@ class ManageExecutionPipeline:
         kill_exit_source: Optional[KillExitSource] = None,
         level_config: Optional[LevelConfig] = None,
         evidence_config: Optional[ManageEvidenceConfig] = None,
+        soft_config: Optional[SoftFactConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
@@ -272,6 +315,7 @@ class ManageExecutionPipeline:
         # the single non-dual path.
         self._level_config = level_config or LevelConfig()
         self._evidence_config = evidence_config or ManageEvidenceConfig()
+        self._soft_config = soft_config or SoftFactConfig()
         self._candle_timeframe = candle_timeframe
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
@@ -344,15 +388,18 @@ class ManageExecutionPipeline:
         # window is not fetched the trail silently abstains (a valid fail-safe, but the reason lives
         # in the fetch config, not here).
         level_book = self._level_book(snapshot)
-        conviction = synthesize_conviction(
-            build_group_evidence(
-                frame,
-                snapshot.fields,
-                snapshot.candles,
-                level_book,
-                self._evidence_config,
-            )
+        # Build the soft-group evidence ONCE and feed it to BOTH the conviction synthesizer and the
+        # 42i-d soft-fact momentum/structure inputs — one computation, no dual read (§3-J). The
+        # regime pair is the coherent snapshot's live regime vs the position's birth regime, and
+        # ``bars_held`` gates the breakeven move.
+        evidence = build_group_evidence(
+            frame,
+            snapshot.fields,
+            snapshot.candles,
+            level_book,
+            self._evidence_config,
         )
+        conviction = synthesize_conviction(evidence)
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -363,6 +410,17 @@ class ManageExecutionPipeline:
             directive_ttl_sec=self._protection_expiry.total_seconds(),
             favorable_r=favorable_r,
             max_favorable_r=max_favorable_r,
+            momentum_value=_group_value(evidence, ConvictionGroup.MOMENTUM),
+            structure_value=_group_value(evidence, ConvictionGroup.STRUCTURE),
+            current_regime=snapshot.market_conditions.primary_regime,
+            # 42i-d: the position's BIRTH regime is the entry order's CellKey.regime
+            # (``snapshot.market_conditions.primary_regime.value`` at open — the SAME source as
+            # current_regime), joined onto OpenProtectedPosition from the immutable entry order fact
+            # and mapped back to the enum. A legacy/absent stamp -> None -> REGIME_TRANSITION
+            # abstains (판정 불가) rather than firing on a fabricated regime.
+            birth_regime=_regime_from_stored(position.birth_regime),
+            bars_held=self._bars_held(position, snapshot),
+            soft_config=self._soft_config,
         )
         for entry in plan.journal_entries:
             logger.info(
@@ -400,6 +458,25 @@ class ManageExecutionPipeline:
         max_favorable_r = _favorable_r(side, effective_peak, entry, risk, qty0)
         return favorable_r, max_favorable_r
 
+    def _bars_held(
+        self, position: OpenProtectedPosition, snapshot: SymbolSnapshot
+    ) -> Optional[int]:
+        """Confirmed bars survived since the position's first fill (breakeven guard input, 42i-d).
+
+        Anchored on ``first_fill_at`` (the true open instant — the same anchor the time-budget
+        deadline uses) and the manage candle cadence, measured to the coherent watermark. ``None``
+        when the first-fill instant is unavailable (legacy row) so the breakeven move abstains
+        rather than firing at an unknown bar count (the bar-0 BE the payoff layer guards against).
+        """
+        first_fill_at = position.first_fill_at
+        if first_fill_at is None:
+            return None
+        cadence = timeframe_seconds(self._candle_timeframe)
+        elapsed = (snapshot.coherent_watermark - first_fill_at).total_seconds()
+        if elapsed < 0 or cadence <= 0:
+            return None
+        return int(elapsed // cadence)
+
     def _execute_plan(
         self,
         plan: ManageTickPlan,
@@ -427,9 +504,18 @@ class ManageExecutionPipeline:
         if isinstance(directive, ReduceDirective):
             # A TP1 partial banks the tp1_consumed marker ATOMICALLY with the reduce fill (42i-a
             # repeated-TP1 fix) — committed only on a full fill, so the next tick's frame suppresses
-            # the target. Gated on TP1_REACHED so a future non-TP1 partial never falsely suppresses
-            # TP1. The atomic commit closes the crash window a separate marker-commit would leave.
-            tp1_partial = plan.decision.situation is Situation.TP1_REACHED
+            # the target. Gated on TP1_REACHED being AMONG THE FIRING situations (elected OR
+            # suppressed), not just elected: TP1_REACHED and REGIME_TRANSITION share P3 + PARTIAL_EXIT
+            # and the resolver's alphabetical tiebreak elects REGIME_TRANSITION, suppressing TP1 —
+            # but the partial STILL banks the TP1 target (a reduce at/above TP1 happened this tick),
+            # else the next tick re-fires TP1 into a double partial. The attribution label stays the
+            # elected situation (M9 consumes suppressed_situations); only the marker banks. We are
+            # inside the ReduceDirective branch, so a PARTIAL actually executes; a HOLD-downgrade
+            # (conviction-softened) never reaches here, so it correctly does not bank.
+            tp1_partial = (
+                plan.decision.situation is Situation.TP1_REACHED
+                or Situation.TP1_REACHED in plan.decision.suppressed_situations
+            )
             result = self._market_reduce(
                 plan, directive.approval, position, mark, lease, now, tp1_partial=tp1_partial
             )

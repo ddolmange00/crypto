@@ -1,0 +1,253 @@
+"""Pure soft-fact classifier: ``ManageFrame`` + payoff/context reads -> concurrent ``SituationFact``.
+
+Goal.md §3 lists 21 concurrent situations; the hard-fact subset (7) lives in
+:mod:`auto_trade.manage.classifier`. This slice (42i-d) adds the **first five soft facts** — the
+payoff/context reads whose triggers are continuous R-multiples, soft-conviction group evidence, or
+a regime change rather than unambiguous geometry:
+
+* ``BREAKEVEN_EARNED``     — favorable excursion earned the breakeven-protection threshold (and the
+                             stop has not already ratcheted to/beyond entry).
+* ``EXHAUSTION_GIVEBACK``  — a *proven* runner has given back more than the cap from its peak.
+* ``TREND_ALIVE``          — in favorable profit with thesis-aligned momentum and no exhaustion.
+* ``HEALTHY_PULLBACK``     — favorable but momentum weakened while structure holds ("눌림 not 붕괴").
+* ``REGIME_TRANSITION``    — the live regime differs from the one the position was born in.
+
+Discipline (mirrors the hard classifier):
+
+* **Silence on missing input** — a fact whose driving input is ``None``/non-finite *abstains*
+  (결측=발화 없음), never fabricates a situation. This is the soft parallel of the hard classifier's
+  boundary-``None`` abstain.
+* **Soft-only band** — these five map (in :mod:`auto_trade.manage.priority`) to P3/P4 only; a soft
+  read must never fabricate a P0/P1 safety/hard-invalidation fact (locked by test).
+* **Not mutually exclusive** — the resolver selects the single action from the concurrent tuple.
+  The one guaranteed exclusion is TREND_ALIVE vs HEALTHY_PULLBACK, which split on the momentum
+  boundary (``>=`` vs ``<`` ``trend_align_min``), so at most one of the pair fires per tick.
+* **Side-normalized** — ``favorable_r``/``momentum_value``/``structure_value`` are already
+  side-oriented upstream (42i-a R unit, 42i-c thesis-support evidence), so the payoff facts are
+  side-agnostic here; only the BREAKEVEN already-at-breakeven stop comparison is side-aware.
+
+No I/O, no env, no order submission — this only reads the frame + already-computed scalars and
+emits situation facts for the resolver to rank.
+
+Peak-coupling note: the three giveback-dependent facts (EXHAUSTION_GIVEBACK / TREND_ALIVE /
+HEALTHY_PULLBACK) all require an EVALUABLE giveback — a finite ``favorable_r`` AND
+``max_favorable_r``. A missing/non-finite peak leaves ``_giveback_exhausted`` ``None`` and all three
+ABSTAIN (결측=발화 없음): an unevaluable peak can neither fabricate an exhaustion nor fail open to a
+live-runner fact. Only the peak-independent ``BREAKEVEN_EARNED`` (favorable-only) can still fire
+without a peak.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import List, Optional
+
+from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
+from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.ports import ManageFrame
+from auto_trade.observe.models import MarketRegime
+from auto_trade.strategy.models import Side
+
+# EXHAUSTION_GIVEBACK reuses the lifecycle payoff-core thresholds VERBATIM (SSOT — no duplicate
+# threshold declaration, per slice contract): a position is "proven" once its peak reaches
+# ``proof_r``, and gives back a runner once it retreats more than ``giveback_cap`` from that peak.
+# Both are the ats-validated 0.5 defaults owned by :mod:`auto_trade.manage.lifecycle`; importing
+# them here keeps a single source so the soft fact and the lifecycle reducer can never disagree.
+_PROOF_R = _DEFAULT_PROOF_R
+_GIVEBACK_CAP = _DEFAULT_GIVEBACK_CAP
+
+
+@dataclass(frozen=True)
+class SoftFactConfig:
+    """Validated soft-fact thresholds (PayoffConfig/LevelConfig pattern; bounds checked at build).
+
+    Both defaults cite a documented basis (0-A: not intuited constants) and are forward-reweight
+    targets (09 IC), the same discipline as the conviction weight priors.
+    """
+
+    # BREAKEVEN_EARNED threshold. V2 SSOT = ``trade/manage/breakeven_r.py::trigger_multiple()``
+    # default 1.0R ("+R multiple required to trigger BE move" — the validated basis, reference only,
+    # never imported). Strictly above ``proof_r`` (0.5) so "breakeven earned" is a stronger proof
+    # than the lifecycle proof gate, i.e. a runner is proven before it has earned BE protection.
+    be_earn_r: float = 1.0
+    # TREND_ALIVE / HEALTHY_PULLBACK momentum boundary. ``momentum_value`` (42i-c) is already
+    # side-normalized to [-1, +1] where +1 = strong thesis-aligned momentum; ``>= 0.0`` = the
+    # conservative neutral boundary (a non-negative directional read = trend still aligned), ``<``
+    # = weakened (a pullback). 0.0 is the neutral center, not an intuited magnitude.
+    trend_align_min: float = 0.0
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.be_earn_r, bool)
+            or not isinstance(self.be_earn_r, (int, float))
+            or not math.isfinite(self.be_earn_r)
+            or self.be_earn_r <= 0
+        ):
+            raise ValueError("be_earn_r must be finite and positive")
+        if (
+            isinstance(self.trend_align_min, bool)
+            or not isinstance(self.trend_align_min, (int, float))
+            or not math.isfinite(self.trend_align_min)
+        ):
+            raise ValueError("trend_align_min must be finite")
+
+
+def _finite(value: Optional[float]) -> Optional[float]:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
+def _giveback_exhausted(
+    favorable_r: Optional[float], max_favorable_r: Optional[float]
+) -> Optional[bool]:
+    """Whether a proven runner has given back MORE than the cap from its peak (lifecycle core), or
+    ``None``.
+
+    ``None`` when either R read is missing/non-finite (unevaluable — the fact then abstains). The
+    peak is normalized against the current read (``peak = max(max, fav)``) exactly as the lifecycle
+    reducer does, so observation lag (a stale recorded max below a fresh new-high favorable read)
+    never manufactures a negative giveback. Fires only when the peak actually PROVED
+    (``peak >= proof_r``) — a big relative giveback on a runner that never proved is not exhaustion.
+
+    Boundary parity (S1 fix): the giveback test is STRICT ``>``, the exact complement of the
+    lifecycle reducer's alive test (``giveback <= giveback_cap`` -> TREND_ALIVE). At ``giveback ==
+    cap`` the reducer keeps the runner alive, so this soft fact must NOT call it exhausted, else the
+    two SSOTs contradict at the boundary (the module docstring's "VERBATIM" claim would be false).
+    """
+    fav = _finite(favorable_r)
+    peak_raw = _finite(max_favorable_r)
+    if fav is None or peak_raw is None:
+        return None
+    peak = max(peak_raw, fav)
+    return peak >= _PROOF_R and (peak - fav) > _GIVEBACK_CAP
+
+
+def _already_breakeven(position, side: Side) -> bool:
+    """True when the stop has already ratcheted to/beyond entry (side-aware) — BE nothing to add."""
+    stop = position.current_stop
+    if stop is None:
+        return False
+    if side is Side.LONG:
+        return stop >= position.entry_price
+    return stop <= position.entry_price
+
+
+def _is_resolvable_regime(regime: Optional[MarketRegime]) -> bool:
+    """A regime usable for a transition read: present and not the UNKNOWN (판정 불가) sentinel."""
+    return regime is not None and regime is not MarketRegime.UNKNOWN
+
+
+def classify_soft_situations(
+    frame: ManageFrame,
+    *,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    momentum_value: Optional[float],
+    structure_value: Optional[float],
+    current_regime: Optional[MarketRegime],
+    birth_regime: Optional[MarketRegime],
+    config: SoftFactConfig,
+) -> tuple[SituationFact, ...]:
+    """Emit the concurrent soft situation facts for one position on one tick (pure, no I/O).
+
+    Facts are order-deterministic and NOT mutually exclusive (the resolver selects one action),
+    except TREND_ALIVE / HEALTHY_PULLBACK which are split by the momentum boundary. Every fact
+    abstains when its driving input is missing (결측=발화 없음). Returns an empty tuple when nothing
+    fires (the caller concatenates these onto the hard facts before resolving).
+    """
+    if not isinstance(config, SoftFactConfig):
+        raise ValueError("config must be a SoftFactConfig")
+    position = frame.position
+    side = position.side
+    observed_at = frame.observed_at
+    frame_ref = f"frame:{frame.frame_id}"
+    facts: List[SituationFact] = []
+
+    def _emit(situation: Situation, *evidence: str) -> None:
+        facts.append(
+            SituationFact(
+                situation=situation,
+                observed_at=observed_at,
+                evidence_refs=(frame_ref, *evidence),
+            )
+        )
+
+    fav = _finite(favorable_r)
+    momentum = _finite(momentum_value)
+    structure = _finite(structure_value)
+    exhausted = _giveback_exhausted(favorable_r, max_favorable_r)
+
+    # BREAKEVEN_EARNED — favorable excursion earned BE protection, and the stop is not already
+    # at/beyond entry (a re-fire would be a no-op protection move).
+    if fav is not None and fav >= config.be_earn_r and not _already_breakeven(position, side):
+        _emit(
+            Situation.BREAKEVEN_EARNED,
+            f"favorable_r:{fav}",
+            f"be_earn_r:{config.be_earn_r}",
+        )
+
+    # EXHAUSTION_GIVEBACK — a proven runner retreated more than the cap from its peak.
+    if exhausted is True:
+        _emit(
+            Situation.EXHAUSTION_GIVEBACK,
+            f"favorable_r:{fav}",
+            f"max_favorable_r:{_finite(max_favorable_r)}",
+            f"giveback_cap:{_GIVEBACK_CAP}",
+        )
+
+    # TREND_ALIVE — in favorable profit, momentum still thesis-aligned, and PROVEN-NOT-exhausting.
+    # ``exhausted is False`` (not ``is not True``): a missing/non-finite peak leaves ``exhausted``
+    # None, and a runner whose giveback is UNEVALUABLE must not fail open to a live-runner fact
+    # (계약 1 결측=발화 없음, matching the lifecycle reducer's conservative fallback). Split from
+    # HEALTHY_PULLBACK on the momentum boundary (>= vs <), so at most one of the pair fires.
+    if (
+        fav is not None
+        and fav > 0
+        and momentum is not None
+        and momentum >= config.trend_align_min
+        and exhausted is False
+    ):
+        _emit(
+            Situation.TREND_ALIVE,
+            f"favorable_r:{fav}",
+            f"momentum_value:{momentum}",
+        )
+
+    # HEALTHY_PULLBACK — favorable but momentum weakened while structure holds ("눌림 not 붕괴").
+    # Same ``exhausted is False`` fail-closed as TREND_ALIVE: an unevaluable giveback abstains.
+    if (
+        fav is not None
+        and fav > 0
+        and momentum is not None
+        and momentum < config.trend_align_min
+        and structure is not None
+        and structure > 0
+        and exhausted is False
+    ):
+        _emit(
+            Situation.HEALTHY_PULLBACK,
+            f"favorable_r:{fav}",
+            f"momentum_value:{momentum}",
+            f"structure_value:{structure}",
+        )
+
+    # REGIME_TRANSITION — the live regime differs from the birth regime (both resolvable, i.e.
+    # present and not UNKNOWN). A missing birth regime (no producer yet) or an UNKNOWN read abstains.
+    if (
+        _is_resolvable_regime(birth_regime)
+        and _is_resolvable_regime(current_regime)
+        and birth_regime is not current_regime
+    ):
+        _emit(
+            Situation.REGIME_TRANSITION,
+            f"birth_regime:{birth_regime.value}",
+            f"current_regime:{current_regime.value}",
+        )
+
+    return tuple(facts)
+
+
+__all__ = ["SoftFactConfig", "classify_soft_situations"]

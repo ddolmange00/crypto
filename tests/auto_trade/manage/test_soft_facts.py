@@ -1,0 +1,366 @@
+"""Slice 42i-d pure soft-fact classifier: ManageFrame + payoff/context reads -> SituationFact tuple.
+
+Every test drives ``classify_soft_situations`` through ONE fact's fire/abstain boundary (threshold
+±ε), the missing-input abstain (결측=발화 없음, mirroring the hard classifier's silence), the
+P0/P1-never invariant, the TREND↔PULLBACK momentum mutual exclusion, and LONG/SHORT symmetry (the
+favorable-R is already side-normalized, so only the BREAKEVEN stop comparison is side-aware).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from auto_trade.manage.models import Priority, Situation
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.manage.priority import _POLICY
+from auto_trade.manage.soft_facts import SoftFactConfig, classify_soft_situations
+from auto_trade.observe.models import MarketRegime
+from auto_trade.strategy.models import Side
+
+NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
+_CONFIG = SoftFactConfig()
+
+
+def _position(
+    *,
+    side: Side = Side.LONG,
+    entry_price: float = 100.0,
+    current_stop=None,
+) -> PositionSnapshot:
+    return PositionSnapshot(
+        position_id="pos-1",
+        position_version=3,
+        symbol="BTCUSDT",
+        side=side,
+        entry_price=entry_price,
+        open_quantity=1.0,
+        scenario_id="scenario-1",
+        leg_id="leg-1",
+        current_stop=current_stop,
+    )
+
+
+def _frame(position: PositionSnapshot, *, mark_price: float = 100.0) -> ManageFrame:
+    return ManageFrame(
+        frame_id="frame-1",
+        observed_at=NOW,
+        mark_price=mark_price,
+        kill_exit_required=False,
+        protected_quantity=position.open_quantity,
+        position=position,
+    )
+
+
+def _classify(frame: ManageFrame, **kwargs):
+    base = dict(
+        favorable_r=None,
+        max_favorable_r=None,
+        momentum_value=None,
+        structure_value=None,
+        current_regime=None,
+        birth_regime=None,
+        config=_CONFIG,
+    )
+    base.update(kwargs)
+    return classify_soft_situations(frame, **base)
+
+
+def _situations(facts):
+    return {fact.situation for fact in facts}
+
+
+# --------------------------------------------------------------- BREAKEVEN_EARNED
+
+
+def test_breakeven_earned_fires_at_the_threshold_when_stop_below_entry() -> None:
+    facts = _classify(_frame(_position(current_stop=98.0)), favorable_r=1.0, max_favorable_r=1.0)
+    assert Situation.BREAKEVEN_EARNED in _situations(facts)
+
+
+def test_breakeven_earned_boundary_below_threshold_abstains() -> None:
+    # favorable_r just under be_earn_r (1.0) -> no BE.
+    facts = _classify(
+        _frame(_position(current_stop=98.0)), favorable_r=0.999, max_favorable_r=0.999
+    )
+    assert Situation.BREAKEVEN_EARNED not in _situations(facts)
+
+
+def test_breakeven_earned_abstains_when_stop_already_at_or_beyond_entry() -> None:
+    # LONG stop already at entry (100) -> already breakeven -> no re-fire.
+    facts = _classify(
+        _frame(_position(current_stop=100.0)), favorable_r=2.0, max_favorable_r=2.0
+    )
+    assert Situation.BREAKEVEN_EARNED not in _situations(facts)
+
+
+def test_breakeven_earned_abstains_on_missing_favorable_r() -> None:
+    facts = _classify(_frame(_position(current_stop=98.0)), favorable_r=None)
+    assert Situation.BREAKEVEN_EARNED not in _situations(facts)
+
+
+# ------------------------------------------------------------ EXHAUSTION_GIVEBACK
+
+
+def test_exhaustion_giveback_fires_when_a_proven_runner_gives_back_the_cap() -> None:
+    # peak 1.2 >= proof 0.5, giveback 1.2 - 0.6 = 0.6 >= cap 0.5 -> exhaustion.
+    facts = _classify(_frame(_position()), favorable_r=0.6, max_favorable_r=1.2)
+    assert Situation.EXHAUSTION_GIVEBACK in _situations(facts)
+
+
+def test_exhaustion_giveback_boundary_below_cap_abstains() -> None:
+    # giveback 1.0 - 0.6 = 0.4 < cap 0.5 -> not exhausted.
+    facts = _classify(_frame(_position()), favorable_r=0.6, max_favorable_r=1.0)
+    assert Situation.EXHAUSTION_GIVEBACK not in _situations(facts)
+
+
+def test_exhaustion_giveback_abstains_when_peak_never_proved() -> None:
+    # peak 0.4 < proof 0.5 -> a big relative giveback but the runner never proved -> abstain.
+    facts = _classify(_frame(_position()), favorable_r=-0.2, max_favorable_r=0.4)
+    assert Situation.EXHAUSTION_GIVEBACK not in _situations(facts)
+
+
+def test_exhaustion_giveback_at_exactly_the_cap_abstains_matching_lifecycle() -> None:
+    # S1 boundary parity: giveback == cap EXACTLY. The lifecycle reducer keeps the runner ALIVE at
+    # ``giveback <= cap``, so the soft fact must NOT call it exhausted (strict ``>``, not ``>=``).
+    # peak 1.0 >= proof 0.5, giveback 1.0 - 0.5 = 0.5 == cap -> abstain (the two SSOTs agree here,
+    # honoring the module docstring's "VERBATIM" lifecycle-threshold claim).
+    facts = _classify(_frame(_position()), favorable_r=0.5, max_favorable_r=1.0)
+    assert Situation.EXHAUSTION_GIVEBACK not in _situations(facts)
+
+
+def test_trend_and_pullback_abstain_when_the_peak_is_missing() -> None:
+    # S1 fail-closed: favorable_r finite + max_favorable_r None -> giveback UNEVALUABLE (exhausted
+    # None). TREND_ALIVE / HEALTHY_PULLBACK must NOT fail open to a live-runner fact on an
+    # unevaluable giveback (결측=발화 없음), even with aligned/weak momentum + holding structure.
+    aligned = _classify(
+        _frame(_position()),
+        favorable_r=1.0,
+        max_favorable_r=None,
+        momentum_value=0.3,  # >= trend_align_min -> would be TREND_ALIVE if the peak were known
+        structure_value=0.4,
+    )
+    assert Situation.TREND_ALIVE not in _situations(aligned)
+    weakened = _classify(
+        _frame(_position()),
+        favorable_r=1.0,
+        max_favorable_r=None,
+        momentum_value=-0.3,  # < trend_align_min -> would be HEALTHY_PULLBACK if the peak were known
+        structure_value=0.4,
+    )
+    assert Situation.HEALTHY_PULLBACK not in _situations(weakened)
+
+
+def test_exhaustion_giveback_abstains_on_missing_peak() -> None:
+    facts = _classify(_frame(_position()), favorable_r=0.6, max_favorable_r=None)
+    assert Situation.EXHAUSTION_GIVEBACK not in _situations(facts)
+
+
+# ------------------------------------------------------- TREND_ALIVE / HEALTHY_PULLBACK
+
+
+def test_trend_alive_fires_when_favorable_and_momentum_aligned_without_giveback() -> None:
+    facts = _classify(
+        _frame(_position()), favorable_r=0.7, max_favorable_r=0.8, momentum_value=0.3
+    )
+    situations = _situations(facts)
+    assert Situation.TREND_ALIVE in situations
+    assert Situation.HEALTHY_PULLBACK not in situations
+
+
+def test_healthy_pullback_fires_when_momentum_weak_but_structure_intact() -> None:
+    facts = _classify(
+        _frame(_position()),
+        favorable_r=0.7,
+        max_favorable_r=0.8,
+        momentum_value=-0.2,
+        structure_value=0.4,
+    )
+    situations = _situations(facts)
+    assert Situation.HEALTHY_PULLBACK in situations
+    assert Situation.TREND_ALIVE not in situations
+
+
+def test_trend_and_pullback_are_mutually_exclusive_on_the_momentum_boundary() -> None:
+    # momentum exactly at trend_align_min (0.0) -> TREND (>=), never PULLBACK (<).
+    at_boundary = _classify(
+        _frame(_position()),
+        favorable_r=0.5,
+        max_favorable_r=0.5,
+        momentum_value=0.0,
+        structure_value=0.4,
+    )
+    assert Situation.TREND_ALIVE in _situations(at_boundary)
+    assert Situation.HEALTHY_PULLBACK not in _situations(at_boundary)
+    # just below the boundary -> PULLBACK (structure intact), never TREND.
+    below = _classify(
+        _frame(_position()),
+        favorable_r=0.5,
+        max_favorable_r=0.5,
+        momentum_value=-1e-9,
+        structure_value=0.4,
+    )
+    assert Situation.HEALTHY_PULLBACK in _situations(below)
+    assert Situation.TREND_ALIVE not in _situations(below)
+
+
+def test_trend_alive_suppressed_once_the_runner_exhausts() -> None:
+    # A proven runner that gave back the cap is EXHAUSTION, not TREND (even with aligned momentum).
+    facts = _classify(
+        _frame(_position()), favorable_r=0.6, max_favorable_r=1.2, momentum_value=0.3
+    )
+    situations = _situations(facts)
+    assert Situation.EXHAUSTION_GIVEBACK in situations
+    assert Situation.TREND_ALIVE not in situations
+
+
+def test_healthy_pullback_abstains_when_structure_broken() -> None:
+    facts = _classify(
+        _frame(_position()),
+        favorable_r=0.7,
+        max_favorable_r=0.8,
+        momentum_value=-0.2,
+        structure_value=-0.1,
+    )
+    assert Situation.HEALTHY_PULLBACK not in _situations(facts)
+
+
+def test_trend_and_pullback_abstain_when_not_yet_favorable() -> None:
+    facts = _classify(
+        _frame(_position()),
+        favorable_r=0.0,
+        max_favorable_r=0.0,
+        momentum_value=0.3,
+        structure_value=0.4,
+    )
+    situations = _situations(facts)
+    assert Situation.TREND_ALIVE not in situations
+    assert Situation.HEALTHY_PULLBACK not in situations
+
+
+def test_trend_and_pullback_abstain_on_missing_momentum() -> None:
+    facts = _classify(
+        _frame(_position()), favorable_r=0.7, max_favorable_r=0.8, structure_value=0.4
+    )
+    situations = _situations(facts)
+    assert Situation.TREND_ALIVE not in situations
+    assert Situation.HEALTHY_PULLBACK not in situations
+
+
+# ------------------------------------------------------------ REGIME_TRANSITION
+
+
+def test_regime_transition_fires_on_a_changed_regime() -> None:
+    facts = _classify(
+        _frame(_position()),
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
+    assert Situation.REGIME_TRANSITION in _situations(facts)
+
+
+def test_regime_transition_abstains_when_unchanged() -> None:
+    facts = _classify(
+        _frame(_position()),
+        current_regime=MarketRegime.TREND,
+        birth_regime=MarketRegime.TREND,
+    )
+    assert Situation.REGIME_TRANSITION not in _situations(facts)
+
+
+def test_regime_transition_abstains_when_either_regime_is_unknown() -> None:
+    unknown_birth = _classify(
+        _frame(_position()),
+        current_regime=MarketRegime.TREND,
+        birth_regime=MarketRegime.UNKNOWN,
+    )
+    unknown_current = _classify(
+        _frame(_position()),
+        current_regime=MarketRegime.UNKNOWN,
+        birth_regime=MarketRegime.TREND,
+    )
+    assert Situation.REGIME_TRANSITION not in _situations(unknown_birth)
+    assert Situation.REGIME_TRANSITION not in _situations(unknown_current)
+
+
+def test_regime_transition_abstains_on_missing_birth_regime() -> None:
+    facts = _classify(_frame(_position()), current_regime=MarketRegime.RANGE, birth_regime=None)
+    assert Situation.REGIME_TRANSITION not in _situations(facts)
+
+
+# ------------------------------------------------------------------ invariants
+
+
+def test_all_none_inputs_produce_no_soft_facts() -> None:
+    assert classify_soft_situations(
+        _frame(_position()),
+        favorable_r=None,
+        max_favorable_r=None,
+        momentum_value=None,
+        structure_value=None,
+        current_regime=None,
+        birth_regime=None,
+        config=_CONFIG,
+    ) == ()
+
+
+def test_soft_facts_never_produce_a_p0_or_p1_situation() -> None:
+    # Drive every soft situation to fire at once, then assert none maps to a hard band.
+    facts = _classify(
+        _frame(_position(current_stop=98.0)),
+        favorable_r=1.0,
+        max_favorable_r=2.0,
+        momentum_value=0.3,
+        structure_value=0.4,
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
+    assert facts  # something fired
+    # Module contract (soft_facts.py): the five soft facts map to P3/P4 ONLY — a soft read must
+    # never fabricate a P0/P1 safety/hard-invalidation OR a P2 forced-reduce fact.
+    for fact in facts:
+        assert _POLICY[fact.situation].priority >= Priority.P3_PROFIT_PROTECT
+
+
+def test_evidence_refs_are_non_empty_for_every_fact() -> None:
+    facts = _classify(
+        _frame(_position(current_stop=98.0)),
+        favorable_r=1.0,
+        max_favorable_r=2.0,
+        momentum_value=0.3,
+        structure_value=0.4,
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
+    for fact in facts:
+        assert fact.evidence_refs
+        assert all(ref.strip() for ref in fact.evidence_refs)
+
+
+def test_long_short_symmetry_of_the_side_normalized_facts() -> None:
+    # favorable_r/momentum/structure are already side-normalized, so the payoff facts fire
+    # identically for a SHORT; only the BREAKEVEN stop comparison is side-aware.
+    long_facts = _classify(
+        _frame(_position(side=Side.LONG, entry_price=100.0, current_stop=98.0)),
+        favorable_r=1.0,
+        max_favorable_r=1.1,
+        momentum_value=0.3,
+        structure_value=0.4,
+    )
+    short_facts = _classify(
+        _frame(_position(side=Side.SHORT, entry_price=100.0, current_stop=102.0)),
+        favorable_r=1.0,
+        max_favorable_r=1.1,
+        momentum_value=0.3,
+        structure_value=0.4,
+    )
+    assert _situations(long_facts) == _situations(short_facts)
+
+
+def test_short_breakeven_abstains_when_stop_already_below_entry() -> None:
+    # SHORT already-breakeven = stop at/below entry.
+    facts = _classify(
+        _frame(_position(side=Side.SHORT, entry_price=100.0, current_stop=100.0)),
+        favorable_r=2.0,
+        max_favorable_r=2.0,
+    )
+    assert Situation.BREAKEVEN_EARNED not in _situations(facts)

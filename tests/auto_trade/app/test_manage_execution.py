@@ -52,12 +52,23 @@ from tests.auto_trade.scan_fixtures import BASE
 _WATERMARK = BASE + timedelta(minutes=6)  # == _EXIT_NOW; the fixture scenario expires at +30m
 
 
-def _mark_snapshot(symbol, mark):
+def _mark_snapshot(symbol, mark, *, regime=MarketRegime.TREND, captured_at=None):
     """A coherent SymbolSnapshot carrying a VALID mark + one closed M3 candle.
 
     Hard facts read only the mark field (the closed candle feeds the deferred soft payoff-stop
     routes), so the candle OHLC is a fixed valid range independent of the mark.
+
+    ``regime`` defaults to TREND to MATCH the entry fixture's open-time regime (``_open_bracketed_
+    position`` opens in 'trend'), so that with birth_regime now wired (42i-d) the REGIME_TRANSITION
+    soft fact stays SILENT for the tests that exercise other facts (TP1 / crash / wrong-side-TP).
+    A caller that wants to drive a live regime shift passes a different regime explicitly.
+
+    ``captured_at`` (default ``_WATERMARK``) bumps ONLY the capture instant so a second publish for
+    the same symbol replaces the first (``snapshot_registry.publish`` drops a snapshot whose
+    ``captured_at <= existing``); the coherent watermark stays ``_WATERMARK`` so the frame identity
+    and the closed-bar guard are unchanged. A multi-tick test uses it to publish a fresh snapshot.
     """
+    captured_at = captured_at or _WATERMARK
     meta = FieldMeta(
         source="manage-test",
         event_time=_WATERMARK,
@@ -78,13 +89,13 @@ def _mark_snapshot(symbol, mark):
     return SymbolSnapshot(
         frame_id=f"manage-frame:{symbol}",
         symbol=symbol,
-        captured_at=_WATERMARK,
+        captured_at=captured_at,
         coherent_watermark=_WATERMARK,
         fields={"mark": Observed(value=mark, meta=meta)},
         candles={Timeframe.M3: (candle,)},
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(
-            MarketRegime.RANGE, frozenset(), ("manage-test",), BASE, 1
+            regime, frozenset(), ("manage-test",), BASE, 1
         ),
     )
 
@@ -861,3 +872,122 @@ def test_real_level_book_is_usable_and_trail_consumable(tmp_path) -> None:
     trail = runner_trail_stop(frame, book, candles, Conviction(delta=0.0, n_groups=1), PayoffConfig())
     assert trail is not None
     assert 62000.0 < trail < 67000.0  # improves on the current stop, below the mark
+
+
+def test_regime_from_stored_maps_the_taxonomy_and_abstains_on_absent_or_unknown() -> None:
+    # 42i-d mapping helper: the durable birth-regime string round-trips through the enum; a legacy /
+    # absent stamp OR an unrecognized string maps to None so REGIME_TRANSITION abstains (판정 불가).
+    from auto_trade.app.manage_execution import _regime_from_stored
+
+    assert _regime_from_stored("trend") is MarketRegime.TREND
+    assert _regime_from_stored("range") is MarketRegime.RANGE
+    assert _regime_from_stored("unknown") is MarketRegime.UNKNOWN
+    assert _regime_from_stored(None) is None  # legacy / pre-CellKey stamp -> abstain
+    assert _regime_from_stored("garbage") is None  # unrecognized -> abstain
+
+
+def test_pipeline_threads_the_open_time_birth_regime_and_fires_on_a_shift(
+    tmp_path, monkeypatch
+) -> None:
+    # 42i-d wiring (S2 gap): the entry order's CellKey.regime (bound at OPEN from
+    # snapshot.market_conditions.primary_regime.value) is joined onto OpenProtectedPosition and
+    # threaded to run_manage_tick as birth_regime — no longer hardcoded None (REGIME_TRANSITION was
+    # permanently SILENT at runtime). The fixture opens in 'trend'; a benign mark under a SHIFTED
+    # current regime (RANGE) now fires the live REGIME_TRANSITION -> PARTIAL_EXIT.
+    import auto_trade.app.manage_execution as me
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    pos = assembled.effect_store.read_open_protective_positions()[0]
+    # The open-time regime is persisted on the position (joined from the immutable entry order fact).
+    assert pos.birth_regime == "trend"
+
+    captured = {}
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        captured["birth_regime"] = kwargs.get("birth_regime")
+        captured["current_regime"] = kwargs.get("current_regime")
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+    # Benign mark (above the 04 invalidation, below TP) with current regime shifted TREND -> RANGE.
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63500.0, regime=MarketRegime.RANGE)
+    )
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    # The stored 'trend' string round-trips through the enum and is threaded (not None); current is
+    # the shifted RANGE — so REGIME_TRANSITION resolves to a PARTIAL_EXIT that was formerly dead.
+    assert captured["birth_regime"] is MarketRegime.TREND
+    assert captured["current_regime"] is MarketRegime.RANGE
+    assert report.reduced == 1
+
+
+def test_regime_partial_at_tp1_banks_the_marker_so_tp1_never_double_fires(
+    tmp_path, monkeypatch
+) -> None:
+    # 42i-a TP1 원자 멱등 ∩ 42i-d REGIME_TRANSITION (batch-3): at the TP1 target WITH a regime shift,
+    # both TP1_REACHED and REGIME_TRANSITION fire (P3 + PARTIAL_EXIT); the resolver elects
+    # REGIME_TRANSITION (alphabetical), SUPPRESSING TP1_REACHED. The reduce still executes, so
+    # tp1_consumed MUST bank (TP1 observed + a partial happened) — else the next tick re-fires TP1
+    # into a SECOND partial (the멱등 계약 violation this fixes).
+    from auto_trade.manage.models import Situation
+    import auto_trade.app.manage_execution as me
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+
+    plans = []
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        plan = real(frame, **kwargs)
+        plans.append(plan)
+        return plan
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+
+    # Tick 1: at the TP1 target (67000 >= 66500) with the current regime shifted away from birth.
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
+    )
+    first = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    # REGIME_TRANSITION is elected; TP1_REACHED co-fired but is suppressed — yet the marker banks.
+    assert plans[-1].decision.situation is Situation.REGIME_TRANSITION
+    assert Situation.TP1_REACHED in plans[-1].decision.suppressed_situations
+    assert first.reduced == 1
+    pos_after = assembled.effect_store.read_open_protective_positions()[0]
+    assert pos_after.tp1_consumed is True  # banked despite the REGIME_TRANSITION attribution label
+
+    # Tick 2 (same TP1 target, regime back to birth so REGIME is silent — a fresh capture instant so
+    # the registry accepts the replace): TP1 is frame-suppressed by the banked marker, so there is NO
+    # second partial — the double-fire is closed.
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(
+            intent.symbol,
+            67000.0,
+            regime=MarketRegime.TREND,
+            captured_at=_WATERMARK + timedelta(seconds=5),
+        )
+    )
+    second = _manage_pipeline(assembled).run_once(_WATERMARK + timedelta(seconds=5))
+    assert second.reduced == 0
+    # TP1_REACHED did not re-fire (neither elected nor suppressed) — the banked marker nulled the
+    # frame target, so it is absent from the firing situations entirely.
+    tick2 = plans[-1].decision
+    assert Situation.TP1_REACHED is not tick2.situation
+    assert Situation.TP1_REACHED not in tick2.suppressed_situations
+
+
+def test_regime_partial_below_tp1_does_not_bank_the_marker(tmp_path) -> None:
+    # Negative control (batch-3): a REGIME_TRANSITION partial BELOW the TP1 target (63500 < 66500)
+    # reduces, but TP1_REACHED was NOT among the firing situations that tick -> tp1_consumed must NOT
+    # bank (a later genuine TP1 must still fire). Guards against banking on any non-TP1 partial.
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63500.0, regime=MarketRegime.RANGE)
+    )
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+    assert report.reduced == 1  # the regime-shift partial executed (TP1 not involved)
+    pos_after = assembled.effect_store.read_open_protective_positions()[0]
+    assert pos_after.tp1_consumed is False  # TP1 not observed -> marker not banked

@@ -240,6 +240,12 @@ class OpenProtectedPosition:
     entry projection's LAST observation which a multi-fill entry drifts later — the time-budget
     deadline anchors here). All four Optionals are ``None`` when unavailable (legacy rows / missing
     facts) — the consumer then abstains conservatively.
+
+    ``birth_regime`` is the market regime string bound at OPEN — the entry order's
+    ``CellKey.regime`` (``entry/watcher`` stamps it from ``snapshot.market_conditions.primary_regime
+    .value``, the SAME taxonomy the manage tick reads as ``current_regime``), joined from the
+    immutable entry order fact (no new stamp / no position-row write). ``None`` for a legacy /
+    pre-CellKey entry — the REGIME_TRANSITION soft fact then abstains (판정 불가).
     """
 
     entry_client_order_id: str
@@ -258,6 +264,7 @@ class OpenProtectedPosition:
     initial_quantity: float | None
     first_fill_at: datetime | None
     protective_legs: tuple[ProtectiveLegFacts, ...]
+    birth_regime: str | None = None
 
 
 def current_open_protection_debt_quantity(
@@ -1819,7 +1826,7 @@ class SqliteEffectStore:
                     # close against a phantom position.
                     continue
                 entry_facts = connection.execute(
-                    "SELECT leverage, initial_risk_cash, order_quantity "
+                    "SELECT leverage, initial_risk_cash, order_quantity, regime "
                     "FROM execution_order_facts WHERE client_order_id = ?",
                     (parent_id,),
                 ).fetchone()
@@ -1828,6 +1835,9 @@ class SqliteEffectStore:
                         "protected position parent order facts are unavailable"
                     )
                 entry_leverage = int(entry_facts["leverage"])
+                # Birth regime bound at OPEN on the immutable entry order fact (CellKey.regime).
+                # NULL on a legacy / pre-CellKey entry -> None -> REGIME_TRANSITION abstains.
+                birth_regime = entry_facts["regime"]
                 # The favorable-R denominator (per-unit risk = initial_risk_cash / initial_quantity)
                 # lives ONCE on the immutable entry order fact — no dual on the position row. A
                 # legacy/pre-X4b entry left either 0/NULL, so expose None and let the favorable-R
@@ -1906,6 +1916,7 @@ class SqliteEffectStore:
                         initial_quantity=initial_quantity,
                         first_fill_at=first_fill_at,
                         protective_legs=tuple(legs),
+                        birth_regime=birth_regime,
                     )
                 )
         return tuple(positions)
