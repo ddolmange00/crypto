@@ -46,11 +46,11 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 - **설계·승인:** 00~10 Goal/plan/research와 횡단 계약 확정, 대표님 구현 착수 승인 완료.
 - **기초 구현:** R1~R7 주요 계약, 18 ACTIVE weapon, public-data observe, shadow execution·보호·원장 구현.
 - **단일 파이프라인:** I-1~I-5와 run_forever 조립, crash/fault smoke 완료.
-- **관리 심화:** 42a~42h와 42i-a~c 완료. 상세 커밋·테스트는 §2 표와 session result가 소유한다.
+- **관리 심화:** 42a~42h와 42i-a~d 완료. 상세 커밋·테스트는 §2 표와 session result가 소유한다.
 
 ### 4. 뭐부터 하나 (작업 순서)
 
-1. **42i-d~h:** soft fact/disqualifier 생산자와 ADD 조립·실행을 순서대로 닫는다.
+1. **42i-e~h:** disqualifier 생산자와 ADD 조립·실행을 순서대로 닫는다(42i-d soft facts ✅).
 2. **42j:** degraded·kill·partial·cancel을 포함한 MF6 실행 충돌 매트릭스를 닫는다.
 3. **Phase 1 잔여:** 계층별 열린 계약을 전수 대조해 이론적 완성 게이트를 닫는다.
 4. **Stage 4:** 전 계층 완성 뒤 paper-shadow 수익 게이트를 실행한다.
@@ -307,9 +307,9 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
 > | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
-> | 42 | **08 manage 판정 전체 ← 현재** — 42a~42h ✅, 42i 설계 ✅, **42i-a~c ✅**(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740). 다음=d(soft facts) → e(disqualifier) → f/g(ADD 조립·실행) → h(정책 판정) → 42j(MF6 매트릭스) | [~] | 3379de9 | 1740 |
+> | 42 | **08 manage 판정 전체 ← 현재** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)). 다음=e(disqualifier) → f/g(ADD 조립·실행) → h(정책 판정) → 42j(MF6 매트릭스) | [~] | 13b4798 | 1781 |
 >
-> **다음 대기열(의존 순):** 42i-d → 42i-e → 42i-f → 42i-g → 42i-h → 42j.
+> **다음 대기열(의존 순):** 42i-e → 42i-f → 42i-g → 42i-h → 42j.
 > 세부 계약과 이관 원장은 [`08_manage/plan.md`](08_manage/plan.md) §4가 소유한다.
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
@@ -505,14 +505,15 @@ boot adapter·migration 잔여
 | -------- | -------------------------------------------------------------- |
 | 문서 00~10 | 각 층 Goal/research/plan 존재                                      |
 | 생산 코드    | `src/auto_trade` 11 package + 단일 app composition + durable shadow effect/position 원장 |
-| 자동 검증    | 최신 완료 슬라이스 42i-c 기준 `tests/auto_trade` **1740 passed** |
+| 자동 검증    | 최신 완료 슬라이스 42i-d 기준 `tests/auto_trade` **1781 passed** |
 | 현재 운영 코드 | 라이브 V2=`trade/`·`bot_app/` 유지; V3=`run_forever` 조립 완료, 장기 runtime 시작은 별도 승인 대상 |
 
 
 ### 다음 1칸 (2026-07-19)
 
-**현재: 슬라이스 42i-d.** 42a~42h와 42i-a~c는 완료됐다. 42i-d~h가 soft evidence와 ADD 닫힌 경로를
-완성한 뒤 42j MF6 충돌 매트릭스로 간다. 과거 완료 큐를 이 절에 재기재하지 않는다.
+**현재: 슬라이스 42i-e(disqualifier evaluator).** 42a~42h와 42i-a~d는 완료됐다. 42i-e~h가
+disqualifier와 ADD 닫힌 경로를 완성한 뒤 42j MF6 충돌 매트릭스로 간다. 과거 완료 큐를 이 절에
+재기재하지 않는다.
 *(Stage 0 ✅·Stage 1 승인 ✅·Stage 2 기초 슬라이스 ✅·Stage 3 I-1~I-5 ✅.)*
 
 ---

@@ -172,8 +172,10 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   (`tanh(log r/log 2)` — r↔1/r 홀함수, 양 렌즈 교차 적발한 곱셈 비대칭 봉합·1/r 미러 테스트)·
   candle 실 age 감쇠(7200s)·quality 중립 prior·편측 VPVR 거리 감쇠. conviction이 중립 상수→실측
   soft-band로(42e trail buffer·scale-out·42c EXIT_OR_REDUCE 완화 실작동). forward-tuning 다이얼
-  (log_scale·half_life·quality_floor·contrarian 부호)=09 IC 튜닝 대상 명기. 잔여 =
-  d(soft fact 1차 4종+REGIME_TRANSITION)·e(disqualifier evaluator)·f(ADD 전제 — blended R 분모
+  (log_scale·half_life·quality_floor·contrarian 부호)=09 IC 튜닝 대상 명기. d ✅(soft fact 5종 +
+  REGIME_TRANSITION 라이브 점화 — birth_regime=entry_facts.regime JOIN·3채널 검수 봉합 8건,
+  `13b4798`, [결과](../../pipeline/results/session_20260719_slice42id_soft_facts.md)). 잔여 =
+  e(disqualifier evaluator — 만료 시나리오 manage join 갭 봉합 포함)·f(ADD 전제 — blended R 분모
   판정 포함)·g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
