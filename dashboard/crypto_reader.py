@@ -600,12 +600,9 @@ def _enrich_observe_panel_bases(
             "note": "",
         }
 
+    # V2 은퇴(2026-07-20): symbol_base 로더(trade/)와 base 데이터(data/observe/symbol_base)가
+    # 모두 삭제됨 → HTF base 강화는 소스가 없다(관측 패널은 V3 원장 직독으로 대체). 빈 dict 유지.
     bases: dict[str, dict[str, Any]] = {}
-    try:
-        from trade.observe.analysis.symbol_base_context import load_all_bases
-        bases = load_all_bases(focus, data_dir)
-    except Exception:  # noqa: BLE001 — reader fail-soft
-        bases = {}
 
     by_map: dict[str, dict[str, Any]] = {}
     for card in op.get("by_symbol") or []:

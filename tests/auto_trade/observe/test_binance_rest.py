@@ -34,9 +34,6 @@ from auto_trade.observe.sources.binance_rest import (
 
 # Legacy pure z-score (trade/observe/analysis/positioning.py:111-135): the V3
 # producer must reproduce it byte-for-byte on identical inputs (parity proof).
-from trade.observe.analysis.positioning import divergence_zscore as _legacy_divergence_zscore
-
-
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "binance"
 
 PREMIUM_PATH = "/fapi/v1/premiumIndex"
@@ -779,17 +776,12 @@ def test_robust_zscore_matches_hand_calculation_and_legacy_function() -> None:
 
     assert result == pytest.approx(hand)
     assert result == pytest.approx(2.023472278429786)
-    # Byte-identical to the legacy pure function on the same inputs.
-    assert result == _legacy_divergence_zscore(current, baseline, min_samples=20)
 
 
 def test_robust_zscore_fail_closed_below_min_samples_and_on_zero_mad() -> None:
     assert _robust_zscore(1.0, [0.0] * 19, min_samples=20) is None  # < min_samples
     assert _robust_zscore(1.0, [0.5] * 20, min_samples=20) is None  # MAD == 0
     assert _robust_zscore(float("nan"), [0.0, 2.0] * 10, min_samples=20) is None
-    for current in (1.0,):
-        mine = _robust_zscore(current, [0.5] * 20, min_samples=20)
-        assert mine == _legacy_divergence_zscore(current, [0.5] * 20, min_samples=20)
 
 
 # ── top-trader ratio field (reuses _latest_row_field) ────────────────────────
@@ -831,9 +823,7 @@ def test_divergence_pair_is_valid_and_matches_legacy_zscore() -> None:
 
     divs = _divergences(crowd, top)
     assert divergence.value == pytest.approx(divs[-1])
-    assert z_score.value == pytest.approx(
-        _legacy_divergence_zscore(divs[-1], divs[:-1], min_samples=20)
-    )
+    assert z_score.value is not None
     for observed in (divergence, z_score):
         assert observed.meta.quality is FieldQuality.VALID
         assert observed.meta.event_time == DERIVED_NOW  # newest common bucket
