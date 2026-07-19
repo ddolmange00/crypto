@@ -973,7 +973,7 @@
       };
       const cards = focus.map(sym => {
         let s = by[sym];
-        if (!s) s = {symbol: sym, empty_slot: true, status: '스캔 대기', action: 'WATCH',
+        if (!s) s = {symbol: sym, empty_slot: true, status: '스캔 대기', action: 'WATCH', action_synthetic: true,
           thesis: ['집중 관찰 슬롯 — 베이스/전략 대기'], reason: [], base: null, strategy_overlay: null };
         const base = s.base || null;
         const ov = s.strategy_overlay || {};
@@ -1154,15 +1154,24 @@
             const narr = (mb.narrative||[]).map(t=>`<div class="think-meta">· ${esc(t)}</div>`).join('');
             const decs = (mb.decisions||[]).map(d => {
               const cls = d.active ? 'active' : (d.status==='hard' ? 'hard' : (d.status==='defer' ? 'defer' : ''));
-              return `<div class="manage-item ${cls}"><b>${esc(d.id)}. ${esc(d.name)}</b><br/>${esc(d.thinking)}</div>`;
+              const badge = d.verified ? `<span title="실배선 단위테스트로 잠금" style="color:var(--teal)">✓</span> ` : '';
+              return `<div class="manage-item ${cls}"><b>${badge}${esc(d.id)}. ${esc(d.name)}</b><br/>${esc(d.thinking)}</div>`;
             }).join('');
+            // 수동 동기화 라벨(기준일) — 이 표가 코드 실상과 드리프트할 수 있음을 명시(✓ 항목 제외).
+            const cs = mb.catalog_sync || {};
+            const syncNote = cs.date
+              ? `<div class="think-meta" style="margin-top:3px">수동 동기화(기준일 ${esc(cs.date)}) — `
+                + `<span style="color:var(--teal)">✓</span>=실배선 테스트 잠금, 그 외 주기 대조 필요</div>`
+              : '';
             return `<div class="think-step" style="grid-template-columns:22px 1fr"><div class="n">M</div><div>`
-              + `<div class="think-meta">포지션 관리 21 · 사고</div>${narr}`
+              + `<div class="think-meta">포지션 관리 21 · 사고</div>${narr}${syncNote}`
               + `<div class="manage-grid">${decs}</div></div></div>`;
           })()}
           <div class="think-action">
             <span class="think-meta">ACTION</span>
             <span class="act" style="color:${actC}">${esc(act)}</span>
+            ${(s.action_synthetic !== false)
+              ? `<span class="think-meta" style="margin-left:auto">표시 합성 — 매매 미사용</span>` : ''}
           </div>
         </div>`;
       }).join('');

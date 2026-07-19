@@ -1457,3 +1457,130 @@ def test_live_queue_missing_files_safe(tmp_path, monkeypatch):
     panel = build_live_queue_panel(data_dir=str(tmp_path))
     assert panel["waiting"] == [] and panel["events"] == []
     assert panel["early_loss_cut"] == [] and panel["generated_at_utc"]
+
+
+# ── S3 도리 정합: 대시보드=봇 사고의 거울 ──────────────────────────────────────
+
+def test_eqs_gauge_boundaries_track_seq_thresholds(monkeypatch):
+    """EQS 게이지 밴드 경계 = 봇이 소비하는 SEQ 결정경계 단일 소스(하드코딩 1.0/1.3/2.0 아님).
+
+    봇 grade_from_rr(entry_quality_score.py) 는 SEQ_RR_ABS_MIN/SEQ_LIVE_RR_MIN/
+    SEQ_RR_ENTER_NOW 를 poor/weak/fair/good 경계로 쓴다. 게이지도 같은 constants 를
+    읽어야 함 → 경계에서 정확히 40/55/80, 그리고 constant 를 옮기면 게이지도 이동.
+    """
+    import trade.infra.ops.crypto_dashboard_state as cds
+    from trade.entry.seq_thresholds import (
+        SEQ_RR_ABS_MIN, SEQ_LIVE_RR_MIN, SEQ_RR_ENTER_NOW,
+    )
+    # 기본 경계 = grade 밴드 경계와 정합
+    assert cds._eqs_gauge(SEQ_RR_ABS_MIN) == 40      # poor→weak
+    assert cds._eqs_gauge(SEQ_LIVE_RR_MIN) == 55     # weak→fair
+    assert cds._eqs_gauge(SEQ_RR_ENTER_NOW) == 80    # fair→good
+    # None/무효 → None (fail-soft)
+    assert cds._eqs_gauge(None) is None
+    assert cds._eqs_gauge("x") is None
+    # 상단 clamp 100
+    assert cds._eqs_gauge(SEQ_RR_ENTER_NOW * 3) == 100
+    # 단일 소스 증명: constant 를 옮기면 게이지 경계도 함께 이동(리터럴이면 실패)
+    monkeypatch.setattr(cds, "SEQ_RR_ABS_MIN", 1.0)
+    monkeypatch.setattr(cds, "SEQ_LIVE_RR_MIN", 1.5)
+    monkeypatch.setattr(cds, "SEQ_RR_ENTER_NOW", 3.0)
+    assert cds._eqs_gauge(1.0) == 40    # 새 lo 경계
+    assert cds._eqs_gauge(1.5) == 55    # 새 mid 경계
+    assert cds._eqs_gauge(3.0) == 80    # 새 hi 경계
+    assert cds._eqs_gauge(2.0) < 80     # 구 하드코딩 2.0 은 더이상 good 경계 아님
+
+
+def test_panel_action_labels_are_display_synthesis():
+    """_panel_action 라벨 회귀 잠금 — 대시보드 측 표시 합성(봇 매매 게이트 아님)."""
+    from trade.infra.ops.crypto_dashboard_state import _panel_action
+    assert _panel_action("A_hold", "good", status="IN ZONE", has_plan=True) == "ENTER NOW"
+    assert _panel_action("A_hold", "good", status="WAIT ENTRY", has_plan=True) == "ARM (zone 대기)"
+    assert _panel_action("A_hold", "good", status="IN ZONE", has_plan=False) == "NO PLAN"
+    assert _panel_action("A_hold", "weak") == "WAIT RETEST"
+    assert _panel_action("C_break", "good") == "AVOID"
+    assert _panel_action("B_sweep", "good") == "WAIT SWEEP"
+    assert _panel_action(None, None, in_position=True) == "HOLD (보유중)"
+    assert _panel_action("neutral", None) == "WATCH"
+
+
+def test_manage_catalog_representative_wiring_locked(monkeypatch):
+    """_MANAGE_21_CATALOG 대표 항목 status ↔ 실배선 정합 잠금(수동 표 드리프트 방지).
+
+    수동 정적 표가 실코드와 어긋나면 이 테스트가 깨진다. verified=True 항목만 여기서
+    실배선(enablement 기본 ON + 소비처 소스 존재)으로 잠근다 — 그 외는 표의
+    '수동 동기화(기준일)' 라벨로 관리(도리 '대시보드=봇 사고의 거울').
+    2026-07-19 감사 정정: id2 조기컷·id12 계획 ladder 는 defer→live(둘 다 기본 ON 배선).
+    """
+    import inspect
+    from trade.infra.ops.crypto_dashboard_state import _MANAGE_21_CATALOG
+    import trade.manage.position_monitor as pm
+    import bot_app.scan as scan
+    by_id = {c["id"]: c for c in _MANAGE_21_CATALOG}
+    pm_src = inspect.getsource(pm)
+    scan_src = inspect.getsource(scan)
+
+    # 카탈로그 구조 무결
+    assert len(_MANAGE_21_CATALOG) == 21
+    assert [c["id"] for c in _MANAGE_21_CATALOG] == [str(i) for i in range(1, 22)]
+    assert all(c["status"] in ("live", "hard", "defer", "decline") for c in _MANAGE_21_CATALOG)
+
+    # 기본값 검증(로컬 env 오염 무시)
+    for k in ("CRYPTO_EARLY_LOSS_CUT_ENABLED", "CRYPTO_SECONDARY_SIGNAL_RESOLVER_ENABLED",
+              "CRYPTO_ADDON_ENABLED", "CRYPTO_LADDER_ENTRY_ENABLED",
+              "CRYPTO_LADDER_EXECUTE_ENABLED", "CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED"):
+        monkeypatch.delenv(k, raising=False)
+
+    # id2 조기컷 — default ON + position_monitor 소비(구 defer 드리프트 정정)
+    from trade.manage.early_loss_cut import early_loss_cut_enabled
+    assert by_id["2"]["status"] == "live" and by_id["2"].get("verified") is True
+    assert early_loss_cut_enabled() is True
+    assert "early_loss_cut" in pm_src
+
+    # id6 역신호(2차신호) — scan.py resolver default ON (position_monitor 밖)
+    assert by_id["6"]["status"] == "live" and by_id["6"].get("verified") is True
+    assert scan._secondary_resolver_enabled() is True
+    assert "secondary_signal" in scan_src
+
+    # id7 트레일 손절 — chandelier ratchet position_monitor 소비
+    assert by_id["7"]["status"] == "live" and by_id["7"].get("verified") is True
+    assert "chandelier_stop" in pm_src
+
+    # id9 BE 이동 — breakeven_r position_monitor 소비
+    assert by_id["9"]["status"] == "live" and by_id["9"].get("verified") is True
+    assert "breakeven_r" in pm_src
+
+    # id11 불타기 — addon default ON
+    from trade.manage.pyramiding_engine import is_addon_enabled
+    assert by_id["11"]["status"] == "live" and by_id["11"].get("verified") is True
+    assert is_addon_enabled() is True
+
+    # id12 계획 ladder — ladder 게이트 전부 default ON(구 defer 드리프트 정정)
+    from trade.execute.ladder_plan import is_ladder_enabled, is_ladder_execute_enabled
+    assert by_id["12"]["status"] == "live" and by_id["12"].get("verified") is True
+    assert is_ladder_enabled() is True and is_ladder_execute_enabled() is True
+
+    # id16 동적 TP 재설정 — reanchor default ON
+    from trade.manage.dynamic_tp_reanchor import is_enabled as _dtp_enabled
+    assert by_id["16"]["status"] == "live" and by_id["16"].get("verified") is True
+    assert _dtp_enabled() is True
+
+    # verified 집합 = 위에서 잠근 항목과 정확히 일치(테스트 없는 verified 몰래 추가 방지)
+    locked = {"2", "6", "7", "9", "11", "12", "16"}
+    assert {c["id"] for c in _MANAGE_21_CATALOG if c.get("verified")} == locked
+
+
+def test_manage_brief_exposes_catalog_sync_label(tmp_path):
+    """manage_brief 가 catalog_sync(기준일+라벨) + 항목별 verified 표식 노출(수동 표 정직화)."""
+    from trade.infra.ops.crypto_dashboard_state import (
+        _build_manage_brief, _MANAGE_CATALOG_SYNC_DATE,
+    )
+    row = {"symbol": "BTCUSDT", "pos_side": "long", "pos_entry": 100.0, "current": 101.0}
+    mb = _build_manage_brief(row, None)
+    assert mb["catalog_sync"]["date"] == _MANAGE_CATALOG_SYNC_DATE
+    assert "수동 동기화" in mb["catalog_sync"]["note"]
+    # decisions 각 항목이 verified 키를 노출, verified 항목은 status=live
+    by_id = {d["id"]: d for d in mb["decisions"]}
+    assert by_id["2"]["verified"] is True and by_id["2"]["status"] == "live"
+    assert by_id["12"]["verified"] is True and by_id["12"]["status"] == "live"
+    assert by_id["1"]["verified"] is False   # 미잠금(수동 동기화) 항목

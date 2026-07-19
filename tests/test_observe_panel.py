@@ -432,3 +432,29 @@ def test_open_position_empty_slot_still_shows_plan(tmp_path):
     assert abs(float(sol["sl"]) - 82.0) < 1e-9
     assert abs(float(sol["tp1"]) - 76.0) < 1e-9
     assert (sol.get("plan") or {}).get("has_plan") is True
+
+
+def test_action_marked_synthetic_in_contract(tmp_path):
+    """도리 '대시보드=봇 사고의 거울': action 라벨은 표시 합성 → 계약에 action_synthetic=True.
+
+    실 결정 카드·빈 슬롯 모두 표식을 실어 렌더가 '표시 합성 — 매매 미사용'을 노출.
+    """
+    rows = [
+        {"symbol": "ETHUSDT", "side": "long", "context": {
+            "scenario_dominant": "A_hold", "scenario_p_hold": 0.7, "eqs_grade": "good"}},
+    ]
+    _write(tmp_path / "entry_decisions.jsonl", rows)
+    panel = build_observe_panel(data_dir=str(tmp_path))
+    eth = _card(panel, "ETHUSDT")
+    assert eth.get("action_synthetic") is True
+    assert isinstance(eth.get("action"), str) and eth["action"]
+    # 모든 focus 카드가 표식을 가짐(빈 슬롯 포함)
+    for s in list(panel.get("by_symbol") or []):
+        assert s.get("action_synthetic") is True, s.get("symbol")
+
+
+def test_empty_slot_marked_synthetic(tmp_path):
+    """데이터 부재 빈 슬롯도 action_synthetic 표식 상존(계약 일관성)."""
+    panel = build_observe_panel(data_dir=str(tmp_path))
+    for s in list(panel.get("by_symbol") or []):
+        assert s.get("action_synthetic") is True, s.get("symbol")

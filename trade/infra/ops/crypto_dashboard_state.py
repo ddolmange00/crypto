@@ -41,6 +41,14 @@ from trade.infra.ops.crypto_dashboard_fetch import (
     _fetch_testnet_last_price,
     _fetch_testnet_usdt_balance,
 )
+# EQS 게이지 밴드 경계 = 봇이 실제 소비하는 SEQ 결정경계와 단일 소스(직관 하드코딩 금지, 0-A).
+# 봇의 grade_from_rr(entry_quality_score.py)·SEQ 진입모드가 읽는 동일 constants —
+# env(CRYPTO_SEQ_RR_ABS_MIN/CRYPTO_SEQ_LIVE_RR_MIN/CRYPTO_SEQ_RR_ENTER_NOW) 변경 시 함께 이동.
+from trade.entry.seq_thresholds import (
+    SEQ_RR_ABS_MIN,     # poor→weak 경계 (기본 1.0)
+    SEQ_LIVE_RR_MIN,    # weak→fair 경계 (기본 1.3)
+    SEQ_RR_ENTER_NOW,   # fair→good 경계 (기본 2.0)
+)
 
 logger = logging.getLogger("crypto.dashboard_state")
 
@@ -2678,20 +2686,28 @@ def build_edge_observe(data_dir: str = "data") -> Dict[str, Any]:
 
 
 def _eqs_gauge(rr: Any) -> Optional[int]:
-    """RR → 0~100 게이지(표시 전용). 밴드 경계 = SEQ 결정경계(1.0/1.3/2.0) = grade 밴드와 정합."""
+    """RR → 0~100 게이지(표시 전용). 밴드 경계 = 봇이 소비하는 SEQ 결정경계 단일 소스
+    (SEQ_RR_ABS_MIN/SEQ_LIVE_RR_MIN/SEQ_RR_ENTER_NOW = grade_from_rr 밴드와 정합).
+    env override 시 봇과 함께 이동 — 하드코딩 1.0/1.3/2.0 제거(0-A).
+    """
     if rr is None:
         return None
     try:
         rr = float(rr)
     except (TypeError, ValueError):
         return None
-    if rr < 1.0:
-        return max(0, round(rr / 1.0 * 40))            # poor 0-40
-    if rr < 1.3:
-        return round(40 + (rr - 1.0) / 0.3 * 15)        # weak 40-55
-    if rr < 2.0:
-        return round(55 + (rr - 1.3) / 0.7 * 25)        # fair 55-80
-    return min(100, round(80 + (rr - 2.0) / 2.0 * 20))  # good 80-100
+    lo = SEQ_RR_ABS_MIN       # poor→weak (기본 1.0) · seq_thresholds 보장 >0
+    mid = SEQ_LIVE_RR_MIN     # weak→fair (기본 1.3)
+    hi = SEQ_RR_ENTER_NOW     # fair→good (기본 2.0) · seq_thresholds 보장 >0
+    w_weak = mid - lo         # 밴드 폭(기본 0.3) — env 뒤집힘 시 div0/음수 방지
+    w_fair = hi - mid         # 밴드 폭(기본 0.7)
+    if rr < lo:
+        return max(0, round(rr / lo * 40))                          # poor 0-40
+    if rr < mid:
+        return round(40 + (rr - lo) / w_weak * 15) if w_weak > 0 else 55   # weak 40-55
+    if rr < hi:
+        return round(55 + (rr - mid) / w_fair * 25) if w_fair > 0 else 80  # fair 55-80
+    return min(100, round(80 + (rr - hi) / hi * 20))                # good 80-100
 
 
 def _panel_action(scenario: Any, grade: Any, status: Any = None,
@@ -2776,25 +2792,33 @@ def _is_btc_symbol(symbol: Any) -> bool:
 
 
 # 관리 21결정 카탈로그 (POSITION_MGMT_REDESIGN §8) — 대시보드 사고 브리핑용 라벨.
-# 상태: live=라이브 소비 · shadow=would_* 관측 · hard=안전불변 · defer=후속.
-_MANAGE_21_CATALOG: Tuple[Dict[str, str], ...] = (
-    # status = ENGINE Track B 정합 (2026-07-14): live/hard/defer/decline — defer를 live로 위장 금지.
+# 상태: live=라이브 소비 · hard=안전불변 · defer=후속 · decline=설계상 미채택.
+# ⚠️ 이것은 **수동 정적 표**이므로 코드 실상과 드리프트할 위험이 있다(도리 "대시보드=봇 사고의 거울").
+#    → "verified": True 항목은 실배선 단위테스트(test_manage_catalog_representative_wiring_locked)로
+#      status↔실코드 정합을 잠근다. 그 외 항목은 아래 SYNC_DATE 기준 수동 동기화이며, 렌더에
+#      "수동 동기화(기준일)" 라벨을 노출해 주기적 실코드 대조 필요를 명시한다.
+_MANAGE_CATALOG_SYNC_DATE = "2026-07-19"
+_MANAGE_21_CATALOG: Tuple[Dict[str, Any], ...] = (
+    # 2026-07-19 실배선 재검증(감사): id2 조기컷 defer→live(early_loss_cut default ON,
+    #   position_monitor.py:1083 import+call), id12 계획 ladder defer→live(ladder/paper-resting/
+    #   pending-maker 게이트 전부 default ON). id6·id19 는 position_monitor **밖**(scan.py·loops.py)
+    #   에서 라이브 — "배선 위치 다름"이지 미배선 아님. defer를 live로 위장 금지·live를 defer로 방치 금지.
     {"id": "1", "name": "하드 SL / MAX_LOSS", "status": "hard"},
-    {"id": "2", "name": "조기손절 early cut", "status": "defer"},
+    {"id": "2", "name": "조기손절 early cut", "status": "live", "verified": True},
     {"id": "3", "name": "부분익절/조기익절", "status": "live"},
     {"id": "4", "name": "시간 청산 time-stop", "status": "live"},
     {"id": "5", "name": "thesis 무효화 청산", "status": "live"},
-    {"id": "6", "name": "역신호 청산(2차신호)", "status": "live"},
-    {"id": "7", "name": "트레일 손절", "status": "live"},
+    {"id": "6", "name": "역신호 청산(2차신호)", "status": "live", "verified": True},
+    {"id": "7", "name": "트레일 손절", "status": "live", "verified": True},
     {"id": "8", "name": "트레일 조임/보류", "status": "live"},
-    {"id": "9", "name": "BE 이동 타이밍", "status": "live"},
+    {"id": "9", "name": "BE 이동 타이밍", "status": "live", "verified": True},
     {"id": "10", "name": "no-retreat(넓힘거부)", "status": "hard"},
-    {"id": "11", "name": "불타기 pyramid", "status": "live"},
-    {"id": "12", "name": "2차진입(계획 ladder)", "status": "defer"},
+    {"id": "11", "name": "불타기 pyramid", "status": "live", "verified": True},
+    {"id": "12", "name": "2차진입(계획 ladder)", "status": "live", "verified": True},
     {"id": "13", "name": "부분 디레버(역conviction)", "status": "defer"},
     {"id": "14", "name": "heat/상관 캡", "status": "live"},
     {"id": "15", "name": "청산가 근접 디레버", "status": "decline"},
-    {"id": "16", "name": "동적 TP 재설정", "status": "live"},
+    {"id": "16", "name": "동적 TP 재설정", "status": "live", "verified": True},
     {"id": "17", "name": "부분청산 사다리 규모", "status": "live"},
     {"id": "18", "name": "펀딩 hold-cost", "status": "defer"},
     {"id": "19", "name": "이벤트 리스크 디레버", "status": "live"},
@@ -3201,6 +3225,8 @@ def _build_manage_brief(
             "id": cid,
             "name": cat["name"],
             "status": cat["status"],
+            # verified=True → status 가 실배선 단위테스트로 잠김. False/부재 → 수동 동기화(주기 대조 필요).
+            "verified": bool(cat.get("verified")),
             "thinking": (
                 f"would 활성: {hit[1]}={hit[2]}" if hit
                 else (
@@ -3240,6 +3266,11 @@ def _build_manage_brief(
         "decisions": items,
         "would_ts": w.get("ts"),
         "source": "would_manage_route" if w else "catalog_only",
+        # 카탈로그 status 표는 수동 정적 표 — verified 항목만 실배선 테스트 잠금, 그 외는 기준일 수동 동기화.
+        "catalog_sync": {
+            "date": _MANAGE_CATALOG_SYNC_DATE,
+            "note": "수동 동기화 정적 표 — ✓ 항목만 실배선 테스트 잠금, 그 외 주기 대조 필요",
+        },
     }
 
 
@@ -3333,6 +3364,7 @@ def _empty_focus_slot(sym: str, pos_by_sym: Dict[str, dict]) -> Dict[str, Any]:
         "zone_progress": None,
         "status": "스캔 대기",
         "action": "WATCH",
+        "action_synthetic": True,   # 표시 합성 라벨(매매 미사용) — 계약 표식 일관성
         "empty_slot": True,
         "in_position": False,
         "thesis": ["집중 관찰 슬롯 — 최근 스캔 결정 없음(봇 스캔 후 채워짐)"],
@@ -3766,6 +3798,9 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             d.get("scenario_dominant"), d.get("eqs_grade"),
             status=d.get("status"), in_position=d["in_position"], has_plan=_has_plan,
         )
+        # 명시 격리(도리 "대시보드=봇 사고의 거울"): action 라벨은 대시보드 측 표시 합성이지
+        # 봇 매매 게이트가 아니다. 계약에 합성 표식을 실어 렌더가 "매매 미사용"을 노출하게 한다.
+        d["action_synthetic"] = True
         d["reason"] = _panel_reason(d)
         d["hold_label"] = _hold_label(d.get("approaching"))
         d["thesis"] = _thesis(d, bb)
@@ -3946,6 +3981,7 @@ def _build_btc_anchor_card(data_dir: str, pos_by_sym: Dict[str, dict]) -> Option
     else:
         card["status"] = "기준(관찰)"
         card["action"] = "기준 관찰"
+    card["action_synthetic"] = True   # 표시 합성 라벨(매매 미사용) — 계약 표식 일관성
     _dir = (bb or {}).get("dir")
     _bias_kr = "약세" if _dir == "bear" else ("강세" if _dir == "bull" else "중립")
     card["reason"] = ["모든 코인의 기준 — BTC 추세·구조 상시 관찰"]
