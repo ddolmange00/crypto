@@ -23,6 +23,7 @@ from auto_trade.execute.models import (
     legacy_contract_payload_digest,
 )
 from auto_trade.execute.lifecycle import (
+    _TERMINAL,
     ExecutionEvent,
     ExecutionProjection,
     ExecutionStatus,
@@ -2133,6 +2134,60 @@ class SqliteEffectStore:
                 ),
             ).fetchone()
         return int(row["n"]) if row is not None and row["n"] is not None else 0
+
+    def terminalize_unknown_orders(self) -> int:
+        """Terminalize every order stuck in UNKNOWN_RECONCILE from its OWN durable projection (I5 §1).
+
+        The startup order-reconcile step (10-infra I5 "open/unknown orders same-key reconcile"): an
+        order left in ``UNKNOWN_RECONCILE`` by a crash at the submit boundary is resolved from the
+        DURABLE effect store itself — the shadow venue has no exchange to re-query, so the projection
+        IS the truth (fills are recorded atomically at ``record_execution``):
+
+          * a projection in a TERMINAL status (FILLED/CANCELED/REJECTED/EXPIRED — the SAME set the
+            lifecycle's ``ExecutionProjection.terminal`` keys on, imported here so the terminal-status
+            definition is NOT dualized) proves the order resolved, so its outbox row is driven to
+            ``TERMINAL`` (a state-only completion — the projection/reservation already settled);
+          * a NON-terminal (still in-flight) projection — or a missing one — cannot be safely
+            terminalized without an exchange re-query, so it is LEFT untouched and counted as
+            UNRESOLVED (fail-closed: the boot reconcile then stays not-ready).
+
+        Returns the count that could NOT be terminalized. In the deterministic shadow venue NO
+        producer marks ``UNKNOWN_RECONCILE`` (there is no submit boundary — see
+        ``count_unknown_orders_for_position``), so this sweep finds zero rows and returns 0; it is a
+        dormant durable self-consistency guard that lights up the instant a reconcile producer exists.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT o.client_order_id AS client_order_id, p.status AS status
+                FROM effect_outbox o
+                LEFT JOIN execution_projections p
+                  ON p.client_order_id = o.client_order_id
+                WHERE o.state = ?
+                """,
+                (EffectState.UNKNOWN_RECONCILE.value,),
+            ).fetchall()
+            unresolved = 0
+            for row in rows:
+                status = row["status"]
+                resolved = status is not None and ExecutionStatus(status) in _TERMINAL
+                if resolved:
+                    connection.execute(
+                        "UPDATE effect_outbox SET state = ? WHERE client_order_id = ?",
+                        (EffectState.TERMINAL.value, row["client_order_id"]),
+                    )
+                else:
+                    unresolved += 1
+            connection.execute("COMMIT")
+            return unresolved
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def filled_add_rung_ids(
         self, scenario_id: str, leg_id: str, symbol: str, side: Side

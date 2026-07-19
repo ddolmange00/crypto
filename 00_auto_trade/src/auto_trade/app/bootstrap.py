@@ -308,6 +308,11 @@ def build_runtime(
         ownership_store=ownership_store,
         process_lock_path=str(process_lock_path),
         owner_id=_RUNTIME_OWNER_ID,
+        # I5 boot reconcile: the manage lane re-derives per-position protection at boot (re-arm via
+        # its OWN path — no dualization) so a restart with fully-protected open positions reaches
+        # RUNNING instead of the protective-only stall. Shares the SAME effect store + effect-outbox
+        # owner as the manage tick (reducer-serialized; boot holds the lease briefly before workers).
+        protection_reconciler=manage_pipeline,
     )
     workers = AppWorkerGroup(
         ticks=ticks,

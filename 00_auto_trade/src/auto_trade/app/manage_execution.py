@@ -65,7 +65,7 @@ from datetime import datetime, timedelta
 from typing import Mapping, NamedTuple, Optional, Protocol, Tuple
 
 from auto_trade.app.entry_service import EdgeCalibrationPort
-from auto_trade.app.ports import PortfolioSnapshotPort
+from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
 from auto_trade.execute.models import (
@@ -1005,7 +1005,12 @@ class ManageExecutionPipeline:
             # exit lane's live-position join excludes them regardless; skipped cleanly on a crash-
             # resume where the position no longer reads).
             self._supersede(
-                position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, frozenset()
+                position,
+                SupersedeScope.ALL_PROTECTIVE_LEGS,
+                plan.decision.idempotency_key,
+                lease,
+                now,
+                frozenset(),
             )
             return _Outcome(flattened=True)
 
@@ -1043,7 +1048,12 @@ class ManageExecutionPipeline:
                 # protects the residual via F1) rather than strand it unprotected.
                 return _Outcome(reduced=True)
             self._supersede(
-                position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, rearm_coids
+                position,
+                SupersedeScope.ALL_PROTECTIVE_LEGS,
+                plan.decision.idempotency_key,
+                lease,
+                now,
+                rearm_coids,
             )
             return _Outcome(reduced=True, rearmed=True)
 
@@ -1633,7 +1643,7 @@ class ManageExecutionPipeline:
         self,
         position: OpenProtectedPosition,
         scope: SupersedeScope,
-        plan: ManageTickPlan,
+        idempotency_key: str,
         lease: OwnerLease,
         now: datetime,
         exclude_coids: frozenset[str],
@@ -1645,7 +1655,9 @@ class ManageExecutionPipeline:
         residual STOP(s) — never cancel them (a blended re-arm arms one STOP per funded parent).
         Idempotent: the reader returns only still-active legs, so a leg canceled on a prior attempt
         is not re-canceled (no digest/source-sequence conflict); the event ids are deterministic in
-        the decision idempotency key.
+        ``idempotency_key`` (the manage tick passes ``plan.decision.idempotency_key``; the boot
+        reconcile passes its stable per-(position,version,stop) boot key — one supersede path, no
+        dualization).
         """
         cancels: list[ExecutionEvent] = []
         for leg in position.protective_legs:
@@ -1660,7 +1672,7 @@ class ManageExecutionPipeline:
                 ExecutionEvent(
                     event_id=(
                         f"{_MANAGE_PROTECT_MODEL}-cancel|{leg.client_order_id}|"
-                        f"{plan.decision.idempotency_key}"
+                        f"{idempotency_key}"
                     ),
                     client_order_id=leg.client_order_id,
                     exchange_order_id=projection.exchange_order_id,
@@ -1723,7 +1735,7 @@ class ManageExecutionPipeline:
         # own loss-side already validated by build_tighten_directive) keeps the defense-in-depth gate.
         enforce_loss_side = isinstance(directive, TightenDirective)
         rearm_coids = self._arm_stop(
-            plan,
+            plan.decision.idempotency_key,
             position,
             target_stop,
             position.open_quantity,
@@ -1734,7 +1746,14 @@ class ManageExecutionPipeline:
         )
         if not rearm_coids:
             return _HOLD
-        self._supersede(position, directive.supersede.scope, plan, lease, now, rearm_coids)
+        self._supersede(
+            position,
+            directive.supersede.scope,
+            plan.decision.idempotency_key,
+            lease,
+            now,
+            rearm_coids,
+        )
         return _Outcome(rearmed=True)
 
     def _arm_residual_stop(
@@ -1766,7 +1785,14 @@ class ManageExecutionPipeline:
         # restoration, not a new tighten — so it is EXEMPT from the loss-side gate (batch-3 MAJOR-1);
         # the exit lane triggers it normally if the mark has already passed it.
         return self._arm_stop(
-            plan, position, stop_price, residual, mark, lease, now, enforce_loss_side=False
+            plan.decision.idempotency_key,
+            position,
+            stop_price,
+            residual,
+            mark,
+            lease,
+            now,
+            enforce_loss_side=False,
         )
 
     def _funded_stop_parents(self, position: OpenProtectedPosition):
@@ -1792,7 +1818,7 @@ class ManageExecutionPipeline:
 
     def _arm_stop(
         self,
-        plan: ManageTickPlan,
+        idempotency_key: str,
         position: OpenProtectedPosition,
         stop_price: Optional[float],
         quantity: float,
@@ -1844,7 +1870,7 @@ class ManageExecutionPipeline:
             if credit <= _QTY_TOLERANCE:
                 continue
             coid = self._arm_one_stop(
-                plan, position, parent_projection, stop_price, credit, lease, now
+                idempotency_key, position, parent_projection, stop_price, credit, lease, now
             )
             if coid is not None:
                 armed.add(coid)
@@ -1853,7 +1879,7 @@ class ManageExecutionPipeline:
 
     def _arm_one_stop(
         self,
-        plan: ManageTickPlan,
+        idempotency_key: str,
         position: OpenProtectedPosition,
         parent_projection,
         stop_price: float,
@@ -1865,11 +1891,11 @@ class ManageExecutionPipeline:
         parent_tag = hashlib.sha256(
             parent_projection.client_order_id.encode()
         ).hexdigest()[:12]
-        stop_coid = f"mng-protect:{plan.decision.idempotency_key}:{parent_tag}"
+        stop_coid = f"mng-protect:{idempotency_key}:{parent_tag}"
         if self._effect_store.outbox_state(stop_coid) is not None:
             return stop_coid  # already armed this decision for this parent (crash replay) — no-op
         approval = ManagementApproval(
-            management_approval_id=f"mnga-protect:{plan.decision.idempotency_key}:{parent_tag}",
+            management_approval_id=f"mnga-protect:{idempotency_key}:{parent_tag}",
             position_ref=PositionRef(
                 scenario_id=position.scenario_id,
                 leg_id=position.leg_id,
@@ -1935,6 +1961,163 @@ class ManageExecutionPipeline:
             if row.position_id == position_id:
                 return row.quantity
         return 0.0
+
+    # -- boot reconcile (I5: UNKNOWN terminalization + per-position protection re-arm) -----------
+
+    def reconcile_boot_protection(self, now: datetime) -> ReconcileReport:
+        """Re-derive the durable protection baseline at boot for a restart with open positions (I5).
+
+        The concrete ``BootProtectionReconcilerPort`` :class:`AppBoot` calls in place of the old I5
+        deferral, so a restart carrying open positions is no longer forced to DEGRADED (protective-
+        only) forever. Root cause of that stall: ``AppBoot.reconcile`` returned not-ready for ANY
+        open position -> ``workers.start(allow_new=False)`` -> ``RuntimeTicks._boot_ready`` stays
+        False -> ``health.reconcile_complete``/``market_baseline_ready`` stay False -> ``health.ready``
+        is NEVER True -> a ``recovery:`` kill tripped once in the initial protection-debt window can
+        never be cleared (``clear_if_reason`` requires ``health.ready``). This method proves the
+        baseline instead of asserting it, so a genuinely-protected restart reaches RUNNING.
+
+        Three steps, all off the DURABLE effect store (shadow venue — no exchange re-query):
+
+          1. UNKNOWN-order terminalization — resolve any order stuck in ``UNKNOWN_RECONCILE`` from its
+             own projection truth (``terminalize_unknown_orders``); its remaining-unresolved count
+             flows into the report (>0 keeps the boot not-ready, fail-closed).
+          2. per-position protection re-arm — for every open protected position NOT already complete
+             (debt covered AND a valid active close_position STOP — the SAME F6-redefined criterion
+             ``_rearm`` uses), re-arm the recorded stop across the position's funded parents via the
+             EXACT manage-tick re-arm path (``_arm_stop`` + ``_supersede``, not a second copy), then
+             re-derive the durable protection debt. A fully-orphaned position with NO stop source, or
+             one with no active protective leg at all, cannot be re-armed here and leaves debt > 0.
+          3. snapshot coherence — the shadow venue's coherent "broker snapshot" at boot is the durable
+             shadow account (a network scan requires the RUNNING phase + is out of boot scope), so a
+             successful, non-raising re-derivation of the account/protection state IS the freshness
+             proof; a corrupt/unreadable store raises and boot fails closed upstream.
+
+        Returns a :class:`ReconcileReport` (the app-layer readiness SSOT — ``ready_for_new_entries``
+        ANDs all four fields): ``unknown_order_count`` = unresolved UNKNOWN orders,
+        ``protection_debt_quantity`` = residual debt AFTER the re-arm sweep, ``baseline_ready`` = the
+        reconcile ran to completion, ``state_parity`` = zero debt AND every open position carries a
+        valid STOP. Any shortfall -> not-ready -> the runtime starts DEGRADED (거동 보존). The durable
+        kill is never touched here (the caller owns the fresh-init clear rule).
+        """
+        # Step 1 — durable UNKNOWN-order terminalization (dormant in the shadow venue: 0 rows).
+        unknown_unresolved = self._effect_store.terminalize_unknown_orders()
+
+        # Step 2 — per-position protection re-arm for any position not already complete.
+        positions = self._effect_store.read_open_protective_positions()
+        incomplete = [p for p in positions if not self._protection_complete(p)]
+        if incomplete:
+            # Acquire the effect-outbox fencing lease ONLY when a re-arm is actually needed (the same
+            # aggregate/owner the manage tick uses; the first worker tick re-acquires, bumping the
+            # token). Lazy so a fully-protected restart touches no durable ownership row.
+            lease = self._lease_store.acquire(
+                _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
+            )
+            for position in incomplete:
+                try:
+                    self._boot_rearm(position, lease, now)
+                except Exception:  # per-position isolation (mirrors run_once): a re-arm store fault
+                    # leaves THIS position under-protected (its residual debt keeps the boot
+                    # not-ready = DEGRADED, fail-closed) but never aborts the whole reconcile into
+                    # FAILED. A read-level fault (corrupt store) below still propagates -> FAILED.
+                    logger.warning(
+                        "boot protection re-arm failed for position=%s; leaving protective-only "
+                        "(fail-closed)",
+                        self._position_id(position),
+                        exc_info=True,
+                    )
+
+        # Step 3 — re-derive the durable truth AFTER the sweep (fresh reads; a store fault raises and
+        # boot fails closed). ``total_protection_debt_quantity`` already counts a fully-unprotected
+        # open position (credit 0 -> full debt), so debt==0 proves every open position is covered; the
+        # explicit valid-STOP check is the "유효 close_position STOP 존재" clause (§3-J: not left implicit).
+        debt_after = self._effect_store.total_protection_debt_quantity()
+        positions_after = self._effect_store.read_open_protective_positions()
+        protected_ids = {self._position_id(p) for p in positions_after}
+        open_ids = {
+            row.position_id
+            for row in self._effect_store.read_shadow_account().open_positions
+        }
+        every_open_has_valid_stop = open_ids.issubset(protected_ids) and all(
+            self._stop_price(p) is not None for p in positions_after
+        )
+        state_parity = debt_after == 0 and every_open_has_valid_stop
+        return ReconcileReport(
+            unknown_order_count=unknown_unresolved,
+            protection_debt_quantity=debt_after,
+            baseline_ready=True,
+            state_parity=state_parity,
+        )
+
+    def _protection_complete(self, position: OpenProtectedPosition) -> bool:
+        """The F6-redefined completeness criterion (reused from ``_rearm``): debt covered AND a STOP.
+
+        ``debt_covered`` = the aggregated ENTRY+ADD protection credit covers the current open (the
+        SAME formula ``_rearm`` uses); ``has_valid_stop`` = an active non-terminal close_position STOP
+        with a price exists (``_stop_price`` is not None). Both must hold for a position to be skipped
+        by the boot re-arm sweep — an orphaned-ADD debt (protected < open) OR a missing STOP re-arms.
+        """
+        debt_covered = (
+            position.protected_quantity + _QTY_TOLERANCE >= position.open_quantity
+        )
+        has_valid_stop = self._stop_price(position) is not None
+        return debt_covered and has_valid_stop
+
+    def _boot_rearm(
+        self, position: OpenProtectedPosition, lease: OwnerLease, now: datetime
+    ) -> None:
+        """Re-arm the recorded protective stop for one incomplete position via the manage-tick path.
+
+        Sources the stop from the position's OWN most-protective active STOP (``_stop_price``) — a
+        RESTORATION of recorded protection, never a new tighten — so it is exempt from the loss-side
+        gate (``enforce_loss_side=False``; ``mark`` is then unused, ``average_entry_price`` passed as
+        a valid placeholder). ``_arm_stop`` arms one close_position STOP per funded parent (ENTRY +
+        each filled/orphaned ADD, from ``read_position_funded_orders``) crediting min(remaining,
+        parent_filled), driving the blended debt to 0; ``_supersede`` with ``STOP_LEG_ONLY`` then
+        cancels the superseded old STOP legs (excluding the just-armed) while PRESERVING the TP leg —
+        the IDENTICAL scope + sequence the manage tick's REARM directive uses (``_assemble_rearm``;
+        no dualization). A position with NO stop source (fully orphaned) cannot be re-armed and is
+        left with debt > 0 (fail-closed: the boot stays not-ready). Crash-idempotent: the boot key is
+        stable per (position, version, stop), so a re-boot before promotion re-derives the SAME
+        stop_coid -> ``_arm_one_stop`` no-ops (no double-arm).
+        """
+        stop_price = self._stop_price(position)
+        if stop_price is None:
+            return  # no recorded stop to restore (fully orphaned) — cannot re-arm at boot
+        key = self._boot_rearm_key(position, stop_price)
+        rearm_coids = self._arm_stop(
+            key,
+            position,
+            stop_price,
+            position.open_quantity,
+            position.average_entry_price,  # mark unused (enforce_loss_side=False)
+            lease,
+            now,
+            enforce_loss_side=False,
+        )
+        if not rearm_coids:
+            return
+        # STOP_LEG_ONLY — cancel only the superseded old STOPs, preserve the TP leg (the SAME scope
+        # ``_assemble_rearm``'s RearmDirective carries; ALL_PROTECTIVE_LEGS would drop the TP).
+        self._supersede(
+            position, SupersedeScope.STOP_LEG_ONLY, key, lease, now, rearm_coids
+        )
+
+    @staticmethod
+    def _boot_rearm_key(position: OpenProtectedPosition, stop_price: float) -> str:
+        """A crash-idempotent boot re-arm idempotency key, stable per (position, version, stop).
+
+        Distinct namespace (``boot-rearm:``) from the manage tick's frame-derived key so a boot
+        re-arm and a manage re-arm never collide in coid space. ``position_version`` (a durable
+        mutation counter advanced by every fill, unchanged by a protective arm) + the stop price make
+        a re-boot BEFORE any fill reproduce the SAME key (idempotent no-op), while a genuinely new
+        re-arm need (advanced version or moved stop) yields a fresh key — the same granularity the
+        manage tick's own idempotency key uses.
+        """
+        stop_tag = hashlib.sha256(f"{stop_price:.10f}".encode()).hexdigest()[:12]
+        return (
+            f"boot-rearm:{ManageExecutionPipeline._position_id(position)}"
+            f":v{position.position_version}:{stop_tag}"
+        )
 
     # -- 08 ADD lane (42i-g: 06 re-approval -> 07 submit -> shadow fill -> ADD-parented re-arm) ----
 

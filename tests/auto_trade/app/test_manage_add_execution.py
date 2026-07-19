@@ -344,11 +344,13 @@ def test_blended_rearm_arms_one_stop_per_parent_no_crash(tmp_path) -> None:
     plan = _hold_plan(after)
     # mark 64000 is above the target 63000 (a valid loss-side tighten for a LONG).
     armed = pipeline._arm_stop(
-        plan, after, 63000.0, after.open_quantity, _ADD_MARK, _lease(assembled), _ADD_NOW
+        plan.decision.idempotency_key, after, 63000.0, after.open_quantity, _ADD_MARK,
+        _lease(assembled), _ADD_NOW,
     )
     assert len(armed) == 2  # one stop per funded parent (entry + ADD)
     pipeline._supersede(
-        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, _lease(assembled), _ADD_NOW, armed
+        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key,
+        _lease(assembled), _ADD_NOW, armed,
     )
     # The tighter blended bracket now credits the whole blend at 63000 (debt still 0, no crash).
     reread = assembled.effect_store.read_open_protective_positions()[0]
@@ -386,11 +388,13 @@ def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
     # A profit-level mark (65000) above the tightened target — a valid loss-side profit-lock; the
     # S2 defense-in-depth guard passes (target < mark) while the stale fill-based check is skipped.
     armed = pipeline._arm_stop(
-        plan, after, tightened, after.open_quantity, 65000.0, _lease(assembled), _ADD_NOW
+        plan.decision.idempotency_key, after, tightened, after.open_quantity, 65000.0,
+        _lease(assembled), _ADD_NOW,
     )
     assert len(armed) == 2  # both parents re-armed at the tighter level (no loss-side raise)
     pipeline._supersede(
-        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, _lease(assembled), _ADD_NOW, armed
+        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key,
+        _lease(assembled), _ADD_NOW, armed,
     )
     reread = assembled.effect_store.read_open_protective_positions()[0]
     assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
@@ -582,11 +586,14 @@ def test_recovery_rearm_exempt_from_loss_side_gate_and_exit_closes(tmp_path) -> 
     # mark 61500 has ALREADY crossed below the recorded stop 62000 (a self-firing level for a NEW
     # tighten) — a recovery restores it regardless.
     armed = pipeline._arm_stop(
-        plan, after, 62000.0, after.open_quantity, 61500.0, lease, _ADD_NOW,
-        enforce_loss_side=False,
+        plan.decision.idempotency_key, after, 62000.0, after.open_quantity, 61500.0, lease,
+        _ADD_NOW, enforce_loss_side=False,
     )
     assert len(armed) == 2  # recovery arms both funded parents despite mark <= stop
-    pipeline._supersede(after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    pipeline._supersede(
+        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key, lease,
+        _ADD_NOW, armed,
+    )
     assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
 
     # The restored stops (at 62000) trigger through the standard exit-lane sim on a crossing candle.
@@ -613,7 +620,7 @@ def test_new_tighten_gate_blocks_a_gain_side_stop(tmp_path) -> None:
     after = assembled.effect_store.read_open_protective_positions()[0]
     # stop 66000 is ABOVE the mark 64000 for a LONG (gain side -> would fire immediately).
     blocked = pipeline._arm_stop(
-        _hold_plan(after), after, 66000.0, after.open_quantity, 64000.0,
+        _hold_plan(after).decision.idempotency_key, after, 66000.0, after.open_quantity, 64000.0,
         _lease(assembled), _ADD_NOW, enforce_loss_side=True,
     )
     assert blocked == frozenset()
@@ -897,7 +904,9 @@ def test_arm_residual_stop_grafts_breakeven_when_more_protective(tmp_path) -> No
     lease = _lease(assembled)
     armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=63000.0)
     assert armed
-    pipeline._supersede(pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    pipeline._supersede(
+        pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key, lease, _ADD_NOW, armed
+    )
     reread = assembled.effect_store.read_open_protective_positions()[0]
     new_stops = [
         leg for leg in reread.protective_legs
@@ -917,7 +926,9 @@ def test_arm_residual_stop_graft_never_loosens_the_recorded_stop(tmp_path) -> No
     lease = _lease(assembled)
     armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=61000.0)
     assert armed
-    pipeline._supersede(pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    pipeline._supersede(
+        pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key, lease, _ADD_NOW, armed
+    )
     reread = assembled.effect_store.read_open_protective_positions()[0]
     new_stops = [
         leg for leg in reread.protective_legs
@@ -936,7 +947,9 @@ def test_arm_residual_stop_without_graft_uses_the_recorded_stop(tmp_path) -> Non
     lease = _lease(assembled)
     armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=None)
     assert armed
-    pipeline._supersede(pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    pipeline._supersede(
+        pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key, lease, _ADD_NOW, armed
+    )
     reread = assembled.effect_store.read_open_protective_positions()[0]
     new_stops = [
         leg for leg in reread.protective_legs

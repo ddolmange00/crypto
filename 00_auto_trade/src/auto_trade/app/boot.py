@@ -17,31 +17,36 @@ stubs:
     strategy absent from the discovered arsenal fails boot). This is the 00<->infra boundary
     check the composition id-set feeds (plan Task 4.6); the full infra startup step-2
     coordinator is deferred.
-  * ``reconcile``          — a minimal clean-DB verification (the full I5 10-step order/position
-    reconcile is deferred, see below). On a clean durable state (no open shadow positions) it
-    clears an UNINITIALIZED kill on a *fresh* authority so a first clean boot can arm entries,
-    and returns ``ReconcileReport.ready()``. Any open position leaves the kill untouched and
-    returns a not-ready report so the runtime starts DEGRADED (protective-only) until the real
-    reconcile slice lands. A durable kill from a prior run (a real breach reason, not the
-    fresh-init marker) is always preserved — the kill/recovery tick owns its release.
+  * ``reconcile``          — the I5 startup reconcile. On a clean durable state (no open shadow
+    positions) it clears an UNINITIALIZED kill on a *fresh* authority so a first clean boot can arm
+    entries and returns ``ReconcileReport.ready()`` (byte-identical to the pre-I5 clean path). On a
+    RESTART carrying open positions it delegates to the wired ``BootProtectionReconcilerPort`` (the
+    manage lane) to re-derive the durable baseline — UNKNOWN-order terminalization, per-position
+    protection re-arm through the manage tick's OWN re-arm path (no dualization), and shadow-account
+    snapshot coherence — then returns ready ONLY when every open position is fully protected; any
+    shortfall (residual debt, an un-re-armable orphan, an unresolved UNKNOWN order) stays not-ready
+    so the runtime starts DEGRADED (protective-only). A durable kill from a prior run (a real breach
+    reason, not the fresh-init marker) is always preserved — the kill/recovery tick owns its release.
 
 Safety: this module never places an order, never signs, and only ever TRIPS/CLEARS the kill
-authority through its own atomic store operations (never bypassing it).
+authority through its own atomic store operations (never bypassing it). The protection re-arm the
+reconcile delegates is a risk-REDUCING protective placement (a close_position STOP), never an entry.
 
-I5 deferral: the full boot reconcile (UNKNOWN-order terminalization, broker-snapshot
-freshness/sequence checks, per-position protection re-arm before allowing new risk) is the
-10-infra I5 slice. This concrete verifies only that the durable store opens clean; it fails
-CLOSED (DEGRADED) on any non-clean durable state rather than asserting a baseline it has not
-actually re-derived.
+I5 root cause this fixes: the prior deferral returned not-ready for ANY open position, pinning
+``RuntimeTicks._boot_ready`` False forever, so ``health.ready`` (which needs ``reconcile_complete``)
+could never become True and a ``recovery:`` kill tripped in the initial protection-debt window
+could never clear (protective-only stall). The reconcile now PROVES the baseline instead of
+asserting it, so a genuinely-protected restart reaches RUNNING; a store fault raises and boot fails
+CLOSED (FAILED) upstream rather than asserting a baseline it never re-derived.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Callable, Optional
 
-from auto_trade.app.ports import ReconcileReport
+from auto_trade.app.ports import BootProtectionReconcilerPort, ReconcileReport
 from auto_trade.app.types import RuntimePhase
 from auto_trade.app.venue_bracket import config_bracket_version
 from auto_trade.infra.config import RuntimeConfig
@@ -111,6 +116,7 @@ class AppBoot:
         ownership_store: SqliteOwnershipStore,
         process_lock_path: str,
         owner_id: str,
+        protection_reconciler: Optional[BootProtectionReconcilerPort] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         if not owner_id.strip():
@@ -121,6 +127,10 @@ class AppBoot:
         self._ownership_store = ownership_store
         self._process_lock_path = process_lock_path
         self._owner_id = owner_id.strip()
+        # I5 protection re-derivation (bootstrap wires the manage lane; None in a unit AppBoot).
+        # Absent -> a restart with open positions fails closed to protective-only exactly as the
+        # pre-I5 deferred path did (never asserting an un-re-derived baseline).
+        self._protection_reconciler = protection_reconciler
         self._clock = clock
         self._authority_was_fresh = False
 
@@ -180,13 +190,30 @@ class AppBoot:
 
     async def reconcile(self) -> ReconcileReport:
         account = self._effect_store.read_shadow_account()
-        if account.open_positions:
-            # Non-clean durable state: the full I5 reconcile is deferred, so fail closed to
-            # a not-ready report (runtime -> DEGRADED, protective-only) rather than assert a
-            # baseline this minimal check never re-derived. The durable kill is left as-is.
+        if not account.open_positions:
+            # Clean durable state (no open positions): unchanged from the pre-I5 path (byte-identical
+            # on a clean DB). On a genuine first boot clear the UNINITIALIZED kill so entries can arm
+            # — a still-breaching metric condition (none on a clean seed account) would be re-tripped
+            # by the very next kill tick (run_kill_producers order contract). A durable kill from a
+            # prior run is NOT fresh, so it is never cleared here.
+            if self._authority_was_fresh:
+                self._authority.clear()
+            return ReconcileReport.ready()
+
+        # Open positions on a restart: run the full I5 reconcile (UNKNOWN-order terminalization +
+        # per-position protection re-arm + snapshot coherence) so a genuinely-protected restart is no
+        # longer forced to DEGRADED forever (the protective-only stall this slice fixes). The re-arm
+        # reuses the manage tick's own path (no dualization); the durable kill is never touched here.
+        # Scope: this is a BOOT-TIME judgment only. Runtime-during phase PROMOTION (e.g. a DEGRADED
+        # runtime auto-promoting to RUNNING once its open positions all close, or protection is later
+        # restored by the manage tick) is a SEPARATE concern out of this slice's scope — the phase is
+        # decided once here at start (existing RuntimeController structure preserved).
+        if self._protection_reconciler is None:
+            # No reconciler wired (a unit AppBoot without the manage lane): fail closed to protective-
+            # only, exactly as the pre-I5 deferred path did — never assert an un-re-derived baseline.
             logger.warning(
-                "boot reconcile found %d open shadow positions; starting protective-only "
-                "(full reconcile is the deferred I5 slice)",
+                "boot reconcile found %d open shadow positions but no protection reconciler; "
+                "starting protective-only (fail-closed)",
                 len(account.open_positions),
             )
             return ReconcileReport(
@@ -195,13 +222,26 @@ class AppBoot:
                 baseline_ready=False,
                 state_parity=False,
             )
-        if self._authority_was_fresh:
-            # First clean boot: clear the UNINITIALIZED kill so entries can arm. A still-
-            # breaching metric condition (there is none on a clean seed account) would be
-            # re-tripped by the very next kill tick (run_kill_producers order contract). A
-            # durable kill from a prior run is NOT fresh, so it is never cleared here.
-            self._authority.clear()
-        return ReconcileReport.ready()
+
+        report = self._protection_reconciler.reconcile_boot_protection(self._clock())
+        if report.ready_for_new_entries:
+            if self._authority_was_fresh:
+                # A fresh authority with open positions is practically unreachable (positions are
+                # created only after the authority row exists), but if the reconcile proves full
+                # protection the UNINITIALIZED marker is cleared exactly as on a clean first boot. A
+                # non-fresh restart is NOT cleared: a prior clear authority stays clear (entries
+                # resume), a real durable kill stays killed (정책3 — the kill/recovery tick owns it).
+                self._authority.clear()
+        else:
+            logger.warning(
+                "boot reconcile: %d open shadow positions not fully protected after re-arm; "
+                "starting protective-only (debt=%.8f unknown=%d parity=%s)",
+                len(account.open_positions),
+                report.protection_debt_quantity,
+                report.unknown_order_count,
+                report.state_parity,
+            )
+        return report
 
     async def publish_health(self, phase: RuntimePhase) -> None:
         logger.info("runtime phase -> %s", phase.value)

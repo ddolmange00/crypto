@@ -41,6 +41,17 @@ class ReconcileReport:
         )
 
 
+class BootProtectionReconcilerPort(Protocol):
+    """The I5 protection re-arm the boot reconcile delegates (implemented by the manage lane).
+
+    Kept a narrow port so :class:`~auto_trade.app.boot.AppBoot` depends on ONE method — the
+    per-position protection re-derivation — not the full manage pipeline, and the actual re-arm
+    mechanics live ONCE in ``ManageExecutionPipeline`` (no dualization with the manage tick).
+    """
+
+    def reconcile_boot_protection(self, now: datetime) -> "ReconcileReport": ...
+
+
 class LeasePort(Protocol):
     async def release(self) -> None: ...
 
