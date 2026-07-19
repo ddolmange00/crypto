@@ -22,6 +22,12 @@ class RecoveryState(str, Enum):
 class RecoveryAction(str, Enum):
     ALLOW_NEW = "allow_new"
     HALT_NEW = "halt_new"
+    # ACCOUNT-DEGRADATION lane: cancel EVERY risk-increasing resting order in BULK when effect-truth is
+    # unknown / a protection debt exists (a system-health judgment over the whole account). This is
+    # DISJOINT from the per-position manage-grid ``ManageAction.CANCEL_RESTING`` (42j-b), which retires
+    # ONE planned add rung when THAT position's thesis is invalidated (a scenario-store leg CAS). Two
+    # complementary axes — account-degradation bulk vs per-position thesis judgment — NOT a dualized
+    # SSOT: recovery gates the account, the manage grid retires a specific rung.
     CANCEL_RISK_INCREASING_RESTING = "cancel_risk_increasing_resting"
     MAINTAIN_PROTECTION = "maintain_protection"
     RECONCILE = "reconcile"

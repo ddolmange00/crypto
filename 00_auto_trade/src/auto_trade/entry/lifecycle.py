@@ -125,6 +125,15 @@ _INVALIDATABLE = {
     LegState.WORKING,
     LegState.PARTIALLY_FILLED,
     LegState.CANCEL_PENDING,
+    # CANCELLED is a RE-OPENABLE terminal for a planned add rung (a zero-fill clean-cancel leaves the
+    # rung re-available for a fresh add — manage_execution ``_ADD_LEG_REOPEN_STATES``). INVALIDATED is
+    # the permanent-death of exactly such a re-openable state, so the 42j-b CANCEL_RESTING retirement
+    # (thesis invalidated -> retire the planned rung) must be able to move CANCELLED -> INVALIDATED.
+    # Blast radius is retirement-only: the entry watcher emits INVALIDATED solely for legs it is
+    # actively watching ({WAITING, APPROACHING, ARMED} — watcher.py), never a CANCELLED leg, so the
+    # entry lane's behavior is unchanged; this only unlocks the manage-lane retirement (grok REFUTE
+    # batch-2 S2-1). CANCELLED retains its LATE_FILL -> PROTECTIVE_RECONCILE path (_LATE_FILL_STATES).
+    LegState.CANCELLED,
 }
 _LATE_FILL_STATES = {
     LegState.RISK_DENIED,

@@ -880,3 +880,66 @@ def _stop_candle(symbol, *, low):
             MarketRegime.RANGE, frozenset(), ("add-stop",), BASE, 1
         ),
     )
+
+
+# ============================ 42j-a — TP1∩BE residual graft (real-path) ============================
+
+
+def test_arm_residual_stop_grafts_breakeven_when_more_protective(tmp_path) -> None:
+    # grok REFUTE batch-2 S2-3 (real-path integration): a ReduceDirective's residual_stop_price (a BE
+    # graft) is planted at the actual re-armed residual STOP when it is MORE protective than the
+    # recorded bracket stop (62000). graft 63000 (below mark 64000 = loss side, above 62000 = tighter)
+    # -> the re-armed STOP sits at 63000. Proves the graft flows through _arm_residual_stop end to end.
+    assembled, _i, _c, _ep = _open_bracketed_position(tmp_path)
+    pos = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    plan = _hold_plan(pos)
+    lease = _lease(assembled)
+    armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=63000.0)
+    assert armed
+    pipeline._supersede(pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    reread = assembled.effect_store.read_open_protective_positions()[0]
+    new_stops = [
+        leg for leg in reread.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert new_stops and all(leg.stop_price == pytest.approx(63000.0) for leg in new_stops)
+
+
+def test_arm_residual_stop_graft_never_loosens_the_recorded_stop(tmp_path) -> None:
+    # The graft can only RATCHET, never retreat: a graft (61000) LOOSER than the recorded stop (62000)
+    # is ignored — the residual is re-armed at the tighter recorded 62000 (no-retreat, both directions
+    # locked in test_service_cancel_resting.py::test_more_protective_stop_never_retreats).
+    assembled, _i, _c, _ep = _open_bracketed_position(tmp_path)
+    pos = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    plan = _hold_plan(pos)
+    lease = _lease(assembled)
+    armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=61000.0)
+    assert armed
+    pipeline._supersede(pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    reread = assembled.effect_store.read_open_protective_positions()[0]
+    new_stops = [
+        leg for leg in reread.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert new_stops and all(leg.stop_price == pytest.approx(62000.0) for leg in new_stops)
+
+
+def test_arm_residual_stop_without_graft_uses_the_recorded_stop(tmp_path) -> None:
+    # graft None (no BREAKEVEN_EARNED co-fire) -> pre-carve-out behavior: residual re-armed at the
+    # recorded 62000 only. Byte-identical to the path before the 42j-a graft.
+    assembled, _i, _c, _ep = _open_bracketed_position(tmp_path)
+    pos = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    plan = _hold_plan(pos)
+    lease = _lease(assembled)
+    armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=None)
+    assert armed
+    pipeline._supersede(pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    reread = assembled.effect_store.read_open_protective_positions()[0]
+    new_stops = [
+        leg for leg in reread.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert new_stops and all(leg.stop_price == pytest.approx(62000.0) for leg in new_stops)

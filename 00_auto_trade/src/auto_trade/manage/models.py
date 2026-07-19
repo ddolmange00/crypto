@@ -35,16 +35,22 @@ class Situation(str, Enum):
     PYRAMID_PROOF_READY = "pyramid_proof_ready"
     SECONDARY_SIGNAL_SUPPORTS = "secondary_signal_supports"
     NO_MATERIAL_CHANGE = "no_material_change"
+    # 42j-b (MF6 CANCEL_RESTING axis): a planned add rung is invalidated while the
+    # thesis is compromised (Goal §3 #22 — the 21-lattice is a floor, MF6 extends it).
+    SCALE_IN_INVALIDATED = "scale_in_invalidated"
 
 
 class ManageAction(str, Enum):
     """Atomic management actions, ranked by :data:`ACTION_RISK_ORDER`.
 
-    ``CANCEL_RESTING`` is intentionally an orphan for now: it is not the default
-    action of any of the Goal 3 21-situation table entries, so no policy in
-    :mod:`auto_trade.manage.priority` produces it yet. It stays declared (and
-    ranked) as the seam that 42j (MF6 resting-order conflict pair) will consume
-    once resting-leg invalidation is wired.
+    ``CANCEL_RESTING`` is produced (42j-b) by the ``SCALE_IN_INVALIDATED`` situation:
+    an unconsumed planned add rung whose thesis was invalidated this tick. Because that
+    trigger ALWAYS co-fires a higher-ranked exit (STRUCTURAL / DISQUALIFIER / EXPIRED /
+    REVERSAL), CANCEL_RESTING is never the *main* elected action — the resolver elects the
+    exit and CANCEL_RESTING rides a **companion lane** (:func:`service._assemble_cancel_resting_directive`)
+    that retires the planned rung durably (a scenario-store leg CAS to INVALIDATED — NOT a
+    physical order cancel; the 08 lane has no resting physical order). On a full-flatten tick
+    the scenario reap retires the rung, so the companion does not fire (no double processing).
     """
 
     FULL_EXIT = "full_exit"

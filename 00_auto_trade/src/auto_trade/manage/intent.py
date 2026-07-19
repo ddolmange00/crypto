@@ -34,8 +34,16 @@ order-submission path — so the manage layer stays free of any execution surfac
   2. 42h claims with a residual-quantity bound and re-confirms the open position before placing
      the reduce/flatten; a snapshot drift where the sized quantity exceeds the fresh fill is
      rejected (execute build_reduce_order) and retried.
-  3. ``CANCEL_RESTING`` (MF6 resting-order conflict) is the remaining unbuilt seam — its third
-     assembler is 42j, not this slice.
+  3. ``CANCEL_RESTING`` (MF6 resting-order conflict) is now built (42j-b): :func:`build_cancel_resting_directive`
+     assembles a :class:`CancelRestingDirective`, a DECLARATIVE planned-rung-retirement payload — NOT a
+     physical order cancel (the 08 lane holds no resting physical order; the planned add rung lives only in
+     the scenario store). The app-layer tick lands it as a durable scenario-store leg CAS to INVALIDATED
+     so a future LADDER can never re-arm the rung. It is disjoint from
+     :data:`auto_trade.infra.recovery.RecoveryAction.CANCEL_RISK_INCREASING_RESTING`: that is an
+     ACCOUNT-degradation lane (cancels every risk-increasing resting order in bulk when effect-truth is
+     unknown / protection debt exists), whereas this manage-grid CANCEL_RESTING is a PER-POSITION
+     thesis-invalidation judgment that retires ONE planned rung — complementary triggers/scopes, not a
+     dualized SSOT.
 
 Digest note: the canonical payload hasher below is re-implemented (not imported from
 ``entry/idempotency.py``) on purpose — importing it would add a manage(08) -> entry(05)
@@ -429,13 +437,29 @@ def _validate_directive(approval: ManagementApproval, supersede: BracketSupersed
 
 @dataclass(frozen=True)
 class ReduceDirective:
-    """A partial risk-reducing exit approval bound to its bracket reconciliation (co-mandated)."""
+    """A partial risk-reducing exit approval bound to its bracket reconciliation (co-mandated).
+
+    ``residual_stop_price`` (42j-a TP1∩BE carve-out) is an OPTIONAL protective stop the app should
+    consider when re-arming the residual bracket after the partial: when TP1_REACHED (PARTIAL_EXIT,
+    elected) co-fires with BREAKEVEN_EARNED (TIGHTEN_STOP, suppressed), the residual should be re-armed
+    at the MORE-PROTECTIVE of {recorded bracket stop, this BE candidate} — banking the partial AND
+    ratcheting the runner stop to breakeven on ONE tick (removing the 1-tick protection lag). ``None``
+    (the default) keeps the pre-carve-out behavior (residual re-armed at the recorded stop only).
+    """
 
     approval: ManagementApproval
     supersede: BracketSupersede
+    residual_stop_price: Optional[float] = None
 
     def __post_init__(self) -> None:
         _validate_directive(self.approval, self.supersede)
+        if self.residual_stop_price is not None and (
+            isinstance(self.residual_stop_price, bool)
+            or not isinstance(self.residual_stop_price, (int, float))
+            or not math.isfinite(self.residual_stop_price)
+            or self.residual_stop_price <= 0
+        ):
+            raise ValueError("residual_stop_price must be finite and positive")
 
 
 @dataclass(frozen=True)
@@ -530,6 +554,13 @@ def build_reduce_directive(
     residual is a full close and must take the FULL_EXIT/flatten path) and supersedes every
     protective leg so the residual bracket is re-armed to match. Raises on a non-RISK_REDUCE
     route or any action other than PARTIAL_EXIT.
+
+    TP1∩BE carve-out (42j-a): a PARTIAL_EXIT geometry may ALSO carry a ``stop_price`` — the entry-price
+    breakeven candidate (``breakeven_stop`` = entry, no fee buffer) the service computes when
+    BREAKEVEN_EARNED co-fires (suppressed). It is passed
+    through as ``ReduceDirective.residual_stop_price`` (the exit ``quantity`` still derives from
+    ``exit_fraction`` only), so the app re-arms the residual at the more-protective of it and the
+    recorded stop. Its finiteness/positivity are validated by ``ProposedGeometry`` upstream.
     """
     _require_route(decision, DownstreamRoute.RISK_REDUCE)
     if decision.action is not ManageAction.PARTIAL_EXIT:
@@ -566,7 +597,11 @@ def build_reduce_directive(
         full_close=False,
         scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
     )
-    return ReduceDirective(approval=approval, supersede=supersede)
+    return ReduceDirective(
+        approval=approval,
+        supersede=supersede,
+        residual_stop_price=geometry.stop_price,
+    )
 
 
 def _assemble_flatten(
@@ -776,6 +811,73 @@ def build_protect_or_exit_directive(
     return DirectiveOutcome(flatten, REASON_ACCEPTED)
 
 
+# ===================== CANCEL_RESTING lane (RISK_REDUCE, MF6) =================
+
+
+@dataclass(frozen=True)
+class CancelRestingDirective:
+    """Declarative planned-rung retirement — a CANCEL_RESTING decision's downstream payload (42j-b).
+
+    NOT a physical order cancel and NOT a :class:`ManagementApproval`: the 08 lane holds no resting
+    physical order for a planned add rung — the rung lives only as a scenario-store ``LegRole.ADD``
+    leg. This directive names WHICH rung to retire (``scenario_id`` + ``planned_add_leg_id``); the
+    app-layer tick lands it as a durable scenario-store leg CAS to INVALIDATED so a future LADDER can
+    never re-arm the rung. It carries the decision provenance (``decision_id`` / ``idempotency_key``)
+    for the journal, but no quantity, price, or order — the retirement is a state transition only.
+
+    Distinct from :data:`auto_trade.infra.recovery.RecoveryAction.CANCEL_RISK_INCREASING_RESTING`
+    (an account-degradation bulk cancel): this is a per-position thesis-invalidation judgment for one
+    planned rung — complementary triggers/scopes, not a dualized SSOT.
+    """
+
+    scenario_id: str
+    planned_add_leg_id: str
+    position_id: str
+    decision_id: str
+    idempotency_key: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "scenario_id",
+            "planned_add_leg_id",
+            "position_id",
+            "decision_id",
+            "idempotency_key",
+            "reason",
+        ):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+
+
+def build_cancel_resting_directive(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    planned_add_leg_id: str,
+    reason: str,
+) -> CancelRestingDirective:
+    """Assemble the planned-rung retirement directive for a CANCEL_RESTING decision (42j-b).
+
+    Raises on a non-RISK_REDUCE route, a non-CANCEL_RESTING action, or an empty
+    ``planned_add_leg_id``. The scenario/position identity is read from the frame's position snapshot
+    (the retirement targets that position's scenario). The directive is quantity-/price-free — the
+    app lands it as a durable scenario-store leg CAS, never an order.
+    """
+    _require_route(decision, DownstreamRoute.RISK_REDUCE)
+    if decision.action is not ManageAction.CANCEL_RESTING:
+        raise ValueError("build_cancel_resting_directive handles CANCEL_RESTING only")
+    planned_add_leg_id = _text(planned_add_leg_id, "planned_add_leg_id")
+    position = frame.position
+    return CancelRestingDirective(
+        scenario_id=position.scenario_id,
+        planned_add_leg_id=planned_add_leg_id,
+        position_id=position.position_id,
+        decision_id=decision.decision_id,
+        idempotency_key=decision.idempotency_key,
+        reason=reason,
+    )
+
+
 __all__ = [
     "DUST_RESIDUAL_FRACTION",
     "REASON_ACCEPTED",
@@ -784,6 +886,7 @@ __all__ = [
     "REASON_NO_STOP_SOURCE",
     "REASON_STALE_VERSION",
     "BracketSupersede",
+    "CancelRestingDirective",
     "DirectiveOutcome",
     "FlattenDirective",
     "ManageIntent",
@@ -793,6 +896,7 @@ __all__ = [
     "SupersedeScope",
     "TightenDirective",
     "build_add_intent",
+    "build_cancel_resting_directive",
     "canonical_add_intent_payload",
     "manage_intent_payload_digest",
     "build_flatten_directive",

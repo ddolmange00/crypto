@@ -9,6 +9,7 @@ from auto_trade.execute.models import ManagementApproval, OrderAction
 from auto_trade.manage import intent as intent_mod
 from auto_trade.manage.intent import (
     BracketSupersede,
+    CancelRestingDirective,
     DirectiveOutcome,
     FlattenDirective,
     ManageIntent,
@@ -17,13 +18,19 @@ from auto_trade.manage.intent import (
     SupersedeScope,
     TightenDirective,
     build_add_intent,
+    build_cancel_resting_directive,
     build_flatten_directive,
     build_protect_or_exit_directive,
     build_rearm_directive,
     build_reduce_directive,
     build_tighten_directive,
 )
-from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
+from auto_trade.manage.models import (
+    ManageAction,
+    ProposedGeometry,
+    Situation,
+    SituationFact,
+)
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import resolve_manage_action
 from auto_trade.scenario.edge import CellKey
@@ -641,3 +648,61 @@ def test_partial_supersede_requires_positive_residual():
             full_close=False,
             scope=SupersedeScope.STOP_LEG_ONLY,
         )
+
+
+# =========================== CANCEL_RESTING lane (42j-b) ======================
+
+
+def test_build_cancel_resting_directive_from_a_scale_in_decision():
+    decision = _decision(Situation.SCALE_IN_INVALIDATED)
+    assert decision.action is ManageAction.CANCEL_RESTING
+    directive = build_cancel_resting_directive(
+        decision, _frame(_position()), planned_add_leg_id="add-leg-2", reason="cancel_resting_assembled"
+    )
+    assert isinstance(directive, CancelRestingDirective)
+    assert directive.planned_add_leg_id == "add-leg-2"
+    assert directive.scenario_id == "scenario-1"
+    assert directive.position_id == "position-1"
+    assert directive.decision_id == decision.decision_id
+    assert directive.idempotency_key == decision.idempotency_key
+
+
+def test_build_cancel_resting_rejects_a_non_cancel_action():
+    decision = _decision(Situation.TP1_REACHED)  # PARTIAL_EXIT, not CANCEL_RESTING
+    with pytest.raises(ValueError):
+        build_cancel_resting_directive(
+            decision, _frame(_position()), planned_add_leg_id="add-leg-2", reason="r"
+        )
+
+
+def test_build_cancel_resting_rejects_an_empty_leg_id():
+    decision = _decision(Situation.SCALE_IN_INVALIDATED)
+    with pytest.raises(ValueError):
+        build_cancel_resting_directive(
+            decision, _frame(_position()), planned_add_leg_id="   ", reason="r"
+        )
+
+
+# =========================== TP1∩BE residual graft (42j-a) ====================
+
+
+def test_reduce_directive_carries_the_residual_stop_graft():
+    decision = _decision(
+        Situation.TP1_REACHED,
+        geometry=ProposedGeometry(exit_fraction=0.5, stop_price=100.0),
+    )
+    directive = build_reduce_directive(
+        decision, _frame(_position(open_quantity=2.0)), issued_at=NOW, ttl_sec=60
+    )
+    assert isinstance(directive, ReduceDirective)
+    assert directive.residual_stop_price == 100.0
+
+
+def test_reduce_directive_residual_stop_is_optional():
+    decision = _decision(
+        Situation.TP1_REACHED, geometry=ProposedGeometry(exit_fraction=0.5)
+    )
+    directive = build_reduce_directive(
+        decision, _frame(_position(open_quantity=2.0)), issued_at=NOW, ttl_sec=60
+    )
+    assert directive.residual_stop_price is None

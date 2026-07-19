@@ -91,7 +91,12 @@ from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
-from auto_trade.entry.lifecycle import LegState
+from auto_trade.entry.lifecycle import (
+    EntryEvent,
+    EntryEventType,
+    LegState,
+    reduce_leg,
+)
 from auto_trade.manage.adds import AddConfig, PlannedAddLeg
 from auto_trade.manage.conviction import (
     ConvictionGroup,
@@ -102,6 +107,7 @@ from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
 from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 from auto_trade.manage.intent import (
+    CancelRestingDirective,
     FlattenDirective,
     ManageIntent,
     ReduceDirective,
@@ -111,7 +117,7 @@ from auto_trade.manage.intent import (
 from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.service import ManageTickPlan, run_manage_tick
+from auto_trade.manage.service import ManageTickPlan, run_manage_tick, more_protective_stop
 from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.risk.management import (
     build_open_position_context,
@@ -666,6 +672,12 @@ class ManageExecutionPipeline:
         if plan.add_intent is not None:
             if self._execute_add(plan.add_intent, mark, lease, now):
                 outcome = replace(outcome, added=True)
+        # 42j-b COMPANION CANCEL_RESTING: retire the planned add rung durably when its thesis was
+        # invalidated this tick (the position is NOT being fully flattened — a flatten reaps the
+        # scenario). Orthogonal to the protective directive; never co-fires with an ADD (the <=P2 gate
+        # blocked add production). A no-op if the rung is already gone/retired (idempotent).
+        if plan.cancel_resting is not None:
+            self._execute_cancel_resting(plan.cancel_resting, now)
         return outcome
 
     def _favorable_r_pair(
@@ -761,8 +773,12 @@ class ManageExecutionPipeline:
             if result == "partial":
                 return _Outcome(partial=True)  # thin book — old bracket keeps protecting (F3)
             # Full partial: re-arm the residual STOP(s) FIRST (no unprotected window), then cancel the
-            # old legs — excluding the just-armed legs so a re-run never cancels its own re-arm.
-            rearm_coids = self._arm_residual_stop(plan, position, mark, lease, now)
+            # old legs — excluding the just-armed legs so a re-run never cancels its own re-arm. The
+            # directive's residual_stop_price (a BE graft when BREAKEVEN_EARNED co-fired, 42j-a) raises
+            # the residual stop to breakeven on this tick when it is more protective than the recorded.
+            rearm_coids = self._arm_residual_stop(
+                plan, position, mark, lease, now, graft_stop=directive.residual_stop_price
+            )
             if not rearm_coids:
                 # No stop source to re-arm the residual: leave the old bracket in place (it still
                 # protects the residual via F1) rather than strand it unprotected.
@@ -1013,6 +1029,68 @@ class ManageExecutionPipeline:
         if runtime is not None and runtime.state not in _ADD_LEG_REOPEN_STATES:
             return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
         return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
+
+    def _execute_cancel_resting(
+        self, directive: CancelRestingDirective, now: datetime
+    ) -> bool:
+        """Retire a planned add rung durably (42j-b) — a scenario-store leg CAS to INVALIDATED.
+
+        NOT a physical order cancel: the 08 lane holds no resting physical order for a planned add
+        rung; the rung lives only as a scenario-store ``LegRole.ADD`` leg. Transitioning it to
+        INVALIDATED moves it OUT of ``_ADD_LEG_REOPEN_STATES``, so ``_planned_add_leg`` returns None on
+        every future tick and a LADDER can never re-arm it (``이후 LADDER 미발화``). Idempotent and
+        crash-safe: a monotonic +1 CAS (a lost race re-reads next tick), a deterministic event id, and
+        an early return when the rung is already gone (reaped) or already out of the re-open states.
+        Retirement is legal from EVERY re-open state — WAITING/APPROACHING/ARMED AND CANCELLED (the
+        zero-fill clean-cancel re-open): CANCELLED was added to the lifecycle ``_INVALIDATABLE`` set so
+        the permanent-death transition of a re-openable rung succeeds (grok REFUTE batch-2 S2-1). The
+        remaining ``ValueError`` guard covers only a genuine illegal transition / time regress (a
+        fail-safe no-op retried next tick), never the CANCELLED case.
+        """
+        stored_leg = self._scenario_store.read_leg(
+            directive.scenario_id, directive.planned_add_leg_id
+        )
+        if stored_leg is None:
+            return False  # the rung's scenario row was already reaped — nothing to retire
+        runtime = stored_leg.runtime
+        if runtime.state not in _ADD_LEG_REOPEN_STATES:
+            return False  # already retired / consumed / in-flight — the rung is not re-available
+        event = EntryEvent(
+            event_id=(
+                f"scale-in-invalidated|{directive.idempotency_key}"
+                f"|{directive.planned_add_leg_id}"
+            ),
+            scenario_id=directive.scenario_id,
+            leg_id=directive.planned_add_leg_id,
+            kind=EntryEventType.INVALIDATED,
+            revision=runtime.revision + 1,
+            occurred_at=now,
+        )
+        try:
+            retired = reduce_leg(runtime, event)
+        except ValueError:
+            # Every re-open state (incl. CANCELLED) is now INVALIDATABLE, so this only fires on a
+            # genuine illegal transition / time regress — a fail-safe no-op retried next tick, never a
+            # crash of the per-position tick.
+            logger.info(
+                "manage cancel_resting skipped (illegal transition/time regress) scenario=%s leg=%s state=%s",
+                directive.scenario_id, directive.planned_add_leg_id, runtime.state.value,
+            )
+            return False
+        landed = self._scenario_store.apply_leg_event(
+            directive.scenario_id,
+            directive.planned_add_leg_id,
+            retired,
+            expected_revision=runtime.revision,
+        )
+        logger.info(
+            "manage cancel_resting %s scenario=%s leg=%s reason=%s",
+            "retired" if landed else "lost_cas",
+            directive.scenario_id,
+            directive.planned_add_leg_id,
+            directive.reason,
+        )
+        return landed
 
     @staticmethod
     def _add_cell_key(
@@ -1293,12 +1371,22 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        graft_stop: Optional[float] = None,
     ) -> frozenset[str]:
         # Re-arm the STOP(s) for the REAL residual (42f contract ①: the post-fill open, not the
         # snapshot). A close-position STOP closes whatever is open (F1), so the residual is
         # protected. The runner-TP re-arm is deferred (F8/42i) — the runner runs on the STOP.
         residual = self._current_open_quantity(position)
-        stop_price = self._stop_price(position)
+        # TP1∩BE carve-out (42j-a): when the plan's ReduceDirective carries a breakeven residual stop
+        # (BREAKEVEN_EARNED co-fired with the TP1 partial), re-arm the residual at the MORE-protective
+        # of {recorded bracket stop, that BE candidate} — so the partial banks AND the runner stop
+        # ratchets to breakeven on this SAME tick (no 1-tick protection lag). ``graft_stop`` None keeps
+        # the pre-carve-out behavior (the recorded stop only). ``more_protective_stop`` handles a None
+        # recorded stop (uses the graft) and picks the side-correct tighter level.
+        stop_price = more_protective_stop(
+            position.position_side, self._stop_price(position), graft_stop
+        )
         if residual <= 0 or stop_price is None:
             return frozenset()
         # The residual re-arm RESTORES the recorded protective stop for the post-reduce open — a

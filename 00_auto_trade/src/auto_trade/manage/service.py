@@ -86,10 +86,13 @@ from auto_trade.manage.flow_facts import (
 )
 from auto_trade.manage.intent import (
     REASON_ACCEPTED,
+    CancelRestingDirective,
+    FlattenDirective,
     ManageIntent,
     ManageProtectiveDirective,
     TightenDirective,
     build_add_intent,
+    build_cancel_resting_directive,
     build_flatten_directive,
     build_protect_or_exit_directive,
     build_rearm_directive,
@@ -104,6 +107,7 @@ from auto_trade.manage.models import (
     Priority,
     ProposedGeometry,
     Situation,
+    SituationFact,
 )
 from auto_trade.manage.payoff import (
     PayoffConfig,
@@ -131,6 +135,36 @@ REASON_HOLD = "hold"
 # (no survived-bar count for BREAKEVEN, no structural anchor for the trail, or no no-retreat gain):
 # a visible journaled skip, never a crash or a silent no-op.
 REASON_NO_STOP_CANDIDATE = "no_stop_candidate"
+# A companion CANCEL_RESTING (42j-b) was assembled beside the elected exit: a planned add rung is
+# retired durably because the thesis was invalidated this tick (the position is NOT being fully
+# flattened — a full flatten reaps the scenario, so no companion is produced there).
+REASON_CANCEL_RESTING_ASSEMBLED = "cancel_resting_assembled"
+
+# 42j-b CANCEL_RESTING trigger set: the P1/P2 thesis-invalidation facts that, when co-firing with an
+# unconsumed planned add rung, retire that rung (SCALE_IN_INVALIDATED). Every one of these out-ranks
+# CANCEL_RESTING in the lattice (P1 FULL_EXIT, or P2 FULL_EXIT/EXIT_ONLY), so SCALE_IN_INVALIDATED is
+# always suppressed and rides the companion lane — it never becomes the main elected action.
+#
+# INTENDED ASYMMETRY (lead policy, grok REFUTE batch-2 S2-2 — NOT a gap): only these four THESIS-DEATH
+# facts permanently retire a planned rung. A transient P2 such as ADVERSE_LIQUIDITY_SHIFT (a flow
+# deterioration that trims, not a thesis invalidation) is DELIBERATELY excluded: it already blocks a
+# fresh add at PRODUCTION time (adds.py ``blocking_fact_present``, the <=P2 gate), so the planned rung
+# is inactive while the adverse condition holds but is NOT permanently destroyed — permanently killing a
+# planned scale-in on a temporary flow wobble is over-reach. The two layers are complementary: transient
+# P2 = pause add production (reversible), thesis-death P2/P1 = retire the rung (permanent). LIQUIDATION /
+# KILL / DEBT are not here either — they flatten or protect the whole position, and a full flatten reaps
+# the rung via the scenario, so no per-rung retirement is needed.
+_SCALE_IN_INVALIDATION_TRIGGERS = frozenset(
+    {
+        Situation.STRUCTURAL_INVALIDATION,
+        Situation.THESIS_DISQUALIFIER_FIRED,
+        Situation.SCENARIO_EXPIRED,
+        Situation.REVERSAL_EVIDENCE,
+    }
+)
+# Full-flatten actions on whose election the scenario reap retires the rung, so NO companion
+# CANCEL_RESTING is produced (avoids double processing — item 4b).
+_FULL_FLATTEN_ACTIONS = frozenset({ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY})
 
 
 @dataclass(frozen=True)
@@ -172,6 +206,13 @@ class ManageTickPlan:
     ``directive`` and an ``add_intent`` are mutually exclusive (an ADD produces no protective
     directive, a risk-reducing action produces no intent). ``add_lane_deferred`` stays True only when
     an ADD route resolved but the intent could NOT be assembled.
+
+    ``cancel_resting`` (42j-b) is the assembled :class:`CancelRestingDirective` COMPANION — a durable
+    planned-rung retirement produced beside the elected exit when SCALE_IN_INVALIDATED fired
+    (suppressed) and the position is NOT being fully flattened (a full flatten reaps the rung, so no
+    companion there). It is mutually exclusive with ``add_intent`` (a compromised thesis blocks any
+    add) but CAN co-exist with a risk-reducing ``directive`` (the elected partial/rearm), which the
+    app executes first.
     """
 
     position_id: str
@@ -181,6 +222,7 @@ class ManageTickPlan:
     add_lane_deferred: bool
     journal_entries: Tuple[ManageJournalEntry, ...]
     add_intent: Optional[ManageIntent] = None
+    cancel_resting: Optional[CancelRestingDirective] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ManageDecision):
@@ -196,6 +238,15 @@ class ManageTickPlan:
             if not isinstance(self.directive, TightenDirective):
                 raise ValueError(
                     "an add intent may accompany a TIGHTEN directive only (augmentation lane)"
+                )
+        if self.cancel_resting is not None:
+            if not isinstance(self.cancel_resting, CancelRestingDirective):
+                raise ValueError("cancel_resting must be a CancelRestingDirective")
+            if self.add_intent is not None:
+                # A retired rung (thesis invalidated) can never co-fire with an ADD (the <=P2 gate
+                # blocks add production when a trigger fact fired) — fail closed on the impossible pair.
+                raise ValueError(
+                    "cancel_resting (thesis invalidated) cannot accompany an add intent"
                 )
 
 
@@ -252,7 +303,7 @@ def run_manage_tick(
     Flow: classify the hard facts AND the soft facts (42i-d), concatenate them, reduce the lifecycle
     from the frame-derivable inputs, resolve the single action, stamp the geometry the selected
     action needs (TP1 scale-out fraction for a partial; a protective stop for a profit-protect
-    TIGHTEN — the fee-aware breakeven for BREAKEVEN_EARNED, the structure-anchored trail otherwise),
+    TIGHTEN — the entry-price breakeven for BREAKEVEN_EARNED, the structure-anchored trail otherwise),
     then assemble the typed downstream directive on the decision's route. A HOLD, a deferred ADD, or
     a TIGHTEN with no improvable stop candidate produces no directive but always a journal line.
     Raises ``ValueError`` on an unclosed bar or an unexpected risk-reducing action (fail-closed).
@@ -361,15 +412,44 @@ def run_manage_tick(
         candles=candles,
         config=resolved_add_config,
     )
-    if soft_facts or disqualifier_facts or adverse_facts or reversal_facts or add_facts:
-        # Any soft / disqualifier / detector / add fact firing means the tick is NOT "no material
-        # change", so the hard classifier's fallback is dropped (else it would tie a P4-HOLD soft fact
-        # or, worse, sit beside a real fact and mislabel the journal as an empty tick). A P5 add fact
-        # left beside NO_MATERIAL_CHANGE (P4) would also be suppressed by the P4>P5 lattice.
+    # 42j-b: SCALE_IN_INVALIDATED — an unconsumed planned add rung whose thesis was invalidated this
+    # tick (a co-firing P1/P2 trigger). Computed over the trigger-bearing facts (NOT add_facts — the
+    # <=P2 gate above already blocked add production when any trigger fired, so the two never co-exist).
+    # It is P2/CANCEL_RESTING and always suppressed by its own trigger; the companion lane below retires
+    # the rung durably. An absent planned_add_leg / intact thesis yields () (byte-identical old path).
+    scale_in_facts = _scale_in_invalidation_facts(
+        planned_add_leg_present=planned_add_leg is not None,
+        firing_situations=frozenset(
+            fact.situation
+            for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
+        ),
+        observed_at=frame.observed_at,
+        frame_id=frame.frame_id,
+    )
+    if (
+        soft_facts
+        or disqualifier_facts
+        or adverse_facts
+        or reversal_facts
+        or add_facts
+        or scale_in_facts
+    ):
+        # Any soft / disqualifier / detector / add / scale-in fact firing means the tick is NOT "no
+        # material change", so the hard classifier's fallback is dropped (else it would tie a P4-HOLD
+        # soft fact or, worse, sit beside a real fact and mislabel the journal as an empty tick). A P5
+        # add fact left beside NO_MATERIAL_CHANGE (P4) would also be suppressed by the P4>P5 lattice.
         hard_facts = tuple(
             fact for fact in hard_facts if fact.situation is not Situation.NO_MATERIAL_CHANGE
         )
-    facts = hard_facts + soft_facts + disqualifier_facts + adverse_facts + reversal_facts + add_facts
+    facts = (
+        hard_facts
+        + soft_facts
+        + disqualifier_facts
+        + adverse_facts
+        + reversal_facts
+        + add_facts
+        + scale_in_facts
+    )
 
     # Lifecycle from the frame-derivable inputs (Goal §5 "classified once, injected"): 42i-a
     # wires the real favorable-R / peak (from the R/MFE ledger), so a proven runner
@@ -419,14 +499,30 @@ def run_manage_tick(
         lifecycle_before=None,
         lifecycle_after=lifecycle_after,
     )
+    firing_situations = frozenset(fact.situation for fact in facts)
     proposed_geometry: Optional[ProposedGeometry] = None
     if prelim.action is ManageAction.PARTIAL_EXIT:
+        # TP1∩BE carve-out (42j-a, lead judgment = graft): when TP1_REACHED (PARTIAL_EXIT, elected)
+        # co-fires with BREAKEVEN_EARNED (TIGHTEN_STOP, suppressed), also compute the breakeven stop
+        # (``breakeven_stop`` = the ENTRY price; no fee buffer applied — a fee-buffered BE is a 09-IC
+        # tuning matter, not implemented here) and ride it on the geometry's stop_price slot. The exit
+        # quantity still derives
+        # from exit_fraction alone; the app re-arms the residual at the MORE-protective of {recorded
+        # stop, this BE candidate}, so the partial banks AND the runner stop ratchets to breakeven on
+        # one tick (no 1-tick protection lag). None (no bar count / not yet earned) leaves it unset.
+        be_residual_stop = (
+            breakeven_stop(frame, bars_held, config)
+            if Situation.BREAKEVEN_EARNED in firing_situations and bars_held is not None
+            else None
+        )
         proposed_geometry = ProposedGeometry(
-            exit_fraction=tp1_scaleout_fraction(conviction, config)
+            exit_fraction=tp1_scaleout_fraction(conviction, config),
+            stop_price=be_residual_stop,
         )
     elif prelim.action is ManageAction.TIGHTEN_STOP:
         # A profit-protect TIGHTEN needs a concrete stop level. BREAKEVEN_EARNED moves to the
-        # fee-aware breakeven; every other profit-protect tighten (EXHAUSTION_GIVEBACK now, and
+        # entry-price breakeven (``breakeven_stop`` = entry, no fee buffer — a fee-buffered BE is a
+        # 09-IC tuning matter); every other profit-protect tighten (EXHAUSTION_GIVEBACK now, and
         # TREND_ALIVE once its P4 conviction seam is authorized) rides the structure-anchored trail.
         # A ``None`` candidate (no bar count / no anchor / no no-retreat gain) leaves the geometry
         # unset and the assembler journals a visible skip rather than fabricating a stop.
@@ -438,7 +534,7 @@ def run_manage_tick(
             conviction=conviction,
             config=config,
             bars_held=bars_held,
-            firing_situations=frozenset(fact.situation for fact in facts),
+            firing_situations=firing_situations,
         )
         if stop_price is not None:
             proposed_geometry = ProposedGeometry(stop_price=stop_price)
@@ -522,6 +618,40 @@ def run_manage_tick(
                     ),
                 )
 
+    # COMPANION CANCEL_RESTING lane (42j-b — parallel to the augmentation add): when
+    # SCALE_IN_INVALIDATED fired (suppressed by the elected exit) AND the position is NOT being fully
+    # flattened this tick, retire the planned rung durably. A full flatten (FULL_EXIT/EXIT_ONLY, or a
+    # stop-less PROTECT_OR_EXIT that assembled a FlattenDirective) reaps the whole scenario, so the
+    # rung is cleaned there — no companion (avoids double processing, item 4b). The companion resolves
+    # an ADD-free decision over the lone SCALE_IN_INVALIDATED fact (electing CANCEL_RESTING) and builds
+    # the declarative retirement directive; add_intent is never present here (the <=P2 gate blocked it).
+    cancel_resting: Optional[CancelRestingDirective] = None
+    if (
+        scale_in_facts
+        and planned_add_leg is not None
+        and decision.action not in _FULL_FLATTEN_ACTIONS
+        and not isinstance(directive, FlattenDirective)
+    ):
+        cancel_resting = _assemble_cancel_resting_directive(
+            scale_in_facts,
+            frame,
+            position,
+            lifecycle_after,
+            planned_add_leg=planned_add_leg,
+        )
+        if cancel_resting is not None:
+            journal_entries = (
+                *journal_entries,
+                ManageJournalEntry(
+                    position_id=cancel_resting.position_id,
+                    decision_id=cancel_resting.decision_id,
+                    situation=Situation.SCALE_IN_INVALIDATED.value,
+                    action=ManageAction.CANCEL_RESTING.value,
+                    route=DownstreamRoute.RISK_REDUCE.value,
+                    reason=REASON_CANCEL_RESTING_ASSEMBLED,
+                ),
+            )
+
     return ManageTickPlan(
         position_id=decision.position_id,
         decision=decision,
@@ -530,6 +660,38 @@ def run_manage_tick(
         add_lane_deferred=add_lane_deferred,
         journal_entries=journal_entries,
         add_intent=add_intent,
+        cancel_resting=cancel_resting,
+    )
+
+
+def _scale_in_invalidation_facts(
+    *,
+    planned_add_leg_present: bool,
+    firing_situations: frozenset[Situation],
+    observed_at: datetime,
+    frame_id: str,
+) -> Tuple[SituationFact, ...]:
+    """0-or-1 ``SCALE_IN_INVALIDATED`` fact (42j-b, pure).
+
+    Fires only when an unconsumed planned add rung exists AND at least one P1/P2 thesis-invalidation
+    fact (:data:`_SCALE_IN_INVALIDATION_TRIGGERS`) fired this tick. A martingale (no planned rung) or
+    an intact thesis (no trigger) abstains. The fact is P2/CANCEL_RESTING; because every trigger
+    out-ranks it, the resolver suppresses it and the companion lane retires the rung (never a main
+    elected CANCEL_RESTING).
+    """
+    if not planned_add_leg_present:
+        return ()
+    fired = sorted(
+        (s.value for s in firing_situations & _SCALE_IN_INVALIDATION_TRIGGERS)
+    )
+    if not fired:
+        return ()
+    return (
+        SituationFact(
+            situation=Situation.SCALE_IN_INVALIDATED,
+            observed_at=observed_at,
+            evidence_refs=(f"frame:{frame_id}", *(f"invalidated_by:{name}" for name in fired)),
+        ),
     )
 
 
@@ -622,7 +784,45 @@ def _assemble_augmentation_add_intent(
     )
 
 
-def _more_protective_stop(
+def _assemble_cancel_resting_directive(
+    scale_in_facts: Tuple[SituationFact, ...],
+    frame: ManageFrame,
+    position,
+    lifecycle_after,
+    *,
+    planned_add_leg: "PlannedAddLeg",
+) -> Optional[CancelRestingDirective]:
+    """Assemble the companion CancelRestingDirective from the lone SCALE_IN_INVALIDATED fact (42j-b).
+
+    Resolves an ADD-free decision over ONLY the SCALE_IN_INVALIDATED fact — so CANCEL_RESTING is the
+    elected action (no higher-ranked exit to suppress it here) — then builds the declarative
+    planned-rung retirement directive keyed on the scenario's ``planned_add_leg_id``. Returns ``None``
+    when no scale-in fact fired (defensive) or the resolved action is unexpectedly not CANCEL_RESTING.
+    The rung retirement is a durable scenario-store state transition the app lands; this only names it.
+    """
+    if not scale_in_facts:
+        return None
+    cancel_decision = resolve_manage_action(
+        position.position_id,
+        frame.frame_id,
+        position.position_version,
+        scale_in_facts,
+        conviction_permits_alternate=False,
+        proposed_geometry=None,
+        lifecycle_before=None,
+        lifecycle_after=lifecycle_after,
+    )
+    if cancel_decision.action is not ManageAction.CANCEL_RESTING:
+        return None
+    return build_cancel_resting_directive(
+        cancel_decision,
+        frame,
+        planned_add_leg_id=planned_add_leg.leg_id,
+        reason=REASON_CANCEL_RESTING_ASSEMBLED,
+    )
+
+
+def more_protective_stop(
     side: Side, a: Optional[float], b: Optional[float]
 ) -> Optional[float]:
     """The more protective of two candidate stops (the sole non-``None``, or ``None`` for neither).
@@ -669,7 +869,7 @@ def _tighten_stop_candidate(
         be_stop = None if bars_held is None else breakeven_stop(frame, bars_held, config)
         if Situation.EXHAUSTION_GIVEBACK in firing_situations:
             trail_stop = runner_trail_stop(frame, level_book, candles, conviction, config)
-            return _more_protective_stop(frame.position.side, be_stop, trail_stop)
+            return more_protective_stop(frame.position.side, be_stop, trail_stop)
         return be_stop
     return runner_trail_stop(frame, level_book, candles, conviction, config)
 
@@ -786,8 +986,13 @@ def _assemble_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
         return outcome.directive, outcome.reason
-    # CANCEL_RESTING (MF6) has no hard-fact producer and its assembler is 42j — an unexpected
-    # risk-reducing action here is a wiring defect, so fail closed rather than silently no-op.
+    # CANCEL_RESTING (MF6, 42j-b) is BUILT — but it is a COMPANION action, never the MAIN elected
+    # action: its SCALE_IN_INVALIDATED producer always co-fires a higher-ranked exit (P1 FULL_EXIT or
+    # P2 FULL_EXIT/EXIT_ONLY) that the resolver elects, so CANCEL_RESTING is always suppressed and rides
+    # the companion lane (``_assemble_cancel_resting_directive`` -> ``ManageTickPlan.cancel_resting``),
+    # which needs the planned_add_leg id this main assembler does not carry. So reaching THIS assembler
+    # with CANCEL_RESTING as the main elected action is a genuine wiring defect — fail closed (the seam
+    # is built, but the main lane must never own it).
     raise ValueError(
         f"unsupported risk-reducing action for the hard-fact manage tick: {action.value}"
     )
@@ -796,9 +1001,11 @@ def _assemble_directive(
 __all__ = [
     "REASON_ADD_INTENT_ASSEMBLED",
     "REASON_ADD_LANE_DEFERRED",
+    "REASON_CANCEL_RESTING_ASSEMBLED",
     "REASON_HOLD",
     "REASON_NO_STOP_CANDIDATE",
     "ManageJournalEntry",
     "ManageTickPlan",
+    "more_protective_stop",
     "run_manage_tick",
 ]

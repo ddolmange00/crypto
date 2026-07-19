@@ -69,6 +69,14 @@ _POLICY = {
         Priority.P2_FORCED_REDUCE,
         ManageAction.PARTIAL_EXIT,
     ),
+    # Goal 3 #22 SCALE_IN_INVALIDATED = CANCEL_RESTING (42j-b MF6). P2 per the Goal §2 lattice
+    # ("P2 FORCED REDUCE / FULL EXIT / CANCEL RESTING"), CANCEL rank 4 sits below FULL_EXIT (0) /
+    # PARTIAL_EXIT (3) in the same band — so a co-firing SCENARIO_EXPIRED / REVERSAL always
+    # out-ranks it and the resolver elects the exit while this rides the companion cancel lane.
+    Situation.SCALE_IN_INVALIDATED: _PolicyEntry(
+        Priority.P2_FORCED_REDUCE,
+        ManageAction.CANCEL_RESTING,
+    ),
     Situation.REVERSAL_EVIDENCE: _PolicyEntry(
         Priority.P2_FORCED_REDUCE, ManageAction.EXIT_ONLY
     ),
@@ -106,6 +114,16 @@ _POLICY = {
         ManageAction.PARTIAL_EXIT,
         conviction_action=ManageAction.HOLD,
     ),
+    # LADDER∩PYRAMID carve-out (42j-a load-bearing alphabetical tie): both are P5 + ADD_PARTIAL, so
+    # the same-rank tie falls to the resolver's ``situation.value`` alphabetical order —
+    # ``"planned_ladder_ready"`` < ``"pyramid_proof_ready"`` (l < y), so the PLANNED LADDER is elected.
+    # This is the INTENDED policy, not an accident: a planned (declarative) rung out-ranks a dynamic
+    # pyramid band, so the alphabetical order happens to encode it. The two CAN co-fire from the
+    # classifier (grok REFUTE batch-2: a straddling rung band ``band_low <= entry <= band_high`` lets the
+    # mark sit above entry with a high ``favorable_r`` while satisfying the LADDER pullback — adds.py has
+    # no ``favorable_r<=0`` gate and documents them as "not mutually exclusive"). So this tie is REAL, and
+    # ``test_conflict_matrix.py::test_ladder_wins_the_p5_add_tie_over_pyramid`` is its sole lock — a rename
+    # can never silently flip PYRAMID ahead.
     Situation.PLANNED_LADDER_READY: _PolicyEntry(
         Priority.P5_PLANNED_ADD, ManageAction.ADD_PARTIAL
     ),

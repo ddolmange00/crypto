@@ -26,9 +26,10 @@ def _fact(situation):
     )
 
 
-def test_situation_contract_contains_exactly_21_unique_states():
-    assert len(Situation) == 21
-    assert len({item.value for item in Situation}) == 21
+def test_situation_contract_contains_exactly_22_unique_states():
+    # 21 Goal-lattice situations + SCALE_IN_INVALIDATED (#22, 42j-b MF6 extension).
+    assert len(Situation) == 22
+    assert len({item.value for item in Situation}) == 22
 
 
 def test_hard_invalidation_beats_positive_runner_and_add_candidates():
@@ -211,12 +212,18 @@ def test_action_risk_order_has_single_source_of_truth():
     assert not hasattr(llm, "_RISK_REDUCTION_ORDER")
 
 
-def test_cancel_resting_is_ranked_but_has_no_producing_situation():
-    # Declared and ranked as the 42j (MF6) seam, but no policy emits it yet.
+def test_cancel_resting_is_produced_only_by_scale_in_invalidated():
+    # 42j-b: CANCEL_RESTING is now the SCALE_IN_INVALIDATED policy action (P2), and its SOLE producer.
     assert ManageAction.CANCEL_RESTING in ACTION_RISK_ORDER
-    assert ManageAction.CANCEL_RESTING not in {
-        entry.action for entry in _POLICY.values()
+    assert _POLICY[Situation.SCALE_IN_INVALIDATED].action is ManageAction.CANCEL_RESTING
+    assert _POLICY[Situation.SCALE_IN_INVALIDATED].priority is Priority.P2_FORCED_REDUCE
+    producers = {
+        situation
+        for situation, entry in _POLICY.items()
+        if entry.action is ManageAction.CANCEL_RESTING
     }
+    assert producers == {Situation.SCALE_IN_INVALIDATED}
+    # It is never a conviction alternate (no soft path softens INTO a cancel).
     assert ManageAction.CANCEL_RESTING not in {
         entry.conviction_action for entry in _POLICY.values()
     }

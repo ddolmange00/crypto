@@ -93,3 +93,17 @@ def test_invalidation_is_legal_from_every_nonterminal_risk_increasing_state():
     ):
         runtime = _runtime(state=state)
         assert reduce_leg(runtime, _event(EntryEventType.INVALIDATED, 1)).state is LegState.INVALIDATED
+
+
+def test_cancelled_rung_can_be_invalidated_for_retirement():
+    # 42j-b (grok REFUTE batch-2 S2-1): a CANCELLED planned add rung is re-openable (a zero-fill
+    # clean-cancel), so the manage-lane CANCEL_RESTING retirement must be able to permanently kill it
+    # via INVALIDATED. CANCELLED is now in _INVALIDATABLE — the transition is legal.
+    cancelled = _runtime(state=LegState.CANCELLED, revision=5)
+    retired = reduce_leg(cancelled, _event(EntryEventType.INVALIDATED, 6))
+    assert retired.state is LegState.INVALIDATED
+    # The entry lane's LATE_FILL path from a terminal is unaffected (still reaches reconcile).
+    late = reduce_leg(
+        _runtime(state=LegState.CANCELLED, revision=5), _event(EntryEventType.LATE_FILL, 6)
+    )
+    assert late.state is LegState.PROTECTIVE_RECONCILE_REQUIRED

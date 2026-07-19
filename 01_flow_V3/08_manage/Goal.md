@@ -56,7 +56,12 @@ P0 LIQUIDATION / EXCHANGE SAFETY / PROTECTION DEBT
 - 한 tick의 `decision_id=(position_id, frame_id, state_version)`은 결정적이고 재처리해도 효과가 하나다.
 - 상태 진입/해제에는 hysteresis/cooldown을 적용하지만 P0/P1 hard event는 debounce하지 않는다.
 
-## 3. 21 상황 SSOT
+## 3. 22 상황 SSOT
+
+> 코드가 SSOT다(`manage/models.py::Situation` / `priority.py::_POLICY`). action 열은 코드의
+> `ManageAction` **base 값**을 쓴다 — 단 `X_OR_Y`(EXIT_OR_REDUCE·TIGHTEN_OR_REDUCE·REDUCE_OR_HOLD·
+> HOLD_OR_ADD)는 conviction-degree seam 표기이며 `_POLICY`의 `(base action, conviction_action)` 쌍을
+> 뜻한다(예: #7=FULL_EXIT base / PARTIAL_EXIT alt). 21-lattice는 하한이며 MF6가 #22를 확장했다(42j-b).
 
 | # | Situation | 기본 action | priority |
 |---|---|---|---|
@@ -71,9 +76,9 @@ P0 LIQUIDATION / EXCHANGE SAFETY / PROTECTION DEBT
 | 9 | `REVERSAL_EVIDENCE` | `EXIT_ONLY` | P2 |
 | 10 | `TP1_REACHED` | `PARTIAL_EXIT` | P3 |
 | 11 | `BREAKEVEN_EARNED` | `TIGHTEN_STOP` | P3 |
-| 12 | `EXHAUSTION_GIVEBACK` | `PROTECT_PROFIT` | P3 |
+| 12 | `EXHAUSTION_GIVEBACK` | `TIGHTEN_STOP` | P3 |
 | 13 | `TIME_BUDGET_EXHAUSTED` | `EXIT_OR_REDUCE` | P3 |
-| 14 | `TREND_ALIVE` | `HOLD_RUNNER` | P4 |
+| 14 | `TREND_ALIVE` | `HOLD` | P4 |
 | 15 | `HEALTHY_PULLBACK` | `HOLD` | P4 |
 | 16 | `EVENT_WINDOW_APPROACHING` | `TIGHTEN_OR_REDUCE` | P3 |
 | 17 | `REGIME_TRANSITION` | `REDUCE_OR_HOLD` | P3 |
@@ -81,8 +86,15 @@ P0 LIQUIDATION / EXCHANGE SAFETY / PROTECTION DEBT
 | 19 | `PYRAMID_PROOF_READY` | `ADD_PARTIAL` | P5 |
 | 20 | `SECONDARY_SIGNAL_SUPPORTS` | `HOLD_OR_ADD` | P5 |
 | 21 | `NO_MATERIAL_CHANGE` | `HOLD` | P4 |
+| 22 | `SCALE_IN_INVALIDATED` | `CANCEL_RESTING` | P2 |
 
 상황은 상호배타적일 필요가 없다. classifier는 모든 참인 fact를 내고 resolver가 하나를 선택한다.
+
+`SCALE_IN_INVALIDATED`(#22, 42j-b MF6)는 미소비 planned add rung이 있고 이 틱에 P1/P2 무효 fact
+(`STRUCTURAL_INVALIDATION`·`THESIS_DISQUALIFIER_FIRED`·`SCENARIO_EXPIRED`·`REVERSAL_EVIDENCE`)가 co-fire할
+때 발화한다. 액션 `CANCEL_RESTING`은 §2 lattice P2의 CANCEL이며, 트리거가 항상 상위 랭크 exit를 co-fire하므로
+resolver에서는 항상 suppressed된다 — rung 은퇴는 companion 레인(scenario-store leg CAS→INVALIDATED, 물리 주문
+취소 아님)이 수행하고, 전량 flatten 틱에는 scenario reap이 rung을 정리하므로 companion은 발화하지 않는다.
 
 ## 4. 하드 계약
 
@@ -187,7 +199,7 @@ required downstream route, idempotency key, policy/model versions를 가진다. 
 
 ## 10. 완성 조건
 
-- [ ] 21 situation enum/classifier와 priority resolver
+- [ ] 22 situation enum/classifier와 priority resolver
 - [ ] hard invalidation/kill/liquidation precedence matrix
 - [ ] same-tick idempotency, hysteresis, stale version tests
 - [ ] lifecycle/conviction single-computation core
