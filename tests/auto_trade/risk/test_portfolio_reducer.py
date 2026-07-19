@@ -21,6 +21,7 @@ from auto_trade.execute.models import (
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.kill import (
     AuthorityVersionSnapshot,
+    KillPolicy,
     KillPolicyTuning,
 )
 from auto_trade.infra.ownership import SqliteOwnershipStore
@@ -675,9 +676,13 @@ def test_uninitialized_utc_day_after_day_passes_establishes_baseline(tmp_path) -
     )
 
 
-def test_equity_peak_survives_restart_and_implausible_peak_is_discarded_with_reason(
+def test_equity_peak_survives_restart_and_sanity_breach_preserves_peak_with_reason(
     tmp_path,
 ) -> None:
+    # NEW CONTRACT (S1 fix): a boot drawdown past the sanity band no longer DISCARDS the
+    # durable peak (which zeroed drawdown and muted the drawdown kill). The peak is PRESERVED
+    # so the true drawdown survives and the drawdown:limit kill can trip; the reason records
+    # the integrity breach for audit instead of silently zeroing.
     seed = 1_000.0
     path, _, order, _, _ = _filled_entry(tmp_path, seed=seed)
     authority = SpyAuthorityStore(
@@ -698,17 +703,21 @@ def test_equity_peak_survives_restart_and_implausible_peak_is_discarded_with_rea
     implausible_peak = plausible_restart.current_reduction(NOW + timedelta(minutes=3))
     assert implausible_peak.snapshot.equity == pytest.approx(seed * 2)
     marks.price = order.reference_price
-    discarded = _adapter(path, marks, authority, SpyClaimCounter(0)).current_reduction(
+    preserved = _adapter(path, marks, authority, SpyClaimCounter(0)).current_reduction(
         NOW + timedelta(minutes=4)
     )
-    assert discarded.snapshot.drawdown_fraction == 0.0
-    assert discarded.peak_guard_reason == "implausible_peak_discarded"
-    assert SqliteEffectStore(path).read_shadow_account().equity_peak == pytest.approx(seed)
+    # Peak = seed*2 (2000), equity = seed (1000) -> implied drawdown 0.5 > sanity 0.25.
+    # Peak preserved: drawdown reflects the true 50%, reason marks the breach, DB peak kept.
+    assert preserved.snapshot.drawdown_fraction == pytest.approx(0.5)
+    assert preserved.peak_guard_reason == "peak_sanity_exceeded_preserved"
+    assert SqliteEffectStore(path).read_shadow_account().equity_peak == pytest.approx(
+        seed * 2
+    )
 
 
 @pytest.mark.parametrize(
     ("configured_threshold", "expected_reason"),
-    ((0.05, "implausible_peak_discarded"), (0.15, "")),
+    ((0.05, "peak_sanity_exceeded_preserved"), (0.15, "")),
 )
 def test_effect_store_peak_sanity_parameter_actually_gates(
     tmp_path, configured_threshold, expected_reason
@@ -733,11 +742,52 @@ def test_effect_store_peak_sanity_parameter_actually_gates(
         NOW + timedelta(minutes=1)
     )
 
+    # peak seed*1.1, equity seed -> implied drawdown 1/11 (~0.0909). Above the 0.05 threshold
+    # it is a sanity breach (reason set), below the 0.15 threshold it is normal (reason "").
+    # In BOTH cases the peak is preserved now, so the true drawdown 1/11 always survives.
     assert reduction.peak_guard_reason == expected_reason
-    if expected_reason:
-        assert reduction.snapshot.drawdown_fraction == 0.0
-    else:
-        assert reduction.snapshot.drawdown_fraction == pytest.approx(1.0 / 11.0)
+    assert reduction.snapshot.drawdown_fraction == pytest.approx(1.0 / 11.0)
+
+
+def test_boot_sanity_breach_preserves_peak_and_arms_drawdown_kill(tmp_path) -> None:
+    # S1 regression: a durable peak that implies a 30% drawdown on a fresh-boot first reduction.
+    # Past the 0.25 sanity band, but the peak is PRESERVED (not discarded), so the true drawdown
+    # flows into KillFacts and the existing drawdown:limit trip (>= 0.15) fires. Under the OLD code
+    # the peak was zeroed (drawdown 0) and the kill was silently muted.
+    seed = 10_000.0
+    path, _, order, _, _ = _filled_entry(tmp_path, seed=seed)
+    # equity = seed (mark == entry reference -> zero unrealized), peak set so drawdown is exactly
+    # 30%: (peak - seed)/peak = 0.30 -> peak = seed / 0.70.
+    boot_peak = seed / 0.70
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE shadow_account_state SET equity_peak = ? WHERE singleton_id = 1",
+            (boot_peak,),
+        )
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+
+    reduction = _adapter(path, marks, authority, SpyClaimCounter(0)).current_reduction(
+        NOW + timedelta(minutes=1)
+    )
+
+    assert reduction.snapshot.equity == pytest.approx(seed)
+    assert reduction.snapshot.drawdown_fraction == pytest.approx(0.30)
+    assert reduction.peak_guard_reason == "peak_sanity_exceeded_preserved"
+    assert reduction.peak_guard_reason != "implausible_peak_discarded"
+    # The preserved drawdown arms the existing drawdown:limit kill (0.30 >= 0.15).
+    trip = KillPolicy.trip_reason(
+        reduction.kill_facts,
+        RiskLimits(),
+        KillPolicyTuning(window_minutes=10, count=5),
+    )
+    assert trip == "drawdown:limit"
+    # Durable peak kept intact for the next reduction (no silent reset).
+    assert SqliteEffectStore(path).read_shadow_account().equity_peak == pytest.approx(
+        boot_peak
+    )
 
 
 def test_missing_observe_mark_fails_closed_without_candle_fallback(tmp_path) -> None:

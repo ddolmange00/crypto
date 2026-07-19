@@ -530,6 +530,39 @@ def test_risk_increasing_add_assembles_intent_with_cell_key_and_planned_leg() ->
     assert intent.add_band == (90.0, 95.0)
 
 
+def test_add_intent_ttl_binds_to_evidence_watermark_not_wall_now() -> None:
+    # Fix #12: the ADD intent TTL is measured from the frame's EVIDENCE watermark (observed_at =
+    # coherent watermark), NOT wall ``now`` — so an intent assembled from an older-evidence frame
+    # expires sooner (or is born expired) and the reaper drops it rather than firing a risk increase
+    # on stale evidence.
+    from dataclasses import replace
+
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.models import ProposedGeometry
+    from auto_trade.scenario.edge import CellKey
+
+    decision = _add_decision(geometry=ProposedGeometry(add_band=(90.0, 95.0)))
+    cell_key = CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing")
+    planned = PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0))
+    evidence_at = NOW - timedelta(seconds=30)  # frame captured 30s before this wall tick
+    frame = replace(_frame(_position()), observed_at=evidence_at)
+
+    intent, reason = _assemble_add_intent(
+        decision,
+        frame,
+        cell_key=cell_key,
+        planned_add_leg=planned,
+        now=NOW,  # wall clock strictly AFTER the evidence watermark
+        directive_ttl_sec=_TTL,
+    )
+
+    assert reason == REASON_ADD_INTENT_ASSEMBLED
+    assert intent is not None
+    # Bound to the evidence watermark, not wall now: created_at == observed_at, expiry follows it.
+    assert intent.created_at == evidence_at
+    assert intent.expires_at == evidence_at + timedelta(seconds=_TTL)
+
+
 # =================== 42j-c #1 — F3-stale tighten-geometry add suppression ===================
 
 

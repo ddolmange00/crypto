@@ -7,12 +7,19 @@ dualization between the scenario watcher and the risk reducer:
 
   * the scenario-watch tick consumes :meth:`latest` — the freshest snapshot per symbol used
     to re-grade stored legs (``watch.run_scenario_watch_tick``'s ``snapshots`` argument);
-  * the portfolio reducer's ``MarkSnapshotReader`` consumes :meth:`current` — the subset
-    whose ``coherent_watermark`` equals the requested watermark, satisfying the reducer's
-    ``coherent_watermark == watermark`` guard (``risk/portfolio_reducer.py:307,435``). A
-    symbol whose latest snapshot does not match the watermark is omitted, so an open position
-    with no coherent mark fails closed inside the reducer (``mark snapshot unavailable``)
-    rather than being marked against a stale frame.
+  * the portfolio reducer's ``MarkSnapshotReader`` consumes :meth:`current` — the subset whose
+    ``coherent_watermark`` is at-or-before the requested watermark AND no older than the injected
+    ``mark_freshness_policy`` allows (frame-age freshness). This is the COHERENT contract: an open
+    position is marked against a point-in-time frame that is (a) not from the future of the decision
+    clock and (b) still fresh. The reducer receives WALL ``now`` as its watermark — the per-symbol
+    capture clock makes ``coherent_watermark`` an observation instant strictly earlier than that wall
+    now, so the earlier ``coherent_watermark == watermark`` exact-match contract omitted EVERY symbol
+    while a position was open (the reducer then failed closed with ``mark snapshot unavailable`` on the
+    open position, tripping ``reducer_unavailable`` on the kill tick and raising on entry/manage). A
+    symbol whose latest snapshot is in the future of the watermark or older than the freshness bound is
+    omitted, so a position with no fresh coherent mark still fails closed inside the reducer rather than
+    being marked against a stale (or lookahead) frame — the frame-freshness gate now lives HERE (this
+    ``current`` contract), the reducer only future-guards what this returns (single freshness SSOT).
 
 Publication is latest-only and thread-safe: scan runs per-symbol in executor threads
 (``app/scan.py`` ``run_in_executor``), so :meth:`publish` may be called concurrently; a
@@ -28,14 +35,22 @@ from types import MappingProxyType
 from typing import Mapping
 
 from auto_trade.observe.models import SymbolSnapshot
+from auto_trade.observe.quality import FreshnessPolicy
 
 
 class CoherentSnapshotRegistry:
     """In-memory latest-per-symbol snapshot store (mark SSOT for watch + reducer)."""
 
-    def __init__(self) -> None:
+    def __init__(self, mark_freshness_policy: FreshnessPolicy) -> None:
+        if not isinstance(mark_freshness_policy, FreshnessPolicy):
+            raise TypeError("mark_freshness_policy must be a FreshnessPolicy")
         self._lock = threading.Lock()
         self._latest: dict[str, SymbolSnapshot] = {}
+        # Frame-age bound for :meth:`current` — the SAME mark-freshness SSOT the watch tick re-grades
+        # the mark against (``bootstrap._mark_freshness_policy`` → builder MARK requirement). ``current``
+        # keeps only marks whose frame age (watermark − coherent_watermark) is within the transport-age
+        # bound, so a held position is never marked against a stale frame (no new dial).
+        self._mark_freshness_policy = mark_freshness_policy
 
     def publish(self, snapshot: SymbolSnapshot) -> None:
         """Store ``snapshot`` as the latest for its symbol (latest-only, thread-safe)."""
@@ -55,20 +70,27 @@ class CoherentSnapshotRegistry:
             return MappingProxyType(dict(self._latest))
 
     def current(self, watermark: datetime) -> Mapping[str, SymbolSnapshot]:
-        """Return the latest snapshots whose coherent_watermark equals ``watermark``.
+        """Return the latest snapshots that are coherent AND fresh at ``watermark``.
 
-        The reducer's ``MarkSnapshotReader`` contract: only watermark-coherent marks are
-        returned, so the reducer's ``coherent_watermark == watermark`` guard is satisfiable
-        and any non-coherent symbol is simply absent (fail-closed at the reducer).
+        The reducer's ``MarkSnapshotReader`` contract (coherent): a mark is returned iff its
+        ``coherent_watermark`` is (a) at-or-before ``watermark`` (never from the future of the
+        decision clock — a lookahead guard) AND (b) no older than the mark-freshness policy allows
+        (``watermark − coherent_watermark`` ≤ ``max_transport_age_seconds`` — the same transport-age
+        bound the watch tick grades the mark under). Any symbol failing either test is simply absent,
+        so a held open position with no fresh coherent mark fails closed at the reducer
+        (``mark snapshot unavailable``) rather than being marked against a stale or future frame.
         """
         if watermark.tzinfo is None or watermark.utcoffset() is None:
             raise ValueError("watermark must be timezone-aware")
+        max_frame_age = self._mark_freshness_policy.max_transport_age_seconds
         with self._lock:
             return MappingProxyType(
                 {
                     symbol: snapshot
                     for symbol, snapshot in self._latest.items()
-                    if snapshot.coherent_watermark == watermark
+                    if snapshot.coherent_watermark <= watermark
+                    and (watermark - snapshot.coherent_watermark).total_seconds()
+                    <= max_frame_age
                 }
             )
 

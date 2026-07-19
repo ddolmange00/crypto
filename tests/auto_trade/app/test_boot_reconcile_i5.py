@@ -211,17 +211,17 @@ def test_boot_rearm_store_fault_stays_degraded_fail_closed(tmp_path, monkeypatch
     assert report.protection_debt_quantity == pytest.approx(add_qty)  # unchanged (nothing re-armed)
 
 
-def test_fully_unprotected_position_cannot_rearm_stays_degraded(tmp_path, monkeypatch) -> None:
-    # A position with NO active protective leg (fully orphaned) has no stop source at boot -> the
-    # re-arm is impossible and the boot stays not-ready (fail-closed). Constructed by cancelling the
-    # ENTRY stop too, so _stop_price is None.
-    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
-    pipeline = _add_pipeline(assembled)
+def _orphan_all_protective_legs(assembled) -> "object":
+    """Cancel EVERY active protective leg of the open position -> a fully-orphaned position.
+
+    Returns the pre-orphan position (its identity/scenario is unchanged by the cancels). The position
+    then has NO active protective leg, so it is invisible to ``read_open_protective_positions`` and is
+    surfaced only by ``read_open_positions_without_protection`` (the boot orphan lane).
+    """
     position = assembled.effect_store.read_open_protective_positions()[0]
     lease = assembled.ownership_store.acquire(
         "effect-outbox", _ENTRY_LEASE_OWNER_ID, _ADD_NOW, timedelta(seconds=60)
     )
-    # Cancel EVERY active protective leg -> no stop source remains.
     for leg in position.protective_legs:
         projection = leg.projection
         assembled.effect_store.record_execution_batch(
@@ -240,10 +240,64 @@ def test_fully_unprotected_position_cannot_rearm_stays_degraded(tmp_path, monkey
             lease,
         )
     assert assembled.effect_store.total_protection_debt_quantity() > 0
+    # The fully-orphaned position is invisible to the protective reader and surfaced by the orphan one.
+    assert assembled.effect_store.read_open_protective_positions() == ()
+    assert len(assembled.effect_store.read_open_positions_without_protection()) == 1
+    return position
+
+
+def test_fully_orphaned_position_rearms_from_scenario_invalidation(tmp_path) -> None:
+    # #11 fix: a fully-orphaned position (NO active protective leg) is reconstructed at boot from the
+    # scenario's DESIGNED invalidation coordinate and re-armed, so the runtime reaches RUNNING instead
+    # of stalling DEGRADED forever. The stop is the scenario invalidation boundary (fixture: 62000).
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    position = _orphan_all_protective_legs(assembled)
+    stored = assembled.scenario_store.active_scenarios(
+        _BOOT_NOW, include_scenario_ids=frozenset({position.scenario_id})
+    )
+    expected_stop = stored[0].candidate.invalidation.boundary
 
     report = pipeline.reconcile_boot_protection(_BOOT_NOW)
 
-    assert report.ready_for_new_entries is False  # no stop source -> cannot re-arm -> DEGRADED
+    assert report.ready_for_new_entries is True  # reconstructed + re-armed -> RUNNING
+    assert report.state_parity is True
+    assert report.protection_debt_quantity == pytest.approx(0.0)
+    # A valid STOP now exists at the reconstructed scenario invalidation coordinate.
+    rearmed = assembled.effect_store.read_open_protective_positions()
+    assert len(rearmed) == 1
+    stops = [
+        leg.stop_price
+        for leg in rearmed[0].protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET and leg.stop_price is not None
+    ]
+    assert stops and all(sp == pytest.approx(expected_stop) for sp in stops)
+
+
+def test_fully_orphaned_position_without_scenario_stays_degraded(tmp_path) -> None:
+    # Fail-closed complement: a fully-orphaned position whose scenario coordinate is GONE (reaped /
+    # deleted) has no reconstruction source, so the boot leaves it unprotected (debt > 0) and stays
+    # DEGRADED — never fabricating a stop.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    position = _orphan_all_protective_legs(assembled)
+    # Remove the scenario (its invalidation coordinate) so no reconstruction source remains.
+    connection = sqlite3.connect(assembled.effect_store._path)
+    try:
+        connection.execute(
+            "DELETE FROM scenario_legs WHERE scenario_id = ?", (position.scenario_id,)
+        )
+        connection.execute(
+            "DELETE FROM scenarios WHERE scenario_id = ?", (position.scenario_id,)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    report = pipeline.reconcile_boot_protection(_BOOT_NOW)
+
+    assert report.ready_for_new_entries is False  # no coordinate -> cannot re-arm -> DEGRADED
+    assert report.state_parity is False
     assert report.protection_debt_quantity > 0
 
 

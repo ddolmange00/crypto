@@ -16,8 +16,9 @@ of an already-open position; nothing here can place a real order, widen a stop, 
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -234,6 +235,46 @@ def test_invalidation_breach_flattens_the_position(tmp_path) -> None:
     # The position is fully closed and its bracket is gone (a settled REDUCE close).
     assert assembled.effect_store.read_shadow_account().open_positions == ()
     assert _open_protective_count(assembled) == 0
+
+
+def test_manage_holds_on_stale_frame_instead_of_acting(tmp_path) -> None:
+    # Fix #12: with the mark-freshness policy wired, the manage tick refuses to act on a frame whose
+    # coherent watermark is older than the freshness bound (layer parity with the watch tick). The
+    # SAME invalidation-breach mark that flattens on a fresh frame HOLDs on a stale one — the stale
+    # frame never reaches classification.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+
+    policy = _mark_freshness_policy()
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    # A frame whose coherent_watermark == _WATERMARK, with a mark that would flatten if fresh.
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+    )
+    # Decision clock far beyond the frame's coherent watermark -> frame age exceeds the bound.
+    stale_now = _WATERMARK + timedelta(
+        seconds=policy.max_transport_age_seconds + 60.0
+    )
+
+    report = pipeline.run_once(stale_now)
+
+    assert report.position_errors == ()
+    assert report.open_positions == 1
+    assert report.flattened == 0  # stale frame -> HOLD (no flatten despite the breach mark)
+    assert report.held == 1
+    # The position remains open and protected (nothing was acted on).
+    assert assembled.effect_store.read_shadow_account().open_positions != ()
 
 
 def test_take_profit_partial_reduces_and_rearms_the_residual(tmp_path) -> None:
@@ -458,6 +499,66 @@ class _ThinDepth:
         # a close-side SELL fills only a tiny fraction of the open — a genuine partial.
         thin = (replace(book.bids[0], quantity=1e-5),)
         return replace(book, bids=thin)
+
+
+class _FutureDepth:
+    """Stamps the depth's receive time into a FIXED future instant, so the book the fill consumes
+    was received AFTER the tick's ``now``. The recorded fill's observed_at must equal that receive
+    instant (book.as_of), never the earlier tick ``now`` — stamping ``now`` would backdate future
+    market data into the past (PIT/learning lookahead)."""
+
+    def __init__(self, inner, received_at):
+        self._inner = inner
+        self._received_at = received_at
+
+    def depth(self, symbol, limit):
+        return replace(self._inner.depth(symbol, limit), received_at=self._received_at)
+
+
+def _reduce_fill_observed_at(effect_store) -> datetime:
+    with sqlite3.connect(effect_store._path) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT last_observed_at FROM execution_projections "
+            "WHERE client_order_id LIKE 'mng-reduce:%'"
+        ).fetchone()
+    assert row is not None and row["last_observed_at"] is not None
+    return datetime.fromisoformat(row["last_observed_at"])
+
+
+def test_reduce_fill_observed_at_is_the_consumed_book_receive_time_not_tick_now(
+    tmp_path,
+) -> None:
+    # Lookahead fix: a REDUCE fill consumes a book received LATER in the tick (future received_at).
+    # The recorded ExecutionEvent.observed_at must equal that book.as_of (the honest fill clock),
+    # never the tick-start ``now`` — the old code stamped ``now``, backdating future data.
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    # A book received a few seconds INTO the tick (after the tick-start ``now``) — the realistic
+    # bug shape. Kept inside the manage lease TTL (60s) so the effect fence (which reads
+    # observed_at) still validates; the point under test is the recorded observed_at, not leasing.
+    future_receive = _WATERMARK + timedelta(seconds=5)
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_FutureDepth(assembled.source, future_receive),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+    )
+
+    report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.reduced == 1
+    observed_at = _reduce_fill_observed_at(assembled.effect_store)
+    assert observed_at == future_receive  # == book.as_of (consumed receive time)
+    assert observed_at != _WATERMARK  # NOT the tick-start now (the old lookahead bug)
 
 
 def test_thin_book_partial_fill_keeps_protection_and_reports_partial(tmp_path) -> None:

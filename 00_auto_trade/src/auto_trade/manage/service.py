@@ -808,7 +808,12 @@ def _assemble_augmentation_add_intent(
         frame,
         cell_key=cell_key,
         planned_add_leg_id=planned_add_leg.leg_id,
-        created_at=now,
+        # TTL bound to the EVIDENCE watermark (the frame's coherent observation instant), NOT wall
+        # ``now``: a frame that was fresh at assembly but sat in the durable outbox must not keep a live
+        # ADD intent measured from a later wall read — the expiry now counts from the evidence time, so
+        # a stale-evidence ADD is born already-expired (or expires sooner) and the intent reaper drops
+        # it rather than firing a risk increase on stale evidence.
+        created_at=frame.observed_at,
         ttl_sec=directive_ttl_sec,
     )
 
@@ -976,7 +981,10 @@ def _assemble_add_intent(
         frame,
         cell_key=cell_key,
         planned_add_leg_id=planned_add_leg.leg_id,
-        created_at=now,
+        # TTL bound to the EVIDENCE watermark (frame.observed_at = coherent watermark), NOT wall ``now``
+        # — a stale-evidence ADD is born already-expired so the intent reaper drops it (see the sibling
+        # assembler above; one TTL-binding rule, no dual standard).
+        created_at=frame.observed_at,
         ttl_sec=directive_ttl_sec,
     )
     return intent, REASON_ADD_INTENT_ASSEMBLED

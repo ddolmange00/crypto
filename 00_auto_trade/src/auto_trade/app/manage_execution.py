@@ -62,7 +62,7 @@ import logging
 import math
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Mapping, NamedTuple, Optional, Protocol, Tuple
+from typing import Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.app.entry_service import EdgeCalibrationPort
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
@@ -142,7 +142,7 @@ from auto_trade.observe.models import (
     timeframe_seconds,
 )
 from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
-from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskDecision, RiskLimits
 from auto_trade.strategy.models import Side
@@ -517,6 +517,7 @@ class ManageExecutionPipeline:
         payoff_config: PayoffConfig,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
+        mark_freshness_policy: Optional[FreshnessPolicy] = None,
         kill_exit_source: Optional[KillExitSource] = None,
         flow_reads_source: Optional[FlowReadsSource] = None,
         calibration_store: Optional[EdgeCalibrationPort] = None,
@@ -554,6 +555,11 @@ class ManageExecutionPipeline:
         self._effect_store = effect_store
         self._scenario_store = scenario_store
         self._snapshot_source = snapshot_source
+        # Mark-freshness SSOT (same policy the watch tick + registry use). Optional so the pre-existing
+        # reduce/protect-only callers/tests construct byte-identically (gate dormant = no frame-age
+        # check, prior behavior); bootstrap wires it so the production manage tick refuses to act on a
+        # stale frame (layer parity with watch — the watch tick already gates the mark this way).
+        self._mark_freshness_policy = mark_freshness_policy
         self._book_source = book_source
         self._bracket_source = bracket_source
         self._lease_store = lease_store
@@ -662,6 +668,22 @@ class ManageExecutionPipeline:
         snapshot = snapshots.get(position.symbol)
         if snapshot is None:
             return _HOLD  # no coherent mark this tick — retried next tick
+        # Frame-age gate (layer parity with the watch tick's MANDATORY freshness triple): the manage
+        # tick reads ``latest()`` — the freshest published frame — but a frame whose coherent watermark
+        # is older than the mark-freshness bound is STALE (the mark field graded VALID at capture stays
+        # VALID in the frozen snapshot, so ``_mark`` alone cannot catch a stale FRAME). Acting on stale
+        # evidence (rearm/reduce/ADD) on a fast-moving symbol is unsafe, so HOLD and retry next tick.
+        # Dormant when unwired (pre-existing reduce/protect-only callers) — byte-identical prior path.
+        if self._mark_freshness_policy is not None:
+            frame_age = (now - snapshot.coherent_watermark).total_seconds()
+            if frame_age > self._mark_freshness_policy.max_transport_age_seconds:
+                logger.info(
+                    "manage hold (stale frame) position=%s frame_age=%.1fs bound=%.1fs",
+                    self._position_id(position),
+                    frame_age,
+                    self._mark_freshness_policy.max_transport_age_seconds,
+                )
+                return _HOLD
         mark = self._mark(snapshot)
         if mark is None:
             return _HOLD  # mark not valid — cannot classify safely
@@ -1600,12 +1622,18 @@ class ManageExecutionPipeline:
         close_side = Side.SHORT if position.position_side is Side.LONG else Side.LONG
         depth = self._book_source.depth(position.symbol, self._depth_limit)
         book = self._shadow_book(position.symbol, depth)
+        # Honest fill clock (no lookahead): the fill is accepted at the instant the executing
+        # book was actually received (its transport receive time), and the recorded event's
+        # observed_at MUST equal that same instant — stamping the tick-start ``now`` would
+        # backdate a book received later in the tick, laundering future data into the past
+        # (PIT/learning lookahead). Mirrors the entry lane (_fill_entry: observed_at=accepted_at).
+        accepted_at = book.as_of
         fill = simulate_aggressive_fill(
             side=close_side,
             requested_quantity=requested_quantity,
             reference_price=mark,
             book=book,
-            accepted_at=book.as_of,
+            accepted_at=accepted_at,
             taker_fee_rate=self._taker_fee_rate,
             latency_adverse_move_bps=self._latency_adverse_move_bps,
         )
@@ -1628,7 +1656,7 @@ class ManageExecutionPipeline:
                     cumulative_filled_quantity=fill.filled_quantity,
                     average_fill_price=fill.average_fill_price,
                     source_sequence=1,
-                    observed_at=now,
+                    observed_at=accepted_at,
                     fee_quote=fill.fee_quote,
                     liquidity_role="taker",
                 ),
@@ -2005,7 +2033,16 @@ class ManageExecutionPipeline:
         # Step 2 — per-position protection re-arm for any position not already complete.
         positions = self._effect_store.read_open_protective_positions()
         incomplete = [p for p in positions if not self._protection_complete(p)]
-        if incomplete:
+        # Step 2b — fully-orphaned open positions (NO active protective leg at all) are INVISIBLE to
+        # ``read_open_protective_positions`` (its INNER JOIN on protective legs drops them), so the
+        # re-arm above could never reach them and the runtime stuck DEGRADED (protective-only) forever
+        # even though the entry-lane protection-debt healing needs a RUNNING phase it can never reach.
+        # Reconstruct each orphan's stop from the scenario invalidation coordinate (the DESIGNED SL,
+        # never a fabricated level) and re-arm; an orphan whose scenario coordinate is unavailable
+        # stays unprotected (its full debt keeps boot not-ready = DEGRADED, fail-closed — no arbitrary
+        # stop날조).
+        orphans = self._effect_store.read_open_positions_without_protection()
+        if incomplete or orphans:
             # Acquire the effect-outbox fencing lease ONLY when a re-arm is actually needed (the same
             # aggregate/owner the manage tick uses; the first worker tick re-acquires, bumping the
             # token). Lazy so a fully-protected restart touches no durable ownership row.
@@ -2025,6 +2062,27 @@ class ManageExecutionPipeline:
                         self._position_id(position),
                         exc_info=True,
                     )
+            if orphans:
+                orphan_stops = self._boot_orphan_stop_sources(orphans, now)
+                for position in orphans:
+                    stop_price = orphan_stops.get(position.scenario_id)
+                    if stop_price is None:
+                        logger.warning(
+                            "boot orphan re-arm skipped position=%s "
+                            "reason=no_scenario_invalidation_coordinate; leaving unprotected "
+                            "(fail-closed)",
+                            self._position_id(position),
+                        )
+                        continue
+                    try:
+                        self._boot_arm_stop(position, stop_price, lease, now)
+                    except Exception:  # per-position isolation (mirrors above)
+                        logger.warning(
+                            "boot orphan re-arm failed for position=%s; leaving unprotected "
+                            "(fail-closed)",
+                            self._position_id(position),
+                            exc_info=True,
+                        )
 
         # Step 3 — re-derive the durable truth AFTER the sweep (fresh reads; a store fault raises and
         # boot fails closed). ``total_protection_debt_quantity`` already counts a fully-unprotected
@@ -2082,7 +2140,27 @@ class ManageExecutionPipeline:
         """
         stop_price = self._stop_price(position)
         if stop_price is None:
-            return  # no recorded stop to restore (fully orphaned) — cannot re-arm at boot
+            return  # no recorded stop to restore (fully orphaned) — the orphan lane re-arms it instead
+        self._boot_arm_stop(position, stop_price, lease, now)
+
+    def _boot_arm_stop(
+        self,
+        position: OpenProtectedPosition,
+        stop_price: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> None:
+        """Arm ``stop_price`` across the position's funded parents via the manage-tick re-arm path.
+
+        The shared durable-arm body for BOTH boot re-arm callers: :meth:`_boot_rearm` sources
+        ``stop_price`` from the position's OWN recorded most-protective STOP (a restoration), while the
+        orphan lane sources it from the reconstructed scenario invalidation coordinate (a fully-
+        orphaned position has no recorded STOP to restore). ``enforce_loss_side=False`` — a RESTORATION
+        (recorded or designed SL), so if the mark already passed it the next exit tick triggers it
+        through the standard sim rather than stranding the debt. STOP_LEG_ONLY supersede cancels only
+        superseded old STOPs and preserves the TP leg (ALL_PROTECTIVE_LEGS would drop the TP); for a
+        fully-orphaned position there are no old STOP legs, so the supersede is a no-op.
+        """
         key = self._boot_rearm_key(position, stop_price)
         rearm_coids = self._arm_stop(
             key,
@@ -2096,11 +2174,36 @@ class ManageExecutionPipeline:
         )
         if not rearm_coids:
             return
-        # STOP_LEG_ONLY — cancel only the superseded old STOPs, preserve the TP leg (the SAME scope
-        # ``_assemble_rearm``'s RearmDirective carries; ALL_PROTECTIVE_LEGS would drop the TP).
         self._supersede(
             position, SupersedeScope.STOP_LEG_ONLY, key, lease, now, rearm_coids
         )
+
+    def _boot_orphan_stop_sources(
+        self, orphans: Sequence[OpenProtectedPosition], now: datetime
+    ) -> dict[str, float]:
+        """Map each orphan's ``scenario_id`` → its live invalidation-boundary stop coordinate.
+
+        The stop is the scenario's DESIGNED invalidation level (``candidate.invalidation.boundary``),
+        NOT a fabricated price: a fully-orphaned position lost its recorded protective leg, so its
+        original SL is re-derived from the still-live scenario — surfaced past expiry via the SAME
+        protected-scenario carve-out the manage tick uses (``include_scenario_ids``). A scenario that
+        is gone/unreadable yields no coordinate, so that position stays unprotected (fail-closed at the
+        caller). Only a finite, positive boundary is returned.
+        """
+        wanted = frozenset(p.scenario_id for p in orphans)
+        if not wanted:
+            return {}
+        sources: dict[str, float] = {}
+        for stored in self._scenario_store.active_scenarios(
+            now, include_scenario_ids=wanted
+        ):
+            scenario_id = stored.candidate.scenario_id
+            if scenario_id not in wanted:
+                continue
+            boundary = stored.candidate.invalidation.boundary
+            if math.isfinite(boundary) and boundary > 0:
+                sources[scenario_id] = float(boundary)
+        return sources
 
     @staticmethod
     def _boot_rearm_key(position: OpenProtectedPosition, stop_price: float) -> str:
@@ -2334,12 +2437,17 @@ class ManageExecutionPipeline:
         add_coid = projection.client_order_id
         depth = self._book_source.depth(intent.symbol, self._depth_limit)
         book = self._shadow_book(intent.symbol, depth)
+        # Honest fill clock (no lookahead): accept at the executing book's real receive time and
+        # stamp the recorded event's observed_at with that SAME instant — never the tick-start
+        # ``now`` (which would backdate a later-received book = PIT/learning lookahead). Mirrors
+        # _fill_entry / _fill_reduce.
+        accepted_at = book.as_of
         fill = simulate_aggressive_fill(
             side=intent.side,
             requested_quantity=projection.requested_quantity,
             reference_price=mark,
             book=book,
-            accepted_at=book.as_of,
+            accepted_at=accepted_at,
             taker_fee_rate=self._taker_fee_rate,
             latency_adverse_move_bps=self._latency_adverse_move_bps,
         )
@@ -2354,7 +2462,7 @@ class ManageExecutionPipeline:
                 cumulative_filled_quantity=fill.filled_quantity,
                 average_fill_price=fill.average_fill_price,
                 source_sequence=1,
-                observed_at=now,
+                observed_at=accepted_at,
                 fee_quote=fill.fee_quote,
                 liquidity_role="taker",
             ),

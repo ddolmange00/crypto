@@ -247,8 +247,19 @@ class SqlitePortfolioSnapshotStore:
             if self._peak_guard_pending:
                 implied_drawdown = max(0.0, (peak - equity) / peak)
                 if implied_drawdown > peak_sanity_max:
-                    peak = equity
-                    peak_guard_reason = "implausible_peak_discarded"
+                    # A boot drawdown past the sanity band is PRESERVED, not discarded.
+                    # Zeroing the peak here (the old behaviour) erased a genuine large loss
+                    # and permanently muted the drawdown kill (max_drawdown_fraction 0.15):
+                    # after a 30% real loss + restart, drawdown_fraction went to 0 and
+                    # ``drawdown:limit`` never tripped. Keeping the durable peak lets the true
+                    # drawdown flow into KillFacts.drawdown_fraction so the existing
+                    # drawdown:limit trip fires (fail-closed) — a >sanity drawdown is always
+                    # >= max_drawdown_fraction with the default 0.25 > 0.15 ordering, so the
+                    # kill (and its alert) is the consumed integrity signal. Whether the peak
+                    # reflects a real loss (kill correct) or a corrupt peak (kill is the
+                    # conservative response), halting entries + surfacing this reason beats
+                    # silently discarding. The reason is persisted for post-hoc audit.
+                    peak_guard_reason = "peak_sanity_exceeded_preserved"
                 checked_peak = True
             peak = max(peak, equity)
             drawdown = max(0.0, (peak - equity) / peak)
@@ -304,8 +315,13 @@ class SqlitePortfolioSnapshotStore:
                 raise ValueError("mark reader returned an invalid or duplicate symbol")
             if not isinstance(snapshot, SymbolSnapshot) or snapshot.symbol != symbol:
                 raise ValueError("mark snapshot symbol mismatch")
-            if snapshot.coherent_watermark != watermark:
-                raise ValueError("mark snapshot coherent watermark mismatch")
+            # Coherent contract (not exact-match): the mark's frame must not be from the future of the
+            # decision watermark (lookahead guard). Frame FRESHNESS (a lower bound on how old the frame
+            # may be) is the mark reader's ``current`` contract SSOT (CoherentSnapshotRegistry filters
+            # it in), so this consumer only future-guards what the reader returned — a mark newer than
+            # the decision clock is a temporal impossibility and fails closed.
+            if snapshot.coherent_watermark > watermark:
+                raise ValueError("mark snapshot coherent watermark is in the future")
             normalized[symbol] = snapshot
         return normalized
 
@@ -432,7 +448,10 @@ class SqlitePortfolioSnapshotStore:
         watermark: datetime,
     ) -> float:
         snapshot = snapshots.get(symbol)
-        if snapshot is None or snapshot.coherent_watermark != watermark:
+        # Coherent contract: the mark must exist and not be from the future of the decision watermark
+        # (frame freshness is the mark reader's ``current`` SSOT — see ``_read_marks``). A missing or
+        # future frame fails closed (the open position cannot be marked this tick).
+        if snapshot is None or snapshot.coherent_watermark > watermark:
             raise ValueError(f"mark snapshot unavailable for {symbol}")
         if snapshot.data_health.state is not DataHealthState.HEALTHY:
             raise ValueError(f"mark data health is not healthy for {symbol}")

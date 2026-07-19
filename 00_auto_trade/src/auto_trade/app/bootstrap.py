@@ -175,7 +175,10 @@ def build_runtime(
     weapons = assemble_weapons()
     rest_transport = transport if transport is not None else UrllibPublicRestTransport()
     source = BinancePublicRestSource(rest_transport)
-    registry = CoherentSnapshotRegistry()
+    # One mark-freshness SSOT object drives BOTH the registry's coherent ``current`` filter (frame-age
+    # gate for the reducer's marks) and the watch tick's per-field mark re-grade — no dual standard.
+    mark_freshness_policy = _mark_freshness_policy()
+    registry = CoherentSnapshotRegistry(mark_freshness_policy)
 
     # Minimal Telegram alerts (V3-self-contained; inert when credentials are unset). Attached as
     # OBSERVATION-ONLY: the effect store's post-commit fill seam (entry/exit), the kill-tick
@@ -270,6 +273,9 @@ def build_runtime(
         effect_store=effect_store,
         scenario_store=scenario_store,
         snapshot_source=registry,
+        # Same mark-freshness SSOT the registry + watch tick use: the manage tick refuses to act on a
+        # frame older than this bound (layer parity — a stale frame HOLDs instead of rearm/reduce/ADD).
+        mark_freshness_policy=mark_freshness_policy,
         book_source=source,
         bracket_source=bracket_port,
         lease_store=ownership_store,
@@ -305,7 +311,7 @@ def build_runtime(
         trigger_evaluators=weapons.trigger_evaluator_registry,
         invalidation_evaluators=weapons.invalidation_evaluator_registry,
         snapshot_registry=registry,
-        mark_freshness_policy=_mark_freshness_policy(),
+        mark_freshness_policy=mark_freshness_policy,
         entry_pipeline=entry_pipeline,
         exit_pipeline=exit_pipeline,
         manage_pipeline=manage_pipeline,

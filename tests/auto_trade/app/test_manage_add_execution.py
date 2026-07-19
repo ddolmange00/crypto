@@ -269,6 +269,56 @@ def test_add_fills_blends_and_zeros_protection_debt(tmp_path) -> None:
             assert leg.stop_price == pytest.approx(62000.0)
 
 
+class _FutureDepth:
+    """Stamps the depth's receive time into a fixed future instant so the ADD fill consumes a book
+    received AFTER the tick ``now`` — the recorded observed_at must equal that receive time (book.
+    as_of), never the earlier ``now`` (stamping ``now`` backdates future data = PIT lookahead)."""
+
+    def __init__(self, inner, received_at):
+        from dataclasses import replace as _replace
+
+        self._inner = inner
+        self._received_at = received_at
+        self._replace = _replace
+
+    def depth(self, symbol, limit):
+        return self._replace(self._inner.depth(symbol, limit), received_at=self._received_at)
+
+
+def test_add_fill_observed_at_is_the_consumed_book_receive_time_not_tick_now(tmp_path) -> None:
+    # Lookahead fix (mirror of the REDUCE case): the ADD fill's ExecutionEvent.observed_at must be
+    # the consumed book's receive time (book.as_of), not the tick-start ``now`` the old code stamped.
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    # A book received a few seconds into the tick (after ``now``) — the realistic bug shape, kept
+    # inside the 60s add lease TTL so the effect fence (reads observed_at) still validates.
+    future_receive = _ADD_NOW + timedelta(seconds=5)
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_FutureDepth(assembled.source, future_receive),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+    intent = _add_intent(before)
+
+    assert _run_add(assembled, pipeline, intent) is True
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    projection = assembled.effect_store.read_projection(add_coid)
+    assert projection.status is ExecutionStatus.FILLED
+    assert projection.last_observed_at == future_receive  # == book.as_of
+    assert projection.last_observed_at != _ADD_NOW  # NOT the tick now (the old lookahead bug)
+
+
 def test_add_no_false_protection_debt_on_next_manage_tick(tmp_path) -> None:
     # gate 2④ (healed side): after the ADD re-arm, the manage frame reads the blended position as
     # fully protected — PROTECTION_DEBT never fires, so no REARM crash loop.

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from auto_trade.execute.approval import (
     ApprovalConflict,
@@ -1952,170 +1952,284 @@ class SqliteEffectStore:
                 )
                 by_position.setdefault(position_id, []).append(row)
 
-            projection_cache: dict[str, ExecutionProjection] = {}
-
-            def _projection(client_order_id: str) -> ExecutionProjection:
-                cached = projection_cache.get(client_order_id)
-                if cached is not None:
-                    return cached
-                proj_row = connection.execute(
-                    "SELECT * FROM execution_projections WHERE client_order_id = ?",
-                    (client_order_id,),
-                ).fetchone()
-                if proj_row is None:
-                    raise ApprovalConflict("protective leg projection is unavailable")
-                projection = self._projection_from_row(proj_row)
-                projection_cache[client_order_id] = projection
-                return projection
-
             positions: list[OpenProtectedPosition] = []
             for _position_id, rows in by_position.items():
                 first = rows[0]
-                # The position's ENTRY order (the R/MFE + protection-debt anchor). A position has
-                # exactly one ENTRY order; a protective leg's parent may be that ENTRY or an ADD, so
-                # the entry projection is resolved from the ENTRY-action order, not a leg's parent.
-                entry_fact = connection.execute(
-                    """
-                    SELECT f.client_order_id
-                    FROM execution_order_facts f
-                    JOIN effect_outbox o ON o.client_order_id = f.client_order_id
-                    WHERE o.action = ?
-                      AND f.scenario_id = ? AND f.leg_id = ?
-                      AND f.symbol = ? AND f.position_side = ?
-                    """,
-                    (
-                        OrderAction.ENTRY.value,
-                        first["scenario_id"],
-                        first["leg_id"],
-                        first["symbol"],
-                        first["position_side"],
-                    ),
-                ).fetchone()
-                if entry_fact is None:
-                    raise ApprovalConflict(
-                        "protected position has no entry order (corrupt bracket)"
-                    )
-                entry_client_order_id = entry_fact["client_order_id"]
-                entry_projection = _projection(entry_client_order_id)
-                if entry_projection.status not in (
-                    ExecutionStatus.FILLED,
-                    ExecutionStatus.PARTIALLY_FILLED,
-                ):
-                    # The entry that anchors the position is not open — skip rather than fabricate a
-                    # close against a phantom position (parity with the prior per-parent guard).
-                    continue
-                entry_facts = connection.execute(
-                    "SELECT leverage, initial_risk_cash, order_quantity, regime "
-                    "FROM execution_order_facts WHERE client_order_id = ?",
-                    (entry_client_order_id,),
-                ).fetchone()
-                if entry_facts is None:
-                    raise ApprovalConflict(
-                        "protected position parent order facts are unavailable"
-                    )
-                entry_leverage = int(entry_facts["leverage"])
-                # Birth regime bound at OPEN on the immutable entry order fact (CellKey.regime).
-                # NULL on a legacy / pre-CellKey entry -> None -> REGIME_TRANSITION abstains.
-                birth_regime = entry_facts["regime"]
-                # The favorable-R denominator (per-unit risk = initial_risk_cash / initial_quantity)
-                # lives ONCE on the immutable entry order fact — no dual on the position row. A
-                # legacy/pre-X4b entry left either 0/NULL, so expose None and let the favorable-R
-                # computation abstain rather than dividing by a fabricated risk.
-                risk_cash_raw = entry_facts["initial_risk_cash"]
-                initial_risk_cash = (
-                    None
-                    if risk_cash_raw is None or float(risk_cash_raw) <= 0
-                    else float(risk_cash_raw)
+                built = self._build_open_position(
+                    connection,
+                    scenario_id=first["scenario_id"],
+                    leg_id=first["leg_id"],
+                    symbol=first["symbol"],
+                    position_side=first["position_side"],
+                    open_quantity=float(first["open_quantity"]),
+                    average_entry_price=float(first["average_entry_price"]),
+                    position_version=int(first["position_version"]),
+                    peak_favorable_price=first["peak_favorable_price"],
+                    tp1_consumed_at=first["tp1_consumed_at"],
+                    protective_leg_rows=rows,
                 )
-                quantity_raw = entry_facts["order_quantity"]
-                initial_quantity = (
-                    None
-                    if quantity_raw is None or float(quantity_raw) <= 0
-                    else float(quantity_raw)
-                )
-                # The true position-open instant = the EARLIEST entry fill (a multi-fill entry's
-                # projection ``last_observed_at`` is the LAST fill, which would push a time-budget
-                # deadline later = fail-open). NULL only if no entry fill is journaled yet.
-                first_fill_row = connection.execute(
-                    "SELECT MIN(observed_at) AS first_fill_at FROM shadow_account_fills "
-                    "WHERE client_order_id = ? AND action = ?",
-                    (entry_client_order_id, OrderAction.ENTRY.value),
-                ).fetchone()
-                first_fill_raw = first_fill_row["first_fill_at"]
-                first_fill_at = (
-                    None if first_fill_raw is None else datetime.fromisoformat(first_fill_raw)
-                )
-                # Aggregated protection credit over the position's ENTRY + ADD projections (the SAME
-                # credit ``current_open_protection_debt_quantity`` sums). ENTRY-only -> the entry
-                # projection's own protected_quantity (byte-identical to the old frame value); post-ADD
-                # -> entry_qty + add_qty so the blended position is not falsely PROTECTION_DEBT.
-                credit_row = connection.execute(
-                    """
-                    SELECT COALESCE(SUM(p.protected_quantity), 0) AS credited
-                    FROM execution_order_facts f
-                    JOIN effect_outbox o ON o.client_order_id = f.client_order_id
-                    JOIN execution_projections p ON p.client_order_id = f.client_order_id
-                    WHERE o.action IN (?, ?)
-                      AND f.scenario_id = ? AND f.leg_id = ?
-                      AND f.symbol = ? AND f.position_side = ?
-                    """,
-                    (
-                        OrderAction.ENTRY.value,
-                        OrderAction.ADD.value,
-                        first["scenario_id"],
-                        first["leg_id"],
-                        first["symbol"],
-                        first["position_side"],
-                    ),
-                ).fetchone()
-                protected_quantity = float(credit_row["credited"])
-                legs: list[ProtectiveLegFacts] = []
-                for row in rows:
-                    legs.append(
-                        ProtectiveLegFacts(
-                            client_order_id=row["client_order_id"],
-                            order_kind=OrderKind(row["order_kind"]),
-                            stop_price=(
-                                None
-                                if row["stop_price"] is None
-                                else float(row["stop_price"])
-                            ),
-                            take_profit_price=(
-                                None
-                                if row["take_profit_price"] is None
-                                else float(row["take_profit_price"])
-                            ),
-                            working_type=WorkingType(row["working_type"]),
-                            projection=_projection(row["client_order_id"]),
-                            parent_projection=_projection(row["parent_client_order_id"]),
-                        )
-                    )
-                peak_raw = first["peak_favorable_price"]
-                positions.append(
-                    OpenProtectedPosition(
-                        entry_client_order_id=entry_client_order_id,
-                        entry_projection=entry_projection,
-                        scenario_id=first["scenario_id"],
-                        leg_id=first["leg_id"],
-                        symbol=first["symbol"],
-                        position_side=Side(first["position_side"]),
-                        open_quantity=float(first["open_quantity"]),
-                        average_entry_price=float(first["average_entry_price"]),
-                        entry_leverage=entry_leverage,
-                        position_version=int(first["position_version"]),
-                        peak_favorable_price=(
-                            None if peak_raw is None else float(peak_raw)
-                        ),
-                        tp1_consumed=first["tp1_consumed_at"] is not None,
-                        initial_risk_cash=initial_risk_cash,
-                        initial_quantity=initial_quantity,
-                        first_fill_at=first_fill_at,
-                        protective_legs=tuple(legs),
-                        birth_regime=birth_regime,
-                        protected_quantity=protected_quantity,
-                    )
-                )
+                if built is not None:
+                    positions.append(built)
         return tuple(positions)
+
+    def read_open_positions_without_protection(
+        self,
+    ) -> tuple[OpenProtectedPosition, ...]:
+        """Open (FILLED/PARTIALLY) entries carrying NO active protective leg — fully orphaned.
+
+        The boot-reconcile complement to :meth:`read_open_protective_positions`. A position whose
+        every protective leg is terminal or absent (a crash in the fill->protection window that left
+        neither a NEW/PARTIALLY STOP nor TP) is INVISIBLE to that reader's INNER JOIN on protective
+        legs, so the boot re-arm sweep could never reach it and the runtime stuck DEGRADED
+        (protective-only) forever. This returns exactly those orphans (``protective_legs=()``; the
+        shared builder computes a 0 protection credit) so the boot reconcile can reconstruct a stop
+        from the scenario invalidation coordinate and re-arm. Only positions with an open ENTRY order
+        are surfaced; a position with ANY active protective leg is excluded (it is the protective
+        reader's domain).
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT sp.position_id AS position_id,
+                       sp.quantity AS open_quantity,
+                       sp.average_entry_price AS average_entry_price,
+                       sp.position_version AS position_version,
+                       sp.peak_favorable_price AS peak_favorable_price,
+                       sp.tp1_consumed_at AS tp1_consumed_at,
+                       f.scenario_id AS scenario_id,
+                       f.leg_id AS leg_id,
+                       f.symbol AS symbol,
+                       f.position_side AS position_side
+                FROM shadow_account_positions sp
+                JOIN execution_order_facts f
+                  ON f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
+                     || f.position_side = sp.position_id
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                WHERE o.action = ?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM execution_order_facts pf
+                      JOIN effect_outbox po ON po.client_order_id = pf.client_order_id
+                      JOIN execution_projections pp
+                        ON pp.client_order_id = pf.client_order_id
+                      WHERE po.action = ?
+                        AND pf.working_type = ?
+                        AND pp.status IN (?, ?)
+                        AND pf.scenario_id = f.scenario_id
+                        AND pf.leg_id = f.leg_id
+                        AND pf.symbol = f.symbol
+                        AND pf.position_side = f.position_side
+                  )
+                ORDER BY sp.position_id
+                """,
+                (
+                    OrderAction.ENTRY.value,
+                    OrderAction.PROTECT.value,
+                    WorkingType.CONTRACT_PRICE.value,
+                    ExecutionStatus.NEW.value,
+                    ExecutionStatus.PARTIALLY_FILLED.value,
+                ),
+            ).fetchall()
+            positions: list[OpenProtectedPosition] = []
+            for row in rows:
+                built = self._build_open_position(
+                    connection,
+                    scenario_id=row["scenario_id"],
+                    leg_id=row["leg_id"],
+                    symbol=row["symbol"],
+                    position_side=row["position_side"],
+                    open_quantity=float(row["open_quantity"]),
+                    average_entry_price=float(row["average_entry_price"]),
+                    position_version=int(row["position_version"]),
+                    peak_favorable_price=row["peak_favorable_price"],
+                    tp1_consumed_at=row["tp1_consumed_at"],
+                    protective_leg_rows=(),
+                )
+                if built is not None:
+                    positions.append(built)
+        return tuple(positions)
+
+    def _build_open_position(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        scenario_id: str,
+        leg_id: str,
+        symbol: str,
+        position_side: str,
+        open_quantity: float,
+        average_entry_price: float,
+        position_version: int,
+        peak_favorable_price,
+        tp1_consumed_at,
+        protective_leg_rows: Sequence[sqlite3.Row],
+    ) -> Optional[OpenProtectedPosition]:
+        """Resolve one open position's durable facts into an OpenProtectedPosition (shared builder).
+
+        ONE SSOT for the ENTRY-fact resolution (entry order, projection, leverage, risk, first-fill,
+        aggregated ENTRY+ADD protection credit) used by BOTH readers: the protective reader passes the
+        position's live protective legs, the orphan reader passes an EMPTY leg set. Returns ``None``
+        when the anchoring ENTRY order is not open (a phantom position — never fabricated), mirroring
+        the prior inline ``continue``.
+        """
+        projection_cache: dict[str, ExecutionProjection] = {}
+
+        def _projection(client_order_id: str) -> ExecutionProjection:
+            cached = projection_cache.get(client_order_id)
+            if cached is not None:
+                return cached
+            proj_row = connection.execute(
+                "SELECT * FROM execution_projections WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+            if proj_row is None:
+                raise ApprovalConflict("protective leg projection is unavailable")
+            projection = self._projection_from_row(proj_row)
+            projection_cache[client_order_id] = projection
+            return projection
+
+        # The position's ENTRY order (the R/MFE + protection-debt anchor). A position has exactly one
+        # ENTRY order; a protective leg's parent may be that ENTRY or an ADD, so the entry projection
+        # is resolved from the ENTRY-action order, not a leg's parent.
+        entry_fact = connection.execute(
+            """
+            SELECT f.client_order_id
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            WHERE o.action = ?
+              AND f.scenario_id = ? AND f.leg_id = ?
+              AND f.symbol = ? AND f.position_side = ?
+            """,
+            (
+                OrderAction.ENTRY.value,
+                scenario_id,
+                leg_id,
+                symbol,
+                position_side,
+            ),
+        ).fetchone()
+        if entry_fact is None:
+            raise ApprovalConflict(
+                "protected position has no entry order (corrupt bracket)"
+            )
+        entry_client_order_id = entry_fact["client_order_id"]
+        entry_projection = _projection(entry_client_order_id)
+        if entry_projection.status not in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            # The entry that anchors the position is not open — skip rather than fabricate a
+            # close against a phantom position (parity with the prior per-parent guard).
+            return None
+        entry_facts = connection.execute(
+            "SELECT leverage, initial_risk_cash, order_quantity, regime "
+            "FROM execution_order_facts WHERE client_order_id = ?",
+            (entry_client_order_id,),
+        ).fetchone()
+        if entry_facts is None:
+            raise ApprovalConflict(
+                "protected position parent order facts are unavailable"
+            )
+        entry_leverage = int(entry_facts["leverage"])
+        # Birth regime bound at OPEN on the immutable entry order fact (CellKey.regime).
+        # NULL on a legacy / pre-CellKey entry -> None -> REGIME_TRANSITION abstains.
+        birth_regime = entry_facts["regime"]
+        # The favorable-R denominator (per-unit risk = initial_risk_cash / initial_quantity)
+        # lives ONCE on the immutable entry order fact — no dual on the position row. A
+        # legacy/pre-X4b entry left either 0/NULL, so expose None and let the favorable-R
+        # computation abstain rather than dividing by a fabricated risk.
+        risk_cash_raw = entry_facts["initial_risk_cash"]
+        initial_risk_cash = (
+            None
+            if risk_cash_raw is None or float(risk_cash_raw) <= 0
+            else float(risk_cash_raw)
+        )
+        quantity_raw = entry_facts["order_quantity"]
+        initial_quantity = (
+            None
+            if quantity_raw is None or float(quantity_raw) <= 0
+            else float(quantity_raw)
+        )
+        # The true position-open instant = the EARLIEST entry fill (a multi-fill entry's
+        # projection ``last_observed_at`` is the LAST fill, which would push a time-budget
+        # deadline later = fail-open). NULL only if no entry fill is journaled yet.
+        first_fill_row = connection.execute(
+            "SELECT MIN(observed_at) AS first_fill_at FROM shadow_account_fills "
+            "WHERE client_order_id = ? AND action = ?",
+            (entry_client_order_id, OrderAction.ENTRY.value),
+        ).fetchone()
+        first_fill_raw = first_fill_row["first_fill_at"]
+        first_fill_at = (
+            None if first_fill_raw is None else datetime.fromisoformat(first_fill_raw)
+        )
+        # Aggregated protection credit over the position's ENTRY + ADD projections (the SAME
+        # credit ``current_open_protection_debt_quantity`` sums). ENTRY-only -> the entry
+        # projection's own protected_quantity (byte-identical to the old frame value); post-ADD
+        # -> entry_qty + add_qty so the blended position is not falsely PROTECTION_DEBT. A fully-
+        # orphaned position (no arm ever credited) reads 0 credit = full debt (fail-closed).
+        credit_row = connection.execute(
+            """
+            SELECT COALESCE(SUM(p.protected_quantity), 0) AS credited
+            FROM execution_order_facts f
+            JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+            JOIN execution_projections p ON p.client_order_id = f.client_order_id
+            WHERE o.action IN (?, ?)
+              AND f.scenario_id = ? AND f.leg_id = ?
+              AND f.symbol = ? AND f.position_side = ?
+            """,
+            (
+                OrderAction.ENTRY.value,
+                OrderAction.ADD.value,
+                scenario_id,
+                leg_id,
+                symbol,
+                position_side,
+            ),
+        ).fetchone()
+        protected_quantity = float(credit_row["credited"])
+        legs: list[ProtectiveLegFacts] = []
+        for row in protective_leg_rows:
+            legs.append(
+                ProtectiveLegFacts(
+                    client_order_id=row["client_order_id"],
+                    order_kind=OrderKind(row["order_kind"]),
+                    stop_price=(
+                        None
+                        if row["stop_price"] is None
+                        else float(row["stop_price"])
+                    ),
+                    take_profit_price=(
+                        None
+                        if row["take_profit_price"] is None
+                        else float(row["take_profit_price"])
+                    ),
+                    working_type=WorkingType(row["working_type"]),
+                    projection=_projection(row["client_order_id"]),
+                    parent_projection=_projection(row["parent_client_order_id"]),
+                )
+            )
+        return OpenProtectedPosition(
+            entry_client_order_id=entry_client_order_id,
+            entry_projection=entry_projection,
+            scenario_id=scenario_id,
+            leg_id=leg_id,
+            symbol=symbol,
+            position_side=Side(position_side),
+            open_quantity=open_quantity,
+            average_entry_price=average_entry_price,
+            entry_leverage=entry_leverage,
+            position_version=position_version,
+            peak_favorable_price=(
+                None if peak_favorable_price is None else float(peak_favorable_price)
+            ),
+            tp1_consumed=tp1_consumed_at is not None,
+            initial_risk_cash=initial_risk_cash,
+            initial_quantity=initial_quantity,
+            first_fill_at=first_fill_at,
+            protective_legs=tuple(legs),
+            birth_regime=birth_regime,
+            protected_quantity=protected_quantity,
+        )
 
     def note_position_mark(self, position_id: str, mark_price: float) -> None:
         """Fold a coherent mark into ONE position's favorable high-water mark (by position_id).

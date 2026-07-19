@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from auto_trade.app.bootstrap import _mark_freshness_policy
 from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.types import TickContext
@@ -31,7 +32,7 @@ def _pipeline(registry):
 
 
 def test_scan_publishes_captured_snapshot_to_registry() -> None:
-    registry = CoherentSnapshotRegistry()
+    registry = CoherentSnapshotRegistry(_mark_freshness_policy())
     tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
 
     report = asyncio.run(_pipeline(registry).run_scan(tick))
