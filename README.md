@@ -1,97 +1,43 @@
 # CRYPTO PROJECT
 
-Risk-first crypto futures trading scaffold inspired by the
-`scanner -> signal -> risk -> execution -> review` workflow.
+코인 선물 자동매매 시스템의 V3 재구축 저장소입니다. **V3 개발 대상 runtime**은 mainnet 공개
+시장데이터를 읽되 주문·서명 capability가 없는 내부 paper-shadow 원장에서만 체결과 포지션을
+시뮬레이션합니다. 기존 V2 runtime은 cutover 전 보존되며 V3 실행 권위가 아닙니다.
 
-**Recommended execution mode: `binance_virtual` (Binance USD-M Futures testnet).**
-The `paper` mode is available for offline smoke tests. Binance mainnet order
-endpoints are permanently blocked — live/real trading is not supported under
-any configuration.
+## 먼저 읽을 문서
 
-## Quick Start
+1. [`AGENTS.md`](AGENTS.md) — 작업·검증·안전 지침
+2. [`PHASE.md`](PHASE.md) — 제품 전체 작업 순서와 현재 Phase
+3. [`01_flow_V3/CHECKLIST.md`](01_flow_V3/CHECKLIST.md) — 대표님 지시별 수행 여부와 상세 링크
+4. [`01_flow_V3/PLAN.md`](01_flow_V3/PLAN.md) — V3 중앙 실행 큐와 현재 슬라이스
+5. `01_flow_V3/<NN_layer>/{Goal,plan,research}.md` — 계층별 목표·세부계획·근거
 
-```bash
-python main.py --health
-python main.py --once --no-execute
-pytest tests/ -q
-```
+## 현재 경로
 
-If your shell only has `python3`, the equivalent commands are:
+| 경로 | 역할 |
+|---|---|
+| `00_auto_trade/src/auto_trade/` | V3 생산 코드 |
+| `tests/auto_trade/` | V3 계약·통합 테스트 |
+| `01_flow_V3/` | V3 설계·실행 계획 SSOT |
+| `pipeline/results/` | 완료 증거와 검수 결과 |
+| `flow_V2/`, `trade/`, `bot_app/` | cutover 전 라이브 V2 참고·보존 |
 
-```bash
-python3 main.py --health
-python3 main.py --once --no-execute
-python3 -m pytest tests/ -q
-```
+현재 V3의 실행 커서는 `PHASE.md`와 `01_flow_V3/PLAN.md`에서 확인합니다. 과거 Phase 문서,
+`REGISTRY.md`, `CLAUDE.md`, 옛 session result의 상태 문구로 현재 순서를 추정하지 않습니다.
 
-`main.py` is pinned to `binance_virtual`. Use `--once --no-execute` for
-scan/signal-only smoke checks.
+## 안전 경계
 
-To send risk-gated orders to Binance Futures virtual/testnet, provide testnet
-credentials in environment variables and run `--once` without `--no-execute`:
+- mainnet 공개 시장데이터 GET/WebSocket만 허용합니다.
+- 계정·주문·취소·레버리지·마진·listen-key·서명/private endpoint는 V3에서 금지합니다.
+- testnet/demo를 포함한 외부 주문 adapter를 fallback으로 두지 않습니다.
+- 모든 simulated mutation은 공용 Risk/Execute 경로와 durable shadow ledger를 통과합니다.
+- `.env`, credential, runtime 시작, cutover는 대표님 명시 승인 없이는 변경·실행하지 않습니다.
 
-```bash
-export BINANCE_TESTNET_API_KEY=...
-export BINANCE_TESTNET_SECRET_KEY=...
-python main.py --once
-```
-
-Telegram entry alerts are optional. When configured, accepted entry orders
-(`filled`, `new`, or `partially_filled`) send a Telegram message:
+## 검증
 
 ```bash
-export TELEGRAM_BOT_TOKEN=...
-export TELEGRAM_CHAT_ID=...
+PYTHONPATH=00_auto_trade/src python3 -m pytest tests/auto_trade -q
+python3 scripts/diagnostics/prompt_drift_audit.py
 ```
 
-TradingView chart markers live in:
-
-```text
-tradingview/crypto_project_macro_bias.pine
-```
-
-The long-lived system map for humans and external AI collaborators lives in:
-
-```text
-docs/architecture/SYSTEM_ARCHITECTURE.md
-```
-
-The active Phase board and repository file-role map live in:
-
-```text
-pipeline/board/pipeline/board/phase/PROGRESS.md
-pipeline/board/PROJECT_FILE_INDEX.md
-```
-
-## Current Scope
-
-- Phase 0 project structure
-- Long-lived system architecture map for external AI collaboration
-- Testnet-first policy: binance_virtual is the recommended mode; paper is for offline smoke tests; live trading is permanently blocked
-- Paper broker interface and in-memory bidirectional paper broker (long/short)
-- Binance USD-M Futures virtual/testnet broker adapter
-- Optional Telegram entry notifications
-- TradingView Pine v6 macro-bias signal overlay
-- Risk gate skeleton with leverage, symbol, kill-switch, and position checks
-- Stop-loss based paper position sizing with a per-trade risk cap
-- Static market data scanner for smoke tests
-- Crypto futures analysis layer adapted from STOCKBOT_V2 patterns:
-  multi-timeframe trend, volatility regime, event risk, and orderbook pressure
-- US risk-asset directional bias layer:
-  Nasdaq/S&P 500, VIX, dollar/yields, macro releases, mega-cap earnings,
-  speeches, and social shocks feed long/short-favored posture
-- Component-based market bias package with event severity/TTL policy
-- Runtime state store scaffolds for position, exposure, cooldown, regime, and session state
-- Replay runner that reuses the live `MarketSnapshot` schema
-- Orderbook confluence capped as an auxiliary signal
-- Trend Pullback v0 signal module skeleton
-- JSONL review journal
-- Active Phase roadmap lives in `pipeline/board/pipeline/board/phase/PROGRESS.md`
-
-## Non-Goals
-
-- No real trading — Binance mainnet order endpoints are permanently blocked
-- No Binance real order endpoint
-- No Binance mainnet/live switch
-- No leverage above the configured testnet cap
-- No martingale, averaging down, or cross-margin automation
+실행하지 않은 테스트나 runtime probe를 통과했다고 보고하지 않습니다.

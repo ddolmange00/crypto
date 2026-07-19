@@ -168,7 +168,7 @@ trend_health = classify_state(4상태) 위에 conviction_delta 연속 오버레�
 | **B.스톱** | | | |
 | 7 | 손절끌어올리기(트레일) | chandelier·pre_tp_profit_trail | ✅동적 라이브 |
 | 8 | 트레일 조임/보류 | pre_tp_trail_defer | ✅동적 라이브(conviction, slice2a) |
-| 9 | BE 이동 타이밍 | breakeven_r | ❌정적 R트리거→conviction |
+| 9 | BE 이동 타이밍 | breakeven_r | ✅동적 라이브(conviction, B-BE 2026-07-14 — `apply_breakeven_r`+θ · monitor 배선) |
 | 10 | no-retreat(넓힘거부) | set_stop_loss | 🔒안전불변식 |
 | **C.사이즈** | | | |
 | 11 | 불타기(pyramid add) | pyramiding_engine | ✅동적 게이트 라이브(slice3, conviction≥θ) |
@@ -187,21 +187,21 @@ trend_health = classify_state(4상태) 위에 conviction_delta 연속 오버레�
 
 **⭐구식 복원 토글만 제거·수치는 env 튜닝 유지(2026-07-14 대표님 도리):** conviction 관리는 방식개편(정적→동적)이므로 **구식(정적)으로 되돌리는 on/off 토글(`*_ENABLED`)만 삭제** — `CRYPTO_MANAGE_THESIS_MSS_DEFER_ENABLED`(→즉시컷 구식)·`CRYPTO_EXIT_CONVICTION_PARTIAL_ENABLED`(→non-conviction 구식). conviction 로직은 **항상 단일 경로로 적용**(구식 미잔존). **단, 세부 수치(theta/floor/k/weights)는 env 변수로 유지** — 섀도우모드 관찰하며 조금씩 튜닝해야 하므로(`CRYPTO_MANAGE_*_THETA`·`*_FLOOR`·`EXIT_CONVICTION_PARTIAL_K`·`MANAGE_CONVICTION_WEIGHTS` 전부 튜닝점 존치). conviction=None 은 캔들 부족 시 데이터부재 자연분기(토글 아님). floor [0,1] clamp 는 heat>static 초과 방지 안전 clamp(튜닝 제한 아님). 하드코딩 금지 도리 진의 = 직관 magic number 금지이지 튜닝 수치를 env 로 노출 못 하게가 아님 — **수치는 조정 가능해야 섀도우 튜닝**(대표님 명시).
 
-**현황(2026-07-14 캠페인2 — 전 21결정 disposition 완료, 대표님 코드 팩트체크 반영 정정): 11 conviction/동적 + 1 이미 라이브 안전(19) + 2 안전불변식(비대상) + 7 잔여/defer(2·9·12·13·15·18·21 — 9=BE 정적 R트리거로 conviction 미배선, 구 12 오카운트 정정).** 모든 결정이 [동적화·라이브·하드불변·rigorous 사유 disposition] 중 하나로 종결 = **캠페인 완결**(더 억지 배선 시 dead-code[15]·net-neg[13/2/18]·scope-out[21]·infra-gated[12] = 도리 위반). defer 6건은 각각 **soft-prior 팔레트 IC 성숙**(2·13·18)·**infra**(12=pullback_queue enforce+paper-resting)·**redundant**(15)·**entry-layer scope**(21)에 gated — 별 work-stream.
-- ✅**동적 라이브(11)**: 3·17(부분익절/사다리=partial conviction)·4(time-stop)·6(역신호=§2-D 연속 매트릭스)·7(트레일=ATR chandelier 동적, conviction 아님)·8(트레일-defer conviction)·11(불타기 conviction 게이트)·**16(동적 TP=conviction≥θ 하향금지)·14(heat/누적 캡 conviction 조임)·20(스타일 승격 conviction 게이트)·5(thesis 무효화=4H-MSS-flip 컷 conviction-defer)**.
-  **⚠️정정(2026-07-14 대표님 코드 팩트체크): 구 요약은 12로 9(BE-defer)를 포함했으나 오류 — 실코드 `apply_breakeven_r(position, mark)`(position_monitor.py:1116)는 conviction 없는 정적 R 트리거(표 라인 참조). "BE-defer"는 §8.1 replay 레버 이름일 뿐 라이브 미배선(트레일-defer[결정8]와 혼동). → 9 는 잔여(정적)로 이동, 동적 12→11.**
+**현황(2026-07-16 정합 — ENGINE Track B-BE 반영): 12 conviction/동적(9 BE 포함) + 1 이미 라이브 안전(19) + 2 안전불변식(비대상) + 6 잔여/defer(2·12·13·15·18·21).** 모든 결정이 [동적화·라이브·하드불변·rigorous 사유 disposition] 중 하나로 종결 = **캠페인 핵심 완결**. defer 는 **soft-prior 팔레트 IC**(2·13·18)·**infra**(12)·**redundant**(15)·**entry-layer**(21).
+- ✅**동적 라이브(12)**: 3·17(부분익절/사다리)·4(time-stop)·5(thesis MSS-defer)·6(역신호)·7(트레일)·8(트레일-defer)·**9(BE 이동 conviction — B-BE ✅)**·11(불타기)·14(heat 캡)·16(동적 TP)·20(스타일 승격).
+  **✅재정정(2026-07-16 P0 문서 정합):** 07-14 오전 팩트체크는 #9를 정적 잔여로 두었으나, 이후 **B-BE 배선 완료** — `apply_breakeven_r(..., conviction=)` + θ/extra_R env + `position_monitor` 15m conviction 주입. ENGINE_DESIGN_INDEX **B-BE ✅** · `06_manage/result.md` 와 일치. (구 “BE 미배선” 문장 폐기.)
 - 🔧**부분(§2-D resolver 가 신규신호-트리거분만 커버, 독립 결정은 근거상 defer)(2)**: 12(2차진입 ladder)·13(부분 디레버리징). **⚠️독립 결정 defer 판정(2026-07-14 캠페인2, 조사 근거):**
   - **12(planned ladder wait/cancel conviction) = 상류 blocker 로 defer.** pullback_queue.py 는 **observe-only(journal-only·진입 무변경, enforce 미배선)** + ladder resting 은 **paper-resting 미지원**(venue 제약) → 라이브 "대기 중 ladder leg" 상태 자체가 없음. wait/cancel 을 gate 할 라이브 훅 부재 → conviction 배선 시 dead code(§D). **선결 = pullback_queue observe→enforce + paper-resting 인프라(진입층, manage 캠페인 밖).** §2-D resolver 의 LADDER_ADD(신규신호 add)는 이미 conviction-aware 라이브.
   - **13(hold중 역conviction 부분 디레버리징) = slice2b 클래스라 defer.** conviction-driven **loss-side reduction** = slice2b conviction-CUT(net-negative 확정·삭제)와 동일 클래스(price-only conviction 은 "물렸다 되살아날 winner 눌림 vs 죽을 loser" 구분 불가 — persist 1/3/5 net-neg). partial(전량 아닌) 이어도 뿌리 동일 → **soft-prior(팔레트 IC) 성숙 후 재개**(결정2 조기손절과 동일 disposition). 결정17(TP1 partial pct conviction 스케일)은 winner-side 라 별개·이미 라이브. §2-D resolver 의 PARTIAL_REDUCE(역/상관 신규신호)도 이미 라이브.
 - 🔒**안전불변식(비대상)(2)**: 1(하드SL)·10(no-retreat).
-- ✅**이미 라이브 안전 메커니즘(1)**: **19(이벤트 디레버리징=IMP-049 EventPositionReducer, FOMC/CPI 전 reduce_pct 축소, loops.py:1744 라이브)** — 구 "미구현" 마킹은 stale(2026-07-14 정정). conviction refinement(reduce_pct 를 conviction 으로)은 **거부**: 안전 축소를 미검증 conviction 으로 *완화*하는 잘못된 방향(강한 conviction→덜 축소=vol 이벤트에 더 노출) → 정적 안전 축소 유지.
-- ⏸️**잔여/defer(6, 각 rigorous 사유 — 2026-07-14 캠페인2 조사)**:
-  - **9(BE 이동 타이밍) = 정적 R 트리거(미배선).** `apply_breakeven_r(position, mark)`(breakeven_r.py:281·호출 position_monitor.py:1116)는 conviction 없는 정적 R-multiple 트리거(`should_move_to_breakeven`). §8.1 replay 가 "BE-defer +0.096" 레버로 측정했으나 **라이브 미배선**(트레일-defer 결정8 과 혼동돼 memory/구 요약이 done 으로 오기재). 배선하려면 apply_breakeven_r 에 conviction 인자 추가(pre_tp_trail_defer 패턴). = 정적→conviction 전환 대기.
+- ✅**이미 라이브 안전 메커니즘(1)**: **19(이벤트 디레버리징=IMP-049 EventPositionReducer, FOMC/CPI 전 reduce_pct 축소)** — 구 "미구현" 마킹은 stale. conviction 으로 안전 축소 *완화* 금지.
+- ⏸️**잔여/defer(6, 각 rigorous 사유 — #9 BE 제외·라이브)**:
   - **2(조기손절) = soft-prior defer.** price-only conviction 컷 net-neg 확정(slice2b) → 팔레트 IC 성숙 후.
+  - **12(planned ladder)** = 위 🔧 infra defer 와 동일.
   - **13(hold중 역conviction 부분축소) = soft-prior defer.** slice2b 클래스(loss-side conviction reduction) 동일 뿌리.
-  - **18(펀딩 hold-cost) = soft-prior defer.** funding 은 팔레트 factor(record-only, forward IC 대기) — funding 이 라이브 exit 을 modulate 하려면 IC 검증 선결(팔레트 전체 규율 정합). funding=결정론 비용이나 exit 판정에 쓰면 winner over-cut 위험 → IC 로 부호/가중 확정 후.
-  - **15(청산가근접 디레버리징) = redundant decline(via-negativa).** entry liq gate(check_sl_liquidation_buffer)+no-retreat(SL 은 liq 서 *멀어지는* 방향으로만 이동)+addon liq check 가 SL 을 liq 안쪽에 **불변 유지** → mark 가 SL 먼저 안 치고 liq 도달 불가(정상 게이트 하). 커버되는 실패모드(addon MMR drift)는 blended addon liq check 가 이미 처리. 정상운영서 발화 0 + 오탐 위험 → 추가 안 함.
-  - **21(재진입=stop 후 재확증) = entry-layer 스코프.** stop 후 재진입 = 새 진입 결정(entry/strategy 층) — manage 층 아님(tier1_liquidation_reentry 등 진입엔진 영역). manage 캠페인 밖.
+  - **18(펀딩 hold-cost) = soft-prior defer.** funding 은 팔레트 factor(record-only, forward IC 대기).
+  - **15(청산가근접 디레버리징) = redundant decline(via-negativa).** entry liq gate + no-retreat + addon liq check 가 커버.
+  - **21(재진입=stop 후 재확증) = entry-layer 스코프.** manage 캠페인 밖.
 - **캠페인 후속(별 work-stream, manage-conviction 캠페인 밖):** ①**팔레트 forward IC 검증**(funding/OI/LSR/basis/taker record-only → IC>0 factor 만 conviction 편입) 성숙 시 → 2·13·18 재개(soft-prior conviction 이 loss-side reduction 을 winner 손상없이 하게 되면). ②pullback_queue observe→enforce + paper-resting 인프라 → 12 재개. ③21(재진입)은 entry/strategy 층 과제. 각 replay(진입+관리 EV)+2-lens+pytest. conviction 엔진=manage_conviction.py.
 - **⚠️결정14 스코프 명시(2026-07-14):** 포트폴리오-레벨 heat(risk_engine max_portfolio_heat_pct)·correlation_guard(ρ≥0.80 진입차단)은 **안전 백스톱(§5)이라 하드 유지** — conviction 으로 *완화* 금지(백스톱 loosening = S1). conviction 이 조이는 대상은 **불타기 add-누적 캡(pyramiding max_total_mult, Elder per-position heat proxy)** 뿐이며 방향은 **subtractive only**(약한 conviction → 코어 쪽으로 조임, 정적 캡 절대 초과 불가·코어 1.0× 항상 보호). secondary_signal 의 heat_ok 게이트는 현재 dead(scan 호출부 heat_pct=0·same_symbol=True → CORR_* 미도달)라 미대상. **조임은 항상 적용(구식 복원 토글 없음)·강도 floor 는 env 섀도우 튜닝(default 0.5, CRYPTO_MANAGE_HEAT_CAP_CONVICTION_FLOOR).**
 
@@ -225,4 +225,4 @@ trend_health = classify_state(4상태) 위에 conviction_delta 연속 오버레�
 - ⚠️ **cross-cutting caveat: 모든 peer-review 근거는 monthly-horizon** — 1m~5m 크립토선 부호 반전 가능(단기 mean-reversion). ⇒ **임계는 반드시 데이터 유도(replay), 조건화는 soft 연속**(둘 다 준수). 
 - ⭐ **신규 robustness 레버(후속 슬라이스): vol-scaling**(Barroso–Santa-Clara / Daniel–Moskowitz, JFE, peer-reviewed) = **가장 crypto-portable**(vol 은 intraday 측정가능, drift 는 아님). conviction 엔진에 vol 축 추가 = drift-조건화보다 신뢰. → manage_conviction 팔레트에 vol_state 축 편입 후보.
 
-**판정:** replay +EV(+0.0864R) + peer-review spine 수렴 → winner-timing 조건화 **라이브 배선 정당**. 배선 = review_priority(stop_loss/liquidation) → 각 레버 2-lens(safety-auditor+quant REFUTE)+pytest 별도 슬라이스. **다음: 결정 4(time-stop) 우선 배선**(injection 존재=adaptive_time_stop.runner param, SL 안 넓힘=최저위험, replay+0.093). 이후 3/17(partial)·9(BE-defer). ⚠️**실배선 현황(2026-07-14 코드 팩트체크): 4·3/17 = 배선 완료 · 9(BE-defer) = 미배선(apply_breakeven_r 여전히 정적 R 트리거). §8.1 이 measure 한 "라이브 배선 정당"은 4·8·3/17·16·5 에 적용됐고 9 는 예외(잔여).** 측정 엔진·근거 = 본 §8.1, 세션결과 = pipeline/results/session_20260714_manage_winner_timing.md.
+**판정:** replay +EV(+0.0864R) + peer-review spine 수렴 → winner-timing 조건화 **라이브 배선 정당**. ⚠️**실배선 현황(2026-07-16): 4·3/17·8·16·5·9(BE conviction, B-BE) = 배선 완료.** 측정 엔진·근거 = 본 §8.1, 세션결과 = pipeline/results/session_20260714_manage_winner_timing.md.

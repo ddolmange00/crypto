@@ -19,7 +19,7 @@ flow: infra
 
 시스템은 **단일 OS 프로세스**로 돈다. 진입점은 `bot.py`의 `main()`(`bot.py:326`)이며, `python3 bot.py`로 기동한다. 프로세스가 하나여야 하는 이유는 실측 사고에서 왔다: 2026-05-24 두 봇 인스턴스가 동시에 가동돼 `trade_log` 동시 쓰기 + `broker._positions` 캐시 분리로 SOL SHORT 4건 중복 발주 + orphan 6건이 발생했다. 이 사고를 근본 차단하는 것이 **싱글톤 가드**다.
 
-`main()` 최상단에서 `acquire_or_exit()`(`bot.py:334` → `engine/infra/state/singleton_guard.py:155`)을 호출한다. 구현은 **`fcntl.flock(LOCK_EX | LOCK_NB)`** 기반이다(`singleton_guard.py:215`):
+`main()` 최상단에서 `acquire_or_exit()`(`bot.py:334` → `trade/infra/state/singleton_guard.py:155`)을 호출한다. 구현은 **`fcntl.flock(LOCK_EX | LOCK_NB)`** 기반이다(`singleton_guard.py:215`):
 
 - lock 파일을 `O_RDWR|O_CREAT|O_NOFOLLOW`로 열고(`:188-189`), 배타 비차단 락을 시도한다. 다른 인스턴스가 보유 중이면 `BlockingIOError`→`sys.exit(2)`(`:220-231`).
 - 락 fd 를 모듈 전역(`_LOCK_FD`)에 보관해 프로세스 생존 동안 락을 유지한다(`:261`). fd 가 닫히면 flock 이 풀리므로 지역 변수로 두지 않는다.
@@ -74,7 +74,7 @@ WS/fast-path 및 즉시진입 경로는 전부 **enqueue-only**다: WS scalp(`_w
 
 ### 1-4. 브로커 추상화 — Broker Protocol, paper vs binance_virtual
 
-브로커 인터페이스는 `engine/execute/execution/base.py`가 정의한다. 두 구현이 있고, `CRYPTO_BROKER` env 로 선택한다(`bot.py:361`):
+브로커 인터페이스는 `trade/execute/base.py`가 정의한다. 두 구현이 있고, `CRYPTO_BROKER` env 로 선택한다(`bot.py:361`):
 
 | 구현 | env | 성격 | 가격 좌표 | 거래소 통신 |
 |---|---|---|---|---|
@@ -89,7 +89,7 @@ WS/fast-path 및 즉시진입 경로는 전부 **enqueue-only**다: WS scalp(`_w
 
 ### 1-5. 주문 lifecycle — 단일 발주 경로
 
-주문 경로는 **단일 리스크 초크포인트**로 수렴한다(불변식). 정확히 말하면: 모든 발주는 `Broker.submit_order`로만 나가고, **모든 submit 은 예외 없이 `risk_engine.evaluate_order`를 먼저 통과**한다 — 발주 지점 개수가 아니라 리스크 게이트가 진짜 단일 관문이다. 시스템 전체의 `broker.submit_order` 호출자는 3곳(①진입 `executor.py:1034` ②ladder leg2 `risk_submit.py:101` ③이벤트 축소 `event_reduce_executor.py:86`)이다. **정확히**: ①②와 ③의 프로덕션 경로는 `submit_order_with_risk_gate`(`risk_submit.py:78`)를 통해 submit(`:101`) 직전 `evaluate_order`(`:94`)를 거친다(`risk_submit.py:3-4` docstring 이 설계 의도 명시). 다만 **③ `event_reduce_executor.py:86` 그 자체는 `risk_engine is None` 일 때의 fallback 직행 라인**이라 full `evaluate_order` 가 아니라 `should_block_exit`(ALL_BLOCK)만 확인한다(`:76-86` — 미러 스윕 S2 봉합, reduce_only 청산 보존). **프로덕션은 risk_engine 을 주입**하므로 같은 함수의 `if risk_engine is not None:` 분기(`event_reduce_executor.py:62-66`)를 타 `submit_order_with_risk_gate`→`evaluate_order` 를 경유한다(코드 주석 `:69` 이 이 프로덕션 주입 경로를 명시). 즉 "세 발주 모두 리스크 게이트 통과"는 프로덕션 배선상 참이나, ":86 라인이 evaluate_order 를 호출한다"는 아니다(그 라인은 게이트 우회 방지용 ALL_BLOCK carve-out). 진입 발주 경로는 `Executor`에 집약된다(`engine/execute/execution/executor.py`):
+주문 경로는 **단일 리스크 초크포인트**로 수렴한다(불변식). 정확히 말하면: 모든 발주는 `Broker.submit_order`로만 나가고, **모든 submit 은 예외 없이 `risk_engine.evaluate_order`를 먼저 통과**한다 — 발주 지점 개수가 아니라 리스크 게이트가 진짜 단일 관문이다. 시스템 전체의 `broker.submit_order` 호출자는 3곳(①진입 `executor.py:1034` ②ladder leg2 `risk_submit.py:101` ③이벤트 축소 `event_reduce_executor.py:86`)이다. **정확히**: ①②와 ③의 프로덕션 경로는 `submit_order_with_risk_gate`(`risk_submit.py:78`)를 통해 submit(`:101`) 직전 `evaluate_order`(`:94`)를 거친다(`risk_submit.py:3-4` docstring 이 설계 의도 명시). 다만 **③ `event_reduce_executor.py:86` 그 자체는 `risk_engine is None` 일 때의 fallback 직행 라인**이라 full `evaluate_order` 가 아니라 `should_block_exit`(ALL_BLOCK)만 확인한다(`:76-86` — 미러 스윕 S2 봉합, reduce_only 청산 보존). **프로덕션은 risk_engine 을 주입**하므로 같은 함수의 `if risk_engine is not None:` 분기(`event_reduce_executor.py:62-66`)를 타 `submit_order_with_risk_gate`→`evaluate_order` 를 경유한다(코드 주석 `:69` 이 이 프로덕션 주입 경로를 명시). 즉 "세 발주 모두 리스크 게이트 통과"는 프로덕션 배선상 참이나, ":86 라인이 evaluate_order 를 호출한다"는 아니다(그 라인은 게이트 우회 방지용 ALL_BLOCK carve-out). 진입 발주 경로는 `Executor`에 집약된다(`trade/entry/executor.py`):
 
 **발주 시퀀스 (진입):**
 
@@ -170,7 +170,7 @@ STOP/TP 재무장은 probe 로 확정됐다(2026-07-07): 재시작 시 재발주
 
 ### 1-7. WS 파이프 — 5분 폴링과 격리된 push 채널
 
-WS 인프라(`engine/infra/ws/`)는 REST 폴링(scan 30s / monitor 5s)과 격리된 push 기반 실시간 채널이다. 세 갈래:
+WS 인프라(`trade/infra/ws/`)는 REST 폴링(scan 30s / monitor 5s)과 격리된 push 기반 실시간 채널이다. 세 갈래:
 
 1. **공개 스트림 + fast-path** (`binance_ws_client` + `fast_path_runner` + `event_dispatcher`) — aggTrade/depth/forceOrder/kline/markPrice 를 받아 Tier1 신호(OBIExtreme/FundingCliff/LiquidationReentry) 평가. **dormant**(`CRYPTO_WS_FAST_PATH_ENABLED` 기본 OFF + paper skip). 발화는 **notify-only signal_callback**(주문 안 함, `bot.py:990`) → `route_fast_path_signal_to_scenario`로 단일 주문경로 합류(enqueue-only). 발주경로 신설이 아니다.
 2. **계좌 user-data** (`user_data_stream`) — listenKey 기반 ACCOUNT_UPDATE 실시간 포지션 push → positionRisk REST 폴링을 push 로 업그레이드(ghost 즉시 감지). **testnet 전용·read-only**(주문/SL/청산 0). **LIVE**(`bot.py:936` 배선). 재연결마다 REST baseline 재취득(`_refresh_baseline`) + `is_fresh()` 게이팅으로 stale snapshot 의 destructive reconcile 을 차단한다. base_url 이 mainnet 이면 fail-CLOSED(§2 자기완결 가드).
@@ -180,7 +180,7 @@ WS scalp 소비는 `_ws_kline_consumer`(§1-2)가 담당하며 scan 경로와 �
 
 보안: listenKey·token 은 connect URL 에 직접 삽입되므로 `InvalidURI`/`InvalidURL` 예외가 URL 을 str 에 담아 로깅 시 누수한다 — `_redact`(`str(value).replace(secret, "***")`)로 전 로깅 경로 마스킹(WS S2·notify S1, 실증 후 봉합).
 
-### 1-8. 알림·명령 채널 — 텔레그램 (`engine/infra/notify/`)
+### 1-8. 알림·명령 채널 — 텔레그램 (`trade/infra/notify/`)
 
 봇 ↔ 대표님 휴대폰 양방향 채널. `TelegramNotifier`(알림 out)와 `TelegramCommandBot`(명령 in) 두 모듈이다.
 
@@ -192,7 +192,7 @@ WS scalp 소비는 `_ws_kline_consumer`(§1-2)가 담당하며 scan 경로와 �
 
 **명령의 안전 경계**: 어떤 명령도 신규 주문을 발주하지 않는다(status/kill-toggle/close-all/stop/scan 만). `killall`=ALL_BLOCK(보호 SL carve-out 유지 — 포지션 SL 방치 없음), `killoff`=owner-only 토글(single-admin 신뢰모델), `policy_enqueue`=offline backtest queue only, `scan`=단일 risk-gated 경로.
 
-### 1-9. 백테스트 하니스 (`engine/infra/backtest/`, CLI `backtest.py`)
+### 1-9. 백테스트 하니스 (`trade/infra/backtest/`, CLI `backtest.py`)
 
 과거 데이터로 전략·파라미터를 검증하는 **lookahead-free event-loop**. CLI = `python3 backtest.py --symbol BTCUSDT --timeframes 15m,1h,4h --years 5`(`backtest.py:146`). 기본값: risk 1.5%(`--risk-pct 0.015`)·leverage 3x·fee 0.04%(taker/side)·min-score 0. `--parallel`은 timeframe 을 multiprocessing.Pool 로 병렬 실행(`backtest.py:257`).
 
@@ -200,11 +200,11 @@ WS scalp 소비는 `_ws_kline_consumer`(§1-2)가 담당하며 scan 경로와 �
 
 **lookahead 방어**(검증됨): 닫힌-바 필터·`at_or_before`·US 지수 21:00 UTC 종가 게이트·forming-bar drop(`_drop_forming_tail` — 라이브 IMP-250 parity). **낙관 모델링 caveat**(docstring 공개): intrabar TP-first·exact fill(진입=신호가 체결)·fee 0.04% vs 실 0.05%·slippage 0·funding 미반영·Sharpe √252 고정·multiple-testing 보정 없음(deflated-Sharpe/WFE 미적용) → 스윙/고TF **상대비교** 전용, 절대수익 신뢰 금지.
 
-**백테-라이브 parity 갭(F2)**: 현 simulator 는 신호엔진·classify_grade·grade_sizing·leverage_policy 는 라이브 함수를 공유하나 **scenario/thesis/EV 게이트(is_negative_ev)/risk_engine/manage 는 미경유**(별도 근사). P4 로 "one path, two clocks" 최소 패리티(EV+risk SSOT 공유·클록만 교체, `use_scenario_path` 기본 OFF)가 신설됐고, prior 검증은 그때까지 메인넷-가격 페이퍼 라이브 cohort 로만 한다(§2-3).
+**백테-라이브 parity (F2 — ✅ P4 최소 패리티 완주, 2026-07-07/16 정합):** simulator 가 `is_negative_ev` · `RiskEngine.evaluate_order` · `build_zone_scenario`(시나리오 경로)를 라이브와 공유한다. 잔여=manage 전경유·prior ①승격(시나리오-path 검증 런 후 별도 판정)·funding/fill 정직화 심화. prior 파라미터 결정은 당분간 메인넷-가격 페이퍼 cohort 우선(§2-3 · SYSTEM_FLOW_MAP D-1 P4).
 
 ### 1-10. 운영 도구 — 대시보드·거버넌스·로그·워치독·헬스체크
 
-**대시보드** (`engine/infra/ops/crypto_dashboard_state.py`) — 봇 상태/성과/엔진/진단을 `crypto_dashboard.json` 1개로 atomic export(`_dashboard_export_loop`, 10s). 외부 STOCKBOT_V3(9101) 대시보드가 passthrough. **순수 display**(order-path mutation 0). **net-R SSOT 표시**(gross 둔갑 금지 가드, degraded fallback 만 `avg_r_basis="gross_degraded"` 라벨). secret 누수 방어 회귀 테스트 존재. 봇 자체는 웹서버를 띄우지 않는다(구 V2 9000 autostart 는 DEPRECATED·삭제).
+**대시보드** (`trade/infra/ops/crypto_dashboard_state.py`) — 봇 상태/성과/엔진/진단을 `crypto_dashboard.json` 1개로 atomic export(`_dashboard_export_loop`, 10s). 외부 STOCKBOT_V3(9101) 대시보드가 passthrough. **순수 display**(order-path mutation 0). **net-R SSOT 표시**(gross 둔갑 금지 가드, degraded fallback 만 `avg_r_basis="gross_degraded"` 라벨). secret 누수 방어 회귀 테스트 존재. 봇 자체는 웹서버를 띄우지 않는다(구 V2 9000 autostart 는 DEPRECATED·삭제).
 
 **env 거버넌스** (`crypto_env_governance.py`) — 활성 `.env` 표면을 operator-knob/fixed-runtime/removal-candidate 로 분류하는 **read-only 감사 리포트**(런타임 게이트 아님, bot.py 미배선, 소비처=`scripts/crypto_env_surface_report.py`). `DEFAULT_SYSTEM_ENV_VALUES` 와 실코드 getenv default 드리프트를 검출.
 
@@ -228,9 +228,9 @@ WS scalp 소비는 `_ws_kline_consumer`(§1-2)가 담당하며 scan 경로와 �
 - **락 경계의 손수 관리**: 엔트리락(`_ENTRY_LOCKS`)과 브로커락(`_position_guard`)이 심볼 단위 단일 임계영역이 아니라(F8), leg2-orphan 방어를 "취소 우선 → 체결 확정" 순서 규율 6개소로 손수 유지한다. 이는 동작하지만, 새 관리 액션이 추가될 때마다 순서 불변식을 사람이 재확인해야 하는 latent coupling 이다.
 - **거대 함수**: `check_and_act`≈1123줄·`_run_scan_once_impl`≈1227줄·`_execute_signal_locked`≈605줄(F11). 유지보수성 부채로, 터치할 때마다 회귀 위험이 크다.
 
-**② rate governor 부재 (F6 — 가장 확장을 막는 결함).** `binance_live_client.py`의 `_get`이 429 를 URLError 와 동일 처리했다(backoff·Retry-After 없음). P5-2(`330edf7`)로 429/418 공유 쿨다운·Retry-After 가 배선됐으나, **weight budget 기반 능동 governor**(요청 전 예산 확인)는 아직 없다. 4워커가 공유 예산 없이 병렬 fetch 하므로, 심볼 10+ 확장 시 이 결함이 병목이자 IP-ban 위험이 된다. 외부 근거(§2-2)상 이것은 확장의 **선결 조건**이지 선택이 아니다.
+**② rate governor (F6 — ✅ P5-2 기본 배선).** `binance_live_client` 에 429/418 공유 쿨다운·Retry-After 가 있다. 잔여 심화=**weight budget 능동 governor**(요청 전 예산). 심볼 대폭 확장 전 점검 포인트.
 
-**③ 백테-라이브 parity (F2 — 유일한 "약" 등급).** simulator 가 라이브 결정 spine 의 절반(scenario/thesis/EV/risk_engine/manage)을 우회하는 별도 근사라서, EV·승률 prior 를 백테로 검증할 수 없다. P4 로 최소 패리티 spine(`use_scenario_path`)이 신설됐으나 기본 OFF 이고, scenario-path 검증 런은 아직 PF<1(BTC 개선·ETH 열위 혼재) → prior ①승격 보류 상태다. 즉 **검증 인프라가 아직 결정 파라미터를 바꿀 권위를 못 얻었다.**
+**③ 백테-라이브 parity (F2 — ✅ 최소 패리티, 등급 약→중).** EV+risk+scenario 경로 공유 완료. prior ①승격·manage 전경유는 후속 — **검증 인프라가 “결정 파라미터 권위”를 얻는 단계는 아직 보류**(페이퍼 cohort 우선).
 
 **④ 관측성 수준 종합.** 대시보드(display)·journal/entry_decisions·funnel·사망 알림은 있으나, 이들은 **사후 조회**형이다. 실시간 시스템 건강(락 경합·큐 적체·API 예산 소진·데몬 지연)을 능동 계측하는 층이 없다.
 

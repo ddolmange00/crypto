@@ -23,7 +23,7 @@
 
 즉 관리 알파는 **두 층**이다: (a) 결정론 출구머신 `PositionMonitor.check_and_act` — 매 틱 엄격 우선순위로 SL/TP/트레일/타임스톱/승격/불타기를 집행, (b) 그 위에 얹히는 LLM proposer + 결정론 가드. 두 층 모두 **청산 = `reduce_only` 주문, 증액 = 리스크 게이트 재통과, 직접 broker 금지**의 계약을 공유한다.
 
-`PositionMonitor` 클래스 = `engine/manage/manage/position_monitor.py:215`. `__init__(broker, settings, risk_engine, on_sl_hit, notifier, trade_logger)`(`:218`). `check_and_act` = `:265`(약 1300줄의 단일 메서드).
+`PositionMonitor` 클래스 = `trade/manage/position_monitor.py:215`. `__init__(broker, settings, risk_engine, on_sl_hit, notifier, trade_logger)`(`:218`). `check_and_act` = `:265`(약 1300줄의 단일 메서드).
 
 **범위 선언(이 문서가 다루지 않는 것)**: 이 06_manage 는 **런타임 관리 루프(check_and_act)**만 다룬다. **부팅 시 보호 SL 재무장(boot protective re-arm)**과 **resting leg2 revalidation**(재시작 후 거래소 native STOP 재설치·leg2 재검증)은 **08_risk(리스크·부팅 경로) 담당**이다. ⚠️ 관리 로직을 재구현·리팩터할 때 이 경계를 넘어 boot re-arm 을 06 으로 끌어오면 **재시작 직후 거래소 native STOP 이 재무장되지 않은 공백**(포지션이 SL 없이 노출)이 생길 수 있으니, native STOP 재무장 책임은 08 에 두고 06 은 그 결과(이미 무장된 SL)를 소비만 한다.
 

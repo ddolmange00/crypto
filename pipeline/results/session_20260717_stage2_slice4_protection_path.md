@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, stage2, slice4, R3, protection, X5b, X5c]
 
 # 세션 결과 — Stage 2 슬라이스 4: R3 보호주문 경로 (X5b + X5c)
 
-> 브리프 = `pipeline/tasks/2026-07-17_R3_protection_path.md` · 설계 SSOT = `01_flow_V3/07_execute/plan.md §X5b·§X5c`
+> 과거 brief는 Git 이력의 `2026-07-17_R3_protection_path.md`; 현재 설계 SSOT = `01_flow_V3/07_execute/plan.md §X5b·§X5c`
 > 선행 = 슬라이스 2(claim 4축 CAS)·3(kill 생산자). 구조확정 2(리스크-감소 보호경로·kill 불차단)의 코드 실현.
 
 ## [원인]

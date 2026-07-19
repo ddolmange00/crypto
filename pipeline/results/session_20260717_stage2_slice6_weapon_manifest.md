@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, stage2, slice6, R1, R1a, weapons, manifest]
 
 # 세션 결과 — Stage 2 슬라이스 6: R1a WeaponManifest 계약 + boot 불변식 (구조확정 1 substrate)
 
-> 브리프 = `pipeline/tasks/2026-07-17_R1a_weapon_manifest.md` · 설계 SSOT = `01_flow_V3/03_strategy/plan.md §S9` 항목 1~3·8
+> 과거 brief는 Git 이력의 `2026-07-17_R1a_weapon_manifest.md`; 현재 설계 SSOT = `01_flow_V3/03_strategy/plan.md §S9` 항목 1~3·8
 > R1 근본 = 전략이 4곳(families·blueprints·trigger registry·watcher invalidation registry)에 발려 blueprint 5/8 사망. R1a = 콜로케이션의 계약 기반, R1b = 물리 이동+discovery.
 
 ## [원인]

@@ -1,30 +1,33 @@
 # CRYPTO_PROJECT — Claude 컨텍스트 가이드
 
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
-> 현재 세션 지침은 `AGENTS.md`, **[V3 재구축 진행 중 2026-07-16~] 설계·로드맵·진행 최상위 권위 = `01_flow_V3/PLAN.md`**(감시 진입점) — 라이브 V2 설계 `flow_V2/SYSTEM_FLOW_MAP.md`·진행 `pipeline/board/phase/PROGRESS.md`는 **cutover 전 참조**로 강등(삭제 금지). 문서 배치 규칙 = `docs/governance/DOC_PLACEMENT.md` §V3 재구축 SSOT. 파일 분류 = `pipeline/board/PROJECT_FILE_INDEX.md`.
-> 마지막 업데이트: 2026-07-02 (Codex 스택 완전 제거 → 검수 SSOT=`.claude/rules/review_stack.md` · paper=섀도우 기본 러너 재서술)
+> 현재 지침은 `AGENTS.md`, 전체 계획은 `PHASE.md`, V3 실행 큐는 `01_flow_V3/PLAN.md`가 권위다.
+> 대표님 지시별 수행 여부와 상세 링크는 `01_flow_V3/CHECKLIST.md`에서 확인·동기화한다.
+> `flow_V2/`와 라이브 V2 코드는 cutover 전 참고·보존하되 현재 V3 계획을 결정하지 않는다.
+> 마지막 업데이트: 2026-07-19 (대표님 지시 수행 체크리스트 기록 의무 추가)
 
 ## ⭐ Session Bootstrap (2026-06-27 — 현 운영 체계)
 
-> **현 운영 SSOT (이것을 읽는다):**
-> 0. **[V3 재구축 2026-07-16~] 최상위 권위·감시 진입점 = `01_flow_V3/PLAN.md`** (설계·로드맵·진행). 코드 = `00_auto_trade/`, 층별 설계 = `01_flow_V3/<NN>/{Goal,plan,research}.md`. 배치 규칙 = `docs/governance/DOC_PLACEMENT.md` §V3 재구축 SSOT. **아래 1(flow_V2/PROGRESS)은 cutover 전 라이브 V2 참조로 강등.**
-> 1. **[라이브 V2 참조] 설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식** = `flow_V2/SYSTEM_FLOW_MAP.md` (Part A~E).
->    **진행상태(컴포넌트 현 상태·다음 작업)** = `pipeline/board/phase/PROGRESS.md` (+ `phase/{DONE,DETAIL}.md`).
->    *(구 `PHASE_STATUS.md`는 2026-07-06 은퇴 → 위 둘로 단일화. 은퇴 tombstone 이 redirect.)*
-> 2. **슬라이스 작업** = `flow/<layer>/<pkg>.md` (조사·계획·구현 누적).
-> 3. **세션 증거** = `pipeline/results/session_*`.
-> 4. **영속 사실(메모리)** = 자동 recall 되는 memory 파일.
-> 5. **교차프로젝트 공유뇌** = `~/aibrain/`(진입=`README.md`·허브=`guide/INDEX.md`). 3버킷: **`main/`**(공용 클로드 키트 — 범용지침 PRINCIPLES.md·에이전트·스킬·도구, 본 프로젝트 §0이 상속) · **`domains/invest/crypto/`**(crypto 지식·아이디어) · **`guide/`**(활용가이드·흡수원장 LEDGER). 자산 꺼내쓰기·환류 = `guide/GUIDE.md` §2.
+> **현 운영 SSOT (이 순서로 읽는다):**
+> 0. `PHASE.md` — 전체 제품 순서·현재 Phase·큰 다음 작업.
+> 1. `01_flow_V3/CHECKLIST.md` — 대표님 지시별 수행 여부를 보여주는 파생 view(계획 권위 아님).
+> 2. `01_flow_V3/PLAN.md` — V3 중앙 실행 큐; layer 상세=`01_flow_V3/<NN>/{Goal,plan,research}.md`.
+> 3. `pipeline/results/session_*` — 완료 증거.
+> 4. `flow_V2/SYSTEM_FLOW_MAP.md` — cutover 전 라이브 V2 참고.
+> 5. **영속 사실(메모리)** = 자동 recall 되는 memory 파일.
+> 6. **교차프로젝트 공유뇌** = `~/aibrain/`(진입=`README.md`·허브=`guide/INDEX.md`). 3버킷: **`main/`**(공용 클로드 키트 — 범용지침 PRINCIPLES.md·에이전트·스킬·도구, 본 프로젝트 §0이 상속) · **`domains/invest/crypto/`**(crypto 지식·아이디어) · **`guide/`**(활용가이드·흡수원장 LEDGER). 자산 꺼내쓰기·환류 = `guide/GUIDE.md` §2.
 >
 > **`project_brain/` = 휴면 아카이브 (2026-06-27 은퇴).** 과거 자율 OODA 뇌(state·knowledge·CHARTER·MISSION·306 ideas)는 외부 tar(`~/CRYPTO_project_brain_archive_20260627.tar.gz`)로 은퇴 — 더 읽지 않는다(skeleton-first 전환으로 superseded). **단 `project_brain/engine/`(범용 가드 POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지** — 아래 §0·검증게이트가 참조하는 도리다.
 > - 범용 행동원칙 상세 = `project_brain/engine/POLICY.md`(P1~P9). 승인 경계 = `project_brain/engine/APPROVAL.md`. 검증 = `project_brain/CHECKS.md`.
-> - backlog 이력 = `pipeline/board/REGISTRY.md`(동결). active 진행 = `pipeline/board/phase/PROGRESS.md`.
+> - backlog 이력 = `pipeline/board/REGISTRY.md`(동결). active 진행 = `PHASE.md` + `01_flow_V3/PLAN.md`.
 
 ## Session Bootstrap — Phase 운영 보드 (도메인 layer)
 
-현재 진행상태와 다음 작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow_V2/SYSTEM_FLOW_MAP.md`를 확인한다(구 PHASE_STATUS 은퇴 승계). 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, 진행 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
+현재 전체 진행은 `PHASE.md`, V3 세부 실행은 `01_flow_V3/PLAN.md`를 확인한다. 상세 IMP backlog history는
+`pipeline/board/REGISTRY.md`(동결)이며 현재 실행 순서를 결정하지 않는다. 완료 결과는 `pipeline/results/session_*`에 저장한다.
 
-`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. 상태가 충돌하면 `phase/PROGRESS.md`(진행)·`flow_V2/SYSTEM_FLOW_MAP.md`(설계)를 우선한다.
+`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. 상태가 충돌하면
+`PHASE.md` → `01_flow_V3/PLAN.md` → 해당 layer plan 순으로 판정한다.
 
 ---
 
@@ -45,6 +48,13 @@
 - **0-ARCH 의도 우선 / 예시≠구현목표**: 대표님 예시는 상위 의도의 *샘플*. 예시 전용 파일·env토글·분기·주문경로로 좁히지 말 것. 전략=참고 의견 생산자(`StrategyOpinion`)지 주문엔진 아님 — 주문은 항상 `Observe→Scenario→Thesis→RiskGate→Execution→Manage` 단일경로. 큰틀/전략/아키텍처 작업 전 "상위문제/계층/공통계약/예시흡수/재사용vs신설/좁힘방지/검증기준" 표를 *실코드 file:line 근거*로 먼저 적는다.
 - **0-SKILL skill-aware**: 신규 워크플로 전에 장착 skill/plugin/connector/script 먼저. 외부 skill/MCP/hook 설치·업데이트·등록은 `AGENTS.md` Vetting Gate + 대표님 명시승인. **의사결정 품질 = `thinking-*` 스킬 기본 활용**(지표/IC/AUC/승률 해석=base-rate 먼저 `thinking-bayesian/probabilistic`, buffer/임계=`thinking-margin-of-safety`, 게이트 추가前 제거검토=`thinking-via-negativa`[안전가드 제외], 가역성=`thinking-reversibility`). 라우팅 SSOT = `AGENTS.md` §Current Skill Capability Map. (스킬 배포 매핑 = `~/aibrain/main/skills/README.md` §프로젝트 배포 매핑.)
 - **0-G 독립 교차검수**: review-priority 영역(execution·risk·sizing·liquidation·stop_loss·portfolio·broker·gate·learning_loop) 변경 = `/deep-review` + `/indie-review`(로컬 deepseek-r1, 모델-독립) 가산, 최고위험 S0만 대표님 ChatGPT-웹 수동 교차. **S0(실거래누수/kill_switch우회/lookahead) 발견 시에만 즉시 차단**, S1~S3은 보완 입력. 상세 = `.claude/rules/review_stack.md`.
+- **0-DOC 대표님 지시 기록 의무**: 대표님이 구조·기능·수정·정리·검증을 지시하면
+  `01_flow_V3/CHECKLIST.md`에 **의도 단위 한 줄**로 수행 여부를 기록한다. 세부 task를 복제하지 말고
+  `PHASE.md`·`01_flow_V3/PLAN.md`·소유 layer plan·`pipeline/results/session_*`의 상세와 증거를 링크한다.
+  상태는 `✅ 완료 / 🟡 일부 완료·진행 / ⬜ 선행 작업 대기 / 🔒 대표님 승인 대기`만 사용한다.
+  **코드·테스트·실제 runtime composition 또는 저장된 session evidence 전에는 절대 ✅ 처리하지 않는다.**
+  수행 상태가 바뀐 세션은 권위 계획을 먼저 갱신한 뒤 체크리스트의 해당 한 줄·현재 작업·최신 증거를
+  같은 턴에 동기화한다. 체크리스트는 대표님 확인용 파생 view이며 새로운 backlog/계획 SSOT가 아니다.
 - **0-F 세션종료 4점검**: 추측발언? band-aid로 끝? 검증없이 "완료"? 보고채널 검증? — 하나라도 YES면 자가정정.
 
 ### 말투 및 태도
@@ -61,8 +71,9 @@
 |---|---|
 | **목적** | 코인선물 자동매매 봇 — 미국 지수 관계성 + 이벤트 기반 롱·숏 방향성 매매 |
 | **위치** | `/Users/ljm/CRYPTO_PROJECT/` |
-| **실행 방식** | `python3 bot.py` (Telegram polling) / `python3 main.py --once` (1회 스캔) |
-| **실거래** | **완전 차단** — paper / binance_virtual(데모) 모드만 허용 |
+| **현재 V3 경로** | `00_auto_trade/src/auto_trade/` + `tests/auto_trade/` |
+| **현재 검증 방식** | 내부 `paper-shadow @ mainnet public data`; runtime 시작은 대표님 명시 승인 필요 |
+| **실거래** | **완전 차단** — account/order/signing 및 testnet/demo execution adapter 금지 |
 | **Git** | 활성 — 원격 `github.com/ddolmange00/crypto`(private), 커밋 이력 있음 |
 
 ---
@@ -75,12 +86,14 @@
 |---|---|
 | `paper` (PaperBroker) | ✅ **섀도우 기본 러너** — 메인넷 REST 가격 기반 페이퍼(resting LIMIT 시뮬 포함) + 오프라인 smoke/test (2026-06-29 대표님 판정: testnet 호가창 얇아 성능측정은 메인넷-가격 페이퍼로) |
 | `binance_virtual` (데모 테스트넷) | ⛔ **은퇴(2026-07-17)** — testnet 키 삭제, V3 구조확정 4(venue=paper 섀도우 @ mainnet)로 대체. lifecycle 검증=shadow 시뮬+fault injection |
-| Binance 메인넷 **공개 마켓데이터 읽기** (GET klines/funding/OI/LSR, 무인증·무서명) | ✅ **허용** — read-only 가격·지표 소스. 주문/계좌/서명 경로 아님 (주인님 판정 2026-06-08) |
-| Binance 메인넷 **실거래 발주** (실계좌·주인님 자금 주문) | ❌ **절대 금지** |
+| Binance 메인넷 **공개 마켓데이터 읽기** (GET/WS, 무인증·무서명) | ✅ **허용** — V3 paper-shadow의 read-only 입력 |
+| Binance 메인넷 **실거래 발주** (실계좌·대표님 자금 주문) | ❌ **절대 금지** |
 | 실거래(실계좌 주문) 연결 코드 추가 | ❌ **절대 금지** |
 
-> **경계 기준 (주인님 판정 2026-06-08):** 금지선은 *"실거래 계좌에서 주인님 돈으로 매매(주문 발주)"* 하나다.
-> mainnet 도메인(`fapi.binance.com`/`api.binance.com`)이라도 **인증·서명 없는 공개 GET 마켓데이터**(klines·funding·OI·LSR·max-pain 등)는 허용 — 가격/지표 읽기 전용이며 `/order`·`/account`·API-key·HMAC 경로가 아니다. 안전감사(검수 워크플로)는 이 경계로 판정하며, 공개 마켓데이터 URL을 "mainnet 누수"로 재flag하지 않는다. (예: `taker_flow_client.py`, `spot_perp_cvd_signal` — 공개 klines GET.)
+> **V3 경계 기준:** 공개 market-data 입력만 허용한다. account/order/cancel/listen-key/API-key/HMAC,
+> private/signed endpoint와 testnet/demo execution adapter는 모두 금지한다.
+> mainnet 공개 데이터 URL을 주문 누수로 오판하지 않되, 허용 endpoint와 method는 V3 typed config와
+> 안전 테스트로 검증한다.
 
 ### 정책 2: 심볼 제한
 
@@ -243,30 +256,16 @@ CRYPTO_DASHBOARD_CONTINUOUS_CURVE_ENABLED=1
 # MACRO_REGIME_HYSTERESIS_PATH · SUPPORT_DIP_BYPASS_BEAR_BLOCK) 상세·기본값 = ENV_FLAGS_HISTORY.md
 ```
 
-## 5. 실행법
+## 5. V3 검증법
 
 ```bash
-# 헬스체크
-python3 main.py --health
+# V3 전체 테스트
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade
 
-# 일일 바이어스 레포트
-python3 main.py --daily-bias --live-data
+# 계획/지침 드리프트
+python3 scripts/diagnostics/prompt_drift_audit.py
 
-# 1회 스캔 (시그널만, 실행 없음)
-python3 main.py --once --no-execute
-
-# [은퇴 2026-07-17] virtual/testnet 실행 — testnet 키 삭제됨(구조확정 4)
-python3 main.py --once
-
-# Telegram 봇 실행
-python3 bot.py
-
-# Telegram 봇 + 파일 로그 (백그라운드, tail -f 실시간 확인 가능)
-CRYPTO_LOG_FILE=/tmp/cryptobot.log nohup python3 -u bot.py > /tmp/cryptobot.out 2>&1 &
-tail -f /tmp/cryptobot.log
-
-# 테스트
-python3 -m pytest tests/ -q
+# V3 runtime smoke는 collector/runtime 시작에 해당하므로 대표님 명시 승인 후에만 수행
 ```
 
 ---

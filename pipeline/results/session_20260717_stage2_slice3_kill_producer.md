@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, stage2, slice3, R2, kill, producer]
 
 # 세션 결과 — Stage 2 슬라이스 3: R2 kill 생산자 (.trip 호출부 + recovery 브리지)
 
-> 브리프 = `pipeline/tasks/2026-07-17_R2_kill_producer.md` · 설계 SSOT = `01_flow_V3/10_infra/plan.md §I3c-b`
+> 과거 brief는 Git 이력의 `2026-07-17_R2_kill_producer.md`; 현재 설계 SSOT = `01_flow_V3/10_infra/plan.md §I3c-b`
 > 선행 = 슬라이스 2(6819fd5, AuthorityVersionStore+claim 4축 CAS). 이 슬라이스로 R2의 생산 경로 substrate 완결.
 
 ## [원인]

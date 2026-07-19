@@ -12,28 +12,31 @@
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `flow_V2/SYSTEM_FLOW_MAP.md` (**설계·목표 아키텍처·로드맵 P0~P6·
-  운영도리·안전불변식 — 유일 설계 권위**) · `pipeline/board/phase/PROGRESS.md` (**큰 주제만** — 텔레그램·
-  알파·Wave·대시보드 등; 엔진 슬라이스 디테일 금지, 2026-07-14 diet) ·
-  **`flow_V2/ENGINE_DESIGN_INDEX.md`** (**엔진 설계 인덱스**) ·
-  **`flow_V2/ENGINE_DESIGN_INDEX.md`** (**세부 작업 통합 큐**) ·
-  `flow_V2/<NN_*>/` (층별 plan·research·result 근거) ·
-  `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight, 완료시 distill 후 삭제) ·
-  `pipeline/results/session_*` (evidence) · auto-recalled memory · `~/aibrain/`.
+- **Planning SSOT (read in this order):** `PHASE.md` (**제품 전체 순서·현재 Phase·큰 다음 작업의 유일 권위**) →
+  `01_flow_V3/CHECKLIST.md` (**대표님 지시별 수행 여부를 보여주는 파생 view; 계획 권위 아님**) →
+  `01_flow_V3/PLAN.md` (**V3 횡단 실행 큐·의존성·슬라이스 원장**) → PHASE가 지목한
+  `01_flow_V3/<NN_*>/plan.md`와 필요한 `Goal.md`·`research.md` → 최신 관련
+  `pipeline/results/session_*` 증거. `flow_V2/`·`trade/`·`bot_app/`는 cutover 전 라이브 V2 참고 근거이며
+  현재 V3 계획 권위가 아니다. 범용 `~/aibrain/main/instructions/PIPELINE.md`의 `flow/<engine>` 표기는 이
+  프로젝트에서 `01_flow_V3/<NN_*>`로 매핑한다.
+- **계획 파일 증식 금지:** 새 `pipeline/tasks/*.md`, 별도 master/backlog/campaign plan을 만들지 않는다.
+  열린 일은 중앙 `01_flow_V3/PLAN.md`와 소유 layer `plan.md`, 검증 증거는 `pipeline/results/`에 바로 흡수한다.
 - **`project_brain/` = DORMANT archive (retired 2026-06-27, 외부 tar 아카이브)** — 더 읽지 않음. 단
   `project_brain/engine/`(POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지(§0·검증게이트 참조).
-  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen); 큰 주제 진행 = `phase/PROGRESS.md`; 엔진 세부 =
-  `flow_V2/`.
+  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen); 현재 계획과 상태는 `PHASE.md`와 `01_flow_V3/`만 소유한다.
 - **Orientation map (bootstrap 1회): `pipeline/SESSION_EXECUTION_FLOW.md`** — 세션 실행 구조 다이어그램.
-- Phase 추론 금지 소스: `REGISTRY.md`, `docs/HANDOFF_CODEX.md`, `CLAUDE.md`, 옛 라운드 리포트 등 historical
-  "Phase" 라벨 파일. 상태 충돌 시: **PROGRESS(큰 주제) · SYSTEM_FLOW_MAP(설계) · ENGINE_DESIGN_INDEX(엔진)**.
-- 편집 전 경계 재확인: Binance mainnet 차단 · 권장 runtime = `binance_virtual` · stock-side 파일 범위 밖.
+- Phase 추론 금지 소스: `REGISTRY.md`, `docs/HANDOFF_CODEX.md`, `CLAUDE.md`, `flow_V2` 계획, 옛 라운드 리포트 등
+  historical "Phase" 라벨 파일. 상태 충돌 시 **`PHASE.md` → `01_flow_V3/PLAN.md` → layer plan** 순으로 판정한다.
+- 편집 전 경계 재확인: mainnet 공개 시장데이터 읽기만 허용 · paper-shadow 내부 체결만 · 주문/서명 코드 0 ·
+  stock-side 파일 범위 밖.
 - Phase status 갱신은 저장된 세션결과+테스트+실파일 근거로만(의도만으로 완료 표기 금지).
+- 대표님 지시의 수행상태가 바뀌는 작업은 같은 증거로 `01_flow_V3/CHECKLIST.md`의 해당 한 줄과 링크를
+  동기화한다. 세부 task나 계획을 체크리스트에 복제하지 않는다.
 
 ## Work Method — Skeleton-First (대표님 2026-06-20, 모든 세션 불변)
 
 > **목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템."**
-> 안전은 *목표가 아니라 제약*이다. 실거래 계좌 잔액 0 + testnet/paper 전용이라 실거래가 불가능한 테스트
+> 안전은 *목표가 아니라 제약*이다. V3는 주문·서명 capability가 없는 paper-shadow 전용이라 실거래가 불가능한 테스트
 > 단계이므로, "안전을 위해 관찰모드로 먼저 측정한 뒤 적용한다" 식 도리는 **폐기됐다.** 코드 가드(아래
 > Highest-Priority Rules / Endpoint Allowlist / Non-Negotiable Safety Architecture)만 불변이고, 그 외 작업을
 > 지연시키는 관찰우선·cohort·default-OFF·완료차단 게이트는 쓰지 않는다.
@@ -46,7 +49,7 @@ Before planning or changing code in a new session:
   이론·연구·설계로 완성(성능 데이터로 미완성 설계 방향 틀지 않음).
 - **Stage 2 — 실데이터 세부 튜닝(이론 완성 후에만).** 봇 데이터 관측하며 수치 임계만 사후 조정(차단신호 분석).
 - **봇 가동 정책(대표님 2026-06-21):** "잘 됐는지 간단 체크" 단발 가동만 → 체크 후 즉시 종료. 장기 데이터
-  수집 ON 은 Stage 2. 실거래 차단·testnet/paper 전용 불변.
+  수집 ON 은 Stage 2. 실거래 차단·paper-shadow 전용 불변.
 
 **각 슬라이스 절차:** `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
 1. **자료조사** — *풍부·정교·다양·창의적* 최대 동원(대표님 2026-06-22). **멀티모달 스윕**: 학술(SSRN/arXiv)+
@@ -61,8 +64,8 @@ Before planning or changing code in a new session:
    CLI 스택은 **Bash 필요** → lead 직접 또는 general-purpose 에이전트. ❌웹 SOTA/소셜 리서치를
    `researcher`(Bash無)에 위임 금지(2026-06-22 근본 실패 — researcher 는 코드/공식문서 매핑 한정).
    ⛔`gpt2agent`(ChatGPT-웹 임퍼소네이트 MCP)=ToS·계정밴 영구 금지. **검색결과 = 가설** → 채택 전 실코드
-   (file:line)/공식문서 대조(0-A). 결과는 `flow_V2/<NN_*>/` plan·research `## 자료조사·아이디어` 날짜 누적(새 파일 금지).
-2. **구현계획** — 같은 `flow_V2/<NN_*>/plan.md` 에 설계(공식·수치근거·실코드 매핑·계약).
+   (file:line)/공식문서 대조(0-A). 결과는 `01_flow_V3/<NN_*>/research.md`에 날짜 누적(새 sibling 파일 금지).
+2. **구현계획** — 같은 `01_flow_V3/<NN_*>/plan.md`에 설계(공식·수치근거·실코드 매핑·계약).
 3. **구현** — 실코드에 갈아끼움(0-A: 수정 전 함수전문·반환·import·호출부 직접 read, 추정 연결 금지).
 4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 *꼼꼼하게, 다관점으로*. 완료 차단 게이트가 아니라
    시스템을 더 좋게 만드는 입력이다. review_priority 변경 = `/deep-review`(focus = order-path /
@@ -77,8 +80,7 @@ Before planning or changing code in a new session:
 
 **성능검증(AUC / IC / PF / net-R 비교)은 전 컴포넌트 완성 + 봇 ON 후 "제일 마지막".** 미완성 설계의 성능
 데이터로 설계 방향을 틀지 말 것(validator 는 만들어 두되 최종검증용으로 보관, 매 슬라이스 돌려 방향 틀지
-않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/board/phase/PROGRESS.md`, 엔진별 상세는
-`flow_V2/<NN_*>/` · `ENGINE_DESIGN_INDEX.md`.
+않는다). 전체 커서는 `PHASE.md`, V3 spine·끊긴 배선과 세부 작업은 `01_flow_V3/PLAN.md` 및 layer plan에서 추적한다.
 
 ## Owner Intent / Architecture-First Rule
 
@@ -159,7 +161,7 @@ Before starting substantial implementation:
 
 ## Execution Guardrails (Skeleton-First)
 
-The active development path is the skeleton-first 2-stage plan in `pipeline/board/phase/PROGRESS.md`
+The active development path is the skeleton-first 2-stage plan in `PHASE.md` and `01_flow_V3/PLAN.md`
 (Stage 1 = wire the 5-component skeleton on the single order path; Stage 2 = post-tuning after the bot is ON).
 The old v3 critical path is **superseded** — do not resurrect it as the active order
 (서사 = `pipeline/board/TOOLING_LEDGER.md` §6).
@@ -176,13 +178,13 @@ The old v3 critical path is **superseded** — do not resurrect it as the active
 
 ## Candidate Evaluation and Parameter Sensitivity
 
-> ⛔ **default-OFF 금지 (SSOT = `pipeline/board/phase/PROGRESS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
+> ⛔ **default-OFF 금지 (SSOT = `01_flow_V3/PLAN.md` env 정책).** 구현+검증된 엔진/알고리즘은
 > **default ON**. OFF 는 *효과분리(A/B)* 때만. 저TF 는 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거.
 > (폐기된 옛 lifecycle 배너 원문 = `pipeline/board/TOOLING_LEDGER.md` §5.)
 
 Numbers are not the skeleton. Stage 1 = 엔진/알고리즘을 진짜로 만들어 단일 주문경로에 배선(임계 튜닝·백테
 은퇴 금지). Stage 2(봇 ON) = 차단신호 분석(왜 차단? 임계 ±?)으로 실데이터 기반 수치 조정. 백테 실패는
-아이디어 은퇴 사유 아님(testnet/paper 단계 = 보호할 자본 없음 → 검증된 알고리즘 ON).
+아이디어 은퇴 사유 아님(paper-shadow 단계 = 보호할 자본 없음 → 검증된 알고리즘 ON).
 
 ## Absence / Missing-Implementation Claim Gate
 
@@ -220,13 +222,13 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
   REGISTRY·프롬프트·세션결과·인덱스 문서 · `blog-writer`/`blog-reviewer`/`media-planner`=블로그·공개물
   (검증된 로컬 파일 기반, 시크릿·live-trading 암시 금지) · `notion-publisher`=명시 요청 시에만.
 - 같은 파일/공용 인터페이스에 코드작성 에이전트 동시 투입 금지 — lead 가 충돌해결·통합 소유.
-  서브에이전트는 `phase/PROGRESS.md` 직접 갱신 금지(lead 전용, 구현증거+테스트 후).
+  서브에이전트는 `PHASE.md` 직접 갱신 금지(lead 전용, 구현증거+테스트 후).
 - 세션결과에 사용한 역할/에이전트·각자 조사범위·채택/기각 산출을 기록.
 
-## V3 재구축 팀 편성 (2026-07-16 — 봇 off, 다채널 오케스트레이션)
+## V3 재구축 팀 편성 (다채널 오케스트레이션)
 
 > lead = Claude 세션 (지휘·범위분해·산출 통합·S0 최종판단 — **비위임**). 아래 채널을 역할별로 소환한다.
-> **구현 착수 게이트: 대표님이 설계파일(`01_flow_V3/<NN>/plan.md`) 최종 승인 후에만 코드 작성.** 현재 단계 = 조사·설계만(봇 off, 라이브 무손상). R1~R3 봉합은 승인 대기.
+> 설계 승인 게이트의 통과 여부와 현재 구현 커서는 `PHASE.md`와 `01_flow_V3/PLAN.md`에서만 읽는다.
 
 ### 채널 → 역할 → 툴킷 (스킬 상세 = 아래 §Installed Skill Routing)
 
@@ -236,15 +238,15 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
 | **Claude fable** | 하드 설계·T1 적대검수 | `brainstorming`·`thinking-models`·`doubt-driven-development` | Agent `model:fable` |
 | **Claude opus** | 일반 구현·내부조사 (T2) | `researcher`·`systematic-debugging`·`test-driven-development`·`verification-before-completion` | Agent `model:opus` |
 | **Claude sonnet** | 대량 스캔·형식 (T3) | `researcher`(경량)·`rg`/repo scripts | Agent `model:sonnet` |
-| **Codex 5.6-sol** | 구현 주력(병렬 루프) | 자체 skills: `test-driven-development`·`systematic-debugging`·`verification-before-completion`·`writing-plans`·`requesting-code-review`·`security-best-practices` | `codex exec -m gpt-5.6-sol -c model_reasoning_effort=xhigh` |
-| **Codex 5.5** | 구현 보조(경량 기계) | 위 자체 skills(경량) | `codex exec -m <5.5 id>` (id는 dispatch 시 확정) |
-| **Grok 4.5** | 외부 실시간 조사 + 모델-독립 검수 | 자체 web/X tools + `investigate` 관점 | `invoke-grok` research/review |
+| **Codex** | **중단 (2026-07-18 대표님 — 사용량 한도. 재개는 대표님 지시로만; 재개 시 최고위험 S0 선별 교차검수 우선)** | — | (중단) |
+| **Grok 4.5** | **모델-독립 검수 기본 채널** + 외부 실시간 조사 | 자체 web/X tools + `investigate` 관점 | `invoke-grok` research/review |
 | **로컬 deepseek-r1** | 모델-독립 검수 (S0, 유출0) | `/indie-review` | `scripts/llm/independent_review.py` |
 
 ### 팀 불변 규칙 (다양성을 쓰는 이유 = 모델-독립성)
-1. **작성자 ≠ 검수자** (자기 코드 자기검수 금지). Codex 작성 → Grok + Codex(타버전) + Claude(safety/quant) 검수. Claude 작성 → Codex + Grok 검수. **S0(kill·mainnet·lookahead·보호주문) = ≥2 모델계열 REFUTE + lead 실코드 재대조** (오늘 그록이 kill 부재를 잡음 — Claude 테스트 391 전통과가 못 잡은 클래스).
+1. **작성자 ≠ 검수자** (자기 코드 자기검수 금지). **현행 역할배분 v2 (대표님 2026-07-18):** 구현 = Claude opus(xhigh) → 검수 = **Grok(모델-독립, 기본) + Claude quant/safety(맥락-독립 2렌즈)** → lead(fable) 병합 판정. Codex는 중단(한도 — 재개 시 최고위험 S0 선별 교차만). **S0(kill·mainnet·lookahead·보호주문) = ≥2 모델계열 REFUTE + lead 실코드 재대조** (실증: grok의 kill 부재 적중·codex의 lookahead S0 적중 — 단일 계열 테스트 전통과가 못 잡는 클래스).
 2. **작성자만 쓰고 검수자는 읽는다.** 구현 채널 = 배타적 디렉터리(병렬이면 worktree). 검수 채널(Grok·codex review·auditor·deepseek) = read-only → 무제한 병렬(충돌 0).
-3. **산출 착지 4곳만** (DOC_PLACEMENT §V3): `<NN>/research.md` · `<NN>/plan.md` · `PLAN.md` 체크박스 · `pipeline/results/`. 밖 새 파일 금지.
+3. **산출 착지 5곳만** (DOC_PLACEMENT §V3): `PHASE.md` 큰 milestone · `<NN>/research.md` · `<NN>/plan.md` ·
+   `01_flow_V3/PLAN.md` 체크박스 · `pipeline/results/`. 밖 새 계획 파일 금지.
 
 ### ★ V3 경로 리다이렉트 (전 채널 필독 — stale 참조 교정)
 V3 재구축 작업 대상 = **`00_auto_trade/src/auto_trade/<layer>/` 코드 · `tests/auto_trade/<layer>/` 테스트 · `01_flow_V3/` 설계.** 기존 에이전트 def·`pipeline/prompts/*`의 `engine/`·`trade/` 경로 참조는 **V2 라이브 기준**(V2 검수 시에만 유효) — V3 작업 시 위 경로로 대체한다. V2 라이브(`trade/`·`bot_app/`)는 cutover까지 무손상.
@@ -323,16 +325,16 @@ Vetting Gate(8범주) + 대표님 승인 원칙 불변.
 - **One RUNNING file per recurring source (대표님 2026-06-19).** 반복 피드(X-likes 등)=파일 1개에
   `## YYYY-MM-DD` append; 일회성 소스만 개별 record. 쓰기 전 기존 파일 확인 후 append/merge. 리포트/설계
   문서도 동일 — TYPE 별 조직 + 권위 파일 병합(near-duplicate 남발 금지).
-- **Two-layer plan + fold order (대표님 2026-06-19).** GLOBAL = Phase 보드(전체 시퀀싱만, 엔진 디테일
-  금지) / ENGINE PLAN = `flow_V2/<NN_*>/plan.md`(업그레이드 계획 + 자료조사 날짜 append).
-  순서: phase 가 active 엔진 선택 → flow 가 디테일 → 완료가 phase DONE 반영. 대량 투척 시 임시 파일
-  허용하되 즉시 fold 후 삭제.
+- **Two-layer plan + fold order.** GLOBAL = `PHASE.md`(전체 시퀀싱만, 슬라이스 디테일 금지) /
+  V3 DETAIL = `01_flow_V3/PLAN.md` + `01_flow_V3/<NN_*>/plan.md`(실행 큐·계층 계약).
+  순서: PHASE가 active milestone 선택 → V3 중앙·계층 plan이 디테일 소유 → 검증 후 PHASE milestone 반영.
+  대량 투척도 새 plan 파일을 만들지 말고 소유 문서에 직접 누적한다.
 - 소스 안 예시 = 넓은 의도의 evidence(명시 "이 예시만" 제외). 아이디어는 system-upgrade theme 으로
   클러스터 — liked post/전략명/예시 당 별도 IMP 승격 금지(정의된 계약의 필요 슬라이스일 때만 narrow IMP).
   추출 시 summary/evidence/assumptions/safety/verification/routing 분리, 라우팅 = `apply now`/`REGISTRY
   candidate`/`Phase defer`/`reject`.
 - `REGISTRY.md` 는 추적 가능할 만큼 구체적일 때만; 상세 스펙 필요 시만 `~/aibrain/domains/invest/crypto/
-  ideas/IMP-XXX_*.md`. **소스만으로 `phase/PROGRESS.md` 갱신 금지**(구현증거+테스트).
+  ideas/IMP-XXX_*.md`. **소스만으로 `PHASE.md` 갱신 금지**(구현증거+테스트).
 - 장문 저작권 원문·시크릿·API 키·계정 식별자·token 보존 금지. 소스↔로컬 코드 충돌 시 로컬 코드 먼저 조사.
 
 ## System Implementation Goal
@@ -354,7 +356,7 @@ Vetting Gate(8범주) + 대표님 승인 원칙 불변.
 ## Highest-Priority Rules
 
 - Do not implement or activate real trading. Binance mainnet order endpoints are permanently blocked.
-- Recommended mode is `binance_virtual` (Binance USD-M Futures testnet). `paper` is for offline smoke tests only.
+- Runtime is internal `paper-shadow` driven by mainnet public market data; external order/signing adapters are forbidden.
 - Do not add live/mainnet execution code under any configuration or flag.
 - Do not write execution code that bypasses the risk gate.
 - Do not mix scanner, signal, risk, execution, and review logic in one file.
@@ -364,17 +366,17 @@ Vetting Gate(8범주) + 대표님 승인 원칙 불변.
 ## Non-Negotiable Safety Architecture
 
 - The LLM may propose or select position-management actions, but it is never the final executor.
-- Every LLM-proposed action must pass deterministic policy clamps, risk gates, exchange constraints, duplicate guards, and kill-switch checks before any simulated/testnet order is emitted.
+- Every LLM-proposed action must pass deterministic policy clamps, risk gates, exchange constraints, duplicate guards, and kill-switch checks before any simulated shadow effect is emitted.
 - If LLM output is missing, invalid, low-confidence, stale, malformed, or outside the allowed schema, fall back to static safe management.
 - LLM failure must not bypass risk control and must not create a live/mainnet order path.
 - Deterministic safety rules always override LLM output when constraints conflict.
 
 ## Endpoint Allowlist
 
-- The only allowed Binance futures execution endpoint is the configured testnet/demo endpoint.
-- Mainnet domains such as `fapi.binance.com`, `api.binance.com`, and live order endpoints are forbidden.
-- Any code path that detects a mainnet order endpoint must raise `RuntimeError` before signing or sending a request.
-- Do not add fallback logic from testnet/demo to mainnet.
+- Binance mainnet public market-data GET/WebSocket endpoints may be used read-only.
+- Account, order, cancel, leverage, margin, listen-key, signed/private, testnet/demo execution endpoints are forbidden in V3.
+- V3 must not contain credential, signature, or order-submit capability; architecture tests enforce absence.
+- Do not add fallback logic between shadow, testnet/demo, or mainnet execution venues.
 - Do not add `LIVE`, `REAL`, `PROD`, or `MAINNET` execution flags.
 - Before completing execution-related work, inspect for forbidden mainnet endpoint additions.
 
@@ -406,10 +408,11 @@ back by removing the block from `.claude/settings.json`.
 - **File placement (SSOT = `docs/governance/DOC_PLACEMENT.md`) — 루트 신설 금지 앵커.** 새 파일은 아래 유형→지정위치로만. 어디에도 안 맞으면 **만들지 마라**(임시=scratchpad·`/tmp`).
   | 유형 | 지정 위치 |
   |---|---|
-  | 도메인 로직 .py | `trade/<layer>/` (observe·levels·strategy·entry·risk·execute·manage·learn·infra; app/runtime=`bot_app/`) |
+  | V3 도메인·앱 로직 .py | `00_auto_trade/src/auto_trade/<layer>/`; 테스트=`tests/auto_trade/<layer>/` |
+  | V2 live 유지보수 .py | `trade/<layer>/`; app/runtime=`bot_app/` (cutover 전 참고·유지) |
   | 운영·분석·진단·시각화 **코드** .py | `scripts/<analysis\|research\|ops\|diagnostics\|llm\|viz>/` |
   | **렌더된 시각화 산출물**(.html·.svg·.png 다이어그램) | `docs/architecture/` + README 표 등록. 같은 주제=기존 파일 **갱신**(신설 X) |
-  | 설계·자료조사 .md | `flow_V2/<NN_*>/` (패키지당 누적, 새 파일 X) + frontmatter. 시스템 map=`flow_V2/SYSTEM_FLOW_MAP.md` |
+  | 전체 계획 / V3 설계·자료조사 .md | `PHASE.md` / `01_flow_V3/PLAN.md` / `01_flow_V3/<NN_*>/{Goal,plan,research}.md` |
   | 세션 결과 .md | `pipeline/results/session_<날짜>_<주제>.md` + frontmatter |
   | 테스트 | `tests/test_<대상>.py` |
   Root holds only entrypoints (`main.py`·`bot.py`·`backtest.py`) + config. 위반 전례: 루트 `pipeline_3d.html`(2026-07-03, docs/architecture/로 이관됨).
@@ -470,7 +473,7 @@ Rules:
 - Do not emit a second order for the same symbol/side/intent while an equivalent order is pending, partially filled, or under retry.
 - Any async task that can place, cancel, or amend an order must be protected by existing locks/guards.
 - Do not introduce background loops, daemons, or schedulers without an explicit Phase task.
-- On restart/recovery logic, reconcile local position state with broker/testnet state before taking management actions.
+- On restart/recovery logic, reconcile shadow position state with the durable effect ledger before taking management actions.
 
 ## LLM Output Contract
 
@@ -508,8 +511,8 @@ After code changes:
 
 - 항상: touched Python 에 `python3 -m py_compile`.
 - risk 변경: risk-engine 테스트 + rejection/leverage cap/quantity cap/SL retreat 방지/kill-switch 동작 검증.
-- execution 변경: broker/executor 테스트 + mainnet endpoint 미도달 + duplicate guard/partial fill/retry/
-  timeout/reduce-only 검증 + 실행행동 변경 시 paper/binance_virtual 주문로그 확인 +
+- execution 변경: shadow executor 테스트 + private/order endpoint 부재 + duplicate guard/partial fill/retry/
+  timeout/reduce-only 검증 + 실행행동 변경 시 shadow effect 원장 확인 +
   `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>`.
 - LLM 관리 변경: parser/schema 테스트 + malformed/unknown action/low confidence/stale context/invalid TP-SL
   케이스 + LLM 실패 안전폴백 확인 + safety_invariant_check(위와 동일).
@@ -522,11 +525,11 @@ After code changes:
 
 - Do not call Binance real order endpoints.
 - Even if API keys exist, live orders must raise `RuntimeError`.
-- Keep testnet limited until reduce-only, isolated margin, and leverage-cap checks are proven.
+- Keep all effects inside the shadow ledger; testnet/demo execution is not a fallback venue.
 
 ## Phase Status Update Rules
 
-- Only update `phase/PROGRESS.md` when implementation evidence exists.
+- Only update `PHASE.md` milestones or `01_flow_V3/PLAN.md` status when implementation evidence exists.
 - Evidence must include changed files, tests run, test result, and any relevant session result file.
 - Do not mark a Phase complete from code inspection alone.
 - Do not mark a Phase complete if related tests failed, were skipped, or were not run.

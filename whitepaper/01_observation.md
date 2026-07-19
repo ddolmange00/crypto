@@ -14,8 +14,8 @@
 
 | 계층 | 질문 | 산출 | 물리 위치 |
 |---|---|---|---|
-| **01 시장 관측** | "지금 시장·매크로 국면이 무엇인가?" | 국면 라벨 + 소프트 prior(macro regime, daily bias, session permission, btc anchor, trend phase) | `engine/macro_*`, `engine/observe/regime/`, `engine/observe/analysis/{daily_bias_report,session_risk_schedule,btc_multitf_state}.py` |
-| **02 심볼 관측** | "이 심볼의 데이터·지표·실시간 상태가 무엇인가?" | `MarketSnapshot`(캔들·지표·미시구조 상태벡터) | `engine/observe/scanner/`, `engine/observe/analysis/{indicators,orderbook,positioning,cvd_imbalance}.py`, `engine/microstructure_signal.py` |
+| **01 시장 관측** | "지금 시장·매크로 국면이 무엇인가?" | 국면 라벨 + 소프트 prior(macro regime, daily bias, session permission, btc anchor, trend phase) | `trade/observe/macro_*`, `trade/observe/regime/`, `trade/observe/analysis/{daily_bias_report,session_risk_schedule,btc_multitf_state}.py` |
+| **02 심볼 관측** | "이 심볼의 데이터·지표·실시간 상태가 무엇인가?" | `MarketSnapshot`(캔들·지표·미시구조 상태벡터) | `trade/observe/scanner/`, `trade/observe/analysis/{indicators,orderbook,positioning,cvd_imbalance}.py`, `trade/observe/microstructure_signal.py` |
 
 - **단일 진입점(SSOT)** = `LiveMarketDataClient.get_snapshot()`(`market_data.py:338`). 모든 하류 심볼 데이터는 이 `MarketSnapshot`을 참조하며 로컬 재수집을 하지 않는다 — provenance의 뿌리.
 - **매크로 국면 SSOT** = `macro_regime_provider.get_macro_regime()`(`macro_regime_provider.py:135`). scanner·signal 두 소비자가 이 provider만 의존한다.
@@ -75,8 +75,8 @@ yfinance는 네트워크 실패를 자체 ERROR로 스팸 로깅해 로거를 CR
 ### 1-4. WS 저지연 경로 (`binance_ws_client.py`, `fast_path_runner.py`)
 
 **⚠️ 동명 WS 클라이언트 2개(역할 분리 — 라이브 fast-path는 하나뿐):** `BinanceWSClient` 클래스명이 두 파일에 공존한다.
-- **라이브 fast-path = `engine/infra/ws/binance_ws_client.py`**(class `:138`) — **asyncio-native**(별도 스레드 없음, combined-stream 단일 커넥션, 5종 stream별 콜백, **캐시 미보유** — 수신자가 직접 처리). `fast_path_runner.py`가 이것을 인스턴스화(`import :50`, `self._client = BinanceWSClient(...)` `:183`)하며 `event_dispatcher`가 소비 = **실제 반응형 저지연 경로**(2026-05-23 설계, forceOrder/depth/aggTrade/markPrice/kline 즉시 push).
-- **레거시(미배선) = `engine/observe/scanner/binance_ws_client.py`**(class `:127`, `start` `:154`) — 백그라운드 데몬 스레드 + thread-safe `_LatestCache`(`add_trade` `:93`로 `aggTradeId` **재연결/중복배달 dedup**, CVD 이중집계 차단) + 동기 봇의 캐시 조회 모델. 라이브 코드에서 인스턴스화되지 않는다(grep: 자기 docstring 예시 외 import 0 — infra/ws 헤더가 "기존 scanner 클라이언트와의 차이"로 명시 대조).
+- **라이브 fast-path = `trade/infra/ws/binance_ws_client.py`**(class `:138`) — **asyncio-native**(별도 스레드 없음, combined-stream 단일 커넥션, 5종 stream별 콜백, **캐시 미보유** — 수신자가 직접 처리). `fast_path_runner.py`가 이것을 인스턴스화(`import :50`, `self._client = BinanceWSClient(...)` `:183`)하며 `event_dispatcher`가 소비 = **실제 반응형 저지연 경로**(2026-05-23 설계, forceOrder/depth/aggTrade/markPrice/kline 즉시 push).
+- **레거시(미배선) = `trade/observe/scanner/binance_ws_client.py`**(class `:127`, `start` `:154`) — 백그라운드 데몬 스레드 + thread-safe `_LatestCache`(`add_trade` `:93`로 `aggTradeId` **재연결/중복배달 dedup**, CVD 이중집계 차단) + 동기 봇의 캐시 조회 모델. 라이브 코드에서 인스턴스화되지 않는다(grep: 자기 docstring 예시 외 import 0 — infra/ws 헤더가 "기존 scanner 클라이언트와의 차이"로 명시 대조).
 
 즉 위 `_LatestCache`/`add_trade :93`/`:127` 서술은 레거시 scanner 클라이언트의 dedup **설계**를 가리키며, 실 라이브 경로(infra/ws)는 별도다. WS 경로는 **enqueue-only**(즉시 발주 없음, `SYSTEM_FLOW_MAP` A-1) — REST scan과 동일한 `build_entry_decision`으로 합류한다. spot-perp CVD split은 `USE_WEBSOCKET_CVD` **기본 OFF**(활성화 전 forming-drop + aggTrade dedup 선결 = S0 승격, `02/structure.md` §6).
 

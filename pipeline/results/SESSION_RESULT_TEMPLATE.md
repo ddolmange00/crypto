@@ -85,9 +85,9 @@ Concise implementation summary.
 - Target Phase:
 - Reason for deferral:
 
-## Notes for PHASE_STATUS.md update
+## Notes for planning SSOT update
 
-- Exact text or status change that should be reflected in `pipeline/board/PHASE_STATUS.md`.
+- Exact product-level change for `PHASE.md` or V3 detail change for `01_flow_V3/PLAN.md` / layer plan.
 
 ## Safety confirmation
 

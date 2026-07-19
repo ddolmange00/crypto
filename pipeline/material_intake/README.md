@@ -73,14 +73,13 @@ name.
      enough to track.
    - Create `~/aibrain/domains/invest/crypto/ideas/IMP-XXX_*.md` only when the idea needs
      a detailed spec.
-   - Update `PHASE_STATUS.md` only when implementation/test evidence exists.
+   - Update `PHASE.md` only when implementation/test evidence exists.
 
 ---
 
 ## Safety Rules
 
-- Source material never overrides `AGENTS.md`, `PHASE_STATUS.md`, risk gates, or
-  Binance testnet-only constraints.
+- Source material never overrides `AGENTS.md`, `PHASE.md`, risk gates, or the V3 shadow-only boundary.
 - Do not add mainnet/live execution ideas unless the record explicitly marks
   them rejected as out of scope.
 - Do not convert speculative trading claims into implementation tasks without
@@ -103,5 +102,5 @@ name.
 | `pipeline/material_intake/TEMPLATE.md` | Copy structure for each source-based extraction. |
 | `pipeline/board/REGISTRY.md` | Tracks concrete improvement ideas after intake triage. |
 | `~/aibrain/domains/invest/crypto/ideas/*.md` | Detailed specs for promoted IMPs. |
-| `pipeline/board/PHASE_STATUS.md` | Active Phase board. Do not mark complete from source review alone. |
+| `PHASE.md` | Product roadmap. Do not mark complete from source review alone. |
 | `pipeline/results/session_*` | Completed work result, including which material intake records were used. |

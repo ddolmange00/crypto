@@ -111,15 +111,14 @@
   위험면을 먼저 보고한다.
 - 역할 산출물에는 사용한 skill/tool, 설치 여부, 설치하지 않은 후보를 reference 로만 썼는지 여부를 적는다.
 
-## ③ 안전 경계 (불가침 — 2026-06-08 대표님 판정)
+## ③ 안전 경계 (불가침 — V3 current)
 
-- 런타임 = `binance_virtual`(데모/테스트넷) / `paper`. 권장 타깃은 binance_virtual.
-- **실거래 발주(실계좌·서명·`/order`·`/account`·API-key·HMAC) = 절대 금지.** 추가/제안 금지.
-- **단, mainnet 공개·무인증 마켓데이터 GET**(klines·funding·OI·LSR·max-pain 등)은 **허용**(읽기 전용
-  가격/지표 소스, 2026-06-08 대표님 판정). → 공개 GET URL 을 "mainnet 누수"로 **오플래그하지 마라.**
-  금지선은 *"실계좌에서 대표님 돈으로 주문"* 하나다.
-- `engine/risk/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` 우회 코드 금지.
-- 승인 심볼(`config/settings.py` `symbols`) 외 거래 금지.
+- V3 runtime은 **mainnet 공개·무인증 시장데이터를 읽는 내부 paper-shadow** 단일 경로다.
+- account/order/cancel/leverage/margin/listen-key, API key, HMAC, signed/private endpoint와
+  testnet/demo execution adapter는 추가하거나 fallback으로 두지 않는다.
+- mainnet 공개 market-data GET/WS는 허용된 입력이며 주문 누수로 오판하지 않는다.
+- V3 구현 경로는 `00_auto_trade/src/auto_trade/`; V2 `trade/`·`bot_app/`는 cutover 전 무손상이다.
+- kill switch, approved-symbol, risk/protection, no-lookahead 불변식을 우회하지 않는다.
 
 ## ④ 산출 계약 (ROLE_OUTPUT_CONTRACT)
 
@@ -131,13 +130,13 @@
   - **S0** 실거래누수·정책위반·lookahead·학습오염 / **S1** 리스크오산·stoploss버그·silent scan-break
   - **S2** logic/edge / **S3** style/refactor
   - 🚫 **S0 즉시 차단**: 채택된 S0(실거래누수·kill_switch 우회·lookahead)가 있으면 해소 전 진행 금지. S1~S3은 보완 입력 — 완료 차단 게이트 아님(defer·기록 후 계속).
-- **read-only 역할은 코드·Phase 상태 수정 금지.** 서브에이전트는 `pipeline/board/phase/PROGRESS.md` 를 갱신하지 않는다
+- **read-only 역할은 코드·Phase 상태 수정 금지.** 서브에이전트는 `PHASE.md` 를 갱신하지 않는다
   (lead 전용, 구현 증거+테스트 후).
 
 ## ⑤ 권위 파일 (작업 전 필독 — 현재 진실)
 
-1. `AGENTS.md`(현재 세션 지침) · `CLAUDE.md` §0(행동원칙)
-2. `pipeline/board/pipeline/board/phase/PROGRESS.md`(현재 Phase·next-task — **유일 Phase 권위**; REGISTRY/
+1. `AGENTS.md`(현재 세션 지침)
+2. `PHASE.md`(제품 전체 Phase·큰 next) → `01_flow_V3/PLAN.md`(V3 실행 큐); REGISTRY/
    HANDOFF/CLAUDE 의 과거 Phase 번호로 추정 금지)
 3. `pipeline/board/PROJECT_FILE_INDEX.md`(파일 분류)
 4. 최근 `pipeline/results/session_*`(다른 세션 결과)
@@ -145,8 +144,9 @@
 
 ## ⑥-A 파일 배치 (SSOT=`docs/governance/DOC_PLACEMENT.md` — 루트 신설 금지)
 
-- 새 .py = `engine/<layer>/<pkg>/` 또는 `scripts/<category>/`. 렌더된 시각화 산출물(.html/.svg/.png) =
-  `docs/architecture/`(README 표 등록, 같은 주제=기존 파일 갱신). 설계·조사 .md = `flow/<layer>/<pkg>/`(누적, 새 파일 X).
+- V3 새 .py = `00_auto_trade/src/auto_trade/<layer>/`, 테스트=`tests/auto_trade/<layer>/`.
+  렌더된 시각화 산출물(.html/.svg/.png) = `docs/architecture/`(README 표 등록, 같은 주제=기존 파일 갱신).
+  설계·조사 .md = `01_flow_V3/<NN_*>/{plan,research}.md`(누적, 새 sibling 파일 X).
   세션결과 = `pipeline/results/session_*`. 신규 .md = frontmatter(type/status/updated/tags) 필수.
   **레포 루트·임의 위치에 만들지 말 것 — 애매하면 만들지 말고 lead 에 배치 질의(임시=`/tmp`).**
 

@@ -51,7 +51,7 @@
 - **Idea:** MI-001~MI-004 (hooks 2종 + .claude/agents 핵심 3개 + 문서 gap 패치)
 - **Files to inspect first:** `scripts/safety_invariant_check.py`(확인됨), `pipeline/prompts/{researcher,backtester,execution_safety_reviewer}.md`, `.claude/settings.local.json`, Claude Code hooks 공식 docs 입출력 계약
 - **Files to change:** `.claude/settings.json`(hooks 블록 신설 — local 아닌 공유본), `.claude/hooks/*.sh`(신규), `.claude/agents/*.md`(신규), `.claude/rules/codex_delegation.md`·`AGENTS.md`(gap 패치, 최소diff)
-- **Tests / checks:** hook 차단/통과 단위검증, 정상 Edit 회귀, 에이전트 스폰 스모크, `python3 -m pytest tests/ -q` 전체 PASS, `python3 scripts/prompt_drift_audit.py`
+- **Tests / checks:** hook 차단/통과 단위검증, 정상 Edit 회귀, 에이전트 스폰 스모크, `python3 -m pytest tests/ -q` 전체 PASS, `python3 scripts/diagnostics/prompt_drift_audit.py`
 - **Rollback:** hooks=settings.json 해당 블록 삭제 / agents·hooks=파일 삭제 / 문서=git revert. 전부 런타임 매매로직 불변.
 
 ## Registry Candidates

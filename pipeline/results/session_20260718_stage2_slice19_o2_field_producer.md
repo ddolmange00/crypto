@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, stage2, slice19, O2, observe, producer]
 
 # 세션 결과 — Stage 2 슬라이스 19: O2 코어필드 생산자 (H2b·H4 언블록)
 
-> 브리프 = `pipeline/tasks/2026-07-18_O2_core_field_producer.md` · 설계 SSOT = 01_observe plan §O2 Task 3.1/3.2
+> 과거 brief는 Git 이력의 `2026-07-18_O2_core_field_producer.md`; 현재 설계 SSOT = 01_observe plan §O2 Task 3.1/3.2
 > 의미: V3 최초의 파생 필드 생산 경로 — funding·LSR·taker·OI·mark가 `Observed`로 `SymbolSnapshot.fields`에 흐름. RF4/RF6(H2b)·split-gated 8전략(H4)의 전제.
 
 ## [수정 내용]

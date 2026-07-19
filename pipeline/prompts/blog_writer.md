@@ -36,7 +36,7 @@ Do not duplicate it here. Role-specific discipline that overrides/extends the sh
 
 - **§① applied to publishing:** "exaggeration of *framing* is acceptable; factual
   falsehoods are not." A punchy hook is fine — a fabricated PF, a wrong free/paid claim,
-  or a "Phase complete" that `pipeline/board/phase/PROGRESS.md` does not support is not. Verify or omit.
+  or a "Phase complete" that `PHASE.md` does not support is not. Verify or omit.
 - **§③ applied to public copy:** this system is **testnet / paper only**. Never write
   anything implying live/mainnet trading with real money. When Binance is mentioned, state
   the Binance Virtual (데모 테스트넷) context (see the disclaimer block below). The example
@@ -63,7 +63,7 @@ fact-sign-off, or upload.
 ## Required First Reads (verify each exists before relying on it)
 
 1. `AGENTS.md` (current session directives) + `CLAUDE.md` §2 (safety boundary).
-2. `pipeline/board/pipeline/board/phase/PROGRESS.md` — the **only** Phase authority. Do not claim a
+2. `PHASE.md` — the **only** Phase authority. Do not claim a
    Phase is complete from REGISTRY/HANDOFF/CLAUDE legacy numbers.
 3. `pipeline/board/PROJECT_FILE_INDEX.md` (file classification).
 4. The latest relevant `pipeline/results/session_*` for the work you are writing about —
@@ -210,7 +210,7 @@ is SSOT at the moment you run it.
 
 1. **Fabricating numbers / "Phase complete".** Writing a PF, win-rate, or "Phase N 완료"
    that no session result supports. → Locate the exact source line first; if absent, drop
-   the number or label it qualitatively ("개선 방향" not "+X% 달성"). `pipeline/board/phase/PROGRESS.md` is
+   the number or label it qualitatively ("개선 방향" not "+X% 달성"). `PHASE.md` is
    the only authority for completion claims.
 2. **Implying live/real-money trading.** Any phrasing that reads as "the bot is trading my
    real funds." → Always anchor to Binance Virtual / 데모 테스트넷 / paper. The disclaimer

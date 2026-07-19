@@ -450,15 +450,16 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
 - [x] Goal/PLAN detector 소유권 정정 (2026-07-16)
 - [x] O1 tests RED (2026-07-16, missing module collection failure 확인)
 - [x] O1 quality/models/health GREEN (2026-07-16, observe 20 tests pass)
-- [~] O2 REST/WS adapter (2026-07-16, public allowlisted GET/WS request builder와
-  credential/signing parameter rejection 완료; transport/rate/reconnect/builder 배선 잔여)
+- [x] O2 REST/WS adapter (2026-07-17 슬라이스19 — public-only transport, rate/reconnect,
+  closed-bar capture와 builder 배선 및 credential/signing parameter rejection 완료)
 - [x] O3 local orderbook sync (2026-07-16, official snapshot/diff/pu protocol 6 tests)
-- [~] O4 coherent builder/replay (required-field provenance watermark, freshness health,
-  post-watermark candle exclusion, deterministic frame identity 구현; durable replay/transport integration 잔여)
-- [ ] O5 market condition facts
+- [x] O4 coherent builder/replay (required-field provenance watermark, freshness health,
+  post-watermark exclusion, deterministic frame identity와 durable capture/replay integration 완료)
+- [x] O5 market condition facts (2026-07-18 슬라이스31 — 2축 regime, overlays,
+  hysteresis, PIT/lookahead guards와 scan consumer 배선 완료)
 - [ ] O6 context
-- [ ] core6 public-data shadow smoke
-- [ ] 02/03 consumer architecture tests
+- [x] core6 public-data shadow smoke (Stage 3 I5 public-data shadow E2E)
+- [x] 02/03 consumer architecture tests (슬라이스32/34 및 composition tests)
 
 ## 검수 결과 반영 (codex 4번째 채널 — 2026-07-16)
 

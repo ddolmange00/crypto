@@ -27,7 +27,7 @@ executor.execute_signal → OrderRequest 조립(executor.py:960)
   → broker.submit_order(executor.py:1034, 유일 발주 지점)
 ```
 
-`RiskEngine.evaluate_order()`(`engine/risk/risk/risk_engine.py:249-538`)는 **모든** 자동 진입·사이즈증가가 통과해야 하는 단일 chokepoint이다. 관리 루프의 불타기(pyramiding)·승격(promote) 사이즈증가도 `submit_order_with_risk_gate`(`engine/execute/execution/risk_submit.py`)를 경유해 같은 함수를 재통과한다. 축소(`reduce_only`) 주문은 게이트를 거치되 대부분의 진입 브레이크에서 **면제**된다(포지션 갇힘 방지 — 상세 1-3).
+`RiskEngine.evaluate_order()`(`trade/risk/risk_engine.py:249-538`)는 **모든** 자동 진입·사이즈증가가 통과해야 하는 단일 chokepoint이다. 관리 루프의 불타기(pyramiding)·승격(promote) 사이즈증가도 `submit_order_with_risk_gate`(`trade/execute/risk_submit.py`)를 경유해 같은 함수를 재통과한다. 축소(`reduce_only`) 주문은 게이트를 거치되 대부분의 진입 브레이크에서 **면제**된다(포지션 갇힘 방지 — 상세 1-3).
 
 역할은 **차단(gate) + 사이징 재검증** 두 가지뿐이며, **방향 판단은 하지 않는다**. 방향은 상류 setup이 소유하고, 게이트는 품질·안전·집중도만 enforce한다. 안전은 목표가 아니라 코드 가드(제약)다.
 
@@ -35,7 +35,7 @@ executor.execute_signal → OrderRequest 조립(executor.py:960)
 
 | 구분 | 타입 | 필드 | 출처 `file:line` |
 |---|---|---|---|
-| 입력 A | `OrderRequest` | symbol · side(BUY/SELL) · quantity · price · stop_loss · leverage · reduce_only · protective_sl_exit · regime · trade_style · strategy_id | `engine/execute/execution/base.py` |
+| 입력 A | `OrderRequest` | symbol · side(BUY/SELL) · quantity · price · stop_loss · leverage · reduce_only · protective_sl_exit · regime · trade_style · strategy_id | `trade/execute/base.py` |
 | 입력 B | `RiskContext` | equity · open_positions(dict[str,Position]) · mark_prices(dict[str,float]) · daily_pnl · consecutive_losses | `risk_engine.py:43-49` |
 | 출력 | `RiskDecision` | allowed(bool) · reasons(tuple[str,...]) | `risk_engine.py:79-82` |
 
@@ -133,7 +133,7 @@ executor.execute_signal → OrderRequest 조립(executor.py:960)
 
 ### 1-4. 킬스위치 — 발동·해제·영속·fail-CLOSED
 
-`engine/risk/risk/kill_switch.py`. **2모드 + freq-kill + 디스크 영속 + 비대칭 fail-safe**.
+`trade/risk/kill_switch.py`. **2모드 + freq-kill + 디스크 영속 + 비대칭 fail-safe**.
 
 **모드**(`KillMode`, `:42`):
 - `ENTRY_ONLY` — 신규 진입만 차단, 청산은 항상 허용(기본).
@@ -159,7 +159,7 @@ executor.execute_signal → OrderRequest 조립(executor.py:960)
 
 ### 1-5. 청산버퍼 하드게이트 — SL이 청산가 안쪽인가 (P1)
 
-`engine/risk/risk/liquidation_gate.py`. **고레버리지+wide-SL 조합에서 SL 발화 전 강제청산되는 것을 막는 하드게이트**. 순수 함수(math 표준 라이브러리만), risk_engine이 mmr/buffer_mult를 config에서 주입(하드코딩 0).
+`trade/risk/liquidation_gate.py`. **고레버리지+wide-SL 조합에서 SL 발화 전 강제청산되는 것을 막는 하드게이트**. 순수 함수(math 표준 라이브러리만), risk_engine이 mmr/buffer_mult를 config에서 주입(하드코딩 0).
 
 **공식 — Binance USDT-M 격리마진 one-way 청산가 닫힌형**(1차출처 워크드예제 재현 검증):
 ```

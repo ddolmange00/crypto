@@ -4,7 +4,7 @@
 - 미래 field 경계 = captured_at + future-skew(quality 계약 상수 공유, 이중기준 금지).
 - uncontracted present field = staleness 강등 없음, `unassessed_fields`로 가시화.
 - event_time=None field는 HEALTHY 스냅샷에 실릴 수 없다(직접 생성 포함).
-근거: pipeline/tasks/2026-07-16_R6_observe_lookahead.md + 2렌즈(grok+codex) 검수 라운드 2.
+근거: `01_flow_V3/PLAN.md` 슬라이스 1 + commit `0f45bd9` + 2렌즈 검수.
 """
 
 from __future__ import annotations

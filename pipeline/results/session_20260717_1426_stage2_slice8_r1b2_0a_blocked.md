@@ -3,7 +3,7 @@ type: session_result
 status: blocked
 date: 2026-07-17
 component: 03_strategy, 05_entry
-task: pipeline/tasks/2026-07-17_R1b2_dead_evaluators.md
+historical_task_in_git: 2026-07-17_R1b2_dead_evaluators.md
 tags: [flow_v3, stage2, slice8, R1b2, evaluators, 0-A]
 ---
 

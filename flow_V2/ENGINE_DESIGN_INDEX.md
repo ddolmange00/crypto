@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-14
+updated: 2026-07-15
 tags: [crypto, flow_v2, engine-design, index, ssot]
 ---
 
@@ -9,7 +9,7 @@ tags: [crypto, flow_v2, engine-design, index, ssot]
 
 > **trade/ 자동매매 엔진 구성·캠페인의 루트 지도.**  
 > 세부 슬라이스는 **각 `NN_*/` 폴더**에만 적는다.  
-> 프로젝트 전체 큰 주제(텔레그램·API·Wave 완주) = `pipeline/board/phase/PROGRESS.md`.  
+> 프로젝트 전체 큰 주제(텔레그램·API·Wave 완주) = `PHASE.md`.
 > 시스템 횡단(안전·단일경로·P0~P6) = **`flow_V2/SYSTEM_FLOW_MAP.md`** (구 flow/ 이전).
 
 ---
@@ -18,7 +18,7 @@ tags: [crypto, flow_v2, engine-design, index, ssot]
 
 | 층 | 파일 | 쓰는 내용 |
 |---|---|---|
-| **Phase** | `pipeline/board/phase/PROGRESS.md` | API·텔레그램·대시보드·Wave·알파 같은 **큰 주제** 상태만 |
+| **Phase** | `PHASE.md` | API·텔레그램·대시보드·Wave·알파 같은 **큰 주제** 상태만 |
 | **System map** | `flow_V2/SYSTEM_FLOW_MAP.md` | 단일경로·안전·P0~P6 (구 `flow/SYSTEM_FLOW_MAP.md` 이전) |
 | **이 파일** | `flow_V2/ENGINE_DESIGN_INDEX.md` | **엔진 전체 설계 + 세부 작업 큐 §8 (통합 SSOT)** |
 | **세부 엔진 근거** | `flow_V2/01_…` ~ `08_…` | plan / research / result |
@@ -71,6 +71,13 @@ Observe(시장·심볼) → Levels(좌표 SSOT)
 
 ## 3. 활성 엔진 캠페인 (세부 우선순위)
 
+> **⭐ 오너 매매 생애주기 계약 (2026-07-15, 최우선 정합):**  
+> **`03_strategy_scenario/OWNER_TRADING_LIFECYCLE.md`**  
+> 전략↔시나리오 1:1 · SL=전략 무효화 · 1·2차 **구간(band)** · RR=2차 평단 · WAIT_BETTER/FORCE_AT_EDGE ·  
+> 진입 후 레벨(피보·이평·볼밴·매물대…) 근접 시 익절/손절/불타기 **계획적 동적 관리** ·  
+> 돌파 OK · **소진 끝물 추세추종 NO** · 스윙에 분단위 전역 salvage 금지.  
+> Phase A(스윙 ELC·소진게이트·scale_in) → B(EntryBand) → C(Invalidation 1:1) → D(Manage playbook).
+
 > **대표님 2026-07-14 엔진 우선순위 록 (알파보다 뼈대):**  
 > ① 어떤 전략을 꽂아도 **잘 꺼내 씀** (의견→시나리오 공장 소비)  
 > ② **시나리오 생성** (1/2차·확증·큐·도면) 운영 정합  
@@ -93,7 +100,8 @@ Observe(시장·심볼) → Levels(좌표 SSOT)
 
 | 작업이 이거면 | 먼저 열어라 |
 |---|---|
-| 시나리오·1·2차·style·leg | `03_strategy_scenario/PIPELINE_SKELETON_PLAN.md` → plan/result |
+| 시나리오·1·2차·style·leg | **`03_strategy_scenario/OWNER_TRADING_LIFECYCLE.md`**(오너 계약) → PIPELINE_SKELETON · plan/result |
+| 오너 매매 생애주기 전체 | **`03_strategy_scenario/OWNER_TRADING_LIFECYCLE.md`** |
 | 관리 21·트레일·BE·time-stop | `06_manage/POSITION_MGMT_REDESIGN.md` → plan/result |
 | 사이징·EV·등급 | `04_entry/plan.md` · `trade/entry/DESIGN.md` |
 | 레벨·SR | `02_levels/` · `trade/levels/` |
@@ -143,7 +151,7 @@ Observe(시장·심볼) → Levels(좌표 SSOT)
 
 > **흩어진 계획·잔여·defer를 한 장으로 종합** (2026-07-14).  
 > 본문 디테일·근거는 원본 plan/result/session에 두고, **여기는 실행 큐 SSOT**.  
-> 큰 주제(텔레그램·알파 캠페인 완주 여부) = `pipeline/board/phase/PROGRESS.md`.  
+> 큰 주제(텔레그램·알파 캠페인 완주 여부) = `PHASE.md`.  
 > 지도·배치 = `ENGINE_DESIGN_INDEX.md`. 시스템 횡단 = `flow_V2/SYSTEM_FLOW_MAP.md`.
 
 **갱신 규칙:** 슬라이스 완료 시 해당 행 상태만 ✅로 바꾸고, 원본 `result.md`에 증거 1줄.  
@@ -321,4 +329,3 @@ Track F    조건부·defer
 ---
 
 갱신: 2026-07-14 — 초판 (대표님: 흩어진 계획 → 전체 세부 작업 통합).
-

@@ -17,6 +17,8 @@ def test_scan_text_detects_stale_prompt_patterns():
 main.py --mode paper
 Long-only paper broker
 C-03 old task
+pipeline/board/phase/PROGRESS.md is the active plan
+pipeline/board/pipeline/board/phase/PROGRESS.md
 """
 
     issues = scan_text(Path("sample.md"), text)
@@ -29,11 +31,13 @@ C-03 old task
     assert "obsolete_cli_example" in rule_ids
     assert "long_only_broker_wording" in rule_ids
     assert "old_round_task_id" in rule_ids
+    assert "stale_phase_authority" in rule_ids
+    assert "duplicated_board_path" in rule_ids
 
 
 def test_scan_text_allows_current_authority_context():
     text = """Do not infer active Phase from CLAUDE.md or old reports.
-Recommended mode is binance_virtual; paper is offline smoke only.
+PHASE.md owns the product roadmap and 01_flow_V3/PLAN.md owns the V3 execution queue.
 Save role details in pipeline/results/session_YYYYMMDD_HHMM_topic.md.
 """
 

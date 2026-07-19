@@ -73,6 +73,9 @@ LLM_FREEFORM_ACTION_RE = re.compile(
     r"response\s*\[\s*[\"']action[\"']\s*\]|response\.get\(\s*[\"']action[\"']",
     re.IGNORECASE,
 )
+PUBLIC_DATA_DECLARATION_RE = re.compile(
+    r'^\s*BINANCE_PUBLIC_USDM_REST_URL\s*=\s*["\']https://fapi\.binance\.com["\']\s*$'
+)
 
 
 def iter_python_files(paths: Iterable[str], root: Path = ROOT) -> List[Path]:
@@ -105,6 +108,13 @@ def _is_strict_execution_path(rel_path: str) -> bool:
     }
 
 
+def _is_allowed_public_market_data_declaration(rel_path: str, line: str) -> bool:
+    return (
+        rel_path == "00_auto_trade/src/auto_trade/infra/endpoints.py"
+        and PUBLIC_DATA_DECLARATION_RE.fullmatch(line) is not None
+    )
+
+
 def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
     rel_path = _rel(path, root)
     if rel_path == "scripts/diagnostics/safety_invariant_check.py":
@@ -124,7 +134,9 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
     issues: List[Issue] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
-        if any(host in line for host in FORBIDDEN_EXECUTION_HOSTS):
+        if any(host in line for host in FORBIDDEN_EXECUTION_HOSTS) and not (
+            _is_allowed_public_market_data_declaration(rel_path, line)
+        ):
             severity = "error" if _is_strict_execution_path(rel_path) else "warning"
             issues.append(
                 Issue(
@@ -309,7 +321,9 @@ def scan_text_line(path: Path, line_no: int, line: str) -> List[Issue]:
     rel_path = path.as_posix()
     stripped = line.strip()
     issues: List[Issue] = []
-    if any(host in line for host in FORBIDDEN_EXECUTION_HOSTS):
+    if any(host in line for host in FORBIDDEN_EXECUTION_HOSTS) and not (
+        _is_allowed_public_market_data_declaration(rel_path, line)
+    ):
         severity = "error" if _is_strict_execution_path(rel_path) else "warning"
         issues.append(
             Issue(

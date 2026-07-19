@@ -9,7 +9,8 @@
 |---|---|---|
 | ① **자기 엄밀검증** | 작성자 본인 | 0-A/0-D + `pytest -q` + 호출부·계약·부호·None/NaN·lookahead 검토. 독립검수는 "완료 관문"이 아니라 맹점 커버 — 내 작업은 내가 먼저 검증 |
 | ② **`/deep-review`** | 다관점 Claude 적대 하니스(`.claude/workflows/deep-review.js`) | 다양 실패모드 렌즈 병렬 Attack → 독립 skeptic Refute(오탐 제거) → Completeness critic. focus: `order-path` / `learning-loop` / `signal-side` / `general`. 맥락-독립이지 모델-독립 아님 |
-| ③ **`/indie-review`** | 로컬 ollama `deepseek-r1:7b` (`scripts/llm/independent_review.py`) | **모델-독립** 채널 — 유출 0·무료·키불필요(코드가 기기 밖으로 안 나감). 외부 provider(groq 등)는 `INDIE_REVIEW_ALLOW_EXTERNAL=1` 명시 옵트인 + 대표님이 공개 가능 코드라 직접 판단한 1회성 행위만. *능력*이 아닌 *독립성* 채널(7b 추론력 한계 — 오탐 많음, 실코드 대조 필수) |
+| ③ **Grok 검수** (`invoke-grok` review) | 외부 frontier 모델(headless CLI) | **모델-독립 기본 채널 (역할배분 v2, 대표님 2026-07-18)** — 실행 probe 가능·V3 캠페인 슬라이스 검수의 표준 독립 렌즈(quant/safety Claude 렌즈와 2렌즈 짝). 자기완결 프롬프트 필수(Claude 맥락 없음)·findings는 실코드 대조 후 채택 |
+| ③′ **`/indie-review`** | 로컬 ollama `deepseek-r1:7b` (`scripts/llm/independent_review.py`) | **모델-독립 보조** — 유출 0·무료·키불필요(코드가 기기 밖으로 안 나감). grok 불가 시 대체 또는 가산. 외부 provider(groq 등)는 `INDIE_REVIEW_ALLOW_EXTERNAL=1` 명시 옵트인 + 대표님이 공개 가능 코드라 직접 판단한 1회성 행위만. *능력*이 아닌 *독립성* 채널(7b 추론력 한계 — 오탐 많음, 실코드 대조 필수) |
 | ④ **대표님 ChatGPT-웹 수동 교차** | 외부 frontier 모델(수동) | **최고위험 S0 영역만**(실거래누수·kill_switch우회·lookahead). throughput 낮음 — 진짜 필요한 파일만 |
 
 **운영:** review_priority 영역 변경 = ② + ③ **둘 다**(순수 가산 — 독립 시각 겹칠수록 맹점 커버↑). 모든 finding 은 실코드 대조 후 채택(0-A/0-D — 맹신 금지). 검수 = 버그 + 개선아이디어 발굴이지 완료차단 게이트가 아님(**S0만 즉시 차단**).

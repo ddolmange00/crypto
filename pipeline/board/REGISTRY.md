@@ -1,14 +1,10 @@
 # CRYPTO_PROJECT — 개선 아이디어 레지스트리
 
-> ⛔ **동결 (2026-06-06): 활성 backlog SSOT가 `.project_brain/state/backlog/`로 cutover됨.**
-> 이 파일은 **읽기전용 히스토리/휴면 아이디어 카탈로그**. **신규 backlog 추가 금지.**
-> 활성/진행중 작업(IMP-337/347/351/352/353)은 AB-0002~AB-0006으로 이주됨.
-> 💡대기/⏸보류 아이디어가 활성화되면 → 그때 `.project_brain/state/backlog/`로 pull-to-activate.
-> Phase 권위는 여전히 `PHASE_STATUS.md`. (이주 근거: .project_brain/state/JOURNAL/ AB-0001)
+> ⛔ **동결:** 이 파일은 V2 시기의 읽기전용 아이디어 카탈로그이며 신규 backlog를 받지 않는다.
+> 현재 전체 순서와 다음 작업은 루트 `PHASE.md`, V3 세부 실행 큐는 `01_flow_V3/PLAN.md`가 권위다.
 >
 > SSOT(이전): 모든 개선 아이디어의 단일 출처. 구현 여부·페이즈·상태를 이 파일에서 관리.
-> 마지막 업데이트: 2026-05-27 (accepted v3 execution plan 보강. 현재 실행 순서는 PHASE_STATUS.md 우선.)
-> 운영 주의: 이 파일의 Phase 번호는 IMP backlog 분류다. 현재 진행상태·다음작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow_V2/SYSTEM_FLOW_MAP.md`가 우선한다(구 PHASE_STATUS 은퇴 2026-07-06).
+> 마지막 업데이트: 2026-05-27. 이 파일의 Phase 번호는 과거 IMP 분류일 뿐 현재 순서를 뜻하지 않는다.
 
 ---
 
@@ -31,7 +27,7 @@
 
 ## Accepted v3 Plan — 신규 추적 IMP
 
-> 2026-05-27 대표님 승인. 상세 진행상태는 `pipeline/board/phase/PROGRESS.md`가 우선한다(구 PHASE_STATUS 은퇴).
+> 2026-05-27 당시 승인 기록. 현재 상태는 `PHASE.md`와 `01_flow_V3/PLAN.md`에서만 갱신한다.
 
 | ID | 제목 | 임팩트 | 상태 | 상세 |
 |---|---|---|---|---|

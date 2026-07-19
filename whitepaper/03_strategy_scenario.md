@@ -17,9 +17,9 @@
 | 층 | 파일 SSOT | 역할 | 산출 |
 |---|---|---|---|
 | **전략 번들(04)** | `config/strategies.py` | 국면별 매매 레시피 선택 + 발화 귀속 태깅 | `strategy_id` · `fire_mode`(E/S/R) |
-| **신호 엔진 무기군(05 재료)** | `engine/decide/signal/*` (약 51 논리엔진 = runtime core 20 + entry plugin 31; §1.2) | setup 기반 방향 발화(지지→롱 / 저항→숏) | `TradeSignal`(side·entry·sl·tp) |
-| **시나리오(05)** | `engine/decide/scenario/*` + `engine/observe/analysis/zone_scenario.py` | 계획형 진입 시나리오 조립·큐잉·생애주기·fire 재검증 | `ZoneScenario` → fire 시 `TradeSignal` |
-| **반응형(06)** | `engine/infra/ws/fast_path_runner.py` + Tier1 3엔진 | WS 급변 이벤트 → 동일 경로 합류 | enqueue-only |
+| **신호 엔진 무기군(05 재료)** | `trade/strategy/engines/*` (약 51 논리엔진 = runtime core 20 + entry plugin 31; §1.2) | setup 기반 방향 발화(지지→롱 / 저항→숏) | `TradeSignal`(side·entry·sl·tp) |
+| **시나리오(05)** | `trade/strategy/scenario/*` + `trade/strategy/scenario/zone_scenario.py` | 계획형 진입 시나리오 조립·큐잉·생애주기·fire 재검증 | `ZoneScenario` → fire 시 `TradeSignal` |
+| **반응형(06)** | `trade/infra/ws/fast_path_runner.py` + Tier1 3엔진 | WS 급변 이벤트 → 동일 경로 합류 | enqueue-only |
 
 **단일 주문경로(A-2 실증 — 우회/병렬 주문경로 없음):**
 

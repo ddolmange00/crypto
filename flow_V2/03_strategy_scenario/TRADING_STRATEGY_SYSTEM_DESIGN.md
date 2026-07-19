@@ -1,6 +1,8 @@
 # 매매전략 체계 설계 (Trading Strategy System) — v3 (실행 SSOT)
 
-> **v3 목적(대표님 크로스리뷰 2026-07-15):** v2는 "무엇을 믿는가"는 풍부했으나 "무엇이 데이터 구조로 흐르는가"(소유권·스키마·상태기계)가 비었다. v3는 **시스템 계약**으로 승격 — 이 문서가 소유권·분류·스키마·검증의 유일 SSOT. 형제 문서(STRATEGY_ENTRY_GEOMETRY·SCENARIO_ARCHETYPE·ENTRY_ARCHITECTURE)는 이 표를 링크만.
+> **⚠️ 2026-07-15 오너 생애주기 계약:** 전략↔시나리오 1:1 · SL=무효화 · 1·2차 **구간** · RR=2차평단 · 진입 후 레벨 기반 동적 관리 · 돌파OK/소진추종NO = **`OWNER_TRADING_LIFECYCLE.md` 가 우선**. 본 문서의 single-leg·터치=진입 가정은 그 계약에 **부분 supersede**.
+>
+> **v3 목적(대표님 크로스리뷰 2026-07-15):** v2는 "무엇을 믿는가"는 풍부했으나 "무엇이 데이터 구조로 흐르는가"(소유권·스키마·상태기계)가 비었다. v3는 **시스템 계약**으로 승격 — 소유권·분류·스키마는 본 문서, **생애주기 집행 계약은 OWNER_TRADING_LIFECYCLE**. 형제: STRATEGY_ENTRY_GEOMETRY·SCENARIO_ARCHETYPE·ENTRY_ARCHITECTURE.
 > **근거:** 5-트랙 조사 + 실코드(0-A: thesis_type.py·position_thesis.py·volume_profile.py·liquidation_gate.py 확인). 태그: [연구]/[실무통설]/[반증]/[실측필요]/[기각].
 
 ---

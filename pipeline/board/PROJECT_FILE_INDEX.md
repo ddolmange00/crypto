@@ -1,6 +1,6 @@
 # CRYPTO_PROJECT - Project File Index
 
-> Last updated: 2026-05-25 KST
+> Last updated: 2026-07-19 KST
 > Purpose: classify repository files and folders so new sessions do not treat historical docs, generated artifacts, or backups as active implementation truth.
 
 ---
@@ -8,36 +8,34 @@
 ## New Session Read Order
 
 1. `AGENTS.md` for behavior, safety, scope, and reporting rules.
-2. `pipeline/board/phase/PROGRESS.md` for current Phase and next task.
-3. `pipeline/board/PHASE_FILE_INDEX.md` when old Phase labels conflict.
-4. This file when deciding whether a file is active source, reference-only, generated output, or cleanup candidate.
-5. Latest `pipeline/results/session_*` report when another session may have changed status.
-6. `pipeline/material_intake/**` when the task starts from user-provided source material.
+2. `PHASE.md` for the product roadmap and current milestone.
+3. `01_flow_V3/PLAN.md` and the layer plan named by its cursor.
+4. Latest relevant `pipeline/results/session_*` evidence.
+5. This file only when classifying a path.
 
 ---
 
 ## Active Authority Files
 
-> ⭐ 2026-06-27: 현 운영 = `phase/PROGRESS` + `flow/` + memory + `~/aibrain`. **신규 doc 배치·가지치기 규칙 = [DOC_PLACEMENT.md](DOC_PLACEMENT.md)**(쓰기측; 이 파일은 읽기측 분류).
+> ⭐ 2026-07-19: 현 운영 계획 = `PHASE.md` + `01_flow_V3/`; 신규 doc 배치·가지치기 규칙 =
+> [DOC_PLACEMENT.md](../../docs/governance/DOC_PLACEMENT.md).
 > ⛔ `project_brain/state·knowledge`(자율 OODA 뇌·CHARTER·MISSION·306 ideas) = 2026-06-27 **은퇴**(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). `project_brain/engine`(도리)만 유지.
 
 | File | Role |
 |---|---|
-| `pipeline/board/phase/PROGRESS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
-| `flow/<layer>/<pkg>.md` | 슬라이스 작업 SSOT(조사·계획·구현, 날짜 누적). |
+| `PHASE.md` | 제품 전체 로드맵·현재 Phase·큰 다음 작업. |
+| `01_flow_V3/PLAN.md` | V3 중앙 실행 큐·횡단 계약·완료 원장. |
+| `01_flow_V3/CHECKLIST.md` | 대표님 지시별 수행 여부 파생 view(계획 권위 아님). |
+| `01_flow_V3/<NN_*>/{Goal,plan,research}.md` | 목표형·계층 실행계약·채택 근거. |
 | `docs/governance/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
 | `~/aibrain/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
 | `project_brain/engine/POLICY.md` · `APPROVAL.md` · `project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
 | `AGENTS.md` | Active agent operating instructions. |
-| `pipeline/board/phase/PROGRESS.md` | Only active Phase board and next-task source. |
-| `pipeline/board/PHASE_FILE_INDEX.md` | Legacy Phase label mapping and Phase-document authority order. |
-| `docs/governance/PHASE_GATE_CHECKLISTS.md` | Phase completion checklist companion; not a replacement for `phase/PROGRESS.md`. |
 | `pipeline/board/PROJECT_FILE_INDEX.md` | File/folder role map and cleanup triage. |
 | `pipeline/results/SESSION_RESULT_TEMPLATE.md` | Required session-result structure. |
 | `pipeline/results/ROLE_OUTPUT_CONTRACT.md` | Required output contract for specialist role results. |
 | `pipeline/material_intake/README.md` | Required workflow for source-based idea extraction. |
 | `pipeline/material_intake/TEMPLATE.md` | Required template for material intake records. |
-| `pipeline/tasks/<date>_<slug>.md` | 지시 1건 in-flight 작업 스크래치(설계계획→구현). 임시 — 완료시 distill(설계→flow·증거→results·Phase→board) 후 삭제. README=lifecycle. |
 | Latest `pipeline/results/session_*` | Saved implementation/test evidence from recent sessions. |
 
 ---
@@ -50,15 +48,15 @@
 | `bot.py` | Long-running bot/runtime loop. |
 | `backtest.py` | Backtest entrypoint. |
 | `config/**` | Settings, profiles, universe, and trading-mode config. Do not edit `.env` values from here. |
-| `engine/**` | Core scanner, analysis, signal, risk, execution, review, AI-native, state, and monitor modules. |
+| `00_auto_trade/src/auto_trade/**` | V3 production package and app composition. |
+| `trade/**`, `bot_app/**` | Live V2 reference preserved until explicit cutover. |
 | `scripts/**` | Operational and research scripts. Inspect script behavior before treating a script as production. |
 | `scripts/markdown_to_notion_blocks.py` | Converts reviewed blog Markdown drafts into Notion block JSON plans before publishing. |
-| `scripts/prompt_drift_audit.py` | Audits active agent, prompt, and orchestrator files for stale prompt patterns. |
+| `scripts/diagnostics/prompt_drift_audit.py` | Audits active agent, prompt, and orchestrator files for stale prompt patterns. |
 | `scripts/impact_scope.py` | Classifies changed files into impact scopes, required roles, and recommended checks. |
-| `scripts/task_packet.py` | Generates a standard work-start task packet from goal, target files, active Phase, and impact scope. |
+| `scripts/research/task_packet.py` | Generates a standard work-start task packet from goal, target files, active Phase, and impact scope. |
 | `scripts/safety_invariant_check.py` | Scans execution-sensitive changes for mainnet endpoint, live flag, precision, and LLM action safety hints. |
-| `scripts/session_bootstrap.py` | Prints current Phase, next task, latest session results, and standard preflight checks for new sessions. |
-| `scripts/phase_gate_checklist.py` | Prints completion gate checklists from `PHASE_GATE_CHECKLISTS.md`. |
+| `scripts/research/session_bootstrap.py` | Prints current Phase, next task, latest session results, and standard preflight checks for new sessions. |
 | `scripts/llm_action_ledger.py` | Validates and summarizes AI Native action journal records. |
 | `pipeline/prompts/**` | Reusable prompts for specialized agent roles and workflows. |
 | `tests/**` | Regression and feature tests. Prefer targeted tests plus relevant safety tests after edits. |
@@ -93,7 +91,7 @@
 
 | Path | Treatment |
 |---|---|
-| `docs/HANDOFF_CODEX.md` | Technical handoff snapshot. Actionable backlog has been imported into `phase/PROGRESS.md`; do not infer active Phase from it. |
+| `docs/HANDOFF_CODEX.md` | Technical handoff snapshot. Actionable backlog has been imported into `PHASE.md`; do not infer active Phase from it. |
 | `CLAUDE.md` | Historical Claude context. Active instructions live in `AGENTS.md`. |
 | `docs/LEAD.md` | Historical lead notes. |
 | `pipeline/results/_archive/briefs/**` | Historical round briefs. |
@@ -132,25 +130,11 @@
 
 ---
 
-## Cleanup Findings From 2026-05-25 Audit
-
-| Item | Decision |
-|---|---|
-| Stale `--mode`, `--paper-execute`, and `--binance-virtual-execute` examples in current docs | Replace with the actual `main.py --help` CLI. |
-| `pipeline/board/README.md` next-task text still pointing to Phase 2-C | Update to Phase 2-D. |
-| `pipeline/board/REGISTRY.md` top status still pointing to Phase 2C-C | Update from the saved Phase 2-C session result. |
-| `.DS_Store` files | Safe generated metadata cleanup candidate. |
-| `.env.bak.*` | Preserve unless the user explicitly approves secret-backup cleanup. |
-| `data/backup_2026-05-18` | Preserve unless a dedicated data-retention cleanup is requested. |
-| Empty `data/*_history.jsonl` files | Preserve as valid log/history placeholders. |
-| Pet generated run folders | Preserve unless a pet asset cleanup task is requested. |
-
----
 
 ## Cleanup Rules
 
 1. Prefer classification over deletion when a file may contain evidence, credentials, runtime state, or backtest data.
 2. Delete only generated noise that is clearly not project evidence, such as `.DS_Store`.
-3. Do not merge historical session reports into active docs; import only actionable status into `phase/PROGRESS.md` and keep the source report as evidence.
+3. Do not merge historical session reports into active docs; import only actionable status into `PHASE.md` and keep the source report as evidence.
 4. Do not rewrite broad docs just for formatting. Fix stale operational facts, Phase conflicts, and unsafe examples.
 5. When a cleanup changes active guidance, create a session result under `pipeline/results/session_YYYYMMDD_HHMM_<topic>.md`.

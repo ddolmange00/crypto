@@ -40,7 +40,7 @@ ai_native_actions.jsonl                                                         
 
 #### 1.1.1 trade_log.json — 체결 원장 (paired-trade 진실원)
 
-`engine/learn/review/trade_logger.py`. 경로 SSOT = `Settings.trade_log_path` = `data/ledger/trade_log.json`(`config/settings.py:153`, `ledger_dir=PROJECT_ROOT/data/ledger` `:142`). BUY-SELL pair 매칭 방식의 단일 JSON 배열 원장. 스키마(파일 docstring `trade_logger.py:5-22`): 엔트리마다 `id`(hex8)·`ts`(ISO KST)·`symbol`·`side`(BUY|SELL)·`direction`(LONG|SHORT)·`qty`·`price`·`stop_loss`·`tp1`·`tp2`·`signal`·`mode`·`note`·`pair_id`.
+`trade/learn/trade_logger.py`. 경로 SSOT = `Settings.trade_log_path` = `data/ledger/trade_log.json`(`config/settings.py:153`, `ledger_dir=PROJECT_ROOT/data/ledger` `:142`). BUY-SELL pair 매칭 방식의 단일 JSON 배열 원장. 스키마(파일 docstring `trade_logger.py:5-22`): 엔트리마다 `id`(hex8)·`ts`(ISO KST)·`symbol`·`side`(BUY|SELL)·`direction`(LONG|SHORT)·`qty`·`price`·`stop_loss`·`tp1`·`tp2`·`signal`·`mode`·`note`·`pair_id`.
 
 **기록 주체** = `TradeLogger.log_trade()`(`trade_logger.py:912`). 진입(open)과 청산(close)이 같은 함수로 들어오며, close 행은 같은 `symbol`·`direction`·**같은 `mode`(venue)**의 미청산 opener 를 찾아 `pair_id`로 연결한다(`trade_logger.py:974-987` — cross-venue pair 차단). partial close(`note="partial_close"`)는 opener 를 소진하지 않고 `pair_id`만 단다(`trade_logger.py:969,985-987`).
 
@@ -114,7 +114,7 @@ r_multiple_net  = net / (risk × opener_qty)                    (fee 반영 R �
 
 #### 1.2.4 학습 venue 분리 — paper 고정의 이유 (L3-b/T5)
 
-`engine/learn/review/ledger_venue.py`. trade_log.json 은 venue 무구분 단일 원장이고, 행마다 `mode` 태그로 구분된다(무태그 legacy = binance_virtual 간주, `ledger_venue.py:112-128`).
+`trade/learn/ledger_venue.py`. trade_log.json 은 venue 무구분 단일 원장이고, 행마다 `mode` 태그로 구분된다(무태그 legacy = binance_virtual 간주, `ledger_venue.py:112-128`).
 
 두 개의 venue resolver 가 있고 **용도가 다르다**:
 
@@ -154,7 +154,7 @@ r_multiple_net  = net / (risk × opener_qty)                    (fee 반영 R �
 
 #### 1.3.2 engine_health — 엔진 건강도 (read-only 권고)
 
-`engine/learn/review/engine_health.py`. `compute_engine_health(venue)`(`engine_health.py:49`)가 `build_learning_positions(apply_fill_guard=True)` 경유 net-R 로 엔진별 `{n, net_r_sum, net_r_mean, win_rate, recommendation}` 산출. 권고 = `suppress`(n≥20 ∧ mean<−0.10) / `watch`(mean<0, 표본부족) / `keep`. env: `CRYPTO_ENGINE_HEALTH_NETR_FLOOR=-0.10`(`:26`)·`CRYPTO_ENGINE_HEALTH_MIN_N=20`(`:34`).
+`trade/learn/engine_health.py`. `compute_engine_health(venue)`(`engine_health.py:49`)가 `build_learning_positions(apply_fill_guard=True)` 경유 net-R 로 엔진별 `{n, net_r_sum, net_r_mean, win_rate, recommendation}` 산출. 권고 = `suppress`(n≥20 ∧ mean<−0.10) / `watch`(mean<0, 표본부족) / `keep`. env: `CRYPTO_ENGINE_HEALTH_NETR_FLOOR=-0.10`(`:26`)·`CRYPTO_ENGINE_HEALTH_MIN_N=20`(`:34`).
 
 **직접 봇 상태를 바꾸지 않는다** — 운영자(또는 `scripts/engine_health_report.py --apply`)가 engine_lifecycle 에 반영하는 observe→enforce 도리(`engine_health.py:5-7`). 동시에 이 함수의 `win_rate`/`n` 이 **EV 게이트 shrunk_p_win 의 raw 실측 공급원**이다(§1.4.2) — 즉 record-only 권고와 라이브 승률 공급의 이중 역할. ⚠️ **단위 주의**: engine_health 의 `win_rate` 은 **0–1 비율**(`wins/n`, `engine_health.py:101`)이고 `shrunk_p_win` 의 raw 입력도 0–1 을 요구한다(`win_prior.py:156` 이 `0.0≤raw≤1.0` 미충족 시 prior 로 fail-soft 폴백). 반면 clean_stats 의 `win_rate`(§1.3.1)은 **0–100%** — 이 둘을 혼용해 clean_stats 값(예 63.0)을 shrunk_p_win 에 먹이면 `>1` 이라 전량 prior 폴백 = **shrinkage 붕괴**(학습이 조용히 죽는다). EV 경로가 engine_health(0–1)만 소비하는 것은 이 붕괴 회피 설계다.
 
@@ -162,7 +162,7 @@ r_multiple_net  = net / (risk × opener_qty)                    (fee 반영 R �
 
 #### 1.3.3 data_rollup — 일일 집계·데이터 라이프사이클
 
-`engine/learn/review/data_rollup.py`. 매 KST 일경계(멱등 — `data_rollup_state.json` 게이트, `:437-445`)에 그날 raw 를 **전체 재계산** 집계로 압축(`rollup.v1`, `data/rollups/{day}.json`)하고 오래된 raw 를 gzip 아카이브 후 prune 한다. env: `CRYPTO_DATA_ROLLUP_ENABLED=1` · `CRYPTO_ROLLUP_RETAIN_DAYS=14` · `CRYPTO_ROLLUP_HOUR=0`(`:84-101`).
+`trade/learn/data_rollup.py`. 매 KST 일경계(멱등 — `data_rollup_state.json` 게이트, `:437-445`)에 그날 raw 를 **전체 재계산** 집계로 압축(`rollup.v1`, `data/rollups/{day}.json`)하고 오래된 raw 를 gzip 아카이브 후 prune 한다. env: `CRYPTO_DATA_ROLLUP_ENABLED=1` · `CRYPTO_ROLLUP_RETAIN_DAYS=14` · `CRYPTO_ROLLUP_HOUR=0`(`:84-101`).
 
 trade_log 집계(`aggregate_trade_log_positions`, `data_rollup.py:236-314`)는 row 가 아니라 **CleanPosition 입력**이다(구 row-level 방식은 partial 이중카운트 + cross-day 분할이라 폐기). venue = `resolve_learning_venue`(`:360-361`), 날짜 배정 = final-close KST day. 두 축:
 
@@ -173,7 +173,7 @@ prune 규율: trade_log.json 만 prune 금지(진실원), entry_decisions/shadow
 
 #### 1.3.4 attribution — 결정↔결과 귀속 (L3)
 
-`engine/learn/review/attribution.py`. 진입 기록(entry_decisions)을 실현 결과(CleanPosition)에 **보수적으로** 링크한 뒤 ①conviction→승률 검증 ②패배 2분류를 낸다.
+`trade/learn/attribution.py`. 진입 기록(entry_decisions)을 실현 결과(CleanPosition)에 **보수적으로** 링크한 뒤 ①conviction→승률 검증 ②패배 2분류를 낸다.
 
 - **링크 2-pass**(`link_decisions_to_outcomes`, `attribution.py:131-191`): pass1 = EXACT(opener_id→`decision_id` 권위키; 권위키 보유 opener 는 EXACT 실패 시 fuzzy 로 *다른* decision 에 오배정하지 않고 미링크). pass2 = FUZZY(레거시만; symbol·engine·side·price±0.3%·인과창 유니크 매칭 + 1:1 소비). 모호(0개/2개+)는 **미링크** — 추측 귀속 금지(0-A).
 - **인과창 lookahead 가드**: `signed = open_ts − decision_ts` 가 `−2.0s ≤ signed ≤ 900s`(`_TS_FUTURE_GRACE_SEC=2.0`, `attribution.py:126-128,107-111`) — 체결 **후** 로깅된 decision 을 미래 매칭하는 측정 lookahead 차단(구 120s grace 의 누설을 2.0s clock-skew 단일 상수로 봉합, confidence_calibration 과 값 공유). outcome(net_r)은 매칭 **후**에만 읽는다.
@@ -182,7 +182,7 @@ prune 규율: trade_log.json 만 prune 금지(진실원), entry_decisions/shadow
 
 #### 1.3.5 confidence_calibration — 메타인지 진단 (offline observe-only)
 
-`engine/learn/review/confidence_calibration.py`(docstring `:1-26`). "확신(conviction)이 높으면 실제로 더 이겼는가"를 AUC(discrimination)·Spearman(conviction, net_r)·reliability table 로 측정. conviction 은 확률이 아니므로(max>2.4 관측) 가정-최소 지표만 사용. 조인은 attribution 과 동일한 EXACT+인과창 fuzzy. **런타임 매매로직 무변경**(offline 진단 전용).
+`trade/learn/confidence_calibration.py`(docstring `:1-26`). "확신(conviction)이 높으면 실제로 더 이겼는가"를 AUC(discrimination)·Spearman(conviction, net_r)·reliability table 로 측정. conviction 은 확률이 아니므로(max>2.4 관측) 가정-최소 지표만 사용. 조인은 attribution 과 동일한 EXACT+인과창 fuzzy. **런타임 매매로직 무변경**(offline 진단 전용).
 
 ---
 
@@ -193,7 +193,7 @@ prune 규율: trade_log.json 만 prune 금지(진실원), entry_decisions/shadow
 | 채널 | 학습값 | 생산자 | 라이브 소비 지점 | 상태 |
 |---|---|---|---|---|
 | A | weapon_weights (엔진 선택 가중) | self_evolution Loop A(일일) + WFA 게이트 | `bot_app/scan.py:763-765` 후보 점수 boost → `max()` 선택 | **라이브 배선 완료 — 현재 실질 no-op**(표본 미달로 파일 미생성, 아래) |
-| B | shrunk_p_win (셋업별 승률) | engine_health(net-R) + win_prior shrinkage | EV 게이트 3점: enqueue `engine/observe/analysis/zone_scenario.py:369` · fire `engine/decide/thesis/thesis_builder.py:248` · seq `engine/risk/risk/seq_quality.py:498` | **라이브 — 단 임시 un-gate 로 prior 지배**(아래) |
+| B | shrunk_p_win (셋업별 승률) | engine_health(net-R) + win_prior shrinkage | EV 게이트 3점: enqueue `trade/strategy/scenario/zone_scenario.py:369` · fire `trade/entry/thesis_builder.py:248` · seq `trade/risk/seq_quality.py:498` | **라이브 — 단 임시 un-gate 로 prior 지배**(아래) |
 | C | Kelly R-history (net-R 리스트) | build_learning_positions 경유 | `decide/scenario/pipeline.py:73-75` → `kelly_sizing.compute_kelly_size` | **라이브 — 표본 미달 시 중립 fallback** |
 | D | engine_params (임계 override) | R10-3 param_optimizer `persist_accepted`(holdout 채택) | `threshold_resolver.py:352-356` (env > 전략 > **학습** > YAML/baseline) | **소비 배선 완료 · 생산 스케줄 미배선**(파일 부재 = no-op) |
 | E | 리포트·ledger·advisory 군 | attribution·calibration·mistake_ledger·daily/weekly review·threshold_advisor·improvement_proposer·shadow 계열·engine_health 권고 | 없음(사람/문서) | **record-only** |
@@ -234,12 +234,12 @@ trade_log → reconstruct(venue=resolve_learning_venue) → 시간창 필터 →
 
 #### 1.4.2 채널 B — shrunk_p_win: EV 게이트 승률 prior (Stage-2)
 
-`engine/decide/grade/win_prior.py`. 진입 EV = `p_win×RR − (1−p_win)×1R` 의 p_win 을 셋업 유형별로 차등 추정해 **매 진입 후보의 -EV 차단 판정에 주입**한다 — 학습층이 라이브 진입 결정에 넣는 가장 직접적인 값.
+`trade/entry/win_prior.py`. 진입 EV = `p_win×RR − (1−p_win)×1R` 의 p_win 을 셋업 유형별로 차등 추정해 **매 진입 후보의 -EV 차단 판정에 주입**한다 — 학습층이 라이브 진입 결정에 넣는 가장 직접적인 값.
 
 - **산식**: `p_win = prior + (raw − prior)·n/(n+k)`(`shrunk_p_win`, `win_prior.py:141-158`) — Bühlmann credibility `Z=n/(n+k)` 동형(내부 `effective_breadth.shrunk_ic` 와도 동형, SSOT 수렴). raw 부재/n≤0 → 이론 prior.
 - **raw 공급 = engine_health**(`resolve_entry_p_win`, `win_prior.py:198-205`): `compute_engine_health(venue=resolve_learning_venue())` 의 win_rate/n 을 TTL 캐시(`CRYPTO_EV_PWIN_CACHE_TTL_SEC=300`, `:167`)로 로드 — **Kelly W 와 동일 소스·동일 venue**(이원화 방지, `:161-195`). 실패 시 setup prior 폴백(fail-soft).
 - **셋업 분류**: 추세추종 = `regime_side_gate._TREND_FOLLOWING`(polarity SSOT, 손-재정의 금지) ∪ `_EV_TREND_EXTRA`(EV 전용 추가 — TrendInitiation·AlBrooks2ndEntry·MTFConfluenceSwing, `:80-99`). SSOT 조회 실패 = trend prior 폴백(fail-strict — 완화 방향 아님, `:102-114`).
-- **소비 3점**(P2 배선 완료): enqueue(`engine/observe/analysis/zone_scenario.py:369`의 `is_negative_ev(_entry_rr, p_win)`, p_win 주입 `:367-368`) · fire(`engine/decide/thesis/thesis_builder.py:248`의 `is_negative_ev`) · seq quality(`engine/risk/risk/seq_quality.py:498`의 `is_negative_ev(rr, p_win)` — `:472,:476`은 docstring, 실호출은 `:498`. 레거시 `engine/decide/signal/seq_quality.py`는 이 모듈을 re-export 하는 wrapper라 실판정 코드가 아니다). enqueue 와 fire 가 동일 p_win 소스 — 이중 기준 없음.
+- **소비 3점**(P2 배선 완료): enqueue(`trade/strategy/scenario/zone_scenario.py:369`의 `is_negative_ev(_entry_rr, p_win)`, p_win 주입 `:367-368`) · fire(`trade/entry/thesis_builder.py:248`의 `is_negative_ev`) · seq quality(`trade/risk/seq_quality.py:498`의 `is_negative_ev(rr, p_win)` — `:472,:476`은 docstring, 실호출은 `:498`. 레거시 `trade/strategy/engines/seq_quality.py`는 이 모듈을 re-export 하는 wrapper라 실판정 코드가 아니다). enqueue 와 fire 가 동일 p_win 소스 — 이중 기준 없음.
 - **⚠️ 임시 baseline(대표님 2026-07-05)**: 추세 스캘핑 알고리즘 미완성 상태의 낮은 paper raw(≈0.36)로 조기 차단하지 않기 위해 default 를 **PRIOR_TREND=0.505·k=5000**(scalp 도 5000)으로 상향(un-gate) — 문헌 정박값(PRIOR_TREND 0.40·k swing150/scalp70)은 docstring 에 보존, env(`CRYPTO_EV_PRIOR_TREND`·`CRYPTO_EV_SHRINK_K[_SCALP]`)로 즉시 복귀 가능(`win_prior.py:63-72,122-138`). 회귀형 prior 0.55 는 불변(`:75-77`). k 이론 정박용 진단기 `estimate_shrink_k_epv_vhm`(EPV/VHM 비가중 근사)은 구현되어 있으나 **미배선**(계산-only, `:208-233`).
 
 #### 1.4.3 채널 C — Kelly R-history: 사이징 되먹임
@@ -507,7 +507,7 @@ T1 commit 게이트를 다음으로 승격:
 | # | 구 서술(백서 위치) | 실측 판정 | 근거 |
 |---|---|---|---|
 | 1 | §1.4.3 채널 C "Kelly R-history: 사이징 되먹임" — `get_pnl_r_history_by_signal`(`trade_logger.py:688-707`/`:1496-1519`)로 이력 net-R 리스트를 공급해 `kelly_sizing.compute_kelly_size`(b=avg_win/avg_loss)가 소비 | **무효(경로 자체 삭제).** E6(커밋 `14c3215`)가 payoff-Kelly `compute_kelly_size`(b=이력 avg_win/avg_loss)를 삭제하고 **계획 RR 기반 단일 Kelly `kelly_fraction_from_rr(rr, p_win)`**(b=계획 RR, p=shrunk win_prior)로 전면 교체 → 이력 R-history 를 사이징에 먹이지 않는다. 후속 L-C(커밋 `64bf09a`)가 소비자 잃은 `get_pnl_r_history_by_signal` **orphan 스택을 via-negativa 삭제**(module+instance 양쪽) — 함수·`compute_kelly_size` 모두 코드에 부재. §1.4.3 은 이 시점부터 역사 기록(사이징=RR×p̂ 단일 사상). `CRYPTO_KELLY_RHISTORY_*` env 도 무참조. | `trade/entry/kelly_sizing.py:1-17`("구 payoff-Kelly 삭제 → 계획 RR 기반") · 커밋 `14c3215`(E6) · `64bf09a`(L-C orphan 삭제) |
-| 2 | §1.4.2 채널 B "`engine/decide/grade/win_prior.py`" (+ §1.4.3·§7 등 win_prior 경로 인용 전부) | **경로 이주(byte/AST-identical).** win_prior 는 E1(커밋 `a85ec6e`, Wave 3)로 `trade/entry/win_prior.py` 로 수렴(진입 위성 10모듈 이주). 현행 위치 = `trade/entry/win_prior.py`, 산식·raw 공급(engine_health)·TTL 캐시·임시 baseline(§1.4.2 서술)은 불변. `engine/decide/grade/win_prior.py` 는 부재. | `ls trade/entry/win_prior.py`(존재)·`engine/decide/grade/win_prior.py`(부재) · 커밋 `a85ec6e`(E1) |
+| 2 | §1.4.2 채널 B "`trade/entry/win_prior.py`" (+ §1.4.3·§7 등 win_prior 경로 인용 전부) | **경로 이주(byte/AST-identical).** win_prior 는 E1(커밋 `a85ec6e`, Wave 3)로 `trade/entry/win_prior.py` 로 수렴(진입 위성 10모듈 이주). 현행 위치 = `trade/entry/win_prior.py`, 산식·raw 공급(engine_health)·TTL 캐시·임시 baseline(§1.4.2 서술)은 불변. `trade/entry/win_prior.py` 는 부재. | `ls trade/entry/win_prior.py`(존재)·`trade/entry/win_prior.py`(부재) · 커밋 `a85ec6e`(E1) |
 | 3 | Part 2 R3 "`n_eff = Σ γ^age, γ=0.99/일`"(할인 Thompson, line 435·445) | **γ=0.99 = 문헌 정박 없음 확정 + L 실측 전 배선 금지.** flow_V2 조사 §C-2: 할인 TS 최적 γ 는 상수가 아니라 변화율 함수 = **1−√(B_T/T)**(Qi&Wang 2023 arXiv:2305.10718 Cor.1 원문 확인), 할인창 ∝ √(정상구간 길이)(Garivier&Moulines 2011). γ=0.99/일 = 유효창 100(half-life 69)·정상구간 ~4,800기간 가정과 등가 = 과도히 긴 기억 개연. 권고 = **정상구간 L 실측 → γ≈1−1/√L**(L=100거래 → γ≈0.90), 단위(일/거래) 명시 필수. 승률 전용 half-life 문헌 = 부재 → R3 Thompson 은 M8(n≥100 실증) 전까지 미배선(백서 본문도 "보수적 이식"으로 자인). | flow_V2/07_learn/research.md §C-2("⭐γ=0.99 반증") |
 | 4 | §1.3.2·§1.4.2 "engine_health 의 `win_rate`/`n` 이 shrunk_p_win raw 실측 공급원 — 엔진별 자동 반영"(구 G20 '자동 분리' 전제) | **정정(keying 붕괴 → L-D 봉합).** L-D(커밋 `d56676e`) 실측: producer `engine_health` 가 **signal 단독 keying** 이라 시나리오 단일경로(S8) 발화 실측 41건이 `"ZoneScenario"` 버킷에 갇혀 발원 엔진 p̂ 에 영구 미반영 + 억제층 엔진 특정 불가 = 구 "자동 분리(엔진별 raw 자동 반영)" 주석은 **거짓**이었다. 봉합 = 소비자·data_rollup 동형으로 **`source_engine or signal` 키잉 통일**(stamped→원엔진/orphan→signal 폴백/direct 3분기) → 9개 차트패턴 엔진 실측 신규 획득. 안전 이관 검증 = k=5000 현행 Δp̂≤0.0005·EV flip 0. orphan 95건(source 미보존 레거시)=signal 폴백 잔존(무해). | 커밋 `d56676e`(L-D) · flow_V2/07_learn/research.md §B① · `trade/learn/engine_health.py` |
 | 5 | §5 진단3·Part 2 R4 "다중검정 미보정(DSR/PBO 측정 없음)" — DSR/PBO 를 설계 목표로만 서술 | **1차 리포트 신설(관측 전용·자동 OFF 미배선).** L-G(커밋 `c761ec3`) = `scripts/ops/suppression_report.py` 실장: **DSR 근사**(E[maxSR|H0], 유효 N=ρ̂ corr map 할인) **1차 + 단측 t BH/FDR 상보**(scipy 미의존 자체 t-CDF, 6자리 대조) + 3분류(suppress/watch/keep)+insufficient(n<30) + `trials_ledger`(HLZ 배수 2.0 명시). **`--apply` 경로 없음(docstring lock)** — 자동 OFF 배선은 페이퍼 성적 축적 후 별도 판정(research §C-3 소표본 경고 동봉). CLI 실측: 유효 N 126→8(ρ̂ prior 0.8 지배 caveat), suppress 후보 = ZoneScenario orphan(n=95) 1개. PBO/CSCV 는 M3 주간 감사층(미배선) 유지. | 커밋 `c761ec3`(L-G) · `scripts/ops/suppression_report.py`(--apply 부재) |

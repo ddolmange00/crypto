@@ -14,7 +14,7 @@ style). The SSOT role prompts reference it rather than duplicating, so the doctr
 has one source. The role prompts were enriched (2026-06-09) to be precise + current —
 drift-prone data (dataclass fields, file lists, CLI snippets) is now "read it live"
 rather than hardcoded, and `python3 scripts/diagnostics/prompt_drift_audit.py` must stay at 0
-errors (honorific = 대표님; no `CLAUDE.md §N` citations in active prompts).
+errors (honorific = 대표님; active prompts cite AGENTS.md / PHASE.md / 01_flow_V3 sections).
 
 **Design principle — read-only by construction.** Investigation/verification
 roles have a `tools:` allowlist of `Read, Grep, Glob` (± `Bash` only where they
@@ -31,7 +31,7 @@ prose.
 | `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits). Use after signal/risk/param changes needing numeric proof (PF/win rate/MDD) — distinct from quant-reviewer's formula REFUTE |
 | `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits). Use after any implementation for regression confirmation (or lead runs directly) |
 | `coder` | +Edit/Write/Bash | Narrow-scope implementation from lead's file list |
-| `doc-curator` | Read/Edit/Write/Grep/Glob | Reconcile active docs (not phase/PROGRESS) |
+| `doc-curator` | Read/Edit/Write/Grep/Glob | Reconcile active docs (not PHASE.md status) |
 | `material-analyst` | +Write(intake)/Web | Mine source material → intake record |
 | `blog-writer` | +Write/Edit/Web | Draft posts from verified files |
 | `blog-reviewer` | Read/Grep/Glob | Fact-check a draft (read-only) |
@@ -54,7 +54,7 @@ prose.
   so adversarial S0/S1 verification goes to the **independent review stack**
   (`/deep-review` + `/indie-review` — local non-Claude model). See
   `.claude/rules/review_stack.md §1·§6`.
-- The lead session owns integration and `pipeline/board/phase/PROGRESS.md`; never run two
+- The lead session owns integration and `PHASE.md`/`01_flow_V3/PLAN.md` status; never run two
   writing agents on the same file.
 - All agents inherit `CLAUDE.md` + `AGENTS.md` doctrine automatically and are
   additionally guarded by the PreToolUse safety hook.

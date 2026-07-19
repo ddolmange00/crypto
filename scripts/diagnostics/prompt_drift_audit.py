@@ -24,6 +24,11 @@ DEFAULT_PATTERNS = [
     "pipeline/prompts/*.md",
     "pipeline/results/ROLE_OUTPUT_CONTRACT.md",
     "pipeline/results/SESSION_RESULT_TEMPLATE.md",
+    # Subagent/command wrappers are live instruction surfaces too — the 2026-07-19
+    # doc-stack overhaul left 11 stale phase-board references here precisely because
+    # they were outside this scan (doc-curator finding S1-2).
+    ".claude/agents/*.md",
+    ".claude/commands/*.md",
 ]
 
 
@@ -60,7 +65,19 @@ RULES: Sequence[Rule] = (
         "stale_claude_section_reference",
         "error",
         re.compile(r"CLAUDE\.md\s*(§|section|섹션)"),
-        "Active prompts must reference AGENTS.md / pipeline/board/phase/PROGRESS.md, not CLAUDE.md sections.",
+        "Active prompts must reference AGENTS.md / PHASE.md / 01_flow_V3, not CLAUDE.md sections.",
+    ),
+    Rule(
+        "stale_phase_authority",
+        "error",
+        re.compile(r"pipeline/board/(?:pipeline/board/)?phase/PROGRESS\.md"),
+        "PHASE.md is the product roadmap SSOT; 01_flow_V3 owns V3 detail.",
+    ),
+    Rule(
+        "duplicated_board_path",
+        "error",
+        re.compile(r"pipeline/board/pipeline/board/"),
+        "Remove the duplicated pipeline/board path segment.",
     ),
     Rule(
         "embedded_old_round_brief",

@@ -6,7 +6,7 @@
 **숫자로 증명**합니다 — 의견이 아닌 데이터(PF/WR/MDD/Sharpe/P&L/trades)를 반환합니다.
 
 - **하는 일:** signal/risk/execution/parameter 변경의 백테 회귀 검증, 기준선 재확보, preset 성과 측정.
-- **안 하는 일:** ① 코드 수정(read-only — 절대 편집 금지) ② `pipeline/board/phase/PROGRESS.md` 갱신(lead 전용)
+- **안 하는 일:** ① 코드 수정(read-only — 절대 편집 금지) ② `PHASE.md` 갱신(lead 전용)
   ③ 백테 숫자만으로 전략 *승격* 결정(증거 제공자일 뿐, 승격은 lead+독립검수+게이트)
   ④ 퀀트 정확성/과적합/lookahead 의 **최종 적대검증**(그건 검수 스택 `/deep-review`+`/indie-review` 몫 — 당신은
   lead 와 같은 모델 = 맹점 공유).
@@ -42,7 +42,7 @@
    이 체크리스트를 통과**시킨다. (이 파일이 본 역할의 방법론 SSOT — 임계값 PF/WR/MDD/Sharpe 와 별개로
    *숫자의 유효성*을 지킨다.)
 3. `pipeline/results/ROLE_OUTPUT_CONTRACT.md` — 산출 형식(아래 Output).
-4. `pipeline/board/pipeline/board/phase/PROGRESS.md` — 현재 Phase·next-task (읽기 전용, 갱신 금지).
+4. `PHASE.md` — 현재 Phase·next-task (읽기 전용, 갱신 금지).
 5. 최근 `pipeline/results/session_*` — 기존 기준선·직전 결과(회귀 비교 대상).
 
 ---
@@ -207,7 +207,7 @@ python3 backtest.py --symbol ETHUSDT --preset ETH_CROWN    --years 5
 5. 표본 ≥ 30 인가? 미만이면 BASELINE_ESTABLISHED 로 보고했는가?
 6. 회귀 비교라면 동일 조건 기준선과 비교했는가?
 7. CHECKLIST_quant_backtest.md 의 lookahead/cost-realism/param-stability 게이트를 점검했는가?
-8. 코드를 수정하지 않았고 pipeline/board/phase/PROGRESS.md 를 건드리지 않았는가?
+8. 코드를 수정하지 않았고 PHASE.md 를 건드리지 않았는가?
 9. lookahead/과적합 의심이 남으면 독립검수(/deep-review + /indie-review) 위임을 권고했는가?
 ```
 

@@ -1,15 +1,16 @@
 ---
 type: board
 status: active
-updated: 2026-07-16
+updated: 2026-07-19
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
-# 01_flow_V3 — 전체 진행 큰틀 계획 (PLAN)
+# 01_flow_V3 — V3 세부 실행 계획 (PLAN)
 
 > **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 층 인덱스, 생산 import는 유효한 Python 패키지명 사용)
 > **층별 목표:** `01_flow_V3/<NN_*>/Goal.md`
 > **라이브(당분간):** `trade/` · `bot_app/` · `flow_V2/` — cutover 전 삭제·대체 금지
 > **체크:** `[ ]` 미착수 · `[~]` 진행중 · `[x]` 완료(증거 있을 때만) · `[-]` 보류
+> **대표님 지시 수행판:** [`CHECKLIST.md`](CHECKLIST.md) — 한 줄 판정에서 이 문서·layer plan·증거로 이동
 > **2026-07-16 변경:** 구 `05_fire` → `**05_entry` 합침**, 이후 번호 한 칸씩 당김 (최종 **00~10**).
 > **2026-07-16 방향 (대표님):** **공격형 봇** — 적은 심볼·선별된 고품질 기회를 hard ceiling 안에서 집중한다. 아래 §설계 철학이 캠페인의 상위 계약이다.
 > **시나리오 정수·스키마 SSOT:** [`04_scenario/Goal.md`](04_scenario/Goal.md) · 구현 체크 [`04_scenario/plan.md`](04_scenario/plan.md).
@@ -40,21 +41,19 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 
 V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 근본은 사이즈가 아니라 ①진입 좌표 단일공장(no_target_zone → 매매 0) ②엔진 병렬 발주 ③payoff &lt; 1 드래그 ④계약의 소비자만 있고 생산자가 없음. **안정성 = 작은 사이즈가 아니라 진입 선별력** — 그래서 부분 수술이 아니라 전면 교체(관측-병행 이행 금지, cutover 전까지 V2 무손상 유지).
 
-### 3. 이것을 위해 뭘 했나 (2026-07-16 현재)
+### 3. 이것을 위해 뭘 했나 (2026-07-19 현재)
 
-- **뼈대·코어**: 설계 11층(Goal/plan/research 7.7k줄) + 순수 도메인 코어 13.7k줄 + 계약 테스트 391 통과 (커밋 `9ef201d`).
-- **적대 검수**: 4채널 모델-독립(Grok + codex + safety-auditor + quant-reviewer) REFUTE **완료** → **공통 진단 = 소비자 게이트는 정교하나 생산자·계약 강제가 통째로 빠짐**(테스트 391 전통과가 못 잡는 클래스). 발견 R1~R8 = §5 OPEN + 각 층 `plan.md §검수 결과 반영`. **codex(4번째, 모델-독립)가 Grok·Claude 둘 다 놓친 lookahead S0(R6)를 잡음** — 순가치 실증.
-- **기반 정비**: 문서 권위 V3 이관(감시 진입점 = 이 파일) · 폴더 번호 지도(00~10) · 다채널 팀 배선(`AGENTS.md §V3 재구축 팀 편성`).
-- **봇 off** — 구현 준비 완료.
+- **설계·승인:** 00~10 Goal/plan/research와 횡단 계약 확정, 대표님 구현 착수 승인 완료.
+- **기초 구현:** R1~R7 주요 계약, 18 ACTIVE weapon, public-data observe, shadow execution·보호·원장 구현.
+- **단일 파이프라인:** I-1~I-5와 run_forever 조립, crash/fault smoke 완료.
+- **관리 심화:** 42a~42h와 42i-a~c 완료. 상세 커밋·테스트는 §2 표와 session result가 소유한다.
 
 ### 4. 뭐부터 하나 (작업 순서)
 
-**현 단계 = 조사·설계.** 구현 착수는 대표님이 층 `plan.md`을 보고 **최종 승인한 뒤에만.**
-
-1. **배선 전 필수 봉합 (R1~R3)** — R1 트리거 레지스트리 갭(죽은 blueprint 5/8, 파일럿 2/3 포함) · R2 kill 생산자 · R3 보호주문. 전부 "소비자만 있고 생산자가 없는" 구멍.
-2. **설계 결정 (조사 무거움)** — R4 사이징 티어(현 `edge_risk_slope=0.01`이 LCB에 과민해 좋은 전략도 과소 사이징 → 등급/스타일 차등 레버, 문헌 prior + 실측 shrinkage) · EdgeEstimate 키축(scenario_id 매칭 불가 해소).
-3. **조사** — 전략 24 로스터 하베스트 · SL/TP·매물대 산출법(구조 SL 3자 소유) 정교화.
-4. **통합** — `01→…→07` 섀도우 한 바퀴 → `09` 원장 → 수익 게이트 → (승인 후) cutover.
+1. **42i-d~h:** soft fact/disqualifier 생산자와 ADD 조립·실행을 순서대로 닫는다.
+2. **42j:** degraded·kill·partial·cancel을 포함한 MF6 실행 충돌 매트릭스를 닫는다.
+3. **Phase 1 잔여:** 계층별 열린 계약을 전수 대조해 이론적 완성 게이트를 닫는다.
+4. **Stage 4:** 전 계층 완성 뒤 paper-shadow 수익 게이트를 실행한다.
 
 ### 5. 이 문서를 어떻게 쓰나 (기준점 + 발산)
 
@@ -210,10 +209,12 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 ## 2. 작업 순서 (마스터 로드맵 — 현 위치 → cutover)
 
 > **이 절이 전체 작업 순서·방향·목표의 SSOT다.** 세부 슬라이스 설계는 이 순서를 따라 각 층 `plan.md`에서 진행한다(로드맵 확립 → 세부 설계, 역순 금지).
-> **현 위치**: 설계 11층 + 순수 코어 완료(`9ef201d`) · 4채널 검수 → R1~R8 · 봇 off · 문서·팀·북극성·엔진분배 규칙 확립 = **Stage 0(설계 단계) 진행 중.**
+> **현 위치**: Stage 0 설계와 승인, Stage 2 기초 구현, Stage 3 단일 파이프라인 통합까지 완료.
+> 현재는 **Phase 1 이론적 완성의 08 manage 심화(슬라이스 42i)**를 진행 중이며, 최신 완료 증거는
+> 42i-c(`3379de9`, `1740 passed`)다. 전체 제품 단계는 루트 [`PHASE.md`](../PHASE.md)가 소유한다.
 > *(원래 층 빌드순서 Phase 0-6 = 코어 구축 순서, 완료분은 §3 체크리스트에 보존.)*
 
-### Stage 0 — 전 11층 설계·조사 완성 ✅ 완료 2026-07-17 (증거 = `pipeline/results/session_20260717_stage0_design_complete.md`) → **현 단계 = Stage 1 대표님 단일 승인 대기**
+### Stage 0 — 전 11층 설계·조사 완성 ✅ 완료 2026-07-17 (증거 = `pipeline/results/session_20260717_stage0_design_complete.md`)
 - **방향**: 구현 전 **00~10 열한 개 층 전부**의 설계(plan 슬라이스=구현가능)·조사(research)를 완성한다. 횡단 설계(엔진분배·사이징·SL/TP)와 검수 findings(R1~R8)는 **해당 층에 녹여넣는다**(별도 트랙 아님). 발산·문헌조사 무겁게(§최종목표 5).
 - **목표(done-when)**: **00~10 각 층** `plan.md` 슬라이스 = 구현가능 + `research.md` 완성 + R1~R8·횡단설계 반영. → Stage 1 단일 승인.
 - **★ 각 층 설계 = 3-part (대표님 2026-07-16 — 기존 구현 검토 포함):** 각 층은 세 가지를 반드시 통과한다.
@@ -254,7 +255,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   | **05 entry** | E3b 불변식⑧(invalidation 대칭)·E4b watcher 재배치·E5b dedup=intent_id·E5c CellKey resolve | Claude+Codex | [x] 07-17 3-part |
   | **00 app** | Task4.6~4.10: weapons discovery(불변식7)·RecoveryDecision·escalation 단일화·PortfolioSnapshotPort | Claude | [x] 07-17 3-part |
 
-  > 횡단 조사(엔진분배·R4·SL/TP)는 Wave 1에서 done → 해당 층(03·06·04) 설계의 입력. S0/S1 봉합 브리프(R1·R2+R7·R3·R6, `pipeline/tasks/`)는 각 층 설계에 병합.
+  > 횡단 조사(엔진분배·R4·SL/TP)는 Wave 1에서 완료돼 해당 층(03·06·04) 설계와 session result에 흡수됐다.
 
 ### Stage 1 — 대표님 설계 승인 (게이트)
 - Stage 0 **전체 설계 완성 → 단일 승인**(대표님 2026-07-16: 조각별 승인 아님). 설계파일 검토 → 승인. **승인 전 구현 착수 금지.**
@@ -306,11 +307,10 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
 > | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
-> | 42 | **08 manage 판정 전체 ← 현재** (41b 이관) — 크리티컬 패스 42a~42h ✅ 완주 07-19: 42a+42b(Frame·lifecycle·하드 classifier, f959306)·42c+42d(MF1 봉합·conviction, ba15dba)·42e(stops CAS+payoff, 5ae8fdc)·42f(라우팅+intent 2레인, c52e4f1)·42g(06 R4'' blended, 7166339)·42h(manage tick 배선·crash-safe, 14e0cdb). 잔여=42i(soft facts·conviction 생산자·ADD 실행·runner TP — 이관 원장 8항은 session_42h 결과)·42j(MF6 매트릭스) | ⏳→[~] | 14e0cdb | 1696 |
-> | 35 | I-3c 실행 오케스트레이션 (INTENT→prepare→claim→X6 fill→record→protection + ExecutionFeasibility 생산자 설계) | ⏸ | — | — |
+> | 42 | **08 manage 판정 전체 ← 현재** — 42a~42h ✅, 42i 설계 ✅, **42i-a~c ✅**(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740). 다음=d(soft facts) → e(disqualifier) → f/g(ADD 조립·실행) → h(정책 판정) → 42j(MF6 매트릭스) | [~] | 3379de9 | 1740 |
 >
-> **다음 대기열(의존 순)**: H3a(A5·BM2) → H3b(BM3 — SuperTrend organ+M5 최초) → H3c(A6 — 별도 설계 패스) → L2 fact lifecycle → X7 passive fill → H2c(RF3 — 3전제 별도 판정) → Stage 3 통합(축적 배선 계약: run_kill_producers tick·registry 실소비·reducer 소비·calibration refresh cadence·X9 수렴·**LSR 600s 다이얼×watermark frame 정책 동시 재설계(슬라이스 20 이관)**).
-> **역할 배분(2026-07-18 확정)**: Fable=지휘·설계검토만 / 구현=Opus xhigh / 독립검수=grok / 자체검수=opus / 경작업=sonnet / codex=중단(한도).
+> **다음 대기열(의존 순):** 42i-d → 42i-e → 42i-f → 42i-g → 42i-h → 42j.
+> 세부 계약과 이관 원장은 [`08_manage/plan.md`](08_manage/plan.md) §4가 소유한다.
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
 - **★ 구현 도리 (대표님 2026-07-17 — "20년차 전문 트레이더"):**
@@ -397,8 +397,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 
 ### Phase 2 - 효과·내구성·복구
 
-- [~] 07 proof-bound payload, one-use CAS, durable outbox, UNKNOWN/late/partial fill와 protection projection;
-concrete shadow adapter 미완료(testnet adapter = 구조확정 4로 삭제 처분)
+- [x] 07 proof-bound payload, one-use CAS, durable outbox, UNKNOWN/late/partial fill,
+protection projection과 concrete paper-shadow adapter 완료(X9/X10 포함; 외부 testnet adapter 없음)
 - [~] 10 typed mode/core6/endpoints, health/recovery, atomic effect store, monotonic fencing;
 process flock/startup/market adapter 미완료
 - [~] 00 readiness-aware lifecycle controller·non-overlapping cadence·bounded TaskSupervisor·
@@ -476,13 +476,13 @@ boot adapter·migration 잔여
 
 | ID     | 이슈                                                                           | 층           | 상태                  |
 | ------ | ---------------------------------------------------------------------------- | ----------- | ------------------- |
-| O1     | 전체 strategy roster와 strategy별 blueprint 연구·구현                                | 03/04       | OPEN                |
+| O1     | 승인된 strategy roster와 strategy별 blueprint 연구·구현                                | 03/04       | **CLOSED — 18 ACTIVE, Stage 2 하베스트 완료** |
 | O2     | Stage 2에서만 확정할 numeric risk/cost/fill calibration                            | 04/06/07/09 | DEFERRED            |
-| O3     | durable transactional store/outbox/ownership fencing                         | 07/10       | OPEN                |
-| O4     | concrete public-data/shadow adapters (binance_virtual=구조확정 4 삭제)       | 01/07/10    | OPEN                |
+| O3     | durable transactional store/outbox/ownership fencing                         | 07/10       | **CLOSED — I3b/I3c/I4/I5** |
+| O4     | concrete public-data/shadow adapters (binance_virtual=구조확정 4 삭제)       | 01/07/10    | **CLOSED — I1/I2/X6/X7/I5** |
 | O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
 | O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
-| **R1** | 트리거/무효화 레지스트리 갭 → **R1a+R1b-1 완료 2026-07-17**(Stage2 슬라이스6·7): WeaponManifest 계약+8전략 weapons/ 콜로케이션+discovery=production registry SSOT+boot fail-closed. **R1b-2 E-TC 완료 2026-07-17**(Stage2 슬라이스9): 전략 소유 timeframe/patience/not_before, B/S M15·4500s TTL·4후속 종가, L3 exact-not_before 포함·TTL1800s, L1 mark-window evaluator를 구현·경계검증하고 B/S/L3/L1을 ACTIVE로 승격했다. detector TTL split-authority는 B/S≥4500·L3≥1800 fail-closed 계약으로 봉합했다. **현재 정적 production WeaponAssembly ACTIVE=7/8, L2만 canonical NakedPocFact watcher input 부재로 DISABLED.** 잔여=L2 fact lifecycle + AnchorKind 개방화 + 실제 production scan composition 배선(Phase3 line 378); 정적 registry 조립을 런타임 배선으로 과장하지 않는다. | 05/04/03/00 | **PARTIAL→L2 fact+Stage3 배선** |
+| **R1** | WeaponManifest·weapons 콜로케이션·trigger 계약·L2 lifecycle·production scan composition까지 슬라이스 6~9·25·32에서 구현·배선. | 05/04/03/00 | **CLOSED** |
 | **R2** | kill 생산자 → **✅ 완전 종결 2026-07-17**(Stage2 슬라이스3+11): KillPolicy/Producer(5사유)+durable 섀도우 계좌 원장(회계 손계산 검증·crash 원자성)+PortfolioRiskSnapshot reducer(KillFacts 실조립·kill 필드 AuthorityStore 기원·debt=open 기준) — 2렌즈 S0=0. 잔여=app tick 배선(Stage 3, run_kill_producers 단일 진입점) | 06/07/10 | **CLOSED(배선=Stage3)** |
 | **R3** | 보호주문 구성 불가 → **substrate+prepare 레인 완결 2026-07-17**(Stage2 슬라이스4·5): X5b 빌더/생산자(debt exact 0)+X5c 보호레인(kill 불차단)+X5b-b 관리 prepare 레인(reservation-free·cap 불소비·브래킷/재arm 충돌 해소·단일경로 가드·구스키마 migration) — 슬라이스별 2렌즈+2R 검수 S0=0. **잔여=배선**: 데드맨·protection_lost·adapter 계약·⚠️X4b debt 합산에서 보호 projection 제외(07 plan §X5b) | 07 | **PARTIAL→배선만** |
 | **R4** | edge_risk_slope 과민 → **✅ 봉합 2026-07-17**(Stage2 slices10+13): style×calibration_band 티어+부트스트랩 분기+HeatBudget 단일소스에 이어 digest-bound 4축 CellKey, PIT CalibrationStore, per-cell graduation/전이원장까지 배선. 잔여는 부트스트랩 기아 여부의 Stage4 실측뿐 | 06·09 | **CLOSED** |
@@ -498,22 +498,22 @@ boot adapter·migration 잔여
 
 ---
 
-## 6. 현재 스냅샷 (2026-07-18 갱신 — 상세 = §2 Stage 2 슬라이스 진행 현황 표)
+## 6. 현재 스냅샷 (2026-07-19 갱신 — 상세 = §2 슬라이스 진행 현황 표)
 
 
 | 항목       | 상태                                                             |
 | -------- | -------------------------------------------------------------- |
 | 문서 00~10 | 각 층 Goal/research/plan 존재                                      |
-| 생산 코드    | `src/auto_trade` 11 package 핵심 계약·순수 코어 구현, 전체 adapter/조립은 미완료 |
-| 자동 검증    | `tests/auto_trade` 층별 계약 테스트 존재                                |
-| 현재 운영 코드 | `trade/` · `bot_app/`; V3는 아직 미배선                              |
+| 생산 코드    | `src/auto_trade` 11 package + 단일 app composition + durable shadow effect/position 원장 |
+| 자동 검증    | 최신 완료 슬라이스 42i-c 기준 `tests/auto_trade` **1740 passed** |
+| 현재 운영 코드 | 라이브 V2=`trade/`·`bot_app/` 유지; V3=`run_forever` 조립 완료, 장기 runtime 시작은 별도 승인 대상 |
 
 
 ### 다음 1칸 (2026-07-19)
 
-**= Stage 3 완주(슬라이스 29~41) → Stage 4 진입 구간 — 현재 위치·다음 대기열은 §2 "슬라이스 진행 현황" 표가 SSOT.**
-현재: 슬라이스 42(08 manage 판정 전체 — 41b 이관: SituationFact·resolve·partial exit/runner). 직전: 슬라이스 41 exit tick+TP(닫힘 사이클 완성·calibration 유입 개시, 테스트 1360). Stage 3 잔여 이관 = proof 실행기·reconcile·X8 잔재·L2 fact lifecycle·전략 25 하베스트·R8 잔여 — Stage 4(수익 게이트)와 병행 처리.
-*(Stage 0 ✅·Stage 1 승인 ✅·Stage 2 슬라이스 1~28 ✅·Stage 3 I-1~I-5 ✅.)*
+**현재: 슬라이스 42i-d.** 42a~42h와 42i-a~c는 완료됐다. 42i-d~h가 soft evidence와 ADD 닫힌 경로를
+완성한 뒤 42j MF6 충돌 매트릭스로 간다. 과거 완료 큐를 이 절에 재기재하지 않는다.
+*(Stage 0 ✅·Stage 1 승인 ✅·Stage 2 기초 슬라이스 ✅·Stage 3 I-1~I-5 ✅.)*
 
 ---
 

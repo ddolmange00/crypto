@@ -16,16 +16,16 @@ from typing import Dict, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PHASE_STATUS = ROOT / "pipeline" / "board" / "phase" / "PROGRESS.md"
+PHASE_PATH = ROOT / "PHASE.md"
 RESULTS_DIR = ROOT / "pipeline" / "results"
-SESSION_NAME_RE = re.compile(r"session_(\d{8})_(\d{4})")
+SESSION_NAME_RE = re.compile(r"session_(\d{8})(?:_(\d{4})(?=_|\.))?")
 
 
 def parse_phase_fields(text: str) -> Dict[str, str]:
     mapping = {
         "Active Phase": "active_phase",
         "Immediate next task": "immediate_next_task",
-        "Runtime baseline": "runtime_baseline",
+        "V3 target runtime": "runtime_baseline",
         "Mainnet/live trading": "mainnet_live",
         "Phase update source": "phase_update_source",
     }
@@ -44,7 +44,7 @@ def parse_phase_fields(text: str) -> Dict[str, str]:
 def _session_sort_key(path: Path) -> tuple[str, str, float, str]:
     match = SESSION_NAME_RE.search(path.name)
     if match:
-        return (match.group(1), match.group(2), path.stat().st_mtime, path.name)
+        return (match.group(1), match.group(2) or "0000", path.stat().st_mtime, path.name)
     return ("00000000", "0000", path.stat().st_mtime, path.name)
 
 
@@ -61,7 +61,7 @@ def latest_session_results(limit: int = 3, results_dir: Path = RESULTS_DIR) -> L
 
 
 def build_bootstrap(limit: int = 3) -> Dict[str, object]:
-    phase_text = PHASE_STATUS.read_text(encoding="utf-8")
+    phase_text = PHASE_PATH.read_text(encoding="utf-8")
     phase = parse_phase_fields(phase_text)
     latest = latest_session_results(limit=limit)
     return {
@@ -70,15 +70,15 @@ def build_bootstrap(limit: int = 3) -> Dict[str, object]:
         "latest_session_results": latest,
         "required_first_reads": [
             "AGENTS.md",
-            "pipeline/board/phase/PROGRESS.md",
-            "pipeline/board/PROJECT_FILE_INDEX.md",
+            "PHASE.md",
+            "01_flow_V3/CHECKLIST.md",
+            "01_flow_V3/PLAN.md",
             "latest relevant pipeline/results/session_*",
         ],
         "standard_preflight": [
-            'python3 scripts/task_packet.py --goal "<goal>" --paths <files...>',
-            "python3 scripts/prompt_drift_audit.py  # for prompt/process-doc changes",
+            'python3 scripts/research/task_packet.py --goal "<goal>" --paths <files...>',
+            "python3 scripts/diagnostics/prompt_drift_audit.py  # for prompt/process-doc changes",
             "python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>  # for execution/risk/LLM/config/runtime changes",
-            'python3 scripts/phase_gate_checklist.py --phase "<phase item>"  # before DONE marking',
         ],
     }
 

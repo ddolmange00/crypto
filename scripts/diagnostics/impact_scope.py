@@ -29,20 +29,25 @@ class ScopeRule:
 
 SCOPE_RULES: Sequence[ScopeRule] = (
     ScopeRule("signal", ("engine/decide/signal/",), suffixes=(".py",)),
-    ScopeRule("analysis", ("engine/observe/analysis/",), suffixes=(".py",)),
-    ScopeRule("risk", ("trade/risk/",), suffixes=(".py",)),
+    ScopeRule("analysis", ("engine/observe/analysis/", "00_auto_trade/src/auto_trade/observe/"), suffixes=(".py",)),
+    ScopeRule("risk", ("trade/risk/", "00_auto_trade/src/auto_trade/risk/"), suffixes=(".py",)),
     # W5-S6a(2026-07-12): execution 층 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
-    ScopeRule("execution", ("trade/execute/", "engine/execute/execution/"), suffixes=(".py",)),
+    ScopeRule("execution", ("trade/execute/", "engine/execute/execution/", "00_auto_trade/src/auto_trade/execute/"), suffixes=(".py",)),
     # W5-S9(2026-07-13): ai_native 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
     ScopeRule("llm", ("trade/learn/ai_native/", "engine/learn/ai_native/"), suffixes=(".py",)),
     # W5-S7(2026-07-12): infra ws/backtest 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
     ScopeRule("scanner", ("engine/observe/scanner/", "trade/infra/ws/", "engine/infra/ws/"), suffixes=(".py",)),
     ScopeRule("review", ("trade/learn/",), suffixes=(".py",)),
     ScopeRule("config", ("config/",), suffixes=(".py", ".json", ".yaml", ".yml")),
-    ScopeRule("runtime", (), exact=("bot.py", "main.py")),
+    ScopeRule("runtime", ("00_auto_trade/src/auto_trade/app/",), exact=("bot.py", "main.py"), suffixes=(".py",)),
     ScopeRule("backtest", ("trade/infra/backtest/", "engine/infra/backtest/"), exact=("backtest.py",), suffixes=(".py",)),
-    ScopeRule("prompt", ("pipeline/prompts/",), exact=("AGENTS.md", "pipeline/orchestrator.md")),
-    ScopeRule("docs", ("docs/", "pipeline/board/", "pipeline/results/", "pipeline/material_intake/"), suffixes=(".md", ".html")),
+    ScopeRule("prompt", ("pipeline/prompts/",), exact=("AGENTS.md", "CLAUDE.md", "pipeline/orchestrator.md")),
+    ScopeRule(
+        "docs",
+        ("01_flow_V3/", "docs/", "pipeline/board/", "pipeline/results/", "pipeline/material_intake/"),
+        exact=("PHASE.md", "README.md", "Home.md"),
+        suffixes=(".md", ".html"),
+    ),
     ScopeRule("blog", ("pipeline/blog/",), suffixes=(".md", ".json")),
     ScopeRule("tests", ("tests/",), suffixes=(".py", ".json")),
     ScopeRule("scripts", ("scripts/",), suffixes=(".py", ".sh")),
@@ -116,7 +121,7 @@ def classify_paths(paths: Iterable[str]) -> Dict[str, object]:
     if python_files:
         checks.append("python3 -m py_compile " + " ".join(python_files))
     if scopes & PROMPT_AUDIT_SCOPES:
-        checks.append("python3 scripts/prompt_drift_audit.py")
+        checks.append("python3 scripts/diagnostics/prompt_drift_audit.py")
     if scopes & SAFETY_REVIEW_SCOPES:
         checks.append("python3 scripts/diagnostics/safety_invariant_check.py --paths " + " ".join(normalized))
     if scopes & BACKTEST_SCOPES:

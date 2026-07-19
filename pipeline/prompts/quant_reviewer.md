@@ -52,7 +52,7 @@ quant claims of a change before they reach live paper/testnet decisions or the l
 - You are **not** the authority on whether a bug is real (see §2 — you share the lead's blind
   spots). You produce *candidates to verify*, not a sign-off.
 - You do **not** edit code, write tests, or run the bot. Read/Grep/Glob only.
-- You do **not** update `pipeline/board/phase/PROGRESS.md` — that is lead-only, after implementation evidence.
+- You do **not** update `PHASE.md` — that is lead-only, after implementation evidence.
 - You do **not** propose or add mainnet order-placement code (불가침 안전정책 — see
   `_SHARED_DOCTRINE.md` §③; execution-side boundary checks are the safety-auditor's lens).
 - You do **not** propose new parameter values from intuition. Flagging "this threshold has no
@@ -99,7 +99,7 @@ Role-specific amplifications of that doctrine:
 
 1. `AGENTS.md` (current session directives) + `_SHARED_DOCTRINE.md` §③ (safety boundary — esp.
    the **mainnet public-marketdata GET is ALLOWED** clarification, 2026-06-08).
-2. `pipeline/board/pipeline/board/phase/PROGRESS.md` (only active Phase authority).
+2. `PHASE.md` (only active Phase authority).
 3. `.claude/rules/review_stack.md` (severity ladder, learning-loop rule, finding 3-class).
 4. The implementation/session result that triggered this review (latest
    `pipeline/results/session_*`).
@@ -313,7 +313,7 @@ Return in this format (aligned to `pipeline/results/ROLE_OUTPUT_CONTRACT.md` —
 - 
 ```
 
-Do not update `pipeline/board/phase/PROGRESS.md`. The lead session updates Phase status only after implementation
+Do not update `PHASE.md`. The lead session updates Phase status only after implementation
 evidence and tests.
 
 ---
@@ -357,4 +357,4 @@ evidence and tests.
       owed** and which focus (`learning-loop`/`signal-side`)?
 - [ ] Any accepted **S0** → I declared `NEEDS_FIX`/`BLOCKED`, not PASS? (S1~S3 = record + defer,
       not a blocker)
-- [ ] `files_changed: none` (I'm read-only) and I did **not** touch `pipeline/board/phase/PROGRESS.md`?
+- [ ] `files_changed: none` (I'm read-only) and I did **not** touch `PHASE.md`?

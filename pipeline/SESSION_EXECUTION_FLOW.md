@@ -2,13 +2,13 @@
 
 > 새 세션이 무엇을 읽고(0) · 어떤 규칙을 숙지하고(1) · 작업유형별로 어떤 주체/MCP/스킬을
 > 자율 동원하며(2) · 편집마다 무엇이 강제되고(3) · 완료(4)·종료 후(5) 무엇을 하는지.
-> 2026-06-08 기준 실제 파일·동작. 렌더: Obsidian / GitHub / VS Code Mermaid / mermaid.live.
+> 2026-07-19 기준 계획 SSOT 재편 반영. 렌더: Obsidian / GitHub / VS Code Mermaid / mermaid.live.
 
 ```mermaid
 flowchart TD
   subgraph P0["0 · 세션 적재"]
-    A0["자동주입<br/>CLAUDE.md · review_stack.md · MEMORY.md<br/>skills 목록 · .claude/agents 등록 · settings.json hooks 활성"]
-    A1["부트스트랩 읽기<br/>aibrain CHARTER→MISSION→AUTHORITY→STATUS→JOURNAL<br/>→ pipeline/board/phase/PROGRESS.md → AGENTS.md"]
+    A0["자동주입<br/>AGENTS.md · review_stack.md · MEMORY.md<br/>skills 목록 · .claude/agents 등록 · settings.json hooks 활성"]
+    A1["부트스트랩 읽기<br/>AGENTS.md → PHASE.md → 01_flow_V3/PLAN.md<br/>→ 현재 layer plan → 최신 관련 result"]
     A0 --> A1
   end
   subgraph P1["1 · 규칙 숙지"]
@@ -58,8 +58,8 @@ flowchart TD
     D2["review_priority 변경 → /deep-review+/indie-review 1회 · 채택 S0 있으면 완료 차단"]
   end
   subgraph AF["5 · 종료 후"]
-    F1["session_result 기록 · 메모리/REGISTRY/backlog 갱신"]
-    F2["phase/PROGRESS 증거 있을 때만 · 보고 핵심요약(완료/리스크/차단/다음)"]
+    F1["session_result 기록 · V3 plan 증거 반영"]
+    F2["PHASE milestone은 증거 있을 때만 · 보고 핵심요약(완료/리스크/차단/다음)"]
   end
 
   P0 --> P1 --> P2
@@ -92,7 +92,7 @@ flowchart TD
 | 자료·연구 | `agent-reach` · `insane-search` · web/browser · GitHub/Google Drive/Notion connectors · `playwright` | 외부자료, 소셜/영상/RSS, 공개 blocked/WAF URL 진단, UI검증 |
 | 데이터·백테 | `jupyter-notebook` · `spreadsheets` · repo scripts · `data:analyze/create-viz/statistical-analysis/validate-data` | 백테/shadow/로그/시트 분석 |
 | 문서·산출 | `documents` · `presentations` · `spreadsheets` · `pdf` · blog roles · `humanizer-zh` | 리포트·문서·슬라이드·PDF·대시보드·공개문장 다듬기 |
-| 운영/목표/메모리 | built-in memory · `project_brain/` · `/goal` · `/run` `/loop` `/schedule` · `qiaomu-goal-meta-skill` · `consolidate-memory` · `update-config` | 실행·반복·상태연속성·검증 가능한 목표계약 |
+| 운영/목표/메모리 | built-in memory · `PHASE.md` · `/goal` · `/run` `/loop` `/schedule` · `qiaomu-goal-meta-skill` | 실행·반복·상태연속성·검증 가능한 목표계약 |
 | 외부 미설치/게이트 후보 | claude-mem · GitNexus · Superpowers full plugin/hooks · insane-search full Claude plugin/marketplace flow | reference only 또는 AGENTS.md 8범주 검토+대표님 승인 후 |
 
 > 핵심: **예시는 의도 설명용 샘플 → 큰 틀·계층·공통계약 먼저.**

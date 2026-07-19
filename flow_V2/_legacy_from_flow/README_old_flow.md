@@ -10,7 +10,8 @@ tags: [crypto, flow, index, restructure]
 > **2026-07-04 재편**: 매매 과정을 흐름 순서 10개 컴포넌트로 재편. 구 `engine/<layer>/<pkg>/` 1:1 미러 구조 → 매매 흐름 순서 폴더. 각 컴포넌트 폴더에 3파일(`plan`·`research`·`structure`)만.
 > 마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`(구 pipeline/tasks 작업기록에서 distill).
 >
-> **문서 거버넌스(대표님 2026-07-04):** 영구 설계 SSOT = 이 flow/. 임시 작업기록 = `pipeline/tasks/`(구현되면 삭제). 재사용 지식(참고문헌·리서치) = `aibrain/domains/invest/crypto/`(프로젝트엔 포인터만). 프로젝트 폴더엔 살아있는 최신만.
+> **역사 기록(2026-07-04):** 현재 제품 전체 계획은 `PHASE.md`, V3 세부 계획은 `01_flow_V3/PLAN.md`다.
+> 임시 task 파일은 더 만들지 않으며 완료 증거는 `pipeline/results/`에 둔다.
 
 ## 10 컴포넌트 (흐름 순서)
 

@@ -1,5 +1,5 @@
 from scripts.diagnostics.impact_scope import classify_path, classify_paths
-from scripts.research.task_packet import build_task_packet, parse_phase_status
+from scripts.research.task_packet import PHASE_PATH, build_task_packet, parse_phase_status
 
 
 def test_classify_paths_routes_execution_and_prompt_work():
@@ -26,29 +26,35 @@ def test_classify_path_unknown_is_explicit():
 def test_parse_phase_status_reads_current_phase_table():
     text = """| Field | Value |
 |---|---|
-| Active Phase | Phase 2 - Policy evidence and tier quality |
-| Immediate next task | Phase 2-D - small-alt event-momentum hard gate |
-| Runtime baseline | `binance_virtual` |
+| Active Phase | Phase 1 - V3 theoretical completion |
+| Immediate next task | Slice 42i-c |
+| V3 target runtime | `paper-shadow @ mainnet public data` |
 | Mainnet/live trading | Permanently blocked |
 """
 
     fields = parse_phase_status(text)
 
-    assert fields["active_phase"] == "Phase 2 - Policy evidence and tier quality"
-    assert fields["immediate_next_task"] == "Phase 2-D - small-alt event-momentum hard gate"
-    assert fields["runtime_baseline"] == "binance_virtual"
+    assert fields["active_phase"] == "Phase 1 - V3 theoretical completion"
+    assert fields["immediate_next_task"] == "Slice 42i-c"
+    assert fields["runtime_baseline"] == "paper-shadow @ mainnet public data"
     assert fields["mainnet_live"] == "Permanently blocked"
 
 
 def test_task_packet_includes_roles_checks_and_safety_boundaries():
     packet = build_task_packet(
         "Review execution safety",
-        ["trade/execute/binance_virtual.py"],
-        "Keep changes testnet-only.",
+        ["00_auto_trade/src/auto_trade/execute/shadow.py"],
+        "Keep effects inside the durable shadow ledger.",
     )
 
     assert "Review execution safety" in packet
     assert "Execution/Safety Auditor" in packet
     assert "python3 scripts/diagnostics/safety_invariant_check.py" in packet
-    assert "Do not add live/mainnet execution code or flags." in packet
-    assert "Keep changes testnet-only." in packet
+    assert "V3 permits only internal paper-shadow effects" in packet
+    assert "Do not add account/order/signing or testnet/demo execution adapters" in packet
+    assert "Keep effects inside the durable shadow ledger." in packet
+
+
+def test_task_packet_uses_root_phase_ssot():
+    assert PHASE_PATH.name == "PHASE.md"
+    assert PHASE_PATH.parent.name == "CRYPTO_PROJECT"

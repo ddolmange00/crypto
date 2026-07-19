@@ -3,7 +3,7 @@ type: session_result
 status: complete
 date: 2026-07-17
 component: 03_strategy, 04_scenario, 05_entry, 00_app
-task: pipeline/tasks/2026-07-17_R1b1_weapons_colocation.md
+historical_task_in_git: 2026-07-17_R1b1_weapons_colocation.md
 tags: [flow_v3, stage2, slice7, R1b-1, weapons, discovery]
 ---
 

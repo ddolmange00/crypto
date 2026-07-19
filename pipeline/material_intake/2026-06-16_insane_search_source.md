@@ -60,7 +60,7 @@
   - `python3 -m engine 'https://example.com/' --selector h1 --timeout 15 --max-attempts 3 --no-playwright --json`
   - `python3 engine/bias_check.py`
   - `python3 engine/tests/test_smoke.py`
-  - `python3 scripts/prompt_drift_audit.py`
+  - `python3 scripts/diagnostics/prompt_drift_audit.py`
   - `python3 scripts/aibrain_manifest.py --verify`
 
 ## Registry Candidates

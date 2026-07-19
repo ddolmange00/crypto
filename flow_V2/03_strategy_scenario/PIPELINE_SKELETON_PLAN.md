@@ -340,8 +340,10 @@ Phase B 밖 (늦은 슬라이스). 즉시진입 default OFF.
 
 ## 다음 실행 진입점
 
+> **2026-07-16 정정:** 아래 A-impl/B1/B2 체크리스트는 **이미 완료**(본 문서 로그 2026-07-14 A~G0 · OWNER Phase A~E 1차). 재착수 금지.
+
 ```
-1) Phase A-impl: zone_scenario 모듈 소유권 주석 + (선택) entry_mode/leg_policy 필드
-2) B1: trade_style scalp 조용한 폴백 전수 목록 + 수정 설계(L2)
-3) B2: holistic style geometry (RR 동시 측정 harness 필수)
+1) C-ZS1 / C-EXP — 시나리오 도면 생산·소비·export 신선도(운영 정합)
+2) C-UI2 / B-TH — 풀브리핑·time-stop 관측 residual
+3) 큐 SSOT = flow_V2/ENGINE_DESIGN_INDEX.md §8 Track A 잔여(A-W2-*) · Track C
 ```

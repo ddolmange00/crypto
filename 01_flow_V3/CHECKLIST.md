@@ -1,0 +1,70 @@
+---
+type: checklist
+status: active
+updated: 2026-07-19
+tags: [crypto, flow_v3, owner, command, verification]
+---
+
+# 대표님 지시 수행 체크리스트
+
+> **용도:** 대표님 지시가 실제로 수행됐는지 빠르게 확인하는 화면이다.
+> 이 파일은 계획을 새로 소유하지 않는다. 전체 순서는 [`../PHASE.md`](../PHASE.md), V3 세부 실행 큐는
+> [`PLAN.md`](PLAN.md), 구현 디테일은 각 layer plan, 완료 증거는 `pipeline/results/session_*`가 권위다.
+
+## 현재 판정
+
+| 항목 | 판정 |
+|---|---|
+| V3 전체 | **🟡 진행 중 — Phase 1 이론적 완성** |
+| 현재 작업 | **42i-d — soft fact 1차 4종 + REGIME_TRANSITION** |
+| 최신 완료 증거 | 42i-c, `3379de9`, `1740 passed` |
+| 아직 완료 아님 | 42i-d~h, 42j, 수익 게이트, Dashboard, Telegram, cutover |
+
+**표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
+✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
+
+## 대표님 지시별 수행 여부
+
+| 대표님 지시·의도 | 상태 | 확인 결과 | 상세·증거 |
+|---|---:|---|---|
+| V3를 00~10 단일 구조로 처음부터 재구축 | 🟡 | 전 층 설계와 기본 폐회로는 완료. 08 manage 심화와 learning 귀인 잔여 | [V3 PLAN 작업 순서](PLAN.md#2-작업-순서-마스터-로드맵--현-위치--cutover) · [현재 스냅샷](PLAN.md#6-현재-스냅샷-2026-07-19-갱신--상세--2-슬라이스-진행-현황-표) |
+| 전체 설계 승인 후 구현 착수 | ✅ | Stage 0 설계 완료와 대표님 착수 승인 기록 확인 | [Stage 0~2](PLAN.md#stage-0--전-11층-설계조사-완성--완료-2026-07-17-증거--pipelineresultssession_20260717_stage0_design_completemd) |
+| V3 코드는 `00_auto_trade`, V2는 cutover 전 무손상 보존 | ✅ | V3 생산·테스트 경로 분리, V2 삭제 금지 유지 | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
+| mainnet 공개데이터 + 내부 paper-shadow, 외부 주문·서명·testnet adapter 0 | ✅ | X9/X10과 architecture/safety 검증 완료. mainnet 주문 경로 추가 없음 | [최종 목표 구조확정 4](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [슬라이스 37~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
+| 전략은 의견 생산자이며 주문은 단일 Risk→Execute 경로 | 🟡 | 기본 05→06→07 폐회로는 연결. 관리 ADD의 06/07 경로는 42i-f~g 잔여 | [파이프라인 맵](PLAN.md#1-파이프라인-맵-번호-ssot) · [08 manage MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
+| 적은 심볼·고품질 진입·공격형 수익 구조 | 🟡 | 구조적 결격/하드 안전선과 sizing 기반은 구현. 최종 net-R 수익 검증은 Phase 2 대기 | [공격성×선별](PLAN.md#-설계-철학--공격성--선별-대표님-2026-07-16-캠페인-상위-계약) · [수익 게이트](PLAN.md#수익-게이트-배관검증--수익검증) |
+| 연속 점수로 진입을 차단하지 않고 binary 무효화만 차단 | 🟡 | 기본 계약·telemetry는 반영. manage disqualifier 연결은 42i-e 잔여 | [구조확정 5](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [42i-e](08_manage/plan.md#mf3--payoff-계산기-winner-크게--loser-빨리) |
+| 전략별 weapon 콜로케이션과 boot fail-closed | ✅ | weapon manifest/discovery와 18 ACTIVE 전략 하베스트 완료 | [슬라이스 6~28](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) · [03 strategy plan](03_strategy/plan.md) |
+| Observe→Scenario→Entry→Risk→Execute 한 바퀴 실제 조립 | ✅ | Stage 3 I-5, X9/X10, crash 복원까지 완료 | [슬라이스 30~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
+| 포지션 관리가 노련한 트레이더처럼 conviction·눌림재개·ADD·충돌을 처리 | 🟡 | R/MFE·TP1·time budget·conviction 실측 생산자까지 완료. soft facts/ADD/MF6 잔여 | [08 manage 상태](08_manage/plan.md#4-상태) · [MF2~MF6](08_manage/plan.md#3-part-설계-반영-2026-07-17--기존구현-검토payoff-보완-lead-실코드-재검증) |
+| 매매 상황 21개는 하한이며 충돌 상황을 계속 확장 | 🟡 | enum/lattice 기반은 존재. 42j 전수 매트릭스가 최종 잔여 | [MF6 상황 매트릭스](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
+| 전 계층 이론 완성 뒤 성능·수익 검증 | ⬜ | 의도대로 아직 실행하지 않음. Phase 1 완료 후 nested WFA/holdout/net-R 검증 | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) · [Stage 4](PLAN.md#stage-4--검증수익-게이트) |
+| V3 Dashboard 구축 | ⬜ | Phase 3 대기. V3 원장 read-only consumer로 구축 예정 | [제품 Phase 3](../PHASE.md#3-전체-승격-순서) |
+| Telegram 알림·조회 관제 | ⬜ | Phase 4 대기. 주문·kill 해제 권한 없이 구축 예정 | [제품 Phase 4](../PHASE.md#3-전체-승격-순서) |
+| V3 cutover와 V2 정리 | 🔒 | Phase 5 및 대표님 명시 승인 전 금지 | [cutover 조건](../PHASE.md#6-phase-35-제품-표면과-cutover) |
+| 계획·설계 파일을 `PHASE → V3 PLAN → layer plan`으로 통합 | ✅ | 중복·완료·superseded 51개 제거, 지침·bootstrap·검증 도구 정렬 | [통합 결과](../pipeline/results/session_20260719_1556_planning_ssot_consolidation.md) |
+| 개편된 지침·phase·설계·flow 문서 무결 점검·보완 | ✅ | 본체 무결 확인. wrapper 잔존 참조 11건·drift-audit 스캔 공백·AGENTS 팀표 v2 불일치 등 보완 적용, drift audit PASS. 라이브 cron 소스 교정 1건은 🔒 승인 대기 | [점검 결과](../pipeline/results/session_20260719_docstack_overhaul_audit.md) |
+| 대표님 지시 수행 여부를 한 장에서 확인 | ✅ | 이 체크리스트 생성, 각 항목에 상세·증거 링크 연결 | 이 파일 |
+
+## 지금 남은 실행 순서
+
+| 순서 | 작업 | 상태 | 상세 |
+|---:|---|---:|---|
+| 1 | 42i-c conviction 4그룹 생산자 + 실제 LevelBook | ✅ | [`3379de9` 결과](../pipeline/results/session_20260719_slice42ic_conviction_producers.md) |
+| 2 | 42i-d soft facts + REGIME_TRANSITION | ⬜ | [08 manage 상태](08_manage/plan.md#4-상태) |
+| 3 | 42i-e disqualifier/조기컷 귀인 | ⬜ | [MF3](08_manage/plan.md#mf3--payoff-계산기-winner-크게--loser-빨리) |
+| 4 | 42i-f ADD 계획 조립 | ⬜ | [MF4](08_manage/plan.md#mf4--2차진입-조건부-분할-마틴게일-아님--feedback-코드화) |
+| 5 | 42i-g ADD 06/07 실행 경로 | ⬜ | [MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
+| 6 | 42i-h 관리 정책 최종 판정 | ⬜ | [08 manage plan](08_manage/plan.md) |
+| 7 | 42j MF6 상황·액션 충돌 매트릭스 | ⬜ | [MF6](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
+| 8 | Phase 1 전체 완료 게이트 재검증 | ⬜ | [PHASE 1 완료 게이트](../PHASE.md#4-phase-1--v3-이론적-완성) |
+| 9 | paper-shadow 수익 게이트 | ⬜ | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) |
+| 10 | Dashboard → Telegram → 승인 후 cutover | 🔒 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
+
+## 갱신 규칙
+
+1. 대표님이 새 구조·기능·정리 지시를 내리면 이 표에 **의도 단위 한 줄**을 추가한다.
+2. 세부 task를 이 파일에 복제하지 않고 owning plan과 session evidence를 링크한다.
+3. 테스트·실코드·runtime composition 증거 전에는 ✅로 바꾸지 않는다.
+4. 일부만 끝났으면 🟡, 선행 작업 전이면 ⬜, 대표님 승인이 필요하면 🔒로 유지한다.
+5. `PHASE.md` 또는 `PLAN.md`와 충돌하면 해당 권위 문서를 먼저 고친 뒤 이 체크리스트를 동기화한다.

@@ -66,7 +66,7 @@
   - `project_brain/state/STATUS.md`
   - latest `project_brain/state/JOURNAL/*`
   - `pipeline/SESSION_EXECUTION_FLOW.md`
-  - `pipeline/board/PHASE_STATUS.md`
+  - `PHASE.md` (현재 권위; 당시 파일은 Git 이력)
   - `pipeline/material_intake/TEMPLATE.md`
   - `project_brain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`
   - `project_brain/research/github_2026-06-14/09_rl_ml_trading.md`
@@ -77,7 +77,7 @@
   - `project_brain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`
   - `pipeline/results/session_20260616_x_likes_idea_mining.md`
 - Tests / checks:
-  - `python3 scripts/prompt_drift_audit.py`
+  - `python3 scripts/diagnostics/prompt_drift_audit.py`
   - `python3 scripts/aibrain_manifest.py --verify`
 
 ## Registry Candidates

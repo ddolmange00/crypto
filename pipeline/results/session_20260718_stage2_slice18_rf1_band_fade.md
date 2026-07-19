@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, stage2, slice18, H2a, RF1, band-fade, harvest]
 
 # 세션 결과 — Stage 2 슬라이스 18: H2a RF1_band_fade_scalp (로스터 10 ACTIVE)
 
-> 브리프 = `pipeline/tasks/2026-07-18_H2a_RF1_band_fade.md` · 근거 = H2 gap 정정(슬라이스17 1da3341: RF1만 gap ∅ TRUE)
+> 과거 brief는 Git 이력의 `2026-07-18_H2a_RF1_band_fade.md`; 근거 = H2 gap 정정(슬라이스17 1da3341: RF1만 gap ∅ TRUE)
 > **역할 배분 v2 첫 완주 슬라이스**: 구현=opus coder · 자체검수=opus quant-reviewer · 독립검수=grok · 지휘/판정=Fable.
 
 ## [수정 내용]

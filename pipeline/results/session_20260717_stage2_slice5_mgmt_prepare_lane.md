@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, stage2, slice5, R3, X5b-b, prepare, management-lane]
 
 # 세션 결과 — Stage 2 슬라이스 5: X5b-b 관리 prepare 레인 (R3 배선 완결부)
 
-> 브리프 = `pipeline/tasks/2026-07-17_X5bb_management_prepare_lane.md` · 봉합 대상 = 슬라이스 4 #8(#cap 좌초)·#9(id 충돌)
+> 과거 brief는 Git 이력의 `2026-07-17_X5bb_management_prepare_lane.md`; 봉합 대상 = 슬라이스 4 #8(#cap 좌초)·#9(id 충돌)
 
 ## [원인]
 prepare가 action 무관하게 RiskReservation+cap 합산 요구 → ①보호주문이 리스크 예산 만석에서 DENIED(구조확정 2가 prepare에서 좌초) ②`reservation_id` 유도에 action/kind 부재 → SL+TP 브래킷·재arm ApprovalConflict.

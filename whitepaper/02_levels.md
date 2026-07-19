@@ -19,21 +19,21 @@ tags: [crypto, whitepaper, levels, sr, fibonacci, stop, tp, zone, ssot]
 
 ## Part 1 — 기존 매매 시스템
 
-레벨 계산 계층은 11개 모듈로 구성된다(아래 표 11행). 물리적 거주 위치는 세 폴더로 갈려 있으나(관측 `engine/observe/analysis/`, 리스크 `engine/risk/risk/`, 실행 `engine/execute/execution/`, 신호 `engine/decide/signal/`) 역할은 하나 — **가격 좌표의 단일 생산자**다.
+레벨 계산 계층은 11개 모듈로 구성된다(아래 표 11행). 물리적 거주 위치는 세 폴더로 갈려 있으나(관측 `trade/observe/analysis/`, 리스크 `trade/risk/`, 실행 `trade/execute/`, 신호 `trade/strategy/engines/`) 역할은 하나 — **가격 좌표의 단일 생산자**다.
 
 | 모듈 | 파일 | 역할 |
 |---|---|---|
-| SR 빌더 SSOT | `engine/observe/analysis/sr_levels.py` | TF별 강도-등급 S/R 존 생산 + 스타일 selector |
-| swing/key 레벨 | `engine/observe/analysis/key_levels.py` | PDH/PDL·PWH/PWL·1h 스윙·라운드 넘버 |
-| 피보나치 | `engine/observe/analysis/fibonacci.py` | 되돌림·확장·골든 포켓 |
-| swing primitive | `engine/observe/analysis/indicators.py` | `find_swing_highs/lows` — 프랙탈 감지 최하위 SSOT |
-| 존 점수 | `engine/observe/analysis/zone_score.py` | S/R 존 raw feature 정규화 + 강도 합성(observe-only) |
-| 청산 깊이 | `engine/observe/analysis/exit_depth.py` | 엔진 TP vs 구조 room 적합도(observe-only) |
-| 손절 바닥 | `engine/risk/risk/stop_floor.py` | 최소 스탑 거리 플로어 |
-| 익절 정책 | `engine/risk/risk/tp_policy.py` | grade × style TP/트레일 정책 |
-| 구조 손절 | `engine/execute/execution/structural_stop.py` | 스윙 구조 너머 SL 확장 + 구조 트레일 |
-| SL 기준 레지스트리 | `engine/decide/signal/sl_basis_registry.py` | 엔진별 SL 근거 라벨(학습 귀속) |
-| 시나리오 좌표 | `engine/observe/analysis/zone_scenario.py` | SR 존 → 진입/SL/TP 절대좌표(레벨의 최대 소비자) |
+| SR 빌더 SSOT | `trade/observe/analysis/sr_levels.py` | TF별 강도-등급 S/R 존 생산 + 스타일 selector |
+| swing/key 레벨 | `trade/observe/analysis/key_levels.py` | PDH/PDL·PWH/PWL·1h 스윙·라운드 넘버 |
+| 피보나치 | `trade/observe/analysis/fibonacci.py` | 되돌림·확장·골든 포켓 |
+| swing primitive | `trade/observe/analysis/indicators.py` | `find_swing_highs/lows` — 프랙탈 감지 최하위 SSOT |
+| 존 점수 | `trade/observe/analysis/zone_score.py` | S/R 존 raw feature 정규화 + 강도 합성(observe-only) |
+| 청산 깊이 | `trade/observe/analysis/exit_depth.py` | 엔진 TP vs 구조 room 적합도(observe-only) |
+| 손절 바닥 | `trade/risk/stop_floor.py` | 최소 스탑 거리 플로어 |
+| 익절 정책 | `trade/risk/tp_policy.py` | grade × style TP/트레일 정책 |
+| 구조 손절 | `trade/execute/structural_stop.py` | 스윙 구조 너머 SL 확장 + 구조 트레일 |
+| SL 기준 레지스트리 | `trade/strategy/engines/sl_basis_registry.py` | 엔진별 SL 근거 라벨(학습 귀속) |
+| 시나리오 좌표 | `trade/strategy/scenario/zone_scenario.py` | SR 존 → 진입/SL/TP 절대좌표(레벨의 최대 소비자) |
 
 레벨 좌표는 두 경로로 소비된다:
 

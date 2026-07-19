@@ -1,7 +1,7 @@
 # CRYPTO_PROJECT - Agent Orchestrator Guide
 
 > Role: routing guide for creating specialist agents or specialist passes.
-> Authority: `AGENTS.md` and `pipeline/board/pipeline/board/phase/PROGRESS.md` remain higher priority.
+> Authority: `AGENTS.md` and `PHASE.md` remain higher priority.
 > If multi-agent tooling is unavailable, use this as a checklist for separate Researcher/Coder/QA/Backtester passes.
 
 ---
@@ -42,11 +42,11 @@ Specialist prompts:
 
 ## 1-A. Delegation Rules
 
-1. Lead reads `pipeline/board/phase/PROGRESS.md` first and owns final decisions.
-2. For a fresh session, run `python3 scripts/session_bootstrap.py` when current
+1. Lead reads `PHASE.md` first and owns final decisions.
+2. For a fresh session, run `python3 scripts/research/session_bootstrap.py` when current
    Phase/latest-result context is not already loaded.
 3. For non-trivial implementation or multi-file work, generate a task packet:
-   `python3 scripts/task_packet.py --goal "<goal>" --paths <files...>`.
+   `python3 scripts/research/task_packet.py --goal "<goal>" --paths <files...>`.
 4. 대표님 has pre-approved discretionary multi-agent use. Spawn role-specific
    agents without separate per-task permission when doing so materially improves
    speed, quality, independent verification, or investigation breadth. This does
@@ -69,11 +69,10 @@ Specialist prompts:
    config key, or shared interface at the same time.
 11. Researcher, Material Idea Analyst, QA, Backtester, and Execution/Safety Auditor are
    read-only unless the lead explicitly assigns a documentation/report update.
-12. Sub-agents do not decide Phase completion. Lead updates `pipeline/board/phase/PROGRESS.md`
+12. Sub-agents do not decide Phase completion. Lead updates `PHASE.md`
    only after evidence and tests.
 13. Every role output should follow `pipeline/results/ROLE_OUTPUT_CONTRACT.md`.
-14. Before marking Phase work done, check `docs/governance/PHASE_GATE_CHECKLISTS.md`
-    or run `python3 scripts/phase_gate_checklist.py --phase "<phase item>"`.
+14. Before marking Phase work done, verify the relevant completion gate in `PHASE.md` and the owning V3 layer plan.
 15. The final session result must list which roles were used, what they found,
     what was applied, and what was rejected or deferred.
 
@@ -167,7 +166,7 @@ config/settings.py
 When `AGENTS.md`, `pipeline/orchestrator.md`, or `pipeline/prompts/*.md` changes:
 
 ```bash
-python3 scripts/prompt_drift_audit.py
+python3 scripts/diagnostics/prompt_drift_audit.py
 ```
 
 When execution, risk, config, runtime, or LLM action files change:
@@ -274,7 +273,7 @@ session result의 Backtester section 또는 `pipeline/results/session_YYYYMMDD_H
 5. Execution/Safety Auditor: execution/risk/LLM action 변경이면 안전 검토
 6. Backtester: BACKTEST_REQUIRED이면 성능/회귀 검증
 7. QA: 독립 테스트와 import/smoke 검증
-8. Lead: 결과 취합 → REGISTRY/phase/PROGRESS/session result 업데이트 → 대표님 최종 보고
+8. Lead: 결과 취합 → `PHASE.md`/`01_flow_V3/PLAN.md`/session result 업데이트 → 대표님 최종 보고
 ```
 
 ---
@@ -284,7 +283,7 @@ session result의 Backtester section 또는 `pipeline/results/session_YYYYMMDD_H
 Do not embed old round briefs or stale task bundles in this active orchestrator.
 Historical implementation briefs belong under `pipeline/briefs/**`,
 `pipeline/rounds/**`, or saved `pipeline/results/session_*` records, and must be
-revalidated against `pipeline/board/phase/PROGRESS.md` and current code before reuse.
+revalidated against `PHASE.md` and current code before reuse.
 
 ---
 

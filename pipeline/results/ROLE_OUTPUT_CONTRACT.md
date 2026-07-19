@@ -39,7 +39,7 @@ one session result without guessing.
 - **Output placement (Phase D 2026-06-27): never create free-floating `.md` at the
   repo root or in an ad-hoc location.** A sub-agent's written artifact goes only to
   `pipeline/results/` (evidence) or the lead-assigned `flow/<layer>/<pkg>/` or
-  `pipeline/tasks/` file. New `.md` carries the `DOC_PLACEMENT.md` frontmatter
+  owning `01_flow_V3/<NN_layer>/plan.md`. New `.md` carries the `DOC_PLACEMENT.md` frontmatter
   (`type`/`status`/`updated`/`tags`). Anything else: return it inline to the lead,
   do not write a file. (`DOC_PLACEMENT.md` = placement SSOT.)
 

@@ -24,7 +24,7 @@
 
 - Active Phase fit: R7 workflow/tooling hygiene; supports all future broad tasks by preventing vague or unsafe execution.
 - Affected modules or docs: `.claude/commands/goal.md`, `AGENTS.md`, `CLAUDE.md`, `pipeline/prompts/_SHARED_DOCTRINE.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `.claude/agents/README.md`.
-- Existing local pattern to reuse: `scripts/task_packet.py`, `project_brain/`, Phase board, session-result evidence, representative-example doctrine.
+- Existing local pattern to reuse: `scripts/research/task_packet.py`, `PHASE.md`, V3 PLAN, session-result evidence, representative-example doctrine.
 - Conflicts with current code or policy:
   - Must not turn 대표님's direct `/goal` execution requests into draft-only responses.
   - Must not bypass no-mainnet/no-live-order, dependency install, credential, `.env`, or external-service approval gates.
@@ -58,7 +58,7 @@
 - Tests / checks:
   - install path exists
   - linter passes on a real CRYPTO goal sample
-  - `python3 scripts/prompt_drift_audit.py`
+  - `python3 scripts/diagnostics/prompt_drift_audit.py`
 
 ## Registry Candidates
 

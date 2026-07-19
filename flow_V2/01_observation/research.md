@@ -10,7 +10,8 @@ basis: [whitepaper/01_observation.md(기조사·재조사 금지), flow_V2/READM
 
 # Wave 5 — 01_observation 내부 지형 전수 조사 (`engine/observe/` → `trade/observe/` 이주용)
 
-> Phase lock: `pipeline/board/phase/PROGRESS.md:41` — 마감 순서 ①"Wave 5(risk·execute·infra 틀 이주 + engine/ 소멸)" 명시(대표님 2026-07-12). 본 조사 = 그 중 01_observation(수집 계층, 개서 최소) 지형.
+> Historical Phase lock(2026-07-12, 원문은 Git 이력): Wave 5 risk·execute·infra 이주 조사.
+> 현재 전체 순서는 `PHASE.md`, V3 세부 작업은 `01_flow_V3/PLAN.md`가 권위다.
 > 방법: `engine/observe/**` 84파일 전수 glob + LOC(grep `^` count) + export(grep `^(class|def)`) + 소비자 전수(grep `(from|import) engine.observe` 전 repo *.py = **751 사이트/250파일**) + 봉합자국(grep `IMP-|Codex`) + 네트워크(grep URL/서명어) + 핵심 지점 직접 Read. 실행 검증(pytest) = 없음(read-only researcher — lead 위임).
 
 ## §0. 스코프 노트 + 백서 01 교차검증 발견 (lead 확정 필요)
@@ -322,7 +323,8 @@ grep(`hmac|signature|api_secret|/order|/account|X-MBX`, -i) 실측 = **서명·�
 
 ### Role Output (계약 필드)
 - Role: Researcher · Task: Wave 5 01_observation 내부 지형 전수 조사 · **Decision: INFO_ONLY**
-- Active Phase: `pipeline/board/phase/PROGRESS.md:41` — 마감 순서 ① Wave 5(risk·execute·infra 틀 이주 + engine/ 소멸). Runtime baseline = paper 섀도우 기본(+binance_virtual 데모). Mainnet = 공개 GET만(실거래 차단 불변).
+- Historical Phase(2026-07-12): Wave 5 risk·execute·infra 이주. 현재 V3 runtime baseline은
+  `PHASE.md`의 paper-shadow @ mainnet public data이며 외부 execution adapter는 없다.
 - Files changed: none(read-only) · Tests run: none(read-only/no Bash — lead 위임: `python3 -m pytest tests/ -q`)
 - Absence claims: ①news_classifier 프로덕션 소비자 0(scope: 전 repo *.py grep `news_classifier|assess_headline|assess_batch|NewsAssessment` — 동적 경로 미배제, uncertain) ②engine/observe 내 서명/주문/계좌 경로 0(scope: grep `hmac|signature|api_secret|/order|/account|X-MBX` -i)
 - Safety findings = 후보(sign-off 아님, 독립검수=review stack): kill_switch 결합 2모듈(O-5)·H-2 silent capitulation 유실 함정·forming-drop/fail-CLOSED 불변식 목록(§3)

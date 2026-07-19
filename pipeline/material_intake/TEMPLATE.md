@@ -62,6 +62,5 @@
 
 - REGISTRY updated: `yes` / `no`
 - IMP detail file created: `yes` / `no`
-- PHASE_STATUS updated: `yes` / `no`
+- PHASE.md updated: `yes` / `no`
 - Session result referencing this intake:
-

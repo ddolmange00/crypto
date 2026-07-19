@@ -1,14 +1,18 @@
 ---
 type: board
 status: active
-updated: 2026-07-10
+updated: 2026-07-16
 tags: [crypto, whitepaper, design, ssot]
 ---
 
 # whitepaper/ — 자동매매 시스템 종합 백서
 
 > **목적(대표님 2026-07-10):** 누적된 파일·코드에 흩어진 매매 시스템 전체를 **이 폴더만 보고 자동매매 시스템을 처음부터 구축할 수 있는 수준**으로 종합한다. 각 파일 = ①기존 시스템(현재 구현 그대로, 자연어) `////` ②진단 + 자료조사 보완 + **정점 재설계**(기존 참고하되 더 좋게, 처음부터 제대로).
-> flow/ 폴더구조와 무관한 독립 목차 — 이 백서가 이후 flow/ 엔진 설계 변경의 기준이 된다.
+> 활성 엔진 작업 큐·캠페인 상태 = **`flow_V2/ENGINE_DESIGN_INDEX.md`** · 횡단 설계 = **`flow_V2/SYSTEM_FLOW_MAP.md`**.
+>
+> **⚠️ 경로 SSOT (2026-07-16 P0 정오):** 라이브 코드 트리 = **`trade/**` only** (`engine/` Wave 1~5 완주 후 소멸).  
+> Part 1 본문의 경로 문자열은 `trade/` 로 일괄 교정됨. **라인 번호는 stale 가능** — 심볼 검색이 SSOT. living 설계 = 각 `trade/*/DESIGN.md`(있는 층) + flow_V2 plan/result.  
+> 구→신 맵(요약): 구 `engine/observe/*`→`trade/observe/*` · 구 `engine/decide/scenario/*`→`trade/strategy/scenario/*` · 구 `engine/decide/signal/*`→`trade/strategy/engines/*` · 구 `engine/execute/execution/executor`→`trade/entry/executor` · 구 `engine/execute/execution/*`→`trade/execute/*` · 구 `engine/risk/risk/*`→`trade/risk/*` · 구 `engine/manage/*`→`trade/manage/*` · 구 `engine/learn/review/*`→`trade/learn/*` · 구 `engine/infra/*`→`trade/infra/*`.
 
 ## 목차 (매매 흐름 순서)
 

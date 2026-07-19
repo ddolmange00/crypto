@@ -8,7 +8,7 @@ description: Claude 다관점 적대 자체검수 하니스(deep-review.js)를 �
 - **현행 검수 스택의 상시 1차 검증**이다 — review_priority(order-path·risk·learning_loop 등) 변경 시 `/indie-review`(로컬 deepseek-r1, 모델-독립)와 **둘 다** 돌린다(순수 가산).
 - **한계 정직**: Claude 서브는 맥락-독립이지 **모델-독립이 아니다**(같은 Claude 계열 맹점 공유) → 모델-독립 커버는 `/indie-review`, 최고위험 S0 는 대표님 ChatGPT-웹 수동 교차. 채택 S0 잔존 시 "완료" 금지.
 
-## 호출 (orchestration opt-in 필요 — 주인님 승인/요청 시)
+## 호출 (orchestration opt-in 필요 — 대표님 승인/요청 시)
 ```
 Workflow({ scriptPath: "/Users/ljm/CRYPTO_PROJECT/.claude/workflows/deep-review.js",
   args: {

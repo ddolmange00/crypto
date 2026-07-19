@@ -45,7 +45,7 @@
 - Idea: Update existing instructions so agents use installed skills/plugins/connectors first and treat external candidates as vetting-gated references.
 - Files to inspect first: `AGENTS.md`, `pipeline/prompts/_SHARED_DOCTRINE.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `.claude/agents/README.md`.
 - Files to change: same files plus this intake record.
-- Tests / checks: `python3 scripts/prompt_drift_audit.py`; `python3 scripts/aibrain_manifest.py --verify` if engine files touched.
+- Tests / checks: `python3 scripts/diagnostics/prompt_drift_audit.py`; `python3 scripts/aibrain_manifest.py --verify` if engine files touched.
 - Installed 2026-06-16:
   - `obra/superpowers` individual skills only from inspected commit `8cf39006140a743dce31ba4046fceab90cc214e6`: `writing-plans`, `executing-plans`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `requesting-code-review`, `receiving-code-review`.
   - `op7418/Humanizer-zh` as `humanizer-zh` from inspected commit `91f3d394db8419c20d67ebe22a96cf8fee0a404b`.

@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 from scripts.diagnostics.impact_scope import classify_paths
 
 
-PHASE_STATUS = ROOT / "pipeline" / "board" / "phase" / "PROGRESS.md"
+PHASE_PATH = ROOT / "PHASE.md"
 
 
 def parse_phase_status(text: str) -> Dict[str, str]:
@@ -30,7 +30,7 @@ def parse_phase_status(text: str) -> Dict[str, str]:
     mapping = {
         "Active Phase": "active_phase",
         "Immediate next task": "immediate_next_task",
-        "Runtime baseline": "runtime_baseline",
+        "V3 target runtime": "runtime_baseline",
         "Mainnet/live trading": "mainnet_live",
     }
     for line in text.splitlines():
@@ -44,7 +44,7 @@ def parse_phase_status(text: str) -> Dict[str, str]:
     return fields
 
 
-def load_phase_fields(path: Path = PHASE_STATUS) -> Dict[str, str]:
+def load_phase_fields(path: Path = PHASE_PATH) -> Dict[str, str]:
     return parse_phase_status(path.read_text(encoding="utf-8"))
 
 
@@ -91,7 +91,8 @@ def build_task_packet(goal: str, paths: Sequence[str], notes: str = "") -> str:
             "",
             "## Safety Boundaries",
             "",
-            "- Do not add live/mainnet execution code or flags.",
+            "- V3 permits only internal paper-shadow effects over public market data.",
+            "- Do not add account/order/signing or testnet/demo execution adapters or fallbacks.",
             "- Do not bypass risk gate, kill switch, duplicate guard, or deterministic clamps.",
             "- Do not edit `.env` values, API keys, credentials, or private tokens.",
             "- Keep stock-side files out of scope unless 대표님 explicitly names them.",

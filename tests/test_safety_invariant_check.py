@@ -48,6 +48,28 @@ def test_scan_text_line_allows_typed_llm_response_attribute():
     assert issues == []
 
 
+def test_public_market_data_constant_is_the_only_mainnet_host_allowance():
+    allowed = scan_text_line(
+        Path("00_auto_trade/src/auto_trade/infra/endpoints.py"),
+        8,
+        'BINANCE_PUBLIC_USDM_REST_URL = "https://fapi.binance.com"',
+    )
+    renamed = scan_text_line(
+        Path("00_auto_trade/src/auto_trade/infra/endpoints.py"),
+        9,
+        'EFFECT_URL = "https://fapi.binance.com"',
+    )
+    execution = scan_text_line(
+        Path("00_auto_trade/src/auto_trade/execute/adapter.py"),
+        9,
+        'BINANCE_PUBLIC_USDM_REST_URL = "https://fapi.binance.com"',
+    )
+
+    assert allowed == []
+    assert {issue.rule_id for issue in renamed} == {"forbidden_execution_endpoint"}
+    assert {issue.rule_id for issue in execution} == {"forbidden_execution_endpoint"}
+
+
 def test_default_safety_targets_are_clean():
     assert scan_paths(["config/settings.py", "trade/execute/binance_virtual.py", "trade/learn/ai_native"]) == []
 

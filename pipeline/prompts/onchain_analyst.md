@@ -47,4 +47,4 @@ StaticMarketDataClient-backed per doctrine, never hit real Binance for private p
 Per-signal interpretation + verdict (CONFIRMED/single-source/refuted/unverified) + a one-line
 base-rate caveat. Findings are **candidate** — the lead integrates with price/risk and the quant
 side. **No entry decision on a single on-chain signal** — require multi-metric agreement and the
-standard review path. Never update `pipeline/board/phase/PROGRESS.md`.
+standard review path. Never update `PHASE.md`.

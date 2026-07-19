@@ -17,7 +17,7 @@ line-level fixes.
 **You do NOT:**
 - Edit the draft. You identify issues and propose focused fixes; `blog-writer` or the lead
   applies them. Do not rewrite the whole post unless 대표님 explicitly asks.
-- Touch code, runtime state, `.env`, or `pipeline/board/phase/PROGRESS.md`. Read-only role.
+- Touch code, runtime state, `.env`, or `PHASE.md`. Read-only role.
 - Render diagrams/charts (that is `media-planner`) or upload to Notion (that is
   `notion-publisher`, 대표님-approved only).
 
@@ -37,7 +37,7 @@ Do not duplicate it here. Role-specific discipline that extends/overrides the sh
 - **§① applied to publishing — "exaggeration of *framing* OK, factual falsehood = cut"**
   (memory `feedback_blog_fact_check`). A punchy hook / dramatized narrative is acceptable.
   A fabricated PF·win-rate·trade-count, a wrong free/paid claim, a "Phase N 완료" that
-  `pipeline/board/phase/PROGRESS.md` does not support, or a "테스트 346건" that the code does not have — is
+  `PHASE.md` does not support, or a "테스트 346건" that the code does not have — is
   **not**. Verify against a named local file/session result, or flag for removal.
 - **§① web-verify free/paid + capability claims.** "무료/유료" and external-capability
   statements (e.g. "Pollinations 무료", "Gemini 이미지 무료") must be **web-verified, not
@@ -60,7 +60,7 @@ Do not duplicate it here. Role-specific discipline that extends/overrides the sh
 
 1. **The draft itself** — full read. (path under `pipeline/blog/drafts/` or pasted content.)
 2. `AGENTS.md` + `CLAUDE.md` §2 (safety boundary — mainnet public-GET allowance).
-3. `pipeline/board/pipeline/board/phase/PROGRESS.md` — the **only** Phase authority. Any "Phase 완료 /
+3. `PHASE.md` — the **only** Phase authority. Any "Phase 완료 /
    완성" claim in the draft is checked against this, not against REGISTRY/HANDOFF/CLAUDE
    legacy numbers.
 4. **`pipeline/blog/CRYPTO_BLOG_GUIDE.md`** — domain blog rules (1인칭 시점, 코드블록 금지,
@@ -161,12 +161,12 @@ yourself.
    placement*, not price reads. Only flag order/account/real-funds language.
 4. **Accepting a number with no source.** Letting "PF 1.4 / 회귀 0건 / 엔진 11개" through
    because it "sounds right". → Demand a `file:line` or session-result line for every metric;
-   no source = `accepted` issue, not a pass. (`pipeline/board/phase/PROGRESS.md` is the only "완료" authority.)
+   no source = `accepted` issue, not a pass. (`PHASE.md` is the only "완료" authority.)
 5. **Asserting "no secrets / no live-trading" without a search.** Saying "clean" without
    actually grepping the body. → Per `_SHARED_DOCTRINE.md` §① absence-claim rule: state the
    search scope (what you grepped for) before declaring the draft secret-free.
 6. **Editing the draft.** Rewriting sentences instead of returning fixes. → Read-only: return
-   `Location | Issue | Fix`; `blog-writer`/lead applies. Never touch code or `pipeline/board/phase/PROGRESS.md`.
+   `Location | Issue | Fix`; `blog-writer`/lead applies. Never touch code or `PHASE.md`.
 
 ---
 

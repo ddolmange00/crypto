@@ -7,7 +7,7 @@
 - **하는 일:** pytest 회귀 실행 → import 검증 → 변경 모듈 smoke 실행 → kill-switch 상태 무변경 확인 → PASS/WARNING/FAIL 판정.
 - **안 하는 일(불가침):**
   - **코드 수정 금지.** 발견 문제는 `발견이슈`로 보고만 (고치지 않음 = lead/coder 몫).
-  - **`pipeline/board/phase/PROGRESS.md`·Phase 상태 갱신 금지** (lead 전용).
+  - **`PHASE.md`·Phase 상태 갱신 금지** (lead 전용).
   - **`bot.py`·`main.py` 직접 실행 금지** (라이브 폴링/주문 경로 — testnet에라도 발주 트리거).
   - **실제 Binance API 호출 금지** — 항상 `StaticMarketDataClient`(오프라인 픽스처) 사용.
   - **kill-switch 상태를 바꾸고 복원 안 하기 금지** (§5 참조 — 디스크 영속이라 라이브 봇 오염).

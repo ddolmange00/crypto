@@ -80,4 +80,4 @@
 - prompt-injection: `sanitize()`는 control-char만 — **자연어 지시 무력화는 프롬프트 경계 라벨이 책임**(§4-3). 
 
 ## 9. 보고 (완료 시)
-`pipeline/results/session_YYYYMMDD_HHMM_news_trading.md` — 목표/변경파일/요약/테스트결과/검수 findings(S등급)/observe 관측/대표님 결정필요. phase/PROGRESS는 증거 있을 때만. (`## Rollback` 의무 섹션 없음.)
+`pipeline/results/session_YYYYMMDD_HHMM_news_trading.md` — 목표/변경파일/요약/테스트결과/검수 findings(S등급)/observe 관측/대표님 결정필요. PHASE.md/PLAN.md 상태 갱신은 증거 있을 때만. (`## Rollback` 의무 섹션 없음.)

@@ -16,7 +16,7 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 |---|---|---|
 | **엔진 전체 설계 인덱스** | **[`ENGINE_DESIGN_INDEX.md`](ENGINE_DESIGN_INDEX.md)** | 캠페인 우선순위 · 폴더 지도 — **엔진 작업 시작 시 1순위** |
 | **엔진 설계+작업 큐** | **[`ENGINE_DESIGN_INDEX.md`](ENGINE_DESIGN_INDEX.md)** (§3 캠페인 · **§8 Track 전표**) | 실행 큐 포함 통합 SSOT |
-| Phase 큰 주제 | `pipeline/board/phase/PROGRESS.md` | 텔레그램·알파·Wave 같은 **프로젝트급** 주제만 |
+| Phase 큰 주제 | `PHASE.md` | 텔레그램·알파·Wave 같은 **프로젝트급** 주제만 |
 | 시스템 map | **`SYSTEM_FLOW_MAP.md`** | 단일경로·안전·P0~P6 (구 `flow/` 이전) |
 | 구 flow 아카이브 | `_legacy_from_flow/` | 01~10·infra 원본 읽기 전용 |
 | 이 README | (본 파일) | Wave 재구축 **이력·규칙** (완료 서사) |
@@ -39,7 +39,7 @@ open flow_V2/PIPELINE_FLOW_MAP.html
 # open http://127.0.0.1:8765/flow_V2/PIPELINE_FLOW_MAP.html
 ```
 
-권위 문서 아님. 설계 SSOT = `flow_V2/SYSTEM_FLOW_MAP.md`, 진행 = `pipeline/board/phase/PROGRESS.md`. 아키텍처 사본 = `docs/architecture/trading_pipeline_diagram.html`.
+권위 문서 아님. 설계 SSOT = `flow_V2/SYSTEM_FLOW_MAP.md`, 진행 = `PHASE.md`. 아키텍처 사본 = `docs/architecture/trading_pipeline_diagram.html`.
 
 ## 캠페인 3대 규칙 (대표님 2026-07-11 확정)
 

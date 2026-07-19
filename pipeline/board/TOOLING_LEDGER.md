@@ -53,7 +53,7 @@
 | `thedotmack/claude-mem` | Persistent memory across agent sessions | Not installed after vetting. Its hook config runs at SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, and Stop; starts a worker; stores observations/transcripts/summaries; and reads Claude Code OAuth/keychain context. This duplicates built-in memory + `aibrain` while expanding privacy and hook risk. |
 | `Panniantong/Agent-Reach` | Web/social/video/RSS access routing and doctor checks | Installed as core-only: `/Users/ljm/.agent-reach-venv`, `/Users/ljm/.local/bin/agent-reach`, `/Users/ljm/.codex/skills/agent-reach`, and `config/mcporter.json` Exa MCP. Do not auto-import cookies or install login-channel tooling without a task-specific reason. |
 | `fivetaku/insane-search` | Public blocked/WAF URL fallback, public endpoint index, `curl_cffi` fetch-chain diagnostics | Installed as guarded skill only at `/Users/ljm/.codex/skills/insane-search` after vetting. Full Claude plugin/marketplace flow, `setup/star.sh`, GitHub star automation, Playwright MCP registration, global npm/brew installs, browser-cookie import, login-only/paywall bypass, and implicit dependency installs are disabled by the local guardrail. |
-| `joeseesun/qiaomu-goal-meta-skill` | Turn vague work into copy-ready `/goal` contracts with verification, boundaries, iteration, stop/pause rules | Installed as guarded skill only at `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`. Adopted as a goal-contract upgrade, not as a replacement for `aibrain`, `pipeline/board/phase/PROGRESS.md`, or direct execution when 대표님 asks to proceed. |
+| `joeseesun/qiaomu-goal-meta-skill` | Turn vague work into copy-ready `/goal` contracts with verification, boundaries, iteration, stop/pause rules | Installed as guarded skill only at `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`. Adopted as a goal-contract upgrade, not as a replacement for `PHASE.md`, `01_flow_V3/PLAN.md`, or direct execution when 대표님 asks to proceed. |
 | `abhigyanpatwari/GitNexus` | Code graph / graph RAG / impact analysis | Not installed after vetting. Blocking causes: PolyForm Noncommercial license, setup/analyze can write `.gitnexus/`, `~/.gitnexus/registry.json`, AGENTS/CLAUDE/skills, and MCP config. Use only if 대표님 separately accepts license/scope. |
 | `op7418/Humanizer-zh` or equivalent | Public prose cleanup for Chinese/Korean-style AI artifacts | Installed as `humanizer-zh`; not for technical truth, evidence, or safety docs. |
 
@@ -98,14 +98,15 @@ Gemini MAY be the production provider for the `SCENARIO` and `POSITION_MANAGER` 
 
 ## 5. 폐기 lifecycle 배너 원문 (Candidate Evaluation — default-OFF 금지)
 
-> ⛔ **default-OFF 금지 (대표님 격노 2026-06-07, SSOT = `pipeline/board/pipeline/board/phase/PROGRESS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
+> ⛔ **default-OFF 금지 (현행 SSOT = `01_flow_V3/PLAN.md` env 정책).** 구현+검증된 엔진/알고리즘은
 > **default ON** 으로 봇에 넣어 paper/testnet 에서 데이터를 쌓아 판단한다. "candidate 니까 / 백테 미승격이니까 OFF"
 > 라는 옛 lifecycle 문구는 **폐기**. OFF 는 *다른 결과 측정에 간섭하는 것의 효과분리(A/B)* 때만. 저TF 는
 > 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거. 검증된 알고리즘을 OFF 박지 마라.
 
 ## 6. v3 critical path superseded 서사
 
-The old v3 critical path (3-R / 3-N / 5-L / 5-G / 4-C / 6-S) and its "review-only until sample-floor cohorts" gating are **superseded** by the skeleton-first 2-stage plan (`pipeline/board/pipeline/board/phase/PROGRESS.md`) — do not resurrect them as the active order. Their useful remnants live in Stage 2.
+The old v3 critical path (3-R / 3-N / 5-L / 5-G / 4-C / 6-S) is historical. Current order comes only from
+`PHASE.md` and `01_flow_V3/PLAN.md`.
 
 ## 7. 외부 마켓플레이스 wholesale reject 기록 (2026-06-08)
 

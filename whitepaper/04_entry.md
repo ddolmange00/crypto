@@ -8,7 +8,7 @@
 
 ### 1.0 진입 파이프라인 조감
 
-진입은 단일 진입점 `Executor.execute_signal`(`engine/execute/execution/executor.py:246`)에서 시작하여, 심볼당 진입락(`_entry_lock_for`) 안에서 `_execute_signal_locked`(:461)가 아래 순서를 밟는다. 각 단계는 **직전 단계 통과를 전제**로 하며, 어느 단계든 `ExecutionReport(status="blocked", ...)`를 반환하면 즉시 중단한다.
+진입은 단일 진입점 `Executor.execute_signal`(`trade/entry/executor.py:246`)에서 시작하여, 심볼당 진입락(`_entry_lock_for`) 안에서 `_execute_signal_locked`(:461)가 아래 순서를 밟는다. 각 단계는 **직전 단계 통과를 전제**로 하며, 어느 단계든 `ExecutionReport(status="blocked", ...)`를 반환하면 즉시 중단한다.
 
 ```
 build_scenario_signal (fire 어댑터, :69)            ← 계획형 진입 후보 생성(TradeSignal)
@@ -46,14 +46,14 @@ execute_signal → _execute_signal_locked (:461)
 
 | 경로 | 상류 | 진입 함수 | 특징 |
 |---|---|---|---|
-| **계획형(scenario)** | 05_scenario fire (가격이 zone 좌표로 복귀 시 watcher가 fire) | `build_scenario_signal`(engine/decide/scenario/scenario_fire.py:69) → `TradeSignal` → 호출부(pipeline.py:354)가 `execute_signal` 경유 | MARKET 즉시진입(가격이 이미 zone 도달 = 끝물 추격 아님). fire 전 `build_thesis` precheck 통과 필수 |
+| **계획형(scenario)** | 05_scenario fire (가격이 zone 좌표로 복귀 시 watcher가 fire) | `build_scenario_signal`(trade/strategy/scenario/fire.py:69) → `TradeSignal` → 호출부(pipeline.py:354)가 `execute_signal` 경유 | MARKET 즉시진입(가격이 이미 zone 도달 = 끝물 추격 아님). fire 전 `build_thesis` precheck 통과 필수 |
 | **반응형(reactive)** | WS fast-path (`fast_path_runner`) | `route_fast_path_signal_to_scenario`(bot_app/loops.py:574) → `maybe_enqueue_scenario`(pipeline.py:730) — **enqueue-only** | 직결 `execute_signal` 호출이 아니라 **scenario 큐에 적재** → watcher가 zone 좌표 도달 시 계획형과 **동일 fire 경로**로 합류 |
 
 ⚠️ **정정**: 구 `tier1_dispatcher` 직결 `execute_signal` 경로는 **dormant**(라이브 `Tier1Dispatcher(` 인스턴스화 0건 — grep 확인). 라이브 반응형은 위 enqueue-only 경로뿐이며, fire 시점에 계획형과 같은 `execute_signal`로 합류하므로 게이트·사이징·발주는 단일 코드로 통일된다(주문 단일경로 불변식).
 
-### 1.2 fire 어댑터 — `build_scenario_signal` (engine/decide/scenario/scenario_fire.py:69)
+### 1.2 fire 어댑터 — `build_scenario_signal` (trade/strategy/scenario/fire.py:69)
 
-> 본체 = `engine/decide/scenario/scenario_fire.py`. `engine/execute/execution/scenario_fire.py`는 legacy import wrapper(re-export)일 뿐.
+> 본체 = `trade/strategy/scenario/fire.py`. `trade/execute/scenario_fire.py`는 legacy import wrapper(re-export)일 뿐.
 
 시나리오 record(dict) + leg + 현재 mark를 받아 **MARKET 진입 `TradeSignal`을 순수 함수로 구성**한다(주문·게이트는 호출부 책임, 좌표 무효 시 `None`).
 
@@ -69,7 +69,7 @@ execute_signal → _execute_signal_locked (:461)
 
 **analysis_score carry**(`_safe_score`, :59): enqueue 시 carry된 실 점수를 그대로 사용(누락/0/음수/비숫자 → 55 = B 중립 기준점). grade 게이트의 입력 권위가 된다.
 
-### 1.3 thesis 검증 — `build_thesis` (engine/decide/thesis/thesis_builder.py:189)
+### 1.3 thesis 검증 — `build_thesis` (trade/entry/thesis_builder.py:189)
 
 fire 직전(`pipeline.py:187 evaluate_scenario_fire_prechecks`) 호출되어, 이미 산출된 결정론 스칼라를 구조화 `Thesis`로 합성한다. **LLM 0건·재계산 최소.** 반환: `(Thesis|None, 사유리스트)`. `is_valid`가 False면 "blocked" → scenario_queue가 leg revert+retry(무발주).
 
@@ -89,7 +89,7 @@ fire 직전(`pipeline.py:187 evaluate_scenario_fire_prechecks`) 호출되어, �
 
 `score_penalty`(:96): soft disqualifier 개수 × `score_funnel.quality_penalty()`(equal-weight prior, env override). 이 값이 executor `score_penalty` 인자로 전달되어 gate_score를 깎는다.
 
-### 1.4 EV 축 — `engine/observe/analysis/entry_quality_score.py`
+### 1.4 EV 축 — `trade/observe/analysis/entry_quality_score.py`
 
 진입 판정의 수학적 코어. RR 하드컷을 **명시적 EV(승률 × RR)** 축으로 재표현한 것이 2026-07 개편의 골자다.
 
@@ -108,7 +108,7 @@ EV(R) = p_win × RR − (1 − p_win) × loss_r      (loss_r = _EV_LOSS_R = 1.0R
 
 **RR→grade 라벨**(`grade_from_rr`, :47, observe 전용): `RR<1.0=poor / <1.3=weak / <2.0=fair / ≥2.0=good`. 경계 = SEQ 결정경계 재사용(직관 아님). is_valid 판정에는 쓰이지 않고 confidence/eqs 필드용.
 
-### 1.5 승률 prior shrinkage — `engine/decide/grade/win_prior.py`
+### 1.5 승률 prior shrinkage — `trade/entry/win_prior.py`
 
 `p_win`을 **셋업 유형별로 차등** 추정한다. 이론 prior와 실측을 표본크기 가중으로 섞는 credibility shrinkage.
 
@@ -138,7 +138,7 @@ p_win = prior + (raw − prior) · n/(n+k)
 
 **정직화 lock**: raw 실측은 페이퍼 회계 기준이라 touch-fill 상방편향(resting)·funding 무청구(swing 실거래 대비 0.05~0.5R 낙관)이 있다. k prior 주도가 소표본·편향을 흡수하는 것이 현 방어이며, 실계좌 전환 전 cohort 보정 재검토가 문서에 lock되어 있다.
 
-**3점 배선(동일 p_win SSOT)**: `resolve_entry_p_win`이 ①enqueue(`engine/observe/analysis/zone_scenario.py:367-368`) ②fire D2(`engine/decide/thesis/thesis_builder.py:248`) ③seq(executor `_apply_seq_gate`, :1783) 세 지점에 동일 소스로 주입된다. seq는 원엔진(`source_engine or engine_name`)으로 resolve(zone-fire는 engine_name="ZoneScenario", 원엔진은 source_engine).
+**3점 배선(동일 p_win SSOT)**: `resolve_entry_p_win`이 ①enqueue(`trade/strategy/scenario/zone_scenario.py:367-368`) ②fire D2(`trade/entry/thesis_builder.py:248`) ③seq(executor `_apply_seq_gate`, :1783) 세 지점에 동일 소스로 주입된다. seq는 원엔진(`source_engine or engine_name`)으로 resolve(zone-fire는 engine_name="ZoneScenario", 원엔진은 source_engine).
 
 **진단기**(`estimate_shrink_k_epv_vhm`, :208, 미배선·계산-only): 엔진별 (p̂ᵢ,nᵢ) 셀에서 `k̂=EPV/VHM`(EPV=셋업내 분산, VHM=셋업간 분산). 비가중 근사(canonical Bühlmann-Straub 아님)로, 표본 축적 시 문헌값 k 이론 정박 추적용. VHM≤ε(동질 셀) → `k=None`.
 
@@ -177,9 +177,9 @@ p_win = prior + (raw − prior) · n/(n+k)
 
 **scout_only 강제**(executor :412): 소유 전략 spec의 `sizing_policy.grade_curve=="scout_only"`이고 등급이 C가 아니면 등급을 C로 강제(전략R scout 난사 정식화). allow_entry는 불변(차단 아님 — 신호는 살리고 위험은 사이즈로).
 
-### 1.8 SEQ 4-mode 진입 타이밍 — `decide_entry_mode` (engine/risk/risk/seq_quality.py:466)
+### 1.8 SEQ 4-mode 진입 타이밍 — `decide_entry_mode` (trade/risk/seq_quality.py:466)
 
-> 본체 = `engine/risk/risk/seq_quality.py`. `engine/decide/signal/seq_quality.py`는 legacy import wrapper(re-export).
+> 본체 = `trade/risk/seq_quality.py`. `trade/strategy/engines/seq_quality.py`는 legacy import wrapper(re-export).
 
 fire 후 경과시간·가격 드리프트·RVOL·실시간 RR 4축으로 진입 모드를 분기하여 `seq_size_mult`를 낸다. `_apply_seq_gate`(executor:1759)가 `resolve_entry_p_win`으로 얻은 p_win을 주입한다.
 
@@ -436,7 +436,7 @@ def decide_entry(signal, ctx, snapshot) -> EntryDecision:
 
 | # | 구 서술(백서 위치) | 실측 판정 | 근거 |
 |---|---|---|---|
-| 1 | Part 1 §1.0~1.12 전체의 executor.py 라인 참조(246·461·960·1016·1034·2158·2313·2348 등) | **stale.** E2(커밋 `56d3eba`)로 executor 본체가 `trade/entry/executor.py`로 이주(byte-identical). 이주 직전 1차 정정 매핑(구 `engine/execute/execution/executor.py` 기준) = `execute_signal` 246→247 · `_execute_signal_locked` 461→488 · OrderRequest seam 960→988 · `evaluate_order` 1016→1044 · `submit_order` 1034→1062 · `_compute_combined_mult` 2158→2187 · `_position_size` 2348→2400 · `_apply_seq_gate` 1759→1787. 이 매핑조차 후속 E3(fee_edge_gate 삭제)·E6(11-factor 곱 전면 삭제)의 구조 변경으로 다시 stale — 라인 추적 대신 **현재 코드 위치 = `trade/entry/executor.py`, living map = `trade/entry/DESIGN.md`** 를 SSOT로 삼는다. | research.md §B("0-D 정정" 매핑표) · plan.md E2 행 |
+| 1 | Part 1 §1.0~1.12 전체의 executor.py 라인 참조(246·461·960·1016·1034·2158·2313·2348 등) | **stale.** E2(커밋 `56d3eba`)로 executor 본체가 `trade/entry/executor.py`로 이주(byte-identical). 이주 직전 1차 정정 매핑(구 `trade/entry/executor.py` 기준) = `execute_signal` 246→247 · `_execute_signal_locked` 461→488 · OrderRequest seam 960→988 · `evaluate_order` 1016→1044 · `submit_order` 1034→1062 · `_compute_combined_mult` 2158→2187 · `_position_size` 2348→2400 · `_apply_seq_gate` 1759→1787. 이 매핑조차 후속 E3(fee_edge_gate 삭제)·E6(11-factor 곱 전면 삭제)의 구조 변경으로 다시 stale — 라인 추적 대신 **현재 코드 위치 = `trade/entry/executor.py`, living map = `trade/entry/DESIGN.md`** 를 SSOT로 삼는다. | research.md §B("0-D 정정" 매핑표) · plan.md E2 행 |
 | 2 | §1.10/§2-1 "combined_mult = 10개 배수의 곱"(SYSTEM_FLOW_MAP "8"·docstring "9"와도 불일치) | 실측(§B-1) = **11-factor**(`consensus_factor`가 누락돼 있었음, 구 `_compute_combined_mult` :2365-2369). 이후 **E6(커밋 `14c3215`)에서 11-factor 곱 자체를 전면 삭제**하고 단일 Kelly `f=(rr·p̂−(1−p̂))/rr`로 교체 — `combined_mult`·`grade_factor`·`ev_size_mult`·`confluence_factor` 등은 더 이상 코드에 존재하지 않는다. §2-1 진단1·§2-3 의사코드는 **설계 논거로서만 유효**하고 구현 현황 서술이 아니다(combined_mult 관련 문장은 이 시점부터 역사 기록). | research.md §B-1("실측 11-factor") · plan.md 설계판정 #3 · `trade/entry/DESIGN.md`("E6: 단일 Kelly") |
 | 3 | §2-4 S0 "`fee_edge_gate`를 삭제하고 `entry_ev`에 `cost_R` 항을 편입" | E3(커밋 `74a55b6`) 실측 = **삭제가 아니라 재배치**: 모듈 파일은 삭제됐으나 breakeven 승률상한 **0.45 ceiling 게이트는 `trade/entry/gate_policy.py`에 존치**(구 `fee_edge_gate._breakeven_ceiling` 승계, env `CRYPTO_FEE_EDGE_BREAKEVEN_CEILING`). 비용 소스만 `cost_R` 단일 지점으로 통일. **parity 조건이 존재**: cost_R에 slippage(0.0005) 미포함 시 revert 계열 53%가 무음 개방(사후 net-R −0.547R, 전부 −EV) — slippage 포함이 채택의 필수 전제였다(§2-4 S0을 조정 3건 없이 "삭제"로만 읽으면 오해 소지). funding 항은 side_sign·settle 교차횟수 기반(scalp/day=0)이며 아직 미확정 배선(dormant). | research.md §C("구조 등가"·"필수 조정 3건") · `trade/entry/DESIGN.md`("fee_edge = 삭제가 아니라 재배치") |
 | 4 | §1.5/§2-3④/§2-4 S1 "문헌값(prior 0.40·k 150/70) 복귀가 목표" | **문헌 수치 정박 자체가 없음을 확정**(갭 D 조사, §A-4): k=150/70은 외부 문헌에 없는 내부 판단값이었다 — 유일한 원리 경로는 `estimate_shrink_k_epv_vhm`(EPV/VHM)의 **자체 데이터 정박**이지 "문헌값을 그대로 대입"이 아니다. E4 실측(2026-07-12) = Stage-2 추세 WR n=16·WR 0.438 CI[0.23,0.67]가 breakeven 관통 + net-R 악화(−0.143→−0.252R) → **복귀조건 미충족 확정, un-gate(prior 0.505/k 5000) 유지**. k̂(EPV/VHM) 실측 = 0.7~33(스펙 의존 요동, 미식별). 재측정 조건 = 추세 엔진별 n≥10~20. | research.md §A-4(갭D) · plan.md 설계판정 #1·E4 행 |
