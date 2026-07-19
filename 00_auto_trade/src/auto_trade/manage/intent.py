@@ -160,21 +160,22 @@ def _require_loss_side(side: Side, stop: float, mark: float) -> None:
         raise ValueError("short protective stop must sit above the mark")
 
 
-def _position_ref(frame: ManageFrame, leg_id: str) -> PositionRef:
+def _position_ref(frame: ManageFrame) -> PositionRef:
     position = frame.position
     return PositionRef(
         scenario_id=position.scenario_id,
-        leg_id=leg_id,
+        leg_id=position.leg_id,
         symbol=position.symbol,
         side=position.side,
     )
 
 
-def _approval_id(decision: ManageDecision, leg_id: str) -> str:
+def _approval_id(decision: ManageDecision, frame: ManageFrame) -> str:
     # Derives from idempotency_key (which folds the geometry digest, F3) so a moved stop or a
     # changed fraction yields a distinct approval id — 07's ledger cannot dedup two economically
-    # different management effects onto one approval.
-    return f"mnga-{_sha24('|'.join((decision.idempotency_key, leg_id, decision.action.value)))}"
+    # different management effects onto one approval. The leg is the position's own leg_id
+    # (frame identity, 42h) — a management order shares its parent position's leg.
+    return f"mnga-{_sha24('|'.join((decision.idempotency_key, frame.position.leg_id, decision.action.value)))}"
 
 
 # ============================ ADD lane (RISK_INCREASE) =======================
@@ -276,7 +277,6 @@ def build_add_intent(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     cell_key: CellKey,
     created_at: datetime,
     ttl_sec: float,
@@ -287,6 +287,13 @@ def build_add_intent(
     ``proposed_geometry.add_band`` (the single band source, F8), or a cell_key/side mismatch. The
     intent is constructed first (so every identity field is normalized) and its digest is then
     stamped from :func:`manage_intent_payload_digest` — the same SSOT 06 recomputes with (F6).
+
+    LATENT COUPLING (§3-J, deferred to 42i): the add leg here is the *position's own* leg_id
+    (``frame.position.leg_id`` — 42h frame identity). A genuine pyramid/ladder ADD opens a
+    DISTINCT new leg, so when 42i wires the P5 ADD producer it must supply that new-leg identity
+    (via the frame or a fresh leg allocator) rather than reuse the position leg — otherwise 06's
+    ``leg_already_consumed`` gate would deny the add against its own open leg. The ADD lane is not
+    executed in 42h (the service defers it), so this coupling is inert here.
     """
     _require_route(decision, DownstreamRoute.RISK_INCREASE)
     if decision.action is not ManageAction.ADD_PARTIAL:
@@ -296,7 +303,7 @@ def build_add_intent(
     geometry = decision.proposed_geometry
     if geometry is None or geometry.add_band is None:
         raise ValueError("ADD requires proposed_geometry.add_band")
-    leg_id = _text(leg_id, "leg_id")
+    leg_id = frame.position.leg_id
     low, high = _validate_band(geometry.add_band)
     _aware(created_at, "created_at")
     expires_at = created_at + _ttl(ttl_sec)
@@ -445,14 +452,13 @@ class DirectiveOutcome:
 def _protect_stop_approval(
     decision: ManageDecision,
     frame: ManageFrame,
-    leg_id: str,
     stop_price: float,
     issued_at: datetime,
     expires_at: datetime,
 ) -> ManagementApproval:
     return ManagementApproval(
-        management_approval_id=_approval_id(decision, leg_id),
-        position_ref=_position_ref(frame, leg_id),
+        management_approval_id=_approval_id(decision, frame),
+        position_ref=_position_ref(frame),
         action=OrderAction.PROTECT,
         quantity=None,
         close_position=True,
@@ -467,7 +473,6 @@ def build_reduce_directive(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> ReduceDirective:
@@ -484,7 +489,6 @@ def build_reduce_directive(
     geometry = decision.proposed_geometry
     if geometry is None or geometry.exit_fraction is None:
         raise ValueError("PARTIAL_EXIT requires proposed_geometry.exit_fraction")
-    leg_id = _text(leg_id, "leg_id")
     _aware(issued_at, "issued_at")
     expires_at = issued_at + _ttl(ttl_sec)
     position = frame.position
@@ -498,8 +502,8 @@ def build_reduce_directive(
             "partial exit leaves dust residual (full close); use FULL_EXIT / EXIT_ONLY"
         )
     approval = ManagementApproval(
-        management_approval_id=_approval_id(decision, leg_id),
-        position_ref=_position_ref(frame, leg_id),
+        management_approval_id=_approval_id(decision, frame),
+        position_ref=_position_ref(frame),
         action=OrderAction.REDUCE,
         quantity=quantity,
         close_position=False,
@@ -521,17 +525,15 @@ def _assemble_flatten(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> FlattenDirective:
-    leg_id = _text(leg_id, "leg_id")
     _aware(issued_at, "issued_at")
     expires_at = issued_at + _ttl(ttl_sec)
     position = frame.position
     approval = ManagementApproval(
-        management_approval_id=_approval_id(decision, leg_id),
-        position_ref=_position_ref(frame, leg_id),
+        management_approval_id=_approval_id(decision, frame),
+        position_ref=_position_ref(frame),
         action=OrderAction.REDUCE,
         quantity=_open_qty(position),
         close_position=True,
@@ -553,7 +555,6 @@ def build_flatten_directive(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> FlattenDirective:
@@ -567,16 +568,13 @@ def build_flatten_directive(
     _require_route(decision, DownstreamRoute.RISK_REDUCE)
     if decision.action not in (ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
         raise ValueError("build_flatten_directive handles FULL_EXIT / EXIT_ONLY only")
-    return _assemble_flatten(
-        decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
-    )
+    return _assemble_flatten(decision, frame, issued_at=issued_at, ttl_sec=ttl_sec)
 
 
 def build_tighten_directive(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> DirectiveOutcome:
@@ -595,7 +593,6 @@ def build_tighten_directive(
     geometry = decision.proposed_geometry
     if geometry is None or geometry.stop_price is None:
         raise ValueError("tighten requires proposed_geometry.stop_price")
-    leg_id = _text(leg_id, "leg_id")
     _aware(issued_at, "issued_at")
     expires_at = issued_at + _ttl(ttl_sec)
     position = frame.position
@@ -619,7 +616,7 @@ def build_tighten_directive(
         effective = proposed
     _require_loss_side(position.side, effective, frame.mark_price)
 
-    approval = _protect_stop_approval(decision, frame, leg_id, effective, issued_at, expires_at)
+    approval = _protect_stop_approval(decision, frame, effective, issued_at, expires_at)
     supersede = BracketSupersede(
         reason="tighten stop re-arm",
         residual_quantity=_open_qty(position),
@@ -635,7 +632,6 @@ def _assemble_rearm(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> DirectiveOutcome:
@@ -647,7 +643,6 @@ def _assemble_rearm(
     applied only to a genuinely new proposed level, never to the recorded protective level (which
     is re-armed as-is during protection-debt recovery).
     """
-    leg_id = _text(leg_id, "leg_id")
     _aware(issued_at, "issued_at")
     expires_at = issued_at + _ttl(ttl_sec)
     position = frame.position
@@ -676,7 +671,7 @@ def _assemble_rearm(
     else:
         return DirectiveOutcome(None, REASON_NO_STOP_SOURCE)
 
-    approval = _protect_stop_approval(decision, frame, leg_id, effective, issued_at, expires_at)
+    approval = _protect_stop_approval(decision, frame, effective, issued_at, expires_at)
     supersede = BracketSupersede(
         reason="protection re-arm",
         residual_quantity=_open_qty(position),
@@ -690,7 +685,6 @@ def build_rearm_directive(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> DirectiveOutcome:
@@ -704,16 +698,13 @@ def build_rearm_directive(
     _require_route(decision, DownstreamRoute.RISK_REDUCE)
     if decision.action is not ManageAction.REARM_PROTECTION:
         raise ValueError("build_rearm_directive handles REARM_PROTECTION only")
-    return _assemble_rearm(
-        decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
-    )
+    return _assemble_rearm(decision, frame, issued_at=issued_at, ttl_sec=ttl_sec)
 
 
 def build_protect_or_exit_directive(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
-    leg_id: str,
     issued_at: datetime,
     ttl_sec: float,
 ) -> DirectiveOutcome:
@@ -732,12 +723,8 @@ def build_protect_or_exit_directive(
         geometry is not None and geometry.stop_price is not None
     ) or frame.position.current_stop is not None
     if has_stop_source:
-        return _assemble_rearm(
-            decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
-        )
-    flatten = _assemble_flatten(
-        decision, frame, leg_id=leg_id, issued_at=issued_at, ttl_sec=ttl_sec
-    )
+        return _assemble_rearm(decision, frame, issued_at=issued_at, ttl_sec=ttl_sec)
+    flatten = _assemble_flatten(decision, frame, issued_at=issued_at, ttl_sec=ttl_sec)
     return DirectiveOutcome(flatten, REASON_ACCEPTED)
 
 

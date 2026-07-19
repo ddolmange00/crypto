@@ -188,6 +188,12 @@ class OpenProtectedPosition:
 
     The app-layer adapter rebuilds the ApprovedOrder bracket and the
     ProtectivePositionSnapshot from these durable facts; the store returns facts only.
+
+    ``open_quantity`` / ``average_entry_price`` are the CURRENT live position row values
+    (``shadow_account_positions`` — reflect prior partial reduces), and ``entry_leverage`` is the
+    isolated leverage the durable entry facts recorded. The 08 manage frame assembly (slice 42h)
+    reads these to derive the isolated projected-liquidation guard (margin = open_quantity ·
+    average_entry_price / entry_leverage). Exposed read-only; no write path added.
     """
 
     entry_client_order_id: str
@@ -196,6 +202,9 @@ class OpenProtectedPosition:
     leg_id: str
     symbol: str
     position_side: Side
+    open_quantity: float
+    average_entry_price: float
+    entry_leverage: int
     protective_legs: tuple[ProtectiveLegFacts, ...]
 
 
@@ -1280,6 +1289,14 @@ class SqliteEffectStore:
 
             authority = AuthorityVersionStore.read_from_connection(connection)
             reason = self._durable_denial_reason(order, context.now, row, authority)
+            if reason is None and order.action is OrderAction.REDUCE:
+                # 설계패스 장치 ② (slice 42h): a management REDUCE (partial reduce or
+                # full-flatten close_position) may never claim more quantity than the
+                # position currently has open. Re-read inside the claim transaction so a
+                # snapshot drift — a prior partial reduce, or the exit lane's own protective
+                # close settling the position first under the shared reducer serialization —
+                # is rejected here rather than recording a double-close.
+                reason = self._reduce_residual_denial(connection, order)
             next_state = EffectState.DENIED if reason else EffectState.CLAIMED
             next_reason = reason or "claimed"
             updated = connection.execute(
@@ -1659,7 +1676,9 @@ class SqliteEffectStore:
                 """
                 SELECT f.client_order_id, f.parent_client_order_id, f.order_kind,
                        f.stop_price, f.take_profit_price, f.working_type,
-                       f.scenario_id, f.leg_id, f.symbol, f.position_side
+                       f.scenario_id, f.leg_id, f.symbol, f.position_side,
+                       sp.quantity AS open_quantity,
+                       sp.average_entry_price AS average_entry_price
                 FROM execution_order_facts f
                 JOIN effect_outbox o ON o.client_order_id = f.client_order_id
                 JOIN execution_projections p ON p.client_order_id = f.client_order_id
@@ -1705,6 +1724,15 @@ class SqliteEffectStore:
                     # (the position it protects does not exist). Skip rather than fabricate a
                     # close against a phantom position.
                     continue
+                entry_facts = connection.execute(
+                    "SELECT leverage FROM execution_order_facts WHERE client_order_id = ?",
+                    (parent_id,),
+                ).fetchone()
+                if entry_facts is None:
+                    raise ApprovalConflict(
+                        "protected position parent order facts are unavailable"
+                    )
+                entry_leverage = int(entry_facts["leverage"])
                 legs: list[ProtectiveLegFacts] = []
                 for row in rows:
                     leg_row = connection.execute(
@@ -1742,6 +1770,9 @@ class SqliteEffectStore:
                         leg_id=first["leg_id"],
                         symbol=first["symbol"],
                         position_side=Side(first["position_side"]),
+                        open_quantity=float(first["open_quantity"]),
+                        average_entry_price=float(first["average_entry_price"]),
+                        entry_leverage=entry_leverage,
                         protective_legs=tuple(legs),
                     )
                 )
@@ -2976,6 +3007,41 @@ class SqliteEffectStore:
             return "bracket_version_changed"
         if authority.health_version != order.health_version:
             return "health_version_changed"
+        return None
+
+    @classmethod
+    def _reduce_residual_denial(
+        cls,
+        connection: sqlite3.Connection,
+        order: ApprovedOrder,
+    ) -> str | None:
+        """Claim-time residual bound for a management REDUCE (설계패스 장치 ②, slice 42h).
+
+        A REDUCE order (partial reduce or full-flatten ``close_position``) reduces an
+        already-open isolated position, so it may never claim more quantity than the
+        position currently has open. The current open quantity is re-read INSIDE the claim
+        transaction — not the sized snapshot the directive was built from — so a snapshot
+        drift is rejected here (fail-closed) rather than recording a fill that exceeds the
+        real position. This closes the manage/exit double-close race: if the exit lane
+        settled the position first (deleting its ``shadow_account_positions`` row) the
+        manage reduce claim denies ``position_not_open``; a stale reduce quantity above the
+        fresh open denies ``reduce_exceeds_open``. Returns a typed deny reason or ``None``.
+
+        PROTECT is unaffected — its close-position fill is bound by the full-equality guard
+        in ``_record_shadow_fill``; only REDUCE is checked here (kill-skip stays: a REDUCE
+        is the 구조확정2 risk-reduction carve-out, never blocked by the entry kill).
+        """
+        position = connection.execute(
+            "SELECT quantity FROM shadow_account_positions WHERE position_id = ?",
+            (cls._position_id(order),),
+        ).fetchone()
+        if position is None:
+            return "position_not_open"
+        open_quantity = float(position["quantity"])
+        if not math.isfinite(open_quantity) or open_quantity <= 0:
+            return "position_not_open"
+        if order.quantity > open_quantity + 1e-12:
+            return "reduce_exceeds_open"
         return None
 
     @staticmethod

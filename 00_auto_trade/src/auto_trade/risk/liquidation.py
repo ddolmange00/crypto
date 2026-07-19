@@ -6,6 +6,53 @@ import math
 
 from auto_trade.risk.models import VenueBracket
 from auto_trade.risk.units import RiskGeometry
+from auto_trade.strategy.models import Side
+
+
+def projected_liquidation_price(
+    *,
+    side: Side,
+    entry_price: float,
+    quantity: float,
+    margin: float,
+    bracket_mmr: float,
+) -> float:
+    """Isolated-margin projected liquidation price for an open position (slice 42h, 08 manage).
+
+    Same isolated-margin model as :func:`isolated_stop_leverage_cap` (posted ``margin`` +
+    unrealized pnl = maintenance margin at the liquidation price), solved for the price instead
+    of the leverage. ``maintenance_amount`` is deliberately OMITTED (the lead's 42h contract): the
+    notional offset only REDUCES required maintenance margin, so dropping it moves the liquidation
+    price toward entry = an earlier, more conservative force-exit guard.
+
+    * LONG:  ``m + q(P - E) = qP·mmr``  →  ``P = (qE - m) / (q(1 - mmr))``
+    * SHORT: ``m + q(E - P) = qP·mmr``  →  ``P = (m + qE) / (q(1 + mmr))``
+
+    The caller (08 manage frame assembly) posts ``margin = quantity·entry / leverage`` from the
+    durable entry leverage and adds ``limits.liquidation_buffer_fraction`` on top to get the guard
+    price. Raises ``ValueError`` on a malformed input or a non-finite result; a non-positive LONG
+    result (an effectively unleveraged position with no liquidation risk) is returned as computed
+    so the caller can abstain (guard=None) rather than fabricate a wrong-side guard.
+    """
+    if not isinstance(side, Side):
+        raise ValueError("side must be a Side")
+    for name, value in (
+        ("entry_price", entry_price),
+        ("quantity", quantity),
+        ("margin", margin),
+    ):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+    if not math.isfinite(bracket_mmr) or not 0 <= bracket_mmr < 1:
+        raise ValueError("bracket_mmr must be in [0, 1)")
+    notional = quantity * entry_price
+    if side is Side.LONG:
+        price = (notional - margin) / (quantity * (1.0 - bracket_mmr))
+    else:
+        price = (margin + notional) / (quantity * (1.0 + bracket_mmr))
+    if not math.isfinite(price):
+        raise ValueError("projected liquidation price is not finite")
+    return price
 
 
 def isolated_stop_leverage_cap(
@@ -57,4 +104,4 @@ def isolated_stop_leverage_cap(
     return 0
 
 
-__all__ = ["isolated_stop_leverage_cap"]
+__all__ = ["isolated_stop_leverage_cap", "projected_liquidation_price"]

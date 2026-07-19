@@ -61,6 +61,7 @@ class PositionSnapshot:
     entry_price: float
     open_quantity: float
     scenario_id: str
+    leg_id: str
     current_stop: Optional[float] = None
     liquidation_guard_price: Optional[float] = None
     take_profit_1: Optional[float] = None
@@ -75,6 +76,9 @@ class PositionSnapshot:
         scenario_id = self.scenario_id.strip()
         if not scenario_id:
             raise ValueError("scenario_id must be non-empty")
+        leg_id = self.leg_id.strip()
+        if not leg_id:
+            raise ValueError("leg_id must be non-empty")
         symbol = self.symbol.strip().upper()
         if not symbol:
             raise ValueError("symbol must be non-empty")
@@ -112,6 +116,7 @@ class PositionSnapshot:
                 _require_aware(value, name)
         object.__setattr__(self, "position_id", position_id)
         object.__setattr__(self, "scenario_id", scenario_id)
+        object.__setattr__(self, "leg_id", leg_id)
         object.__setattr__(self, "symbol", symbol)
 
 

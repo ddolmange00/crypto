@@ -140,6 +140,28 @@ def _seed_default_parent_facts(path) -> None:
         )
 
 
+def _seed_open_shadow_position(
+    path,
+    *,
+    position_id: str = "scenario-1:leg1:BTCUSDT:long",
+    symbol: str = "BTCUSDT",
+    side: str = "long",
+    quantity: float = 1.0,
+    average_entry_price: float = 100.0,
+) -> None:
+    """Seed a live shadow position row so a REDUCE claim clears the slice-42h open-position
+    re-confirmation bound (a REDUCE with no open position denies ``position_not_open``)."""
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO shadow_account_positions (
+                position_id, symbol, side, quantity, average_entry_price
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (position_id, symbol, side, quantity, average_entry_price),
+        )
+
+
 def test_management_prepare_requires_no_reservation(tmp_path) -> None:
     path = tmp_path / "management.sqlite3"
     order = _protective_order()
@@ -381,6 +403,10 @@ def test_reduce_prepare_and_claim_requires_no_reservation(tmp_path) -> None:
     order = _reduce_order()
     store = SqliteEffectStore(path)
     _seed_default_parent_facts(path)
+    # A REDUCE now re-confirms the open position at claim time (slice 42h double-close guard),
+    # so the reduced position must exist; the reservation/kill-independence this test asserts is
+    # unchanged.
+    _seed_open_shadow_position(path)
     prepared = store.prepare_management(order)
     authority = store.authority_store()
     authority.initialize(

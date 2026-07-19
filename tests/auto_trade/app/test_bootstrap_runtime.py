@@ -22,6 +22,7 @@ from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
+    APP_MANAGE_INTERVAL_KEY,
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_WATCH_INTERVAL_KEY,
@@ -209,7 +210,7 @@ def test_kill_tick_trips_fail_closed_when_reduction_unavailable(tmp_path) -> Non
     assert state.kill_reason.startswith("reducer_unavailable")
 
 
-def test_run_forever_ticks_all_six_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
+def test_run_forever_ticks_all_seven_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
     transport = FakeRuntimeTransport()
     # Moderate cadences: the scan loop idles between ticks (it is the only continuous SQLite/
     # executor user), leaving room for the reducer-serialized entry/exit/kill ticks. A tighter
@@ -220,6 +221,7 @@ def test_run_forever_ticks_all_six_loops_and_keeps_a_public_get_only_wire(tmp_pa
             APP_WATCH_INTERVAL_KEY: 0.1,
             APP_ENTRY_INTERVAL_KEY: 0.1,
             APP_EXIT_INTERVAL_KEY: 0.1,
+            APP_MANAGE_INTERVAL_KEY: 0.1,
             APP_KILL_INTERVAL_KEY: 0.1,
             APP_CALIBRATION_INTERVAL_KEY: 0.1,
         }
@@ -248,7 +250,7 @@ def test_run_forever_ticks_all_six_loops_and_keeps_a_public_get_only_wire(tmp_pa
     asyncio.run(exercise())
 
     health = assembled.workers.loop_health()
-    assert set(health) == {"scan", "watch", "entry", "exit", "kill", "calibration"}
+    assert set(health) == {"scan", "watch", "entry", "exit", "manage", "kill", "calibration"}
     for name, loop in health.items():
         assert loop.completed_ticks >= 1, f"{name} never completed a tick"
 

@@ -34,6 +34,8 @@ from auto_trade.app.types import (
     DEFAULT_ENTRY_TIMEOUT_SECONDS,
     DEFAULT_EXIT_INTERVAL_SECONDS,
     DEFAULT_EXIT_TIMEOUT_SECONDS,
+    DEFAULT_MANAGE_INTERVAL_SECONDS,
+    DEFAULT_MANAGE_TIMEOUT_SECONDS,
     DEFAULT_KILL_INTERVAL_SECONDS,
     DEFAULT_KILL_TIMEOUT_SECONDS,
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -46,6 +48,7 @@ from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
+    APP_MANAGE_INTERVAL_KEY,
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_SCAN_TIMEOUT_KEY,
@@ -95,6 +98,7 @@ class AppWorkerGroup:
             "watch": True,
             "entry": True,
             "exit": True,
+            "manage": True,
             "kill": True,
             "calibration": False,
         }
@@ -133,6 +137,12 @@ class AppWorkerGroup:
                 interval(APP_EXIT_INTERVAL_KEY, DEFAULT_EXIT_INTERVAL_SECONDS),
                 DEFAULT_EXIT_TIMEOUT_SECONDS,
                 ticks.exit_tick,
+            ),
+            (
+                "manage",
+                interval(APP_MANAGE_INTERVAL_KEY, DEFAULT_MANAGE_INTERVAL_SECONDS),
+                DEFAULT_MANAGE_TIMEOUT_SECONDS,
+                ticks.manage_tick,
             ),
             (
                 "kill",

@@ -186,14 +186,17 @@ class ExitExecutionPipeline:
             for leg in position.protective_legs
         )
         projections = tuple(leg.projection for leg in position.protective_legs)
-        # The position quantity is the full open (entry-filled) size — the same value the
-        # bracket orders carry, so the FILLED close reduces exactly the open position.
+        # F1 (slice 42h keystone): a closePosition protective fill closes the CURRENT open
+        # quantity (real-exchange semantics), not the entry-filled snapshot. After an 08 manage
+        # partial reduce the open is the residual, so a stop/TP that fired against the full entry
+        # size would trip the effect store's close-position full-equality guard and become
+        # un-closeable. ``open_quantity`` is the live ``shadow_account_positions`` value.
         position_snapshot = ProtectivePositionSnapshot(
             scenario_id=position.scenario_id,
             leg_id=position.leg_id,
             symbol=position.symbol,
             side=position.position_side,
-            quantity=position.entry_projection.cumulative_filled_quantity,
+            quantity=position.open_quantity,
         )
         for candle in candles:
             events = simulate_protective_triggers(

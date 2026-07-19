@@ -59,6 +59,7 @@ def _position(
     current_stop=None,
     position_version=7,
     entry_price=100.0,
+    leg_id="leg-1",
 ):
     return PositionSnapshot(
         position_id="position-1",
@@ -68,6 +69,7 @@ def _position(
         entry_price=entry_price,
         open_quantity=open_quantity,
         scenario_id="scenario-1",
+        leg_id=leg_id,
         current_stop=current_stop,
     )
 
@@ -105,7 +107,7 @@ def test_build_add_intent_uses_geometry_band_single_source():
     )
     frame = _frame(_position(side=Side.LONG))
     result = build_add_intent(
-        decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
     )
     assert result.add_band == (100.0, 101.0)
     assert result.side is Side.LONG
@@ -119,7 +121,7 @@ def test_build_add_intent_requires_geometry_add_band():
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_add_intent(
-            decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+            decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
         )
 
 
@@ -132,7 +134,6 @@ def test_build_add_intent_rejects_cell_key_side_mismatch():
         build_add_intent(
             decision,
             frame,
-            leg_id="leg-2",
             cell_key=_cell_key(side=Side.SHORT),
             created_at=NOW,
             ttl_sec=60,
@@ -145,15 +146,20 @@ def test_build_add_intent_logical_key_is_deterministic():
     )
     frame = _frame(_position())
     first = build_add_intent(
-        decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
     )
     second = build_add_intent(
-        decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
     )
     assert first.manage_intent_id == second.manage_intent_id
     assert first.payload_digest == second.payload_digest
+    # A different position leg (frame identity) yields a distinct logical key.
     other_leg = build_add_intent(
-        decision, frame, leg_id="leg-9", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision,
+        _frame(_position(leg_id="leg-9")),
+        cell_key=_cell_key(),
+        created_at=NOW,
+        ttl_sec=60,
     )
     assert other_leg.manage_intent_id != first.manage_intent_id
 
@@ -164,7 +170,6 @@ def test_build_add_intent_id_changes_when_geometry_changes():
     a = build_add_intent(
         _decision(Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 101.0))),
         frame,
-        leg_id="leg-2",
         cell_key=_cell_key(),
         created_at=NOW,
         ttl_sec=60,
@@ -172,7 +177,6 @@ def test_build_add_intent_id_changes_when_geometry_changes():
     b = build_add_intent(
         _decision(Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 102.0))),
         frame,
-        leg_id="leg-2",
         cell_key=_cell_key(),
         created_at=NOW,
         ttl_sec=60,
@@ -187,7 +191,7 @@ def test_build_add_intent_rejects_non_add_route():
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_add_intent(
-            reduce_decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+            reduce_decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
         )
 
 
@@ -199,7 +203,7 @@ def test_build_add_intent_validates_ttl(ttl_sec):
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_add_intent(
-            decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=ttl_sec
+            decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=ttl_sec
         )
 
 
@@ -210,7 +214,7 @@ def test_partial_exit_reduces_by_fraction_and_residual_balances():
     decision = _decision(Situation.TP1_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position(open_quantity=2.0))
     directive = build_reduce_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert isinstance(directive, ReduceDirective)
     assert directive.approval.action is OrderAction.REDUCE
@@ -230,7 +234,7 @@ def test_partial_exit_short_symmetry():
     decision = _decision(Situation.TP1_REACHED, geometry=ProposedGeometry(exit_fraction=0.25))
     frame = _frame(_position(side=Side.SHORT, open_quantity=4.0))
     directive = build_reduce_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert directive.approval.position_ref.side is Side.SHORT
     assert directive.approval.quantity == pytest.approx(1.0)
@@ -241,7 +245,7 @@ def test_partial_exit_missing_fraction_is_rejected():
     decision = _decision(Situation.TP1_REACHED, geometry=ProposedGeometry())
     frame = _frame(_position())
     with pytest.raises(ValueError):
-        build_reduce_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_reduce_directive(decision, frame, issued_at=NOW, ttl_sec=60)
 
 
 def test_partial_exit_dust_residual_is_rejected():
@@ -251,7 +255,7 @@ def test_partial_exit_dust_residual_is_rejected():
     )
     frame = _frame(_position(open_quantity=2.0))
     with pytest.raises(ValueError, match="dust"):
-        build_reduce_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_reduce_directive(decision, frame, issued_at=NOW, ttl_sec=60)
 
 
 def test_reduce_directive_rejects_non_reduce_route():
@@ -260,20 +264,20 @@ def test_reduce_directive_rejects_non_reduce_route():
     )
     frame = _frame(_position())
     with pytest.raises(ValueError):
-        build_reduce_directive(add_decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_reduce_directive(add_decision, frame, issued_at=NOW, ttl_sec=60)
 
 
 def test_reduce_directive_rejects_full_exit_action():
     full = _decision(Situation.STRUCTURAL_INVALIDATION, geometry=ProposedGeometry(stop_price=95.0))
     frame = _frame(_position())
     with pytest.raises(ValueError):
-        build_reduce_directive(full, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_reduce_directive(full, frame, issued_at=NOW, ttl_sec=60)
 
 
 def test_reduce_directive_requires_both_approval_and_supersede():
     decision = _decision(Situation.TP1_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position())
-    built = build_reduce_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    built = build_reduce_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(built.approval, ManagementApproval)
     assert isinstance(built.supersede, BracketSupersede)
     with pytest.raises(TypeError):
@@ -302,7 +306,7 @@ def test_full_exit_maps_to_immediate_reduce_close_flatten():
     )
     frame = _frame(_position(open_quantity=2.0))
     directive = build_flatten_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert isinstance(directive, FlattenDirective)
     # F2 X5b-superseding matrix: REDUCE + close_position=True + full quantity, no protective price.
@@ -320,7 +324,7 @@ def test_exit_only_is_also_an_immediate_flatten():
     decision = _decision(Situation.REVERSAL_EVIDENCE)
     frame = _frame(_position(side=Side.SHORT, open_quantity=3.0))
     directive = build_flatten_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert isinstance(directive, FlattenDirective)
     assert directive.approval.close_position is True
@@ -332,7 +336,7 @@ def test_flatten_directive_rejects_non_flatten_action():
     partial = _decision(Situation.TP1_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position())
     with pytest.raises(ValueError):
-        build_flatten_directive(partial, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_flatten_directive(partial, frame, issued_at=NOW, ttl_sec=60)
 
 
 # =================== TIGHTEN lane: CAS-gated PROTECT re-arm ===================
@@ -343,7 +347,7 @@ def test_tighten_accepts_improving_stop_and_arms_protect():
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=96.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
-    outcome = build_tighten_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_tighten_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(outcome, DirectiveOutcome)
     assert outcome.reason == "accepted"
     assert isinstance(outcome.directive, TightenDirective)
@@ -360,7 +364,7 @@ def test_tighten_stale_version_is_typed_none():
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=96.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=8))
-    outcome = build_tighten_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_tighten_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.directive is None
     assert outcome.reason == "stale_version"
 
@@ -370,7 +374,7 @@ def test_tighten_retreat_is_typed_no_improvement():
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=94.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
-    outcome = build_tighten_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_tighten_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.directive is None
     assert outcome.reason == "no_improvement"
 
@@ -380,7 +384,7 @@ def test_tighten_first_install_arms_when_version_matches():
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=96.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=None, position_version=7))
-    outcome = build_tighten_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_tighten_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(outcome.directive, TightenDirective)
     assert outcome.directive.approval.stop_price == 96.0
 
@@ -390,7 +394,7 @@ def test_tighten_first_install_stale_is_typed_none():
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=96.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=None, position_version=8))
-    outcome = build_tighten_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_tighten_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.directive is None
     assert outcome.reason == "stale_version"
 
@@ -402,7 +406,7 @@ def test_tighten_rejects_stop_on_wrong_side_of_mark():
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7), mark_price=100.0)
     with pytest.raises(ValueError, match="loss side|below the mark"):
-        build_tighten_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_tighten_directive(decision, frame, issued_at=NOW, ttl_sec=60)
 
 
 def test_tighten_short_symmetry():
@@ -413,12 +417,12 @@ def test_tighten_short_symmetry():
     tighten = _decision(
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=104.0)
     )
-    accepted = build_tighten_directive(tighten, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    accepted = build_tighten_directive(tighten, frame, issued_at=NOW, ttl_sec=60)
     assert accepted.directive.approval.stop_price == 104.0
     retreat = _decision(
         Situation.BREAKEVEN_EARNED, position_version=7, geometry=ProposedGeometry(stop_price=106.0)
     )
-    outcome = build_tighten_directive(retreat, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_tighten_directive(retreat, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.directive is None
     assert outcome.reason == "no_improvement"
 
@@ -429,7 +433,7 @@ def test_tighten_rejects_non_tighten_action():
     )
     frame = _frame(_position(current_stop=95.0))
     with pytest.raises(ValueError):
-        build_tighten_directive(rearm, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_tighten_directive(rearm, frame, issued_at=NOW, ttl_sec=60)
 
 
 def test_tighten_rejects_non_reduce_route():
@@ -438,7 +442,7 @@ def test_tighten_rejects_non_reduce_route():
     )
     frame = _frame(_position(current_stop=95.0))
     with pytest.raises(ValueError):
-        build_tighten_directive(add_decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_tighten_directive(add_decision, frame, issued_at=NOW, ttl_sec=60)
 
 
 # ==================== REARM lane: protection-debt recovery (F1) ===============
@@ -450,7 +454,7 @@ def test_rearm_same_stop_reproceeds_instead_of_being_swallowed():
         Situation.PROTECTION_DEBT, position_version=7, geometry=ProposedGeometry(stop_price=95.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
-    outcome = build_rearm_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_rearm_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(outcome.directive, RearmDirective)
     assert outcome.reason == "no_improvement_rearm_proceeded"
     assert outcome.directive.approval.stop_price == 95.0
@@ -462,7 +466,7 @@ def test_rearm_improving_stop_is_accepted():
         Situation.PROTECTION_DEBT, position_version=7, geometry=ProposedGeometry(stop_price=96.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
-    outcome = build_rearm_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_rearm_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.reason == "accepted"
     assert outcome.directive.approval.stop_price == 96.0
 
@@ -471,7 +475,7 @@ def test_rearm_without_geometry_rearms_recorded_stop():
     # F1: geometry=None must NOT raise — the recorded current_stop is re-armed verbatim.
     decision = _decision(Situation.PROTECTION_DEBT, position_version=7, geometry=None)
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
-    outcome = build_rearm_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_rearm_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(outcome.directive, RearmDirective)
     assert outcome.reason == "accepted"
     assert outcome.directive.approval.stop_price == 95.0
@@ -480,7 +484,7 @@ def test_rearm_without_geometry_rearms_recorded_stop():
 def test_rearm_no_stop_source_is_typed_none():
     decision = _decision(Situation.PROTECTION_DEBT, position_version=7, geometry=None)
     frame = _frame(_position(side=Side.LONG, current_stop=None, position_version=7))
-    outcome = build_rearm_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_rearm_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.directive is None
     assert outcome.reason == "no_stop_source"
 
@@ -490,7 +494,7 @@ def test_rearm_stale_version_is_typed_none():
         Situation.PROTECTION_DEBT, position_version=7, geometry=ProposedGeometry(stop_price=96.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=8))
-    outcome = build_rearm_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_rearm_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert outcome.directive is None
     assert outcome.reason == "stale_version"
 
@@ -500,7 +504,7 @@ def test_rearm_retreat_falls_back_to_recorded_stop():
         Situation.PROTECTION_DEBT, position_version=7, geometry=ProposedGeometry(stop_price=94.0)
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
-    outcome = build_rearm_directive(decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+    outcome = build_rearm_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(outcome.directive, RearmDirective)
     assert outcome.reason == "no_improvement_rearm_proceeded"
     assert outcome.directive.approval.stop_price == 95.0
@@ -512,7 +516,7 @@ def test_rearm_rejects_non_rearm_action():
     )
     frame = _frame(_position(current_stop=95.0))
     with pytest.raises(ValueError):
-        build_rearm_directive(tighten, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_rearm_directive(tighten, frame, issued_at=NOW, ttl_sec=60)
 
 
 # =============== PROTECT_OR_EXIT lane (P0 EXCHANGE_DEGRADED, F4) ==============
@@ -524,7 +528,7 @@ def test_protect_or_exit_rearms_when_a_stop_source_exists():
     )
     frame = _frame(_position(side=Side.LONG, current_stop=95.0, position_version=7))
     outcome = build_protect_or_exit_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert isinstance(outcome.directive, RearmDirective)
     assert outcome.directive.approval.stop_price == 95.0
@@ -536,7 +540,7 @@ def test_protect_or_exit_flattens_when_no_protection_possible():
     )
     frame = _frame(_position(side=Side.LONG, current_stop=None, position_version=7, open_quantity=2.0))
     outcome = build_protect_or_exit_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert isinstance(outcome.directive, FlattenDirective)
     assert outcome.directive.approval.action is OrderAction.REDUCE
@@ -552,7 +556,7 @@ def test_protect_or_exit_uses_geometry_stop_source():
     )
     frame = _frame(_position(side=Side.LONG, current_stop=None, position_version=7), mark_price=100.0)
     outcome = build_protect_or_exit_directive(
-        decision, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60
+        decision, frame, issued_at=NOW, ttl_sec=60
     )
     assert isinstance(outcome.directive, RearmDirective)
     assert outcome.directive.approval.stop_price == 96.0
@@ -562,7 +566,7 @@ def test_protect_or_exit_rejects_non_matching_action():
     partial = _decision(Situation.TP1_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position(current_stop=95.0))
     with pytest.raises(ValueError):
-        build_protect_or_exit_directive(partial, frame, leg_id="leg-1", issued_at=NOW, ttl_sec=60)
+        build_protect_or_exit_directive(partial, frame, issued_at=NOW, ttl_sec=60)
 
 
 # =========================== BracketSupersede scope (F9) ======================

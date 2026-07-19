@@ -152,7 +152,15 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence schema, hard-priority precedence,
   no-retreat/distance/action/fraction clamps 구현; prompt adapter·journal·06 intent routing 잔여)
 - [~] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
-  entry bit-불변 추출, 상세 06_risk/plan §R4''. 잔여 = 42h service+manage tick 배선)
+  entry bit-불변 추출, 상세 06_risk/plan §R4''. **42h: 하드 fact 닫힌 루프 배선 완료** —
+  `manage/service.py`(순수 one-tick 스파인: closed-bar 검증·double-resolve·ADD typed defer) +
+  `app/manage_execution.py`(frame 조립: 06 projected_liquidation_price guard 생산·실잔량 read model) +
+  manage tick(exit와 동일 reducer guard/lease 합류) + claim-time REDUCE residual 바운드(07).
+  2렌즈 S1 4건 봉합: ①closePosition 체결=현재 잔량(keystone — TP1 후 잔량 STOP 체결불가 역전)
+  ②reduce-first 재배열(crash-window 무방비 고아 제거 — 중단점별 상태표 무방비 0)
+  ③thin-book partial 정직화(old bracket 유지·성공 집계 금지) ④kill_exit typed port 승격.
+  잔여 42i: ADD 실행·soft facts·conviction 생산자·runner TP 재무장·kill_exit 생산자·
+  position_version 소스·repeated-TP1 멱등·X7 잔량 재체결)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
 - [ ] legacy migration/delete

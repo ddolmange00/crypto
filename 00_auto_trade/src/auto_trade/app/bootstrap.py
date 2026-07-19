@@ -39,6 +39,7 @@ from auto_trade.app.composition import WeaponAssembly, assemble_weapons
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService
 from auto_trade.app.exit_execution import ExitExecutionPipeline
+from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.app.fees import (
     build_fee_injected_stores,
     resolve_latency_adverse_move_bps,
@@ -56,6 +57,7 @@ from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.sources.base import PublicRestTransport
@@ -194,6 +196,23 @@ def build_runtime(
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
     )
 
+    # The 08 manage lane (slice 42h) shares the same effect-outbox owner + durable stores as
+    # entry/exit (reducer-serialized, so the fencing lease never overlaps). It closes the
+    # judgment loop off the SAME scan-published snapshot registry and public-depth book source.
+    manage_pipeline = ManageExecutionPipeline(
+        effect_store=effect_store,
+        scenario_store=scenario_store,
+        snapshot_source=registry,
+        book_source=source,
+        bracket_source=bracket_port,
+        lease_store=ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=limits,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=fee_stores.taker_fee_rate,
+        latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+    )
+
     ticks = RuntimeTicks(
         scan_pipeline=scan_pipeline,
         scenario_store=scenario_store,
@@ -203,6 +222,7 @@ def build_runtime(
         mark_freshness_policy=_mark_freshness_policy(),
         entry_pipeline=entry_pipeline,
         exit_pipeline=exit_pipeline,
+        manage_pipeline=manage_pipeline,
         effect_store=effect_store,
         portfolio_store=portfolio_store,
         authority_store=authority_store,

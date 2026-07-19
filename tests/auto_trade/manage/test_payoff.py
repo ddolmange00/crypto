@@ -133,6 +133,7 @@ def _position(**overrides) -> PositionSnapshot:
         entry_price=100.0,
         open_quantity=1.0,
         scenario_id="scn-1",
+        leg_id="leg-1",
     )
     base.update(overrides)
     return PositionSnapshot(**base)

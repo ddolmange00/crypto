@@ -57,6 +57,7 @@ from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.exit_execution import ExitExecutionPipeline
+from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.app.types import TickContext
 from auto_trade.app.watch import run_scenario_watch_tick
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
@@ -100,6 +101,7 @@ class RuntimeTicks:
         mark_freshness_policy: FreshnessPolicy,
         entry_pipeline: EntryExecutionPipeline,
         exit_pipeline: ExitExecutionPipeline,
+        manage_pipeline: ManageExecutionPipeline,
         effect_store: SqliteEffectStore,
         portfolio_store: SqlitePortfolioSnapshotStore,
         authority_store: AuthorityVersionStore,
@@ -116,6 +118,7 @@ class RuntimeTicks:
         self._mark_freshness_policy = mark_freshness_policy
         self._entry_pipeline = entry_pipeline
         self._exit_pipeline = exit_pipeline
+        self._manage_pipeline = manage_pipeline
         self._effect_store = effect_store
         self._portfolio_store = portfolio_store
         self._authority = authority_store
@@ -192,6 +195,22 @@ class RuntimeTicks:
             now = self._monotonic_now()
             await loop.run_in_executor(
                 self._reducer_executor, self._exit_pipeline.run_once, now
+            )
+
+    async def manage_tick(self, tick: TickContext) -> None:
+        # The 08 hard-fact judgment lane (slice 42h). Reducer-serialized on the SAME
+        # _reducer_lock + single executor as entry/exit: it MUTATES effects (supersedes brackets,
+        # records reduce fills, re-arms protection) and shares the effect-outbox fencing lease, so
+        # it must never overlap them. Exit and manage never run concurrently (shared guard); when
+        # both fire in a cycle the bracket-trigger close (exit) is the mechanical safety floor and
+        # is intended to settle first, but the safety does NOT depend on cross-loop ordering — a
+        # closed position is excluded by read_open_protective_positions and the claim-time residual
+        # bound denies any stale reduce (double-close guard), so either order is safe.
+        loop = asyncio.get_running_loop()
+        async with self._reducer_guard():
+            now = self._monotonic_now()
+            await loop.run_in_executor(
+                self._reducer_executor, self._manage_pipeline.run_once, now
             )
 
     async def kill_tick(self, tick: TickContext) -> None:

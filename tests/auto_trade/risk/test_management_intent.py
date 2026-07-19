@@ -569,6 +569,7 @@ def _real_intent(*, decision_id_wrap=lambda value: value):
         entry_price=100.0,
         open_quantity=2.0,
         scenario_id="scenario-1",
+        leg_id="leg-2",
         current_stop=80.0,
     )
     frame = ManageFrame(
@@ -580,7 +581,7 @@ def _real_intent(*, decision_id_wrap=lambda value: value):
         position=snapshot,
     )
     return build_add_intent(
-        decision, frame, leg_id="leg-2", cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
     )
 
 

@@ -69,6 +69,7 @@ EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY = "execution.latency_adverse_move_bps"
 # ``app/types.py`` (``DEFAULT_*_INTERVAL_SECONDS``); only the keys + sanity bounds register here.
 APP_ENTRY_INTERVAL_KEY = "app.entry_interval_seconds"
 APP_EXIT_INTERVAL_KEY = "app.exit_interval_seconds"
+APP_MANAGE_INTERVAL_KEY = "app.manage_interval_seconds"
 APP_KILL_INTERVAL_KEY = "app.kill_interval_seconds"
 APP_CALIBRATION_INTERVAL_KEY = "app.calibration_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
@@ -91,6 +92,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_WATCH_INTERVAL_KEY,
         APP_ENTRY_INTERVAL_KEY,
         APP_EXIT_INTERVAL_KEY,
+        APP_MANAGE_INTERVAL_KEY,
         APP_KILL_INTERVAL_KEY,
         APP_CALIBRATION_INTERVAL_KEY,
         EXECUTION_TAKER_FEE_KEY,
@@ -122,6 +124,7 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # as the scan/watch intervals so a fat-fingered cadence fails config validation.
         APP_ENTRY_INTERVAL_KEY: (0.0, 3600.0),
         APP_EXIT_INTERVAL_KEY: (0.0, 3600.0),
+        APP_MANAGE_INTERVAL_KEY: (0.0, 3600.0),
         APP_KILL_INTERVAL_KEY: (0.0, 3600.0),
         APP_CALIBRATION_INTERVAL_KEY: (0.0, 3600.0),
         # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0

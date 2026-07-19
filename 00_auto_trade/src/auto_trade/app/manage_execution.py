@@ -1,0 +1,793 @@
+"""Manage execution tick — the 08 hard-fact judgment lane wired to concrete ports (slice 42h).
+
+One tick re-evaluates every open protected position through the pure 08 judgment spine and
+executes the single resulting directive (mirrors ``ExitExecutionPipeline``; assembly only —
+this module invents no fill economics of its own):
+
+    read_open_protective_positions   (10 effect store — current open qty + entry leverage + bracket)
+      -> assemble ManageFrame        (mark from the coherent snapshot, closed candles, the STOP
+         (frame identity)              leg stop, the isolated projected-liquidation guard, the 04
+                                       scenario invalidation/tp1/expiry — 소스 없으면 None=abstain)
+      -> run_manage_tick             (08 pure: classify -> resolve -> lifecycle -> directive)
+      -> execute the plan (F2 reduce-first — protection is never dropped before its replacement):
+           * FULL_EXIT/EXIT_ONLY -> market REDUCE close FIRST, then best-effort cancel the now-
+             orphaned legs (excluded by the exit lane's live-position join regardless).
+           * PARTIAL_EXIT (TP1)  -> market REDUCE the partial FIRST (old bracket keeps protecting
+             the residual via F1), then re-arm the residual STOP, then cancel the old legs.
+           * REARM/PROTECT_OR_EXIT -> if an active STOP already sits at the target it is valid
+             protection (F6 no_change, no churn); else arm a fresh STOP then cancel the old.
+           * HOLD / deferred ADD / soft-abstain -> journal only.
+
+Safety invariants (non-negotiable):
+  * No real orders / no signing. Every reduce fill is a deterministic public-book aggressive-fill
+    simulation against a public unauthenticated GET depth snapshot; nothing here can place a real
+    order.
+  * Risk-REDUCING lane (구조확정2): a reduce/re-arm never asks 06 and the kill gate never blocks it
+    (the effect store gates only ENTRY/ADD for the claim->fill kill TOCTOU). The protective STOP
+    level is OWNED upstream (04 invalidation / 06 buffer); this lane reads it, never widens it.
+  * Protection continuity (F1+F2): a closePosition protective fill closes the CURRENT open (exit
+    lane, F1), so the OLD bracket protects the residual until a replacement is armed. The reduce
+    always commits BEFORE any protective leg is canceled, and for a partial the residual STOP is
+    armed BEFORE the old legs are canceled — so at every commit boundary the open position is
+    protected by at least one live leg. A crash that leaves surviving old legs is safe (they are
+    valid residual protection); a full close leaves orphan NEW legs that the exit lane's live-
+    position join excludes and the reduce path's fail-closed guard never re-fires.
+  * Double-close race (설계 패스 판정 2): manage and exit share the reducer serialization; a
+    bracket-triggered close settles first and the closed position is excluded by
+    ``read_open_protective_positions``; the claim-time residual bound (effect_store
+    ``_reduce_residual_denial``) plus the fill-time full-equality guard deny any stale reduce.
+  * Crash idempotency (F2): client_order_id / event_id are deterministic in the decision
+    idempotency key; a committed reduce is reused (never re-simulated), a re-armed STOP is skipped
+    if already durable, and a re-run's supersede excludes the just-armed leg and only touches
+    still-active legs — so re-running any tick converges with no double effect and no gap.
+
+Deferred / out of scope (42i notes):
+  * TP1 double mechanism (F8): the ENTRY lane arms a full-close TP bracket at the same target the
+    08 partial exits at. Whichever the market triggers first wins (different economics: the entry
+    TP full-closes the runner at the target, the manage partial banks a fraction and runs the
+    rest). This slice cancels the old TP AFTER the partial so a re-armed runner has no TP (it runs
+    on the STOP only); reconciling the entry-TP ownership + a runner-TP re-arm is 42i.
+  * Thin-book partial (F3, X7): a reduce that only partially fills reports ``partial`` and keeps
+    the old bracket (valid residual protection); repeating the remainder is X7 (deferred).
+  * Exit-demand kill (F4): the durable authority carries only ``kill_entries`` (an entry gate);
+    there is no exit-demand axis, so KILL_EXIT_REQUIRED stays dormant behind an optional
+    ``kill_exit_source`` port (default absent -> False). Proxying ``kill_entries`` is forbidden (a
+    freq-kill would flatten every position). 42i wires a real exit-demand axis.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Mapping, Optional, Protocol, Tuple
+
+from auto_trade.execute.approval import ApprovalContext
+from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
+from auto_trade.execute.models import (
+    ManagementApproval,
+    OrderAction,
+    OrderKind,
+    PositionRef,
+    build_protective_order,
+    build_reduce_order,
+)
+from auto_trade.execute.protection import protection_ack_event
+from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
+from auto_trade.infra.effect_store import (
+    EffectState,
+    OpenProtectedPosition,
+    SqliteEffectStore,
+)
+from auto_trade.infra.ownership import OwnerLease
+from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.levels.models import LevelBook, LevelBookQuality
+from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.intent import FlattenDirective, ReduceDirective, SupersedeScope
+from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.manage.service import ManageTickPlan, run_manage_tick
+from auto_trade.observe.capture import MARK_FIELD
+from auto_trade.observe.models import OrderBookSnapshot, SymbolSnapshot, Timeframe
+from auto_trade.observe.quality import FieldQuality
+from auto_trade.risk.liquidation import projected_liquidation_price
+from auto_trade.risk.models import RiskLimits
+from auto_trade.strategy.models import Side
+
+logger = logging.getLogger(__name__)
+
+_EFFECT_OUTBOX_KEY = "effect-outbox"
+_NEUTRAL_CONVICTION = Conviction(delta=0.0, n_groups=0)
+_MANAGE_FILL_MODEL = "manage-reduce-fill"
+_MANAGE_PROTECT_MODEL = "manage-protect-new"
+# F7: no live position-version tracking is wired in the read model (a single coherent frame per
+# tick is the only writer), so the stop CAS never observes a stale version. A real per-position
+# version source is deferred to 42i; the constant makes the assumption explicit, not a silent 0.
+_SINGLE_FRAME_POSITION_VERSION = 0
+_QTY_TOLERANCE = 1e-12
+
+
+class DepthSource(Protocol):
+    """Public unauthenticated depth reads (BinancePublicRestSource) — the close-side fill book."""
+
+    def depth(self, symbol: str, limit: int) -> OrderBookSnapshot: ...
+
+
+class VenueBracketSource(Protocol):
+    """Per-symbol venue maintenance bracket (ConfigVenueBracketPort) — the liquidation MMR."""
+
+    def current(self, symbol: str, now: datetime) -> object: ...
+
+
+class KillExitSource(Protocol):
+    """Optional exit-demand kill axis (F4). No producer exists in 42h — the durable authority
+    carries only ``kill_entries`` (an entry gate) — so this is injected as ``None`` and
+    KILL_EXIT_REQUIRED stays dormant. 42i wires a real exit-demand axis; proxying ``kill_entries``
+    is forbidden (a freq-kill would flatten every open position)."""
+
+    def exit_required(self, symbol: str, now: datetime) -> bool: ...
+
+
+class ManageLeaseStore(Protocol):
+    def acquire(
+        self, aggregate_key: str, owner_id: str, now: datetime, ttl: timedelta
+    ) -> OwnerLease: ...
+
+
+class SnapshotSource(Protocol):
+    def latest(self) -> Mapping[str, SymbolSnapshot]: ...
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """Per-position tick outcome (aggregated into the report)."""
+
+    flattened: bool = False
+    reduced: bool = False
+    rearmed: bool = False
+    held: bool = False
+    partial: bool = False
+
+
+_HOLD = _Outcome(held=True)
+
+
+@dataclass(frozen=True)
+class ManageExecutionReport:
+    """Structured result of one manage tick (all counts non-negative).
+
+    ``rearmed`` counts every fresh protective re-arm — the standalone rearm lane AND the
+    residual STOP re-armed after a partial (F9), so a partial reduce increments both ``reduced``
+    and ``rearmed``. ``partial`` counts thin-book reduces that only partially filled (F3).
+    """
+
+    open_positions: int
+    flattened: int
+    reduced: int
+    rearmed: int
+    held: int
+    partial: int
+    position_errors: Tuple[Tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("open_positions", "flattened", "reduced", "rearmed", "held", "partial"):
+            if getattr(self, name) < 0:
+                raise ValueError("manage tick counts must be non-negative")
+
+
+class ManageExecutionPipeline:
+    """Concrete manage tick — assembles the 08 judgment lane from injected parts."""
+
+    def __init__(
+        self,
+        *,
+        effect_store: SqliteEffectStore,
+        scenario_store: SqliteScenarioStore,
+        snapshot_source: SnapshotSource,
+        book_source: DepthSource,
+        bracket_source: VenueBracketSource,
+        lease_store: ManageLeaseStore,
+        lease_owner_id: str,
+        limits: RiskLimits,
+        payoff_config: PayoffConfig,
+        taker_fee_rate: float,
+        latency_adverse_move_bps: float,
+        kill_exit_source: Optional[KillExitSource] = None,
+        candle_timeframe: Timeframe = Timeframe.M3,
+        protection_expiry: timedelta = timedelta(minutes=5),
+        lease_ttl: timedelta = timedelta(seconds=60),
+        depth_limit: int = 100,
+    ) -> None:
+        if not lease_owner_id.strip():
+            raise ValueError("lease_owner_id must be non-empty")
+        if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
+            raise ValueError("taker_fee_rate must be in [0, 1)")
+        if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:
+            raise ValueError("latency_adverse_move_bps must be finite and non-negative")
+        if depth_limit < 1:
+            raise ValueError("depth_limit must be positive")
+        for name, value in (
+            ("protection_expiry", protection_expiry),
+            ("lease_ttl", lease_ttl),
+        ):
+            if value.total_seconds() <= 0:
+                raise ValueError(f"{name} must be positive")
+        self._effect_store = effect_store
+        self._scenario_store = scenario_store
+        self._snapshot_source = snapshot_source
+        self._book_source = book_source
+        self._bracket_source = bracket_source
+        self._lease_store = lease_store
+        self._lease_owner_id = lease_owner_id.strip()
+        self._limits = limits
+        self._payoff_config = payoff_config
+        self._taker_fee_rate = taker_fee_rate
+        self._latency_adverse_move_bps = latency_adverse_move_bps
+        self._kill_exit_source = kill_exit_source
+        self._candle_timeframe = candle_timeframe
+        self._protection_expiry = protection_expiry
+        self._lease_ttl = lease_ttl
+        self._depth_limit = depth_limit
+
+    # -- tick ----------------------------------------------------------------
+
+    def run_once(self, now: datetime) -> ManageExecutionReport:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        positions = self._effect_store.read_open_protective_positions()
+        if not positions:
+            return ManageExecutionReport(0, 0, 0, 0, 0, 0)
+
+        snapshots = self._snapshot_source.latest()
+        scenarios = {
+            stored.candidate.scenario_id: stored
+            for stored in self._scenario_store.active_scenarios(now)
+        }
+        lease = self._lease_store.acquire(
+            _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
+        )
+
+        totals = {"flattened": 0, "reduced": 0, "rearmed": 0, "held": 0, "partial": 0}
+        errors: list[Tuple[str, str]] = []
+        for position in positions:
+            try:
+                outcome = self._manage_position(position, snapshots, scenarios, lease, now)
+            except Exception as exc:  # per-position isolation — never abort the tick
+                errors.append(
+                    (position.entry_client_order_id, f"{type(exc).__name__}: {exc}")
+                )
+                continue
+            for name in totals:
+                if getattr(outcome, name):
+                    totals[name] += 1
+        return ManageExecutionReport(
+            open_positions=len(positions),
+            position_errors=tuple(errors),
+            **totals,
+        )
+
+    # -- per position --------------------------------------------------------
+
+    def _manage_position(
+        self,
+        position: OpenProtectedPosition,
+        snapshots: Mapping[str, SymbolSnapshot],
+        scenarios: Mapping[str, object],
+        lease: OwnerLease,
+        now: datetime,
+    ) -> _Outcome:
+        snapshot = snapshots.get(position.symbol)
+        if snapshot is None:
+            return _HOLD  # no coherent mark this tick — retried next tick
+        mark = self._mark(snapshot)
+        if mark is None:
+            return _HOLD  # mark not valid — cannot classify safely
+        frame = self._assemble_frame(position, snapshot, mark, scenarios, now)
+        plan = run_manage_tick(
+            frame,
+            candles=self._closed_candles(snapshot),
+            level_book=self._level_book(snapshot),
+            conviction=_NEUTRAL_CONVICTION,
+            config=self._payoff_config,
+            now=now,
+            directive_ttl_sec=self._protection_expiry.total_seconds(),
+        )
+        for entry in plan.journal_entries:
+            logger.info(
+                "manage decision position=%s situation=%s action=%s route=%s reason=%s",
+                entry.position_id,
+                entry.situation,
+                entry.action,
+                entry.route,
+                entry.reason,
+            )
+        return self._execute_plan(plan, position, mark, lease, now)
+
+    def _execute_plan(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> _Outcome:
+        directive = plan.directive
+        if directive is None:
+            return _HOLD  # HOLD, deferred ADD, or a soft builder that abstained (journaled above)
+
+        if isinstance(directive, FlattenDirective):
+            result = self._market_reduce(plan, directive.approval, position, mark, lease, now)
+            if result == "denied":
+                return _HOLD
+            if result == "partial":
+                return _Outcome(partial=True)  # thin book — old bracket keeps protecting (F3)
+            # Full close: the position row is gone. Cancel the now-orphaned legs (best effort — the
+            # exit lane's live-position join excludes them regardless; skipped cleanly on a crash-
+            # resume where the position no longer reads).
+            self._supersede(position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, None)
+            return _Outcome(flattened=True)
+
+        if isinstance(directive, ReduceDirective):
+            result = self._market_reduce(plan, directive.approval, position, mark, lease, now)
+            if result == "denied":
+                return _HOLD
+            if result == "partial":
+                return _Outcome(partial=True)  # thin book — old bracket keeps protecting (F3)
+            # Full partial: re-arm the residual STOP FIRST (no unprotected window), then cancel the
+            # old legs — excluding the just-armed leg so a re-run never cancels its own re-arm.
+            rearm_coid = self._arm_residual_stop(plan, position, lease, now)
+            if rearm_coid is None:
+                # No stop source to re-arm the residual: leave the old bracket in place (it still
+                # protects the residual via F1) rather than strand it unprotected.
+                return _Outcome(reduced=True)
+            self._supersede(
+                position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, rearm_coid
+            )
+            return _Outcome(reduced=True, rearmed=True)
+
+        # RearmDirective / TightenDirective (stop-source protective re-arm).
+        return self._rearm(plan, position, directive, lease, now)
+
+    # -- frame assembly ------------------------------------------------------
+
+    def _assemble_frame(
+        self,
+        position: OpenProtectedPosition,
+        snapshot: SymbolSnapshot,
+        mark: float,
+        scenarios: Mapping[str, object],
+        now: datetime,
+    ) -> ManageFrame:
+        side = position.position_side
+        entry = position.average_entry_price
+        current_stop = self._stop_price(position)
+        guard = self._liquidation_guard(position, side, now)
+        invalidation_price = take_profit_1 = scenario_expiry = None
+        stored = scenarios.get(position.scenario_id)
+        if stored is not None:
+            candidate = stored.candidate
+            invalidation_price = candidate.invalidation.boundary
+            scenario_expiry = candidate.expires_at
+            # F5: a target on the wrong side of entry (a corrupt/mismatched scenario) would raise
+            # in PositionSnapshot and crash-skip the whole position every tick. Abstain instead —
+            # TP1 is a soft profit fact whose absence is safe.
+            target = candidate.payoff.targets[0].band.reference
+            gain_side = target > entry if side is Side.LONG else target < entry
+            take_profit_1 = target if gain_side else None
+        position_id = (
+            f"{position.scenario_id}:{position.leg_id}:{position.symbol}:{side.value}"
+        )
+        snap = PositionSnapshot(
+            position_id=position_id,
+            position_version=_SINGLE_FRAME_POSITION_VERSION,
+            symbol=position.symbol,
+            side=side,
+            entry_price=entry,
+            open_quantity=position.open_quantity,
+            scenario_id=position.scenario_id,
+            leg_id=position.leg_id,
+            current_stop=current_stop,
+            liquidation_guard_price=guard,
+            take_profit_1=take_profit_1,
+            invalidation_price=invalidation_price,
+            scenario_expiry=scenario_expiry,
+            time_budget_deadline=None,
+        )
+        return ManageFrame(
+            frame_id=f"manage:{snapshot.frame_id}:{position_id}",
+            observed_at=snapshot.coherent_watermark,
+            mark_price=mark,
+            kill_exit_required=self._kill_exit_required(position.symbol, now),
+            protected_quantity=position.entry_projection.protected_quantity,
+            position=snap,
+        )
+
+    def _kill_exit_required(self, symbol: str, now: datetime) -> bool:
+        # F4: dormant unless a real exit-demand producer is injected (never proxied from
+        # kill_entries — that entry gate must not flatten open positions).
+        if self._kill_exit_source is None:
+            return False
+        return bool(self._kill_exit_source.exit_required(symbol, now))
+
+    def _liquidation_guard(
+        self, position: OpenProtectedPosition, side: Side, now: datetime
+    ) -> Optional[float]:
+        """Isolated projected-liquidation guard, or ``None`` to abstain (P0 degraded fail-safe).
+
+        margin = open_qty · avg_entry / entry_leverage; guard = the projected liquidation price
+        moved toward entry by ``limits.liquidation_buffer_fraction`` of the entry gap (a
+        conservative force-exit level strictly on the loss side). Any unavailable input (no
+        bracket, degenerate math, or a guard that would not sit on the loss side) yields ``None``
+        — an EXCEPTIONAL state (classifier -> EXCHANGE_DEGRADED), not the常시 default.
+        """
+        try:
+            bracket = self._bracket_source.current(position.symbol, now)
+            mmr = float(bracket.maintenance_margin_rate)
+            entry = position.average_entry_price
+            quantity = position.open_quantity
+            leverage = position.entry_leverage
+            if leverage <= 0 or quantity <= 0 or entry <= 0:
+                return None
+            margin = quantity * entry / leverage
+            liq = projected_liquidation_price(
+                side=side,
+                entry_price=entry,
+                quantity=quantity,
+                margin=margin,
+                bracket_mmr=mmr,
+            )
+            buffer = self._limits.liquidation_buffer_fraction
+            if side is Side.LONG:
+                guard = liq + buffer * (entry - liq)
+                if not (math.isfinite(guard) and 0 < guard < entry):
+                    return None
+            else:
+                guard = liq - buffer * (liq - entry)
+                if not (math.isfinite(guard) and guard > entry):
+                    return None
+            return guard
+        except Exception:
+            logger.debug("liquidation guard unavailable for %s", position.symbol)
+            return None
+
+    def _stop_price(self, position: OpenProtectedPosition) -> Optional[float]:
+        for leg in position.protective_legs:
+            if leg.order_kind is OrderKind.STOP_MARKET and leg.stop_price is not None:
+                return leg.stop_price
+        return None
+
+    def _mark(self, snapshot: SymbolSnapshot) -> Optional[float]:
+        observed = snapshot.fields.get(MARK_FIELD)
+        if observed is None or observed.meta.quality is not FieldQuality.VALID:
+            return None
+        value = observed.value
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            return None
+        return float(value)
+
+    def _closed_candles(self, snapshot: SymbolSnapshot):
+        # Already truncated to the coherent watermark by SymbolSnapshot construction (closed
+        # bars only) — the 42e closed-bar contract the service re-validates.
+        return snapshot.candles.get(self._candle_timeframe, ())
+
+    def _level_book(self, snapshot: SymbolSnapshot) -> LevelBook:
+        # Hard facts do not consume the level book (it feeds the soft payoff-stop routes a later
+        # slice reaches); a minimal UNUSABLE book satisfies the pure service's type contract.
+        return LevelBook(
+            symbol=snapshot.symbol,
+            frame_id=f"manage-lb:{snapshot.frame_id}",
+            as_of=snapshot.captured_at,
+            watermark=snapshot.coherent_watermark,
+            config_fingerprint="manage-hard-fact-v1",
+            supports=(),
+            resistances=(),
+            nodes=(),
+            quality=LevelBookQuality.UNUSABLE,
+        )
+
+    # -- reduce (F2 durable-state-first) -------------------------------------
+
+    def _market_reduce(
+        self,
+        plan: ManageTickPlan,
+        approval: ManagementApproval,
+        position: OpenProtectedPosition,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> str:
+        """Prepare + claim + fill a market REDUCE. Returns ``"full"`` / ``"partial"`` / ``"denied"``.
+
+        Durable-state-first (crash idempotency): the effect is claimed only on the FRESH path
+        (the rebuilt order's clock cannot be reproduced to re-claim); a crash-resume drives off
+        the durable projection alone. A committed fill is reused, never re-simulated, so a re-run
+        never double-reduces. The claim enforces the residual bound on the fresh path; the effect
+        store's fill-time full-equality guard bounds any resume fill.
+        """
+        reduce_coid = f"mng-reduce:{plan.decision.idempotency_key}"
+        outbox = self._effect_store.outbox_state(reduce_coid)
+        if outbox is None:
+            order = build_reduce_order(
+                approval, position.entry_projection, client_order_id=reduce_coid
+            )
+            self._effect_store.prepare_management(order)
+            claim = self._effect_store.claim(
+                order, self._management_context(order, now), lease
+            )
+            if claim.state is EffectState.DENIED:
+                logger.info(
+                    "manage reduce denied position=%s reason=%s",
+                    position.entry_client_order_id,
+                    claim.reason,
+                )
+                return "denied"
+        elif outbox is EffectState.DENIED:
+            return "denied"
+        projection = self._effect_store.read_projection(reduce_coid)
+        if projection.status is ExecutionStatus.PREPARED:
+            self._fill_reduce(
+                reduce_coid, projection.requested_quantity, position, mark, lease, now
+            )
+            projection = self._effect_store.read_projection(reduce_coid)
+        if projection.status is ExecutionStatus.FILLED:
+            return "full"
+        if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+            return "partial"
+        return "denied"
+
+    def _fill_reduce(
+        self,
+        reduce_coid: str,
+        requested_quantity: float,
+        position: OpenProtectedPosition,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> None:
+        close_side = Side.SHORT if position.position_side is Side.LONG else Side.LONG
+        depth = self._book_source.depth(position.symbol, self._depth_limit)
+        book = self._shadow_book(position.symbol, depth)
+        fill = simulate_aggressive_fill(
+            side=close_side,
+            requested_quantity=requested_quantity,
+            reference_price=mark,
+            book=book,
+            accepted_at=book.as_of,
+            taker_fee_rate=self._taker_fee_rate,
+            latency_adverse_move_bps=self._latency_adverse_move_bps,
+        )
+        complete = fill.unfilled_quantity <= 1e-9
+        status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
+        self._effect_store.record_execution_batch(
+            (
+                ExecutionEvent(
+                    event_id=f"{_MANAGE_FILL_MODEL}|{reduce_coid}|{status.value}",
+                    client_order_id=reduce_coid,
+                    exchange_order_id=f"shadow-mng:{reduce_coid}",
+                    status=status,
+                    cumulative_filled_quantity=fill.filled_quantity,
+                    average_fill_price=fill.average_fill_price,
+                    source_sequence=1,
+                    observed_at=now,
+                    fee_quote=fill.fee_quote,
+                    liquidity_role="taker",
+                ),
+            ),
+            lease,
+        )
+
+    # -- supersede + re-arm --------------------------------------------------
+
+    def _supersede(
+        self,
+        position: OpenProtectedPosition,
+        scope: SupersedeScope,
+        plan: ManageTickPlan,
+        lease: OwnerLease,
+        now: datetime,
+        exclude_coid: Optional[str],
+    ) -> None:
+        """Cancel the scoped protective legs (record CANCELED) AFTER the reduce / re-arm.
+
+        The effect store auto-retires the STOP leg's protection credit on a zero-fill cancel, so
+        this only records the CANCELED lifecycle events. ``exclude_coid`` is the just-armed
+        residual STOP — never cancel it. Idempotent: the reader returns only still-active legs, so
+        a leg canceled on a prior attempt is not re-canceled (no digest/source-sequence conflict);
+        the event ids are deterministic in the decision idempotency key.
+        """
+        cancels: list[ExecutionEvent] = []
+        for leg in position.protective_legs:
+            if exclude_coid is not None and leg.client_order_id == exclude_coid:
+                continue
+            if scope is SupersedeScope.STOP_LEG_ONLY and leg.order_kind is not OrderKind.STOP_MARKET:
+                continue
+            projection = leg.projection
+            if projection.terminal:
+                continue  # already resolved — nothing to cancel
+            cancels.append(
+                ExecutionEvent(
+                    event_id=(
+                        f"{_MANAGE_PROTECT_MODEL}-cancel|{leg.client_order_id}|"
+                        f"{plan.decision.idempotency_key}"
+                    ),
+                    client_order_id=leg.client_order_id,
+                    exchange_order_id=projection.exchange_order_id,
+                    status=ExecutionStatus.CANCELED,
+                    cumulative_filled_quantity=projection.cumulative_filled_quantity,
+                    average_fill_price=None,
+                    source_sequence=projection.last_source_sequence + 1,
+                    observed_at=now,
+                )
+            )
+        if cancels:
+            self._effect_store.record_execution_batch(tuple(cancels), lease)
+
+    def _rearm(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        directive,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> _Outcome:
+        target_stop = directive.approval.stop_price
+        if target_stop is None:
+            return _HOLD  # no stop source (a stop-less PROTECT_OR_EXIT would have flattened)
+        # F6 churn suppression: an active STOP already at this exact price is valid protection —
+        # no cancel+rearm churn (which would also open a needless re-protection window every tick).
+        for leg in position.protective_legs:
+            if (
+                leg.order_kind is OrderKind.STOP_MARKET
+                and not leg.projection.terminal
+                and leg.stop_price is not None
+                and math.isclose(leg.stop_price, target_stop, rel_tol=1e-12, abs_tol=_QTY_TOLERANCE)
+            ):
+                logger.info(
+                    "manage rearm no_change position=%s stop=%s",
+                    position.entry_client_order_id,
+                    target_stop,
+                )
+                return _HOLD
+        rearm_coid = self._arm_stop(
+            plan, position, target_stop, position.open_quantity, lease, now
+        )
+        if rearm_coid is None:
+            return _HOLD
+        self._supersede(position, directive.supersede.scope, plan, lease, now, rearm_coid)
+        return _Outcome(rearmed=True)
+
+    def _arm_residual_stop(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> Optional[str]:
+        # Re-arm the STOP for the REAL residual (42f contract ①: the post-fill open, not the
+        # snapshot). A close-position STOP closes whatever is open (F1), so the residual is
+        # protected. The runner-TP re-arm is deferred (F8/42i) — the runner runs on the STOP.
+        residual = self._current_open_quantity(position)
+        stop_price = self._stop_price(position)
+        if residual <= 0 or stop_price is None:
+            return None
+        return self._arm_stop(plan, position, stop_price, residual, lease, now)
+
+    def _arm_stop(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        stop_price: Optional[float],
+        quantity: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> Optional[str]:
+        if stop_price is None or quantity <= 0:
+            return None
+        stop_coid = f"mng-protect:{plan.decision.idempotency_key}"
+        if self._effect_store.outbox_state(stop_coid) is not None:
+            return stop_coid  # already armed this decision (crash replay) — idempotent no-op
+        approval = ManagementApproval(
+            management_approval_id=f"mnga-protect:{plan.decision.idempotency_key}",
+            position_ref=PositionRef(
+                scenario_id=position.scenario_id,
+                leg_id=position.leg_id,
+                symbol=position.symbol,
+                side=position.position_side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=None,
+            issued_at=now,
+            expires_at=now + self._protection_expiry,
+        )
+        # The protective order protects the CURRENT quantity (residual): build it from a projection
+        # whose filled quantity is the residual, so the protection credit matches the open (F1) and
+        # the protection-debt accounting stays consistent.
+        sized_projection = replace(
+            position.entry_projection, cumulative_filled_quantity=quantity
+        )
+        stop_order = build_protective_order(
+            approval, sized_projection, client_order_id=stop_coid
+        )
+        self._effect_store.prepare_management(stop_order)
+        self._effect_store.record_execution_batch(
+            (
+                ExecutionEvent(
+                    event_id=f"{_MANAGE_PROTECT_MODEL}|{stop_coid}",
+                    client_order_id=stop_coid,
+                    exchange_order_id=f"shadow-mng:{stop_coid}",
+                    status=ExecutionStatus.NEW,
+                    cumulative_filled_quantity=0.0,
+                    average_fill_price=None,
+                    source_sequence=1,
+                    observed_at=now,
+                ),
+            ),
+            lease,
+        )
+        self._effect_store.record_protection(
+            protection_ack_event(
+                sized_projection, stop_order, source_sequence=2, observed_at=now
+            ),
+            lease,
+        )
+        return stop_coid
+
+    def _current_open_quantity(self, position: OpenProtectedPosition) -> float:
+        position_id = (
+            f"{position.scenario_id}:{position.leg_id}:{position.symbol}:"
+            f"{position.position_side.value}"
+        )
+        for row in self._effect_store.read_shadow_account().open_positions:
+            if row.position_id == position_id:
+                return row.quantity
+        return 0.0
+
+    def _management_context(self, order, now: datetime) -> ApprovalContext:
+        # A REDUCE skips the authority/version checks in the store's durable denial (구조확정2
+        # carve-out) — only expiry + the residual bound apply — so the version fields are the
+        # order's own (advisory) values.
+        return ApprovalContext(
+            now=now,
+            portfolio_version=order.portfolio_version,
+            reservation_version=order.reservation_version,
+            bracket_version=order.bracket_version,
+            health_version=order.health_version,
+            kill_epoch=order.kill_epoch,
+            kill_entries=False,
+        )
+
+    def _shadow_book(self, symbol: str, depth: OrderBookSnapshot) -> ShadowBook:
+        if depth.received_at is None:
+            raise ValueError("depth snapshot must carry a receive time for a shadow fill")
+        return ShadowBook(
+            bids=tuple(
+                ShadowLevel(price=level.price, quantity=level.quantity)
+                for level in depth.bids
+            ),
+            asks=tuple(
+                ShadowLevel(price=level.price, quantity=level.quantity)
+                for level in depth.asks
+            ),
+            source_frame_id=f"manage-depth:{symbol}",
+            as_of=depth.received_at,
+        )
+
+
+__all__ = [
+    "DepthSource",
+    "KillExitSource",
+    "ManageExecutionPipeline",
+    "ManageExecutionReport",
+    "ManageLeaseStore",
+    "SnapshotSource",
+    "VenueBracketSource",
+]
