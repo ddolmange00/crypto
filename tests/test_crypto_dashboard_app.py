@@ -121,16 +121,14 @@ def test_create_app_and_api_crypto(tmp_path):
     off = TestClient(create_app(str(tmp_path / "missing.json")))
     assert off.get("/api/crypto").json()["system"]["loop_running"] is False
 
-    # index serves the V3 trading desk (light theme, versioned, no trade controls)
+    # index serves the crypto-only page (three CRYPTO-labelled tabs, no trade controls)
     r = client.get("/")
     assert r.status_code == 200
-    assert "CRYPTO V3" in r.text          # V3 desk title
-    assert "V3.0" in r.text               # version is shown (대표님 요구: 버전 명시)
-    assert "보유 포지션" in r.text          # open-positions panel
-    assert "관리 판정" in r.text            # manage-decision panel
+    assert "크립토 매매현황" in r.text
+    assert "크립토 핵심 진단" in r.text
+    assert "크립토 자세한 진단" in r.text
     html = r.text.lower()
-    assert "color-scheme: light" in html  # light/white theme (대표님 요구: 흰 배경)
-    assert "<form" not in html            # read-only: no mutation controls
+    assert "<form" not in html
     assert 'method="post"' not in html
 
 
@@ -285,8 +283,9 @@ def test_index_has_v3_decision_panel(tmp_path):
 
     client = TestClient(create_app(str(tmp_path / "x.json")))
     html = client.get("/").text
-    assert "관리 판정" in html                      # V3 manage-decision panel
-    assert "/api/crypto/v3_decisions" in html      # frontend fetches the V3 decision plane
+    assert "V3 관리 판정 저널" in html
+    assert "ccV3Decisions" in html
+    assert "/api/crypto/v3_decisions" in html
 
 
 # ─── V3 shadow-account direct read (runtime.sqlite3 effect store, read-only) ──
@@ -564,5 +563,5 @@ def test_index_has_v3_account_panel(tmp_path):
 
     html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
     assert "/api/crypto/v3_account" in html          # frontend fetches the V3 account plane
-    assert "성과" in html                             # cumulative realized-PnL performance panel
-    assert "paper-shadow" in html                    # venue label (V3 shadow @ mainnet)
+    assert "V2 아카이브" in html and "V3 ▶" in html   # V2|V3 boundary marker label
+    assert "cutover" in html
