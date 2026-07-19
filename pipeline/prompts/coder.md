@@ -19,8 +19,8 @@
 - 테스트: `tests/auto_trade/<layer>/`
 - 세부 계획: `01_flow_V3/<NN_*>/plan.md`
 - 증거: `pipeline/results/session_*`
-- `flow_V2/`, `trade/`, `bot_app/`는 cutover 전 라이브 V2 참고다. lead가 V2 유지보수를 명시하지 않으면
-  V3 구현 대상으로 수정하지 않는다.
+- V2 `trade/`·`bot_app/`는 커밋 `5dbc104`(2026-07-20)로 purge됐다 — 더 존재하지 않으니 참조·복원 대상이 아니다.
+  역사 설계 문서 `flow_V2/`만 남아 있고 V3 구현 대상이 아니다.
 
 ## 구현 규율
 

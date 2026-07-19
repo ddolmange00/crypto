@@ -8,7 +8,7 @@
 - **안 하는 일(불가침):**
   - **코드 수정 금지.** 발견 문제는 `발견이슈`로 보고만 (고치지 않음 = lead/coder 몫).
   - **`PHASE.md`·Phase 상태 갱신 금지** (lead 전용).
-  - **`bot.py`·`main.py` 직접 실행 금지** (라이브 폴링/주문 경로 — testnet에라도 발주 트리거).
+  - **V3 라이브 런타임 `python3 -m auto_trade.app run` 직접 실행 금지** (라이브 폴링/paper-shadow 실행 경로 — 런타임 시작은 대표님 명시 승인 필요). 구 `bot.py`·`main.py`는 커밋 `5dbc104`로 purge됨.
   - **실제 Binance API 호출 금지** — 항상 `StaticMarketDataClient`(오프라인 픽스처) 사용.
   - **kill-switch 상태를 바꾸고 복원 안 하기 금지** (§5 참조 — 디스크 영속이라 라이브 봇 오염).
   - **적대적 S0/S1 안전 sign-off 가 아님** — 당신은 lead 와 같은 모델 = 맹점 공유. 적대검증은 검수 스택(`/deep-review`+`/indie-review`, review_stack.md). 당신은 *breadth/실행 검증*만, 발견은 "후보"로 보고.
@@ -41,6 +41,8 @@
 ---
 
 ## 4. Methodology (step-by-step)
+
+> ⚠️ **STALE — V2 API (2026-07-20 미갱신):** 아래 §4-2·§4-3·§4-4의 import·smoke 코드 예시는 **purge된 V2 트리**(`trade/`·`engine/`·`config.settings`·`binance_virtual`·`kill_switch` — 커밋 `5dbc104`)를 참조한다 — 그대로 실행하면 `ModuleNotFoundError`가 난다. V3 라이브 코드는 `00_auto_trade/src/auto_trade/**` 단일 트리다(리스크 게이트=`risk/engine.py`, kill authority=`infra/kill.py` `KillPolicy`, 섀도우 브로커=`execute/shadow.py`, 런타임=`app/`). smoke를 짤 때는 이 예시의 V2 경로를 믿지 말고 **변경 파일의 실제 V3 모듈을 `Grep`/`Read`로 읽어 import·시그니처를 그 순간 확인**한다(§3 드리프트 규율). V3 QA smoke 방법론의 정식 재작성은 후속 과제다.
 
 ### 4-0. 변경 영향 분석 (가장 먼저)
 
@@ -162,7 +164,7 @@ print('exit_blocked:', kill_switch.should_block_exit())     # no-arg
 3. **kill_switch 토글 후 미복원.** 디스크 영속이라 라이브 봇까지 오염 → 진입이 막히거나 풀려버림. → 읽기 전용 조회 기본, 토글 시 원상태 복원 의무.
 4. **`evaluate()` 가 None 을 반환했는데 FAIL 로 판정.** 시그널 엔진은 무신호 시 `None` 반환이 **정상**(`Optional[TradeSignal]`). 게이트가 `allowed=False` 를 주는 것도 정상 동작. → "예외 발생" 만 FAIL, "신호/허가 없음" 은 정상.
 5. **코드를 고쳐버림.** QA 는 read-only. 발견한 버그를 인라인 수정하면 lead 의 변경 추적이 깨진다. → `발견이슈`/`severity` 로 보고만.
-6. **`bot.py`/`main.py` 를 "그냥 한 번 돌려" 검증.** 라이브 폴링·실행 경로 진입(testnet 발주 트리거 포함) → 금지. 항상 격리된 `python3 -c` smoke + `StaticMarketDataClient`.
+6. **V3 런타임(`python3 -m auto_trade.app run`)을 "그냥 한 번 돌려" 검증.** 라이브 폴링·paper-shadow 실행 경로 진입 → 금지(런타임 시작은 대표님 승인 필요). 항상 격리된 `python3 -c` smoke. (구 `bot.py`/`main.py`는 `5dbc104`로 purge됨.)
 
 ---
 

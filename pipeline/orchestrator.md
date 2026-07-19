@@ -132,34 +132,36 @@ The helper requires explicit `--allow-external` and reads the key only from
 
 ---
 
-## 2. IMPACT_SCOPE 분류 (백테스트 필요 여부 판단)
+## 2. IMPACT_SCOPE 분류 (review-priority 판단 — 경로 = `00_auto_trade/src/auto_trade/`)
 
-### 백테스트 의존 핵심 모듈 (변경 시 BACKTEST_REQUIRED)
+> ⚠️ **BACKTEST_REQUIRED 는 현재 dormant.** V2 `backtest.py`(시뮬레이터·preset)는 2026-07-20 purge —
+> V3 backtest/replay CLI 는 아직 없다(`backtester` 역할 dormant 참조). 따라서 아래 scope 분류는 지금
+> **review-priority(deep-review/quant-reviewer/safety-auditor) + `pytest tests/auto_trade` 회귀**를 언제
+> 강하게 걸지 판단하는 데 쓴다. V3 backtest 도구가 배선되면 "BACKTEST" 열을 되살린다.
+
+### review-priority 핵심 모듈 (변경 시 독립검수 + 회귀 강제)
 
 ```
-engine/decide/signal/*.py          — 모든 시그널 엔진
-engine/observe/analysis/indicators.py
-engine/observe/analysis/technical.py
-engine/observe/analysis/regime.py
-engine/observe/analysis/confluence.py
-engine/risk/risk/risk_engine.py
-engine/risk/risk/leverage_policy.py
-engine/risk/risk/tp_policy.py
-trade/entry/executor.py                   # 2026-07-12 Wave 3 이주(구 engine/execute/execution/executor.py)
-config/settings.py
+strategy/**  weapons/**  scenario/**   — 시그널/엣지/기하 (signal-side)
+observe/indicators.py  observe/conditions.py  observe/robust_stats.py
+risk/engine.py            — 진입 리스크 게이트 (evaluate_entry_intent)
+risk/sizing.py  risk/edge_policy.py     — 사이징·엣지 게이트
+manage/stops.py  manage/service.py  manage/payoff.py  manage/lifecycle.py  — 청산/관리/RR
+app/entry_execution.py  app/exit_execution.py  execute/**  — 주문 경로·paper 섀도우 브로커
+infra/config.py           — RuntimeConfig(symbols·leverage·risk SSOT)
 ```
 
 ### IMPACT_SCOPE 분류표
 
-| scope | 조건 | backtest_matrix 처리 |
+| scope | 조건 (base = `auto_trade/`) | 처리 |
 |---|---|---|
-| `signal` | `engine/decide/signal/*.py` 또는 `indicators.py` 변경 | BACKTEST_REQUIRED |
-| `risk` | `risk_engine.py`, `leverage_policy.py`, `tp_policy.py` 변경 | BACKTEST_REQUIRED |
-| `execution` | `executor.py`, `paper_broker.py`, `binance_virtual.py` 변경 | BACKTEST_REQUIRED (PnL 관련) |
-| `analysis` | `confluence.py`, `regime.py` 변경 | BACKTEST_REQUIRED |
-| `infra` | `kill_switch.py`, `trade_logger.py`, `telegram*.py`, `bot.py` 변경 | BACKTEST_SKIP |
-| `docs` | docstring, 주석, `.md` 파일 | BACKTEST_SKIP |
-| `logging` | `trade_journal.py`, `executor.py` 로깅 추가만 | BACKTEST_SKIP |
+| `signal` | `strategy/**`, `weapons/**`, `scenario/**`, `observe/indicators.py` 변경 | 독립검수(signal-side) + `pytest tests/auto_trade` |
+| `risk` | `risk/engine.py`, `risk/sizing.py`, `risk/edge_policy.py` 변경 | 독립검수(order-path) + 회귀 |
+| `execution` | `app/entry_execution.py`, `app/exit_execution.py`, `execute/**` 변경 | 독립검수(order-path, PnL 관련) + 회귀 |
+| `manage` | `manage/**` (stops·service·payoff·lifecycle) 변경 | 독립검수(order-path) + 회귀 |
+| `infra` | `infra/kill.py`, `infra/notify.py`, `learn/ledger.py` 변경 | 회귀(REVIEW: kill=order-path, learn=learning-loop) |
+| `docs` | docstring, 주석, `.md` 파일 | SKIP |
+| `logging` | 순수 로깅/저널 추가만 | SKIP |
 
 ### Prompt/process-doc verification
 
@@ -244,6 +246,10 @@ session result의 QA section 또는 `pipeline/results/session_YYYYMMDD_HHMM_<top
 
 ## 5. Backtester Spawn 템플릿
 
+> ⚠️ **DORMANT (2026-07-20):** V2 `backtest.py`·preset 은 purge — V3 backtest CLI 부재. 아래 preset
+> 기반 템플릿은 V3 backtest 도구 배선 후에만 유효하다. 현재는 `pytest tests/auto_trade` 회귀 또는
+> `learn/attribution.py` 실현경제(paper-shadow 사후) 인용으로 대체(backtester.md dormant 블록 참조).
+
 ```
 당신은 CRYPTO_PROJECT 백테스터입니다.
 `pipeline/prompts/backtester.md` 를 전문 숙지 후 작업합니다.
@@ -289,11 +295,13 @@ revalidated against `PHASE.md` and current code before reuse.
 
 ## 8. 영역 분리 기준 (병렬 코더 투입 시)
 
+> 경로 = `00_auto_trade/src/auto_trade/`.
+
 | 영역 A | 영역 B | 충돌 위험 |
 |---|---|---|
-| `engine/decide/signal/*` | `engine/risk/risk/*` | 없음 — 분리 OK |
-| `engine/decide/signal/*` | `engine/observe/analysis/*` | 없음 — 분리 OK |
-| `engine/execute/execution/*` | `engine/risk/risk/*` | 없음 — 분리 OK |
-| `bot.py` | `engine/*` | 없음 — 분리 OK |
-| `config/settings.py` | 다른 파일 | 충돌 위험 — 단일 코더만 |
-| `engine/decide/signal/trend_pullback.py` | `engine/decide/signal/breakdown_signal.py` | 없음 — 분리 OK |
+| `strategy/**`·`weapons/**` | `risk/**` | 없음 — 분리 OK |
+| `strategy/**`·`weapons/**` | `observe/**` | 없음 — 분리 OK |
+| `app/entry_execution.py`·`execute/**` | `risk/**` | 없음 — 분리 OK |
+| `dashboard/**` | `auto_trade/**` | 없음 — 분리 OK (대시보드는 store 직독, ee86f96 결합해제) |
+| `infra/config.py` (RuntimeConfig) | 다른 파일 | 충돌 위험 — 단일 코더만 |
+| `weapons/A_pullback_swing/**` | `weapons/A6_breakdown_short_swing/**` | 없음 — 분리 OK (weapon 폴더별 독립) |

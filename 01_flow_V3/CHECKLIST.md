@@ -15,10 +15,10 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 항목 | 판정 |
 |---|---|
-| V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04, 대표님 지시) — V2 봇 중단·코드 보존** |
+| V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
 | 현재 작업 | V3 단독 가동(runtime+대시보드) — 수익 게이트 데이터 누적·라이브 관찰 |
-| 최신 완료 증거 | Phase 1 게이트 7/7 통과·슬라이스 42 완결·M9 학습 귀인 후 V3 단독 cutover + 대시보드 V3 직독 전환, `5de39de`, `tests/auto_trade` **2343 passed**(2026-07-20 lead 실행) |
-| 아직 완료 아님 | Phase 2 수익 게이트(V3 단독 데이터 누적 대기), V2 코드 정리(Phase 5, 🔒 대표님 승인) |
+| 최신 완료 증거 | Phase 1 게이트 7/7 통과·슬라이스 42 완결·M9 학습 귀인 후 V3 단독 cutover + 대시보드 V3 직독 전환 + V2 전면 purge(`5dbc104`), `tests/auto_trade` **2336+ passed(purge 후)** |
+| 아직 완료 아님 | Phase 2 수익 게이트(V3 단독 데이터 누적 대기), purge 후 stale 참조·문서 정리(Phase 5 잔여) |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
 ✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
@@ -32,9 +32,9 @@ tags: [crypto, flow_v3, owner, command, verification]
 | (07-19) 대시보드 제대로 싹 업그레이드 | 🟡 | S1 표시결함 5종(`693d312`)+S2 거울 1차(도면 생애·조기컷 표면화)+S3 도리 정합(합성 라벨 격리·카탈로그 드리프트 2건 정정·SEQ 게이지 단일소스, `d25a2a6`) 완료. 잔여=B3~B6(성과 티어시트·엣지 스트립 등)은 백로그 SSOT 권고대로 V3 정산 스키마 확정 후 일괄 | [백로그 SSOT](../ops/dashboard.md) |
 | (07-19) 텔레그램 알림 손보기 | ✅ | S4 신뢰성 근본(전송 SSOT·429/4096 가드·dead 3종 판정) `725af6e` + S5 내용 풍부화(closed R/MFE·일일 결산 00:05 KST) `f68a7b7`. 라이브 반영은 봇 재시작 필요 | 커밋 `725af6e`·`f68a7b7` |
 | (07-20) kill_exit 판정 이행(would-flatten 관찰·manual 채널) | ✅ | `6326a27` — 2308 passed·2-lens S0=0. 트립: `python3 -m auto_trade.app kill-manual --reason ...` | 커밋 `6326a27` |
-| (07-19) V2→V3 전면 교체까지 | ✅ | **운영 cutover 완료(07-20 05:04, 대표님 지시)** — V2 중단·V3 단독(알림 4종 포함). V2 코드 삭제=Phase 5 별도 | [cutover 결과](../pipeline/results/session_20260720_v3_sole_runner_cutover.md) | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
+| (07-19) V2→V3 전면 교체까지 | ✅ | **운영 cutover 완료(07-20 05:04)** — V2 중단·V3 단독(알림 4종 포함). 이후 대표님 지시로 V2 코드 `5dbc104`로 전면 purge(선집행) | [cutover 결과](../pipeline/results/session_20260720_v3_sole_runner_cutover.md) · [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 | 전체 설계 승인 후 구현 착수 | ✅ | Stage 0 설계 완료와 대표님 착수 승인 기록 확인 | [Stage 0~2](PLAN.md#stage-0--전-11층-설계조사-완성--완료-2026-07-17-증거--pipelineresultssession_20260717_stage0_design_completemd) |
-| V3 코드는 `00_auto_trade`, V2는 cutover 전 무손상 보존 | ✅ | V3 생산·테스트 경로 분리, V2 삭제 금지 유지 | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
+| V3 코드는 `00_auto_trade`, V2는 cutover까지 보존 후 정리 | ✅ | V3 생산·테스트 경로 분리 유지. cutover(07-20)까지 V2 보존 후 대표님 지시로 `5dbc104` 전면 purge | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
 | mainnet 공개데이터 + 내부 paper-shadow, 외부 주문·서명·testnet adapter 0 | ✅ | X9/X10과 architecture/safety 검증 완료. mainnet 주문 경로 추가 없음 | [최종 목표 구조확정 4](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [슬라이스 37~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
 | 전략은 의견 생산자이며 주문은 단일 Risk→Execute 경로 | ✅ | 05→06→07 폐회로 + 관리 ADD의 06/07 경로까지 완결(42i-f/g) | [파이프라인 맵](PLAN.md#1-파이프라인-맵-번호-ssot) · [08 manage MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
 | 적은 심볼·고품질 진입·공격형 수익 구조 | 🟡 | 구조적 결격/하드 안전선과 sizing 기반은 구현. 최종 net-R 수익 검증은 Phase 2 대기 | [공격성×선별](PLAN.md#-설계-철학--공격성--선별-대표님-2026-07-16-캠페인-상위-계약) · [수익 게이트](PLAN.md#수익-게이트-배관검증--수익검증) |
@@ -46,10 +46,11 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 전 계층 이론 완성 뒤 성능·수익 검증 | ⬜ | 의도대로 아직 실행하지 않음. Phase 1 완료 후 nested WFA/holdout/net-R 검증 | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) · [Stage 4](PLAN.md#stage-4--검증수익-게이트) |
 | V3 Dashboard 구축 | ⬜ | Phase 3 대기. V3 원장 read-only consumer로 구축 예정 | [제품 Phase 3](../PHASE.md#3-전체-승격-순서) |
 | Telegram 알림·조회 관제 | ⬜ | Phase 4 대기. 주문·kill 해제 권한 없이 구축 예정 | [제품 Phase 4](../PHASE.md#3-전체-승격-순서) |
-| V3 cutover와 V2 정리 | 🔒 | Phase 5 및 대표님 명시 승인 전 금지 | [cutover 조건](../PHASE.md#6-phase-35-제품-표면과-cutover) |
+| V3 cutover와 V2 정리 | 🟡 | cutover(07-20 05:04)·V2 코드 purge(`5dbc104`) 선집행 완료. 잔여 stale 참조 정리는 진행 | [cutover 조건](../PHASE.md#6-phase-35-제품-표면과-cutover) |
 | 계획·설계 파일을 `PHASE → V3 PLAN → layer plan`으로 통합 | ✅ | 중복·완료·superseded 51개 제거, 지침·bootstrap·검증 도구 정렬 | [통합 결과](../pipeline/results/session_20260719_1556_planning_ssot_consolidation.md) |
 | 개편된 지침·phase·설계·flow 문서 무결 점검·보완 | ✅ | 본체 무결 확인. wrapper 잔존 참조 11건·drift-audit 스캔 공백·AGENTS 팀표 v2 불일치 등 보완 적용, drift audit PASS. 개편+보완 커밋 `90858b4`(대표님 승인) · 라이브 cron(crypto-daily-retro) 소스도 승인받아 PHASE/CHECKLIST/PLAN 체계로 교체 완료 | [점검 결과](../pipeline/results/session_20260719_docstack_overhaul_audit.md) |
 | 대표님 지시 수행 여부를 한 장에서 확인 | ✅ | 이 체크리스트 생성, 각 항목에 상세·증거 링크 연결 | 이 파일 |
+| 문서 최신화+codex 전체 독립검수+보완 업그레이드 → 무결 판정 시 봇 재점화 (07-20 밤) | 🟡 | 밤샘 캠페인 진행 중 — A 문서 stale 전수조사·B codex 크리티컬 검수 병렬 가동. 무결 판정 전 재점화 금지 | [캠페인 로그](../pipeline/results/session_20260720_overnight_upgrade_campaign.md) · [건의 2026-07-20-02](../건의사항.md) |
 
 ## 지금 남은 실행 순서
 
@@ -64,7 +65,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 7 | 42j MF6 상황·액션 충돌 매트릭스 | ✅ | a+b [`4598041`](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)(231쌍 전수 잠금·CANCEL_RESTING) + c/d `1bb4e22`(F3-stale·§4.4 정밀화·kill 셀) — 2209 passed·전 채널 S0=0 |
 | 8 | Phase 1 전체 완료 게이트 재검증 | ✅ | 게이트 7항목 전부 통과 — [감사](../pipeline/results/session_20260720_phase1_gate_audit.md) · [M9 완결·통과 판정](../pipeline/results/session_20260720_m9_attribution_phase1_close.md) (2268 passed) |
 | 9 | paper-shadow 수익 게이트 | 🟡 | **V3 단독 가동(cutover 07-20 05:04)** — V2 중단, V3 단독 데이터 누적. 게이트 판정=PF/net-R 누적 후 |
-| 10 | Phase 3 Dashboard·Phase 4 Telegram 관제·Phase 5 V2 정리 | 🔒 | 최소 V3 대시보드 직독·텔레그램 4종은 cutover 동반 완료. 전용 제품 표면 + V2 코드 정리 cutover=대표님 승인 후 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
+| 10 | Phase 3 Dashboard·Phase 4 Telegram 관제·Phase 5 V2 정리 | 🟡 | 최소 V3 대시보드 직독·텔레그램 4종은 cutover 동반 완료. V2 코드 정리는 `5dbc104`로 선집행. 전용 제품 표면은 대표님 승인 후 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 
 ## 갱신 규칙
 

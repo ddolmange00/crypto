@@ -117,7 +117,7 @@
 - account/order/cancel/leverage/margin/listen-key, API key, HMAC, signed/private endpoint와
   testnet/demo execution adapter는 추가하거나 fallback으로 두지 않는다.
 - mainnet 공개 market-data GET/WS는 허용된 입력이며 주문 누수로 오판하지 않는다.
-- V3 구현 경로는 `00_auto_trade/src/auto_trade/`; V2 `trade/`·`bot_app/`는 cutover 전 무손상이다.
+- V3 구현 경로는 `00_auto_trade/src/auto_trade/`; V2 `trade/`·`bot_app/`는 커밋 `5dbc104`(2026-07-20)로 purge됐다(역사 설계 문서 `flow_V2/`만 보존).
 - kill switch, approved-symbol, risk/protection, no-lookahead 불변식을 우회하지 않는다.
 
 ## ④ 산출 계약 (ROLE_OUTPUT_CONTRACT)

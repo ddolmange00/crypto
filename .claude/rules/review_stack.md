@@ -1,6 +1,7 @@
 # 독립 검수 스택 — Review SSOT (CRYPTO_PROJECT)
 
-> 메인 루프 + 모든 서브에이전트 공통. 이 프로젝트는 **실거래 완전 차단(testnet/binance_virtual·paper 전용)** — CLAUDE.md §2 정책 불가침.
+> 메인 루프 + 모든 서브에이전트 공통. 이 프로젝트는 **실거래 완전 차단(paper 섀도우 @ mainnet 공개데이터 단일 — binance_virtual/testnet 은퇴)** — CLAUDE.md §2 정책 불가침.
+> V3 라이브 코드 = `00_auto_trade/src/auto_trade/**` 단일 트리. 실행 = `python3 -m auto_trade.app run`. 아래 review_priority 경로는 이 트리 기준이다.
 > 구 `codex_delegation.md`(Codex/GPT-5.5 운영론)는 2026-07-02 제거 — 부활 시 git 이력에서 복원.
 
 ## 1. 현행 검수 스택 (4채널)
@@ -20,15 +21,15 @@
 ## 2. review_priority 영역 (검수 우선 적용 — 완료차단 아님)
 
 ```yaml
-review_priority:
-  order_execution: true        # engine/execute/execution/executor.py, binance_virtual.py
-  risk_engine: true            # engine/risk/risk/risk_engine.py
-  position_sizing: true        # kelly_sizing, gate execute size_mult, qty 산출
-  liquidation_logic: true      # position_monitor 청산/관리 액션
-  stop_loss_logic: true        # SL 산출·persona·stop_floor·sl_basis
-  portfolio_allocation: true   # correlation_guard, duplicate_guard, heat, concurrent cap
-  broker_adapter: true         # binance_virtual / paper broker (실거래 누수 1순위)
-  gate_policy: true            # fee_edge/seq/alt 게이트
+review_priority:                # 경로 = 00_auto_trade/src/auto_trade/ 기준
+  order_execution: true        # app/entry_execution.py, app/exit_execution.py, execute/lifecycle.py
+  risk_engine: true            # risk/engine.py (evaluate_entry_intent)
+  position_sizing: true        # risk/sizing.py, risk/edge_policy.py(edge_sizing size_mult), qty 산출
+  liquidation_logic: true      # manage/service.py·manage/lifecycle.py 청산/관리 액션, risk/liquidation.py
+  stop_loss_logic: true        # manage/stops.py (enforce_no_retreat·apply_stop_update)
+  portfolio_allocation: true   # risk/heat.py, risk/portfolio_reducer.py, concurrent cap
+  broker_adapter: true         # execute/shadow.py (paper 섀도우 브로커 — 실거래 누수 1순위)
+  gate_policy: true            # risk/edge_policy.py (edge gate)
   learning_loop: true          # 최중검수 — 아래 §5 참조
 review_optional: [report_ui, dashboard, telegram_message, logging, metrics, docs, env_example]
 ```
@@ -61,14 +62,14 @@ severity:
 
 검수 채널(특히 로컬 7b)은 환각·오탐이 많다. 모든 finding 을 3분류하고 **근거 1줄**씩 남긴다:
 
-- **accepted** — 실코드로 진짜 확인 → 수정 대상 (예: "SL 부호 버그 executor.py:412 실확인")
+- **accepted** — 실코드로 진짜 확인 → 수정 대상 (예: "SL 부호 버그 manage/stops.py:52 실확인")
 - **rejected** — 환각/오탐 → 기각 (예: "공식 틀렸다 주장 → 실코드 0-A 표준식과 일치")
-- **uncertain** — 코드상 모호 → testnet/데이터 검증 필요. defer 하되 세션결과에 남겨 추적 유지.
+- **uncertain** — 코드상 모호 → paper 섀도우/데이터 검증 필요. defer 하되 세션결과에 남겨 추적 유지.
 
 ## 5. Learning Loop 변경 = 최중검수
 
 학습 루프는 주문보다 위험하다: 학습 오류 → 파라미터 오염 → **모든 엔진 오염**. 학습 lookahead = S0.
-대상: `data_rollup`·`shadow_runner`·`engine_profile`(attribution/conviction)·`self_evolution`·`engine_params`·suppression·경험 체인(decision_id/sl_basis/response_log).
+대상(경로 = `00_auto_trade/src/auto_trade/`): `learn/ledger.py`(durable 결정 저널 learning.sqlite3)·`learn/attribution.py`·`learn/calibration.py`·`learn/point_in_time.py`(PIT/no-lookahead)·`learn/effective_n.py`·`learn/acceptance.py`·`learn/trials.py`·`manage/conviction.py`·`infra/decision_journal.py`·경험 체인(decision_id/sl_basis).
 → `/deep-review learning-loop` + `/indie-review --focus learning-loop` 둘 다, 0-A 가장 엄격 적용(엔진 코드 안 읽고 key_conditions/conviction 직관 추정 금지 — 2026-05-30 실사고).
 
 ## 6. 서브에이전트 불변 규칙

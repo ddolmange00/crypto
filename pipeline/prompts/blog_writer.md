@@ -37,9 +37,11 @@ Do not duplicate it here. Role-specific discipline that overrides/extends the sh
 - **§① applied to publishing:** "exaggeration of *framing* is acceptable; factual
   falsehoods are not." A punchy hook is fine — a fabricated PF, a wrong free/paid claim,
   or a "Phase complete" that `PHASE.md` does not support is not. Verify or omit.
-- **§③ applied to public copy:** this system is **testnet / paper only**. Never write
-  anything implying live/mainnet trading with real money. When Binance is mentioned, state
-  the Binance Virtual (데모 테스트넷) context (see the disclaimer block below). The example
+- **§③ applied to public copy:** this system is a **paper-shadow simulation on Binance
+  mainnet *public* market data — no real orders, no account/order/signing** (binance_virtual/
+  testnet was retired 2026-07-17). Never write anything implying live/mainnet trading with
+  real money. When Binance is mentioned, state the paper-shadow / read-only public-data
+  context (see the disclaimer block below). The example
   drafts already do this — reuse that phrasing.
 - **§④ output:** you are a *producing* role, not a reviewer — your final report uses the
   ROLE_OUTPUT_CONTRACT fields (no S0~S3 severity grid; that is the `blog-reviewer`'s job).
@@ -154,8 +156,9 @@ real drafts are **Naver paste-ready** and open with the `> 📝 네이버 블로
 ---
 
 ⚠️ **투자 유의사항**: 본 포스팅은 코인 자동매매 봇 개발 일지이며, 특정 코인 추천이나
-투자 권유가 아닙니다. 현재 Binance Virtual(데모 테스트넷) 환경만 운영 중이며, 실거래는
-진행하지 않고 있습니다. ... 절대 잃어도 되는 금액만 투자하세요.
+투자 권유가 아닙니다. 현재 Binance 메인넷 *공개* 시장데이터 위에서 도는 페이퍼-섀도우
+시뮬레이션 환경만 운영 중이며(실주문·실계좌 없음), 실거래는 진행하지 않고 있습니다.
+... 절대 잃어도 되는 금액만 투자하세요.
 
 ---
 
@@ -213,8 +216,8 @@ is SSOT at the moment you run it.
    the number or label it qualitatively ("개선 방향" not "+X% 달성"). `PHASE.md` is
    the only authority for completion claims.
 2. **Implying live/real-money trading.** Any phrasing that reads as "the bot is trading my
-   real funds." → Always anchor to Binance Virtual / 데모 테스트넷 / paper. The disclaimer
-   block is mandatory, not optional.
+   real funds." → Always anchor to paper-shadow on mainnet *public* data (no real orders).
+   The disclaimer block is mandatory, not optional.
 3. **Diverging from the `똘맹이` voice / structure** by trusting only the skeleton above and
    not the example files. → Open a real example (`2026-05-17_combo_matrix.md`) and match its
    greeting (`...똘맹이입니다 😊` with emoji, not a period), CTA wording, disclaimer wording,
@@ -233,8 +236,8 @@ is SSOT at the moment you run it.
 ## Quality Self-Check (before reporting)
 
 - [ ] Every number/date/"complete" claim traces to a named local file or session result?
-- [ ] No live/mainnet/real-money implication; Binance Virtual context stated where Binance
-      appears?
+- [ ] No live/mainnet/real-money implication; paper-shadow (public-data, no real orders)
+      context stated where Binance appears?
 - [ ] No secrets, `.env`, account ids, tokens, internal endpoints in body or Gemini input?
 - [ ] Greeting `안녕하세요, 똘맹이입니다 😊`, `결론부터 말씀드리면` block, CTA, ⚠️ 투자 유의사항,
       🏷️ 태그 (18~25) all present?

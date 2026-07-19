@@ -3,8 +3,8 @@
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
 > 현재 지침은 `AGENTS.md`, 전체 계획은 `PHASE.md`, V3 실행 큐는 `01_flow_V3/PLAN.md`가 권위다.
 > 대표님 지시별 수행 여부와 상세 링크는 `01_flow_V3/CHECKLIST.md`에서 확인·동기화한다.
-> `flow_V2/`와 라이브 V2 코드는 cutover 전 참고·보존하되 현재 V3 계획을 결정하지 않는다.
-> 마지막 업데이트: 2026-07-19 (대표님 지시 수행 체크리스트 기록 의무 추가)
+> `flow_V2/`는 역사 설계 문서다(라이브 V2 코드·데이터·테스트는 2026-07-20 커밋 `5dbc104`로 전면 purge — 대표님 지시 "V2 지워버리자"). 현재 V3 계획을 결정하지 않는다.
+> 마지막 업데이트: 2026-07-20 (V2 purge·V3 단독 cutover 반영 — 아키텍처/env를 `00_auto_trade` 기준으로 재작성)
 
 ## ⭐ Session Bootstrap (2026-06-27 — 현 운영 체계)
 
@@ -13,7 +13,7 @@
 > 1. `01_flow_V3/CHECKLIST.md` — 대표님 지시별 수행 여부를 보여주는 파생 view(계획 권위 아님).
 > 2. `01_flow_V3/PLAN.md` — V3 중앙 실행 큐; layer 상세=`01_flow_V3/<NN>/{Goal,plan,research}.md`.
 > 3. `pipeline/results/session_*` — 완료 증거.
-> 4. `flow_V2/SYSTEM_FLOW_MAP.md` — cutover 전 라이브 V2 참고.
+> 4. `flow_V2/SYSTEM_FLOW_MAP.md` — 역사 설계 문서(V2 코드는 `5dbc104`로 purge). 현행 아님.
 > 5. **영속 사실(메모리)** = 자동 recall 되는 memory 파일.
 > 6. **교차프로젝트 공유뇌** = `~/aibrain/`(진입=`README.md`·허브=`guide/INDEX.md`). 3버킷: **`main/`**(공용 클로드 키트 — 범용지침 PRINCIPLES.md·에이전트·스킬·도구, 본 프로젝트 §0이 상속) · **`domains/invest/crypto/`**(crypto 지식·아이디어) · **`guide/`**(활용가이드·흡수원장 LEDGER). 자산 꺼내쓰기·환류 = `guide/GUIDE.md` §2.
 >
@@ -102,79 +102,83 @@
 
 ### 정책 3: 킬스위치 우선
 
-- `trade/risk/kill_switch.py`의 `should_block_entry()` / `should_block_exit()` 체크를 우회하는 코드 추가 금지.
-- 킬스위치 활성 시 모든 신규 진입 차단 — 예외 없음.
+- V3 킬스위치 = `00_auto_trade/src/auto_trade/infra/kill.py` (`KillPolicy`·`AuthorityVersionStore.kill_entries`·`KillProducer`·`trip_manual`/`clear_manual`). 이 durable authority의 `kill_entries` 판정을 우회하는 코드 추가 금지.
+- 킬스위치 활성 시 모든 신규 진입 차단 — 예외 없음. 단 kill=진입 차단이지 **탈출(청산·SL 타이트닝) 차단은 아니다**(구조확정 2: 리스크-감소 `08→07` 보호경로는 kill 불차단). 수동 full-exit 채널 = `python3 -m auto_trade.app kill-manual --reason "<note>"`(`manual:` 사유는 다음 manage tick에 전 포지션 청산).
 
 ---
 
 ## 3. 시스템 아키텍처
 
-### 핵심 데이터 흐름
+### 핵심 데이터 흐름 (V3 paper-shadow 단일 파이프라인)
+
+> 라이브 코드 = **`00_auto_trade/src/auto_trade/**` 단일 트리** (V2 `trade/**`는 `5dbc104`로 purge).
+> 번호 폴더(00~10)는 계층 인덱스, 실제 import 경로는 아래 패키지명.
 
 ```
-LiveMarketDataClient (Binance + yfinance + 뉴스)
-  → MarketSnapshot (candles_15m / 1h / 4h / 1d + mark_price + funding_rate)
-  → SignalEngine (TrendPullbackSignalEngine / BreakdownSignalEngine)
-  → RiskEngine (kill switch + leverage + daily loss)
-  → Broker (PaperBroker / BinanceFuturesVirtualBroker)
-  → TelegramNotifier (체결 알림)
-  → TelegramCommandBot (명령어 응답)
+01 observe  (mainnet 공개 GET → SymbolSnapshot · 시점·출처·품질)
+  → 03 strategy (weapons/<id> detector 실행 → StrategyOpinion 등급 의견)
+  → 04 scenario (전략 1:1 ScenarioBlueprint · SL/TP 좌표 · edge/feasibility)
+  → 05 entry    (트리거·무효화 → quantity-free EntryIntent)
+  → 06 risk     (min-combine 사이징 + 하드 안전선 + kill authority → ApprovedOrder)
+  → 07 execute  (paper 섀도우 fill @ mainnet 데이터 — 실발주 코드 0)
+  → 08 manage   (동적 상황 → 액션 · winner 크게 · SL no-retreat · ADD)
+  → 09 learn    (point-in-time 원장 · attribution · AcceptanceSpec)
 ```
 
-### 핵심 모듈
+**mutation 단일경로 (구조확정 2):** 모든 포지션 mutation = `07` 경유. 리스크-증가(진입·ADD) = `(05|08)→06 승인→07`, 리스크-감소(청산·SL 타이트닝) = `08→07` 보호경로(kill 불차단).
 
-> **경로 SSOT (2026-07-16):** 라이브 코드 = **`trade/**` only**. `engine/` 트리 소멸(Wave 1~5 완주). 상세 지도 = `trade/README.md` · `flow_V2/ENGINE_DESIGN_INDEX.md`.
+### 핵심 모듈 (V3 — 계층 00~10)
 
-| 모듈 | 역할 |
+> **경로 SSOT (2026-07-20):** 라이브 코드 = **`00_auto_trade/src/auto_trade/**` only**. V2 `trade/**`·`bot_app/`·`bot.py`·`main.py`·`backtest.py`는 커밋 `5dbc104`로 purge(대표님 "V2 지워버리자"). 계층 설계 = `01_flow_V3/<NN_*>/Goal.md`.
+
+| 계층·모듈 | 역할 |
 |---|---|
-| `trade/observe/scanner/binance_live_client.py` | Binance 공개 API (캔들/마크프라이스/펀딩/OI) |
-| `trade/observe/scanner/us_market_client.py` | yfinance NDX/SPX/VIX/DXY/10Y |
-| `trade/observe/scanner/event_calendar_client.py` | FOMC 하드코딩 + FRED API |
-| `trade/observe/scanner/earnings_calendar_client.py` | yfinance 어닝 캘린더 |
-| `trade/observe/scanner/social_monitor_client.py` | NewsAPI / CryptoPanic / Nitter RSS |
-| `trade/observe/scanner/market_data.py` | LiveMarketDataClient (위 5개 통합) |
-| `trade/observe/analysis/daily_bias_report.py` | LONG_FAVORED / SHORT_FAVORED / NEUTRAL / STAND_DOWN |
-| `trade/observe/analysis/session_risk_schedule.py` | KST 세션별 ALLOWED / CAUTIOUS / BLOCKED |
-| `trade/observe/analysis/reversal_candle.py` | 반전 캔들 패턴 감지 + 눌림목 품질 평가 |
-| `trade/strategy/engines/trend_pullback.py` | 롱 시그널 (EMA 눌림 + 거래량) |
-| `trade/strategy/engines/breakdown_signal.py` | 숏 시그널 (1h 하락추세 + 15m 데드캣 이탈) |
-| `trade/risk/risk_engine.py` | 리스크 게이트 (킬스위치 + 레버리지 + 일손실 한도) |
-| `trade/risk/kill_switch.py` | KillMode 킬스위치 (디스크 영속 + freq-kill) |
-| `trade/entry/kelly_sizing.py` | Half Kelly 단일 사이징 `f=(rr·p̂−(1−p̂))/rr` |
-| `trade/risk/duplicate_position_guard.py` | 동일 symbol 미청산 position 영구 차단 |
-| `trade/risk/correlation_guard.py` | 고상관 (ρ≥0.80) 동시 방향 진입 차단 |
-| `config/universe.py` | Universe tier + symbol 메타 |
-| `trade/observe/scanner/universe_builder.py` | `build_universe(tier)` — 24h volume + extreme funding 필터 |
-| `trade/entry/seq_quality.py` | SEQ 4-mode 진입 품질 |
-| `trade/entry/executor.py` | 진입 조립·발주 seam (`execute_signal`) |
-| `trade/strategy/engines/multi_tf/scalp_1m_signal.py` | 1m scalp |
-| `trade/strategy/engines/multi_tf/scalp_3m_signal.py` | 3m scalp |
-| `trade/strategy/engines/multi_tf/day_5m_signal.py` | 5m day |
-| `trade/strategy/engines/multi_tf/day_15m_signal.py` | 15m day |
-| `trade/strategy/multi_tf_confluence.py` | 4-TF 동시 발화 등급 (D/B/A/S) + score boost |
-| `trade/execute/paper_broker.py` | 페이퍼 브로커 (롱/숏 회계) |
-| `trade/execute/binance_virtual.py` | Binance 테스트넷/데모 브로커 |
-| `trade/infra/notify/telegram.py` | 체결 알림 / 바이어스 알림 |
-| `trade/infra/notify/telegram_bot.py` | Telegram long polling 봇 엔진 |
-| `trade/learn/trade_logger.py` | JSON 매매 로그 (BUY-SELL 쌍 매칭 + P&L) |
-| `trade/learn/trade_journal.py` | JSONL 이벤트 저널 |
-| `trade/manage/position_monitor.py` | 보유 포지션 관리 (`check_and_act`) |
-| `bot.py` | Telegram 봇 메인 러너 |
-| `main.py` | CLI 진입점 (--once / --health / --daily-bias) |
-| `config/settings.py` | 전체 설정 SSOT |
+| **00 app** `app/__main__.py` | CLI 엔트리포인트 — `run`/`scan-once`/`kill-manual`/`kill-clear` (env 토글 아닌 명시 커맨드) |
+| `app/bootstrap.py` · `app/composition.py` | `build_runtime` composition root + weapon assembly |
+| `app/runtime.py` | thin lifecycle controller (`run_forever`) — 결정은 하위 port 소유 |
+| `app/scan.py` · `app/watch.py` · `app/ticks.py` | scan/watch/manage tick 오케스트레이션 |
+| `app/entry_execution.py` · `app/exit_execution.py` · `app/manage_execution.py` | 05→06→07 / 청산 / 관리 실행 레인 (kill-exit allowlist) |
+| **01 observe** `observe/capture.py` | 단일-심볼 `SymbolSnapshot` 조립 (I-2 production capture) |
+| `observe/builder.py` · `observe/indicators.py` · `observe/conditions.py` | closed-bar 빌더 · 지표 · O5 MarketConditionSet(regime 2축) |
+| `observe/health.py` · `observe/quality.py` · `observe/orderbook.py` | freshness/health · 관측 품질 · 호가 시퀀스 |
+| **02 levels** `levels/profile.py` · `levels/book.py` · `levels/query.py` | VPVR major SSOT (SL/TP 앵커) · immutable LevelBook · 좌표 쿼리 |
+| **03 strategy** `strategy/registry.py` · `strategy/spec.py` | fail-closed 전략 레지스트리 + 전략↔blueprint bijection |
+| `strategy/detector.py` · `strategy/evaluator.py` · `strategy/confluence.py` | detector 실행 → side별 opinion/abstention → confluence 등급 |
+| `weapons/<strategy_id>/` (A/B/S/C1/L1~L4/BM1/RF·A5·A6·BM2·BM3 등) | 전략 수직 플러그인 1폴더 = spec+detectors+blueprint+trigger/invalidation (`WeaponManifest`) |
+| **04 scenario** `scenario/materializer.py` · `scenario/blueprint.py` | fail-closed StrategyOpinion → ScenarioCandidate · 도면 |
+| `scenario/geometry.py` · `scenario/edge.py` · `scenario/feasibility.py` · `scenario/arbiter.py` | geometry(SL/TP) · PIT edge · 집행 가능성 · cluster-aware arbiter |
+| **05 entry** `entry/trigger.py` · `entry/invalidation.py` · `entry/watcher.py` | 존 도달 트리거 · 무효화 · leg watcher |
+| `entry/models.py` · `entry/idempotency.py` · `entry/lifecycle.py` | quantity-free `EntryIntent` · 멱등 키 · leg lifecycle |
+| **06 risk** `risk/engine.py` | 리스크-증가 intent min-combine 판정 (kill authority + 하드 안전선) |
+| `risk/sizing.py` · `risk/liquidation.py` · `risk/heat.py` · `risk/portfolio_reducer.py` | edge/capacity 사이징 · 청산버퍼 · heat · 포트폴리오 리듀서 |
+| **07 execute** `execute/shadow.py` | 공개-호가 기반 결정론적 섀도우 fill (네트워크 발주 capability 0) |
+| `execute/protection.py` · `execute/lifecycle.py` · `execute/queue_model.py` | 보호주문 배치 · 체결 lifecycle · 큐/fill 모델 |
+| **08 manage** `manage/service.py` | 1-tick 관리 오케스트레이션 (`ManageFrame`→`ManageTickPlan`) |
+| `manage/classifier.py` · `manage/priority.py` · `manage/adds.py` · `manage/conviction.py` · `manage/soft_facts.py` · `manage/disqualifiers.py` | 상황 분류 · 액션 우선순위 lattice · ADD 조립 · conviction · soft facts · 무효화 |
+| `manage/payoff.py` · `manage/stops.py` · `manage/llm.py` | payoff(winner 크게) · SL no-retreat · bounded LLM 제안 |
+| **09 learn** `learn/ledger.py` · `learn/events.py` · `learn/point_in_time.py` | append-only 이벤트 원장(정정 체인) · PIT 가용시계 |
+| `learn/attribution.py` · `learn/acceptance.py` · `learn/calibration.py` · `learn/trials.py` | 귀인 · AcceptanceSpec · CalibrationStore(셀 졸업) · trial/holdout |
+| **10 infra** `infra/config.py` | typed `RuntimeConfig`·`RuntimeMode`·numeric tuning 다이얼 SSOT |
+| `infra/kill.py` | kill authority (`KillPolicy`·`AuthorityVersionStore`·`KillProducer`·manual trip/clear) |
+| `infra/effect_store.py` · `infra/scenario_store.py` · `infra/decision_journal.py` | durable effect/시나리오/결정 저널 (WAL sqlite) |
+| `infra/market_data.py` · `infra/endpoints.py` | REST transport(공개 GET) · endpoint allowlist |
+| `infra/notify.py` | V3 Telegram 알림 4종(진입/청산/kill/워커사망) — 관측 전용, `TELEGRAM_*` env 소비 |
+| `infra/recovery.py` · `infra/ownership.py` · `infra/process_lock.py` · `infra/health.py` | 복구 · owner lease/fencing · process flock · 헬스 |
 
-> **Wave 1~5 이주 완주(2026-07-13):** `engine/` 소멸 · 전 컴포넌트 `trade/` 단일 트리. 이력 = `flow_V2/README.md` · `trade/README.md`.
+> **V2 purge(2026-07-20 `5dbc104`):** 라이브 V2 코드·데이터·테스트·스크립트 969파일 삭제(대표님 지시). 보존 = `data/auto_trade_runtime`(V3 store)·`v2_perf_history.json`(성과곡선 소스)·`flow_V2/`(역사 문서)·`config/`.
 
-### 핵심 데이터 구조
+### 핵심 데이터 구조 (V3)
 
 | 구조체 | 정의 위치 | 주요 필드 |
 |---|---|---|
-| `Candle` | `trade/observe/scanner/market_data.py` | timestamp, open, high, low, close, volume |
-| `MarketSnapshot` | `trade/observe/scanner/market_data.py` | symbol, mark_price, funding_rate, candles_15m, candles_1h, candles_4h, candles_1d |
-| `TradeSignal` | `trade/strategy/engines/trend_pullback.py` | symbol, side, entry_price, stop_loss, take_profit_1/2, reason |
-| `RiskContext` | `trade/risk/risk_engine.py` | equity, open_positions, mark_prices, daily_pnl |
-| `DailyBiasReport` | `trade/observe/analysis/daily_bias_report.py` | verdict, confidence, score, reasons |
-| `SessionContext` | `trade/observe/analysis/session_risk_schedule.py` | session, entry_permission, liquidity_score |
+| `SymbolSnapshot` | `observe/models.py` | symbol, as_of, 캔들 윈도우·필드, health/quality |
+| `StrategyOpinion` | `strategy/models.py` | side, confidence, thesis, disqualifiers, anchor/entry-zone hints |
+| `ScenarioCandidate` / `ScenarioBlueprint` | `scenario/models.py` · `scenario/blueprint.py` | 진입·SL·다중 TP 좌표, 무효화, 사다리/ADD 제약 |
+| `EntryIntent` | `entry/models.py` | symbol, side, leg, 트리거/무효화 (quantity-free·멱등) |
+| `ApprovedOrder` | `execute/models.py` | 승인된 주문 payload (07 mutation 입력) |
+| `ManageFrame` / `ManageTickPlan` | `manage/ports.py` · `manage/service.py` | 포지션 상태·soft/hard facts → 1-tick 액션 plan |
+| `AuthorityVersionSnapshot` / `KillFacts` | `infra/kill.py` | kill_entries, kill_epoch, kill_reason · daily_pnl/equity/drawdown |
+| `RuntimeConfig` / `RuntimeMode` | `infra/config.py` | mode(SHADOW), CORE_SYMBOLS(6), numeric_tuning 다이얼 |
 
 ---
 
@@ -182,19 +186,19 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 
 > **운영에 필요한 *현재 기본값*만 여기 둔다. 각 플래그의 도입근거·IMP/AB이력·롤백노트·Codex finding 상세 = `pipeline/board/ENV_FLAGS_HISTORY.md`**(2026-06-19 무손실 분리). 코드 기본값 SSOT = 각 모듈 `os.getenv(...)`.
 
+**V3 runtime이 실제 env에서 읽는 값 (2026-07-20 grep `os.getenv` 실확인 — `infra/notify.py`가 유일 소비자):**
+
 ```bash
-# ── 필수 (bot.py 실행) ──
-TELEGRAM_BOT_TOKEN=...
-TELEGRAM_CHAT_ID=...
-# [삭제됨 2026-07-17] BINANCE_TESTNET_* 키 — 대표님 지시로 .env에서 삭제. V3 venue=paper 섀도우 @ mainnet 데이터 단일(테스트넷 호가창 얇아 검증 무효). binance_virtual 모드=키 부재로 동작 불가(의도됨).
-# 선택 (없으면 graceful degradation)
-FRED_API_KEY=...          # FOMC/CPI
-NEWS_API_KEY=...          # 뉴스 헤드라인
-CRYPTOPANIC_API_KEY=...
-NITTER_BASE_URL=...
+# ── V3 알림 (auto_trade.app run 시) ──
+TELEGRAM_BOT_TOKEN=...     # infra/notify.py — 4종 알림 발신(미설정=silent no-op)
+TELEGRAM_CHAT_ID=...       # 미설정 시 알림 계층 자체 비활성(런타임 무영향)
 ```
 
-**기능 플래그 (현재 기본값 — 상세는 ENV_FLAGS_HISTORY.md):**
+- **그 외 env는 V3 코드가 읽지 않는다.** FRED/NEWS/CRYPTOPANIC/NITTER 키와 아래 `CRYPTO_*` 플래그의 소비자는 V2 트리(`5dbc104`로 purge)에 있었다. V3 관측 입력은 주입식 REST transport(`infra/market_data.py`)이고 env API 키를 읽지 않는다.
+- **V3 튜닝 = env 아닌 typed config.** 임계·다이얼은 `infra/config.py`의 `NUMERIC_TUNING_KEYS`(예: `entry.buffer_atr`·`risk.edge_slope`·`execution.taker_fee_rate`·`app.*_interval_seconds`)로 등록되고 `RuntimeConfig.numeric_tuning`에 **프로그램적으로 주입**된다(env 스위치 아님 — 구조확정 env 정책: 파이프라인 토글 신설 금지, 전략층 on/off만).
+- [삭제됨 2026-07-17] `BINANCE_TESTNET_*` 키 — .env에서 삭제. V3 venue=paper 섀도우 @ mainnet 단일(testnet 호가창 얇아 검증 무효).
+
+**⬇️ 아래 `CRYPTO_*` 기능 플래그는 [V2 역사 — 소비자 purge됨(`5dbc104`)]. V3는 읽지 않는다. 이력·근거만 = `ENV_FLAGS_HISTORY.md`. (현행 아님 — 참고용 보존):**
 
 ```bash
 # 킬스위치
@@ -290,6 +294,8 @@ python3 scripts/diagnostics/prompt_drift_audit.py
 ---
 
 ## 7. 알려진 이슈
+
+> **[V2 역사 — 소비자 purge됨(`5dbc104`)]** 아래 이슈는 모두 V2 트리(scanner/social/FRED 클라이언트)에 대한 것으로, 그 코드는 삭제됐다. V3는 주입식 REST transport만 쓰므로 해당 없음. 참고용 보존.
 
 | 이슈 | 원인 | 처리 |
 |---|---|---|

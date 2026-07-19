@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 
 > **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 층 인덱스, 생산 import는 유효한 Python 패키지명 사용)
 > **층별 목표:** `01_flow_V3/<NN_*>/Goal.md`
-> **라이브(당분간):** `trade/` · `bot_app/` · `flow_V2/` — cutover 전 삭제·대체 금지
+> **V2:** 라이브 코드(`trade/`·`bot_app/`)는 `5dbc104`로 purge(2026-07-20 대표님 지시). `flow_V2/`만 역사 문서로 보존.
 > **체크:** `[ ]` 미착수 · `[~]` 진행중 · `[x]` 완료(증거 있을 때만) · `[-]` 보류
 > **대표님 지시 수행판:** [`CHECKLIST.md`](CHECKLIST.md) — 한 줄 판정에서 이 문서·layer plan·증거로 이동
 > **2026-07-16 변경:** 구 `05_fire` → `**05_entry` 합침**, 이후 번호 한 칸씩 당김 (최종 **00~10**).
@@ -48,7 +48,7 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 - **단일 파이프라인:** I-1~I-5와 run_forever 조립, crash/fault smoke 완료.
 - **관리 심화:** 42a~42h·42i(a~h)·42j(a~d) 완결 — 슬라이스 42 전체(`1bb4e22`, 2209). 상세 커밋·테스트는 §2 표와 session result가 소유한다.
 - **학습 귀인:** M9-a/b/c 완결(durable 결정 저널·09 원장·attribution/replay — `87d3df6`, grok 최중검수 S0 lookahead=0).
-- **Phase 1 완료·cutover:** Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20) → 같은 날 05:04 V3 단독 운영 cutover(대표님 지시, V2 봇 중단·코드 보존). 현재 `tests/auto_trade` 2343 passed.
+- **Phase 1 완료·cutover:** Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20) → 같은 날 05:04 V3 단독 운영 cutover(대표님 지시, V2 봇 중단). 이후 대표님 지시로 V2 코드가 `5dbc104`로 전면 purge됨. 현재 `tests/auto_trade` 2343 passed.
 
 ### 4. 뭐부터 하나 (작업 순서 — 2026-07-20 갱신)
 
@@ -145,7 +145,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 
 - **Goal = "다 됐을 때 시스템이 무엇인가"** — 입출력·경계·불변·완성조건 + **이 층이 수익 4레버(빈도·payoff·승률·비용) 중 무엇을 움직이나**.
 - **Plan = Goal을 체크리스트·순서로 쪼갠 것** — Goal과 충돌 시 Goal 우선 개정.
-- **코드 = Plan 슬라이스 단위** — 라이브 `trade/`·`bot_app`·`flow_V2`는 참고·이관 부품. cutover 전 삭제 금지. 성능 방향 변경은 전체 파이프라인과 shadow 체결 모델이 닫힌 뒤 AcceptanceSpec으로만 한다.
+- **코드 = Plan 슬라이스 단위** — 라이브 V2(`trade/`·`bot_app/`)는 `5dbc104`로 purge됨(이관 완료). 성능 방향 변경은 전체 파이프라인과 shadow 체결 모델이 닫힌 뒤 AcceptanceSpec으로만 한다.
 - 순서 감각: 형태 확정(전 층 Goal) → **골격 마찰 제거(01·03 신호 파이프)** → 중심(04·03) → 벽(06·07) → 진입(05) → 관리 심화(08) → app 조립.
 
 ### 층별 Goal 최종형태 상태

@@ -44,12 +44,10 @@
 
 | Path | Treatment |
 |---|---|
-| `main.py` | CLI smoke/health entrypoint. Actual parser currently has `--health`, `--once`, `--no-execute`, `--live-data`, and `--daily-bias`; no `--mode` flags. |
-| `bot.py` | Long-running bot/runtime loop. |
-| `backtest.py` | Backtest entrypoint. |
-| `config/**` | Settings, profiles, universe, and trading-mode config. Do not edit `.env` values from here. |
-| `00_auto_trade/src/auto_trade/**` | V3 production package and app composition. |
-| `trade/**`, `bot_app/**` | Live V2 reference preserved until explicit cutover. |
+| `00_auto_trade/src/auto_trade/**` | **V3 production package and app composition (라이브 SSOT).** CLI = `python3 -m auto_trade.app run --data-dir data/auto_trade_runtime` (commands: `run`/`scan-once`/`kill-manual`/`kill-clear`). |
+| `config/**` | Settings and config retained after V2 purge. Do not edit `.env` values from here. |
+| `~~main.py~~`, `~~bot.py~~`, `~~backtest.py~~` | **삭제됨** — V2 루트 엔트리포인트, 커밋 `5dbc104`(2026-07-20)로 purge. V3 엔트리 = `auto_trade.app`. |
+| `~~trade/**~~`, `~~bot_app/**~~` | **삭제됨** — V2 라이브 트리, `5dbc104`로 purge(대표님 "V2 지워버리자"). 역사 문서만 `flow_V2/`. |
 | `scripts/**` | Operational and research scripts. Inspect script behavior before treating a script as production. |
 | `scripts/markdown_to_notion_blocks.py` | Converts reviewed blog Markdown drafts into Notion block JSON plans before publishing. |
 | `scripts/diagnostics/prompt_drift_audit.py` | Audits active agent, prompt, and orchestrator files for stale prompt patterns. |

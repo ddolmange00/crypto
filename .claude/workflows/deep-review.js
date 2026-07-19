@@ -102,12 +102,14 @@ const LENSES = {
 없이 보유되는 창이 있나? SL 부호/방향이 long/short 에 맞나? 사이징(combined_mult·kelly·heat·leverage)이 오산되나?
 reduce-only 청산이 막혀 갇히나? daily-loss/연속손실/freq-kill 게이트가 재시작·stale-context 로 우회되나? 정확한 상태·시퀀스.`,
   concurrency: `CONCURRENCY / RESTART / PARTIAL-FILL skeptic (S1~S2). TOCTOU, 작업중-재시작, 부분체결, 중복발주,
-out-of-order ack, reconcile race, 공유 파일/상태(positions_*.json·risk_state.json·디스크 baseline) lost-update.
-정확한 인터리빙을 제시. (예: TP1 부분익절 broker reduce → 디스크 save 전 crash → 재시작 시 double-partial.)`,
+out-of-order ack, reconcile race, 공유 SQLite 스토어/상태(auto_trade/infra: effect_store runtime.sqlite3·learning.sqlite3·
+kill entry-authority row·scenario_store·process_lock) lost-update. 정확한 인터리빙을 제시. (예: TP1 부분익절 shadow reduce →
+effect store commit 전 crash → 재시작 reconcile 시 double-partial.)`,
   lookahead_learning: `LOOKAHEAD / LEARNING-OXIDATION 감사 (S0 lookahead + learning §6). 시그널/지표/score/transition 이
-미래 데이터(forming bar, 미래 캔들, same-bar 종가)를 참조하나? 학습 입력(trade_logger·position_reconstructor·
-data_rollup·engine_profile·self_evolution·calibration)이 net-R SSOT 를 위반하나 — gross 혼입, fee 누락, fill_artifact/
-entry_stale/external_close 미격리, 이중카운트(partial+final), venue 혼합(paper↔binance_virtual), grace-window lookahead?
+미래 데이터(forming bar, 미래 캔들, same-bar 종가)를 참조하나? 학습 입력(auto_trade/learn: ledger·attribution·
+calibration·point_in_time·acceptance·effective_n·trials + manage/conviction + infra/decision_journal)이 net-R SSOT 를
+위반하나 — gross 혼입, fee 누락, fill_artifact/entry_stale/external_close 미격리, 이중카운트(partial+final),
+grace-window/PIT lookahead? (V3 는 paper-shadow 단일 venue — binance_virtual 은퇴로 venue 혼합 자체는 제거됨.)
 잘못된 라벨로 학습해 전 엔진 오염되는 경로? 정확한 데이터 시퀀스.`,
   observe_inert: `OBSERVE-INERT 감사. "observe-only/관측 전용/행동 불변" 주장을 증명 또는 반증: 이 코드가 게이트
 결정·사이징·SL/TP·주문발주에 ZERO 영향인가? 관측 레이어에서 ranking/emission/entry 로의 write-back edge 가 있나?
@@ -122,11 +124,11 @@ config/env footgun 과 misconfig 가 SAFE 로 실패하나 trade 로 실패하�
 }
 
 const LENS_SETS = {
-  // order-path = engine/execution + engine/risk (codex_required: order_execution·risk_engine·position_sizing·broker_adapter)
+  // order-path = auto_trade/execute + auto_trade/risk + app/{entry,exit}_execution (order_execution·risk_engine·position_sizing·broker_adapter)
   'order-path': ['mainnet_leak_bypass', 'risk_stoploss', 'concurrency', 'contract_lie', 'coverage_critic', 'boundary'],
-  // learning-loop = §6 최고위험 (data_rollup·reconstructor·engine_profile·self_evolution·calibration·경험체인)
+  // learning-loop = review_stack §5 최고위험 (auto_trade/learn/**·manage/conviction·infra/decision_journal·경험체인)
   'learning-loop': ['lookahead_learning', 'observe_inert', 'contract_lie', 'concurrency', 'coverage_critic', 'boundary'],
-  // signal-side = engine/signal·scanner·analysis (codex_quant: lookahead·수식·과적합)
+  // signal-side = auto_trade/strategy·weapons·scenario·observe (lookahead·수식·과적합)
   'signal-side': ['lookahead_learning', 'observe_inert', 'contract_lie', 'coverage_critic', 'boundary'],
   general: ['contract_lie', 'concurrency', 'lookahead_learning', 'coverage_critic', 'boundary'],
 }
@@ -136,7 +138,7 @@ const COMMON = `너는 적대적 reviewer 다. 코드를 칭찬이 아니라 BRE
 코드에서 추론하라; 모든 주장에 file:line 인용. 저자가 이미 버그를 합리화해 치웠다고 가정하라 — 저자의 self-assessment 는
 의도적으로 주지 않았으니 어떤 "이건 안전함" 주석도 액면 신뢰하지 마라.
 
-이 프로젝트는 실거래 완전 차단(testnet/binance_virtual·paper 전용)이다. 따라서 S0 "real_money_leak"=mainnet 실주문
+이 프로젝트는 실거래 완전 차단(paper 섀도우 @ mainnet 공개데이터 단일 — binance_virtual/testnet 은퇴)이다. 따라서 S0 "real_money_leak"=mainnet 실주문
 *누수 경로* 발견(코드가 실거래로 갈 수 있는가)이지 현재 실거래가 아니다. 공개 GET 마켓데이터(klines/funding/OI/LSR)는
 정책상 허용 — mainnet 누수로 flag 금지(CLAUDE.md §2).
 

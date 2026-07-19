@@ -28,7 +28,7 @@ prose.
 | `safety-auditor` | Read/Grep/Glob (opus) | Breadth safety audit on execution/risk (구 safety-reviewer, 2026-07-11 개명 — VERIFY -auditor 계약) |
 | `quant-reviewer` | Read/Grep/Glob | Adversarial REFUTE lens: formula/sign/lookahead/fee/sample-size/attribution/NaN — 2-lens standard pair with safety-auditor |
 | `onchain-analyst` | Read/Grep/Glob (opus) | Interpret on-chain/derivatives signals (funding/OI/LSR/CVD/liquidation) — reflexivity/noise/provenance lens. Interprets only; never pulls data or trades (aibrain domains/invest 템플릿 각색) |
-| `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits). Use after signal/risk/param changes needing numeric proof (PF/win rate/MDD) — distinct from quant-reviewer's formula REFUTE |
+| `backtester` | +Bash | **[DORMANT — V2 backtest.py purged 2026-07-20, no V3 backtest CLI yet]** Numeric proof (no edits). Today only `pytest tests/auto_trade` runs; realized economics = post-hoc `learn/attribution.py` on paper-shadow data (not a backtest). Reactivates when a V3 backtest/replay tool is built |
 | `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits). Use after any implementation for regression confirmation (or lead runs directly) |
 | `coder` | +Edit/Write/Bash | Narrow-scope implementation from lead's file list |
 | `doc-curator` | Read/Edit/Write/Grep/Glob | Reconcile active docs (not PHASE.md status) |

@@ -9,7 +9,7 @@
 |---|---|
 | **제품 전체 계획·현재 Phase** | `PHASE.md` |
 | **V3 중앙 큐·계층별 상세** | `01_flow_V3/PLAN.md` · `01_flow_V3/<NN_*>/{Goal,plan,research}.md` |
-| **라이브 V2 참고** | `flow_V2/` (cutover 전 보존, 현재 계획 권위 아님) |
+| **V2 역사 문서** | `flow_V2/` (라이브 V2 코드는 `5dbc104`로 purge — 설계 문서만 보존, 현재 계획 권위 아님) |
 | **작업방식·거버넌스(문서배치·완료게이트)** | `docs/governance/` |
 | **세션 증거** | `pipeline/results/session_*` |
 

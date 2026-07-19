@@ -13,11 +13,33 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# V3 live tree (2026-07-20): the V2 `trade/`/`engine/` trees were purged (commit 5dbc104).
+# Live execution-sensitive code now lives ONLY under 00_auto_trade/src/auto_trade/**.
+V3_TREE = "00_auto_trade/src/auto_trade"
+# Prefixes whose files are execution-sensitive (order/qty/price/risk math). A mainnet
+# *base* host in these paths is an error (only the public-data endpoints.py declaration is
+# allowlisted via _is_allowed_public_market_data_declaration).
+V3_EXECUTION_PREFIXES = (
+    "00_auto_trade/src/auto_trade/execute/",
+    "00_auto_trade/src/auto_trade/risk/",
+)
+# Paths where generic round() on an order value is worth a warning (execution + risk + the
+# LLM management proposal that clamps stops/tps).
+V3_ORDER_VALUE_PREFIXES = V3_EXECUTION_PREFIXES + (
+    "00_auto_trade/src/auto_trade/manage/",
+)
+# LLM proposal surface — verify actions parse through an explicit enum/schema.
+V3_LLM_PREFIXES = ("00_auto_trade/src/auto_trade/manage/",)
+
 DEFAULT_TARGETS = [
+    # config/settings.py is a V2-era config still imported by the V3 app (app/types.py);
+    # kept in scope so the mainnet-leak scan never loses that surface.
     "config/settings.py",
-    "trade/execute/binance_virtual.py",
-    # W5-S9(2026-07-13): ai_native 물리 이주 — 신경로가 정본(구 engine/learn/ai_native 소멸).
-    "trade/learn/ai_native",
+    # Whole V3 live tree: real-money leak scan (mainnet order endpoint / --live flag / bare
+    # mainnet host in strict execution paths). The public market-data base URL in
+    # infra/endpoints.py is the only allowlisted mainnet host.
+    V3_TREE,
 ]
 
 # R0-④ (2026-06-10): orphan env-key lint. Catches the "기록=완료 / 코드=부재" failure
@@ -100,12 +122,10 @@ def _rel(path: Path, root: Path = ROOT) -> str:
 
 
 def _is_strict_execution_path(rel_path: str) -> bool:
-    # W5-S6a(2026-07-12): broker 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
-    return rel_path in {
-        "config/settings.py",
-        "trade/execute/binance_virtual.py",
-        "engine/execute/execution/binance_virtual.py",
-    }
+    # V3 (2026-07-20): strict = the V3 execute/risk trees + the still-imported V2-era config.
+    # A bare mainnet base host in these paths is an error (endpoints.py public-data URL is
+    # separately allowlisted).
+    return rel_path == "config/settings.py" or rel_path.startswith(V3_EXECUTION_PREFIXES)
 
 
 def _is_allowed_public_market_data_declaration(rel_path: str, line: str) -> bool:
@@ -159,7 +179,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith(("engine/execute/execution/", "trade/execute/", "trade/risk/", "engine/learn/ai_native/", "trade/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
+        if rel_path.startswith(V3_ORDER_VALUE_PREFIXES) and ROUND_ORDER_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -170,7 +190,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith(("engine/learn/ai_native/", "trade/learn/ai_native/")) and LLM_FREEFORM_ACTION_RE.search(line):
+        if rel_path.startswith(V3_LLM_PREFIXES) and LLM_FREEFORM_ACTION_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -266,13 +286,23 @@ def format_text(issues: Sequence[Dict[str, object]]) -> str:
     return "\n".join(lines)
 
 
-# 정책3 기계화 (2026-07-02): kill_switch 게이트가 주문/청산 경로에서 배선 해제되면 error.
+# 정책3 기계화 (2026-07-02 · V3 재배선 2026-07-20): kill 게이트가 진입/청산 경로에서 구조적으로
+# 배선 해제되면 error. V3는 durable authority 모델 — KillPolicy/KillProducer가 진입 권한(kill_entries)을
+# 소유하고, run_kill_producers 가 매 tick 적용, 진입은 risk 엔진 + effect_store claim/fill CAS 두 지점에서
+# kill_entries 를 읽어 차단, 청산 axis 는 manual FULL-EXIT(MANUAL_KILL_REASON_PREFIX)로 배선된다.
 # 의미적 약화(예: 무조건 False 반환)는 정적으로 못 잡는다 — review_stack 검수 도메인.
 KILL_SWITCH_GATE_ANCHORS = (
-    ("trade/risk/kill_switch.py", "def should_block_entry"),
-    ("trade/risk/kill_switch.py", "def should_block_exit"),
-    ("trade/risk/risk_engine.py", "should_block_entry"),
-    ("trade/manage/position_monitor.py", "should_block_exit"),
+    # Durable kill policy + producer (owns entry authority) — infra/kill.py.
+    ("00_auto_trade/src/auto_trade/infra/kill.py", "class KillPolicy"),
+    ("00_auto_trade/src/auto_trade/infra/kill.py", "def run_kill_producers"),
+    ("00_auto_trade/src/auto_trade/infra/kill.py", "def trip_manual"),
+    # Producers applied every kill tick.
+    ("00_auto_trade/src/auto_trade/app/ticks.py", "run_kill_producers"),
+    # Entry gate: risk engine + durable claim/fill CAS both read kill_entries.
+    ("00_auto_trade/src/auto_trade/risk/engine.py", "kill_entries"),
+    ("00_auto_trade/src/auto_trade/infra/effect_store.py", "authority.kill_entries"),
+    # Exit-demand kill axis (manual FULL-EXIT) wired into manage execution.
+    ("00_auto_trade/src/auto_trade/app/manage_execution.py", "MANUAL_KILL_REASON_PREFIX"),
 )
 
 
@@ -297,7 +327,7 @@ def scan_kill_switch_wiring(root: Path = ROOT) -> List[Issue]:
 
 
 def run_self_test() -> int:
-    bad_path = Path("trade/execute/binance_virtual.py")
+    bad_path = Path("00_auto_trade/src/auto_trade/execute/adapter.py")
     bad = (
         'BASE = "https://fapi.binance.com"\n'
         'parser.add_argument("--live")\n'
@@ -346,7 +376,7 @@ def scan_text_line(path: Path, line_no: int, line: str) -> List[Issue]:
                 stripped,
             )
         )
-    if rel_path.startswith(("engine/execute/execution/", "trade/execute/", "trade/risk/", "engine/learn/ai_native/", "trade/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
+    if rel_path.startswith(V3_ORDER_VALUE_PREFIXES) and ROUND_ORDER_RE.search(line):
         issues.append(
             Issue(
                 rel_path,

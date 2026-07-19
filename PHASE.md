@@ -19,12 +19,13 @@ tags: [crypto, phase, roadmap, ssot]
 | Active Phase | **Phase 2 — V3 단독 paper-shadow 검증·수익 게이트 (운영 cutover 07-20 05:04, 대표님 지시)** |
 | Immediate next task | V3 단독 데이터 누적·라이브 관찰 + 일일 다이제스트 등 후속 알림 슬라이스 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
-| V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단·코드 보존 · V2 코드 정리는 Phase 5 |
+| V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
 | Phase update source | 실코드 + `python3 -m pytest` 결과 + `pipeline/results/session_*` |
 
 Phase 1(V3 이론적 완성)은 2026-07-20 완료됐고(§4 게이트 7/7), 같은 날 05:04 대표님 지시로 V3 단독
-운영 cutover가 이뤄졌다(V2 봇 중단·코드 보존). 최신 증거 = 슬라이스 42 전체(a~j) 완결·M9-a/b/c 학습
+운영 cutover가 이뤄졌다(V2 봇 중단). 이후 07-20 대표님 지시로 V2 코드·데이터·테스트가 `5dbc104`로 전면
+purge됐다. 최신 증거 = 슬라이스 42 전체(a~j) 완결·M9-a/b/c 학습
 귀인 완결(`1bb4e22`·`87d3df6`)이고, 현재 `tests/auto_trade` `2343 passed`(2026-07-20 lead 실행)다.
 잔여 계약은 `01_flow_V3/PLAN.md`와 `01_flow_V3/08_manage/plan.md`가 소유한다.
 
@@ -47,8 +48,8 @@ PHASE.md
 - 구현 사실의 최종 권위는 현재 코드와 테스트다. 문서 의도·정적 등록·테스트 전용 배선·실제 runtime
   composition을 구분한다.
 - 완료 증거는 `pipeline/results/session_*`, 과거 원문은 Git 이력에 둔다.
-- `flow_V2/`와 `trade/`는 cutover 전 라이브 V2 참고 근거다. V3 목표·진행 권위로 사용하지 않으며
-  cutover 승인 전 삭제하지 않는다.
+- `flow_V2/`는 역사 설계 문서다. 라이브 V2 코드(`trade/`·`bot_app/`·`bot.py`·`main.py`·`backtest.py`)는
+  2026-07-20 커밋 `5dbc104`로 전면 purge됐다(대표님 지시 "V2 지워버리자"). V3 목표·진행 권위가 아니다.
 
 ## 3. 전체 승격 순서
 
@@ -56,9 +57,9 @@ PHASE.md
 |---|---|---|---|
 | **1** | V3 단일 폐회로의 이론적 완성 | **✅ 완료 (2026-07-20)** | §4 게이트 7/7 · `01_flow_V3/PLAN.md` |
 | **2** | paper-shadow 최종 검증·수익 게이트 | **진행 중** (cutover 07-20 05:04 · 데이터 누적) | 전 계층 완성 뒤 Stage 4 |
-| **3** | V3 정본을 읽는 전용 Dashboard | 대기 · V2 화면은 참고만 | V3 상태/원장 소비자로 재구축 |
-| **4** | Telegram 알림·조회 관제 | 대기 | 주문·kill 해제 권한 없음 |
-| **5** | V3 paper-shadow cutover와 V2 정리 | **잠금** | 대표님 명시 승인 후 |
+| **3** | V3 정본을 읽는 전용 Dashboard | 🟡 최소본 완료 · 전용 표면 대기 | 대시보드가 V3 store(`runtime.sqlite3`) 직독(cutover 동반) · 전용 재구축은 이월 |
+| **4** | Telegram 알림·조회 관제 | 🟡 최소본 완료 · 조회 관제 대기 | V3 알림 4종(진입/청산/kill/워커사망) 배선 완료 · 조회 명령 관제는 이월 |
+| **5** | V2 정리 | 🟡 V2 코드 purge 선집행(`5dbc104`) · 잔여 정리는 승인 후 | cutover는 07-20 05:04 완료 · V2 코드 삭제는 대표님 지시로 선집행됨 |
 
 부분 코드나 테스트 존재만으로 Phase를 완료 처리하지 않는다. 완료 게이트와 실제 producer→consumer→runtime
 배선을 모두 확인하고 대표님 승인 조건이 있는 단계는 승인 후에만 승격한다.
@@ -101,9 +102,11 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
 ## 6. Phase 3~5 제품 표면과 cutover
 
 - Dashboard와 Telegram은 V3 원장·상태의 read-only consumer다. 별도 매매 판단이나 주문 경로를 만들지 않는다.
-- cutover는 V3 paper-shadow 진입점으로의 전환이며 mainnet 주문 활성화가 아니다.
-- Phase 5 전에는 `flow_V2/`, `trade/`, `bot_app/`를 삭제·대체하지 않는다.
-- Phase 5에서만 참조 그래프·상태 이관·이중 실행 0을 검증한 뒤 V2를 archive/delete 대상으로 재분류한다.
+- cutover는 V3 paper-shadow 진입점으로의 전환이며 mainnet 주문 활성화가 아니다(07-20 05:04 완료).
+- **V2 코드 정리 선집행(2026-07-20):** cutover 후 대표님 지시("V2 지워버리자")로 `trade/`·`bot_app/`·`bot.py`·
+  `main.py`·`backtest.py`·V2 데이터·테스트가 `5dbc104`로 전면 purge됐다. 보존 = `data/auto_trade_runtime`
+  (V3 store)·`v2_perf_history.json`(성과곡선 소스)·`flow_V2/`(역사 문서). 이중 실행 0은 봇 중단으로 확보.
+- Phase 5 잔여 = purge 후 stale 참조·문서 정리(본 감사 포함).
 
 ## 7. 변경 규칙
 

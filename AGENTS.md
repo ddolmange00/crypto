@@ -16,7 +16,8 @@ Before planning or changing code in a new session:
   `01_flow_V3/CHECKLIST.md` (**대표님 지시별 수행 여부를 보여주는 파생 view; 계획 권위 아님**) →
   `01_flow_V3/PLAN.md` (**V3 횡단 실행 큐·의존성·슬라이스 원장**) → PHASE가 지목한
   `01_flow_V3/<NN_*>/plan.md`와 필요한 `Goal.md`·`research.md` → 최신 관련
-  `pipeline/results/session_*` 증거. `flow_V2/`·`trade/`·`bot_app/`는 cutover 전 라이브 V2 참고 근거이며
+  `pipeline/results/session_*` 증거. `flow_V2/`는 역사 설계 문서다(라이브 V2 코드 `trade/`·`bot_app/`·
+  `bot.py`·`main.py`·`backtest.py`는 2026-07-20 커밋 `5dbc104`로 전면 purge — 대표님 "V2 지워버리자").
   현재 V3 계획 권위가 아니다. 범용 `~/aibrain/main/instructions/PIPELINE.md`의 `flow/<engine>` 표기는 이
   프로젝트에서 `01_flow_V3/<NN_*>`로 매핑한다.
 - **계획 파일 증식 금지:** 새 `pipeline/tasks/*.md`, 별도 master/backlog/campaign plan을 만들지 않는다.
@@ -249,7 +250,7 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
    `01_flow_V3/PLAN.md` 체크박스 · `pipeline/results/`. 밖 새 계획 파일 금지.
 
 ### ★ V3 경로 리다이렉트 (전 채널 필독 — stale 참조 교정)
-V3 재구축 작업 대상 = **`00_auto_trade/src/auto_trade/<layer>/` 코드 · `tests/auto_trade/<layer>/` 테스트 · `01_flow_V3/` 설계.** 기존 에이전트 def·`pipeline/prompts/*`의 `engine/`·`trade/` 경로 참조는 **V2 라이브 기준**(V2 검수 시에만 유효) — V3 작업 시 위 경로로 대체한다. V2 라이브(`trade/`·`bot_app/`)는 cutover까지 무손상.
+V3 작업 대상 = **`00_auto_trade/src/auto_trade/<layer>/` 코드 · `tests/auto_trade/<layer>/` 테스트 · `01_flow_V3/` 설계.** 기존 에이전트 def·`pipeline/prompts/*`의 `engine/`·`trade/` 경로 참조는 **V2 라이브 기준의 역사 문구**로, V2 코드는 `5dbc104`로 purge됐다 — 그 경로는 더 존재하지 않으니 위 V3 경로로 읽는다.
 
 ---
 
@@ -387,7 +388,7 @@ instead of honor-system. They change no runtime/order/risk behavior and roll
 back by removing the block from `.claude/settings.json`.
 
 - **PreToolUse** (`.claude/hooks/pretooluse_safety_gate.py`) — Edit/Write/MultiEdit 시 execution-sensitive
-  Python(`trade/`·`config/`·`scripts/`·`bot.py`·`main.py`)에 mainnet/order endpoint 나 `LIVE/REAL/PROD/
+  Python(`00_auto_trade/`·`config/`·`scripts/`; V2 `trade/`·`bot.py`·`main.py`는 `5dbc104`로 purge)에 mainnet/order endpoint 나 `LIVE/REAL/PROD/
   MAINNET` 실행 플래그 도입을 hard-deny, 하드코딩 시크릿 리터럴 deny, `.env` 쓰기는 명시승인 프롬프트로
   격상. 정규식 SSOT = `scripts/diagnostics/safety_invariant_check.py` 재사용. 코드 자체 `RuntimeError`
   allowlist + review stack 위에 얹힌 positive-match tripwire 이며 내부오류 시 fail-open(정당 작업 비차단).
@@ -409,13 +410,13 @@ back by removing the block from `.claude/settings.json`.
   | 유형 | 지정 위치 |
   |---|---|
   | V3 도메인·앱 로직 .py | `00_auto_trade/src/auto_trade/<layer>/`; 테스트=`tests/auto_trade/<layer>/` |
-  | V2 live 유지보수 .py | `trade/<layer>/`; app/runtime=`bot_app/` (cutover 전 참고·유지) |
+  | ~~V2 live 유지보수 .py~~ | **삭제됨** — V2 트리(`trade/`·`bot_app/`)는 `5dbc104`로 purge. 신규 로직은 V3 경로만 |
   | 운영·분석·진단·시각화 **코드** .py | `scripts/<analysis\|research\|ops\|diagnostics\|llm\|viz>/` |
   | **렌더된 시각화 산출물**(.html·.svg·.png 다이어그램) | `docs/architecture/` + README 표 등록. 같은 주제=기존 파일 **갱신**(신설 X) |
   | 전체 계획 / V3 설계·자료조사 .md | `PHASE.md` / `01_flow_V3/PLAN.md` / `01_flow_V3/<NN_*>/{Goal,plan,research}.md` |
   | 세션 결과 .md | `pipeline/results/session_<날짜>_<주제>.md` + frontmatter |
   | 테스트 | `tests/test_<대상>.py` |
-  Root holds only entrypoints (`main.py`·`bot.py`·`backtest.py`) + config. 위반 전례: 루트 `pipeline_3d.html`(2026-07-03, docs/architecture/로 이관됨).
+  Root holds config + board docs (`PHASE.md` 등); V3 엔트리포인트는 `python3 -m auto_trade.app`(구 루트 `main.py`·`bot.py`·`backtest.py`는 `5dbc104`로 purge). 위반 전례: 루트 `pipeline_3d.html`(2026-07-03, docs/architecture/로 이관됨).
 
 ## Dependency Discipline
 

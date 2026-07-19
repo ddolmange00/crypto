@@ -3,17 +3,20 @@
 > 2026-06-19 CLAUDE.md §4 에서 무손실 분리. 각 플래그의 도입근거·IMP/AB ID·세션날짜·롤백노트·
 > Codex finding 상세를 보관. **현재 기본값 요약은 CLAUDE.md §4**, 코드 SSOT는 각 모듈 `os.getenv`.
 > 원문은 CLAUDE.md 2026-06-19 이전 커밋과 byte-identical(아래).
+> **[V2 역사 — 소비자 purge됨(`5dbc104`, 2026-07-20)]** 아래 env 이력의 소비자 코드(V2 `trade/`·`bot.py` 등)는
+> 전면 삭제됐다. V3 runtime이 실제 읽는 env = `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`뿐(`infra/notify.py`);
+> 튜닝은 `infra/config.py` typed 다이얼. 본 문서는 근거·이력 보존용이며 현행 env 목록이 아니다.
 
 ---
 
 ## 4. 환경변수
 
 ```bash
-# 필수 (bot.py 실행 시)
+# [V2 역사] 필수 (bot.py 실행 시) — bot.py는 5dbc104로 purge
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
 
-# Binance 데모 (binance_virtual 모드)
+# [V2 역사] Binance 데모 (binance_virtual 모드) — 소비자 purge됨
 BINANCE_TESTNET_API_KEY=...
 BINANCE_TESTNET_SECRET_KEY=...
 

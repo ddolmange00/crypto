@@ -13,8 +13,8 @@
 4. 현재 작업의 layer `Goal.md`·`plan.md`·필요한 `research.md`
 5. 관련 코드·테스트·최신 session result
 
-V3 구현 경로는 `00_auto_trade/src/auto_trade/`, 테스트는 `tests/auto_trade/`다. `flow_V2/`, `trade/`,
-`bot_app/`는 cutover 전 라이브 V2 비교 근거이며 현재 V3 계획 권위가 아니다.
+V3 구현 경로는 `00_auto_trade/src/auto_trade/`, 테스트는 `tests/auto_trade/`다. V2 `trade/`·`bot_app/`는
+커밋 `5dbc104`(2026-07-20)로 purge됐고, 역사 설계 문서 `flow_V2/`만 남아 있으며 V3 계획 권위가 아니다.
 
 ## 조사 규율
 

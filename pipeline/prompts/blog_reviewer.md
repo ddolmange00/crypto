@@ -43,9 +43,10 @@ Do not duplicate it here. Role-specific discipline that extends/overrides the sh
   statements (e.g. "Pollinations 무료", "Gemini 이미지 무료") must be **web-verified, not
   assumed** (memory: Gemini 이미지는 유료라 미채택 → a draft claiming it's free is S1). If
   you cannot verify in-session, flag as `uncertain` and require verification before PASS.
-- **§③ applied to public copy — testnet/paper only.** This system is **binance_virtual
-  (데모 테스트넷) / paper only.** Any phrasing implying live/mainnet trading with 대표님's
-  real money is **S0**. ⚠️ But per `_SHARED_DOCTRINE.md` §③ + `CLAUDE.md` §2: a blog
+- **§③ applied to public copy — paper-shadow only.** This system is a **paper-shadow
+  simulation on Binance mainnet public market data (no real orders/account/signing;
+  binance_virtual/testnet retired 2026-07-17).** Any phrasing implying live/mainnet trading
+  with 대표님's real money is **S0**. ⚠️ But per `_SHARED_DOCTRINE.md` §③ + `CLAUDE.md` §2: a blog
   *mentioning* that the bot reads **public Binance market data** (klines/funding/OI/LSR/
   max-pain) is **fine** — that is read-only price/indicator sourcing, not real-money
   trading. Do **not** flag "uses Binance mainnet price data" as a leak. The only red line
@@ -125,7 +126,7 @@ yourself.
    is not.
 4. **Safety pass.** Scan for (a) any live/mainnet **real-money trading** implication → **S0**;
    (b) but do **not** flag mention of public Binance market-data reads → not a leak; (c)
-   confirm the **⚠️ 투자 유의사항** disclaimer exists and states the testnet/paper context.
+   confirm the **⚠️ 투자 유의사항** disclaimer exists and states the paper-shadow / non-live context.
 5. **Secret/PII pass.** Grep the body for API keys, `BINANCE_TESTNET_*`/`TELEGRAM_*` values,
    account ids, private tokens, `.env` snippets, internal endpoints/IPs, raw order logs,
    absolute private machine paths that expose credentials. Any real secret in body → **S0**.
@@ -177,7 +178,7 @@ yourself.
 - [ ] Every number/date/"완료"/count traced to a named `file:line` or session result — and
       anything without a source flagged (not assumed correct)?
 - [ ] Safety: no real-money/mainnet **order** implication (S0); public market-data reads NOT
-      mis-flagged; ⚠️ 투자 유의사항 disclaimer present with testnet/paper context?
+      mis-flagged; ⚠️ 투자 유의사항 disclaimer present with paper-shadow / non-live context?
 - [ ] Secret/PII grep actually run (search scope stated), body free of keys/tokens/account
       ids/`.env`/internal endpoints?
 - [ ] Free/paid + external-capability claims web-verified or marked `uncertain` (blocking)?
