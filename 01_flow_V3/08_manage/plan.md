@@ -250,6 +250,23 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [ ] **상황 전수 발굴 워크스루**: Stage 2에서 전략(무기)별로 "진입→관리→청산 전 경로"를 시나리오 워크스루 — 각 무기 구현 시 그 전략 특유의 상황(예: breakout 재테스트 실패 후 재돌파, sweep 후 재sweep)을 발굴해 lattice/충돌 매트릭스에 추가. **발굴된 신규 상황 = Situation enum 추가**(21 고정 아님) + Goal/plan/research 갱신.
 - [ ] 매 상황 추가 시: 조사(문헌·실전 트레이더 사례) → 대처 설계 → conviction/payoff와 배선 → 테스트. 구조확정 5 준수(대처=binary 조건 기반, 점수 차단 금지).
 
+> **42j 분해 확정 (2026-07-19 지형 조사 — 의존 순, 각각 2렌즈 REFUTE):**
+> 이미 정의·잠금된 쌍 9(BE∩EXH more-protective·REGIME∩TP1 마커 뱅킹·STRUCTURAL∩DISQ suppressed·
+> TIGHTEN+ADD 증강 레인·ADVERSE∩REVERSAL rank·EXH∩TP1·ADD≤P2 생산 억제·NMC 드롭·완화 하한) vs
+> 미정의 12(조사 보고 ②-B 표). resolver 재작성 금지 — 현 체계(priority→risk-rank→알파벳+carve-out)가
+> 매트릭스의 90%.
+> - **42j-a**: feasible co-fire 쌍 전수표 property-test 잠금(불가능 쌍=제외 근거 명기) + load-bearing
+>   알파벳 tie 2쌍(TP1∩BE 잔량 re-arm·LADDER∩PYRAMID 밴드 소유)만 carve-out 확장.
+> - **42j-b**: CANCEL_RESTING 축 — 생산 Situation 1(planned rung 존재∧무효 fact co-fire) +
+>   intent.py 3번째 assembler + 착지=planned-leg 은퇴 durable mutation(물리 주문 취소 아님 —
+>   08 레인에 resting 물리 주문 부재 확인). recovery.py CANCEL_RISK_INCREASING_RESTING 레인과 관계 명시.
+> - **42j-c**: F3-stale 쌍 정제(tighten geometry가 밴드 침범 틱 조립 억제 vs 06 deny backstop 판정)
+>   + add-후-EXHAUSTION(#8 blended peak/giveback 규칙) + partial∩invalidation(#7 — Goal §4.4 불변식
+>   vs P0/P1 즉시 flatten 우선관계 명문화).
+> - **42j-d**: kill 조합 셀(#3 DEBT∩KILL·#4 DEGRADED∩KILL) — 설계 지금, 활성=처분표 승인 후.
+> - EVENT_WINDOW·SECONDARY = 생산자 부재로 범위 밖(정책-only 행 + 후속 포인터). Goal 라벨 괴리
+>   2건(#12 PROTECT_PROFIT·#14 HOLD_RUNNER)은 매트릭스 문서화 시 정합화.
+
 ### MF5 — 06/07 라우팅 신설 (구조확정 2 착지 — 현재 섬)
 - [x] `ManageDecision` 확장 (42f): required_downstream_route(ACTION_ROUTE 전수표+import fail-fast)·proposed_geometry(typed)·idempotency_key(**geometry digest 편입** — fraction 변경이 같은 approval id로 삼켜지는 07 ledger 결함 봉합)·policy_version·lifecycle before/after.
 - [x] `intent.py` 2레인 조립기 (42f): ADD→수량-free ManageIntent(cell_key 필수, 06 edge 교차검증용)→06(42g) / REDUCE→ManagementApproval 보호레인(X5b/X5c, kill 불차단). **레인 4종**: REARM 전용(same-stop 재배치 진행 — no_improvement 삼킴 봉합, no_stop_source=P0 escalation)·TIGHTEN(CAS 깔때기)·**즉시 flatten**(execute 매트릭스에 REDUCE+close_position=True 전량 신설 — 42 설계패스 판정이 X5b "full close=PROTECT" override, FULL_EXIT/EXIT_ONLY가 resting 대기주문으로 치환되던 결함 봉합)·PROTECT_OR_EXIT(stop 소스 유무 결정 분기). BracketSupersede scope(STOP_LEG_ONLY/ALL_PROTECTIVE_LEGS)로 TP 유실·이중 브래킷 타입 봉쇄. DirectiveOutcome(reason 상수)로 silent None 제거. 2렌즈(grok+quant) S1 4·S2 다수 전부 봉합, S0=0.
