@@ -163,28 +163,41 @@ def _stored_with_add_leg(state):
     )
 
 
-def test_planned_add_leg_available_only_in_pre_commitment_states() -> None:
-    # grok S1-1: the ADD rung is available for a FRESH add ONLY in the pre-order states; every
-    # committed state (in-flight, filled, and — fail-closed — every cancel/reject/terminal) blocks a
-    # re-assembly, closing the in-flight and partial-fill-then-cancel double-add windows.
+def test_planned_add_leg_reopens_clean_cancel_and_blocks_inflight(tmp_path) -> None:
+    # batch-2: the 08 rung-consumption SSOT is the DURABLE effect store (a filled ADD order), NOT the
+    # scenario LegRuntime. With NO filled ADD order for this position, a rung is available in every
+    # pre-order state AND after a CANCELLED (the clean-cancel re-open — relaxing the 42i-f fail-CLOSED).
+    # Every in-flight / genuine-terminal 05-lane state still blocks (dormant guard for the future 05
+    # LEG2 wiring); a durably-filled rung is blocked by the effect-store check (tested in the ADD
+    # execution keystone, not here — this fixture has no ADD orders).
     from auto_trade.entry.lifecycle import LegState
 
-    for available in (LegState.WAITING, LegState.APPROACHING, LegState.ARMED):
-        assert ManageExecutionPipeline._planned_add_leg(_stored_with_add_leg(available)) is not None
-    for consumed in (
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)  # empty durable ADD set (no ADD orders)
+
+    for reopen in (
+        LegState.WAITING,
+        LegState.APPROACHING,
+        LegState.ARMED,
+        LegState.CANCELLED,  # clean-cancel re-open (zero-fill, durable set empty)
+    ):
+        assert (
+            pipeline._planned_add_leg(_stored_with_add_leg(reopen), position) is not None
+        )
+    for blocked in (
         LegState.INTENT_EMITTED,
         LegState.APPROVED,
         LegState.SUBMISSION_PENDING,
         LegState.WORKING,
+        LegState.CANCEL_PENDING,
         LegState.PARTIALLY_FILLED,
         LegState.FILLED,
-        LegState.CANCEL_PENDING,
-        LegState.CANCELLED,  # cannot prove zero-fill from state -> fail-closed (no retry here)
         LegState.REJECTED,
         LegState.EXPIRED,
         LegState.INVALIDATED,
     ):
-        assert ManageExecutionPipeline._planned_add_leg(_stored_with_add_leg(consumed)) is None
+        assert pipeline._planned_add_leg(_stored_with_add_leg(blocked), position) is None
 
 
 def test_favorable_r_denominator_stays_original_entry_risk_after_add() -> None:

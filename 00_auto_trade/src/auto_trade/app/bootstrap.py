@@ -211,6 +211,10 @@ def build_runtime(
         payoff_config=PayoffConfig(),
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+        # 08 ADD lane (42i-g): the SAME calibration edge + portfolio reducer the entry lane reads,
+        # so an ADD re-approval sees one edge/portfolio SSOT (no dual source vs 05).
+        calibration_store=calibration_store,
+        portfolio_port=portfolio_store,
     )
 
     ticks = RuntimeTicks(

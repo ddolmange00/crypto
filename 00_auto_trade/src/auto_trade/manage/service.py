@@ -81,6 +81,7 @@ from auto_trade.manage.intent import (
     REASON_ACCEPTED,
     ManageIntent,
     ManageProtectiveDirective,
+    TightenDirective,
     build_add_intent,
     build_flatten_directive,
     build_protect_or_exit_directive,
@@ -180,7 +181,15 @@ class ManageTickPlan:
         if not self.journal_entries:
             raise ValueError("a manage tick plan must carry at least one journal entry")
         if self.directive is not None and self.add_intent is not None:
-            raise ValueError("a tick plan cannot carry both a directive and an add intent")
+            # AUGMENTATION exception (42i-g): a Turtle tighten+add tick carries BOTH a protective
+            # TIGHTEN and an ADD intent (raise stop + grow on one tick). Every OTHER directive
+            # (flatten / reduce / rearm / protect-or-exit) is a risk REDUCE that never co-fires with
+            # an ADD (the augmentation gate only assembles on a HOLD / TIGHTEN elect), so a non-tighten
+            # directive beside an add intent is a wiring defect — fail closed.
+            if not isinstance(self.directive, TightenDirective):
+                raise ValueError(
+                    "an add intent may accompany a TIGHTEN directive only (augmentation lane)"
+                )
 
 
 def _validate_closed_bars(candles: Sequence[CandleBar], observed_at: datetime) -> None:
@@ -425,8 +434,10 @@ def run_manage_tick(
     directive: Optional[ManageProtectiveDirective] = None
     add_intent: Optional[ManageIntent] = None
     add_lane_deferred = False
+    journal_entries: Tuple[ManageJournalEntry, ...]
     if decision.required_downstream_route is DownstreamRoute.RISK_INCREASE:
-        # ADD lane (RISK_INCREASE): assemble the quantity-free ManageIntent (07 submission is 42i-g).
+        # ADD_PARTIAL was ELECTED (P5 is the highest firing fact — reachable only when nothing above
+        # P5 fires, e.g. an underwater LADDER rung). The base ADD path (no protective directive).
         add_intent, reason = _assemble_add_intent(
             decision,
             frame,
@@ -436,12 +447,58 @@ def run_manage_tick(
             directive_ttl_sec=directive_ttl_sec,
         )
         add_lane_deferred = add_intent is None
+        journal_entries = (_decision_journal(decision, reason),)
     else:
         directive, reason = _assemble_directive(
             decision, frame, now=now, directive_ttl_sec=directive_ttl_sec
         )
+        journal_entries = (_decision_journal(decision, reason),)
+        # AUGMENTATION lane (lead policy 42i-g — PYRAMID격자 = ADD 증강 레인): the elected lattice
+        # decision (protective, unchanged) is a benign HOLD / TIGHTEN_STOP AND a P5 add fact fired
+        # this tick (elected or suppressed) — so ASSEMBLE the ADD too, alongside the protective
+        # directive (Turtle 계보: 스탑 인상+증량 동시). The ≤P2 gate is already enforced at add-fact
+        # PRODUCTION (adds.py blocking_fact_present), so a firing P5 fact means the thesis is intact.
+        # A PARTIAL_EXIT / FULL_EXIT / reduce elect never reaches here with an ADD (action not in the
+        # benign set). Pair-wise refinement (add-stop @ tightened price, F3 vs tightened stop) = 42j.
+        if decision.action in (ManageAction.HOLD, ManageAction.TIGHTEN_STOP):
+            add_intent = _assemble_augmentation_add_intent(
+                add_facts,
+                frame,
+                position,
+                lifecycle_after,
+                cell_key=cell_key,
+                planned_add_leg=planned_add_leg,
+                candles=candles,
+                config=resolved_add_config,
+                now=now,
+                directive_ttl_sec=directive_ttl_sec,
+            )
+            if add_intent is not None:
+                journal_entries = (
+                    *journal_entries,
+                    ManageJournalEntry(
+                        position_id=add_intent.position_id,
+                        decision_id=add_intent.decision_id,
+                        situation=_augmentation_situation(add_facts).value,
+                        action=ManageAction.ADD_PARTIAL.value,
+                        route=DownstreamRoute.RISK_INCREASE.value,
+                        reason=REASON_ADD_INTENT_ASSEMBLED,
+                    ),
+                )
 
-    journal = ManageJournalEntry(
+    return ManageTickPlan(
+        position_id=decision.position_id,
+        decision=decision,
+        directive=directive,
+        reason=reason,
+        add_lane_deferred=add_lane_deferred,
+        journal_entries=journal_entries,
+        add_intent=add_intent,
+    )
+
+
+def _decision_journal(decision: ManageDecision, reason: str) -> ManageJournalEntry:
+    return ManageJournalEntry(
         position_id=decision.position_id,
         decision_id=decision.decision_id,
         situation=decision.situation.value,
@@ -449,14 +506,83 @@ def run_manage_tick(
         route=decision.required_downstream_route.value,
         reason=reason,
     )
-    return ManageTickPlan(
-        position_id=decision.position_id,
-        decision=decision,
-        directive=directive,
-        reason=reason,
-        add_lane_deferred=add_lane_deferred,
-        journal_entries=(journal,),
-        add_intent=add_intent,
+
+
+def _augmentation_situation(add_facts: Tuple) -> Situation:
+    """The elected P5 add situation among the add facts (for the augmentation journal label)."""
+    add_decision = resolve_manage_action(
+        "aug", "aug", 0, add_facts, conviction_permits_alternate=False
+    )
+    return add_decision.situation
+
+
+def _assemble_augmentation_add_intent(
+    add_facts: Tuple,
+    frame: ManageFrame,
+    position,
+    lifecycle_after,
+    *,
+    cell_key: Optional[CellKey],
+    planned_add_leg: Optional[PlannedAddLeg],
+    candles: Sequence[CandleBar],
+    config: AddConfig,
+    now: datetime,
+    directive_ttl_sec: float,
+) -> Optional[ManageIntent]:
+    """Assemble the augmentation ManageIntent from the P5 add facts (parallel to a protective elect).
+
+    Resolves an ADD-only decision (only the P5 add facts are ranked, so ADD_PARTIAL is elected),
+    stamps the add-band geometry, and builds the rung-stable :class:`ManageIntent`. Returns ``None``
+    when no P5 add fact fired, the cell_key / planned leg is absent, the cell_key side mismatches, or
+    no add band can be anchored — a visible no-op, never a fabricated add.
+
+    Idempotency scope (quant REFUTE S2 — do not over-state): the intent is byte-identical in
+    identity/digest to the ADD_PARTIAL-elected path for the SAME (position_id, planned_add_leg_id,
+    position_version, add_band). For a ``PLANNED_LADDER_READY`` rung the band is the planned leg's
+    verbatim ``LegSpec.band``, so a same-version re-assembly dedups at 07's exactly-once ledger. For a
+    ``PYRAMID_PROOF_READY`` rung the band is the DYNAMIC ``pyramid_add_band`` (drifts as a new bar
+    closes), so a later-bar re-fire yields a DIFFERENT digest / add_coid — its cross-fire guard is
+    NOT 07 dedup but the 06 R4'' re-approval (blended ``no_addable_quantity`` / ``protection_debt`` /
+    the ``position_version`` bump + ``leg_already_consumed`` after the fill marks the rung consumed).
+    """
+    if not add_facts or cell_key is None or planned_add_leg is None:
+        return None
+    if cell_key.side is not frame.position.side:
+        return None
+    add_decision = resolve_manage_action(
+        position.position_id,
+        frame.frame_id,
+        position.position_version,
+        add_facts,
+        conviction_permits_alternate=False,
+        proposed_geometry=None,
+        lifecycle_before=None,
+        lifecycle_after=lifecycle_after,
+    )
+    if add_decision.action is not ManageAction.ADD_PARTIAL:
+        return None
+    add_band = _add_band_candidate(
+        add_decision.situation, frame, planned_add_leg, candles, config
+    )
+    if add_band is None:
+        return None
+    add_decision = resolve_manage_action(
+        position.position_id,
+        frame.frame_id,
+        position.position_version,
+        add_facts,
+        conviction_permits_alternate=False,
+        proposed_geometry=ProposedGeometry(add_band=add_band),
+        lifecycle_before=None,
+        lifecycle_after=lifecycle_after,
+    )
+    return build_add_intent(
+        add_decision,
+        frame,
+        cell_key=cell_key,
+        planned_add_leg_id=planned_add_leg.leg_id,
+        created_at=now,
+        ttl_sec=directive_ttl_sec,
     )
 
 

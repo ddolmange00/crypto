@@ -265,15 +265,19 @@ class ExitExecutionPipeline:
         position: OpenProtectedPosition,
         leg: ProtectiveLegFacts,
     ) -> ApprovedOrder:
-        # Rebuild the exact ApprovedOrder the entry lane armed, from durable facts only. The
-        # reference/quantity come from the PARENT entry projection (== placement), and the
-        # management-approval window is anchored to the durable fill instant so the rebuild is
-        # deterministic. The digest is self-consistent (ApprovedOrder validates it); it is
-        # never compared to a stored value — the batch matches by client_order_id/facts, so a
-        # valid rebuild with the stored client_order_id + prices + kind + working_type is all
-        # the simulator/ledger need. The protective LEVELS are OWNED upstream (invalidation /
-        # payoff); this lane only reads them (§3-J), never re-derives or moves them.
-        order_base = position.entry_projection.last_observed_at
+        # Rebuild the exact ApprovedOrder that armed THIS leg, from durable facts only. The
+        # reference/quantity come from the leg's OWN parent projection (== placement): an entry stop
+        # rebuilds against the entry projection, and — after an 08 ADD — an ADD-parented stop rebuilds
+        # against the ADD projection (its own quantity/reference/parent identity), never the entry's.
+        # For an ENTRY-only position the parent projection IS the entry projection (byte-identical to
+        # the prior single-parent rebuild). The management-approval window is anchored to that
+        # parent's durable fill instant so the rebuild is deterministic. The digest is self-consistent
+        # (ApprovedOrder validates it); it is never compared to a stored value — the batch matches by
+        # client_order_id/durable facts, so a valid rebuild with the stored client_order_id + prices +
+        # kind + working_type is all the simulator/ledger need. The protective LEVELS are OWNED
+        # upstream (invalidation / payoff); this lane only reads them (§3-J), never re-derives them.
+        parent_projection = leg.parent_projection
+        order_base = parent_projection.last_observed_at
         if order_base is None:
             raise RuntimeError("open protected position must carry a fill observation time")
         approval = ManagementApproval(
@@ -294,9 +298,15 @@ class ExitExecutionPipeline:
         )
         return build_protective_order(
             approval,
-            position.entry_projection,
+            parent_projection,
             client_order_id=leg.client_order_id,
             working_type=leg.working_type,
+            # The stop being reconstructed is a DURABLE, already-validated protective level; its
+            # loss-side was checked against the MARK at arm time. A management tighten can legitimately
+            # sit ABOVE a leg's own fill (a profit-lock, or a blended-breakeven over an average-down
+            # ADD's dip fill), so re-checking against the stale fill here would wrongly reject a valid
+            # bracket and block the close (S1: 평단↓ ADD). Skip the redundant fill-based re-check.
+            validate_protective_side=False,
         )
 
 

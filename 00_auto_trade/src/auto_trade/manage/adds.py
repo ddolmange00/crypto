@@ -49,10 +49,19 @@ correct and ready for that decision.
 Pre-fill multi-leg entry (LEG1 + a planned LEG2/ADD scale-in filled during the ENTRY phase) is owned
 by **05 (entry lane)** — those legs open their own positions. This module owns only the **post-fill
 08 ADD lane**: growing an ALREADY-OPEN position by consuming the scenario's reserved ``LegRole.ADD``
-leg (the physical order + effect-store blend re-parent to the PARENT position, judgment 2). The L4
-"resting LEG2 blended-liquidation re-check before its fill" concern is an entry/execution path
-(42i-g review), out of this slice — the P5 add here is a fresh 06 re-approval (Goal §4.3-5), not a
-resting-leg fill.
+leg (the physical order + effect-store blend re-parent to the PARENT position, judgment 2). The P5
+add here is a fresh 06 re-approval (Goal §4.3-5), not a resting-leg fill.
+
+**L4 JUDGMENT (42i-g review — DORMANT latent coupling, no code change):** the 05 entry lane routes a
+``LegRole.ADD`` intent to ``evaluate_entry_intent`` (isolated sizing, ``app/entry_service.py``), NOT
+the R4'' blended re-check ``evaluate_management_intent`` this 08 lane uses. This is NOT a live gap:
+(a) no producer currently emits a ``LegRole.ADD`` ENTRY intent (the 05 LEG2 path is unwired); and
+(b) a 05 LEG2 carries its OWN ``leg_id`` -> a DISTINCT position_id -> the effect-store blend (keyed on
+``leg_id``) opens a SEPARATE isolated position (its own liquidation buffer), never a blend into LEG1.
+So there is no blended-buffer bypass today. **Lock when a 05 LEG2 producer is wired**: if that producer
+is ever meant to BLEND into the parent (reuse LEG1's ``leg_id``), it MUST route through
+``evaluate_management_intent`` (the blended R4'' gate), not ``evaluate_entry_intent`` — else it forks
+the blended-liquidation SSOT. Fixing it now would be dead code (no producer to gate).
 
 ## Not price-move-alone (대표님 2026-07-17: "레벨 터치 즉시 매수 금지")
 

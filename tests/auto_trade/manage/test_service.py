@@ -391,6 +391,78 @@ def test_disqualifier_tick_produces_no_add_fact_at_all() -> None:
     assert plan.add_intent is None
 
 
+def test_augmentation_add_assembles_beside_a_tighten_directive() -> None:
+    # 42i-g augmentation lane (PYRAMID격자 = ADD 증강 레인): a P5 add fact fires (suppressed) while a
+    # profit-protect fact ELECTS a TIGHTEN_STOP — the plan carries BOTH the protective TIGHTEN
+    # directive AND the assembled ADD intent (Turtle: raise stop + add on one tick), with a distinct
+    # journal line for each. This is the gate the lead fixed: the ADD is decoupled from the lattice
+    # election (it no longer needs ADD_PARTIAL to be the elected action).
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        # A proven-runner payoff read -> BREAKEVEN_EARNED (P3, TIGHTEN_STOP) ELECTS and suppresses the
+        # co-firing P5 ladder. The elected action being TIGHTEN_STOP (not ADD_PARTIAL) is exactly the
+        # case the augmentation gate now covers — the ADD is decoupled from the lattice election.
+        favorable_r=1.2,
+        max_favorable_r=1.4,
+        momentum_value=1.0,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+    )
+    # The elected lattice decision is the protective TIGHTEN (unchanged by the augmentation).
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert Situation.PLANNED_LADDER_READY in plan.decision.suppressed_situations
+    # The augmentation ADD is assembled BESIDE the protective (TIGHTEN) decision — the plan carries
+    # the add intent even though the elected action was NOT ADD_PARTIAL.
+    assert plan.add_intent is not None
+    assert plan.add_intent.planned_add_leg_id == "ladder-rung-1"
+    assert plan.add_intent.add_band == (90.0, 95.0)
+    # Two journal lines: the protective TIGHTEN + the augmentation ADD (both observable).
+    situations = {entry.situation for entry in plan.journal_entries}
+    assert situations == {"breakeven_earned", "planned_ladder_ready"}
+    add_journal = next(e for e in plan.journal_entries if e.situation == "planned_ladder_ready")
+    assert add_journal.action == "add_partial"
+    assert add_journal.route == "risk_increase"
+
+
+def test_partial_exit_elect_never_assembles_an_augmentation_add() -> None:
+    # The augmentation gate is HOLD / TIGHTEN_STOP only: a PARTIAL_EXIT / reduce elect never carries an
+    # ADD (a risk increase beside a risk reduction is forbidden). REGIME_TRANSITION (P3, PARTIAL_EXIT)
+    # elects here and suppresses the co-firing P5 ladder, but NO add intent is assembled.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,  # a birth->current shift fires REGIME_TRANSITION (PARTIAL_EXIT)
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="range", side=Side.LONG, style="swing"),
+    )
+    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    assert Situation.PLANNED_LADDER_READY in plan.decision.suppressed_situations
+    assert plan.add_intent is None  # no ADD beside a reduce
+
+
 def test_unknown_orders_reduce_lifecycle_to_reconcile_and_block_the_add() -> None:
     # 42i-f: a real has_unknown_orders read reduces the lifecycle to UNKNOWN_RECONCILE and the P5 add
     # abstains (Goal §4.3-4) even with a valid ladder setup.

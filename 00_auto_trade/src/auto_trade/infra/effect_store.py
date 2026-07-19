@@ -180,6 +180,12 @@ class ProtectiveLegFacts:
     take_profit_price: float | None
     working_type: WorkingType
     projection: ExecutionProjection
+    # The projection of THIS leg's parent order (the ENTRY order, or — after an 08 ADD — the ADD
+    # order that armed this leg). The exit lane reconstructs the protective ApprovedOrder from its
+    # OWN parent (build_protective_order reads the parent's quantity/reference/identity), so an
+    # ADD-parented stop rebuilds against the ADD projection, not the ENTRY. For an ENTRY-parented
+    # leg this is the entry projection (byte-identical to the prior single-parent reconstruction).
+    parent_projection: ExecutionProjection
 
 
 # Fixed kind -> position-row column table for durable position markers (42i-a). A generic marker
@@ -264,6 +270,14 @@ class OpenProtectedPosition:
     initial_quantity: float | None
     first_fill_at: datetime | None
     protective_legs: tuple[ProtectiveLegFacts, ...]
+    # Aggregated protection credit = SUM of protected_quantity over this position's ENTRY + ADD
+    # order projections (the SAME credit ``current_open_protection_debt_quantity`` sums, :280-291).
+    # For an ENTRY-only position this equals the entry projection's own protected_quantity (the
+    # value the manage frame used before this field existed — byte-identical); after an 08 ADD it is
+    # entry_qty + add_qty so the whole blended position reads as protected (no false PROTECTION_DEBT).
+    # REQUIRED (no default, batch-2 S2): the reader always computes it; a default 0.0 would let a
+    # hand-built fixture silently read as fully unprotected (a fake PROTECTION_DEBT).
+    protected_quantity: float
     birth_regime: str | None = None
 
 
@@ -459,7 +473,8 @@ class SqliteEffectStore:
                     working_type TEXT NOT NULL DEFAULT 'CONTRACT_PRICE',
                     order_quantity REAL NOT NULL DEFAULT 0,
                     initial_risk_cash REAL NOT NULL DEFAULT 0,
-                    parent_client_order_id TEXT
+                    parent_client_order_id TEXT,
+                    planned_add_leg_id TEXT
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_state (
                     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
@@ -621,6 +636,14 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE execution_order_facts "
                         "ADD COLUMN parent_client_order_id TEXT"
+                    )
+                if "planned_add_leg_id" not in fact_columns:
+                    # Durable per-rung consumption key (42i-g batch-2, S1-2): the SCENARIO planned
+                    # add-leg id an 08 ADD order consumes. Legacy/ENTRY rows stay NULL. Append-only;
+                    # no CAS/idempotency contract touched.
+                    connection.execute(
+                        "ALTER TABLE execution_order_facts "
+                        "ADD COLUMN planned_add_leg_id TEXT"
                     )
                 for name in ("strategy_id", "regime", "style"):
                     if name not in fact_columns:
@@ -937,11 +960,16 @@ class SqliteEffectStore:
         reservation: RiskReservation,
         *,
         fail_after_statement: int | None = None,
+        planned_add_leg_id: str | None = None,
     ) -> EffectOutcome:
         if order.action not in (OrderAction.ENTRY, OrderAction.ADD):
             raise ValueError(
                 "prepare accepts only risk-increasing orders; use prepare_management"
             )
+        # Durable per-rung consumption key for an 08 ADD (batch-2 S1-2): recorded on the order facts
+        # at prepare so the rung's consumption survives independent of the (non-atomic) scenario mark.
+        if planned_add_leg_id is not None and order.action is not OrderAction.ADD:
+            raise ValueError("planned_add_leg_id is only valid for an ADD order")
         binding_telemetry = BindingTelemetryRecord(
             cell_key=order.cell_key,
             decision="approve",
@@ -983,6 +1011,7 @@ class SqliteEffectStore:
                     connection,
                     order,
                     correlation_cluster=reservation.correlation_cluster,
+                    planned_add_leg_id=planned_add_leg_id,
                 )
                 self._append_effect_binding_telemetry(
                     connection,
@@ -1115,6 +1144,7 @@ class SqliteEffectStore:
                 connection,
                 order,
                 correlation_cluster=reservation.correlation_cluster,
+                planned_add_leg_id=planned_add_leg_id,
             )
             statements += 1
             self._inject_failure(statements, fail_after_statement)
@@ -1799,36 +1829,80 @@ class SqliteEffectStore:
                     ExecutionStatus.PARTIALLY_FILLED.value,
                 ),
             ).fetchall()
-            by_parent: dict[str, list[sqlite3.Row]] = {}
+            # Group protective legs by POSITION identity, NOT by parent order. After an 08 ADD a
+            # single position carries protective legs under TWO parents — the ENTRY order AND each
+            # ADD order (the ENTRY+ADD protection-credit model ``current_open_protection_debt_quantity``
+            # already sums, :280-291). Folding them into one row makes the manage / exit tick process
+            # the blended position ONCE (a per-parent grouping would double-process a post-ADD
+            # position). For an ENTRY-only position (one parent) this is byte-identical to the prior
+            # per-parent grouping (the first-occurrence order of the position id follows the same
+            # ORDER BY, and its sole parent IS its entry order).
+            by_position: dict[str, list[sqlite3.Row]] = {}
             for row in leg_rows:
-                parent_id = row["parent_client_order_id"]
-                if parent_id is None:
+                if row["parent_client_order_id"] is None:
                     raise ApprovalConflict("active protective leg has no parent order")
-                by_parent.setdefault(parent_id, []).append(row)
+                position_id = (
+                    f"{row['scenario_id']}:{row['leg_id']}:{row['symbol']}:"
+                    f"{row['position_side']}"
+                )
+                by_position.setdefault(position_id, []).append(row)
+
+            projection_cache: dict[str, ExecutionProjection] = {}
+
+            def _projection(client_order_id: str) -> ExecutionProjection:
+                cached = projection_cache.get(client_order_id)
+                if cached is not None:
+                    return cached
+                proj_row = connection.execute(
+                    "SELECT * FROM execution_projections WHERE client_order_id = ?",
+                    (client_order_id,),
+                ).fetchone()
+                if proj_row is None:
+                    raise ApprovalConflict("protective leg projection is unavailable")
+                projection = self._projection_from_row(proj_row)
+                projection_cache[client_order_id] = projection
+                return projection
 
             positions: list[OpenProtectedPosition] = []
-            for parent_id, rows in by_parent.items():
-                entry_row = connection.execute(
-                    "SELECT * FROM execution_projections WHERE client_order_id = ?",
-                    (parent_id,),
+            for _position_id, rows in by_position.items():
+                first = rows[0]
+                # The position's ENTRY order (the R/MFE + protection-debt anchor). A position has
+                # exactly one ENTRY order; a protective leg's parent may be that ENTRY or an ADD, so
+                # the entry projection is resolved from the ENTRY-action order, not a leg's parent.
+                entry_fact = connection.execute(
+                    """
+                    SELECT f.client_order_id
+                    FROM execution_order_facts f
+                    JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                    WHERE o.action = ?
+                      AND f.scenario_id = ? AND f.leg_id = ?
+                      AND f.symbol = ? AND f.position_side = ?
+                    """,
+                    (
+                        OrderAction.ENTRY.value,
+                        first["scenario_id"],
+                        first["leg_id"],
+                        first["symbol"],
+                        first["position_side"],
+                    ),
                 ).fetchone()
-                if entry_row is None:
+                if entry_fact is None:
                     raise ApprovalConflict(
-                        "protected position parent projection is unavailable"
+                        "protected position has no entry order (corrupt bracket)"
                     )
-                entry_projection = self._projection_from_row(entry_row)
+                entry_client_order_id = entry_fact["client_order_id"]
+                entry_projection = _projection(entry_client_order_id)
                 if entry_projection.status not in (
                     ExecutionStatus.FILLED,
                     ExecutionStatus.PARTIALLY_FILLED,
                 ):
-                    # A live protective leg whose parent is not open is a corrupt pairing
-                    # (the position it protects does not exist). Skip rather than fabricate a
-                    # close against a phantom position.
+                    # The entry that anchors the position is not open — skip rather than fabricate a
+                    # close against a phantom position (parity with the prior per-parent guard).
                     continue
                 entry_facts = connection.execute(
                     "SELECT leverage, initial_risk_cash, order_quantity, regime "
                     "FROM execution_order_facts WHERE client_order_id = ?",
-                    (parent_id,),
+                    (entry_client_order_id,),
                 ).fetchone()
                 if entry_facts is None:
                     raise ApprovalConflict(
@@ -1860,22 +1934,38 @@ class SqliteEffectStore:
                 first_fill_row = connection.execute(
                     "SELECT MIN(observed_at) AS first_fill_at FROM shadow_account_fills "
                     "WHERE client_order_id = ? AND action = ?",
-                    (parent_id, OrderAction.ENTRY.value),
+                    (entry_client_order_id, OrderAction.ENTRY.value),
                 ).fetchone()
                 first_fill_raw = first_fill_row["first_fill_at"]
                 first_fill_at = (
                     None if first_fill_raw is None else datetime.fromisoformat(first_fill_raw)
                 )
+                # Aggregated protection credit over the position's ENTRY + ADD projections (the SAME
+                # credit ``current_open_protection_debt_quantity`` sums). ENTRY-only -> the entry
+                # projection's own protected_quantity (byte-identical to the old frame value); post-ADD
+                # -> entry_qty + add_qty so the blended position is not falsely PROTECTION_DEBT.
+                credit_row = connection.execute(
+                    """
+                    SELECT COALESCE(SUM(p.protected_quantity), 0) AS credited
+                    FROM execution_order_facts f
+                    JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                    JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                    WHERE o.action IN (?, ?)
+                      AND f.scenario_id = ? AND f.leg_id = ?
+                      AND f.symbol = ? AND f.position_side = ?
+                    """,
+                    (
+                        OrderAction.ENTRY.value,
+                        OrderAction.ADD.value,
+                        first["scenario_id"],
+                        first["leg_id"],
+                        first["symbol"],
+                        first["position_side"],
+                    ),
+                ).fetchone()
+                protected_quantity = float(credit_row["credited"])
                 legs: list[ProtectiveLegFacts] = []
                 for row in rows:
-                    leg_row = connection.execute(
-                        "SELECT * FROM execution_projections WHERE client_order_id = ?",
-                        (row["client_order_id"],),
-                    ).fetchone()
-                    if leg_row is None:
-                        raise ApprovalConflict(
-                            "protective leg projection is unavailable"
-                        )
                     legs.append(
                         ProtectiveLegFacts(
                             client_order_id=row["client_order_id"],
@@ -1891,14 +1981,14 @@ class SqliteEffectStore:
                                 else float(row["take_profit_price"])
                             ),
                             working_type=WorkingType(row["working_type"]),
-                            projection=self._projection_from_row(leg_row),
+                            projection=_projection(row["client_order_id"]),
+                            parent_projection=_projection(row["parent_client_order_id"]),
                         )
                     )
-                first = rows[0]
                 peak_raw = first["peak_favorable_price"]
                 positions.append(
                     OpenProtectedPosition(
-                        entry_client_order_id=parent_id,
+                        entry_client_order_id=entry_client_order_id,
                         entry_projection=entry_projection,
                         scenario_id=first["scenario_id"],
                         leg_id=first["leg_id"],
@@ -1917,6 +2007,7 @@ class SqliteEffectStore:
                         first_fill_at=first_fill_at,
                         protective_legs=tuple(legs),
                         birth_regime=birth_regime,
+                        protected_quantity=protected_quantity,
                     )
                 )
         return tuple(positions)
@@ -2036,6 +2127,69 @@ class SqliteEffectStore:
                 ),
             ).fetchone()
         return int(row["n"]) if row is not None and row["n"] is not None else 0
+
+    def filled_add_rung_ids(
+        self, scenario_id: str, leg_id: str, symbol: str, side: Side
+    ) -> frozenset[str]:
+        """Planned add-leg ids DURABLY consumed by a (partly) filled 08 ADD order (batch-2 S1-2).
+
+        The rung-consumption SSOT: an ADD order whose durable projection carries any fill has
+        consumed its ``planned_add_leg_id`` — atomically with the fill, so this survives a crash in
+        the (non-atomic) scenario-store leg mark. ``_planned_add_leg`` and ``consumed_leg_ids`` read
+        this instead of the mark, closing the arm->mark crash-window double-add: after a fill the rung
+        is durably consumed and can never re-fire under a fresh (version-bumped) add_coid. A
+        ZERO-FILL terminal ADD order is NOT here (its rung stays re-available = the clean-cancel
+        re-open, batch-2), so only genuinely-filled rungs are consumed.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT f.planned_add_leg_id
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                WHERE o.action = ?
+                  AND f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND f.position_side = ?
+                  AND f.planned_add_leg_id IS NOT NULL
+                  AND p.cumulative_filled_quantity > 0
+                """,
+                (OrderAction.ADD.value, scenario_id, leg_id, symbol, side.value),
+            ).fetchall()
+        return frozenset(row["planned_add_leg_id"] for row in rows)
+
+    def read_position_funded_orders(
+        self, scenario_id: str, leg_id: str, symbol: str, side: Side
+    ) -> tuple[ExecutionProjection, ...]:
+        """Every FILLED ENTRY + ADD order projection funding one position (batch-2 S1-1).
+
+        The full set of fill-holding parents the manage re-arm must protect — INCLUDING an ADD whose
+        protective stop was orphaned by a fill->arm crash (that ADD projection is NOT among the
+        position's active protective legs, so a parents-from-active-legs read would miss it and the
+        blended protection debt would stick forever). The REARM path derives the funded parents from
+        THIS, so it can arm the orphan ADD's residual credit and actually drive the debt to 0.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT p.*
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                WHERE o.action IN (?, ?)
+                  AND f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND f.position_side = ?
+                  AND p.cumulative_filled_quantity > 0
+                ORDER BY f.client_order_id
+                """,
+                (
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    scenario_id,
+                    leg_id,
+                    symbol,
+                    side.value,
+                ),
+            ).fetchall()
+        return tuple(self._projection_from_row(row) for row in rows)
 
     def has_open_shadow_position(self, entry_client_order_id: str) -> bool:
         """Whether the position this ENTRY/ADD order opened still has a LIVE position row.
@@ -2568,22 +2722,33 @@ class SqliteEffectStore:
         if len(filled_protective) != 1:
             raise ApprovalConflict("protective bracket requires exactly one filled leg")
         filled_event, filled_facts = filled_protective[0]
-        parent_id = filled_facts["parent_client_order_id"]
-        if parent_id is None:
-            raise ApprovalConflict("protective bracket parent identity is unavailable")
+        # POSITION identity (not the single parent order): a blended position's protective legs span
+        # the ENTRY order AND each ADD order, but ALL protect ONE position, so the complete active
+        # bracket is grouped by the position identity (scenario:leg:symbol:side) — the same grouping
+        # read_open_protective_positions uses. A close_position fill on any leg closes the whole
+        # position, so its OCO siblings across BOTH parents must be canceled in this same batch. For a
+        # single-parent (ENTRY-only) position this is byte-identical to the prior per-parent grouping.
+        position_key = (
+            filled_facts["scenario_id"],
+            filled_facts["leg_id"],
+            filled_facts["symbol"],
+            filled_facts["position_side"],
+        )
+        if any(part is None for part in position_key):
+            raise ApprovalConflict("protective bracket position identity is unavailable")
         active_rows = connection.execute(
             """
             SELECT f.client_order_id
             FROM execution_order_facts f
             JOIN effect_outbox o ON o.client_order_id = f.client_order_id
             JOIN execution_projections p ON p.client_order_id = f.client_order_id
-            WHERE f.parent_client_order_id = ?
+            WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND f.position_side = ?
               AND o.action = ?
               AND f.working_type = ?
               AND p.status IN (?, ?)
             """,
             (
-                parent_id,
+                *position_key,
                 OrderAction.PROTECT.value,
                 WorkingType.CONTRACT_PRICE.value,
                 ExecutionStatus.NEW.value,
@@ -2597,13 +2762,13 @@ class SqliteEffectStore:
             FROM execution_order_facts f
             JOIN effect_outbox o ON o.client_order_id = f.client_order_id
             JOIN execution_projections p ON p.client_order_id = f.client_order_id
-            WHERE f.parent_client_order_id = ?
+            WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND f.position_side = ?
               AND o.action = ?
               AND f.working_type = ?
               AND p.status IN (?, ?, ?)
             """,
             (
-                parent_id,
+                *position_key,
                 OrderAction.PROTECT.value,
                 WorkingType.MARK_PRICE.value,
                 ExecutionStatus.PREPARED.value,
@@ -2618,14 +2783,24 @@ class SqliteEffectStore:
         mark_rejection_ids = set()
         for event in events:
             facts = facts_by_client_id.get(event.client_order_id)
+            event_position = (
+                None
+                if facts is None
+                else (
+                    facts["scenario_id"],
+                    facts["leg_id"],
+                    facts["symbol"],
+                    facts["position_side"],
+                )
+            )
             if (
                 facts is not None
                 and facts["action"] == OrderAction.PROTECT.value
                 and facts["working_type"] == WorkingType.CONTRACT_PRICE.value
             ):
-                if facts["parent_client_order_id"] != parent_id:
+                if event_position != position_key:
                     raise ApprovalConflict(
-                        "protective batch cannot span multiple parent positions"
+                        "protective batch cannot span multiple positions"
                     )
                 contract_events.append(event)
                 continue
@@ -2633,12 +2808,12 @@ class SqliteEffectStore:
                 facts is not None
                 and facts["action"] == OrderAction.PROTECT.value
                 and facts["working_type"] == WorkingType.MARK_PRICE.value
-                and facts["parent_client_order_id"] == parent_id
+                and event_position == position_key
                 and event.status is ExecutionStatus.REJECTED
                 and event.cumulative_filled_quantity == 0.0
             ):
                 raise ApprovalConflict(
-                    "protective batch extras must be same-parent MARK_PRICE rejections"
+                    "protective batch extras must be same-position MARK_PRICE rejections"
                 )
             mark_rejection_ids.add(event.client_order_id)
         contract_ids = {event.client_order_id for event in contract_events}
@@ -3361,6 +3536,7 @@ class SqliteEffectStore:
         order: ApprovedOrder,
         *,
         correlation_cluster: str | None,
+        planned_add_leg_id: str | None = None,
     ) -> None:
         strategy_id: str | None = None
         regime: str | None = None
@@ -3419,6 +3595,10 @@ class SqliteEffectStore:
             (order.client_order_id,),
         ).fetchone()
         if existing is None:
+            # ``planned_add_leg_id`` is append-only durable metadata (42i-g batch-2, S1-2 per-rung
+            # consumption key) — written on the FRESH insert but DELIBERATELY excluded from the
+            # replay-consistency comparison below (it is not one of the causal identity fields, and an
+            # ADD's prepare always supplies the SAME rung id, so a replay's COALESCE-preserve is moot).
             connection.execute(
                 """
                 INSERT INTO execution_order_facts (
@@ -3426,10 +3606,10 @@ class SqliteEffectStore:
                     strategy_id, regime, style, leverage, order_kind,
                     stop_price, take_profit_price,
                     correlation_cluster, working_type, order_quantity,
-                    initial_risk_cash, parent_client_order_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    initial_risk_cash, parent_client_order_id, planned_add_leg_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                values,
+                values + (planned_add_leg_id,),
             )
             return
         actual = tuple(

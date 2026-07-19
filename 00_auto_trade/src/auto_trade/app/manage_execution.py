@@ -57,12 +57,15 @@ Deferred / out of scope (42i notes):
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Mapping, Optional, Protocol, Tuple
 
+from auto_trade.app.entry_service import EdgeCalibrationPort
+from auto_trade.app.ports import PortfolioSnapshotPort
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
 from auto_trade.execute.models import (
@@ -70,6 +73,7 @@ from auto_trade.execute.models import (
     OrderAction,
     OrderKind,
     PositionRef,
+    build_add_approved_order,
     build_protective_order,
     build_reduce_order,
 )
@@ -95,13 +99,23 @@ from auto_trade.manage.conviction import (
 )
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
-from auto_trade.manage.intent import FlattenDirective, ReduceDirective, SupersedeScope
+from auto_trade.manage.intent import (
+    FlattenDirective,
+    ManageIntent,
+    ReduceDirective,
+    SupersedeScope,
+)
 from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick
 from auto_trade.manage.soft_facts import SoftFactConfig
+from auto_trade.risk.management import (
+    build_open_position_context,
+    evaluate_management_intent,
+)
 from auto_trade.scenario.edge import CellKey
+from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.models import LegRole
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.models import (
@@ -114,7 +128,7 @@ from auto_trade.observe.models import (
 from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.risk.liquidation import projected_liquidation_price
-from auto_trade.risk.models import RiskLimits
+from auto_trade.risk.models import RiskDecision, RiskLimits
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -123,19 +137,32 @@ _EFFECT_OUTBOX_KEY = "effect-outbox"
 _MANAGE_FILL_MODEL = "manage-reduce-fill"
 _MANAGE_PROTECT_MODEL = "manage-protect-new"
 _QTY_TOLERANCE = 1e-12
+# 08 ADD-lane (42i-g) durable model versions — distinct id axes from the reduce/protect scheme so
+# an ADD fill / its protective stop never collide in event-id space with a management reduce.
+_MANAGE_ADD_FILL_MODEL = "manage-add-fill"
+_MANAGE_ADD_PROTECT_MODEL = "manage-add-protect"
+_FILL_COMPLETE_TOLERANCE = 1e-9
 
 # LSR positioning field name (mirrors manage/evidence.py::_LSR_FIELD; both drift-locked against the
 # producer SSOT ``binance_rest.CORE_FIELD_NAMES`` by a unit test). ``funding_rate`` and the crowd
 # divergence-z name are imported as public constants above; LSR has no exported per-name constant.
 _LSR_FIELD = "long_short_ratio"
 
-# The scenario ADD-role leg's LegRuntime states in which a FRESH 08 add may be assembled (grok
-# S1-1): the pre-commitment (pre-order) states only. Every state from INTENT_EMITTED onward — an
-# in-flight order, a fill, or ANY terminal state (cancelled / rejected / expired / invalidated /
-# reconcile) — blocks a re-assembly (fail-CLOSED against a risk increase; LegRuntime carries no
-# fill quantity, so a clean cancel cannot be safely told from a partial-fill cancel here).
-_ADD_AVAILABLE_STATES = frozenset(
-    {LegState.WAITING, LegState.APPROACHING, LegState.ARMED}
+# The scenario ADD-role leg's LegRuntime states that leave a rung RE-AVAILABLE (batch-2 allow-list):
+# the pre-order states PLUS a CANCELLED leg (the clean-cancel re-open — a fully-unfilled CANCELLED
+# rung is re-usable; a partial-then-cancelled 08 rung is caught by the DURABLE ``filled_add_rung_ids``
+# check, not here). Every OTHER LegRuntime state (in-flight INTENT_EMITTED..CANCEL_PENDING, or a
+# genuine 05-lane terminal FILLED/PARTIALLY_FILLED/REJECTED/EXPIRED/INVALIDATED) blocks a fresh 08 ADD
+# — a DORMANT guard today (no ``LegRole.ADD`` ENTRY producer emits a 05 LEG2), kept for that future
+# wiring (L4 lock). The 08 rung-consumption SSOT is the DURABLE effect store, which a filled 08 ADD
+# stamps even though it never touches LegRuntime.
+_ADD_LEG_REOPEN_STATES = frozenset(
+    {
+        LegState.WAITING,
+        LegState.APPROACHING,
+        LegState.ARMED,
+        LegState.CANCELLED,
+    }
 )
 
 
@@ -260,6 +287,7 @@ class _Outcome:
     rearmed: bool = False
     held: bool = False
     partial: bool = False
+    added: bool = False
 
 
 _HOLD = _Outcome(held=True)
@@ -272,6 +300,8 @@ class ManageExecutionReport:
     ``rearmed`` counts every fresh protective re-arm — the standalone rearm lane AND the
     residual STOP re-armed after a partial (F9), so a partial reduce increments both ``reduced``
     and ``rearmed``. ``partial`` counts thin-book reduces that only partially filled (F3).
+    ``added`` counts positions grown by a filled 08 ADD (42i-g); it is orthogonal to the
+    protective counts — a Turtle tighten+add tick increments both ``rearmed`` and ``added``.
     """
 
     open_positions: int
@@ -280,10 +310,13 @@ class ManageExecutionReport:
     rearmed: int
     held: int
     partial: int
+    added: int = 0
     position_errors: Tuple[Tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
-        for name in ("open_positions", "flattened", "reduced", "rearmed", "held", "partial"):
+        for name in (
+            "open_positions", "flattened", "reduced", "rearmed", "held", "partial", "added"
+        ):
             if getattr(self, name) < 0:
                 raise ValueError("manage tick counts must be non-negative")
 
@@ -306,6 +339,8 @@ class ManageExecutionPipeline:
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
         kill_exit_source: Optional[KillExitSource] = None,
+        calibration_store: Optional[EdgeCalibrationPort] = None,
+        portfolio_port: Optional[PortfolioSnapshotPort] = None,
         level_config: Optional[LevelConfig] = None,
         evidence_config: Optional[ManageEvidenceConfig] = None,
         soft_config: Optional[SoftFactConfig] = None,
@@ -314,6 +349,7 @@ class ManageExecutionPipeline:
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
+        feasibility_ttl: timedelta = timedelta(seconds=30),
         depth_limit: int = 100,
     ) -> None:
         if not lease_owner_id.strip():
@@ -342,6 +378,13 @@ class ManageExecutionPipeline:
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
         self._kill_exit_source = kill_exit_source
+        # 08 ADD-lane (42i-g) 06/07 dependencies. Optional so the reduce/protect-only manage tick
+        # (existing callers/tests) constructs unchanged; when either is absent an assembled ADD
+        # intent defers (journaled), never crashes. bootstrap wires both from the SAME calibration
+        # store + portfolio reducer the entry lane uses (one edge/portfolio SSOT, no dual source).
+        self._calibration_store = calibration_store
+        self._portfolio_port = portfolio_port
+        self._feasibility_ttl = feasibility_ttl
         # Level-book config SSOT: default LevelConfig() is byte-identical to the scan pipeline's
         # default (app/scan.py::ScanPipeline uses ``level_config or LevelConfig()`` with no
         # injection), so the book manage rebuilds from the same published snapshot has an identical
@@ -365,7 +408,7 @@ class ManageExecutionPipeline:
             raise ValueError("now must be timezone-aware")
         positions = self._effect_store.read_open_protective_positions()
         if not positions:
-            return ManageExecutionReport(0, 0, 0, 0, 0, 0)
+            return ManageExecutionReport(0, 0, 0, 0, 0, 0, 0)
 
         snapshots = self._snapshot_source.latest()
         # Join-gap fix (42i-e): a live position may hold a scenario that has already expired. The
@@ -385,7 +428,9 @@ class ManageExecutionPipeline:
             _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
         )
 
-        totals = {"flattened": 0, "reduced": 0, "rearmed": 0, "held": 0, "partial": 0}
+        totals = {
+            "flattened": 0, "reduced": 0, "rearmed": 0, "held": 0, "partial": 0, "added": 0
+        }
         errors: list[Tuple[str, str]] = []
         for position in positions:
             try:
@@ -453,11 +498,10 @@ class ManageExecutionPipeline:
         # gate as the mark, so a STALE/MISSING field -> None -> the predicate abstains (결측=발화 없음).
         stored = scenarios.get(position.scenario_id)
         declared_disqualifiers = self._declared_disqualifiers(stored)
-        # 42i-f P5 add inputs. ``planned_add_leg`` = the scenario's ADD-role leg only when it is
-        # AVAILABLE for a fresh add (its per-leg LegRuntime is still pre-commitment — the consumed-leg
-        # SSOT); a re-approval cell_key keyed on the CURRENT regime; and the real durable unknown-order
-        # count (Goal §4.3-4).
-        planned_add_leg = self._planned_add_leg(stored)
+        # 42i-f/g P5 add inputs. ``planned_add_leg`` = the scenario's ADD-role leg only when it is NOT
+        # durably consumed by a filled 08 ADD (batch-2 durable SSOT — ``filled_add_rung_ids``); a
+        # re-approval cell_key keyed on the CURRENT regime; and the real durable unknown-order count.
+        planned_add_leg = self._planned_add_leg(stored, position)
         has_unknown_orders = self._unknown_orders_for(position)
         add_cell_key = self._add_cell_key(stored, snapshot, position.position_side)
         plan = run_manage_tick(
@@ -502,16 +546,17 @@ class ManageExecutionPipeline:
                 entry.route,
                 entry.reason,
             )
+        # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
+        outcome = self._execute_plan(plan, position, mark, lease, now)
+        # Then the AUGMENTATION ADD lane (42i-g), if the plan assembled one. It is orthogonal to the
+        # protective directive (a Turtle tighten+add tick carries both): a *risk increase* through the
+        # full 06 re-approval + 07 submit -> shadow fill -> ADD-parented protective re-arm. The 08 ADD
+        # never bypasses 06 (kill/blended-buffer/protection-debt all re-checked there). Re-read the
+        # position AFTER the directive so the ADD sees the post-tighten stop (Turtle: raise then add).
         if plan.add_intent is not None:
-            # 42i-f: the ADD intent is ASSEMBLED and journaled; 07 submission (06 re-approval + fill)
-            # is 42i-g — this tick does NOT execute the risk increase, only records the pending intent.
-            logger.info(
-                "manage add intent assembled position=%s planned_add_leg=%s add_band=%s (pending 42i-g submission)",
-                plan.add_intent.position_id,
-                plan.add_intent.planned_add_leg_id,
-                plan.add_intent.add_band,
-            )
-        return self._execute_plan(plan, position, mark, lease, now)
+            if self._execute_add(plan.add_intent, mark, lease, now):
+                outcome = replace(outcome, added=True)
+        return outcome
 
     def _favorable_r_pair(
         self, position: OpenProtectedPosition, mark: float
@@ -578,7 +623,9 @@ class ManageExecutionPipeline:
             # Full close: the position row is gone. Cancel the now-orphaned legs (best effort — the
             # exit lane's live-position join excludes them regardless; skipped cleanly on a crash-
             # resume where the position no longer reads).
-            self._supersede(position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, None)
+            self._supersede(
+                position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, frozenset()
+            )
             return _Outcome(flattened=True)
 
         if isinstance(directive, ReduceDirective):
@@ -603,20 +650,20 @@ class ManageExecutionPipeline:
                 return _HOLD
             if result == "partial":
                 return _Outcome(partial=True)  # thin book — old bracket keeps protecting (F3)
-            # Full partial: re-arm the residual STOP FIRST (no unprotected window), then cancel the
-            # old legs — excluding the just-armed leg so a re-run never cancels its own re-arm.
-            rearm_coid = self._arm_residual_stop(plan, position, lease, now)
-            if rearm_coid is None:
+            # Full partial: re-arm the residual STOP(s) FIRST (no unprotected window), then cancel the
+            # old legs — excluding the just-armed legs so a re-run never cancels its own re-arm.
+            rearm_coids = self._arm_residual_stop(plan, position, mark, lease, now)
+            if not rearm_coids:
                 # No stop source to re-arm the residual: leave the old bracket in place (it still
                 # protects the residual via F1) rather than strand it unprotected.
                 return _Outcome(reduced=True)
             self._supersede(
-                position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, rearm_coid
+                position, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, now, rearm_coids
             )
             return _Outcome(reduced=True, rearmed=True)
 
         # RearmDirective / TightenDirective (stop-source protective re-arm).
-        return self._rearm(plan, position, directive, lease, now)
+        return self._rearm(plan, position, directive, mark, lease, now)
 
     # -- frame assembly ------------------------------------------------------
 
@@ -682,7 +729,12 @@ class ManageExecutionPipeline:
             observed_at=snapshot.coherent_watermark,
             mark_price=mark,
             kill_exit_required=self._kill_exit_required(position.symbol, now),
-            protected_quantity=position.entry_projection.protected_quantity,
+            # Aggregated ENTRY+ADD protection credit (effect store), NOT the entry projection's own
+            # credit: after an 08 ADD the blended position is protected by the entry stop (entry_qty)
+            # + the ADD-parented stop (add_qty), so the frame must see the SUM or PROTECTION_DEBT
+            # would false-fire on the blended open every tick. ENTRY-only -> equals the entry
+            # projection's protected_quantity (byte-identical to the prior value).
+            protected_quantity=position.protected_quantity,
             position=snap,
         )
 
@@ -735,10 +787,24 @@ class ManageExecutionPipeline:
             return None
 
     def _stop_price(self, position: OpenProtectedPosition) -> Optional[float]:
-        for leg in position.protective_legs:
-            if leg.order_kind is OrderKind.STOP_MARKET and leg.stop_price is not None:
-                return leg.stop_price
-        return None
+        """The MOST-PROTECTIVE active STOP price across ALL legs (batch-2 S2 — side-aware).
+
+        A post-ADD position carries one STOP per funded parent (ENTRY + each ADD). In steady state the
+        re-arm keeps them at one price, but during a transient (e.g. a partial parent re-arm) they can
+        differ; returning the FIRST leg's price could surface a stale/looser value into the frame's
+        current_stop and the ADD F3/liquidation-buffer sizing. Selecting the tighter (LONG max /
+        SHORT min) is fail-safe: it never under-states the protection the position actually has.
+        """
+        prices = [
+            leg.stop_price
+            for leg in position.protective_legs
+            if leg.order_kind is OrderKind.STOP_MARKET
+            and not leg.projection.terminal
+            and leg.stop_price is not None
+        ]
+        if not prices:
+            return None
+        return max(prices) if position.position_side is Side.LONG else min(prices)
 
     def _mark(self, snapshot: SymbolSnapshot) -> Optional[float]:
         observed = snapshot.fields.get(MARK_FIELD)
@@ -798,24 +864,24 @@ class ManageExecutionPipeline:
             > 0
         )
 
-    @classmethod
-    def _planned_add_leg(cls, stored: Optional[object]) -> Optional[PlannedAddLeg]:
+    def _planned_add_leg(
+        self, stored: Optional[object], position: OpenProtectedPosition
+    ) -> Optional[PlannedAddLeg]:
         """The scenario's ADD-role leg as a ``PlannedAddLeg`` when AVAILABLE for a fresh add, else None.
 
-        A candidate carries at most one ``LegRole.ADD`` leg (roles are unique). The leg is available
-        ONLY when its durable per-leg ``LegRuntime.state`` is still pre-commitment (see
-        :data:`_ADD_AVAILABLE_STATES`). This is the consumed-leg SSOT (42i-f) — the scenario store's
-        LegRuntime, NOT ``execution_order_facts`` (no action column / no planned-leg id).
+        CONSUMPTION SSOT = the DURABLE effect store (batch-2 S1-2), NOT the scenario-store leg mark:
+        a rung is consumed when a (partly) filled 08 ADD order carries its ``planned_add_leg_id``
+        (:meth:`filled_add_rung_ids`) — recorded atomically with the fill. This closes the
+        arm->mark crash-window double-add (the scenario mark was non-atomic with the fill, so a lost
+        mark let the SAME rung re-fire under a fresh version-bumped add_coid). It also RELAXES the
+        42i-f fail-CLOSED to a precise clean-cancel re-open: a ZERO-FILL terminal rung (a fully
+        un-filled CANCELLED) is NOT in the filled set, so it is re-available; only a genuinely-filled
+        (or partial-then-cancelled) rung stays consumed.
 
-        Double-add closure (grok S1-1): treating ONLY FILLED/PARTIALLY_FILLED as consumed missed two
-        windows — (a) an in-flight add (INTENT_EMITTED..WORKING/CANCEL_PENDING) and (b) a
-        partial-fill-then-CANCELLED rung (its partial qty is already blended). So availability is now
-        restricted to the pre-order states (WAITING / APPROACHING / ARMED); every committed state
-        (in-flight, filled, cancelled, rejected, expired, invalidated, reconcile) blocks a
-        re-assembly. ``LegRuntime`` carries no filled quantity, so a clean (zero-fill) CANCELLED
-        cannot be safely distinguished from a partial-fill cancel here; BOTH are treated as consumed
-        (fail-CLOSED against a risk increase). A safe clean-cancel RETRY would need a durable per-rung
-        fill check wired at 42i-g. A leg with no runtime row yet is fresh (WAITING) = available.
+        A candidate carries at most one ``LegRole.ADD`` leg (roles are unique). The 05-lane in-flight
+        guard (``_ADD_LEG_REOPEN_STATES`` allow-list) is DORMANT today (no ``LegRole.ADD`` producer
+        05 LEG2), but kept so a future 05 LEG2 order in flight for this add-leg cannot be raced by an
+        08 ADD; pre-order / terminal LegRuntime states leave the rung to the durable fill check.
         """
         if stored is None:
             return None
@@ -824,11 +890,18 @@ class ManageExecutionPipeline:
         )
         if add_leg is None:
             return None
+        if add_leg.leg_id in self._effect_store.filled_add_rung_ids(
+            position.scenario_id,
+            position.leg_id,
+            position.symbol,
+            position.position_side,
+        ):
+            return None  # durably consumed by a filled 08 ADD order (never re-fire)
         runtime = next(
             (sl.runtime for sl in stored.legs if sl.leg_id == add_leg.leg_id), None
         )
-        if runtime is not None and runtime.state not in _ADD_AVAILABLE_STATES:
-            return None  # in-flight / filled / cancelled / terminal -> not available (fail-closed)
+        if runtime is not None and runtime.state not in _ADD_LEG_REOPEN_STATES:
+            return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
         return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
 
     @staticmethod
@@ -991,19 +1064,20 @@ class ManageExecutionPipeline:
         plan: ManageTickPlan,
         lease: OwnerLease,
         now: datetime,
-        exclude_coid: Optional[str],
+        exclude_coids: frozenset[str],
     ) -> None:
         """Cancel the scoped protective legs (record CANCELED) AFTER the reduce / re-arm.
 
         The effect store auto-retires the STOP leg's protection credit on a zero-fill cancel, so
-        this only records the CANCELED lifecycle events. ``exclude_coid`` is the just-armed
-        residual STOP — never cancel it. Idempotent: the reader returns only still-active legs, so
-        a leg canceled on a prior attempt is not re-canceled (no digest/source-sequence conflict);
-        the event ids are deterministic in the decision idempotency key.
+        this only records the CANCELED lifecycle events. ``exclude_coids`` are the just-armed
+        residual STOP(s) — never cancel them (a blended re-arm arms one STOP per funded parent).
+        Idempotent: the reader returns only still-active legs, so a leg canceled on a prior attempt
+        is not re-canceled (no digest/source-sequence conflict); the event ids are deterministic in
+        the decision idempotency key.
         """
         cancels: list[ExecutionEvent] = []
         for leg in position.protective_legs:
-            if exclude_coid is not None and leg.client_order_id == exclude_coid:
+            if leg.client_order_id in exclude_coids:
                 continue
             if scope is SupersedeScope.STOP_LEG_ONLY and leg.order_kind is not OrderKind.STOP_MARKET:
                 continue
@@ -1033,50 +1107,85 @@ class ManageExecutionPipeline:
         plan: ManageTickPlan,
         position: OpenProtectedPosition,
         directive,
+        mark: float,
         lease: OwnerLease,
         now: datetime,
     ) -> _Outcome:
         target_stop = directive.approval.stop_price
         if target_stop is None:
             return _HOLD  # no stop source (a stop-less PROTECT_OR_EXIT would have flattened)
-        # F6 churn suppression: an active STOP already at this exact price is valid protection —
-        # no cancel+rearm churn (which would also open a needless re-protection window every tick).
-        for leg in position.protective_legs:
-            if (
-                leg.order_kind is OrderKind.STOP_MARKET
-                and not leg.projection.terminal
-                and leg.stop_price is not None
-                and math.isclose(leg.stop_price, target_stop, rel_tol=1e-12, abs_tol=_QTY_TOLERANCE)
-            ):
-                logger.info(
-                    "manage rearm no_change position=%s stop=%s",
-                    position.entry_client_order_id,
-                    target_stop,
-                )
-                return _HOLD
-        rearm_coid = self._arm_stop(
-            plan, position, target_stop, position.open_quantity, lease, now
-        )
-        if rearm_coid is None:
+        # F6 churn suppression + credit-completeness (S1-1): no cancel+rearm churn ONLY when EVERY
+        # funded parent (ENTRY + each filled ADD) already has an active STOP at this exact price. The
+        # price-match alone is insufficient — an ADD whose stop was orphaned (fill->arm crash) has NO
+        # active stop, so the price-only test would wrongly no-op and leave the blended debt stuck
+        # forever. Comparing the parents COVERED-at-target to ALL funded parents forces the re-arm to
+        # run (crediting the orphan) whenever the position is not fully protected at the target.
+        covered_at_target = {
+            leg.parent_projection.client_order_id
+            for leg in position.protective_legs
+            if leg.order_kind is OrderKind.STOP_MARKET
+            and not leg.projection.terminal
+            and leg.stop_price is not None
+            and math.isclose(
+                leg.stop_price, target_stop, rel_tol=1e-12, abs_tol=_QTY_TOLERANCE
+            )
+        }
+        funded_coids = {
+            projection.client_order_id
+            for projection in self._funded_stop_parents(position)
+        }
+        if funded_coids and funded_coids <= covered_at_target:
+            logger.info(
+                "manage rearm no_change position=%s stop=%s",
+                position.entry_client_order_id,
+                target_stop,
+            )
             return _HOLD
-        self._supersede(position, directive.supersede.scope, plan, lease, now, rearm_coid)
+        rearm_coids = self._arm_stop(
+            plan, position, target_stop, position.open_quantity, mark, lease, now
+        )
+        if not rearm_coids:
+            return _HOLD
+        self._supersede(position, directive.supersede.scope, plan, lease, now, rearm_coids)
         return _Outcome(rearmed=True)
 
     def _arm_residual_stop(
         self,
         plan: ManageTickPlan,
         position: OpenProtectedPosition,
+        mark: float,
         lease: OwnerLease,
         now: datetime,
-    ) -> Optional[str]:
-        # Re-arm the STOP for the REAL residual (42f contract ①: the post-fill open, not the
+    ) -> frozenset[str]:
+        # Re-arm the STOP(s) for the REAL residual (42f contract ①: the post-fill open, not the
         # snapshot). A close-position STOP closes whatever is open (F1), so the residual is
         # protected. The runner-TP re-arm is deferred (F8/42i) — the runner runs on the STOP.
         residual = self._current_open_quantity(position)
         stop_price = self._stop_price(position)
         if residual <= 0 or stop_price is None:
-            return None
-        return self._arm_stop(plan, position, stop_price, residual, lease, now)
+            return frozenset()
+        return self._arm_stop(plan, position, stop_price, residual, mark, lease, now)
+
+    def _funded_stop_parents(self, position: OpenProtectedPosition):
+        """EVERY funded parent (ENTRY + each filled ADD) of this position — the DURABLE set (S1-1).
+
+        Read from the effect store (all fill-holding ENTRY+ADD projections), NOT from the position's
+        active protective legs: an ADD whose protective stop was orphaned by a fill->arm crash has NO
+        active leg, so a legs-derived set would miss it and the blended protection debt would stick
+        forever (a REARM could never credit the orphan). Sourcing every funded parent here lets the
+        re-arm arm the orphan ADD's residual credit and actually drive the debt to 0. Each parent
+        projection carries its own filled quantity; a re-arm arms one stop per parent crediting
+        min(remaining, parent_filled) (per-projection ``protected <= filled``). Already ordered by
+        client_order_id (the reader's ORDER BY) for a deterministic credit order.
+        """
+        return list(
+            self._effect_store.read_position_funded_orders(
+                position.scenario_id,
+                position.leg_id,
+                position.symbol,
+                position.position_side,
+            )
+        )
 
     def _arm_stop(
         self,
@@ -1084,16 +1193,73 @@ class ManageExecutionPipeline:
         position: OpenProtectedPosition,
         stop_price: Optional[float],
         quantity: float,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> frozenset[str]:
+        """Re-arm protective STOP(s) totaling ``quantity`` at ``stop_price``, parent-aware.
+
+        Distributes the protection credit across the position's funded parents (ENTRY + each ADD),
+        each STOP crediting ``min(remaining, parent_filled)`` against ITS OWN parent projection so
+        the per-projection ``protected <= filled`` invariant always holds — the fix for the blended
+        re-arm crash (a single stop crediting the whole blend against the entry projection raised).
+        An ENTRY-only position re-arms exactly ONE stop crediting the whole quantity (byte-identical
+        protection). Returns the set of new STOP client_order_ids (to exclude from the supersede).
+
+        DEFENSE-IN-DEPTH loss-side gate (batch-2 S2): the target must sit on the LOSS side of the
+        MARK (a stop that has crossed to the gain side would fire immediately). The directive
+        assemblers already enforce this against the frame mark, so this is a redundant guard against a
+        mis-supplied target reaching the durable-store arm (which skips the stale fill-based check) —
+        it fails CLOSED (arms nothing) rather than place a self-firing "protective" stop.
+        """
+        if stop_price is None or quantity <= 0:
+            return frozenset()
+        loss_side = (
+            stop_price < mark
+            if position.position_side is Side.LONG
+            else stop_price > mark
+        )
+        if not (math.isfinite(mark) and mark > 0 and loss_side):
+            logger.info(
+                "manage rearm skipped (stop not loss-side of mark) position=%s stop=%s mark=%s",
+                position.entry_client_order_id, stop_price, mark,
+            )
+            return frozenset()
+        remaining = quantity
+        armed: set[str] = set()
+        for parent_projection in self._funded_stop_parents(position):
+            if remaining <= _QTY_TOLERANCE:
+                break
+            credit = min(remaining, parent_projection.cumulative_filled_quantity)
+            if credit <= _QTY_TOLERANCE:
+                continue
+            coid = self._arm_one_stop(
+                plan, position, parent_projection, stop_price, credit, lease, now
+            )
+            if coid is not None:
+                armed.add(coid)
+                remaining -= credit
+        return frozenset(armed)
+
+    def _arm_one_stop(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        parent_projection,
+        stop_price: float,
+        credit: float,
         lease: OwnerLease,
         now: datetime,
     ) -> Optional[str]:
-        if stop_price is None or quantity <= 0:
-            return None
-        stop_coid = f"mng-protect:{plan.decision.idempotency_key}"
+        """Arm ONE close_position STOP parented to ``parent_projection``, crediting ``credit``."""
+        parent_tag = hashlib.sha256(
+            parent_projection.client_order_id.encode()
+        ).hexdigest()[:12]
+        stop_coid = f"mng-protect:{plan.decision.idempotency_key}:{parent_tag}"
         if self._effect_store.outbox_state(stop_coid) is not None:
-            return stop_coid  # already armed this decision (crash replay) — idempotent no-op
+            return stop_coid  # already armed this decision for this parent (crash replay) — no-op
         approval = ManagementApproval(
-            management_approval_id=f"mnga-protect:{plan.decision.idempotency_key}",
+            management_approval_id=f"mnga-protect:{plan.decision.idempotency_key}:{parent_tag}",
             position_ref=PositionRef(
                 scenario_id=position.scenario_id,
                 leg_id=position.leg_id,
@@ -1108,14 +1274,19 @@ class ManageExecutionPipeline:
             issued_at=now,
             expires_at=now + self._protection_expiry,
         )
-        # The protective order protects the CURRENT quantity (residual): build it from a projection
-        # whose filled quantity is the residual, so the protection credit matches the open (F1) and
-        # the protection-debt accounting stays consistent.
+        # Build the protective order against THIS parent projection with the credited quantity, so
+        # the protection credit lands on the parent (entry_qty on the entry projection, add_qty on an
+        # ADD projection) and never exceeds that parent's filled. ``validate_protective_side=False``:
+        # a tighten target ABOVE a parent's own fill (a profit-lock, or a blended-breakeven over an
+        # average-down ADD's below-entry dip fill) is a VALID protective move — the manage directive
+        # assemblers already validated loss-side against the frame MARK (manage.intent), so the stale
+        # fill-based re-check in build_protective_order must not reject it (S1: 평단↓ ADD tighten).
         sized_projection = replace(
-            position.entry_projection, cumulative_filled_quantity=quantity
+            parent_projection, cumulative_filled_quantity=credit
         )
         stop_order = build_protective_order(
-            approval, sized_projection, client_order_id=stop_coid
+            approval, sized_projection, client_order_id=stop_coid,
+            validate_protective_side=False,
         )
         self._effect_store.prepare_management(stop_order)
         self._effect_store.record_execution_batch(
@@ -1154,6 +1325,329 @@ class ManageExecutionPipeline:
             if row.position_id == position_id:
                 return row.quantity
         return 0.0
+
+    # -- 08 ADD lane (42i-g: 06 re-approval -> 07 submit -> shadow fill -> ADD-parented re-arm) ----
+
+    def _execute_add(
+        self,
+        intent: ManageIntent,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> bool:
+        """Execute one assembled ADD intent as a risk increase. Returns True iff a NEW fill grew it.
+
+        Crash-safe by resume off the durable rung-stable outbox (the ADD client_order_id is derived
+        from ``manage_intent_id`` = rung + version + band): the 06 re-approval + 07 prepare + claim
+        run ONLY on the FRESH (never-prepared) path; a resume drives off the durable projection. The
+        08 ADD never bypasses 06 — kill, blended isolated-liquidation buffer, protection-debt, and
+        unknown-orders are ALL re-checked inside ``evaluate_management_intent`` (a risk *increase*, so
+        — unlike an exit — it IS blocked by kill/debt). An unwired dependency, a 06 deny, a claim
+        deny, or a stale/gone position is journaled and returns False, never crashes the tick.
+        """
+        if self._calibration_store is None or self._portfolio_port is None:
+            logger.info(
+                "manage add deferred position=%s reason=add_lane_unwired",
+                intent.position_id,
+            )
+            return False
+        add_coid = f"mng-add:{intent.manage_intent_id}"
+        outbox = self._effect_store.outbox_state(add_coid)
+        freshly_claimed = False
+        if outbox is None:
+            # FRESH: re-read the durable position (so the ADD sees the post-directive stop/qty), run
+            # the 06 gate, then prepare + claim (the only place the ADD order is built).
+            position = self._fresh_position(intent.position_id)
+            if position is None:
+                logger.info(
+                    "manage add deferred position=%s reason=position_gone",
+                    intent.position_id,
+                )
+                return False
+            decision = self._evaluate_add(intent, position, now)
+            if decision is None or not decision.allowed:
+                reasons = "no_inputs" if decision is None else ",".join(decision.reasons)
+                logger.info(
+                    "manage add denied position=%s planned_add_leg=%s reasons=%s",
+                    intent.position_id, intent.planned_add_leg_id, reasons,
+                )
+                return False
+            approval = decision.approval
+            order = build_add_approved_order(
+                approval=approval,
+                decision_id=intent.decision_id,
+                scenario_id=intent.scenario_id,
+                cell_key=intent.cell_key,
+                client_order_id=add_coid,
+                quantity=approval.quantity,
+            )
+            self._effect_store.prepare(
+                order, decision.reservation, planned_add_leg_id=intent.planned_add_leg_id
+            )
+            # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore inside
+            # its own transaction); the context kill flag is advisory (the durable read governs).
+            context = ApprovalContext(
+                now=now,
+                portfolio_version=order.portfolio_version,
+                reservation_version=order.reservation_version,
+                bracket_version=order.bracket_version,
+                health_version=order.health_version,
+                kill_epoch=order.kill_epoch,
+                kill_entries=False,
+            )
+            claim = self._effect_store.claim(order, context, lease)
+            if claim.state is not EffectState.CLAIMED:
+                logger.info(
+                    "manage add claim denied position=%s reason=%s",
+                    intent.position_id, claim.reason,
+                )
+                return False
+            outbox = EffectState.CLAIMED
+            freshly_claimed = True
+
+        projection = self._effect_store.read_projection(add_coid)
+        filled_this_tick = False
+        if projection.status is ExecutionStatus.PREPARED:
+            if outbox is EffectState.READY:
+                return False  # prepared-but-unclaimed crash: order clock unreproducible -> reaper
+            if outbox is not EffectState.CLAIMED:
+                return False  # DENIED / terminal outbox
+            if not freshly_claimed:
+                # Genuine crash-resume: a resume fill is a fresh public-book simulation, so re-read
+                # the durable authority (정책3: kill blocks every new risk increase) before it.
+                if self._effect_store.resume_entry_or_abandon(add_coid, now, lease) is not None:
+                    return False
+            self._fill_add(intent, projection, mark, lease, now)
+            projection = self._effect_store.read_projection(add_coid)
+            filled_this_tick = True
+
+        if projection.status in (ExecutionStatus.FILLED, ExecutionStatus.PARTIALLY_FILLED):
+            # Re-arm the ADD-parented protective stop (credits add_qty against the ADD projection, so
+            # the blended debt returns to 0 = entry_qty + add_qty). Idempotent, so a resume re-drives
+            # it as a no-op. Rung consumption needs NO separate mark now: the fill DURABLY stamped
+            # ``planned_add_leg_id`` on the ADD order facts (batch-2 S1-2), so ``_planned_add_leg`` /
+            # ``_consumed_add_leg_ids`` read the effect store — atomic with the fill, no cross-store
+            # race that could let the same rung re-fire (the arm->mark crash-window double-add).
+            self._arm_add_protection(intent, add_coid, projection, lease, now)
+            if filled_this_tick:
+                logger.info(
+                    "manage add filled position=%s planned_add_leg=%s qty=%s",
+                    intent.position_id, intent.planned_add_leg_id,
+                    projection.cumulative_filled_quantity,
+                )
+            return filled_this_tick
+        return False
+
+    def _fresh_position(self, position_id: str) -> Optional[OpenProtectedPosition]:
+        """Re-read the durable OpenProtectedPosition for one id (post-directive state for the ADD)."""
+        for position in self._effect_store.read_open_protective_positions():
+            if self._position_id(position) == position_id:
+                return position
+        return None
+
+    def _evaluate_add(
+        self,
+        intent: ManageIntent,
+        position: OpenProtectedPosition,
+        now: datetime,
+    ) -> Optional[RiskDecision]:
+        """Assemble the 06 R4'' inputs and return the ADD RiskDecision (None when inputs are absent).
+
+        Inputs mirror the entry lane's 06 assembly but on the BLENDED position: the durable
+        OpenPositionContext (worst-fill/blended-buffer SSOT), a public-depth feasibility, the same
+        calibration edge and portfolio/bracket the entry lane reads (one SSOT, no dual source).
+        """
+        current_stop = self._stop_price(position)
+        if current_stop is None:
+            return None  # unprotected -> evaluate_management_intent would deny; skip inputs build
+        try:
+            depth = self._book_source.depth(position.symbol, self._depth_limit)
+        except Exception:
+            logger.debug("manage add depth unavailable for %s", position.symbol)
+            return None
+        if not depth.bids or not depth.asks or depth.received_at is None:
+            return None
+        best_bid = depth.bids[0].price
+        best_ask = depth.asks[0].price
+        # Worst-fill within the add band (F2) drives the feasibility risk unit — the same loss-side
+        # extreme evaluate_management_intent sizes on, so the R denominator is coherent with 06.
+        low, high = intent.add_band
+        worst_fill = high if intent.side is Side.LONG else low
+        risk_per_unit = abs(worst_fill - current_stop)
+        if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
+            return None
+        portfolio = self._portfolio_port.current(now)
+        feasibility = build_execution_feasibility(
+            scenario_id=intent.scenario_id,
+            side=intent.side,
+            best_bid=best_bid,
+            best_ask=best_ask,
+            book=depth,
+            risk_per_unit=risk_per_unit,
+            assumed_notional=portfolio.equity * self._limits.max_symbol_notional_fraction,
+            as_of=now,
+            expires_at=now + self._feasibility_ttl,
+            provenance=("public-depth-live",),
+        )
+        bracket = self._bracket_source.current(position.symbol, now)
+        edge = self._calibration_store.lookup(
+            intent.cell_key,
+            now,
+            scenario_id=intent.scenario_id,
+            liquidity_state=feasibility.liquidity_state,
+            expires_at=max(
+                min(intent.expires_at, feasibility.expires_at),
+                now + timedelta(microseconds=1),
+            ),
+            capacity_notional=feasibility.capacity_notional,
+        )
+        context = build_open_position_context(
+            position_id=self._position_id(position),
+            position_version=position.position_version,
+            symbol=position.symbol,
+            side=position.position_side,
+            open_quantity=position.open_quantity,
+            entry_price=position.average_entry_price,
+            current_stop=current_stop,
+            leverage=float(position.entry_leverage),
+            consumed_leg_ids=tuple(
+                self._effect_store.filled_add_rung_ids(
+                    position.scenario_id,
+                    position.leg_id,
+                    position.symbol,
+                    position.position_side,
+                )
+            ),
+            unknown_order_count=self._effect_store.count_unknown_orders_for_position(
+                position.scenario_id,
+                position.leg_id,
+                position.symbol,
+                position.position_side,
+            ),
+        )
+        return evaluate_management_intent(
+            intent, context, edge, feasibility, portfolio, bracket, self._limits, now
+        )
+
+    def _fill_add(
+        self,
+        intent: ManageIntent,
+        projection,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> None:
+        """Single-shot X6 shadow taker fill for the ADD (folds into the SAME position row: blend)."""
+        add_coid = projection.client_order_id
+        depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        book = self._shadow_book(intent.symbol, depth)
+        fill = simulate_aggressive_fill(
+            side=intent.side,
+            requested_quantity=projection.requested_quantity,
+            reference_price=mark,
+            book=book,
+            accepted_at=book.as_of,
+            taker_fee_rate=self._taker_fee_rate,
+            latency_adverse_move_bps=self._latency_adverse_move_bps,
+        )
+        complete = fill.unfilled_quantity <= _FILL_COMPLETE_TOLERANCE
+        status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
+        self._effect_store.record_execution(
+            ExecutionEvent(
+                event_id=f"{_MANAGE_ADD_FILL_MODEL}|{add_coid}|{status.value}",
+                client_order_id=add_coid,
+                exchange_order_id=f"shadow-mng-add:{add_coid}",
+                status=status,
+                cumulative_filled_quantity=fill.filled_quantity,
+                average_fill_price=fill.average_fill_price,
+                source_sequence=1,
+                observed_at=now,
+                fee_quote=fill.fee_quote,
+                liquidity_role="taker",
+            ),
+            lease,
+        )
+
+    def _arm_add_protection(
+        self,
+        intent: ManageIntent,
+        add_coid: str,
+        add_projection,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> None:
+        """Arm an ADD-parented close_position STOP crediting the ADD fill quantity.
+
+        The credit is booked against the ADD projection (filled = add_qty), so it satisfies the
+        per-projection ``protected <= filled`` invariant AND completes the ENTRY+ADD blended credit
+        (entry stop credits entry_qty; this credits add_qty; sum = blended -> debt 0). The stop price
+        is the position's CURRENT protective stop — an ADD never retreats the SL (F3 already proved
+        the add band clears it), so this re-arm cannot loosen protection. Idempotent (outbox check).
+
+        Crash recovery (batch-2 S1-1 — supersedes the earlier FALSE "re-drives THIS arm" note): if a
+        crash lands after the fill but before this arm, this specific add_coid's arm is NOT re-driven
+        (a version-bumped re-fire uses a fresh add_coid), so the ADD's protective stop stays unarmed
+        = a blended PROTECTION_DEBT. That debt is now RECOVERED by the REARM path, not this method:
+        ``_funded_stop_parents`` reads EVERY durable funded ENTRY+ADD projection (including this
+        orphaned ADD, which has no active protective leg), and the PROTECTION_DEBT->REARM decision
+        arms the orphan's residual credit and drives the debt to 0 (``_rearm`` no-ops only when every
+        funded parent is covered at the target). The position was never unprotected meanwhile — the
+        entry ``close_position`` stop flattens the whole blend on trigger.
+        """
+        stop_coid = f"mng-add-protect:{add_coid}"
+        if self._effect_store.outbox_state(stop_coid) is not None:
+            return  # already armed for this ADD (crash replay) — idempotent no-op
+        position = self._fresh_position(intent.position_id)
+        if position is None:
+            return  # position closed between fill and re-arm — nothing to protect
+        stop_price = self._stop_price(position)
+        add_qty = add_projection.cumulative_filled_quantity
+        if stop_price is None or add_qty <= 0:
+            return
+        approval = ManagementApproval(
+            management_approval_id=f"mnga-add-protect:{add_coid}",
+            position_ref=PositionRef(
+                scenario_id=position.scenario_id,
+                leg_id=position.leg_id,
+                symbol=position.symbol,
+                side=position.position_side,
+            ),
+            action=OrderAction.PROTECT,
+            quantity=None,
+            close_position=True,
+            stop_price=stop_price,
+            take_profit_price=None,
+            issued_at=now,
+            expires_at=now + self._protection_expiry,
+        )
+        # Build the protective order against the ADD projection (parent = the ADD order, order
+        # quantity = add_qty), so read_open_protective_positions attributes this leg to the ADD
+        # parent and the debt formula credits add_qty on the ADD projection.
+        stop_order = build_protective_order(
+            approval, add_projection, client_order_id=stop_coid
+        )
+        self._effect_store.prepare_management(stop_order)
+        self._effect_store.record_execution_batch(
+            (
+                ExecutionEvent(
+                    event_id=f"{_MANAGE_ADD_PROTECT_MODEL}|{stop_coid}",
+                    client_order_id=stop_coid,
+                    exchange_order_id=f"shadow-mng-add:{stop_coid}",
+                    status=ExecutionStatus.NEW,
+                    cumulative_filled_quantity=0.0,
+                    average_fill_price=None,
+                    source_sequence=1,
+                    observed_at=now,
+                ),
+            ),
+            lease,
+        )
+        self._effect_store.record_protection(
+            protection_ack_event(
+                add_projection, stop_order, source_sequence=2, observed_at=now
+            ),
+            lease,
+        )
 
     def _management_context(self, order, now: datetime) -> ApprovalContext:
         # A REDUCE skips the authority/version checks in the store's durable denial (구조확정2

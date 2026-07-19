@@ -1,0 +1,738 @@
+"""42i-g — 08 ADD execution keystone: 06 gate -> 07 fill -> blend -> ADD-parented re-arm -> close.
+
+Drives the REAL wired effect store + exit lane on an open LONG position and executes an assembled
+ADD intent through ``ManageExecutionPipeline`` (the SAME 06 evaluator + 07 prepare/claim/fill the
+entry lane uses; the calibration edge + portfolio snapshot are injected as controlled fakes so the
+test is deterministic without a graduated calibration history). It verifies the ENTRY+ADD blended
+protection contract this slice completes:
+
+  * the ADD folds into ONE position row (blended average entry, ``position_version`` + 1);
+  * the ADD-parented STOP credits ``add_qty`` against the ADD projection, so the blended protection
+    debt returns to 0 (entry_qty on the entry projection + add_qty on the ADD projection);
+  * the manage frame then reads the blended position as fully protected (no false PROTECTION_DEBT);
+  * a STOP trigger closes the WHOLE blended position through the exit lane, and the ledger settles a
+    blended net-R across the ENTRY + ADD funded legs (gate 3 — OCO multi-leg reconstruction probe);
+  * the re-armed ADD stop never retreats the SL (no-retreat);
+  * the pre-fix crash LOOP (a blended REARM raising ``protected > filled``) is reproduced with the
+    ADD-stop arming disabled, then healed once it is armed (gate 2④, failing-test-first).
+
+Safety: no real venue, no signing. Every fill is a public-book aggressive-fill simulation of an
+already-open position; the 06 gate re-checks kill / blended isolated-liquidation buffer /
+protection-debt (a risk INCREASE, so blocked by kill — unlike an exit).
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
+from auto_trade.app.exit_execution import ExitExecutionPipeline
+from auto_trade.app.manage_execution import ManageExecutionPipeline
+from auto_trade.execute.lifecycle import ExecutionStatus
+from auto_trade.execute.models import OrderKind
+from auto_trade.manage.intent import SupersedeScope, build_add_intent
+from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
+from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.manage.priority import resolve_manage_action
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.risk.models import RiskLimits
+from auto_trade.scenario.edge import CellKey, EdgeEstimate
+from auto_trade.strategy.models import Side
+
+from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
+from tests.auto_trade.scan_fixtures import BASE
+
+_ADD_NOW = BASE + timedelta(minutes=6)
+_ADD_MARK = 64000.0  # inside the add band, above the stop (a pullback rung near the entry)
+_ADD_BAND = (63000.0, 64500.0)  # clears the stop (62000) — a LONG pullback zone
+_CELL = CellKey(strategy_id="A_pullback_swing", regime="trend", side=Side.LONG, style="swing")
+
+
+class _FakeCalibration:
+    """Returns a graduated, fresh-and-matched edge for the ADD cell (no calibration history needed)."""
+
+    def lookup(self, cell_key, now, *, scenario_id, liquidity_state, expires_at, capacity_notional):
+        return EdgeEstimate(
+            strategy_id=cell_key.strategy_id,
+            scenario_id=scenario_id,
+            regime=cell_key.regime,
+            side=cell_key.side,
+            style=cell_key.style,
+            graduated=True,
+            calibration_band="B",
+            liquidity_state=liquidity_state,
+            n_eff=100.0,
+            gross_r_mean=1.2,
+            cost_r=0.1,
+            funding_r=0.0,
+            net_r_mean=1.1,
+            net_r_lcb=1.0,
+            gross_r_lcb=1.2,
+            cost_r_tail=0.2,
+            capacity_notional=max(capacity_notional, 1.0),
+            calibrated_at=now - timedelta(days=1),
+            expires_at=now + timedelta(hours=1),
+            model_version="edge-v1",
+            provenance=("locked-walk-forward",),
+        )
+
+
+def _publish_mark(assembled, mark, watermark):
+    """Publish a coherent BTCUSDT mark snapshot AT ``watermark`` (== the portfolio-read instant).
+
+    The real portfolio reducer's mark reader requires ``coherent_watermark == watermark`` exactly, so
+    the ADD's ``portfolio_port.current(now)`` (now == watermark) can price the position risk.
+    """
+    from auto_trade.observe.quality import Observed
+
+    candle = CandleBar(
+        open_time=BASE,
+        close_time=BASE + timedelta(minutes=3),
+        open=63500.0,
+        high=64500.0,
+        low=63000.0,
+        close=63500.0,
+        volume=10.0,
+    )
+    assembled.snapshot_registry.publish(
+        SymbolSnapshot(
+            frame_id="add-mark",
+            symbol="BTCUSDT",
+            captured_at=watermark,
+            coherent_watermark=watermark,
+            fields={"mark": Observed(value=mark, meta=_meta(watermark))},
+            candles={Timeframe.M3: (candle,)},
+            data_health=DataHealth(DataHealthState.HEALTHY),
+            market_conditions=MarketConditionSet(
+                MarketRegime.TREND, frozenset(), ("add-test",), BASE, 1
+            ),
+        )
+    )
+
+
+def _add_intent(position):
+    """Build the rung-stable ADD ManageIntent targeting the real durable position."""
+    snap = PositionSnapshot(
+        position_id="scn-1:leg-1:BTCUSDT:long",
+        position_version=position.position_version,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        entry_price=position.average_entry_price,
+        open_quantity=position.open_quantity,
+        scenario_id="scn-1",
+        leg_id="leg-1",
+        current_stop=62000.0,
+    )
+    frame = ManageFrame(
+        frame_id="add-frame-1",
+        observed_at=_ADD_NOW,
+        mark_price=_ADD_MARK,
+        kill_exit_required=False,
+        protected_quantity=position.open_quantity,
+        position=snap,
+    )
+    decision = resolve_manage_action(
+        snap.position_id,
+        frame.frame_id,
+        snap.position_version,
+        (
+            SituationFact(
+                situation=Situation.PLANNED_LADDER_READY,
+                observed_at=_ADD_NOW,
+                evidence_refs=("frame:add-frame-1", "planned_add_leg:add-leg-2"),
+            ),
+        ),
+        proposed_geometry=ProposedGeometry(add_band=_ADD_BAND),
+    )
+    return build_add_intent(
+        decision,
+        frame,
+        cell_key=_CELL,
+        planned_add_leg_id="add-leg-2",
+        created_at=_ADD_NOW,
+        ttl_sec=300.0,
+    )
+
+
+# Permissive risk budget for the ADD re-approval so the (default-sized) fixture swing position does
+# not exhaust the per-trade R budget in the test — this exercises the ADD execution MECHANICS
+# (fill / blend / protection re-arm / close), not the sizing policy (unit-tested in
+# tests/auto_trade/risk/test_management_intent.py). Isolated leverage / liquidation buffer stay
+# governed by the position + venue bracket (a real risk line, untouched here).
+_ADD_LIMITS = RiskLimits(
+    max_trade_risk_fraction=0.5,
+    max_portfolio_heat_fraction=0.9,
+    max_cluster_heat_fraction=0.9,
+    max_total_margin_fraction=0.95,
+    # A higher style base-R so the add's per-trade risk target exceeds the fixture position's already
+    # -open risk (F4 nets it out) — otherwise the swing position alone fills the default 0.01 budget.
+    style_base_r={"scalp": 0.05, "day": 0.05, "swing": 0.05},
+)
+
+
+def _add_pipeline(assembled):
+    return ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        # Only the calibration edge is faked (no graduated history under test); the portfolio is the
+        # REAL reducer so its versions match the durable authority the claim CAS re-reads.
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+
+
+def _lease(assembled):
+    return assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _ADD_NOW, timedelta(seconds=60)
+    )
+
+
+def _run_add(assembled, pipeline, intent):
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    return pipeline._execute_add(intent, _ADD_MARK, _lease(assembled), _ADD_NOW)
+
+
+# ============================ gate 1 — entry-only byte-identical ============================
+
+
+def test_entry_only_protected_quantity_equals_the_entry_projection_credit(tmp_path) -> None:
+    # gate 1: the aggregated OpenProtectedPosition.protected_quantity (the ENTRY+ADD credit sum the
+    # reader now computes) equals the entry projection's OWN protected_quantity for a single-parent
+    # (ENTRY-only) position — the exact value the manage frame read before this field existed. This
+    # locks the additive/new-case-only claim: the reader change cannot move an ENTRY-only position.
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    assert position.protected_quantity == pytest.approx(
+        position.entry_projection.protected_quantity
+    )
+    assert position.protected_quantity == pytest.approx(position.open_quantity)  # fully protected
+    # Each protective leg's parent is the entry order (single parent) — byte-identical reconstruction.
+    for leg in position.protective_legs:
+        assert leg.parent_projection.client_order_id == position.entry_client_order_id
+
+
+# ============================ gate 2① — fill + blend + debt 0 ============================
+
+
+def test_add_fills_blends_and_zeros_protection_debt(tmp_path) -> None:
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    qty_before = before.open_quantity
+    version_before = before.position_version
+    entry_before = before.average_entry_price
+
+    pipeline = _add_pipeline(assembled)
+    intent = _add_intent(before)
+    filled = _run_add(assembled, pipeline, intent)
+    assert filled is True
+
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    # Blend: ONE position row, grown quantity, version advanced, average entry moved.
+    assert len(assembled.effect_store.read_open_protective_positions()) == 1
+    assert after.open_quantity > qty_before
+    assert after.position_version == version_before + 1
+    assert after.average_entry_price != pytest.approx(entry_before)
+    add_qty = after.open_quantity - qty_before
+    # ENTRY+ADD credit: the aggregated protected_quantity equals the blended open (debt 0).
+    assert after.protected_quantity == pytest.approx(after.open_quantity)
+    assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
+    # Two STOP legs now protect the blend: the entry stop (entry_qty) + the ADD stop (add_qty).
+    stop_qtys = sorted(
+        leg.parent_projection.cumulative_filled_quantity
+        for leg in after.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET
+        and leg.projection.status is ExecutionStatus.NEW
+    )
+    assert stop_qtys == pytest.approx(sorted([qty_before, add_qty]))
+    # No-retreat: the ADD stop sits at the existing protective stop, never looser.
+    for leg in after.protective_legs:
+        if leg.order_kind is OrderKind.STOP_MARKET:
+            assert leg.stop_price == pytest.approx(62000.0)
+
+
+def test_add_no_false_protection_debt_on_next_manage_tick(tmp_path) -> None:
+    # gate 2④ (healed side): after the ADD re-arm, the manage frame reads the blended position as
+    # fully protected — PROTECTION_DEBT never fires, so no REARM crash loop.
+    assembled, intent0, coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+
+    # A benign mark (above invalidation, below TP, above the liq guard) — the only thing that could
+    # flatten a fully-protected blended position would be a false PROTECTION_DEBT. Run a real tick.
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    report = pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
+    assert report.position_errors == ()
+    assert report.flattened == 0
+    assert report.rearmed == 0  # no false debt -> no re-arm
+    assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
+
+
+def test_blended_single_stop_rearm_would_violate_the_credit_invariant(tmp_path) -> None:
+    # gate 2④ (failing-first — reproduce the crash CAUSE): the PRE-FIX re-arm credited the WHOLE
+    # blend against the ENTRY projection (filled = entry_qty), which the per-projection invariant
+    # rejects (protected > filled). This is exactly the raise the parent-aware re-arm below avoids.
+    from dataclasses import replace
+
+    from auto_trade.execute.lifecycle import apply_protection_event
+    from auto_trade.execute.models import ManagementApproval, PositionRef, build_protective_order
+    from auto_trade.execute.models import OrderAction
+    from auto_trade.execute.protection import protection_ack_event
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    entry_projection = after.entry_projection  # filled == entry_qty (the ADD is its own projection)
+    blended = after.open_quantity
+    assert blended > entry_projection.cumulative_filled_quantity  # a real blend
+
+    # A single stop crediting the WHOLE blend against the entry projection (the pre-fix shape).
+    approval = ManagementApproval(
+        management_approval_id="probe-single-stop",
+        position_ref=PositionRef(
+            scenario_id=after.scenario_id,
+            leg_id=after.leg_id,
+            symbol=after.symbol,
+            side=after.position_side,
+        ),
+        action=OrderAction.PROTECT,
+        quantity=None,
+        close_position=True,
+        stop_price=62000.0,
+        take_profit_price=None,
+        issued_at=_ADD_NOW,
+        expires_at=_ADD_NOW + timedelta(minutes=5),
+    )
+    sized = replace(entry_projection, cumulative_filled_quantity=blended)
+    stop_order = build_protective_order(approval, sized, client_order_id="probe-single-stop")
+    event = protection_ack_event(entry_projection, stop_order, source_sequence=2, observed_at=_ADD_NOW)
+    with pytest.raises(ValueError, match="protected quantity cannot exceed filled quantity"):
+        apply_protection_event(entry_projection, event)
+
+
+def test_blended_rearm_arms_one_stop_per_parent_no_crash(tmp_path) -> None:
+    # gate 2④ (fix — 정상): the parent-aware re-arm arms ONE close_position STOP per funded parent
+    # (entry_qty on the entry projection + add_qty on the ADD projection), so a blended TIGHTEN moves
+    # BOTH stops to the tighter price WITHOUT the credit-invariant crash and keeps debt 0.
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    after = assembled.effect_store.read_open_protective_positions()[0]
+
+    plan = _hold_plan(after)
+    # mark 64000 is above the target 63000 (a valid loss-side tighten for a LONG).
+    armed = pipeline._arm_stop(
+        plan, after, 63000.0, after.open_quantity, _ADD_MARK, _lease(assembled), _ADD_NOW
+    )
+    assert len(armed) == 2  # one stop per funded parent (entry + ADD)
+    pipeline._supersede(
+        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, _lease(assembled), _ADD_NOW, armed
+    )
+    # The tighter blended bracket now credits the whole blend at 63000 (debt still 0, no crash).
+    reread = assembled.effect_store.read_open_protective_positions()[0]
+    assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
+    new_stops = [
+        leg
+        for leg in reread.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET
+        and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert len(new_stops) == 2
+    assert all(leg.stop_price == pytest.approx(63000.0) for leg in new_stops)
+
+
+def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
+    # S1 (safety REFUTE — 평단↓ ADD): a profit-lock tighten to a stop ABOVE the ADD's own fill price
+    # (the average-down LADDER scale-in the project intends) must ARM (not raise the stale fill-based
+    # loss-side check) AND the position must still CLOSE at the tightened level via the exit lane. The
+    # pre-fix code raised "protective stop must be on the loss side of the fill" for the ADD-parented
+    # stop, silently dropping the tighten (position kept the looser stop). This is the regression lock.
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    add_fill = min(
+        leg.parent_projection.average_fill_price
+        for leg in after.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET
+    )
+    tightened = 64200.0
+    assert tightened > add_fill  # a stop ABOVE the ADD's own dip fill (the pre-fix crash trigger)
+
+    plan = _hold_plan(after)
+    # A profit-level mark (65000) above the tightened target — a valid loss-side profit-lock; the
+    # S2 defense-in-depth guard passes (target < mark) while the stale fill-based check is skipped.
+    armed = pipeline._arm_stop(
+        plan, after, tightened, after.open_quantity, 65000.0, _lease(assembled), _ADD_NOW
+    )
+    assert len(armed) == 2  # both parents re-armed at the tighter level (no loss-side raise)
+    pipeline._supersede(
+        after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, _lease(assembled), _ADD_NOW, armed
+    )
+    reread = assembled.effect_store.read_open_protective_positions()[0]
+    assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
+    new_stops = [
+        leg
+        for leg in reread.protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET
+        and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert len(new_stops) == 2 and all(l.stop_price == pytest.approx(tightened) for l in new_stops)
+
+    # The exit lane reconstructs BOTH tightened stops (each above its parent's fill) and closes the
+    # whole blend when a candle crosses the tightened level — no reconstruction raise.
+    assembled.snapshot_registry.publish(_tightened_stop_candle("BTCUSDT", low=63500.0))
+    exit_pipeline = ExitExecutionPipeline(
+        effect_store=assembled.effect_store,
+        snapshot_source=assembled.snapshot_registry,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+    )
+    report = exit_pipeline.run_once(_ADD_NOW + timedelta(minutes=3))
+    assert report.position_errors == ()
+    assert report.closed == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def _tightened_stop_candle(symbol, *, low):
+    """A closed M3 candle around the tightened (64200) level whose low crosses it."""
+    open_time = _ADD_NOW
+    candle = CandleBar(
+        open_time=open_time,
+        close_time=open_time + timedelta(minutes=3),
+        open=64500.0,
+        high=64600.0,
+        low=low,
+        close=63800.0,
+        volume=10.0,
+    )
+    return SymbolSnapshot(
+        frame_id=f"tight-stop:{symbol}",
+        symbol=symbol,
+        captured_at=open_time + timedelta(minutes=3),
+        coherent_watermark=open_time + timedelta(minutes=3),
+        fields={},
+        candles={Timeframe.M3: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.RANGE, frozenset(), ("tight-stop",), BASE, 1
+        ),
+    )
+
+
+def _hold_plan(position):
+    """A minimal HOLD ManageTickPlan (its idempotency_key seeds the re-arm coids)."""
+    from auto_trade.manage.models import Situation as _S
+    from auto_trade.manage.priority import resolve_manage_action
+    from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
+
+    decision = resolve_manage_action(
+        "scn-1:leg-1:BTCUSDT:long",
+        "rearm-frame",
+        position.position_version,
+        (
+            SituationFact(
+                situation=_S.NO_MATERIAL_CHANGE,
+                observed_at=_ADD_NOW,
+                evidence_refs=("frame:rearm-frame",),
+            ),
+        ),
+    )
+    return ManageTickPlan(
+        position_id=decision.position_id,
+        decision=decision,
+        directive=None,
+        reason="hold",
+        add_lane_deferred=False,
+        journal_entries=(
+            ManageJournalEntry(
+                position_id=decision.position_id,
+                decision_id=decision.decision_id,
+                situation=decision.situation.value,
+                action=decision.action.value,
+                route=decision.required_downstream_route.value,
+                reason="hold",
+            ),
+        ),
+    )
+
+
+# =================== batch-2 — crash-window contract recovery (S1-1 / S1-2) ===================
+
+
+def test_orphaned_add_protection_debt_is_recovered_by_the_rearm_path(tmp_path, monkeypatch) -> None:
+    # batch-2 S1-1: reproduce a fill->arm crash (the ADD fills but its protective stop never arms), so
+    # the blended position carries a stuck PROTECTION_DEBT. The REARM path must RECOVER it: on the next
+    # manage tick PROTECTION_DEBT (P0) resolves to REARM_PROTECTION, ``_funded_stop_parents`` reads the
+    # orphan ADD from the durable effect store (it has no active protective leg), and the re-arm arms
+    # its residual credit -> debt 0. The tick after is a clean F6 no-op (fully covered). (The prior
+    # false "re-drives THIS arm" contract could not do this — grok-verified.)
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    monkeypatch.setattr(pipeline, "_arm_add_protection", lambda *a, **k: None)  # crash before the arm
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    assert assembled.effect_store.total_protection_debt_quantity() > 0.0  # orphan debt stuck
+    monkeypatch.undo()
+
+    # Recovery tick: a benign mark (above invalidation 62000, below TP, above the liq guard) fires only
+    # PROTECTION_DEBT -> REARM, which arms the orphan ADD stop.
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    report = pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
+    assert report.position_errors == ()
+    assert report.rearmed == 1
+    assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
+    recovered = assembled.effect_store.read_open_protective_positions()[0]
+    assert recovered.protected_quantity == pytest.approx(recovered.open_quantity)
+
+    # The next tick is a clean no-op (every funded parent is covered at the target — no churn loop).
+    assembled.snapshot_registry.publish(
+        _benign_snapshot("BTCUSDT", 63500.0, watermark=_ADD_NOW + timedelta(seconds=5))
+    )
+    report2 = pipeline.run_once(_ADD_NOW + timedelta(seconds=5))
+    assert report2.position_errors == ()
+    assert report2.rearmed == 0 and report2.held == 1
+
+
+def test_filled_add_rung_is_durably_consumed_regardless_of_leg_runtime(tmp_path) -> None:
+    # batch-2 S1-2: after an ADD fills, its rung is DURABLY consumed — the ADD order stamped its
+    # planned_add_leg_id atomically with the fill (``filled_add_rung_ids``). So a re-fire is blocked
+    # even though the scenario LegRuntime is still a pre-order WAITING state: the arm->mark crash-window
+    # double-add is closed because rung consumption no longer depends on the (non-atomic) scenario mark.
+    from auto_trade.entry.lifecycle import LegState
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True  # fills rung "add-leg-2"
+    after = assembled.effect_store.read_open_protective_positions()[0]
+
+    assert "add-leg-2" in assembled.effect_store.filled_add_rung_ids(
+        after.scenario_id, after.leg_id, after.symbol, after.position_side
+    )
+    # The filled rung is NOT available even with a fresh WAITING LegRuntime (durable > mark).
+    assert pipeline._planned_add_leg(_stored_with_leg_id("add-leg-2", LegState.WAITING), after) is None
+    # A DIFFERENT (unfilled) rung is still available — consumption is per-rung, not per-position.
+    assert (
+        pipeline._planned_add_leg(_stored_with_leg_id("add-leg-9", LegState.WAITING), after)
+        is not None
+    )
+
+
+def _stored_with_leg_id(leg_id, state):
+    """A SimpleNamespace scenario carrying ONE ADD-role leg with the given id + LegRuntime state."""
+    from types import SimpleNamespace
+
+    from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
+
+    add_spec = LegSpec(
+        leg_id=leg_id,
+        role=LegRole.ADD,
+        anchor_id="anchor",
+        band=PriceBand(low=63000.0, high=63500.0, reference=63200.0),
+        trigger=TriggerSpec(event="e", confirmation="c", max_wait_seconds=60),
+        allocation_frac=0.5,
+        on_fail="skip",
+    )
+    return SimpleNamespace(
+        candidate=SimpleNamespace(legs=(add_spec,)),
+        legs=(SimpleNamespace(leg_id=leg_id, runtime=SimpleNamespace(state=state)),),
+    )
+
+
+# ============================ gate 3 — post-ADD exit-lane close (OCO probe) ============================
+
+
+def test_post_add_position_closes_whole_blend_on_stop_and_settles_blended_net_r(tmp_path) -> None:
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    blended = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+
+    # A candle whose low crosses the stop (62000) — the exit lane reconstructs the WHOLE bracket
+    # (entry stop + ADD stop + entry TP, three OCO legs under TWO parents) and closes the blend.
+    assembled.snapshot_registry.publish(
+        _stop_candle("BTCUSDT", low=61000.0)
+    )
+    exit_pipeline = ExitExecutionPipeline(
+        effect_store=assembled.effect_store,
+        snapshot_source=assembled.snapshot_registry,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+    )
+    report = exit_pipeline.run_once(_ADD_NOW + timedelta(minutes=3))
+
+    assert report.position_errors == ()
+    assert report.closed == 1
+    # The blended position is fully gone (no residual) — the OCO reconstruction across two parents
+    # closed exactly the blended quantity.
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    # A blended net-R was settled across the ENTRY + ADD funded legs (a stop-out -> negative net_r).
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    closes = [f for f in fills if f.action.value == "protect" and f.net_r is not None]
+    assert closes, "the protective close must settle a net_r"
+    assert closes[-1].net_r < 0  # a stop-out is a loss
+    assert blended > before.open_quantity
+
+
+# ============================ gate 4 — TIGHTEN + ADD same-tick augmentation ============================
+
+
+def test_tighten_and_add_coexist_on_one_plan() -> None:
+    # gate 4: the augmentation gate assembles an ADD intent BESIDE an elected protective directive
+    # when a P5 add fact fired (suppressed) and the elected action is TIGHTEN_STOP — and the plan
+    # contract now permits the pair (Turtle: raise stop + add on one tick).
+    from auto_trade.manage.intent import TightenDirective
+    from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
+    from tests.auto_trade.manage.test_intent import _decision, _frame, _position
+
+    decision = _decision(Situation.EXHAUSTION_GIVEBACK)  # a P3 TIGHTEN elect
+    frame = _frame(_position(current_stop=95.0))
+    # A minimal well-formed TightenDirective (its exact geometry is irrelevant to the contract test).
+    from auto_trade.manage.intent import build_tighten_directive
+    from auto_trade.manage.models import ProposedGeometry as _Geo
+
+    tighten = build_tighten_directive(
+        _decision(Situation.EXHAUSTION_GIVEBACK, geometry=_Geo(stop_price=96.0)),
+        frame,
+        issued_at=frame.observed_at,
+        ttl_sec=60,
+    ).directive
+    assert isinstance(tighten, TightenDirective)
+    # A tighten directive + an add intent is now a valid plan (augmentation exception).
+    # Build any rung-stable add intent for the same position identity.
+    from auto_trade.manage.priority import resolve_manage_action as _resolve
+
+    add_decision = _resolve(
+        "position-1",
+        "frame-1",
+        7,
+        (
+            SituationFact(
+                situation=Situation.PLANNED_LADDER_READY,
+                observed_at=frame.observed_at,
+                evidence_refs=("frame:frame-1", "planned_add_leg:add-leg-2"),
+            ),
+        ),
+        proposed_geometry=ProposedGeometry(add_band=(90.0, 95.0)),
+    )
+    add_intent = build_add_intent(
+        add_decision,
+        frame,
+        cell_key=CellKey(strategy_id="s", regime="trend", side=Side.LONG, style="swing"),
+        planned_add_leg_id="add-leg-2",
+        created_at=frame.observed_at,
+        ttl_sec=60,
+    )
+    plan = ManageTickPlan(
+        position_id=decision.position_id,
+        decision=decision,
+        directive=tighten,
+        reason="accepted",
+        add_lane_deferred=False,
+        journal_entries=(
+            ManageJournalEntry(
+                position_id=decision.position_id,
+                decision_id=decision.decision_id,
+                situation=decision.situation.value,
+                action=decision.action.value,
+                route=decision.required_downstream_route.value,
+                reason="accepted",
+            ),
+        ),
+        add_intent=add_intent,
+    )
+    assert plan.directive is tighten and plan.add_intent is add_intent
+
+
+# ============================ shared snapshot helpers ============================
+
+
+def _meta(mark_time):
+    from auto_trade.observe.quality import FieldMeta, FieldQuality
+
+    return FieldMeta(
+        source="add-test",
+        event_time=mark_time,
+        received_time=mark_time,
+        received_monotonic=1.0,
+        sequence=1,
+        quality=FieldQuality.VALID,
+    )
+
+
+def _benign_snapshot(symbol, mark, *, watermark=None):
+    from auto_trade.observe.quality import Observed
+
+    watermark = watermark or _ADD_NOW + timedelta(seconds=1)
+    candle = CandleBar(
+        open_time=BASE,
+        close_time=BASE + timedelta(minutes=3),
+        open=63500.0,
+        high=64500.0,
+        low=63000.0,
+        close=63500.0,
+        volume=10.0,
+    )
+    return SymbolSnapshot(
+        frame_id=f"add-benign:{symbol}",
+        symbol=symbol,
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={"mark": Observed(value=mark, meta=_meta(watermark))},
+        candles={Timeframe.M3: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.TREND, frozenset(), ("add-test",), BASE, 1
+        ),
+    )
+
+
+def _stop_candle(symbol, *, low):
+    open_time = _ADD_NOW
+    close_time = _ADD_NOW + timedelta(minutes=3)
+    candle = CandleBar(
+        open_time=open_time,
+        close_time=close_time,
+        open=63000.0,
+        high=63500.0,
+        low=low,
+        close=61500.0,
+        volume=10.0,
+    )
+    return SymbolSnapshot(
+        frame_id=f"add-stop:{symbol}",
+        symbol=symbol,
+        captured_at=close_time,
+        coherent_watermark=close_time,
+        fields={},
+        candles={Timeframe.M3: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.RANGE, frozenset(), ("add-stop",), BASE, 1
+        ),
+    )

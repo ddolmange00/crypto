@@ -488,25 +488,40 @@ def legacy_contract_payload_digest(order: ApprovedOrder) -> str:
     )
 
 
-def build_approved_order(
+def _build_risk_increasing_order(
     *,
-    intent: EntryIntent,
+    intent_id: str,
+    intent_payload_digest: str,
+    decision_id: str,
+    scenario_id: str,
+    leg_id: str,
+    symbol: str,
+    side: Side,
+    cell_key: CellKey,
     approval: RiskApproval,
     action: OrderAction,
     order_kind: OrderKind,
     client_order_id: str,
     quantity: float,
-    limit_price: Optional[float] = None,
-    post_only: bool = False,
+    limit_price: Optional[float],
+    post_only: bool,
 ) -> ApprovedOrder:
+    """Shared assembler for a risk-increasing (ENTRY / ADD) order from its RiskApproval.
+
+    The 08 ADD lane (``build_add_approved_order``) and the 05 ENTRY lane
+    (``build_approved_order``) route through one body so the payload/digest/exposure contract is
+    byte-identical for both (no dualization). Identity is verified against the approval (which the
+    risk gate minted from the intent), and the notional/risk_cash are re-derived from the worst-fill
+    reference so a rounded order can never exceed approved exposure.
+    """
     if action in (OrderAction.REDUCE, OrderAction.PROTECT):
         raise ValueError("position-bound management approval is required")
     if (
-        approval.intent_id != intent.intent_id
-        or approval.intent_payload_digest != intent.payload_digest
-        or approval.symbol != intent.symbol
-        or approval.side is not intent.side
-        or approval.leg_id != intent.leg_id
+        approval.intent_id != intent_id
+        or approval.intent_payload_digest != intent_payload_digest
+        or approval.symbol != symbol
+        or approval.side is not side
+        or approval.leg_id != leg_id
     ):
         raise ValueError("approval and intent identity mismatch")
     if not math.isfinite(quantity) or quantity <= 0:
@@ -523,14 +538,14 @@ def build_approved_order(
         approval_id=approval.approval_id,
         reservation_id=approval.reservation_id,
         reservation_version=approval.reservation_version,
-        intent_id=intent.intent_id,
-        intent_payload_digest=intent.payload_digest,
-        decision_id=intent.decision_id,
-        scenario_id=intent.scenario_id,
-        leg_id=intent.leg_id,
+        intent_id=intent_id,
+        intent_payload_digest=intent_payload_digest,
+        decision_id=decision_id,
+        scenario_id=scenario_id,
+        leg_id=leg_id,
         client_order_id=_text(client_order_id, "client_order_id"),
-        symbol=intent.symbol,
-        side=intent.side,
+        symbol=symbol,
+        side=side,
         action=action,
         order_kind=order_kind,
         working_type=WorkingType.CONTRACT_PRICE,
@@ -558,20 +573,20 @@ def build_approved_order(
         arming_state=approval.arming_state,
         constraint_bindings=approval.constraint_bindings,
         expires_at=approval.expires_at,
-        cell_key=intent.cell_key,
+        cell_key=cell_key,
     )
     return ApprovedOrder(
         approval_id=approval.approval_id,
         reservation_id=approval.reservation_id,
         reservation_version=approval.reservation_version,
-        intent_id=intent.intent_id,
-        intent_payload_digest=intent.payload_digest,
-        decision_id=intent.decision_id,
-        scenario_id=intent.scenario_id,
-        leg_id=intent.leg_id,
+        intent_id=intent_id,
+        intent_payload_digest=intent_payload_digest,
+        decision_id=decision_id,
+        scenario_id=scenario_id,
+        leg_id=leg_id,
         client_order_id=core["client_order_id"],
-        symbol=intent.symbol,
-        side=intent.side,
+        symbol=symbol,
+        side=side,
         action=action,
         order_kind=order_kind,
         quantity=quantity,
@@ -598,7 +613,75 @@ def build_approved_order(
         arming_state=approval.arming_state,
         constraint_bindings=approval.constraint_bindings,
         expires_at=approval.expires_at,
+        cell_key=cell_key,
+    )
+
+
+def build_approved_order(
+    *,
+    intent: EntryIntent,
+    approval: RiskApproval,
+    action: OrderAction,
+    order_kind: OrderKind,
+    client_order_id: str,
+    quantity: float,
+    limit_price: Optional[float] = None,
+    post_only: bool = False,
+) -> ApprovedOrder:
+    return _build_risk_increasing_order(
+        intent_id=intent.intent_id,
+        intent_payload_digest=intent.payload_digest,
+        decision_id=intent.decision_id,
+        scenario_id=intent.scenario_id,
+        leg_id=intent.leg_id,
+        symbol=intent.symbol,
+        side=intent.side,
         cell_key=intent.cell_key,
+        approval=approval,
+        action=action,
+        order_kind=order_kind,
+        client_order_id=client_order_id,
+        quantity=quantity,
+        limit_price=limit_price,
+        post_only=post_only,
+    )
+
+
+def build_add_approved_order(
+    *,
+    approval: RiskApproval,
+    decision_id: str,
+    scenario_id: str,
+    cell_key: CellKey,
+    client_order_id: str,
+    quantity: float,
+) -> ApprovedOrder:
+    """Assemble the ADD ``ApprovedOrder`` (action=ADD, MARKET) from an 08 management RiskApproval.
+
+    Mirror of the ENTRY builder for the 08 ADD lane (42i-g). Identity is sourced from the approval
+    (``evaluate_management_intent`` minted it from the ``ManageIntent``: ``intent_id`` ==
+    ``manage_intent_id``, ``leg_id`` == the parent position leg, ``approved_entry_price`` == the
+    worst-fill add price), plus the three fields the approval does not carry — ``decision_id`` /
+    ``scenario_id`` / ``cell_key`` — which the caller threads from the ManageIntent. Kept in
+    ``execute.models`` (not importing ``manage.intent``) so there is no manage->execute cycle; the
+    approval is the risk-verified SSOT, so no re-check of the intent object is needed here.
+    """
+    return _build_risk_increasing_order(
+        intent_id=approval.intent_id,
+        intent_payload_digest=approval.intent_payload_digest,
+        decision_id=decision_id,
+        scenario_id=scenario_id,
+        leg_id=approval.leg_id,
+        symbol=approval.symbol,
+        side=approval.side,
+        cell_key=cell_key,
+        approval=approval,
+        action=OrderAction.ADD,
+        order_kind=OrderKind.MARKET,
+        client_order_id=client_order_id,
+        quantity=quantity,
+        limit_price=None,
+        post_only=False,
     )
 
 
@@ -627,6 +710,7 @@ def _build_management_order(
     quantity: float,
     order_kind: OrderKind,
     working_type: WorkingType = WorkingType.CONTRACT_PRICE,
+    validate_protective_side: bool = True,
 ) -> ApprovedOrder:
     if projection.average_fill_price is None:
         raise ValueError("management order requires a filled average price")
@@ -634,7 +718,15 @@ def _build_management_order(
         raise ValueError("management quantity must be finite and positive")
     reference_price = projection.average_fill_price
     position = approval.position_ref
-    if approval.action is OrderAction.PROTECT:
+    # ``validate_protective_side`` re-checks the stop/TP against THIS projection's fill price. That is
+    # the right reference for an ENTRY-armed bracket (the stop opens below the entry fill), but WRONG
+    # for a management re-arm or an exit reconstruction: a tighten to a stop ABOVE a leg's own fill
+    # (a profit-lock, or an average-down ADD's below-entry dip fill under a blended-breakeven stop)
+    # is still a valid protective move — it just references the MARK, not the fill. The manage layer
+    # already validates loss-side against the frame mark (``_require_loss_side`` in manage.intent), and
+    # the exit reconstruction rebuilds a DURABLE, already-validated stop, so both pass
+    # ``validate_protective_side=False`` to skip this stale-reference re-check (S1: 평단↓ ADD tighten).
+    if approval.action is OrderAction.PROTECT and validate_protective_side:
         # Protective prices must sit on the correct side of the fill: the stop
         # on the loss side, the take-profit on the gain side — a wrong-side
         # closePosition trigger fires immediately instead of protecting.
@@ -765,6 +857,7 @@ def build_protective_order(
     *,
     client_order_id: str,
     working_type: WorkingType = WorkingType.CONTRACT_PRICE,
+    validate_protective_side: bool = True,
 ) -> ApprovedOrder:
     if management_approval.action is not OrderAction.PROTECT:
         raise ValueError("protective order requires a PROTECT management approval")
@@ -780,6 +873,7 @@ def build_protective_order(
         quantity=projection.cumulative_filled_quantity,
         order_kind=order_kind,
         working_type=working_type,
+        validate_protective_side=validate_protective_side,
     )
 
 
@@ -823,6 +917,7 @@ __all__ = [
     "OrderKind",
     "PositionRef",
     "WorkingType",
+    "build_add_approved_order",
     "build_approved_order",
     "build_protective_order",
     "build_reduce_order",
