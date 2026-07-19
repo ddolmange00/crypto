@@ -16,9 +16,9 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🟡 진행 중 — Phase 1 이론적 완성** |
-| 현재 작업 | **42i-f — ADD 계획 조립(구현 중)** |
-| 최신 완료 증거 | 42i-e, `a30e00f`, `1809 passed` |
-| 아직 완료 아님 | 42i-f~h, 42j, 수익 게이트, cutover |
+| 현재 작업 | **42i-g — ADD 실행(PYRAMID 격자 판정 동반)** |
+| 최신 완료 증거 | 42i-f, `c55d8bd`, `1847 passed` |
+| 아직 완료 아님 | 42i-g~h, 42j, 수익 게이트, cutover |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
 ✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
@@ -57,7 +57,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 1 | 42i-c conviction 4그룹 생산자 + 실제 LevelBook | ✅ | [`3379de9` 결과](../pipeline/results/session_20260719_slice42ic_conviction_producers.md) |
 | 2 | 42i-d soft facts + REGIME_TRANSITION | ✅ | [`13b4798` 결과](../pipeline/results/session_20260719_slice42id_soft_facts.md) — 1781 passed·3채널 S0=0 |
 | 3 | 42i-e disqualifier evaluator (조기컷 arming·귀인=M9 이관) | ✅ | [`a30e00f` 결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md) — 1809 passed·전 채널 S0=0 |
-| 4 | 42i-f ADD 계획 조립 | 🟡 | [MF4](08_manage/plan.md#mf4--2차진입-조건부-분할-마틴게일-아님--feedback-코드화) — 지형 조사 완료·lead 판정 4건 확정(원-R 분모 고정·ADD identity·05/08 경계·#20=M6)·구현 중 |
+| 4 | 42i-f ADD 계획 조립 | ✅ | [`c55d8bd` 결과](../pipeline/results/session_20260719_slice42if_add_assembly.md) — 1847 passed·전 채널 S0=0·이중 ADD 잠금 완성 |
 | 5 | 42i-g ADD 06/07 실행 경로 | ⬜ | [MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
 | 6 | 42i-h 관리 정책 최종 판정 | ⬜ | [08 manage plan](08_manage/plan.md) |
 | 7 | 42j MF6 상황·액션 충돌 매트릭스 | ⬜ | [MF6](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |

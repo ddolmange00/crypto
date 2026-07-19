@@ -182,8 +182,13 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   `a30e00f`, [결과](../../pipeline/results/session_20260719_slice42ie_disqualifiers.md)).
   **e 후속(M9/후속 슬라이스 배정)**: ①paper-tiger 가시성 — unevaluable-only 무기의 skip 흔적
   저널화 ②구조/기하 라벨 앵커 재수화(unevaluable 26 해소 전제) ③positioning 임계↔manifest
-  드리프트-락(§3-J). 잔여 = f(ADD 전제 — blended R 분모
-  판정 포함)·g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
+  드리프트-락(§3-J). f ✅(ADD 전제 조립 — adds.py P5 생산자 2종(LADDER 눌림-재개·PYRAMID 1R
+  proof)·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제·grok 8건
+  봉합, `c55d8bd`, [결과](../../pipeline/results/session_20260719_slice42if_add_assembly.md)).
+  **f 후속(42i-g 이관)**: ①PYRAMID 격자 미도달 판정(P3/P4 co-fire 억압 — 선출 없이 firing
+  P5+무금지 조립 허용 등 옵션) ②clean-cancel rung 재시도(durable per-rung fill 체크)
+  ③06 build_open_position_context 실배선·07 reservation dedup 실거동 ④L4 LEG2 blended
+  재검 우회 검토. 잔여 = g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress
 - [ ] legacy migration/delete
