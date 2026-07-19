@@ -38,6 +38,11 @@ from auto_trade.observe.models import (
     timeframe_seconds,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.robust_stats import (
+    MAD_TO_SIGMA as _MAD_TO_SIGMA,
+    median_sorted as _median_sorted,
+    robust_zscore as _robust_zscore,
+)
 from auto_trade.observe.sources.base import (
     COOLDOWN_STATUS_CODES,
     CooldownRequired,
@@ -133,10 +138,9 @@ _BOOK_TICKER_FIELD_KEYS = (
 # Legacy default sampling window for both positioning-ratio endpoints
 # (binance_live_client.py:504,632).
 _DEFAULT_RATIO_PERIOD = "5m"
-# MAD -> sigma consistency constant for a normal distribution (statistical
-# standard, not a tuned dial) — robust z standardization
-# (trade/observe/analysis/positioning.py:30 _MAD_TO_SIGMA).
-_MAD_TO_SIGMA = 1.4826
+# The robust z-score / median helpers (``_robust_zscore`` / ``_median_sorted`` / ``_MAD_TO_SIGMA``)
+# now live in ``observe/robust_stats.py`` (the single z SSOT, shared with the 42i-h flow reader) and
+# are imported above under their historical private names so the parity test keeps importing them.
 # Divergence rolling window: 288 buckets x ~5m ~= 24h, the legacy rolling baseline
 # maxlen (trade/observe/analysis/divergence_baseline.py:42-44). A single GET with
 # limit=288 fetches the whole window (30-day retention, 500-limit headroom).
@@ -226,15 +230,6 @@ def _parse_finite(raw: object) -> Optional[float]:
     return value
 
 
-def _median_sorted(values: Sequence[float]) -> float:
-    """Median of an already-sorted sequence (port of positioning.py:138-144)."""
-    count = len(values)
-    mid = count // 2
-    if count % 2 == 1:
-        return values[mid]
-    return (values[mid - 1] + values[mid]) / 2.0
-
-
 def _log_divergence(crowd: Optional[float], top: Optional[float]) -> Optional[float]:
     """Crowd<->smart-money log divergence = ln(crowd/top); None on non-finite or
     non-positive inputs. Verbatim port of positioning.py:33-48 compute_divergence
@@ -246,33 +241,6 @@ def _log_divergence(crowd: Optional[float], top: Optional[float]) -> Optional[fl
     if crowd <= 0.0 or top <= 0.0:
         return None
     return math.log(crowd) - math.log(top)
-
-
-def _robust_zscore(
-    current: Optional[float], baseline: Sequence[float], *, min_samples: int
-) -> Optional[float]:
-    """Robust z of ``current`` against the ``baseline`` sample =
-    (current - median) / (MAD * 1.4826).
-
-    Verbatim port of the legacy pure function (trade/observe/analysis/
-    positioning.py:111-135 divergence_zscore): median + median-absolute-deviation,
-    MAD scaled to sigma by 1.4826 (outlier-robust vs mean/stdev). Returns None when
-    ``current`` is non-finite, the finite baseline is shorter than ``min_samples``,
-    or the MAD is zero (no dispersion -> z undefined) — the caller then drops the
-    derived field fail-closed.
-    """
-    if current is None or not math.isfinite(current):
-        return None
-    values = [value for value in baseline if value is not None and math.isfinite(value)]
-    if not values or len(values) < max(1, min_samples):
-        return None
-    ordered = sorted(values)
-    median = _median_sorted(ordered)
-    absolute_deviations = sorted(abs(value - median) for value in values)
-    mad = _median_sorted(absolute_deviations)
-    if mad <= 0.0:
-        return None
-    return (current - median) / (mad * _MAD_TO_SIGMA)
 
 
 def _aligned_divergences(

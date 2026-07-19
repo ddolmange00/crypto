@@ -27,25 +27,32 @@ with the pure :class:`CooldownRetryPolicy` verdict.
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping, Optional, Tuple
 
 from auto_trade.app.composition import WeaponAssembly
+from auto_trade.app.flow_reader import FlowObservationConfig
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
 from auto_trade.infra.config import RuntimeConfig
+from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.observe.capture import (
     CLOSED_BAR_FETCH_MARGIN,
+    FUNDING_FIELD,
+    MARK_FIELD,
     O5_H1_MIN_HISTORY_BARS,
     build_symbol_frame,
 )
-from auto_trade.observe.models import Timeframe
+from auto_trade.observe.models import SymbolSnapshot, Timeframe
+from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.sources.base import CooldownRequired, CooldownRetryPolicy
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
 from auto_trade.scenario.materializer import (
@@ -67,6 +74,31 @@ from auto_trade.strategy.models import OpinionDisposition
 # in-flight burst without changing the per-tick total.
 _DEFAULT_SCAN_CONCURRENCY = 2
 _TOP_DISQUALIFIERS = 8
+
+logger = logging.getLogger(__name__)
+
+# 42i-h flow-observation field keys in ``snapshot.fields``. ``mark`` / ``funding_rate`` are imported
+# canonical constants; the OI + taker keys are the producer names (binance_rest.CORE_FIELD_NAMES) that
+# ride into the snapshot unrenamed — drift-locked against that SSOT by test_scan_flow_observation.
+_OI_FIELD = "open_interest"
+_TAKER_FIELD = "taker_buy_sell_ratio"
+
+
+def _valid_field(
+    snapshot: SymbolSnapshot, name: str
+) -> Tuple[Optional[float], Optional[datetime]]:
+    """A VALID finite field value + its source event_time, or (None, None) to abstain that field.
+
+    Same VALID/finite gate the manage tick applies (any sign — funding is legitimately negative), so a
+    STALE/MISSING/non-VALID field is simply not sampled this tick rather than recorded as garbage.
+    """
+    observed = snapshot.fields.get(name)
+    if observed is None or observed.meta.quality is not FieldQuality.VALID:
+        return None, None
+    value = observed.value
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None, None
+    return float(value), observed.meta.event_time
 
 
 def _default_clock() -> Tuple[datetime, float]:
@@ -129,6 +161,8 @@ class ScanPipeline:
         max_concurrency: int = _DEFAULT_SCAN_CONCURRENCY,
         scenario_store: Optional[SqliteScenarioStore] = None,
         snapshot_registry: Optional[CoherentSnapshotRegistry] = None,
+        flow_observation_store: Optional[SqliteFlowObservationStore] = None,
+        flow_observation_config: Optional[FlowObservationConfig] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -146,6 +180,12 @@ class ScanPipeline:
         # reducer read one mark source; per-symbol executor threads publish concurrently
         # (the registry is thread-safe). No effect on the ScanReport return contract.
         self._snapshot_registry = snapshot_registry
+        # When present, each captured coherent SymbolSnapshot is ALSO appended to the durable
+        # flow-observation history (42i-h producer): one point-in-time row at the coherent watermark,
+        # feeding the rolling z/percentile/run reader the manage tick consumes. Recording is fail-soft
+        # and off the mark-publish critical path (the registry publish above already succeeded).
+        self._flow_observation_store = flow_observation_store
+        self._flow_observation_config = flow_observation_config or FlowObservationConfig()
         self._level_config = level_config or LevelConfig()
         self._retry_policy = retry_policy or CooldownRetryPolicy()
         self._clock = clock
@@ -228,6 +268,8 @@ class ScanPipeline:
         # per-weapon isolated (it never invalidates the mark this snapshot carries).
         if self._snapshot_registry is not None:
             self._snapshot_registry.publish(snapshot)
+        if self._flow_observation_store is not None:
+            self._record_flow_observation(snapshot)
         level_book = build_level_book(snapshot, self._level_config)
         evaluated_at = snapshot.captured_at
 
@@ -290,6 +332,52 @@ class ScanPipeline:
             weapon_errors=tuple(weapon_errors),
         )
         return outcome, tuple(disqualifiers)
+
+    def _record_flow_observation(self, snapshot: SymbolSnapshot) -> None:
+        """Append this snapshot's flow fields to the durable history (fail-soft, off critical path).
+
+        Records one point-in-time row keyed at the coherent watermark (idempotent on
+        ``(symbol, observed_at)``), extracting only VALID finite fields — a tick with no VALID flow
+        field is skipped rather than storing an all-null row. Retention prunes the rolling-window
+        floor at most once per configured interval. Any store error is logged and swallowed: a
+        history append must never abort a scan whose coherent mark is already published.
+        """
+        store = self._flow_observation_store
+        if store is None:
+            return
+        try:
+            mark_value, _ = _valid_field(snapshot, MARK_FIELD)
+            oi_value, _ = _valid_field(snapshot, _OI_FIELD)
+            taker_value, taker_event_time = _valid_field(snapshot, _TAKER_FIELD)
+            funding_value, funding_event_time = _valid_field(snapshot, FUNDING_FIELD)
+            if (
+                mark_value is None
+                and oi_value is None
+                and taker_value is None
+                and funding_value is None
+            ):
+                return
+            store.record(
+                snapshot.symbol,
+                snapshot.coherent_watermark,
+                open_interest=oi_value,
+                mark_price=mark_value,
+                taker_ratio=taker_value,
+                taker_event_time=taker_event_time,
+                funding_rate=funding_value,
+                funding_event_time=funding_event_time,
+            )
+            config = self._flow_observation_config
+            store.maybe_prune(
+                snapshot.coherent_watermark
+                - timedelta(seconds=config.retention_window_sec),
+                now_monotonic=self._monotonic(),
+                min_interval_seconds=config.prune_min_interval_sec,
+            )
+        except Exception:  # never let a history write abort the scan tick
+            logger.warning(
+                "flow-observation record failed for %s", snapshot.symbol, exc_info=True
+            )
 
     @staticmethod
     def _error_outcome(symbol: str, error: str) -> SymbolScanOutcome:

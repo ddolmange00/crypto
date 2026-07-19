@@ -47,6 +47,7 @@ from auto_trade.app.fees import (
     build_fee_injected_stores,
     resolve_latency_adverse_move_bps,
 )
+from auto_trade.app.flow_reader import FlowObservationConfig, FlowObservationReader
 from auto_trade.app.reservation_reader import EffectStoreReservationReader
 from auto_trade.app.runtime import RuntimeController
 from auto_trade.app.scan import ScanPipeline
@@ -57,6 +58,7 @@ from auto_trade.app.worker_group import AppWorkerGroup
 from auto_trade.infra.config import RuntimeConfig
 from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
@@ -82,6 +84,10 @@ _ENTRY_LEASE_OWNER_ID = "v3-entry"
 _MAIN_DB_FILENAME = "runtime.sqlite3"
 _CALIBRATION_DB_FILENAME = "calibration.sqlite3"
 _LEARNING_DB_FILENAME = "learning.sqlite3"
+# 42i-h flow-observation history: a DEDICATED file, isolated from the effect store's execution-truth
+# write lock (runtime.sqlite3) AND the M9 attribution plane (learning.sqlite3) — its writer (scan) and
+# cadence differ from both, so a per-tick observation append never contends with either critical lane.
+_OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
 _PROCESS_LOCK_FILENAME = "runtime.lock"
 
 
@@ -104,6 +110,7 @@ class AssembledRuntime:
     source: BinancePublicRestSource
     decision_journal: SqliteDecisionJournal
     event_ledger: SqliteEventLedger
+    flow_observation_store: SqliteFlowObservationStore
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -139,6 +146,7 @@ def build_runtime(
     main_db = base / _MAIN_DB_FILENAME
     calibration_db = base / _CALIBRATION_DB_FILENAME
     learning_db = base / _LEARNING_DB_FILENAME
+    observations_db = base / _OBSERVATIONS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons()
@@ -162,12 +170,22 @@ def build_runtime(
     decision_journal = SqliteDecisionJournal(learning_db)
     event_ledger = SqliteEventLedger(learning_db)
 
+    # 42i-h flow-observation plane: one store on a dedicated file; scan appends the point-in-time
+    # history and the manage tick's reader consumes the rolling z/percentile/run from the SAME store
+    # (one observation SSOT, no dual source). One config governs both the reader windows/min-n and the
+    # scan-side retention/prune cadence.
+    flow_observation_store = SqliteFlowObservationStore(observations_db)
+    flow_observation_config = FlowObservationConfig()
+    flow_reader = FlowObservationReader(flow_observation_store, flow_observation_config)
+
     scan_pipeline = ScanPipeline(
         source=source,
         assembly=weapons,
         config=config,
         scenario_store=scenario_store,
         snapshot_registry=registry,
+        flow_observation_store=flow_observation_store,
+        flow_observation_config=flow_observation_config,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)
@@ -238,6 +256,10 @@ def build_runtime(
         # until 대표님 approves the 건의 2026-07-19-01 처분표 (then a reason prefix — e.g. "drawdown:" —
         # is added here). Reason-prefix hard-거부 (entry_rate / system-degradation) is enforced in code.
         kill_exit_source=AuthorityKillExitSource(authority_store),
+        # 42i-h flow reads: the SAME flow-observation store the scan lane writes, read as a rolling
+        # z/percentile/run at each frame watermark. Dormant until the self-collected history clears
+        # min-n (정직한 점진 활성) — no live behavior jump on wiring.
+        flow_reads_source=flow_reader,
         # M9-a/M9-b: durably attribute every elected manage decision (content SSOT) + a point-in-time
         # 09 reference event (index). Both fail-soft inside the tick, so a durable-write fault never
         # interrupts protection of an open position.
@@ -300,6 +322,7 @@ def build_runtime(
         source=source,
         decision_journal=decision_journal,
         event_ledger=event_ledger,
+        flow_observation_store=flow_observation_store,
     )
 
 

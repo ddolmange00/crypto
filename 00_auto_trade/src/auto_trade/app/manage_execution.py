@@ -111,7 +111,7 @@ from auto_trade.manage.conviction import (
 )
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
-from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
+from auto_trade.manage.flow_facts import AdverseFlowConfig, FlowReads, ReversalConfig
 from auto_trade.manage.intent import (
     CancelRestingDirective,
     FlattenDirective,
@@ -284,6 +284,17 @@ class KillExitSource(Protocol):
     def exit_required(self, symbol: str, now: datetime) -> bool: ...
 
 
+class FlowReadsSource(Protocol):
+    """Optional 42i-h flow-observation reader (FlowObservationReader) — the P2 detector input SSOT.
+
+    Injected as ``None`` where no durable observation history exists (existing callers/tests), so the
+    two P2 flow detectors stay dormant (``flow_reads=None`` -> both abstain, 현행 거동 불변). When wired
+    it derives the rolling z/percentile/run reads from the self-collected history for ``(symbol,
+    as_of)``; a read fault is swallowed to ``None`` (abstain) so protection is never interrupted."""
+
+    def read(self, symbol: str, as_of: datetime) -> FlowReads: ...
+
+
 class _KillAuthorityReader(Protocol):
     """The narrow read the exit-demand axis needs from the durable authority (AuthorityVersionStore)."""
 
@@ -445,6 +456,7 @@ class ManageExecutionPipeline:
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
         kill_exit_source: Optional[KillExitSource] = None,
+        flow_reads_source: Optional[FlowReadsSource] = None,
         calibration_store: Optional[EdgeCalibrationPort] = None,
         portfolio_port: Optional[PortfolioSnapshotPort] = None,
         decision_journal: Optional[SqliteDecisionJournal] = None,
@@ -489,6 +501,11 @@ class ManageExecutionPipeline:
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
         self._kill_exit_source = kill_exit_source
+        # 42i-h flow-observation reader (Optional so the pre-producer manage tick — existing
+        # callers/tests — constructs unchanged and both P2 flow detectors stay dormant, byte-identical
+        # to ``flow_reads=None``). When wired it turns the durable observation history into the rolling
+        # z/percentile/run FlowReads for each open position's symbol at the frame watermark.
+        self._flow_reads_source = flow_reads_source
         # 08 ADD-lane (42i-g) 06/07 dependencies. Optional so the reduce/protect-only manage tick
         # (existing callers/tests) constructs unchanged; when either is absent an assembled ADD
         # intent defers (journaled), never crashes. bootstrap wires both from the SAME calibration
@@ -654,14 +671,15 @@ class ManageExecutionPipeline:
             ),
             disqualifier_config=self._disqualifier_config,
             # 42i-h P2 detectors. ``htf_candles`` (REVERSAL category (1) pattern+volume) is the live
-            # HTF series; ``momentum_value`` above is reused for category (2). ``flow_reads`` is left
-            # None (dormant): V3 persists no OI/taker/funding TIME-SERIES yet (registry is latest-only,
-            # effect store holds only execution/shadow rows), and research.md §5 requires the rolling
-            # distributions be self-measured before any z/percentile threshold is load-bearing — so the
-            # flow producer is a follow-up slice. With flow_reads None, ADVERSE (needs >=2 flow factors)
-            # AND REVERSAL (needs a flow category) both abstain, so live behavior is byte-identical.
+            # HTF series; ``momentum_value`` above is reused for category (2). ``flow_reads`` now comes
+            # from the durable flow-observation history reader (the follow-up producer slice): it
+            # derives the rolling 1h-ΔOI z, 1h price return, taker ratio z + run, and funding percentile
+            # at THIS frame's watermark. While the history is thin (< min-n) or unwired, the reader
+            # returns None reads (or _flow_reads returns None), so ADVERSE (needs >=2 flow factors) AND
+            # REVERSAL (needs a flow category) both abstain — the detectors activate naturally only once
+            # enough history accrues (정직한 점진 활성; no fabricated z), never a live behavior jump.
             htf_candles=snapshot.candles.get(self._reversal_htf_timeframe, ()),
-            flow_reads=None,
+            flow_reads=self._flow_reads(position.symbol, frame.observed_at),
             reversal_config=self._reversal_config,
             adverse_flow_config=self._adverse_flow_config,
             planned_add_leg=planned_add_leg,
@@ -1044,6 +1062,22 @@ class ManageExecutionPipeline:
         if self._kill_exit_source is None:
             return False
         return bool(self._kill_exit_source.exit_required(symbol, now))
+
+    def _flow_reads(self, symbol: str, as_of: datetime) -> Optional[FlowReads]:
+        """The 42i-h flow reads for ``symbol`` at the frame watermark, or ``None`` (dormant/abstain).
+
+        Returns ``None`` when no reader is wired (byte-identical to the pre-producer dormant seam) OR
+        when the reader raises (fail-soft — an observation-plane fault must never abort protection of
+        an open position). ``as_of`` is the frame's coherent watermark, so every history query ceilings
+        at the decision instant (no lookahead: a later scan's observation is never read).
+        """
+        if self._flow_reads_source is None:
+            return None
+        try:
+            return self._flow_reads_source.read(symbol, as_of)
+        except Exception:
+            logger.debug("flow reads unavailable for %s", symbol)
+            return None
 
     def _liquidation_guard(
         self, position: OpenProtectedPosition, side: Side, now: datetime
