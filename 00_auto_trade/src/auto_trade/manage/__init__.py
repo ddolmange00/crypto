@@ -21,9 +21,19 @@ from auto_trade.manage.llm import (
     ProposalSource,
     clamp_management_proposal,
 )
+from auto_trade.manage.payoff import (
+    PayoffConfig,
+    breakeven_stop,
+    runner_trail_stop,
+    tp1_scaleout_fraction,
+)
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import resolve_manage_action
-from auto_trade.manage.stops import enforce_no_retreat
+from auto_trade.manage.stops import (
+    StopUpdateOutcome,
+    apply_stop_update,
+    enforce_no_retreat,
+)
 
 __all__ = [
     "ClampedManagementProposal",
@@ -35,15 +45,21 @@ __all__ = [
     "ManageAction",
     "ManageDecision",
     "ManageFrame",
+    "PayoffConfig",
     "PositionSnapshot",
     "Priority",
     "ProposalSource",
     "Situation",
     "SituationFact",
+    "StopUpdateOutcome",
+    "apply_stop_update",
+    "breakeven_stop",
     "classify_hard_situations",
     "classify_lifecycle",
     "clamp_management_proposal",
     "enforce_no_retreat",
     "resolve_manage_action",
+    "runner_trail_stop",
     "synthesize_conviction",
+    "tp1_scaleout_fraction",
 ]

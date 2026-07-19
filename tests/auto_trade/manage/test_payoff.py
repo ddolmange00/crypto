@@ -1,0 +1,492 @@
+"""Pure payoff calculators (Goal.md §6 winner/loser asymmetry, plan.md MF3).
+
+The runner trail is *structure-anchored by construction*: it can only propose a
+stop derived from a confirmed swing pivot or a VPVR major level — an isolated
+k×ATR trail path does not exist in the code (V2 anti-idea that killed winners).
+ATR is a noise buffer only, scaled continuously by soft conviction. BE is
+suppressed for the first ``min_bars_before_breakeven`` bars (V2 bar-0 BE that
+gave back MFE). All three are pure functions of already-read values.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+)
+from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.payoff import (
+    PayoffConfig,
+    breakeven_stop,
+    runner_trail_stop,
+    tp1_scaleout_fraction,
+)
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.observe.models import CandleBar
+from auto_trade.strategy.models import Side
+
+BASE = datetime(2026, 7, 1, tzinfo=timezone.utc)
+WM = datetime(2026, 7, 1, 5, 0, tzinfo=timezone.utc)
+CFG = PayoffConfig(atr_period=2, swing_pivot_k=1)
+
+
+# ---------------------------------------------------------------- builders
+
+
+def _bar(index: int, low: float, high: float) -> CandleBar:
+    mid = (low + high) / 2.0
+    return CandleBar(
+        open_time=BASE + timedelta(hours=index),
+        close_time=BASE + timedelta(hours=index + 1),
+        open=mid,
+        high=high,
+        low=low,
+        close=mid,
+        volume=10.0,
+    )
+
+
+def _swing_candles():
+    # k=1 confirmed swing low at price 104 (index 3); newest bar unconfirmed.
+    lows = [106.0, 105.0, 107.0, 104.0, 108.0]
+    return tuple(_bar(i, low, low + 2.0) for i, low in enumerate(lows))
+
+
+def _flat_rising_candles(width: float = 30.0):
+    # Strictly rising lows -> no confirmed swing pivots; wide range -> ATR == width.
+    lows = [100.0, 101.0, 102.0, 103.0, 104.0]
+    return tuple(_bar(i, low, low + width) for i, low in enumerate(lows))
+
+
+def _flat_falling_candles(width: float = 30.0):
+    # Strictly falling highs -> no confirmed swing pivots (SHORT dual of rising).
+    highs = [110.0, 109.0, 108.0, 107.0, 106.0]
+    return tuple(_bar(i, high - width, high) for i, high in enumerate(highs))
+
+
+def _short_swing_candles():
+    # k=1 confirmed swing high at price 107 (index 3); newest bar unconfirmed.
+    highs = [104.0, 106.0, 103.0, 107.0, 105.0]
+    return tuple(_bar(i, high - 2.0, high) for i, high in enumerate(highs))
+
+
+def _degenerate_flat_candles():
+    # Perfectly flat OHLC -> every true range is 0 -> ATR degenerates to 0 -> None.
+    return tuple(_bar(i, 100.0, 100.0) for i in range(6))
+
+
+def _prov():
+    return LevelProvenance(
+        source="vpvr",
+        timeframe="1h",
+        observed_at=WM,
+        confirmed_at=WM,
+        input_frame_id="frame-lvl",
+    )
+
+
+def _level(role: LevelRole, kind: LevelKind, lo: float, mid: float, hi: float) -> Level:
+    return Level(
+        id=f"lvl-{role.value}-{lo}",
+        symbol="BTCUSDT",
+        role=role,
+        kind=kind,
+        lo=lo,
+        mid=mid,
+        hi=hi,
+        base_strength=0.8,
+        uncertainty=0.1,
+        evidence=LevelEvidence(),
+        provenance=(_prov(),),
+    )
+
+
+def _book(*, supports=(), resistances=(), quality=LevelBookQuality.VALID) -> LevelBook:
+    return LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-lvl",
+        as_of=WM,
+        watermark=WM,
+        config_fingerprint="fp",
+        supports=tuple(supports),
+        resistances=tuple(resistances),
+        nodes=(),
+        quality=quality,
+    )
+
+
+def _position(**overrides) -> PositionSnapshot:
+    base = dict(
+        position_id="pos-1",
+        position_version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        entry_price=100.0,
+        open_quantity=1.0,
+        scenario_id="scn-1",
+    )
+    base.update(overrides)
+    return PositionSnapshot(**base)
+
+
+def _frame(*, mark_price=110.0, position=None) -> ManageFrame:
+    return ManageFrame(
+        frame_id="frame-1",
+        observed_at=WM,
+        mark_price=mark_price,
+        kill_exit_required=False,
+        protected_quantity=1.0,
+        position=position if position is not None else _position(),
+    )
+
+
+def _conv(delta: float) -> Conviction:
+    return Conviction(delta=delta, n_groups=1)
+
+
+def _hvn_support(lo, mid, hi):
+    return _level(LevelRole.SUPPORT, LevelKind.VPVR_HVN, lo, mid, hi)
+
+
+# ------------------------------------------------------------- config guard
+
+
+def test_payoff_config_defaults_are_valid():
+    cfg = PayoffConfig()
+    assert cfg.atr_period == 14
+    assert cfg.conviction_buffer_min < cfg.conviction_buffer_max
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(atr_period=0),
+        dict(atr_period=True),
+        dict(swing_pivot_k=0),
+        dict(trail_atr_buffer_mult=0.0),
+        dict(trail_atr_buffer_mult=-1.0),
+        dict(conviction_buffer_min=1.4, conviction_buffer_max=0.6),  # min >= max
+        dict(conviction_buffer_min=0.0),  # non-positive
+        dict(conviction_buffer_max=float("inf")),
+        dict(min_bars_before_breakeven=0),
+        dict(tp1_scaleout_min=0.6, tp1_scaleout_base=0.5),  # min > base
+        dict(tp1_scaleout_base=0.8, tp1_scaleout_max=0.7),  # base > max
+        dict(tp1_scaleout_min=0.0),  # min <= 0
+        dict(tp1_scaleout_max=1.0),  # max >= 1
+    ],
+)
+def test_payoff_config_rejects_invalid(kwargs):
+    with pytest.raises(ValueError):
+        PayoffConfig(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "trail_atr_buffer_mult",
+        "conviction_buffer_min",
+        "conviction_buffer_max",
+        "tp1_scaleout_base",
+        "tp1_scaleout_min",
+        "tp1_scaleout_max",
+    ],
+)
+def test_payoff_config_rejects_bool_on_float_fields(field):
+    # bool is an int subclass: True == 1.0 would silently leak through a bare
+    # isfinite/positivity check, so every float field must reject it explicitly (F7).
+    with pytest.raises(ValueError):
+        PayoffConfig(**{field: True})
+
+
+def test_payoff_config_rejects_atr_period_below_two():
+    # atr_period must satisfy the wilder_atr contract (>= 2) so the config can never
+    # accept a value the organ rejects at runtime (F3 coherence).
+    with pytest.raises(ValueError):
+        PayoffConfig(atr_period=1)
+
+
+# -------------------------------------------------------------- trail: anchors
+
+
+def test_trail_vpvr_major_anchor_only():
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    # ATR = 30 (flat-rising), delta 0 -> scale 1.0 -> buffer = 30*0.5*1.0 = 15.
+    result = runner_trail_stop(_frame(), book, _flat_rising_candles(), _conv(0.0), CFG)
+    assert result == pytest.approx(100.0 - 15.0)
+
+
+def test_trail_vpvr_poc_support_is_accepted_major():
+    poc = _level(LevelRole.SUPPORT, LevelKind.VPVR_POC, 100.0, 102.0, 104.0)
+    result = runner_trail_stop(_frame(), _book(supports=(poc,)), _flat_rising_candles(), _conv(0.0), CFG)
+    assert result == pytest.approx(85.0)
+
+
+def test_trail_swing_anchor_only():
+    # Hand-computed: swing-low anchor = 104; TRs on _swing_candles = [2,3,4,5];
+    # Wilder ATR(2) = 4.125; scale(delta=0) = 1.0; buffer = 4.125*0.5*1.0 = 2.0625;
+    # candidate = 104 - 2.0625 = 101.9375.
+    result = runner_trail_stop(_frame(), _book(), _swing_candles(), _conv(0.0), CFG)
+    assert result == pytest.approx(101.9375)
+
+
+def test_trail_selects_max_anchor_across_swing_and_vpvr():
+    # Same candles + conviction -> buffer cancels; only the anchor differs.
+    swing_only = runner_trail_stop(_frame(), _book(), _swing_candles(), _conv(0.0), CFG)
+    both = runner_trail_stop(
+        _frame(),
+        _book(supports=(_hvn_support(105.0, 106.0, 107.0),)),
+        _swing_candles(),
+        _conv(0.0),
+        CFG,
+    )
+    # swing anchor 104 vs vpvr lo 105 -> max = 105 -> stop is exactly 1.0 higher.
+    assert both - swing_only == pytest.approx(1.0)
+    assert both > swing_only
+
+
+def test_trail_non_major_support_is_ignored():
+    # A SWING-kind support is not a major anchor; with no candle swing -> abstain.
+    swing_support = _level(LevelRole.SUPPORT, LevelKind.SWING, 100.0, 102.0, 104.0)
+    result = runner_trail_stop(
+        _frame(), _book(supports=(swing_support,)), _flat_rising_candles(), _conv(0.0), CFG
+    )
+    assert result is None
+
+
+def test_trail_no_structure_anchor_returns_none_even_with_valid_atr():
+    # Valid ATR exists but there is neither a swing pivot nor a VPVR major:
+    # the isolated k×ATR trail path must not exist (anti-idea).
+    result = runner_trail_stop(_frame(), _book(), _flat_rising_candles(), _conv(0.0), CFG)
+    assert result is None
+
+
+def test_trail_picks_nearest_major_past_a_minor():
+    # A minor (SWING-kind) support sits nearer than a VPVR major. The trail must NOT
+    # give up on the major just because the nearest support is minor (F4): the query
+    # filters to majors so the HVN beyond the minor is adopted.
+    minor = _level(LevelRole.SUPPORT, LevelKind.SWING, 107.0, 108.0, 109.0)
+    hvn = _hvn_support(100.0, 102.0, 104.0)
+    book = _book(supports=(minor, hvn))
+    result = runner_trail_stop(_frame(), book, _flat_rising_candles(), _conv(0.0), CFG)
+    # HVN lo 100 - buffer 15 = 85 (minor at 107..109 is ignored as an anchor).
+    assert result == pytest.approx(85.0)
+
+
+def test_trail_deep_broken_swing_does_not_loosen_below_major():
+    # grok F5 repro: a deep stale swing low (50) plus a tight VPVR major (lo 99).
+    # max-anchor selection keeps the stop on the tighter major, so a broken deep
+    # structure never drags the protective stop down to 50.
+    lows = [60.0, 50.0, 60.0, 80.0, 100.0, 108.0]
+    candles = tuple(_bar(i, low, low + 2.0) for i, low in enumerate(lows))
+    swing_only = runner_trail_stop(_frame(), _book(), candles, _conv(0.0), CFG)
+    with_major = runner_trail_stop(
+        _frame(), _book(supports=(_hvn_support(99.0, 100.0, 101.0),)), candles, _conv(0.0), CFG
+    )
+    assert swing_only is not None and with_major is not None
+    # anchor 50 vs 99 -> difference is exactly 49 (buffer cancels); major is tighter.
+    assert with_major - swing_only == pytest.approx(49.0)
+    assert with_major > swing_only
+
+
+def test_trail_flat_market_atr_degenerates_to_none():
+    # A zero-volatility (flat) series yields ATR 0, which is not a usable buffer:
+    # wilder_atr returns None, so the trail abstains rather than sitting the stop
+    # exactly on structure with no noise buffer (F3).
+    book = _book(supports=(_hvn_support(90.0, 95.0, 99.0),))
+    assert runner_trail_stop(_frame(), book, _degenerate_flat_candles(), _conv(0.0), CFG) is None
+
+
+# --------------------------------------------------------- trail: SHORT paths
+
+
+def _short_frame(*, mark_price, current_stop=None):
+    return _frame(
+        mark_price=mark_price,
+        position=_position(side=Side.SHORT, entry_price=200.0, current_stop=current_stop),
+    )
+
+
+def test_trail_short_swing_anchor_only():
+    # SHORT swing-high anchor at 107, no resistance in book -> stop above mark.
+    result = runner_trail_stop(_short_frame(mark_price=100.0), _book(), _short_swing_candles(), _conv(0.0), CFG)
+    assert result is not None
+    assert result > 107.0  # anchor + positive buffer
+    assert result > 100.0  # protective side (above mark)
+
+
+def test_trail_short_no_retreat_only_tightens():
+    # SHORT: resistance HVN hi 104 + buffer 15 -> candidate 119.
+    book = _book(resistances=(_level(LevelRole.RESISTANCE, LevelKind.VPVR_HVN, 100.0, 102.0, 104.0),))
+    candles = _flat_falling_candles()
+    # current_stop already tighter (110 < 119) -> proposing 119 is a retreat -> None.
+    assert runner_trail_stop(_short_frame(mark_price=90.0, current_stop=110.0), book, candles, _conv(0.0), CFG) is None
+    # current_stop looser (130 > 119) -> tightening accepted.
+    assert runner_trail_stop(
+        _short_frame(mark_price=90.0, current_stop=130.0), book, candles, _conv(0.0), CFG
+    ) == pytest.approx(119.0)
+
+
+# ------------------------------------------------------------- trail: guards
+
+
+def test_trail_unusable_book_abstains():
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),), quality=LevelBookQuality.UNUSABLE)
+    assert runner_trail_stop(_frame(), book, _flat_rising_candles(), _conv(0.0), CFG) is None
+
+
+def test_trail_atr_uncomputable_abstains():
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    short_candles = _flat_rising_candles()[:2]  # need atr_period+1 = 3 bars
+    assert runner_trail_stop(_frame(), book, short_candles, _conv(0.0), CFG) is None
+
+
+def test_trail_zero_open_quantity_abstains():
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    frame = _frame(position=_position(open_quantity=0.0))
+    assert runner_trail_stop(frame, book, _flat_rising_candles(), _conv(0.0), CFG) is None
+
+
+def test_trail_positivity_guard_returns_none():
+    # anchor lo=5, buffer=15 -> candidate = -10 <= 0 -> abstain.
+    book = _book(supports=(_hvn_support(5.0, 8.0, 10.0),))
+    assert runner_trail_stop(_frame(), book, _flat_rising_candles(), _conv(0.0), CFG) is None
+
+
+def test_trail_no_retreat_only_improves():
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    candles = _flat_rising_candles()
+    # candidate == 85. current_stop already tighter (95) -> no improvement -> None.
+    blocked = _frame(position=_position(current_stop=95.0))
+    assert runner_trail_stop(blocked, book, candles, _conv(0.0), CFG) is None
+    # current_stop looser (50) -> improvement accepted.
+    improved = _frame(position=_position(current_stop=50.0))
+    assert runner_trail_stop(improved, book, candles, _conv(0.0), CFG) == pytest.approx(85.0)
+
+
+def test_trail_conviction_monotonic_higher_delta_gives_more_room():
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    candles = _flat_rising_candles()
+    low = runner_trail_stop(_frame(), book, candles, _conv(-1.0), CFG)
+    high = runner_trail_stop(_frame(), book, candles, _conv(1.0), CFG)
+    # buffer_min 0.6 -> 100 - 30*0.5*0.6 = 91 ; buffer_max 1.4 -> 100 - 21 = 79.
+    assert low == pytest.approx(91.0)
+    assert high == pytest.approx(79.0)
+    assert high < low  # more conviction -> lower long stop -> more room to run
+
+
+# -------------------------------------------------------- trail: LONG/SHORT mirror
+
+
+def _reflect_candle(bar: CandleBar, r: float) -> CandleBar:
+    return CandleBar(
+        open_time=bar.open_time,
+        close_time=bar.close_time,
+        open=2 * r - bar.open,
+        high=2 * r - bar.low,
+        low=2 * r - bar.high,
+        close=2 * r - bar.close,
+        volume=bar.volume,
+    )
+
+
+def test_trail_long_short_mirror_symmetry():
+    r = 200.0
+    delta = 0.3
+    long_book = _book(supports=(_hvn_support(105.0, 106.0, 107.0),))
+    long_frame = _frame(mark_price=110.0, position=_position(side=Side.LONG, entry_price=100.0))
+    long_candles = _swing_candles()
+    long_stop = runner_trail_stop(long_frame, long_book, long_candles, _conv(delta), CFG)
+
+    short_candles = tuple(_reflect_candle(bar, r) for bar in long_candles)
+    short_res = _level(
+        LevelRole.RESISTANCE, LevelKind.VPVR_HVN, 2 * r - 107.0, 2 * r - 106.0, 2 * r - 105.0
+    )
+    short_book = _book(resistances=(short_res,))
+    short_frame = _frame(
+        mark_price=2 * r - 110.0,
+        position=_position(side=Side.SHORT, entry_price=2 * r - 100.0),
+    )
+    short_stop = runner_trail_stop(short_frame, short_book, short_candles, _conv(delta), CFG)
+
+    assert long_stop is not None and short_stop is not None
+    assert short_stop == pytest.approx(2 * r - long_stop)
+
+
+# ---------------------------------------------------------------- breakeven
+
+
+def test_breakeven_suppressed_before_min_bars():
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven - 1, CFG) is None
+
+
+def test_breakeven_at_min_bars_returns_entry_for_long_winner():
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.0)
+
+
+def test_breakeven_none_when_unrealized_loss():
+    frame = _frame(mark_price=95.0, position=_position(entry_price=100.0))
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) is None
+
+
+def test_breakeven_none_when_stop_already_at_or_above_entry():
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.0))
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) is None
+    frame2 = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=101.0))
+    assert breakeven_stop(frame2, CFG.min_bars_before_breakeven, CFG) is None
+
+
+def test_breakeven_short_mirror():
+    frame = _frame(mark_price=90.0, position=_position(side=Side.SHORT, entry_price=100.0))
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.0)
+    # short with unrealized loss (mark above entry) -> None
+    loss = _frame(mark_price=105.0, position=_position(side=Side.SHORT, entry_price=100.0))
+    assert breakeven_stop(loss, CFG.min_bars_before_breakeven, CFG) is None
+
+
+def test_breakeven_negative_bars_raises():
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    with pytest.raises(ValueError):
+        breakeven_stop(frame, -1, CFG)
+
+
+def test_breakeven_zero_open_quantity_abstains():
+    # A flat position (nothing left to protect) must not propose a breakeven move (F2).
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0, open_quantity=0.0))
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) is None
+
+
+# ------------------------------------------------------------ tp1 scaleout
+
+
+def test_tp1_scaleout_boundary_points():
+    assert tp1_scaleout_fraction(_conv(-1.0), CFG) == pytest.approx(CFG.tp1_scaleout_max)
+    assert tp1_scaleout_fraction(_conv(0.0), CFG) == pytest.approx(CFG.tp1_scaleout_base)
+    assert tp1_scaleout_fraction(_conv(1.0), CFG) == pytest.approx(CFG.tp1_scaleout_min)
+
+
+def test_tp1_scaleout_monotonic_decreasing_in_delta():
+    deltas = [-1.0, -0.5, 0.0, 0.5, 1.0]
+    fractions = [tp1_scaleout_fraction(_conv(d), CFG) for d in deltas]
+    assert all(a >= b for a, b in zip(fractions, fractions[1:]))
+
+
+def test_tp1_scaleout_defensive_clamp_on_corrupt_conviction():
+    # Conviction now fails closed on |delta|>1 (F1), so a valid instance can never be
+    # out of band. The payoff clamp remains as defense-in-depth: inject corruption past
+    # the constructor to prove the calculator still cannot escape [min, max].
+    conv = _conv(0.0)
+    object.__setattr__(conv, "delta", 5.0)
+    assert tp1_scaleout_fraction(conv, CFG) == pytest.approx(CFG.tp1_scaleout_min)
+    object.__setattr__(conv, "delta", -5.0)
+    assert tp1_scaleout_fraction(conv, CFG) == pytest.approx(CFG.tp1_scaleout_max)

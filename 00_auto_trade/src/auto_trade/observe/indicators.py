@@ -6,7 +6,8 @@ share. Keeping it in ``observe`` preserves the strict ``strategy -> observe`` on
 DAG demanded by the "value = observe / judgment = strategy" boundary rule
 (``01_flow_V3/03_strategy/plan.md`` §S7-0): a pure indicator returns a *number*, never
 a decision, so it belongs to the fact layer. ``strategy/pattern_primitives`` re-exports
-:func:`wilder_adx` from here so existing weapon/test import paths are byte-unchanged.
+:func:`wilder_adx` and :func:`wilder_atr` from here so existing weapon/test import paths
+are byte-unchanged (single ATR/ADX home — no dual implementation).
 
 Both organs are pure functions with no wall-clock, disk or mutable state — the same
 closed-bar input always yields the same output (replay-deterministic).
@@ -73,6 +74,93 @@ def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
     for item in dx_values[period:]:
         value = ((period - 1) * value + item) / period
     return value if math.isfinite(value) else None
+
+
+def wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
+    """Wilder Average True Range at the last closed bar (the single ATR SSOT).
+
+    ``TR = max(high - low, |high - prev_close|, |low - prev_close|)`` per bar; the
+    first ``period`` true ranges seed a simple mean (Wilder init), then Wilder EMA
+    smoothing (``ATR = ((period - 1) * ATR + TR) / period``) — the identical
+    smoothing style and ``period`` contract as :func:`wilder_adx`. This is the single
+    home so the strategy weapons (``strategy/pattern_primitives`` re-exports it) and the
+    08 payoff trail share one ATR definition (byte-identical, replay-deterministic).
+
+    Closed-bar contract: ``series`` must contain only confirmed candles (sliced to the
+    coherent watermark). ATR consumes the last bar, so passing an unclosed candle is a
+    lookahead-class error.
+
+    ``None`` when there are fewer than ``period + 1`` bars, or the smoothed ATR is not
+    finite/positive (a zero-volatility window is not a usable buffer — the caller fails
+    closed rather than trailing with a zero buffer). ``period`` below 2 raises.
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("ATR period must be an integer of at least two")
+    if len(series) < period + 1:
+        return None
+    true_ranges = [
+        max(
+            current.high - current.low,
+            abs(current.high - previous.close),
+            abs(current.low - previous.close),
+        )
+        for previous, current in zip(series, series[1:])
+    ]
+    atr = sum(true_ranges[:period]) / period
+    for tr in true_ranges[period:]:
+        atr = ((period - 1) * atr + tr) / period
+    return atr if math.isfinite(atr) and atr > 0 else None
+
+
+def confirmed_swing_lows(
+    series: Sequence[CandleBar], k: int
+) -> tuple[tuple[int, float], ...]:
+    """Confirmed pivot lows as ``(bar_index, pivot_low)`` in time order.
+
+    Index ``i`` is a pivot low when ``low[i]`` is **strictly** below every one of the
+    ``k`` bars on each side. Strictness means an equal-low neighbour abstains
+    conservatively (a tie is not a pivot). A pivot is only *confirmed* once the ``k``
+    right-hand bars exist (``i <= len - 1 - k``): this is the no-lookahead guarantee —
+    the newest ``k`` bars can never be a confirmed pivot yet, so a live trail anchored
+    on these values never peeks at unclosed structure. ``k`` below 1 raises.
+
+    Closed-bar contract: ``series`` must be sliced to confirmed candles only (coherent
+    watermark). Feeding an unclosed candle repaints the newest pivots and is a
+    lookahead-class error for any downstream trail.
+    """
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError("swing pivot k must be an integer of at least one")
+    n = len(series)
+    pivots: list[tuple[int, float]] = []
+    for i in range(k, n - k):
+        pivot = series[i].low
+        left = all(pivot < series[j].low for j in range(i - k, i))
+        right = all(pivot < series[j].low for j in range(i + 1, i + 1 + k))
+        if left and right:
+            pivots.append((i, pivot))
+    return tuple(pivots)
+
+
+def confirmed_swing_highs(
+    series: Sequence[CandleBar], k: int
+) -> tuple[tuple[int, float], ...]:
+    """Confirmed pivot highs as ``(bar_index, pivot_high)`` in time order.
+
+    Mirror of :func:`confirmed_swing_lows`: ``high[i]`` strictly above every one of the
+    ``k`` neighbours on each side, confirmed only when the ``k`` right bars exist
+    (no lookahead). Ties abstain. ``k`` below 1 raises.
+    """
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError("swing pivot k must be an integer of at least one")
+    n = len(series)
+    pivots: list[tuple[int, float]] = []
+    for i in range(k, n - k):
+        pivot = series[i].high
+        left = all(pivot > series[j].high for j in range(i - k, i))
+        right = all(pivot > series[j].high for j in range(i + 1, i + 1 + k))
+        if left and right:
+            pivots.append((i, pivot))
+    return tuple(pivots)
 
 
 def hurst_exponent(
@@ -147,4 +235,10 @@ def hurst_exponent(
     return max(0.0, min(1.0, slope))
 
 
-__all__ = ["hurst_exponent", "wilder_adx"]
+__all__ = [
+    "confirmed_swing_highs",
+    "confirmed_swing_lows",
+    "hurst_exponent",
+    "wilder_adx",
+    "wilder_atr",
+]

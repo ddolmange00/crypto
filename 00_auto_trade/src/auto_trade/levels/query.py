@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import FrozenSet, Optional, Tuple
 
-from auto_trade.levels.models import Level, LevelBook
+from auto_trade.levels.models import Level, LevelBook, LevelKind
 
 
-def nearest_support(book: LevelBook, price: float) -> Optional[Level]:
-    candidates = [level for level in book.supports if level.mid < price]
+def nearest_support(
+    book: LevelBook, price: float, *, kinds: Optional[FrozenSet[LevelKind]] = None
+) -> Optional[Level]:
+    candidates = [
+        level
+        for level in book.supports
+        if level.mid < price and (kinds is None or level.kind in kinds)
+    ]
     return max(candidates, key=lambda level: level.mid) if candidates else None
 
 
-def nearest_resistance(book: LevelBook, price: float) -> Optional[Level]:
-    candidates = [level for level in book.resistances if level.mid > price]
+def nearest_resistance(
+    book: LevelBook, price: float, *, kinds: Optional[FrozenSet[LevelKind]] = None
+) -> Optional[Level]:
+    candidates = [
+        level
+        for level in book.resistances
+        if level.mid > price and (kinds is None or level.kind in kinds)
+    ]
     return min(candidates, key=lambda level: level.mid) if candidates else None
 
 

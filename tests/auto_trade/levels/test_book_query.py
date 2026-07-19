@@ -105,6 +105,21 @@ def test_queries_only_filter_existing_book_levels():
     )
 
 
+def test_nearest_queries_kinds_filter_selects_nearest_major():
+    book = build_level_book(_snapshot(), LevelConfig(profile_bins=120))
+    # Unfiltered (default None) is unchanged; the kinds filter keeps only majors.
+    unfiltered = nearest_support(book, 105.0)
+    majors = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+    filtered = nearest_support(book, 105.0, kinds=majors)
+    assert unfiltered is not None
+    assert filtered is not None and filtered.kind in majors
+    # A kinds set that matches nothing yields None (fail closed, no fallback).
+    assert nearest_support(book, 105.0, kinds=frozenset({LevelKind.AVWAP})) is None
+    assert nearest_resistance(book, 105.0, kinds=frozenset({LevelKind.AVWAP})) is None
+    # Default remains byte-unchanged (hidden kwarg, hosts prior behaviour).
+    assert nearest_resistance(book, 105.0, kinds=None) == nearest_resistance(book, 105.0)
+
+
 def test_degraded_observation_cannot_produce_valid_book():
     book = build_level_book(
         _snapshot(DataHealthState.DEGRADED), LevelConfig(profile_bins=120)

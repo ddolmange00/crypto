@@ -135,7 +135,15 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
 - [x] MF2 conviction (42d): `conviction.py` 6 직교 그룹(momentum/structure/volume_flow/derivatives/
   liquidity/event) 순수 종합기 — delta∈[-1,+1]·missingness 재정규화·half-life 감쇠(age=0=fresh)·
   odd 대칭·오염 drop. 가중 prior=V2 검증값(liquidity 0.3=forward-reweight prior 명시). 소비 배선=42e~42h
-- [~] M4 stop/payoff (long/short no-retreat pure clamp 완료; version CAS/payoff 잔여)
+  (+42e: `Conviction.__post_init__` fail-closed 검증 — NaN/범위밖 delta 생성 거부, grok F1 봉합)
+- [x] M4 stop/payoff (42e: `stops.py` `apply_stop_update` version CAS — stale_version 거부·
+  no_improvement no-op·bool version 거부·finiteness 선검증 + `payoff.py` 신설: `runner_trail_stop`
+  (latest-swing×VPVR-major kinds-filtered 앵커, 구조 0개=None(ATR 단독 금지), conviction-scaled
+  buffer, no-retreat 전 경로)·`breakeven_stop`(bar-0 억제·0수량 가드)·`tp1_scaleout_fraction`
+  (delta 단조 감소). organ: `observe/indicators.py` wilder_atr(pattern_primitives 정본 채택 후
+  re-export 단일화)+confirmed swing pivots(무lookahead k봉 확정). 2렌즈(grok+quant opus) S0/S1=0,
+  S2 5·S3 4 전부 봉합. ⚠️42f 배선 계약 2건: candles=closed-bar 슬라이스 필수(미완봉=repaint/lookahead)
+  · 모든 stop 후보 = `apply_stop_update` CAS 깔때기 경유)
 - [ ] M5 add
 - [ ] M6 secondary/reverse
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence schema, hard-priority precedence,
@@ -174,10 +182,10 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [ ] `conviction_delta∈[-1,+1]` → P3~P5의 trail 거리·partial 비율·time budget **연속 조절**(하드 게이트 아님). 한 번 계산→전 소비자 주입.
 
 ### MF3 — payoff 계산기 (winner 크게 / loser 빨리)
-- [ ] `payoff.py` HOLD_RUNNER 실구현: **02 VPVR major + swing HL/LH 구조 트레일**(k×ATR 고립 금지 — anti-idea), bar-0 BE 억제(V2 MFE 버림 병력), conviction-scaled 거리, no-retreat 방향으로만.
-- [ ] `stops.py` CAS: `expected_position_version` 파라미터(stale manager 덮어쓰기 거부 — Goal §4.2).
-- [ ] 능동 조기컷: scenario.disqualifiers **사전정의**+after-cost일 때만, 미실현손실 단독 컷 금지(Goal §6). **arming = 셀별 09 IC 성숙**(env 토글 아님 — 원장 상태가 결정, 구조확정 3 정합). 구조 SL은 항상 ON.
-- [ ] Runner survival curve + Exit regret decomposition(correct_invalidation|premature_stop|execution_cost|missed_runner) → 09 counterfactual 훅(병렬 실행경로 없이).
+- [x] `payoff.py` HOLD_RUNNER 실구현 (42e): **02 VPVR major + swing HL/LH 구조 트레일**(k×ATR 고립 금지 — 구조 앵커 0개면 ATR 유효해도 None, 테스트 lock), bar-0 BE 억제(V2 MFE 버림 병력), conviction-scaled 거리, no-retreat 방향으로만. 앵커 규칙 = latest-swing(시간최신·보호측)×VPVR(가격최근접 major) 중 타이트한 쪽 — 깨진 구조 대응은 classifier 소관(docstring 명문화).
+- [x] `stops.py` CAS (42e): `expected_position_version` 파라미터(stale manager 덮어쓰기 거부 — Goal §4.2). 42f 계약: 모든 payoff 후보는 이 깔때기 경유(우회 금지).
+- [ ] 능동 조기컷 (→M9 이관, 42e 판정): scenario.disqualifiers **사전정의**+after-cost일 때만, 미실현손실 단독 컷 금지(Goal §6). **arming = 셀별 09 IC 성숙**(env 토글 아님 — 원장 상태가 결정, 구조확정 3 정합) — 09 원장 소비 배선 선행 필요라 42e에서 못 닫음. 구조 SL은 항상 ON.
+- [ ] Runner survival curve + Exit regret decomposition(correct_invalidation|premature_stop|execution_cost|missed_runner) → 09 counterfactual 훅(병렬 실행경로 없이) (→M9 이관, 42e 판정 — 동일 사유).
 
 ### MF4 — 2차진입 조건부 분할 (마틴게일 아님 — feedback 코드화)
 - [ ] `adds.py`: LADDER(계획된 미소비 leg)/PYRAMID(winner proof) 트리거 — **price move 단독 발화 금지**.

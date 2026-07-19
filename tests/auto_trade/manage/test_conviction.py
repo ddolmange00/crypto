@@ -243,6 +243,33 @@ def test_custom_weights_override_prior():
     assert out.delta == pytest.approx(0.0)
 
 
+# ------------------------------------------------ construction invariant (F1)
+
+@pytest.mark.parametrize("bad_delta", [float("nan"), float("inf"), float("-inf"), 1.5, -1.5])
+def test_conviction_rejects_out_of_band_delta(bad_delta):
+    # A corrupt delta must fail closed at construction so no downstream soft
+    # calculator (payoff trail/scaleout) can fail-open on a NaN/over-range value.
+    with pytest.raises(ValueError):
+        Conviction(delta=bad_delta, n_groups=1)
+
+
+@pytest.mark.parametrize("bad_n", [-1, True, 1.0])
+def test_conviction_rejects_bad_n_groups(bad_n):
+    with pytest.raises(ValueError):
+        Conviction(delta=0.0, n_groups=bad_n)
+
+
+def test_conviction_boundary_deltas_are_accepted():
+    for good in (-1.0, 0.0, 1.0):
+        assert Conviction(delta=good, n_groups=0).delta == good
+
+
+def test_synthesize_output_always_constructs():
+    # Regression guard: the synthesizer's clamped output must remain constructible.
+    out = synthesize_conviction({G.MOMENTUM: _ev(5.0), G.STRUCTURE: _ev(-5.0)})
+    assert -1.0 <= out.delta <= 1.0 and out.n_groups >= 0
+
+
 def test_default_weights_cover_all_six_groups():
     assert set(DEFAULT_GROUP_WEIGHTS.keys()) == set(ConvictionGroup)
     assert all(w >= 0 for w in DEFAULT_GROUP_WEIGHTS.values())

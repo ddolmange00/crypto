@@ -131,6 +131,16 @@ class Conviction:
     contributions: Mapping[str, float] = field(default_factory=dict)  # group -> clamped value
     reason: str = ""
 
+    def __post_init__(self) -> None:
+        # Fail closed on a corrupt/over-range delta so no downstream soft calculator
+        # (payoff trail distance / TP1 scale-out) can fail-open on a NaN or |delta|>1.
+        # ``synthesize_conviction`` already clamps its output, so this never rejects a
+        # synthesized value — it only guards hand-constructed instances.
+        if not math.isfinite(self.delta) or not -1.0 <= self.delta <= 1.0:
+            raise ValueError("conviction delta must be finite and within [-1, 1]")
+        if isinstance(self.n_groups, bool) or not isinstance(self.n_groups, int) or self.n_groups < 0:
+            raise ValueError("n_groups must be a non-negative integer")
+
     def is_alive(self, theta: float = 0.0) -> bool:
         """Soft-band helper: thesis leaning alive at (soft) threshold ``theta``.
         Not a hard gate — callers use it only to bias soft preferences."""

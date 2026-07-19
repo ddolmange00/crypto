@@ -11,7 +11,10 @@ from enum import Enum
 from collections.abc import Mapping, Sequence
 from typing import Optional, Tuple
 
-from auto_trade.observe.indicators import wilder_adx  # re-export (relocated to observe, slice 31)
+from auto_trade.observe.indicators import (  # re-export (relocated to observe organ)
+    wilder_adx,
+    wilder_atr,
+)
 from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.strategy.models import Side
 
@@ -220,25 +223,6 @@ class PatternGeometry:
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
-
-
-def wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
-    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
-        raise ValueError("ATR period must be an integer of at least two")
-    if len(series) < period + 1:
-        return None
-    ranges = tuple(
-        max(
-            current.high - current.low,
-            abs(current.high - previous.close),
-            abs(current.low - previous.close),
-        )
-        for previous, current in zip(series, series[1:])
-    )
-    value = sum(ranges[:period]) / period
-    for item in ranges[period:]:
-        value = ((period - 1) * value + item) / period
-    return value if math.isfinite(value) and value > 0 else None
 
 
 def _wilder_atr_series(series: Sequence[CandleBar], period: int) -> Tuple[float, ...]:
