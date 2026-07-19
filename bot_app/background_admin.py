@@ -45,6 +45,59 @@ def _maybe_export_crypto_dashboard() -> None:
     except Exception as exc:  # noqa: BLE001
         logger.debug("crypto dashboard export failed: %s", exc)
 
+def _persist_daily_bias(report: object) -> None:
+    """일일 방향성 바이어스 리포트를 ``data/state/daily_bias.json`` 로 영속(대시보드 커맨드 스트립).
+
+    표시/알림 전용·주문/전략 무영향·fail-soft. 하루 1회(morning loop) + 부팅 1회만 호출되므로
+    비용 무시 가능. 대시보드 빌더(build_daily_bias_panel)가 이 파일을 read-only 로 읽는다.
+    """
+    if report is None:
+        return
+    try:
+        import json as _json
+        from dataclasses import asdict as _asdict, is_dataclass
+        from pathlib import Path as _Path
+        from config.settings import PROJECT_ROOT as _ROOT
+        if not is_dataclass(report):
+            return
+        payload = _asdict(report)
+        p = _Path(_ROOT) / "data" / "state" / "daily_bias.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(_json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("daily_bias persist failed: %s", exc)
+
+
+def _persist_market_brief(us_indices, macro_events, earnings_events, social_events) -> None:
+    """모닝 브리핑 원재료 영속(data/state/market_brief.json) — 대시보드 '시장 브리핑' 패널용.
+
+    morning bias 루프가 bias 계산용으로 **이미 fetch한** us/macro/earnings/social 을 재사용
+    (추가 네트워크 0). 표시/알림 전용·주문/전략 무영향·fail-soft. 하루 1회 호출이라 비용 무시 가능.
+    4종 모두 plain dict/list(researcher 검증) — asdict 불필요, 그대로 dumps.
+    """
+    try:
+        import json as _json
+        from datetime import datetime as _dt, timezone as _tz
+        from pathlib import Path as _Path
+        from config.settings import PROJECT_ROOT as _ROOT
+        payload = {
+            "generated_at_utc": _dt.now(_tz.utc).isoformat(),
+            "us_indices": us_indices if isinstance(us_indices, dict) else None,  # None=수집 실패(정직)
+            "macro_events": list(macro_events or []),
+            "earnings_events": list(earnings_events or []),
+            "social_events": list(social_events or []),
+        }
+        p = _Path(_ROOT) / "data" / "state" / "market_brief.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(_json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("market brief persist failed: %s", exc)
+
+
 def _load_alerted_review_codes(path: str) -> set:
     import json as _json
     try:

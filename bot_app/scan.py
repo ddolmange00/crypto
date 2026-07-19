@@ -422,6 +422,13 @@ def _run_scan_once_impl() -> Optional[str]:
 
     _refresh_shadow_opportunities(snapshots)
     _refresh_vpvr_observe(snapshots)   # §7 매물대(VPVR v2) 노드 사이드카 — 대시보드 표시(record-only)
+    # 집중관찰 베이스(HTF 추세·근거·강 S/R) — TTL stale 시만 재계산(기본 1h). 주문 경로 무관.
+    try:
+        from trade.observe.analysis.symbol_base_context import refresh_symbol_base_if_stale
+        for _bs in snapshots:
+            refresh_symbol_base_if_stale(_bs)
+    except Exception as _base_exc:  # noqa: BLE001
+        logger.debug("[symbol_base] refresh skip: %s", _base_exc)
     _ingest_news_gate_events_from_snapshots(snapshots)
     _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
     _maybe_pullback_queue_pass(snapshots, settings)  # R3-②: QUEUE_PULLBACK 풀백 대기큐 watcher (observe, default ON)

@@ -327,3 +327,108 @@ def test_czs1_block_reason_surfaces_in_brief(tmp_path):
     eth = _card(panel, "ETHUSDT")
     assert eth.get("zs_block_reason") == "born_pct"
     assert "born_pct" in (eth.get("plan_brief") or "")
+
+
+def test_open_position_overrides_scan_no_plan(tmp_path):
+    """보유 중: 최신 스캔이 zone 실패(NO PLAN)여도 포지션 SL/TP·진입 시나리오 표시.
+
+    재현(2026-07-16 XRP): Day15m LONG 보유 + 최신 entry_decision=CrowdFade short
+    min_sl_distance → 카드가 NO PLAN/스캔 숏으로 보이던 disconnect.
+    """
+    rows = [{
+        "symbol": "XRPUSDT",
+        "side": "short",
+        "chosen_engine": "CrowdFade",
+        "trade_style": "scalp",
+        "context": {
+            "scenario_dominant": "A_hold",
+            "scenario_p_hold": 0.74,
+            "eqs_grade": "fair",
+            "eqs_rr": 1.385,
+            "zs_ok": False,
+            "zs_block_reason": "min_sl_distance",
+            "current_price": 1.1179,
+            "appr_approaching": "support",
+            "appr_character": "orderly",
+        },
+    }]
+    _write(tmp_path / "entry_decisions.jsonl", rows)
+    qdir = tmp_path / "state"
+    qdir.mkdir(parents=True, exist_ok=True)
+    (qdir / "scenario_queue.json").write_text("[]", encoding="utf-8")
+    open_positions = [{
+        "symbol": "XRPUSDT",
+        "direction": "LONG",
+        "qty": 1825.228,
+        "entry_price": 1.1167,
+        "mark_price": 1.1100,
+        "leverage": 5,
+        "trade_style": "day",
+        "signal_engine": "Day15m",
+        "stop_loss": 1.1031,
+        "take_profit_1": 1.1441,
+        "take_profit_2": 1.1568,
+        "strategy_id": "A5_htf_day_pullback",
+        "scenario_type": "htf_day_pullback",
+        "leg_policy": "single",
+        "roe_pct": -3.0,
+    }]
+    panel = build_observe_panel(
+        data_dir=str(tmp_path),
+        open_positions=open_positions,
+        focus_symbols=["XRPUSDT"],
+    )
+    xrp = _card(panel, "XRPUSDT")
+    assert xrp["in_position"] is True
+    assert xrp["status"] == "보유중"
+    assert xrp["action"] == "HOLD (보유중)"
+    assert xrp["action"] != "NO PLAN"
+    assert xrp.get("from_open_position") is True
+    assert xrp.get("plan_source") == "open_position"
+    assert abs(float(xrp["enter1"]) - 1.1167) < 1e-9
+    assert abs(float(xrp["sl"]) - 1.1031) < 1e-9
+    assert abs(float(xrp["tp1"]) - 1.1441) < 1e-9
+    assert abs(float(xrp["tp2"]) - 1.1568) < 1e-9
+    assert str(xrp.get("side") or "").lower() == "long"
+    assert xrp.get("engine") == "Day15m"
+    plan = xrp.get("plan") or {}
+    assert plan.get("has_plan") is True
+    assert plan.get("plan_source") == "open_position"
+    brief = xrp.get("plan_brief") or ""
+    assert "보유 포지션 도면" in brief
+    assert "min_sl_distance" not in brief  # 스캔 zone 실패 사유로 도면 없음 위장 금지
+    ov = xrp.get("strategy_overlay") or {}
+    assert ov.get("has_plan") is True
+    assert ov.get("has_signal") is True
+    assert abs(float(ov["enter1"]) - 1.1167) < 1e-9
+
+
+def test_open_position_empty_slot_still_shows_plan(tmp_path):
+    """entry_decision 없어도 보유 포지션이면 focus 슬롯에 진입 도면 표시."""
+    (tmp_path / "learning").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "learning" / "entry_decisions.jsonl").write_text("", encoding="utf-8")
+    open_positions = [{
+        "symbol": "SOLUSDT",
+        "direction": "SHORT",
+        "qty": 10.0,
+        "entry_price": 80.0,
+        "mark_price": 79.5,
+        "signal_engine": "ZoneScenario",
+        "stop_loss": 82.0,
+        "take_profit_1": 76.0,
+        "take_profit_2": 74.0,
+        "trade_style": "scalp",
+        "strategy_id": "ownlevel_retest",
+    }]
+    panel = build_observe_panel(
+        data_dir=str(tmp_path),
+        open_positions=open_positions,
+        focus_symbols=["SOLUSDT"],
+    )
+    sol = _card(panel, "SOLUSDT")
+    assert sol["in_position"] is True
+    assert sol["action"] == "HOLD (보유중)"
+    assert abs(float(sol["enter1"]) - 80.0) < 1e-9
+    assert abs(float(sol["sl"]) - 82.0) < 1e-9
+    assert abs(float(sol["tp1"]) - 76.0) < 1e-9
+    assert (sol.get("plan") or {}).get("has_plan") is True

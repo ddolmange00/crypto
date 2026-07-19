@@ -216,6 +216,7 @@ from bot_app.loops import (  # noqa: E402
     _monitor_loop,
     _safety_monitor_loop,
     _morning_bias_loop,
+    _market_brief_loop,
     _thread_supervisor_loop,
     ThreadSupervisor,
     is_thread_supervisor_enabled,
@@ -561,6 +562,9 @@ def main() -> None:
         with _state_lock:
             _state.daily_bias_verdict = _initial_bias.verdict
             _state.daily_bias_report = _initial_bias
+        # 대시보드 커맨드 스트립용 영속(표시 전용·fail-soft)
+        from bot_app.background_admin import _persist_daily_bias
+        _persist_daily_bias(_initial_bias)
         logger.info("Initial daily bias: %s", _initial_bias.verdict)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Initial daily bias failed: %s", exc)
@@ -703,6 +707,16 @@ def main() -> None:
         name="morning-bias",
     )
     bias_thread.start()
+
+    # 시장 브리핑 실시간 갱신(미장 5분·실적/소셜 15분·데스크 해석 LLM) — 표시 전용·매매 무접촉.
+    if os.getenv("CRYPTO_MARKET_BRIEF_LOOP_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"):
+        brief_thread = threading.Thread(
+            target=_market_brief_loop,
+            daemon=True,
+            name="market-brief",
+        )
+        brief_thread.start()
+        logger.info("market brief loop started (미장 실시간 갱신)")
 
     # 자가발전 스케줄러 데몬 (2026-05-30 캡스톤): 매일 Loop A(weapon_weight 학습·영속) +
     # 주간 Loop C(소견 문서). 멱등(디스크 영속 KST 날짜/주, 부등식 게이트 — 재시작·시계점프 견고),

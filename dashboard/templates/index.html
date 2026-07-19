@@ -13,49 +13,49 @@
   <title>CRYPTO · OPS Dashboard</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     :root{
-      --bg:#0b0f14; --panel:#121820; --panel2:#18222e; --line:#2a3644;
-      --txt:#e8eef4; --muted:#9aabc0; --mute2:#6b7a8d;
-      --green:#59c36a; --red:#e66464; --amber:#e2b64d; --blue:#5aa7e8;
-      --teal:#3fd0b0; --cyan:#55c6d8; --violet:#a98af6; --orange:#e58c4f;
-      --purple:#a98af6; --gold:#e2b64d;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --bg:#0a0d12; --panel:#10151d; --panel2:#161d27; --line:rgba(148,168,196,.13);
+      --txt:#e9eef5; --muted:#a3b2c5; --mute2:#7f8ea3;
+      --green:#4ecf7f; --red:#f0716f; --amber:#e6b455; --blue:#5aa7e8;
+      --teal:#38d2ae; --cyan:#8fa9c0; --violet:#a98af6; --orange:#e58c4f;
+      --purple:#a98af6; --gold:#e6b455;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --ease-out: cubic-bezier(.16,1,.3,1);
-      --dur-fast: 120ms; --dur: 220ms;
-      --r: 12px; --r2: 8px;
+      --dur-fast: 120ms; --dur: 200ms;
+      --r: 10px; --r2: 7px;
     }
     *{ box-sizing:border-box }
     body{
       margin:0; background:var(--bg); color:var(--txt);
       font:13px/1.55 var(--sans);
-      background-image:
-        radial-gradient(1200px 500px at 10% -10%, rgba(63,208,176,.06), transparent 55%),
-        radial-gradient(900px 400px at 90% 0%, rgba(90,167,232,.05), transparent 50%);
       min-height:100vh;
     }
     code, .mono{ font-family:var(--mono); font-size:12px }
     .num, td{ font-variant-numeric: tabular-nums }
 
-    /* header */
+    /* header — 단일 상태바 */
     header{
-      display:flex; align-items:center; gap:12px; flex-wrap:wrap;
-      padding:14px 20px;
-      background:linear-gradient(180deg,#121c28 0%, #121820 100%);
-      border-bottom:1px solid #2a4a62;
+      display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+      padding:10px 20px;
+      background:rgba(10,13,18,.92);
+      border-bottom:1px solid var(--line);
       position:sticky; top:0; z-index:20;
       backdrop-filter: blur(10px);
     }
     header h1{
-      font-size:15px; margin:0; letter-spacing:.3px; font-weight:700;
+      font-size:14px; margin:0; letter-spacing:-.01em; font-weight:600;
       display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;
     }
     header h1 .brand{
-      color:var(--teal); font-family:var(--mono); font-size:11px; font-weight:600;
-      border:1px solid #2a5a52; background:#122822; padding:2px 8px; border-radius:999px;
+      color:#0a0d12; font-family:var(--mono); font-size:10.5px; font-weight:600;
+      background:var(--teal); padding:3px 9px; border-radius:6px; letter-spacing:.02em;
     }
-    header h1 .sub{ color:var(--muted); font-weight:400; font-size:12px }
+    header h1 .sub{ color:var(--mute2); font-weight:400; font-size:12px }
     .pill{
       padding:3px 10px; border-radius:999px; font-size:11px;
       border:1px solid var(--line); white-space:nowrap; font-family:var(--mono);
@@ -67,21 +67,22 @@
     #refreshNote{ margin-left:auto; color:var(--mute2); font-size:11px; font-family:var(--mono) }
     #refreshNote b{ color:var(--cyan) }
 
-    /* nav tabs */
+    /* nav — 세그먼트 컨트롤 */
     nav{
-      display:flex; gap:4px; padding:0 16px;
-      background:rgba(18,24,32,.92); border-bottom:1px solid var(--line);
-      position:sticky; top:53px; z-index:19; flex-wrap:wrap;
+      display:flex; gap:6px; padding:10px 18px;
+      background:rgba(10,13,18,.92); border-bottom:1px solid var(--line);
+      position:sticky; top:45px; z-index:19; flex-wrap:wrap;
+      backdrop-filter: blur(10px);
     }
     nav button{
-      background:none; border:none; border-bottom:2px solid transparent;
-      color:var(--mute2); padding:12px 14px; font-size:12.5px; cursor:pointer; font-weight:600;
-      letter-spacing:.2px;
+      background:none; border:1px solid transparent; border-radius:8px;
+      color:var(--mute2); padding:7px 15px; font-size:12.5px; cursor:pointer; font-weight:600;
+      font-family:var(--sans); letter-spacing:-.01em;
+      transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
     }
-    nav button:hover{ color:var(--txt) }
+    nav button:hover{ color:var(--txt); background:rgba(148,168,196,.07) }
     nav button.active{
-      color:var(--txt); border-bottom-color:var(--teal);
-      text-shadow:0 0 18px rgba(63,208,176,.25);
+      color:var(--txt); background:var(--panel2); border-color:var(--line);
     }
     nav .tag{
       display:inline-block; min-width:16px; padding:0 6px; margin-left:6px;
@@ -99,12 +100,11 @@
       background:var(--panel); border:1px solid var(--line); border-radius:var(--r);
       transition: box-shadow var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out);
     }
-    section:hover{ border-color:#35485c; box-shadow:0 0 0 1px rgba(85,198,216,.08) }
     section h2{
-      font-size:11.5px; letter-spacing:.4px; color:var(--cyan);
-      margin:0; padding:11px 14px; border-bottom:1px solid var(--line);
+      font-size:10.5px; letter-spacing:.09em; color:var(--cyan); text-transform:uppercase;
+      margin:0; padding:12px 16px 10px; border-bottom:1px solid var(--line);
       display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap;
-      font-weight:700; background:linear-gradient(90deg, rgba(18,40,48,.55), transparent);
+      font-weight:600; font-family:var(--mono);
     }
     section h2 .hint{ letter-spacing:0; font-weight:400; font-size:11px; color:var(--mute2) }
     .body{ padding:12px 14px; overflow-x:auto }
@@ -119,15 +119,11 @@
       padding:12px 12px 10px;
       position:relative; overflow:hidden;
     }
-    .kpi::before{
-      content:""; position:absolute; left:0; top:0; bottom:0; width:2px;
-      background:linear-gradient(180deg, var(--teal), var(--blue)); opacity:.55;
-    }
     .kpi .label{
       color:var(--mute2); font-size:10px; letter-spacing:.6px; text-transform:uppercase;
       font-family:var(--mono);
     }
-    .kpi .val{ font-size:21px; font-weight:700; margin-top:4px; letter-spacing:-.3px }
+    .kpi .val{ font-size:20px; font-weight:600; margin-top:4px; letter-spacing:-.02em; font-family:var(--mono) }
     .kpi .val.mono{ font-size:18px; font-family:var(--mono) }
     .kpi .val.hot,.kpi .v.hot{ color:var(--teal) }
     .kpi .sub{ color:var(--mute2); font-size:10.5px; margin-top:3px }
@@ -286,6 +282,53 @@
     }
     .kpistrip .label{ color:var(--mute2); font-size:10px; text-transform:uppercase; letter-spacing:.4px; font-family:var(--mono) }
     .kpistrip .v{ font-weight:700; font-size:15px; margin-top:2px }
+    /* P0 커맨드 스트립(운영 상황판) */
+    #cmdStrip .kpistrip{ grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); border-bottom:none; padding-bottom:0 }
+    .cmc{ background:#0e141c; border:1px solid var(--line); border-radius:var(--r2); padding:9px 11px }
+    .cmc .label{ color:var(--mute2); font-size:10px; text-transform:uppercase; letter-spacing:.4px; font-family:var(--mono) }
+    .cmc .v{ font-weight:600; font-size:15px; margin-top:3px; font-variant-numeric:tabular-nums; font-family:var(--mono) }
+    .cmc .v.muted{ color:var(--mute2); font-weight:500 } .cmc .v.amber{ color:var(--amber) }
+    .cmc .sub{ color:var(--muted); font-size:10.5px; margin-top:3px }
+    .perm{ display:inline-block; padding:1px 9px; border-radius:6px; font-size:12.5px; font-weight:700 }
+    .perm.good{ color:#8fdbb0; background:rgba(89,195,106,.12); border:1px solid #3d6b4f }
+    .perm.warn{ color:#f0c090; background:rgba(226,182,77,.12); border:1px solid #7a5230 }
+    .perm.bad{ color:#f0a0a8; background:rgba(230,100,100,.12); border:1px solid #6a3040 }
+    .mgbar{ height:6px; background:#0b0f14; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin-top:5px }
+    .mgfill{ display:block; height:100% }
+    .mgfill.ok{ background:var(--green) } .mgfill.warn{ background:var(--amber) } .mgfill.bad{ background:var(--red) }
+    /* 해석 레이어 — 숫자가 아니라 의미를 말한다(규칙 기반·표시 전용) */
+    .interp{
+      margin-top:10px; padding:9px 12px; border-radius:var(--r2);
+      background:rgba(56,210,174,.07); color:var(--txt);
+      font-size:12.5px; line-height:1.55; max-width:100ch;
+    }
+    .interp::before{ content:"해석"; display:inline-block; margin-right:8px;
+      font-family:var(--mono); font-size:9.5px; letter-spacing:.08em; color:var(--teal);
+      text-transform:uppercase; vertical-align:1px }
+    .interp.warn{ background:rgba(230,180,85,.08) } .interp.warn::before{ color:var(--amber) }
+    .interp.risk{ background:rgba(240,113,111,.08) } .interp.risk::before{ color:var(--red) }
+    .interp.full{ grid-column:1/-1 }
+    /* 시장 브리핑(00) */
+    .evchip{ display:inline-block; border:1px solid var(--line); border-radius:6px; padding:4px 10px;
+      margin:0 8px 8px 0; font-size:12px; font-variant-numeric:tabular-nums }
+    .evchip b{ font-size:13px }
+    .evchip.warn{ border-color:#7a5230; color:#f0c090; background:rgba(226,182,77,.08) }
+    .evchip.bad{ border-color:#6a3040; color:#f0a0a8; background:rgba(230,100,100,.08); animation:pillPulseBad 1.15s ease-in-out infinite }
+    .mbcomp{ display:inline-block; border:1px solid var(--line); border-radius:4px; padding:2px 8px;
+      margin:0 5px 5px 0; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums }
+    .mbcomp.up{ color:#8fdbb0; border-color:#3d6b4f } .mbcomp.dn{ color:#f0a0a8; border-color:#6a3040 }
+    .mbreason{ padding:4px 0 4px 14px; position:relative; font-size:12.5px; color:var(--txt) }
+    .mbreason::before{ content:"·"; position:absolute; left:2px; color:var(--mute2) }
+    /* P0 주요 뉴스 카드 */
+    .newsrow{ display:flex; gap:10px; align-items:baseline; padding:7px 0; border-bottom:1px solid rgba(42,54,68,.5); font-size:12.5px }
+    .newsrow:last-child{ border-bottom:none }
+    .newsrow .prov{ flex:0 0 auto; font-size:9.5px; text-transform:uppercase; letter-spacing:.3px; color:var(--mute2); font-family:var(--mono); border:1px solid var(--line); border-radius:4px; padding:1px 6px }
+    .newsrow .hl{ flex:1 1 auto; color:var(--txt); overflow:hidden; text-overflow:ellipsis }
+    .newsrow .syms{ flex:0 0 auto; color:var(--blue); font-size:11px; font-family:var(--mono) }
+    .newsrow .when{ flex:0 0 auto; color:var(--mute2); font-size:11px; font-variant-numeric:tabular-nums }
+    .imp{ display:inline-block; min-width:24px; text-align:center; border-radius:4px; font-size:10px;
+      font-weight:700; color:#0b0f14; padding:2px 0 }
+    .imp.hi{ background:var(--red) } .imp.mid{ background:var(--amber) }
     .subhead{ font-size:12px; font-weight:700; margin:12px 0 6px; color:var(--cyan); font-family:var(--mono) }
 
     .rvw{
@@ -444,7 +487,7 @@
     <h1>
       <span class="brand">CRYPTO · OPS</span>
       <span>관측 대시보드</span>
-      <span class="sub">read-only · paper / testnet</span>
+      <span class="sub">read-only · paper(메인넷 가격)</span>
     </h1>
     <div class="hdr-stats">
       <span id="cryptoPill" class="pill muted">crypto …</span>
@@ -457,25 +500,77 @@
     <button id="refreshBtn" class="ctrl">refresh</button>
   </header>
   <nav id="tabnav">
-    <button data-tab="cryptoTrade" class="active">01 · PnL · 포지션</button>
-    <button data-tab="cryptoObserve">02 · 종목 관찰</button>
-    <button data-tab="cryptoCore">03 · 헬스<span id="coreTag" class="tag" style="display:none">0</span></button>
-    <button data-tab="cryptoDetail">04 · 실험 · 진단</button>
+    <button data-tab="cryptoBrief">브리핑</button>
+    <button data-tab="cryptoTrade" class="active">트레이딩</button>
+    <button data-tab="cryptoPerf">성과</button>
+    <button data-tab="cryptoObserve">관찰</button>
+    <button data-tab="cryptoCore">시스템<span id="coreTag" class="tag" style="display:none">0</span></button>
   </nav>
   <main>
+    <!-- ============== 00 · 시장 브리핑 (미장·일정·방향성·실적·소셜) ============== -->
+    <div id="cryptoBrief" class="tab">
+      <section id="deskBriefCard">
+        <h2>AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></h2>
+        <div class="body"><div id="dbBody"></div></div>
+      </section>
+      <section>
+        <h2>미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></h2>
+        <div class="body"><div class="kpistrip" id="mbUs" style="border-bottom:none;padding-bottom:0"></div></div>
+      </section>
+      <section>
+        <h2>다가오는 주요 일정 <span class="hint muted">FOMC · CPI · NFP — 오프라인 캘린더 · UTC 날짜 기준</span></h2>
+        <div class="body"><div id="mbUpcoming"></div></div>
+      </section>
+      <section>
+        <h2>오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></h2>
+        <div class="body"><div id="mbBias"></div></div>
+      </section>
+      <section>
+        <h2>실적 발표 <span class="hint muted">빅테크 + 크립토 영향군(COIN·MSTR·마이너 등) · ±3일 창 · 15분 갱신</span></h2>
+        <div class="body"><div id="mbEarnings"></div></div>
+      </section>
+      <section>
+        <h2>소셜 · 헤드라인 이벤트 <span class="hint muted">연준/정책/거물 발언 · impact 1~5</span></h2>
+        <div class="body"><div id="mbSocial"></div></div>
+      </section>
+    </div>
+
     <div id="cryptoTrade" class="tab active">
+      <!-- P0 커맨드 스트립: 세션 스케줄 + 리스크 가드 현재 상태(운영 상황판) -->
+      <section id="cmdStrip">
+        <h2>운영 상황판 <span class="hint muted" id="cmdMeta"></span></h2>
+        <div class="body"><div class="kpistrip" id="cmdCells"></div></div>
+      </section>
       <!-- HERO: open positions first (대표님 진입 후 확인 포인트) -->
       <section class="pos-hero">
         <h2>현재 보유 포지션 <span class="hint muted" id="ctOpenMeta"></span></h2>
         <div class="body">
+          <div id="ctOpenInterp"></div>
           <div id="ctOpenPos"></div>
         </div>
       </section>
+      <section id="liveQueueCard">
+        <h2>라이브 시나리오 큐 <span class="hint muted">대기·발화·경쟁 — 실제 발화 SSOT(scenario_queue)</span></h2>
+        <div class="body"><div id="ccLiveQueue"></div></div>
+      </section>
+      <section id="evCard">
+        <h2>최근 진입 사이징 근거 <span class="hint muted" id="evMeta"></span></h2>
+        <div class="body"><div id="evList"></div></div>
+      </section>
+      <section id="newsCard">
+        <h2>주요 뉴스 <span class="hint muted" id="newsMeta"></span></h2>
+        <div class="body"><div id="newsList"></div></div>
+      </section>
+    </div>
+
+    <!-- ============== 성과 (리뷰 — 실현 손익·청산·성장) ============== -->
+    <div id="cryptoPerf" class="tab">
       <section>
-        <h2>PnL · 손익 요약 <span class="hint muted">paper / testnet</span></h2>
+        <h2>PnL · 손익 요약 <span class="hint muted">paper</span></h2>
         <div class="body">
           <div id="ctOffline"></div>
           <div id="ctKpis" class="kpis"></div>
+          <div id="ctKpiInterp"></div>
         </div>
       </section>
       <section>
@@ -492,11 +587,7 @@
         </div>
       </section>
       <section>
-        <h2>최근 청산 내역</h2>
-        <div class="body"><div id="ctTrades"></div></div>
-      </section>
-      <details class="fold">
-        <summary>성장 추세 (TWR · 롤링 · 낙폭) — 접기</summary>
+        <h2>성장 추세 <span class="hint muted">TWR · 롤링20 net-R · 낙폭</span></h2>
         <div class="body">
           <div id="ctGrowthEmpty"></div>
           <span class="hint muted" id="ctGrowthMeta"></span>
@@ -515,26 +606,27 @@
             </div>
           </div>
         </div>
-      </details>
+      </section>
+      <section>
+        <h2>최근 청산 내역</h2>
+        <div class="body"><div id="ctTrades"></div></div>
+      </section>
     </div>
 
     <!-- ============== CRYPTO · 종목 관찰 (6 focus thinking) ============== -->
     <div id="cryptoObserve" class="tab">
       <section>
-        <h2>종목 관찰 · 봇 사고 과정 <span class="hint muted">Settings.symbols 6슬롯 고정 · 스캔마다 갱신</span></h2>
+        <h2>종목 관찰 · 집중관찰 <span class="hint muted">HTF 베이스(느리게) + 유력 전략 오버레이 · focus 6</span></h2>
         <div class="body">
           <div class="page-intro">
             focus <code id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</code> —
-            <b>①가설 ②A/B/C 구조 ③도면(enter1/2·평단·SL/TP)</b> · 보유 시 관리21.
-            export 신선도는 헤더 배지. 주문 UI 없음.
+            <b>본체 = 월/주/일/4h/1h 추세·근거·강 지지/저항</b> (봉 마감·TTL로 느리게 갱신).
+            하단만 <b>유력 전략</b>(없으면 베이스만 유지). export/봇 스캔 후 베이스 캐시 생성.
+            주문 UI 없음.
           </div>
           <div id="coMarketSummary"></div>
           <div id="ccObservePanel"></div>
         </div>
-      </section>
-      <section>
-        <h2>라이브 시나리오 큐 <span class="hint muted">지금 대기중 · 상태 진행 · 고신호 교체/억제 · 스캔마다 갱신</span></h2>
-        <div class="body"><div id="ccLiveQueue"></div></div>
       </section>
       <section>
         <h2>진입 위치 차트 <span class="hint muted" id="ecMeta"></span>
@@ -578,11 +670,8 @@
           <div class="body"><div id="ccRegime"></div></div>
         </div>
       </section>
-    </div>
 
-    <!-- ============== CRYPTO · 자세한 진단 ============== -->
-    <div id="cryptoDetail" class="tab">
-
+      <!-- ── 실험 · 진단 (구 04 탭 병합 — 시스템 하부) ── -->
       <section>
         <h2>변경일지 · epoch · A/B 실험</h2>
         <div class="body">
@@ -864,22 +953,34 @@
         return g;
       };
 
+      const trDir = (dir) => {
+        if (!dir) return '—';
+        if (dir==='bullish' || dir==='상승') return '<span style="color:var(--green)">↑상승</span>';
+        if (dir==='bearish' || dir==='하락') return '<span style="color:var(--red)">↓하락</span>';
+        return '<span class="muted">—</span>';
+      };
       const cards = focus.map(sym => {
         let s = by[sym];
-        if (!s) s = { symbol: sym, empty_slot: true, status: '스캔 대기', action: 'WATCH',
-          thesis: ['집중 관찰 슬롯 — 최근 스캔 결정 없음'], reason: [] };
-        const empty = !!s.empty_slot && !s.in_position;
+        if (!s) s = {symbol: sym, empty_slot: true, status: '스캔 대기', action: 'WATCH',
+          thesis: ['집중 관찰 슬롯 — 베이스/전략 대기'], reason: [], base: null, strategy_overlay: null };
+        const base = s.base || null;
+        const ov = s.strategy_overlay || {};
+        const hasBase = !!base;
+        const inPos = s.in_position === true;
+        // 보유 중 = 진입 전략/시나리오 카드로 취급 (스캔 NO PLAN 으로 빈 카드 취급 금지)
+        const hasStrat = !!(ov.has_signal || s.engine || s.enter1 || inPos || ov.from_open_position);
+        const empty = !hasBase && !hasStrat && !!s.empty_slot && !inPos;
         const act = s.action || '—';
         const actC = act.indexOf('ENTER')===0 ? 'var(--green)' : (act==='AVOID' ? 'var(--red)'
-          : (act.indexOf('HOLD')===0 ? 'var(--blue)' : 'var(--gold)'));
-        const cardCls = empty ? 'empty' : (act.indexOf('ENTER')===0 ? 'enter' : (act==='AVOID' ? 'avoid' : (act.indexOf('HOLD')===0 ? 'hold' : '')));
+          : (act.indexOf('HOLD')===0 || inPos ? 'var(--blue)' : 'var(--gold)'));
+        const cardCls = empty ? 'empty' : (act.indexOf('ENTER')===0 ? 'enter' : (act==='AVOID' ? 'avoid' : (act.indexOf('HOLD')===0 || inPos ? 'hold' : '')));
         const side = (s.side||'').toUpperCase();
         const sideC = side==='LONG'?'var(--green)':(side==='SHORT'?'var(--red)':'var(--mute2)');
         const sc = SC[s.scenario_dominant] || SC.neutral;
         const ph = s.scenario_p_hold!=null ? Math.round(s.scenario_p_hold*100) : null;
         const pbk = s.scenario_p_break!=null ? Math.round(s.scenario_p_break*100) : null;
         const eqs = s.eqs_score;
-        const status = s.status || '—';
+        const status = inPos ? (s.status || '보유중') : (s.status || '—');
         const statusC = status==='IN ZONE'?'var(--green)':(status==='WAIT ENTRY'?'var(--gold)'
           :(status==='보유중'?'var(--blue)':(status==='스캔 대기'?'var(--mute2)':'var(--muted)')));
         // A/B/C = zone 확률 모델. route_type = 시나리오 공장/PA 경로(라벨=전역 ROUTE_KO, 라이브큐와 공유).
@@ -925,32 +1026,82 @@
           const c=u?'var(--green)':(d?'var(--red)':'var(--gold)');
           return `<span style="color:${c};margin-left:4px">${lbl}${u?'↑':(d?'↓':'→')}</span>`;
         };
-        const step1 = empty
-          ? `<span class="muted">스캔 대기 — 엔진 미발화</span>`
-          : `<b style="color:${sideC}">${side||'—'}</b> · ${esc((s.trade_style||'—').toUpperCase())} · <span style="color:var(--cyan)">${esc(s.engine||'—')}</span>${tr('4h',s.trend_4h)}${tr('1h',s.trend_1h)}${tr('15m',s.trend_15m)}`;
-        const step2 = empty ? `<span class="muted">시나리오 미산출</span>` : scenTxt;
+        const hz = (base && base.horizon) || {};
+        const ptf = (base && base.per_tf_trend) || {};
+        const baseReasons = (base && Array.isArray(base.reasons) ? base.reasons : []).slice(0, 6);
+        const conf = base && base.trend_confidence!=null ? (+base.trend_confidence) : null;
+        const confC = conf==null?'var(--mute2)':(conf>0.25?'var(--green)':(conf<-0.25?'var(--red)':'var(--gold)'));
+        const baseBlock = hasBase ? (
+          `<div class="base-block" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--line)">`
+          + `<div class="think-meta" style="margin-bottom:4px"><b>베이스 · HTF</b>`
+          + (base.updated_at ? ` <span class="muted">· 갱신 ${esc(String(base.updated_at).replace('T',' ').slice(0,16))}</span>` : '')
+          + `</div>`
+          + `<div style="display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;margin-bottom:4px">`
+          + `<span>장기 ${trDir(hz.long_term)}</span>`
+          + `<span>중장기 ${trDir(hz.mid_long)}</span>`
+          + `<span>중기 ${trDir(hz.mid)}</span>`
+          + `<span>중단기 ${trDir(hz.short_mid)}</span>`
+          + (conf!=null ? `<span>정렬 <b style="color:${confC}">${conf>0?'+':''}${conf.toFixed(2)}</b></span>` : '')
+          + `</div>`
+          + `<div class="think-meta">1mo ${trDir(ptf['1mo'])} · 1w ${trDir(ptf['1w'])} · 1d ${trDir(ptf['1d'])} · 4h ${trDir(ptf['4h'])} · 1h ${trDir(ptf['1h'])}</div>`
+          + `<div style="margin-top:4px">강지지 <b style="color:var(--green)">${pf(base.strong_support ?? s.major_support)}</b>`
+          + ` · 강저항 <b style="color:var(--red)">${pf(base.strong_resistance ?? s.major_resistance)}</b>`
+          + (base.vpvr && base.vpvr.poc!=null ? ` · POC ${pf(base.vpvr.poc)}` : '')
+          + (base.mark_price!=null ? ` · mark ${pf(base.mark_price)}` : '')
+          + `</div>`
+          + (baseReasons.length
+            ? `<div class="think-meta" style="margin-top:4px">${baseReasons.map(r=>'· '+esc(r)).join('<br>')}</div>`
+            : '')
+          + `</div>`
+        ) : `<div class="base-block muted" style="margin-bottom:8px">베이스 산출 대기 — 스캔 후 HTF 캐시 생성</div>`;
+        const stratSide = (ov.side||s.side||'').toUpperCase();
+        const stratSideC = stratSide==='LONG'?'var(--green)':(stratSide==='SHORT'?'var(--red)':'var(--mute2)');
+        const step1 = hasStrat
+          ? `<b style="color:${stratSideC}">${stratSide||'—'}</b> · ${esc((ov.trade_style||s.trade_style||'—').toUpperCase())} · <span style="color:var(--cyan)">${esc(ov.engine||s.engine||'—')}</span>${tr('4h',s.trend_4h)}${tr('1h',s.trend_1h)}${tr('15m',s.trend_15m)}`
+          : `<span class="muted">유력 전략 없음 — 베이스만 유지</span>`;
+        const step2 = hasStrat ? scenTxt : `<span class="muted">시나리오 미산출</span>`;
         const plan = s.plan || {};
-        const step3 = empty ? `<span class="muted">자리/존 미산출</span>`
+        // 보유 중 좌표 폴백: plan → card → pos_* (스캔 NO PLAN 이 보유 도면을 가리지 않음)
+        const pEnter = plan.enter1 ?? s.enter1 ?? s.pos_entry ?? null;
+        const pSl = plan.sl ?? s.sl ?? null;
+        const pTp1 = plan.tp1 ?? s.tp1 ?? null;
+        const pTp2 = plan.tp2 ?? s.tp2 ?? null;
+        const pHasPlan = !!(plan.has_plan || ov.has_plan || (pEnter!=null && pSl!=null));
+        const step3 = !hasStrat ? `<span class="muted">진입 도면 없음</span>`
           : (()=>{
               const leg = plan.leg_policy || (s.enter2!=null ? 'scale_in' : 'single');
-              let html = `<span style="color:${statusC}">${esc(status)}</span> · mark ${pf(s.current)}`;
-              if (plan.has_plan || s.enter1!=null) {
+              const markShow = inPos ? (s.pos_mark!=null?s.pos_mark:s.current) : s.current;
+              let html = `<span style="color:${statusC}">${esc(status)}</span> · mark ${pf(markShow)}`;
+              if (pHasPlan || pEnter!=null) {
+                const b1 = plan.entry_band1 || s.entry_band1 || null;
+                const b2 = plan.entry_band2 || s.entry_band2 || null;
+                const bandTxt = (b) => b && b.best!=null
+                  ? ` [${pf(b.best)}~${pf(b.worst)}]` : '';
                 html += `<div style="margin-top:4px">`
-                  + `<div><b style="color:var(--cyan)">1차 enter1</b> ${pf(plan.enter1 ?? s.enter1)}`
+                  + `<div><b style="color:var(--cyan)">${inPos?'진입가':'1차 enter1'}</b> ${pf(pEnter)}${bandTxt(b1)}`
                   + (leg==='scale_in' && (plan.enter2!=null || s.enter2!=null)
-                    ? ` · <b style="color:var(--teal)">2차 enter2</b> ${pf(plan.enter2 ?? s.enter2)}` : ' · <span class="muted">2차 없음(single)</span>')
+                    ? ` · <b style="color:var(--teal)">2차 enter2</b> ${pf(plan.enter2 ?? s.enter2)}${bandTxt(b2)}` : ' · <span class="muted">2차 없음</span>')
                   + `</div>`
                   + (plan.avg_entry!=null && leg==='scale_in'
                     ? `<div>평단≈ <b>${pf(plan.avg_entry)}</b> (w ${plan.leg1_weight}/${plan.leg2_weight})</div>` : '')
-                  + `<div>SL <span style="color:var(--red)">${pf(plan.sl ?? s.sl)}</span>`
-                  + ` · TP1 <span style="color:var(--green)">${pf(plan.tp1 ?? s.tp1)}</span>`
-                  + ((plan.tp2 ?? s.tp2)!=null ? ` · TP2 ${pf(plan.tp2 ?? s.tp2)}` : '')
+                  + `<div>SL/무효 <span style="color:var(--red)">${pf(pSl)}</span>`
+                  + (plan.invalidation || s.invalidation
+                    ? ` <span class="muted">(${esc((plan.invalidation||s.invalidation).kind||'struct')})</span>` : '')
+                  + ` · TP1 <span style="color:var(--green)">${pf(pTp1)}</span>`
+                  + (pTp2!=null ? ` · TP2 ${pf(pTp2)}` : '')
                   + (plan.plan_rr!=null ? ` · RR≈${plan.plan_rr}` : '')
                   + `</div>`
                   + `<div class="think-meta">leg=${esc(leg)} · mode=${esc(plan.entry_mode || s.entry_mode || '—')}`
+                  + (s.source_engine || s.engine || s.pos_engine ? ` · eng=${esc(s.source_engine || s.engine || s.pos_engine)}` : '')
+                  + (s.strategy_id ? ` · sid=${esc(s.strategy_id)}` : '')
+                  + (s.scenario_id ? ` · scn=${esc(s.scenario_id)}` : '')
                   + (s.from_queue ? ' · <span style="color:var(--teal)">queue SSOT</span>' : '')
+                  + (inPos || s.from_open_position ? ' · <span style="color:var(--blue)">보유 도면 SSOT</span>' : '')
                   + (s.queue_state ? ` · qstate=${esc(s.queue_state)}` : '')
+                  + ((plan.force_at_edge ?? s.force_at_edge) ? ' · FORCE_EDGE' : '')
                   + `</div></div>`;
+              } else if (inPos) {
+                html += `<div class="think-meta" style="margin-top:3px;color:var(--amber)">보유 중 · 포지션 SL/진입가 원장 결측 — 스캔 NO PLAN 과 무관</div>`;
               } else {
                 html += `<div class="think-meta" style="margin-top:3px;color:var(--amber)">도면 없음 — enter1/SL 미산출 (NO PLAN)</div>`;
               }
@@ -960,11 +1111,14 @@
               }
               return html;
             })();
-        const step4 = empty ? `<span class="muted">EQS —</span>`
-          : `EQS <b style="color:${eqsColor(eqs)}">${eqs!=null?eqs:'—'}</b> <span class="muted">${esc((s.eqs_grade||'').toUpperCase())}</span>`
+        const step4 = hasStrat
+          ? `EQS <b style="color:${eqsColor(eqs)}">${eqs!=null?eqs:'—'}</b> <span class="muted">${esc((s.eqs_grade||'').toUpperCase())}</span>`
             + (s.eqs_rr!=null?` · RR ${s.eqs_rr}`:'')
-            + (s.mss_aligned===true?' · <span style="color:var(--teal)">MSS</span>':'');
-        const step5 = reasonHtml || thesis || `<span class="muted">근거 대기</span>`;
+            + (s.mss_aligned===true?' · <span style="color:var(--teal)">MSS</span>':'')
+          : `<span class="muted">EQS —</span>`;
+        const step5 = reasonHtml || thesis || (hasBase
+          ? `<span class="muted">전략 근거 대기 · 베이스 근거 위 참조</span>`
+          : `<span class="muted">근거 대기</span>`);
 
         return `<div class="think-card ${cardCls}">
           <div class="think-hd">
@@ -972,10 +1126,11 @@
               <div class="think-sym">${esc(sym.replace('USDT',''))}<span class="think-meta">USDT</span></div>
               <div class="think-meta">BTC bias ${btcStr(s.btc_bias)}</div>
             </div>
-            <div class="think-meta" style="text-align:right">${empty?'SLOT':'LIVE'}</div>
+            <div class="think-meta" style="text-align:right">${empty?'SLOT':(hasBase?'BASE':'LIVE')}</div>
           </div>
+          ${baseBlock}
           <div class="think-steps">
-            <div class="think-step"><div class="n">1</div><div><div class="think-meta">가설 / 엔진</div>${step1}</div></div>
+            <div class="think-step"><div class="n">1</div><div><div class="think-meta">유력 전략</div>${step1}</div></div>
             <div class="think-step"><div class="n">2</div><div><div class="think-meta">시나리오 (A/B/C · 경로)</div>${step2}${ph!=null?bar(ph,'var(--green)'):''}</div></div>
             <div class="think-step"><div class="n">3</div><div><div class="think-meta">자리 · 좌표</div>${step3}${lad}</div></div>
             <div class="think-step"><div class="n">4</div><div><div class="think-meta">자리품질</div>${step4}${eqs!=null?bar(eqs,eqsColor(eqs)):''}</div></div>
@@ -1218,6 +1373,348 @@
         op.className = "pill " + (n ? "fresh" : "muted");
         op.textContent = "pos " + n;
       }
+    }
+    // P0 운영 상황판: 세션 스케줄 + 리스크 가드 현재 상태(read-only 표시)
+    function paintCommandStrip(c) {
+      const box = $("cmdCells"); if (!box) return;
+      const s = c.session || {}, g = c.guards_state || {}, db = c.daily_bias || {};
+      const cells = [];
+      // 오늘의 방향성(일일 바이어스)
+      if (db.verdict) {
+        const vmap = { LONG_FAVORED: "good", SHORT_FAVORED: "bad", STAND_DOWN: "bad", NEUTRAL: "warn" };
+        const vc = vmap[db.verdict] || "warn";
+        const vlabel = { LONG_FAVORED: "롱 우세", SHORT_FAVORED: "숏 우세", STAND_DOWN: "관망", NEUTRAL: "중립" }[db.verdict] || db.verdict;
+        const tip = (db.reasons || []).join(" · ");
+        const sc = (db.score == null) ? "" : (db.score > 0 ? "+" + db.score : String(db.score));
+        cells.push(`<div class="cmc"><div class="label">오늘의 방향성</div>`
+          + `<div class="v"><span class="perm ${vc}" title="${esc(tip)}">${esc(vlabel)}</span></div>`
+          + `<div class="sub">신뢰 ${esc(db.confidence || "—")}${sc ? " · 점수 " + sc : ""}</div></div>`);
+      } else if (db.blank_reason || db.error) {
+        cells.push(`<div class="cmc"><div class="label">오늘의 방향성</div><div class="v muted">—</div>`
+          + `<div class="sub">${esc(db.error || db.blank_reason)}</div></div>`);
+      }
+      // 세션 · 진입허가
+      const perm = s.entry_permission;
+      if (perm) {
+        const pc = perm === "ALLOWED" ? "good" : perm === "BLOCKED" ? "bad" : "warn";
+        cells.push(`<div class="cmc"><div class="label">세션 · 진입허가</div>`
+          + `<div class="v"><span class="perm ${pc}">${esc(perm)}</span></div>`
+          + `<div class="sub" title="${esc(s.reason || "")}">${esc(s.session || "")} · liq ${s.liquidity_score ?? "—"}</div></div>`);
+      } else {
+        cells.push(`<div class="cmc"><div class="label">세션</div><div class="v muted">—</div>`
+          + `<div class="sub">${esc(s.blank_reason || s.error || "n/a")}</div></div>`);
+      }
+      // 이벤트 창(FOMC/CPI)
+      if (s.has_fomc_today || s.has_econ_release) {
+        const ev = [s.has_fomc_today ? "FOMC" : null, s.has_econ_release ? "CPI/NFP" : null].filter(Boolean).join(" · ");
+        cells.push(`<div class="cmc"><div class="label">이벤트 창</div><div class="v amber">${esc(ev)}</div><div class="sub">size↓ 주의</div></div>`);
+      }
+      // 킬 빈도(freq-kill 임계 근접도)
+      const fk = c.freq_kill || {};
+      if (fk.recent != null && fk.threshold != null) {
+        const near = fk.recent >= fk.threshold ? "bad" : fk.recent >= Math.ceil(fk.threshold * 0.6) ? "warn" : "";
+        const style = near === "bad" ? ' style="color:var(--red)"' : "";
+        cells.push(`<div class="cmc"><div class="label">킬 빈도</div>`
+          + `<div class="v ${near === "warn" ? "amber" : ""}"${style} data-flash="cmd_freq">${fk.recent} / ${fk.threshold}</div>`
+          + `<div class="sub">${fk.window_min}분 창</div></div>`);
+      }
+      // 증거금 예산
+      const m = g.margin;
+      if (m && m.used_pct != null) {
+        const up = m.used_pct, bc = up >= 90 ? "bad" : up >= 70 ? "warn" : "ok";
+        cells.push(`<div class="cmc"><div class="label">증거금 예산</div>`
+          + `<div class="v" data-flash="cmd_margin">${fmt(up, 0)}%</div>`
+          + `<div class="mgbar"><span class="mgfill ${bc}" style="width:${Math.min(100, Math.max(0, up))}%"></span></div>`
+          + `<div class="sub">$${fmt(m.used_usdt)} / $${m.budget_usdt == null ? "—" : fmt(m.budget_usdt)}</div></div>`);
+      }
+      // 동시 보유
+      const cc = g.concurrent;
+      if (cc) cells.push(`<div class="cmc"><div class="label">동시 보유</div>`
+        + `<div class="v" data-flash="cmd_conc">${cc.open} / ${cc.cap}</div><div class="sub">concurrent cap</div></div>`);
+      // 상관 차단
+      const co = g.correlation;
+      if (co) {
+        const pairs = co.blocked_pairs || [], tip = pairs.map(p => `${p.a}·${p.b} ρ${p.rho}`).join(", ");
+        cells.push(`<div class="cmc"><div class="label">상관 차단</div>`
+          + `<div class="v ${pairs.length ? "amber" : ""}" title="${esc(tip)}">${pairs.length} 쌍</div>`
+          + `<div class="sub">동방향 ρ≥${co.threshold}</div></div>`);
+      }
+      // 중복 차단(오픈 심볼)
+      const dg = g.duplicate;
+      if (dg) {
+        const syms = dg.blocked_symbols || [];
+        cells.push(`<div class="cmc"><div class="label">중복 차단</div>`
+          + `<div class="v" title="${esc(syms.join(", "))}">${syms.length} 심볼</div><div class="sub">동일심볼 재진입</div></div>`);
+      }
+      box.innerHTML = cells.join("") || `<div class="cmc"><div class="v muted">—</div><div class="sub">데이터 없음</div></div>`;
+      // 종합 해석: 지금 신규 진입이 되는 상태인가(규칙 기반 — 표시 전용)
+      const sys = c.system || {};
+      let opsTxt = null, opsCls = "";
+      if (sys.kill_switch_active) {
+        opsTxt = `킬스위치 활성(${sys.kill_switch_reason || "사유 미상"}) — 모든 신규 진입이 차단된 상태입니다.`;
+        opsCls = "risk";
+      } else if (perm) {
+        const parts = [];
+        const smv = s.size_multiplier;
+        parts.push(perm === "ALLOWED" ? "세션 게이트: 진입 허용"
+          : perm === "BLOCKED" ? "세션 게이트: 신규 진입 차단 중"
+          : "세션 게이트: CAUTIOUS" + (smv != null && smv !== 1 ? ` — 봇 적용 사이즈 x${num(smv, 2)}` : ""));
+        const m2 = g.margin;
+        if (m2 && m2.used_pct != null)
+          parts.push(m2.used_pct >= 90 ? `증거금 ${fmt(m2.used_pct, 0)}% 소진(신규 여력 거의 없음)`
+            : m2.used_pct >= 70 ? `증거금 ${fmt(m2.used_pct, 0)}% 사용(여력 제한적)`
+            : `증거금 여력 충분(${fmt(m2.used_pct, 0)}% 사용)`);
+        if (cc) parts.push(cc.open >= cc.cap ? "동시보유 만석(슬롯 없음)" : `보유 슬롯 ${cc.cap - cc.open}개 여유`);
+        const corrN = (co && (co.blocked_pairs || []).length) || 0;
+        if (corrN) parts.push(`동방향 고상관 ${corrN}쌍 겹침 — 분산 효과 없이 리스크만 가산 중`);
+        opsTxt = parts.join(" · ") + ".";
+        opsCls = (perm === "BLOCKED" || (m2 && m2.used_pct >= 90) || (cc && cc.open >= cc.cap) || corrN) ? "warn" : "";
+      }
+      if (opsTxt) box.insertAdjacentHTML("beforeend", `<div class="interp full ${opsCls}">${esc(opsTxt)}</div>`);
+      const meta = $("cmdMeta");
+      if (meta) meta.textContent = (g.approx && (m || co || cc)) ? "가드=파일 근사 · 세션=오프라인 스케줄" : "";
+    }
+    // 패널별 해석(규칙 기반·표시 전용) — 포지션 노출 방향 + 성과 손익구조
+    function paintInterps(c) {
+      const opBox = $("ctOpenInterp");
+      if (opBox) {
+        const ops = resolveOpenPositions(c);
+        if (!ops.length) {
+          opBox.innerHTML = `<div class="interp">무포지션 — 관망 상태입니다. 신규 진입은 라이브 시나리오 큐의 발화 대기.</div>`;
+        } else {
+          const L = ops.filter(p => String(p.direction || "").toUpperCase() === "LONG").length;
+          const S = ops.length - L;
+          const bias = L > S ? "롱 편향" : S > L ? "숏 편향" : "롱·숏 균형";
+          const upnlVals = ops.map(p => p.unrealized_pnl_usdt).filter(v => typeof v === "number");
+          const upnl = upnlVals.reduce((a, v) => a + v, 0);
+          const upnlTxt = upnlVals.length
+            ? `평가손익 ${upnl >= 0 ? "+" : ""}${fmt(upnl, 1)} USDT`
+            : "평가손익 미산출(실시간 가격 대기)";
+          // 관리 판단은 봇의 실사고(각 카드 '관리 사고'·lifecycle)가 SSOT — 여기서 훈수 금지(거울 원칙).
+          opBox.innerHTML = `<div class="interp ${upnlVals.length && upnl < 0 ? "warn" : ""}">`
+            + esc(`롱 ${L} · 숏 ${S} — 순노출 ${bias}. ${upnlTxt}. 관리 판단은 각 카드의 '관리 사고'(봇 실사고)가 기준.`)
+            + `</div>`;
+        }
+      }
+      const kBox = $("ctKpiInterp");
+      if (kBox) {
+        const pnl = c.pnl || {};
+        const n = pnl.total_closed, wr = pnl.win_rate_pct ?? pnl.win_rate, ar = pnl.avg_r;
+        if (n == null || n < 10) {
+          kBox.innerHTML = `<div class="interp">청산 표본 ${n ?? 0}건 — 통계 해석은 표본 누적 후(≥10건)에 유의미합니다.</div>`;
+        } else if (typeof ar === "number") {
+          // 산술 사실만 서술(처방·훈수 금지) — 평균 R 부호 = 거래당 기대값 부호(수학적 동치).
+          kBox.innerHTML = ar > 0
+            ? `<div class="interp">${esc(`평균 R +${fmt(ar, 2)} · 승률 ${fmt(wr, 1)}% (${n}건) — 거래당 기대값 양(+): 이 표본에서는 축적되는 손익구조.`)}</div>`
+            : `<div class="interp warn">${esc(`평균 R ${fmt(ar, 2)} · 승률 ${fmt(wr, 1)}% (${n}건) — 거래당 기대값 음(−): 이 표본에서는 반복할수록 잔고가 줄어드는 손익구조.`)}</div>`;
+        } else kBox.innerHTML = "";
+      }
+    }
+    // AI 데스크 해석(로컬 LLM — 봇 영속 사실만 해석·환각 매칭 차단은 생산자 수행)
+    function paintDeskBrief(c) {
+      const box = $("dbBody"), meta = $("dbMeta");
+      if (!box) return;
+      const d = c.desk_brief || {};
+      if (!d.market_thesis && !d.us_impact_on_crypto) {
+        box.innerHTML = `<div class="empty muted">${esc(d.error || d.blank_reason || "데스크 해석 미생성")}</div>`;
+        if (meta) meta.textContent = "";
+        return;
+      }
+      const row = (label, txt) => txt
+        ? `<div style="margin-bottom:9px"><div class="label" style="color:var(--mute2);font-size:10px;`
+          + `text-transform:uppercase;letter-spacing:.4px;font-family:var(--mono);margin-bottom:3px">${esc(label)}</div>`
+          + `<div style="font-size:13px;line-height:1.6;max-width:75ch">${esc(txt)}</div></div>` : "";
+      const notes = (d.news_notes || []).map(n =>
+        `<div class="mbreason"><b>${esc(n.headline || "")}</b>`
+        + (n.why_matters ? ` — ${esc(n.why_matters)}` : "")
+        + (n.crypto_impact ? ` <span class="muted">→ ${esc(n.crypto_impact)}</span>` : "") + `</div>`).join("");
+      box.innerHTML =
+        row("시장 국면", d.market_thesis)
+        + row("미장 → 크립토", d.us_impact_on_crypto)
+        + row("이벤트 워치", d.event_watch)
+        + (notes ? `<div class="label" style="color:var(--mute2);font-size:10px;text-transform:uppercase;`
+            + `letter-spacing:.4px;font-family:var(--mono);margin-bottom:3px">뉴스 해석</div>${notes}` : "")
+        + (d.caveats ? `<div class="muted" style="font-size:11px;margin-top:8px">한계: ${esc(d.caveats)}</div>` : "");
+      if (meta) meta.textContent =
+        `${d.model || "local-llm"} · ${d.generated_at_utc ? fmtTs(d.generated_at_utc) : "—"} · 참고용 — 봇 매매에 미사용`;
+    }
+    // 시장 브리핑(미장 실시간 5분·실적/소셜 15분 갱신 + 오프라인 일정)
+    function paintBrief(c) {
+      const mb = c.market_brief || {}, db = c.daily_bias || {};
+      // 수집 시각 · stale 판정(실시간 루프 5분 주기 — 20분 초과 = STALE)
+      const meta = $("mbUsMeta");
+      if (meta) {
+        if (mb.generated_at_utc) {
+          const ageMin = (Date.now() - new Date(mb.generated_at_utc).getTime()) / 60000;
+          meta.textContent = `수집 ${fmtTs(mb.generated_at_utc)}${ageMin > 20 ? " · STALE" : ""}`;
+        } else meta.textContent = mb.blank_reason || mb.error || "";
+      }
+      // ① 미장 스냅샷 — VIX/DXY/10Y 상승=리스크오프(적색) 반전 채색
+      const us = mb.us_indices, usBox = $("mbUs");
+      if (usBox) {
+        if (!us) {
+          usBox.innerHTML = `<div class="cmc"><div class="v muted">—</div><div class="sub">${esc(mb.blank_reason || "미장 데이터 없음(모닝 수집 실패)")}</div></div>`;
+        } else {
+          const cell = (label, v, unit, invert, sub) => {
+            if (v == null) return "";
+            const good = invert ? v < 0 : v > 0;
+            const cls = v === 0 ? "" : good ? " style=\"color:var(--green)\"" : " style=\"color:var(--red)\"";
+            const sign = v > 0 ? "+" : "";
+            return `<div class="cmc"><div class="label">${esc(label)}</div>`
+              + `<div class="v"${cls}>${sign}${num(v, unit === "bps" ? 1 : 2)}${unit}</div>`
+              + (sub ? `<div class="sub">${esc(sub)}</div>` : "") + `</div>`;
+          };
+          usBox.innerHTML =
+            cell("나스닥(NDX)", us.nasdaq_change_pct, "%", false, us.nasdaq_price != null ? fmt(us.nasdaq_price) : null)
+            + cell("S&P500", us.sp500_change_pct, "%", false, us.sp500_price != null ? fmt(us.sp500_price) : null)
+            + cell("VIX", us.vix_change_pct, "%", true, us.vix_level != null ? "레벨 " + num(us.vix_level, 1) : null)
+            + cell("달러(DXY)", us.dollar_index_change_pct, "%", true, null)
+            + cell("미10Y", us.ten_year_yield_change_bps, "bps", true, null)
+            + `<div class="cmc"><div class="label">세션</div><div class="v muted">${esc(us.market_session || "—")}</div>`
+            + `<div class="sub">${us.market_session === "regular" ? "당일 시가 대비" : "전일 종가 대비"}</div></div>`;
+          // 해석 = 봇 판독 인용(거울 원칙 — 임의 재판정 금지). 방향 판정 원천 = daily_bias(봇 실계산),
+          // VIX 라벨 = 봇 실제 임계(daily_bias_report: 20 주의 / 30 극단)만 사용.
+          const vl = us.vix_level;
+          const vixBot = vl == null ? null
+            : vl >= 30 ? `VIX ${num(vl, 1)} — 봇 기준 극단 공포(감점 반영)`
+            : vl >= 20 ? `VIX ${num(vl, 1)} — 봇 기준 변동성 주의(감점 반영)`
+            : `VIX ${num(vl, 1)} — 봇 임계(20) 미만, 감점 없음`;
+          const comps = db.components || {};
+          const usComp = comps.us_indices, vxComp = (comps.vix_extreme ?? 0) + (comps.vix_elevated ?? 0);
+          let usTxt, usCls = "";
+          if (db.verdict) {
+            const vlabel2 = { LONG_FAVORED: "롱 우세", SHORT_FAVORED: "숏 우세", STAND_DOWN: "관망", NEUTRAL: "중립" }[db.verdict] || db.verdict;
+            usTxt = `봇 판독: 미장 기여 ${usComp != null ? (usComp > 0 ? "+" : "") + usComp : "—"}점`
+              + (vxComp ? ` · VIX 기여 ${vxComp}점` : "")
+              + ` → 오늘의 방향성 ${vlabel2}(${db.score > 0 ? "+" : ""}${db.score})에 반영.`
+              + (vixBot ? ` ${vixBot}.` : "")
+              + " (방향성 판독은 1일 1회 — 실시간 수치와 시차 있음)";
+            usCls = db.verdict === "SHORT_FAVORED" || db.verdict === "STAND_DOWN" ? "warn" : "";
+          } else {
+            usTxt = vixBot ? `${vixBot}. 방향성 판독(daily_bias)은 아직 미생성 — 봇 해석 대기.` : null;
+            usCls = "warn";
+          }
+          if (usTxt) usBox.insertAdjacentHTML("beforeend",
+            `<div class="interp full ${usCls}">${esc(usTxt)}</div>`);
+        }
+      }
+      // ② 다가오는 일정 D-day
+      const upBox = $("mbUpcoming");
+      if (upBox) {
+        const ups = mb.upcoming || [];
+        upBox.innerHTML = ups.length ? ups.map(u => {
+          const cls = u.d_days <= 0 ? "bad" : u.d_days <= 2 ? "warn" : "";
+          return `<span class="evchip ${cls}"><b>${esc(u.kind)}</b> D-${u.d_days} · ${esc(u.date)}</span>`;
+        }).join("") : `<div class="empty muted">일정 캘린더 소진(연간 갱신 필요)</div>`;
+        // 해석 = 봇 동작 인용: 이벤트 게이트는 **발표 당일에만** 발동(차단 아님 — CAUTIOUS+사이즈 축소,
+        // 2026-07-15 도리 코드화). D-n 은 사실 거리 표시일 뿐, 봇은 사전 감속하지 않는다.
+        if (ups.length) {
+          const near = ups.reduce((a, b) => (a.d_days <= b.d_days ? a : b));
+          const smNow = (c.session || {}).size_multiplier;
+          const evTxt = near.d_days <= 0
+            ? `오늘 ${near.kind} 발표일 — 봇 동작: 발표 창에서 세션 CAUTIOUS + 사이즈 배수 축소`
+              + (smNow != null && smNow !== 1 ? `(현재 적용 x${num(smNow, 2)})` : "") + ". 진입 차단은 아님."
+            : `봇의 이벤트 게이트는 발표 당일에만 발동(CAUTIOUS+사이즈 축소) — 오늘은 미발동. 최근접 ${near.kind} D-${near.d_days}.`;
+          upBox.insertAdjacentHTML("beforeend",
+            `<div class="interp ${near.d_days <= 0 ? "warn" : ""}">${esc(evTxt)}</div>`);
+        }
+      }
+      // ③ 오늘의 방향성 상세(bias 전체 근거 + 컴포넌트 + 주의 시간대)
+      const biasBox = $("mbBias"), bMeta = $("mbBiasMeta");
+      if (biasBox) {
+        if (!db.verdict) {
+          biasBox.innerHTML = `<div class="empty muted">${esc(db.blank_reason || db.error || "미생성")}</div>`;
+          if (bMeta) bMeta.textContent = "";
+        } else {
+          const vmap = { LONG_FAVORED: "good", SHORT_FAVORED: "bad", STAND_DOWN: "bad", NEUTRAL: "warn" };
+          const vlabel = { LONG_FAVORED: "롱 우세", SHORT_FAVORED: "숏 우세", STAND_DOWN: "관망", NEUTRAL: "중립" }[db.verdict] || db.verdict;
+          const comps = Object.entries(db.components || {})
+            .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+            .map(([k, v]) => `<span class="mbcomp ${v > 0 ? "up" : v < 0 ? "dn" : ""}">${esc(k)} ${v > 0 ? "+" : ""}${v}</span>`).join("");
+          biasBox.innerHTML =
+            `<div style="margin-bottom:8px"><span class="perm ${vmap[db.verdict] || "warn"}">${esc(vlabel)}</span>`
+            + ` <span class="muted" style="font-size:12px">신뢰 ${esc(db.confidence || "—")} · 점수 ${db.score > 0 ? "+" : ""}${db.score ?? "—"}</span></div>`
+            + (db.reasons || []).map(r => `<div class="mbreason">${esc(r)}</div>`).join("")
+            + ((db.caution_windows || []).length
+               ? `<div style="margin-top:8px">${db.caution_windows.map(w => `<span class="evchip warn">⚠ ${esc(w)}</span>`).join("")}</div>` : "")
+            + (comps ? `<div style="margin-top:8px">${comps}</div>` : "");
+          if (bMeta) bMeta.textContent = db.generated_at ? "생성 " + fmtTs(db.generated_at) : "";
+        }
+      }
+      // ④ 실적 발표
+      const eBox = $("mbEarnings");
+      if (eBox) {
+        const es = mb.earnings_events || [];
+        eBox.innerHTML = es.length ? es.map(e => {
+          const dir = e.direction === "risk_on" ? `<span style="color:var(--green)">▲</span>`
+                    : e.direction === "risk_off" ? `<span style="color:var(--red)">▼</span>` : "";
+          const sp = (e.surprise_pct != null && e.surprise_pct !== 0)
+            ? ` · 서프라이즈 ${e.surprise_pct > 0 ? "+" : ""}${num(e.surprise_pct, 1)}%` : "";
+          return `<div class="newsrow"><span class="prov">${esc(e.ticker)}</span>`
+            + `<span class="hl">${dir} ${esc(e.tier || "")}${sp}</span>`
+            + `<span class="when">${e.timestamp ? fmtTs(e.timestamp) : "—"}</span></div>`;
+        }).join("") : `<div class="empty muted">±3일 창 내 실적 이벤트 없음</div>`;
+      }
+      // ⑤ 소셜 이벤트(헤드라인 UNTRUSTED → esc)
+      const sBox = $("mbSocial");
+      if (sBox) {
+        const ss = mb.social_events || [];
+        sBox.innerHTML = ss.length ? ss.map(s => {
+          const impCls = (s.impact || 0) >= 4 ? "hi" : "mid";
+          const who = s.speaker || s.author || s.source || "";
+          const dir = s.direction === "risk_on" ? " ▲" : s.direction === "risk_off" ? " ▼" : "";
+          return `<div class="newsrow"><span class="imp ${impCls}" style="flex:0 0 auto">${s.impact ?? "—"}</span>`
+            + `<span class="prov">${esc(who)}</span>`
+            + `<span class="hl">${esc(s.headline || s.topic || "")}${dir}</span>`
+            + `<span class="when">${s.timestamp ? fmtTs(s.timestamp) : "—"}</span></div>`;
+        }).join("") : `<div class="empty muted">최근 수집된 소셜 이벤트 없음(키 미설정 시 skip)</div>`;
+      }
+    }
+    // 최근 진입 사이징 근거(fire-time trace — 봇이 실제 계산한 rr·p̂·Kelly·EV 그대로, 거울 원칙)
+    function paintEv(c) {
+      const box = $("evList"), meta = $("evMeta");
+      if (!box) return;
+      const ev = c.ev || {};
+      const rows = ev.recent || [];
+      if (!rows.length) {
+        box.innerHTML = `<div class="empty muted">${esc(ev.note || "진입 누적 대기")}</div>`;
+        if (meta) meta.textContent = "";
+        return;
+      }
+      box.innerHTML = table(rows.slice(0, 10), [
+        { key: "ts", label: "시각", render: (v) => esc(fmtTs(v)) },
+        { key: "symbol", label: "심볼" },
+        { key: "side", label: "방향" },
+        { key: "engine", label: "엔진" },
+        { key: "rr", label: "RR", num: true, render: (v) => v == null ? "—" : num(v, 2) },
+        { key: "p_hat", label: "p̂", num: true, render: (v) => v == null ? "—" : num(v, 3) },
+        { key: "kelly_pct", label: "Kelly", num: true, render: (v) => v == null ? "—" : num(v * 100, 2) + "%" },
+        { key: "size_mult", label: "배수", num: true, render: (v) => v == null ? "—" : "x" + num(v, 2) },
+        { key: "ev", label: "EV(R)", num: true, render: (v) => v == null ? "—" : (v >= 0 ? "+" : "") + num(v, 3) },
+      ], true);
+      if (meta) meta.textContent =
+        `${ev.n}건 · 평균 EV ${ev.avg_ev == null ? "—" : (ev.avg_ev >= 0 ? "+" : "") + num(ev.avg_ev, 3)}R`
+        + ` · fee 제외 Kelly-basis(표출 fill은 구조상 EV≥0)`;
+    }
+    // P0 주요 뉴스(헤드라인 UNTRUSTED → 전부 esc, 링크는 tooltip 표시만·자동이동 없음)
+    function paintNews(c) {
+      const box = $("newsList"); if (!box) return;
+      const nf = c.news || {}, items = nf.items || [];
+      if (nf.error) {
+        box.innerHTML = `<div class="empty">뉴스 로드 오류: ${esc(nf.error)}</div>`;
+      } else if (!items.length) {
+        box.innerHTML = `<div class="empty muted">${esc(nf.blank_reason || "뉴스 없음")}</div>`;
+      } else {
+        box.innerHTML = items.map(it => {
+          const syms = (it.symbols || []).slice(0, 3).join(" ");
+          return `<div class="newsrow"><span class="prov">${esc(it.provider || it.source || "")}</span>`
+            + `<span class="hl" title="${esc(it.url || it.headline || "")}">${esc(it.headline || "")}</span>`
+            + (syms ? `<span class="syms">${esc(syms)}</span>` : "")
+            + `<span class="when">${it.ts ? fmtTs(it.ts) : "—"}</span></div>`;
+        }).join("");
+      }
+      const meta = $("newsMeta");
+      if (meta) meta.textContent = nf.generated_at_utc ? ("수집 " + fmtTs(nf.generated_at_utc)) : "";
     }
     function paintCryptoTrade(c) {
       const st = c.status || {}, sys = c.system || {};
@@ -1883,6 +2380,12 @@
         const tag = $("coreTag"); if (na) { tag.style.display="inline-block"; tag.textContent=na; } else tag.style.display="none";
       }
       latestCrypto = crypto;
+      paintCommandStrip(crypto);
+      paintInterps(crypto);
+      paintDeskBrief(crypto);
+      paintBrief(crypto);
+      paintEv(crypto);
+      paintNews(crypto);
       paintCryptoTrade(crypto);
       paintCryptoObserve(crypto);
       paintCryptoCore(crypto);

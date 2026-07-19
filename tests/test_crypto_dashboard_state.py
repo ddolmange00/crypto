@@ -628,14 +628,16 @@ def test_build_open_positions_enrich_and_pnl(tmp_path):
         "ETHUSDT": {"symbol": "ETHUSDT", "side": "short", "quantity": 2.0, "avg_entry": 50.0,
                     "stop_loss": 53.0, "updated_at": "2026-06-01T12:00:00+09:00"},
     }}), encoding="utf-8")
-    # trade_log opener — leverage/style/engine enrich 소스
+    # trade_log opener — leverage/style/engine + tp1/tp2(키 이름) enrich 소스
     paths.paired_log.write_text(_json.dumps([
         {"id": "o1", "symbol": "BTCUSDT", "side": "BUY", "direction": "LONG", "price": 100.0,
          "qty": 0.5, "pair_id": None, "leverage": 10, "trade_style": "scalp", "signal": "Day15m",
-         "ts": "2026-06-01T11:30:00+09:00"},
+         "ts": "2026-06-01T11:30:00+09:00", "strategy_id": "A5_htf_day_pullback"},
         {"id": "o2", "symbol": "ETHUSDT", "side": "SELL", "direction": "SHORT", "price": 50.0,
          "qty": 2.0, "pair_id": None, "leverage": 5, "trade_style": "swing", "signal": "Breakdown",
-         "ts": "2026-06-01T11:00:00+09:00"},
+         "ts": "2026-06-01T11:00:00+09:00",
+         # position_state 에 TP 없을 때 opener tp1/tp2 보강 (실 trade_log 키)
+         "stop_loss": 53.0, "tp1": 47.0, "tp2": 45.0, "strategy_id": "breakdown_day"},
         # 같은 BTCUSDT 의 반대방향(SHORT) stale opener — 리스트 끝(symbol-only "later wins"라면
         # 이게 선택돼 오매핑). symbol+방향 키잉으로 무시되어야 정상 (Codex S2 회귀가드).
         {"id": "o0", "symbol": "BTCUSDT", "side": "SELL", "direction": "SHORT", "price": 999.0,
@@ -650,10 +652,14 @@ def test_build_open_positions_enrich_and_pnl(tmp_path):
     assert b["direction"] == "LONG" and b["leverage"] == 10 and b["trade_style"] == "scalp"
     assert b["signal_engine"] == "Day15m" and b["entry_price"] == 100.0 and b["qty"] == 0.5
     assert b["stop_loss"] == 95.0 and b["take_profit_1"] == 110.0
+    assert b["strategy_id"] == "A5_htf_day_pullback"
     assert b["mark_price"] is None and b["unrealized_pnl_pct"] is None  # no price fetch
     assert b["hold_min"] is not None and b["hold_min"] >= 0
     s = by["ETHUSDT"]
     assert s["direction"] == "SHORT" and s["leverage"] == 5 and s["trade_style"] == "swing"
+    # position_state 에 take_profit 없음 → opener tp1/tp2 로 보강
+    assert s["take_profit_1"] == 47.0 and s["take_profit_2"] == 45.0
+    assert s["strategy_id"] == "breakdown_day"
 
 
 def test_build_open_positions_empty_and_flag(tmp_path, monkeypatch):

@@ -385,6 +385,20 @@ def build_open_positions(paths: "CryptoPaths", *, fetch_prices: bool = True) -> 
                     roe_pct = upnl_pct * float(leverage)
                 except (TypeError, ValueError):
                     roe_pct = None
+        # 포지션 본체 필드 우선(rec) — opener 는 leverage/ts + 도면 메타 보강
+        # trade_log opener 는 tp1/tp2 키( take_profit_* 아님 )·signal·strategy_id 를 가짐.
+        # PositionRecord 는 최소 필드만 → 보유 카드/집중관찰 도면은 opener 로 보완.
+        _eng = rec.get("signal_engine") or engine or op.get("source_engine")
+        _style = rec.get("trade_style") or rec.get("entry_trade_style") or trade_style
+        _sl = rec.get("stop_loss")
+        if _sl is None:
+            _sl = op.get("stop_loss") or op.get("initial_stop_loss")
+        _tp1 = rec.get("take_profit_1")
+        if _tp1 is None:
+            _tp1 = op.get("take_profit_1") if op.get("take_profit_1") is not None else op.get("tp1")
+        _tp2 = rec.get("take_profit_2")
+        if _tp2 is None:
+            _tp2 = op.get("take_profit_2") if op.get("take_profit_2") is not None else op.get("tp2")
         out.append({
             "symbol": sym,
             "direction": direction,
@@ -392,17 +406,57 @@ def build_open_positions(paths: "CryptoPaths", *, fetch_prices: bool = True) -> 
             "entry_price": round(entry_f, 4),
             "mark_price": round(mark, 4) if mark is not None else None,
             "leverage": int(leverage) if leverage is not None else None,
-            "trade_style": trade_style,
-            "signal_engine": engine,
-            "stop_loss": rec.get("stop_loss"),
-            "take_profit_1": rec.get("take_profit_1"),
-            "take_profit_2": rec.get("take_profit_2"),
+            "trade_style": _style,
+            "signal_engine": _eng,
+            "stop_loss": _sl,
+            "take_profit_1": _tp1,
+            "take_profit_2": _tp2,
+            # 집중관찰: 보유 중 도면 SSOT (scan NO PLAN 으로 덮지 않음)
+            "scenario_id": rec.get("scenario_id") or op.get("scenario_id"),
+            "scenario_type": rec.get("scenario_type") or op.get("scenario_type"),
+            "strategy_id": rec.get("strategy_id") or op.get("strategy_id"),
+            "leg_policy": rec.get("leg_policy") or op.get("leg_policy"),
+            "entry_mode": rec.get("entry_mode") or op.get("entry_mode"),
+            "confirm_mode": rec.get("confirm_mode") or op.get("confirm_mode"),
+            "observe_family": rec.get("observe_family") or op.get("observe_family"),
+            "exit_archetype": rec.get("exit_archetype") or op.get("exit_archetype"),
+            "structural_invalidation": rec.get("structural_invalidation") or op.get("structural_invalidation"),
+            "structural_exit_target": rec.get("structural_exit_target") or op.get("structural_exit_target"),
+            "initial_stop_loss": rec.get("initial_stop_loss") or op.get("initial_stop_loss"),
+            "initial_entry_price": rec.get("initial_entry_price") or op.get("initial_entry_price"),
+            "sl_basis": rec.get("sl_basis") or op.get("sl_basis"),
+            "source_engine": rec.get("source_engine") or op.get("source_engine") or _eng,
+            # 1·2차 도면(표시) — rec/opener 에 없으면 아래에서 queue·resting 으로 보강
+            "enter2": rec.get("enter2") or op.get("enter2") or op.get("leg2_price"),
             "unrealized_pnl_pct": round(upnl_pct, 4) if upnl_pct is not None else None,
             "unrealized_pnl_usdt": round(upnl_usdt, 4) if upnl_usdt is not None else None,
             "roe_pct": round(roe_pct, 2) if roe_pct is not None else None,
             "hold_min": _hold_minutes(entry_ts, now_iso) if entry_ts else None,
             "updated_at": rec.get("updated_at"),
         })
+    # 2차 좌표 보강: scenario_queue enter2 (보유 중 도면 SSOT)
+    try:
+        qpath = Path(paths.project_root) / "data" / "state" / "scenario_queue.json"
+        if qpath.exists():
+            qraw = json.loads(qpath.read_text(encoding="utf-8") or "[]")
+            if isinstance(qraw, list):
+                q_by = {
+                    str(r.get("symbol") or "").upper(): r
+                    for r in qraw if isinstance(r, dict) and r.get("symbol")
+                }
+                for row in out:
+                    if row.get("enter2") is not None:
+                        continue
+                    qr = q_by.get(str(row.get("symbol") or "").upper())
+                    if not qr:
+                        continue
+                    e2 = qr.get("enter2")
+                    if e2 is not None:
+                        row["enter2"] = e2
+                    if not row.get("leg_policy") and qr.get("leg_policy"):
+                        row["leg_policy"] = qr.get("leg_policy")
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
     return out
 
 
@@ -2759,6 +2813,79 @@ def _safe_float_or_none(v: Any) -> Optional[float]:
         return None
 
 
+def _apply_open_position_as_plan(card: Dict[str, Any], pos: Dict[str, Any]) -> None:
+    """보유 포지션 → 카드 도면 SSOT (in-place).
+
+    대표님 2026-07-16: 보유 중이면 진입 전략·SL/TP 시나리오가 반드시 보여야 함.
+    최신 스캔 entry_decision 이 zone 실패(NO PLAN)여도 **포지션 본체 좌표**로 덮어씀.
+    """
+    entry = _safe_float_or_none(pos.get("entry_price") or pos.get("avg_entry"))
+    sl = _safe_float_or_none(pos.get("stop_loss"))
+    tp1 = _safe_float_or_none(pos.get("take_profit_1"))
+    tp2 = _safe_float_or_none(pos.get("take_profit_2"))
+    # structural fallbacks on position record
+    if sl is None:
+        sl = _safe_float_or_none(pos.get("structural_invalidation") or pos.get("initial_stop_loss"))
+    if tp1 is None:
+        tp1 = _safe_float_or_none(pos.get("structural_exit_target"))
+    if entry is not None:
+        # 1차 = 보유 진입가. 큐에 이미 enter2 있으면 유지(2차 도면 소실 방지).
+        card["enter1"] = entry
+        card["pos_entry"] = entry
+        card["entry_ref"] = entry
+    # 포지션/원장에 2차 좌표가 있으면 부착(resting leg2·시나리오 메타)
+    e2 = _safe_float_or_none(pos.get("enter2") or pos.get("leg2_price"))
+    if e2 is not None:
+        card["enter2"] = e2
+    if sl is not None:
+        card["sl"] = sl
+    if tp1 is not None:
+        card["tp1"] = tp1
+    if tp2 is not None:
+        card["tp2"] = tp2
+    if pos.get("leg_policy"):
+        card["leg_policy"] = pos.get("leg_policy")
+    mark = _safe_float_or_none(pos.get("mark_price"))
+    if mark is not None:
+        card["current"] = mark
+        card["pos_mark"] = mark
+    side = str(pos.get("direction") or pos.get("side") or "").lower()
+    if side in ("long", "short"):
+        card["side"] = side
+    elif side == "LONG":
+        card["side"] = "long"
+    elif side == "SHORT":
+        card["side"] = "short"
+    eng = pos.get("signal_engine") or pos.get("engine")
+    if eng:
+        card["engine"] = eng
+        card["source_engine"] = eng
+        card["pos_engine"] = eng
+    style = pos.get("trade_style") or pos.get("entry_trade_style")
+    if style:
+        card["trade_style"] = style
+    for k_src, k_dst in (
+        ("scenario_id", "scenario_id"),
+        ("scenario_type", "scenario_type"),
+        ("scenario_type", "route_type"),
+        ("strategy_id", "strategy_id"),
+        ("leg_policy", "leg_policy"),
+        ("entry_mode", "entry_mode"),
+        ("confirm_mode", "confirm_mode"),
+        ("observe_family", "observe_family"),
+        ("exit_archetype", "exit_archetype"),
+    ):
+        v = pos.get(k_src)
+        if v is not None and v != "":
+            card[k_dst] = v
+    card["plan_source"] = "open_position"
+    card["empty_slot"] = False
+    card["zs_ok"] = True
+    card["zs_block_reason"] = None
+    # stale scan NO PLAN 문구 잔재 제거용 플래그
+    card["from_open_position"] = True
+
+
 def _build_scenario_plan(row: Dict[str, Any]) -> Dict[str, Any]:
     """진입 전 시나리오 도면 브리핑 구조체 (1차/2차·평단·TP/SL·leg).
 
@@ -2852,6 +2979,17 @@ def _build_scenario_plan(row: Dict[str, Any]) -> Dict[str, Any]:
         "room_fav_r": _safe_float_or_none(row.get("room_fav_r")),
         "current": _safe_float_or_none(row.get("current")),
         "conditions": _plan_conditions(row),
+        # OWNER E1: 밴드·무효·시나리오 귀속
+        "entry_band1": row.get("entry_band1") if isinstance(row.get("entry_band1"), dict) else None,
+        "entry_band2": row.get("entry_band2") if isinstance(row.get("entry_band2"), dict) else None,
+        "force_at_edge": bool(row.get("force_at_edge", True)) if row.get("entry_band1") is not None else row.get("force_at_edge"),
+        "invalidation": row.get("invalidation") if isinstance(row.get("invalidation"), dict) else None,
+        "scenario_id": row.get("scenario_id") or None,
+        "strategy_id": row.get("strategy_id") or None,
+        "source_engine": row.get("source_engine") or row.get("engine"),
+        "manage_tp_profile": row.get("manage_tp_profile") or None,
+        "manage_trail_profile": row.get("manage_trail_profile") or None,
+        "plan_rr_worst": _safe_float_or_none(row.get("plan_rr_at_full_fill_worst") or row.get("plan_rr_worst")),
     }
 
 
@@ -2890,14 +3028,17 @@ def _plan_conditions(row: Dict[str, Any]) -> List[str]:
     e1, e2 = row.get("enter1"), row.get("enter2")
     leg = row.get("leg_policy") or ("scale_in" if e2 is not None else "single")
     if e1 is not None:
-        if leg == "scale_in" and e2 is not None:
+        if row.get("from_open_position") or row.get("plan_source") == "open_position":
+            out.append(f"보유 진입가 @ {e1} (포지션 도면 SSOT)")
+        elif leg == "scale_in" and e2 is not None:
             out.append(f"1차 진입 @ {e1} (leg1) → 2차 평단 @ {e2} (leg2, leg_policy=scale_in)")
         else:
             out.append(f"단일 진입 @ {e1} (leg_policy={leg or 'single'})")
     else:
-        out.append("도면 좌표 없음 — zone_scenario 미산출(관측만, 발주 도면 미완)")
+        out.append("도면 좌표 없음 — 스캔 시나리오 미산출")
     if row.get("sl") is not None:
-        out.append(f"구조 SL @ {row.get('sl')}" + (
+        _sl_lab = "포지션 SL" if (row.get("from_open_position") or row.get("plan_source") == "open_position") else "구조 SL"
+        out.append(f"{_sl_lab} @ {row.get('sl')}" + (
             f" · TP1 @ {row.get('tp1')}" if row.get("tp1") is not None else ""
         ) + (f" · TP2 @ {row.get('tp2')}" if row.get("tp2") is not None else ""))
     dom = row.get("scenario_dominant")
@@ -2920,9 +3061,12 @@ def _format_plan_brief(row: Dict[str, Any]) -> str:
         f"[시나리오 브리핑] {row.get('symbol')} · {plan.get('side') or '—'} · {plan.get('engine') or '—'}",
     ]
     if not plan.get("has_plan"):
-        lines.append("· 도면 없음 (enter1/SL 미산출) — 진입 시나리오 미완. 관측만.")
+        if row.get("in_position") or row.get("from_open_position"):
+            lines.append("· 보유 중이나 포지션 SL/진입가 결측 — 원장 확인 필요.")
+        else:
+            lines.append("· 도면 없음 (enter1/SL 미산출) — 진입 시나리오 미완. 관측만.")
         _zbr = row.get("zs_block_reason")
-        if _zbr:
+        if _zbr and not row.get("from_open_position"):
             lines.append(f"· zone 실패 사유: {_zbr}")
         _ps = row.get("plan_source")
         if _ps:
@@ -2932,6 +3076,8 @@ def _format_plan_brief(row: Dict[str, Any]) -> str:
         for c in (plan.get("conditions") or [])[:4]:
             lines.append(f"· {c}")
         return "\n".join(lines)
+    if row.get("from_open_position") or row.get("plan_source") == "open_position":
+        lines.insert(1, "· 출처: 보유 포지션 도면 (스캔 NO PLAN 무시)")
     leg = plan.get("leg_policy") or "single"
     lines.append(f"· 경로: {plan.get('route_type') or '—'} · mode={plan.get('entry_mode') or '—'} · leg={leg}")
     # A-C3: 큐 상태 의미 + 확증 모드 (WATCH=도면만 · APPROACH=확증대기 · ENTER=무장)
@@ -2946,23 +3092,45 @@ def _format_plan_brief(row: Dict[str, Any]) -> str:
             + (f" @ { _cl }" if _cl is not None else "")
             + (" · 봉 retest-reclaim 후 무장" if plan.get("confirm_mode") == "retest_reclaim" else "")
         )
-    lines.append(f"· 1차 진입 enter1 = {plan.get('enter1')}")
+    _b1 = plan.get("entry_band1") if isinstance(plan.get("entry_band1"), dict) else None
+    _b2 = plan.get("entry_band2") if isinstance(plan.get("entry_band2"), dict) else None
+    _band1_s = (
+        f" band[{_b1.get('best')}~{_b1.get('worst')}]" if _b1 and _b1.get("best") is not None else ""
+    )
+    _band2_s = (
+        f" band[{_b2.get('best')}~{_b2.get('worst')}]" if _b2 and _b2.get("best") is not None else ""
+    )
+    lines.append(f"· 1차 진입 enter1 = {plan.get('enter1')}{_band1_s}")
     if plan.get("enter2") is not None and leg == "scale_in":
         lines.append(
-            f"· 2차 진입 enter2 = {plan.get('enter2')} "
+            f"· 2차 진입 enter2 = {plan.get('enter2')}{_band2_s} "
             f"(가중 leg1={plan.get('leg1_weight')}, leg2={plan.get('leg2_weight')})"
         )
         lines.append(f"· 두 레그 체결 시 평단 ≈ {plan.get('avg_entry')}")
     else:
-        lines.append("· 2차 진입 없음 (single leg)")
+        lines.append("· 2차 진입 없음 (scale_in 대기/미합성)")
+    _inv = plan.get("invalidation") if isinstance(plan.get("invalidation"), dict) else None
+    _inv_s = f" ({_inv.get('kind')})" if _inv and _inv.get("kind") else ""
     lines.append(
-        f"· SL = {plan.get('sl')} · TP1 = {plan.get('tp1')}"
+        f"· SL/무효 = {plan.get('sl')}{_inv_s} · TP1 = {plan.get('tp1')}"
         + (f" · TP2 = {plan.get('tp2')}" if plan.get("tp2") is not None else "")
     )
+    if plan.get("scenario_id") or plan.get("strategy_id"):
+        lines.append(
+            f"· sid={plan.get('strategy_id') or '—'} · scn={plan.get('scenario_id') or '—'} · eng={plan.get('source_engine') or plan.get('engine') or '—'}"
+        )
     if plan.get("plan_rr") is not None:
         lines.append(f"· 계획 RR ≈ {plan.get('plan_rr')} (평단 기준)" + (
+            f" · worst {plan.get('plan_rr_worst')}" if plan.get("plan_rr_worst") is not None else ""
+        ) + (
             f" · room {plan.get('room_fav_r')}R" if plan.get("room_fav_r") is not None else ""
         ))
+    if plan.get("force_at_edge"):
+        lines.append("· FORCE_AT_EDGE=on (마지노선 강제진입)")
+    if plan.get("manage_tp_profile") or plan.get("manage_trail_profile"):
+        lines.append(
+            f"· manage plan tp={plan.get('manage_tp_profile') or '—'} trail={plan.get('manage_trail_profile') or '—'}"
+        )
     if plan.get("current") is not None and plan.get("enter1") is not None:
         lines.append(f"· 현재가 {plan.get('current')} → 1차까지 대기/도달 판정")
     lines.append("· 조건:")
@@ -3187,9 +3355,15 @@ def _empty_focus_slot(sym: str, pos_by_sym: Dict[str, dict]) -> Dict[str, Any]:
         if card.get("pos_engine"):
             card["engine"] = card["pos_engine"]
         card["status"] = "보유중"
-        card["action"] = "HOLD"
+        card["action"] = "HOLD (보유중)"
         card["empty_slot"] = False
-        card["thesis"] = ["보유 포지션 교차참조 — 신규 스캔 결정 대기 중"]
+        card["thesis"] = ["보유 포지션 교차참조 — 진입 도면=포지션 SSOT"]
+        # 대표님 2026-07-16: 보유 중이면 스캔 없어도 enter1/SL/TP 시나리오 필수 표시
+        _apply_open_position_as_plan(card, _pos)
+        card["plan"] = _build_scenario_plan(card)
+        card["plan_brief"] = _format_plan_brief(card)
+        if card.get("plan") and card["plan"].get("has_plan"):
+            card["plan"]["plan_source"] = "open_position"
     return card
 
 
@@ -3343,6 +3517,105 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             "btc_thesis_aligned": ctx.get("btc_thesis_aligned"),
             "btc_trend_confidence": ctx.get("btc_trend_confidence"),
         }
+    # focus 슬롯 백필(2026-07-16): 최근 tail 창에 BNB 등 focus 심볼 결정이 없으면
+    # 칸이 empty_slot(스캔 대기)로 떨어져 "관찰 안 함"처럼 보임. SOL 등 고빈도 심볼이
+    # tail 을 잠식하는 구조 결함. focus 누락분만 더 깊은 창에서 최신 1건 복구(집계 scen/grade 불변).
+    _focus_need = {
+        str(s).upper() for s in focus
+        if str(s).upper() not in {str(k).upper() for k in per_sym}
+    }
+    if _focus_need:
+        _backfill_n = max(int(tail) * 20, 12_000)  # ~ tail×20, 하한 12k
+        try:
+            _more = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-_backfill_n:]
+        except OSError:
+            _more = []
+        for _ln in reversed(_more):  # 최신 우선
+            if not _focus_need:
+                break
+            try:
+                _r = decode_record(json.loads(_ln))
+            except (json.JSONDecodeError, ValueError, TypeError):
+                continue
+            _sym = str(_r.get("symbol") or "").upper()
+            if _sym not in _focus_need:
+                continue
+            _ctx = _r.get("context") or {}
+            per_sym[_sym] = {
+                "symbol": _sym,
+                "side": _r.get("side"),
+                "engine": _r.get("chosen_engine"),
+                "trade_style": _r.get("trade_style"),
+                "grade": _r.get("grade"),
+                "current": _r.get("entry_price"),
+                "enter1": _ctx.get("zs_enter1"),
+                "enter2": _ctx.get("zs_enter2"),
+                "sl": (
+                    _ctx.get("zs_structural_sl")
+                    if _ctx.get("zs_structural_sl") is not None
+                    else _r.get("stop_loss")
+                ),
+                "tp1": (
+                    _ctx.get("zs_tp")
+                    if _ctx.get("zs_tp") is not None
+                    else _r.get("take_profit_1")
+                ),
+                "tp2": (
+                    _ctx.get("zs_tp2")
+                    if _ctx.get("zs_tp2") is not None
+                    else _r.get("take_profit_2")
+                ),
+                "leg_policy": _ctx.get("zs_leg_policy") or None,
+                "entry_mode": _ctx.get("zs_entry_mode") or None,
+                "scenario_type": _ctx.get("zs_scenario_type") or _ctx.get("scn_pa_route_type") or None,
+                "observe_family": _ctx.get("zs_observe_family") or None,
+                "exit_archetype": _ctx.get("zs_exit_archetype") or None,
+                "zs_ok": _ctx.get("zs_ok"),
+                "zs_block_reason": _ctx.get("zs_block_reason"),
+                "plan_source": "journal_observe_backfill",
+                "target_lo": _ctx.get("zs_target_lo"),
+                "target_hi": _ctx.get("zs_target_hi"),
+                "scenario_dominant": _ctx.get("scenario_dominant"),
+                "scenario_p_hold": _ctx.get("scenario_p_hold"),
+                "scenario_p_break": _ctx.get("scenario_p_break"),
+                "scenario_sweep": _ctx.get("scenario_sweep"),
+                "route_type": _ctx.get("scn_pa_route_type") or _ctx.get("zs_scenario_type") or None,
+                "route_agrees": _ctx.get("scn_pa_route_agrees"),
+                "approaching": _ctx.get("appr_approaching"),
+                "appr_character": _ctx.get("appr_character"),
+                "appr_predicts": _ctx.get("appr_predicts"),
+                "eqs_grade": _ctx.get("eqs_grade"),
+                "eqs_rr": _ctx.get("eqs_rr"),
+                "liq_trap_in_path": _ctx.get("liq_trap_in_path"),
+                "mss_aligned": _ctx.get("mss_aligned"),
+                "short_term_trend_align": _ctx.get("short_term_trend_align_score"),
+                "htf_trend_align": _ctx.get("htf_trend_align_score"),
+                "near_support": _ctx.get("zone_support_price"),
+                "near_resistance": _ctx.get("zone_resist_price"),
+                "vpvr": _vpvr_nodes.get(_sym),
+                "major_support": _ctx.get("zone_major_support"),
+                "major_resistance": _ctx.get("zone_major_resistance"),
+                "zone_position_in_range": _ctx.get("zone_position_in_range"),
+                "sr_15m_sup": _ctx.get("sr_15m_sup"), "sr_15m_res": _ctx.get("sr_15m_res"),
+                "sr_1h_sup": _ctx.get("sr_1h_sup"), "sr_1h_res": _ctx.get("sr_1h_res"),
+                "sr_4h_sup": _ctx.get("sr_4h_sup"), "sr_4h_res": _ctx.get("sr_4h_res"),
+                "sr_15m_sup_lo": _ctx.get("sr_15m_sup_lo"), "sr_15m_sup_hi": _ctx.get("sr_15m_sup_hi"),
+                "sr_15m_res_lo": _ctx.get("sr_15m_res_lo"), "sr_15m_res_hi": _ctx.get("sr_15m_res_hi"),
+                "sr_15m_sig_sup": _ctx.get("sr_15m_sig_sup"), "sr_15m_sig_res": _ctx.get("sr_15m_sig_res"),
+                "sr_1h_sig_sup": _ctx.get("sr_1h_sig_sup"), "sr_1h_sig_res": _ctx.get("sr_1h_sig_res"),
+                "sr_4h_sig_sup": _ctx.get("sr_4h_sig_sup"), "sr_4h_sig_res": _ctx.get("sr_4h_sig_res"),
+                "trend_4h": _ctx.get("trend_4h"),
+                "trend_1h": _ctx.get("trend_1h"),
+                "trend_15m": _ctx.get("trend_15m"),
+                "room_fav_r": _ctx.get("eqr_room_fav_r"),
+                "btc_trend_1h": _ctx.get("btc_trend_1h"),
+                "btc_trend_4h": _ctx.get("btc_trend_4h"),
+                "btc_trend_1d": _ctx.get("btc_trend_1d"),
+                "btc_thesis_aligned": _ctx.get("btc_thesis_aligned"),
+                "btc_trend_confidence": _ctx.get("btc_trend_confidence"),
+                "stale_backfill": True,  # UI: 최근 tail 밖 복구분 표식
+            }
+            _focus_need.discard(_sym)
     # 보유 포지션 맵(symbol→pos) — ③ 교차참조용(전달 시).
     pos_by_sym: Dict[str, dict] = {}
     for p in (open_positions or []):
@@ -3415,6 +3688,27 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
                 _tgt["confirm_mode"] = _rec.get("confirm_mode")
             if _rec.get("confirm_level") is not None:
                 _tgt["confirm_level"] = _rec.get("confirm_level")
+            # OWNER E1: queue → dashboard band/invalidation/ids
+            if isinstance(_rec.get("entry_band1"), dict):
+                _tgt["entry_band1"] = _rec.get("entry_band1")
+            if isinstance(_rec.get("entry_band2"), dict):
+                _tgt["entry_band2"] = _rec.get("entry_band2")
+            if _rec.get("force_at_edge") is not None:
+                _tgt["force_at_edge"] = _rec.get("force_at_edge")
+            if isinstance(_rec.get("invalidation"), dict):
+                _tgt["invalidation"] = _rec.get("invalidation")
+            if _rec.get("scenario_id"):
+                _tgt["scenario_id"] = _rec.get("scenario_id")
+            if _rec.get("strategy_id"):
+                _tgt["strategy_id"] = _rec.get("strategy_id")
+            if _rec.get("engine"):
+                _tgt["source_engine"] = _rec.get("engine")
+            if _rec.get("manage_tp_profile"):
+                _tgt["manage_tp_profile"] = _rec.get("manage_tp_profile")
+            if _rec.get("manage_trail_profile"):
+                _tgt["manage_trail_profile"] = _rec.get("manage_trail_profile")
+            if _rec.get("plan_rr_at_full_fill_worst") is not None:
+                _tgt["plan_rr_at_full_fill_worst"] = _rec.get("plan_rr_at_full_fill_worst")
             _tgt["from_queue"] = True
             _tgt["plan_source"] = "queue"
         # 큐 파일이 존재할 때만 “큐 없음 = 빈 도면” 정직화.
@@ -3453,19 +3747,19 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             d["pos_roe_pct"] = _pos.get("roe_pct")
             # 근본 정합(2026-06-13): 보유 심볼의 status 는 *현실(보유중)* 을 반영한다. 그동안 status 가
             # 새 eval 의 현재가↔zone(WAIT ENTRY)을 보여줘 "보유중인데 WAIT ENTRY" 모순이었음 — eval 은
-            # 중복가드로 발화 불가이므로 status=보유중 이 충실. (zone/EQS 는 ongoing 사고로 아래 유지.)
+            # 중복가드로 발화 불가이므로 status=보유중 이 충실.
             d["status"] = "보유중"
-            # 근본 정합(2026-06-14, 이 사건 발단 봉합): 보유 심볼 카드의 *헤더(side/engine/진입참조)* 를
-            # 실제 보유 포지션으로 덮어쓴다. 그동안 헤더가 '최신 스캔 후보'(중복가드로 발화 불가)를 보여줘
-            # "헤더 SHORT인데 포지션 LONG"·"평가가가 스캔 zone 밖" 모순이었다(주인님 최초 지적). pos_*=라이브
-            # SSOT(position_state.json). ongoing scenario/EQS/zone 은 현재 사고로 유지(아래 reason/thesis 도
-            # override 후 호출 → 보유와 일치). side 는 카드 포맷(소문자)에 맞춤.
+            # 2026-07-16: 보유 중 도면 = 포지션 SSOT (scan NO PLAN/zone 실패로 덮지 않음)
+            _apply_open_position_as_plan(d, _pos)
             if d.get("pos_side"):
-                d["side"] = str(d["pos_side"]).lower()
+                _ps = str(d["pos_side"]).lower()
+                d["side"] = "long" if _ps in ("long", "buy") else (
+                    "short" if _ps in ("short", "sell") else _ps
+                )
             if d.get("pos_engine"):
                 d["engine"] = d["pos_engine"]
             if d.get("pos_entry") is not None:
-                d["entry_ref"] = d["pos_entry"]   # 평가가 비교 기준 = 보유 진입가(스캔 zone 아님)
+                d["entry_ref"] = d["pos_entry"]
         # ② action 이 status·보유여부·도면유무 반영.
         _has_plan = d.get("enter1") is not None and d.get("sl") is not None
         d["action"] = _panel_action(
@@ -3477,6 +3771,16 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         d["thesis"] = _thesis(d, bb)
         d["plan"] = _build_scenario_plan(d)
         d["plan_brief"] = _format_plan_brief(d)
+        # 보유 중 브리핑에 포지션 도면 출처 명시
+        if d.get("from_open_position") and d.get("plan") and d["plan"].get("has_plan"):
+            d["plan"]["plan_source"] = "open_position"
+            _pb = d.get("plan_brief") or ""
+            if "open_position" not in _pb and "보유 포지션 도면" not in _pb:
+                d["plan_brief"] = (
+                    "[보유 포지션 도면 SSOT]\n"
+                    + _pb.replace("도면 없음 (enter1/SL 미산출) — 진입 시나리오 미완. 관측만.\n", "")
+                    .replace("도면 좌표 없음 — zone_scenario 미산출(관측만, 발주 도면 미완)\n", "")
+                )
         # A-F1: decision 스키마 부착 (archetype/style/sl_basis/planned_rr/confirm_*)
         try:
             from trade.strategy.scenario.observe_schema import build_decision_schema_fields
@@ -3507,20 +3811,68 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
                     _btc, would_by_sym.get("BTCUSDT"),
                 )
             per_sym["BTCUSDT"] = _btc
+    # 2026-07-16: 베이스(HTF) 캐시 부착 — 카드 본체. 유력 전략=기존 engine/plan 오버레이.
+    try:
+        from trade.observe.analysis.symbol_base_context import load_all_bases
+        _bases = load_all_bases(list(focus), data_dir)
+    except Exception:  # noqa: BLE001
+        _bases = {}
     _ordered: list = []
     for sym in focus:
         key = next((k for k in per_sym if str(k).upper() == sym), None)
         if key is not None:
-            _ordered.append(per_sym[key])
+            card = per_sym[key]
         else:
-            slot = _empty_focus_slot(sym, pos_by_sym)
-            slot["plan"] = _build_scenario_plan(slot)
-            slot["plan_brief"] = _format_plan_brief(slot)
-            if slot.get("in_position"):
-                slot["manage_brief"] = _build_manage_brief(
-                    slot, would_by_sym.get(sym),
+            card = _empty_focus_slot(sym, pos_by_sym)
+            # empty 슬롯도 보유 시 _apply 가 좌표를 채운 뒤 plan 파생
+            card["plan"] = _build_scenario_plan(card)
+            card["plan_brief"] = _format_plan_brief(card)
+            if card.get("from_open_position") and card.get("plan") and card["plan"].get("has_plan"):
+                card["plan"]["plan_source"] = "open_position"
+            if card.get("in_position"):
+                card["manage_brief"] = _build_manage_brief(
+                    card, would_by_sym.get(sym),
                 )
-            _ordered.append(slot)
+        # attach base + strategy overlay fields
+        _b = _bases.get(str(sym).upper())
+        if _b:
+            card["base"] = _b
+            card["empty_slot"] = False  # 베이스 있으면 관찰 중
+            if card.get("current") is None and _b.get("mark_price"):
+                card["current"] = _b.get("mark_price")
+            if card.get("major_support") is None:
+                card["major_support"] = _b.get("strong_support")
+            if card.get("major_resistance") is None:
+                card["major_resistance"] = _b.get("strong_resistance")
+            if not card.get("vpvr") and _b.get("vpvr"):
+                card["vpvr"] = _b.get("vpvr")
+        else:
+            card["base"] = None
+        # 유력 전략 오버레이 (보유 중=포지션 도면 포함)
+        _has_plan_ov = card.get("enter1") is not None and card.get("sl") is not None
+        card["strategy_overlay"] = {
+            "engine": card.get("engine") or card.get("source_engine"),
+            "side": card.get("side"),
+            "trade_style": card.get("trade_style"),
+            "status": card.get("status"),
+            "action": card.get("action"),
+            "route_type": card.get("route_type") or card.get("scenario_type"),
+            "enter1": card.get("enter1"),
+            "sl": card.get("sl"),
+            "tp1": card.get("tp1"),
+            "tp2": card.get("tp2"),
+            "plan_brief": card.get("plan_brief"),
+            "plan_source": card.get("plan_source") or (
+                "open_position" if card.get("from_open_position") else None
+            ),
+            "has_signal": bool(
+                card.get("engine") or card.get("enter1") or card.get("from_open_position")
+                or card.get("in_position")
+            ),
+            "has_plan": bool(_has_plan_ov),
+            "from_open_position": bool(card.get("from_open_position")),
+        }
+        _ordered.append(card)
     # focus 밖 최근 결정은 extra(UI 기본 숨김 — 집중 보드 오염 방지)
     _extra = sorted(
         (d for sym, d in per_sym.items() if str(sym).upper() not in focus_set),
@@ -3539,7 +3891,10 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         "focus_symbols": list(focus),
         "by_symbol": _ordered,
         "by_symbol_extra": _extra,
-        "note": "observe 측정 가시화 — 매매 결정 아님 · focus 슬롯=Settings.symbols · A-F1 decision 스키마",
+        "note": (
+            "집중관찰=HTF 베이스(느리게)+유력전략 오버레이 · "
+            "매매 결정 아님 · focus=Settings.symbols · A-F1"
+        ),
     }
 
 
@@ -3586,7 +3941,8 @@ def _build_btc_anchor_card(data_dir: str, pos_by_sym: Dict[str, dict]) -> Option
         if card["pos_side"]:
             card["side"] = str(card["pos_side"]).lower()
         card["status"] = "보유중"
-        card["action"] = "HOLD"
+        card["action"] = "HOLD (보유중)"
+        _apply_open_position_as_plan(card, _pos)
     else:
         card["status"] = "기준(관찰)"
         card["action"] = "기준 관찰"
@@ -3635,6 +3991,18 @@ def build_live_queue_panel(data_dir: str = "data", *, event_limit: int = 14) -> 
                 "sl": r.get("structural_sl"), "tp": r.get("tp"),
                 "ttl_min": _ttl, "ttl_remaining_min": _rem,
                 "elapsed_min": round(_elapsed, 1) if _elapsed is not None else None,
+                # OWNER E1: band·무효·sid·FORCE 한눈에 (lifecycle 계약 관측)
+                "scenario_id": r.get("scenario_id"),
+                "leg_policy": r.get("leg_policy"),
+                "band_action": r.get("band_action"),
+                "entry_band1": r.get("entry_band1"),
+                "entry_band2": r.get("entry_band2"),
+                "invalidation": r.get("invalidation"),
+                "plan_rr_at_full_fill_worst": r.get("plan_rr_at_full_fill_worst"),
+                "force_at_edge": r.get("force_at_edge", True),
+                "confirm_mode": r.get("confirm_mode"),
+                "armed_limit_price": r.get("armed_limit_price"),
+                "strategy_id": r.get("strategy_id"),
             })
         waiting.sort(key=lambda w: (_QSTATE_ORDER.get(str(w.get("state") or "").lower(), 9),
                                     -_safe_float(w.get("score"), 0.0)))
@@ -3662,6 +4030,395 @@ def build_live_queue_panel(data_dir: str = "data", *, event_limit: int = 14) -> 
     except (OSError, ValueError):
         events = []
     return {"waiting": waiting, "events": events, "generated_at_utc": now.isoformat()}
+
+
+def build_session_panel(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """현재 세션 리스크 스케줄(진입 허가·유동성·주의 사유) — 운영 상황판 커맨드 스트립용.
+
+    정적 스케줄 + 오프라인 이벤트 감지(FOMC/CPI 하드코딩 캘린더)만 사용 — **네트워크 0**.
+    (동적 regime×RVOL 레이어는 macro_regime_provider 가 cache-miss 시 US지수/FRED fetch 를
+    탈 수 있어, 10s export 루프·standalone export 양쪽에서 안전하도록 정적 base 만 노출한다.)
+    실패 → honest-blank(error 기록, 절대 raise 안 함).
+    """
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    try:
+        from trade.observe.analysis.session_risk_schedule import (
+            _compute_static_context,
+            resolve_event_flags,
+        )
+        has_fomc, has_econ = resolve_event_flags(now)
+        ctx = _compute_static_context(now, has_fomc, has_econ)
+        return {
+            "session": ctx.session,
+            "entry_permission": ctx.entry_permission,
+            "liquidity_score": ctx.liquidity_score,
+            "reason": ctx.reason,
+            "kst_hour": ctx.kst_hour,
+            "size_multiplier": ctx.size_multiplier,
+            "has_fomc_today": bool(has_fomc),
+            "has_econ_release": bool(has_econ),
+            "blank_reason": None,
+            "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("session panel build failed: %s", exc)
+        return {
+            "session": None, "entry_permission": None, "liquidity_score": None,
+            "reason": None, "kst_hour": None, "size_multiplier": None,
+            "has_fomc_today": None, "has_econ_release": None,
+            "blank_reason": None, "error": f"session build failed: {exc}",
+        }
+
+
+def build_market_brief(project_root: Optional[Path] = None) -> Dict[str, Any]:
+    """시장 브리핑 — 미장 요약·매크로/실적/소셜 이벤트(모닝 루프 영속) + 다가오는 일정(오프라인).
+
+    두 소스를 합친다(부분 실패 독립 — 한쪽이 죽어도 다른 쪽은 산다):
+      · **upcoming** — event_calendar_client 하드코딩 캘린더(_ALL_FOMC/_ALL_CPI/_ALL_NFP,
+        2026-12까지)에서 오늘(UTC) 이후 첫 FOMC/CPI/NFP 를 D-n 으로 계산. **네트워크 0**,
+        영속 파일과 무관하게 매 export 마다 항상 신선. 캘린더 소진(2027~)=빈 리스트(연간 갱신 필요).
+      · **파일부** — 모닝 bias 루프(_persist_market_brief)가 하루 1회 영속한
+        data/state/market_brief.json (us_indices·macro_events·earnings_events·social_events).
+        소비처는 generated_at_utc 로 stale 판정(1일 1회 데이터임을 정직 표시).
+    read-only·fail-soft honest-blank.
+    """
+    root = Path(project_root) if project_root is not None else _PROJECT_ROOT
+    out: Dict[str, Any] = {
+        "us_indices": None, "macro_events": [], "earnings_events": [], "social_events": [],
+        "upcoming": [], "generated_at_utc": None, "blank_reason": None, "error": None,
+    }
+    # ① 다가오는 일정(오프라인·항상 계산)
+    try:
+        from trade.observe.scanner.event_calendar_client import _ALL_CPI, _ALL_FOMC, _ALL_NFP
+        today = datetime.now(timezone.utc).date()
+        upcoming: List[Dict[str, Any]] = []
+        for kind, dates in (("FOMC", _ALL_FOMC), ("CPI", _ALL_CPI), ("NFP", _ALL_NFP)):
+            future = sorted(d for d in dates if d >= today.isoformat())
+            if not future:
+                continue  # 캘린더 소진(연간 수동 갱신 대상)
+            nxt = future[0]
+            try:
+                dd = (datetime.strptime(nxt, "%Y-%m-%d").date() - today).days
+            except ValueError:
+                continue
+            upcoming.append({"kind": kind, "date": nxt, "d_days": dd})
+        upcoming.sort(key=lambda x: x["date"])
+        out["upcoming"] = upcoming
+    except Exception as exc:  # noqa: BLE001 — 일정 실패해도 파일부는 산다
+        logger.debug("market brief upcoming calc failed: %s", exc)
+    # ② 파일부(모닝 루프 영속)
+    path = root / "data" / "state" / "market_brief.json"
+    try:
+        if not path.exists():
+            out["blank_reason"] = "브리핑 미수집(봇 브리핑 루프 대기 — 미장 5분·실적/소셜 15분 주기)"
+            return out
+        raw = json.loads(path.read_text(encoding="utf-8") or "{}")
+        if not isinstance(raw, dict):
+            raise ValueError("market_brief payload not a dict")
+        us = raw.get("us_indices")
+        out["us_indices"] = us if isinstance(us, dict) else None
+        for k in ("macro_events", "earnings_events", "social_events"):
+            v = raw.get(k)
+            out[k] = [e for e in v if isinstance(e, dict)] if isinstance(v, list) else []
+        out["generated_at_utc"] = raw.get("generated_at_utc")
+        return out
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("market brief panel build failed: %s", exc)
+        out["error"] = f"market_brief build failed: {exc}"
+        return out
+
+
+def build_ev_panel(data_dir: str = "data", *, limit: int = 30) -> Dict[str, Any]:
+    """진입 발주 EV/p_win/Kelly 사이징 패널 (2026-07-19).
+
+    data/state/entry_sizing.jsonl(executor._compute_size_mult fire-time trace) tail N →
+    최근 진입별 rr·p_hat·kelly_pct·size_mult·ev(최신 우선) + 경량 집계(평균 ev/p_hat/kelly). 순수
+    read-only(파일 없으면 빈 패널, fail-soft). 표시는 사이징 결정 가시화지 매매 결정 아님.
+    """
+    # ⚠️ 라벨 정직성(quant-reviewer S2, §3-J): ev = entry_ev(rr,p_hat) = fee **제외** Kelly-basis
+    # (cost_r=0). SEQ 게이트의 −EV 판정은 fee 포함(cost_r>0)이라 축이 다르다. 또한 f<0 → size 0 →
+    # 미체결이라 **표출되는 fill 은 구조적으로 ev≥0** — "전부 +EV"로 오독 금지(fee 반영 시 marginal 가능).
+    _basis = "ev = entry_ev(rr, p_hat), fee 제외·Kelly-basis (cost_r=0); 표출 fill 은 구조상 ev≥0"
+    empty: Dict[str, Any] = {
+        "n": 0, "recent": [], "avg_ev": None, "avg_p_hat": None,
+        "avg_kelly_pct": None, "basis": _basis, "note": "entry_sizing 없음 — 진입 누적 대기",
+    }
+    path = Path(data_dir) / "state" / "entry_sizing.jsonl"
+    if not path.exists():
+        return empty
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-limit:]
+    except OSError:
+        return {**empty, "note": "entry_sizing 읽기 실패"}
+    rows: List[dict] = []
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+            if isinstance(r, dict):
+                rows.append(r)
+        except (json.JSONDecodeError, ValueError):
+            continue
+    if not rows:
+        return empty
+
+    def _avg(key: str) -> Optional[float]:
+        vals = [float(r[key]) for r in rows
+                if isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool)]
+        return round(sum(vals) / len(vals), 6) if vals else None
+
+    recent = [{
+        "ts": r.get("ts"), "decision_id": r.get("decision_id"),
+        "symbol": r.get("symbol"), "side": r.get("side"), "engine": r.get("engine"),
+        "rr": r.get("rr"), "p_hat": r.get("p_hat"), "kelly_pct": r.get("kelly_pct"),
+        "size_mult": r.get("size_mult"), "ev": r.get("ev"),
+    } for r in reversed(rows)]   # 최신 우선
+    return {
+        "n": len(rows), "recent": recent,
+        "avg_ev": _avg("ev"), "avg_p_hat": _avg("p_hat"),
+        "avg_kelly_pct": _avg("kelly_pct"), "basis": _basis, "note": None,
+    }
+
+
+def build_desk_brief_panel(project_root: Optional[Path] = None) -> Dict[str, Any]:
+    """데스크 해석(로컬 LLM 생성·desk_brief.py 영속) — read-only·honest-blank.
+
+    표시 정직성: model·generated_at_utc 동봉("AI 해석" 라벨용). 생산자 검증(_validate)이
+    환각 차단을 이미 수행 — 여기선 필드 통과만.
+    """
+    root = Path(project_root) if project_root is not None else _PROJECT_ROOT
+    _blank = {
+        "market_thesis": None, "us_impact_on_crypto": None, "event_watch": None,
+        "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
+    }
+    path = root / "data" / "state" / "desk_brief.json"
+    try:
+        if not path.exists():
+            return {**_blank, "blank_reason": "데스크 해석 미생성(봇 LLM 대기)", "error": None}
+        raw = json.loads(path.read_text(encoding="utf-8") or "{}")
+        if not isinstance(raw, dict):
+            raise ValueError("desk_brief payload not a dict")
+        notes = raw.get("news_notes")
+        return {
+            "market_thesis": raw.get("market_thesis"),
+            "us_impact_on_crypto": raw.get("us_impact_on_crypto"),
+            "event_watch": raw.get("event_watch"),
+            "news_notes": [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) else [],
+            "caveats": raw.get("caveats"),
+            "model": raw.get("model"),
+            "generated_at_utc": raw.get("generated_at_utc"),
+            "blank_reason": None, "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("desk_brief panel build failed: %s", exc)
+        return {**_blank, "blank_reason": None, "error": f"desk_brief build failed: {exc}"}
+
+
+def build_freq_kill_state(project_root: Optional[Path] = None) -> Dict[str, Any]:
+    """freq-kill 빈도 깊이 — 최근 window 분 내 kill 카운트 / 임계(디스크 deque 재구성).
+
+    kill on/off 자체는 system 블록이 이미 노출. 이건 '얼마나 임계에 근접했나'(recent/threshold).
+    read-only·fail-soft honest-blank. SSOT = kill_switch 의 freq deque 파일·env 임계.
+    """
+    try:
+        _fp = Path(str(Settings.freq_kill_path))
+        try:
+            win_min = max(1, int(os.getenv("CRYPTO_FREQ_KILL_WINDOW_MIN", "10")))
+        except (TypeError, ValueError):
+            win_min = 10
+        try:
+            thr = max(1, int(os.getenv("CRYPTO_FREQ_KILL_COUNT", "5")))
+        except (TypeError, ValueError):
+            thr = 5
+        recent = 0
+        if _fp.exists():
+            entries = json.loads(_fp.read_text(encoding="utf-8") or "[]")
+            if isinstance(entries, list):
+                now = datetime.now(timezone.utc)
+                cutoff = now - timedelta(minutes=win_min)
+                for e in entries:
+                    if not isinstance(e, dict):
+                        continue
+                    try:
+                        ts = datetime.fromisoformat(e["ts"])
+                        if ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=timezone.utc)
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if ts >= cutoff:
+                        recent += 1
+        return {"recent": recent, "threshold": thr, "window_min": win_min,
+                "blank_reason": None, "error": None}
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("freq_kill state build failed: %s", exc)
+        return {"recent": None, "threshold": None, "window_min": None,
+                "blank_reason": None, "error": f"freq_kill build failed: {exc}"}
+
+
+def build_news_panel(project_root: Optional[Path] = None, limit: int = 8) -> Dict[str, Any]:
+    """주요 뉴스 피드 — 봇 스캔이 뉴스 pool fetch 시 영속(data/state/news_feed.json).
+
+    read-only·fail-soft honest-blank. 헤드라인은 생산 단계(news_feed.sanitize)에서 제어문자 제거된
+    UNTRUSTED 텍스트 — 소비처(템플릿)는 esc() 로 렌더한다. 링크는 표시 전용(자동이동 없음).
+    """
+    root = Path(project_root) if project_root is not None else _PROJECT_ROOT
+    try:
+        _lim = int(os.getenv("CRYPTO_NEWS_FEED_LIMIT", str(limit)) or limit)
+    except (TypeError, ValueError):
+        _lim = limit
+    path = root / "data" / "state" / "news_feed.json"
+    try:
+        if not path.exists():
+            return {"items": [], "generated_at_utc": None,
+                    "blank_reason": "뉴스 피드 미수집(봇 스캔 대기)", "error": None}
+        raw = json.loads(path.read_text(encoding="utf-8") or "{}")
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("news items not a list")
+        out: List[Dict[str, Any]] = []
+        for it in items[:_lim]:
+            if not isinstance(it, dict):
+                continue
+            out.append({
+                "ts": it.get("ts"),
+                "source": it.get("source"),
+                "provider": it.get("provider"),
+                "headline": it.get("headline"),
+                "url": it.get("url"),
+                "symbols": list(it.get("symbols") or []),
+            })
+        return {"items": out, "generated_at_utc": raw.get("generated_at_utc"),
+                "blank_reason": None, "error": None}
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("news panel build failed: %s", exc)
+        return {"items": [], "generated_at_utc": None,
+                "blank_reason": None, "error": f"news build failed: {exc}"}
+
+
+def build_daily_bias_panel(project_root: Optional[Path] = None) -> Dict[str, Any]:
+    """일일 방향성 바이어스(봇이 하루 1회 + 부팅 시 생성·영속 → data/state/daily_bias.json).
+
+    파일 read-only·fail-soft honest-blank. 파일 없음 = 아직 미생성(blank_reason), 손상 = error.
+    생산자(_persist_daily_bias)와 스키마 단일: DailyBiasReport dataclass 필드.
+    """
+    root = Path(project_root) if project_root is not None else _PROJECT_ROOT
+    _blank = {
+        "verdict": None, "confidence": None, "score": None, "reasons": [],
+        "caution_windows": [], "generated_at": None, "components": {},
+    }
+    path = root / "data" / "state" / "daily_bias.json"
+    try:
+        if not path.exists():
+            return {**_blank, "blank_reason": "일일 바이어스 미생성(장 시작 전/부팅 대기)", "error": None}
+        raw = json.loads(path.read_text(encoding="utf-8") or "{}")
+        if not isinstance(raw, dict):
+            raise ValueError("daily_bias payload not a dict")
+        return {
+            "verdict": raw.get("verdict"),
+            "confidence": raw.get("confidence"),
+            "score": raw.get("score"),
+            "reasons": list(raw.get("reasons") or [])[:6],
+            "caution_windows": list(raw.get("caution_windows") or []),
+            "generated_at": raw.get("generated_at"),
+            "components": raw.get("components") or {},
+            "blank_reason": None, "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("daily_bias panel build failed: %s", exc)
+        return {**_blank, "blank_reason": None, "error": f"daily_bias build failed: {exc}"}
+
+
+def build_guards_state(
+    open_positions: Optional[List[Dict[str, Any]]],
+    equity_usdt: Optional[float],
+) -> Dict[str, Any]:
+    """포트폴리오 리스크 가드의 현재 상태 — 신규 진입이 지금 어디서 막히나(운영 상황판).
+
+    파일-백업 재구성(근사): 오픈 포지션(position_state.json 유래) + 정적/동적 ρ + env 임계.
+      · duplicate    — 현재 오픈 심볼 = 동일 심볼 신규진입 차단 대상.
+      · correlation  — 동방향 오픈쌍 중 ρ≥임계(get_correlation: 봇 프로세스면 동적 ρ, 아니면 정적).
+      · concurrent   — 오픈 수 / CRYPTO_MAX_CONCURRENT_POSITIONS.
+      · margin       — Σ증거금(compute_used_margin SSOT 재사용) / (equity × CRYPTO_MAX_TOTAL_MARGIN_PCT).
+    approx=True: 정확한 live mark·동적 ρ 는 인메모리라 파일 기준 근사(라벨 명시). read-only —
+    어떤 진입도 실제로 막지 않는다(표시 전용). 실패 → honest-blank.
+    """
+    try:
+        from types import SimpleNamespace
+        from trade.risk.correlation_guard import (
+            get_block_threshold, get_correlation, is_correlation_guard_enabled,
+        )
+        from trade.risk.duplicate_position_guard import is_duplicate_guard_enabled
+        from trade.risk.risk_engine import compute_used_margin
+
+        pos = [p for p in (open_positions or []) if isinstance(p, dict) and p.get("symbol")]
+        open_syms = sorted({str(p["symbol"]).upper() for p in pos})
+
+        try:
+            max_conc = int(os.getenv("CRYPTO_MAX_CONCURRENT_POSITIONS", "5"))
+        except (TypeError, ValueError):
+            max_conc = 5
+
+        corr_enabled = is_correlation_guard_enabled()
+        thr = get_block_threshold()
+        corr_pairs: List[Dict[str, Any]] = []
+        if corr_enabled:
+            for i in range(len(pos)):
+                for j in range(i + 1, len(pos)):
+                    a, b = pos[i], pos[j]
+                    if str(a.get("direction")) != str(b.get("direction")):
+                        continue
+                    rho = get_correlation(str(a["symbol"]), str(b["symbol"]))
+                    if rho is not None and rho >= thr:
+                        corr_pairs.append({
+                            "a": str(a["symbol"]).upper(),
+                            "b": str(b["symbol"]).upper(),
+                            "direction": str(a.get("direction")),
+                            "rho": round(float(rho), 3),
+                        })
+
+        pos_map: Dict[str, Any] = {}
+        marks: Dict[str, float] = {}
+        for p in pos:
+            sym = str(p["symbol"]).upper()
+            try:
+                q = float(p.get("qty") or 0.0)
+                e = float(p.get("entry_price") or 0.0)
+            except (TypeError, ValueError):
+                q, e = 0.0, 0.0
+            pos_map[sym] = SimpleNamespace(quantity=q, entry_price=e, leverage=(p.get("leverage") or 1))
+            mk = p.get("mark_price")
+            if mk is not None:
+                try:  # 비수치 mark 방어(compute_used_margin.math.isfinite TypeError 차단, §3-J)
+                    marks[sym] = float(mk)
+                except (TypeError, ValueError):
+                    pass
+        used_margin = compute_used_margin(pos_map, marks)
+        try:
+            budget_pct = float(os.getenv("CRYPTO_MAX_TOTAL_MARGIN_PCT", "1.0"))
+        except (TypeError, ValueError):
+            budget_pct = 1.0
+        eq = float(equity_usdt) if equity_usdt not in (None, "") else None
+        budget = (eq * budget_pct) if (eq is not None and eq > 0) else None
+        used_pct = (used_margin / budget * 100.0) if (budget and budget > 0) else None
+
+        return {
+            "duplicate": {"enabled": is_duplicate_guard_enabled(), "blocked_symbols": open_syms},
+            "correlation": {"enabled": corr_enabled, "threshold": round(thr, 3), "blocked_pairs": corr_pairs},
+            "concurrent": {"open": len(pos), "cap": max_conc},
+            "margin": {
+                "used_usdt": round(used_margin, 2),
+                "budget_usdt": round(budget, 2) if budget is not None else None,
+                "budget_pct": budget_pct,
+                "used_pct": round(used_pct, 1) if used_pct is not None else None,
+            },
+            "approx": True,
+            "blank_reason": None,
+            "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 — export 는 절대 raise 안 함(fail-soft)
+        logger.debug("guards_state build failed: %s", exc)
+        return {"duplicate": None, "correlation": None, "concurrent": None,
+                "margin": None, "approx": True, "blank_reason": None,
+                "error": f"guards_state build failed: {exc}"}
 
 
 def build_crypto_dashboard_state(
@@ -3741,6 +4498,20 @@ def build_crypto_dashboard_state(
             open_positions=(status or {}).get("open_positions"),
             focus_symbols=_resolve_focus_symbols(),
         ),
+        # P0 운영 상황판 배선 — 세션 스케줄(순수/오프라인) + 리스크 가드 현재 상태(파일 근사)
+        # + 일일 방향성 바이어스(봇 영속 파일 read-only).
+        "session": build_session_panel(now_utc),
+        "daily_bias": build_daily_bias_panel(paths.project_root),
+        "news": build_news_panel(paths.project_root),
+        "freq_kill": build_freq_kill_state(paths.project_root),
+        "market_brief": build_market_brief(paths.project_root),
+        "desk_brief": build_desk_brief_panel(paths.project_root),
+        # 진입 발주 EV/p_win/Kelly 사이징 패널 — fire-time trace(entry_sizing.jsonl) tail.
+        "ev": build_ev_panel(data_dir),
+        "guards_state": build_guards_state(
+            (status or {}).get("open_positions"),
+            getattr(pnl, "balance_usdt", None),
+        ),
     }
 
 
@@ -3763,6 +4534,9 @@ __all__ = (
     "build_pnl_summary", "build_engine_stats", "build_diagnostics",
     "derive_health_alerts", "build_review_queue", "newly_ready_review_items",
     "REVIEW_TRIGGERS",
+    "build_session_panel", "build_guards_state", "build_daily_bias_panel",
+    "build_news_panel", "build_freq_kill_state", "build_market_brief", "build_desk_brief_panel",
+    "build_ev_panel",
     "load_crypto_data", "build_crypto_analysis",
     "load_crypto_gates", "load_crypto_ai_actions", "load_crypto_backtest_queue",
     "load_crypto_shadow_opportunities", "load_crypto_policy_lab", "load_crypto_reviews",

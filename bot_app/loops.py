@@ -1960,6 +1960,10 @@ def _morning_bias_loop(bot_ref_getter) -> None:
                 with _state_lock:
                     _state.daily_bias_verdict = report.verdict
                     _state.daily_bias_report = report
+                # 대시보드 커맨드 스트립·시장 브리핑용 영속(표시 전용·fail-soft)
+                from bot_app.background_admin import _persist_daily_bias, _persist_market_brief
+                _persist_daily_bias(report)
+                _persist_market_brief(us, macro, earnings, social)
 
                 with _state_lock:
                     bot = _state.bot
@@ -1969,3 +1973,78 @@ def _morning_bias_loop(bot_ref_getter) -> None:
                     logger.info("Morning bias report sent (verdict=%s)", report.verdict)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Morning bias loop error: %s", exc)
+
+
+def _earnings_watch_tickers() -> list:
+    """실적 추적 티커 — mega-tech + 크립토 영향군(거래소·트레저리·마이너·결제·서클).
+
+    env CRYPTO_EARNINGS_TICKERS(csv) override. 대표님 2026-07-19: "빅테크나 코인에 영향을
+    미칠만한 것들 전부" — 기본값에 COIN(코인베이스)·MSTR(스트래티지)·HOOD(로빈후드)·
+    XYZ(블록, 구 SQ)·MARA/RIOT/CLSK(마이너)·CRCL(서클) 포함.
+    """
+    raw = os.getenv("CRYPTO_EARNINGS_TICKERS", "")
+    if raw.strip():
+        return [t.strip().upper() for t in raw.split(",") if t.strip()]
+    return ["NVDA", "AAPL", "MSFT", "META", "GOOGL", "AMZN", "TSLA",
+            "COIN", "MSTR", "HOOD", "XYZ", "MARA", "RIOT", "CLSK", "CRCL"]
+
+
+def _market_brief_loop() -> None:
+    """시장 브리핑 실시간 갱신 루프 — 대시보드 '00 시장 브리핑' 데이터 전용(표시 전용·매매 무접촉).
+
+    대표님 2026-07-19: "미장은 실시간으로 변하는데 왜 하루 1회냐 — 실시간성 필요한 건 실시간성
+    가지게". 케이던스(env 조절):
+      · 미장 지수(USMarketClient) = 매 tick(CRYPTO_MARKET_BRIEF_REFRESH_SEC, 기본 300s=5분 —
+        yfinance 5심볼이라 레이트리밋 안전).
+      · 매크로/실적/소셜 = CRYPTO_MARKET_BRIEF_SLOW_MULT tick 마다(기본 3 → 15분 — NewsAPI 등
+        키 쿼터 보호. 실적은 _earnings_watch_tickers 확장 리스트).
+      · 데스크 해석(desk_brief, 로컬 LLM) = slow tick 에서 refresh — 내용 fingerprint + 최소간격
+        (기본 900s) 캐시라 사실이 실제로 바뀐 때만 생성.
+    모닝 bias 루프의 1일 1회 persist 는 유지(이 루프 비활성 시 최소 커버). 개별 fetch 실패는
+    직전 값 유지(fail-soft) — 한 소스 장애가 브리핑 전체를 죽이지 않는다.
+    비활성: CRYPTO_MARKET_BRIEF_LOOP_ENABLED=0.
+    """
+    try:
+        interval = max(60.0, float(os.getenv("CRYPTO_MARKET_BRIEF_REFRESH_SEC", "300")))
+    except (TypeError, ValueError):
+        interval = 300.0
+    try:
+        slow_mult = max(1, int(os.getenv("CRYPTO_MARKET_BRIEF_SLOW_MULT", "3")))
+    except (TypeError, ValueError):
+        slow_mult = 3
+    tick = 0
+    last: Dict[str, list] = {"macro": [], "earnings": [], "social": []}
+    while True:
+        try:
+            us = None
+            try:
+                from trade.observe.scanner.us_market_client import USMarketClient
+                us = USMarketClient().get_live_snapshot()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("brief loop: us fetch failed: %s", exc)
+            if tick % slow_mult == 0:
+                try:
+                    from trade.observe.scanner.event_calendar_client import EventCalendarClient
+                    last["macro"] = EventCalendarClient().get_macro_events()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("brief loop: macro fetch failed: %s", exc)
+                try:
+                    from trade.observe.scanner.earnings_calendar_client import EarningsCalendarClient
+                    last["earnings"] = EarningsCalendarClient().get_earnings_events(
+                        tickers=_earnings_watch_tickers())
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("brief loop: earnings fetch failed: %s", exc)
+                try:
+                    from trade.observe.scanner.social_monitor_client import SocialMonitorClient
+                    last["social"] = SocialMonitorClient().get_social_events()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("brief loop: social fetch failed: %s", exc)
+            from bot_app.background_admin import _persist_market_brief
+            _persist_market_brief(us, last["macro"], last["earnings"], last["social"])
+            if tick % slow_mult == 0:
+                from trade.observe.analysis.desk_brief import refresh_desk_brief
+                refresh_desk_brief()  # fingerprint+최소간격 캐시 — 사실 변경 시에만 LLM
+        except Exception as exc:  # noqa: BLE001 — 데몬 무중단 계약
+            logger.debug("market brief loop error: %s", exc)
+        tick += 1
+        time.sleep(interval)

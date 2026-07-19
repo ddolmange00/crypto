@@ -119,7 +119,7 @@ def _build_status_message() -> str:
 
     from trade.observe.analysis.session_risk_schedule import get_session_context
     from trade.risk.kill_switch import is_kill_active, format_kill_status
-    session = get_session_context()
+    session = get_session_context(resolve_events=True)
     session_emoji = {"ALLOWED": "✅", "CAUTIOUS": "⚠️", "BLOCKED": "🚫"}.get(
         session.entry_permission, "❓"
     )
