@@ -359,3 +359,106 @@ def test_pyramid_cross_cycle_cap(monkeypatch):
     assert len(n) == 3               # 3회만 체결(4·5번째 차단)
     assert pos.pyramid_legs == 3
     assert outs[3].get("add_blocked") == "max_legs" and outs[4].get("add_blocked") == "max_legs"
+
+
+# ── 에피소드 1회 제한 (라이브 churn 방지, 2026-07-20 실사고 근본수정) ──────────────
+from trade.manage.secondary_signal import (  # noqa: E402
+    episode_should_fire, mark_episode_fired, episode_signature,
+)
+
+
+def _episode_pos():
+    """position stub — 임의 속성 setattr 허용(런타임 Position 과 동형)."""
+    from types import SimpleNamespace
+    return SimpleNamespace()
+
+
+def test_episode_repeat_capped_to_one():
+    """⭐ FILUSDT 9연발 churn 재현 가드: 동일 (state·rel·PARTIAL_REDUCE) 서명이 10틱 지속돼도
+    실발화(체결)는 최초 1회뿐. 이 테스트가 실패하면 dust 갈이 churn 재발."""
+    pos = _episode_pos()
+    fires = 0
+    for _ in range(10):
+        if episode_should_fire(pos, ManageAction.PARTIAL_REDUCE, state=PROOF, relationship="REVERSE_DIR"):
+            fires += 1
+            mark_episode_fired(pos, ManageAction.PARTIAL_REDUCE, state=PROOF, relationship="REVERSE_DIR")
+    assert fires == 1
+
+
+def test_episode_reallow_after_condition_change():
+    """'조건 소멸 후 재성립 시에만 재허용' — 다른 order-action 이 사이에 발화하면 원 조건 재성립 시 재허용."""
+    pos = _episode_pos()
+    sig = dict(state=PROOF, relationship="REVERSE_DIR")
+    assert episode_should_fire(pos, ManageAction.PARTIAL_REDUCE, **sig)
+    mark_episode_fired(pos, ManageAction.PARTIAL_REDUCE, **sig)
+    assert not episode_should_fire(pos, ManageAction.PARTIAL_REDUCE, **sig)   # 동일 서명 지속 → 차단
+    # 조건 변화(state=TREND_ALIVE) → 발화 + 서명 갱신
+    assert episode_should_fire(pos, ManageAction.PARTIAL_REDUCE, state=TREND_ALIVE, relationship="REVERSE_DIR")
+    mark_episode_fired(pos, ManageAction.PARTIAL_REDUCE, state=TREND_ALIVE, relationship="REVERSE_DIR")
+    # 원 서명 재성립 → 재허용(최신 서명 TREND_ALIVE 와 달라짐)
+    assert episode_should_fire(pos, ManageAction.PARTIAL_REDUCE, **sig)
+
+
+def test_episode_holds_always_fire_and_not_marked():
+    """HOLD/BLOCK_NEW=무주문 → 항상 통과 + 서명 미기록(게이트 무의미 대상 제외)."""
+    pos = _episode_pos()
+    for act in (ManageAction.HOLD, ManageAction.BLOCK_NEW):
+        assert episode_should_fire(pos, act, state=PROOF, relationship="SAME_DIR")
+        mark_episode_fired(pos, act, state=PROOF, relationship="SAME_DIR")
+    assert not hasattr(pos, "_sec_last_action_sig")   # no-op 은 서명 기록 안 함
+
+
+def test_episode_all_order_actions_gated():
+    """§3-K: PARTIAL_REDUCE 뿐 아니라 CUT·REVERSE·PYRAMID·LADDER_ADD 전 order-action 동일 게이트."""
+    for act in (ManageAction.CUT, ManageAction.REVERSE, ManageAction.PYRAMID, ManageAction.LADDER_ADD):
+        pos = _episode_pos()
+        assert episode_should_fire(pos, act, state=TREND_ALIVE, relationship="SAME_DIR")
+        mark_episode_fired(pos, act, state=TREND_ALIVE, relationship="SAME_DIR")
+        assert not episode_should_fire(pos, act, state=TREND_ALIVE, relationship="SAME_DIR")
+
+
+def test_episode_signature_excludes_conviction_and_no_cross_leak():
+    """서명 = (state·rel·action)만 — conviction 미세 변동이 dedup 무력화 못 함 + 포지션 간 누수 0."""
+    assert (episode_signature(PROOF, "SAME_DIR", ManageAction.LADDER_ADD)
+            == episode_signature(PROOF, "SAME_DIR", ManageAction.LADDER_ADD))
+    p1, p2 = _episode_pos(), _episode_pos()
+    mark_episode_fired(p1, ManageAction.PARTIAL_REDUCE, state=PROOF, relationship="REVERSE_DIR")
+    assert episode_should_fire(p2, ManageAction.PARTIAL_REDUCE, state=PROOF, relationship="REVERSE_DIR")
+
+
+# ── §2-D 청산 알림 (2026-07-20 실사고: 침묵 경로 배선 — 에피소드당 1회) ──────────
+def test_notify_secondary_close_sends():
+    from types import SimpleNamespace
+    from bot_app.scan_helpers import _notify_secondary_close
+    from trade.execute.base import PositionSide
+
+    sent = []
+    bot = SimpleNamespace(send=lambda text: sent.append(text))
+    pos = SimpleNamespace(side=PositionSide.LONG)
+    fill = SimpleNamespace(quantity=800.5, price=2.345, realized_pnl=-1.23)
+    _notify_secondary_close(bot, symbol="FILUSDT", position=pos, action=ManageAction.PARTIAL_REDUCE,
+                            fill=fill, mark=2.34, reason="reverse+proof→부분청산")
+    assert len(sent) == 1
+    assert "FILUSDT" in sent[0] and "부분청산" in sent[0]
+
+
+def test_notify_secondary_close_failsafe():
+    """bot 부재 / fill 부재 / send 예외 → 무발신·무예외(청산 회계 무영향)."""
+    from types import SimpleNamespace
+    from bot_app.scan_helpers import _notify_secondary_close
+    from trade.execute.base import PositionSide
+
+    # bot None → 조용히 반환
+    _notify_secondary_close(None, symbol="X", position=None, action=ManageAction.CUT,
+                            fill=object(), mark=1.0, reason="")
+    # fill None → 조용히 반환
+    _notify_secondary_close(object(), symbol="X", position=None, action=ManageAction.CUT,
+                            fill=None, mark=1.0, reason="")
+    # send 예외 → 삼켜짐(예외 전파 안 함)
+    def _boom(text):
+        raise RuntimeError("telegram down")
+    bot = SimpleNamespace(send=_boom)
+    pos = SimpleNamespace(side=PositionSide.SHORT)
+    fill = SimpleNamespace(quantity=1.0, price=1.0, realized_pnl=0.0)
+    _notify_secondary_close(bot, symbol="X", position=pos, action=ManageAction.CUT,
+                            fill=fill, mark=1.0, reason="")   # 예외 안 나면 통과

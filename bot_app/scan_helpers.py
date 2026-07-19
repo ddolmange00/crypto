@@ -104,6 +104,46 @@ def _log_reverse_exit_fill(
     except Exception as exc:  # noqa: BLE001
         logger.warning("reverse-exit ledger hook failed %s: %s", symbol, exc)
 
+
+def _notify_secondary_close(
+    bot: Any,
+    *,
+    symbol: str,
+    position: Any,
+    action: Any,
+    fill: Any,
+    mark: float,
+    reason: str,
+) -> None:
+    """§2-D 관리청산(부분청산/컷/역전) 텔레그램 알림 — 2026-07-20 실사고 근본수정.
+
+    §2-D 청산 경로(scan.py execute_manage_action)는 그동안 `_log_reverse_exit_fill`(원장 기록)만 타고
+    알림 배선이 없어 사용자에 **침묵**이었다(legacy IMP-069 reverse_exit·position_monitor._close_full 은
+    알림 있음 — 이 §2-D 경로만 누락). 에피소드 1회 제한(secondary_signal.episode_should_fire)과 결합돼
+    **에피소드당 1회**만 발신된다(부분청산 9연발이 알림 9개가 되지 않게). bot 부재/전송실패=로깅만
+    (청산 회계·후속 진입 무영향 — 기존 IMP-069 알림 패턴 동형)."""
+    if bot is None or fill is None:
+        return
+    try:
+        from trade.execute.base import PositionSide
+
+        _act = getattr(action, "value", str(action))
+        _label = {"PARTIAL_REDUCE": "부분청산", "CUT": "손절/청산", "REVERSE": "역전 청산"}.get(_act, _act)
+        _is_long = getattr(position, "side", None) == PositionSide.LONG
+        _dir = "롱" if _is_long else "숏"
+        _qty = float(getattr(fill, "quantity", 0.0) or 0.0)
+        _px = float(getattr(fill, "price", mark) or mark)
+        _pnl = float(getattr(fill, "realized_pnl", 0.0) or 0.0)
+        bot.send(
+            f"🔻 <b>§2-D {_label}</b>\n"
+            f"{symbol} {_dir} @ {_px:.4f}\n"
+            f"수량 {_qty:g} · 실현손익 {_pnl:+.2f} USDT\n"
+            f"사유: {reason}"
+        )
+    except Exception as exc:  # noqa: BLE001 — 알림 실패가 청산 회계/후속 진입을 막지 않게
+        logger.warning("[§2-D] 청산 알림 발송 실패 %s: %s", symbol, exc)
+
+
 def _upsert_position_state_from_broker(
     *,
     position_store: Any,

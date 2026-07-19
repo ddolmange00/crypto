@@ -369,9 +369,58 @@ def execute_manage_action(
     return out
 
 
+# ── 에피소드 1회 제한 (라이브 churn 방지) ──────────────────────────────────
+# 2026-07-20 실사고: FILUSDT 가 REVERSE_DIR/PROOF/PARTIAL_REDUCE 서명이 지속되는 동안 매 스캔 틱
+# (~25s)마다 부분청산을 재발화해 잔량을 25→12→…→dust 로 갈아버림(수수료·손실 누출·9+연발).
+# 근본원인 = §2-D resolver 가 "동일 조건 지속"과 "새 신호"를 구분 못 함(매 틱 새로 판정 → 재발주).
+# 근본해결 = 같은 판정 에피소드(조건 최초 성립~소멸)당 order-emitting 액션 1회. 시간 쿨다운이 아니라
+# 조건-에피소드 시맨틱(설계 의도 = 1회성 대응). HOLD/BLOCK_NEW 는 무주문이라 애초 churn 무관 → 제외.
+
+# order-emitting 액션 = 실제 발주(부분청산·컷·역전·불타기·물타기). HOLD/BLOCK_NEW = 무주문(게이트 무의미).
+_ORDER_EMITTING_ACTIONS = frozenset({
+    ManageAction.PARTIAL_REDUCE, ManageAction.CUT, ManageAction.REVERSE,
+    ManageAction.PYRAMID, ManageAction.LADDER_ADD,
+})
+
+
+def episode_signature(state, relationship, action: ManageAction) -> str:
+    """§2-D 판정 에피소드 서명 = (상태·관계·액션). conviction 원값은 제외 — 밴드 결정은 이미 action 에
+    반영돼 있어(예: PARTIAL_REDUCE vs CUT vs REVERSE) 서명이 같으면 '동일 조건 지속'(같은 에피소드)."""
+    _act = action.value if isinstance(action, ManageAction) else str(action)
+    return f"{state}|{relationship}|{_act}"
+
+
+def episode_should_fire(position, action: ManageAction, *, state, relationship) -> bool:
+    """에피소드 1회 제한 판정(순수·부작용 0) — 동일 (state·rel·action) 서명이 직전 발화와 같으면
+    (=조건이 계속 성립 중) 재발화 금지 → False.
+
+    - order-emitting 액션(부분청산·컷·역전·불타기·물타기)만 대상. HOLD/BLOCK_NEW=무주문 → 항상 True.
+    - 발화 확정(체결) 시 caller 가 `mark_episode_fired` 로 서명을 position 에 기록한다.
+    - '조건 소멸 후 재성립 시에만 재허용': 다른 order-action 이 발화하면 서명이 갱신되고, 원 조건이
+      다시 성립하면 서명이 달라져 재허용된다(=설계 의도 '1회성 대응' 유지, 무한 churn 만 차단)."""
+    if action not in _ORDER_EMITTING_ACTIONS:
+        return True
+    sig = episode_signature(state, relationship, action)
+    return sig != getattr(position, "_sec_last_action_sig", None)
+
+
+def mark_episode_fired(position, action: ManageAction, *, state, relationship) -> None:
+    """order-emitting 액션이 실제 체결된 뒤 포지션에 에피소드 서명을 기록(다음 틱 동일 서명 재발화 차단).
+    저장 위치 = position 객체 속성(pyramid_legs·_playbook_* 등 기존 런타임 속성 패턴 재사용 — 신규
+    파일/스토어 없음). 포지션이 청산·재진입되면 새 객체라 서명도 자연 초기화(cross-position 누수 0).
+    미체결(blocked/pending)은 caller 가 미기록 → 재시도 허용. 속성 설정 실패는 로깅 없이 무시(발주 무영향)."""
+    if action not in _ORDER_EMITTING_ACTIONS:
+        return
+    try:
+        position._sec_last_action_sig = episode_signature(state, relationship, action)
+    except Exception:  # noqa: BLE001 — 속성 설정 실패는 발주 자체 무영향(프리즌 dataclass 등 이론적 케이스)
+        pass
+
+
 __all__ = (
     "ManageAction", "Relationship", "resolve_secondary_signal",
     "classify_relationship", "reverse_conviction_theta", "gather_position_state",
     "gather_conviction", "structure_broken_theta", "resolve_for_new_signal",
     "partial_reduce_frac", "add_frac_max", "max_pyramid_legs", "execute_manage_action",
+    "episode_signature", "episode_should_fire", "mark_episode_fired",
 )

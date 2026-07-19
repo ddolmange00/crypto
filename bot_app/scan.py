@@ -31,6 +31,7 @@ from bot_app.scan_helpers import (
     _signal_engine_pool_reuse_enabled,
     _record_ai_native_signal_scores,
     _log_reverse_exit_fill,
+    _notify_secondary_close,
     _apply_persona_router_to_signal,
     _apply_llm_entry_parameters_to_signal,
     _apply_entry_distance_floor_to_signal,
@@ -1046,6 +1047,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 if _sec_pos is not None:
                     from trade.manage.secondary_signal import (
                         resolve_for_new_signal, execute_manage_action, ManageAction as _MA,
+                        episode_should_fire, mark_episode_fired,
                     )
                     from trade.observe.analysis.technical import wilder_atr
                     from trade.execute.base import order_has_fill
@@ -1057,6 +1059,21 @@ def _run_scan_once_impl() -> Optional[str]:
                         _sec_pos, _sec_mark, signal, candles=_sec_cand, atr=_sec_atr,
                         trend_bias=_trend_bias_from_snapshot(snapshot), same_symbol=True,
                     )
+                    # ⭐ 에피소드 1회 제한(2026-07-20 실사고 근본수정): 동일 (state·rel·action) 서명이
+                    #   지속되는 동안 order-emitting 액션(부분청산·컷·역전·불타기·물타기) 재발화 금지 →
+                    #   FILUSDT dust 갈이(9+연발) 같은 churn 차단. HOLD/BLOCK_NEW 은 무주문이라 항상 통과.
+                    #   서명 기록(mark)은 실제 체결 후에만(아래) — blocked/pending 은 재시도 허용.
+                    _ep_state = _sec_ctx.get("state")
+                    _ep_rel = _sec_ctx.get("relationship")
+                    if not episode_should_fire(
+                        _sec_pos, _sec_action, state=_ep_state, relationship=_ep_rel,
+                    ):
+                        logger.info(
+                            "[§2-D] %s %s SKIP(에피소드 중복 — 동일 조건 지속, 1회 대응 유지) "
+                            "(state=%s rel=%s)",
+                            signal.symbol, _sec_action.value, _ep_state, _ep_rel,
+                        )
+                        continue    # 이미 이 에피소드에 대응함 → 관리 무행동 tick(신규 진입도 스킵)
                     # 봉합④(재검증 S2): execute_manage_action **진입 전**에 세팅 — 함수 내부서 발주-후-예외가
                     #   나도 legacy 재청산 금지(중복청산 차단). resolve_for_new_signal 은 순수(무주문)라 그 전
                     #   예외는 _sec_submitted=False 유지 → legacy 폴백(발주 없어 안전).
@@ -1086,6 +1103,19 @@ def _run_scan_once_impl() -> Optional[str]:
                                 trade_logger=_sec_tl, position_store=_sec_ps,
                                 full_close=_sec_full, trigger_price=_sec_mark,
                             )
+                            # ⭐ 청산 알림(2026-07-20 실사고: §2-D 청산이 침묵 — bot.send 배선 부재였음).
+                            #   에피소드 1회 제한과 결합 → 에피소드당 알림 1개(9연발이 9개 안 되게).
+                            _notify_secondary_close(
+                                bot, symbol=signal.symbol, position=_sec_pos,
+                                action=_sec_action, fill=_sec_close.fill,
+                                mark=_sec_mark, reason=_sec_reason,
+                            )
+                    # 에피소드 서명 기록 — order-emitting 액션이 실제 체결됐을 때만(blocked/pending 은
+                    #   미기록 → 재시도 허용). 이 기록으로 다음 틱 동일 서명 재발화가 차단된다.
+                    if any(order_has_fill(_r) for _r in _sec_out.get("submitted", [])):
+                        mark_episode_fired(
+                            _sec_pos, _sec_action, state=_ep_state, relationship=_ep_rel,
+                        )
                     if not _sec_out.get("proceed_to_open"):
                         continue    # 관리액션 집행 완료 → 신규 진입 스킵
                     # REVERSE proceed: 청산 체결 완료 → 아래 정상 진입(역방향) 진행(legacy reverse_exit no-op)
