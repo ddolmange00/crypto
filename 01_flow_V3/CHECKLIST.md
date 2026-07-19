@@ -15,8 +15,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 항목 | 판정 |
 |---|---|
-| V3 전체 | **🚀 Phase 2 진행 — V3 paper-shadow runtime 라이브(2026-07-20 03:10 기동, 대표님 승인)** |
-| 현재 작업 | 병행 운영(V2 봇+V3 runtime+대시보드 9102) — 수익 게이트 데이터 누적 중 |
+| V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04, 대표님 지시) — V2 봇 중단·코드 보존** |
+| 현재 작업 | V3 단독 가동(runtime+대시보드) — 수익 게이트 데이터 누적·라이브 관찰 |
 | 최신 완료 증거 | flow 이력 생산자+대시보드 V3 패널, `bbc9383`, `2294 passed` · scan-once 스모크 PASS(6심볼·시나리오 5 저장) |
 | 아직 완료 아님 | Phase 2 수익 게이트(누적 대기), cutover(🔒 수익 게이트 후 승인) |
 
@@ -32,7 +32,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | (07-19) 대시보드 제대로 싹 업그레이드 | 🟡 | S1 표시결함 5종(`693d312`)+S2 거울 1차(도면 생애·조기컷 표면화)+S3 도리 정합(합성 라벨 격리·카탈로그 드리프트 2건 정정·SEQ 게이지 단일소스, `d25a2a6`) 완료. 잔여=B3~B6(성과 티어시트·엣지 스트립 등)은 백로그 SSOT 권고대로 V3 정산 스키마 확정 후 일괄 | [백로그 SSOT](../ops/dashboard.md) |
 | (07-19) 텔레그램 알림 손보기 | ✅ | S4 신뢰성 근본(전송 SSOT·429/4096 가드·dead 3종 판정) `725af6e` + S5 내용 풍부화(closed R/MFE·일일 결산 00:05 KST) `f68a7b7`. 라이브 반영은 봇 재시작 필요 | 커밋 `725af6e`·`f68a7b7` |
 | (07-20) kill_exit 판정 이행(would-flatten 관찰·manual 채널) | ✅ | `6326a27` — 2308 passed·2-lens S0=0. 트립: `python3 -m auto_trade.app kill-manual --reason ...` | 커밋 `6326a27` |
-| (07-19) V2→V3 전면 교체까지 | 🟡 | Phase 1 완료(✅)·runtime 라이브(✅) — 잔여=수익 게이트 데이터 누적 → 🔒 cutover 승인 | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
+| (07-19) V2→V3 전면 교체까지 | ✅ | **운영 cutover 완료(07-20 05:04, 대표님 지시)** — V2 중단·V3 단독(알림 4종 포함). V2 코드 삭제=Phase 5 별도 | [cutover 결과](../pipeline/results/session_20260720_v3_sole_runner_cutover.md) | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 | 전체 설계 승인 후 구현 착수 | ✅ | Stage 0 설계 완료와 대표님 착수 승인 기록 확인 | [Stage 0~2](PLAN.md#stage-0--전-11층-설계조사-완성--완료-2026-07-17-증거--pipelineresultssession_20260717_stage0_design_completemd) |
 | V3 코드는 `00_auto_trade`, V2는 cutover 전 무손상 보존 | ✅ | V3 생산·테스트 경로 분리, V2 삭제 금지 유지 | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
 | mainnet 공개데이터 + 내부 paper-shadow, 외부 주문·서명·testnet adapter 0 | ✅ | X9/X10과 architecture/safety 검증 완료. mainnet 주문 경로 추가 없음 | [최종 목표 구조확정 4](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [슬라이스 37~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
