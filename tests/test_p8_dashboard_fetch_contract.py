@@ -17,14 +17,15 @@ FETCH_MODULE = "trade.infra.ops.crypto_dashboard_fetch"
 STATE_MODULE = "trade.infra.ops.crypto_dashboard_state"
 
 # fetch 모듈이 소유해야 할 심볼
+# 2026-07-17: testnet HMAC 잔고 조회(_fetch_testnet_usdt_balance_live·_BALANCE_CACHE) 은퇴.
+# _fetch_testnet_usdt_balance 는 None 반환 seam 으로 잔존(소비자 계약·P8 재노출 보존).
 FETCH_FUNCS = (
     "_fetch_testnet_usdt_balance",
-    "_fetch_testnet_usdt_balance_live",
     "_fetch_ticker_last_price",
     "_fetch_testnet_last_price",
     "_fetch_mainnet_last_price",
 )
-FETCH_STATE = ("_BALANCE_CACHE", "_MARK_PRICE_CACHE", "_TESTNET_TICKER_BASE", "_MAINNET_TICKER_BASE")
+FETCH_STATE = ("_MARK_PRICE_CACHE", "_TESTNET_TICKER_BASE", "_MAINNET_TICKER_BASE")
 
 # dashboard_state 가 호출부 호환을 위해 재노출해야 할 3개
 STATE_REEXPORTED = (

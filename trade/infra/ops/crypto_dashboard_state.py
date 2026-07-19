@@ -3958,13 +3958,18 @@ _QSTATE_ORDER = {   # 상태 진행 정렬(진입 임박 우선): ENTER > RECLAI
     "enter_2": 0, "enter_1": 1, "reclaimed": 2, "approach_confirm": 3,
     "broken": 4, "retesting": 5, "watch": 6,
 }
+# 라이브 큐 이벤트 스토리(도면 생애) — producer=queue.py _journal(event 값 SSOT).
+_LIVE_QUEUE_EVENTS = (
+    "enqueue", "enqueue_replaced", "enqueue_suppressed", "enqueue_cooldown_skip", "transition",
+)
 
 
 def build_live_queue_panel(data_dir: str = "data", *, event_limit: int = 14) -> Dict[str, Any]:
-    """라이브 시나리오 큐(지금 대기중) + 경쟁/교체 이벤트 — 종목 관찰 실시간 상세 패널.
+    """라이브 시나리오 큐(지금 대기중) + 도면 생애 이벤트 + 조기 손실컷 저널 — 실시간 상세 패널.
 
     ① waiting: scenario_queue.json(활성 도면) 각 레코드 — 심볼·방향·스타일·아키타입·상태·좌표·score·TTL남음.
-    ② events: scenario_transitions.jsonl tail 의 enqueue_replaced/enqueue_suppressed(고신호 교체·억제 히스토리).
+    ② events: scenario_transitions.jsonl tail 의 생애 이벤트(enqueue·transition·cooldown_skip·replaced·suppressed).
+    ③ early_loss_cut: early_loss_cut.jsonl tail(관리층 L1 조기 손실컷 발동) — 관리 청산 사고 표면화.
     record-only(주문/상태 무영향)·fail-soft(파일 부재→빈 리스트)."""
     now = datetime.now(timezone.utc)
     waiting: List[dict] = []
@@ -4016,7 +4021,9 @@ def build_live_queue_panel(data_dir: str = "data", *, event_limit: int = 14) -> 
                 ev = json.loads(ln)
             except (json.JSONDecodeError, ValueError):
                 continue
-            if ev.get("event") in ("enqueue_replaced", "enqueue_suppressed"):
+            # 도면 생애 스토리 전체: 적재(enqueue)·상태전이(transition)·쿨다운 스킵(enqueue_cooldown_skip)
+            # + 경쟁/억제(enqueue_replaced/suppressed). producer=queue.py(_journal). record-only.
+            if ev.get("event") in _LIVE_QUEUE_EVENTS:
                 events.append({
                     "event": ev.get("event"), "symbol": ev.get("symbol"),
                     "side": ev.get("side"), "trade_style": ev.get("trade_style"),
@@ -4024,12 +4031,39 @@ def build_live_queue_panel(data_dir: str = "data", *, event_limit: int = 14) -> 
                     "score": ev.get("analysis_score"),
                     "prev_engine": ev.get("prev_engine"), "prev_scenario_type": ev.get("prev_scenario_type"),
                     "prev_score": ev.get("prev_score"), "ts": ev.get("ts"),
+                    # transition 생애 필드(enqueue/cooldown_skip 에는 부재 → None, 무해)
+                    "state": ev.get("state"), "from": ev.get("from"), "to": ev.get("to"),
+                    "reason": ev.get("reason"), "elapsed_min": ev.get("elapsed_min"),
+                    "fired": ev.get("fired"),
                 })
                 if len(events) >= event_limit:
                     break
     except (OSError, ValueError):
         events = []
-    return {"waiting": waiting, "events": events, "generated_at_utc": now.isoformat()}
+    # L1 조기 손실컷(early_loss_cut) 발동 저널 tail — 생산 position_monitor.py(_journal_early_loss_cut),
+    # 경로 SSOT = would_manage_route_path.parent(=data/observe). 소비 0 였던 관리 청산 사고를 표면화.
+    early_loss_cut: List[dict] = []
+    try:
+        _elc_path = Settings.would_manage_route_path.parent / "early_loss_cut.jsonl"
+        elc_lines, _ = _read_crypto_text_tail(_elc_path, limit=600)
+        for ln in reversed(elc_lines):
+            try:
+                ev = json.loads(ln)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            early_loss_cut.append({
+                "ts": ev.get("ts"), "symbol": ev.get("symbol"), "side": ev.get("side"),
+                "hold_min": ev.get("hold_min"), "peak_r": ev.get("peak_r"),
+                "current_r": ev.get("current_r"),
+            })
+            if len(early_loss_cut) >= event_limit:
+                break
+    except (OSError, ValueError):
+        early_loss_cut = []
+    return {
+        "waiting": waiting, "events": events,
+        "early_loss_cut": early_loss_cut, "generated_at_utc": now.isoformat(),
+    }
 
 
 def build_session_panel(now_utc: Optional[datetime] = None) -> Dict[str, Any]:

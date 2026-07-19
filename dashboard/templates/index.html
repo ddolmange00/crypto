@@ -423,12 +423,21 @@
 
 
     .plan-box{
-      margin-top:6px; padding:8px 9px; border-radius:8px;
+      margin-top:4px; padding:8px 9px; border-radius:8px;
       border:1px solid #2a4a62; background:#0a121a;
       font-family:var(--mono); font-size:10.5px; line-height:1.45; color:var(--muted);
-      white-space:pre-wrap; max-height:220px; overflow:auto;
+      white-space:pre-wrap;
     }
     .plan-box b{ color:var(--cyan); font-weight:600 }
+    /* 도면·판정 전문 접기/펼치기 — 기본 접힘, 클릭 시 전문 노출(잘림 없이). 이중 스크롤 금지. */
+    details.plan-fold{ margin-top:6px }
+    details.plan-fold > summary{
+      cursor:pointer; font-size:10px; color:var(--cyan); font-family:var(--mono);
+      list-style:none; padding:2px 0; user-select:none;
+    }
+    details.plan-fold > summary::-webkit-details-marker{ display:none }
+    details.plan-fold > summary::before{ content:"▸ "; color:var(--mute2) }
+    details.plan-fold[open] > summary::before{ content:"▾ " }
     .manage-grid{
       display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:6px;
       max-height:200px; overflow:auto;
@@ -751,6 +760,9 @@
     }
     const kpi = (label, val, klass = "", sub = "") =>
       `<div class="kpi"><div class="label">${esc(label)}</div><div class="val ${klass}">${val}</div>${sub?`<div class="sub">${sub}</div>`:""}</div>`;
+    // 도면·판정 전문 접기(fold): 기본 접힘, 클릭 시 전문 노출(잘림 없이·이중 스크롤 없이).
+    const foldBox = (text, label) => !text ? "" :
+      `<details class="plan-fold"><summary>${esc(label)}</summary><div class="plan-box">${esc(text)}</div></details>`;
     function table(rows, cols, scroll) {
       if (!rows || rows.length === 0) return '<div class="empty">데이터 없음</div>';
       const head = "<tr>" + cols.map(c => `<th class="${c.num?'num':''}">${c.label}</th>`).join("") + "</tr>";
@@ -1105,9 +1117,9 @@
               } else {
                 html += `<div class="think-meta" style="margin-top:3px;color:var(--amber)">도면 없음 — enter1/SL 미산출 (NO PLAN)</div>`;
               }
-              // full plan brief
+              // full plan brief (접기 — 전문 잘림 없이 노출)
               if (s.plan_brief) {
-                html += `<div class="plan-box">${esc(s.plan_brief)}</div>`;
+                html += foldBox(s.plan_brief, "도면 전문 펼치기");
               }
               return html;
             })();
@@ -1774,15 +1786,36 @@
         html += '</table>';
       }
       if (EV.length) {
-        html += '<div style="margin-top:10px"><b class="muted" style="font-size:11px">최근 경쟁/교체 (고신호가 대기중인 걸 밀어냄/억제됨)</b></div>';
+        const stageKo = st => (STAGE[(st||'').toLowerCase()] || [st||'—'])[0];
+        html += '<div style="margin-top:10px"><b class="muted" style="font-size:11px">도면 생애 스토리 (적재·전이·경쟁/억제·쿨다운)</b></div>';
         for (const e of EV) {
           const sym = esc(String(e.symbol||'').replace('USDT',''));
           const nw = `${esc(routeKo(e.scenario_type))}${e.score!=null?'('+e.score+')':''}`;
           const pv = e.prev_scenario_type ? `${esc(routeKo(e.prev_scenario_type))}${e.prev_score!=null?'('+e.prev_score+')':''}` : '기존';
-          html += e.event==='enqueue_replaced'
-            ? `<div style="font-size:11px;margin-top:2px"><span style="color:var(--green)">🔄 ${sym}</span> ${nw} <b>▶</b> ${pv} 밀어냄</div>`
-            : `<div style="font-size:11px;margin-top:2px"><span style="color:var(--mute2)">🔒 ${sym}</span> ${nw} 억제됨 <span class="muted">(${pv} 우월)</span></div>`;
+          const ln = s => `<div style="font-size:11px;margin-top:2px">${s}</div>`;
+          if (e.event==='enqueue_replaced')
+            html += ln(`<span style="color:var(--green)">🔄 ${sym}</span> ${nw} <b>▶</b> ${pv} 밀어냄`);
+          else if (e.event==='enqueue_suppressed')
+            html += ln(`<span style="color:var(--mute2)">🔒 ${sym}</span> ${nw} 억제됨 <span class="muted">(${pv} 우월)</span>`);
+          else if (e.event==='enqueue')
+            html += ln(`<span style="color:var(--cyan)">➕ ${sym}</span> ${nw} 적재 <span class="muted">${esc(stageKo(e.state))}</span>`);
+          else if (e.event==='enqueue_cooldown_skip')
+            html += ln(`<span class="muted">⏳ ${sym}</span> ${esc(routeKo(e.scenario_type))} 쿨다운 스킵 <span class="muted">(재적재 거부)</span>`);
+          else if (e.event==='transition')
+            html += ln(`<span style="color:var(--amber)">↦ ${sym}</span> <span class="muted">${esc(stageKo(e.from))}→${esc(stageKo(e.to))}</span>${e.reason?` <span class="muted">· ${esc(e.reason)}</span>`:''}${e.elapsed_min!=null?` <span class="muted">· ${e.elapsed_min}분</span>`:''}`);
         }
+      }
+      const ELC = (lq && lq.early_loss_cut) || [];
+      if (ELC.length) {
+        html += '<div style="margin-top:10px"><b class="muted" style="font-size:11px">✂️ 조기 손실컷 발동 (관리층 청산)</b></div>';
+        html += '<table><tr><th>시각</th><th>심볼</th><th>방향</th><th class="num">보유</th><th class="num">peak R</th><th class="num">현재 R</th></tr>';
+        for (const e of ELC) html += `<tr><td class="muted">${fmtTs(e.ts)}</td>`
+          + `<td><b>${esc(String(e.symbol||'').replace('USDT',''))}</b></td>`
+          + `<td>${e.side!=null?sideKo(String(e.side).toLowerCase()):'—'}</td>`
+          + `<td class="num">${e.hold_min!=null?esc(e.hold_min)+'분':'—'}</td>`
+          + `<td class="num">${e.peak_r!=null?esc(e.peak_r):'—'}</td>`
+          + `<td class="num" style="color:var(--red)">${e.current_r!=null?esc(e.current_r):'—'}</td></tr>`;
+        html += '</table>';
       }
       return html;
     }
@@ -2070,8 +2103,15 @@
         $("ctOpenPos").innerHTML = '<div class="pos-empty">현재 보유 포지션 없음 · 진입 체결되면 여기에 카드로 뜹니다<br/><span class="muted" style="font-size:11px">SL/TP · 엔진 · 미실현 · 관리21 would</span></div>';
         return;
       }
-      const totUsdt = rows.reduce((a, r) => a + (Number(r.unrealized_pnl_usdt) || 0), 0);
-      if (meta) meta.innerHTML = `${rows.length}개 · 미실현 합계 <span class="${cls(totUsdt)}">${(totUsdt>=0?"+":"")+num(totUsdt,4)} USDT</span>`;
+      // 미실현 합계 정직화: 가격 미산출(None) 포지션은 0으로 흡수하지 않고 집계에서 제외 → n/N 명시
+      // (상단 .interp 정직 패턴 재사용). 전부 미산출이면 합계 대신 '미산출' 표기.
+      const upnlVals = rows.map(r => r.unrealized_pnl_usdt).filter(v => typeof v === "number");
+      const totUsdt = upnlVals.reduce((a, v) => a + v, 0);
+      const nUp = upnlVals.length, N = rows.length, partial = nUp < N;
+      if (meta) meta.innerHTML = nUp
+        ? `${N}개 · 미실현 ${partial?`부분합계(${nUp}/${N})`:"합계"} <span class="${cls(totUsdt)}">${(totUsdt>=0?"+":"")+num(totUsdt,4)} USDT</span>`
+          + (partial?` <span class="muted" style="font-size:10px">· ${N-nUp}개 가격 미산출 제외</span>`:"")
+        : `${N}개 · 미실현 합계 <span class="muted">미산출(실시간 가격 대기)</span>`;
       const cards = rows.map(r => {
         const dir = String(r.direction || r.side || "").toUpperCase();
         const isLong = dir === "LONG" || dir === "BUY";
@@ -2103,7 +2143,7 @@
             <div><div class="k">도면 enter1/2</div><div class="v">${plan.enter1==null?"—":num(plan.enter1,4)} / ${plan.enter2==null?"—":num(plan.enter2,4)}${plan.avg_entry!=null?" · 계획평단 "+num(plan.avg_entry,4):""}</div></div>
             <div><div class="k">도면 SL/소스</div><div class="v">${plan.sl==null?"—":num(plan.sl,4)}${r.plan_source||plan.plan_source?" · "+esc(r.plan_source||plan.plan_source):""}${r.queue_state?" · "+esc(r.queue_state):""}</div></div>
           </div>
-          ${r.plan_brief?`<div class="pos-manage muted" style="white-space:pre-wrap;font-size:10px;max-height:4.5em;overflow:hidden">${esc(r.plan_brief)}</div>`:""}
+          ${r.plan_brief?`<div class="pos-manage">${foldBox(r.plan_brief, "도면·판정 전문 펼치기")}</div>`:""}
           ${narr.length || activeM.length ? `<div class="pos-manage">
             <div class="k" style="margin-bottom:4px">관리 사고${mb&&mb.archetype?" · "+esc(mb.archetype):""}${mb&&mb.fav_r!=null?" · favR "+mb.fav_r:""}</div>
             ${narr.map(t=>`<div>· ${esc(t)}</div>`).join("")}

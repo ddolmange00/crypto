@@ -17,6 +17,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
+# 캔들·포지션 PnL 소스 단일화: mainnet base 는 fetcher SSOT 재사용(URL 하드코딩 이원화 금지).
+from trade.infra.ops.crypto_dashboard_fetch import _MAINNET_TICKER_BASE
+
 CRYPTO_DASHBOARD_SCHEMA = "crypto_dashboard.v2"
 _VALID_INTERVALS = ("1m", "5m", "15m", "1h", "4h", "1d")
 
@@ -34,14 +37,16 @@ def _read_json_or_none(path: str | Path) -> Any:
         return None
 
 
-def _fetch_testnet_klines(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
-    """Binance futures testnet public klines (no auth) — same venue as the bot's fills.
+def _fetch_mainnet_klines(symbol: str, interval: str, limit: int) -> list[dict[str, Any]]:
+    """Binance futures **mainnet** public klines (no auth) — V3 venue=paper 섀도우 @ mainnet.
 
+    캔들 소스를 포지션 PnL(mainnet lastPrice)과 단일화(이원화 제거) — mainnet base 는 fetcher SSOT
+    ``crypto_dashboard_fetch._MAINNET_TICKER_BASE`` 재사용(하드코딩 URL 이원화 금지).
     symbol/interval/limit are sanitized by the caller; host is fixed → no SSRF surface.
     Returns Lightweight-Charts-shaped rows (time in seconds, ascending). [] on any failure.
     """
     url = (
-        "https://testnet.binancefuture.com/fapi/v1/klines"
+        f"{_MAINNET_TICKER_BASE}/fapi/v1/klines"
         f"?symbol={symbol}&interval={interval}&limit={limit}"
     )
     try:
@@ -426,14 +431,17 @@ class CryptoReader:
         return analysis if isinstance(analysis, dict) else _offline_analysis()
 
     def chart(self, symbol: str, interval: str, limit: int) -> dict[str, Any]:
-        """Candles (live testnet klines) + entry/exit markers (from the snapshot)."""
+        """Candles (live mainnet klines) + entry/exit markers (from the snapshot).
+
+        캔들 소스 = mainnet(포지션 PnL 좌표와 단일화) — 헤더 라벨 'paper(메인넷 가격)' 정합.
+        """
         sym = re.sub(r"[^A-Z0-9]", "", str(symbol or "").upper())[:20] or "BTCUSDT"
         iv = interval if interval in _VALID_INTERVALS else "4h"
         try:
             lim = max(50, min(int(limit or 300), 1000))
         except (TypeError, ValueError):
             lim = 300
-        candles = _fetch_testnet_klines(sym, iv, lim)
+        candles = _fetch_mainnet_klines(sym, iv, lim)
         cm = self.state().get("chart_markers")
         cm = cm if isinstance(cm, dict) else {}
         markers = cm.get(sym, [])
@@ -443,5 +451,5 @@ class CryptoReader:
             "candles": candles,
             "markers": markers if isinstance(markers, list) else [],
             "symbols": sorted(cm.keys()),
-            "source": "testnet" if candles else "unavailable",
+            "source": "mainnet" if candles else "unavailable",
         }

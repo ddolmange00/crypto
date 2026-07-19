@@ -1386,3 +1386,74 @@ def test_imp355_continuous_curve_off_paper_only(tmp_path, monkeypatch):
     assert dates == ["2026-06-05"]          # paper-only
     assert d["daily_curve_meta"]["continuous"] is False
     assert d["total_trade_count"] == 1 and d["win_rate"] == 100.0
+
+
+# ─── live_queue 패널 — 도면 생애 이벤트 + 조기 손실컷 저널 표면화(S2) ──────────────
+def test_live_queue_events_include_lifecycle(tmp_path, monkeypatch):
+    """도면 생애 스토리: enqueue·transition·cooldown_skip·replaced·suppressed 전부 표면화(무관 이벤트 제외)."""
+    import json as _json
+    from config.settings import Settings
+    from trade.infra.ops.crypto_dashboard_state import build_live_queue_panel
+
+    trans = tmp_path / "scenario_transitions.jsonl"
+    rows = [
+        {"ts": "2026-07-19T00:00:00+00:00", "event": "enqueue", "symbol": "BTCUSDT",
+         "side": "long", "state": "watch", "analysis_score": 7.0, "scenario_type": ""},
+        {"ts": "2026-07-19T00:01:00+00:00", "event": "transition", "symbol": "BTCUSDT",
+         "side": "long", "from": "watch", "to": "approach_confirm", "reason": None,
+         "elapsed_min": 1.0, "fired": False},
+        {"ts": "2026-07-19T00:02:00+00:00", "event": "enqueue_cooldown_skip", "symbol": "ETHUSDT",
+         "side": "short", "scenario_type": "", "cooldown_key": "x"},
+        {"ts": "2026-07-19T00:03:00+00:00", "event": "enqueue_replaced", "symbol": "SOLUSDT",
+         "side": "long", "analysis_score": 9.0, "prev_score": 5.0, "scenario_type": "breakout_retest_long"},
+        {"ts": "2026-07-19T00:04:00+00:00", "event": "enqueue_suppressed", "symbol": "XRPUSDT",
+         "side": "long", "analysis_score": 3.0, "prev_score": 8.0, "scenario_type": ""},
+        {"ts": "2026-07-19T00:05:00+00:00", "event": "fire", "symbol": "BNBUSDT"},   # 무관 → 제외
+    ]
+    trans.write_text("\n".join(_json.dumps(r) for r in rows), encoding="utf-8")
+    monkeypatch.setattr(Settings, "scenario_transitions_path", trans)
+    monkeypatch.setattr(Settings, "would_manage_route_path", tmp_path / "would_manage_route.jsonl")
+
+    panel = build_live_queue_panel(data_dir=str(tmp_path), event_limit=14)
+    got = {e["event"] for e in panel["events"]}
+    assert got == {"enqueue", "transition", "enqueue_cooldown_skip",
+                   "enqueue_replaced", "enqueue_suppressed"}       # fire 제외
+    tr = next(e for e in panel["events"] if e["event"] == "transition")
+    assert tr["from"] == "watch" and tr["to"] == "approach_confirm" and tr["elapsed_min"] == 1.0
+    assert panel["early_loss_cut"] == []                          # 저널 부재 → 빈 리스트
+
+
+def test_live_queue_early_loss_cut_surfaced(tmp_path, monkeypatch):
+    """조기 손실컷 저널 tail → live_queue.early_loss_cut(표시 항목 6종만, mark/decision_id 비노출)."""
+    import json as _json
+    from config.settings import Settings
+    from trade.infra.ops.crypto_dashboard_state import build_live_queue_panel
+
+    wmr = tmp_path / "would_manage_route.jsonl"      # parent(tmp_path) 에 early_loss_cut 동거(producer 규약)
+    monkeypatch.setattr(Settings, "would_manage_route_path", wmr)
+    monkeypatch.setattr(Settings, "scenario_transitions_path", tmp_path / "scenario_transitions.jsonl")
+    elc = tmp_path / "early_loss_cut.jsonl"
+    elc.write_text("\n".join(_json.dumps(r) for r in [
+        {"ts": "2026-07-19T00:00:00+00:00", "symbol": "BTCUSDT", "side": "LONG",
+         "hold_min": 10, "peak_r": 0.3, "current_r": -0.4, "mark": 64000.0, "decision_id": "d1"},
+        {"ts": "2026-07-19T00:10:00+00:00", "symbol": "ETHUSDT", "side": "SHORT",
+         "hold_min": 12, "peak_r": 0.1, "current_r": -0.6, "mark": 3000.0, "decision_id": "d2"},
+    ]), encoding="utf-8")
+
+    cuts = build_live_queue_panel(data_dir=str(tmp_path))["early_loss_cut"]
+    assert len(cuts) == 2 and {c["symbol"] for c in cuts} == {"BTCUSDT", "ETHUSDT"}
+    one = next(c for c in cuts if c["symbol"] == "ETHUSDT")
+    assert one["side"] == "SHORT" and one["hold_min"] == 12
+    assert one["peak_r"] == 0.1 and one["current_r"] == -0.6
+    assert set(one.keys()) == {"ts", "symbol", "side", "hold_min", "peak_r", "current_r"}
+
+
+def test_live_queue_missing_files_safe(tmp_path, monkeypatch):
+    """저널 전부 부재 → 빈 리스트·early_loss_cut 키 상존(fail-soft, no raise)."""
+    from config.settings import Settings
+    from trade.infra.ops.crypto_dashboard_state import build_live_queue_panel
+    monkeypatch.setattr(Settings, "scenario_transitions_path", tmp_path / "nope_t.jsonl")
+    monkeypatch.setattr(Settings, "would_manage_route_path", tmp_path / "nope_w.jsonl")
+    panel = build_live_queue_panel(data_dir=str(tmp_path))
+    assert panel["waiting"] == [] and panel["events"] == []
+    assert panel["early_loss_cut"] == [] and panel["generated_at_utc"]

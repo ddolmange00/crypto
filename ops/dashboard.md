@@ -7,13 +7,14 @@ export → 웹 UI가 passthrough 렌더.
 ## 코드 위치 (SSOT)
 | 조각 | 파일 |
 |---|---|
-| JSON 빌더(권위) | `engine/infra/ops/crypto_dashboard_state.py` (`build_crypto_dashboard_state`) |
-| 엔진 taxonomy | `engine/infra/ops/crypto_engine_taxonomy.py` |
-| 산출물 | `data/crypto_dashboard.json` (봇 스캔마다 재생성) |
-| 자동기동 | `engine/infra/ops/dashboard_autostart.py` · `scripts/aibrain_dashboard.py` · `scripts/install_dashboard_hook.sh` |
-| 웹 UI (1순위) | **`dashboard/`** — FastAPI `dashboard/app.py` · 템플릿 `dashboard/templates/index.html` · **포트 9102** |
+| JSON 빌더(권위) | `trade/infra/ops/crypto_dashboard_state.py` (`build_crypto_dashboard_state`) |
+| 마켓데이터 fetcher | `trade/infra/ops/crypto_dashboard_fetch.py` (mainnet 공개 가격 — testnet 잔고 조회는 2026-07-17 은퇴) |
+| 엔진 taxonomy | `trade.strategy.registry` (구 `crypto_engine_taxonomy` W2-S2 통합 — 별도 파일 소멸) |
+| 산출물 | `data/crypto_dashboard.json` (봇 스캔마다 재생성 · path SSOT=`Settings.crypto_dashboard_path`) |
+| 실행(기동) | `python3 -m dashboard.app` (자동기동 스크립트 은퇴 — engine/ 트리 소멸) |
+| 웹 UI (1순위) | **`dashboard/`** — FastAPI `dashboard/app.py` · 리더 `dashboard/crypto_reader.py` · 템플릿 `dashboard/templates/index.html` · **포트 9102** |
 | observe_panel 렌더 | 동 템플릿 `observePanelCard` (JS) |
-| (레거시 참고) | STOCKBOT_V3 9101 passthrough — crypto 전용 UI는 9102가 권위 |
+| (레거시 참고) | STOCKBOT_V3 9101 passthrough — crypto 전용 UI는 **9102가 권위** |
 
 ## 실행
 - JSON 갱신: **봇 재시작** 또는 export daemon(스캔마다). 코드 변경은 봇 재시작 전 라이브 미반영.
@@ -24,18 +25,19 @@ export → 웹 UI가 passthrough 렌더.
   open http://127.0.0.1:9102
   ```
 - 비주얼: `flow_V2/PIPELINE_FLOW_MAP.html` 과 같은 톤(다크·cyan/teal·mono KPI). UI only — 주문/리스크 경로 없음.
-- **탭 (2026-07-14 개편):**
-  - `01 PnL · 포지션` — **보유 포지션 히어로 카드** · KPI · P&L 곡선 · 최근 청산 (성장 차트는 접기)
-  - `02 종목 관찰` — focus 6 사고보드(가설·A/B/C·enter1/2 도면) · 차트
-  - `03 헬스` — kill/export age · alerts · 차단 TOP · 검토 대기 · RS/레짐
-  - `04 실험·진단` — changelog/epoch/GateAB/Paired · edge · 엔진 인벤토리 · gate/AI/shadow/queue
+- **탭 (5탭 · index.html `#tabnav` SSOT):**
+  - `브리핑`(cryptoBrief) — 시장 브리핑(미장·매크로/실적/소셜 이벤트) · daily_bias · desk_brief(LLM 해석)
+  - `트레이딩`(cryptoTrade) — 운영 상황판 · **보유 포지션 히어로 카드** · 라이브 시나리오 큐(생애 스토리+조기 손실컷) · 진입 사이징 근거 · 뉴스
+  - `성과`(cryptoPerf) — PnL 요약·KPI · 실현 P&L 흐름 · 성장 추세(TWR/롤링R/낙폭) · 최근 청산
+  - `관찰`(cryptoObserve) — focus 6 사고보드(가설·A/B/C·enter1/2 도면) · 라이브 큐 · 차트
+  - `시스템`(cryptoCore) — kill/export age · alerts · 차단 TOP · 검토 대기 · RS/레짐 · 실험·진단(changelog/epoch/GateAB/Paired · edge · 엔진 인벤토리)
 - 헤더 배지: loop · **export age(STALE>15m)** · kill · open pos count
 - 사고과정 데이터: `entry_decisions.jsonl` → `build_observe_panel` (plan/plan_brief/manage_brief) · 보유 카드에 manage would 합성
 - **집중관찰 본체 (2026-07-16):** HTF 베이스 캐시 `data/observe/symbol_base/{SYM}.json` (`symbol_base_context`, TF별 TTL/봉마감) + 카드 하단 유력 전략 오버레이. 대시보드 reader(`crypto_reader`)가 **요청마다 베이스 디스크 합성**(export 시각과 무관).
 - 실행: `python3 -m dashboard.app` → http://127.0.0.1:9102 · 봇 export 루프가 `crypto_dashboard.json` 갱신
 
 ## ⚠️ 주의 / 알려진 이슈
-- **V2(9000, `pnl_server.py`)는 DEPRECATED** — 건드리지 말 것(crypto 로직 이중구현 함정). 권위=V3 9101.
+- **V2(9000, `pnl_server.py`)는 DEPRECATED** — 건드리지 말 것(crypto 로직 이중구현 함정). crypto 전용 UI 권위=**9102**(`dashboard/`).
 - **observe_panel(생각과정) 데이터 소스 = `data/entry_decisions.jsonl`**(최신 스캔 후보). 실제 발사는
   `data/state/scenario_queue.json`(시나리오 큐) — 두 스트림이 달라 "헤더 신호 ≠ 보유 포지션"으로 보일 수 있음.
   재연결 작업 = SYSTEM_REBUILD_EXECUTION_PLAN.md Phase 1.9/4. ([[project_scenario_queue_audit]])
