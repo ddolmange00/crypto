@@ -43,7 +43,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | Telegram 알림·조회 관제 | ⬜ | Phase 4 대기. 주문·kill 해제 권한 없이 구축 예정 | [제품 Phase 4](../PHASE.md#3-전체-승격-순서) |
 | V3 cutover와 V2 정리 | 🔒 | Phase 5 및 대표님 명시 승인 전 금지 | [cutover 조건](../PHASE.md#6-phase-35-제품-표면과-cutover) |
 | 계획·설계 파일을 `PHASE → V3 PLAN → layer plan`으로 통합 | ✅ | 중복·완료·superseded 51개 제거, 지침·bootstrap·검증 도구 정렬 | [통합 결과](../pipeline/results/session_20260719_1556_planning_ssot_consolidation.md) |
-| 개편된 지침·phase·설계·flow 문서 무결 점검·보완 | ✅ | 본체 무결 확인. wrapper 잔존 참조 11건·drift-audit 스캔 공백·AGENTS 팀표 v2 불일치 등 보완 적용, drift audit PASS. 라이브 cron 소스 교정 1건은 🔒 승인 대기 | [점검 결과](../pipeline/results/session_20260719_docstack_overhaul_audit.md) |
+| 개편된 지침·phase·설계·flow 문서 무결 점검·보완 | ✅ | 본체 무결 확인. wrapper 잔존 참조 11건·drift-audit 스캔 공백·AGENTS 팀표 v2 불일치 등 보완 적용, drift audit PASS. 개편+보완 커밋 `90858b4`(대표님 승인) · 라이브 cron(crypto-daily-retro) 소스도 승인받아 PHASE/CHECKLIST/PLAN 체계로 교체 완료 | [점검 결과](../pipeline/results/session_20260719_docstack_overhaul_audit.md) |
 | 대표님 지시 수행 여부를 한 장에서 확인 | ✅ | 이 체크리스트 생성, 각 항목에 상세·증거 링크 연결 | 이 파일 |
 
 ## 지금 남은 실행 순서
