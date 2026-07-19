@@ -203,14 +203,14 @@ def test_corrupt_record_evicted(monkeypatch, tmp_path):
     assert json.loads((tmp_path / "scenario_queue.json").read_text()) == []   # evict
 
 
-def test_single_leg_when_no_enter2(monkeypatch, tmp_path):
-    # enter2=None → ENTER_1 다음 pass 에서 바로 MANAGE(single-leg)
+def test_enqueue_synthesizes_enter2_when_missing(monkeypatch, tmp_path):
+    """enter2=None 으로 넣어도 enqueue 가 scale_in enter2 합성 (single 폐기)."""
     _patch(monkeypatch, tmp_path)
-    sq.enqueue_scenario(_scn(enter2=None))
-    sq.evaluate_scenario_pass(_mark(100.5))   # APPROACH
-    sq.evaluate_scenario_pass(_mark(99.0))    # ENTER_1
-    t = sq.evaluate_scenario_pass(_mark(98.0))
-    assert t[0]["to"] == MANAGE
+    rec = sq.enqueue_scenario(_scn(enter2=None))
+    assert rec is not None
+    assert rec.leg_policy == "scale_in"
+    assert rec.enter2 is not None
+    assert rec.structural_sl < rec.enter2 < rec.enter1
 
 
 # ── ABORT ─────────────────────────────────────────────────────────────────────

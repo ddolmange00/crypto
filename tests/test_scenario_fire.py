@@ -27,11 +27,13 @@ def test_long_signal_built():
     assert sig.stop_loss == 100.0 and sig.take_profit_1 == 110.0
     assert sig.take_profit_2 == 114.0                          # enter1(102) 앵커 — carry 직접 소비
     assert sig.stop_loss < sig.entry_price < sig.take_profit_1 <= sig.take_profit_2   # 좌표 불변식
-    assert sig.engine_name == "ZoneScenario"       # source 분리(원 엔진은 reason/entry_factors)
-    assert "Breakdown" in sig.reason               # 원 엔진 추적 가능
+    # 2026-07-16: zone funnel 폐기 — fire 라벨=원엔진(학습 귀속 정직)
+    assert sig.engine_name == "Breakdown"
+    assert "Breakdown" in sig.reason
     assert any("Breakdown" in f for f in sig.entry_factors)
-    assert sig.source_engine == "Breakdown"        # Phase 1-2: regime 게이트가 원엔진 polarity 판정
-    assert sig.decision_id == "d1" and sig.sl_basis == "zone_scenario"
+    assert sig.source_engine == "Breakdown"
+    assert sig.decision_id == "d1"
+    assert sig.sl_basis == "scenario_structural"  # own_level 타입 없을 때 구조 SL
     assert sig.entry_plan is not None
     assert sig.entry_plan.signal.symbol == sig.symbol
     assert sig.entry_plan.entry_price == sig.entry_price

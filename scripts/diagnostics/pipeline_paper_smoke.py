@@ -119,9 +119,12 @@ def run_smoke() -> Dict[str, Any]:
             # fire signal adapter (no order)
             rec2 = {**rec, "state": ENTER_1, "scenario_id": "smoke1", "decision_id": "dsmoke"}
             sig = build_scenario_signal(rec2, "leg1", 100.0)
+            # 2026-07-16: zone funnel 폐기 — sl_basis 라벨 "zone_scenario" →
+            # own_level / scenario_structural (fire.py:305). scenario_type="" 인 이
+            # 스모크 rec 은 "scenario_structural" 로 스탬프된다.
             checks.append(_check(
                 "fire_signal",
-                sig is not None and getattr(sig, "sl_basis", "") == "zone_scenario",
+                sig is not None and getattr(sig, "sl_basis", "") == "scenario_structural",
                 f"sig={sig is not None} sl_basis={getattr(sig, 'sl_basis', None)}",
             ))
             # manage inherit

@@ -141,17 +141,25 @@ def test_b3_calibration_file_overrides_max_risk(tmp_path, monkeypatch):
 
 
 def test_b4_leg_policy_resolve():
+    """single 폐기(2026-07-15): tight/deep·enter2 유무와 무관 scale_in. explicit single 도 scale_in 정규화."""
     from trade.strategy.scenario.policy import (
         scenario_resolve_leg_policy, scenario_allows_leg2, scenario_leg2_window_min,
+        scenario_synthesize_enter2,
     )
-    assert scenario_resolve_leg_policy(sl_mode="tight", enter2=95.0) == "single"
+    assert scenario_resolve_leg_policy(sl_mode="tight", enter2=95.0) == "scale_in"
     assert scenario_resolve_leg_policy(sl_mode="deep", enter2=95.0) == "scale_in"
-    assert scenario_resolve_leg_policy(sl_mode="deep", enter2=None) == "single"
-    assert scenario_allows_leg2(leg_policy="single", enter2=95.0) is False
+    assert scenario_resolve_leg_policy(sl_mode="deep", enter2=None) == "scale_in"
+    assert scenario_resolve_leg_policy(sl_mode="tight", enter2=None, explicit="single") == "scale_in"
+    assert scenario_allows_leg2(leg_policy="single", enter2=95.0) is False  # 잔존 레코드 호환
     assert scenario_allows_leg2(leg_policy="scale_in", enter2=95.0) is True
     assert scenario_allows_leg2(leg_policy="scale_in", enter2=None) is False
     assert scenario_leg2_window_min("swing") == 720.0
     assert scenario_leg2_window_min("scalp") == 30.0
+    # 합성: long enter1=100 sl=97 → enter2 사이
+    e2 = scenario_synthesize_enter2(100.0, 97.0, "long")
+    assert e2 is not None and 97.0 < e2 < 100.0
+    e2s = scenario_synthesize_enter2(100.0, 103.0, "short")
+    assert e2s is not None and 100.0 < e2s < 103.0
 
 
 def test_b5_observe_family_helpers():

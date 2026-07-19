@@ -43,6 +43,7 @@ from trade.execute.entry_pipeline import (
 )
 from trade.execute.maker_entry import maker_entry_enabled  # IMP-223B Slice2
 from trade.risk.duplicate_position_guard import (
+    is_intentional_scale_in_add,
     is_duplicate_entry,
     is_duplicate_guard_enabled,
 )
@@ -707,7 +708,10 @@ class Executor:
             from trade.execute.ladder_plan import build_ladder_plan, is_ladder_eligible
             # 자격 = trade_style(day/swing) 기준(2026-07-07). observe 는 style 확정(아래 resolve) 전이라
             # signal.trade_style 속성 직접 사용(normalize 가 enum/str/None 흡수 — 관측 non-behavioral).
-            if is_ladder_eligible(getattr(signal, "trade_style", None)):
+            if is_ladder_eligible(
+                getattr(signal, "trade_style", None),
+                leg_policy=getattr(signal, "leg_policy", None),
+            ):
                 # IMP-324: leg2 구조지지선(피보/스윙) 계산용 1h 캔들 전달.
                 _lp_candles = (
                     tuple(getattr(snapshot, "candles_1h", ()) or ())
@@ -804,9 +808,10 @@ class Executor:
         # 4. 포지션 사이징 (leverage 비례 notional cap)
         # E6 (2026-07-12): 11-factor 곱 폐기 → 단일 Kelly. size_mult = size_pct/EFF(per-trade base
         # 대비 배수). _position_size·ladder 가 공유 소비 → risk_budget=equity·min(size_pct,EFF)·sym.
+        _sizing_trace: dict = {}   # fire-time EV/p_win/Kelly 관측(대시보드 EV 패널, 발주 후 fail-soft 영속)
         size_mult = self._compute_size_mult(
             signal, context, snapshot, seq_size_mult, lves_size_mult,
-            fee_size_mult=fee_size_mult,
+            fee_size_mult=fee_size_mult, trace_out=_sizing_trace,
         )
 
         quantity = self._position_size(
@@ -837,9 +842,25 @@ class Executor:
             from trade.execute.paper_broker import is_paper_resting_sim_enabled
             _venue_ok = _mode == "binance_virtual" or (
                 _mode == "paper" and is_paper_resting_sim_enabled())
+            # OWNER: ENTER_2(scale-in 2차) 는 이미 포지션 있음 — full ladder(leg1+leg2 신규) 금지
+            # (라이브: SOL leg2 market + ladder 이중 체결 사고 2026-07-16)
+            _is_leg2_sig = False
+            try:
+                _sc_l2 = getattr(signal, "setup_conditions", None)
+                if isinstance(_sc_l2, dict) and float(_sc_l2.get("is_leg2") or 0) >= 1.0:
+                    _is_leg2_sig = True
+                reason_l = str(getattr(signal, "reason", "") or "").lower()
+                if "leg2" in reason_l:
+                    _is_leg2_sig = True
+            except Exception:  # noqa: BLE001
+                _is_leg2_sig = False
             if (
-                is_ladder_execute_enabled()
-                and is_ladder_eligible(style)  # 자격 = 확정 trade_style(day/swing) 기준(2026-07-07)
+                (not _is_leg2_sig)
+                and is_ladder_execute_enabled()
+                and is_ladder_eligible(
+                    style,
+                    leg_policy=getattr(signal, "leg_policy", None),
+                )  # OWNER: scale_in 또는 day/swing
                 and _venue_ok
                 and self._trade_logger is not None
             ):
@@ -863,6 +884,16 @@ class Executor:
                         risk_budget_cap=self._per_trade_risk_cap(context.equity, signal.symbol),
                     )
                     if _lp_x.eligible and len(_lp_x.legs) == 2 and _lp_x.legs[0].qty > 0:
+                        # 2026-07-16: leg1+leg2 합산 abs notional 공동 예약 — leg1 이 cap 을 독식하면
+                        # leg2 가 잔량 수 qty 로 붕괴(실측 XRP leg2≈3.7 vs plan≈3268).
+                        from trade.execute.ladder_plan import scale_ladder_plan_to_abs_notional
+                        _eq_abs = float(getattr(context, "equity", 0.0) or 0.0)
+                        _abs_pct = float(
+                            getattr(self._settings, "max_abs_notional_pct", 0.0) or 0.0
+                        )
+                        _lp_x = scale_ladder_plan_to_abs_notional(
+                            _lp_x, equity=_eq_abs, max_abs_notional_pct=_abs_pct,
+                        )
                         _ladder_exec = _lp_x
                         # W2-S9(S1): leg1 도 단일주문 _position_size qty(총증거금 예산 clamp[:2482] 반영)와
                         # min — legs[0].qty 통째 덮어쓰기가 margin budget 을 우회하던 비대칭 봉합(per-trade
@@ -950,6 +981,7 @@ class Executor:
             # 생성자에서 직접 carry. 미태깅 signal = ""(broker getattr 폴백과 거동 동일).
             strategy_id=getattr(signal, "strategy_id", "") or "",
             fire_mode=getattr(signal, "fire_mode", "") or "",
+            scenario_id=getattr(signal, "scenario_id", "") or "",
             # E(승격 타점 게이트, 2026-07-09): 진입 시점 analysis_score carry → broker Position.entry_score.
             # check_promotion 이 소비("타점 좋으면"). strategy_id carry 선례 동일 패턴.
             entry_score=int(getattr(signal, "analysis_score", 0) or 0),
@@ -1025,11 +1057,39 @@ class Executor:
             signal, result, snapshot, request, lev_decision, seq_mode, seq_size_mult,
             entry_live_mark=entry_live_mark)
 
+        # ── 진입 발주 EV/p_win/Kelly 사이징 관측 영속 (대시보드 EV 패널 소스, 2026-07-19) ──
+        # fire-time transient(_compute_size_mult 이 trace_out 으로 채운 rr·p̂·kelly_pct·size_mult·ev)를
+        # 체결 확정 진입 1건마다 fail-soft append. 순수 관측 — record_entry_sizing 은 예외를 전파하지
+        # 않으므로 사이징/발주 제어흐름 무영향. 미발화(risk-gate 거부·seq skip)는 위에서 이미 return → 미기록.
+        if _sizing_trace:
+            try:
+                from trade.entry.entry_sizing_trace import record_entry_sizing
+                record_entry_sizing({
+                    "decision_id": getattr(signal, "decision_id", "") or "",
+                    "symbol": signal.symbol,
+                    "side": signal.side,
+                    "engine": getattr(signal, "engine_name", "") or "",
+                    **_sizing_trace,
+                })
+            except Exception:  # noqa: BLE001 — 관측 영속 실패는 진입 무영향
+                pass
+
         # ⭐ IMP-284 ③-C Slice6 — leg1 체결 완료 → leg2 post-only LIMIT 발주.
         # 실패는 leg1 유지(degraded, 롤백 금지). leg2 fill 은 executor 가 직접 merge 안 함(lifecycle 위임).
         if _ladder_exec is not None and result.fill is not None:
             self._submit_ladder_leg2(
                 _ladder_exec, signal, result, trade_log_id, lev_decision.leverage, context)
+        elif result.fill is not None:
+            # OWNER A3 residual: scale_in without ladder → enter2 LIMIT residual arm
+            try:
+                self._maybe_submit_residual_scale_in_leg2(
+                    signal, result, trade_log_id, lev_decision.leverage, context,
+                )
+            except Exception as _res_exc:  # noqa: BLE001
+                logger.debug(
+                    "[OWNER residual leg2] skip %s: %s",
+                    getattr(signal, "symbol", "?"), _res_exc,
+                )
 
         # ⭐ IMP-223B Slice3 — maker shadow(측정 전용, submit=0).
         # R2-B (2026-06-13): 부수효과 → _log_maker_shadow 추출(거래소 미접촉, JSONL only, 동작 보존).
@@ -1272,6 +1332,108 @@ class Executor:
         except Exception as exc:  # noqa: BLE001
             logger.debug("blocked shadow opportunity log failed %s: %s", signal.symbol, exc)
 
+
+    def _maybe_submit_residual_scale_in_leg2(
+        self, signal, leg1_result, trade_log_id, leverage, context,
+    ) -> None:
+        """OWNER A3: ladder 미실행 전량 leg1 후, scale_in enter2 지정가 잔여 arm.
+
+        leg1 이 이미 풀 사이즈면 total risk 가 늘어날 수 있음 → leg2 qty 를
+        leg1 의 w2/w1 분율로 제한하고 abs-notional/risk remaining 으로 cap.
+        실패=leg1 유지(degraded-safe).
+        """
+        # leg2 신호는 residual 대상 아님(ENTER_2 가 이미 2차)
+        try:
+            _sc = getattr(signal, "setup_conditions", None)
+            if isinstance(_sc, dict) and float(_sc.get("is_leg2") or 0) >= 1.0:
+                return
+            if "leg2" in str(getattr(signal, "reason", "") or "").lower():
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        from trade.execute.ladder_plan import (
+            LadderPlan, LadderLeg, is_ladder_enabled, is_ladder_execute_enabled,
+        )
+        if not (is_ladder_enabled() and is_ladder_execute_enabled()):
+            return
+        lp = str(getattr(signal, "leg_policy", "") or "").strip().lower().replace("-", "_")
+        if lp not in ("scale_in", "ladder", "two_leg", "2leg"):
+            # 레거시 큐 라벨(구 ZoneScenario) · 신 ScenarioFire 폴백만 예외 허용
+            _eng = str(getattr(signal, "engine_name", "") or "")
+            if _eng not in ("ZoneScenario", "ScenarioFire"):
+                return
+        sc = getattr(signal, "setup_conditions", None)
+        e2 = None
+        if isinstance(sc, dict):
+            e2 = sc.get("enter2") or sc.get("leg2_price")
+        if e2 is None:
+            return
+        try:
+            e2f = float(e2)
+            sl = float(getattr(signal, "stop_loss", 0) or 0)
+            side = str(getattr(signal, "side", "") or "").lower()
+        except (TypeError, ValueError):
+            return
+        if e2f <= 0 or sl <= 0:
+            return
+        # 방향 정합: 롱 enter2 < entry · 숏 enter2 > entry
+        try:
+            entry = float(getattr(leg1_result.fill, "price", 0) or getattr(signal, "entry_price", 0) or 0)
+            l1_qty = float(getattr(leg1_result.fill, "quantity", 0) or 0)
+        except (TypeError, ValueError, AttributeError):
+            return
+        if entry <= 0 or l1_qty <= 0:
+            return
+        if side in ("long", "buy") and not (sl < e2f < entry):
+            # 이미 더 깊게 체결됐으면 residual 불필요
+            return
+        if side in ("short", "sell") and not (entry < e2f < sl):
+            return
+        # 이미 working maker 있으면 스킵
+        try:
+            from trade.execute.maker_order_registry import get_maker_working_order_registry
+            if get_maker_working_order_registry().has_blocking_entry(signal.symbol, fail_closed=False):
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        w1, w2 = 0.6, 0.4
+        try:
+            from trade.execute.blended_avg_rr_gate import STATIC_BLENDED_LEG_WEIGHTS as _bw
+            w1, w2 = float(_bw[0]), float(_bw[1])
+        except Exception:  # noqa: BLE001
+            pass
+        risk1 = l1_qty * abs(entry - sl)
+        risk_u2 = abs(e2f - sl)
+        if risk_u2 <= 0 or risk1 <= 0:
+            return
+        # 의도: 원래 총 1R 의 w2 몫. leg1 이 풀 사이즈여도 residual 은 w2/w1 * leg1 로 제한
+        leg2_qty = l1_qty * (w2 / max(w1, 1e-9))
+        # remaining risk budget = risk1 * (w2/w1)  (leg1 을 w1 몫으로 가정한 상대)
+        remaining = risk1 * (w2 / max(w1, 1e-9))
+        leg2_qty = min(leg2_qty, remaining / risk_u2)
+        if leg2_qty <= 0:
+            return
+        plan = LadderPlan(
+            eligible=True,
+            reason="residual_scale_in",
+            engine=str(getattr(signal, "engine_name", "") or ""),
+            side=side if side in ("long", "short") else ("long" if side == "buy" else "short"),
+            structural_sl=sl,
+            legs=(
+                LadderLeg("leg1", entry, l1_qty, w1, risk1),
+                LadderLeg("leg2", e2f, leg2_qty, w2, leg2_qty * risk_u2),
+            ),
+            total_qty=l1_qty + leg2_qty,
+            total_risk=risk1 + leg2_qty * risk_u2,
+            budget=risk1 + remaining,
+            leg2_placement=None,
+        )
+        logger.info(
+            "[OWNER residual leg2] %s arm LIMIT @ %.6f qty=%.8f (leg1 was full-path)",
+            signal.symbol, e2f, leg2_qty,
+        )
+        self._submit_ladder_leg2(plan, signal, leg1_result, trade_log_id, leverage, context)
+
     def _submit_ladder_leg2(
         self, plan, signal, leg1_result, trade_log_id, leverage, context,
     ) -> None:
@@ -1330,11 +1492,15 @@ class Executor:
             # Codex: clip equity 를 final gate 와 동일 SSOT(broker.cash_balance)로 — context.equity
             # (scan 시점)는 leg1 수수료 차감 전이라 gate(broker.cash_balance)와 어긋나 clip 이 빗나감.
             # p_qty 는 위에서 broker position(guard) 으로 읽어 gate 의 broker.positions 와 동일 기준.
+            # equity SSOT for abs clip: risk gate 와 동일 계열(cash_balance 우선, 0 이면 context).
+            # 2026-07-16: plan 단계에서 abs joint scale 을 이미 적용했으면 leg2 몫이 살아 있어야 함.
+            # 여기 clip 은 최종 안전망(축소만) — leg1 독식 잔량(수 qty) 고아는 아래에서 스킵.
             _eq = float(getattr(self._broker, "cash_balance", 0.0) or 0.0)
             if _eq <= 0:
                 _eq = float(getattr(context, "equity", 0.0) or 0.0)
             _mk2 = float(leg2.entry_price)
             _lev = max(1, int(leverage))
+            _leg2_qty_pre_cap = float(leg2_qty)
             if _eq > 0 and _mk2 > 0:
                 _ord_pct = float(getattr(self._settings, "max_order_notional_pct", 0.0) or 0.0)
                 if _ord_pct > 0:
@@ -1348,6 +1514,19 @@ class Executor:
                     leg2_qty = min(leg2_qty, _eq * _sgl_pct * _lev / _mk2)
             if leg2_qty <= 0:
                 logger.info("[IMP-284] leg2 skip %s: notional cap 으로 잔여 0", signal.symbol)
+                return
+            # 잔량 고아 차단: abs/order cap 이 plan 의 <5% 로 깎이면 의미 없는 2차(실측 XRP 3.7) —
+            # 체결돼도 평단·리스크 기여 0 → skip(로그). joint scale 정상 시 이 분기 미진입.
+            if (
+                _leg2_qty_pre_cap > 0
+                and p_qty > 0
+                and leg2_qty < min(_leg2_qty_pre_cap, p_qty) * 0.05
+            ):
+                logger.warning(
+                    "[IMP-284] leg2 skip %s: abs residual crumb qty=%.6f (plan=%.6f leg1=%.6f) "
+                    "— leg1 이 notional cap 독식한 잔량 고아",
+                    signal.symbol, leg2_qty, _leg2_qty_pre_cap, p_qty,
+                )
                 return
 
             # 거래소 필터 정규화(lot/minQty/minNotional). minNotional 위해 qty 올리지 않음(skip).
@@ -1656,20 +1835,38 @@ class Executor:
                 positions = None
             dup, dup_reason = is_duplicate_entry(signal.symbol, positions)
             if dup:
-                if self._journal is not None:
-                    try:
-                        self._journal.append_event(
-                            "duplicate_blocked",
-                            {"symbol": signal.symbol, "reason": dup_reason},
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                return ExecutionReport(
-                    status="blocked",
-                    symbol=signal.symbol,
-                    reason=f"duplicate_position: {dup_reason}",
-                    grade=grade_decision.grade,
-                )
+                # OWNER A3: 시나리오 scale-in leg2(동방향 2차)는 중복이 아니라 계획 평단 개선
+                _ok_add, _add_why = is_intentional_scale_in_add(signal, positions)
+                if _ok_add:
+                    logger.info(
+                        "[duplicate_guard] scale_in leg2 allow %s — %s",
+                        signal.symbol, _add_why,
+                    )
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "scale_in_leg2_allowed",
+                                {"symbol": signal.symbol, "reason": _add_why,
+                                 "dup_would": dup_reason},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                else:
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "duplicate_blocked",
+                                {"symbol": signal.symbol, "reason": dup_reason,
+                                 "scale_in_reject": _add_why},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return ExecutionReport(
+                        status="blocked",
+                        symbol=signal.symbol,
+                        reason=f"duplicate_position: {dup_reason}",
+                        grade=grade_decision.grade,
+                    )
 
         # IMP-223B: maker working-order 중복 차단(fail-CLOSED). ladder leg2 도 같은 registry 사용.
         _maker_guard_active = maker_entry_enabled()
@@ -1906,7 +2103,9 @@ class Executor:
             from trade.levels.stops import (
                 apply_structural_stop, is_structural_stop_enabled,
             )
-            _is_zone_entry = str(getattr(signal, "sl_basis", "") or "") == "zone_scenario"
+            # 라벨 SSOT(2026-07-19): scenario fire 는 own_level/scenario_structural 방출(구 "zone_scenario").
+            from trade.strategy.scenario.types import SCENARIO_SL_BASIS
+            _is_zone_entry = str(getattr(signal, "sl_basis", "") or "") in SCENARIO_SL_BASIS
             if is_structural_stop_enabled() and not _is_zone_entry:
                 _ss_candles = (
                     tuple(getattr(snapshot, "candles_15m", ()) or ())
@@ -2185,6 +2384,7 @@ class Executor:
         self, signal, context, snapshot,
         seq_size_mult: float, lves_size_mult: float,
         fee_size_mult: float = 1.0,
+        *, trace_out: Optional[dict] = None,
     ) -> float:
         """단일 Kelly 사이즈 배수 (E6, 2026-07-12 — 11-factor 곱 폐기, 백서 04 §2-3③).
 
@@ -2269,9 +2469,45 @@ class Executor:
         except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
             trend_phase_factor = 1.0
 
+        # CPI/NFP 발표 창 사이즈 축소 (session CAUTIOUS · 진입 차단 아님 — 대표님 2026-07-15).
+        session_event_factor = 1.0
+        try:
+            from trade.observe.analysis.session_risk_schedule import get_session_context
+            _sx = get_session_context(resolve_events=True)
+            _sm = float(getattr(_sx, "size_multiplier", 1.0) or 1.0)
+            if isfinite(_sm) and 0.0 < _sm <= 1.0:
+                session_event_factor = _sm
+                if session_event_factor != 1.0 and self._journal is not None:
+                    try:
+                        self._journal.append_event("session_event_size", {
+                            "symbol": getattr(signal, "symbol", None),
+                            "session": getattr(_sx, "session", None),
+                            "factor": session_event_factor,
+                            "reason": getattr(_sx, "reason", "")[:120],
+                        })
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001
+            session_event_factor = 1.0
+
+        # event_calendar BLS 창 reduce (session 과 이중 안전 — 더 작은 쪽 min)
+        event_cal_factor = 1.0
+        try:
+            from trade.observe.event_calendar import entry_size_multiplier as _ev_sm
+            event_cal_factor, _ev = _ev_sm()
+            if event_cal_factor is None or not isfinite(float(event_cal_factor)):
+                event_cal_factor = 1.0
+            else:
+                event_cal_factor = float(event_cal_factor)
+            # boost(>1) 는 기존 vol-catch — reduce_min 에 넣으면 무시되므로 별도 처리
+        except Exception:  # noqa: BLE001
+            event_cal_factor = 1.0
+
         reduce_min = min(
             1.0, damper_factor, vol_target_factor, style_regime_factor, trend_phase_factor,
             float(lves_size_mult), float(seq_size_mult), float(fee_size_mult or 1.0),
+            session_event_factor,
+            event_cal_factor if event_cal_factor <= 1.0 else 1.0,
         )
 
         # W2-S5(레버 #2): ρ̂-shrinkage 다엔진 합의 배수(0.7~1.5 재클램프). frac 채널 보존(breadth).
@@ -2334,6 +2570,8 @@ class Executor:
         # 전부 지워짐(3연패 damper·SEQ 보수·scout 탐사캡 침묵 무력화 = 구 곱셈 대비 리스크 계약 위반).
         # 후곱 = 축소축 항상 실효 + Kelly 상방은 cap 지배(기존 확정) + consensus>1 은 축소 상쇄만
         # 가능(_position_size min(·,EFF) 재클램프로 EFF 초과 불가) — 구 시스템 실효 거동과 수렴.
+        # fire-time 사이징 관측 캡처(trace_out ≠ None 일 때만 채움 — 순수 관측, size_mult 무영향).
+        _tr_rr = _tr_p_hat = _tr_kelly_pct = None
         if is_kelly_enabled():
             from trade.entry.entry_quality_score import compute_rr
             from trade.entry.win_prior import resolve_entry_p_win
@@ -2357,12 +2595,30 @@ class Executor:
                 )
                 _kelly_pct = min(max(base_fraction * kelly_fraction_from_rr(rr, p_hat), 0.0), cap)
                 kelly_bounded = min(_kelly_pct / _eff, 1.0)   # Kelly 예산(엣지 비례) — EFF 상한
+                _tr_rr, _tr_p_hat, _tr_kelly_pct = rr, p_hat, _kelly_pct  # 관측 캡처(무영향)
         else:
             # Kelly OFF 백오프(operator knob CRYPTO_KELLY_ENABLED=0) → flat per-trade(EFF).
             kelly_bounded = 1.0
 
-        size_mult = kelly_bounded * reduce_min * consensus_factor * scout_mult
-        return max(size_mult, 0.0)                       # per-trade base 대비 배수(_position_size·ladder 공유)
+        size_mult = max(kelly_bounded * reduce_min * consensus_factor * scout_mult, 0.0)
+        # ── fire-time 사이징 관측 trace(순수 관측 — 위 size_mult 계산·발주 무영향, fail-soft) ──
+        # trace_out(호출부 frame-local dict) 이 전달됐고 full Kelly 경로(rr>0·p̂ 산출)가 돌았을 때만
+        # 채운다. ev = 시스템 자체 정의 entry_ev(rr,p̂)(cost_r=0 basis = kelly_fraction_from_rr 분자와 동일축).
+        if trace_out is not None:
+            try:
+                if _tr_rr is not None:
+                    from trade.entry.entry_quality_score import entry_ev
+                    _ev = entry_ev(_tr_rr, _tr_p_hat)
+                    trace_out.update({
+                        "rr": round(float(_tr_rr), 6),
+                        "p_hat": round(float(_tr_p_hat), 6),
+                        "kelly_pct": round(float(_tr_kelly_pct), 6),
+                        "size_mult": round(float(size_mult), 6),
+                        "ev": (round(float(_ev), 6) if _ev is not None else None),
+                    })
+            except Exception:  # noqa: BLE001 — trace 실패는 사이징/발주 무영향
+                pass
+        return size_mult                                 # per-trade base 대비 배수(_position_size·ladder 공유)
 
     def _symbol_risk_mult(self, symbol: str) -> float:
         """R4-5: 심볼별 risk multiplier (RiskEngine validation[risk_engine:551/617]과 동일 lookup).

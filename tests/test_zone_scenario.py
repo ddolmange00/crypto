@@ -174,14 +174,19 @@ def test_s2_enqueue_room_gate_rejects_insufficient(monkeypatch):
     assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None  # room 게이트 거부
 
 
-def test_single_leg_no_deeper_zone(monkeypatch):
+def test_no_deeper_zone_still_scale_in_enter2(monkeypatch):
+    """깊은 zone 없어도 single 강등 금지 — enter2 fraction 합성 + scale_in."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 98, 100, mark, 3), _gz("1h", 109, 111, mark, 2),
     ])
     _patch(monkeypatch, sm)
     scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
-    assert scn.enter2 is None and scn.structural_sl == 98.0 - 0.5
+    assert scn is not None
+    assert scn.structural_sl == 98.0 - 0.5
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.structural_sl < scn.enter2 < scn.enter1
 
 
 # ── B2 신규 가드: straddle / born_pct / TF-correct ATR ───────────────────────
@@ -274,8 +279,8 @@ def test_density_maps_family_density(monkeypatch):
 
 
 # ── min SL 거리 가드 (parity 보존) ──────────────────────────────────────────
-def test_enter2_glued_to_sl_drops_to_single_leg(monkeypatch):
-    """깊은 leg(enter2)가 SL 에 sub-floor 로 붙으면 enter2=None(단일-leg)."""
+def test_enter2_glued_to_sl_resynthesizes_not_single(monkeypatch):
+    """깊은 leg 가 SL glue 붙어도 single 강등 금지 — fraction 재합성으로 enter2 유지."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 0.01}, [
         _gz("1h", 98, 100, mark, 3),
@@ -285,8 +290,10 @@ def test_enter2_glued_to_sl_drops_to_single_leg(monkeypatch):
     _patch(monkeypatch, sm)
     scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
     assert scn is not None
-    # enter2(94.1) − SL(94.0−0.0025) ≈ 0.10 < 0.35(=0.0035×100) → enter2 drop
-    assert scn.enter2 is None and scn.enter1 == 100.0
+    assert scn.enter1 == 100.0
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert abs(float(scn.enter2) - float(scn.structural_sl)) >= 0.35 * 0.99  # glue floor 이상
 
 
 def test_b_sw_swing_enter2_kept_when_above_base_glue_floor(monkeypatch):
@@ -326,7 +333,7 @@ def test_enter1_glued_to_sl_rejects(monkeypatch):
     assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
 
 
-def test_short_enter2_glued_drops_to_single_leg(monkeypatch):
+def test_short_enter2_glued_resynthesizes_not_single(monkeypatch):
     mark = 95.0
     sm = _srmap(mark, {"1h": 0.01}, [
         _gz("1h", 100, 102, mark, 3),
@@ -336,7 +343,10 @@ def test_short_enter2_glued_drops_to_single_leg(monkeypatch):
     _patch(monkeypatch, sm)
     scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
     assert scn is not None
-    assert scn.enter2 is None and scn.enter1 == 100.0
+    assert scn.enter1 == 100.0
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.enter1 < scn.enter2 < scn.structural_sl
 
 
 # ── None 케이스 (좌표 무효 / 스타일 미상 / no-opposite / bad side) ──────────────
@@ -510,7 +520,10 @@ def test_refresh_long_no_false_skip_price_in_lower_band(monkeypatch):
 
 
 def test_refresh_long_tp_room_blocked(monkeypatch):
-    """stale 낙관 TP: 현재가↔frozen_tp 사이 새 저항 형성 → tp_room_blocked skip."""
+    """stale 낙관 TP: 안쪽 새 저항 — 재앵커 RR 이 deep −EV 면 frozen 유지(OWNER B3 2026-07-15).
+
+    구거동: updates tp=102. 신거동: RR 0.27 deep −EV → reanchor 거부(fire_block 루프 방지).
+    """
     mark = 100.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 97, 99, mark, 3),    # 지지(nearest_support 존재 — free-fall 아님)
@@ -519,15 +532,13 @@ def test_refresh_long_tp_room_blocked(monkeypatch):
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
     _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
-    # 2026-06-21 재앵커: binary block 폐기 → 신규구조(min overhead=102)로 TP 정정(updates, skip 아님). RR=build_thesis D2.
-    assert _r is None and _u is not None and _u["tp"] == 102.0
-    # W2-S7(H-7·I-16): tp2 도 재앵커 tp(102) 기준 enter1(100) 앵커 재계산 = 102 + 0.5×(102−100) = 103.0(stale 차단).
-    assert _u["tp2"] == 102.0 + 0.5 * (102.0 - 100.0)
+    # OWNER B3: 재앵커가 도면을 죽이면 rejected 플래그(frozen TP 유지 힌트)
+    assert _r is None and _u is not None and _u.get("reanchor_rejected") is True
+    assert _u.get("rejected_tp") == 102.0
 
 
 def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
-    """⭐Codex 2차 회귀 핀: 가격이 진입 straddle 밴드 안이어도, 그 *위* frozen_tp 안쪽 새 저항을
-    검출(straddle self 가 nearest_resistance 를 가려 false-negative 나던 것 교정)."""
+    """straddle 안에서도 안쪽 저항 검출 — deep −EV 재앵커는 rejected 플래그."""
     mark = 99.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 98, 100, mark, 3),   # 진입 straddle(resistance 후보에도 들어감, lo98<99)
@@ -536,8 +547,21 @@ def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
     _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
-    # 2026-06-21 재앵커: binary block 폐기 → 신규구조(min overhead=102)로 TP 정정(updates, skip 아님). RR=build_thesis D2.
-    assert _r is None and _u is not None and _u["tp"] == 102.0
+    assert _r is None and _u is not None and _u.get("reanchor_rejected") is True
+
+
+def test_refresh_long_tp_reanchor_when_rr_ok(monkeypatch):
+    """재앵커 후에도 RR 이 살면 updates 적용(건강한 재앵커 보존)."""
+    mark = 100.0
+    # tight SL → small risk so tp=105 still RR>1
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 97, 99, mark, 3),
+        _gz("1h", 105, 106, mark, 2),  # reanchor target
+        _gz("1h", 120, 122, mark, 2),
+    ])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    _u, _r = zs.refresh_fire_coords(_rec(sl=98.0, tp=120.0), mark, _snap(mark))
+    assert _r is None and _u is not None and _u["tp"] == 105.0
 
 
 def test_refresh_empty_by_tf_frozen_proceed(monkeypatch):
@@ -575,7 +599,7 @@ def test_refresh_short_free_fall_no_resistance(monkeypatch):
 
 
 def test_refresh_short_tp_room_blocked(monkeypatch):
-    """short stale TP: frozen_tp↔현재가 사이 새 지지 → tp_room_blocked."""
+    """short stale TP: 안쪽 새 지지 — deep −EV 재앵커면 frozen 유지(OWNER B3)."""
     mark = 100.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 101, 103, mark, 3),  # 저항(nearest_resistance 존재)
@@ -584,10 +608,8 @@ def test_refresh_short_tp_room_blocked(monkeypatch):
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
     _u, _r = zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark))
-    # 2026-06-21 재앵커: 신규구조(max underfoot=98)로 TP 정정(updates, skip 아님)
-    assert _r is None and _u is not None and _u["tp"] == 98.0
-    # W2-S7(H-7·I-16) 미러: tp2 = 98 − 0.5×(enter1(100) − 98) = 97.0 (재앵커 tp 기준 stale 차단).
-    assert _u["tp2"] == 98.0 - 0.5 * (100.0 - 98.0)
+    assert _r is None and _u is not None and _u.get("reanchor_rejected") is True
+    assert _u.get("rejected_tp") == 98.0
 
 
 def test_refresh_srmap_none_frozen_proceed(monkeypatch):
@@ -703,8 +725,7 @@ def test_refresh_enter1_corrupt_frozen_proceed(monkeypatch):
 
 # ── step4 S1: #4 Resistance Breakout Retest Long (라우팅 + tight SL) ──────────────
 def test_breakout_retest_long_tight_sl(monkeypatch):
-    """⭐S1 #4: BREAKOUT 엔진 long → breakout-retest = MR 기하 + **tight SL**(broken zone 바로 아래) +
-    single-leg. MR(deep SL)이면 RR<1 reject 되던 셋업이 tight SL 로 통과(검증=STEP4 S1 정정)."""
+    """⭐S1 #4: BREAKOUT 엔진 long → breakout-retest = MR 기하 + **tight SL** + scale_in enter2."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 100, 103, mark, 3),   # former resistance(돌파됨) → nearest_support(=retest level)
@@ -719,7 +740,9 @@ def test_breakout_retest_long_tight_sl(monkeypatch):
     assert scn.scenario_type == "breakout_retest_long"
     assert scn.enter1 == 103.0                # target.hi (retest level)
     assert scn.structural_sl == 100.0 - 0.5   # tight noise buffer
-    assert scn.enter2 is None                 # single-leg(평단추가 금지)
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.structural_sl < scn.enter2 < scn.enter1
     assert scn.tp == 108.0                    # overhead
     assert scn.structural_sl < scn.enter1 < scn.tp
 
@@ -737,15 +760,17 @@ def test_enqueue_ev_gate_uses_setup_p_win(monkeypatch):
         _gz("1h", 108, 110, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    # deep prior 0.30 (EV(1.43,0.30)≈−0.27 < −0.20 deep floor) → 차단(None)
-    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.30")
+    # scale_in 평단 RR↑ 이므로 deep 차단 prior 를 더 낮게(0.15). 구 single enter1 RR≈1.43·p=0.30
+    # 기준은 2-leg 이후 무효 → 블렌디드 평단 기준 deep floor 검증.
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.15")
     blocked = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
     assert blocked is None
-    # 얕은 −EV prior 0.40 (EV≈−0.03, −0.20 < EV < 0) → graded 통과(구 이진 차단 폐기)
+    # 중간 prior 0.40 → graded 통과(deep 아님)
     monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
     shallow = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
     assert shallow is not None
-    # prior 0.5 (EV≈+0.22 양수) → 통과
+    assert shallow.leg_policy == "scale_in" and shallow.enter2 is not None
+    # prior 0.5 → 통과
     monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     passed = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
     assert passed is not None
@@ -814,14 +839,16 @@ def test_breakdown_short_tight_sl(monkeypatch):
     assert scn.scenario_type == "support_breakdown_short"
     assert scn.enter1 == 97.0                  # target.lo (retest level)
     assert scn.structural_sl == 100.0 + 0.5    # tight noise buffer
-    assert scn.enter2 is None                  # single-leg
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.enter1 < scn.enter2 < scn.structural_sl
     assert scn.tp == 92.0
     assert scn.tp < scn.enter1 < scn.structural_sl
     assert scn.enter1 > mark                   # born_pct short (retest = 되돌아옴)
 
 
 def test_sweep_reclaim_long_tight_sl(monkeypatch):
-    """S2 #5: sweep 엔진(WyckoffSpring) long → sweep-reclaim = MR retest 기하 + tight SL(swept zone 바로 아래)."""
+    """S2 #5: sweep long → tight SL + scale_in enter2 (single 폐기)."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 100, 103, mark, 3),   # swept-and-held support (retest level)
@@ -834,12 +861,14 @@ def test_sweep_reclaim_long_tight_sl(monkeypatch):
     assert scn.scenario_type == "sweep_reclaim_long"
     assert scn.enter1 == 103.0
     assert scn.structural_sl == 100.0 - 0.5   # tight noise buffer
-    assert scn.enter2 is None                 # single-leg
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.structural_sl < scn.enter2 < scn.enter1
     assert scn.tp == 108.0
 
 
 def test_sweep_reclaim_short_tight_sl(monkeypatch):
-    """S2 #6: sweep 엔진(HTFSwingFailure) short → sweep-reclaim short = MR retest 미러 + tight SL(swept zone 바로 위)."""
+    """S2 #6: sweep short → tight SL + scale_in enter2."""
     mark = 95.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 97, 100, mark, 3),    # swept-and-held resistance (retest level)
@@ -852,13 +881,15 @@ def test_sweep_reclaim_short_tight_sl(monkeypatch):
     assert scn.scenario_type == "sweep_reclaim_short"
     assert scn.enter1 == 97.0                  # target.lo (retest level)
     assert scn.structural_sl == 100.0 + 0.5    # tight noise buffer
-    assert scn.enter2 is None
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.enter1 < scn.enter2 < scn.structural_sl
     assert scn.tp == 92.0
     assert scn.tp < scn.enter1 < scn.structural_sl
 
 
 def test_b3_swing_sweep_stays_tight(monkeypatch):
-    """B3: swing style + 스윕 엔진도 레벨 무효화 tight 유지(enter2 없음). 구 swing→deep 강제 폐기."""
+    """B3: swing + 스윕 = tight SL 유지 + scale_in enter2 (single 폐기 2026-07-15)."""
     mark = 105.0
     # swing sr_tfs = 4h/1d/1w — 맵에 4h 존 공급
     sm = _srmap(mark, {"4h": 2.0}, [
@@ -873,9 +904,10 @@ def test_b3_swing_sweep_stays_tight(monkeypatch):
     )
     assert scn is not None
     assert scn.scenario_type == "sweep_reclaim_long"
-    assert scn.enter2 is None
-    assert scn.structural_sl == 100.0 - 0.5
-    assert scn.leg_policy == "single"
+    assert scn.structural_sl == 100.0 - 0.5  # tight SL 유지
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.structural_sl < scn.enter2 < scn.enter1
 
 
 def test_b3_mr_pullback_deep_not_level_type(monkeypatch):
@@ -900,7 +932,7 @@ def test_b3_mr_pullback_deep_not_level_type(monkeypatch):
 
 
 def test_b5_sweep_builder_sets_observe_family(monkeypatch):
-    """B5: 스윕은 _build_sweep_reclaim 경로 · observe_family=sweep · single."""
+    """B5: 스윕은 _build_sweep_reclaim 경로 · observe_family=sweep · scale_in 1·2차."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 100, 103, mark, 3),
@@ -915,5 +947,6 @@ def test_b5_sweep_builder_sets_observe_family(monkeypatch):
     assert scn.scenario_type == "sweep_reclaim_long"
     assert scn.observe_family == "sweep"
     assert scn.exit_archetype == "sweep_reclaim"
-    assert scn.leg_policy == "single"
-    assert scn.enter2 is None
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.structural_sl < scn.enter2 < scn.enter1

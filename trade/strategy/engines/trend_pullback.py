@@ -109,6 +109,8 @@ class TradeSignal:
     manage_tp_profile: str = ""
     manage_trail_profile: str = ""
     confirm_mode: str = ""
+    # OWNER E2: 시나리오 단위 학습 귀속 (queue scenario_id carry)
+    scenario_id: str = ""
 
 
 class TrendPullbackSignalEngine:

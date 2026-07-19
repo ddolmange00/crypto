@@ -4,7 +4,7 @@
 **로직 무변경 이동**(도리 B — 구파일 2종 삭제). 함수 시그니처·수식·임계·분기 전량 보존.
 
 executor 스테이지 순서(structural → floor)는 executor 호출측이 소유 — 본 모듈은 계산 primitive 만
-제공하며 순서 배치는 변경 대상이 아니다. zone-entry carve-out(sl_basis=="zone_scenario" → no-op)은
+제공하며 순서 배치는 변경 대상이 아니다. scenario-entry carve-out(sl_basis ∈ SCENARIO_SL_BASIS → no-op)은
 **모듈 내부 + executor 호출측 이중 방어**다(Wave1 S5, deep-review): apply_stop_floor(:141)·
 apply_structural_stop 서두가 자체 carve-out 하고, structural 경로는 executor 호출부
 (_apply_structural_stop_stage:1930 부근)도 별도 가드한다(stop_floor 경로는 내부 carve-out 단일).
@@ -138,10 +138,12 @@ def apply_stop_floor(
 
     # Phase 1-1 (2026-06-14, SYSTEM_REBUILD): zone scenario 진입은 *구조(zone)가 SL/TP 좌표를 정한다*는
     # 설계 전제다 → 노이즈 % floor 가 구조 SL 을 덮어쓰거나(structural invalidation 상실) TP 를 구조 너머로
-    # 스케일하면 안 된다. structural_stop 의 sl_basis=="zone_scenario" carve-out(executor.py:1930)과 대칭.
+    # 스케일하면 안 된다. structural_stop 의 SCENARIO_SL_BASIS carve-out(executor.py:1930)과 대칭.
     # (zone SL 이 과도하게 tight 한 문제는 build_zone_scenario 거리가드에서 해결할 일 — stop_floor 우회로
     #  덮는 건 근본 아님. ADA 롱 SL 0.1728/TP 0.1915 = 이 carve-out 부재가 구조좌표 0.17319/0.1797 덮어쓴 사례.)
-    if str(getattr(signal, "sl_basis", "") or "") == "zone_scenario":
+    # 2026-07-19: 라벨 SSOT — fire.py 가 zone-funnel 폐기 후 own_level/scenario_structural 로 방출(구 "zone_scenario").
+    from trade.strategy.scenario.types import SCENARIO_SL_BASIS
+    if str(getattr(signal, "sl_basis", "") or "") in SCENARIO_SL_BASIS:
         return signal, None
 
     entry = _coerce_float(getattr(signal, "entry_price", None))
@@ -276,9 +278,11 @@ def apply_structural_stop(
     """
     if not is_structural_stop_enabled():
         return signal, None
-    # zone_scenario 진입은 구조(zone)가 SL/TP 좌표를 이미 확정 → structural widen 이 그 좌표를 덮으면 안 됨.
-    # apply_stop_floor(:141) 의 carve-out 과 대칭인 모듈 내부 방어(executor 호출측 가드와 이중 — deep-review S2).
-    if str(getattr(signal, "sl_basis", "") or "") == "zone_scenario":
+    # scenario/own-level 진입은 구조(zone/자기좌표)가 SL/TP 좌표를 이미 확정 → structural widen 이 그 좌표를
+    # 덮으면 안 됨. apply_stop_floor(:141) 의 carve-out 과 대칭인 모듈 내부 방어(executor 호출측 가드와 이중).
+    # 2026-07-19: 라벨 SSOT(SCENARIO_SL_BASIS) — 구 단일 라벨 "zone_scenario" → own_level/scenario_structural.
+    from trade.strategy.scenario.types import SCENARIO_SL_BASIS
+    if str(getattr(signal, "sl_basis", "") or "") in SCENARIO_SL_BASIS:
         return signal, None
     side = str(getattr(signal, "side", "") or "").lower()
     is_long = side == "long"

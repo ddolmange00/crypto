@@ -130,6 +130,7 @@ def test_pending_leg2_blocks_new_entry(tmp_path, _ladder_exec_env):
 
 def test_leg2_clipped_to_notional_cap_not_rejected(tmp_path, _ladder_exec_env):
     # 품질개선: 기본 notional cap(abs 0.5)에서 leg2 가 reject(degraded) 대신 cap 에 맞게 축소 발주.
+    # 2026-07-16: leg1+leg2 **공동** abs 예약 — leg2 가 잔량 고아(수 qty)가 아니라 의미 있는 비중.
     from config.settings import Settings
     from trade.entry.executor import Executor
     from trade.learn.trade_logger import TradeLogger
@@ -147,8 +148,11 @@ def test_leg2_clipped_to_notional_cap_not_rejected(tmp_path, _ladder_exec_env):
     # 축소된 leg2 + leg1 총 notional 이 abs cap(equity×0.5) 이내.
     leg1_qty = broker.positions["BTCUSDT"].quantity
     leg2_qty = float(working[0].orig_qty)
-    total_notional = (leg1_qty + leg2_qty) * float(working[0].price)
+    leg2_px = float(working[0].price)
+    total_notional = leg1_qty * 100.0 + leg2_qty * leg2_px  # leg1 fill @ market 100
     assert total_notional <= broker.cash_balance * 0.50 + 1.0
+    # 2차가 1차의 5% 미만 잔량 고아가 아님 (공동 예약)
+    assert leg2_qty >= leg1_qty * 0.15
 
 
 def test_paper_mode_resting_sim_explicit_off_no_leg2(tmp_path, _ladder_exec_env, monkeypatch):

@@ -27,7 +27,8 @@ def test_ownlevel_long_uses_engine_coords():
     assert scn is not None
     assert scn.scenario_type == ST_OWN_LEVEL
     assert scn.enter1 == 100.0 and scn.structural_sl == 98.0 and scn.tp == 104.0  # 엔진 자기좌표 그대로
-    assert scn.enter2 is None                    # single-leg (다중신호=관리)
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None                # single 폐기 — 1·2차 합성
     assert scn.side == "long" and scn.engine == "DonchianVolumeBreakout"
     assert scn.structural_sl < scn.enter1 < scn.tp
 

@@ -8,9 +8,10 @@ PIPELINE_SKELETON B1/B2′/B3 (2026-07-14):
   3) 계좌 한도 = 사이징 1R + 관리 R 백스톱
   4) 너무 멀면 SL 조임 없이 스킵 (max risk %)
 
-B3 tight 라우팅 (레벨 무효화 archetype 만 tight):
-  · tight = broken/swept **레벨 직전** SL + single-leg  (sweep / breakout_retest / breakdown)
+B3 tight 라우팅 (레벨 무효화 archetype 만 tight SL):
+  · tight = broken/swept **레벨 직전** SL + **scale-in leg2** (sweep / breakout_retest / breakdown)
   · deep  = 더 깊은 구조 floor + scale-in leg2     (MR pullback)
+  · single 폐기(대표님 2026-07-15) — tight/deep 모두 1·2차
   · swing 이라고 tight 를 deep 으로 바꾸지 않음(스윕·레벨 무효화 왜곡 금지)
   · 구 CRYPTO_SWING_MR_ROUTING_ENABLED 는 **default OFF** 롤백 전용
 
@@ -278,36 +279,94 @@ def scenario_force_swing_deep_on_level_types() -> bool:
     )
 
 
+def scenario_default_enter2_fraction() -> float:
+    """enter1↔SL 사이 2차 진입 fraction (0~1, exclusive).
+
+    CRYPTO_LADDER_LEG2_RISK_FRACTION 와 동일 키(0.33) — ladder fixed_fraction 과 좌표 정렬.
+    """
+    try:
+        v = float(os.getenv("CRYPTO_LADDER_LEG2_RISK_FRACTION", "0.33"))
+    except (TypeError, ValueError):
+        v = 0.33
+    return v if 0.0 < v < 1.0 else 0.33
+
+
+def scenario_synthesize_enter2(
+    enter1: float,
+    structural_sl: float,
+    side: Any,
+    *,
+    fraction: Optional[float] = None,
+) -> Optional[float]:
+    """구조 2차 진입 좌표 합성: enter1 과 structural_sl **사이**(scale-in 방향).
+
+    long:  enter2 = enter1 − f·(enter1−sl)  (더 낮은 평단)
+    short: enter2 = enter1 + f·(sl−enter1)  (더 높은 평단)
+
+    불변 실패·비유한 → None. glue floor 는 호출부에서 재판정.
+    대표님 2026-07-15: 시나리오 single 폐기 — 도면 조립 시 enter2 필수.
+    """
+    try:
+        e1 = float(enter1)
+        sl = float(structural_sl)
+    except (TypeError, ValueError):
+        return None
+    if not (e1 > 0 and sl > 0 and e1 == e1 and sl == sl):
+        return None
+    f = scenario_default_enter2_fraction() if fraction is None else float(fraction)
+    if not (0.0 < f < 1.0):
+        f = 0.33
+    side_l = str(side or "").lower()
+    if side_l in ("long", "buy"):
+        if not (sl < e1):
+            return None
+        e2 = e1 - f * (e1 - sl)
+    elif side_l in ("short", "sell"):
+        if not (e1 < sl):
+            return None
+        e2 = e1 + f * (sl - e1)
+    else:
+        return None
+    if not (e2 > 0 and e2 == e2):
+        return None
+    # 좌표 불변 재확인
+    if side_l in ("long", "buy") and not (sl < e2 < e1):
+        return None
+    if side_l in ("short", "sell") and not (e1 < e2 < sl):
+        return None
+    return float(e2)
+
+
 def scenario_resolve_leg_policy(
     *,
     sl_mode: str = "deep",
     enter2: Any = None,
     explicit: Any = None,
 ) -> str:
-    """leg_policy SSOT: single | scale_in | pyramid.
+    """leg_policy SSOT: scale_in | pyramid (single 폐기 — 대표님 2026-07-15).
 
-    B4:
-      · tight → 항상 single (enter2 있어도 무시·호출부가 None 권장)
-      · deep + enter2 유효 → scale_in (역방향 평단)
-      · deep + enter2 없음 → single
-      · pyramid = 예약(순방향 불타기) — 현재 시나리오 큐 경로 미사용, 명시 시에만
-      · explicit 이 유효하면 우선 (캘리브/테스트)
+    시나리오 도면은 **항상 1·2차**. tight/deep 와 무관.
+      · enter2 유효 → scale_in
+      · enter2 없음 → scale_in (호출부가 synthesize — single 로 강등 금지)
+      · pyramid = 예약(순방향 불타기) — 명시 시에만
+      · explicit "single" 은 **무시**하고 scale_in 으로 정규화 (잔존 호출부 호환)
 
-    후방: calibration.default_leg_policy 는 없음(기하 종속). 큐는 scenario_allows_leg2 로 소비.
+    sl_mode 인자는 하위 호환 시그니처 유지(미소비 — tight≠single).
     """
+    del sl_mode  # tight/deep 는 SL 기하만, leg 정책과 분리
     ex = str(explicit or "").strip().lower()
-    if ex in ("single", "scale_in", "pyramid"):
-        return ex
-    mode = str(sl_mode or "deep").strip().lower()
-    if mode == "tight":
-        return "single"
+    if ex == "pyramid":
+        return "pyramid"
+    # single 포함 그 외 → scale_in (enter2 유무 무관; 좌표 합성은 assemble/queue 책임)
     try:
         e2 = float(enter2) if enter2 is not None else 0.0
     except (TypeError, ValueError):
         e2 = 0.0
     if e2 > 0.0 and e2 == e2:
         return "scale_in"
-    return "single"
+    if ex == "scale_in":
+        return "scale_in"
+    return "scale_in"
 
 
 def scenario_allows_leg2(
@@ -317,7 +376,8 @@ def scenario_allows_leg2(
 ) -> bool:
     """큐 ENTER_1→ENTER_2 허용 여부. leg_policy 권위 + enter2 좌표 이중 조건.
 
-    · pyramid / single → False (pyramid 는 시나리오 reverse-leg2 아님)
+    · pyramid → False (pyramid 는 시나리오 reverse-leg2 아님)
+    · single → False (폐기 정책; 잔존 레코드 호환)
     · scale_in 또는 빈 레거시 → enter2 유효할 때만 True
     """
     pol = str(leg_policy or "").strip().lower()
@@ -373,7 +433,7 @@ def scenario_sl_mode(
 ) -> str:
     """시나리오 도면 SL 모드: 'tight' | 'deep'.
 
-    tight — 진입(broken/swept) 존 직전 무효화 + single-leg
+    tight — 진입(broken/swept) 존 직전 무효화 (leg 는 항상 scale_in — single 폐기)
     deep  — 더 깊은 구조 floor + scale-in enter2
 
     B3: archetype(시나리오 타입)이 권위. style 로 tight 를 무시하지 않음
@@ -454,6 +514,14 @@ def resolve_strategy_opinion(strategy_id: Optional[str] = None) -> Optional[Dict
                 min_rr_f = None
         except (TypeError, ValueError):
             min_rr_f = None
+        try:
+            from trade.strategy.scenario.strategy_builder_map import (
+                preferred_builder_family, allowed_builder_families,
+            )
+            _pref = preferred_builder_family(sid)
+            _allw = allowed_builder_families(sid)
+        except Exception:  # noqa: BLE001
+            _pref, _allw = None, None
         return {
             "strategy_id": sid,
             "trade_style": normalize_style(getattr(spec, "trade_style", None)),
@@ -470,6 +538,11 @@ def resolve_strategy_opinion(strategy_id: Optional[str] = None) -> Optional[Dict
             "priority": int(getattr(spec, "priority", 50) or 50),
             "grade_curve": (
                 str(getattr(sz, "grade_curve", None) or "default") if sz is not None else "default"
+            ),
+            # OWNER C2
+            "preferred_builder": _pref,
+            "allowed_builder_families": (
+                tuple(sorted(_allw)) if _allw is not None else None
             ),
         }
     except Exception as exc:  # noqa: BLE001 — 의견 실패=무의견 (도면은 계속)
@@ -525,6 +598,8 @@ __all__ = [
     "scenario_level_invalidation_types",
     "scenario_force_swing_deep_on_level_types",
     "scenario_sl_mode",
+    "scenario_default_enter2_fraction",
+    "scenario_synthesize_enter2",
     "scenario_resolve_leg_policy",
     "scenario_allows_leg2",
     "scenario_leg2_window_min",

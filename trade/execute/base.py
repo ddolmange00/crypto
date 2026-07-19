@@ -147,6 +147,8 @@ class OrderRequest:
     # signal_engine carry 선례와 동일 패턴. S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계 토대.
     strategy_id: str = ""                              # 소유 전략 (예: "A_pullback_swing", ""=미태깅)
     fire_mode: str = ""                                # "E"|"R"(발화 모드, §1.5), ""=미태깅
+    # OWNER E2: 시나리오 단위 학습 귀속 (queue scenario_id → Position)
+    scenario_id: str = ""
     # E(승격 타점 게이트, 2026-07-09): 진입 시점 analysis_score(방향-편향 confluence 점수). broker 가
     # Position.entry_score 로 복사(strategy_id carry 선례). 승격 "타점 좋으면"(check_promotion) 게이트에
     # 소비 — 저품질 진입은 스윙 승격 제외. add-on/leg2 는 leg1 태그 보존(미터치). 0=미태깅.
@@ -260,6 +262,8 @@ class Position:
     # S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계용. 구버전 디스크 복원 = ""(미태깅, 하위호환).
     strategy_id: str = ""
     fire_mode: str = ""
+    # OWNER E2: 시나리오 단위 학습 귀속
+    scenario_id: str = ""
     # E(승격 타점 게이트, 2026-07-09): 진입 시점 analysis_score(OrderRequest.entry_score 복사, 첫 진입만).
     # check_promotion 이 소비("타점 좋으면" 스윙 승격). 재시작/reconcile 후에도 보존돼야 승격 정합 →
     # serialize/deserialize·save/reconcile 전 지점 배선. 구버전 디스크 복원=0(미태깅, 하위호환).

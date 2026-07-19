@@ -43,6 +43,12 @@ DECISION_SCHEMA_KEYS: Tuple[str, ...] = (
     "observe_family",
     "manage_tp_profile",
     "manage_trail_profile",
+    # OWNER Phase B/C/E
+    "entry_band1",
+    "entry_band2",
+    "force_at_edge",
+    "invalidation",
+    "scenario_id",
 )
 
 DEFAULT_FOCUS_SYMBOLS: Tuple[str, ...] = (
@@ -149,6 +155,11 @@ def build_decision_schema_fields(row: Mapping[str, Any]) -> Dict[str, Any]:
         "observe_family": row.get("observe_family") or None,
         "manage_tp_profile": row.get("manage_tp_profile") or None,
         "manage_trail_profile": row.get("manage_trail_profile") or None,
+        "entry_band1": row.get("entry_band1"),
+        "entry_band2": row.get("entry_band2"),
+        "force_at_edge": row.get("force_at_edge", True) if row.get("entry_band1") is not None else row.get("force_at_edge"),
+        "invalidation": row.get("invalidation"),
+        "scenario_id": row.get("scenario_id") or None,
     }
 
 

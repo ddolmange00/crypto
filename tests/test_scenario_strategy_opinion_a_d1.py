@@ -168,21 +168,30 @@ def test_assemble_no_strategy_id_no_opinion_gate(monkeypatch):
     assert out.strategy_min_rr is None
 
 
-def test_maybe_enqueue_forwards_strategy_id_in_carry(monkeypatch):
+def test_maybe_enqueue_forwards_strategy_id_on_ownlevel_signal(monkeypatch):
+    """2026-07-16: enqueue = own-level only — strategy_id/fire_mode stamp on signal → builder."""
     import trade.strategy.scenario.pipeline as pipe
 
     captured = {}
 
-    def _fake_bzs(snapshot, side, engine, **kwargs):
-        captured.update(kwargs)
+    def _fake_own(signal, snapshot, **kwargs):
+        captured["strategy_id"] = getattr(signal, "strategy_id", None)
+        captured["fire_mode"] = getattr(signal, "fire_mode", None)
+        captured["engine"] = getattr(signal, "engine_name", None)
         return None
 
-    monkeypatch.setattr(pipe, "build_zone_scenario", _fake_bzs)
+    monkeypatch.setattr(
+        "trade.strategy.scenario.zone_scenario.build_ownlevel_scenario", _fake_own,
+    )
     monkeypatch.setattr(pipe, "is_scenario_entry_enabled", lambda: True)
     snap = SimpleNamespace(symbol="BTCUSDT", mark_price=100.0)
-    sig = SimpleNamespace(strategy_id="A_pullback_swing", fire_mode="E", trade_style="swing")
+    sig = SimpleNamespace(
+        strategy_id="A_pullback_swing", fire_mode="E", trade_style="swing",
+        engine_name="TrendPullback", entry_price=100.0, stop_loss=98.0,
+        take_profit_1=104.0, side="long",
+    )
     pipe.maybe_enqueue_scenario(
         snap, "long", "TrendPullback", trade_style="swing", signal=sig,
     )
-    assert captured.get("carry", {}).get("strategy_id") == "A_pullback_swing"
-    assert captured.get("carry", {}).get("fire_mode") == "E"
+    assert captured.get("strategy_id") == "A_pullback_swing"
+    assert captured.get("fire_mode") == "E"

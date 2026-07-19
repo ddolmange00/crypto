@@ -117,11 +117,13 @@ def test_s3_scalp_and_unknown_byte_identical():
 
 # ── deep-review S2 pins: 모듈 내부 zone carve-out + wrong-side 가드 ──
 
-def test_zone_scenario_signal_noop():
-    """sl_basis=='zone_scenario' → 모듈 내부 carve-out 으로 no-op(구조좌표 보존, executor 가드와 이중)."""
+@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level"])
+def test_scenario_signal_noop(sl_basis):
+    """sl_basis ∈ SCENARIO_SL_BASIS → 모듈 내부 carve-out 으로 no-op(구조좌표 보존, executor 가드와 이중).
+    2026-07-19: 구 단일 라벨 "zone_scenario" → own_level/scenario_structural 두 라벨 모두 lock."""
     candles = [_candle(101, 99.0) for _ in range(10)]  # 평소라면 스윙 99.0 으로 widen 될 입력
     sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=99.7,
-                      take_profit_1=100.6, take_profit_2=101.2, reason="t", sl_basis="zone_scenario")
+                      take_profit_1=100.6, take_profit_2=101.2, reason="t", sl_basis=sl_basis)
     out, detail = apply_structural_stop(sig, candles, atr=0.0)
     assert detail is None and out is sig and out.stop_loss == 99.7
 

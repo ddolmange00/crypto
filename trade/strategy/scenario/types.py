@@ -7,7 +7,7 @@ in ``engine.execute.execution``.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Optional
+from typing import Any, Dict, Optional
 
 
 # Queue states.
@@ -89,6 +89,17 @@ OBS_FAMILY_BREAKOUT_STOP = "breakout_stop"  # flag ON stop-entry builder (dorman
 OBS_FAMILY_TREND_CONTINUATION = "trend_continuation"  # §9: 동적앵커 추세지속 진입(funnel 분리 집계)
 OBS_FAMILY_IMPULSE = "impulse"  # §10: 모멘텀-임펄스 진입(funnel 분리 집계 — 돌파-retest 와 별도 버킷)
 OBS_FAMILY_VPVR = "vpvr_bounce"  # §7: 매물대 노드 반등(funnel 분리). ⚠️비추세 family — p_win=revert prior(고WR 반등)
+
+# ── sl_basis 라벨 SSOT (scenario/own-level 진입이 방출하는 SL 근거 라벨) ─────────────────────
+# scenario fire(fire.py build_scenario_signal)는 구조(zone/own-level 자기좌표)가 SL/TP 좌표를 이미
+# 확정하므로 아래 두 라벨 중 하나를 방출한다. 소비자(stops 의 stop_floor/structural carve-out ·
+# SR/regime 게이트 면제 · executor structural skip)는 이 집합으로 "구조 SL 을 이미 소유한 진입"을
+# 판정해 carve-out/면제를 적용한다(구조 SL 을 노이즈 floor/widen 이 덮거나 게이트가 재판정하면 안 됨).
+# 2026-07-16 zone-funnel 폐기 후 구 단일 라벨 "zone_scenario" 를 own_level/scenario_structural 로 분화 —
+# 소비자 리터럴 하드코딩 대신 이 SSOT 로 이원화 제거(§6). fire.py 방출부도 아래 두 상수를 참조.
+SL_BASIS_OWN_LEVEL = "own_level"
+SL_BASIS_SCENARIO_STRUCTURAL = "scenario_structural"
+SCENARIO_SL_BASIS = frozenset({SL_BASIS_SCENARIO_STRUCTURAL, SL_BASIS_OWN_LEVEL})
 
 
 def is_sweep_scenario_type(scenario_type) -> bool:
@@ -176,6 +187,16 @@ class ZoneScenario:
     # B5 관측 분리 (record-only · 집계 축). 빈 값이면 consumer 가 scenario_type 으로 재유도 가능.
     exit_archetype: str = ""     # ARCH_* — 출구/학습 귀속
     observe_family: str = ""     # OBS_FAMILY_* — funnel/cohort 버킷 (sweep vs mr vs level_retest)
+    # ── OWNER_TRADING_LIFECYCLE Phase B/C (2026-07-15) ──
+    # entry_band1/2: {best, worst, weight} — 점 enter1/enter2 는 band 대표값(하위 호환).
+    entry_band1: Optional[Dict[str, Any]] = None
+    entry_band2: Optional[Dict[str, Any]] = None
+    force_at_edge: bool = True          # band_worst 도달 시 강제 진입
+    wait_better_policy: str = "soft"    # soft | off
+    # InvalidationSpec 직렬화(price_stop=structural_sl 권위 유지)
+    invalidation: Optional[Dict[str, Any]] = None
+    # B3: 2차 포함 band_worst 보수 plan RR (사이징·대시보드)
+    plan_rr_at_full_fill_worst: Optional[float] = None
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -222,6 +243,9 @@ __all__ = [
     "OBS_FAMILY_TREND_CONTINUATION",
     "OBS_FAMILY_IMPULSE",
     "OBS_FAMILY_VPVR",
+    "SL_BASIS_OWN_LEVEL",
+    "SL_BASIS_SCENARIO_STRUCTURAL",
+    "SCENARIO_SL_BASIS",
     "archetype_for_scenario_type",
     "is_sweep_scenario_type",
     "observe_family_for_scenario_type",

@@ -66,8 +66,9 @@ def test_apply_retest_confirm_on_level_types(monkeypatch):
     assert out is not None
     assert out.confirm_mode == CONFIRM_RETEST_RECLAIM
     assert out.confirm_level == 100.0
-    assert out.leg_policy == "single"
-    assert out.enter2 is None
+    assert out.leg_policy == "scale_in"
+    assert out.enter2 is not None
+    assert out.structural_sl < out.enter2 < out.enter1
     assert resolve_confirm_mode(out.as_dict()) == CONFIRM_RETEST_RECLAIM
     assert needs_candle_confirm(out.as_dict()) is True
 

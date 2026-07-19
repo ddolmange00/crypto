@@ -285,6 +285,15 @@ def should_move_to_breakeven(
             _trigger = _profiled
     except Exception:  # noqa: BLE001 — 프로파일 실패는 env default(보수)
         pass
+    # OWNER: scale_in 시나리오(2차 평단 개선 완료) → 더 이른 이익 잠금 (≤0.55R)
+    # 100년차: 평단 깎아 넣은 뒤 BE 를 늦추면 되돌림에 다시 먹힘
+    try:
+        _lp = str(getattr(position, "leg_policy", "") or "").strip().lower().replace("-", "_")
+        _sid = str(getattr(position, "scenario_id", "") or "").strip()
+        if _sid and _lp in ("scale_in", "ladder", "two_leg", "2leg", ""):
+            _trigger = min(float(_trigger), 0.55)
+    except Exception:  # noqa: BLE001
+        pass
     # B-BE: conviction alive → 추가 R 요구(defer premature BE)
     if conviction is not None:
         try:

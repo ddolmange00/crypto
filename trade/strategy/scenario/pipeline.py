@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
-from trade.strategy.scenario.zone_scenario import build_zone_scenario
 from trade.execute.entry_pipeline import run_entry_gate_stages
 from trade.strategy.scenario.queue import enqueue_scenario, is_scenario_entry_enabled
 
@@ -426,7 +425,25 @@ def build_scenario_fire_callback(
                         logger.info("[scenario_fire] %s %s FIRE-COORDS SKIP @ %.6f → %s",
                                     rec.get("symbol", ""), leg, float(mark), _skip0)
                         return "skipped"
-                    if _upd0 and _upd0.get("tp") is not None:
+                    if _upd0 and _upd0.get("reanchor_rejected"):
+                        # OWNER B3: RR 보존 — frozen TP 유지 + 사이즈 soft 힌트
+                        rec = {**rec, "room_soft_size": True,
+                               "rejected_reanchor_tp": _upd0.get("rejected_tp")}
+                        try:
+                            _je({"ts": _utc_iso(), "event": "fire_coords_reanchor_rejected",
+                                 "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),
+                                 "symbol": rec.get("symbol", ""), "side": rec.get("side", ""), "leg": leg,
+                                 "mark": float(mark), "kept_tp": rec.get("tp"),
+                                 "rejected_tp": _upd0.get("rejected_tp"),
+                                 "margin": _upd0.get("reanchor_margin", "")})
+                        except Exception:  # noqa: BLE001
+                            pass
+                        logger.info(
+                            "[scenario_fire] %s %s TP RE-ANCHOR REJECTED (rr_preserve) keep=%.6f reject=%.6f",
+                            rec.get("symbol", ""), leg, float(rec.get("tp") or 0.0),
+                            float(_upd0.get("rejected_tp") or 0.0),
+                        )
+                    elif _upd0 and _upd0.get("tp") is not None:
                         _old0 = rec.get("tp")
                         _reanchor = {"tp": float(_upd0["tp"])}
                         if _upd0.get("tp2") is not None:   # W2-S7(H-7·I-16): tp2 도 재앵커 반영(stale tp2 차단)
@@ -714,15 +731,6 @@ def run_scenario_runtime_pass(
     )
 
 
-def _ownlevel_entry_enabled() -> bool:
-    """ENTRY_ARCHITECTURE_REDESIGN 1c: own-level 진입 경로 on/off. **default OFF**(현행 funnel 무변경).
-    ⚠️ correctness gap 미해소(confirm_level=엔진 broken level per-engine 선결)·EV 실SL 재검증·2-lens·독립
-    교차검증 전 라이브 ON 금지. per-engine 검증분만 점진 ON(전면 아님)."""
-    import os
-    return os.getenv("CRYPTO_OWNLEVEL_ENTRY_ENABLED", "0").strip().lower() not in (
-        "0", "false", "no", "off", "")
-
-
 def maybe_enqueue_scenario(
     snapshot,
     side: str,
@@ -733,13 +741,13 @@ def maybe_enqueue_scenario(
     carry: Optional[dict] = None,
     signal: Any = None,
 ):
-    """Build and enqueue a zone scenario from the scan-pass entry hook.
+    """Scan-pass entry hook → **엔진 own-level 시나리오만** enqueue.
 
-    ENTRY_ARCHITECTURE_REDESIGN 1c: signal 제공 ∧ CRYPTO_OWNLEVEL_ENTRY_ENABLED(default OFF) → own-level
-    경로(엔진 자기좌표 + 확증 fire, funnel 우회). 아니면 현행 zone funnel(byte-identical).
+    2026-07-16 대표님: zone_scenario 강제귀속(방향만 소비·entry/SL/TP 폐기) **폐기**.
+    유일한 라이브 도면 = ``build_ownlevel_scenario(signal)`` — 엔진 자기좌표 + band/invalidation
+    + 큐 확증 후 fire. signal 없으면 enqueue 안 함(side+engine 만으로 zone funnel 재구성 금지).
 
-    trade_style (B1): 기본 "" — 조용한 scalp 금지. signal·strategy_id·명시값으로 resolve 후 미해소면
-    enqueue block(style_unknown).
+    trade_style (B1): signal·strategy_id·명시값으로 resolve 후 미해소면 style_unknown block.
     """
     try:
         if not is_scenario_entry_enabled():
@@ -768,19 +776,56 @@ def maybe_enqueue_scenario(
                 _carry["fire_mode"] = str(_fm)
             if getattr(signal, "strategy_id", None) and not _carry.get("strategy_id"):
                 _carry["strategy_id"] = getattr(signal, "strategy_id", None)
-        if signal is not None and _ownlevel_entry_enabled():
-            from trade.strategy.scenario.zone_scenario import build_ownlevel_scenario
-            scenario = build_ownlevel_scenario(signal, snapshot, block_reason=_blk_reasons)
-        else:
-            scenario = build_zone_scenario(
-                snapshot,
-                side,
-                engine,
-                decision_id=decision_id,
-                trade_style=trade_style,
-                carry=_carry,
-                block_reason=_blk_reasons,
+            if decision_id and not getattr(signal, "decision_id", None):
+                try:
+                    from dataclasses import replace as _dc_replace
+                    signal = _dc_replace(signal, decision_id=decision_id)
+                except Exception:  # noqa: BLE001 — SimpleNamespace 등
+                    try:
+                        signal.decision_id = decision_id  # type: ignore[attr-defined]
+                    except Exception:  # noqa: BLE001
+                        pass
+            if _carry.get("strategy_id") and not getattr(signal, "strategy_id", None):
+                try:
+                    from dataclasses import replace as _dc_replace
+                    signal = _dc_replace(signal, strategy_id=_carry["strategy_id"])
+                except Exception:  # noqa: BLE001
+                    try:
+                        signal.strategy_id = _carry["strategy_id"]  # type: ignore[attr-defined]
+                    except Exception:  # noqa: BLE001
+                        pass
+        # ── 유일 경로: 엔진 own-level (zone funnel 분기 삭제) ──
+        if signal is None:
+            _sym = getattr(snapshot, "symbol", None)
+            _record_funnel(
+                "enqueue", "block", path="enqueue", symbol=_sym, side=side,
+                reason="ownlevel_signal_required",
             )
+            return None
+        from trade.strategy.scenario.zone_scenario import build_ownlevel_scenario
+        scenario = build_ownlevel_scenario(signal, snapshot, block_reason=_blk_reasons)
+        # OWNER A2: family/type 확정 후 소진 순방향 추종 hard gate
+        # (스윕·MR·VPVR 반전 허용 · trend/impulse/level_retest chase 차단)
+        if scenario is not None:
+            try:
+                from trade.strategy.scenario.exhaustion_gate import should_block_exhaustion_chase
+                _ex2, _ex2r = should_block_exhaustion_chase(
+                    side=scenario.side,
+                    snapshot=snapshot,
+                    engine=scenario.engine,
+                    scenario_type=scenario.scenario_type,
+                    observe_family=getattr(scenario, "observe_family", None),
+                )
+                if _ex2:
+                    _blk_reasons.append(_ex2r or "exhaustion_chase")
+                    _sym = getattr(snapshot, "symbol", None)
+                    _record_funnel(
+                        "enqueue", "block", path="enqueue", symbol=_sym, side=side,
+                        reason=_ex2r or "exhaustion_chase",
+                    )
+                    return None
+            except Exception as _ex_exc:  # noqa: BLE001 — fail-open (빌더 내부 필터 유지)
+                logger.debug("[scenario] exhaustion_gate skip: %r", _ex_exc)
         # #3 계측(ENTRY_GATE 진단): enqueue funnel 최상류 — scenario 생성=pass, None=block.
         # "enqueue 안 되면 하류 전부 무의미"(fill 최상류 귀속). per-reason 사유는 block_reason
         # out-param(2026-07-02 냉정진단 P0④ — 75% 탈락 블랙박스 해소)으로 기록.

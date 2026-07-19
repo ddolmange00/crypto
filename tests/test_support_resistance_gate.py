@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from trade.execute import support_resistance_gate as gate
 from trade.levels.sources.key import KeyLevel, KeyLevelsReport
 
@@ -40,10 +42,12 @@ def test_zone_origin_skipped_engine_name(monkeypatch):
     assert r.blocks is False and r.would_block is False
 
 
-def test_zone_origin_skipped_sl_basis(monkeypatch):
-    """sl_basis=='zone_scenario' 도 면제(방어적)."""
+@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level"])
+def test_zone_origin_skipped_sl_basis(monkeypatch, sl_basis):
+    """sl_basis ∈ SCENARIO_SL_BASIS 도 면제(방어적).
+    2026-07-19: 구 단일 라벨 "zone_scenario" → own_level/scenario_structural 두 라벨 모두 lock(§6 회귀 가드)."""
     _patch(monkeypatch, [KeyLevel(99.8, "pdl", "1d", 4)])
-    r = gate.evaluate_sr_entry_gate(_sig("short", sl_basis="zone_scenario"), _snap(100.0))
+    r = gate.evaluate_sr_entry_gate(_sig("short", sl_basis=sl_basis), _snap(100.0))
     assert r.blocks is False
 
 

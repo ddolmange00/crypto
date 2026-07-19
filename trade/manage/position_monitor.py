@@ -1081,6 +1081,15 @@ class PositionMonitor:
                         peak_favorable_r=getattr(position, "max_favorable_r", None),
                         current_favorable_r=_fav_r,
                         tp1_hit=bool(getattr(position, "tp1_hit", False)),
+                        # OWNER A1: swing 논지 분단위 salvage 금지 — style-aware min_hold/면제
+                        trade_style=str(
+                            getattr(position, "trade_style", None)
+                            or getattr(position, "entry_trade_style", None)
+                            or ""
+                        ).split(".")[-1].lower(),
+                        # OWNER A1+: scenario scale_in → day 바닥 (10분 ELC 논지 파괴 차단)
+                        scenario_id=str(getattr(position, "scenario_id", "") or ""),
+                        leg_policy=str(getattr(position, "leg_policy", "") or ""),
                     ):
                         _elc_peak = getattr(position, "max_favorable_r", None)
                         if self._close_full(symbol, position, mark, exit_reason="EARLY_LOSS_CUT"):
@@ -1104,6 +1113,179 @@ class PositionMonitor:
                             continue
                 except Exception as exc:  # noqa: BLE001 — 조기컷 실패는 기존 BE-R/SL/TIME_STOP 흐름 무영향
                     logger.warning("early_loss_cut evaluation failed %s: %s", symbol, exc)
+
+                # ── OWNER D1–D2: 레벨 이벤트 관리 playbook (제안 저널 — 기존 게이트 소유권 불변) ──
+                # 액션 실행은 BE/trail/TP/SL 기존 블록이 담당. 여기선 계획 객체 관측 + ADD_PYRAMID arm 힌트.
+                try:
+                    from trade.manage.manage_playbook import (
+                        build_manage_context_from_position, decide_on_level_touch,
+                        ADD_PYRAMID, FULL_EXIT, TIGHTEN_SL, TRAIL, EXTEND_TARGET,
+                        PARTIAL_TP,
+                    )
+                    if not _freeze and mark is not None:
+                        _atr_pb = None
+                        try:
+                            _atr_pb = (atr_by_symbol or {}).get(symbol)
+                        except Exception:  # noqa: BLE001
+                            _atr_pb = None
+                        _levels_pb = []
+                        for _attr in ("take_profit", "take_profit_1", "take_profit_2", "stop_loss"):
+                            _lv = getattr(position, _attr, None)
+                            if _lv is not None:
+                                try:
+                                    _levels_pb.append(float(_lv))
+                                except (TypeError, ValueError):
+                                    pass
+                        _tp_state = None
+                        try:
+                            _snap_pb = (getattr(self, "_last_snapshots", None) or {}).get(symbol)
+                            _tp_state = getattr(_snap_pb, "trend_phase", None) if _snap_pb else None
+                        except Exception:  # noqa: BLE001
+                            _tp_state = None
+                        _trend_s = 0.0
+                        _exh = False
+                        if _tp_state is not None:
+                            try:
+                                _adx = float(getattr(_tp_state, "adx", 0) or 0)
+                                _trend_s = max(0.0, min(1.0, _adx / 50.0)) if _adx else 0.0
+                            except (TypeError, ValueError):
+                                _trend_s = 0.0
+                            _exh = bool(getattr(_tp_state, "is_exhaustion", False))
+                        _snap_pb2 = None
+                        try:
+                            _snap_pb2 = (getattr(self, "_last_snapshots", None) or {}).get(symbol)
+                        except Exception:  # noqa: BLE001
+                            _snap_pb2 = None
+                        _mctx = build_manage_context_from_position(
+                            position, float(mark),
+                            atr=float(_atr_pb or 0) or 0.0,
+                            level_prices=_levels_pb,
+                            trend_strength=_trend_s,
+                            is_exhaustion=_exh,
+                            favorable_r=_fav_r,
+                            peak_r=getattr(position, "max_favorable_r", None),
+                            hold_min=float(hold_minutes or 0),
+                            snapshot=_snap_pb2,
+                        )
+                        _mdec = decide_on_level_touch(_mctx)
+                        if _mdec.action != "HOLD":
+                            _journal_would_manage_route({
+                                "ts": datetime.now(timezone.utc).isoformat(),
+                                "event": "manage_playbook",
+                                "symbol": symbol,
+                                "side": side_str,
+                                "action": _mdec.action,
+                                "reason": _mdec.reason,
+                                "confidence": _mdec.confidence,
+                                "meta": _mdec.meta,
+                                "strategy_id": getattr(position, "strategy_id", None),
+                                "scenario_id": getattr(position, "scenario_id", None),
+                                "trade_style": str(getattr(position, "trade_style", "") or ""),
+                            })
+                        # D2–D3: playbook → 기존 게이트 힌트(강제 우회 없음 · risk/no-retreat 유지)
+                        try:
+                            if _mdec.action == ADD_PYRAMID and not _exh:
+                                setattr(position, "_playbook_pyramid_arm", True)
+                                setattr(position, "_playbook_pyramid_meta", dict(_mdec.meta or {}))
+                            elif _mdec.action == TIGHTEN_SL:
+                                setattr(position, "_playbook_tighten_req", True)
+                            elif _mdec.action == TRAIL:
+                                setattr(position, "_playbook_trail_req", True)
+                                # trail-alive 러너 보류 해제 힌트(이익 잠금 우선)
+                                if float(_mdec.confidence or 0) >= 0.55:
+                                    setattr(position, "_playbook_force_trail", True)
+                            elif _mdec.action == EXTEND_TARGET:
+                                setattr(position, "_playbook_extend_target", True)
+                            elif _mdec.action == PARTIAL_TP:
+                                setattr(position, "_playbook_partial_tp", True)
+                            elif _mdec.action == FULL_EXIT and float(_mdec.confidence or 0) >= 0.85:
+                                setattr(position, "_playbook_full_exit_req", True)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        # 무효화 터치 고신뢰: SL 을 무효선 쪽으로 no-retreat 조임(전량 청산은 SL/TP 경로)
+                        if (
+                            getattr(position, "_playbook_full_exit_req", False)
+                            and not _freeze
+                            and mark is not None
+                            and _mdec.reason == "plan_invalidation_touch"
+                        ):
+                            try:
+                                _inv_m = (_mdec.meta or {}).get("invalidation")
+                                if _inv_m is not None:
+                                    _inv_f = float(_inv_m)
+                                    if hasattr(position, "set_stop_loss"):
+                                        position.set_stop_loss(_inv_f, allow_retreat=False)
+                                    else:
+                                        _cur_sl = float(getattr(position, "stop_loss", 0) or 0)
+                                        if is_long and _inv_f > _cur_sl:
+                                            position.stop_loss = _inv_f
+                                        elif (not is_long) and (_cur_sl <= 0 or _inv_f < _cur_sl):
+                                            position.stop_loss = _inv_f
+                            except Exception:  # noqa: BLE001 — fail-soft
+                                pass
+                        # TIGHTEN 요청: 이익 중이면 entry 쪽으로 10% ratchet (no-retreat)
+                        if (
+                            getattr(position, "_playbook_tighten_req", False)
+                            and not _freeze
+                            and _fav_r is not None
+                            and float(_fav_r) >= 0.3
+                            and mark is not None
+                        ):
+                            try:
+                                _ent = float(getattr(position, "entry_price", 0) or 0)
+                                _cur_sl = float(getattr(position, "stop_loss", 0) or 0)
+                                if _ent > 0 and _cur_sl > 0:
+                                    if is_long:
+                                        _cand = _cur_sl + 0.10 * max(0.0, _ent - _cur_sl)
+                                        if _cand > _cur_sl and _cand < float(mark):
+                                            if hasattr(position, "set_stop_loss"):
+                                                position.set_stop_loss(_cand, allow_retreat=False)
+                                            else:
+                                                position.stop_loss = _cand
+                                    else:
+                                        _cand = _cur_sl - 0.10 * max(0.0, _cur_sl - _ent)
+                                        if _cand < _cur_sl and _cand > float(mark):
+                                            if hasattr(position, "set_stop_loss"):
+                                                position.set_stop_loss(_cand, allow_retreat=False)
+                                            else:
+                                                position.stop_loss = _cand
+                            except Exception:  # noqa: BLE001
+                                pass
+                        # EXTEND_TARGET: 강한 추세 시 TP1/TP2 바깥으로 soft ratchet (안쪽 이동 금지)
+                        if (
+                            getattr(position, "_playbook_extend_target", False)
+                            and not _freeze
+                            and not _exh
+                            and _fav_r is not None
+                            and float(_fav_r) >= 0.8
+                            and mark is not None
+                        ):
+                            try:
+                                _atr_x = float(_atr_pb or 0) or (float(mark) * 0.005)
+                                _tp1 = getattr(position, "take_profit_1", None)
+                                _tp2 = getattr(position, "take_profit_2", None)
+                                if is_long:
+                                    if _tp1 is not None and float(_tp1) > 0:
+                                        _nt = max(float(_tp1), float(mark) + 0.35 * _atr_x)
+                                        if _nt > float(_tp1):
+                                            position.take_profit_1 = _nt
+                                    if _tp2 is not None and float(_tp2) > 0:
+                                        _nt2 = max(float(_tp2), float(position.take_profit_1 or _tp2) + 0.25 * _atr_x)
+                                        if _nt2 > float(_tp2):
+                                            position.take_profit_2 = _nt2
+                                else:
+                                    if _tp1 is not None and float(_tp1) > 0:
+                                        _nt = min(float(_tp1), float(mark) - 0.35 * _atr_x)
+                                        if _nt < float(_tp1):
+                                            position.take_profit_1 = _nt
+                                    if _tp2 is not None and float(_tp2) > 0:
+                                        _nt2 = min(float(_tp2), float(position.take_profit_1 or _tp2) - 0.25 * _atr_x)
+                                        if _nt2 < float(_tp2):
+                                            position.take_profit_2 = _nt2
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception as _pb_exc:  # noqa: BLE001 — playbook 실패 무영향
+                    logger.debug("manage_playbook skip %s: %s", symbol, _pb_exc)
 
                 # [삭제됨] slice2b CONVICTION_CUT — 재검증서 net-negative(배포 predicate 기준, would-be-winner
                 # over-cut). early_loss_cut.py 상단 주석 참조. 트레일-defer(slice2a, 위 0c 블록)만 conviction 소비.
@@ -1277,6 +1459,9 @@ class PositionMonitor:
                     except Exception as _ptd_exc:  # noqa: BLE001 — defer 판정 실패=보수(defer 안 함=트레일 정상)
                         logger.debug("pre_tp_trail_defer skip %s: %s", symbol, _ptd_exc)
                     # 트레일 적용 — defer(RUNNER) 면 skip(러너 room). _freeze 면 skip(divergent tick).
+                    # playbook TRAIL 강제 힌트(_playbook_force_trail) 시 defer 무시 → 이익 잠금 우선
+                    if getattr(position, "_playbook_force_trail", False):
+                        _ptd_defer = False
                     if not _ptd_defer and not _freeze and apply_pre_tp_profit_trail(position, mark, _ptt_atr, _ptt_candles):
                         _direction = "롱" if is_long else "숏"
                         actions.append(
@@ -1576,6 +1761,12 @@ class PositionMonitor:
                             if position.trade_style == TradeStyle.SWING
                             else self._settings.scalp_tp1_qty_pct
                         )
+                        # OWNER D2: playbook PARTIAL_TP — 레벨 모멘텀 fade 시 조기 부분익절 비율 상향
+                        if getattr(position, "_playbook_partial_tp", False):
+                            try:
+                                tp1_ratio = min(0.55, max(float(tp1_ratio), 0.35))
+                            except (TypeError, ValueError):
+                                tp1_ratio = 0.35
                         # D6 slice2 (AB-0027): vol_state 로 partial pct 적응(panic 더 잠금/calm 덜).
                         # off/observe → 무변경. 라이브 partial 경로(여기)에만 적용 — standalone
                         # apply_partial_tp1 은 미사용(double-scale 방지). 현재 vol_state.
@@ -1780,10 +1971,18 @@ class PositionMonitor:
                             _pyr_conv = _pcv.delta
                     except Exception:  # noqa: BLE001 — conviction 실패=None(조야한 trend_aligned 폴백)
                         _pyr_conv = None
+                    _rebound_ok = is_rebound_confirmed(position, mark, _pyr_candles)
+                    # OWNER D3: playbook 조건부 불타기 arm(전방 장애물+추세+비소진)
+                    # → rebound 미확인이면 skip(면제)으로 완화. R·persona·news·risk 게이트는 유지.
+                    if bool(getattr(position, "_playbook_pyramid_arm", False)):
+                        if _trend_aligned is None:
+                            _trend_aligned = True
+                        if _rebound_ok is False:
+                            _rebound_ok = None
                     _addon = evaluate_addon(
                         position, mark, signal_side=side_str.lower(), enabled=True,
                         trend_aligned=_trend_aligned, news_adverse=_news_adverse,
-                        rebound_confirmed=is_rebound_confirmed(position, mark, _pyr_candles),
+                        rebound_confirmed=_rebound_ok,
                         conviction=_pyr_conv,
                     )
                 should_pyramid = bool(_addon and _addon.should_add)

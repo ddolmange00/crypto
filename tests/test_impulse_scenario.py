@@ -74,8 +74,9 @@ def test_impulse_long_routing(monkeypatch):
     assert scn.scenario_type == zs.ST_IMPULSE_LONG
     assert scn.structural_sl < scn.enter1 < scn.tp      # 좌표 불변식
     assert scn.enter1 < 110.3                            # shallow 눌림 limit(mark 아래)
-    assert scn.enter2 is None                            # single-leg v1
-    assert scn.leg_policy == "single"
+    assert scn.leg_policy == "scale_in"
+    assert scn.enter2 is not None
+    assert scn.structural_sl < scn.enter2 < scn.enter1
     assert scn.confirm_mode == "retest_reclaim"
     assert scn.confirm_level == scn.enter1
     assert scn.observe_family == "impulse"

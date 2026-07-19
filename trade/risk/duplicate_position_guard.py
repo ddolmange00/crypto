@@ -107,3 +107,93 @@ def is_duplicate_entry(symbol: str, broker_positions: Any) -> Tuple[bool, str]:
             return True, f"open_position_exists(symbol={sym}, qty={qty})"
 
     return False, "no_open_position"
+
+
+def _signal_is_leg2(signal: Any) -> bool:
+    """scenario/zone leg2 의도 여부 (reason · entry_factors · coid · fire_mode 힌트)."""
+    if signal is None:
+        return False
+    reason = str(getattr(signal, "reason", "") or "").lower()
+    if "leg2" in reason or "leg 2" in reason:
+        return True
+    factors = getattr(signal, "entry_factors", None) or ()
+    try:
+        for f in factors:
+            if "leg2" in str(f).lower():
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    coid = str(getattr(signal, "client_order_id", "") or "").lower()
+    # sc-* coid 는 leg 를 seed 에 넣지만 hash 라 직접 매칭 불가 — fire_mode/setup 보조
+    sc = getattr(signal, "setup_conditions", None)
+    if isinstance(sc, dict):
+        leg = str(sc.get("leg") or sc.get("scenario_leg") or "").lower()
+        if leg in ("leg2", "2", "enter2"):
+            return True
+        if float(sc.get("is_leg2") or 0) >= 1.0:
+            return True
+    # explicit attr if ever added
+    if str(getattr(signal, "scenario_leg", "") or "").lower() in ("leg2", "2"):
+        return True
+    return False
+
+
+def _position_side_l(pos: Any) -> str:
+    if pos is None:
+        return ""
+    if isinstance(pos, Mapping):
+        s = pos.get("side") or pos.get("position_side") or ""
+    else:
+        s = getattr(pos, "side", None) or ""
+        if hasattr(s, "value"):
+            s = s.value
+    s = str(s or "").strip().lower()
+    if s in ("buy", "long"):
+        return "long"
+    if s in ("sell", "short"):
+        return "short"
+    return s
+
+
+def is_intentional_scale_in_add(
+    signal: Any,
+    broker_positions: Any,
+) -> Tuple[bool, str]:
+    """OWNER A3: 동일 symbol 동방향 scale-in leg2 는 중복 진입이 아니라 **계획된 2차**.
+
+    · leg2 의도 신호 + 기존 포지션 동방향 → (True, reason) = 가드 통과 권장
+    · 그 외 → (False, reason)
+    ladder resting LIMIT(INTENT_LADDER_LEG2) 는 이 경로를 안 탐 — MARKET ENTER_2 용.
+    """
+    if signal is None:
+        return False, "no_signal"
+    if not _signal_is_leg2(signal):
+        return False, "not_leg2"
+    lp = str(getattr(signal, "leg_policy", "") or "").strip().lower().replace("-", "_")
+    # scale_in 이거나 시나리오 fire 라벨(레거시 ZoneScenario / ScenarioFire) 이면 허용
+    eng = str(getattr(signal, "engine_name", "") or "")
+    if lp not in ("scale_in", "ladder", "two_leg", "2leg") and eng not in (
+        "ZoneScenario", "ScenarioFire",
+    ):
+        return False, "not_scale_in_policy"
+    target = _normalize_symbol(getattr(signal, "symbol", ""))
+    side_l = str(getattr(signal, "side", "") or "").strip().lower()
+    if side_l in ("buy",):
+        side_l = "long"
+    elif side_l in ("sell",):
+        side_l = "short"
+    if not target or side_l not in ("long", "short"):
+        return False, "bad_symbol_side"
+    found = False
+    for pos in _iter_positions(broker_positions):
+        sym, qty = _position_symbol_qty(pos)
+        if sym != target or qty <= 0:
+            continue
+        found = True
+        ps = _position_side_l(pos)
+        if ps and ps != side_l:
+            return False, f"opposite_side_open({ps})"
+        return True, f"scale_in_leg2_same_side(symbol={sym}, qty={qty})"
+    if not found:
+        return False, "no_parent_position"
+    return False, "no_match"

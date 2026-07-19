@@ -249,7 +249,23 @@ def build_thesis(
     if is_deep_negative_ev(rr, p_win=resolve_entry_p_win(
             str(rec.get("engine") or ""), str(rec.get("trade_style") or ""),
             str(rec.get("scenario_type") or "")), cost_r=_d2_cost_r):
-        disq.append("eqs_poor")
+        # OWNER B3 (2026-07-15): 계획 풀스케일 RR(band_worst)이 건강하면 fire 순간 mark RR
+        # deep −EV 를 HARD 로 안 죽임 — soft(사이즈)로 넘김. 계획 자체가 garbage 면 HARD.
+        _plan_rr_ok = False
+        try:
+            _pwr = rec.get("plan_rr_at_full_fill_worst")
+            if _pwr is not None and float(_pwr) >= 1.2:
+                _plan_rr_ok = True
+        except (TypeError, ValueError):
+            _plan_rr_ok = False
+        if _plan_rr_ok and rec.get("room_soft_size"):
+            # reanchor 거부로 frozen 유지 중 — hard 차단 대신 soft (fire size mult 가 축소)
+            pass
+        elif _plan_rr_ok and rr is not None and float(rr) >= 0.85:
+            # 계획 건강 + live RR 아직 절멸 전 → soft (사이징 경로)
+            pass
+        else:
+            disq.append("eqs_poor")
 
     # D3 — [방향 재설계 site3, 도리#1] regime_block HARD-VETO 폐기. 구 v1 은 trend_follow ∧ momentum_block
     #   ∧ thesis_misaligned(4h 역행)일 때 REJECT 했으나, regime 이 방향을 막는 것은 도리#1 위반 — 폐기.

@@ -201,6 +201,10 @@ class Settings:
     eligibility_map_path: Path = learning_dir / "eligibility_map.json"
     ai_native_entry_params_links_path: Path = learning_dir / "ai_native_entry_params_links.jsonl"
     version_log_path: Path = rt_state_dir / "version_log.jsonl"
+    # 진입 발주 EV/p_win/Kelly 사이징 관측 저널 (2026-07-19 — 대시보드 EV 패널 소스).
+    # executor._compute_size_mult 의 fire-time transient(rr·p̂·kelly_pct·size_mult·ev)를
+    # fail-soft append. build_ev_panel(대시보드 read-only)이 tail 소비. 순수 관측(발주 무영향).
+    entry_sizing_path: Path = rt_state_dir / "entry_sizing.jsonl"
 
     binance_virtual_base_url: str = BINANCE_VIRTUAL_BASE_URL
     binance_recv_window_ms: int = 5000

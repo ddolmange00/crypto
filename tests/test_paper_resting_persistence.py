@@ -159,13 +159,18 @@ def test_r3_maybe_enqueue_scenario_logs_on_exception(monkeypatch, caplog):
     def _boom(*_a, **_k):
         raise RuntimeError("injected boom")
 
-    monkeypatch.setattr(_pipe, "build_zone_scenario", _boom)
+    # 2026-07-16: 라이브 enqueue = own-level only (zone funnel 분기 삭제)
+    monkeypatch.setattr(
+        "trade.strategy.scenario.zone_scenario.build_ownlevel_scenario", _boom,
+    )
     snap = _types.SimpleNamespace(symbol="BTCUSDT")
-    # B1: trade_style 미지정 → style_unknown early-return(build 미호출). 예외 로그 pin 은
-    # build 경로 도달이 필요하므로 valid style 전달(무음 except 가시화 계약 유지).
+    sig = _types.SimpleNamespace(
+        side="long", entry_price=100.0, stop_loss=98.0, take_profit_1=104.0,
+        trade_style="day", engine_name="trend_pullback",
+    )
     with caplog.at_level(logging.WARNING, logger="crypto.trade.strategy.scenario.pipeline"):
         res = _pipe.maybe_enqueue_scenario(
-            snap, "long", "trend_pullback", trade_style="day",
+            snap, "long", "trend_pullback", trade_style="day", signal=sig,
         )
     assert res is None                                 # fail-soft 거동 불변(예외 삼킴 유지)
     assert "build/enqueue failed" in caplog.text       # 무음 삼킴 제거 pin

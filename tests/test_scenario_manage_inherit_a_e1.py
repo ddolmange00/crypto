@@ -75,7 +75,10 @@ def test_build_scenario_signal_carries_inherit():
     }
     sig = build_scenario_signal(rec, "leg1", 100.0)
     assert sig is not None
-    assert sig.sl_basis == "zone_scenario"
+    # 2026-07-16: zone funnel 폐기 — sl_basis 라벨 "zone_scenario" → own_level /
+    # scenario_structural (fire.py:305). scenario_type/observe_family 가 own_level 이
+    # 아닌 이 rec 은 "scenario_structural" 로 스탬프된다.
+    assert sig.sl_basis == "scenario_structural"
     assert sig.structural_invalidation == 97.0
     assert sig.structural_exit_target == 110.0
     assert sig.leg_policy == "scale_in"

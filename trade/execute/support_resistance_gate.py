@@ -10,8 +10,8 @@
     - 허용(좋은 셋업): 숏+저항, 롱+지지. (이 게이트는 *불리한 방향*만 막는다.)
 
 검증된 `trade.levels.sources.key.analyze_key_levels` 재사용. "주요"=strength≥임계(PDL/PWL=4~5,
-intraday swing=2 제외). [재설계 2026-06-15, ②] **상시 enforce**(mode 토글 폐기, 도리#6). zone-entry
-(engine_name=="ZoneScenario"/sl_basis=="zone_scenario")는 면제(zone 이 방향+room+RR 이미 강제, S3).
+intraday swing=2 제외). [재설계 2026-06-15, ②] **상시 enforce**(mode 토글 폐기, 도리#6). scenario-entry
+(engine_name=="ZoneScenario" 레거시 or sl_basis ∈ SCENARIO_SL_BASIS)는 면제(scenario 가 방향+room+RR 이미 강제, S3).
 short-into-support=불트랩 차단(proximity, 검증, capitulation 예외). long-into-resistance=room 휴리스틱
 (다음 주요저항<TP1=mark↔TP1 사이 저항이면 차단, binary 근접 아님). 소스=key_levels 유지(no-MERGE,
 Codex 판정: zone-skip 이 over-block 해소·MERGE 는 검증 무효화 위험).
@@ -184,10 +184,13 @@ def evaluate_sr_entry_gate(signal: Any, snapshot: Any) -> SRGateResult:
         (저항<TP1)이면 TP 가 저항에 막힘 → 차단. binary '근접'(미검증 방향 veto) 아닌 room/geometry(zone
         tp_room 동형). TP 미상 시 보수 통과.
     """
-    # [S3 2026-06-15] zone-entry 면제: zone 셋업이 이미 방향(지지롱/저항숏)+room(tp_room)+RR 을 강제 →
-    # SR 게이트 방향 재판정은 중복(과차단·이중차단 근원). drift 는 refresh_fire_coords 가 zone SSOT 로 담당.
+    # [S3 2026-06-15] scenario-entry 면제: scenario 셋업이 이미 방향(지지롱/저항숏)+room(tp_room)+RR 을 강제 →
+    # SR 게이트 방향 재판정은 중복(과차단·이중차단 근원). drift 는 refresh_fire_coords 가 scenario SSOT 로 담당.
+    # 라벨 SSOT(2026-07-19): fire.py 는 own_level/scenario_structural 방출(구 단일 라벨 "zone_scenario").
+    # engine_name=="ZoneScenario" 는 구 강제귀속 라벨(現 fire 는 원엔진명 스탬프 — 레거시 큐 record 폴백만 매칭).
+    from trade.strategy.scenario.types import SCENARIO_SL_BASIS
     if (str(getattr(signal, "engine_name", "")) == "ZoneScenario"
-            or str(getattr(signal, "sl_basis", "")) == "zone_scenario"):
+            or str(getattr(signal, "sl_basis", "") or "") in SCENARIO_SL_BASIS):
         return _ALLOW
     side = str(getattr(signal, "side", "") or "").lower()
     if side not in ("long", "short"):

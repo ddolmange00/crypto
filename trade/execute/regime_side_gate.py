@@ -95,9 +95,12 @@ def evaluate_regime_side(signal: Any, snapshot: Any, *, cutoff: float) -> Regime
     # _TREND_FOLLOWING 밖 → legacy=무차단(반등보존, 블루프린트 정합). 비-scenario 신호는 source_engine=""
     # → eng=eng_name 그대로(무회귀).
     eng = str(getattr(signal, "source_engine", "") or "") or eng_name
+    # 라벨 SSOT(2026-07-19): fire.py 는 own_level/scenario_structural 방출(구 단일 라벨 "zone_scenario").
+    # eng_name=="ZoneScenario" 는 구 강제귀속 라벨(現 fire 는 원엔진명 스탬프 — 레거시 record 폴백만 매칭).
+    from trade.strategy.scenario.types import SCENARIO_SL_BASIS
     is_zone = (
         eng_name == "ZoneScenario"
-        or str(getattr(signal, "sl_basis", "") or "") == "zone_scenario"
+        or str(getattr(signal, "sl_basis", "") or "") in SCENARIO_SL_BASIS
     )
     raw = float(getattr(signal, "analysis_score", 0) or 0)
     polarity = "trend_following" if eng in _TREND_FOLLOWING else "legacy"

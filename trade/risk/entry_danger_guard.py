@@ -34,8 +34,10 @@ def is_ws_scalp_event_guard_enabled() -> bool:
 
 
 def _default_session_provider():
+    # resolve_events=True → offline FOMC/CPI/NFP 날짜 자동 감지 (scan 경로와 동일).
+    # EVENT_RESOLVE env OFF 시 get_session_context 내부에서 no-op.
     from trade.observe.analysis.session_risk_schedule import get_session_context
-    return get_session_context()
+    return get_session_context(resolve_events=True)
 
 
 def entry_danger_block_reason(

@@ -81,6 +81,10 @@ _CONTEXT_KEYS: tuple = (
     'zs_scenario_type', 'zs_target_hi', 'zs_target_lo', 'zs_tp2',
     # ── APPEND 2026-07-14 C-ZS1: zone_scenario observe 실패 사유·성공 플래그(측정 전용) ──
     'zs_block_reason', 'zs_ok',
+    # ── APPEND 2026-07-15 OWNER lifecycle E2: band·무효·시나리오 귀속 ────────────────
+    'zs_entry_band1_best', 'zs_entry_band1_worst', 'zs_entry_band2_best', 'zs_entry_band2_worst',
+    'zs_force_at_edge', 'zs_plan_rr_worst', 'zs_invalidation_kind', 'zs_scenario_id',
+    'zs_strategy_id',
 )
 
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"

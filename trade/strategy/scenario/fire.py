@@ -24,6 +24,10 @@ from dataclasses import replace
 from trade.strategy.entry_system.types import EntryPlan
 from trade.strategy.mixing import clamp_consensus_mult
 from trade.strategy.scenario.zone_scenario import compute_tp2
+from trade.strategy.scenario.types import (
+    SL_BASIS_OWN_LEVEL,
+    SL_BASIS_SCENARIO_STRUCTURAL,
+)
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger("crypto.trade.strategy.scenario.fire")
@@ -111,8 +115,7 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     rec: ZoneScenario dict (symbol/side/engine/structural_sl/tp/trade_style/decision_id ...).
     leg: "leg1"|"leg2" (관측·attribution 라벨). mark: 현재가(MARKET 진입가).
     SL = structural_sl(구조 너머), TP1 = tp(다음 반대 zone), TP2 = tp 너머 확장.
-    engine_name="ZoneScenario"(학습분리 — 아래 본문 주석), 원엔진은 source_engine 보존. scenario 여부·원엔진은
-    decision_id/source_engine 으로 scenario_transitions 와 join(per-engine cohort analyzer).
+    engine_name = 원엔진(own-level 경로, 2026-07-16 zone funnel 폐기). 레거시 큐는 ScenarioFire 폴백.
     """
     side = str(rec.get("side") or "").lower()
     if side not in ("long", "short"):
@@ -129,7 +132,21 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     if not (m > 0 and sl > 0 and tp > 0):
         return None
 
-    # 좌표 무결성: long sl<mark<tp / short tp<mark<sl (진입 시점 정합 — 어긋나면 발주 금지)
+    # OWNER: WAIT_BETTER arm — armed_limit_price 가 더 유리하면 그 가격으로 진입 힌트
+    # (paper/market fill 시 유리 체결 가정; 실 LIMIT resting 은 maker lifecycle 이 담당)
+    try:
+        _arm = rec.get("armed_limit_price")
+        if _arm is not None:
+            _af = float(_arm)
+            if _af > 0 and _af == _af:
+                if side == "long" and sl < _af < m:
+                    m = _af  # 더 낮은 진입(유리)
+                elif side == "short" and m < _af < sl:
+                    m = _af  # 더 높은 진입(유리)
+    except (TypeError, ValueError):
+        pass
+
+    # 좌표 무결성: long sl<entry<tp / short tp<entry<sl (진입 시점 정합 — 어긋나면 발주 금지)
     if side == "long":
         if not (sl < m < tp):
             return None
@@ -167,6 +184,106 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     from trade.manage.scenario_inherit import inherit_from_queue_rec
     _inh = inherit_from_queue_rec(rec)
     _inh_f = _inh.as_order_fields()
+    # OWNER B3: band_worst 보수 풀스케일 RR + band fill quality → consensus soft mult
+    _size_mult = _safe_mult(rec.get("consensus_size_mult"))
+    _plan_rr_note = ""
+    try:
+        from trade.strategy.scenario.entry_band import (
+            entry_band_from_dict, plan_rr_at_full_fill,
+        )
+        from trade.execute.blended_avg_rr_gate import STATIC_BLENDED_LEG_WEIGHTS as _bw
+        _w1, _w2 = _bw
+        _b1 = entry_band_from_dict(rec.get("entry_band1"))
+        _b2 = entry_band_from_dict(rec.get("entry_band2"))
+        _rr_worst = plan_rr_at_full_fill(
+            _b1, _b2, sl, tp, side, conservative=True,
+            w1=float(_w1), w2=float(_w2),
+            enter1=rec.get("enter1"), enter2=rec.get("enter2"),
+        )
+        _rr_mid = plan_rr_at_full_fill(
+            _b1, _b2, sl, tp, side, conservative=False,
+            w1=float(_w1), w2=float(_w2),
+            enter1=rec.get("enter1"), enter2=rec.get("enter2"),
+        )
+        if _rr_worst is not None and _rr_worst == _rr_worst:
+            if _rr_worst < 1.0:
+                _size_mult = max(0.7, _size_mult * 0.75)
+            elif _rr_worst < 1.3:
+                _size_mult = max(0.75, _size_mult * 0.9)
+            elif _rr_worst >= 2.0:
+                _size_mult = min(1.35, _size_mult * 1.12)
+            _plan_rr_note = f"plan_rr_worst={_rr_worst:.2f}"
+            if _rr_mid is not None:
+                _plan_rr_note += f"/mid={_rr_mid:.2f}"
+        if _b1 is not None and leg == "leg1":
+            _bw_w = abs(float(_b1.worst) - float(_b1.best))
+            if _bw_w > 0:
+                if side == "long":
+                    _q = max(0.0, min(1.0, (float(_b1.worst) - m) / _bw_w))
+                else:
+                    _q = max(0.0, min(1.0, (m - float(_b1.worst)) / _bw_w))
+                if _q >= 0.7:
+                    _size_mult = min(1.4, _size_mult * 1.08)
+                elif _q <= 0.25:
+                    _size_mult = max(0.7, _size_mult * 0.92)
+                _plan_rr_note = (_plan_rr_note + f" band_q={_q:.2f}").strip()
+        # DEEP_FAVORABLE: 밴드 best 너머 유리 체결 → 동일 1R 에 평단 개선, soft size +
+        _ba = str(rec.get("band_action") or "")
+        if _ba == "DEEP_FAVORABLE":
+            _size_mult = min(1.45, _size_mult * 1.06)
+            _plan_rr_note = ((_plan_rr_note + " deep_fav").strip() if _plan_rr_note else "deep_fav")
+        elif _ba in ("URGENCY_FORCE", "NEAR_EDGE_FORCE"):
+            # 마지노선/긴급 = 약간 보수 (기회는 잡되 사이즈 축소)
+            _size_mult = max(0.72, _size_mult * 0.92)
+            _plan_rr_note = ((_plan_rr_note + f" {_ba.lower()}").strip() if _plan_rr_note else _ba.lower())
+    except Exception:  # noqa: BLE001
+        pass
+    # OWNER: 재앵커 거부(room 축소 관측) 시 사이즈 soft 축소 — 발주는 유지(공격적 기회 보존)
+    if rec.get("room_soft_size"):
+        _size_mult = max(0.65, _size_mult * 0.85)
+        _plan_rr_note = ((_plan_rr_note + " room_soft").strip() if _plan_rr_note else "room_soft")
+    _size_mult = _safe_mult(_size_mult)
+    # OWNER A3: enter2 가격 → setup_conditions(Dict[str,float]) 로 ladder 가 도면 2차 소비
+    _setup: Optional[Dict[str, float]] = None
+    try:
+        _setup_acc: Dict[str, float] = {}
+        _raw_sc = rec.get("setup_conditions")
+        if isinstance(_raw_sc, dict):
+            for _sk, _sv in _raw_sc.items():
+                try:
+                    _fv = float(_sv)
+                    if _fv == _fv:
+                        _setup_acc[str(_sk)] = _fv
+                except (TypeError, ValueError):
+                    continue
+        _e2c = rec.get("enter2")
+        if _e2c is not None:
+            _e2f = float(_e2c)
+            if _e2f == _e2f and _e2f > 0:
+                _setup_acc["enter2"] = _e2f
+        # leg2 플래그(float) — duplicate_guard scale-in carve-out + 사이징
+        if str(leg).lower() in ("leg2", "enter2", "2"):
+            _setup_acc["is_leg2"] = 1.0
+            _setup_acc["leg"] = 2.0
+        else:
+            _setup_acc["is_leg2"] = 0.0
+            _setup_acc["leg"] = 1.0
+        _setup = _setup_acc or None
+    except (TypeError, ValueError):
+        _setup = None
+    # OWNER A3: leg2 는 잔여 비중만 (전량 1R 재진입 금지 — ~w2 분율)
+    if str(leg).lower() in ("leg2", "enter2", "2"):
+        try:
+            from trade.execute.blended_avg_rr_gate import STATIC_BLENDED_LEG_WEIGHTS as _bw_leg
+            _w2 = float(_bw_leg[1]) if len(_bw_leg) > 1 else 0.4
+            _base = _safe_mult(rec.get("consensus_size_mult"))
+            _size_mult = max(0.25, min(0.50, _base * _w2))
+            _plan_rr_note = ((_plan_rr_note + f" leg2_w={_w2:.2f}").strip()
+                             if _plan_rr_note else f"leg2_w={_w2:.2f}")
+        except Exception:  # noqa: BLE001
+            _size_mult = max(0.25, min(0.45, _size_mult * 0.4))
+            _plan_rr_note = ((_plan_rr_note + " leg2_soft").strip() if _plan_rr_note else "leg2_soft")
+        _size_mult = _safe_mult(_size_mult)
     signal = TradeSignal(
         symbol=symbol,
         side=side,
@@ -174,14 +291,14 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         stop_loss=sl,
         take_profit_1=tp,
         take_profit_2=tp2,
-        reason=f"zone scenario {leg} 진입 @ {m:.6f} (orig={_orig_engine}, SL {sl:.6f}/TP {tp:.6f})",
-        # ⚠️ engine_name="ZoneScenario"(원본 아님, Codex S1): scenario-timed 성과가 원 엔진 net-R 에
-        # 섞이면 learning(self_evolution/Kelly/eligibility/conviction/engine_health 전부 p.signal 집계)
-        # 오염. 별도 엔진명으로 *전 consumer 일괄 분리*. 원 엔진은 reason/decision_id 로 scenario_
-        # transitions 와 join 해 per-engine scenario 분석(cohort analyzer). 1개만 레지스트리 등록.
-        engine_name="ZoneScenario",
-        # Phase 1-2 (2026-06-14): 원엔진을 source_engine 으로 전달 → regime_side_gate 가 polarity 를
-        # 원엔진으로 판정(추세추종 역추세 zone 진입 차단 복원). engine_name 은 학습분리 위해 ZoneScenario 유지.
+        reason=(
+            f"own-level scenario {leg} 진입 @ {m:.6f} "
+            f"(engine={_orig_engine or '?'}, SL {sl:.6f}/TP {tp:.6f})"
+        ),
+        # 2026-07-16: zone funnel 폐기 — 도면=엔진 자기좌표(own_level). 학습 귀속도 원엔진으로
+        # (구 engine_name="ZoneScenario" 격리 라벨은 zone 강제귀속 시절 오염 방지용이었음).
+        # 원엔진 부재(레거시 큐)만 ScenarioFire 폴백.
+        engine_name=(_orig_engine or "ScenarioFire"),
         source_engine=_orig_engine,
         trade_style=_resolved_fire_style,
         decision_id=str(rec.get("decision_id") or ""),
@@ -189,20 +306,26 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # 후 재발주 중복체결 차단. executor 가 OrderRequest.client_order_id 로 전달 → broker 가
         # newClientOrderId 로 발주 + 예외 시 origClientOrderId 정산. None 폴백=기존 uuid 동작.
         client_order_id=_scenario_entry_coid(rec, leg),
-        sl_basis="zone_scenario",
+        sl_basis=(
+            SL_BASIS_OWN_LEVEL
+            if str(rec.get("scenario_type") or "") in ("own_level", "ST_OWN_LEVEL")
+            or str(rec.get("observe_family") or "") == "own_level"
+            else SL_BASIS_SCENARIO_STRUCTURAL
+        ),
         # analysis_score (B3b, 2026-06-14): enqueue 시 carry 된 chosen signal 의 *실 점수* 사용
         # (zone_scenario.py carry analysis_score). 55 하드코딩 폐기 — grade(grade.py 가 analysis_score
         # 임계 tier/style/regime별 grade_min 으로 산출)가 zone 진입에도 실 등급으로 변별(SEG3-F4/SEG5-F8).
         # 누락/0/음수/비숫자(corrupt rec) → 55(중립 기준점, _safe_score: grade-gate 0점·예외전파 방지).
         analysis_score=_safe_score(rec.get("analysis_score")),
         analysis_score_raw=_safe_score(rec.get("analysis_score_raw") or rec.get("analysis_score")),
+        setup_conditions=_setup,
         # S3 (전략층 §5.5): fire-time 재판정 반영된 rec 태그 carry → executor R-fire scout 소비.
         # 미태깅(pre-S2 잔존 rec/빈 레지스트리) = ""(무영향, §6 parity).
         strategy_id=str(rec.get("strategy_id") or ""),
         fire_mode=str(rec.get("fire_mode") or ""),
-        # W2-S5(레버 #2): scan-time ρ̂-shrinkage 합의 배수 carry → executor 단일 Kelly(frac 채널) 소비.
-        # 누락/corrupt rec → 1.0(중립, _safe_mult). scenario 가 유일 큐잉 경로라 전 진입에 관통(I-10).
-        consensus_size_mult=_safe_mult(rec.get("consensus_size_mult")),
+        scenario_id=str(rec.get("scenario_id") or ""),
+        # W2-S5 + OWNER B3: 합의 배수 × worst-case RR / band fill soft mult
+        consensus_size_mult=_size_mult,
         # A-E1 manage 상속
         structural_exit_target=_inh_f["structural_exit_target"],
         structural_invalidation=_inh_f["structural_invalidation"],
@@ -216,12 +339,16 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         manage_tp_profile=_inh_f["manage_tp_profile"],
         manage_trail_profile=_inh_f["manage_trail_profile"],
         confirm_mode=_inh_f["confirm_mode"],
-        entry_factors=(
-            f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",
-            f"orig_engine={_orig_engine}",
-            f"structural_sl {sl:.6f}",
-            f"tp(다음 반대 zone) {tp:.6f}",
-            f"leg_policy={_inh_f['leg_policy'] or 'n/a'}",
+        entry_factors=tuple(
+            x for x in (
+                f"scenario {leg} (own-level 도면 도달)",
+                f"engine={_orig_engine or 'ScenarioFire'}",
+                f"structural_sl {sl:.6f}",
+                f"tp {tp:.6f}",
+                f"leg_policy={_inh_f['leg_policy'] or 'n/a'}",
+                f"scenario_id={rec.get('scenario_id') or ''}",
+                _plan_rr_note,
+            ) if x
         ),
     )
     plan = EntryPlan(

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 import trade.observe.regime.regime_cell as rc
 from trade.execute.regime_side_gate import evaluate_regime_side
 
@@ -162,17 +164,19 @@ def test_non_zone_unchanged_when_source_engine_empty(monkeypatch):
     assert r.effective_score == 85.0 and r.eligible  # favorability 100−15=85 유지
 
 
-# 15. cov: is_zone 의 sl_basis-단독 arm(engine_name≠ZoneScenario·source_engine 빈값) — 정렬 zone favorability skip
-def test_is_zone_via_sl_basis_only_branch(monkeypatch):
+# 15. cov: is_zone 의 sl_basis-단독 arm(engine_name≠ZoneScenario·source_engine 빈값) — 정렬 scenario favorability skip
+# 2026-07-19: 구 단일 라벨 "zone_scenario" → own_level/scenario_structural(SCENARIO_SL_BASIS) 두 라벨 모두 lock.
+@pytest.mark.parametrize("sl_basis", ["scenario_structural", "own_level"])
+def test_is_zone_via_sl_basis_only_branch(monkeypatch, sl_basis):
     _mock_trend(monkeypatch, "down_trend")
 
     class _S:
         side = "short"
         engine_name = "Breakdown"     # ≠ ZoneScenario
         source_engine = ""            # → eng=Breakdown(trend_following)
-        sl_basis = "zone_scenario"    # → is_zone True (sl_basis arm)
         analysis_score = 55
         symbol = "BTCUSDT"
+    _S.sl_basis = sl_basis            # → is_zone True (sl_basis arm, SCENARIO_SL_BASIS)
 
     r = evaluate_regime_side(_S(), _Snap(), cutoff=_CUTOFF)
     # down_trend short=정렬, is_zone → favorability(100−55=45) skip → eff=raw 55 통과

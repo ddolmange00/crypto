@@ -13,7 +13,7 @@ production 의 scan handoff(``evaluate_entry_plans`` 에 ``entry_engine`` 미지
 approve 하고 실게이트는 executor 가 소유한다 — facade 의 ``EntryEngine`` 게이트(``_block_reason``/
 ``_risk_pct``)는 scan 경로에서 **미실행(pass-through)**이다(명시적 ``entry_engine`` 주입 시에만 full
 게이트 경로 = 비-scan 소비자/유닛테스트용). 실제 진입 결정·좌표·발주는 전부 downstream:
-candidate -> max() -> build_entry_decision -> maybe_enqueue_scenario -> scenario_queue -> fire
+candidate -> max() -> build_entry_decision -> maybe_enqueue(own-level) -> scenario_queue -> fire
 (build_scenario_signal 이 좌표 재산출) -> executor. ``EntryPlanBuilder`` 가 붙이는 ``entry_plan`` 도
 라이브에서 미소비(fire 가 자체 plan 재부착)다 = handoff 메타데이터일 뿐. 따라서 2-leg/blended-평단 RR
 같은 진입 *결정* 로직은 이 facade 가 아니라 **scenario enqueue/fire 경로**에 얹어야 한다(facade 에만

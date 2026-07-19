@@ -1131,6 +1131,22 @@ def _build_decision_context(
                 ctx["zs_exit_archetype"] = getattr(_zs, "exit_archetype", None) or None
                 ctx["zs_target_lo"] = getattr(_zs, "target_lo", None)
                 ctx["zs_target_hi"] = getattr(_zs, "target_hi", None)
+                # OWNER E2: band / invalidation / scenario attribution keys
+                _b1 = getattr(_zs, "entry_band1", None) or {}
+                _b2 = getattr(_zs, "entry_band2", None) or {}
+                if isinstance(_b1, dict):
+                    ctx["zs_entry_band1_best"] = _b1.get("best")
+                    ctx["zs_entry_band1_worst"] = _b1.get("worst")
+                if isinstance(_b2, dict):
+                    ctx["zs_entry_band2_best"] = _b2.get("best")
+                    ctx["zs_entry_band2_worst"] = _b2.get("worst")
+                ctx["zs_force_at_edge"] = bool(getattr(_zs, "force_at_edge", True))
+                ctx["zs_plan_rr_worst"] = getattr(_zs, "plan_rr_at_full_fill_worst", None)
+                _inv = getattr(_zs, "invalidation", None) or {}
+                if isinstance(_inv, dict):
+                    ctx["zs_invalidation_kind"] = _inv.get("kind")
+                ctx["zs_scenario_id"] = getattr(_zs, "scenario_id", None) or None
+                ctx["zs_strategy_id"] = getattr(_zs, "strategy_id", None) or None
                 _risk = abs(_zs.enter1 - _zs.structural_sl)
                 if entry_price and _risk > 0:
                     _past = ((entry_price - _zs.enter1)
@@ -1462,10 +1478,9 @@ def build_entry_decision(
         _consensus_obs.update(_cm_res.as_dict())   # 관측 carry(k_agree·ρ̄·N_eff — cohort 분석용)
     except Exception:  # noqa: BLE001 — 결합기 실패는 진입 무영향(중립 1.0)
         _consensus_size_mult = 1.0
-    # P1 scan-pass(ZONE_SCENARIO_OVERHAUL) → B5 단일 알고리즘: zone 시나리오 좌표 산출+enqueue.
-    # is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → 진입의 유일 큐잉 경로. fail-soft.
-    # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
-    # 항상* 호출하도록 디커플(enqueue=진입 메커니즘, 로깅 플래그는 _ed_log 만 게이트). =0 시 진입 멎던 버그 제거.
+    # 진입 유일 큐잉: own-level 시나리오(엔진 자기좌표). 2026-07-16 zone funnel 강제귀속 폐기.
+    # is_scenario_entry_enabled() 항상 True. fail-soft.
+    # [15단계맵 P1 봉합] enqueue=진입 메커니즘(로깅 플래그와 무관).
     try:
         from trade.strategy.scenario.pipeline import maybe_enqueue_scenario
         _carry = {

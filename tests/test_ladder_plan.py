@@ -3,7 +3,13 @@ from __future__ import annotations
 
 import pytest
 
-from trade.execute.ladder_plan import build_ladder_plan, is_ladder_eligible
+from trade.execute.ladder_plan import (
+    LadderLeg,
+    LadderPlan,
+    build_ladder_plan,
+    is_ladder_eligible,
+    scale_ladder_plan_to_abs_notional,
+)
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 
@@ -39,11 +45,25 @@ def test_disabled_by_default(monkeypatch):
 
 
 def test_scalp_style_not_eligible():
-    # 대표님 2026-07-07: scalp = 1차 단발(2차 없음). engine 무관 — style 이 결정.
+    # scalp 단독(scale_in 없음) = 1차 단발. OWNER scale_in 은 별도 테스트.
     assert is_ladder_eligible("scalp") is False
     p = build_ladder_plan(signal=_sig(engine="FibonacciPullback", trade_style="scalp"),
                           structural_sl=98.0, equity=10000, risk_pct=0.01, combined_mult=1.0)
     assert not p.eligible and p.reason == "style_not_eligible"
+
+
+def test_scalp_scale_in_owner_a3_eligible():
+    """OWNER A3: leg_policy=scale_in 이면 scalp 도 2-leg ladder · enter2 도면 우선."""
+    assert is_ladder_eligible("scalp", leg_policy="scale_in") is True
+    import dataclasses
+    sig = _sig(engine="ZoneScenario", trade_style="scalp", entry=100.0)
+    sig = dataclasses.replace(
+        sig, leg_policy="scale_in", setup_conditions={"enter2": 99.2},
+    )
+    p = build_ladder_plan(signal=sig, structural_sl=98.0, equity=10000, risk_pct=0.01,
+                          combined_mult=1.0)
+    assert p.eligible and len(p.legs) == 2
+    assert p.legs[1].entry_price == pytest.approx(99.2)
 
 
 def test_day_and_swing_styles_eligible():
@@ -230,3 +250,41 @@ def test_no_structural_and_no_fallback_single_leg(monkeypatch):
                           equity=10000, risk_pct=0.01, combined_mult=1.0, candles_1h=())
     assert not p.eligible
     assert p.reason.startswith("leg2_placement:")
+
+
+def test_scale_ladder_plan_to_abs_notional_joint_reserve():
+    """leg1+leg2 합산 notional > equity×abs → 비율 유지하며 공동 축소 (2차 잔량 고아 방지)."""
+    plan = LadderPlan(
+        eligible=True,
+        reason="ok",
+        engine="Scalp3m",
+        side="long",
+        structural_sl=1.1028,
+        legs=(
+            LadderLeg("leg1", 1.1103, 3936.735, 0.62, 61.44),
+            LadderLeg("leg2", 1.10822, 3267.986, 0.38, 36.90),
+        ),
+        total_qty=7204.721,
+        total_risk=98.34,
+        budget=98.34,
+    )
+    # 실측 XRP 형상: cash≈4915, abs=0.5 → cap≈2457. 축소 전 total notional ≫ cap.
+    scaled = scale_ladder_plan_to_abs_notional(
+        plan, equity=4915.64, max_abs_notional_pct=0.5,
+    )
+    assert scaled.eligible
+    n1 = scaled.legs[0].qty * scaled.legs[0].entry_price
+    n2 = scaled.legs[1].qty * scaled.legs[1].entry_price
+    cap = 4915.64 * 0.5
+    assert n1 + n2 <= cap + 1e-6
+    # 비중 유지(±1%)
+    r0 = plan.legs[0].qty / plan.legs[1].qty
+    r1 = scaled.legs[0].qty / scaled.legs[1].qty
+    assert abs(r0 - r1) / r0 < 0.01
+    # 2차가 의미 있는 크기 (cap 의 20% 이상 notional)
+    assert n2 >= cap * 0.20
+    # no-op when already under cap
+    small = scale_ladder_plan_to_abs_notional(
+        plan, equity=1_000_000.0, max_abs_notional_pct=0.5,
+    )
+    assert small.legs[0].qty == pytest.approx(plan.legs[0].qty)

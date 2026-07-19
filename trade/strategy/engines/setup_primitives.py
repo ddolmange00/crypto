@@ -41,7 +41,7 @@ def retest_reclaim_confirmed(
     주장은 **phantom-fill artifact**(EV 하니스가 확증봉에서 레벨 즉시체결 가정 + reclaim survivorship)에서
     나온 착시였음. **realizable 기하(라이브 시장가·즉시 지정가·reclaim-gated hybrid) 전부 −EV**(breakout
     own-level long, day −0.10~−0.40R·swing −0.15~−0.27R). 이 게이트의 가치 = **거짓돌파 배제(WR 조건화)**
-    이지 +EV 보증 아님. own-level 진입경로(CRYPTO_OWNLEVEL_ENTRY_ENABLED)는 default OFF·미검증.
+    이지 +EV 보증 아님. own-level 은 2026-07-16 라이브 유일 enqueue 경로(zone funnel 폐기).
     상세=flow_V2/04_entry/ENTRY_ARCHITECTURE_REDESIGN.md §8. 확증봉 이후부터 진입(호출부가 index+1 소비).
     lookahead 0: 각 봉 마감(low/high/close)만. 순수·부작용 0. window≤0/빈 candles → None.
     """

@@ -222,29 +222,100 @@ def conviction_outcome_stats(linked: List[dict], *, tiers=(0.6, 1.0, 1.5)) -> di
     return out
 
 
+def _band_fill_quality(decision: dict, pos: Any) -> Optional[dict]:
+    """OWNER E2: band fill quality — 체결가가 band 안 어디에 있었는지.
+
+    quality 1.0 = best 체결, 0.0 = worst(마지노선). band 없으면 None.
+    """
+    band = (decision.get("entry_band1") or decision.get("context", {}) or {}).get("entry_band1") \
+        if isinstance(decision.get("context"), dict) else decision.get("entry_band1")
+    if not isinstance(band, dict):
+        ctx = decision.get("context") if isinstance(decision.get("context"), dict) else {}
+        band = ctx.get("entry_band1") or decision.get("entry_band1")
+    if not isinstance(band, dict):
+        return None
+    try:
+        best = float(band["best"])
+        worst = float(band["worst"])
+        fill = float(getattr(pos, "entry_price", None) or getattr(pos, "avg_entry", None) or 0)
+    except (TypeError, ValueError, KeyError):
+        return None
+    if fill <= 0 or best <= 0 or worst <= 0:
+        return None
+    width = abs(worst - best)
+    if width < 1e-12:
+        return {"quality": 1.0, "fill": fill, "best": best, "worst": worst}
+    # long: lower=better; short: higher=better — side from decision
+    side = str(decision.get("side") or getattr(pos, "side", "") or "").lower()
+    if side in ("short", "sell"):
+        # best > worst typically for short; quality = proximity to best
+        quality = 1.0 - min(1.0, abs(fill - best) / width)
+    else:
+        quality = 1.0 - min(1.0, abs(fill - best) / width)
+        if best < worst:  # long normal
+            # fill at best → 1, at worst → 0
+            quality = max(0.0, min(1.0, (worst - fill) / width))
+    return {
+        "quality": round(float(quality), 4),
+        "fill": fill,
+        "best": best,
+        "worst": worst,
+    }
+
+
 def attribution_report(
     decisions: List[dict], positions: List[Any], *,
     opener_decision_ids: Optional[Dict[str, str]] = None,
 ) -> dict:
-    """종합: conviction 검증 + 패배 2분류 + 엔진별. (자가발전 Loop C/D 입력)."""
+    """종합: conviction 검증 + 패배 2분류 + 엔진별 + 시나리오 단위(E2)."""
     link = link_decisions_to_outcomes(
         decisions, positions, opener_decision_ids=opener_decision_ids,
     )
     linked = link["linked"]
     loss_modes: Counter = Counter()
     losses_detail: List[dict] = []
+    by_strategy: Counter = Counter()
+    by_scenario: Counter = Counter()
+    band_qualities: List[float] = []
     for l in linked:
+        dec = l["decision"]
+        pos = l.get("position")
+        sid = dec.get("strategy_id") or getattr(pos, "strategy_id", None) if pos is not None else dec.get("strategy_id")
+        scn = dec.get("scenario_id") or getattr(pos, "scenario_id", None) if pos is not None else dec.get("scenario_id")
+        if sid:
+            by_strategy[str(sid)] += 1
+        if scn:
+            by_scenario[str(scn)] += 1
+        if pos is not None:
+            bq = _band_fill_quality(dec, pos)
+            if bq is not None:
+                l["band_fill_quality"] = bq
+                band_qualities.append(bq["quality"])
         if l["outcome"] == "loss":
-            attr = attribute_loss(l["decision"])
+            attr = attribute_loss(dec)
             l["attribution"] = attr
             loss_modes[attr["mode"]] += 1
-            losses_detail.append({"engine": l["engine"], **attr, "net_pnl": l["net_pnl"]})
+            losses_detail.append({
+                "engine": l["engine"],
+                "strategy_id": sid,
+                "scenario_id": scn,
+                **attr,
+                "net_pnl": l["net_pnl"],
+            })
+    avg_band_q = (
+        round(sum(band_qualities) / len(band_qualities), 4) if band_qualities else None
+    )
     return {
         "n_linked": len(linked),
         "n_unlinked_positions": link["n_unlinked_positions"],
         "conviction_stats": conviction_outcome_stats(linked),
         "loss_modes": dict(loss_modes),     # {calc_error: n, wrong_match: n, unknown: n}
         "losses_detail": losses_detail,
+        # OWNER E2: strategy_id + scenario_id + band fill quality
+        "by_strategy_id": dict(by_strategy),
+        "by_scenario_id": dict(by_scenario),
+        "avg_band_fill_quality": avg_band_q,
+        "n_band_quality": len(band_qualities),
     }
 
 

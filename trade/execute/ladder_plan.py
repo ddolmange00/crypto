@@ -106,14 +106,84 @@ class LadderPlan:
     leg2_placement: Any = None   # IMP-324: Leg2Placement 메타(전략/레벨/reject 사유 — 저널·관측)
 
 
-def is_ladder_eligible(trade_style: Any) -> bool:
-    """2차진입 자격 = trade_style ∈ {day, swing}(scalp 단발). 대표님 2026-07-07 — 엔진 아닌 style 기준.
+def _is_scale_in_policy(leg_policy: Any) -> bool:
+    lp = str(leg_policy or "").strip().lower().replace("-", "_")
+    return lp in ("scale_in", "ladder", "two_leg", "2leg")
 
-    trade_style 은 str("day"/"swing"/"scalp") 또는 TradeStyle enum(둘 다 normalize_style 이 흡수).
-    미상/None → False(단발). is_ladder_enabled() 와 AND(전역 rollback 플래그 존중).
+
+def scale_ladder_plan_to_abs_notional(
+    plan: LadderPlan,
+    *,
+    equity: float,
+    max_abs_notional_pct: float,
+) -> LadderPlan:
+    """leg1+leg2 **합산** notional 을 equity×abs_pct 안에 비례 축소.
+
+    배경(2026-07-16 실측 XRP): leg1 이 단일주문 abs cap 을 거의 다 쓰면 leg2 post-filter 잔여가
+    3~4 qty 로 붕괴 → "2차진입 안 함" 체감. risk 예산은 60/40 인데 abs notional 은 leg1 단독 적용
+    이라 생긴 구멍. **공동 예약**으로 두 레그 비율(weight)을 유지한 채 합산 한도 안으로 줄인다.
     """
+    if not plan.eligible or len(plan.legs) != 2:
+        return plan
+    try:
+        eq = float(equity)
+        pct = float(max_abs_notional_pct)
+    except (TypeError, ValueError):
+        return plan
+    if not (math.isfinite(eq) and eq > 0 and math.isfinite(pct) and pct > 0):
+        return plan
+    leg1, leg2 = plan.legs[0], plan.legs[1]
+    try:
+        e1 = float(leg1.entry_price)
+        e2 = float(leg2.entry_price)
+        q1 = float(leg1.qty)
+        q2 = float(leg2.qty)
+    except (TypeError, ValueError):
+        return plan
+    if e1 <= 0 or e2 <= 0 or q1 <= 0 or q2 <= 0:
+        return plan
+    total_n = q1 * e1 + q2 * e2
+    cap_n = eq * pct
+    if total_n <= 0 or total_n <= cap_n * (1.0 + 1e-12):
+        return plan
+    scale = cap_n / total_n
+    if not (math.isfinite(scale) and 0.0 < scale < 1.0):
+        return plan
+    nq1 = q1 * scale
+    nq2 = q2 * scale
+    # risk 도 동일 비율(거리 불변) — post-filter remaining/budget 정합
+    nr1 = float(leg1.risk) * scale
+    nr2 = float(leg2.risk) * scale
+    return LadderPlan(
+        eligible=True,
+        reason=f"{plan.reason}+abs_joint_scale" if plan.reason else "abs_joint_scale",
+        engine=plan.engine,
+        side=plan.side,
+        structural_sl=plan.structural_sl,
+        legs=(
+            LadderLeg(leg1.kind, e1, nq1, leg1.weight, nr1),
+            LadderLeg(leg2.kind, e2, nq2, leg2.weight, nr2),
+        ),
+        total_qty=nq1 + nq2,
+        total_risk=nr1 + nr2,
+        budget=float(plan.budget) * scale if plan.budget else (nr1 + nr2),
+        leg2_placement=plan.leg2_placement,
+    )
+
+
+def is_ladder_eligible(trade_style: Any, *, leg_policy: Any = None) -> bool:
+    """2차진입 자격.
+
+    · **OWNER A3**: ``leg_policy=scale_in`` 이면 style 무관 2-leg (scalp 시나리오 단발 붕괴 봉합).
+    · 그 외: trade_style ∈ {day, swing}(기본). scalp 단독 시그널(scale_in 없음)=단발.
+    미상/None → False(단발). is_ladder_enabled() 와 AND.
+    """
+    if not is_ladder_enabled():
+        return False
+    if _is_scale_in_policy(leg_policy):
+        return True
     from trade.entry.trade_style_policy import normalize_style
-    return is_ladder_enabled() and (normalize_style(trade_style) in _ladder_styles())
+    return normalize_style(trade_style) in _ladder_styles()
 
 
 def build_ladder_plan(
@@ -146,8 +216,10 @@ def build_ladder_plan(
     if not is_ladder_enabled():
         return _no("ladder_disabled")
     from trade.entry.trade_style_policy import normalize_style
-    if normalize_style(getattr(signal, "trade_style", None)) not in _ladder_styles():
-        return _no("style_not_eligible")
+    _lp_sig = getattr(signal, "leg_policy", None)
+    if not _is_scale_in_policy(_lp_sig):
+        if normalize_style(getattr(signal, "trade_style", None)) not in _ladder_styles():
+            return _no("style_not_eligible")
     if side not in ("long", "short") or entry <= 0:
         return _no("bad_signal")
     sl = float(structural_sl or 0.0)
@@ -157,17 +229,53 @@ def build_ladder_plan(
     if (is_long and sl >= entry) or ((not is_long) and sl <= entry):
         return _no("sl_wrong_side")
 
-    # IMP-324: leg2 = 구조 지지선 전략(피보/스윙). 구조후보 없으면 single-leg.
-    from trade.execute.leg2_placement import (
-        Leg2PlacementContext, select_leg2_placement,
-    )
-    placement = select_leg2_placement(Leg2PlacementContext(
-        side=side, entry_price=entry, structural_sl=sl,
-        candles_1h=tuple(candles_1h or ()),
-    ))
-    if not placement.valid or placement.price is None:
-        return _no(f"leg2_placement:{placement.reason}", placement)
-    leg2 = float(placement.price)
+    # OWNER: 시나리오 enter2 가 있으면 구조 피보보다 **도면 2차 구간** 우선 (1:1 시나리오 계약)
+    leg2: Optional[float] = None
+    placement = None
+    try:
+        _sc = getattr(signal, "setup_conditions", None)
+        _e2_raw = None
+        if isinstance(_sc, dict):
+            _e2_raw = _sc.get("enter2") or _sc.get("leg2_price")
+        if _e2_raw is None:
+            _e2_raw = getattr(signal, "enter2", None)
+        if _e2_raw is not None:
+            _e2f = float(_e2_raw)
+            if math.isfinite(_e2f) and _e2f > 0:
+                # 롱: sl < enter2 ≤ entry · 숏: entry ≤ enter2 < sl
+                if is_long and sl < _e2f <= entry:
+                    leg2 = _e2f
+                elif (not is_long) and entry <= _e2f < sl:
+                    leg2 = _e2f
+    except (TypeError, ValueError):
+        leg2 = None
+
+    # IMP-324: 시나리오 enter2 없을 때만 구조 지지선(피보/스윙) 폴백
+    if leg2 is None:
+        from trade.execute.leg2_placement import (
+            Leg2PlacementContext, select_leg2_placement,
+        )
+        placement = select_leg2_placement(Leg2PlacementContext(
+            side=side, entry_price=entry, structural_sl=sl,
+            candles_1h=tuple(candles_1h or ()),
+        ))
+        if not placement.valid or placement.price is None:
+            return _no(f"leg2_placement:{placement.reason}", placement)
+        leg2 = float(placement.price)
+    else:
+        # 합성 placement 메타 (관측용)
+        from trade.execute.leg2_placement import Leg2Placement, Leg2Candidate
+        try:
+            _cand = Leg2Candidate(
+                price=float(leg2), strategy="scenario", source="scenario_enter2",
+                level="enter2",
+            )
+            placement = Leg2Placement(
+                valid=True, reason="scenario_enter2", price=float(leg2),
+                selected=_cand, candidates=(_cand,), rejected=(),
+            )
+        except Exception:  # noqa: BLE001
+            placement = None
 
     # IMP-284 ③-C Slice6: 구조 기반 동적 leg1:leg2 비중(주인님 — 50:50 고정 반대). 산정불가 시
     # env 기본(0.5,0.5)로 fallback. Σrisk=budget 불변(allocate_leg_risk 가 weight 정규화).

@@ -479,6 +479,7 @@ class PaperBroker(Broker):
                 strategy_id=getattr(request, "strategy_id", "") or "",
                 entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                 fire_mode=getattr(request, "fire_mode", "") or "",
+                scenario_id=getattr(request, "scenario_id", "") or "",
             )
             return
 
@@ -522,6 +523,7 @@ class PaperBroker(Broker):
                 strategy_id=getattr(request, "strategy_id", "") or "",
                 entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                 fire_mode=getattr(request, "fire_mode", "") or "",
+                scenario_id=getattr(request, "scenario_id", "") or "",
             )
             return
 
@@ -829,6 +831,7 @@ class PaperBroker(Broker):
                             "strategy_id": getattr(p, "strategy_id", "") or "",
                             "entry_score": int(getattr(p, "entry_score", 0) or 0),  # E 승격 타점(영속)
                             "fire_mode": getattr(p, "fire_mode", "") or "",
+                            "scenario_id": getattr(p, "scenario_id", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -949,6 +952,7 @@ class PaperBroker(Broker):
             strategy_id=d.get("strategy_id", "") or "",
             entry_score=int(d.get("entry_score", 0) or 0),  # E 승격 타점(구버전 키없음→0 하위호환)
             fire_mode=d.get("fire_mode", "") or "",
+            scenario_id=d.get("scenario_id", "") or "",
         )
 
     # ─────────────────────────────────────────────────────────────────────────

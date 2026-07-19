@@ -1152,6 +1152,7 @@ class BinanceFuturesVirtualBroker(Broker):
                     strategy_id=str(meta.get("strategy_id", "") or ""),
                     entry_score=int(meta.get("entry_score", 0) or 0),  # E 승격 타점(reconcile 영속)
                     fire_mode=str(meta.get("fire_mode", "") or ""),
+                    scenario_id=str(meta.get("scenario_id", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -1223,6 +1224,7 @@ class BinanceFuturesVirtualBroker(Broker):
                     strategy_id=str(meta.get("strategy_id", "") or ""),
                     entry_score=int(meta.get("entry_score", 0) or 0),  # E 승격 타점(reconcile 영속)
                     fire_mode=str(meta.get("fire_mode", "") or ""),
+                    scenario_id=str(meta.get("scenario_id", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -2817,6 +2819,7 @@ class BinanceFuturesVirtualBroker(Broker):
                         strategy_id=getattr(request, "strategy_id", "") or "",
                         entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                         fire_mode=getattr(request, "fire_mode", "") or "",
+                        scenario_id=getattr(request, "scenario_id", "") or "",
                     )
                 else:
                     total_quantity = current.quantity + request.quantity
@@ -2865,6 +2868,7 @@ class BinanceFuturesVirtualBroker(Broker):
                 strategy_id=getattr(request, "strategy_id", "") or "",
                 entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                 fire_mode=getattr(request, "fire_mode", "") or "",
+                scenario_id=getattr(request, "scenario_id", "") or "",
             )
             return
         if request.reduce_only:

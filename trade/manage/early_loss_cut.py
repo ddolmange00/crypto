@@ -47,12 +47,68 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _normalize_style(trade_style: Optional[str]) -> str:
+    """scalp|day|swing 정규화. 미상/빈값 → scalp(기존 10분 사다리 유지, fail-safe)."""
+    try:
+        from trade.entry.trade_style_policy import normalize_style
+        s = normalize_style(trade_style)
+        if s in ("scalp", "day", "swing"):
+            return s
+    except Exception:  # noqa: BLE001 — style 해석 실패 시 scalp 폴백
+        pass
+    raw = str(trade_style or "").strip().lower().split(".")[-1]
+    if raw in ("scalp", "day", "swing"):
+        return raw
+    return "scalp"
+
+
+# OWNER_TRADING_LIFECYCLE A1: style-aware min_hold.
+# · scalp: 10분(기존 데이터 캘리브 유지)
+# · day: 60분(StyleSpec max_hold_native_min 정합 — 분 단위 전역 salvage 금지 완화)
+# · swing: **비적용**(구조 SL / thesis invalid / style max_hold 우선 — 분단위 전역 컷 금지)
+_STYLE_MIN_HOLD_DEFAULT = {
+    "scalp": 10,
+    "day": 60,
+    "swing": None,  # None = ELC 면제
+}
+
+
+def min_hold_for_style(trade_style: Optional[str] = None) -> Optional[int]:
+    """스타일별 ELC 최소 보유(분). None = 이 스타일에서 ELC 비적용."""
+    style = _normalize_style(trade_style)
+    if style == "swing":
+        # env 로 강제 재활성 가능(진단). 미설정=비적용(계약).
+        raw = os.getenv("CRYPTO_EARLY_LOSS_CUT_SWING_MIN_HOLD_MIN", "").strip()
+        if raw == "":
+            return None
+        try:
+            v = int(raw)
+            return v if v > 0 else None
+        except (TypeError, ValueError):
+            return None
+    # global CRYPTO_EARLY_LOSS_CUT_MIN_HOLD_MIN 은 scalp 기본 덮어쓰기(기존 테스트·운영 호환).
+    # day 는 별도 env 또는 style default.
+    if style == "day":
+        day_raw = os.getenv("CRYPTO_EARLY_LOSS_CUT_DAY_MIN_HOLD_MIN", "").strip()
+        if day_raw != "":
+            try:
+                return max(1, int(day_raw))
+            except (TypeError, ValueError):
+                pass
+        return int(_STYLE_MIN_HOLD_DEFAULT["day"])
+    # scalp (+ unknown)
+    return _env_int("CRYPTO_EARLY_LOSS_CUT_MIN_HOLD_MIN", int(_STYLE_MIN_HOLD_DEFAULT["scalp"]))
+
+
 def should_early_loss_cut(
     *,
     hold_minutes: int,
     peak_favorable_r: Optional[float],
     current_favorable_r: Optional[float],
     tp1_hit: bool,
+    trade_style: Optional[str] = None,
+    scenario_id: Optional[str] = None,
+    leg_policy: Optional[str] = None,
 ) -> bool:
     """조기 손실컷 발동 여부(순수 predicate).
 
@@ -60,17 +116,13 @@ def should_early_loss_cut(
       1. enabled (default ON)
       2. tp1_hit == False — TP1 체결 포지션은 이미 이익 실현/BE 국면, 조기컷 대상 아님
       3. peak_favorable_r < PEAK_R (기본 0.1R) — "아직 진짜 favorable 무브가 안 옴"
-      4. hold_minutes ≥ MIN_HOLD_MIN (기본 10분)
-      5. current_favorable_r ≤ 0 — 현재 이익 중이면 면제(보수; peak<0.1 인데 지금 + 는 드물지만
-         혹시 반등 중이면 컷하지 않음)
+      4. hold_minutes ≥ style-aware MIN_HOLD
+         · scalp 10 · day 60 · **swing 비적용**(OWNER A1)
+         · **scenario scale_in**: day 바닥(60) — 구조 도면 완성 전 10분 salvage 금지
+      5. current_favorable_r ≤ 0 — 현재 이익 중이면 면제
 
     peak_favorable_r 또는 current_favorable_r 가 None/비유한이면 판정불가 → False(컷 안 함, 보수).
-
-    Args:
-        hold_minutes: 현재 보유(분). position_monitor 가 adaptive_time_stop 용으로 이미 산출.
-        peak_favorable_r: MFE peak R (position.max_favorable_r). None → 판정 보류(컷 안 함).
-        current_favorable_r: 현재 unrealized R (compute_r_multiple). None → 판정 보류(컷 안 함).
-        tp1_hit: position.tp1_hit.
+    trade_style 미전달 시 scalp 사다리(기존 호출·테스트 byte-compatible).
     """
     if not early_loss_cut_enabled():
         return False
@@ -80,7 +132,23 @@ def should_early_loss_cut(
         return False
     if current_favorable_r is None or not math.isfinite(current_favorable_r):
         return False
-    min_hold = _env_int("CRYPTO_EARLY_LOSS_CUT_MIN_HOLD_MIN", 10)
+    min_hold = min_hold_for_style(trade_style)
+    if min_hold is None:
+        return False  # swing 등 ELC 면제
+    # OWNER A1+: ZoneScenario/scale_in 은 구조 SL·2차 대기 — scalp 10분 ELC 로 논지 파괴 금지
+    # (라이브: SOL scale_in 10min ELC @ peak 0.07R 사고 2026-07-16)
+    _sid = str(scenario_id or "").strip()
+    _lp = str(leg_policy or "").strip().lower().replace("-", "_")
+    if _sid and _lp in ("scale_in", "ladder", "two_leg", "2leg", ""):
+        # scenario_id 있고 leg_policy 비어있어도 시나리오 진입 → day 바닥
+        day_floor = int(_STYLE_MIN_HOLD_DEFAULT["day"])
+        try:
+            day_raw = os.getenv("CRYPTO_EARLY_LOSS_CUT_DAY_MIN_HOLD_MIN", "").strip()
+            if day_raw:
+                day_floor = max(1, int(day_raw))
+        except (TypeError, ValueError):
+            pass
+        min_hold = max(int(min_hold), day_floor)
     peak_thresh = _env_float("CRYPTO_EARLY_LOSS_CUT_PEAK_R", 0.1)
     if hold_minutes < min_hold:
         return False
@@ -101,4 +169,5 @@ def should_early_loss_cut(
 __all__ = [
     "early_loss_cut_enabled",
     "should_early_loss_cut",
+    "min_hold_for_style",
 ]
