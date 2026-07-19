@@ -1,9 +1,21 @@
+from urllib.error import HTTPError
 from urllib.parse import parse_qs
 
 from config.settings import Settings
 from trade.entry.executor import ExecutionReport
-from trade.infra.notify.telegram import TelegramNotifier
+from trade.infra.notify.telegram import (
+    TelegramNotifier,
+    _truncate_for_telegram,
+    _utf16_units,
+    _TELEGRAM_MAX_UTF16,
+    _TRUNC_SUFFIX,
+)
 from trade.strategy.engines.trend_pullback import TradeSignal
+
+
+def _configured_notifier(transport):
+    settings = Settings(telegram_bot_token="TOKEN", telegram_chat_id="CHAT").validate()
+    return TelegramNotifier(settings, transport=transport)
 
 
 def make_signal():
@@ -292,3 +304,115 @@ def test_notifier_redacts_token_in_reason():
     assert result.sent is False
     assert TOKEN not in (result.reason or ""), f"token 이 reason 으로 누수: {result.reason}"
     assert "***" in (result.reason or "")
+
+
+# ─── 신뢰성 가드: 429 backoff · 4096 truncate · public send_message ───
+
+def _make_429(retry_after: str = "0") -> HTTPError:
+    """retry_after 헤더를 실은 HTTP 429 (실 네트워크 없이 재현)."""
+    return HTTPError(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        code=429,
+        msg="Too Many Requests",
+        hdrs={"Retry-After": retry_after},
+        fp=None,
+    )
+
+
+def test_send_retries_once_on_429_then_succeeds():
+    """429 → retry_after backoff 후 1회 재시도, 2번째 성공 시 sent=True."""
+    calls = {"n": 0}
+
+    def flaky_transport(request, timeout_seconds):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _make_429("0")   # retry_after 0 → 즉시 재시도(테스트 지연 없음)
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    notifier = _configured_notifier(flaky_transport)
+    result = notifier.send_message("hi")
+
+    assert result.sent is True
+    assert calls["n"] == 2, "정확히 1회만 재시도해야 함(최초 1 + 재시도 1)"
+
+
+def test_send_gives_up_after_single_429_retry():
+    """연속 429 → 무한 재시도 금지: 정확히 2회(최초+재시도 1) 후 포기."""
+    calls = {"n": 0}
+
+    def always_429(request, timeout_seconds):
+        calls["n"] += 1
+        raise _make_429("0")
+
+    notifier = _configured_notifier(always_429)
+    result = notifier.send_message("hi")
+
+    assert result.sent is False
+    assert calls["n"] == 2, f"재시도는 1회로 제한돼야 함(총 2회), got {calls['n']}"
+    assert result.reason == "Telegram HTTP 429"
+
+
+def test_long_message_truncated_within_limit():
+    """4096 초과 메시지는 codepoint 경계 안전 truncate + '…(truncated)' 표기."""
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["data"] = request.data.decode("utf-8")
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    notifier = _configured_notifier(fake_transport)
+    long_text = "A" * 5000
+    result = notifier.send_message(long_text)
+
+    text = parse_qs(captured["data"])["text"][0]
+    assert result.sent is True
+    assert _utf16_units(text) <= _TELEGRAM_MAX_UTF16, "UTF-16 상한 위반"
+    assert text.endswith(_TRUNC_SUFFIX)
+    assert len(text) < 5000, "원문이 실제로 잘려야 함"
+
+
+def test_truncate_helper_multibyte_and_emoji_safe():
+    """멀티바이트/이모지(surrogate pair) 경계에서 문자가 깨지지 않고 상한 이하."""
+    # 각 이모지는 UTF-16 2 units → 3000개면 6000 units (상한 초과).
+    emoji_text = "🚀" * 3000
+    out = _truncate_for_telegram(emoji_text)
+    assert _utf16_units(out) <= _TELEGRAM_MAX_UTF16
+    assert out.endswith(_TRUNC_SUFFIX)
+    # codepoint 경계 보존: suffix 제거한 본문은 온전한 🚀 의 반복(surrogate 반쪽 없음).
+    body = out[: -len(_TRUNC_SUFFIX)]
+    assert body == "🚀" * (len(body))  # 모든 문자가 온전한 🚀
+    # 정상 길이 메시지는 무변경.
+    assert _truncate_for_telegram("짧은 메시지") == "짧은 메시지"
+
+
+def test_truncate_drops_dangling_html_tag():
+    """잘린 조각이 미완성 HTML 태그(<b …)를 남기지 않음(parse 400 방지)."""
+    # '<' 가 절단 지점 근처(4080)에 있고 뒤에 닫는 '>' 가 없다 → 절단이 태그 안에서 발생.
+    text = "x" * 4080 + "<" + "y" * 200
+    out = _truncate_for_telegram(text)
+    body = out[: -len(_TRUNC_SUFFIX)]
+    assert "<" not in body, "미완성 태그의 dangling '<' 가 남으면 안 됨"
+    assert out.endswith(_TRUNC_SUFFIX)
+
+
+def test_public_send_message_skips_without_credentials():
+    """공개 send_message 도 credentials 없으면 no-op(skipped)."""
+    notifier = TelegramNotifier(Settings().validate())
+    result = notifier.send_message("hello")
+    assert result.sent is False
+    assert result.skipped is True
+
+
+def test_public_send_message_posts_when_configured():
+    """공개 send_message 는 configured 시 저수준 SSOT 로 실제 전송."""
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["data"] = request.data.decode("utf-8")
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    notifier = _configured_notifier(fake_transport)
+    result = notifier.send_message("편입 알림")
+
+    assert result.sent is True
+    assert "편입 알림" in parse_qs(captured["data"])["text"][0]

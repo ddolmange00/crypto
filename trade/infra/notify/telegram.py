@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
 from urllib.error import HTTPError, URLError
@@ -30,6 +31,140 @@ class NotificationResult:
     sent: bool
     skipped: bool = False
     reason: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# 저수준 sendMessage 전송 SSOT (TelegramNotifier + TelegramCommandBot 공유)
+# ---------------------------------------------------------------------------
+# 신뢰성 가드(429 backoff·4096 truncate·fail-soft)를 한 곳에 두어 두 클라이언트가
+# 동일한 전송 규율을 공유한다. 각 클라이언트는 이 함수 결과를 자기 반환 계약으로
+# 어댑트한다 (Notifier=NotificationResult, CommandBot=bool) — 계약은 호출부 회귀
+# 방지를 위해 보존.
+_TELEGRAM_MAX_UTF16 = 4096          # Telegram 메시지 길이 상한 (UTF-16 code unit)
+_TRUNC_SUFFIX = "…(truncated)"
+_MAX_SEND_ATTEMPTS = 2              # 최초 1회 + 429 재시도 1회 (무한 재시도 금지)
+_MAX_RETRY_WAIT_SECONDS = 3.0       # 429 backoff 총 대기 상한 (매매 루프 블로킹 방지)
+_DEFAULT_RETRY_BACKOFF = 1.0        # 429 인데 retry_after 헤더/본문 부재 시 기본 대기
+
+
+@dataclass(frozen=True)
+class _SendOutcome:
+    ok: bool
+    reason: Optional[str] = None
+
+
+def _utf16_units(text: str) -> int:
+    """Telegram 이 세는 길이 = UTF-16 code unit 수 (surrogate pair = 2 units)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _truncate_for_telegram(text: str) -> str:
+    """4096 UTF-16 code unit 초과 시 codepoint 경계 안전 truncate + 표기.
+
+    - Python str 슬라이싱은 codepoint(멀티바이트) 경계에서만 잘리므로 문자 깨짐 없음.
+    - 예산을 UTF-16 기준으로 재므로 이모지(surrogate pair)가 많아도 상한 위반 없음.
+    - HTML parse_mode 에서 잘린 조각이 미완성 태그(``<b …``)를 만들어 400(parse) 을
+      유발하지 않도록 dangling ``<`` 제거.
+    """
+    if _utf16_units(text) <= _TELEGRAM_MAX_UTF16:
+        return text
+    budget = _TELEGRAM_MAX_UTF16 - _utf16_units(_TRUNC_SUFFIX)
+    if budget <= 0:  # suffix < 4096 이라 실제 도달 불가 — 방어적.
+        return _TRUNC_SUFFIX
+    # UTF-16 예산에 맞는 최대 codepoint prefix 를 이분 탐색.
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _utf16_units(text[:mid]) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    head = text[:lo]
+    if head.rfind("<") > head.rfind(">"):
+        head = head[: head.rfind("<")]
+    return head + _TRUNC_SUFFIX
+
+
+def _retry_after_seconds(exc: HTTPError) -> Optional[float]:
+    """429 응답의 retry_after(초) 추출 — 헤더 우선, 없으면 JSON 본문 ``parameters``."""
+    try:
+        headers = getattr(exc, "headers", None)
+        raw = headers.get("Retry-After") if headers is not None else None
+        if raw is not None:
+            return float(raw)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    try:
+        body = exc.read()
+        if body:
+            parsed = json.loads(body.decode("utf-8"))
+            retry_after = (parsed.get("parameters") or {}).get("retry_after")
+            if retry_after is not None:
+                return float(retry_after)
+    except Exception:  # noqa: BLE001 — retry_after 추출 실패는 무시(기본 backoff 사용)
+        pass
+    return None
+
+
+def send_telegram_message(
+    *,
+    base_url: str,
+    token: str,
+    chat_id: str,
+    text: str,
+    transport: "Transport",
+    timeout_seconds: float,
+    reply_markup: Optional[dict] = None,
+    redact: Optional[Callable[[object], str]] = None,
+) -> _SendOutcome:
+    """저수준 sendMessage 전송 SSOT (POST + 신뢰성 가드 + fail-soft).
+
+    - 429: retry_after 를 존중해 backoff 후 **1회만** 재시도(총 대기
+      ``_MAX_RETRY_WAIT_SECONDS`` 상한 — 매매 루프 블로킹 방지).
+    - 4096 초과: codepoint 경계 안전 truncate.
+    - 어떤 실패도 예외를 전파하지 않음(알림 실패가 매매 루프를 죽이지 않도록).
+    """
+    _redact = redact or (lambda v: str(v))
+    text = _truncate_for_telegram(text)
+    url = f"{base_url.rstrip('/')}/bot{token}/sendMessage"
+    fields = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }
+    if reply_markup is not None:
+        fields["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+    payload = urlencode(fields).encode("utf-8")
+
+    for attempt in range(1, _MAX_SEND_ATTEMPTS + 1):
+        try:
+            # Request 생성도 try 안: malformed token → InvalidURL 가 여기서 raise 되면
+            # no-raise 계약 위반 + caller 로 token-URL 전파. 잡아서 실패 결과로 반환.
+            request = Request(url, data=payload, method="POST")
+            raw = transport(request, timeout_seconds)
+            data = json.loads(raw.decode("utf-8")) if raw else {}
+        except HTTPError as exc:
+            if exc.code == 429 and attempt < _MAX_SEND_ATTEMPTS:
+                wait = _retry_after_seconds(exc)
+                wait = _DEFAULT_RETRY_BACKOFF if wait is None else wait
+                time.sleep(max(0.0, min(wait, _MAX_RETRY_WAIT_SECONDS)))
+                continue
+            return _SendOutcome(ok=False, reason=f"Telegram HTTP {exc.code}")
+        except (URLError, TimeoutError, OSError) as exc:
+            return _SendOutcome(ok=False, reason=f"Telegram network error: {_redact(exc)}")
+        except json.JSONDecodeError:
+            return _SendOutcome(ok=False, reason="Telegram returned non-JSON response")
+        except Exception as exc:  # noqa: BLE001 — Request 생성 ValueError/InvalidURL: no-raise 계약 유지 + token 마스킹
+            return _SendOutcome(ok=False, reason=f"Telegram send error: {_redact(exc)}")
+
+        if data.get("ok") is True:
+            return _SendOutcome(ok=True)
+        description = data.get("description") or "Telegram sendMessage failed"
+        return _SendOutcome(ok=False, reason=str(description))
+
+    # 모든 시도가 429 (재시도 후에도) — 마지막 사유 반환. (루프 구조상 위 else 로 이미 반환됨.)
+    return _SendOutcome(ok=False, reason="Telegram HTTP 429")
 
 
 class TelegramNotifier:
@@ -78,33 +213,6 @@ class TelegramNotifier:
             text = str(bias_report)
         return self._send_message(text)
 
-    def send_event_warning(self, event_name: str, minutes_to_release: float) -> NotificationResult:
-        """Warn about an upcoming high-impact economic event."""
-        if not self.configured:
-            return NotificationResult(sent=False, skipped=True, reason="Telegram not configured")
-        mins = int(minutes_to_release)
-        text = (
-            f"⚠️ <b>이벤트 경고</b>\n"
-            f"<b>{html.escape(event_name)}</b> — {mins}분 후 발표\n"
-            f"신규 진입 자제 권고"
-        )
-        return self._send_message(text)
-
-    def send_social_shock(
-        self, speaker: str, headline: str, direction: str
-    ) -> NotificationResult:
-        """Alert on a detected social media / news shock."""
-        if not self.configured:
-            return NotificationResult(sent=False, skipped=True, reason="Telegram not configured")
-        dir_label = "📈 RISK-ON" if direction == "risk_on" else "📉 RISK-OFF"
-        text = (
-            f"🔔 <b>소셜 쇼크 감지</b>\n"
-            f"발화자: {html.escape(speaker or '알 수 없음')}\n"
-            f"방향: <b>{dir_label}</b>\n"
-            f"헤드라인: {html.escape(headline[:200])}"
-        )
-        return self._send_message(text)
-
     def send_position_update(self, update: "PositionUpdate") -> NotificationResult:
         """포지션 업데이트 알림 (TP1 도달/트레일링SL/승격/추매/SL재조정)."""
         if not self.configured:
@@ -123,6 +231,16 @@ class TelegramNotifier:
         )
         return self._send_message(text)
 
+    def send_message(self, text: str) -> NotificationResult:
+        """공개 freeform 텍스트 알림 (orphan 편입·추매·AI 액션 등 도메인-비특화 통지).
+
+        configured 게이트를 거쳐 저수준 전송 SSOT 로 위임한다 — 외부 호출부가 private
+        ``_send_message`` 를 직접 부르던 계약 위반을 대체하는 공개 진입점.
+        """
+        if not self.configured:
+            return NotificationResult(sent=False, skipped=True, reason="Telegram not configured")
+        return self._send_message(text)
+
     def _send_message(self, text: str) -> NotificationResult:
         token = self._settings.telegram_bot_token or ""
         chat_id = self._settings.telegram_chat_id or ""
@@ -134,37 +252,18 @@ class TelegramNotifier:
             t = str(value)
             return t.replace(token, "***") if token else t
 
-        url = f"{self._settings.telegram_api_base_url.rstrip('/')}/bot{token}/sendMessage"
-        payload = urlencode(
-            {
-                "chat_id": chat_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": "true",
-            }
-        ).encode("utf-8")
-        try:
-            # Request 생성도 try 안: malformed token → InvalidURL 가 여기서 raise 되면
-            # docstring("no raising") 위반 + caller 로 token-URL 전파. 잡아서 no-op 반환.
-            request = Request(url, data=payload, method="POST")
-            raw = self._transport(request, self._timeout_seconds)
-            data = json.loads(raw.decode("utf-8")) if raw else {}
-        except HTTPError as exc:
-            return NotificationResult(
-                sent=False,
-                reason=f"Telegram HTTP {exc.code}",
-            )
-        except (URLError, TimeoutError, OSError) as exc:
-            return NotificationResult(sent=False, reason=f"Telegram network error: {_redact(exc)}")
-        except json.JSONDecodeError:
-            return NotificationResult(sent=False, reason="Telegram returned non-JSON response")
-        except Exception as exc:  # noqa: BLE001 — Request 생성 ValueError/InvalidURL: no-raise 계약 유지 + token 마스킹
-            return NotificationResult(sent=False, reason=f"Telegram send error: {_redact(exc)}")
-
-        if data.get("ok") is True:
+        outcome = send_telegram_message(
+            base_url=self._settings.telegram_api_base_url,
+            token=token,
+            chat_id=chat_id,
+            text=text,
+            transport=self._transport,
+            timeout_seconds=self._timeout_seconds,
+            redact=_redact,
+        )
+        if outcome.ok:
             return NotificationResult(sent=True)
-        description = data.get("description") or "Telegram sendMessage failed"
-        return NotificationResult(sent=False, reason=str(description))
+        return NotificationResult(sent=False, reason=outcome.reason)
 
     def _format_entry_message(
         self,

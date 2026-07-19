@@ -906,9 +906,9 @@ class AINativeOrchestrator:
             msg_lines.append(f"⚠️ {', '.join(response.risk_flags[:5])}")
 
         msg = "\n".join(msg_lines)
-        # TelegramNotifier 는 send(msg) 또는 _send_message(msg) 노출. 둘 다 지원.
-        if hasattr(self._notifier, "_send_message"):
-            self._notifier._send_message(msg)
+        # TelegramNotifier 공개 API(send_message) 우선. send() 는 타 notifier 타입 호환 fallback.
+        if hasattr(self._notifier, "send_message"):
+            self._notifier.send_message(msg)
         elif hasattr(self._notifier, "send"):
             self._notifier.send(msg)
 

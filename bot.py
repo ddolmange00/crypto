@@ -1057,9 +1057,14 @@ def main() -> None:
 
     # 시작 알림
     exec_label = "✅ 주문 실행 ON" if execute else "⚠️ 시그널 감지만 (주문 없음)"
+    # 모드 라벨 = settings.mode 실값 인용(하드코딩 금지). paper=메인넷-가격 페이퍼 섀도우.
+    _mode_label = {
+        "paper": "메인넷-가격 페이퍼 (paper)",
+        "binance_virtual": "Binance 데모 (binance_virtual)",
+    }.get(str(settings.mode).lower(), str(settings.mode))
     start_msg = (
         f"🚀 <b>CRYPTO PROJECT 봇 시작</b>\n\n"
-        f"모드: <b>Binance 데모(virtual)</b>\n"
+        f"모드: <b>{_mode_label}</b>\n"
         f"{exec_label}\n"
         f"스캔 주기: {args.scan_interval}초\n"
         f"심볼: {', '.join(settings.symbols)}\n\n"

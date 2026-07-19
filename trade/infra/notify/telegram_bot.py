@@ -26,6 +26,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from trade.infra.notify.telegram import send_telegram_message
+
 logger = logging.getLogger(__name__)
 
 CommandHandler = Callable[[dict], Optional[str]]
@@ -53,7 +55,8 @@ class TelegramCommandBot:
         # allowlist 는 strip 저장: 빈/공백이면 _dispatch 가 fail-CLOSED(전부 거부),
         # 또 env 의 우발적 양끝 공백으로 owner 가 잠기지 않게(#20).
         self._allowed_chat_id = str(allowed_chat_id).strip()
-        self._base = f"{api_base.rstrip('/')}/bot{token}"
+        self._api_base = api_base.rstrip("/")          # sendMessage SSOT 용 base(무 /bot 접미사)
+        self._base = f"{self._api_base}/bot{token}"
         self._handlers: Dict[str, CommandHandler] = {}
         self._offset = 0
         self._running = False
@@ -149,32 +152,32 @@ class TelegramCommandBot:
     # Message sending
     # ------------------------------------------------------------------
 
+    def _urlopen_transport(self, request: Request, timeout_seconds: float) -> bytes:
+        """모듈-level ``urlopen`` 경유 전송(테스트 monkeypatch 가능). SSOT 가 호출."""
+        with urlopen(request, timeout=timeout_seconds) as resp:  # nosec B310
+            return resp.read()
+
     def send(
         self,
         text: str,
         chat_id: Optional[str] = None,
         reply_markup: Optional[dict] = None,
     ) -> bool:
+        # 저수준 전송 SSOT 경유(429 backoff·4096 truncate·fail-soft 공유). 반환 계약(bool) 보존.
         target = chat_id or self._allowed_chat_id
-        url = f"{self._base}/sendMessage"
-        fields = {
-            "chat_id": target,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": "true",
-        }
-        # IMP-294: reply_markup(키보드/인라인) 동봉 — JSON 문자열로.
-        if reply_markup is not None:
-            fields["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
-        payload = urlencode(fields).encode()
-        try:
-            req = Request(url, data=payload, method="POST")
-            with urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read())
-                return data.get("ok") is True
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("send() failed: %s", self._redact(exc))
-            return False
+        outcome = send_telegram_message(
+            base_url=self._api_base,
+            token=self._token,
+            chat_id=target,
+            text=text,
+            transport=self._urlopen_transport,
+            timeout_seconds=10.0,
+            reply_markup=reply_markup,
+            redact=self._redact,
+        )
+        if not outcome.ok:
+            logger.warning("send() failed: %s", outcome.reason)
+        return outcome.ok
 
     # ------------------------------------------------------------------
     # Internals

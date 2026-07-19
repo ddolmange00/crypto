@@ -55,6 +55,33 @@ from bot_app.scan_helpers import (
 
 logger = logging.getLogger("bot")
 
+# 세션 BLOCKED 텔레그램 통지 dedup — 같은 BLOCKED 에피소드(세션|사유)당 1회만 push.
+# 스캔 루프는 매 주기 게이트를 재평가하므로 dedup 없이는 사이클마다 스팸이 된다.
+_session_blocked_notice_key: Optional[str] = None
+
+
+def _maybe_notify_session_blocked(notifier, session) -> None:
+    """세션 진입 BLOCKED 진입 시 1회만 텔레그램 통지(중복 방지·fail-soft)."""
+    global _session_blocked_notice_key
+    if notifier is None or not hasattr(notifier, "send_session_blocked"):
+        return
+    sess = str(getattr(session, "session", "") or "")
+    reason = str(getattr(session, "reason", "") or "")
+    key = f"{sess}|{reason}"
+    if key == _session_blocked_notice_key:
+        return
+    _session_blocked_notice_key = key
+    try:
+        notifier.send_session_blocked(sess or "세션", reason or "진입 차단")
+    except Exception:  # noqa: BLE001 — 알림 실패가 스캔을 막지 않도록 fail-soft
+        pass
+
+
+def _reset_session_blocked_notice() -> None:
+    """세션이 다시 열리면 dedup 초기화 — 다음 BLOCKED 에피소드는 재통지."""
+    global _session_blocked_notice_key
+    _session_blocked_notice_key = None
+
 
 def _find_and_adopt_orphans_locked(broker, snapshots_by_sym):
     """W5-S6b #3 (adoption-TOCTOU): orphan 탐지→adopt(직접 필드 대입)→잔여 재탐지를 브로커
@@ -190,7 +217,9 @@ def _run_scan_once_impl() -> Optional[str]:
             _record_scan_drop("scan.session_blocked",
                               reason=str(getattr(session, "reason", "")) or None)
             logger.info("Session BLOCKED (%s) — scan skipped", session.reason)
+            _maybe_notify_session_blocked(notifier, session)
             return None
+        _reset_session_blocked_notice()
     except (NameError, AttributeError, ImportError, TypeError, KeyError):
         # 코드버그(session_risk_schedule/rvol_provider rename→ImportError, regime/세션
         # 계약 드리프트→AttributeError 등)는 graceful pass 금지 — re-raise 해 스캔 사이클을
@@ -512,8 +541,8 @@ def _run_scan_once_impl() -> Optional[str]:
                     broker._save_positions_to_disk()
                 logger.info("[IMP-101] Adopted orphan positions: %s", _adopted)
                 try:
-                    if notifier is not None and hasattr(notifier, "_send_message"):
-                        notifier._send_message(
+                    if notifier is not None and hasattr(notifier, "send_message"):
+                        notifier.send_message(
                             f"📥 외부 진입 포지션 보호 편입\n"
                             f"심볼: {', '.join(_adopted)}\n"
                             f"ATR 기반 SL/TP 부여 — 이제 BE-R/Trail/TP 자동 관리됩니다."
@@ -1393,8 +1422,8 @@ def _run_scan_once_impl() -> Optional[str]:
                             _addon.persona, _addon.reason, _addon.new_stop_loss,
                         )
                         try:
-                            if notifier is not None and hasattr(notifier, "_send_message"):
-                                notifier._send_message(
+                            if notifier is not None and hasattr(notifier, "send_message"):
+                                notifier.send_message(
                                     f"🔺 추매 {_addon.leg_index}차 ({_addon.persona})\n"
                                     f"{signal.symbol} {signal.side.upper()} "
                                     f"수량 +{_addon_qty:.6f}\n"
