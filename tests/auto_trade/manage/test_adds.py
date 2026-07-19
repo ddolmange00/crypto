@@ -1,0 +1,289 @@
+"""42i-f — pure P5 add-precondition classifier + dynamic pyramid band.
+
+Drives ``classify_add_situations`` through each Goal §4.3 precondition and each trigger, asserting
+the anti-martingale / not-price-move-alone discipline: no planned leg, a hard fact, unknown orders,
+a bare touch, or a loser add can never produce a fact. LONG/SHORT symmetric.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.manage.adds import (
+    AddConfig,
+    PlannedAddLeg,
+    classify_add_situations,
+    pyramid_add_band,
+)
+from auto_trade.manage.models import Situation
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.observe.models import CandleBar
+from auto_trade.strategy.models import Side
+
+NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
+_CONFIG = AddConfig()
+_LADDER = PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0))
+
+
+def _position(*, side=Side.LONG, entry_price=100.0) -> PositionSnapshot:
+    return PositionSnapshot(
+        position_id="pos-1",
+        position_version=3,
+        symbol="BTCUSDT",
+        side=side,
+        entry_price=entry_price,
+        open_quantity=1.0,
+        scenario_id="scenario-1",
+        leg_id="leg-1",
+    )
+
+
+def _frame(*, side=Side.LONG, mark_price=94.0) -> ManageFrame:
+    return ManageFrame(
+        frame_id="frame-1",
+        observed_at=NOW,
+        mark_price=mark_price,
+        kill_exit_required=False,
+        protected_quantity=1.0,
+        position=_position(side=side),
+    )
+
+
+def _candle(*, open_, high, low, close) -> CandleBar:
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=3),
+        close_time=NOW,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=5.0,
+    )
+
+
+# A LONG dip-hold-resume bar at band (90, 95): dipped into the band, closed holding above the floor,
+# and closed bullish (resume).
+_LADDER_BAR_LONG = _candle(open_=92.0, high=95.5, low=90.5, close=94.0)
+# A generic bullish resume bar (for pyramid, band-position-agnostic).
+_RESUME_BAR_LONG = _candle(open_=108.0, high=112.0, low=107.0, close=111.0)
+
+
+def _classify(**overrides):
+    base = dict(
+        planned_add_leg=_LADDER,
+        has_unknown_orders=False,
+        blocking_fact_present=False,
+        favorable_r=None,
+        max_favorable_r=None,
+        momentum_value=None,
+        candles=(_LADDER_BAR_LONG,),
+        config=_CONFIG,
+    )
+    base.update(overrides)
+    frame = base.pop("frame", _frame())
+    return classify_add_situations(frame, **base)
+
+
+def _situations(facts):
+    return {fact.situation for fact in facts}
+
+
+# ============================ common gate (Goal §4.3) ========================
+
+
+def test_no_planned_leg_abstains_martingale_block():
+    # No pre-planned add leg -> an unplanned average-down is structurally impossible.
+    assert _classify(planned_add_leg=None) == ()
+
+
+def test_blocking_fact_present_abstains_thesis_broken():
+    # Any <=P2 fact this tick (hard OR disqualifier) means the thesis is not intact -> no add is
+    # even produced beside it (grok S1-2 generalized gate).
+    assert _classify(blocking_fact_present=True) == ()
+
+
+def test_unknown_orders_abstain():
+    assert _classify(has_unknown_orders=True) == ()
+
+
+def test_no_candles_abstains_no_resume_can_be_proven():
+    assert _classify(candles=()) == ()
+
+
+# ============================ PLANNED_LADDER_READY ===========================
+
+
+def test_ladder_fires_on_band_reached_plus_dip_hold_resume():
+    facts = _classify(frame=_frame(mark_price=94.0), candles=(_LADDER_BAR_LONG,))
+    assert Situation.PLANNED_LADDER_READY in _situations(facts)
+
+
+def test_ladder_abstains_when_mark_not_in_band():
+    # Price has not reached the rung (mark 98 above band high 95) -> not "reached".
+    facts = _classify(frame=_frame(mark_price=98.0), candles=(_LADDER_BAR_LONG,))
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_ladder_abstains_on_bare_touch_without_resume_bar():
+    # Price reached the band but the last closed bar is bearish (no resume) -> price-move alone
+    # never fires (터치≠확정).
+    bearish = _candle(open_=94.0, high=95.0, low=90.5, close=91.0)
+    facts = _classify(frame=_frame(mark_price=94.0), candles=(bearish,))
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_ladder_abstains_when_bar_did_not_dip_into_band():
+    # A bullish bar that never dipped into the rung (low 96 above band high 95) is not a pullback.
+    no_dip = _candle(open_=96.0, high=99.0, low=96.0, close=98.0)
+    facts = _classify(frame=_frame(mark_price=94.0), candles=(no_dip,))
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_ladder_short_symmetry():
+    # SHORT rung sits ABOVE entry (100) — a rally-back pullback zone (S2-1). A bar spikes up into the
+    # band, closes INSIDE it, and closes bearish (resume).
+    short_rung = PlannedAddLeg(leg_id="ladder-rung-1", band=(105.0, 110.0))
+    bar = _candle(open_=108.0, high=111.0, low=106.0, close=107.0)
+    facts = _classify(
+        frame=_frame(side=Side.SHORT, mark_price=107.0),
+        planned_add_leg=short_rung,
+        candles=(bar,),
+    )
+    assert Situation.PLANNED_LADDER_READY in _situations(facts)
+
+
+def test_ladder_rejects_chase_band_above_entry_long():
+    # S2-1: a LONG rung entirely ABOVE entry (100) is an upward chase, not a pullback -> LADDER
+    # abstains (chase-adds are PYRAMID's proof-gated domain).
+    chase = PlannedAddLeg(leg_id="chase", band=(101.0, 105.0))
+    bar = _candle(open_=102.0, high=105.5, low=101.5, close=104.0)
+    facts = _classify(
+        frame=_frame(mark_price=104.0), planned_add_leg=chase, candles=(bar,)
+    )
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_ladder_rejects_stale_retouch_close_outside_band():
+    # S2-2: a bar that dipped into the band but CLOSED above it (reclaimed) is a breakout, not a rung
+    # resume -> no fire. (A subsequent bare live-mark re-entry cannot reuse a stale in-band bar.)
+    reclaim = _candle(open_=92.0, high=97.0, low=90.5, close=96.0)  # close 96 > band high 95
+    facts = _classify(frame=_frame(mark_price=94.0), candles=(reclaim,))
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+# ============================ PYRAMID_PROOF_READY ============================
+
+
+def _pyramid(**overrides):
+    # mark 110 is OUTSIDE the ladder band (90, 95) so only the pyramid trigger is exercised.
+    base = dict(
+        frame=_frame(mark_price=110.0),
+        favorable_r=1.2,
+        max_favorable_r=1.5,
+        momentum_value=0.5,
+        candles=(_RESUME_BAR_LONG,),
+    )
+    base.update(overrides)
+    return _classify(**base)
+
+
+def test_pyramid_fires_on_proof_momentum_shallow_retrace_and_resume():
+    facts = _pyramid()
+    assert Situation.PYRAMID_PROOF_READY in _situations(facts)
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_pyramid_loser_below_proof_never_fires():
+    # favorable_r 0.3 < proof 1.0 -> a loser/unproven add never pyramids (마틴게일 금지).
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(favorable_r=0.3))
+
+
+def test_pyramid_abstains_on_retrace_too_deep():
+    # peak 2.5, current 1.2 -> retrace 1.3 > max 1.0 (trend broken) -> no add.
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=1.2, max_favorable_r=2.5)
+    )
+
+
+def test_pyramid_abstains_on_retrace_too_shallow_new_high():
+    # peak 1.3, current 1.2 -> retrace 0.1 < min 0.2 (no pullback / new high) -> do not chase.
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=1.2, max_favorable_r=1.3)
+    )
+
+
+def test_pyramid_abstains_without_peak():
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(max_favorable_r=None)
+    )
+
+
+def test_pyramid_abstains_without_aligned_momentum():
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(momentum_value=-0.4))
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(momentum_value=None))
+
+
+def test_pyramid_abstains_without_resume_bar():
+    bearish = _candle(open_=111.0, high=112.0, low=107.0, close=108.0)
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(candles=(bearish,)))
+
+
+def test_pyramid_retrace_at_exact_min_boundary_fires_float_safe():
+    # S3: retrace exactly at min_r (1.2 - 1.0 = 0.19999… in IEEE float) must not be rejected by
+    # rounding — the epsilon tolerance keeps the boundary inclusive.
+    assert (1.2 - 1.0) < 0.2  # the float boundary the epsilon guards against
+    facts = _pyramid(favorable_r=1.0, max_favorable_r=1.2)
+    assert Situation.PYRAMID_PROOF_READY in _situations(facts)
+
+
+# ============================ pyramid_add_band ==============================
+
+
+def _series_v_low():
+    # A clear confirmed swing low at index 2 (k=2): lows 100, 98, 95, 98, 100.
+    lows = [100.0, 98.0, 95.0, 98.0, 100.0]
+    return tuple(
+        _candle(open_=lo + 1, high=lo + 3, low=lo, close=lo + 1) for lo in lows
+    )
+
+
+def test_pyramid_add_band_long_anchors_on_swing_low():
+    band = pyramid_add_band(_frame(mark_price=101.0), _series_v_low(), _CONFIG)
+    assert band == (95.0, 101.0)  # (swing low below mark, mark)
+
+
+def test_pyramid_add_band_abstains_without_a_protective_swing():
+    # A monotone-up series has no confirmed swing low below the mark -> abstain (no fabricated band).
+    up = tuple(
+        _candle(open_=90 + i, high=92 + i, low=89 + i, close=91 + i) for i in range(5)
+    )
+    assert pyramid_add_band(_frame(mark_price=200.0), up, _CONFIG) is None
+
+
+def test_pyramid_add_band_short_anchors_on_swing_high():
+    highs = [95.0, 97.0, 100.0, 97.0, 95.0]
+    series = tuple(
+        _candle(open_=hi - 1, high=hi, low=hi - 3, close=hi - 1) for hi in highs
+    )
+    band = pyramid_add_band(_frame(side=Side.SHORT, mark_price=94.0), series, _CONFIG)
+    assert band == (94.0, 100.0)  # (mark, swing high above mark)
+
+
+# ============================ config / model validation =====================
+
+
+def test_add_config_rejects_inverted_retrace_band():
+    with pytest.raises(ValueError):
+        AddConfig(rebound_retrace_min_r=1.0, rebound_retrace_max_r=0.5)
+
+
+def test_planned_add_leg_rejects_inverted_band():
+    with pytest.raises(ValueError):
+        PlannedAddLeg(leg_id="x", band=(95.0, 90.0))
+
+
+def test_planned_add_leg_rejects_empty_leg_id():
+    with pytest.raises(ValueError):
+        PlannedAddLeg(leg_id="  ", band=(90.0, 95.0))

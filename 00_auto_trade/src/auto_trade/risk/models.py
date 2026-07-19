@@ -175,8 +175,9 @@ class OpenPositionContext:
 
     ``current_stop`` is ``None`` when the position carries no live protective stop; the
     evaluator then denies the risk increase (a risk increase on an unprotected position is
-    forbidden, Goal.md §4.2). ``consumed_leg_ids`` are the add legs already filled for this
-    position (idempotency), and ``unknown_order_count`` is the number of unreconciled orders
+    forbidden, Goal.md §4.2). ``consumed_leg_ids`` are the SCENARIO planned add-leg ids already
+    filled for this position (idempotency keys on the planned rung id, NOT the shared parent leg —
+    42i-f judgment 2), and ``unknown_order_count`` is the number of unreconciled orders
     (any > 0 blocks a risk increase, Goal.md §4.3-4). ``leverage`` is the position's single
     isolated leverage — an ADD *inherits* it (isolated margin has one leverage per symbol), so
     it caps the blended margin the buffer re-check sees (F1); false-allow from summing an add's

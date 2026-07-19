@@ -17,6 +17,7 @@ from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import resolve_manage_action
 from auto_trade.risk.management import (
+    build_open_position_context,
     evaluate_management_intent,
     expected_manage_intent_payload_digest,
 )
@@ -48,7 +49,10 @@ def _intent(**overrides):
         position_id="position-1",
         position_version=7,
         scenario_id="scenario-1",
-        leg_id="leg-2",
+        # 42i-f judgment 2: leg_id = the PARENT position leg (shared by every add); the consumption
+        # bookkeeping keys on the DISTINCT planned add-leg id instead.
+        leg_id="leg-1",
+        planned_add_leg_id="add-leg-2",
         symbol="BTCUSDT",
         side=Side.LONG,
         cell_key=_cell_key(),
@@ -321,9 +325,18 @@ def test_unknown_orders_block_add():
 
 
 def test_already_consumed_leg_is_idempotently_blocked():
-    decision = _evaluate(position=_position(consumed_leg_ids=("leg-2",)))
+    # Keys on the planned add-leg id (42i-f judgment 2), so a consumed rung re-fire is blocked.
+    decision = _evaluate(position=_position(consumed_leg_ids=("add-leg-2",)))
     assert not decision.allowed
     assert "leg_already_consumed" in decision.reasons
+
+
+def test_parent_leg_in_consumed_does_not_false_block_the_add():
+    # Judgment 2 lock: the PARENT position leg ("leg-1") is shared by every add. Listing it in
+    # consumed_leg_ids must NOT block the add — only the DISTINCT planned add-leg id keys idempotency.
+    decision = _evaluate(position=_position(consumed_leg_ids=("leg-1",)))
+    assert decision.allowed
+    assert "leg_already_consumed" not in decision.reasons
 
 
 def test_stale_position_version_is_blocked():
@@ -581,8 +594,56 @@ def _real_intent(*, decision_id_wrap=lambda value: value):
         position=snapshot,
     )
     return build_add_intent(
-        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision,
+        frame,
+        cell_key=_cell_key(),
+        planned_add_leg_id="add-leg-2",
+        created_at=NOW,
+        ttl_sec=60,
     )
+
+
+# ===================== 42i-f — OpenPositionContext producer =================
+
+
+def test_build_open_position_context_maps_durable_scalars_and_feeds_the_gate():
+    # The f-2 producer (previously "생산자 0"): assembles the 06 ADD input from a position's
+    # already-read scalars + the consumed planned add-leg ids (scenario LegRuntime SSOT) + the durable
+    # unknown-order count. The produced context is accepted by the evaluator unchanged.
+    context = build_open_position_context(
+        position_id="position-1",
+        position_version=7,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        open_quantity=2.0,
+        entry_price=100.0,
+        current_stop=80.0,
+        leverage=4.0,
+        consumed_leg_ids=("add-leg-9",),
+        unknown_order_count=0,
+    )
+    assert context.consumed_leg_ids == ("add-leg-9",)
+    assert context.unknown_order_count == 0
+    decision = _evaluate(intent=_real_intent(), position=context)
+    assert decision.allowed  # planned_add_leg_id "add-leg-2" is not the consumed "add-leg-9"
+
+
+def test_build_open_position_context_rejects_stop_on_wrong_side_of_entry():
+    # The frozen type validates: a LONG stop at/above entry (a degenerate/blended context) raises at
+    # assembly rather than deep in sizing.
+    with pytest.raises(ValueError):
+        build_open_position_context(
+            position_id="position-1",
+            position_version=7,
+            symbol="BTCUSDT",
+            side=Side.LONG,
+            open_quantity=2.0,
+            entry_price=100.0,
+            current_stop=110.0,
+            leverage=4.0,
+            consumed_leg_ids=(),
+            unknown_order_count=0,
+        )
 
 
 def test_real_build_add_intent_digest_is_accepted_by_the_evaluator():

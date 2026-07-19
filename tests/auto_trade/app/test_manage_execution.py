@@ -22,7 +22,7 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
-from auto_trade.app.manage_execution import ManageExecutionPipeline
+from auto_trade.app.manage_execution import ManageExecutionPipeline, _favorable_r
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import OrderKind
 from auto_trade.levels.models import LevelBookQuality
@@ -141,6 +141,71 @@ def _manage_pipeline(assembled, *, bracket_source=None, disqualifier_config=None
 
 def _open_protective_count(assembled) -> int:
     return len(assembled.effect_store.read_open_protective_positions())
+
+
+def _stored_with_add_leg(state):
+    from types import SimpleNamespace
+
+    from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
+
+    add_spec = LegSpec(
+        leg_id="add-1",
+        role=LegRole.ADD,
+        anchor_id="anchor",
+        band=PriceBand(low=90.0, high=95.0, reference=92.0),
+        trigger=TriggerSpec(event="e", confirmation="c", max_wait_seconds=60),
+        allocation_frac=0.5,
+        on_fail="skip",
+    )
+    return SimpleNamespace(
+        candidate=SimpleNamespace(legs=(add_spec,)),
+        legs=(SimpleNamespace(leg_id="add-1", runtime=SimpleNamespace(state=state)),),
+    )
+
+
+def test_planned_add_leg_available_only_in_pre_commitment_states() -> None:
+    # grok S1-1: the ADD rung is available for a FRESH add ONLY in the pre-order states; every
+    # committed state (in-flight, filled, and — fail-closed — every cancel/reject/terminal) blocks a
+    # re-assembly, closing the in-flight and partial-fill-then-cancel double-add windows.
+    from auto_trade.entry.lifecycle import LegState
+
+    for available in (LegState.WAITING, LegState.APPROACHING, LegState.ARMED):
+        assert ManageExecutionPipeline._planned_add_leg(_stored_with_add_leg(available)) is not None
+    for consumed in (
+        LegState.INTENT_EMITTED,
+        LegState.APPROVED,
+        LegState.SUBMISSION_PENDING,
+        LegState.WORKING,
+        LegState.PARTIALLY_FILLED,
+        LegState.FILLED,
+        LegState.CANCEL_PENDING,
+        LegState.CANCELLED,  # cannot prove zero-fill from state -> fail-closed (no retry here)
+        LegState.REJECTED,
+        LegState.EXPIRED,
+        LegState.INVALIDATED,
+    ):
+        assert ManageExecutionPipeline._planned_add_leg(_stored_with_add_leg(consumed)) is None
+
+
+def test_favorable_r_denominator_stays_original_entry_risk_after_add() -> None:
+    # 42i-f judgment 1 LOCK: the manage-side favorable_r denominator is the ORIGINAL entry per-unit
+    # risk (initial_risk_cash / initial_quantity), FIXED even after an ADD moves avg_entry — R is
+    # never re-based to the post-ADD blended risk.
+    initial_risk_cash = 20.0  # entry qty 2 @ per-unit stop distance 10
+    initial_quantity = 2.0
+    # Pre-ADD: avg_entry 100, mark 110 -> (110 - 100) / 10 = +1.0 R.
+    assert _favorable_r(Side.LONG, 110.0, 100.0, initial_risk_cash, initial_quantity) == pytest.approx(1.0)
+    # After an ADD blends avg_entry up to 105: the DENOMINATOR is unchanged (10), so R re-reads only
+    # from the moved avg_entry -> (110 - 105) / 10 = +0.5 R. A denominator re-based to the post-ADD
+    # blended risk would have spuriously reset a proven runner's R.
+    assert _favorable_r(Side.LONG, 110.0, 105.0, initial_risk_cash, initial_quantity) == pytest.approx(0.5)
+    # The denominator is provably the original per-unit risk: dR/dmark = 1 / stop_distance = 0.1,
+    # independent of avg_entry.
+    r_hi = _favorable_r(Side.LONG, 120.0, 105.0, initial_risk_cash, initial_quantity)
+    r_lo = _favorable_r(Side.LONG, 110.0, 105.0, initial_risk_cash, initial_quantity)
+    assert (r_hi - r_lo) / (120.0 - 110.0) == pytest.approx(0.1)
+    # SHORT symmetry (favorable move is a price fall).
+    assert _favorable_r(Side.SHORT, 90.0, 100.0, initial_risk_cash, initial_quantity) == pytest.approx(1.0)
 
 
 def test_invalidation_breach_flattens_the_position(tmp_path) -> None:

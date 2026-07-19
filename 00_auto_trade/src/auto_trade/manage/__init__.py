@@ -1,5 +1,11 @@
 """Deterministic position-management decision core."""
 
+from auto_trade.manage.adds import (
+    AddConfig,
+    PlannedAddLeg,
+    classify_add_situations,
+    pyramid_add_band,
+)
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import (
     Conviction,
@@ -36,6 +42,7 @@ from auto_trade.manage.stops import (
 )
 
 __all__ = [
+    "AddConfig",
     "ClampedManagementProposal",
     "Conviction",
     "ConvictionGroup",
@@ -46,6 +53,7 @@ __all__ = [
     "ManageDecision",
     "ManageFrame",
     "PayoffConfig",
+    "PlannedAddLeg",
     "PositionSnapshot",
     "Priority",
     "ProposalSource",
@@ -54,7 +62,9 @@ __all__ = [
     "StopUpdateOutcome",
     "apply_stop_update",
     "breakeven_stop",
+    "classify_add_situations",
     "classify_hard_situations",
+    "pyramid_add_band",
     "classify_lifecycle",
     "clamp_management_proposal",
     "enforce_no_retreat",

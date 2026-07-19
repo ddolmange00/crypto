@@ -86,6 +86,8 @@ from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
+from auto_trade.entry.lifecycle import LegState
+from auto_trade.manage.adds import AddConfig, PlannedAddLeg
 from auto_trade.manage.conviction import (
     ConvictionGroup,
     GroupEvidence,
@@ -99,6 +101,8 @@ from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick
 from auto_trade.manage.soft_facts import SoftFactConfig
+from auto_trade.scenario.edge import CellKey
+from auto_trade.scenario.models import LegRole
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.models import (
     MarketRegime,
@@ -125,6 +129,15 @@ _QTY_TOLERANCE = 1e-12
 # divergence-z name are imported as public constants above; LSR has no exported per-name constant.
 _LSR_FIELD = "long_short_ratio"
 
+# The scenario ADD-role leg's LegRuntime states in which a FRESH 08 add may be assembled (grok
+# S1-1): the pre-commitment (pre-order) states only. Every state from INTENT_EMITTED onward — an
+# in-flight order, a fill, or ANY terminal state (cancelled / rejected / expired / invalidated /
+# reconcile) — blocks a re-assembly (fail-CLOSED against a risk increase; LegRuntime carries no
+# fill quantity, so a clean cancel cannot be safely told from a partial-fill cancel here).
+_ADD_AVAILABLE_STATES = frozenset(
+    {LegState.WAITING, LegState.APPROACHING, LegState.ARMED}
+)
+
 
 def _favorable_r(
     side: Side,
@@ -141,10 +154,23 @@ def _favorable_r(
     ``sign`` is +1 for a LONG, −1 for a SHORT, so a favorable move is positive for both sides.
     The denominator is the ORIGINAL entry's per-unit risk (immutable), so R is QUANTITY-INDEPENDENT
     — a partial reduce (which drops open quantity but not ``avg_entry``) leaves R unchanged, and an
-    ADD moves ``avg_entry`` (a meaningful blended-basis change) without doubling R. Whether the
-    denominator should be re-based to the post-ADD blended risk is deferred to 42i-f (an ADD re-arm
-    that re-parents the position to a blended approval may resolve it naturally). Returns ``None``
-    (conservative abstain) when the risk denominator is unavailable/non-positive.
+    ADD moves ``avg_entry`` (a meaningful blended-basis change) without doubling R.
+
+    42i-f DENOMINATOR LOCK (lead judgment 1, no longer deferred): the manage-side ``favorable_r``
+    denominator stays the ORIGINAL entry per-unit risk EVEN AFTER AN ADD — it is NOT re-based to the
+    post-ADD blended risk. This is the 08 payoff/lifecycle R unit (plan.md MF4 "initial_r_cash 분모
+    고정"): re-basing on an ADD would silently reset a proven runner's R (a pyramid ADD, taken because
+    the position is winning, would drop favorable_r toward ~0 and mis-fire the EXHAUSTION/BE/proof
+    facts that key on it). The blended-basis change is already captured by ``avg_entry`` moving; the
+    risk unit is deliberately held constant so R measures excursion in the ORIGINAL trade's risk.
+
+    This is a DIFFERENT unit from the learning-side blended net-R (effect_store.py:3006-3055), which
+    on a risk-reducing close divides realized P&L by the SUM of every ENTRY+ADD leg's immutable
+    ``initial_risk_cash`` (a blended, quantity-weighted attribution unit). The two are intentionally
+    separate: 08 favorable_r shapes live payoff decisions in the entry R unit; 09 net-R attributes
+    realized P&L across all funded legs. Neither is a bug in terms of the other.
+
+    Returns ``None`` (conservative abstain) when the risk denominator is unavailable/non-positive.
     """
     if (
         initial_risk_cash is None
@@ -284,6 +310,7 @@ class ManageExecutionPipeline:
         evidence_config: Optional[ManageEvidenceConfig] = None,
         soft_config: Optional[SoftFactConfig] = None,
         disqualifier_config: Optional[DisqualifierConfig] = None,
+        add_config: Optional[AddConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
@@ -325,6 +352,7 @@ class ManageExecutionPipeline:
         self._evidence_config = evidence_config or ManageEvidenceConfig()
         self._soft_config = soft_config or SoftFactConfig()
         self._disqualifier_config = disqualifier_config or DisqualifierConfig()
+        self._add_config = add_config or AddConfig()
         self._candle_timeframe = candle_timeframe
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
@@ -425,6 +453,13 @@ class ManageExecutionPipeline:
         # gate as the mark, so a STALE/MISSING field -> None -> the predicate abstains (결측=발화 없음).
         stored = scenarios.get(position.scenario_id)
         declared_disqualifiers = self._declared_disqualifiers(stored)
+        # 42i-f P5 add inputs. ``planned_add_leg`` = the scenario's ADD-role leg only when it is
+        # AVAILABLE for a fresh add (its per-leg LegRuntime is still pre-commitment — the consumed-leg
+        # SSOT); a re-approval cell_key keyed on the CURRENT regime; and the real durable unknown-order
+        # count (Goal §4.3-4).
+        planned_add_leg = self._planned_add_leg(stored)
+        has_unknown_orders = self._unknown_orders_for(position)
+        add_cell_key = self._add_cell_key(stored, snapshot, position.position_side)
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -453,6 +488,10 @@ class ManageExecutionPipeline:
                 snapshot, CROWD_TOP_DIVERGENCE_Z_FIELD
             ),
             disqualifier_config=self._disqualifier_config,
+            planned_add_leg=planned_add_leg,
+            has_unknown_orders=has_unknown_orders,
+            cell_key=add_cell_key,
+            add_config=self._add_config,
         )
         for entry in plan.journal_entries:
             logger.info(
@@ -462,6 +501,15 @@ class ManageExecutionPipeline:
                 entry.action,
                 entry.route,
                 entry.reason,
+            )
+        if plan.add_intent is not None:
+            # 42i-f: the ADD intent is ASSEMBLED and journaled; 07 submission (06 re-approval + fill)
+            # is 42i-g — this tick does NOT execute the risk increase, only records the pending intent.
+            logger.info(
+                "manage add intent assembled position=%s planned_add_leg=%s add_band=%s (pending 42i-g submission)",
+                plan.add_intent.position_id,
+                plan.add_intent.planned_add_leg_id,
+                plan.add_intent.add_band,
             )
         return self._execute_plan(plan, position, mark, lease, now)
 
@@ -732,6 +780,82 @@ class ManageExecutionPipeline:
         if stored is None:
             return ()
         return tuple(stored.candidate.thesis_plan.disqualifiers)
+
+    def _unknown_orders_for(self, position: OpenProtectedPosition) -> bool:
+        """Whether any of this position's orders is durably in UNKNOWN_RECONCILE (Goal §4.3-4).
+
+        The real durable read (never a literal): counts the position's own orders in the
+        UNKNOWN_RECONCILE effect state. 0 in the deterministic shadow venue today (no reconcile
+        producer), so this is normally False; it also gates the lifecycle's UNKNOWN_RECONCILE state.
+        """
+        return (
+            self._effect_store.count_unknown_orders_for_position(
+                position.scenario_id,
+                position.leg_id,
+                position.symbol,
+                position.position_side,
+            )
+            > 0
+        )
+
+    @classmethod
+    def _planned_add_leg(cls, stored: Optional[object]) -> Optional[PlannedAddLeg]:
+        """The scenario's ADD-role leg as a ``PlannedAddLeg`` when AVAILABLE for a fresh add, else None.
+
+        A candidate carries at most one ``LegRole.ADD`` leg (roles are unique). The leg is available
+        ONLY when its durable per-leg ``LegRuntime.state`` is still pre-commitment (see
+        :data:`_ADD_AVAILABLE_STATES`). This is the consumed-leg SSOT (42i-f) — the scenario store's
+        LegRuntime, NOT ``execution_order_facts`` (no action column / no planned-leg id).
+
+        Double-add closure (grok S1-1): treating ONLY FILLED/PARTIALLY_FILLED as consumed missed two
+        windows — (a) an in-flight add (INTENT_EMITTED..WORKING/CANCEL_PENDING) and (b) a
+        partial-fill-then-CANCELLED rung (its partial qty is already blended). So availability is now
+        restricted to the pre-order states (WAITING / APPROACHING / ARMED); every committed state
+        (in-flight, filled, cancelled, rejected, expired, invalidated, reconcile) blocks a
+        re-assembly. ``LegRuntime`` carries no filled quantity, so a clean (zero-fill) CANCELLED
+        cannot be safely distinguished from a partial-fill cancel here; BOTH are treated as consumed
+        (fail-CLOSED against a risk increase). A safe clean-cancel RETRY would need a durable per-rung
+        fill check wired at 42i-g. A leg with no runtime row yet is fresh (WAITING) = available.
+        """
+        if stored is None:
+            return None
+        add_leg = next(
+            (leg for leg in stored.candidate.legs if leg.role is LegRole.ADD), None
+        )
+        if add_leg is None:
+            return None
+        runtime = next(
+            (sl.runtime for sl in stored.legs if sl.leg_id == add_leg.leg_id), None
+        )
+        if runtime is not None and runtime.state not in _ADD_AVAILABLE_STATES:
+            return None  # in-flight / filled / cancelled / terminal -> not available (fail-closed)
+        return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
+
+    @staticmethod
+    def _add_cell_key(
+        stored: Optional[object], snapshot: SymbolSnapshot, side: Side
+    ) -> Optional[CellKey]:
+        """The ADD re-approval cell_key (candidate strategy/style + CURRENT regime + position side).
+
+        06 cross-checks ``edge.cell_key == intent.cell_key`` at the 42i-g re-approval, so the intent
+        is keyed on the CURRENT regime a fresh edge would carry (and the position's own side).
+        ``None`` when the scenario or a resolvable regime is unavailable (the intent then defers).
+        """
+        if stored is None:
+            return None
+        regime = snapshot.market_conditions.primary_regime
+        if regime is None or regime is MarketRegime.UNKNOWN:
+            return None
+        candidate = stored.candidate
+        try:
+            return CellKey(
+                strategy_id=candidate.strategy_id,
+                regime=regime.value,
+                side=side,
+                style=candidate.style,
+            )
+        except (ValueError, AttributeError):
+            return None
 
     def _closed_candles(self, snapshot: SymbolSnapshot):
         # Already truncated to the coherent watermark by SymbolSnapshot construction (closed

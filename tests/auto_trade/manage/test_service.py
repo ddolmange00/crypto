@@ -30,13 +30,15 @@ from auto_trade.manage.models import (
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import (
+    REASON_ADD_INTENT_ASSEMBLED,
     REASON_ADD_LANE_DEFERRED,
     REASON_HOLD,
     ManageTickPlan,
+    _assemble_add_intent,
     _assemble_directive,
     run_manage_tick,
 )
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.models import CandleBar, MarketRegime
 from auto_trade.strategy.models import Side
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
@@ -115,6 +117,7 @@ def _run(frame: ManageFrame, *, candles=()) -> ManageTickPlan:
         config=_CONFIG,
         now=NOW,
         directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
     )
 
 
@@ -202,6 +205,7 @@ def _run_with_r(favorable_r, max_favorable_r):
         config=_CONFIG,
         now=NOW,
         directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
     )
@@ -270,25 +274,185 @@ def test_closed_bar_at_the_observation_instant_is_accepted() -> None:
     assert plan.decision.action is ManageAction.FULL_EXIT
 
 
-def test_risk_increasing_add_route_is_a_typed_deferred_journal_skip() -> None:
-    # No hard fact resolves to ADD, so the deferred branch is exercised directly with a
-    # synthetic RISK_INCREASE decision: it journals a typed skip and builds no intent (42i).
-    decision = ManageDecision(
+def _add_decision(*, geometry=None) -> ManageDecision:
+    return ManageDecision(
         decision_id="manage-add-1",
         position_id="pos-1",
         frame_id="frame-1",
         position_version=3,
-        situation=Situation.SECONDARY_SIGNAL_SUPPORTS,
+        situation=Situation.PLANNED_LADDER_READY,
         action=ManageAction.ADD_PARTIAL,
         priority=Priority.P5_PLANNED_ADD,
         evidence_refs=("frame:frame-1",),
         suppressed_situations=(),
         required_downstream_route=DownstreamRoute.RISK_INCREASE,
-    )
-    directive, reason, add_deferred = _assemble_directive(
-        decision, _frame(_position()), now=NOW, directive_ttl_sec=_TTL
+        proposed_geometry=geometry,
+        idempotency_key="mng-addkey",
     )
 
-    assert directive is None
+
+def _ladder_bar():
+    # A LONG dip-hold-resume bar inside the rung band (90, 95), closed at the observation instant.
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=3),
+        close_time=NOW,
+        open=92.0,
+        high=95.5,
+        low=90.5,
+        close=94.0,
+        volume=5.0,
+    )
+
+
+def test_planned_ladder_resolves_and_assembles_a_quantity_free_add_intent() -> None:
+    # A LONG position pulled back into the planned rung (mark 94 in [90, 95]) with a dip-hold-resume
+    # bar and NO other fact -> PLANNED_LADDER_READY (P5) resolves to ADD_PARTIAL and the intent
+    # assembles (07 submission is 42i-g).
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+    )
+    assert plan.decision.situation is Situation.PLANNED_LADDER_READY
+    assert plan.decision.action is ManageAction.ADD_PARTIAL
+    assert plan.decision.required_downstream_route is DownstreamRoute.RISK_INCREASE
+    assert plan.directive is None
+    assert plan.add_lane_deferred is False
+    assert plan.add_intent is not None
+    assert plan.add_intent.planned_add_leg_id == "ladder-rung-1"
+    assert plan.add_intent.leg_id == "leg-1"  # the physical parent leg (judgment 2)
+    assert plan.add_intent.add_band == (90.0, 95.0)
+    assert plan.reason == REASON_ADD_INTENT_ASSEMBLED
+
+
+def test_planned_ladder_without_cell_key_defers_the_intent() -> None:
+    from auto_trade.manage.adds import PlannedAddLeg
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=None,  # no cell_key -> the intent cannot assemble yet
+    )
+    assert plan.decision.action is ManageAction.ADD_PARTIAL
+    assert plan.add_intent is None
+    assert plan.add_lane_deferred is True
+    assert plan.reason == REASON_ADD_LANE_DEFERRED
+
+
+def test_disqualifier_tick_produces_no_add_fact_at_all() -> None:
+    # grok S1-2: a THESIS_DISQUALIFIER_FIRED (P1, produced by classify_disqualifier_situations, NOT
+    # classify_hard_situations) must suppress ADD PRODUCTION — not merely lattice-suppress execution.
+    # Even with a valid ladder setup, no PLANNED_LADDER_READY is produced (absent from the elected
+    # situation AND from suppressed_situations), so the journal/attribution never shows an add beside
+    # a dead thesis.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        # A firing disqualifier: born RANGE, now definitively TREND -> range_regime_ended (P1).
+        declared_disqualifiers=("range_regime_ended",),
+        current_regime=MarketRegime.TREND,
+        birth_regime=MarketRegime.RANGE,
+        bars_held=10,
+    )
+    assert plan.decision.situation is Situation.THESIS_DISQUALIFIER_FIRED
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert Situation.PLANNED_LADDER_READY not in plan.decision.suppressed_situations
+    assert plan.add_intent is None
+
+
+def test_unknown_orders_reduce_lifecycle_to_reconcile_and_block_the_add() -> None:
+    # 42i-f: a real has_unknown_orders read reduces the lifecycle to UNKNOWN_RECONCILE and the P5 add
+    # abstains (Goal §4.3-4) even with a valid ladder setup.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.lifecycle import LifecycleState
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        has_unknown_orders=True,
+    )
+    assert plan.decision.lifecycle_after is LifecycleState.UNKNOWN_RECONCILE
+    assert plan.decision.action is not ManageAction.ADD_PARTIAL
+    assert plan.add_intent is None
+
+
+def test_risk_increasing_add_without_cell_key_or_leg_is_a_typed_deferred_skip() -> None:
+    # No cell_key + no planned leg -> the intent cannot assemble: a visible typed skip (never crash).
+    from auto_trade.manage.models import ProposedGeometry
+
+    decision = _add_decision(geometry=ProposedGeometry(add_band=(90.0, 95.0)))
+    intent, reason = _assemble_add_intent(
+        decision,
+        _frame(_position()),
+        cell_key=None,
+        planned_add_leg=None,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+    )
+    assert intent is None
     assert reason == REASON_ADD_LANE_DEFERRED
-    assert add_deferred is True
+
+
+def test_risk_increasing_add_assembles_intent_with_cell_key_and_planned_leg() -> None:
+    # cell_key (matching side) + planned leg + add-band geometry -> the quantity-free intent assembles.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.models import ProposedGeometry
+    from auto_trade.scenario.edge import CellKey
+
+    decision = _add_decision(geometry=ProposedGeometry(add_band=(90.0, 95.0)))
+    cell_key = CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing")
+    planned = PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0))
+    intent, reason = _assemble_add_intent(
+        decision,
+        _frame(_position()),
+        cell_key=cell_key,
+        planned_add_leg=planned,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+    )
+    assert reason == REASON_ADD_INTENT_ASSEMBLED
+    assert intent is not None
+    # judgment 2: leg_id = the physical parent leg; planned_add_leg_id = the scenario rung id.
+    assert intent.leg_id == "leg-1"
+    assert intent.planned_add_leg_id == "ladder-rung-1"
+    assert intent.add_band == (90.0, 95.0)

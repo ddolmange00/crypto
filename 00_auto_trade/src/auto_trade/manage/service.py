@@ -37,10 +37,13 @@ Scope (slice 42i-d soft facts + 42i-e thesis disqualifiers):
   TREND_ALIVE soft fact splits on (``momentum_value >= trend_align_min`` — one source, so a proven
   runner with aligned momentum reduces to ``TREND_ALIVE`` instead of a false ``EXHAUSTION``; a
   missing/non-finite momentum leaves it ``None`` and the reducer keeps its conservative fallback).
-* The **ADD lane (RISK_INCREASE)** is NOT executed. ``P5`` fact producers (planned ladder /
-  pyramid / secondary-signal) are not wired, so no fact resolves to ``ADD_PARTIAL`` — but should
-  the route ever appear, this module emits a typed ``add_lane_deferred_42i`` journal skip (a
-  visible no-op, never a dead branch or a crash) and a later slice builds the intent.
+* The **ADD lane (RISK_INCREASE)** is now ASSEMBLED (42i-f), not executed. The P5 planned-ladder /
+  pyramid fact producers (:mod:`auto_trade.manage.adds`) are wired; when one resolves to
+  ``ADD_PARTIAL`` this module stamps the add-band geometry and assembles the quantity-free
+  :class:`ManageIntent` (exposed as ``ManageTickPlan.add_intent``, journaled ``add_intent_assembled``)
+  for the 42i-g execution slice to re-approve at 06 + submit at 07. When the intent cannot assemble
+  (no cell_key / planned leg / add-band) it journals the typed ``add_lane_deferred_42i`` skip — a
+  visible no-op, never a dead branch or a crash. ``SECONDARY_SIGNAL_SUPPORTS`` (#20) stays for M6.
 * ``candles`` must already be sliced to confirmed (closed) bars by the caller (42e contract);
   the service only VALIDATES that (last ``close_time <= frame.observed_at``) and fails closed on
   a violation — feeding an unclosed bar into the payoff/trail math would be a lookahead-class
@@ -62,6 +65,12 @@ from datetime import datetime
 from typing import Optional, Tuple
 
 from auto_trade.levels.models import LevelBook
+from auto_trade.manage.adds import (
+    AddConfig,
+    PlannedAddLeg,
+    classify_add_situations,
+    pyramid_add_band,
+)
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.disqualifiers import (
@@ -70,7 +79,9 @@ from auto_trade.manage.disqualifiers import (
 )
 from auto_trade.manage.intent import (
     REASON_ACCEPTED,
+    ManageIntent,
     ManageProtectiveDirective,
+    build_add_intent,
     build_flatten_directive,
     build_protect_or_exit_directive,
     build_rearm_directive,
@@ -82,6 +93,7 @@ from auto_trade.manage.models import (
     DownstreamRoute,
     ManageAction,
     ManageDecision,
+    Priority,
     ProposedGeometry,
     Situation,
 )
@@ -92,14 +104,19 @@ from auto_trade.manage.payoff import (
     tp1_scaleout_fraction,
 )
 from auto_trade.manage.ports import ManageFrame
-from auto_trade.manage.priority import resolve_manage_action
+from auto_trade.manage.priority import resolve_manage_action, situation_priority
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
 from auto_trade.observe.models import CandleBar, MarketRegime
+from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
-# The ADD lane is deferred to 42i (no P5 fact producer yet); a RISK_INCREASE route is journaled
-# with this typed reason rather than dropped or crashed.
+# A RISK_INCREASE (ADD) route resolved but its intent could NOT be assembled this tick (no cell_key,
+# no planned add leg, or no add-band geometry) — a visible typed skip, never a crash. 07 submission
+# is 42i-g; this lane only ASSEMBLES the intent.
 REASON_ADD_LANE_DEFERRED = "add_lane_deferred_42i"
+# A RISK_INCREASE (ADD) route resolved AND its quantity-free ManageIntent was assembled (exposed on
+# the tick plan, pending 06 re-approval + 07 submission in 42i-g).
+REASON_ADD_INTENT_ASSEMBLED = "add_intent_assembled"
 # A HOLD / DEFER decision produces no order effect — journaled with this reason.
 REASON_HOLD = "hold"
 # A profit-protect TIGHTEN_STOP fired but no protective stop candidate could be computed / improved
@@ -140,6 +157,13 @@ class ManageTickPlan:
     (``reason`` then carries WHY, e.g. ``stale_version`` / ``no_stop_source``). The 42c/42f
     resolver already guarantees exactly one decision per position per tick, so a plan is a
     single-position unit and ``position_id`` names it.
+
+    ``add_intent`` (42i-f) is the assembled quantity-free :class:`ManageIntent` when a RISK_INCREASE
+    (ADD_PARTIAL) decision resolved AND a cell_key + planned add leg + add-band geometry were all
+    present; ``None`` otherwise. It is the 06 re-approval input the 42i-g execution slice submits — a
+    ``directive`` and an ``add_intent`` are mutually exclusive (an ADD produces no protective
+    directive, a risk-reducing action produces no intent). ``add_lane_deferred`` stays True only when
+    an ADD route resolved but the intent could NOT be assembled.
     """
 
     position_id: str
@@ -148,12 +172,15 @@ class ManageTickPlan:
     reason: str
     add_lane_deferred: bool
     journal_entries: Tuple[ManageJournalEntry, ...]
+    add_intent: Optional[ManageIntent] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ManageDecision):
             raise ValueError("decision must be a ManageDecision")
         if not self.journal_entries:
             raise ValueError("a manage tick plan must carry at least one journal entry")
+        if self.directive is not None and self.add_intent is not None:
+            raise ValueError("a tick plan cannot carry both a directive and an add intent")
 
 
 def _validate_closed_bars(candles: Sequence[CandleBar], observed_at: datetime) -> None:
@@ -195,6 +222,10 @@ def run_manage_tick(
     long_short_ratio: Optional[float] = None,
     crowd_divergence_z: Optional[float] = None,
     disqualifier_config: Optional[DisqualifierConfig] = None,
+    has_unknown_orders: bool,
+    planned_add_leg: Optional[PlannedAddLeg] = None,
+    cell_key: Optional[CellKey] = None,
+    add_config: Optional[AddConfig] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -233,6 +264,7 @@ def run_manage_tick(
     # supplied, classify_soft returns () and the tuple is byte-identical to the pre-42i-d hard path.
     hard_facts = classify_hard_situations(frame)
     resolved_soft_config = soft_config or SoftFactConfig()
+    resolved_add_config = add_config or AddConfig()
     soft_facts = classify_soft_situations(
         frame,
         favorable_r=favorable_r,
@@ -257,14 +289,42 @@ def run_manage_tick(
         bars_held=bars_held,
         config=disqualifier_config or DisqualifierConfig(),
     )
-    if soft_facts or disqualifier_facts:
-        # Any soft OR disqualifier fact firing means the tick is NOT "no material change", so the
+    # Thesis-intact gate (grok S1-2, generalized): an add is not even PRODUCED when ANY fact of
+    # priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis disqualifier OR any future
+    # adverse producer) fired this tick, so an ADD fact never sits beside a compromised thesis in the
+    # journal / attribution. Enumerating the whole firing set (not just classify_hard_situations)
+    # closes the gap where a THESIS_DISQUALIFIER_FIRED (P1, produced separately) left the add
+    # unblocked. P3+ facts (TP1 / exhaustion / hold) do not block production — the lattice ranks them
+    # ahead at resolve time. Computed over the ORIGINAL hard facts (before the NO_MATERIAL_CHANGE
+    # fallback drop below); NO_MATERIAL_CHANGE is P4 so it never trips the <=P2 test.
+    blocking_fact_present = any(
+        situation_priority(fact.situation) <= Priority.P2_FORCED_REDUCE
+        for fact in (*hard_facts, *soft_facts, *disqualifier_facts)
+    )
+    # 42i-f: the P5 planned-add facts. Abstains unless an unconsumed planned add leg exists, the
+    # thesis is intact (no <=P2 fact), no unknown orders, and a trigger confirms with a resume bar
+    # (never a bare level touch / a loser add — see adds.py). An absent ``planned_add_leg`` (an
+    # existing caller) yields () so the pre-42i-f path is byte-identical.
+    add_facts = classify_add_situations(
+        frame,
+        planned_add_leg=planned_add_leg,
+        has_unknown_orders=has_unknown_orders,
+        blocking_fact_present=blocking_fact_present,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        momentum_value=momentum_value,
+        candles=candles,
+        config=resolved_add_config,
+    )
+    if soft_facts or disqualifier_facts or add_facts:
+        # Any soft / disqualifier / add fact firing means the tick is NOT "no material change", so the
         # hard classifier's fallback is dropped (else it would tie a P4-HOLD soft fact or, worse,
-        # sit beside the P1 disqualifier and mislabel the journal as an empty tick).
+        # sit beside a real fact and mislabel the journal as an empty tick). A P5 add fact left beside
+        # NO_MATERIAL_CHANGE (P4) would also be suppressed by the P4>P5 lattice and never resolve.
         hard_facts = tuple(
             fact for fact in hard_facts if fact.situation is not Situation.NO_MATERIAL_CHANGE
         )
-    facts = hard_facts + soft_facts + disqualifier_facts
+    facts = hard_facts + soft_facts + disqualifier_facts + add_facts
 
     # Lifecycle from the frame-derivable inputs (Goal §5 "classified once, injected"): 42i-a
     # wires the real favorable-R / peak (from the R/MFE ledger), so a proven runner
@@ -274,11 +334,13 @@ def run_manage_tick(
     # lifecycle and the soft fact can never disagree: a proven runner with aligned momentum reduces
     # to TREND_ALIVE, not a false EXHAUSTION. A missing/non-finite momentum leaves ``trend_aligned``
     # ``None`` (unevaluable — the ``_finite`` SSOT the soft classifier uses), so the reducer keeps
-    # its conservative EXHAUSTION fallback. The remaining process signals (unknown orders, in-flight
-    # exit, fill grace) have no frame-derivable producer yet and stay conservatively unset — so an
-    # unproven open position reduces to PROOF, a flattened one to CLOSED. ``favorable_r`` /
-    # ``max_favorable_r`` are ``None`` when the risk denominator is unavailable (the reducer then
-    # abstains to the pre-proof states). Stamped on the decision downstream.
+    # its conservative EXHAUSTION fallback. ``has_unknown_orders`` is now the caller's real durable
+    # read (42i-f — the app tick's per-position UNKNOWN_RECONCILE count > 0; the SAME signal that
+    # gates the P5 add), so an open position with a pending reconcile reduces to UNKNOWN_RECONCILE
+    # instead of a false PROOF. The remaining process signals (in-flight exit, fill grace) have no
+    # frame-derivable producer yet and stay conservatively unset. ``favorable_r`` / ``max_favorable_r``
+    # are ``None`` when the risk denominator is unavailable (the reducer then abstains to the pre-proof
+    # states). Stamped on the decision downstream.
     momentum = _finite(momentum_value)
     trend_aligned = (
         None if momentum is None else momentum >= resolved_soft_config.trend_align_min
@@ -286,7 +348,7 @@ def run_manage_tick(
     lifecycle_after = classify_lifecycle(
         prior=None,
         is_closed=position.open_quantity <= 0,
-        has_unknown_orders=False,
+        has_unknown_orders=has_unknown_orders,
         exit_pending=False,
         within_grace=False,
         favorable_r=favorable_r,
@@ -335,6 +397,16 @@ def run_manage_tick(
         )
         if stop_price is not None:
             proposed_geometry = ProposedGeometry(stop_price=stop_price)
+    elif prelim.action is ManageAction.ADD_PARTIAL:
+        # A P5 ADD needs a concrete add band. LADDER re-uses the planned rung's band (single source);
+        # PYRAMID computes a structure-anchored dynamic pullback band. A ``None`` candidate (no
+        # planned leg / no structural anchor) leaves the geometry unset and the intent lane journals a
+        # visible skip rather than fabricating a band.
+        add_band = _add_band_candidate(
+            prelim.situation, frame, planned_add_leg, candles, resolved_add_config
+        )
+        if add_band is not None:
+            proposed_geometry = ProposedGeometry(add_band=add_band)
     decision = (
         prelim
         if proposed_geometry is None
@@ -350,9 +422,24 @@ def run_manage_tick(
         )
     )
 
-    directive, reason, add_lane_deferred = _assemble_directive(
-        decision, frame, now=now, directive_ttl_sec=directive_ttl_sec
-    )
+    directive: Optional[ManageProtectiveDirective] = None
+    add_intent: Optional[ManageIntent] = None
+    add_lane_deferred = False
+    if decision.required_downstream_route is DownstreamRoute.RISK_INCREASE:
+        # ADD lane (RISK_INCREASE): assemble the quantity-free ManageIntent (07 submission is 42i-g).
+        add_intent, reason = _assemble_add_intent(
+            decision,
+            frame,
+            cell_key=cell_key,
+            planned_add_leg=planned_add_leg,
+            now=now,
+            directive_ttl_sec=directive_ttl_sec,
+        )
+        add_lane_deferred = add_intent is None
+    else:
+        directive, reason = _assemble_directive(
+            decision, frame, now=now, directive_ttl_sec=directive_ttl_sec
+        )
 
     journal = ManageJournalEntry(
         position_id=decision.position_id,
@@ -369,6 +456,7 @@ def run_manage_tick(
         reason=reason,
         add_lane_deferred=add_lane_deferred,
         journal_entries=(journal,),
+        add_intent=add_intent,
     )
 
 
@@ -424,53 +512,114 @@ def _tighten_stop_candidate(
     return runner_trail_stop(frame, level_book, candles, conviction, config)
 
 
+def _add_band_candidate(
+    situation: Situation,
+    frame: ManageFrame,
+    planned_add_leg: Optional[PlannedAddLeg],
+    candles: Sequence[CandleBar],
+    config: AddConfig,
+) -> Optional[Tuple[float, float]]:
+    """The add band a P5 ADD decision proposes, or ``None`` to abstain.
+
+    PLANNED_LADDER_READY re-uses the planned rung's band verbatim (single source — the same
+    ``LegSpec.band`` the fact fired on). PYRAMID_PROOF_READY computes the structure-anchored dynamic
+    pullback band (:func:`~auto_trade.manage.adds.pyramid_add_band`). A missing planned leg or no
+    structural anchor yields ``None`` (the caller journals a visible skip, never fabricates a band).
+    """
+    if planned_add_leg is None:
+        return None
+    if situation is Situation.PLANNED_LADDER_READY:
+        return planned_add_leg.band
+    if situation is Situation.PYRAMID_PROOF_READY:
+        return pyramid_add_band(frame, candles, config)
+    return None
+
+
+def _assemble_add_intent(
+    decision: ManageDecision,
+    frame: ManageFrame,
+    *,
+    cell_key: Optional[CellKey],
+    planned_add_leg: Optional[PlannedAddLeg],
+    now: datetime,
+    directive_ttl_sec: float,
+) -> tuple[Optional[ManageIntent], str]:
+    """RISK_INCREASE lane: assemble the quantity-free ManageIntent for an ADD_PARTIAL decision.
+
+    Returns ``(intent, "add_intent_assembled")`` when the cell_key + planned add leg + add-band
+    geometry are all present (and the cell_key side matches the position); otherwise
+    ``(None, "add_lane_deferred_42i")`` — a visible typed skip, never a crash. 07 submission is 42i-g;
+    this only assembles the intent (exposed on the tick plan). ``planned_add_leg.leg_id`` is the
+    SCENARIO add-leg id 06 keys ``leg_already_consumed`` on (judgment 2), distinct from the physical
+    parent leg the intent's ``leg_id`` carries.
+    """
+    if (
+        cell_key is None
+        or planned_add_leg is None
+        or cell_key.side is not frame.position.side
+    ):
+        return None, REASON_ADD_LANE_DEFERRED
+    geometry = decision.proposed_geometry
+    if geometry is None or geometry.add_band is None:
+        return None, REASON_ADD_LANE_DEFERRED
+    intent = build_add_intent(
+        decision,
+        frame,
+        cell_key=cell_key,
+        planned_add_leg_id=planned_add_leg.leg_id,
+        created_at=now,
+        ttl_sec=directive_ttl_sec,
+    )
+    return intent, REASON_ADD_INTENT_ASSEMBLED
+
+
 def _assemble_directive(
     decision: ManageDecision,
     frame: ManageFrame,
     *,
     now: datetime,
     directive_ttl_sec: float,
-) -> tuple[Optional[ManageProtectiveDirective], str, bool]:
-    """Route the resolved decision to the matching 42f assembler; return (directive, reason, add_deferred)."""
+) -> tuple[Optional[ManageProtectiveDirective], str]:
+    """Route a NONE / RISK_REDUCE decision to the matching 42f assembler; return (directive, reason).
+
+    The RISK_INCREASE (ADD) lane is handled separately by :func:`_assemble_add_intent` (it produces a
+    ManageIntent, not a protective directive), so this only sees HOLD and the risk-reducing actions.
+    """
     route = decision.required_downstream_route
     if route is DownstreamRoute.NONE:
-        return None, REASON_HOLD, False
-    if route is DownstreamRoute.RISK_INCREASE:
-        # ADD lane deferred to 42i (no P5 fact producer wired): a visible typed skip, not a
-        # dead branch or a crash — the intent is NOT built here.
-        return None, REASON_ADD_LANE_DEFERRED, True
+        return None, REASON_HOLD
 
     action = decision.action
     if action in (ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
         directive = build_flatten_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
-        return directive, REASON_ACCEPTED, False
+        return directive, REASON_ACCEPTED
     if action is ManageAction.PARTIAL_EXIT:
         directive = build_reduce_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
-        return directive, REASON_ACCEPTED, False
+        return directive, REASON_ACCEPTED
     if action is ManageAction.TIGHTEN_STOP:
         geometry = decision.proposed_geometry
         if geometry is None or geometry.stop_price is None:
             # A profit-protect TIGHTEN fired but no protective stop candidate could be computed /
             # improved: journal a visible skip (never crash build_tighten_directive on a None stop).
-            return None, REASON_NO_STOP_CANDIDATE, False
+            return None, REASON_NO_STOP_CANDIDATE
         outcome = build_tighten_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
-        return outcome.directive, outcome.reason, False
+        return outcome.directive, outcome.reason
     if action is ManageAction.REARM_PROTECTION:
         outcome = build_rearm_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
-        return outcome.directive, outcome.reason, False
+        return outcome.directive, outcome.reason
     if action is ManageAction.PROTECT_OR_EXIT:
         outcome = build_protect_or_exit_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
-        return outcome.directive, outcome.reason, False
+        return outcome.directive, outcome.reason
     # CANCEL_RESTING (MF6) has no hard-fact producer and its assembler is 42j — an unexpected
     # risk-reducing action here is a wiring defect, so fail closed rather than silently no-op.
     raise ValueError(
@@ -479,6 +628,7 @@ def _assemble_directive(
 
 
 __all__ = [
+    "REASON_ADD_INTENT_ASSEMBLED",
     "REASON_ADD_LANE_DEFERRED",
     "REASON_HOLD",
     "REASON_NO_STOP_CANDIDATE",

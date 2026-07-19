@@ -158,6 +158,16 @@ def _validate_policy(policy: Mapping[Situation, _PolicyEntry]) -> None:
 _validate_policy(_POLICY)
 
 
+def situation_priority(situation: Situation) -> Priority:
+    """The lattice priority of a situation (public accessor over the ``_POLICY`` SSOT).
+
+    Used by the service's P5-add suppression gate (grok S1-2): an add is not even PRODUCED when any
+    fact of priority <= ``P2_FORCED_REDUCE`` fired this tick — a hard fact, a P1 thesis disqualifier,
+    or any future adverse producer — rather than enumerating individual situations.
+    """
+    return _POLICY[situation].priority
+
+
 def resolve_manage_action(
     position_id: str,
     frame_id: str,
@@ -270,4 +280,4 @@ def resolve_manage_action(
     )
 
 
-__all__ = ["resolve_manage_action"]
+__all__ = ["resolve_manage_action", "situation_priority"]

@@ -1,0 +1,382 @@
+"""Pure P5 add-precondition classifier: ``ManageFrame`` + reads -> ADD ``SituationFact`` (42i-f).
+
+Goal.md §3 lists two P5 planned-add situations; this module is their producer:
+
+* ``PLANNED_LADDER_READY``  — the scenario's planned (unconsumed) add leg's price band was reached
+                              AND a shallow-pullback-then-resume was confirmed (터치≠확정, 확인봉 필요).
+* ``PYRAMID_PROOF_READY``   — a *proven winner* (favorable_r past the proof threshold) with
+                              thesis-aligned momentum gave back only a shallow retrace and resumed.
+
+Both consume the SAME scenario add leg (a candidate carries at most one ``LegRole.ADD`` leg —
+roles are unique, scenario/models.py), so they are two *triggers* for one planned add; the resolver
+selects one ``ADD_PARTIAL`` action either way. The add is a **conditional split, never a martingale**
+(feedback_scale_in_conditional_not_martingale): every fire requires a PRE-PLANNED unconsumed leg,
+an intact thesis, and a CONFIRMED resume bar — an unplanned average-down, a bare level touch, or a
+loser add can structurally never produce a fact here.
+
+## Lattice reachability (2-lens finding — documented, not silent)
+
+Under the Goal §2 lattice (P3/P4 > P5 ADD), ``PYRAMID_PROOF_READY`` is currently **suppressed as the
+RESOLVED action**: whenever it would fire (``favorable_r >= pyramid_proof_r`` = 1.0R, momentum
+aligned, shallow retrace) the SAME reads force a strictly higher-priority soft fact. The PRIMARY
+suppressor is ``BREAKEVEN_EARNED`` (P3) — it fires at ``favorable_r >= be_earn_r`` (1.0R, the SAME
+threshold as ``pyramid_proof_r``) whenever the stop has not yet ratcheted to breakeven; additionally
+a retrace in ``[0.2, 0.5]`` fires ``TREND_ALIVE`` (P4) and a retrace in ``(0.5, 1.0]`` fires
+``EXHAUSTION_GIVEBACK`` (P3). Any of these outranks P5, so the resolver elects it and demotes PYRAMID
+into ``suppressed_situations`` (still M9-visible telemetry). This is FAIL-SAFE (a winner is
+held/protected, never force-added) and by design for now: adding to a winner is deferred to the
+``SECONDARY_SIGNAL_SUPPORTS`` (#20) conviction-upgrade path (M6). ``PLANNED_LADDER_READY`` IS
+reachable in its intended regime — an underwater pullback rung (``favorable_r <= 0`` so no payoff
+soft fact competes). Making the pyramid path *selectable* is a lattice-reordering / conviction-seam
+decision (owner + independent-stack call), out of this slice's producer scope; the producer is kept
+correct and ready for that decision.
+
+## Goal §4.3 preconditions (ALL required — a miss ABSTAINS, 결측=발화 없음)
+
+1. an unconsumed planned add leg exists (``planned_add_leg is not None`` — the caller passes the
+   scenario's ``LegRole.ADD`` leg only when its durable leg runtime is not yet FILLED);
+2. thesis intact — NO hard fact fired this tick (``hard_fact_present`` is False). A hard fact means
+   liquidation / kill / structural-invalidation / protection-debt / scenario-expiry / tp1 / time
+   budget — any of which the lattice would rank above a P5 add anyway, but the producer abstains
+   *outright* so an add fact is never even journaled beside a hard exit (Goal §4.3-2/4);
+3. no unknown orders (``has_unknown_orders`` is False — Goal §4.3-4, risk increase forbidden while a
+   reconcile is pending);
+4. the trigger: LADDER = the leg band reached + a confirmed dip-hold-resume bar; PYRAMID = winner
+   proof + momentum proof + a shallow peak retrace + a confirmed resume bar.
+
+## 05 / 08 boundary (judgment 3)
+
+Pre-fill multi-leg entry (LEG1 + a planned LEG2/ADD scale-in filled during the ENTRY phase) is owned
+by **05 (entry lane)** — those legs open their own positions. This module owns only the **post-fill
+08 ADD lane**: growing an ALREADY-OPEN position by consuming the scenario's reserved ``LegRole.ADD``
+leg (the physical order + effect-store blend re-parent to the PARENT position, judgment 2). The L4
+"resting LEG2 blended-liquidation re-check before its fill" concern is an entry/execution path
+(42i-g review), out of this slice — the P5 add here is a fresh 06 re-approval (Goal §4.3-5), not a
+resting-leg fill.
+
+## Not price-move-alone (대표님 2026-07-17: "레벨 터치 즉시 매수 금지")
+
+A bare touch of the add level never fires. LADDER requires the last CLOSED bar to have dipped INTO
+the band, closed back on the thesis side of the band floor (held), AND closed in the thesis
+direction (a resume bar). PYRAMID additionally requires the R-space retrace from the peak to sit
+inside ``[rebound_retrace_min_r, rebound_retrace_max_r]`` (a *shallow* pullback — not a new high, not
+a trend-breaking collapse) — the V2 ``pyramiding_engine.is_rebound_confirmed`` 4-condition rebound
+prior (``trade/manage/pyramiding_engine.py`` reference only, never imported), re-expressed in the V3
+price-based R unit the manage tick already computes.
+
+No I/O, no env, no order submission — only reads the frame + already-computed scalars + closed bars.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
+
+from auto_trade.manage.ports import ManageFrame
+from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.soft_facts import _finite
+from auto_trade.observe.indicators import confirmed_swing_highs, confirmed_swing_lows
+from auto_trade.observe.models import CandleBar
+from auto_trade.strategy.models import Side
+
+
+@dataclass(frozen=True)
+class AddConfig:
+    """Validated P5 add-precondition thresholds (SoftFactConfig/PayoffConfig pattern).
+
+    Every default cites a documented basis (0-A: not intuited constants) and is a forward-reweight /
+    tuning target (09 IC), the same discipline as the conviction/soft-fact priors.
+    """
+
+    # PYRAMID winner-proof threshold in the price-based R unit. V2 Turtle lineage = add to a winner
+    # once it is +1R (``trade/manage/breakeven_r.py`` trigger_multiple default 1.0R, reference only).
+    # Strictly above the lifecycle proof gate (0.5) so a pyramid needs a *strong* proof, not the mere
+    # PROOF the runner reaches at 0.5R.
+    pyramid_proof_r: float = 1.0
+    # PYRAMID shallow-retrace band (peak - current, in R). V2 rebound band
+    # ``CRYPTO_ADDON_REBOUND_RETRACE_MIN_R`` / ``..._MAX_R`` defaults 0.2 / 1.0
+    # (``trade/manage/pyramiding_engine.py::_rebound_retrace_band``, reference only): below the min is
+    # "no pullback / new high" (do not chase), above the max is "trend broken" (do not add).
+    rebound_retrace_min_r: float = 0.2
+    rebound_retrace_max_r: float = 1.0
+    # Confirmed-swing half-window for the PYRAMID dynamic add band anchor — V2/PayoffConfig
+    # swing_pivot_k = 2 (parity with the trail's structure anchor, no new constant).
+    swing_pivot_k: int = 2
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.pyramid_proof_r, bool)
+            or not isinstance(self.pyramid_proof_r, (int, float))
+            or not math.isfinite(self.pyramid_proof_r)
+            or self.pyramid_proof_r <= 0
+        ):
+            raise ValueError("pyramid_proof_r must be finite and positive")
+        for name in ("rebound_retrace_min_r", "rebound_retrace_max_r"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be finite and non-negative")
+        if self.rebound_retrace_min_r >= self.rebound_retrace_max_r:
+            raise ValueError("rebound_retrace_min_r must be below rebound_retrace_max_r")
+        if isinstance(self.swing_pivot_k, bool) or not isinstance(self.swing_pivot_k, int) or self.swing_pivot_k < 1:
+            raise ValueError("swing_pivot_k must be an integer of at least one")
+
+
+@dataclass(frozen=True)
+class PlannedAddLeg:
+    """The scenario's unconsumed ``LegRole.ADD`` leg (its planned identity + price band).
+
+    ``leg_id`` is the SCENARIO planned add-leg id (the consumption-bookkeeping identity — 06's
+    ``leg_already_consumed`` keys on it, judgment 2), NOT the parent position leg. ``band`` is the
+    planned rung's ``(low, high)`` price band (from ``LegSpec.band``). The caller supplies this only
+    when the leg's durable runtime is not yet FILLED, so the mere presence of a ``PlannedAddLeg`` IS
+    the "unconsumed planned leg exists" precondition (Goal §4.3-1).
+    """
+
+    leg_id: str
+    band: Tuple[float, float]
+
+    def __post_init__(self) -> None:
+        leg_id = self.leg_id.strip()
+        if not leg_id:
+            raise ValueError("planned_add_leg_id must be non-empty")
+        object.__setattr__(self, "leg_id", leg_id)
+        band = self.band
+        if not isinstance(band, tuple) or len(band) != 2:
+            raise ValueError("band must be a (low, high) tuple")
+        low, high = band
+        for value in (low, high):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError("band bounds must be finite and positive")
+        if not low < high:
+            raise ValueError("band low must be below high")
+        object.__setattr__(self, "band", (float(low), float(high)))
+
+
+def _resume_bar(side: Side, candle: CandleBar) -> bool:
+    """A confirmed bar closing in the thesis direction (a resume bar, not a bare touch).
+
+    LONG = a bullish close (``close > open``); SHORT = a bearish close. This is the '확인봉' the
+    pullback-resume requires so a level touch alone never fires an add.
+    """
+    if side is Side.LONG:
+        return candle.close > candle.open
+    return candle.close < candle.open
+
+
+# Float-boundary tolerance so a retrace at exactly ``min_r`` (e.g. ``1.2 - 1.0`` = 0.19999… in IEEE
+# float) is not rejected by the comparison (grok S3).
+_RETRACE_EPS = 1e-9
+
+
+def _ladder_dip_hold_resume(
+    side: Side, band: Tuple[float, float], candle: CandleBar
+) -> bool:
+    """LADDER confirmation: the last closed bar dipped INTO the rung, CLOSED INSIDE it, and resumed.
+
+    LONG: the bar's low reached at/through the band top (``low <= high`` — a dip into the rung), its
+    close sits INSIDE the band (``low <= close <= high``), and it closed bullish (resume). SHORT
+    mirrors. A price that merely touched the rung without a holding resume bar does NOT confirm
+    (터치≠확정).
+
+    Stale-retouch guard (grok S2-2): requiring the close INSIDE the band (not merely ``>= low``) makes
+    the confirmation stateless-stale-safe — if price dipped, resumed, then EXITED the band, the next
+    bar to close does so OUTSIDE the band, so the latest confirmed bar's close is no longer in-band
+    and a bare live-mark re-entry cannot reuse the old confirmed bar. A fresh in-band-close bar is
+    required to re-confirm. Trade-off: a strong bar that reclaims ABOVE the band (close > high) is
+    treated as a breakout, not a rung resume — conservative for a risk increase (deliberate).
+    """
+    low, high = band
+    close_in_band = low <= candle.close <= high
+    if side is Side.LONG:
+        dipped = candle.low <= high
+    else:
+        dipped = candle.high >= low
+    return dipped and close_in_band and _resume_bar(side, candle)
+
+
+def _pyramid_retrace_ok(
+    favorable_r: Optional[float], max_favorable_r: Optional[float], config: AddConfig
+) -> bool:
+    """A shallow peak retrace inside ``[min_r, max_r]`` (V2 rebound band), else False.
+
+    Peak is normalized against the current read (``peak = max(peak, fav)``) exactly as the lifecycle
+    reducer / soft giveback do, so observation lag never manufactures a negative retrace. The band
+    comparison carries a small float epsilon so a retrace at exactly the min/max boundary is not
+    rejected by IEEE rounding (grok S3). False when either R read is missing/non-finite (unevaluable
+    — the pyramid then abstains, 결측=발화 없음).
+    """
+    fav = _finite(favorable_r)
+    peak_raw = _finite(max_favorable_r)
+    if fav is None or peak_raw is None:
+        return False
+    peak = max(peak_raw, fav)
+    retrace = peak - fav
+    return (
+        config.rebound_retrace_min_r - _RETRACE_EPS
+        <= retrace
+        <= config.rebound_retrace_max_r + _RETRACE_EPS
+    )
+
+
+def _is_pullback_band(side: Side, band: Tuple[float, float], entry: float) -> bool:
+    """A LADDER rung must be a PULLBACK zone relative to the average entry (grok S2-1).
+
+    LONG: the rung reaches at/below entry (``band_low <= entry``) — a scale-in at a better price.
+    SHORT: the rung reaches at/above entry (``band_high >= entry``). A rung entirely on the adverse
+    side (a LONG rung above entry / a SHORT rung below entry) is an UPWARD CHASE — that is PYRAMID's
+    domain (proof-gated), never a plain ladder, so the LADDER trigger abstains on it.
+    """
+    band_low, band_high = band
+    if side is Side.LONG:
+        return band_low <= entry
+    return band_high >= entry
+
+
+def classify_add_situations(
+    frame: ManageFrame,
+    *,
+    planned_add_leg: Optional[PlannedAddLeg],
+    has_unknown_orders: bool,
+    blocking_fact_present: bool,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    momentum_value: Optional[float],
+    candles: Sequence[CandleBar],
+    config: AddConfig,
+) -> Tuple[SituationFact, ...]:
+    """Emit the concurrent P5 add situation facts for one position on one tick (pure, no I/O).
+
+    Returns an empty tuple unless every Goal §4.3 precondition holds (unconsumed planned leg, intact
+    thesis, no unknown orders) AND a trigger confirms with a resume bar. LADDER and PYRAMID are not
+    mutually exclusive; the resolver selects the single ``ADD_PARTIAL`` action. The caller
+    concatenates these onto the hard/soft/disqualifier facts before resolving.
+
+    ``blocking_fact_present`` is the generalized thesis-intact gate (grok S1-2): the caller sets it
+    when ANY fact of priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis
+    disqualifier OR any future adverse producer) fired this tick, so an add is never even PRODUCED
+    beside a compromised thesis (not merely lattice-suppressed at execution). P3+ facts (TP1 /
+    exhaustion / hold) do not block production — the lattice ranks them ahead at resolve time.
+    """
+    if not isinstance(config, AddConfig):
+        raise ValueError("config must be an AddConfig")
+    # Goal §4.3 common gate: an unconsumed planned add leg, an intact thesis (no <=P2 blocking fact
+    # this tick), and no unknown orders. A martingale (no planned leg) is blocked here outright.
+    if planned_add_leg is None or has_unknown_orders or blocking_fact_present:
+        return ()
+    if not candles:
+        return ()  # no confirmed bar -> no resume can be proven -> abstain (never a touch-fire)
+
+    position = frame.position
+    side = position.side
+    last = candles[-1]
+    observed_at = frame.observed_at
+    frame_ref = f"frame:{frame.frame_id}"
+    leg_ref = f"planned_add_leg:{planned_add_leg.leg_id}"
+    facts: List[SituationFact] = []
+
+    def _emit(situation: Situation, *evidence: str) -> None:
+        facts.append(
+            SituationFact(
+                situation=situation,
+                observed_at=observed_at,
+                evidence_refs=(frame_ref, leg_ref, *evidence),
+            )
+        )
+
+    # PLANNED_LADDER_READY — the mark is at/within the planned rung band, the rung is a PULLBACK zone
+    # (not an upward chase, S2-1), AND the last closed bar dipped in, closed inside, and resumed.
+    band_low, band_high = planned_add_leg.band
+    mark = frame.mark_price
+    in_band = band_low <= mark <= band_high
+    if (
+        in_band
+        and _is_pullback_band(side, planned_add_leg.band, position.entry_price)
+        and _ladder_dip_hold_resume(side, planned_add_leg.band, last)
+    ):
+        _emit(
+            Situation.PLANNED_LADDER_READY,
+            f"mark:{mark}",
+            f"band:({band_low},{band_high})",
+            "resume_bar:confirmed",
+        )
+
+    # PYRAMID_PROOF_READY — a proven winner (favorable_r past the proof gate) with thesis-aligned
+    # momentum, a shallow peak retrace inside the rebound band, and a confirmed resume bar.
+    fav = _finite(favorable_r)
+    momentum = _finite(momentum_value)
+    if (
+        fav is not None
+        and fav >= config.pyramid_proof_r
+        and momentum is not None
+        and momentum > 0
+        and _pyramid_retrace_ok(favorable_r, max_favorable_r, config)
+        and _resume_bar(side, last)
+    ):
+        _emit(
+            Situation.PYRAMID_PROOF_READY,
+            f"favorable_r:{fav}",
+            f"max_favorable_r:{_finite(max_favorable_r)}",
+            f"momentum_value:{momentum}",
+            "resume_bar:confirmed",
+        )
+
+    return tuple(facts)
+
+
+def pyramid_add_band(
+    frame: ManageFrame, candles: Sequence[CandleBar], config: AddConfig
+) -> Optional[Tuple[float, float]]:
+    """The PYRAMID dynamic add band = the recent pullback zone between structure and the mark.
+
+    LONG: ``(latest confirmed swing low below mark, mark)`` — the add fills on a pullback toward the
+    freshest support, worst-filling at the current mark (06 F2). SHORT mirrors: ``(mark, latest swing
+    high above mark)``. Structure-anchored (no intuited magic): if no confirmed swing sits on the
+    protective side, or the resulting band is degenerate, returns ``None`` (the service then journals
+    a visible add-band skip rather than fabricating a band). ``candles`` must be closed bars.
+    """
+    if not candles:
+        return None
+    mark = frame.mark_price
+    side = frame.position.side
+    if side is Side.LONG:
+        lows = confirmed_swing_lows(candles, config.swing_pivot_k)
+        anchor = _latest_on_side(lows, below=mark)
+        if anchor is None:
+            return None
+        low, high = anchor, mark
+    else:
+        highs = confirmed_swing_highs(candles, config.swing_pivot_k)
+        anchor = _latest_on_side(highs, above=mark)
+        if anchor is None:
+            return None
+        low, high = mark, anchor
+    if not (math.isfinite(low) and math.isfinite(high) and 0 < low < high):
+        return None
+    return (float(low), float(high))
+
+
+def _latest_on_side(
+    pivots: Sequence[Tuple[int, float]], *, below: Optional[float] = None, above: Optional[float] = None
+) -> Optional[float]:
+    """Most recent confirmed pivot strictly on the requested side of the reference (newest first)."""
+    for _index, price in reversed(pivots):
+        if below is not None and price < below:
+            return price
+        if above is not None and price > above:
+            return price
+    return None
+
+
+__all__ = ["AddConfig", "PlannedAddLeg", "classify_add_situations", "pyramid_add_band"]

@@ -189,6 +189,18 @@ class ManageIntent:
     logical identity, the ``cell_key`` (so 06 can cross-check ``edge.cell_key == intent.cell_key``),
     the concrete add band (single source: ``decision.proposed_geometry.add_band``), and a
     deterministic id/digest for exactly-once.
+
+    ADD identity (42i-f, lead judgment 2) — TWO identities, one physical, one for bookkeeping:
+
+    * ``leg_id`` = the position's PARENT leg. The physical order, the effect-store blend accounting
+      (an ADD fill folds into the SAME position row keyed by ``scenario_id:leg_id:symbol:side``,
+      weighted-average entry — effect_store.py:2962-2983 / _position_id:3305-3316) and the protective
+      re-arm all use this so the ADD grows the existing position rather than opening a phantom row.
+    * ``planned_add_leg_id`` = the SCENARIO's planned add-leg id (a distinct ladder rung / pyramid
+      target id). ONLY the consumption bookkeeping uses it: 06's ``leg_already_consumed`` compares it
+      against ``position.consumed_leg_ids`` (the planned add-legs already filled), so re-firing the
+      same rung is idempotently blocked while the parent leg — shared by every add to this position —
+      is never falsely reported as consumed.
     """
 
     manage_intent_id: str
@@ -199,6 +211,7 @@ class ManageIntent:
     position_version: int
     scenario_id: str
     leg_id: str
+    planned_add_leg_id: str
     symbol: str
     side: Side
     cell_key: CellKey
@@ -215,6 +228,7 @@ class ManageIntent:
             "position_id",
             "scenario_id",
             "leg_id",
+            "planned_add_leg_id",
         ):
             object.__setattr__(self, name, _text(getattr(self, name), name))
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
@@ -243,17 +257,26 @@ def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]
 
     Built from the intent's *already-normalized* fields, so the producer (:func:`build_add_intent`)
     and 06's verifier (``risk.management.expected_manage_intent_payload_digest``) hash byte-for-byte
-    the same bytes — a raw-vs-``_text``-stripped ``decision_id`` (or any other stripped identity)
-    can no longer drift into a spurious digest-mismatch deny. Mirrors entry's canonical-payload
-    discipline. Consumers must not hand-copy this dict.
+    the same bytes. Consumers must not hand-copy this dict.
+
+    RUNG-STABLE digest (grok S1-1): the payload is the intent's ECONOMIC-RUNG identity —
+    ``position_id`` / ``position_version`` / ``scenario_id`` / ``leg_id`` (parent) /
+    ``planned_add_leg_id`` (rung) / ``symbol`` / ``side`` / ``cell_key`` / ``add_band``. The per-tick
+    provenance (``decision_id`` / ``idempotency_key`` — both fold the per-tick ``frame_id``) and the
+    per-tick freshness (``created_at`` / ``expires_at``) are DELIBERATELY EXCLUDED so the SAME rung
+    re-assembled on a later tick yields the SAME digest (and the SAME rung-stable
+    ``manage_intent_id``), letting 07's exactly-once ledger dedup a double-submit of one rung. Those
+    excluded fields remain on the intent: 06 validates freshness against the actual
+    ``created_at`` / ``expires_at`` values directly (not via the digest), and ``decision_id`` stays
+    for attribution. A change that IS economically real (a moved band, an advanced position_version,
+    a different rung) still changes the digest.
     """
     return {
-        "decision_id": intent.decision_id,
-        "idempotency_key": intent.idempotency_key,
         "position_id": intent.position_id,
         "position_version": intent.position_version,
         "scenario_id": intent.scenario_id,
         "leg_id": intent.leg_id,
+        "planned_add_leg_id": intent.planned_add_leg_id,
         "symbol": intent.symbol,
         "side": intent.side.value,
         "cell_key": {
@@ -263,8 +286,6 @@ def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]
             "style": intent.cell_key.style,
         },
         "add_band": [intent.add_band[0], intent.add_band[1]],
-        "created_at": intent.created_at.isoformat(),
-        "expires_at": intent.expires_at.isoformat(),
     }
 
 
@@ -278,28 +299,38 @@ def build_add_intent(
     frame: ManageFrame,
     *,
     cell_key: CellKey,
+    planned_add_leg_id: str,
     created_at: datetime,
     ttl_sec: float,
 ) -> ManageIntent:
     """Assemble the risk-increasing ManageIntent for an ADD_PARTIAL decision.
 
     Raises ``ValueError`` on a non-RISK_INCREASE route, a non-ADD action, a missing
-    ``proposed_geometry.add_band`` (the single band source, F8), or a cell_key/side mismatch. The
-    intent is constructed first (so every identity field is normalized) and its digest is then
-    stamped from :func:`manage_intent_payload_digest` — the same SSOT 06 recomputes with (F6).
+    ``proposed_geometry.add_band`` (the single band source, F8), an empty ``planned_add_leg_id``, or
+    a cell_key/side mismatch. The intent is constructed first (so every identity field is normalized)
+    and its digest is then stamped from :func:`manage_intent_payload_digest` — the same SSOT 06
+    recomputes with (F6).
 
-    LATENT COUPLING (§3-J, deferred to 42i): the add leg here is the *position's own* leg_id
-    (``frame.position.leg_id`` — 42h frame identity). A genuine pyramid/ladder ADD opens a
-    DISTINCT new leg, so when 42i wires the P5 ADD producer it must supply that new-leg identity
-    (via the frame or a fresh leg allocator) rather than reuse the position leg — otherwise 06's
-    ``leg_already_consumed`` gate would deny the add against its own open leg. The ADD lane is not
-    executed in 42h (the service defers it), so this coupling is inert here.
+    ADD IDENTITY CONTRACT (42i-f, lead judgment 2 — resolves the prior LATENT COUPLING): the intent
+    carries TWO leg identities. ``leg_id`` is the position's PARENT leg (``frame.position.leg_id`` —
+    42h frame identity), used for the physical order, the effect-store blend (an ADD fill folds into
+    the SAME position row keyed by ``scenario_id:leg_id:symbol:side``, weighted-average entry) and
+    the protective re-arm. ``planned_add_leg_id`` is the SCENARIO's planned add-leg id (a distinct
+    ladder rung / pyramid target), supplied by the P5 fact producer (:mod:`auto_trade.manage.adds`).
+    ONLY the consumption bookkeeping uses it: 06 compares ``intent.planned_add_leg_id`` against
+    ``position.consumed_leg_ids`` for ``leg_already_consumed``, so re-firing the same rung is blocked
+    while the parent leg (shared by every add) is never falsely reported consumed. The manage-intent
+    id AND the payload digest are RUNG-STABLE (grok S1-1) — keyed on position + rung id + position
+    version + add band, with no per-tick frame/decision/freshness — so the SAME rung re-assembled on a
+    later tick dedups at 07's exactly-once ledger; two distinct rungs (or a moved band / advanced
+    version) stay distinct.
     """
     _require_route(decision, DownstreamRoute.RISK_INCREASE)
     if decision.action is not ManageAction.ADD_PARTIAL:
         raise ValueError("build_add_intent requires an ADD_PARTIAL decision")
     if not isinstance(cell_key, CellKey):
         raise ValueError("cell_key must be a CellKey")
+    planned_add_leg_id = _text(planned_add_leg_id, "planned_add_leg_id")
     geometry = decision.proposed_geometry
     if geometry is None or geometry.add_band is None:
         raise ValueError("ADD requires proposed_geometry.add_band")
@@ -308,8 +339,24 @@ def build_add_intent(
     _aware(created_at, "created_at")
     expires_at = created_at + _ttl(ttl_sec)
     position = frame.position
+    # RUNG-STABLE 07 dedup identity (grok S1-1): keyed on the ECONOMIC rung — the position, the
+    # scenario rung id, the position version, and the add band — NOT the per-tick decision
+    # idempotency_key (which folds the frame_id). So the SAME rung re-assembled on a later tick (same
+    # version + band) yields the SAME manage_intent_id, and 07's ledger dedups the double-submit. A
+    # moved band, an advanced version, or a different rung still yields a distinct id.
     manage_intent_id = (
-        f"mngi-{_sha24('|'.join((position.position_id, leg_id, decision.idempotency_key)))}"
+        "mngi-"
+        + _sha24(
+            "|".join(
+                (
+                    position.position_id,
+                    planned_add_leg_id,
+                    str(position.position_version),
+                    repr(low),
+                    repr(high),
+                )
+            )
+        )
     )
     intent = ManageIntent(
         manage_intent_id=manage_intent_id,
@@ -320,6 +367,7 @@ def build_add_intent(
         position_version=position.position_version,
         scenario_id=position.scenario_id,
         leg_id=leg_id,
+        planned_add_leg_id=planned_add_leg_id,
         symbol=position.symbol,
         side=position.side,
         cell_key=cell_key,

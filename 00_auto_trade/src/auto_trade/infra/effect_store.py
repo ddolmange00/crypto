@@ -2005,6 +2005,38 @@ class SqliteEffectStore:
             ).fetchall()
         return frozenset(row["scenario_id"] for row in rows)
 
+    def count_unknown_orders_for_position(
+        self, scenario_id: str, leg_id: str, symbol: str, side: Side
+    ) -> int:
+        """Orders for one position still in the UNKNOWN_RECONCILE effect state (42i-f).
+
+        The durable per-position "unknown order" count Goal §4.3-4 requires an ADD to see as 0 (any
+        > 0 blocks a risk increase) and the manage lifecycle reducer keys UNKNOWN_RECONCILE on. Joins
+        the ``effect_outbox`` state to ``execution_order_facts`` by the position identity
+        (``scenario_id:leg_id:symbol:side`` — every order that grows this position shares its parent
+        leg, so this counts the position's own orders). No producer sets ``UNKNOWN_RECONCILE`` in the
+        deterministic shadow venue today, so this returns 0 — a REAL durable read of the named state
+        (never a literal 0), that lights up automatically once a reconcile producer marks the state.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS n
+                FROM effect_outbox o
+                JOIN execution_order_facts f ON o.client_order_id = f.client_order_id
+                WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ?
+                  AND f.position_side = ? AND o.state = ?
+                """,
+                (
+                    scenario_id,
+                    leg_id,
+                    symbol,
+                    side.value,
+                    EffectState.UNKNOWN_RECONCILE.value,
+                ),
+            ).fetchone()
+        return int(row["n"]) if row is not None and row["n"] is not None else 0
+
     def has_open_shadow_position(self, entry_client_order_id: str) -> bool:
         """Whether the position this ENTRY/ADD order opened still has a LIVE position row.
 
@@ -3003,6 +3035,13 @@ class SqliteEffectStore:
                 if position_side is Side.LONG
                 else (entry_price - fill_price) * delta_quantity
             )
+            # Learning-side BLENDED net-R unit (42i-f note, lead judgment 1): net-R divides realized
+            # P&L by the SUM of every ENTRY+ADD leg's immutable ``initial_risk_cash`` (blended,
+            # quantity-weighted attribution). This is DELIBERATELY a different unit from the 08
+            # manage ``favorable_r`` denominator (app/manage_execution.py::_favorable_r), which stays
+            # the ORIGINAL entry's per-unit risk even after an ADD (payoff/lifecycle R unit). 09
+            # attributes realized P&L across all funded legs here; 08 shapes live payoff decisions in
+            # the entry R unit there — neither is a bug relative to the other.
             allocations = connection.execute(
                 """
                 SELECT

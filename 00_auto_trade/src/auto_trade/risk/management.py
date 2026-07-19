@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
+from typing import Optional, Tuple
 
 from auto_trade.manage.intent import ManageIntent, manage_intent_payload_digest
 from auto_trade.risk.engine import _deny, _identity, _source_digest
@@ -183,7 +184,10 @@ def evaluate_management_intent(
         reasons.append("position_context_mismatch")
 
     # ---- position idempotency / version / full-band protection ---------------
-    if intent.leg_id in position.consumed_leg_ids:
+    # Idempotency keys on the SCENARIO planned add-leg id (42i-f, lead judgment 2), NOT the physical
+    # ``leg_id`` — that is the parent position leg the ADD grows (shared by every add, so it would
+    # false-block on the first add). ``consumed_leg_ids`` are the planned add-legs already filled.
+    if intent.planned_add_leg_id in position.consumed_leg_ids:
         reasons.append("leg_already_consumed")
     if intent.position_version != position.position_version:
         reasons.append("stale_position_version")
@@ -332,4 +336,55 @@ def evaluate_management_intent(
     return RiskDecision(True, (), approval, reservation)
 
 
-__all__ = ["evaluate_management_intent", "expected_manage_intent_payload_digest"]
+def build_open_position_context(
+    *,
+    position_id: str,
+    position_version: int,
+    symbol: str,
+    side: Side,
+    open_quantity: float,
+    entry_price: float,
+    current_stop: Optional[float],
+    leverage: float,
+    consumed_leg_ids: Tuple[str, ...],
+    unknown_order_count: int,
+) -> OpenPositionContext:
+    """Assemble the 06 ADD-evaluation input from a position's already-read durable scalars (42i-f).
+
+    The producer for :class:`OpenPositionContext` (previously "생산자 0"): the app-layer manage tick
+    reads the durable position (``OpenProtectedPosition`` — open quantity, average entry, entry
+    leverage, the STOP-leg stop) and hands the scalars here, so :func:`evaluate_management_intent`
+    (42i-g's ADD reapproval) receives a validated, blend-ready context. Kept pure (scalar inputs, no
+    ``infra`` import) so risk never depends on the effect store.
+
+    Consumed-leg SSOT correction (42i-f, verified against real code): ``consumed_leg_ids`` are the
+    SCENARIO planned add-leg ids already FILLED, sourced from the scenario store's per-leg
+    ``LegRuntime.state`` — NOT from ``execution_order_facts`` (which carries no ``action`` column and
+    no planned-leg id; an ADD's physical fact records the PARENT leg, judgment 2, so it cannot
+    distinguish which planned rung was consumed). ``unknown_order_count`` is the durable
+    :meth:`SqliteEffectStore.count_unknown_orders_for_position` read (0 today — no reconcile producer
+    yet — but a real durable read, never a literal). Both ``consumed_leg_ids`` and
+    ``unknown_order_count`` are REQUIRED (no fail-open default, grok S2-3): the caller must supply the
+    durable reads explicitly so the "리터럴 0 금지" contract can never be silently satisfied by an
+    argument default. The frozen type validates the fields, so a degenerate position (a stop on the
+    wrong side of entry, a sub-1 leverage) raises here rather than deep in sizing.
+    """
+    return OpenPositionContext(
+        position_id=position_id,
+        position_version=position_version,
+        symbol=symbol,
+        side=side,
+        open_quantity=open_quantity,
+        entry_price=entry_price,
+        current_stop=current_stop,
+        leverage=leverage,
+        consumed_leg_ids=consumed_leg_ids,
+        unknown_order_count=unknown_order_count,
+    )
+
+
+__all__ = [
+    "build_open_position_context",
+    "evaluate_management_intent",
+    "expected_manage_intent_payload_digest",
+]

@@ -373,6 +373,7 @@ def _run(frame, declared, **inputs):
         config=PayoffConfig(),
         now=NOW,
         directive_ttl_sec=300.0,
+        has_unknown_orders=inputs.pop("has_unknown_orders", False),
         declared_disqualifiers=tuple(declared),
         **inputs,
     )

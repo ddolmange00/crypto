@@ -1,7 +1,7 @@
 """42f — pure lane assemblers: ManageDecision -> ManageIntent / typed directives."""
 
 import dataclasses
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -99,6 +99,56 @@ def test_manage_intent_has_no_quantity_or_leverage_field():
     assert "notional" not in names
     # cell_key is a required identity field (F8).
     assert "cell_key" in names
+    # 42i-f judgment 2: TWO leg identities — the physical parent leg and the planned add-leg id.
+    assert "leg_id" in names
+    assert "planned_add_leg_id" in names
+
+
+def test_build_add_intent_carries_parent_leg_and_planned_add_leg_separately():
+    # Judgment 2: leg_id = the position's PARENT leg (physical/blend identity); planned_add_leg_id =
+    # the scenario rung id (consumption bookkeeping). They are distinct fields, not aliased.
+    decision = _decision(
+        Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 101.0))
+    )
+    frame = _frame(_position(leg_id="parent-leg"))
+    result = build_add_intent(
+        decision,
+        frame,
+        cell_key=_cell_key(),
+        planned_add_leg_id="ladder-rung-2",
+        created_at=NOW,
+        ttl_sec=60,
+    )
+    assert result.leg_id == "parent-leg"
+    assert result.planned_add_leg_id == "ladder-rung-2"
+
+
+def test_build_add_intent_distinct_planned_leg_yields_distinct_id_at_same_parent():
+    # Two rungs of ONE position (same parent leg) must stay distinct so the second rung is not
+    # deduped onto the first's exactly-once key.
+    decision = _decision(
+        Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 101.0))
+    )
+    frame = _frame(_position(leg_id="parent-leg"))
+    rung_a = build_add_intent(
+        decision, frame, cell_key=_cell_key(), planned_add_leg_id="rung-a", created_at=NOW, ttl_sec=60
+    )
+    rung_b = build_add_intent(
+        decision, frame, cell_key=_cell_key(), planned_add_leg_id="rung-b", created_at=NOW, ttl_sec=60
+    )
+    assert rung_a.manage_intent_id != rung_b.manage_intent_id
+    assert rung_a.payload_digest != rung_b.payload_digest
+
+
+def test_build_add_intent_rejects_empty_planned_add_leg_id():
+    decision = _decision(
+        Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 101.0))
+    )
+    frame = _frame(_position())
+    with pytest.raises(ValueError):
+        build_add_intent(
+            decision, frame, cell_key=_cell_key(), planned_add_leg_id="  ", created_at=NOW, ttl_sec=60
+        )
 
 
 def test_build_add_intent_uses_geometry_band_single_source():
@@ -107,7 +157,7 @@ def test_build_add_intent_uses_geometry_band_single_source():
     )
     frame = _frame(_position(side=Side.LONG))
     result = build_add_intent(
-        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+        decision, frame, cell_key=_cell_key(), planned_add_leg_id="add-leg-1", created_at=NOW, ttl_sec=60
     )
     assert result.add_band == (100.0, 101.0)
     assert result.side is Side.LONG
@@ -121,7 +171,7 @@ def test_build_add_intent_requires_geometry_add_band():
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_add_intent(
-            decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+            decision, frame, cell_key=_cell_key(), planned_add_leg_id="add-leg-1", created_at=NOW, ttl_sec=60
         )
 
 
@@ -135,33 +185,35 @@ def test_build_add_intent_rejects_cell_key_side_mismatch():
             decision,
             frame,
             cell_key=_cell_key(side=Side.SHORT),
+            planned_add_leg_id="add-leg-1",
             created_at=NOW,
             ttl_sec=60,
         )
 
 
-def test_build_add_intent_logical_key_is_deterministic():
+def test_build_add_intent_logical_key_is_rung_stable_across_ticks():
+    # grok S1-1: the SAME rung re-assembled on a LATER tick (different created_at / ttl — a different
+    # frame) yields the SAME manage_intent_id AND payload_digest, so 07's exactly-once ledger dedups a
+    # double submit of one rung. The id/digest are keyed on the economic rung (position + rung id +
+    # version + band), NOT the per-tick frame/decision/freshness.
     decision = _decision(
         Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 101.0))
     )
     frame = _frame(_position())
-    first = build_add_intent(
-        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+    tick1 = build_add_intent(
+        decision, frame, cell_key=_cell_key(), planned_add_leg_id="add-leg-1", created_at=NOW, ttl_sec=60
     )
-    second = build_add_intent(
-        decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
-    )
-    assert first.manage_intent_id == second.manage_intent_id
-    assert first.payload_digest == second.payload_digest
-    # A different position leg (frame identity) yields a distinct logical key.
-    other_leg = build_add_intent(
+    tick2 = build_add_intent(
         decision,
-        _frame(_position(leg_id="leg-9")),
+        frame,
         cell_key=_cell_key(),
-        created_at=NOW,
-        ttl_sec=60,
+        planned_add_leg_id="add-leg-1",
+        created_at=NOW + timedelta(minutes=1),
+        ttl_sec=90,
     )
-    assert other_leg.manage_intent_id != first.manage_intent_id
+    assert tick1.manage_intent_id == tick2.manage_intent_id
+    assert tick1.payload_digest == tick2.payload_digest
+    assert tick1.created_at != tick2.created_at  # ...even though the tick (freshness) differs
 
 
 def test_build_add_intent_id_changes_when_geometry_changes():
@@ -171,6 +223,7 @@ def test_build_add_intent_id_changes_when_geometry_changes():
         _decision(Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 101.0))),
         frame,
         cell_key=_cell_key(),
+        planned_add_leg_id="add-leg-1",
         created_at=NOW,
         ttl_sec=60,
     )
@@ -178,6 +231,7 @@ def test_build_add_intent_id_changes_when_geometry_changes():
         _decision(Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry(add_band=(100.0, 102.0))),
         frame,
         cell_key=_cell_key(),
+        planned_add_leg_id="add-leg-1",
         created_at=NOW,
         ttl_sec=60,
     )
@@ -191,7 +245,7 @@ def test_build_add_intent_rejects_non_add_route():
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_add_intent(
-            reduce_decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=60
+            reduce_decision, frame, cell_key=_cell_key(), planned_add_leg_id="add-leg-1", created_at=NOW, ttl_sec=60
         )
 
 
@@ -203,7 +257,7 @@ def test_build_add_intent_validates_ttl(ttl_sec):
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_add_intent(
-            decision, frame, cell_key=_cell_key(), created_at=NOW, ttl_sec=ttl_sec
+            decision, frame, cell_key=_cell_key(), planned_add_leg_id="add-leg-1", created_at=NOW, ttl_sec=ttl_sec
         )
 
 

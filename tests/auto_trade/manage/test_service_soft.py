@@ -153,6 +153,7 @@ def _run(frame: ManageFrame, *, candles=(), level_book=None, conviction=_NEUTRAL
         config=config or PayoffConfig(),
         now=NOW,
         directive_ttl_sec=_TTL,
+        has_unknown_orders=soft.pop("has_unknown_orders", False),
         **soft,
     )
 
