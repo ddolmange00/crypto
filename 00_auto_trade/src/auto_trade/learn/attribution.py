@@ -64,6 +64,18 @@ DEFAULT_MARKOUT_HORIZON_BARS = 6
 _EXIT_ACTIONS = (OrderAction.REDUCE, OrderAction.PROTECT)
 _ENTRY_ACTIONS = (OrderAction.ENTRY, OrderAction.ADD)
 
+# Documentation type aliases making the TWO R units explicit (Stage-4 confusion guard). Both are the
+# same runtime type (``float``); the names disambiguate WHICH risk denominator an R is measured
+# against — mixing them is a real attribution error, so every R-valued field/param below is annotated
+# with the intended unit.
+#   * BlendedR — the 09 LEARNING unit: realized P&L / SUM(entry+add ``initial_risk_cash``). What an
+#     ADD blends across all funded legs (the calibration/attribution net-R).
+#   * EntryR — the DECISION-time unit: excursion / the ORIGINAL entry's per-unit risk. The manage
+#     ``favorable_r`` / ``max_favorable_r`` the M9-a record carries stay in THIS unit even after an
+#     ADD. Do NOT compare an EntryR to a BlendedR directly.
+BlendedR = float
+EntryR = float
+
 
 # --------------------------------------------------------------------------- realized economics
 
@@ -72,12 +84,14 @@ _ENTRY_ACTIONS = (OrderAction.ENTRY, OrderAction.ADD)
 class RealizedEconomics:
     """The realized R/cost accounting of one position, aggregated from its exit fills.
 
-    ``realized_net_r`` is the position-level net-R (calibration-parity: summed exit ``net_pnl`` over
-    summed exit ``initial_risk_cash``) — ``None`` when the position is not fully closed OR any exit
-    fill lacks a reconstructable net-R (a pre-X4b legacy fill), so a missing datum is never faked as
-    zero. ``cost_r`` is the round-trip fee drag in R (the "execution_cost" regret axis, covered as a
-    cost field rather than a mutually-exclusive regret bucket). ``per_unit_risk_price`` is the price
-    distance of one R (initial stop distance) — the markout denominator.
+    ``realized_net_r`` is the position-level net-R in the BLENDED-R unit (calibration-parity: summed
+    exit ``net_pnl`` over summed exit ``initial_risk_cash``) — ``None`` when the position is not fully
+    closed OR any exit fill lacks a reconstructable net-R (a pre-X4b legacy fill), so a missing datum
+    is never faked as zero. It is a DIFFERENT unit from the M9-a record's ``favorable_r`` (EntryR) —
+    do not compare them directly. ``cost_r`` is the round-trip fee drag in the same BlendedR unit (the
+    "execution_cost" regret axis, covered as a cost field rather than a mutually-exclusive regret
+    bucket). ``per_unit_risk_price`` is the price distance of one BlendedR (blended initial stop
+    distance) — the markout denominator.
     """
 
     is_closed: bool
@@ -86,8 +100,8 @@ class RealizedEconomics:
     total_initial_risk_cash: float
     realized_net_pnl: float
     total_fees: float
-    realized_net_r: Optional[float]
-    cost_r: Optional[float]
+    realized_net_r: Optional[BlendedR]
+    cost_r: Optional[BlendedR]
     per_unit_risk_price: Optional[float]
 
 
@@ -210,11 +224,13 @@ def compute_markout(
 ) -> Markout:
     """Trace favorable-direction price continuation (in R) over the bars AFTER the exit.
 
-    Lookahead-safe by construction: only candles whose ``close_time`` is strictly after
-    ``closed_at`` are used, and this is a post-hoc measurement never routed into a decision. A LONG
-    position's markout at bar k is ``(close_k - exit_price) / per_unit_risk_price`` (SHORT negates),
-    so a POSITIVE value means the price kept moving the way the position would have profited (money
-    left on the table). Returns an inevaluable :class:`Markout` when the inputs are insufficient.
+    Lookahead-safe by construction: only bars that OPEN strictly after the exit
+    (``open_time > closed_at``) are used — this excludes the STRADDLE bar (opened before the exit,
+    closed after), so every measured bar is a fully post-exit confirmed candle. It is a post-hoc
+    measurement never routed into a decision. A LONG position's markout at bar k is
+    ``(close_k - exit_price) / per_unit_risk_price`` (SHORT negates), so a POSITIVE value means the
+    price kept moving the way the position would have profited (money left on the table). Returns an
+    inevaluable :class:`Markout` when the inputs are insufficient.
     """
     if (
         exit_price is None
@@ -231,8 +247,8 @@ def compute_markout(
         return Markout(False, "horizon must be positive", 0, (), None)
 
     future = sorted(
-        (c for c in post_exit_candles if c.close_time > closed_at),
-        key=lambda c: c.close_time,
+        (c for c in post_exit_candles if c.open_time > closed_at),
+        key=lambda c: c.open_time,
     )
     if not future:
         return Markout(False, "no post-exit candle available", 0, (), None)
@@ -332,10 +348,19 @@ class PositionAttribution:
     Carries the elected-situation timeline + the aggregated ``suppressed_consumption`` distribution
     (the "alternatives pressed down this tick" the calibration attribution-skew correction reads),
     the realized economics, the terminal elected decision (the exit attribution), the post-exit
-    markout and exit-regret bucket. ``terminal_*`` describe the LAST recorded manage decision
-    (nearest the close); ``exit_channel`` separates whether the physical close was a manager REDUCE
-    or a passive protective leg (a passive stop/TP fill has no same-tick manage decision, so the
-    terminal decision is context, not cause — kept distinct honestly).
+    markout and exit-regret bucket.
+
+    ELECTED vs REALIZED (consumer discipline — do not conflate): ``terminal_situation`` /
+    ``terminal_action`` are the last INTENT the manager ELECTED, NOT proof the position realized that
+    outcome. The realized truth is ``economics`` + ``exit_channel``: a passive stop/TP fill has no
+    same-tick manage decision, so on ``exit_channel is PROTECTIVE_LEG`` the terminal decision is
+    context, not cause; ``exit_channel is OPEN`` means the manager recorded intents but the position
+    is not (yet) closed — attribute realized R only on ``economics.is_closed``.
+
+    ``suppressed_consumption`` is a RAW co-fire count across every tick, so a long-held position
+    inflates its labels purely by dwell. Normalize by ``decision_count`` (per-tick suppression rate)
+    before comparing positions; ``suppressed_unique`` (the DISTINCT labels ever suppressed) is kept
+    alongside so a "which alternatives were ever pressed" question is dwell-invariant.
     """
 
     position_id: str
@@ -348,12 +373,26 @@ class PositionAttribution:
     elected_situations: Tuple[str, ...]
     elected_situation_counts: Mapping[str, int]
     suppressed_consumption: Mapping[str, int]
+    suppressed_unique: Tuple[str, ...]
     terminal_situation: Optional[str]
     terminal_action: Optional[str]
     terminal_route: Optional[str]
     terminal_reason: Optional[str]
     markout: Markout
     regret: ExitRegret
+
+
+def _exit_vwap(exits: Sequence[ShadowFillRecord]) -> Optional[float]:
+    """Quantity-weighted average price of the exit fills — the effective full-close reference price.
+
+    A multi-fill close (a TP1 partial then a final stop) exits at several prices; the VWAP is the
+    blended price the position actually became flat at (a single terminal fill's price would misstate
+    a staged exit). ``None`` when there is no exit quantity.
+    """
+    total_qty = float(sum(f.quantity for f in exits))
+    if not (_finite(total_qty) and total_qty > 0):
+        return None
+    return float(sum(f.price * f.quantity for f in exits)) / total_qty
 
 
 def _terminal_exit_channel(exits: Sequence[ShadowFillRecord], is_closed: bool) -> ExitChannel:
@@ -407,13 +446,14 @@ def attribute_position(
     for r in ordered_records:
         suppressed_counter.update(r.suppressed_situations)
     suppressed_consumption = dict(suppressed_counter)
+    # Dwell-invariant DISTINCT set (first-seen order) alongside the raw dwell-weighted counts.
+    suppressed_unique = tuple(suppressed_counter.keys())
 
     terminal = ordered_records[-1] if ordered_records else None
     exit_channel = _terminal_exit_channel(exits, economics.is_closed)
 
-    exit_price = (
-        max(exits, key=lambda f: (f.observed_at, f.event_id)).price if exits else None
-    )
+    # Effective full-close price = quantity-weighted VWAP of the exit fills (a staged exit blends).
+    exit_price = _exit_vwap(exits)
     position_side = entries[0].position_side if entries else None
     markout = compute_markout(
         exit_price=exit_price if economics.is_closed else None,
@@ -440,6 +480,7 @@ def attribute_position(
         elected_situations=elected_situations,
         elected_situation_counts=elected_counts,
         suppressed_consumption=suppressed_consumption,
+        suppressed_unique=suppressed_unique,
         terminal_situation=terminal.situation if terminal else None,
         terminal_action=terminal.action if terminal else None,
         terminal_route=terminal.route if terminal else None,

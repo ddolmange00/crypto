@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
-from auto_trade.infra.decision_journal import DecisionJournalConflict, SqliteDecisionJournal
+from auto_trade.infra.decision_journal import (
+    DecisionJournalConflict,
+    DecisionJournalCorruption,
+    SqliteDecisionJournal,
+)
 from auto_trade.manage.journal import ManageDecisionRecord
 
 
@@ -103,3 +109,50 @@ def test_read_absent_decision_returns_none(tmp_path):
     journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
     assert journal.read("missing") is None
     assert journal.records() == ()
+
+
+# --------------------------------------------------------------------------- S1-1 short timeout
+
+
+def test_write_fails_fast_under_a_held_lock_instead_of_hanging(tmp_path):
+    """A locked learning db must fail-soft in ~timeout, NOT block the manage tick for the sqlite
+    default (grok S1-1). A short connect_timeout is the bound; fail-soft is the caller's swallow.
+    """
+    path = tmp_path / "learning.sqlite3"
+    journal = SqliteDecisionJournal(path, connect_timeout=0.2)
+    # Hold the write lock from an independent connection (BEGIN IMMEDIATE + a write).
+    blocker = sqlite3.connect(str(path), isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    blocker.execute("INSERT INTO manage_decisions_seq DEFAULT VALUES")
+    try:
+        start = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError):
+            journal.record(_record())
+        elapsed = time.monotonic() - start
+        # Bounded by the short timeout — nowhere near the 10s sqlite default the tick would inherit.
+        assert elapsed < 3.0
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+
+
+# --------------------------------------------------------------------------- S2-d tamper detection
+
+
+def test_out_of_band_row_tamper_is_detected_on_read(tmp_path):
+    """An append-only-bypass edit (row content changed without its committed digest) must be caught
+    on read, never handed silently to replay / attribution (grok S2)."""
+    path = tmp_path / "learning.sqlite3"
+    journal = SqliteDecisionJournal(path)
+    journal.record(_record())
+    # Corrupt the row out of band: change the stored digest so it no longer matches record_json.
+    connection = sqlite3.connect(str(path), isolation_level=None)
+    connection.execute(
+        "UPDATE manage_decisions SET payload_digest = ? WHERE decision_id = ?",
+        ("deadbeef", "manage-abc123"),
+    )
+    connection.close()
+    with pytest.raises(DecisionJournalCorruption, match="digest mismatch"):
+        journal.read("manage-abc123")
+    with pytest.raises(DecisionJournalCorruption):
+        journal.records()

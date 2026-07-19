@@ -81,6 +81,7 @@ _RUNTIME_OWNER_ID = "v3-runtime"
 _ENTRY_LEASE_OWNER_ID = "v3-entry"
 _MAIN_DB_FILENAME = "runtime.sqlite3"
 _CALIBRATION_DB_FILENAME = "calibration.sqlite3"
+_LEARNING_DB_FILENAME = "learning.sqlite3"
 _PROCESS_LOCK_FILENAME = "runtime.lock"
 
 
@@ -137,6 +138,7 @@ def build_runtime(
     base.mkdir(parents=True, exist_ok=True)
     main_db = base / _MAIN_DB_FILENAME
     calibration_db = base / _CALIBRATION_DB_FILENAME
+    learning_db = base / _LEARNING_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons()
@@ -150,12 +152,15 @@ def build_runtime(
     scenario_store = SqliteScenarioStore(main_db)
     ownership_store = SqliteOwnershipStore(main_db)
     authority_store = effect_store.authority_store()
-    # M9-a/M9-b durable attribution plane (share the main runtime db like scenario/ownership). The
-    # decision journal is the manage-decision content SSOT; the event ledger is the 09 point-in-time
-    # evidence plane (durable — was InMemory + runtime import 0 before this slice). Point-in-time
-    # safety lives in the EventEnvelope availability clock, not in file separation.
-    decision_journal = SqliteDecisionJournal(main_db)
-    event_ledger = SqliteEventLedger(main_db)
+    # M9-a/M9-b durable attribution plane. It lives on a DEDICATED ``learning_db`` file (NOT main_db),
+    # so a learning-sink write never contends for the effect store's write lock — a lock the manage
+    # tick's execution truth holds on the critical path. Both stores also use a short connect timeout
+    # so the tick's fail-soft swallow fires fast under any residual contention. The decision journal is
+    # the manage-decision content SSOT; the event ledger is the 09 point-in-time evidence plane
+    # (durable — was InMemory + runtime import 0 before this slice). Point-in-time safety lives in the
+    # EventEnvelope availability clock, not in file location.
+    decision_journal = SqliteDecisionJournal(learning_db)
+    event_ledger = SqliteEventLedger(learning_db)
 
     scan_pipeline = ScanPipeline(
         source=source,

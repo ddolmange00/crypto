@@ -79,7 +79,10 @@ from auto_trade.execute.models import (
 )
 from auto_trade.execute.protection import protection_ack_event
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
-from auto_trade.infra.decision_journal import SqliteDecisionJournal
+from auto_trade.infra.decision_journal import (
+    DecisionJournalConflict,
+    SqliteDecisionJournal,
+)
 from auto_trade.infra.effect_store import (
     EffectState,
     OpenProtectedPosition,
@@ -677,7 +680,7 @@ class ManageExecutionPipeline:
             )
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
-        self._record_decision(plan, frame, favorable_r, max_favorable_r, now)
+        self._record_decision(plan, frame, favorable_r, max_favorable_r)
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
         # Then the AUGMENTATION ADD lane (42i-g), if the plan assembled one. It is orthogonal to the
@@ -702,17 +705,25 @@ class ManageExecutionPipeline:
         frame: ManageFrame,
         favorable_r: Optional[float],
         max_favorable_r: Optional[float],
-        now: datetime,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
         Fail-soft by contract: the manage tick's job is to protect an open position, so a durable
-        attribution failure (a locked db, a divergent replay) is logged and swallowed — it must never
-        abort the tick. Both sinks are Optional; when unwired this is a no-op (byte-identical to the
-        pre-M9 lane). The elected decision is the single content SSOT (M9-a); the 09 event carries only
-        this record's digest + routing labels (the dualization boundary — no suppressed/R/directive
-        copy). ``observed_at`` is the frame observation instant and ``available_at`` is ``now``, so the
-        event is point-in-time correct (available only at record time, observing only the frame).
+        attribution failure (a locked db) is logged and swallowed — it must never abort the tick. Both
+        sinks are Optional; when unwired this is a no-op (byte-identical to the pre-M9 lane). The
+        elected decision is the single content SSOT (M9-a); the 09 event carries only this record's
+        digest + routing labels (the dualization boundary — no suppressed/R/directive copy).
+
+        Content-idempotent clocks (S1-3): ALL four event clocks are the frame's observation watermark
+        (the decision instant), NOT wall-clock ``now``. A manage decision is a pure function of its
+        frame, so its evidence is available exactly at the watermark; deriving the clocks from it makes
+        a crash-retry of the SAME decision reproduce the SAME ``event_id`` (idempotent no-op) instead
+        of a wall-clock-driven EventConflict — and it is MORE point-in-time correct than the prior
+        ``now`` (the information existed at observation, not at the later write).
+
+        A :class:`DecisionJournalConflict` (a crash-replay recorded a DIFFERENT payload under an
+        existing decision_id) is NOT swallowed silently — it is surfaced by
+        :meth:`_record_decision_divergence` (error log + a point-in-time divergence event).
         """
         if self._decision_journal is None and self._event_ledger is None:
             return
@@ -735,9 +746,14 @@ class ManageExecutionPipeline:
                 exc_info=True,
             )
             return
+        watermark = frame.observed_at
         if self._decision_journal is not None:
             try:
                 self._decision_journal.record(record)
+            except DecisionJournalConflict:
+                # "executed decision != journalled decision": never silent. Log + record the
+                # divergence as point-in-time evidence, then continue (fail-soft).
+                self._record_decision_divergence(decision, record, watermark)
             except Exception:
                 logger.warning(
                     "manage decision journal write failed position=%s decision=%s",
@@ -758,10 +774,10 @@ class ManageExecutionPipeline:
                         "route": record.route,
                         "reason": record.reason,
                     },
-                    event_time=frame.observed_at,
-                    observed_at=frame.observed_at,
-                    ingested_at=now,
-                    available_at=now,
+                    event_time=watermark,
+                    observed_at=watermark,
+                    ingested_at=watermark,
+                    available_at=watermark,
                     schema_version=1,
                     decision_id=decision.decision_id,
                     position_id=decision.position_id,
@@ -776,6 +792,67 @@ class ManageExecutionPipeline:
                     decision.decision_id,
                     exc_info=True,
                 )
+
+    def _record_decision_divergence(
+        self,
+        decision: "ManageDecision",
+        record: "ManageDecisionRecord",
+        watermark: datetime,
+    ) -> None:
+        """Surface a decision-journal conflict (crash-replay divergence) — never silent (S1-2).
+
+        The append-only journal already holds a DIFFERENT payload under this ``decision_id`` (the
+        executed decision diverged from the journalled one). Log at error with both digests and append
+        a point-in-time ``manage.decision_divergence`` 09 event so Stage-4 attribution can identify the
+        contaminated window. The tick continues (fail-soft) — the divergence is evidence, not an abort.
+        Clocks are the watermark (content-idempotent: a retry of the same divergence is a no-op).
+        """
+        new_digest = decision_record_digest(record)
+        existing_digest = None
+        if self._decision_journal is not None:
+            try:
+                existing = self._decision_journal.read(decision.decision_id)
+                if existing is not None:
+                    existing_digest = decision_record_digest(existing)
+            except Exception:  # reading the prior row is best-effort; log the divergence regardless
+                existing_digest = None
+        logger.error(
+            "manage decision journal DIVERGENCE position=%s decision=%s "
+            "existing_digest=%s new_digest=%s",
+            decision.position_id,
+            decision.decision_id,
+            existing_digest,
+            new_digest,
+        )
+        if self._event_ledger is None:
+            return
+        try:
+            event = build_event(
+                event_type="manage.decision_divergence",
+                source="manage",
+                source_sequence=f"decision_divergence:{decision.decision_id}:{new_digest}",
+                payload={
+                    "existing_digest": existing_digest,
+                    "new_digest": new_digest,
+                    "situation": record.situation,
+                    "action": record.action,
+                },
+                event_time=watermark,
+                observed_at=watermark,
+                ingested_at=watermark,
+                available_at=watermark,
+                schema_version=1,
+                decision_id=decision.decision_id,
+                position_id=decision.position_id,
+            )
+            self._event_ledger.append(event)
+        except Exception:
+            logger.warning(
+                "manage decision divergence event append failed position=%s decision=%s",
+                decision.position_id,
+                decision.decision_id,
+                exc_info=True,
+            )
 
     def _favorable_r_pair(
         self, position: OpenProtectedPosition, mark: float

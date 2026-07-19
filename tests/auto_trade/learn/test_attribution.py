@@ -222,11 +222,18 @@ def test_markout_uses_only_post_exit_candles_and_measures_favorable_direction():
     econ = aggregate_realized_economics(_closed_position_fills())
     closed_at = NOW + timedelta(minutes=60)
     exit_price = 160.0
+    # A STRADDLE bar: opened BEFORE the exit, closed AFTER. The open_time filter (S2-a) excludes it,
+    # so every measured bar is a fully post-exit confirmed candle (matches "exit bar strict exclude").
+    straddle = CandleBar(
+        open_time=NOW + timedelta(minutes=59, seconds=30),
+        close_time=NOW + timedelta(minutes=60, seconds=30),
+        open=170.0, high=171.0, low=169.0, close=170.0, volume=5.0,
+    )
     candles = (
-        _candle(30, 150.0),  # BEFORE close -> must be ignored (lookahead guard)
-        _candle(59, 155.0),  # BEFORE close -> ignored
-        _candle(70, 180.0),  # after: +20 price -> +0.2 R
-        _candle(80, 200.0),  # after: +40 price -> +0.4 R
+        _candle(30, 150.0),  # fully BEFORE close -> ignored
+        straddle,            # straddle -> excluded by the open_time filter (S2-a)
+        _candle(70, 180.0),  # fully after: +20 price -> +0.2 R
+        _candle(80, 200.0),  # fully after: +40 price -> +0.4 R
     )
     markout = compute_markout(
         exit_price=exit_price,
@@ -237,7 +244,7 @@ def test_markout_uses_only_post_exit_candles_and_measures_favorable_direction():
         horizon_bars=6,
     )
     assert markout.evaluable is True
-    assert markout.horizon_bars == 2  # only the two post-exit candles
+    assert markout.horizon_bars == 2  # straddle + pre-exit both excluded
     assert markout.series == pytest.approx((0.2, 0.4))
     assert markout.final_r == pytest.approx(0.4)
 
@@ -352,8 +359,11 @@ def test_attribute_position_joins_decisions_fills_and_suppressed_distribution():
     # suppressed consumption is aggregated across every tick (tp1_reached pressed down 3x).
     assert attribution.suppressed_consumption["tp1_reached"] == 3
     assert attribution.suppressed_consumption["breakeven_earned"] == 1
+    # dwell-invariant DISTINCT set alongside the raw dwell-weighted counts (S2-e).
+    assert set(attribution.suppressed_unique) == {"tp1_reached", "breakeven_earned"}
     assert attribution.elected_situation_counts["structural_invalidation"] == 1
-    assert attribution.markout.final_r == pytest.approx(0.2)  # (180-160)/100
+    # exit price is the quantity-weighted VWAP of the exits (140@0.5, 160@0.5) = 150 (S2-b).
+    assert attribution.markout.final_r == pytest.approx(0.3)  # (180-150)/100
 
 
 def test_attribute_position_protective_leg_exit_channel():
@@ -368,6 +378,26 @@ def test_attribute_position_protective_leg_exit_channel():
     )
     assert attribution.exit_channel is ExitChannel.PROTECTIVE_LEG
     assert attribution.economics.realized_net_r == pytest.approx(-0.1)
+
+
+def test_multi_fill_exit_reference_price_is_quantity_weighted_vwap():
+    # A staged close (0.25 @ 120, 0.75 @ 160) exits at VWAP = (120*0.25 + 160*0.75)/1.0 = 150, NOT
+    # the last fill's 160 (S2-b). markout at +30 above VWAP = +0.3 R (per_unit_risk 100).
+    fills = (
+        _fill("e1", OrderAction.ENTRY, 1.0, NOW, price=100.0, initial_risk_cash=100.0),
+        _fill("x1", OrderAction.REDUCE, 0.25, NOW + timedelta(minutes=20), price=120.0,
+              realized_pnl=5.0, net_pnl=10.0, net_r=0.4, initial_risk_cash=25.0),
+        _fill("x2", OrderAction.REDUCE, 0.75, NOW + timedelta(minutes=40), price=160.0,
+              realized_pnl=45.0, net_pnl=90.0, net_r=1.2, initial_risk_cash=75.0),
+    )
+    attribution = attribute_position(
+        position_id=POSITION_ID,
+        records=(_record("d1", NOW, situation="hold"),),
+        fills=fills,
+        post_exit_candles=(_candle(50, 180.0),),  # +30 above the 150 VWAP
+        horizon_bars=6,
+    )
+    assert attribution.markout.final_r == pytest.approx(0.3)
 
 
 def test_attribute_position_rejects_foreign_position_rows():

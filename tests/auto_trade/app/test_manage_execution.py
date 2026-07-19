@@ -1291,3 +1291,63 @@ def test_a_failing_decision_journal_never_aborts_the_manage_tick(tmp_path) -> No
     assert assembled.effect_store.read_shadow_account().open_positions == ()
     # The 09 event ledger (still healthy) recorded the decision — the two sinks fail independently.
     assert len(assembled.event_ledger.events()) == 1
+
+
+class _ConflictingJournal:
+    """A journal reporting the executed decision diverged from the journalled one (crash-replay)."""
+
+    def record(self, record):
+        from auto_trade.infra.decision_journal import DecisionJournalConflict
+
+        raise DecisionJournalConflict("decision_id already recorded with a different payload")
+
+    def read(self, decision_id):
+        return None
+
+
+def test_decision_journal_conflict_is_surfaced_as_a_divergence_event(tmp_path) -> None:
+    # S1-2: a DecisionJournalConflict is NOT swallowed silently — it is logged + recorded as a
+    # point-in-time ``manage.decision_divergence`` 09 event, and the tick continues (fail-soft).
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+
+    report = _recording_pipeline(
+        assembled, decision_journal=_ConflictingJournal()
+    ).run_once(_WATERMARK)
+
+    # fail-soft: the divergence never aborts the protective tick.
+    assert report.position_errors == ()
+    assert report.flattened == 1
+
+    events = assembled.event_ledger.events()
+    divergences = [e for e in events if e.event_type == "manage.decision_divergence"]
+    assert len(divergences) == 1
+    assert divergences[0].payload["new_digest"]  # the divergent record's digest is recorded
+    # The independent 09 reference event is still appended (the two sinks fail independently).
+    assert any(e.event_type == "manage.decision" for e in events)
+
+
+def test_manage_decision_event_identity_is_watermark_derived_not_wallclock(tmp_path) -> None:
+    # S1-3: the 09 event's clocks are the frame watermark (the decision instant), NOT wall-clock now,
+    # so a crash-resume at a LATER wall-clock is a TRUE idempotent no-op (no now-driven EventConflict).
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))  # a HOLD (stays open)
+    pipeline = _recording_pipeline(assembled)
+
+    pipeline.run_once(_WATERMARK + timedelta(seconds=1))
+    events_first = assembled.event_ledger.events()
+    assert len(events_first) == 1
+    event = events_first[0]
+    # All three write clocks equal the watermark — wall-clock now is excluded from event identity.
+    assert event.observed_at == _WATERMARK
+    assert event.ingested_at == _WATERMARK
+    assert event.available_at == _WATERMARK
+
+    # Re-run the SAME frame at a much later wall-clock (bump only the capture instant so the fresh
+    # snapshot is accepted; the coherent watermark stays _WATERMARK).
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=30))
+    )
+    pipeline.run_once(_WATERMARK + timedelta(seconds=60))
+    # Byte-identical ledger — the later now produced no new event and no swallowed conflict.
+    assert assembled.event_ledger.events() == events_first

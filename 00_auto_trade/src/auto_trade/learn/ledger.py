@@ -28,6 +28,12 @@ from typing import Mapping, Tuple
 from auto_trade.learn.events import EventEnvelope, build_event
 
 
+# Same subordinate-plane discipline as the decision journal: the 09 evidence ledger is a learning
+# sink, never on the tick's critical path, so its connect timeout is short (fail-soft in ~1s under
+# contention) and it lives on the dedicated ``learning_db`` (bootstrap) away from the effect store.
+_CONNECT_TIMEOUT_SECONDS = 1.0
+
+
 class EventConflict(RuntimeError):
     pass
 
@@ -139,12 +145,17 @@ def deserialize_event(encoded: str) -> EventEnvelope:
 class SqliteEventLedger:
     """Durable (WAL) append-only event ledger — the InMemory contract with sqlite persistence."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS
+    ) -> None:
         self._path = str(path)
+        self._connect_timeout = float(connect_timeout)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
         connection.row_factory = sqlite3.Row
         return connection
 

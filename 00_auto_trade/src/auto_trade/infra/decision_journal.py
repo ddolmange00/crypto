@@ -39,6 +39,14 @@ from auto_trade.manage.journal import (
 )
 
 
+# The learning attribution plane is SUBORDINATE to the manage tick: a durable write here must never
+# delay the tick that protects an open position. So the connect timeout is SHORT (the tick's fail-soft
+# swallow fires in ~1s under lock contention, not the sqlite default) AND the plane lives on its own
+# db file (bootstrap wires ``learning_db``), so it never contends with the effect store's execution
+# writes in the first place. 1s is ample for a quick BEGIN IMMEDIATE append when uncontended.
+_CONNECT_TIMEOUT_SECONDS = 1.0
+
+
 class DecisionJournalConflict(RuntimeError):
     """A different record payload was recorded under an already-used ``decision_id``.
 
@@ -48,17 +56,49 @@ class DecisionJournalConflict(RuntimeError):
     """
 
 
+class DecisionJournalCorruption(RuntimeError):
+    """A stored row's recomputed digest disagrees with its persisted ``payload_digest``.
+
+    The append-only journal stamps every row with ``payload_digest`` = digest(record_json). On read,
+    the record is re-derived from ``record_json`` and its digest recomputed; a mismatch means the row
+    was mutated out of band (an append-only-bypass edit to either column). Reading fails closed rather
+    than hand a silently-tampered decision to replay / attribution.
+    """
+
+
 class SqliteDecisionJournal:
     """Durable append-only manage decision journal with idempotent, conflict-detecting records."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS
+    ) -> None:
         self._path = str(path)
+        self._connect_timeout = float(connect_timeout)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
         connection.row_factory = sqlite3.Row
         return connection
+
+    @staticmethod
+    def _row_to_record(row: sqlite3.Row) -> ManageDecisionRecord:
+        """Deserialize a row and cross-check its recomputed digest against the stored one.
+
+        Append-only integrity guard: a mismatch between ``payload_digest`` and the digest recomputed
+        from ``record_json`` is out-of-band tampering — raise :class:`DecisionJournalCorruption`
+        rather than return a row whose content no longer matches its committed identity.
+        """
+        record = deserialize_decision_record(row["record_json"])
+        recomputed = decision_record_digest(record)
+        if recomputed != row["payload_digest"]:
+            raise DecisionJournalCorruption(
+                f"decision row digest mismatch stored={row['payload_digest']} "
+                f"recomputed={recomputed}"
+            )
+        return record
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -142,33 +182,37 @@ class SqliteDecisionJournal:
             connection.close()
 
     def read(self, decision_id: str) -> "ManageDecisionRecord | None":
-        """Reconstruct a single recorded decision by id, or ``None`` when absent."""
+        """Reconstruct a single recorded decision by id (digest cross-checked), or ``None``."""
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT record_json FROM manage_decisions WHERE decision_id = ?",
+                "SELECT record_json, payload_digest FROM manage_decisions WHERE decision_id = ?",
                 (decision_id,),
             ).fetchone()
         if row is None:
             return None
-        return deserialize_decision_record(row["record_json"])
+        return self._row_to_record(row)
 
     def records(self) -> Tuple[ManageDecisionRecord, ...]:
-        """Return every recorded decision in durable append order (oldest first)."""
+        """Return every recorded decision in durable append order (oldest first, digest-checked)."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT record_json FROM manage_decisions ORDER BY seq, decision_id"
+                "SELECT record_json, payload_digest FROM manage_decisions ORDER BY seq, decision_id"
             ).fetchall()
-        return tuple(deserialize_decision_record(row["record_json"]) for row in rows)
+        return tuple(self._row_to_record(row) for row in rows)
 
     def records_for_position(self, position_id: str) -> Tuple[ManageDecisionRecord, ...]:
         """Return one position's recorded decisions in durable append order (M9-c replay input)."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT record_json FROM manage_decisions "
+                "SELECT record_json, payload_digest FROM manage_decisions "
                 "WHERE position_id = ? ORDER BY seq, decision_id",
                 (position_id,),
             ).fetchall()
-        return tuple(deserialize_decision_record(row["record_json"]) for row in rows)
+        return tuple(self._row_to_record(row) for row in rows)
 
 
-__all__ = ["DecisionJournalConflict", "SqliteDecisionJournal"]
+__all__ = [
+    "DecisionJournalConflict",
+    "DecisionJournalCorruption",
+    "SqliteDecisionJournal",
+]
