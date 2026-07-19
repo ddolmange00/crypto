@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -128,6 +129,303 @@ def _read_v3_decisions(
         if isinstance(rec, dict):
             out.append(_v3_decision_view(rec))
     return True, out, None
+
+
+# ── V3 shadow account 직독 (runtime.sqlite3 · effect store · read-only) ──────
+# V3 runtime 은 paper-shadow 체결 진실을 effect store(runtime.sqlite3)에 durable 하게 적재한다
+# (``auto_trade.infra.effect_store``). 대시보드는 이 store 를 mode=ro 로 직접 열어 V3 매매현황
+# (열린 포지션·청산 내역·PnL 커브·계정 요약)을 인용한다 — V2 export(crypto_dashboard.v2)를 경유하지
+# 않는다(v3_decisions 와 동일 계약: V2↔V3 plane 분리, auto_trade import 없음, 원문 인용·재판정 0).
+# 스키마 SSOT = effect_store.py 를 **읽어서** 확정한 테이블/컬럼(추정 0):
+#   * shadow_account_state       — seed_equity / cash_balance / realized_pnl / fees_paid / utc_day
+#   * shadow_account_positions   — position_id / symbol / side / quantity / average_entry_price
+#   * shadow_account_fills        — action / side / quantity / price / realized_pnl / net_pnl / net_r
+#   * execution_order_facts + effect_outbox + execution_projections
+#                                — 활성 CONTRACT_PRICE 보호 스탑/TP · leverage · style · strategy_id
+_V3_RUNTIME_DB_FILENAME = "runtime.sqlite3"
+# V2 봇 종료·V3 직독 전환일(대표님 지시 2026-07-20). PnL 커브의 V2|V3 경계 마커 기준일.
+_V2_V3_CUTOVER_DATE = "2026-07-20"
+# effect store enum 문자열 값 — auto_trade.execute.models(OrderAction/OrderKind/WorkingType) 및
+# auto_trade.execute.lifecycle(ExecutionStatus)에서 직접 확인해 리터럴 고정(stdlib 직독이라 import 불가).
+_OA_ENTRY, _OA_ADD, _OA_REDUCE, _OA_PROTECT = "entry", "add", "reduce", "protect"
+_OK_STOP, _OK_TP = "stop_market", "take_profit_market"
+_WT_CONTRACT = "CONTRACT_PRICE"
+_ES_NEW, _ES_PARTIAL = "new", "partially_filled"
+
+
+def _v3_runtime_db_path() -> Path:
+    """V3 effect store DB 경로 — runtime 과 동일 규칙(``<data_dir>/runtime.sqlite3``).
+
+    data_dir 기본값 = ``data/auto_trade_runtime`` (``auto_trade.app.__main__._DEFAULT_DATA_DIR``).
+    env ``CRYPTO_V3_RUNTIME_DB`` 로 절대경로 override(테스트·비표준 배치용, v3_decisions 와 대칭).
+    """
+    env = os.environ.get("CRYPTO_V3_RUNTIME_DB")
+    if env:
+        return Path(env)
+    try:
+        from config.settings import PROJECT_ROOT
+        root = Path(PROJECT_ROOT)
+    except Exception:  # noqa: BLE001
+        root = Path(".")
+    return root / "data" / "auto_trade_runtime" / _V3_RUNTIME_DB_FILENAME
+
+
+def _pos_id(scenario_id: Any, leg_id: Any, symbol: Any, side: Any) -> str:
+    """effect_store 의 position_id 규칙 = ``scenario:leg:symbol:side`` (effect_store.py:1922-1924)."""
+    return f"{scenario_id}:{leg_id}:{symbol}:{side}"
+
+
+def _symbol_from_pos(position_id: str) -> str:
+    """position_id(``scenario:leg:SYMBOL:side``)에서 심볼 추출 — fills 에 symbol 컬럼이 없어 파생."""
+    parts = str(position_id or "").split(":")
+    return parts[-2] if len(parts) >= 2 else ""
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _minutes_since(observed_at: Any, now: datetime) -> float | None:
+    dt = _parse_ts(observed_at)
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return round((now - dt).total_seconds() / 60.0, 1)
+
+
+def _minutes_between(start: Any, end: Any) -> float | None:
+    a, b = _parse_ts(start), _parse_ts(end)
+    if a is None or b is None:
+        return None
+    if a.tzinfo is None:
+        a = a.replace(tzinfo=timezone.utc)
+    if b.tzinfo is None:
+        b = b.replace(tzinfo=timezone.utc)
+    return round((b - a).total_seconds() / 60.0, 1)
+
+
+def _read_v3_account(
+    db_path: Path, limit: int,
+) -> tuple[bool, dict[str, Any], str | None]:
+    """Read the V3 paper-shadow account view from runtime.sqlite3 (read-only, fail-soft).
+
+    Returns ``(ok, data, err)``. ``ok`` is True only when the DB opened AND all queries ran;
+    a connect/query error (corrupt / locked / missing table) → ``(False, {}, msg)`` (never raises).
+    Everything here is a verbatim quote of durable facts + read-only arithmetic (daily net_pnl
+    sum, win_rate) — no re-judgment (봇 사고의 거울). mode=ro leaves the DB byte-identical.
+    """
+    try:
+        lim = max(1, min(int(limit or 50), 500))
+    except (TypeError, ValueError):
+        lim = 50
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        return False, {}, str(exc)
+    now = datetime.now(timezone.utc)
+    try:
+        conn.row_factory = sqlite3.Row
+        state_row = conn.execute(
+            "SELECT * FROM shadow_account_state WHERE singleton_id = 1"
+        ).fetchone()
+
+        # per-position meta = the ENTRY order's leverage/style/strategy (position-level facts).
+        meta: dict[str, dict[str, Any]] = {}
+        for r in conn.execute(
+            "SELECT f.scenario_id, f.leg_id, f.symbol, f.position_side, "
+            "f.leverage, f.style, f.strategy_id "
+            "FROM execution_order_facts f "
+            "JOIN effect_outbox o ON o.client_order_id = f.client_order_id "
+            "WHERE o.action = ?",
+            (_OA_ENTRY,),
+        ):
+            meta[_pos_id(r["scenario_id"], r["leg_id"], r["symbol"], r["position_side"])] = {
+                "leverage": r["leverage"],
+                "trade_style": r["style"],
+                "signal_engine": r["strategy_id"],
+            }
+
+        # active CONTRACT_PRICE protective legs → live stop / take-profit per open position
+        # (mirrors effect_store.read_open_protective_positions join, without auto_trade import).
+        prot: dict[str, dict[str, Any]] = {}
+        for r in conn.execute(
+            "SELECT f.scenario_id, f.leg_id, f.symbol, f.position_side, "
+            "f.order_kind, f.stop_price, f.take_profit_price "
+            "FROM execution_order_facts f "
+            "JOIN effect_outbox o ON o.client_order_id = f.client_order_id "
+            "JOIN execution_projections p ON p.client_order_id = f.client_order_id "
+            "WHERE o.action = ? AND f.working_type = ? AND p.status IN (?, ?)",
+            (_OA_PROTECT, _WT_CONTRACT, _ES_NEW, _ES_PARTIAL),
+        ):
+            pid = _pos_id(r["scenario_id"], r["leg_id"], r["symbol"], r["position_side"])
+            d = prot.setdefault(pid, {"stop_loss": None, "take_profit_1": None})
+            if r["order_kind"] == _OK_STOP and r["stop_price"] is not None:
+                d["stop_loss"] = r["stop_price"]
+            elif r["order_kind"] == _OK_TP and r["take_profit_price"] is not None:
+                d["take_profit_1"] = r["take_profit_price"]
+            # some brackets carry both prices on one leg → fill whatever is still empty
+            if d["stop_loss"] is None and r["stop_price"] is not None:
+                d["stop_loss"] = r["stop_price"]
+            if d["take_profit_1"] is None and r["take_profit_price"] is not None:
+                d["take_profit_1"] = r["take_profit_price"]
+
+        # entry/add fills → opening price + time per position (for hold time + exit entry_price)
+        entry_by_pos: dict[str, dict[str, Any]] = {}
+        for r in conn.execute(
+            "SELECT position_id, price, observed_at FROM shadow_account_fills "
+            "WHERE action IN (?, ?) ORDER BY observed_at",
+            (_OA_ENTRY, _OA_ADD),
+        ):
+            entry_by_pos.setdefault(
+                r["position_id"], {"price": r["price"], "observed_at": r["observed_at"]}
+            )
+
+        # open positions (the live position rows are the SSOT for "open")
+        opens: list[dict[str, Any]] = []
+        for r in conn.execute("SELECT * FROM shadow_account_positions"):
+            pid = r["position_id"]
+            m = meta.get(pid, {})
+            pr = prot.get(pid, {})
+            e = entry_by_pos.get(pid, {})
+            opens.append({
+                "position_id": pid,
+                "symbol": r["symbol"],
+                "side": r["side"],
+                "direction": str(r["side"] or "").upper(),
+                "qty": r["quantity"],
+                "entry_price": r["average_entry_price"],
+                "position_version": r["position_version"],
+                "peak_favorable_price": r["peak_favorable_price"],
+                "stop_loss": pr.get("stop_loss"),
+                "take_profit_1": pr.get("take_profit_1"),
+                "take_profit_2": None,
+                "leverage": m.get("leverage"),
+                "trade_style": m.get("trade_style"),
+                "signal_engine": m.get("signal_engine"),
+                "hold_min": _minutes_since(e.get("observed_at"), now),
+                # live mark/uPnL/ROE are not in the durable store — honest None (UI shows "—").
+                "mark_price": None,
+                "unrealized_pnl_usdt": None,
+                "roe_pct": None,
+            })
+
+        # exits = closing fills (reduce/protect) newest-first. Opening fills (entry/add) realize
+        # nothing, so excluding them isolates the 청산 내역.
+        exits: list[dict[str, Any]] = []
+        for r in conn.execute(
+            "SELECT * FROM shadow_account_fills WHERE action NOT IN (?, ?) "
+            "ORDER BY observed_at DESC LIMIT ?",
+            (_OA_ENTRY, _OA_ADD, lim),
+        ):
+            pid = r["position_id"]
+            m = meta.get(pid, {})
+            e = entry_by_pos.get(pid, {})
+            exits.append({
+                "ts": r["observed_at"],
+                "symbol": _symbol_from_pos(pid),
+                "side": r["side"],
+                "direction": str(r["side"] or "").upper(),
+                "qty": r["quantity"],
+                "entry_price": e.get("price"),
+                "exit_price": r["price"],
+                "pnl": r["realized_pnl"],
+                "net_pnl": r["net_pnl"],
+                "net_r": r["net_r"],
+                "r_multiple": r["net_r"],
+                "fee_quote": r["fee_quote"],
+                "leverage": m.get("leverage"),
+                "trade_style": m.get("trade_style"),
+                "signal_engine": m.get("signal_engine"),
+                "close_type": r["action"],
+                "exit_reason": r["action"],
+                "hold_min": _minutes_between(e.get("observed_at"), r["observed_at"]),
+                "position_id": pid,
+            })
+
+        # all closing fills chronological → daily curve + summary (read-only arithmetic)
+        closes = conn.execute(
+            "SELECT observed_at, net_pnl, net_r FROM shadow_account_fills "
+            "WHERE action NOT IN (?, ?) ORDER BY observed_at",
+            (_OA_ENTRY, _OA_ADD),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        return False, {}, str(exc)
+    finally:
+        conn.close()
+
+    daily_map: dict[str, list[float]] = {}  # date -> [net_pnl_sum, count]
+    total_closed = 0
+    win = 0
+    r_vals: list[float] = []
+    today = now.strftime("%Y-%m-%d")
+    today_realized = 0.0
+    for r in closes:
+        day = str(r["observed_at"] or "")[:10]
+        np_ = r["net_pnl"]
+        total_closed += 1
+        if np_ is not None and np_ > 0:
+            win += 1
+        if r["net_r"] is not None:
+            r_vals.append(float(r["net_r"]))
+        pnl = float(np_) if np_ is not None else 0.0
+        bucket = daily_map.setdefault(day, [0.0, 0])
+        bucket[0] += pnl
+        bucket[1] += 1
+        if day == today:
+            today_realized += pnl
+
+    daily: list[dict[str, Any]] = []
+    cum = 0.0
+    for day in sorted(daily_map):
+        cum += daily_map[day][0]
+        daily.append({
+            "date": day,
+            "pnl": round(daily_map[day][0], 6),
+            "cumulative": round(cum, 6),
+            "count": int(daily_map[day][1]),
+        })
+    total_realized_net = round(cum, 6)
+    win_rate = (100.0 * win / total_closed) if total_closed else None
+    avg_r = (sum(r_vals) / len(r_vals)) if r_vals else None
+
+    account: dict[str, Any] = {}
+    if state_row is not None:
+        account = {
+            "seed": state_row["seed_equity"],
+            "balance": state_row["cash_balance"],
+            "realized_pnl_gross": state_row["realized_pnl"],
+            "fees_paid": state_row["fees_paid"],
+            "total_realized_net": total_realized_net,
+            "today_realized": round(today_realized, 6),
+            "utc_day": state_row["utc_day"],
+        }
+
+    data = {
+        "account": account,
+        "open_positions": opens,
+        "exits": exits,
+        "daily": daily,
+        "summary": {
+            "total_closed": total_closed,
+            "win_count": win,
+            "win_rate": win_rate,
+            "avg_r": avg_r,
+            "total_realized_net": total_realized_net,
+            "today_realized": round(today_realized, 6),
+        },
+        "curve_meta": {
+            "boundary": "v2_v3",
+            "cutover_date": _V2_V3_CUTOVER_DATE,
+            "v3_start_date": daily[0]["date"] if daily else None,
+            "note": f"V2 구간은 {_V2_V3_CUTOVER_DATE} cutover 로 아카이브 — 차트는 V3 실현손익만",
+        },
+    }
+    return True, data, None
 
 
 def _read_json_or_none(path: str | Path) -> Any:
@@ -501,7 +799,8 @@ class CryptoReader:
             return _offline_state("export 파일 손상", self._data_dir)
         if raw is None:
             return _offline_state(
-                "export 파일 없음 — 크립토 봇 export 미실행/경로 확인",
+                "V2 export 없음 — V2 봇 종료(2026-07-20 cutover) 후 아카이브 상태. "
+                "핵심 매매 패널(열린 포지션·청산·PnL)은 V3 effect store 직독으로 표시됩니다.",
                 self._data_dir,
             )
         if raw.get("schema_version") != CRYPTO_DASHBOARD_SCHEMA:
@@ -598,3 +897,40 @@ class CryptoReader:
             "decisions": decisions,
             "db_path": str(path),
         }
+
+    def v3_account(self, limit: int = 50) -> dict[str, Any]:
+        """V3 paper-shadow 매매현황(runtime.sqlite3 effect store) — read-only direct read.
+
+        V2 봇 종료(2026-07-20 cutover) 후 대시보드 핵심 매매 패널(열린 포지션·청산 내역·PnL 커브·
+        계정 요약)의 데이터 소스. V2 export(crypto_dashboard.v2)를 경유하지 않고 V3 runtime 의
+        durable effect store 를 직접 연다(모듈 상단 주석 — V2↔V3 plane 분리, v3_decisions 와 동일
+        계약). 파일 부재/빈 store/손상은 모두 정직하게 표시하고 절대 raise 하지 않는다:
+
+          * 파일 부재 → ``available=False`` + "V3 runtime 대기".
+          * 읽기 성공·매매 0건 → ``available=True`` + "V3 매매 기록 없음"(체결 대기).
+          * 읽기 실패(손상/잠금/테이블 없음) → ``available=False`` + fail-soft 사유.
+        """
+        empty_meta = {"boundary": "v2_v3", "cutover_date": _V2_V3_CUTOVER_DATE}
+        path = _v3_runtime_db_path()
+        if not path.exists():
+            return {
+                "available": False,
+                "reason": "V3 runtime 대기 — effect store(runtime.sqlite3) 미생성. "
+                "runtime 기동 후 매매현황이 표시됩니다.",
+                "account": {}, "open_positions": [], "exits": [], "daily": [],
+                "summary": {}, "curve_meta": empty_meta, "db_path": str(path),
+            }
+        ok, data, err = _read_v3_account(path, limit)
+        if not ok:
+            return {
+                "available": False,
+                "reason": f"V3 effect store 읽기 실패(fail-soft): {err}",
+                "account": {}, "open_positions": [], "exits": [], "daily": [],
+                "summary": {}, "curve_meta": empty_meta, "db_path": str(path),
+            }
+        reason = None
+        if not data["open_positions"] and not data["exits"]:
+            reason = "V3 매매 기록 없음 — 진입/청산 체결 대기."
+        out: dict[str, Any] = {"available": True, "reason": reason, "db_path": str(path)}
+        out.update(data)
+        return out

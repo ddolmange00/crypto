@@ -79,6 +79,18 @@ def create_app(crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE) -> FastAPI:
         """
         return JSONResponse(crypto.v3_decisions(limit))
 
+    @app.get("/api/crypto/v3_account")
+    def crypto_v3_account(limit: int = 50) -> JSONResponse:
+        """V3 paper-shadow 매매현황 — read DIRECTLY from ``runtime.sqlite3`` (effect store, read-only).
+
+        The V2 bot was retired at the 2026-07-20 cutover; its export snapshot (``/api/crypto``) is
+        archived. The core trading panels (open positions / exit fills / PnL curve / account KPIs)
+        now quote the V3 runtime's durable effect store instead, opened read-only (``mode=ro``,
+        GET only, no write path) — decoupled from the V2 export plane exactly like
+        ``/api/crypto/v3_decisions``. Absent file / empty store / corrupt → honest fallback.
+        """
+        return JSONResponse(crypto.v3_account(limit))
+
     return app
 
 

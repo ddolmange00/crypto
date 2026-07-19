@@ -1339,14 +1339,17 @@
 
     // ════════ CRYPTO · 매매현황 ════════
     let latestCrypto = null;
+    // V3 매매현황(runtime.sqlite3 effect store 직독) — V2 봇 종료(2026-07-20 cutover) 후 핵심 매매
+    // 패널(열린 포지션·청산 내역·PnL 커브·KPI)의 단일 소스. V2 export 는 관망/브리핑 패널에만 사용.
+    let latestV3Account = null;
     let pnlGrain = localStorage.getItem("ct_pnl_grain") || "daily";
     let pnlChart = null;
     let twrChart = null, rollChart = null, uwChart = null;
 
     function resolveOpenPositions(c) {
-      const st = c.status || {};
-      let rows = st.open_positions;
-      if (!Array.isArray(rows)) rows = [];
+      // 열린 포지션 = V3 effect store 직독(봇 사고의 거울). V2 status.open_positions 는 아카이브됨.
+      const v3 = latestV3Account || {};
+      let rows = Array.isArray(v3.open_positions) ? v3.open_positions : [];
       // attach manage_brief from observe_panel focus cards when same symbol
       const by = {};
       for (const s of ((c.observe_panel || {}).by_symbol || [])) {
@@ -1744,25 +1747,30 @@
       if (meta) meta.textContent = nf.generated_at_utc ? ("수집 " + fmtTs(nf.generated_at_utc)) : "";
     }
     function paintCryptoTrade(c) {
-      const st = c.status || {}, sys = c.system || {};
       paintHeaderMeta(c);
-      $("ctOffline").innerHTML = sys.loop_running ? "" :
-        `<div class="offline-note">CRYPTO export 오프라인 — ${esc((c.alerts && c.alerts[0] && (c.alerts[0].message||c.alerts[0].detail)) || "상태 미수신")}</div>`;
-      const seed = st.starting_balance, bal = st.current_balance;
+      // 핵심 매매현황(잔고·포지션·청산·PnL) = V3 effect store 직독. V2 봇 종료(2026-07-20 cutover)로
+      // export 는 아카이브 — 관망·브리핑 패널만 export(offline honest) 사용.
+      const v3 = latestV3Account || {};
+      const v3avail = !!v3.available;
+      $("ctOffline").innerHTML =
+        `<div class="offline-note">V2 종료(2026-07-20 cutover) — 관망·브리핑 패널은 아카이브. `
+        + `핵심 매매현황(잔고·포지션·청산·PnL)은 ${v3avail ? "V3 effect store 직독 · 라이브"
+            : esc(v3.reason || "V3 runtime 대기")}.</div>`;
+      const acct = v3.account || {}, sumq = v3.summary || {};
+      const seed = acct.seed, bal = acct.balance;
       const yieldPct = (bal != null && seed) ? (bal / seed - 1) * 100 : null;
-      const balSrc = st.balance_source === "testnet_api" ? "testnet 실잔고"
-        : (st.balance_source ? "추정(시드+누적PnL)" : "");
-      const balSub = (bal != null && seed != null) ? `${balSrc} · 시드 대비 ${(bal-seed>=0?'+':'')+num(bal-seed,2)}` : balSrc;
-      const wr = st.win_rate;
+      const balSub = (bal != null && seed != null)
+        ? `V3 shadow · 시드 대비 ${(bal-seed>=0?'+':'')+num(bal-seed,2)}` : "V3 shadow 계정";
+      const wr = sumq.win_rate, todayR = sumq.today_realized, totR = sumq.total_realized_net;
       const opens = resolveOpenPositions(c);
       $("ctKpis").innerHTML = [
         kpi("현재 잔고", bal == null ? "—" : num(bal,2)+" USDT", (bal!=null&&seed!=null)?cls(bal-seed):"", balSub),
         kpi("시드", seed == null ? "—" : num(seed,0)+" USDT", "muted"),
         kpi("누적 수익률", yieldPct==null?"—":pct(yieldPct), cls(yieldPct), "current/seed-1"),
-        kpi("오늘 실현", num(st.today_usdt,4)+" USDT", cls(st.today_usdt)),
-        kpi("누적 실현", num(st.total_usdt,4)+" USDT", cls(st.total_usdt)),
-        kpi("오픈 포지션", String(opens.length), opens.length?"hot":"", "live open"),
-        kpi("총 청산수", fmt(st.total_trade_count), "blue", `승 ${fmt(st.win_trade_count)}`),
+        kpi("오늘 실현", todayR==null?"—":num(todayR,4)+" USDT", cls(todayR)),
+        kpi("누적 실현", totR==null?"—":num(totR,4)+" USDT", cls(totR)),
+        kpi("오픈 포지션", String(opens.length), opens.length?"hot":"", "V3 live open"),
+        kpi("총 청산수", fmt(sumq.total_closed), "blue", `승 ${fmt(sumq.win_count)}`),
         kpi("승률", wr==null?"—":num(wr,1)+"%", (wr!=null&&wr>=50)?"pos":"neg"),
       ].join("");
       renderOpenPositions(opens);
@@ -1772,7 +1780,7 @@
       renderEpochs(c);
       renderGateAb(c);
       renderPaired(c);
-      renderCryptoTrades(st.recent_trades || []);
+      renderCryptoTrades(Array.isArray(v3.exits) ? v3.exits : []);
     }
     function liveQueueCard(lq) {
       const W = (lq && lq.waiting) || [], EV = (lq && lq.events) || [];
@@ -1870,15 +1878,16 @@
     }
     function renderPnlChart(c) {
       if (typeof Chart === "undefined") { $("ctPnlEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패 (오프라인/CDN 차단)</div>'; return; }
-      const daily = (c.status || {}).daily || [];
-      if (!daily.length) { $("ctPnlEmpty").innerHTML = '<div class="empty">P&L 시계열 데이터 없음</div>'; if (pnlChart) { pnlChart.destroy(); pnlChart = null; } return; }
+      // V3 effect store 직독 청산 fill 의 일별 순실현(net_pnl) 커브. V2 구간은 cutover 로 아카이브.
+      const v3 = latestV3Account || {};
+      const daily = Array.isArray(v3.daily) ? v3.daily : [];
+      if (!daily.length) { $("ctPnlEmpty").innerHTML = `<div class="empty">${esc(v3.reason || "V3 실현손익 데이터 없음 — 청산 체결 대기")}</div>`; if (pnlChart) { pnlChart.destroy(); pnlChart = null; } return; }
       $("ctPnlEmpty").innerHTML = "";
       const rows = aggregatePnl(daily, pnlGrain);
       const counts = rows.map(r => Number(r.count || 0));  // 기간별 매매(청산) 횟수 — 툴팁용
-      // IMP-355: testnet→paper 전환 경계(곡선 연속 — 학습은 paper-clean). 첫 paper 버킷 위치.
-      const meta = (c.status || {}).daily_curve_meta || {};
-      const transDate = meta.continuous ? meta.transition_date : null;
-      const transitionIdx = transDate ? rows.findIndex(r => String(r.firstDate || "") >= transDate) : -1;
+      // V2|V3 경계 마커: 차트 전체가 V3(V2 아카이브)이므로 시작점(좌측)에 표시(2026-07-20 cutover).
+      const cm = v3.curve_meta || {};
+      const cutover = (cm.boundary === "v2_v3") ? (cm.cutover_date || "2026-07-20") : null;
       const labels = rows.map(r => r.label);
       const barColors = rows.map(r => r.pnl >= 0 ? "rgba(63,185,80,0.85)" : "rgba(248,81,73,0.85)");
       const data = {
@@ -1891,31 +1900,29 @@
             pointRadius:2, pointHoverRadius:6, yAxisID:"yCum", order:1 },
         ],
       };
-      if (pnlChart) { pnlChart.data = data; pnlChart._counts = counts; pnlChart._transitionIdx = transitionIdx; pnlChart.update(); return; }
-      // IMP-355: 전환 경계 세로 가이드선 + "paper ▶" 라벨 (좌=테스트넷, 우=paper).
-      const transitionMarker = {
-        id: "transitionMarker",
+      if (pnlChart) { pnlChart.data = data; pnlChart._counts = counts; pnlChart._cutover = cutover; pnlChart.update(); return; }
+      // V2|V3 전환 경계 세로 가이드선 + "◀ V2 아카이브 | V3 ▶" 라벨(시작점 — 좌=V2 아카이브, 우=V3 라이브).
+      const v2v3Marker = {
+        id: "v2v3Marker",
         afterDraw(chart) {
-          const idx = chart._transitionIdx;
-          if (idx == null || idx <= 0) return;
-          const xScale = chart.scales.x, area = chart.chartArea;
-          if (!xScale || !area) return;
-          // 버킷 경계 = (idx-1)과 idx 픽셀 중간
-          const x = (xScale.getPixelForValue(idx - 1) + xScale.getPixelForValue(idx)) / 2;
+          if (!chart._cutover) return;
+          const area = chart.chartArea;
+          if (!area) return;
+          const x = area.left + 1;   // 차트 전체가 V3 → 경계는 좌측 시작점
           const ctx = chart.ctx;
           ctx.save();
           ctx.beginPath(); ctx.setLineDash([5, 4]); ctx.lineWidth = 1.4;
           ctx.strokeStyle = "rgba(139,148,158,0.55)";
           ctx.moveTo(x, area.top); ctx.lineTo(x, area.bottom); ctx.stroke();
           ctx.setLineDash([]); ctx.fillStyle = "#8b949e"; ctx.font = "10px sans-serif";
-          ctx.textAlign = "left"; ctx.fillText("paper ▶", x + 4, area.top + 11);
-          ctx.textAlign = "right"; ctx.fillText("◀ testnet", x - 4, area.top + 11);
+          ctx.textAlign = "left";
+          ctx.fillText(`◀ V2 아카이브 | V3 ▶ · cutover ${chart._cutover}`, x + 5, area.top + 11);
           ctx.restore();
         },
       };
       pnlChart = new Chart($("ctPnlChart"), {
         type: "bar", data,
-        plugins: [transitionMarker],
+        plugins: [v2v3Marker],
         options: {
           responsive: true, maintainAspectRatio: false,
           interaction: { mode: "index", intersect: false },
@@ -1937,7 +1944,7 @@
         },
       });
       pnlChart._counts = counts;
-      pnlChart._transitionIdx = transitionIdx;
+      pnlChart._cutover = cutover;
     }
     document.querySelectorAll("#ctPnlToggle button").forEach(b => b.addEventListener("click", () => {
       pnlGrain = b.dataset.grain; localStorage.setItem("ct_pnl_grain", pnlGrain);
@@ -2481,6 +2488,9 @@
         const tag = $("coreTag"); if (na) { tag.style.display="inline-block"; tag.textContent=na; } else tag.style.display="none";
       }
       latestCrypto = crypto;
+      // V3 매매현황 직독(별 endpoint · 독립 fail-soft) — 핵심 패널 paint 전에 최신화(포지션/청산/PnL/KPI 소스).
+      try { latestV3Account = await getJSON("/api/crypto/v3_account?limit=50"); }
+      catch (e) { latestV3Account = null; }
       paintCommandStrip(crypto);
       paintInterps(crypto);
       paintDeskBrief(crypto);
