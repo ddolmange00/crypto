@@ -4,7 +4,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.learn.events import build_event
-from auto_trade.learn.ledger import EventConflict, InMemoryEventLedger
+from auto_trade.learn.ledger import (
+    EventConflict,
+    InMemoryEventLedger,
+    SqliteEventLedger,
+    deserialize_event,
+    serialize_event,
+)
 
 
 T0 = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -128,3 +134,75 @@ def test_available_clock_cannot_precede_ingestion():
             available_at=T0 + timedelta(seconds=1),
             schema_version=1,
         )
+
+
+# ── M9-b durable SqliteEventLedger (same contract as InMemory) ──
+
+
+def test_event_serialize_round_trip_is_byte_stable_and_recomputes_identity():
+    event = _event(
+        payload={"record_digest": "abc", "situation": "tp1_reached", "nested": [1, 2]},
+        frame_id="frame-1",
+        decision_id="decision-1",
+        position_id="pos-1",
+    )
+    encoded = serialize_event(event)
+    rebuilt = deserialize_event(encoded)
+    assert rebuilt == event
+    assert rebuilt.event_id == event.event_id
+    assert rebuilt.payload_digest == event.payload_digest
+    assert serialize_event(rebuilt) == encoded
+
+
+def test_sqlite_ledger_is_idempotent_and_source_sequence_collision_is_rejected(tmp_path):
+    ledger = SqliteEventLedger(tmp_path / "runtime.sqlite3")
+    event = _event()
+    assert ledger.append(event) == event
+    assert ledger.append(event) == event  # idempotent no-op (crash-resume)
+    assert len(ledger.events()) == 1
+
+    collision = _event(payload={"client_order_id": "coid-1", "cumulative_qty": 0.2})
+    with pytest.raises(EventConflict, match="source sequence"):
+        ledger.append(collision)
+
+
+def test_sqlite_ledger_rejects_same_event_id_with_mutated_content(tmp_path):
+    ledger = SqliteEventLedger(tmp_path / "runtime.sqlite3")
+    event = ledger.append(_event())
+    forged = replace(
+        event,
+        source_sequence="forged-sequence",
+        payload={"client_order_id": "coid-1", "cumulative_qty": 9.9},
+    )
+    with pytest.raises(EventConflict, match="event id payload conflict"):
+        ledger.append(forged)
+
+
+def test_sqlite_ledger_correction_chain_requires_an_existing_prior(tmp_path):
+    ledger = SqliteEventLedger(tmp_path / "runtime.sqlite3")
+    dangling = _event(sequence="2", prior="event-does-not-exist")
+    with pytest.raises(EventConflict, match="superseded event does not exist"):
+        ledger.append(dangling)
+
+    original = ledger.append(_event())
+    correction = _event(
+        sequence="3",
+        payload={"client_order_id": "coid-1", "cumulative_qty": 0.09},
+        prior=original.event_id,
+    )
+    ledger.append(correction)
+    events = ledger.events()
+    assert len(events) == 2
+    assert events[1].prior_event_id == events[0].event_id
+
+
+def test_sqlite_ledger_events_are_durable_and_append_ordered(tmp_path):
+    path = tmp_path / "runtime.sqlite3"
+    ledger = SqliteEventLedger(path)
+    first = ledger.append(_event(sequence="1"))
+    second = ledger.append(_event(sequence="2"))
+    # A fresh handle to the same file reads the durably-persisted, append-ordered events.
+    reopened = SqliteEventLedger(path)
+    stored = reopened.events()
+    assert [e.event_id for e in stored] == [first.event_id, second.event_id]
+    assert reopened.append(first) == first  # still idempotent across the reopen

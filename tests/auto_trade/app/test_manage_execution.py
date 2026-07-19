@@ -1180,3 +1180,114 @@ def test_regime_partial_below_tp1_does_not_bank_the_marker(tmp_path) -> None:
     assert report.reduced == 1  # the regime-shift partial executed (TP1 not involved)
     pos_after = assembled.effect_store.read_open_protective_positions()[0]
     assert pos_after.tp1_consumed is False  # TP1 not observed -> marker not banked
+
+
+# ── M9-a/M9-b durable attribution wiring (slice M9) ──
+
+
+def _recording_pipeline(assembled, *, decision_journal=None, event_ledger=None):
+    """A manage pipeline wired to the durable decision journal + 09 event ledger (M9-a/M9-b)."""
+    return ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        decision_journal=decision_journal if decision_journal is not None else assembled.decision_journal,
+        event_ledger=event_ledger if event_ledger is not None else assembled.event_ledger,
+    )
+
+
+def test_bootstrap_exposes_the_durable_attribution_plane(tmp_path) -> None:
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    # gate 1: the 09 evidence plane is durable + assembled (was InMemory / runtime import 0).
+    assert assembled.decision_journal is not None
+    assert assembled.event_ledger is not None
+    # Nothing recorded before any manage tick runs.
+    assert assembled.decision_journal.records() == ()
+    assert assembled.event_ledger.events() == ()
+
+
+def test_manage_tick_durably_records_the_elected_decision_and_reference_event(tmp_path) -> None:
+    from auto_trade.manage.journal import decision_record_digest
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    # A mark below the 04 invalidation resolves STRUCTURAL_INVALIDATION -> FULL_EXIT (an elected exit).
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+
+    report = _recording_pipeline(assembled).run_once(_WATERMARK)
+    assert report.flattened == 1
+
+    # M9-a: the durable journal holds exactly the elected decision (content SSOT).
+    records = assembled.decision_journal.records()
+    assert len(records) == 1
+    record = records[0]
+    assert record.situation == "structural_invalidation"
+    assert record.action == "full_exit"
+    assert record.route == "risk_reduce"
+    assert record.directive_action == "reduce"
+    assert record.directive_full_close is True
+
+    # M9-b: the 09 event ledger holds ONE point-in-time reference event — the digest link back to the
+    # M9-a record (no content copy = the dualization boundary) + routing labels + decision reference.
+    events = assembled.event_ledger.events()
+    assert len(events) == 1
+    event = events[0]
+    assert event.event_type == "manage.decision"
+    assert event.decision_id == record.decision_id
+    assert event.payload["record_digest"] == decision_record_digest(record)
+    assert event.payload["action"] == "full_exit"
+    # Point-in-time: the event observed the frame instant and is available at record time.
+    assert event.observed_at == _WATERMARK
+    # The 09 event carries NO copy of the SSOT-only content (suppressed set / R coordinates).
+    assert "suppressed_situations" not in event.payload
+    assert "favorable_r" not in event.payload
+
+
+def test_manage_tick_recording_is_idempotent_across_a_crash_resume(tmp_path) -> None:
+    # A re-run of the SAME frame (same coherent watermark) yields the SAME decision_id, so the durable
+    # record + 09 event are idempotent no-ops — a HOLD tick (guard degraded) re-runs cleanly.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = _recording_pipeline(assembled)
+
+    pipeline.run_once(_WATERMARK)
+    first_records = assembled.decision_journal.records()
+    first_events = assembled.event_ledger.events()
+    assert len(first_records) == 1
+    assert len(first_events) == 1
+
+    # Re-run the identical frame (position still open): same decision_id -> no duplicate rows.
+    pipeline.run_once(_WATERMARK)
+    assert assembled.decision_journal.records() == first_records
+    assert assembled.event_ledger.events() == first_events
+
+
+class _RaisingJournal:
+    """A decision journal whose write always fails — proves fail-soft (the tick must not abort)."""
+
+    def record(self, record):
+        raise RuntimeError("durable journal is unavailable")
+
+
+def test_a_failing_decision_journal_never_aborts_the_manage_tick(tmp_path) -> None:
+    # fail-soft: a durable attribution fault is logged and swallowed; the protective action still runs.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+
+    report = _recording_pipeline(
+        assembled, decision_journal=_RaisingJournal()
+    ).run_once(_WATERMARK)
+
+    # The tick completed and flattened the position despite the journal raising.
+    assert report.position_errors == ()
+    assert report.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    # The 09 event ledger (still healthy) recorded the decision — the two sinks fail independently.
+    assert len(assembled.event_ledger.events()) == 1

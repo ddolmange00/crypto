@@ -55,11 +55,13 @@ from auto_trade.app.ticks import RuntimeTicks
 from auto_trade.app.venue_bracket import ConfigVenueBracketPort, config_bracket_version
 from auto_trade.app.worker_group import AppWorkerGroup
 from auto_trade.infra.config import RuntimeConfig
+from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
 from auto_trade.observe.quality import FreshnessPolicy
@@ -99,6 +101,8 @@ class AssembledRuntime:
     bracket_port: ConfigVenueBracketPort
     snapshot_registry: CoherentSnapshotRegistry
     source: BinancePublicRestSource
+    decision_journal: SqliteDecisionJournal
+    event_ledger: SqliteEventLedger
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -146,6 +150,12 @@ def build_runtime(
     scenario_store = SqliteScenarioStore(main_db)
     ownership_store = SqliteOwnershipStore(main_db)
     authority_store = effect_store.authority_store()
+    # M9-a/M9-b durable attribution plane (share the main runtime db like scenario/ownership). The
+    # decision journal is the manage-decision content SSOT; the event ledger is the 09 point-in-time
+    # evidence plane (durable — was InMemory + runtime import 0 before this slice). Point-in-time
+    # safety lives in the EventEnvelope availability clock, not in file separation.
+    decision_journal = SqliteDecisionJournal(main_db)
+    event_ledger = SqliteEventLedger(main_db)
 
     scan_pipeline = ScanPipeline(
         source=source,
@@ -223,6 +233,11 @@ def build_runtime(
         # until 대표님 approves the 건의 2026-07-19-01 처분표 (then a reason prefix — e.g. "drawdown:" —
         # is added here). Reason-prefix hard-거부 (entry_rate / system-degradation) is enforced in code.
         kill_exit_source=AuthorityKillExitSource(authority_store),
+        # M9-a/M9-b: durably attribute every elected manage decision (content SSOT) + a point-in-time
+        # 09 reference event (index). Both fail-soft inside the tick, so a durable-write fault never
+        # interrupts protection of an open position.
+        decision_journal=decision_journal,
+        event_ledger=event_ledger,
     )
 
     ticks = RuntimeTicks(
@@ -278,6 +293,8 @@ def build_runtime(
         bracket_port=bracket_port,
         snapshot_registry=registry,
         source=source,
+        decision_journal=decision_journal,
+        event_ledger=event_ledger,
     )
 
 

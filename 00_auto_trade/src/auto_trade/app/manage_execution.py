@@ -79,6 +79,7 @@ from auto_trade.execute.models import (
 )
 from auto_trade.execute.protection import protection_ack_event
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
+from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import (
     EffectState,
     OpenProtectedPosition,
@@ -88,6 +89,8 @@ from auto_trade.infra.effect_store import (
 from auto_trade.infra.kill import AuthorityVersionSnapshot
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.learn.events import build_event
+from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
@@ -114,6 +117,7 @@ from auto_trade.manage.intent import (
     SupersedeScope,
     TightenDirective,
 )
+from auto_trade.manage.journal import build_decision_record, decision_record_digest
 from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
@@ -440,6 +444,8 @@ class ManageExecutionPipeline:
         kill_exit_source: Optional[KillExitSource] = None,
         calibration_store: Optional[EdgeCalibrationPort] = None,
         portfolio_port: Optional[PortfolioSnapshotPort] = None,
+        decision_journal: Optional[SqliteDecisionJournal] = None,
+        event_ledger: Optional[SqliteEventLedger] = None,
         level_config: Optional[LevelConfig] = None,
         evidence_config: Optional[ManageEvidenceConfig] = None,
         soft_config: Optional[SoftFactConfig] = None,
@@ -486,6 +492,13 @@ class ManageExecutionPipeline:
         # store + portfolio reducer the entry lane uses (one edge/portfolio SSOT, no dual source).
         self._calibration_store = calibration_store
         self._portfolio_port = portfolio_port
+        # M9-a/M9-b durable attribution sinks (both Optional so the reduce/protect-only manage tick
+        # — existing callers/tests — constructs unchanged and stays byte-identical). When present the
+        # tick durably records the elected decision (M9-a content SSOT) AND appends a point-in-time
+        # 09 reference event (M9-b index — digest link only, no content copy). Both writes are
+        # fail-soft: a journal/ledger error is logged and swallowed, never aborting the manage tick.
+        self._decision_journal = decision_journal
+        self._event_ledger = event_ledger
         self._feasibility_ttl = feasibility_ttl
         # Level-book config SSOT: default LevelConfig() is byte-identical to the scan pipeline's
         # default (app/scan.py::ScanPipeline uses ``level_config or LevelConfig()`` with no
@@ -662,6 +675,9 @@ class ManageExecutionPipeline:
                 entry.route,
                 entry.reason,
             )
+        # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
+        # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
+        self._record_decision(plan, frame, favorable_r, max_favorable_r, now)
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
         # Then the AUGMENTATION ADD lane (42i-g), if the plan assembled one. It is orthogonal to the
@@ -679,6 +695,87 @@ class ManageExecutionPipeline:
         if plan.cancel_resting is not None:
             self._execute_cancel_resting(plan.cancel_resting, now)
         return outcome
+
+    def _record_decision(
+        self,
+        plan: ManageTickPlan,
+        frame: ManageFrame,
+        favorable_r: Optional[float],
+        max_favorable_r: Optional[float],
+        now: datetime,
+    ) -> None:
+        """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
+
+        Fail-soft by contract: the manage tick's job is to protect an open position, so a durable
+        attribution failure (a locked db, a divergent replay) is logged and swallowed — it must never
+        abort the tick. Both sinks are Optional; when unwired this is a no-op (byte-identical to the
+        pre-M9 lane). The elected decision is the single content SSOT (M9-a); the 09 event carries only
+        this record's digest + routing labels (the dualization boundary — no suppressed/R/directive
+        copy). ``observed_at`` is the frame observation instant and ``available_at`` is ``now``, so the
+        event is point-in-time correct (available only at record time, observing only the frame).
+        """
+        if self._decision_journal is None and self._event_ledger is None:
+            return
+        decision = plan.decision
+        try:
+            record = build_decision_record(
+                decision=decision,
+                frame=frame,
+                directive=plan.directive,
+                add_intent=plan.add_intent,
+                reason=plan.reason,
+                favorable_r=favorable_r,
+                max_favorable_r=max_favorable_r,
+            )
+        except Exception:  # never let record assembly abort the tick
+            logger.warning(
+                "manage decision record assembly failed position=%s decision=%s",
+                decision.position_id,
+                decision.decision_id,
+                exc_info=True,
+            )
+            return
+        if self._decision_journal is not None:
+            try:
+                self._decision_journal.record(record)
+            except Exception:
+                logger.warning(
+                    "manage decision journal write failed position=%s decision=%s",
+                    decision.position_id,
+                    decision.decision_id,
+                    exc_info=True,
+                )
+        if self._event_ledger is not None:
+            try:
+                event = build_event(
+                    event_type="manage.decision",
+                    source="manage",
+                    source_sequence=decision.decision_id,
+                    payload={
+                        "record_digest": decision_record_digest(record),
+                        "situation": record.situation,
+                        "action": record.action,
+                        "route": record.route,
+                        "reason": record.reason,
+                    },
+                    event_time=frame.observed_at,
+                    observed_at=frame.observed_at,
+                    ingested_at=now,
+                    available_at=now,
+                    schema_version=1,
+                    decision_id=decision.decision_id,
+                    position_id=decision.position_id,
+                    frame_id=frame.frame_id,
+                    policy_version=decision.policy_version or None,
+                )
+                self._event_ledger.append(event)
+            except Exception:
+                logger.warning(
+                    "manage decision event append failed position=%s decision=%s",
+                    decision.position_id,
+                    decision.decision_id,
+                    exc_info=True,
+                )
 
     def _favorable_r_pair(
         self, position: OpenProtectedPosition, mark: float
