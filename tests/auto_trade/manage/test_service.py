@@ -528,3 +528,160 @@ def test_risk_increasing_add_assembles_intent_with_cell_key_and_planned_leg() ->
     assert intent.leg_id == "leg-1"
     assert intent.planned_add_leg_id == "ladder-rung-1"
     assert intent.add_band == (90.0, 95.0)
+
+
+# =================== 42j-c #1 — F3-stale tighten-geometry add suppression ===================
+
+
+def _straddle_ladder_bar():
+    # A LONG dip-hold-resume bar inside a rung band (99, 101) straddling entry (100), closed at NOW.
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=3),
+        close_time=NOW,
+        open=99.5,
+        high=101.2,
+        low=99.2,
+        close=100.6,
+        volume=5.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("side", "stop", "band", "invades"),
+    (
+        # LONG: the stop must clear the WHOLE band on the profit side (stop < band_low).
+        (Side.LONG, 89.99, (90.0, 95.0), False),  # clears below the band -> no invasion
+        (Side.LONG, 90.0, (90.0, 95.0), True),    # exactly at band_low -> invades (strict <, mirrors F3)
+        (Side.LONG, 92.0, (90.0, 95.0), True),    # inside the band
+        (Side.LONG, 100.0, (90.0, 95.0), True),   # above the band
+        # SHORT: the stop must clear above the band (stop > band_high).
+        (Side.SHORT, 95.01, (90.0, 95.0), False),
+        (Side.SHORT, 95.0, (90.0, 95.0), True),   # exactly at band_high -> invades
+        (Side.SHORT, 92.0, (90.0, 95.0), True),
+        (Side.SHORT, 88.0, (90.0, 95.0), True),
+    ),
+)
+def test_tighten_invades_add_band_mirrors_f3(side, stop, band, invades) -> None:
+    # The pure geometry helper is the exact complement of 06 F3 (add_band_crosses_stop): a stop that
+    # does NOT clear the whole band on the profit side invades. Strict boundary both sides.
+    from auto_trade.manage.service import _tighten_invades_add_band
+
+    assert _tighten_invades_add_band(side, stop, band) is invades
+
+
+def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band() -> None:
+    # 42j-c #1 (lead judgment, 1st defense): BREAKEVEN_EARNED elects a TIGHTEN whose BE stop = entry
+    # (100) while a co-firing LADDER rung's band (99, 101) sits below/around entry. The tightened stop
+    # (100) invades the add band (100 >= band_low 99 = the F3 deny geometry), so the augmentation ADD is
+    # SUPPRESSED here (not just denied later at 06) with a visible journal reason. The protective TIGHTEN
+    # still executes.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.intent import TightenDirective
+    from auto_trade.manage.service import REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=100.5),
+        candles=(_straddle_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        favorable_r=1.2,       # >= be_earn_r 1.0 -> BREAKEVEN_EARNED (stop 85 < entry 100)
+        max_favorable_r=1.4,   # giveback 0.2 <= cap 0.5 -> NOT exhaustion (isolate BREAKEVEN)
+        bars_held=5,           # >= min_bars_before_breakeven 3 -> BE stop computes (= entry 100)
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+    )
+    # The protective TIGHTEN is elected and executes (BE-to-entry stop 100).
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert isinstance(plan.directive, TightenDirective)
+    assert plan.directive.approval.stop_price == pytest.approx(100.0)
+    # The augmentation ADD is SUPPRESSED (the tightened stop invades the add band).
+    assert plan.add_intent is None
+    suppressed_journal = next(
+        e for e in plan.journal_entries
+        if e.reason == REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+    )
+    assert suppressed_journal.situation == "planned_ladder_ready"
+    assert suppressed_journal.action == "add_partial"
+    assert suppressed_journal.route == "risk_increase"
+
+
+def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> None:
+    # 42j-c #1 non-invasion contrast: the SAME setup with bars_held OMITTED -> the BE stop cannot compute
+    # (bar-0 BE guard) -> the elected TIGHTEN carries no stop -> nothing invades the band -> the
+    # augmentation ADD assembles normally. Isolates that the gate suppresses ONLY on an actual invading
+    # stop, never on the mere presence of a TIGHTEN elect.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=100.5),
+        candles=(_straddle_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        favorable_r=1.2,
+        max_favorable_r=1.4,
+        # bars_held omitted -> breakeven_stop abstains -> no tighten stop -> no invasion.
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+    )
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert plan.directive is None  # no improvable stop candidate this tick
+    assert plan.add_intent is not None
+    add_journal = next(e for e in plan.journal_entries if e.situation == "planned_ladder_ready")
+    assert add_journal.reason == REASON_ADD_INTENT_ASSEMBLED
+
+
+# =================== 42j-d — kill-combination cells (DEBT∩KILL / DEGRADED∩KILL) ===================
+
+
+def test_protection_debt_and_kill_cofire_elects_the_flatten() -> None:
+    # 42j-d #1 (carve-out, lead judgment): PROTECTION_DEBT (P0 REARM) co-fires KILL_EXIT_REQUIRED (P1
+    # FULL_EXIT). The base lattice would elect DEBT (P0), but the service opts into the carve-out so the
+    # KILL flatten wins — a flatten eliminates the debt in one action (no REARM-then-flatten churn +
+    # protective-order churn). Result: FlattenDirective (full close, nothing to re-arm), DEBT suppressed.
+    position = _position()  # guard 90 set + not breached -> no EXCHANGE_DEGRADED preempt
+    plan = _run(_frame(position, kill_exit_required=True, protected_quantity=0.5))  # open 1.0 > 0.5 -> DEBT
+    assert plan.decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert Situation.PROTECTION_DEBT in plan.decision.suppressed_situations
+    assert isinstance(plan.directive, FlattenDirective)
+    assert plan.directive.supersede.full_close is True  # debt cleared by the flatten, no REARM
+
+
+def test_exchange_degraded_and_kill_cofire_keeps_degraded() -> None:
+    # 42j-d #2 (lead judgment, NO code change): EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT) co-fires KILL
+    # (P1). The carve-out is scoped to PROTECTION_DEBT alone, so it never fires here — DEGRADED keeps
+    # winning (a blind flatten mid-degradation is more dangerous; protect-or-exit handles it, then a
+    # later healed tick flattens on KILL). KILL stays suppressed.
+    position = _position(liquidation_guard_price=None)  # missing guard -> EXCHANGE_DEGRADED (P0)
+    plan = _run(_frame(position, kill_exit_required=True))
+    assert plan.decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
+    assert plan.decision.action is ManageAction.PROTECT_OR_EXIT
+    assert Situation.KILL_EXIT_REQUIRED in plan.decision.suppressed_situations
+    assert isinstance(plan.directive, RearmDirective)  # a stop source exists -> re-arm, not flatten
+
+
+def test_three_way_debt_degraded_kill_keeps_degraded() -> None:
+    # 3-way DEBT∩DEGRADED∩KILL (lead judgment "#4 적용"): among the two P0 facts DEGRADED
+    # (PROTECT_OR_EXIT, risk-rank 2) already out-ranks DEBT (REARM, rank 5), so the base election picks
+    # DEGRADED, NOT DEBT -> the DEBT-scoped carve-out never triggers -> DEGRADED wins, DEBT+KILL suppressed.
+    position = _position(liquidation_guard_price=None)  # guard missing -> DEGRADED
+    plan = _run(_frame(position, kill_exit_required=True, protected_quantity=0.5))  # open 1.0 > 0.5 -> DEBT
+    assert plan.decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
+    assert plan.decision.action is ManageAction.PROTECT_OR_EXIT
+    assert {Situation.PROTECTION_DEBT, Situation.KILL_EXIT_REQUIRED} <= set(
+        plan.decision.suppressed_situations
+    )

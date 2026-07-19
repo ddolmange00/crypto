@@ -128,7 +128,11 @@ unplanned averaging은 영구 금지다.
 - exit intent도 06 action policy와 07 exactly-once ledger를 통과한다.
 - risk-reducing exit는 entry kill/unknown correlation 때문에 막히지 않지만 symbol/position identity와
   quantity upper bound는 검증한다.
-- partial fill 뒤 residual position과 보호수량이 일치하기 전 다음 관리 효과를 내지 않는다.
+- partial fill 뒤 residual position과 보호수량이 일치하기 전, **P2 이하(profit-protect·add·hold·partial
+  reduce 등)** 다음 관리 효과를 내지 않는다. 단 **P0/P1(안전·hard 무효화)의 즉시 flatten은 예외**다(42j-c #7,
+  대표님 판정): flatten은 현재 실잔량(effect-store read model) 기준 close라 회계를 스스로 수렴시키고, 재무장할
+  보호수량이 없다(full-close supersede·no re-arm). 안전이 회계 정합보다 우선하므로 부분체결 residual 일치를
+  기다리지 않는다 — 리스크-감소 우선 lattice(P0/P1 > P3+)가 이 우선관계를 이미 집행한다.
 
 ## 5. Lifecycle과 연속 conviction
 

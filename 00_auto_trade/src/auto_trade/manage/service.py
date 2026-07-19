@@ -139,6 +139,12 @@ REASON_NO_STOP_CANDIDATE = "no_stop_candidate"
 # retired durably because the thesis was invalidated this tick (the position is NOT being fully
 # flattened — a full flatten reaps the scenario, so no companion is produced there).
 REASON_CANCEL_RESTING_ASSEMBLED = "cancel_resting_assembled"
+# An augmentation ADD (42i-g Turtle tighten+add) was ASSEMBLED but then SUPPRESSED (42j-c #1) because
+# the same tick's elected TIGHTEN raised the protective stop INTO the add band (side-aware): filling the
+# add there would place the rung already past the just-tightened stop, exactly the geometry 06's F3
+# ``add_band_crosses_stop`` re-check would deny. The pure layer suppresses the assembly (1st defense,
+# no churn / honest journal); the 06 F3 deny remains the crash-window backstop (2nd defense).
+REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY = "add_suppressed_by_tighten_geometry"
 
 # 42j-b CANCEL_RESTING trigger set: the P1/P2 thesis-invalidation facts that, when co-firing with an
 # unconsumed planned add rung, retire that rung (SCALE_IN_INVALIDATED). Every one of these out-ranks
@@ -495,6 +501,7 @@ def run_manage_tick(
         position.position_version,
         facts,
         conviction_permits_alternate=conviction_permits_alternate,
+        kill_exit_overrides_protection_debt=True,
         proposed_geometry=None,
         lifecycle_before=None,
         lifecycle_after=lifecycle_after,
@@ -557,6 +564,7 @@ def run_manage_tick(
             position.position_version,
             facts,
             conviction_permits_alternate=conviction_permits_alternate,
+            kill_exit_overrides_protection_debt=True,
             proposed_geometry=proposed_geometry,
             lifecycle_before=None,
             lifecycle_after=lifecycle_after,
@@ -606,6 +614,21 @@ def run_manage_tick(
                 directive_ttl_sec=directive_ttl_sec,
             )
             if add_intent is not None:
+                # F3-stale suppression (42j-c #1, lead judgment — 1st defense): when the ELECTED
+                # action is a TIGHTEN_STOP whose stop was raised INTO the just-assembled add band
+                # (side-aware, mirroring 06 F3 ``add_band_crosses_stop`` exactly), suppress the add
+                # assembly rather than let a rung fill already past the tightened stop (churn + a stop
+                # that would fire on the add). A HOLD elect raises no stop, so it never triggers this.
+                # The 06 F3 deny stays the crash-window backstop (2nd defense) — this is the 1st.
+                tighten_stop = (
+                    decision.proposed_geometry.stop_price
+                    if decision.action is ManageAction.TIGHTEN_STOP
+                    and decision.proposed_geometry is not None
+                    else None
+                )
+                add_suppressed = tighten_stop is not None and _tighten_invades_add_band(
+                    position.side, tighten_stop, add_intent.add_band
+                )
                 journal_entries = (
                     *journal_entries,
                     ManageJournalEntry(
@@ -614,9 +637,15 @@ def run_manage_tick(
                         situation=_augmentation_situation(add_facts).value,
                         action=ManageAction.ADD_PARTIAL.value,
                         route=DownstreamRoute.RISK_INCREASE.value,
-                        reason=REASON_ADD_INTENT_ASSEMBLED,
+                        reason=(
+                            REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+                            if add_suppressed
+                            else REASON_ADD_INTENT_ASSEMBLED
+                        ),
                     ),
                 )
+                if add_suppressed:
+                    add_intent = None
 
     # COMPANION CANCEL_RESTING lane (42j-b — parallel to the augmentation add): when
     # SCALE_IN_INVALIDATED fired (suppressed by the elected exit) AND the position is NOT being fully
@@ -837,6 +866,24 @@ def more_protective_stop(
     return max(candidates) if side is Side.LONG else min(candidates)
 
 
+def _tighten_invades_add_band(
+    side: Side, tighten_stop: float, add_band: Tuple[float, float]
+) -> bool:
+    """Whether a post-tighten protective stop invades the add band (42j-c #1) — mirrors 06 F3 exactly.
+
+    Exact complement of ``risk.management`` F3 (``add_band_crosses_stop``): for a LONG the stop must
+    clear the WHOLE band on the profit side (``stop < band_low``), for a SHORT (``stop > band_high``).
+    An invasion (the stop NOT clearing the band) means an add filling anywhere in the band would already
+    sit past the just-raised stop, so the augmentation add is suppressed here (and would be denied at 06
+    anyway). The boundary is STRICT — a stop exactly at the near band edge invades (same strict
+    ``<`` / ``>`` as F3), so the pure suppression and the 06 backstop can never disagree at the edge.
+    """
+    band_low, band_high = add_band
+    if side is Side.LONG:
+        return not tighten_stop < band_low
+    return not tighten_stop > band_high
+
+
 def _tighten_stop_candidate(
     situation: Situation,
     frame: ManageFrame,
@@ -1001,6 +1048,7 @@ def _assemble_directive(
 __all__ = [
     "REASON_ADD_INTENT_ASSEMBLED",
     "REASON_ADD_LANE_DEFERRED",
+    "REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY",
     "REASON_CANCEL_RESTING_ASSEMBLED",
     "REASON_HOLD",
     "REASON_NO_STOP_CANDIDATE",

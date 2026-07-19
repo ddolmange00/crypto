@@ -260,10 +260,18 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 > - **42j-b**: CANCEL_RESTING 축 — 생산 Situation 1(planned rung 존재∧무효 fact co-fire) +
 >   intent.py 3번째 assembler + 착지=planned-leg 은퇴 durable mutation(물리 주문 취소 아님 —
 >   08 레인에 resting 물리 주문 부재 확인). recovery.py CANCEL_RISK_INCREASING_RESTING 레인과 관계 명시.
-> - **42j-c**: F3-stale 쌍 정제(tighten geometry가 밴드 침범 틱 조립 억제 vs 06 deny backstop 판정)
->   + add-후-EXHAUSTION(#8 blended peak/giveback 규칙) + partial∩invalidation(#7 — Goal §4.4 불변식
->   vs P0/P1 즉시 flatten 우선관계 명문화).
-> - **42j-d**: kill 조합 셀(#3 DEBT∩KILL·#4 DEGRADED∩KILL) — 설계 지금, 활성=처분표 승인 후.
+> - **42j-c ✅**: ①F3-stale — `service._tighten_invades_add_band`(06 F3 `add_band_crosses_stop`와 strict
+>   경계 byte-동일, probe 0 mismatch)로 augmentation TIGHTEN stop이 add band 침범 시 add_intent 조립
+>   억제(1차 방어)+가시 저널 `add_suppressed_by_tighten_geometry`; 06 deny=crash-창 backstop(2차) 유지.
+>   ②add-후-EXHAUSTION(#8) — 코드무변경 정합 실증: favorable_r/max_favorable_r가 blend 후 동일 평단·원-R
+>   분모(42i-f lock)라 giveback=(peak−mark)/원stop거리 평단-불변 → soft_facts docstring lock + invariance
+>   테스트. ③partial∩invalidation(#7) — Goal §4.4 정밀화(P2 이하 관리효과에 한함·P0/P1 즉시 flatten 예외,
+>   flatten=실잔량 close라 회계 자기수렴)+lattice 락(P0/P1 flatten이 partial 상위).
+> - **42j-d ✅(설계·락, 활성=처분표 승인 후)**: #3 DEBT∩KILL — `resolve_manage_action`
+>   `kill_exit_overrides_protection_debt`(default-off opt-in, base _POLICY 불변·2209 회귀0) 서비스 상시 주입 →
+>   KILL flatten이 debt 동반소거(REARM churn 제거). #4 DEGRADED∩KILL — carve-out이 PROTECTION_DEBT 한정이라
+>   DEGRADED(PROTECT_OR_EXIT) 유지(코드무변경)·3중 co-fire서도 DEGRADED 승. 매 셀 resolver+service 락.
+>   검증: `pytest tests/auto_trade` 2209 passed(2182+27), 2렌즈 셀프 REFUTE S0=0.
 > - EVENT_WINDOW·SECONDARY = 생산자 부재로 범위 밖(정책-only 행 + 후속 포인터). Goal 라벨 괴리
 >   2건(#12 PROTECT_PROFIT·#14 HOLD_RUNNER)은 매트릭스 문서화 시 정합화.
 

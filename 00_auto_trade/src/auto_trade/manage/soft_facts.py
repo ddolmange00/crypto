@@ -35,6 +35,18 @@ HEALTHY_PULLBACK) all require an EVALUABLE giveback — a finite ``favorable_r``
 ABSTAIN (결측=발화 없음): an unevaluable peak can neither fabricate an exhaustion nor fail open to a
 live-runner fact. Only the peak-independent ``BREAKEVEN_EARNED`` (favorable-only) can still fire
 without a peak.
+
+Post-ADD giveback invariance (42j-c #2, lead judgment — matrix cell #8 ``ADD 직후 EXHAUSTION_GIVEBACK``,
+locked, NO code here): after an 08 ADD blends the position the caller re-derives BOTH ``favorable_r``
+and ``max_favorable_r`` from the SAME post-blend average entry over the SAME ORIGINAL entry per-unit
+risk denominator (the 42i-f denominator lock, ``app/manage_execution._favorable_r``), and the durable
+peak PRICE keeps folding across the blend (``note_position_mark``, position_id-scoped). So the giveback
+this fact keys on — ``max_favorable_r − favorable_r = (peak_price − mark) / original_stop_distance`` —
+is ENTRY-INVARIANT: the blended average entry cancels in the difference, leaving a purely price-based
+peak-to-mark retrace in the ORIGINAL trade's R unit. The absolute R level shifts with the blend (a LONG
+pullback add lowers the average entry, so both R reads rise together), but the EXHAUSTION_GIVEBACK
+verdict (giveback > cap AND peak ≥ proof) is judged in the same original-R unit before and after the
+ADD — the pyramid ADD's own blend can never reset a proven runner's exhaustion judgment.
 """
 
 from __future__ import annotations

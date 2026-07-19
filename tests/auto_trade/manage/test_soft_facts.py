@@ -364,3 +364,35 @@ def test_short_breakeven_abstains_when_stop_already_below_entry() -> None:
         max_favorable_r=2.0,
     )
     assert Situation.BREAKEVEN_EARNED not in _situations(facts)
+
+
+# --------------------------------------------- 42j-c #8 post-ADD giveback invariance (matrix cell)
+
+
+def test_add_blend_keeps_exhaustion_giveback_in_the_original_r_unit() -> None:
+    # 42j-c #8 (matrix cell, lead judgment — NO code change, invariance lock): a pyramid ADD blends the
+    # average entry, but EXHAUSTION_GIVEBACK is judged in the SAME original-R unit before and after. The
+    # manage-side favorable_r = sign*(price - avg_entry)/original_stop_distance
+    # (app/manage_execution._favorable_r, the 42i-f denominator lock: the ORIGINAL entry per-unit risk is
+    # held constant across an ADD). So both favorable_r AND max_favorable_r shift by the SAME avg-entry
+    # delta on a blend, and their DIFFERENCE (the giveback the fact keys on) is entry-INVARIANT — the
+    # pyramid ADD's own blend can never reset a proven runner's exhaustion.
+    stop_distance = 2.0  # ORIGINAL entry per-unit risk, held constant across the ADD
+    peak_price, mark = 106.0, 104.0
+
+    def _r(avg_entry: float, price: float) -> float:  # LONG sign +1, mirrors _favorable_r
+        return (price - avg_entry) / stop_distance
+
+    # Pre-ADD average entry 100 -> post-ADD blended entry 99 (added on a LONG pullback below the mark).
+    for avg_entry in (100.0, 99.0):
+        # current_stop above entry -> already-breakeven -> BREAKEVEN abstains, isolating EXHAUSTION.
+        facts = _classify(
+            _frame(_position(entry_price=avg_entry, current_stop=avg_entry + 5.0), mark_price=mark),
+            favorable_r=_r(avg_entry, mark),
+            max_favorable_r=_r(avg_entry, peak_price),
+        )
+        # giveback = (106-104)/2 = 1.0 > cap 0.5 and peak >= proof 0.5 -> EXHAUSTION fires in BOTH bases.
+        assert Situation.EXHAUSTION_GIVEBACK in _situations(facts)
+
+    # The giveback the fact keys on is byte-identical across the two average entries (avg_entry cancels).
+    assert _r(100.0, peak_price) - _r(100.0, mark) == _r(99.0, peak_price) - _r(99.0, mark)

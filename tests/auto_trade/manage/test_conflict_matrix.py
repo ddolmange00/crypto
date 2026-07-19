@@ -314,3 +314,96 @@ def test_scale_in_is_always_suppressed_by_its_trigger(trigger):
         assert decision.situation is trigger
         assert decision.action is not ManageAction.CANCEL_RESTING
         assert Situation.SCALE_IN_INVALIDATED in decision.suppressed_situations
+
+
+# ================= 42j-c #7 — partial ∩ invalidation: the flatten wins over the partial =============
+
+# The P0/P1 invalidations whose FULL_EXIT out-ranks any concurrent partial-class reduce.
+_P0P1_FLATTEN_INVALIDATIONS = (
+    Situation.LIQUIDATION_IMMINENT,       # P0 FULL_EXIT
+    Situation.KILL_EXIT_REQUIRED,         # P1 FULL_EXIT
+    Situation.STRUCTURAL_INVALIDATION,    # P1 FULL_EXIT
+    Situation.THESIS_DISQUALIFIER_FIRED,  # P1 FULL_EXIT
+)
+
+
+@pytest.mark.parametrize("invalidation", _P0P1_FLATTEN_INVALIDATIONS)
+@pytest.mark.parametrize("partial", (Situation.TP1_REACHED, Situation.ADVERSE_LIQUIDITY_SHIFT))
+def test_invalidation_flatten_outranks_a_concurrent_partial(invalidation, partial):
+    # 42j-c #7 (Goal §4.4 정밀화 — the lattice half): a partial-class reduce (TP1 P3 / ADVERSE P2)
+    # co-firing a P0/P1 invalidation is out-ranked — the FLATTEN is elected and the partial suppressed.
+    # This is the exception the doc now spells out: a P0/P1 flatten does NOT wait on a partial-fill
+    # residual match; it closes the real current residual (app _assemble_flatten sizes on the durable
+    # ``open_quantity`` + a full-close supersede that re-arms nothing, so the accounting self-converges).
+    decision = resolve_manage_action("pos-1", "frame-1", 3, (_fact(invalidation), _fact(partial)))
+    assert decision.action is ManageAction.FULL_EXIT
+    assert partial in decision.suppressed_situations
+
+
+# ================= 42j-d — PROTECTION_DEBT ∩ KILL / EXCHANGE_DEGRADED ∩ KILL carve-out ==============
+
+
+def test_debt_kill_base_lattice_elects_debt():
+    # BASE (carve-out flag OFF — the matrix default, what test_every_pair_resolves_to_the_expected_winner
+    # asserts): P0 DEBT out-ranks P1 KILL by band. The 42j-d carve-out NEVER changes this base lattice.
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (_fact(Situation.PROTECTION_DEBT), _fact(Situation.KILL_EXIT_REQUIRED)),
+    )
+    assert decision.situation is Situation.PROTECTION_DEBT
+    assert decision.action is ManageAction.REARM_PROTECTION
+
+
+def test_debt_kill_carveout_elects_the_kill_flatten():
+    # 42j-d #1 (opt-in, lead judgment): with ``kill_exit_overrides_protection_debt`` the KILL flatten
+    # wins and DEBT is demoted to suppressed — a flatten eliminates the debt, so REARM-first is churn.
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (_fact(Situation.PROTECTION_DEBT), _fact(Situation.KILL_EXIT_REQUIRED)),
+        kill_exit_overrides_protection_debt=True,
+    )
+    assert decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert decision.action is ManageAction.FULL_EXIT
+    assert decision.suppressed_situations == (Situation.PROTECTION_DEBT,)
+
+
+def test_debt_alone_carveout_is_a_no_op():
+    # The carve-out only fires when KILL co-fires: DEBT alone (flag on) still REARMs (unchanged).
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3, (_fact(Situation.PROTECTION_DEBT),),
+        kill_exit_overrides_protection_debt=True,
+    )
+    assert decision.situation is Situation.PROTECTION_DEBT
+    assert decision.action is ManageAction.REARM_PROTECTION
+
+
+def test_degraded_kill_carveout_keeps_degraded():
+    # 42j-d #2: the carve-out is scoped to PROTECTION_DEBT — EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT,
+    # risk-rank 2) is untouched, so DEGRADED keeps winning over KILL even with the flag on (cell #4).
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (_fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION), _fact(Situation.KILL_EXIT_REQUIRED)),
+        kill_exit_overrides_protection_debt=True,
+    )
+    assert decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
+    assert decision.action is ManageAction.PROTECT_OR_EXIT
+
+
+def test_three_way_debt_degraded_kill_carveout_keeps_degraded():
+    # 3-way (flag on): among the two P0 facts DEGRADED (rank 2) out-ranks DEBT (rank 5) at the base
+    # election, so the elected fact is DEGRADED not DEBT -> the DEBT-scoped carve-out never triggers ->
+    # DEGRADED wins and both DEBT and KILL are suppressed (lead: "3중 co-fire는 #4 적용").
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (
+            _fact(Situation.PROTECTION_DEBT),
+            _fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION),
+            _fact(Situation.KILL_EXIT_REQUIRED),
+        ),
+        kill_exit_overrides_protection_debt=True,
+    )
+    assert decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
+    assert decision.action is ManageAction.PROTECT_OR_EXIT
+    assert {Situation.PROTECTION_DEBT, Situation.KILL_EXIT_REQUIRED} <= set(
+        decision.suppressed_situations
+    )

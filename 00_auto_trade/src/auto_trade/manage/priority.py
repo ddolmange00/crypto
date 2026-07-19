@@ -193,6 +193,7 @@ def resolve_manage_action(
     facts: tuple[SituationFact, ...],
     *,
     conviction_permits_alternate: bool = False,
+    kill_exit_overrides_protection_debt: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
     lifecycle_before: Optional[LifecycleState] = None,
     lifecycle_after: Optional[LifecycleState] = None,
@@ -207,6 +208,21 @@ def resolve_manage_action(
     strongest risk reduction demanded by a co-firing same-priority fact
     (Goal §2, 55): if it would, the softening is abandoned and the conservative
     base is kept. Unsupplied (the default) keeps the conservative base action.
+
+    ``kill_exit_overrides_protection_debt`` is the 42j-d #1 co-fire carve-out
+    (lead judgment): the base lattice elects ``PROTECTION_DEBT`` (P0 REARM) over a
+    co-firing ``KILL_EXIT_REQUIRED`` (P1 FULL_EXIT) by band, but a KILL flatten
+    ELIMINATES the debt (it closes the position and reaps its brackets), so
+    re-arming protection first is a needless 1-tick delay + protective-order churn.
+    When this flag is set AND both facts co-fire, the resolver re-elects
+    ``KILL_EXIT_REQUIRED`` (flatten) and demotes ``PROTECTION_DEBT`` (and the rest)
+    to ``suppressed_situations``. The base ``_POLICY`` band order is UNCHANGED — this
+    is an opt-in the manage service turns on, never a global re-rank — and it is
+    scoped to ``PROTECTION_DEBT`` alone: it never fires for ``EXCHANGE_DEGRADED``
+    (PROTECT_OR_EXIT), so a DEGRADED∩KILL (or a 3-way DEBT∩DEGRADED∩KILL, where the
+    P0 risk-rank already elects DEGRADED) keeps DEGRADED winning (cell #4 — a blind
+    flatten mid-degradation is more dangerous). Unsupplied (the default) keeps the
+    base lattice, so every existing caller is byte-identical.
 
     The MF5 downstream-routing fields (42f) are stamped from the *final* action:
     ``required_downstream_route = ACTION_ROUTE[action]`` (so a conviction-softened
@@ -236,9 +252,25 @@ def resolve_manage_action(
         ),
     )
     selected = ranked[0]
+    # 42j-d #1 carve-out (lead judgment, opt-in): when the service permits it and the base lattice
+    # elected PROTECTION_DEBT (P0 REARM) while KILL_EXIT_REQUIRED (P1 FULL_EXIT) co-fired, re-elect the
+    # KILL flatten — it eliminates the debt in one action, so a REARM-first is a needless delay + churn.
+    # Scoped to PROTECTION_DEBT only (EXCHANGE_DEGRADED keeps winning, cell #4). ``others`` is then every
+    # non-selected fact (== ranked[1:] on the default path), so suppressed telemetry stays complete.
+    if (
+        kill_exit_overrides_protection_debt
+        and selected.situation is Situation.PROTECTION_DEBT
+    ):
+        kill_fact = next(
+            (fact for fact in ranked if fact.situation is Situation.KILL_EXIT_REQUIRED),
+            None,
+        )
+        if kill_fact is not None:
+            selected = kill_fact
     entry = _POLICY[selected.situation]
     priority = entry.priority
     action = entry.action
+    others = [fact for fact in ranked if fact is not selected]
     if conviction_permits_alternate and entry.conviction_action is not None:
         alt = entry.conviction_action
         # Same-priority co-firing floor: the strongest risk reduction any other
@@ -250,14 +282,14 @@ def resolve_manage_action(
         same_priority_floor = min(
             (
                 ACTION_RISK_ORDER[_POLICY[fact.situation].action]
-                for fact in ranked[1:]
+                for fact in others
                 if _POLICY[fact.situation].priority == priority
             ),
             default=None,
         )
         if same_priority_floor is None or ACTION_RISK_ORDER[alt] <= same_priority_floor:
             action = alt
-    suppressed = tuple(sorted((fact.situation for fact in ranked[1:]), key=lambda item: item.value))
+    suppressed = tuple(sorted((fact.situation for fact in others), key=lambda item: item.value))
     identity = "|".join(
         (
             position_id,
