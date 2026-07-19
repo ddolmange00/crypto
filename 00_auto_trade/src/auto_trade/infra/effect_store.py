@@ -968,7 +968,13 @@ class SqliteEffectStore:
             )
         # Durable per-rung consumption key for an 08 ADD (batch-2 S1-2): recorded on the order facts
         # at prepare so the rung's consumption survives independent of the (non-atomic) scenario mark.
-        if planned_add_leg_id is not None and order.action is not OrderAction.ADD:
+        # REQUIRED for an ADD (batch-3 MINOR): a None key would leave the rung's consumption blank, so
+        # a filled ADD would never register in ``filled_add_rung_ids`` -> the SAME rung could re-fire =
+        # a double-ADD hole. An ENTRY (or any non-ADD) must NOT carry a rung key.
+        if order.action is OrderAction.ADD:
+            if planned_add_leg_id is None:
+                raise ValueError("an ADD order requires a planned_add_leg_id (rung consumption key)")
+        elif planned_add_leg_id is not None:
             raise ValueError("planned_add_leg_id is only valid for an ADD order")
         binding_telemetry = BindingTelemetryRecord(
             cell_key=order.cell_key,

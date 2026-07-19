@@ -563,6 +563,150 @@ def _stored_with_leg_id(leg_id, state):
     )
 
 
+# =================== batch-3 — recovery-gate + F6 churn + clean-cancel (grok delta) ===================
+
+
+def test_recovery_rearm_exempt_from_loss_side_gate_and_exit_closes(tmp_path) -> None:
+    # batch-3 MAJOR-1: a RECOVERY re-arm (restoring the recorded stop, enforce_loss_side=False) MUST
+    # arm even when the mark has already passed the stop (LONG mark <= stop) — else a debt recovery
+    # loops forever (REARM elected every tick, never arming). The restored stop then closes normally
+    # via the STANDARD exit sim (single exit path). A NEW tighten would still be gated (next test).
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    after = assembled.effect_store.read_open_protective_positions()[0]
+
+    plan = _hold_plan(after)
+    lease = _lease(assembled)
+    # mark 61500 has ALREADY crossed below the recorded stop 62000 (a self-firing level for a NEW
+    # tighten) — a recovery restores it regardless.
+    armed = pipeline._arm_stop(
+        plan, after, 62000.0, after.open_quantity, 61500.0, lease, _ADD_NOW,
+        enforce_loss_side=False,
+    )
+    assert len(armed) == 2  # recovery arms both funded parents despite mark <= stop
+    pipeline._supersede(after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan, lease, _ADD_NOW, armed)
+    assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
+
+    # The restored stops (at 62000) trigger through the standard exit-lane sim on a crossing candle.
+    assembled.snapshot_registry.publish(_stop_candle("BTCUSDT", low=61000.0))
+    report = ExitExecutionPipeline(
+        effect_store=assembled.effect_store,
+        snapshot_source=assembled.snapshot_registry,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+    ).run_once(_ADD_NOW + timedelta(minutes=3))
+    assert report.position_errors == ()
+    assert report.closed == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_new_tighten_gate_blocks_a_gain_side_stop(tmp_path) -> None:
+    # batch-3 MAJOR-1 (the retained defense): a NEW TIGHTEN (enforce_loss_side=True) to a stop on the
+    # GAIN side of the mark (a self-firing level) arms NOTHING — the defense-in-depth guard is kept
+    # for genuine tightens even though the recovery path is exempt.
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    # stop 66000 is ABOVE the mark 64000 for a LONG (gain side -> would fire immediately).
+    blocked = pipeline._arm_stop(
+        _hold_plan(after), after, 66000.0, after.open_quantity, 64000.0,
+        _lease(assembled), _ADD_NOW, enforce_loss_side=True,
+    )
+    assert blocked == frozenset()
+
+
+def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
+    # batch-3 MAJOR-2: after a TP1 partial reduce on a blended (ENTRY+ADD) position the per-parent
+    # credit distribution legitimately leaves the ADD parent with NO stop (its credit fell to 0), yet
+    # the position is FULLY covered (debt 0). A subsequent rearm-elected situation (guard unavailable
+    # -> EXCHANGE_DEGRADED) must NO-OP (F6 = debt-covered + a valid target STOP), not cancel+rearm
+    # every tick. The old "every funded parent holds a stop at target" F6 would churn forever here.
+    from tests.auto_trade.app.test_manage_execution import _RaisingBracket, _manage_pipeline
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    add_pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, add_pipeline, _add_intent(before)) is True
+
+    # A TP1 partial reduce (mark at the take-profit) — banks a partial + re-arms the residual STOP.
+    # A LATER watermark than the ADD tick so the registry accepts the replace.
+    _publish_mark(assembled, 66700.0, _ADD_NOW + timedelta(seconds=1))
+    tp = add_pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
+    assert tp.position_errors == () and tp.reduced == 1
+    residual = assembled.effect_store.read_open_protective_positions()[0]
+    assert residual.protected_quantity == pytest.approx(residual.open_quantity)  # debt 0 after partial
+
+    # A rearm-elected situation (liquidation guard unavailable -> EXCHANGE_DEGRADED) run TWICE.
+    degraded = _manage_pipeline(assembled, bracket_source=_RaisingBracket())
+    _publish_mark(assembled, 64500.0, _ADD_NOW + timedelta(seconds=2))
+    first = degraded.run_once(_ADD_NOW + timedelta(seconds=2))
+    _publish_mark(assembled, 64500.0, _ADD_NOW + timedelta(seconds=3))
+    second = degraded.run_once(_ADD_NOW + timedelta(seconds=3))
+    # Both ticks are clean no-ops (F6 debt-covered + target STOP present) — no cancel+rearm churn.
+    assert first.position_errors == () and second.position_errors == ()
+    assert first.rearmed == 0 and second.rearmed == 0
+    assert first.held == 1 and second.held == 1
+
+
+def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> None:
+    # batch-3 MINOR: the durable consumption key registers ONLY a genuinely-filled ADD. A prepared but
+    # ZERO-FILL ADD rung is NOT in filled_add_rung_ids (re-available, clean-cancel); once it holds ANY
+    # fill it is permanently consumed (a partial-then-cancelled rung's units are already blended).
+    from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    lease = _lease(assembled)
+    # Drive the 06 gate + 07 prepare/claim for a rung, but DO NOT fill it (0-fill).
+    intent = _add_intent(before)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    decision = pipeline._evaluate_add(intent, before, _ADD_NOW)
+    assert decision is not None and decision.allowed
+    from auto_trade.execute.models import build_add_approved_order
+    from auto_trade.execute.approval import ApprovalContext
+    from auto_trade.infra.effect_store import EffectState
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    order = build_add_approved_order(
+        approval=decision.approval, decision_id=intent.decision_id,
+        scenario_id=intent.scenario_id, cell_key=intent.cell_key,
+        client_order_id=add_coid, quantity=decision.approval.quantity,
+    )
+    assembled.effect_store.prepare(order, decision.reservation, planned_add_leg_id="add-leg-2")
+    ctx = ApprovalContext(
+        now=_ADD_NOW, portfolio_version=order.portfolio_version,
+        reservation_version=order.reservation_version, bracket_version=order.bracket_version,
+        health_version=order.health_version, kill_epoch=order.kill_epoch, kill_entries=False,
+    )
+    assert assembled.effect_store.claim(order, ctx, lease).state is EffectState.CLAIMED
+
+    ident = (before.scenario_id, before.leg_id, before.symbol, before.position_side)
+    # 0-fill so far -> NOT consumed (re-available).
+    assert "add-leg-2" not in assembled.effect_store.filled_add_rung_ids(*ident)
+    # Record a PARTIAL fill -> now durably consumed (permanently).
+    assembled.effect_store.record_execution(
+        ExecutionEvent(
+            event_id=f"partial|{add_coid}",
+            client_order_id=add_coid,
+            exchange_order_id=f"shadow-mng-add:{add_coid}",
+            status=ExecutionStatus.PARTIALLY_FILLED,
+            cumulative_filled_quantity=decision.approval.quantity / 2.0,
+            average_fill_price=_ADD_MARK,
+            source_sequence=1,
+            observed_at=_ADD_NOW,
+            fee_quote=0.0,
+            liquidity_role="taker",
+        ),
+        lease,
+    )
+    assert "add-leg-2" in assembled.effect_store.filled_add_rung_ids(*ident)
+
+
 # ============================ gate 3 — post-ADD exit-lane close (OCO probe) ============================
 
 

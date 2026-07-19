@@ -106,6 +106,7 @@ from auto_trade.manage.intent import (
     ManageIntent,
     ReduceDirective,
     SupersedeScope,
+    TightenDirective,
 )
 from auto_trade.manage.models import Situation
 from auto_trade.manage.payoff import PayoffConfig
@@ -1079,8 +1080,19 @@ class ManageExecutionPipeline:
         reduce_coid = f"mng-reduce:{plan.decision.idempotency_key}"
         outbox = self._effect_store.outbox_state(reduce_coid)
         if outbox is None:
+            # Bound the partial reduce by the CURRENT (blended) open, not the entry projection's own
+            # fill (batch-3): after an 08 ADD the open is entry_qty + add_qty, and a TP1 partial
+            # (fraction * open) can EXCEED entry_qty -> ``build_reduce_order`` would reject it against
+            # the raw entry projection. Sizing the projection to ``open_quantity`` (the same read the
+            # exit lane closes against) admits the blended partial; the claim-time residual bound +
+            # the fill-time reduce accounting still gate the real fill. Byte-identical for an
+            # ENTRY-only position (open_quantity == the entry projection's filled).
+            reduce_projection = replace(
+                position.entry_projection,
+                cumulative_filled_quantity=position.open_quantity,
+            )
             order = build_reduce_order(
-                approval, position.entry_projection, client_order_id=reduce_coid
+                approval, reduce_projection, client_order_id=reduce_coid
             )
             self._effect_store.prepare_management(order)
             claim = self._effect_store.claim(
@@ -1223,35 +1235,51 @@ class ManageExecutionPipeline:
         target_stop = directive.approval.stop_price
         if target_stop is None:
             return _HOLD  # no stop source (a stop-less PROTECT_OR_EXIT would have flattened)
-        # F6 churn suppression + credit-completeness (S1-1): no cancel+rearm churn ONLY when EVERY
-        # funded parent (ENTRY + each filled ADD) already has an active STOP at this exact price. The
-        # price-match alone is insufficient — an ADD whose stop was orphaned (fill->arm crash) has NO
-        # active stop, so the price-only test would wrongly no-op and leave the blended debt stuck
-        # forever. Comparing the parents COVERED-at-target to ALL funded parents forces the re-arm to
-        # run (crediting the orphan) whenever the position is not fully protected at the target.
-        covered_at_target = {
-            leg.parent_projection.client_order_id
-            for leg in position.protective_legs
-            if leg.order_kind is OrderKind.STOP_MARKET
+        # F6 churn suppression (batch-3 MAJOR-2): no cancel+rearm churn when the position is ALREADY
+        # fully covered — the aggregated ENTRY+ADD credit covers the open (debt 0) AND an active STOP
+        # already sits at the target price. The earlier "every funded parent holds a stop at target"
+        # model was WRONG: after a partial reduce the per-parent credit distribution
+        # (min(remaining, parent_fill)) legitimately leaves some funded parent with NO stop (its
+        # credit fell to 0), so that model could never no-op -> a rearm-elected loop
+        # (EXCHANGE_DEGRADED / PROTECTION_DEBT) would cancel+rearm every tick. Debt-covered + a valid
+        # target STOP is the true "nothing to do"; an orphaned-ADD debt (protected < open) still
+        # forces the re-arm (S1-1 recovery), and a moved target still re-arms (no stop at target yet).
+        debt_covered = (
+            position.protected_quantity + _QTY_TOLERANCE >= position.open_quantity
+        )
+        stop_at_target = any(
+            leg.order_kind is OrderKind.STOP_MARKET
             and not leg.projection.terminal
             and leg.stop_price is not None
             and math.isclose(
                 leg.stop_price, target_stop, rel_tol=1e-12, abs_tol=_QTY_TOLERANCE
             )
-        }
-        funded_coids = {
-            projection.client_order_id
-            for projection in self._funded_stop_parents(position)
-        }
-        if funded_coids and funded_coids <= covered_at_target:
+            for leg in position.protective_legs
+        )
+        if debt_covered and stop_at_target:
             logger.info(
                 "manage rearm no_change position=%s stop=%s",
                 position.entry_client_order_id,
                 target_stop,
             )
             return _HOLD
+        # RECOVERY exemption (batch-3 MAJOR-1): a RearmDirective RESTORES the recorded current_stop
+        # (intent.py ``_assemble_rearm`` ``effective = current`` — NO loss-side check by contract), so
+        # it must NOT be blocked by the loss-side gate. If the mark has already passed the recorded
+        # stop (LONG mark <= stop, unfilled), blocking the restoration would leave the debt stuck and
+        # REARM elected every tick; instead the restored STOP is triggered by the next exit tick's
+        # standard sim (single exit path preserved). Only a genuine TIGHTEN (a NEW tighter level, its
+        # own loss-side already validated by build_tighten_directive) keeps the defense-in-depth gate.
+        enforce_loss_side = isinstance(directive, TightenDirective)
         rearm_coids = self._arm_stop(
-            plan, position, target_stop, position.open_quantity, mark, lease, now
+            plan,
+            position,
+            target_stop,
+            position.open_quantity,
+            mark,
+            lease,
+            now,
+            enforce_loss_side=enforce_loss_side,
         )
         if not rearm_coids:
             return _HOLD
@@ -1273,7 +1301,12 @@ class ManageExecutionPipeline:
         stop_price = self._stop_price(position)
         if residual <= 0 or stop_price is None:
             return frozenset()
-        return self._arm_stop(plan, position, stop_price, residual, mark, lease, now)
+        # The residual re-arm RESTORES the recorded protective stop for the post-reduce open — a
+        # restoration, not a new tighten — so it is EXEMPT from the loss-side gate (batch-3 MAJOR-1);
+        # the exit lane triggers it normally if the mark has already passed it.
+        return self._arm_stop(
+            plan, position, stop_price, residual, mark, lease, now, enforce_loss_side=False
+        )
 
     def _funded_stop_parents(self, position: OpenProtectedPosition):
         """EVERY funded parent (ENTRY + each filled ADD) of this position — the DURABLE set (S1-1).
@@ -1305,6 +1338,8 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        enforce_loss_side: bool = True,
     ) -> frozenset[str]:
         """Re-arm protective STOP(s) totaling ``quantity`` at ``stop_price``, parent-aware.
 
@@ -1315,25 +1350,30 @@ class ManageExecutionPipeline:
         An ENTRY-only position re-arms exactly ONE stop crediting the whole quantity (byte-identical
         protection). Returns the set of new STOP client_order_ids (to exclude from the supersede).
 
-        DEFENSE-IN-DEPTH loss-side gate (batch-2 S2): the target must sit on the LOSS side of the
-        MARK (a stop that has crossed to the gain side would fire immediately). The directive
-        assemblers already enforce this against the frame mark, so this is a redundant guard against a
-        mis-supplied target reaching the durable-store arm (which skips the stale fill-based check) —
-        it fails CLOSED (arms nothing) rather than place a self-firing "protective" stop.
+        DEFENSE-IN-DEPTH loss-side gate (batch-2 S2, ``enforce_loss_side``): for a NEW TIGHTEN the
+        target must sit on the LOSS side of the MARK (a stop crossed to the gain side would fire
+        immediately). ``build_tighten_directive`` already validated this against the frame mark, so
+        this is a redundant guard against a mis-supplied target reaching the durable-store arm (which
+        skips the stale fill-based check). It is SKIPPED for a RECOVERY / restoration re-arm
+        (``enforce_loss_side=False`` — batch-3 MAJOR-1): re-arming the recorded current_stop is a
+        contractual restoration (intent.py ``_assemble_rearm``, no loss-side check), and if the mark
+        has already passed it the next exit tick triggers it through the standard sim — blocking it
+        would strand a permanent PROTECTION_DEBT / REARM loop.
         """
         if stop_price is None or quantity <= 0:
             return frozenset()
-        loss_side = (
-            stop_price < mark
-            if position.position_side is Side.LONG
-            else stop_price > mark
-        )
-        if not (math.isfinite(mark) and mark > 0 and loss_side):
-            logger.info(
-                "manage rearm skipped (stop not loss-side of mark) position=%s stop=%s mark=%s",
-                position.entry_client_order_id, stop_price, mark,
+        if enforce_loss_side:
+            loss_side = (
+                stop_price < mark
+                if position.position_side is Side.LONG
+                else stop_price > mark
             )
-            return frozenset()
+            if not (math.isfinite(mark) and mark > 0 and loss_side):
+                logger.info(
+                    "manage tighten skipped (stop not loss-side of mark) position=%s stop=%s mark=%s",
+                    position.entry_client_order_id, stop_price, mark,
+                )
+                return frozenset()
         remaining = quantity
         armed: set[str] = set()
         for parent_projection in self._funded_stop_parents(position):
