@@ -16,9 +16,9 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🟡 진행 중 — Phase 1 이론적 완성** |
-| 현재 작업 | **42i-d — soft fact 1차 4종 + REGIME_TRANSITION** |
-| 최신 완료 증거 | 42i-c, `3379de9`, `1740 passed` |
-| 아직 완료 아님 | 42i-d~h, 42j, 수익 게이트, Dashboard, Telegram, cutover |
+| 현재 작업 | **42i-f — ADD 계획 조립(구현 중)** |
+| 최신 완료 증거 | 42i-e, `a30e00f`, `1809 passed` |
+| 아직 완료 아님 | 42i-f~h, 42j, 수익 게이트, cutover |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
 ✅는 코드·테스트·실제 composition 또는 저장된 session evidence가 있을 때만 표시한다.
@@ -28,6 +28,10 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 대표님 지시·의도 | 상태 | 확인 결과 | 상세·증거 |
 |---|---:|---|---|
 | V3를 00~10 단일 구조로 처음부터 재구축 | 🟡 | 전 층 설계와 기본 폐회로는 완료. 08 manage 심화와 learning 귀인 잔여 | [V3 PLAN 작업 순서](PLAN.md#2-작업-순서-마스터-로드맵--현-위치--cutover) · [현재 스냅샷](PLAN.md#6-현재-스냅샷-2026-07-19-갱신--상세--2-슬라이스-진행-현황-표) |
+| (07-19) 미커밋 작업 정리·커밋 + 워크트리 정리 | ✅ | V2 4일치 56파일 회귀 6건 근본수정 후 주제별 4커밋(`aca22a2`·`6fee37b`·`1ab1d03`·`10e9915`) + grok S1 봉합(`ccbb83f`) · 워크트리 3개 백업 후 제거·고아 테스트 삭제 | [42i-d 세션 결과 선행 작업 절](../pipeline/results/session_20260719_slice42id_soft_facts.md) |
+| (07-19) 대시보드 제대로 싹 업그레이드 | 🟡 | S1 표시결함 5종+S2 거울 1차(도면 생애·조기컷 표면화) 완료 `693d312`. 잔여=S3 도리 정합·B3~B6(성과 티어시트 등은 V3 정산 스키마 확정 후) | [백로그 SSOT](../ops/dashboard.md) |
+| (07-19) 텔레그램 알림 손보기 | 🟡 | S4 신뢰성 근본(전송 SSOT·429/4096 가드·dead 3종 판정) 완료 `725af6e`. S5 내용 풍부화(R-multiple·일일 결산) 구현 중 | 커밋 `725af6e` |
+| (07-19) V2→V3 전면 교체까지 | ⬜ | 선행 게이트 순서 준수: 42i-f~h·42j → Phase 1 완료 게이트 → paper-shadow 수익 게이트 → 🔒 승인 후 cutover(아래 실행 순서 8~10) | [전체 승격 순서](../PHASE.md#3-전체-승격-순서) |
 | 전체 설계 승인 후 구현 착수 | ✅ | Stage 0 설계 완료와 대표님 착수 승인 기록 확인 | [Stage 0~2](PLAN.md#stage-0--전-11층-설계조사-완성--완료-2026-07-17-증거--pipelineresultssession_20260717_stage0_design_completemd) |
 | V3 코드는 `00_auto_trade`, V2는 cutover 전 무손상 보존 | ✅ | V3 생산·테스트 경로 분리, V2 삭제 금지 유지 | [PHASE 문서 경계](../PHASE.md#2-문서-권위와-읽는-순서) · [V3 PLAN 상단](PLAN.md) |
 | mainnet 공개데이터 + 내부 paper-shadow, 외부 주문·서명·testnet adapter 0 | ✅ | X9/X10과 architecture/safety 검증 완료. mainnet 주문 경로 추가 없음 | [최종 목표 구조확정 4](PLAN.md#1-무엇을-만드는가-북극성--돈을-번다) · [슬라이스 37~40](PLAN.md#stage-2--구현-bot-off--순서-중요----대표님-착수-승인-2026-07-17) |
@@ -53,7 +57,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 1 | 42i-c conviction 4그룹 생산자 + 실제 LevelBook | ✅ | [`3379de9` 결과](../pipeline/results/session_20260719_slice42ic_conviction_producers.md) |
 | 2 | 42i-d soft facts + REGIME_TRANSITION | ✅ | [`13b4798` 결과](../pipeline/results/session_20260719_slice42id_soft_facts.md) — 1781 passed·3채널 S0=0 |
 | 3 | 42i-e disqualifier evaluator (조기컷 arming·귀인=M9 이관) | ✅ | [`a30e00f` 결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md) — 1809 passed·전 채널 S0=0 |
-| 4 | 42i-f ADD 계획 조립 | ⬜ | [MF4](08_manage/plan.md#mf4--2차진입-조건부-분할-마틴게일-아님--feedback-코드화) |
+| 4 | 42i-f ADD 계획 조립 | 🟡 | [MF4](08_manage/plan.md#mf4--2차진입-조건부-분할-마틴게일-아님--feedback-코드화) — 지형 조사 완료·lead 판정 4건 확정(원-R 분모 고정·ADD identity·05/08 경계·#20=M6)·구현 중 |
 | 5 | 42i-g ADD 06/07 실행 경로 | ⬜ | [MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
 | 6 | 42i-h 관리 정책 최종 판정 | ⬜ | [08 manage plan](08_manage/plan.md) |
 | 7 | 42j MF6 상황·액션 충돌 매트릭스 | ⬜ | [MF6](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
