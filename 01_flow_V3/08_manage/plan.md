@@ -174,8 +174,15 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   soft-band로(42e trail buffer·scale-out·42c EXIT_OR_REDUCE 완화 실작동). forward-tuning 다이얼
   (log_scale·half_life·quality_floor·contrarian 부호)=09 IC 튜닝 대상 명기. d ✅(soft fact 5종 +
   REGIME_TRANSITION 라이브 점화 — birth_regime=entry_facts.regime JOIN·3채널 검수 봉합 8건,
-  `13b4798`, [결과](../../pipeline/results/session_20260719_slice42id_soft_facts.md)). 잔여 =
-  e(disqualifier evaluator — 만료 시나리오 manage join 갭 봉합 포함)·f(ADD 전제 — blended R 분모
+  `13b4798`, [결과](../../pipeline/results/session_20260719_slice42id_soft_facts.md)). e ✅
+  (THESIS_DISQUALIFIER P1 registry — 평가 5라벨(regime2+positioning3, 임계=무기 진입게이트 여집합)
+  + unevaluable 26 정직 이관(cost 4종=TP1 razor-밴드 winner 선점 실증으로 이관, 후속 전제=
+  terminal/no-runner 신호 재수화) + 만료 시나리오 manage join 갭 봉합(include_scenario_ids,
+  reap SSOT 재사용) + grok S1 3건 봉합(birth 기권 대칭·TRANSITION 기권·히스테리시스+dwell),
+  `a30e00f`, [결과](../../pipeline/results/session_20260719_slice42ie_disqualifiers.md)).
+  **e 후속(M9/후속 슬라이스 배정)**: ①paper-tiger 가시성 — unevaluable-only 무기의 skip 흔적
+  저널화 ②구조/기하 라벨 앵커 재수화(unevaluable 26 해소 전제) ③positioning 임계↔manifest
+  드리프트-락(§3-J). 잔여 = f(ADD 전제 — blended R 분모
   판정 포함)·g(ADD 실행)·h(kill_exit 축·REVERSAL/ADVERSE detector — 정책 판단 동반)
 - [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
 - [ ] M10 property/stress

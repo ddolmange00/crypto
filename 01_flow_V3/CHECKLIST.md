@@ -52,7 +52,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 |---:|---|---:|---|
 | 1 | 42i-c conviction 4그룹 생산자 + 실제 LevelBook | ✅ | [`3379de9` 결과](../pipeline/results/session_20260719_slice42ic_conviction_producers.md) |
 | 2 | 42i-d soft facts + REGIME_TRANSITION | ✅ | [`13b4798` 결과](../pipeline/results/session_20260719_slice42id_soft_facts.md) — 1781 passed·3채널 S0=0 |
-| 3 | 42i-e disqualifier/조기컷 귀인 | ⬜ | [MF3](08_manage/plan.md#mf3--payoff-계산기-winner-크게--loser-빨리) |
+| 3 | 42i-e disqualifier evaluator (조기컷 arming·귀인=M9 이관) | ✅ | [`a30e00f` 결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md) — 1809 passed·전 채널 S0=0 |
 | 4 | 42i-f ADD 계획 조립 | ⬜ | [MF4](08_manage/plan.md#mf4--2차진입-조건부-분할-마틴게일-아님--feedback-코드화) |
 | 5 | 42i-g ADD 06/07 실행 경로 | ⬜ | [MF5](08_manage/plan.md#mf5--0607-라우팅-신설-구조확정-2-착지--현재-섬) |
 | 6 | 42i-h 관리 정책 최종 판정 | ⬜ | [08 manage plan](08_manage/plan.md) |

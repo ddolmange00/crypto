@@ -17,7 +17,7 @@ tags: [crypto, phase, roadmap, ssot]
 | Field | Value |
 |---|---|
 | Active Phase | Phase 1 — V3 이론적 완성 |
-| Immediate next task | `01_flow_V3/PLAN.md` 슬라이스 42i-d — soft fact 1차 4종 + REGIME_TRANSITION |
+| Immediate next task | `01_flow_V3/PLAN.md` 슬라이스 42i-f — ADD 계획 조립 (42i-d/e ✅) |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 기존 runtime 보존 중 · V3 전환은 Phase 5까지 잠금 |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
