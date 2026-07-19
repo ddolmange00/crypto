@@ -75,6 +75,51 @@ def test_full_close_alert_profit_green():
     assert "🟢" in msg and "+2.00%" in msg and "TP2 도달" in msg
 
 
+def test_close_alert_renders_r_multiple_and_peak_giveback():
+    # S5(2026-07-19): closed 알림에 R-multiple(실현손익 병기) + MFE peak/되돌림 관리사실.
+    from trade.manage.position_monitor import PositionUpdate
+    notifier = TelegramNotifier(Settings().validate())
+    msg = notifier._format_position_update(PositionUpdate(
+        symbol="BTCUSDT", side="LONG", update_type="closed",
+        old_sl=61000, new_sl=61000, old_tp1=None, new_tp1=None, old_tp2=None, new_tp2=None,
+        entry_price=60000, current_price=61200, unrealized_pnl_pct=2.0, hold_minutes=30,
+        reason_title="청산 (TRAILING_SL_HIT)", reason_details=[],
+        r_multiple=1.2, peak_r=2.1))
+    assert "+2.00%" in msg
+    assert "+1.20R" in msg                     # 실현손익 라인에 R 병기
+    assert "최대 도달" in msg and "+2.10R" in msg  # MFE peak
+    assert "되돌림 0.90R" in msg                # peak(2.1) − 실현(1.2)
+
+
+def test_close_alert_omits_r_when_none_and_no_peak_line_when_nonpositive():
+    # r_multiple None(산출불가) → % 만, peak_r ≤ 0 → peak 줄 생략 (display fail-safe, byte-identical).
+    from trade.manage.position_monitor import PositionUpdate
+    notifier = TelegramNotifier(Settings().validate())
+    msg = notifier._format_position_update(PositionUpdate(
+        symbol="BTCUSDT", side="LONG", update_type="closed",
+        old_sl=59000, new_sl=59000, old_tp1=None, new_tp1=None, old_tp2=None, new_tp2=None,
+        entry_price=60000, current_price=59000, unrealized_pnl_pct=-1.67, hold_minutes=42,
+        reason_title="청산 (HARD_SL_HIT)", reason_details=[],
+        r_multiple=None, peak_r=-0.3))
+    assert "-1.67%" in msg
+    assert "R)" not in msg          # R 병기 없음
+    assert "최대 도달" not in msg    # 비양수 peak → peak 줄 생략
+
+
+def test_close_alert_peak_without_giveback_when_realized_at_peak():
+    # peak ≈ 실현(되돌림 <0.05R) → 되돌림 문구 생략, peak 줄만.
+    from trade.manage.position_monitor import PositionUpdate
+    notifier = TelegramNotifier(Settings().validate())
+    msg = notifier._format_position_update(PositionUpdate(
+        symbol="ETHUSDT", side="SHORT", update_type="closed",
+        old_sl=None, new_sl=None, old_tp1=None, new_tp1=None, old_tp2=None, new_tp2=None,
+        entry_price=3000, current_price=2940, unrealized_pnl_pct=2.0, hold_minutes=15,
+        reason_title="청산 (TP2_HIT)", reason_details=[],
+        r_multiple=2.0, peak_r=2.02))
+    assert "최대 도달" in msg and "+2.02R" in msg
+    assert "되돌림" not in msg
+
+
 def test_telegram_notifier_skips_without_credentials():
     settings = Settings().validate()
     notifier = TelegramNotifier(settings)

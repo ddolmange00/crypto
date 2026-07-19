@@ -82,6 +82,42 @@ def test_pnl_summary_fail_soft_returns_empty(monkeypatch):
     assert out == ""
 
 
+def test_daily_digest_summarizes_closed_cohort(monkeypatch):
+    # S5(2026-07-19): 일일 결산 — target_date 청산 코호트(승/패/net R/P&L) 요약.
+    trades = [_opener("o1", pair_id="c1"), _closer("c1", "o1")]
+    broker = SimpleNamespace(positions={"ETHUSDT": _open_position()}, cash_balance=5000.0)
+    monkeypatch.setattr("trade.risk.kill_switch.is_kill_active", lambda: False, raising=False)
+
+    out = bot._build_daily_digest(broker, _TL(trades), today_kst())
+
+    assert "일일 결산" in out and today_kst() in out
+    # 1건 청산, win(110>100), net R 표본 존재
+    assert "청산 완료: <b>1건</b>" in out and "승 1" in out and "패 0" in out
+    assert "실현 P&L" in out and "+20.00 USDT" in out
+    assert "합계 net R" in out
+    assert "활성 포지션: 1개" in out
+    assert "킬스위치" in out and "OFF" in out
+
+
+def test_daily_digest_no_trades_message(monkeypatch):
+    broker = SimpleNamespace(positions={}, cash_balance=5000.0)
+    monkeypatch.setattr("trade.risk.kill_switch.is_kill_active", lambda: False, raising=False)
+
+    out = bot._build_daily_digest(broker, _TL([]), today_kst())
+
+    assert "체결·청산된 매매가 없습니다." in out
+    assert "활성 포지션: 0개" in out
+
+
+def test_daily_digest_fail_soft_returns_empty():
+    class _Boom:
+        def get_trades(self, symbol=None):
+            raise RuntimeError("boom")
+
+    out = bot._build_daily_digest(SimpleNamespace(positions={}), _Boom(), today_kst())
+    assert out == ""
+
+
 def test_status_message_includes_pnl_block(monkeypatch):
     trades = [_opener("o1", pair_id="c1"), _closer("c1", "o1")]
     monkeypatch.setattr(bot._state, "broker",

@@ -73,6 +73,89 @@ def _build_pnl_summary(broker, trade_logger) -> str:
         return ""
 
 
+def _build_daily_digest(broker, trade_logger, target_date: str) -> str:
+    """S5(2026-07-19): 일일 결산 다이제스트 — target_date(KST YYYY-MM-DD) 청산 코호트 요약.
+
+    _build_pnl_summary 와 동일 SSOT(reconstruct_positions→clean_stats, active venue). 집계는
+    clean_stats 에 위임(신규 집계 로직 없음) — 여기선 표시 포맷만. cohort 성과 = net R(reconstructor).
+    당일 체결 수·승/패/승률·합계 net R·실현 P&L·활성 포지션 수·거래소 직접청산·킬스위치 상태.
+    fail-soft: 실패 시 "" 반환(발송 skip — 봇 무중단). broker None 이면 활성 포지션 0 으로 표기.
+    """
+    try:
+        from trade.learn.position_reconstructor import (
+            clean_stats, reconstruct_positions,
+        )
+        from trade.learn.ledger_venue import resolve_active_venue
+        from trade.risk.kill_switch import is_kill_active, format_kill_status
+
+        st = None
+        n_ext = 0
+        if trade_logger is not None:
+            trades = trade_logger.get_trades()
+            # active venue 만(paper 활성 시 과거 binance_virtual 제외) — _build_pnl_summary 동일 SSOT.
+            positions = reconstruct_positions(trades, venue=resolve_active_venue()).positions
+            # close_ts[:10] = KST 날짜(ISO8601 KST). target_date 와 동일 기준.
+            day_closed = [
+                p for p in positions
+                if str(getattr(p, "close_ts", "") or "")[:10] == target_date
+            ]
+            if day_closed:
+                st = clean_stats(day_closed)
+                # 거래소 직접청산(외부/native 추정 청산) 건수 — 기존 CleanPosition 필드 재사용.
+                n_ext = sum(
+                    1 for p in day_closed
+                    if getattr(p, "external_close_estimate", False)
+                )
+
+        n_active = len(broker.positions) if broker is not None else 0
+
+        kill_active = is_kill_active()
+        kill_line = (
+            f"🚨 킬스위치: <b>ON</b> — {html.escape(format_kill_status(short=True) or '')}"
+            if kill_active else "✅ 킬스위치: <b>OFF</b>"
+        )
+
+        title = f"🌙 <b>일일 결산 — {html.escape(target_date)} (KST)</b>"
+        if not st or int(st.get("n_closed", 0) or 0) == 0:
+            return "\n".join([
+                title, "",
+                "체결·청산된 매매가 없습니다.",
+                f"📦 활성 포지션: {n_active}개",
+                kill_line,
+            ])
+
+        n_closed = int(st.get("n_closed", 0) or 0)
+        n_wins = int(st.get("n_wins", 0) or 0)
+        n_losses = int(st.get("n_losses", 0) or 0)
+        win_rate = float(st.get("win_rate", 0.0) or 0.0)
+        net_pnl = float(st.get("total_net_pnl", 0.0) or 0.0)
+        avg_net_r = st.get("avg_net_r", None)
+        n_net_r = int(st.get("n_net_r", 0) or 0)
+        _pe = "📈" if net_pnl >= 0 else "📉"
+
+        lines = [
+            title, "",
+            f"📊 청산 완료: <b>{n_closed}건</b> "
+            f"(승 {n_wins} · 패 {n_losses}, 승률 {win_rate:.1f}%)",
+            f"  {_pe} 실현 P&L: <b>{net_pnl:+,.2f} USDT</b>",
+        ]
+        # 합계 net R = 평균 net R × 표본수 (clean_stats 출력 재사용 — 신규 합산 아님).
+        if isinstance(avg_net_r, (int, float)) and n_net_r > 0:
+            total_net_r = avg_net_r * n_net_r
+            lines.append(
+                f"  📐 합계 net R: <b>{total_net_r:+.2f}R</b> "
+                f"(평균 {avg_net_r:+.2f}R · 표본 {n_net_r})"
+            )
+        lines.append(f"📦 활성 포지션: {n_active}개")
+        if n_ext > 0:
+            lines.append(f"⚠️ 거래소 직접청산: {n_ext}건")
+        lines.append(kill_line)
+        return "\n".join(lines)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("daily digest build failed: %s", exc)
+        return ""
+
+
 def _build_status_message() -> str:
     with _state_lock:
         broker = _state.broker

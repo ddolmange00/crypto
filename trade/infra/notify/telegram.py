@@ -497,13 +497,26 @@ class TelegramNotifier:
             emoji = "🟢" if pnl >= 0 else "🔴"
             # Codex S3(0-D): 외부/native 청산은 추정 청산가 기반 → '실현(추정)' 으로 정직 표기.
             _realized_label = "실현(추정)" if getattr(update, "pnl_is_estimate", False) else "실현"
+            # S5: R-multiple(execution_r) 을 실현손익 라인에 병기 — 봇의 실제 성과 좌표(대시보드 R 과
+            # 동일 execution_r). None(산출불가/legacy) 이면 % 만 표기(byte-identical fail-safe).
+            _r_mult = getattr(update, "r_multiple", None)
+            _r_suffix = f" (<b>{_r_mult:+.2f}R</b>)" if isinstance(_r_mult, (int, float)) else ""
             lines = [
                 f"{emoji} <b>포지션 청산 — {sym} {side}</b>",
                 "",
                 f"🔚 {html.escape(update.reason_title)}",
                 f"   진입 {_price(update.entry_price)} → 청산 <b>{_price(cur)}</b>",
-                f"   <b>{_realized_label} {pnl:+.2f}%</b>  · 보유 {hold}분",
+                f"   <b>{_realized_label} {pnl:+.2f}%</b>{_r_suffix}  · 보유 {hold}분",
             ]
+            # S5: MFE peak(관리층이 추적한 최대 도달 R) + 되돌림(giveback) 관리사실. peak_r 이 유효
+            # 양수일 때만 표기 — 얼마나 먹을 수 있었나 vs 실제 실현(관리 품질 가시화, 대시보드 거울).
+            _peak_r = getattr(update, "peak_r", None)
+            if isinstance(_peak_r, (int, float)) and _peak_r > 0:
+                _peak_line = f"   📈 최대 도달 <b>{_peak_r:+.2f}R</b>"
+                # peak 대비 되돌림 = peak − 실현(동일 execution_r 좌표). 유의미(≥0.05R)할 때만 병기.
+                if isinstance(_r_mult, (int, float)) and (_peak_r - _r_mult) >= 0.05:
+                    _peak_line += f" (되돌림 {_peak_r - _r_mult:.2f}R)"
+                lines.append(_peak_line)
             if update.reason_details:
                 lines.append("")
                 for d in update.reason_details:

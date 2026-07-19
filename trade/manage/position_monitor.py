@@ -329,6 +329,13 @@ class PositionUpdate:
     # (mark→SL→entry 폴백) 기반이라 실현손익도 추정치다. True 면 렌더가 '실현(추정)' 으로 정직
     # 표기(0-D). _close_full(실 fill) 등 기존 경로는 default False → 헤드라인 byte-identical 유지.
     pnl_is_estimate: bool = False
+    # S5(2026-07-19): closed 알림 R-multiple·관리 사실 풍부화 (표시 전용 페이로드 — 판정 무접촉).
+    # r_multiple = 청산 시점 execution_r(compute_r_multiple, 초기 SL 기준 gross) 재사용, 신규 계산 아님.
+    # peak_r = position.max_favorable_r(관리층이 이미 추적하는 MFE peak, 동일 execution_r 좌표) 재사용.
+    # 둘 다 None(산출불가/legacy 미추적)이면 렌더가 해당 줄을 생략(display fail-safe). 기존 update_type
+    # (tp1_hit 등)은 미전달 → default None → byte-identical.
+    r_multiple: Optional[float] = None
+    peak_r: Optional[float] = None
 
 
 class PositionMonitor:
@@ -2178,6 +2185,12 @@ class PositionMonitor:
                                 if _entry > 0 else 0.0)
                     _hold = (int((time.time() - position.opened_at.timestamp()) / 60)
                              if getattr(position, "opened_at", None) is not None else 0)
+                    # S5: 청산 시점 R-multiple(execution_r) + MFE peak 관리사실 첨부(표시 전용).
+                    # compute_r_multiple = execution_r(초기 SL 기준 gross) — max_favorable_r 와 동일
+                    # 좌표라 되돌림(giveback) 산술이 정합. 실 fill 가(_fill_px) 기준. 산출불가=None(렌더 생략).
+                    from trade.manage.breakeven_r import compute_r_multiple as _s5_crm
+                    _r_mult = _s5_crm(position, _fill_px)
+                    _peak_r = getattr(position, "max_favorable_r", None)
                     self._notifier.send_position_update(PositionUpdate(
                         symbol=symbol, side="LONG" if _is_long else "SHORT", update_type="closed",
                         old_sl=position.stop_loss, new_sl=position.stop_loss,
@@ -2186,6 +2199,7 @@ class PositionMonitor:
                         entry_price=_entry, current_price=_fill_px,
                         unrealized_pnl_pct=_pnl_pct, hold_minutes=_hold,
                         reason_title=f"청산 ({exit_reason})", reason_details=[],
+                        r_multiple=_r_mult, peak_r=_peak_r,
                     ))
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("send_position_update(closed) failed: %s", exc)
@@ -2226,6 +2240,10 @@ class PositionMonitor:
                 int((time.time() - opened_at.timestamp()) / 60)
                 if opened_at is not None else 0
             )
+            # S5: 추정 청산가(exit_px) 기준 R-multiple + MFE peak 첨부(표시 전용, 추정치 라벨 유지).
+            from trade.manage.breakeven_r import compute_r_multiple as _s5_crm
+            _r_mult = _s5_crm(position, exit_px)
+            _peak_r = getattr(position, "max_favorable_r", None)
             self._notifier.send_position_update(PositionUpdate(
                 symbol=symbol, side="LONG" if is_long else "SHORT", update_type="closed",
                 old_sl=sl, new_sl=sl,
@@ -2235,6 +2253,7 @@ class PositionMonitor:
                 new_tp2=getattr(position, "take_profit_2", None),
                 entry_price=entry, current_price=exit_px,
                 unrealized_pnl_pct=pnl_pct, hold_minutes=hold,
+                r_multiple=_r_mult, peak_r=_peak_r,
                 reason_title="청산 (거래소 직접청산)",
                 reason_details=[
                     "봇 청산경로(_close_full) 미경유 — 거래소 native STOP(disaster_stop)/"

@@ -1921,15 +1921,55 @@ def _safety_monitor_loop(
         except Exception:  # noqa: BLE001
             pass
 
+def _daily_digest_due(now_utc: datetime, last_sent_date) -> bool:
+    """S5(2026-07-19): 일일 결산 다이제스트 발송 게이트.
+
+    기본 15:05 UTC = 00:05 KST — 자정 KST 직후이며 data rollup(00:00 KST 일경계 tick)이 이미
+    지난 시점이라 충돌 없음. env: CRYPTO_DAILY_DIGEST_ENABLED(기본 ON)·CRYPTO_DAILY_DIGEST_UTC_HOUR·
+    CRYPTO_DAILY_DIGEST_UTC_MINUTE. dedup=last_sent_date(UTC date, 1일 1회).
+    """
+    if os.getenv("CRYPTO_DAILY_DIGEST_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        hour = int(os.getenv("CRYPTO_DAILY_DIGEST_UTC_HOUR", "15"))
+        minute = int(os.getenv("CRYPTO_DAILY_DIGEST_UTC_MINUTE", "5"))
+    except (TypeError, ValueError):
+        hour, minute = 15, 5
+    return now_utc.hour == hour and now_utc.minute == minute and now_utc.date() != last_sent_date
+
+
 def _morning_bias_loop(bot_ref_getter) -> None:
     """매일 MORNING_BIAS_UTC_HOUR:MORNING_BIAS_UTC_MINUTE UTC에 일일 바이어스 레포트 발송.
-    기본: 13:30 UTC (22:30 KST). 환경변수로 조정 가능."""
+    기본: 13:30 UTC (22:30 KST). 환경변수로 조정 가능.
+
+    S5: 동일 스레드에서 일일 결산 다이제스트(자정 KST 직후, 어제 청산 코호트)도 발송한다 —
+    신규 스레드 미기동(기존 일일 스케줄러 루프에 시각 게이트만 추가). dedup 은 bias 와 독립.
+    """
     _bias_hour = int(os.getenv("MORNING_BIAS_UTC_HOUR", "13"))
     _bias_minute = int(os.getenv("MORNING_BIAS_UTC_MINUTE", "30"))
     last_sent_date = None
+    last_digest_date = None
     while True:
         time.sleep(60)
         now = datetime.now(timezone.utc)
+        # S5: 일일 결산 다이제스트 — 어제(KST) 청산 코호트 요약. fail-soft(발송 실패=봇 무중단).
+        if _daily_digest_due(now, last_digest_date):
+            try:
+                from bot_app.status import _build_daily_digest
+                from trade.infra.common.time_utils import now_kst
+                from datetime import timedelta as _td
+                _target = (now_kst().date() - _td(days=1)).isoformat()
+                with _state_lock:
+                    _dbot = _state.bot
+                    _dbroker = _state.broker
+                    _dtl = _state.trade_logger
+                _digest = _build_daily_digest(_dbroker, _dtl, _target)
+                if _dbot and _digest:
+                    _dbot.send(_digest)
+                    last_digest_date = now.date()
+                    logger.info("Daily digest sent (date=%s)", _target)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Daily digest loop error: %s", exc)
         if now.hour == _bias_hour and now.minute == _bias_minute and now.date() != last_sent_date:
             try:
                 from trade.observe.analysis.daily_bias_report import generate_daily_bias

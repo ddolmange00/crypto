@@ -101,6 +101,28 @@ def test_no_circular_and_closure_complete():
     assert undef == set(), f"미해결 global: {sorted(undef)}"
 
 
+def test_daily_digest_due_gate(monkeypatch):
+    """S5: 일일 결산 게이트 — 지정 UTC 시각·1일1회 dedup·env 비활성 준수."""
+    import datetime as _dt
+    import bot_app.loops as bot_loops
+
+    monkeypatch.delenv("CRYPTO_DAILY_DIGEST_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_DAILY_DIGEST_UTC_HOUR", raising=False)
+    monkeypatch.delenv("CRYPTO_DAILY_DIGEST_UTC_MINUTE", raising=False)
+
+    at_time = _dt.datetime(2026, 7, 19, 15, 5, tzinfo=_dt.timezone.utc)  # 00:05 KST
+    off_time = _dt.datetime(2026, 7, 19, 15, 6, tzinfo=_dt.timezone.utc)
+
+    # 기본 15:05 UTC 에 발송, 다른 분엔 미발송
+    assert bot_loops._daily_digest_due(at_time, None) is True
+    assert bot_loops._daily_digest_due(off_time, None) is False
+    # 같은 날 이미 발송했으면(dedup) 미발송
+    assert bot_loops._daily_digest_due(at_time, at_time.date()) is False
+    # env 비활성이면 미발송
+    monkeypatch.setenv("CRYPTO_DAILY_DIGEST_ENABLED", "0")
+    assert bot_loops._daily_digest_due(at_time, None) is False
+
+
 def test_ws_scalp_joins_single_path_via_build_entry_decision():
     """W1(2026-06-21): WS-scalp 가 dead-end 대신 build_entry_decision(단일경로 enqueue)로 합류."""
     import inspect
