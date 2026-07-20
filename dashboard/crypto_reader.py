@@ -1,12 +1,29 @@
-"""Reads the crypto bot's exported ``crypto_dashboard.v2`` snapshot -- read-only.
+"""Read-only reader for the crypto dashboard's data sources.
 
-This is the crypto bot's OWN dashboard (it produces the snapshot in-repo via
-``trade.infra.ops.crypto_dashboard_state``). This reader merely reads that single
-self-describing JSON (``crypto_dashboard.v2``) and never touches order/matching/bot logic.
-Decoupled by a versioned contract; this reader hardcodes no data.
+**Source layout (2026-07-21 — post-V2-cutover reality).** There are two planes:
+
+1. **V3 durable stores (live, primary).** ``data/auto_trade_runtime/*.sqlite3``, opened
+   ``mode=ro`` and quoted verbatim — no re-judgment, no ``auto_trade`` import:
+
+   * ``runtime.sqlite3``     — effect store: shadow account/fills/positions, ``authority_versions``
+     (kill authority), ``binding_telemetry`` (entry-gate decisions).
+   * ``learning.sqlite3``    — manage-decision journal (``manage_decisions``).
+   * ``observations.sqlite3``— ``flow_observations`` (OI / mark / taker ratio / funding).
+   * ``calibration.sqlite3`` — cell graduation ledger.
+
+2. **V2 export (dead).** ``crypto_dashboard.v2`` (``data/crypto_dashboard.json``) was produced by
+   ``trade.infra.ops.crypto_dashboard_state``, which the 2026-07-20 V2 purge deleted. The file is
+   gone permanently, so ``state()`` now *always* returns the offline snapshot. Panels still bound
+   to it must say so out loud (see ``_DEAD_SOURCE_NOTE``) rather than render a plausible blank.
+
+**Safety invariant.** An unreadable source means "unknown", never "fine". ``_offline_system()``
+used to hardcode ``kill_switch_active=False``, which painted a green "kill off" header while the
+live authority sat at ``kill_entries=1`` — the exact failure this module now forbids. Safety-
+bearing fields fall back to ``None`` (미확인) and the UI must render that as an alert, not an OK.
 
 Absent / corrupt / wrong-schema -> an honest offline state (never raises, never fabricates).
-Path comes from the caller (env ``CRYPTO_DASHBOARD_STATE``); this file hardcodes nothing.
+V2 path comes from the caller (env ``CRYPTO_DASHBOARD_STATE``); V3 paths follow the runtime's own
+``<data_dir>/<name>.sqlite3`` rule with per-DB env overrides for tests.
 """
 from __future__ import annotations
 
@@ -26,6 +43,14 @@ _MAINNET_TICKER_BASE = "https://fapi.binance.com"
 
 CRYPTO_DASHBOARD_SCHEMA = "crypto_dashboard.v2"
 _VALID_INTERVALS = ("1m", "5m", "15m", "1h", "4h", "1d")
+
+# V2 export(``data/crypto_dashboard.json``)를 소비하던 패널의 정직한 사유 문구(SSOT).
+# "봇 export 없음"(구 문구)은 *일시적 지연*처럼 읽혀 영구 소멸과 구분되지 않았다 — cutover 로
+# 생산자 자체가 purge 된 **영구 사망**임을 문구에서 못 박는다(대체 소스 유무까지 명시).
+_DEAD_SOURCE_NOTE = (
+    "데이터 소스 없음 — V2 export(crypto_dashboard.v2) 폐기(2026-07-20 cutover). "
+    "생산자 코드가 삭제되어 복구되지 않습니다."
+)
 
 # ── V3 결정 저널 직독 (learning.sqlite3 · read-only) ─────────────────────────
 # V3 runtime 은 elected manage 결정을 durable append-only 저널에 기록한다
@@ -461,6 +486,438 @@ def _read_v3_account(
     return True, data, None
 
 
+# ── V3 진실 배선: kill authority · 생존신호 · 게이트 텔레메트리 · 관측 · 캘리브레이션 ──────
+# 2026-07-21 배선 근거(실측): V2 export(``data/crypto_dashboard.json``)가 cutover purge 로 소멸해
+# ``/api/crypto`` 가 영구 ``_offline_state()`` 를 반환하고, 그 안의 ``_offline_system()`` 이
+# ``kill_switch_active=False`` 를 **고정 반환**했다. 그 결과 라이브 DB 가
+# ``kill_entries=1 / kill_reason='reducer_unavailable'``(진입 전면 차단)인데도 헤더 killPill 이
+# 초록 "kill off" 로 표시됐다 — 안전 표시가 offline 을 정상값으로 오독한 사고.
+# 해법 = 아래 리더들이 V3 durable store 를 read-only 직독해 **진실을 그대로 인용**한다
+# (v3_decisions / v3_account 와 동일 계약: mode=ro · auto_trade import 없음 · 재판정 0).
+_V3_OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
+_V3_CALIBRATION_DB_FILENAME = "calibration.sqlite3"
+_V3_AUTHORITY_TABLE = "authority_versions"
+
+
+def _v3_sibling_db_path(filename: str, env_key: str) -> Path:
+    """``<data_dir>/<filename>`` — runtime/learning DB 와 동일한 경로 규칙(대칭)."""
+    env = os.environ.get(env_key)
+    if env:
+        return Path(env)
+    try:
+        from config.settings import PROJECT_ROOT
+        root = Path(PROJECT_ROOT)
+    except Exception:  # noqa: BLE001
+        root = Path(".")
+    return root / "data" / "auto_trade_runtime" / filename
+
+
+def _v3_observations_db_path() -> Path:
+    return _v3_sibling_db_path(_V3_OBSERVATIONS_DB_FILENAME, "CRYPTO_V3_OBSERVATIONS_DB")
+
+
+def _v3_calibration_db_path() -> Path:
+    return _v3_sibling_db_path(_V3_CALIBRATION_DB_FILENAME, "CRYPTO_V3_CALIBRATION_DB")
+
+
+def _connect_ro(db_path: Path) -> sqlite3.Connection:
+    """read-only sqlite 접속(mode=ro) — 라이브 DB 를 byte-identical 로 남긴다."""
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """실제 존재하는 컬럼 집합 — 추정 금지(0-A). 조회 실패 → 빈 집합."""
+    try:
+        return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return set()
+
+
+def _read_v3_kill(db_path: Path) -> tuple[bool, dict[str, Any], str | None]:
+    """``authority_versions`` 직독 → kill authority 의 진실(read-only, fail-soft).
+
+    **컬럼 적응형(column-adaptive)이다.** ``auto_trade.infra.kill`` 은 구성 시점에
+    ``ALTER TABLE authority_versions ADD COLUMN`` 으로 ``manual_reason`` / ``kill_tripped_at`` /
+    ``manual_tripped_at`` 축을 뒤늦게 추가한다(kill.py:235-250 마이그레이션). 따라서 **라이브 DB 의
+    스키마는 실행 중인 프로세스가 언제 기동했는지에 따라 달라진다** — 2026-07-21 실측 시점의 라이브
+    ``runtime.sqlite3`` 에는 세 컬럼이 아직 없었다(구동 중인 PID 가 마이그레이션 이전 코드). 그래서
+    컬럼 목록을 ``PRAGMA table_info`` 로 먼저 확인하고 **존재하는 컬럼만** SELECT 한다(추정 0):
+    마이그레이션 전에는 ``manual_*``/``*_tripped_at`` 이 ``None``(=미확인)으로, 후에는 실값으로
+    나온다. 어느 쪽이든 리더는 깨지지 않고, 없는 값을 그럴듯하게 지어내지도 않는다.
+
+    Returns ``(ok, data, err)``. ``ok`` False → 호출자가 "kill 상태 미확인"으로 정직 표시한다
+    (**절대 "kill off" 로 폴백하지 않는다** — 이 폴백이 본 사고의 원인이었다).
+    """
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        return False, {}, str(exc)
+    try:
+        cols = _table_columns(conn, _V3_AUTHORITY_TABLE)
+        if not cols:
+            return False, {}, f"{_V3_AUTHORITY_TABLE} 테이블 없음"
+        row = conn.execute(
+            f"SELECT * FROM {_V3_AUTHORITY_TABLE} WHERE singleton_id = 1"
+        ).fetchone()
+    except sqlite3.Error as exc:
+        return False, {}, str(exc)
+    finally:
+        conn.close()
+    if row is None:
+        return False, {}, "authority row 없음(singleton_id=1 미존재)"
+
+    def _col(name: str) -> Any:
+        return row[name] if name in cols else None
+
+    kill_entries = _col("kill_entries")
+    kill_reason = str(_col("kill_reason") or "")
+    manual_reason = str(_col("manual_reason") or "")
+    # 축 구분 = kill.py 계약: kill_reason = 자동(metric/health) 축, manual_reason = 운영자 수동 축.
+    # 마이그레이션 전 DB 는 manual_reason 컬럼이 없어 수동 트립이 kill_reason 에 'manual:' 접두로
+    # 남아 있을 수 있다(kill.py:295 _migrate_manual_reason_axis 가 이후 분리) → 접두로도 판별.
+    manual_prefixed = kill_reason.lower().startswith("manual:")
+    is_manual = bool(manual_reason) or manual_prefixed
+    active = bool(kill_entries)
+    return True, {
+        "active": active,
+        "kill_entries": kill_entries,
+        "kill_epoch": _col("kill_epoch"),
+        "kill_reason": kill_reason or None,
+        "manual_reason": manual_reason or None,
+        "kill_tripped_at": _col("kill_tripped_at"),
+        "manual_tripped_at": _col("manual_tripped_at"),
+        "portfolio_version": _col("portfolio_version"),
+        "bracket_version": _col("bracket_version"),
+        "health_version": _col("health_version"),
+        "trip_kind": ("manual" if is_manual else "auto") if active else None,
+        # 마이그레이션 전 DB 에서 어떤 축이 "미확인"인지 화면이 알 수 있게 노출(추정 방지).
+        "schema_has_manual_axis": "manual_reason" in cols,
+        "schema_has_tripped_at": "kill_tripped_at" in cols,
+        "effect": (
+            "신규 진입 전면 차단(리스크-감소 청산·SL 타이트닝은 계속 허용)"
+            if active else "신규 진입 허용"
+        ),
+    }, None
+
+
+def _read_v3_liveness(
+    runtime_db: Path, learning_db: Path, observations_db: Path,
+) -> dict[str, Any]:
+    """봇이 "살아 움직이는가"를 durable 흔적으로만 판정 — 각 레인의 마지막 활동 시각.
+
+    각 신호는 **서로 다른 레인**의 심장박동이라 하나만 보면 오판한다(2026-07-21 실측: 관측 레인은
+    분 단위로 신선한데 진입 게이트 텔레메트리는 6시간 정지 — "봇 켜짐/꺼짐" 이분법으로는 안 잡힘).
+    재판정·추론 없이 ``MAX(관측시각)`` 과 그로부터의 경과 분만 인용한다(봇 사고의 거울).
+    실패한 신호는 ``error`` 를 달고 ``last`` = None(미확인)으로 남긴다 — 0 으로 위장하지 않는다.
+    """
+    now = datetime.now(timezone.utc)
+
+    def _sig(
+        label: str, lane: str, db: Path, sql: str, *, epoch: bool = False,
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "label": label, "lane": lane, "last": None, "age_min": None,
+            "count": None, "error": None, "db": db.name,
+        }
+        if not db.exists():
+            out["error"] = "DB 파일 없음"
+            return out
+        try:
+            conn = _connect_ro(db)
+        except sqlite3.Error as exc:
+            out["error"] = str(exc)
+            return out
+        try:
+            row = conn.execute(sql).fetchone()
+        except sqlite3.Error as exc:
+            out["error"] = str(exc)
+            return out
+        finally:
+            conn.close()
+        if row is None:
+            return out
+        raw, cnt = row[0], (row[1] if len(row) > 1 else None)
+        out["count"] = cnt
+        if raw is None:
+            return out
+        if epoch:
+            # observations.flow_observations.observed_at 은 REAL epoch 초(스키마 실확인).
+            try:
+                dt = datetime.fromtimestamp(float(raw), timezone.utc)
+            except (TypeError, ValueError, OSError):
+                return out
+            out["last"] = dt.isoformat()
+            out["age_min"] = round((now - dt).total_seconds() / 60.0, 1)
+        else:
+            out["last"] = str(raw)
+            out["age_min"] = _minutes_since(raw, now)
+        return out
+
+    signals = [
+        _sig(
+            "시장 관측", "01 observe", observations_db,
+            "SELECT MAX(observed_at), COUNT(*) FROM flow_observations", epoch=True,
+        ),
+        _sig(
+            "진입 게이트 판정", "06 risk", runtime_db,
+            "SELECT MAX(observed_at), COUNT(*) FROM binding_telemetry",
+        ),
+        _sig(
+            "체결(fill)", "07 execute", runtime_db,
+            "SELECT MAX(observed_at), COUNT(*) FROM shadow_account_fills",
+        ),
+        _sig(
+            "관리 판정", "08 manage", learning_db,
+            "SELECT MAX(observed_at), COUNT(*) FROM manage_decisions",
+        ),
+        _sig(
+            "계정 리듀서", "06 risk", runtime_db,
+            "SELECT MAX(last_reduced_at), COUNT(*) FROM shadow_account_state",
+        ),
+    ]
+
+    # 오늘(UTC) 산출량 — "오늘 판정 0건"이 화면에 드러나야 한다(대표님이 직접 발견하셔야 했던 갭).
+    today = now.strftime("%Y-%m-%d")
+    today_counts: dict[str, Any] = {"utc_date": today}
+    for key, db, sql in (
+        ("gate_decisions", runtime_db,
+         "SELECT COUNT(*) FROM binding_telemetry WHERE substr(observed_at,1,10) = ?"),
+        ("fills", runtime_db,
+         "SELECT COUNT(*) FROM shadow_account_fills WHERE substr(observed_at,1,10) = ?"),
+        ("manage_decisions", learning_db,
+         "SELECT COUNT(*) FROM manage_decisions WHERE substr(observed_at,1,10) = ?"),
+    ):
+        today_counts[key] = None
+        if not db.exists():
+            continue
+        try:
+            conn = _connect_ro(db)
+        except sqlite3.Error:
+            continue
+        try:
+            today_counts[key] = conn.execute(sql, (today,)).fetchone()[0]
+        except sqlite3.Error:
+            today_counts[key] = None
+        finally:
+            conn.close()
+
+    # 프로세스 하트비트 — runtime.lock 의 PID 존재 여부. ``os.kill(pid, 0)`` 은 **신호를 보내지 않고**
+    # 존재/권한만 검사하는 표준 POSIX probe 다(라이브 프로세스 무영향). 락 파일이 없거나 PID 가
+    # 정수가 아니면 "미확인"으로 남긴다 — 살아있다고 단정하지 않는다.
+    process: dict[str, Any] = {"pid": None, "alive": None, "source": "runtime.lock", "error": None}
+    lock_path = runtime_db.parent / "runtime.lock"
+    try:
+        pid_txt = lock_path.read_text(encoding="utf-8").strip()
+        process["pid"] = int(pid_txt)
+    except (OSError, ValueError) as exc:
+        process["error"] = f"락 파일 미확인: {exc}"
+    if process["pid"]:
+        try:
+            os.kill(int(process["pid"]), 0)  # 신호 0 = 존재 확인 전용(프로세스 무영향)
+            process["alive"] = True
+        except ProcessLookupError:
+            process["alive"] = False
+        except PermissionError:
+            process["alive"] = True  # 존재하나 소유자 다름
+        except OSError as exc:
+            process["error"] = str(exc)
+
+    return {
+        "as_of": now.isoformat(),
+        "signals": signals,
+        "today": today_counts,
+        "process": process,
+    }
+
+
+def _read_v3_gate_telemetry(db_path: Path, limit: int = 20) -> dict[str, Any]:
+    """``binding_telemetry`` 직독 — 봇이 진입 후보를 승인/거부한 **자기 판정 원문**.
+
+    V2 export 의 "게이트 차단 사유" 패널이 죽으면서 "왜 진입이 0인가"가 화면에서 사라졌다. 이 표는
+    그 자리를 V3 원장으로 대체한다 — 사유 문자열은 봇이 기록한 원문 그대로 집계만 한다(재판정 0).
+    """
+    out: dict[str, Any] = {
+        "available": False, "reason": None, "total": 0,
+        "by_decision": [], "by_reason": [], "recent": [], "db_path": str(db_path),
+    }
+    if not db_path.exists():
+        out["reason"] = "V3 runtime 대기 — effect store(runtime.sqlite3) 미생성."
+        return out
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    try:
+        out["total"] = conn.execute("SELECT COUNT(*) FROM binding_telemetry").fetchone()[0]
+        out["by_decision"] = [
+            {"decision": r[0], "count": r[1]}
+            for r in conn.execute(
+                "SELECT decision, COUNT(*) FROM binding_telemetry GROUP BY decision "
+                "ORDER BY 2 DESC"
+            )
+        ]
+        out["by_reason"] = [
+            {"reasons": r[0], "count": r[1]}
+            for r in conn.execute(
+                "SELECT reasons, COUNT(*) FROM binding_telemetry GROUP BY reasons "
+                "ORDER BY 2 DESC LIMIT 12"
+            )
+        ]
+        for r in conn.execute(
+            "SELECT cell_key, decision, reasons, arming_state, observed_at "
+            "FROM binding_telemetry ORDER BY id DESC LIMIT ?",
+            (max(1, min(int(limit or 20), 200)),),
+        ):
+            cell = r["cell_key"]
+            try:
+                parsed = json.loads(cell)
+            except (json.JSONDecodeError, TypeError):
+                parsed = {}
+            out["recent"].append({
+                "ts": r["observed_at"],
+                "decision": r["decision"],
+                "reasons": r["reasons"],
+                "arming_state": r["arming_state"],
+                "strategy_id": parsed.get("strategy_id") if isinstance(parsed, dict) else None,
+                "regime": parsed.get("regime") if isinstance(parsed, dict) else None,
+                "side": parsed.get("side") if isinstance(parsed, dict) else None,
+                "style": parsed.get("style") if isinstance(parsed, dict) else None,
+            })
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    finally:
+        conn.close()
+    out["available"] = True
+    if not out["total"]:
+        out["reason"] = "게이트 판정 기록 없음 — 진입 후보 평가 대기."
+    return out
+
+
+def _read_v3_observations(db_path: Path) -> dict[str, Any]:
+    """``flow_observations`` 직독 — 심볼별 **최신 파생 플로우 관측**(봇이 실제로 읽은 값).
+
+    스키마 실확인(observations.sqlite3): ``symbol · observed_at(REAL epoch) · open_interest ·
+    mark_price · taker_ratio · taker_event_time · funding_rate · funding_event_time``.
+    관찰 탭의 죽은 V2 집중관찰 카드가 채우지 못하는 자리에, **봇이 실제로 수집한 값만** 붙인다.
+    NULL 컬럼은 NULL 그대로 둔다(대체값 날조 금지 — 0-A).
+    """
+    out: dict[str, Any] = {
+        "available": False, "reason": None, "symbols": [],
+        "total_rows": 0, "db_path": str(db_path),
+    }
+    if not db_path.exists():
+        out["reason"] = "V3 관측 원장(observations.sqlite3) 미생성."
+        return out
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    now = datetime.now(timezone.utc)
+    try:
+        out["total_rows"] = conn.execute("SELECT COUNT(*) FROM flow_observations").fetchone()[0]
+        # 심볼별 최신 1행 = MAX(observed_at) 기준 self-join 없이 GROUP BY 최대값 행 선택.
+        for r in conn.execute(
+            "SELECT symbol, observed_at, open_interest, mark_price, taker_ratio, "
+            "taker_event_time, funding_rate, funding_event_time FROM flow_observations "
+            "WHERE (symbol, observed_at) IN "
+            "(SELECT symbol, MAX(observed_at) FROM flow_observations GROUP BY symbol) "
+            "ORDER BY symbol"
+        ):
+            try:
+                dt = datetime.fromtimestamp(float(r["observed_at"]), timezone.utc)
+                iso, age = dt.isoformat(), round((now - dt).total_seconds() / 60.0, 1)
+            except (TypeError, ValueError, OSError):
+                iso, age = None, None
+            out["symbols"].append({
+                "symbol": r["symbol"],
+                "observed_at": iso,
+                "age_min": age,
+                "mark_price": r["mark_price"],
+                "open_interest": r["open_interest"],
+                "taker_ratio": r["taker_ratio"],
+                "funding_rate": r["funding_rate"],
+            })
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    finally:
+        conn.close()
+    out["available"] = True
+    if not out["symbols"]:
+        out["reason"] = "관측 기록 없음 — observe 루프 대기."
+    return out
+
+
+def _read_v3_calibration(db_path: Path) -> dict[str, Any]:
+    """``calibration.sqlite3`` 직독 — 셀(전략×레짐×방향×스타일) 졸업 현황.
+
+    스키마 실확인: ``calibration_observations``(실현 표본) · ``calibration_transitions``(상태 전이) ·
+    ``calibration_monotonicity``(단조성 PROOF) · ``calibration_metadata``(digest).
+    2026-07-21 실측 = 표본 1행 · 전이 0 · PROOF 0 → **졸업 셀 0**. 이는 결함이 아니라
+    ``ticks.py:_run_calibration_sync`` 주석대로 monotonicity PROOF 러너가 아직 미배선이라
+    모든 셀이 fail-closed 로 미졸업 상태인 것이다. 화면은 이 사실을 그대로 인용한다(각색 금지).
+    """
+    out: dict[str, Any] = {
+        "available": False, "reason": None, "observations": 0,
+        "transitions": 0, "monotonicity_proofs": 0, "graduated_cells": [],
+        "recent_observations": [], "db_path": str(db_path),
+    }
+    if not db_path.exists():
+        out["reason"] = "V3 캘리브레이션 원장(calibration.sqlite3) 미생성."
+        return out
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    try:
+        out["observations"] = conn.execute(
+            "SELECT COUNT(*) FROM calibration_observations").fetchone()[0]
+        out["transitions"] = conn.execute(
+            "SELECT COUNT(*) FROM calibration_transitions").fetchone()[0]
+        out["monotonicity_proofs"] = conn.execute(
+            "SELECT COUNT(*) FROM calibration_monotonicity WHERE verified = 1").fetchone()[0]
+        for r in conn.execute(
+            "SELECT strategy_id, regime, side, style, state, observed_at "
+            "FROM calibration_transitions ORDER BY id DESC LIMIT 20"
+        ):
+            out["graduated_cells"].append({
+                "strategy_id": r["strategy_id"], "regime": r["regime"],
+                "side": r["side"], "style": r["style"],
+                "state": r["state"], "observed_at": r["observed_at"],
+            })
+        for r in conn.execute(
+            "SELECT strategy_id, regime, side, style, net_r, cost_r, opened_at, observed_at "
+            "FROM calibration_observations ORDER BY observed_at DESC LIMIT 20"
+        ):
+            out["recent_observations"].append({
+                "strategy_id": r["strategy_id"], "regime": r["regime"],
+                "side": r["side"], "style": r["style"],
+                "net_r": r["net_r"], "cost_r": r["cost_r"],
+                "opened_at": r["opened_at"], "observed_at": r["observed_at"],
+            })
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    finally:
+        conn.close()
+    out["available"] = True
+    if not out["observations"]:
+        out["reason"] = "캘리브레이션 표본 없음 — 청산 완료 포지션 누적 대기."
+    elif not out["transitions"]:
+        out["reason"] = (
+            f"표본 {out['observations']}건 누적, 졸업 셀 0 — 단조성 PROOF 러너 미배선으로 "
+            "모든 셀이 fail-closed(미졸업) 상태."
+        )
+    return out
+
+
 def _read_json_or_none(path: str | Path) -> Any:
     """Read+parse a JSON file. Missing/unreadable/corrupt -> None (never raises).
 
@@ -531,18 +988,29 @@ def _offline_status() -> dict[str, Any]:
 
 
 def _offline_system() -> dict[str, Any]:
+    """소스 없음 상태의 system 블록 — **안전 표시는 절대 정상값으로 폴백하지 않는다.**
+
+    2026-07-21 사고: 여기서 ``kill_switch_active=False`` 를 고정 반환한 탓에, 라이브 authority 가
+    ``kill_entries=1``(진입 전면 차단)인데도 헤더가 초록 "kill off" 로 표시됐다. offline 은
+    "kill 이 꺼져 있다"가 아니라 "**모른다**"이므로 ``None``(미확인)으로 되돌린다. 화면은 V3
+    authority 직독(``/api/crypto/v3_status``)을 1차 소스로 쓰고, 그마저 실패하면 회색 "미확인"을
+    띄운다 — 초록으로 안심시키지 않는다.
+    """
     return {
         "loop_running": False,
         "pid": None,
         "cpu_pct": None,
         "etime": None,
         "state_age_min": None,
-        "kill_switch_active": False,
+        # None = 미확인(≠ 비활성). 소비자는 truthiness 가 아니라 `is True/is False` 로 판정할 것.
+        "kill_switch_active": None,
         "kill_switch_reason": None,
         "kill_switch_mode": None,
+        "kill_switch_source": None,
         "trading_mode": "unknown",
         "active_preset": "unknown",
         "updated_at_utc": None,
+        "data_source_available": False,
         # UI focus board fallback (matches Settings.symbols default)
         "focus_symbols": [
             "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT",
@@ -661,11 +1129,15 @@ def _enrich_observe_panel_bases(
 
     op["focus_symbols"] = focus
     op["by_symbol"] = ordered
+    # 구 문구("집중관찰=HTF 베이스(디스크 캐시 합성)+유력전략 오버레이")는 2026-07-21 기준 거짓이다:
+    # V2 purge 로 symbol_base 로더와 data/observe/symbol_base 가 함께 삭제돼 ``bases`` 는 항상 빈
+    # dict 이고 합성되는 베이스가 없다. 실제 대체 소스(V3 flow_observations)를 가리키게 정정한다.
     note = str(op.get("note") or "")
-    if "HTF 베이스" not in note:
+    if "flow_observations" not in note:
         op["note"] = (
             (note + " · " if note else "")
-            + "집중관찰=HTF 베이스(디스크 캐시 합성)+유력전략 오버레이"
+            + "HTF 베이스 합성 불가(V2 symbol_base 캐시 삭제) — 라이브 관측은 "
+              "V3 flow_observations 직독(/api/crypto/v3_status)"
         )
     return op
 
@@ -686,15 +1158,18 @@ def _offline_observe_panel(data_dir: Path | None = None) -> dict[str, Any]:
             {
                 "symbol": s,
                 "empty_slot": True,
-                "status": "스캔 대기",
-                "action": "WATCH",
-                "thesis": ["offline — export 대기"],
+                "status": "소스 없음",
+                "action": None,
+                # "스캔 대기"/"WATCH" 는 봇이 관망 중이라는 *판정*처럼 읽힌다 — 실제로는 판정을
+                # 실어나르던 소스가 없어진 것이므로 그 사실만 적는다(봇 사고의 거울 · 날조 금지).
+                "thesis": [_DEAD_SOURCE_NOTE],
                 "reason": [],
+                "dead_source": True,
             }
             for s in focus
         ],
         "by_symbol_extra": [],
-        "note": "crypto export offline",
+        "note": _DEAD_SOURCE_NOTE,
     }
     return _enrich_observe_panel_bases(raw, dd)
 
@@ -758,6 +1233,20 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
     return {
         "schema_version": CRYPTO_DASHBOARD_SCHEMA,
         "generated_at_utc": None,
+        # 화면이 "이 응답 전체가 죽은 소스"임을 한 곳에서 판정할 수 있게 명시 플래그를 싣는다.
+        # (개별 패널의 blank_reason 만으로는 헤더·요약 위젯이 offline 을 정상으로 오독한다.)
+        "data_source": {
+            "available": False,
+            "retired": "crypto_dashboard.v2 (V2 bot export)",
+            "retired_at": _V2_V3_CUTOVER_DATE,
+            "reason": reason,
+            "note": _DEAD_SOURCE_NOTE,
+            "live_alternatives": [
+                "/api/crypto/v3_status (kill authority · 생존신호 · 게이트 텔레메트리 · 관측 · 캘리브레이션)",
+                "/api/crypto/v3_account (잔고 · 열린 포지션 · 청산 · PnL)",
+                "/api/crypto/v3_decisions (관리 판정 저널)",
+            ],
+        },
         "status": _offline_status(),
         "system": _offline_system(),
         "pnl": {
@@ -782,35 +1271,35 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
             "session": None, "entry_permission": None, "liquidity_score": None,
             "reason": None, "kst_hour": None, "size_multiplier": None,
             "has_fomc_today": None, "has_econ_release": None,
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "guards_state": {
             "duplicate": None, "correlation": None, "concurrent": None,
             "margin": None, "approx": True,
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "daily_bias": {
             "verdict": None, "confidence": None, "score": None, "reasons": [],
             "caution_windows": [], "generated_at": None, "components": {},
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "news": {
             "items": [], "generated_at_utc": None,
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "freq_kill": {
             "recent": None, "threshold": None, "window_min": None,
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "market_brief": {
             "us_indices": None, "macro_events": [], "earnings_events": [],
             "social_events": [], "upcoming": [], "generated_at_utc": None,
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "desk_brief": {
             "market_thesis": None, "us_impact_on_crypto": None, "event_watch": None,
             "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
-            "blank_reason": "봇 export 없음", "error": None,
+            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
     }
 
@@ -926,6 +1415,48 @@ class CryptoReader:
             "count": len(decisions),
             "decisions": decisions,
             "db_path": str(path),
+        }
+
+    def v3_status(self) -> dict[str, Any]:
+        """V3 runtime 의 **진실 상태** — kill authority · 생존신호 · 게이트 · 관측 · 캘리브레이션.
+
+        V2 export 소멸로 영구 offline 이 된 안전·상태 표시를 대체하는 1차 소스다. 모든 값은 V3
+        durable store 를 ``mode=ro`` 로 직독한 원문 인용이며, 재판정·보간·기본값 폴백이 없다
+        (v3_decisions / v3_account 와 동일 계약 — auto_trade import 0).
+
+        ``kill`` 은 특히 **실패해도 "비활성"으로 폴백하지 않는다** — 읽지 못하면
+        ``available=False`` 로 "미확인"을 표시하게 두는 것이 유일하게 안전한 처리다.
+        """
+        runtime_db = _v3_runtime_db_path()
+        learning_db = _v3_learning_db_path()
+        obs_db = _v3_observations_db_path()
+        cal_db = _v3_calibration_db_path()
+
+        kill: dict[str, Any]
+        if not runtime_db.exists():
+            kill = {
+                "available": False,
+                "reason": "V3 runtime 대기 — effect store(runtime.sqlite3) 미생성. "
+                          "kill 상태를 확인할 수 없습니다(비활성이라는 뜻이 아닙니다).",
+            }
+        else:
+            ok, data, err = _read_v3_kill(runtime_db)
+            kill = (
+                {"available": True, "reason": None, **data} if ok
+                else {
+                    "available": False,
+                    "reason": f"kill authority 읽기 실패(fail-soft): {err} — "
+                              "상태 미확인(비활성이라는 뜻이 아닙니다).",
+                }
+            )
+        kill["db_path"] = str(runtime_db)
+
+        return {
+            "kill": kill,
+            "liveness": _read_v3_liveness(runtime_db, learning_db, obs_db),
+            "gate_telemetry": _read_v3_gate_telemetry(runtime_db),
+            "observations": _read_v3_observations(obs_db),
+            "calibration": _read_v3_calibration(cal_db),
         }
 
     def v3_account(self, limit: int = 50) -> dict[str, Any]:

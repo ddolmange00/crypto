@@ -1,14 +1,22 @@
-"""Read-only crypto dashboard -- a FastAPI app that RENDERS the bot's exported state.
+"""Read-only crypto dashboard -- a FastAPI app that RENDERS the V3 bot's durable state.
 
-The crypto bot exports one self-describing snapshot (``crypto_dashboard.v2``, produced by
-``trade.infra.ops.crypto_dashboard_state``). This app merely reads that JSON via CryptoReader
-and paints the three crypto tabs (매매현황 / 핵심 진단 / 자세한 진단). It replaces the old
-dependency on the STOCKBOT_V3 dashboard so the crypto bot has its own UI.
+**Data sources (2026-07-21).** The V2 bot's export snapshot (``crypto_dashboard.v2``, produced by
+``trade.infra.ops.crypto_dashboard_state``) was deleted by the 2026-07-20 V2 purge, so ``/api/crypto``
+now permanently serves the honest offline snapshot. The live planes are the V3 runtime's own durable
+sqlite stores, read directly (``mode=ro``) by ``CryptoReader``:
+
+* ``/api/crypto/v3_status``    — kill authority (``authority_versions``), per-lane liveness
+  heartbeats, entry-gate telemetry, flow observations, calibration cells.
+* ``/api/crypto/v3_account``   — shadow account, open positions, exits, PnL curve.
+* ``/api/crypto/v3_decisions`` — manage-decision journal.
+
+``/api/crypto`` is kept only so the archived-panel shells can state *why* they are blank; it must
+never be read as a live status source (its ``data_source.available`` is ``False``).
 
 There are NO mutating endpoints. Every route is GET; there is no buy/sell/cancel path, no form,
 no POST handler -- a POST to any path returns 405 by construction (read-only is enforced by the
-absence of write routes, verified in tests). The app reads NO secrets: it only reads the exported
-``crypto_dashboard.json`` (data/state files) and fetches public testnet klines for charts.
+absence of write routes, verified in tests). The app reads NO secrets: it reads local state files
+plus Binance **mainnet public** klines (unauthenticated GET) for charts.
 """
 from __future__ import annotations
 
@@ -48,8 +56,27 @@ def create_app(crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE) -> FastAPI:
 
     @app.get("/api/crypto")
     def crypto_state() -> JSONResponse:
-        """Crypto bot's exported snapshot (system/pnl/engines/diagnostics/alerts)."""
+        """V2 export snapshot (system/pnl/engines/diagnostics/alerts) — **retired source**.
+
+        The producer was purged at the 2026-07-20 cutover, so this always returns the offline
+        snapshot with ``data_source.available = False``. Safety-bearing fields inside it are
+        ``None`` (미확인), NOT ``False`` — read kill/liveness from ``/api/crypto/v3_status``.
+        """
         return JSONResponse(crypto.state())
+
+    @app.get("/api/crypto/v3_status")
+    def crypto_v3_status() -> JSONResponse:
+        """V3 runtime truth — kill authority · liveness · gate telemetry · observations · calibration.
+
+        Read DIRECTLY from the V3 durable stores (``runtime`` / ``learning`` / ``observations`` /
+        ``calibration`` ``.sqlite3``), each opened ``mode=ro`` — the same decoupling contract as
+        ``/api/crypto/v3_decisions``. This is the authoritative source for "is the kill switch on"
+        and "is the bot still moving", both of which the dead V2 export can no longer answer.
+
+        Fail-soft per section: a missing/corrupt DB yields ``available=False`` + reason for that
+        section only. ``kill`` never degrades to "inactive" — unreadable means 미확인.
+        """
+        return JSONResponse(crypto.v3_status())
 
     @app.get("/api/crypto/alerts")
     def crypto_alerts() -> JSONResponse:
@@ -63,7 +90,11 @@ def create_app(crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE) -> FastAPI:
 
     @app.get("/api/crypto/chart")
     def crypto_chart(symbol: str = "BTCUSDT", interval: str = "4h", limit: int = 300) -> JSONResponse:
-        """Per-symbol candlestick (live testnet klines) + entry/exit markers."""
+        """Per-symbol candlestick (Binance **mainnet** public klines) + entry/exit markers.
+
+        venue=paper shadow prices against mainnet public data, so the chart quotes mainnet too
+        (single price plane). Unauthenticated GET only — no key, no signing, no order path.
+        """
         return JSONResponse(crypto.chart(symbol, interval, limit))
 
     @app.get("/api/crypto/v3_decisions")

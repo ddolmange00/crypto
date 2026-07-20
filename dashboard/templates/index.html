@@ -557,6 +557,16 @@
     </div>
 
     <div id="cryptoTrade" class="tab active">
+      <!-- V3 진실 배선(2026-07-21): 봇이 지금 진입 가능한 상태인가 + 살아 움직이는가.
+           소스 = V3 durable store 직독(/api/crypto/v3_status). 죽은 V2 export 와 무관하게 항상 참. -->
+      <section id="v3TruthCard">
+        <h2>봇 상태 <span class="hint muted" id="v3TruthMeta"></span></h2>
+        <div class="body">
+          <div id="v3KillBox"></div>
+          <div class="kpistrip" id="v3LiveCells"></div>
+          <div id="v3LiveInterp"></div>
+        </div>
+      </section>
       <!-- P0 커맨드 스트립: 세션 스케줄 + 리스크 가드 현재 상태(운영 상황판) -->
       <section id="cmdStrip">
         <h2>운영 상황판 <span class="hint muted" id="cmdMeta"></span></h2>
@@ -641,13 +651,20 @@
         <div class="body">
           <div class="page-intro">
             focus <code id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</code> —
-            <b>본체 = 월/주/일/4h/1h 추세·근거·강 지지/저항</b> (봉 마감·TTL로 느리게 갱신).
-            하단만 <b>유력 전략</b>(없으면 베이스만 유지). export/봇 스캔 후 베이스 캐시 생성.
-            주문 UI 없음.
+            ⚠️ <b>이 카드의 데이터 소스(V2 export)는 2026-07-20 cutover 로 폐기됐습니다.</b>
+            HTF 베이스 캐시(<code>data/observe/symbol_base</code>)와 그 로더가 함께 삭제되어
+            복구되지 않으며, 아래 카드는 빈 껍데기입니다. <b>라이브 관측은 다음 섹션
+            "V3 라이브 관측"</b>(observations.sqlite3 직독)을 보십시오. 주문 UI 없음.
           </div>
           <div id="coMarketSummary"></div>
           <div id="ccObservePanel"></div>
         </div>
+      </section>
+      <!-- V3 라이브 관측(2026-07-21): 위 집중관찰 카드의 V2 소스가 소멸했으므로, 봇이 실제로
+           수집·기록한 파생 플로우(observations.sqlite3)를 직독해 별도 표로 보여준다. -->
+      <section>
+        <h2>V3 라이브 관측 <span class="hint muted" id="v3ObsMeta"></span></h2>
+        <div class="body"><div id="v3ObsTable"></div></div>
       </section>
       <section>
         <h2>진입 위치 차트 <span class="hint muted" id="ecMeta"></span>
@@ -679,6 +696,11 @@
       <section>
         <h2>진입 차단 TOP <span class="hint muted">게이트별</span></h2>
         <div class="body"><div id="ccBlocks"></div><div id="ccGhosted" class="offline-note"></div></div>
+      </section>
+      <!-- V3 셀 졸업 현황(2026-07-21) — calibration.sqlite3 직독. -->
+      <section>
+        <h2>셀 졸업 현황 <span class="hint muted" id="v3CalMeta"></span></h2>
+        <div class="body"><div id="v3CalBody"></div></div>
       </section>
       <section>
         <h2>검토 대기열</h2>
@@ -1354,6 +1376,9 @@
     // V3 매매현황(runtime.sqlite3 effect store 직독) — V2 봇 종료(2026-07-20 cutover) 후 핵심 매매
     // 패널(열린 포지션·청산 내역·PnL 커브·KPI)의 단일 소스. V2 export 는 관망/브리핑 패널에만 사용.
     let latestV3Account = null;
+    // V3 진실 상태(kill authority · 생존신호 · 게이트 텔레메트리 · 관측 · 캘리브레이션) 직독.
+    // 안전 표시(kill)의 1차 소스 — 죽은 V2 export 의 system.kill_switch_* 는 신뢰하지 않는다.
+    let latestV3Status = null;
     let pnlGrain = localStorage.getItem("ct_pnl_grain") || "daily";
     let pnlChart = null;
     let twrChart = null, rollChart = null, uwChart = null;
@@ -1396,16 +1421,38 @@
           exp.title = String(gen);
         }
       }
+      // ── killPill = V3 authority 직독이 1차 소스(2026-07-21 사고 수정) ──────────────────
+      // 구 코드는 죽은 V2 export 의 sys.kill_switch_active 를 truthiness 로 읽어, 소스가 없어
+      // undefined/None 인 상태를 "kill off"(초록)로 칠했다. 라이브 authority 가
+      // kill_entries=1(reducer_unavailable, 진입 전면 차단)이었는데도 화면은 정상으로 보였다.
+      // 규칙: 활성=적색 / 비활성=초록 / **미확인=회색 경고**(절대 초록으로 폴백하지 않는다).
       const kill = $("killPill");
       if (kill) {
-        if (sys.kill_switch_active) {
-          kill.className = "pill kill";
-          kill.textContent = "KILL " + (sys.kill_switch_mode || "on");
-          kill.title = sys.kill_switch_reason || "";
+        const k = (latestV3Status && latestV3Status.kill) || null;
+        if (k && k.available) {
+          if (k.active) {
+            kill.className = "pill kill";
+            const kind = k.trip_kind === "manual" ? "수동" : "자동";
+            kill.textContent = `KILL ON · ${k.kill_reason || k.manual_reason || "사유 미상"}`;
+            kill.title = [
+              `킬스위치 활성(${kind}) — ${k.effect || ""}`,
+              `사유: ${k.kill_reason || k.manual_reason || "미상"}`,
+              `epoch: ${k.kill_epoch}`,
+              k.kill_tripped_at ? `트립 시각: ${k.kill_tripped_at}`
+                : (k.schema_has_tripped_at ? "트립 시각: 기록 없음"
+                   : "트립 시각: 미확인(구 스키마 — kill_tripped_at 컬럼 없음)"),
+              `소스: authority_versions (runtime.sqlite3 직독)`,
+            ].join("\n");
+          } else {
+            kill.className = "pill ok";
+            kill.textContent = "kill off";
+            kill.title = "킬스위치 비활성 — 신규 진입 허용 (authority_versions 직독)";
+          }
         } else {
-          kill.className = "pill ok";
-          kill.textContent = "kill off";
-          kill.title = sys.kill_switch_reason || "";
+          // 미확인 = 안전 판정 불가. 정상(초록)으로 위장하지 않는다.
+          kill.className = "pill stale";
+          kill.textContent = "kill 미확인";
+          kill.title = (k && k.reason) || "V3 authority 를 읽지 못했습니다 — 킬스위치 상태 미확인(비활성이라는 뜻이 아닙니다).";
         }
       }
       const opens = resolveOpenPositions(c);
@@ -1416,6 +1463,139 @@
         op.textContent = "pos " + n;
       }
     }
+    // ════════ V3 진실 배선: 봇 상태(킬스위치 + 생존·활동 신호) ════════
+    // 2026-07-21 신설. 대표님이 "봇 안 켜져 있는데?"를 직접 발견하셔야 했던 갭을 메운다:
+    // ① 킬스위치 진실(authority_versions 직독) ② 레인별 마지막 활동 시각 ③ 오늘 산출량 0 노출.
+    // 전부 V3 durable store 원문 인용이며 재판정·추론이 없다(봇 사고의 거울).
+    function _ageTxt(min) {
+      if (min == null || !Number.isFinite(min)) return "—";
+      if (min < 1) return Math.max(0, Math.round(min * 60)) + "초 전";
+      if (min < 60) return Math.round(min) + "분 전";
+      if (min < 1440) return (min / 60).toFixed(1) + "시간 전";
+      return (min / 1440).toFixed(1) + "일 전";
+    }
+    function paintV3Truth() {
+      const s = latestV3Status;
+      const killBox = $("v3KillBox"), cellBox = $("v3LiveCells");
+      const meta = $("v3TruthMeta"), interp = $("v3LiveInterp");
+      if (!killBox || !cellBox) return;
+      if (!s) {
+        killBox.innerHTML = `<div class="offline-note">V3 상태 응답 없음 — /api/crypto/v3_status 미응답. 킬스위치·생존 상태 미확인.</div>`;
+        cellBox.innerHTML = ""; if (interp) interp.innerHTML = "";
+        if (meta) meta.textContent = "";
+        return;
+      }
+      if (meta) meta.textContent = "V3 durable store 직독 · 원문";
+
+      // ① 킬스위치 — 안전 표시. 미확인을 정상으로 칠하지 않는다.
+      const k = s.kill || {};
+      if (!k.available) {
+        killBox.innerHTML = `<div class="interp full risk">🚫 킬스위치 상태 <b>미확인</b> — ${esc(k.reason || "authority 읽기 실패")}</div>`;
+      } else if (k.active) {
+        const kind = k.trip_kind === "manual" ? "수동(운영자)" : "자동(시스템)";
+        const trip = k.kill_tripped_at ? esc(k.kill_tripped_at)
+          : (k.schema_has_tripped_at ? "기록 없음"
+             : "미확인 <span class='muted'>(구 스키마 — kill_tripped_at 컬럼 없음)</span>");
+        killBox.innerHTML = `<div class="interp full risk">`
+          + `🔴 <b>킬스위치 활성 — 신규 진입 전면 차단</b><br>`
+          + `사유 <b>${esc(k.kill_reason || k.manual_reason || "미상")}</b> · 구분 ${esc(kind)} · epoch ${esc(String(k.kill_epoch))} · 트립 시각 ${trip}<br>`
+          + `<span class="muted">${esc(k.effect || "")}</span></div>`;
+      } else {
+        killBox.innerHTML = `<div class="interp full">🟢 킬스위치 비활성 — 신규 진입 허용 `
+          + `<span class="muted">(authority_versions 직독 · epoch ${esc(String(k.kill_epoch))})</span></div>`;
+      }
+
+      // ② 레인별 생존신호 — 각 레인이 마지막으로 durable 흔적을 남긴 시각.
+      const lv = s.liveness || {}, sigs = lv.signals || [];
+      const proc = lv.process || {};
+      const cells = [];
+      const procCls = proc.alive === true ? "" : (proc.alive === false ? "neg" : "muted");
+      cells.push(`<div class="cmc"><div class="label">runtime 프로세스</div>`
+        + `<div class="v ${procCls}">${proc.alive === true ? "가동" : proc.alive === false ? "정지" : "미확인"}</div>`
+        + `<div class="sub">pid ${esc(String(proc.pid ?? "—"))}</div></div>`);
+      for (const g of sigs) {
+        // stale 기준은 레인 성격이 달라 하나로 못 묶는다 → 값만 보여주고 색은 30분 기준 힌트만.
+        const cls = g.error ? "neg" : (g.age_min == null ? "muted" : (g.age_min > 30 ? "amber" : ""));
+        cells.push(`<div class="cmc"><div class="label">${esc(g.label)}</div>`
+          + `<div class="v ${cls}" title="${esc(g.last || g.error || "기록 없음")}">${esc(_ageTxt(g.age_min))}</div>`
+          + `<div class="sub">${esc(g.lane)} · 누적 ${g.count == null ? "—" : fmt(g.count)}</div></div>`);
+      }
+      cellBox.innerHTML = cells.join("");
+
+      // ③ 오늘 산출량 — "오늘 0건"이 반드시 화면에 드러나야 한다.
+      if (interp) {
+        const t = lv.today || {};
+        const zero = [];
+        if (t.fills === 0) zero.push("체결 0건");
+        if (t.manage_decisions === 0) zero.push("관리 판정 0건");
+        if (t.gate_decisions === 0) zero.push("진입 게이트 판정 0건");
+        const parts = [`오늘(UTC ${esc(t.utc_date || "—")}) 산출 — `
+          + `진입 게이트 판정 ${t.gate_decisions == null ? "—" : fmt(t.gate_decisions)}건 · `
+          + `체결 ${t.fills == null ? "—" : fmt(t.fills)}건 · `
+          + `관리 판정 ${t.manage_decisions == null ? "—" : fmt(t.manage_decisions)}건.`];
+        if (zero.length) parts.push(`오늘 <b>${esc(zero.join(" · "))}</b>.`);
+        // 게이트 텔레메트리의 최빈 사유를 그대로 인용(봇이 남긴 원문 — 재판정 아님).
+        const gt = s.gate_telemetry || {};
+        const top = (gt.by_reason || [])[0];
+        if (gt.available && top) {
+          parts.push(`게이트 판정 누적 ${fmt(gt.total)}건 중 최빈 사유 <b>${esc(top.reasons)}</b> ${fmt(top.count)}건.`);
+        }
+        interp.innerHTML = `<div class="interp full ${zero.length ? "warn" : ""}">${parts.join(" ")}</div>`;
+      }
+    }
+
+    // V3 라이브 관측(flow_observations 직독) — 봇이 실제로 수집한 값만. NULL 은 "—"로 둔다.
+    function paintV3Observations() {
+      const box = $("v3ObsTable"), meta = $("v3ObsMeta");
+      if (!box) return;
+      const o = (latestV3Status && latestV3Status.observations) || null;
+      if (!o) {
+        box.innerHTML = `<div class="empty">V3 관측 응답 없음</div>`;
+        if (meta) meta.textContent = ""; return;
+      }
+      if (meta) meta.textContent = o.available
+        ? `observations.sqlite3 직독 · 누적 ${fmt(o.total_rows)}행` : "observations.sqlite3 직독 · 대기";
+      const rows = o.symbols || [];
+      if (!rows.length) { box.innerHTML = `<div class="empty">${esc(o.reason || "관측 기록 없음")}</div>`; return; }
+      box.innerHTML = table(rows, [
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"age_min", label:"신선도", render:v=>
+            `<span class="${v!=null&&v>5?"amber":""}">${esc(_ageTxt(v))}</span>` },
+        { key:"mark_price", label:"마크가", num:true, render:v=>v==null?'<span class="muted">—</span>':num(v,4) },
+        { key:"open_interest", label:"미결제약정(OI)", num:true, render:v=>v==null?'<span class="muted">—</span>':fmt(v) },
+        { key:"taker_ratio", label:"테이커 비율", num:true, render:v=>
+            v==null?'<span class="muted">—</span>':`<span class="${v>1?"pos":"neg"}">${num(v,4)}</span>` },
+        { key:"funding_rate", label:"펀딩", num:true, render:v=>v==null?'<span class="muted">—</span>':num(v,6) },
+      ]);
+      box.insertAdjacentHTML("beforeend",
+        `<div class="offline-note">봇이 기록한 원문 그대로 — 빈칸(—)은 해당 tick 에 값이 수집되지 않았다는 뜻이며 추정치를 채우지 않습니다.</div>`);
+    }
+
+    // V3 셀 졸업 현황(calibration.sqlite3 직독) — 졸업 0 이면 그 사유를 그대로 인용한다.
+    function paintV3Calibration() {
+      const box = $("v3CalBody"), meta = $("v3CalMeta");
+      if (!box) return;
+      const cal = (latestV3Status && latestV3Status.calibration) || null;
+      if (!cal) { box.innerHTML = `<div class="empty">V3 캘리브레이션 응답 없음</div>`;
+        if (meta) meta.textContent = ""; return; }
+      if (meta) meta.textContent = "calibration.sqlite3 직독 · 원문";
+      const strip = `<div class="kpistrip">`
+        + `<div class="cmc"><div class="label">실현 표본</div><div class="v">${fmt(cal.observations)}</div><div class="sub">청산 완료 포지션</div></div>`
+        + `<div class="cmc"><div class="label">졸업 전이</div><div class="v ${cal.transitions?"":"muted"}">${fmt(cal.transitions)}</div><div class="sub">calibration_transitions</div></div>`
+        + `<div class="cmc"><div class="label">단조성 PROOF</div><div class="v ${cal.monotonicity_proofs?"":"muted"}">${fmt(cal.monotonicity_proofs)}</div><div class="sub">verified=1</div></div>`
+        + `</div>`;
+      const why = cal.reason ? `<div class="interp full ${cal.transitions?"":"warn"}">${esc(cal.reason)}</div>` : "";
+      const obs = (cal.recent_observations || []).length ? table(cal.recent_observations, [
+        { key:"observed_at", label:"시각", render:v=>`<span class="muted">${esc(fmtTs(v))}</span>` },
+        { key:"strategy_id", label:"전략", render:v=>`<b>${esc(v||"—")}</b>` },
+        { key:"regime", label:"레짐" }, { key:"side", label:"방향" }, { key:"style", label:"스타일" },
+        { key:"net_r", label:"net R", num:true, render:v=>`<span class="${cls(v)}">${num(v,3)}</span>` },
+        { key:"cost_r", label:"cost R", num:true, render:v=>num(v,3) },
+      ], true) : `<div class="empty">실현 표본 없음</div>`;
+      box.innerHTML = strip + why
+        + `<div class="subhead" style="margin-top:10px">최근 실현 표본(원문)</div>` + obs;
+    }
+
     // P0 운영 상황판: 세션 스케줄 + 리스크 가드 현재 상태(read-only 표시)
     function paintCommandStrip(c) {
       const box = $("cmdCells"); if (!box) return;
@@ -1492,9 +1672,15 @@
       // 종합 해석: 지금 신규 진입이 되는 상태인가(규칙 기반 — 표시 전용)
       const sys = c.system || {};
       let opsTxt = null, opsCls = "";
-      if (sys.kill_switch_active) {
-        opsTxt = `킬스위치 활성(${sys.kill_switch_reason || "사유 미상"}) — 모든 신규 진입이 차단된 상태입니다.`;
+      // kill 판정은 V3 authority 직독이 우선(V2 export 는 영구 offline — 초록 오표시 원인).
+      const k0 = (latestV3Status && latestV3Status.kill) || null;
+      if (k0 && k0.available && k0.active) {
+        opsTxt = `킬스위치 활성(${k0.kill_reason || k0.manual_reason || "사유 미상"}) — `
+          + `${k0.effect || "모든 신규 진입이 차단된 상태입니다."}`;
         opsCls = "risk";
+      } else if (k0 && !k0.available) {
+        opsTxt = `킬스위치 상태 미확인 — ${k0.reason || "authority 읽기 실패"}. 진입 가능 여부를 단정할 수 없습니다.`;
+        opsCls = "warn";
       } else if (perm) {
         const parts = [];
         const smv = s.size_multiplier;
@@ -2211,22 +2397,60 @@
       const d = c.diagnostics || {};
       const st = c.status || {};
       const sys = c.system || {};
+      // 시스템 스트립 = V3 직독(2026-07-21). 구 코드는 죽은 V2 export 의 sys.* 를 읽어 항상
+      // "loop OFF · pid — · preset unknown" 을 출력했다 — 봇이 실제로 돌고 있어도 정지처럼 보였다.
       if ($("ccSysStrip")) {
-        $("ccSysStrip").innerHTML = [
-          `loop <b class="${sys.loop_running?"pos":"neg"}">${sys.loop_running?"ON":"OFF"}</b>`,
-          `pid ${esc(sys.pid||"—")}`,
-          `preset ${esc(sys.active_preset||"—")}`,
-          `mode ${esc(sys.trading_mode||"—")}`,
-          `state_age ${sys.state_age_min==null?"—":num(sys.state_age_min,2)+"m"}`,
-          `focus ${(sys.focus_symbols||[]).map(s=>String(s).replace("USDT","")).join("·")||"—"}`,
-        ].map(x=>`<span>${x}</span>`).join("");
+        const lv = (latestV3Status && latestV3Status.liveness) || null;
+        if (!lv) {
+          $("ccSysStrip").innerHTML = `<span class="neg">V3 상태 미확인 — /api/crypto/v3_status 미응답</span>`;
+        } else {
+          const p = lv.process || {}, t = lv.today || {};
+          const byLabel = {}; for (const g of (lv.signals || [])) byLabel[g.label] = g;
+          const obs = byLabel["시장 관측"] || {}, gate = byLabel["진입 게이트 판정"] || {};
+          $("ccSysStrip").innerHTML = [
+            `runtime <b class="${p.alive===true?"pos":p.alive===false?"neg":"muted"}">`
+              + `${p.alive===true?"가동":p.alive===false?"정지":"미확인"}</b>`,
+            `pid ${esc(String(p.pid ?? "—"))}`,
+            `관측 ${esc(_ageTxt(obs.age_min))}`,
+            `게이트 ${esc(_ageTxt(gate.age_min))}`,
+            `오늘 체결 ${t.fills==null?"—":fmt(t.fills)}건`,
+            `오늘 관리판정 ${t.manage_decisions==null?"—":fmt(t.manage_decisions)}건`,
+          ].map(x=>`<span>${x}</span>`).join("");
+        }
       }
       $("ccAlerts").innerHTML = alertCards(c.alerts);
       $("ccReviewQueue").innerHTML = reviewQueueCards(c.review_queue);
       // edge + engines live in 04 detail
       if ($("ccEdgeObserve")) $("ccEdgeObserve").innerHTML = edgeObserveCard(c.edge_observe);
       if ($("ctEngines")) renderEngines(st.entry_algorithms || [], st.entry_algorithm_meta || {});
-      $("ccBlocks").innerHTML = bars(d.block_counts, { danger: true });
+      // 진입 차단 = V3 binding_telemetry 직독(2026-07-21). V2 diagnostics.block_counts 는 소스가
+      // 사라져 항상 {} → 빈 막대가 "차단 없음"으로 오독됐다. 봇이 기록한 판정 원문으로 대체한다.
+      {
+        const gt = (latestV3Status && latestV3Status.gate_telemetry) || null;
+        if (!gt) {
+          $("ccBlocks").innerHTML = `<div class="empty">V3 게이트 텔레메트리 미확인 — /api/crypto/v3_status 미응답</div>`;
+        } else if (!gt.available || !gt.total) {
+          $("ccBlocks").innerHTML = `<div class="empty">${esc(gt.reason || "게이트 판정 기록 없음")}</div>`;
+        } else {
+          const counts = {};
+          for (const r of (gt.by_reason || [])) counts[r.reasons] = r.count;
+          $("ccBlocks").innerHTML =
+            `<div class="subhead">게이트 판정 사유 (binding_telemetry 원문 · 누적 ${fmt(gt.total)}건)</div>`
+            + bars(counts, { danger: true })
+            + `<div class="subhead" style="margin-top:10px">최근 판정</div>`
+            + table((gt.recent || []).slice(0, 12), [
+                { key:"ts", label:"시각", render:v=>`<span class="muted">${esc(fmtTs(v))}</span>` },
+                { key:"decision", label:"판정", render:v=>
+                    `<b class="${v==="approve"?"pos":"neg"}">${esc(v||"—")}</b>` },
+                { key:"strategy_id", label:"전략", render:v=>esc(v||"—") },
+                { key:"regime", label:"레짐", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+                { key:"side", label:"방향", render:v=>esc(v||"—") },
+                { key:"style", label:"스타일", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+                { key:"reasons", label:"사유(원문)", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+                { key:"arming_state", label:"arming", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+              ], true);
+        }
+      }
       const hzNote = d.horizon_sample_n
         ? `horizon ${fmt(d.horizon_sample_n)}건: MFE ${pct(d.mean_mfe_pct)} / MAE ${pct(d.mean_mae_pct)} / 종료 ${pct(d.mean_horizon_return_pct)}`
         : "horizon 측정 누적 대기";
@@ -2490,7 +2714,9 @@
       let crypto = null;
       try { crypto = await getJSON("/api/crypto"); } catch (e) { crypto = null; }
       if (!crypto) {
-        crypto = { system:{loop_running:false,trading_mode:"?",kill_switch_active:false}, status:{}, diagnostics:{},
+        // kill_switch_active: null = 미확인(≠비활성). false 로 두면 헤더가 초록 "kill off" 로
+        // 오표시된다(2026-07-21 사고). 실제 kill 판정은 latestV3Status 가 담당.
+        crypto = { system:{loop_running:false,trading_mode:"?",kill_switch_active:null}, status:{}, diagnostics:{},
           alerts:[{severity:"warning",code:"fetch_error",message:"/api/crypto \uc751\ub2f5 \uc5c6\uc74c"}], review_queue:[], analysis:{} };
         $("cryptoPill").className = "pill bad"; $("cryptoPill").textContent = "crypto fetch err";
       } else {
@@ -2503,6 +2729,13 @@
       // V3 매매현황 직독(별 endpoint · 독립 fail-soft) — 핵심 패널 paint 전에 최신화(포지션/청산/PnL/KPI 소스).
       try { latestV3Account = await getJSON("/api/crypto/v3_account?limit=50"); }
       catch (e) { latestV3Account = null; }
+      // V3 진실 상태(kill·생존·게이트·관측·캘리브레이션) — killPill/운영 상황판이 이 값을 읽으므로
+      // 반드시 모든 paint 이전에 최신화한다(순서 의존).
+      try { latestV3Status = await getJSON("/api/crypto/v3_status"); }
+      catch (e) { latestV3Status = null; }
+      paintV3Truth();
+      paintV3Observations();
+      paintV3Calibration();
       paintCommandStrip(crypto);
       paintInterps(crypto);
       paintDeskBrief(crypto);
