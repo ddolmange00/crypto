@@ -334,16 +334,85 @@ def test_oversold_rsi_blocks_short_and_overbought_rsi_blocks_long() -> None:
     assert _detect(-0.0008, m15=_m15_rising()) is None
 
 
-@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
-def test_blocked_overlay_fails_closed(overlay) -> None:
-    snapshot = _snapshot(funding=0.0008)
-    snapshot = replace(
+def _with_overlay(snapshot, overlay):
+    return replace(
         snapshot,
         market_conditions=replace(
             snapshot.market_conditions, overlays=frozenset({overlay})
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "overlay",
+    tuple(
+        overlay
+        for overlay in MarketOverlay
+        if overlay is not MarketOverlay.DERIVATIVE_DISLOCATION
+    ),
+)
+def test_blocked_overlay_fails_closed(overlay) -> None:
+    snapshot = _with_overlay(_snapshot(funding=0.0008), overlay)
     assert FundingContrarianFadeDetector().evaluate(_context(snapshot)) is None
+
+
+def test_derivative_dislocation_is_this_weapon_s_own_thesis_not_a_blocker() -> None:
+    """DERIVATIVE_DISLOCATION fires at |funding| >= 0.003 (observe/conditions.py:106), a strict
+    SUBSET of RF4's own firing window |funding| >= rf4_funding_overheated (0.0005 default,
+    detectors.py:150-152). Blocking it made the weapon stand down on exactly the extreme-funding
+    bars it exists to fade — and the strength term scales with that excess (detectors.py:200)."""
+    snapshot = _with_overlay(_snapshot(funding=0.004), MarketOverlay.DERIVATIVE_DISLOCATION)
+    detection = FundingContrarianFadeDetector().evaluate(_context(snapshot))
+
+    assert detection is not None
+    assert detection.side is Side.SHORT  # crowded longs -> fade short
+
+    # The rest of the overlay contract is untouched: a volatility shock is NOT RF4's thesis
+    # (fading a mean-reversion setup into a vol cascade), so it still fails closed even when
+    # funding is simultaneously extreme.
+    both = replace(
+        snapshot,
+        market_conditions=replace(
+            snapshot.market_conditions,
+            overlays=frozenset(
+                {MarketOverlay.DERIVATIVE_DISLOCATION, MarketOverlay.VOL_SHOCK}
+            ),
+        ),
+    )
+    assert FundingContrarianFadeDetector().evaluate(_context(both)) is None
+
+
+def test_blueprint_declares_only_the_overlay_the_detector_now_trades() -> None:
+    """The 03 detector allowance and the 04 blueprint declaration must name the same overlay —
+    a declaration the detector still blocks would be unreachable, and an allowance the blueprint
+    does not declare would DEFER at materialization (scenario/materializer._unsupported_overlays)."""
+    declared = FundingFadeScalpBlueprint().allowed_overlays
+
+    assert declared == frozenset({MarketOverlay.DERIVATIVE_DISLOCATION})
+    assert isinstance(declared, frozenset)  # materializer fails closed on a non-set
+
+
+def test_declared_overlay_survives_detector_and_materializer_end_to_end() -> None:
+    """03 -> 04 must agree: the scenario is actually recorded under the live overlay, and an
+    undeclared overlay still DEFERs the same weapon."""
+    snapshot = _with_overlay(_snapshot(funding=0.004), MarketOverlay.DERIVATIVE_DISLOCATION)
+    detection = FundingContrarianFadeDetector().evaluate(_context(snapshot))
+    assert detection is not None
+
+    result = _materialize(detection, snapshot)
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+
+    # Same detection, a DIFFERENT (undeclared) overlay active at materialization time.
+    undeclared = replace(
+        snapshot,
+        market_conditions=replace(
+            snapshot.market_conditions, overlays=frozenset({MarketOverlay.VOL_SHOCK})
+        ),
+    )
+    blocked = _materialize(detection, undeclared)
+    assert blocked.action is MaterializationAction.DEFER
+    assert blocked.code == "market_state_unsupported"
 
 
 def test_trend_and_unknown_regimes_fail_closed() -> None:

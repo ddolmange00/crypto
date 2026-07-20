@@ -381,7 +381,9 @@ def test_partially_degraded_data_still_materializes_for_the_learning_ledger(heal
     PARTIAL means an OPTIONAL field was missing/stale (observe/health.py: only a REQUIRED failure
     yields UNUSABLE), and every temporal-integrity violation is forced to UNUSABLE by
     observe/builder.py — so admitting PARTIAL cannot admit a lookahead. Entry safety is enforced
-    separately and later against the live snapshot (entry/watcher.py DEFERs 'data_degraded').
+    separately and later against the live snapshot: entry/watcher.py applies the same UNUSABLE
+    boundary and additionally gates the one field the entry decision reads (VALID 'mark',
+    re-graded against the decision clock).
     """
     result = materialize_scenario(_opinion(), _book(), _snapshot(health=health), _registry())
     assert result.action is MaterializationAction.MATERIALIZED

@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
@@ -45,6 +45,15 @@ _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
 class FundingFadeScalpBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+    # Overlay opt-in (scenario/materializer._unsupported_overlays). DERIVATIVE_DISLOCATION is
+    # the regime this weapon is FOR: the overlay enters at |funding| >= 0.003
+    # (observe/conditions.py:106), a strict subset of the detector's own |funding| >= 0.0005
+    # firing window (detectors.py:150-152), so the blanket overlay DEFER silenced the fade on
+    # exactly its highest-conviction bars. It pairs 1:1 with the detector's ``_BLOCKED_OVERLAYS``
+    # omission — a declaration the detector still blocks would never be reachable. No other
+    # overlay is declared: a vol shock / liquidation cascade / contagion is an adverse regime for
+    # a mean-reversion fade, so those keep deferring.
+    allowed_overlays = frozenset({MarketOverlay.DERIVATIVE_DISLOCATION})
 
     def __init__(self) -> None:
         super().__init__(

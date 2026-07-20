@@ -55,12 +55,21 @@ _ANCHOR_KINDS = frozenset(
 # In the V3 regime vocabulary that gate maps to the non-trending regimes;
 # UNKNOWN is excluded fail-closed (mirrors the requirement gate in the spec).
 _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
+# DERIVATIVE_DISLOCATION is deliberately ABSENT (대표님 2026-07-21): it is this weapon's own
+# thesis, not an adverse regime. The overlay enters at |funding| >= 0.003
+# (observe/conditions.py:106) — a strict SUBSET of RF4's own firing window
+# |funding| >= ``rf4_funding_overheated`` (0.0005 default, :150-152) — so blocking it stood the
+# fade down on precisely the most extreme funding bars it exists to fade, the same bars whose
+# ``excess`` term drives its highest strength (:200). Every other overlay stays blocked: they
+# are adverse conditions for a mean-reversion fade (a vol shock or a liquidation cascade is a
+# reason NOT to fade), and the pairing is mirrored by the blueprint's ``allowed_overlays``
+# declaration — 03 allowance and 04 declaration must name the same overlay or one of them is
+# unreachable.
 _BLOCKED_OVERLAYS = frozenset(
     {
         MarketOverlay.VOL_SHOCK,
         MarketOverlay.LIQUIDITY_DROUGHT,
         MarketOverlay.LIQUIDATION_CASCADE,
-        MarketOverlay.DERIVATIVE_DISLOCATION,
         MarketOverlay.CONTAGION,
         MarketOverlay.EVENT_WINDOW,
         MarketOverlay.DATA_DEGRADED,

@@ -126,10 +126,47 @@ def watch_leg(
             "scenario_expired",
             _event(runtime, snapshot, EntryEventType.EXPIRED),
         )
-    if snapshot.data_health.state is not DataHealthState.HEALTHY:
-        return _defer("data_degraded")
-    if snapshot.market_conditions.overlays:
-        return _defer("market_state_unsupported")
+    # DATA-QUALITY / ENTRY-SAFETY BOUNDARY (대표님 2026-07-21) — the same split 04 uses
+    # (scenario/materializer.py), so the two lanes cannot drift apart.
+    #
+    # This gate used to DEFER on anything not HEALTHY, which also caught PARTIAL. PARTIAL means
+    # ONLY that an OPTIONAL, non-required field is missing or stale: observe/health.py:111-116
+    # raises UNUSABLE exclusively on ``required_failure`` and lands everything else in PARTIAL.
+    # The entry decision below reads exactly TWO inputs — the ``mark`` field and the candle
+    # series (entry/trigger.py:73,82,114,137,146 and entry/invalidation.py:63 read nothing
+    # else) — and both already carry STRICTER, per-input gates than this snapshot-wide flag:
+    #   * mark      — must be present and FieldQuality.VALID (below), and when the freshness
+    #                 triple is injected it is re-graded against the decision clock, so an aged
+    #                 or clock-inconsistent mark defers regardless of snapshot health.
+    #   * candles   — truncated to the coherent watermark by observe/builder.py, and cadence /
+    #                 gap contracts are enforced by strategy/requirements.py upstream.
+    # So an optional field the entry lane never reads cannot make an entry unsafe; deferring on
+    # it only starved the intent ledger.
+    #
+    # UNUSABLE stays fail-closed, and it is the correct no-lookahead boundary rather than a
+    # convention: observe/builder.py:86-114 FORCES UNUSABLE on any temporal-integrity violation
+    # (a field whose event_time is beyond the future-skew tolerance, or an uncontracted field
+    # with unknown event_time). Lookahead therefore cannot pass this gate.
+    if snapshot.data_health.state is DataHealthState.UNUSABLE:
+        return _defer("data_unusable")
+    # OVERLAY POLICY IS A STRATEGY DECLARATION, NOT AN ENTRY-LANE VETO (대표님 2026-07-21).
+    # A blanket ``if overlays: defer`` here was a duplicate of a check that belongs — and now
+    # lives — where the owning strategy is actually in hand:
+    #   * 03 detector — each weapon declares its own ``_BLOCKED_OVERLAYS`` and abstains, so no
+    #                   opinion (hence no scenario, hence no leg) is ever born under an overlay
+    #                   the strategy cannot trade.
+    #   * 04 blueprint — scenario/materializer._unsupported_overlays admits a scenario only for
+    #                   the overlays the blueprint declared via ``allowed_overlays``.
+    # This lane holds a ScenarioCandidate, not its blueprint, so it can only re-apply the veto
+    # BLANKET — which would silence exactly the weapons whose thesis IS that regime (a
+    # funding-dislocation fade can never fire while DERIVATIVE_DISLOCATION is on) and make the
+    # 04 declaration unreachable. Removing the duplicate keeps one owner per decision.
+    #
+    # Residual, bounded and deliberate: an overlay that switches ON after materialization is no
+    # longer re-checked for a strategy that did not declare it. The exposure is capped by the
+    # scenario TTL (``scenario.expires_at``, enforced above), and closing it properly requires
+    # persisting the blueprint's declaration onto the stored scenario — a store/wiring change
+    # outside this lane.
 
     try:
         invalidated = invalidation_evaluators.evaluate(scenario, leg, snapshot)

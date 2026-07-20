@@ -339,26 +339,73 @@ def test_invalidation_evaluator_value_error_still_defers_fail_closed():
     assert result.code == "invalidation_rule_unavailable"
 
 
-def test_degraded_or_unsupported_market_state_defers_new_risk():
+def test_unusable_data_defers_new_risk():
+    """UNUSABLE is the fail-closed boundary: builder.py forces it on any temporal-integrity
+    violation, so this single gate is what keeps lookahead out of the entry lane."""
     scenario = _scenario()
     runtime = _runtime(scenario)
-    degraded = _watch(
+    unusable = _watch(
         scenario,
         scenario.legs[0],
         runtime,
-        _snapshot(health=DataHealthState.DEGRADED),
+        _snapshot(health=DataHealthState.UNUSABLE),
     )
-    assert degraded.action is WatchAction.DEFER
-    assert degraded.event is None
+    assert unusable.action is WatchAction.DEFER
+    assert unusable.code == "data_unusable"
+    assert unusable.event is None
 
-    shock = _watch(
+
+@pytest.mark.parametrize("health", (DataHealthState.PARTIAL, DataHealthState.DEGRADED))
+def test_partial_data_still_emits_intent(health):
+    """PARTIAL means only that an OPTIONAL field is missing/stale (observe/health.py:111-116).
+
+    The entry decision reads exactly two inputs — the ``mark`` field and candles — and both
+    carry their own, stricter gates (mark: VALID + freshness re-grade at watcher; candles:
+    watermark truncation). Blocking an armed leg on an unrelated optional field starves the
+    intent ledger for no safety gain.
+    """
+    scenario = _scenario()
+    runtime = _runtime(scenario, LegState.ARMED)
+    result = _watch(scenario, scenario.legs[0], runtime, _snapshot(health=health))
+    assert result.action is WatchAction.INTENT
+    assert result.intent is not None
+
+
+def test_active_overlay_no_longer_blanket_blocks_the_entry_lane():
+    """Overlay policy is a STRATEGY declaration owned by 03 detectors and the 04 blueprint
+    (scenario/materializer._unsupported_overlays); the entry lane has no blueprint in hand and
+    must not re-apply a blanket veto that would silence every declared weapon."""
+    scenario = _scenario()
+    runtime = _runtime(scenario, LegState.ARMED)
+    for overlay in (MarketOverlay.VOL_SHOCK, MarketOverlay.DERIVATIVE_DISLOCATION):
+        result = _watch(
+            scenario,
+            scenario.legs[0],
+            runtime,
+            _snapshot(overlays=(overlay,)),
+        )
+        assert result.action is WatchAction.INTENT, overlay
+        assert result.code == "entry_intent_emitted"
+
+
+def test_mark_freshness_gate_survives_the_degraded_relaxation():
+    """The relaxation is about OPTIONAL-field health, never about the decision input itself:
+    a mark that has aged past its bound still cannot arm new risk."""
+    scenario = _scenario()
+    snapshot = _snapshot(health=DataHealthState.PARTIAL)
+    result = watch_leg(
         scenario,
         scenario.legs[0],
-        runtime,
-        _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)),
+        _runtime(scenario, LegState.ARMED),
+        snapshot,
+        _registry(),
+        _invalidation_registry(),
+        now=snapshot.captured_at + timedelta(seconds=600),
+        monotonic_now=2.0 + 600.0,
+        mark_freshness_policy=FreshnessPolicy(5.0, 5.0),
     )
-    assert shock.action is WatchAction.DEFER
-    assert shock.code == "market_state_unsupported"
+    assert result.action is WatchAction.DEFER
+    assert result.code == "mark_stale"
 
 
 def test_expiry_is_terminal_before_trigger_evaluation():

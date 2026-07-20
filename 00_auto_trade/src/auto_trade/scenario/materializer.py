@@ -97,9 +97,14 @@ def materialize_scenario(
     # strategy/requirements.py rejects a weapon whose own declared field is missing / non-VALID /
     # stale / event_time-less — such a weapon abstains and never reaches materialization at all.
     # Candles are watermark-truncated unconditionally. Entry safety is enforced independently and
-    # LATER, against the live snapshot at trigger time (entry/watcher.py:129-130 still DEFERs the
-    # entry on any non-HEALTHY snapshot), so a scenario captured on a PARTIAL frame is recorded for
-    # learning but cannot open a position while the data is still degraded.
+    # LATER, against the live snapshot at trigger time: entry/watcher.py applies THIS SAME
+    # UNUSABLE boundary plus per-input gates the entry decision actually depends on (the ``mark``
+    # must be VALID and is re-graded against the decision clock), so a scenario captured on a
+    # PARTIAL frame is recorded for learning and can only arm once its own inputs are sound.
+    #
+    # UPSTREAM CONSTRAINT (not this gate's to fix): strategy/primitives.py:65 ``usable()`` still
+    # requires HEALTHY, and every active weapon's detector calls it — so on a PARTIAL frame no
+    # opinion is produced and this relaxation is not yet reachable in production.
     if snapshot.data_health.state is DataHealthState.UNUSABLE:
         return _result(MaterializationAction.DEFER, "data_unusable")
     if level_book.quality is not LevelBookQuality.VALID:
