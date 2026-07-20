@@ -719,6 +719,25 @@ class ManageExecutionPipeline:
         # MFE ledger), scoped by position_id, BEFORE frame assembly so a peak reached this tick
         # survives a later lower mark (and never bleeds into a co-symbol position).
         self._effect_store.note_position_mark(self._position_id(position), mark)
+        # Slice-5 perpetual-funding accrual: settle any 8h funding boundary this open position has
+        # crossed since the last tick, from the SAME coherent mark + the current VALID funding rate
+        # (computed ONCE here and reused for the disqualifier input below — no dual read, §3-J). A
+        # missing funding rate this tick defers accrual (the store is idempotent per boundary, so a
+        # later tick with a valid rate settles it exactly once). Fail-soft: a funding-accrual error
+        # must never abort the manage tick for this position.
+        funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD)
+        if funding_rate is not None:
+            try:
+                self._effect_store.accrue_position_funding(
+                    self._position_id(position),
+                    mark=mark,
+                    funding_rate=funding_rate,
+                    now=now,
+                )
+            except Exception:  # pragma: no cover - defensive; accrual never breaks a tick
+                logger.exception(
+                    "funding accrual failed position=%s", self._position_id(position)
+                )
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
         frame = self._assemble_frame(position, snapshot, mark, scenarios, now)
         # would-flatten SHADOW lane (건의 2026-07-20 판정): when the account kill matches an OBSERVE
@@ -781,7 +800,7 @@ class ManageExecutionPipeline:
             bars_held=self._bars_held(position, snapshot),
             soft_config=self._soft_config,
             declared_disqualifiers=declared_disqualifiers,
-            funding_rate=self._valid_field_value(snapshot, FUNDING_FIELD),
+            funding_rate=funding_rate,
             long_short_ratio=self._valid_field_value(snapshot, _LSR_FIELD),
             crowd_divergence_z=self._valid_field_value(
                 snapshot, CROWD_TOP_DIVERGENCE_Z_FIELD

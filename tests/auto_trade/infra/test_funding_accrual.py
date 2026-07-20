@@ -1,0 +1,358 @@
+"""Slice-5 perpetual-funding settlement accrual (paper-shadow economics).
+
+Covers the funding lifecycle end to end: the 8h-boundary accrual sign convention (LONG pays a
+positive rate, SHORT receives it — all four quadrants), the first-observation baseline (no
+back-billing), per-boundary idempotency (crash/replay safe), multi-window catch-up, and the folding
+of realized signed funding into the closing fill's ``net_pnl`` / ``net_r`` (with the fee-only path
+kept byte-identical when nothing settled). Reuses the ledger harness helpers so the funding path is
+exercised on exactly the production open/close flow.
+"""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.execute.models import (
+    ManagementApproval,
+    OrderAction,
+    PositionRef,
+    build_reduce_order,
+)
+from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.strategy.models import Side
+from tests.auto_trade.infra.test_shadow_account_ledger import (
+    NOW,
+    _all_shadow_fills,
+    _claim_entry,
+    _entry_order_for_side,
+    _entry_order_qty_10,
+    _fill,
+    _lease,
+    _position_id,
+    _position_row,
+    _reduce,
+)
+
+# NOW = 2026-07-16 12:03 UTC is inside the [08:00, 16:00) settlement window. +5h = 17:03 crosses the
+# 16:00 boundary exactly once; +13h = next-day 01:03 crosses 16:00 and 00:00 (two boundaries).
+_ONE_BOUNDARY = timedelta(hours=5)
+_TWO_BOUNDARIES = timedelta(hours=13)
+
+
+def _funding_pnl(path) -> float:
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        return float(
+            connection.execute(
+                "SELECT funding_pnl FROM shadow_account_state WHERE singleton_id = 1"
+            ).fetchone()["funding_pnl"]
+        )
+
+
+def _settlement_rows(path, position_id):
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        return connection.execute(
+            "SELECT * FROM shadow_funding_settlements WHERE position_id = ? "
+            "ORDER BY settlement_grid",
+            (position_id,),
+        ).fetchall()
+
+
+def _allocated_funding(path, position_id):
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        return [
+            float(row["allocated_funding_quote"])
+            for row in connection.execute(
+                "SELECT allocated_funding_quote FROM shadow_account_fills "
+                "WHERE position_id = ? AND action IN (?, ?) ORDER BY observed_at",
+                (position_id, OrderAction.REDUCE.value, OrderAction.PROTECT.value),
+            ).fetchall()
+        ]
+
+
+def _full_reduce(entry_order, projection, *, quantity, client_order_id):
+    """A single close_position REDUCE that flattens the whole open (F2 flatten path)."""
+    approval = ManagementApproval(
+        management_approval_id=f"full-{client_order_id}",
+        position_ref=PositionRef(
+            scenario_id=entry_order.scenario_id,
+            leg_id=entry_order.leg_id,
+            symbol=entry_order.symbol,
+            side=entry_order.side,
+        ),
+        action=OrderAction.REDUCE,
+        quantity=quantity,
+        close_position=True,
+        stop_price=None,
+        take_profit_price=None,
+        issued_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    return build_reduce_order(approval, projection, client_order_id=client_order_id)
+
+
+def _open_position(path, *, side=Side.LONG, fee_rate=0.0, entry_price=100.0):
+    if side is Side.LONG:
+        order, decision = _entry_order_qty_10("funding-entry")
+    else:
+        order, decision = _entry_order_for_side(Side.SHORT)
+    store = SqliteEffectStore(path, shadow_fee_rate=fee_rate)
+    store.prepare(order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, order, decision, lease)
+    projection = store.record_execution(
+        _fill(order, event_id="funding-entry-fill", price=entry_price), lease
+    )
+    return store, lease, order, projection
+
+
+# ============================ baseline / no back-billing ============================
+
+
+def test_first_observation_establishes_baseline_and_accrues_nothing(tmp_path) -> None:
+    path = tmp_path / "baseline.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+
+    # First observation only pins the baseline window — a position opened mid-window (or a hold that
+    # predates this feature) is never charged for the boundary at the window it was first seen in.
+    accrued = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW
+    )
+    assert accrued == 0.0
+    assert _funding_pnl(path) == pytest.approx(0.0)
+    assert _settlement_rows(path, position_id) == []
+    # A second observation still inside the baseline window accrues nothing.
+    assert (
+        store.accrue_position_funding(
+            position_id, mark=100.0, funding_rate=0.0001, now=NOW + timedelta(hours=1)
+        )
+        == 0.0
+    )
+    assert _funding_pnl(path) == pytest.approx(0.0)
+
+
+# ============================ sign convention (4 quadrants) ============================
+
+
+@pytest.mark.parametrize(
+    "side,rate,expect_sign",
+    [
+        (Side.LONG, 0.0001, -1.0),  # long pays a positive funding rate
+        (Side.LONG, -0.0001, 1.0),  # long receives a negative rate
+        (Side.SHORT, 0.0001, 1.0),  # short receives a positive rate
+        (Side.SHORT, -0.0001, -1.0),  # short pays a negative rate
+    ],
+)
+def test_signed_funding_four_quadrant(tmp_path, side, rate, expect_sign) -> None:
+    path = tmp_path / "quadrant.sqlite3"
+    store, _, order, _ = _open_position(path, side=side)
+    position_id = _position_id(order)
+    mark = 100.0
+
+    store.accrue_position_funding(position_id, mark=mark, funding_rate=rate, now=NOW)
+    accrued = store.accrue_position_funding(
+        position_id, mark=mark, funding_rate=rate, now=NOW + _ONE_BOUNDARY
+    )
+
+    quantity = float(_position_row(path, position_id)["quantity"])
+    signed_qty = quantity if side is Side.LONG else -quantity
+    expected = -signed_qty * mark * rate
+    assert accrued == pytest.approx(expected)
+    assert math.copysign(1.0, accrued) == expect_sign
+    assert _funding_pnl(path) == pytest.approx(expected)
+    rows = _settlement_rows(path, position_id)
+    assert len(rows) == 1
+    assert float(rows[0]["funding_amount"]) == pytest.approx(expected)
+
+
+# ============================ idempotency ============================
+
+
+def test_settlement_is_idempotent_per_boundary(tmp_path) -> None:
+    path = tmp_path / "idempotent.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+    first = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
+    )
+    assert first == pytest.approx(-0.1)  # -10 * 100 * 0.0001
+
+    # Re-observing the SAME crossed boundary (even at a different mark/rate) is a no-op: the boundary
+    # is already settled, so funding_pnl never moves and no duplicate row is written.
+    again = store.accrue_position_funding(
+        position_id, mark=250.0, funding_rate=0.05, now=NOW + _ONE_BOUNDARY + timedelta(minutes=30)
+    )
+    assert again == 0.0
+    assert _funding_pnl(path) == pytest.approx(-0.1)
+    assert len(_settlement_rows(path, position_id)) == 1
+
+
+# ============================ multi-window catch-up ============================
+
+
+def test_multiple_boundaries_accrue_once_each(tmp_path) -> None:
+    path = tmp_path / "catchup.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+    # A ~13h gap (downtime / sparse ticks) crosses two settlement boundaries — both accrue with the
+    # current mark/rate, one row each, exactly once.
+    accrued = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _TWO_BOUNDARIES
+    )
+    assert accrued == pytest.approx(-0.2)  # two boundaries x -0.1
+    assert _funding_pnl(path) == pytest.approx(-0.2)
+    rows = _settlement_rows(path, position_id)
+    assert len(rows) == 2
+    assert [float(row["funding_amount"]) for row in rows] == pytest.approx([-0.1, -0.1])
+
+
+# ============================ guards ============================
+
+
+def test_missing_or_invalid_inputs_defer_accrual(tmp_path) -> None:
+    path = tmp_path / "guards.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+
+    later = NOW + _ONE_BOUNDARY
+    assert (
+        store.accrue_position_funding(position_id, mark=100.0, funding_rate=None, now=later)
+        == 0.0
+    )
+    assert (
+        store.accrue_position_funding(
+            position_id, mark=100.0, funding_rate=float("nan"), now=later
+        )
+        == 0.0
+    )
+    assert (
+        store.accrue_position_funding(position_id, mark=0.0, funding_rate=0.0001, now=later)
+        == 0.0
+    )
+    assert _funding_pnl(path) == pytest.approx(0.0)
+    assert _settlement_rows(path, position_id) == []
+
+
+def test_no_accrual_after_full_close(tmp_path) -> None:
+    path = tmp_path / "closed.sqlite3"
+    store, lease, order, projection = _open_position(path)
+    position_id = _position_id(order)
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+
+    close = _full_reduce(order, projection, quantity=10.0, client_order_id="funding-close")
+    store.prepare_management(close)
+    store.record_execution(
+        _fill(close, event_id="funding-close-fill", price=110.0, sequence=2), lease
+    )
+    assert store.read_shadow_account().open_positions == ()
+
+    # The position row is gone — a stray late tick cannot fabricate a settlement on a closed hold.
+    assert (
+        store.accrue_position_funding(
+            position_id, mark=100.0, funding_rate=0.0001, now=NOW + _TWO_BOUNDARIES
+        )
+        == 0.0
+    )
+
+
+# ============================ close attribution (net_pnl / net_r) ============================
+
+
+def test_full_close_folds_signed_funding_into_net_pnl_and_net_r(tmp_path) -> None:
+    path = tmp_path / "close-net.sqlite3"
+    store, lease, order, projection = _open_position(path)
+    position_id = _position_id(order)
+
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+    funding = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
+    )
+    assert funding == pytest.approx(-0.1)
+
+    close = _full_reduce(order, projection, quantity=10.0, client_order_id="close-net")
+    store.prepare_management(close)
+    store.record_execution(
+        _fill(close, event_id="close-net-fill", price=110.0, sequence=2), lease
+    )
+
+    fill = next(
+        item for item in _all_shadow_fills(store) if item.event_id == "close-net-fill"
+    )
+    realized = (110.0 - 100.0) * 10.0  # LONG, fee_rate 0
+    # net = realized - fees(0) + signed_funding
+    assert fill.net_pnl == pytest.approx(realized - 0.1)
+    # The per-fill net-R identity the calibration store asserts (net_r == net_pnl / risk) must hold
+    # with funding folded in.
+    assert fill.net_r == pytest.approx(fill.net_pnl / fill.initial_risk_cash)
+    assert _allocated_funding(path, position_id) == pytest.approx([-0.1])
+    # Full close retires the settlement ledger + baseline (funding is fully attributed to the fill),
+    # so the funding tables never outgrow the set of open positions.
+    assert _settlement_rows(path, position_id) == []
+
+
+def test_partial_close_allocates_funding_by_fraction_conserving_total(tmp_path) -> None:
+    path = tmp_path / "close-partial.sqlite3"
+    store, lease, order, projection = _open_position(path)
+    position_id = _position_id(order)
+
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+    store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
+    )  # total funding -0.1 on the full 10-unit position
+
+    reduce_first = _reduce(order, projection, quantity=4.0, client_order_id="partial-1")
+    store.prepare_management(reduce_first)
+    store.record_execution(
+        _fill(reduce_first, event_id="partial-1-fill", price=120.0, sequence=2), lease
+    )
+    reduce_second = _reduce(order, projection, quantity=6.0, client_order_id="partial-2")
+    store.prepare_management(reduce_second)
+    store.record_execution(
+        _fill(reduce_second, event_id="partial-2-fill", price=110.0, sequence=3), lease
+    )
+
+    allocations = _allocated_funding(path, position_id)
+    # 4/10 of -0.1 = -0.04 on the first reduce; the remaining -0.06 on the closing reduce.
+    assert allocations == pytest.approx([-0.04, -0.06])
+    # Funding is charged exactly once across the telescoped closes.
+    assert sum(allocations) == pytest.approx(-0.1)
+    assert store.read_shadow_account().open_positions == ()
+
+
+def test_fee_only_close_is_byte_identical_when_no_funding_accrued(tmp_path) -> None:
+    # No accrual call at all -> the settlements ledger is empty -> allocated_funding is 0 and net_pnl
+    # is the pure fee-only identity (the pre-Slice-5 behavior), with funding_pnl untouched.
+    path = tmp_path / "no-funding.sqlite3"
+    fee_rate = 0.001
+    store, lease, order, projection = _open_position(
+        path, fee_rate=fee_rate, entry_price=100.0
+    )
+    position_id = _position_id(order)
+
+    close = _full_reduce(order, projection, quantity=10.0, client_order_id="nofund-close")
+    store.prepare_management(close)
+    store.record_execution(
+        _fill(close, event_id="nofund-close-fill", price=110.0, sequence=2), lease
+    )
+
+    fill = next(
+        item for item in _all_shadow_fills(store) if item.event_id == "nofund-close-fill"
+    )
+    realized = (110.0 - 100.0) * 10.0
+    entry_fee = 100.0 * 10.0 * fee_rate
+    exit_fee = 110.0 * 10.0 * fee_rate
+    assert fill.net_pnl == pytest.approx(realized - entry_fee - exit_fee)
+    assert _funding_pnl(path) == pytest.approx(0.0)
+    assert _allocated_funding(path, position_id) == pytest.approx([0.0])

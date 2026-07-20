@@ -46,6 +46,12 @@ from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
 
+# Binance USD-M funding settlement interval (8h) — aligned to 00:00/08:00/16:00 UTC (epoch 0 is UTC
+# midnight). Mirrors ``infra.flow_observations._FUNDING_SETTLEMENT_GRID_SECONDS`` (the flow-history
+# grid); both are the same fixed exchange constant, so a position's settlement boundaries are the
+# integer multiples of this interval. A physical constant, not a tunable dial.
+_FUNDING_SETTLEMENT_GRID_SECONDS = 28800
+
 
 class EffectState(str, Enum):
     READY = "ready"
@@ -634,7 +640,8 @@ class SqliteEffectStore:
                     net_r REAL,
                     observed_at TEXT NOT NULL,
                     liquidity_role TEXT,
-                    simulated_fee_quote REAL
+                    simulated_fee_quote REAL,
+                    allocated_funding_quote REAL NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -648,6 +655,28 @@ class SqliteEffectStore:
                     approval_id TEXT PRIMARY KEY,
                     telemetry_id INTEGER NOT NULL UNIQUE,
                     FOREIGN KEY(telemetry_id) REFERENCES binding_telemetry(id)
+                );
+                -- Funding settlement accrual (paper-shadow perpetual funding, Slice-5). ``accrual``
+                -- holds ONE baseline grid per open position (the 8h-settlement window it was first
+                -- observed in — boundaries at or before it are never charged, so a position opened
+                -- mid-window is not back-billed for a settlement it may have opened after / that
+                -- predates this feature). ``settlements`` is the per-boundary idempotent ledger:
+                -- PRIMARY KEY(position_id, settlement_grid) makes a re-observed boundary an
+                -- INSERT-OR-IGNORE no-op (crash-safe), and SUM(funding_amount) per position is the
+                -- signed funding folded into the closing fill's net_pnl.
+                CREATE TABLE IF NOT EXISTS shadow_funding_accrual (
+                    position_id TEXT PRIMARY KEY,
+                    baseline_grid INTEGER NOT NULL,
+                    established_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS shadow_funding_settlements (
+                    position_id TEXT NOT NULL,
+                    settlement_grid INTEGER NOT NULL,
+                    funding_amount REAL NOT NULL,
+                    mark REAL NOT NULL,
+                    funding_rate REAL NOT NULL,
+                    observed_at TEXT NOT NULL,
+                    PRIMARY KEY (position_id, settlement_grid)
                 );
                 """
             )
@@ -795,6 +824,9 @@ class SqliteEffectStore:
                     ("net_r", "REAL"),
                     ("liquidity_role", "TEXT"),
                     ("simulated_fee_quote", "REAL"),
+                    # Slice-5 funding: the signed perpetual funding allocated to THIS closing fill
+                    # (0 for entry/add and for legacy rows — funding never accrued for them).
+                    ("allocated_funding_quote", "REAL NOT NULL DEFAULT 0"),
                 ):
                     if name not in fill_columns:
                         connection.execute(
@@ -2308,6 +2340,129 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def accrue_position_funding(
+        self,
+        position_id: str,
+        *,
+        mark: float,
+        funding_rate: float,
+        now: datetime,
+    ) -> float:
+        """Settle any 8h funding boundary this open position has crossed since it was last observed.
+
+        Paper-shadow perpetual funding (Slice-5): a real exchange debits/credits funding on the
+        position size held AT each 8h settlement instant (00:00/08:00/16:00 UTC). There is no live
+        account here, so this SIMULATES that settlement — ``signed_funding = -signed_qty * mark *
+        funding_rate`` (LONG pays a positive rate, SHORT receives it; the sign is fixed by the
+        position side and pinned by tests). The manage tick calls it each tick per open position with
+        the coherent ``mark`` and the current VALID ``funding_rate``; ``now`` is the decision clock.
+
+        No-lookahead: a boundary ``g`` is accrued only once ``now`` has passed it (``g <= floor(now /
+        8h)``), using data observed at ``now`` — never a future rate/mark. The FIRST observation of a
+        position only establishes its baseline grid (accrues nothing), so a position opened mid-window
+        (or a hold that predates this feature / a fresh store) is never back-billed for a settlement it
+        did not demonstrably hold through. Idempotent: ``shadow_funding_settlements`` PRIMARY
+        KEY(position_id, settlement_grid) makes a re-observed boundary an INSERT-OR-IGNORE no-op, and
+        ``funding_pnl`` only advances on a genuinely new row — crash/replay safe. Returns the signed
+        funding accrued on THIS call (0.0 when nothing new settled).
+
+        A missing/non-finite ``funding_rate`` or ``mark`` defers accrual to a later tick (no fabricated
+        settlement). No order path, no network — a pure durable accounting write.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if not math.isfinite(mark) or mark <= 0:
+            return 0.0
+        if funding_rate is None or not math.isfinite(funding_rate):
+            return 0.0
+        grid_now = int(now.timestamp() // _FUNDING_SETTLEMENT_GRID_SECONDS)
+        # Cheap read-first (no write lock on the manage tick's critical path): the common case is a
+        # tick inside the same settlement window as the last accrual — return before taking BEGIN
+        # IMMEDIATE. WAL makes this SELECT lock-free against concurrent writers.
+        with self._connect() as reader:
+            baseline_row = reader.execute(
+                "SELECT baseline_grid FROM shadow_funding_accrual WHERE position_id = ?",
+                (position_id,),
+            ).fetchone()
+            if baseline_row is not None:
+                last_settled = reader.execute(
+                    """
+                    SELECT COALESCE(MAX(settlement_grid), ?) AS last_grid
+                    FROM shadow_funding_settlements WHERE position_id = ?
+                    """,
+                    (int(baseline_row["baseline_grid"]), position_id),
+                ).fetchone()["last_grid"]
+                if grid_now <= int(last_settled):
+                    return 0.0
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            position = connection.execute(
+                "SELECT side, quantity FROM shadow_account_positions WHERE position_id = ?",
+                (position_id,),
+            ).fetchone()
+            if position is None:
+                # Position already fully closed/retired — nothing to fund.
+                connection.execute("COMMIT")
+                return 0.0
+            baseline_row = connection.execute(
+                "SELECT baseline_grid FROM shadow_funding_accrual WHERE position_id = ?",
+                (position_id,),
+            ).fetchone()
+            if baseline_row is None:
+                # First observation: pin the baseline window (its boundary is NOT charged) and defer
+                # any real settlement to the next window the position is observed to cross.
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO shadow_funding_accrual (
+                        position_id, baseline_grid, established_at
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (position_id, grid_now, now.isoformat()),
+                )
+                connection.execute("COMMIT")
+                return 0.0
+            baseline_grid = int(baseline_row["baseline_grid"])
+            last_settled = int(
+                connection.execute(
+                    """
+                    SELECT COALESCE(MAX(settlement_grid), ?) AS last_grid
+                    FROM shadow_funding_settlements WHERE position_id = ?
+                    """,
+                    (baseline_grid, position_id),
+                ).fetchone()["last_grid"]
+            )
+            quantity = float(position["quantity"])
+            signed_qty = quantity if Side(position["side"]) is Side.LONG else -quantity
+            accrued = 0.0
+            for grid in range(last_settled + 1, grid_now + 1):
+                amount = -signed_qty * mark * funding_rate
+                if not math.isfinite(amount):
+                    continue
+                cursor = connection.execute(
+                    """
+                    INSERT OR IGNORE INTO shadow_funding_settlements (
+                        position_id, settlement_grid, funding_amount, mark,
+                        funding_rate, observed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (position_id, grid, amount, mark, funding_rate, now.isoformat()),
+                )
+                if cursor.rowcount > 0:
+                    connection.execute(
+                        "UPDATE shadow_account_state "
+                        "SET funding_pnl = funding_pnl + ? WHERE singleton_id = 1",
+                        (amount,),
+                    )
+                    accrued += amount
+            connection.execute("COMMIT")
+            return accrued
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     @staticmethod
     def _apply_position_marker(
         connection: sqlite3.Connection, marker: "PositionMarker"
@@ -3458,6 +3613,7 @@ class SqliteEffectStore:
         realized_pnl = 0.0
         initial_risk_cash = 0.0
         allocated_entry_fee_quote = 0.0
+        allocated_funding_quote = 0.0
         net_pnl = None
         net_r = None
         is_full_close = False
@@ -3580,7 +3736,40 @@ class SqliteEffectStore:
             )
             allocation_fraction = min(1.0, delta_quantity / current_quantity)
             allocated_entry_fee_quote = remaining_entry_fee * allocation_fraction
-            net_pnl = realized_pnl - allocated_entry_fee_quote - fee_quote
+            # Slice-5 funding: fold the SIGNED perpetual funding this position accrued (SUM over its
+            # 8h settlement ledger) into net-R, allocated to this closing fill by the SAME
+            # quantity-weighted remainder rule as the entry fee (so partial closes each carry their
+            # share and a full close carries whatever is left). net = realized - fees + funding. When
+            # nothing settled (no cross-boundary hold), total funding is 0 and this leaves net_pnl
+            # byte-identical to the fee-only path. Equity already reflects the same funding via the
+            # ``shadow_account_state.funding_pnl`` running total (portfolio_reducer) — no double count:
+            # that bucket is the equity ledger, net_pnl here is the per-fill LEARNING attribution, two
+            # disjoint readers of one signed settlement source.
+            total_position_funding = float(
+                connection.execute(
+                    "SELECT COALESCE(SUM(funding_amount), 0) AS total_funding "
+                    "FROM shadow_funding_settlements WHERE position_id = ?",
+                    (position_id,),
+                ).fetchone()["total_funding"]
+            )
+            allocated_funding_prior = float(
+                connection.execute(
+                    """
+                    SELECT COALESCE(SUM(allocated_funding_quote), 0) AS allocated_funding
+                    FROM shadow_account_fills
+                    WHERE position_id = ? AND action IN (?, ?)
+                    """,
+                    (position_id, OrderAction.REDUCE.value, OrderAction.PROTECT.value),
+                ).fetchone()["allocated_funding"]
+            )
+            remaining_funding = total_position_funding - allocated_funding_prior
+            allocated_funding_quote = remaining_funding * allocation_fraction
+            net_pnl = (
+                realized_pnl
+                - allocated_entry_fee_quote
+                - fee_quote
+                + allocated_funding_quote
+            )
             if int(allocations["incomplete_initial_risk_count"]) > 0:
                 # Pre-X4b fills do not contain enough immutable approval detail to
                 # reconstruct strategy R without fabrication. Risk reduction must
@@ -3599,6 +3788,20 @@ class SqliteEffectStore:
                 is_full_close = True
                 connection.execute(
                     "DELETE FROM shadow_account_positions WHERE position_id = ?",
+                    (position_id,),
+                )
+                # Slice-5: the funding for this position has now been fully attributed into the
+                # exit fills' allocated_funding_quote, so its settlement ledger + baseline are dead
+                # weight — retire them in the SAME transaction as the position row so the funding
+                # tables never grow past the set of OPEN positions. (funding_pnl already carries the
+                # equity effect; the fills carry the learning effect — neither is re-derived from
+                # these rows after close.)
+                connection.execute(
+                    "DELETE FROM shadow_funding_settlements WHERE position_id = ?",
+                    (position_id,),
+                )
+                connection.execute(
+                    "DELETE FROM shadow_funding_accrual WHERE position_id = ?",
                     (position_id,),
                 )
             else:
@@ -3624,8 +3827,8 @@ class SqliteEffectStore:
                 event_id, client_order_id, position_id, action, side, quantity,
                 price, realized_pnl, fee_quote, initial_risk_cash,
                 allocated_entry_fee_quote, net_pnl, net_r, observed_at,
-                liquidity_role, simulated_fee_quote
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                liquidity_role, simulated_fee_quote, allocated_funding_quote
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -3644,6 +3847,7 @@ class SqliteEffectStore:
                 event.observed_at.isoformat(),
                 liquidity_role,
                 simulated_fee_quote,
+                allocated_funding_quote,
             ),
         )
         connection.execute(

@@ -737,6 +737,18 @@ class SqliteCalibrationStore:
             n_eff=stats.n_eff,
             gross_r_mean=stats.shrunk_net_r + stats.mean_cost_r,
             cost_r=stats.mean_cost_r,
+            # Slice-5: realized perpetual funding is now folded into each closing fill's ``net_pnl``
+            # (effect_store), so it is ALREADY inside ``shrunk_net_r`` here (net_r = net_pnl / risk) and
+            # therefore inside ``gross_r_mean`` (= shrunk_net_r + mean_cost_r) — ``gross_r_mean`` is
+            # "price P&L + realized funding, ex-fees", NOT pure price alpha (funding rides in gross, not
+            # in ``cost_r`` which sums fees only). ``EdgeEstimate.funding_r`` is a DIFFERENT axis — a
+            # forward EV drag SUBTRACTED at scenario/edge.py:111 (``expected_net = gross - cost -
+            # funding``) and edge.py:168. Setting it to the realized funding would DOUBLE-count
+            # (subtract funding a second time from a net-R that already reflects it); the edge cost
+            # identity (edge.py:112) is fail-closed and would RAISE rather than silently double-count.
+            # It stays 0.0 by design — funding reaches the calibrated edge through net_r/gross, exactly
+            # as fees do. A future forward-funding model must rebuild gross_r_mean to EXCLUDE funding
+            # before populating this slot.
             funding_r=0.0,
             net_r_mean=stats.shrunk_net_r,
             net_r_lcb=stats.shrunk_lcb,
