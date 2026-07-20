@@ -2734,71 +2734,46 @@ def _data_dir_from_state_path(state_path: Path) -> Path:
 
 def _enrich_observe_panel_bases(
     observe_panel: dict[str, Any] | None,
-    data_dir: Path,
+    data_dir: Path,  # noqa: ARG001 — V3 직독 전환 후 미사용(호출부 대칭 위해 유지)
 ) -> dict[str, Any]:
-    """디스크 HTF 베이스 캐시를 카드에 합성 — export 시각과 무관하게 최신 베이스 표시.
+    """관찰 탭 focus 카드 = **V3 시나리오 직독**(단일 SSOT ``_v3_observe_panel``).
 
-    집중관찰 본체 = base · 유력 전략 = strategy_overlay(기존 엔진 필드).
+    export 유무와 무관하게 카드는 같은 소스(V3 runtime scenarios/scenario_legs)로 그린다 —
+    valid-export 경로(``state``)와 offline 경로(``_offline_observe_panel``)가 **동일 빌더**를
+    공유해 이원화를 막는다(§3-J). V3 런타임 DB 가 아예 없을 때만(기동 전) 넘어온 ``observe_panel``
+    을 그대로(strategy_overlay 파생) 폴백한다 — 이 폴백은 죽은-소스 카드를 정직하게 표시한다.
     """
     focus = list(_default_focus())
+    if isinstance(observe_panel, dict):
+        fs = observe_panel.get("focus_symbols")
+        if isinstance(fs, list) and fs:
+            focus = [str(s).upper() for s in fs if str(s).strip()]
+
+    v3 = _v3_observe_panel(focus)
+    if v3 is not None:
+        return v3
+
+    # ── 폴백: V3 런타임 DB 부재(기동 전) → 넘어온 op 를 overlay 파생해 반환 ──
     op: dict[str, Any]
     if isinstance(observe_panel, dict):
         op = dict(observe_panel)
-        fs = op.get("focus_symbols")
-        if isinstance(fs, list) and fs:
-            focus = [str(s).upper() for s in fs if str(s).strip()]
     else:
         op = {
-            "n": 0,
-            "scenario": {},
-            "scenario_pct": {},
-            "eqs_grade": {},
-            "eqs_good_count": 0,
-            "liq_trap_in_path_rate": None,
-            "mss_aligned_rate": None,
-            "focus_symbols": focus,
-            "by_symbol": [],
-            "by_symbol_extra": [],
-            "note": "",
+            "n": 0, "scenario": {}, "scenario_pct": {}, "eqs_grade": {},
+            "eqs_good_count": 0, "liq_trap_in_path_rate": None, "mss_aligned_rate": None,
+            "focus_symbols": focus, "by_symbol": [], "by_symbol_extra": [], "note": "",
         }
-
-    # V2 은퇴(2026-07-20): symbol_base 로더(trade/)와 base 데이터(data/observe/symbol_base)가
-    # 모두 삭제됨 → HTF base 강화는 소스가 없다(관측 패널은 V3 원장 직독으로 대체). 빈 dict 유지.
-    bases: dict[str, dict[str, Any]] = {}
-
     by_map: dict[str, dict[str, Any]] = {}
     for card in op.get("by_symbol") or []:
-        if not isinstance(card, dict):
-            continue
-        sym = str(card.get("symbol") or "").upper()
-        if sym:
-            by_map[sym] = dict(card)
-
+        if isinstance(card, dict) and card.get("symbol"):
+            by_map[str(card["symbol"]).upper()] = dict(card)
     ordered: list[dict[str, Any]] = []
     for sym in focus:
         card = by_map.get(sym) or {
-            "symbol": sym,
-            "empty_slot": True,
-            "status": "스캔 대기",
-            "action": "WATCH",
-            "thesis": [],
-            "reason": [],
+            "symbol": sym, "empty_slot": True, "status": "소스 없음",
+            "action": None, "thesis": [], "reason": [],
         }
-        base = bases.get(sym)
-        if base:
-            card["base"] = base
-            card["empty_slot"] = False
-            if card.get("current") is None and base.get("mark_price"):
-                card["current"] = base.get("mark_price")
-            if card.get("major_support") is None:
-                card["major_support"] = base.get("strong_support")
-            if card.get("major_resistance") is None:
-                card["major_resistance"] = base.get("strong_resistance")
-            if not card.get("vpvr") and base.get("vpvr"):
-                card["vpvr"] = base.get("vpvr")
-        elif "base" not in card:
-            card["base"] = None
-        # strategy overlay always derived for UI
+        card.setdefault("base", None)
         card["strategy_overlay"] = {
             "engine": card.get("engine") or card.get("source_engine"),
             "side": card.get("side"),
@@ -2806,12 +2781,10 @@ def _enrich_observe_panel_bases(
             "status": card.get("status"),
             "action": card.get("action"),
             "route_type": card.get("route_type") or card.get("scenario_type"),
-            "enter1": card.get("enter1"),
-            "sl": card.get("sl"),
-            "tp1": card.get("tp1"),
-            "tp2": card.get("tp2"),
+            "enter1": card.get("enter1"), "sl": card.get("sl"),
+            "tp1": card.get("tp1"), "tp2": card.get("tp2"),
             "plan_brief": card.get("plan_brief"),
-            "plan_source": card.get("plan_source"),
+            "plan_source": (card.get("plan") or {}).get("plan_source"),
             "has_signal": bool(
                 card.get("engine") or card.get("enter1") or card.get("from_open_position")
             ),
@@ -2820,23 +2793,283 @@ def _enrich_observe_panel_bases(
             ),
         }
         ordered.append(card)
-
     op["focus_symbols"] = focus
     op["by_symbol"] = ordered
-    # 구 문구("집중관찰=HTF 베이스(디스크 캐시 합성)+유력전략 오버레이")는 2026-07-21 기준 거짓이다:
-    # V2 purge 로 symbol_base 로더와 data/observe/symbol_base 가 함께 삭제돼 ``bases`` 는 항상 빈
-    # dict 이고 합성되는 베이스가 없다. 실제 대체 소스(V3 flow_observations)를 가리키게 정정한다.
-    note = str(op.get("note") or "")
-    if "flow_observations" not in note:
-        op["note"] = (
-            (note + " · " if note else "")
-            + "HTF 베이스 합성 불가(V2 symbol_base 캐시 삭제) — 라이브 관측은 "
-              "V3 flow_observations 직독(/api/crypto/v3_status)"
-        )
     return op
 
 
+# ── V3 집중관찰 카드(runtime.sqlite3 라이브 시나리오 직독) ────────────────────────
+# 카드가 빈칸이던 근본 원인 = 소스가 '죽은 V2 by_symbol' 이었다(V2 export purge). 봇은 실제로 심볼마다
+# 활성 시나리오를 들고 있으므로, 카드를 V3 원장(scenarios/scenario_legs)에서 직접 조립한다.
+# 좌표·판정은 전부 봇 원문 인용(재계산 0 · 봇 사고의 거울) — RR 만 인용 좌표에 대한 순수 산술이다.
+_LEG_STATE_KO = {
+    "waiting": "트리거 대기", "approaching": "존 근접", "triggered": "트리거",
+    "intent_emitted": "진입 의도 발화", "invalidated": "무효화", "expired": "만료",
+}
+# 대표 leg 상태 = 가장 진행된 단계(intent_emitted > 근접/트리거 > 대기). 무효/만료는 진행 0.
+_LEG_STATE_RANK = {
+    "waiting": 0, "approaching": 1, "triggered": 1, "intent_emitted": 2,
+    "invalidated": 0, "expired": 0,
+}
+
+
+def _plan_rr(entry: Any, sl: Any, tp: Any, side: str) -> float | None:
+    """도면 RR = |보상|/|위험| — 인용된 진입/손절/TP 좌표에 대한 **순수 산술**(재판정 아님).
+
+    long: 위험 = entry−sl · 보상 = tp−entry.  short: 부호 반대.  분모≤0/보상≤0/비수치 → None.
+    """
+    try:
+        e, s, t = float(entry), float(sl), float(tp)
+    except (TypeError, ValueError):
+        return None
+    sd = str(side or "").lower()
+    if sd == "long":
+        risk, reward = e - s, t - e
+    elif sd == "short":
+        risk, reward = s - e, e - t
+    else:
+        return None
+    if risk <= 0 or reward <= 0:
+        return None
+    return round(reward / risk, 2)
+
+
+def _v3_gate_cells(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, Any]]:
+    """``binding_telemetry`` 최신 셀 판정 — (strategy_id, side) → {regime, decision, reasons}.
+
+    ``cell_key`` 에 symbol 이 없다(스키마 실확인 2026-07-21: regime/side/strategy_id/style 뿐) →
+    게이트는 심볼 단위가 아니라 **전략×방향 셀** 단위다. 화면도 '전략 셀 레짐'으로만 인용한다
+    (심볼 게이트로 오표기 금지 · §3-J latent-coupling 회피). 테이블 부재/읽기 실패 → ``{}``.
+    """
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    try:
+        rows = conn.execute(
+            "SELECT cell_key, decision, reasons FROM binding_telemetry ORDER BY id DESC LIMIT 500"
+        ).fetchall()
+    except sqlite3.Error:
+        return out
+    for r in rows:
+        try:
+            ck = json.loads(r["cell_key"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(ck, dict):
+            continue
+        key = (str(ck.get("strategy_id") or ""), str(ck.get("side") or ""))
+        if key in out:
+            continue
+        try:
+            reasons = json.loads(r["reasons"]) if r["reasons"] else []
+        except (json.JSONDecodeError, TypeError):
+            reasons = []
+        out[key] = {
+            "regime": ck.get("regime"),
+            "decision": r["decision"],
+            "reasons": reasons if isinstance(reasons, list) else [],
+        }
+    return out
+
+
+def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
+    """집중관찰 카드를 V3 라이브 원장에서 직접 조립 — 심볼별 **최신 활성 시나리오**(봇이 지금 노리는
+    도면)를 인용한다. 카드 5줄 = ①전략(strategy_id·side·style·leg 상태) ②시나리오(thesis·트리거·
+    오버레이) ③진입 도면(밴드·도면SL·도면TP — ``_design_plan_from_candidate`` 재사용) ④RR 산술 +
+    EQS 부재 명시(edge/feasibility 는 V3 candidate 에 없음, 스키마 실확인) ⑤근거(eligibility·
+    disqualifier·전략 셀 게이트). 런타임 DB 부재/시나리오 0 → ``None`` (호출측이 죽은-소스로 폴백).
+    """
+    runtime_db = _v3_runtime_db_path()
+    if not runtime_db.exists():
+        return None
+    focus_syms = [str(s).upper() for s in (focus or _default_focus())]
+    try:
+        conn = _connect_ro(runtime_db)
+    except sqlite3.Error:
+        return None
+    now = datetime.now(timezone.utc)
+    try:
+        leg_state: dict[str, str] = {}
+        leg_rank: dict[str, int] = {}
+        for r in conn.execute("SELECT scenario_id, runtime_json FROM scenario_legs"):
+            try:
+                rt = json.loads(r["runtime_json"])
+            except (json.JSONDecodeError, TypeError):
+                rt = {}
+            st = rt.get("state") if isinstance(rt, dict) else None
+            if not st:
+                continue
+            rank = _LEG_STATE_RANK.get(st, 0)
+            if rank >= leg_rank.get(r["scenario_id"], -1):
+                leg_rank[r["scenario_id"]] = rank
+                leg_state[r["scenario_id"]] = st
+        rows = conn.execute(
+            "SELECT scenario_id, candidate_json, created_at, expires_at, status "
+            "FROM scenarios WHERE status='active' ORDER BY created_at DESC"
+        ).fetchall()
+        gate = _v3_gate_cells(conn)
+        # 심볼별 실제 보유 여부(정확) — binding_telemetry cell_key 에는 symbol 이 없어(스키마 실확인)
+        # 게이트 'symbol_position_exists' 사유를 특정 심볼 카드에 붙이면 다른 심볼 판정을 오귀속한다
+        # (§3-J latent coupling). 보유 억제는 shadow_account_positions 로 심볼 단위 확정해 인용한다.
+        open_symbols: set[str] = set()
+        try:
+            for pr in conn.execute("SELECT symbol FROM shadow_account_positions"):
+                open_symbols.add(str(pr["symbol"] or "").upper())
+        except sqlite3.Error:
+            open_symbols = set()
+    except sqlite3.Error:
+        conn.close()
+        return None
+    conn.close()
+
+    marks = _read_v3_marks(_v3_observations_db_path())
+    picked: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        try:
+            cand = json.loads(r["candidate_json"])
+        except (json.JSONDecodeError, TypeError):
+            cand = {}
+        cand = cand if isinstance(cand, dict) else {}
+        sym = str(cand.get("symbol") or "").upper()
+        if sym in focus_syms and sym not in picked:
+            picked[sym] = {"row": r, "cand": cand}
+
+    by_symbol: list[dict[str, Any]] = []
+    n_live = 0
+    for sym in focus_syms:
+        info = picked.get(sym)
+        mk = marks.get(sym) or {}
+        if not info:
+            by_symbol.append({
+                "symbol": sym, "v3_source": True, "empty_slot": True,
+                "status": "활성 시나리오 없음", "action": "WATCH", "action_synthetic": True,
+                "current": mk.get("mark_price"), "mark_age_min": mk.get("age_min"),
+                "thesis": ["이 심볼의 활성 시나리오가 04 scenario 원장에 없습니다(스캔 대기)."],
+                "reason": [], "strategy_overlay": None,
+            })
+            continue
+        n_live += 1
+        r, cand = info["row"], info["cand"]
+        side = str(cand.get("side") or "")
+        style = str(cand.get("style") or "")
+        strat = cand.get("strategy_id")
+        state = leg_state.get(r["scenario_id"])
+        plan_raw = _design_plan_from_candidate(cand)
+        targets = plan_raw.get("targets") or []
+        legs_view = plan_raw.get("legs") or []
+        tp1 = targets[0].get("price") if targets else None
+        tp2 = targets[1].get("price") if len(targets) > 1 else None
+        rr = _plan_rr(plan_raw.get("enter1"), plan_raw.get("sl"), tp1, side)
+
+        def _band(lv: dict[str, Any]) -> dict[str, Any] | None:
+            lo, hi = lv.get("low"), lv.get("high")
+            return None if (lo is None and hi is None) else {"best": lo, "worst": hi}
+
+        plan = {
+            "enter1": plan_raw.get("enter1"),
+            "enter2": plan_raw.get("enter2"),
+            "entry_band1": _band(legs_view[0]) if legs_view else None,
+            "entry_band2": _band(legs_view[1]) if len(legs_view) > 1 else None,
+            "sl": plan_raw.get("sl"),
+            "tp1": tp1,
+            "tp2": tp2,
+            "invalidation": (
+                {"kind": plan_raw.get("sl_rule") or "struct"}
+                if plan_raw.get("sl") is not None else None
+            ),
+            "plan_rr": rr,
+            "leg_policy": "scale_in" if plan_raw.get("enter2") is not None else "single",
+            "has_plan": plan_raw.get("enter1") is not None and plan_raw.get("sl") is not None,
+            "plan_source": plan_raw.get("plan_source"),
+        }
+
+        tpl = cand.get("thesis_plan") if isinstance(cand.get("thesis_plan"), dict) else {}
+        claim = tpl.get("claim")
+        expected = tpl.get("expected_path")
+        eligib = tpl.get("eligibility_conditions") if isinstance(tpl.get("eligibility_conditions"), list) else []
+        disq = tpl.get("disqualifiers") if isinstance(tpl.get("disqualifiers"), list) else []
+        overlays = cand.get("market_overlays") if isinstance(cand.get("market_overlays"), list) else []
+        cand_legs = cand.get("legs") if isinstance(cand.get("legs"), list) else []
+        first_leg = cand_legs[0] if cand_legs and isinstance(cand_legs[0], dict) else {}
+        trig = first_leg.get("trigger") if isinstance(first_leg.get("trigger"), dict) else {}
+        gate_cell = gate.get((str(strat or ""), side)) or {}
+
+        reason: list[dict[str, Any]] = []
+        for cnd in eligib:
+            reason.append({"label": str(cnd), "ok": True})
+        for cnd in disq:
+            reason.append({"label": "무효조건: " + str(cnd), "ok": False})
+        for ov in overlays:
+            reason.append({"label": "오버레이: " + str(ov), "ok": False})
+        held = sym in open_symbols
+        if held:
+            # 심볼 단위로 확정한 사실(오귀속 없음): 이미 보유 → 봇이 신규 진입을 억제(중복 방지).
+            reason.append({"label": "이미 보유 — 신규 진입 억제(중복 방지)", "ok": False})
+
+        ttl = None
+        exp = _parse_ts(r["expires_at"])
+        if exp is not None:
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            ttl = round((exp - now).total_seconds() / 60.0, 1)
+
+        by_symbol.append({
+            "symbol": sym, "v3_source": True, "empty_slot": False,
+            "status": _LEG_STATE_KO.get(state, state or "대기"),
+            "action": "WATCH", "action_synthetic": True,
+            "side": side, "trade_style": style, "engine": strat,
+            "strategy_id": strat, "scenario_id": r["scenario_id"], "route_type": strat,
+            "queue_state": state, "from_queue": True,
+            "current": mk.get("mark_price"), "mark_age_min": mk.get("age_min"),
+            "ttl_min": ttl,
+            # top-level 좌표 미러 — 미니 ladder 차트(entry/SL/TP vs 현재가)가 읽는 계약.
+            "enter1": plan["enter1"], "enter2": plan["enter2"],
+            "sl": plan["sl"], "tp1": plan["tp1"], "tp2": plan["tp2"],
+            "strategy_overlay": {
+                "has_signal": True, "side": side, "trade_style": style,
+                "engine": strat, "has_plan": plan["has_plan"],
+            },
+            "plan": plan,
+            "thesis": [t for t in (claim, expected) if t],
+            "reason": reason,
+            # V3 컨텍스트(프론트 v3 브랜치 소비) — 전부 봇 원문 인용.
+            # 레짐은 (strategy_id, side) 전략 셀 속성이라 '전략 셀 레짐'으로만 인용한다(심볼 게이트
+            # 아님). 보유 억제는 symbol 단위로 확정한 held_position 으로만 표기(오귀속 방지 §3-J).
+            "v3_regime": gate_cell.get("regime"),
+            "held_position": held,
+            "trigger": {
+                "event": trig.get("event"), "confirmation": trig.get("confirmation"),
+                "timeframe": trig.get("timeframe"),
+            },
+            "market_overlays": overlays,
+            "invalidation_rule": (
+                cand.get("invalidation").get("observation_rule")
+                if isinstance(cand.get("invalidation"), dict) else None
+            ),
+            "thesis_claim": claim, "expected_path": expected,
+        })
+
+    return {
+        "n": n_live,
+        "v3_source": True,
+        "scenario": {}, "scenario_pct": {}, "eqs_grade": {}, "eqs_good_count": 0,
+        "liq_trap_in_path_rate": None, "mss_aligned_rate": None,
+        "focus_symbols": focus_syms,
+        "by_symbol": by_symbol,
+        "by_symbol_extra": [],
+        "note": (
+            "집중관찰 = 심볼별 최신 활성 시나리오 직독(runtime.sqlite3 scenarios/scenario_legs · "
+            f"라이브 {n_live}/{len(focus_syms)}). EQS·A/B/C 확률·HTF 베이스는 V2 전용 산출물로 "
+            "V3 미산출 — 대신 전략·thesis·도면좌표·RR·전략 셀 게이트를 인용합니다."
+        ),
+    }
+
+
 def _offline_observe_panel(data_dir: Path | None = None) -> dict[str, Any]:
+    # V2 export 는 purge 됐지만 봇은 V3 원장에 심볼별 활성 시나리오를 계속 적재한다 — 먼저 그것을
+    # 직독해 카드를 채운다(카드가 빈칸이던 근본 원인 = 이 V3 소스를 안 쓰고 죽은 V2 shell 로 폴백).
+    v3 = _v3_observe_panel()
+    if v3 is not None:
+        return v3
+    # V3 런타임 DB 조차 없으면(기동 전) 정직한 죽은-소스 카드로 폴백한다.
     focus = _default_focus()
     dd = data_dir if data_dir is not None else Path("data")
     raw = {

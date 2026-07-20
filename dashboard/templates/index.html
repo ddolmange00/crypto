@@ -694,23 +694,20 @@
     <!-- ============== CRYPTO · 종목 관찰 (6 focus thinking) ============== -->
     <div id="cryptoObserve" class="tab">
       <!-- V3 라이브 관측(2026-07-21 순서 승격): 봇이 01 observe 에서 실제로 수집·기록한 파생 플로우
-           (observations.sqlite3)가 이 탭의 **1차 소스**다. 아래 V2 집중관찰 카드는 생산자 purge 로
-           빈 껍데기라 접어서 하단에 둔다(삭제하지 않음 — 재구축 시 재사용). -->
+           (observations.sqlite3)가 이 탭의 **1차 소스**다. 아래 집중관찰 카드는 2026-07-21 V3 재구축:
+           심볼별 최신 활성 시나리오(runtime.sqlite3)를 직독해 전략·thesis·도면·RR·게이트를 인용한다
+           (구 V2 by_symbol 죽은 shell 폴백이 카드를 빈칸으로 만든 오분류를 근본 수정). -->
       <section>
         <h2>V3 라이브 관측 <span class="hint muted" id="v3ObsMeta"></span></h2>
         <div class="body"><div id="v3ObsTable"></div></div>
       </section>
       <section>
-        <h2>종목 관찰 · 집중관찰 <span class="hint muted">V2 export 폐기(2026-07-20) — 재구축 미정</span></h2>
+        <h2>종목 관찰 · 집중관찰 <span class="hint muted">V3 라이브 시나리오 직독 (focus <span id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</span>)</span></h2>
         <div class="body">
-          <!-- ⚠️ 재구축에 필요한 생산자: HTF 베이스 캐시(구 data/observe/symbol_base)와 그 로더,
-               그리고 entry_decision 누적 통계(scenario A/B/C 확률·EQS·MSS). 둘 다 V2 트리와 함께
-               삭제됐다. 소비 계약(필드명)은 observePanelCard()/paintCryptoObserve() 주석 참조. -->
-          <details class="plan-fold">
-            <summary>V2 집중관찰 카드 shell 펼치기 (빈 상태 · focus <span id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</span>)</summary>
-            <div id="coMarketSummary"></div>
-            <div id="ccObservePanel"></div>
-          </details>
+          <!-- 소스 = /api/crypto (crypto.state().observe_panel) → _v3_observe_panel(): 심볼별 최신 활성
+               시나리오 직독. 소비 계약(필드명)은 observePanelCard()/paintCryptoObserve() 주석 참조. -->
+          <div id="coMarketSummary"></div>
+          <div id="ccObservePanel"></div>
         </div>
       </section>
       <section>
@@ -1050,7 +1047,18 @@
 
       // market summary strip
       let summary = '';
-      if (op && op.n) {
+      if (op && op.v3_source) {
+        // V3 라이브 원장 직독 — A/B/C·EQS 는 V2 전용이라 없다. 무엇을 인용하는지 정직하게 밝힌다.
+        const live = (op.by_symbol||[]).filter(x=>x && !x.empty_slot).length;
+        summary = `<div class="page-intro">`
+          + `<div style="margin-bottom:6px"><b>집중관찰</b> = 심볼별 <b>최신 활성 시나리오</b> 직독`
+          + ` (runtime.sqlite3 <span class="mono">scenarios/scenario_legs</span> · 봇 사고의 거울).`
+          + ` 각 카드 = 전략·leg 상태 · thesis/트리거 · 진입 도면(밴드·SL·TP) · RR · 전략 셀 게이트.</div>`
+          + `<div style="display:flex;flex-wrap:wrap;gap:18px">`
+          + `<div><div class="think-meta">라이브 시나리오</div><b>${live} / ${(op.focus_symbols||focus).length}</b></div>`
+          + `<div><div class="think-meta">EQS·A/B/C·HTF 베이스</div><span class="muted">V2 전용 — V3 미산출</span></div>`
+          + `<div><div class="think-meta">note</div><span class="muted">${esc(op.note||'')}</span></div></div></div>`;
+      } else if (op && op.n) {
         const sp = op.scenario_pct || {};
         const mkt = ['A_hold','B_sweep','C_break','neutral'].filter(k=>sp[k]!=null)
           .map(k=>`<b style="color:${SC[k].c}">${SC[k].n} ${sp[k]}%</b>`).join(' · ') || '—';
@@ -1148,6 +1156,7 @@
         let s = by[sym];
         if (!s) s = {symbol: sym, empty_slot: true, status: '스캔 대기', action: 'WATCH', action_synthetic: true,
           thesis: ['집중 관찰 슬롯 — 베이스/전략 대기'], reason: [], base: null, strategy_overlay: null };
+        const isV3 = s.v3_source === true;   // V3 라이브 시나리오 직독 카드(V2 A/B/C·EQS·HTF 없음)
         const base = s.base || null;
         const ov = s.strategy_overlay || {};
         const hasBase = !!base;
@@ -1238,13 +1247,48 @@
             ? `<div class="think-meta" style="margin-top:4px">${baseReasons.map(r=>'· '+esc(r)).join('<br>')}</div>`
             : '')
           + `</div>`
-        ) : `<div class="base-block muted" style="margin-bottom:8px">베이스 산출 대기 — 스캔 후 HTF 캐시 생성</div>`;
+        ) : (isV3 ? (() => {
+          // V3 카드는 HTF 베이스 캐시(V2 전용)를 안 만든다 — 대신 봇이 실제로 읽은 라이브 컨텍스트
+          // (관측 마크 · 전략 셀 레짐 · 게이트 판정 · 도면 TTL)를 인용한다.
+          const regKo = ({trend:'추세', transition:'전환', range:'횡보', chop:'혼조'})[s.v3_regime] || s.v3_regime;
+          const ttl = s.ttl_min;
+          const ttlHtml = ttl==null ? '—' : (ttl<0 ? '<span style="color:var(--red)">만료</span>' : (ttl<60 ? Math.round(ttl)+'분' : (ttl/60).toFixed(1)+'h'));
+          // 보유 억제는 symbol 단위로 확정한 held_position 만 인용(게이트 cell_key 에 symbol 이 없어
+          // 셀 판정을 심볼에 붙이면 오귀속 — 백엔드 주석 §3-J 참조).
+          const posHtml = s.held_position
+            ? `<span style="color:var(--amber)">이 심볼 보유 중 — 신규 진입 억제(중복 방지)</span>`
+            : `<span class="muted">미보유 — 진입 대기</span>`;
+          return `<div class="base-block" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--line)">`
+            + `<div class="think-meta" style="margin-bottom:4px"><b>V3 라이브 컨텍스트</b> <span class="muted">· 봇이 읽은 값 직독</span></div>`
+            + `<div style="display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px">`
+            + `<span>mark <b>${pf(s.current)}</b>${s.mark_age_min!=null?` <span class="muted">(${s.mark_age_min}분 전)</span>`:''}</span>`
+            + (s.v3_regime ? `<span>전략 셀 레짐 <b style="color:var(--cyan)">${esc(regKo)}</b></span>` : '')
+            + `<span>도면 TTL ${ttlHtml}</span>`
+            + `</div>`
+            + `<div class="think-meta" style="margin-top:4px">포지션: ${posHtml}</div>`
+            + `</div>`;
+        })() : `<div class="base-block muted" style="margin-bottom:8px">베이스 산출 대기 — 스캔 후 HTF 캐시 생성</div>`);
         const stratSide = (ov.side||s.side||'').toUpperCase();
         const stratSideC = stratSide==='LONG'?'var(--green)':(stratSide==='SHORT'?'var(--red)':'var(--mute2)');
         const step1 = hasStrat
           ? `<b style="color:${stratSideC}">${stratSide||'—'}</b> · ${esc((ov.trade_style||s.trade_style||'—').toUpperCase())} · <span style="color:var(--cyan)">${esc(ov.engine||s.engine||'—')}</span>${tr('4h',s.trend_4h)}${tr('1h',s.trend_1h)}${tr('15m',s.trend_15m)}`
           : `<span class="muted">유력 전략 없음 — 베이스만 유지</span>`;
-        const step2 = hasStrat ? scenTxt : `<span class="muted">시나리오 미산출</span>`;
+        // V3 카드 시나리오 = A/B/C zone 확률(V2 전용)이 아니라 봇의 thesis·트리거·오버레이 인용.
+        const v3ScenTxt = (() => {
+          const th = Array.isArray(s.thesis) ? s.thesis : [];
+          const trg = s.trigger || {};
+          const ovl = Array.isArray(s.market_overlays) ? s.market_overlays : [];
+          let h = th.length
+            ? `<b style="color:var(--cyan)">주장</b> ${esc(th[0])}`
+              + (th[1] ? `<div class="think-meta" style="margin-top:2px">경로: ${esc(th[1])}</div>` : '')
+            : `<span class="muted">thesis 미기재</span>`;
+          if (trg.event) h += `<div class="think-meta" style="margin-top:3px">트리거: <b>${esc(trg.event)}</b>`
+            + (trg.confirmation ? ` · 확증 ${esc(trg.confirmation)}${trg.timeframe?' @'+esc(trg.timeframe):''}` : '') + `</div>`;
+          if (s.invalidation_rule) h += `<div class="think-meta">무효화: ${esc(s.invalidation_rule)}</div>`;
+          if (ovl.length) h += `<div class="think-meta" style="color:var(--amber)">오버레이: ${esc(ovl.join(', '))}</div>`;
+          return h;
+        })();
+        const step2 = isV3 ? v3ScenTxt : (hasStrat ? scenTxt : `<span class="muted">시나리오 미산출</span>`);
         const plan = s.plan || {};
         // 보유 중 좌표 폴백: plan → card → pos_* (스캔 NO PLAN 이 보유 도면을 가리지 않음)
         const pEnter = plan.enter1 ?? s.enter1 ?? s.pos_entry ?? null;
@@ -1296,11 +1340,19 @@
               }
               return html;
             })();
-        const step4 = hasStrat
-          ? `EQS <b style="color:${eqsColor(eqs)}">${eqs!=null?eqs:'—'}</b> <span class="muted">${esc((s.eqs_grade||'').toUpperCase())}</span>`
-            + (s.eqs_rr!=null?` · RR ${s.eqs_rr}`:'')
-            + (s.mss_aligned===true?' · <span style="color:var(--teal)">MSS</span>':'')
-          : `<span class="muted">EQS —</span>`;
+        // V3 카드 자리품질 = EQS(V2 전용, edge/feasibility 가 V3 candidate 에 없음 — 스키마 실확인)
+        // 대신 도면 좌표 RR(산술) 을 인용하고, EQS 부재를 정직하게 명시한다.
+        const rr = (s.plan||{}).plan_rr;
+        const step4 = isV3
+          ? (rr!=null
+              ? `도면 RR≈ <b style="color:${rr>=1.5?'var(--green)':(rr>=1?'var(--gold)':'var(--red)')}">${rr}</b>`
+              : `<span class="muted">RR 산출 불가</span>`)
+            + ` <span class="muted">· EQS 는 V3 미산출(edge/feasibility 부재)</span>`
+          : (hasStrat
+            ? `EQS <b style="color:${eqsColor(eqs)}">${eqs!=null?eqs:'—'}</b> <span class="muted">${esc((s.eqs_grade||'').toUpperCase())}</span>`
+              + (s.eqs_rr!=null?` · RR ${s.eqs_rr}`:'')
+              + (s.mss_aligned===true?' · <span style="color:var(--teal)">MSS</span>':'')
+            : `<span class="muted">EQS —</span>`);
         const step5 = reasonHtml || thesis || (hasBase
           ? `<span class="muted">전략 근거 대기 · 베이스 근거 위 참조</span>`
           : `<span class="muted">근거 대기</span>`);
@@ -1309,14 +1361,16 @@
           <div class="think-hd">
             <div>
               <div class="think-sym">${esc(sym.replace('USDT',''))}<span class="think-meta">USDT</span></div>
-              <div class="think-meta">BTC bias ${btcStr(s.btc_bias)}</div>
+              <div class="think-meta">${isV3
+                ? (s.scenario_id ? 'scn ' + esc(String(s.scenario_id).slice(0,16)) : '활성 시나리오 없음')
+                : 'BTC bias ' + btcStr(s.btc_bias)}</div>
             </div>
-            <div class="think-meta" style="text-align:right">${empty?'SLOT':(hasBase?'BASE':'LIVE')}</div>
+            <div class="think-meta" style="text-align:right">${empty?'SLOT':(isV3?'V3 LIVE':(hasBase?'BASE':'LIVE'))}</div>
           </div>
           ${baseBlock}
           <div class="think-steps">
             <div class="think-step"><div class="n">1</div><div><div class="think-meta">유력 전략</div>${step1}</div></div>
-            <div class="think-step"><div class="n">2</div><div><div class="think-meta">시나리오 (A/B/C · 경로)</div>${step2}${ph!=null?bar(ph,'var(--green)'):''}</div></div>
+            <div class="think-step"><div class="n">2</div><div><div class="think-meta">${isV3?'시나리오 (thesis · 트리거)':'시나리오 (A/B/C · 경로)'}</div>${step2}${ph!=null?bar(ph,'var(--green)'):''}</div></div>
             <div class="think-step"><div class="n">3</div><div><div class="think-meta">자리 · 좌표</div>${step3}${lad}</div></div>
             <div class="think-step"><div class="n">4</div><div><div class="think-meta">자리품질</div>${step4}${eqs!=null?bar(eqs,eqsColor(eqs)):''}</div></div>
             <div class="think-step"><div class="n">5</div><div><div class="think-meta">근거 체크</div>${step5}</div></div>

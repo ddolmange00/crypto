@@ -15,6 +15,20 @@ import pytest
 from dashboard.crypto_reader import CRYPTO_DASHBOARD_SCHEMA, CryptoReader
 
 
+@pytest.fixture(autouse=True)
+def _isolate_v3_env(monkeypatch, tmp_path):
+    """Point V3 store env at nonexistent tmp paths so no test reads the live repo DB.
+
+    The offline path now builds focus cards from the V3 runtime store (``_v3_observe_panel``);
+    without this, an unrelated offline ``state()`` test would read the real
+    ``data/auto_trade_runtime/*.sqlite3``, breaking this module's invariant ("uses tmp_path only
+    — never reads the real data file"). Tests exercising the V3 read override these via setenv
+    (the autouse fixture runs first, so a per-test setenv wins).
+    """
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(tmp_path / "_iso_runtime.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(tmp_path / "_iso_obs.sqlite3"))
+
+
 def _valid_state() -> dict:
     return {
         "schema_version": CRYPTO_DASHBOARD_SCHEMA,
@@ -296,7 +310,7 @@ def test_index_has_v3_decision_panel(tmp_path):
 
 def _make_v3_runtime(
     path, *, state=None, positions=(), fills=(), order_facts=(), outbox=(), projections=(),
-    scenarios=(), scenario_legs=(),
+    scenarios=(), scenario_legs=(), binding_telemetry=(),
 ):
     """Create a runtime.sqlite3-shaped DB with the effect-store columns the reader SELECTs."""
     conn = sqlite3.connect(str(path))
@@ -324,8 +338,18 @@ def _make_v3_runtime(
             expires_at TEXT, status TEXT);
         CREATE TABLE scenario_legs (
             scenario_id TEXT, leg_id TEXT, runtime_json TEXT, revision INTEGER);
+        CREATE TABLE binding_telemetry (
+            id INTEGER PRIMARY KEY, cell_key TEXT, decision TEXT, reasons TEXT,
+            arming_state TEXT, observed_at TEXT);
         """
     )
+    for i, bt in enumerate(binding_telemetry):
+        conn.execute(
+            "INSERT INTO binding_telemetry (id, cell_key, decision, reasons, arming_state, "
+            "observed_at) VALUES (?,?,?,?,?,?)",
+            (bt.get("id", i + 1), bt["cell_key"], bt["decision"], bt.get("reasons"),
+             bt.get("arming_state"), bt.get("observed_at")),
+        )
     for s in scenarios:
         conn.execute(
             "INSERT INTO scenarios (scenario_id, candidate_json, created_at, expires_at, status) "
@@ -1241,3 +1265,153 @@ def test_admin_and_logs_routes_read_only(tmp_path):
     assert client.get("/api/crypto/logs").status_code == 200
     assert client.post("/api/crypto/v3_admin").status_code == 405
     assert client.post("/api/crypto/logs").status_code == 405
+
+
+# ─── V3 집중관찰 카드 (관찰 탭 focus 카드 — runtime.sqlite3 활성 시나리오 직독) ──────
+# 카드가 빈칸이던 근본 원인 = 소스가 '죽은 V2 by_symbol' 폴백이었다(V2 export purge). 봇은 실제로
+# 심볼별 활성 시나리오를 들고 있으므로 카드를 V3 원장에서 직접 조립한다(대표님 지적: "왜 카드가
+# 빈칸인지 해결해"). 아래 테스트는 조립·좌표 인용·RR 산술·게이트 조인·정직한 폴백을 잠근다.
+
+def _candidate(symbol, side, style, strat, *, e_ref, e_lo, e_hi, sl, tp,
+               claim="thesis claim", expected="expected path",
+               eligibility=("closed_bar_data_healthy",), overlays=()):
+    return json.dumps({
+        "symbol": symbol, "side": side, "style": style,
+        "strategy_id": strat, "blueprint_id": strat + "_V1",
+        "legs": [{
+            "leg_id": "leg1", "allocation_frac": 1.0,
+            "band": {"low": e_lo, "high": e_hi, "reference": e_ref},
+            "trigger": {"event": "retest_limit", "confirmation": "mark_inside", "timeframe": "15m"},
+        }],
+        "invalidation": {"boundary": sl, "observation_rule": "closed_bar_recovers_stop",
+                         "anchor_id": symbol + ":stop", "noise_buffer": 0.0},
+        "payoff": {"targets": [{"target_id": "tp1", "exit_frac": 1.0,
+                                "band": {"low": tp, "high": tp, "reference": tp},
+                                "anchor_id": symbol + ":tp1"}],
+                   "max_holding_seconds": 3600, "runner_policy": "none"},
+        "thesis_plan": {"claim": claim, "expected_path": expected,
+                        "eligibility_conditions": list(eligibility), "disqualifiers": []},
+        "market_overlays": list(overlays),
+    })
+
+
+def _make_v3_observations(path, marks):
+    """flow_observations-shaped DB (reader SELECTs symbol/observed_at/mark_price)."""
+    import time
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE flow_observations (symbol TEXT, observed_at REAL, mark_price REAL, "
+        "open_interest REAL, taker_buy_ratio REAL, taker_event_time REAL, funding_rate REAL, "
+        "funding_event_time REAL)"
+    )
+    now = time.time()
+    for sym, mk in marks.items():
+        conn.execute(
+            "INSERT INTO flow_observations (symbol, observed_at, mark_price) VALUES (?,?,?)",
+            (sym, now, mk),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_v3_observe_panel_builds_cards_from_active_scenarios(tmp_path, monkeypatch):
+    db = tmp_path / "runtime.sqlite3"
+    obs = tmp_path / "observations.sqlite3"
+    _make_v3_runtime(
+        db,
+        positions=[{"position_id": "scnBTC:leg1:BTCUSDT:long", "symbol": "BTCUSDT",
+                    "side": "long", "quantity": 0.1, "average_entry_price": 65100.0}],
+        scenarios=[
+            {"scenario_id": "scnBTC", "candidate_json": _candidate(
+                "BTCUSDT", "long", "swing", "S_BTC",
+                e_ref=65000.0, e_lo=64900.0, e_hi=65100.0, sl=64000.0, tp=67000.0,
+                eligibility=("closed_bar_data_healthy", "risk_overlays_absent"),
+                overlays=("vol_shock",)),
+             "created_at": "2026-07-20T20:00:00+00:00",
+             "expires_at": "2026-07-20T22:00:00+00:00", "status": "active"},
+            {"scenario_id": "scnETH", "candidate_json": _candidate(
+                "ETHUSDT", "short", "day", "S_ETH",
+                e_ref=2000.0, e_lo=1995.0, e_hi=2005.0, sl=2050.0, tp=1900.0),
+             "created_at": "2026-07-20T20:05:00+00:00",
+             "expires_at": "2026-07-20T21:00:00+00:00", "status": "active"},
+        ],
+        scenario_legs=[
+            {"scenario_id": "scnBTC", "leg_id": "leg1",
+             "runtime_json": json.dumps({"state": "intent_emitted"}), "revision": 1},
+            {"scenario_id": "scnETH", "leg_id": "leg1",
+             "runtime_json": json.dumps({"state": "waiting"}), "revision": 0},
+        ],
+        binding_telemetry=[
+            {"id": 1, "cell_key": json.dumps(
+                {"regime": "trend", "side": "long", "strategy_id": "S_BTC", "style": "swing"}),
+             "decision": "deny", "reasons": json.dumps(["symbol_position_exists"])},
+        ],
+    )
+    _make_v3_observations(obs, {"BTCUSDT": 65200.0, "ETHUSDT": 1990.0})
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
+
+    op = CryptoReader(tmp_path / "nope.json").state()["observe_panel"]
+    assert op["v3_source"] is True
+    assert op["n"] == 2  # BTC + ETH live; other 4 focus symbols are empty slots
+    by = {c["symbol"]: c for c in op["by_symbol"]}
+
+    btc = by["BTCUSDT"]
+    assert btc["v3_source"] is True and btc["empty_slot"] is False
+    assert btc["side"] == "long" and btc["trade_style"] == "swing" and btc["engine"] == "S_BTC"
+    assert btc["status"] == "진입 의도 발화"           # leg state → Korean
+    assert btc["plan"]["enter1"] == 65000.0 and btc["plan"]["sl"] == 64000.0
+    assert btc["plan"]["tp1"] == 67000.0
+    assert btc["plan"]["plan_rr"] == 2.0               # (67000-65000)/(65000-64000) 산술
+    assert btc["plan"]["has_plan"] is True
+    assert btc["enter1"] == 65000.0 and btc["sl"] == 64000.0   # top-level ladder 미러
+    assert btc["current"] == 65200.0                   # observations 마크 인용
+    assert btc["thesis"] == ["thesis claim", "expected path"]
+    assert btc["v3_regime"] == "trend"                 # (strategy_id, side) 전략 셀 조인
+    assert btc["held_position"] is True                # 심볼 단위로 확정한 보유(오귀속 방지)
+    labels = [r["label"] for r in btc["reason"]]
+    assert "closed_bar_data_healthy" in labels
+    assert any("오버레이" in x for x in labels)          # market_overlays → 근거 칩
+    assert any("이미 보유" in x for x in labels)          # 보유 억제는 symbol 단위 사실
+
+    eth = by["ETHUSDT"]
+    assert eth["side"] == "short" and eth["status"] == "트리거 대기"
+    assert eth["plan"]["plan_rr"] == 2.0               # short: (2000-1900)/(2050-2000)
+    assert eth["v3_regime"] is None                    # 매칭 셀 없음 → 정직하게 None
+    assert eth["held_position"] is False               # 미보유 → 억제 칩 없음
+    assert not any("이미 보유" in r["label"] for r in eth["reason"])
+
+    # 활성 시나리오 없는 심볼은 정직한 빈 슬롯(날조 금지)
+    sol = by["SOLUSDT"]
+    assert sol["empty_slot"] is True and sol["status"] == "활성 시나리오 없음"
+
+
+def test_v3_observe_panel_missing_runtime_honest_dead_source(tmp_path):
+    # autouse fixture 가 env 를 존재하지 않는 tmp 경로로 격리 → 런타임 DB 부재.
+    op = CryptoReader(tmp_path / "nope.json").state()["observe_panel"]
+    assert op.get("v3_source") is not True             # V3 카드 아님
+    assert all(c.get("dead_source") for c in op["by_symbol"])  # 정직한 죽은-소스 폴백
+
+
+def test_plan_rr_arithmetic():
+    from dashboard.crypto_reader import _plan_rr
+    assert _plan_rr(100, 90, 130, "long") == 3.0       # risk 10 · reward 30
+    assert _plan_rr(100, 110, 70, "short") == 3.0      # risk 10 · reward 30
+    assert _plan_rr(100, 110, 130, "long") is None     # sl 위 → risk<=0
+    assert _plan_rr(100, 90, 100, "long") is None      # reward<=0
+    assert _plan_rr(None, 90, 130, "long") is None     # 비수치
+    assert _plan_rr(100, 90, 130, "") is None          # side 미상
+
+
+def test_index_focus_cards_not_folded_and_v3_wired(tmp_path):
+    """관찰 탭 집중카드가 접힌 shell 이 아니라 V3 라이브로 노출된다(대표님 지적 회귀 방지)."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert 'id="ccObservePanel"' in html
+    assert "V3 라이브 시나리오 직독" in html
+    # 접어 숨기던 오분류 흔적 제거(집중카드 섹션에 한정 — 타 shell 패널의 문구와 무관)
+    assert "V2 집중관찰 카드 shell 펼치기" not in html
+    assert "종목 관찰 · 집중관찰" in html
+    assert "V2 export 폐기(2026-07-20) — 재구축 미정" not in html
