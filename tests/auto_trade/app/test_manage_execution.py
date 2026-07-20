@@ -2259,6 +2259,86 @@ def test_slice10_epoch_time_pairing_uses_max_active_axis_trip(tmp_path) -> None:
     assert rec.available_at >= t2
 
 
+def test_slice11_epoch_time_pairing_survives_an_axis_clear(tmp_path) -> None:
+    # Slice-11 (S0): the epoch OUTLIVES the axis that bumped it. manual t1 (E1) -> metric t2 (E2) ->
+    # metric CLEAR nulls kill_tripped_at but KEEPS kill_epoch=E2, so anchoring on active-axis stamps
+    # alone fell back to the manual t1 while the payload still carried E2 — a [t1, t2) lookahead.
+    # ``epoch_bumped_at`` (never cleared, like the epoch it dates) must hold the anchor at >= t2.
+    from auto_trade.infra.kill import trip_manual
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    t1 = _WATERMARK + timedelta(seconds=1)
+    t2 = _WATERMARK + timedelta(seconds=5)
+    trip_manual(assembled.authority_store, "operator drill", now=t1)  # manual axis, epoch E1
+    assembled.authority_store.trip("drawdown:limit", now=t2)  # metric axis, epoch bumped to E2
+    assert assembled.authority_store.clear_if_reason("drawdown:") is True  # metric axis released
+    snap = assembled.authority_store.read()
+    # Pre-condition of the bug: the metric stamp is gone, the manual stamp is the earlier t1, and the
+    # global epoch is still the one metric bumped at t2.
+    assert snap.kill_tripped_at is None
+    assert snap.manual_tripped_at == t1
+    assert snap.kill_entries is True  # manual axis still holds the effective flag
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _full_kill_recording_pipeline(assembled).run_once(t2 + timedelta(seconds=1))
+
+    assert report.flattened == 1
+    decision_events = [
+        e for e in assembled.event_ledger.events() if e.event_type == "manage.decision"
+    ]
+    assert len(decision_events) == 1
+    ev = decision_events[0]
+    assert ev.payload["kill_epoch"] == snap.kill_epoch  # still the E2 the metric trip bumped
+    assert ev.available_at >= t2  # never visible before the epoch it carries was bumped
+    rec = assembled.decision_journal.records()[0]
+    assert rec.available_at >= t2
+
+
+def test_slice11_conflict_events_adopt_the_stored_records_availability(tmp_path) -> None:
+    # Slice-11 (S0): on a journal conflict the 09 events describe the STORED record (its digest +
+    # labels). Pre-fix they kept THIS decision's availability, so a stored record whose kill knowledge
+    # only became durable at t2 was published as available at the (earlier) watermark — a lookahead on
+    # both the digest event and the divergence event.
+    from dataclasses import replace
+
+    stored_available_at = _WATERMARK + timedelta(seconds=30)
+
+    class _StoredIsLaterAvailable:
+        def __init__(self) -> None:
+            self.stored = None
+
+        def record(self, record):
+            from auto_trade.infra.decision_journal import DecisionJournalConflict
+
+            self.stored = replace(
+                record,
+                reason=f"{record.reason}|stored-variant",
+                available_at=stored_available_at,
+            )
+            raise DecisionJournalConflict("decision_id already recorded with a different payload")
+
+        def read(self, decision_id):
+            return self.stored
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+    journal = _StoredIsLaterAvailable()
+
+    report = _recording_pipeline(assembled, decision_journal=journal).run_once(_WATERMARK)
+
+    assert report.position_errors == ()  # still fail-soft
+    events = assembled.event_ledger.events()
+    digest_events = [e for e in events if e.event_type == "manage.decision"]
+    divergences = [e for e in events if e.event_type == "manage.decision_divergence"]
+    assert len(digest_events) == 1 and len(divergences) == 1
+    # Both events carry the stored record's identity, so both inherit its availability.
+    assert digest_events[0].available_at == stored_available_at
+    assert divergences[0].available_at == stored_available_at
+    # The write clocks stay at the watermark (crash-retry idempotency) — only availability defers.
+    assert digest_events[0].observed_at == _WATERMARK
+    assert divergences[0].observed_at == _WATERMARK
+
+
 def test_slice10_suppressed_kill_still_corrects_availability(tmp_path) -> None:
     # SURFACE 3: LIQUIDATION_IMMINENT (P0 rank 0) wins election and KILL_EXIT_REQUIRED is demoted to
     # suppressed_situations. The kill knowledge is STILL in the record payload (suppressed set), so the

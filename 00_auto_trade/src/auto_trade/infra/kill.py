@@ -89,6 +89,15 @@ class AuthorityVersionSnapshot:
     # episode, so a crash-retry reproduces the SAME ``available_at`` (event_id fold stays idempotent).
     kill_tripped_at: "datetime | None" = None
     manual_tripped_at: "datetime | None" = None
+    # Slice-11 (S0 epoch/clock pairing): the durable wall-clock at which ``kill_epoch`` was last
+    # BUMPED. The epoch is a single account-wide counter shared by both axes, but the per-axis
+    # ``*_tripped_at`` stamps are CLEARED with their axis while the epoch is deliberately NOT — so
+    # after a clear the surviving axis's stamp can be far EARLIER than the epoch the payload carries
+    # (manual t1 -> metric t2 -> metric clear leaves epoch=E2 paired with t1, exposing kill knowledge
+    # over [t1, t2)). Deriving the epoch and its instant from the SAME event closes that: every bump
+    # writes this stamp, and no clear touches it (the epoch it dates is likewise untouched). ``None``
+    # only on a legacy pre-Slice-11 row whose construction backfill did not apply.
+    epoch_bumped_at: "datetime | None" = None
 
 
 @dataclass(frozen=True)
@@ -219,7 +228,8 @@ class AuthorityVersionStore:
                 kill_reason TEXT NOT NULL,
                 manual_reason TEXT NOT NULL DEFAULT '',
                 kill_tripped_at TEXT,
-                manual_tripped_at TEXT
+                manual_tripped_at TEXT,
+                epoch_bumped_at TEXT
             )
             """
         )
@@ -249,6 +259,11 @@ class AuthorityVersionStore:
             connection.execute(
                 "ALTER TABLE authority_versions ADD COLUMN manual_tripped_at TEXT"
             )
+        # Slice-11 epoch-bump-time DDL (same idempotent, mutation-safe shape as the axis stamps above).
+        if "epoch_bumped_at" not in columns:
+            connection.execute(
+                "ALTER TABLE authority_versions ADD COLUMN epoch_bumped_at TEXT"
+            )
 
     @staticmethod
     def _backfill_tripped_at(connection: sqlite3.Connection) -> None:
@@ -271,6 +286,27 @@ class AuthorityVersionStore:
             "UPDATE authority_versions "
             "SET manual_tripped_at = ? "
             "WHERE manual_tripped_at IS NULL AND manual_reason <> ''",
+            (stamp,),
+        )
+        # Slice-11: seed the epoch-bump instant for a legacy row whose kill is ACTIVE but whose bump
+        # time was never recorded. PREFER the row's own axis stamps over the construction wall-clock:
+        # for a Slice-9-era row those stamps already hold the real trip times, and defaulting to NOW
+        # would jump the anchor from the true trip to process-start — safe in DIRECTION (never a
+        # lookahead) but it would defer every decision in a live kill episode to the upgrade instant
+        # and perturb the attribution ordering. The stamps are UTC ISO8601 with a fixed ``+00:00``
+        # offset, so ``max()`` over them is chronological. The construction stamp is the last resort
+        # (a pre-Slice-9 row that has no axis stamp either — the ones being backfilled just above).
+        #
+        # The gate mirrors the snapshot's DERIVED activity (reason strings are the SSOT — see
+        # ``_snapshot``) rather than the stored ``kill_entries`` column, so a drifted column can never
+        # skip a row the anchor considers active. A cleared row is left NULL: it carries no kill
+        # knowledge to anchor, so stamping it would only push innocent availabilities forward.
+        # Idempotent via the IS NULL guard.
+        connection.execute(
+            "UPDATE authority_versions "
+            "SET epoch_bumped_at = COALESCE("
+            "    max(kill_tripped_at, manual_tripped_at), kill_tripped_at, manual_tripped_at, ?) "
+            "WHERE epoch_bumped_at IS NULL AND (kill_reason <> '' OR manual_reason <> '')",
             (stamp,),
         )
 
@@ -441,8 +477,9 @@ class AuthorityVersionStore:
                 connection.execute(
                     "INSERT INTO authority_versions ("
                     "singleton_id, kill_entries, kill_epoch, portfolio_version, "
-                    "bracket_version, health_version, kill_reason, kill_tripped_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "bracket_version, health_version, kill_reason, kill_tripped_at, "
+                    "epoch_bumped_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -452,6 +489,7 @@ class AuthorityVersionStore:
                         _UNAVAILABLE_VERSION,
                         normalized_reason,
                         stamp,
+                        stamp,
                     ),
                 )
             else:
@@ -459,10 +497,17 @@ class AuthorityVersionStore:
                 connection.execute(
                     """
                     UPDATE authority_versions
-                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?, kill_tripped_at = ?
+                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?, kill_tripped_at = ?,
+                        epoch_bumped_at = ?
                     WHERE singleton_id = ?
                     """,
-                    (current.kill_epoch + 1, normalized_reason, stamp, _SINGLETON_ID),
+                    (
+                        current.kill_epoch + 1,
+                        normalized_reason,
+                        stamp,
+                        stamp,
+                        _SINGLETON_ID,
+                    ),
                 )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
@@ -496,8 +541,9 @@ class AuthorityVersionStore:
                 connection.execute(
                     "INSERT INTO authority_versions ("
                     "singleton_id, kill_entries, kill_epoch, portfolio_version, "
-                    "bracket_version, health_version, kill_reason, kill_tripped_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "bracket_version, health_version, kill_reason, kill_tripped_at, "
+                    "epoch_bumped_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -506,6 +552,7 @@ class AuthorityVersionStore:
                         _UNAVAILABLE_VERSION,
                         _UNAVAILABLE_VERSION,
                         normalized_reason,
+                        stamp,
                         stamp,
                     ),
                 )
@@ -517,10 +564,17 @@ class AuthorityVersionStore:
                 connection.execute(
                     """
                     UPDATE authority_versions
-                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?, kill_tripped_at = ?
+                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?, kill_tripped_at = ?,
+                        epoch_bumped_at = ?
                     WHERE singleton_id = ?
                     """,
-                    (current.kill_epoch + 1, normalized_reason, stamp, _SINGLETON_ID),
+                    (
+                        current.kill_epoch + 1,
+                        normalized_reason,
+                        stamp,
+                        stamp,
+                        _SINGLETON_ID,
+                    ),
                 )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
@@ -646,8 +700,8 @@ class AuthorityVersionStore:
                     "INSERT INTO authority_versions ("
                     "singleton_id, kill_entries, kill_epoch, portfolio_version, "
                     "bracket_version, health_version, kill_reason, manual_reason, "
-                    "manual_tripped_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "manual_tripped_at, epoch_bumped_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -658,6 +712,7 @@ class AuthorityVersionStore:
                         "",
                         normalized_reason,
                         stamp,
+                        stamp,
                     ),
                 )
             else:
@@ -665,10 +720,17 @@ class AuthorityVersionStore:
                 connection.execute(
                     """
                     UPDATE authority_versions
-                    SET kill_entries = 1, kill_epoch = ?, manual_reason = ?, manual_tripped_at = ?
+                    SET kill_entries = 1, kill_epoch = ?, manual_reason = ?,
+                        manual_tripped_at = ?, epoch_bumped_at = ?
                     WHERE singleton_id = ?
                     """,
-                    (current.kill_epoch + 1, normalized_reason, stamp, _SINGLETON_ID),
+                    (
+                        current.kill_epoch + 1,
+                        normalized_reason,
+                        stamp,
+                        stamp,
+                        _SINGLETON_ID,
+                    ),
                 )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
@@ -811,6 +873,10 @@ class AuthorityVersionStore:
         manual_tripped_at = (
             _decode_stamp(row["manual_tripped_at"]) if "manual_tripped_at" in row_keys else None
         )
+        # Slice-11: the epoch's own bump instant, read with the same defensive/fail-soft discipline.
+        epoch_bumped_at = (
+            _decode_stamp(row["epoch_bumped_at"]) if "epoch_bumped_at" in row_keys else None
+        )
         return AuthorityVersionSnapshot(
             kill_entries=kill_entries,
             kill_epoch=epoch,
@@ -821,6 +887,7 @@ class AuthorityVersionStore:
             manual_reason=manual_reason,
             kill_tripped_at=kill_tripped_at,
             manual_tripped_at=manual_tripped_at,
+            epoch_bumped_at=epoch_bumped_at,
         )
 
     @staticmethod

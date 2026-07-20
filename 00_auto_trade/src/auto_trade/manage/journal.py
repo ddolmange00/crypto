@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
@@ -129,6 +129,19 @@ class ManageDecisionRecord:
     add_planned_leg_id: Optional[str] = None
     add_band_low: Optional[float] = None
     add_band_high: Optional[float] = None
+    # Slice-11 (0-A honesty): False marks a LEGACY row whose stored payload predates ``available_at``
+    # — the field above then holds the conservative ``observed_at`` fallback, which is a PLACEHOLDER,
+    # not a measured availability. A legacy decision that carried kill knowledge could truly have become
+    # available LATER than its watermark, and that instant is unrecoverable, so it is reported as
+    # unverified rather than invented as fact. Derived at deserialization from the presence of the
+    # payload key (never serialized, never digested) — every record built by ``build_decision_record``
+    # is verified by construction.
+    #
+    # ``compare=False``: this is PROVENANCE about the payload, not payload content. It is deliberately
+    # absent from the serialized form (a legacy row is never rewritten), so including it in equality
+    # would make ``deserialize(serialize(record)) != record`` for a legacy record and fire a phantom
+    # "round-trip mismatch" in ``learn.attribution.replay_decision_journal`` for every pre-Slice-10 row.
+    available_at_verified: bool = field(default=True, compare=False)
 
     def __post_init__(self) -> None:
         for name in (
@@ -328,6 +341,30 @@ def _record_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
     }
 
 
+def _digest_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
+    """The DIGEST view of a record: the canonical payload MINUS ``available_at`` (Slice-11).
+
+    ``available_at`` is point-in-time METADATA (when the payload's evidence became durable), not
+    decision CONTENT — the decision itself is identical whether or not a kill trip pushed its
+    availability forward. Excluding it from the digest is what makes the Slice-10 field addition a
+    LOSSLESS schema extension:
+
+      * a pre-Slice-10 row's stored ``payload_digest`` was computed over exactly this key set, so it
+        still validates on read WITHOUT rewriting the row — and the 09 event ledger's
+        ``record_digest`` references therefore stay 100% valid across the upgrade (the migration no
+        longer needs to touch ``record_json`` / ``payload_digest`` at all);
+      * an out-of-band edit of the durable row is still caught, because ``available_at`` integrity is
+        cross-checked against its own durable column by the store's read guard.
+
+    Divergence detection does NOT weaken: the store compares the stored ``available_at`` column
+    alongside the digest, so a crash-replay presenting the same content with a DIFFERENT availability
+    is still a conflict.
+    """
+    payload = dict(_record_payload(record))
+    payload.pop("available_at", None)
+    return payload
+
+
 def serialize_decision_record(record: ManageDecisionRecord) -> str:
     """Serialize a record to a deterministic JSON string (byte-stable round-trip)."""
     return json.dumps(
@@ -339,15 +376,25 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
     """Reconstruct a record from :func:`serialize_decision_record` output (round-trip inverse)."""
     payload = json.loads(encoded)
     observed_at = datetime.fromisoformat(payload["observed_at"])
-    # Legacy tolerance (Slice-10): a pre-Slice-10 record_json has no ``available_at`` — fall back to the
-    # watermark (``observed_at``), the conservative no-lookahead value. The durable store's construction
-    # migration rewrites such rows in place (record_json + payload_digest) so this fallback is only ever
-    # exercised transiently before that runs.
+    # Legacy tolerance (Slice-10 → corrected Slice-11): a pre-Slice-10 record_json has no
+    # ``available_at``. Fall back to the watermark (``observed_at``) — the conservative value — but mark
+    # the record ``available_at_verified=False`` so no consumer mistakes the placeholder for a measured
+    # availability (0-A: the true instant is unrecoverable for such a row, so it is not invented as
+    # fact). The durable row is NEVER rewritten to bake this fallback in: the digest excludes
+    # ``available_at`` (see :func:`_digest_payload`), so a legacy row validates as stored and the 09
+    # ledger's digest references stay intact.
+    #
+    # Consumer contract for the placeholder: it is never treated as a MEASURED instant where doing so
+    # could defer availability — ``app.manage_execution`` adopts a stored record's ``available_at``
+    # only when it is verified. ``learn.attribution`` does sort on it, because for a legacy row
+    # ``observed_at`` is the only ordering signal that exists and dropping the row would lose the
+    # attribution outright; that ordering is exactly the pre-Slice-10 behaviour, not a new claim.
     available_raw = payload.get("available_at")
     available_at = (
         observed_at if available_raw is None else datetime.fromisoformat(available_raw)
     )
     return ManageDecisionRecord(
+        available_at_verified=available_raw is not None,
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],
@@ -374,11 +421,36 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
 
 
 def decision_record_digest(record: ManageDecisionRecord) -> str:
-    """Deterministic sha256 over the canonical record payload.
+    """Deterministic sha256 over the record's CONTENT payload (``available_at`` excluded, Slice-11).
 
     Folded into the durable journal's idempotency guard (a re-recorded decision must be byte-identical)
     AND carried by the 09 point-in-time reference event as the integrity link back to this record
     (the 09 ledger holds the digest, never a copy of the record's content — the dualization boundary).
+
+    The digest is taken over :func:`_digest_payload`, NOT the serialized row: ``available_at`` is
+    availability metadata whose own durable column carries its integrity, and excluding it keeps the
+    digest — hence every already-published 09 reference — stable across the Slice-10 field addition.
+    See :func:`legacy_inclusive_record_digest` for the Slice-10-era formula the store still accepts.
+    """
+    return hashlib.sha256(
+        json.dumps(
+            _digest_payload(record), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    ).hexdigest()
+
+
+def legacy_inclusive_record_digest(record: ManageDecisionRecord) -> str:
+    """The SLICE-10-era digest: sha256 over the full serialized payload, ``available_at`` INCLUDED.
+
+    Rows committed while Slice-10 was live carry this value in ``payload_digest``, and any 09
+    reference event minted in that window links by it. Slice-11 must therefore RECOGNIZE that formula
+    rather than recompute over those rows: re-stamping them would invalidate exactly the cross-plane
+    links this slice exists to protect (the same defect, one cohort over). The durable store accepts
+    either formula on read and leaves the stored digest untouched, so BOTH cohorts' links keep
+    resolving and no row is ever rewritten.
+
+    This is version tolerance, NOT weakened tamper detection: both formulas are a sha256 over the
+    record's full content, so neither admits a content change.
     """
     return hashlib.sha256(serialize_decision_record(record).encode()).hexdigest()
 
@@ -387,6 +459,7 @@ __all__ = [
     "ManageDecisionRecord",
     "build_decision_record",
     "decision_record_digest",
+    "legacy_inclusive_record_digest",
     "deserialize_decision_record",
     "serialize_decision_record",
 ]

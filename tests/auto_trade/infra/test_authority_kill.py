@@ -789,3 +789,62 @@ def test_migration_does_not_relocate_an_uppercase_manual_metric_reason(tmp_path)
     healed = AuthorityVersionStore(path).read()
     assert healed.manual_reason == lower
     assert healed.kill_reason == ""
+
+
+# --------------------------------------------------- Slice-11 epoch_bumped_at (epoch/clock pairing)
+
+
+def test_epoch_bumped_at_survives_an_axis_clear(tmp_path) -> None:
+    # The epoch outlives the axis that bumped it, so its stamp must too — otherwise the kill-exit
+    # anchor falls back to an EARLIER surviving-axis stamp while the payload still carries the later
+    # epoch (the [t1, t2) exposure Slice-11 closes).
+    path = tmp_path / "runtime.sqlite3"
+    store = _ready_store(path)
+    t1 = datetime(2026, 7, 20, 12, 0, 1, tzinfo=timezone.utc)
+    t2 = datetime(2026, 7, 20, 12, 0, 5, tzinfo=timezone.utc)
+    trip_manual(store, "operator drill", now=t1)
+    epoch_after_manual = store.read().kill_epoch
+    store.trip("drawdown:limit", now=t2)
+
+    assert store.read().kill_epoch == epoch_after_manual + 1
+    assert store.read().epoch_bumped_at == t2  # the LATER bump, not the manual t1
+
+    assert store.clear_if_reason("drawdown:") is True
+    cleared = store.read()
+    assert cleared.kill_tripped_at is None  # the metric axis stamp IS cleared
+    assert cleared.kill_epoch == epoch_after_manual + 1  # ... but the epoch is not
+    assert cleared.epoch_bumped_at == t2  # ... and neither is the instant that dates it
+
+
+def test_legacy_backfill_seeds_the_epoch_stamp_from_existing_axis_stamps(tmp_path) -> None:
+    # A Slice-9-era row already carries real axis trip times. Seeding epoch_bumped_at from the
+    # construction wall-clock would jump the anchor from the true trip to process start (safe in
+    # direction, but it would defer a whole live kill episode to the upgrade instant). Prefer the
+    # row's own stamps.
+    path = tmp_path / "runtime.sqlite3"
+    store = _ready_store(path)  # the boot 'uninitialized' metric axis is cleared -> manual axis only
+    t1 = datetime(2026, 7, 20, 12, 0, 1, tzinfo=timezone.utc)
+    trip_manual(store, "operator drill", now=t1)
+    # Emulate the pre-Slice-11 durable shape: the epoch stamp was never recorded.
+    with sqlite3.connect(str(path)) as connection:
+        connection.execute("UPDATE authority_versions SET epoch_bumped_at = NULL")
+
+    reopened = AuthorityVersionStore(path)  # construction backfill runs
+
+    assert reopened.read().epoch_bumped_at == t1  # the real trip, NOT the construction wall-clock
+
+
+def test_legacy_backfill_leaves_a_cleared_authority_unstamped(tmp_path) -> None:
+    # A cleared authority carries no kill knowledge to anchor, so stamping it would only defer
+    # innocent availabilities.
+    path = tmp_path / "runtime.sqlite3"
+    store = _ready_store(path)
+    store.trip("drawdown:limit", now=datetime(2026, 7, 20, 12, tzinfo=timezone.utc))
+    store.clear()
+    with sqlite3.connect(str(path)) as connection:
+        connection.execute("UPDATE authority_versions SET epoch_bumped_at = NULL")
+
+    reopened = AuthorityVersionStore(path)
+
+    assert reopened.read().kill_entries is False
+    assert reopened.read().epoch_bumped_at is None

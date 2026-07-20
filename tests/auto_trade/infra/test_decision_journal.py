@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from dataclasses import replace
@@ -18,6 +19,7 @@ from auto_trade.manage.journal import ManageDecisionRecord
 
 
 T0 = datetime(2026, 7, 20, 12, tzinfo=timezone.utc)
+T1 = datetime(2026, 7, 20, 13, tzinfo=timezone.utc)
 
 
 def _record(decision_id="manage-abc123", position_id="scn-1:leg-1:BTCUSDT:long", **overrides):
@@ -208,11 +210,11 @@ def _write_legacy_row(path, record) -> str:
     return legacy_digest
 
 
-def test_legacy_rows_are_backfilled_and_read_without_corruption(tmp_path):
-    # A pre-Slice-10 row (no available_at column, legacy record_json + digest) must survive the
-    # construction migration: the digest cross-check would raise DecisionJournalCorruption if the row
-    # were not rewritten. After open, the record reads back with available_at == observed_at (the
-    # conservative no-lookahead backfill), the reopened digest is stable, and the column is populated.
+def test_legacy_rows_survive_migration_without_being_rewritten(tmp_path):
+    # Slice-11: a pre-Slice-10 row (no available_at column, legacy record_json + digest) must read
+    # clean AND stay BYTE-IDENTICAL. The digest excludes available_at, so the legacy digest still
+    # cross-checks — no rewrite is needed, which is what keeps the 09 ledger's record_digest links
+    # valid across the upgrade. The unknown availability is reported as unverified, not invented.
     path = tmp_path / "runtime.sqlite3"
     original = _record(decision_id="legacy-1")
     legacy_digest = _write_legacy_row(path, original)
@@ -221,19 +223,156 @@ def test_legacy_rows_are_backfilled_and_read_without_corruption(tmp_path):
 
     read_back = journal.read("legacy-1")
     assert read_back is not None
-    assert read_back.available_at == read_back.observed_at == T0  # conservative backfill
-    assert read_back == replace(original, available_at=T0)
-    # The stored digest was rewritten (no longer the legacy digest) and now cross-checks clean.
+    assert read_back.available_at == read_back.observed_at == T0  # conservative placeholder
+    assert read_back.available_at_verified is False  # 미확인 — never claimed as measured
+    assert read_back == replace(original, available_at=T0, available_at_verified=False)
+    # The row was NOT touched: same digest (so any existing 09 digest reference still resolves) and
+    # the column stays NULL (the honest "unknown", not an invented observed_at backfill).
     with sqlite3.connect(str(path)) as connection:
         connection.row_factory = sqlite3.Row
         row = connection.execute(
-            "SELECT payload_digest, available_at FROM manage_decisions WHERE decision_id = ?",
+            "SELECT payload_digest, available_at, record_json FROM manage_decisions "
+            "WHERE decision_id = ?",
             ("legacy-1",),
         ).fetchone()
-    assert row["payload_digest"] != legacy_digest
-    assert row["available_at"] == T0.isoformat()
+    assert row["payload_digest"] == legacy_digest
+    assert row["available_at"] is None
+    assert "available_at" not in json.loads(row["record_json"])
     # Idempotent: reopening the (now-migrated) db is a clean no-op and still reads.
     assert SqliteDecisionJournal(path).read("legacy-1") == read_back
+
+
+def test_migration_does_not_launder_a_tampered_legacy_row(tmp_path):
+    # Slice-11 (S2): the old migration rewrote every legacy row WITHOUT verifying the digest it was
+    # replacing, so an out-of-band tampered row came out re-stamped and readable. The read guard must
+    # keep rejecting it after construction.
+    path = tmp_path / "tampered.sqlite3"
+    original = _record(decision_id="legacy-1")
+    _write_legacy_row(path, original)
+    with sqlite3.connect(str(path)) as connection:
+        payload = json.loads(
+            connection.execute(
+                "SELECT record_json FROM manage_decisions WHERE decision_id = ?", ("legacy-1",)
+            ).fetchone()[0]
+        )
+        payload["reason"] = "TAMPERED_OUT_OF_BAND"
+        connection.execute(
+            "UPDATE manage_decisions SET record_json = ? WHERE decision_id = ?",
+            (json.dumps(payload, sort_keys=True, separators=(",", ":")), "legacy-1"),
+        )
+
+    journal = SqliteDecisionJournal(path)  # construction must not repair/relaunder the row
+
+    with pytest.raises(DecisionJournalCorruption):
+        journal.read("legacy-1")
+
+
+def test_available_at_column_tamper_is_rejected(tmp_path):
+    # available_at sits OUTSIDE the digest, so its integrity comes from agreeing with its own column.
+    # Editing either side alone must fail closed rather than hand back a mismatched availability.
+    path = tmp_path / "avail.sqlite3"
+    journal = SqliteDecisionJournal(path)
+    assert journal.record(_record(available_at=T1)) is True
+    with sqlite3.connect(str(path)) as connection:
+        connection.execute(
+            "UPDATE manage_decisions SET available_at = ?", (T0.isoformat(),)
+        )
+    with pytest.raises(DecisionJournalCorruption):
+        SqliteDecisionJournal(path).read("manage-abc123")
+
+
+def test_same_content_with_a_different_available_at_is_a_conflict(tmp_path):
+    # Excluding available_at from the digest must not weaken divergence detection: the store compares
+    # the stored availability column too, so a replay presenting identical content under a DIFFERENT
+    # availability is still a conflict, never a silent idempotent no-op.
+    path = tmp_path / "divergent.sqlite3"
+    journal = SqliteDecisionJournal(path)
+    assert journal.record(_record(available_at=T0)) is True
+    assert journal.record(_record(available_at=T0)) is False  # true idempotent replay
+    with pytest.raises(DecisionJournalConflict):
+        journal.record(_record(available_at=T1))
+
+
+def _write_slice10_era_row(path, record) -> str:
+    """Create a row exactly as SLICE-10 code committed it: record_json WITH ``available_at`` and a
+    payload_digest computed over that INCLUSIVE payload. Returns the inclusive digest."""
+    import hashlib
+
+    from auto_trade.manage.journal import serialize_decision_record
+
+    encoded = serialize_decision_record(record)
+    inclusive_digest = hashlib.sha256(encoded.encode()).hexdigest()
+    journal = SqliteDecisionJournal(path)  # create the current schema
+    with sqlite3.connect(str(path)) as connection:
+        connection.execute("INSERT INTO manage_decisions_seq DEFAULT VALUES")
+        connection.execute(
+            "INSERT INTO manage_decisions (decision_id, position_id, observed_at, available_at, "
+            "payload_digest, record_json, seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                record.decision_id,
+                record.position_id,
+                record.observed_at.isoformat(),
+                record.available_at.isoformat(),
+                inclusive_digest,
+                encoded,
+                1,
+            ),
+        )
+    del journal
+    return inclusive_digest
+
+
+def test_slice10_era_rows_stay_readable_under_the_new_digest_formula(tmp_path):
+    # §3-K class closure: excluding available_at from the digest orphans rows committed WHILE
+    # Slice-10 was live (their stored digest covers the inclusive payload). The store must accept
+    # BOTH formulas — otherwise those rows raise DecisionJournalCorruption forever and the 09
+    # references minted in that window dangle: the same defect one cohort over.
+    path = tmp_path / "slice10.sqlite3"
+    record = _record(decision_id="s10-1", available_at=T1)
+    inclusive_digest = _write_slice10_era_row(path, record)
+
+    journal = SqliteDecisionJournal(path)
+
+    assert journal.read("s10-1") == record  # readable, not "corrupt"
+    assert journal.records() == (record,)
+    assert journal.records_for_position(record.position_id) == (record,)
+    # A crash-resume of the SAME decision is still an idempotent no-op, not a false conflict.
+    assert journal.record(record) is False
+    # The stored digest is left exactly as committed, so its existing 09 links keep resolving.
+    with sqlite3.connect(str(path)) as connection:
+        stored = connection.execute(
+            "SELECT payload_digest FROM manage_decisions WHERE decision_id = ?", ("s10-1",)
+        ).fetchone()[0]
+    assert stored == inclusive_digest
+    # Tamper detection still holds for that cohort: neither formula admits a content edit.
+    with sqlite3.connect(str(path)) as connection:
+        payload = json.loads(
+            connection.execute(
+                "SELECT record_json FROM manage_decisions WHERE decision_id = ?", ("s10-1",)
+            ).fetchone()[0]
+        )
+        payload["reason"] = "TAMPERED"
+        connection.execute(
+            "UPDATE manage_decisions SET record_json = ? WHERE decision_id = ?",
+            (json.dumps(payload, sort_keys=True, separators=(",", ":")), "s10-1"),
+        )
+    with pytest.raises(DecisionJournalCorruption):
+        SqliteDecisionJournal(path).read("s10-1")
+
+
+def test_recording_an_unverified_placeholder_is_rejected(tmp_path):
+    # 0-A: a legacy record's available_at is a placeholder. Serializing it would emit the key and so
+    # launder "unknown" into "measured" on a fresh row — reject by construction.
+    from auto_trade.manage.journal import deserialize_decision_record, serialize_decision_record
+
+    legacy_payload = json.loads(serialize_decision_record(_record()))
+    legacy_payload.pop("available_at")
+    legacy_record = deserialize_decision_record(json.dumps(legacy_payload))
+    assert legacy_record.available_at_verified is False
+
+    journal = SqliteDecisionJournal(tmp_path / "reject.sqlite3")
+    with pytest.raises(ValueError, match="unverified"):
+        journal.record(legacy_record)
 
 
 def test_migration_is_a_no_op_on_a_fresh_db(tmp_path):

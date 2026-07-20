@@ -35,6 +35,7 @@ from auto_trade.manage.journal import (
     ManageDecisionRecord,
     decision_record_digest,
     deserialize_decision_record,
+    legacy_inclusive_record_digest,
     serialize_decision_record,
 )
 
@@ -84,20 +85,58 @@ class SqliteDecisionJournal:
         return connection
 
     @staticmethod
-    def _row_to_record(row: sqlite3.Row) -> ManageDecisionRecord:
-        """Deserialize a row and cross-check its recomputed digest against the stored one.
+    def _digest_matches(record: ManageDecisionRecord, stored_digest: str) -> bool:
+        """Does ``stored_digest`` identify ``record`` under EITHER durable digest formula?
 
-        Append-only integrity guard: a mismatch between ``payload_digest`` and the digest recomputed
-        from ``record_json`` is out-of-band tampering — raise :class:`DecisionJournalCorruption`
-        rather than return a row whose content no longer matches its committed identity.
+        Two formulas exist in already-committed data, and the store must recognize both WITHOUT
+        rewriting a row (a rewrite is what breaks the 09 ledger's ``record_digest`` links):
+
+        * the current content digest (``available_at`` excluded) — every row from Slice-11 on, and
+          every pre-Slice-10 row, whose stored digest was computed over the same key set;
+        * the Slice-10-era inclusive digest — rows committed in the window where ``available_at`` was
+          folded into the digest.
+
+        Accepting either is version tolerance, not a weaker guard: both are a sha256 over the record's
+        full content, so a content edit still fails both.
+        """
+        if stored_digest == decision_record_digest(record):
+            return True
+        return stored_digest == legacy_inclusive_record_digest(record)
+
+    @staticmethod
+    def _row_to_record(row: sqlite3.Row) -> ManageDecisionRecord:
+        """Deserialize a row and cross-check its integrity against the stored columns.
+
+        Append-only integrity guard, two halves:
+
+        * CONTENT — a mismatch between ``payload_digest`` and the digest recomputed from
+          ``record_json`` is out-of-band tampering.
+        * AVAILABILITY — ``available_at`` is deliberately outside the digest (see
+          :func:`~auto_trade.manage.journal._digest_payload`), so its integrity comes from agreeing
+          with its own durable column: an edit of either side alone is caught here. A NULL column is a
+          LEGACY row (pre-Slice-10, never rewritten) — nothing to cross-check, and the record already
+          reports ``available_at_verified=False``.
+
+        Either mismatch raises :class:`DecisionJournalCorruption` rather than returning a row whose
+        content no longer matches its committed identity.
         """
         record = deserialize_decision_record(row["record_json"])
-        recomputed = decision_record_digest(record)
-        if recomputed != row["payload_digest"]:
+        if not SqliteDecisionJournal._digest_matches(record, row["payload_digest"]):
             raise DecisionJournalCorruption(
                 f"decision row digest mismatch stored={row['payload_digest']} "
-                f"recomputed={recomputed}"
+                f"recomputed={decision_record_digest(record)}"
             )
+        stored_available_at = row["available_at"]
+        if stored_available_at is not None:
+            if not record.available_at_verified:
+                raise DecisionJournalCorruption(
+                    "decision row carries an available_at column but its record_json does not"
+                )
+            if record.available_at.isoformat() != stored_available_at:
+                raise DecisionJournalCorruption(
+                    f"decision row available_at mismatch stored={stored_available_at} "
+                    f"record={record.available_at.isoformat()}"
+                )
         return record
 
     def _initialize(self) -> None:
@@ -130,17 +169,31 @@ class SqliteDecisionJournal:
 
     @staticmethod
     def _migrate_available_at(connection: sqlite3.Connection) -> None:
-        """Idempotent Slice-10 migration: add the ``available_at`` column + rewrite legacy rows.
+        """Idempotent Slice-10 schema addition: add the ``available_at`` column. NOTHING else.
 
-        A pre-Slice-10 db has no ``available_at`` column AND its stored ``record_json`` predates the
-        record's ``available_at`` field, so its ``payload_digest`` was computed over the OLD payload.
-        Teaching the codec the new field would make every legacy row fail the read-time digest
-        cross-check (:class:`DecisionJournalCorruption`). So each legacy row is rewritten ONCE at
-        construction: re-serialized with ``available_at = observed_at`` (the conservative no-lookahead
-        backfill the deserializer applies) and its digest recomputed, so the round-trip stays
-        byte-stable and the integrity guard passes. The ``available_at IS NULL`` guard makes it a no-op
-        on a clean / already-migrated db (idempotent); the whole rewrite is one BEGIN IMMEDIATE
-        transaction so a crash mid-migration re-runs it wholesale rather than stranding half the rows.
+        Slice-11 correction (S1, reproduced on a copy of the live db): the original migration also
+        REWROTE every legacy row — re-serializing it with ``available_at = observed_at`` and
+        RECOMPUTING its ``payload_digest``. Two defects followed, both fatal to already-committed
+        evidence:
+
+        * **Cross-plane reference breakage.** The 09 event ledger stores an IMMUTABLE
+          ``record_digest`` link back to each row. Recomputing the digest invalidated every existing
+          link (measured on a copy of the live learning db: 61/61 valid → 0/61) — and bootstrap
+          constructs this journal on the SAME db file before the ledger, so the damage would land at
+          the next process start.
+        * **Corruption laundering.** The rewrite never verified the digest it was replacing, so a row
+          already tampered out of band (``pre_valid=False``) came out re-stamped and readable
+          (``post_valid=True``), defeating the read guard in :meth:`_row_to_record`.
+
+        Both defects existed only because the digest had to be recomputed. It no longer does:
+        ``available_at`` is excluded from the digest payload
+        (:func:`~auto_trade.manage.journal._digest_payload`), so a legacy row validates exactly as
+        stored and needs no rewrite. Its ``available_at`` column stays NULL — the honest "미확인"
+        marker (0-A: the true availability of a pre-Slice-10 row is unrecoverable, so it is not
+        invented), and its deserialized record reports ``available_at_verified=False``.
+
+        The ALTER is idempotent (column-presence guard) and is a pure DDL append — an interrupted run
+        simply re-adds nothing on the next construction.
         """
         columns = {
             row["name"]
@@ -152,30 +205,6 @@ class SqliteDecisionJournal:
             connection.execute(
                 "ALTER TABLE manage_decisions ADD COLUMN available_at TEXT"
             )
-        connection.execute("BEGIN IMMEDIATE")
-        try:
-            legacy = connection.execute(
-                "SELECT decision_id, record_json FROM manage_decisions "
-                "WHERE available_at IS NULL"
-            ).fetchall()
-            for row in legacy:
-                # Tolerant deserialize backfills available_at = observed_at for a legacy payload.
-                record = deserialize_decision_record(row["record_json"])
-                connection.execute(
-                    "UPDATE manage_decisions "
-                    "SET record_json = ?, payload_digest = ?, available_at = ? "
-                    "WHERE decision_id = ?",
-                    (
-                        serialize_decision_record(record),
-                        decision_record_digest(record),
-                        record.available_at.isoformat(),
-                        row["decision_id"],
-                    ),
-                )
-            connection.execute("COMMIT")
-        except Exception:
-            connection.execute("ROLLBACK")
-            raise
 
     def record(self, record: ManageDecisionRecord) -> bool:
         """Append one decision record (append-only, idempotent on ``decision_id``).
@@ -185,19 +214,40 @@ class SqliteDecisionJournal:
         :class:`DecisionJournalConflict` when a DIFFERENT payload is presented for an existing
         ``decision_id`` (a divergence the append-only journal never overwrites).
         """
+        if not record.available_at_verified:
+            # A legacy record's ``available_at`` is a PLACEHOLDER (0-A). Serializing it would emit the
+            # key and so launder "unknown" into "measured" on a fresh row. No src path does this today
+            # (records are built by ``build_decision_record``, always verified); reject by construction
+            # so a future read->re-record path cannot introduce it silently.
+            raise ValueError("cannot record a decision whose available_at is unverified")
         digest = decision_record_digest(record)
         encoded = serialize_decision_record(record)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                "SELECT payload_digest FROM manage_decisions WHERE decision_id = ?",
+                "SELECT payload_digest, available_at FROM manage_decisions "
+                "WHERE decision_id = ?",
                 (record.decision_id,),
             ).fetchone()
             if existing is not None:
-                if existing["payload_digest"] != digest:
+                if not self._digest_matches(record, existing["payload_digest"]):
                     raise DecisionJournalConflict(
                         f"decision_id {record.decision_id} already recorded with a different payload"
+                    )
+                # ``available_at`` sits outside the digest (Slice-11), so divergence detection reads
+                # its own column: identical content presented with a DIFFERENT availability is still a
+                # replay divergence, not an idempotent no-op. A NULL column is a legacy row whose
+                # availability was never recorded — unknown, so it carries no divergence signal.
+                stored_available_at = existing["available_at"]
+                if (
+                    stored_available_at is not None
+                    and stored_available_at != record.available_at.isoformat()
+                ):
+                    raise DecisionJournalConflict(
+                        f"decision_id {record.decision_id} already recorded with a different "
+                        f"available_at (stored={stored_available_at} "
+                        f"new={record.available_at.isoformat()})"
                     )
                 connection.execute("COMMIT")
                 return False
@@ -238,7 +288,8 @@ class SqliteDecisionJournal:
         """Reconstruct a single recorded decision by id (digest cross-checked), or ``None``."""
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT record_json, payload_digest FROM manage_decisions WHERE decision_id = ?",
+                "SELECT record_json, payload_digest, available_at FROM manage_decisions "
+                "WHERE decision_id = ?",
                 (decision_id,),
             ).fetchone()
         if row is None:
@@ -249,7 +300,8 @@ class SqliteDecisionJournal:
         """Return every recorded decision in durable append order (oldest first, digest-checked)."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT record_json, payload_digest FROM manage_decisions ORDER BY seq, decision_id"
+                "SELECT record_json, payload_digest, available_at FROM manage_decisions "
+                "ORDER BY seq, decision_id"
             ).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
 
@@ -257,7 +309,7 @@ class SqliteDecisionJournal:
         """Return one position's recorded decisions in durable append order (M9-c replay input)."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT record_json, payload_digest FROM manage_decisions "
+                "SELECT record_json, payload_digest, available_at FROM manage_decisions "
                 "WHERE position_id = ? ORDER BY seq, decision_id",
                 (position_id,),
             ).fetchall()

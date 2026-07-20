@@ -344,23 +344,36 @@ _DEFAULT_EXIT_OBSERVE_PREFIXES = frozenset({"drawdown:"})
 def _authority_available_anchor(
     snapshot: AuthorityVersionSnapshot,
 ) -> Optional[datetime]:
-    """The latest durable trip time across the snapshot's ACTIVE kill axes (Slice-10 unified anchor).
+    """The durable instant this snapshot's kill knowledge became true (Slice-10 anchor, Slice-11 fix).
 
     A record/event whose payload carries kill-authority knowledge (reason / epoch / flatten disposition
-    / would-flatten counterfactual) must not be replay-visible before that knowledge became durable. The
-    account-wide ``kill_epoch`` is a SINGLE monotonic counter bumped on EVERY trip of EITHER axis, so it
-    reflects the LATEST trip — the anchor is therefore the MAX ``tripped_at`` over the currently-active
-    axes (manual + metric), never just the one axis that happens to be flattening. ``max(watermark,
-    anchor)`` can then never precede the epoch's own bump instant (closes the "manual t1 + metric t2 →
-    epoch E2 exposed in [t1, t2)" pairing hole). An axis is active iff its reason string is non-empty
-    (``kill_entries`` is their OR). Returns ``None`` when no active axis carries a durable stamp (a legacy
-    pre-Slice-9 row) — the caller falls back to the frame watermark (byte-identical to the prior lane).
+    / would-flatten counterfactual) must not be replay-visible before that knowledge became durable.
+
+    The anchor is the MAX over three durable stamps:
+
+      * each ACTIVE axis's own ``tripped_at`` (an axis is active iff its reason string is non-empty;
+        ``kill_entries`` is their OR) — the instant that axis's reason became true;
+      * ``epoch_bumped_at`` — the instant ``kill_epoch`` last advanced.
+
+    The epoch stamp is what makes epoch and clock derive from the SAME event. Taking only the active
+    axes' stamps was unsound because the epoch OUTLIVES the axis that bumped it: a metric ``clear``
+    nulls ``kill_tripped_at`` but deliberately KEEPS ``kill_epoch``, so ``manual t1 (E1) → metric t2
+    (E2) → metric clear`` left the surviving manual stamp t1 paired with epoch E2 — a payload carrying
+    E2 exposed over ``[t1, t2)``. ``epoch_bumped_at`` is never cleared (neither is the epoch it dates),
+    so the max can no longer precede the epoch's own bump.
+
+    The epoch stamp counts only while a kill is actually ACTIVE (``kill_entries``): a fully cleared
+    authority carries no kill knowledge to anchor, and reading a stale bump time there would push
+    innocent availabilities forward for nothing. Returns ``None`` when nothing durable applies (a legacy
+    pre-Slice-9/11 row) — the caller falls back to the frame watermark (byte-identical to the prior lane).
     """
     candidates = []
     if snapshot.manual_reason and snapshot.manual_tripped_at is not None:
         candidates.append(snapshot.manual_tripped_at)
     if snapshot.kill_reason and snapshot.kill_tripped_at is not None:
         candidates.append(snapshot.kill_tripped_at)
+    if snapshot.kill_entries and snapshot.epoch_bumped_at is not None:
+        candidates.append(snapshot.epoch_bumped_at)
     return max(candidates) if candidates else None
 
 
@@ -1129,21 +1142,43 @@ class ManageExecutionPipeline:
                 # divergence as point-in-time evidence, then continue (fail-soft). The digest event
                 # must reference the STORED record (content SSOT), not the divergent payload we failed
                 # to write — load it and publish ITS digest + labels; omit the event if it cannot be
-                # read. Fail-soft boundary (A, S0): _record_decision runs BEFORE the protective/flatten
-                # lane, so ANY journal-family fault in this conflict handler (a corrupted/locked
-                # re-read) must be swallowed here — a raise would propagate out of _record_decision
-                # and strand a risk-reducing manual flatten. Default to omitting the digest event and
-                # let the tick proceed.
+                # read.
                 record_digest_for_event = None
+                stored: "ManageDecisionRecord | None" = None
+                # Fail-soft boundary (A, S0) — the re-read AND everything derived from it (the digest,
+                # the availability adoption) live inside this swallow. _record_decision runs BEFORE the
+                # protective/flatten lane, so a fault on any of them (a corrupted/locked re-read, an
+                # injected store returning a malformed record) must never propagate out of
+                # _record_decision and strand a risk-reducing manual flatten. On any fault the state is
+                # reset to "no stored record" and the digest event is simply omitted.
                 try:
-                    self._record_decision_divergence(decision, record, watermark)
                     stored = self._decision_journal.read(decision.decision_id)
                     if stored is not None:
                         event_source_record = stored
                         record_digest_for_event = decision_record_digest(stored)
+                        available_at = self._availability_with_stored(available_at, stored)
                 except Exception:
+                    stored = None
+                    event_source_record = record
+                    record_digest_for_event = None
                     logger.warning(
                         "manage decision conflict re-read failed (fail-soft) "
+                        "position=%s decision=%s",
+                        decision.position_id,
+                        decision.decision_id,
+                        exc_info=True,
+                    )
+                try:
+                    self._record_decision_divergence(
+                        decision,
+                        record,
+                        watermark,
+                        stored=stored,
+                        available_at=available_at,
+                    )
+                except Exception:
+                    logger.warning(
+                        "manage decision divergence surfacing failed (fail-soft) "
                         "position=%s decision=%s",
                         decision.position_id,
                         decision.decision_id,
@@ -1213,11 +1248,38 @@ class ManageExecutionPipeline:
                     exc_info=True,
                 )
 
+    @staticmethod
+    def _availability_with_stored(
+        available_at: datetime, stored: "ManageDecisionRecord"
+    ) -> datetime:
+        """Availability for events that DESCRIBE ``stored`` (Slice-11 S0).
+
+        On a journal conflict the 09 digest + divergence events carry the STORED record's digest and
+        labels, so they must inherit its AVAILABILITY too — publishing the stored payload under THIS
+        decision's availability leaked the stored record's kill knowledge before it was durable
+        (stored ``available_at=t2`` exposed at ``t0 < t2``).
+
+        Two guards on the adoption:
+
+        * MAX, never a step back — availability may only be deferred, so the write clocks (which stay
+          at the watermark) keep satisfying ``observed <= ingested <= available``;
+        * VERIFIED only — a legacy stored record's ``available_at`` is the ``observed_at`` placeholder
+          (0-A), not a measurement, so it never defers anything.
+
+        Equal availabilities (the common case) make this a no-op.
+        """
+        if stored.available_at_verified and stored.available_at > available_at:
+            return stored.available_at
+        return available_at
+
     def _record_decision_divergence(
         self,
         decision: "ManageDecision",
         record: "ManageDecisionRecord",
         watermark: datetime,
+        *,
+        stored: "ManageDecisionRecord | None",
+        available_at: datetime,
     ) -> None:
         """Surface a decision-journal conflict (crash-replay divergence) — never silent (S1-2).
 
@@ -1225,17 +1287,16 @@ class ManageExecutionPipeline:
         executed decision diverged from the journalled one). Log at error with both digests and append
         a point-in-time ``manage.decision_divergence`` 09 event so Stage-4 attribution can identify the
         contaminated window. The tick continues (fail-soft) — the divergence is evidence, not an abort.
-        Clocks are the watermark (content-idempotent: a retry of the same divergence is a no-op).
+
+        ``stored`` is the already-re-read journalled record (``None`` when it could not be read) —
+        passed in rather than re-read here so the caller and this event agree on one view of the
+        content SSOT. The WRITE clocks are the watermark (content-idempotent: a retry of the same
+        divergence is a no-op), but ``available_at`` is the caller's corrected availability — the max
+        of this decision's and the STORED record's — because this event carries BOTH payloads' identity
+        and must not be replay-visible before either one's kill knowledge was durable (Slice-11 S0).
         """
         new_digest = decision_record_digest(record)
-        existing_digest = None
-        if self._decision_journal is not None:
-            try:
-                existing = self._decision_journal.read(decision.decision_id)
-                if existing is not None:
-                    existing_digest = decision_record_digest(existing)
-            except Exception:  # reading the prior row is best-effort; log the divergence regardless
-                existing_digest = None
+        existing_digest = None if stored is None else decision_record_digest(stored)
         logger.error(
             "manage decision journal DIVERGENCE position=%s decision=%s "
             "existing_digest=%s new_digest=%s",
@@ -1260,7 +1321,7 @@ class ManageExecutionPipeline:
                 event_time=watermark,
                 observed_at=watermark,
                 ingested_at=watermark,
-                available_at=watermark,
+                available_at=available_at,
                 schema_version=1,
                 decision_id=decision.decision_id,
                 position_id=decision.position_id,
