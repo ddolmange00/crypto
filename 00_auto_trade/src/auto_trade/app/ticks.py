@@ -51,7 +51,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
@@ -78,6 +78,11 @@ from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
+
+
+def _local_wall_now() -> datetime:
+    """Raw local wall clock — the default when no exchange clock is injected."""
+    return datetime.now(timezone.utc)
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +126,8 @@ class RuntimeTicks:
         calibration_store: SqliteCalibrationStore,
         shadow_fill_reader,
         notifier=None,
+        clock: Optional[Callable[[], datetime]] = None,
+        exchange_clock=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -138,6 +145,15 @@ class RuntimeTicks:
         self._kill_tuning = kill_tuning
         self._calibration_store = calibration_store
         self._shadow_fill_reader = shadow_fill_reader
+        # ONE TIMELINE: the decision clock must sit on the same timeline as the
+        # exchange-sourced ``coherent_watermark`` it is compared against
+        # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
+        # future-guards against it). Production injects the offset-corrected
+        # ExchangeClock; the default is the raw local clock (previous behaviour).
+        self._clock: Callable[[], datetime] = clock or _local_wall_now
+        # The refreshable clock behind ``self._clock`` (None when a caller injected a plain
+        # callable or nothing). Held only so ``clock_tick`` can re-measure the offset.
+        self._exchange_clock = exchange_clock
         # Observation-only Telegram alert layer (None -> disabled). Kill trip/clear transitions
         # are observed here (fail-soft, dedup'd on the authority snapshot); it never gates a kill.
         self._notifier = notifier
@@ -312,6 +328,18 @@ class RuntimeTicks:
             self._reducer_lock = asyncio.Lock()
         return self._reducer_lock
 
+    async def clock_tick(self, tick: TickContext) -> None:
+        """Re-measure the exchange clock offset (network I/O -> executor, never the loop).
+
+        ``refresh`` never raises; a failure keeps the last good offset. When no exchange
+        clock was injected this is a no-op, so a runtime built with a fake transport keeps
+        the raw local clock exactly as before.
+        """
+        if self._exchange_clock is None:
+            return
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._exchange_clock.refresh)
+
     async def calibration_tick(self, tick: TickContext) -> None:
         now = self._wall_now()
         loop = asyncio.get_running_loop()
@@ -358,7 +386,12 @@ class RuntimeTicks:
             # fail-closed authority read also blocks entries while the store is unreadable.
             with self._state_lock:
                 self._consecutive_healthy = 0
-            tripped = self._authority.trip_if_clear(REDUCER_UNAVAILABLE_REASON)
+            # Stamp with the tick's exchange-timeline instant (not a raw local clock) so
+            # ``kill_tripped_at`` and the frame watermark stay on ONE timeline — see
+            # ``KillProducer.evaluate_and_apply``.
+            tripped = self._authority.trip_if_clear(
+                REDUCER_UNAVAILABLE_REASON, now=now
+            )
             self._observe_kill(tripped)
             self._log_kill_state(tripped, "reducer read failed")
             logger.warning(
@@ -481,7 +514,7 @@ class RuntimeTicks:
         with self._state_lock:
             self._market_health = market_health
             if cooldown:
-                self._last_cooldown_at = datetime.now(timezone.utc)
+                self._last_cooldown_at = self._clock()
 
     @staticmethod
     def _aggregate_market_health(report) -> DataHealthState:
@@ -519,15 +552,14 @@ class RuntimeTicks:
 
     def _monotonic_now(self) -> datetime:
         with self._state_lock:
-            candidate = datetime.now(timezone.utc)
+            candidate = self._clock()
             if self._last_now is not None and candidate <= self._last_now:
                 candidate = self._last_now + timedelta(microseconds=1)
             self._last_now = candidate
             return candidate
 
-    @staticmethod
-    def _wall_now() -> datetime:
-        return datetime.now(timezone.utc)
+    def _wall_now(self) -> datetime:
+        return self._clock()
 
 
 __all__ = ["RuntimeTicks"]

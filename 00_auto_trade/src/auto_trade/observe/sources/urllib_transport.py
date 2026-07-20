@@ -104,6 +104,7 @@ class UrllibPublicRestTransport:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         user_agent: str = DEFAULT_USER_AGENT,
         allowed_base_url: str = BINANCE_PUBLIC_USDM_REST_URL,
+        clock: Optional[Callable[[], tuple[datetime, float]]] = None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be finite and positive")
@@ -113,6 +114,13 @@ class UrllibPublicRestTransport:
         if base.scheme != "https" or not base.netloc:
             raise ValueError("allowed_base_url must be an https URL with a host")
         self._opener: Opener = opener or _build_no_redirect_opener()
+        # ``received_time`` must be stamped on the SAME timeline as the exchange-sourced
+        # ``event_time`` it is later compared against (strategy/requirements.py receive-age,
+        # binance_rest.py's divergence future-guard). Production injects the offset-corrected
+        # ExchangeClock; the default is the raw local clock, so an un-injected transport
+        # behaves exactly as before. The monotonic half stays local either way — it measures
+        # durations, not instants (exchange_clock.py::now_with_monotonic).
+        self._clock: Callable[[], tuple[datetime, float]] = clock or _now
         self.timeout_seconds = timeout_seconds
         self._user_agent = user_agent
         self._allowed_scheme = base.scheme
@@ -128,7 +136,7 @@ class UrllibPublicRestTransport:
                 # Stamp the receive clocks at header reception (urlopen return),
                 # *before* draining the body: a slow/large download must not shrink
                 # the field's apparent receive-age (make it look fresher than it is).
-                received_time, received_monotonic = _now()
+                received_time, received_monotonic = self._clock()
                 status = int(response.status)
                 headers = _normalize_headers(response.headers)
                 body = response.read()
@@ -138,7 +146,7 @@ class UrllibPublicRestTransport:
             # raises the cooldown. HTTPError is itself a readable response, so this is
             # not an error path from our POV. Stamp reception before reading, same as
             # the success path.
-            received_time, received_monotonic = _now()
+            received_time, received_monotonic = self._clock()
             status = int(exc.code)
             headers = _normalize_headers(exc.headers)
             body = exc.read()

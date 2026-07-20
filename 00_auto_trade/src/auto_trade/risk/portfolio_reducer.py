@@ -19,7 +19,7 @@ from auto_trade.infra.kill import (
     KillPolicyTuning,
     claims_in_window,
 )
-from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.health import DataHealthState, describe_data_health
 from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.risk.models import (
@@ -320,8 +320,26 @@ class SqlitePortfolioSnapshotStore:
             # may be) is the mark reader's ``current`` contract SSOT (CoherentSnapshotRegistry filters
             # it in), so this consumer only future-guards what the reader returned — a mark newer than
             # the decision clock is a temporal impossibility and fails closed.
-            if snapshot.coherent_watermark > watermark:
-                raise ValueError("mark snapshot coherent watermark is in the future")
+            # STRICT future-guard (kept strict on purpose). The registry's ``current`` already
+            # filters ``coherent_watermark <= watermark`` (snapshot_registry.py), and ``_mark``
+            # re-rejects ``> watermark`` — three guards for one "no future mark" invariant. They
+            # are deliberately NOT loosened: the offset-corrected clock removes the STEADY-lag
+            # incident (both sides now share the exchange timeline, so in steady state
+            # coherent_watermark <= watermark holds), which is the failure that actually locked
+            # entries out. The only residual is a DOWNWARD offset step landing between a scan
+            # publish and a kill read (a sub-second window) — and that fails closed harmlessly:
+            # ``reducer:unavailable`` self-heals on the very next kill tick (~10s) via the
+            # symmetric release in ticks._run_kill_sync, because the offsets re-align. A transient
+            # fail-closed blip is the safe direction; adding tolerance here (and it would have to
+            # be added at all three guard sites to have any effect) is not worth relaxing a
+            # lookahead invariant for a self-healing edge.
+            lead_seconds = (snapshot.coherent_watermark - watermark).total_seconds()
+            if lead_seconds > 0:
+                raise ValueError(
+                    "mark snapshot coherent watermark is in the future for "
+                    f"{symbol}: watermark={snapshot.coherent_watermark.isoformat()} "
+                    f"decision={watermark.isoformat()} (lead={lead_seconds:+.3f}s)"
+                )
             normalized[symbol] = snapshot
         return normalized
 
@@ -454,7 +472,17 @@ class SqlitePortfolioSnapshotStore:
         if snapshot is None or snapshot.coherent_watermark > watermark:
             raise ValueError(f"mark snapshot unavailable for {symbol}")
         if snapshot.data_health.state is not DataHealthState.HEALTHY:
-            raise ValueError(f"mark data health is not healthy for {symbol}")
+            # Name WHY (future_skew / stale age / absent). This raise is what trips
+            # ``reducer:unavailable`` and blocks every entry, so it must carry its own
+            # diagnosis rather than sending the reader to another log to find it.
+            raise ValueError(
+                f"mark data health is not healthy for {symbol}: "
+                + describe_data_health(
+                    snapshot.data_health,
+                    snapshot.fields,
+                    now=snapshot.coherent_watermark,
+                )
+            )
         observed = snapshot.fields.get("mark")
         if observed is None or observed.meta.quality is not FieldQuality.VALID:
             raise ValueError(f"mark is not valid for {symbol}")

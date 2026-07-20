@@ -72,6 +72,7 @@ APP_EXIT_INTERVAL_KEY = "app.exit_interval_seconds"
 APP_MANAGE_INTERVAL_KEY = "app.manage_interval_seconds"
 APP_KILL_INTERVAL_KEY = "app.kill_interval_seconds"
 APP_CALIBRATION_INTERVAL_KEY = "app.calibration_interval_seconds"
+APP_CLOCK_INTERVAL_KEY = "app.clock_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
@@ -95,6 +96,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_MANAGE_INTERVAL_KEY,
         APP_KILL_INTERVAL_KEY,
         APP_CALIBRATION_INTERVAL_KEY,
+        APP_CLOCK_INTERVAL_KEY,
         EXECUTION_TAKER_FEE_KEY,
         EXECUTION_MAKER_FEE_KEY,
         EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
@@ -127,6 +129,8 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         APP_MANAGE_INTERVAL_KEY: (0.0, 3600.0),
         APP_KILL_INTERVAL_KEY: (0.0, 3600.0),
         APP_CALIBRATION_INTERVAL_KEY: (0.0, 3600.0),
+        # Exchange clock-offset refresh cadence (same positive-and-<=1h sanity bound).
+        APP_CLOCK_INTERVAL_KEY: (0.0, 3600.0),
         # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0
         # taker is 0.04%, far below) so a fat-fingered fee fails config validation instead
         # of silently draining the shadow ledger. A literal zero-fee run is set by direct

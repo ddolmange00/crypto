@@ -49,6 +49,12 @@ DEFAULT_KILL_INTERVAL_SECONDS: float = 10.0
 DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
 DEFAULT_CALIBRATION_INTERVAL_SECONDS: float = 300.0
 DEFAULT_CALIBRATION_TIMEOUT_SECONDS: float = 60.0
+# Exchange clock-offset refresh. 60s keeps a genuine host-clock step (NTP correction,
+# VM resume) from sitting uncorrected for long, while costing 5 weight-1 GETs a minute
+# against a 2400/min budget. Well inside the offset TTL (900s), so the offset is
+# normally many refreshes fresh.
+DEFAULT_CLOCK_INTERVAL_SECONDS: float = 60.0
+DEFAULT_CLOCK_TIMEOUT_SECONDS: float = 30.0
 
 
 class RuntimePhase(str, Enum):

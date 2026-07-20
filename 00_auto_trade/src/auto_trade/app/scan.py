@@ -51,6 +51,7 @@ from auto_trade.observe.capture import (
     O5_H1_MIN_HISTORY_BARS,
     build_symbol_frame,
 )
+from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.sources.base import CooldownRequired, CooldownRetryPolicy
@@ -384,7 +385,13 @@ class ScanPipeline:
         outcome = SymbolScanOutcome(
             symbol=symbol,
             frame_id=snapshot.frame_id,
-            data_health=snapshot.data_health.state.value,
+            # The DIAGNOSIS, not just the verdict: an unusable symbol names the offending
+            # field and why (future_skew / age / absent / non-finite) so the scan log line
+            # alone identifies a clock problem vs a dead feed. Healthy renders as plain
+            # "healthy", so the common case is unchanged.
+            data_health=describe_data_health(
+                snapshot.data_health, snapshot.fields, now=snapshot.coherent_watermark
+            ),
             candidate_opinions=candidates,
             abstained_opinions=abstained,
             materialized=materialized,

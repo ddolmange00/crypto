@@ -291,7 +291,7 @@ def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path
     assert after_manual.kill_entries is True
 
 
-def test_run_forever_ticks_all_seven_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
+def test_run_forever_ticks_all_eight_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
     transport = FakeRuntimeTransport()
     # Moderate cadences: the scan loop idles between ticks (it is the only continuous SQLite/
     # executor user), leaving room for the reducer-serialized entry/exit/kill ticks. A tighter
@@ -331,7 +331,19 @@ def test_run_forever_ticks_all_seven_loops_and_keeps_a_public_get_only_wire(tmp_
     asyncio.run(exercise())
 
     health = assembled.workers.loop_health()
-    assert set(health) == {"scan", "watch", "entry", "exit", "manage", "kill", "calibration"}
+    # "clock" = the exchange clock-offset refresh loop (non-critical). Its network probe
+    # is not served by the fake transport, so it degrades to "keep offset 0.0" = the raw
+    # local clock, which is exactly the behaviour this test asserted before the loop existed.
+    assert set(health) == {
+        "scan",
+        "watch",
+        "entry",
+        "exit",
+        "manage",
+        "kill",
+        "calibration",
+        "clock",
+    }
     for name, loop in health.items():
         assert loop.completed_ticks >= 1, f"{name} never completed a tick"
 

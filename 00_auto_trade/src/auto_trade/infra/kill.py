@@ -985,7 +985,13 @@ class KillProducer:
     ) -> AuthorityVersionSnapshot:
         reason = KillPolicy.trip_reason(facts, limits, tuning)
         if reason is not None:
-            return store.trip_if_clear(reason)
+            # ONE TIMELINE: stamp the trip with the DECISION instant (``facts.now`` — the tick
+            # watermark, read from the offset-corrected exchange clock), not a raw local
+            # ``datetime.now``. ``manage_execution`` compares ``kill_tripped_at > watermark`` to
+            # derive a kill-exit event's ``available_at``; if the stamp came from a local clock
+            # running behind the exchange, that comparison would under-fire and backdate
+            # ``available_at`` — the unsafe direction (a lookahead in the 09 ledger).
+            return store.trip_if_clear(reason, now=facts.now)
 
         current = store.read()
         # Metric-release considers the METRIC axis only (``kill_reason``); an independently active
@@ -1004,6 +1010,7 @@ def apply_recovery_kill(
     store: AuthorityVersionStore,
     *,
     health_ready: bool,
+    now: "datetime | None" = None,
 ) -> None:
     """Bridge recovery decisions into the durable kill authority.
 
@@ -1017,7 +1024,7 @@ def apply_recovery_kill(
         decision.state is RecoveryState.FAILED
         or RecoveryAction.ESCALATE in decision.actions
     ):
-        store.trip_if_clear(f"recovery:{decision.state.value}")
+        store.trip_if_clear(f"recovery:{decision.state.value}", now=now)
     elif decision.state is RecoveryState.READY or (
         decision.state is RecoveryState.HALT_NEW and health_ready
     ):
@@ -1061,7 +1068,7 @@ def run_kill_producers(
     before any claim can observe the cleared flag.
     """
 
-    apply_recovery_kill(decision, store, health_ready=health_ready)
+    apply_recovery_kill(decision, store, health_ready=health_ready, now=facts.now)
     return KillProducer.evaluate_and_apply(store, facts, limits, tuning)
 
 

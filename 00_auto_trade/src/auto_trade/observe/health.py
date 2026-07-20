@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Mapping, Tuple
+from typing import Mapping, Optional, Tuple
 
 from auto_trade.observe.quality import FreshnessPolicy, Observed, FieldQuality, assess_quality
 
@@ -123,3 +123,73 @@ def assess_fields(
         unassessed_fields=unassessed,
     )
 
+
+
+def describe_field_fault(
+    observed: Optional[Observed[object]], *, now: datetime
+) -> str:
+    """One short phrase saying WHY a field is unusable — the diagnosis, not the verdict.
+
+    ``DataHealth`` records WHICH fields failed but not why, so a live failure surfaced only
+    as "mark data health is not healthy". Distinguishing a future-skew rejection from a
+    stale, missing, or non-finite one is the difference between "the host clock is wrong"
+    and "the feed is down" — on 2026-07-20 that distinction cost ~20 minutes of manual
+    diagnosis. Kept side-effect free so callers can use it in log lines and messages.
+    """
+    if observed is None:
+        return "absent"
+    meta = observed.meta
+    if meta.quality is not FieldQuality.VALID:
+        # The producer's own reason (binance_rest ``_failure`` errors, e.g.
+        # ``future_source_timestamp`` / ``non_finite_value:markPrice``) is the whole
+        # diagnosis here — the producer grades a future event_time BEFORE the quality
+        # layer ever sees it, so dropping ``errors`` would report the live clock failure
+        # as a bare "invalid" and hide the cause. That is exactly what happened on
+        # 2026-07-20.
+        reason = f"source:{meta.quality.value}"
+        if meta.errors:
+            reason = f"{reason}[{','.join(meta.errors)}]"
+        if any("future" in error for error in meta.errors):
+            reason += " (event leads our clock — local clock behind the exchange?)"
+        return reason
+    if observed.value is None:
+        return "value:none"
+    if isinstance(observed.value, float) and not math.isfinite(observed.value):
+        return "value:non-finite"
+    if meta.event_time is None:
+        return "event_time:unknown"
+    age = (now - meta.event_time).total_seconds()
+    if age < 0:
+        # The signature of a clock problem: the exchange stamped this event AFTER our own
+        # clock says "now". Name the local-clock hypothesis explicitly — it is by far the
+        # most common cause and the least obvious one to a reader of the log.
+        return (
+            f"future_skew:{age:+.3f}s (event leads our clock — local clock behind the "
+            f"exchange? tolerance {FUTURE_SKEW_TOLERANCE_SECONDS}s)"
+        )
+    return f"age:{age:+.3f}s"
+
+
+def describe_data_health(
+    health: DataHealth,
+    fields: Mapping[str, Observed[object]],
+    *,
+    now: datetime,
+) -> str:
+    """``healthy``, or ``unusable(mark=future_skew:-1.153s ...)`` — state plus per-field why."""
+    if health.state is DataHealthState.HEALTHY:
+        return DataHealthState.HEALTHY.value
+    faulted = tuple(
+        dict.fromkeys(
+            health.missing_fields
+            + health.stale_fields
+            + health.invalid_fields
+            + health.gapped_fields
+        )
+    )
+    if not faulted:
+        return health.state.value
+    detail = " ".join(
+        f"{name}={describe_field_fault(fields.get(name), now=now)}" for name in faulted
+    )
+    return f"{health.state.value}({detail})"

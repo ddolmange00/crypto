@@ -30,6 +30,8 @@ from auto_trade.app.ticks import RuntimeTicks
 from auto_trade.app.types import (
     DEFAULT_CALIBRATION_INTERVAL_SECONDS,
     DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
+    DEFAULT_CLOCK_INTERVAL_SECONDS,
+    DEFAULT_CLOCK_TIMEOUT_SECONDS,
     DEFAULT_ENTRY_INTERVAL_SECONDS,
     DEFAULT_ENTRY_TIMEOUT_SECONDS,
     DEFAULT_EXIT_INTERVAL_SECONDS,
@@ -46,6 +48,7 @@ from auto_trade.app.types import (
 )
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
+    APP_CLOCK_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
     APP_MANAGE_INTERVAL_KEY,
@@ -105,6 +108,7 @@ class AppWorkerGroup:
             "manage": True,
             "kill": True,
             "calibration": False,
+            "clock": False,
         }
         self._stop: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
@@ -153,6 +157,16 @@ class AppWorkerGroup:
                 interval(APP_KILL_INTERVAL_KEY, DEFAULT_KILL_INTERVAL_SECONDS),
                 DEFAULT_KILL_TIMEOUT_SECONDS,
                 ticks.kill_tick,
+            ),
+            (
+                # NON-critical, like calibration: a clock refresh failure must never escalate.
+                # The clock keeps its last good offset (worst case 0.0 = raw local clock), which
+                # is strictly the pre-existing behaviour — so a dead clock loop degrades to the
+                # old system rather than stopping the new one.
+                "clock",
+                interval(APP_CLOCK_INTERVAL_KEY, DEFAULT_CLOCK_INTERVAL_SECONDS),
+                DEFAULT_CLOCK_TIMEOUT_SECONDS,
+                ticks.clock_tick,
             ),
             (
                 "calibration",

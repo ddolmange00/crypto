@@ -71,6 +71,7 @@ from auto_trade.observe.capture import MARK_FIELD, builder_requirements
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+from auto_trade.observe.sources.exchange_clock import ExchangeClock
 from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
@@ -176,7 +177,29 @@ def build_runtime(
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons()
-    rest_transport = transport if transport is not None else UrllibPublicRestTransport()
+    # ONE TIMELINE (2026-07-20 시계 오차 사고). Every wall-clock instant the runtime compares
+    # against an exchange-sourced ``event_time`` must be read from this clock, not from
+    # ``datetime.now``. It corrects the local clock by the measured ``serverTime - local``
+    # offset, so the 1.0s future-skew tolerance grades genuine lookahead instead of host
+    # clock drift. Before its first refresh the offset is 0.0 = the previous local clock,
+    # so composition order is not load-bearing.
+    #
+    # The clock samples ``/fapi/v1/time`` through the SAME allowlisted, host-pinned public
+    # transport as the market data (no separate network surface). It is constructed against
+    # the raw transport and only afterwards injected back as that transport's stamping clock:
+    # the sampler deliberately times its own probes with the RAW local clock, so this is a
+    # wiring order, not a feedback loop (exchange_clock.py::_sample_once).
+    # The clock/transport reference cycle is resolved by late binding: the lambda is only
+    # ever called from ``fetch`` (never during construction), by which point
+    # ``exchange_clock`` is bound. An injected test transport keeps its own stamping — the
+    # ``PublicRestTransport`` protocol is ``fetch``-only — and its clock simply never
+    # refreshes (offset stays 0.0 = raw local, the pre-existing behaviour).
+    rest_transport = (
+        transport
+        if transport is not None
+        else UrllibPublicRestTransport(clock=lambda: exchange_clock.now_with_monotonic())
+    )
+    exchange_clock = ExchangeClock(rest_transport)
     source = BinancePublicRestSource(rest_transport)
     # One mark-freshness SSOT object drives BOTH the registry's coherent ``current`` filter (frame-age
     # gate for the reducer's marks) and the watch tick's per-field mark re-grade — no dual standard.
@@ -217,6 +240,7 @@ def build_runtime(
 
     scan_pipeline = ScanPipeline(
         source=source,
+        clock=exchange_clock.now_with_monotonic,
         assembly=weapons,
         config=config,
         scenario_store=scenario_store,
@@ -309,6 +333,8 @@ def build_runtime(
     )
 
     ticks = RuntimeTicks(
+        clock=exchange_clock.now,
+        exchange_clock=exchange_clock,
         scan_pipeline=scan_pipeline,
         scenario_store=scenario_store,
         trigger_evaluators=weapons.trigger_evaluator_registry,
@@ -337,6 +363,11 @@ def build_runtime(
         ownership_store=ownership_store,
         process_lock_path=str(process_lock_path),
         owner_id=_RUNTIME_OWNER_ID,
+        # ONE TIMELINE: boot reads the same exchange-corrected clock as every other lane. At boot
+        # the offset is still 0.0 (the clock worker starts AFTER boot), so this is byte-identical
+        # to the previous local clock today — it simply leaves no raw-local reading on the decision
+        # timeline for a future refresh-before-boot to desynchronize (§3-J latent coupling).
+        clock=exchange_clock.now,
         # I5 boot reconcile: the manage lane re-derives per-position protection at boot (re-arm via
         # its OWN path — no dualization) so a restart with fully-protected open positions reaches
         # RUNNING instead of the protective-only stall. Shares the SAME effect store + effect-outbox

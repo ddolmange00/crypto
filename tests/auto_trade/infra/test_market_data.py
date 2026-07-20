@@ -18,6 +18,18 @@ def test_public_rest_request_is_get_only_credential_free_and_allowlisted() -> No
     assert not hasattr(request, "api_key")
 
 
+def test_server_time_path_is_an_allowlisted_parameterless_public_get() -> None:
+    """``/fapi/v1/time`` (시계 오프셋 측정용)은 공개 GET allowlist 안에 있고, 서명 표면 0."""
+    builder = PublicMarketDataRequestBuilder.binance_usdm()
+    request = builder.rest("/fapi/v1/time", {})
+    assert request.method == "GET"
+    assert request.url == "https://fapi.binance.com/fapi/v1/time"
+    assert request.headers == ()
+    # 인증/서명 파라미터는 이 경로에서도 거부된다 (allowlist 는 경로별 예외를 두지 않는다).
+    with pytest.raises(ValueError, match="credential/signing"):
+        builder.rest("/fapi/v1/time", {"timestamp": "1", "signature": "x"})
+
+
 @pytest.mark.parametrize(
     "path",
     ("/fapi/v1/order", "/fapi/v2/account", "/fapi/v1/listenKey", "/unknown"),
