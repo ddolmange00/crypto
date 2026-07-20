@@ -89,7 +89,11 @@ from auto_trade.infra.effect_store import (
     PositionMarker,
     SqliteEffectStore,
 )
-from auto_trade.infra.kill import AuthorityVersionSnapshot, MANUAL_KILL_REASON_PREFIX
+from auto_trade.infra.kill import (
+    AuthorityVersionSnapshot,
+    MANUAL_KILL_REASON_PREFIX,
+    REDUCER_KILL_REASON_PREFIX,
+)
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.events import build_event
@@ -325,7 +329,13 @@ _FORBIDDEN_EXIT_KILL_PREFIXES = frozenset(
         "entry_rate:",
         "recovery:",
         "worker_critical:",
-        "reducer_unavailable",
+        # ``reducer:`` (NOT the pre-namespace ``reducer_unavailable``). The literal here used to be
+        # the legacy un-namespaced value, which ``AuthorityVersionStore`` rewrites onto
+        # ``reducer:unavailable`` at construction (kill.py::_migrate_legacy_metric_reasons, run from
+        # __init__), so no live reason could match and this veto was DEAD for the whole reducer
+        # axis. Sourcing the prefix from the kill.py SSOT restores the guard and covers every future
+        # ``reducer:<state>`` alike.
+        REDUCER_KILL_REASON_PREFIX,
         "authority_facts_invalid:",
         "authority_store_unreadable",
         "authority_uninitialized",

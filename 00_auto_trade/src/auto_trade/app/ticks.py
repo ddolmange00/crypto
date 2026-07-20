@@ -88,6 +88,15 @@ logger = logging.getLogger(__name__)
 # throttled scan ticks at the default 30s cadence.
 _COOLDOWN_OBSERVATION_WINDOW_SECONDS: float = 60.0
 
+# Hard local ceiling on the cold-registry boot window (see ``RuntimeTicks.kill_tick``). The window's
+# natural closers are the first published mark and the first finished scan tick, but BOTH are
+# properties of the scan loop's liveness, not of this module — a scan worker that dies before ever
+# completing a tick would otherwise leave the window open indefinitely. This counter makes the bound
+# local and unconditional: at most this many kill ticks are EVER skipped in a process, after which
+# the reducer is read normally and a failure trips as it always did. Six ticks is ~60s at the default
+# 10s kill cadence, comfortably past the 20s scan-tick timeout that the window is meant to cover.
+_MAX_COLD_REGISTRY_SKIPS: int = 6
+
 
 class RuntimeTicks:
     """Shared runtime state + the five async loop ticks (constructor-injected ports)."""
@@ -155,6 +164,16 @@ class RuntimeTicks:
         self._last_cooldown_at: Optional[datetime] = None
         self._market_health: DataHealthState = DataHealthState.UNUSABLE
         self._boot_ready = False
+        # COLD-REGISTRY BOOT WINDOW (see ``kill_tick``). The snapshot registry is in-memory, so a
+        # restart starts it EMPTY; the kill loop and the scan loop are both armed at
+        # ``CadencedLoop.run``'s ``next_deadline = time.monotonic()``, so the kill tick can reach
+        # the reducer BEFORE the first scan publishes any mark. Latched True the moment the first
+        # scan tick TERMINATES (any outcome) — the window can never outlive one scan tick.
+        self._boot_scan_complete = False
+        # Kill ticks skipped inside that window so far — the third, unconditional closer
+        # (``_MAX_COLD_REGISTRY_SKIPS``). Kill-tick-only state, but written under ``_state_lock``
+        # alongside the latch it guards.
+        self._cold_registry_skips = 0
         # Kill-tick-only state (kill ticks are reducer-lock serialized -> single-threaded).
         self._consecutive_healthy = 0
         self._health_revision = 0
@@ -172,8 +191,17 @@ class RuntimeTicks:
     # -- ticks ---------------------------------------------------------------
 
     async def scan_tick(self, tick: TickContext) -> None:
-        report = await self._scan_pipeline.run_scan(tick)
-        self._observe_scan(report)
+        try:
+            report = await self._scan_pipeline.run_scan(tick)
+            self._observe_scan(report)
+        finally:
+            # Closes the cold-registry boot window on ANY termination — success, exception, or the
+            # loop's per-tick timeout cancellation (``CadencedLoop`` wraps the tick in
+            # ``asyncio.wait_for``, so a hung scan raises CancelledError in here). That bound is
+            # what keeps the window from ever becoming an open-ended kill amnesty: after the first
+            # scan tick ends, a reducer failure is a real signal again and trips as before.
+            with self._state_lock:
+                self._boot_scan_complete = True
 
     async def watch_tick(self, tick: TickContext) -> None:
         snapshots = self._snapshot_registry.latest()
@@ -223,10 +251,54 @@ class RuntimeTicks:
             )
 
     async def kill_tick(self, tick: TickContext) -> None:
+        # ORDERING GATE (cold-registry boot window). The mark registry is in-memory and therefore
+        # EMPTY on every restart, while the kill and scan loops are armed to fire at the same
+        # instant. If a position is open, the reducer's ``_mark`` then raises
+        # ``mark snapshot unavailable`` purely because no scan has published yet, and this tick
+        # trips ``reducer:unavailable`` — a live restart artefact (2026-07-21 log: ``runtime phase
+        # -> running`` -> ``authority[reducer read failed]`` -> ``mark snapshot unavailable for
+        # BNBUSDT`` -> only THEN ``scan[scan:1]``), one bogus kill + one bogus 대표님 alert per
+        # restart. The fix is ordering, not tolerance: while the registry has published NOTHING and
+        # the first scan tick has not finished, the reducer is not consulted at all, so nothing is
+        # judged against a mark that does not exist. Every closer is one-way and a hard skip budget
+        # (``_MAX_COLD_REGISTRY_SKIPS``) bounds the window locally even if the scan loop never runs,
+        # so this can only ever suppress the first few ticks of a process: after that the reducer is
+        # read exactly as before and a genuine failure trips (a real signal, including the financial
+        # axes). Skipping is strictly safer than tolerating — no reduction is read, so no
+        # release/clear happens either and a kill latched BEFORE the restart survives untouched.
+        if self._in_cold_registry_boot_window():
+            logger.info(
+                "kill tick %s skipped: snapshot registry still cold (pre-first-scan boot window)",
+                tick.tick_id,
+            )
+            return
         loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
             await loop.run_in_executor(self._reducer_executor, self._run_kill_sync, now)
+
+    def _in_cold_registry_boot_window(self) -> bool:
+        """True only while NO mark has ever been published AND no scan tick has finished.
+
+        Three one-way closers, ANY of which ends the window permanently: the first finished scan
+        tick, the first published mark, and the ``_MAX_COLD_REGISTRY_SKIPS`` budget. The first two
+        are the natural conditions; the third is the unconditional local bound that does not depend
+        on the scan loop ever running (a scan worker dead before its first completed tick must not
+        buy an open-ended kill amnesty). So this is not a state the runtime can re-enter and it
+        cannot mask a later failure: a mid-session registry that goes stale (marks published, then
+        aged out) is NOT this state — it fails closed through the reducer exactly as before.
+
+        Called on the event loop before the reducer executor hand-off; the lock is defensive.
+        """
+        with self._state_lock:
+            if self._boot_scan_complete:
+                return False
+            if self._cold_registry_skips >= _MAX_COLD_REGISTRY_SKIPS:
+                return False
+            if self._snapshot_registry.latest():
+                return False
+            self._cold_registry_skips += 1
+            return True
 
     def close(self) -> None:
         """Shut down the dedicated reducer executor (called once at runtime stop)."""

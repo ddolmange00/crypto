@@ -59,7 +59,12 @@ class _FakeAuthority:
 _SYSTEM_DEGRADATION_REASONS = [
     "recovery:failed",
     "worker_critical:scanner",
-    "reducer_unavailable",
+    # The LIVE reducer reason (kill.py::REDUCER_UNAVAILABLE_REASON). This entry used to be the
+    # pre-namespace ``reducer_unavailable``, which ``AuthorityVersionStore`` rewrites onto the
+    # namespaced form at construction (kill.py::_migrate_legacy_metric_reasons) — so the veto being
+    # asserted here could never fire on any reason the store can actually hold. False comfort in
+    # both the fixture and the veto set; both now use the reason the runtime really writes.
+    "reducer:unavailable",
     "authority_facts_invalid:equity",
     "authority_store_unreadable",
     "authority_uninitialized",
