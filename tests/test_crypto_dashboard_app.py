@@ -29,6 +29,9 @@ def _isolate_v3_env(monkeypatch, tmp_path):
     """
     monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(tmp_path / "_iso_runtime.sqlite3"))
     monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(tmp_path / "_iso_obs.sqlite3"))
+    monkeypatch.setenv(
+        "CRYPTO_V3_OBS_SNAPSHOTS_DB", str(tmp_path / "_iso_obs_snapshots.sqlite3")
+    )
 
 
 def _valid_state() -> dict:
@@ -1581,3 +1584,188 @@ def test_index_focus_cards_not_folded_and_v3_wired(tmp_path):
     assert "V2 집중관찰 카드 shell 펼치기" not in html
     assert "종목 관찰 · 집중관찰" in html
     assert "V2 export 폐기(2026-07-20) — 재구축 미정" not in html
+
+
+# ─── V3 관찰 스냅샷 직독 (observation_snapshots.sqlite3, read-only) ────────────────
+# 봇은 매 스캔 tick 전 심볼(degraded 포함)의 관찰 요약을 durable store 에 적재한다. 대시보드는 이를
+# 직독해 시나리오 유무와 무관하게 모든 심볼의 시장 스토리(현재가·regime·변동성·매물대)를 인용한다.
+# 스키마는 auto_trade.infra.observation_snapshots.SqliteObservationSnapshotStore 를 실확인해 복제.
+
+def _make_v3_obs_snapshots(path, rows):
+    """Create an observation_snapshots.sqlite3-shaped DB (real columns) and insert rows."""
+    conn = sqlite3.connect(str(path))
+    conn.executescript(
+        """
+        CREATE TABLE observation_snapshots (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL, observed_at REAL NOT NULL, captured_at REAL NOT NULL,
+            frame_id TEXT NOT NULL, mark_price REAL, data_health TEXT NOT NULL,
+            regime TEXT NOT NULL, overlays TEXT NOT NULL, condition_evidence TEXT NOT NULL,
+            condition_revision INTEGER NOT NULL, level_book_quality TEXT NOT NULL,
+            levels_json TEXT NOT NULL, UNIQUE (symbol, observed_at));
+        """
+    )
+    for r in rows:
+        conn.execute(
+            "INSERT INTO observation_snapshots (symbol, observed_at, captured_at, frame_id, "
+            "mark_price, data_health, regime, overlays, condition_evidence, condition_revision, "
+            "level_book_quality, levels_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (r["symbol"], r["observed_at"], r.get("captured_at", r["observed_at"]),
+             r.get("frame_id", "f1"), r.get("mark_price"), r.get("data_health", "ok"),
+             r.get("regime", "trend"), r.get("overlays", ""),
+             r.get("condition_evidence", "[]"), r.get("condition_revision", 0),
+             r.get("level_book_quality", "valid"), r.get("levels_json", "{}")),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _obs_evidence(regime="trend", adx="27.30", hurst="0.610", atr="42.5"):
+    return json.dumps([
+        f"vol_shock off transition=held atr_pct_percentile={atr} in_band(exit50,enter85]",
+        "derivative_dislocation abs_funding=0.00012<enter0.003",
+        f"regime={regime} adx={adx} hurst={hurst} bars=200",
+    ])
+
+
+def _obs_levels(mark=100.0):
+    return json.dumps({
+        "mark_price": mark,
+        "supports": [{"price": 98.0, "kind": "vpvr_hvn", "role": "support",
+                      "strength": 0.7, "timeframe": "1h"}],
+        "resistances": [{"price": 105.0, "kind": "vpvr_hvn", "role": "resistance",
+                         "strength": 0.6, "timeframe": "4h"}],
+        "nodes": [{"price": 99.5, "kind": "vpvr_poc", "role": "node",
+                   "strength": 1.0, "timeframe": "1d"}],
+    })
+
+
+def test_v3_obs_snapshots_missing_db(tmp_path, monkeypatch):
+    from dashboard.crypto_reader import (
+        _read_v3_observation_snapshots, _v3_obs_snapshots_db_path,
+    )
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(tmp_path / "nope.sqlite3"))
+    by, reason = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+    assert by == {}
+    assert reason and "축적 중" in reason  # 조용한 빈칸 아님 — 사유 명시
+
+
+def test_v3_obs_snapshots_empty_db(tmp_path, monkeypatch):
+    from dashboard.crypto_reader import (
+        _read_v3_observation_snapshots, _v3_obs_snapshots_db_path,
+    )
+    db = tmp_path / "observation_snapshots.sqlite3"
+    _make_v3_obs_snapshots(db, [])
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(db))
+    by, reason = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+    assert by == {}
+    assert reason and "비어 있음" in reason
+
+
+def test_v3_obs_snapshots_parse_evidence_and_levels(tmp_path, monkeypatch):
+    import time
+    from dashboard.crypto_reader import (
+        _read_v3_observation_snapshots, _v3_obs_snapshots_db_path,
+    )
+    now = time.time()
+    db = tmp_path / "observation_snapshots.sqlite3"
+    _make_v3_obs_snapshots(db, [{
+        "symbol": "PEPEUSDT", "observed_at": now, "mark_price": 100.0,
+        "regime": "trend", "overlays": "derivative_dislocation",
+        "condition_evidence": _obs_evidence(), "condition_revision": 3,
+        "level_book_quality": "valid", "levels_json": _obs_levels(),
+    }])
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(db))
+    by, reason = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+    assert reason is None
+    s = by["PEPEUSDT"]
+    # evidence 문자열에 박힌 값을 verbatim 으로 꺼낸다(재계산 0)
+    assert s["atr_pct_percentile"] == 42.5
+    assert s["adx"] == 27.3
+    assert s["hurst"] == 0.61
+    assert s["regime"] == "trend" and s["regime_ko"] == "추세"
+    assert s["overlays"] == ["derivative_dislocation"]
+    assert s["overlays_ko"] == ["파생 괴리(펀딩)"]
+    assert s["vol_shock_on"] is False
+    # VPVR 매물대 좌표 인용
+    assert s["poc"] == 99.5
+    assert s["supports"][0]["price"] == 98.0
+    assert s["supports"][0]["timeframe"] == "1h"
+    assert s["resistances"][0]["price"] == 105.0
+    assert s["level_book_quality_ko"] == "정상"
+    assert s["condition_revision"] == 3
+    assert s["age_min"] is not None and s["age_min"] >= 0
+
+
+def test_v3_obs_snapshots_null_mark_degraded_still_present(tmp_path, monkeypatch):
+    """degraded 심볼(mark None)도 행이 있어 관찰면이 비지 않는다(store 계약)."""
+    import time
+    from dashboard.crypto_reader import (
+        _read_v3_observation_snapshots, _v3_obs_snapshots_db_path,
+    )
+    db = tmp_path / "observation_snapshots.sqlite3"
+    _make_v3_obs_snapshots(db, [{
+        "symbol": "SHIBUSDT", "observed_at": time.time(), "mark_price": None,
+        "data_health": "mark STALE", "regime": "unknown", "overlays": "",
+        "condition_evidence": json.dumps(["vol_shock coverage=insufficient_sample(need>=20_prior)"]),
+        "level_book_quality": "degraded", "levels_json": "{}",
+    }])
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(db))
+    by, _ = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+    s = by["SHIBUSDT"]
+    assert s["mark_price"] is None            # 지어내지 않음
+    assert s["atr_pct_percentile"] is None    # 표본 부족 → None(정직)
+    assert s["regime_ko"] == "미상"
+    assert s["level_book_quality_ko"] == "저하"
+
+
+def test_v3_observe_panel_covers_non_focus_observed_symbol(tmp_path, monkeypatch):
+    """관찰된 non-focus 알트(개잡코인)도 카드 유니버스에 1카드로 들어간다(대표님 요구)."""
+    import time
+    from dashboard.crypto_reader import _v3_observe_panel
+    obs_db = tmp_path / "observation_snapshots.sqlite3"
+    _make_v3_obs_snapshots(obs_db, [
+        {"symbol": "BTCUSDT", "observed_at": time.time(), "mark_price": 68000.0,
+         "regime": "range", "overlays": "", "condition_evidence": _obs_evidence(regime="range"),
+         "level_book_quality": "valid", "levels_json": _obs_levels(mark=68000.0)},
+        {"symbol": "PEPEUSDT", "observed_at": time.time(), "mark_price": 0.000012,
+         "regime": "trend", "overlays": "vol_shock",
+         "condition_evidence": _obs_evidence(), "level_book_quality": "valid",
+         "levels_json": _obs_levels(mark=0.000012)},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(obs_db))
+    # runtime DB 미존재(시나리오 0) — 관찰만으로 카드가 채워져야 한다.
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(tmp_path / "no_runtime.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(tmp_path / "no_flow.sqlite3"))
+    panel = _v3_observe_panel()
+    assert panel is not None
+    assert "PEPEUSDT" in panel["card_order"]      # non-focus 알트 카드 포함
+    assert "PEPEUSDT" in panel["observed_symbols"]
+    pepe = next(c for c in panel["by_symbol"] if c["symbol"] == "PEPEUSDT")
+    assert pepe["empty_slot"] is True              # 시나리오 없음
+    assert pepe["observation"] is not None         # 그래도 관찰 스토리는 있다
+    assert pepe["observation"]["regime_ko"] == "추세"
+    assert pepe["current"] == 0.000012             # 관찰 마크로 현재가 채움
+    btc = next(c for c in panel["by_symbol"] if c["symbol"] == "BTCUSDT")
+    assert btc["observation"]["regime_ko"] == "횡보"
+
+
+def test_v3_observe_panel_none_when_no_obs_and_no_runtime(tmp_path, monkeypatch):
+    """관찰·시나리오 둘 다 없으면 None → 호출측이 죽은-소스로 폴백."""
+    from dashboard.crypto_reader import _v3_observe_panel
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(tmp_path / "no_obs.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(tmp_path / "no_runtime.sqlite3"))
+    assert _v3_observe_panel() is None
+
+
+def test_index_has_observation_block(tmp_path):
+    """관찰 블록 렌더러가 템플릿에 배선돼 있다(빈 store·채워진 store 양쪽 렌더 경로)."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert "function obsBlock" in html
+    assert "obsBlock(s)" in html
+    assert "observation_snapshots" in html          # 소스 명시
+    assert "미관측(향후 관찰층 확장)" in html         # 정직 미관측 라벨
+    assert "card_order" in html                      # 유니버스 렌더 배선

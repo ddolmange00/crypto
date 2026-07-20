@@ -1697,6 +1697,9 @@ def _read_v3_account(
 # (v3_decisions / v3_account 와 동일 계약: mode=ro · auto_trade import 없음 · 재판정 0).
 _V3_OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
 _V3_CALIBRATION_DB_FILENAME = "calibration.sqlite3"
+# 관찰 서술 원장(모든 심볼 · 매 스캔 tick). 봇이 실제로 관찰·판정한 시장 상태(현재가·regime 2축·
+# 변동성·VPVR 매물대·데이터 건강)의 durable 요약 — 대시보드 관찰 카드의 1차 소스(봇 사고의 거울).
+_V3_OBS_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
 _V3_AUTHORITY_TABLE = "authority_versions"
 
 
@@ -1719,6 +1722,184 @@ def _v3_observations_db_path() -> Path:
 
 def _v3_calibration_db_path() -> Path:
     return _v3_sibling_db_path(_V3_CALIBRATION_DB_FILENAME, "CRYPTO_V3_CALIBRATION_DB")
+
+
+def _v3_obs_snapshots_db_path() -> Path:
+    return _v3_sibling_db_path(_V3_OBS_SNAPSHOTS_DB_FILENAME, "CRYPTO_V3_OBS_SNAPSHOTS_DB")
+
+
+# ── 관찰 스냅샷 직독 (observation_snapshots.sqlite3 · read-only · 봇 사고의 거울) ──────────
+# 봇은 매 스캔 tick 전 심볼(degraded 포함)의 관찰 요약을 이 durable store 에 적재한다
+# (``auto_trade.infra.observation_snapshots.SqliteObservationSnapshotStore``). 대시보드는 이 store 를
+# mode=ro 로 직독해 **시나리오 유무와 무관하게** 각 심볼의 시장 스토리(현재가·regime·변동성·매물대)를
+# 인용한다 — 재계산·재판정 0(모든 값이 봇이 이미 계산해 적재한 것). auto_trade import 없음.
+#
+# KO 라벨 = 봇 enum 값(스키마 실확인)의 한글 표기일 뿐 판정 변형이 아니다:
+#   regime = auto_trade.observe.models.MarketRegime {trend/range/transition/unknown}
+#   overlay = MarketOverlay {vol_shock/liquidity_drought/liquidation_cascade/derivative_dislocation/
+#             contagion/event_window/data_degraded/exchange_degraded}
+#   level_book_quality = auto_trade.levels.models.LevelBookQuality {valid/degraded/unusable}
+#   level kind = LevelKind {vpvr_hvn/vpvr_poc/vpvr_lvn/swing/session/round/avwap/projected_liquidation}
+_OBS_REGIME_KO = {
+    "trend": "추세", "range": "횡보", "transition": "전환", "unknown": "미상",
+}
+_OBS_OVERLAY_KO = {
+    "vol_shock": "변동성 급등", "liquidity_drought": "유동성 고갈",
+    "liquidation_cascade": "청산 캐스케이드", "derivative_dislocation": "파생 괴리(펀딩)",
+    "contagion": "전이", "event_window": "이벤트 구간",
+    "data_degraded": "데이터 저하", "exchange_degraded": "거래소 저하",
+}
+_OBS_LEVEL_QUALITY_KO = {"valid": "정상", "degraded": "저하", "unusable": "사용불가"}
+_OBS_LEVEL_KIND_KO = {
+    "vpvr_hvn": "HVN(고물량)", "vpvr_poc": "POC(최대물량)", "vpvr_lvn": "LVN(저물량)",
+    "swing": "스윙", "session": "세션", "round": "라운드", "avwap": "AVWAP",
+    "projected_liquidation": "청산예상선",
+}
+# evidence 문자열 verbatim 포맷(auto_trade.observe.conditions.py:462-490 실확인) 파서 —
+#   "regime=trend adx=27.30 hurst=0.610 bars=200"
+#   "vol_shock off transition=held atr_pct_percentile=42.5 in_band(exit50,enter85]"
+#   "derivative_dislocation abs_funding=0.00012<enter0.003"
+# adx/hurst 는 표본 부족 시 "none" 문자열(정직히 None 으로 남긴다).
+_OBS_ATR_PCT_RE = re.compile(r"atr_pct_percentile=([\d.]+)")
+_OBS_ADX_RE = re.compile(r"\badx=([\d.]+|none)\b")
+_OBS_HURST_RE = re.compile(r"\bhurst=([\d.]+|none)\b")
+_OBS_VOL_SHOCK_RE = re.compile(r"vol_shock (on|off) transition=(\w+)")
+_OBS_FUNDING_RE = re.compile(r"abs_funding=([\d.]+)")
+
+
+def _obs_levels(levels: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    """levels_json 의 한 파티션(supports/resistances/nodes)을 표시 dict 리스트로 — 좌표 인용만."""
+    arr = levels.get(key) if isinstance(levels.get(key), list) else []
+    out: list[dict[str, Any]] = []
+    for it in arr:
+        if not isinstance(it, dict):
+            continue
+        kind = it.get("kind")
+        out.append({
+            "price": it.get("price"),
+            "kind": kind,
+            "kind_ko": _OBS_LEVEL_KIND_KO.get(str(kind), kind),
+            "role": it.get("role"),
+            "strength": it.get("strength"),
+            "timeframe": it.get("timeframe"),
+        })
+    return out
+
+
+def _observation_story(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
+    """한 관찰 스냅샷 행 → 화면 표시 dict(봇이 적재한 값 verbatim 인용 + 나이는 산술).
+
+    evidence 문자열에 봇이 이미 박아둔 ADX/Hurst/ATR% 백분위/vol_shock 상태를 정규식으로 **꺼내기만**
+    한다(재계산 없음). ``mark_price`` 는 nullable — degraded 심볼도 행이 있으므로 관찰면은 비지 않는다.
+    """
+    try:
+        evidence = json.loads(row["condition_evidence"]) if row["condition_evidence"] else []
+    except (json.JSONDecodeError, TypeError):
+        evidence = []
+    evidence = [str(e) for e in evidence] if isinstance(evidence, list) else []
+    blob = " ".join(evidence)
+
+    def _num(rx: "re.Pattern[str]") -> float | None:
+        m = rx.search(blob)
+        if not m:
+            return None
+        raw = m.group(1)
+        if raw == "none":
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    vs = _OBS_VOL_SHOCK_RE.search(blob)
+    obs_at_iso: str | None = None
+    age_min: float | None = None
+    try:
+        dt = datetime.fromtimestamp(float(row["observed_at"]), timezone.utc)
+        obs_at_iso = dt.isoformat()
+        age_min = round((now - dt).total_seconds() / 60.0, 1)
+    except (TypeError, ValueError, OSError, OverflowError):
+        pass
+
+    overlays = [o for o in str(row["overlays"] or "").split(",") if o]
+    regime = str(row["regime"] or "")
+    try:
+        levels = json.loads(row["levels_json"]) if row["levels_json"] else {}
+    except (json.JSONDecodeError, TypeError):
+        levels = {}
+    levels = levels if isinstance(levels, dict) else {}
+    supports = _obs_levels(levels, "supports")
+    resistances = _obs_levels(levels, "resistances")
+    nodes = _obs_levels(levels, "nodes")
+    poc = next((n.get("price") for n in nodes if n.get("kind") == "vpvr_poc"), None)
+    quality = str(row["level_book_quality"] or "")
+    try:
+        revision = int(row["condition_revision"])
+    except (TypeError, ValueError):
+        revision = None
+
+    return {
+        "mark_price": row["mark_price"],
+        "data_health": str(row["data_health"] or ""),
+        "regime": regime,
+        "regime_ko": _OBS_REGIME_KO.get(regime, regime or None),
+        "overlays": overlays,
+        "overlays_ko": [_OBS_OVERLAY_KO.get(o, o) for o in overlays],
+        "atr_pct_percentile": _num(_OBS_ATR_PCT_RE),
+        "adx": _num(_OBS_ADX_RE),
+        "hurst": _num(_OBS_HURST_RE),
+        "vol_shock_on": (vs.group(1) == "on") if vs else None,
+        "abs_funding": _num(_OBS_FUNDING_RE),
+        "evidence": evidence,
+        "condition_revision": revision,
+        "level_book_quality": quality,
+        "level_book_quality_ko": _OBS_LEVEL_QUALITY_KO.get(quality, quality or None),
+        "supports": supports,
+        "resistances": resistances,
+        "nodes": nodes,
+        "poc": poc,
+        "observed_at": obs_at_iso,
+        "age_min": age_min,
+    }
+
+
+def _read_v3_observation_snapshots(
+    db_path: Path,
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """심볼별 최신 관찰 스냅샷 → ``({SYMBOL: story}, blank_reason)`` (read-only, fail-soft).
+
+    ``latest_all`` 과 동일 의미(``seq IN (SELECT MAX(seq) GROUP BY symbol)``)로 심볼별 최신 1행을
+    읽는다. 파일 부재/비어있음/읽기 실패는 **조용한 폴백이 아니라** 사유 문자열로 돌려준다 —
+    화면이 "관찰 데이터 축적 중" 을 정직하게 표기하도록(숨김≠해결 §3-N⑤-전제).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    if not db_path.exists():
+        return out, f"관찰 원장 없음({db_path.name}) — 관찰 데이터 축적 중(스캔 tick 대기)."
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        return out, f"관찰 원장 열기 실패: {exc}"
+    now = datetime.now(timezone.utc)
+    try:
+        rows = conn.execute(
+            "SELECT symbol, observed_at, captured_at, mark_price, data_health, regime, overlays, "
+            "condition_evidence, condition_revision, level_book_quality, levels_json "
+            "FROM observation_snapshots "
+            "WHERE seq IN (SELECT MAX(seq) FROM observation_snapshots GROUP BY symbol) "
+            "ORDER BY symbol ASC"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        conn.close()
+        return out, f"관찰 원장 조회 실패: {exc}"
+    conn.close()
+    for r in rows:
+        sym = str(r["symbol"] or "").upper()
+        if not sym:
+            continue
+        out[sym] = _observation_story(r, now)
+    if not out:
+        return out, "관찰 원장 비어 있음 — 아직 기록된 관찰 tick 없음(스캔 대기)."
+    return out, None
 
 
 def _connect_ro(db_path: Path) -> sqlite3.Connection:
@@ -3089,56 +3270,78 @@ def _v3_gate_cells(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, 
 
 
 def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
-    """집중관찰 카드를 V3 라이브 원장에서 직접 조립 — 심볼별 **최신 활성 시나리오**(봇이 지금 노리는
-    도면)를 인용한다. 카드 5줄 = ①전략(strategy_id·side·style·leg 상태) ②시나리오(thesis·트리거·
-    오버레이) ③진입 도면(밴드·도면SL·도면TP — ``_design_plan_from_candidate`` 재사용) ④RR 산술 +
-    EQS 부재 명시(edge/feasibility 는 V3 candidate 에 없음, 스키마 실확인) ⑤근거(eligibility·
-    disqualifier·전략 셀 게이트). 런타임 DB 부재/시나리오 0 → ``None`` (호출측이 죽은-소스로 폴백).
-    """
-    runtime_db = _v3_runtime_db_path()
-    if not runtime_db.exists():
-        return None
-    focus_syms = [str(s).upper() for s in (focus or _default_focus())]
-    try:
-        conn = _connect_ro(runtime_db)
-    except sqlite3.Error:
-        return None
-    now = datetime.now(timezone.utc)
-    try:
-        leg_state: dict[str, str] = {}
-        leg_rank: dict[str, int] = {}
-        for r in conn.execute("SELECT scenario_id, runtime_json FROM scenario_legs"):
-            try:
-                rt = json.loads(r["runtime_json"])
-            except (json.JSONDecodeError, TypeError):
-                rt = {}
-            st = rt.get("state") if isinstance(rt, dict) else None
-            if not st:
-                continue
-            rank = _LEG_STATE_RANK.get(st, 0)
-            if rank >= leg_rank.get(r["scenario_id"], -1):
-                leg_rank[r["scenario_id"]] = rank
-                leg_state[r["scenario_id"]] = st
-        rows = conn.execute(
-            "SELECT scenario_id, candidate_json, created_at, expires_at, status "
-            "FROM scenarios WHERE status='active' ORDER BY created_at DESC"
-        ).fetchall()
-        gate = _v3_gate_cells(conn)
-        # 심볼별 실제 보유 여부(정확) — binding_telemetry cell_key 에는 symbol 이 없어(스키마 실확인)
-        # 게이트 'symbol_position_exists' 사유를 특정 심볼 카드에 붙이면 다른 심볼 판정을 오귀속한다
-        # (§3-J latent coupling). 보유 억제는 shadow_account_positions 로 심볼 단위 확정해 인용한다.
-        open_symbols: set[str] = set()
-        try:
-            for pr in conn.execute("SELECT symbol FROM shadow_account_positions"):
-                open_symbols.add(str(pr["symbol"] or "").upper())
-        except sqlite3.Error:
-            open_symbols = set()
-    except sqlite3.Error:
-        conn.close()
-        return None
-    conn.close()
+    """관찰 카드를 V3 라이브 원장에서 직접 조립 — **모든 관찰 심볼**(focus 6종 + 봇이 본 나머지
+    알트)을 1카드씩 그린다(대표님 "모든 심볼마다 스토리는 다 있다").
 
+    각 카드 = ⓪관찰(observation_snapshots 직독: 현재가·regime 2축·ADX/Hurst·ATR% 백분위·VPVR
+    매물대 POC/지지/저항·데이터 건강 — 시나리오 없어도 채워지는 시장 스토리 SSOT) + 시나리오가 있으면
+    ①전략(strategy_id·side·style·leg 상태) ②thesis·트리거·오버레이 ③진입 도면(밴드·SL·TP —
+    ``_design_plan_from_candidate`` 재사용) ④RR 산술(EQS 는 V3 candidate 에 edge/feasibility 부재라
+    미산출, 스키마 실확인) ⑤근거(eligibility·disqualifier·전략 셀 게이트). 전부 봇 원문 인용(재판정 0).
+    관찰·시나리오 둘 다 없으면(기동 전) ``None`` → 호출측이 죽은-소스로 폴백.
+    """
+    focus_syms = [str(s).upper() for s in (focus or _default_focus())]
+
+    # 관찰 서술의 SSOT = observation_snapshots 원장(모든 심볼 · degraded 포함). 시나리오 유무와
+    # 무관하게 봇이 매 스캔 tick 기록한 시장 관찰(현재가·regime 2축·변동성·VPVR 매물대·데이터 건강)을
+    # 직독한다 — 카드가 focus 6종을 넘어 봇이 실제로 본 모든 심볼로 확장되는 근거(§7-8③ 단일 SSOT).
+    obs_by_symbol, obs_reason = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+
+    runtime_db = _v3_runtime_db_path()
+    runtime_available = runtime_db.exists()
+    # 관찰·시나리오 둘 다 없으면(기동 전) None → 호출측이 죽은-소스 카드로 폴백.
+    if not runtime_available and not obs_by_symbol:
+        return None
+
+    leg_state: dict[str, str] = {}
+    rows: list[Any] = []
+    gate: dict[tuple[str, str], dict[str, Any]] = {}
+    open_symbols: set[str] = set()
+    if runtime_available:
+        try:
+            conn: sqlite3.Connection | None = _connect_ro(runtime_db)
+        except sqlite3.Error:
+            conn = None
+        if conn is not None:
+            try:
+                leg_rank: dict[str, int] = {}
+                for r in conn.execute("SELECT scenario_id, runtime_json FROM scenario_legs"):
+                    try:
+                        rt = json.loads(r["runtime_json"])
+                    except (json.JSONDecodeError, TypeError):
+                        rt = {}
+                    st = rt.get("state") if isinstance(rt, dict) else None
+                    if not st:
+                        continue
+                    rank = _LEG_STATE_RANK.get(st, 0)
+                    if rank >= leg_rank.get(r["scenario_id"], -1):
+                        leg_rank[r["scenario_id"]] = rank
+                        leg_state[r["scenario_id"]] = st
+                rows = conn.execute(
+                    "SELECT scenario_id, candidate_json, created_at, expires_at, status "
+                    "FROM scenarios WHERE status='active' ORDER BY created_at DESC"
+                ).fetchall()
+                gate = _v3_gate_cells(conn)
+                # 보유 억제는 shadow_account_positions 로 심볼 단위 확정(게이트 cell_key 에 symbol 이
+                # 없어 셀 사유를 심볼에 붙이면 오귀속 — §3-J latent coupling).
+                try:
+                    for pr in conn.execute("SELECT symbol FROM shadow_account_positions"):
+                        open_symbols.add(str(pr["symbol"] or "").upper())
+                except sqlite3.Error:
+                    open_symbols = set()
+            except sqlite3.Error:
+                rows = []
+            finally:
+                conn.close()
+
+    now = datetime.now(timezone.utc)
     marks = _read_v3_marks(_v3_observations_db_path())
+
+    # 카드 유니버스 = focus 6종 우선 + 봇이 관찰한 나머지 심볼(개잡코인 포함)을 심볼순으로 이어붙인다.
+    extra_syms = sorted(set(obs_by_symbol) - set(focus_syms))
+    universe = focus_syms + extra_syms
+    universe_set = set(universe)
+
     picked: dict[str, dict[str, Any]] = {}
     for r in rows:
         try:
@@ -3147,21 +3350,35 @@ def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
             cand = {}
         cand = cand if isinstance(cand, dict) else {}
         sym = str(cand.get("symbol") or "").upper()
-        if sym in focus_syms and sym not in picked:
+        if sym in universe_set and sym not in picked:
             picked[sym] = {"row": r, "cand": cand}
 
     by_symbol: list[dict[str, Any]] = []
     n_live = 0
-    for sym in focus_syms:
+    for sym in universe:
         info = picked.get(sym)
         mk = marks.get(sym) or {}
+        obs = obs_by_symbol.get(sym)
+        # 현재가 = 플로우 관측 마크 우선, 없으면 관찰 스냅샷의 마크(둘 다 봇이 01 observe 에서 기록).
+        cur_px = mk.get("mark_price")
+        cur_age = mk.get("age_min")
+        if cur_px is None and obs is not None:
+            cur_px = obs.get("mark_price")
+            cur_age = obs.get("age_min")
         if not info:
             by_symbol.append({
                 "symbol": sym, "v3_source": True, "empty_slot": True,
                 "status": "활성 시나리오 없음", "action": "WATCH", "action_synthetic": True,
-                "current": mk.get("mark_price"), "mark_age_min": mk.get("age_min"),
-                "thesis": ["이 심볼의 활성 시나리오가 04 scenario 원장에 없습니다(스캔 대기)."],
+                "current": cur_px, "mark_age_min": cur_age,
+                "thesis": (
+                    ["관찰 전용 — 활성 시나리오는 없지만 시장 관찰(현재가·국면·변동성·매물대)은 "
+                     "계속 기록됩니다."]
+                    if obs is not None else
+                    ["이 심볼의 활성 시나리오가 04 scenario 원장에 없습니다(스캔 대기)."]
+                ),
                 "reason": [], "strategy_overlay": None,
+                "observation": obs,
+                "observation_blank_reason": None if obs is not None else obs_reason,
             })
             continue
         n_live += 1
@@ -3243,7 +3460,7 @@ def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
             "side": side, "trade_style": style, "engine": strat,
             "strategy_id": strat, "scenario_id": r["scenario_id"], "route_type": strat,
             "queue_state": state, "from_queue": True,
-            "current": mk.get("mark_price"), "mark_age_min": mk.get("age_min"),
+            "current": cur_px, "mark_age_min": cur_age,
             "ttl_min": ttl,
             "scenario_expired": scenario_expired,
             # top-level 좌표 미러 — 미니 ladder 차트(entry/SL/TP vs 현재가)가 읽는 계약.
@@ -3271,6 +3488,8 @@ def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
                 if isinstance(cand.get("invalidation"), dict) else None
             ),
             "thesis_claim": claim, "expected_path": expected,
+            "observation": obs,
+            "observation_blank_reason": None if obs is not None else obs_reason,
         })
 
     return {
@@ -3279,12 +3498,19 @@ def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
         "scenario": {}, "scenario_pct": {}, "eqs_grade": {}, "eqs_good_count": 0,
         "liq_trap_in_path_rate": None, "mss_aligned_rate": None,
         "focus_symbols": focus_syms,
+        # 관찰 카드 렌더 순서 = 유니버스 전체(focus + 관찰된 나머지 심볼). focus_symbols 는 다른 탭
+        # (차트·시스템)이 쓰는 6종 그대로 유지하고, 카드 그리드만 card_order 로 전 심볼을 그린다.
+        "card_order": universe,
+        "observed_symbols": sorted(obs_by_symbol),
+        "observation_blank_reason": obs_reason,
         "by_symbol": by_symbol,
         "by_symbol_extra": [],
         "note": (
             "집중관찰 = 심볼별 최신 활성 시나리오 직독(runtime.sqlite3 scenarios/scenario_legs · "
-            f"라이브 {n_live}/{len(focus_syms)}). EQS·A/B/C 확률·HTF 베이스는 V2 전용 산출물로 "
-            "V3 미산출 — 대신 전략·thesis·도면좌표·RR·전략 셀 게이트를 인용합니다."
+            f"라이브 {n_live}/{len(focus_syms)}). 관찰 카드는 봇이 매 tick 기록한 시장 관찰"
+            f"(observation_snapshots · {len(obs_by_symbol)}심볼)로 시나리오 없는 심볼도 채웁니다. "
+            "EQS·A/B/C 확률·HTF 베이스는 V2 전용 산출물로 V3 미산출 — 전략·thesis·도면좌표·RR·"
+            "전략 셀 게이트를 인용합니다."
         ),
     }
 

@@ -752,7 +752,7 @@
         <div class="body"><div id="v3ObsTable"></div></div>
       </section>
       <section>
-        <h2>종목 관찰 · 집중관찰 <span class="hint muted">V3 라이브 시나리오 직독 (focus <span id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</span>)</span></h2>
+        <h2>종목 관찰 · 집중관찰 <span class="hint muted">봇이 관찰한 모든 심볼 — 현재가·국면·변동성·매물대 직독(시나리오 있으면 진입 도면도) · focus <span id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</span></span></h2>
         <div class="body">
           <!-- 소스 = /api/crypto (crypto.state().observe_panel) → _v3_observe_panel(): 심볼별 최신 활성
                시나리오 직독. 소비 계약(필드명)은 observePanelCard()/paintCryptoObserve() 주석 참조. -->
@@ -1212,7 +1212,53 @@
         if (dir==='bearish' || dir==='하락') return '<span style="color:var(--red)">↓하락</span>';
         return '<span class="muted">—</span>';
       };
-      const cards = focus.map(sym => {
+      // ⓪ 관찰 블록 — 봇이 매 tick 기록한 시장 상태(observation_snapshots) 직독. 시나리오 유무와
+      // 무관하게 모든 심볼 카드에 렌더된다(대표님 "모든 심볼마다 스토리는 다 있다"). 전부 봇 원문
+      // 인용(재판정 0) — 봇이 아직 계산 안 하는 청산맵·심볼별 뉴스·상대강도는 "미관측"으로 정직 표기.
+      function obsBlock(s) {
+        const o = s.observation || null;
+        const pf2 = n => n==null ? '—' : String(+(+n).toPrecision(5));
+        if (!o) {
+          const why = s.observation_blank_reason || '관찰 데이터 축적 중 — 스캔 tick 대기';
+          return `<div class="base-block muted" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--line)">`
+            + `<div class="think-meta"><b>관찰</b> · <span class="muted">${esc(why)}</span></div></div>`;
+        }
+        const regKo = o.regime_ko || o.regime || '—';
+        const ovl = Array.isArray(o.overlays_ko) ? o.overlays_ko : [];
+        const atr = o.atr_pct_percentile, adx = o.adx, hurst = o.hurst;
+        const sup = Array.isArray(o.supports) ? o.supports : [];
+        const res = Array.isArray(o.resistances) ? o.resistances : [];
+        const lvlLine = (arr, color, label) => {
+          if (!arr.length) return `<span class="muted">${label} —</span>`;
+          const parts = arr.slice(0,3).map(l => `${pf2(l.price)}${l.timeframe?`<span class="muted">(${esc(l.timeframe)})</span>`:''}`).join(' · ');
+          return `<span style="color:${color}">${label}</span> ${parts}`;
+        };
+        let h = `<div class="base-block" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--line)">`;
+        h += `<div class="think-meta" style="margin-bottom:4px"><b>관찰</b> <span class="muted">· 봇이 매 tick 기록한 시장 상태(observation_snapshots) 직독</span></div>`;
+        h += `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;margin-bottom:4px">`;
+        h += `<span>현재가 <b>${pf2(o.mark_price)}</b>${o.age_min!=null?` <span class="muted">(${o.age_min}분 전)</span>`:''}</span>`;
+        h += `<span>국면 <b style="color:var(--cyan)">${esc(regKo)}</b></span>`;
+        if (adx!=null) h += `<span>ADX <b>${(+adx).toFixed(1)}</b></span>`;
+        if (hurst!=null) h += `<span>Hurst <b>${(+hurst).toFixed(2)}</b></span>`;
+        h += (atr!=null) ? `<span>변동성 ATR%ile <b>${(+atr).toFixed(0)}</b></span>` : `<span class="muted">변동성 표본 축적중</span>`;
+        if (o.level_book_quality_ko) h += `<span class="muted">매물대 ${esc(o.level_book_quality_ko)}</span>`;
+        h += `</div>`;
+        h += `<div class="think-meta" style="display:flex;flex-wrap:wrap;gap:4px 14px">`;
+        h += `<span>${lvlLine(res,'var(--red)','저항')}</span>`;
+        h += `<span>${lvlLine(sup,'var(--green)','지지')}</span>`;
+        if (o.poc!=null) h += `<span style="color:var(--violet)">POC매물대 ${pf2(o.poc)}</span>`;
+        h += `</div>`;
+        if (ovl.length) h += `<div class="think-meta" style="color:var(--amber);margin-top:3px">오버레이: ${esc(ovl.join(', '))}</div>`;
+        if (o.data_health) h += `<div class="think-meta muted" style="margin-top:2px">데이터 건강: ${esc(o.data_health)}</div>`;
+        h += `<div class="think-meta muted" style="margin-top:3px">미관측(향후 관찰층 확장): 청산맵 쏠림 · 심볼별 뉴스 · 교차심볼 상대강도</div>`;
+        h += `</div>`;
+        return h;
+      }
+      // 카드 유니버스 = 백엔드 card_order(focus + 관찰된 나머지 심볼 전체). 없으면 focus 6종 폴백.
+      const cardSyms = (op && Array.isArray(op.card_order) && op.card_order.length)
+        ? op.card_order.map(s => String(s).toUpperCase())
+        : focus;
+      const cards = cardSyms.map(sym => {
         let s = by[sym];
         if (!s) s = {symbol: sym, empty_slot: true, status: '스캔 대기', action: 'WATCH', action_synthetic: true,
           thesis: ['집중 관찰 슬롯 — 베이스/전략 대기'], reason: [], base: null, strategy_overlay: null };
@@ -1442,6 +1488,7 @@
             </div>
             <div class="think-meta" style="text-align:right">${empty?'SLOT':(isV3?'V3 LIVE':(hasBase?'BASE':'LIVE'))}</div>
           </div>
+          ${obsBlock(s)}
           ${baseBlock}
           <div class="think-steps">
             <div class="think-step"><div class="n">1</div><div><div class="think-meta">유력 전략</div>${step1}</div></div>
