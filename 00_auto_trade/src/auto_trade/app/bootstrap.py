@@ -68,6 +68,11 @@ from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
+from auto_trade.observe.macro_collector import (
+    MacroContextCollector,
+    build_macro_collector,
+    env_macro_credentials,
+)
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
@@ -93,6 +98,11 @@ _LEARNING_DB_FILENAME = "learning.sqlite3"
 # write lock (runtime.sqlite3) AND the M9 attribution plane (learning.sqlite3) — its writer (scan) and
 # cadence differ from both, so a per-tick observation append never contends with either critical lane.
 _OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
+# Durable sent-once ledger for the Telegram alert layer — a tiny, dedicated file (alert keys only, no
+# credential) so the same fill/kill alert is announced once for the life of the fact, not re-flooded on
+# every restart (the 2026-07-20 overnight bomb). Isolated from every trading store: notification
+# bookkeeping never touches an execution or learning write lock.
+_NOTIFY_LEDGER_FILENAME = "notify_sent_once.sqlite3"
 _PROCESS_LOCK_FILENAME = "runtime.lock"
 
 
@@ -160,6 +170,7 @@ def build_runtime(
     base_path: str | Path,
     transport: Optional[PublicRestTransport] = None,
     notifier: Optional[TelegramNotifier] = None,
+    macro_collector: Optional[MacroContextCollector] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
 
@@ -209,7 +220,23 @@ def build_runtime(
     # Minimal Telegram alerts (V3-self-contained; inert when credentials are unset). Attached as
     # OBSERVATION-ONLY: the effect store's post-commit fill seam (entry/exit), the kill-tick
     # transition, and the supervisor's critical-failure hook — never on the judgment/order path.
-    notifier = notifier if notifier is not None else build_telegram_notifier_from_env()
+    notifier = (
+        notifier
+        if notifier is not None
+        else build_telegram_notifier_from_env(ledger_path=base / _NOTIFY_LEDGER_FILENAME)
+    )
+
+    # O6 macro-context collector (Stage 1 — record-only, ZERO trading impact). Built from env
+    # ONLY when a data-vendor key is configured (Finnhub / FRED), mirroring the notifier's
+    # "inert when unset" convention: a keyless deploy (and every test) wires no macro collector,
+    # so no macro worker exists and the trading path is byte-identical to before this slice.
+    # Its durable store lives on a DEDICATED macro_observations.sqlite3 at ``base`` (isolated
+    # from every trading/learning sqlite plane), and it is read by NOTHING in the judgment or
+    # order path — it only assembles + journals a MarketContext on a slow (minutes) cadence.
+    if macro_collector is None and (
+        env_macro_credentials("finnhub") or env_macro_credentials("fred")
+    ):
+        macro_collector = build_macro_collector(base)
 
     # Fee co-injection: one resolve feeds both the shadow ledger and the entry taker fill.
     fee_stores = build_fee_injected_stores(config, main_db)
@@ -381,6 +408,9 @@ def build_runtime(
         # Worker-death alert: when a critical loop exhausts its restart budget the supervisor
         # trips the kill AND (here) notifies which worker died. Inert when unconfigured.
         notifier=notifier,
+        # O6 macro lane (record-only, non-critical). None when no data-vendor key is set -> no
+        # macro loop is registered at all (worker set unchanged).
+        macro_collector=macro_collector,
     )
     controller = RuntimeController(
         config=config,

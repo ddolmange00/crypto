@@ -36,6 +36,8 @@ from auto_trade.app.types import (
     DEFAULT_ENTRY_TIMEOUT_SECONDS,
     DEFAULT_EXIT_INTERVAL_SECONDS,
     DEFAULT_EXIT_TIMEOUT_SECONDS,
+    DEFAULT_MACRO_INTERVAL_SECONDS,
+    DEFAULT_MACRO_TIMEOUT_SECONDS,
     DEFAULT_MANAGE_INTERVAL_SECONDS,
     DEFAULT_MANAGE_TIMEOUT_SECONDS,
     DEFAULT_KILL_INTERVAL_SECONDS,
@@ -45,12 +47,14 @@ from auto_trade.app.types import (
     DEFAULT_WATCH_INTERVAL_SECONDS,
     DEFAULT_WATCH_TIMEOUT_SECONDS,
     LoopHealth,
+    TickContext,
 )
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_CLOCK_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
+    APP_MACRO_INTERVAL_KEY,
     APP_MANAGE_INTERVAL_KEY,
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
@@ -59,6 +63,7 @@ from auto_trade.infra.config import (
     RuntimeConfig,
 )
 from auto_trade.infra.kill import AuthorityVersionStore
+from auto_trade.observe.macro_collector import MacroContextCollector
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +95,7 @@ class AppWorkerGroup:
         restart_policy: RestartPolicy = _DEFAULT_RESTART_POLICY,
         shutdown_deadline_seconds: float = _SHUTDOWN_DEADLINE_SECONDS,
         notifier=None,
+        macro_collector: MacroContextCollector | None = None,
     ) -> None:
         self._ticks = ticks
         self._config = config
@@ -97,6 +103,11 @@ class AppWorkerGroup:
         # Observation-only alert layer (None -> disabled). A critical worker's death is alerted
         # here in addition to the kill trip below; fail-soft inside the notifier.
         self._notifier = notifier
+        # O6 macro-context lane (None -> not wired; the runtime only builds it when a data-vendor
+        # key is configured — see bootstrap). Record-only in Stage 1: it assembles + journals a
+        # MarketContext and NOTHING in the judgment/order path reads it, so its presence or
+        # absence cannot change any trading decision.
+        self._macro_collector = macro_collector
         self._restart_policy = restart_policy
         self._shutdown_deadline = shutdown_deadline_seconds
         self._loops: dict[str, CadencedLoop] = self._build_loops(ticks, config)
@@ -109,6 +120,10 @@ class AppWorkerGroup:
             "kill": True,
             "calibration": False,
             "clock": False,
+            # NON-critical: a macro-feed outage is graded DEAD + logged, never escalated to a
+            # kill trip. A dead macro loop degrades to "no macro context" (record-only, so no
+            # trading effect), exactly like the clock loop degrading to raw-local time.
+            "macro": False,
         }
         self._stop: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
@@ -177,6 +192,19 @@ class AppWorkerGroup:
                 ticks.calibration_tick,
             ),
         )
+        loop_specs = list(specs)
+        if self._macro_collector is not None:
+            # O6 macro-context lane (record-only) — appended only when a collector is wired, so a
+            # runtime with no data-vendor key (every test, any keyless deploy) has no macro loop and
+            # its worker set is byte-identical to before this slice.
+            loop_specs.append(
+                (
+                    "macro",
+                    interval(APP_MACRO_INTERVAL_KEY, DEFAULT_MACRO_INTERVAL_SECONDS),
+                    DEFAULT_MACRO_TIMEOUT_SECONDS,
+                    self._macro_tick,
+                )
+            )
         return {
             name: CadencedLoop(
                 policy=LoopPolicy(
@@ -186,8 +214,23 @@ class AppWorkerGroup:
                 ),
                 tick=tick,
             )
-            for name, interval_seconds, timeout_seconds, tick in specs
+            for name, interval_seconds, timeout_seconds, tick in loop_specs
         }
+
+    async def _macro_tick(self, tick: TickContext) -> None:
+        """Run one macro-context collect+journal cycle off the event loop (record-only).
+
+        The collector does blocking vendor GETs, so it runs in the default executor (never the
+        loop thread), mirroring ``clock_tick``/``calibration_tick``. Per-field feed outages are
+        already isolated to ``MacroFreshness.DEAD`` inside the collector; only an UNEXPECTED
+        internal fault surfaces as ``MacroCollectionError``, which the CadencedLoop records as a
+        (non-escalating) failed tick — the macro lane is non-critical, so a persistently dead
+        feed shows up in ``loop_health`` and the logs, never in a kill trip or a trading effect.
+        """
+        if self._macro_collector is None:
+            return
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._macro_collector.collect_and_record)
 
     async def start(self, *, allow_new: bool) -> None:
         if self._task is not None:

@@ -55,6 +55,17 @@ DEFAULT_CALIBRATION_TIMEOUT_SECONDS: float = 60.0
 # normally many refreshes fresh.
 DEFAULT_CLOCK_INTERVAL_SECONDS: float = 60.0
 DEFAULT_CLOCK_TIMEOUT_SECONDS: float = 30.0
+# O6 macro-context collector cadence (Stage 1 — record-only, ZERO trading impact). A SLOW
+# lane deliberately decoupled from the ~2s..30s trading loops: FRED is a daily series and
+# the ETF proxies only need minute-scale macro context, so a 120s interval keeps this off
+# the hot path while costing ~7 vendor GETs (5 ETF + 2 FRED) per cycle — 3.5/min, far under
+# the 60/min Finnhub budget. The 90s per-tick timeout is a generous ceiling below the
+# interval: even 7 sequential fetches at the 10s transport timeout coalesce (loops.py)
+# instead of overlapping the next cycle. NON-critical (like clock/calibration): a macro-feed
+# outage must never escalate the kill authority — a dead feed is graded MacroFreshness.DEAD
+# and logged, never a silent neutral (the V2 FRED lesson).
+DEFAULT_MACRO_INTERVAL_SECONDS: float = 120.0
+DEFAULT_MACRO_TIMEOUT_SECONDS: float = 90.0
 
 
 class RuntimePhase(str, Enum):

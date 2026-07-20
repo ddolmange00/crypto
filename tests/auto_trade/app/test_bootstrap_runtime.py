@@ -22,6 +22,7 @@ from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
+    APP_MACRO_INTERVAL_KEY,
     APP_MANAGE_INTERVAL_KEY,
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
@@ -291,7 +292,15 @@ def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path
     assert after_manual.kill_entries is True
 
 
-def test_run_forever_ticks_all_eight_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
+def test_run_forever_ticks_all_eight_loops_and_keeps_a_public_get_only_wire(
+    tmp_path, monkeypatch
+) -> None:
+    # The macro lane is only wired when a data-vendor key is configured; clear them so the
+    # worker set is deterministically the eight core loops regardless of the ambient shell env
+    # (a developer with FINNHUB_API_KEY/FRED_API_KEY exported would otherwise get a 9th loop
+    # that makes live vendor calls under test).
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
     transport = FakeRuntimeTransport()
     # Moderate cadences: the scan loop idles between ticks (it is the only continuous SQLite/
     # executor user), leaving room for the reducer-serialized entry/exit/kill ticks. A tighter
@@ -353,6 +362,75 @@ def test_run_forever_ticks_all_eight_loops_and_keeps_a_public_get_only_wire(tmp_
     assert transport.requests
     assert all(request.method == "GET" for request in transport.requests)
     assert assembled.effect_store.read_shadow_account() is not None
+
+
+class _CallCountingMacroCollector:
+    """Minimal stand-in for MacroContextCollector — counts collect_and_record calls.
+
+    AppWorkerGroup only ever calls ``collect_and_record`` on the macro lane, so this fake is
+    enough to prove the loop is registered and actually drives the collector (the collector's
+    own assemble/journal/DEAD grading is covered by test_macro_collector.py)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def collect_and_record(self, now=None):  # noqa: ANN001 - matches the collector signature
+        self.calls += 1
+        return None
+
+
+def test_macro_lane_is_wired_non_critical_and_drives_the_collector(
+    tmp_path, monkeypatch
+) -> None:
+    # Injecting a collector wires the O6 macro lane; a keyless runtime (the other tests) wires
+    # none. The lane must (1) appear in loop_health, (2) be NON-critical (a macro fault never
+    # trips the kill), and (3) actually invoke the collector on its cadence.
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    transport = FakeRuntimeTransport()
+    macro = _CallCountingMacroCollector()
+    config = _config(
+        **{
+            APP_SCAN_INTERVAL_KEY: 0.2,
+            APP_WATCH_INTERVAL_KEY: 0.1,
+            APP_ENTRY_INTERVAL_KEY: 0.1,
+            APP_EXIT_INTERVAL_KEY: 0.1,
+            APP_MANAGE_INTERVAL_KEY: 0.1,
+            APP_KILL_INTERVAL_KEY: 0.1,
+            APP_CALIBRATION_INTERVAL_KEY: 0.1,
+            APP_MACRO_INTERVAL_KEY: 0.1,
+        }
+    )
+    assembled = build_runtime(
+        config, base_path=tmp_path, transport=transport, macro_collector=macro
+    )
+
+    async def exercise() -> None:
+        shutdown = asyncio.Event()
+
+        async def stopper() -> None:
+            deadline = asyncio.get_running_loop().time() + 10.0
+            while asyncio.get_running_loop().time() < deadline:
+                health = assembled.workers.loop_health()
+                macro_health = health.get("macro")
+                if macro_health is not None and macro_health.completed_ticks >= 1:
+                    break
+                await asyncio.sleep(0.05)
+            shutdown.set()
+
+        await asyncio.gather(
+            assembled.controller.run_forever(shutdown=shutdown),
+            stopper(),
+        )
+
+    asyncio.run(exercise())
+
+    health = assembled.workers.loop_health()
+    assert "macro" in health, "macro lane missing when a collector is injected"
+    assert health["macro"].completed_ticks >= 1
+    assert macro.calls >= 1, "the macro loop never drove the collector"
+    # A macro fault must never escalate: the kill authority stays clear across the run.
+    assert assembled.authority_store.read().kill_entries is False
 
 
 def test_scan_once_command_boots_and_scans(tmp_path, monkeypatch) -> None:
