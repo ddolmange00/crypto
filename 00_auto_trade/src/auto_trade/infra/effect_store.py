@@ -8,7 +8,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -51,6 +51,13 @@ logger = logging.getLogger(__name__)
 # grid); both are the same fixed exchange constant, so a position's settlement boundaries are the
 # integer multiples of this interval. A physical constant, not a tunable dial.
 _FUNDING_SETTLEMENT_GRID_SECONDS = 28800
+
+# Operator-facing day boundary (대표님이 폰에서 읽는 "오늘"은 KST). Used ONLY by the post-commit
+# observation decoration below — no durable value, accounting rule, or learning input keys off it.
+_KST = timezone(timedelta(hours=9))
+# Bounded row budget for that decoration's day scan: a fixed ceiling keeps the read O(1) in ledger
+# size. Far above a realistic single-day fill count, so the day total is complete in practice.
+_DAILY_PNL_SCAN_LIMIT = 5000
 
 
 class EffectState(str, Enum):
@@ -185,6 +192,25 @@ class RecordedFill:
     scenario_id: str
     strategy_id: str | None
     observed_at: datetime
+    # ── OPTIONAL decision-context facts (all default None = "unavailable", never fabricated) ──
+    # Durable facts already committed alongside the fill, surfaced so an observer can describe the
+    # position WITHOUT re-querying the store. Every one is Optional and defaults to None: a legacy
+    # caller (or a row whose fact is genuinely absent) keeps the previous payload byte-identically,
+    # and a consumer MUST omit the corresponding line rather than invent a value.
+    #   * stop_price / take_profit_price / leverage — the ENTRY-side plan (execution_order_facts).
+    #   * initial_risk_cash — THIS fill's share of the strategy's 1R risk, in quote currency (USDT).
+    #     Entry/add fills only; the R denominator an operator reads risk against.
+    #   * average_entry_price / opened_at — the position's pre-fill average entry and its first-fill
+    #     instant. Close fills only (an open has no prior position to describe).
+    #   * daily_realized_pnl — running net P&L over the KST day containing this fill, computed
+    #     POST-COMMIT off the write path (close fills only; None when the read failed).
+    stop_price: float | None = None
+    take_profit_price: float | None = None
+    leverage: int | None = None
+    initial_risk_cash: float | None = None
+    average_entry_price: float | None = None
+    opened_at: datetime | None = None
+    daily_realized_pnl: float | None = None
 
 
 @dataclass(frozen=True)
@@ -461,10 +487,25 @@ class SqliteEffectStore:
         observer = self._fill_observer
         if observer is None or not staged:
             return
+        # Running KST-day realized P&L — read ONCE per batch, post-commit, on its own read-only
+        # connection (never the write path). Only closes carry it (an open realizes nothing).
+        daily_realized_pnl: float | None = None
+        closing = [raw for raw in staged if raw.get("is_close")]
+        if closing:
+            daily_realized_pnl = self._daily_realized_pnl(closing[-1]["observed_at"])
         for raw in staged:
             try:
                 observer(
                     RecordedFill(
+                        stop_price=raw.get("stop_price"),
+                        take_profit_price=raw.get("take_profit_price"),
+                        leverage=raw.get("leverage"),
+                        initial_risk_cash=raw.get("initial_risk_cash"),
+                        average_entry_price=raw.get("average_entry_price"),
+                        opened_at=raw.get("opened_at"),
+                        daily_realized_pnl=(
+                            daily_realized_pnl if raw.get("is_close") else None
+                        ),
                         event_id=raw["event_id"],
                         client_order_id=raw["client_order_id"],
                         position_id=raw["position_id"],
@@ -486,6 +527,42 @@ class SqliteEffectStore:
                 )
             except Exception:  # noqa: BLE001 — observation must never break the record path
                 logger.debug("fill observer swallowed", exc_info=True)
+
+    def _daily_realized_pnl(self, as_of: datetime) -> float | None:
+        """Sum net_pnl over the KST calendar day containing ``as_of`` (None when unreadable).
+
+        Observation-only and fully post-commit. Rows are filtered by comparing PARSED instants (not
+        ISO strings — a string compare across differing UTC offsets is wrong), over a bounded recent
+        window so the scan can never grow with ledger size. Any fault returns None and the consumer
+        omits the line rather than showing a wrong number.
+        """
+        try:
+            reference = as_of
+            if reference.tzinfo is None or reference.utcoffset() is None:
+                reference = reference.replace(tzinfo=timezone.utc)
+            day_start = reference.astimezone(_KST).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            with self._connect() as connection:
+                rows = connection.execute(
+                    "SELECT net_pnl, observed_at FROM shadow_account_fills "
+                    "WHERE net_pnl IS NOT NULL ORDER BY rowid DESC LIMIT ?",
+                    (_DAILY_PNL_SCAN_LIMIT,),
+                ).fetchall()
+            total = 0.0
+            for row in rows:
+                stamp = datetime.fromisoformat(str(row["observed_at"]))
+                if stamp.tzinfo is None or stamp.utcoffset() is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                if stamp < day_start:
+                    continue
+                value = float(row["net_pnl"])
+                if math.isfinite(value):
+                    total += value
+            return total if math.isfinite(total) else None
+        except Exception:  # noqa: BLE001 — a decoration read must never surface
+            logger.debug("daily realized pnl read degraded", exc_info=True)
+            return None
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
@@ -3956,6 +4033,43 @@ class SqliteEffectStore:
         # no ``Side``/``OrderKind`` parse here, so a notification concern can never abort this
         # durable write. None sink -> skip (byte-identical for the protection/replay paths).
         if notify_sink is not None:
+            is_close_fill = action in (OrderAction.REDUCE, OrderAction.PROTECT)
+            # Decision-context facts for the observer. Read INSIDE the same transaction (the facts
+            # are already loaded above, plus one bounded MIN() lookup) but guarded so that no
+            # notification concern can abort this durable write: any fault degrades to None and the
+            # consumer omits that line. ``position`` on the close path is the PRE-mutation row, so
+            # ``average_entry_price`` is the entry average this close is measured against.
+            context: dict = {
+                "stop_price": None,
+                "take_profit_price": None,
+                "leverage": None,
+                "initial_risk_cash": None,
+                "average_entry_price": None,
+                "opened_at": None,
+            }
+            try:
+                context["stop_price"] = self._optional_float(order["stop_price"])
+                context["take_profit_price"] = self._optional_float(
+                    order["take_profit_price"]
+                )
+                leverage = order["leverage"]
+                context["leverage"] = None if leverage is None else int(leverage)
+                if not is_close_fill and initial_risk_cash > 0:
+                    context["initial_risk_cash"] = float(initial_risk_cash)
+                if is_close_fill and position is not None:
+                    context["average_entry_price"] = self._optional_float(
+                        position["average_entry_price"]
+                    )
+                    opened_row = connection.execute(
+                        "SELECT MIN(observed_at) AS opened_at FROM shadow_account_fills "
+                        "WHERE position_id = ?",
+                        (position_id,),
+                    ).fetchone()
+                    raw_opened = None if opened_row is None else opened_row["opened_at"]
+                    if raw_opened:
+                        context["opened_at"] = datetime.fromisoformat(str(raw_opened))
+            except Exception:  # noqa: BLE001 — context is decoration; never abort the write
+                logger.debug("fill notify context degraded", exc_info=True)
             notify_sink.append(
                 {
                     "event_id": event.event_id,
@@ -3970,13 +4084,25 @@ class SqliteEffectStore:
                     "realized_pnl": realized_pnl,
                     "net_pnl": net_pnl,
                     "net_r": net_r,
-                    "is_close": action in (OrderAction.REDUCE, OrderAction.PROTECT),
+                    "is_close": is_close_fill,
                     "is_full_close": is_full_close,
                     "scenario_id": order["scenario_id"],
                     "strategy_id": order["strategy_id"],
                     "observed_at": event.observed_at,
+                    **context,
                 }
             )
+
+    @staticmethod
+    def _optional_float(value: object) -> float | None:
+        """Coerce a nullable numeric column to a FINITE float, else None (never NaN/inf)."""
+        if value is None:
+            return None
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
 
     @staticmethod
     def _assert_effect_fence(

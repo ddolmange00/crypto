@@ -30,6 +30,7 @@ the REST source; every fill is a public-book shadow simulation.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional
@@ -77,6 +78,8 @@ from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
 # Conservative all-in-one correlation cluster (see module docstring): every configured symbol
 # shares this cluster, so the cluster-heat cap governs the WHOLE portfolio (the tightest, safe
 # default). Replace with a measured per-symbol correlation map in a follow-up slice.
+logger = logging.getLogger(__name__)
+
 _DEFAULT_CORRELATION_CLUSTER = "crypto-majors"
 # Owner identities for the two lease surfaces (the runtime singleton vs the entry lane's
 # per-tick effect-outbox fencing lease) — kept distinct so their fences never collide.
@@ -354,6 +357,24 @@ def build_runtime(
         workers=workers,
         scan=scan_pipeline,
         weapons=weapons,
+    )
+
+    # Lifecycle alert #5: announce that the runtime came up, with the facts 대표님이 폰에서 "봇이
+    # 제대로 살아있나"를 판정하는 데 필요한 것들 — 모드·심볼·전략 수·킬스위치 초기 상태. This also
+    # ARMS the matching shutdown alert (#6), so an on/off pair is always visible on the phone.
+    # Observation-only and fail-soft inside the notifier: an alert fault cannot fail composition.
+    # The authority read is guarded here too — an unreadable store degrades to "상태 미상"
+    # (kill_snapshot=None omits the line) rather than blocking the runtime from assembling.
+    boot_kill_snapshot = None
+    try:
+        boot_kill_snapshot = authority_store.read()
+    except Exception:  # noqa: BLE001 — a decoration read never gates composition
+        logger.debug("startup kill snapshot unavailable", exc_info=True)
+    notifier.notify_startup(
+        mode=config.mode.value,
+        symbols=config.symbols,
+        strategy_count=len(weapons.weapon_ids),
+        kill_snapshot=boot_kill_snapshot,
     )
 
     return AssembledRuntime(

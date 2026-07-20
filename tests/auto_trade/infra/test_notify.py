@@ -9,7 +9,9 @@ worker-death alert, the low-level 429 retry / 4096 truncate guards, and the back
 from __future__ import annotations
 
 import email.message
-from datetime import datetime, timezone
+import threading
+import time
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.parse import parse_qs
 
@@ -228,6 +230,342 @@ def test_exit_fill_partial_reduce_win_format() -> None:
     assert "+0.50R" in text
 
 
+# ── enriched entry / exit content ──────────────────────────────────────────
+
+
+def test_entry_shows_sl_tp_rr_risk_leverage_notional() -> None:
+    # 폰에서 한눈에 판단하려면 좌표(SL/TP)·리스크·레버리지가 있어야 한다. Entry 50,000 / SL 49,000
+    # (risk 1,000) / TP 53,000 (reward 3,000) -> RR 3.00; notional = 0.01 * 50,000 = 500.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(
+        _fill(
+            event_id="ev-rich",
+            stop_price=49_000.0,
+            take_profit_price=53_000.0,
+            leverage=5,
+            initial_risk_cash=10.0,
+        )
+    )
+    text = transport.texts[0]
+    assert "손절 $49,000.00 (-2.00%)" in text
+    assert "익절 $53,000.00 (+6.00%)" in text
+    assert "RR 3.00" in text
+    assert "1R = 10.00 USDT" in text
+    assert "레버리지 5x" in text
+    assert "명목 $500.00" in text
+
+
+def test_entry_omits_lines_whose_facts_are_missing() -> None:
+    # 0-A: a fact that is not available is OMITTED — never defaulted, guessed, or shown as 0.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(_fill(event_id="ev-bare"))
+    text = transport.texts[0]
+    assert "손절" not in text
+    assert "익절" not in text
+    assert "RR" not in text
+    assert "레버리지" not in text
+    assert "1R" not in text
+    assert "BTCUSDT" in text  # the known facts still render
+
+
+def test_exit_shows_entry_price_hold_time_and_daily_total() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(
+        _fill(
+            event_id="ev-rich-close",
+            action=OrderAction.PROTECT,
+            order_kind=OrderKind.STOP_MARKET,
+            price=49_500.0,
+            net_pnl=-25.0,
+            net_r=-1.0,
+            is_close=True,
+            is_full_close=True,
+            average_entry_price=50_000.0,
+            opened_at=_NOW - timedelta(hours=3, minutes=12),
+            daily_realized_pnl=-42.5,
+        )
+    )
+    text = transport.texts[0]
+    assert "진입 $50,000.00 → 청산 $49,500.00 (-1.00%)" in text
+    assert "보유 3h 12m" in text
+    assert "net -1.00R · -25.00 USDT" in text
+    assert "당일 누적 -42.50 USDT" in text
+
+
+def test_exit_zero_entry_price_does_not_divide_by_zero() -> None:
+    # div0 guard: a zero/absent reference price omits the percentage instead of raising.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(
+        _fill(
+            event_id="ev-zero",
+            action=OrderAction.REDUCE,
+            is_close=True,
+            average_entry_price=0.0,
+            net_pnl=1.0,
+            net_r=0.1,
+        )
+    )
+    text = transport.texts[0]
+    assert "%" not in text  # no percentage rendered
+    assert "청산 체결" in text
+
+
+def test_nan_fields_never_reach_the_message() -> None:
+    # NaN/inf must be filtered out entirely rather than printed as "nan"/"inf".
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(
+        _fill(
+            event_id="ev-nan",
+            stop_price=float("nan"),
+            take_profit_price=float("inf"),
+            initial_risk_cash=float("nan"),
+        )
+    )
+    text = transport.texts[0]
+    assert "nan" not in text.lower()
+    assert "inf" not in text.lower()
+    assert "손절" not in text
+    assert "익절" not in text
+
+
+def test_entry_stop_above_price_still_renders_without_raising() -> None:
+    # A SHORT's stop sits ABOVE the fill; the percent is signed, and RR stays positive.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(
+        _fill(
+            event_id="ev-short",
+            position_side=Side.SHORT,
+            stop_price=51_000.0,
+            take_profit_price=47_000.0,
+        )
+    )
+    text = transport.texts[0]
+    assert "손절 $51,000.00 (+2.00%)" in text
+    assert "익절 $47,000.00 (-6.00%)" in text
+    assert "RR 3.00" in text
+
+
+# ── event-time (KST) stamping ──────────────────────────────────────────────
+
+
+def test_every_message_carries_the_event_time_in_kst() -> None:
+    # _NOW = 2026-07-20 12:00 UTC -> 21:00 KST. A queued/retried alert must still say WHEN.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(_fill(event_id="ev-clock"))
+    assert "07-20 21:00:00 KST" in transport.texts[0]
+
+
+def test_naive_observed_at_is_read_as_utc_not_dropped() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(_fill(event_id="ev-naive", observed_at=datetime(2026, 7, 20, 12, 0)))
+    assert "07-20 21:00:00 KST" in transport.texts[0]
+
+
+def test_backdated_close_reports_no_hold_time_rather_than_negative() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.on_fill(
+        _fill(
+            event_id="ev-skew",
+            action=OrderAction.PROTECT,
+            is_close=True,
+            opened_at=_NOW + timedelta(hours=1),  # clock skew: "opened" after it closed
+        )
+    )
+    assert "보유" not in transport.texts[0]
+
+
+# ── lifecycle: startup / shutdown ──────────────────────────────────────────
+
+
+def _startup(notifier, **kwargs) -> None:
+    """Call notify_startup, then UNREGISTER its real atexit hook.
+
+    A configured notifier arms a process-exit hook by design; leaving test-local notifiers armed
+    would fire stray sends during interpreter teardown (harmless with a fake transport, but it
+    pollutes the suite's exit). Tests that assert on the hook itself do not use this helper.
+    """
+    import atexit as _atexit
+
+    notifier.notify_startup(**kwargs)
+    _atexit.unregister(notifier._on_process_exit)
+
+
+def test_startup_message_format() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    _startup(
+        notifier,
+        mode="shadow",
+        symbols=("BTCUSDT", "ETHUSDT"),
+        strategy_count=33,
+        kill_snapshot=_snapshot(killed=False, reason=""),
+        at=_NOW,
+    )
+    text = transport.texts[0]
+    assert "봇 기동 — shadow" in text
+    assert "07-20 21:00:00 KST" in text
+    assert "심볼 2종 · BTCUSDT, ETHUSDT" in text
+    assert "전략 33개" in text
+    assert "킬스위치 정상" in text
+
+
+def test_startup_reports_an_already_active_kill() -> None:
+    # 재시작했는데 이미 잠긴 상태 — 기동 알림이 그 사실을 즉시 알려야 한다.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    _startup(
+        notifier,
+        mode="shadow",
+        symbols=("BTCUSDT",),
+        strategy_count=1,
+        kill_snapshot=_snapshot(killed=True, reason="reducer_unavailable", epoch=3),
+        at=_NOW,
+    )
+    text = transport.texts[0]
+    assert "킬스위치 활성" in text
+    assert "reducer_unavailable" in text
+    assert "신규 진입 차단" in text
+
+
+def test_shutdown_graceful_and_once_only() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.notify_shutdown("operator stop", graceful=True)
+    notifier.notify_shutdown("second call", graceful=True)  # once-only
+    assert len(transport.texts) == 1
+    text = transport.texts[0]
+    assert "봇 종료 (정상)" in text
+    assert "operator stop" in text
+
+
+def test_shutdown_abnormal_is_labelled() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.notify_shutdown("process exit", graceful=False)
+    assert "봇 종료 (비정상)" in transport.texts[0]
+
+
+def test_startup_arms_the_process_exit_hook_once() -> None:
+    import atexit as _atexit
+
+    registered = []
+    original = _atexit.register
+    _atexit.register = lambda fn, *a, **k: registered.append(fn) or fn
+    try:
+        transport = RecordingTransport()
+        notifier = _notifier(transport)
+        notifier.notify_startup(mode="shadow", at=_NOW)
+        notifier.notify_startup(mode="shadow", at=_NOW)  # re-arm is idempotent
+    finally:
+        _atexit.register = original
+    assert len(registered) == 1
+    # The hook itself must report an UNANNOUNCED exit as abnormal.
+    registered[0]()
+    assert "봇 종료 (비정상)" in transport.texts[-1]
+
+
+def test_unconfigured_notifier_skips_lifecycle_alerts() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport, token=None, chat_id=None)
+    notifier.notify_startup(mode="shadow", at=_NOW)
+    notifier.notify_shutdown("stop")
+    assert transport.requests == []
+
+
+# ── delivery-health visibility ─────────────────────────────────────────────
+
+
+def test_send_failure_is_counted_and_logged_at_warning(caplog) -> None:
+    transport = RecordingTransport(responses=[_http_error(500)])
+    notifier = _notifier(transport)
+    with caplog.at_level("WARNING", logger="auto_trade.infra.notify"):
+        notifier.on_fill(_fill(event_id="ev-warn"))
+    assert "telegram send FAILED" in caplog.text
+    status = notifier.status()
+    assert status.send_failures == 1
+    assert status.consecutive_failures == 1
+    assert status.sent_ok == 0
+    assert status.last_failure_reason is not None
+
+
+def test_consecutive_failures_escalate_to_error(caplog) -> None:
+    transport = RecordingTransport(responses=[_http_error(500)] * 3)
+    notifier = _notifier(transport)
+    with caplog.at_level("WARNING", logger="auto_trade.infra.notify"):
+        for index in range(3):
+            notifier.on_fill(_fill(event_id=f"ev-down-{index}"))
+    assert "telegram delivery is DOWN" in caplog.text
+    assert notifier.status().consecutive_failures == 3
+
+
+def test_success_resets_the_consecutive_failure_run() -> None:
+    transport = RecordingTransport(responses=[_http_error(500), b'{"ok": true}'])
+    notifier = _notifier(transport)
+    notifier.on_fill(_fill(event_id="ev-a"))
+    notifier.on_fill(_fill(event_id="ev-b"))
+    status = notifier.status()
+    assert status.send_failures == 1
+    assert status.sent_ok == 1
+    assert status.consecutive_failures == 0
+
+
+def test_queue_drop_is_logged_and_counted(caplog) -> None:
+    # Saturate a capacity-1 queue with the worker never draining (no credentials-free stub needed:
+    # the drain thread is blocked on a transport that never returns until we release it).
+    release = threading.Event()
+
+    def _blocking(request, timeout):
+        release.wait(timeout=5.0)
+        return b'{"ok": true}'
+
+    notifier = TelegramNotifier(
+        token="tkn", chat_id="chat", transport=_blocking, background=True, queue_capacity=1
+    )
+    try:
+        with caplog.at_level("WARNING", logger="auto_trade.infra.notify"):
+            for index in range(6):
+                notifier.on_fill(_fill(event_id=f"ev-flood-{index}"))
+            deadline = time.monotonic() + 3.0
+            while notifier.status().dropped == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert notifier.status().dropped > 0
+        assert "ALERT DROPPED" in caplog.text
+    finally:
+        release.set()
+        notifier.close()
+
+
+def test_status_reports_unconfigured_layer() -> None:
+    notifier = _notifier(RecordingTransport(), token=None, chat_id=None)
+    status = notifier.status()
+    assert status.configured is False
+    assert status.sent_ok == 0
+    assert status.dropped == 0
+
+
+def test_no_credential_appears_in_status_or_messages() -> None:
+    # 크레덴셜 비노출: neither the bot token nor the chat id may surface in any observable output.
+    transport = RecordingTransport(responses=[OSError("boom super-secret-token oops")])
+    notifier = _notifier(transport, token="super-secret-token", chat_id="secret-chat-id")
+    notifier.on_fill(_fill(event_id="ev-secret"))
+    status = notifier.status()
+    assert "super-secret-token" not in (status.last_failure_reason or "")
+    assert "secret-chat-id" not in (status.last_failure_reason or "")
+    assert "***" in (status.last_failure_reason or "")
+    for text in transport.texts:
+        assert "super-secret-token" not in text
+        assert "secret-chat-id" not in text
+
+
 # ── dedup ──────────────────────────────────────────────────────────────────
 
 
@@ -275,6 +613,51 @@ def test_kill_transition_baseline_then_trip_then_clear() -> None:
     notifier.observe_kill_state(_snapshot(killed=False, reason="", epoch=2))
     assert len(transport.texts) == 2
     assert "킬스위치 해제" in transport.texts[1]
+
+
+def test_boot_time_active_kill_alerts_on_first_observation() -> None:
+    """REGRESSION (2026-07-20 outage): a kill ACTIVE on the very first observation must alert.
+
+    That day the runtime tripped ``reducer_unavailable`` on its first kill tick, so the trip WAS
+    the first observation. The old rule absorbed any first observation as the baseline, the alert
+    was never sent, and the bot sat entry-blocked for a full day with 대표님 never notified.
+    """
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    # No prior observation — the process starts (or trips) already blocked.
+    notifier.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    assert len(transport.texts) == 1, "boot-time active kill must not be swallowed as baseline"
+    text = transport.texts[0]
+    assert "킬스위치 발동" in text
+    assert "reducer_unavailable" in text
+    assert "기동 시점 잠김 상태" in text  # labelled as a boot state, not a fresh trip
+
+
+def test_boot_time_clear_kill_stays_silent() -> None:
+    # The other half of the asymmetry: a healthy boot must NOT spam an all-clear message.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.observe_kill_state(_snapshot(killed=False, reason=""))
+    assert transport.requests == []
+
+
+def test_boot_time_active_kill_then_repeat_is_not_resent() -> None:
+    # Spam guard survives the fix: the boot alert fires once, the unchanged state stays quiet.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    notifier.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    assert len(transport.requests) == 1
+
+
+def test_boot_time_worker_critical_kill_alerts() -> None:
+    # A worker_critical kill seen at boot has no matching notify_worker_death in THIS process
+    # (the worker died before the restart), so nothing else would report it -> it must alert.
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.observe_kill_state(_snapshot(killed=True, reason="worker_critical:manage", epoch=9))
+    assert len(transport.texts) == 1
+    assert "worker_critical:manage" in transport.texts[0]
 
 
 def test_kill_no_change_no_repeat() -> None:

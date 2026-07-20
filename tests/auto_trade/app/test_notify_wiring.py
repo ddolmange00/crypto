@@ -38,6 +38,7 @@ class SpyNotifier:
         self.fills = []
         self.kill_snapshots = []
         self.worker_deaths = []
+        self.startups = []
 
     def on_fill(self, fill) -> None:
         self.fills.append(fill)
@@ -47,6 +48,9 @@ class SpyNotifier:
 
     def notify_worker_death(self, worker_name) -> None:
         self.worker_deaths.append(worker_name)
+
+    def notify_startup(self, **kwargs) -> None:
+        self.startups.append(kwargs)
 
 
 def _drive_entry(tmp_path, spy):
@@ -94,6 +98,17 @@ def test_entry_fill_reaches_notifier(tmp_path) -> None:
     assert fill.quantity > 0
     assert fill.price > 0
     assert fill.net_r is None  # an open has no realized R
+    # Decision-context enrichment comes from the DURABLE order facts committed with this fill —
+    # these are what let 대표님 judge the position from the phone without opening the dashboard.
+    assert fill.leverage is not None and fill.leverage > 0
+    assert fill.initial_risk_cash is not None and fill.initial_risk_cash > 0
+    assert fill.stop_price is not None and fill.stop_price > 0
+    # A LONG's stop sits BELOW its fill (a stop above would be a sign/geometry bug, not decoration).
+    assert fill.stop_price < fill.price
+    # An open realizes nothing, so the close-only fields stay unset (never back-filled with junk).
+    assert fill.average_entry_price is None
+    assert fill.opened_at is None
+    assert fill.daily_realized_pnl is None
 
 
 def test_protective_close_fill_reaches_notifier_with_net_r(tmp_path) -> None:
@@ -133,6 +148,26 @@ def test_protective_close_fill_reaches_notifier_with_net_r(tmp_path) -> None:
     assert close.order_kind is OrderKind.STOP_MARKET  # the SL leg fired
     assert close.is_full_close is True
     assert close.net_r is not None and close.net_r < 0  # a stop-out is a full-R loss
+    # Close-side enrichment: the pre-fill average entry, the position's first-fill instant (hold
+    # time), and the running KST-day realized total — all read from durable facts, none invented.
+    assert close.average_entry_price is not None and close.average_entry_price > 0
+    assert close.opened_at is not None
+    assert close.opened_at <= close.observed_at  # a position cannot close before it opened
+    assert close.daily_realized_pnl is not None
+
+
+def test_startup_alert_fires_at_composition(tmp_path) -> None:
+    # Lifecycle alert #5: composing the runtime announces mode/symbols/strategy count/kill state,
+    # so 대표님이 폰으로 봇이 떴는지 확인할 수 있다.
+    spy = SpyNotifier()
+    config = _config()
+    build_runtime(config, base_path=tmp_path, transport=FakeRuntimeTransport(), notifier=spy)
+    assert len(spy.startups) == 1
+    startup = spy.startups[0]
+    assert startup["mode"] == config.mode.value
+    assert tuple(startup["symbols"]) == config.symbols
+    assert startup["strategy_count"] > 0
+    assert startup["kill_snapshot"] is not None  # the durable authority was readable
 
 
 def test_kill_tick_invokes_kill_observer(tmp_path) -> None:
