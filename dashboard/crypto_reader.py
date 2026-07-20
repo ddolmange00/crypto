@@ -248,6 +248,258 @@ def _load_v2_perf_daily(db_path: Path) -> list[dict[str, Any]]:
     return [d for d in daily if isinstance(d, dict)] if isinstance(daily, list) else []
 
 
+# ── 먼지(dust) 체결 분류 임계 — 봇 자신의 상수를 그대로 빌려온다(0-A: 직관 임계 금지) ─────
+# SSOT = ``auto_trade.manage.intent.DUST_RESIDUAL_FRACTION`` (manage/intent.py:74) = 1e-4:
+#   "Residual smaller than this fraction of the open is step-size-class dust: 42h could not place
+#    a reduce that small."
+# 즉 봇 자신이 "열린 수량의 1e-4 미만 = 거래소가 낼 수도 없는 step-size 급 먼지"로 정의한다.
+# 대시보드는 같은 자를 **체결 수량**에 적용한다(잔량/열림 → 체결/열림 로 대상만 옮긴 것이며,
+# 임계값 자체는 봇 상수 그대로 · 새 임계 발명 0). 2026-07-20 Zeno 사고(manage_execution.py:1428
+# 주석 — 8분간 sub-1e-6 fill 47건)로 남은 과거 행이 이 분류에 걸린다.
+#
+# **숨기지 않는다.** 행은 전부 반환하고 ``is_dust`` 라벨만 붙여 화면이 접어서 보여줄 수 있게 한다
+# (대시보드 = 봇 사고의 거울 — 실제 있었던 일을 안 보이게 하면 안 된다). 통계는 원본(raw)과
+# 먼지 제외(real) **둘 다** 산출해 나란히 노출한다 — 어느 쪽도 몰래 대체하지 않는다.
+_DUST_FILL_FRACTION = 1e-4
+_DUST_SOURCE = "auto_trade.manage.intent.DUST_RESIDUAL_FRACTION (manage/intent.py:74)"
+
+
+def _read_v3_marks(db_path: Path) -> dict[str, dict[str, Any]]:
+    """심볼별 최신 관측 마크가 — ``flow_observations`` 직독(read-only, fail-soft → ``{}``).
+
+    열린 포지션의 미실현/ROE 를 화면에 띄우기 위한 **유일한 실시간 가격 소스**다. durable effect
+    store 에는 현재가가 없어서(체결 시점 가격만 적재) 여태 "—" 로 비어 있었다. 여기서 오는 값은
+    봇이 01 observe 레인에서 **실제로 수집해 기록한** 마크가이므로 외부 재조회가 아니다.
+    실패/부재 → ``{}`` (미확인으로 남기고 지어내지 않는다).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    if not db_path.exists():
+        return out
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error:
+        return out
+    now = datetime.now(timezone.utc)
+    try:
+        rows = conn.execute(
+            "SELECT symbol, observed_at, mark_price FROM flow_observations "
+            "WHERE (symbol, observed_at) IN "
+            "(SELECT symbol, MAX(observed_at) FROM flow_observations GROUP BY symbol)"
+        ).fetchall()
+    except sqlite3.Error:
+        return out
+    finally:
+        conn.close()
+    for r in rows:
+        if r["mark_price"] is None:
+            continue
+        try:
+            dt = datetime.fromtimestamp(float(r["observed_at"]), timezone.utc)
+            iso, age = dt.isoformat(), round((now - dt).total_seconds() / 60.0, 1)
+        except (TypeError, ValueError, OSError):
+            iso, age = None, None
+        out[str(r["symbol"])] = {
+            "mark_price": r["mark_price"], "observed_at": iso, "age_min": age,
+        }
+    return out
+
+
+def _apply_observed_mark(pos: dict[str, Any], mark: dict[str, Any] | None) -> None:
+    """관측 마크가로 미실현·ROE 를 **순수 산술**로 채운다(재판정 아님 — 표시 합성).
+
+    허용 근거 = 도리("순수 산술 사실(현재가·평단 차이)만 허용, 봇 판정과 다른 임의 재판정 금지").
+    여기서 계산하는 것은 봇의 어떤 판정도 대체하지 않는 산술뿐이다:
+
+      미실현 = (마크가 − 평단) × 수량 × (롱 +1 / 숏 −1)      ← 부호 규약 = position side
+      ROE    = 미실현 ÷ 증거금 × 100,  증거금 = 평단 × 수량 ÷ 레버리지
+
+    레버리지는 진입 주문 사실(``execution_order_facts.leverage``)에서 온 값이며, 없으면 ROE 는
+    ``None``(미확인)으로 남긴다 — 1배로 가정하지 않는다. 수수료·펀딩은 포함하지 않으므로
+    ``basis`` 필드로 그 한계를 명시한다(화면이 그대로 인용한다).
+    """
+    pos["mark_source"] = None
+    pos["mark_age_min"] = None
+    pos["unrealized_basis"] = None
+    if not mark:
+        return
+    mark_price = mark.get("mark_price")
+    entry, qty, side = pos.get("entry_price"), pos.get("qty"), str(pos.get("side") or "").lower()
+    pos["mark_price"] = mark_price
+    pos["mark_source"] = "flow_observations (관측 마크 · 표시 합성)"
+    pos["mark_age_min"] = mark.get("age_min")
+    pos["mark_observed_at"] = mark.get("observed_at")
+    if mark_price is None or entry is None or qty is None or side not in ("long", "short"):
+        return
+    try:
+        sign = 1.0 if side == "long" else -1.0
+        upnl = (float(mark_price) - float(entry)) * float(qty) * sign
+    except (TypeError, ValueError):
+        return
+    pos["unrealized_pnl_usdt"] = round(upnl, 6)
+    pos["unrealized_basis"] = (
+        "관측 마크 기준 · (마크−평단)×수량 · 수수료·펀딩 미반영"
+    )
+    lev = pos.get("leverage")
+    try:
+        notional = float(entry) * float(qty)
+        margin = notional / float(lev) if lev else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        margin = None
+    if margin:
+        pos["roe_pct"] = round(100.0 * upnl / margin, 4)
+
+
+def _read_v3_scenarios(db_path: Path, limit: int = 40) -> dict[str, Any]:
+    """``scenarios`` + ``scenario_legs`` 직독 — **라이브 시나리오 큐**(봇이 지금 들고 있는 도면).
+
+    스키마 실확인(runtime.sqlite3):
+      * ``scenarios``     — scenario_id · candidate_json · created_at · expires_at · status
+      * ``scenario_legs`` — scenario_id · leg_id · runtime_json(state: waiting/intent_emitted) · revision
+
+    ``candidate_json`` 은 04 scenario 가 적재한 도면 원문이다. **키는 실제 라이브 행을 덤프해
+    확정했다(추정 0)** — 최상위 = ``symbol · side · style · strategy_id · blueprint_id · legs ·
+    invalidation · payoff · thesis_plan · market_overlays · allocation``:
+
+      * 진입 좌표 = ``legs[i].band{low,high,reference}`` (+ ``trigger{event,confirmation,timeframe}``)
+      * 손절 좌표 = ``invalidation.boundary`` (+ ``observation_rule``)
+      * 익절 좌표 = ``payoff.targets[i].band.reference`` (+ ``exit_frac``)
+
+    대시보드는 이 키들을 **꺼내 인용만** 한다 — 좌표를 다시 계산하거나 등급을 매기지 않는다
+    (봇 사고의 거울). 키가 없으면 ``None``(미확인)으로 남긴다.
+    """
+    out: dict[str, Any] = {
+        "available": False, "reason": None, "total": 0, "by_state": [],
+        "scenarios": [], "db_path": str(db_path),
+    }
+    if not db_path.exists():
+        out["reason"] = "V3 runtime 대기 — effect store(runtime.sqlite3) 미생성."
+        return out
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    now = datetime.now(timezone.utc)
+    try:
+        legs: dict[str, list[dict[str, Any]]] = {}
+        for r in conn.execute("SELECT scenario_id, leg_id, runtime_json, revision FROM scenario_legs"):
+            try:
+                rt = json.loads(r["runtime_json"])
+            except (json.JSONDecodeError, TypeError):
+                rt = {}
+            legs.setdefault(r["scenario_id"], []).append({
+                "leg_id": r["leg_id"],
+                "state": rt.get("state") if isinstance(rt, dict) else None,
+                "revision": r["revision"],
+                "last_occurred_at": rt.get("last_occurred_at") if isinstance(rt, dict) else None,
+            })
+        out["total"] = conn.execute("SELECT COUNT(*) FROM scenarios").fetchone()[0]
+        rows = conn.execute(
+            "SELECT scenario_id, candidate_json, created_at, expires_at, status "
+            "FROM scenarios ORDER BY created_at DESC LIMIT ?",
+            (max(1, min(int(limit or 40), 200)),),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        out["reason"] = f"읽기 실패(fail-soft): {exc}"
+        return out
+    finally:
+        conn.close()
+
+    state_counts: dict[str, int] = {}
+    for r in rows:
+        try:
+            cand = json.loads(r["candidate_json"])
+        except (json.JSONDecodeError, TypeError):
+            cand = {}
+        cand = cand if isinstance(cand, dict) else {}
+        inval = cand.get("invalidation") if isinstance(cand.get("invalidation"), dict) else {}
+        payoff = cand.get("payoff") if isinstance(cand.get("payoff"), dict) else {}
+        thesis = cand.get("thesis_plan") if isinstance(cand.get("thesis_plan"), dict) else {}
+        plan_legs = cand.get("legs") if isinstance(cand.get("legs"), list) else []
+
+        def _band(obj: Any) -> dict[str, Any]:
+            b = obj.get("band") if isinstance(obj, dict) else None
+            return b if isinstance(b, dict) else {}
+
+        # 진입 좌표 = 도면 leg 의 band(계획). 다중 leg 는 그대로 배열로 인용한다.
+        plan_leg_view = []
+        for lg in plan_legs:
+            if not isinstance(lg, dict):
+                continue
+            band, trig = _band(lg), lg.get("trigger") if isinstance(lg.get("trigger"), dict) else {}
+            plan_leg_view.append({
+                "leg_id": lg.get("leg_id"),
+                "allocation_frac": lg.get("allocation_frac"),
+                "entry_low": band.get("low"),
+                "entry_high": band.get("high"),
+                "entry_ref": band.get("reference"),
+                "trigger_event": trig.get("event"),
+                "trigger_confirmation": trig.get("confirmation"),
+                "trigger_timeframe": trig.get("timeframe"),
+                "on_fail": lg.get("on_fail"),
+            })
+        targets = []
+        for t in (payoff.get("targets") if isinstance(payoff.get("targets"), list) else []):
+            if not isinstance(t, dict):
+                continue
+            tb = _band(t)
+            targets.append({
+                "target_id": t.get("target_id"),
+                "price": tb.get("reference"),
+                "low": tb.get("low"),
+                "high": tb.get("high"),
+                "exit_frac": t.get("exit_frac"),
+            })
+        my_legs = legs.get(r["scenario_id"], [])
+        for lg in my_legs:
+            state_counts[str(lg.get("state"))] = state_counts.get(str(lg.get("state")), 0) + 1
+        ttl = None
+        exp = _parse_ts(r["expires_at"])
+        if exp is not None:
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            ttl = round((exp - now).total_seconds() / 60.0, 1)
+        out["scenarios"].append({
+            "scenario_id": r["scenario_id"],
+            "status": r["status"],
+            "created_at": r["created_at"],
+            "expires_at": r["expires_at"],
+            "ttl_min": ttl,
+            "symbol": cand.get("symbol"),
+            "side": cand.get("side"),
+            "style": cand.get("style"),
+            "strategy_id": cand.get("strategy_id"),
+            "blueprint_id": cand.get("blueprint_id"),
+            "plan_legs": plan_leg_view,
+            # 대표 진입 좌표 = 첫 leg 의 band(다중 leg 전체는 plan_legs 로 노출).
+            "entry_low": plan_leg_view[0]["entry_low"] if plan_leg_view else None,
+            "entry_high": plan_leg_view[0]["entry_high"] if plan_leg_view else None,
+            "entry_ref": plan_leg_view[0]["entry_ref"] if plan_leg_view else None,
+            "stop_price": inval.get("boundary"),
+            "invalidation_rule": inval.get("observation_rule"),
+            "targets": targets,
+            "tp1": targets[0]["price"] if targets else None,
+            "max_holding_seconds": payoff.get("max_holding_seconds"),
+            "runner_policy": payoff.get("runner_policy"),
+            "thesis_claim": thesis.get("claim"),
+            "market_overlays": (
+                cand.get("market_overlays")
+                if isinstance(cand.get("market_overlays"), list) else []
+            ),
+            "legs": my_legs,
+            # 도면 원문 전체(candidate_json)는 싣지 않는다 — 10초 폴링 payload 가 수백 KB 로
+            # 불어난다(실측: 67건 × 원문 ≈ 165KB). 화면이 쓰는 좌표·근거는 위 필드로 이미 인용됐고,
+            # 전문이 필요하면 runtime.sqlite3 를 직접 열어 보는 것이 정확하다.
+        })
+    out["by_state"] = [
+        {"state": k, "count": v} for k, v in sorted(state_counts.items(), key=lambda kv: -kv[1])
+    ]
+    out["available"] = True
+    if not out["total"]:
+        out["reason"] = "시나리오 없음 — 04 scenario 적재 대기."
+    return out
+
+
 def _read_v3_account(
     db_path: Path, limit: int,
 ) -> tuple[bool, dict[str, Any], str | None]:
@@ -314,16 +566,22 @@ def _read_v3_account(
             if d["take_profit_1"] is None and r["take_profit_price"] is not None:
                 d["take_profit_1"] = r["take_profit_price"]
 
-        # entry/add fills → opening price + time per position (for hold time + exit entry_price)
+        # entry/add fills → opening price + time + **opened quantity** per position. opened_qty 는
+        # 먼지 분류의 분모다(체결 수량 / 열린 수량 < DUST_RESIDUAL_FRACTION → step-size 급 먼지).
         entry_by_pos: dict[str, dict[str, Any]] = {}
         for r in conn.execute(
-            "SELECT position_id, price, observed_at FROM shadow_account_fills "
+            "SELECT position_id, price, quantity, observed_at FROM shadow_account_fills "
             "WHERE action IN (?, ?) ORDER BY observed_at",
             (_OA_ENTRY, _OA_ADD),
         ):
-            entry_by_pos.setdefault(
-                r["position_id"], {"price": r["price"], "observed_at": r["observed_at"]}
+            slot = entry_by_pos.setdefault(
+                r["position_id"],
+                {"price": r["price"], "observed_at": r["observed_at"], "opened_qty": 0.0},
             )
+            try:
+                slot["opened_qty"] += float(r["quantity"] or 0.0)
+            except (TypeError, ValueError):
+                pass
 
         # open positions (the live position rows are the SSOT for "open")
         opens: list[dict[str, Any]] = []
@@ -348,7 +606,8 @@ def _read_v3_account(
                 "trade_style": m.get("trade_style"),
                 "signal_engine": m.get("signal_engine"),
                 "hold_min": _minutes_since(e.get("observed_at"), now),
-                # live mark/uPnL/ROE are not in the durable store — honest None (UI shows "—").
+                # 마크가는 durable effect store 에 없다 — 아래에서 V3 관측 원장(flow_observations)의
+                # 실측 마크로 채운다(있을 때만; 없으면 None = 미확인 그대로).
                 "mark_price": None,
                 "unrealized_pnl_usdt": None,
                 "roe_pct": None,
@@ -365,8 +624,18 @@ def _read_v3_account(
             pid = r["position_id"]
             m = meta.get(pid, {})
             e = entry_by_pos.get(pid, {})
+            opened_qty = e.get("opened_qty") or None
+            try:
+                is_dust = bool(
+                    opened_qty and float(r["quantity"]) < _DUST_FILL_FRACTION * float(opened_qty)
+                )
+            except (TypeError, ValueError):
+                is_dust = False
             exits.append({
                 "ts": r["observed_at"],
+                # 먼지 라벨(표시 분류 · 숨김 아님) — 임계 SSOT = 봇 상수 _DUST_SOURCE.
+                "is_dust": is_dust,
+                "opened_qty": opened_qty,
                 "symbol": _symbol_from_pos(pid),
                 "side": r["side"],
                 "direction": str(r["side"] or "").upper(),
@@ -389,7 +658,7 @@ def _read_v3_account(
 
         # all closing fills chronological → daily curve + summary (read-only arithmetic)
         closes = conn.execute(
-            "SELECT observed_at, net_pnl, net_r FROM shadow_account_fills "
+            "SELECT observed_at, net_pnl, net_r, position_id, quantity FROM shadow_account_fills "
             "WHERE action NOT IN (?, ?) ORDER BY observed_at",
             (_OA_ENTRY, _OA_ADD),
         ).fetchall()
@@ -404,14 +673,34 @@ def _read_v3_account(
     r_vals: list[float] = []
     today = now.strftime("%Y-%m-%d")
     today_realized = 0.0
+    # 먼지 제외(real) 통계는 원본(raw)과 **나란히** 낸다 — 어느 쪽도 몰래 대체하지 않는다.
+    dust_closed = 0
+    real_closed = 0
+    real_win = 0
+    real_r_vals: list[float] = []
     for r in closes:
         day = str(r["observed_at"] or "")[:10]
         np_ = r["net_pnl"]
         total_closed += 1
+        opened_qty = (entry_by_pos.get(r["position_id"], {}) or {}).get("opened_qty") or None
+        try:
+            row_dust = bool(
+                opened_qty and float(r["quantity"]) < _DUST_FILL_FRACTION * float(opened_qty)
+            )
+        except (TypeError, ValueError):
+            row_dust = False
         if np_ is not None and np_ > 0:
             win += 1
         if r["net_r"] is not None:
             r_vals.append(float(r["net_r"]))
+        if row_dust:
+            dust_closed += 1
+        else:
+            real_closed += 1
+            if np_ is not None and np_ > 0:
+                real_win += 1
+            if r["net_r"] is not None:
+                real_r_vals.append(float(r["net_r"]))
         pnl = float(np_) if np_ is not None else 0.0
         bucket = daily_map.setdefault(day, [0.0, 0])
         bucket[0] += pnl
@@ -432,6 +721,13 @@ def _read_v3_account(
     total_realized_net = round(cum, 6)
     win_rate = (100.0 * win / total_closed) if total_closed else None
     avg_r = (sum(r_vals) / len(r_vals)) if r_vals else None
+    win_rate_real = (100.0 * real_win / real_closed) if real_closed else None
+    avg_r_real = (sum(real_r_vals) / len(real_r_vals)) if real_r_vals else None
+
+    # 열린 포지션에 V3 관측 마크가를 붙여 미실현·ROE 를 채운다(순수 산술 · 표시 합성 라벨 동반).
+    marks = _read_v3_marks(_v3_observations_db_path())
+    for _p in opens:
+        _apply_observed_mark(_p, marks.get(str(_p.get("symbol") or "")))
 
     # ── V2 성과 이음(대표님 2026-07-20): 보존된 V2 일별 곡선을 V3 앞에 prepend 해 누적곡선을
     # 연속 표시(성과 변화 시각화). KPI/summary 는 V3 만(현 시스템 성과) — 곡선만 전체 히스토리.
@@ -471,6 +767,26 @@ def _read_v3_account(
             "avg_r": avg_r,
             "total_realized_net": total_realized_net,
             "today_realized": round(today_realized, 6),
+            # ── 먼지 분리 통계(원본을 대체하지 않고 병기) ──
+            "dust_closed": dust_closed,
+            "real_closed": real_closed,
+            "real_win_count": real_win,
+            "win_rate_real": win_rate_real,
+            "avg_r_real": avg_r_real,
+        },
+        "dust_meta": {
+            "fraction": _DUST_FILL_FRACTION,
+            "source": _DUST_SOURCE,
+            "rule": (
+                "체결 수량 < 포지션 개시 수량 × 1e-4 → 먼지(step-size 급). "
+                "임계는 봇 상수 DUST_RESIDUAL_FRACTION 그대로."
+            ),
+            "note": (
+                "2026-07-20 Zeno 사고(반복 부분청산이 기하급수적으로 줄며 매 tick 먼지 체결 생성)의 "
+                "잔재 행. 원인은 수정됐고 과거 행은 원장에 남아 있다 — 숨기지 않고 접어서 표시한다."
+            ),
+            "dust_closed": dust_closed,
+            "real_closed": real_closed,
         },
         "curve_meta": {
             "boundary": "v2_v3",
@@ -741,7 +1057,8 @@ def _read_v3_gate_telemetry(db_path: Path, limit: int = 20) -> dict[str, Any]:
     """
     out: dict[str, Any] = {
         "available": False, "reason": None, "total": 0,
-        "by_decision": [], "by_reason": [], "recent": [], "db_path": str(db_path),
+        "by_decision": [], "by_reason": [], "by_cell": [], "by_regime": [],
+        "recent": [], "db_path": str(db_path),
     }
     if not db_path.exists():
         out["reason"] = "V3 runtime 대기 — effect store(runtime.sqlite3) 미생성."
@@ -767,6 +1084,32 @@ def _read_v3_gate_telemetry(db_path: Path, limit: int = 20) -> dict[str, Any]:
                 "ORDER BY 2 DESC LIMIT 12"
             )
         ]
+        # 레짐 = 봇이 셀 키에 **직접 기록한** regime 축(O5 MarketConditionSet 판정 결과의 원문).
+        # 별도 regime 원장이 없으므로 이것이 "봇이 지금 어떤 국면으로 보고 있나"의 유일한 durable
+        # 흔적이다. 재분류·재판정 없이 최근 판정의 regime 값을 세어 인용만 한다.
+        for r in conn.execute(
+            "SELECT cell_key, COUNT(*) AS n, MAX(observed_at) AS last_at "
+            "FROM binding_telemetry GROUP BY cell_key ORDER BY 2 DESC LIMIT 200"
+        ):
+            try:
+                ck = json.loads(r["cell_key"])
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(ck, dict):
+                continue
+            out["by_cell"].append({
+                "strategy_id": ck.get("strategy_id"), "regime": ck.get("regime"),
+                "side": ck.get("side"), "style": ck.get("style"),
+                "count": r["n"], "last_at": r["last_at"],
+            })
+        reg: dict[str, dict[str, Any]] = {}
+        for c_ in out["by_cell"]:
+            key = str(c_.get("regime"))
+            slot = reg.setdefault(key, {"regime": c_.get("regime"), "count": 0, "last_at": None})
+            slot["count"] += int(c_.get("count") or 0)
+            if slot["last_at"] is None or str(c_.get("last_at") or "") > str(slot["last_at"]):
+                slot["last_at"] = c_.get("last_at")
+        out["by_regime"] = sorted(reg.values(), key=lambda d: -d["count"])
         for r in conn.execute(
             "SELECT cell_key, decision, reasons, arming_state, observed_at "
             "FROM binding_telemetry ORDER BY id DESC LIMIT ?",
@@ -1455,6 +1798,7 @@ class CryptoReader:
             "kill": kill,
             "liveness": _read_v3_liveness(runtime_db, learning_db, obs_db),
             "gate_telemetry": _read_v3_gate_telemetry(runtime_db),
+            "scenarios": _read_v3_scenarios(runtime_db),
             "observations": _read_v3_observations(obs_db),
             "calibration": _read_v3_calibration(cal_db),
         }

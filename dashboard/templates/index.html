@@ -528,31 +528,44 @@
     <button data-tab="cryptoCore">시스템<span id="coreTag" class="tag" style="display:none">0</span></button>
   </nav>
   <main>
-    <!-- ============== 00 · 시장 브리핑 (미장·일정·방향성·실적·소셜) ============== -->
+    <!-- ============== 00 · 시장 브리핑 — [생산자 없음 · 아카이브] ==============
+         2026-07-20 V2 purge 로 외부 수집기(FRED 매크로 · 뉴스 API · 소셜/실적 피드 · 로컬 LLM
+         데스크 해석)가 전부 삭제됐다. V3 는 Binance 공개 마켓데이터만 읽으므로 아래 패널의 생산자가
+         **존재하지 않는다**(일시 지연이 아니라 영구 소멸). 화면 절반을 안내문으로 채우지 않기 위해
+         패널 shell 을 하나의 접힌 블록으로 모았다.
+
+         ⚠️ 삭제하지 않는 이유 = 재구축 시 이 shell + painter(paintBrief/paintDeskBrief/paintNews)를
+         그대로 재사용한다. 재구축에 필요한 생산자:
+           · 미장 스냅샷(mbUs)        ← NDX/SPX/VIX/DXY/US10Y 시세 소스(구 V2: FRED + 지수 API)
+           · 다가오는 일정(mbUpcoming) ← FOMC/CPI/NFP 캘린더(구 V2: FRED 릴리스 + 하드코딩 폴백)
+           · 오늘의 방향성(mbBias)     ← daily_bias 산출기(구 V2: 매크로+뉴스 가중 합성)
+           · 실적(mbEarnings)/소셜(mbSocial) ← 실적 캘린더 · 뉴스/소셜 피드(구 V2: CRYPTOPANIC/NITTER)
+           · 주요 뉴스(newsList)      ← 뉴스 피드(구 V2: NEWS/CRYPTOPANIC 키)
+           · AI 데스크 해석(dbBody)   ← 로컬 LLM 브리핑 생성기
+         소비 계약(필드명)은 각 painter 함수 주석 참조 — 생산자만 다시 붙이면 즉시 살아난다. -->
     <div id="cryptoBrief" class="tab">
-      <section id="deskBriefCard">
-        <h2>AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></h2>
-        <div class="body"><div id="dbBody"></div></div>
-      </section>
       <section>
-        <h2>미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></h2>
-        <div class="body"><div class="kpistrip" id="mbUs" style="border-bottom:none;padding-bottom:0"></div></div>
-      </section>
-      <section>
-        <h2>다가오는 주요 일정 <span class="hint muted">FOMC · CPI · NFP — 오프라인 캘린더 · UTC 날짜 기준</span></h2>
-        <div class="body"><div id="mbUpcoming"></div></div>
-      </section>
-      <section>
-        <h2>오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></h2>
-        <div class="body"><div id="mbBias"></div></div>
-      </section>
-      <section>
-        <h2>실적 발표 <span class="hint muted">빅테크 + 크립토 영향군(COIN·MSTR·마이너 등) · ±3일 창 · 15분 갱신</span></h2>
-        <div class="body"><div id="mbEarnings"></div></div>
-      </section>
-      <section>
-        <h2>소셜 · 헤드라인 이벤트 <span class="hint muted">연준/정책/거물 발언 · impact 1~5</span></h2>
-        <div class="body"><div id="mbSocial"></div></div>
+        <h2>시장 브리핑 <span class="hint muted">V2 외부 수집기 폐기(2026-07-20) — 재구축 미정</span></h2>
+        <div class="body">
+          <div class="offline-note">미장·뉴스·소셜·실적·AI 해석은 <b>생산자가 삭제되어 데이터가 없습니다</b>(V3 입력 = Binance 공개 마켓데이터 전용). 아래 블록은 재구축용 shell 로만 보존합니다.</div>
+          <details class="plan-fold" style="margin-top:8px">
+            <summary>보존된 패널 shell 펼치기 (전부 빈 상태)</summary>
+            <div class="subhead">AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></div>
+            <div id="dbBody"></div>
+            <div class="subhead" style="margin-top:10px">미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></div>
+            <div class="kpistrip" id="mbUs"></div>
+            <div class="subhead" style="margin-top:10px">다가오는 주요 일정</div>
+            <div id="mbUpcoming"></div>
+            <div class="subhead" style="margin-top:10px">오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></div>
+            <div id="mbBias"></div>
+            <div class="subhead" style="margin-top:10px">실적 발표</div>
+            <div id="mbEarnings"></div>
+            <div class="subhead" style="margin-top:10px">소셜 · 헤드라인 이벤트</div>
+            <div id="mbSocial"></div>
+            <div class="subhead" style="margin-top:10px">주요 뉴스 <span class="hint muted" id="newsMeta"></span></div>
+            <div id="newsList"></div>
+          </details>
+        </div>
       </section>
     </div>
 
@@ -585,12 +598,8 @@
         <div class="body"><div id="ccLiveQueue"></div></div>
       </section>
       <section id="evCard">
-        <h2>최근 진입 사이징 근거 <span class="hint muted" id="evMeta"></span></h2>
+        <h2>최근 진입 게이트 판정 <span class="hint muted" id="evMeta"></span></h2>
         <div class="body"><div id="evList"></div></div>
-      </section>
-      <section id="newsCard">
-        <h2>주요 뉴스 <span class="hint muted" id="newsMeta"></span></h2>
-        <div class="body"><div id="newsList"></div></div>
       </section>
     </div>
 
@@ -639,32 +648,33 @@
         </div>
       </section>
       <section>
-        <h2>최근 청산 내역</h2>
-        <div class="body"><div id="ctTrades"></div></div>
+        <h2>최근 청산 내역 <span class="hint muted" id="ctTradesMeta"></span></h2>
+        <!-- 먼지 체결(봉합된 Zeno 버그 잔재)은 ctTradesDust 로 접어서 별도 표시 — 숨김 아님 -->
+        <div class="body"><div id="ctTrades"></div><div id="ctTradesDust" style="margin-top:8px"></div></div>
       </section>
     </div>
 
     <!-- ============== CRYPTO · 종목 관찰 (6 focus thinking) ============== -->
     <div id="cryptoObserve" class="tab">
-      <section>
-        <h2>종목 관찰 · 집중관찰 <span class="hint muted">HTF 베이스(느리게) + 유력 전략 오버레이 · focus 6</span></h2>
-        <div class="body">
-          <div class="page-intro">
-            focus <code id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</code> —
-            ⚠️ <b>이 카드의 데이터 소스(V2 export)는 2026-07-20 cutover 로 폐기됐습니다.</b>
-            HTF 베이스 캐시(<code>data/observe/symbol_base</code>)와 그 로더가 함께 삭제되어
-            복구되지 않으며, 아래 카드는 빈 껍데기입니다. <b>라이브 관측은 다음 섹션
-            "V3 라이브 관측"</b>(observations.sqlite3 직독)을 보십시오. 주문 UI 없음.
-          </div>
-          <div id="coMarketSummary"></div>
-          <div id="ccObservePanel"></div>
-        </div>
-      </section>
-      <!-- V3 라이브 관측(2026-07-21): 위 집중관찰 카드의 V2 소스가 소멸했으므로, 봇이 실제로
-           수집·기록한 파생 플로우(observations.sqlite3)를 직독해 별도 표로 보여준다. -->
+      <!-- V3 라이브 관측(2026-07-21 순서 승격): 봇이 01 observe 에서 실제로 수집·기록한 파생 플로우
+           (observations.sqlite3)가 이 탭의 **1차 소스**다. 아래 V2 집중관찰 카드는 생산자 purge 로
+           빈 껍데기라 접어서 하단에 둔다(삭제하지 않음 — 재구축 시 재사용). -->
       <section>
         <h2>V3 라이브 관측 <span class="hint muted" id="v3ObsMeta"></span></h2>
         <div class="body"><div id="v3ObsTable"></div></div>
+      </section>
+      <section>
+        <h2>종목 관찰 · 집중관찰 <span class="hint muted">V2 export 폐기(2026-07-20) — 재구축 미정</span></h2>
+        <div class="body">
+          <!-- ⚠️ 재구축에 필요한 생산자: HTF 베이스 캐시(구 data/observe/symbol_base)와 그 로더,
+               그리고 entry_decision 누적 통계(scenario A/B/C 확률·EQS·MSS). 둘 다 V2 트리와 함께
+               삭제됐다. 소비 계약(필드명)은 observePanelCard()/paintCryptoObserve() 주석 참조. -->
+          <details class="plan-fold">
+            <summary>V2 집중관찰 카드 shell 펼치기 (빈 상태 · focus <span id="focusSymList">BTC · ETH · SOL · XRP · BNB · DOGE</span>)</summary>
+            <div id="coMarketSummary"></div>
+            <div id="ccObservePanel"></div>
+          </details>
+        </div>
       </section>
       <section>
         <h2>진입 위치 차트 <span class="hint muted" id="ecMeta"></span>
@@ -1405,20 +1415,45 @@
       });
     }
     function paintHeaderMeta(c) {
-      const sys = c.system || {};
-      const gen = c.generated_at_utc || sys.updated_at_utc;
+      // ── 헤더 pill 전체 = V3 durable store 직독(2026-07-21 재배선) ──────────────────────
+      // 사고: cryptoPill 이 죽은 V2 export 의 system.loop_running(항상 false)을 읽어, 봇이 가동
+      // 중(runtime.lock PID alive)인데도 헤더가 "crypto 정지"(적색)로 표시됐다. exportPill 도
+      // 소멸한 V2 export 의 생성시각을 재던 것이라 항상 unknown 이었다. 둘 다 V3 진실로 옮긴다:
+      //   cryptoPill ← liveness.process(runtime.lock PID 존재 probe) + 오늘 산출량
+      //   exportPill ← V3 store 최신 활동(관측 레인 last)  ※ "export" 라벨은 store 로 교체
+      const lv = (latestV3Status && latestV3Status.liveness) || null;
+      const cp = $("cryptoPill");
+      if (cp) {
+        const p = (lv && lv.process) || null;
+        const na = (c.alerts || []).filter(a => a.severity !== "info").length;
+        if (!lv) {
+          cp.className = "pill stale"; cp.textContent = "crypto 미확인";
+          cp.title = "/api/crypto/v3_status 미응답 — 봇 가동 여부 미확인(정지라는 뜻이 아닙니다).";
+        } else if (p && p.alive === true) {
+          cp.className = "pill " + (na ? "warn" : "ok");
+          cp.textContent = `crypto 가동${na ? ` · ${na} alert` : ""}`;
+          cp.title = `V3 runtime PID ${p.pid} 살아있음 (runtime.lock · os.kill(pid,0) probe)`;
+        } else if (p && p.alive === false) {
+          cp.className = "pill bad"; cp.textContent = "crypto 정지";
+          cp.title = `runtime.lock PID ${p.pid} 프로세스 없음 — V3 runtime 종료 상태`;
+        } else {
+          cp.className = "pill stale"; cp.textContent = "crypto 미확인";
+          cp.title = (p && p.error) || "runtime.lock 판독 불가 — 가동 여부 미확인";
+        }
+      }
       const exp = $("exportPill");
       if (exp) {
-        if (!gen) {
-          exp.className = "pill stale"; exp.textContent = "export unknown";
+        const sigs = (lv && lv.signals) || [];
+        const ages = sigs.map(s => s.age_min).filter(v => typeof v === "number");
+        const freshest = ages.length ? Math.min(...ages) : null;
+        if (freshest == null) {
+          exp.className = "pill stale"; exp.textContent = "store 미확인";
+          exp.title = "V3 durable store 의 마지막 활동 시각을 읽지 못했습니다.";
         } else {
-          const ageMin = (Date.now() - new Date(gen).getTime()) / 60000;
-          const stale = !Number.isFinite(ageMin) || ageMin > 15;
+          const stale = freshest > 15;
           exp.className = "pill " + (stale ? "stale" : "fresh");
-          const ageTxt = !Number.isFinite(ageMin) ? "?" :
-            (ageMin < 1 ? Math.round(ageMin*60)+"s" : ageMin < 60 ? Math.round(ageMin)+"m" : (ageMin/60).toFixed(1)+"h");
-          exp.textContent = `export ${ageTxt}${stale?" · STALE":""}`;
-          exp.title = String(gen);
+          exp.textContent = `store ${_ageTxt(freshest)}${stale ? " · STALE" : ""}`;
+          exp.title = sigs.map(s => `${s.label}(${s.lane}): ${_ageTxt(s.age_min)}`).join("\n");
         }
       }
       // ── killPill = V3 authority 직독이 1차 소스(2026-07-21 사고 수정) ──────────────────
@@ -1601,6 +1636,36 @@
       const box = $("cmdCells"); if (!box) return;
       const s = c.session || {}, g = c.guards_state || {}, db = c.daily_bias || {};
       const cells = [];
+      // ── V3 직독 셀(2026-07-21 재배선) — 아래 V2 셀들은 생산자 purge 로 전부 "—" 였다.
+      // 레짐은 봇이 셀 키(cell_key.regime)에 직접 기록한 O5 판정 원문이다. 이것이 V3 에 존재하는
+      // 유일한 durable "국면" 흔적 — 별도 daily_bias 산출기는 V3 에 없다(있다고 지어내지 않는다).
+      {
+        const gt = (latestV3Status && latestV3Status.gate_telemetry) || null;
+        const reg = (gt && gt.by_regime && gt.by_regime[0]) || null;
+        if (reg) {
+          const others = (gt.by_regime || []).slice(1)
+            .map(r => `${r.regime} ${fmt(r.count)}`).join(" · ");
+          cells.push(`<div class="cmc"><div class="label">봇 판정 레짐</div>`
+            + `<div class="v" style="color:var(--cyan)">${esc(String(reg.regime ?? "—"))}</div>`
+            + `<div class="sub" title="${esc(others)}">최근 판정 ${fmt(reg.count)}건 · binding_telemetry</div></div>`);
+        }
+        if (gt && gt.available && gt.total) {
+          const dec = {}; for (const d of (gt.by_decision || [])) dec[d.decision] = d.count;
+          const ap = dec.approve || 0, dn = dec.deny || 0;
+          cells.push(`<div class="cmc"><div class="label">진입 게이트</div>`
+            + `<div class="v">${fmt(ap)} <span class="muted" style="font-size:11px">승인</span> / `
+            + `<span class="neg">${fmt(dn)}</span> <span class="muted" style="font-size:11px">거절</span></div>`
+            + `<div class="sub">누적 06 risk 판정</div></div>`);
+        }
+        const sc = (latestV3Status && latestV3Status.scenarios) || null;
+        if (sc && sc.available) {
+          const waiting = (sc.by_state || []).find(b => b.state === "waiting");
+          const fired = (sc.by_state || []).find(b => b.state === "intent_emitted");
+          cells.push(`<div class="cmc"><div class="label">시나리오 큐</div>`
+            + `<div class="v">${fmt(sc.total)}</div>`
+            + `<div class="sub">대기 ${fmt(waiting ? waiting.count : 0)} · 발화 ${fmt(fired ? fired.count : 0)} leg</div></div>`);
+        }
+      }
       // 오늘의 방향성(일일 바이어스)
       if (db.verdict) {
         const vmap = { LONG_FAVORED: "good", SHORT_FAVORED: "bad", STAND_DOWN: "bad", NEUTRAL: "warn" };
@@ -1611,10 +1676,9 @@
         cells.push(`<div class="cmc"><div class="label">오늘의 방향성</div>`
           + `<div class="v"><span class="perm ${vc}" title="${esc(tip)}">${esc(vlabel)}</span></div>`
           + `<div class="sub">신뢰 ${esc(db.confidence || "—")}${sc ? " · 점수 " + sc : ""}</div></div>`);
-      } else if (db.blank_reason || db.error) {
-        cells.push(`<div class="cmc"><div class="label">오늘의 방향성</div><div class="v muted">—</div>`
-          + `<div class="sub">${esc(db.error || db.blank_reason)}</div></div>`);
       }
+      // (구 V2 daily_bias blank 셀 제거 — 생산자가 purge 되어 항상 "—" 였다. 국면 표시는 위
+      //  "봇 판정 레짐"(V3 binding_telemetry 원문)이 대신한다. 빈 셀로 화면을 채우지 않는다.)
       // 세션 · 진입허가
       const perm = s.entry_permission;
       if (perm) {
@@ -1622,10 +1686,9 @@
         cells.push(`<div class="cmc"><div class="label">세션 · 진입허가</div>`
           + `<div class="v"><span class="perm ${pc}">${esc(perm)}</span></div>`
           + `<div class="sub" title="${esc(s.reason || "")}">${esc(s.session || "")} · liq ${s.liquidity_score ?? "—"}</div></div>`);
-      } else {
-        cells.push(`<div class="cmc"><div class="label">세션</div><div class="v muted">—</div>`
-          + `<div class="sub">${esc(s.blank_reason || s.error || "n/a")}</div></div>`);
       }
+      // (구 V2 세션 스케줄 blank 셀 제거 — 세션 게이트 산출기는 V2 와 함께 purge 됐다.
+      //  V3 에 대응 산출물이 없으므로 빈 셀 대신 아무것도 그리지 않는다 = 정직한 부재.)
       // 이벤트 창(FOMC/CPI)
       if (s.has_fomc_today || s.has_econ_release) {
         const ev = [s.has_fomc_today ? "FOMC" : null, s.has_econ_release ? "CPI/NFP" : null].filter(Boolean).join(" · ");
@@ -1898,31 +1961,45 @@
         }).join("") : `<div class="empty muted">최근 수집된 소셜 이벤트 없음(키 미설정 시 skip)</div>`;
       }
     }
-    // 최근 진입 사이징 근거(fire-time trace — 봇이 실제 계산한 rr·p̂·Kelly·EV 그대로, 거울 원칙)
+    // 최근 진입 게이트 판정 — V3 binding_telemetry 직독(2026-07-21 재배선).
+    // 구 소스 c.ev(V2 export의 rr·p̂·Kelly·EV trace)는 cutover 로 생산자가 사라져 항상 빈 값이었다.
+    // V3 는 06 risk 가 승인/거절할 때마다 cell_key(전략×레짐×방향×스타일)·decision·reasons 를
+    // 원장에 남긴다 — 그 원문을 그대로 인용한다(재판정·재계산 0).
+    // ⚠️ V3 원장에는 rr/p̂/Kelly/EV 수치가 없다. 없는 열을 만들어 채우지 않고 사유 원문만 보여준다.
     function paintEv(c) {
       const box = $("evList"), meta = $("evMeta");
       if (!box) return;
-      const ev = c.ev || {};
-      const rows = ev.recent || [];
-      if (!rows.length) {
-        box.innerHTML = `<div class="empty muted">${esc(ev.note || "진입 누적 대기")}</div>`;
-        if (meta) meta.textContent = "";
-        return;
+      const gt = (latestV3Status && latestV3Status.gate_telemetry) || null;
+      if (!gt) {
+        box.innerHTML = `<div class="empty muted">V3 상태 응답 없음 — /api/crypto/v3_status 미응답</div>`;
+        if (meta) meta.textContent = ""; return;
       }
-      box.innerHTML = table(rows.slice(0, 10), [
-        { key: "ts", label: "시각", render: (v) => esc(fmtTs(v)) },
-        { key: "symbol", label: "심볼" },
-        { key: "side", label: "방향" },
-        { key: "engine", label: "엔진" },
-        { key: "rr", label: "RR", num: true, render: (v) => v == null ? "—" : num(v, 2) },
-        { key: "p_hat", label: "p̂", num: true, render: (v) => v == null ? "—" : num(v, 3) },
-        { key: "kelly_pct", label: "Kelly", num: true, render: (v) => v == null ? "—" : num(v * 100, 2) + "%" },
-        { key: "size_mult", label: "배수", num: true, render: (v) => v == null ? "—" : "x" + num(v, 2) },
-        { key: "ev", label: "EV(R)", num: true, render: (v) => v == null ? "—" : (v >= 0 ? "+" : "") + num(v, 3) },
+      if (!gt.available || !gt.total) {
+        box.innerHTML = `<div class="empty muted">${esc(gt.reason || "게이트 판정 기록 없음")}</div>`;
+        if (meta) meta.textContent = ""; return;
+      }
+      const dec = {};
+      for (const d of (gt.by_decision || [])) dec[d.decision] = d.count;
+      const ap = dec.approve || 0, dn = dec.deny || 0;
+      const decBadge = v => v === "approve"
+        ? '<span style="color:var(--green);font-weight:600">승인</span>'
+        : `<span style="color:var(--red)">거절</span>`;
+      box.innerHTML = table((gt.recent || []).slice(0, 12), [
+        { key: "ts", label: "시각", render: v => `<span class="muted">${esc(fmtTs(v))}</span>` },
+        { key: "strategy_id", label: "전략", render: v => `<b>${esc(v || "—")}</b>` },
+        { key: "side", label: "방향", render: v => esc(v || "—") },
+        { key: "style", label: "스타일", render: v => esc(v || "—") },
+        { key: "regime", label: "레짐", render: v => `<span style="color:var(--cyan)">${esc(v || "—")}</span>` },
+        { key: "decision", label: "판정", render: v => decBadge(v) },
+        { key: "reasons", label: "사유(원문)", render: v => `<span class="muted">${esc(v || "—")}</span>` },
+        { key: "arming_state", label: "arming", render: v => `<span class="muted">${esc(v || "—")}</span>` },
       ], true);
-      if (meta) meta.textContent =
-        `${ev.n}건 · 평균 EV ${ev.avg_ev == null ? "—" : (ev.avg_ev >= 0 ? "+" : "") + num(ev.avg_ev, 3)}R`
-        + ` · fee 제외 Kelly-basis(표출 fill은 구조상 EV≥0)`;
+      box.insertAdjacentHTML("beforeend",
+        `<div class="subhead" style="margin-top:10px">누적 거절 사유 (binding_telemetry 원문)</div>`
+        + bars(Object.fromEntries((gt.by_reason || []).slice(0, 8).map(r => [r.reasons, r.count])), { danger: true })
+        + `<div class="offline-note">봇이 06 risk 에서 기록한 판정 원문입니다. `
+        + `V3 원장에는 RR·p̂·Kelly·EV 수치 열이 없어 표시하지 않습니다(없는 값을 채우지 않음).</div>`);
+      if (meta) meta.textContent = `누적 ${fmt(gt.total)}건 · 승인 ${fmt(ap)} / 거절 ${fmt(dn)}`;
     }
     // P0 주요 뉴스(헤드라인 UNTRUSTED → 전부 esc, 링크는 tooltip 표시만·자동이동 없음)
     function paintNews(c) {
@@ -1960,6 +2037,7 @@
       const balSub = (bal != null && seed != null)
         ? `V3 shadow · 시드 대비 ${(bal-seed>=0?'+':'')+num(bal-seed,2)}` : "V3 shadow 계정";
       const wr = sumq.win_rate, todayR = sumq.today_realized, totR = sumq.total_realized_net;
+      const wrReal = (sumq.win_rate_real != null) ? sumq.win_rate_real : wr;
       const opens = resolveOpenPositions(c);
       $("ctKpis").innerHTML = [
         kpi("현재 잔고", bal == null ? "—" : num(bal,2)+" USDT", (bal!=null&&seed!=null)?cls(bal-seed):"", balSub),
@@ -1968,9 +2046,18 @@
         kpi("오늘 실현", todayR==null?"—":num(todayR,4)+" USDT", cls(todayR)),
         kpi("누적 실현", totR==null?"—":num(totR,4)+" USDT", cls(totR)),
         kpi("오픈 포지션", String(opens.length), opens.length?"hot":"", "V3 live open"),
-        kpi("총 청산수", fmt(sumq.total_closed), "blue", `승 ${fmt(sumq.win_count)}`),
-        kpi("승률", wr==null?"—":num(wr,1)+"%", (wr!=null&&wr>=50)?"pos":"neg"),
+        // 청산수·승률은 **먼지 제외(real) 기준**을 본값으로, 원본(raw)을 sub 로 병기한다.
+        // 먼지 65건이 섞이면 승률이 1%로 왜곡된다 — 어느 쪽도 감추지 않고 둘 다 보인다.
+        kpi("총 청산수", fmt(sumq.real_closed ?? sumq.total_closed), "blue",
+            `승 ${fmt(sumq.real_win_count ?? sumq.win_count)} · 먼지 제외`
+            + (sumq.dust_closed ? ` (원본 ${fmt(sumq.total_closed)} · 먼지 ${fmt(sumq.dust_closed)})` : "")),
+        kpi("승률", wrReal==null?"—":num(wrReal,1)+"%", (wrReal!=null&&wrReal>=50)?"pos":"neg",
+            sumq.dust_closed ? `먼지 제외 기준 · 원본 ${wr==null?"—":num(wr,1)+"%"}` : ""),
       ].join("");
+      const ctm = $("ctTradesMeta");
+      if (ctm) ctm.textContent = sumq.dust_closed
+        ? `정상 ${fmt(sumq.real_closed)}건 표시 · 먼지 ${fmt(sumq.dust_closed)}건 접힘`
+        : `${fmt(sumq.total_closed ?? 0)}건`;
       renderOpenPositions(opens);
       renderPnlChart(c);
       renderGrowth(c);
@@ -1980,6 +2067,71 @@
       renderPaired(c);
       renderCryptoTrades(Array.isArray(v3.exits) ? v3.exits : []);
     }
+    // ════════ 라이브 시나리오 큐 — V3 scenarios + scenario_legs 직독 ════════
+    // 봇이 지금 들고 있는 도면 원문(진입 밴드 · 손절 경계 · TP · 무효화 규칙 · leg 상태)을 그대로
+    // 인용한다. 좌표 재계산·등급 재판정 없음(봇 사고의 거울). 값이 없으면 "—"(미확인).
+    function v3ScenarioQueue() {
+      const s = (latestV3Status && latestV3Status.scenarios) || null;
+      if (!s) return '<div class="empty">V3 상태 응답 없음 — /api/crypto/v3_status 미응답</div>';
+      if (!s.available) return `<div class="empty">${esc(s.reason || "시나리오 원장 미확인")}</div>`;
+      const rows = s.scenarios || [];
+      if (!rows.length) return `<div class="empty">${esc(s.reason || "대기중 시나리오 없음")}</div>`;
+      const pf = n => n == null ? "—" : String(+(+n).toPrecision(6));
+      const sideKo = x => x === "long" ? '<span style="color:var(--green)">롱</span>'
+        : x === "short" ? '<span style="color:var(--red)">숏</span>' : '<span class="muted">—</span>';
+      const styleKo = x => ({ scalp: "단타", day: "데이", swing: "스윙" })[x] || (x || "—");
+      // leg state 라벨 — 라이브 원장에서 실제 관측된 값(waiting · approaching · intent_emitted)을
+      // 우선 매핑하고, 미지의 state 는 원문 그대로 표시한다(임의 해석 금지).
+      const stateKo = st => ({ waiting: ["대기(트리거 미도달)", 0], approaching: ["존 근접", 1],
+        triggered: ["트리거", 1], intent_emitted: ["진입 의도 발화", 2],
+        invalidated: ["무효화", 0], expired: ["만료", 0] })[st] || [st || "—", 0];
+      const stateBar = st => {
+        const m = stateKo(st), seg = (on, col) =>
+          `<span style="display:inline-block;width:16px;height:5px;border-radius:2px;margin-right:2px;background:${on?col:"var(--line)"}"></span>`;
+        return `${seg(m[1]>=0,"var(--mute2)")}${seg(m[1]>=1,"var(--amber)")}${seg(m[1]>=2,"var(--green)")}`
+          + ` <span class="muted" style="font-size:10px">${esc(m[0])}</span>`;
+      };
+      const ttlKo = x => x == null ? "—"
+        : (x < 0 ? '<span style="color:var(--red)">만료</span>'
+           : (x < 60 ? Math.round(x) + "분" : (x / 60).toFixed(1) + "h"));
+      const stateChips = (s.by_state || [])
+        .map(b => `<span class="rq-badge">${esc(stateKo(b.state)[0])} ${fmt(b.count)}</span>`).join(" ");
+      let html = `<div class="offline-note">scenarios/scenario_legs 직독 · 적재 ${fmt(s.total)}건 `
+        + `· leg 상태 ${stateChips || "—"}</div>`;
+      html += '<table><tr><th>심볼</th><th>방향</th><th>스타일</th><th>전략(도면)</th><th>leg 상태</th>'
+        + '<th class="num">진입 밴드</th><th class="num">손절</th><th class="num">TP1</th><th class="num">TTL</th></tr>';
+      for (const w of rows) {
+        const lg = (w.legs || [])[0] || {};
+        const band = (w.entry_low == null && w.entry_high == null) ? "—"
+          : `${pf(w.entry_low)} ~ ${pf(w.entry_high)}`;
+        const inval = w.invalidation_rule ? ` title="무효화: ${esc(w.invalidation_rule)}"` : "";
+        html += `<tr><td><b>${esc(String(w.symbol || "").replace("USDT", ""))}</b></td>`
+          + `<td>${sideKo(w.side)}</td><td>${esc(styleKo(w.style))}</td>`
+          + `<td style="color:var(--cyan)"${inval}>${esc(w.strategy_id || w.blueprint_id || "—")}</td>`
+          + `<td>${stateBar(lg.state)}</td>`
+          + `<td class="num">${band}</td>`
+          + `<td class="num" style="color:var(--red)"${inval}>${pf(w.stop_price)}</td>`
+          + `<td class="num" style="color:var(--green)">${pf(w.tp1)}</td>`
+          + `<td class="num">${ttlKo(w.ttl_min)}</td></tr>`;
+      }
+      html += "</table>";
+      // 도면 근거(주장·오버레이·트리거 확증)는 접어서 — 표를 가리지 않되 숨기지도 않는다.
+      const details = rows.filter(w => w.thesis_claim || (w.plan_legs || []).length).slice(0, 12).map(w => {
+        const pl = (w.plan_legs || [])[0] || {};
+        const bits = [
+          w.thesis_claim ? `주장: ${w.thesis_claim}` : null,
+          pl.trigger_event ? `트리거: ${pl.trigger_event}` : null,
+          pl.trigger_confirmation ? `확증: ${pl.trigger_confirmation}${pl.trigger_timeframe ? " @" + pl.trigger_timeframe : ""}` : null,
+          w.invalidation_rule ? `무효화: ${w.invalidation_rule}` : null,
+          (w.market_overlays || []).length ? `오버레이: ${(w.market_overlays || []).join(", ")}` : null,
+          w.runner_policy ? `러너: ${w.runner_policy}` : null,
+        ].filter(Boolean).join("\n");
+        return foldBox(bits, `${w.symbol || "—"} · ${w.strategy_id || w.blueprint_id || "도면"} 근거(원문)`);
+      }).join("");
+      return html + (details ? `<div style="margin-top:8px">${details}</div>` : "");
+    }
+    // [보존 · 미사용] V2 export(live_queue) 전용 렌더러. 소비자 필드(waiting/events/early_loss_cut)의
+    // 생산자가 cutover 로 purge 되어 호출하지 않는다. V2 큐 export 가 부활하면 재연결 지점.
     function liveQueueCard(lq) {
       const W = (lq && lq.waiting) || [], EV = (lq && lq.events) || [];
       const pf = n => n==null ? '—' : String(+(+n).toPrecision(5));   // 가격 포맷(로컬 — 타 함수 pf 는 스코프 밖)
@@ -2044,7 +2196,10 @@
       const op = c.observe_panel || {};
       const focus = resolveFocus(c, op);
       if ($("ccObservePanel")) $("ccObservePanel").innerHTML = observePanelCard(op, { focus });
-      if ($("ccLiveQueue")) $("ccLiveQueue").innerHTML = liveQueueCard(c.live_queue || {});
+      // 라이브 시나리오 큐 = V3 scenarios/scenario_legs 직독(2026-07-21 재배선).
+      // 구 소스 c.live_queue 는 V2 export 필드라 cutover 후 영구 빈 객체 → 항상 "대기중 시나리오
+      // 없음"으로 표시됐다(봇은 실제로 수십 건의 도면을 들고 있었다).
+      if ($("ccLiveQueue")) $("ccLiveQueue").innerHTML = v3ScenarioQueue();
       paintFocusContext(c);
       // prefer focus symbols in chart dropdown
       const sel = $("ecSymbol");
@@ -2355,7 +2510,8 @@
           <div class="pos-kv">
             <div><div class="k">체결 평단 → 현재</div><div class="v">${r.entry_price==null?"—":num(r.entry_price,4)} → <b>${r.mark_price==null?"—":num(r.mark_price,4)}</b></div></div>
             <div><div class="k">수량</div><div class="v">${r.qty==null?"—":num(r.qty,4)}</div></div>
-            <div><div class="k">미실현</div><div class="v ${cls(r.unrealized_pnl_usdt)}">${r.unrealized_pnl_usdt==null?"—":((r.unrealized_pnl_usdt>=0?"+":"")+num(r.unrealized_pnl_usdt,4))} USDT</div></div>
+            <div><div class="k">미실현 <span class="muted" style="font-size:9px">${r.mark_source?"관측 마크 기준":""}</span></div>
+              <div class="v ${cls(r.unrealized_pnl_usdt)}" title="${esc(r.unrealized_basis||"")}">${r.unrealized_pnl_usdt==null?"—":((r.unrealized_pnl_usdt>=0?"+":"")+num(r.unrealized_pnl_usdt,4))} USDT</div></div>
             <div><div class="k">보유</div><div class="v">${r.hold_min==null?"—":(holdBadge?holdBadge(r.hold_min):esc(r.hold_min))}</div></div>
             <div><div class="k">live SL</div><div class="v neg">${r.stop_loss==null?"—":num(r.stop_loss,4)}</div></div>
             <div><div class="k">live TP1 / TP2</div><div class="v pos">${r.take_profit_1==null?"—":num(r.take_profit_1,4)} / ${r.take_profit_2==null?"—":num(r.take_profit_2,4)}</div></div>
@@ -2371,10 +2527,43 @@
           </div>` : `<div class="pos-manage muted">관리 would 로그 대기 · lifecycle SEED→PROOF→TREND_ALIVE→EXHAUSTION</div>`}
         </div>`;
       }).join("");
-      $("ctOpenPos").innerHTML = `<div class="pos-grid">${cards}</div>`;
+      // 계산 근거를 화면에 명시(도리: 순수 산술 사실 + "표시 합성" 라벨). 봇의 판정이 아니다.
+      const anyMark = rows.some(r => r.mark_source);
+      const markAge = rows.map(r => r.mark_age_min).filter(v => typeof v === "number");
+      $("ctOpenPos").innerHTML = `<div class="pos-grid">${cards}</div>`
+        + (anyMark
+          ? `<div class="offline-note">미실현·ROE = <b>표시 합성</b>(봇 판정 아님) — `
+            + `봇이 01 observe 에서 기록한 관측 마크가(flow_observations`
+            + `${markAge.length ? ` · ${_ageTxt(Math.min(...markAge))}` : ""})로 계산: `
+            + `(마크−평단)×수량, ROE=미실현÷증거금(평단×수량÷레버리지). 수수료·펀딩 미반영.</div>`
+          : `<div class="offline-note">미실현·ROE 미산출 — 관측 마크가(flow_observations) 없음. 추정치를 채우지 않습니다.</div>`);
     }
+    // 청산 내역 — 먼지(dust) 체결은 **숨기지 않고 접어서** 별도 그룹으로 낸다.
+    // 임계 SSOT = 봇 상수 DUST_RESIDUAL_FRACTION(1e-4, manage/intent.py:74): 체결 수량이 포지션
+    // 개시 수량의 1e-4 미만 = 거래소가 낼 수도 없는 step-size 급. 2026-07-20 Zeno 사고의 잔재 행이
+    // 여기 걸린다(원인은 봉합됨, 과거 행은 원장에 남음). 정상 매매를 가리지 않되 사실은 보존한다.
     function renderCryptoTrades(trades) {
-      $("ctTrades").innerHTML = table(trades, [
+      const all = Array.isArray(trades) ? trades : [];
+      const real = all.filter(t => !t.is_dust);
+      const dust = all.filter(t => t.is_dust);
+      const dm = ((latestV3Account || {}).dust_meta) || {};
+      _renderTradeTable($("ctTrades"), real);
+      const box = $("ctTradesDust");
+      if (!box) return;
+      if (!dust.length) { box.innerHTML = ""; return; }
+      const inner = document.createElement("div");
+      _renderTradeTable(inner, dust);
+      box.innerHTML =
+        `<details class="plan-fold"><summary>🧹 먼지 체결 ${fmt(dust.length)}건 접힘 — `
+        + `봉합된 버그(2026-07-20 Zeno) 잔재 · 클릭해 펼치기</summary>`
+        + `<div class="offline-note">${esc(dm.rule || "체결 수량 < 개시 수량 × 1e-4")} · `
+        + `임계 출처 = ${esc(dm.source || "auto_trade.manage.intent.DUST_RESIDUAL_FRACTION")}<br>`
+        + `${esc(dm.note || "")}</div>`
+        + inner.innerHTML + `</details>`;
+    }
+    function _renderTradeTable(el, trades) {
+      if (!el) return;
+      el.innerHTML = table(trades, [
         { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
         { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
         { key:"direction", label:"방향", render:v=>dirBadge(v) },
@@ -2718,13 +2907,12 @@
         // 오표시된다(2026-07-21 사고). 실제 kill 판정은 latestV3Status 가 담당.
         crypto = { system:{loop_running:false,trading_mode:"?",kill_switch_active:null}, status:{}, diagnostics:{},
           alerts:[{severity:"warning",code:"fetch_error",message:"/api/crypto \uc751\ub2f5 \uc5c6\uc74c"}], review_queue:[], analysis:{} };
-        $("cryptoPill").className = "pill bad"; $("cryptoPill").textContent = "crypto fetch err";
       } else {
-        const cs = crypto.system || {}, na = (crypto.alerts||[]).filter(a => a.severity !== "info").length;
-        $("cryptoPill").className = "pill " + (cs.loop_running ? (na?"warn":"ok") : "bad");
-        $("cryptoPill").textContent = `crypto ${cs.loop_running?"\uac00\ub3d9":"\uc815\uc9c0"}${na?` \u00b7 ${na} alert`:""}`;
+        const na = (crypto.alerts||[]).filter(a => a.severity !== "info").length;
         const tag = $("coreTag"); if (na) { tag.style.display="inline-block"; tag.textContent=na; } else tag.style.display="none";
       }
+      // cryptoPill \uc740 \uc5ec\uae30\uc11c \uce60\ud558\uc9c0 \uc54a\ub294\ub2e4 \u2014 \ubd07 \uac00\ub3d9 \uc5ec\ubd80\uc758 \uc9c4\uc2e4\uc740 V3 liveness \uc774\uace0, \uadf8 fetch \ub294
+      // \uc544\ub798\uc5d0\uc11c \uc77c\uc5b4\ub09c\ub2e4. paintHeaderMeta(paintCryptoTrade \uc548)\uac00 V3 \uac12\uc73c\ub85c \uce60\ud55c\ub2e4.
       latestCrypto = crypto;
       // V3 매매현황 직독(별 endpoint · 독립 fail-soft) — 핵심 패널 paint 전에 최신화(포지션/청산/PnL/KPI 소스).
       try { latestV3Account = await getJSON("/api/crypto/v3_account?limit=50"); }
