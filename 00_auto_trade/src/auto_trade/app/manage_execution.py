@@ -341,14 +341,41 @@ _DEFAULT_EXIT_FLATTEN_PREFIXES = frozenset({MANUAL_KILL_REASON_PREFIX})
 _DEFAULT_EXIT_OBSERVE_PREFIXES = frozenset({"drawdown:"})
 
 
+def _authority_available_anchor(
+    snapshot: AuthorityVersionSnapshot,
+) -> Optional[datetime]:
+    """The latest durable trip time across the snapshot's ACTIVE kill axes (Slice-10 unified anchor).
+
+    A record/event whose payload carries kill-authority knowledge (reason / epoch / flatten disposition
+    / would-flatten counterfactual) must not be replay-visible before that knowledge became durable. The
+    account-wide ``kill_epoch`` is a SINGLE monotonic counter bumped on EVERY trip of EITHER axis, so it
+    reflects the LATEST trip — the anchor is therefore the MAX ``tripped_at`` over the currently-active
+    axes (manual + metric), never just the one axis that happens to be flattening. ``max(watermark,
+    anchor)`` can then never precede the epoch's own bump instant (closes the "manual t1 + metric t2 →
+    epoch E2 exposed in [t1, t2)" pairing hole). An axis is active iff its reason string is non-empty
+    (``kill_entries`` is their OR). Returns ``None`` when no active axis carries a durable stamp (a legacy
+    pre-Slice-9 row) — the caller falls back to the frame watermark (byte-identical to the prior lane).
+    """
+    candidates = []
+    if snapshot.manual_reason and snapshot.manual_tripped_at is not None:
+        candidates.append(snapshot.manual_tripped_at)
+    if snapshot.kill_reason and snapshot.kill_tripped_at is not None:
+        candidates.append(snapshot.kill_tripped_at)
+    return max(candidates) if candidates else None
+
+
 class KillExitObservation(NamedTuple):
     """A DORMANT exit-eligible kill matched an observe prefix — a would-flatten counterfactual seed.
 
     ``reason`` is the active durable ``kill_reason``; ``kill_epoch`` scopes the dedup (one would-flatten
-    per kill episode per position — a NEW episode advances the epoch and re-records)."""
+    per kill episode per position — a NEW episode advances the epoch and re-records). ``tripped_at`` is
+    the Slice-10 availability anchor (max active-axis durable trip time from the SAME single authority
+    read) so the would-flatten 09 event's ``available_at`` = ``max(watermark, tripped_at)`` — a dormant
+    drawdown counterfactual observed on a STALE frame is never replay-visible before the kill tripped."""
 
     reason: str
     kill_epoch: int
+    tripped_at: Optional[datetime] = None
 
 
 class KillExitFlatten(NamedTuple):
@@ -366,10 +393,12 @@ class KillExitFlatten(NamedTuple):
       * ``manual_origin``— True when the flattening reason is on the operator MANUAL axis
                            (``manual_reason``); False for an operator-allowlisted METRIC-axis reason.
                            Only a manual-origin flatten out-ranks EXCHANGE_DEGRADED (priority carve-out).
-      * ``tripped_at``   — the durable wall-clock at which THAT axis tripped, or None (a legacy
-                           pre-Slice-9 row). The 09 event ``available_at`` = ``max(watermark,
-                           tripped_at)`` so a flatten on a stale frame is never replay-visible before
-                           the kill actually tripped (no-lookahead). None falls back to the watermark.
+      * ``tripped_at``   — the Slice-10 availability ANCHOR = the MAX durable trip time across the
+                           snapshot's ACTIVE axes (manual + metric), NOT just the flattening axis, or
+                           None (a legacy pre-Slice-9 row). The 09 event + the durable record
+                           ``available_at`` = ``max(watermark, tripped_at)`` so neither the flatten NOR
+                           the global ``kill_epoch`` it carries is replay-visible before the kill
+                           actually tripped (no-lookahead). None falls back to the watermark.
     """
 
     reason: str
@@ -486,7 +515,11 @@ class AuthorityKillExitSource:
         # Observe the METRIC axis (drawdown: by default); the manual axis is the flatten channel.
         reason = snapshot.kill_reason
         if any(reason.startswith(prefix) for prefix in self._observe):
-            return KillExitObservation(reason=reason, kill_epoch=snapshot.kill_epoch)
+            return KillExitObservation(
+                reason=reason,
+                kill_epoch=snapshot.kill_epoch,
+                tripped_at=_authority_available_anchor(snapshot),
+            )
         return None
 
     def flatten_epoch(self, symbol: str, now: datetime) -> Optional[int]:
@@ -525,19 +558,25 @@ class AuthorityKillExitSource:
         if not snapshot.kill_entries:
             return None
         # Manual axis FIRST (the operator flatten channel, allowlist default), then the metric axis.
+        # Slice-10: ``tripped_at`` is the UNIFIED availability anchor (max active-axis trip), NOT just
+        # the flattening axis's own trip — the payload carries the GLOBAL ``kill_epoch`` (bumped by the
+        # latest trip of EITHER axis), so anchoring on a single axis's earlier trip would replay-expose
+        # that epoch before it existed. ``manual_origin`` still reflects the flattening axis (the
+        # degraded carve-out predicate); only the availability anchor widens to max-over-active.
+        anchor = _authority_available_anchor(snapshot)
         if self._flatten_active(snapshot.manual_reason):
             return KillExitFlatten(
                 reason=snapshot.manual_reason,
                 kill_epoch=snapshot.kill_epoch,
                 manual_origin=True,
-                tripped_at=snapshot.manual_tripped_at,
+                tripped_at=anchor,
             )
         if self._flatten_active(snapshot.kill_reason):
             return KillExitFlatten(
                 reason=snapshot.kill_reason,
                 kill_epoch=snapshot.kill_epoch,
                 manual_origin=False,
-                tripped_at=snapshot.kill_tripped_at,
+                tripped_at=anchor,
             )
         return None
 
@@ -1012,17 +1051,38 @@ class ManageExecutionPipeline:
         # STALE frame the watermark is BEFORE the wall-clock at which the kill was actually read — so
         # stamping ``available_at`` at the watermark would let a point-in-time replay see this flatten
         # decision BEFORE the kill tripped (a lookahead, violating the ledger no-lookahead contract).
-        # Slice-9: the flatten disposition (``kill_exit``) came from the SAME single authority read that
-        # elected the exit (no ``flatten_epoch`` re-read -> no clear/retrip TOCTOU). Its durable
-        # ``tripped_at`` anchors ``available_at`` = max(watermark, tripped_at) below (tripped_at is
-        # durable+immutable within the episode, so event_id stays crash-retry idempotent), and its
-        # STABLE ``kill_epoch`` is recorded so a reader can align the (still-backdated) watermark clocks
-        # with the authority's real kill episode.
+        # Slice-9/10: the flatten disposition (``kill_exit``) came from the SAME single authority read
+        # that elected the exit (no ``flatten_epoch`` re-read -> no clear/retrip TOCTOU). Its durable
+        # ``tripped_at`` (the Slice-10 max active-axis anchor) anchors ``available_at`` = max(watermark,
+        # tripped_at) below (durable+immutable within the episode, so the record digest + event_id stay
+        # crash-retry idempotent).
+        #
+        # Slice-10 UNIFIED RULE: the availability correction applies whenever kill-authority knowledge is
+        # in the RECORD payload — an elected KILL_EXIT flatten OR a SUPPRESSED ``KILL_EXIT_REQUIRED``
+        # (``LIQUIDATION_IMMINENT`` P0 out-ranks the P1 kill and demotes it to ``suppressed_situations``,
+        # yet the kill fact still rides the record). The anchor then corrects BOTH the durable RECORD's
+        # and the 09 event's ``available_at``, so the M9-c consumer (which reads the record DIRECTLY,
+        # bypassing the event) can never see the decision before the kill tripped. The event's
+        # ``kill_epoch`` PAYLOAD stays gated to the ELECTED flatten (the event LABELS that decision), so a
+        # suppressed-kill LIQ event is byte-identical to before except for its (now-corrected) availability.
+        watermark = frame.observed_at
+        kill_in_payload = kill_exit is not None and (
+            decision.situation is Situation.KILL_EXIT_REQUIRED
+            or Situation.KILL_EXIT_REQUIRED in decision.suppressed_situations
+        )
         kill_epoch: Optional[int] = None
         kill_tripped_at: Optional[datetime] = None
-        if decision.situation is Situation.KILL_EXIT_REQUIRED and kill_exit is not None:
-            kill_epoch = kill_exit.kill_epoch
+        if kill_in_payload:
             kill_tripped_at = kill_exit.tripped_at
+            if decision.situation is Situation.KILL_EXIT_REQUIRED:
+                kill_epoch = kill_exit.kill_epoch
+        # event_time/observed_at/ingested_at stay at the watermark (the decision observed THIS frame),
+        # and the ``observed <= ingested <= available`` clock order still holds because available_at >=
+        # watermark. On a NON-stale frame (tripped_at <= watermark), a non-kill decision, or a legacy row
+        # (tripped_at None) this is exactly the watermark — byte-identical to the prior lane.
+        available_at = watermark
+        if kill_tripped_at is not None and kill_tripped_at > watermark:
+            available_at = kill_tripped_at
         try:
             record = build_decision_record(
                 decision=decision,
@@ -1032,6 +1092,7 @@ class ManageExecutionPipeline:
                 reason=plan.reason,
                 favorable_r=favorable_r,
                 max_favorable_r=max_favorable_r,
+                available_at=available_at,
             )
         except Exception:  # never let record assembly abort the tick
             logger.warning(
@@ -1041,15 +1102,6 @@ class ManageExecutionPipeline:
                 exc_info=True,
             )
             return
-        watermark = frame.observed_at
-        # A (no-lookahead): anchor the digest event's AVAILABILITY at max(watermark, kill tripped_at)
-        # for a KILL_EXIT flatten. event_time/observed_at/ingested_at stay at the watermark (the
-        # decision observed THIS frame), and the ``observed <= ingested <= available`` clock order still
-        # holds because available_at >= watermark. On a NON-stale frame (tripped_at <= watermark) or a
-        # legacy row (tripped_at None) this is exactly the watermark — byte-identical to the prior lane.
-        available_at = watermark
-        if kill_tripped_at is not None and kill_tripped_at > watermark:
-            available_at = kill_tripped_at
         # The 09 reference event carries only a DIGEST link to this record (the content SSOT).
         # If the record never reaches the journal (pure write failure), appending the digest event
         # would leave a dangling reference to a record that does not exist — so the digest event is
@@ -1501,14 +1553,17 @@ class ManageExecutionPipeline:
         point-in-time snapshot (a new mark) collides on it -> the expected :class:`EventConflict` is
         swallowed (a same-tick crash-retry reproduces the SAME event_id and is an idempotent no-op).
 
-        Clocks are the frame watermark (mirrors :meth:`_record_decision`), NOT wall-clock ``now``. This
-        is LOAD-BEARING for the crash-retry idempotency above — a wall-clock clock would make a retry a
-        distinct event_id (a spurious conflict) — and it keeps the counterfactual on the same
-        point-in-time plane as the decision events (the position state IS the watermark's). The kill
-        authority itself is read at ``now`` (>= watermark, the same read the decision-event lane uses
-        for ``kill_exit_required``): a sub-tick point-in-time replay of the 09 plane must treat the
-        ``kill_exit.would_flatten`` availability at watermark precision — the M9-c consumer is a
-        follow-up slice, so the semantics are documented here rather than forced now (§3-J).
+        The write clocks (event_time / observed_at / ingested_at) are the frame watermark (mirrors
+        :meth:`_record_decision`), NOT wall-clock ``now``. This is LOAD-BEARING for the crash-retry
+        idempotency above — a wall-clock clock would make a retry a distinct event_id (a spurious
+        conflict) — and it keeps the counterfactual on the same point-in-time plane as the decision
+        events (the position state IS the watermark's). Slice-10: the AVAILABILITY, however, is anchored
+        at ``max(watermark, observation.tripped_at)`` (the observation's max active-axis durable trip,
+        from the SAME single authority read that produced the reason/epoch) — the payload carries
+        kill-authority knowledge (reason + epoch), so on a STALE frame the counterfactual must not be
+        replay-visible before the kill actually tripped, exactly like the elected-flatten record/event.
+        On a NON-stale frame or a legacy (None tripped_at) row this is exactly the watermark
+        (byte-identical to the prior lane).
         """
         if self._event_ledger is None or self._kill_exit_source is None:
             return
@@ -1523,6 +1578,12 @@ class ManageExecutionPipeline:
         if observation is None:
             return
         watermark = frame.observed_at
+        # Slice-10: anchor availability at max(watermark, the observation's max active-axis trip). The
+        # write clocks below stay at the watermark (crash-retry idempotency); available_at >= watermark
+        # preserves the observed <= ingested <= available order.
+        available_at = watermark
+        if observation.tripped_at is not None and observation.tripped_at > watermark:
+            available_at = observation.tripped_at
         position_id = frame.position.position_id
         # Finite-symmetry with mark (upstream _mark gate) / favorable_r (_favorable_r gate): a non-finite
         # open quantity would make build_event's allow_nan=False raise into the swallow below (a silent
@@ -1551,7 +1612,7 @@ class ManageExecutionPipeline:
                 event_time=watermark,
                 observed_at=watermark,
                 ingested_at=watermark,
-                available_at=watermark,
+                available_at=available_at,
                 schema_version=1,
                 position_id=position_id,
                 frame_id=frame.frame_id,

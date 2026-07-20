@@ -116,6 +116,7 @@ class SqliteDecisionJournal:
                     decision_id TEXT PRIMARY KEY,
                     position_id TEXT NOT NULL,
                     observed_at TEXT NOT NULL,
+                    available_at TEXT,
                     payload_digest TEXT NOT NULL,
                     record_json TEXT NOT NULL,
                     seq INTEGER
@@ -125,6 +126,56 @@ class SqliteDecisionJournal:
                 );
                 """
             )
+            self._migrate_available_at(connection)
+
+    @staticmethod
+    def _migrate_available_at(connection: sqlite3.Connection) -> None:
+        """Idempotent Slice-10 migration: add the ``available_at`` column + rewrite legacy rows.
+
+        A pre-Slice-10 db has no ``available_at`` column AND its stored ``record_json`` predates the
+        record's ``available_at`` field, so its ``payload_digest`` was computed over the OLD payload.
+        Teaching the codec the new field would make every legacy row fail the read-time digest
+        cross-check (:class:`DecisionJournalCorruption`). So each legacy row is rewritten ONCE at
+        construction: re-serialized with ``available_at = observed_at`` (the conservative no-lookahead
+        backfill the deserializer applies) and its digest recomputed, so the round-trip stays
+        byte-stable and the integrity guard passes. The ``available_at IS NULL`` guard makes it a no-op
+        on a clean / already-migrated db (idempotent); the whole rewrite is one BEGIN IMMEDIATE
+        transaction so a crash mid-migration re-runs it wholesale rather than stranding half the rows.
+        """
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(manage_decisions)"
+            ).fetchall()
+        }
+        if "available_at" not in columns:
+            connection.execute(
+                "ALTER TABLE manage_decisions ADD COLUMN available_at TEXT"
+            )
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            legacy = connection.execute(
+                "SELECT decision_id, record_json FROM manage_decisions "
+                "WHERE available_at IS NULL"
+            ).fetchall()
+            for row in legacy:
+                # Tolerant deserialize backfills available_at = observed_at for a legacy payload.
+                record = deserialize_decision_record(row["record_json"])
+                connection.execute(
+                    "UPDATE manage_decisions "
+                    "SET record_json = ?, payload_digest = ?, available_at = ? "
+                    "WHERE decision_id = ?",
+                    (
+                        serialize_decision_record(record),
+                        decision_record_digest(record),
+                        record.available_at.isoformat(),
+                        row["decision_id"],
+                    ),
+                )
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
 
     def record(self, record: ManageDecisionRecord) -> bool:
         """Append one decision record (append-only, idempotent on ``decision_id``).
@@ -161,13 +212,15 @@ class SqliteDecisionJournal:
             connection.execute(
                 """
                 INSERT INTO manage_decisions (
-                    decision_id, position_id, observed_at, payload_digest, record_json, seq
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    decision_id, position_id, observed_at, available_at,
+                    payload_digest, record_json, seq
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.decision_id,
                     record.position_id,
                     record.observed_at.isoformat(),
+                    record.available_at.isoformat(),
                     digest,
                     encoded,
                     seq,

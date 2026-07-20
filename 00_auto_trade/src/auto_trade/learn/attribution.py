@@ -444,7 +444,14 @@ def attribute_position(
     if mism_records or mism_fills:
         raise ValueError("attribute_position received rows for a different position_id")
 
-    ordered_records = sorted(records, key=lambda r: (r.observed_at, r.decision_id))
+    # Slice-10: order by AVAILABILITY (no-lookahead), not the raw watermark. A KILL_EXIT flatten (or a
+    # suppressed KILL_EXIT_REQUIRED) fired on a STALE frame backdates ``observed_at`` to the watermark,
+    # but its ``available_at`` = max(watermark, kill tripped_at) is when the kill knowledge was durable;
+    # sorting on it keeps the terminal-decision / elected-order attribution point-in-time honest. For a
+    # non-kill decision ``available_at == observed_at``, so the key is byte-identical to the prior order.
+    ordered_records = sorted(
+        records, key=lambda r: (r.available_at, r.observed_at, r.decision_id)
+    )
     entries = tuple(f for f in fills if f.action in _ENTRY_ACTIONS)
     exits = tuple(f for f in fills if f.action in _EXIT_ACTIONS)
 

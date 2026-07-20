@@ -1775,7 +1775,10 @@ def test_drawdown_kill_records_would_flatten_and_stays_dormant(tmp_path) -> None
     # NOT flatten (the position is HELD) but a point-in-time would-flatten counterfactual is recorded.
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
-    assembled.authority_store.trip("drawdown:limit")
+    # Slice-10 (S0 no-lookahead): trip the drawdown kill at a DETERMINISTIC instant AFTER the frame
+    # watermark so the would-flatten counterfactual's availability is anchored on the real trip time.
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    assembled.authority_store.trip("drawdown:limit", now=trip_instant)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
 
     report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
@@ -1796,8 +1799,12 @@ def test_drawdown_kill_records_would_flatten_and_stays_dormant(tmp_path) -> None
     assert "favorable_r" in payload  # present (float or None), the counterfactual R at the mark
     assert events[0].position_id is not None
     assert events[0].frame_id is not None
-    # Point-in-time: the event clocks are the frame watermark (no lookahead).
-    assert events[0].available_at == _WATERMARK
+    # Point-in-time: the WRITE clocks are the frame watermark (crash-retry idempotency), but the
+    # availability is anchored at the durable drawdown trip (Slice-10) so a stale-frame counterfactual
+    # is never replay-visible before the kill tripped.
+    assert events[0].observed_at == _WATERMARK
+    assert events[0].available_at == trip_instant
+    assert events[0].available_at > _WATERMARK
 
 
 def test_would_flatten_is_deduped_per_kill_epoch(tmp_path) -> None:
@@ -2163,3 +2170,115 @@ def test_rearm_declines_an_unknown_leg_fail_closed_instead_of_blind_placing(
         "e-unknown-key", position, 62000.0, position.open_quantity, 63000.0, lease2, _WATERMARK
     )
     assert stop_coid not in rearmed
+
+
+# ============================ Slice-10 (codex pass7): kill-authority availability class ============================
+# Unified rule: available_at = max(frame watermark, max active-axis tripped_at) for every
+# record/event whose payload carries kill-authority knowledge (reason/epoch/flatten/counterfactual).
+
+
+def _full_kill_recording_pipeline(assembled, *, mark_freshness_policy=None):
+    """A manage pipeline wired with BOTH the durable decision journal AND the kill-exit axis +
+    the bracket source (needed so LIQUIDATION_IMMINENT can resolve a liquidation guard)."""
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+
+    return ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=mark_freshness_policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        decision_journal=assembled.decision_journal,
+        event_ledger=assembled.event_ledger,
+    )
+
+
+def test_slice10_journal_record_carries_corrected_available_at(tmp_path) -> None:
+    # SURFACE 1: the durable ManageDecisionRecord itself (the M9-c content SSOT that attribution reads
+    # DIRECTLY, bypassing the 09 event) must carry the no-lookahead availability, not just the event.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+    from auto_trade.infra.kill import trip_manual
+
+    policy = _mark_freshness_policy()
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    trip_manual(assembled.authority_store, "operator drill", now=trip_instant)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    stale_now = _WATERMARK + timedelta(seconds=policy.max_transport_age_seconds + 60.0)
+
+    report = _full_kill_recording_pipeline(
+        assembled, mark_freshness_policy=policy
+    ).run_once(stale_now)
+
+    assert report.flattened == 1
+    records = assembled.decision_journal.records()
+    assert len(records) == 1
+    rec = records[0]
+    assert rec.situation == "kill_exit_required"
+    assert rec.observed_at == _WATERMARK  # the record observed the stale frame
+    # The RECORD's availability is anchored at the durable trip instant (no-lookahead), > watermark.
+    assert rec.available_at == trip_instant
+    assert rec.available_at > rec.observed_at
+
+
+def test_slice10_epoch_time_pairing_uses_max_active_axis_trip(tmp_path) -> None:
+    # SURFACE 2: manual axis tripped at t1, then metric axis at t2 (bumping the GLOBAL epoch to E2). A
+    # manual-origin flatten carries epoch E2, so its availability must be >= t2 (the epoch's real bump
+    # time) — pre-fix it was max(watermark, manual_tripped_at=t1) < t2, exposing E2 in [t1, t2).
+    from auto_trade.infra.kill import trip_manual
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    t1 = _WATERMARK + timedelta(seconds=1)
+    t2 = _WATERMARK + timedelta(seconds=5)
+    trip_manual(assembled.authority_store, "operator drill", now=t1)  # manual axis, epoch E1
+    assembled.authority_store.trip("drawdown:limit", now=t2)  # metric axis, epoch bumped E2
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _full_kill_recording_pipeline(assembled).run_once(t2 + timedelta(seconds=1))
+
+    assert report.flattened == 1
+    decision_events = [
+        e for e in assembled.event_ledger.events() if e.event_type == "manage.decision"
+    ]
+    assert len(decision_events) == 1
+    ev = decision_events[0]
+    snap = assembled.authority_store.read()
+    assert ev.payload["situation"] == "kill_exit_required"
+    assert ev.payload["kill_epoch"] == snap.kill_epoch  # the bumped (E2) global epoch
+    assert ev.available_at >= t2  # covers the epoch's real bump time
+    # The record likewise anchors on the max active-axis trip.
+    rec = assembled.decision_journal.records()[0]
+    assert rec.available_at >= t2
+
+
+def test_slice10_suppressed_kill_still_corrects_availability(tmp_path) -> None:
+    # SURFACE 3: LIQUIDATION_IMMINENT (P0 rank 0) wins election and KILL_EXIT_REQUIRED is demoted to
+    # suppressed_situations. The kill knowledge is STILL in the record payload (suppressed set), so the
+    # availability correction must apply even though the ELECTED situation is not the kill flatten.
+    from auto_trade.infra.kill import trip_manual
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    trip_manual(assembled.authority_store, "operator drill", now=trip_instant)
+    # A mark far below any liquidation guard -> LIQUIDATION_IMMINENT fires (P0 rank 0).
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 1.0))
+
+    report = _full_kill_recording_pipeline(assembled).run_once(
+        trip_instant + timedelta(seconds=1)
+    )
+
+    assert report.flattened == 1
+    rec = assembled.decision_journal.records()[0]
+    assert rec.situation == "liquidation_imminent"  # elected P0, not the kill
+    assert "kill_exit_required" in rec.suppressed_situations  # kill knowledge is in the payload
+    # SURFACE 3: availability corrected despite the kill being suppressed (not elected).
+    assert rec.available_at == trip_instant
+    assert rec.available_at > rec.observed_at

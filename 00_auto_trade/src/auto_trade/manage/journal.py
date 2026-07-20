@@ -101,6 +101,15 @@ class ManageDecisionRecord:
     position_id: str
     frame_id: str
     observed_at: datetime
+    # No-lookahead availability (Slice-10): the earliest instant this decision's evidence — INCLUDING
+    # any kill-authority knowledge carried in ``situation`` / ``suppressed_situations`` — was durably
+    # true. For a plain decision this equals ``observed_at`` (the frame watermark); for a decision whose
+    # payload carries kill knowledge (an elected KILL_EXIT flatten OR a suppressed KILL_EXIT_REQUIRED)
+    # it is ``max(watermark, max active-axis kill tripped_at)`` so a point-in-time replay never sees the
+    # decision — via the RECORD, the M9-c content SSOT attribution reads directly — before the kill
+    # actually tripped. Durable + immutable within the kill episode, so a crash-retry reproduces the
+    # SAME value (the digest fold below stays idempotent).
+    available_at: datetime
     position_version: int
     situation: str
     action: str
@@ -133,6 +142,9 @@ class ManageDecisionRecord:
         ):
             object.__setattr__(self, name, _require_text(getattr(self, name), name))
         _require_aware(self.observed_at, "observed_at")
+        _require_aware(self.available_at, "available_at")
+        if self.available_at < self.observed_at:
+            raise ValueError("available_at must be at or after observed_at")
         if not isinstance(self.position_version, int) or isinstance(
             self.position_version, bool
         ):
@@ -240,6 +252,7 @@ def build_decision_record(
     reason: str,
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
+    available_at: Optional[datetime] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
 
@@ -249,6 +262,12 @@ def build_decision_record(
     for this tick's decision); nothing is re-derived, so the record cannot encode future information.
     A directive and an add intent are mutually exclusive by construction upstream (an ADD produces no
     protective directive); if both are somehow present that is a wiring defect — fail closed.
+
+    ``available_at`` is the no-lookahead availability of the payload (Slice-10). ``None`` (the default,
+    for a decision whose payload carries no kill-authority knowledge) falls back to the frame watermark
+    — byte-identical to a plain decision. The caller passes ``max(watermark, kill tripped_at)`` when a
+    kill fact is elected OR suppressed in this decision, so the RECORD (not only the 09 event) is
+    replay-visible no earlier than the kill actually tripped.
     """
     if directive is not None and add_intent is not None:
         raise ValueError(
@@ -260,6 +279,7 @@ def build_decision_record(
         position_id=decision.position_id,
         frame_id=frame.frame_id,
         observed_at=frame.observed_at,
+        available_at=frame.observed_at if available_at is None else available_at,
         position_version=decision.position_version,
         situation=decision.situation.value,
         action=decision.action.value,
@@ -287,6 +307,7 @@ def _record_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
         "position_id": record.position_id,
         "frame_id": record.frame_id,
         "observed_at": record.observed_at.isoformat(),
+        "available_at": record.available_at.isoformat(),
         "position_version": record.position_version,
         "situation": record.situation,
         "action": record.action,
@@ -317,11 +338,21 @@ def serialize_decision_record(record: ManageDecisionRecord) -> str:
 def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
     """Reconstruct a record from :func:`serialize_decision_record` output (round-trip inverse)."""
     payload = json.loads(encoded)
+    observed_at = datetime.fromisoformat(payload["observed_at"])
+    # Legacy tolerance (Slice-10): a pre-Slice-10 record_json has no ``available_at`` — fall back to the
+    # watermark (``observed_at``), the conservative no-lookahead value. The durable store's construction
+    # migration rewrites such rows in place (record_json + payload_digest) so this fallback is only ever
+    # exercised transiently before that runs.
+    available_raw = payload.get("available_at")
+    available_at = (
+        observed_at if available_raw is None else datetime.fromisoformat(available_raw)
+    )
     return ManageDecisionRecord(
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],
-        observed_at=datetime.fromisoformat(payload["observed_at"]),
+        observed_at=observed_at,
+        available_at=available_at,
         position_version=payload["position_version"],
         situation=payload["situation"],
         action=payload["action"],

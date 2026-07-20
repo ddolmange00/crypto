@@ -100,12 +100,14 @@ def _record(
     reason: str = "accepted",
     suppressed: tuple[str, ...] = (),
     position_id: str = POSITION_ID,
+    available_at: datetime | None = None,
 ) -> ManageDecisionRecord:
     return ManageDecisionRecord(
         decision_id=decision_id,
         position_id=position_id,
         frame_id=f"manage:{decision_id}:{position_id}",
         observed_at=observed_at,
+        available_at=observed_at if available_at is None else available_at,
         position_version=1,
         situation=situation,
         action=action,
