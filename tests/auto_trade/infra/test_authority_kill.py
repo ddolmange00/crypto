@@ -848,3 +848,94 @@ def test_legacy_backfill_leaves_a_cleared_authority_unstamped(tmp_path) -> None:
 
     assert reopened.read().kill_entries is False
     assert reopened.read().epoch_bumped_at is None
+
+
+# ── Operational metric-kill release (대표님 2026-07-21: the reducer latch escape) ──────────────
+
+
+def test_legacy_reducer_reason_is_migrated_onto_a_releasable_namespace(tmp_path):
+    """A store latched under the pre-namespace reason becomes releasable on next construction.
+
+    This is the LIVE-recovery path: the running V3 store carries the un-namespaced
+    ``reducer_unavailable``, which no release primitive can match (``clear_if_reason`` requires a
+    ``<namespace>:`` prefix). Construction rewrites it WITHOUT clearing the kill.
+    """
+    path = tmp_path / "authority.sqlite3"
+    store = _ready_store(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE authority_versions SET kill_entries = 1, kill_reason = 'reducer_unavailable'"
+        )
+
+    reopened = AuthorityVersionStore(path)
+    state = reopened.read()
+    # Still killed — the migration repairs addressability, it never opens the gate.
+    assert state.kill_entries is True
+    assert state.kill_reason == kill_module.REDUCER_UNAVAILABLE_REASON
+    # ...and now the release primitive can actually reach it.
+    assert reopened.clear_if_reason(kill_module.REDUCER_KILL_REASON_PREFIX) is True
+    assert reopened.read().kill_entries is False
+
+
+def test_legacy_reducer_migration_is_idempotent_and_leaves_other_reasons_alone(tmp_path):
+    path = tmp_path / "authority.sqlite3"
+    store = _ready_store(path)
+    store.trip_if_clear("drawdown:limit")
+    reopened = AuthorityVersionStore(path)
+    assert reopened.read().kill_reason == "drawdown:limit"
+    # Re-running construction on an already-namespaced reducer reason is a no-op.
+    reopened.clear()
+    reopened.trip_if_clear(kill_module.REDUCER_UNAVAILABLE_REASON)
+    again = AuthorityVersionStore(path)
+    assert again.read().kill_reason == kill_module.REDUCER_UNAVAILABLE_REASON
+
+
+def test_clear_metric_reason_releases_an_operational_axis(tmp_path):
+    store = _ready_store(tmp_path / "authority.sqlite3")
+    store.trip_if_clear(kill_module.REDUCER_UNAVAILABLE_REASON)
+    assert store.read().kill_entries is True
+    assert kill_module.clear_metric_reason(store, "reducer:") is True
+    assert store.read().kill_entries is False
+
+
+def test_clear_metric_reason_normalizes_a_missing_namespace_colon(tmp_path):
+    store = _ready_store(tmp_path / "authority.sqlite3")
+    store.trip_if_clear("worker_critical:scan")
+    assert kill_module.clear_metric_reason(store, "worker_critical") is True
+    assert store.read().kill_entries is False
+
+
+@pytest.mark.parametrize(
+    "prefix", ("daily_loss:", "drawdown:", "entry_rate:", "authority_facts_invalid:", "manual:")
+)
+def test_clear_metric_reason_refuses_non_operational_axes(tmp_path, prefix):
+    """정책3: an operator CLI must never be able to zero a financial breach or the manual axis."""
+    store = _ready_store(tmp_path / "authority.sqlite3")
+    store.trip_if_clear("drawdown:limit")
+    with pytest.raises(ValueError, match="not an operator-clearable"):
+        kill_module.clear_metric_reason(store, prefix)
+    assert store.read().kill_entries is True
+
+
+def test_clear_metric_reason_is_a_no_op_for_a_different_active_axis(tmp_path):
+    store = _ready_store(tmp_path / "authority.sqlite3")
+    store.trip_if_clear("drawdown:limit")
+    assert kill_module.clear_metric_reason(store, "reducer:") is False
+    assert store.read().kill_reason == "drawdown:limit"
+
+
+def test_clear_metric_reason_leaves_the_manual_axis_intact(tmp_path):
+    store = _ready_store(tmp_path / "authority.sqlite3")
+    store.trip_if_clear(kill_module.REDUCER_UNAVAILABLE_REASON)
+    trip_manual(store, "대표님 halt")
+    assert kill_module.clear_metric_reason(store, "reducer:") is True
+    state = store.read()
+    assert state.manual_reason == f"{MANUAL_KILL_REASON_PREFIX}대표님 halt"
+    assert state.kill_entries is True
+
+
+@pytest.mark.parametrize("prefix", ("", "   "))
+def test_clear_metric_reason_rejects_an_empty_prefix(tmp_path, prefix):
+    store = _ready_store(tmp_path / "authority.sqlite3")
+    with pytest.raises(ValueError, match="must be non-empty"):
+        kill_module.clear_metric_reason(store, prefix)

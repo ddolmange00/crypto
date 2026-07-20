@@ -7,7 +7,10 @@ Behaviour is selected by an explicit CLI command, never an env feature toggle (p
   * ``kill-manual``— operator (대표님) manual FULL-EXIT: trip the durable kill under ``manual:<reason>``
                      so the next manage tick flattens EVERY open position (KILL_EXIT_REQUIRED P1).
   * ``kill-clear`` — release an active manual kill (re-enable entries). No-op if the active kill is
-                     not a ``manual:`` reason (a concurrent metric/system kill is never cleared here).
+                     not a ``manual:`` reason. With ``--metric <namespace>`` it instead releases an
+                     OPERATIONAL metric kill (``reducer:`` / ``recovery:`` / ``worker_critical:``) —
+                     the escape hatch for a system-degradation latch. Financial breaches
+                     (``daily_loss:`` / ``drawdown:`` / ``entry_rate:``) are never clearable here.
 
 Only paper-shadow mode is supported (``binance_virtual`` was removed — 구조확정 4). The only
 network I/O is public unauthenticated GETs performed by the REST transport; nothing here places
@@ -23,7 +26,12 @@ from typing import Optional, Sequence
 
 from auto_trade.app.bootstrap import build_runtime, open_authority_store
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.infra.kill import clear_manual, trip_manual
+from auto_trade.infra.kill import (
+    OPERATOR_CLEARABLE_METRIC_PREFIXES,
+    clear_manual,
+    clear_metric_reason,
+    trip_manual,
+)
 
 logger = logging.getLogger("auto_trade.app")
 
@@ -51,6 +59,16 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "--reason",
         default=None,
         help="manual kill note (required for kill-manual); recorded durably as 'manual:<reason>'",
+    )
+    parser.add_argument(
+        "--metric",
+        default=None,
+        help=(
+            "kill-clear only: release an OPERATIONAL metric kill by reason namespace instead of "
+            "the manual axis (allowed: "
+            + ", ".join(sorted(OPERATOR_CLEARABLE_METRIC_PREFIXES))
+            + "). Financial breaches (daily_loss:/drawdown:/entry_rate:) are never clearable here."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -89,13 +107,41 @@ def _kill_manual(data_dir: str, reason: Optional[str]) -> None:
     )
 
 
-def _kill_clear(data_dir: str) -> None:
-    """Release an active manual kill (reason-scoped) — re-enable entries."""
-    if clear_manual(open_authority_store(data_dir)):
+def _kill_clear(data_dir: str, metric: Optional[str]) -> None:
+    """Release an active kill — the manual axis by default, an OPERATIONAL metric axis with --metric.
+
+    The ``--metric`` path is the operator escape hatch for a kill that no automatic release rule
+    owns (the ``reducer:``/``worker_critical:`` latch class). It is namespace-scoped and
+    allowlisted in ``infra.kill.clear_metric_reason``: a financial breach is refused, and the
+    producing tick re-trips the axis on its next pass if the condition still holds, so this cannot
+    durably mask a live failure. Merely OPENING the store here also runs the construction
+    migration, which is what makes a store latched under the pre-namespace ``reducer_unavailable``
+    reason releasable at all.
+    """
+    store = open_authority_store(data_dir)
+    if metric is not None:
+        if clear_metric_reason(store, metric):
+            logger.warning(
+                "METRIC KILL CLEARED namespace=%s — entries re-enabled unless another axis "
+                "(manual, or a re-tripped metric condition) still holds.",
+                metric,
+            )
+        else:
+            logger.warning(
+                "no active metric kill owned by %r to clear (current reason=%r manual=%r).",
+                metric,
+                store.read().kill_reason,
+                store.read().manual_reason,
+            )
+        return
+    if clear_manual(store):
         logger.warning("MANUAL KILL CLEARED — entries re-enabled.")
     else:
         logger.warning(
-            "no active manual kill to clear (the active kill, if any, is not a 'manual:' reason)."
+            "no active manual kill to clear (the active kill, if any, is not a 'manual:' reason). "
+            "Current metric reason=%r — release an operational one with "
+            "'kill-clear --metric <namespace>'.",
+            store.read().kill_reason,
         )
 
 
@@ -106,7 +152,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         _kill_manual(args.data_dir, args.reason)
         return
     if args.command == "kill-clear":
-        _kill_clear(args.data_dir)
+        _kill_clear(args.data_dir, args.metric)
         return
     config = RuntimeConfig(mode=RuntimeMode.SHADOW)
     if args.command == "run":

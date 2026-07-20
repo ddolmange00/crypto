@@ -202,7 +202,7 @@ class ScanPipeline:
 
         async def scan_one(
             symbol: str,
-        ) -> Tuple[str, Optional[Tuple[SymbolScanOutcome, Tuple[str, ...]]]]:
+        ) -> Tuple[str, Optional[Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]]]:
             async with semaphore:
                 # Deadline honored per symbol at its turn (once the semaphore admits it):
                 # if the per-tick budget is already spent, skip this and every later symbol
@@ -217,23 +217,66 @@ class ScanPipeline:
         outcomes = []
         deadline_skipped = []
         disqualifiers: Counter = Counter()
+        materialization_codes: Counter = Counter()
         for symbol, result in results:
             if result is None:
                 deadline_skipped.append(symbol)
                 continue
-            outcome, codes = result
+            outcome, codes, material_codes = result
             outcomes.append(outcome)
             disqualifiers.update(codes)
-        return ScanReport(
+            materialization_codes.update(material_codes)
+        report = ScanReport(
             tick_id=tick.tick_id,
             outcomes=tuple(outcomes),
             top_disqualifiers=tuple(disqualifiers.most_common(_TOP_DISQUALIFIERS)),
             deadline_skipped=tuple(deadline_skipped),
         )
+        self._log_scan_summary(report, materialization_codes)
+        return report
+
+    def _log_scan_summary(self, report: ScanReport, codes: Counter) -> None:
+        """One compressed INFO line per scan tick — the funnel and WHY it narrowed.
+
+        Pure observation: it reads the finished report and mutates nothing, so it cannot change a
+        single scan decision (locked by test). It exists because the funnel was previously opaque
+        from outside the process — "why are there 0 scenarios?" had to be answered by SQLite
+        forensics on the durable stores, since a DEFER/REJECT code never left the materializer.
+        Codes are bounded to the top ``_TOP_DISQUALIFIERS`` so a pathological tick cannot flood the
+        log, and only aggregate counts + code names are emitted (no prices, no credentials, no
+        payloads). Any failure is swallowed — telemetry must never abort a scan tick.
+        """
+        try:
+            per_symbol_health = " ".join(
+                f"{outcome.symbol}={outcome.data_health or outcome.error or 'unknown'}"
+                for outcome in report.outcomes
+            )
+            logger.info(
+                "scan[%s]: symbols=%d health=[%s] opinions(cand=%d abstain=%d) "
+                "materialized=%d deferred=%d rejected=%d stored=%d | "
+                "materialization=%s | abstain=%s | failed_symbols=%d deadline_skipped=%s "
+                "weapon_errors=%d",
+                report.tick_id,
+                report.symbols_scanned,
+                per_symbol_health,
+                report.total_candidates,
+                report.total_abstained,
+                report.total_materialized,
+                report.total_deferred,
+                report.total_rejected,
+                report.total_stored,
+                codes.most_common(_TOP_DISQUALIFIERS),
+                list(report.top_disqualifiers),
+                report.failed_symbols,
+                list(report.deadline_skipped),
+                len(report.weapon_errors),
+            )
+        except Exception:  # telemetry must never abort a scan tick
+            logger.debug("scan summary logging failed", exc_info=True)
 
     async def _scan_symbol(
         self, symbol: str
-    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...]]:
+    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]:
         loop = asyncio.get_running_loop()
         attempt = 1
         while True:
@@ -247,15 +290,20 @@ class ScanPipeline:
                             symbol, f"cooldown_exhausted:http_{cooldown.status_code}"
                         ),
                         (),
+                        Counter(),
                     )
                 await self._sleep(plan.wait_seconds)
                 attempt += 1
             except Exception as exc:  # per-symbol isolation — never abort the tick
-                return self._error_outcome(symbol, f"{type(exc).__name__}: {exc}"), ()
+                return (
+                    self._error_outcome(symbol, f"{type(exc).__name__}: {exc}"),
+                    (),
+                    Counter(),
+                )
 
     def _scan_symbol_sync(
         self, symbol: str
-    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...]]:
+    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]:
         snapshot = build_symbol_frame(
             self._source,
             symbol,
@@ -276,6 +324,11 @@ class ScanPipeline:
         candidates = abstained = materialized = deferred = rejected = stored = 0
         disqualifiers: list = []
         weapon_errors: list = []
+        # Per-symbol tally of every MaterializationResult.code seen this tick, keyed
+        # ``<action>:<code>`` so the scan summary line separates a DEFER (retryable — the setup may
+        # still materialize on a later frame) from a REJECT (structurally impossible for this
+        # opinion). Observation only; nothing downstream reads it.
+        material_codes: Counter = Counter()
         for spec in self._assembly.strategy_registry.active_specs:
             # Per-weapon isolation (fail-closed): one weapon's evaluate/materialize
             # exception must not abort the whole symbol — record it and abstain that
@@ -300,6 +353,7 @@ class ScanPipeline:
                         snapshot,
                         self._assembly.blueprint_registry,
                     )
+                    material_codes[f"{result.action.value}:{result.code}"] += 1
                     if result.action is MaterializationAction.MATERIALIZED:
                         materialized += 1
                         # Persist the candidate on the durable scenario lane (I-3b). A
@@ -317,6 +371,15 @@ class ScanPipeline:
                 weapon_errors.append(
                     (spec.strategy_id, f"{type(exc).__name__}: {exc}")
                 )
+                # The isolation site is the ONLY place this failure is observable — the outcome
+                # counters cannot represent it. Log it here so a silently-abstaining weapon is
+                # diagnosable without attaching a debugger to the live process.
+                logger.warning(
+                    "weapon %s failed on %s (isolated — this weapon abstains this tick)",
+                    spec.strategy_id,
+                    symbol,
+                    exc_info=True,
+                )
 
         outcome = SymbolScanOutcome(
             symbol=symbol,
@@ -331,7 +394,7 @@ class ScanPipeline:
             error=None,
             weapon_errors=tuple(weapon_errors),
         )
-        return outcome, tuple(disqualifiers)
+        return outcome, tuple(disqualifiers), material_codes
 
     def _record_flow_observation(self, snapshot: SymbolSnapshot) -> None:
         """Append this snapshot's flow fields to the durable history (fail-soft, off critical path).

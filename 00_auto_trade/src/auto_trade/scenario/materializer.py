@@ -43,6 +43,31 @@ def _result(action: MaterializationAction, code: str) -> MaterializationResult:
     return MaterializationResult(action=action, code=code)
 
 
+def _unsupported_overlays(blueprint, snapshot: SymbolSnapshot) -> frozenset:
+    """The active market overlays this blueprint has NOT declared it can trade through.
+
+    Overlay handling is a STRATEGY declaration, not a global veto (대표님 2026-07-21). The previous
+    blanket rule — any active overlay DEFERs every strategy — was self-contradictory for the
+    weapons whose entire thesis IS that regime: a funding-dislocation fade stands down exactly when
+    DERIVATIVE_DISLOCATION fires, a volatility-burst scalp stands down exactly when VOL_SHOCK
+    fires. With the two implemented overlays (VOL_SHOCK, DERIVATIVE_DISLOCATION) that made a single
+    hysteretic flag silence the entire 18-weapon arsenal.
+
+    A blueprint opts in per-overlay by declaring the ``allowed_overlays`` ClassVar (the same
+    declaration style as ``declared_trigger_keys`` / ``declared_invalidation_rules``). The default
+    is an EMPTY set, so every blueprint that declares nothing keeps the current conservative
+    behaviour verbatim — this widens nothing on its own and is strictly backward compatible.
+    Read defensively via ``getattr`` so a blueprint written before the ClassVar existed is a plain
+    no-declaration case rather than an AttributeError.
+    """
+    declared = getattr(blueprint, "allowed_overlays", frozenset())
+    if not isinstance(declared, (frozenset, set)):
+        # A malformed declaration must never silently widen the gate: treat it as "declared
+        # nothing" (fail-closed), which reproduces the pre-declaration blanket behaviour.
+        declared = frozenset()
+    return frozenset(snapshot.market_conditions.overlays) - frozenset(declared)
+
+
 def materialize_scenario(
     opinion: StrategyOpinion,
     level_book: LevelBook,
@@ -55,12 +80,30 @@ def materialize_scenario(
         return _result(MaterializationAction.REJECT, "symbol_mismatch")
     if len({opinion.frame_id, level_book.frame_id, snapshot.frame_id}) != 1:
         return _result(MaterializationAction.REJECT, "frame_mismatch")
-    if snapshot.data_health.state is not DataHealthState.HEALTHY:
-        return _result(MaterializationAction.DEFER, "data_degraded")
+    # DATA-QUALITY / ENTRY-SAFETY SPLIT (대표님 2026-07-21). This gate used to DEFER on anything
+    # that was not HEALTHY, which also caught PARTIAL — and PARTIAL means only that an OPTIONAL,
+    # non-required field was missing or stale (observe/health.py assess_fields: ``required_failure``
+    # is what produces UNUSABLE, everything else lands in PARTIAL). Blocking scenario CAPTURE on an
+    # optional field starves the learning ledger for no safety gain.
+    #
+    # UNUSABLE stays fail-closed, and it is the correct boundary because it is strictly stronger
+    # than "a required field failed": observe/builder.py:88-99 FORCES UNUSABLE on any temporal
+    # integrity violation (a field whose event_time is in the future beyond the skew tolerance, or
+    # an uncontracted field with unknown event_time). So no-lookahead is preserved by this gate,
+    # not merely by convention.
+    #
+    # The remaining PIT defenses are per-field and per-strategy, i.e. FINER than this blanket
+    # snapshot flag: observe/quality.py:103 grades a future-dated field non-VALID, and
+    # strategy/requirements.py rejects a weapon whose own declared field is missing / non-VALID /
+    # stale / event_time-less — such a weapon abstains and never reaches materialization at all.
+    # Candles are watermark-truncated unconditionally. Entry safety is enforced independently and
+    # LATER, against the live snapshot at trigger time (entry/watcher.py:129-130 still DEFERs the
+    # entry on any non-HEALTHY snapshot), so a scenario captured on a PARTIAL frame is recorded for
+    # learning but cannot open a position while the data is still degraded.
+    if snapshot.data_health.state is DataHealthState.UNUSABLE:
+        return _result(MaterializationAction.DEFER, "data_unusable")
     if level_book.quality is not LevelBookQuality.VALID:
         return _result(MaterializationAction.DEFER, "level_book_degraded")
-    if snapshot.market_conditions.overlays:
-        return _result(MaterializationAction.DEFER, "market_state_unsupported")
 
     try:
         blueprint = registry.require_exact(opinion.strategy_id, opinion.blueprint_id)
@@ -68,6 +111,8 @@ def materialize_scenario(
         return _result(MaterializationAction.REJECT, "strategy_blueprint_mismatch")
     if opinion.side not in blueprint.supported_sides:
         return _result(MaterializationAction.REJECT, "side_unsupported")
+    if _unsupported_overlays(blueprint, snapshot):
+        return _result(MaterializationAction.DEFER, "market_state_unsupported")
 
     available_kinds = {
         level.kind.value

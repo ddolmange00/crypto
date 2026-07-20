@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from urllib.parse import urlsplit
 
 import pytest
@@ -431,3 +432,67 @@ def test_watch_dial_default_sits_within_registered_bounds() -> None:
 def test_runtime_config_accepts_registered_watch_dial() -> None:
     config = _config(tuning={APP_WATCH_INTERVAL_KEY: 12.0})
     assert config.numeric_tuning[APP_WATCH_INTERVAL_KEY] == 12.0
+
+
+# ── scan-tick observability (대표님 2026-07-21: 왜 시나리오가 0인가를 로그로) ──────────────────
+
+
+def test_scan_summary_logs_one_line_per_tick_with_defer_reason_counts(caplog) -> None:
+    """The funnel + WHY it narrowed must be visible in the log, not only in SQLite.
+
+    Locks: exactly ONE summary line per tick (no per-symbol spam) and the DEFER/REJECT reason
+    codes actually appearing in it — that code never left the materializer before.
+    """
+    pipeline = _pipeline(fake_source(), fake_firing_assembly(side=Side.LONG), _config())
+    tick = TickContext(tick_id="t-log", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    with caplog.at_level("INFO", logger="auto_trade.app.scan"):
+        report = asyncio.run(pipeline.run_scan(tick))
+
+    lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "auto_trade.app.scan" and record.getMessage().startswith("scan[")
+    ]
+    assert len(lines) == 1
+    line = lines[0]
+    assert "t-log" in line
+    assert "deferred=1" in line
+    assert "required_anchor_missing" in line
+    assert "defer:" in line
+    # The counters in the line agree with the report the pipeline actually returned.
+    assert f"materialized={report.total_materialized}" in line
+    assert f"stored={report.total_stored}" in line
+
+
+def test_scan_summary_logging_does_not_change_any_scan_decision() -> None:
+    """Pure observation: the report is byte-identical whether or not the log is emitted."""
+    import logging
+
+    config = _config()
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    with_logging = asyncio.run(
+        _pipeline(fake_source(), fake_materializing_assembly(), config).run_scan(tick)
+    )
+    logging.getLogger("auto_trade.app.scan").disabled = True
+    try:
+        without_logging = asyncio.run(
+            _pipeline(fake_source(), fake_materializing_assembly(), config).run_scan(tick)
+        )
+    finally:
+        logging.getLogger("auto_trade.app.scan").disabled = False
+
+    assert with_logging == without_logging
+
+
+def test_scan_summary_survives_an_unformattable_report(caplog) -> None:
+    """Telemetry must never abort a scan tick (the log call is inside a swallow)."""
+    pipeline = _pipeline(fake_source(), fake_materializing_assembly(), _config())
+
+    class _Exploding:
+        def __getattr__(self, name):
+            raise RuntimeError("boom")
+
+    with caplog.at_level("DEBUG", logger="auto_trade.app.scan"):
+        pipeline._log_scan_summary(_Exploding(), Counter())  # must not raise

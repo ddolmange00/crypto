@@ -27,6 +27,44 @@ _UNINITIALIZED_REASON = "authority_uninitialized"
 # allowlist (``app/manage_execution.py``) all key on ONE string.
 MANUAL_KILL_REASON_PREFIX = "manual:"
 
+# ── Operational (non-financial) METRIC reason namespaces ──────────────────────────────────────
+# 대표님 2026-07-21 판정 ("섀도우에서 보수적으로 갈 필요 없다"): a kill tripped by an OPERATIONAL
+# failure (the durable portfolio read, a recovery escalation, a dead worker) must be RELEASABLE —
+# by the producer that observes the condition resolved, or by the operator CLI. Before this the
+# reducer axis had NO release path at all: ``KillPolicy.release_prefix`` only releases
+# ``daily_loss:``/``entry_rate:``, ``apply_recovery_kill`` only ``recovery:``, and the CLI only the
+# ``manual:`` axis — so a single transient reducer failure latched entries off FOREVER (실측
+# 2026-07-20~21: 19h latch, 4,534/4,535 gate judgments denied on ``kill_entries``).
+#
+# The namespaced form (``reducer:unavailable``) mirrors the existing ``recovery:<state>`` /
+# ``worker_critical:<name>`` convention so the ONE reason-prefix release primitive
+# (:meth:`AuthorityVersionStore.clear_if_reason`, which requires a namespace ending in ``:``)
+# applies uniformly. FINANCIAL axes are deliberately NOT in this set: ``daily_loss:`` /
+# ``drawdown:`` / ``entry_rate:`` / ``authority_facts_invalid:`` keep their existing
+# release rules untouched and are never operator-clearable.
+REDUCER_KILL_REASON_PREFIX = "reducer:"
+REDUCER_UNAVAILABLE_REASON = "reducer:unavailable"
+# Pre-namespace form written by the runtime that shipped before this change. It is un-releasable by
+# construction (no ``:`` namespace), so the one-time construction migration below rewrites it onto
+# the namespaced axis — that is what makes an ALREADY-LATCHED live store recoverable without hand
+# editing SQL. Rewriting the reason is behaviour-preserving: the kill stays tripped, the epoch is
+# untouched, only the reason string becomes releasable.
+_LEGACY_REDUCER_UNAVAILABLE_REASON = "reducer_unavailable"
+
+# Metric namespaces the operator (대표님) may release from the CLI (``kill-clear --metric``).
+# Restricted to the OPERATIONAL axes above: each one denotes a system/plumbing failure whose
+# producer re-trips it on the very next tick if the condition is still breaching (kill tick cadence
+# = 10s), so an operator release can never durably mask a live failure. A financial breach is NOT
+# operator-clearable — it is released only by its own policy rule (a new UTC day, a drained entry
+# window), which is why ``daily_loss:``/``drawdown:``/``entry_rate:`` are absent here.
+OPERATOR_CLEARABLE_METRIC_PREFIXES = frozenset(
+    {
+        REDUCER_KILL_REASON_PREFIX,
+        "recovery:",
+        "worker_critical:",
+    }
+)
+
 
 def _require_trip_now(now: "datetime | None") -> datetime:
     """Normalize the axis trip wall-clock: default to now (UTC), require tz-awareness (Slice-9)."""
@@ -204,6 +242,7 @@ class AuthorityVersionStore:
                 try:
                     self.initialize_schema(connection)
                     self._migrate_manual_reason_axis(connection)
+                    self._migrate_legacy_metric_reasons(connection)
                     self._backfill_tripped_at(connection)
                     connection.execute("COMMIT")
                 except Exception:
@@ -330,6 +369,25 @@ class AuthorityVersionStore:
             f"UPDATE authority_versions "
             f"SET manual_reason = kill_reason, kill_reason = '' "
             f"WHERE kill_reason GLOB '{MANUAL_KILL_REASON_PREFIX}*' AND manual_reason = ''"
+        )
+
+    @staticmethod
+    def _migrate_legacy_metric_reasons(connection: sqlite3.Connection) -> None:
+        """Rewrite un-releasable legacy metric reasons onto their ``<namespace>:`` form.
+
+        One-time, construction-only, idempotent (the equality guard makes it a no-op once
+        rewritten and on a clean db), and crash-safe (it runs inside ``_initialize``'s BEGIN
+        IMMEDIATE). Today it repairs exactly one legacy value: ``reducer_unavailable``, written by
+        the pre-namespace runtime, which no release path could ever match — a live store carrying
+        it stays killed forever. The rewrite is CONSERVATIVE: the kill remains TRIPPED
+        (``kill_entries``/``kill_epoch``/``kill_tripped_at`` untouched), it merely becomes
+        addressable by the ``reducer:`` release primitive, so the next healthy reducer observation
+        (or the operator CLI) can release it. It never clears a kill and never touches the manual
+        axis or any financial reason.
+        """
+        connection.execute(
+            "UPDATE authority_versions SET kill_reason = ? WHERE kill_reason = ?",
+            (REDUCER_UNAVAILABLE_REASON, _LEGACY_REDUCER_UNAVAILABLE_REASON),
         )
 
     def _reject_reserved_manual_reason(self, reason: str) -> str:
@@ -1036,6 +1094,34 @@ def trip_manual(
     return store.set_manual_kill(f"{MANUAL_KILL_REASON_PREFIX}{normalized}", now=now)
 
 
+def clear_metric_reason(store: AuthorityVersionStore, prefix: str) -> bool:
+    """Operator escape hatch: release an OPERATIONAL metric kill by reason namespace.
+
+    Returns True only when an active metric kill owned by ``prefix`` was actually released; False
+    when no such kill is active (or the store is still pre-publish, which
+    :meth:`AuthorityVersionStore.clear_if_reason` refuses fail-closed). The MANUAL axis is never
+    touched, so a manual halt survives this call.
+
+    ``prefix`` is normalized to a ``<namespace>:`` form and must be in
+    :data:`OPERATOR_CLEARABLE_METRIC_PREFIXES` — the operational axes whose producer re-trips on
+    the next tick if the condition still holds. A FINANCIAL breach (``daily_loss:`` /
+    ``drawdown:`` / ``entry_rate:``) is rejected here: those are released only by their own policy
+    rule, and letting an operator zero them would be a 정책3 (kill-switch) bypass.
+    """
+    normalized = prefix.strip()
+    if not normalized:
+        raise ValueError("metric kill prefix must be non-empty")
+    if not normalized.endswith(":"):
+        normalized = f"{normalized}:"
+    if normalized not in OPERATOR_CLEARABLE_METRIC_PREFIXES:
+        allowed = ", ".join(sorted(OPERATOR_CLEARABLE_METRIC_PREFIXES))
+        raise ValueError(
+            f"'{normalized}' is not an operator-clearable metric kill namespace "
+            f"(allowed: {allowed}) — financial breaches release only by their own policy rule"
+        )
+    return store.clear_if_reason(normalized)
+
+
 def clear_manual(store: AuthorityVersionStore) -> bool:
     """Release ONLY the active manual kill axis (never the independent metric axis).
 
@@ -1048,6 +1134,9 @@ def clear_manual(store: AuthorityVersionStore) -> bool:
 
 __all__ = [
     "MANUAL_KILL_REASON_PREFIX",
+    "OPERATOR_CLEARABLE_METRIC_PREFIXES",
+    "REDUCER_KILL_REASON_PREFIX",
+    "REDUCER_UNAVAILABLE_REASON",
     "AuthorityStoreUnavailable",
     "AuthorityVersionSnapshot",
     "AuthorityVersionStore",
@@ -1058,6 +1147,7 @@ __all__ = [
     "apply_recovery_kill",
     "claims_in_window",
     "clear_manual",
+    "clear_metric_reason",
     "run_kill_producers",
     "trip_manual",
 ]

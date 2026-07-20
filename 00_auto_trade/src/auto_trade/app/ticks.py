@@ -65,6 +65,8 @@ from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.health import build_health_snapshot
 from auto_trade.infra.kill import (
+    REDUCER_KILL_REASON_PREFIX,
+    REDUCER_UNAVAILABLE_REASON,
     AuthorityVersionStore,
     KillPolicyTuning,
     run_kill_producers,
@@ -156,6 +158,9 @@ class RuntimeTicks:
         # Kill-tick-only state (kill ticks are reducer-lock serialized -> single-threaded).
         self._consecutive_healthy = 0
         self._health_revision = 0
+        # Edge-trigger memo for the authority-state log line (observation only — see
+        # ``_log_kill_state``). None until the first kill tick observes the authority.
+        self._last_kill_state: Optional[tuple] = None
 
     # -- boot-ready handoff --------------------------------------------------
 
@@ -281,9 +286,28 @@ class RuntimeTicks:
             # fail-closed authority read also blocks entries while the store is unreadable.
             with self._state_lock:
                 self._consecutive_healthy = 0
-            tripped = self._authority.trip_if_clear("reducer_unavailable")
+            tripped = self._authority.trip_if_clear(REDUCER_UNAVAILABLE_REASON)
             self._observe_kill(tripped)
+            self._log_kill_state(tripped, "reducer read failed")
+            logger.warning(
+                "kill tick: portfolio reduction unavailable -> entries killed on '%s'",
+                REDUCER_UNAVAILABLE_REASON,
+                exc_info=True,
+            )
             raise
+
+        # SYMMETRIC RELEASE (the trip above is only half a control loop). The durable portfolio
+        # read just SUCCEEDED, which IS the observation that the ``reducer:unavailable`` condition
+        # is resolved — so release that axis here, at the one site that can witness the resolution.
+        # This is not an unconditional open: ``clear_if_reason`` releases ONLY a kill whose reason
+        # is owned by the ``reducer:`` namespace (a financial/manual/recovery/worker kill is left
+        # exactly as it is), it is a no-op when no reducer kill is active, and it refuses
+        # fail-closed while the store is still pre-publish. Ordered BEFORE
+        # ``run_kill_producers`` deliberately — the same reason the recovery bridge runs before the
+        # metric policy (kill.py ``run_kill_producers`` docstring): a still-breaching financial
+        # condition that was masked while the reducer reason held the metric slot must re-trip in
+        # THIS tick, before any entry claim can observe the cleared flag.
+        self._authority.clear_if_reason(REDUCER_KILL_REASON_PREFIX)
 
         snapshot = reduction.snapshot
         protection_debt = snapshot.protection_debt_quantity
@@ -335,10 +359,43 @@ class RuntimeTicks:
         # Observation-only: alert on a kill trip/clear transition (never gates the kill; the
         # authority mutation above already happened). Fail-soft inside the notifier.
         self._observe_kill(after)
+        self._log_kill_state(after, "kill tick")
 
     def _observe_kill(self, snapshot) -> None:
         if self._notifier is not None:
             self._notifier.observe_kill_state(snapshot)
+
+    def _log_kill_state(self, snapshot, context: str) -> None:
+        """Log the entry-authority state on CHANGE only (observability, never a gate).
+
+        The kill flag is the single most common reason the pipeline produces nothing, and it was
+        previously invisible outside the durable store — a 19h latch had to be diagnosed by DB
+        forensics because the log carried no authority line at all. Edge-triggered on the
+        (flag, metric reason, manual reason, epoch) tuple so a persistent kill costs ONE line, not
+        one per tick. Pure observation: no decision reads this, and any failure here is swallowed
+        so logging can never break the safety-critical kill lane.
+        """
+        try:
+            state = (
+                bool(snapshot.kill_entries),
+                snapshot.kill_reason,
+                snapshot.manual_reason,
+                snapshot.kill_epoch,
+            )
+            with self._state_lock:
+                if state == self._last_kill_state:
+                    return
+                self._last_kill_state = state
+            logger.info(
+                "authority[%s]: kill_entries=%s metric_reason=%r manual_reason=%r epoch=%d",
+                context,
+                state[0],
+                state[1],
+                state[2],
+                state[3],
+            )
+        except Exception:  # observation must never break the kill lane
+            logger.debug("kill-state logging failed", exc_info=True)
 
     # -- scan signal folding -------------------------------------------------
 

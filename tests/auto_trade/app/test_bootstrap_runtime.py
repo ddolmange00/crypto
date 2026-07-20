@@ -29,6 +29,10 @@ from auto_trade.infra.config import (
     RuntimeConfig,
     RuntimeMode,
 )
+from auto_trade.infra.kill import (
+    REDUCER_KILL_REASON_PREFIX,
+    REDUCER_UNAVAILABLE_REASON,
+)
 from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld
 from auto_trade.observe.sources.binance_rest import BOOK_TICKER_PATH, DEPTH_PATH
 from tests.auto_trade.scan_fixtures import (
@@ -207,7 +211,84 @@ def test_kill_tick_trips_fail_closed_when_reduction_unavailable(tmp_path) -> Non
 
     state = authority.read()
     assert state.kill_entries is True
-    assert state.kill_reason.startswith("reducer_unavailable")
+    assert state.kill_reason == REDUCER_UNAVAILABLE_REASON
+    assert state.kill_reason.startswith(REDUCER_KILL_REASON_PREFIX)
+
+
+def test_kill_tick_auto_releases_the_reducer_axis_once_the_reducer_reads_again(tmp_path) -> None:
+    """The reducer latch must self-heal: a healthy reducer tick releases its own axis.
+
+    This is the regression lock for the 19h live latch — before the fix ``reducer_unavailable``
+    matched NO release path (``release_prefix`` handles only daily_loss:/entry_rate:,
+    ``apply_recovery_kill`` only recovery:, the CLI only manual:), so one transient failure of the
+    durable account read killed entries permanently.
+    """
+    config = _config()
+    assembled = _build(tmp_path, config=config)
+    authority = assembled.authority_store
+    authority.publish_versions(
+        portfolio_version=0,
+        bracket_version=config_bracket_version(config),
+        health_version="boot-health-test",
+    )
+    authority.clear()
+    healthy_reducer = assembled.ticks._portfolio_store
+
+    class _RaisingReducer:
+        def current_reduction(self, watermark):
+            raise RuntimeError("shadow account unreadable")
+
+    # 1) transient failure -> reducer axis latched
+    assembled.ticks._portfolio_store = _RaisingReducer()
+    with pytest.raises(RuntimeError):
+        assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
+    assert authority.read().kill_reason == REDUCER_UNAVAILABLE_REASON
+
+    # 2) the failure persists -> the kill must be HELD (no optimistic release)
+    with pytest.raises(RuntimeError):
+        assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
+    held = authority.read()
+    assert held.kill_entries is True
+    assert held.kill_reason == REDUCER_UNAVAILABLE_REASON
+
+    # 3) the reducer reads again -> the axis it owns is released in that same tick
+    assembled.ticks._portfolio_store = healthy_reducer
+    assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
+    released = authority.read()
+    assert released.kill_reason == ""
+    assert released.kill_entries is False
+
+
+def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path) -> None:
+    """The auto-release is namespace-scoped: it must not touch any other kill axis.
+
+    A healthy reducer read says nothing about a daily-loss breach or an operator halt, so the
+    release must be inert for them (정책3 — the kill switch is never widened as a side effect).
+    """
+    config = _config()
+    assembled = _build(tmp_path, config=config)
+    authority = assembled.authority_store
+    authority.publish_versions(
+        portfolio_version=0,
+        bracket_version=config_bracket_version(config),
+        health_version="boot-health-test",
+    )
+
+    # A financial metric kill the reducer knows nothing about.
+    authority.clear()
+    authority.trip_if_clear("drawdown:limit")
+    assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
+    after_metric = authority.read()
+    assert after_metric.kill_reason == "drawdown:limit"
+    assert after_metric.kill_entries is True
+
+    # An operator manual halt on the independent manual axis.
+    authority.clear()
+    authority.set_manual_kill("manual:대표님 halt")
+    assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
+    after_manual = authority.read()
+    assert after_manual.manual_reason == "manual:대표님 halt"
+    assert after_manual.kill_entries is True
 
 
 def test_run_forever_ticks_all_seven_loops_and_keeps_a_public_get_only_wire(tmp_path) -> None:
@@ -276,3 +357,56 @@ def test_scan_once_command_boots_and_scans(tmp_path, monkeypatch) -> None:
     entry.main(["scan-once", "--data-dir", str(tmp_path)])
     assert transport.requests
     assert all(request.method == "GET" for request in transport.requests)
+
+
+# ── operator CLI escape hatch: kill-clear --metric (대표님 2026-07-21) ─────────────────────────
+
+
+def test_kill_clear_metric_releases_an_operational_latch_from_the_cli(tmp_path) -> None:
+    """대표님 must be able to release the reducer latch without editing SQL or restarting."""
+    import auto_trade.app.__main__ as entry
+    from auto_trade.app.bootstrap import open_authority_store
+
+    store = open_authority_store(str(tmp_path))
+    store.publish_versions(
+        portfolio_version=0, bracket_version="brackets-v1", health_version="health-v1"
+    )
+    store.clear()
+    store.trip_if_clear(REDUCER_UNAVAILABLE_REASON)
+    assert store.read().kill_entries is True
+
+    entry.main(["kill-clear", "--data-dir", str(tmp_path), "--metric", "reducer:"])
+    assert open_authority_store(str(tmp_path)).read().kill_entries is False
+
+
+def test_kill_clear_metric_refuses_a_financial_breach_from_the_cli(tmp_path) -> None:
+    """정책3: the CLI must not be able to zero a drawdown/daily-loss kill."""
+    import auto_trade.app.__main__ as entry
+    from auto_trade.app.bootstrap import open_authority_store
+
+    store = open_authority_store(str(tmp_path))
+    store.publish_versions(
+        portfolio_version=0, bracket_version="brackets-v1", health_version="health-v1"
+    )
+    store.clear()
+    store.trip_if_clear("drawdown:limit")
+
+    with pytest.raises(ValueError, match="not an operator-clearable"):
+        entry.main(["kill-clear", "--data-dir", str(tmp_path), "--metric", "drawdown:"])
+    assert open_authority_store(str(tmp_path)).read().kill_entries is True
+
+
+def test_kill_clear_without_metric_still_targets_only_the_manual_axis(tmp_path) -> None:
+    import auto_trade.app.__main__ as entry
+    from auto_trade.app.bootstrap import open_authority_store
+
+    store = open_authority_store(str(tmp_path))
+    store.publish_versions(
+        portfolio_version=0, bracket_version="brackets-v1", health_version="health-v1"
+    )
+    store.clear()
+    store.trip_if_clear(REDUCER_UNAVAILABLE_REASON)
+
+    entry.main(["kill-clear", "--data-dir", str(tmp_path)])
+    # No manual kill was active -> the metric latch is untouched (no accidental widening).
+    assert open_authority_store(str(tmp_path)).read().kill_entries is True

@@ -474,3 +474,26 @@ def test_boundary_quantity_residual_agrees_across_attribution_and_calibration(tm
         _StaticReader(fills), as_of=NOW + timedelta(hours=2)
     )
     assert inserted == 1
+
+
+def test_replay_does_not_flag_a_legacy_record_as_a_round_trip_mismatch():
+    # Slice-11 regression: ``available_at_verified`` is provenance ABOUT the payload and is not
+    # serialized, so if it participated in equality every pre-Slice-10 record would fail the replay's
+    # deserialize(serialize(record)) == record check and report a phantom divergence for the whole
+    # journal. It is declared compare=False precisely so replay stays honest.
+    import json
+
+    from auto_trade.manage.journal import (
+        deserialize_decision_record,
+        serialize_decision_record,
+    )
+
+    payload = json.loads(serialize_decision_record(_record("d1", NOW, situation="hold")))
+    payload.pop("available_at")  # a pre-Slice-10 row never had it
+    legacy = deserialize_decision_record(json.dumps(payload))
+    assert legacy.available_at_verified is False
+
+    result = replay_decision_journal((legacy,))
+
+    assert result.divergences == ()
+    assert result.is_consistent is True

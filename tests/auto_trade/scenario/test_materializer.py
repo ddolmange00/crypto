@@ -270,7 +270,7 @@ def test_sweep_reversal_blueprint_uses_swept_range_edge_and_reclaim_trigger() ->
         (_opinion(disposition=OpinionDisposition.ABSTAIN), _book(), _snapshot(), MaterializationAction.REJECT, "opinion_abstained"),
         (_opinion(), _book(), _snapshot(frame_id="other"), MaterializationAction.REJECT, "frame_mismatch"),
         (_opinion(), _book(LevelBookQuality.DEGRADED), _snapshot(), MaterializationAction.DEFER, "level_book_degraded"),
-        (_opinion(), _book(), _snapshot(health=DataHealthState.DEGRADED), MaterializationAction.DEFER, "data_degraded"),
+        (_opinion(), _book(), _snapshot(health=DataHealthState.UNUSABLE), MaterializationAction.DEFER, "data_unusable"),
         (_opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), MaterializationAction.DEFER, "market_state_unsupported"),
     ),
 )
@@ -369,3 +369,96 @@ def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
 
     assert result.action is MaterializationAction.REJECT
     assert result.code == "opinion_anchor_not_broken"
+
+
+# ── Data-quality / entry-safety split + per-strategy overlay declaration (대표님 2026-07-21) ──
+
+
+@pytest.mark.parametrize("health", (DataHealthState.PARTIAL, DataHealthState.DEGRADED))
+def test_partially_degraded_data_still_materializes_for_the_learning_ledger(health):
+    """Capture is not entry. Only UNUSABLE blocks scenario capture now.
+
+    PARTIAL means an OPTIONAL field was missing/stale (observe/health.py: only a REQUIRED failure
+    yields UNUSABLE), and every temporal-integrity violation is forced to UNUSABLE by
+    observe/builder.py — so admitting PARTIAL cannot admit a lookahead. Entry safety is enforced
+    separately and later against the live snapshot (entry/watcher.py DEFERs 'data_degraded').
+    """
+    result = materialize_scenario(_opinion(), _book(), _snapshot(health=health), _registry())
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+
+
+def test_unusable_data_stays_fail_closed():
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(health=DataHealthState.UNUSABLE), _registry()
+    )
+    assert result.action is MaterializationAction.DEFER
+    assert result.code == "data_unusable"
+    assert result.candidate is None
+
+
+def test_level_book_degraded_still_defers_even_on_healthy_data():
+    """SL/TP coordinates come from the level book — a degraded book would poison the ledger."""
+    result = materialize_scenario(
+        _opinion(), _book(LevelBookQuality.DEGRADED), _snapshot(), _registry()
+    )
+    assert result.action is MaterializationAction.DEFER
+    assert result.code == "level_book_degraded"
+
+
+@pytest.mark.parametrize(
+    "overlay", (MarketOverlay.VOL_SHOCK, MarketOverlay.DERIVATIVE_DISLOCATION)
+)
+def test_undeclared_overlay_still_defers_backward_compatible_default(overlay):
+    """A blueprint that declares nothing keeps the pre-change conservative behaviour verbatim."""
+    assert not hasattr(PullbackSwingBlueprint(), "allowed_overlays")
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(overlays=(overlay,)), _registry()
+    )
+    assert result.action is MaterializationAction.DEFER
+    assert result.code == "market_state_unsupported"
+
+
+def test_declared_overlay_materializes_instead_of_blanket_defer():
+    """A strategy whose thesis IS the overlay regime trades through it once it declares so."""
+
+    class _ShockTolerantPullback(PullbackSwingBlueprint):
+        allowed_overlays = frozenset({MarketOverlay.VOL_SHOCK})
+
+    registry = BlueprintRegistry((_ShockTolerantPullback(),))
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), registry
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+
+
+def test_overlay_declaration_is_per_overlay_not_a_blanket_opt_out():
+    """Declaring one overlay must not admit a different, undeclared one."""
+
+    class _ShockTolerantPullback(PullbackSwingBlueprint):
+        allowed_overlays = frozenset({MarketOverlay.VOL_SHOCK})
+
+    registry = BlueprintRegistry((_ShockTolerantPullback(),))
+    result = materialize_scenario(
+        _opinion(),
+        _book(),
+        _snapshot(overlays=(MarketOverlay.VOL_SHOCK, MarketOverlay.DERIVATIVE_DISLOCATION)),
+        registry,
+    )
+    assert result.action is MaterializationAction.DEFER
+    assert result.code == "market_state_unsupported"
+
+
+def test_malformed_overlay_declaration_fails_closed():
+    """A bad declaration must narrow to the conservative default, never widen the gate."""
+
+    class _BadDeclaration(PullbackSwingBlueprint):
+        allowed_overlays = "vol_shock"  # not a set — must not be honored
+
+    registry = BlueprintRegistry((_BadDeclaration(),))
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), registry
+    )
+    assert result.action is MaterializationAction.DEFER
+    assert result.code == "market_state_unsupported"
