@@ -2461,10 +2461,46 @@ class SqliteEffectStore:
                         (baseline_grid, position_id),
                     ).fetchone()["last_grid"]
                 )
-            quantity = float(position["quantity"])
-            signed_qty = quantity if Side(position["side"]) is Side.LONG else -quantity
+            side = Side(position["side"])
+            # S1: settle each boundary on the exposure the position held AT THAT boundary, reconstructed
+            # from the fills' ``observed_at`` (entry/add increase exposure, reduce decreases it), NOT the
+            # live current quantity. A mid-hold ADD or partial reduce makes the current qty differ from
+            # what was exposed to an EARLIER boundary this catch-up is now settling, so charging the
+            # current qty over/under-bills that boundary. (mark/rate stay the current tick's values — no
+            # per-boundary historical mark/rate store exists; documented simplification.) With no
+            # ADD/reduce the reconstruction equals the current qty (byte-identical to the prior path).
+            fills = connection.execute(
+                "SELECT action, quantity, observed_at FROM shadow_account_fills "
+                "WHERE position_id = ? AND action IN (?, ?, ?)",
+                (
+                    position_id,
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    OrderAction.REDUCE.value,
+                ),
+            ).fetchall()
+            fill_deltas = tuple(
+                (
+                    datetime.fromisoformat(fill["observed_at"]).timestamp(),
+                    (
+                        -float(fill["quantity"])
+                        if fill["action"] == OrderAction.REDUCE.value
+                        else float(fill["quantity"])
+                    ),
+                )
+                for fill in fills
+            )
             accrued = 0.0
             for grid in range(last_settled + 1, grid_now + 1):
+                boundary_ts = grid * _FUNDING_SETTLEMENT_GRID_SECONDS
+                qty_at_boundary = sum(
+                    delta for fill_ts, delta in fill_deltas if fill_ts <= boundary_ts
+                )
+                if qty_at_boundary <= 0.0:
+                    # No demonstrable exposure held into this boundary (no fill journalled at/before it,
+                    # or a degenerate reconstruction) — settle nothing rather than fabricate a charge.
+                    continue
+                signed_qty = qty_at_boundary if side is Side.LONG else -qty_at_boundary
                 amount = -signed_qty * mark * funding_rate
                 if not math.isfinite(amount):
                     continue

@@ -250,3 +250,85 @@ def test_no_open_positions_is_a_clean_no_op(tmp_path) -> None:
     assert report.open_positions == 0
     assert report.closed == 0
     assert report.position_errors == ()
+
+
+def _funding_pnl(effect_store) -> float:
+    import sqlite3
+
+    connection = sqlite3.connect(effect_store._path)
+    try:
+        connection.row_factory = sqlite3.Row
+        return float(
+            connection.execute(
+                "SELECT funding_pnl FROM shadow_account_state WHERE singleton_id = 1"
+            ).fetchone()["funding_pnl"]
+        )
+    finally:
+        connection.close()
+
+
+def _far_future_close_snapshot(symbol, *, open_, high, low, close, mark, funding):
+    """A closing candle 8h+ after the entry (crosses a funding boundary), carrying mark + funding."""
+    from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+
+    far_open = BASE + timedelta(hours=8, minutes=1)
+    candle = CandleBar(
+        open_time=far_open,
+        close_time=far_open + timedelta(minutes=3),
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=12.0,
+    )
+    watermark = far_open + timedelta(minutes=6)
+    meta = FieldMeta(
+        source="exit-test",
+        event_time=watermark,
+        received_time=watermark,
+        received_monotonic=1.0,
+        sequence=1,
+        quality=FieldQuality.VALID,
+    )
+    return SymbolSnapshot(
+        frame_id=f"exit-frame:{symbol}",
+        symbol=symbol,
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={
+            "mark": Observed(value=mark, meta=meta),
+            "funding_rate": Observed(value=funding, meta=meta),
+        },
+        candles={Timeframe.M3: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.RANGE, frozenset(), ("exit-test",), BASE, 1
+        ),
+    )
+
+
+def test_exit_close_catches_up_funding_boundary_before_retiring_position(tmp_path) -> None:
+    # F: the exit worker and the manage worker run on independent loops, so a funding boundary crossed
+    # just before a protective close may not have been accrued by a manage tick yet. Once the close
+    # retires the position row the accrual no-ops forever and that boundary's funding is lost. The exit
+    # close must catch up any boundary <= the close instant FIRST (idempotent). Here a LONG position
+    # is held from BASE across an 8h boundary and then take-profit-closed with a positive funding rate;
+    # the boundary funding (LONG pays a positive rate) must land in the durable equity ledger.
+    assembled, intent, client_order_id, _ep = _open_bracketed_position(tmp_path)
+    assert _funding_pnl(assembled.effect_store) == pytest.approx(0.0)
+
+    snapshot = _far_future_close_snapshot(
+        intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0,
+        mark=64000.0, funding=0.0001,
+    )
+    assembled.snapshot_registry.publish(snapshot)
+    now = snapshot.coherent_watermark
+
+    report = _exit_pipeline(assembled).run_once(now)
+
+    assert report.position_errors == ()
+    assert report.closed == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    # The crossed boundary's funding was settled BEFORE the close retired the position (pre-fix it was
+    # lost -> 0.0). LONG pays a positive funding rate, so the equity ledger moves negative.
+    assert _funding_pnl(assembled.effect_store) < 0.0

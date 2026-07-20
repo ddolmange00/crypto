@@ -68,7 +68,7 @@ def test_engine_kill_denial_originates_from_authority_store(tmp_path) -> None:
     )
     effect_store.prepare(order, approval_decision.reservation)
 
-    store.trip("manual:operator")
+    store.trip("drawdown:operator")  # a METRIC kill (manual: is now reserved for the operator axis)
     killed_state = store.read()
     denied = evaluate_entry_intent(
         _intent(),

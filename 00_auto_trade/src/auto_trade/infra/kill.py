@@ -207,6 +207,25 @@ class AuthorityVersionStore:
             f"WHERE kill_reason LIKE '{MANUAL_KILL_REASON_PREFIX}%' AND manual_reason = ''"
         )
 
+    def _reject_reserved_manual_reason(self, reason: str) -> str:
+        """Normalize a METRIC-axis reason and REJECT the reserved ``manual:`` prefix (#1/#6 guard).
+
+        The ``manual:`` prefix is the OPERATOR MANUAL axis (``set_manual_kill`` / ``trip_manual``); the
+        one-time construction migration relocates any ``manual:`` reason found in the metric slot onto
+        that axis. If a metric producer were ever allowed to trip with a ``manual:`` reason, the next
+        construction would silently re-classify that genuine metric kill onto the manual axis (an
+        operator ``clear_manual`` could then release it). Rejecting it here keeps the migration facing
+        only genuine legacy rows and keeps the two axes disjoint at the source.
+        """
+        normalized = self._text(reason, "reason")
+        if normalized.startswith(MANUAL_KILL_REASON_PREFIX):
+            raise ValueError(
+                f"metric trip reason must not use the reserved "
+                f"'{MANUAL_KILL_REASON_PREFIX}' prefix (that is the operator manual kill axis — "
+                "use set_manual_kill/trip_manual)"
+            )
+        return normalized
+
     def initialize(
         self,
         *,
@@ -314,7 +333,7 @@ class AuthorityVersionStore:
         ``kill_entries`` is the effective OR of the two axes (metric is now active, so it is 1).
         """
 
-        normalized_reason = self._text(reason, "reason")
+        normalized_reason = self._reject_reserved_manual_reason(reason)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -364,7 +383,7 @@ class AuthorityVersionStore:
         an operator manual kill is independently active. The manual axis is never touched here.
         """
 
-        normalized_reason = self._text(reason, "reason")
+        normalized_reason = self._reject_reserved_manual_reason(reason)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")

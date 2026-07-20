@@ -455,3 +455,48 @@ def test_fee_only_close_is_byte_identical_when_no_funding_accrued(tmp_path) -> N
     assert fill.net_pnl == pytest.approx(realized - entry_fee - exit_fee)
     assert _funding_pnl(path) == pytest.approx(0.0)
     assert _allocated_funding(path, position_id) == pytest.approx([0.0])
+
+
+# ============================ S1: boundary-time exposure (not current qty) ============================
+
+
+def test_catch_up_uses_boundary_time_quantity_not_current(tmp_path) -> None:
+    # S1: a boundary crossed BEFORE a partial reduce must settle on the qty the position held AT the
+    # boundary (reconstructed from the fills), NOT the smaller CURRENT qty. Pre-fix the accrual read
+    # the live post-reduce quantity and under-charged the boundary.
+    from tests.auto_trade.infra.test_shadow_account_ledger import _reduce
+
+    path = tmp_path / "boundary-qty.sqlite3"
+    store, _lease0, order, projection = _open_position(path)  # entry qty 10 at NOW (12:03 UTC)
+    position_id = _position_id(order)
+    # Establish the baseline window (accrues nothing).
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+
+    # A partial reduce 10 -> 6 recorded AT 16:33 UTC — AFTER the 16:00 settlement boundary. At the
+    # boundary the position still held the full 10.
+    lease = _lease_through(path, timedelta(hours=6))
+    reduce_order = _reduce(
+        order, projection, quantity=4.0, client_order_id="funding-boundary-reduce"
+    )
+    store.prepare_management(reduce_order)
+    store.record_execution(
+        _fill(
+            reduce_order,
+            event_id="funding-boundary-reduce-fill",
+            price=100.0,
+            sequence=2,
+            observed_at=NOW + timedelta(hours=4, minutes=30),
+        ),
+        lease,
+    )
+    assert float(_position_row(path, position_id)["quantity"]) == pytest.approx(6.0)
+
+    # Catch-up accrual at 17:03 settles the 16:00 boundary. Correct exposure = 10 (held through the
+    # boundary), NOT the current 6. Pre-fix this returned -0.06 (qty 6).
+    accrued = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
+    )
+    assert accrued == pytest.approx(-0.1)  # -10 * 100 * 0.0001
+    rows = _settlement_rows(path, position_id)
+    assert len(rows) == 1
+    assert float(rows[0]["funding_amount"]) == pytest.approx(-0.1)

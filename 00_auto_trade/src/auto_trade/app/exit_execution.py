@@ -46,9 +46,11 @@ Safety invariants (non-negotiable):
 
 from __future__ import annotations
 
+import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Mapping, Protocol, Tuple
+from typing import Mapping, Optional, Protocol, Tuple
 
 from auto_trade.execute.models import (
     ApprovedOrder,
@@ -68,7 +70,11 @@ from auto_trade.infra.effect_store import (
     SqliteEffectStore,
 )
 from auto_trade.infra.ownership import OwnerLease
+from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
+from auto_trade.observe.quality import FieldQuality
+
+logger = logging.getLogger(__name__)
 
 _EFFECT_OUTBOX_KEY = "effect-outbox"
 
@@ -219,9 +225,68 @@ class ExitExecutionPipeline:
             # books realized pnl + net_r (a TP fill is net_r>0, a stop fill net_r<0), and the
             # next calibration refresh folds that closed observation into the cell statistics.
             # Stop after the close — the position is now terminal.
+            #
+            # F: perpetual-funding FINAL catch-up BEFORE the close retires the position. The exit
+            # worker and the manage worker run on independent loops, so a funding boundary crossed
+            # just before this close may not have been accrued by a manage tick yet. Once
+            # record_execution_batch deletes the position row the accrual no-ops forever (no row) and
+            # that boundary's funding is lost from net_pnl. Settle any boundary <= the close instant
+            # here first (idempotent per boundary — a boundary the manage tick already settled is a
+            # no-op). mark/rate come from THIS coherent snapshot; a missing/invalid value defers (the
+            # same honest under-count as the manage-tick accrual limitation).
+            self._catch_up_funding_before_close(position, snapshot, events)
             self._effect_store.record_execution_batch(events, lease)
             return True
         return False
+
+    def _catch_up_funding_before_close(self, position, snapshot, events) -> None:
+        """Settle any unaccrued funding boundary <= the close instant before the position is retired."""
+        mark = self._valid_field_value(snapshot, MARK_FIELD, positive=True)
+        funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD, positive=False)
+        if mark is None or funding_rate is None:
+            return
+        close_observed_at = max(event.observed_at for event in events)
+        try:
+            self._effect_store.accrue_position_funding(
+                self._position_id(position),
+                mark=mark,
+                funding_rate=funding_rate,
+                now=close_observed_at,
+            )
+        except Exception:  # pragma: no cover - defensive; accrual never blocks a close
+            logger.exception(
+                "exit funding catch-up failed position=%s",
+                position.entry_client_order_id,
+            )
+
+    @staticmethod
+    def _position_id(position: OpenProtectedPosition) -> str:
+        return (
+            f"{position.scenario_id}:{position.leg_id}:{position.symbol}:"
+            f"{position.position_side.value}"
+        )
+
+    @staticmethod
+    def _valid_field_value(
+        snapshot: SymbolSnapshot, name: str, *, positive: bool
+    ) -> Optional[float]:
+        """A finite VALID snapshot field value (``positive`` requires > 0, e.g. a mark), or None.
+
+        Mirrors the manage tick's field gate: a STALE/MISSING field (absent or non-VALID grade) or a
+        non-finite value -> None so the funding catch-up defers rather than fabricating a settlement.
+        """
+        observed = snapshot.fields.get(name)
+        if observed is None or observed.meta.quality is not FieldQuality.VALID:
+            return None
+        value = observed.value
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or (positive and value <= 0)
+        ):
+            return None
+        return float(value)
 
     def _unprocessed_protective_candles(
         self, snapshot: SymbolSnapshot, position: OpenProtectedPosition

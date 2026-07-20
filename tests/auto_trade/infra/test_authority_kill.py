@@ -207,7 +207,7 @@ def test_clear_cannot_open_an_uninitialized_authority(tmp_path) -> None:
 
 def test_trip_if_clear_preserves_existing_kill(tmp_path) -> None:
     store = _ready_store(tmp_path / "runtime.sqlite3")
-    manual = store.trip("manual:operator")
+    manual = store.trip("drawdown:operator")  # a foreign METRIC kill (manual: is now reserved, #D)
 
     merged = store.trip_if_clear("entry_rate:5/10m")
 
@@ -217,7 +217,7 @@ def test_trip_if_clear_preserves_existing_kill(tmp_path) -> None:
 
 def test_clear_if_reason_does_not_clear_other_reasons(tmp_path) -> None:
     store = _ready_store(tmp_path / "runtime.sqlite3")
-    manual = store.trip("manual:operator")
+    manual = store.trip("drawdown:operator")  # a foreign METRIC kill (manual: is now reserved, #D)
 
     cleared = store.clear_if_reason("entry_rate:")
 
@@ -382,7 +382,7 @@ def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:
     )
     assert effect_store.count_claims_since(same_instant_different_offset) == 1
 
-    authority.trip("manual:test-denied-claim")
+    authority.trip("drawdown:test-denied-claim")  # a METRIC kill (manual: is now reserved, #D)
     denied_lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox",
         "executor-a",
@@ -457,7 +457,7 @@ def test_recovery_failed_trips_and_ready_clears_only_own_reason(
         health_ready=True,
     )
     cleared = store.read()
-    manual = store.trip("manual:operator")
+    manual = store.trip("drawdown:operator")  # a foreign METRIC kill (manual: is now reserved, #D)
     kill_module.apply_recovery_kill(
         RecoveryDecision(RecoveryState.READY, (RecoveryAction.ALLOW_NEW,), 14),
         store,
@@ -490,7 +490,7 @@ def test_recovery_kill_releases_on_ready_health_despite_halt_new(tmp_path) -> No
 
 def test_recovery_ready_health_never_clears_foreign_kill(tmp_path) -> None:
     store = _ready_store(tmp_path / "runtime.sqlite3")
-    manual = store.trip("manual:operator")
+    manual = store.trip("drawdown:operator")  # a foreign METRIC kill (manual: is now reserved, #D)
 
     halted = RecoveryDecision(RecoveryState.HALT_NEW, (RecoveryAction.HALT_NEW,), 22)
     kill_module.apply_recovery_kill(halted, store, health_ready=True)
@@ -721,3 +721,23 @@ def test_half_migrated_manual_reason_is_repaired_on_reinit(tmp_path) -> None:
     # The relocated manual axis is now clearable (un-clearable while stranded in kill_reason).
     assert clear_manual(repaired) is True
     assert repaired.read().manual_reason == ""
+
+
+def test_metric_trip_rejects_the_reserved_manual_prefix(tmp_path) -> None:
+    # #D latent-coupling guard: the operator MANUAL axis owns the ``manual:`` prefix, and the one-time
+    # construction migration relocates any ``manual:`` reason found in the metric slot onto that axis.
+    # A metric trip must therefore NEVER lodge a ``manual:`` reason (a future producer doing so would
+    # see its genuine metric kill silently re-classified onto the manual axis on the next construction,
+    # where an operator clear could release it). Both metric trip APIs reject it; the operator axis
+    # (set_manual_kill / trip_manual) still uses the prefix.
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    with pytest.raises(ValueError, match="reserved"):
+        store.trip("manual:operator")
+    with pytest.raises(ValueError, match="reserved"):
+        store.trip_if_clear("manual:override")
+    # Neither rejected trip wrote a kill (the metric axis stays clear).
+    assert not store.read().kill_entries
+    # The operator axis still accepts the prefix (routed to its own manual_reason column).
+    tripped = trip_manual(store, "operator drill")
+    assert tripped.manual_reason == f"{MANUAL_KILL_REASON_PREFIX}operator drill"
+    assert tripped.kill_reason == ""  # the metric slot stays empty — axes disjoint

@@ -1623,6 +1623,13 @@ def test_decision_journal_conflict_digest_event_references_the_stored_record(tmp
     assert journal.stored is not None
     # The published digest is the STORED record's — a valid link, never the divergent payload's.
     assert digest_events[0].payload["record_digest"] == decision_record_digest(journal.stored)
+    # C: the ROUTING LABELS are the stored record's too (digest + labels describe one consistent
+    # content SSOT). The stored variant diverges on ``reason`` — the event carries the STORED reason,
+    # not the rejected payload's (pre-fix the labels came from the divergent payload).
+    assert digest_events[0].payload["reason"] == journal.stored.reason
+    assert digest_events[0].payload["situation"] == journal.stored.situation
+    assert digest_events[0].payload["action"] == journal.stored.action
+    assert digest_events[0].payload["route"] == journal.stored.route
 
 
 def test_manage_decision_event_identity_is_watermark_derived_not_wallclock(tmp_path) -> None:
@@ -1792,3 +1799,186 @@ def test_would_flatten_is_deduped_per_kill_epoch(tmp_path) -> None:
     assert len(events) == 1  # deduped across the two ticks
     # Captured at the FIRST observing tick (the first mark), not overwritten by the later tick.
     assert events[0].payload["mark"] == pytest.approx(63500.0)
+
+
+# ------------------------- codex pass4 Slice-7: fail-soft + PIT hardening -------------------------
+
+
+class _ReadFailingConflictJournal:
+    """record() raises a conflict; the conflict re-read read() then raises too (a corrupted/locked
+    row). The manage tick's fail-soft contract requires the tick — including a manual flatten — to
+    survive BOTH, so a durable-attribution fault never blocks a risk-reducing exit."""
+
+    def record(self, record):
+        from auto_trade.infra.decision_journal import DecisionJournalConflict
+
+        raise DecisionJournalConflict("divergent payload under decision_id")
+
+    def read(self, decision_id):
+        from auto_trade.infra.decision_journal import DecisionJournalCorruption
+
+        raise DecisionJournalCorruption("row digest mismatch (out-of-band tamper)")
+
+
+def test_journal_conflict_reread_failure_does_not_abort_manual_flatten(tmp_path) -> None:
+    # A (S0): the 2nd journal.read() in the conflict handler was OUTSIDE the fail-soft guard, so a
+    # DecisionJournalCorruption/lock there propagated out of _record_decision (called BEFORE the
+    # flatten) -> the per-position isolation caught it -> the manual flatten was skipped and retried
+    # forever while the row stayed corrupt. The re-read must be fail-soft: the flatten still fires.
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+    from auto_trade.infra.kill import trip_manual
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_manual(assembled.authority_store, "operator drill")
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        decision_journal=_ReadFailingConflictJournal(),
+        event_ledger=assembled.event_ledger,
+    )
+
+    report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+class _MutationSpyStore:
+    """Wraps a real effect store and counts the two durable state mutations a future/stale frame
+    must NOT perform under a manual flatten: the MFE high-water note + the funding accrual."""
+
+    def __init__(self, inner):
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "mark_notes", 0)
+        object.__setattr__(self, "funding_accruals", 0)
+
+    def note_position_mark(self, *args, **kwargs):
+        self.mark_notes += 1
+        return self._inner.note_position_mark(*args, **kwargs)
+
+    def accrue_position_funding(self, *args, **kwargs):
+        self.funding_accruals += 1
+        return self._inner.accrue_position_funding(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def test_manual_flatten_on_future_frame_skips_mfe_and_funding_mutation(tmp_path) -> None:
+    # B (S0): the Slice-6 kill-exit bypass skips the freshness gate, but then applied the FUTURE
+    # frame's mark to the durable MFE high-water + funding accrual BEFORE flattening (recorded at the
+    # current observed_at) -> a PIT lookahead into the MFE/funding ledgers. The flatten must still
+    # fire (risk-reducing safety path) while those durable state mutations are skipped on a future/
+    # stale frame.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+    from auto_trade.infra.kill import trip_manual
+
+    policy = _mark_freshness_policy()
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_manual(assembled.authority_store, "operator drill")
+    # A funding_rate is present so the accrual path would be ENTERED if not skipped.
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63500.0, funding=0.0001)
+    )
+    spy = _MutationSpyStore(assembled.effect_store)
+    pipeline = ManageExecutionPipeline(
+        effect_store=spy,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+    )
+    # Decision clock BEFORE the frame's coherent watermark -> a future frame (negative age).
+    future_now = _WATERMARK - timedelta(seconds=5)
+
+    report = pipeline.run_once(future_now)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    # The future frame's mark never contaminated the durable MFE / funding ledgers.
+    assert spy.mark_notes == 0
+    assert spy.funding_accruals == 0
+
+
+def test_arm_stop_completes_placement_after_a_prepare_crash(tmp_path, monkeypatch) -> None:
+    # E: a crash BETWEEN prepare_management and the NEW execution record leaves the protective leg with
+    # an effect-outbox row but a merely PREPARED projection — NOT armed. Pre-fix ``_arm_one_stop``
+    # short-circuited on the outbox row alone and treated it as armed, so a boot re-arm was a false
+    # no-op and the position stayed unprotected. The re-arm must instead COMPLETE the (idempotent)
+    # placement so the leg reaches NEW.
+    import hashlib
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    parent = pipeline._funded_stop_parents(position)[0]
+    parent_tag = hashlib.sha256(parent.client_order_id.encode()).hexdigest()[:12]
+    stop_coid = f"mng-protect:e-rearm-key:{parent_tag}"
+
+    stop_price = 62000.0  # loss-side of the mark for the LONG fixture
+    mark = 63000.0
+    quantity = position.open_quantity
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+
+    # Crash right after prepare_management writes the outbox + PREPARED projection: the NEW execution
+    # record never lands on this first arm.
+    real_batch = assembled.effect_store.record_execution_batch
+    calls = {"n": 0}
+
+    def _crashing_batch(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("simulated crash after prepare, before NEW record")
+        return real_batch(*args, **kwargs)
+
+    monkeypatch.setattr(assembled.effect_store, "record_execution_batch", _crashing_batch)
+
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        pipeline._arm_stop("e-rearm-key", position, stop_price, quantity, mark, lease, _WATERMARK)
+
+    # The genuine prepare-crash state: an outbox row exists, but the leg is only PREPARED (not armed).
+    assert assembled.effect_store.outbox_state(stop_coid) is not None
+    assert (
+        assembled.effect_store.read_projection(stop_coid).status
+        is ExecutionStatus.PREPARED
+    )
+    assert pipeline._leg_is_armed(stop_coid) is False
+
+    # Re-arm (the boot / next-tick path) with the SAME idempotency key: it must NOT short-circuit on
+    # the stale outbox row — it completes the placement to a real armed NEW stop.
+    lease2 = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+    armed = pipeline._arm_stop(
+        "e-rearm-key", position, stop_price, quantity, mark, lease2, _WATERMARK
+    )
+
+    assert stop_coid in armed
+    assert (
+        assembled.effect_store.read_projection(stop_coid).status is ExecutionStatus.NEW
+    )
+    assert pipeline._leg_is_armed(stop_coid) is True

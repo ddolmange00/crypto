@@ -698,43 +698,66 @@ class ManageExecutionPipeline:
         # VALID in the frozen snapshot, so ``_mark`` alone cannot catch a stale FRAME). Acting on stale
         # evidence (rearm/reduce/ADD) on a fast-moving symbol is unsafe, so HOLD and retry next tick.
         # Dormant when unwired (pre-existing reduce/protect-only callers) — byte-identical prior path.
-        if self._mark_freshness_policy is not None and not kill_exit_required:
+        # Frame-age classification. ``unfresh`` = a future (negative age, coherent watermark LEADS the
+        # decision clock — a clock skew / mis-published frame) OR a stale (age past the transport bound)
+        # frame. Symmetric with ``snapshot_registry.current()`` (coherent_watermark <= watermark): the
+        # manage tick reads ``latest()`` (no future-frame filter), so acting on such a frame consumes
+        # evidence from the FUTURE of the decision (a lookahead) or from stale evidence.
+        skip_state_mutation = False
+        if self._mark_freshness_policy is not None:
             frame_age = (now - snapshot.coherent_watermark).total_seconds()
-            # Symmetric with ``snapshot_registry.current()`` (coherent_watermark <= watermark): the
-            # manage tick reads ``latest()`` (no future-frame filter), so a frame whose coherent
-            # watermark leads the decision clock (negative age) — a clock skew / mis-published future
-            # frame — would slip past the stale-only bound and let a rearm/reduce/ADD act on evidence
-            # from the FUTURE of the decision (a lookahead). Reject it too (HOLD, retry next tick).
-            if frame_age < 0.0:
+            unfresh_future = frame_age < 0.0
+            unfresh_stale = (
+                frame_age > self._mark_freshness_policy.max_transport_age_seconds
+            )
+            if unfresh_future or unfresh_stale:
+                if not kill_exit_required:
+                    # A risk-CHANGING decision (rearm/reduce/ADD) must not act on unfresh evidence.
+                    if unfresh_future:
+                        logger.info(
+                            "manage hold (future frame) position=%s frame_age=%.1fs",
+                            self._position_id(position),
+                            frame_age,
+                        )
+                    else:
+                        logger.info(
+                            "manage hold (stale frame) position=%s frame_age=%.1fs bound=%.1fs",
+                            self._position_id(position),
+                            frame_age,
+                            self._mark_freshness_policy.max_transport_age_seconds,
+                        )
+                    return _HOLD
+                # A demanded operator flatten (KILL_EXIT_REQUIRED) is a risk-REDUCING safety path that
+                # must still fire even on an unfresh frame (구조확정 2). But this frame's mark is NOT
+                # point-in-time evidence for the decision clock, so it must never mutate the durable
+                # MFE high-water or the funding accrual ledgers (a PIT lookahead into a future/stale
+                # mark, recorded at the current observed_at). Flatten ONLY; skip the state mutations.
+                skip_state_mutation = True
                 logger.info(
-                    "manage hold (future frame) position=%s frame_age=%.1fs",
+                    "manage kill-exit on unfresh frame (MFE/funding mutation skipped) "
+                    "position=%s frame_age=%.1fs",
                     self._position_id(position),
                     frame_age,
                 )
-                return _HOLD
-            if frame_age > self._mark_freshness_policy.max_transport_age_seconds:
-                logger.info(
-                    "manage hold (stale frame) position=%s frame_age=%.1fs bound=%.1fs",
-                    self._position_id(position),
-                    frame_age,
-                    self._mark_freshness_policy.max_transport_age_seconds,
-                )
-                return _HOLD
         mark = self._mark(snapshot)
         if mark is None:
             return _HOLD  # mark not valid — cannot classify safely
         # Persist the coherent mark into THIS position's durable favorable high-water mark (42i-a
         # MFE ledger), scoped by position_id, BEFORE frame assembly so a peak reached this tick
-        # survives a later lower mark (and never bleeds into a co-symbol position).
-        self._effect_store.note_position_mark(self._position_id(position), mark)
+        # survives a later lower mark (and never bleeds into a co-symbol position). Skipped on an
+        # unfresh kill-exit frame (B: the future/stale mark must not enter the MFE ledger).
+        if not skip_state_mutation:
+            self._effect_store.note_position_mark(self._position_id(position), mark)
         # Slice-5 perpetual-funding accrual: settle any 8h funding boundary this open position has
         # crossed since the last tick, from the SAME coherent mark + the current VALID funding rate
         # (computed ONCE here and reused for the disqualifier input below — no dual read, §3-J). A
         # missing funding rate this tick defers accrual (the store is idempotent per boundary, so a
         # later tick with a valid rate settles it exactly once). Fail-soft: a funding-accrual error
-        # must never abort the manage tick for this position.
+        # must never abort the manage tick for this position. Accrual is a durable state mutation, so
+        # it too is skipped on an unfresh kill-exit frame (B) — the field is still READ (not a
+        # mutation) so the disqualifier input below is unchanged.
         funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD)
-        if funding_rate is not None:
+        if funding_rate is not None and not skip_state_mutation:
             try:
                 self._effect_store.accrue_position_funding(
                     self._position_id(position),
@@ -924,6 +947,12 @@ class ManageExecutionPipeline:
         # digest (success/no-journal path); override to the STORED record's digest on conflict (참조
         # 무결), or None when it cannot be read (omit the event below rather than dangle).
         record_digest_for_event: "str | None" = decision_record_digest(record)
+        # The record whose situation/action/route/reason LABEL the 09 digest event. On a conflict the
+        # journal holds a DIFFERENT (stored) record under this decision_id, so the event must describe
+        # THAT content SSOT — its digest AND its labels together — never the divergent payload we
+        # failed to write (C: pre-fix the digest was the stored record's but the labels were the
+        # rejected payload's — an inconsistent event).
+        event_source_record = record
         if self._decision_journal is not None:
             try:
                 self._decision_journal.record(record)
@@ -931,12 +960,27 @@ class ManageExecutionPipeline:
                 # "executed decision != journalled decision": never silent. Log + record the
                 # divergence as point-in-time evidence, then continue (fail-soft). The digest event
                 # must reference the STORED record (content SSOT), not the divergent payload we failed
-                # to write — load it and publish ITS digest; omit the event if it cannot be read.
-                self._record_decision_divergence(decision, record, watermark)
-                stored = self._decision_journal.read(decision.decision_id)
-                record_digest_for_event = (
-                    decision_record_digest(stored) if stored is not None else None
-                )
+                # to write — load it and publish ITS digest + labels; omit the event if it cannot be
+                # read. Fail-soft boundary (A, S0): _record_decision runs BEFORE the protective/flatten
+                # lane, so ANY journal-family fault in this conflict handler (a corrupted/locked
+                # re-read) must be swallowed here — a raise would propagate out of _record_decision
+                # and strand a risk-reducing manual flatten. Default to omitting the digest event and
+                # let the tick proceed.
+                record_digest_for_event = None
+                try:
+                    self._record_decision_divergence(decision, record, watermark)
+                    stored = self._decision_journal.read(decision.decision_id)
+                    if stored is not None:
+                        event_source_record = stored
+                        record_digest_for_event = decision_record_digest(stored)
+                except Exception:
+                    logger.warning(
+                        "manage decision conflict re-read failed (fail-soft) "
+                        "position=%s decision=%s",
+                        decision.position_id,
+                        decision.decision_id,
+                        exc_info=True,
+                    )
             except Exception:
                 journal_ok = False
                 logger.warning(
@@ -971,10 +1015,10 @@ class ManageExecutionPipeline:
                     source_sequence=decision.decision_id,
                     payload={
                         "record_digest": record_digest_for_event,
-                        "situation": record.situation,
-                        "action": record.action,
-                        "route": record.route,
-                        "reason": record.reason,
+                        "situation": event_source_record.situation,
+                        "action": event_source_record.action,
+                        "route": event_source_record.route,
+                        "reason": event_source_record.reason,
                     },
                     event_time=watermark,
                     observed_at=watermark,
@@ -2084,7 +2128,15 @@ class ManageExecutionPipeline:
             parent_projection.client_order_id.encode()
         ).hexdigest()[:12]
         stop_coid = f"mng-protect:{idempotency_key}:{parent_tag}"
-        if self._effect_store.outbox_state(stop_coid) is not None:
+        if self._effect_store.outbox_state(stop_coid) is not None and self._leg_is_armed(
+            stop_coid
+        ):
+            # An outbox row alone does NOT prove the leg is armed: prepare_management (below) writes
+            # the outbox row AND a PREPARED projection together, so a crash BETWEEN prepare and the NEW
+            # execution record leaves the leg merely PREPARED — not on the exchange. Short-circuit only
+            # when the leg is genuinely live (projection advanced past PREPARED to NEW/ack); otherwise
+            # fall through to COMPLETE the (idempotent) placement so a prepare-crash is re-driven to a
+            # real armed stop (E: boot re-arm reaches placement instead of a false no-op).
             return stop_coid  # already armed this decision for this parent (crash replay) — no-op
         approval = ManagementApproval(
             management_approval_id=f"mnga-protect:{idempotency_key}:{parent_tag}",
@@ -2139,6 +2191,20 @@ class ManageExecutionPipeline:
             lease,
         )
         return stop_coid
+
+    def _leg_is_armed(self, client_order_id: str) -> bool:
+        """True when a protective leg's projection has advanced past PREPARED (a real NEW/ack'd order).
+
+        ``prepare_management`` writes both the effect-outbox row AND a PREPARED execution projection, so
+        an outbox row alone does not prove the leg reached the shadow venue. A crash before the NEW
+        execution record leaves it PREPARED; only a projection past PREPARED is genuinely armed. A
+        missing projection (never prepared) is likewise not armed.
+        """
+        try:
+            projection = self._effect_store.read_projection(client_order_id)
+        except KeyError:
+            return False
+        return projection.status is not ExecutionStatus.PREPARED
 
     @staticmethod
     def _position_id(position: OpenProtectedPosition) -> str:
