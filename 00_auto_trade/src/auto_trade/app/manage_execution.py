@@ -684,13 +684,21 @@ class ManageExecutionPipeline:
         snapshot = snapshots.get(position.symbol)
         if snapshot is None:
             return _HOLD  # no coherent mark this tick — retried next tick
+        # #7 구조확정 2 (탈출은 kill/게이트가 차단하지 않는다): read the exit-authority BEFORE the frame-age
+        # gate. An operator manual flatten (CLI ``kill-manual`` — contract: flatten before the next manage
+        # tick) is a risk-REDUCING FULL_EXIT that must fire even on a STALE/future frame; the frame-age
+        # gate only guards risk-CHANGING evidence (rearm/reduce/ADD). Computed ONCE and threaded into the
+        # frame below (no dual read, §3-J). A demanded flatten elects KILL_EXIT_REQUIRED → a P1 FULL_EXIT
+        # (priority.py rank 0) that dominates every risk-increasing action, so bypassing the gate cannot
+        # let a stale-evidence ADD/rearm through.
+        kill_exit_required = self._kill_exit_required(position.symbol, now)
         # Frame-age gate (layer parity with the watch tick's MANDATORY freshness triple): the manage
         # tick reads ``latest()`` — the freshest published frame — but a frame whose coherent watermark
         # is older than the mark-freshness bound is STALE (the mark field graded VALID at capture stays
         # VALID in the frozen snapshot, so ``_mark`` alone cannot catch a stale FRAME). Acting on stale
         # evidence (rearm/reduce/ADD) on a fast-moving symbol is unsafe, so HOLD and retry next tick.
         # Dormant when unwired (pre-existing reduce/protect-only callers) — byte-identical prior path.
-        if self._mark_freshness_policy is not None:
+        if self._mark_freshness_policy is not None and not kill_exit_required:
             frame_age = (now - snapshot.coherent_watermark).total_seconds()
             # Symmetric with ``snapshot_registry.current()`` (coherent_watermark <= watermark): the
             # manage tick reads ``latest()`` (no future-frame filter), so a frame whose coherent
@@ -739,7 +747,9 @@ class ManageExecutionPipeline:
                     "funding accrual failed position=%s", self._position_id(position)
                 )
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
-        frame = self._assemble_frame(position, snapshot, mark, scenarios, now)
+        frame = self._assemble_frame(
+            position, snapshot, mark, scenarios, now, kill_exit_required=kill_exit_required
+        )
         # would-flatten SHADOW lane (건의 2026-07-20 판정): when the account kill matches an OBSERVE
         # reason (default ``drawdown:``), the frame's ``kill_exit_required`` stays False (dormant, no
         # exit) but a point-in-time counterfactual is recorded here — orthogonal to the directive,
@@ -908,13 +918,25 @@ class ManageExecutionPipeline:
         # journalled under this decision_id and the divergence is surfaced as its own 09 event, so
         # the digest link is still sound.
         journal_ok = True
+        # The 09 digest event links to the CONTENT SSOT by digest. On a conflict the journal already
+        # holds a DIFFERENT record under this decision_id, so publishing THIS (unstored) payload's
+        # digest would dangle (reference a record the journal does not hold). Default to this record's
+        # digest (success/no-journal path); override to the STORED record's digest on conflict (참조
+        # 무결), or None when it cannot be read (omit the event below rather than dangle).
+        record_digest_for_event: "str | None" = decision_record_digest(record)
         if self._decision_journal is not None:
             try:
                 self._decision_journal.record(record)
             except DecisionJournalConflict:
                 # "executed decision != journalled decision": never silent. Log + record the
-                # divergence as point-in-time evidence, then continue (fail-soft).
+                # divergence as point-in-time evidence, then continue (fail-soft). The digest event
+                # must reference the STORED record (content SSOT), not the divergent payload we failed
+                # to write — load it and publish ITS digest; omit the event if it cannot be read.
                 self._record_decision_divergence(decision, record, watermark)
+                stored = self._decision_journal.read(decision.decision_id)
+                record_digest_for_event = (
+                    decision_record_digest(stored) if stored is not None else None
+                )
             except Exception:
                 journal_ok = False
                 logger.warning(
@@ -932,6 +954,15 @@ class ManageExecutionPipeline:
                 decision.position_id,
                 decision.decision_id,
             )
+        elif self._event_ledger is not None and record_digest_for_event is None:
+            # Conflict record unreadable — omit the digest event rather than publish a link to a
+            # record the journal does not hold (dangling reference).
+            logger.warning(
+                "skipping manage decision digest event (conflict record unreadable) "
+                "position=%s decision=%s",
+                decision.position_id,
+                decision.decision_id,
+            )
         elif self._event_ledger is not None:
             try:
                 event = build_event(
@@ -939,7 +970,7 @@ class ManageExecutionPipeline:
                     source="manage",
                     source_sequence=decision.decision_id,
                     payload={
-                        "record_digest": decision_record_digest(record),
+                        "record_digest": record_digest_for_event,
                         "situation": record.situation,
                         "action": record.action,
                         "route": record.route,
@@ -1165,6 +1196,8 @@ class ManageExecutionPipeline:
         mark: float,
         scenarios: Mapping[str, object],
         now: datetime,
+        *,
+        kill_exit_required: bool | None = None,
     ) -> ManageFrame:
         side = position.position_side
         entry = position.average_entry_price
@@ -1219,7 +1252,13 @@ class ManageExecutionPipeline:
             frame_id=f"manage:{snapshot.frame_id}:{position_id}",
             observed_at=snapshot.coherent_watermark,
             mark_price=mark,
-            kill_exit_required=self._kill_exit_required(position.symbol, now),
+            # #7: reuse the pre-gate read when the caller supplied it (no dual read); otherwise compute
+            # it here for the reduce/protect-only callers that assemble a frame directly.
+            kill_exit_required=(
+                self._kill_exit_required(position.symbol, now)
+                if kill_exit_required is None
+                else kill_exit_required
+            ),
             # Aggregated ENTRY+ADD protection credit (effect store), NOT the entry projection's own
             # credit: after an 08 ADD the blended position is protected by the entry stop (entry_qty)
             # + the ADD-parented stop (add_qty), so the frame must see the SUM or PROTECTION_DEBT
@@ -2199,7 +2238,7 @@ class ManageExecutionPipeline:
             if reconstruct:
                 reconstruct_stops = self._boot_orphan_stop_sources(reconstruct, now)
                 for position in reconstruct:
-                    stop_price = reconstruct_stops.get(position.scenario_id)
+                    stop_price = reconstruct_stops.get(self._position_id(position))
                     if stop_price is None:
                         logger.warning(
                             "boot stop reconstruction skipped position=%s "
@@ -2318,7 +2357,7 @@ class ManageExecutionPipeline:
     def _boot_orphan_stop_sources(
         self, orphans: Sequence[OpenProtectedPosition], now: datetime
     ) -> dict[str, float]:
-        """Map each orphan's ``scenario_id`` → its live invalidation-boundary stop coordinate.
+        """Map each orphan's ``position_id`` → its live invalidation-boundary stop coordinate.
 
         The stop is the scenario's DESIGNED invalidation level (``candidate.invalidation.boundary``),
         NOT a fabricated price: a fully-orphaned position lost its recorded protective leg, so its
@@ -2330,12 +2369,17 @@ class ManageExecutionPipeline:
         above entry), so a corrupt/mismatched scenario yielding a GAIN-side boundary is rejected here
         (arming a gain-side "stop" would fire immediately or lock a fake profit) — the position then
         stays unprotected (fail-closed at the caller, still DEGRADED), never armed on a bad coordinate.
+
+        Keyed by ``position_id`` (not ``scenario_id``): a ladder's LEG1/LEG2 share one scenario_id but
+        have DIFFERENT entry prices, so the loss-side invariant is validated PER POSITION. A scenario→
+        position collapse would check only one leg and could arm the other on a gain-side coordinate.
         """
         wanted = frozenset(p.scenario_id for p in orphans)
         if not wanted:
             return {}
-        orphan_by_scenario = {p.scenario_id: p for p in orphans}
-        sources: dict[str, float] = {}
+        # Collect the finite/positive designed-invalidation boundary per live scenario first (one read
+        # of the store), then validate the loss-side invariant against EACH orphan below.
+        boundary_by_scenario: dict[str, float] = {}
         for stored in self._scenario_store.active_scenarios(
             now, include_scenario_ids=wanted
         ):
@@ -2343,29 +2387,33 @@ class ManageExecutionPipeline:
             if scenario_id not in wanted:
                 continue
             boundary = stored.candidate.invalidation.boundary
-            if not (math.isfinite(boundary) and boundary > 0):
+            if math.isfinite(boundary) and boundary > 0:
+                boundary_by_scenario[scenario_id] = float(boundary)
+        sources: dict[str, float] = {}
+        for orphan in orphans:
+            boundary = boundary_by_scenario.get(orphan.scenario_id)
+            if boundary is None:
                 continue
-            orphan = orphan_by_scenario.get(scenario_id)
-            if orphan is not None:
-                entry = orphan.average_entry_price
-                # Loss-side of ENTRY (the designed-SL invariant, same sign convention risk/management
-                # uses for the existing-leg loss distance): LONG stop below entry, SHORT stop above.
-                loss_side = (
-                    boundary < entry
-                    if orphan.position_side is Side.LONG
-                    else boundary > entry
+            entry = orphan.average_entry_price
+            # Loss-side of THIS orphan's ENTRY (the designed-SL invariant, same sign convention
+            # risk/management uses for the existing-leg loss distance): LONG stop below entry, SHORT
+            # stop above. A shared-scenario sibling with a different entry is validated independently.
+            loss_side = (
+                boundary < entry
+                if orphan.position_side is Side.LONG
+                else boundary > entry
+            )
+            if not loss_side:
+                logger.warning(
+                    "boot stop reconstruction rejected gain-side boundary position=%s "
+                    "side=%s entry=%s boundary=%s; leaving unprotected (fail-closed)",
+                    self._position_id(orphan),
+                    orphan.position_side.value,
+                    entry,
+                    boundary,
                 )
-                if not loss_side:
-                    logger.warning(
-                        "boot stop reconstruction rejected gain-side boundary position=%s "
-                        "side=%s entry=%s boundary=%s; leaving unprotected (fail-closed)",
-                        self._position_id(orphan),
-                        orphan.position_side.value,
-                        entry,
-                        boundary,
-                    )
-                    continue
-            sources[scenario_id] = float(boundary)
+                continue
+            sources[self._position_id(orphan)] = boundary
         return sources
 
     @staticmethod

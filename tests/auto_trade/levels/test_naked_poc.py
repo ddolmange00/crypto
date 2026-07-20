@@ -136,3 +136,31 @@ def test_sub_hour_watermark_still_resolves_contiguous_history_as_untouched() -> 
     # the observation watermark itself is still the raw (sub-hour) instant — only the contiguity/age
     # horizon is floored.
     assert facts[0].source_watermark == sub_hour_watermark
+
+
+def test_untouched_through_is_the_floor_hour_not_the_sub_hour_watermark() -> None:
+    # #4 honest watermark: an UNTOUCHED fact must claim untouched only through the last CLOSED hourly
+    # boundary (``verified_through``), never the raw sub-hour watermark — otherwise the L2 detector
+    # skips M15 bars in the (floor, sub-hour] tail (``_poc_pretouched_after_fact`` skips
+    # ``<= untouched_through``) and misses a real sub-hour touch. Contiguity is only ever PROVEN to
+    # the floor hour.
+    profile = list(_session(0, low=99.5, high=100.5, volume=500.0))
+    future = list(_session(1, low=109.5, high=110.5))
+    candles = tuple(profile + future)
+    floor_hour = candles[-1].close_time
+    sub_hour_watermark = floor_hour + timedelta(minutes=23, seconds=4)
+
+    fact = build_naked_poc_facts(
+        candles,
+        symbol="BTCUSDT",
+        source_frame_id="frame-1",
+        watermark=sub_hour_watermark,
+        config=LevelConfig(profile_bins=40),
+        max_age_sessions=10,
+    )[0]
+
+    assert fact.state is NakedPocState.UNTOUCHED
+    assert fact.first_touch_at is None
+    # The honest watermark is the floor hour, NOT the raw sub-hour instant (pre-fix: sub_hour_watermark).
+    assert fact.untouched_through == floor_hour
+    assert fact.untouched_through != sub_hour_watermark

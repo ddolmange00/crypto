@@ -1577,8 +1577,52 @@ def test_decision_journal_conflict_is_surfaced_as_a_divergence_event(tmp_path) -
     divergences = [e for e in events if e.event_type == "manage.decision_divergence"]
     assert len(divergences) == 1
     assert divergences[0].payload["new_digest"]  # the divergent record's digest is recorded
-    # The independent 09 reference event is still appended (the two sinks fail independently).
-    assert any(e.event_type == "manage.decision" for e in events)
+    # #3: the stored record cannot be read (read -> None), so the manage.decision DIGEST event is
+    # OMITTED rather than published with a link to a record the journal does not hold. Pre-fix it was
+    # appended carrying the UNSTORED divergent payload's digest — a dangling reference.
+    assert not any(e.event_type == "manage.decision" for e in events)
+
+
+class _ConflictingJournalWithStored:
+    """A journal whose STORED record for this decision_id diverges from the one being written; the
+    stored (content-SSOT) record is returned by ``read`` so a valid digest link exists."""
+
+    def __init__(self) -> None:
+        self.stored = None
+
+    def record(self, record):
+        from dataclasses import replace
+
+        from auto_trade.infra.decision_journal import DecisionJournalConflict
+
+        # A DIFFERENT payload is already journalled under this decision_id (divergence).
+        self.stored = replace(record, reason=f"{record.reason}|stored-variant")
+        raise DecisionJournalConflict("decision_id already recorded with a different payload")
+
+    def read(self, decision_id):
+        return self.stored
+
+
+def test_decision_journal_conflict_digest_event_references_the_stored_record(tmp_path) -> None:
+    # #3 참조 무결: on a conflict the digest event must link to the STORED record (content SSOT), NOT the
+    # divergent payload we failed to write. When the stored record is readable, the manage.decision
+    # digest event IS appended and its ``record_digest`` matches the STORED record's digest (pre-fix it
+    # carried the unstored divergent payload's digest — a dangling link).
+    from auto_trade.manage.journal import decision_record_digest
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+    journal = _ConflictingJournalWithStored()
+
+    report = _recording_pipeline(assembled, decision_journal=journal).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    events = assembled.event_ledger.events()
+    digest_events = [e for e in events if e.event_type == "manage.decision"]
+    assert len(digest_events) == 1
+    assert journal.stored is not None
+    # The published digest is the STORED record's — a valid link, never the divergent payload's.
+    assert digest_events[0].payload["record_digest"] == decision_record_digest(journal.stored)
 
 
 def test_manage_decision_event_identity_is_watermark_derived_not_wallclock(tmp_path) -> None:
@@ -1654,6 +1698,47 @@ def test_manual_kill_trip_flattens_every_open_position(tmp_path) -> None:
     assert _open_protective_count(assembled) == 0
     # A manual reason FLATTENS (a real exit) -> it is NOT recorded as a would-flatten counterfactual.
     assert _would_flatten_events(assembled.event_ledger) == []
+
+
+def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
+    # #7 구조확정 2 (탈출은 kill/게이트가 차단하지 않는다): the frame-age gate must NOT block an operator
+    # manual flatten. With mark-freshness wired AND a manual kill active, a decision clock far beyond the
+    # frame's coherent watermark (a STALE frame) still flattens the position — pre-fix the frame-age HOLD
+    # fired BEFORE the kill authority was read, stranding the CLI flatten (contract: flatten before the
+    # next manage tick) indefinitely. A risk-INCREASING action would still HOLD (KILL_EXIT_REQUIRED is a
+    # P1 FULL_EXIT that dominates), but the exit is a risk-REDUCING safety path that the gate never blocks.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+    from auto_trade.infra.kill import trip_manual
+
+    policy = _mark_freshness_policy()
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_manual(assembled.authority_store, "operator drill")
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))  # benign mark
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        event_ledger=assembled.event_ledger,
+    )
+    # Decision clock far beyond the frame's coherent watermark -> the frame is STALE.
+    stale_now = _WATERMARK + timedelta(seconds=policy.max_transport_age_seconds + 60.0)
+
+    report = pipeline.run_once(stale_now)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1  # the manual flatten fires despite the stale frame (pre-fix: 0)
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
 
 
 def test_drawdown_kill_records_would_flatten_and_stays_dormant(tmp_path) -> None:

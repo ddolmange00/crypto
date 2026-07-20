@@ -321,9 +321,11 @@ def test_boot_orphan_stop_source_rejects_gain_side_boundary(tmp_path, monkeypatc
     )[0]
 
     # Control: the REAL (loss-side, below the LONG entry) boundary IS returned as a coordinate.
+    # #5: the map is keyed by POSITION id (per-position loss-side validation), not scenario_id.
+    orphan_key = pipeline._position_id(orphan)
     accepted = pipeline._boot_orphan_stop_sources([orphan], _BOOT_NOW)
-    assert accepted.get(orphan.scenario_id) is not None
-    assert accepted[orphan.scenario_id] < entry
+    assert accepted.get(orphan_key) is not None
+    assert accepted[orphan_key] < entry
 
     # Corrupt the boundary to the GAIN side (above the LONG entry) -> rejected (no coordinate).
     gain_boundary = entry + 5000.0
@@ -343,6 +345,49 @@ def test_boot_orphan_stop_source_rejects_gain_side_boundary(tmp_path, monkeypatc
     )
     rejected = pipeline._boot_orphan_stop_sources([orphan], _BOOT_NOW)
     assert rejected == {}
+
+
+def test_boot_orphan_stop_source_validates_each_leg_of_a_shared_scenario(
+    tmp_path, monkeypatch
+) -> None:
+    # #5: a ladder's LEG1/LEG2 share ONE scenario_id but have DIFFERENT entry prices, so the designed
+    # invalidation boundary must be loss-side-validated PER POSITION. A scenario→position collapse
+    # would validate only the last leg and could arm the other on a GAIN-side coordinate (immediate
+    # fire / fake-profit lock). Here the shared boundary (58000) is loss-side of LEG1 (entry 60000,
+    # below) but GAIN-side of LEG2 (entry 57000, above) — only LEG1 must get a stop coordinate.
+    from dataclasses import replace
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    _orphan_all_protective_legs(assembled)
+    base = assembled.effect_store.read_open_positions_without_protection()[0]
+    assert base.position_side is Side.LONG
+    stored = assembled.scenario_store.active_scenarios(
+        _BOOT_NOW, include_scenario_ids=frozenset({base.scenario_id})
+    )[0]
+    boundary = 58000.0
+    scenario = replace(
+        stored,
+        candidate=replace(
+            stored.candidate,
+            invalidation=replace(stored.candidate.invalidation, boundary=boundary),
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids: (scenario,),
+    )
+    # Two orphans of the SAME scenario, distinct legs + entries straddling the boundary.
+    leg1 = replace(base, leg_id="leg-1", average_entry_price=60000.0)
+    leg2 = replace(base, leg_id="leg-2", average_entry_price=57000.0)
+
+    sources = pipeline._boot_orphan_stop_sources([leg1, leg2], _BOOT_NOW)
+
+    # LEG1 (boundary below its entry = loss-side) armed; LEG2 (boundary above its entry) rejected.
+    assert pipeline._position_id(leg1) in sources
+    assert pipeline._position_id(leg2) not in sources
+    assert sources[pipeline._position_id(leg1)] == pytest.approx(boundary)
 
 
 def _cancel_only_stop_leg(assembled) -> "object":

@@ -23,6 +23,7 @@ from auto_trade.execute.models import (
     build_reduce_order,
 )
 from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.strategy.models import Side
 from tests.auto_trade.infra.test_shadow_account_ledger import (
     NOW,
@@ -41,6 +42,16 @@ from tests.auto_trade.infra.test_shadow_account_ledger import (
 # 16:00 boundary exactly once; +13h = next-day 01:03 crosses 16:00 and 00:00 (two boundaries).
 _ONE_BOUNDARY = timedelta(hours=5)
 _TWO_BOUNDARIES = timedelta(hours=13)
+
+
+def _lease_through(path, duration):
+    # A lease long enough to fence a close observed AT/AFTER a funding settlement (the live case: manage
+    # accrues funding up to wall-now and flattens at wall-now — the 8h boundary and the close share one
+    # tick). The harness NOW anchor + 10-min lease compresses time, so renew the fence to that instant
+    # here (same owner → renewal, higher fencing token; the entry stays committed under the prior lease).
+    return SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "shadow-account-test", NOW, duration
+    )
 
 
 def _funding_pnl(path) -> float:
@@ -283,8 +294,18 @@ def test_full_close_folds_signed_funding_into_net_pnl_and_net_r(tmp_path) -> Non
 
     close = _full_reduce(order, projection, quantity=10.0, client_order_id="close-net")
     store.prepare_management(close)
+    # The close is observed AT/AFTER the funding settlement (the live case: manage flattens at
+    # wall-now after accruing funding up to wall-now), so the settled funding legitimately folds in.
+    lease = _lease_through(path, _ONE_BOUNDARY + timedelta(minutes=5))
     store.record_execution(
-        _fill(close, event_id="close-net-fill", price=110.0, sequence=2), lease
+        _fill(
+            close,
+            event_id="close-net-fill",
+            price=110.0,
+            sequence=2,
+            observed_at=NOW + _ONE_BOUNDARY + timedelta(seconds=1),
+        ),
+        lease,
     )
 
     fill = next(
@@ -302,6 +323,67 @@ def test_full_close_folds_signed_funding_into_net_pnl_and_net_r(tmp_path) -> Non
     assert _settlement_rows(path, position_id) == []
 
 
+def test_backdated_close_excludes_future_funding_from_net_pnl_and_equity(tmp_path) -> None:
+    # S0 no-lookahead: funding settles at NOW+5h (equity funding_pnl advances -0.1), but the position
+    # is closed by a protective bar BACKDATED to NOW+2s (exit_execution replays a past M3 close_time).
+    # That funding settled AFTER the close instant, so it must enter NEITHER the closing fill's net_pnl
+    # (learning) NOR funding_pnl (equity) — it is reversed out of equity on the full close.
+    path = tmp_path / "backdated.sqlite3"
+    store, lease, order, projection = _open_position(path)
+    position_id = _position_id(order)
+
+    store.accrue_position_funding(position_id, mark=100.0, funding_rate=0.0001, now=NOW)
+    settled = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
+    )
+    assert settled == pytest.approx(-0.1)
+    assert _funding_pnl(path) == pytest.approx(-0.1)  # equity advanced at accrual time
+
+    close = _full_reduce(order, projection, quantity=10.0, client_order_id="backdated")
+    store.prepare_management(close)
+    # Backdated close: observed_at = NOW+2s, strictly BEFORE the NOW+5h funding settlement.
+    store.record_execution(
+        _fill(
+            close,
+            event_id="backdated-fill",
+            price=110.0,
+            sequence=2,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+
+    fill = next(
+        item for item in _all_shadow_fills(store) if item.event_id == "backdated-fill"
+    )
+    realized = (110.0 - 100.0) * 10.0  # LONG, fee_rate 0
+    # Future funding EXCLUDED from net_pnl (pre-fix folded `realized - 0.1` = lookahead).
+    assert fill.net_pnl == pytest.approx(realized)
+    assert fill.net_r == pytest.approx(fill.net_pnl / fill.initial_risk_cash)
+    assert _allocated_funding(path, position_id) == pytest.approx([0.0])
+    # And reversed out of equity on the full close (no double book, no residual lookahead).
+    assert _funding_pnl(path) == pytest.approx(0.0)
+    assert _settlement_rows(path, position_id) == []
+
+
+def test_baseline_anchors_to_entry_fill_not_first_observation(tmp_path) -> None:
+    # S1: the entry fills at NOW+1s (inside [08:00, 16:00)); price then crosses the 16:00 boundary and
+    # the FIRST funding observation lands at NOW+5h. Anchoring the baseline to the ENTRY-FILL grid (not
+    # the first-observation grid) means that crossed boundary settles on this first observation instead
+    # of being silently lost (a baseline pinned to grid_now would skip it forever).
+    path = tmp_path / "anchor.sqlite3"
+    store, _, order, _ = _open_position(path)  # entry fill at NOW+1s
+    position_id = _position_id(order)
+
+    accrued = store.accrue_position_funding(
+        position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
+    )
+    # The 16:00 boundary crossed between entry and the first observation is NOT lost (pre-fix: 0.0).
+    assert accrued == pytest.approx(-0.1)
+    assert len(_settlement_rows(path, position_id)) == 1
+    assert _funding_pnl(path) == pytest.approx(-0.1)
+
+
 def test_partial_close_allocates_funding_by_fraction_conserving_total(tmp_path) -> None:
     path = tmp_path / "close-partial.sqlite3"
     store, lease, order, projection = _open_position(path)
@@ -312,15 +394,32 @@ def test_partial_close_allocates_funding_by_fraction_conserving_total(tmp_path) 
         position_id, mark=100.0, funding_rate=0.0001, now=NOW + _ONE_BOUNDARY
     )  # total funding -0.1 on the full 10-unit position
 
+    # Both reduces are observed AT/AFTER the funding settlement (the live wall-now case), so each
+    # telescoped close carries its quantity-weighted share of the settled funding.
+    lease = _lease_through(path, _ONE_BOUNDARY + timedelta(minutes=5))
     reduce_first = _reduce(order, projection, quantity=4.0, client_order_id="partial-1")
     store.prepare_management(reduce_first)
     store.record_execution(
-        _fill(reduce_first, event_id="partial-1-fill", price=120.0, sequence=2), lease
+        _fill(
+            reduce_first,
+            event_id="partial-1-fill",
+            price=120.0,
+            sequence=2,
+            observed_at=NOW + _ONE_BOUNDARY + timedelta(seconds=1),
+        ),
+        lease,
     )
     reduce_second = _reduce(order, projection, quantity=6.0, client_order_id="partial-2")
     store.prepare_management(reduce_second)
     store.record_execution(
-        _fill(reduce_second, event_id="partial-2-fill", price=110.0, sequence=3), lease
+        _fill(
+            reduce_second,
+            event_id="partial-2-fill",
+            price=110.0,
+            sequence=3,
+            observed_at=NOW + _ONE_BOUNDARY + timedelta(seconds=2),
+        ),
+        lease,
     )
 
     allocations = _allocated_funding(path, position_id)

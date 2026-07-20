@@ -146,7 +146,19 @@ class AuthorityVersionStore:
         try:
             with self._connect() as connection:
                 connection.execute("PRAGMA journal_mode=WAL")
-                self.initialize_schema(connection)
+                # #6 atomicity: the schema migration (ALTER + reason MOVE) must be all-or-nothing so a
+                # crash cannot strand a half-migrated row. The mutation callers already wrap
+                # ``initialize_schema`` in BEGIN IMMEDIATE; this autocommit construction path did not,
+                # so wrap it here (PRAGMA journal_mode must run OUTSIDE a transaction, hence before).
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    self.initialize_schema(connection)
+                    self._migrate_manual_reason_axis(connection)
+                    connection.execute("COMMIT")
+                except Exception:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                    raise
         except (OSError, sqlite3.Error):
             # Construction must remain usable so boot/read can return fail-closed state.
             return
@@ -167,10 +179,11 @@ class AuthorityVersionStore:
             )
             """
         )
-        # #1 axis-split migration: a pre-split db has no ``manual_reason`` column and may carry a
-        # legacy ``manual:`` reason IN the metric ``kill_reason`` slot (the old override). Add the
-        # column and MOVE any legacy manual reason onto its own axis so the two never conflate. The
-        # column check keeps the ALTER idempotent (safe to run inside every mutation transaction).
+        # #1 axis-split DDL: a pre-split db has no ``manual_reason`` column. Add it (the column check
+        # keeps this ALTER idempotent — safe to run inside every mutation transaction). The DATA
+        # migration (relocating a legacy ``manual:`` reason off the metric axis) is NOT done here — it
+        # runs ONCE at construction in ``_initialize`` via ``_migrate_manual_reason_axis``. A mutation
+        # must never relocate a reason (an in-flight ``manual:``-prefixed metric trip would be moved).
         columns = {
             row["name"]
             for row in connection.execute("PRAGMA table_info(authority_versions)")
@@ -179,11 +192,20 @@ class AuthorityVersionStore:
             connection.execute(
                 "ALTER TABLE authority_versions ADD COLUMN manual_reason TEXT NOT NULL DEFAULT ''"
             )
-            connection.execute(
-                f"UPDATE authority_versions "
-                f"SET manual_reason = kill_reason, kill_reason = '' "
-                f"WHERE kill_reason LIKE '{MANUAL_KILL_REASON_PREFIX}%'"
-            )
+
+    @staticmethod
+    def _migrate_manual_reason_axis(connection: sqlite3.Connection) -> None:
+        # #1/#6 one-time data migration (crash-safe, construction-only): MOVE any legacy ``manual:``
+        # reason still lodged in the metric ``kill_reason`` slot onto its own ``manual_reason`` axis.
+        # Idempotent — the ``manual_reason = ''`` guard makes it a no-op once moved and on a clean db —
+        # so a crash between the axis-split ALTER and this move (which strands a half-migrated row →
+        # ``clear_manual_kill`` a permanent no-op) is repaired on the NEXT construction. Runs only from
+        # ``_initialize`` (inside its BEGIN IMMEDIATE), never in a mutation's ``initialize_schema``.
+        connection.execute(
+            f"UPDATE authority_versions "
+            f"SET manual_reason = kill_reason, kill_reason = '' "
+            f"WHERE kill_reason LIKE '{MANUAL_KILL_REASON_PREFIX}%' AND manual_reason = ''"
+        )
 
     def initialize(
         self,

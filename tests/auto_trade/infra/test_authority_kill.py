@@ -692,3 +692,32 @@ def test_clear_manual_is_a_no_op_for_a_non_manual_reason(tmp_path) -> None:
     active = store.read()
     assert active.kill_entries is True
     assert active.kill_reason == "drawdown:limit"
+
+
+def test_half_migrated_manual_reason_is_repaired_on_reinit(tmp_path) -> None:
+    # #6 crash-safe migration: simulate a crash BETWEEN the axis-split ALTER and the reason MOVE — the
+    # ``manual_reason`` column exists but a legacy ``manual:`` override is still lodged in the metric
+    # ``kill_reason`` slot with an empty manual axis. A plain re-init (column already present) must NOT
+    # skip the move (the pre-fix bug left it stranded → clear_manual a permanent no-op); re-constructing
+    # the store must relocate it so the manual axis works again.
+    path = tmp_path / "runtime.sqlite3"
+    _initialized_store(path)  # creates the singleton row (manual_reason column present)
+    legacy = f"{MANUAL_KILL_REASON_PREFIX}legacy-drill"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE authority_versions "
+            "SET kill_entries = 1, kill_reason = ?, manual_reason = '' "
+            "WHERE singleton_id = 1",
+            (legacy,),
+        )
+        connection.commit()
+
+    # Re-constructing the store runs the idempotent self-heal migration (pre-fix: skipped because the
+    # column already exists → reason stays stranded in kill_reason, manual axis empty).
+    repaired = AuthorityVersionStore(path)
+    state = repaired.read()
+    assert state.manual_reason == legacy  # relocated onto its own axis
+    assert state.kill_reason == ""  # metric slot vacated
+    # The relocated manual axis is now clearable (un-clearable while stranded in kill_reason).
+    assert clear_manual(repaired) is True
+    assert repaired.read().manual_reason == ""

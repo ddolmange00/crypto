@@ -216,7 +216,13 @@ def build_naked_poc_facts(
                 allocation_method=profile.allocation_method,
                 poc_band=band,
                 state=state,
-                untouched_through=first_touch or canonical_watermark,
+                # Honest watermark: contiguity/touch is proven only through ``verified_through`` (the
+                # last CLOSED hourly boundary), never the sub-hour ``canonical_watermark``. Claiming the
+                # raw watermark would let the L2 detector skip M15 bars in the (verified_through,
+                # canonical_watermark] tail (``_poc_pretouched_after_fact`` skips ``<= untouched_through``)
+                # and miss a real sub-hour touch. The detector re-checks (verified_through, trigger] at
+                # M15 resolution — the three-region tiling stays gap-free.
+                untouched_through=first_touch or verified_through,
                 first_touch_at=first_touch,
                 age_sessions=age_sessions,
                 source_frame_id=source_frame_id,

@@ -62,7 +62,7 @@ def _claim_entry(store, order, decision, lease) -> None:
     assert store.claim(order, _context(decision), lease).acquired
 
 
-def _fill(order, *, event_id: str, price: float, sequence: int = 1):
+def _fill(order, *, event_id: str, price: float, sequence: int = 1, observed_at=None):
     return ExecutionEvent(
         event_id=event_id,
         client_order_id=order.client_order_id,
@@ -71,7 +71,9 @@ def _fill(order, *, event_id: str, price: float, sequence: int = 1):
         cumulative_filled_quantity=order.quantity,
         average_fill_price=price,
         source_sequence=sequence,
-        observed_at=NOW + timedelta(seconds=sequence),
+        observed_at=(
+            observed_at if observed_at is not None else NOW + timedelta(seconds=sequence)
+        ),
     )
 
 
