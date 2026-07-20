@@ -263,6 +263,182 @@ def _load_v2_perf_daily(db_path: Path) -> list[dict[str, Any]]:
 _DUST_FILL_FRACTION = 1e-4
 _DUST_SOURCE = "auto_trade.manage.intent.DUST_RESIDUAL_FRACTION (manage/intent.py:74)"
 
+# ── 성장추세 패널 (2026-07-21 V3 재배선) ────────────────────────────────────────
+# 롤링 net-R 창 = 20 청산(먼지 제외). 표본이 창보다 적으면 곡선을 만들지 않고
+# "표본 N/20" 으로 정직 표시한다 — 짧은 창으로 몰래 대체하지 않는다.
+_GROWTH_ROLL_WINDOW = 20
+# ⚠️ 이 곡선은 **TWR(시간가중수익률)이 아니다.** TWR 은 외부 입출금 경계로 잘라낸 구간별
+# 시가평가(mark-to-market) 수익률을 기하 연결해야 하는데, V3 durable store 에는 일별
+# 시가평가 자본 시계열이 없다(청산 시점의 실현손익만 적재 · 미실현 제외). 있는 사실만으로
+# 정직하게 낼 수 있는 것은 "고정 시드 대비 누적 실현손익 %" 뿐이므로 그 이름으로 낸다.
+# (입출금 0 · 시드 불변이므로 이 값 자체는 잘 정의된다 — 다만 TWR 이라 부르지 않는다.)
+_GROWTH_BASIS = "realized_pnl_on_seed"
+_GROWTH_LABEL = "시드 대비 누적 실현손익"
+_GROWTH_NOT_TWR_NOTE = (
+    "TWR 아님 — V3 원장에 일별 시가평가(미실현 포함) 자본 시계열이 없어 시간가중수익률을 "
+    "정의대로 계산할 수 없다. 표시값 = 누적 실현손익 ÷ 시드(입출금 0 · 시드 불변)."
+)
+
+
+def _read_v3_btc_daily_pct(
+    db_path: Path, start_date: str | None, symbol: str = "BTCUSDT",
+) -> tuple[list[dict[str, Any]], str | None]:
+    """BTC buy&hold 벤치마크 — ``flow_observations`` 마크가 일별 종점의 누적 %(read-only).
+
+    Returns ``(series, blank_reason)``. 값을 못 만들면 ``([], 사유)`` — 막연한 "대기" 대신
+    **왜 없는지**를 한 줄로 돌려준다(대표님 2026-07-21 지적). 기준점 = 창 안에서 관측된
+    **첫 마크가**이며, 그 시각을 meta 로 함께 내보내 "언제부터의 수익률인지"를 숨기지 않는다.
+    """
+    if not db_path.exists():
+        return [], f"관측 원장 없음({db_path.name}) — BTC 마크가 미적재"
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        return [], f"관측 원장 열기 실패: {exc}"
+    try:
+        rows = conn.execute(
+            "SELECT observed_at, mark_price FROM flow_observations "
+            "WHERE symbol = ? AND mark_price IS NOT NULL ORDER BY observed_at",
+            (symbol,),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        return [], f"관측 원장 조회 실패: {exc}"
+    finally:
+        conn.close()
+    # 일별 마지막 마크가(종점)로 축약 — 곡선의 x축(날짜)을 성장곡선과 맞춘다.
+    last_by_day: dict[str, float] = {}
+    first_ts: float | None = None
+    first_px: float | None = None
+    for r in rows:
+        try:
+            ts = float(r["observed_at"])
+            px = float(r["mark_price"])
+        except (TypeError, ValueError):
+            continue
+        if px <= 0:
+            continue
+        try:
+            day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            continue
+        if start_date and day < start_date:
+            continue
+        if first_px is None:
+            first_ts, first_px = ts, px
+        last_by_day[day] = px
+    if first_px is None:
+        return [], (
+            f"{symbol} 마크가 없음"
+            + (f" (성장곡선 시작일 {start_date} 이후 구간)" if start_date else "")
+        )
+    series = [
+        {"date": day, "btc_cum_pct": round((last_by_day[day] / first_px - 1.0) * 100.0, 4)}
+        for day in sorted(last_by_day)
+    ]
+    try:
+        first_iso = datetime.fromtimestamp(float(first_ts), timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        first_iso = None
+    if series:
+        series[0]["basis_observed_at"] = first_iso
+        series[0]["basis_price"] = first_px
+    return series, None
+
+
+def _build_growth(
+    v3_daily: list[dict[str, Any]],
+    seed: float | None,
+    real_r_series: list[tuple[str, float]],
+    btc_series: list[dict[str, Any]],
+    btc_blank_reason: str | None,
+) -> dict[str, Any]:
+    """성장추세 3곡선 = 순수 산술(재판정 0). 소스는 전부 V3 durable store 의 확정 사실이다.
+
+    - ``curve``     : 시드 대비 누적 실현손익 %(=TWR 아님, ``_GROWTH_NOT_TWR_NOTE`` 참조)
+    - ``rolling_net_r``: 먼지 제외 청산의 net_r 20-창 이동평균(표본<창 이면 빈 배열 + 표본 표기)
+    - ``underwater``: 위 자본곡선(시드+누적실현)의 고점 대비 낙폭 %
+    - ``benchmark_btc``: 같은 창의 BTC buy&hold 누적 %(관측 마크가) — 없으면 사유 노출
+
+    먼지 임계는 새로 만들지 않고 호출부가 이미 ``_DUST_FILL_FRACTION`` 으로 분류한 결과를 받는다.
+    """
+    curve: list[dict[str, Any]] = []
+    underwater: list[dict[str, Any]] = []
+    growth_final_pct: float | None = None
+    max_dd_pct: float | None = None
+    if seed and float(seed) > 0 and v3_daily:
+        s = float(seed)
+        peak = s
+        for row in v3_daily:
+            cum = float(row.get("cumulative") or 0.0)
+            equity = s + cum
+            pct_ = (cum / s) * 100.0
+            curve.append({
+                "date": row.get("date"),
+                "realized_cum": round(cum, 6),
+                "equity": round(equity, 6),
+                "growth_pct": round(pct_, 4),
+            })
+            peak = max(peak, equity)
+            dd = (equity / peak - 1.0) * 100.0 if peak > 0 else 0.0
+            underwater.append({"date": row.get("date"), "drawdown_pct": round(dd, 4)})
+            growth_final_pct = round(pct_, 4)
+            max_dd_pct = round(dd, 4) if max_dd_pct is None else round(min(max_dd_pct, dd), 4)
+
+    rolling: list[dict[str, Any]] = []
+    n_r = len(real_r_series)
+    if n_r >= _GROWTH_ROLL_WINDOW:
+        vals = [v for _, v in real_r_series]
+        run = sum(vals[:_GROWTH_ROLL_WINDOW])
+        rolling.append({
+            "idx": _GROWTH_ROLL_WINDOW,
+            "ts": real_r_series[_GROWTH_ROLL_WINDOW - 1][0],
+            "rolling_net_r": round(run / _GROWTH_ROLL_WINDOW, 6),
+        })
+        for i in range(_GROWTH_ROLL_WINDOW, n_r):
+            run += vals[i] - vals[i - _GROWTH_ROLL_WINDOW]
+            rolling.append({
+                "idx": i + 1,
+                "ts": real_r_series[i][0],
+                "rolling_net_r": round(run / _GROWTH_ROLL_WINDOW, 6),
+            })
+
+    btc_final_pct = (
+        float(btc_series[-1].get("btc_cum_pct")) if btc_series else None
+    )
+    alpha = None
+    alpha_blank_reason = None
+    if growth_final_pct is None:
+        alpha_blank_reason = "성장곡선 미산출 — 시드 또는 V3 청산 데이터 없음"
+    elif btc_final_pct is None:
+        alpha_blank_reason = btc_blank_reason or "BTC 벤치마크 미산출"
+    else:
+        alpha = round(growth_final_pct - btc_final_pct, 4)
+
+    return {
+        "basis": _GROWTH_BASIS,
+        "label": _GROWTH_LABEL,
+        "curve": curve,
+        "rolling_net_r": rolling,
+        "underwater": underwater,
+        "benchmark_btc": btc_series,
+        "meta": {
+            "label": _GROWTH_LABEL,
+            "not_twr_note": _GROWTH_NOT_TWR_NOTE,
+            "seed": seed,
+            "growth_final_pct": growth_final_pct,
+            "max_drawdown_pct": max_dd_pct,
+            "btc_final_pct": btc_final_pct,
+            "alpha_vs_btc_pct": alpha,
+            "alpha_blank_reason": alpha_blank_reason,
+            "n_trades_net_r": n_r,
+            "rolling_window": _GROWTH_ROLL_WINDOW,
+            "rolling_ready": bool(rolling),
+            "dust_excluded": True,
+            "dust_fraction": _DUST_FILL_FRACTION,
+            "scope": "V3 구간만(V2 이음 제외) — KPI/summary 와 동일 기준",
+        },
+    }
+
 
 def _read_v3_marks(db_path: Path) -> dict[str, dict[str, Any]]:
     """심볼별 최신 관측 마크가 — ``flow_observations`` 직독(read-only, fail-soft → ``{}``).
@@ -678,6 +854,9 @@ def _read_v3_account(
     real_closed = 0
     real_win = 0
     real_r_vals: list[float] = []
+    # 성장추세 롤링창 입력 — 먼지 제외 청산의 (시각, net_r) 시계열(전체 · limit 미적용).
+    # exits 는 화면 표시용 limit 이 걸려 있어 롤링20 표본을 잘라먹는다 → 여기서 따로 모은다.
+    real_r_series: list[tuple[str, float]] = []
     for r in closes:
         day = str(r["observed_at"] or "")[:10]
         np_ = r["net_pnl"]
@@ -701,6 +880,7 @@ def _read_v3_account(
                 real_win += 1
             if r["net_r"] is not None:
                 real_r_vals.append(float(r["net_r"]))
+                real_r_series.append((str(r["observed_at"] or ""), float(r["net_r"])))
         pnl = float(np_) if np_ is not None else 0.0
         bucket = daily_map.setdefault(day, [0.0, 0])
         bucket[0] += pnl
@@ -733,6 +913,17 @@ def _read_v3_account(
     # 연속 표시(성과 변화 시각화). KPI/summary 는 V3 만(현 시스템 성과) — 곡선만 전체 히스토리.
     # 파일 없으면 V3 단독(graceful). V3 누적은 V2 끝점에서 이어가도록 오프셋.
     v3_start_date = daily[0]["date"] if daily else None
+
+    # ── 성장추세(2026-07-21 재배선) — **반드시 V2 이음 前** 에 산출한다. 아래 stitch 는 daily 의
+    # cumulative 를 V2 끝점만큼 오프셋해 덮어쓰므로, 그 뒤에 계산하면 V3 성장률에 V2 손익이
+    # 섞여 들어간다(시드 계정이 다른 두 구간을 한 % 로 합치는 오류). KPI/summary 와 동일하게
+    # 성장추세도 V3 구간만 본다 — 곡선 전체 히스토리는 아래 PnL 곡선(daily)이 담당한다.
+    _seed_equity = state_row["seed_equity"] if state_row is not None else None
+    _btc_series, _btc_blank = _read_v3_btc_daily_pct(
+        _v3_observations_db_path(), v3_start_date,
+    )
+    growth = _build_growth(daily, _seed_equity, real_r_series, _btc_series, _btc_blank)
+
     v2_daily = _load_v2_perf_daily(db_path)
     if v2_daily:
         v2_last_cum = float(v2_daily[-1].get("cumulative") or 0.0)
@@ -760,6 +951,7 @@ def _read_v3_account(
         "open_positions": opens,
         "exits": exits,
         "daily": daily,
+        "growth": growth,
         "summary": {
             "total_closed": total_closed,
             "win_count": win,

@@ -627,18 +627,20 @@
         </div>
       </section>
       <section>
-        <h2>성장 추세 <span class="hint muted">TWR · 롤링20 net-R · 낙폭</span></h2>
+        <h2>성장 추세 <span class="hint muted">시드 대비 누적 실현손익 · 롤링20 net-R · 낙폭 (V3 직독)</span></h2>
         <div class="body">
           <div id="ctGrowthEmpty"></div>
           <span class="hint muted" id="ctGrowthMeta"></span>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:8px">
             <div>
-              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">시드 대비 성장 (TWR)</h4>
+              <!-- TWR 아님(reader _GROWTH_NOT_TWR_NOTE) — 이름만 TWR 인 값은 만들지 않는다. -->
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">시드 대비 성장 (누적 실현손익)</h4>
               <div class="chart-wrap" style="height:200px"><canvas id="ctGrowthTwr"></canvas></div>
             </div>
             <div>
-              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">롤링20 net-R</h4>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">롤링20 net-R <span class="muted" style="font-weight:400">먼지 제외</span></h4>
               <div class="chart-wrap" style="height:200px"><canvas id="ctGrowthRoll"></canvas></div>
+              <div id="ctGrowthRollEmpty"></div>
             </div>
             <div>
               <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">낙폭</h4>
@@ -732,24 +734,56 @@
 
       <!-- ── 실험 · 진단 (구 04 탭 병합 — 시스템 하부) ── -->
       <section>
-        <h2>변경일지 · epoch · A/B 실험</h2>
+        <h2>변경일지 · epoch · A/B 실험 <span class="hint muted">V2 생산자 폐기(2026-07-20) — 재구축 미정</span></h2>
         <div class="body">
-          <div class="subhead">Changelog</div><div id="ctChangelog"></div>
-          <div class="subhead" style="margin-top:12px">성과 epoch <span class="muted" id="ctEpochMeta"></span></div>
-          <div id="ctEpochs"></div>
-          <div class="subhead" style="margin-top:12px">게이트 기회비용 <span class="muted" id="ctGateAbMeta"></span></div>
-          <div id="ctGateAb"></div>
-          <div class="subhead" style="margin-top:12px">Paired Challenger <span class="muted" id="ctPairedMeta"></span></div>
-          <div id="ctPaired"></div>
+          <!-- ⚠️ 이 4블록의 생산자는 전부 V2 트리(빌드 stamp · epoch 코호트 집계 · 차단신호
+               반사실 손익 · CRYPTO_AB_SHADOW_PRESETS 페어 러너)로 5dbc104 에서 삭제됐다.
+               V3 durable store 에 대체 소스가 없다(gate 사유 분포만 있고 차단신호의 반사실
+               손익이 없어 기회비용을 계산할 수 없다 — 게이트 사유는 위 "진입 차단 TOP" 이
+               binding_telemetry 원문으로 이미 라이브 표시). 지어내지 않고 shell 로 접어 둔다.
+               소비 계약(필드명)은 renderChangelog/renderEpochs/renderGateAb/renderPaired 참조. -->
+          <div class="offline-note">변경일지 · 성과 epoch · 게이트 기회비용 · Paired Challenger 는
+            <b>생산자가 삭제되어 데이터가 없습니다</b>. V3 대체 소스 없음(차단 <i>사유</i> 분포는
+            위 <b>진입 차단 TOP</b> 이 V3 binding_telemetry 원문으로 라이브 표시).
+            아래는 재구축용 shell 로만 보존합니다.</div>
+          <details class="plan-fold" style="margin-top:8px">
+            <summary>V2 실험 · epoch shell 펼치기 (빈 상태)</summary>
+            <div class="subhead">Changelog</div><div id="ctChangelog"></div>
+            <div class="subhead" style="margin-top:12px">성과 epoch <span class="muted" id="ctEpochMeta"></span></div>
+            <div id="ctEpochs"></div>
+            <div class="subhead" style="margin-top:12px">게이트 기회비용 <span class="muted" id="ctGateAbMeta"></span></div>
+            <div id="ctGateAb"></div>
+            <div class="subhead" style="margin-top:12px">Paired Challenger <span class="muted" id="ctPairedMeta"></span></div>
+            <div id="ctPaired"></div>
+          </details>
         </div>
       </section>
       <section>
-        <h2>차별화 엣지 관측</h2>
-        <div class="body"><div id="ccEdgeObserve"></div></div>
+        <h2>차별화 엣지 관측 <span class="hint muted">V2 생산자 폐기(2026-07-20)</span></h2>
+        <div class="body">
+          <div class="offline-note">차별화 엣지 관측(<code>edge_observe</code>)은
+            <b>생산자가 삭제되어 데이터가 없습니다</b> — V3 대체 소스 없음. 재구축용 shell.</div>
+          <details class="plan-fold" style="margin-top:8px">
+            <summary>V2 엣지 관측 shell 펼치기 (빈 상태)</summary>
+            <div id="ccEdgeObserve"></div>
+          </details>
+        </div>
       </section>
       <section>
-        <h2>진입 엔진 인벤토리 <span class="hint muted" id="ctEngMeta"></span></h2>
-        <div class="body"><div id="ctEngines"></div></div>
+        <h2>진입 엔진 인벤토리 <span class="hint muted">V2 생산자 폐기(2026-07-20)</span></h2>
+        <div class="body">
+          <!-- 로스터 생산자(V2 엔진 인벤토리 집계기)는 5dbc104 로 삭제됐다. V3 의 전략 로스터는
+               코드 레지스트리(strategy/registry.py)이고 대시보드가 읽는 durable store 에는
+               없다 — 봇이 **실제로 판정에 쓴** 전략은 "진입 차단 TOP"(binding_telemetry
+               strategy_id 원문)이 라이브로 보여준다. 빈 표를 "엔진 0개" 처럼 두지 않는다. -->
+          <div class="offline-note">엔진 인벤토리 집계기는 <b>생산자가 삭제되어 데이터가 없습니다</b>
+            (V3 로스터는 코드 레지스트리이며 durable store 에 없음). 봇이 실제로 판정에 사용한
+            전략은 <b>진입 차단 TOP</b> 의 <code>strategy_id</code> 원문에서 확인하십시오.</div>
+          <details class="plan-fold" style="margin-top:8px">
+            <summary>V2 엔진 인벤토리 shell 펼치기 (빈 상태) <span class="hint muted" id="ctEngMeta"></span></summary>
+            <div id="ctEngines"></div>
+          </details>
+        </div>
       </section>
 
       <section>
@@ -1316,7 +1350,7 @@
         document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
         btn.classList.add("active");
         $(btn.dataset.tab).classList.add("active");
-        if (latestCrypto) { renderPnlChart(latestCrypto); renderGrowth(latestCrypto); }  // charts need visible canvas to size
+        if (latestCrypto) { renderPnlChart(latestCrypto); renderGrowth(); }  // charts need visible canvas to size
         if (btn.dataset.tab === "cryptoObserve") renderEntryChart();
       });
     });
@@ -1789,8 +1823,14 @@
       }
       const kBox = $("ctKpiInterp");
       if (kBox) {
-        const pnl = c.pnl || {};
-        const n = pnl.total_closed, wr = pnl.win_rate_pct ?? pnl.win_rate, ar = pnl.avg_r;
+        // 성과 해석 = V3 summary 직독(2026-07-21 재배선 · 성장추세와 동일 사고 유형).
+        // 구 코드는 죽은 V2 export 의 `c.pnl` 을 읽어 total_closed 가 영구 0 이었고, 원장에
+        // 청산 36건이 쌓여 있는데도 항상 "청산 표본 0건 — 표본 누적 후" 를 표시했다.
+        // 먼지 제외(real) 기준을 쓴다 — 위 KPI 행과 동일 기준(먼지 65건이 승률을 1% 로 왜곡).
+        const pnl = (latestV3Account || {}).summary || {};
+        const n = pnl.real_closed ?? pnl.total_closed;
+        const wr = pnl.win_rate_real ?? pnl.win_rate;
+        const ar = pnl.avg_r_real ?? pnl.avg_r;
         if (n == null || n < 10) {
           kBox.innerHTML = `<div class="interp">청산 표본 ${n ?? 0}건 — 통계 해석은 표본 누적 후(≥10건)에 유의미합니다.</div>`;
         } else if (typeof ar === "number") {
@@ -2060,7 +2100,7 @@
         : `${fmt(sumq.total_closed ?? 0)}건`;
       renderOpenPositions(opens);
       renderPnlChart(c);
-      renderGrowth(c);
+      renderGrowth();
       renderChangelog(c);
       renderEpochs(c);
       renderGateAb(c);
@@ -2322,31 +2362,51 @@
             grid:{ color:x=>Number(x.tick?.value||0)===0 ? "rgba(139,148,158,0.34)" : "rgba(139,148,158,0.08)" } } },
       } });
     }
-    function renderGrowth(c) {
-      const g = (c.status || {}).growth || {};
+    // 성장추세 = **V3 effect store 직독**(2026-07-21 재배선). 구 코드는 죽은 V2 export 의
+    // `c.status.growth` 를 읽어 항상 "성장 시계열 데이터 없음 · net-R 표본 0" 이었다 — 원장에는
+    // net_r 101건이 있는데도 빈 상자였다. 소스 = /api/crypto/v3_account 의 growth 블록.
+    // ⚠️ 좌측 곡선은 TWR 이 아니다(일별 시가평가 자본 시계열 부재 · reader `_GROWTH_NOT_TWR_NOTE`).
+    //    이름을 "시드 대비 누적 실현손익" 으로 바꿔 표시한다 — 이름만 TWR 인 값은 만들지 않는다.
+    function renderGrowth() {
+      const g = ((latestV3Account || {}).growth) || {};
       const meta = g.meta || {};
       const pd = v => v==null ? '<span class="muted">—</span>' : `<b class="${cls(v)}">${pct(v)}</b>`;
+      const win = meta.rolling_window || 20, nR = Number(meta.n_trades_net_r || 0);
       $("ctGrowthMeta").innerHTML = [
-        `TWR ${pd(meta.twr_final_pct)}`,
-        `최대낙폭 <b class="neg">${meta.max_drawdown_pct==null?"—":pct(meta.max_drawdown_pct)}</b>`,
-        `알파(vsBTC) ${meta.alpha_vs_btc_pct==null ? '<span class="muted">BTC 대기</span>' : pd(meta.alpha_vs_btc_pct)}`,
-        `net-R 표본 ${fmt(meta.n_trades_net_r||0)}`,
+        `${esc(meta.label || "시드 대비 누적 실현손익")} ${pd(meta.growth_final_pct)}`,
+        `최대낙폭 ${meta.max_drawdown_pct==null?'<span class="muted">—</span>':`<b class="neg">${pct(meta.max_drawdown_pct)}</b>`}`,
+        `알파(vsBTC) ${meta.alpha_vs_btc_pct!=null ? pd(meta.alpha_vs_btc_pct)
+            : `<span class="muted">${esc(meta.alpha_blank_reason || "미산출")}</span>`}`,
+        `net-R 표본 ${fmt(nR)}${nR < win ? `/${win} <span class="muted">(롤링 미달)</span>` : " <span class=\"muted\">· 먼지 제외</span>"}`,
       ].join(" · ");
-      const twr=g.twr||[], roll=g.rolling_net_r||[], uw=g.underwater||[], bench=g.benchmark_btc||[];
+      const curve=g.curve||[], roll=g.rolling_net_r||[], uw=g.underwater||[], bench=g.benchmark_btc||[];
       if (typeof Chart === "undefined") { $("ctGrowthEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패</div>'; return; }
-      if (!twr.length && !roll.length) { $("ctGrowthEmpty").innerHTML = '<div class="empty">성장 시계열 데이터 없음</div>'; return; }
-      $("ctGrowthEmpty").innerHTML = "";
+      if (!curve.length && !roll.length) {
+        $("ctGrowthEmpty").innerHTML =
+          `<div class="empty">${esc((latestV3Account||{}).reason || "V3 성장 데이터 없음 — 청산 체결 대기")}</div>`;
+        return;
+      }
+      $("ctGrowthEmpty").innerHTML = meta.not_twr_note
+        ? `<div class="offline-note">${esc(meta.not_twr_note)}</div>` : "";
       const bMap = new Map(bench.map(b => [b.date, b.btc_cum_pct]));
-      twrChart = growthLine($("ctGrowthTwr"), twrChart, twr.map(t=>t.date), [
-        { label:"내 성장(TWR)", data:twr.map(t=>t.twr_cum_pct), borderColor:"#c99a06", backgroundColor:"rgba(242,204,96,0.08)", borderWidth:2, fill:false, tension:0.25, pointRadius:0 },
-        { label:"BTC 보유", data:twr.map(t=>bMap.has(t.date)?bMap.get(t.date):null), borderColor:"rgba(139,148,158,0.75)", borderWidth:1.4, borderDash:[4,3], fill:false, tension:0.25, pointRadius:0, spanGaps:true },
-      ], 1, "%");
-      rollChart = growthLine($("ctGrowthRoll"), rollChart, roll.map(r=>r.idx), [
-        { label:"롤링20 net-R", data:roll.map(r=>r.rolling_net_r), borderColor:"#58a6ff", backgroundColor:"rgba(88,166,255,0.10)", borderWidth:2, fill:true, tension:0.25, pointRadius:0 },
-      ], 2, "R");
+      twrChart = growthLine($("ctGrowthTwr"), twrChart, curve.map(t=>t.date), [
+        { label:"내 성장(실현손익/시드)", data:curve.map(t=>t.growth_pct), borderColor:"#c99a06", backgroundColor:"rgba(242,204,96,0.08)", borderWidth:2, fill:false, tension:0.25, pointRadius:2 },
+        { label:"BTC 보유", data:curve.map(t=>bMap.has(t.date)?bMap.get(t.date):null), borderColor:"rgba(139,148,158,0.75)", borderWidth:1.4, borderDash:[4,3], fill:false, tension:0.25, pointRadius:2, spanGaps:true },
+      ], 2, "%");
+      // 표본 < 창 이면 롤링 곡선을 만들지 않는다(짧은 창으로 몰래 대체 금지) — 사유를 그 자리에 쓴다.
+      if (!roll.length) {
+        if (rollChart) { rollChart.destroy(); rollChart = null; }
+        $("ctGrowthRollEmpty").innerHTML =
+          `<div class="empty">롤링${win} 미산출 — 먼지 제외 net-R 표본 ${fmt(nR)}/${win}</div>`;
+      } else {
+        $("ctGrowthRollEmpty").innerHTML = "";
+        rollChart = growthLine($("ctGrowthRoll"), rollChart, roll.map(r=>r.idx), [
+          { label:`롤링${win} net-R`, data:roll.map(r=>r.rolling_net_r), borderColor:"#58a6ff", backgroundColor:"rgba(88,166,255,0.10)", borderWidth:2, fill:true, tension:0.25, pointRadius:0 },
+        ], 2, "R");
+      }
       uwChart = growthLine($("ctGrowthUw"), uwChart, uw.map(u=>u.date), [
-        { label:"낙폭", data:uw.map(u=>u.drawdown_pct), borderColor:"#f85149", backgroundColor:"rgba(248,81,73,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:0 },
-      ], 1, "%");
+        { label:"낙폭", data:uw.map(u=>u.drawdown_pct), borderColor:"#f85149", backgroundColor:"rgba(248,81,73,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:2 },
+      ], 2, "%");
     }
     function renderChangelog(c) {
       const cl = c.changelog || {};

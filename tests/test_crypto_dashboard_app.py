@@ -565,3 +565,258 @@ def test_index_has_v3_account_panel(tmp_path):
     assert "/api/crypto/v3_account" in html          # frontend fetches the V3 account plane
     assert "V2 아카이브" in html and "V3 ▶" in html   # V2|V3 boundary marker label
     assert "cutover" in html
+
+
+# ─── 성장추세 패널 = V3 직독 (2026-07-21 재배선) ────────────────────────────────
+# 사고: `renderGrowth` 가 죽은 V2 export 의 `c.status.growth` 를 읽어, 원장에 net_r 101건이
+# 있는데도 "성장 시계열 데이터 없음 · net-R 표본 0" 을 표시했다(헤더 pill 과 동일 유형의
+# 미재배선). 아래 테스트는 세 곡선이 V3 effect store 사실에서 실제로 산출되는지 못 박는다.
+
+def test_v3_account_growth_curve_and_drawdown(tmp_path, monkeypatch):
+    """성장곡선 = 시드 대비 누적 실현손익 %, 낙폭 = 고점 대비 — 순수 산술."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:BTCUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 1000.0, "cash_balance": 1050.0, "realized_pnl": 50.0,
+               "fees_paid": 0.0, "utc_day": "2026-07-21"},
+        fills=[
+            {"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+             "price": 100.0, "observed_at": "2026-07-20T00:00:00+00:00"},
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 5.0,
+             "price": 110.0, "net_pnl": 50.0, "net_r": 1.0,
+             "observed_at": "2026-07-20T01:00:00+00:00"},
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 5.0,
+             "price": 90.0, "net_pnl": -80.0, "net_r": -1.6,
+             "observed_at": "2026-07-21T01:00:00+00:00"},
+        ],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    g = CryptoReader(tmp_path / "x.json").v3_account()["growth"]
+    # day1 +50/1000 = +5%, day2 cum -30/1000 = -3%
+    assert [c["growth_pct"] for c in g["curve"]] == [5.0, -3.0]
+    assert [c["equity"] for c in g["curve"]] == [1050.0, 970.0]
+    # 낙폭: day1 은 신고점(0%), day2 는 1050 → 970 = -7.619%
+    assert g["underwater"][0]["drawdown_pct"] == 0.0
+    assert abs(g["underwater"][1]["drawdown_pct"] - (-7.619)) < 0.001
+    assert g["meta"]["max_drawdown_pct"] == g["underwater"][1]["drawdown_pct"]
+    assert g["meta"]["growth_final_pct"] == -3.0
+
+
+def test_v3_account_growth_is_not_labelled_twr(tmp_path, monkeypatch):
+    """0-A: 일별 시가평가 자본이 없어 TWR 을 정의대로 못 내므로 TWR 이라 부르지 않는다."""
+    db = tmp_path / "runtime.sqlite3"
+    _make_v3_runtime(db, state={"seed_equity": 1000.0, "cash_balance": 1000.0,
+                                "realized_pnl": 0.0, "fees_paid": 0.0, "utc_day": "2026-07-21"})
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    meta = CryptoReader(tmp_path / "x.json").v3_account()["growth"]["meta"]
+    assert meta["label"] == "시드 대비 누적 실현손익"
+    assert "TWR 아님" in meta["not_twr_note"]
+    assert "twr" not in {k.lower() for k in meta if k != "not_twr_note"}
+
+
+def test_v3_account_growth_rolling_needs_full_window_and_excludes_dust(tmp_path, monkeypatch):
+    """표본<20 이면 롤링 곡선을 만들지 않고 표본 수만 정직 보고. 먼지 체결은 표본에서 제외."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:BTCUSDT:long"
+    fills = [{"position_id": pid, "action": "entry", "side": "long", "quantity": 100.0,
+              "price": 100.0, "observed_at": "2026-07-20T00:00:00+00:00"}]
+    # 25 정상 청산(net_r=1.0) + 5 먼지 청산(qty < 100*1e-4, net_r=-9.0)
+    for i in range(25):
+        fills.append({"position_id": pid, "action": "reduce", "side": "long", "quantity": 1.0,
+                      "price": 101.0, "net_pnl": 1.0, "net_r": 1.0,
+                      "observed_at": f"2026-07-20T{i:02d}:00:00+00:00"})
+    for i in range(5):
+        fills.append({"position_id": pid, "action": "reduce", "side": "long", "quantity": 1e-6,
+                      "price": 101.0, "net_pnl": 0.0, "net_r": -9.0,
+                      "observed_at": f"2026-07-21T{i:02d}:00:00+00:00"})
+    _make_v3_runtime(db, state={"seed_equity": 1000.0, "cash_balance": 1025.0,
+                                "realized_pnl": 25.0, "fees_paid": 0.0, "utc_day": "2026-07-21"},
+                     fills=fills)
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    g = CryptoReader(tmp_path / "x.json").v3_account()["growth"]
+    assert g["meta"]["n_trades_net_r"] == 25            # 먼지 5건 제외
+    assert g["meta"]["dust_excluded"] is True
+    assert len(g["rolling_net_r"]) == 25 - 20 + 1       # 창 20 → 6점
+    # 먼지의 net_r=-9.0 이 섞였다면 평균이 1.0 일 수 없다
+    assert all(abs(p["rolling_net_r"] - 1.0) < 1e-9 for p in g["rolling_net_r"])
+
+    # 표본이 창보다 적으면 곡선 없음 + 표본 수 보고 (짧은 창으로 몰래 대체하지 않는다)
+    db2 = tmp_path / "runtime2.sqlite3"
+    _make_v3_runtime(db2, state={"seed_equity": 1000.0, "cash_balance": 1000.0,
+                                 "realized_pnl": 0.0, "fees_paid": 0.0, "utc_day": "2026-07-21"},
+                     fills=fills[:6])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db2))
+    g2 = CryptoReader(tmp_path / "x.json").v3_account()["growth"]
+    assert g2["rolling_net_r"] == [] and g2["meta"]["rolling_ready"] is False
+    assert g2["meta"]["n_trades_net_r"] == 5 and g2["meta"]["rolling_window"] == 20
+
+
+def test_v3_account_growth_alpha_states_reason_when_no_btc(tmp_path, monkeypatch):
+    """알파 미산출이면 막연한 '대기' 가 아니라 **사유**를 실어 보낸다(대표님 2026-07-21)."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:BTCUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 1000.0, "cash_balance": 1050.0, "realized_pnl": 50.0,
+               "fees_paid": 0.0, "utc_day": "2026-07-20"},
+        fills=[
+            {"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+             "price": 100.0, "observed_at": "2026-07-20T00:00:00+00:00"},
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 10.0,
+             "price": 110.0, "net_pnl": 50.0, "net_r": 1.0,
+             "observed_at": "2026-07-20T01:00:00+00:00"},
+        ],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(tmp_path / "nope.sqlite3"))
+    meta = CryptoReader(tmp_path / "x.json").v3_account()["growth"]["meta"]
+    assert meta["alpha_vs_btc_pct"] is None
+    assert meta["alpha_blank_reason"] and "관측 원장 없음" in meta["alpha_blank_reason"]
+    assert meta["btc_final_pct"] is None
+
+
+def test_v3_account_growth_alpha_from_observed_btc_marks(tmp_path, monkeypatch):
+    """BTC 벤치마크는 봇이 01 observe 에서 기록한 마크가로만 만든다(외부 재조회 0)."""
+    import time as _time
+
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:ETHUSDT:long"
+    day = "2026-07-20"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 1000.0, "cash_balance": 1050.0, "realized_pnl": 50.0,
+               "fees_paid": 0.0, "utc_day": day},
+        fills=[
+            {"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+             "price": 100.0, "observed_at": f"{day}T00:00:00+00:00"},
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 10.0,
+             "price": 110.0, "net_pnl": 50.0, "net_r": 1.0,
+             "observed_at": f"{day}T01:00:00+00:00"},
+        ],
+    )
+    # 성장곡선의 시작일(= 첫 청산일)과 같은 UTC 날짜에 BTC 마크 2개: 100 → 110 (+10%)
+    from datetime import datetime, timezone
+    base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    obs = tmp_path / "observations.sqlite3"
+    con = sqlite3.connect(obs)
+    con.execute("CREATE TABLE flow_observations (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "symbol TEXT NOT NULL, observed_at REAL NOT NULL, open_interest REAL, "
+                "mark_price REAL, taker_ratio REAL, taker_event_time REAL, "
+                "funding_rate REAL, funding_event_time REAL)")
+    con.executemany("INSERT INTO flow_observations (symbol, observed_at, mark_price) VALUES (?,?,?)",
+                    [("BTCUSDT", base + 3600, 100.0), ("BTCUSDT", base + 7200, 110.0)])
+    con.commit()
+    con.close()
+    del _time
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
+    g = CryptoReader(tmp_path / "x.json").v3_account()["growth"]
+    assert g["benchmark_btc"][-1]["btc_cum_pct"] == 10.0
+    assert g["benchmark_btc"][0]["basis_price"] == 100.0     # 기준점 숨기지 않음
+    # 내 성장 +5% - BTC +10% = 알파 -5%
+    assert g["meta"]["growth_final_pct"] == 5.0
+    assert g["meta"]["alpha_vs_btc_pct"] == -5.0
+    assert g["meta"]["alpha_blank_reason"] is None
+
+
+def test_index_growth_panel_reads_v3_not_dead_v2_export(tmp_path):
+    """패널이 V3 소스를 읽는지 + TWR 오라벨이 되살아나지 않는지."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert "(latestV3Account || {}).growth" in html      # V3 직독
+    assert "(c.status || {}).growth" not in html         # 죽은 V2 export 재발 금지
+    assert "시드 대비 성장 (TWR)" not in html            # 이름만 TWR 인 라벨 금지
+    assert "시드 대비 누적 실현손익" in html
+
+
+def test_index_kpi_interpretation_reads_v3_summary_not_dead_pnl(tmp_path):
+    """성장추세와 **같은 사고 유형**(§3-K 전수): 성과 해석문이 죽은 `c.pnl` 을 읽어 원장에
+    청산 36건이 있는데도 영구 "청산 표본 0건" 을 그렸다. V3 summary 직독으로 재배선."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert "(latestV3Account || {}).summary || {}" in html
+    assert "const pnl = c.pnl || {};" not in html
+
+
+# ─── 재발 방지 SSOT: 템플릿이 읽는 /api/crypto 키는 실제로 생산되는 키여야 한다 ──────
+# 2026-07-21 까지 같은 사고가 두 번 났다(헤더 pill · 성장추세). 근본 = V2 export 가
+# cutover 로 소멸했는데 템플릿이 **존재하지도 않는 키**를 계속 읽어, `|| {}` 폴백이
+# 조용히 빈 객체를 돌려주고 화면은 "데이터 없음"(= 정상적 빈 상태처럼 보이는 거짓말)을
+# 그렸다는 것. 아래 표가 SSOT 다 — 템플릿에서 읽는 모든 `/api/crypto` 키는
+#   (a) `_offline_state()`/`_offline_status()` 가 실제로 생산하는 키(= honest blank_reason 동반)이거나
+#   (b) 아래 DEAD_V2_SHELL 에 등재된 "생산자 삭제 · 접힌 shell + offline-note" 이거나
+# 둘 중 하나여야 한다. 새 패널이 죽은 키를 읽으면 이 테스트가 즉시 깨진다.
+
+#: 화면 코드에서 `c.` 로 시작하지만 /api/crypto 페이로드가 아닌 지역 변수(테이블 컬럼 객체 등).
+_NOT_PAYLOAD = {"num", "key", "render", "cls", "label", "count"}
+
+#: 생산자가 V2 purge(5dbc104)로 삭제됐고 V3 대체 소스가 없는 키.
+#: 화면은 반드시 접힌 shell + "생산자가 삭제되어 데이터가 없습니다" 안내와 함께 그린다.
+DEAD_V2_SHELL = {
+    "changelog": "빌드 stamp 생산자 삭제 — V3 대체 없음",
+    "gate_ab": "차단신호 반사실 손익 생산자 삭제 — V3 는 차단 '사유' 만 보유(진입 차단 TOP 이 라이브)",
+    "paired_ab": "CRYPTO_AB_SHADOW_PRESETS 페어 러너 삭제 — V3 대체 없음",
+    "edge_observe": "V2 export 전용 — V3 대체 없음",
+}
+#: `c.status.<key>` 중첩 읽기의 dead shell.
+DEAD_V2_STATUS_SHELL = {"epochs": "epoch 코호트 집계 생산자 삭제 — V3 대체 없음"}
+
+
+def _index_html_code(tmp_path):
+    """index.html 본문에서 `//` 줄주석을 제거한 '실제 실행 코드' 문자열."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    return "\n".join(
+        line.split("//")[0] if "://" not in line else line
+        for line in html.splitlines()
+    )
+
+
+def test_template_never_reads_a_key_the_crypto_api_does_not_produce(tmp_path):
+    import re
+
+    from dashboard.crypto_reader import _offline_state, _offline_status
+
+    code = _index_html_code(tmp_path)
+    produced = set(_offline_state("t").keys())
+    read = {m for m in re.findall(r"\bc\.([a-z_0-9]+)", code)} - _NOT_PAYLOAD
+    unknown = read - produced - set(DEAD_V2_SHELL)
+    assert not unknown, (
+        f"템플릿이 /api/crypto 가 생산하지 않는 키를 읽습니다: {sorted(unknown)}. "
+        "V3 소스로 재배선하거나, 생산자가 없으면 DEAD_V2_SHELL 에 등재하고 "
+        "접힌 shell + offline-note 로 표시하십시오."
+    )
+    # 중첩 `c.status.<key>` 도 동일 규칙 (성장추세 사고가 바로 이 형태였다)
+    st_produced = set(_offline_status().keys())
+    st_read = set(re.findall(r"\(c\.status \|\| \{\}\)\.([a-z_0-9]+)", code))
+    st_unknown = st_read - st_produced - set(DEAD_V2_STATUS_SHELL)
+    assert not st_unknown, f"템플릿이 status 에 없는 키를 읽습니다: {sorted(st_unknown)}"
+
+
+def test_dead_v2_shell_panels_say_producer_was_deleted(tmp_path):
+    """dead shell 은 조용한 '데이터 없음' 이 아니라 사유를 화면에 적어야 한다."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    # 각 dead 키의 렌더 타깃이 접힌 shell 안에 있고, 안내문이 붙어 있다
+    assert html.count("생산자가 삭제되어 데이터가 없습니다") >= 3
+    for anchor in ("ctChangelog", "ctEpochs", "ctGateAb", "ctPaired", "ccEdgeObserve"):
+        assert anchor in html
+    assert "V2 실험 · epoch shell 펼치기" in html
+    assert "V2 엣지 관측 shell 펼치기" in html
