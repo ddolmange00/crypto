@@ -8,7 +8,9 @@ reader state. Uses tmp_path only — never reads or writes the real data file.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -1162,7 +1164,118 @@ def test_v3_admin_recurrence_and_implementation(tmp_path, monkeypatch):
     for k, v in labels.items():
         if "미장" in k or "지수" in k or "이벤트" in k:
             assert v == "미구현"
-    assert adm["processes"]["dashboard"]["alive"] is True
+    # 프로세스 감시 구획: 소유 전수 판정이 살아 있고 카운트를 들고 온다(구조 계약).
+    pr = adm["processes"]
+    assert pr["available"] is True
+    assert set(pr["counts"]) == {"bot", "dashboard", "claude"}
+    assert pr["dashboard"]["self_pid"] == os.getpid()
+    assert "consistency" in pr and pr["consistency"]["verdict"] in ("정상", "경고")
+
+
+# ── 프로세스 감시: 정본/좀비/중복/유령 판정 (순수 분류기 시뮬 — 2026-07-21) ──────────
+
+def test_process_classifier_healthy_single_of_each():
+    """봇1(lock 일치)·대시보드1·claude1 = 전 항목 정상, 정합성 정상."""
+    from dashboard.crypto_reader import _classify_processes
+    out = _classify_processes(
+        bots=[{"pid": 100, "cwd": "/r", "proofs": ["cwd", "lock"]}],
+        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["cwd", "port"]}],
+        claudes=[{"pid": 300, "cwd": "/r", "worktree": False}],
+        lock_pid=100, listeners=[200], self_pid=999,
+    )
+    assert out["counts"] == {"bot": 1, "dashboard": 1, "claude": 1}
+    assert out["bot"]["verdict"] == "정상" and out["bot"]["processes"][0]["is_canonical"] is True
+    assert out["dashboard"]["verdict"] == "정상"
+    assert out["claude"]["verdict"] == "정상"
+    assert out["consistency"]["verdict"] == "정상"
+    assert out["consistency"]["line"].endswith("= 정상")
+
+
+def test_process_classifier_detects_zombie_bot():
+    """봇 2개 + lock 이 하나만 가리킴 → 나머지는 좀비/유령, 정합성 경고."""
+    from dashboard.crypto_reader import _classify_processes
+    out = _classify_processes(
+        bots=[{"pid": 100, "cwd": "/r", "proofs": ["cwd", "lock"]},
+              {"pid": 101, "cwd": "/r", "proofs": ["cwd"]}],
+        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["port"]}],
+        claudes=[], lock_pid=100, listeners=[200], self_pid=999,
+    )
+    assert out["bot"]["verdict"] == "좀비"
+    assert out["bot"]["zombie_pids"] == [101]
+    canon = {p["pid"]: p["is_canonical"] for p in out["bot"]["processes"]}
+    assert canon == {100: True, 101: False}
+    assert out["consistency"]["verdict"] == "경고"
+    assert any("좀비" in w or "유령" in w for w in out["consistency"]["warnings"])
+
+
+def test_process_classifier_detects_duplicate_dashboard():
+    """대시보드(이 프로젝트) 2개 → 중복, 정합성 경고."""
+    from dashboard.crypto_reader import _classify_processes
+    out = _classify_processes(
+        bots=[{"pid": 100, "cwd": "/r", "proofs": ["lock"]}],
+        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["port"]},
+                {"pid": 201, "cwd": "/r", "proofs": ["cwd"]}],
+        claudes=[], lock_pid=100, listeners=[200, 201], self_pid=200,
+    )
+    assert out["dashboard"]["verdict"] == "중복"
+    assert out["consistency"]["verdict"] == "경고"
+
+
+def test_process_classifier_detects_foreign_listener():
+    """:9102 를 우리 소유 아닌 PID 가 점유 → 주의(foreign_listeners 노출)."""
+    from dashboard.crypto_reader import _classify_processes
+    out = _classify_processes(
+        bots=[{"pid": 100, "cwd": "/r", "proofs": ["lock"]}],
+        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["cwd"]}],
+        claudes=[], lock_pid=100, listeners=[200, 909], self_pid=999,
+    )
+    assert out["dashboard"]["foreign_listeners"] == [909]
+    assert out["dashboard"]["verdict"] == "주의"
+
+
+def test_process_classifier_flags_forgotten_claude_sessions():
+    """이 프로젝트 대상 claude 세션 2개 이상 → 잊힌 세션 경고(오늘 밤 사고 재발 방지)."""
+    from dashboard.crypto_reader import _classify_processes
+    out = _classify_processes(
+        bots=[{"pid": 100, "cwd": "/r", "proofs": ["lock"]}],
+        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["port"]}],
+        claudes=[{"pid": 300, "cwd": "/r", "worktree": False},
+                 {"pid": 8935, "cwd": "/r", "worktree": False}],
+        lock_pid=100, listeners=[200], self_pid=999,
+    )
+    assert out["claude"]["verdict"] == "주의"
+    assert "잊힌 세션 확인 필요" in out["claude"]["detail"]
+    assert out["consistency"]["verdict"] == "경고"
+
+
+def test_process_classifier_bot_down_and_missing_lock():
+    """봇 0개 → 미가동. 봇 있으나 lock 미확인 → 주의(정본 표식 없음)."""
+    from dashboard.crypto_reader import _classify_processes
+    down = _classify_processes([], [], [], None, [], 999)
+    assert down["bot"]["verdict"] == "미가동" and down["counts"]["bot"] == 0
+    nolock = _classify_processes(
+        bots=[{"pid": 100, "cwd": "/r", "proofs": ["cwd"]}],
+        dashes=[], claudes=[], lock_pid=None, listeners=[], self_pid=999,
+    )
+    assert nolock["bot"]["verdict"] == "주의"
+
+
+def test_process_probe_live_reuses_ctl_and_excludes_foreign_projects():
+    """라이브 probe 는 crypto_ctl 판정을 재사용하고, 반환된 프로세스 cwd 는 전부 이 프로젝트다.
+
+    (타 프로젝트 오탐 방지 증명 — STOCKBOT/물류 세션이 섞여 있어도 cwd 로 배제된다.)
+    """
+    from dashboard.crypto_reader import _process_probe, _v3_runtime_db_path, _CTL_PATH
+    from config.settings import PROJECT_ROOT
+    root = str(Path(PROJECT_ROOT).resolve())
+    out = _process_probe(_v3_runtime_db_path())
+    assert out["available"] is True
+    assert out["ctl_source"] == str(_CTL_PATH)      # crypto_ctl 재사용(이원화 없음)
+    for section in ("bot", "dashboard", "claude"):
+        for proc in out[section]["processes"]:
+            cwd = proc.get("cwd")
+            if cwd:                                  # cwd 가 확인된 프로세스는 반드시 이 프로젝트
+                assert cwd == root or cwd.startswith(root + os.sep)
 
 
 def test_v3_admin_dust_audit_partitions_by_fix_time(tmp_path, monkeypatch):

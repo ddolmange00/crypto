@@ -2272,40 +2272,258 @@ def _proc_uptime(pid: int) -> dict[str, Any]:
     return out
 
 
-def _process_probe(runtime_db: Path) -> dict[str, Any]:
-    """봇·대시보드 프로세스 생존 — PID·생사·uptime(read-only).
+# ── crypto_ctl 재사용: 프로세스 소유 판정 SSOT(이원화 금지) ────────────────────
+# "이 프로세스가 이 프로젝트 것인가" 판정(cwd==ROOT + runtime.lock PID + :9102 포트 소유
+# 증명)은 ``scripts/ops/crypto_ctl.py`` 가 이미 갖고 있다. 대시보드가 같은 판정을 새로 짜면
+# 두 곳이 어긋난다(2026-07-20 사고: STOCKBOT_V3 의 ``-m dashboard.app`` 을 우리 것으로 오귀속).
+# 그래서 crypto_ctl 을 로드해 그 함수(``find_processes``/``lock_pid``/``port_listener_pids``/
+# ``proc_cwd``/``ROOT``)를 **그대로 호출**한다. ``scripts/ops`` 에 ``__init__.py`` 가 없어 패키지
+# import 가 안 되므로 파일 경로로 로드하고(모듈명 ``crypto_ctl_ops`` · ``__main__`` 이 아니라
+# CLI ``main()`` 미실행 · 모듈 상단은 부작용 없는 상수·함수 정의뿐), 로드 실패는 fail-soft 다
+# (프로세스 구획만 사유와 함께 비고 나머지 관리자 패널은 살아서 온다).
+_CTL_PATH = Path(__file__).resolve().parent.parent / "scripts" / "ops" / "crypto_ctl.py"
+_CTL_CACHE: dict[str, Any] = {"mod": None, "error": None, "loaded": False}
 
-    봇 PID 의 출처는 ``runtime.lock``(봇 자신이 쓴 flock 파일)이라 추측이 아니다. 생사 판정은
-    ``os.kill(pid, 0)`` — POSIX 표준의 **존재 확인 전용** 호출로 신호를 보내지 않는다.
-    대시보드는 이 코드가 도는 프로세스 자신이므로 ``os.getpid()`` 가 곧 정답이다.
-    """
-    bot: dict[str, Any] = {
-        "role": "V3 봇(auto_trade.app run)", "pid": None, "alive": None,
-        "source": "data/auto_trade_runtime/runtime.lock", "error": None,
-    }
-    lock = runtime_db.parent / "runtime.lock"
+
+def _load_ctl() -> Any:
+    """``crypto_ctl.py`` 를 로드해 반환(1회 캐시). 실패 시 ``None`` + ``_CTL_CACHE['error']``."""
+    if _CTL_CACHE["loaded"]:
+        return _CTL_CACHE["mod"]
+    _CTL_CACHE["loaded"] = True
     try:
-        bot["pid"] = int(lock.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError) as exc:
-        bot["error"] = f"락 파일 미확인: {exc} — 생사 미확인(꺼졌다는 뜻이 아닙니다)."
-    if bot["pid"]:
-        try:
-            os.kill(int(bot["pid"]), 0)
-            bot["alive"] = True
-        except ProcessLookupError:
-            bot["alive"] = False
-        except PermissionError:
-            bot["alive"] = True
-        except OSError as exc:
-            bot["error"] = str(exc)
-        if bot["alive"]:
-            bot.update(_proc_uptime(int(bot["pid"])))
-    dash: dict[str, Any] = {
-        "role": "대시보드(dashboard.app)", "pid": os.getpid(), "alive": True,
-        "source": "os.getpid() — 이 응답을 만든 프로세스 자신", "error": None,
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("crypto_ctl_ops", _CTL_PATH)
+        if spec is None or spec.loader is None:
+            _CTL_CACHE["error"] = f"crypto_ctl 스펙 생성 실패: {_CTL_PATH}"
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CTL_CACHE["mod"] = mod
+    except Exception as exc:  # noqa: BLE001 — 운영 CLI 부재/문법오류에도 대시보드는 살아야 한다
+        _CTL_CACHE["error"] = f"crypto_ctl 로드 실패: {exc}"
+    return _CTL_CACHE["mod"]
+
+
+def _ctl_match_view(ctl: Any, m: Any) -> dict[str, Any]:
+    """``crypto_ctl.ProcessMatch`` → 표시 dict(+ ``ps -o lstart`` 기동시각). ``os.kill(pid,0)`` 존재확인."""
+    alive = ctl.pid_alive(m.pid)
+    up = _proc_uptime(m.pid)
+    return {
+        "pid": m.pid,
+        "alive": alive,
+        "etime": m.etime,
+        "started_at": up.get("started_at"),
+        "cwd": m.cwd,
+        "proofs": list(m.proofs),
     }
-    dash.update(_proc_uptime(os.getpid()))
-    return {"bot": bot, "dashboard": dash}
+
+
+def _find_claude_sessions(ctl: Any) -> list[dict[str, Any]]:
+    """이 프로젝트를 대상으로 도는 ``claude`` 세션(잊힌 세션 재발 감지의 핵심).
+
+    오탐 방지 = crypto_ctl 과 **동일한 cwd 소유 증명**을 재사용한다(``ctl.proc_cwd``/``ctl.ROOT``).
+    argv0 basename 이 정확히 ``claude`` 인 프로세스만 후보로 삼아(``webapp.py`` 등 배제) 그중 cwd 가
+    이 프로젝트(루트 또는 그 하위 worktree)인 것만 남긴다 — 타 프로젝트(STOCKBOT·물류 등) 세션은
+    cwd 로 hard-exclude 한다. cwd 미확인은 소유 불명이라 제외(fail-closed — 남의 것을 우리 것으로
+    표시하지 않는다). 이 함수는 조회만 한다(어떤 세션에도 신호를 보내지 않음).
+    """
+    out: list[dict[str, Any]] = []
+    root = ctl.ROOT
+    self_pid = os.getpid()
+    root_prefix = str(root) + os.sep
+    for pid, etime, command in ctl._ps_lines():
+        if pid == self_pid:
+            continue
+        first = command.split(None, 1)[0] if command else ""
+        if os.path.basename(first) != "claude":
+            continue
+        cwd = ctl.proc_cwd(pid)
+        if cwd is None:
+            continue  # cwd 미확인 → 소유 불명. 오탐 방지 위해 제외.
+        try:
+            cwd_res = Path(cwd).resolve()
+        except (OSError, ValueError):
+            continue
+        is_root = cwd_res == root
+        is_worktree = str(cwd_res).startswith(root_prefix)
+        if not (is_root or is_worktree):
+            continue
+        up = _proc_uptime(pid)
+        out.append({
+            "pid": pid,
+            "etime": etime,
+            "started_at": up.get("started_at"),
+            "cwd": str(cwd_res),
+            "worktree": bool(is_worktree and not is_root),
+        })
+    out.sort(key=lambda c: c["pid"])
+    return out
+
+
+def _classify_processes(
+    bots: list[dict[str, Any]],
+    dashes: list[dict[str, Any]],
+    claudes: list[dict[str, Any]],
+    lock_pid: int | None,
+    listeners: list[int],
+    self_pid: int,
+) -> dict[str, Any]:
+    """수집된 프로세스 목록 → 정본/좀비/중복/유령 판정(순수 함수 · OS 호출 없음 · 테스트 대상).
+
+    - **봇**: ``runtime.lock`` 의 PID 가 정본(flock 소유자). 그와 다른 봇 프로세스는 좀비/유령
+      (중복 기동). 봇이 1개인데 lock 과 불일치하면 stale lock 또는 정본 아님 → 주의.
+    - **대시보드**: 이 프로젝트 소유 프로세스가 2개 이상이면 중복. ``:9102`` LISTEN 인데 우리
+      소유로 확인되지 않은 PID(``foreign``)는 주의.
+    - **claude**: 이 프로젝트 대상 세션이 2개 이상이면 잊힌 세션 가능성(주의) — 하나는 현재 활성.
+    """
+    for b in bots:
+        b["is_canonical"] = lock_pid is not None and b["pid"] == lock_pid
+        b["is_zombie"] = lock_pid is not None and b["pid"] != lock_pid
+    zombie_pids = [b["pid"] for b in bots if b["is_zombie"]]
+
+    if not bots:
+        bot_verdict = "미가동"
+        bot_detail = "auto_trade.app run 프로세스 없음 — 봇 정지 상태(꺼진 게 정상일 수도 있음)."
+    elif zombie_pids:
+        bot_verdict = "좀비"
+        bot_detail = (
+            f"봇 {len(bots)}개 감지 — lock PID {lock_pid} 가 정본, "
+            f"PID {', '.join(str(p) for p in zombie_pids)} 는 좀비/유령(중복 기동). "
+            f"`crypto_ctl.py bot restart` 로 정리하십시오."
+        )
+    elif lock_pid is None:
+        bot_verdict = "주의"
+        bot_detail = f"봇 {len(bots)}개 있으나 runtime.lock PID 미확인 — 정본 표식 없음."
+    else:
+        bot_verdict = "정상"
+        bot_detail = f"정본 1개(PID {bots[0]['pid']} · runtime.lock 일치)."
+
+    dash_pids = [d["pid"] for d in dashes]
+    foreign_listeners = [p for p in listeners if p not in set(dash_pids)]
+    if not dashes:
+        dash_verdict = "미가동"
+        dash_detail = ":9102 대시보드(이 프로젝트) 프로세스 없음."
+    elif len(dashes) > 1:
+        dash_verdict = "중복"
+        dash_detail = (
+            f"대시보드 {len(dashes)}개 중복 기동(PID {', '.join(str(p) for p in dash_pids)}) — "
+            f"하나만 남기십시오."
+        )
+    elif foreign_listeners:
+        dash_verdict = "주의"
+        dash_detail = (
+            f":9102 를 우리 소유로 확인되지 않은 PID "
+            f"{', '.join(str(p) for p in foreign_listeners)} 가 점유 중."
+        )
+    else:
+        dash_verdict = "정상"
+        dash_detail = f"1개(PID {dash_pids[0]} · :9102 LISTEN)."
+
+    n_claude = len(claudes)
+    if n_claude >= 2:
+        claude_verdict = "주의"
+        claude_detail = (
+            f"⚠️ 이 프로젝트 claude 세션 {n_claude}개 감지 — 잊힌 세션 확인 필요"
+            f"(PID {', '.join(str(c['pid']) for c in claudes)}). 동시 편집은 파일 충돌을 일으킵니다."
+        )
+    elif n_claude == 1:
+        claude_verdict = "정상"
+        claude_detail = f"claude 세션 1개(PID {claudes[0]['pid']}) — 현재 활성 세션."
+    else:
+        claude_verdict = "정상"
+        claude_detail = "이 프로젝트 대상 claude 세션 없음."
+
+    warnings: list[str] = []
+    if bot_verdict in ("좀비", "주의"):
+        warnings.append(bot_detail)
+    if dash_verdict in ("중복", "주의"):
+        warnings.append(dash_detail)
+    if claude_verdict == "주의":
+        warnings.append(claude_detail)
+    consistency_line = (
+        f"봇 {len(bots)} · 대시보드 {len(dashes)} · claude 세션 {n_claude}"
+    )
+    consistency = {
+        "verdict": "경고" if warnings else "정상",
+        "line": consistency_line + ("" if warnings else " = 정상"),
+        "warnings": warnings,
+    }
+    return {
+        "available": True,
+        "counts": {"bot": len(bots), "dashboard": len(dashes), "claude": n_claude},
+        "bot": {
+            "role": "V3 봇(auto_trade.app run)",
+            "lock_pid": lock_pid,
+            "processes": bots,
+            "zombie_pids": zombie_pids,
+            "verdict": bot_verdict,
+            "detail": bot_detail,
+            "source": "crypto_ctl.find_processes('bot') + runtime.lock",
+        },
+        "dashboard": {
+            "role": "대시보드(dashboard.app)",
+            "self_pid": self_pid,
+            "processes": dashes,
+            "listeners": listeners,
+            "foreign_listeners": foreign_listeners,
+            "verdict": dash_verdict,
+            "detail": dash_detail,
+            "source": "crypto_ctl.find_processes('dash') + :9102 LISTEN",
+        },
+        "claude": {
+            "role": "claude 세션(이 프로젝트 cwd)",
+            "processes": claudes,
+            "verdict": claude_verdict,
+            "detail": claude_detail,
+            "source": "crypto_ctl.proc_cwd == ROOT (cwd 소유 증명 재사용)",
+        },
+        "consistency": consistency,
+    }
+
+
+def _process_probe(runtime_db: Path) -> dict[str, Any]:
+    """봇·대시보드·claude 세션 전수 가시성 — 전량 read-only(신호 발송 0).
+
+    2026-07-20 사고 재발 방지: 봇을 밤새 5회 재기동하며 "몇 개가 켜졌는지" 감을 잃었고, 잊힌
+    claude 세션(PID 8935)이 40분간 살아 파일을 동시 편집했다. 이 구획이 (1)봇 전수 + 정본/좀비
+    (2)대시보드 중복 (3)이 프로젝트 대상 claude 세션을 한눈에 보여준다.
+
+    소유 판정은 ``crypto_ctl.py`` 의 함수를 재사용한다(cwd==ROOT + lock PID + 포트 증명 — 이원화
+    금지). 조회 수단은 ``ps``·``lsof``·``os.kill(pid,0)`` 뿐이라 어떤 프로세스에도 신호가 가지
+    않는다. crypto_ctl 로드 실패 시 프로세스 구획만 fail-soft(사유 + 대시보드 자기 PID 폴백).
+    """
+    self_pid = os.getpid()
+    ctl = _load_ctl()
+    if ctl is None:
+        return {
+            "available": False,
+            "reason": _CTL_CACHE.get("error") or f"crypto_ctl 로드 불가: {_CTL_PATH}",
+            "ctl_source": str(_CTL_PATH),
+            "counts": {"bot": None, "dashboard": None, "claude": None},
+            # 최소 폴백 — 이 응답을 만든 프로세스(대시보드 자신)는 확실히 안다.
+            "dashboard": {
+                "role": "대시보드(dashboard.app)", "self_pid": self_pid,
+                "processes": [{"pid": self_pid, "alive": True,
+                               **_proc_uptime(self_pid)}],
+                "verdict": "미확인", "detail": "crypto_ctl 미로드 — 소유 전수 판정 불가.",
+            },
+        }
+    try:
+        bots = [_ctl_match_view(ctl, m) for m in ctl.find_processes("bot")]
+        dashes = [_ctl_match_view(ctl, m) for m in ctl.find_processes("dash")]
+        lock = ctl.lock_pid()
+        listeners = list(ctl.port_listener_pids())
+        claudes = _find_claude_sessions(ctl)
+    except Exception as exc:  # noqa: BLE001 — ps/lsof 실패에도 패널은 살아야 한다
+        return {
+            "available": False,
+            "reason": f"프로세스 조회 실패(fail-soft): {exc}",
+            "ctl_source": str(_CTL_PATH),
+            "counts": {"bot": None, "dashboard": None, "claude": None},
+        }
+    out = _classify_processes(bots, dashes, claudes, lock, listeners, self_pid)
+    out["ctl_source"] = str(_CTL_PATH)
+    return out
 
 
 # ── 재발 감사(recurrence audit) ──────────────────────────────────────────────

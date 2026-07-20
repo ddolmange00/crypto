@@ -101,14 +101,19 @@
       font-family:var(--mono);
     }
 
-    main{ padding:18px 18px 48px; display:grid; gap:14px; max-width:1680px; margin:0 auto; width:100% }
-    .tab{ display:none; gap:14px }
-    .tab.active{ display:grid }
+    /* 페이지 body 는 절대 가로 스크롤 금지 — 넓은 콘텐츠(로그·표)는 각자 .body(overflow-x:auto)
+       안에서만 스크롤한다. grid item 의 기본 min-width:auto 가 넓은 자식에 밀려 페이지를 늘리므로
+       grid 체인 전체에 min-width:0 을 걸고, main 에 overflow-x:clip 안전망을 둔다(clip 은 스크롤
+       컨테이너를 만들지 않아 header/nav 의 position:sticky 를 깨지 않는다). */
+    main{ padding:18px 18px 48px; display:grid; gap:14px; max-width:1680px; margin:0 auto;
+      width:100%; min-width:0; overflow-x:clip }
+    .tab{ display:none; gap:14px; min-width:0 }
+    .tab.active{ display:grid; min-width:0 }
 
     /* panels */
     section{
       background:var(--panel); border:1px solid var(--line); border-radius:var(--r);
-      box-shadow:var(--shadow-sm);
+      box-shadow:var(--shadow-sm); min-width:0;
       transition: box-shadow var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out);
     }
     section h2{
@@ -303,6 +308,38 @@
     .audit .crit{ color:var(--mute2); font-size:11px; margin-top:5px; font-family:var(--mono) }
     .audit .det{ font-size:12px; margin-top:5px }
     .audit .src{ color:var(--mute2); font-size:10.5px; margin-top:4px; font-family:var(--mono) }
+    /* 프로세스 감시 배너 — "가동 중 봇 N개" 큼직 + 정합성 한 줄. */
+    .procwatch{
+      display:flex; align-items:center; gap:18px; flex-wrap:wrap;
+      padding:14px 16px; border-radius:10px; border:1px solid var(--line); background:#edf1f6;
+    }
+    .procwatch.warn{ border-color:#eccaca; background:rgba(230,100,100,.06) }
+    .procwatch .pw-big{ display:flex; align-items:baseline; gap:8px }
+    .procwatch .pw-num{ font-size:38px; font-weight:700; font-family:var(--mono); line-height:1 }
+    .procwatch .pw-num.ok{ color:var(--teal) } .procwatch .pw-num.warn{ color:var(--amber) } .procwatch .pw-num.bad{ color:var(--red) }
+    .procwatch .pw-lbl{ font-size:13px; color:var(--muted); font-weight:600 }
+    .procwatch .pw-mini{ display:flex; gap:16px; font-size:13px; color:var(--muted) }
+    .procwatch .pw-mini b{ font-family:var(--mono); font-size:16px; color:var(--txt) }
+    .procwatch .pw-line{ margin-left:auto; font-family:var(--mono); font-size:12px; font-weight:600; max-width:100%; word-break:break-word }
+    .procwatch .pw-line.ok{ color:#0f8a5f } .procwatch .pw-line.bad{ color:#c0392b }
+    .pw-warns{ margin-top:8px; display:flex; flex-direction:column; gap:4px }
+    .pw-warns > div{ font-size:11.5px; color:#c0392b; background:rgba(230,100,100,.08);
+      border:1px solid #eccaca; border-radius:6px; padding:6px 9px; word-break:break-word }
+    #admProcDetail{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px }
+    .pw-block{ border:1px solid var(--line); border-radius:8px; background:var(--panel2); padding:10px 12px; min-width:0 }
+    .pw-block .pw-bh{ font-size:12px; font-weight:600; display:flex; justify-content:space-between; gap:8px; align-items:center }
+    .pw-block .pw-bd{ font-size:10.5px; margin-top:4px; line-height:1.5; word-break:break-word }
+    .pw-proc{ margin-top:8px; padding-top:8px; border-top:1px dashed var(--line) }
+    .pw-proc .pw-pid{ font-family:var(--mono); font-size:12px; font-weight:600; display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+    .pw-proc .pw-meta{ font-family:var(--mono); font-size:10.5px; color:var(--muted); margin-top:2px; word-break:break-word }
+    .pw-proc .pw-cwd{ font-family:var(--mono); font-size:10px; color:var(--mute2); margin-top:2px;
+      overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    .pw-tag{ font-size:9.5px; font-family:var(--mono); padding:1px 6px; border-radius:999px;
+      border:1px solid var(--line); color:var(--mute2); background:var(--panel) }
+    .pw-tag.good{ border-color:#bfe2cd; color:#0f8a5f; background:rgba(89,195,106,.08) }
+    .pw-tag.bad{ border-color:#eccaca; color:#c0392b; background:rgba(230,100,100,.1) }
+    .pw-empty{ font-size:11px; color:var(--mute2); margin-top:8px; font-family:var(--mono) }
+    .pw-src{ font-size:9.5px; color:var(--mute2); margin-top:8px; font-family:var(--mono); word-break:break-word }
 
     .metastrip{ display:flex; gap:14px; flex-wrap:wrap; color:var(--mute2); font-size:11.5px; margin-bottom:10px; font-family:var(--mono) }
     .kpistrip{
@@ -486,10 +523,11 @@
     .pill.kill{ border-color:#eccaca; color:#c0392b; background:rgba(230,100,100,.1); animation:pillPulseBad 1.15s ease-in-out infinite }
     .pos-hero{ border:1px solid #b3ddd6; box-shadow:0 0 0 1px rgba(63,208,176,.12) }
     .pos-hero h2{ color:var(--teal) }
-    .pos-grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px }
+    /* minmax(min(280px,100%),1fr): 좁은 뷰포트에선 280px 아래로도 줄어 카드가 넘치지 않는다. */
+    .pos-grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr)); gap:12px }
     .pos-card{
       border:1px solid var(--line); border-radius:12px; background:#edf1f6; padding:12px 14px;
-      position:relative; overflow:hidden;
+      position:relative; overflow:hidden; min-width:0; max-width:100%;
     }
     .pos-card::before{
       content:""; position:absolute; left:0; top:0; bottom:0; width:3px;
@@ -498,11 +536,15 @@
     .pos-card.long::before{ background:linear-gradient(180deg,#59c36a,#3fd0b0) }
     .pos-card.short::before{ background:linear-gradient(180deg,#e66464,#e58c4f) }
     .pos-card .ph{ display:flex; justify-content:space-between; align-items:flex-start; gap:8px }
-    .pos-card .sym{ font-size:16px; font-weight:700; font-family:var(--mono) }
-    .pos-card .roe{ font-size:20px; font-weight:700; font-family:var(--mono) }
-    .pos-kv{ display:grid; grid-template-columns:1fr 1fr; gap:4px 10px; margin-top:8px; font-size:11.5px }
-    .pos-kv .k{ color:var(--mute2); font-family:var(--mono); font-size:10px }
-    .pos-kv .v{ color:var(--txt); font-family:var(--mono) }
+    .pos-card .ph > div{ min-width:0 }                 /* 좌측(심볼+뱃지)이 줄어 우측 ROE 를 밀지 않게 */
+    .pos-card .sym{ font-size:16px; font-weight:700; font-family:var(--mono); overflow-wrap:anywhere }
+    .pos-card .roe{ font-size:20px; font-weight:700; font-family:var(--mono); white-space:nowrap }
+    /* 2열 KV: 각 셀에 min-width:0 를 줘 그리드 트랙이 1fr 로 줄고, 긴 값(앵커ID·소스명·긴 수치)은
+       카드 밖으로 넘쳐 잘리지 않고 셀 안에서 줄바꿈된다(카드 자체는 max-width:100%·가로 스크롤 0). */
+    .pos-kv{ display:grid; grid-template-columns:1fr 1fr; gap:4px 10px; margin-top:8px; font-size:11.5px; min-width:0 }
+    .pos-kv > div{ min-width:0 }
+    .pos-kv .k{ color:var(--mute2); font-family:var(--mono); font-size:10px; overflow-wrap:anywhere }
+    .pos-kv .v{ color:var(--txt); font-family:var(--mono); overflow-wrap:anywhere; word-break:break-word }
     .pos-manage{ margin-top:8px; padding-top:8px; border-top:1px solid var(--line); font-size:10.5px; color:var(--muted) }
     .pos-empty{
       padding:28px 16px; text-align:center; color:var(--mute2); font-size:13px;
@@ -564,17 +606,25 @@
          소비 계약(필드명)은 각 painter 함수 주석 참조 — 생산자만 다시 붙이면 즉시 살아난다. -->
     <div id="cryptoBrief" class="tab">
       <section>
-        <h2>시장 브리핑 <span class="hint muted">V2 외부 수집기 폐기(2026-07-20) — 재구축 미정</span></h2>
+        <h2>시장 브리핑 <span class="hint muted">미장 수집기 Stage 1 배선 · 가동 대기 · 뉴스/소셜/AI는 V2 폐기</span></h2>
         <div class="body">
-          <div class="offline-note">미장·뉴스·소셜·실적·AI 해석은 <b>생산자가 삭제되어 데이터가 없습니다</b>(V3 입력 = Binance 공개 마켓데이터 전용). 아래 블록은 재구축용 shell 로만 보존합니다.</div>
-          <details class="plan-fold" style="margin-top:8px">
-            <summary>보존된 패널 shell 펼치기 (전부 빈 상태)</summary>
+          <!-- 미장·이벤트 축(2026-07-21): Stage 1(관측 전용) 배선 완료 · 라이브 수집기 워커 미가동
+               (대표님 승인 재시작 필요 — record-only 정착). V2 purge 와 무관 — store 는 준비됐고
+               데이터만 아직 없다. 접어서 숨기지 않는다(항상 열림). 수집기가 배선되면(별도 lead 작업)
+               mbUs/mbUpcoming 이 그 macro observation store 를 읽도록 소켓만 준비돼 있다. -->
+          <div class="brief-live">
+            <div class="subhead">미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></div>
+            <div class="offline-note">미장 수집기 <b>Stage 1 배선됨 · 라이브 가동 대기</b> — 대표님 승인 후 재시작 시 채워집니다(record-only 정착 상태). macro observation store 준비됨, 수집기 워커 가동 시 실시간 채워짐.</div>
+            <div class="kpistrip" id="mbUs" style="margin-top:8px"></div>
+            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">이벤트 축 · 수집기 가동 시 채워짐</span></div>
+            <div id="mbUpcoming"></div>
+          </div>
+          <!-- 아래 축(AI 해석·방향성·실적·소셜·뉴스)은 V2 외부 수집기(FRED/NEWS/CRYPTOPANIC/로컬 LLM)가
+               2026-07-20 purge 로 삭제됨 — 생산자 없음(재구축 미정). shell·painter 만 보존(재부착용). -->
+          <details class="plan-fold" style="margin-top:12px">
+            <summary>뉴스·소셜·실적·AI 해석 (V2 수집기 폐기 — 생산자 없음)</summary>
             <div class="subhead">AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></div>
             <div id="dbBody"></div>
-            <div class="subhead" style="margin-top:10px">미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></div>
-            <div class="kpistrip" id="mbUs"></div>
-            <div class="subhead" style="margin-top:10px">다가오는 주요 일정</div>
-            <div id="mbUpcoming"></div>
             <div class="subhead" style="margin-top:10px">오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></div>
             <div id="mbBias"></div>
             <div class="subhead" style="margin-top:10px">실적 발표</div>
@@ -845,6 +895,16 @@
          소스 = /api/crypto/v3_admin (상태·감사) + /api/crypto/logs (tail). 둘 다 **읽기 전용**이고
          이 화면에는 start/stop 버튼이 없다 — 제어는 scripts/ops/crypto_ctl.py 소관이다. -->
     <div id="cryptoAdmin" class="tab">
+      <!-- 프로세스 감시(2026-07-21 대표님 요청): "몇 개의 봇이 가동중인지 위에 표시 · pid · 몇 시부터".
+           2026-07-20 사고 재발 방지 — 밤새 5회 재기동하며 감 잃음 + 잊힌 claude 세션(PID 8935) 동시편집.
+           소유 판정은 scripts/ops/crypto_ctl.py 재사용(cwd+lock+port 증명). 읽기 전용 — 제어 버튼 없음. -->
+      <section>
+        <h2>프로세스 감시 <span class="hint muted">봇·대시보드·claude 세션 전수 · 읽기 전용(제어는 crypto_ctl.py)</span></h2>
+        <div class="body">
+          <div id="admProcBanner"></div>
+          <div id="admProcDetail" style="margin-top:10px"></div>
+        </div>
+      </section>
       <section>
         <h2>재발 감사 <span class="hint muted">"고쳤다"는 주장이 유지되는지 — 신호가 켜지면 재발</span></h2>
         <div class="body">
@@ -853,7 +913,7 @@
         </div>
       </section>
       <section>
-        <h2>시스템 건강 <span class="hint muted">프로세스 · 레인 하트비트 · kill</span></h2>
+        <h2>시스템 건강 <span class="hint muted">레인 하트비트 · kill · 열린 포지션</span></h2>
         <div class="body">
           <div id="admProcs" class="kpis"></div>
           <div id="admKill" style="margin-top:8px"></div>
@@ -2029,7 +2089,7 @@
       const us = mb.us_indices, usBox = $("mbUs");
       if (usBox) {
         if (!us) {
-          usBox.innerHTML = `<div class="cmc"><div class="v muted">—</div><div class="sub">${esc(mb.blank_reason || "미장 데이터 없음(모닝 수집 실패)")}</div></div>`;
+          usBox.innerHTML = `<div class="cmc"><div class="v muted">—</div><div class="sub">${esc(mb.blank_reason || "수집기 가동 시 실시간 채워짐 (Stage 1 배선 · 라이브 대기)")}</div></div>`;
         } else {
           const cell = (label, v, unit, invert, sub) => {
             if (v == null) return "";
@@ -2677,16 +2737,11 @@
         </div>`;
       }).join("") || '<div class="empty">감사 항목 없음</div>';
 
-      // ② 시스템 건강 — 프로세스 · kill · 레인 하트비트
-      const pr = a.processes || {};
-      const pk = (p) => {
-        if (!p) return "";
-        const alive = p.alive === true ? '<span class="ok">가동</span>'
-          : p.alive === false ? '<span class="bad">정지</span>' : '<span class="warn">미확인</span>';
-        return kpi(p.role || "", alive, "",
-          `PID ${esc(String(p.pid ?? "—"))} · uptime ${esc(p.etime || "—")}${p.error ? ` · ${esc(p.error)}` : ""}`);
-      };
-      $("admProcs").innerHTML = pk(pr.bot) + pk(pr.dashboard) +
+      // ② 프로세스 감시 — 가동 중 봇 N개(큼직) + 봇/대시보드/claude 전수 + 정합성 한 줄
+      paintProcWatch(a.processes || {});
+
+      // ③ 시스템 건강 — kill · 레인 하트비트 · 열린 포지션
+      $("admProcs").innerHTML =
         kpi("열린 포지션", fmt(a.open_positions), "", "shadow_account_positions");
       const kl = a.kill || {};
       $("admKill").innerHTML = kl.available === false
@@ -2704,7 +2759,7 @@
             : (v == null ? '<span class="muted">미확인</span>'
                : `<span class="${v > 30 ? "bad" : (v > 5 ? "warn" : "ok")}">${num(v,1)}</span>`) },
         { key:"count", label:"누적", num:true, render:v=>fmt(v) },
-        { key:"db", label:"소스", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+        { key:"db", label:"소스", cls:"tdwrap", render:v=>`<span class="muted">${esc(v||"")}</span>` },
       ]);
 
       // ④ 구현 상태
@@ -2715,9 +2770,74 @@
           { key:"label", label:"축", render:v=>`<b>${esc(v)}</b>` },
           { key:"status", label:"상태", render:v=> v === "구현"
               ? '<span class="spill active">구현</span>' : '<span class="spill off">미구현</span>' },
-          { key:"evidence", label:"근거(실측)", render:v=>`<span class="muted">${esc(v||"")}</span>` },
-          { key:"note", label:"비고", render:v=>esc(v||"") },
+          { key:"evidence", label:"근거(실측)", cls:"tdwrap", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+          { key:"note", label:"비고", cls:"tdwrap", render:v=>esc(v||"") },
         ]);
+    }
+
+    // ps -o lstart(기동 시각) → "05:15", ps -o etime(경과) → "1시간 16분째" 로 사람이 읽게.
+    function fmtStart(s){ if(!s) return "—"; const d = new Date(s);
+      return Number.isNaN(d.getTime()) ? esc(s)
+        : d.toLocaleTimeString("ko-KR", { hour:"2-digit", minute:"2-digit" }); }
+    function fmtEtime(et){
+      if(!et) return "—";
+      const m = String(et).trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/);  // [[DD-]hh:]mm:ss
+      if(!m) return esc(et);
+      const d = +(m[1]||0), h = +(m[2]||0), mi = +(m[3]||0);
+      const parts = [];
+      if(d) parts.push(d+"일"); if(h||d) parts.push(h+"시간"); parts.push(mi+"분");
+      return parts.join(" ") + "째";
+    }
+    // 프로세스 감시 — 가동 중 봇 N개(큼직) + 봇/대시보드/claude 전수 + 정합성 한 줄.
+    function paintProcWatch(pr){
+      const banner = $("admProcBanner"), detail = $("admProcDetail");
+      if(!banner || !detail) return;
+      if(pr.available === false){
+        banner.innerHTML = `<div class="offline-note">프로세스 감시 미확인 — ${esc(pr.reason || "crypto_ctl 로드 불가")}</div>`;
+        detail.innerHTML = ""; return;
+      }
+      const cnt = pr.counts || {}, cons = pr.consistency || {};
+      const warn = cons.verdict === "경고";
+      const botCls = (pr.bot && pr.bot.verdict === "정상") ? "ok"
+        : (pr.bot && pr.bot.verdict === "미가동") ? "warn" : "bad";
+      banner.innerHTML =
+        `<div class="procwatch ${warn ? "warn" : "ok"}">`
+        + `<div class="pw-big"><span class="pw-num ${botCls}">${cnt.bot == null ? "—" : fmt(cnt.bot)}</span>`
+        + `<span class="pw-lbl">가동 중 봇</span></div>`
+        + `<div class="pw-mini"><span>대시보드 <b>${cnt.dashboard == null ? "—" : fmt(cnt.dashboard)}</b></span>`
+        + `<span>claude 세션 <b>${cnt.claude == null ? "—" : fmt(cnt.claude)}</b></span></div>`
+        + `<div class="pw-line ${warn ? "bad" : "ok"}">${esc(cons.line || "")}</div>`
+        + `</div>`
+        + ((cons.warnings && cons.warnings.length)
+            ? `<div class="pw-warns">${cons.warnings.map(w => `<div>⚠️ ${esc(w)}</div>`).join("")}</div>` : "");
+      const vbadge = (v) => `<span class="${v === "정상" ? "ok" : (v === "미가동" ? "warn" : "bad")}">${esc(v || "—")}</span>`;
+      const procRow = (p) => {
+        const tags = [];
+        if(p.is_canonical) tags.push('<span class="pw-tag good">정본</span>');
+        if(p.is_zombie) tags.push('<span class="pw-tag bad">좀비/유령</span>');
+        if(p.worktree) tags.push('<span class="pw-tag">worktree</span>');
+        if(p.alive === false) tags.push('<span class="pw-tag bad">종료</span>');
+        return `<div class="pw-proc">`
+          + `<div class="pw-pid">PID ${esc(String(p.pid))} ${tags.join(" ")}</div>`
+          + `<div class="pw-meta">${fmtStart(p.started_at)} 기동 · ${fmtEtime(p.etime)}`
+          + `${p.proofs && p.proofs.length ? ` · 증명 ${esc(p.proofs.join("+"))}` : ""}</div>`
+          + (p.cwd ? `<div class="pw-cwd" title="${esc(p.cwd)}">${esc(p.cwd)}</div>` : "")
+          + `</div>`;
+      };
+      const block = (sec, emptyTxt) => {
+        if(!sec) return "";
+        const procs = sec.processes || [];
+        return `<div class="pw-block">`
+          + `<div class="pw-bh">${esc(sec.role || "")} ${vbadge(sec.verdict)}</div>`
+          + `<div class="pw-bd muted">${esc(sec.detail || "")}</div>`
+          + (procs.length ? procs.map(procRow).join("") : `<div class="pw-empty">${esc(emptyTxt)}</div>`)
+          + (sec.source ? `<div class="pw-src">소스: ${esc(sec.source)}</div>` : "")
+          + `</div>`;
+      };
+      detail.innerHTML =
+        block(pr.bot, "가동 중 봇 없음")
+        + block(pr.dashboard, "대시보드 프로세스 없음")
+        + block(pr.claude, "이 프로젝트 대상 claude 세션 없음");
     }
 
     // ── 실시간 로그 뷰어 ────────────────────────────────────────────────────────
