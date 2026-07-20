@@ -576,6 +576,12 @@ def build_reduce_directive(
     if not math.isfinite(quantity) or quantity <= 0:
         raise ValueError("partial exit quantity must be positive")
     residual = open_quantity - quantity
+    # Scope note (§3-J, honest bound): this ratio is identically ``1 - exit_fraction``, so it is a
+    # guard against an exit_fraction that rounds to a FULL close — NOT against absolute dust. It is
+    # scale-free by construction and therefore cannot see that ``open_quantity`` itself has decayed
+    # to dust; the 2026-07-20 Zeno incident ran 47 ticks straight through it at a constant residual
+    # ratio of 0.517. The absolute bound on a repeated partial belongs to the durable runner floor
+    # (``_cap_partial_reduce`` in the app lane), which caps the EPISODE rather than the single tick.
     if residual <= 0 or residual / open_quantity < DUST_RESIDUAL_FRACTION:
         raise ValueError(
             "partial exit leaves dust residual (full close); use FULL_EXIT / EXIT_ONLY"

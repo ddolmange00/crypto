@@ -28,6 +28,7 @@ from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import OrderKind
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.intent import DUST_RESIDUAL_FRACTION
 from auto_trade.manage.payoff import PayoffConfig, runner_trail_stop
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.observe.health import DataHealth, DataHealthState
@@ -314,8 +315,8 @@ def test_manage_holds_on_future_frame_instead_of_acting(tmp_path) -> None:
     assert assembled.effect_store.read_shadow_account().open_positions != ()
 
 
-def test_cap_tp1_reduce_add_intervention_raises_allowed_but_holds_floor() -> None:
-    # §3-J honest bound for ``_cap_tp1_reduce``: the runner-FLOOR (safety) invariant ALWAYS holds
+def test_cap_partial_reduce_add_intervention_raises_allowed_but_holds_floor() -> None:
+    # §3-J honest bound for ``_cap_partial_reduce``: the runner-FLOOR (safety) invariant ALWAYS holds
     # (cumulative TP1 reduction can never push open below the durable floor), but an 08 ADD that fills
     # between the first TP1 fire and a retry raises ``open_now`` by add_qty — and the first-write-wins
     # floor scalar does not track it — so the absolute-target bound loosens by add_qty. This locks
@@ -325,7 +326,7 @@ def test_cap_tp1_reduce_add_intervention_raises_allowed_but_holds_floor() -> Non
     from auto_trade.app.manage_execution import ManageExecutionPipeline
     from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
 
-    pipeline = object.__new__(ManageExecutionPipeline)  # _cap_tp1_reduce reads no instance state
+    pipeline = object.__new__(ManageExecutionPipeline)  # _cap_partial_reduce reads no instance state
 
     def _tp1_reduce_approval(quantity: float) -> ManagementApproval:
         return ManagementApproval(
@@ -345,18 +346,18 @@ def test_cap_tp1_reduce_add_intervention_raises_allowed_but_holds_floor() -> Non
     # Floor pinned at 3.0 (open_at_first_fire 5.0 - target 2.0). No ADD: open stays 5.0 -> allowed is
     # exactly the absolute target (2.0); a larger directive caps down to it (never over-close).
     no_add = SimpleNamespace(tp1_residual_floor=3.0, open_quantity=5.0)
-    approval, floor_to_persist, exhausted = pipeline._cap_tp1_reduce(
+    approval, floor_to_persist, exhausted = pipeline._cap_partial_reduce(
         no_add, _tp1_reduce_approval(2.0)
     )
     assert not exhausted and floor_to_persist is None  # floor already pinned (not the first fire)
     assert approval.quantity == pytest.approx(2.0)  # allowed == target (absolute target respected)
-    capped, _, _ = pipeline._cap_tp1_reduce(no_add, _tp1_reduce_approval(9.9))
+    capped, _, _ = pipeline._cap_partial_reduce(no_add, _tp1_reduce_approval(9.9))
     assert capped.quantity == pytest.approx(2.0)  # over-large directive capped to the target
 
     # An ADD of 1.0 grew open to 6.0. allowed == open - floor == 3.0 == target(2) + add_qty(1): the
     # documented loosened bound. But the runner FLOOR still holds exactly (open - allowed == floor).
     with_add = SimpleNamespace(tp1_residual_floor=3.0, open_quantity=6.0)
-    grown, _, _ = pipeline._cap_tp1_reduce(with_add, _tp1_reduce_approval(9.9))
+    grown, _, _ = pipeline._cap_partial_reduce(with_add, _tp1_reduce_approval(9.9))
     assert grown.quantity == pytest.approx(3.0)  # loosened by add_qty (ADD units joined the runner)
     assert with_add.open_quantity - grown.quantity == pytest.approx(3.0)  # runner floor never breached
 
@@ -393,6 +394,100 @@ def test_take_profit_partial_reduces_and_rearms_the_residual(tmp_path) -> None:
     assert len(stop_legs) == 1
     # F1: the exit lane would close the residual (current open), not the entry-filled snapshot.
     assert positions[0].open_quantity == pytest.approx(residual)
+
+
+def test_latching_partial_exit_never_zeno_loops_into_dust() -> None:
+    # ZENO REGRESSION (2026-07-20 live incident, BNBUSDT scenario-5e12dc1babfed77d21e2): a LATCHING
+    # situation (SCENARIO_EXPIRED — permanently true once the expiry instant passes) resolves to a
+    # FRACTIONAL PARTIAL_EXIT (``exit_fraction * open_quantity``, recomputed against the CURRENT
+    # residual every tick). With no episode-consumption bound the reduce quantity decays
+    # geometrically (q_n = f(1-f)^n * Q0) and never reaches zero, minting one dust fill per watch
+    # tick forever — 47 sub-1e-6 fills vs 49 real ones in the live ledger. The #6 tp1_residual_floor
+    # cap did NOT bound it because that cap was gated on TP1_REACHED being the firing situation.
+    #
+    # Contract locked: the durable partial-exit runner floor is pinned on the FIRST partial of ANY
+    # situation and caps every later partial, so repeated latching ticks exhaust to HOLD instead of
+    # nibbling. The fixture scenario expires at BASE+30m (see _WATERMARK), so a decision clock past
+    # it latches SCENARIO_EXPIRED on every tick.
+    # Driven at the defective seam (``_execute_plan``'s ReduceDirective branch) with the live
+    # incident's exact numbers: exit_fraction 0.4826 against BNBUSDT's 34.671-unit open. The venue
+    # side is stubbed (no store/book needed) and the durable floor is threaded tick-to-tick exactly
+    # as ``_fill_reduce``'s first-write-wins marker persists it.
+    from types import SimpleNamespace
+
+    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.manage.intent import BracketSupersede, ReduceDirective, SupersedeScope
+    from auto_trade.manage.models import Situation
+
+    exit_fraction = 0.4826
+    open_quantity = 34.671
+    original_open = open_quantity
+    durable_floor = None  # the position row's tp1_residual_floor (None until first pinned)
+    reduced_quantities: list[float] = []
+
+    pipeline = object.__new__(ManageExecutionPipeline)
+    # Stub the venue side: record the quantity the lane actually sends, report a full fill, and
+    # skip the residual re-arm (returning no coids short-circuits before ``_supersede``).
+    def _record_reduce(plan, approval, position, mark, lease, now, **kwargs):
+        reduced_quantities.append(approval.quantity)
+        _record_reduce.floor = kwargs.get("partial_floor")
+        return "full"
+
+    pipeline._market_reduce = _record_reduce
+    pipeline._arm_residual_stop = lambda *a, **k: ()
+
+    for _ in range(12):
+        approval = ManagementApproval(
+            management_approval_id="mnga-expired",
+            position_ref=PositionRef(
+                scenario_id="s", leg_id="l", symbol="BNBUSDT", side=Side.LONG
+            ),
+            action=OrderAction.REDUCE,
+            quantity=exit_fraction * open_quantity,  # the per-tick re-application (intent.py:575)
+            close_position=False,
+            stop_price=None,
+            take_profit_price=None,
+            issued_at=_WATERMARK,
+            expires_at=_WATERMARK + timedelta(minutes=1),
+        )
+        plan = SimpleNamespace(
+            directive=ReduceDirective(
+                approval=approval,
+                supersede=BracketSupersede(
+                    reason="partial reduce residual re-arm",
+                    residual_quantity=open_quantity - approval.quantity,
+                    full_close=False,
+                    scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
+                ),
+            ),
+            # The LATCHING driver: SCENARIO_EXPIRED, never TP1 (elected or suppressed).
+            decision=SimpleNamespace(
+                situation=Situation.SCENARIO_EXPIRED,
+                suppressed_situations=frozenset(),
+                idempotency_key="mng-expired",
+            ),
+        )
+        position = SimpleNamespace(
+            open_quantity=open_quantity,
+            tp1_residual_floor=durable_floor,
+            entry_client_order_id="v3e-zeno",
+        )
+        _record_reduce.floor = None
+        before = len(reduced_quantities)
+        pipeline._execute_plan(plan, position, 573.1, object(), _WATERMARK)
+        if len(reduced_quantities) > before:
+            open_quantity -= reduced_quantities[-1]
+            if durable_floor is None and _record_reduce.floor is not None:
+                durable_floor = _record_reduce.floor  # first-write-wins, as the marker persists it
+
+    # The Zeno signature: one ever-shrinking reduce per tick, forever. Before the fix this is 12
+    # reduces decaying to 3e-5 of the original; after it the partial episode is bounded to one.
+    assert len(reduced_quantities) <= 1, f"zeno partial loop: {reduced_quantities}"
+    # No reduce may be economically meaningless relative to the position it is reducing.
+    for quantity in reduced_quantities:
+        assert quantity > original_open * DUST_RESIDUAL_FRACTION, (
+            f"dust reduce {quantity} against open {original_open}: {reduced_quantities}"
+        )
 
 
 def test_unavailable_guard_degrades_to_a_protected_no_change(tmp_path) -> None:

@@ -1425,18 +1425,31 @@ class ManageExecutionPipeline:
                 plan.decision.situation is Situation.TP1_REACHED
                 or Situation.TP1_REACHED in plan.decision.suppressed_situations
             )
+            # ZENO GUARD (2026-07-20 live incident): the durable runner floor caps EVERY partial,
+            # not just TP1's. A PARTIAL_EXIT reduces ``exit_fraction * open_quantity`` recomputed
+            # against the CURRENT residual each tick (intent.py:575), so a LATCHING situation — one
+            # that stays true once true (SCENARIO_EXPIRED past its expiry instant,
+            # TIME_BUDGET_EXHAUSTED past its deadline) or merely persists for many ticks
+            # (REGIME_TRANSITION, ADVERSE_LIQUIDITY_SHIFT, EVENT_WINDOW_APPROACHING) — re-fires the
+            # fraction forever: q_n = f(1-f)^n * Q0, a geometric decay that approaches zero without
+            # reaching it, minting one dust fill per tick (live: 47 sub-1e-6 fills on BNBUSDT
+            # scenario-5e12dc1babfed77d21e2 in 8 minutes, half of all fills that session, poisoning
+            # the 09 attribution ledger). Only TP1 was bounded before (its ``tp1_partial`` gate), and
+            # the incident's driver was SCENARIO_EXPIRED, so nothing capped it.
+            #
+            # Pinning the floor on the FIRST partial of ANY situation makes the episode terminal:
+            # the second latching tick finds ``allowed == open_now - floor <= 0`` and exhausts to
+            # HOLD, leaving the runner on its protective stop. This never blocks risk REDUCTION that
+            # matters — a situation severe enough to warrant leaving is a FULL_EXIT / EXIT_ONLY
+            # (a FlattenDirective, which does not pass through here), and PARTIAL_EXIT is only ever
+            # the conviction-softened leg. One partial episode per position, then hold-or-flatten.
             approval = directive.approval
-            tp1_floor: Optional[float] = None
-            if tp1_partial:
-                # #6 TP1 durable target: pin the runner floor on the FIRST TP1 fire and cap every
-                # retry to the REMAINING quantity (target - already-reduced), so a partial fill that
-                # re-fires next tick can never over-close past the original target (winner-runner).
-                approval, tp1_floor, exhausted = self._cap_tp1_reduce(position, approval)
-                if exhausted:
-                    return _HOLD  # target already met (defensive; tp1_consumed normally suppresses)
+            approval, partial_floor, exhausted = self._cap_partial_reduce(position, approval)
+            if exhausted:
+                return _HOLD  # episode target already met (the partial budget is spent)
             result = self._market_reduce(
                 plan, approval, position, mark, lease, now,
-                tp1_partial=tp1_partial, tp1_floor=tp1_floor,
+                tp1_partial=tp1_partial, partial_floor=partial_floor,
             )
             if result == "denied":
                 return _HOLD
@@ -1974,20 +1987,25 @@ class ManageExecutionPipeline:
 
     # -- reduce (F2 durable-state-first) -------------------------------------
 
-    def _cap_tp1_reduce(
+    def _cap_partial_reduce(
         self, position: OpenProtectedPosition, approval: ManagementApproval
     ) -> tuple[ManagementApproval, Optional[float], bool]:
-        """Bound a TP1 reduce to the episode's REMAINING quantity (#6 durable target).
+        """Bound a PARTIAL reduce to the episode's REMAINING quantity (#6 durable target).
+
+        Applies to every PARTIAL_EXIT situation, not just TP1 (the Zeno fix — see ``_execute_plan``).
+        The persisted column is still named ``tp1_residual_floor`` for schema stability; it holds the
+        partial-exit runner floor of whichever situation opened the episode first.
 
         Returns ``(approval, floor_to_persist, exhausted)``. The runner FLOOR — the open quantity the
-        TP1 episode must retain — is pinned on the FIRST TP1 fire (``open_at_first_fire - target``,
-        where the target is the directive's quantity = ``exit_fraction * open``) and stored durably
-        first-write-wins. Every retry then caps the reduce to ``open_now - floor``. ``floor_to_persist``
-        is non-None only on the first fire (the caller writes it atomically with the fill); ``exhausted``
-        True means the target is already met (nothing left to reduce — defensive, since the banked
-        ``tp1_consumed`` normally suppresses the re-fire before this).
+        partial episode must retain — is pinned on the FIRST partial fire (``open_at_first_fire -
+        target``, where the target is the directive's quantity = ``exit_fraction * open``) and stored
+        durably first-write-wins. Every retry then caps the reduce to ``open_now - floor``.
+        ``floor_to_persist`` is non-None only on the first fire (the caller writes it atomically with
+        the fill); ``exhausted`` True means the target is already met — nothing left to reduce, so the
+        lane holds (for TP1 the banked ``tp1_consumed`` normally suppresses the re-fire before this;
+        for a LATCHING non-TP1 situation this exhaustion IS the loop terminator).
 
-        Invariant guaranteed = the RUNNER FLOOR (safety): cumulative TP1 reduction can never push
+        Invariant guaranteed = the RUNNER FLOOR (safety): cumulative partial reduction can never push
         ``open`` below ``floor`` — the retained winner-runner is protected regardless of interleaving.
 
         ADD-intervention caveat (§3-J, honest bound): the cap equals ``target - already_reduced``
@@ -1999,7 +2017,7 @@ class ManageExecutionPipeline:
         (the runner-floor invariant above still holds; the extra reduce comes from ADD-added exposure,
         never from the protected floor). An ADD and a TP1 reduce are mutually exclusive WITHIN one tick
         (a plan carries one or the other), so this only arises across the ticks first-fire -> ADD-fill
-        -> retry. Locked by ``test_cap_tp1_reduce_add_intervention_raises_allowed_but_holds_floor``.
+        -> retry. Locked by ``test_cap_partial_reduce_add_intervention_raises_allowed_but_holds_floor``.
         """
         floor = position.tp1_residual_floor
         floor_to_persist: Optional[float] = None
@@ -2023,7 +2041,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         tp1_partial: bool = False,
-        tp1_floor: Optional[float] = None,
+        partial_floor: Optional[float] = None,
     ) -> str:
         """Prepare + claim + fill a market REDUCE. Returns ``"full"`` / ``"partial"`` / ``"denied"``.
 
@@ -2032,7 +2050,8 @@ class ManageExecutionPipeline:
         the durable projection alone. A committed fill is reused, never re-simulated, so a re-run
         never double-reduces. The claim enforces the residual bound on the fresh path; the effect
         store's fill-time full-equality guard bounds any resume fill. ``tp1_partial`` banks the
-        tp1_consumed marker atomically with a fully-filled reduce (repeated-TP1 suppression).
+        tp1_consumed marker atomically with a fully-filled reduce (repeated-TP1 suppression);
+        ``partial_floor`` banks the durable partial-exit runner floor that bounds the episode.
         """
         reduce_coid = f"mng-reduce:{plan.decision.idempotency_key}"
         outbox = self._effect_store.outbox_state(reduce_coid)
@@ -2074,7 +2093,7 @@ class ManageExecutionPipeline:
                 lease,
                 now,
                 tp1_partial=tp1_partial,
-                tp1_floor=tp1_floor,
+                partial_floor=partial_floor,
             )
             projection = self._effect_store.read_projection(reduce_coid)
         if projection.status is ExecutionStatus.FILLED:
@@ -2093,7 +2112,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         tp1_partial: bool = False,
-        tp1_floor: Optional[float] = None,
+        partial_floor: Optional[float] = None,
     ) -> None:
         close_side = Side.SHORT if position.position_side is Side.LONG else Side.LONG
         depth = self._book_source.depth(position.symbol, self._depth_limit)
@@ -2116,19 +2135,25 @@ class ManageExecutionPipeline:
         complete = fill.unfilled_quantity <= 1e-9
         status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
         # Bank the tp1_consumed marker IN the reduce fill's transaction (atomic) only on a full
-        # fill — a thin partial (F3) does not suppress TP1 so the remainder can retry. #6: on the
-        # FIRST TP1 PARTIAL, instead pin the durable runner floor (first-write-wins) so the retry is
-        # capped to the remaining target; a completing fill needs no floor (tp1_consumed suppresses).
+        # fill — a thin partial (F3) does not suppress TP1 so the remainder can retry.
+        #
+        # The runner floor is banked ALONGSIDE it whenever this fill OPENED the partial episode
+        # (``partial_floor`` non-None = the cap pinned it on this fire), for EVERY situation and
+        # regardless of completeness — that write is what terminates the Zeno loop, so it must not
+        # be conditional on TP1 (the live incident's driver was SCENARIO_EXPIRED) nor skipped on a
+        # complete fill (only TP1 gets the ``tp1_consumed`` suppression that would otherwise stand in
+        # for the floor; a latching non-TP1 situation has no such marker and would re-fire forever).
+        # Both are first-write-wins, so a re-run never moves an already-pinned floor.
         markers: tuple[PositionMarker, ...] = ()
         if tp1_partial and complete:
-            markers = (PositionMarker(self._position_id(position), "tp1_consumed", now),)
-        elif tp1_partial and tp1_floor is not None:
-            markers = (
+            markers += (PositionMarker(self._position_id(position), "tp1_consumed", now),)
+        if partial_floor is not None:
+            markers += (
                 PositionMarker(
                     self._position_id(position),
                     "tp1_residual_floor",
                     now,
-                    value=tp1_floor,
+                    value=partial_floor,
                 ),
             )
         self._effect_store.record_execution_batch(
