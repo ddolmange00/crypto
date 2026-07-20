@@ -16,6 +16,7 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    OBSERVE_ONLY_OVERLAYS,
     SymbolSnapshot,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
@@ -271,7 +272,7 @@ def test_sweep_reversal_blueprint_uses_swept_range_edge_and_reclaim_trigger() ->
         (_opinion(), _book(), _snapshot(frame_id="other"), MaterializationAction.REJECT, "frame_mismatch"),
         (_opinion(), _book(LevelBookQuality.DEGRADED), _snapshot(), MaterializationAction.DEFER, "level_book_degraded"),
         (_opinion(), _book(), _snapshot(health=DataHealthState.UNUSABLE), MaterializationAction.DEFER, "data_unusable"),
-        (_opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), MaterializationAction.DEFER, "market_state_unsupported"),
+        (_opinion(), _book(), _snapshot(overlays=(MarketOverlay.DERIVATIVE_DISLOCATION,)), MaterializationAction.DEFER, "market_state_unsupported"),
     ),
 )
 def test_materializer_fails_closed_with_typed_disposition(
@@ -409,10 +410,15 @@ def test_level_book_degraded_still_defers_even_on_healthy_data():
 
 
 @pytest.mark.parametrize(
-    "overlay", (MarketOverlay.VOL_SHOCK, MarketOverlay.DERIVATIVE_DISLOCATION)
+    "overlay",
+    (MarketOverlay.DERIVATIVE_DISLOCATION, MarketOverlay.LIQUIDITY_DROUGHT),
 )
 def test_undeclared_overlay_still_defers_backward_compatible_default(overlay):
-    """A blueprint that declares nothing keeps the pre-change conservative behaviour verbatim."""
+    """A blueprint that declares nothing keeps the conservative behaviour for GATING overlays.
+
+    VOL_SHOCK is deliberately absent from this parametrization: it is demoted to observe-only
+    (observe/models.OBSERVE_ONLY_OVERLAYS) and is covered by its own test below.
+    """
     assert not hasattr(PullbackSwingBlueprint(), "allowed_overlays")
     result = materialize_scenario(
         _opinion(), _book(), _snapshot(overlays=(overlay,)), _registry()
@@ -424,12 +430,15 @@ def test_undeclared_overlay_still_defers_backward_compatible_default(overlay):
 def test_declared_overlay_materializes_instead_of_blanket_defer():
     """A strategy whose thesis IS the overlay regime trades through it once it declares so."""
 
-    class _ShockTolerantPullback(PullbackSwingBlueprint):
-        allowed_overlays = frozenset({MarketOverlay.VOL_SHOCK})
+    class _DislocationTolerantPullback(PullbackSwingBlueprint):
+        allowed_overlays = frozenset({MarketOverlay.DERIVATIVE_DISLOCATION})
 
-    registry = BlueprintRegistry((_ShockTolerantPullback(),))
+    registry = BlueprintRegistry((_DislocationTolerantPullback(),))
     result = materialize_scenario(
-        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), registry
+        _opinion(),
+        _book(),
+        _snapshot(overlays=(MarketOverlay.DERIVATIVE_DISLOCATION,)),
+        registry,
     )
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate is not None
@@ -438,14 +447,19 @@ def test_declared_overlay_materializes_instead_of_blanket_defer():
 def test_overlay_declaration_is_per_overlay_not_a_blanket_opt_out():
     """Declaring one overlay must not admit a different, undeclared one."""
 
-    class _ShockTolerantPullback(PullbackSwingBlueprint):
-        allowed_overlays = frozenset({MarketOverlay.VOL_SHOCK})
+    class _DislocationTolerantPullback(PullbackSwingBlueprint):
+        allowed_overlays = frozenset({MarketOverlay.DERIVATIVE_DISLOCATION})
 
-    registry = BlueprintRegistry((_ShockTolerantPullback(),))
+    registry = BlueprintRegistry((_DislocationTolerantPullback(),))
     result = materialize_scenario(
         _opinion(),
         _book(),
-        _snapshot(overlays=(MarketOverlay.VOL_SHOCK, MarketOverlay.DERIVATIVE_DISLOCATION)),
+        _snapshot(
+            overlays=(
+                MarketOverlay.DERIVATIVE_DISLOCATION,
+                MarketOverlay.LIQUIDITY_DROUGHT,
+            )
+        ),
         registry,
     )
     assert result.action is MaterializationAction.DEFER
@@ -456,11 +470,88 @@ def test_malformed_overlay_declaration_fails_closed():
     """A bad declaration must narrow to the conservative default, never widen the gate."""
 
     class _BadDeclaration(PullbackSwingBlueprint):
-        allowed_overlays = "vol_shock"  # not a set — must not be honored
+        allowed_overlays = "derivative_dislocation"  # not a set — must not be honored
 
     registry = BlueprintRegistry((_BadDeclaration(),))
     result = materialize_scenario(
-        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), registry
+        _opinion(),
+        _book(),
+        _snapshot(overlays=(MarketOverlay.DERIVATIVE_DISLOCATION,)),
+        registry,
     )
     assert result.action is MaterializationAction.DEFER
     assert result.code == "market_state_unsupported"
+
+
+# ── VOL_SHOCK demoted from gate to record (대표님 2026-07-21) ──
+
+
+def test_observe_only_overlay_materializes_without_any_declaration():
+    """The whole point of the demotion: a rolling-percentile flag no longer blackouts scenarios.
+
+    ``PullbackSwingBlueprint`` declares NO ``allowed_overlays`` — pre-2026-07-21 this deferred with
+    ``market_state_unsupported``, which was the single reason scenario accumulation had stalled.
+    """
+    assert MarketOverlay.VOL_SHOCK in OBSERVE_ONLY_OVERLAYS
+    assert not hasattr(PullbackSwingBlueprint(), "allowed_overlays")
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), _registry()
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.code == "scenario_materialized"
+
+
+def test_observe_only_overlay_is_recorded_on_the_candidate_not_discarded():
+    """Demoted != dropped. The stamp is what lets the ledger condition net-R on VOL_SHOCK later."""
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), _registry()
+    )
+    assert result.candidate.market_overlays == ("vol_shock",)
+
+
+def test_overlay_stamp_records_every_active_overlay_sorted():
+    """Gating overlays are recorded too — the stamp is the frame's overlay state, not the leftovers."""
+
+    class _WideTolerance(PullbackSwingBlueprint):
+        allowed_overlays = frozenset(
+            {MarketOverlay.DERIVATIVE_DISLOCATION, MarketOverlay.LIQUIDITY_DROUGHT}
+        )
+
+    result = materialize_scenario(
+        _opinion(),
+        _book(),
+        _snapshot(
+            overlays=(
+                MarketOverlay.VOL_SHOCK,
+                MarketOverlay.LIQUIDITY_DROUGHT,
+                MarketOverlay.DERIVATIVE_DISLOCATION,
+            )
+        ),
+        BlueprintRegistry((_WideTolerance(),)),
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate.market_overlays == (
+        "derivative_dislocation",
+        "liquidity_drought",
+        "vol_shock",
+    )
+
+
+def test_overlay_stamp_is_empty_tuple_when_no_overlay_is_active():
+    """Every materialized candidate is stamped — empty means 'none active', never 'unknown'."""
+    result = materialize_scenario(_opinion(), _book(), _snapshot(), _registry())
+    assert result.candidate.market_overlays == ()
+
+
+def test_overlay_stamp_does_not_perturb_scenario_identity():
+    """The stamp is applied after the blueprint computed identity, so idempotency keys are stable.
+
+    ``entry/idempotency.py:104`` folds ``input_digest`` into the entry idempotency key; if an
+    overlay flipping on changed the digest, the SAME setup would mint a second intent.
+    """
+    without = materialize_scenario(_opinion(), _book(), _snapshot(), _registry()).candidate
+    with_overlay = materialize_scenario(
+        _opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), _registry()
+    ).candidate
+    assert without.input_digest == with_overlay.input_digest
+    assert without.scenario_id == with_overlay.scenario_id

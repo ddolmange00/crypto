@@ -12,6 +12,7 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    OBSERVE_ONLY_OVERLAYS,
     SymbolSnapshot,
     Timeframe,
 )
@@ -40,6 +41,14 @@ _LSR_LONG_EXTREME = 2.5
 _LSR_SHORT_EXTREME = 0.4
 _FLAT_BOUND = 0.00005
 _STOP_ATR_MULT = 1.0
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _bars(closes, *, minutes, wick=0.15, volumes=None):
@@ -335,7 +344,7 @@ def test_trend_and_unknown_regimes_fail_closed() -> None:
         assert _detect(lsr=3.0, funding=0.0, regime=regime) is None
 
 
-@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
+@pytest.mark.parametrize("overlay", GATING_OVERLAYS)
 def test_blocked_overlay_fails_closed(overlay) -> None:
     # detectors.py:57-68 _BLOCKED_OVERLAYS is consumed at :124 — mirrors RF4's
     # overlay veto. Every MarketOverlay member is blocked, so a stressed regime

@@ -22,7 +22,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
     AnchorBand,
@@ -81,7 +81,7 @@ class HtfDayPullbackStructureDetector:
             context, regimes=_ALLOWED_REGIMES, max_age_seconds=_max_age(context)
         ):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
 
         # Legacy dials: EMA20 15m (:49), Wilder ATR14 (:46), ±1.0% pullback (:44),
@@ -241,7 +241,7 @@ class HtfTrendAlignmentDetector:
             context, regimes=_ALLOWED_REGIMES, max_age_seconds=_max_age(context)
         ):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
 
         fast = integer_parameter(context, "a5_ema_fast_1h", 20, lower=2, upper=100)

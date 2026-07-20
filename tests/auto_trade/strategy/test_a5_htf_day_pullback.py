@@ -12,7 +12,7 @@ from datetime import timedelta
 
 import pytest
 
-from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
@@ -33,6 +33,14 @@ from tests.auto_trade.weapon_fixtures import (
 
 _RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)  # ema20 > ema50
 _FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)  # ema20 < ema50
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _context(m15, h1, *, regime=MarketRegime.TREND, overlay=None) -> DetectionContext:
@@ -125,7 +133,7 @@ def test_trend_detector_reads_the_1h_ema_bias() -> None:
     (HtfDayPullbackStructureDetector(), HtfTrendAlignmentDetector()),
 )
 def test_blocked_overlay_and_unsupported_regime_fail_closed(detector) -> None:
-    for overlay in MarketOverlay:
+    for overlay in GATING_OVERLAYS:
         assert detector.evaluate(_context(_long_m15(), _RISING_H1, overlay=overlay)) is None
     assert detector.evaluate(_context(_long_m15(), _RISING_H1, regime=MarketRegime.RANGE)) is None
 

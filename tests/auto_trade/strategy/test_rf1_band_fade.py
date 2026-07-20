@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
@@ -28,6 +28,14 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
 
 
 _REFLECT_AXIS = 200.0
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _candle(open_: float, high: float, low: float, close: float, volume: float, index: int, count: int, minutes: int) -> CandleBar:
@@ -277,7 +285,7 @@ def test_vwap_short_fires_on_an_exact_upper_band_touch() -> None:
 )
 def test_blocked_overlay_and_non_range_regime_fail_closed(detector) -> None:
     series = _keltner_series() if isinstance(detector, KeltnerRsiBandReentryDetector) else _vwap_series()
-    for overlay in MarketOverlay:
+    for overlay in GATING_OVERLAYS:
         assert detector.evaluate(_context(series, overlay=overlay)) is None
     assert detector.evaluate(_context(series, regime=MarketRegime.TREND)) is None
 

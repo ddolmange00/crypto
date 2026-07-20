@@ -16,7 +16,7 @@ from datetime import timedelta
 
 import pytest
 
-from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
@@ -46,6 +46,14 @@ _RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)
 _FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)
 _VOLATILE = [100.0 + (1.6 if index % 2 else -1.6) for index in range(24)]
 _TIGHT = [100.0 + (0.03 if index % 2 else -0.03) for index in range(20)]
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _spec(**overrides):
@@ -175,7 +183,7 @@ def test_flow_requires_prior_window_volume_expansion() -> None:
     (VolatilityContractionStructureDetector(), VolatilityContractionFlowDetector()),
 )
 def test_blocked_overlay_and_unsupported_regime_fail_closed(detector) -> None:
-    for overlay in MarketOverlay:
+    for overlay in GATING_OVERLAYS:
         assert detector.evaluate(
             _context(_long_closes(), _vols(), _RISING_H1, overlay=overlay)
         ) is None

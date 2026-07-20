@@ -9,7 +9,13 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketOverlay,
+    MarketRegime,
+    Timeframe,
+    gating_overlays,
+)
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
     AnchorBand,
@@ -42,6 +48,15 @@ from auto_trade.strategy.primitives import (
 
 
 _STRATEGY = "C2_bear_continuation_swing"
+
+# Per-overlay declaration (was a blanket ``if overlays: return None``). The set is the FULL enum,
+# so the gating behaviour for every currently-detectable overlay is byte-identical to the blanket
+# form — this is a seam change, not a policy change. What it buys: the demotion funnel
+# (``gating_overlays`` / ``OBSERVE_ONLY_OVERLAYS``) now applies here too, and the six unimplemented
+# overlays become an EXPLICIT declaration rather than an implicit veto that would silently start
+# rejecting this weapon the day their feeds are built, with nobody having reviewed whether a
+# topping/continuation swing actually cares about, say, EVENT_WINDOW.
+_BLOCKED_OVERLAYS = frozenset(MarketOverlay)
 PATTERN_INVALIDITY = AnchorKind("pattern_invalidity")
 _wilder_adx = wilder_adx
 
@@ -217,7 +232,7 @@ def _common(context: DetectionContext):
     if context.strategy.strategy_id != _STRATEGY:
         return None
     config = _configuration(context)
-    if context.snapshot.market_conditions.overlays:
+    if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
         return None
     if not usable(
         context,

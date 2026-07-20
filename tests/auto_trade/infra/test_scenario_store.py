@@ -63,6 +63,7 @@ def _candidate(
     symbol: str = "BTCUSDT",
     created_at: datetime = NOW,
     ttl_hours: float = 1.0,
+    market_overlays: tuple = (),
 ) -> ScenarioCandidate:
     """Two-leg candidate exercising every nested frozen contract + Optional not_before."""
     leg1 = LegSpec(
@@ -147,6 +148,7 @@ def _candidate(
             expected_path="reclaim_and_run",
             invalidation_ref="close_below",
         ),
+        market_overlays=market_overlays,
     )
 
 
@@ -165,6 +167,32 @@ def test_candidate_round_trip_is_byte_identical_and_equal() -> None:
     # Re-serializing the reconstructed candidate must be byte-identical (deterministic
     # ordering); otherwise the frozen contract was not preserved through the DB.
     assert serialize_candidate(decoded) == encoded
+
+
+def test_overlay_stamp_survives_the_durable_round_trip() -> None:
+    """The overlay stamp must reach the DB, or conditioning net-R on it later is impossible.
+
+    This is the persistence half of the VOL_SHOCK demotion (observe/models.OBSERVE_ONLY_OVERLAYS):
+    the overlay stops gating, so the ONLY way the information survives is this column.
+    """
+    candidate = _candidate(market_overlays=("vol_shock",))
+    encoded = serialize_candidate(candidate)
+    assert '"market_overlays":["vol_shock"]' in encoded
+    decoded = deserialize_candidate(encoded)
+    assert decoded.market_overlays == ("vol_shock",)
+    assert serialize_candidate(decoded) == encoded
+
+
+def test_legacy_row_without_the_overlay_stamp_still_decodes() -> None:
+    """Rows written before the field existed must stay readable (they decode to no overlays).
+
+    Honest reading: every pre-demotion stored scenario provably had no gating overlay active,
+    because the old gate DEFERRED those frames outright.
+    """
+    payload = json.loads(serialize_candidate(_candidate()))
+    payload.pop("market_overlays")
+    decoded = deserialize_candidate(json.dumps(payload))
+    assert decoded.market_overlays == ()
 
 
 def test_runtime_round_trip_preserves_seen_event_ids_frozenset() -> None:

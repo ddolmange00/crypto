@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
@@ -383,7 +383,7 @@ class MomentumBurstTrendDetector:
         config = _configuration(context)
         if not usable(context, regimes=frozenset({MarketRegime.TREND}), max_age_seconds=config.max_frame_age_seconds):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
         available = _series(context, config)
         if available is None:
@@ -467,7 +467,7 @@ class MomentumBurstFlowDetector:
         config = _configuration(context)
         if not usable(context, regimes=frozenset({MarketRegime.TREND}), max_age_seconds=config.max_frame_age_seconds):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
         available = _series(context, config)
         if available is None:

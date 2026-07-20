@@ -25,7 +25,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
     AnchorBand,
@@ -131,7 +131,7 @@ class FundingContrarianFadeDetector:
         max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
         if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
 
         lookback_15m = integer_parameter(context, "rf4_lookback_15m", 50, lower=1, upper=500)

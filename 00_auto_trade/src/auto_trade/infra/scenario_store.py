@@ -229,6 +229,7 @@ def _candidate_payload(candidate: ScenarioCandidate) -> dict:
         "payoff": _payoff_payload(candidate.payoff),
         "allocation": _allocation_payload(candidate.allocation),
         "thesis_plan": _thesis_payload(candidate.thesis_plan),
+        "market_overlays": list(candidate.market_overlays),
     }
 
 
@@ -259,6 +260,12 @@ def deserialize_candidate(encoded: str) -> ScenarioCandidate:
         payoff=_payoff_from(payload["payoff"]),
         allocation=_allocation_from(payload["allocation"]),
         thesis_plan=_thesis_from(payload["thesis_plan"]),
+        # ``.get`` (not ``[]``): rows written before the field existed are legitimately absent,
+        # and an already-persisted scenario must stay readable across the upgrade. Those rows
+        # decode to the empty tuple — indistinguishable from "no overlay was active", which is
+        # the honest reading, since the pre-upgrade gate DEFERRED every overlay-active frame:
+        # a stored pre-upgrade scenario provably had no gating overlay on.
+        market_overlays=tuple(payload.get("market_overlays", ())),
     )
 
 

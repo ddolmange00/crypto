@@ -35,7 +35,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Tuple
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
     AnchorBand,
@@ -262,7 +262,7 @@ class SupertrendFlipStructureDetector:
             context, regimes=_ALLOWED_REGIMES, max_age_seconds=config.max_frame_age_seconds
         ):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
         setup = _setup(context, config)
         if setup is None:
@@ -370,7 +370,7 @@ class SupertrendFlipVolumeDetector:
             context, regimes=_ALLOWED_REGIMES, max_age_seconds=config.max_frame_age_seconds
         ):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
         setup = _setup(context, config)
         if setup is None:

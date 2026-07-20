@@ -209,6 +209,17 @@ class ScenarioCandidate:
     payoff: PayoffPlan
     allocation: AllocationPlan
     thesis_plan: ThesisPlan
+    # Point-in-time market overlays that were ACTIVE on the frame this scenario was born from,
+    # as ``MarketOverlay`` values, sorted (deterministic serialization). This is an OBSERVE fact
+    # about the frame, not a blueprint emission — the materializer stamps it after the blueprint
+    # has produced the candidate, which is why it carries a default and no blueprint sets it.
+    #
+    # It exists so the learning ledger can answer "what is net-R for weapon X while VOL_SHOCK was
+    # on?" — the question that used to be unanswerable because VOL_SHOCK blocked the very
+    # scenarios that would have supplied the sample (observe/models.OBSERVE_ONLY_OVERLAYS). An
+    # empty tuple means "no overlay was active", NOT "unknown": every materialized candidate is
+    # stamped, including the empty case.
+    market_overlays: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -241,6 +252,12 @@ class ScenarioCandidate:
             if abs(self.allocation.leg_fractions[leg.role] - leg.allocation_frac) > 1e-12:
                 raise ValueError("leg and allocation fractions differ")
         object.__setattr__(self, "legs", legs)
+        overlays = tuple(
+            sorted(_text(value, "market overlay") for value in self.market_overlays)
+        )
+        if len(set(overlays)) != len(overlays):
+            raise ValueError("duplicate market overlay")
+        object.__setattr__(self, "market_overlays", overlays)
 
 
 __all__ = [

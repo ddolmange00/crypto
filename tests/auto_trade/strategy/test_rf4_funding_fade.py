@@ -12,6 +12,7 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    OBSERVE_ONLY_OVERLAYS,
     SymbolSnapshot,
     Timeframe,
 )
@@ -349,6 +350,8 @@ def _with_overlay(snapshot, overlay):
         overlay
         for overlay in MarketOverlay
         if overlay is not MarketOverlay.DERIVATIVE_DISLOCATION
+        # VOL_SHOCK et al. are demoted to observe-only (recorded, not vetoed) since 2026-07-21.
+        and overlay not in OBSERVE_ONLY_OVERLAYS
     ),
 )
 def test_blocked_overlay_fails_closed(overlay) -> None:
@@ -367,10 +370,24 @@ def test_derivative_dislocation_is_this_weapon_s_own_thesis_not_a_blocker() -> N
     assert detection is not None
     assert detection.side is Side.SHORT  # crowded longs -> fade short
 
-    # The rest of the overlay contract is untouched: a volatility shock is NOT RF4's thesis
-    # (fading a mean-reversion setup into a vol cascade), so it still fails closed even when
-    # funding is simultaneously extreme.
+    # The rest of the overlay contract is untouched: a GATING overlay that is not RF4's thesis
+    # still fails closed even when funding is simultaneously extreme. LIQUIDITY_DROUGHT (not
+    # VOL_SHOCK) is the counterexample now — VOL_SHOCK is observe-only since 2026-07-21 and would
+    # test the removed behaviour.
     both = replace(
+        snapshot,
+        market_conditions=replace(
+            snapshot.market_conditions,
+            overlays=frozenset(
+                {MarketOverlay.DERIVATIVE_DISLOCATION, MarketOverlay.LIQUIDITY_DROUGHT}
+            ),
+        ),
+    )
+    assert FundingContrarianFadeDetector().evaluate(_context(both)) is None
+
+    # ...and the demoted one does NOT: the detector still fires, and the overlay is preserved as a
+    # recorded fact on the resulting scenario rather than being thrown away.
+    demoted = replace(
         snapshot,
         market_conditions=replace(
             snapshot.market_conditions,
@@ -379,7 +396,14 @@ def test_derivative_dislocation_is_this_weapon_s_own_thesis_not_a_blocker() -> N
             ),
         ),
     )
-    assert FundingContrarianFadeDetector().evaluate(_context(both)) is None
+    demoted_detection = FundingContrarianFadeDetector().evaluate(_context(demoted))
+    assert demoted_detection is not None
+    demoted_result = _materialize(demoted_detection, demoted)
+    assert demoted_result.action is MaterializationAction.MATERIALIZED
+    assert demoted_result.candidate.market_overlays == (
+        "derivative_dislocation",
+        "vol_shock",
+    )
 
 
 def test_blueprint_declares_only_the_overlay_the_detector_now_trades() -> None:
@@ -403,11 +427,13 @@ def test_declared_overlay_survives_detector_and_materializer_end_to_end() -> Non
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate is not None
 
-    # Same detection, a DIFFERENT (undeclared) overlay active at materialization time.
+    # Same detection, a DIFFERENT (undeclared, still-gating) overlay active at materialization
+    # time. VOL_SHOCK cannot serve here any more — it is observe-only and no longer DEFERs.
     undeclared = replace(
         snapshot,
         market_conditions=replace(
-            snapshot.market_conditions, overlays=frozenset({MarketOverlay.VOL_SHOCK})
+            snapshot.market_conditions,
+            overlays=frozenset({MarketOverlay.LIQUIDITY_DROUGHT}),
         ),
     )
     blocked = _materialize(detection, undeclared)

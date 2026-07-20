@@ -22,6 +22,7 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    OBSERVE_ONLY_OVERLAYS,
     SymbolSnapshot,
     Timeframe,
 )
@@ -51,6 +52,14 @@ _SL_MULT = 1.50  # tier_thresholds.yaml:59,105 btc.{scalp,swing}.neutral.atr_sl_
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
+
+
 def _osc_base() -> list[float]:
     # ±0.5 oscillation keeps Wilder RSI(14) mid-range while the EMA20 stays ~100.
     return [100.0 + (0.5 if i % 2 else -0.5) for i in range(47)]
@@ -345,7 +354,7 @@ def test_setup_without_healthy_bounce_or_bearish_pattern_does_not_fire() -> None
     assert _detect(m15=_m15_setup_block) is None
 
 
-@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
+@pytest.mark.parametrize("overlay", GATING_OVERLAYS)
 def test_blocked_overlay_fails_closed(overlay) -> None:
     assert _detect(overlay=overlay) is None
 

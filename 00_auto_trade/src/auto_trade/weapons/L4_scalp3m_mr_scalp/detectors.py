@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
@@ -123,7 +123,7 @@ class Scalp3mMeanReversionDetector:
         max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
         if not usable(context, regimes=frozenset({MarketRegime.RANGE}), max_age_seconds=max_age):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
 
         bb_period = integer_parameter(context, "scalp3m_bb_period", 20, lower=10, upper=100)

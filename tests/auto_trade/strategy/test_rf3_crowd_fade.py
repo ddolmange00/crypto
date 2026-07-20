@@ -14,6 +14,7 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    OBSERVE_ONLY_OVERLAYS,
     SymbolSnapshot,
     Timeframe,
 )
@@ -48,6 +49,14 @@ _DETECTOR_ID = "rf3_crowd_top_divergence_fade"
 _Z_THRESHOLD = 2.0
 _STOP_ATR_MULT = 1.30  # fade_sl_tp sl_mult default (setup_primitives.py:468)
 _WICK_BUFFER_MULT = 0.10  # fade_sl_tp wick floor term (setup_primitives.py:482,491)
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _candle(open_, high, low, close, *, index, count, minutes=15, volume=100.0):
@@ -409,7 +418,7 @@ def test_trend_and_unknown_regimes_fail_closed() -> None:
         assert _detect_short(regime=regime) is None
 
 
-@pytest.mark.parametrize("overlay", tuple(MarketOverlay))
+@pytest.mark.parametrize("overlay", GATING_OVERLAYS)
 def test_blocked_overlay_fails_closed(overlay) -> None:
     snapshot = _snapshot(fields=_short_fields())
     snapshot = replace(

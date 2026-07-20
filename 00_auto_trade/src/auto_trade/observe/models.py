@@ -86,6 +86,48 @@ class MarketOverlay(str, Enum):
     EXCHANGE_DEGRADED = "exchange_degraded"
 
 
+# ── Overlay gating policy SSOT (대표님 2026-07-21: "섀도우 모드고 보수적으로 갈 필요가 없다") ──
+#
+# An overlay listed here is DEMOTED from "gate" to "record": it is still detected, still carried on
+# the snapshot, and still stamped onto every scenario it was active for
+# (``ScenarioCandidate.market_overlays``) — but it can no longer make a detector abstain (03) or a
+# materialization DEFER (04).
+#
+# Why VOL_SHOCK. observe/conditions.py:101-103 derives it as a ROLLING PERCENTILE of ATR%/price over
+# the trailing ``_VOL_LOOKBACK`` (=100) bars — a purely RELATIVE rank with no absolute volatility
+# anchor, so a fixed fraction of all bars is "shock" by construction (measured duty cycle 20~24%,
+# with 4 of 6 symbols sitting near the MEDIAN of their own 986-bar distribution while flagged). Its
+# V2 ancestor (``trade/observe/analysis/vol_state.py``, purged in 5dbc104) fed the same thresholds
+# into SL/TP geometry MULTIPLIERS — a soft dial. V3 repurposed them as a BINARY veto, which is what
+# turned a median-volatility bar into a scenario blackout: ``defer:market_state_unsupported`` was
+# the sole reason scenarios stopped accumulating, and the net-R needed to decide which weapon is
+# actually unprofitable under VOL_SHOCK cannot be collected while VOL_SHOCK blocks collection. This
+# demotion breaks that circular dependency; the recorded stamp is what makes the answer derivable.
+#
+# NOT demoted: DERIVATIVE_DISLOCATION (an ABSOLUTE |funding| >= 0.003 threshold — a real, rare,
+# unambiguous state) and the six unimplemented overlays (``conditions._UNIMPLEMENTED_OVERLAYS``),
+# which stay fail-closed for whenever their feeds get built.
+#
+# REVERSAL POINT: this frozenset is the single switch. Emptying it restores the pre-2026-07-21
+# blocking behaviour at BOTH layers at once (no env toggle — 방식 개편은 코드 상수 SSOT로).
+OBSERVE_ONLY_OVERLAYS: frozenset["MarketOverlay"] = frozenset({MarketOverlay.VOL_SHOCK})
+
+
+def gating_overlays(
+    active: Iterable["MarketOverlay"],
+    blocked: Iterable["MarketOverlay"],
+) -> frozenset["MarketOverlay"]:
+    """The active overlays that actually gate a decision, after the observe-only demotion.
+
+    Single funnel for every overlay veto in the system (03 detectors, 04 materializer, C-family
+    common gates). Routing all of them through one function is what makes ``OBSERVE_ONLY_OVERLAYS``
+    a true SSOT: a demotion cannot be honoured at one layer and silently ignored at another, which
+    is exactly the drift that made blueprint-level ``allowed_overlays`` declarations a no-op for the
+    weapons whose detector had already abstained.
+    """
+    return (frozenset(active) & frozenset(blocked)) - OBSERVE_ONLY_OVERLAYS
+
+
 @dataclass(frozen=True)
 class MarketConditionSet:
     primary_regime: MarketRegime

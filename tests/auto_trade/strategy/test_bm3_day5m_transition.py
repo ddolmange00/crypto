@@ -30,6 +30,7 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    OBSERVE_ONLY_OVERLAYS,
     SymbolSnapshot,
     Timeframe,
 )
@@ -57,6 +58,14 @@ from tests.auto_trade.weapon_fixtures import (
 _RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)  # ema20 > ema50
 _FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)  # ema20 < ema50
 _FLAT_H1 = _bars([100.0] * 60, minutes=60)  # ema20 == ema50 → flat, fail-closed
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _long_m5(trigger_volume: float = 200.0):
@@ -277,7 +286,7 @@ def test_flow_requires_prior_window_volume_expansion() -> None:
     (SupertrendFlipStructureDetector(), SupertrendFlipVolumeDetector()),
 )
 def test_blocked_overlay_and_unsupported_regime_fail_closed(detector) -> None:
-    for overlay in MarketOverlay:
+    for overlay in GATING_OVERLAYS:
         assert detector.evaluate(_context(_long_m5(), _RISING_H1, overlay=overlay)) is None
     # RANGE/UNKNOWN stay fail-closed; TREND is allowed like TRANSITION.
     assert detector.evaluate(_context(_long_m5(), _RISING_H1, regime=MarketRegime.RANGE)) is None

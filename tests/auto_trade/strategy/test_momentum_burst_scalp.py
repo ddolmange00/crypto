@@ -7,7 +7,7 @@ import pytest
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.watcher import WatchAction, watch_leg
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
@@ -21,6 +21,14 @@ from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _long_m15(*, trigger_volume: float = 250.0, upper_wick: float = 0.25):
@@ -152,7 +160,7 @@ def test_bm1_rejects_low_flow_climax_counter_wick_and_every_overlay() -> None:
     assert MomentumBurstTrendDetector().evaluate(
         _context(Side.LONG, upper_wick=4.0)
     ) is None
-    for overlay in MarketOverlay:
+    for overlay in GATING_OVERLAYS:
         assert all(item is None for item in _detections(_context(Side.LONG, overlay=overlay)))
 
 

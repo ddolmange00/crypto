@@ -7,7 +7,7 @@ import pytest
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.watcher import WatchAction, watch_leg
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
@@ -16,6 +16,14 @@ from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
+
+
+# Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
+# (observe/models.OBSERVE_ONLY_OVERLAYS) — it is recorded on the scenario instead of vetoing it,
+# so it must be excluded here or this test would assert the very behaviour that was removed.
+GATING_OVERLAYS = tuple(
+    overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
+)
 
 
 def _spec() -> StrategySpec:
@@ -178,7 +186,7 @@ def test_short_is_exact_geometric_mirror() -> None:
 
 
 def test_shock_overlay_and_non_range_regime_fail_closed() -> None:
-    for overlay in MarketOverlay:
+    for overlay in GATING_OVERLAYS:
         assert Scalp3mMeanReversionDetector().evaluate(
             _context(Side.LONG, overlay=overlay)
         ) is None

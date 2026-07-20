@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Optional
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.models import SymbolSnapshot
+from auto_trade.observe.models import MarketOverlay, SymbolSnapshot, gating_overlays
 from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     BlueprintDeclarationError,
@@ -59,13 +59,24 @@ def _unsupported_overlays(blueprint, snapshot: SymbolSnapshot) -> frozenset:
     behaviour verbatim — this widens nothing on its own and is strictly backward compatible.
     Read defensively via ``getattr`` so a blueprint written before the ClassVar existed is a plain
     no-declaration case rather than an AttributeError.
+
+    Overlays demoted to observe-only (``observe.models.OBSERVE_ONLY_OVERLAYS``) are never
+    "unsupported" here regardless of what the blueprint declared — they are recorded onto the
+    resulting candidate instead of deferring it (대표님 2026-07-21).
     """
     declared = getattr(blueprint, "allowed_overlays", frozenset())
     if not isinstance(declared, (frozenset, set)):
         # A malformed declaration must never silently widen the gate: treat it as "declared
         # nothing" (fail-closed), which reproduces the pre-declaration blanket behaviour.
         declared = frozenset()
-    return frozenset(snapshot.market_conditions.overlays) - frozenset(declared)
+    # ``gating_overlays`` applies the observe-only demotion (observe/models.OBSERVE_ONLY_OVERLAYS)
+    # on top of the per-blueprint declaration. "Undeclared" is expressed as the complement of the
+    # declared set so the SAME funnel the 03 detectors use also governs this layer — one demotion
+    # decision, honoured identically at both, instead of two places that can drift.
+    return gating_overlays(
+        snapshot.market_conditions.overlays,
+        frozenset(MarketOverlay) - frozenset(declared),
+    )
 
 
 def materialize_scenario(
@@ -140,10 +151,20 @@ def materialize_scenario(
             f"blueprint_declaration_error:{exc}",
         )
 
+    # Stamp the point-in-time overlay state onto the accepted candidate. Applied AFTER the
+    # blueprint's own emission/geometry assertions so a blueprint can neither set nor be blamed for
+    # this field, and after ``input_digest`` / ``scenario_id`` have been computed by the blueprint
+    # from the OPINION inputs — so idempotency keys (entry/idempotency.py:104 uses input_digest)
+    # are byte-identical whether or not an overlay was active.
     return MaterializationResult(
         action=MaterializationAction.MATERIALIZED,
         code="scenario_materialized",
-        candidate=candidate,
+        candidate=replace(
+            candidate,
+            market_overlays=tuple(
+                sorted(overlay.value for overlay in snapshot.market_conditions.overlays)
+            ),
+        ),
     )
 
 

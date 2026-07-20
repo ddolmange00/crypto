@@ -16,7 +16,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
+from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
     AnchorBand,
@@ -180,7 +180,7 @@ class KeltnerRsiBandReentryDetector:
         max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
         if not usable(context, regimes=frozenset({MarketRegime.RANGE}), max_age_seconds=max_age):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
 
         period = integer_parameter(context, "rf1_keltner_period", 20, lower=5, upper=100)
@@ -315,7 +315,7 @@ class VwapSigmaBandReversionDetector:
         max_age = parameter(context, "max_frame_age_seconds", 180.0, lower=0.0, upper=360.0)
         if not usable(context, regimes=frozenset({MarketRegime.RANGE}), max_age_seconds=max_age):
             return None
-        if context.snapshot.market_conditions.overlays & _BLOCKED_OVERLAYS:
+        if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
             return None
 
         adx_period = integer_parameter(context, "rf1_vwap_adx_period", 14, lower=5, upper=50)
