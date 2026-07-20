@@ -300,9 +300,12 @@ def resolve_manage_action(
             selected = flatten_fact
     # G co-fire carve-out (대표님 2026-07-20: 운영자 명시 명령 > degraded 보수 정책): the base lattice
     # elects EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT, risk-rank 2) over a co-firing KILL_EXIT_REQUIRED
-    # (P1 FULL_EXIT) by band. But KILL_EXIT_REQUIRED is exclusively an OPERATOR manual flatten (the
-    # kill-exit source flattens only on the ``manual:`` allowlist, forbidden reasons hard-vetoed off),
-    # and the kill contract is "manual = flatten EVERY position unconditionally". An operator's explicit
+    # (P1 FULL_EXIT) by band. This carve-out re-elects the kill flatten, but ONLY for an OPERATOR
+    # MANUAL-origin flatten — Slice-9 (S2) gates the flag at the caller (the frame threads the flatten
+    # reason's axis origin), so a metric-origin flatten (an operator-allowlisted metric prefix) does
+    # NOT set it and keeps yielding to degraded. Under the default flatten allowlist ({``manual:``})
+    # every KILL_EXIT is manual-origin, so the flag is set exactly as before (byte-identical default).
+    # The kill contract is "manual = flatten EVERY position unconditionally". An operator's explicit
     # flatten command must therefore win even mid-degradation — degraded's conservative protect-or-exit
     # is the right default for the NON-kill P1 flattens (STRUCTURAL / DISQUALIFIER still yield to
     # degraded), but not for a manual kill. When this flag is set AND the base election is

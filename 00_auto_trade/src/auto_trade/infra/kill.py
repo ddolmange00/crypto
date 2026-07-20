@@ -28,6 +28,37 @@ _UNINITIALIZED_REASON = "authority_uninitialized"
 MANUAL_KILL_REASON_PREFIX = "manual:"
 
 
+def _require_trip_now(now: "datetime | None") -> datetime:
+    """Normalize the axis trip wall-clock: default to now (UTC), require tz-awareness (Slice-9)."""
+    stamp = datetime.now(timezone.utc) if now is None else now
+    if stamp.tzinfo is None or stamp.utcoffset() is None:
+        raise ValueError("kill trip now must be timezone-aware")
+    return stamp
+
+
+def _encode_stamp(stamp: datetime) -> str:
+    """Durable TEXT form of an axis trip instant (UTC ISO8601 — round-trips via _decode_stamp)."""
+    return stamp.astimezone(timezone.utc).isoformat()
+
+
+def _decode_stamp(value: object) -> "datetime | None":
+    """Parse a durable axis trip stamp back to an aware datetime, or None (clear / unparseable).
+
+    Fail-soft: a NULL / malformed column yields None so the kill-exit lane falls back to the frame
+    watermark (the pre-Slice-9 behavior) rather than raising — a missing provenance stamp must never
+    break a risk-reducing flatten.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
 class AuthorityStoreUnavailable(RuntimeError):
     """The durable authority row could not be safely read or mutated."""
 
@@ -48,6 +79,16 @@ class AuthorityVersionSnapshot:
     health_version: str
     kill_reason: str
     manual_reason: str = ""
+    # Slice-9 (S0 PIT provenance): the durable wall-clock at which EACH axis was last tripped, or
+    # None when that axis is clear (or a legacy pre-migration row for which no stamp was recorded and
+    # the construction backfill did not apply). ``kill_tripped_at`` stamps the metric axis, and
+    # ``manual_tripped_at`` the operator manual axis. The kill-exit lane (app/manage_execution.py)
+    # stamps a KILL_EXIT flatten's 09 event ``available_at`` at ``max(frame watermark, axis
+    # tripped_at)`` so a flatten fired on a STALE frame can never be replayed as available BEFORE the
+    # kill actually tripped (the ledger no-lookahead contract). Durable + immutable within one kill
+    # episode, so a crash-retry reproduces the SAME ``available_at`` (event_id fold stays idempotent).
+    kill_tripped_at: "datetime | None" = None
+    manual_tripped_at: "datetime | None" = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +195,7 @@ class AuthorityVersionStore:
                 try:
                     self.initialize_schema(connection)
                     self._migrate_manual_reason_axis(connection)
+                    self._backfill_tripped_at(connection)
                     connection.execute("COMMIT")
                 except Exception:
                     if connection.in_transaction:
@@ -175,7 +217,9 @@ class AuthorityVersionStore:
                 bracket_version TEXT NOT NULL CHECK (length(trim(bracket_version)) > 0),
                 health_version TEXT NOT NULL CHECK (length(trim(health_version)) > 0),
                 kill_reason TEXT NOT NULL,
-                manual_reason TEXT NOT NULL DEFAULT ''
+                manual_reason TEXT NOT NULL DEFAULT '',
+                kill_tripped_at TEXT,
+                manual_tripped_at TEXT
             )
             """
         )
@@ -192,6 +236,43 @@ class AuthorityVersionStore:
             connection.execute(
                 "ALTER TABLE authority_versions ADD COLUMN manual_reason TEXT NOT NULL DEFAULT ''"
             )
+        # Slice-9 axis trip-time DDL: a pre-Slice-9 db has no ``*_tripped_at`` columns. Add them
+        # (nullable — NULL == that axis clear, OR a legacy active axis whose stamp the construction
+        # backfill fills). Idempotent (the column-presence check), so it is safe inside every mutation
+        # transaction. The BACKFILL of legacy active rows runs ONCE at construction
+        # (``_backfill_tripped_at``), never in a mutation's ``initialize_schema``.
+        if "kill_tripped_at" not in columns:
+            connection.execute(
+                "ALTER TABLE authority_versions ADD COLUMN kill_tripped_at TEXT"
+            )
+        if "manual_tripped_at" not in columns:
+            connection.execute(
+                "ALTER TABLE authority_versions ADD COLUMN manual_tripped_at TEXT"
+            )
+
+    @staticmethod
+    def _backfill_tripped_at(connection: sqlite3.Connection) -> None:
+        # Slice-9 one-time construction backfill (crash-safe, idempotent): a legacy row carrying an
+        # active axis reason from before the trip-time columns existed has a NULL ``*_tripped_at``. A
+        # kill-exit flatten on such a row would fall back to the frame watermark (a potential backdated
+        # availability). Stamp the CONSTRUCTION wall-clock as a CONSERVATIVE provenance: it is never
+        # EARLIER than the real (pre-migration) trip, so the derived ``available_at`` can only be later
+        # than the true availability — the safe direction (under-claims availability, never a lookahead).
+        # Runs after the manual-axis MOVE so a relocated manual reason is stamped on its own axis. The
+        # ``IS NULL AND reason present`` guard makes it a no-op once stamped and on a clean/clear db.
+        stamp = _encode_stamp(datetime.now(timezone.utc))
+        connection.execute(
+            "UPDATE authority_versions "
+            "SET kill_tripped_at = ? "
+            "WHERE kill_tripped_at IS NULL AND kill_reason <> ''",
+            (stamp,),
+        )
+        connection.execute(
+            "UPDATE authority_versions "
+            "SET manual_tripped_at = ? "
+            "WHERE manual_tripped_at IS NULL AND manual_reason <> ''",
+            (stamp,),
+        )
 
     @staticmethod
     def _migrate_manual_reason_axis(connection: sqlite3.Connection) -> None:
@@ -339,14 +420,18 @@ class AuthorityVersionStore:
         finally:
             connection.close()
 
-    def trip(self, reason: str) -> AuthorityVersionSnapshot:
+    def trip(self, reason: str, *, now: "datetime | None" = None) -> AuthorityVersionSnapshot:
         """Block new entries on the METRIC/system axis and advance the monotonic kill epoch.
 
         Writes the METRIC axis (``kill_reason``) only; the operator MANUAL axis is untouched.
         ``kill_entries`` is the effective OR of the two axes (metric is now active, so it is 1).
+        ``now`` (default = wall-clock UTC) stamps ``kill_tripped_at`` — the durable Slice-9 provenance
+        the kill-exit lane uses to anchor a flatten's 09 ``available_at`` (only consumed when a metric
+        prefix is operator-allowlisted to flatten; forbidden/observe metric reasons never read it).
         """
 
         normalized_reason = self._reject_reserved_manual_reason(reason)
+        stamp = _encode_stamp(_require_trip_now(now))
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -356,8 +441,8 @@ class AuthorityVersionStore:
                 connection.execute(
                     "INSERT INTO authority_versions ("
                     "singleton_id, kill_entries, kill_epoch, portfolio_version, "
-                    "bracket_version, health_version, kill_reason) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "bracket_version, health_version, kill_reason, kill_tripped_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -366,6 +451,7 @@ class AuthorityVersionStore:
                         _UNAVAILABLE_VERSION,
                         _UNAVAILABLE_VERSION,
                         normalized_reason,
+                        stamp,
                     ),
                 )
             else:
@@ -373,10 +459,10 @@ class AuthorityVersionStore:
                 connection.execute(
                     """
                     UPDATE authority_versions
-                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?
+                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?, kill_tripped_at = ?
                     WHERE singleton_id = ?
                     """,
-                    (current.kill_epoch + 1, normalized_reason, _SINGLETON_ID),
+                    (current.kill_epoch + 1, normalized_reason, stamp, _SINGLETON_ID),
                 )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
@@ -388,15 +474,19 @@ class AuthorityVersionStore:
         finally:
             connection.close()
 
-    def trip_if_clear(self, reason: str) -> AuthorityVersionSnapshot:
+    def trip_if_clear(
+        self, reason: str, *, now: "datetime | None" = None
+    ) -> AuthorityVersionSnapshot:
         """Trip the METRIC axis only when it is clear, without replacing an active metric kill.
 
         Gates on the METRIC axis (``kill_reason`` empty), NOT the effective ``kill_entries``: a
         metric condition (recovery / worker / reducer) must be able to trip its own axis even while
         an operator manual kill is independently active. The manual axis is never touched here.
+        ``now`` (default = wall-clock UTC) stamps ``kill_tripped_at`` on the trip branch (Slice-9).
         """
 
         normalized_reason = self._reject_reserved_manual_reason(reason)
+        stamp = _encode_stamp(_require_trip_now(now))
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -406,8 +496,8 @@ class AuthorityVersionStore:
                 connection.execute(
                     "INSERT INTO authority_versions ("
                     "singleton_id, kill_entries, kill_epoch, portfolio_version, "
-                    "bracket_version, health_version, kill_reason) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "bracket_version, health_version, kill_reason, kill_tripped_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -416,6 +506,7 @@ class AuthorityVersionStore:
                         _UNAVAILABLE_VERSION,
                         _UNAVAILABLE_VERSION,
                         normalized_reason,
+                        stamp,
                     ),
                 )
             else:
@@ -426,10 +517,10 @@ class AuthorityVersionStore:
                 connection.execute(
                     """
                     UPDATE authority_versions
-                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?
+                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?, kill_tripped_at = ?
                     WHERE singleton_id = ?
                     """,
-                    (current.kill_epoch + 1, normalized_reason, _SINGLETON_ID),
+                    (current.kill_epoch + 1, normalized_reason, stamp, _SINGLETON_ID),
                 )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
@@ -473,7 +564,7 @@ class AuthorityVersionStore:
             updated = connection.execute(
                 """
                 UPDATE authority_versions
-                SET kill_entries = ?, kill_reason = ''
+                SET kill_entries = ?, kill_reason = '', kill_tripped_at = NULL
                 WHERE singleton_id = ?
                 """,
                 (residual, _SINGLETON_ID),
@@ -514,7 +605,7 @@ class AuthorityVersionStore:
             connection.execute(
                 """
                 UPDATE authority_versions
-                SET kill_entries = ?, kill_reason = ''
+                SET kill_entries = ?, kill_reason = '', kill_tripped_at = NULL
                 WHERE singleton_id = ?
                 """,
                 (residual, _SINGLETON_ID),
@@ -529,16 +620,22 @@ class AuthorityVersionStore:
         finally:
             connection.close()
 
-    def set_manual_kill(self, reason: str) -> AuthorityVersionSnapshot:
+    def set_manual_kill(
+        self, reason: str, *, now: "datetime | None" = None
+    ) -> AuthorityVersionSnapshot:
         """Trip the operator MANUAL axis (``manual_reason``) and advance the kill epoch.
 
         The MANUAL axis is INDEPENDENT of the metric axis: a manual trip never overwrites an active
         ``kill_reason`` (so a manual clear can never later zero a still-breaching metric kill — the
         one-tick re-entry window is removed). ``kill_entries`` is the effective OR, so it is 1. The
         epoch advances so the exit axis treats it as a fresh manual episode.
+        ``now`` (default = wall-clock UTC) stamps ``manual_tripped_at`` — the durable Slice-9
+        provenance the kill-exit lane anchors a manual flatten's 09 ``available_at`` to (the manual
+        axis is the DEFAULT flatten channel, so this stamp is load-bearing for the no-lookahead fix).
         """
 
         normalized_reason = self._text(reason, "reason")
+        stamp = _encode_stamp(_require_trip_now(now))
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -548,8 +645,9 @@ class AuthorityVersionStore:
                 connection.execute(
                     "INSERT INTO authority_versions ("
                     "singleton_id, kill_entries, kill_epoch, portfolio_version, "
-                    "bracket_version, health_version, kill_reason, manual_reason) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "bracket_version, health_version, kill_reason, manual_reason, "
+                    "manual_tripped_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -559,6 +657,7 @@ class AuthorityVersionStore:
                         _UNAVAILABLE_VERSION,
                         "",
                         normalized_reason,
+                        stamp,
                     ),
                 )
             else:
@@ -566,10 +665,10 @@ class AuthorityVersionStore:
                 connection.execute(
                     """
                     UPDATE authority_versions
-                    SET kill_entries = 1, kill_epoch = ?, manual_reason = ?
+                    SET kill_entries = 1, kill_epoch = ?, manual_reason = ?, manual_tripped_at = ?
                     WHERE singleton_id = ?
                     """,
-                    (current.kill_epoch + 1, normalized_reason, _SINGLETON_ID),
+                    (current.kill_epoch + 1, normalized_reason, stamp, _SINGLETON_ID),
                 )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
@@ -606,7 +705,7 @@ class AuthorityVersionStore:
             updated = connection.execute(
                 """
                 UPDATE authority_versions
-                SET kill_entries = ?, manual_reason = ''
+                SET kill_entries = ?, manual_reason = '', manual_tripped_at = NULL
                 WHERE singleton_id = ?
                 """,
                 (residual, _SINGLETON_ID),
@@ -702,6 +801,16 @@ class AuthorityVersionStore:
         # stored column is validated for integrity but the reasons are the SSOT): entries are killed
         # iff the metric axis OR the manual axis is active.
         kill_entries = bool(reason) or bool(manual_reason)
+        # Slice-9 durable trip provenance: parse per-axis stamps (fail-soft to None on NULL/malformed,
+        # or a legacy column absent on an older row). ``_rows`` uses ``SELECT *`` so a pre-Slice-9
+        # in-memory row (schema not migrated) may lack the keys — read defensively via ``keys()``.
+        row_keys = row.keys()
+        kill_tripped_at = (
+            _decode_stamp(row["kill_tripped_at"]) if "kill_tripped_at" in row_keys else None
+        )
+        manual_tripped_at = (
+            _decode_stamp(row["manual_tripped_at"]) if "manual_tripped_at" in row_keys else None
+        )
         return AuthorityVersionSnapshot(
             kill_entries=kill_entries,
             kill_epoch=epoch,
@@ -710,6 +819,8 @@ class AuthorityVersionStore:
             health_version=health,
             kill_reason=reason,
             manual_reason=manual_reason,
+            kill_tripped_at=kill_tripped_at,
+            manual_tripped_at=manual_tripped_at,
         )
 
     @staticmethod
@@ -829,7 +940,9 @@ def run_kill_producers(
     return KillProducer.evaluate_and_apply(store, facts, limits, tuning)
 
 
-def trip_manual(store: AuthorityVersionStore, note: str) -> AuthorityVersionSnapshot:
+def trip_manual(
+    store: AuthorityVersionStore, note: str, *, now: "datetime | None" = None
+) -> AuthorityVersionSnapshot:
     """Operator-initiated (대표님) manual kill trip — the manual FULL-EXIT channel.
 
     건의 2026-07-20 판정: a manual trip is the ONLY reason approved to flatten every open position on
@@ -853,7 +966,7 @@ def trip_manual(store: AuthorityVersionStore, note: str) -> AuthorityVersionSnap
     normalized = note.strip()
     if not normalized:
         raise ValueError("manual kill note must be non-empty")
-    return store.set_manual_kill(f"{MANUAL_KILL_REASON_PREFIX}{normalized}")
+    return store.set_manual_kill(f"{MANUAL_KILL_REASON_PREFIX}{normalized}", now=now)
 
 
 def clear_manual(store: AuthorityVersionStore) -> bool:

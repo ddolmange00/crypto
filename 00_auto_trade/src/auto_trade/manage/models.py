@@ -106,7 +106,12 @@ class SituationFact:
 # execute-layer naming convention (``mgmt:risk-reducing:v1`` in execute/models.py). The LLM
 # ``model_version`` is a *separate* provenance handled by the M7 proposal-routing seam and is
 # never folded into this field (Goal.md §8 "policy/model versions" collapses to policy here).
-MANAGE_POLICY_VERSION = "manage:resolve:v1"
+# v2 (Slice-9): the DEGRADED∩KILL selection rule changed — the ``manual_kill_overrides_degraded``
+# carve-out now fires ONLY for an operator MANUAL-origin flatten (a metric-origin flatten yields to
+# EXCHANGE_DEGRADED). Under the default flatten allowlist ({``manual:``}) the elected action is
+# unchanged, but the resolver's DEGRADED-vs-KILL policy differs for a metric-origin flatten, so the
+# stamped provenance version advances (v1 -> v2).
+MANAGE_POLICY_VERSION = "manage:resolve:v2"
 
 
 @dataclass(frozen=True)

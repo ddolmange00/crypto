@@ -79,7 +79,7 @@ def _decision(
         required_downstream_route=route,
         proposed_geometry=geometry,
         idempotency_key="mng-abc123",
-        policy_version="manage:resolve:v1",
+        policy_version="manage:resolve:v2",
     )
 
 

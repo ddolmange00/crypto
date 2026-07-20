@@ -1720,7 +1720,11 @@ def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
 
     policy = _mark_freshness_policy()
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
-    trip_manual(assembled.authority_store, "operator drill")
+    # Slice-9 (S0 no-lookahead): trip the manual kill at a DETERMINISTIC wall-clock STRICTLY AFTER the
+    # frame watermark (the kill did not exist yet at the frame's observation instant). The durable
+    # ``manual_tripped_at`` is this exact instant.
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    trip_manual(assembled.authority_store, "operator drill", now=trip_instant)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))  # benign mark
     pipeline = ManageExecutionPipeline(
         effect_store=assembled.effect_store,
@@ -1746,10 +1750,11 @@ def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
     assert report.position_errors == ()
     assert report.flattened == 1  # the manual flatten fires despite the stale frame (pre-fix: 0)
     assert assembled.effect_store.read_shadow_account().open_positions == ()
-    # A (honest kill provenance): the manage.decision 09 event is stamped at the STALE frame watermark
-    # for crash-retry idempotency — which is BEFORE the wall-clock the kill was actually read. The stable
-    # kill epoch is recorded on the event so a point-in-time reader aligns the flatten with the
-    # authority's real kill episode instead of believing the backdated availability (pre-fix: no epoch).
+    # A (S0 no-lookahead): the manage.decision 09 event's event_time/observed_at/ingested_at stay at the
+    # STALE frame watermark for crash-retry idempotency, but its AVAILABILITY is anchored at
+    # max(watermark, manual_tripped_at) = the trip instant. Pre-Slice-9 available_at == the (backdated)
+    # watermark, so a point-in-time replay at any time in [watermark, trip_instant) would have seen this
+    # flatten decision BEFORE the kill tripped (a lookahead). The stable kill epoch is also recorded.
     decision_events = [
         e for e in assembled.event_ledger.events() if e.event_type == "manage.decision"
     ]
@@ -1757,8 +1762,11 @@ def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
     kill_event = decision_events[0]
     assert kill_event.payload["situation"] == "kill_exit_required"
     assert kill_event.payload["kill_epoch"] == assembled.authority_store.read().kill_epoch
-    # The event availability IS the (stale) watermark — strictly before the real decision clock; the
-    # kill_epoch is the honest provenance that resolves that backdating.
+    # The availability is the durable trip instant — STRICTLY AFTER the frame watermark (the no-lookahead
+    # fix; pre-fix it equaled the backdated watermark) and still well before the decision clock.
+    assert kill_event.observed_at == _WATERMARK  # decision observed the stale frame
+    assert kill_event.available_at == trip_instant  # max(watermark, manual_tripped_at)
+    assert kill_event.available_at > _WATERMARK  # no longer replay-visible before the kill tripped
     assert kill_event.available_at < stale_now
 
 
@@ -2104,3 +2112,54 @@ def test_leg_is_armed_is_false_for_a_terminal_leg_and_rearm_declines_it(
         "e-term-key", position, 62000.0, position.open_quantity, 63000.0, lease2, _WATERMARK
     )
     assert stop_coid not in rearmed  # dead leg declined; fresh-coid REARM recovers the debt
+
+
+def test_rearm_declines_an_unknown_leg_fail_closed_instead_of_blind_placing(
+    tmp_path, monkeypatch
+) -> None:
+    # Slice-9 (S3 fail-closed): an UNKNOWN (unproven-ack) leg is neither armed nor terminal, so pre-fix
+    # it fell through to a blind placement whose source_sequence=1 NEW conflicts with the UNKNOWN
+    # projection's already-advanced last_source_sequence (execute/lifecycle.py "source sequence must
+    # increase") — a crash-skip of the position's tick. The re-arm must DECLINE an UNKNOWN leg (defer:
+    # boot reconcile terminalizes UNKNOWN, a fresh-coid REARM recovers the debt), never blind-place.
+    import hashlib
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    parent = pipeline._funded_stop_parents(position)[0]
+    parent_tag = hashlib.sha256(parent.client_order_id.encode()).hexdigest()[:12]
+    stop_coid = f"mng-protect:e-unknown-key:{parent_tag}"
+
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+    armed = pipeline._arm_stop(
+        "e-unknown-key", position, 62000.0, position.open_quantity, 63000.0, lease, _WATERMARK
+    )
+    assert stop_coid in armed  # live NEW stop (source_sequence advanced past 0)
+
+    # Force the leg's projection to the UNKNOWN (unproven-ack) state at the read seam the guards use.
+    real_read = assembled.effect_store.read_projection
+    live = real_read(stop_coid)
+    unknown = replace(live, status=ExecutionStatus.UNKNOWN)
+
+    def _read(coid):
+        return unknown if coid == stop_coid else real_read(coid)
+
+    monkeypatch.setattr(assembled.effect_store, "read_projection", _read)
+
+    # An UNKNOWN leg is neither armed nor terminal — it is explicitly classified UNKNOWN.
+    assert pipeline._leg_is_armed(stop_coid) is False
+    assert pipeline._leg_is_terminal(stop_coid) is False
+    assert pipeline._leg_is_unknown(stop_coid) is True
+
+    # Re-arm with the SAME idempotency key: the UNKNOWN parent is DECLINED (no blind placement, no
+    # source-sequence conflict crash). The stop_coid is not re-credited; a fresh-coid REARM recovers.
+    lease2 = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+    rearmed = pipeline._arm_stop(
+        "e-unknown-key", position, 62000.0, position.open_quantity, 63000.0, lease2, _WATERMARK
+    )
+    assert stop_coid not in rearmed

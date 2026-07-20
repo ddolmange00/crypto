@@ -94,13 +94,21 @@ def _frame(
     *,
     mark_price: float = 100.0,
     kill_exit_required: bool = False,
+    kill_exit_manual_origin: bool | None = None,
     protected_quantity=None,
 ) -> ManageFrame:
+    # Slice-9 (S2): a kill_exit flatten defaults to MANUAL origin (the default flatten allowlist is
+    # {``manual:``}), so an unspecified manual-origin mirrors kill_exit_required — the realistic case
+    # every pre-Slice-9 kill_exit test intended. A test exercising a metric-origin flatten (yields to
+    # degraded) passes ``kill_exit_manual_origin=False`` explicitly.
     return ManageFrame(
         frame_id="frame-1",
         observed_at=NOW,
         mark_price=mark_price,
         kill_exit_required=kill_exit_required,
+        kill_exit_manual_origin=(
+            kill_exit_required if kill_exit_manual_origin is None else kill_exit_manual_origin
+        ),
         protected_quantity=(
             position.open_quantity if protected_quantity is None else protected_quantity
         ),
@@ -727,6 +735,20 @@ def test_three_way_debt_degraded_kill_flattens_on_the_manual_kill() -> None:
     assert {Situation.PROTECTION_DEBT, Situation.EXCHANGE_DEGRADED_WITH_POSITION} <= set(
         plan.decision.suppressed_situations
     )
+
+
+def test_metric_origin_kill_yields_to_degraded() -> None:
+    # Slice-9 (S2): a NON-manual (metric-origin) kill_exit flatten — possible only when an operator
+    # allowlists a metric prefix to flatten — must NOT out-rank EXCHANGE_DEGRADED. The carve-out is
+    # gated on the flatten's MANUAL origin (frame threads it), so with manual_origin False the base
+    # lattice keeps DEGRADED (conservative protect-or-exit mid-degradation); KILL is suppressed.
+    position = _position(liquidation_guard_price=None)  # missing guard -> EXCHANGE_DEGRADED (P0)
+    plan = _run(
+        _frame(position, kill_exit_required=True, kill_exit_manual_origin=False)
+    )
+    assert plan.decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
+    assert plan.decision.action is ManageAction.PROTECT_OR_EXIT
+    assert Situation.KILL_EXIT_REQUIRED in plan.decision.suppressed_situations
 
 
 def _short_straddle_ladder_bar():

@@ -130,6 +130,12 @@ class ManageFrame:
     kill_exit_required: bool
     protected_quantity: float
     position: PositionSnapshot
+    # Slice-9 (S2): True only when ``kill_exit_required`` AND the flattening reason is on the operator
+    # MANUAL axis. It is the ONLY origin whose flatten out-ranks EXCHANGE_DEGRADED (the priority
+    # ``manual_kill_overrides_degraded`` carve-out); a metric-origin flatten yields to degraded's
+    # conservative protect-or-exit. Defaults False (no manual flatten), so a frame that never sets it
+    # is byte-identical to the pre-Slice-9 contract.
+    kill_exit_manual_origin: bool = False
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -139,6 +145,12 @@ class ManageFrame:
         _require_positive(self.mark_price, "mark_price")
         if not isinstance(self.kill_exit_required, bool):
             raise ValueError("kill_exit_required must be boolean")
+        if not isinstance(self.kill_exit_manual_origin, bool):
+            raise ValueError("kill_exit_manual_origin must be boolean")
+        if self.kill_exit_manual_origin and not self.kill_exit_required:
+            raise ValueError(
+                "kill_exit_manual_origin requires kill_exit_required"
+            )
         _require_non_negative(self.protected_quantity, "protected_quantity")
         if not isinstance(self.position, PositionSnapshot):
             raise ValueError("position must be a PositionSnapshot")

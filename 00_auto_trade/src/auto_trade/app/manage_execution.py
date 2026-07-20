@@ -351,6 +351,33 @@ class KillExitObservation(NamedTuple):
     kill_epoch: int
 
 
+class KillExitFlatten(NamedTuple):
+    """A REAL flatten demand derived from ONE durable authority read (Slice-9 single-snapshot).
+
+    The manage tick reads the authority exactly once per position (``flatten_decision``) and threads
+    this structured result to BOTH the frame (``manual_origin`` -> the degraded co-fire carve-out) and
+    the decision recorder (``kill_epoch`` + ``tripped_at`` -> the 09 event provenance). Reading once
+    removes the TOCTOU between the flatten decision and a second ``flatten_epoch`` re-read (a clear /
+    retrip in between would otherwise attribute a DIFFERENT epoch).
+
+      * ``reason``       — the active durable reason that matched the flatten allowlist.
+      * ``kill_epoch``   — the monotonic kill epoch (stable across crash-retries; the honest provenance
+                           when the 09 event availability is backdated to a stale frame watermark).
+      * ``manual_origin``— True when the flattening reason is on the operator MANUAL axis
+                           (``manual_reason``); False for an operator-allowlisted METRIC-axis reason.
+                           Only a manual-origin flatten out-ranks EXCHANGE_DEGRADED (priority carve-out).
+      * ``tripped_at``   — the durable wall-clock at which THAT axis tripped, or None (a legacy
+                           pre-Slice-9 row). The 09 event ``available_at`` = ``max(watermark,
+                           tripped_at)`` so a flatten on a stale frame is never replay-visible before
+                           the kill actually tripped (no-lookahead). None falls back to the watermark.
+    """
+
+    reason: str
+    kill_epoch: Optional[int]
+    manual_origin: bool
+    tripped_at: Optional[datetime]
+
+
 class AuthorityKillExitSource:
     """Concrete exit-demand kill axis (42i-h + 건의 2026-07-20 판정): durable kill_reason -> 3 처분.
 
@@ -480,6 +507,39 @@ class AuthorityKillExitSource:
         if not snapshot.kill_entries or not self._any_flatten(snapshot):
             return None
         return snapshot.kill_epoch
+
+    def flatten_decision(self, symbol: str, now: datetime) -> Optional["KillExitFlatten"]:
+        """The FULL flatten disposition from ONE authority read, or ``None`` (Slice-9 single-snapshot).
+
+        Consolidates ``exit_required`` + ``flatten_epoch`` + the flatten reason's AXIS origin + that
+        axis's durable trip time into a single structured read, so the manage tick reads the authority
+        exactly once and threads the result to the frame (manual origin) and the decision recorder
+        (epoch + tripped_at). The manual axis is the DEFAULT flatten channel, so it is checked FIRST;
+        an operator-allowlisted METRIC-axis reason flattens second. Returns ``None`` on the same
+        empty-allowlist / no-kill / vetoed paths as ``exit_required`` (a decision is a REAL flatten
+        only). ``symbol`` / ``now`` are accepted for the port signature (the kill is account-wide).
+        """
+        if not self._allowlist:
+            return None
+        snapshot = self._authority.read()
+        if not snapshot.kill_entries:
+            return None
+        # Manual axis FIRST (the operator flatten channel, allowlist default), then the metric axis.
+        if self._flatten_active(snapshot.manual_reason):
+            return KillExitFlatten(
+                reason=snapshot.manual_reason,
+                kill_epoch=snapshot.kill_epoch,
+                manual_origin=True,
+                tripped_at=snapshot.manual_tripped_at,
+            )
+        if self._flatten_active(snapshot.kill_reason):
+            return KillExitFlatten(
+                reason=snapshot.kill_reason,
+                kill_epoch=snapshot.kill_epoch,
+                manual_origin=False,
+                tripped_at=snapshot.kill_tripped_at,
+            )
+        return None
 
 
 class ManageLeaseStore(Protocol):
@@ -710,7 +770,12 @@ class ManageExecutionPipeline:
         # frame below (no dual read, §3-J). A demanded flatten elects KILL_EXIT_REQUIRED → a P1 FULL_EXIT
         # (priority.py rank 0) that dominates every risk-increasing action, so bypassing the gate cannot
         # let a stale-evidence ADD/rearm through.
-        kill_exit_required = self._kill_exit_required(position.symbol, now)
+        # Slice-9 single authority read: derive the FULL flatten disposition once (exit_required +
+        # manual origin + epoch + tripped_at) and thread it to the frame + the decision recorder — no
+        # second ``flatten_epoch`` re-read (removes the clear/retrip TOCTOU that could attribute a
+        # different epoch between the flatten decision and its provenance record, S2).
+        kill_exit = self._kill_exit_decision(position.symbol, now)
+        kill_exit_required = kill_exit is not None
         # Frame-age gate (layer parity with the watch tick's MANDATORY freshness triple): the manage
         # tick reads ``latest()`` — the freshest published frame — but a frame whose coherent watermark
         # is older than the mark-freshness bound is STALE (the mark field graded VALID at capture stays
@@ -790,7 +855,13 @@ class ManageExecutionPipeline:
                 )
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
         frame = self._assemble_frame(
-            position, snapshot, mark, scenarios, now, kill_exit_required=kill_exit_required
+            position,
+            snapshot,
+            mark,
+            scenarios,
+            now,
+            kill_exit_required=kill_exit_required,
+            kill_exit_manual_origin=(kill_exit.manual_origin if kill_exit is not None else False),
         )
         # would-flatten SHADOW lane (건의 2026-07-20 판정): when the account kill matches an OBSERVE
         # reason (default ``drawdown:``), the frame's ``kill_exit_required`` stays False (dormant, no
@@ -886,7 +957,7 @@ class ManageExecutionPipeline:
             )
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
-        self._record_decision(plan, frame, favorable_r, max_favorable_r)
+        self._record_decision(plan, frame, favorable_r, max_favorable_r, kill_exit)
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
         # Then the AUGMENTATION ADD lane (42i-g), if the plan assembled one. It is orthogonal to the
@@ -911,6 +982,7 @@ class ManageExecutionPipeline:
         frame: ManageFrame,
         favorable_r: Optional[float],
         max_favorable_r: Optional[float],
+        kill_exit: Optional["KillExitFlatten"] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -935,27 +1007,22 @@ class ManageExecutionPipeline:
             return
         decision = plan.decision
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
-        # fires even on an UNFRESH frame (구조확정 2), read at wall-clock ``now`` — but the 09 event
-        # clocks are the frame watermark for crash-retry idempotency (see the clock note below). On a
-        # STALE frame that would backdate the kill knowledge (available_at < the real authority read).
-        # The wall-clock cannot be recorded (it folds into event_id and would break idempotency), so
-        # record the STABLE kill epoch instead (monotonic, reproduces across retries): a point-in-time
-        # reader aligns the flatten with the authority's real kill-trip episode rather than believing the
-        # backdated watermark. Mirrors the would-flatten counterfactual's ``kill_epoch`` provenance.
+        # fires even on an UNFRESH frame (구조확정 2). The 09 event's event_time/observed_at/ingested_at
+        # stay at the frame watermark for crash-retry idempotency (see the clock note below), but on a
+        # STALE frame the watermark is BEFORE the wall-clock at which the kill was actually read — so
+        # stamping ``available_at`` at the watermark would let a point-in-time replay see this flatten
+        # decision BEFORE the kill tripped (a lookahead, violating the ledger no-lookahead contract).
+        # Slice-9: the flatten disposition (``kill_exit``) came from the SAME single authority read that
+        # elected the exit (no ``flatten_epoch`` re-read -> no clear/retrip TOCTOU). Its durable
+        # ``tripped_at`` anchors ``available_at`` = max(watermark, tripped_at) below (tripped_at is
+        # durable+immutable within the episode, so event_id stays crash-retry idempotent), and its
+        # STABLE ``kill_epoch`` is recorded so a reader can align the (still-backdated) watermark clocks
+        # with the authority's real kill episode.
         kill_epoch: Optional[int] = None
-        if (
-            decision.situation is Situation.KILL_EXIT_REQUIRED
-            and self._kill_exit_source is not None
-        ):
-            flatten_epoch = getattr(self._kill_exit_source, "flatten_epoch", None)
-            if flatten_epoch is not None:
-                try:
-                    kill_epoch = flatten_epoch(frame.position.symbol, frame.observed_at)
-                except Exception:
-                    logger.debug(
-                        "kill flatten epoch unavailable position=%s", decision.position_id
-                    )
-                    kill_epoch = None
+        kill_tripped_at: Optional[datetime] = None
+        if decision.situation is Situation.KILL_EXIT_REQUIRED and kill_exit is not None:
+            kill_epoch = kill_exit.kill_epoch
+            kill_tripped_at = kill_exit.tripped_at
         try:
             record = build_decision_record(
                 decision=decision,
@@ -975,6 +1042,14 @@ class ManageExecutionPipeline:
             )
             return
         watermark = frame.observed_at
+        # A (no-lookahead): anchor the digest event's AVAILABILITY at max(watermark, kill tripped_at)
+        # for a KILL_EXIT flatten. event_time/observed_at/ingested_at stay at the watermark (the
+        # decision observed THIS frame), and the ``observed <= ingested <= available`` clock order still
+        # holds because available_at >= watermark. On a NON-stale frame (tripped_at <= watermark) or a
+        # legacy row (tripped_at None) this is exactly the watermark — byte-identical to the prior lane.
+        available_at = watermark
+        if kill_tripped_at is not None and kill_tripped_at > watermark:
+            available_at = kill_tripped_at
         # The 09 reference event carries only a DIGEST link to this record (the content SSOT).
         # If the record never reaches the journal (pure write failure), appending the digest event
         # would leave a dangling reference to a record that does not exist — so the digest event is
@@ -1070,7 +1145,7 @@ class ManageExecutionPipeline:
                     event_time=watermark,
                     observed_at=watermark,
                     ingested_at=watermark,
-                    available_at=watermark,
+                    available_at=available_at,
                     schema_version=1,
                     decision_id=decision.decision_id,
                     position_id=decision.position_id,
@@ -1289,6 +1364,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         kill_exit_required: bool | None = None,
+        kill_exit_manual_origin: bool | None = None,
     ) -> ManageFrame:
         side = position.position_side
         entry = position.average_entry_price
@@ -1339,17 +1415,25 @@ class ManageExecutionPipeline:
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,
         )
+        # #7 / Slice-9: reuse the pre-gate SINGLE read when the caller supplied it (no dual read);
+        # otherwise derive BOTH the exit flag AND its manual origin here for the reduce/protect-only
+        # callers that assemble a frame directly (one authority read, never two).
+        if kill_exit_required is None:
+            fallback = self._kill_exit_decision(position.symbol, now)
+            resolved_kill_exit_required = fallback is not None
+            resolved_manual_origin = fallback.manual_origin if fallback is not None else False
+        else:
+            resolved_kill_exit_required = kill_exit_required
+            resolved_manual_origin = bool(kill_exit_manual_origin)
         return ManageFrame(
             frame_id=f"manage:{snapshot.frame_id}:{position_id}",
             observed_at=snapshot.coherent_watermark,
             mark_price=mark,
-            # #7: reuse the pre-gate read when the caller supplied it (no dual read); otherwise compute
-            # it here for the reduce/protect-only callers that assemble a frame directly.
-            kill_exit_required=(
-                self._kill_exit_required(position.symbol, now)
-                if kill_exit_required is None
-                else kill_exit_required
-            ),
+            kill_exit_required=resolved_kill_exit_required,
+            # Slice-9 (S2 carve-out origin): True only when the flattening reason is on the operator
+            # MANUAL axis — the ONLY origin whose flatten out-ranks EXCHANGE_DEGRADED (a metric-origin
+            # flatten yields to degraded's conservative protect-or-exit).
+            kill_exit_manual_origin=resolved_manual_origin,
             # Aggregated ENTRY+ADD protection credit (effect store), NOT the entry projection's own
             # credit: after an 08 ADD the blended position is protected by the entry stop (entry_qty)
             # + the ADD-parented stop (add_qty), so the frame must see the SUM or PROTECTION_DEBT
@@ -1366,6 +1450,30 @@ class ManageExecutionPipeline:
         if self._kill_exit_source is None:
             return False
         return bool(self._kill_exit_source.exit_required(symbol, now))
+
+    def _kill_exit_decision(
+        self, symbol: str, now: datetime
+    ) -> Optional["KillExitFlatten"]:
+        """The FULL flatten disposition from ONE authority read (Slice-9), or ``None``.
+
+        Prefers the source's structured ``flatten_decision`` (the concrete AuthorityKillExitSource).
+        A minimal exit-only source (a fake without that method, exercised by some tests) degrades to
+        the ``exit_required`` bool with no durable provenance: ``manual_origin=True`` preserves the
+        pre-Slice-9 degraded-override behavior (the carve-out was unconditionally on), and a None
+        ``tripped_at`` falls the 09 ``available_at`` back to the frame watermark (byte-identical to
+        the prior lane). ``kill_epoch=None`` records no epoch payload (byte-identical to the prior
+        minimal-fake lane, whose ``getattr(flatten_epoch)`` was absent).
+        """
+        if self._kill_exit_source is None:
+            return None
+        decide = getattr(self._kill_exit_source, "flatten_decision", None)
+        if decide is not None:
+            return decide(symbol, now)
+        if self._kill_exit_source.exit_required(symbol, now):
+            return KillExitFlatten(
+                reason="", kill_epoch=None, manual_origin=True, tripped_at=None
+            )
+        return None
 
     def _record_would_flatten(
         self,
@@ -2199,8 +2307,26 @@ class ManageExecutionPipeline:
                     stop_coid,
                 )
                 return None
-            # A merely PREPARED / UNKNOWN leg (a prepare-crash or an unproven ack): fall through to
-            # COMPLETE the (idempotent) placement so it is re-driven to a real armed NEW stop.
+            if self._leg_is_unknown(stop_coid):
+                # Slice-9 (S3 fail-closed): an UNKNOWN (unproven-ack) leg must NOT be blind-placed. Its
+                # projection already carries ``last_source_sequence`` >= 1 (UNKNOWN is only reached via a
+                # recorded execution event), so the placement below (a source_sequence=1 NEW) would
+                # violate the monotonic source-sequence contract (execute/lifecycle.py) and crash-skip
+                # this position's tick — worse, crediting protection on an ack we never proved live would
+                # under-protect the position. DECLINE (defer): boot reconcile's
+                # ``terminalize_unknown_orders`` resolves UNKNOWN from projection truth, and the
+                # PROTECTION_DEBT -> REARM path re-fires with a FRESH coid next tick (never a silent
+                # "armed" on an unproven leg). Producer is currently dormant (0 UNKNOWN rows in the
+                # shadow venue), so this is defense-in-depth for a future reconcile producer.
+                logger.warning(
+                    "manage protective leg UNKNOWN on re-arm (fail-closed; fresh-coid REARM recovers) "
+                    "position=%s coid=%s",
+                    self._position_id(position),
+                    stop_coid,
+                )
+                return None
+            # A merely PREPARED leg (a prepare-crash, source_sequence 0): fall through to COMPLETE the
+            # (idempotent) placement so it is re-driven to a real armed NEW stop.
         # D: anchor the approval window to the parent's DURABLE fill instant (not wall-clock ``now``) so
         # the payload_digest is REPRODUCIBLE across resumes. ``_arm_one_stop`` is idempotent by re-drive
         # (a prepare-crash leg is re-completed with the SAME stop_coid); minting a fresh ``now``-based
@@ -2284,6 +2410,20 @@ class ManageExecutionPipeline:
             ExecutionStatus.NEW,
             ExecutionStatus.PARTIALLY_FILLED,
         )
+
+    def _leg_is_unknown(self, client_order_id: str) -> bool:
+        """True when a protective leg's projection is in the UNKNOWN (unproven-ack) state.
+
+        UNKNOWN is neither armed (a live resting NEW/PARTIALLY_FILLED) nor terminal, so without this
+        explicit classification it would fall through to a blind placement whose source_sequence=1 NEW
+        conflicts with the UNKNOWN projection's already-advanced ``last_source_sequence`` (Slice-9 S3).
+        A missing projection is not UNKNOWN (never prepared — the caller completes a fresh placement).
+        """
+        try:
+            projection = self._effect_store.read_projection(client_order_id)
+        except KeyError:
+            return False
+        return projection.status is ExecutionStatus.UNKNOWN
 
     def _leg_is_terminal(self, client_order_id: str) -> bool:
         """True when a protective leg's projection has reached a TERMINAL state.

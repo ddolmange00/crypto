@@ -502,7 +502,11 @@ def run_manage_tick(
         facts,
         conviction_permits_alternate=conviction_permits_alternate,
         p1_full_exit_overrides_protection_debt=True,
-        manual_kill_overrides_degraded=True,
+        # Slice-9 (S2): the degraded co-fire carve-out fires ONLY for an operator MANUAL-origin flatten
+        # (frame threads the axis origin). A metric-origin flatten (an operator-allowlisted metric
+        # prefix) now yields to EXCHANGE_DEGRADED's conservative protect-or-exit. Under the default
+        # flatten allowlist ({``manual:``}) every KILL_EXIT is manual-origin, so this is byte-identical.
+        manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
         proposed_geometry=None,
         lifecycle_before=None,
         lifecycle_after=lifecycle_after,
@@ -566,7 +570,7 @@ def run_manage_tick(
             facts,
             conviction_permits_alternate=conviction_permits_alternate,
             p1_full_exit_overrides_protection_debt=True,
-            manual_kill_overrides_degraded=True,
+            manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
             proposed_geometry=proposed_geometry,
             lifecycle_before=None,
             lifecycle_after=lifecycle_after,
