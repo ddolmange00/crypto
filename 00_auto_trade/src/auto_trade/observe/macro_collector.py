@@ -1,0 +1,247 @@
+"""O6 macro-context collector (Stage 1 — assemble + journal, ZERO trading impact).
+
+One :meth:`MacroContextCollector.collect_and_record` cycle:
+
+  1. reads the current instant + US session state,
+  2. fetches each ETF-proxy quote and each FRED daily series (FAIL-SOFT per field — one
+     dead feed never sinks the others, and never raises out of the cycle),
+  3. grades every field's freshness against the session state (intraday) or the daily
+     cadence (FRED), so "market closed" is SESSION_CLOSED (normal) and a broken feed is
+     DEAD (alert) — never a silent neutral,
+  4. resolves the macro-event window (FOMC/CPI/NFP) and the schedule-exhaustion alert,
+  5. assembles a :class:`MarketContext` and appends every field to the durable store WITH
+     its source ``event_time`` (point-in-time provenance),
+  6. logs DEAD feeds and an exhausting calendar.
+
+NOTHING here is read by detector / materializer / risk. It is a pure observation lane.
+The whole cycle is wrapped so a caller loop can never be killed by a macro outage
+(matching the scan lane's isolation discipline).
+
+WIRING (Stage 1 -> live, deferred to a 대표님-approved restart): the runtime's clock/worker
+group calls ``collect_and_record`` on a SLOW cadence (minutes — NOT the ~2s scan lane; the
+macro cadence and external-IO failure modes are distinct). ``build_macro_collector`` is the
+one-line composition entry. It is intentionally NOT wired into the in-flight scan/bootstrap
+here, so this Stage-1 delivery stays record-only and conflict-free.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Dict, Optional, Sequence
+
+from auto_trade.infra.macro_observations import SqliteMacroObservationStore
+from auto_trade.observe.macro_calendar import EventContext, resolve_event_context
+from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
+from auto_trade.observe.sources.macro_sources import (
+    FinnhubQuoteSource,
+    FredSeriesSource,
+    MacroFetchError,
+)
+from auto_trade.observe.sources.macro_transport import MacroRestTransport
+from auto_trade.observe.us_session import (
+    MacroFreshness,
+    MacroFreshnessPolicy,
+    UsSessionState,
+    grade_daily_freshness,
+    grade_freshness,
+    session_state,
+)
+
+
+logger = logging.getLogger(__name__)
+
+# Finnhub ETF proxies (design §2.4 — index symbols are subscription-blocked; ETFs stream).
+DEFAULT_ETF_SYMBOLS = ("SPY", "QQQ", "UUP", "TLT", "VIXY")
+# FRED daily macro series (design §1.1 correct-host probe: DGS10, VIXCLS return HTTP 200).
+DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
+
+_MACRO_DB_FILENAME = "macro_observations.sqlite3"
+
+# Env var names — read via os.getenv ONLY, never logged. FINNHUB_API_KEY_2 is a rotation
+# spare (Stage 2 rate-budget); Stage 1 uses the primary key.
+_FINNHUB_ENV = "FINNHUB_API_KEY"
+_FRED_ENV = "FRED_API_KEY"
+
+
+def env_macro_credentials(host_key: str) -> Optional[str]:
+    """Credential provider backed by ``os.getenv`` (secrets never leave this call)."""
+    if host_key == "finnhub":
+        return os.getenv(_FINNHUB_ENV)
+    if host_key == "fred":
+        return os.getenv(_FRED_ENV)
+    return None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class MacroContextCollector:
+    """Assemble + journal one :class:`MarketContext` per cycle (record-only, fail-soft)."""
+
+    def __init__(
+        self,
+        *,
+        quote_source: FinnhubQuoteSource,
+        fred_source: FredSeriesSource,
+        store: Optional[SqliteMacroObservationStore],
+        clock: Callable[[], datetime] = _utc_now,
+        policy: Optional[MacroFreshnessPolicy] = None,
+        etf_symbols: Sequence[str] = DEFAULT_ETF_SYMBOLS,
+        fred_series: Sequence[str] = DEFAULT_FRED_SERIES,
+        event_resolver: Callable[[datetime], EventContext] = resolve_event_context,
+    ) -> None:
+        self._quote_source = quote_source
+        self._fred_source = fred_source
+        self._store = store
+        self._clock = clock
+        self._policy = policy or MacroFreshnessPolicy()
+        self._etf_symbols = tuple(etf_symbols)
+        self._fred_series = tuple(fred_series)
+        self._event_resolver = event_resolver
+
+    def collect_and_record(self, now: Optional[datetime] = None) -> MarketContext:
+        """Run one collection cycle.
+
+        Per-field feed outages are already isolated to ``MacroFreshness.DEAD`` inside, so the
+        normal path never raises for a feed problem. Any UNEXPECTED internal error is caught
+        here and re-raised as a single :class:`MacroCollectionError` (not a leaked arbitrary
+        exception), which the SLOW macro-worker loop that drives this must swallow — the same
+        isolation contract as the scan lane (module docstring). It is deliberately NOT
+        swallowed to ``None`` here so the failure stays visible to that loop's logging.
+        """
+        try:
+            return self._collect(now if now is not None else self._clock())
+        except Exception:  # noqa: BLE001 - last-resort isolation; the caller loop must swallow this
+            logger.exception("macro context collection failed (isolated as MacroCollectionError)")
+            raise MacroCollectionError("macro context collection failed") from None
+
+    def _collect(self, now: datetime) -> MarketContext:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        state = session_state(now)
+        fields: Dict[str, MacroField] = {}
+
+        for symbol in self._etf_symbols:
+            fields[symbol] = self._etf_field(symbol, now, state)
+        for series_id in self._fred_series:
+            fields[series_id] = self._fred_field(series_id, now)
+
+        events = self._event_resolver(now)
+        us_market = UsMarketContext(resolved_at=now, session_state=state, fields=fields)
+        context = MarketContext(resolved_at=now, us_market=us_market, events=events)
+
+        self._journal(context)
+        self._alert(context)
+        return context
+
+    def _etf_field(self, symbol: str, now: datetime, state: UsSessionState) -> MacroField:
+        try:
+            quote = self._quote_source.fetch(symbol)
+        except MacroFetchError as exc:
+            logger.warning("macro ETF feed %s DEAD: %s", symbol, exc)
+            return MacroField(
+                name=symbol, kind="etf", value=None, event_time=None, freshness=MacroFreshness.DEAD
+            )
+        freshness = grade_freshness(
+            event_time=quote.event_time, now=now, policy=self._policy, state=state
+        )
+        return MacroField(
+            name=symbol,
+            kind="etf",
+            value=quote.price,
+            event_time=quote.event_time,
+            freshness=freshness,
+            change_pct=quote.change_pct,
+            prev_close=quote.prev_close,
+        )
+
+    def _fred_field(self, series_id: str, now: datetime) -> MacroField:
+        try:
+            observation = self._fred_source.fetch_latest(series_id)
+        except MacroFetchError as exc:
+            logger.warning("macro FRED feed %s DEAD: %s", series_id, exc)
+            return MacroField(
+                name=series_id, kind="fred", value=None, event_time=None, freshness=MacroFreshness.DEAD
+            )
+        freshness = grade_daily_freshness(event_time=observation.event_time, now=now)
+        return MacroField(
+            name=series_id,
+            kind="fred",
+            value=observation.value,
+            event_time=observation.event_time,
+            freshness=freshness,
+        )
+
+    def _journal(self, context: MarketContext) -> None:
+        if self._store is None:
+            return
+        state = context.us_market.session_state.value
+        for field in context.us_market.fields.values():
+            try:
+                self._store.record(
+                    observed_at=context.resolved_at,
+                    kind=field.kind,
+                    symbol=field.name,
+                    value=field.value,
+                    event_time=field.event_time,
+                    session_state=state,
+                    freshness=field.freshness.value,
+                    change_pct=field.change_pct,
+                    prev_close=field.prev_close,
+                )
+            except Exception:  # noqa: BLE001 - a journal write must never abort the cycle
+                logger.exception("macro observation journal write failed for %s", field.name)
+
+    def _alert(self, context: MarketContext) -> None:
+        dead = context.us_market.dead_fields
+        if dead:
+            logger.error("macro feeds DEAD (feed down, not market closed): %s", ", ".join(dead))
+        if context.events.exhausting:
+            logger.error(
+                "macro event calendar exhausting: %d days of runway left — refresh the "
+                "FOMC/CPI/NFP schedule (macro_calendar.py) before it silently stops detecting events",
+                context.events.runway_days,
+            )
+
+
+class MacroCollectionError(Exception):
+    """The whole macro collection cycle failed (isolated so a caller loop can swallow it)."""
+
+
+def build_macro_collector(
+    base_path: str | Path,
+    *,
+    credential_provider: Callable[[str], Optional[str]] = env_macro_credentials,
+    clock: Callable[[], datetime] = _utc_now,
+    transport: Optional[MacroRestTransport] = None,
+) -> MacroContextCollector:
+    """Compose a live macro collector at a runtime data-dir (env-keyed, durable store).
+
+    ``transport`` is injectable as a fake under test; production builds the env-keyed
+    :class:`MacroRestTransport`. The store lives on the DEDICATED ``macro_observations.sqlite3``
+    file at ``base_path`` (isolated from every trading-critical sqlite plane).
+    """
+    base = Path(base_path)
+    base.mkdir(parents=True, exist_ok=True)
+    macro_transport = transport or MacroRestTransport(credential_provider)
+    store = SqliteMacroObservationStore(base / _MACRO_DB_FILENAME)
+    return MacroContextCollector(
+        quote_source=FinnhubQuoteSource(macro_transport),
+        fred_source=FredSeriesSource(macro_transport),
+        store=store,
+        clock=clock,
+    )
+
+
+__all__ = [
+    "DEFAULT_ETF_SYMBOLS",
+    "DEFAULT_FRED_SERIES",
+    "MacroCollectionError",
+    "MacroContextCollector",
+    "build_macro_collector",
+    "env_macro_credentials",
+]

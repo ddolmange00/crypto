@@ -1,0 +1,93 @@
+"""Symbol-agnostic O6 market context (Stage 1 — observation only).
+
+``MarketContext`` is the once-per-frame, symbol-INDEPENDENT half of the planned
+``ObservationFrame = MarketContext + SymbolSnapshot[]`` contract (01_observe/plan §7).
+Putting the US-index / macro-event facts here — NOT on ``SymbolSnapshot`` — is deliberate:
+
+  * a global fact copied onto N per-symbol snapshots drifts (the exact V2 IMP-361 bug
+    where two paths saw different regimes in one scan), and
+  * ``SymbolSnapshot`` staying byte-unchanged is what preserves weapon-folder pluggability
+    (no existing strategy is touched).
+
+Every macro field carries its OWN ``event_time`` and ``MacroFreshness`` grade, so the
+point-in-time journal records field-level provenance (the lookahead-safety requirement).
+Stage 1 has ZERO consumers: nothing in detector / materializer / risk reads this — it is
+assembled, journaled, and (optionally) displayed, nothing more.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Mapping, Optional, Tuple
+
+from auto_trade.observe.macro_calendar import EventContext
+from auto_trade.observe.us_session import MacroFreshness, UsSessionState
+
+
+@dataclass(frozen=True)
+class MacroField:
+    """One macro datum with its own provenance and freshness grade.
+
+    ``value`` is the primary number (ETF last price, or a FRED series level). ``change_pct``
+    / ``prev_close`` are ETF-only (None for FRED). ``event_time`` is the SOURCE timestamp
+    (Finnhub ``t`` / FRED observation date), the point-in-time coordinate — never the fetch
+    time. ``freshness`` is graded against the session state at ``resolved_at``.
+    """
+
+    name: str  # "SPY", "QQQ", "DGS10", …
+    kind: str  # "etf" | "fred"
+    value: Optional[float]
+    event_time: Optional[datetime]
+    freshness: MacroFreshness
+    change_pct: Optional[float] = None
+    prev_close: Optional[float] = None
+
+    @property
+    def is_healthy(self) -> bool:
+        """FRESH or SESSION_CLOSED — both are NORMAL states (holding a real value)."""
+        return self.freshness in (MacroFreshness.FRESH, MacroFreshness.SESSION_CLOSED)
+
+    @property
+    def is_dead(self) -> bool:
+        return self.freshness is MacroFreshness.DEAD
+
+
+@dataclass(frozen=True)
+class UsMarketContext:
+    """US-index ETF-proxy snapshot + the current equity session state."""
+
+    resolved_at: datetime
+    session_state: UsSessionState
+    fields: Mapping[str, MacroField]  # by field name (SPY/QQQ/UUP/TLT/VIXY, DGS10, …)
+
+    def field(self, name: str) -> Optional[MacroField]:
+        return self.fields.get(name)
+
+    @property
+    def dead_fields(self) -> Tuple[str, ...]:
+        return tuple(sorted(name for name, f in self.fields.items() if f.is_dead))
+
+    @property
+    def any_dead(self) -> bool:
+        return any(f.is_dead for f in self.fields.values())
+
+
+@dataclass(frozen=True)
+class MarketContext:
+    """The symbol-agnostic macro context for one observation frame (Stage 1: record-only)."""
+
+    resolved_at: datetime
+    us_market: UsMarketContext
+    events: EventContext
+
+    @property
+    def any_dead_feed(self) -> bool:
+        return self.us_market.any_dead
+
+
+__all__ = [
+    "MacroField",
+    "MarketContext",
+    "UsMarketContext",
+]

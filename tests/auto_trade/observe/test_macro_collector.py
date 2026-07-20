@@ -1,0 +1,184 @@
+"""O6 macro collector (Stage 1) — assemble + journal, fail-soft, DEAD fault injection."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from auto_trade.infra.macro_observations import SqliteMacroObservationStore
+from auto_trade.observe.macro_collector import (
+    MacroContextCollector,
+    build_macro_collector,
+    env_macro_credentials,
+)
+from auto_trade.observe.sources.base import TransportNetworkError, TransportResponse
+from auto_trade.observe.sources.macro_sources import (
+    EtfQuote,
+    FinnhubQuoteSource,
+    FredObservation,
+    FredSeriesSource,
+)
+from auto_trade.observe.sources.macro_transport import MacroRestRequest
+from auto_trade.observe.us_session import MacroFreshness, UsSessionState
+
+
+NOW = datetime(2026, 7, 22, 15, 0, tzinfo=timezone.utc)  # Wed regular session
+
+
+class _StubQuoteSource:
+    """Stub Finnhub quote source: symbol -> EtfQuote, or raise for a 'dead' symbol."""
+
+    def __init__(self, dead: set = frozenset()) -> None:
+        self._dead = set(dead)
+
+    def fetch(self, symbol: str) -> EtfQuote:
+        from auto_trade.observe.sources.macro_sources import MacroFetchError
+
+        symbol = symbol.upper()
+        if symbol in self._dead:
+            raise MacroFetchError(f"{symbol}: injected dead feed")
+        return EtfQuote(
+            symbol=symbol, price=100.0, change_pct=0.5, prev_close=99.5,
+            event_time=NOW - timedelta(seconds=30),
+        )
+
+
+class _StubFredSource:
+    def __init__(self, dead: set = frozenset()) -> None:
+        self._dead = set(dead)
+
+    def fetch_latest(self, series_id: str) -> FredObservation:
+        from auto_trade.observe.sources.macro_sources import MacroFetchError
+
+        series_id = series_id.upper()
+        if series_id in self._dead:
+            raise MacroFetchError(f"{series_id}: injected dead feed")
+        return FredObservation(
+            series_id=series_id, value=4.57, event_time=NOW - timedelta(days=2)
+        )
+
+
+def _collector(tmp_path, *, dead_etf=frozenset(), dead_fred=frozenset()):
+    store = SqliteMacroObservationStore(tmp_path / "macro.sqlite3")
+    return (
+        MacroContextCollector(
+            quote_source=_StubQuoteSource(dead_etf),
+            fred_source=_StubFredSource(dead_fred),
+            store=store,
+            clock=lambda: NOW,
+            etf_symbols=("SPY", "QQQ"),
+            fred_series=("DGS10",),
+        ),
+        store,
+    )
+
+
+def test_collect_assembles_and_journals(tmp_path) -> None:
+    collector, store = _collector(tmp_path)
+    ctx = collector.collect_and_record()
+    assert ctx.us_market.session_state is UsSessionState.REGULAR
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+    assert ctx.us_market.field("DGS10").freshness is MacroFreshness.FRESH
+    assert not ctx.us_market.any_dead
+    # Journaled with per-field event_time.
+    rows = store.latest_as_of(NOW)
+    assert {(r.kind, r.symbol) for r in rows} == {("etf", "SPY"), ("etf", "QQQ"), ("fred", "DGS10")}
+    spy = next(r for r in rows if r.symbol == "SPY")
+    assert spy.event_time == (NOW - timedelta(seconds=30)).timestamp()
+
+
+def test_one_dead_etf_does_not_sink_the_others(tmp_path) -> None:
+    collector, store = _collector(tmp_path, dead_etf={"QQQ"})
+    ctx = collector.collect_and_record()
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+    assert ctx.us_market.field("QQQ").freshness is MacroFreshness.DEAD
+    assert ctx.us_market.dead_fields == ("QQQ",)
+    # The dead field is still journaled (auditable outage).
+    rows = store.latest_as_of(NOW)
+    qqq = next(r for r in rows if r.symbol == "QQQ")
+    assert qqq.freshness == "DEAD"
+    assert qqq.value is None
+
+
+def test_fred_dead_feed_is_dead_not_silent(tmp_path) -> None:
+    # The V2 FRED silent-death regression proof: a dead FRED feed surfaces DEAD, not neutral.
+    collector, store = _collector(tmp_path, dead_fred={"DGS10"})
+    ctx = collector.collect_and_record()
+    assert ctx.us_market.field("DGS10").freshness is MacroFreshness.DEAD
+
+
+def test_fault_injection_transport_failure_becomes_dead(tmp_path) -> None:
+    # Design Stage-2-entry criterion #3: a broken transport (bad host / revoked key) must
+    # surface DEAD, the structural antidote to the FRED NXDOMAIN silent-death.
+    class _ExplodingTransport:
+        def fetch(self, request: MacroRestRequest) -> TransportResponse:
+            raise TransportNetworkError("https://finnhub.io/api/v1/quote?token=***", reason="dns")
+
+    store = SqliteMacroObservationStore(tmp_path / "macro.sqlite3")
+    transport = _ExplodingTransport()
+    collector = MacroContextCollector(
+        quote_source=FinnhubQuoteSource(transport),
+        fred_source=FredSeriesSource(transport),
+        store=store,
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=("DGS10",),
+    )
+    ctx = collector.collect_and_record()
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.DEAD
+    assert ctx.us_market.field("DGS10").freshness is MacroFreshness.DEAD
+    assert ctx.us_market.any_dead
+
+
+def test_weekend_holds_last_close_session_closed(tmp_path) -> None:
+    # Completion criterion: on a weekend the ETF quote (last Friday close) grades SESSION_CLOSED.
+    saturday = datetime(2026, 7, 25, 15, 0, tzinfo=timezone.utc)
+    from auto_trade.observe.us_session import last_regular_close
+
+    class _FridayCloseSource:
+        def fetch(self, symbol: str) -> EtfQuote:
+            return EtfQuote(
+                symbol=symbol.upper(), price=100.0, change_pct=0.0, prev_close=100.0,
+                event_time=last_regular_close(saturday),
+            )
+
+    store = SqliteMacroObservationStore(tmp_path / "macro.sqlite3")
+    collector = MacroContextCollector(
+        quote_source=_FridayCloseSource(),
+        fred_source=_StubFredSource(),
+        store=store,
+        clock=lambda: saturday,
+        etf_symbols=("SPY",),
+        fred_series=("DGS10",),
+    )
+    ctx = collector.collect_and_record()
+    assert ctx.us_market.session_state is UsSessionState.CLOSED_WEEKEND
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.SESSION_CLOSED
+    assert not ctx.us_market.field("SPY").is_dead
+
+
+def test_build_macro_collector_with_fake_transport(tmp_path) -> None:
+    # Composition helper wires env-keyed transport; here inject a fake so no network/key is used.
+    class _FakeTransport:
+        def fetch(self, request: MacroRestRequest) -> TransportResponse:
+            body = (
+                '{"c":100,"dp":0.5,"pc":99.5,"t":%d}' % int((NOW - timedelta(seconds=10)).timestamp())
+                if request.host_key == "finnhub"
+                else '{"observations":[{"date":"2026-07-20","value":"4.5"}]}'
+            )
+            return TransportResponse(
+                status_code=200, body=body, headers=(), received_time=NOW, received_monotonic=1.0
+            )
+
+    collector = build_macro_collector(tmp_path, transport=_FakeTransport(), clock=lambda: NOW)
+    ctx = collector.collect_and_record()
+    # Default universe (5 ETFs + 2 FRED series).
+    assert len(ctx.us_market.fields) == 7
+    assert not ctx.us_market.any_dead
+
+
+def test_env_credentials_reads_expected_vars(monkeypatch) -> None:
+    monkeypatch.setenv("FINNHUB_API_KEY", "fk")
+    monkeypatch.setenv("FRED_API_KEY", "rk")
+    assert env_macro_credentials("finnhub") == "fk"
+    assert env_macro_credentials("fred") == "rk"
+    assert env_macro_credentials("unknown") is None

@@ -1,0 +1,246 @@
+"""Parse layer for the O6 macro feeds — pure over an injected transport.
+
+Each source builds an allowlisted :class:`MacroRestRequest`, hands it to the injected
+``MacroRestTransport``, and parses the raw JSON into a small typed record. Like the
+exchange ``binance_rest`` source, the transport does the network I/O and these stay
+parse-only, so recorded fixtures and live traffic hit the exact same path.
+
+Failure contract (anti silent-death): a network failure, a non-200 status, or an
+unparseable / vendor-error body raises :class:`MacroFetchError`. The collector catches it
+per field and grades that field ``MacroFreshness.DEAD`` — absence is an alert, never a
+quiet ``None`` folded into a neutral reading (the V2 FRED lesson).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from datetime import date, datetime, time, timezone
+from typing import List, Optional, Tuple
+
+from auto_trade.observe.sources.base import TransportNetworkError, TransportResponse
+from auto_trade.observe.sources.macro_transport import (
+    MacroRestRequest,
+    MacroRestTransport,
+    redact_url,
+)
+
+
+class MacroFetchError(Exception):
+    """A macro feed did not yield a usable value (network / status / parse). Never silent."""
+
+
+@dataclass(frozen=True)
+class EtfQuote:
+    """A Finnhub ETF-proxy quote (SPY/QQQ/UUP/TLT/VIXY)."""
+
+    symbol: str
+    price: float  # c (current)
+    change_pct: float  # dp (percent change)
+    prev_close: float  # pc (previous close)
+    event_time: datetime  # t (quote timestamp) — the point-in-time coordinate
+
+
+@dataclass(frozen=True)
+class FredObservation:
+    """The latest observation of a FRED daily series (DGS10, VIXCLS, …)."""
+
+    series_id: str
+    value: float
+    event_time: datetime  # observation date (00:00 UTC) — daily, may lag 1-3 days
+
+
+@dataclass(frozen=True)
+class EarningsEvent:
+    ticker: str
+    event_date: date
+    hour: Optional[str]  # "bmo"/"amc"/"" per Finnhub
+
+
+def _require_200(response: TransportResponse, what: str) -> object:
+    if response.status_code != 200:
+        raise MacroFetchError(f"{what}: HTTP {response.status_code}")
+    try:
+        payload = json.loads(response.body)
+    except (ValueError, TypeError) as exc:
+        raise MacroFetchError(f"{what}: unparseable JSON body") from exc
+    return payload
+
+
+def _finite(value: object, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MacroFetchError(f"{what}: value is not numeric ({value!r})")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise MacroFetchError(f"{what}: value is not finite")
+    return numeric
+
+
+class FinnhubQuoteSource:
+    """Fetch + parse one Finnhub ETF quote (``/api/v1/quote?symbol=SPY``)."""
+
+    _PATH = "/api/v1/quote"
+
+    def __init__(self, transport: MacroRestTransport) -> None:
+        self._transport = transport
+
+    def fetch(self, symbol: str) -> EtfQuote:
+        normalized = symbol.strip().upper()
+        if not normalized:
+            raise MacroFetchError("empty ETF symbol")
+        request = MacroRestRequest("finnhub", self._PATH, {"symbol": normalized})
+        try:
+            response = self._transport.fetch(request)
+        except TransportNetworkError as exc:
+            raise MacroFetchError(f"finnhub quote {normalized}: network failure") from exc
+        payload = _require_200(response, f"finnhub quote {normalized}")
+        if not isinstance(payload, dict):
+            raise MacroFetchError(f"finnhub quote {normalized}: payload is not an object")
+        # Finnhub returns a vendor error object OR {c,d,dp,h,l,o,pc,t}. A subscription-blocked
+        # symbol (e.g. an index) returns {"error": "..."} — surface it (redacted) as a fetch
+        # error rather than parsing garbage.
+        if "error" in payload:
+            raise MacroFetchError(
+                f"finnhub quote {normalized}: vendor error {redact_url(str(payload.get('error')))}"
+            )
+        price = _finite(payload.get("c"), f"finnhub quote {normalized} c")
+        # A brand-new/halted symbol can return c=0 with t=0 — treat as no data, not a real 0.
+        raw_t = payload.get("t")
+        if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)) or raw_t <= 0:
+            raise MacroFetchError(f"finnhub quote {normalized}: missing/zero timestamp")
+        # An out-of-range / clock-skewed epoch (e.g. t=1e30) makes fromtimestamp raise
+        # ValueError/OverflowError/OSError — catch it as a fetch error (⇒ DEAD field) so a
+        # single bad timestamp can never escape as an unhandled exception that sinks the cycle.
+        try:
+            event_time = datetime.fromtimestamp(float(raw_t), tz=timezone.utc)
+        except (ValueError, OverflowError, OSError) as exc:
+            raise MacroFetchError(f"finnhub quote {normalized}: out-of-range timestamp") from exc
+        return EtfQuote(
+            symbol=normalized,
+            price=price,
+            change_pct=_finite(payload.get("dp", 0.0), f"finnhub quote {normalized} dp"),
+            prev_close=_finite(payload.get("pc", 0.0), f"finnhub quote {normalized} pc"),
+            event_time=event_time,
+        )
+
+
+class FredSeriesSource:
+    """Fetch + parse the latest observation of a FRED daily series."""
+
+    _PATH = "/fred/series/observations"
+
+    def __init__(self, transport: MacroRestTransport) -> None:
+        self._transport = transport
+
+    def fetch_latest(self, series_id: str) -> FredObservation:
+        normalized = series_id.strip().upper()
+        if not normalized:
+            raise MacroFetchError("empty FRED series id")
+        # limit=5 (not 1): FRED uses "." for a covered-but-missing date (e.g. DGS10/VIXCLS
+        # on a market holiday), and with sort_order=desc that "." can be the newest row. We
+        # take the newest observation that carries a REAL numeric value, so a "." landing on
+        # row 0 does not false-DEAD the whole field when a valid prior value exists.
+        request = MacroRestRequest(
+            "fred",
+            self._PATH,
+            {
+                "series_id": normalized,
+                "file_type": "json",
+                "sort_order": "desc",
+                "limit": 5,
+            },
+        )
+        try:
+            response = self._transport.fetch(request)
+        except TransportNetworkError as exc:
+            raise MacroFetchError(f"fred {normalized}: network failure") from exc
+        payload = _require_200(response, f"fred {normalized}")
+        if not isinstance(payload, dict):
+            raise MacroFetchError(f"fred {normalized}: payload is not an object")
+        observations = payload.get("observations")
+        if not isinstance(observations, list) or not observations:
+            raise MacroFetchError(f"fred {normalized}: no observations")
+        for latest in observations:  # newest-first; first row with a real value wins
+            if not isinstance(latest, dict):
+                continue
+            raw_value = latest.get("value")
+            if raw_value in (None, ".", ""):
+                continue
+            try:
+                value = float(raw_value)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(value):
+                continue
+            raw_date = latest.get("date")
+            if not isinstance(raw_date, str):
+                continue
+            try:
+                observation_day = date.fromisoformat(raw_date.strip())
+            except ValueError:
+                continue
+            event_time = datetime.combine(observation_day, time(0, 0), tzinfo=timezone.utc)
+            return FredObservation(series_id=normalized, value=value, event_time=event_time)
+        raise MacroFetchError(f"fred {normalized}: no observation with a usable value")
+
+
+class FinnhubEarningsSource:
+    """Fetch + parse the Finnhub earnings calendar for one crypto-correlated ticker."""
+
+    _PATH = "/api/v1/calendar/earnings"
+
+    def __init__(self, transport: MacroRestTransport) -> None:
+        self._transport = transport
+
+    def fetch(self, ticker: str, *, from_date: date, to_date: date) -> Tuple[EarningsEvent, ...]:
+        normalized = ticker.strip().upper()
+        if not normalized:
+            raise MacroFetchError("empty earnings ticker")
+        request = MacroRestRequest(
+            "finnhub",
+            self._PATH,
+            {"symbol": normalized, "from": from_date.isoformat(), "to": to_date.isoformat()},
+        )
+        try:
+            response = self._transport.fetch(request)
+        except TransportNetworkError as exc:
+            raise MacroFetchError(f"finnhub earnings {normalized}: network failure") from exc
+        payload = _require_200(response, f"finnhub earnings {normalized}")
+        if not isinstance(payload, dict):
+            raise MacroFetchError(f"finnhub earnings {normalized}: payload is not an object")
+        rows = payload.get("earningsCalendar")
+        if not isinstance(rows, list):
+            raise MacroFetchError(f"finnhub earnings {normalized}: no earningsCalendar")
+        out: List[EarningsEvent] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            raw_date = row.get("date")
+            if not isinstance(raw_date, str):
+                continue
+            try:
+                event_date = date.fromisoformat(raw_date.strip())
+            except ValueError:
+                continue
+            hour = row.get("hour")
+            out.append(
+                EarningsEvent(
+                    ticker=normalized,
+                    event_date=event_date,
+                    hour=hour if isinstance(hour, str) else None,
+                )
+            )
+        out.sort(key=lambda event: event.event_date)
+        return tuple(out)
+
+
+__all__ = [
+    "EarningsEvent",
+    "EtfQuote",
+    "FinnhubEarningsSource",
+    "FinnhubQuoteSource",
+    "FredObservation",
+    "FredSeriesSource",
+    "MacroFetchError",
+]
