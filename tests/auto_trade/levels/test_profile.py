@@ -120,3 +120,15 @@ def test_empty_or_zero_range_profile_is_explicitly_absent():
         )
         is None
     )
+
+
+def test_config_rejects_float_profile_bins_and_minimum_candles() -> None:
+    # F13: profile_bins and minimum_candles are integer dials — a float (e.g. 20.5) in the valid
+    # numeric range must be rejected, mirroring naked_poc_max_age_sessions' bool/int guard.
+    with pytest.raises(ValueError):
+        LevelConfig(profile_bins=20.5)
+    with pytest.raises(ValueError):
+        LevelConfig(minimum_candles=10.5)
+    # bool is not an acceptable integer either (True == 1 slips past a naive range check).
+    with pytest.raises(ValueError):
+        LevelConfig(profile_bins=True)

@@ -51,6 +51,7 @@ def build_symbol_snapshot(
     captured_at: datetime,
     monotonic_now: float,
     allowed_fields: Optional[FrozenSet[str]] = None,
+    klines_received_times: Optional[Mapping[Timeframe, datetime]] = None,
 ) -> SymbolSnapshot:
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
@@ -112,8 +113,25 @@ def build_symbol_snapshot(
             ),
         )
     watermark = coherent_watermark(copied_fields, requirements, captured_at)
+
+    def _closed_bound(timeframe: Timeframe) -> datetime:
+        # A bar may be trusted as closed only if it had already closed when its kline window was
+        # RECEIVED — not merely by the later single capture clock. Because the klines GET completes
+        # before the capture clock is read, a bar still forming at receive time can otherwise slip
+        # under the watermark and be promoted to a closed bar carrying a stale prefix (repaint). The
+        # per-timeframe receive clock caps admission below the watermark; when unsupplied the bound
+        # is the watermark alone (byte-identical to the prior behaviour).
+        if klines_received_times is None:
+            return watermark
+        received = klines_received_times.get(timeframe)
+        if received is None:
+            return watermark
+        return min(watermark, received)
+
     closed_candles = {
-        timeframe: tuple(candle for candle in series if candle.close_time <= watermark)
+        timeframe: tuple(
+            candle for candle in series if candle.close_time <= _closed_bound(timeframe)
+        )
         for timeframe, series in candles.items()
     }
     identity = {

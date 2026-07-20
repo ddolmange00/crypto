@@ -206,3 +206,41 @@ def test_sqlite_ledger_events_are_durable_and_append_ordered(tmp_path):
     stored = reopened.events()
     assert [e.event_id for e in stored] == [first.event_id, second.event_id]
     assert reopened.append(first) == first  # still idempotent across the reopen
+
+
+def test_correction_event_clock_cannot_precede_the_superseded_event():
+    # F3: a correction (prior_event_id set) may not carry an availability clock behind the event it
+    # supersedes — otherwise a replay could surface the correction before the original was observable
+    # (lookahead). Enforced identically by both ledger implementations.
+    ledger = InMemoryEventLedger()
+    original = ledger.append(_event())
+    backwards = _event(
+        sequence="2",
+        payload={"client_order_id": "coid-1", "cumulative_qty": 0.09},
+        prior=original.event_id,
+        available_at=T0 + timedelta(milliseconds=25),  # earlier than original's +30ms
+    )
+    with pytest.raises(EventConflict, match="precedes superseded"):
+        ledger.append(backwards)
+    # a monotonic correction (clocks >= the prior's) is still accepted.
+    forward = _event(
+        sequence="3",
+        payload={"client_order_id": "coid-1", "cumulative_qty": 0.08},
+        prior=original.event_id,
+        available_at=T0 + timedelta(milliseconds=40),
+    )
+    assert ledger.append(forward) == forward
+
+
+def test_sqlite_correction_event_clock_cannot_precede_the_superseded_event(tmp_path):
+    ledger = SqliteEventLedger(tmp_path / "runtime.sqlite3")
+    original = ledger.append(_event())
+    backwards = _event(
+        sequence="2",
+        payload={"client_order_id": "coid-1", "cumulative_qty": 0.09},
+        prior=original.event_id,
+        available_at=T0 + timedelta(milliseconds=25),
+    )
+    with pytest.raises(EventConflict, match="precedes superseded"):
+        ledger.append(backwards)
+    assert len(ledger.events()) == 1  # the rejected correction left no partial row

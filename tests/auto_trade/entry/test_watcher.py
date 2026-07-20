@@ -400,3 +400,74 @@ def test_trigger_evaluation_skips_only_while_snapshot_precedes_not_before():
         _snapshot(at=not_before),
     )
     assert exact.code != "trigger_not_before_pending"
+
+
+def _reclaim_snapshot(*, close_time, band_high):
+    """One cadence-valid closed H1 reclaim bar (low grazes, close reclaims ``band_high``) closing at
+    ``close_time``; watermark == close_time and mark VALID so the only thing gating the bar is the
+    trigger's ``not_before`` boundary."""
+    observed = Observed(
+        band_high + 0.5,
+        FieldMeta(
+            source="binance_futures_public",
+            event_time=close_time,
+            received_time=close_time,
+            received_monotonic=2.0,
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    candle = CandleBar(
+        open_time=close_time - timedelta(hours=1),
+        close_time=close_time,
+        open=band_high - 1.0,
+        high=band_high + 1.0,
+        low=band_high - 2.0,
+        close=band_high + 0.5,
+        volume=100.0,
+    )
+    return SymbolSnapshot(
+        frame_id=f"reclaim-{close_time.isoformat()}",
+        symbol="BTCUSDT",
+        captured_at=close_time,
+        coherent_watermark=close_time,
+        fields={"mark": observed},
+        candles={Timeframe.H1: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.TREND, frozenset(), ("trend",), NOW, 1
+        ),
+    )
+
+
+def test_a_pullback_trigger_ignores_reclaim_bars_closed_before_the_scenario_boundary() -> None:
+    # F7: the pullback leg trigger pins ``not_before`` to the detection boundary and is wired to the
+    # new-closed-reclaim evaluator, so a reclaim bar that had ALREADY closed when the scenario was
+    # detected can never (re)fire the entry — only a genuinely new closed reclaim confirms. (Before
+    # the fix the leg used ``touch_reclaim_evaluator`` with no ``not_before`` and fired on that stale
+    # bar.)
+    from auto_trade.entry.trigger import new_closed_reclaim_evaluator
+    from auto_trade.weapons.A_pullback_swing.evaluators import TRIGGER_EVALUATORS
+    from tests.auto_trade.scenario.test_materializer import _opinion
+
+    scenario = _scenario()
+    leg = scenario.legs[0]
+    boundary = max(detection.observed_at for detection in _opinion().detections)
+
+    # contract: not_before is the detection boundary and the evaluator is the new-closed one.
+    assert leg.trigger.not_before == boundary
+    assert (
+        TRIGGER_EVALUATORS[("touch_anchor", "close_reclaims_anchor")]
+        is new_closed_reclaim_evaluator
+    )
+
+    registry = TriggerEvaluatorRegistry(dict(TRIGGER_EVALUATORS))
+    band_high = leg.band.high
+
+    # a reclaim bar that closed AT the boundary (already history when detected) must not confirm.
+    pre = _reclaim_snapshot(close_time=boundary, band_high=band_high)
+    assert registry.evaluate(leg, scenario.side, pre).confirmed is False
+
+    # a NEW reclaim bar that closed strictly after the boundary confirms.
+    post = _reclaim_snapshot(close_time=boundary + timedelta(hours=1), band_high=band_high)
+    assert registry.evaluate(leg, scenario.side, post).confirmed is True

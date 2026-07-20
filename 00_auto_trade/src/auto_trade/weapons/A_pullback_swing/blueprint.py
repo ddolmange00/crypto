@@ -48,6 +48,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
         if mark_observed is None or not isinstance(mark_observed.value, (int, float)):
             raise BlueprintCannotMaterialize("mark_unavailable", defer=True)
         mark = float(mark_observed.value)
+        source_boundary = max(item.observed_at for item in opinion.detections)
 
         if opinion.side is Side.LONG:
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
@@ -102,7 +103,13 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             role=LegRole.LEG1,
             anchor_id=entry.id,
             band=PriceBand(entry.lo, entry.hi, entry.mid),
-            trigger=TriggerSpec("touch_anchor", "close_reclaims_anchor", 900, "1h"),
+            trigger=TriggerSpec(
+                "touch_anchor",
+                "close_reclaims_anchor",
+                900,
+                "1h",
+                not_before=source_boundary,
+            ),
             allocation_frac=0.90,
             on_fail="cancel_leg",
         )

@@ -1541,8 +1541,10 @@ def test_a_failing_decision_journal_never_aborts_the_manage_tick(tmp_path) -> No
     assert report.position_errors == ()
     assert report.flattened == 1
     assert assembled.effect_store.read_shadow_account().open_positions == ()
-    # The 09 event ledger (still healthy) recorded the decision — the two sinks fail independently.
-    assert len(assembled.event_ledger.events()) == 1
+    # F9 contract: the 09 reference event is a DIGEST link to the journalled record. When the journal
+    # write purely failed (no record persisted), the digest event is NOT appended — it would dangle
+    # against a record the content SSOT never stored. So the ledger holds ZERO manage events here.
+    assert assembled.event_ledger.events() == ()
 
 
 class _ConflictingJournal:

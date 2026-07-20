@@ -64,6 +64,25 @@ DEFAULT_MARKOUT_HORIZON_BARS = 6
 _EXIT_ACTIONS = (OrderAction.REDUCE, OrderAction.PROTECT)
 _ENTRY_ACTIONS = (OrderAction.ENTRY, OrderAction.ADD)
 
+# The SINGLE quantity-closure reconciliation tolerance shared by this attribution join and the
+# calibration store (learn/calibration.py::refresh_from_shadow_fills). Hoisted here (the module the
+# docstring's §3-J note anticipated) so a boundary residual can never make one plane treat a position
+# as closed while the other rejects it — previously 1e-9 ``isclose`` here vs an additive ±1e-12 in
+# calibration, which disagreed on residuals in that gap.
+QUANTITY_RECONCILE_TOLERANCE = 1e-9
+
+
+def quantity_reconciles(exit_quantity: float, entry_quantity: float) -> bool:
+    """True when total exit quantity reconciles to total entry quantity within the shared closure
+    tolerance. Symmetric: rejects both under-exit and over-exit (an over-exit is an inconsistent
+    lifecycle that must never bias statistics on either plane)."""
+    return math.isclose(
+        exit_quantity,
+        entry_quantity,
+        rel_tol=QUANTITY_RECONCILE_TOLERANCE,
+        abs_tol=QUANTITY_RECONCILE_TOLERANCE,
+    )
+
 # Documentation type aliases making the TWO R units explicit (Stage-4 confusion guard). Both are the
 # same runtime type (``float``); the names disambiguate WHICH risk denominator an R is measured
 # against — mixing them is a real attribution error, so every R-valued field/param below is annotated
@@ -141,7 +160,7 @@ def aggregate_realized_economics(
         entries
         and exits
         and entry_quantity > 0
-        and math.isclose(exit_quantity, entry_quantity, rel_tol=1e-9, abs_tol=1e-9)
+        and quantity_reconciles(exit_quantity, entry_quantity)
     )
 
     if not is_closed:

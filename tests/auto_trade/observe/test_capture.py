@@ -166,3 +166,45 @@ def test_o5_classifier_guard_raise_propagates_and_is_not_swallowed(monkeypatch) 
     )
     with pytest.raises(ValueError, match="lookahead guard"):
         build_symbol_frame(fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+
+
+# ── F1: forming-bar repaint guard (kline receipt precedes the single capture clock) ──
+
+
+def test_forming_bar_between_kline_receipt_and_capture_clock_is_not_promoted() -> None:
+    # F1: klines are fetched BEFORE the single capture clock is read. A bar still forming when the
+    # kline window was RECEIVED must not be promoted to a closed bar by the later capture clock
+    # (stale-prefix repaint). Here the last CLOSED synthetic bar closes exactly at the capture clock
+    # (BASE) but the klines were received one second earlier, so it must be excluded. Before the fix
+    # the builder admitted it on ``close_time <= watermark`` alone.
+    from dataclasses import replace
+    from datetime import timedelta
+    from urllib.parse import urlsplit
+
+    from auto_trade.observe.sources.binance_rest import KLINES_PATH as _KLINES_PATH
+
+    class _EarlyKlineReceiptTransport:
+        """Delegate to FakeScanTransport but stamp the KLINES response receive clock one second
+        BEFORE the capture clock (BASE)."""
+
+        def __init__(self) -> None:
+            self._inner = FakeScanTransport()
+            self.requests = self._inner.requests
+
+        def fetch(self, request):
+            response = self._inner.fetch(request)
+            if urlsplit(request.url).path == _KLINES_PATH:
+                return replace(response, received_time=BASE - timedelta(seconds=1))
+            return response
+
+    source = BinancePublicRestSource(transport=_EarlyKlineReceiptTransport())
+    snapshot = build_symbol_frame(source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS)
+
+    stored_h1 = snapshot.candles[Timeframe.H1]
+    assert stored_h1  # earlier genuinely-closed bars survive
+    receipt = BASE - timedelta(seconds=1)
+    # every stored bar had already closed by the kline receipt; the BASE-closing bar (still forming
+    # at receipt) is excluded even though it is <= the capture-clock watermark.
+    assert all(candle.close_time <= receipt for candle in stored_h1)
+    assert all(candle.close_time != BASE for candle in stored_h1)
+    assert snapshot.data_health.state is DataHealthState.HEALTHY

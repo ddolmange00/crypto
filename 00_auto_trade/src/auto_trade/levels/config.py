@@ -19,8 +19,12 @@ class LevelConfig:
     naked_poc_max_age_sessions: int = 10
 
     def __post_init__(self) -> None:
-        if not 20 <= self.profile_bins <= 2000:
-            raise ValueError("profile_bins must be in [20, 2000]")
+        if (
+            isinstance(self.profile_bins, bool)
+            or not isinstance(self.profile_bins, int)
+            or not 20 <= self.profile_bins <= 2000
+        ):
+            raise ValueError("profile_bins must be an integer in [20, 2000]")
         if not math.isfinite(self.value_area_fraction) or not 0 < self.value_area_fraction < 1:
             raise ValueError("value_area_fraction must be in (0, 1)")
         if not math.isfinite(self.hvn_mean_factor) or self.hvn_mean_factor <= 0:
@@ -32,8 +36,12 @@ class LevelConfig:
             raise ValueError("peak_separation_fraction must be in (0, 0.5]")
         if not math.isfinite(self.tick_size) or self.tick_size <= 0:
             raise ValueError("tick_size must be finite and positive")
-        if self.minimum_candles < 2:
-            raise ValueError("minimum_candles must be at least 2")
+        if (
+            isinstance(self.minimum_candles, bool)
+            or not isinstance(self.minimum_candles, int)
+            or self.minimum_candles < 2
+        ):
+            raise ValueError("minimum_candles must be an integer at least 2")
         if (
             isinstance(self.naked_poc_max_age_sessions, bool)
             or not isinstance(self.naked_poc_max_age_sessions, int)

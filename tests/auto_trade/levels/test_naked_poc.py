@@ -111,3 +111,28 @@ def test_naked_poc_fact_rejects_non_integer_age() -> None:
     fact = _facts(_session(0, low=99.5, high=100.5))[0]
     with pytest.raises(ValueError, match="age_sessions"):
         NakedPocFact(**{**fact.__dict__, "age_sessions": 1.5})
+
+
+def test_sub_hour_watermark_still_resolves_contiguous_history_as_untouched() -> None:
+    # F12: coherent_watermark is dominated by the sub-hour mark event_time, so contiguity/age must be
+    # measured against the last CLOSED hourly boundary (floor of the watermark), not the raw
+    # sub-hour instant. Before the fix a non-integral watermark made ``start + N*1h == watermark``
+    # impossible, forcing EVERY fact to UNKNOWN — a structural L2 abstain (dead strategy).
+    profile = list(_session(0, low=99.5, high=100.5, volume=500.0))
+    future = list(_session(1, low=109.5, high=110.5))
+    candles = tuple(profile + future)
+    sub_hour_watermark = candles[-1].close_time + timedelta(minutes=23, seconds=4)
+
+    facts = build_naked_poc_facts(
+        candles,
+        symbol="BTCUSDT",
+        source_frame_id="frame-1",
+        watermark=sub_hour_watermark,
+        config=LevelConfig(profile_bins=40),
+        max_age_sessions=10,
+    )
+
+    assert facts[0].state is NakedPocState.UNTOUCHED
+    # the observation watermark itself is still the raw (sub-hour) instant — only the contiguity/age
+    # horizon is floored.
+    assert facts[0].source_watermark == sub_hour_watermark

@@ -882,6 +882,13 @@ class ManageExecutionPipeline:
             )
             return
         watermark = frame.observed_at
+        # The 09 reference event carries only a DIGEST link to this record (the content SSOT).
+        # If the record never reaches the journal (pure write failure), appending the digest event
+        # would leave a dangling reference to a record that does not exist — so the digest event is
+        # gated on journal persistence. A conflict is NOT a failure: the record's content is already
+        # journalled under this decision_id and the divergence is surfaced as its own 09 event, so
+        # the digest link is still sound.
+        journal_ok = True
         if self._decision_journal is not None:
             try:
                 self._decision_journal.record(record)
@@ -890,13 +897,23 @@ class ManageExecutionPipeline:
                 # divergence as point-in-time evidence, then continue (fail-soft).
                 self._record_decision_divergence(decision, record, watermark)
             except Exception:
+                journal_ok = False
                 logger.warning(
                     "manage decision journal write failed position=%s decision=%s",
                     decision.position_id,
                     decision.decision_id,
                     exc_info=True,
                 )
-        if self._event_ledger is not None:
+        if self._event_ledger is not None and not journal_ok:
+            # Journal persistence failed — do NOT append a digest event that would reference a
+            # record the content SSOT never stored (dangling reference).
+            logger.warning(
+                "skipping manage decision digest event (journal persistence failed) "
+                "position=%s decision=%s",
+                decision.position_id,
+                decision.decision_id,
+            )
+        elif self._event_ledger is not None:
             try:
                 event = build_event(
                     event_type="manage.decision",

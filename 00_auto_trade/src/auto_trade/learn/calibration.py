@@ -14,6 +14,7 @@ from typing import Optional, Protocol
 
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.learn.attribution import quantity_reconciles
 import auto_trade.learn.effective_n as effective_n_module
 from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
@@ -309,10 +310,10 @@ class SqliteCalibrationStore:
                     exit_quantity = sum(fill.quantity for fill in exits)
                     if (
                         entry_quantity <= 0
-                        or exit_quantity + 1e-12 < entry_quantity
-                        # Over-exit (exit > entry) means the position lifecycle
-                        # is inconsistent — never let it bias cell statistics.
-                        or exit_quantity - 1e-12 > entry_quantity
+                        # Shared closure tolerance (learn/attribution.py) — under-exit means the
+                        # position is still open; over-exit means an inconsistent lifecycle. Either
+                        # way it must never bias cell statistics.
+                        or not quantity_reconciles(exit_quantity, entry_quantity)
                         or not exits
                         or not entries
                         or any(

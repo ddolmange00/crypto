@@ -614,6 +614,16 @@ class BinancePublicRestSource:
     ) -> Tuple[CandleBar, ...]:
         """Fetch the newest ``limit`` USD-M klines for ``timeframe`` -> closed bars.
 
+        Thin wrapper over :meth:`klines_with_received_time` that drops the receive clock (kept for
+        callers that only need the bars). See that method for the full fetch/fail-closed contract.
+        """
+        return self.klines_with_received_time(symbol, timeframe, limit)[0]
+
+    def klines_with_received_time(
+        self, symbol: str, timeframe: Timeframe, limit: int
+    ) -> Tuple[Tuple[CandleBar, ...], datetime]:
+        """Fetch the newest ``limit`` USD-M klines -> (closed bars, transport receive wall-clock).
+
         The pure ``klines_to_candles`` converter (this module) owns closeTime
         normalization and per-row fail-closed grading; this method owns only the
         allowlisted GET + fail-closed handling of a whole-response failure. HTTP
@@ -621,7 +631,10 @@ class BinancePublicRestSource:
         a non-200/empty payload raises ``ValueError`` (same fail-closed stance as the
         converter) rather than emitting an empty or partial series. The last row may
         still be forming — pruning it against the coherent watermark is the builder's
-        job (builder.py:99-102), not this producer's.
+        job (builder.py), not this producer's. The response ``received_time`` is returned
+        alongside so the capture seam can forbid promoting a bar that was still forming at
+        *receive* time (before the later, single capture clock) to a closed bar — the
+        stale-prefix repaint guard.
         """
         _validate_symbol(symbol)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -636,7 +649,7 @@ class BinancePublicRestSource:
             raise ValueError(
                 f"klines fetch failed for {symbol} {timeframe.value}: {reason}"
             )
-        return klines_to_candles(payload, timeframe=timeframe)
+        return klines_to_candles(payload, timeframe=timeframe), response.received_time
 
     def book_ticker(self, symbol: str) -> BookTickerQuote:
         """Fetch the public top-of-book quote for ``symbol`` -> BookTickerQuote.

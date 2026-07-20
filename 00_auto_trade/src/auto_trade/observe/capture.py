@@ -169,9 +169,16 @@ def build_symbol_frame(
     lead the capture clock (no lookahead) and the cache-age is well defined. Blocking
     transport I/O runs on the calling thread; the scan scheduler bridges it to asyncio.
     """
-    candles = {
-        timeframe: source.klines(symbol, timeframe, limit)
+    # Fetch each kline window with its transport receive clock. A bar still forming when its window
+    # was RECEIVED must not be promoted to a closed bar by the later single capture clock (repaint) —
+    # both the O5 H1 truncation below and the builder's candle admission cap on this receive time.
+    fetched = {
+        timeframe: source.klines_with_received_time(symbol, timeframe, limit)
         for timeframe, limit in fetch_limits.items()
+    }
+    candles = {timeframe: series for timeframe, (series, _received) in fetched.items()}
+    klines_received = {
+        timeframe: received for timeframe, (_series, received) in fetched.items()
     }
 
     produced: dict = {}
@@ -200,10 +207,14 @@ def build_symbol_frame(
 
     requirements = builder_requirements()
     watermark = coherent_watermark(fields, requirements, captured_at)
+    # Same bound the builder applies to H1 (min of the watermark and the H1 receive clock) so the
+    # H1 handed to the O5 classifier stays byte-identical to the H1 the snapshot stores.
+    h1_received = klines_received.get(Timeframe.H1)
+    h1_bound = watermark if h1_received is None else min(watermark, h1_received)
     truncated_h1: Tuple[CandleBar, ...] = tuple(
         candle
         for candle in candles.get(Timeframe.H1, ())
-        if candle.close_time <= watermark
+        if candle.close_time <= h1_bound
     )
 
     # O5 wiring contract: (1) closed H1 truncated to the coherent watermark only,
@@ -224,6 +235,7 @@ def build_symbol_frame(
         market_conditions=market_conditions,
         captured_at=captured_at,
         monotonic_now=monotonic_now,
+        klines_received_times=klines_received,
     )
 
 

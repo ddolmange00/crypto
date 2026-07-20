@@ -38,6 +38,19 @@ class EventConflict(RuntimeError):
     pass
 
 
+def _reject_non_monotonic_correction(event: EventEnvelope, prior: EventEnvelope) -> None:
+    """A correction (``prior_event_id`` set) may not carry an availability clock that runs
+    behind the event it supersedes — time cannot go backwards along a correction chain, or a
+    replay would surface the correction *before* the original was even observable (lookahead).
+    Enforced identically by both ledger implementations (single shared predicate)."""
+    if (
+        event.observed_at < prior.observed_at
+        or event.ingested_at < prior.ingested_at
+        or event.available_at < prior.available_at
+    ):
+        raise EventConflict("correction event clock precedes superseded event")
+
+
 class InMemoryEventLedger:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -56,11 +69,11 @@ class InMemoryEventLedger:
             source_event = self._by_source_sequence.get(source_key)
             if source_event is not None:
                 raise EventConflict("source sequence payload conflict")
-            if (
-                event.prior_event_id is not None
-                and event.prior_event_id not in self._by_id
-            ):
-                raise EventConflict("superseded event does not exist")
+            if event.prior_event_id is not None:
+                prior = self._by_id.get(event.prior_event_id)
+                if prior is None:
+                    raise EventConflict("superseded event does not exist")
+                _reject_non_monotonic_correction(event, prior)
             self._events.append(event)
             self._by_id[event.event_id] = event
             self._by_source_sequence[source_key] = event
@@ -211,12 +224,15 @@ class SqliteEventLedger:
             if source_clash is not None:
                 raise EventConflict("source sequence payload conflict")
             if event.prior_event_id is not None:
-                prior = connection.execute(
-                    "SELECT 1 FROM evidence_events WHERE event_id = ?",
+                prior_row = connection.execute(
+                    "SELECT event_json FROM evidence_events WHERE event_id = ?",
                     (event.prior_event_id,),
                 ).fetchone()
-                if prior is None:
+                if prior_row is None:
                     raise EventConflict("superseded event does not exist")
+                _reject_non_monotonic_correction(
+                    event, deserialize_event(prior_row["event_json"])
+                )
             connection.execute(
                 """
                 INSERT INTO evidence_events (

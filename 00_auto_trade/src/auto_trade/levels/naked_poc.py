@@ -152,6 +152,14 @@ def build_naked_poc_facts(
         raise ValueError("watermark must be timezone-aware")
     canonical_watermark = watermark.astimezone(timezone.utc)
     validate_closed_candles(series, watermark=canonical_watermark)
+    # Contiguity/age are verified only through the last actually-closed hourly boundary.
+    # ``coherent_watermark`` is dominated by the sub-hour mark event_time, so a naive
+    # ``start + N*1h == watermark`` equality would fail on every non-integral watermark and
+    # force every fact to UNKNOWN (a structural L2 abstain). Flooring the horizon to the hour
+    # measures contiguity against the real hourly grid without asserting anything about the
+    # still-forming sub-hour tail (the M15 pre-touch check in the L2 detector keeps that
+    # forming region conservative).
+    verified_through = canonical_watermark.replace(minute=0, second=0, microsecond=0)
 
     facts = []
     for session in _complete_utc_sessions(series):
@@ -184,9 +192,9 @@ def build_naked_poc_facts(
             None,
         )
         contiguous = _future_is_contiguous(
-            series, start=session_close, watermark=canonical_watermark
+            series, start=session_close, watermark=verified_through
         )
-        age_sessions = int((canonical_watermark - session_close).total_seconds() // 86400)
+        age_sessions = int((verified_through - session_close).total_seconds() // 86400)
         if first_touch is not None:
             state = NakedPocState.TOUCHED
         elif not contiguous:

@@ -443,3 +443,32 @@ def test_paper_tiger_labels_reexport_the_unevaluable_registry():
     assert labels  # non-empty in this build
     # Each entry carries an honest deferral reason string.
     assert all(isinstance(reason, str) and reason for reason in labels.values())
+
+
+def test_boundary_quantity_residual_agrees_across_attribution_and_calibration(tmp_path):
+    # F10: attribution and the calibration store must decide a position's exits reconcile to its
+    # entries on the SAME closure tolerance. At a boundary residual of 5e-10 the old additive ±1e-12
+    # made calibration SKIP the cohort while attribution (1e-9 isclose) treated it as closed — a
+    # silent divergence. Both now share ``quantity_reconciles`` (rel/abs 1e-9).
+    residual = 5e-10
+    fills = (
+        _fill("e1", OrderAction.ENTRY, 1.0, NOW, price=100.0, initial_risk_cash=100.0,
+              fee_quote=0.5),
+        _fill("x1", OrderAction.REDUCE, 0.5, NOW + timedelta(minutes=30), price=140.0,
+              realized_pnl=20.0, net_pnl=40.0, net_r=0.8, initial_risk_cash=50.0,
+              fee_quote=1.0, allocated_entry_fee_quote=0.25),
+        _fill("x2", OrderAction.REDUCE, 0.5 - residual, NOW + timedelta(minutes=60), price=160.0,
+              realized_pnl=30.0, net_pnl=60.0, net_r=1.2, initial_risk_cash=50.0,
+              fee_quote=1.0, allocated_entry_fee_quote=0.25),
+    )
+    # attribution treats the position as closed at this residual.
+    assert aggregate_realized_economics(fills).is_closed is True
+    # calibration accepts the SAME cohort (previously skipped by the tighter additive tolerance).
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "calibration.sqlite3",
+        config=calibration.CalibrationConfig(model_version="f10-v1"),
+    )
+    inserted = store.refresh_from_shadow_fills(
+        _StaticReader(fills), as_of=NOW + timedelta(hours=2)
+    )
+    assert inserted == 1
