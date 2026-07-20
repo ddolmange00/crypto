@@ -26,7 +26,20 @@ Design contract (every method upholds it):
     a notification error can never touch the trading loop or the durable stores.
   * fire-and-forget — the hot path only ENQUEUEs (O(1), non-blocking); a single daemon
     worker thread performs the blocking HTTP POST off the trading path.
-  * dedup — the same logical event (fill event_id / kill transition / worker death) sends once.
+  * sent-once, DURABLE — the same logical alert (a fill event_id, a kill epoch/state) sends
+    exactly once for the LIFE OF THE FACT, not the life of the process. A restart is a fresh
+    process with an empty in-memory dedup, so absent a durable record every still-active kill is
+    re-observed and re-announced on each boot — that is exactly the 2026-07-20 alert flood (5
+    overnight restarts × a locked kill). A small ``sent_once`` sqlite ledger records each alert's key
+    AFTER a successful send, so a re-observation across any restart is suppressed. The claim is
+    written post-send, never before: an alert that was never actually delivered is NOT recorded, so a
+    kill that is re-observed every boot still fires on the next boot until it is delivered — the
+    outage guard (dup is safer than a silent loss). (A fill is emitted to the observer exactly once by
+    the effect store — a replayed event_id is never re-emitted — so the durable fill key is defence in
+    depth against a re-emit, not a re-fire mechanism; a fill whose send fails is surfaced through the
+    delivery-failure counters, not retried.) Per-process events (worker death, startup, shutdown) are
+    not fact-durable — they are keyed per process (startup is rate-limited across rapid restarts;
+    shutdown always fires for crash visibility).
   * silent no-op when credentials are absent (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID unset) —
     the whole layer disables itself with zero effect on the runtime.
 
@@ -48,12 +61,14 @@ import logging
 import math
 import os
 import queue
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional, Sequence
+from pathlib import Path
+from typing import Callable, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -163,6 +178,7 @@ class NotifierStatus:
     consecutive_failures: int
     dropped: int
     queued: int
+    suppressed: int = 0
     last_failure_reason: Optional[str] = None
 
 
@@ -288,6 +304,140 @@ class _Dedup:
             return True
 
 
+# ── durable sent-once ledger (cross-restart alert de-duplication) ──
+# 30-day retention: far longer than any realistic restart/replay horizon, so no key that could still
+# recur is ever pruned. A kill epoch and a fill event_id are both monotonic/unique — an old, pruned
+# key can never be re-observed — so age-pruning can never make an already-sent alert re-send. Pruning
+# runs once at construction (each process start bounds an idle ledger) plus a rate-limited pass on
+# writes (bounds a long-running process). No credential is ever stored — only alert keys + a claim
+# timestamp — so the file is safe to keep alongside the other runtime stores.
+_LEDGER_RETAIN_DAYS = 30.0
+_LEDGER_PRUNE_INTERVAL_SECONDS = 3600.0
+_LEDGER_CONNECT_TIMEOUT_SECONDS = 1.0
+# Rapid-restart startup rate-limit: repeated boots inside this window collapse to one startup alert
+# (the 2026-07-20 night saw 5 restarts). Time-bucketing the startup key reuses the SAME sent-once
+# primitive — no separate rate-limit machinery.
+_STARTUP_RATE_LIMIT_WINDOW_SECONDS = 600.0
+
+
+class _SentOnceLedger:
+    """Durable, cross-restart record of which alert keys were already DELIVERED.
+
+    ``already_claimed`` (read) gates a send; ``mark_claimed`` (write) records it only AFTER the send
+    succeeds. That ordering is the whole point: a locked kill that a prior process never actually
+    delivered is not in the ledger, so it fires on the next boot (outage guard), while a kill that
+    WAS delivered is suppressed on every subsequent restart (flood guard). Same subordinate-plane
+    discipline as the other V3 sinks (WAL, short connect timeout, fresh connection per op): a
+    notification bookkeeping write never stalls or contends with the trading path.
+
+    fail-soft everywhere — any sqlite fault degrades to "send" (a read fault returns not-claimed; a
+    write fault is logged and dropped). A duplicate alert is a strictly smaller harm than a silently
+    lost one, so the ledger never converts a database problem into a missed notification.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        retain_days: float = _LEDGER_RETAIN_DAYS,
+        connect_timeout: float = _LEDGER_CONNECT_TIMEOUT_SECONDS,
+        prune_interval_seconds: float = _LEDGER_PRUNE_INTERVAL_SECONDS,
+    ) -> None:
+        self._path = str(path)
+        self._retain_seconds = max(1.0, float(retain_days) * 86400.0)
+        self._connect_timeout = float(connect_timeout)
+        self._prune_interval_seconds = float(prune_interval_seconds)
+        self._prune_lock = threading.Lock()
+        self._last_prune_monotonic: Optional[float] = None
+        self._initialize()
+        self._prune_expired()  # bound an idle ledger at each process start
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize(self) -> None:
+        connection = self._connect()
+        try:
+            for attempt in range(3):
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS sent_once ("
+                " key TEXT PRIMARY KEY,"
+                " claimed_at REAL NOT NULL"
+                ")"
+            )
+        finally:
+            connection.close()
+
+    def already_claimed(self, key: str) -> bool:
+        """True if this key was already delivered by some process (read-only, fail-soft = False)."""
+        try:
+            connection = self._connect()
+            try:
+                row = connection.execute(
+                    "SELECT 1 FROM sent_once WHERE key = ? LIMIT 1", (key,)
+                ).fetchone()
+                return row is not None
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            logger.warning(
+                "telegram sent-once ledger read failed; sending anyway (dup safer than loss)",
+                exc_info=True,
+            )
+            return False
+
+    def mark_claimed(self, key: str) -> None:
+        """Record a key as delivered (idempotent INSERT OR IGNORE). Called AFTER a successful send."""
+        self._maybe_prune()
+        try:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    "INSERT OR IGNORE INTO sent_once (key, claimed_at) VALUES (?, ?)",
+                    (key, time.time()),
+                )
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            logger.warning(
+                "telegram sent-once ledger write failed; a restart may re-send this alert",
+                exc_info=True,
+            )
+
+    def _prune_expired(self) -> None:
+        cutoff = time.time() - self._retain_seconds
+        try:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    "DELETE FROM sent_once WHERE claimed_at < ?", (cutoff,)
+                )
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            logger.debug("telegram sent-once ledger prune failed", exc_info=True)
+
+    def _maybe_prune(self) -> None:
+        now = time.monotonic()
+        with self._prune_lock:
+            last = self._last_prune_monotonic
+            if last is not None and (now - last) < self._prune_interval_seconds:
+                return
+            self._last_prune_monotonic = now
+        self._prune_expired()
+
+
 class TelegramNotifier:
     """The V3 runtime's minimal alerting layer (see module docstring for the contract).
 
@@ -306,6 +456,7 @@ class TelegramNotifier:
         timeout_seconds: float = 8.0,
         background: bool = True,
         queue_capacity: int = 256,
+        ledger_path: Optional[str | Path] = None,
     ) -> None:
         self._token = (token or "").strip()
         self._chat_id = (chat_id or "").strip()
@@ -313,10 +464,26 @@ class TelegramNotifier:
         self._transport = transport or self._default_transport
         self._timeout_seconds = timeout_seconds
         self._dedup = _Dedup()
+        # Durable cross-restart sent-once ledger (None = in-process dedup only, the pre-existing
+        # behaviour a unit test keeps). Built only for a configured, path-supplied notifier; any
+        # construction fault degrades to None (fail-soft — durability is best-effort, never a
+        # precondition for sending).
+        self._ledger: Optional[_SentOnceLedger] = None
+        if ledger_path and self.configured:
+            try:
+                self._ledger = _SentOnceLedger(ledger_path)
+            except Exception:  # noqa: BLE001 — durable layer is best-effort
+                logger.warning(
+                    "telegram sent-once ledger unavailable; in-process dedup only",
+                    exc_info=True,
+                )
+                self._ledger = None
         # Kill-transition observation state (mutated only from the single kill executor thread).
         self._last_kill_key: Optional[str] = None
         self._background = background and self.configured
-        self._queue: "queue.Queue[Optional[str]]" = queue.Queue(maxsize=queue_capacity)
+        self._queue: "queue.Queue[Optional[Tuple[str, Optional[str]]]]" = queue.Queue(
+            maxsize=queue_capacity
+        )
         self._queue_capacity = queue_capacity
         self._worker: Optional[threading.Thread] = None
         self._worker_lock = threading.Lock()
@@ -328,6 +495,9 @@ class TelegramNotifier:
         self._send_failures = 0
         self._consecutive_failures = 0
         self._dropped = 0
+        # Alerts a prior process already delivered, suppressed by the durable ledger on this boot —
+        # counted so a cross-restart suppression is observable (a quiet drop, not a silent one).
+        self._suppressed = 0
         self._last_failure_reason: Optional[str] = None
         # Shutdown alerting: armed by ``notify_startup`` so only a real runtime registers a process
         # exit hook (a unit-test notifier never does). ``_shutdown_sent`` makes the alert once-only
@@ -352,10 +522,13 @@ class TelegramNotifier:
         try:
             if not self.configured:
                 return
+            # A fill event_id is a stable, globally-unique fact: durable=True so a replayed fill on
+            # restart is announced once for its lifetime (defence in depth — the effect store also
+            # skips notifying a replayed event_id).
             if fill.is_close:
-                self._enqueue(f"fill:{fill.event_id}", self._format_exit(fill))
+                self._enqueue(f"fill:{fill.event_id}", self._format_exit(fill), durable=True)
             elif fill.action in (OrderAction.ENTRY, OrderAction.ADD):
-                self._enqueue(f"fill:{fill.event_id}", self._format_entry(fill))
+                self._enqueue(f"fill:{fill.event_id}", self._format_entry(fill), durable=True)
         except Exception:  # noqa: BLE001 — observation must never break the record path
             logger.debug("telegram on_fill swallowed", exc_info=True)
 
@@ -376,6 +549,12 @@ class TelegramNotifier:
         A ``worker_critical:`` trip observed as a TRANSITION is skipped — that is the worker-death
         event (#4) which ``notify_worker_death`` already sent, so this avoids a double message. Seen
         as a boot-time state it IS alerted: no worker died in THIS process, so nothing else reports it.
+
+        The kill key (entries · epoch · reason · manual_reason) is the alert's durable identity. The
+        in-process ``_last_kill_key`` still suppresses an unchanged repeat within one process; the
+        durable ledger extends that ACROSS restarts (durable=True below), so a kill epoch/state that
+        was already delivered is not re-announced on the next 5 boots (the 2026-07-20 flood), while a
+        kill that was never delivered still fires — the ledger records only what was actually sent.
         """
         try:
             if not self.configured:
@@ -398,7 +577,9 @@ class TelegramNotifier:
             ):
                 return  # covered by notify_worker_death (#4)
             self._enqueue(
-                f"kill:{key}", self._format_kill(snapshot, at_boot=first_observation)
+                f"kill:{key}",
+                self._format_kill(snapshot, at_boot=first_observation),
+                durable=True,
             )
         except Exception:  # noqa: BLE001
             logger.debug("telegram observe_kill_state swallowed", exc_info=True)
@@ -424,8 +605,12 @@ class TelegramNotifier:
             if not self.configured:
                 return
             self._arm_shutdown_hook()
+            # Rapid-restart rate-limit: the key buckets REAL restart time (not the event ``at``), so
+            # repeated boots inside one window collapse to a single startup alert via the same durable
+            # sent-once primitive (durable=True). A restart in a later window announces normally.
+            bucket = int(time.time() // _STARTUP_RATE_LIMIT_WINDOW_SECONDS)
             self._enqueue(
-                f"startup:{time.time()}",
+                f"startup:{bucket}",
                 self._format_startup(
                     mode=mode,
                     symbols=symbols,
@@ -433,6 +618,7 @@ class TelegramNotifier:
                     kill_snapshot=kill_snapshot,
                     at=at,
                 ),
+                durable=True,
             )
         except Exception:  # noqa: BLE001
             logger.debug("telegram notify_startup swallowed", exc_info=True)
@@ -467,7 +653,13 @@ class TelegramNotifier:
         self.notify_shutdown("process exit", graceful=False)
 
     def notify_worker_death(self, worker_name: str) -> None:
-        """Notify that a critical worker exhausted its restart budget (supervisor gave up)."""
+        """Notify that a critical worker exhausted its restart budget (supervisor gave up).
+
+        NOT durable: a worker death is a per-process event (a death in a later process is a new
+        event, not a re-observation of the same fact), so it must ALWAYS fire — only the in-process
+        dedup applies. Suppressing it across restarts is exactly the silent-failure class this layer
+        exists to prevent.
+        """
         try:
             if not self.configured:
                 return
@@ -691,15 +883,33 @@ class TelegramNotifier:
 
     # -- dispatch (fire-and-forget) ------------------------------------------
 
-    def _enqueue(self, dedup_key: str, message: str) -> None:
+    def _enqueue(self, dedup_key: str, message: str, *, durable: bool = False) -> None:
         if not self._dedup.first_time(dedup_key):
             return
+        # Cross-restart suppression: only what a PRIOR process actually DELIVERED is suppressed here
+        # (the claim is written after a successful send — see ``_send``), so an event that was never
+        # delivered is never absorbed and still fires on the next boot. ``durable_key`` rides with the
+        # message so the send path knows what to mark on success.
+        durable_key: Optional[str] = None
+        if durable and self._ledger is not None:
+            if self._ledger.already_claimed(dedup_key):
+                with self._counter_lock:
+                    self._suppressed += 1
+                    suppressed = self._suppressed
+                logger.info(
+                    "telegram alert already delivered by a prior process; suppressing re-send "
+                    "(key=%s, total suppressed=%d)",
+                    dedup_key,
+                    suppressed,
+                )
+                return
+            durable_key = dedup_key
         if not self._background:
-            self._send(message)
+            self._send(message, durable_key=durable_key)
             return
         self._ensure_worker()
         try:
-            self._queue.put_nowait(message)
+            self._queue.put_nowait((message, durable_key))
         except queue.Full:
             # Backpressure: drop the alert rather than block the trading path (fail-soft). A DROP is
             # a lost event — it must be loud in the log, otherwise a saturated queue looks exactly
@@ -726,15 +936,16 @@ class TelegramNotifier:
 
     def _drain(self) -> None:
         while True:
-            message = self._queue.get()
+            item = self._queue.get()
             try:
-                if message is None:  # shutdown sentinel
+                if item is None:  # shutdown sentinel
                     return
-                self._send(message)
+                message, durable_key = item
+                self._send(message, durable_key=durable_key)
             finally:
                 self._queue.task_done()
 
-    def _send(self, message: str) -> None:
+    def _send(self, message: str, *, durable_key: Optional[str] = None) -> None:
         def _redact(value: object) -> str:
             text = str(value)
             return text.replace(self._token, "***") if self._token else text
@@ -751,6 +962,10 @@ class TelegramNotifier:
         # ``outcome.reason`` is already token-redacted by ``send_telegram_message`` (the redact
         # callable above masks the bot token); chat_id is never placed in a reason string.
         if outcome.ok:
+            # Record the durable claim ONLY on a confirmed send: a failed delivery is never marked,
+            # so it is retried on the next restart (the outage guard). fail-soft inside the ledger.
+            if durable_key is not None and self._ledger is not None:
+                self._ledger.mark_claimed(durable_key)
             with self._counter_lock:
                 self._sent_ok += 1
                 recovered = self._consecutive_failures
@@ -792,6 +1007,7 @@ class TelegramNotifier:
                 consecutive_failures=self._consecutive_failures,
                 dropped=self._dropped,
                 queued=self._queue.qsize() if self._background else 0,
+                suppressed=self._suppressed,
                 last_failure_reason=self._last_failure_reason,
             )
 
@@ -825,18 +1041,24 @@ def build_telegram_notifier_from_env(
     *,
     transport: Optional[Transport] = None,
     background: bool = True,
+    ledger_path: Optional[str | Path] = None,
 ) -> TelegramNotifier:
     """Build the notifier from the runtime env credentials (no new feature toggle).
 
     Reads ONLY the existing ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_CHAT_ID`` credentials (V3 env
     policy: tuning/credentials only). When either is unset the returned notifier is inert
     (``configured`` False -> every event is a silent no-op) — the layer disables itself.
+
+    ``ledger_path`` is the durable sent-once ledger's sqlite file (the runtime passes a path under
+    its data dir so alerts are once-per-fact across restarts). When None the notifier keeps only
+    in-process dedup — the historical behaviour, and what an inert/unit-test notifier gets.
     """
     return TelegramNotifier(
         token=os.getenv(_ENV_TOKEN),
         chat_id=os.getenv(_ENV_CHAT_ID),
         transport=transport,
         background=background,
+        ledger_path=ledger_path,
     )
 
 

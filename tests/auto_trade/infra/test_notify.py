@@ -765,3 +765,221 @@ def test_background_delivery_flushes() -> None:
     assert len(transport.requests) == 1
     assert "진입 체결" in transport.texts[0]
     notifier.close()
+
+
+# ── durable sent-once ledger (cross-restart de-duplication) ────────────────
+#
+# The 2026-07-20 flood: 5 overnight restarts each re-announced the still-locked kill (the in-process
+# ``_last_kill_key`` is None at boot, so every fresh process treated the same kill as a first
+# observation). The durable ledger makes an alert send-once for the LIFE OF THE FACT, not the life of
+# the process. Each test simulates a RESTART by constructing a NEW notifier against the SAME ledger
+# file (a fresh process = empty in-memory dedup, shared durable state).
+
+
+def _ledger_notifier(transport, ledger_path, *, background=False) -> TelegramNotifier:
+    return TelegramNotifier(
+        token="tkn",
+        chat_id="chat",
+        transport=transport,
+        background=background,
+        ledger_path=ledger_path,
+    )
+
+
+def test_same_kill_epoch_not_resent_across_restart(tmp_path) -> None:
+    # REGRESSION (2026-07-20 flood): the SAME locked kill epoch, seen by 5 fresh processes, alerts
+    # ONCE — not once per restart. This is the exact overnight bomb vector.
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    for _restart in range(5):
+        notifier = _ledger_notifier(transport, ledger)
+        notifier.observe_kill_state(
+            _snapshot(killed=True, reason="reducer_unavailable", epoch=7)
+        )
+    assert len(transport.requests) == 1, "a delivered kill must not re-send on every restart"
+    assert "기동 시점 잠김 상태" in transport.texts[0]
+
+
+def test_new_kill_epoch_still_alerts_after_restart(tmp_path) -> None:
+    # The ledger suppresses only the SAME fact — a genuinely new kill (new epoch) must still fire.
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    first = _ledger_notifier(transport, ledger)
+    first.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    restarted = _ledger_notifier(transport, ledger)
+    restarted.observe_kill_state(_snapshot(killed=True, reason="daily_loss", epoch=8))
+    assert len(transport.requests) == 2  # epoch 7 once, epoch 8 once
+
+
+def test_unsent_kill_refires_on_restart_outage_guard(tmp_path) -> None:
+    # The claim is written only AFTER a successful send. A kill whose send FAILED was never
+    # delivered, so it is NOT in the ledger and MUST fire again on the next boot — the 2026-07-20
+    # silent-kill outage must never be re-introduced by the flood fix.
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    failing = RecordingTransport(responses=[_http_error(500)])
+    down = _ledger_notifier(failing, ledger)
+    down.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=3))
+    assert down.status().sent_ok == 0  # nothing delivered
+
+    delivering = RecordingTransport()
+    recovered = _ledger_notifier(delivering, ledger)
+    recovered.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=3))
+    assert len(delivering.requests) == 1, "an undelivered kill must re-fire after restart"
+
+
+def test_delivered_fill_not_resent_but_new_fill_fires_across_restart(tmp_path) -> None:
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    first = _ledger_notifier(transport, ledger)
+    first.on_fill(_fill(event_id="ev-1"))
+    restarted = _ledger_notifier(transport, ledger)
+    restarted.on_fill(_fill(event_id="ev-1"))  # replay across restart -> suppressed
+    restarted.on_fill(_fill(event_id="ev-2"))  # a genuinely new fill -> fires
+    assert len(transport.requests) == 2
+
+
+def test_cross_restart_suppression_is_counted_and_logged(caplog) -> None:
+    # 억제 흔적: a cross-restart suppression is a quiet drop (logger.info) + a status() counter,
+    # never a silent one.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ledger = f"{tmp}/notify_sent_once.sqlite3"
+        transport = RecordingTransport()
+        first = _ledger_notifier(transport, ledger)
+        first.on_fill(_fill(event_id="ev-dup"))
+        with caplog.at_level("INFO", logger="auto_trade.infra.notify"):
+            restarted = _ledger_notifier(transport, ledger)
+            restarted.on_fill(_fill(event_id="ev-dup"))
+        assert restarted.status().suppressed == 1
+        assert "already delivered by a prior process" in caplog.text
+
+
+def test_worker_death_always_fires_across_restart(tmp_path) -> None:
+    # A worker death is a per-process event, NOT a durable fact: it must fire in every process it
+    # occurs in. Suppressing it across restarts would be the silent-failure class this layer prevents.
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    first = _ledger_notifier(transport, ledger)
+    first.notify_worker_death("manage")
+    restarted = _ledger_notifier(transport, ledger)
+    restarted.notify_worker_death("manage")
+    assert len(transport.requests) == 2
+
+
+def test_rapid_restart_startup_rate_limited_but_later_window_alerts(tmp_path, monkeypatch) -> None:
+    # Repeated boots inside one rate-limit window collapse to a single startup alert (the overnight
+    # 5-restart storm); a boot in a later window announces normally.
+    import atexit as _atexit
+
+    from auto_trade.infra import notify as notify_mod
+
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    window = notify_mod._STARTUP_RATE_LIMIT_WINDOW_SECONDS
+
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(notify_mod.time, "time", lambda: clock["t"])
+    # Three boots inside the SAME window.
+    for _ in range(3):
+        notifier = _ledger_notifier(transport, ledger)
+        notifier.notify_startup(mode="shadow", at=_NOW)
+        _atexit.unregister(notifier._on_process_exit)
+    assert len(transport.requests) == 1, "rapid restarts share one startup alert"
+    # A boot one window later.
+    clock["t"] += window + 1.0
+    notifier = _ledger_notifier(transport, ledger)
+    notifier.notify_startup(mode="shadow", at=_NOW)
+    _atexit.unregister(notifier._on_process_exit)
+    assert len(transport.requests) == 2
+
+
+def test_ledger_read_fault_degrades_to_send(tmp_path, monkeypatch) -> None:
+    # fail-soft: if the ledger read raises, the layer SENDS (a duplicate is safer than a silent loss).
+    import sqlite3 as _sqlite3
+
+    from auto_trade.infra import notify as notify_mod
+
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    first = _ledger_notifier(transport, ledger)
+    first.on_fill(_fill(event_id="ev-1"))  # delivered + claimed
+
+    def _boom(*_a, **_k):
+        raise _sqlite3.OperationalError("db locked")
+
+    restarted = _ledger_notifier(transport, ledger)
+    # Force a read fault on the cross-restart suppression check.
+    monkeypatch.setattr(restarted._ledger, "_connect", _boom)
+    restarted.on_fill(_fill(event_id="ev-1"))
+    assert len(transport.requests) == 2, "a ledger read fault must not suppress the alert"
+
+
+def test_ledger_stores_no_credentials(tmp_path) -> None:
+    # 크레덴셜 비노출: the durable file holds only alert KEYS + a timestamp — never the token/chat id.
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    notifier = TelegramNotifier(
+        token="super-secret-token",
+        chat_id="secret-chat-id",
+        transport=transport,
+        background=False,
+        ledger_path=ledger,
+    )
+    notifier.on_fill(_fill(event_id="ev-secret"))
+    notifier.observe_kill_state(_snapshot(killed=True, reason="daily_loss", epoch=2))
+    raw = ledger.read_bytes()
+    assert b"super-secret-token" not in raw
+    assert b"secret-chat-id" not in raw
+
+
+def test_ledger_prune_bounds_growth(tmp_path, monkeypatch) -> None:
+    # Retention keeps the ledger from growing without bound: rows older than the retention window are
+    # pruned at each process boot. A key claimed 40 days ago (> 30d retention) is gone after reopen;
+    # a fresh one survives. Age-pruning is safe because a kill epoch / fill event_id is monotonic —
+    # a pruned old key can never recur, so pruning never makes an already-sent alert re-send.
+    from auto_trade.infra import notify as notify_mod
+    from auto_trade.infra.notify import _SentOnceLedger
+
+    path = tmp_path / "l.sqlite3"
+    ledger = _SentOnceLedger(path)  # default 30-day retention
+    monkeypatch.setattr(notify_mod.time, "time", lambda: 1_000_000.0)  # 40 days ago-ish
+    ledger.mark_claimed("kill:ancient")
+    monkeypatch.setattr(notify_mod.time, "time", lambda: 1_000_000.0 + 40 * 86400.0)
+    ledger.mark_claimed("kill:recent")
+    assert ledger.already_claimed("kill:ancient") is True  # both present before reopen
+    assert ledger.already_claimed("kill:recent") is True
+    # A fresh construction over the same file prunes on start (each process boot bounds it).
+    reopened = _SentOnceLedger(path)
+    assert reopened.already_claimed("kill:ancient") is False  # > 30d old -> pruned (bounded)
+    assert reopened.already_claimed("kill:recent") is True  # within window -> kept
+
+
+def test_background_ledger_marks_on_drain_and_dedups_across_restart(tmp_path) -> None:
+    # Locks the THREADED claim path: durable_key must survive the queue tuple and mark_claimed must
+    # fire from the drain worker AFTER a successful send, so a restart (fresh notifier, same file)
+    # then suppresses the re-observed kill.
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    transport = RecordingTransport()
+    first = _ledger_notifier(transport, ledger, background=True)
+    first.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    first.flush(timeout=2.0)
+    first.close()
+    assert len(transport.requests) == 1
+    restarted = _ledger_notifier(transport, ledger, background=True)
+    restarted.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    restarted.flush(timeout=2.0)
+    restarted.close()
+    assert len(transport.requests) == 1, "background path must mark on drain -> restart suppresses"
+    assert restarted.status().suppressed == 1
+
+
+def test_notifier_without_ledger_keeps_in_process_dedup_only(tmp_path) -> None:
+    # Backward compatibility: no ledger_path -> the historical in-process-only behaviour. A "restart"
+    # (fresh notifier, no shared durable state) re-sends, since there is nothing durable to consult.
+    transport = RecordingTransport()
+    first = _notifier(transport)  # no ledger_path
+    first.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    second = _notifier(transport)
+    second.observe_kill_state(_snapshot(killed=True, reason="reducer_unavailable", epoch=7))
+    assert len(transport.requests) == 2  # no durable memory -> each fresh process re-announces
