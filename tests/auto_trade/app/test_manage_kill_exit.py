@@ -37,7 +37,9 @@ NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 class _FakeAuthority:
     """A read-only stand-in for AuthorityVersionStore that returns a fixed durable snapshot."""
 
-    def __init__(self, *, kill_entries: bool, kill_reason: str) -> None:
+    def __init__(
+        self, *, kill_entries: bool, kill_reason: str, manual_reason: str = ""
+    ) -> None:
         self._snapshot = AuthorityVersionSnapshot(
             kill_entries=kill_entries,
             kill_epoch=1,
@@ -45,6 +47,7 @@ class _FakeAuthority:
             bracket_version="bracket-v1",
             health_version="health-v1",
             kill_reason=kill_reason,
+            manual_reason=manual_reason,
         )
         self.reads = 0
 
@@ -182,9 +185,19 @@ def test_forbidden_prefix_in_allowlist_warns(caplog) -> None:
 
 
 def test_default_flatten_allowlist_is_manual_only() -> None:
-    # 건의 2026-07-20: the class DEFAULT flattens ONLY on a ``manual:`` reason.
-    manual = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="manual:panic"))
+    # 건의 2026-07-20: the class DEFAULT flattens ONLY on a ``manual:`` reason. #1 axis split: a real
+    # manual kill lives on the ``manual_reason`` axis (kill_reason empty), and it still flattens.
+    manual = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="", manual_reason="manual:panic")
+    )
     assert manual.exit_required("BTCUSDT", NOW) is True
+    # A manual kill co-existing with a metric kill still flattens (both axes active).
+    manual_over_metric = AuthorityKillExitSource(
+        _FakeAuthority(
+            kill_entries=True, kill_reason="drawdown:limit", manual_reason="manual:panic"
+        )
+    )
+    assert manual_over_metric.exit_required("BTCUSDT", NOW) is True
     # drawdown is NOT in the default flatten allowlist -> dormant (역량 승인·발동 보류).
     drawdown = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"))
     assert drawdown.exit_required("BTCUSDT", NOW) is False
@@ -208,7 +221,13 @@ def test_default_observe_records_drawdown_but_stays_dormant() -> None:
 
 def test_manual_flatten_reason_is_not_observed() -> None:
     # A reason that ACTUALLY flattens is not a counterfactual -> observe_reason abstains (no double).
-    source = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="manual:panic"))
+    # #1 axis split: the manual kill sits on the manual axis; a co-active drawdown is NOT observed
+    # while the manual flatten is in force.
+    source = AuthorityKillExitSource(
+        _FakeAuthority(
+            kill_entries=True, kill_reason="drawdown:limit", manual_reason="manual:panic"
+        )
+    )
     assert source.exit_required("BTCUSDT", NOW) is True
     assert source.observe_reason("BTCUSDT", NOW) is None
 

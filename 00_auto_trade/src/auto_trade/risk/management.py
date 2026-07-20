@@ -222,9 +222,16 @@ def evaluate_management_intent(
         side=intent.side,
     )
     reservation_group_id = f"reserve-{intent.scenario_id}"
-    existing_leg_risk_cash = position.open_quantity * abs(
+    # Side-aware LOSS distance (never the raw magnitude): a breakeven-or-better stop (LONG stop >=
+    # entry / SHORT stop <= entry) has locked in profit, so the existing leg's downside risk is 0 —
+    # ``abs(entry - stop)`` would instead net a phantom (profit-sized) risk out of the R budget and
+    # under-size / wrongly deny the ADD. ``max(loss_distance, 0)`` floors a profit-side stop to 0.
+    existing_loss_distance = (
         position.entry_price - position.current_stop
+        if intent.side is Side.LONG
+        else position.current_stop - position.entry_price
     )
+    existing_leg_risk_cash = position.open_quantity * max(existing_loss_distance, 0.0)
     resolved = resolve_leg_sizing(
         geometry=geometry,
         symbol=intent.symbol,
@@ -366,8 +373,10 @@ def build_open_position_context(
     yet — but a real durable read, never a literal). Both ``consumed_leg_ids`` and
     ``unknown_order_count`` are REQUIRED (no fail-open default, grok S2-3): the caller must supply the
     durable reads explicitly so the "리터럴 0 금지" contract can never be silently satisfied by an
-    argument default. The frozen type validates the fields, so a degenerate position (a stop on the
-    wrong side of entry, a sub-1 leverage) raises here rather than deep in sizing.
+    argument default. The frozen type validates the fields, so a degenerate position (a non-positive
+    stop, a sub-1 leverage) raises here rather than deep in sizing. A profit-side (breakeven-or-better)
+    stop is NOT degenerate — it is a valid winner whose downside risk nets to 0 (see
+    ``evaluate_management_intent``'s ``max(loss_distance, 0)`` existing-leg-risk floor).
     """
     return OpenPositionContext(
         position_id=position_id,

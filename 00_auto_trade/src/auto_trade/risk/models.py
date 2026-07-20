@@ -209,11 +209,14 @@ class OpenPositionContext:
         if not math.isfinite(self.leverage) or self.leverage < 1:
             raise ValueError("leverage must be finite and at least 1")
         if self.current_stop is not None:
+            # A profit-side stop is VALID, not degenerate: a winner whose no-retreat trail advanced
+            # the stop to breakeven-or-better (LONG stop >= entry / SHORT stop <= entry) has locked
+            # in profit, so the existing leg carries ZERO downside risk (management.py nets it out as
+            # ``max(loss_distance, 0) == 0``). Rejecting it here would ValueError-crash the ADD
+            # evaluation of exactly the winners "winner 크게" / Turtle pyramiding targets. The only
+            # genuinely invalid stop is a non-positive / non-finite price (``_positive`` still guards
+            # it); the profit-side geometry is admitted and its risk contribution is floored at 0.
             _positive(self.current_stop, "current_stop")
-            if self.side is Side.LONG and self.current_stop >= self.entry_price:
-                raise ValueError("long current_stop must sit below entry")
-            if self.side is Side.SHORT and self.current_stop <= self.entry_price:
-                raise ValueError("short current_stop must sit above entry")
         legs = tuple(_text(value, "consumed_leg_id") for value in self.consumed_leg_ids)
         if len(set(legs)) != len(legs):
             raise ValueError("consumed_leg_ids must be unique")

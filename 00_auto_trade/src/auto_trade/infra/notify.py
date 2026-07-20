@@ -45,7 +45,7 @@ from urllib.request import Request, urlopen
 
 from auto_trade.execute.models import OrderAction, OrderKind
 from auto_trade.infra.effect_store import RecordedFill
-from auto_trade.infra.kill import AuthorityVersionSnapshot, MANUAL_KILL_REASON_PREFIX
+from auto_trade.infra.kill import AuthorityVersionSnapshot
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -261,7 +261,10 @@ class TelegramNotifier:
         try:
             if not self.configured:
                 return
-            key = f"{int(snapshot.kill_entries)}:{snapshot.kill_epoch}:{snapshot.kill_reason}"
+            key = (
+                f"{int(snapshot.kill_entries)}:{snapshot.kill_epoch}:"
+                f"{snapshot.kill_reason}:{snapshot.manual_reason}"
+            )
             previous = self._last_kill_key
             self._last_kill_key = key
             if previous is None or previous == key:
@@ -338,8 +341,13 @@ class TelegramNotifier:
 
     def _format_kill(self, snapshot: AuthorityVersionSnapshot) -> str:
         if snapshot.kill_entries:
-            reason = snapshot.kill_reason or "unknown"
-            manual = reason.startswith(MANUAL_KILL_REASON_PREFIX)
+            # #1 axis split: the manual and metric axes are independent. A manual kill shows the
+            # manual reason (both axes may be active at once — the manual reason takes the headline
+            # since it is the operator's explicit full-exit signal); otherwise the metric reason.
+            manual = bool(snapshot.manual_reason)
+            reason = (
+                snapshot.manual_reason if manual else (snapshot.kill_reason or "unknown")
+            )
             head = "🛑 <b>수동 킬 발동</b>" if manual else "⛔ <b>킬스위치 발동</b>"
             return (
                 f"{head}\n"

@@ -628,22 +628,95 @@ def test_build_open_position_context_maps_durable_scalars_and_feeds_the_gate():
     assert decision.allowed  # planned_add_leg_id "add-leg-2" is not the consumed "add-leg-9"
 
 
-def test_build_open_position_context_rejects_stop_on_wrong_side_of_entry():
-    # The frozen type validates: a LONG stop at/above entry (a degenerate/blended context) raises at
-    # assembly rather than deep in sizing.
-    with pytest.raises(ValueError):
-        build_open_position_context(
-            position_id="position-1",
-            position_version=7,
-            symbol="BTCUSDT",
-            side=Side.LONG,
-            open_quantity=2.0,
-            entry_price=100.0,
-            current_stop=110.0,
-            leverage=4.0,
-            consumed_leg_ids=(),
-            unknown_order_count=0,
-        )
+def test_build_open_position_context_accepts_a_breakeven_plus_stop():
+    # Reclassified (#9): a profit-side (breakeven-or-better) stop is VALID, not degenerate — a LONG
+    # winner whose no-retreat trail advanced the stop to/above entry has locked profit, so the ADD
+    # evaluation must NOT crash. (Old contract wrongly raised here.)
+    context = build_open_position_context(
+        position_id="position-1",
+        position_version=7,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        open_quantity=2.0,
+        entry_price=100.0,
+        current_stop=110.0,  # BE+ (above entry) — profit locked
+        leverage=4.0,
+        consumed_leg_ids=(),
+        unknown_order_count=0,
+    )
+    assert context.current_stop == pytest.approx(110.0)
+    short = build_open_position_context(
+        position_id="position-2",
+        position_version=7,
+        symbol="BTCUSDT",
+        side=Side.SHORT,
+        open_quantity=2.0,
+        entry_price=100.0,
+        current_stop=90.0,  # BE+ for a SHORT (below entry)
+        leverage=4.0,
+        consumed_leg_ids=(),
+        unknown_order_count=0,
+    )
+    assert short.current_stop == pytest.approx(90.0)
+
+
+def test_build_open_position_context_still_rejects_a_non_positive_stop():
+    # The genuinely-invalid stop (the "wrong" case after reclassification) is a non-positive /
+    # non-finite price — still guarded by ``_positive``.
+    for bad_stop in (0.0, -5.0):
+        with pytest.raises(ValueError):
+            build_open_position_context(
+                position_id="position-1",
+                position_version=7,
+                symbol="BTCUSDT",
+                side=Side.LONG,
+                open_quantity=2.0,
+                entry_price=100.0,
+                current_stop=bad_stop,
+                leverage=4.0,
+                consumed_leg_ids=(),
+                unknown_order_count=0,
+            )
+
+
+def test_add_on_breakeven_plus_winner_nets_zero_existing_leg_risk():
+    # #9 core: a pyramid ADD above a breakeven-locked stop (LONG entry 100, stop 101 = BE+, add band
+    # 102-104 above the stop so band-cross passes). existing_loss_distance = 100 - 101 < 0 => the
+    # existing leg contributes ZERO risk (max(., 0)), so the FULL per-trade R (10_000*0.01 = 100) is
+    # available to the add — vs the 60 the default (loss-stop) case leaves after netting 40.
+    # Realistic BE+ winner: the mark has run past the BE+ stop (LONG mark 110 > stop 101 > entry 100),
+    # so the stop stays a valid loss-from-mark stop (portfolio_reducer does NOT clamp it to None).
+    long_decision = _evaluate(
+        intent=_intent(add_band=(102.0, 104.0)),
+        position=_position(entry_price=100.0, current_stop=101.0),
+        portfolio=_portfolio(
+            positions=(
+                _position_risk(entry_price=100.0, mark_price=110.0, stop_price=101.0),
+            )
+        ),
+    )
+    assert long_decision.allowed
+    assert long_decision.approval.quantity > 0
+    assert long_decision.approval.risk_cash == pytest.approx(100.0)  # full R, existing risk floored to 0
+    # SHORT mirror: entry 100, stop 99 (BE+ = below entry), add band 96-98 below the stop; mark 90 has
+    # run past the stop (stop 99 > mark 90) so it stays a valid loss-from-mark short stop.
+    short_decision = _evaluate(
+        intent=_intent(
+            side=Side.SHORT, cell_key=_cell_key(side=Side.SHORT), add_band=(96.0, 98.0)
+        ),
+        position=_position(side=Side.SHORT, entry_price=100.0, current_stop=99.0),
+        edge=_edge(side=Side.SHORT),
+        portfolio=_portfolio(
+            positions=(
+                _position_risk(
+                    side=Side.SHORT, entry_price=100.0, mark_price=90.0, stop_price=99.0
+                ),
+            )
+        ),
+    )
+    assert short_decision.allowed
+    assert short_decision.approval.quantity > 0
+    assert short_decision.approval.risk_cash == pytest.approx(100.0)
 
 
 def test_real_build_add_intent_digest_is_accepted_by_the_evaluator():

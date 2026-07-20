@@ -84,7 +84,7 @@ def _kill_manual(data_dir: str, reason: Optional[str]) -> None:
     logger.warning(
         "MANUAL KILL TRIPPED reason=%s kill_epoch=%d — every open position flattens on the next "
         "manage tick; entries stay blocked until 'kill-clear'.",
-        snapshot.kill_reason,
+        snapshot.manual_reason,
         snapshot.kill_epoch,
     )
 

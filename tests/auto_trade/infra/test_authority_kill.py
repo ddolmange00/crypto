@@ -627,24 +627,47 @@ def test_invalid_facts_fail_closed(tmp_path, changes) -> None:
 
 
 def test_trip_manual_namespaces_the_reason_and_kills(tmp_path) -> None:
+    # #1 axis split: the manual reason lands on its OWN axis (``manual_reason``); the metric axis
+    # (``kill_reason``) stays empty when no metric kill is active. ``kill_entries`` is the OR.
     store = _ready_store(tmp_path / "runtime.sqlite3")
     before = store.read().kill_epoch
     state = trip_manual(store, "operator drill")
     assert state.kill_entries is True
-    assert state.kill_reason == f"{MANUAL_KILL_REASON_PREFIX}operator drill"
-    assert state.kill_epoch == before + 1  # unconditional trip advances the monotonic epoch
+    assert state.manual_reason == f"{MANUAL_KILL_REASON_PREFIX}operator drill"
+    assert state.kill_reason == ""  # metric axis untouched
+    assert state.kill_epoch == before + 1  # a manual trip advances the monotonic epoch
 
 
-def test_trip_manual_overrides_an_active_metric_kill(tmp_path) -> None:
-    # A manual trip must OVERRIDE any active kill (unconditional trip, NOT trip_if_clear) so the exit
-    # axis sees the ``manual:`` reason and flattens — a conditional trip would leave the dormant
-    # metric reason in the slot and never flatten.
+def test_trip_manual_coexists_with_an_active_metric_kill(tmp_path) -> None:
+    # #1 axis split (removes the one-tick re-entry window): a manual trip NO LONGER overwrites an
+    # active metric kill — both axes coexist. The manual axis carries the flatten signal for the exit
+    # lane; the metric axis keeps blocking entries in its own right.
     store = _ready_store(tmp_path / "runtime.sqlite3")
     store.trip("drawdown:limit")
     epoch_after_metric = store.read().kill_epoch
     state = trip_manual(store, "override")
-    assert state.kill_reason == f"{MANUAL_KILL_REASON_PREFIX}override"
+    assert state.manual_reason == f"{MANUAL_KILL_REASON_PREFIX}override"
+    assert state.kill_reason == "drawdown:limit"  # metric reason PRESERVED (not overwritten)
+    assert state.kill_entries is True
     assert state.kill_epoch == epoch_after_metric + 1
+
+
+def test_manual_clear_does_not_reopen_a_still_active_metric_kill(tmp_path) -> None:
+    # THE window-closure guarantee (#1): with a metric kill active, a manual trip then a manual clear
+    # must leave the metric kill in force (kill_entries stays True) — entries never re-enable for a
+    # one-tick window while the metric condition is still breaching. Only clearing the metric axis
+    # itself (its condition resolved) re-opens entries.
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    store.trip("drawdown:limit")
+    trip_manual(store, "operator drill")
+    assert clear_manual(store) is True  # released the manual axis...
+    after_manual_clear = store.read()
+    assert after_manual_clear.kill_entries is True  # ...but the metric kill still blocks entries
+    assert after_manual_clear.kill_reason == "drawdown:limit"
+    assert after_manual_clear.manual_reason == ""
+    # Only clearing the metric axis (condition resolved) re-opens entries.
+    assert store.clear_if_reason("drawdown:") is True
+    assert store.read().kill_entries is False
 
 
 def test_trip_manual_rejects_an_empty_note(tmp_path) -> None:
@@ -661,7 +684,8 @@ def test_clear_manual_releases_only_a_manual_kill(tmp_path) -> None:
 
 
 def test_clear_manual_is_a_no_op_for_a_non_manual_reason(tmp_path) -> None:
-    # A concurrent metric/system kill is NEVER cleared by the manual channel (reason-scoped).
+    # A concurrent metric/system kill is NEVER cleared by the manual channel (it touches only the
+    # manual axis); with no manual kill active, clear_manual is a no-op.
     store = _ready_store(tmp_path / "runtime.sqlite3")
     store.trip("drawdown:limit")
     assert clear_manual(store) is False

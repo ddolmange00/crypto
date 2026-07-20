@@ -3,19 +3,14 @@ from __future__ import annotations
 import pytest
 
 from auto_trade.infra.config import CORE_SYMBOLS, RuntimeConfig, RuntimeMode
-from auto_trade.infra.endpoints import (
-    BINANCE_VIRTUAL_EFFECT_BASE_URL,
-    EffectEndpoint,
-    PublicMarketDataEndpoint,
-)
+from auto_trade.infra.endpoints import PublicMarketDataEndpoint
 
 
-def test_runtime_schema_has_only_non_live_modes_and_exact_core_universe() -> None:
-    assert tuple(mode.value for mode in RuntimeMode) == (
-        "shadow",
-        "paper_replay",
-        "binance_virtual",
-    )
+def test_runtime_schema_has_only_the_shadow_mode_and_exact_core_universe() -> None:
+    # SHADOW is the ONLY runtime mode — the paper_replay / binance_virtual scaffold was removed
+    # with the demo-fapi effect endpoint (구조확정 4). The config can no longer name a non-shadow
+    # execution venue.
+    assert tuple(mode.value for mode in RuntimeMode) == ("shadow",)
     assert CORE_SYMBOLS == (
         "BTCUSDT",
         "ETHUSDT",
@@ -94,34 +89,11 @@ def test_public_market_data_endpoint_is_credential_free_and_read_only() -> None:
     assert not hasattr(endpoint, "submit")
 
 
-def test_shadow_mode_cannot_have_an_effect_endpoint() -> None:
-    with pytest.raises(ValueError, match="must not configure an effect endpoint"):
-        RuntimeConfig(
-            mode=RuntimeMode.SHADOW,
-            effect_endpoint=EffectEndpoint.binance_virtual(),
-        )
-
-
-def test_binance_virtual_accepts_only_the_exact_effect_allowlist() -> None:
-    endpoint = EffectEndpoint.binance_virtual()
-    config = RuntimeConfig(
-        mode=RuntimeMode.BINANCE_VIRTUAL,
-        effect_endpoint=endpoint,
-    )
-
-    assert endpoint.base_url == BINANCE_VIRTUAL_EFFECT_BASE_URL
-    assert config.effect_endpoint is endpoint
-
-    for url in (
-        "https://fapi.binance.com",
-        "https://api.binance.com",
-        "https://example.test",
-        f"{BINANCE_VIRTUAL_EFFECT_BASE_URL}.evil.example",
-    ):
-        with pytest.raises(RuntimeError, match="refusing non-virtual effect endpoint"):
-            EffectEndpoint(base_url=url)
-
-
-def test_binance_virtual_requires_an_effect_endpoint() -> None:
-    with pytest.raises(ValueError, match="requires the virtual effect endpoint"):
-        RuntimeConfig(mode=RuntimeMode.BINANCE_VIRTUAL)
+def test_runtime_config_has_no_effect_endpoint_field() -> None:
+    # The order-submitting effect endpoint (demo-fapi scaffold) was removed entirely: a
+    # "실거래 영구 차단" system holds no dormant order path, even an inert one. The config
+    # exposes no such field and rejects it as an unexpected kwarg.
+    config = RuntimeConfig(mode=RuntimeMode.SHADOW)
+    assert not hasattr(config, "effect_endpoint")
+    with pytest.raises(TypeError):
+        RuntimeConfig(mode=RuntimeMode.SHADOW, effect_endpoint=object())  # type: ignore[call-arg]

@@ -301,6 +301,73 @@ def test_fully_orphaned_position_without_scenario_stays_degraded(tmp_path) -> No
     assert report.protection_debt_quantity > 0
 
 
+def _cancel_only_stop_leg(assembled) -> "object":
+    """Cancel ONLY the STOP leg(s), leaving the TP leg active -> a STOP-missing (TP-only) position.
+
+    The position stays VISIBLE to ``read_open_protective_positions`` (it still carries a protective TP
+    leg), so it is NOT a fully-orphaned position the orphan lane catches; but ``_stop_price`` is None,
+    so a plain ``_boot_rearm`` could only early-return. It must be reconstructed from the scenario
+    invalidation coordinate through the SAME reconstruction lane.
+    """
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _ADD_NOW, timedelta(seconds=60)
+    )
+    for leg in position.protective_legs:
+        if leg.order_kind is not OrderKind.STOP_MARKET:
+            continue  # preserve the TP leg
+        projection = leg.projection
+        assembled.effect_store.record_execution_batch(
+            (
+                ExecutionEvent(
+                    event_id=f"cancel-stop-only|{leg.client_order_id}",
+                    client_order_id=leg.client_order_id,
+                    exchange_order_id=projection.exchange_order_id,
+                    status=ExecutionStatus.CANCELED,
+                    cumulative_filled_quantity=projection.cumulative_filled_quantity,
+                    average_fill_price=None,
+                    source_sequence=projection.last_source_sequence + 1,
+                    observed_at=_ADD_NOW,
+                ),
+            ),
+            lease,
+        )
+    return position
+
+
+def test_stop_missing_tp_only_position_rearms_from_scenario_invalidation(tmp_path) -> None:
+    # #13-adjacent (§3-K generalization of the orphan fix): a TP-only position (STOP canceled, TP leg
+    # still live) is VISIBLE to the protective reader (NOT caught by the fully-orphaned lane), yet has
+    # no recorded stop to restore. The boot must reconstruct its STOP from the scenario invalidation
+    # coordinate (fixture: 62000) via the SAME lane, reaching RUNNING instead of stalling DEGRADED.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    position = _cancel_only_stop_leg(assembled)
+    # Precondition: STOP-missing but NOT an orphan (the TP leg keeps it in the protective reader).
+    protective = assembled.effect_store.read_open_protective_positions()
+    assert len(protective) == 1
+    assert pipeline._stop_price(protective[0]) is None
+    assert assembled.effect_store.read_open_positions_without_protection() == ()
+    stored = assembled.scenario_store.active_scenarios(
+        _BOOT_NOW, include_scenario_ids=frozenset({position.scenario_id})
+    )
+    expected_stop = stored[0].candidate.invalidation.boundary
+
+    report = pipeline.reconcile_boot_protection(_BOOT_NOW)
+
+    assert report.ready_for_new_entries is True  # reconstructed + re-armed -> RUNNING
+    assert report.state_parity is True
+    assert report.protection_debt_quantity == pytest.approx(0.0)
+    rearmed = assembled.effect_store.read_open_protective_positions()
+    assert len(rearmed) == 1
+    stops = [
+        leg.stop_price
+        for leg in rearmed[0].protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET and leg.stop_price is not None
+    ]
+    assert stops and all(sp == pytest.approx(expected_stop) for sp in stops)
+
+
 # ── ④ UNKNOWN-order terminalization ──
 
 

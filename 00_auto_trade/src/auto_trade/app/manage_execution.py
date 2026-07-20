@@ -412,10 +412,25 @@ class AuthorityKillExitSource:
         )
 
     def _flatten_active(self, reason: str) -> bool:
-        """True when ``reason`` would demand a real flatten (allowlist match, forbidden-vetoed off)."""
+        """True when ``reason`` would demand a real flatten (allowlist match, forbidden-vetoed off).
+
+        An empty reason (an inactive axis) never matches (a non-empty veto/allowlist prefix cannot be
+        a prefix of ""), so an idle axis contributes nothing.
+        """
         if any(reason.startswith(veto) for veto in _FORBIDDEN_EXIT_KILL_PREFIXES):
             return False  # code-hard veto — freq-kill / system-degradation is NEVER flattened
         return any(reason.startswith(prefix) for prefix in self._allowlist)
+
+    def _any_flatten(self, snapshot: AuthorityVersionSnapshot) -> bool:
+        """Flatten if EITHER kill axis carries a reason in the flatten allowlist (#1 axis split).
+
+        The manual axis (``manual_reason``) is the default flatten channel (``{"manual:"}``); the
+        metric axis (``kill_reason``) is checked too so an operator-configured metric flatten prefix
+        still works, always subject to the forbidden veto inside ``_flatten_active``.
+        """
+        return self._flatten_active(snapshot.manual_reason) or self._flatten_active(
+            snapshot.kill_reason
+        )
 
     def exit_required(self, symbol: str, now: datetime) -> bool:
         if not self._allowlist:
@@ -423,7 +438,7 @@ class AuthorityKillExitSource:
         snapshot = self._authority.read()
         if not snapshot.kill_entries:
             return False  # no active kill -> no exit demand
-        return self._flatten_active(snapshot.kill_reason)
+        return self._any_flatten(snapshot)
 
     def observe_reason(self, symbol: str, now: datetime) -> Optional[KillExitObservation]:
         """The dormant would-flatten counterfactual for the active kill, or ``None`` (no observation).
@@ -439,9 +454,10 @@ class AuthorityKillExitSource:
         snapshot = self._authority.read()
         if not snapshot.kill_entries:
             return None  # no active kill -> nothing to observe
+        if self._any_flatten(snapshot):
+            return None  # a real flatten (either axis) — the exit lane records it, not a counterfactual
+        # Observe the METRIC axis (drawdown: by default); the manual axis is the flatten channel.
         reason = snapshot.kill_reason
-        if self._flatten_active(reason):
-            return None  # it really flattens — the exit lane records it, not a counterfactual
         if any(reason.startswith(prefix) for prefix in self._observe):
             return KillExitObservation(reason=reason, kill_epoch=snapshot.kill_epoch)
         return None
@@ -1051,8 +1067,18 @@ class ManageExecutionPipeline:
                 plan.decision.situation is Situation.TP1_REACHED
                 or Situation.TP1_REACHED in plan.decision.suppressed_situations
             )
+            approval = directive.approval
+            tp1_floor: Optional[float] = None
+            if tp1_partial:
+                # #6 TP1 durable target: pin the runner floor on the FIRST TP1 fire and cap every
+                # retry to the REMAINING quantity (target - already-reduced), so a partial fill that
+                # re-fires next tick can never over-close past the original target (winner-runner).
+                approval, tp1_floor, exhausted = self._cap_tp1_reduce(position, approval)
+                if exhausted:
+                    return _HOLD  # target already met (defensive; tp1_consumed normally suppresses)
             result = self._market_reduce(
-                plan, directive.approval, position, mark, lease, now, tp1_partial=tp1_partial
+                plan, approval, position, mark, lease, now,
+                tp1_partial=tp1_partial, tp1_floor=tp1_floor,
             )
             if result == "denied":
                 return _HOLD
@@ -1540,6 +1566,33 @@ class ManageExecutionPipeline:
 
     # -- reduce (F2 durable-state-first) -------------------------------------
 
+    def _cap_tp1_reduce(
+        self, position: OpenProtectedPosition, approval: ManagementApproval
+    ) -> tuple[ManagementApproval, Optional[float], bool]:
+        """Bound a TP1 reduce to the episode's REMAINING quantity (#6 durable target).
+
+        Returns ``(approval, floor_to_persist, exhausted)``. The runner FLOOR — the open quantity the
+        TP1 episode must retain — is pinned on the FIRST TP1 fire (``open_at_first_fire - target``,
+        where the target is the directive's quantity = ``exit_fraction * open``) and stored durably
+        first-write-wins. Every retry then caps the reduce to ``open_now - floor`` = ``target -
+        already_reduced``, so a partial fill that re-fires next tick can never over-close past the
+        original target (winner-runner). ``floor_to_persist`` is non-None only on the first fire (the
+        caller writes it atomically with the fill); ``exhausted`` True means the target is already met
+        (nothing left to reduce — defensive, since the banked ``tp1_consumed`` normally suppresses
+        the re-fire before this).
+        """
+        floor = position.tp1_residual_floor
+        floor_to_persist: Optional[float] = None
+        if floor is None:
+            floor = max(0.0, position.open_quantity - approval.quantity)
+            floor_to_persist = floor
+        allowed = position.open_quantity - floor
+        if allowed <= _QTY_TOLERANCE:
+            return approval, None, True
+        if approval.quantity > allowed:
+            approval = replace(approval, quantity=allowed)
+        return approval, floor_to_persist, False
+
     def _market_reduce(
         self,
         plan: ManageTickPlan,
@@ -1550,6 +1603,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         tp1_partial: bool = False,
+        tp1_floor: Optional[float] = None,
     ) -> str:
         """Prepare + claim + fill a market REDUCE. Returns ``"full"`` / ``"partial"`` / ``"denied"``.
 
@@ -1600,6 +1654,7 @@ class ManageExecutionPipeline:
                 lease,
                 now,
                 tp1_partial=tp1_partial,
+                tp1_floor=tp1_floor,
             )
             projection = self._effect_store.read_projection(reduce_coid)
         if projection.status is ExecutionStatus.FILLED:
@@ -1618,6 +1673,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         tp1_partial: bool = False,
+        tp1_floor: Optional[float] = None,
     ) -> None:
         close_side = Side.SHORT if position.position_side is Side.LONG else Side.LONG
         depth = self._book_source.depth(position.symbol, self._depth_limit)
@@ -1640,12 +1696,21 @@ class ManageExecutionPipeline:
         complete = fill.unfilled_quantity <= 1e-9
         status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
         # Bank the tp1_consumed marker IN the reduce fill's transaction (atomic) only on a full
-        # fill — a thin partial (F3) does not suppress TP1 so the remainder can retry.
-        markers = (
-            (PositionMarker(self._position_id(position), "tp1_consumed", now),)
-            if tp1_partial and complete
-            else ()
-        )
+        # fill — a thin partial (F3) does not suppress TP1 so the remainder can retry. #6: on the
+        # FIRST TP1 PARTIAL, instead pin the durable runner floor (first-write-wins) so the retry is
+        # capped to the remaining target; a completing fill needs no floor (tp1_consumed suppresses).
+        markers: tuple[PositionMarker, ...] = ()
+        if tp1_partial and complete:
+            markers = (PositionMarker(self._position_id(position), "tp1_consumed", now),)
+        elif tp1_partial and tp1_floor is not None:
+            markers = (
+                PositionMarker(
+                    self._position_id(position),
+                    "tp1_residual_floor",
+                    now,
+                    value=tp1_floor,
+                ),
+            )
         self._effect_store.record_execution_batch(
             (
                 ExecutionEvent(
@@ -2033,15 +2098,22 @@ class ManageExecutionPipeline:
         # Step 2 — per-position protection re-arm for any position not already complete.
         positions = self._effect_store.read_open_protective_positions()
         incomplete = [p for p in positions if not self._protection_complete(p)]
-        # Step 2b — fully-orphaned open positions (NO active protective leg at all) are INVISIBLE to
-        # ``read_open_protective_positions`` (its INNER JOIN on protective legs drops them), so the
-        # re-arm above could never reach them and the runtime stuck DEGRADED (protective-only) forever
-        # even though the entry-lane protection-debt healing needs a RUNNING phase it can never reach.
-        # Reconstruct each orphan's stop from the scenario invalidation coordinate (the DESIGNED SL,
-        # never a fabricated level) and re-arm; an orphan whose scenario coordinate is unavailable
-        # stays unprotected (its full debt keeps boot not-ready = DEGRADED, fail-closed — no arbitrary
-        # stop날조).
+        # Step 2b — positions whose STOP must be RECONSTRUCTED from the scenario invalidation
+        # coordinate (the DESIGNED SL, never a fabricated level) rather than restored from a recorded
+        # stop. Two shapes need this, and both would otherwise strand the runtime DEGRADED forever:
+        #   * fully-orphaned positions (NO active protective leg at all) — INVISIBLE to
+        #     ``read_open_protective_positions`` (its INNER JOIN on protective legs drops them), so the
+        #     re-arm loop above could never reach them.
+        #   * STOP-missing positions (a live TP leg but NO STOP) — VISIBLE to that reader (they carry a
+        #     protective leg), yet ``_boot_rearm`` can only early-return for them (``_stop_price`` is
+        #     None, so there is no recorded stop to restore). Generalized from the orphan fix (#13, §3-K:
+        #     the class is "an open position with NO stop must be re-armed from the scenario, whether it
+        #     is fully-orphaned or only STOP-missing") — the SAME reconstruction lane, no dualization.
+        # A position whose scenario coordinate is unavailable stays unprotected (its full debt keeps
+        # boot not-ready = DEGRADED, fail-closed — no arbitrary stop 날조).
         orphans = self._effect_store.read_open_positions_without_protection()
+        stop_missing = [p for p in incomplete if self._stop_price(p) is None]
+        reconstruct = list(orphans) + stop_missing
         if incomplete or orphans:
             # Acquire the effect-outbox fencing lease ONLY when a re-arm is actually needed (the same
             # aggregate/owner the manage tick uses; the first worker tick re-acquires, bumping the
@@ -2050,6 +2122,8 @@ class ManageExecutionPipeline:
                 _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
             )
             for position in incomplete:
+                # A STOP-missing position early-returns here (no recorded stop) and is re-armed from
+                # the scenario below; a position WITH a recorded stop is restored here.
                 try:
                     self._boot_rearm(position, lease, now)
                 except Exception:  # per-position isolation (mirrors run_once): a re-arm store fault
@@ -2062,13 +2136,13 @@ class ManageExecutionPipeline:
                         self._position_id(position),
                         exc_info=True,
                     )
-            if orphans:
-                orphan_stops = self._boot_orphan_stop_sources(orphans, now)
-                for position in orphans:
-                    stop_price = orphan_stops.get(position.scenario_id)
+            if reconstruct:
+                reconstruct_stops = self._boot_orphan_stop_sources(reconstruct, now)
+                for position in reconstruct:
+                    stop_price = reconstruct_stops.get(position.scenario_id)
                     if stop_price is None:
                         logger.warning(
-                            "boot orphan re-arm skipped position=%s "
+                            "boot stop reconstruction skipped position=%s "
                             "reason=no_scenario_invalidation_coordinate; leaving unprotected "
                             "(fail-closed)",
                             self._position_id(position),
@@ -2078,7 +2152,7 @@ class ManageExecutionPipeline:
                         self._boot_arm_stop(position, stop_price, lease, now)
                     except Exception:  # per-position isolation (mirrors above)
                         logger.warning(
-                            "boot orphan re-arm failed for position=%s; leaving unprotected "
+                            "boot stop reconstruction failed for position=%s; leaving unprotected "
                             "(fail-closed)",
                             self._position_id(position),
                             exc_info=True,
@@ -2140,7 +2214,10 @@ class ManageExecutionPipeline:
         """
         stop_price = self._stop_price(position)
         if stop_price is None:
-            return  # no recorded stop to restore (fully orphaned) — the orphan lane re-arms it instead
+            # No recorded stop to restore (fully orphaned OR a TP-only STOP-missing position) — the
+            # scenario-reconstruction lane in ``reconcile_boot_protection`` re-arms it from the
+            # designed invalidation coordinate instead.
+            return
         self._boot_arm_stop(position, stop_price, lease, now)
 
     def _boot_arm_stop(

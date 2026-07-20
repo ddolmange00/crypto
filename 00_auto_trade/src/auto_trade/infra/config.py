@@ -8,9 +8,7 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Optional, Tuple
-
-from auto_trade.infra.endpoints import EffectEndpoint
+from typing import Mapping, Tuple
 
 
 CORE_SYMBOLS: Tuple[str, ...] = (
@@ -24,9 +22,11 @@ CORE_SYMBOLS: Tuple[str, ...] = (
 
 
 class RuntimeMode(str, Enum):
+    # SHADOW is the ONLY runtime mode: paper-shadow @ mainnet public data (실거래 영구 차단).
+    # The former PAPER_REPLAY / BINANCE_VIRTUAL enum members were removed with the demo-fapi
+    # effect scaffold (구조확정 4, binance_virtual 은퇴) so the config can no longer express a
+    # non-shadow execution venue at all.
     SHADOW = "shadow"
-    PAPER_REPLAY = "paper_replay"
-    BINANCE_VIRTUAL = "binance_virtual"
 
 
 # O5 market-condition dials register here as typed numeric dials. The plan (§6.1)
@@ -151,7 +151,6 @@ class RuntimeConfig:
     symbols: Tuple[str, ...] = CORE_SYMBOLS
     strategy_ids: Tuple[str, ...] = ()
     numeric_tuning: Mapping[str, float] = field(default_factory=dict)
-    effect_endpoint: Optional[EffectEndpoint] = None
     version: int = 1
 
     def __post_init__(self) -> None:
@@ -189,12 +188,6 @@ class RuntimeConfig:
                 raise ValueError(f"numeric tuning value outside registered bounds: {raw_key}")
             tuning[key] = value
 
-        if self.mode is RuntimeMode.BINANCE_VIRTUAL:
-            if self.effect_endpoint is None:
-                raise ValueError("binance_virtual requires the virtual effect endpoint")
-        elif self.effect_endpoint is not None:
-            raise ValueError(f"{self.mode.value} must not configure an effect endpoint")
-
         object.__setattr__(self, "symbols", symbols)
         object.__setattr__(self, "strategy_ids", strategies)
         object.__setattr__(self, "numeric_tuning", MappingProxyType(tuning))
@@ -206,9 +199,6 @@ class RuntimeConfig:
             "symbols": self.symbols,
             "strategy_ids": self.strategy_ids,
             "numeric_tuning": dict(self.numeric_tuning),
-            "effect_endpoint": (
-                self.effect_endpoint.base_url if self.effect_endpoint is not None else None
-            ),
             "version": self.version,
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))

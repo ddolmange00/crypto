@@ -705,6 +705,73 @@ def test_repeated_tp1_partial_reduces_exactly_once(tmp_path) -> None:
     assert len(_reduce_fills(assembled)) == 1  # still exactly one banked partial
 
 
+class _FractionalDepth:
+    """Wraps a depth source and caps the closing side to a FIXED absolute quantity, so a TP1 reduce
+    fills a LARGE chunk of the target but NOT all of it — the near-complete partial (codex 0.49/0.5
+    shape) that re-fires and, without the #6 cap, would over-close past the target."""
+
+    def __init__(self, inner, bid_quantity: float):
+        self._inner = inner
+        self._bid_quantity = bid_quantity
+
+    def depth(self, symbol, limit):
+        book = self._inner.depth(symbol, limit)
+        capped = (replace(book.bids[0], quantity=self._bid_quantity),)
+        return replace(book, bids=capped)
+
+
+def test_tp1_partial_refire_never_over_closes_past_the_target(tmp_path) -> None:
+    # #6: a TP1 partial that re-fires each tick must NOT accumulate past the original target. The
+    # durable runner floor (open_at_first_fire - target), pinned on the first partial, caps every
+    # retry to the remaining quantity, so the position never closes below the floor (winner-runner).
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_open_protective_positions()[0].open_quantity
+    # A per-tick fill of 0.2*open — below the TP1 target (fraction >= 0.3) so tick 1 is a genuine
+    # partial, big enough that a few re-fires would over-close WITHOUT the cap.
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_FractionalDepth(assembled.source, 0.2 * open_before),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+    )
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+
+    first = pipeline.run_once(_WATERMARK)
+    assert first.position_errors == ()
+    assert first.partial == 1  # a near-complete partial (thin cap), NOT a full reduce
+
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    floor = position.tp1_residual_floor
+    assert floor is not None  # the runner floor was pinned durably on the first TP1 partial
+    assert 0.0 < floor < open_before
+    target = open_before - floor  # the episode's fixed target quantity
+
+    # Re-fire the TP1 partial repeatedly; the position must never close below the floor.
+    for i in range(1, 8):
+        assembled.snapshot_registry.publish(
+            _mark_snapshot(intent.symbol, 67000.0, captured_at=_WATERMARK + timedelta(seconds=5 * i))
+        )
+        report = pipeline.run_once(_WATERMARK + timedelta(seconds=5 * i))
+        assert report.position_errors == ()
+        current = assembled.effect_store.read_open_protective_positions()[0]
+        assert current.open_quantity >= floor - 1e-9  # never over-closes past the target
+
+    final = assembled.effect_store.read_open_protective_positions()[0]
+    # The runner floor is retained EXACTLY (cumulative reduction == target, never more), and TP1 is
+    # banked so it no longer re-fires.
+    assert final.open_quantity == pytest.approx(floor, abs=1e-9)
+    assert final.tp1_consumed is True
+    total_reduced = sum(f.quantity for f in _reduce_fills(assembled))
+    assert total_reduced == pytest.approx(target, abs=1e-9)
+
+
 def test_time_budget_exhausted_flattens_the_position(tmp_path, monkeypatch, caplog) -> None:
     # 42i-b time budget wiring: entry_fill_instant + max_holding_seconds is the deadline. A benign
     # mark (above invalidation, below TP, above the liq guard, fully protected) fires no other hard

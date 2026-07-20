@@ -227,26 +227,34 @@ class ProtectiveLegFacts:
 
 
 # Fixed kind -> position-row column table for durable position markers (42i-a). A generic marker
-# keeps the execution recorder free of any single consumer's concept: the only current kind is the
-# TP1-banked marker, but the mechanism is not TP1-specific.
-_POSITION_MARKER_COLUMNS = {"tp1_consumed": "tp1_consumed_at"}
+# keeps the execution recorder free of any single consumer's concept. Two kinds today: the TP1-banked
+# timestamp marker (``tp1_consumed``) and the TP1 durable runner-floor numeric marker
+# (``tp1_residual_floor``, #6). The mechanism is not TP1-specific.
+_POSITION_MARKER_COLUMNS = {
+    "tp1_consumed": "tp1_consumed_at",
+    "tp1_residual_floor": "tp1_residual_floor",
+}
+# Kinds that store a NUMERIC value (via ``PositionMarker.value``) instead of the ``at`` timestamp.
+_NUMERIC_MARKER_KINDS = frozenset({"tp1_residual_floor"})
 
 
 @dataclass(frozen=True)
 class PositionMarker:
     """A durable position-state marker committed in the SAME transaction as its causing fill (42i-a).
 
-    ``kind`` selects the target column via :data:`_POSITION_MARKER_COLUMNS` (currently only
-    ``tp1_consumed``); the store stamps it with COALESCE so a re-run keeps the first timestamp.
-    Committing the marker WITH its fill (a ``record_execution_batch`` keyword, not a separate
-    commit) closes the crash window where a fill lands but its marker does not — a re-partial the
-    frame suppression would otherwise miss. The recorder never learns the marker's meaning (kept
-    generic), so no single consumer's concept couples every entry/exit fill.
+    ``kind`` selects the target column via :data:`_POSITION_MARKER_COLUMNS`; the store stamps it with
+    COALESCE so a re-run keeps the FIRST value written (first-write-wins). A timestamp kind
+    (``tp1_consumed``) stores ``at``; a NUMERIC kind (``tp1_residual_floor``, in
+    :data:`_NUMERIC_MARKER_KINDS`) stores ``value`` (``at`` is still carried for the crash-window doc
+    but ignored for the column). Committing the marker WITH its fill (a ``record_execution_batch``
+    keyword, not a separate commit) closes the crash window where a fill lands but its marker does
+    not. The recorder never learns the marker's meaning (kept generic).
     """
 
     position_id: str
     kind: str
     at: datetime
+    value: Optional[float] = None
 
     def __post_init__(self) -> None:
         position_id = self.position_id.strip()
@@ -256,6 +264,18 @@ class PositionMarker:
             raise ValueError(f"unknown position marker kind: {self.kind}")
         if self.at.tzinfo is None or self.at.utcoffset() is None:
             raise ValueError("position marker at must be timezone-aware")
+        if self.kind in _NUMERIC_MARKER_KINDS:
+            if isinstance(self.value, bool) or not isinstance(self.value, (int, float)):
+                raise ValueError(
+                    f"numeric position marker {self.kind} requires a numeric value"
+                )
+            if not math.isfinite(self.value) or self.value < 0:
+                raise ValueError(
+                    f"numeric position marker {self.kind} must be finite and non-negative"
+                )
+            object.__setattr__(self, "value", float(self.value))
+        elif self.value is not None:
+            raise ValueError(f"position marker {self.kind} does not accept a value")
         object.__setattr__(self, "position_id", position_id)
 
 
@@ -317,6 +337,11 @@ class OpenProtectedPosition:
     # hand-built fixture silently read as fully unprotected (a fake PROTECTION_DEBT).
     protected_quantity: float
     birth_regime: str | None = None
+    # #6 TP1 durable runner-floor: the open quantity a TP1 partial episode must RETAIN (open at the
+    # first TP1 fire minus the target). ``None`` until the first TP1 partial pins it; the manage tick
+    # then caps every TP1 retry so cumulative reduction can never push open below this floor (no
+    # over-close past the target). Read-only durable scalar; no write path added here.
+    tp1_residual_floor: float | None = None
 
 
 def current_open_protection_debt_quantity(
@@ -590,7 +615,8 @@ class SqliteEffectStore:
                     average_entry_price REAL NOT NULL,
                     position_version INTEGER NOT NULL DEFAULT 0,
                     peak_favorable_price REAL,
-                    tp1_consumed_at TEXT
+                    tp1_consumed_at TEXT,
+                    tp1_residual_floor REAL
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_fills (
                     event_id TEXT PRIMARY KEY,
@@ -821,6 +847,14 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE shadow_account_positions "
                         "ADD COLUMN tp1_consumed_at TEXT"
+                    )
+                # #6 TP1 durable target floor: the open quantity a TP1 partial must RETAIN (the
+                # runner). NULL until the FIRST TP1 partial pins it (first-write-wins), so a legacy
+                # row / a position that never TP1-partialed reads None and the cap is inert.
+                if "tp1_residual_floor" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions "
+                        "ADD COLUMN tp1_residual_floor REAL"
                     )
                 approval_columns = {
                     row["name"]: row
@@ -1914,7 +1948,8 @@ class SqliteEffectStore:
                        sp.average_entry_price AS average_entry_price,
                        sp.position_version AS position_version,
                        sp.peak_favorable_price AS peak_favorable_price,
-                       sp.tp1_consumed_at AS tp1_consumed_at
+                       sp.tp1_consumed_at AS tp1_consumed_at,
+                       sp.tp1_residual_floor AS tp1_residual_floor
                 FROM execution_order_facts f
                 JOIN effect_outbox o ON o.client_order_id = f.client_order_id
                 JOIN execution_projections p ON p.client_order_id = f.client_order_id
@@ -1966,6 +2001,7 @@ class SqliteEffectStore:
                     position_version=int(first["position_version"]),
                     peak_favorable_price=first["peak_favorable_price"],
                     tp1_consumed_at=first["tp1_consumed_at"],
+                    tp1_residual_floor=first["tp1_residual_floor"],
                     protective_leg_rows=rows,
                 )
                 if built is not None:
@@ -1996,6 +2032,7 @@ class SqliteEffectStore:
                        sp.position_version AS position_version,
                        sp.peak_favorable_price AS peak_favorable_price,
                        sp.tp1_consumed_at AS tp1_consumed_at,
+                       sp.tp1_residual_floor AS tp1_residual_floor,
                        f.scenario_id AS scenario_id,
                        f.leg_id AS leg_id,
                        f.symbol AS symbol,
@@ -2043,6 +2080,7 @@ class SqliteEffectStore:
                     position_version=int(row["position_version"]),
                     peak_favorable_price=row["peak_favorable_price"],
                     tp1_consumed_at=row["tp1_consumed_at"],
+                    tp1_residual_floor=row["tp1_residual_floor"],
                     protective_leg_rows=(),
                 )
                 if built is not None:
@@ -2062,6 +2100,7 @@ class SqliteEffectStore:
         position_version: int,
         peak_favorable_price,
         tp1_consumed_at,
+        tp1_residual_floor,
         protective_leg_rows: Sequence[sqlite3.Row],
     ) -> Optional[OpenProtectedPosition]:
         """Resolve one open position's durable facts into an OpenProtectedPosition (shared builder).
@@ -2229,6 +2268,9 @@ class SqliteEffectStore:
             protective_legs=tuple(legs),
             birth_regime=birth_regime,
             protected_quantity=protected_quantity,
+            tp1_residual_floor=(
+                None if tp1_residual_floor is None else float(tp1_residual_floor)
+            ),
         )
 
     def note_position_mark(self, position_id: str, mark_price: float) -> None:
@@ -2273,13 +2315,19 @@ class SqliteEffectStore:
         """Stamp one durable position marker inside the caller's transaction (COALESCE idempotent).
 
         ``kind`` maps to a fixed column (no injection — the column comes from a constant table), and
-        COALESCE keeps the first timestamp so a re-run never moves it.
+        COALESCE keeps the FIRST value so a re-run never moves it (first-write-wins for both the
+        timestamp and the numeric floor).
         """
         column = _POSITION_MARKER_COLUMNS[marker.kind]
+        stored = (
+            marker.value
+            if marker.kind in _NUMERIC_MARKER_KINDS
+            else marker.at.isoformat()
+        )
         connection.execute(
             f"UPDATE shadow_account_positions "
             f"SET {column} = COALESCE({column}, ?) WHERE position_id = ?",
-            (marker.at.isoformat(), marker.position_id),
+            (stored, marker.position_id),
         )
 
     def open_position_scenario_ids(self) -> frozenset[str]:

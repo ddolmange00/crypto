@@ -86,7 +86,9 @@ def _fill(**overrides) -> RecordedFill:
     return RecordedFill(**base)
 
 
-def _snapshot(*, killed: bool, reason: str, epoch: int = 1) -> AuthorityVersionSnapshot:
+def _snapshot(
+    *, killed: bool, reason: str, epoch: int = 1, manual_reason: str = ""
+) -> AuthorityVersionSnapshot:
     return AuthorityVersionSnapshot(
         kill_entries=killed,
         kill_epoch=epoch,
@@ -94,6 +96,7 @@ def _snapshot(*, killed: bool, reason: str, epoch: int = 1) -> AuthorityVersionS
         bracket_version="v1",
         health_version="h1",
         kill_reason=reason,
+        manual_reason=manual_reason,
     )
 
 
@@ -293,11 +296,16 @@ def test_worker_critical_kill_transition_skipped() -> None:
 
 
 def test_manual_kill_labelled() -> None:
+    # #1 axis split: a manual kill carries its reason on the ``manual_reason`` axis (kill_reason is
+    # the metric axis). The notifier labels it as a manual kill and shows the manual reason.
     transport = RecordingTransport()
     notifier = _notifier(transport)
     notifier.observe_kill_state(_snapshot(killed=False, reason=""))
-    notifier.observe_kill_state(_snapshot(killed=True, reason="manual:by 대표님", epoch=5))
+    notifier.observe_kill_state(
+        _snapshot(killed=True, reason="", manual_reason="manual:by 대표님", epoch=5)
+    )
     assert "수동 킬 발동" in transport.texts[0]
+    assert "manual:by 대표님" in transport.texts[0]
 
 
 # ── worker death ───────────────────────────────────────────────────────────

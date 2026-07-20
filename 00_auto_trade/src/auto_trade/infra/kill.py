@@ -34,12 +34,20 @@ class AuthorityStoreUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class AuthorityVersionSnapshot:
+    # Two INDEPENDENT kill axes are stored durably (#1): ``kill_reason`` is the METRIC/system axis
+    # (daily_loss / drawdown / entry_rate / recovery / worker_critical / uninitialized / unreadable)
+    # and ``manual_reason`` is the operator MANUAL axis (``manual:<note>``). ``kill_entries`` is the
+    # EFFECTIVE flag = (metric axis active) OR (manual axis active). Splitting them removes the
+    # one-tick re-entry window: a manual trip no longer OVERWRITES an active metric reason (so a
+    # manual clear can never zero a still-breaching metric kill), and a manual clear touches ONLY the
+    # manual axis. Each axis holds an empty string when clear.
     kill_entries: bool
     kill_epoch: int
     portfolio_version: int
     bracket_version: str
     health_version: str
     kill_reason: str
+    manual_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -154,10 +162,28 @@ class AuthorityVersionStore:
                 portfolio_version INTEGER NOT NULL CHECK (portfolio_version >= 0),
                 bracket_version TEXT NOT NULL CHECK (length(trim(bracket_version)) > 0),
                 health_version TEXT NOT NULL CHECK (length(trim(health_version)) > 0),
-                kill_reason TEXT NOT NULL
+                kill_reason TEXT NOT NULL,
+                manual_reason TEXT NOT NULL DEFAULT ''
             )
             """
         )
+        # #1 axis-split migration: a pre-split db has no ``manual_reason`` column and may carry a
+        # legacy ``manual:`` reason IN the metric ``kill_reason`` slot (the old override). Add the
+        # column and MOVE any legacy manual reason onto its own axis so the two never conflate. The
+        # column check keeps the ALTER idempotent (safe to run inside every mutation transaction).
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(authority_versions)")
+        }
+        if "manual_reason" not in columns:
+            connection.execute(
+                "ALTER TABLE authority_versions ADD COLUMN manual_reason TEXT NOT NULL DEFAULT ''"
+            )
+            connection.execute(
+                f"UPDATE authority_versions "
+                f"SET manual_reason = kill_reason, kill_reason = '' "
+                f"WHERE kill_reason LIKE '{MANUAL_KILL_REASON_PREFIX}%'"
+            )
 
     def initialize(
         self,
@@ -223,7 +249,10 @@ class AuthorityVersionStore:
             rows = self._rows(connection)
             if not rows:
                 connection.execute(
-                    "INSERT INTO authority_versions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO authority_versions ("
+                    "singleton_id, kill_entries, kill_epoch, portfolio_version, "
+                    "bracket_version, health_version, kill_reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -257,7 +286,11 @@ class AuthorityVersionStore:
             connection.close()
 
     def trip(self, reason: str) -> AuthorityVersionSnapshot:
-        """Block new entries and atomically advance the monotonic kill epoch."""
+        """Block new entries on the METRIC/system axis and advance the monotonic kill epoch.
+
+        Writes the METRIC axis (``kill_reason``) only; the operator MANUAL axis is untouched.
+        ``kill_entries`` is the effective OR of the two axes (metric is now active, so it is 1).
+        """
 
         normalized_reason = self._text(reason, "reason")
         connection = self._connect()
@@ -267,7 +300,10 @@ class AuthorityVersionStore:
             rows = self._rows(connection)
             if not rows:
                 connection.execute(
-                    "INSERT INTO authority_versions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO authority_versions ("
+                    "singleton_id, kill_entries, kill_epoch, portfolio_version, "
+                    "bracket_version, health_version, kill_reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -299,7 +335,12 @@ class AuthorityVersionStore:
             connection.close()
 
     def trip_if_clear(self, reason: str) -> AuthorityVersionSnapshot:
-        """Trip only a clear authority without replacing an active kill."""
+        """Trip the METRIC axis only when it is clear, without replacing an active metric kill.
+
+        Gates on the METRIC axis (``kill_reason`` empty), NOT the effective ``kill_entries``: a
+        metric condition (recovery / worker / reducer) must be able to trip its own axis even while
+        an operator manual kill is independently active. The manual axis is never touched here.
+        """
 
         normalized_reason = self._text(reason, "reason")
         connection = self._connect()
@@ -309,7 +350,10 @@ class AuthorityVersionStore:
             rows = self._rows(connection)
             if not rows:
                 connection.execute(
-                    "INSERT INTO authority_versions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO authority_versions ("
+                    "singleton_id, kill_entries, kill_epoch, portfolio_version, "
+                    "bracket_version, health_version, kill_reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         _SINGLETON_ID,
                         1,
@@ -322,9 +366,9 @@ class AuthorityVersionStore:
                 )
             else:
                 current = self._snapshot(rows)
-                if current.kill_entries:
+                if current.kill_reason:
                     connection.execute("COMMIT")
-                    return current
+                    return current  # a metric kill already holds the axis — do not replace it
                 connection.execute(
                     """
                     UPDATE authority_versions
@@ -344,7 +388,11 @@ class AuthorityVersionStore:
             connection.close()
 
     def clear_if_reason(self, prefix: str) -> bool:
-        """Clear only an active kill owned by the requested reason prefix."""
+        """Clear only an active METRIC kill owned by the requested reason prefix.
+
+        Touches the METRIC axis (``kill_reason``) ONLY — an operator manual kill on the independent
+        manual axis is never cleared here, so ``kill_entries`` stays 1 while a manual kill persists.
+        """
 
         normalized_prefix = self._text(prefix, "prefix")
         if not normalized_prefix.endswith(":"):
@@ -359,20 +407,22 @@ class AuthorityVersionStore:
                 return False
             current = self._snapshot(rows)
             if (
-                not current.kill_entries
+                not current.kill_reason
                 or not current.kill_reason.startswith(normalized_prefix)
                 or current.bracket_version == _UNAVAILABLE_VERSION
                 or current.health_version == _UNAVAILABLE_VERSION
             ):
                 connection.execute("COMMIT")
                 return False
+            # Effective flag stays 1 if the independent manual axis is still active.
+            residual = 1 if current.manual_reason else 0
             updated = connection.execute(
                 """
                 UPDATE authority_versions
-                SET kill_entries = 0, kill_reason = ''
+                SET kill_entries = ?, kill_reason = ''
                 WHERE singleton_id = ?
                 """,
-                (_SINGLETON_ID,),
+                (residual, _SINGLETON_ID),
             ).rowcount
             if updated != 1:
                 raise AuthorityStoreUnavailable(_UNREADABLE_REASON)
@@ -386,7 +436,10 @@ class AuthorityVersionStore:
             connection.close()
 
     def clear(self) -> AuthorityVersionSnapshot:
-        """Allow entries without changing any authority version or kill epoch."""
+        """Clear the METRIC axis without changing any authority version or kill epoch.
+
+        Clears ``kill_reason`` only; an active operator manual kill keeps ``kill_entries`` at 1.
+        """
 
         connection = self._connect()
         try:
@@ -403,17 +456,111 @@ class AuthorityVersionStore:
             ):
                 connection.execute("COMMIT")
                 return current
+            residual = 1 if current.manual_reason else 0
             connection.execute(
                 """
                 UPDATE authority_versions
-                SET kill_entries = 0, kill_reason = ''
+                SET kill_entries = ?, kill_reason = ''
                 WHERE singleton_id = ?
                 """,
-                (_SINGLETON_ID,),
+                (residual, _SINGLETON_ID),
             )
             state = self._require_readable(connection)
             connection.execute("COMMIT")
             return state
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def set_manual_kill(self, reason: str) -> AuthorityVersionSnapshot:
+        """Trip the operator MANUAL axis (``manual_reason``) and advance the kill epoch.
+
+        The MANUAL axis is INDEPENDENT of the metric axis: a manual trip never overwrites an active
+        ``kill_reason`` (so a manual clear can never later zero a still-breaching metric kill — the
+        one-tick re-entry window is removed). ``kill_entries`` is the effective OR, so it is 1. The
+        epoch advances so the exit axis treats it as a fresh manual episode.
+        """
+
+        normalized_reason = self._text(reason, "reason")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self.initialize_schema(connection)
+            rows = self._rows(connection)
+            if not rows:
+                connection.execute(
+                    "INSERT INTO authority_versions ("
+                    "singleton_id, kill_entries, kill_epoch, portfolio_version, "
+                    "bracket_version, health_version, kill_reason, manual_reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        _SINGLETON_ID,
+                        1,
+                        1,
+                        0,
+                        _UNAVAILABLE_VERSION,
+                        _UNAVAILABLE_VERSION,
+                        "",
+                        normalized_reason,
+                    ),
+                )
+            else:
+                current = self._snapshot(rows)
+                connection.execute(
+                    """
+                    UPDATE authority_versions
+                    SET kill_entries = 1, kill_epoch = ?, manual_reason = ?
+                    WHERE singleton_id = ?
+                    """,
+                    (current.kill_epoch + 1, normalized_reason, _SINGLETON_ID),
+                )
+            state = self._require_readable(connection)
+            connection.execute("COMMIT")
+            return state
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def clear_manual_kill(self) -> bool:
+        """Release ONLY the operator MANUAL axis; the metric axis is never touched.
+
+        Returns False (no-op) when no manual kill is active. ``kill_entries`` stays 1 when a metric
+        kill is independently active, so clearing a manual halt can never re-enable entries while a
+        metric condition is still breaching (the removed one-tick window).
+        """
+
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self.initialize_schema(connection)
+            rows = self._rows(connection)
+            if not rows:
+                connection.execute("COMMIT")
+                return False
+            current = self._snapshot(rows)
+            if not current.manual_reason:
+                connection.execute("COMMIT")
+                return False
+            # Effective flag stays 1 if the independent metric axis is still active.
+            residual = 1 if current.kill_reason else 0
+            updated = connection.execute(
+                """
+                UPDATE authority_versions
+                SET kill_entries = ?, manual_reason = ''
+                WHERE singleton_id = ?
+                """,
+                (residual, _SINGLETON_ID),
+            ).rowcount
+            if updated != 1:
+                raise AuthorityStoreUnavailable(_UNREADABLE_REASON)
+            connection.execute("COMMIT")
+            return True
         except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -494,13 +641,21 @@ class AuthorityVersionStore:
         reason = row["kill_reason"]
         if not isinstance(reason, str):
             raise ValueError("kill_reason must be text")
+        manual_reason = row["manual_reason"]
+        if not isinstance(manual_reason, str):
+            raise ValueError("manual_reason must be text")
+        # DERIVE the effective flag from the two axes so it can never drift from the reasons (the
+        # stored column is validated for integrity but the reasons are the SSOT): entries are killed
+        # iff the metric axis OR the manual axis is active.
+        kill_entries = bool(reason) or bool(manual_reason)
         return AuthorityVersionSnapshot(
-            kill_entries=bool(raw_kill),
+            kill_entries=kill_entries,
             kill_epoch=epoch,
             portfolio_version=portfolio,
             bracket_version=bracket,
             health_version=health,
             kill_reason=reason,
+            manual_reason=manual_reason,
         )
 
     @staticmethod
@@ -524,6 +679,7 @@ class AuthorityVersionStore:
             bracket_version=_UNAVAILABLE_VERSION,
             health_version=_UNAVAILABLE_VERSION,
             kill_reason=_UNREADABLE_REASON,
+            manual_reason="",
         )
 
 
@@ -542,7 +698,9 @@ class KillProducer:
             return store.trip_if_clear(reason)
 
         current = store.read()
-        if not current.kill_entries:
+        # Metric-release considers the METRIC axis only (``kill_reason``); an independently active
+        # manual kill is never auto-released by the metric producer.
+        if not current.kill_reason:
             return current
         prefix = KillPolicy.release_prefix(current.kill_reason, facts)
         if prefix is not None:
@@ -618,44 +776,40 @@ def run_kill_producers(
 
 
 def trip_manual(store: AuthorityVersionStore, note: str) -> AuthorityVersionSnapshot:
-    """Operator-initiated (대표님) unconditional kill trip — the manual FULL-EXIT channel.
+    """Operator-initiated (대표님) manual kill trip — the manual FULL-EXIT channel.
 
     건의 2026-07-20 판정: a manual trip is the ONLY reason approved to flatten every open position on
-    demand (it is the manage kill-exit allowlist default). It uses the UNCONDITIONAL :meth:`trip`
-    (never :meth:`trip_if_clear`) so it OVERRIDES any active metric/system kill — the exit axis must
-    see the ``manual:`` reason in the kill slot to flatten; a conditional trip would leave a
-    pre-existing (dormant) reason in place and never flatten. The note is namespaced under
-    ``manual:`` so :func:`clear_manual` and the kill-exit allowlist match it and no metric-release
-    prefix (:meth:`KillPolicy.release_prefix`) ever auto-clears it — a manual halt persists until an
-    explicit :func:`clear_manual`.
+    demand (it is the manage kill-exit allowlist default). It writes the INDEPENDENT manual axis
+    (:meth:`AuthorityVersionStore.set_manual_kill`), namespaced under ``manual:`` so
+    :func:`clear_manual` and the kill-exit allowlist match it and no metric-release prefix ever
+    auto-clears it — a manual halt persists until an explicit :func:`clear_manual`.
 
-    Operator notes (single durable kill slot; the override is DELIBERATE):
-      * A manual trip flattens even DURING a system-degradation kill (``recovery:`` /
-        ``authority_facts_invalid:`` / …) that the code-hard veto blocks for AUTOMATED reasons — that
-        guard exists because a blind auto-flatten mid-degradation is dangerous, whereas a MANUAL
-        flatten is the operator's explicit, informed choice (reduce-only shadow), so it is
-        intentionally not vetoed.
-      * The override REPLACES the active reason, so a manual trip taken over a live metric/system kill
-        drops that reason. It is self-healing (the next runtime kill-producer tick re-trips a
-        still-breaching condition), but :func:`clear_manual` should be issued only AFTER the
-        underlying condition has resolved — else entries re-enable for the one-tick window before the
-        producer re-trips (paper-shadow: no real orders in that window).
+    #1 axis split (removes the one-tick re-entry window): the manual trip NO LONGER overwrites an
+    active metric/system ``kill_reason``. Both axes coexist and ``kill_entries`` is their OR, so a
+    subsequent :func:`clear_manual` releases ONLY the manual axis and can never re-enable entries
+    while a metric condition is still breaching. The exit axis reads the manual reason on its own
+    axis (``manual_reason``) to flatten.
+
+    Operator note: a manual trip flattens even DURING a system-degradation kill (``recovery:`` /
+    ``authority_facts_invalid:`` / …) that the code-hard veto blocks for AUTOMATED reasons — that
+    guard exists because a blind auto-flatten mid-degradation is dangerous, whereas a MANUAL flatten
+    is the operator's explicit, informed choice (reduce-only shadow), so it is intentionally not
+    vetoed; the metric axis keeps blocking new entries throughout.
     """
     normalized = note.strip()
     if not normalized:
         raise ValueError("manual kill note must be non-empty")
-    return store.trip(f"{MANUAL_KILL_REASON_PREFIX}{normalized}")
+    return store.set_manual_kill(f"{MANUAL_KILL_REASON_PREFIX}{normalized}")
 
 
 def clear_manual(store: AuthorityVersionStore) -> bool:
-    """Release ONLY an active manual kill (reason-scoped clear, mirrors the metric-release pattern).
+    """Release ONLY the active manual kill axis (never the independent metric axis).
 
-    Returns False (no-op) when the active kill is not a ``manual:`` reason, so a concurrent
-    metric/system kill is never cleared by the manual channel. Issue this only after any underlying
-    metric/degradation condition has resolved (see :func:`trip_manual` operator notes) — a
-    still-breaching condition re-trips on the next runtime kill-producer tick.
+    Returns False (no-op) when no manual kill is active. A concurrent metric/system kill keeps
+    ``kill_entries`` at 1, so entries stay blocked until the metric condition itself clears — there
+    is no window where a manual clear re-enables entries over a still-breaching metric kill.
     """
-    return store.clear_if_reason(MANUAL_KILL_REASON_PREFIX)
+    return store.clear_manual_kill()
 
 
 __all__ = [

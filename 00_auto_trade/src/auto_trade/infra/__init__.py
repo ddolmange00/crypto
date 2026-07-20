@@ -1,7 +1,7 @@
 """Flow V3 infrastructure contracts."""
 
 from auto_trade.infra.config import CORE_SYMBOLS, RuntimeConfig, RuntimeMode
-from auto_trade.infra.endpoints import EffectEndpoint, PublicMarketDataEndpoint
+from auto_trade.infra.endpoints import PublicMarketDataEndpoint
 from auto_trade.infra.health import HealthSnapshot
 from auto_trade.infra.effect_store import EffectOutcome, EffectState, SqliteEffectStore
 from auto_trade.infra.ownership import (
@@ -20,7 +20,6 @@ from auto_trade.infra.recovery import (
 
 __all__ = [
     "CORE_SYMBOLS",
-    "EffectEndpoint",
     "EffectOutcome",
     "EffectState",
     "HealthSnapshot",
