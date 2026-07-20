@@ -122,6 +122,30 @@ def create_app(crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE) -> FastAPI:
         """
         return JSONResponse(crypto.v3_account(limit))
 
+    @app.get("/api/crypto/v3_admin")
+    def crypto_v3_admin() -> JSONResponse:
+        """관리자 패널 — 프로세스 생존·레인 하트비트·kill·**재발 감사**·구현 상태.
+
+        대표님 2026-07-21 요청("관리자 패널 느낌")의 데이터면. 읽기 전용이며 **제어 동작이 없다**
+        — start/stop/restart 는 ``scripts/ops/crypto_ctl.py`` 소관이고, 브라우저 GET 하나가 라이브
+        봇을 건드릴 수 있는 경로는 만들지 않는다. 프로세스 조회도 ``os.kill(pid, 0)``(존재 확인
+        전용)과 ``ps``(조회 전용)뿐이라 봇에 어떤 신호도 가지 않는다.
+        """
+        return JSONResponse(crypto.v3_admin())
+
+    @app.get("/api/crypto/logs")
+    def crypto_logs(
+        name: str = "runtime", lines: int = 200,
+        level: str = "", q: str = "",
+    ) -> JSONResponse:
+        """봇/대시보드 로그 tail(읽기 전용).
+
+        ``name`` 은 allowlist 키(``runtime``/``dashboard``)로만 해석되어 경로 순회가 성립하지
+        않는다. 파일 전체를 로드하지 않고 **끝에서 고정 바이트 창**만 읽으므로 로그가 커져도
+        대시보드 응답이 느려지지 않는다. 크레덴셜 형태 문자열은 마스킹 후 내보낸다.
+        """
+        return JSONResponse(crypto.logs(name, lines, level or None, q or None))
+
     return app
 
 

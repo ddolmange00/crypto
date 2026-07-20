@@ -27,10 +27,12 @@ V2 path comes from the caller (env ``CRYPTO_DASHBOARD_STATE``); V3 paths follow 
 """
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
 import sqlite3
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -274,9 +276,14 @@ _GROWTH_ROLL_WINDOW = 20
 # (입출금 0 · 시드 불변이므로 이 값 자체는 잘 정의된다 — 다만 TWR 이라 부르지 않는다.)
 _GROWTH_BASIS = "realized_pnl_on_seed"
 _GROWTH_LABEL = "시드 대비 누적 실현손익"
+# 2026-07-21 갱신(대표님 지적 "이름만 바꾸고 넘어간 것 아니냐"): 이 곡선은 여전히 **실현손익만**
+# 세므로 TWR 이 아니다 — 그 사실은 유지한다. 다만 "미실현 시계열이 없어서 불가"는 더 이상 참이
+# 아니다: 체결 원장 재생 + 관측 마크로 시가평가 곡선을 만들었고(``_build_mtm_equity``), 입출금이
+# 실측 0 이라 그 곡선의 수익률이 곧 TWR 이다. 즉 **결함은 라벨이 아니라 곡선이었고, 곡선을 채웠다.**
+# 이 곡선은 "청산된 것만 본 성과"라는 별개 정보로 남겨 시가평가 곡선과 나란히 비교한다.
 _GROWTH_NOT_TWR_NOTE = (
-    "TWR 아님 — V3 원장에 일별 시가평가(미실현 포함) 자본 시계열이 없어 시간가중수익률을 "
-    "정의대로 계산할 수 없다. 표시값 = 누적 실현손익 ÷ 시드(입출금 0 · 시드 불변)."
+    "TWR 아님 — 이 곡선은 **실현손익만** 셉니다(미실현 제외)라 포지션 보유 중 평평합니다. "
+    "미실현을 포함한 실제 자산 경로와 TWR 은 '시가평가 자산곡선'을 보십시오."
 )
 
 
@@ -437,6 +444,419 @@ def _build_growth(
             "dust_fraction": _DUST_FILL_FRACTION,
             "scope": "V3 구간만(V2 이음 제외) — KPI/summary 와 동일 기준",
         },
+    }
+
+
+# ══ 시가평가(mark-to-market) 자산곡선 ═══════════════════════════════════════════════
+# 대표님 2026-07-21 지적: "문제를 채우려는게 아니라 이름 바꿔서 넘어갔다? 둘중 뭐가 더 성과그래프로
+# 좋은지 비교 후에 한거 맞아?" — 직전 슬라이스는 TWR 을 계산 못 한다며 라벨만 "누적 실현손익"으로
+# 바꿨다. 거짓 라벨을 걷은 것은 맞으나 **문제(미실현이 곡선에 없다)는 그대로 남았다**. 실현손익만
+# 세는 곡선은 봇이 winner 를 며칠 들고 있는 동안 평평하고, 지금도 열린 포지션 2개의 손익이 곡선
+# 밖에 있다. 그래서 여기서 곡선 자체를 채운다.
+#
+# **이 곡선은 대시보드가 발명한 지표가 아니다 — 봇 자신의 자산 정의를 그대로 재생한 것이다.**
+#   SSOT = ``auto_trade.risk.portfolio_reducer.PortfolioReducer._reduce_account``
+#          (risk/portfolio_reducer.py:206-209)
+#            unrealized = Σ quantity × (mark − entry) × (LONG +1 / SHORT −1)   ← :409-411
+#            equity     = cash_balance + funding_pnl + unrealized              ← :209
+#            drawdown   = (peak − equity) / peak                               ← :268
+#   봇은 이 equity 를 ``shadow_account_state.last_equity`` 로 적재하지만 **최신 1점만** 남긴다
+#   (시계열 없음). 곡선을 그리려면 과거 시점의 equity 가 필요하므로, 체결 원장으로 시점별 포지션을
+#   재구성하고 같은 시점의 관측 마크로 평가한다 — 공식·부호·항목은 위 SSOT 그대로다(재판정 0).
+#
+# **재구성이 맞다는 증거를 화면에 낸다(믿어달라 금지).** 마지막 시점의 재구성 결과를 봇의 durable
+# 사실과 대조해 잔차를 그대로 노출한다(``reconstruction_check``):
+#   ① 재구성 수량·평단 vs ``shadow_account_positions``  ② 재구성 현금 vs ``cash_balance``
+#   ③ 재구성 equity   vs ``last_equity``
+# 잔차가 부동소수 오차(1e-6)를 넘으면 화면이 "검증 실패"로 표시한다 — 곡선을 조용히 그리지 않는다.
+_MTM_GRID_MIN_STEP_SEC = 300.0   # 마크 관측 간격 ~30초 → 5분 격자면 정보 손실 없이 충분(과표집 방지)
+_MTM_MAX_POINTS = 600            # 페이로드·렌더 상한. 구간이 길어지면 격자를 넓혀 이 상한을 지킨다
+_MTM_RECON_TOL = 1e-6            # 재구성 잔차 허용치(부동소수 누적 오차 수준)
+_MTM_OPEN_QTY_EPS = 1e-12        # 이 수량 이하는 청산 완료로 본다(먼지 잔량 부동소수)
+_MTM_MARK_LOOKBACK_SEC = 7200.0  # 첫 체결 이 초 전부터 마크를 읽는다(구간 밖 무한 스캔 방지 +
+                                 # 체결 직전 마크로 covers_all_fills 를 정직 판정할 여유)
+_MTM_EQUITY_SOURCE = (
+    "auto_trade.risk.portfolio_reducer:206-209 (equity = cash + funding + unrealized) · "
+    "동:409-411 (unrealized = qty × (mark − entry) × side)"
+)
+_MTM_OPEN_ACTIONS = ("entry", "add")
+
+
+def _row_get(row: sqlite3.Row | None, key: str, default: Any = None) -> Any:
+    """``sqlite3.Row`` 안전 접근 — 컬럼이 없으면 ``default``(스키마 세대차 fail-soft).
+
+    ``row[key]`` 는 없는 컬럼에서 ``IndexError`` 를 던진다. 리더가 새 컬럼(``last_equity`` 등)을
+    읽기 시작해도 구 스키마 DB 에서 죽지 않게 한다 — 없는 값은 "미확인"으로 남긴다.
+    """
+    if row is None:
+        return default
+    try:
+        return row[key] if key in row.keys() else default
+    except (IndexError, sqlite3.Error):
+        return default
+
+
+def _mtm_symbol_of(position_id: str) -> str:
+    """``scenario-<id>:leg1:<SYMBOL>:<side>`` → ``<SYMBOL>``(형식 불일치 → 빈 문자열)."""
+    parts = str(position_id or "").split(":")
+    return parts[2] if len(parts) >= 4 else ""
+
+
+def _mtm_iso_to_epoch(value: Any) -> float | None:
+    dt = _parse_ts(value)
+    return dt.timestamp() if dt is not None else None
+
+
+def _read_mark_series(
+    db_path: Path, symbols: set[str], since_ts: float | None = None,
+) -> tuple[dict[str, tuple[list[float], list[float]]], str | None]:
+    """심볼별 마크가 **시계열** — ``flow_observations`` 직독(read-only, fail-soft).
+
+    ``_read_v3_marks`` 는 최신 1점만 본다(열린 포지션 표시용). 곡선은 과거 시점 평가가 필요하므로
+    구간을 시간순으로 읽는다. 필요한 심볼만(``symbols``) + 거래 구간 이후만(``since_ts``) 조회해,
+    관측 원장이 수개월치로 커져도 스캔 비용이 **곡선 구간에 비례**하도록 묶는다(무한 성장 방지).
+    반환 = ``({symbol: (ts[], price[])}, 실패사유|None)``.
+    """
+    out: dict[str, tuple[list[float], list[float]]] = {}
+    if not symbols:
+        return out, None
+    if not db_path.exists():
+        return out, f"관측 원장 없음({db_path.name}) — 마크 시계열 미적재"
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        return out, f"관측 원장 열기 실패: {exc}"
+    placeholders = ",".join("?" for _ in symbols)
+    params: list[Any] = sorted(symbols)
+    floor_clause = ""
+    if since_ts is not None:
+        floor_clause = "AND observed_at >= ? "
+        params.append(float(since_ts))
+    try:
+        rows = conn.execute(
+            f"SELECT symbol, observed_at, mark_price FROM flow_observations "  # noqa: S608 - 자리표시자만 보간
+            f"WHERE mark_price IS NOT NULL AND symbol IN ({placeholders}) {floor_clause}"
+            "ORDER BY observed_at",
+            tuple(params),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        return out, f"관측 원장 조회 실패: {exc}"
+    finally:
+        conn.close()
+    for r in rows:
+        try:
+            ts, px = float(r["observed_at"]), float(r["mark_price"])
+        except (TypeError, ValueError):
+            continue
+        if px <= 0:
+            continue
+        slot = out.setdefault(str(r["symbol"]), ([], []))
+        slot[0].append(ts)
+        slot[1].append(px)
+    return out, None
+
+
+def _mark_at(series: tuple[list[float], list[float]] | None, t: float) -> float | None:
+    """시각 ``t`` **이하**의 마지막 마크가 — 미래 마크를 끌어오지 않는다(lookahead 금지).
+
+    ``t`` 이전 마크가 하나도 없으면 ``None``(미확인) — 가장 가까운 미래값으로 메우지 않는다.
+    """
+    if not series or not series[0]:
+        return None
+    i = bisect.bisect_right(series[0], t) - 1
+    return series[1][i] if i >= 0 else None
+
+
+def _build_mtm_equity(
+    conn: sqlite3.Connection,
+    obs_db: Path,
+    seed: float | None,
+    live_positions: list[dict[str, Any]],
+    durable_cash: float | None,
+    durable_last_equity: float | None,
+) -> dict[str, Any]:
+    """미실현 포함 **시가평가 자산곡선** + 시가평가 기준 최대낙폭 + TWR 판정.
+
+    절차(전부 봇 원장의 확정 사실 + 산술):
+      1. ``shadow_account_fills`` 전건을 시간순으로 재생해 **시점별 포지션 상태**(수량·평단)와
+         현금(= seed + Σrealized_pnl − Σfee_quote — 봇의 ``cash_balance`` 분해와 동일)을 만든다.
+      2. 격자 시각마다 그 시점 **이하**의 마지막 관측 마크로 미실현을 평가한다(lookahead 없음).
+      3. equity = 현금 + 미실현. 고점 대비 낙폭을 같은 격자에서 산출한다.
+
+    한계는 숨기지 않고 ``meta`` 로 낸다: 곡선은 **마크 시계열이 시작된 시각부터만** 존재한다.
+    그 이전 체결이 있으면 그 구간은 재구성 불가이므로 ``covers_all_fills=False`` 와 사유를 낸다.
+    """
+    meta: dict[str, Any] = {
+        "available": False,
+        "reason": None,
+        "equity_formula_source": _MTM_EQUITY_SOURCE,
+        "grid_step_sec": None,
+        "starts_at": None,
+        "ends_at": None,
+        "first_fill_at": None,
+        "covers_all_fills": None,
+        "coverage_note": None,
+    }
+    empty = {"curve": [], "meta": meta, "reconstruction_check": {}, "twr": {}}
+    if not seed or float(seed) <= 0:
+        meta["reason"] = "시드(seed_equity) 미확인 — 자산곡선을 만들 수 없습니다."
+        return empty
+    seed_f = float(seed)
+
+    try:
+        fills = conn.execute(
+            "SELECT position_id, action, side, quantity, price, realized_pnl, fee_quote, "
+            "observed_at FROM shadow_account_fills ORDER BY observed_at"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        meta["reason"] = f"체결 원장 조회 실패(fail-soft): {exc}"
+        return empty
+    if not fills:
+        meta["reason"] = "체결 기록 없음 — 자산곡선은 첫 체결 이후 생성됩니다."
+        return empty
+
+    events: list[dict[str, Any]] = []
+    symbols: set[str] = set()
+    for f in fills:
+        ts = _mtm_iso_to_epoch(f["observed_at"])
+        if ts is None:
+            continue
+        sym = _mtm_symbol_of(f["position_id"])
+        if sym:
+            symbols.add(sym)
+        events.append({
+            "ts": ts, "position_id": f["position_id"], "action": str(f["action"] or ""),
+            "side": str(f["side"] or "").lower(), "symbol": sym,
+            "qty": float(f["quantity"] or 0.0), "price": float(f["price"] or 0.0),
+            "realized": float(f["realized_pnl"] or 0.0), "fee": float(f["fee_quote"] or 0.0),
+        })
+    if not events:
+        meta["reason"] = "체결 시각을 해석할 수 없습니다(observed_at 형식 불일치)."
+        return empty
+    events.sort(key=lambda e: e["ts"])
+    meta["first_fill_at"] = datetime.fromtimestamp(
+        events[0]["ts"], timezone.utc
+    ).isoformat()
+
+    series, mark_err = _read_mark_series(
+        obs_db, symbols, since_ts=events[0]["ts"] - _MTM_MARK_LOOKBACK_SEC,
+    )
+    if not series:
+        meta["reason"] = mark_err or (
+            "보유 심볼의 마크 시계열이 없습니다 — 시가평가 불가(미실현을 지어내지 않습니다)."
+        )
+        return empty
+
+    mark_start = min(s[0][0] for s in series.values() if s[0])
+    mark_end = max(s[0][-1] for s in series.values() if s[0])
+    start = mark_start
+    end = max(mark_end, events[-1]["ts"])
+    if end <= start:
+        meta["reason"] = "마크 관측 구간이 비어 있습니다(시작≥끝)."
+        return empty
+
+    span = end - start
+    step = max(_MTM_GRID_MIN_STEP_SEC, span / _MTM_MAX_POINTS)
+    grid = [start + i * step for i in range(int(span // step) + 1)]
+    if grid[-1] < end:
+        grid.append(end)
+
+    covers = mark_start <= events[0]["ts"]
+    meta.update({
+        "grid_step_sec": round(step, 1),
+        "starts_at": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+        "ends_at": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+        "mark_series_start": datetime.fromtimestamp(mark_start, timezone.utc).isoformat(),
+        "covers_all_fills": covers,
+        "coverage_note": (
+            "마크 시계열이 첫 체결보다 먼저 시작 — 전 체결 구간 재구성 완료."
+            if covers else
+            "⚠️ 마크 시계열이 첫 체결보다 늦게 시작 — 그 이전 구간은 재구성 불가라 곡선에 없습니다."
+        ),
+        "symbols": sorted(symbols),
+    })
+
+    positions: dict[str, dict[str, Any]] = {}
+    realized_sum = fee_sum = 0.0
+    curve: list[dict[str, Any]] = []
+    idx = 0
+    peak = None
+    max_dd = 0.0
+    cash_peak = None
+    cash_max_dd = 0.0
+    gap_points = 0
+    for t in grid:
+        while idx < len(events) and events[idx]["ts"] <= t:
+            e = events[idx]
+            idx += 1
+            realized_sum += e["realized"]
+            fee_sum += e["fee"]
+            slot = positions.setdefault(
+                e["position_id"],
+                {"qty": 0.0, "avg": 0.0, "side": e["side"], "symbol": e["symbol"]},
+            )
+            if e["action"] in _MTM_OPEN_ACTIONS:
+                new_qty = slot["qty"] + e["qty"]
+                slot["avg"] = (
+                    (slot["avg"] * slot["qty"] + e["price"] * e["qty"]) / new_qty
+                    if new_qty > 0 else e["price"]
+                )
+                slot["qty"] = new_qty
+            else:
+                # 축소·보호청산은 평단을 바꾸지 않는다(실현손익은 위에서 이미 반영).
+                slot["qty"] = max(0.0, slot["qty"] - e["qty"])
+        cash = seed_f + realized_sum - fee_sum
+        unrealized = 0.0
+        missing = False
+        for slot in positions.values():
+            if slot["qty"] <= _MTM_OPEN_QTY_EPS:
+                continue
+            mark = _mark_at(series.get(slot["symbol"]), t)
+            if mark is None:
+                missing = True
+                continue
+            move = mark - slot["avg"]
+            unrealized += slot["qty"] * (move if slot["side"] == "long" else -move)
+        if missing:
+            gap_points += 1
+        equity = cash + unrealized
+        peak = equity if peak is None else max(peak, equity)
+        dd = (equity / peak - 1.0) * 100.0 if peak > 0 else 0.0
+        max_dd = min(max_dd, dd)
+        cash_peak = cash if cash_peak is None else max(cash_peak, cash)
+        cash_dd = (cash / cash_peak - 1.0) * 100.0 if cash_peak > 0 else 0.0
+        cash_max_dd = min(cash_max_dd, cash_dd)
+        curve.append({
+            "ts": datetime.fromtimestamp(t, timezone.utc).isoformat(),
+            "equity": round(equity, 6),
+            "realized_equity": round(cash, 6),
+            "unrealized": round(unrealized, 6),
+            "equity_pct": round((equity / seed_f - 1.0) * 100.0, 4),
+            "realized_pct": round((cash / seed_f - 1.0) * 100.0, 4),
+            "drawdown_pct": round(dd, 4),
+            "mark_gap": missing,
+        })
+
+    # ── 재구성 검증 — 봇의 durable 사실과 대조한 **잔차를 그대로 노출**한다 ──
+    recon_rows: list[dict[str, Any]] = []
+    live_by_id = {str(p.get("position_id")): p for p in live_positions}
+    open_recon = {
+        pid: s for pid, s in positions.items() if s["qty"] > _MTM_OPEN_QTY_EPS
+    }
+    for pid in sorted(set(live_by_id) | set(open_recon)):
+        live = live_by_id.get(pid) or {}
+        rec = open_recon.get(pid) or {}
+        try:
+            dq = abs(float(rec.get("qty") or 0.0) - float(live.get("qty") or 0.0))
+        except (TypeError, ValueError):
+            dq = None
+        try:
+            de = abs(float(rec.get("avg") or 0.0) - float(live.get("entry_price") or 0.0))
+        except (TypeError, ValueError):
+            de = None
+        recon_rows.append({
+            "position_id": pid,
+            "recon_qty": rec.get("qty"), "live_qty": live.get("qty"), "qty_residual": dq,
+            "recon_entry": rec.get("avg"), "live_entry": live.get("entry_price"),
+            "entry_residual": de,
+            "match": bool(dq is not None and de is not None and dq <= _MTM_RECON_TOL
+                          and de <= _MTM_RECON_TOL),
+        })
+    final_cash = seed_f + realized_sum - fee_sum
+    final_equity = curve[-1]["equity"] if curve else None
+    cash_residual = (
+        abs(final_cash - float(durable_cash)) if durable_cash is not None else None
+    )
+    equity_residual = (
+        abs(float(final_equity) - float(durable_last_equity))
+        if final_equity is not None and durable_last_equity is not None else None
+    )
+    positions_ok = all(r["match"] for r in recon_rows) if recon_rows else True
+    cash_ok = cash_residual is not None and cash_residual <= _MTM_RECON_TOL
+    verified = bool(positions_ok and cash_ok)
+    reconstruction_check = {
+        "verified": verified,
+        "tolerance": _MTM_RECON_TOL,
+        "positions": recon_rows,
+        "cash": {
+            "reconstructed": round(final_cash, 8),
+            "durable": durable_cash,
+            "residual": cash_residual,
+            "ok": cash_ok,
+            "durable_source": "shadow_account_state.cash_balance",
+        },
+        "equity": {
+            "reconstructed": final_equity,
+            "durable": durable_last_equity,
+            "residual": equity_residual,
+            # last_equity 는 봇이 **마지막 리듀서 tick 시점**에 적은 값이고 곡선 끝점은 **마지막 마크
+            # 시각**이라 두 시점이 다를 수 있다 → 잔차는 참고용이며 verified 판정에 넣지 않는다.
+            "note": "봇 last_equity 는 마지막 리듀서 tick 시점 · 곡선 끝점은 마지막 마크 시점 "
+                    "(시점 차이만큼 정상적으로 다를 수 있어 판정에서 제외)",
+            "durable_source": "shadow_account_state.last_equity",
+        },
+        "note": (
+            "체결 원장만으로 재생한 수량·평단·현금이 봇의 durable 값과 일치하면 곡선의 입력이 옳다는 뜻."
+            if verified else
+            "⚠️ 재구성이 봇 durable 값과 어긋납니다 — 곡선을 성과 판단에 쓰지 마십시오."
+        ),
+    }
+
+    # ── TWR 판정 재검토 (대표님 2026-07-21 지시) ──
+    # TWR 의 목적은 **외부 입출금 효과 제거**다. 이 계정은 입출금이 없으므로 그 효과 자체가 없고,
+    # TWR 은 단일 구간 수익률로 붕괴한다: 구간을 어떻게 쪼개도 (1+r1)(1+r2)…= E_end/E_start.
+    # "입출금 0"은 주장이 아니라 **측정**이다 — 현금을 체결(realized−fee)만으로 재생했을 때
+    # durable cash_balance 와 잔차 0 이면, 체결 외 현금 유입·유출이 존재하지 않았다는 뜻이다.
+    equity_start = curve[0]["equity"] if curve else None
+    twr_pct = None
+    if curve and equity_start and float(equity_start) > 0 and final_equity is not None:
+        twr_pct = round((float(final_equity) / float(equity_start) - 1.0) * 100.0, 4)
+    twr = {
+        "computable": bool(cash_ok and twr_pct is not None),
+        "value_pct": twr_pct if cash_ok else None,
+        "external_flow_residual": cash_residual,
+        "verdict": (
+            "계산 가능 — 입출금이 실측 0(체결만으로 현금 전액 재생, 잔차 "
+            f"{cash_residual:.2e})이므로 TWR ≡ 시가평가 수익률(구간 분할과 무관하게 "
+            "(1+r₁)(1+r₂)…= E_end/E_start)."
+            if cash_ok and twr_pct is not None else
+            "계산 불가 — 체결만으로 현금이 재생되지 않아 외부 입출금 유무를 확정할 수 없습니다"
+            f"(잔차 {cash_residual})." if cash_residual is not None else
+            "계산 불가 — durable 현금 잔고를 읽지 못해 입출금 0 을 확인할 수 없습니다."
+        ),
+        "basis": "TWR = E_end/E_start − 1 (입출금 0 구간에서 정의와 일치)",
+        "window_start": meta["starts_at"],
+        "window_end": meta["ends_at"],
+    }
+
+    meta.update({
+        "available": True,
+        "points": len(curve),
+        "seed": seed_f,
+        "final_equity": final_equity,
+        "final_equity_pct": curve[-1]["equity_pct"] if curve else None,
+        "final_realized_pct": curve[-1]["realized_pct"] if curve else None,
+        "unrealized_now": curve[-1]["unrealized"] if curve else None,
+        "max_drawdown_pct": round(max_dd, 4),
+        "realized_basis_max_drawdown_pct": round(cash_max_dd, 4),
+        "drawdown_gap_pp": round(cash_max_dd - max_dd, 4),
+        "mark_gap_points": gap_points,
+        "labels": {
+            "equity": "시가평가 자산 (실현+미실현)",
+            "realized_equity": "실현손익만 (미실현 제외)",
+            "unrealized": "미실현 = 두 곡선의 차이",
+        },
+        "drawdown_note": (
+            "두 낙폭은 기준이 다르다 — 시가평가는 미실현을 포함한 **실제 자산 경로**의 낙폭이고, "
+            "실현 기준은 청산된 것만 센다(포지션을 들고 있는 동안 평평해 실제 낙폭을 놓친다). "
+            "리스크 판단은 시가평가 쪽을 본다."
+        ),
+    })
+    return {
+        "curve": curve,
+        "meta": meta,
+        "reconstruction_check": reconstruction_check,
+        "twr": twr,
     }
 
 
@@ -838,6 +1258,17 @@ def _read_v3_account(
             "WHERE action NOT IN (?, ?) ORDER BY observed_at",
             (_OA_ENTRY, _OA_ADD),
         ).fetchall()
+
+        # 시가평가 자산곡선 — 같은 열린 커넥션에서 체결 원장을 재생한다(추가 연결 없음).
+        # 실패해도 계정 패널 전체를 죽이지 않도록 자체 fail-soft(available=False + 사유)로 돌아온다.
+        mtm = _build_mtm_equity(
+            conn,
+            _v3_observations_db_path(),
+            _row_get(state_row, "seed_equity"),
+            opens,
+            _row_get(state_row, "cash_balance"),
+            _row_get(state_row, "last_equity"),
+        )
     except sqlite3.Error as exc:
         return False, {}, str(exc)
     finally:
@@ -952,6 +1383,7 @@ def _read_v3_account(
         "exits": exits,
         "daily": daily,
         "growth": growth,
+        "mtm": mtm,
         "summary": {
             "total_closed": total_closed,
             "win_count": win,
@@ -1451,6 +1883,472 @@ def _read_v3_calibration(db_path: Path) -> dict[str, Any]:
             "모든 셀이 fail-closed(미졸업) 상태."
         )
     return out
+
+
+# ══ 관리자 패널 (대표님 2026-07-21 요청) ═══════════════════════════════════════════
+# *"대시보드만 봐도 내가 제대로 설계가 되었는지 잘 되었는지 현재 상태는 뭔지 그런 탭이 있으면
+#   좋겠네. 약간 관리자 패널 느낌으로 터미널 실시간 로그 보이기도 하면서"*
+#
+# 4구획: ①실시간 로그 ②시스템 건강 ③재발 감사 ④구현 상태. 전부 read-only 이며 프로세스에
+# 어떤 신호도 보내지 않는다(``os.kill(pid, 0)`` = 존재 확인 전용 · ``ps`` = 조회 전용).
+# 제어(start/stop/restart)는 이 화면에 **없다** — 그건 ``scripts/ops/crypto_ctl.py`` 의 몫이고,
+# 읽기 전용 뷰어에 프로세스 제어를 배선하면 브라우저 요청 하나가 라이브 봇을 죽일 수 있다.
+
+_LOG_TAIL_MAX_LINES = 2000        # 응답 1건이 가져갈 수 있는 최대 줄수(메모리 보호)
+_LOG_TAIL_DEFAULT_LINES = 200
+_LOG_TAIL_MAX_BYTES = 512 * 1024  # 파일 끝에서 이만큼만 읽는다 — 로그가 GB 라도 응답시간 일정
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+_LOG_FILES = {"runtime": "v3_runtime.log", "dashboard": "dashboard.log"}
+
+# 크레덴셜 마스킹 — 2026-07-21 실측으로 현재 v3_runtime.log 에 토큰은 **없다**(텔레그램 발신은
+# 값을 로깅하지 않음). 그래도 마스킹을 두는 이유는 로그가 미래에 무엇을 담을지 보장할 수 없고,
+# 이 뷰어가 그 내용을 브라우저로 내보내기 때문이다. 반대로 **과잉 마스킹도 금지** — 봇이 찍는
+# config/bracket 버전 해시(64자 hex)는 크레덴셜이 아니라 진단 정보라 가린다면 화면이 못 쓰게 된다.
+# 따라서 "크레덴셜 형태"만 정확히 겨냥한다.
+_SECRET_PATTERNS = (
+    re.compile(r"bot\d{6,}:[A-Za-z0-9_-]{20,}"),                       # 텔레그램 봇 토큰
+    re.compile(r"(?i)(token|secret|password|passwd|api[_-]?key)"
+               r"(\s*[=:]\s*)(['\"]?)([^\s'\"]{6,})"),                  # key=value 형태
+    re.compile(r"(?i)authorization:\s*\S+"),
+)
+
+
+def _mask_secrets(line: str) -> str:
+    """크레덴셜 형태만 마스킹(진단 정보는 보존)."""
+    out = _SECRET_PATTERNS[0].sub("bot***:***", line)
+    out = _SECRET_PATTERNS[1].sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}***", out)
+    return _SECRET_PATTERNS[2].sub("Authorization: ***", out)
+
+
+def _log_path(name: str) -> Path:
+    """로그 파일 경로 — **allowlist 로만** 결정한다(경로 순회 차단).
+
+    쿼리 문자열을 경로에 붙이지 않는다: 알려진 키(``runtime``/``dashboard``)를 고정 파일명에
+    매핑할 뿐이라 ``?file=../../.env`` 류가 성립하지 않는다.
+    """
+    filename = _LOG_FILES.get(str(name or "").strip().lower(), _LOG_FILES["runtime"])
+    return Path(__file__).resolve().parents[1] / "logs" / filename
+
+
+def _read_log_tail(
+    path: Path, lines: int, level: str | None, query: str | None,
+) -> dict[str, Any]:
+    """로그 **끝부분만** 읽어 반환(전체 로드 금지 · 마스킹 후 반환).
+
+    큰 파일에서도 응답시간이 일정하도록 끝에서 ``_LOG_TAIL_MAX_BYTES`` 만 seek 해서 읽는다.
+    필터(``level``/``query``)는 그 창 안에서 적용한다 — 창 밖의 오래된 일치는 잡히지 않으므로
+    ``truncated`` 로 그 사실을 알린다(다 봤다고 착각시키지 않는다).
+    """
+    try:
+        n = max(1, min(int(lines or _LOG_TAIL_DEFAULT_LINES), _LOG_TAIL_MAX_LINES))
+    except (TypeError, ValueError):
+        n = _LOG_TAIL_DEFAULT_LINES
+    out: dict[str, Any] = {
+        "available": False, "reason": None, "path": str(path), "lines": [],
+        "returned": 0, "window_bytes": _LOG_TAIL_MAX_BYTES, "truncated": None,
+        "file_size": None, "modified_at": None,
+        "filter": {"level": level or None, "query": query or None},
+        "masking": "크레덴셜 형태(토큰·key=value·Authorization)만 마스킹 · 진단 해시는 원문 보존",
+    }
+    if not path.exists():
+        out["reason"] = f"로그 파일 없음: {path.name}"
+        return out
+    try:
+        size = path.stat().st_size
+        out["file_size"] = size
+        out["modified_at"] = datetime.fromtimestamp(
+            path.stat().st_mtime, timezone.utc
+        ).isoformat()
+        with path.open("rb") as fh:
+            start = max(0, size - _LOG_TAIL_MAX_BYTES)
+            fh.seek(start)
+            chunk = fh.read()
+        out["truncated"] = start > 0
+    except OSError as exc:
+        out["reason"] = f"로그 읽기 실패(fail-soft): {exc}"
+        return out
+    text = chunk.decode("utf-8", errors="replace")
+    raw = text.splitlines()
+    if out["truncated"] and raw:
+        raw = raw[1:]  # 창 경계에서 잘린 첫 줄은 버린다(반쪽 줄 표시 금지)
+    lvl = str(level or "").strip().upper()
+    q = str(query or "").strip()
+    picked = []
+    for line in raw:
+        if lvl and lvl in _LOG_LEVELS and not line.startswith(f"{lvl}:"):
+            continue
+        if q and q.lower() not in line.lower():
+            continue
+        picked.append(_mask_secrets(line))
+    out["available"] = True
+    out["lines"] = picked[-n:]
+    out["returned"] = len(out["lines"])
+    out["matched"] = len(picked)
+    out["scanned"] = len(raw)
+    if not picked:
+        out["reason"] = "창 안에 일치하는 줄이 없습니다(필터를 넓히거나 줄수를 늘리십시오)."
+    return out
+
+
+def _proc_uptime(pid: int) -> dict[str, Any]:
+    """PID 의 기동 시각·경과 — ``ps`` 조회 전용(신호 없음 · 셸 없음 · 고정 argv)."""
+    out: dict[str, Any] = {"etime": None, "started_at": None, "error": None}
+    try:
+        res = subprocess.run(  # noqa: S603 - 고정 argv · shell=False · 사용자 입력 없음
+            ["/bin/ps", "-p", str(int(pid)), "-o", "etime=,lstart="],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        out["error"] = str(exc)
+        return out
+    line = (res.stdout or "").strip()
+    if not line:
+        out["error"] = "ps 출력 없음(프로세스 없음)"
+        return out
+    parts = line.split(None, 1)
+    out["etime"] = parts[0] if parts else None
+    out["started_at"] = parts[1].strip() if len(parts) > 1 else None
+    return out
+
+
+def _process_probe(runtime_db: Path) -> dict[str, Any]:
+    """봇·대시보드 프로세스 생존 — PID·생사·uptime(read-only).
+
+    봇 PID 의 출처는 ``runtime.lock``(봇 자신이 쓴 flock 파일)이라 추측이 아니다. 생사 판정은
+    ``os.kill(pid, 0)`` — POSIX 표준의 **존재 확인 전용** 호출로 신호를 보내지 않는다.
+    대시보드는 이 코드가 도는 프로세스 자신이므로 ``os.getpid()`` 가 곧 정답이다.
+    """
+    bot: dict[str, Any] = {
+        "role": "V3 봇(auto_trade.app run)", "pid": None, "alive": None,
+        "source": "data/auto_trade_runtime/runtime.lock", "error": None,
+    }
+    lock = runtime_db.parent / "runtime.lock"
+    try:
+        bot["pid"] = int(lock.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError) as exc:
+        bot["error"] = f"락 파일 미확인: {exc} — 생사 미확인(꺼졌다는 뜻이 아닙니다)."
+    if bot["pid"]:
+        try:
+            os.kill(int(bot["pid"]), 0)
+            bot["alive"] = True
+        except ProcessLookupError:
+            bot["alive"] = False
+        except PermissionError:
+            bot["alive"] = True
+        except OSError as exc:
+            bot["error"] = str(exc)
+        if bot["alive"]:
+            bot.update(_proc_uptime(int(bot["pid"])))
+    dash: dict[str, Any] = {
+        "role": "대시보드(dashboard.app)", "pid": os.getpid(), "alive": True,
+        "source": "os.getpid() — 이 응답을 만든 프로세스 자신", "error": None,
+    }
+    dash.update(_proc_uptime(os.getpid()))
+    return {"bot": bot, "dashboard": dash}
+
+
+# ── 재발 감사(recurrence audit) ──────────────────────────────────────────────
+# 대표님 지적: "고쳤다는 주장을 검증할 수단이 없다." → 봉합한 결함이 **다시 켜지면 드러나는
+# 신호**를 화면에 상시 띄운다. 판정 기준을 함께 노출한다(블랙박스 금지 — 무엇을 세는지, 임계가
+# 무엇인지, 어느 소스를 보는지를 각 항목이 문장으로 들고 다닌다).
+#
+# 수정 시각 = 실제 커밋 시각(``git show -s --format=%cI`` 실행 확인, UTC 환산):
+_FIX_DUST_ZENO_UTC = "2026-07-20T18:14:51+00:00"    # 9a6341a 먼지 축소 루프(Zeno) 근본수정
+_FIX_BOOT_KILL_UTC = "2026-07-20T19:22:42+00:00"    # 59102f3 콜드 레지스트리 경합 → 헛 kill 제거
+_FIX_KILL_RELEASE_UTC = "2026-07-20T15:58:58+00:00"  # de939e9 kill 래치 자동해제
+_KILL_LATCH_STUCK_MIN = 30.0   # kill 이 이 분수 넘게 걸려 있으면 "고착"으로 본다
+_BOOT_MARKER = "runtime phase -> reconciling"
+_REDUCER_KILL_MARKER = "kill tick: portfolio reduction unavailable"
+_SCAN_HEALTH_RE = re.compile(r"health=\[([^\]]*)\]")
+
+
+def _audit_dust_fills(runtime_db: Path) -> dict[str, Any]:
+    """먼지 체결(Zeno 루프) 재발 — **DB 기반**이라 실제 시각으로 판정한다.
+
+    세는 것: 청산 체결 중 ``quantity < 개시수량 × DUST_RESIDUAL_FRACTION(1e-4)`` 인 행.
+    판정: 수정 커밋(9a6341a) **이후 시각**에 그런 행이 1건이라도 있으면 재발.
+    """
+    out: dict[str, Any] = {
+        "key": "dust_fills",
+        "label": "먼지 체결(Zeno 축소 루프)",
+        "criterion": (
+            f"청산 체결의 수량 < 개시수량 × {_DUST_FILL_FRACTION:g}(봇 상수 DUST_RESIDUAL_FRACTION) "
+            f"인 행을 세고, 수정 시각({_FIX_DUST_ZENO_UTC}) 이후 발생분이 0 이어야 정상"
+        ),
+        "source": "runtime.sqlite3 · shadow_account_fills (실제 체결 시각 보유)",
+        "fixed_at": _FIX_DUST_ZENO_UTC,
+        "count_after_fix": None, "count_before_fix": None,
+        "last_seen": None, "verdict": "미확인", "detail": None,
+    }
+    if not runtime_db.exists():
+        out["detail"] = "runtime.sqlite3 없음"
+        return out
+    try:
+        conn = _connect_ro(runtime_db)
+    except sqlite3.Error as exc:
+        out["detail"] = f"열기 실패: {exc}"
+        return out
+    try:
+        opened: dict[str, float] = {}
+        for r in conn.execute(
+            "SELECT position_id, SUM(quantity) q FROM shadow_account_fills "
+            "WHERE action IN (?, ?) GROUP BY position_id", (_OA_ENTRY, _OA_ADD),
+        ):
+            try:
+                opened[str(r["position_id"])] = float(r["q"] or 0.0)
+            except (TypeError, ValueError):
+                continue
+        rows = conn.execute(
+            "SELECT position_id, quantity, observed_at FROM shadow_account_fills "
+            "WHERE action NOT IN (?, ?) ORDER BY observed_at", (_OA_ENTRY, _OA_ADD),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        out["detail"] = f"조회 실패: {exc}"
+        return out
+    finally:
+        conn.close()
+    before = after = 0
+    last = None
+    for r in rows:
+        base = opened.get(str(r["position_id"]))
+        try:
+            if not base or float(r["quantity"]) >= _DUST_FILL_FRACTION * base:
+                continue
+        except (TypeError, ValueError):
+            continue
+        ts = str(r["observed_at"] or "")
+        if ts > _FIX_DUST_ZENO_UTC:
+            after += 1
+        else:
+            before += 1
+        last = ts if last is None or ts > last else last
+    out.update({
+        "count_before_fix": before, "count_after_fix": after, "last_seen": last,
+        "verdict": "정상" if after == 0 else "재발",
+        "detail": (
+            f"수정 전 {before}건(원장에 남은 과거 사고 흔적) · 수정 후 {after}건"
+            if after == 0 else
+            f"⚠️ 수정({_FIX_DUST_ZENO_UTC}) 이후 {after}건 발생 — 마지막 {last}"
+        ),
+    })
+    return out
+
+
+def _audit_log_signals(log_path: Path) -> list[dict[str, Any]]:
+    """로그 기반 재발 신호 2종 — reducer 헛 kill · 전 심볼 unusable.
+
+    **한계를 먼저 밝힌다:** ``v3_runtime.log`` 는 로깅 포맷에 asctime 이 없어 **줄마다 시각이
+    없다**(실측). 따라서 "언제"로는 자를 수 없고, 대신 **"현재 프로세스의 부팅 이후 구간"**으로
+    자른다 — 부팅 마커(``runtime phase -> reconciling``)의 마지막 출현 이후 줄들이 곧 현재 실행분.
+    이 기준을 화면에도 그대로 적는다(시각을 지어내지 않는다).
+    """
+    reducer: dict[str, Any] = {
+        "key": "reducer_kill_trip",
+        "label": "reducer 실패로 인한 진입 kill 트립",
+        "criterion": (
+            f"현재 프로세스 부팅 이후 구간에서 '{_REDUCER_KILL_MARKER}' 줄을 세고 0 이어야 정상 "
+            f"(부팅 경계 = 마지막 '{_BOOT_MARKER}' 줄)"
+        ),
+        "source": "logs/v3_runtime.log (줄 단위 · 로그에 타임스탬프 없음)",
+        "fixed_at": _FIX_BOOT_KILL_UTC,
+        "count_current_boot": None, "verdict": "미확인", "detail": None, "sample": None,
+    }
+    unusable: dict[str, Any] = {
+        "key": "all_symbols_unusable",
+        "label": "전 심볼 관측 unusable(시계 오차 계열)",
+        "criterion": (
+            "현재 프로세스 부팅 이후 scan 줄 중 health=[...] 의 **모든** 심볼이 unusable 인 "
+            "줄을 세고 0 이어야 정상"
+        ),
+        "source": "logs/v3_runtime.log · scan[...] health=[...]",
+        "fixed_at": None,
+        "count_current_boot": None, "scan_lines": None,
+        "verdict": "미확인", "detail": None, "sample": None,
+    }
+    if not log_path.exists():
+        for c in (reducer, unusable):
+            c["detail"] = f"로그 파일 없음: {log_path.name}"
+        return [reducer, unusable]
+    try:
+        size = log_path.stat().st_size
+        with log_path.open("rb") as fh:
+            fh.seek(max(0, size - _LOG_TAIL_MAX_BYTES))
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError as exc:
+        for c in (reducer, unusable):
+            c["detail"] = f"로그 읽기 실패: {exc}"
+        return [reducer, unusable]
+    lines = text.splitlines()
+    boots = [i for i, ln in enumerate(lines) if _BOOT_MARKER in ln]
+    seg = lines[boots[-1]:] if boots else lines
+    boot_note = (
+        "부팅 마커 기준 현재 실행 구간" if boots else
+        "⚠️ 읽은 창 안에 부팅 마커가 없어 창 전체를 검사(더 오래된 실행분이 섞였을 수 있음)"
+    )
+
+    red_hits = [ln for ln in seg if _REDUCER_KILL_MARKER in ln]
+    # kill 이 왜 났는지는 다음 줄들의 예외 메시지에 있다 — 원문을 그대로 인용한다(요약·각색 금지).
+    causes: dict[str, int] = {}
+    for i, ln in enumerate(seg):
+        if ln.startswith(("ValueError:", "RuntimeError:", "KeyError:")):
+            causes[ln.strip()[:160]] = causes.get(ln.strip()[:160], 0) + 1
+    reducer.update({
+        "count_current_boot": len(red_hits),
+        "verdict": "정상" if not red_hits else "재발",
+        "boot_scope": boot_note,
+        "detail": (
+            "현재 실행 구간에서 발생 0건"
+            if not red_hits else
+            f"⚠️ 현재 실행 구간에서 {len(red_hits)}건 — 진입이 그때마다 차단됩니다"
+        ),
+        "sample": _mask_secrets(red_hits[-1])[:300] if red_hits else None,
+        "exception_causes": [
+            {"message": k, "count": v}
+            for k, v in sorted(causes.items(), key=lambda kv: -kv[1])[:5]
+        ],
+    })
+
+    scan_lines = 0
+    all_un = 0
+    last_un = None
+    for ln in seg:
+        m = _SCAN_HEALTH_RE.search(ln)
+        if not m:
+            continue
+        scan_lines += 1
+        states = m.group(1).split()
+        if states and all(s.endswith("=unusable") for s in states):
+            all_un += 1
+            last_un = ln
+    unusable.update({
+        "count_current_boot": all_un, "scan_lines": scan_lines,
+        "verdict": "정상" if all_un == 0 else "재발",
+        "boot_scope": boot_note,
+        "detail": (
+            f"scan {scan_lines}회 중 전 심볼 unusable 0회"
+            if all_un == 0 else
+            f"⚠️ scan {scan_lines}회 중 {all_un}회가 전 심볼 unusable — 그 tick 은 진입 후보가 0"
+        ),
+        "sample": _mask_secrets(last_un)[:300] if last_un else None,
+    })
+    return [reducer, unusable]
+
+
+def _audit_kill_latch(runtime_db: Path) -> dict[str, Any]:
+    """kill 래치 고착 — 현재 kill 이 켜진 채 임계 시간을 넘겼는지.
+
+    **한계 명시:** ``authority_versions`` 는 singleton(1행)이라 **kill 이력이 durable 하지 않다**
+    (실측: 1행). 따라서 "과거에 몇 분 걸려 있었나"는 이 소스로 답할 수 없고, 답할 수 있는 것은
+    **지금 걸려 있는지와 얼마나 오래인지**뿐이다. 과거 트립 빈도는 위 로그 기반 항목이 담당한다.
+    """
+    out: dict[str, Any] = {
+        "key": "kill_latch_stuck",
+        "label": "kill 래치 고착(자동해제 실패)",
+        "criterion": (
+            f"kill_entries=1 이면서 트립 시각으로부터 {_KILL_LATCH_STUCK_MIN:.0f}분 초과 경과면 고착"
+        ),
+        "source": "runtime.sqlite3 · authority_versions (singleton — 이력 없음, 현재 상태만)",
+        "fixed_at": _FIX_KILL_RELEASE_UTC,
+        "kill_entries": None, "kill_reason": None, "tripped_at": None,
+        "held_min": None, "verdict": "미확인", "detail": None,
+        "history_limit": "이 표는 **현재 래치 상태**만 판정합니다 — 과거 트립 이력은 원장에 없습니다"
+                         "(트립 빈도는 'reducer kill 트립' 항목의 로그 집계를 보십시오).",
+    }
+    if not runtime_db.exists():
+        out["detail"] = "runtime.sqlite3 없음"
+        return out
+    ok, kill, err = _read_v3_kill(runtime_db)
+    if not ok:
+        out["detail"] = f"kill authority 읽기 실패: {err}"
+        return out
+    active = bool(kill.get("kill_entries"))
+    tripped = kill.get("kill_tripped_at") or kill.get("manual_tripped_at")
+    held = _minutes_since(tripped, datetime.now(timezone.utc)) if tripped else None
+    out.update({
+        "kill_entries": kill.get("kill_entries"),
+        "kill_reason": kill.get("kill_reason") or kill.get("manual_reason") or "",
+        "kill_epoch": kill.get("kill_epoch"),
+        "tripped_at": tripped, "held_min": held,
+    })
+    if not active:
+        out["verdict"] = "정상"
+        out["detail"] = "kill 비활성 — 신규 진입 허용 상태"
+    elif held is not None and held > _KILL_LATCH_STUCK_MIN:
+        out["verdict"] = "재발"
+        out["detail"] = (
+            f"⚠️ kill 활성 {held:.1f}분 경과(임계 {_KILL_LATCH_STUCK_MIN:.0f}분 초과) — "
+            f"사유 '{out['kill_reason']}'. 자동해제가 동작하지 않았을 수 있습니다."
+        )
+    else:
+        out["verdict"] = "주의"
+        out["detail"] = (
+            f"kill 활성(경과 {held if held is not None else '미확인'}분, 임계 미만) — "
+            f"사유 '{out['kill_reason']}'. 자동해제 대기 중일 수 있습니다."
+        )
+    return out
+
+
+def _implementation_status(runtime_db: Path, obs_db: Path, learning_db: Path) -> dict[str, Any]:
+    """구현 상태 — **주장이 아니라 존재 검사**로 채운다(요청 시점에 실제로 확인).
+
+    각 축은 파일/디렉터리/테이블의 **실존 여부**로 판정한다. 미구현 축은 감추지 않는다 — 특히
+    프로젝트 목적서(``CLAUDE.md`` §1 "미국 지수 관계성 + 이벤트 기반")의 두 축은 V3 에 없다
+    (건의사항 2026-07-21-07 로 대표님께 보고된 설계 공백).
+    """
+    src = Path(__file__).resolve().parents[1] / "00_auto_trade" / "src" / "auto_trade"
+    weapons_dir = src / "weapons"
+    try:
+        weapons = sorted(
+            p.name for p in weapons_dir.iterdir()
+            if p.is_dir() and not p.name.startswith("__")
+        ) if weapons_dir.exists() else []
+    except OSError:
+        weapons = []
+
+    def _axis(
+        label: str, present: bool, evidence: str, note: str = "",
+    ) -> dict[str, Any]:
+        return {
+            "label": label,
+            "status": "구현" if present else "미구현",
+            "evidence": evidence,
+            "note": note,
+        }
+
+    axes = [
+        _axis("01 관측 — 마크·OI·테이커·펀딩", obs_db.exists(),
+              f"{obs_db.name} · flow_observations"),
+        _axis("03 전략 무기(수직 플러그인)", bool(weapons),
+              f"weapons/ 하위 {len(weapons)}종: {', '.join(weapons)}" if weapons
+              else "weapons/ 미발견"),
+        _axis("06 리스크·사이징 + kill authority", (src / "risk" / "engine.py").exists(),
+              "risk/engine.py · infra/kill.py"),
+        _axis("07 집행(paper 섀도우)", (src / "execute" / "shadow.py").exists(),
+              "execute/shadow.py — 실주문 코드 0"),
+        _axis("08 포지션 관리", (src / "manage" / "service.py").exists(),
+              "manage/service.py"),
+        _axis("09 학습 원장·귀인", learning_db.exists(),
+              f"{learning_db.name} · manage_decisions"),
+        _axis("미국 지수(미장) 관계성 축",
+              (src / "observe" / "sources" / "equity_index.py").exists(),
+              "observe/sources/ 에 지수 소스 없음 — 실측",
+              "프로젝트 목적서(CLAUDE.md §1)의 절반. V2 에 있었으나 V3 로 미이식 = 설계 공백. "
+              "건의사항 2026-07-21-07 로 보고됨(대표님 착수 순서 결정 대기)."),
+        _axis("이벤트(뉴스·FOMC) 기반 방향성 축",
+              (src / "observe" / "sources" / "events.py").exists(),
+              "observe/sources/ 에 이벤트 소스 없음 — 실측",
+              "위와 동일한 설계 공백(건의사항 2026-07-21-07)."),
+        _axis("실거래 발주 경로", False,
+              "endpoints allowlist = 공개 GET 전용",
+              "**의도된 미구현** — CLAUDE.md §2 정책 1(실거래 절대 차단). 구현 대상이 아닙니다."),
+    ]
+    built = sum(1 for a in axes if a["status"] == "구현")
+    return {
+        "axes": axes,
+        "built": built,
+        "total": len(axes),
+        "note": "각 항목은 요청 시점에 파일·테이블 실존을 확인한 결과입니다(정적 주장 아님).",
+    }
 
 
 def _read_json_or_none(path: str | Path) -> Any:
@@ -1995,6 +2893,72 @@ class CryptoReader:
             "calibration": _read_v3_calibration(cal_db),
         }
 
+    def v3_admin(self) -> dict[str, Any]:
+        """관리자 패널 — 프로세스 생존 · 레인 하트비트 · kill · **재발 감사** · 구현 상태.
+
+        (대표님 2026-07-21 요청 "관리자 패널 느낌"의 데이터면.) 전부 read-only 이고, 이 화면에는
+        제어 동작이 없다 — 프로세스 조작은 ``scripts/ops/crypto_ctl.py`` 소관이다.
+
+        재발 감사의 존재 이유: *"고쳤다는 주장을 검증할 수단이 없다"*. 각 항목은 **판정 기준
+        문장**을 함께 들고 다니며(무엇을 세는지·임계·소스), 기준을 못 적용하면 "정상"이 아니라
+        "미확인"으로 남는다. 어떤 섹션이 실패해도 나머지는 살아서 온다(구획별 fail-soft).
+        """
+        runtime_db = _v3_runtime_db_path()
+        learning_db = _v3_learning_db_path()
+        obs_db = _v3_observations_db_path()
+        log_path = _log_path("runtime")
+
+        checks = [_audit_dust_fills(runtime_db)]
+        checks.extend(_audit_log_signals(log_path))
+        checks.append(_audit_kill_latch(runtime_db))
+        counts = {"재발": 0, "정상": 0, "주의": 0, "미확인": 0}
+        for c in checks:
+            counts[c["verdict"]] = counts.get(c["verdict"], 0) + 1
+
+        open_positions: int | None = None
+        if runtime_db.exists():
+            try:
+                conn = _connect_ro(runtime_db)
+            except sqlite3.Error:
+                conn = None
+            if conn is not None:
+                try:
+                    open_positions = conn.execute(
+                        "SELECT COUNT(*) FROM shadow_account_positions"
+                    ).fetchone()[0]
+                except sqlite3.Error:
+                    open_positions = None
+                finally:
+                    conn.close()
+
+        kill = self.v3_status()["kill"]
+        return {
+            "as_of": datetime.now(timezone.utc).isoformat(),
+            "processes": _process_probe(runtime_db),
+            "liveness": _read_v3_liveness(runtime_db, learning_db, obs_db),
+            "kill": kill,
+            "open_positions": open_positions,
+            "recurrence": {
+                "checks": checks,
+                "summary": counts,
+                "verdict": "재발 있음" if counts.get("재발") else (
+                    "미확인 포함" if counts.get("미확인") else "전 항목 정상"
+                ),
+                "note": "각 항목의 '판정 기준'이 무엇을 세는지를 그대로 적습니다(블랙박스 금지).",
+            },
+            "implementation": _implementation_status(runtime_db, obs_db, learning_db),
+            "log_files": {
+                k: str(_log_path(k)) for k in _LOG_FILES
+            },
+        }
+
+    def logs(
+        self, name: str = "runtime", lines: int = _LOG_TAIL_DEFAULT_LINES,
+        level: str | None = None, query: str | None = None,
+    ) -> dict[str, Any]:
+        """로그 tail — 파일 끝 창만 읽어 마스킹 후 반환(읽기 전용 · 응답시간 일정)."""
+        return _read_log_tail(_log_path(name), lines, level, query)
+
     def v3_account(self, limit: int = 50) -> dict[str, Any]:
         """V3 paper-shadow 매매현황(runtime.sqlite3 effect store) — read-only direct read.
 
@@ -2015,7 +2979,8 @@ class CryptoReader:
                 "reason": "V3 runtime 대기 — effect store(runtime.sqlite3) 미생성. "
                 "runtime 기동 후 매매현황이 표시됩니다.",
                 "account": {}, "open_positions": [], "exits": [], "daily": [],
-                "summary": {}, "curve_meta": empty_meta, "db_path": str(path),
+                "growth": {}, "mtm": {}, "summary": {}, "curve_meta": empty_meta,
+                "db_path": str(path),
             }
         ok, data, err = _read_v3_account(path, limit)
         if not ok:
@@ -2023,7 +2988,8 @@ class CryptoReader:
                 "available": False,
                 "reason": f"V3 effect store 읽기 실패(fail-soft): {err}",
                 "account": {}, "open_positions": [], "exits": [], "daily": [],
-                "summary": {}, "curve_meta": empty_meta, "db_path": str(path),
+                "growth": {}, "mtm": {}, "summary": {}, "curve_meta": empty_meta,
+                "db_path": str(path),
             }
         reason = None
         if not data["open_positions"] and not data["exits"]:

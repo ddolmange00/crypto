@@ -286,6 +286,24 @@
     }
     .ctrl.paused{ color:var(--amber); border-color:#ecd7ac }
 
+    /* ── 관리자 패널: 터미널형 로그 뷰어 · 감사 카드 ── */
+    .logview{
+      margin:8px 0 0; padding:10px 12px; height:360px; overflow:auto;
+      background:#0f1420; color:#c9d3e0; border:1px solid var(--line); border-radius:8px;
+      font-family:var(--mono); font-size:11px; line-height:1.55; white-space:pre-wrap;
+      word-break:break-word;
+    }
+    .logview .lg-warn{ color:#e6b455 } .logview .lg-err{ color:#f0716f }
+    .logview .lg-info{ color:#8fa3bd } .logview .lg-hit{ background:rgba(226,182,77,.18) }
+    .audit{ border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px }
+    .audit.bad{ border-color:#f0a9a7; background:rgba(240,113,111,.06) }
+    .audit.good{ border-color:#bfe2cd; background:rgba(89,195,106,.05) }
+    .audit.warn{ border-color:#ecd7ac; background:rgba(226,182,77,.06) }
+    .audit .ttl{ font-weight:600; font-size:12.5px; display:flex; justify-content:space-between; gap:10px }
+    .audit .crit{ color:var(--mute2); font-size:11px; margin-top:5px; font-family:var(--mono) }
+    .audit .det{ font-size:12px; margin-top:5px }
+    .audit .src{ color:var(--mute2); font-size:10.5px; margin-top:4px; font-family:var(--mono) }
+
     .metastrip{ display:flex; gap:14px; flex-wrap:wrap; color:var(--mute2); font-size:11.5px; margin-bottom:10px; font-family:var(--mono) }
     .kpistrip{
       display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px;
@@ -526,6 +544,7 @@
     <button data-tab="cryptoPerf">성과</button>
     <button data-tab="cryptoObserve">관찰</button>
     <button data-tab="cryptoCore">시스템<span id="coreTag" class="tag" style="display:none">0</span></button>
+    <button data-tab="cryptoAdmin">관리자<span id="adminTag" class="tag" style="display:none">0</span></button>
   </nav>
   <main>
     <!-- ============== 00 · 시장 브리핑 — [생산자 없음 · 아카이브] ==============
@@ -624,6 +643,22 @@
         <div class="body">
           <div class="chart-wrap"><canvas id="ctPnlChart"></canvas></div>
           <div id="ctPnlEmpty"></div>
+        </div>
+      </section>
+      <!-- ============== 시가평가(mark-to-market) 자산곡선 ==============
+           2026-07-21 신설. 대표님 지적: 직전 슬라이스는 TWR 을 못 만든다며 **라벨만** 바꿨고,
+           곡선의 진짜 결함(미실현이 안 들어감 = 포지션 보유 중 곡선이 멈춤)은 그대로였다.
+           여기서 곡선 자체를 채운다 — 체결 원장으로 시점별 포지션을 재구성하고 그 시점의 관측
+           마크로 평가한다. 공식은 봇 자신의 것(risk/portfolio_reducer.py:206-209)이라 재판정 0.
+           실현 전용 곡선을 **함께** 그려 두 선의 간격이 곧 미실현이 되게 한다. -->
+      <section>
+        <h2>시가평가 자산곡선 <span class="hint muted">미실현 포함 · 봇의 equity 정의 그대로</span></h2>
+        <div class="body">
+          <div id="ctMtmEmpty"></div>
+          <div id="ctMtmKpis" class="kpis"></div>
+          <div class="chart-wrap" style="height:240px;margin-top:8px"><canvas id="ctMtmChart"></canvas></div>
+          <div id="ctMtmMeta" class="hint muted" style="margin-top:8px"></div>
+          <div id="ctMtmRecon" style="margin-top:8px"></div>
         </div>
       </section>
       <section>
@@ -804,6 +839,60 @@
       <section>
         <h2>⑥ AI 매매 복기 — 신호별 품질 + 개별 복기 <span class="hint muted">Ollama 사후분석</span></h2>
         <div class="body"><div id="cdReviews"></div></div>
+      </section>
+    </div>
+
+    <!-- ============== 관리자 패널 (대표님 2026-07-21 요청) ==============
+         *"대시보드만 봐도 내가 제대로 설계가 되었는지 잘 되었는지 현재 상태는 뭔지 그런 탭이
+           있으면 좋겠네. 약간 관리자 패널 느낌으로 터미널 실시간 로그 보이기도 하면서"*
+         소스 = /api/crypto/v3_admin (상태·감사) + /api/crypto/logs (tail). 둘 다 **읽기 전용**이고
+         이 화면에는 start/stop 버튼이 없다 — 제어는 scripts/ops/crypto_ctl.py 소관이다. -->
+    <div id="cryptoAdmin" class="tab">
+      <section>
+        <h2>재발 감사 <span class="hint muted">"고쳤다"는 주장이 유지되는지 — 신호가 켜지면 재발</span></h2>
+        <div class="body">
+          <div id="admAuditVerdict"></div>
+          <div id="admAudit"></div>
+        </div>
+      </section>
+      <section>
+        <h2>시스템 건강 <span class="hint muted">프로세스 · 레인 하트비트 · kill</span></h2>
+        <div class="body">
+          <div id="admProcs" class="kpis"></div>
+          <div id="admKill" style="margin-top:8px"></div>
+          <div id="admLanes" style="margin-top:8px"></div>
+        </div>
+      </section>
+      <section>
+        <h2>실시간 로그 <span class="hint muted">읽기 전용 tail · 크레덴셜 마스킹</span></h2>
+        <div class="body">
+          <div class="secrow" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <select id="admLogFile" class="ctrl">
+              <option value="runtime">봇 (v3_runtime.log)</option>
+              <option value="dashboard">대시보드 (dashboard.log)</option>
+            </select>
+            <select id="admLogLevel" class="ctrl">
+              <option value="">전체 레벨</option>
+              <option value="INFO">INFO</option>
+              <option value="WARNING">WARNING</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+            <input id="admLogQ" class="ctrl" type="text" placeholder="키워드 필터" style="min-width:160px">
+            <select id="admLogLines" class="ctrl">
+              <option value="100">100줄</option>
+              <option value="200" selected>200줄</option>
+              <option value="500">500줄</option>
+              <option value="1000">1000줄</option>
+            </select>
+            <label class="ctrl" style="cursor:pointer"><input id="admLogFollow" type="checkbox" checked> 자동 스크롤</label>
+            <span id="admLogMeta" class="hint muted"></span>
+          </div>
+          <pre id="admLogView" class="logview">로그 로딩 중…</pre>
+        </div>
+      </section>
+      <section>
+        <h2>구현 상태 <span class="hint muted">요청 시점 파일·테이블 실존 검사 — 주장 아님</span></h2>
+        <div class="body"><div id="admImpl"></div></div>
       </section>
     </div>
   </main>
@@ -1350,8 +1439,10 @@
         document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
         btn.classList.add("active");
         $(btn.dataset.tab).classList.add("active");
-        if (latestCrypto) { renderPnlChart(latestCrypto); renderGrowth(); }  // charts need visible canvas to size
+        if (latestCrypto) { renderPnlChart(latestCrypto); renderMtm(); renderGrowth(); }  // charts need visible canvas to size
         if (btn.dataset.tab === "cryptoObserve") renderEntryChart();
+        if (btn.dataset.tab === "cryptoAdmin") { loadAdmin(); loadLogs(); }
+        syncLogTimer();
       });
     });
 
@@ -2100,6 +2191,7 @@
         : `${fmt(sumq.total_closed ?? 0)}건`;
       renderOpenPositions(opens);
       renderPnlChart(c);
+      renderMtm();
       renderGrowth();
       renderChangelog(c);
       renderEpochs(c);
@@ -2408,6 +2500,221 @@
         { label:"낙폭", data:uw.map(u=>u.drawdown_pct), borderColor:"#f85149", backgroundColor:"rgba(248,81,73,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:2 },
       ], 2, "%");
     }
+    // ── 시가평가(mark-to-market) 자산곡선 (2026-07-21 신설) ──────────────────────
+    // 소스 = /api/crypto/v3_account 의 mtm 블록. 두 선을 함께 그린다:
+    //   ① 시가평가 자산 = 실현 + 미실현 (봇의 equity 정의 그대로)
+    //   ② 실현손익만    = 청산된 것만 (기존 성과곡선과 같은 기준)
+    // 두 선의 간격이 곧 미실현이고, 그게 대표님이 "곡선이 멈춘다"고 하신 부분이다.
+    // 값을 못 만들면 사유를 그 자리에 쓴다 — 빈 상자로 두지 않는다.
+    let mtmChart = null;
+    function renderMtm() {
+      const m = ((latestV3Account || {}).mtm) || {};
+      const meta = m.meta || {}, curve = m.curve || [], rc = m.reconstruction_check || {}, tw = m.twr || {};
+      if (!meta.available || !curve.length) {
+        if (mtmChart) { mtmChart.destroy(); mtmChart = null; }
+        $("ctMtmKpis").innerHTML = "";
+        $("ctMtmMeta").innerHTML = "";
+        $("ctMtmRecon").innerHTML = "";
+        $("ctMtmEmpty").innerHTML = `<div class="empty">${esc(meta.reason ||
+          (latestV3Account||{}).reason || "시가평가 곡선 미산출")}</div>`;
+        return;
+      }
+      $("ctMtmEmpty").innerHTML = "";
+      // TWR 판정은 리더가 내린 문장을 그대로 인용한다(대시보드가 재판정하지 않는다).
+      const twrKpi = tw.computable
+        ? kpi("TWR (시간가중수익률)", `<span class="${cls(tw.value_pct)}">${pct(tw.value_pct)}</span>`,
+              "", "입출금 0 → 시가평가 수익률과 동일")
+        : kpi("TWR", '<span class="muted">계산 불가</span>', "", esc(tw.verdict || ""));
+      $("ctMtmKpis").innerHTML = [
+        kpi("시가평가 자산", num(meta.final_equity, 2),
+            cls(meta.final_equity_pct), `${pct(meta.final_equity_pct)} · 미실현 포함`),
+        kpi("미실현 (현재)", `<span class="${cls(meta.unrealized_now)}">${num(meta.unrealized_now,2)}</span>`,
+            "", "두 곡선의 간격"),
+        kpi("최대낙폭 (시가평가)", `<span class="neg">${pct(meta.max_drawdown_pct)}</span>`,
+            "", `실현 기준 ${pct(meta.realized_basis_max_drawdown_pct)}`),
+        twrKpi,
+      ].join("");
+      const lbl = curve.map(p => fmtTs(p.ts));
+      mtmChart = growthLine($("ctMtmChart"), mtmChart, lbl, [
+        { label:"시가평가 자산 (실현+미실현)", data:curve.map(p=>p.equity_pct), borderColor:"#2f6bd6",
+          backgroundColor:"rgba(90,167,232,0.10)", borderWidth:2, fill:true, tension:0.2, pointRadius:0 },
+        { label:"실현손익만 (미실현 제외)", data:curve.map(p=>p.realized_pct), borderColor:"#c99a06",
+          borderWidth:1.5, borderDash:[4,3], fill:false, tension:0.2, pointRadius:0 },
+      ], 2, "%");
+      const gap = meta.drawdown_gap_pp;
+      $("ctMtmMeta").innerHTML = [
+        `구간 <b>${fmtTs(meta.starts_at)} ~ ${fmtTs(meta.ends_at)}</b> · ${fmt(meta.points)}점(${fmt(meta.grid_step_sec)}초 격자)`,
+        `첫 체결 ${fmtTs(meta.first_fill_at)}`,
+        esc(meta.coverage_note || ""),
+        `최대낙폭 비교: 시가평가 ${pct(meta.max_drawdown_pct)} vs 실현 기준 ${pct(meta.realized_basis_max_drawdown_pct)}` +
+          (gap == null ? "" : ` (차이 ${num(gap,3)}%p)`),
+        esc(meta.drawdown_note || ""),
+        `공식 출처: <code>${esc(meta.equity_formula_source || "")}</code>`,
+        meta.mark_gap_points ? `<span class="warn">마크 결측 ${fmt(meta.mark_gap_points)}점 — 그 시점 미실현은 일부만 반영</span>` : "",
+      ].filter(Boolean).join("<br>");
+      // 재구성 검증 — 봇 durable 값과의 잔차를 그대로 보여준다("믿어달라" 금지).
+      const okCls = rc.verified ? "ok" : "bad";
+      const prows = (rc.positions || []).map(p =>
+        `<tr><td>${esc(p.position_id)}</td><td class="num">${num(p.recon_qty,6)}</td>` +
+        `<td class="num">${num(p.live_qty,6)}</td><td class="num">${p.qty_residual==null?"—":p.qty_residual.toExponential(1)}</td>` +
+        `<td>${p.match?'<span class="ok">일치</span>':'<span class="bad">불일치</span>'}</td></tr>`).join("");
+      $("ctMtmRecon").innerHTML =
+        `<details class="plan-fold"><summary>재구성 검증 — 봇 durable 값과 대조 ` +
+        `<span class="${okCls}">${rc.verified ? "검증됨" : "검증 실패"}</span></summary><div class="plan-box" style="white-space:normal">` +
+        `<div style="font-size:11.5px">${esc(rc.note || "")}</div>` +
+        `<div class="muted" style="font-size:11px;margin-top:6px;font-family:var(--mono)">` +
+        `현금: 재구성 ${num((rc.cash||{}).reconstructed,6)} vs durable ${num((rc.cash||{}).durable,6)} · ` +
+        `잔차 ${(rc.cash||{}).residual==null?"—":Number((rc.cash||{}).residual).toExponential(2)} (허용 ${rc.tolerance})<br>` +
+        `equity: 재구성 ${num((rc.equity||{}).reconstructed,6)} vs 봇 last_equity ${num((rc.equity||{}).durable,6)} · ` +
+        `잔차 ${(rc.equity||{}).residual==null?"—":Number((rc.equity||{}).residual).toExponential(2)}<br>` +
+        `<span class="muted">${esc((rc.equity||{}).note||"")}</span></div>` +
+        (prows ? `<table style="margin-top:6px"><thead><tr><th>포지션</th><th class="num">재구성 수량</th>` +
+          `<th class="num">봇 수량</th><th class="num">잔차</th><th>판정</th></tr></thead><tbody>${prows}</tbody></table>` : "") +
+        `</div></details>`;
+    }
+
+    // ── 관리자 패널 ─────────────────────────────────────────────────────────────
+    // 소스 = /api/crypto/v3_admin. 탭이 열려 있을 때만 가져온다(닫혀 있으면 폴링 비용 0).
+    let latestAdmin = null;
+    async function loadAdmin() {
+      try { latestAdmin = await getJSON("/api/crypto/v3_admin"); }
+      catch (e) { latestAdmin = null; }
+      paintAdmin();
+    }
+    function paintAdmin() {
+      const a = latestAdmin;
+      if (!a) {
+        $("admAuditVerdict").innerHTML =
+          '<div class="offline-note">/api/crypto/v3_admin 미응답 — 관리자 정보 미확인.</div>';
+        return;
+      }
+      // ① 재발 감사 — 판정 기준을 카드마다 같이 적는다(블랙박스 금지).
+      const rec = a.recurrence || {}, checks = rec.checks || [];
+      const sum = rec.summary || {};
+      const bad = Number(sum["재발"] || 0);
+      const tag = $("adminTag");
+      if (bad) { tag.style.display = "inline-block"; tag.textContent = bad; } else tag.style.display = "none";
+      $("admAuditVerdict").innerHTML =
+        `<div class="${bad ? "offline-note" : "muted"}" style="font-size:12px">` +
+        `종합: <b>${esc(rec.verdict || "—")}</b> · 재발 ${fmt(sum["재발"]||0)} · 정상 ${fmt(sum["정상"]||0)} · ` +
+        `주의 ${fmt(sum["주의"]||0)} · 미확인 ${fmt(sum["미확인"]||0)}<br>` +
+        `<span class="muted">${esc(rec.note||"")}</span></div>`;
+      const vmap = { "재발":"bad", "정상":"good", "주의":"warn", "미확인":"warn" };
+      $("admAudit").innerHTML = checks.map(chk => {
+        const k = vmap[chk.verdict] || "warn";
+        const extra = [];
+        if (chk.count_after_fix != null) extra.push(`수정 후 ${fmt(chk.count_after_fix)}건 / 수정 전 ${fmt(chk.count_before_fix)}건`);
+        if (chk.count_current_boot != null) extra.push(`현재 실행 구간 ${fmt(chk.count_current_boot)}건`);
+        if (chk.scan_lines != null) extra.push(`검사한 scan ${fmt(chk.scan_lines)}줄`);
+        if (chk.last_seen) extra.push(`마지막 ${fmtTs(chk.last_seen)}`);
+        if (chk.held_min != null) extra.push(`kill 경과 ${num(chk.held_min,1)}분`);
+        const causes = (chk.exception_causes || []).map(x =>
+          `<div class="src">· ${esc(x.message)} <b>${fmt(x.count)}회</b></div>`).join("");
+        return `<div class="audit ${k}">
+          <div class="ttl"><span>${esc(chk.label)}</span><span class="${k==='good'?'ok':(k==='bad'?'bad':'warn')}">${esc(chk.verdict)}</span></div>
+          <div class="det">${esc(chk.detail || "")}</div>
+          ${extra.length ? `<div class="crit">${extra.map(esc).join(" · ")}</div>` : ""}
+          <div class="crit">판정 기준: ${esc(chk.criterion || "")}</div>
+          <div class="src">소스: ${esc(chk.source || "")}${chk.fixed_at ? ` · 수정 시각 ${esc(chk.fixed_at)}` : ""}</div>
+          ${chk.boot_scope ? `<div class="src">범위: ${esc(chk.boot_scope)}</div>` : ""}
+          ${chk.history_limit ? `<div class="src">${esc(chk.history_limit)}</div>` : ""}
+          ${causes}
+          ${chk.sample ? `<details class="plan-fold"><summary>원문 1줄</summary><div class="plan-box">${esc(chk.sample)}</div></details>` : ""}
+        </div>`;
+      }).join("") || '<div class="empty">감사 항목 없음</div>';
+
+      // ② 시스템 건강 — 프로세스 · kill · 레인 하트비트
+      const pr = a.processes || {};
+      const pk = (p) => {
+        if (!p) return "";
+        const alive = p.alive === true ? '<span class="ok">가동</span>'
+          : p.alive === false ? '<span class="bad">정지</span>' : '<span class="warn">미확인</span>';
+        return kpi(p.role || "", alive, "",
+          `PID ${esc(String(p.pid ?? "—"))} · uptime ${esc(p.etime || "—")}${p.error ? ` · ${esc(p.error)}` : ""}`);
+      };
+      $("admProcs").innerHTML = pk(pr.bot) + pk(pr.dashboard) +
+        kpi("열린 포지션", fmt(a.open_positions), "", "shadow_account_positions");
+      const kl = a.kill || {};
+      $("admKill").innerHTML = kl.available === false
+        ? `<div class="offline-note">kill 상태 미확인 — ${esc(kl.reason || "")}</div>`
+        : `<div class="audit ${kl.kill_entries ? "bad" : "good"}">
+             <div class="ttl"><span>킬 스위치</span><span class="${kl.kill_entries ? "bad" : "ok"}">${kl.kill_entries ? "진입 차단" : "진입 허용"}</span></div>
+             <div class="crit">epoch ${esc(String(kl.kill_epoch ?? "—"))} · 사유 ${esc(kl.kill_reason || kl.manual_reason || "—")} · 트립 ${fmtTs(kl.kill_tripped_at || kl.manual_tripped_at)}</div>
+           </div>`;
+      const lv = a.liveness || {};
+      $("admLanes").innerHTML = table((lv.signals || []), [
+        { key:"label", label:"레인 신호", render:(v,r)=>`${esc(v)} <span class="muted">${esc(r.lane||"")}</span>` },
+        { key:"last", label:"마지막 활동", render:v=>fmtTs(v) },
+        { key:"age_min", label:"경과(분)", num:true, render:(v,r)=> r.error
+            ? `<span class="bad">${esc(r.error)}</span>`
+            : (v == null ? '<span class="muted">미확인</span>'
+               : `<span class="${v > 30 ? "bad" : (v > 5 ? "warn" : "ok")}">${num(v,1)}</span>`) },
+        { key:"count", label:"누적", num:true, render:v=>fmt(v) },
+        { key:"db", label:"소스", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+      ]);
+
+      // ④ 구현 상태
+      const im = a.implementation || {};
+      $("admImpl").innerHTML =
+        `<div class="muted" style="font-size:11.5px;margin-bottom:6px">구현 ${fmt(im.built)}/${fmt(im.total)} · ${esc(im.note||"")}</div>` +
+        table(im.axes || [], [
+          { key:"label", label:"축", render:v=>`<b>${esc(v)}</b>` },
+          { key:"status", label:"상태", render:v=> v === "구현"
+              ? '<span class="spill active">구현</span>' : '<span class="spill off">미구현</span>' },
+          { key:"evidence", label:"근거(실측)", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+          { key:"note", label:"비고", render:v=>esc(v||"") },
+        ]);
+    }
+
+    // ── 실시간 로그 뷰어 ────────────────────────────────────────────────────────
+    // 폴링(SSE 아님) — 이 대시보드 전체가 폴링 구조라 같은 방식을 쓴다(새 전송 계층 신설 금지).
+    // 탭이 열려 있을 때만 돈다. 응답은 파일 끝 창만 담으므로 로그가 커져도 비용이 일정하다.
+    let logTimer = null, logBusy = false;
+    async function loadLogs() {
+      if (logBusy) return;
+      logBusy = true;
+      const view = $("admLogView");
+      const follow = $("admLogFollow").checked;
+      const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+      try {
+        const q = new URLSearchParams({
+          name: $("admLogFile").value, lines: $("admLogLines").value,
+          level: $("admLogLevel").value, q: $("admLogQ").value,
+        });
+        const d = await getJSON("/api/crypto/logs?" + q.toString());
+        const kw = ($("admLogQ").value || "").trim();
+        view.innerHTML = (d.lines || []).map(l => {
+          let c = "lg-info";
+          if (l.startsWith("WARNING:")) c = "lg-warn";
+          else if (l.startsWith("ERROR:") || l.startsWith("CRITICAL:")) c = "lg-err";
+          let html = esc(l);
+          if (kw) html = html.replace(new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
+            m => `<span class="lg-hit">${m}</span>`);
+          return `<span class="${c}">${html}</span>`;
+        }).join("\n") || '<span class="lg-info">' + esc(d.reason || "표시할 줄이 없습니다") + "</span>";
+        $("admLogMeta").innerHTML =
+          `${fmt(d.returned)}줄 표시 / 창 안 일치 ${fmt(d.matched)} / 스캔 ${fmt(d.scanned)}줄 · ` +
+          `파일 ${fmt(Math.round((d.file_size||0)/1024))}KB · 갱신 ${fmtTs(d.modified_at)}` +
+          (d.truncated ? ` · <span class="warn">파일 끝 ${fmt(Math.round((d.window_bytes||0)/1024))}KB 창만 검사</span>` : "") +
+          ` · <span class="muted">${esc(d.masking||"")}</span>`;
+        if (follow && atBottom) view.scrollTop = view.scrollHeight;
+      } catch (e) {
+        $("admLogMeta").innerHTML = '<span class="bad">/api/crypto/logs 미응답</span>';
+      } finally { logBusy = false; }
+    }
+    function adminTabActive() { return $("cryptoAdmin").classList.contains("active"); }
+    function syncLogTimer() {
+      if (logTimer) { clearInterval(logTimer); logTimer = null; }
+      if (adminTabActive() && !paused) logTimer = setInterval(loadLogs, 3000);
+    }
+    // 로그 필터 변경 시 즉시 재조회(디바운스: 키워드 입력 연타 방지)
+    let logQDebounce = null;
+    ["admLogFile","admLogLevel","admLogLines"].forEach(id =>
+      document.getElementById(id).addEventListener("change", loadLogs));
+    document.getElementById("admLogQ").addEventListener("input", () => {
+      clearTimeout(logQDebounce); logQDebounce = setTimeout(loadLogs, 350);
+    });
+
     function renderChangelog(c) {
       const cl = c.changelog || {};
       const entries = (cl.entries || []).slice().reverse();  // 최신 먼저
@@ -2996,6 +3303,7 @@
       paintCryptoDetail(crypto.analysis || {});
       paintV3Decisions();                                         // V3 저널 직독(별 endpoint · 독립 fail-soft)
       if ($("cryptoObserve").classList.contains("active")) renderEntryChart();
+      loadAdmin();                                                // 상태·재발 감사 갱신(재발 배지는 탭과 무관하게 상시)
       $("lastUpdate").textContent = new Date().toLocaleTimeString();
       flashChanges();                                              // 값 변화 셀 점멸(모든 paint 후)
     }
@@ -3028,6 +3336,7 @@
       $("pauseBtn").textContent = paused ? "▶ 재개" : "⏸ 일시정지";
       $("pauseBtn").classList.toggle("paused", paused);
       $("countdown").textContent = paused ? "⏸" : secsLeft;
+      syncLogTimer();                                             // 일시정지 시 로그 tail 타이머도 함께 멈춘다
     });
     $("refreshBtn").addEventListener("click", () => { secsLeft = INTERVAL; tickRefresh(); });
     tickRefresh();

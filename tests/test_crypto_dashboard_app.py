@@ -820,3 +820,272 @@ def test_dead_v2_shell_panels_say_producer_was_deleted(tmp_path):
         assert anchor in html
     assert "V2 실험 · epoch shell 펼치기" in html
     assert "V2 엣지 관측 shell 펼치기" in html
+
+
+# ═══ 시가평가(mark-to-market) 자산곡선 (2026-07-21 신설) ═════════════════════════
+# 대표님 지적: 직전 슬라이스는 TWR 을 못 만든다며 라벨만 바꿨고, 곡선의 진짜 결함(미실현이
+# 안 들어감)은 그대로였다. 아래 테스트는 곡선이 실제로 미실현을 반영하는지, 봇 durable 값과
+# 재구성이 일치하는지, TWR 판정이 입출금 0 실측으로 나오는지를 못 박는다.
+
+def _make_obs(path, rows):
+    """flow_observations 스키마의 관측 DB 생성 — rows = [(symbol, epoch_sec, mark), ...]."""
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE flow_observations (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "symbol TEXT NOT NULL, observed_at REAL NOT NULL, open_interest REAL, "
+                "mark_price REAL, taker_ratio REAL, taker_event_time REAL, "
+                "funding_rate REAL, funding_event_time REAL)")
+    con.executemany(
+        "INSERT INTO flow_observations (symbol, observed_at, mark_price) VALUES (?,?,?)", rows)
+    con.commit()
+    con.close()
+
+
+def _mtm_fixture(tmp_path, monkeypatch):
+    """열린 롱 포지션 1개 + 마크 시계열 → 시가평가 곡선이 미실현을 반영해야 한다."""
+    from datetime import datetime, timezone
+    day = "2026-07-20"
+    base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:ETHUSDT:long"
+    # 진입 10@100, 수수료 2. 청산 없음 → 실현손익 0, 현금 = 1000 − 2 = 998.
+    # 마크가 100 → 120 이동 → 미실현 = 10 × (120 − 100) = +200. equity = 998 + 200 = 1198.
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 1000.0, "cash_balance": 998.0, "realized_pnl": 0.0,
+               "fees_paid": 2.0, "utc_day": day},
+        positions=[{"position_id": pid, "symbol": "ETHUSDT", "side": "long",
+                    "quantity": 10.0, "average_entry_price": 100.0}],
+        order_facts=[{"client_order_id": "e1", "scenario_id": "sc1", "leg_id": "leg1",
+                      "symbol": "ETHUSDT", "position_side": "long", "leverage": 1,
+                      "style": "swing", "strategy_id": "A"}],
+        outbox=[("e1", "entry")],
+        fills=[{"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+                "price": 100.0, "fee_quote": 2.0, "observed_at": f"{day}T00:00:00+00:00"}],
+    )
+    # last_equity 컬럼을 붙여 재구성 대조에 쓰이게 한다(스키마 세대차 fail-soft 검증도 겸)
+    con = sqlite3.connect(db)
+    con.execute("ALTER TABLE shadow_account_state ADD COLUMN last_equity REAL")
+    con.execute("UPDATE shadow_account_state SET last_equity = 1198.0 WHERE singleton_id = 1")
+    con.commit()
+    con.close()
+    obs = tmp_path / "observations.sqlite3"
+    _make_obs(obs, [("ETHUSDT", base - 60, 100.0), ("ETHUSDT", base + 1800, 110.0),
+                    ("ETHUSDT", base + 3600, 120.0)])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
+    return db, obs
+
+
+def test_mtm_curve_reflects_unrealized(tmp_path, monkeypatch):
+    _mtm_fixture(tmp_path, monkeypatch)
+    mtm = CryptoReader(tmp_path / "x.json").v3_account()["mtm"]
+    assert mtm["meta"]["available"] is True
+    last = mtm["curve"][-1]
+    # 시가평가 자산 = 1198 (실현 곡선 998 과 다르다 = 미실현 200 이 반영됐다)
+    assert abs(last["equity"] - 1198.0) < 1e-6
+    assert abs(last["realized_equity"] - 998.0) < 1e-6
+    assert abs(last["unrealized"] - 200.0) < 1e-6
+    assert abs(mtm["meta"]["final_equity_pct"] - 19.8) < 1e-4     # +19.8%
+    assert abs(mtm["meta"]["final_realized_pct"] - (-0.2)) < 1e-4  # 실현만이면 −0.2%
+    assert mtm["meta"]["unrealized_now"] > 0
+
+
+def test_mtm_reconstruction_verifies_against_durable(tmp_path, monkeypatch):
+    """체결 재생 결과가 봇 durable 값과 일치해야 verified — 잔차를 그대로 노출한다."""
+    _mtm_fixture(tmp_path, monkeypatch)
+    rc = CryptoReader(tmp_path / "x.json").v3_account()["mtm"]["reconstruction_check"]
+    assert rc["verified"] is True
+    assert rc["cash"]["ok"] is True and rc["cash"]["residual"] <= rc["tolerance"]
+    assert rc["positions"][0]["match"] is True
+    assert abs(rc["positions"][0]["qty_residual"]) <= rc["tolerance"]
+
+
+def test_mtm_twr_computable_when_no_external_flow(tmp_path, monkeypatch):
+    """입출금 0 실측(현금 재생 잔차 0) → TWR 계산 가능 + 시가평가 수익률과 동일."""
+    _mtm_fixture(tmp_path, monkeypatch)
+    tw = CryptoReader(tmp_path / "x.json").v3_account()["mtm"]["twr"]
+    assert tw["computable"] is True
+    assert tw["value_pct"] is not None
+    assert "계산 가능" in tw["verdict"]
+    assert tw["external_flow_residual"] <= 1e-6
+
+
+def test_mtm_drawdown_marks_higher_than_realized(tmp_path, monkeypatch):
+    """열린 손실이 있으면 시가평가 낙폭 ≤ 실현 낙폭(더 깊게 잡는다)."""
+    from datetime import datetime, timezone
+    day = "2026-07-20"
+    base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:ETHUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 1000.0, "cash_balance": 1000.0, "realized_pnl": 0.0,
+               "fees_paid": 0.0, "utc_day": day},
+        positions=[{"position_id": pid, "symbol": "ETHUSDT", "side": "long",
+                    "quantity": 10.0, "average_entry_price": 100.0}],
+        fills=[{"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+                "price": 100.0, "observed_at": f"{day}T00:00:00+00:00"}],
+    )
+    obs = tmp_path / "observations.sqlite3"
+    # 마크가 100 → 90 하락(미실현 −100) → 시가평가 낙폭이 생긴다. 실현은 0 이라 낙폭 0.
+    _make_obs(obs, [("ETHUSDT", base - 60, 100.0), ("ETHUSDT", base + 1800, 90.0)])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
+    meta = CryptoReader(tmp_path / "x.json").v3_account()["mtm"]["meta"]
+    assert meta["max_drawdown_pct"] < 0                               # 시가평가는 낙폭을 잡는다
+    assert meta["max_drawdown_pct"] <= meta["realized_basis_max_drawdown_pct"]
+
+
+def test_mtm_blank_reason_when_no_marks(tmp_path, monkeypatch):
+    """마크 시계열이 없으면 미실현을 지어내지 않고 사유를 남긴다."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:ETHUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 1000.0, "cash_balance": 1000.0, "realized_pnl": 0.0,
+               "fees_paid": 0.0, "utc_day": "2026-07-20"},
+        positions=[{"position_id": pid, "symbol": "ETHUSDT", "side": "long",
+                    "quantity": 10.0, "average_entry_price": 100.0}],
+        fills=[{"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+                "price": 100.0, "observed_at": "2026-07-20T00:00:00+00:00"}],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(tmp_path / "nope.sqlite3"))
+    mtm = CryptoReader(tmp_path / "x.json").v3_account()["mtm"]
+    assert mtm["meta"]["available"] is False
+    assert mtm["meta"]["reason"]        # 사유 문자열이 있다
+
+
+def test_index_has_mtm_panel(tmp_path):
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert "시가평가 자산곡선" in html
+    assert "renderMtm" in html
+    assert "ctMtmChart" in html
+
+
+# ═══ 관리자 패널 (2026-07-21 신설) ══════════════════════════════════════════════
+
+def test_v3_admin_recurrence_and_implementation(tmp_path, monkeypatch):
+    """관리자 패널: 재발 감사 항목이 판정 기준을 들고 있고, 구현 상태를 실측한다."""
+    db = tmp_path / "runtime.sqlite3"
+    _make_v3_runtime(db, state={"seed_equity": 10000.0, "cash_balance": 10000.0,
+                                "realized_pnl": 0.0, "fees_paid": 0.0, "utc_day": "2026-07-20"})
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    adm = CryptoReader(tmp_path / "x.json").v3_admin()
+    keys = {c["key"] for c in adm["recurrence"]["checks"]}
+    assert {"dust_fills", "reducer_kill_trip", "all_symbols_unusable", "kill_latch_stuck"} <= keys
+    for c in adm["recurrence"]["checks"]:
+        assert c["criterion"] and c["source"]        # 판정 기준·소스 명시(블랙박스 금지)
+        assert c["verdict"] in ("정상", "재발", "주의", "미확인")
+    # 구현 상태: 미장·이벤트 축은 미구현으로 정직하게 나와야 한다
+    labels = {a["label"]: a["status"] for a in adm["implementation"]["axes"]}
+    assert any("미장" in k or "지수" in k for k in labels)
+    for k, v in labels.items():
+        if "미장" in k or "지수" in k or "이벤트" in k:
+            assert v == "미구현"
+    assert adm["processes"]["dashboard"]["alive"] is True
+
+
+def test_v3_admin_dust_audit_partitions_by_fix_time(tmp_path, monkeypatch):
+    """먼지 감사: 수정 시각 전/후로 나눠 세고, 수정 후 0 이면 '정상'."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = "sc1:leg1:ETHUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 10000.0, "realized_pnl": 0.0,
+               "fees_paid": 0.0, "utc_day": "2026-07-20"},
+        fills=[
+            {"position_id": pid, "action": "entry", "side": "long", "quantity": 100.0,
+             "price": 100.0, "observed_at": "2026-07-20T00:00:00+00:00"},
+            # 개시 100 × 1e-4 = 0.01 미만인 먼지 청산 — 수정 시각(2026-07-20T18:14:51) 이전
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 0.001,
+             "price": 100.0, "observed_at": "2026-07-20T10:00:00+00:00"},
+        ],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    checks = {c["key"]: c for c in CryptoReader(tmp_path / "x.json").v3_admin()["recurrence"]["checks"]}
+    dust = checks["dust_fills"]
+    assert dust["count_before_fix"] == 1        # 수정 전 먼지 1건
+    assert dust["count_after_fix"] == 0
+    assert dust["verdict"] == "정상"
+
+
+def test_v3_admin_kill_latch_reads_live_authority(tmp_path, monkeypatch):
+    """kill 래치 항목은 authority_versions 를 읽어 현재 상태를 판정한다(비활성 → 정상)."""
+    db = tmp_path / "runtime.sqlite3"
+    _make_v3_runtime(db, state={"seed_equity": 10000.0, "cash_balance": 10000.0,
+                                "realized_pnl": 0.0, "fees_paid": 0.0, "utc_day": "2026-07-20"})
+    # authority_versions 없으면 _read_v3_kill 이 fail-soft — 있는 경우를 만든다
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE authority_versions (singleton_id INTEGER PRIMARY KEY, "
+                "kill_entries INTEGER, kill_epoch INTEGER, kill_reason TEXT)")
+    con.execute("INSERT INTO authority_versions (singleton_id, kill_entries, kill_epoch, "
+                "kill_reason) VALUES (1, 0, 5, '')")
+    con.commit()
+    con.close()
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    checks = {c["key"]: c for c in CryptoReader(tmp_path / "x.json").v3_admin()["recurrence"]["checks"]}
+    assert checks["kill_latch_stuck"]["verdict"] == "정상"
+
+
+def test_logs_tail_masks_secrets_and_bounds_window(tmp_path, monkeypatch):
+    """로그 tail: 크레덴셜 형태 마스킹 + 필터 + allowlist 경로."""
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    (logdir / "v3_runtime.log").write_text(
+        "INFO:auto_trade.app.scan:scan tick ok\n"
+        "WARNING:auto_trade.app.ticks:kill tick trouble\n"
+        "INFO:auth:token=SUPERSECRETVALUE123456 sent\n"
+        "INFO:auth:bot123456789:AAHfakeTelegramTokenPayloadXYZ used\n",
+        encoding="utf-8",
+    )
+    # _read_log_tail 은 경로를 인자로 받으므로 임시 로그 파일을 직접 넘겨 검증한다.
+    from dashboard.crypto_reader import _read_log_tail, _mask_secrets
+    out = _read_log_tail(logdir / "v3_runtime.log", 100, None, None)
+    assert out["available"] is True
+    joined = "\n".join(out["lines"])
+    assert "SUPERSECRETVALUE123456" not in joined      # key=value 마스킹
+    assert "AAHfakeTelegramTokenPayloadXYZ" not in joined  # 봇 토큰 마스킹
+    assert "scan tick ok" in joined                    # 일반 줄은 보존
+    # 진단용 해시(64 hex)는 크레덴셜이 아니므로 보존
+    h = "5fd947994281f12f8ff1b673823bbf5f59fc4e46d14e46200c671fdcd5e9c806"
+    assert _mask_secrets(f"bracket:{h}") == f"bracket:{h}"
+    # 레벨 필터
+    warn = _read_log_tail(logdir / "v3_runtime.log", 100, "WARNING", None)
+    assert warn["returned"] == 1 and "kill tick trouble" in warn["lines"][0]
+
+
+def test_logs_path_is_allowlisted_no_traversal(tmp_path):
+    """name 쿼리는 allowlist 키로만 해석 — 경로 순회가 성립하지 않는다."""
+    from dashboard.crypto_reader import _log_path
+    p1 = _log_path("../../.env")
+    p2 = _log_path("runtime")
+    assert p1 == p2                                     # 알 수 없는 키 → runtime 로 폴백
+    assert p1.name == "v3_runtime.log"
+    assert _log_path("dashboard").name == "dashboard.log"
+
+
+def test_index_has_admin_tab_but_no_process_control(tmp_path):
+    """관리자 탭이 있고, 읽기 전용이다 — start/stop 제어 버튼을 두지 않는다."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert 'data-tab="cryptoAdmin"' in html
+    assert "재발 감사" in html and "실시간 로그" in html
+    assert "/api/crypto/v3_admin" in html and "/api/crypto/logs" in html
+
+
+def test_admin_and_logs_routes_read_only(tmp_path):
+    """관리자·로그 라우트는 GET 전용(POST → 405) — 제어 경로 없음."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    client = TestClient(create_app(str(tmp_path / "x.json")))
+    assert client.get("/api/crypto/v3_admin").status_code == 200
+    assert client.get("/api/crypto/logs").status_code == 200
+    assert client.post("/api/crypto/v3_admin").status_code == 405
+    assert client.post("/api/crypto/logs").status_code == 405
