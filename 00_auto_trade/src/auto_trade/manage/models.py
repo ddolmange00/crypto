@@ -38,6 +38,11 @@ class Situation(str, Enum):
     # 42j-b (MF6 CANCEL_RESTING axis): a planned add rung is invalidated while the
     # thesis is compromised (Goal §3 #22 — the 21-lattice is a floor, MF6 extends it).
     SCALE_IN_INVALIDATED = "scale_in_invalidated"
+    # B4 macro consumption (대표님 2026-07-20 "지수/뉴스가 유리하고 수익권이면 좀 더 홀드"): a
+    # winning position (favorable_r>0) whose side is aligned with a favorable US-macro read
+    # (risk_score sign). A SOFT P4-HOLD observability fact — its real effect is the
+    # ManageHoldContext trail-and-hold seam, never a hard action. Never P0-P2 (soft-only lock).
+    MACRO_FAVORABLE_HOLD = "macro_favorable_hold"
 
 
 class ManageAction(str, Enum):

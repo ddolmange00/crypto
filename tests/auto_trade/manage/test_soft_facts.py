@@ -14,8 +14,26 @@ from auto_trade.manage.models import Priority, Situation
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import _POLICY
 from auto_trade.manage.soft_facts import SoftFactConfig, classify_soft_situations
+from auto_trade.observe.macro_calendar import resolve_event_context
+from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
 from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 from auto_trade.strategy.models import Side
+
+
+def _macro_context(spy_change_pct: float) -> MarketContext:
+    """A MarketContext whose SPY change drives risk_score sign (>0 risk-on, <0 risk-off)."""
+    field = MacroField(
+        name="SPY",
+        kind="etf",
+        value=100.0,
+        event_time=NOW,
+        freshness=MacroFreshness.FRESH,
+        change_pct=spy_change_pct,
+        prev_close=100.0,
+    )
+    us = UsMarketContext(resolved_at=NOW, session_state=UsSessionState.REGULAR, fields={"SPY": field})
+    return MarketContext(resolved_at=NOW, us_market=us, events=resolve_event_context(NOW))
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 _CONFIG = SoftFactConfig()
@@ -396,3 +414,60 @@ def test_add_blend_keeps_exhaustion_giveback_in_the_original_r_unit() -> None:
 
     # The giveback the fact keys on is byte-identical across the two average entries (avg_entry cancels).
     assert _r(100.0, peak_price) - _r(100.0, mark) == _r(99.0, peak_price) - _r(99.0, mark)
+
+
+# --------------------------------------------------------- B4 MACRO_FAVORABLE_HOLD
+
+
+def test_macro_favorable_hold_fires_on_three_condition_and_long() -> None:
+    # (1) macro present (risk-on SPY), (2) in profit (favorable_r>0), (3) LONG aligned with risk-on.
+    facts = _classify(
+        _frame(_position(side=Side.LONG)),
+        favorable_r=0.8,
+        macro_context=_macro_context(2.0),
+    )
+    assert Situation.MACRO_FAVORABLE_HOLD in _situations(facts)
+
+
+def test_macro_favorable_hold_fires_for_short_under_risk_off() -> None:
+    # 대표님 example: SHORT + risk-off (SPY down) + in profit -> hold longer.
+    facts = _classify(
+        _frame(_position(side=Side.SHORT)),
+        favorable_r=0.8,
+        macro_context=_macro_context(-2.0),
+    )
+    assert Situation.MACRO_FAVORABLE_HOLD in _situations(facts)
+
+
+def test_macro_favorable_hold_abstains_when_macro_absent() -> None:
+    facts = _classify(_frame(_position(side=Side.LONG)), favorable_r=0.8, macro_context=None)
+    assert Situation.MACRO_FAVORABLE_HOLD not in _situations(facts)
+
+
+def test_macro_favorable_hold_abstains_when_not_in_profit() -> None:
+    # favorable_r <= 0 -> the 수익권 gate blocks the fact even with a favorable macro read.
+    facts = _classify(
+        _frame(_position(side=Side.LONG)),
+        favorable_r=-0.1,
+        macro_context=_macro_context(2.0),
+    )
+    assert Situation.MACRO_FAVORABLE_HOLD not in _situations(facts)
+
+
+def test_macro_favorable_hold_abstains_when_macro_adverse() -> None:
+    # LONG in profit but risk-OFF (SPY down) = adverse -> no favorable hold fact (불리 = 미발화).
+    facts = _classify(
+        _frame(_position(side=Side.LONG)),
+        favorable_r=0.8,
+        macro_context=_macro_context(-2.0),
+    )
+    assert Situation.MACRO_FAVORABLE_HOLD not in _situations(facts)
+
+
+def test_macro_favorable_hold_abstains_on_missing_favorable_r() -> None:
+    facts = _classify(
+        _frame(_position(side=Side.LONG)),
+        favorable_r=None,
+        macro_context=_macro_context(2.0),
+    )
+    assert Situation.MACRO_FAVORABLE_HOLD not in _situations(facts)

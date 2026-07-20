@@ -26,10 +26,11 @@ def _fact(situation):
     )
 
 
-def test_situation_contract_contains_exactly_22_unique_states():
-    # 21 Goal-lattice situations + SCALE_IN_INVALIDATED (#22, 42j-b MF6 extension).
-    assert len(Situation) == 22
-    assert len({item.value for item in Situation}) == 22
+def test_situation_contract_contains_exactly_23_unique_states():
+    # 21 Goal-lattice situations + SCALE_IN_INVALIDATED (#22, 42j-b MF6 extension)
+    # + MACRO_FAVORABLE_HOLD (#23, B4 soft macro-consumption hold).
+    assert len(Situation) == 23
+    assert len({item.value for item in Situation}) == 23
 
 
 def test_hard_invalidation_beats_positive_runner_and_add_candidates():

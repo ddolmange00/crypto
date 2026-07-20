@@ -11,13 +11,17 @@ a regime change rather than unambiguous geometry:
 * ``TREND_ALIVE``          — in favorable profit with thesis-aligned momentum and no exhaustion.
 * ``HEALTHY_PULLBACK``     — favorable but momentum weakened while structure holds ("눌림 not 붕괴").
 * ``REGIME_TRANSITION``    — the live regime differs from the one the position was born in.
+* ``MACRO_FAVORABLE_HOLD``  — (B4) a winner whose side is aligned with a favorable US-macro read
+                             (risk_score sign). A P4-HOLD observability fact; the actual "hold
+                             longer" behavior is the service-layer ManageHoldContext seam.
 
 Discipline (mirrors the hard classifier):
 
 * **Silence on missing input** — a fact whose driving input is ``None``/non-finite *abstains*
   (결측=발화 없음), never fabricates a situation. This is the soft parallel of the hard classifier's
-  boundary-``None`` abstain.
-* **Soft-only band** — these five map (in :mod:`auto_trade.manage.priority`) to P3/P4 only; a soft
+  boundary-``None`` abstain. MACRO_FAVORABLE_HOLD abstains on an absent ``macro_context`` OR when the
+  synthesizer returns ``None`` (no healthy ETF field) — 미장 부재/전멸 = 미발화.
+* **Soft-only band** — these six map (in :mod:`auto_trade.manage.priority`) to P3/P4 only; a soft
   read must never fabricate a P0/P1 safety/hard-invalidation fact (locked by test).
 * **Not mutually exclusive** — the resolver selects the single action from the concurrent tuple.
   The one guaranteed exclusion is TREND_ALIVE vs HEALTHY_PULLBACK, which split on the momentum
@@ -58,7 +62,13 @@ from typing import List, Optional
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
+from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.risk_score import (
+    RiskScoreConfig,
+    macro_side_bias,
+    synthesize_risk_score,
+)
 from auto_trade.strategy.models import Side
 
 # EXHAUSTION_GIVEBACK reuses the lifecycle payoff-core thresholds VERBATIM (SSOT — no duplicate
@@ -162,6 +172,8 @@ def classify_soft_situations(
     current_regime: Optional[MarketRegime],
     birth_regime: Optional[MarketRegime],
     config: SoftFactConfig,
+    macro_context: Optional[MarketContext] = None,
+    risk_score_config: Optional[RiskScoreConfig] = None,
 ) -> tuple[SituationFact, ...]:
     """Emit the concurrent soft situation facts for one position on one tick (pure, no I/O).
 
@@ -258,6 +270,29 @@ def classify_soft_situations(
             f"birth_regime:{birth_regime.value}",
             f"current_regime:{current_regime.value}",
         )
+
+    # MACRO_FAVORABLE_HOLD (B4, 대표님 2026-07-20 "지수/뉴스가 유리하고 수익권이면 좀 더 홀드") — a
+    # 3-condition AND: (1) a macro read exists (risk_score not None: at least one healthy ETF field
+    # — 미장 부재/전멸 = 미발화, 결측=발화 없음), (2) the position is in profit (favorable_r>0, the
+    # 수익권 gate — never manufactured on a missing/losing R), and (3) the position side is ALIGNED
+    # with a favorable macro read (macro_side_bias == +1: LONG under risk-on, SHORT under risk-off).
+    # Adverse (side vs macro opposed) or neutral (inside the deadband) = 미발화. This soft P4-HOLD
+    # fact is observability; its BEHAVIORAL effect (holding past the time-stop) is the service-layer
+    # ManageHoldContext seam, derived from the SAME macro read — never a hard action here.
+    if macro_context is not None:
+        risk_score = synthesize_risk_score(macro_context.us_market, risk_score_config)
+        if (
+            risk_score is not None
+            and fav is not None
+            and fav > 0
+            and macro_side_bias(risk_score, side is Side.LONG, risk_score_config) == 1
+        ):
+            _emit(
+                Situation.MACRO_FAVORABLE_HOLD,
+                f"favorable_r:{fav}",
+                f"risk_score:{risk_score}",
+                f"side:{side.value}",
+            )
 
     return tuple(facts)
 

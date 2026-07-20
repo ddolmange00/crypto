@@ -93,6 +93,7 @@ class MacroContextCollector:
         etf_symbols: Sequence[str] = DEFAULT_ETF_SYMBOLS,
         fred_series: Sequence[str] = DEFAULT_FRED_SERIES,
         event_resolver: Callable[[datetime], EventContext] = resolve_event_context,
+        context_sink: Optional[Callable[[MarketContext], None]] = None,
     ) -> None:
         self._quote_source = quote_source
         self._fred_source = fred_source
@@ -102,6 +103,11 @@ class MacroContextCollector:
         self._etf_symbols = tuple(etf_symbols)
         self._fred_series = tuple(fred_series)
         self._event_resolver = event_resolver
+        # B4 plumbing (optional): publish each assembled MarketContext to a latest-context holder the
+        # manage tick reads. None (Stage-1 record-only / every keyless deploy) keeps the collector a
+        # pure journal lane — no consumer, byte-identical to before. Publishing is fail-soft so a sink
+        # error never sinks the collection cycle.
+        self._context_sink = context_sink
 
     def collect_and_record(self, now: Optional[datetime] = None) -> MarketContext:
         """Run one collection cycle.
@@ -136,6 +142,7 @@ class MacroContextCollector:
 
         self._journal(context)
         self._alert(context)
+        self._publish(context)
         return context
 
     def _etf_field(self, symbol: str, now: datetime, state: UsSessionState) -> MacroField:
@@ -196,6 +203,15 @@ class MacroContextCollector:
             except Exception:  # noqa: BLE001 - a journal write must never abort the cycle
                 logger.exception("macro observation journal write failed for %s", field.name)
 
+    def _publish(self, context: MarketContext) -> None:
+        """Publish the assembled context to the optional latest-context holder (B4, fail-soft)."""
+        if self._context_sink is None:
+            return
+        try:
+            self._context_sink(context)
+        except Exception:  # noqa: BLE001 - a sink error must never abort the collection cycle
+            logger.exception("macro context publish failed")
+
     def _alert(self, context: MarketContext) -> None:
         dead = context.us_market.dead_fields
         if dead:
@@ -218,12 +234,15 @@ def build_macro_collector(
     credential_provider: Callable[[str], Optional[str]] = env_macro_credentials,
     clock: Callable[[], datetime] = _utc_now,
     transport: Optional[MacroRestTransport] = None,
+    context_sink: Optional[Callable[[MarketContext], None]] = None,
 ) -> MacroContextCollector:
     """Compose a live macro collector at a runtime data-dir (env-keyed, durable store).
 
     ``transport`` is injectable as a fake under test; production builds the env-keyed
     :class:`MacroRestTransport`. The store lives on the DEDICATED ``macro_observations.sqlite3``
-    file at ``base_path`` (isolated from every trading-critical sqlite plane).
+    file at ``base_path`` (isolated from every trading-critical sqlite plane). ``context_sink``
+    (optional) receives each assembled MarketContext for the B4 manage-tick read; None keeps the
+    collector record-only.
     """
     base = Path(base_path)
     base.mkdir(parents=True, exist_ok=True)
@@ -234,6 +253,7 @@ def build_macro_collector(
         fred_source=FredSeriesSource(macro_transport),
         store=store,
         clock=clock,
+        context_sink=context_sink,
     )
 
 

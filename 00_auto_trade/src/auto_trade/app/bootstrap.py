@@ -72,12 +72,14 @@ from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
+from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.macro_collector import (
     MacroContextCollector,
     build_macro_collector,
     env_macro_credentials,
 )
 from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
 from auto_trade.observe.sources.exchange_clock import ExchangeClock
@@ -244,10 +246,16 @@ def build_runtime(
     # Its durable store lives on a DEDICATED macro_observations.sqlite3 at ``base`` (isolated
     # from every trading/learning sqlite plane), and it is read by NOTHING in the judgment or
     # order path — it only assembles + journals a MarketContext on a slow (minutes) cadence.
+    # B4 plumbing: one latest-context holder the macro worker publishes to and the manage tick reads
+    # (PIT+staleness-guarded). Created unconditionally so the manage pipeline is always wired; it stays
+    # empty (manage read → None → 기존 거동) unless a macro collector actually publishes to it.
+    macro_context_holder = LatestMarketContextHolder()
     if macro_collector is None and (
         env_macro_credentials("finnhub") or env_macro_credentials("fred")
     ):
-        macro_collector = build_macro_collector(base)
+        macro_collector = build_macro_collector(
+            base, context_sink=macro_context_holder.publish
+        )
 
     # Fee co-injection: one resolve feeds both the shadow ledger and the entry taker fill.
     fee_stores = build_fee_injected_stores(config, main_db)
@@ -377,6 +385,11 @@ def build_runtime(
         # interrupts protection of an open position.
         decision_journal=decision_journal,
         event_ledger=event_ledger,
+        # B4 macro consumption: the latest-context holder (fed by the macro worker) + the weight/floor
+        # SSOT built from the runtime numeric_tuning dials (defaults = documented research priors). When
+        # no macro worker publishes, the holder stays empty → macro_context=None → 기존 거동 그대로.
+        market_context_holder=macro_context_holder,
+        risk_score_config=RiskScoreConfig.from_tuning(config.numeric_tuning),
     )
 
     ticks = RuntimeTicks(

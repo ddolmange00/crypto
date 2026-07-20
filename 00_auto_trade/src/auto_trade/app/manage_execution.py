@@ -138,6 +138,9 @@ from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.models import LegRole
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
+from auto_trade.observe.latest_context import LatestMarketContextHolder
+from auto_trade.observe.market_context import MarketContext
+from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.models import (
     MarketRegime,
     OrderBookSnapshot,
@@ -694,6 +697,9 @@ class ManageExecutionPipeline:
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
         depth_limit: int = 100,
+        market_context_holder: Optional[LatestMarketContextHolder] = None,
+        risk_score_config: Optional[RiskScoreConfig] = None,
+        macro_context_max_age_seconds: float = 600.0,
     ) -> None:
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
@@ -763,6 +769,36 @@ class ManageExecutionPipeline:
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
         self._depth_limit = depth_limit
+        # B4 macro consumption (Optional so the reduce/protect-only manage tick — existing
+        # callers/tests — constructs unchanged and stays byte-identical). ``market_context_holder`` is
+        # the latest O6 MarketContext the SLOW macro worker publishes; when absent (keyless deploy /
+        # every test) the read returns None and run_manage_tick's macro seam is dormant. The read is
+        # PIT- and staleness-guarded (holder.latest_within): a future-dated or ancient context yields
+        # None → 기존 거동 그대로. The RiskScoreConfig is the weight/floor SSOT the manage tick threads
+        # into both the observability fact and the trail-and-hold seam.
+        self._market_context_holder = market_context_holder
+        self._risk_score_config = risk_score_config or RiskScoreConfig()
+        if not math.isfinite(macro_context_max_age_seconds) or macro_context_max_age_seconds <= 0:
+            raise ValueError("macro_context_max_age_seconds must be finite and positive")
+        self._macro_context_max_age_seconds = macro_context_max_age_seconds
+
+    def _latest_macro_context(self, as_of: datetime) -> Optional[MarketContext]:
+        """The freshest PIT-safe MarketContext as-of ``as_of``, or None (holder absent/stale/future).
+
+        ``as_of`` is the DECISION's point-in-time coordinate — the frame watermark
+        (``frame.observed_at``), NOT wall-clock now. Gating on the watermark guarantees the returned
+        context's ``resolved_at`` is <= the watermark, which is exactly the ``available_at`` the 09
+        decision record is journaled at (M9-a/b). So a macro-influenced action can never be recorded
+        as available before the macro that shaped it — the same PIT-availability discipline the
+        kill-exit anchor enforces (``available_at = max(watermark, tripped_at)``), applied at the read
+        instead of the write. Reading against wall-clock now (>= watermark) would let a context that
+        resolved AFTER the watermark shape a decision stamped at the watermark (a backdating).
+        """
+        if self._market_context_holder is None:
+            return None
+        return self._market_context_holder.latest_within(
+            as_of, self._macro_context_max_age_seconds
+        )
 
     # -- tick ----------------------------------------------------------------
 
@@ -925,6 +961,11 @@ class ManageExecutionPipeline:
             kill_exit_required=kill_exit_required,
             kill_exit_manual_origin=(kill_exit.manual_origin if kill_exit is not None else False),
         )
+        # B4: the symbol-agnostic O6 macro read, PIT-gated to THIS frame's watermark (frame.observed_at
+        # == the decision's available_at), not wall-clock now — so a macro-influenced action can never
+        # be journaled as available before the macro that shaped it (PIT-availability discipline). None
+        # when the holder is absent / the context is stale or resolved after the watermark.
+        macro_context = self._latest_macro_context(frame.observed_at)
         # would-flatten SHADOW lane (건의 2026-07-20 판정): when the account kill matches an OBSERVE
         # reason (default ``drawdown:``), the frame's ``kill_exit_required`` stays False (dormant, no
         # exit) but a point-in-time counterfactual is recorded here — orthogonal to the directive,
@@ -1007,6 +1048,12 @@ class ManageExecutionPipeline:
             has_unknown_orders=has_unknown_orders,
             cell_key=add_cell_key,
             add_config=self._add_config,
+            # B4: the symbol-agnostic O6 macro read (None when the holder is absent/stale) + the
+            # weight/floor SSOT. run_manage_tick emits the MACRO_FAVORABLE_HOLD fact and, for a
+            # side aligned with a favorable read, extends the trail-and-hold seam past the profit
+            # line down to the bounded hold_floor_r. None → byte-identical to the pre-B4 tick.
+            macro_context=macro_context,
+            risk_score_config=self._risk_score_config,
         )
         for entry in plan.journal_entries:
             logger.info(

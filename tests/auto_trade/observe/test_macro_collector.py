@@ -182,3 +182,40 @@ def test_env_credentials_reads_expected_vars(monkeypatch) -> None:
     assert env_macro_credentials("finnhub") == "fk"
     assert env_macro_credentials("fred") == "rk"
     assert env_macro_credentials("unknown") is None
+
+
+def test_context_sink_receives_the_assembled_context(tmp_path) -> None:
+    # B4 plumbing: an injected sink receives every assembled MarketContext for the manage-tick read.
+    store = SqliteMacroObservationStore(tmp_path / "macro.sqlite3")
+    published = []
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=store,
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=("DGS10",),
+        context_sink=published.append,
+    )
+    ctx = collector.collect_and_record()
+    assert published == [ctx]
+
+
+def test_context_sink_error_never_sinks_the_cycle(tmp_path) -> None:
+    # A sink that raises must not abort the collection cycle (fail-soft publish).
+    store = SqliteMacroObservationStore(tmp_path / "macro.sqlite3")
+
+    def _boom(_ctx):
+        raise RuntimeError("sink down")
+
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=store,
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=("DGS10",),
+        context_sink=_boom,
+    )
+    ctx = collector.collect_and_record()  # does not raise
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH

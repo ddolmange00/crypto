@@ -103,6 +103,17 @@ NUMERIC_TUNING_KEYS = frozenset(
         EXECUTION_MAKER_FEE_KEY,
         EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
         VENUE_MAX_NOTIONAL_KEY,
+        # O6 macro risk-score synthesizer (observe/risk_score.py) — the five SIGNED ETF-proxy
+        # weights + the neutral deadband + the B4 trail-and-hold R floor. Documented research
+        # priors (crypto-direction sign baked in), forward-reweight targets once Stage-1 data
+        # accumulates. env-free typed dials (구조확정 env 정책: no new pipeline env toggle).
+        "macro.risk_weight_spy",
+        "macro.risk_weight_qqq",
+        "macro.risk_weight_uup",
+        "macro.risk_weight_tlt",
+        "macro.risk_weight_vixy",
+        "macro.risk_neutral_band",
+        "macro.hold_floor_r",
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -151,6 +162,17 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # bound for the placeholder single-tier bracket (default 1M, far below) so a
         # fat-fingered dial fails config validation instead of silently over-permitting size.
         VENUE_MAX_NOTIONAL_KEY: (0.0, 100_000_000.0),
+        # Macro risk-score weights are SIGNED (crypto-direction sign baked in), so the bound is
+        # symmetric [-1, 1]; the synthesizer clamps the composite to [-1, 1] regardless. The
+        # neutral band is a |score| deadband in [0, 1]; the hold floor is an at/below-breakeven R
+        # in [-1, 0] (never an unbounded negative — a deep loser is still flattened at time-stop).
+        "macro.risk_weight_spy": (-1.0, 1.0),
+        "macro.risk_weight_qqq": (-1.0, 1.0),
+        "macro.risk_weight_uup": (-1.0, 1.0),
+        "macro.risk_weight_tlt": (-1.0, 1.0),
+        "macro.risk_weight_vixy": (-1.0, 1.0),
+        "macro.risk_neutral_band": (0.0, 1.0),
+        "macro.hold_floor_r": (-1.0, 0.0),
     }
 )
 

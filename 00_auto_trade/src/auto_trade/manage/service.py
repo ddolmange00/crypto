@@ -59,6 +59,7 @@ expiry.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -118,7 +119,13 @@ from auto_trade.manage.payoff import (
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.priority import resolve_manage_action, situation_priority
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
+from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import CandleBar, MarketRegime
+from auto_trade.observe.risk_score import (
+    RiskScoreConfig,
+    macro_side_bias,
+    synthesize_risk_score,
+)
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -187,17 +194,28 @@ class ManageHoldContext:
     profit line past its clock. Nothing else reads this today; the app layer injects it (or leaves it
     ``None``), so the pure resolver stays context-free until the consumer slice lands.
 
-    ⚠️ RESERVED-PLACEHOLDER CONTRACT (2-lens REFUTE 2026-07-20, safety F / quant latent): the bare
-    ``favor_extends_hold`` boolean carries NO magnitude bound — as written it would permit holding a
-    runner at ANY finite ``favorable_r`` (a deep loser, or exactly breakeven). This is SAFE ONLY because
-    the field is DORMANT — no caller sets it True and ``run_manage_tick(hold_context=None)`` is the sole
-    live path, so live behavior is byte-identical to the pure profit gate. The CONSUMER slice that first
-    sets ``favor_extends_hold=True`` OWNS the magnitude bound (대표님: '외부 컨텍스트가 얼마나 더
-    태울지 조절'): it MUST gate the extension on a bounded floor (e.g. only within ``-k·R`` of the
-    profit line) and decide the ``favorable_r == 0`` breakeven-hold semantics, with a test that locks
-    it. Extending the hold to an unbounded negative is a defect that consumer must prevent — never here."""
+    B4 CONSUMER (2026-07-21 — the reserved contract is now OWNED): the macro consumer (run_manage_tick
+    ``macro_context``) sets ``favor_extends_hold=True`` when the US-macro read (observe/risk_score) is
+    FAVORABLE to the position side, and supplies the ``hold_floor_r`` magnitude bound (대표님: '외부
+    컨텍스트가 얼마나 더 태울지 조절') from ``RiskScoreConfig.hold_floor_r``. The extension is BOUNDED:
+    a macro-favorable runner may hold past its time-stop only down to ``hold_floor_r`` (an at/below-
+    breakeven R in [-1, 0]), NEVER an unbounded negative — a deep loser is still flattened. With no
+    context (``None``) or an adverse/neutral read the caller passes ``None``/``favor_extends_hold=False``,
+    so behavior is byte-identical to the pure profit gate (미장 부재/불리 = 연장 없음 = 상대적 단축).
+    ``hold_floor_r`` defaults to 0.0 so a bare ``ManageHoldContext(favor_extends_hold=True)`` (a direct
+    seam test) permits holding only down to exactly breakeven — no unbounded negative even by default."""
 
     favor_extends_hold: bool = False
+    hold_floor_r: float = 0.0
+
+    def __post_init__(self) -> None:
+        fl = self.hold_floor_r
+        if isinstance(fl, bool) or not isinstance(fl, (int, float)) or not math.isfinite(fl):
+            raise ValueError("hold_floor_r must be finite")
+        if not -1.0 <= float(fl) <= 0.0:
+            # An at/below-breakeven floor only: > 0 would be a no-op (fav>0 already holds) and
+            # < -1 would hold a full-R loser past its time-stop (the defect the contract bans).
+            raise ValueError("hold_floor_r must be in [-1, 0]")
 
 
 def _time_axis_hold_permitted(
@@ -208,14 +226,15 @@ def _time_axis_hold_permitted(
     Pure profit gate by default: a still-winning runner (finite ``favorable_r > 0``) holds; a losing
     or unevaluable (``None``/non-finite) one does NOT — it keeps the conservative FULL_EXIT base. The
     ManageHoldContext seam may extend the hold past the profit line when an external index/news read is
-    favorable, but NEVER on a missing denominator (``favorable_r`` None): holding on an unevaluable R is
-    a blind spot, so even the seam requires a finite R. This is the single consumption point of the
-    seam (대표님 2026-07-20)."""
+    favorable, but NEVER on a missing denominator (``favorable_r`` None) and NEVER below the BOUNDED
+    ``hold_floor_r`` (B4 magnitude bound): holding on an unevaluable R is a blind spot, and holding a
+    position that has lost more than the floor is the unbounded-negative defect the contract bans. This
+    is the single consumption point of the seam (대표님 2026-07-20/21)."""
     fav = _finite(favorable_r)
     if fav is not None and fav > 0:
         return True
     if hold_context is not None and hold_context.favor_extends_hold:
-        return fav is not None
+        return fav is not None and fav >= hold_context.hold_floor_r
     return False
 
 
@@ -350,6 +369,8 @@ def run_manage_tick(
     cell_key: Optional[CellKey] = None,
     add_config: Optional[AddConfig] = None,
     hold_context: Optional[ManageHoldContext] = None,
+    macro_context: Optional[MarketContext] = None,
+    risk_score_config: Optional[RiskScoreConfig] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -360,6 +381,13 @@ def run_manage_tick(
     then assemble the typed downstream directive on the decision's route. A HOLD, a deferred ADD, or
     a TIGHTEN with no improvable stop candidate produces no directive but always a journal line.
     Raises ``ValueError`` on an unclosed bar or an unexpected risk-reducing action (fail-closed).
+
+    ``macro_context`` (B4, optional) is the symbol-agnostic O6 US-macro read. When present it (a)
+    lets classify_soft emit the MACRO_FAVORABLE_HOLD observability fact and (b) — for a side ALIGNED
+    with a favorable macro read — extends the trail-and-hold seam past the profit line down to the
+    ``risk_score_config.hold_floor_r`` bound. Absent (None, every current caller) OR adverse/neutral =
+    byte-identical to the pre-B4 pure profit gate (미장 부재/불리 = 발화 없음, 연장 없음). Both derive
+    from the SAME resolved RiskScoreConfig, so the fact and the seam can never disagree.
 
     The soft inputs are the already-computed 42i-a R/MFE reads (``favorable_r`` / ``max_favorable_r``)
     and 42i-c group evidence (``momentum_value`` / ``structure_value`` — the SAME evidence the caller
@@ -392,6 +420,10 @@ def run_manage_tick(
     hard_facts = classify_hard_situations(frame)
     resolved_soft_config = soft_config or SoftFactConfig()
     resolved_add_config = add_config or AddConfig()
+    # B4 macro read SSOT: resolve the RiskScoreConfig ONCE and use the SAME instance for BOTH the
+    # observability fact (classify_soft_situations) and the trail-and-hold seam derivation below, so
+    # the two can never diverge on a different weight/floor config (§3-J dualization guard).
+    resolved_risk_config = risk_score_config or RiskScoreConfig()
     soft_facts = classify_soft_situations(
         frame,
         favorable_r=favorable_r,
@@ -401,6 +433,8 @@ def run_manage_tick(
         current_regime=current_regime,
         birth_regime=birth_regime,
         config=resolved_soft_config,
+        macro_context=macro_context,
+        risk_score_config=resolved_risk_config,
     )
     # 42i-e: the scenario's declared thesis disqualifiers -> 0-or-1 P1 THESIS_DISQUALIFIER_FIRED
     # (a hard invalidation the resolver maps to FULL_EXIT, un-overridable by conviction). An empty
@@ -538,12 +572,26 @@ def run_manage_tick(
     # keeps the conservative base action. Deriving the flag from the conviction (rather than a
     # hard-coded False) means a future real conviction producer enables the seam untouched.
     conviction_permits_alternate = conviction.n_groups > 0 and conviction.is_alive()
+    # B4 trail-and-hold seam derivation (대표님 2026-07-20/21): a macro-FAVORABLE read for THIS
+    # position's side extends the time-axis hold past the profit line, bounded by the RiskScoreConfig
+    # ``hold_floor_r``. Derived from the SAME resolved_risk_config the observability fact used (SSOT).
+    # When macro is absent / adverse / neutral the macro read yields no extension and the pre-existing
+    # ``hold_context`` (default None from every live caller) is used unchanged — so the pure profit gate
+    # (favorable_r>0) is byte-identical to before, and 미장 부재/불리 grants NO extra rope (상대적 단축).
+    effective_hold_context = hold_context
+    if macro_context is not None:
+        macro_risk_score = synthesize_risk_score(macro_context.us_market, resolved_risk_config)
+        if macro_side_bias(macro_risk_score, position.side is Side.LONG, resolved_risk_config) == 1:
+            effective_hold_context = ManageHoldContext(
+                favor_extends_hold=True,
+                hold_floor_r=resolved_risk_config.hold_floor_r,
+            )
     # TRAIL-AND-HOLD profit gate (대표님 2026-07-20): a LATCHING time-axis flatten (SCENARIO_EXPIRED /
     # TIME_BUDGET_EXHAUSTED) converts to the TIGHTEN_STOP runner trail ONLY for a still-winning runner
     # (favorable_r>0), optionally extended by the ManageHoldContext index/news seam. A losing/unevaluable
     # expired scenario keeps the conservative FULL_EXIT base. Scoped to those two situations inside the
     # resolver (:data:`priority._TIME_AXIS_HOLD_SITUATIONS`); every other conviction alternate is ungated.
-    time_axis_hold_permitted = _time_axis_hold_permitted(favorable_r, hold_context)
+    time_axis_hold_permitted = _time_axis_hold_permitted(favorable_r, effective_hold_context)
 
     # First resolve (no geometry) to learn the selected action, then compute the geometry that
     # action needs and re-resolve so it is folded into the idempotency key. decision_id is invariant

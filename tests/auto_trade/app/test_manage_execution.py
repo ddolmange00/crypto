@@ -145,6 +145,64 @@ def _open_protective_count(assembled) -> int:
     return len(assembled.effect_store.read_open_protective_positions())
 
 
+def _macro_context_at(resolved_at):
+    from auto_trade.observe.macro_calendar import resolve_event_context
+    from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
+    from auto_trade.observe.us_session import MacroFreshness, UsSessionState
+
+    field = MacroField(
+        name="SPY", kind="etf", value=100.0, event_time=resolved_at,
+        freshness=MacroFreshness.FRESH, change_pct=2.0, prev_close=100.0,
+    )
+    us = UsMarketContext(
+        resolved_at=resolved_at, session_state=UsSessionState.REGULAR, fields={"SPY": field}
+    )
+    return MarketContext(
+        resolved_at=resolved_at, us_market=us, events=resolve_event_context(resolved_at)
+    )
+
+
+def test_manage_reads_the_published_macro_context_pit_and_staleness_guarded(tmp_path) -> None:
+    # B4 app read: the manage pipeline reads the latest published MarketContext, PIT- and staleness-
+    # guarded. A pipeline with NO holder reads None (기존 거동); with a fresh publish it reads it; a
+    # future-dated or ancient publish is refused.
+    from datetime import timedelta
+
+    from auto_trade.observe.latest_context import LatestMarketContextHolder
+
+    assembled, *_ = _open_bracketed_position(tmp_path)
+    holder = LatestMarketContextHolder()
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        market_context_holder=holder,
+        macro_context_max_age_seconds=600.0,
+    )
+    # Nothing published yet -> None.
+    assert pipeline._latest_macro_context(_WATERMARK) is None
+    # A fresh publish (resolved just before now) is read.
+    fresh = _macro_context_at(_WATERMARK - timedelta(seconds=30))
+    holder.publish(fresh)
+    assert pipeline._latest_macro_context(_WATERMARK) is fresh
+    # A future-dated context (clock skew) is refused (lookahead guard).
+    holder.publish(_macro_context_at(_WATERMARK + timedelta(seconds=30)))
+    assert pipeline._latest_macro_context(_WATERMARK) is None
+    # An ancient context (older than max age) is refused.
+    holder.publish(_macro_context_at(_WATERMARK - timedelta(seconds=1200)))
+    assert pipeline._latest_macro_context(_WATERMARK) is None
+    # A pipeline with no holder always reads None (byte-identical to the pre-B4 tick).
+    assert _manage_pipeline(assembled)._latest_macro_context(_WATERMARK) is None
+
+
 def _stored_with_add_leg(state):
     from types import SimpleNamespace
 

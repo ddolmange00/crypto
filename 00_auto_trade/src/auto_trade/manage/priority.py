@@ -162,6 +162,14 @@ _POLICY = {
         ManageAction.HOLD,
         conviction_action=ManageAction.ADD_PARTIAL,
     ),
+    # B4 macro-favorable hold (대표님 2026-07-20). A SOFT P4-HOLD observability fact for a winner
+    # whose side is aligned with a favorable US-macro read. Its ACTION is a plain HOLD (never a
+    # risk change): the real effect is the ManageHoldContext trail-and-hold seam, which service.py
+    # derives from the SAME macro read to let a macro-favorable position hold past its time-stop
+    # down to the bounded ``hold_floor_r``. As a P4 fact it never out-ranks the P2/P3 time-axis
+    # flattens (they win by priority); it only surfaces the macro tailwind in the journal and, when
+    # it is the lone fact, keeps the conservative HOLD. Never P0-P2 (soft-only lock, tested).
+    Situation.MACRO_FAVORABLE_HOLD: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
     Situation.NO_MATERIAL_CHANGE: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
 }
 

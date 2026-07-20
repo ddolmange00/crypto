@@ -8,7 +8,7 @@ an unexamined alphabetical tie. This module locks that whole matrix:
     (the 20-year-trader intent), hand-written here so a silent drift in ``priority._POLICY`` breaks this
     test rather than shipping a re-ranked lattice. ``test_expected_policy_matches_shipped_policy`` ties
     the two together; every other test derives the expected winner from ``EXPECTED_POLICY`` alone.
-  * ``test_every_pair_resolves_to_the_expected_winner`` runs ``resolve_manage_action`` over ALL C(22,2)
+  * ``test_every_pair_resolves_to_the_expected_winner`` runs ``resolve_manage_action`` over ALL C(23,2)
     situation pairs and asserts the elected situation / action / suppressed set match the lattice rule
     (priority → risk-reduction rank → ``situation.value`` alphabetical) — the resolver is deterministic
     for every pair, feasible-to-co-fire or not, so this locks the tiebreak comprehensively.
@@ -90,6 +90,9 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     # tick instead of a static HOLD — the runner_trail_stop self-abstains when no no-retreat gain exists.
     Situation.TREND_ALIVE: (P4, ManageAction.TIGHTEN_STOP),
     Situation.HEALTHY_PULLBACK: (P4, ManageAction.TIGHTEN_STOP),
+    # B4 macro-favorable hold (대표님 2026-07-20): a soft P4 observability HOLD for a macro-aligned
+    # winner; its real "hold longer" effect is the service ManageHoldContext seam, not this action.
+    Situation.MACRO_FAVORABLE_HOLD: (P4, ManageAction.HOLD),
     Situation.NO_MATERIAL_CHANGE: (P4, ManageAction.HOLD),
     Situation.PLANNED_LADDER_READY: (P5, ManageAction.ADD_PARTIAL),
     Situation.PYRAMID_PROOF_READY: (P5, ManageAction.ADD_PARTIAL),
