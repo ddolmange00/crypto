@@ -3222,12 +3222,19 @@ def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
             # 심볼 단위로 확정한 사실(오귀속 없음): 이미 보유 → 봇이 신규 진입을 억제(중복 방지).
             reason.append({"label": "이미 보유 — 신규 진입 억제(중복 방지)", "ok": False})
 
+        # 도면 TTL = expires_at(ISO) − now. expires_at 은 ISO 문자열(스키마 실확인:
+        # ``2026-07-20T20:15:06.111642+00:00``)이라 `_parse_ts`(fromisoformat)로 파싱한다
+        # (epoch 파싱 금지 — ISO 를 unixepoch 로 읽으면 조용히 실패해 만료를 놓친다).
+        # 파싱 실패(None) → ttl=None → 프론트는 "만료"가 아니라 "미상"으로 표기(조용한 만료 금지).
+        # 만료된 도면(ttl<0)은 활성처럼 숨기지 않고 `scenario_expired` 로 정직하게 신고한다 —
+        # 진입 근거(도면)는 이미 소멸했고, 포지션을 보유 중이면 관리 계층이 trail-and-hold 로 처리한다.
         ttl = None
         exp = _parse_ts(r["expires_at"])
         if exp is not None:
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
             ttl = round((exp - now).total_seconds() / 60.0, 1)
+        scenario_expired = ttl is not None and ttl < 0.0
 
         by_symbol.append({
             "symbol": sym, "v3_source": True, "empty_slot": False,
@@ -3238,6 +3245,7 @@ def _v3_observe_panel(focus: list[str] | None = None) -> dict[str, Any] | None:
             "queue_state": state, "from_queue": True,
             "current": mk.get("mark_price"), "mark_age_min": mk.get("age_min"),
             "ttl_min": ttl,
+            "scenario_expired": scenario_expired,
             # top-level 좌표 미러 — 미니 ladder 차트(entry/SL/TP vs 현재가)가 읽는 계약.
             "enter1": plan["enter1"], "enter2": plan["enter2"],
             "sl": plan["sl"], "tp1": plan["tp1"], "tp2": plan["tp2"],

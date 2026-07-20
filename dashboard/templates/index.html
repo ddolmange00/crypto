@@ -1312,12 +1312,26 @@
           // (관측 마크 · 전략 셀 레짐 · 게이트 판정 · 도면 TTL)를 인용한다.
           const regKo = ({trend:'추세', transition:'전환', range:'횡보', chop:'혼조'})[s.v3_regime] || s.v3_regime;
           const ttl = s.ttl_min;
-          const ttlHtml = ttl==null ? '—' : (ttl<0 ? '<span style="color:var(--red)">만료</span>' : (ttl<60 ? Math.round(ttl)+'분' : (ttl/60).toFixed(1)+'h'));
+          // 도면 TTL — 만료(ttl<0)는 "만료"로 뭉개지 말고 "만료 N분 전"으로 정직하게(숨김≠해결).
+          // null(파싱 실패/미상)은 "만료"가 아니라 "미상"으로 표기해 조용한 오탐 만료를 막는다.
+          const ttlHtml = ttl==null ? '<span class="muted">미상</span>'
+            : (ttl<0 ? `<span style="color:var(--red)">만료 ${Math.round(-ttl)}분 전</span>`
+               : (ttl<60 ? Math.round(ttl)+'분' : (ttl/60).toFixed(1)+'h'));
           // 보유 억제는 symbol 단위로 확정한 held_position 만 인용(게이트 cell_key 에 symbol 이 없어
           // 셀 판정을 심볼에 붙이면 오귀속 — 백엔드 주석 §3-J 참조).
           const posHtml = s.held_position
             ? `<span style="color:var(--amber)">이 심볼 보유 중 — 신규 진입 억제(중복 방지)</span>`
             : `<span class="muted">미보유 — 진입 대기</span>`;
+          // 만료 시나리오 정직 신고 — 진입 근거(도면)는 소멸. 보유 중이면 관리 계층이 관장.
+          const expired = !!s.scenario_expired || (ttl!=null && ttl<0);
+          const expiredBanner = expired
+            ? `<div class="think-meta" style="margin-top:4px;padding:4px 7px;border-radius:5px;`
+              + `background:rgba(220,60,60,.10);border:1px solid var(--red);color:var(--red);font-weight:600">`
+              + `⚠️ 시나리오 만료${ttl!=null?`(${Math.round(-ttl)}분 전)`:''} — 진입 근거 소멸, `
+              + (s.held_position ? `포지션 관리 중(진입 근거는 만료됐지만 관리 계층이 trail-and-hold 처리)`
+                                 : `신규 진입 없음`)
+              + `</div>`
+            : '';
           return `<div class="base-block" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--line)">`
             + `<div class="think-meta" style="margin-bottom:4px"><b>V3 라이브 컨텍스트</b> <span class="muted">· 봇이 읽은 값 직독</span></div>`
             + `<div style="display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px">`
@@ -1325,6 +1339,7 @@
             + (s.v3_regime ? `<span>전략 셀 레짐 <b style="color:var(--cyan)">${esc(regKo)}</b></span>` : '')
             + `<span>도면 TTL ${ttlHtml}</span>`
             + `</div>`
+            + expiredBanner
             + `<div class="think-meta" style="margin-top:4px">포지션: ${posHtml}</div>`
             + `</div>`;
         })() : `<div class="base-block muted" style="margin-bottom:8px">베이스 산출 대기 — 스캔 후 HTF 캐시 생성</div>`);
@@ -2338,7 +2353,7 @@
           + ` <span class="muted" style="font-size:10px">${esc(m[0])}</span>`;
       };
       const ttlKo = x => x == null ? "—"
-        : (x < 0 ? '<span style="color:var(--red)">만료</span>'
+        : (x < 0 ? `<span style="color:var(--red)">만료 ${Math.round(-x)}분 전</span>`
            : (x < 60 ? Math.round(x) + "분" : (x / 60).toFixed(1) + "h"));
       const stateChips = (s.by_state || [])
         .map(b => `<span class="rq-badge">${esc(stateKo(b.state)[0])} ${fmt(b.count)}</span>`).join(" ");

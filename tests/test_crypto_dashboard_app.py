@@ -1499,6 +1499,59 @@ def test_v3_observe_panel_builds_cards_from_active_scenarios(tmp_path, monkeypat
     assert sol["empty_slot"] is True and sol["status"] == "활성 시나리오 없음"
 
 
+def test_v3_observe_panel_expired_scenario_flagged_not_hidden(tmp_path, monkeypatch):
+    """만료된 활성 시나리오는 활성처럼 숨기지 않고 `scenario_expired`+음수 TTL 로 정직 신고한다.
+
+    대표님 지적(SOL): status='active' 이지만 expires_at 이 이미 지난 도면을 카드가 활성처럼 표기.
+    ISO expires_at 을 정확히 파싱해 TTL(만료 몇 분 전)을 계산하고, 만료 여부를 명시적으로 노출한다.
+    실 now 에 의존하지 않도록 과거/미래 극단값으로 결정론화한다(2020=만료, 2099=신선).
+    """
+    db = tmp_path / "runtime.sqlite3"
+    obs = tmp_path / "observations.sqlite3"
+    _make_v3_runtime(
+        db,
+        # SOL: 활성이지만 만료된 도면 + 보유 포지션(진입 근거는 소멸했으나 관리 계층이 보유 관장).
+        positions=[{"position_id": "scnSOL:leg1:SOLUSDT:long", "symbol": "SOLUSDT",
+                    "side": "long", "quantity": 5.0, "average_entry_price": 150.0}],
+        scenarios=[
+            {"scenario_id": "scnSOL", "candidate_json": _candidate(
+                "SOLUSDT", "long", "day", "S_SOL",
+                e_ref=150.0, e_lo=149.0, e_hi=151.0, sl=145.0, tp=160.0),
+             "created_at": "2020-01-01T00:00:00+00:00",
+             "expires_at": "2020-01-01T00:15:00+00:00", "status": "active"},
+            {"scenario_id": "scnBTC", "candidate_json": _candidate(
+                "BTCUSDT", "long", "swing", "S_BTC",
+                e_ref=65000.0, e_lo=64900.0, e_hi=65100.0, sl=64000.0, tp=67000.0),
+             "created_at": "2099-01-01T00:00:00+00:00",
+             "expires_at": "2099-01-01T00:15:00+00:00", "status": "active"},
+        ],
+        scenario_legs=[
+            {"scenario_id": "scnSOL", "leg_id": "leg1",
+             "runtime_json": json.dumps({"state": "intent_emitted"}), "revision": 1},
+            {"scenario_id": "scnBTC", "leg_id": "leg1",
+             "runtime_json": json.dumps({"state": "waiting"}), "revision": 0},
+        ],
+    )
+    _make_v3_observations(obs, {"SOLUSDT": 148.0, "BTCUSDT": 65050.0})
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
+
+    op = CryptoReader(tmp_path / "nope.json").state()["observe_panel"]
+    by = {c["symbol"]: c for c in op["by_symbol"]}
+
+    sol = by["SOLUSDT"]
+    # 만료 정직 신고: 활성 시나리오이지만 TTL 은 음수(만료 지남)이고 만료 플래그가 서 있다.
+    assert sol["empty_slot"] is False                  # 활성처럼 숨기지 않음(빈 슬롯으로 감추기 X)
+    assert sol["scenario_expired"] is True
+    assert sol["ttl_min"] is not None and sol["ttl_min"] < 0   # ISO 파싱 성공(epoch 오파싱 아님)
+    assert sol["held_position"] is True                # 보유 중 — 관리 계층 관장 대상
+
+    btc = by["BTCUSDT"]
+    # 신선한 도면은 만료 아님 — 만료 심볼과 명확히 구분된다.
+    assert btc["scenario_expired"] is False
+    assert btc["ttl_min"] is not None and btc["ttl_min"] > 0
+
+
 def test_v3_observe_panel_missing_runtime_honest_dead_source(tmp_path):
     # autouse fixture 가 env 를 존재하지 않는 tmp 경로로 격리 → 런타임 DB 부재.
     op = CryptoReader(tmp_path / "nope.json").state()["observe_panel"]
