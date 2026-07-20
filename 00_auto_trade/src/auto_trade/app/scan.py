@@ -27,6 +27,7 @@ with the pure :class:`CooldownRetryPolicy` verdict.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import time
@@ -41,9 +42,14 @@ from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
 from auto_trade.infra.config import RuntimeConfig
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+from auto_trade.infra.observation_snapshots import (
+    ObservationSnapshotConfig,
+    SqliteObservationSnapshotStore,
+)
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
+from auto_trade.levels.models import LevelBook
 from auto_trade.observe.capture import (
     CLOSED_BAR_FETCH_MARGIN,
     FUNDING_FIELD,
@@ -84,6 +90,15 @@ logger = logging.getLogger(__name__)
 _OI_FIELD = "open_interest"
 _TAKER_FIELD = "taker_buy_sell_ratio"
 
+# Per-symbol observation-summary level cap (observation_snapshots plane). The level book can hold
+# many VPVR nodes across timeframes; the dashboard only needs the nearest structure around the mark
+# plus the POC/LVN reference, so the summary keeps the nearest N of each partition (the book already
+# sorts supports/resistances closest-first). Bounds the fat levels_json row so the 3-day retention
+# stays disk-modest. Observation only — nothing downstream trades off this cap.
+_OBS_MAX_SUPPORTS = 6
+_OBS_MAX_RESISTANCES = 6
+_OBS_MAX_NODES = 8
+
 
 def _valid_field(
     snapshot: SymbolSnapshot, name: str
@@ -100,6 +115,37 @@ def _valid_field(
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None, None
     return float(value), observed.meta.event_time
+
+
+def _level_summary(level) -> dict:
+    """One VPVR level -> a plain JSON dict (mirror: the coordinates the book already assigned)."""
+    provenance = level.provenance[0] if level.provenance else None
+    return {
+        "price": level.mid,
+        "kind": level.kind.value,
+        "role": level.role.value,
+        "strength": level.base_strength,
+        "timeframe": provenance.timeframe if provenance is not None else None,
+    }
+
+
+def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dict:
+    """Summarize the level book to the nearest structure around the mark (observation mirror only).
+
+    Keeps the nearest ``_OBS_MAX_*`` supports (below the mark) and resistances (above) — the book
+    already sorts them closest-first — plus the POC/LVN reference nodes. No re-derivation: every
+    coordinate is the book's own ``Level.mid`` / kind / role / strength.
+    """
+    return {
+        "mark_price": mark_price,
+        "supports": [
+            _level_summary(level) for level in level_book.supports[:_OBS_MAX_SUPPORTS]
+        ],
+        "resistances": [
+            _level_summary(level) for level in level_book.resistances[:_OBS_MAX_RESISTANCES]
+        ],
+        "nodes": [_level_summary(level) for level in level_book.nodes[:_OBS_MAX_NODES]],
+    }
 
 
 def _default_clock() -> Tuple[datetime, float]:
@@ -164,6 +210,8 @@ class ScanPipeline:
         snapshot_registry: Optional[CoherentSnapshotRegistry] = None,
         flow_observation_store: Optional[SqliteFlowObservationStore] = None,
         flow_observation_config: Optional[FlowObservationConfig] = None,
+        observation_snapshot_store: Optional[SqliteObservationSnapshotStore] = None,
+        observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -187,6 +235,15 @@ class ScanPipeline:
         # and off the mark-publish critical path (the registry publish above already succeeded).
         self._flow_observation_store = flow_observation_store
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
+        # When present, each captured SymbolSnapshot + its level book is ALSO summarized to the
+        # durable observation-summary plane (the always-visible observation producer): one row per
+        # symbol per tick mirroring what the bot observed (mark, regime + overlays, VPVR levels,
+        # health). Recording is fail-soft and off the mark-publish / scenario critical path — an
+        # observation-summary write must never abort a scan tick.
+        self._observation_snapshot_store = observation_snapshot_store
+        self._observation_snapshot_config = (
+            observation_snapshot_config or ObservationSnapshotConfig()
+        )
         self._level_config = level_config or LevelConfig()
         self._retry_policy = retry_policy or CooldownRetryPolicy()
         self._clock = clock
@@ -320,6 +377,8 @@ class ScanPipeline:
         if self._flow_observation_store is not None:
             self._record_flow_observation(snapshot)
         level_book = build_level_book(snapshot, self._level_config)
+        if self._observation_snapshot_store is not None:
+            self._record_observation_snapshot(snapshot, level_book)
         evaluated_at = snapshot.captured_at
 
         candidates = abstained = materialized = deferred = rejected = stored = 0
@@ -447,6 +506,54 @@ class ScanPipeline:
         except Exception:  # never let a history write abort the scan tick
             logger.warning(
                 "flow-observation record failed for %s", snapshot.symbol, exc_info=True
+            )
+
+    def _record_observation_snapshot(
+        self, snapshot: SymbolSnapshot, level_book: LevelBook
+    ) -> None:
+        """Append this snapshot's observation summary to the durable plane (fail-soft, off crit path).
+
+        Records one row keyed at the coherent watermark (idempotent on ``(symbol, observed_at)``),
+        mirroring ONLY values the bot already computed: the mark (nullable — a non-VALID mark still
+        gets a row so the plane is never blank for a degraded symbol), the ``MarketConditionSet``
+        regime / overlays / evidence VERBATIM (the evidence strings already carry ADX / Hurst / ATR%
+        percentile — no re-derivation), and the VPVR level book summarized to the nearest structure.
+        Retention prunes the rolling floor at most once per configured interval. Any store error is
+        logged and swallowed: an observation-summary append must never abort a scan tick.
+        """
+        store = self._observation_snapshot_store
+        if store is None:
+            return
+        try:
+            mark_value, _ = _valid_field(snapshot, MARK_FIELD)
+            conditions = snapshot.market_conditions
+            overlays = ",".join(sorted(overlay.value for overlay in conditions.overlays))
+            store.record(
+                snapshot.symbol,
+                snapshot.coherent_watermark,
+                captured_at=snapshot.captured_at,
+                frame_id=snapshot.frame_id,
+                mark_price=mark_value,
+                data_health=describe_data_health(
+                    snapshot.data_health, snapshot.fields, now=snapshot.coherent_watermark
+                ),
+                regime=conditions.primary_regime.value,
+                overlays=overlays,
+                condition_evidence=json.dumps(list(conditions.evidence)),
+                condition_revision=conditions.revision,
+                level_book_quality=level_book.quality.value,
+                levels_json=json.dumps(_summarize_levels(level_book, mark_value)),
+            )
+            config = self._observation_snapshot_config
+            store.maybe_prune(
+                snapshot.coherent_watermark
+                - timedelta(seconds=config.retention_window_sec),
+                now_monotonic=self._monotonic(),
+                min_interval_seconds=config.prune_min_interval_sec,
+            )
+        except Exception:  # never let an observation-summary write abort the scan tick
+            logger.warning(
+                "observation-snapshot record failed for %s", snapshot.symbol, exc_info=True
             )
 
     @staticmethod

@@ -1,0 +1,320 @@
+"""Append-only per-symbol observation-summary history — the always-visible observation plane.
+
+The bot recomputes a rich observation layer for EVERY configured symbol every scan tick
+(:class:`~auto_trade.observe.models.SymbolSnapshot` = mark, 2-axis regime + overlays, VPVR
+volume-profile levels, data health), but V3 persisted none of it: the snapshot is in-memory
+ephemeral and only the derived flow series (:mod:`auto_trade.infra.flow_observations`) reached
+disk. So a downstream consumer (the dashboard) could show an observation story ONLY for a symbol
+that happened to materialize a scenario — a symbol the bot saw, judged, and moved on from left no
+trace. This store is that missing producer: one append-only row per symbol per scan tick carrying a
+FAITHFUL SUMMARY of what the bot actually observed and judged on — never a re-derivation.
+
+"봇 사고의 거울" discipline (feedback_dashboard_mirror_of_bot): every field stored here is a value
+the bot itself computed and carried on the snapshot / level book — the regime label, the overlay
+set, the condition ``evidence`` strings VERBATIM (they already embed the ADX / Hurst / ATR%
+percentile the classifier derived), the VPVR level coordinates. A consumer quotes these; it does not
+re-judge. Nothing here is a new calculation — the scan lane extracts the summary from the snapshot +
+level book it already built and hands the primitives in.
+
+Placement (lead judgment, same rationale as :mod:`auto_trade.infra.flow_observations`): a DEDICATED
+``observation_snapshots.sqlite3`` file, NOT the effect store's ``runtime.sqlite3`` (execution truth
+on the manage tick's critical write lock) NOR ``learning.sqlite3`` (decision attribution). The writer
+is the scan lane (~30s cadence, per-symbol executor threads); isolating it on its own WAL file means
+an observation append never contends for a trading write lock. Same subordinate-plane discipline as
+the flow sink: WAL, a short connect timeout (fail-soft in ~1s under contention), a fresh connection
+per op, idempotent ``INSERT OR IGNORE`` on ``(symbol, observed_at)`` so a crash-replayed scan tick is
+a no-op.
+
+Timestamps are REAL epoch seconds (UTC), never ISO strings — unambiguous range/order, exactly the
+coordinate the "latest per symbol" read needs.
+
+Retention: rows are fat (they carry a JSON level summary), so the default window is short (3 days) —
+enough for a dashboard to render a recent observation trail without unbounded growth. The dashboard's
+primary read is "latest row per symbol", so history depth is a convenience, not a load-bearing need.
+
+No order path, no signing — a pure durable observation sink.
+"""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+
+# Same subordinate-plane discipline as the flow sink: the observation plane is never on the tick's
+# critical path, so its connect timeout is short and it fails soft (~1s) under any residual
+# contention rather than stalling scan.
+_CONNECT_TIMEOUT_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class ObservationSnapshotConfig:
+    """Retention / prune-cadence dials for the observation-summary plane."""
+
+    retention_window_sec: float = 259200.0  # 3 days of the ~30s-cadence per-symbol summaries
+    prune_min_interval_sec: float = 3600.0
+
+    def __post_init__(self) -> None:
+        for name in ("retention_window_sec", "prune_min_interval_sec"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be a finite positive duration")
+
+
+@dataclass(frozen=True)
+class ObservationSnapshotRow:
+    """One persisted observation summary — the typed read contract the dashboard consumes.
+
+    Every field is a value the bot itself computed (mirror discipline): ``mark_price`` is the
+    snapshot mark, ``regime`` / ``overlays`` / ``condition_evidence`` are the ``MarketConditionSet``
+    verbatim (the evidence strings embed ADX / Hurst / ATR% percentile), ``levels_json`` is the VPVR
+    level book summarized. ``observed_at`` is the coherent watermark (point-in-time); ``captured_at``
+    is the capture clock.
+    """
+
+    symbol: str
+    observed_at: datetime
+    captured_at: datetime
+    frame_id: str
+    mark_price: Optional[float]
+    data_health: str
+    regime: str
+    overlays: str
+    condition_evidence: str
+    condition_revision: int
+    level_book_quality: str
+    levels_json: str
+
+
+def _epoch(value: datetime, name: str) -> float:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+    return value.timestamp()
+
+
+def _aware(epoch: float) -> datetime:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+class SqliteObservationSnapshotStore:
+    """Durable (WAL) append-only observation-summary history: record + latest reads + retention."""
+
+    def __init__(
+        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS
+    ) -> None:
+        self._path = str(path)
+        self._connect_timeout = float(connect_timeout)
+        # Rate-limit state for maybe_prune (production prunes at most once per interval; tests call
+        # prune() directly for determinism). Guarded so concurrent scan-executor threads never both
+        # trip the interval and double-prune.
+        self._prune_lock = threading.Lock()
+        self._last_prune_monotonic: Optional[float] = None
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize(self) -> None:
+        with self._connect() as connection:
+            for attempt in range(3):
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS observation_snapshots (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    observed_at REAL NOT NULL,
+                    captured_at REAL NOT NULL,
+                    frame_id TEXT NOT NULL,
+                    mark_price REAL,
+                    data_health TEXT NOT NULL,
+                    regime TEXT NOT NULL,
+                    overlays TEXT NOT NULL,
+                    condition_evidence TEXT NOT NULL,
+                    condition_revision INTEGER NOT NULL,
+                    level_book_quality TEXT NOT NULL,
+                    levels_json TEXT NOT NULL,
+                    UNIQUE (symbol, observed_at)
+                );
+                """
+            )
+
+    # -- write ---------------------------------------------------------------
+
+    def record(
+        self,
+        symbol: str,
+        observed_at: datetime,
+        *,
+        captured_at: datetime,
+        frame_id: str,
+        data_health: str,
+        regime: str,
+        overlays: str,
+        condition_evidence: str,
+        condition_revision: int,
+        level_book_quality: str,
+        levels_json: str,
+        mark_price: Optional[float] = None,
+    ) -> bool:
+        """Append one observation summary; return True if a new row was inserted.
+
+        Idempotent: a duplicate ``(symbol, observed_at)`` (a crash-replayed scan tick with the same
+        coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. ``mark_price`` is the
+        only nullable field — a symbol whose mark graded non-VALID still gets a row (with the health
+        diagnosis explaining why), so the observation plane is never blank for a degraded symbol.
+        """
+        normalized = symbol.strip().upper()
+        if not normalized:
+            raise ValueError("symbol must be non-empty")
+        frame = frame_id.strip()
+        if not frame:
+            raise ValueError("frame_id must be non-empty")
+        connection = self._connect()
+        try:
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO observation_snapshots (
+                    symbol, observed_at, captured_at, frame_id, mark_price, data_health,
+                    regime, overlays, condition_evidence, condition_revision,
+                    level_book_quality, levels_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    normalized,
+                    _epoch(observed_at, "observed_at"),
+                    _epoch(captured_at, "captured_at"),
+                    frame,
+                    _finite_or_none(mark_price),
+                    str(data_health),
+                    str(regime),
+                    str(overlays),
+                    str(condition_evidence),
+                    int(condition_revision),
+                    str(level_book_quality),
+                    str(levels_json),
+                ),
+            )
+            return cursor.rowcount > 0
+        finally:
+            connection.close()
+
+    # -- read ----------------------------------------------------------------
+
+    def latest(self, symbol: str) -> Optional[ObservationSnapshotRow]:
+        """The most recent observation summary for ``symbol`` (highest ``observed_at``), or None."""
+        normalized = symbol.strip().upper()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM observation_snapshots
+                WHERE symbol = ?
+                ORDER BY observed_at DESC
+                LIMIT 1
+                """,
+                (normalized,),
+            ).fetchone()
+        return _row_to_summary(row) if row is not None else None
+
+    def latest_all(self) -> List[ObservationSnapshotRow]:
+        """The most recent summary for every symbol, ascending by symbol (the dashboard grid).
+
+        ``seq`` is a monotonic autoincrement, so ``MAX(seq)`` per symbol is the last-inserted (=
+        latest ``observed_at``) row for that symbol — the always-visible current observation.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM observation_snapshots
+                WHERE seq IN (SELECT MAX(seq) FROM observation_snapshots GROUP BY symbol)
+                ORDER BY symbol ASC
+                """
+            ).fetchall()
+        return [_row_to_summary(row) for row in rows]
+
+    # -- retention -----------------------------------------------------------
+
+    def prune(self, before: datetime) -> int:
+        """Delete every observation strictly older than ``before``; return rows deleted."""
+        cutoff = _epoch(before, "before")
+        connection = self._connect()
+        try:
+            cursor = connection.execute(
+                "DELETE FROM observation_snapshots WHERE observed_at < ?", (cutoff,)
+            )
+            return cursor.rowcount
+        finally:
+            connection.close()
+
+    def maybe_prune(
+        self, before: datetime, *, now_monotonic: float, min_interval_seconds: float
+    ) -> bool:
+        """Rate-limited :meth:`prune` for the scan hot path — prunes at most once per interval.
+
+        Returns True when a prune ran this call. Thread-safe: concurrent scan-executor threads take
+        the lock, so only the first past the interval prunes and the rest short-circuit. Fail-soft is
+        the caller's job (a prune error must never abort a scan tick).
+        """
+        with self._prune_lock:
+            last = self._last_prune_monotonic
+            if last is not None and (now_monotonic - last) < min_interval_seconds:
+                return False
+            self._last_prune_monotonic = now_monotonic
+        self.prune(before)
+        return True
+
+
+def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
+    return ObservationSnapshotRow(
+        symbol=row["symbol"],
+        observed_at=_aware(row["observed_at"]),
+        captured_at=_aware(row["captured_at"]),
+        frame_id=row["frame_id"],
+        mark_price=row["mark_price"],
+        data_health=row["data_health"],
+        regime=row["regime"],
+        overlays=row["overlays"],
+        condition_evidence=row["condition_evidence"],
+        condition_revision=int(row["condition_revision"]),
+        level_book_quality=row["level_book_quality"],
+        levels_json=row["levels_json"],
+    )
+
+
+def _finite_or_none(value: Optional[float]) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric):
+        return None
+    return numeric
+
+
+__all__ = [
+    "ObservationSnapshotConfig",
+    "ObservationSnapshotRow",
+    "SqliteObservationSnapshotStore",
+]

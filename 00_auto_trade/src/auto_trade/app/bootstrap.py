@@ -62,6 +62,10 @@ from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
 from auto_trade.infra.notify import TelegramNotifier, build_telegram_notifier_from_env
+from auto_trade.infra.observation_snapshots import (
+    ObservationSnapshotConfig,
+    SqliteObservationSnapshotStore,
+)
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
@@ -98,6 +102,11 @@ _LEARNING_DB_FILENAME = "learning.sqlite3"
 # write lock (runtime.sqlite3) AND the M9 attribution plane (learning.sqlite3) — its writer (scan) and
 # cadence differ from both, so a per-tick observation append never contends with either critical lane.
 _OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
+# Dedicated file for the always-visible per-symbol observation summary (mark, regime, VPVR levels,
+# health) — isolated from every trading store's write lock, same subordinate-plane discipline as the
+# flow-observation sink. Distinct from ``observations.sqlite3`` (the flow z-score TIME-SERIES) because
+# the summary rows are fat (a JSON level book) and read latest-per-symbol, not windowed.
+_OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
 # Durable sent-once ledger for the Telegram alert layer — a tiny, dedicated file (alert keys only, no
 # credential) so the same fill/kill alert is announced once for the life of the fact, not re-flooded on
 # every restart (the 2026-07-20 overnight bomb). Isolated from every trading store: notification
@@ -126,6 +135,7 @@ class AssembledRuntime:
     decision_journal: SqliteDecisionJournal
     event_ledger: SqliteEventLedger
     flow_observation_store: SqliteFlowObservationStore
+    observation_snapshot_store: SqliteObservationSnapshotStore
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -185,6 +195,7 @@ def build_runtime(
     calibration_db = base / _CALIBRATION_DB_FILENAME
     learning_db = base / _LEARNING_DB_FILENAME
     observations_db = base / _OBSERVATIONS_DB_FILENAME
+    observation_snapshots_db = base / _OBSERVATION_SNAPSHOTS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons()
@@ -265,6 +276,13 @@ def build_runtime(
     flow_observation_config = FlowObservationConfig()
     flow_reader = FlowObservationReader(flow_observation_store, flow_observation_config)
 
+    # Always-visible observation-summary plane: the scan lane appends one per-symbol summary per tick
+    # (mark, regime + overlays, VPVR levels, health) so a downstream consumer can render an
+    # observation story for EVERY symbol, not only ones that materialized a scenario. Its own file =
+    # no contention with any trading write lock; recording is fail-soft in the scan lane.
+    observation_snapshot_store = SqliteObservationSnapshotStore(observation_snapshots_db)
+    observation_snapshot_config = ObservationSnapshotConfig()
+
     scan_pipeline = ScanPipeline(
         source=source,
         clock=exchange_clock.now_with_monotonic,
@@ -274,6 +292,8 @@ def build_runtime(
         snapshot_registry=registry,
         flow_observation_store=flow_observation_store,
         flow_observation_config=flow_observation_config,
+        observation_snapshot_store=observation_snapshot_store,
+        observation_snapshot_config=observation_snapshot_config,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)
@@ -455,6 +475,7 @@ def build_runtime(
         decision_journal=decision_journal,
         event_ledger=event_ledger,
         flow_observation_store=flow_observation_store,
+        observation_snapshot_store=observation_snapshot_store,
     )
 
 
