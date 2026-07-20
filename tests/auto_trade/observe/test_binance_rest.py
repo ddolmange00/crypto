@@ -25,6 +25,7 @@ from auto_trade.observe.sources.binance_rest import (
     CORE_FIELD_NAMES,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
+    DEPTH_PATH,
     KLINES_PATH,
     TOP_LONG_SHORT_RATIO_FIELD,
     TOP_LSR_PATH,
@@ -123,6 +124,43 @@ def test_all_requests_are_allowlisted_public_get_only() -> None:
         assert request.url.startswith("https://fapi.binance.com/")
         query_keys = {key for key, _ in parse_qsl(urlsplit(request.url).query)}
         assert query_keys <= {"symbol", "period", "limit"}
+
+
+def test_depth_stamps_the_fresh_transport_receive_time_no_cache_backdate() -> None:
+    # Freshness contract the shadow fill lanes rely on (entry/reduce/add honest-fill clock): every
+    # ``depth()`` call issues a fresh public GET and stamps the returned book's ``received_at`` from
+    # THAT response's real transport receive time — never a cached/backdated instant. This is what
+    # structurally guarantees a fill's ``book.as_of`` is >= its decision watermark in production (the
+    # fetch happens at execution, after the decision), so a stale-cached book cannot backdate a fill
+    # earlier than the decision that requested it. A distinct per-call receive time proves no cache.
+    depth_body = json.dumps(
+        {"lastUpdateId": 7, "bids": [["100.0", "5.0"]], "asks": [["101.0", "5.0"]]}
+    )
+    first_receive = RECEIVED_AT + timedelta(seconds=11)
+    first = TransportResponse(
+        status_code=200,
+        body=depth_body,
+        headers=(),
+        received_time=first_receive,
+        received_monotonic=MONOTONIC,
+    )
+    transport = RecordingTransport({DEPTH_PATH: first})
+    source = BinancePublicRestSource(transport=transport)
+
+    book = source.depth("BTCUSDT", 5)
+    assert book.received_at == first_receive  # stamped from THIS response, not a constant/cache
+
+    # A second call returning a LATER receive time re-stamps to that later instant (fresh each fetch).
+    second_receive = first_receive + timedelta(seconds=13)
+    transport.responses[DEPTH_PATH] = TransportResponse(
+        status_code=200,
+        body=depth_body,
+        headers=(),
+        received_time=second_receive,
+        received_monotonic=MONOTONIC + 1.0,
+    )
+    assert source.depth("BTCUSDT", 5).received_at == second_receive
+    assert len(transport.requests) == 2  # a real GET per call — no memoization
 
 
 def test_constructor_has_no_credential_signature_or_order_surface() -> None:

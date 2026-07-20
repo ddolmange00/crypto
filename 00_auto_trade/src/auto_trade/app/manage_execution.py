@@ -692,6 +692,18 @@ class ManageExecutionPipeline:
         # Dormant when unwired (pre-existing reduce/protect-only callers) — byte-identical prior path.
         if self._mark_freshness_policy is not None:
             frame_age = (now - snapshot.coherent_watermark).total_seconds()
+            # Symmetric with ``snapshot_registry.current()`` (coherent_watermark <= watermark): the
+            # manage tick reads ``latest()`` (no future-frame filter), so a frame whose coherent
+            # watermark leads the decision clock (negative age) — a clock skew / mis-published future
+            # frame — would slip past the stale-only bound and let a rearm/reduce/ADD act on evidence
+            # from the FUTURE of the decision (a lookahead). Reject it too (HOLD, retry next tick).
+            if frame_age < 0.0:
+                logger.info(
+                    "manage hold (future frame) position=%s frame_age=%.1fs",
+                    self._position_id(position),
+                    frame_age,
+                )
+                return _HOLD
             if frame_age > self._mark_freshness_policy.max_transport_age_seconds:
                 logger.info(
                     "manage hold (stale frame) position=%s frame_age=%.1fs bound=%.1fs",
@@ -1574,12 +1586,24 @@ class ManageExecutionPipeline:
         Returns ``(approval, floor_to_persist, exhausted)``. The runner FLOOR — the open quantity the
         TP1 episode must retain — is pinned on the FIRST TP1 fire (``open_at_first_fire - target``,
         where the target is the directive's quantity = ``exit_fraction * open``) and stored durably
-        first-write-wins. Every retry then caps the reduce to ``open_now - floor`` = ``target -
-        already_reduced``, so a partial fill that re-fires next tick can never over-close past the
-        original target (winner-runner). ``floor_to_persist`` is non-None only on the first fire (the
-        caller writes it atomically with the fill); ``exhausted`` True means the target is already met
-        (nothing left to reduce — defensive, since the banked ``tp1_consumed`` normally suppresses
-        the re-fire before this).
+        first-write-wins. Every retry then caps the reduce to ``open_now - floor``. ``floor_to_persist``
+        is non-None only on the first fire (the caller writes it atomically with the fill); ``exhausted``
+        True means the target is already met (nothing left to reduce — defensive, since the banked
+        ``tp1_consumed`` normally suppresses the re-fire before this).
+
+        Invariant guaranteed = the RUNNER FLOOR (safety): cumulative TP1 reduction can never push
+        ``open`` below ``floor`` — the retained winner-runner is protected regardless of interleaving.
+
+        ADD-intervention caveat (§3-J, honest bound): the cap equals ``target - already_reduced``
+        (the absolute original target) ONLY ABSENT an ADD between the first fire and a retry. A filled
+        08 ADD raises ``open_now`` by ``add_qty`` (the ADD units join the runner, and the durable floor
+        is a first-write-wins scalar that does NOT track them), so ``allowed = open_now - floor`` then
+        equals ``target - already_reduced + add_qty`` and the cumulative TP1 reduce may exceed the
+        original absolute target by up to ``add_qty``. This is a benign winner-runner accounting effect
+        (the runner-floor invariant above still holds; the extra reduce comes from ADD-added exposure,
+        never from the protected floor). An ADD and a TP1 reduce are mutually exclusive WITHIN one tick
+        (a plan carries one or the other), so this only arises across the ticks first-fire -> ADD-fill
+        -> retry. Locked by ``test_cap_tp1_reduce_add_intervention_raises_allowed_but_holds_floor``.
         """
         floor = position.tp1_residual_floor
         floor_to_persist: Optional[float] = None
@@ -2265,11 +2289,16 @@ class ManageExecutionPipeline:
         original SL is re-derived from the still-live scenario — surfaced past expiry via the SAME
         protected-scenario carve-out the manage tick uses (``include_scenario_ids``). A scenario that
         is gone/unreadable yields no coordinate, so that position stays unprotected (fail-closed at the
-        caller). Only a finite, positive boundary is returned.
+        caller). Only a finite, positive boundary that is on the LOSS side of the orphan's entry is
+        returned: a designed invalidation stop is by construction loss-side (LONG below entry / SHORT
+        above entry), so a corrupt/mismatched scenario yielding a GAIN-side boundary is rejected here
+        (arming a gain-side "stop" would fire immediately or lock a fake profit) — the position then
+        stays unprotected (fail-closed at the caller, still DEGRADED), never armed on a bad coordinate.
         """
         wanted = frozenset(p.scenario_id for p in orphans)
         if not wanted:
             return {}
+        orphan_by_scenario = {p.scenario_id: p for p in orphans}
         sources: dict[str, float] = {}
         for stored in self._scenario_store.active_scenarios(
             now, include_scenario_ids=wanted
@@ -2278,8 +2307,29 @@ class ManageExecutionPipeline:
             if scenario_id not in wanted:
                 continue
             boundary = stored.candidate.invalidation.boundary
-            if math.isfinite(boundary) and boundary > 0:
-                sources[scenario_id] = float(boundary)
+            if not (math.isfinite(boundary) and boundary > 0):
+                continue
+            orphan = orphan_by_scenario.get(scenario_id)
+            if orphan is not None:
+                entry = orphan.average_entry_price
+                # Loss-side of ENTRY (the designed-SL invariant, same sign convention risk/management
+                # uses for the existing-leg loss distance): LONG stop below entry, SHORT stop above.
+                loss_side = (
+                    boundary < entry
+                    if orphan.position_side is Side.LONG
+                    else boundary > entry
+                )
+                if not loss_side:
+                    logger.warning(
+                        "boot stop reconstruction rejected gain-side boundary position=%s "
+                        "side=%s entry=%s boundary=%s; leaving unprotected (fail-closed)",
+                        self._position_id(orphan),
+                        orphan.position_side.value,
+                        entry,
+                        boundary,
+                    )
+                    continue
+            sources[scenario_id] = float(boundary)
         return sources
 
     @staticmethod

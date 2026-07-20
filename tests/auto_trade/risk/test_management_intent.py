@@ -719,6 +719,44 @@ def test_add_on_breakeven_plus_winner_nets_zero_existing_leg_risk():
     assert short_decision.approval.risk_cash == pytest.approx(100.0)
 
 
+def test_add_on_exact_breakeven_stop_nets_zero_existing_leg_risk():
+    # #9 boundary: the EXACT breakeven stop (stop == entry) — the max(loss_distance, 0) floor's edge.
+    # existing_loss_distance = entry - stop = 0 (LONG) / stop - entry = 0 (SHORT), so the existing leg
+    # contributes ZERO risk and the FULL per-trade R (10_000*0.01 = 100) is available to the add
+    # (identical to the BE+ case, proving the boundary is on the profit/zero side, not the loss side).
+    long_decision = _evaluate(
+        intent=_intent(add_band=(102.0, 104.0)),
+        position=_position(entry_price=100.0, current_stop=100.0),  # stop == entry (exact BE)
+        portfolio=_portfolio(
+            positions=(
+                # mark past the stop so it stays a valid loss-from-mark stop (not clamped to None)
+                _position_risk(entry_price=100.0, mark_price=110.0, stop_price=100.0),
+            )
+        ),
+    )
+    assert long_decision.allowed
+    assert long_decision.approval.quantity > 0
+    assert long_decision.approval.risk_cash == pytest.approx(100.0)  # full R, existing risk floored to 0
+    # SHORT mirror: entry 100, stop 100 (exact BE), add band 96-98; mark 90 past the stop.
+    short_decision = _evaluate(
+        intent=_intent(
+            side=Side.SHORT, cell_key=_cell_key(side=Side.SHORT), add_band=(96.0, 98.0)
+        ),
+        position=_position(side=Side.SHORT, entry_price=100.0, current_stop=100.0),
+        edge=_edge(side=Side.SHORT),
+        portfolio=_portfolio(
+            positions=(
+                _position_risk(
+                    side=Side.SHORT, entry_price=100.0, mark_price=90.0, stop_price=100.0
+                ),
+            )
+        ),
+    )
+    assert short_decision.allowed
+    assert short_decision.approval.quantity > 0
+    assert short_decision.approval.risk_cash == pytest.approx(100.0)
+
+
 def test_real_build_add_intent_digest_is_accepted_by_the_evaluator():
     result = _evaluate(intent=_real_intent())
     assert "manage_intent_payload_digest_mismatch" not in result.reasons

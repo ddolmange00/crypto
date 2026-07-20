@@ -29,6 +29,7 @@ from auto_trade.app.ports import ReconcileReport
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
 from auto_trade.execute.models import OrderKind
 from auto_trade.infra.effect_store import EffectState
+from auto_trade.strategy.models import Side
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_add_execution import (
@@ -299,6 +300,49 @@ def test_fully_orphaned_position_without_scenario_stays_degraded(tmp_path) -> No
     assert report.ready_for_new_entries is False  # no coordinate -> cannot re-arm -> DEGRADED
     assert report.state_parity is False
     assert report.protection_debt_quantity > 0
+
+
+def test_boot_orphan_stop_source_rejects_gain_side_boundary(tmp_path, monkeypatch) -> None:
+    # Safety gate (§3-J): the reconstructed stop is the scenario's DESIGNED invalidation, which is
+    # loss-side of entry by construction (LONG below / SHORT above). A corrupt/mismatched scenario
+    # yielding a GAIN-side boundary (here ABOVE a LONG's entry) is REJECTED — arming a gain-side
+    # "stop" would fire immediately or lock a fake profit — so the orphan lane returns no coordinate
+    # and the position stays unprotected (fail-closed, DEGRADED) rather than armed on a bad price.
+    from dataclasses import replace
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    _orphan_all_protective_legs(assembled)
+    orphan = assembled.effect_store.read_open_positions_without_protection()[0]
+    assert orphan.position_side is Side.LONG  # fixture opens a LONG
+    entry = orphan.average_entry_price
+    stored = assembled.scenario_store.active_scenarios(
+        _BOOT_NOW, include_scenario_ids=frozenset({orphan.scenario_id})
+    )[0]
+
+    # Control: the REAL (loss-side, below the LONG entry) boundary IS returned as a coordinate.
+    accepted = pipeline._boot_orphan_stop_sources([orphan], _BOOT_NOW)
+    assert accepted.get(orphan.scenario_id) is not None
+    assert accepted[orphan.scenario_id] < entry
+
+    # Corrupt the boundary to the GAIN side (above the LONG entry) -> rejected (no coordinate).
+    gain_boundary = entry + 5000.0
+    bad = replace(
+        stored,
+        candidate=replace(
+            stored.candidate,
+            invalidation=replace(
+                stored.candidate.invalidation, boundary=gain_boundary
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids: (bad,),
+    )
+    rejected = pipeline._boot_orphan_stop_sources([orphan], _BOOT_NOW)
+    assert rejected == {}
 
 
 def _cancel_only_stop_leg(assembled) -> "object":

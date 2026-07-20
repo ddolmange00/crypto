@@ -277,6 +277,90 @@ def test_manage_holds_on_stale_frame_instead_of_acting(tmp_path) -> None:
     assert assembled.effect_store.read_shadow_account().open_positions != ()
 
 
+def test_manage_holds_on_future_frame_instead_of_acting(tmp_path) -> None:
+    # Future-frame symmetry (mirrors ``snapshot_registry.current()``'s coherent_watermark <= watermark
+    # guard): the manage tick reads ``latest()`` (no future filter), so a frame whose coherent
+    # watermark LEADS the decision clock (negative age) must HOLD too — acting on it would consume
+    # evidence from the future of the decision (a lookahead). The SAME breach mark that flattens on a
+    # fresh frame HOLDs when the decision clock is BEFORE the frame's watermark.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+
+    policy = _mark_freshness_policy()
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+    )
+    # Decision clock BEFORE the frame's coherent watermark -> negative frame age (a future frame).
+    future_now = _WATERMARK - timedelta(seconds=5)
+
+    report = pipeline.run_once(future_now)
+
+    assert report.position_errors == ()
+    assert report.open_positions == 1
+    assert report.flattened == 0  # future frame -> HOLD (no flatten despite the breach mark)
+    assert report.held == 1
+    assert assembled.effect_store.read_shadow_account().open_positions != ()
+
+
+def test_cap_tp1_reduce_add_intervention_raises_allowed_but_holds_floor() -> None:
+    # §3-J honest bound for ``_cap_tp1_reduce``: the runner-FLOOR (safety) invariant ALWAYS holds
+    # (cumulative TP1 reduction can never push open below the durable floor), but an 08 ADD that fills
+    # between the first TP1 fire and a retry raises ``open_now`` by add_qty — and the first-write-wins
+    # floor scalar does not track it — so the absolute-target bound loosens by add_qty. This locks
+    # that documented real behavior so it can never silently drift.
+    from types import SimpleNamespace
+
+    from auto_trade.app.manage_execution import ManageExecutionPipeline
+    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+
+    pipeline = object.__new__(ManageExecutionPipeline)  # _cap_tp1_reduce reads no instance state
+
+    def _tp1_reduce_approval(quantity: float) -> ManagementApproval:
+        return ManagementApproval(
+            management_approval_id="mnga-tp1",
+            position_ref=PositionRef(
+                scenario_id="s", leg_id="l", symbol="BTCUSDT", side=Side.LONG
+            ),
+            action=OrderAction.REDUCE,
+            quantity=quantity,
+            close_position=False,
+            stop_price=None,
+            take_profit_price=None,
+            issued_at=_WATERMARK,
+            expires_at=_WATERMARK + timedelta(minutes=1),
+        )
+
+    # Floor pinned at 3.0 (open_at_first_fire 5.0 - target 2.0). No ADD: open stays 5.0 -> allowed is
+    # exactly the absolute target (2.0); a larger directive caps down to it (never over-close).
+    no_add = SimpleNamespace(tp1_residual_floor=3.0, open_quantity=5.0)
+    approval, floor_to_persist, exhausted = pipeline._cap_tp1_reduce(
+        no_add, _tp1_reduce_approval(2.0)
+    )
+    assert not exhausted and floor_to_persist is None  # floor already pinned (not the first fire)
+    assert approval.quantity == pytest.approx(2.0)  # allowed == target (absolute target respected)
+    capped, _, _ = pipeline._cap_tp1_reduce(no_add, _tp1_reduce_approval(9.9))
+    assert capped.quantity == pytest.approx(2.0)  # over-large directive capped to the target
+
+    # An ADD of 1.0 grew open to 6.0. allowed == open - floor == 3.0 == target(2) + add_qty(1): the
+    # documented loosened bound. But the runner FLOOR still holds exactly (open - allowed == floor).
+    with_add = SimpleNamespace(tp1_residual_floor=3.0, open_quantity=6.0)
+    grown, _, _ = pipeline._cap_tp1_reduce(with_add, _tp1_reduce_approval(9.9))
+    assert grown.quantity == pytest.approx(3.0)  # loosened by add_qty (ADD units joined the runner)
+    assert with_add.open_quantity - grown.quantity == pytest.approx(3.0)  # runner floor never breached
+
+
 def test_take_profit_partial_reduces_and_rearms_the_residual(tmp_path) -> None:
     # A mark at the take-profit (66500) resolves TP1_REACHED -> PARTIAL_EXIT, then re-arms a STOP
     # for the residual runner.
