@@ -1096,6 +1096,262 @@ def _read_v3_scenarios(db_path: Path, limit: int = 40) -> dict[str, Any]:
     return out
 
 
+def _g(v: Any) -> str:
+    """도면 브리핑용 숫자 포맷(불필요 자리수 제거). None/비수치 → ``—``."""
+    try:
+        return f"{float(v):g}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _design_plan_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
+    """candidate_json(04 scenario 도면 원문) → 포지션 카드 '도면(설계 좌표)' 인용.
+
+    좌표는 봇이 04 scenario 에서 적재한 값 **그대로 인용**한다(재계산·재판정 0 · 봇 사고의 거울).
+    반환 키 = 템플릿 pos-card 계약(``enter1/enter2/avg_entry/sl/plan_source``) + 도면 SL 앵커·규칙,
+    도면 TP targets(band·exit_frac·anchor_id). 없는 좌표는 ``None``(미확인)으로 남긴다.
+
+    스키마 실확인(runtime.sqlite3 candidate_json 라이브 덤프):
+      진입 = ``legs[i].band{low,high,reference}`` · 손절 = ``invalidation{boundary,observation_rule,
+      anchor_id}`` · 익절 = ``payoff.targets[i]{band{low,high,reference},exit_frac,anchor_id}``.
+    """
+    cand = cand if isinstance(cand, dict) else {}
+    inval = cand.get("invalidation") if isinstance(cand.get("invalidation"), dict) else {}
+    payoff = cand.get("payoff") if isinstance(cand.get("payoff"), dict) else {}
+    plan_legs = cand.get("legs") if isinstance(cand.get("legs"), list) else []
+
+    def _band(obj: Any) -> dict[str, Any]:
+        b = obj.get("band") if isinstance(obj, dict) else None
+        return b if isinstance(b, dict) else {}
+
+    legs_view: list[dict[str, Any]] = []
+    for lg in plan_legs:
+        if not isinstance(lg, dict):
+            continue
+        b = _band(lg)
+        legs_view.append({
+            "leg_id": lg.get("leg_id"),
+            "allocation_frac": lg.get("allocation_frac"),
+            "low": b.get("low"), "high": b.get("high"), "reference": b.get("reference"),
+        })
+    targets: list[dict[str, Any]] = []
+    for t in (payoff.get("targets") if isinstance(payoff.get("targets"), list) else []):
+        if not isinstance(t, dict):
+            continue
+        tb = _band(t)
+        targets.append({
+            "target_id": t.get("target_id"),
+            "price": tb.get("reference"), "low": tb.get("low"), "high": tb.get("high"),
+            "exit_frac": t.get("exit_frac"), "anchor_id": t.get("anchor_id"),
+        })
+    sl_rule = inval.get("observation_rule")
+    return {
+        "enter1": legs_view[0]["reference"] if legs_view else None,
+        "enter1_low": legs_view[0]["low"] if legs_view else None,
+        "enter1_high": legs_view[0]["high"] if legs_view else None,
+        "enter2": legs_view[1]["reference"] if len(legs_view) > 1 else None,
+        "enter2_low": legs_view[1]["low"] if len(legs_view) > 1 else None,
+        "enter2_high": legs_view[1]["high"] if len(legs_view) > 1 else None,
+        # 계획 평단은 봇이 candidate 에 별도 인용하지 않는다 → 추정 없이 None(미표기).
+        "avg_entry": None,
+        "sl": inval.get("boundary"),                 # 도면 SL(설계 무효화 경계) — live SL 과 별도
+        "sl_rule": sl_rule,
+        "sl_anchor": inval.get("anchor_id"),
+        # 도면 SL '소스' = 무효화 규칙(우선) → 없으면 전략/도면 식별자.
+        "plan_source": sl_rule or cand.get("strategy_id") or cand.get("blueprint_id"),
+        "targets": targets,
+        "legs": legs_view,
+        "market_overlays": (
+            cand.get("market_overlays") if isinstance(cand.get("market_overlays"), list) else []
+        ),
+        "strategy_id": cand.get("strategy_id"),
+        "blueprint_id": cand.get("blueprint_id"),
+    }
+
+
+def _plan_brief_text(
+    plan: dict[str, Any], live_sl: Any, live_tp: Any, live_tp_note: str | None,
+) -> str:
+    """도면 전문(fold) 텍스트 — 진입 밴드·도면 SL(+앵커/규칙)·도면 TP(+exit_frac/앵커)·live 대조.
+
+    도면(설계 좌표)과 live(현재 걸린 실주문)를 나란히 놓아, 둘이 다르면 그 차이가 08 manage
+    no-retreat 트레일의 결과임을 명시한다(봇 사고의 거울 — 재판정 아님, 인용·산술 대조).
+    """
+    lines: list[str] = []
+    e1r, e1l, e1h = plan.get("enter1"), plan.get("enter1_low"), plan.get("enter1_high")
+    if e1r is not None or e1l is not None or e1h is not None:
+        lines.append(f"도면 진입 밴드: {_g(e1l)}~{_g(e1h)} (기준 {_g(e1r)})")
+    if plan.get("enter2") is not None:
+        lines.append(
+            f"도면 2차 진입: {_g(plan.get('enter2_low'))}~{_g(plan.get('enter2_high'))} "
+            f"(기준 {_g(plan.get('enter2'))})"
+        )
+    dsl = plan.get("sl")
+    sl_line = f"도면 SL: {_g(dsl)}"
+    if plan.get("sl_rule"):
+        sl_line += f" · 규칙 {plan['sl_rule']}"
+    if plan.get("sl_anchor"):
+        sl_line += f" · 앵커 {plan['sl_anchor']}"
+    lines.append(sl_line)
+    try:
+        if live_sl is not None and dsl is not None and abs(float(live_sl) - float(dsl)) > (
+            1e-9 * max(1.0, abs(float(dsl)))
+        ):
+            lines.append(
+                f"live SL {_g(live_sl)} ≠ 도면 SL {_g(dsl)} → 08 no-retreat 트레일 반영"
+            )
+    except (TypeError, ValueError):
+        pass
+    for t in plan.get("targets", []):
+        seg = f"도면 {t.get('target_id') or 'TP'}: {_g(t.get('price'))}"
+        if t.get("low") is not None or t.get("high") is not None:
+            seg += f" ({_g(t.get('low'))}~{_g(t.get('high'))})"
+        if t.get("exit_frac") is not None:
+            try:
+                seg += f" · 청산 {round(float(t['exit_frac']) * 100)}%"
+            except (TypeError, ValueError):
+                pass
+        if t.get("anchor_id"):
+            seg += f" · 앵커 {t['anchor_id']}"
+        lines.append(seg)
+    if live_tp is not None:
+        lines.append(f"live TP: {_g(live_tp)}")
+    elif live_tp_note:
+        lines.append(f"live TP: {live_tp_note}")
+    if plan.get("market_overlays"):
+        lines.append("오버레이: " + ", ".join(str(x) for x in plan["market_overlays"]))
+    return "\n".join(lines)
+
+
+def _attach_position_plans(conn: sqlite3.Connection, opens: list[dict[str, Any]]) -> None:
+    """열린 포지션 카드에 **도면(설계 좌표)** 을 read-only 조인한다(in-place mutation).
+
+    모든 포지션은 시나리오에서 나온다: ``position_id`` 첫 세그먼트 = scenario_id(effect_store 규칙,
+    effect_store.py:1922 — ``scenario:leg:symbol:side``). ``scenarios.candidate_json``(04 scenario
+    도면 원문)을 조인해 진입 밴드·도면 SL(+앵커/규칙)·도면 TP(+exit_frac/앵커)를 카드에 인용한다.
+
+    - **도면 SL vs live SL 구분:** 도면 SL(``plan.sl``)은 설계 무효화 경계, live SL(``stop_loss``)은
+      현재 걸린 실주문 stop. 둘이 다르면 08 no-retreat 트레일의 결과다(브리핑에 대조 명시).
+    - **live TP 사유:** 활성 protective TP leg 가 없으면 조용한 빈칸 대신 사유를 라벨링한다
+      (과거 취소됨 vs 애초에 없음 구분).
+    - **조용한 빈칸 금지:** 시나리오 테이블 부재·파싱 실패·시나리오 만료(정리) 시 ``plan_reason`` 명시.
+    """
+    if not opens:
+        return
+    want: dict[str, str] = {}
+    for p in opens:
+        pid = str(p.get("position_id") or "")
+        sid = pid.split(":")[0] if pid else ""
+        if sid:
+            want[pid] = sid
+    sids = sorted(set(want.values()))
+    if not sids:
+        return
+    ph = ",".join("?" * len(sids))
+
+    # ── 도면 원문(candidate_json) 조인 — scenarios 테이블 부재 시 전체 fail-soft ──
+    cand_by_sid: dict[str, dict[str, Any]] = {}
+    scenario_present: set[str] = set()
+    table_ok = True
+    try:
+        for r in conn.execute(
+            f"SELECT scenario_id, candidate_json FROM scenarios WHERE scenario_id IN ({ph})",
+            sids,
+        ):
+            scenario_present.add(r["scenario_id"])
+            try:
+                c = json.loads(r["candidate_json"])
+            except (json.JSONDecodeError, TypeError):
+                c = None
+            if isinstance(c, dict):
+                cand_by_sid[r["scenario_id"]] = c
+    except sqlite3.Error:
+        table_ok = False
+
+    # ── leg 상태(queue_state) = scenario_legs.runtime_json.state ──
+    leg_state_by: dict[tuple[str, str], Any] = {}
+    if table_ok:
+        try:
+            for r in conn.execute(
+                f"SELECT scenario_id, leg_id, runtime_json FROM scenario_legs "
+                f"WHERE scenario_id IN ({ph})",
+                sids,
+            ):
+                try:
+                    rt = json.loads(r["runtime_json"])
+                except (json.JSONDecodeError, TypeError):
+                    rt = {}
+                leg_state_by[(r["scenario_id"], r["leg_id"])] = (
+                    rt.get("state") if isinstance(rt, dict) else None
+                )
+        except sqlite3.Error:
+            pass
+
+    # ── protective TP leg 상태(live TP 사유 판정) — 이 포지션들의 scenario 로만 스코프 ──
+    # NEW/PARTIAL = 활성(이미 take_profit_1 에 반영). 그 외(canceled/filled) = 과거엔 있었으나
+    # 지금은 없음. row 자체 부재 = 애초에 TP 주문 없음.
+    tp_states_by: dict[str, set[str]] = {}
+    try:
+        for r in conn.execute(
+            "SELECT f.scenario_id, f.leg_id, f.symbol, f.position_side, p.status "
+            "FROM execution_order_facts f "
+            "JOIN effect_outbox o ON o.client_order_id = f.client_order_id "
+            "JOIN execution_projections p ON p.client_order_id = f.client_order_id "
+            f"WHERE o.action = ? AND f.order_kind = ? AND f.scenario_id IN ({ph})",
+            (_OA_PROTECT, _OK_TP, *sids),
+        ):
+            k = _pos_id(r["scenario_id"], r["leg_id"], r["symbol"], r["position_side"])
+            tp_states_by.setdefault(k, set()).add(str(r["status"] or ""))
+    except sqlite3.Error:
+        pass
+
+    for p in opens:
+        pid = str(p.get("position_id") or "")
+        parts = pid.split(":")
+        sid = want.get(pid)
+
+        # live TP 사유(활성 TP 값이 없을 때만 라벨) — 조용한 빈칸 금지.
+        live_tp = p.get("take_profit_1")
+        if live_tp is not None:
+            p["live_tp_note"] = None
+        else:
+            states = tp_states_by.get(pid, set())
+            if states:
+                p["live_tp_note"] = "TP 주문 취소됨 — 도면 TP만 유효(08 트레일 전환 결과일 수 있음)"
+            else:
+                p["live_tp_note"] = "TP 주문 없음 — 도면 TP만 존재"
+
+        # 도면 조인
+        p.setdefault("plan", None)
+        p.setdefault("plan_source", None)
+        p.setdefault("queue_state", None)
+        p.setdefault("plan_brief", None)
+        p.setdefault("design_sl", None)
+        if sid is None:
+            p["plan_reason"] = "position_id 형식 불일치 — 시나리오 참조 파싱 불가"
+            continue
+        if not table_ok:
+            p["plan_reason"] = "시나리오 테이블 없음(runtime 스키마 이전) — 도면 조회 불가"
+            continue
+        cand = cand_by_sid.get(sid)
+        if cand is None:
+            p["plan_reason"] = (
+                f"도면 원문 파싱 실패({sid})" if sid in scenario_present
+                else f"시나리오 만료·정리로 도면 조회 불가({sid})"
+            )
+            continue
+        plan = _design_plan_from_candidate(cand)
+        leg_id = parts[1] if len(parts) > 1 else None
+        p["plan"] = plan
+        p["plan_source"] = plan.get("plan_source")
+        p["design_sl"] = plan.get("sl")
+        p["queue_state"] = leg_state_by.get((sid, leg_id)) if leg_id else None
+        p["plan_reason"] = None
+        p["plan_brief"] = _plan_brief_text(
+            plan, p.get("stop_loss"), live_tp, p.get("live_tp_note"),
+        )
+
+
 def _read_v3_account(
     db_path: Path, limit: int,
 ) -> tuple[bool, dict[str, Any], str | None]:
@@ -1208,6 +1464,11 @@ def _read_v3_account(
                 "unrealized_pnl_usdt": None,
                 "roe_pct": None,
             })
+
+        # 도면(설계 좌표) 조인 — 모든 포지션은 시나리오에서 나온다(position_id 첫 세그먼트 =
+        # scenario_id). scenarios.candidate_json 을 read-only 조인해 진입 밴드·도면 SL·도면 TP 를
+        # 카드에 인용하고, live SL/TP 와 구분·대조한다(빈칸 사유 명시). 같은 열린 conn 사용.
+        _attach_position_plans(conn, opens)
 
         # exits = closing fills (reduce/protect) newest-first. Opening fills (entry/add) realize
         # nothing, so excluding them isolates the 청산 내역.

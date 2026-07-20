@@ -2881,10 +2881,10 @@
               <div class="v ${cls(r.unrealized_pnl_usdt)}" title="${esc(r.unrealized_basis||"")}">${r.unrealized_pnl_usdt==null?"—":((r.unrealized_pnl_usdt>=0?"+":"")+num(r.unrealized_pnl_usdt,4))} USDT</div></div>
             <div><div class="k">보유</div><div class="v">${r.hold_min==null?"—":(holdBadge?holdBadge(r.hold_min):esc(r.hold_min))}</div></div>
             <div><div class="k">live SL</div><div class="v neg">${r.stop_loss==null?"—":num(r.stop_loss,4)}</div></div>
-            <div><div class="k">live TP1 / TP2</div><div class="v pos">${r.take_profit_1==null?"—":num(r.take_profit_1,4)} / ${r.take_profit_2==null?"—":num(r.take_profit_2,4)}</div></div>
+            <div><div class="k">live TP1 / TP2</div><div class="v pos">${r.take_profit_1==null&&r.live_tp_note?`<span class="muted" style="font-size:10px">${esc(r.live_tp_note)}</span>`:`${r.take_profit_1==null?"—":num(r.take_profit_1,4)} / ${r.take_profit_2==null?"—":num(r.take_profit_2,4)}`}</div></div>
             <div><div class="k">엔진</div><div class="v">${esc(r.signal_engine||"—")}</div></div>
-            <div><div class="k">도면 enter1/2</div><div class="v">${plan.enter1==null?"—":num(plan.enter1,4)} / ${plan.enter2==null?"—":num(plan.enter2,4)}${plan.avg_entry!=null?" · 계획평단 "+num(plan.avg_entry,4):""}</div></div>
-            <div><div class="k">도면 SL/소스</div><div class="v">${plan.sl==null?"—":num(plan.sl,4)}${r.plan_source||plan.plan_source?" · "+esc(r.plan_source||plan.plan_source):""}${r.queue_state?" · "+esc(r.queue_state):""}</div></div>
+            <div><div class="k">도면 enter1/2</div><div class="v">${plan.enter1==null&&r.plan_reason?`<span class="muted" style="font-size:10px">${esc(r.plan_reason)}</span>`:`${plan.enter1==null?"—":num(plan.enter1,4)} / ${plan.enter2==null?"—":num(plan.enter2,4)}${plan.avg_entry!=null?" · 계획평단 "+num(plan.avg_entry,4):""}`}</div></div>
+            <div><div class="k">도면 SL/소스</div><div class="v">${plan.sl==null&&r.plan_reason?`<span class="muted" style="font-size:10px">${esc(r.plan_reason)}</span>`:`${plan.sl==null?"—":num(plan.sl,4)}${r.plan_source||plan.plan_source?" · "+esc(r.plan_source||plan.plan_source):""}${r.queue_state?" · "+esc(r.queue_state):""}`}</div></div>
           </div>
           ${r.plan_brief?`<div class="pos-manage">${foldBox(r.plan_brief, "도면·판정 전문 펼치기")}</div>`:""}
           ${narr.length || activeM.length ? `<div class="pos-manage">

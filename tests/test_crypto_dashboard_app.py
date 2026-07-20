@@ -296,6 +296,7 @@ def test_index_has_v3_decision_panel(tmp_path):
 
 def _make_v3_runtime(
     path, *, state=None, positions=(), fills=(), order_facts=(), outbox=(), projections=(),
+    scenarios=(), scenario_legs=(),
 ):
     """Create a runtime.sqlite3-shaped DB with the effect-store columns the reader SELECTs."""
     conn = sqlite3.connect(str(path))
@@ -318,8 +319,26 @@ def _make_v3_runtime(
             stop_price REAL, take_profit_price REAL, working_type TEXT);
         CREATE TABLE effect_outbox (client_order_id TEXT PRIMARY KEY, action TEXT);
         CREATE TABLE execution_projections (client_order_id TEXT PRIMARY KEY, status TEXT);
+        CREATE TABLE scenarios (
+            scenario_id TEXT PRIMARY KEY, candidate_json TEXT, created_at TEXT,
+            expires_at TEXT, status TEXT);
+        CREATE TABLE scenario_legs (
+            scenario_id TEXT, leg_id TEXT, runtime_json TEXT, revision INTEGER);
         """
     )
+    for s in scenarios:
+        conn.execute(
+            "INSERT INTO scenarios (scenario_id, candidate_json, created_at, expires_at, status) "
+            "VALUES (?,?,?,?,?)",
+            (s["scenario_id"], s["candidate_json"], s.get("created_at"),
+             s.get("expires_at"), s.get("status", "active")),
+        )
+    for lg in scenario_legs:
+        conn.execute(
+            "INSERT INTO scenario_legs (scenario_id, leg_id, runtime_json, revision) "
+            "VALUES (?,?,?,?)",
+            (lg["scenario_id"], lg["leg_id"], lg.get("runtime_json", "{}"), lg.get("revision", 0)),
+        )
     if state is not None:
         conn.execute(
             "INSERT INTO shadow_account_state (singleton_id, seed_equity, cash_balance, "
@@ -446,6 +465,139 @@ def test_v3_account_canceled_protection_not_shown(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
     p = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0]
     assert p["stop_loss"] is None and p["take_profit_1"] is None
+
+
+# ─── V3 open-position 도면(설계 좌표) 조인 — scenarios.candidate_json read-only join ──
+# The bot enters ONLY from a scenario (position_id first segment = scenario_id). The card must
+# quote that scenario's blueprint coordinates (entry band / design SL+anchor / design TP+anchor)
+# and distinguish design SL from the live protective stop. Blank fields → reason, never silent.
+
+def _doge_candidate():
+    """A live-shaped candidate_json (keys verbatim from runtime.sqlite3) for the join tests."""
+    return json.dumps({
+        "symbol": "DOGEUSDT", "side": "short", "style": "scalp",
+        "strategy_id": "A6", "blueprint_id": "a6-breakdown",
+        "legs": [{"leg_id": "leg1", "allocation_frac": 1.0,
+                  "band": {"low": 0.07213, "high": 0.07256, "reference": 0.07234}}],
+        "invalidation": {"boundary": 0.07306, "observation_rule": "a6_recovers_breakdown_stop",
+                         "anchor_id": "DOGEUSDT:a6-breakdown:stop"},
+        "payoff": {"targets": [{"target_id": "tp1",
+                                "band": {"low": 0.07207, "high": 0.07208, "reference": 0.072077},
+                                "exit_frac": 1.0, "anchor_id": "DOGEUSDT:3m:vpvr_hvn:0dd0"}]},
+        "market_overlays": ["vol_shock"],
+    })
+
+
+def test_v3_account_plan_joined_from_scenario(tmp_path, monkeypatch):
+    """Open position joins its scenario blueprint → design entry/SL/TP populated; TP canceled →
+    honest live-TP note (not a silent blank); design SL surfaced separately from live SL."""
+    db = tmp_path / "runtime.sqlite3"
+    sid = "scenario-8f120afb085653438844"
+    pid = f"{sid}:leg1:DOGEUSDT:short"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 9900.0, "realized_pnl": 0.0,
+               "fees_paid": 1.0, "utc_day": "2026-07-20"},
+        positions=[{"position_id": pid, "symbol": "DOGEUSDT", "side": "short", "quantity": 100.0,
+                    "average_entry_price": 0.0721, "position_version": 1}],
+        order_facts=[
+            {"client_order_id": "e1", "scenario_id": sid, "leg_id": "leg1", "symbol": "DOGEUSDT",
+             "position_side": "short", "leverage": 5, "style": "scalp", "strategy_id": "A6"},
+            # live protective stop re-armed at a trailed price (differs from design 0.07306)
+            {"client_order_id": "p_stop", "scenario_id": sid, "leg_id": "leg1",
+             "symbol": "DOGEUSDT", "position_side": "short", "order_kind": "stop_market",
+             "stop_price": 0.07290, "working_type": "CONTRACT_PRICE"},
+            # a TP leg WAS placed then canceled → live TP absent but historically present
+            {"client_order_id": "p_tp", "scenario_id": sid, "leg_id": "leg1", "symbol": "DOGEUSDT",
+             "position_side": "short", "order_kind": "take_profit_market",
+             "take_profit_price": 0.072077, "working_type": "CONTRACT_PRICE"},
+        ],
+        outbox=[("e1", "entry"), ("p_stop", "protect"), ("p_tp", "protect")],
+        projections=[("p_stop", "new"), ("p_tp", "canceled")],
+        fills=[{"position_id": pid, "action": "entry", "side": "short", "quantity": 100.0,
+                "price": 0.0721, "observed_at": "2026-07-20T00:00:00+00:00"}],
+        scenarios=[{"scenario_id": sid, "candidate_json": _doge_candidate(),
+                    "expires_at": "2026-07-20T21:15:00+00:00", "status": "active"}],
+        scenario_legs=[{"scenario_id": sid, "leg_id": "leg1",
+                        "runtime_json": json.dumps({"state": "intent_emitted"})}],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    p = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0]
+    plan = p["plan"]
+    assert plan is not None and p["plan_reason"] is None
+    assert plan["enter1"] == 0.07234 and plan["enter1_low"] == 0.07213
+    assert plan["sl"] == 0.07306 and p["design_sl"] == 0.07306            # design SL
+    assert p["stop_loss"] == 0.07290                                     # live SL (trailed)
+    assert plan["sl_anchor"] == "DOGEUSDT:a6-breakdown:stop"
+    assert plan["plan_source"] == "a6_recovers_breakdown_stop"
+    assert plan["targets"][0]["price"] == 0.072077
+    assert plan["targets"][0]["anchor_id"] == "DOGEUSDT:3m:vpvr_hvn:0dd0"
+    assert p["queue_state"] == "intent_emitted"
+    # live TP canceled → honest note, not a silent blank
+    assert p["take_profit_1"] is None
+    assert "취소" in p["live_tp_note"]
+    # brief cross-references design vs live SL divergence (no-retreat trail)
+    assert "no-retreat" in p["plan_brief"] and "도면 진입 밴드" in p["plan_brief"]
+
+
+def test_v3_account_live_tp_never_placed_note(tmp_path, monkeypatch):
+    """No TP protective leg ever existed → note says '주문 없음', distinct from 'canceled'."""
+    db = tmp_path / "runtime.sqlite3"
+    sid = "scenario-abc"
+    pid = f"{sid}:leg1:SOLUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 9900.0, "realized_pnl": 0.0,
+               "fees_paid": 1.0, "utc_day": "2026-07-20"},
+        positions=[{"position_id": pid, "symbol": "SOLUSDT", "side": "long", "quantity": 10.0,
+                    "average_entry_price": 77.6, "position_version": 1}],
+        order_facts=[
+            {"client_order_id": "e1", "scenario_id": sid, "leg_id": "leg1", "symbol": "SOLUSDT",
+             "position_side": "long", "leverage": 3, "style": "scalp", "strategy_id": "A5"},
+            {"client_order_id": "p_stop", "scenario_id": sid, "leg_id": "leg1", "symbol": "SOLUSDT",
+             "position_side": "long", "order_kind": "stop_market", "stop_price": 77.13,
+             "working_type": "CONTRACT_PRICE"},
+        ],
+        outbox=[("e1", "entry"), ("p_stop", "protect")],
+        projections=[("p_stop", "new")],
+        fills=[{"position_id": pid, "action": "entry", "side": "long", "quantity": 10.0,
+                "price": 77.6, "observed_at": "2026-07-20T00:00:00+00:00"}],
+        scenarios=[{"scenario_id": sid, "candidate_json": json.dumps({
+            "symbol": "SOLUSDT", "side": "long", "strategy_id": "A5",
+            "legs": [{"leg_id": "leg1", "band": {"low": 77.5, "high": 77.6, "reference": 77.55}}],
+            "invalidation": {"boundary": 77.13, "observation_rule": "a5_breaks_pullback"},
+            "payoff": {"targets": []}}),
+            "status": "active"}],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    p = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0]
+    assert p["take_profit_1"] is None and "없음" in p["live_tp_note"]
+    assert p["plan"]["enter1"] == 77.55
+
+
+def test_v3_account_plan_reason_when_scenario_missing(tmp_path, monkeypatch):
+    """Scenario expired/pruned → design fields carry a reason, never a silent blank."""
+    db = tmp_path / "runtime.sqlite3"
+    sid = "scenario-gone"
+    pid = f"{sid}:leg1:BTCUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 9900.0, "realized_pnl": 0.0,
+               "fees_paid": 1.0, "utc_day": "2026-07-20"},
+        positions=[{"position_id": pid, "symbol": "BTCUSDT", "side": "long", "quantity": 0.1,
+                    "average_entry_price": 65000.0, "position_version": 1}],
+        order_facts=[{"client_order_id": "e1", "scenario_id": sid, "leg_id": "leg1",
+                      "symbol": "BTCUSDT", "position_side": "long", "leverage": 5,
+                      "style": "swing", "strategy_id": "A5"}],
+        outbox=[("e1", "entry")],
+        fills=[{"position_id": pid, "action": "entry", "side": "long", "quantity": 0.1,
+                "price": 65000.0, "observed_at": "2026-07-20T00:00:00+00:00"}],
+        # scenarios table present but this scenario absent (pruned)
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    p = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0]
+    assert p["plan"] is None
+    assert p["plan_reason"] and "만료" in p["plan_reason"]
 
 
 def test_v3_account_exits_daily_summary(tmp_path, monkeypatch):
