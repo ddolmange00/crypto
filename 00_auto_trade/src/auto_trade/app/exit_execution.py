@@ -240,12 +240,32 @@ class ExitExecutionPipeline:
         return False
 
     def _catch_up_funding_before_close(self, position, snapshot, events) -> None:
-        """Settle any unaccrued funding boundary <= the close instant before the position is retired."""
+        """Settle any unaccrued funding boundary <= the close instant before the position is retired.
+
+        S0 no-lookahead provenance gate: the mark/rate this catch-up settles with must have been
+        OBSERVED (market ``event_time``) no later than the close instant. The exit lane replays a PAST
+        protective candle, so the coherent snapshot carrying the current mark/rate is normally observed
+        AFTER that backdated close; settling a boundary with such a post-close mark and stamping it at
+        the close would fold FUTURE market information into the close's net-R (the mirror of the close-
+        attribution ``observed_at <= close`` partition on the read side). When the mark/rate is observed
+        after the close, SKIP — an honest under-count. The manage worker (whose accrual stamps a point-
+        in-time mark at its own tick) is the primary settler; this catch-up only fires when it can do so
+        without lookahead (e.g. a close whose candle closed at the snapshot's own observation instant).
+        """
         mark = self._valid_field_value(snapshot, MARK_FIELD, positive=True)
         funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD, positive=False)
         if mark is None or funding_rate is None:
             return
         close_observed_at = max(event.observed_at for event in events)
+        if not (
+            self._field_observed_by(snapshot, MARK_FIELD, close_observed_at)
+            and self._field_observed_by(snapshot, FUNDING_FIELD, close_observed_at)
+        ):
+            logger.info(
+                "exit funding catch-up skipped (mark/rate observed after close) position=%s",
+                self._position_id(position),
+            )
+            return
         try:
             self._effect_store.accrue_position_funding(
                 self._position_id(position),
@@ -265,6 +285,23 @@ class ExitExecutionPipeline:
             f"{position.scenario_id}:{position.leg_id}:{position.symbol}:"
             f"{position.position_side.value}"
         )
+
+    @staticmethod
+    def _field_observed_by(
+        snapshot: SymbolSnapshot, name: str, deadline: datetime
+    ) -> bool:
+        """True when ``name``'s market observation instant (``event_time``) is at/before ``deadline``.
+
+        Used by the funding catch-up's no-lookahead gate: a mark/rate whose market fact time is after
+        the close instant is FUTURE information relative to the (backdated) close. A missing field or a
+        field without an ``event_time`` (UNKNOWN_TIME) cannot prove point-in-time availability, so it
+        fails closed (no settlement) rather than fabricating a pre-close provenance.
+        """
+        observed = snapshot.fields.get(name)
+        if observed is None:
+            return False
+        event_time = observed.meta.event_time
+        return event_time is not None and event_time <= deadline
 
     @staticmethod
     def _valid_field_value(

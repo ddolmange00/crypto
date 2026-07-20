@@ -741,3 +741,51 @@ def test_metric_trip_rejects_the_reserved_manual_prefix(tmp_path) -> None:
     tripped = trip_manual(store, "operator drill")
     assert tripped.manual_reason == f"{MANUAL_KILL_REASON_PREFIX}operator drill"
     assert tripped.kill_reason == ""  # the metric slot stays empty — axes disjoint
+
+
+@pytest.mark.parametrize("reason", ["MANUAL:x", "Manual:override", "MaNuAl:y"])
+def test_metric_trip_rejects_the_reserved_prefix_case_insensitively(tmp_path, reason) -> None:
+    # B (S0): the construction migration matches the reserved prefix ASCII-case-INSENSITIVELY (SQLite
+    # collation), so a metric trip with a DIFFERENTLY-CASED ``manual:`` reason would be accepted here yet
+    # later relocated onto the operator manual axis — where a clear could release a genuine metric kill.
+    # The guard rejects EVERY casing so the two axes stay disjoint at the source.
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    with pytest.raises(ValueError, match="reserved"):
+        store.trip(reason)
+    with pytest.raises(ValueError, match="reserved"):
+        store.trip_if_clear(reason)
+    assert not store.read().kill_entries  # nothing written
+
+
+def test_migration_does_not_relocate_an_uppercase_manual_metric_reason(tmp_path) -> None:
+    # B (S0): the migration matches only the EXACT lowercase ``manual:`` prefix (GLOB is case-sensitive),
+    # NOT SQLite's case-insensitive LIKE. A legacy metric reason like ``MANUAL:x`` is a genuine metric
+    # kill (NOT the reserved operator axis), so it must STAY on the metric axis across a re-construction —
+    # a case-insensitive LIKE would wrongly relocate it onto the manual axis (operator-clearable).
+    path = tmp_path / "runtime.sqlite3"
+    _initialized_store(path)
+    metric_upper = "MANUAL:legacy-metric"  # uppercase near-collision, a real metric reason
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE authority_versions "
+            "SET kill_entries = 1, kill_reason = ?, manual_reason = '' "
+            "WHERE singleton_id = 1",
+            (metric_upper,),
+        )
+        connection.commit()
+
+    reconstructed = AuthorityVersionStore(path)
+    state = reconstructed.read()
+    assert state.kill_reason == metric_upper  # stays on the metric axis (not relocated)
+    assert state.manual_reason == ""  # the operator axis is untouched
+    # A lowercase legacy reason IS still relocated (the migration's real job) — control case.
+    lower = f"{MANUAL_KILL_REASON_PREFIX}legacy-op"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE authority_versions SET kill_reason = ?, manual_reason = '' WHERE singleton_id = 1",
+            (lower,),
+        )
+        connection.commit()
+    healed = AuthorityVersionStore(path).read()
+    assert healed.manual_reason == lower
+    assert healed.kill_reason == ""

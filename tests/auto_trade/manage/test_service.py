@@ -701,28 +701,30 @@ def test_protection_debt_and_kill_cofire_elects_the_flatten() -> None:
     assert plan.directive.supersede.full_close is True  # debt cleared by the flatten, no REARM
 
 
-def test_exchange_degraded_and_kill_cofire_keeps_degraded() -> None:
-    # 42j-d #2 (lead judgment, NO code change): EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT) co-fires KILL
-    # (P1). The carve-out is scoped to PROTECTION_DEBT alone, so it never fires here — DEGRADED keeps
-    # winning (a blind flatten mid-degradation is more dangerous; protect-or-exit handles it, then a
-    # later healed tick flattens on KILL). KILL stays suppressed.
+def test_exchange_degraded_and_kill_cofire_flattens_on_the_manual_kill() -> None:
+    # G (대표님 2026-07-20 정책 전환 — kill-bypass = S0 기준): EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT)
+    # co-fires KILL_EXIT_REQUIRED (an operator ``manual:`` flatten). The base lattice would elect
+    # DEGRADED by band, but the service opts into ``manual_kill_overrides_degraded`` so the operator's
+    # explicit unconditional-flatten command WINS even mid-degradation — degraded's conservative
+    # protect-or-exit is only the right default for NON-kill situations. Result: FlattenDirective,
+    # DEGRADED suppressed (pre-fix this rearmed on the degraded election instead of flattening).
     position = _position(liquidation_guard_price=None)  # missing guard -> EXCHANGE_DEGRADED (P0)
     plan = _run(_frame(position, kill_exit_required=True))
-    assert plan.decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
-    assert plan.decision.action is ManageAction.PROTECT_OR_EXIT
-    assert Situation.KILL_EXIT_REQUIRED in plan.decision.suppressed_situations
-    assert isinstance(plan.directive, RearmDirective)  # a stop source exists -> re-arm, not flatten
+    assert plan.decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert Situation.EXCHANGE_DEGRADED_WITH_POSITION in plan.decision.suppressed_situations
+    assert isinstance(plan.directive, FlattenDirective)
 
 
-def test_three_way_debt_degraded_kill_keeps_degraded() -> None:
-    # 3-way DEBT∩DEGRADED∩KILL (lead judgment "#4 적용"): among the two P0 facts DEGRADED
-    # (PROTECT_OR_EXIT, risk-rank 2) already out-ranks DEBT (REARM, rank 5), so the base election picks
-    # DEGRADED, NOT DEBT -> the DEBT-scoped carve-out never triggers -> DEGRADED wins, DEBT+KILL suppressed.
+def test_three_way_debt_degraded_kill_flattens_on_the_manual_kill() -> None:
+    # 3-way DEBT∩DEGRADED∩KILL (G): the base election picks DEGRADED (P0 PROTECT_OR_EXIT rank 2 out-ranks
+    # DEBT REARM rank 5), then the manual-kill carve-out re-elects the operator flatten. DEBT + DEGRADED
+    # both suppressed; a single flatten clears the position (and its debt) unconditionally.
     position = _position(liquidation_guard_price=None)  # guard missing -> DEGRADED
     plan = _run(_frame(position, kill_exit_required=True, protected_quantity=0.5))  # open 1.0 > 0.5 -> DEBT
-    assert plan.decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
-    assert plan.decision.action is ManageAction.PROTECT_OR_EXIT
-    assert {Situation.PROTECTION_DEBT, Situation.KILL_EXIT_REQUIRED} <= set(
+    assert plan.decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert {Situation.PROTECTION_DEBT, Situation.EXCHANGE_DEGRADED_WITH_POSITION} <= set(
         plan.decision.suppressed_situations
     )
 

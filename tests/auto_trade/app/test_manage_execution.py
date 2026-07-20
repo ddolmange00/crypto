@@ -1746,6 +1746,20 @@ def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
     assert report.position_errors == ()
     assert report.flattened == 1  # the manual flatten fires despite the stale frame (pre-fix: 0)
     assert assembled.effect_store.read_shadow_account().open_positions == ()
+    # A (honest kill provenance): the manage.decision 09 event is stamped at the STALE frame watermark
+    # for crash-retry idempotency — which is BEFORE the wall-clock the kill was actually read. The stable
+    # kill epoch is recorded on the event so a point-in-time reader aligns the flatten with the
+    # authority's real kill episode instead of believing the backdated availability (pre-fix: no epoch).
+    decision_events = [
+        e for e in assembled.event_ledger.events() if e.event_type == "manage.decision"
+    ]
+    assert len(decision_events) == 1
+    kill_event = decision_events[0]
+    assert kill_event.payload["situation"] == "kill_exit_required"
+    assert kill_event.payload["kill_epoch"] == assembled.authority_store.read().kill_epoch
+    # The event availability IS the (stale) watermark — strictly before the real decision clock; the
+    # kill_epoch is the honest provenance that resolves that backdating.
+    assert kill_event.available_at < stale_now
 
 
 def test_drawdown_kill_records_would_flatten_and_stays_dormant(tmp_path) -> None:
@@ -1982,3 +1996,111 @@ def test_arm_stop_completes_placement_after_a_prepare_crash(tmp_path, monkeypatc
         assembled.effect_store.read_projection(stop_coid).status is ExecutionStatus.NEW
     )
     assert pipeline._leg_is_armed(stop_coid) is True
+
+
+def test_arm_stop_reuses_approval_window_on_a_late_resume(tmp_path, monkeypatch) -> None:
+    # D: a prepare-crash leaves the protective leg PREPARED, then a boot re-arm happens at a LATER
+    # wall-clock. Pre-fix ``_arm_one_stop`` minted a fresh ``now``-based issued_at/expires_at, so the
+    # rebuilt approval's payload_digest differed from the stored one and prepare_management raised
+    # ApprovalConflict — the leg could never be re-driven to a real armed stop. Anchoring the approval
+    # window to the parent's durable fill instant makes the late re-arm a byte-identical replay.
+    import hashlib
+
+    from auto_trade.execute.approval import ApprovalConflict
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    parent = pipeline._funded_stop_parents(position)[0]
+    parent_tag = hashlib.sha256(parent.client_order_id.encode()).hexdigest()[:12]
+    stop_coid = f"mng-protect:d-late-key:{parent_tag}"
+
+    stop_price = 62000.0
+    quantity = position.open_quantity
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+
+    real_batch = assembled.effect_store.record_execution_batch
+    calls = {"n": 0}
+
+    def _crashing_batch(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("simulated crash after prepare, before NEW record")
+        return real_batch(*args, **kwargs)
+
+    monkeypatch.setattr(assembled.effect_store, "record_execution_batch", _crashing_batch)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        pipeline._arm_stop("d-late-key", position, stop_price, quantity, 63000.0, lease, _WATERMARK)
+    assert (
+        assembled.effect_store.read_projection(stop_coid).status
+        is ExecutionStatus.PREPARED
+    )
+
+    # Re-arm the SAME idempotency key 30 minutes LATER (a real reboot happens after the prepare). Pre-fix
+    # this raises ApprovalConflict; the durable-anchor fix makes it a clean replay to a real armed stop.
+    late_now = _WATERMARK + timedelta(minutes=30)
+    lease2 = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, late_now, timedelta(seconds=60)
+    )
+    try:
+        armed = pipeline._arm_stop(
+            "d-late-key", position, stop_price, quantity, 63000.0, lease2, late_now
+        )
+    except ApprovalConflict as exc:  # pragma: no cover - the pre-fix failure mode
+        pytest.fail(f"late resume must not conflict on a durable-anchored approval: {exc}")
+
+    assert stop_coid in armed
+    assert (
+        assembled.effect_store.read_projection(stop_coid).status is ExecutionStatus.NEW
+    )
+
+
+def test_leg_is_armed_is_false_for_a_terminal_leg_and_rearm_declines_it(
+    tmp_path, monkeypatch
+) -> None:
+    # E: ``_leg_is_armed`` must be True only for a LIVE resting order (NEW / PARTIALLY_FILLED). Pre-fix
+    # it returned True for ANY non-PREPARED status, so a RETIRED leg (CANCELED / EXPIRED / FILLED) was
+    # mistaken for live protection and the re-arm short-circuited as a false no-op, crediting a dead
+    # leg. The re-arm must instead DECLINE a terminal leg (it cannot be revived under its own
+    # deterministic coid — a fresh-coid REARM recovers the debt), never crash on an illegal placement.
+    import hashlib
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    parent = pipeline._funded_stop_parents(position)[0]
+    parent_tag = hashlib.sha256(parent.client_order_id.encode()).hexdigest()[:12]
+    stop_coid = f"mng-protect:e-term-key:{parent_tag}"
+
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+    armed = pipeline._arm_stop(
+        "e-term-key", position, 62000.0, position.open_quantity, 63000.0, lease, _WATERMARK
+    )
+    assert stop_coid in armed  # live NEW stop
+
+    # Force the leg's projection to a TERMINAL (CANCELED) state at the read seam the guards use.
+    real_read = assembled.effect_store.read_projection
+    live = real_read(stop_coid)
+    terminal = replace(live, status=ExecutionStatus.CANCELED)
+
+    def _read(coid):
+        return terminal if coid == stop_coid else real_read(coid)
+
+    monkeypatch.setattr(assembled.effect_store, "read_projection", _read)
+
+    # A terminal leg is neither armed nor revivable under this coid.
+    assert pipeline._leg_is_armed(stop_coid) is False  # pre-fix: True (any non-PREPARED)
+    assert pipeline._leg_is_terminal(stop_coid) is True
+
+    # Re-arm with the SAME idempotency key: the terminal parent is DECLINED (not credited, not crashed).
+    lease2 = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(seconds=60)
+    )
+    rearmed = pipeline._arm_stop(
+        "e-term-key", position, 62000.0, position.open_quantity, 63000.0, lease2, _WATERMARK
+    )
+    assert stop_coid not in rearmed  # dead leg declined; fresh-coid REARM recovers the debt

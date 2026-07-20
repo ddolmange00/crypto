@@ -201,10 +201,18 @@ class AuthorityVersionStore:
         # so a crash between the axis-split ALTER and this move (which strands a half-migrated row →
         # ``clear_manual_kill`` a permanent no-op) is repaired on the NEXT construction. Runs only from
         # ``_initialize`` (inside its BEGIN IMMEDIATE), never in a mutation's ``initialize_schema``.
+        #
+        # CASE-SENSITIVE match (GLOB, not LIKE): SQLite ``LIKE`` is ASCII case-insensitive, so a legacy
+        # metric reason ``MANUAL:x`` (an UPPER-cased near-collision that is NOT the reserved lowercase
+        # operator axis) would be wrongly relocated onto the manual axis, where an operator
+        # ``clear_manual`` could then release a genuine metric kill. The trip guard
+        # (:meth:`_reject_reserved_manual_reason`) now rejects the reserved prefix case-INSENSITIVELY so
+        # no such reason can be created going forward; this migration matches only the EXACT lowercase
+        # ``manual:`` prefix (GLOB is case-sensitive) so it relocates only genuine legacy manual reasons.
         connection.execute(
             f"UPDATE authority_versions "
             f"SET manual_reason = kill_reason, kill_reason = '' "
-            f"WHERE kill_reason LIKE '{MANUAL_KILL_REASON_PREFIX}%' AND manual_reason = ''"
+            f"WHERE kill_reason GLOB '{MANUAL_KILL_REASON_PREFIX}*' AND manual_reason = ''"
         )
 
     def _reject_reserved_manual_reason(self, reason: str) -> str:
@@ -218,7 +226,12 @@ class AuthorityVersionStore:
         only genuine legacy rows and keeps the two axes disjoint at the source.
         """
         normalized = self._text(reason, "reason")
-        if normalized.startswith(MANUAL_KILL_REASON_PREFIX):
+        # Case-INSENSITIVE reject: the construction migration matches the reserved prefix with SQLite's
+        # ASCII-case-insensitive collation (historically ``LIKE``), so a metric trip with a differently
+        # cased ``MANUAL:``/``Manual:`` reason would be accepted here yet later relocated onto the
+        # operator manual axis (where a ``clear_manual`` could release a genuine metric kill). Reject
+        # every casing at the source so the two axes stay disjoint (matches the migration's GLOB).
+        if normalized.lower().startswith(MANUAL_KILL_REASON_PREFIX):
             raise ValueError(
                 f"metric trip reason must not use the reserved "
                 f"'{MANUAL_KILL_REASON_PREFIX}' prefix (that is the operator manual kill axis — "

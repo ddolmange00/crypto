@@ -209,6 +209,35 @@ def test_default_flatten_allowlist_is_manual_only() -> None:
     assert daily.observe_reason("BTCUSDT", NOW) is None
 
 
+def test_flatten_epoch_returns_the_kill_epoch_for_a_real_manual_flatten() -> None:
+    # A (honest kill provenance): a REAL flatten exposes the stable kill epoch so the 09 manage.decision
+    # event can align a watermark-backdated flatten with the authority's real kill-trip episode.
+    manual = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="", manual_reason="manual:panic")
+    )
+    assert manual.flatten_epoch("BTCUSDT", NOW) == 1  # _FakeAuthority.kill_epoch
+
+
+def test_flatten_epoch_is_none_when_no_real_flatten_is_demanded() -> None:
+    # Provenance is for a REAL flatten only — None on the same dormant/observe/vetoed paths as exit_required.
+    dormant = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"),
+        exit_reason_prefixes=frozenset(),
+    )
+    assert dormant.flatten_epoch("BTCUSDT", NOW) is None  # empty allowlist -> no read
+    observe_only = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"))
+    assert observe_only.flatten_epoch("BTCUSDT", NOW) is None  # drawdown observed, not flattened
+    inactive = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=False, kill_reason="", manual_reason="manual:panic")
+    )
+    assert inactive.flatten_epoch("BTCUSDT", NOW) is None  # no active kill
+    forbidden = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="entry_rate:9/10m"),
+        exit_reason_prefixes=frozenset({"entry_rate:"}),
+    )
+    assert forbidden.flatten_epoch("BTCUSDT", NOW) is None  # freq-kill hard-vetoed, never flattened
+
+
 def test_default_observe_records_drawdown_but_stays_dormant() -> None:
     authority = _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit")
     source = AuthorityKillExitSource(authority)  # approved defaults

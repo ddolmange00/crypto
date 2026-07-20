@@ -208,6 +208,7 @@ def resolve_manage_action(
     *,
     conviction_permits_alternate: bool = False,
     p1_full_exit_overrides_protection_debt: bool = False,
+    manual_kill_overrides_degraded: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
     lifecycle_before: Optional[LifecycleState] = None,
     lifecycle_after: Optional[LifecycleState] = None,
@@ -243,6 +244,13 @@ def resolve_manage_action(
     FULL_EXIT rank 0) already out-ranks DEBT naturally, so it is never DEBT-elected and
     needs no carve-out. Unsupplied (the default) keeps the base lattice, so every
     existing caller is byte-identical.
+
+    ``manual_kill_overrides_degraded`` is the G co-fire carve-out (대표님 2026-07-20): when set AND the
+    base lattice elected ``EXCHANGE_DEGRADED_WITH_POSITION`` (P0 PROTECT_OR_EXIT) while a co-firing
+    ``KILL_EXIT_REQUIRED`` (an operator ``manual:`` flatten) fired, the resolver re-elects the kill
+    flatten — an explicit operator command out-ranks degraded's conservative protect-or-exit. Scoped to
+    a DEGRADED election only (non-kill P1 flattens still yield to degraded); an opt-in, never a global
+    re-rank. Unsupplied (the default) keeps the base lattice.
 
     The MF5 downstream-routing fields (42f) are stamped from the *final* action:
     ``required_downstream_route = ACTION_ROUTE[action]`` (so a conviction-softened
@@ -290,6 +298,33 @@ def resolve_manage_action(
         )
         if flatten_fact is not None:
             selected = flatten_fact
+    # G co-fire carve-out (대표님 2026-07-20: 운영자 명시 명령 > degraded 보수 정책): the base lattice
+    # elects EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT, risk-rank 2) over a co-firing KILL_EXIT_REQUIRED
+    # (P1 FULL_EXIT) by band. But KILL_EXIT_REQUIRED is exclusively an OPERATOR manual flatten (the
+    # kill-exit source flattens only on the ``manual:`` allowlist, forbidden reasons hard-vetoed off),
+    # and the kill contract is "manual = flatten EVERY position unconditionally". An operator's explicit
+    # flatten command must therefore win even mid-degradation — degraded's conservative protect-or-exit
+    # is the right default for the NON-kill P1 flattens (STRUCTURAL / DISQUALIFIER still yield to
+    # degraded), but not for a manual kill. When this flag is set AND the base election is
+    # EXCHANGE_DEGRADED while KILL_EXIT_REQUIRED co-fired, re-elect the kill flatten (and demote
+    # DEGRADED + the rest to suppressed). Scoped to a DEGRADED election only; an opt-in the manage
+    # service turns on, never a global re-rank (every existing caller is byte-identical). This composes
+    # with the PROTECTION_DEBT carve-out above: a 3-way DEBT∩DEGRADED∩KILL elects DEGRADED at the base
+    # (P0 rank 2 < DEBT rank 5), then this re-elects the operator kill flatten.
+    if (
+        manual_kill_overrides_degraded
+        and selected.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
+    ):
+        kill_fact = next(
+            (
+                fact
+                for fact in ranked
+                if fact.situation is Situation.KILL_EXIT_REQUIRED
+            ),
+            None,
+        )
+        if kill_fact is not None:
+            selected = kill_fact
     entry = _POLICY[selected.situation]
     priority = entry.priority
     action = entry.action

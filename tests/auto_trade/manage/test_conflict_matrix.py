@@ -409,10 +409,11 @@ def test_debt_alone_carveout_is_a_no_op():
     assert decision.action is ManageAction.REARM_PROTECTION
 
 
-def test_degraded_kill_carveout_keeps_degraded():
-    # 42j-d #2: the carve-out is scoped to a PROTECTION_DEBT election — EXCHANGE_DEGRADED (P0
-    # PROTECT_OR_EXIT, risk-rank 2) is untouched, so DEGRADED keeps winning over KILL even with the flag
-    # on (cell #4 — a blind flatten mid-degradation is more dangerous).
+def test_degraded_kill_base_keeps_degraded_without_the_g_flag():
+    # BASE (G flag OFF): the DEBT carve-out is scoped to a PROTECTION_DEBT election, so with only
+    # ``p1_full_exit_overrides_protection_debt`` on, EXCHANGE_DEGRADED (P0 PROTECT_OR_EXIT, risk-rank 2)
+    # still out-ranks KILL (P1) by band. This is the DOCUMENTED base grid (NOT the live service — see
+    # the G-flag test below; ``run_manage_tick`` sets ``manual_kill_overrides_degraded=True``).
     decision = resolve_manage_action(
         "pos-1", "frame-1", 3,
         (_fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION), _fact(Situation.KILL_EXIT_REQUIRED)),
@@ -422,10 +423,25 @@ def test_degraded_kill_carveout_keeps_degraded():
     assert decision.action is ManageAction.PROTECT_OR_EXIT
 
 
-def test_three_way_debt_degraded_kill_carveout_keeps_degraded():
-    # 3-way (flag on): among the two P0 facts DEGRADED (rank 2) out-ranks DEBT (rank 5) at the base
-    # election, so the elected fact is DEGRADED not DEBT -> the DEBT-scoped carve-out never triggers ->
-    # DEGRADED wins and both DEBT and KILL are suppressed (lead: "3중 co-fire는 #4 적용").
+def test_degraded_kill_flattens_when_the_g_flag_is_on():
+    # G (대표님 2026-07-20): with ``manual_kill_overrides_degraded`` on (the live service default), an
+    # operator ``manual:`` flatten (KILL_EXIT_REQUIRED) out-ranks EXCHANGE_DEGRADED — an explicit
+    # operator command beats degraded's conservative protect-or-exit. DEGRADED is suppressed.
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (_fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION), _fact(Situation.KILL_EXIT_REQUIRED)),
+        p1_full_exit_overrides_protection_debt=True,
+        manual_kill_overrides_degraded=True,
+    )
+    assert decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert decision.action is ManageAction.FULL_EXIT
+    assert Situation.EXCHANGE_DEGRADED_WITH_POSITION in decision.suppressed_situations
+
+
+def test_three_way_debt_degraded_kill_base_keeps_degraded_without_the_g_flag():
+    # BASE (G flag OFF): among the two P0 facts DEGRADED (rank 2) out-ranks DEBT (rank 5), so the base
+    # election is DEGRADED not DEBT -> the DEBT-scoped carve-out never triggers -> DEGRADED wins and both
+    # DEBT and KILL are suppressed. Documented base grid; the live service flips it (G-flag test below).
     decision = resolve_manage_action(
         "pos-1", "frame-1", 3,
         (
@@ -438,5 +454,26 @@ def test_three_way_debt_degraded_kill_carveout_keeps_degraded():
     assert decision.situation is Situation.EXCHANGE_DEGRADED_WITH_POSITION
     assert decision.action is ManageAction.PROTECT_OR_EXIT
     assert {Situation.PROTECTION_DEBT, Situation.KILL_EXIT_REQUIRED} <= set(
+        decision.suppressed_situations
+    )
+
+
+def test_three_way_debt_degraded_kill_flattens_when_the_g_flag_is_on():
+    # G (3-way, live service defaults): DEGRADED wins the base P0 election (rank 2 < DEBT rank 5), then
+    # the manual-kill carve-out re-elects the operator FULL_EXIT — one flatten clears the position and
+    # its debt unconditionally. Both DEBT and DEGRADED are suppressed.
+    decision = resolve_manage_action(
+        "pos-1", "frame-1", 3,
+        (
+            _fact(Situation.PROTECTION_DEBT),
+            _fact(Situation.EXCHANGE_DEGRADED_WITH_POSITION),
+            _fact(Situation.KILL_EXIT_REQUIRED),
+        ),
+        p1_full_exit_overrides_protection_debt=True,
+        manual_kill_overrides_degraded=True,
+    )
+    assert decision.situation is Situation.KILL_EXIT_REQUIRED
+    assert decision.action is ManageAction.FULL_EXIT
+    assert {Situation.PROTECTION_DEBT, Situation.EXCHANGE_DEGRADED_WITH_POSITION} <= set(
         decision.suppressed_situations
     )

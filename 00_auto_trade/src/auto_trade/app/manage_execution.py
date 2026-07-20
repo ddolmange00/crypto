@@ -462,6 +462,25 @@ class AuthorityKillExitSource:
             return KillExitObservation(reason=reason, kill_epoch=snapshot.kill_epoch)
         return None
 
+    def flatten_epoch(self, symbol: str, now: datetime) -> Optional[int]:
+        """The kill EPOCH of the active flatten episode, or ``None`` when no real flatten is demanded.
+
+        The kill-exit decision is read at wall-clock ``now`` (>= the frame watermark), but the manage
+        decision journal stamps the elected decision at the frame watermark for crash-retry idempotency.
+        On an UNFRESH (stale) frame that would backdate the kill knowledge; this stable epoch (monotonic,
+        reproducible across retries — never a wall-clock) is recorded on the 09 manage.decision event so
+        a point-in-time reader aligns the flatten with the authority's real kill-trip episode instead of
+        the backdated watermark (A — the honest provenance the would-flatten counterfactual already
+        records via ``kill_epoch``). Returns None on the same empty-allowlist / no-kill / vetoed paths as
+        ``exit_required`` (an epoch is provenance for a REAL flatten only).
+        """
+        if not self._allowlist:
+            return None
+        snapshot = self._authority.read()
+        if not snapshot.kill_entries or not self._any_flatten(snapshot):
+            return None
+        return snapshot.kill_epoch
+
 
 class ManageLeaseStore(Protocol):
     def acquire(
@@ -915,6 +934,28 @@ class ManageExecutionPipeline:
         if self._decision_journal is None and self._event_ledger is None:
             return
         decision = plan.decision
+        # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
+        # fires even on an UNFRESH frame (구조확정 2), read at wall-clock ``now`` — but the 09 event
+        # clocks are the frame watermark for crash-retry idempotency (see the clock note below). On a
+        # STALE frame that would backdate the kill knowledge (available_at < the real authority read).
+        # The wall-clock cannot be recorded (it folds into event_id and would break idempotency), so
+        # record the STABLE kill epoch instead (monotonic, reproduces across retries): a point-in-time
+        # reader aligns the flatten with the authority's real kill-trip episode rather than believing the
+        # backdated watermark. Mirrors the would-flatten counterfactual's ``kill_epoch`` provenance.
+        kill_epoch: Optional[int] = None
+        if (
+            decision.situation is Situation.KILL_EXIT_REQUIRED
+            and self._kill_exit_source is not None
+        ):
+            flatten_epoch = getattr(self._kill_exit_source, "flatten_epoch", None)
+            if flatten_epoch is not None:
+                try:
+                    kill_epoch = flatten_epoch(frame.position.symbol, frame.observed_at)
+                except Exception:
+                    logger.debug(
+                        "kill flatten epoch unavailable position=%s", decision.position_id
+                    )
+                    kill_epoch = None
         try:
             record = build_decision_record(
                 decision=decision,
@@ -1009,17 +1050,23 @@ class ManageExecutionPipeline:
             )
         elif self._event_ledger is not None:
             try:
+                payload = {
+                    "record_digest": record_digest_for_event,
+                    "situation": event_source_record.situation,
+                    "action": event_source_record.action,
+                    "route": event_source_record.route,
+                    "reason": event_source_record.reason,
+                }
+                # A: attach the stable kill-episode provenance ONLY on the non-conflict path (the event
+                # describes THIS decision's record). On a conflict ``event_source_record`` is a DIFFERENT
+                # stored record, so the current decision's epoch would mislabel it — omit it there.
+                if kill_epoch is not None and event_source_record is record:
+                    payload["kill_epoch"] = kill_epoch
                 event = build_event(
                     event_type="manage.decision",
                     source="manage",
                     source_sequence=decision.decision_id,
-                    payload={
-                        "record_digest": record_digest_for_event,
-                        "situation": event_source_record.situation,
-                        "action": event_source_record.action,
-                        "route": event_source_record.route,
-                        "reason": event_source_record.reason,
-                    },
+                    payload=payload,
                     event_time=watermark,
                     observed_at=watermark,
                     ingested_at=watermark,
@@ -2128,16 +2175,42 @@ class ManageExecutionPipeline:
             parent_projection.client_order_id.encode()
         ).hexdigest()[:12]
         stop_coid = f"mng-protect:{idempotency_key}:{parent_tag}"
-        if self._effect_store.outbox_state(stop_coid) is not None and self._leg_is_armed(
-            stop_coid
-        ):
-            # An outbox row alone does NOT prove the leg is armed: prepare_management (below) writes
+        if self._effect_store.outbox_state(stop_coid) is not None:
+            # An outbox row alone does NOT prove the leg is protecting: prepare_management (below) writes
             # the outbox row AND a PREPARED projection together, so a crash BETWEEN prepare and the NEW
-            # execution record leaves the leg merely PREPARED — not on the exchange. Short-circuit only
-            # when the leg is genuinely live (projection advanced past PREPARED to NEW/ack); otherwise
-            # fall through to COMPLETE the (idempotent) placement so a prepare-crash is re-driven to a
-            # real armed stop (E: boot re-arm reaches placement instead of a false no-op).
-            return stop_coid  # already armed this decision for this parent (crash replay) — no-op
+            # execution record leaves the leg merely PREPARED — not on the exchange. Branch on the
+            # projection state (E — the outbox row is not a proxy for "armed"):
+            if self._leg_is_armed(stop_coid):
+                # A genuinely LIVE resting stop (NEW / PARTIALLY_FILLED) already protects this parent
+                # (crash replay of THIS decision) — idempotent no-op.
+                return stop_coid
+            if self._leg_is_terminal(stop_coid):
+                # The leg under this deterministic coid is already RETIRED (FILLED = fired, or CANCELED
+                # / REJECTED / EXPIRED). A same-coid revival is an illegal terminal->NEW transition, so
+                # it must NOT fall through to placement (that would raise and crash-skip the tick). This
+                # is only reachable on a same-decision replay whose leg was already retired; a real
+                # re-arm of the debt uses a FRESH coid via the PROTECTION_DEBT -> REARM path (a
+                # version-bumped decision), so DECLINE to credit this parent — the debt then re-fires the
+                # rearm on the next tick with a live coid (never a silent "armed" on a dead leg).
+                logger.warning(
+                    "manage protective leg terminal on re-arm (fresh-coid REARM recovers) "
+                    "position=%s coid=%s",
+                    self._position_id(position),
+                    stop_coid,
+                )
+                return None
+            # A merely PREPARED / UNKNOWN leg (a prepare-crash or an unproven ack): fall through to
+            # COMPLETE the (idempotent) placement so it is re-driven to a real armed NEW stop.
+        # D: anchor the approval window to the parent's DURABLE fill instant (not wall-clock ``now``) so
+        # the payload_digest is REPRODUCIBLE across resumes. ``_arm_one_stop`` is idempotent by re-drive
+        # (a prepare-crash leg is re-completed with the SAME stop_coid); minting a fresh ``now``-based
+        # issued_at/expires_at on a LATER reboot would change the digest and make prepare_management
+        # raise ApprovalConflict (store demands a digest match). Anchoring to ``last_observed_at`` makes
+        # the re-arm a byte-identical replay — the SAME anchor the entry-armed bracket
+        # (entry_execution) and the exit reconstruction (exit_execution) already use (§6 all-instances).
+        order_base = parent_projection.last_observed_at
+        if order_base is None:
+            raise RuntimeError("funded stop parent must carry a fill observation time")
         approval = ManagementApproval(
             management_approval_id=f"mnga-protect:{idempotency_key}:{parent_tag}",
             position_ref=PositionRef(
@@ -2151,8 +2224,8 @@ class ManageExecutionPipeline:
             close_position=True,
             stop_price=stop_price,
             take_profit_price=None,
-            issued_at=now,
-            expires_at=now + self._protection_expiry,
+            issued_at=order_base,
+            expires_at=order_base + self._protection_expiry,
         )
         # Build the protective order against THIS parent projection with the credited quantity, so
         # the protection credit lands on the parent (entry_qty on the entry projection, add_qty on an
@@ -2193,18 +2266,38 @@ class ManageExecutionPipeline:
         return stop_coid
 
     def _leg_is_armed(self, client_order_id: str) -> bool:
-        """True when a protective leg's projection has advanced past PREPARED (a real NEW/ack'd order).
+        """True when a protective leg's projection is a LIVE resting order (NEW / PARTIALLY_FILLED).
 
         ``prepare_management`` writes both the effect-outbox row AND a PREPARED execution projection, so
-        an outbox row alone does not prove the leg reached the shadow venue. A crash before the NEW
-        execution record leaves it PREPARED; only a projection past PREPARED is genuinely armed. A
-        missing projection (never prepared) is likewise not armed.
+        an outbox row alone does not prove the leg reached the shadow venue. Only a LIVE resting order
+        genuinely protects the position: PREPARED (a prepare-crash) and UNKNOWN (an unproven ack) are
+        not yet live, and a TERMINAL leg (FILLED = already fired, CANCELED / REJECTED / EXPIRED =
+        retired) is not protecting either. A missing projection (never prepared) is likewise not armed.
+        Scoping "armed" to exactly the live states (rather than "anything but PREPARED") stops a retired
+        leg from being mistaken for live protection.
         """
         try:
             projection = self._effect_store.read_projection(client_order_id)
         except KeyError:
             return False
-        return projection.status is not ExecutionStatus.PREPARED
+        return projection.status in (
+            ExecutionStatus.NEW,
+            ExecutionStatus.PARTIALLY_FILLED,
+        )
+
+    def _leg_is_terminal(self, client_order_id: str) -> bool:
+        """True when a protective leg's projection has reached a TERMINAL state.
+
+        Terminal = FILLED / CANCELED / REJECTED / EXPIRED (:pyattr:`ExecutionProjection.terminal`). A
+        terminal leg cannot be revived under its own deterministic coid (a terminal->NEW transition is
+        illegal), so the re-arm caller declines it rather than driving an illegal placement. A missing
+        projection is not terminal (it was never prepared — the caller completes a fresh placement).
+        """
+        try:
+            projection = self._effect_store.read_projection(client_order_id)
+        except KeyError:
+            return False
+        return projection.terminal
 
     @staticmethod
     def _position_id(position: OpenProtectedPosition) -> str:

@@ -267,14 +267,22 @@ def _funding_pnl(effect_store) -> float:
         connection.close()
 
 
-def _far_future_close_snapshot(symbol, *, open_, high, low, close, mark, funding):
-    """A closing candle 8h+ after the entry (crosses a funding boundary), carrying mark + funding."""
+def _far_future_close_snapshot(
+    symbol, *, open_, high, low, close, mark, funding, mark_event_time=None
+):
+    """A closing candle 8h+ after the entry (crosses a funding boundary), carrying mark + funding.
+
+    ``mark_event_time`` is the market-observation instant stamped on the mark/rate fields. It defaults
+    to the candle's close instant so the funding catch-up's no-lookahead gate (mark observed <= close)
+    passes; a value AFTER the close_time exercises the SKIP branch (a post-close mark is a lookahead).
+    """
     from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 
     far_open = BASE + timedelta(hours=8, minutes=1)
+    close_time = far_open + timedelta(minutes=3)
     candle = CandleBar(
         open_time=far_open,
-        close_time=far_open + timedelta(minutes=3),
+        close_time=close_time,
         open=open_,
         high=high,
         low=low,
@@ -282,9 +290,10 @@ def _far_future_close_snapshot(symbol, *, open_, high, low, close, mark, funding
         volume=12.0,
     )
     watermark = far_open + timedelta(minutes=6)
+    event_time = close_time if mark_event_time is None else mark_event_time
     meta = FieldMeta(
         source="exit-test",
-        event_time=watermark,
+        event_time=event_time,
         received_time=watermark,
         received_monotonic=1.0,
         sequence=1,
@@ -332,3 +341,31 @@ def test_exit_close_catches_up_funding_boundary_before_retiring_position(tmp_pat
     # The crossed boundary's funding was settled BEFORE the close retired the position (pre-fix it was
     # lost -> 0.0). LONG pays a positive funding rate, so the equity ledger moves negative.
     assert _funding_pnl(assembled.effect_store) < 0.0
+
+
+def test_exit_close_skips_funding_catch_up_when_mark_observed_after_close(tmp_path) -> None:
+    # C (S0 no-lookahead): the exit close replays a PAST candle, so the coherent snapshot's mark/rate
+    # is normally observed AFTER that backdated close. Settling the crossed boundary with such a
+    # post-close mark and stamping it at the close would fold future market information into the close's
+    # net-R. The catch-up must SKIP when the mark's market ``event_time`` is after the close instant —
+    # an honest under-count. Pre-fix this settled the boundary anyway (funding_pnl < 0); the gate now
+    # leaves the equity ledger untouched.
+    assembled, intent, _client_order_id, _ep = _open_bracketed_position(tmp_path)
+    assert _funding_pnl(assembled.effect_store) == pytest.approx(0.0)
+
+    far_open = BASE + timedelta(hours=8, minutes=1)
+    snapshot = _far_future_close_snapshot(
+        intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0,
+        mark=64000.0, funding=0.0001,
+        # Mark observed 3 minutes AFTER the candle closed -> a post-close (lookahead) mark.
+        mark_event_time=far_open + timedelta(minutes=6),
+    )
+    assembled.snapshot_registry.publish(snapshot)
+
+    report = _exit_pipeline(assembled).run_once(snapshot.coherent_watermark)
+
+    assert report.position_errors == ()
+    assert report.closed == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    # No lookahead settlement: the boundary funding is honestly under-counted, not fabricated at close.
+    assert _funding_pnl(assembled.effect_store) == pytest.approx(0.0)
