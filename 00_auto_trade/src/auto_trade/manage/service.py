@@ -174,6 +174,52 @@ _FULL_FLATTEN_ACTIONS = frozenset({ManageAction.FULL_EXIT, ManageAction.EXIT_ONL
 
 
 @dataclass(frozen=True)
+class ManageHoldContext:
+    """Injection seam for external (index/news/macro) context into the trail-and-hold decision
+    (대표님 2026-07-20: '포지션 보유 중 지수/뉴스가 유리하고 수익권이면 타임청산 전에 좀 더 홀드').
+
+    Consumed at exactly ONE point — :func:`_time_axis_hold_permitted`, the profit gate that decides
+    whether a LATCHING time-axis flatten (SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED) converts to a
+    trail-and-hold. Default (no context, or ``favor_extends_hold=False``) == the pure profit gate: only
+    a still-winning runner (``favorable_r > 0``) trail-holds. A future slice that wires a real external
+    favorable read (index tailwind / bullish news oriented to the position side) sets
+    ``favor_extends_hold=True`` to ALSO permit holding a runner whose ``favorable_r`` sits at/below the
+    profit line past its clock. Nothing else reads this today; the app layer injects it (or leaves it
+    ``None``), so the pure resolver stays context-free until the consumer slice lands.
+
+    ⚠️ RESERVED-PLACEHOLDER CONTRACT (2-lens REFUTE 2026-07-20, safety F / quant latent): the bare
+    ``favor_extends_hold`` boolean carries NO magnitude bound — as written it would permit holding a
+    runner at ANY finite ``favorable_r`` (a deep loser, or exactly breakeven). This is SAFE ONLY because
+    the field is DORMANT — no caller sets it True and ``run_manage_tick(hold_context=None)`` is the sole
+    live path, so live behavior is byte-identical to the pure profit gate. The CONSUMER slice that first
+    sets ``favor_extends_hold=True`` OWNS the magnitude bound (대표님: '외부 컨텍스트가 얼마나 더
+    태울지 조절'): it MUST gate the extension on a bounded floor (e.g. only within ``-k·R`` of the
+    profit line) and decide the ``favorable_r == 0`` breakeven-hold semantics, with a test that locks
+    it. Extending the hold to an unbounded negative is a defect that consumer must prevent — never here."""
+
+    favor_extends_hold: bool = False
+
+
+def _time_axis_hold_permitted(
+    favorable_r: Optional[float], hold_context: Optional["ManageHoldContext"]
+) -> bool:
+    """Whether a time-axis flatten (SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED) may trail-and-hold.
+
+    Pure profit gate by default: a still-winning runner (finite ``favorable_r > 0``) holds; a losing
+    or unevaluable (``None``/non-finite) one does NOT — it keeps the conservative FULL_EXIT base. The
+    ManageHoldContext seam may extend the hold past the profit line when an external index/news read is
+    favorable, but NEVER on a missing denominator (``favorable_r`` None): holding on an unevaluable R is
+    a blind spot, so even the seam requires a finite R. This is the single consumption point of the
+    seam (대표님 2026-07-20)."""
+    fav = _finite(favorable_r)
+    if fav is not None and fav > 0:
+        return True
+    if hold_context is not None and hold_context.favor_extends_hold:
+        return fav is not None
+    return False
+
+
+@dataclass(frozen=True)
 class ManageJournalEntry:
     """One structured journal line for a manage decision (HOLD / deferred ADD included).
 
@@ -303,6 +349,7 @@ def run_manage_tick(
     planned_add_leg: Optional[PlannedAddLeg] = None,
     cell_key: Optional[CellKey] = None,
     add_config: Optional[AddConfig] = None,
+    hold_context: Optional[ManageHoldContext] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -491,6 +538,12 @@ def run_manage_tick(
     # keeps the conservative base action. Deriving the flag from the conviction (rather than a
     # hard-coded False) means a future real conviction producer enables the seam untouched.
     conviction_permits_alternate = conviction.n_groups > 0 and conviction.is_alive()
+    # TRAIL-AND-HOLD profit gate (대표님 2026-07-20): a LATCHING time-axis flatten (SCENARIO_EXPIRED /
+    # TIME_BUDGET_EXHAUSTED) converts to the TIGHTEN_STOP runner trail ONLY for a still-winning runner
+    # (favorable_r>0), optionally extended by the ManageHoldContext index/news seam. A losing/unevaluable
+    # expired scenario keeps the conservative FULL_EXIT base. Scoped to those two situations inside the
+    # resolver (:data:`priority._TIME_AXIS_HOLD_SITUATIONS`); every other conviction alternate is ungated.
+    time_axis_hold_permitted = _time_axis_hold_permitted(favorable_r, hold_context)
 
     # First resolve (no geometry) to learn the selected action, then compute the geometry that
     # action needs and re-resolve so it is folded into the idempotency key. decision_id is invariant
@@ -501,6 +554,7 @@ def run_manage_tick(
         position.position_version,
         facts,
         conviction_permits_alternate=conviction_permits_alternate,
+        time_axis_hold_permitted=time_axis_hold_permitted,
         p1_full_exit_overrides_protection_debt=True,
         # Slice-9 (S2): the degraded co-fire carve-out fires ONLY for an operator MANUAL-origin flatten
         # (frame threads the axis origin). A metric-origin flatten (an operator-allowlisted metric
@@ -534,8 +588,9 @@ def run_manage_tick(
     elif prelim.action is ManageAction.TIGHTEN_STOP:
         # A profit-protect TIGHTEN needs a concrete stop level. BREAKEVEN_EARNED moves to the
         # entry-price breakeven (``breakeven_stop`` = entry, no fee buffer — a fee-buffered BE is a
-        # 09-IC tuning matter); every other profit-protect tighten (EXHAUSTION_GIVEBACK now, and
-        # TREND_ALIVE once its P4 conviction seam is authorized) rides the structure-anchored trail.
+        # 09-IC tuning matter); every other TIGHTEN elect rides the structure-anchored runner trail —
+        # EXHAUSTION_GIVEBACK, the now-authorized TREND_ALIVE / HEALTHY_PULLBACK trail (대표님 2026-07-20),
+        # the REGIME_TRANSITION conviction trail, and the SCENARIO_EXPIRED / TIME_BUDGET trail-and-hold.
         # A ``None`` candidate (no bar count / no anchor / no no-retreat gain) leaves the geometry
         # unset and the assembler journals a visible skip rather than fabricating a stop.
         stop_price = _tighten_stop_candidate(
@@ -569,6 +624,7 @@ def run_manage_tick(
             position.position_version,
             facts,
             conviction_permits_alternate=conviction_permits_alternate,
+            time_axis_hold_permitted=time_axis_hold_permitted,
             p1_full_exit_overrides_protection_debt=True,
             manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
             proposed_geometry=proposed_geometry,
@@ -1066,6 +1122,7 @@ __all__ = [
     "REASON_CANCEL_RESTING_ASSEMBLED",
     "REASON_HOLD",
     "REASON_NO_STOP_CANDIDATE",
+    "ManageHoldContext",
     "ManageJournalEntry",
     "ManageTickPlan",
     "more_protective_stop",

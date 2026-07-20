@@ -57,13 +57,22 @@ _POLICY = {
         Priority.P1_HARD_INVALIDATION,
         ManageAction.FULL_EXIT,
     ),
-    # Goal 3 #7 SCENARIO_EXPIRED = EXIT_OR_REDUCE. Conservative default is
-    # FULL_EXIT; when 42d supplies conviction that the runner is still valid the
-    # resolver softens to PARTIAL_EXIT via conviction_action.
+    # Goal 3 #7 SCENARIO_EXPIRED = EXIT_OR_REDUCE. Conservative default is FULL_EXIT.
+    # TRAIL-AND-HOLD (대표님 2026-07-20 "타임청산 전에 수익권이면 좀 더 홀드"): SCENARIO_EXPIRED
+    # is LATCHING (classifier ``observed_at >= expiry`` stays true every tick), so the pre-fix
+    # conviction softening to PARTIAL_EXIT re-fired ``exit_fraction*residual`` each tick — a
+    # geometric nibble that liquidated still-winning runners to dust (live: c527 BTC 0.083→7e-13,
+    # 45 reduces; 5e12 BNB 48). The softened leg is now TIGHTEN_STOP: a conviction-alive runner past
+    # its expiry TRAILS its stop (locks profit, keeps running) instead of being nibbled. The soften
+    # is additionally gated by ``time_axis_hold_permitted`` (the profit gate, resolver arg): only a
+    # STILL-WINNING (favorable_r>0) runner trail-and-holds — a losing/unevaluable expired scenario
+    # takes the conservative FULL_EXIT base. A co-firing adverse same-band fact (REVERSAL EXIT_ONLY /
+    # ADVERSE PARTIAL / SCALE_IN CANCEL) trips the same_priority_floor clamp below and reverts the
+    # soften to FULL_EXIT, so trail-and-hold happens ONLY when expiry is the lone P2 fact.
     Situation.SCENARIO_EXPIRED: _PolicyEntry(
         Priority.P2_FORCED_REDUCE,
         ManageAction.FULL_EXIT,
-        conviction_action=ManageAction.PARTIAL_EXIT,
+        conviction_action=ManageAction.TIGHTEN_STOP,
     ),
     Situation.ADVERSE_LIQUIDITY_SHIFT: _PolicyEntry(
         Priority.P2_FORCED_REDUCE,
@@ -88,16 +97,25 @@ _POLICY = {
         Priority.P3_PROFIT_PROTECT,
         ManageAction.TIGHTEN_STOP,
     ),
-    # Goal 3 #13 TIME_BUDGET_EXHAUSTED = EXIT_OR_REDUCE. Conservative default is
-    # FULL_EXIT; conviction that the thesis path is merely delayed (not dead)
-    # softens to PARTIAL_EXIT.
+    # Goal 3 #13 TIME_BUDGET_EXHAUSTED = EXIT_OR_REDUCE. Conservative default is FULL_EXIT.
+    # TRAIL-AND-HOLD (same latching class as SCENARIO_EXPIRED — deadline is a clock that stays past
+    # once past): a conviction-alive runner whose thesis is merely DELAYED (not dead) TRAILS its stop
+    # instead of the pre-fix per-tick PARTIAL nibble. Profit-gated by ``time_axis_hold_permitted`` —
+    # a losing/unevaluable position past its time budget takes the FULL_EXIT base.
     Situation.TIME_BUDGET_EXHAUSTED: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT,
         ManageAction.FULL_EXIT,
-        conviction_action=ManageAction.PARTIAL_EXIT,
+        conviction_action=ManageAction.TIGHTEN_STOP,
     ),
-    Situation.TREND_ALIVE: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
-    Situation.HEALTHY_PULLBACK: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
+    # TRAIL-AND-HOLD trail seam authorized (대표님 2026-07-20; service.py deferred-seam note lifted):
+    # a healthy winner (both facts require favorable_r>0 AND proven-not-exhausting in the classifier)
+    # now TIGHTEN_STOPs its runner stop every tick instead of a static HOLD — the trail ratchets the
+    # SL up so a trending/pulling-back winner locks profit as it runs (fixes the frozen-SL live defect:
+    # c527 protect stop stuck at 65127.08 across 45 re-arms). The stop candidate is the structure-
+    # anchored ``runner_trail_stop`` (payoff.py), which ABSTAINS (→ no_stop_candidate, HOLD-equivalent)
+    # when no anchor / no no-retreat gain exists — so the trail is self-gating and never loosens a stop.
+    Situation.TREND_ALIVE: _PolicyEntry(Priority.P4_HOLD, ManageAction.TIGHTEN_STOP),
+    Situation.HEALTHY_PULLBACK: _PolicyEntry(Priority.P4_HOLD, ManageAction.TIGHTEN_STOP),
     # Goal 3 #16 EVENT_WINDOW_APPROACHING = TIGHTEN_OR_REDUCE. The more
     # risk-reducing leg (PARTIAL_EXIT) is the conservative base; conviction that
     # the runner is healthy softens to merely TIGHTEN_STOP.
@@ -106,13 +124,18 @@ _POLICY = {
         ManageAction.PARTIAL_EXIT,
         conviction_action=ManageAction.TIGHTEN_STOP,
     ),
-    # Goal 3 #17 REGIME_TRANSITION = REDUCE_OR_HOLD. PARTIAL_EXIT is the
-    # conservative base; conviction that the regime shift is benign softens to
-    # HOLD.
+    # Goal 3 #17 REGIME_TRANSITION = REDUCE_OR_HOLD. PARTIAL_EXIT is the conservative base.
+    # TRAIL-AND-HOLD (§3-K latching-class consistency): conviction that the regime shift is benign
+    # now softens to TIGHTEN_STOP rather than a static HOLD — a still-supported runner through a
+    # regime change TRAILS its stop (locks profit as the macro backdrop shifts) instead of freezing
+    # the SL. No profit gate is needed here (unlike SCENARIO_EXPIRED/TIME_BUDGET whose BASE is a
+    # flatten): the base is already PARTIAL_EXIT, and TIGHTEN's ``runner_trail_stop`` self-abstains
+    # to HOLD-equivalent on a non-winning position, so a losing regime-transition holds exactly as
+    # the prior HOLD alternate did while a winner now trails.
     Situation.REGIME_TRANSITION: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT,
         ManageAction.PARTIAL_EXIT,
-        conviction_action=ManageAction.HOLD,
+        conviction_action=ManageAction.TIGHTEN_STOP,
     ),
     # LADDER∩PYRAMID carve-out (42j-a load-bearing alphabetical tie): both are P5 + ADD_PARTIAL, so
     # the same-rank tie falls to the resolver's ``situation.value`` alphabetical order —
@@ -190,6 +213,18 @@ _P1_FULL_EXIT_SITUATIONS = frozenset(
 )
 
 
+# TRAIL-AND-HOLD profit gate scope (대표님 2026-07-20): the LATCHING time-axis situations whose
+# lattice BASE is a flatten (FULL_EXIT) and whose conviction alternate is now the TIGHTEN_STOP trail.
+# For these two ONLY, softening the flatten into a trail-and-hold requires the resolver's
+# ``time_axis_hold_permitted`` profit gate — a still-winning runner trails past its clock; a
+# losing/unevaluable one keeps the conservative flatten. Every OTHER conviction alternate
+# (REGIME/EVENT trail, SECONDARY add) is ungated here (its base is already a reduce/hold, and the
+# trail self-abstains on a non-winner), so they are unaffected by the gate.
+_TIME_AXIS_HOLD_SITUATIONS = frozenset(
+    {Situation.SCENARIO_EXPIRED, Situation.TIME_BUDGET_EXHAUSTED}
+)
+
+
 def situation_priority(situation: Situation) -> Priority:
     """The lattice priority of a situation (public accessor over the ``_POLICY`` SSOT).
 
@@ -207,6 +242,7 @@ def resolve_manage_action(
     facts: tuple[SituationFact, ...],
     *,
     conviction_permits_alternate: bool = False,
+    time_axis_hold_permitted: bool = False,
     p1_full_exit_overrides_protection_debt: bool = False,
     manual_kill_overrides_degraded: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
@@ -223,6 +259,16 @@ def resolve_manage_action(
     strongest risk reduction demanded by a co-firing same-priority fact
     (Goal §2, 55): if it would, the softening is abandoned and the conservative
     base is kept. Unsupplied (the default) keeps the conservative base action.
+
+    ``time_axis_hold_permitted`` is the trail-and-hold PROFIT GATE (대표님 2026-07-20). It scopes
+    ONLY the two LATCHING time-axis flatten situations (:data:`_TIME_AXIS_HOLD_SITUATIONS` —
+    SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED, whose base is FULL_EXIT and whose conviction alternate is
+    now the TIGHTEN_STOP runner trail): their flatten converts to a trail-and-hold only when this flag
+    is set (the service derives it from ``favorable_r > 0`` plus the ManageHoldContext index/news seam),
+    so a still-WINNING runner trails past its clock while a losing/unevaluable expired scenario keeps the
+    conservative FULL_EXIT. Every other conviction alternate is ungated by this flag. Unsupplied (the
+    default) keeps those two flattens as FULL_EXIT even under conviction, so an existing caller that does
+    not thread the gate never trail-holds an expired position.
 
     ``p1_full_exit_overrides_protection_debt`` is the 42j-d #1 co-fire carve-out
     (lead judgment, 42j-c batch-2 generalized from KILL-only per grok MAJOR): the
@@ -332,19 +378,40 @@ def resolve_manage_action(
     priority = entry.priority
     action = entry.action
     others = [fact for fact in ranked if fact is not selected]
-    if conviction_permits_alternate and entry.conviction_action is not None:
+    # TRAIL-AND-HOLD profit gate (대표님 2026-07-20): a time-axis flatten (SCENARIO_EXPIRED /
+    # TIME_BUDGET_EXHAUSTED, base FULL_EXIT) softens to the TIGHTEN_STOP trail ONLY when the runner is
+    # still winning (``time_axis_hold_permitted`` — service derives it from favorable_r>0 + the
+    # ManageHoldContext seam). When not permitted the conservative FULL_EXIT base is kept so a losing /
+    # unevaluable expired scenario flattens rather than holding forever on a trail that can't improve.
+    # Every non-time-axis alternate is ungated (its base is already a reduce/hold).
+    time_axis_alternate_ok = (
+        selected.situation not in _TIME_AXIS_HOLD_SITUATIONS or time_axis_hold_permitted
+    )
+    if (
+        conviction_permits_alternate
+        and entry.conviction_action is not None
+        and time_axis_alternate_ok
+    ):
         alt = entry.conviction_action
-        # Same-priority co-firing floor: the strongest risk reduction any other
-        # fact in the SAME priority band demands (Goal §2, 55 lattice). The
-        # conviction alternate must never fall *below* this floor, otherwise the
-        # rank-then-soften step would silently invert the lattice — a suppressed
-        # peer would have required more risk reduction than the softened winner.
-        # If it would, abandon the softening and keep the conservative base.
+        # Same-priority co-firing floor: the strongest POSITION risk reduction any other fact in the
+        # SAME priority band demands (Goal §2, 55 lattice). The conviction alternate must never fall
+        # *below* this floor, otherwise the rank-then-soften step would silently invert the lattice — a
+        # suppressed peer would have required more risk reduction than the softened winner. If it would,
+        # abandon the softening and keep the conservative base.
+        #
+        # CANCEL_RESTING is EXCLUDED from the floor (대표님 2026-07-20 trail-and-hold): it is not a
+        # position-risk action but the COMPANION rung-retirement (SCALE_IN_INVALIDATED, always suppressed
+        # and executed on the separate cancel_resting lane — service.py). Its rank-4 slot must NOT clamp
+        # the trail-and-hold soften, else a co-firing invalidated rung would force a WINNING expired
+        # runner to FULL_EXIT (rank 6 trail > rank 4 CANCEL) instead of trailing the position + retiring
+        # the rung on the companion lane. Excluding it keeps the genuine exit peers (REVERSAL EXIT_ONLY /
+        # ADVERSE PARTIAL / FULL_EXIT) clamping the soften while the orthogonal companion does not.
         same_priority_floor = min(
             (
                 ACTION_RISK_ORDER[_POLICY[fact.situation].action]
                 for fact in others
                 if _POLICY[fact.situation].priority == priority
+                and _POLICY[fact.situation].action is not ManageAction.CANCEL_RESTING
             ),
             default=None,
         )

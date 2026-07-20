@@ -86,8 +86,10 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     Situation.TIME_BUDGET_EXHAUSTED: (P3, ManageAction.FULL_EXIT),
     Situation.EVENT_WINDOW_APPROACHING: (P3, ManageAction.PARTIAL_EXIT),
     Situation.REGIME_TRANSITION: (P3, ManageAction.PARTIAL_EXIT),
-    Situation.TREND_ALIVE: (P4, ManageAction.HOLD),
-    Situation.HEALTHY_PULLBACK: (P4, ManageAction.HOLD),
+    # TRAIL-AND-HOLD (대표님 2026-07-20): a healthy winner trails its runner stop (TIGHTEN_STOP) every
+    # tick instead of a static HOLD — the runner_trail_stop self-abstains when no no-retreat gain exists.
+    Situation.TREND_ALIVE: (P4, ManageAction.TIGHTEN_STOP),
+    Situation.HEALTHY_PULLBACK: (P4, ManageAction.TIGHTEN_STOP),
     Situation.NO_MATERIAL_CHANGE: (P4, ManageAction.HOLD),
     Situation.PLANNED_LADDER_READY: (P5, ManageAction.ADD_PARTIAL),
     Situation.PYRAMID_PROOF_READY: (P5, ManageAction.ADD_PARTIAL),

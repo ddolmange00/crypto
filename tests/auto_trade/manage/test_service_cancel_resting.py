@@ -33,7 +33,7 @@ import pytest
 
 NOW = datetime(2026, 7, 20, 12, 0, tzinfo=timezone.utc)
 _NEUTRAL = Conviction(delta=0.0, n_groups=0)
-_ALIVE = Conviction(delta=0.1, n_groups=1)  # n_groups>0 + delta>=0 -> permits the P2 soften to PARTIAL
+_ALIVE = Conviction(delta=0.1, n_groups=1)  # n_groups>0 + delta>=0 -> permits the conviction soften (now the TIGHTEN_STOP trail-and-hold, with favorable_r>0)
 _CONFIG = PayoffConfig()
 _TTL = 300.0
 
@@ -104,14 +104,17 @@ def _run(frame, **kwargs):
 
 
 def test_scenario_expired_with_rung_and_conviction_assembles_companion_cancel_resting():
-    # SCENARIO_EXPIRED softens to PARTIAL_EXIT (conviction) — the position is NOT flattened — and an
-    # unconsumed rung fires SCALE_IN_INVALIDATED (suppressed). The companion retires the rung.
+    # TRAIL-AND-HOLD (대표님 2026-07-20): a WINNING (favorable_r>0) expired scenario with live
+    # conviction softens to the TIGHTEN_STOP trail — the position is NOT flattened — so an unconsumed
+    # rung fires SCALE_IN_INVALIDATED (suppressed) and the companion retires the rung. (The level book
+    # is UNUSABLE here so the trail self-abstains to a no_stop_candidate skip; the companion still fires
+    # off the non-flatten TIGHTEN elect.)
     frame = _frame(expiry=NOW - timedelta(minutes=1))
-    plan = _run(frame, conviction=_ALIVE, planned_add_leg=_RUNG)
+    plan = _run(frame, conviction=_ALIVE, planned_add_leg=_RUNG, favorable_r=0.5)
     assert plan.decision.situation is Situation.SCENARIO_EXPIRED
-    assert plan.decision.action is ManageAction.PARTIAL_EXIT  # not a full flatten
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP  # trail-and-hold, not a full flatten
     assert Situation.SCALE_IN_INVALIDATED in plan.decision.suppressed_situations
-    assert isinstance(plan.directive, ReduceDirective)  # the elected partial still executes
+    assert plan.directive is None  # UNUSABLE book -> trail abstains (no_stop_candidate), never flattens
     assert isinstance(plan.cancel_resting, CancelRestingDirective)
     assert plan.cancel_resting.planned_add_leg_id == "add-leg-2"
     assert plan.cancel_resting.scenario_id == "scenario-1"
@@ -177,7 +180,7 @@ def test_companion_cancel_resting_never_accompanies_an_add_intent():
     # Structural guarantee (ManageTickPlan __post_init__): a compromised thesis blocks add production,
     # so cancel_resting and add_intent are mutually exclusive — assert the invalidation tick has no add.
     frame = _frame(expiry=NOW - timedelta(minutes=1))
-    plan = _run(frame, conviction=_ALIVE, planned_add_leg=_RUNG)
+    plan = _run(frame, conviction=_ALIVE, planned_add_leg=_RUNG, favorable_r=0.5)
     assert plan.cancel_resting is not None
     assert plan.add_intent is None
     assert plan.add_lane_deferred is False

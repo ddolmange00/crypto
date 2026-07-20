@@ -254,8 +254,12 @@ def test_regime_transition_resolves_to_the_policy_partial_exit() -> None:
     assert isinstance(plan.directive, ReduceDirective)
 
 
-def test_regime_transition_softens_to_hold_when_conviction_permits() -> None:
-    # A live conviction (n_groups>0, delta>=0) takes REGIME_TRANSITION's conviction_action (HOLD).
+def test_regime_transition_softens_to_trail_when_conviction_permits() -> None:
+    # TRAIL-AND-HOLD (대표님 2026-07-20): a live conviction (n_groups>0, delta>=0) now takes
+    # REGIME_TRANSITION's conviction_action TIGHTEN_STOP (was HOLD) — a still-supported runner through a
+    # regime shift trails its stop instead of freezing the SL. With no structural anchor here the trail
+    # self-abstains (runner_trail_stop → None), so the directive is a visible no_stop_candidate skip
+    # (HOLD-equivalent) rather than a fabricated stop — proving the trail never loosens protection.
     plan = _run(
         _frame(_position(), mark_price=100.0),
         conviction=Conviction(delta=0.3, n_groups=2),
@@ -263,8 +267,9 @@ def test_regime_transition_softens_to_hold_when_conviction_permits() -> None:
         birth_regime=MarketRegime.TREND,
     )
     assert plan.decision.situation is Situation.REGIME_TRANSITION
-    assert plan.decision.action is ManageAction.HOLD
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert plan.directive is None
+    assert plan.reason == REASON_NO_STOP_CANDIDATE
 
 
 # ------------------------------------------------------------ hard beats soft (no regression)
@@ -286,10 +291,11 @@ def test_a_hard_kill_fact_outranks_a_concurrent_soft_breakeven() -> None:
     assert Situation.BREAKEVEN_EARNED in plan.decision.suppressed_situations
 
 
-def test_trend_alive_currently_holds_pending_the_p4_conviction_seam() -> None:
-    # 상신 lock: with TREND_ALIVE the only fact and no P4 conviction_action in _POLICY, the resolver
-    # keeps HOLD (the runner trail is NOT yet an executable TIGHTEN). This test pins the CURRENT
-    # behavior so the escalated _POLICY seam addition is a visible, intentional change when applied.
+def test_trend_alive_trails_the_runner_stop() -> None:
+    # TRAIL-AND-HOLD (대표님 2026-07-20): the P4 trail seam is authorized — TREND_ALIVE now elects
+    # TIGHTEN_STOP and rides the structure-anchored runner trail (with an HVN anchor below mark a
+    # concrete tighter stop is produced), so a healthy winner ratchets its SL up instead of holding it
+    # static. This was the pinned "currently HOLD pending the seam" lock; the seam is now applied.
     position = _position(current_stop=80.0)
     plan = _run(
         _frame(position, mark_price=110.0),
@@ -302,8 +308,11 @@ def test_trend_alive_currently_holds_pending_the_p4_conviction_seam() -> None:
         momentum_value=0.3,
     )
     assert plan.decision.situation is Situation.TREND_ALIVE
-    assert plan.decision.action is ManageAction.HOLD
-    assert plan.directive is None
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert isinstance(plan.directive, TightenDirective)
+    # The trail ratchets the LONG stop strictly UP from the prior 80.0 (locks profit) and never above
+    # mark — proving it is a real profit-protecting tighten, not a static hold.
+    assert 80.0 < plan.directive.approval.stop_price < 110.0
 
 
 def test_trend_alive_reduces_the_lifecycle_out_of_a_false_exhaustion() -> None:

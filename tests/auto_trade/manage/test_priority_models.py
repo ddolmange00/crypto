@@ -105,16 +105,31 @@ def test_scenario_expired_defaults_to_full_exit_without_conviction():
     assert decision.priority is Priority.P2_FORCED_REDUCE
 
 
-def test_scenario_expired_reduces_when_conviction_allows():
-    decision = resolve_manage_action(
+def test_scenario_expired_trail_holds_a_winner_but_flattens_a_loser():
+    # TRAIL-AND-HOLD (대표님 2026-07-20): SCENARIO_EXPIRED is LATCHING, so the pre-fix conviction
+    # softening to PARTIAL_EXIT nibbled a winner every tick. It now softens to the TIGHTEN_STOP runner
+    # trail — but ONLY when the profit gate (``time_axis_hold_permitted``) is set (a still-winning
+    # runner). Conviction alone (a losing/unevaluable expired scenario) keeps the conservative FULL_EXIT.
+    conviction_only = resolve_manage_action(
         "position-1",
         "frame-1",
         7,
         (_fact(Situation.SCENARIO_EXPIRED),),
         conviction_permits_alternate=True,
     )
-    assert decision.action is ManageAction.PARTIAL_EXIT
-    assert decision.priority is Priority.P2_FORCED_REDUCE
+    assert conviction_only.action is ManageAction.FULL_EXIT
+    assert conviction_only.priority is Priority.P2_FORCED_REDUCE
+
+    trail_hold = resolve_manage_action(
+        "position-1",
+        "frame-1",
+        7,
+        (_fact(Situation.SCENARIO_EXPIRED),),
+        conviction_permits_alternate=True,
+        time_axis_hold_permitted=True,
+    )
+    assert trail_hold.action is ManageAction.TIGHTEN_STOP
+    assert trail_hold.priority is Priority.P2_FORCED_REDUCE
 
 
 def test_conviction_reduce_seam_never_softens_hard_invalidation():
@@ -130,49 +145,69 @@ def test_conviction_reduce_seam_never_softens_hard_invalidation():
 
 
 def test_conviction_softening_never_falls_below_same_priority_floor():
-    # SCENARIO_EXPIRED (P2, base FULL_EXIT, conviction PARTIAL_EXIT) co-fires with
-    # REVERSAL_EVIDENCE (P2, base EXIT_ONLY). Softening the winner to PARTIAL_EXIT
-    # (rank 3) would fall below the co-firing EXIT_ONLY floor (rank 1) — the
-    # rank-then-soften lattice inversion. The resolver must abandon the softening
-    # and keep FULL_EXIT; PARTIAL_EXIT must never be the sole confirmed action.
+    # SCENARIO_EXPIRED (P2, base FULL_EXIT, conviction TIGHTEN_STOP trail) co-fires with
+    # REVERSAL_EVIDENCE (P2, base EXIT_ONLY). Even with the profit gate ON, softening the winner to the
+    # TIGHTEN_STOP trail (rank 6) would fall below the co-firing EXIT_ONLY floor (rank 1) — the
+    # rank-then-soften lattice inversion. The resolver must abandon the softening and keep FULL_EXIT:
+    # a genuine adverse P2 (a reversal) overrides trail-and-hold, so the expired winner flattens.
     decision = resolve_manage_action(
         "position-1",
         "frame-1",
         7,
         (_fact(Situation.SCENARIO_EXPIRED), _fact(Situation.REVERSAL_EVIDENCE)),
         conviction_permits_alternate=True,
+        time_axis_hold_permitted=True,
     )
     assert decision.situation is Situation.SCENARIO_EXPIRED
     assert decision.action is ManageAction.FULL_EXIT
-    assert decision.action is not ManageAction.PARTIAL_EXIT
+    assert decision.action is not ManageAction.TIGHTEN_STOP
 
 
 @pytest.mark.parametrize(
-    ("situation", "base_action", "alternate_action"),
+    ("situation", "base_action", "alternate_action", "needs_hold_gate"),
     (
-        (Situation.SCENARIO_EXPIRED, ManageAction.FULL_EXIT, ManageAction.PARTIAL_EXIT),
+        # TRAIL-AND-HOLD (대표님 2026-07-20): the two LATCHING time-axis flattens soften to the
+        # TIGHTEN_STOP trail, but ONLY behind the profit gate (``time_axis_hold_permitted``).
+        (Situation.SCENARIO_EXPIRED, ManageAction.FULL_EXIT, ManageAction.TIGHTEN_STOP, True),
         (
             Situation.TIME_BUDGET_EXHAUSTED,
             ManageAction.FULL_EXIT,
-            ManageAction.PARTIAL_EXIT,
+            ManageAction.TIGHTEN_STOP,
+            True,
         ),
         (
             Situation.EVENT_WINDOW_APPROACHING,
             ManageAction.PARTIAL_EXIT,
             ManageAction.TIGHTEN_STOP,
+            False,
         ),
-        (Situation.REGIME_TRANSITION, ManageAction.PARTIAL_EXIT, ManageAction.HOLD),
-        (Situation.SECONDARY_SIGNAL_SUPPORTS, ManageAction.HOLD, ManageAction.ADD_PARTIAL),
+        # REGIME_TRANSITION now trails (was HOLD) when conviction is alive — a still-supported runner
+        # through a regime shift locks profit via the trail instead of freezing its SL. Ungated (base
+        # is already a reduce; the trail self-abstains on a non-winner).
+        (Situation.REGIME_TRANSITION, ManageAction.PARTIAL_EXIT, ManageAction.TIGHTEN_STOP, False),
+        (Situation.SECONDARY_SIGNAL_SUPPORTS, ManageAction.HOLD, ManageAction.ADD_PARTIAL, False),
     ),
 )
 def test_x_or_y_seam_uses_base_by_default_and_alternate_with_conviction(
-    situation, base_action, alternate_action
+    situation, base_action, alternate_action, needs_hold_gate
 ):
     facts = (_fact(situation),)
     conservative = resolve_manage_action("position-1", "frame-1", 7, facts)
     assert conservative.action is base_action
+    # The two time-axis flatten situations only soften once the trail-and-hold profit gate is set;
+    # conviction alone keeps the conservative flatten (a losing/unevaluable expired scenario flattens).
+    if needs_hold_gate:
+        conviction_only = resolve_manage_action(
+            "position-1", "frame-1", 7, facts, conviction_permits_alternate=True
+        )
+        assert conviction_only.action is base_action
     permitted = resolve_manage_action(
-        "position-1", "frame-1", 7, facts, conviction_permits_alternate=True
+        "position-1",
+        "frame-1",
+        7,
+        facts,
+        conviction_permits_alternate=True,
+        time_axis_hold_permitted=True,
     )
     assert permitted.action is alternate_action
 
