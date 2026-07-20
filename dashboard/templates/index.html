@@ -3096,6 +3096,13 @@
         const isShort = dir === "SHORT" || dir === "SELL";
         const roe = r.roe_pct;
         const plan = r.plan || {};
+        const ap = plan.add_plan || {};
+        // 2차 진입 계획 색: 구간 확정=teal, 예약만·구간미정=amber(주의), 단일=muted.
+        const apColor = ap.kind==='planned_band' ? 'var(--teal)'
+                      : (ap.kind==='reserve_only' ? 'var(--amber)' : 'var(--mute2)');
+        const apCell = ap.note
+          ? `<span style="color:${apColor}">${esc(ap.note)}</span>`
+          : (r.plan_reason ? `<span class="muted" style="font-size:10px">${esc(r.plan_reason)}</span>` : '<span class="muted">—</span>');
         const mb = r.manage_brief;
         const activeM = (mb && mb.decisions) ? mb.decisions.filter(d => d.active).slice(0, 4) : [];
         const narr = (mb && mb.narrative) ? mb.narrative.slice(0, 3) : [];
@@ -3119,8 +3126,10 @@
             <div><div class="k">live SL</div><div class="v neg">${r.stop_loss==null?"—":num(r.stop_loss,4)}</div></div>
             <div><div class="k">live TP1 / TP2</div><div class="v pos">${r.take_profit_1==null&&r.live_tp_note?`<span class="muted" style="font-size:10px">${esc(r.live_tp_note)}</span>`:`${r.take_profit_1==null?"—":num(r.take_profit_1,4)} / ${r.take_profit_2==null?"—":num(r.take_profit_2,4)}`}</div></div>
             <div><div class="k">엔진</div><div class="v">${esc(r.signal_engine||"—")}</div></div>
-            <div><div class="k">도면 enter1/2</div><div class="v">${plan.enter1==null&&r.plan_reason?`<span class="muted" style="font-size:10px">${esc(r.plan_reason)}</span>`:`${plan.enter1==null?"—":num(plan.enter1,4)} / ${plan.enter2==null?"—":num(plan.enter2,4)}${plan.avg_entry!=null?" · 계획평단 "+num(plan.avg_entry,4):""}`}</div></div>
+            <div><div class="k">도면 진입가(1차)</div><div class="v">${plan.enter1==null&&r.plan_reason?`<span class="muted" style="font-size:10px">${esc(r.plan_reason)}</span>`:`${plan.enter1==null?"—":num(plan.enter1,4)}${plan.avg_entry!=null?" · 계획평단 "+num(plan.avg_entry,4):""}`}</div></div>
             <div><div class="k">도면 SL/소스</div><div class="v">${plan.sl==null&&r.plan_reason?`<span class="muted" style="font-size:10px">${esc(r.plan_reason)}</span>`:`${plan.sl==null?"—":num(plan.sl,4)}${r.plan_source||plan.plan_source?" · "+esc(r.plan_source||plan.plan_source):""}${r.queue_state?" · "+esc(r.queue_state):""}`}</div></div>
+            <div style="grid-column:1 / -1"><div class="k">2차 진입 계획</div><div class="v">${apCell}${ap.kind==='planned_band'&&ap.band_low!=null?` <b style="color:var(--teal)">${num(ap.band_low,4)}~${num(ap.band_high,4)}</b>`:""}</div></div>
+            ${plan.tp_plan_note?`<div style="grid-column:1 / -1"><div class="k">도면 TP2</div><div class="v muted" style="font-size:10.5px">${esc(plan.tp_plan_note)}</div></div>`:""}
           </div>
           ${r.plan_brief?`<div class="pos-manage">${foldBox(r.plan_brief, "도면·판정 전문 펼치기")}</div>`:""}
           ${narr.length || activeM.length ? `<div class="pos-manage">

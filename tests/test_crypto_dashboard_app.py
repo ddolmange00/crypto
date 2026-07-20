@@ -629,6 +629,101 @@ def test_v3_account_plan_reason_when_scenario_missing(tmp_path, monkeypatch):
     assert p["plan_reason"] and "만료" in p["plan_reason"]
 
 
+# ─── 2차 진입(ladder/ADD) 계획 정직 3분류 — 대표님 2026-07-21 "2차매수 구간이라도 나와줘야" ──
+# enter2 를 조용히 "—" 로 두면 "설계상 단일 없음" 과 "예약했으나 구간 미정" 을 구분 못 한다.
+# 세 분기(single / reserve_only / planned_band)가 봇 도면(allocation·legs)을 그대로 인용하는지 검증.
+
+def _add_plan_scenario(tmp_path, monkeypatch, *, candidate: str):
+    """A single open position joined to a scenario carrying ``candidate`` → return its plan.add_plan."""
+    db = tmp_path / "runtime.sqlite3"
+    sid = "scenario-addplan-0001"
+    pid = f"{sid}:leg1:DOGEUSDT:short"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 9900.0, "realized_pnl": 0.0,
+               "fees_paid": 1.0, "utc_day": "2026-07-20"},
+        positions=[{"position_id": pid, "symbol": "DOGEUSDT", "side": "short", "quantity": 100.0,
+                    "average_entry_price": 0.0721, "position_version": 1}],
+        order_facts=[{"client_order_id": "e1", "scenario_id": sid, "leg_id": "leg1",
+                      "symbol": "DOGEUSDT", "position_side": "short", "leverage": 5,
+                      "style": "swing", "strategy_id": "A6"}],
+        outbox=[("e1", "entry")],
+        fills=[{"position_id": pid, "action": "entry", "side": "short", "quantity": 100.0,
+                "price": 0.0721, "observed_at": "2026-07-20T00:00:00+00:00"}],
+        scenarios=[{"scenario_id": sid, "candidate_json": candidate, "status": "active"}],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    p = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0]
+    return p, p["plan"]["add_plan"]
+
+
+def test_v3_add_plan_single_entry_quotes_reason(tmp_path, monkeypatch):
+    """A6-shaped single entry (add_reserve_frac=0, one leg) → kind 'single' + reason verbatim,
+    never a bare '—' (대표님이 '단일이라 없음' 임을 읽을 수 있게)."""
+    cand = json.dumps({
+        "symbol": "DOGEUSDT", "side": "short", "strategy_id": "A6",
+        "legs": [{"leg_id": "leg1", "role": "leg1", "allocation_frac": 1.0,
+                  "band": {"low": 0.07175, "high": 0.07222, "reference": 0.07198}}],
+        "allocation": {"add_reserve_frac": 0.0, "leg_fractions": {"leg1": 1.0},
+                       "reason": "single closed-bar dead-cat breakdown entry"},
+        "invalidation": {"boundary": 0.07306},
+        "payoff": {"targets": [{"target_id": "tp1", "band": {"reference": 0.0717},
+                                "exit_frac": 1.0}]},
+    })
+    p, ap = _add_plan_scenario(tmp_path, monkeypatch, candidate=cand)
+    assert ap["kind"] == "single"
+    assert "단일 진입" in ap["note"] and "single closed-bar" in ap["note"]
+    assert ap["band_low"] is None and ap["reserve_frac"] == 0.0
+    # 도면 TP2 정직 표기(단일 청산 100%) — brief 에도 실린다.
+    assert p["plan"]["tp_plan_note"] == "도면 TP2 없음 — 단일 청산 100%"
+    assert "단일 청산" in p["plan_brief"] and "단일 진입" in p["plan_brief"]
+
+
+def test_v3_add_plan_reserve_only_no_band(tmp_path, monkeypatch):
+    """L1-shaped reserve (add_reserve_frac>0 but NO 2nd leg band in 도면) → kind 'reserve_only':
+    예약 사실 + '구간 미확정·동적 산출' 을 정직히 밝힌다(예약 O 인데 '없음' 으로 숨기지 않는다)."""
+    cand = json.dumps({
+        "symbol": "DOGEUSDT", "side": "short", "strategy_id": "L1_fvg_reclaim_day",
+        "legs": [{"leg_id": "leg1", "role": "leg1", "allocation_frac": 0.9,
+                  "band": {"low": 0.072, "high": 0.0722, "reference": 0.0721}}],
+        "allocation": {"add_reserve_frac": 0.1, "leg_fractions": {"leg1": 0.9},
+                       "reason": "single strategy-owned FVG reclaim entry"},
+        "invalidation": {"boundary": 0.0731},
+        "payoff": {"targets": [{"band": {"reference": 0.0717}, "exit_frac": 0.5},
+                               {"band": {"reference": 0.0714}, "exit_frac": 0.5}]},
+    })
+    p, ap = _add_plan_scenario(tmp_path, monkeypatch, candidate=cand)
+    assert ap["kind"] == "reserve_only"
+    assert ap["reserve_frac"] == 0.1 and ap["reserve_pct"] == "10%"
+    assert "예약 10%" in ap["note"] and "동적 산출" in ap["note"]
+    assert ap["band_low"] is None  # 도면에 구간이 없음을 좌표로도 확정
+    # 타깃 2개 → TP2 note 없음(brief 가 좌표 전부 인용)
+    assert p["plan"]["tp_plan_note"] is None
+
+
+def test_v3_add_plan_planned_band_ladder(tmp_path, monkeypatch):
+    """A 도면 with a 2nd leg (role 'add') carrying a concrete band → kind 'planned_band' with the
+    band coordinates + LADDER 조건, so 대표님이 '어디서 2차매수' 를 볼 수 있다."""
+    cand = json.dumps({
+        "symbol": "DOGEUSDT", "side": "short", "strategy_id": "LADDER_X",
+        "legs": [
+            {"leg_id": "leg1", "role": "leg1", "allocation_frac": 0.7,
+             "band": {"low": 0.072, "high": 0.0722, "reference": 0.0721}},
+            {"leg_id": "add1", "role": "add", "allocation_frac": 0.2,
+             "band": {"low": 0.0730, "high": 0.0732, "reference": 0.0731}},
+        ],
+        "allocation": {"add_reserve_frac": 0.2, "leg_fractions": {"leg1": 0.7},
+                       "reason": "planned ladder scale-in"},
+        "invalidation": {"boundary": 0.0740},
+        "payoff": {"targets": [{"band": {"reference": 0.0710}, "exit_frac": 1.0}]},
+    })
+    p, ap = _add_plan_scenario(tmp_path, monkeypatch, candidate=cand)
+    assert ap["kind"] == "planned_band"
+    assert ap["band_low"] == 0.0730 and ap["band_high"] == 0.0732 and ap["role"] == "add"
+    assert "2차 진입 구간" in ap["note"] and "예약 20%" in ap["note"] and "확인봉" in ap["note"]
+    assert ap["note"] in p["plan_brief"]
+
+
 def test_v3_account_exits_daily_summary(tmp_path, monkeypatch):
     db = tmp_path / "runtime.sqlite3"
     pid = "sc2:leg1:XRPUSDT:short"
@@ -746,6 +841,8 @@ def test_index_has_v3_account_panel(tmp_path):
     assert "/api/crypto/v3_account" in html          # frontend fetches the V3 account plane
     assert "V2 아카이브" in html and "V3 ▶" in html   # V2|V3 boundary marker label
     assert "cutover" in html
+    # 포지션 카드에 2차 진입 계획 섹션이 배선돼 있어야 한다(대표님 2026-07-21).
+    assert "2차 진입 계획" in html and "add_plan" in html
 
 
 # ─── 성장추세 패널 = V3 직독 (2026-07-21 재배선) ────────────────────────────────

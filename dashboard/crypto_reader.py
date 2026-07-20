@@ -1034,6 +1034,15 @@ def _read_v3_scenarios(db_path: Path, limit: int = 40) -> dict[str, Any]:
                 "trigger_timeframe": trig.get("timeframe"),
                 "on_fail": lg.get("on_fail"),
             })
+        # 2차 진입 계획(정직 3분류) — 포지션 카드와 동일 SSOT(_classify_add_plan). legs_view 는
+        # low/high/reference/role 키를 요구하므로 도면 leg 를 그 형태로 변환해 넘긴다.
+        add_plan = _classify_add_plan(
+            cand.get("allocation") if isinstance(cand.get("allocation"), dict) else {},
+            [{"leg_id": lg.get("leg_id"), "role": lg.get("role"),
+              "low": _band(lg).get("low"), "high": _band(lg).get("high"),
+              "reference": _band(lg).get("reference")}
+             for lg in plan_legs if isinstance(lg, dict)],
+        )
         targets = []
         for t in (payoff.get("targets") if isinstance(payoff.get("targets"), list) else []):
             if not isinstance(t, dict):
@@ -1071,6 +1080,7 @@ def _read_v3_scenarios(db_path: Path, limit: int = 40) -> dict[str, Any]:
             "entry_low": plan_leg_view[0]["entry_low"] if plan_leg_view else None,
             "entry_high": plan_leg_view[0]["entry_high"] if plan_leg_view else None,
             "entry_ref": plan_leg_view[0]["entry_ref"] if plan_leg_view else None,
+            "add_plan": add_plan,
             "stop_price": inval.get("boundary"),
             "invalidation_rule": inval.get("observation_rule"),
             "targets": targets,
@@ -1104,6 +1114,110 @@ def _g(v: Any) -> str:
         return "—"
 
 
+def _pct(frac: Any) -> str | None:
+    """소수 비율(0.1) → 사람이 읽는 퍼센트 문자열('10%'). 비수치 → None."""
+    try:
+        return f"{float(frac) * 100:g}%"
+    except (TypeError, ValueError):
+        return None
+
+
+def _classify_add_plan(
+    alloc: dict[str, Any], legs_view: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """2차 진입(ladder/ADD) 계획을 봇의 도면 그대로 **정직하게 3분류**한다(재판정 0).
+
+    대표님 2026-07-21 지적: enter2 를 조용히 "—" 로만 두면 "단일이라 없음" 과 "계획인데 미정"을
+    구분할 수 없다(§3-N⑤-전제 숨김≠해결). 세 분기 모두 봇이 candidate_json.allocation·legs 에
+    **실제로 담은 값만** 인용한다:
+
+    * ``planned_band``  — 도면에 2차 진입 leg(role ``leg2``/``add``)가 **구체 밴드와 함께** 존재.
+      LADDER(구간 도달+되돌림-유지-재개 확인봉, adds.py) 또는 05 분할진입(leg2)의 계획 구간.
+    * ``reserve_only``  — ``add_reserve_frac>0`` 이나 도면에 2차 leg 밴드가 없음. 자본만 예약되고
+      진입 구간은 도면에 없다 — 발화 시 관리 tick 에서 동적 산출(현재 라이브 L1_fvg 형태).
+    * ``single``        — ``add_reserve_frac==0`` 이고 2차 leg 도 없음 → 설계상 단일 진입.
+
+    ``reason`` 은 ``allocation.reason`` 원문 인용(왜 단일/예약인지 봇 자신의 근거).
+    """
+    alloc = alloc if isinstance(alloc, dict) else {}
+    reason = alloc.get("reason")
+    try:
+        rf = float(alloc["add_reserve_frac"]) if alloc.get("add_reserve_frac") is not None else None
+    except (TypeError, ValueError):
+        rf = None
+    # 첫 leg 를 넘어선 계획 진입 leg 중 **구체 밴드를 가진** 첫 leg = 2차 진입 좌표.
+    second: dict[str, Any] | None = None
+    for lg in legs_view[1:]:
+        if not isinstance(lg, dict):
+            continue
+        if lg.get("low") is not None or lg.get("high") is not None or lg.get("reference") is not None:
+            second = lg
+            break
+
+    base = {
+        "reserve_frac": rf,
+        "reserve_pct": _pct(rf),
+        "reason": reason,
+        "leg_id": None,
+        "role": None,
+        "band_low": None,
+        "band_high": None,
+        "band_ref": None,
+    }
+    if second is not None:
+        role = second.get("role")
+        # role 별 발화 계약(봇 계층 서술) — leg2=05 분할진입 사전 체결, add=08 사후 불타기 rung.
+        cond = (
+            "구간 도달 + 되돌림·유지·재개 확인봉"
+            if role == "add" else "진입 구간 도달 시 분할 체결"
+        )
+        note = (
+            f"2차 진입 구간 {_g(second.get('low'))}~{_g(second.get('high'))} "
+            f"(기준 {_g(second.get('reference'))})"
+        )
+        if rf:
+            note += f" · 예약 {_pct(rf)}"
+        note += f" · 조건: {cond}"
+        base.update({
+            "kind": "planned_band", "leg_id": second.get("leg_id"), "role": role,
+            "band_low": second.get("low"), "band_high": second.get("high"),
+            "band_ref": second.get("reference"), "note": note,
+        })
+        return base
+    if rf is not None and rf > 0:
+        base.update({
+            "kind": "reserve_only",
+            "note": (
+                f"2차 진입 예약 {_pct(rf)} · 계획 구간 미확정 — 도면에 2차(ADD) leg 없음. "
+                "발화 시 진입 구간은 관리 tick 에서 동적 산출"
+            ),
+        })
+        return base
+    base.update({
+        "kind": "single",
+        "note": (
+            "2차 진입 없음 — 단일 진입"
+            + (f" ({reason})" if reason else "")
+        ),
+    })
+    return base
+
+
+def _tp_plan_note(targets: list[dict[str, Any]]) -> str | None:
+    """도면 TP2 정직 표기 — 계획 청산 타깃이 하나뿐이면 그 사실과 청산 비율을 명시.
+
+    2차 진입과 같은 원리(§3-N): TP2 를 조용히 "—" 로 두지 않고 "단일 청산"인지 밝힌다.
+    타깃이 2개 이상이면 ``plan_brief`` 가 이미 좌표를 전부 인용하므로 별도 note 없음(None).
+    """
+    if not targets:
+        return "도면 TP 없음 — 04 payoff 타깃 미적재"
+    if len(targets) == 1:
+        frac = targets[0].get("exit_frac")
+        pct = _pct(frac)
+        return "도면 TP2 없음 — 단일 청산" + (f" {pct}" if pct else "")
+    return None
+
+
 def _design_plan_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
     """candidate_json(04 scenario 도면 원문) → 포지션 카드 '도면(설계 좌표)' 인용.
 
@@ -1131,6 +1245,7 @@ def _design_plan_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
         b = _band(lg)
         legs_view.append({
             "leg_id": lg.get("leg_id"),
+            "role": lg.get("role"),
             "allocation_frac": lg.get("allocation_frac"),
             "low": b.get("low"), "high": b.get("high"), "reference": b.get("reference"),
         })
@@ -1145,6 +1260,8 @@ def _design_plan_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
             "exit_frac": t.get("exit_frac"), "anchor_id": t.get("anchor_id"),
         })
     sl_rule = inval.get("observation_rule")
+    alloc = cand.get("allocation") if isinstance(cand.get("allocation"), dict) else {}
+    add_plan = _classify_add_plan(alloc, legs_view)
     return {
         "enter1": legs_view[0]["reference"] if legs_view else None,
         "enter1_low": legs_view[0]["low"] if legs_view else None,
@@ -1160,6 +1277,9 @@ def _design_plan_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
         # 도면 SL '소스' = 무효화 규칙(우선) → 없으면 전략/도면 식별자.
         "plan_source": sl_rule or cand.get("strategy_id") or cand.get("blueprint_id"),
         "targets": targets,
+        # 2차 진입 계획(정직 3분류) + 도면 TP2 정직 표기 — enter2 를 조용히 "—" 로 두지 않는다.
+        "add_plan": add_plan,
+        "tp_plan_note": _tp_plan_note(targets),
         "legs": legs_view,
         "market_overlays": (
             cand.get("market_overlays") if isinstance(cand.get("market_overlays"), list) else []
@@ -1181,11 +1301,9 @@ def _plan_brief_text(
     e1r, e1l, e1h = plan.get("enter1"), plan.get("enter1_low"), plan.get("enter1_high")
     if e1r is not None or e1l is not None or e1h is not None:
         lines.append(f"도면 진입 밴드: {_g(e1l)}~{_g(e1h)} (기준 {_g(e1r)})")
-    if plan.get("enter2") is not None:
-        lines.append(
-            f"도면 2차 진입: {_g(plan.get('enter2_low'))}~{_g(plan.get('enter2_high'))} "
-            f"(기준 {_g(plan.get('enter2'))})"
-        )
+    add_plan = plan.get("add_plan") if isinstance(plan.get("add_plan"), dict) else {}
+    if add_plan.get("note"):
+        lines.append(add_plan["note"])
     dsl = plan.get("sl")
     sl_line = f"도면 SL: {_g(dsl)}"
     if plan.get("sl_rule"):
@@ -1214,6 +1332,8 @@ def _plan_brief_text(
         if t.get("anchor_id"):
             seg += f" · 앵커 {t['anchor_id']}"
         lines.append(seg)
+    if plan.get("tp_plan_note"):
+        lines.append(plan["tp_plan_note"])
     if live_tp is not None:
         lines.append(f"live TP: {_g(live_tp)}")
     elif live_tp_note:
