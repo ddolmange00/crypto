@@ -70,6 +70,7 @@ from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.exit_review import SqliteExitReviewStore
+from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
@@ -140,6 +141,7 @@ class AssembledRuntime:
     flow_observation_store: SqliteFlowObservationStore
     observation_snapshot_store: SqliteObservationSnapshotStore
     exit_review_store: SqliteExitReviewStore
+    graduation_proposal_store: SqliteGraduationProposalStore
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -284,6 +286,13 @@ def build_runtime(
     # decision (arch test test_attribution_isolation forbids the decision plane importing it).
     exit_review_store = SqliteExitReviewStore(learning_db)
 
+    # Record-only graduation proof plane (auto-adjust slice 1). Lives on the SAME dedicated learning_db
+    # (its own table, isolated from the effect store's execution write lock). The proof runner reads the
+    # calibration store WITHOUT writing it (no transition applied) and persists predicted transitions
+    # here as PROPOSALS. Read by NOTHING on a decision/promotion path — an AST arch test forbids the
+    # decision plane (and the applying path) from importing it, so the live edge stays byte-identical.
+    graduation_proposal_store = SqliteGraduationProposalStore(learning_db)
+
     # 42i-h flow-observation plane: one store on a dedicated file; scan appends the point-in-time
     # history and the manage tick's reader consumes the rolling z/percentile/run from the SAME store
     # (one observation SSOT, no dual source). One config governs both the reader windows/min-n and the
@@ -426,6 +435,10 @@ def build_runtime(
         exit_review_store=exit_review_store,
         exit_review_decision_reader=decision_journal,
         exit_review_mark_reader=observation_snapshot_store,
+        # Record-only graduation proof lane: the read-only proof runner over the calibration store,
+        # persisting predicted transitions as durable proposals. Applies nothing (the store is written
+        # only, read by no decision/promotion path), so the tick is a fail-soft no-op when unwired.
+        graduation_proposal_store=graduation_proposal_store,
         # Kill-transition alerts (trip/clear) are observed at the kill tick — the notifier
         # dedups on the authority snapshot and skips worker_critical (that is the worker-death
         # alert). Inert when the notifier is unconfigured.
@@ -505,6 +518,7 @@ def build_runtime(
         flow_observation_store=flow_observation_store,
         observation_snapshot_store=observation_snapshot_store,
         exit_review_store=exit_review_store,
+        graduation_proposal_store=graduation_proposal_store,
     )
 
 

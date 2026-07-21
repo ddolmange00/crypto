@@ -80,6 +80,59 @@ class GraduationState(str, Enum):
     DEMOTED = "demoted"
 
 
+# Declared version of the record-only graduation PROOF (the walk-forward monotonicity definition
+# computed by ``evaluate_graduation_candidates``). The stored ``record_monotonicity_verification``
+# ``verified`` bool was always an EXTERNAL input with NO in-code producer; this is that producer,
+# but in a READ-ONLY, record-only form (it writes nothing to the calibration store — see
+# ``evaluate_graduation_candidates``). Bump only when the proof definition changes.
+_MONOTONICITY_PROOF_VERSION = "walk-forward-shrunk-floor-v1"
+
+
+@dataclass(frozen=True)
+class GraduationCandidate:
+    """Read-only, record-only graduation proposal for ONE cell at a point-in-time cut.
+
+    Produced by :meth:`SqliteCalibrationStore.evaluate_graduation_candidates` WITHOUT writing any
+    calibration state (no ``calibration_monotonicity`` row, no ``calibration_transitions`` row). It
+    predicts EXACTLY the transition the graduation state machine (``_record_transition_if_eligible``)
+    WOULD commit if this proof were later applied under 대표님 approval — but nothing here applies it.
+    A consumer (the dashboard approval queue) QUOTES these fields; it never re-derives them
+    (feedback_dashboard_mirror_of_bot).
+
+    ``proposed_state`` always differs from ``current_state`` (a non-actionable cell yields no
+    candidate). Every statistic is computed from the SAME ``_statistics`` / ``_data_digest`` math the
+    live ``lookup`` uses — one SSOT, no dual source.
+    """
+
+    strategy_id: str
+    regime: str
+    side: Side
+    style: str
+    as_of: datetime
+    current_state: str
+    proposed_state: str
+    eligible: bool
+    monotonicity_verified: bool
+    proof_cut_is_current: bool
+    n_eff: float
+    observation_count: int
+    raw_net_r: float
+    shrunk_net_r: float
+    shrunk_lcb: float
+    mean_cost_r: float
+    band: Optional[str]
+    data_digest: str
+    code_digest: str
+    config_digest: str
+    proof_version: str
+    gate_failures: tuple[str, ...]
+    evidence_digest: str
+
+    @property
+    def cell_key(self) -> CellKey:
+        return CellKey(self.strategy_id, self.regime, self.side, self.style)
+
+
 # Declared semantic version of the graduation math (shrinkage form, LCB,
 # n_eff estimator, band cuts). Bump ONLY when a change alters what a stored
 # monotonicity proof attests to — cosmetic edits must not brick the store
@@ -641,6 +694,230 @@ class SqliteCalibrationStore:
             ),
         )
 
+    # -- record-only graduation proof runner (writes NOTHING to this store) ---
+
+    def evaluate_graduation_candidates(
+        self, *, as_of: datetime
+    ) -> tuple[GraduationCandidate, ...]:
+        """Compute the graduation proof + statistical gates for every cell — READ-ONLY.
+
+        This is the missing PROOF RUNNER, in a record-only form. It NEVER writes the calibration
+        store: no ``calibration_monotonicity`` row, no ``calibration_transitions`` row. Writing a
+        monotonicity row would be UNSAFE here — the very next ``refresh_from_shadow_fills`` calls
+        ``_record_transition_if_eligible`` for every touched cell, which reads the latest monotonicity
+        proof and WOULD commit an ARMED transition, silently applying the promotion. So the proof is
+        computed purely in memory and returned; a downstream record-only sink (the proposals store)
+        persists it, and the live ``lookup`` stays byte-identical (still ungraduated → bootstrap edge).
+
+        Point-in-time: only observations with ``observed_at <= as_of`` are considered (the SAME cut
+        the live pipeline uses), so a proof can never read an outcome that had not closed by ``as_of``.
+
+        Returns one candidate per cell whose proposed graduation state DIFFERS from its current state
+        (an actionable proposal); cells with no state change yield nothing.
+        """
+        _aware(as_of, "as_of")
+        candidates: list[GraduationCandidate] = []
+        with self._connect() as connection:
+            for cell_key in self._distinct_cells(connection, as_of):
+                observations = self._observations(connection, cell_key, as_of)
+                latest = self._latest_transition(
+                    connection, cell_key, as_of, inclusive=True
+                )
+                candidate = self._evaluate_candidate(
+                    cell_key, observations, latest, as_of
+                )
+                if candidate is not None:
+                    candidates.append(candidate)
+        return tuple(candidates)
+
+    def _distinct_cells(
+        self, connection: sqlite3.Connection, as_of: datetime
+    ) -> tuple[CellKey, ...]:
+        rows = connection.execute(
+            """
+            SELECT DISTINCT strategy_id, regime, side, style
+            FROM calibration_observations
+            WHERE observed_at <= ?
+            ORDER BY strategy_id, regime, side, style
+            """,
+            (_timestamp(as_of),),
+        ).fetchall()
+        return tuple(
+            CellKey(row["strategy_id"], row["regime"], Side(row["side"]), row["style"])
+            for row in rows
+        )
+
+    def _evaluate_candidate(
+        self,
+        cell_key: CellKey,
+        observations: tuple[sqlite3.Row, ...],
+        latest: sqlite3.Row | None,
+        as_of: datetime,
+    ) -> Optional[GraduationCandidate]:
+        stats = self._statistics(observations)
+        data_digest = self._data_digest(observations)
+        monotonic = self._walk_forward_monotonic(observations)
+        cut = _timestamp(as_of)
+        # By construction ``as_of`` is >= every observation's ``observed_at`` (they were filtered
+        # ``<= as_of``), so the cut is current; kept as an explicit gate for parity with the machine.
+        proof_cut_is_current = not observations or (
+            max(row["observed_at"] for row in observations) <= cut
+        )
+        gate_failures: list[str] = []
+        if stats is None:
+            gate_failures.append("no_statistics")
+        else:
+            if stats.n_eff < self._config.minimum_n_eff:
+                gate_failures.append("n_eff_below_floor")
+            if stats.shrunk_net_r < self._config.band_c_min:
+                gate_failures.append("shrunk_net_r_below_band_c")
+            if stats.shrunk_lcb <= 0:
+                gate_failures.append("shrunk_lcb_not_positive")
+        if not monotonic:
+            gate_failures.append("monotonicity_unverified")
+        if not proof_cut_is_current:
+            gate_failures.append("proof_cut_stale")
+        eligible = not gate_failures
+
+        current_state = (
+            latest["state"] if latest is not None else GraduationState.BOOTSTRAP.value
+        )
+        proposed_state = self._proposed_transition(eligible, latest, as_of)
+        if proposed_state is None or proposed_state == current_state:
+            return None
+
+        n_eff = stats.n_eff if stats is not None else 0.0
+        raw_net_r = stats.raw_net_r if stats is not None else 0.0
+        shrunk_net_r = stats.shrunk_net_r if stats is not None else 0.0
+        shrunk_lcb = stats.shrunk_lcb if stats is not None else 0.0
+        mean_cost_r = stats.mean_cost_r if stats is not None else 0.0
+        band = self._band(shrunk_net_r) if stats is not None else None
+        evidence_digest = self._proof_evidence_digest(
+            cell_key=cell_key,
+            data_digest=data_digest,
+            monotonicity_verified=monotonic,
+            eligible=eligible,
+            proposed_state=proposed_state,
+        )
+        return GraduationCandidate(
+            strategy_id=cell_key.strategy_id,
+            regime=cell_key.regime,
+            side=cell_key.side,
+            style=cell_key.style,
+            as_of=as_of,
+            current_state=current_state,
+            proposed_state=proposed_state,
+            eligible=eligible,
+            monotonicity_verified=monotonic,
+            proof_cut_is_current=proof_cut_is_current,
+            n_eff=n_eff,
+            observation_count=len(observations),
+            raw_net_r=raw_net_r,
+            shrunk_net_r=shrunk_net_r,
+            shrunk_lcb=shrunk_lcb,
+            mean_cost_r=mean_cost_r,
+            band=band,
+            data_digest=data_digest,
+            code_digest=_CODE_DIGEST,
+            config_digest=self._config_digest,
+            proof_version=_MONOTONICITY_PROOF_VERSION,
+            gate_failures=tuple(gate_failures),
+            evidence_digest=evidence_digest,
+        )
+
+    def _proposed_transition(
+        self,
+        eligible: bool,
+        latest: sqlite3.Row | None,
+        as_of: datetime,
+    ) -> Optional[str]:
+        """The target state the graduation machine WOULD commit — mirrors ``_record_transition_if_eligible``.
+
+        Kept byte-for-byte parallel to the live machine so a proposal predicts exactly what applying
+        the proof later would do (an ARM when eligible, a DEMOTE when an armed cell loses eligibility),
+        with the same DEMOTED-rearm guard keyed on the proof's ``observed_at`` (= ``as_of`` here).
+        """
+        latest_state = latest["state"] if latest is not None else None
+        cut = _timestamp(as_of)
+        target: str | None = None
+        if eligible and (
+            latest is None
+            or latest_state != GraduationState.DEMOTED.value
+            or cut > latest["observed_at"]
+        ):
+            target = GraduationState.ARMED_TIERED.value
+        elif (
+            latest is not None
+            and latest_state == GraduationState.ARMED_TIERED.value
+            and not eligible
+        ):
+            target = GraduationState.DEMOTED.value
+        if target is None or (latest is not None and latest_state == target):
+            return None
+        return target
+
+    def _walk_forward_monotonic(
+        self, observations: tuple[sqlite3.Row, ...]
+    ) -> bool:
+        """Point-in-time walk-forward monotonicity proof (parameter-free — reuses the config dials).
+
+        The stored ``verified`` bool never had an in-code producer; this is a conservative, defensible
+        first definition. Walking the observations forward by their availability (``observed_at``), the
+        proof holds iff at EVERY point-in-time cut where the cell had already met the sample floor
+        (``n_eff >= minimum_n_eff``), the shrunk net-R stayed at/above the band-C floor with a positive
+        shrunk LCB — i.e. the edge, once it had enough samples, was SUSTAINED and never an edge that
+        appeared then vanished. Requires at least one qualifying cut (else the cell has no proven edge
+        history → unverified, fail-closed).
+
+        Every cut reuses ``_statistics`` (the SAME shrinkage/LCB math the live ``lookup`` uses), so the
+        proof cannot diverge from the production edge computation. Each prefix uses only observations up
+        to that cut, so no future outcome informs an earlier cut (no lookahead inside the walk-forward).
+        """
+        if not observations:
+            return False
+        cut_points = sorted({row["observed_at"] for row in observations})
+        qualified = False
+        for cut in cut_points:
+            prefix = tuple(row for row in observations if row["observed_at"] <= cut)
+            stats = self._statistics(prefix)
+            if stats is None or stats.n_eff < self._config.minimum_n_eff:
+                continue
+            qualified = True
+            if (
+                stats.shrunk_net_r < self._config.band_c_min
+                or stats.shrunk_lcb <= 0
+            ):
+                return False
+        return qualified
+
+    @staticmethod
+    def _proof_evidence_digest(
+        *,
+        cell_key: CellKey,
+        data_digest: str,
+        monotonicity_verified: bool,
+        eligible: bool,
+        proposed_state: str,
+    ) -> str:
+        payload = {
+            "cell": [
+                cell_key.strategy_id,
+                cell_key.regime,
+                cell_key.side.value,
+                cell_key.style,
+            ],
+            "code_digest": _CODE_DIGEST,
+            "data_digest": data_digest,
+            "eligible": eligible,
+            "monotonicity_verified": monotonicity_verified,
+            "proof_version": _MONOTONICITY_PROOF_VERSION,
+            "proposed_state": proposed_state,
+        }
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
     def _observations(
         self, connection: sqlite3.Connection, cell_key: CellKey, now: datetime
     ) -> tuple[sqlite3.Row, ...]:
@@ -823,6 +1100,7 @@ def resolve_edge_estimate(
 __all__ = [
     "CalibrationConfig",
     "CalibrationStore",
+    "GraduationCandidate",
     "GraduationState",
     "ShadowFillReader",
     "SqliteCalibrationStore",

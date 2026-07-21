@@ -40,6 +40,11 @@ FORBIDDEN_IMPORTS = (
     "trade.learn.attribution",
     "auto_trade.learn.exit_review",
     "trade.learn.exit_review",
+    # Record-only graduation proposals (auto-adjust slice 1): the proof runner's output plane. It is
+    # written only and read by NOTHING on a decision path; a decision-plane import would be the first
+    # step toward a proposal silently re-entering entry/sizing (a promotion applied without approval).
+    "auto_trade.learn.graduation_proposals",
+    "trade.learn.graduation_proposals",
 )
 
 # ── Intra-learn firewall: calibration ↔ attribution symbol allowlist ──────────────────────────────
@@ -126,6 +131,8 @@ def test_decision_plane_firewall_bites_on_injected_attribution_import():
         "from auto_trade.learn.attribution import attribute_position",
         "import auto_trade.learn.attribution",
         "from auto_trade.learn.exit_review import ExitReviewer",
+        "from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore",
+        "import auto_trade.learn.graduation_proposals",
     ):
         names = _iter_import_modules(ast.parse(src))
         assert any(name.startswith(FORBIDDEN_IMPORTS) for name in names), src

@@ -39,6 +39,8 @@ from auto_trade.app.types import (
     DEFAULT_EXIT_REVIEW_INTERVAL_SECONDS,
     DEFAULT_EXIT_REVIEW_TIMEOUT_SECONDS,
     DEFAULT_EXIT_TIMEOUT_SECONDS,
+    DEFAULT_GRADUATION_PROOF_INTERVAL_SECONDS,
+    DEFAULT_GRADUATION_PROOF_TIMEOUT_SECONDS,
     DEFAULT_MACRO_INTERVAL_SECONDS,
     DEFAULT_MACRO_TIMEOUT_SECONDS,
     DEFAULT_MANAGE_INTERVAL_SECONDS,
@@ -55,6 +57,7 @@ from auto_trade.app.types import (
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_EXIT_REVIEW_INTERVAL_KEY,
+    APP_GRADUATION_PROOF_INTERVAL_KEY,
     APP_CLOCK_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
@@ -126,6 +129,9 @@ class AppWorkerGroup:
             # NON-critical, like calibration: a record-only exit-review refresh failure must never
             # escalate to a kill trip (it has zero trading effect).
             "exit_review": False,
+            # NON-critical, like calibration: the record-only graduation proof lane applies nothing,
+            # so a proof refresh failure has zero trading effect and must never escalate.
+            "graduation_proof": False,
             "clock": False,
             # NON-critical: a macro-feed outage is graded DEAD + logged, never escalated to a
             # kill trip. A dead macro loop degrades to "no macro context" (record-only, so no
@@ -208,6 +214,18 @@ class AppWorkerGroup:
                 ),
                 DEFAULT_EXIT_REVIEW_TIMEOUT_SECONDS,
                 ticks.exit_review_tick,
+            ),
+            (
+                # NON-critical, like calibration/exit_review: the record-only graduation proof lane.
+                # The tick is a no-op when the proposals store is unwired, so this loop simply idles in
+                # a runtime that did not build the proposals plane.
+                "graduation_proof",
+                interval(
+                    APP_GRADUATION_PROOF_INTERVAL_KEY,
+                    DEFAULT_GRADUATION_PROOF_INTERVAL_SECONDS,
+                ),
+                DEFAULT_GRADUATION_PROOF_TIMEOUT_SECONDS,
+                ticks.graduation_proof_tick,
             ),
         )
         loop_specs = list(specs)

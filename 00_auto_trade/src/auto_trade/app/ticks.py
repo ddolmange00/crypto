@@ -149,6 +149,7 @@ class RuntimeTicks:
         exit_review_store=None,
         exit_review_decision_reader=None,
         exit_review_mark_reader=None,
+        graduation_proposal_store=None,
         notifier=None,
         clock: Optional[Callable[[], datetime]] = None,
         exchange_clock=None,
@@ -176,6 +177,11 @@ class RuntimeTicks:
         self._exit_review_store = exit_review_store
         self._exit_review_decision_reader = exit_review_decision_reader
         self._exit_review_mark_reader = exit_review_mark_reader
+        # Record-only graduation proof lane (auto-adjust slice 1). None in a runtime that did not wire
+        # it (byte-identical prior behaviour). The proof runner is READ-ONLY on the calibration store
+        # (it applies no transition); its output is written ONLY to this proposals store, which NOTHING
+        # on a decision path reads (lookahead / promotion firewall — the store never feeds a judgment).
+        self._graduation_proposal_store = graduation_proposal_store
         # ONE TIMELINE: the decision clock must sit on the same timeline as the
         # exchange-sourced ``coherent_watermark`` it is compared against
         # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
@@ -398,6 +404,22 @@ class RuntimeTicks:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._run_exit_review_sync, now)
 
+    async def graduation_proof_tick(self, tick: TickContext) -> None:
+        """Compute the record-only graduation proof for every cell and persist the proposals.
+
+        Record-only (auto-adjust slice 1). No-op when the proposals store is unwired. Runs off the loop
+        thread like calibration; the runner is READ-ONLY on the calibration store (no transition is
+        committed) and the recorder is fail-soft per candidate, so a proof fault surfaces as a
+        (non-escalating) failed tick, never a trading effect. Nothing here changes the entry/sizing edge
+        — ``lookup`` still returns the ungraduated bootstrap edge until a SEPARATE, approval-gated slice
+        applies a transition.
+        """
+        if self._graduation_proposal_store is None:
+            return
+        now = self._wall_now()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._run_graduation_proof_sync, now)
+
     # -- sync tick bodies (executor-bridged) ---------------------------------
 
     def _run_watch_sync(
@@ -440,6 +462,14 @@ class RuntimeTicks:
             mark_reader=self._exit_review_mark_reader,
             now=now,
         )
+
+    def _run_graduation_proof_sync(self, now: datetime) -> None:
+        # Record-only: the calibration store's proof runner is READ-ONLY (it writes NO
+        # calibration_monotonicity / calibration_transitions row — writing one would let the next
+        # calibration tick silently ARM the cell), so this can never change the live edge. Its
+        # candidates are persisted ONLY to the proposals plane (the dashboard approval-queue source).
+        candidates = self._calibration_store.evaluate_graduation_candidates(as_of=now)
+        self._graduation_proposal_store.record_candidates(candidates, now=now)
 
     def _run_kill_sync(self, now: datetime) -> None:
         try:

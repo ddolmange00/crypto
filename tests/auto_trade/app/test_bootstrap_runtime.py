@@ -292,7 +292,7 @@ def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path
     assert after_manual.kill_entries is True
 
 
-def test_run_forever_ticks_all_nine_loops_and_keeps_a_public_get_only_wire(
+def test_run_forever_ticks_all_ten_loops_and_keeps_a_public_get_only_wire(
     tmp_path, monkeypatch
 ) -> None:
     # The macro lane is only wired when a data-vendor key is configured; clear them so the
@@ -355,6 +355,11 @@ def test_run_forever_ticks_all_nine_loops_and_keeps_a_public_get_only_wire(
         # reviews closed markout-mature positions into durable exit-regret verdicts; with no closed
         # position in this fake-transport run it simply completes an empty batch each tick.
         "exit_review",
+        # "graduation_proof" = the record-only graduation proof loop (non-critical). It computes each
+        # cell's walk-forward monotonicity proof + gates and records predicted transitions as durable
+        # proposals; with no graduated cell in this fake-transport run it records an empty batch and
+        # applies nothing (the live edge stays ungraduated).
+        "graduation_proof",
         "clock",
     }
     for name, loop in health.items():

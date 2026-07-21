@@ -75,6 +75,9 @@ APP_CALIBRATION_INTERVAL_KEY = "app.calibration_interval_seconds"
 # M9-c exit-review lane cadence (post-hoc trade self-critique; record-only, non-critical). Same
 # dial pattern as calibration — default *value* lives consumer-side in ``app/types.py``.
 APP_EXIT_REVIEW_INTERVAL_KEY = "app.exit_review_interval_seconds"
+# Graduation proof lane cadence (record-only proof runner; non-critical). Same dial pattern as
+# calibration/exit-review — default *value* lives consumer-side in ``app/types.py``.
+APP_GRADUATION_PROOF_INTERVAL_KEY = "app.graduation_proof_interval_seconds"
 APP_CLOCK_INTERVAL_KEY = "app.clock_interval_seconds"
 APP_MACRO_INTERVAL_KEY = "app.macro_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
@@ -101,6 +104,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_KILL_INTERVAL_KEY,
         APP_CALIBRATION_INTERVAL_KEY,
         APP_EXIT_REVIEW_INTERVAL_KEY,
+        APP_GRADUATION_PROOF_INTERVAL_KEY,
         APP_CLOCK_INTERVAL_KEY,
         APP_MACRO_INTERVAL_KEY,
         EXECUTION_TAKER_FEE_KEY,
@@ -148,6 +152,8 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         APP_CALIBRATION_INTERVAL_KEY: (0.0, 3600.0),
         # Exit-review cadence (same positive-and-<=1h sanity bound). A slow record-only lane.
         APP_EXIT_REVIEW_INTERVAL_KEY: (0.0, 3600.0),
+        # Graduation proof cadence (same positive-and-<=1h sanity bound). A slow record-only lane.
+        APP_GRADUATION_PROOF_INTERVAL_KEY: (0.0, 3600.0),
         # Exchange clock-offset refresh cadence (same positive-and-<=1h sanity bound).
         APP_CLOCK_INTERVAL_KEY: (0.0, 3600.0),
         # O6 macro-collector cadence (same positive-and-<=1h sanity bound). Slow lane; a

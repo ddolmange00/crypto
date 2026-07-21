@@ -55,6 +55,13 @@ DEFAULT_CALIBRATION_TIMEOUT_SECONDS: float = 60.0
 # never escalate the kill authority (record-only, zero trading effect).
 DEFAULT_EXIT_REVIEW_INTERVAL_SECONDS: float = 300.0
 DEFAULT_EXIT_REVIEW_TIMEOUT_SECONDS: float = 60.0
+# Graduation proof lane (record-only): the read-only proof runner computes the walk-forward
+# monotonicity proof + statistical gates for every cell and records the predicted transition as a
+# durable PROPOSAL — it applies NOTHING (no calibration_transitions write), so it is a learning-loop
+# refresh like calibration/exit-review, not a hot path — 300s (5m) cadence. NON-critical: a proof
+# refresh failure must never escalate the kill authority (record-only, zero trading effect).
+DEFAULT_GRADUATION_PROOF_INTERVAL_SECONDS: float = 300.0
+DEFAULT_GRADUATION_PROOF_TIMEOUT_SECONDS: float = 60.0
 # Exchange clock-offset refresh. 60s keeps a genuine host-clock step (NTP correction,
 # VM resume) from sitting uncorrected for long, while costing 5 weight-1 GETs a minute
 # against a 2400/min budget. Well inside the offset TTL (900s), so the offset is
