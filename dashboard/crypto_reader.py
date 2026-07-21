@@ -1496,7 +1496,9 @@ _V3_EXIT_REVIEWS_TABLE = "exit_reviews"
 # markout 완전-지평(bar 수). 봇 SSOT = ``auto_trade.learn.attribution.DEFAULT_MARKOUT_HORIZON_BARS``
 # = 6 (SqliteExitReviewStore 는 override 없이 이 기본값으로 구성됨 — bootstrap.py:285 실확인). verdict 의
 # ``markout_horizon_bars`` 가 이 값 미만이면 wait-deadline 이 먼저 발화한 저표본(잠정) verdict 다.
-_MARKOUT_FULL_HORIZON_BARS = 6
+# 봇 DEFAULT_MARKOUT_HORIZON_BARS 와 같은 값(240 ≈ 30s 마크 x 2시간). 2026-07-22 이전엔 6 이었고,
+# 그래서 "확정(6-bar)" = 청산 후 약 3분 관측을 확정 판정으로 표시했다 — 대표님 지적의 핵심.
+_MARKOUT_FULL_HORIZON_BARS = 240
 
 # regret_kind(봇 RegretKind enum 소문자 값 — exit_review.py 실측) → 한글 의미 gloss(표시 번역일 뿐
 # 재판정 아님. verdict 자체는 봇 verdict_for() 가 이미 good/regret/unevaluable 로 확정한 것).
@@ -1525,9 +1527,23 @@ _VERDICT_CLASS = {
 }
 
 
+def _mins(seconds: Any) -> str:
+    """초 → 사람이 읽는 경과("3분" / "1.5시간"). 값이 없으면 물음표가 아니라 명시적 미상."""
+    if not _finite_num(seconds):
+        return "관측구간 미상"
+    total = float(seconds)
+    if total < 90:
+        return f"{total:.0f}초"
+    if total < 5400:
+        return f"{total / 60:.0f}분"
+    return f"{total / 3600:.1f}시간"
+
+
 def _exit_verdict_card(
     verdict: Any, regret_kind: Any, markout_final_r: Any,
     markout_horizon_bars: Any, markout_evaluable: Any, reason: Any, reviewed_at: Any,
+    markout_peak_r: Any = None, markout_peak_offset_seconds: Any = None,
+    markout_trough_r: Any = None, markout_span_seconds: Any = None,
 ) -> dict[str, Any]:
     """봇 exit_reviews 행 한 개 → 표시용 verdict 카드(봇 값 인용 + 표시 라벨만).
 
@@ -1549,6 +1565,23 @@ def _exit_verdict_card(
     else:
         conf = f"잠정({hb}-bar)"
     mfr = float(markout_final_r) if _finite_num(markout_final_r) else None
+    peak = float(markout_peak_r) if _finite_num(markout_peak_r) else None
+    trough = float(markout_trough_r) if _finite_num(markout_trough_r) else None
+    span = float(markout_span_seconds) if _finite_num(markout_span_seconds) else None
+    peak_at = (
+        float(markout_peak_offset_seconds)
+        if _finite_num(markout_peak_offset_seconds)
+        else None
+    )
+    # 대표님이 실제로 묻는 것: "몇 분 더 들고 있었으면 최대 얼마?" — 봇이 기록한 peak 와 그
+    # 도달 시각을 그대로 인용한다(재판정 0). 관측 구간 길이도 같이 적어 짧은 관측을 확정처럼
+    # 보이지 않게 한다.
+    if peak is not None and peak_at is not None:
+        held_more = f"청산 후 {_mins(span)} 내 최대 {peak:+.2f}R ({_mins(peak_at)} 뒤 도달)"
+    elif peak is not None:
+        held_more = f"청산 후 최대 {peak:+.2f}R"
+    else:
+        held_more = None
     return {
         "verdict": v,
         "verdict_label": _VERDICT_LABEL.get(v, v),
@@ -1556,6 +1589,11 @@ def _exit_verdict_card(
         "regret_kind": str(regret_kind or "unevaluable"),
         "regret_label": _REGRET_KIND_LABEL.get(str(regret_kind or ""), str(regret_kind or "—")),
         "markout_final_r": mfr,
+        "markout_peak_r": peak,
+        "markout_peak_offset_seconds": peak_at,
+        "markout_trough_r": trough,
+        "markout_span_seconds": span,
+        "held_longer_label": held_more,
         "markout_horizon_bars": hb,
         "markout_evaluable": evaluable,
         "markout_full": full,
@@ -1613,6 +1651,10 @@ def _read_exit_verdicts_by_position(
                     markout_evaluable=payload.get("markout_evaluable"),
                     reason=payload.get("reason"),
                     reviewed_at=r["reviewed_at"],
+                    markout_peak_r=payload.get("markout_peak_r"),
+                    markout_peak_offset_seconds=payload.get("markout_peak_offset_seconds"),
+                    markout_trough_r=payload.get("markout_trough_r"),
+                    markout_span_seconds=payload.get("markout_span_seconds"),
                 )
     except sqlite3.Error as exc:
         return out, False, str(exc)

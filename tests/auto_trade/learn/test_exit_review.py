@@ -151,6 +151,9 @@ def _store(tmp_path, **kwargs) -> SqliteExitReviewStore:
 def test_verdict_lookup_is_fixed_and_total():
     assert verdict_for(RegretKind.CAPTURED) == "good"
     assert verdict_for(RegretKind.CORRECT_INVALIDATION) == "good"
+    # 손절 정당성 미입증(노이즈)은 "good"이 아니다 — 증거 없는 칭찬은 학습을 오염시킨다.
+    assert verdict_for(RegretKind.INDECISIVE) == "inconclusive"
+    assert verdict_for(RegretKind.INDECISIVE) != "good"
     assert verdict_for(RegretKind.MISSED_RUNNER) == "regret"
     assert verdict_for(RegretKind.PREMATURE_STOP) == "regret"
     assert verdict_for(RegretKind.UNEVALUABLE) == "unevaluable"

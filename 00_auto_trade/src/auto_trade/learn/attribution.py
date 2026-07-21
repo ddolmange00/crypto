@@ -57,9 +57,20 @@ from auto_trade.strategy.models import Side
 # constant of the domain. The default is a conservative quarter-R; nothing downstream hardcodes it.
 DEFAULT_REGRET_THRESHOLD_R = 0.25
 
-# Default number of post-exit bars to trace for markout when the caller does not specify. Kept small
-# — markout is a short continuation read, not a full forward simulation.
-DEFAULT_MARKOUT_HORIZON_BARS = 6
+# Default number of post-exit OBSERVED MARKS to trace for markout when the caller does not specify.
+#
+# 2026-07-22 (대표님: "팔고나서 몇분 찔금 관찰하고 복기하는게 매매 복기냐"). These are marks, not
+# real candles — ``exit_review.marks_to_post_exit_candles`` wraps each observed mark as a degenerate
+# one-microsecond bar. At the observe cadence 6 marks is on the order of MINUTES, so a swing position
+# was being graded on a few minutes of tape while its own thesis played out over hours. That is not a
+# review, it is a coin flip with a label. The horizon is widened to cover a materially longer window,
+# and ``Markout.span_seconds`` now records what the window ACTUALLY covered so a short read can never
+# again masquerade as a settled verdict.
+#
+# This remains a count rather than a duration because the reviewer's maturity gate is written in
+# marks; the honest duration is reported alongside. A style-aware horizon (swing far longer than day)
+# is the next step and needs ``trade_style`` plumbed into the review lane — not available here yet.
+DEFAULT_MARKOUT_HORIZON_BARS = 240
 
 _EXIT_ACTIONS = (OrderAction.REDUCE, OrderAction.PROTECT)
 _ENTRY_ACTIONS = (OrderAction.ENTRY, OrderAction.ADD)
@@ -230,6 +241,23 @@ class Markout:
     horizon_bars: int
     series: Tuple[float, ...]
     final_r: Optional[float]
+    # -- THE PATH (2026-07-22) --------------------------------------------------
+    # 대표님: "팔고나서 몇분 찔금 관찰하고 복기하는게 매매 복기냐 ... 몇분 더 들고있었을때
+    # 최대수익 왜 더 안들고있었는지 왜 너무 일찍 팔았는지 그게 매매복기지."
+    # ``series`` (the whole post-exit path) was already computed and then THROWN AWAY — only
+    # ``final_r`` reached the verdict. So a position that ran +2R after the exit and came back
+    # was judged on the round trip and pronounced a good cut. The endpoint is the one number
+    # that cannot answer "얼마나 더 벌 수 있었나"; the PEAK is.
+    #   peak_r    — the best the position would have reached had it been held (최대 수익)
+    #   trough_r  — the worst it would have suffered (손절이 실제로 피해준 손실)
+    #   *_offset_seconds — WHEN, measured from the exit, so "몇 분 뒤"를 정직히 말할 수 있다
+    #   span_seconds     — how long the observation window ACTUALLY covered. Without this the
+    #                      verdict silently hides that a swing was judged on ~3 minutes of tape.
+    peak_r: Optional[float] = None
+    peak_offset_seconds: Optional[float] = None
+    trough_r: Optional[float] = None
+    trough_offset_seconds: Optional[float] = None
+    span_seconds: Optional[float] = None
 
 
 def compute_markout(
@@ -277,12 +305,19 @@ def compute_markout(
     series = tuple(
         sign * (candle.close - exit_price) / per_unit_risk_price for candle in used
     )
+    peak_index = max(range(len(series)), key=series.__getitem__)
+    trough_index = min(range(len(series)), key=series.__getitem__)
     return Markout(
         evaluable=True,
         reason="ok",
         horizon_bars=len(series),
         series=series,
         final_r=series[-1],
+        peak_r=series[peak_index],
+        peak_offset_seconds=(used[peak_index].open_time - closed_at).total_seconds(),
+        trough_r=series[trough_index],
+        trough_offset_seconds=(used[trough_index].open_time - closed_at).total_seconds(),
+        span_seconds=(used[-1].open_time - closed_at).total_seconds(),
     )
 
 
@@ -359,15 +394,28 @@ def classify_exit_regret(
                           regret_threshold_r, f"markout unavailable: {markout.reason}")
 
     m = markout.final_r
+    # JUDGE THE PATH, NOT THE ENDPOINT (2026-07-22). ``peak`` is what the position would have been
+    # worth at its best after the exit — the only number that answers "더 들고 있었으면 얼마?".
+    # ``trough`` is the loss the cut actually avoided. Falling back to ``m`` keeps older Markout
+    # values (peak/trough unset) working unchanged.
+    peak = markout.peak_r if markout.peak_r is not None else m
+    trough = markout.trough_r if markout.trough_r is not None else m
+
     if realized_net_r > 0:
-        kind = RegretKind.MISSED_RUNNER if m > regret_threshold_r else RegretKind.CAPTURED
-    elif m > regret_threshold_r:
+        # A booked winner: did a runner follow? Measured at the PEAK — a runner that spiked and
+        # retraced still means we left the runner on the table.
+        kind = RegretKind.MISSED_RUNNER if peak > regret_threshold_r else RegretKind.CAPTURED
+    elif peak > regret_threshold_r:
+        # A booked LOSS that would have recovered by ``tau`` at any point = sold too early.
+        # This is the case the endpoint rule silently absolved when price came back down.
         kind = RegretKind.PREMATURE_STOP
-    elif m < -regret_threshold_r:
+    elif trough < -regret_threshold_r:
+        # It never recovered AND it kept dropping — the cut is demonstrably right.
         kind = RegretKind.CORRECT_INVALIDATION
     else:
+        # Neither meaningful recovery nor meaningful further loss: the cut is simply unproven.
         kind = RegretKind.INDECISIVE
-    return ExitRegret(kind, realized_net_r, m, regret_threshold_r, "classified from net-R x markout")
+    return ExitRegret(kind, realized_net_r, m, regret_threshold_r, "classified from net-R x markout path")
 
 
 # --------------------------------------------------------------------------- position attribution

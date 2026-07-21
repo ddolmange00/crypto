@@ -80,11 +80,18 @@ _EXIT_ACTIONS = (OrderAction.REDUCE, OrderAction.PROTECT)
 # Wait-deadline backstop (seconds): a closed position is reviewed as soon as a FULL markout horizon of
 # post-exit marks accrues; if the symbol is observed too sparsely for that (or observation stalled),
 # it is reviewed anyway once this long has passed since the close, taking whatever marks exist (honest
-# short/absent markout). 30 min comfortably exceeds a full 6-bar horizon at the ~30s scan cadence
-# (~3 min), so a normally-observed position is reviewed on horizon accrual long before this fires; it
-# only bounds the pathological sparse/stale case so a position is not re-scanned forever. A measurement
-# dial, not a trading threshold.
-DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS = 1800.0
+# short/absent markout).
+#
+# 2026-07-22 — 30분 → 2시간 (대표님: "스윙이면 몇분 더 들고있었을때 최대수익 ... 팔고나서 몇분
+# 찔금 관찰하고 복기하는게 매매 복기냐"). At the ~30s mark cadence the OLD pairing (6-mark horizon,
+# 30 min deadline) matured on horizon accrual after roughly THREE MINUTES, so every verdict — including
+# those on positions the bot itself labelled 스윙 — was decided on a few minutes of tape. A swing thesis
+# resolves over hours; three minutes cannot distinguish "the cut was right" from "it had not moved yet".
+# Paired with ``DEFAULT_MARKOUT_HORIZON_BARS`` = 240 (~2h at the same cadence) so the two dials agree on
+# the SAME intended window and neither silently truncates the other. This is a deliberate judgment about
+# how long a thesis needs to play out, not a measured constant — it is a forward-tuning target, and the
+# cost is that a verdict now appears ~2h after the close instead of ~3 min.
+DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS = 7200.0
 
 # The degenerate post-exit candle's span. A mark is an instantaneous price point, but the pure markout
 # core takes ``CandleBar`` (which requires ``close_time > open_time``); one microsecond is the minimal
@@ -188,6 +195,15 @@ class ExitReviewRecord:
     terminal_situation: Optional[str]
     terminal_action: Optional[str]
     terminal_reason: Optional[str]
+    # The post-exit PATH (2026-07-22) — what the 복기 카드 needs to answer 대표님's actual questions:
+    # "몇 분 더 들고 있었으면 최대 얼마?" (peak + when) and "손절이 실제로 얼마를 피해줬나?" (trough).
+    # ``span_seconds`` states how long the window really covered, so a short read can never again be
+    # presented as a settled judgment. Defaulted so an older persisted payload still loads.
+    markout_peak_r: Optional[float] = None
+    markout_peak_offset_seconds: Optional[float] = None
+    markout_trough_r: Optional[float] = None
+    markout_trough_offset_seconds: Optional[float] = None
+    markout_span_seconds: Optional[float] = None
 
 
 class ExitReviewConflict(RuntimeError):
@@ -243,6 +259,11 @@ def _payload_json(record: ExitReviewRecord) -> str:
         "cost_r": record.cost_r,
         "markout_evaluable": record.markout_evaluable,
         "markout_final_r": record.markout_final_r,
+        "markout_peak_r": record.markout_peak_r,
+        "markout_peak_offset_seconds": record.markout_peak_offset_seconds,
+        "markout_trough_r": record.markout_trough_r,
+        "markout_trough_offset_seconds": record.markout_trough_offset_seconds,
+        "markout_span_seconds": record.markout_span_seconds,
         "markout_horizon_bars": record.markout_horizon_bars,
         "regret_kind": record.regret_kind,
         "regret_threshold_r": record.regret_threshold_r,
@@ -513,6 +534,11 @@ class SqliteExitReviewStore:
             cost_r=attribution.economics.cost_r,
             markout_evaluable=markout.evaluable,
             markout_final_r=markout.final_r,
+            markout_peak_r=markout.peak_r,
+            markout_peak_offset_seconds=markout.peak_offset_seconds,
+            markout_trough_r=markout.trough_r,
+            markout_trough_offset_seconds=markout.trough_offset_seconds,
+            markout_span_seconds=markout.span_seconds,
             markout_horizon_bars=markout.horizon_bars,
             regret_kind=regret.kind.value,
             regret_threshold_r=regret.regret_threshold_r,
@@ -550,6 +576,11 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         cost_r=payload["cost_r"],
         markout_evaluable=bool(payload["markout_evaluable"]),
         markout_final_r=payload["markout_final_r"],
+        markout_peak_r=payload.get("markout_peak_r"),
+        markout_peak_offset_seconds=payload.get("markout_peak_offset_seconds"),
+        markout_trough_r=payload.get("markout_trough_r"),
+        markout_trough_offset_seconds=payload.get("markout_trough_offset_seconds"),
+        markout_span_seconds=payload.get("markout_span_seconds"),
         markout_horizon_bars=int(payload["markout_horizon_bars"]),
         regret_kind=payload["regret_kind"],
         regret_threshold_r=float(payload["regret_threshold_r"]),

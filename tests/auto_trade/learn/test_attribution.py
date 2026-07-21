@@ -289,6 +289,20 @@ def _markout_with(final_r: float):
     )
 
 
+def _markout_path(r_values):
+    """청산 후 R 경로 하나를 markout 으로 — 끝점이 아니라 **경로**를 검사하기 위한 헬퍼."""
+    return compute_markout(
+        exit_price=100.0,
+        position_side=Side.LONG,
+        per_unit_risk_price=1.0,
+        closed_at=NOW,
+        post_exit_candles=tuple(
+            _candle(10 * (index + 1), 100.0 + value) for index, value in enumerate(r_values)
+        ),
+        horizon_bars=len(r_values),
+    )
+
+
 def test_exit_regret_four_bucket_arithmetic():
     tau = DEFAULT_REGRET_THRESHOLD_R
     # winner + large favorable continuation -> missed runner
@@ -307,6 +321,84 @@ def test_exit_regret_four_bucket_arithmetic():
     assert classify_exit_regret(
         realized_net_r=-0.5, markout=_markout_with(-1.0)
     ).kind is RegretKind.CORRECT_INVALIDATION
+
+
+def test_a_noise_sized_post_exit_drift_is_not_a_good_exit():
+    """실사고 잠금 (2026-07-22) — 청산 후 −0.03R 움직인 손실 청산이 "잘한 매매"로 나갔다.
+
+    대표님: "손절후 0.03R 이동했다고 잘한매매? 뭔 개병신같은 매매복기냐."
+    CORRECT_INVALIDATION 이 **else 분기**였던 탓에, 청산 후 반등이 tau 만 못 넘으면 무엇이든
+    "옳은 손절"이 됐다 — 노이즈 크기 관측으로 "손절이 나를 구했다"는 인과를 단정한 것.
+    이제 손절 정당성은 **양의 증거**(tau 만큼의 실제 추가 손실)를 요구한다.
+    """
+    tau = DEFAULT_REGRET_THRESHOLD_R
+    incident = classify_exit_regret(realized_net_r=-0.05, markout=_markout_path([-0.03]))
+    assert incident.kind is RegretKind.INDECISIVE
+    assert incident.kind is not RegretKind.CORRECT_INVALIDATION
+
+    assert classify_exit_regret(
+        realized_net_r=-0.05, markout=_markout_path([-(tau + 0.01)])
+    ).kind is RegretKind.CORRECT_INVALIDATION
+    for drift in (-tau, -0.001, 0.0, 0.1, tau):
+        assert classify_exit_regret(
+            realized_net_r=-0.05, markout=_markout_path([drift])
+        ).kind is RegretKind.INDECISIVE
+
+
+def test_a_round_trip_after_the_exit_is_not_a_good_cut():
+    """THE PATH LOCK — 대표님: "팔고나서 몇분 찔금 관찰하고 복기하는게 매매 복기냐 ...
+    몇분 더 들고있었을때 최대수익 왜 너무 일찍 팔았는지 그게 매매복기지."
+
+    청산 후 크게 갔다가 되돌아오면 끝점(final_r)만 보고 "안 튀었네 → 옳은 손절"이 됐다.
+    실제로는 그만큼 벌 수 있었던 것을 일찍 판 것이다. 이제 **경로의 peak** 로 판정한다.
+    """
+    round_trip = _markout_path([0.4, 1.5, 0.8, -0.02])
+    assert round_trip.final_r == pytest.approx(-0.02)
+    assert round_trip.peak_r == pytest.approx(1.5)
+
+    verdict = classify_exit_regret(realized_net_r=-0.5, markout=round_trip)
+    assert verdict.kind is RegretKind.PREMATURE_STOP  # 너무 일찍 팔았다
+    assert verdict.kind is not RegretKind.CORRECT_INVALIDATION
+
+
+def test_a_winner_that_spiked_then_retraced_is_still_a_missed_runner():
+    """이익 청산도 같은 논리 — 스파이크 후 되돌림이면 러너를 놓친 것이지 잘 잡은 게 아니다."""
+    assert classify_exit_regret(
+        realized_net_r=1.0, markout=_markout_path([0.1, 2.0, 0.05])
+    ).kind is RegretKind.MISSED_RUNNER
+
+
+def test_the_cut_is_validated_only_by_a_real_further_drop():
+    """손절 정당성은 trough(실제로 더 빠진 양)로만 인정된다."""
+    assert classify_exit_regret(
+        realized_net_r=-0.5, markout=_markout_path([-0.3, -0.9, -1.4])
+    ).kind is RegretKind.CORRECT_INVALIDATION
+    assert classify_exit_regret(
+        realized_net_r=-0.5, markout=_markout_path([-0.02, 0.01, -0.03])
+    ).kind is RegretKind.INDECISIVE
+
+
+def test_a_booked_winner_needs_no_post_exit_proof():
+    """비대칭은 의도 — 실현 이익은 사후 가격흐름의 증명이 필요 없다(이미 벌었다).
+
+    손실만 "잘랐더니 더 빠졌다"는 증거를 요구한다. 따라서 CAPTURED 는 else 분기로 남는다.
+    """
+    tau = DEFAULT_REGRET_THRESHOLD_R
+    for drift in (-1.0, -0.03, 0.0, tau):
+        assert classify_exit_regret(
+            realized_net_r=1.0, markout=_markout_path([drift])
+        ).kind is RegretKind.CAPTURED
+
+
+def test_markout_records_when_the_peak_happened_and_how_long_it_watched():
+    """복기 카드가 "몇 분 뒤 최대 얼마"를 말하려면 시각과 관측 구간이 있어야 한다."""
+    path = _markout_path([0.2, 1.1, 0.4])
+    assert path.peak_r == pytest.approx(1.1)
+    assert path.trough_r == pytest.approx(0.2)
+    assert path.peak_offset_seconds is not None and path.peak_offset_seconds > 0
+    assert path.span_seconds is not None and path.span_seconds > 0
+    # peak 는 마지막 관측보다 앞에서 찍혔다 — "몇 분 뒤"가 실제로 구분된다.
+    assert path.peak_offset_seconds < path.span_seconds
 
 
 def test_exit_regret_unevaluable_when_net_r_or_markout_absent():
