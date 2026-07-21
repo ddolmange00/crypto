@@ -2011,11 +2011,11 @@ def test_index_market_brief_no_dead_v2_frustration_text(tmp_path):
     assert "V3 macro 관측 직독" in html               # 실데이터 소스 명시
 
 
-# ─── 매매 복기(청산 사후분석) — 봇 값 인용 + 산술만, exit-regret 은 "봇 미계산" 정직 표기 ──
+# ─── 매매 복기(청산 사후분석) — 봇 값 인용 + 산술만, exit-regret verdict 는 exit_reviews 직독 ──
 # 재료 = 관리 판정 저널(learning.sqlite3 manage_decisions: 종결 situation·MFE·억눌린 대안) +
-# effect store(runtime.sqlite3 shadow_account_fills: 실현 net-R·청산가) + 도면(scenarios). 대시보드
-# 는 봇이 기록·계산한 값만 인용한다(봇 사고의 거울) — exit-regret 자동분류는 봇 런타임 미배선이라
-# 대신 판정하지 않고 "봇 미계산" 으로 표기한다.
+# effect store(runtime.sqlite3 shadow_account_fills: 실현 net-R·청산가) + 도면(scenarios) + 봇
+# exit-regret verdict(learning.sqlite3 exit_reviews: good/regret/보류·markout, M9-c 라이브 배선).
+# 대시보드는 봇이 기록·계산한 값만 인용한다(봇 사고의 거울) — verdict 미성숙 청산은 "판정 대기".
 
 _REVIEW_CAND = json.dumps({
     "strategy_id": "S", "blueprint_id": "BP",
@@ -2084,11 +2084,14 @@ def test_v3_account_exit_review_quotes_bot_values(tmp_path, monkeypatch):
     assert rv["reached_tp"] is True
     assert rv["design_sl"] == 95.0
     assert any(t.get("price") == 105.0 for t in rv["design_targets"])
-    # exit-regret 자동판정은 봇 미계산(대시보드가 대신 판정 안 함)
-    assert "봇 미계산" in rv["regret_status"]
-    # review_meta 도 정직 표기
+    # exit_reviews 행이 없으면(verdict 미성숙) verdict None + "판정 대기" 정직 표기
+    assert rv["verdict"] is None
+    assert "판정 대기" in rv["regret_status"]
+    # review_meta 도 정직 표기(exit_reviews 테이블 미생성 → verdicts_available False)
     assert a["review_meta"]["reviews_available"] is True
-    assert "봇 미계산" in a["review_meta"]["regret_status"]
+    assert a["review_meta"]["verdicts_available"] is False
+    assert a["review_meta"]["verdict_count"] == 0
+    assert "판정 대기" in a["review_meta"]["regret_status"]
 
 
 def test_v3_account_exit_review_missing_journal_honest(tmp_path, monkeypatch):
@@ -2103,9 +2106,11 @@ def test_v3_account_exit_review_missing_journal_honest(tmp_path, monkeypatch):
     rv = ex[0]["review"]
     assert rv["available"] is False
     assert rv["reason"] and "learning.sqlite3" in rv["reason"]
-    # exit-regret 은 여전히 봇 미계산으로 정직 표기
-    assert "봇 미계산" in rv["regret_status"]
+    # verdict 도 미성숙(파일 자체 부재) → None + "판정 대기" 정직 표기
+    assert rv["verdict"] is None
+    assert "판정 대기" in rv["regret_status"]
     assert a["review_meta"]["reviews_available"] is False
+    assert a["review_meta"]["verdicts_available"] is False
 
 
 def test_v3_account_exit_review_add_suppresses_capture(tmp_path, monkeypatch):
@@ -2152,4 +2157,169 @@ def test_index_has_review_column(tmp_path):
     html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
     assert "function reviewCell" in html
     assert 'label:"복기"' in html
-    assert "봇 미계산" in html or "reviewCell" in html
+    # 봇 exit-regret verdict 렌더 배선 + markout 신뢰도 태그
+    assert "봇 exit-regret 판정" in html
+    assert "rv-conf" in html
+    assert "verdictBadge" in html
+
+
+# ─── 봇 exit-regret verdict 소비(exit_reviews 직독 · 봇 판정 인용, 재판정 0) ──────────────
+# M9-c 봇 배선: 청산마다 verdict(good/regret/unevaluable)를 learning.sqlite3 exit_reviews 에 durable
+# 영속. 대시보드는 그 verdict + markout_final_r 를 그대로 인용하고, 저표본(horizon<6)은 잠정으로
+# 정직 구분한다(완전 6-bar 와 동일 취급 금지). 아래 테스트는 스키마-정확한 exit_reviews(실컬럼)로
+# 못 박는다 — good/regret/unevaluable, 저표본 신뢰도, verdict 없음 fail-soft, read-only.
+
+def _make_exit_reviews(path, rows):
+    """learning.sqlite3-shaped ``exit_reviews`` 테이블(실컬럼) 생성 + 행 삽입(auto_trade import 없음).
+
+    스키마 = ``auto_trade.learn.exit_review.SqliteExitReviewStore._initialize`` 실측: 컬럼
+    verdict/regret_kind/realized_net_r/markout_final_r + payload_json(그 안에 markout_horizon_bars·
+    markout_evaluable·reason). reviewed_at 은 전용 컬럼(payload 에 없음 — conflict 키 제외).
+    """
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS exit_reviews (position_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, "
+        "closed_at TEXT NOT NULL, reviewed_at TEXT NOT NULL, verdict TEXT NOT NULL, "
+        "regret_kind TEXT NOT NULL, realized_net_r REAL, markout_final_r REAL, payload_json TEXT NOT NULL)"
+    )
+    for r in rows:
+        payload = {
+            "markout_horizon_bars": r.get("markout_horizon_bars", 6),
+            "markout_evaluable": r.get("markout_evaluable", True),
+            "reason": r.get("reason", "classified from net-R x markout"),
+        }
+        conn.execute(
+            "INSERT INTO exit_reviews (position_id, symbol, closed_at, reviewed_at, verdict, "
+            "regret_kind, realized_net_r, markout_final_r, payload_json) VALUES (?,?,?,?,?,?,?,?,?)",
+            (r["position_id"], r.get("symbol", "BTCUSDT"),
+             r.get("closed_at", "2026-07-20T03:00:00+00:00"),
+             r.get("reviewed_at", "2026-07-20T03:30:00+00:00"),
+             r["verdict"], r["regret_kind"], r.get("realized_net_r"),
+             r.get("markout_final_r"), json.dumps(payload)),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_exit_verdict_good_full_horizon_quoted(tmp_path, monkeypatch):
+    """good verdict(6-bar 확정) → 봇 판정·markout 그대로 인용 + '잘한 매매' 라벨 + markout_full."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_v3_journal(jrnl, [
+        _v3_record("d1", pid, "2026-07-20T03:00:00+00:00", "TP1_REACHED", "REDUCE",
+                   route="RISK_REDUCING", reason="tp", max_favorable_r=2.5),
+    ])
+    _make_exit_reviews(jrnl, [
+        {"position_id": pid, "verdict": "good", "regret_kind": "captured",
+         "realized_net_r": 0.5, "markout_final_r": 0.10, "markout_horizon_bars": 6},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    rv = [e for e in a["exits"] if not e.get("is_dust")][0]["review"]
+    vd = rv["verdict"]
+    assert vd is not None
+    assert vd["verdict"] == "good" and vd["verdict_label"] == "잘한 매매"
+    assert vd["verdict_class"] == "good"
+    assert vd["regret_kind"] == "captured" and "거의 다 먹음" in vd["regret_label"]
+    assert vd["markout_final_r"] == 0.10 and vd["markout_horizon_bars"] == 6
+    assert vd["markout_full"] is True and vd["confidence_label"] == "확정(6-bar)"
+    assert a["review_meta"]["verdicts_available"] is True
+    assert a["review_meta"]["verdict_count"] == 1
+
+
+def test_exit_verdict_regret_missed_runner_markout(tmp_path, monkeypatch):
+    """regret(MISSED_RUNNER) → '아쉬운 부분'(warn) + 청산 후 얼마나 더 갔나(markout_final_r) 인용."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        {"position_id": pid, "verdict": "regret", "regret_kind": "missed_runner",
+         "realized_net_r": 0.5, "markout_final_r": 1.85, "markout_horizon_bars": 6},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    rv = [e for e in a["exits"] if not e.get("is_dust")][0]["review"]
+    vd = rv["verdict"]
+    assert vd["verdict"] == "regret" and vd["verdict_label"] == "아쉬운 부분"
+    assert vd["verdict_class"] == "warn"
+    assert "더 갈 수 있었음" in vd["regret_label"]
+    assert vd["markout_final_r"] == 1.85 and vd["markout_full"] is True
+    # verdict 만 있고 관리결정 저널이 없어도 카드는 살아있다(verdict 숨기지 않음 §3-N).
+    assert rv["available"] is False and rv["verdict"] is not None
+
+
+def test_exit_verdict_unevaluable_labeled(tmp_path, monkeypatch):
+    """unevaluable(markout/net-R 부족) → '판정 보류'(muted) + confidence 'markout 부족'."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        {"position_id": pid, "verdict": "unevaluable", "regret_kind": "unevaluable",
+         "realized_net_r": None, "markout_final_r": None,
+         "markout_horizon_bars": 0, "markout_evaluable": False},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    vd = [e for e in a["exits"] if not e.get("is_dust")][0]["review"]["verdict"]
+    assert vd["verdict"] == "unevaluable" and vd["verdict_label"] == "판정 보류"
+    assert vd["verdict_class"] == "muted"
+    assert vd["markout_evaluable"] is False and vd["markout_full"] is False
+    assert vd["confidence_label"] == "markout 부족"
+    assert vd["markout_final_r"] is None
+
+
+def test_exit_verdict_low_sample_is_tentative(tmp_path, monkeypatch):
+    """저표본(horizon 3<6, wait-deadline 조기발화) → 잠정 표기(완전 6-bar 와 구분 · quant S2)."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        {"position_id": pid, "verdict": "good", "regret_kind": "correct_invalidation",
+         "realized_net_r": -0.4, "markout_final_r": -0.9, "markout_horizon_bars": 3},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    vd = [e for e in a["exits"] if not e.get("is_dust")][0]["review"]["verdict"]
+    assert vd["markout_horizon_bars"] == 3
+    assert vd["markout_full"] is False               # 6-bar 와 동일 취급 안 함
+    assert vd["confidence_label"] == "잠정(3-bar)"
+
+
+def test_exit_verdict_absent_pending_fail_soft(tmp_path, monkeypatch):
+    """exit_reviews 행 없음(다른 pid 만 존재) → 해당 청산 verdict None + '판정 대기'(조용한 폴백 아님)."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        {"position_id": "other:leg1:ETHUSDT:long", "verdict": "good", "regret_kind": "captured",
+         "markout_final_r": 0.1},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    rv = [e for e in a["exits"] if not e.get("is_dust")][0]["review"]
+    assert rv["verdict"] is None                     # 이 pid 는 verdict 미성숙
+    assert "판정 대기" in rv["regret_status"]
+    # 테이블 자체는 읽혔으므로 verdicts_available True(다른 pid 는 성숙) — 정직
+    assert a["review_meta"]["verdicts_available"] is True
+
+
+def test_exit_verdict_reader_read_only_no_write(tmp_path, monkeypatch):
+    """exit_reviews 직독은 mode=ro — DB byte-identical + WAL sidecar 미생성(라이브 오염 0)."""
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        {"position_id": pid, "verdict": "good", "regret_kind": "captured", "markout_final_r": 0.1},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    before = jrnl.read_bytes()
+    CryptoReader(tmp_path / "x.json").v3_account()
+    assert jrnl.read_bytes() == before
+    assert not (tmp_path / "learning.sqlite3-wal").exists()

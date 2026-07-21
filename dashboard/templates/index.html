@@ -514,6 +514,12 @@
     }
     .rv-sec{ margin:2px 0; word-break:break-word }
     .rv-sec > b{ margin-right:4px }
+    /* exit-regret verdict — markout 지평 신뢰도 태그(확정 6-bar vs 저표본 잠정) */
+    .rv-verdict{ margin-top:3px }
+    .rv-conf{ display:inline-block; font-size:9.5px; padding:0 5px; border-radius:5px;
+      margin-left:3px; white-space:nowrap; vertical-align:middle }
+    .rv-conf.full{ color:#0f8a5f; background:rgba(89,195,106,.10); border:1px solid #bfe2cd }
+    .rv-conf.low{ color:#9a6410; background:rgba(226,182,77,.10); border:1px solid #ecd7ac }
     .manage-grid{
       display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:6px;
       max-height:200px; overflow:auto;
@@ -3174,12 +3180,15 @@
     }
     // ── 매매 복기(청산 사후분석) — 봇 기록 인용 + 산술만(재판정 0 · 봇 사고의 거울) ──
     // 재료 = 봇이 durable 하게 남긴 값: 관리 판정 저널(종결 situation·reason·route·MFE·억눌린 대안)
-    // + effect store(실현 net-R·청산가·도면 TP/SL). exit-regret 자동판정은 봇 런타임 미배선이라
-    // "봇 미계산" 으로 정직 표기(대시보드가 대신 판정 = 훈수 금지).
+    // + effect store(실현 net-R·청산가·도면 TP/SL) + exit-regret verdict(exit_reviews: good/regret/
+    // 보류·markout, M9-c 라이브 배선). verdict 는 봇이 계산한 판정 그대로 인용하고(대시보드 재판정 0),
+    // markout 미성숙 청산은 "판정 대기" 로 정직 표기(훈수 금지 · 조용한 폴백 금지).
     const _rTxt = (v) => (v === null || v === undefined) ? "—" : `${num(v,2)}R`;
     function reviewCell(rv) {
       if (!rv) return `<span class="muted">—</span>`;
-      if (!rv.available) {
+      // 봇 verdict(exit_reviews) 가 있으면 관리결정 재료가 없어도 카드를 렌더한다 — verdict 를 숨기지
+      // 않는다(§3-N 배선: 생산자가 있으면 소비자가 반드시 표시). 둘 다 없을 때만 "재료 없음".
+      if (!rv.available && !rv.verdict) {
         return `<span class="muted" title="${esc(rv.reason||"")}">복기 재료 없음</span>`;
       }
       // 손익 방향: 포지션 실현 net-R 우선, 없으면 이 체결의 net_r.
@@ -3211,8 +3220,24 @@
         : `<span class="muted">도면 TP 없음</span>`;
       const chan = rv.exit_channel === "protective_leg"
         ? `<span class="muted">보호주문(STOP/TP) 체결 — 관리결정은 맥락(원인 아님)</span>` : "";
-      // 요약 한 줄 = 종결 판정 + 캡처 + 손익방향(펼치기 전 gist)
+      // ── 봇 exit-regret verdict(exit_reviews 직독 · 봇 판정 그대로 인용, 재판정 0) ──
+      // 저표본(잠정 N-bar) 은 완전 6-bar 와 구분해 신뢰도를 정직 표기(quant S2).
+      const vd = rv.verdict;
+      const verdictBadge = (compact) => {
+        if (!vd) return "";
+        const vc = vd.verdict_class || "muted";
+        const lbl = esc(vd.verdict_label || "");
+        const bdg = (vc === "muted")
+          ? `<span class="muted">${lbl}</span>`
+          : `<span class="perm ${vc}">${lbl}</span>`;
+        const confCls = vd.markout_full ? "full" : "low";
+        const confTip = vd.markout_full ? "완전 6-bar markout(확정)" : "저표본 markout — 신뢰도 낮음(잠정)";
+        const conf = `<span class="rv-conf ${confCls}" title="${esc(confTip)}">${esc(vd.confidence_label||"")}</span>`;
+        return compact ? `${bdg}${conf}` : `${bdg} ${conf}`;
+      };
+      // 요약 한 줄 = (봇 verdict 배지) + 종결 판정 + 캡처 + 손익방향(펼치기 전 gist)
       const gist = [
+        verdictBadge(true),
         esc(rv.terminal_situation || "관리판정 —"),
         (rr!=null ? `<span class="${cls(rr)}">${num(rr,2)}R</span>` : ""),
         (rv.capture_ratio!=null ? `캡처 ${Math.round(rv.capture_ratio*100)}%` : ""),
@@ -3235,7 +3260,18 @@
            :rv.reached_tp===false?` · <span class="muted">TP 미도달</span>`:"")
         + `</div>`;
       body += `<div class="rv-sec"><b>억눌린 대안</b> ${supHtml}</div>`;
-      body += `<div class="rv-sec muted" style="font-size:10px">자동 회한판정: ${esc(rv.regret_status||"")}</div>`;
+      // ── 봇 exit-regret 판정(있으면 봇 값 우선 표기, 없으면 성숙 대기 정직 표기) ──
+      if (vd) {
+        const mk = (vd.markout_final_r != null)
+          ? `청산 후 <b class="${cls(vd.markout_final_r)}">${num(vd.markout_final_r,2)}R</b> 이동`
+          : `<span class="muted">markout 없음</span>`;
+        body += `<div class="rv-sec rv-verdict"><b>봇 exit-regret 판정</b> ${verdictBadge(false)}`
+          + ` · ${esc(vd.regret_label||"")} · ${mk}`
+          + (vd.markout_full ? "" : ` <span class="muted">(저표본 — 잠정)</span>`)
+          + `</div>`;
+      } else {
+        body += `<div class="rv-sec muted" style="font-size:10px">봇 exit-regret 판정: ${esc(rv.regret_status||"")}</div>`;
+      }
       return `<details class="plan-fold rv-fold"><summary>${gist}</summary>`
         + `<div class="rv-body">${body}</div></details>`;
     }

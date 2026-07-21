@@ -1480,16 +1480,132 @@ def _attach_position_plans(conn: sqlite3.Connection, opens: list[dict[str, Any]]
 # 청산가). 이 두 소스를 position_id 로 조인해 복기 카드를 만든다.
 #
 # ⚠️ 봇 사고의 거울(feedback_dashboard_mirror_of_bot): 봇이 실제 기록·계산한 값만 인용하고, 대시보드
-# 가 임의 재판정하지 않는다. 특히 exit-regret 자동분류(CAPTURED/MISSED_RUNNER/PREMATURE_STOP)는
-# 봇 attribution 모듈(``auto_trade.learn.attribution``)에 존재하나 **런타임에 실행·영속되지 않는다**
-# (offline replay 전용 · ``attribute_position``/``classify_exit_regret`` 호출부 0 — 2026-07-20 실측).
-# 그 분류는 청산후 markout(사후 캔들)이 필요한데 봇이 라이브에서 계산하지 않으므로, 대시보드가 대신
-# 판정하면 훈수가 된다 → "봇 미계산"으로 정직 표기한다(봇 계층 영속화는 lead 판단 사안).
-_REGRET_NOT_COMPUTED = (
-    "봇 미계산 — exit-regret 자동판정(CAPTURED/MISSED_RUNNER/PREMATURE_STOP)은 09 attribution "
-    "(auto_trade.learn.attribution, offline replay 전용)이 런타임 미배선. 청산후 markout(가격흐름) "
-    "미측정이라 대시보드가 대신 판정하지 않는다."
+# 가 임의 재판정하지 않는다. exit-regret 자동분류(CAPTURED/CORRECT_INVALIDATION/MISSED_RUNNER/
+# PREMATURE_STOP)는 이제 봇 런타임이 라이브 배선돼 있다(M9-c ``auto_trade.learn.exit_review.
+# SqliteExitReviewStore.review_matured_positions`` → ``exit_reviews`` 테이블에 durable verdict 영속,
+# 2026-07-21 점화). 대시보드는 그 verdict 를 read-only 로 **그대로 인용**한다 — good/regret/unevaluable
+# 의 판정도, markout_final_r 도 봇이 계산한 값이다(재판정 0). 아직 markout 이 성숙하지 않은 청산은
+# 봇이 verdict 를 안 남긴 상태이므로 "판정 대기(성숙 중)"으로 정직 표기한다(조용한 폴백 금지).
+_REGRET_PENDING = (
+    "판정 대기 — 청산 후 markout(사후 가격흐름)이 성숙하는 대로 봇이 exit_reviews 에 verdict 를 "
+    "남긴다(정상). 봇이 아직 안 남긴 청산은 대시보드가 대신 판정하지 않는다."
 )
+
+# 봇 exit_reviews 테이블(``learn/exit_review.py`` — 스키마 실측) 직독 상수.
+_V3_EXIT_REVIEWS_TABLE = "exit_reviews"
+# markout 완전-지평(bar 수). 봇 SSOT = ``auto_trade.learn.attribution.DEFAULT_MARKOUT_HORIZON_BARS``
+# = 6 (SqliteExitReviewStore 는 override 없이 이 기본값으로 구성됨 — bootstrap.py:285 실확인). verdict 의
+# ``markout_horizon_bars`` 가 이 값 미만이면 wait-deadline 이 먼저 발화한 저표본(잠정) verdict 다.
+_MARKOUT_FULL_HORIZON_BARS = 6
+
+# regret_kind(봇 RegretKind enum 소문자 값 — exit_review.py 실측) → 한글 의미 gloss(표시 번역일 뿐
+# 재판정 아님. verdict 자체는 봇 verdict_for() 가 이미 good/regret/unevaluable 로 확정한 것).
+_REGRET_KIND_LABEL = {
+    "captured": "거의 다 먹음 — 청산 후 추가 여지 작음",
+    "correct_invalidation": "옳은 손절 — 청산 후 계속 불리",
+    "missed_runner": "더 갈 수 있었음 — 청산 후 유리하게 더 진행",
+    "premature_stop": "너무 이른 손절 — 청산 후 되돌아옴",
+    "unevaluable": "판정 불가 — markout/net-R 부족",
+}
+# verdict(봇 verdict_for() 값) → 한글 라벨 + 배지 클래스(good=녹/regret=주의/보류=muted).
+_VERDICT_LABEL = {"good": "잘한 매매", "regret": "아쉬운 부분", "unevaluable": "판정 보류"}
+_VERDICT_CLASS = {"good": "good", "regret": "warn", "unevaluable": "muted"}
+
+
+def _exit_verdict_card(
+    verdict: Any, regret_kind: Any, markout_final_r: Any,
+    markout_horizon_bars: Any, markout_evaluable: Any, reason: Any, reviewed_at: Any,
+) -> dict[str, Any]:
+    """봇 exit_reviews 행 한 개 → 표시용 verdict 카드(봇 값 인용 + 표시 라벨만).
+
+    verdict/regret_kind/markout_final_r/markout_horizon_bars 는 봇이 durable 하게 남긴 값 그대로,
+    _label/_class/confidence_label 은 표시 번역(재판정 0). 저표본(horizon<6, wait-deadline 조기발화)은
+    ``markout_full=False`` + "잠정(N-bar)" 으로 정직 구분 — 완전 6-bar 와 동일 취급하지 않는다(quant S2).
+    """
+    v = str(verdict or "unevaluable")
+    try:
+        hb = int(markout_horizon_bars)
+    except (TypeError, ValueError):
+        hb = 0
+    evaluable = bool(markout_evaluable)
+    full = evaluable and hb >= _MARKOUT_FULL_HORIZON_BARS
+    if not evaluable or hb <= 0:
+        conf = "markout 부족"
+    elif full:
+        conf = f"확정({hb}-bar)"
+    else:
+        conf = f"잠정({hb}-bar)"
+    mfr = float(markout_final_r) if _finite_num(markout_final_r) else None
+    return {
+        "verdict": v,
+        "verdict_label": _VERDICT_LABEL.get(v, v),
+        "verdict_class": _VERDICT_CLASS.get(v, "muted"),
+        "regret_kind": str(regret_kind or "unevaluable"),
+        "regret_label": _REGRET_KIND_LABEL.get(str(regret_kind or ""), str(regret_kind or "—")),
+        "markout_final_r": mfr,
+        "markout_horizon_bars": hb,
+        "markout_evaluable": evaluable,
+        "markout_full": full,
+        "confidence_label": conf,
+        "reason": str(reason) if reason is not None else None,
+        "reviewed_at": reviewed_at,
+    }
+
+
+def _read_exit_verdicts_by_position(
+    learning_db_path: Path, position_ids: set[str],
+) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
+    """position_id → 봇 exit-regret verdict 카드(learning.sqlite3 ``exit_reviews`` 직독, ro·fail-soft).
+
+    ``_read_position_reviews`` 와 동일 계약: ``mode=ro`` · auto_trade import 없음 · 원문 인용. 스키마
+    (exit_review.py 실측) = 컬럼 verdict/regret_kind/realized_net_r/markout_final_r + payload_json(그 안에
+    markout_horizon_bars·markout_evaluable·reason). 파일 부재 → ``({}, False, 사유)``, exit_reviews 테이블
+    부재(구 DB·미점화) → ``({}, False, 사유)``(정상 상태 · raise 안 함). 반환 dict 는 verdict 가 있는
+    포지션만(없는 청산은 상위에서 "판정 대기"로 정직 표기).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    if not position_ids:
+        return out, True, None
+    if not Path(learning_db_path).exists():
+        return out, False, "learning.sqlite3 미생성 — exit-regret verdict 대기"
+    uri = f"{Path(learning_db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        return out, False, str(exc)
+    try:
+        conn.row_factory = sqlite3.Row
+        pids = sorted(position_ids)
+        for i in range(0, len(pids), 400):  # SQLite 변수 상한 여유(999)
+            chunk = pids[i:i + 400]
+            ph = ",".join("?" * len(chunk))
+            for r in conn.execute(
+                f"SELECT position_id, verdict, regret_kind, markout_final_r, reviewed_at, "
+                f"payload_json FROM {_V3_EXIT_REVIEWS_TABLE} WHERE position_id IN ({ph})",  # noqa: S608 - 자리표시자만
+                chunk,
+            ):
+                try:
+                    payload = json.loads(r["payload_json"])
+                except (json.JSONDecodeError, TypeError):
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                # markout_horizon_bars·markout_evaluable·reason 는 payload_json 안에만, reviewed_at 은
+                # 전용 컬럼에만 있다(exit_review._payload_json 이 reviewed_at 을 conflict 키에서 제외).
+                out[r["position_id"]] = _exit_verdict_card(
+                    verdict=r["verdict"],
+                    regret_kind=r["regret_kind"],
+                    markout_final_r=r["markout_final_r"],
+                    markout_horizon_bars=payload.get("markout_horizon_bars"),
+                    markout_evaluable=payload.get("markout_evaluable"),
+                    reason=payload.get("reason"),
+                    reviewed_at=r["reviewed_at"],
+                )
+    except sqlite3.Error as exc:
+        return out, False, str(exc)
+    finally:
+        conn.close()
+    return out, True, None
 
 
 def _review_core_from_records(recs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1892,9 +2008,15 @@ def _read_v3_account(
         conn.close()
 
     # ── 복기 조립 — 관리결정 저널(learning.sqlite3) 직독 후 청산 fill 에 복기 카드 병합 ──
-    # 봇이 실제 기록한 값만 인용(재판정 0). exit-regret 자동판정은 봇 런타임 미배선이라 "봇 미계산".
+    # 봇이 실제 기록한 값만 인용(재판정 0). exit-regret verdict 는 이제 봇이 exit_reviews 에 durable
+    # 하게 남기므로(M9-c 라이브 배선) 그 값을 그대로 인용한다. 두 소스는 별 테이블이라 독립 fail-soft:
+    # manage_decisions(종결 판정·MFE) 는 있고 verdict 는 아직 성숙 전일 수 있다(그 반대도).
+    _learning_db = _v3_learning_db_path()
     reviews_by_pid, reviews_ok, reviews_reason = _read_position_reviews(
-        _v3_learning_db_path(), exit_pids,
+        _learning_db, exit_pids,
+    )
+    verdicts_by_pid, verdicts_ok, verdicts_reason = _read_exit_verdicts_by_position(
+        _learning_db, exit_pids,
     )
     for e in exits:
         pid = str(e.get("position_id") or "")
@@ -1943,7 +2065,9 @@ def _read_v3_account(
             "design_targets": targets,
             "design_sl": dz.get("sl"),
             "reached_tp": _reached_tp(e.get("direction"), e.get("exit_price"), targets),
-            "regret_status": _REGRET_NOT_COMPUTED,
+            # 봇 exit-regret verdict(exit_reviews 직독). 없으면 None → 템플릿이 "판정 대기(성숙 중)".
+            "verdict": verdicts_by_pid.get(pid),
+            "regret_status": _REGRET_PENDING,
         }
 
     daily_map: dict[str, list[float]] = {}  # date -> [net_pnl_sum, count]
@@ -2097,10 +2221,14 @@ def _read_v3_account(
         "review_meta": {
             "reviews_available": reviews_ok,
             "reviews_reason": reviews_reason,
-            "regret_status": _REGRET_NOT_COMPUTED,
+            "verdicts_available": verdicts_ok,
+            "verdicts_reason": verdicts_reason,
+            "verdict_count": len(verdicts_by_pid),
+            "regret_status": _REGRET_PENDING,
             "source": (
-                "learning.sqlite3 manage_decisions(종결 판정·MFE·억눌린 대안) + "
-                "runtime.sqlite3 shadow_account_fills(실현 net-R·청산가) 직독 조인 — 봇 값 인용·산술만"
+                "learning.sqlite3 manage_decisions(종결 판정·MFE·억눌린 대안) + exit_reviews"
+                "(봇 exit-regret verdict good/regret/보류·markout) + runtime.sqlite3 "
+                "shadow_account_fills(실현 net-R·청산가) 직독 조인 — 봇 값 인용·산술만(재판정 0)"
             ),
         },
     }
