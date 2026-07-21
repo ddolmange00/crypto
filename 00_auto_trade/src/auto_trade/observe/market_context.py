@@ -19,9 +19,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.observe.macro_calendar import EventContext
+from auto_trade.observe.level_regime import LevelRegime
 from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity
 from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 
@@ -85,10 +87,18 @@ class MarketContext:
     # credential, or whenever the news lane failed — consumers MUST treat None as "no hazard
     # evidence" and change nothing, never as a reason to shrink. See ``observe/news_severity``.
     news: Optional[NewsAssessment] = None
+    # Index LEVEL regimes, each scored against that series' OWN history (observe/level_regime).
+    # Empty until the history reaches ``min_samples`` — an absent entry means "no reading", never
+    # "neutral by measurement", and every consumer must treat it as no-op.
+    level_regimes: Mapping[str, LevelRegime] = MappingProxyType({})
 
     @property
     def any_dead_feed(self) -> bool:
         return self.us_market.any_dead
+
+    def level_regime(self, symbol: str) -> Optional[LevelRegime]:
+        """The percentile regime for one index symbol, or ``None`` when there is no reading."""
+        return self.level_regimes.get(symbol.strip().upper())
 
     @property
     def news_severity(self) -> NewsSeverity:
@@ -99,6 +109,7 @@ class MarketContext:
 __all__ = [
     "MacroField",
     "MarketContext",
+    "LevelRegime",
     "NewsAssessment",
     "NewsSeverity",
     "UsMarketContext",

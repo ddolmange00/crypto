@@ -133,6 +133,46 @@ _NEWS_SIZE_MULTIPLIERS = {
 # 매크로 컨텍스트 신선도 상한 — manage 레인의 macro 소비자와 동일(600s).
 _EVENT_CONTEXT_MAX_AGE_SECONDS = 600.0
 
+# 변동성 레벨 축 (2026-07-22) — 세 번째 hazard 축. 이벤트(예정된 위험)·뉴스(돌발 위험)에 이어
+# "지금 변동성이 자기 이력 대비 어디쯤인가"를 사이징에 반영한다. VIXY 변동률이 이미 risk_score 에
+# 들어가지만 그것은 '오늘 얼마나 움직였나'이고, 이 축은 '레짐 자체가 얼마나 험한가'라 다른 정보다.
+#
+# 임계가 없다: 분위수를 연속 배수로 매핑한다. 중앙값 이하는 전혀 건드리지 않고, 상위로 갈수록만
+# 축소한다(축소 전용 — 사이즈를 키우면 뒤집힌 사이징에서 스톱이 좁아져 2026-07-21 휩쏘 실패모드로
+# 회귀하므로, POST_VOL x1.3 을 비활성으로 둔 것과 같은 이유다).
+#     분위수 0.5(중앙값) -> x1.00   변화 없음
+#     분위수 0.75        -> x0.75
+#     분위수 1.0(역대최고) -> x0.50   뉴스 CRITICAL 과 같은 최대 축소
+# 최대 축소폭을 뉴스 CRITICAL(0.5)과 맞춘 것은 새 상수를 만들지 않기 위해서다 — 자기 이력 최고치의
+# 변동성은 CRITICAL 급 위험으로 취급한다는 뜻이고, 두 축의 최악 케이스가 같은 크기를 갖는다.
+_VOLATILITY_REGIME_SYMBOL = "^VIX"
+_VOLATILITY_MAX_REDUCTION = 0.5
+
+
+def _volatility_regime_multiplier(context) -> float:
+    """Size multiplier from the volatility LEVEL's own-history percentile (1.0 = no effect).
+
+    Returns 1.0 whenever there is NO READING — no store, too little history (the percentile is
+    inert until ~a month of observations), a dead feed, or a context that predates this axis. An
+    absent reading is never treated as a measured neutral, and the axis simply does not participate.
+
+    Only ``^VIX`` drives this. The 10-year yield is collected and ranked too, but the SIGN of a high
+    yield for crypto is genuinely contested (growth repricing vs risk-off), and this codebase's rule
+    is that a contested direction stays out of the order path until measured — so it is recorded and
+    displayed, not sized on.
+    """
+    regime = None
+    getter = getattr(context, "level_regime", None)
+    if callable(getter):
+        regime = getter(_VOLATILITY_REGIME_SYMBOL)
+    if regime is None:
+        return 1.0
+    percentile = getattr(regime, "percentile", None)
+    if not isinstance(percentile, (int, float)) or not math.isfinite(percentile):
+        return 1.0
+    above_median = max(0.0, float(percentile) - 0.5)
+    return 1.0 - above_median * 2.0 * _VOLATILITY_MAX_REDUCTION
+
 
 class DepthBookSource(Protocol):
     """Public unauthenticated top-of-book + depth reads (BinancePublicRestSource)."""
@@ -623,6 +663,7 @@ class EntryExecutionPipeline:
             # must never be able to switch the other off. Absent field = NONE = no news effect.
             severity = getattr(context, "news_severity", NewsSeverity.NONE)
             multiplier *= _NEWS_SIZE_MULTIPLIERS.get(severity, 1.0)
+            multiplier *= _volatility_regime_multiplier(context)
             if multiplier >= 1.0:
                 return self._limits
             scaled = self._limits.target_notional_fraction * multiplier

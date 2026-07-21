@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import pytest
 from datetime import datetime, timedelta, timezone
 
 from auto_trade.app.entry_execution import (
@@ -199,3 +200,84 @@ def test_a_news_side_fault_cannot_disable_the_event_axis() -> None:
     assert scaled.target_notional_fraction == (
         RiskLimits().target_notional_fraction * _EVENT_RELEASE_SIZE_MULTIPLIER
     )
+
+
+# ── 변동성 레벨 축 (2026-07-22) ────────────────────────────────────────────────
+
+from auto_trade.app.entry_execution import (  # noqa: E402
+    _VOLATILITY_MAX_REDUCTION,
+    _volatility_regime_multiplier,
+)
+from auto_trade.observe.level_regime import LevelRegime  # noqa: E402
+
+
+class _VolCtx(_NewsCtx):
+    """이벤트 · 뉴스 · 변동성 레벨 세 축을 함께 세팅."""
+
+    def __init__(self, window, severity, percentile) -> None:
+        super().__init__(window, severity)
+        self._regimes = (
+            {}
+            if percentile is None
+            else {
+                "^VIX": LevelRegime(
+                    symbol="^VIX", level=30.0, percentile=percentile,
+                    score=percentile * 2 - 1, sample_count=40,
+                )
+            }
+        )
+
+    def level_regime(self, symbol):
+        return self._regimes.get(symbol)
+
+
+def test_no_reading_means_the_axis_does_not_participate() -> None:
+    """이력이 부족하면(분위수 None) 사이징은 이전과 완전히 동일 — 측정된 중립이 아니라 무반응."""
+    assert _volatility_regime_multiplier(_VolCtx(EventWindow.NONE, NewsSeverity.NONE, None)) == 1.0
+    # level_regime 자체가 없는 구 컨텍스트도 안전하다.
+    assert _volatility_regime_multiplier(_Ctx(EventWindow.NONE)) == 1.0
+
+
+@pytest.mark.parametrize(
+    "percentile,expected",
+    [
+        (0.0, 1.0),    # 역대 최저 변동성 — 키우지 않는다(축소 전용)
+        (0.5, 1.0),    # 중앙값 — 무변화
+        (0.75, 0.75),
+        (1.0, 1.0 - _VOLATILITY_MAX_REDUCTION),  # 역대 최고 = 뉴스 CRITICAL 과 같은 최대 축소
+    ],
+)
+def test_the_percentile_maps_continuously_with_no_threshold(percentile, expected) -> None:
+    """임계가 없다 — 분위수가 연속적으로 배수를 만든다(cut-point 도입 시 이 테스트가 깨진다)."""
+    ctx = _VolCtx(EventWindow.NONE, NewsSeverity.NONE, percentile)
+    assert _volatility_regime_multiplier(ctx) == pytest.approx(expected)
+
+
+def test_low_volatility_never_increases_size() -> None:
+    """축소 전용 잠금: 사이즈를 키우면 뒤집힌 사이징에서 스톱이 좁아져 휩쏘 실패모드로 회귀한다."""
+    for percentile in (0.0, 0.1, 0.3, 0.49):
+        ctx = _VolCtx(EventWindow.NONE, NewsSeverity.NONE, percentile)
+        assert _volatility_regime_multiplier(ctx) == 1.0
+
+
+def test_all_three_hazard_axes_compound() -> None:
+    """이벤트·뉴스·변동성은 독립 축이라 함께 발생하면 곱해진다(전부 축소 방향)."""
+    scaled = _pipeline(
+        _Holder(_VolCtx(EventWindow.RELEASE, NewsSeverity.CRITICAL, 1.0))
+    )._event_scaled_limits(NOW)
+
+    expected = (
+        RiskLimits().target_notional_fraction
+        * _EVENT_RELEASE_SIZE_MULTIPLIER
+        * _NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
+        * (1.0 - _VOLATILITY_MAX_REDUCTION)
+    )
+    assert scaled.target_notional_fraction == pytest.approx(expected)
+
+
+def test_a_malformed_percentile_is_ignored() -> None:
+    class _Bad(_VolCtx):
+        def level_regime(self, symbol):
+            return LevelRegime("^VIX", 30.0, float("nan"), 0.0, 40)
+
+    assert _volatility_regime_multiplier(_Bad(EventWindow.NONE, NewsSeverity.NONE, 1.0)) == 1.0

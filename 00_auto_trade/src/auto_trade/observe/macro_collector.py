@@ -29,12 +29,14 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import replace
-from datetime import datetime, timezone
+from types import MappingProxyType
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence
 
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
 from auto_trade.infra.news_observations import SqliteNewsObservationStore
+from auto_trade.observe.level_regime import classify_level_regime
 from auto_trade.observe.macro_calendar import EventContext, resolve_event_context
 from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
 from auto_trade.observe.news_severity import classify_news
@@ -73,6 +75,11 @@ DEFAULT_INDEX_SYMBOLS = ("^VIX", "^TNX")
 # 90 min = the 1h structural close gap + the same 30 min settle allowance equities already get.
 # ``MacroFreshnessPolicy`` itself flagged this as a Stage-2 per-symbol dial; this is that dial.
 _INDEX_CLOSED_TOLERANCE_SECONDS = 90 * 60.0
+
+# How far back the level-percentile window reaches. 90 days keeps the distribution long enough to
+# rank a level meaningfully while still tracking the PREVAILING regime rather than ancient history
+# (a 2020-vintage VIX distribution would call today's every reading "calm").
+_LEVEL_HISTORY_DAYS = 90
 # FRED daily macro series (design §1.1 correct-host probe: DGS10, VIXCLS return HTTP 200).
 DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
 
@@ -180,6 +187,7 @@ class MacroContextCollector:
 
         events = self._event_resolver(now)
         us_market = UsMarketContext(resolved_at=now, session_state=state, fields=fields)
+        level_regimes = self._level_regimes(fields, now)
 
         # The news lane now feeds a JUDGMENT (severity -> entry sizing), so it must be polled and
         # classified BEFORE the context is assembled rather than appended after it. Its fail-soft
@@ -188,7 +196,11 @@ class MacroContextCollector:
         # outage therefore leaves sizing exactly as it was — an absent feed is not a hazard.
         news = self._news_assessment(now)
         context = MarketContext(
-            resolved_at=now, us_market=us_market, events=events, news=news
+            resolved_at=now,
+            us_market=us_market,
+            events=events,
+            news=news,
+            level_regimes=level_regimes,
         )
 
         self._journal(context)
@@ -233,6 +245,34 @@ class MacroContextCollector:
             change_pct=quote.change_pct,
             prev_close=quote.prev_close,
         )
+
+    def _level_regimes(self, fields, now: datetime):
+        """Percentile-rank each index LEVEL against its own stored history.
+
+        Reads the SAME durable journal this collector writes, so the ranking distribution is exactly
+        what the bot has actually observed — no external reference series, nothing to drift out of
+        sync. Returns an empty mapping when there is no store, no index field, or not enough history:
+        an ABSENT entry means "no reading", which every consumer must treat as no-op rather than as a
+        measured neutral. Fail-soft — a read fault degrades to no reading, never to a fabricated one.
+        """
+        if self._store is None:
+            return MappingProxyType({})
+        since = now - timedelta(days=_LEVEL_HISTORY_DAYS)
+        regimes = {}
+        for name, field in fields.items():
+            if field.kind != "index" or field.value is None or not field.is_healthy:
+                continue
+            try:
+                rows = self._store.history("index", name, since, now)
+            except Exception:  # noqa: BLE001 - a journal read must never sink the cycle
+                logger.exception("level history read failed for %s", name)
+                continue
+            regime = classify_level_regime(
+                name, field.value, [row.value for row in rows]
+            )
+            if regime is not None:
+                regimes[name] = regime
+        return MappingProxyType(regimes)
 
     def _index_field(
         self, symbol: str, now: datetime, state: UsSessionState
