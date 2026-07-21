@@ -504,6 +504,16 @@
     details.plan-fold > summary::-webkit-details-marker{ display:none }
     details.plan-fold > summary::before{ content:"▸ "; color:var(--mute2) }
     details.plan-fold[open] > summary::before{ content:"▾ " }
+    /* 매매 복기 카드(청산 내역 셀) — 봇 값 인용 사후분석 */
+    details.rv-fold{ margin-top:0 }
+    details.rv-fold > summary{ font-size:11px; white-space:normal; max-width:260px }
+    .rv-body{
+      margin-top:4px; padding:6px 8px; border-left:2px solid var(--mute2);
+      background:rgba(127,127,127,.06); border-radius:4px;
+      font-size:11px; line-height:1.5; max-width:340px;
+    }
+    .rv-sec{ margin:2px 0; word-break:break-word }
+    .rv-sec > b{ margin-right:4px }
     .manage-grid{
       display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:6px;
       max-height:200px; overflow:auto;
@@ -3162,6 +3172,73 @@
         + `${esc(dm.note || "")}</div>`
         + inner.innerHTML + `</details>`;
     }
+    // ── 매매 복기(청산 사후분석) — 봇 기록 인용 + 산술만(재판정 0 · 봇 사고의 거울) ──
+    // 재료 = 봇이 durable 하게 남긴 값: 관리 판정 저널(종결 situation·reason·route·MFE·억눌린 대안)
+    // + effect store(실현 net-R·청산가·도면 TP/SL). exit-regret 자동판정은 봇 런타임 미배선이라
+    // "봇 미계산" 으로 정직 표기(대시보드가 대신 판정 = 훈수 금지).
+    const _rTxt = (v) => (v === null || v === undefined) ? "—" : `${num(v,2)}R`;
+    function reviewCell(rv) {
+      if (!rv) return `<span class="muted">—</span>`;
+      if (!rv.available) {
+        return `<span class="muted" title="${esc(rv.reason||"")}">복기 재료 없음</span>`;
+      }
+      // 손익 방향: 포지션 실현 net-R 우선, 없으면 이 체결의 net_r.
+      const rr = (rv.realized_net_r != null) ? rv.realized_net_r : rv.fill_net_r;
+      // ── 잘한 부분 / 아쉬운 부분 — 모두 봇 값 + 순수 산술(임의 임계·판정 없음) ──
+      const good = [], bad = [];
+      if (rr != null && rr > 0) good.push(`수익 청산 <b class="pos">+${num(rr,2)}R</b>`);
+      if (rr != null && rr < 0) bad.push(`손실 청산 <b class="neg">${num(rr,2)}R</b>`);
+      if (rv.reached_tp === true) good.push("계획 익절가 도달");
+      if (rv.reached_tp === false) bad.push("계획 익절가 미도달");
+      // MFE 미실현 = 최대 유리이동이 실현 R 을 초과한 만큼(=고점에 남긴 R). verdict 아닌 실측.
+      if (rv.mfe_r != null && rv.realized_net_r != null && !rv.has_add
+          && rv.mfe_r > rv.realized_net_r) {
+        bad.push(`최대 유리 ${num(rv.mfe_r,2)}R 중 ${num(rv.realized_net_r,2)}R 실현 · `
+          + `미실현 ${num(rv.mfe_r - rv.realized_net_r,2)}R`);
+      }
+      const cap = (rv.capture_ratio != null)
+        ? `<b>${Math.round(rv.capture_ratio*100)}%</b>`
+        : `<span class="muted" title="${esc(rv.capture_note||"")}">미산출</span>`;
+      const sup = (rv.suppressed_unique || []);
+      const supHtml = sup.length
+        ? sup.map(s=>`<span class="chip">${esc(s)}</span>`).join(" ")
+        : `<span class="muted">없음</span>`;
+      // 도면 TP 좌표(원문 인용)
+      const tgs = (rv.design_targets || []);
+      const tgHtml = tgs.length
+        ? tgs.map(t=>`${esc(t.target_id||"TP")} ${num(t.price,2)}`
+            + (t.exit_frac!=null?` (청산 ${Math.round(t.exit_frac*100)}%)`:"")).join(" · ")
+        : `<span class="muted">도면 TP 없음</span>`;
+      const chan = rv.exit_channel === "protective_leg"
+        ? `<span class="muted">보호주문(STOP/TP) 체결 — 관리결정은 맥락(원인 아님)</span>` : "";
+      // 요약 한 줄 = 종결 판정 + 캡처 + 손익방향(펼치기 전 gist)
+      const gist = [
+        esc(rv.terminal_situation || "관리판정 —"),
+        (rr!=null ? `<span class="${cls(rr)}">${num(rr,2)}R</span>` : ""),
+        (rv.capture_ratio!=null ? `캡처 ${Math.round(rv.capture_ratio*100)}%` : ""),
+      ].filter(Boolean).join(" · ");
+      let body = "";
+      body += `<div class="rv-sec"><b>청산 판정(봇)</b> ${esc(rv.terminal_situation||"—")}`
+        + (rv.terminal_reason?` · ${esc(rv.terminal_reason)}`:"")
+        + (rv.terminal_route&&rv.terminal_route!=="NONE"?` · 경로 ${esc(rv.terminal_route)}`:"")
+        + ` · 관리 ${fmt(rv.decision_count)}tick${chan?` · ${chan}`:""}</div>`;
+      if (good.length) body += `<div class="rv-sec"><b class="pos">잘한 부분</b> ${good.join(" · ")}</div>`;
+      if (bad.length) body += `<div class="rv-sec"><b class="neg">아쉬운 부분</b> ${bad.join(" · ")}</div>`;
+      body += `<div class="rv-sec"><b>실현 vs 최대유리</b> MFE ${_rTxt(rv.mfe_r)} · `
+        + `실현 ${_rTxt(rv.realized_net_r)} · 캡처 ${cap}`
+        + (rv.capture_note && rv.capture_ratio==null?` <span class="muted">(${esc(rv.capture_note)})</span>`:"")
+        + `</div>`;
+      body += `<div class="rv-sec"><b>계획 대비 실제</b> 도면 TP ${tgHtml}`
+        + (rv.design_sl!=null?` · 도면 SL ${num(rv.design_sl,2)}`:"")
+        + ` · 실제 청산가 <b>${num(rv.exit_price ?? null,2)}</b>`
+        + (rv.reached_tp===true?` · <span class="pos">TP 도달</span>`
+           :rv.reached_tp===false?` · <span class="muted">TP 미도달</span>`:"")
+        + `</div>`;
+      body += `<div class="rv-sec"><b>억눌린 대안</b> ${supHtml}</div>`;
+      body += `<div class="rv-sec muted" style="font-size:10px">자동 회한판정: ${esc(rv.regret_status||"")}</div>`;
+      return `<details class="plan-fold rv-fold"><summary>${gist}</summary>`
+        + `<div class="rv-body">${body}</div></details>`;
+    }
     function _renderTradeTable(el, trades) {
       if (!el) return;
       el.innerHTML = table(trades, [
@@ -3177,6 +3254,7 @@
         { key:"r_multiple", label:"R배수", num:true, render:v=>rBadge(v) },
         { key:"hold_min", label:"보유", render:v=>holdBadge(v) },
         { key:"exit_reason", label:"청산사유", render:v=>reasonBadge(v) },
+        { key:"review", label:"복기", render:(v,r)=>reviewCell(r.review) },
         { key:"signal_engine", label:"엔진", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
         { key:"close_type", label:"종류", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
       ], true);

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import math
 import os
 import re
 import sqlite3
@@ -1472,6 +1473,233 @@ def _attach_position_plans(conn: sqlite3.Connection, opens: list[dict[str, Any]]
         )
 
 
+# ── 매매 복기(청산 사후분석) — 봇 기록 인용 + 산술만(재판정 0 · 봇 사고의 거울) ──────────────
+# 대표님 요구(2026-07-20): 청산 내역 각 거래에 사후 복기(잘한/아쉬운/보완). 재료는 봇이 이미
+# durable 하게 남긴 값이다 — 관리 판정 저널(learning.sqlite3 manage_decisions: 종결 situation·
+# reason·route·MFE·억눌린 대안)과 effect store(runtime.sqlite3 shadow_account_fills: 실현 net-R·
+# 청산가). 이 두 소스를 position_id 로 조인해 복기 카드를 만든다.
+#
+# ⚠️ 봇 사고의 거울(feedback_dashboard_mirror_of_bot): 봇이 실제 기록·계산한 값만 인용하고, 대시보드
+# 가 임의 재판정하지 않는다. 특히 exit-regret 자동분류(CAPTURED/MISSED_RUNNER/PREMATURE_STOP)는
+# 봇 attribution 모듈(``auto_trade.learn.attribution``)에 존재하나 **런타임에 실행·영속되지 않는다**
+# (offline replay 전용 · ``attribute_position``/``classify_exit_regret`` 호출부 0 — 2026-07-20 실측).
+# 그 분류는 청산후 markout(사후 캔들)이 필요한데 봇이 라이브에서 계산하지 않으므로, 대시보드가 대신
+# 판정하면 훈수가 된다 → "봇 미계산"으로 정직 표기한다(봇 계층 영속화는 lead 판단 사안).
+_REGRET_NOT_COMPUTED = (
+    "봇 미계산 — exit-regret 자동판정(CAPTURED/MISSED_RUNNER/PREMATURE_STOP)은 09 attribution "
+    "(auto_trade.learn.attribution, offline replay 전용)이 런타임 미배선. 청산후 markout(가격흐름) "
+    "미측정이라 대시보드가 대신 판정하지 않는다."
+)
+
+
+def _review_core_from_records(recs: list[dict[str, Any]]) -> dict[str, Any]:
+    """한 포지션의 관리결정 레코드열(오래된→최신) → 복기 코어(봇 값 인용).
+
+    - 종결(terminal) 결정 = 마지막 elected 결정의 situation/reason/route/action(봇이 최종적으로
+      택한 관리 판정 — 보호주문 수동청산이면 "맥락"이지 "원인"이 아님을 상위에서 라벨링).
+    - MFE(최대 유리이동) = 레코드들의 ``max_favorable_r`` 중 유한 최대(EntryR 단위).
+    - 억눌린 대안 = ``suppressed_situations`` distinct(dwell-불변 · 첫등장 순서).
+    """
+    terminal = recs[-1] if recs else {}
+    mfe: float | None = None
+    for rec in recs:
+        v = rec.get("max_favorable_r")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            mfe = float(v) if mfe is None else max(mfe, float(v))
+    suppressed_unique: list[str] = []
+    seen: set[str] = set()
+    for rec in recs:
+        for s in (rec.get("suppressed_situations") or []):
+            if s not in seen:
+                seen.add(s)
+                suppressed_unique.append(str(s))
+    return {
+        "decision_count": len(recs),
+        "terminal_situation": terminal.get("situation"),
+        "terminal_reason": terminal.get("reason"),
+        "terminal_route": terminal.get("route"),
+        "terminal_action": terminal.get("action"),
+        "mfe_r": mfe,
+        "suppressed_unique": suppressed_unique,
+    }
+
+
+def _read_position_reviews(
+    learning_db_path: Path, position_ids: set[str],
+) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
+    """position_id → 복기 코어(learning.sqlite3 manage_decisions 직독, read-only · fail-soft).
+
+    ``v3_decisions`` 와 동일 계약: ``mode=ro`` · auto_trade import 없음 · 원문 인용. 파일 부재/손상/
+    테이블 없음 → ``({}, False, 사유)``(절대 raise 안 함). 반환 dict 는 관리결정이 존재한 포지션만.
+    """
+    reviews: dict[str, dict[str, Any]] = {}
+    if not position_ids:
+        return reviews, True, None
+    if not Path(learning_db_path).exists():
+        return reviews, False, "learning.sqlite3 미생성 — 관리 판정 기록 대기"
+    uri = f"{Path(learning_db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        return reviews, False, str(exc)
+    rows_by: dict[str, list[dict[str, Any]]] = {}
+    try:
+        conn.row_factory = sqlite3.Row
+        pids = sorted(position_ids)
+        for i in range(0, len(pids), 400):  # SQLite 변수 상한 여유(999)
+            chunk = pids[i:i + 400]
+            ph = ",".join("?" * len(chunk))
+            for r in conn.execute(
+                f"SELECT position_id, record_json FROM {_V3_DECISIONS_TABLE} "
+                f"WHERE position_id IN ({ph}) ORDER BY seq ASC",
+                chunk,
+            ):
+                try:
+                    rec = json.loads(r["record_json"])
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(rec, dict):
+                    rows_by.setdefault(r["position_id"], []).append(rec)
+    except sqlite3.Error as exc:
+        return reviews, False, str(exc)
+    finally:
+        conn.close()
+    for pid, recs in rows_by.items():
+        reviews[pid] = _review_core_from_records(recs)
+    return reviews, True, None
+
+
+def _exit_realized_by_position(
+    conn: sqlite3.Connection, position_ids: set[str],
+) -> dict[str, dict[str, Any]]:
+    """청산 fill 을 포지션별로 집계 → 실현 net-R(봇 net-R 공식) + ADD 유무(runtime.sqlite3).
+
+    실현 net-R = Σ(청산 net_pnl) / Σ(청산 initial_risk_cash) — 이는 봇의 SSOT 공식을 그대로 적용한
+    산술이다(``learn/calibration.refresh_from_shadow_fills`` · ``learn/attribution.
+    aggregate_realized_economics`` 동일식, 재계산·재판정 아님). 표시 R배수(per-fill ``net_r``)는 각
+    체결이 자기 위험분모로 나눈 값이라 다분할 청산을 합산할 수 없어, 포지션-수준 실현은 이 공식으로만
+    낸다. ``initial_risk_cash``/``net_pnl`` 컬럼이 없거나(구 스키마) 일부 청산 fill 의 ``net_pnl`` 이
+    None 이면 실현 net-R = None(정직 · 0 위조 금지).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    if not position_ids:
+        return out
+    cols = _table_columns(conn, "shadow_account_fills")
+    has_risk = "initial_risk_cash" in cols and "net_pnl" in cols
+    select = "position_id, action"
+    if has_risk:
+        select += ", net_pnl, initial_risk_cash"
+    acc: dict[str, dict[str, Any]] = {}
+    pids = sorted(position_ids)
+    for i in range(0, len(pids), 400):
+        chunk = pids[i:i + 400]
+        ph = ",".join("?" * len(chunk))
+        for r in conn.execute(
+            f"SELECT {select} FROM shadow_account_fills WHERE position_id IN ({ph})",  # noqa: S608 - 자리표시자만
+            chunk,
+        ):
+            pid = r["position_id"]
+            a = acc.setdefault(
+                pid, {"has_add": False, "np_sum": 0.0, "ric_sum": 0.0,
+                      "missing": 0, "exit_n": 0},
+            )
+            action = r["action"]
+            if action == _OA_ADD:
+                a["has_add"] = True
+            if action in (_OA_REDUCE, _OA_PROTECT):
+                a["exit_n"] += 1
+                if has_risk:
+                    np_ = r["net_pnl"]
+                    ric = r["initial_risk_cash"]
+                    if np_ is None:
+                        a["missing"] += 1
+                    else:
+                        try:
+                            a["np_sum"] += float(np_)
+                        except (TypeError, ValueError):
+                            a["missing"] += 1
+                    try:
+                        a["ric_sum"] += float(ric or 0.0)
+                    except (TypeError, ValueError):
+                        pass
+    for pid, a in acc.items():
+        realized = None
+        if (
+            has_risk and a["exit_n"] > 0 and a["missing"] == 0
+            and _finite_num(a["ric_sum"]) and a["ric_sum"] > 0
+        ):
+            realized = a["np_sum"] / a["ric_sum"]
+        out[pid] = {"realized_net_r": realized, "has_add": a["has_add"]}
+    return out
+
+
+def _design_targets_by_sid(
+    conn: sqlite3.Connection, sids: set[str],
+) -> dict[str, dict[str, Any]]:
+    """scenario_id → 도면 익절 targets + 도면 SL(candidate_json 원문 인용 · scenarios 테이블)."""
+    out: dict[str, dict[str, Any]] = {}
+    if not sids:
+        return out
+    ids = sorted(sids)
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        ph = ",".join("?" * len(chunk))
+        try:
+            for r in conn.execute(
+                f"SELECT scenario_id, candidate_json FROM scenarios WHERE scenario_id IN ({ph})",  # noqa: S608
+                chunk,
+            ):
+                try:
+                    c = json.loads(r["candidate_json"])
+                except (json.JSONDecodeError, TypeError):
+                    c = None
+                if isinstance(c, dict):
+                    plan = _design_plan_from_candidate(c)
+                    out[r["scenario_id"]] = {
+                        "targets": plan.get("targets") or [],
+                        "sl": plan.get("sl"),
+                    }
+        except sqlite3.Error:
+            break  # scenarios 테이블 부재 → 도면 조인 생략(복기의 나머지는 유지)
+    return out
+
+
+def _finite_num(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def _reached_tp(direction: Any, exit_price: Any, targets: list[dict[str, Any]]) -> bool | None:
+    """청산가가 도면 익절 좌표에 도달했나 — 순수 산술(부호·좌표 비교, 봇 값만).
+
+    LONG = 청산가 ≥ 최근접(최저) 도면 TP · SHORT = 청산가 ≤ 최근접(최고) 도면 TP. 도면 TP 가 없거나
+    방향/가격이 불명확하면 None(판정 불가 — 조용한 False 로 위조하지 않는다).
+    """
+    try:
+        ep = float(exit_price)
+    except (TypeError, ValueError):
+        return None
+    prices: list[float] = []
+    for t in targets:
+        p = t.get("price")
+        try:
+            if p is not None:
+                prices.append(float(p))
+        except (TypeError, ValueError):
+            pass
+    if not prices:
+        return None
+    d = str(direction or "").upper()
+    if d == "LONG":
+        return ep >= min(prices)
+    if d == "SHORT":
+        return ep <= max(prices)
+    return None
+
+
 def _read_v3_account(
     db_path: Path, limit: int,
 ) -> tuple[bool, dict[str, Any], str | None]:
@@ -1633,6 +1861,14 @@ def _read_v3_account(
                 "position_id": pid,
             })
 
+        # 복기 재료(청산 사후분석) — 표시된 청산 fill 의 포지션별 실현 net-R·ADD 유무(runtime.sqlite3)
+        # 와 도면 익절/SL(scenarios). 같은 열린 conn 사용(추가 연결 없음). 관리결정 저널(learning.
+        # sqlite3)은 별 DB 라 conn 닫은 뒤 아래에서 읽는다.
+        exit_pids = {str(e["position_id"]) for e in exits if e.get("position_id")}
+        exit_realized = _exit_realized_by_position(conn, exit_pids)
+        exit_sids = {pid.split(":")[0] for pid in exit_pids if pid}
+        design_by_sid = _design_targets_by_sid(conn, exit_sids)
+
         # all closing fills chronological → daily curve + summary (read-only arithmetic)
         closes = conn.execute(
             "SELECT observed_at, net_pnl, net_r, position_id, quantity FROM shadow_account_fills "
@@ -1654,6 +1890,61 @@ def _read_v3_account(
         return False, {}, str(exc)
     finally:
         conn.close()
+
+    # ── 복기 조립 — 관리결정 저널(learning.sqlite3) 직독 후 청산 fill 에 복기 카드 병합 ──
+    # 봇이 실제 기록한 값만 인용(재판정 0). exit-regret 자동판정은 봇 런타임 미배선이라 "봇 미계산".
+    reviews_by_pid, reviews_ok, reviews_reason = _read_position_reviews(
+        _v3_learning_db_path(), exit_pids,
+    )
+    for e in exits:
+        pid = str(e.get("position_id") or "")
+        core = reviews_by_pid.get(pid) or {}
+        agg = exit_realized.get(pid) or {}
+        dz = design_by_sid.get(pid.split(":")[0]) or {}
+        targets = dz.get("targets") or []
+        mfe = core.get("mfe_r")
+        realized = agg.get("realized_net_r")
+        has_add = bool(agg.get("has_add"))
+        capture: float | None = None
+        cap_note = ""
+        if realized is not None and _finite_num(mfe) and mfe > 0:
+            if has_add:
+                cap_note = "ADD 포함 — MFE(진입R)와 실현(블렌드R) 단위 상이, 캡처율 미산출"
+            else:
+                capture = realized / mfe
+        elif mfe is None:
+            cap_note = "MFE 미기록(관리 tick 위험분모 부재)"
+        elif realized is None:
+            cap_note = "실현 net-R 미집계(net_pnl/initial_risk_cash 컬럼 없음 또는 일부 None)"
+        elif not (_finite_num(mfe) and mfe > 0):
+            cap_note = "MFE ≤ 0 — 유리 이동 없음(캡처율 정의 불가)"
+        has_core = bool(core)
+        e["review"] = {
+            "available": has_core,
+            "reason": None if has_core else (
+                reviews_reason or "이 포지션의 관리 판정 기록 없음(진입 직후 청산 등)"
+            ),
+            # 보호주문(STOP/TP) 수동청산은 같은 tick 관리결정이 없을 수 있다 → terminal 은 맥락(원인 아님).
+            "exit_channel": (
+                "protective_leg" if e.get("close_type") == _OA_PROTECT else "manage_reduce"
+            ),
+            "terminal_situation": core.get("terminal_situation"),
+            "terminal_reason": core.get("terminal_reason"),
+            "terminal_route": core.get("terminal_route"),
+            "terminal_action": core.get("terminal_action"),
+            "decision_count": core.get("decision_count") or 0,
+            "mfe_r": mfe,
+            "realized_net_r": realized,
+            "fill_net_r": e.get("net_r"),
+            "capture_ratio": capture,
+            "capture_note": cap_note,
+            "has_add": has_add,
+            "suppressed_unique": core.get("suppressed_unique") or [],
+            "design_targets": targets,
+            "design_sl": dz.get("sl"),
+            "reached_tp": _reached_tp(e.get("direction"), e.get("exit_price"), targets),
+            "regret_status": _REGRET_NOT_COMPUTED,
+        }
 
     daily_map: dict[str, list[float]] = {}  # date -> [net_pnl_sum, count]
     total_closed = 0
@@ -1801,6 +2092,15 @@ def _read_v3_account(
             "note": (
                 f"V2({v2_daily[0]['date']}~) + V3 누적 실현손익 연속 · {_V2_V3_CUTOVER_DATE} cutover 경계"
                 if v2_daily else "V3 실현손익(누적)"
+            ),
+        },
+        "review_meta": {
+            "reviews_available": reviews_ok,
+            "reviews_reason": reviews_reason,
+            "regret_status": _REGRET_NOT_COMPUTED,
+            "source": (
+                "learning.sqlite3 manage_decisions(종결 판정·MFE·억눌린 대안) + "
+                "runtime.sqlite3 shadow_account_fills(실현 net-R·청산가) 직독 조인 — 봇 값 인용·산술만"
             ),
         },
     }

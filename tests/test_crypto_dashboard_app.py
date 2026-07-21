@@ -332,7 +332,7 @@ def _make_v3_runtime(
         CREATE TABLE shadow_account_fills (
             event_id TEXT PRIMARY KEY, position_id TEXT, action TEXT, side TEXT, quantity REAL,
             price REAL, realized_pnl REAL, net_pnl REAL, net_r REAL, fee_quote REAL,
-            observed_at TEXT);
+            observed_at TEXT, initial_risk_cash REAL);
         CREATE TABLE execution_order_facts (
             client_order_id TEXT PRIMARY KEY, scenario_id TEXT, leg_id TEXT, symbol TEXT,
             position_side TEXT, leverage INTEGER, style TEXT, strategy_id TEXT, order_kind TEXT,
@@ -386,10 +386,11 @@ def _make_v3_runtime(
     for i, f in enumerate(fills):
         conn.execute(
             "INSERT INTO shadow_account_fills (event_id, position_id, action, side, quantity, "
-            "price, realized_pnl, net_pnl, net_r, fee_quote, observed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "price, realized_pnl, net_pnl, net_r, fee_quote, observed_at, initial_risk_cash) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             ("ev%d" % i, f["position_id"], f["action"], f["side"], f["quantity"], f["price"],
              f.get("realized_pnl", 0.0), f.get("net_pnl"), f.get("net_r"),
-             f.get("fee_quote", 0.0), f["observed_at"]),
+             f.get("fee_quote", 0.0), f["observed_at"], f.get("initial_risk_cash")),
         )
     for of in order_facts:
         conn.execute(
@@ -2008,3 +2009,147 @@ def test_index_market_brief_no_dead_v2_frustration_text(tmp_path):
     assert "V2 수집기 폐기 — 생산자 없음" not in html
     assert "생산자 없음 · 아카이브" not in html
     assert "V3 macro 관측 직독" in html               # 실데이터 소스 명시
+
+
+# ─── 매매 복기(청산 사후분석) — 봇 값 인용 + 산술만, exit-regret 은 "봇 미계산" 정직 표기 ──
+# 재료 = 관리 판정 저널(learning.sqlite3 manage_decisions: 종결 situation·MFE·억눌린 대안) +
+# effect store(runtime.sqlite3 shadow_account_fills: 실현 net-R·청산가) + 도면(scenarios). 대시보드
+# 는 봇이 기록·계산한 값만 인용한다(봇 사고의 거울) — exit-regret 자동분류는 봇 런타임 미배선이라
+# 대신 판정하지 않고 "봇 미계산" 으로 표기한다.
+
+_REVIEW_CAND = json.dumps({
+    "strategy_id": "S", "blueprint_id": "BP",
+    "legs": [{"leg_id": "leg1", "role": "primary", "allocation_frac": 1.0,
+              "band": {"low": 99.0, "high": 101.0, "reference": 100.0}}],
+    "invalidation": {"boundary": 95.0, "observation_rule": "close<95", "anchor_id": "sw_low"},
+    "payoff": {"targets": [{"target_id": "TP1", "exit_frac": 1.0, "anchor_id": "vpvr",
+                            "band": {"low": 104.0, "high": 106.0, "reference": 105.0}}]},
+})
+
+
+def _seed_review_runtime(db):
+    """LONG 포지션 1건 전량청산(단일 exit) — 실현 0.5R·MFE 2.5R·도면 TP1 105·청산가 110(도달)."""
+    pid = "sc1:leg1:BTCUSDT:long"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 10100.0, "realized_pnl": 100.0,
+               "fees_paid": 0.0, "utc_day": "2026-07-20"},
+        fills=[
+            {"position_id": pid, "action": "entry", "side": "long", "quantity": 1.0,
+             "price": 100.0, "realized_pnl": 0.0, "observed_at": "2026-07-20T01:00:00+00:00",
+             "initial_risk_cash": 200.0},
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 1.0,
+             "price": 110.0, "realized_pnl": 100.0, "net_pnl": 100.0, "net_r": 0.5,
+             "observed_at": "2026-07-20T03:00:00+00:00", "initial_risk_cash": 200.0},
+        ],
+        scenarios=[{"scenario_id": "sc1", "candidate_json": _REVIEW_CAND}],
+    )
+    return pid
+
+
+def test_v3_account_exit_review_quotes_bot_values(tmp_path, monkeypatch):
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_v3_journal(jrnl, [
+        _v3_record("d1", pid, "2026-07-20T01:30:00+00:00", "TREND_ALIVE", "HOLD",
+                   reason="hold", favorable_r=1.8, max_favorable_r=2.0),
+        _v3_record("d2", pid, "2026-07-20T03:00:00+00:00", "TP1_REACHED", "REDUCE",
+                   route="RISK_REDUCING", reason="tp1 partial", favorable_r=2.4,
+                   max_favorable_r=2.5, suppressed=["REGIME_TRANSITION"]),
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    assert a["available"] is True
+    ex = [e for e in a["exits"] if not e.get("is_dust")]
+    assert len(ex) == 1
+    rv = ex[0]["review"]
+    assert rv["available"] is True
+    # 종결 판정 = 마지막 elected 결정(REDUCE @ TP1_REACHED) 원문 인용
+    assert rv["terminal_situation"] == "TP1_REACHED"
+    assert rv["terminal_reason"] == "tp1 partial"
+    assert rv["terminal_route"] == "RISK_REDUCING"
+    assert rv["decision_count"] == 2
+    # MFE = 레코드 max(2.0, 2.5) = 2.5 (봇 값)
+    assert rv["mfe_r"] == 2.5
+    # 실현 net-R = Σnet_pnl / Σinitial_risk_cash = 100/200 = 0.5 (봇 net-R 공식)
+    assert rv["realized_net_r"] == 0.5
+    # 캡처율 = 0.5 / 2.5 = 0.2 (순수 산술, ADD 없음)
+    assert abs(rv["capture_ratio"] - 0.2) < 1e-9
+    assert rv["has_add"] is False
+    # 억눌린 대안(distinct)
+    assert rv["suppressed_unique"] == ["REGIME_TRANSITION"]
+    # 계획 대비: 도면 TP1 = 105, 청산가 110 → 도달(LONG)
+    assert rv["reached_tp"] is True
+    assert rv["design_sl"] == 95.0
+    assert any(t.get("price") == 105.0 for t in rv["design_targets"])
+    # exit-regret 자동판정은 봇 미계산(대시보드가 대신 판정 안 함)
+    assert "봇 미계산" in rv["regret_status"]
+    # review_meta 도 정직 표기
+    assert a["review_meta"]["reviews_available"] is True
+    assert "봇 미계산" in a["review_meta"]["regret_status"]
+
+
+def test_v3_account_exit_review_missing_journal_honest(tmp_path, monkeypatch):
+    """관리 판정 저널(learning.sqlite3) 부재 → 복기 재료 없음(정직) · 계정 패널은 죽지 않는다."""
+    db = tmp_path / "runtime.sqlite3"
+    _seed_review_runtime(db)
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(tmp_path / "nope_learning.sqlite3"))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    assert a["available"] is True
+    ex = [e for e in a["exits"] if not e.get("is_dust")]
+    rv = ex[0]["review"]
+    assert rv["available"] is False
+    assert rv["reason"] and "learning.sqlite3" in rv["reason"]
+    # exit-regret 은 여전히 봇 미계산으로 정직 표기
+    assert "봇 미계산" in rv["regret_status"]
+    assert a["review_meta"]["reviews_available"] is False
+
+
+def test_v3_account_exit_review_add_suppresses_capture(tmp_path, monkeypatch):
+    """ADD 포함 포지션 → MFE(진입R)와 실현(블렌드R) 단위 상이 → 캡처율 미산출(정직 사유)."""
+    pid = "sc1:leg1:BTCUSDT:long"
+    db = tmp_path / "runtime.sqlite3"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 10050.0, "realized_pnl": 50.0,
+               "fees_paid": 0.0, "utc_day": "2026-07-20"},
+        fills=[
+            {"position_id": pid, "action": "entry", "side": "long", "quantity": 1.0,
+             "price": 100.0, "observed_at": "2026-07-20T01:00:00+00:00", "initial_risk_cash": 200.0},
+            {"position_id": pid, "action": "add", "side": "long", "quantity": 1.0,
+             "price": 98.0, "observed_at": "2026-07-20T01:30:00+00:00", "initial_risk_cash": 200.0},
+            {"position_id": pid, "action": "reduce", "side": "long", "quantity": 2.0,
+             "price": 105.0, "realized_pnl": 50.0, "net_pnl": 50.0, "net_r": 0.125,
+             "observed_at": "2026-07-20T03:00:00+00:00", "initial_risk_cash": 400.0},
+        ],
+        scenarios=[{"scenario_id": "sc1", "candidate_json": _REVIEW_CAND}],
+    )
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_v3_journal(jrnl, [
+        _v3_record("d1", pid, "2026-07-20T03:00:00+00:00", "TP1_REACHED", "REDUCE",
+                   route="RISK_REDUCING", reason="tp", max_favorable_r=1.5),
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    a = CryptoReader(tmp_path / "x.json").v3_account()
+    ex = [e for e in a["exits"] if not e.get("is_dust")]
+    rv = ex[0]["review"]
+    assert rv["has_add"] is True
+    assert rv["capture_ratio"] is None
+    assert "ADD 포함" in rv["capture_note"]
+    # 실현 net-R 자체는 산출됨(50/400 = 0.125)
+    assert abs(rv["realized_net_r"] - 0.125) < 1e-9
+
+
+def test_index_has_review_column(tmp_path):
+    """청산 내역 테이블에 '복기' 컬럼 + reviewCell 렌더러가 배선됐다."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert "function reviewCell" in html
+    assert 'label:"복기"' in html
+    assert "봇 미계산" in html or "reviewCell" in html
