@@ -2746,6 +2746,74 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def terminalize_settled_orders(self) -> int:
+        """Terminalize every READY outbox row whose OWN projection already proves the order resolved.
+
+        THE LEAK THIS CLOSES (2026-07-21 live audit): a protective order is prepared into the outbox as
+        ``READY`` and then rests. When it later resolves — CANCELED (superseded by the manage lane's
+        next trailing stop) or FILLED (triggered into a close) — nothing ever moves its outbox row off
+        ``READY``. ``terminalize_unknown_orders`` does not cover it: that sweep keys on
+        ``UNKNOWN_RECONCILE``, a state NO producer sets in the deterministic shadow venue (its own
+        docstring calls it dormant), so resolved protective rows accumulate forever (live: 258 READY
+        rows — 242 canceled + 14 filled — against 2 genuinely-live stops).
+
+        The rule is the SAME durable-truth rule the UNKNOWN sweep uses (not dualized): the projection
+        IS the truth in a venue with no exchange to re-query, so a projection in a TERMINAL status
+        (FILLED/CANCELED/REJECTED/EXPIRED — the ``ExecutionProjection.terminal`` set) proves the order
+        resolved and its outbox row is driven to ``TERMINAL``. This is a STATE-ONLY completion: it
+        writes nothing to positions, fills, reservations, or equity — a resolved order's economics
+        were already recorded atomically at fill time. A row whose projection is still in-flight
+        (NEW/PARTIALLY_FILLED — a live resting stop) or missing is LEFT untouched, so this can never
+        retire protection that is still working.
+
+        ``CLAIMED`` rows are deliberately NOT swept: that state has its own resume/abandon machine
+        (``abandon_unfilled_claim``) and must not be short-circuited here.
+
+        SCOPED TO ``PROTECT`` ON PURPOSE (§3-J latent-coupling lock). ``reap_expired_reservations``
+        releases a RESERVED reservation by joining its outbox row on ``state IN (READY, CLAIMED)``,
+        so terminalizing a READY row that still owns a live reservation would strand that reserved
+        cap. Risk-INCREASING orders (ENTRY/ADD) are exactly the ones carrying reservations, and they
+        already have their own terminal path (claim -> fill -> CONSUMED), so they are excluded here
+        rather than relied upon to be unreachable. A PROTECT order is risk-REDUCING: it is prepared
+        through the management-approval path and owns no reservation, so terminalizing it cannot
+        strand a cap. This is the whole observed leak (every live READY row was PROTECT).
+
+        Idempotent (a second run finds nothing) and safe to call on every boot and on a cadence.
+        Returns the number of rows terminalized.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT o.client_order_id AS client_order_id, p.status AS status
+                FROM effect_outbox o
+                JOIN execution_projections p
+                  ON p.client_order_id = o.client_order_id
+                WHERE o.state = ?
+                  AND o.action = ?
+                """,
+                (EffectState.READY.value, OrderAction.PROTECT.value),
+            ).fetchall()
+            terminalized = 0
+            for row in rows:
+                status = row["status"]
+                if status is None or ExecutionStatus(status) not in _TERMINAL:
+                    continue  # still in-flight (a live resting stop) — never touched
+                connection.execute(
+                    "UPDATE effect_outbox SET state = ? WHERE client_order_id = ?",
+                    (EffectState.TERMINAL.value, row["client_order_id"]),
+                )
+                terminalized += 1
+            connection.execute("COMMIT")
+            return terminalized
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def filled_add_rung_ids(
         self, scenario_id: str, leg_id: str, symbol: str, side: Side
     ) -> frozenset[str]:

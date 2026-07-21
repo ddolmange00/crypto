@@ -134,3 +134,26 @@ routine transient feed gap엔 대표님 페이징 금지; 지속/진짜 무결�
 
 **검수**: 2-lens 적대(safety-auditor+quant-reviewer) **S0=0·apply now**. findings 반영: S3 거짓 dial 주석 교정·가산 시간창 문서화. 미반영(비차단 follow-up): 단일심볼→포트폴리오 kill suspension(per-symbol 격리)·future-frame HOLD 로그 구분·scan connect-overshoot 예산 테스트.
 **테스트**: `tests/auto_trade` **2819 passed, 0 failed**. 신규: MarkUnavailable HOLD/escalate/recover·registry wide-bound(4)·scan network-retry(3)·feed_gap 알림(3).
+
+---
+
+## 8. 후속 조사 — 유령 포지션 + 정산 정리 미완결 (2026-07-21 밤)
+
+네트워크 수정 배포 후 드러난 `recovery:protective_only` 킬을 추적한 결과(별개 사안):
+
+### 8.1 유령 포지션 (자가 해소됨)
+- BNBUSDT `scenario-95f3f27`·DOGEUSDT `scenario-ae4caa9d` 가 **09:42:00 보호 STOP 체결로 전량 청산**되어 `shadow_account_fills` 에 손익 확정(BNB **+$106.53 / +3.11R**, DOGE −$8.59 / −0.60R)됐으나, `shadow_account_positions` 행이 **은퇴되지 않아 유령**으로 잔존(`position_version=2` = entry+TP1 까지만, 청산 mutation 없음).
+- 결과: 활성 보호 STOP 0 → protection_debt = 전량 → `recovery:protective_only` 킬 **정상 발화**(무보호 감지). manage 는 `scenario_expired·no_stop_candidate` 로 공회전.
+- 순단(12:18)·재시작(18:xx) **이전(09:42)** 발생 → 네트워크 이슈와 무관. 네트워크 수정이 `reducer:unavailable` 스팸을 걷어내며 **가려져 있던 진짜 킬 사유를 드러낸 것**.
+- **재시작 후 자가 해소**: boot reconcile 의 보호 재무장 + exit 레인이 유령을 정상 은퇴. **재청산 fill 0건 → 손익 중복계상 없음**(검증: 청산성 fill 이 09:42 원본 1건씩만). kill 해제·신규 진입 재개 확인.
+- **미해결(정직)**: 09:42 당시 은퇴가 왜 누락됐는지 **정확한 코드 라인 미확정**. `record_execution_batch` 는 단일 트랜잭션(fill+마커+DELETE)으로 원자적으로 보여 모순이 남고, 유령 실물이 이미 정리되어 라이브 재현 불가. **갭은 "복구가 boot 전용"** — mid-session 유령은 재시작 전까지 stall.
+
+### 8.2 outbox 정산 미종료 (코드 근본 확정 → 수정)
+- **근본**: `terminalize_unknown_orders` 는 `state=UNKNOWN_RECONCILE` 만 훑는데, 자체 docstring 이 밝히듯 섀도우 venue 엔 그 상태를 만드는 producer 가 없어 **영구 dormant**. 즉 **체결/취소로 resolved 된 보호주문의 READY outbox 를 종료시키는 sweep 이 부재** → 무한 누적(라이브 실측 ready 314건: 취소 242·체결 14·활성 4 / claimed 188).
+- **수정**: `SqliteEffectStore.terminalize_settled_orders()` 신설 — projection 이 TERMINAL(FILLED/CANCELED/REJECTED/EXPIRED)인 **READY + action=protect** 행만 `TERMINAL` 로 종료. **state-only**(포지션·fill·예약·equity 무기록), 멱등. `ticks._run_calibration_sync` 에서 주기 실행(fail-soft 격리).
+- **§3-J 잠재결합 제거**: `reap_expired_reservations` 가 RESERVED 예약을 outbox `state IN (READY, CLAIMED)` 조인으로 해제하므로, 예약을 소유한 risk-증가(ENTRY/ADD) 행을 종료하면 cap 이 고아가 된다 → **sweep 을 PROTECT 로 한정**(보호주문은 관리승인 경로라 예약 무소유). 회귀 테스트로 잠금.
+- **검증**: 신규 테스트 3종(활성 스톱 불가침·취소 스톱 종료+멱등·예약보유 ENTRY 불가침), `tests/auto_trade` **2822 passed**. **라이브 store 사본 리허설**: ready 314→4(=활성 4 보존), terminal 310, **포지션·fill원장·equity·claimed 전부 불변**, 2회차 0건.
+
+### 8.3 남은 것 (미착수 — 별도 슬라이스 권장)
+- **유령 자가복구의 주기화**: 현재 boot 전용이라 mid-session 유령이 재시작까지 진입을 막는다. "fills 로 이미 0 이 된 포지션 행을 재-fill 없이 멱등 은퇴" 하는 주기 패스가 필요(회계 최고 검수 등급 — 재현 근거 확보 후 착수 권장).
+- `claimed` 188건의 종료 경로(엔트리 예약 상태기계 소관)는 이번 범위 밖.

@@ -485,6 +485,18 @@ class RuntimeTicks:
         self._calibration_store.refresh_from_shadow_fills(
             self._shadow_fill_reader, as_of=now
         )
+        # Outbox hygiene (2026-07-21): retire the outbox rows of protective orders that already
+        # resolved (canceled/superseded or filled). Nothing else ever moves them off READY, so they
+        # accumulated unboundedly (258 live). STATE-ONLY on already-terminal projections — no
+        # position/fill/equity write — and fail-soft: a sweep fault must never abort the calibration
+        # tick's real work, so it is isolated here rather than allowed to escalate a maintenance
+        # chore into a failed tick.
+        try:
+            swept = self._effect_store.terminalize_settled_orders()
+            if swept:
+                logger.info("outbox sweep: terminalized %d settled order rows", swept)
+        except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
+            logger.debug("outbox settled-order sweep failed", exc_info=True)
 
     def _run_exit_review_sync(self, now: datetime) -> None:
         # Post-hoc: fold every closed, markout-mature, not-yet-reviewed position into a durable

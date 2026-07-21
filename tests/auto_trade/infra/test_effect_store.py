@@ -506,6 +506,80 @@ def test_initialize_migration_moves_stale_zero_fill_reservation_to_release_pendi
     )
 
 
+def _stop_with_parent(tmp_path):
+    """A filled parent entry + one live (NEW) protective stop — the sweep fixture."""
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    parent = store.record_execution(
+        ExecutionEvent(
+            event_id="filled-parent",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-parent",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    stop = _active_stop(store, order, parent, lease)
+    return store, stop, lease
+
+
+def test_settled_order_sweep_leaves_a_live_resting_stop_untouched(tmp_path) -> None:
+    """THE SAFETY LOCK: a still-working (NEW) protective stop must never be terminalized."""
+    store, stop, _lease = _stop_with_parent(tmp_path)
+
+    assert store.terminalize_settled_orders() == 0
+    assert store.outbox_state(stop.client_order_id) is EffectState.READY
+
+
+def test_settled_order_sweep_terminalizes_a_canceled_stop(tmp_path) -> None:
+    """The leak this closes: a superseded (CANCELED) stop's outbox row stayed READY forever."""
+    store, stop, lease = _stop_with_parent(tmp_path)
+    store.record_execution(
+        ExecutionEvent(
+            event_id=f"canceled:{stop.client_order_id}",
+            client_order_id=stop.client_order_id,
+            exchange_order_id=f"exchange:{stop.client_order_id}",
+            status=ExecutionStatus.CANCELED,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=2,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+    assert store.outbox_state(stop.client_order_id) is EffectState.READY  # the leak, pre-sweep
+
+    assert store.terminalize_settled_orders() == 1
+    assert store.outbox_state(stop.client_order_id) is EffectState.TERMINAL
+    # Idempotent: a second sweep finds nothing.
+    assert store.terminalize_settled_orders() == 0
+
+
+def test_settled_order_sweep_never_touches_a_reservation_owning_entry(tmp_path) -> None:
+    """§3-J LOCK: only PROTECT rows are swept. An ENTRY row owns a reservation whose release
+    (``reap_expired_reservations``) joins on outbox state READY/CLAIMED — terminalizing it would
+    strand the reserved cap, so the sweep must never consider it regardless of projection status."""
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)  # ENTRY -> READY outbox + RESERVED reservation
+    _ready_authority(store, order)
+
+    assert store.terminalize_settled_orders() == 0
+    assert store.outbox_state(order.client_order_id) is EffectState.READY
+
+
 def test_initialize_migration_rerun_is_idempotent_and_skips_management_rows(
     tmp_path,
 ) -> None:
