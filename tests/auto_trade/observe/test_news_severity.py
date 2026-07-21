@@ -199,3 +199,62 @@ def test_config_rejects_a_malformed_escalation_count(bad) -> None:
 def test_assessment_exposes_a_boolean_for_consumers() -> None:
     assert classify_news([_row("Exchange hacked")], as_of=NOW).is_hazardous is True
     assert classify_news([], as_of=NOW).is_hazardous is False
+
+
+# ── 관련성 게이트 (2026-07-22 라이브 오탐 교정) ─────────────────────────────────
+
+from auto_trade.observe.news_severity import headline_is_relevant  # noqa: E402
+
+
+def test_the_live_false_positive_can_no_longer_size_us_down() -> None:
+    """실사고 잠금: 라이브에서 이 헤드라인 하나가 전 진입을 반토막 냈다.
+
+    Movement Labs 는 우리가 거래하지 않는 소형 프로젝트다. 그 파산은 BTC/ETH 에 대해 아무것도
+    말해주지 않는데, 'bankruptcy' 키워드만으로 CRITICAL 이 되어 명목가가 x0.5 로 잘렸다.
+    사이징 축소는 손실은 아니지만 근거 없이 포기한 포지션이라 실질 비용이다.
+    """
+    headline = "Movement Labs files for Chapter 11 bankruptcy months after token scandal"
+
+    # 위험어 자체는 여전히 인식한다(표시용) — 다만 우리 책과 무관하다.
+    assert classify_headline(headline)[0] is NewsSeverity.CRITICAL
+    assert headline_is_relevant(headline) is False
+
+    # 집계에서는 사이징에 닿지 않는다.
+    assert classify_news([_row(headline)], as_of=NOW).severity is NewsSeverity.NONE
+
+
+@pytest.mark.parametrize(
+    "headline",
+    [
+        "Bitcoin plunges as exchange halts withdrawals",   # 우리가 거래하는 자산
+        "Major exchange hacked, $200M drained",            # 베뉴 = 시스템적
+        "Tether depegs amid redemption surge",             # 결제 레일
+        "Crypto market hit by cascading liquidations",     # 자산군 전체
+    ],
+)
+def test_headlines_that_touch_our_book_still_size_us_down(headline: str) -> None:
+    """진짜 시장 위험은 그대로 통과해야 한다 — 게이트가 보호를 무력화하면 안 된다."""
+    assert headline_is_relevant(headline) is True
+    assert classify_news([_row(headline)], as_of=NOW).severity is NewsSeverity.CRITICAL
+
+
+def test_an_unrelated_project_hazard_is_still_recorded_as_considered() -> None:
+    """무관 헤드라인도 '읽었다'는 사실은 남는다 — 표시는 하되 매매에 안 닿을 뿐이다."""
+    assessment = classify_news(
+        [_row("SomeRandomChain suffers exploit, $5M stolen")], as_of=NOW
+    )
+    assert assessment.considered_count == 1
+    assert assessment.severity is NewsSeverity.NONE
+    assert assessment.driver_headline == ""
+
+
+def test_relevance_does_not_rescue_a_routine_headline() -> None:
+    """관련 있다고 무조건 위험은 아니다 — 위험어가 없으면 여전히 NONE."""
+    assert headline_is_relevant("Bitcoin trades sideways as volume thins") is True
+    assert classify_headline("Bitcoin trades sideways as volume thins")[0] is NewsSeverity.NONE
+
+
+def test_relevance_matches_on_word_boundaries_too() -> None:
+    """관련성 판정도 부분문자열로 새면 안 된다."""
+    # 'ethereum' 없이 'ether' 를 포함하는 무관 단어가 통과하면 안 된다.
+    assert headline_is_relevant("Aether Labs announces a funding round") is False

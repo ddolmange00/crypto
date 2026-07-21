@@ -65,6 +65,7 @@ _CRITICAL_TERMS: Tuple[str, ...] = (
     "halts withdrawals",
     "halted withdrawals",
     "depeg",
+    "depegs",
     "depegged",
     "collapse",
     "collapsed",
@@ -113,6 +114,46 @@ _QUALIFIER_TERMS: Tuple[str, ...] = (
 
 _DEFAULT_MAX_AGE = timedelta(hours=6)
 _WORD_SPLIT = re.compile(r"[^a-z0-9]+")
+
+# -- RELEVANCE (2026-07-22 라이브 오탐 교정) -----------------------------------
+# A hazard word alone is NOT enough to move our size. Live proof: "Movement Labs files for Chapter 11
+# bankruptcy" matched CRITICAL and halved the notional on every entry — but Movement Labs is a small
+# project we do not trade, and its failure says nothing about BTC/ETH. Sizing was being cut on an
+# unrelated event, which is a real cost (forgone position) paid for no information.
+#
+# So a headline earns a severity only if it plausibly touches OUR book. Two ways it can:
+#   1. it names an asset we trade (or a major whose move drags the whole market), or
+#   2. it is SYSTEMIC — venues, stablecoins, regulators, macro, the asset class itself — the class of
+#      event that reprices everything regardless of which ticker is in the headline.
+# Anything else is recorded and displayed but never sized on (표시는 하되 매매에는 안 닿는다).
+#
+# Fail-QUIET direction is deliberate: an ambiguous headline yields NO size cut. A genuine market-wide
+# shock (an exchange failing, a major depegging, a Fed surprise) always names one of these terms, so
+# the miss risk is small — whereas unrelated altcoin drama is constant, and treating it as hazard
+# would keep the book permanently and pointlessly halved.
+_ASSET_TERMS: Tuple[str, ...] = (
+    "bitcoin", "btc",
+    "ethereum", "eth", "ether",
+    "solana", "sol",
+    "xrp", "ripple",
+    "bnb",
+    "dogecoin", "doge",
+)
+_SYSTEMIC_TERMS: Tuple[str, ...] = (
+    # the asset class / market as a whole
+    "crypto", "cryptocurrency", "crypto market", "digital asset", "digital assets",
+    "altcoin", "altcoins",
+    # venues + shared infrastructure whose failure is everyone's problem. NOTE "protocol"/"token"
+    # are deliberately NOT here: every isolated project is also a "protocol with a token", so adding
+    # them would re-open the exact false positive this gate exists to close.
+    "exchange", "binance", "coinbase", "okx", "bybit", "kraken",
+    "bridge", "defi",
+    # settlement rails
+    "stablecoin", "tether", "usdt", "usdc",
+    # policy / macro that reprices risk assets wholesale
+    "federal reserve", "fed", "fomc", "cpi", "inflation", "rate cut", "rate hike",
+    "etf", "sec", "cftc", "regulator", "regulators",
+)
 
 
 @dataclass(frozen=True)
@@ -164,6 +205,22 @@ def _matches(tokens: frozenset, normalized: str, terms: Iterable[str]) -> Tuple[
         elif term in tokens:
             hits.append(term)
     return tuple(hits)
+
+
+def headline_is_relevant(headline: str, summary: str = "") -> bool:
+    """Whether this headline can plausibly move the book we actually hold.
+
+    True when it names a traded/major asset, or describes a SYSTEMIC event (venue, stablecoin,
+    regulator, macro, the asset class itself). False for an isolated project's news — recorded and
+    shown, but never allowed to change position size. See ``_ASSET_TERMS`` / ``_SYSTEMIC_TERMS``.
+    """
+    text = f"{headline} {summary}".strip()
+    normalized = " ".join(_WORD_SPLIT.split(text.lower())).strip()
+    tokens = _tokens(text)
+    return bool(
+        _matches(tokens, normalized, _ASSET_TERMS)
+        or _matches(tokens, normalized, _SYSTEMIC_TERMS)
+    )
 
 
 def classify_headline(
@@ -233,9 +290,14 @@ def classify_news(
         if not (floor <= published <= ceiling):
             continue
         considered += 1
-        severity, terms = classify_headline(
-            str(getattr(row, "headline", "")), str(getattr(row, "summary", ""))
-        )
+        headline_text = str(getattr(row, "headline", ""))
+        summary_text = str(getattr(row, "summary", ""))
+        # RELEVANCE GATE: an unrelated project's hazard word must not size our book down. Skipped
+        # rows still count as CONSIDERED — the tape was read, it simply carried nothing that bears
+        # on what we hold.
+        if not headline_is_relevant(headline_text, summary_text):
+            continue
+        severity, terms = classify_headline(headline_text, summary_text)
         if severity is NewsSeverity.ELEVATED:
             elevated_count += 1
         if _SEVERITY_RANK[severity] > _SEVERITY_RANK[best_severity]:
@@ -265,5 +327,6 @@ __all__ = [
     "NewsSeverity",
     "NewsSeverityConfig",
     "classify_headline",
+    "headline_is_relevant",
     "classify_news",
 ]
