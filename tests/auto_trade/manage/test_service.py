@@ -686,25 +686,20 @@ def test_tighten_invades_add_band_mirrors_f3(side, stop, band, invades) -> None:
     assert _tighten_invades_add_band(side, stop, band) is invades
 
 
-def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band() -> None:
-    # 42j-c #1 (lead judgment, 1st defense): BREAKEVEN_EARNED elects a TIGHTEN whose BE stop = entry
-    # (100) while a co-firing LADDER rung's band (99, 101) sits below/around entry. The tightened stop
-    # (100) invades the add band (100 >= band_low 99 = the F3 deny geometry), so the augmentation ADD is
-    # SUPPRESSED here (not just denied later at 06) with a visible journal reason. The protective TIGHTEN
-    # still executes.
-    #
-    # STRUCTURAL DEAD PATH (grok rec 3 — NOT over-suppression): BREAKEVEN_EARNED (BE stop = entry) ∩ a
-    # PULLBACK LADDER (its band always reaches at/below entry, adds.py ``_is_pullback_band``) is a
-    # STRUCTURALLY dead pair — the BE-to-entry stop ALWAYS invades a band whose low <= entry, so the add
-    # would ALWAYS be denied by 06 F3 anyway. Suppressing it is F3-correct, not an over-block. The
-    # PYRAMID path stays open: a winner's dynamic band sits ABOVE entry, so a BE/trail stop below the
-    # band's low does NOT invade and the augmentation add assembles (covered by the helper's clear cases).
+def test_a_tighten_is_capped_below_the_rung_so_the_2nd_entry_survives() -> None:
+    # 대표님 2026-07-22 재설계: 이전에는 BREAKEVEN 이 스톱을 진입가(100)로 올려 LADDER rung(99,101)을
+    # 침범하면 2차 진입을 **포기**했다("structurally dead pair"). 대표님 설계는 정반대다 — 스톱을
+    # 그냥 본절로 올리지 말고 "2차 가격 구간 밑으로만" 올려, 되돌림을 사려던 딥에서 자기 스톱에
+    # 털리지 않게 하고 2차를 **살린다**. BE-to-entry 후보(100)는 rung 바닥(99)으로 제한되고, 2차
+    # 진입은 억제되지 않는다. 계획이 죽으면(체결/취소/무효화) 본절·익절 관리가 정상 재개된다.
     from auto_trade.manage.adds import PlannedAddLeg
     from auto_trade.manage.intent import TightenDirective
     from auto_trade.manage.service import REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
     from auto_trade.scenario.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(
+        current_stop=85.0, liquidation_guard_price=80.0, invalidation_price=96.0
+    )
     plan = run_manage_tick(
         _frame(position, mark_price=100.5),
         candles=(_straddle_ladder_bar(),),
@@ -714,27 +709,26 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band() -> Non
         now=NOW,
         directive_ttl_sec=_TTL,
         has_unknown_orders=False,
-        favorable_r=1.2,       # >= be_earn_r 1.0 -> BREAKEVEN_EARNED (stop 85 < entry 100)
-        max_favorable_r=1.4,   # giveback 0.2 <= cap 0.5 -> NOT exhaustion (isolate BREAKEVEN)
-        bars_held=5,           # >= min_bars_before_breakeven 3 -> BE stop computes (= entry 100)
+        favorable_r=1.2,
+        max_favorable_r=1.4,
+        bars_held=5,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
-        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the add gate permits
+        current_regime=MarketRegime.RANGE,
     )
-    # The protective TIGHTEN is elected and executes (BE-to-entry stop 100).
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert isinstance(plan.directive, TightenDirective)
-    assert plan.directive.approval.stop_price == pytest.approx(100.0)
-    # The augmentation ADD is SUPPRESSED (the tightened stop invades the add band).
-    assert plan.add_intent is None
-    suppressed_journal = next(
-        e for e in plan.journal_entries
-        if e.reason == REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+    # 스톱은 본절(100)이 아니라 무효화 경계(96)까지만 — rung 바닥(99)보다도 아래라, 되돌림 확정
+    # 봉의 wick(실측 98.9)이 rung 바닥을 뚫어도 스톱에 안 걸린다. 무효화 아래로 가면 논지가 죽어
+    # 스톱이 맞는 게 정답이다.
+    assert plan.directive.approval.stop_price == pytest.approx(96.0)
+    # 그리고 2차 진입은 **살아 있다**(이전 설계에서는 억제됐다).
+    assert plan.add_intent is not None
+    assert not any(
+        e.reason == REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+        for e in plan.journal_entries
     )
-    assert suppressed_journal.situation == "planned_ladder_ready"
-    assert suppressed_journal.action == "add_partial"
-    assert suppressed_journal.route == "risk_increase"
 
 
 def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> None:
@@ -745,7 +739,9 @@ def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> N
     from auto_trade.manage.adds import PlannedAddLeg
     from auto_trade.scenario.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(
+        current_stop=85.0, liquidation_guard_price=80.0, invalidation_price=96.0
+    )
     plan = run_manage_tick(
         _frame(position, mark_price=100.5),
         candles=(_straddle_ladder_bar(),),
@@ -864,6 +860,7 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() 
         leg_id="leg-1",
         current_stop=115.0,             # a SHORT stop above entry (loss side)
         liquidation_guard_price=130.0,  # loss side (above), not breached at mark 99.5
+        invalidation_price=104.0,       # SHORT 무효화는 진입 위 (mark 99.5 미돌파)
     )
     plan = run_manage_tick(
         _frame(position, mark_price=99.5),
@@ -884,13 +881,14 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() 
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert isinstance(plan.directive, TightenDirective)
-    assert plan.directive.approval.stop_price == pytest.approx(100.0)  # BE-to-entry (SHORT tighter=lower)
-    assert plan.add_intent is None
-    suppressed_journal = next(
-        e for e in plan.journal_entries
-        if e.reason == REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+    # SHORT 거울상: 스톱은 본절(100)이 아니라 무효화 경계(104)까지만 — rung 천장(101)보다도 위.
+    assert plan.directive.approval.stop_price == pytest.approx(104.0)
+    # 2차 진입은 살아 있다.
+    assert plan.add_intent is not None
+    assert not any(
+        e.reason == REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY
+        for e in plan.journal_entries
     )
-    assert suppressed_journal.situation == "planned_ladder_ready"
 
 
 def test_structural_invalidation_and_debt_cofire_flattens_through_the_service() -> None:

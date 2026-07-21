@@ -345,6 +345,59 @@ def noise_floored_stop(
     return None
 
 
+def rung_preserving_stop(
+    side: Side,
+    candidate: Optional[float],
+    current_stop: Optional[float],
+    rung_planned: bool,
+    invalidation_price: Optional[float],
+) -> Optional[float]:
+    """Hold the stop OUT of the zone where a planned 2nd entry fills (대표님 2026-07-22).
+
+    THE CONTRADICTION THIS RESOLVES. A ladder plans to buy a pullback into its rung, while profit
+    protection wants to ratchet the stop up as soon as the position gains. Run together, the stop
+    reaches the pullback first and the position is closed by its own stop on the very dip the plan was
+    waiting to buy — so the 2nd entry can NEVER fill. The two features silently cancelled each other,
+    and nothing in the stop lane referenced the rung at all.
+
+    대표님's formulation: *"바로 본절 나가게 스탑 가격을 바로 올리는 게 아니라 2차 가격 구간 밑으로만
+    스탑 올려두고 ..."* — while a 2nd entry is still planned, do not raise the stop into the pullback
+    zone; resume full breakeven/profit management once the plan is gone (``rung_planned`` False).
+
+    WHY THE CAP IS THE INVALIDATION, NOT THE RUNG BAND. The rung fill is confirmed by a *closed* bar
+    (dip-hold-resume), and that bar's WICK routinely pierces below the rung's own low — a live sample
+    dipped to 98.9 to confirm a rung whose band floor was 99.0. So a stop parked at the rung floor
+    would be taken out by the exact bar that fills the 2nd entry. The only level a legitimate pullback
+    never breaches is the scenario's invalidation boundary — below it the thesis is dead and stopping
+    out is CORRECT. So the stop may rise only up to (never past) the invalidation while a rung is
+    planned. This still lets the stop climb toward the invalidation from a wider start; it just cannot
+    enter the fill zone.
+
+    Fail-safe: when a rung is planned but no invalidation price is available, we cannot prove any
+    raised level is clear of the fill zone, so we ABSTAIN (``None`` → the existing protective stop
+    stands) rather than guess a cap. Loosening is impossible either way — a capped level that does not
+    improve on ``current_stop`` also abstains, never retreats.
+    """
+    if candidate is None or not rung_planned:
+        return candidate
+    if invalidation_price is None or not math.isfinite(invalidation_price):
+        return None  # cannot prove the raise clears the fill zone → keep the existing stop
+
+    if side is Side.LONG:
+        capped = min(candidate, invalidation_price)
+    elif side is Side.SHORT:
+        capped = max(candidate, invalidation_price)
+    else:
+        return candidate
+    if not (math.isfinite(capped) and capped > 0):
+        return None
+    if current_stop is not None:
+        improves = capped > current_stop if side is Side.LONG else capped < current_stop
+        if not improves:
+            return None
+    return capped
+
+
 def breakeven_stop(
     frame: ManageFrame, bars_held: int, config: PayoffConfig
 ) -> Optional[float]:
@@ -392,6 +445,7 @@ __all__ = [
     "breakeven_stop",
     "noise_floor_distance",
     "noise_floored_stop",
+    "rung_preserving_stop",
     "runner_trail_stop",
     "tp1_scaleout_fraction",
 ]

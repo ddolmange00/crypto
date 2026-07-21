@@ -115,6 +115,7 @@ from auto_trade.manage.payoff import (
     PayoffConfig,
     breakeven_stop,
     noise_floored_stop,
+    rung_preserving_stop,
     runner_trail_stop,
     tp1_scaleout_fraction,
 )
@@ -720,6 +721,7 @@ def run_manage_tick(
             config=config,
             bars_held=bars_held,
             max_favorable_r=max_favorable_r,
+            planned_add_leg=planned_add_leg,
             firing_situations=firing_situations,
         )
         if stop_price is not None:
@@ -1080,6 +1082,7 @@ def _tighten_stop_candidate(
     config: PayoffConfig,
     bars_held: Optional[int],
     max_favorable_r: Optional[float],
+    planned_add_leg=None,
     firing_situations: frozenset[Situation] = frozenset(),
 ) -> Optional[float]:
     """The protective stop a TIGHTEN_STOP decision proposes, or ``None`` to abstain.
@@ -1126,7 +1129,17 @@ def _tighten_stop_candidate(
     # more-protective merge of both — leaves through here, so the floor is enforced ONCE for the
     # whole class rather than re-derived per producer. Without it the trail crushed a -1.027%
     # entry stop to -0.032% (inside the round-trip fee) and killed swing positions in 5-8 minutes.
-    return noise_floored_stop(frame, candles, config, candidate, proven)
+    floored = noise_floored_stop(frame, candles, config, candidate, proven)
+    # RUNG 보존 (대표님 2026-07-22): 2차 진입이 아직 계획돼 있으면 스톱은 그 구간 바깥까지만
+    # 올라간다. 이게 없으면 되돌림을 사려던 바로 그 딥에서 자기 스톱에 먼저 털려 2차가 영원히
+    # 체결되지 못한다 — 사다리와 이익보호가 서로를 무효화하던 모순.
+    return rung_preserving_stop(
+        frame.position.side,
+        floored,
+        frame.position.current_stop,
+        planned_add_leg is not None,
+        frame.position.invalidation_price,
+    )
 
 
 def _add_band_candidate(
