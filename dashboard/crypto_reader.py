@@ -4369,6 +4369,63 @@ def _build_upcoming_macro_events(now: datetime, *, limit: int = 6) -> list[dict[
     return out
 
 
+def _level_regime_cell(
+    path: Path, symbol: str, level: Any
+) -> dict[str, Any] | None:
+    """봇이 사이징에 쓰는 분위수를 **그대로 재현**해 싣는다 (mirror — 재판정 아님).
+
+    대시보드가 자체 임계로 "VIX 20 이상은 위험" 같은 판정을 내리면 봇과 어긋난다 — 과거에 화면이
+    15/20/28 을, 봇이 20/30 을 쓰던 사고가 정확히 그것이었다. 그래서 봇과 **동일한 함수**
+    (``classify_level_regime``)를 **동일한 창**(``_LEVEL_HISTORY_DAYS``)으로 호출하고, 두 상수를
+    봇 모듈에서 import 한다(하드코딩하면 그 순간 이원화가 다시 열린다).
+
+    표본이 모자라면 값이 아니라 **사유**를 싣는다: 봇도 그 구간엔 무반응이므로, 화면이 임의의
+    중립값을 보여주면 "측정된 중립"으로 오독된다. import/읽기 실패는 fail-soft(None).
+    """
+    if not isinstance(level, (int, float)):
+        return None
+    try:
+        from auto_trade.observe.level_regime import (
+            DEFAULT_MIN_SAMPLES,
+            classify_level_regime,
+        )
+        from auto_trade.observe.macro_collector import _LEVEL_HISTORY_DAYS
+    except Exception:  # noqa: BLE001 — 봇 모듈 미가용 시 패널만 비운다
+        return None
+    try:
+        since = (datetime.now(timezone.utc) - timedelta(days=_LEVEL_HISTORY_DAYS)).timestamp()
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                f"SELECT value FROM {_V3_MACRO_TABLE} "
+                "WHERE kind='index' AND symbol=? AND observed_at >= ? ORDER BY observed_at ASC",
+                (symbol, since),
+            ).fetchall()
+    except sqlite3.Error:
+        return None
+    history = [r["value"] for r in rows]
+    regime = classify_level_regime(symbol, float(level), history)
+    if regime is None:
+        usable = sum(1 for v in history if isinstance(v, (int, float)))
+        return {
+            "percentile": None,
+            "score": None,
+            "sample_count": usable,
+            "min_samples": DEFAULT_MIN_SAMPLES,
+            "blank_reason": (
+                f"이력 {usable}/{DEFAULT_MIN_SAMPLES}건 — 분위수 판정 대기"
+                "(봇도 이 구간에는 사이징에 반영하지 않습니다)."
+            ),
+        }
+    return {
+        "percentile": regime.percentile,
+        "score": regime.score,
+        "sample_count": regime.sample_count,
+        "min_samples": DEFAULT_MIN_SAMPLES,
+        "blank_reason": None,
+    }
+
+
 def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     """미장 스냅샷 패널(market_brief) — V3 macro 스토어 직독(mirror, fail-soft).
 
@@ -4418,17 +4475,34 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     spy, qqq, uup = _cell("etf", "SPY"), _cell("etf", "QQQ"), _cell("etf", "UUP")
     tlt, vixy = _cell("etf", "TLT"), _cell("etf", "VIXY")
     vixcls, dgs10 = _cell("fred", "VIXCLS"), _cell("fred", "DGS10")
+    # 실시간 인덱스 레벨(Yahoo, kind="index"). FRED 는 일간 발표라 데이터 시각이 이틀 전인데
+    # freshness 만 보면 FRESH 로 읽혀 현재값으로 오독된다(대표님 2026-07-22 지적) — 둘을 분리해
+    # 싣고, 프론트가 "실시간 vs 일간"을 구분해 보여줄 수 있게 한다.
+    vix_idx, tnx_idx = _cell("index", "^VIX"), _cell("index", "^TNX")
+    vix_regime = _level_regime_cell(path, "^VIX", _gv(vix_idx, "value"))
+    tnx_regime = _level_regime_cell(path, "^TNX", _gv(tnx_idx, "value"))
     # session_state 는 프레임 단위 공통값 — 아무 etf 행에서든 동일하게 실린다.
     sess_row = spy or qqq or uup or tlt or vixy or vixcls or dgs10
     base["us_indices"] = {
         # 봇이 관측한 ETF 프록시/FRED 레벨을 그대로. QQQ=나스닥100 추종 ETF, SPY=S&P500 ETF.
         "nasdaq_price": _gv(qqq, "value"), "nasdaq_change_pct": _gv(qqq, "change_pct"),
         "sp500_price": _gv(spy, "value"), "sp500_change_pct": _gv(spy, "change_pct"),
-        # VIX 레벨 = FRED VIXCLS(실제 지수), 변화율 = VIXY(봇이 risk_score 에 쓰는 선물-ETF 프록시).
-        "vix_level": _gv(vixcls, "value"), "vix_change_pct": _gv(vixy, "change_pct"),
+        # VIX 레벨 = 실시간 ^VIX(Yahoo). 없으면 FRED VIXCLS 로 폴백하되 어느 쪽인지 라벨로 밝힌다.
+        "vix_level": _gv(vix_idx, "value") if vix_idx else _gv(vixcls, "value"),
+        "vix_level_source": "realtime" if vix_idx else ("fred_daily" if vixcls else None),
+        "vix_change_pct": _gv(vix_idx, "change_pct") if vix_idx else _gv(vixy, "change_pct"),
+        # 봇이 사이징에 쓰는 것과 동일한 분위수(같은 함수·같은 90일 창). 표본 부족이면 None +
+        # 사유 — 대시보드가 자체 임계로 재판정하지 않는다(과거 15/20/28 vs 봇 20/30 사고 방지).
+        "vix_regime": vix_regime,
+        "ten_year_regime": tnx_regime,
+        # FRED 일간 값은 별도로 — 실시간과 섞이면 "FRESH=지금값"으로 오독된다.
+        "vix_level_fred_daily": _gv(vixcls, "value"),
+        "ten_year_yield_fred_daily": _gv(dgs10, "value"),
         "dollar_index_change_pct": _gv(uup, "change_pct"), "dollar_index_price": _gv(uup, "value"),
         # FRED 레벨 시리즈(DGS10/VIXCLS)는 일별 change_pct 를 스토어에 담지 않는다 — 레벨만 인용.
-        "ten_year_yield_change_bps": None, "ten_year_yield_level": _gv(dgs10, "value"),
+        "ten_year_yield_change_bps": None,
+        "ten_year_yield_level": _gv(tnx_idx, "value") if tnx_idx else _gv(dgs10, "value"),
+        "ten_year_yield_source": "realtime" if tnx_idx else ("fred_daily" if dgs10 else None),
         "tlt_change_pct": _gv(tlt, "change_pct"), "tlt_price": _gv(tlt, "value"),
         "market_session": _gv(sess_row, "session_state"),  # raw UsSessionState — 프론트가 라벨 매핑
         "freshness": {
@@ -4436,6 +4510,7 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
             "UUP": _gv(uup, "freshness"), "TLT": _gv(tlt, "freshness"),
             "VIXY": _gv(vixy, "freshness"), "VIXCLS": _gv(vixcls, "freshness"),
             "DGS10": _gv(dgs10, "freshness"),
+            "^VIX": _gv(vix_idx, "freshness"), "^TNX": _gv(tnx_idx, "freshness"),
         },
         "fields_present": sorted(f"{k}:{s}" for (k, s) in by.keys()),
     }

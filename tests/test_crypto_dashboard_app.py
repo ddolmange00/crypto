@@ -2188,7 +2188,7 @@ def _make_exit_reviews(path, rows):
     )
     for r in rows:
         payload = {
-            "markout_horizon_bars": r.get("markout_horizon_bars", 6),
+            "markout_horizon_bars": r.get("markout_horizon_bars", 240),
             "markout_evaluable": r.get("markout_evaluable", True),
             "reason": r.get("reason", "classified from net-R x markout"),
         }
@@ -2206,7 +2206,11 @@ def _make_exit_reviews(path, rows):
 
 
 def test_exit_verdict_good_full_horizon_quoted(tmp_path, monkeypatch):
-    """good verdict(6-bar 확정) → 봇 판정·markout 그대로 인용 + '잘한 매매' 라벨 + markout_full."""
+    """good verdict(만기 관측 확정) → 봇 판정·markout 그대로 인용 + '잘한 매매' 라벨 + markout_full.
+
+    horizon 은 2026-07-22 에 6 마크(~3분) -> 240 마크(~2시간)로 넓혔다. 6 마크짜리 관측을
+    "확정"이라 부르던 것이 대표님 지적("팔고나서 몇분 찔금 관찰")의 핵심이었다.
+    """
     db = tmp_path / "runtime.sqlite3"
     pid = _seed_review_runtime(db)
     jrnl = tmp_path / "learning.sqlite3"
@@ -2216,7 +2220,7 @@ def test_exit_verdict_good_full_horizon_quoted(tmp_path, monkeypatch):
     ])
     _make_exit_reviews(jrnl, [
         {"position_id": pid, "verdict": "good", "regret_kind": "captured",
-         "realized_net_r": 0.5, "markout_final_r": 0.10, "markout_horizon_bars": 6},
+         "realized_net_r": 0.5, "markout_final_r": 0.10, "markout_horizon_bars": 240},
     ])
     monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
     monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
@@ -2227,8 +2231,8 @@ def test_exit_verdict_good_full_horizon_quoted(tmp_path, monkeypatch):
     assert vd["verdict"] == "good" and vd["verdict_label"] == "잘한 매매"
     assert vd["verdict_class"] == "good"
     assert vd["regret_kind"] == "captured" and "거의 다 먹음" in vd["regret_label"]
-    assert vd["markout_final_r"] == 0.10 and vd["markout_horizon_bars"] == 6
-    assert vd["markout_full"] is True and vd["confidence_label"] == "확정(6-bar)"
+    assert vd["markout_final_r"] == 0.10 and vd["markout_horizon_bars"] == 240
+    assert vd["markout_full"] is True and vd["confidence_label"] == "확정(240-bar)"
     assert a["review_meta"]["verdicts_available"] is True
     assert a["review_meta"]["verdict_count"] == 1
 
@@ -2240,7 +2244,7 @@ def test_exit_verdict_regret_missed_runner_markout(tmp_path, monkeypatch):
     jrnl = tmp_path / "learning.sqlite3"
     _make_exit_reviews(jrnl, [
         {"position_id": pid, "verdict": "regret", "regret_kind": "missed_runner",
-         "realized_net_r": 0.5, "markout_final_r": 1.85, "markout_horizon_bars": 6},
+         "realized_net_r": 0.5, "markout_final_r": 1.85, "markout_horizon_bars": 240},
     ])
     monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
     monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
