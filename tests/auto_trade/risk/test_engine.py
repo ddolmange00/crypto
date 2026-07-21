@@ -156,6 +156,52 @@ def _bracket(**overrides):
     return VenueBracket(**values)
 
 
+def _thin_stop_intent(stop_price: float):
+    """The live L1_fvg_reclaim_day geometry: an entry whose invalidation sits a hair away."""
+    base = _intent()
+    thin = replace(base, invalidation=replace(base.invalidation, boundary=stop_price))
+    return replace(thin, payload_digest=expected_entry_intent_payload_digest(thin))
+
+
+def test_fee_floor_denies_an_entry_whose_round_trip_costs_more_than_its_risk():
+    """THE 2026-07-21 POST-MORTEM LOCK. Sizing is risk_cash / stop_distance, so a hair-thin stop
+    buys a huge notional and the FEE alone exceeds the risk taken — arithmetically unwinnable.
+    Live day: L1_fvg_reclaim_day entered on a 0.108% median stop (min 0.007%) against a ~0.08%
+    round trip, produced a 6% win rate and an average loss of -1.894R, and burned the account to
+    the daily-loss kill before any calibration data could accumulate. The graduated EV gate does
+    NOT cover this (edge_sizing skips economically_selectable for ungraduated cells, and every cell
+    is ungraduated), so this floor is pure geometry and works during bootstrap."""
+    entry = _intent().entry_band.reference
+    # 0.1% stop -> cost_r = 0.0008 / 0.001 = 0.8R of fee. Denied.
+    decision = evaluate_entry_intent(
+        _thin_stop_intent(entry * 0.999),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "entry_cost_over_fee_floor" in decision.reasons
+
+
+def test_fee_floor_admits_a_structurally_sane_stop():
+    """The floor must NOT choke off bootstrap data collection: a stop wide enough to pay for its own
+    round trip still trades (live A5_htf_day_pullback ran a 0.429% median stop and is unaffected)."""
+    entry = _intent().entry_band.reference
+    decision = evaluate_entry_intent(
+        _thin_stop_intent(entry * 0.99),  # 1% stop -> cost_r = 0.08R
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert "entry_cost_over_fee_floor" not in decision.reasons
+
+
 def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
     decision = evaluate_entry_intent(
         _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW

@@ -327,7 +327,10 @@ def build_runtime(
         calibration_store=calibration_store,
     )
 
-    limits = RiskLimits()
+    # Price the structural fee floor from the SAME resolved taker rate the shadow ledger charges
+    # (app.fees SSOT) rather than the dataclass default, so the gate can never drift from the fee the
+    # fills actually pay. Round trip = entry taker + exit taker.
+    limits = RiskLimits(round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0)
     kill_tuning = KillPolicyTuning()
     portfolio_store = SqlitePortfolioSnapshotStore(
         main_db,

@@ -58,6 +58,30 @@ class RiskLimits:
     )
     max_daily_loss_fraction: float = 0.05
     max_drawdown_fraction: float = 0.15
+    # STRUCTURAL FEE FLOOR (2026-07-21 live post-mortem). Sizing is
+    # ``quantity = risk_cash / stop_distance``, so a tight stop buys a LARGE notional — and fees
+    # scale with notional while the risk budget does not. The round-trip cost expressed in R is
+    # therefore ``round_trip_fee_fraction / stop_fraction`` and depends ONLY on the fee rate and the
+    # stop width (never on risk_cash). Live day: median stop 0.194% against a ~0.08-0.10% round trip
+    # meant the FEE alone was ~0.4R, and 10 of 30 positions paid MORE in fees than their entire risk
+    # budget (worst: a 0.025% stop = 4R of fee). That is arithmetically unwinnable, and it produced a
+    # 6% win rate with an average loss of -1.894R (the stop cannot cap a loss the fee already
+    # exceeded). The calibration/EV gate does NOT catch it: ``edge_sizing`` skips
+    # ``economically_selectable`` for UNGRADUATED cells (and every cell is ungraduated while the
+    # graduation proof is record-only), so bootstrap trades had no economic gate at all.
+    # This floor is calibration-INDEPENDENT (pure geometry) so it works during bootstrap, which is
+    # exactly when the account is most vulnerable — the whole point is to still allow data
+    # collection, but only on trades whose geometry can pay for itself.
+    # 0.33 = the round trip may not exceed 1/3 of the risk taken (equivalently: stop >= 3x the
+    # round-trip fee). Chosen from the live day's counterfactual: it removes 82% of the loss
+    # (-$441 of -$541) while still admitting 14 of 32 trades, and it is deliberately the looser of
+    # the two best cells (0.25 scored marginally better on that single day) to avoid overfitting one
+    # session and to keep the bootstrap sample flowing.
+    max_entry_cost_r: float = 0.33
+    # Round-trip taker cost as a fraction of notional. Default mirrors ``app.fees``
+    # (DEFAULT_TAKER_FEE_RATE 0.0004 x 2 sides); composition overrides it from that same resolved
+    # SSOT so the gate always prices the fee the shadow ledger actually charges (no dual source).
+    round_trip_fee_fraction: float = 0.0008
     max_portfolio_age_seconds: float = 10.0
 
     def __post_init__(self) -> None:

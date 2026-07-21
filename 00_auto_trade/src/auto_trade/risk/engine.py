@@ -167,6 +167,17 @@ def evaluate_entry_intent(
         stop_price=intent.invalidation.boundary,
         side=intent.side,
     )
+    # STRUCTURAL FEE FLOOR — deny a trade whose round trip costs more than
+    # ``limits.max_entry_cost_r`` of the risk it takes. Sizing is risk_cash / stop_distance, so the
+    # cost in R is fee_fraction / stop_fraction and is independent of risk_cash: a stop tighter than
+    # ``round_trip_fee_fraction / max_entry_cost_r`` cannot pay for its own execution no matter how
+    # the position is sized. This is pure geometry, so unlike ``economically_selectable`` (skipped for
+    # ungraduated cells) it protects the BOOTSTRAP phase — the window where the account is funding the
+    # very data the calibration needs. See RiskLimits.max_entry_cost_r for the live post-mortem.
+    if limits.round_trip_fee_fraction > 0 and limits.max_entry_cost_r > 0:
+        entry_cost_r = limits.round_trip_fee_fraction / geometry.stop_fraction
+        if entry_cost_r > limits.max_entry_cost_r:
+            return _deny("entry_cost_over_fee_floor")
     resolved = resolve_leg_sizing(
         geometry=geometry,
         symbol=intent.symbol,
