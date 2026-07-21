@@ -1010,6 +1010,7 @@ def apply_recovery_kill(
     store: AuthorityVersionStore,
     *,
     health_ready: bool,
+    escalation_confirmed: bool = True,
     now: "datetime | None" = None,
 ) -> None:
     """Bridge recovery decisions into the durable kill authority.
@@ -1018,14 +1019,26 @@ def apply_recovery_kill(
     an active recovery kill feeds kill_entries back into decide_recovery, so
     ready health yields HALT_NEW (never READY) and the kill could never
     self-release on decision.state alone.
+
+    ``escalation_confirmed`` is the caller's trip-side debounce verdict (default True =
+    previous behaviour). When an escalating decision (a FAILED state or an ESCALATE action)
+    arrives with ``escalation_confirmed=False``, the durable kill is NOT tripped this tick —
+    the escalation has not yet persisted long enough to be treated as sustained rather than a
+    self-healing transient (``app/ticks.py`` mints this verdict and NEVER passes False for a
+    fail-closed cause: a FAILED state or an effect-truth loss is confirmed on the first tick).
+    An unconfirmed escalation still returns WITHOUT touching the clear path, so an already-active
+    recovery kill is left exactly as it is (neither re-tripped nor released). Metric (financial)
+    re-evaluation is unaffected — it runs in ``run_kill_producers`` after this bridge.
     """
 
     if (
         decision.state is RecoveryState.FAILED
         or RecoveryAction.ESCALATE in decision.actions
     ):
-        store.trip_if_clear(f"recovery:{decision.state.value}", now=now)
-    elif decision.state is RecoveryState.READY or (
+        if escalation_confirmed:
+            store.trip_if_clear(f"recovery:{decision.state.value}", now=now)
+        return
+    if decision.state is RecoveryState.READY or (
         decision.state is RecoveryState.HALT_NEW and health_ready
     ):
         store.clear_if_reason("recovery:")
@@ -1059,6 +1072,7 @@ def run_kill_producers(
     facts: KillFacts,
     limits: RiskLimits,
     tuning: KillPolicyTuning,
+    escalation_confirmed: bool = True,
 ) -> AuthorityVersionSnapshot:
     """Apply the recovery bridge, then metric policy — in that order, one call.
 
@@ -1066,9 +1080,21 @@ def run_kill_producers(
     re-evaluation in the same tick so a still-breaching metric condition
     (masked while the recovery reason held the single kill slot) re-trips
     before any claim can observe the cleared flag.
+
+    ``escalation_confirmed`` (default True = previous behaviour) is forwarded to the recovery
+    bridge as the trip-side debounce verdict: a not-yet-sustained recovery escalation is not
+    tripped this tick. The metric policy pass below is NOT gated by it — financial breaches
+    (daily_loss / drawdown / entry_rate) and their re-trip-after-recovery-clear contract are
+    untouched.
     """
 
-    apply_recovery_kill(decision, store, health_ready=health_ready, now=facts.now)
+    apply_recovery_kill(
+        decision,
+        store,
+        health_ready=health_ready,
+        escalation_confirmed=escalation_confirmed,
+        now=facts.now,
+    )
     return KillProducer.evaluate_and_apply(store, facts, limits, tuning)
 
 

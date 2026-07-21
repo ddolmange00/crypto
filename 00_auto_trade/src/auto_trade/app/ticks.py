@@ -71,7 +71,7 @@ from auto_trade.infra.kill import (
     KillPolicyTuning,
     run_kill_producers,
 )
-from auto_trade.infra.recovery import decide_recovery
+from auto_trade.infra.recovery import RecoveryAction, RecoveryState, decide_recovery
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.observe.health import DataHealthState
@@ -101,6 +101,27 @@ _COOLDOWN_OBSERVATION_WINDOW_SECONDS: float = 60.0
 # the reducer is read normally and a failure trips as it always did. Six ticks is ~60s at the default
 # 10s kill cadence, comfortably past the 20s scan-tick timeout that the window is meant to cover.
 _MAX_COLD_REGISTRY_SKIPS: int = 6
+
+# Trip-side hysteresis for the recovery kill (2026-07-21 kill-flap root fix). The recovery bridge
+# CLEAR path already requires ``consecutive_healthy_samples >= 3`` (HealthSnapshot.ready), but the
+# TRIP path had NO persistence requirement: a SINGLE kill tick observing a transient
+# ``protection_debt`` (an open position's mark momentarily on the wrong side of its protective stop,
+# or a sub-tick fill→arm gap — both self-heal in one to two ticks) tripped the DURABLE,
+# epoch-bumping, 대표님-alerting ``recovery:protective_only`` kill, which then cleared once health
+# re-settled, then re-tripped on the next transient — the observed epoch 6→7→8→9 flap. This asymmetry
+# is the root: make the trip require the escalation to PERSIST this many consecutive kill ticks
+# (trip lands on the 3rd escalation tick = ~20s past the first, i.e. two 10s intervals — symmetric to
+# the 3-sample clear gate) so noise cannot flap a durable kill while a GENUINELY sustained protection
+# debt still trips (after the debounce). A fail-closed escalation cause (a FAILED recovery state, or a
+# real effect-truth loss — account/store/owner) is NEVER debounced: it trips on the first tick,
+# unchanged (see ``_run_kill_sync``).
+# NOTE (2026-07-21, 3-lens verify — safety/quant/grok): in the CURRENT wiring this immediate-trip axis
+# is DEAD — ``_build`` hardcodes account_known/store_healthy/owner_fenced=True and ``decide_recovery``
+# never returns FAILED, so ``immediate_escalation`` is always False and EVERY recovery escalation
+# (all protection_debt-driven) goes through the debounce. This is forward-correct: when health wiring
+# later feeds real account/store/owner signals, the immediate-trip branch activates unchanged. Until
+# then, do NOT read the immediate-trip branch as live behaviour (§3-J latent-coupling lock).
+_RECOVERY_ESCALATION_DEBOUNCE_TICKS: int = 3
 
 
 class RuntimeTicks:
@@ -192,6 +213,11 @@ class RuntimeTicks:
         self._cold_registry_skips = 0
         # Kill-tick-only state (kill ticks are reducer-lock serialized -> single-threaded).
         self._consecutive_healthy = 0
+        # Run of consecutive kill ticks whose recovery decision escalated on a DEBOUNCE-ELIGIBLE
+        # (transient-prone protection_debt) cause. Trip-side hysteresis: the durable recovery kill
+        # only trips once this reaches ``_RECOVERY_ESCALATION_DEBOUNCE_TICKS`` (see ``_run_kill_sync``).
+        # Reset to 0 the moment a tick does not escalate on that cause, so it counts CONSECUTIVE ticks.
+        self._consecutive_escalation = 0
         self._health_revision = 0
         # Edge-trigger memo for the authority-state log line (observation only — see
         # ``_log_kill_state``). None until the first kill tick observes the authority.
@@ -386,6 +412,10 @@ class RuntimeTicks:
             # fail-closed authority read also blocks entries while the store is unreadable.
             with self._state_lock:
                 self._consecutive_healthy = 0
+            # This tick carries NO escalation observation (the reducer read failed), so break the
+            # consecutive run rather than let a stale count carry across the gap — the reducer axis
+            # already fails closed below, so requiring a fresh consecutive run afterward is safe.
+            self._consecutive_escalation = 0
             # Stamp with the tick's exchange-timeline instant (not a raw local clock) so
             # ``kill_tripped_at`` and the frame watermark stay on ONE timeline — see
             # ``KillProducer.evaluate_and_apply``.
@@ -453,6 +483,32 @@ class RuntimeTicks:
             has_open_position=bool(snapshot.positions),
             kill_entries=snapshot.kill_entries,
         )
+        # TRIP-SIDE HYSTERESIS (2026-07-21 recovery-kill flap root fix). The recovery bridge would
+        # trip on a FAILED state or an ESCALATE action. Classify the cause: a FAILED recovery state or
+        # a genuine effect-truth loss (account/store/owner) is a fail-closed condition that must trip
+        # IMMEDIATELY and is never debounced; a PROTECTIVE_ONLY escalation whose sole driver is a
+        # transient ``protection_debt`` (effect-truth known) is debounced so a mark momentarily
+        # touching a stop cannot flap the durable, epoch-bumping, alerting kill. Confirmation requires
+        # the debounce-eligible escalation to persist ``_RECOVERY_ESCALATION_DEBOUNCE_TICKS``
+        # consecutive kill ticks (symmetric to the 3-sample clear gate). A still-active recovery kill
+        # is NEITHER tripped nor cleared while unconfirmed (apply_recovery_kill returns early), so this
+        # only suppresses the durable TRIP of a not-yet-sustained transient — never a clear, never the
+        # financial/reducer axes, never an exit.
+        escalates = (
+            decision.state is RecoveryState.FAILED
+            or RecoveryAction.ESCALATE in decision.actions
+        )
+        immediate_escalation = decision.state is RecoveryState.FAILED or not (
+            health.account_known and health.store_healthy and health.owner_fenced
+        )
+        if escalates and not immediate_escalation:
+            self._consecutive_escalation += 1
+        else:
+            self._consecutive_escalation = 0
+        escalation_confirmed = (
+            immediate_escalation
+            or self._consecutive_escalation >= _RECOVERY_ESCALATION_DEBOUNCE_TICKS
+        )
         after = run_kill_producers(
             self._authority,
             decision=decision,
@@ -460,6 +516,7 @@ class RuntimeTicks:
             facts=reduction.kill_facts,
             limits=self._limits,
             tuning=self._kill_tuning,
+            escalation_confirmed=escalation_confirmed,
         )
         # Observation-only: alert on a kill trip/clear transition (never gates the kill; the
         # authority mutation above already happened). Fail-soft inside the notifier.

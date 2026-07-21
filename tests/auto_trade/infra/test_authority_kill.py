@@ -525,6 +525,95 @@ def test_run_kill_producers_retrips_masked_metric_after_recovery_clear(
     assert state.kill_reason.startswith("daily_loss:")
 
 
+def _protective_only_decision(revision: int = 40) -> RecoveryDecision:
+    """An escalating PROTECTIVE_ONLY decision (protection_debt driver) — the debounced class."""
+
+    return RecoveryDecision(
+        RecoveryState.PROTECTIVE_ONLY, (RecoveryAction.ESCALATE,), revision
+    )
+
+
+def test_recovery_escalation_unconfirmed_does_not_trip(tmp_path) -> None:
+    """An escalating decision with escalation_confirmed=False must NOT trip the durable kill.
+
+    Trip-side hysteresis: a not-yet-sustained protection_debt transient is suppressed so it
+    cannot flap the epoch-bumping, alerting recovery kill (2026-07-21 kill-flap root fix).
+    """
+
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    epoch_before = store.read().kill_epoch
+    kill_module.apply_recovery_kill(
+        _protective_only_decision(),
+        store,
+        health_ready=False,
+        escalation_confirmed=False,
+    )
+    state = store.read()
+    assert not state.kill_entries
+    assert state.kill_reason == ""
+    assert state.kill_epoch == epoch_before  # no bump — the whole point of the flap fix
+
+
+def test_recovery_escalation_confirmed_trips(tmp_path) -> None:
+    """Once the escalation is confirmed (sustained), the durable recovery kill trips as before."""
+
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    kill_module.apply_recovery_kill(
+        _protective_only_decision(),
+        store,
+        health_ready=False,
+        escalation_confirmed=True,
+    )
+    state = store.read()
+    assert state.kill_entries
+    assert state.kill_reason == "recovery:protective_only"
+
+
+def test_recovery_unconfirmed_leaves_active_recovery_kill_untouched(tmp_path) -> None:
+    """An unconfirmed escalation must neither clear nor re-trip an ALREADY-active recovery kill.
+
+    apply_recovery_kill returns early on an unconfirmed escalation (before the clear path), so a
+    recovery kill tripped on a prior sustained tick survives byte-identically — no spurious epoch
+    churn, no accidental release.
+    """
+
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    kill_module.apply_recovery_kill(
+        _protective_only_decision(), store, health_ready=False, escalation_confirmed=True
+    )
+    tripped = store.read()
+    assert tripped.kill_reason == "recovery:protective_only"
+
+    kill_module.apply_recovery_kill(
+        _protective_only_decision(41),
+        store,
+        health_ready=False,
+        escalation_confirmed=False,
+    )
+    assert store.read() == tripped  # unchanged: same reason, same epoch, no clear
+
+
+def test_run_kill_producers_debounce_does_not_gate_financial_metric(tmp_path) -> None:
+    """escalation_confirmed=False suppresses only the recovery TRIP — the metric pass is ungated.
+
+    A financial breach in the same tick must still trip even while the recovery escalation is
+    debounced (the fail-closed axes are never softened by the flap fix).
+    """
+
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    state = kill_module.run_kill_producers(
+        store,
+        decision=_protective_only_decision(),
+        health_ready=False,
+        facts=_facts(daily_pnl=-500.0),
+        limits=RiskLimits(max_daily_loss_fraction=0.05),
+        tuning=kill_module.KillPolicyTuning(),
+        escalation_confirmed=False,
+    )
+    assert state.kill_entries
+    assert state.kill_reason.startswith("daily_loss:")  # financial axis, not recovery:
+
+
 def test_clear_if_reason_requires_namespace_prefix(tmp_path) -> None:
     store = _ready_store(tmp_path / "runtime.sqlite3")
     store.trip("daily_loss:2026-07-17")
