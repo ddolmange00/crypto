@@ -39,6 +39,7 @@ from auto_trade.observe.market_context import MacroField, MarketContext, UsMarke
 from auto_trade.observe.news_severity import classify_news
 from auto_trade.observe.sources.macro_sources import (
     FinnhubNewsSource,
+    YahooIndexSource,
     FinnhubQuoteSource,
     FredSeriesSource,
     MacroFetchError,
@@ -58,6 +59,10 @@ logger = logging.getLogger(__name__)
 
 # Finnhub ETF proxies (design §2.4 — index symbols are subscription-blocked; ETFs stream).
 DEFAULT_ETF_SYMBOLS = ("SPY", "QQQ", "UUP", "TLT", "VIXY")
+# Index LEVELS Finnhub cannot serve (probed 2026-07-22: ^VIX/^TNX return empty payloads). The ETF
+# proxies above carry the CHANGE but never the LEVEL — VIXY at -2.68% cannot say whether VIX is 15
+# or 45 — and the level is what identifies the regime. Empty tuple = feature off (기존 거동).
+DEFAULT_INDEX_SYMBOLS = ("^VIX", "^TNX")
 # FRED daily macro series (design §1.1 correct-host probe: DGS10, VIXCLS return HTTP 200).
 DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
 
@@ -90,11 +95,13 @@ class MacroContextCollector:
         self,
         *,
         quote_source: FinnhubQuoteSource,
+        index_source: Optional["YahooIndexSource"] = None,
         fred_source: FredSeriesSource,
         store: Optional[SqliteMacroObservationStore],
         clock: Callable[[], datetime] = _utc_now,
         policy: Optional[MacroFreshnessPolicy] = None,
         etf_symbols: Sequence[str] = DEFAULT_ETF_SYMBOLS,
+        index_symbols: Sequence[str] = (),
         fred_series: Sequence[str] = DEFAULT_FRED_SERIES,
         event_resolver: Callable[[datetime], EventContext] = resolve_event_context,
         context_sink: Optional[Callable[[MarketContext], None]] = None,
@@ -103,6 +110,10 @@ class MacroContextCollector:
         news_limit: int = 20,
     ) -> None:
         self._quote_source = quote_source
+        # Index level feed (Yahoo). None / empty symbols = OFF, and the collector is then
+        # byte-identical to before — an unofficial vendor is never a precondition for a cycle.
+        self._index_source = index_source
+        self._index_symbols = tuple(index_symbols)
         self._fred_source = fred_source
         self._store = store
         self._clock = clock
@@ -147,6 +158,9 @@ class MacroContextCollector:
 
         for symbol in self._etf_symbols:
             fields[symbol] = self._etf_field(symbol, now, state)
+        if self._index_source is not None:
+            for symbol in self._index_symbols:
+                fields[symbol] = self._index_field(symbol, now, state)
         for series_id in self._fred_series:
             fields[series_id] = self._fred_field(series_id, now)
 
@@ -199,6 +213,37 @@ class MacroContextCollector:
         return MacroField(
             name=symbol,
             kind="etf",
+            value=quote.price,
+            event_time=quote.event_time,
+            freshness=freshness,
+            change_pct=quote.change_pct,
+            prev_close=quote.prev_close,
+        )
+
+    def _index_field(
+        self, symbol: str, now: datetime, state: UsSessionState
+    ) -> MacroField:
+        """One index LEVEL as a MacroField, graded on the intraday session like an ETF.
+
+        Graded with ``grade_freshness`` (not the daily grader) because these are live intraday
+        quotes, not a daily FRED release — outside RTH they land SESSION_CLOSED exactly like the ETF
+        proxies. Any fetch failure becomes ``DEAD`` (logged, dropped from scoring): the unofficial
+        vendor can degrade without touching the rest of the cycle.
+        """
+        try:
+            quote = self._index_source.fetch(symbol)
+        except MacroFetchError as exc:
+            logger.warning("macro INDEX feed %s DEAD: %s", symbol, exc)
+            return MacroField(
+                name=symbol, kind="index", value=None, event_time=None,
+                freshness=MacroFreshness.DEAD,
+            )
+        freshness = grade_freshness(
+            event_time=quote.event_time, now=now, policy=self._policy, state=state
+        )
+        return MacroField(
+            name=symbol,
+            kind="index",
             value=quote.price,
             event_time=quote.event_time,
             freshness=freshness,
@@ -323,6 +368,11 @@ def build_macro_collector(
     store = SqliteMacroObservationStore(base / _MACRO_DB_FILENAME)
     return MacroContextCollector(
         quote_source=FinnhubQuoteSource(macro_transport),
+        # Index LEVELS (^VIX / ^TNX) via the key-less Yahoo feed — the regime information the ETF
+        # proxies structurally cannot carry. Unofficial vendor: every failure degrades to DEAD and
+        # is dropped from scoring, so this can never block or distort a cycle.
+        index_source=YahooIndexSource(macro_transport),
+        index_symbols=DEFAULT_INDEX_SYMBOLS,
         fred_source=FredSeriesSource(macro_transport),
         store=store,
         clock=clock,
@@ -336,6 +386,7 @@ def build_macro_collector(
 
 __all__ = [
     "DEFAULT_ETF_SYMBOLS",
+    "DEFAULT_INDEX_SYMBOLS",
     "DEFAULT_FRED_SERIES",
     "MacroCollectionError",
     "MacroContextCollector",

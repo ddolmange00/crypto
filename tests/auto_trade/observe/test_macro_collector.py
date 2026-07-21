@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timedelta, timezone
 
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
@@ -160,20 +162,33 @@ def test_build_macro_collector_with_fake_transport(tmp_path) -> None:
     # Composition helper wires env-keyed transport; here inject a fake so no network/key is used.
     class _FakeTransport:
         def fetch(self, request: MacroRestRequest) -> TransportResponse:
-            body = (
-                '{"c":100,"dp":0.5,"pc":99.5,"t":%d}' % int((NOW - timedelta(seconds=10)).timestamp())
-                if request.host_key == "finnhub"
-                else '{"observations":[{"date":"2026-07-20","value":"4.5"}]}'
-            )
+            stamp = int((NOW - timedelta(seconds=10)).timestamp())
+            if request.host_key == "finnhub":
+                body = '{"c":100,"dp":0.5,"pc":99.5,"t":%d}' % stamp
+            elif request.host_key == "yahoo":
+                # Yahoo chart shape: the level + a previous close (change is derived from the two).
+                body = (
+                    '{"chart":{"error":null,"result":[{"meta":'
+                    '{"regularMarketPrice":17.05,"chartPreviousClose":18.65,'
+                    '"regularMarketTime":%d}}]}}' % stamp
+                )
+            else:
+                body = '{"observations":[{"date":"2026-07-20","value":"4.5"}]}'
             return TransportResponse(
                 status_code=200, body=body, headers=(), received_time=NOW, received_monotonic=1.0
             )
 
     collector = build_macro_collector(tmp_path, transport=_FakeTransport(), clock=lambda: NOW)
     ctx = collector.collect_and_record()
-    # Default universe (5 ETFs + 2 FRED series).
-    assert len(ctx.us_market.fields) == 7
+    # Default universe: 5 ETFs + 2 FRED series + 2 index LEVELS (^VIX/^TNX via Yahoo).
+    assert len(ctx.us_market.fields) == 9
     assert not ctx.us_market.any_dead
+    # The index feed carries the LEVEL the ETF proxies structurally cannot express.
+    vix = ctx.us_market.field("^VIX")
+    assert vix.kind == "index"
+    assert vix.value == pytest.approx(17.05)
+    # …and a previous-session change derived from the two levels (sign must follow the real move).
+    assert vix.change_pct == pytest.approx((17.05 - 18.65) / 18.65 * 100.0)
 
 
 def test_env_credentials_reads_expected_vars(monkeypatch) -> None:

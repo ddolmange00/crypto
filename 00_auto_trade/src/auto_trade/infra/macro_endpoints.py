@@ -45,9 +45,20 @@ from typing import Mapping, Tuple
 # is a separate network surface from the exchange market-data transport by design.
 FINNHUB_HOST = "finnhub.io"
 FRED_HOST = "api.stlouisfed.org"
+# Index levels (VIX, 10y yield) that Finnhub does NOT serve. Probed 2026-07-22: Finnhub
+# ``/quote?symbol=^VIX`` and ``^TNX`` both return an EMPTY payload (c=None) while ETFs return
+# normally — index symbols are subscription-blocked on our tier, which is exactly why the ETF
+# proxies exist. Yahoo's chart endpoint serves those levels free and key-less, WITH a previous
+# close (so a change-rate is derivable), which is what lets the level feed reach the risk score.
+#
+# UNOFFICIAL VENDOR — treated as strictly subordinate: no credential, read-only GET, and every
+# failure degrades to MacroFreshness.DEAD (logged, neutral in scoring) rather than blocking a
+# cycle. If Yahoo disappears the bot loses this nudge and nothing else.
+YAHOO_HOST = "query1.finance.yahoo.com"
 
 FINNHUB_BASE_URL = f"https://{FINNHUB_HOST}"
 FRED_BASE_URL = f"https://{FRED_HOST}"
+YAHOO_BASE_URL = f"https://{YAHOO_HOST}"
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,24 @@ _FINNHUB = MacroHost(
     ),
 )
 
+_YAHOO = MacroHost(
+    key="yahoo",
+    base_url=YAHOO_BASE_URL,
+    netloc=YAHOO_HOST,
+    # Yahoo's chart endpoint is key-less. The transport still requires a credential-param name,
+    # so an empty string marks "this host takes no credential" — nothing is ever appended.
+    credential_param="",
+    # Yahoo puts the SYMBOL IN THE PATH, so each symbol we read is pinned EXPLICITLY rather than
+    # allowing a prefix. A wildcard would turn this into "any Yahoo chart path", which is exactly
+    # the kind of open surface the allowlist exists to prevent.
+    paths=frozenset(
+        {
+            "/v8/finance/chart/%5EVIX",  # CBOE volatility index level
+            "/v8/finance/chart/%5ETNX",  # US 10-year treasury yield level
+        }
+    ),
+)
+
 _FRED = MacroHost(
     key="fred",
     base_url=FRED_BASE_URL,
@@ -89,12 +118,18 @@ _FRED = MacroHost(
     ),
 )
 
-_HOSTS: Mapping[str, MacroHost] = MappingProxyType({_FINNHUB.key: _FINNHUB, _FRED.key: _FRED})
+_HOSTS: Mapping[str, MacroHost] = MappingProxyType(
+    {_FINNHUB.key: _FINNHUB, _FRED.key: _FRED, _YAHOO.key: _YAHOO}
+)
 
 # The credential-parameter names the transport injects — reused as a "must never appear in
 # the caller-supplied params" guard so a caller can never smuggle a second key or override
 # the injected one.
-_CREDENTIAL_PARAM_NAMES = frozenset(host.credential_param for host in _HOSTS.values())
+# A key-less host declares an EMPTY credential param; it is excluded here so the guard stays a set
+# of real parameter names (an empty name can never appear in caller params anyway).
+_CREDENTIAL_PARAM_NAMES = frozenset(
+    host.credential_param for host in _HOSTS.values() if host.credential_param
+)
 
 
 def macro_host(host_key: str) -> MacroHost:
@@ -114,6 +149,8 @@ def credential_param_names() -> frozenset:
 
 
 __all__ = [
+    "YAHOO_BASE_URL",
+    "YAHOO_HOST",
     "FINNHUB_BASE_URL",
     "FINNHUB_HOST",
     "FRED_BASE_URL",

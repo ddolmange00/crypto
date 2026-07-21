@@ -171,6 +171,13 @@ class MacroRestTransport:
         return host
 
     def _build_url(self, host: MacroHost, request: MacroRestRequest) -> str:
+        query_items = [(str(k), str(v)) for k, v in request.params.items()]
+        if not host.credential_param:
+            # KEY-LESS host (Yahoo index levels): the allowlist declares no credential param, so
+            # there is nothing to inject and nothing to redact. Everything else — https, pinned
+            # netloc, allowlisted path, read-only GET — is unchanged, and the caller-supplied
+            # credential guard above still ran.
+            return f"{host.base_url}{request.path}?{urlencode(sorted(query_items))}"
         secret = self._credential_provider(host.key)
         if not secret:
             # No key configured for this host. Do NOT hit the wire keyless (it would 401
@@ -180,7 +187,6 @@ class MacroRestTransport:
                 f"{host.base_url}{request.path}",
                 reason=f"no credential configured for macro host {host.key!r}",
             )
-        query_items = [(str(k), str(v)) for k, v in request.params.items()]
         query_items.append((host.credential_param, secret))
         query = urlencode(sorted(query_items))
         # URL is composed only from the pinned ``host.base_url`` (https + allowlisted
