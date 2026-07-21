@@ -2,13 +2,17 @@
 
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
 from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
 from auto_trade.strategy.models import AnchorKind, Side
 
 
 class ToppingReversalSwingBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
-        {("c1_topping_neckline_retest", "new_closed_15m_rejects_neckline_after_break")}
+        {
+            ("c1_topping_neckline_retest", "new_closed_15m_rejects_neckline_after_break"),
+            LADDER_ADD_TRIGGER_KEY,
+        }
     )
     declared_invalidation_rules = frozenset(
         {"closed_15m_above_topping_pattern_boundary"}
@@ -47,6 +51,13 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
             trigger_patience_seconds=4500,
             claim="a completed topping structure breaks support and rejects its first retest",
             expected_path="the broken neckline acts as resistance before rotation to the nearest eligible LevelBook structure",
+            # 조건부 2차 진입 사다리 opt-in (2026-07-22, 대표님 "자본배분이랑 rung 기하 둘 다 고쳐").
+            # C1 은 primitive 가 이미 지원하는 사다리를 **의도적으로 opt-out** 하고 있었고, 그 결과
+            # 자본 100% 를 leg1 에 몰아 2차를 살 돈이 남지 않았다. C1 은 라이브 시나리오 119건 /
+            # 진입 5건으로 최다 생산 전략이라 이 opt-out 이 "1차만 사고 끝"의 큰 축이었다.
+            # rung 은 진입~무효화 갭 안에만 놓이고(무효화 너머 물타기 불가) 08 관리 레인이
+            # 셋업 유효성을 재판정한 뒤에야 발화한다 — 마틴게일이 아니라 조건부 분할이다.
+            enable_ladder=True,
         )
 
 

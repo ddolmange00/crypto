@@ -23,9 +23,14 @@ from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     ScenarioBlueprint,
 )
+from auto_trade.scenario.geometry_primitives.ladder import (
+    LADDER_ADD_TRIGGER_KEY,
+    LadderConfig,
+    ladder_add_trigger,
+    ladder_legs_and_allocation,
+)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
-    AllocationPlan,
     InvalidationSpec,
     LegRole,
     LegSpec,
@@ -50,7 +55,7 @@ _TF_SECONDS = 900  # M15 trigger cadence
 
 
 class BreakdownShortSwingBlueprint(ScenarioBlueprint):
-    declared_trigger_keys = frozenset({_TRIGGER_KEY})
+    declared_trigger_keys = frozenset({_TRIGGER_KEY, LADDER_ADD_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
 
     def __init__(self) -> None:
@@ -109,21 +114,46 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         evidence_refs = tuple(item.detector_id for item in opinion.detections)
-        legs = (
-            LegSpec(
-                leg_id="leg1",
-                role=LegRole.LEG1,
-                anchor_id=leg.anchor_id,
-                band=entry,
-                trigger=TriggerSpec(
-                    _TRIGGER_KEY[0],
-                    _TRIGGER_KEY[1],
-                    _TF_SECONDS * _RETEST_BARS,
-                    Timeframe.M15.value,
-                    leg.confirmed_at,
-                ),
-                allocation_frac=1.0,
-                on_fail="cancel_scenario",
+        leg1 = LegSpec(
+            leg_id="leg1",
+            role=LegRole.LEG1,
+            anchor_id=leg.anchor_id,
+            band=entry,
+            trigger=TriggerSpec(
+                _TRIGGER_KEY[0],
+                _TRIGGER_KEY[1],
+                _TF_SECONDS * _RETEST_BARS,
+                Timeframe.M15.value,
+                leg.confirmed_at,
+            ),
+            allocation_frac=1.0,
+            on_fail="cancel_scenario",
+        )
+        # 조건부 2차 진입 사다리 (2026-07-22, 대표님 "1차만 매수 쳐때리고 걍 청산하고 끝").
+        # 이 전략은 자본 100% 를 leg1 에 배정하고 ADD 예비를 0 으로 두어, 시나리오가 아무리 오래
+        # 살아도 2차를 살 돈이 없었다 — 라이브 진입 16건이 전부 1차만이었던 직접 원인이다.
+        # 사다리 rung 기하(``add_rung_band``)는 이미 정상이었고(실측 gap>0 200/200) 호출되지 않고
+        # 있었을 뿐이므로, A5/L1 이 이미 쓰는 그 primitive 를 그대로 호출한다.
+        # 마틴게일이 아니다: rung 은 진입~무효화 갭 ANE 안에 있고(무효화 너머로는 절대 안 간다),
+        # 2차 발화 시점에 셋업 유효성이 재판정된다(§8 leg2 게이트).
+        legs, allocation = ladder_legs_and_allocation(
+            leg1=leg1,
+            side=opinion.side,
+            invalidation_boundary=boundary,
+            opinion=opinion,
+            config=LadderConfig(),
+            add_trigger=ladder_add_trigger(
+                timeframe=Timeframe.M15.value,
+                max_wait_seconds=_TF_SECONDS * _RETEST_BARS,
+                not_before=leg.confirmed_at,
+            ),
+            add_anchor_id=stop.anchor_id,
+            fallback_reserve_frac=0.0,
+            single_leg_reason=(
+                "single closed-bar dead-cat breakdown entry toward the nearest support"
+            ),
+            ladder_reason=(
+                "closed-bar dead-cat breakdown entry with a conditional 2nd-entry ladder rung"
             ),
         )
         claim = (
@@ -155,11 +185,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
                 "structure_trail_while_downtrend_holds",
                 _TF_SECONDS * _MAX_HOLDING_BARS,
             ),
-            allocation=AllocationPlan(
-                {LegRole.LEG1: 1.0},
-                0.0,
-                "single closed-bar dead-cat breakdown entry toward the nearest support",
-            ),
+            allocation=allocation,
             thesis_plan=ThesisPlan(
                 thesis_id=f"thesis-{digest[:16]}",
                 claim=claim,

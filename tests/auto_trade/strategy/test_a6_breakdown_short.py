@@ -17,6 +17,7 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.scenario.models import LegRole
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     MarketConditionSet,
@@ -413,7 +414,19 @@ def test_short_blueprint_places_stop_above_entry_and_a_support_target_below() ->
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
-    assert len(candidate.legs) == 1
+    # 조건부 2차 진입 사다리 (2026-07-22): leg1 + add1. 이전에는 leg1 하나에 자본 100% 를 몰아
+    # 2차를 살 돈이 없었고, 그것이 라이브 진입 전부가 1차만이었던 직접 원인이었다.
+    assert [item.leg_id for item in candidate.legs] == ["leg1", "add1"]
+    add_leg = candidate.legs[1]
+    assert add_leg.role is LegRole.ADD
+    # rung 은 진입~무효화 갭 ANE 안에 있어야 한다 — 무효화 너머로 물타면 마틴게일이다.
+    assert candidate.legs[0].band.high < add_leg.band.low
+    assert add_leg.band.high < candidate.invalidation.boundary
+    # 자본은 두 leg 로 쪼개지고 예산 불변식을 넘지 않는다.
+    assert 0 < candidate.legs[0].allocation_frac < 1.0
+    assert 0 < add_leg.allocation_frac < 1.0
+    assert sum(item.allocation_frac for item in candidate.legs) <= 1.0 + 1e-12
+
     assert candidate.invalidation.boundary == pytest.approx(
         detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
     )
