@@ -84,3 +84,97 @@ def test_breakout_retest_scenario_end_to_end() -> None:
 
     confirming_bar_low = 98.9  # rung 바닥(99.0)을 뚫는 확정 봉 wick — 실측값
     assert confirming_bar_low > stop, "확정 봉이 스톱을 건드리지 않아야 2차가 가능하다"
+
+
+# ── 2차 체결 직후 즉시 손절 방지 (대표님 "2차 체결하고나서 바로 0.001퍼만에 손절나가지 않도록") ──
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from auto_trade.manage.payoff import PayoffConfig, scaling_cap_active  # noqa: E402
+from auto_trade.observe.models import CandleBar  # noqa: E402
+
+_CFG = PayoffConfig()
+_BASE = datetime(2026, 7, 22, tzinfo=timezone.utc)
+
+
+def _flat_candles(price: float, count: int = 40):
+    return [
+        CandleBar(
+            open_time=_BASE + timedelta(minutes=i),
+            close_time=_BASE + timedelta(minutes=i + 1),
+            open=price, high=price + 0.01, low=price - 0.01, close=price, volume=1.0,
+        )
+        for i in range(count)
+    ]
+
+
+class _Pos:
+    def __init__(self, *, open_quantity, initial_quantity, entry_price, side=Side.LONG):
+        self.side = side
+        self.open_quantity = open_quantity
+        self.initial_quantity = initial_quantity
+        self.entry_price = entry_price
+        self.current_stop = None
+
+
+class _Frm:
+    def __init__(self, position, mark_price):
+        self.position = position
+        self.mark_price = mark_price
+
+
+def test_a_just_filled_2nd_entry_keeps_the_stop_capped() -> None:
+    """THE LOCK 대표님 asked for: 2차가 체결된 직후에는 스톱이 무효화 밖으로 못 나간다.
+
+    R/MFE 앵커가 최초 진입에 고정돼 있어 1차가 벌어놓은 피크가 확대된 포지션까지 "증명됨"으로
+    통과시킨다. 그 상태로 캡이 풀리면 스톱이 무효화(96)에서 방금 체결된 2차 가격(99) 코앞까지
+    점프해, 작은 흔들림 하나에 1·2차가 통째로 털린다.
+    """
+    # 1차 1.0 @100 + 2차 1.0 @99 → 평단 99.5, 현재가 99 (아직 평단 아래 = 미증명)
+    frame = _Frm(_Pos(open_quantity=2.0, initial_quantity=1.0, entry_price=99.5), 99.0)
+
+    assert scaling_cap_active(frame, _flat_candles(99.0), _CFG, rung_planned=False) is True
+
+
+def test_the_cap_releases_once_the_enlarged_position_is_safely_in_profit() -> None:
+    """대표님 "안정적 수익권이면" — 새 평단에서 노이즈 밴드 밖으로 벌면 정상 관리 재개."""
+    frame = _Frm(_Pos(open_quantity=2.0, initial_quantity=1.0, entry_price=99.5), 101.0)
+
+    assert scaling_cap_active(frame, _flat_candles(101.0), _CFG, rung_planned=False) is False
+
+
+def test_a_position_that_never_added_is_unaffected() -> None:
+    """2차가 없었던 포지션의 거동은 완전히 그대로다."""
+    frame = _Frm(_Pos(open_quantity=1.0, initial_quantity=1.0, entry_price=100.0), 100.5)
+
+    assert scaling_cap_active(frame, _flat_candles(100.5), _CFG, rung_planned=False) is False
+
+
+def test_an_unknown_initial_quantity_keeps_the_old_behaviour() -> None:
+    """구 스냅샷(정보 없음)은 "추가 없음"으로 보수적으로 취급 — 기존 거동 불변."""
+    frame = _Frm(_Pos(open_quantity=2.0, initial_quantity=None, entry_price=99.5), 99.0)
+
+    assert scaling_cap_active(frame, _flat_candles(99.0), _CFG, rung_planned=False) is False
+
+
+def test_a_short_add_mirrors() -> None:
+    # 숏: 1차 @100 + 2차 @101 → 평단 100.5. 현재가 100.5 = 평단 = 미증명.
+    frame = _Frm(
+        _Pos(open_quantity=2.0, initial_quantity=1.0, entry_price=100.5, side=Side.SHORT),
+        100.5,
+    )
+    assert scaling_cap_active(frame, _flat_candles(100.5), _CFG, rung_planned=False) is True
+
+    # 숏이 유리하게(아래로) 충분히 가면 해제.
+    moved = _Frm(
+        _Pos(open_quantity=2.0, initial_quantity=1.0, entry_price=100.5, side=Side.SHORT),
+        98.0,
+    )
+    assert scaling_cap_active(moved, _flat_candles(98.0), _CFG, rung_planned=False) is False
+
+
+def test_an_unmeasurable_noise_floor_stays_capped() -> None:
+    """FAIL-SAFE: 노이즈 밴드를 못 재면 "안전한 수익권"임을 증명할 수 없으므로 캡 유지."""
+    frame = _Frm(_Pos(open_quantity=2.0, initial_quantity=1.0, entry_price=99.5), 0.0)
+
+    assert scaling_cap_active(frame, _flat_candles(99.0), _CFG, rung_planned=False) is True

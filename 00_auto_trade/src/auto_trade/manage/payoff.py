@@ -345,6 +345,55 @@ def noise_floored_stop(
     return None
 
 
+def scaling_cap_active(
+    frame: ManageFrame,
+    candles: Sequence[CandleBar],
+    config: PayoffConfig,
+    rung_planned: bool,
+) -> bool:
+    """Whether the stop must stay capped at the invalidation because a 2nd entry is in play.
+
+    TWO phases, and the second is the one 대표님 flagged (2026-07-22: *"2차 체결하고나서 뭐 바로
+    0.001퍼만에 손절나가지 않도록 잘해"*):
+
+    1. **Rung still planned** — the pullback has not been bought yet; raising the stop into the
+       pullback would stop the position out on the very dip it is waiting for.
+    2. **Rung just filled and the enlarged position has not re-proved itself** — the dangerous phase.
+       The position's R/MFE anchor stays pinned to the ORIGINAL entry order, so leg 1's high-water
+       mark still reads as "proven" for a position that just doubled at a WORSE-for-now price. With
+       the rung consumed the phase-1 cap disappears, and nothing else stops the trail from leaping
+       from the invalidation up to just under the mark — i.e. to within a noise band of the price the
+       2nd entry just filled at. One wiggle then takes out BOTH legs. Live geometry makes this
+       concrete: add at 99 with the invalidation at 96, and the stop could jump 96 → ~98.8.
+
+    So while the position is LARGER than it opened, the cap stays until the enlarged position is
+    genuinely in profit at its NEW average entry by at least the noise floor — 대표님's own
+    "안정적 수익권" test, measured against the average the 2nd entry created rather than against
+    leg 1's stale peak. After that the normal breakeven/profit management resumes.
+
+    Unknown ``initial_quantity`` (an older snapshot) is treated as "no add" so behaviour is unchanged.
+    """
+    if rung_planned:
+        return True
+    position = frame.position
+    initial = getattr(position, "initial_quantity", None)
+    if initial is None or not math.isfinite(initial) or initial <= 0:
+        return False
+    if position.open_quantity <= initial * (1.0 + 1e-9):
+        return False  # never added — normal management
+
+    floor = noise_floor_distance(frame.mark_price, candles, config)
+    if floor is None:
+        return True  # cannot measure "safely in profit" → stay capped (fail-safe)
+    average_entry = position.entry_price
+    gain = (
+        frame.mark_price - average_entry
+        if position.side is Side.LONG
+        else average_entry - frame.mark_price
+    )
+    return gain < floor
+
+
 def rung_preserving_stop(
     side: Side,
     candidate: Optional[float],
@@ -382,6 +431,8 @@ def rung_preserving_stop(
         return candidate
     if invalidation_price is None or not math.isfinite(invalidation_price):
         return None  # cannot prove the raise clears the fill zone → keep the existing stop
+    # (rung_planned already encodes "a 2nd entry is pending OR one just filled and is unproven" —
+    # see ``scaling_cap_active``.)
 
     if side is Side.LONG:
         capped = min(candidate, invalidation_price)
@@ -446,6 +497,7 @@ __all__ = [
     "noise_floor_distance",
     "noise_floored_stop",
     "rung_preserving_stop",
+    "scaling_cap_active",
     "runner_trail_stop",
     "tp1_scaleout_fraction",
 ]

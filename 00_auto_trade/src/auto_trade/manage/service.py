@@ -117,6 +117,7 @@ from auto_trade.manage.payoff import (
     noise_floored_stop,
     rung_preserving_stop,
     runner_trail_stop,
+    scaling_cap_active,
     tp1_scaleout_fraction,
 )
 from auto_trade.manage.ports import ManageFrame
@@ -1133,11 +1134,14 @@ def _tighten_stop_candidate(
     # RUNG 보존 (대표님 2026-07-22): 2차 진입이 아직 계획돼 있으면 스톱은 그 구간 바깥까지만
     # 올라간다. 이게 없으면 되돌림을 사려던 바로 그 딥에서 자기 스톱에 먼저 털려 2차가 영원히
     # 체결되지 못한다 — 사다리와 이익보호가 서로를 무효화하던 모순.
+    # 2차 진입이 계획 중이거나, 방금 체결됐는데 확대된 포지션이 아직 자기 평단에서 증명되지
+    # 않았으면 스톱은 무효화까지만 (대표님 "2차 체결하고나서 바로 0.001퍼만에 손절나가지 않도록").
+    cap_active = scaling_cap_active(frame, candles, config, planned_add_leg is not None)
     return rung_preserving_stop(
         frame.position.side,
         floored,
         frame.position.current_stop,
-        planned_add_leg is not None,
+        cap_active,
         frame.position.invalidation_price,
     )
 

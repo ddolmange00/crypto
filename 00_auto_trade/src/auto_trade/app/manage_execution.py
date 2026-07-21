@@ -1602,6 +1602,7 @@ class ManageExecutionPipeline:
             liquidation_guard_price=guard,
             take_profit_1=take_profit_1,
             invalidation_price=invalidation_price,
+            initial_quantity=position.initial_quantity,
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,
         )

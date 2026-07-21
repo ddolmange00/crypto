@@ -66,6 +66,12 @@ class PositionSnapshot:
     liquidation_guard_price: Optional[float] = None
     take_profit_1: Optional[float] = None
     invalidation_price: Optional[float] = None
+    # The quantity the position opened with. When ``open_quantity`` exceeds it a 2nd entry (ADD) has
+    # filled, which the stop lane must know: the position's R/MFE anchor stays pinned to the ORIGINAL
+    # entry order (effect_store: "the R/MFE anchor"), so leg 1's high-water mark would otherwise
+    # certify the ENLARGED position as already "proven" and let the stop leap up to the fresh add
+    # price. ``None`` = unknown, treated as "no add" (기존 거동).
+    initial_quantity: Optional[float] = None
     scenario_expiry: Optional[datetime] = None
     time_budget_deadline: Optional[datetime] = None
 
