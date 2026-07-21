@@ -3726,6 +3726,160 @@ def _offline_analysis() -> dict[str, Any]:
     }
 
 
+# ── V3 미장(macro) 관측 직독 (macro_observations.sqlite3 · O6 Stage 1 · read-only) ──────
+# V3 runtime 의 O6 매크로 수집기(``auto_trade.observe.macro_collector``)는 미장 ETF 프록시
+# (SPY/QQQ/UUP/TLT/VIXY)와 FRED 일별 시리즈(DGS10/VIXCLS)를 슬로우 케이던스로 DEDICATED 스토어
+# ``macro_observations.sqlite3`` 에 append-only 로 적재한다. 대시보드는 이 스토어를 mode=ro 로
+# 직접 열어 **봇이 관측한 값 그대로**를 인용한다 — v3_decisions/v3_account 와 동일 계약:
+#   * V2 export(crypto_dashboard.v2)를 경유하지 않는다(죽은 소스 참조 0).
+#   * auto_trade 를 import 하지 않는다(대시보드는 프로젝트 루트에서 돌고 00_auto_trade/src 는
+#     PYTHONPATH 에 없음). 스키마는 ``infra/macro_observations.py`` 를 **읽어서** 확정한 컬럼:
+#       observed_at REAL · kind('etf'|'fred') · symbol · value · change_pct · prev_close ·
+#       event_time · session_state · freshness.
+#   * 재판정·재계산 0(봇 사고의 거울). risk_score(observe/risk_score.py)는 봇이 관리 tick 마다
+#     즉석 산출·미영속이므로 대시보드가 재계산하지 않는다(수치 표시 없음 — 없는 값을 만들지 않음).
+_V3_MACRO_DB_FILENAME = "macro_observations.sqlite3"
+_V3_MACRO_TABLE = "macro_observations"
+
+
+def _v3_macro_db_path() -> Path:
+    """V3 매크로 관측 DB 경로 — runtime 과 동일 규칙(``<data_dir>/macro_observations.sqlite3``).
+
+    data_dir 기본값 = ``data/auto_trade_runtime``. env ``CRYPTO_V3_MACRO_DB`` 로 절대경로
+    override(테스트·비표준 배치용 — v3_decisions/v3_runtime 과 대칭).
+    """
+    env = os.environ.get("CRYPTO_V3_MACRO_DB")
+    if env:
+        return Path(env)
+    try:
+        from config.settings import PROJECT_ROOT
+        root = Path(PROJECT_ROOT)
+    except Exception:  # noqa: BLE001
+        root = Path(".")
+    return root / "data" / "auto_trade_runtime" / _V3_MACRO_DB_FILENAME
+
+
+def _read_v3_macro(
+    db_path: Path,
+) -> tuple[bool, list[dict[str, Any]], str | None]:
+    """Latest row per ``(kind, symbol)`` from macro_observations (read-only, fail-soft).
+
+    Returns ``(ok, rows, err)`` — ``ok`` True only when the DB opened AND the query ran; a
+    connect/query error (corrupt / locked / missing table) → ``(False, [], msg)`` (never
+    raises). ``rows`` are plain dicts (one per field), the newest observation of each field.
+    Caller pre-checks file existence.
+    """
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        return False, [], str(exc)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT observed_at, kind, symbol, value, change_pct, prev_close, "
+            f"event_time, session_state, freshness FROM {_V3_MACRO_TABLE} AS m "
+            f"WHERE observed_at = ("
+            f"  SELECT MAX(observed_at) FROM {_V3_MACRO_TABLE} "
+            f"  WHERE kind = m.kind AND symbol = m.symbol)"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        return False, [], str(exc)
+    finally:
+        conn.close()
+    return True, [dict(r) for r in rows], None
+
+
+def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
+    """미장 스냅샷 패널(market_brief) — V3 macro 스토어 직독(mirror, fail-soft).
+
+    부재/빈 스토어는 "축적 중" 사유(죽은 V2 문구가 아니라 능동 상태)로, 읽기 실패는 fail-soft
+    사유로 표기한다. 값이 있으면 각 필드 최신값 + 변화율(change_pct) + session_state + 필드별
+    freshness 를 봇이 관측한 그대로 싣는다. 재판정 없음.
+    """
+    base: dict[str, Any] = {
+        "us_indices": None, "macro_events": [], "earnings_events": [],
+        "social_events": [], "upcoming": [], "generated_at_utc": None,
+        "blank_reason": None, "error": None,
+    }
+    path = _v3_macro_db_path()
+    if not path.exists():
+        base["blank_reason"] = (
+            "미장 관측 스토어(macro_observations.sqlite3) 미생성 — O6 매크로 수집기 가동 후 "
+            "SPY/QQQ/VIX/달러/10Y 관측이 축적됩니다."
+        )
+        return base
+    ok, rows, err = _read_v3_macro(path)
+    if not ok:
+        base["error"] = err
+        base["blank_reason"] = f"미장 관측 스토어 읽기 실패(fail-soft): {err}"
+        return base
+    if not rows:
+        base["blank_reason"] = "미장 관측 기록 없음 — 수집기 첫 사이클 대기(스토어는 준비됨)."
+        return base
+
+    by: dict[tuple[str, str], dict[str, Any]] = {}
+    latest_obs: float | None = None
+    for r in rows:
+        by[(str(r.get("kind")), str(r.get("symbol")))] = r
+        oa = r.get("observed_at")
+        if isinstance(oa, (int, float)) and (latest_obs is None or oa > latest_obs):
+            latest_obs = float(oa)
+
+    def _cell(kind: str, sym: str) -> dict[str, Any] | None:
+        return by.get((kind, sym))
+
+    def _gv(row: dict[str, Any] | None, key: str) -> Any:
+        return row.get(key) if row else None
+
+    spy, qqq, uup = _cell("etf", "SPY"), _cell("etf", "QQQ"), _cell("etf", "UUP")
+    tlt, vixy = _cell("etf", "TLT"), _cell("etf", "VIXY")
+    vixcls, dgs10 = _cell("fred", "VIXCLS"), _cell("fred", "DGS10")
+    # session_state 는 프레임 단위 공통값 — 아무 etf 행에서든 동일하게 실린다.
+    sess_row = spy or qqq or uup or tlt or vixy or vixcls or dgs10
+    base["us_indices"] = {
+        # 봇이 관측한 ETF 프록시/FRED 레벨을 그대로. QQQ=나스닥100 추종 ETF, SPY=S&P500 ETF.
+        "nasdaq_price": _gv(qqq, "value"), "nasdaq_change_pct": _gv(qqq, "change_pct"),
+        "sp500_price": _gv(spy, "value"), "sp500_change_pct": _gv(spy, "change_pct"),
+        # VIX 레벨 = FRED VIXCLS(실제 지수), 변화율 = VIXY(봇이 risk_score 에 쓰는 선물-ETF 프록시).
+        "vix_level": _gv(vixcls, "value"), "vix_change_pct": _gv(vixy, "change_pct"),
+        "dollar_index_change_pct": _gv(uup, "change_pct"), "dollar_index_price": _gv(uup, "value"),
+        # FRED 레벨 시리즈(DGS10/VIXCLS)는 일별 change_pct 를 스토어에 담지 않는다 — 레벨만 인용.
+        "ten_year_yield_change_bps": None, "ten_year_yield_level": _gv(dgs10, "value"),
+        "tlt_change_pct": _gv(tlt, "change_pct"), "tlt_price": _gv(tlt, "value"),
+        "market_session": _gv(sess_row, "session_state"),  # raw UsSessionState — 프론트가 라벨 매핑
+        "freshness": {
+            "SPY": _gv(spy, "freshness"), "QQQ": _gv(qqq, "freshness"),
+            "UUP": _gv(uup, "freshness"), "TLT": _gv(tlt, "freshness"),
+            "VIXY": _gv(vixy, "freshness"), "VIXCLS": _gv(vixcls, "freshness"),
+            "DGS10": _gv(dgs10, "freshness"),
+        },
+        "fields_present": sorted(f"{k}:{s}" for (k, s) in by.keys()),
+    }
+    if latest_obs is not None:
+        base["generated_at_utc"] = datetime.fromtimestamp(
+            latest_obs, timezone.utc
+        ).isoformat()
+    return base
+
+
+def _build_desk_brief() -> dict[str, Any]:
+    """AI 데스크 해석(desk_brief) — 정직한 미관측 표기(숨김 아님).
+
+    V3 는 뉴스/소셜 피드(RSS)·로컬 LLM 브리핑 생산자가 아직 배선되지 않았다(V2 수집기는 purge).
+    죽은 "V2 폐기 소스 없음" 좌절 문구가 아니라 "미관측 — 후속 배선 예정"의 능동 표기를 싣는다.
+    """
+    return {
+        "market_thesis": None, "us_impact_on_crypto": None, "event_watch": None,
+        "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
+        "blank_reason": (
+            "AI 데스크 해석 미관측 — V3 는 뉴스/소셜 피드(RSS)·로컬 LLM 브리핑 생산자가 아직 "
+            "배선되지 않았습니다(후속 배선 예정). 미장 스냅샷은 위에 실데이터로 표시됩니다."
+        ),
+        "error": None,
+    }
+
+
 def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
     """Honest offline crypto snapshot — bot export 없음. HTF 베이스 디스크는 합성 가능."""
     dd = data_dir if data_dir is not None else Path("data")
@@ -3780,26 +3934,28 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
         "daily_bias": {
             "verdict": None, "confidence": None, "score": None, "reasons": [],
             "caution_windows": [], "generated_at": None, "components": {},
-            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
+            # V3 설계상 사전 방향성 판독 생산자가 없다(2026-06-15 파이프라인 방향 veto 3종 폐기 —
+            # 방향은 setup 주도). 죽은 V2 문구가 아니라 그 설계 사실을 정직하게 싣는다.
+            "blank_reason": (
+                "V3 는 사전 '오늘의 방향성' 판독을 하지 않습니다(방향 = setup 주도, "
+                "파이프라인 방향 veto 폐기). 미장은 소프트 risk_score prior 로만 관리 tick 에 반영됩니다."
+            ),
+            "error": None,
         },
         "news": {
             "items": [], "generated_at_utc": None,
-            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
+            "blank_reason": (
+                "뉴스 피드 미관측 — V3 는 뉴스/소셜 RSS 생산자가 아직 배선되지 않았습니다"
+                "(후속 배선 예정). V2 수집기는 purge 됨."
+            ),
+            "error": None,
         },
         "freq_kill": {
             "recent": None, "threshold": None, "window_min": None,
             "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
-        "market_brief": {
-            "us_indices": None, "macro_events": [], "earnings_events": [],
-            "social_events": [], "upcoming": [], "generated_at_utc": None,
-            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
-        },
-        "desk_brief": {
-            "market_thesis": None, "us_impact_on_crypto": None, "event_watch": None,
-            "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
-            "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
-        },
+        "market_brief": _build_market_brief(dd),
+        "desk_brief": _build_desk_brief(),
     }
 
 

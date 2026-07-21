@@ -589,40 +589,34 @@
     <button data-tab="cryptoAdmin">관리자<span id="adminTag" class="tag" style="display:none">0</span></button>
   </nav>
   <main>
-    <!-- ============== 00 · 시장 브리핑 — [생산자 없음 · 아카이브] ==============
-         2026-07-20 V2 purge 로 외부 수집기(FRED 매크로 · 뉴스 API · 소셜/실적 피드 · 로컬 LLM
-         데스크 해석)가 전부 삭제됐다. V3 는 Binance 공개 마켓데이터만 읽으므로 아래 패널의 생산자가
-         **존재하지 않는다**(일시 지연이 아니라 영구 소멸). 화면 절반을 안내문으로 채우지 않기 위해
-         패널 shell 을 하나의 접힌 블록으로 모았다.
-
-         ⚠️ 삭제하지 않는 이유 = 재구축 시 이 shell + painter(paintBrief/paintDeskBrief/paintNews)를
-         그대로 재사용한다. 재구축에 필요한 생산자:
-           · 미장 스냅샷(mbUs)        ← NDX/SPX/VIX/DXY/US10Y 시세 소스(구 V2: FRED + 지수 API)
-           · 다가오는 일정(mbUpcoming) ← FOMC/CPI/NFP 캘린더(구 V2: FRED 릴리스 + 하드코딩 폴백)
-           · 오늘의 방향성(mbBias)     ← daily_bias 산출기(구 V2: 매크로+뉴스 가중 합성)
-           · 실적(mbEarnings)/소셜(mbSocial) ← 실적 캘린더 · 뉴스/소셜 피드(구 V2: CRYPTOPANIC/NITTER)
-           · 주요 뉴스(newsList)      ← 뉴스 피드(구 V2: NEWS/CRYPTOPANIC 키)
-           · AI 데스크 해석(dbBody)   ← 로컬 LLM 브리핑 생성기
-         소비 계약(필드명)은 각 painter 함수 주석 참조 — 생산자만 다시 붙이면 즉시 살아난다. -->
+    <!-- ============== 00 · 시장 브리핑 ==============
+         2026-07-21 재배선: 미장 스냅샷(mbUs)/일정(mbUpcoming)은 V3 O6 매크로 관측
+         (macro_observations.sqlite3)을 read-only 직독해 **실데이터**로 채운다. 아래는 소스 현황:
+           · 미장 스냅샷(mbUs)        ← ✅ V3 macro 스토어 직독(SPY/QQQ/UUP/TLT/VIXY + FRED DGS10/VIXCLS)
+           · 다가오는 일정(mbUpcoming) ← FOMC/CPI/NFP — 봇이 tick 마다 계산하나 스토어에 미영속(표시 소스 없음)
+           · 오늘의 방향성(mbBias)     ← V3 미생산(방향 = setup 주도, 파이프라인 방향 veto 폐기)
+           · 실적(mbEarnings)/소셜(mbSocial) ← 미관측(뉴스/소셜 RSS 생산자 후속 배선)
+           · 주요 뉴스(newsList)      ← 미관측(뉴스 피드 후속 배선)
+           · AI 데스크 해석(dbBody)   ← 미관측(로컬 LLM 브리핑 생산자 후속 배선)
+         소비 계약(필드명)은 각 painter 함수 주석 참조. -->
     <div id="cryptoBrief" class="tab">
       <section>
-        <h2>시장 브리핑 <span class="hint muted">미장 수집기 Stage 1 배선 · 가동 대기 · 뉴스/소셜/AI는 V2 폐기</span></h2>
+        <h2>시장 브리핑 <span class="hint muted">미장 스냅샷 = V3 macro 관측 직독(실데이터) · 뉴스/소셜/AI는 후속 배선</span></h2>
         <div class="body">
-          <!-- 미장·이벤트 축(2026-07-21): Stage 1(관측 전용) 배선 완료 · 라이브 수집기 워커 미가동
-               (대표님 승인 재시작 필요 — record-only 정착). V2 purge 와 무관 — store 는 준비됐고
-               데이터만 아직 없다. 접어서 숨기지 않는다(항상 열림). 수집기가 배선되면(별도 lead 작업)
-               mbUs/mbUpcoming 이 그 macro observation store 를 읽도록 소켓만 준비돼 있다. -->
+          <!-- 미장·이벤트 축(2026-07-21 재배선): O6 매크로 수집기가 라이브 가동 중이며 SPY/QQQ/UUP/
+               TLT/VIXY + FRED(DGS10/VIXCLS)를 macro_observations.sqlite3 에 슬로우 케이던스로 적재한다.
+               mbUs 는 그 스토어를 read-only 직독한다(crypto_reader._build_market_brief — 죽은 V2 export
+               경유 0). 봇 관측값 그대로 인용(재판정 없음). 부재/빈 스토어는 '축적 중' 사유로 정직 표기. -->
           <div class="brief-live">
             <div class="subhead">미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></div>
-            <div class="offline-note">미장 수집기 <b>Stage 1 배선됨 · 라이브 가동 대기</b> — 대표님 승인 후 재시작 시 채워집니다(record-only 정착 상태). macro observation store 준비됨, 수집기 워커 가동 시 실시간 채워짐.</div>
             <div class="kpistrip" id="mbUs" style="margin-top:8px"></div>
-            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">이벤트 축 · 수집기 가동 시 채워짐</span></div>
+            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">FOMC/CPI/NFP · 봇 tick 계산(미영속)</span></div>
             <div id="mbUpcoming"></div>
           </div>
           <!-- 아래 축(AI 해석·방향성·실적·소셜·뉴스)은 V2 외부 수집기(FRED/NEWS/CRYPTOPANIC/로컬 LLM)가
                2026-07-20 purge 로 삭제됨 — 생산자 없음(재구축 미정). shell·painter 만 보존(재부착용). -->
           <details class="plan-fold" style="margin-top:12px">
-            <summary>뉴스·소셜·실적·AI 해석 (V2 수집기 폐기 — 생산자 없음)</summary>
+            <summary>뉴스·소셜·실적·AI 해석 (미관측 — 후속 배선 예정)</summary>
             <div class="subhead">AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></div>
             <div id="dbBody"></div>
             <div class="subhead" style="margin-top:10px">오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></div>
@@ -2151,8 +2145,14 @@
       const us = mb.us_indices, usBox = $("mbUs");
       if (usBox) {
         if (!us) {
-          usBox.innerHTML = `<div class="cmc"><div class="v muted">—</div><div class="sub">${esc(mb.blank_reason || "수집기 가동 시 실시간 채워짐 (Stage 1 배선 · 라이브 대기)")}</div></div>`;
+          usBox.innerHTML = `<div class="cmc"><div class="v muted">—</div><div class="sub">${esc(mb.blank_reason || "미장 관측 스토어 축적 대기")}</div></div>`;
         } else {
+          // 세션 상태 라벨(장중/마감 정직 표기) — raw UsSessionState → 한글.
+          const sessLabel = s => ({ REGULAR: "장중(정규)", PRE_MARKET: "장전", AFTER_HOURS: "장후",
+            CLOSED_OVERNIGHT: "마감(야간)", CLOSED_WEEKEND: "마감(주말)", CLOSED_HOLIDAY: "마감(휴장)" }[s] || s || "—");
+          // freshness 태그 — 봇 관측 grade 그대로. FRESH/SESSION_CLOSED 는 정상이라 태그 생략, 이상치만 노출.
+          const fr = us.freshness || {};
+          const frTag = sym => { const f = fr[sym]; return (f && f !== "FRESH" && f !== "SESSION_CLOSED") ? ` · ${f}` : ""; };
           const cell = (label, v, unit, invert, sub) => {
             if (v == null) return "";
             const good = invert ? v < 0 : v > 0;
@@ -2162,38 +2162,27 @@
               + `<div class="v"${cls}>${sign}${num(v, unit === "bps" ? 1 : 2)}${unit}</div>`
               + (sub ? `<div class="sub">${esc(sub)}</div>` : "") + `</div>`;
           };
+          // 레벨 셀(FRED 레벨 시리즈 — change 없음, 값 그대로).
+          const levelCell = (label, v, unit, sub) => v == null ? "" :
+            `<div class="cmc"><div class="label">${esc(label)}</div><div class="v">${num(v, 2)}${unit}</div>`
+            + (sub ? `<div class="sub">${esc(sub)}</div>` : "") + `</div>`;
           usBox.innerHTML =
-            cell("나스닥(NDX)", us.nasdaq_change_pct, "%", false, us.nasdaq_price != null ? fmt(us.nasdaq_price) : null)
-            + cell("S&P500", us.sp500_change_pct, "%", false, us.sp500_price != null ? fmt(us.sp500_price) : null)
-            + cell("VIX", us.vix_change_pct, "%", true, us.vix_level != null ? "레벨 " + num(us.vix_level, 1) : null)
-            + cell("달러(DXY)", us.dollar_index_change_pct, "%", true, null)
-            + cell("미10Y", us.ten_year_yield_change_bps, "bps", true, null)
-            + `<div class="cmc"><div class="label">세션</div><div class="v muted">${esc(us.market_session || "—")}</div>`
-            + `<div class="sub">${us.market_session === "regular" ? "당일 시가 대비" : "전일 종가 대비"}</div></div>`;
-          // 해석 = 봇 판독 인용(거울 원칙 — 임의 재판정 금지). 방향 판정 원천 = daily_bias(봇 실계산),
-          // VIX 라벨 = 봇 실제 임계(daily_bias_report: 20 주의 / 30 극단)만 사용.
-          const vl = us.vix_level;
-          const vixBot = vl == null ? null
-            : vl >= 30 ? `VIX ${num(vl, 1)} — 봇 기준 극단 공포(감점 반영)`
-            : vl >= 20 ? `VIX ${num(vl, 1)} — 봇 기준 변동성 주의(감점 반영)`
-            : `VIX ${num(vl, 1)} — 봇 임계(20) 미만, 감점 없음`;
-          const comps = db.components || {};
-          const usComp = comps.us_indices, vxComp = (comps.vix_extreme ?? 0) + (comps.vix_elevated ?? 0);
-          let usTxt, usCls = "";
-          if (db.verdict) {
-            const vlabel2 = { LONG_FAVORED: "롱 우세", SHORT_FAVORED: "숏 우세", STAND_DOWN: "관망", NEUTRAL: "중립" }[db.verdict] || db.verdict;
-            usTxt = `봇 판독: 미장 기여 ${usComp != null ? (usComp > 0 ? "+" : "") + usComp : "—"}점`
-              + (vxComp ? ` · VIX 기여 ${vxComp}점` : "")
-              + ` → 오늘의 방향성 ${vlabel2}(${db.score > 0 ? "+" : ""}${db.score})에 반영.`
-              + (vixBot ? ` ${vixBot}.` : "")
-              + " (방향성 판독은 1일 1회 — 실시간 수치와 시차 있음)";
-            usCls = db.verdict === "SHORT_FAVORED" || db.verdict === "STAND_DOWN" ? "warn" : "";
-          } else {
-            usTxt = vixBot ? `${vixBot}. 방향성 판독(daily_bias)은 아직 미생성 — 봇 해석 대기.` : null;
-            usCls = "warn";
-          }
-          if (usTxt) usBox.insertAdjacentHTML("beforeend",
-            `<div class="interp full ${usCls}">${esc(usTxt)}</div>`);
+            cell("나스닥(QQQ)", us.nasdaq_change_pct, "%", false, us.nasdaq_price != null ? fmt(us.nasdaq_price) + frTag("QQQ") : null)
+            + cell("S&P500(SPY)", us.sp500_change_pct, "%", false, us.sp500_price != null ? fmt(us.sp500_price) + frTag("SPY") : null)
+            + cell("VIX(변화=VIXY)", us.vix_change_pct, "%", true, us.vix_level != null ? "지수 " + num(us.vix_level, 1) + " · VIXCLS" + frTag("VIXY") : null)
+            + cell("달러(UUP)", us.dollar_index_change_pct, "%", true, us.dollar_index_price != null ? fmt(us.dollar_index_price) + frTag("UUP") : null)
+            + cell("장기채(TLT)", us.tlt_change_pct, "%", false, us.tlt_price != null ? fmt(us.tlt_price) + frTag("TLT") : null)
+            + levelCell("미10Y", us.ten_year_yield_level, "%", "FRED DGS10" + frTag("DGS10"))
+            + `<div class="cmc"><div class="label">세션</div><div class="v muted">${esc(sessLabel(us.market_session))}</div>`
+            + `<div class="sub">전일 종가 대비 변화율</div></div>`;
+          // 해석 = 봇의 실제 미장 사용 방식만 서술(거울 — 재판정·재계산 금지). V3 는 미장 변화율을
+          // tanh 로 접어 연속 risk_score(−1~+1 소프트 prior)로 합성하고 관리 tick 의 홀드 seam 에서만
+          // 소비한다(risk_score.py). VIX 레벨 임계·방향 veto 없음. risk_score 는 tick 마다 즉석 산출·
+          // 미영속이라 대시보드가 재계산하지 않는다(없는 값을 채우지 않음).
+          usBox.insertAdjacentHTML("beforeend",
+            `<div class="interp full">${esc("V3 매크로 소비: 위 변화율(SPY/QQQ·UUP·VIXY·TLT)을 tanh 로 접어 "
+              + "연속 risk_score(−1~+1 소프트 prior)로 합성 → 관리 tick 의 트레일·홀드 seam 에서만 사용합니다. "
+              + "VIX 레벨 임계·방향 veto 없음. risk_score 는 tick 마다 즉석 계산·미영속이라 여기서 재계산하지 않습니다.")}</div>`);
         }
       }
       // ② 다가오는 일정 D-day
@@ -2203,7 +2192,7 @@
         upBox.innerHTML = ups.length ? ups.map(u => {
           const cls = u.d_days <= 0 ? "bad" : u.d_days <= 2 ? "warn" : "";
           return `<span class="evchip ${cls}"><b>${esc(u.kind)}</b> D-${u.d_days} · ${esc(u.date)}</span>`;
-        }).join("") : `<div class="empty muted">일정 캘린더 소진(연간 갱신 필요)</div>`;
+        }).join("") : `<div class="empty muted">FOMC/CPI/NFP 일정은 봇이 관리 tick 마다 계산하나 관측 스토어에 미영속 — 표시 소스 없음(후속: EventContext 영속화 시 표기).</div>`;
         // 해석 = 봇 동작 인용: 이벤트 게이트는 **발표 당일에만** 발동(차단 아님 — CAUTIOUS+사이즈 축소,
         // 2026-07-15 도리 코드화). D-n 은 사실 거리 표시일 뿐, 봇은 사전 감속하지 않는다.
         if (ups.length) {

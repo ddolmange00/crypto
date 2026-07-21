@@ -32,6 +32,7 @@ def _isolate_v3_env(monkeypatch, tmp_path):
     monkeypatch.setenv(
         "CRYPTO_V3_OBS_SNAPSHOTS_DB", str(tmp_path / "_iso_obs_snapshots.sqlite3")
     )
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "_iso_macro.sqlite3"))
 
 
 def _valid_state() -> dict:
@@ -1866,3 +1867,144 @@ def test_index_has_observation_block(tmp_path):
     assert "observation_snapshots" in html          # 소스 명시
     assert "미관측(향후 관찰층 확장)" in html         # 정직 미관측 라벨
     assert "card_order" in html                      # 유니버스 렌더 배선
+
+
+# ─── 시장 브리핑(market_brief/desk_brief) V3 macro 직독 재배선 ──────────────────
+# 근본(§3-N①): 미장 Stage 1 이 라이브 축적 중인데 브리핑이 죽은 V2 export(crypto_dashboard.v2)를
+# 소스로 잡아 "V2 폐기 소스 없음"만 표기했다. 이 블록은 macro_observations.sqlite3 직독으로 실데이터를
+# 채우고, 부재/빈/손상 store 는 fail-soft(축적 중/기록 없음/읽기 실패)로 정직 표기함을 잠근다.
+
+def _make_v3_macro(db_path, rows):
+    """Build a macro_observations.sqlite3 matching infra/macro_observations.py 스키마 + insert rows.
+
+    ``rows`` = list of dicts with keys observed_at/kind/symbol/value/change_pct/prev_close/
+    event_time/session_state/freshness (missing → None/default).
+    """
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE macro_observations (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            observed_at REAL NOT NULL, kind TEXT NOT NULL, symbol TEXT NOT NULL,
+            value REAL, change_pct REAL, prev_close REAL, event_time REAL,
+            session_state TEXT NOT NULL, freshness TEXT NOT NULL,
+            UNIQUE (kind, symbol, observed_at)
+        )
+        """
+    )
+    for r in rows:
+        conn.execute(
+            "INSERT INTO macro_observations (observed_at, kind, symbol, value, change_pct, "
+            "prev_close, event_time, session_state, freshness) VALUES (?,?,?,?,?,?,?,?,?)",
+            (r["observed_at"], r["kind"], r["symbol"], r.get("value"), r.get("change_pct"),
+             r.get("prev_close"), r.get("event_time"), r.get("session_state", "CLOSED_OVERNIGHT"),
+             r.get("freshness", "SESSION_CLOSED")),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _macro_row(kind, symbol, value, change_pct=None, obs=1_800_000_000.0,
+               session_state="CLOSED_OVERNIGHT", freshness="SESSION_CLOSED"):
+    return {"observed_at": obs, "kind": kind, "symbol": symbol, "value": value,
+            "change_pct": change_pct, "prev_close": None, "event_time": obs,
+            "session_state": session_state, "freshness": freshness}
+
+
+def test_market_brief_missing_store_honest_not_dead_v2(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "macro_observations.sqlite3"))
+    mb = CryptoReader(tmp_path / "x.json").state()["market_brief"]
+    assert mb["us_indices"] is None
+    # 능동 '축적 중' 사유이지, 죽은 V2 문구가 아니다.
+    assert "축적" in mb["blank_reason"]
+    assert "V2 export" not in mb["blank_reason"] and "폐기" not in mb["blank_reason"]
+
+
+def test_market_brief_fills_real_data_verbatim(tmp_path, monkeypatch):
+    db = tmp_path / "macro_observations.sqlite3"
+    _make_v3_macro(db, [
+        _macro_row("etf", "SPY", 742.09, -0.1614, session_state="CLOSED_OVERNIGHT"),
+        _macro_row("etf", "QQQ", 696.06, 0.105),
+        _macro_row("etf", "UUP", 28.39, 0.2118),
+        _macro_row("etf", "TLT", 83.89, -0.7454),
+        _macro_row("etf", "VIXY", 21.23, -1.94, freshness="FRESH"),
+        _macro_row("fred", "VIXCLS", 18.77, None, freshness="FRESH"),
+        _macro_row("fred", "DGS10", 4.55, None, freshness="FRESH"),
+    ])
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(db))
+    mb = CryptoReader(tmp_path / "x.json").state()["market_brief"]
+    us = mb["us_indices"]
+    assert us is not None
+    # 봇 관측값 그대로(재판정·재계산 없음).
+    assert us["nasdaq_price"] == 696.06 and us["nasdaq_change_pct"] == 0.105       # QQQ
+    assert us["sp500_price"] == 742.09 and us["sp500_change_pct"] == -0.1614       # SPY
+    assert us["vix_level"] == 18.77 and us["vix_change_pct"] == -1.94              # VIXCLS level / VIXY change
+    assert us["dollar_index_change_pct"] == 0.2118                                 # UUP
+    assert us["ten_year_yield_level"] == 4.55 and us["ten_year_yield_change_bps"] is None  # DGS10 level only
+    assert us["tlt_change_pct"] == -0.7454
+    assert us["market_session"] == "CLOSED_OVERNIGHT"                              # raw UsSessionState
+    assert us["freshness"]["VIXY"] == "FRESH" and us["freshness"]["SPY"] == "SESSION_CLOSED"
+    assert mb["generated_at_utc"] is not None
+    assert mb["blank_reason"] is None
+
+
+def test_market_brief_contract_frontend_keys_present(tmp_path, monkeypatch):
+    """§3-N① 계약 테스트 — 프론트 paintBrief 가 읽는 us_indices 키가 실제 생산되는가."""
+    db = tmp_path / "macro_observations.sqlite3"
+    _make_v3_macro(db, [_macro_row("etf", "SPY", 700.0, 0.5), _macro_row("fred", "DGS10", 4.5)])
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(db))
+    us = CryptoReader(tmp_path / "x.json").state()["market_brief"]["us_indices"]
+    for key in ("nasdaq_change_pct", "nasdaq_price", "sp500_change_pct", "sp500_price",
+                "vix_level", "vix_change_pct", "dollar_index_change_pct",
+                "ten_year_yield_level", "tlt_change_pct", "tlt_price", "market_session", "freshness"):
+        assert key in us, f"frontend-consumed key missing: {key}"
+
+
+def test_market_brief_empty_store_fail_soft(tmp_path, monkeypatch):
+    db = tmp_path / "macro_observations.sqlite3"
+    _make_v3_macro(db, [])
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(db))
+    mb = CryptoReader(tmp_path / "x.json").state()["market_brief"]
+    assert mb["us_indices"] is None and "기록 없음" in mb["blank_reason"]
+
+
+def test_market_brief_corrupt_store_fail_soft(tmp_path, monkeypatch):
+    db = tmp_path / "macro_observations.sqlite3"
+    db.write_text("not a sqlite file", encoding="utf-8")
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(db))
+    mb = CryptoReader(tmp_path / "x.json").state()["market_brief"]  # must not raise
+    assert mb["us_indices"] is None and "읽기 실패" in mb["blank_reason"]
+
+
+def test_market_brief_read_only_no_write(tmp_path, monkeypatch):
+    db = tmp_path / "macro_observations.sqlite3"
+    _make_v3_macro(db, [_macro_row("etf", "SPY", 742.0, -0.1)])
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(db))
+    before = db.read_bytes()
+    CryptoReader(tmp_path / "x.json").state()
+    assert db.read_bytes() == before
+    assert not (tmp_path / "macro_observations.sqlite3-wal").exists()
+
+
+def test_desk_brief_honest_not_dead_v2(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "macro_observations.sqlite3"))
+    st = CryptoReader(tmp_path / "x.json").state()
+    dbf = st["desk_brief"]
+    assert dbf["market_thesis"] is None
+    assert "후속 배선" in dbf["blank_reason"]
+    assert "V2 export" not in dbf["blank_reason"]
+    # 뉴스·방향성도 죽은 V2 문구가 아니라 정직한 미관측/설계 사실.
+    assert "후속 배선" in st["news"]["blank_reason"]
+    assert "setup 주도" in st["daily_bias"]["blank_reason"]
+
+
+def test_index_market_brief_no_dead_v2_frustration_text(tmp_path):
+    """정적 템플릿에서 '가동 대기'·'생산자 없음' 좌절 문구가 제거됐다."""
+    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
+    assert "라이브 가동 대기" not in html
+    assert "V2 수집기 폐기 — 생산자 없음" not in html
+    assert "생산자 없음 · 아카이브" not in html
+    assert "V3 macro 관측 직독" in html               # 실데이터 소스 명시
