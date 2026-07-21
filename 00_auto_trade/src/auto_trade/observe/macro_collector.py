@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence
@@ -63,6 +64,15 @@ DEFAULT_ETF_SYMBOLS = ("SPY", "QQQ", "UUP", "TLT", "VIXY")
 # proxies above carry the CHANGE but never the LEVEL — VIXY at -2.68% cannot say whether VIX is 15
 # or 45 — and the level is what identifies the regime. Empty tuple = feature off (기존 거동).
 DEFAULT_INDEX_SYMBOLS = ("^VIX", "^TNX")
+
+# Index feeds need their OWN closed-session tolerance — the ETF policy's 30 min mis-grades them as
+# DEAD. The reason is market structure, not a lagging feed: the US BOND market closes at 15:00 ET,
+# a full hour before equities at 16:00, so ^TNX's legitimate last print is always ~1h older than an
+# equity close. Measured live (2026-07-22, ~17:00 ET): ^VIX stamped 16:15 ET (inside the equity
+# tolerance, graded SESSION_CLOSED) while ^TNX stamped 14:59 ET and was wrongly graded DEAD.
+# 90 min = the 1h structural close gap + the same 30 min settle allowance equities already get.
+# ``MacroFreshnessPolicy`` itself flagged this as a Stage-2 per-symbol dial; this is that dial.
+_INDEX_CLOSED_TOLERANCE_SECONDS = 90 * 60.0
 # FRED daily macro series (design §1.1 correct-host probe: DGS10, VIXCLS return HTTP 200).
 DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
 
@@ -118,6 +128,10 @@ class MacroContextCollector:
         self._store = store
         self._clock = clock
         self._policy = policy or MacroFreshnessPolicy()
+        # Same policy as the ETFs except for the closed-session tolerance (see the constant).
+        self._index_policy = replace(
+            self._policy, closed_tolerance_seconds=_INDEX_CLOSED_TOLERANCE_SECONDS
+        )
         self._etf_symbols = tuple(etf_symbols)
         self._fred_series = tuple(fred_series)
         self._event_resolver = event_resolver
@@ -239,7 +253,7 @@ class MacroContextCollector:
                 freshness=MacroFreshness.DEAD,
             )
         freshness = grade_freshness(
-            event_time=quote.event_time, now=now, policy=self._policy, state=state
+            event_time=quote.event_time, now=now, policy=self._index_policy, state=state
         )
         return MacroField(
             name=symbol,

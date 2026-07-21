@@ -320,3 +320,51 @@ def test_collector_without_news_wiring_is_unchanged(tmp_path) -> None:
     collector, _store = _collector(tmp_path)
     ctx = collector.collect_and_record()
     assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+
+
+def test_bond_index_close_is_not_mis_graded_as_a_dead_feed(tmp_path) -> None:
+    """채권은 15:00 ET 마감 — 주식(16:00) 기준 30분 허용치를 그대로 쓰면 정상 종가가 DEAD 가 된다.
+
+    라이브 실측(2026-07-22 ~17:00 ET): ^TNX 가 14:59 ET 프린트로 DEAD 판정됐고 ^VIX 는 16:15 ET 라
+    통과했다. 피드 고장이 아니라 시장 구조(마감 1시간 차이)이므로 인덱스 전용 허용치로 분리했다.
+    """
+    from dataclasses import replace as _replace
+
+    from auto_trade.observe.macro_collector import _INDEX_CLOSED_TOLERANCE_SECONDS
+    from auto_trade.observe.sources.macro_sources import EtfQuote
+    from auto_trade.observe.us_session import last_regular_close
+
+    after_close = datetime(2026, 7, 21, 21, 30, tzinfo=timezone.utc)  # 17:30 ET
+    bond_close = last_regular_close(after_close) - timedelta(hours=1)  # 15:00 ET 채권 마감
+
+    class _BondIndexSource:
+        def fetch(self, symbol: str) -> EtfQuote:
+            return EtfQuote(
+                symbol=symbol, price=4.628, change_pct=0.65, prev_close=4.598,
+                event_time=bond_close,
+            )
+
+    class _StubQuotes:
+        def fetch(self, symbol: str) -> EtfQuote:
+            return EtfQuote(
+                symbol=symbol, price=100.0, change_pct=0.0, prev_close=100.0,
+                event_time=last_regular_close(after_close),
+            )
+
+    collector = MacroContextCollector(
+        quote_source=_StubQuotes(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "m.sqlite3"),
+        clock=lambda: after_close,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        index_source=_BondIndexSource(),
+        index_symbols=("^TNX",),
+    )
+    ctx = collector.collect_and_record()
+
+    tnx = ctx.us_market.field("^TNX")
+    assert tnx.freshness is MacroFreshness.SESSION_CLOSED  # DEAD 아님
+    assert not tnx.is_dead
+    # 허용치가 실제 구조 차이(1시간)를 덮는다.
+    assert _INDEX_CLOSED_TOLERANCE_SECONDS >= 3600
