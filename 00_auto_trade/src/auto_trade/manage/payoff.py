@@ -62,6 +62,31 @@ class PayoffConfig:
     conviction_buffer_min: float = 0.6
     conviction_buffer_max: float = 1.4
     min_bars_before_breakeven: int = 3
+    # -- protective noise floor (2026-07-22 실사고) -------------------------------
+    # A stop closer to the mark than the market's own noise is not protection: it is a
+    # coin-flip exit that pays full fees. Live proof (BTCUSDT 01:09): the entry stop was
+    # -1.027%, the trail crushed it to -0.032% within minutes -- INSIDE the 0.08% round-trip
+    # fee -- and the position died at -0.04R with gross P&L POSITIVE and net negative.
+    # Two independent floors, whichever binds harder:
+    #   * fee: stop distance must be >= ``min_stop_fee_mult`` x round-trip fee. Same invariant
+    #     (and same 1/3-of-R number) the 06 entry gate already enforces via
+    #     ``RiskLimits.max_entry_cost_r`` -- a stop that cannot pay for its own exit is not a stop.
+    #   * volatility: >= ``min_stop_atr_mult`` x ATR, set to the SAME 0.5x the structure trail
+    #     already uses for its own noise buffer (``trail_atr_buffer_mult``). Measuring that buffer
+    #     from the MARK rather than from the anchor is the point: survivability is about distance
+    #     from current price, not from whatever level justified the stop. Keeping the two multiples
+    #     equal means the floor never overrides a legitimately anchored trail -- it only catches a
+    #     stop that ended up closer to price than the trail's own buffer would ever place it.
+    # The floor doubles as the condition-based grace 대표님 asked for (2026-07-21): a candidate
+    # inside the floor is clamped, then fails no-retreat against the wide entry stop and abstains,
+    # so the stop stays wide until price genuinely moves in favour. No timer involved.
+    min_stop_atr_mult: float = 0.5
+    min_stop_fee_mult: float = 3.0
+    round_trip_fee_fraction: float = 0.0008
+    # How much favourable progress (in noise-floor units) a position must show before its stop is
+    # allowed to advance at all. 2.0 = the move must clear two noise bands, i.e. be real rather
+    # than a wiggle, before protection tightens. See ``noise_floored_stop``.
+    progress_floor_mult: float = 2.0
     tp1_scaleout_base: float = 0.5
     tp1_scaleout_min: float = 0.3
     tp1_scaleout_max: float = 0.7
@@ -81,6 +106,10 @@ class PayoffConfig:
             "trail_atr_buffer_mult",
             "conviction_buffer_min",
             "conviction_buffer_max",
+            "min_stop_atr_mult",
+            "progress_floor_mult",
+            "min_stop_fee_mult",
+            "round_trip_fee_fraction",
         ):
             value = getattr(self, name)
             if (
@@ -216,6 +245,95 @@ def runner_trail_stop(
     return None
 
 
+def noise_floor_distance(
+    mark: float, candles: Sequence[CandleBar], config: PayoffConfig
+) -> Optional[float]:
+    """The minimum survivable stop distance from ``mark``, or ``None`` if ATR is uncomputable.
+
+    ``max`` of the fee floor and the volatility floor — a stop must clear BOTH to be protection
+    rather than a fee-paying coin flip. See ``PayoffConfig`` for the derivation of each.
+
+    The FEE floor is always computable (it needs only the mark), so it is the load-bearing minimum
+    and the incident (a fee violation) is caught even when candles are missing. The ATR floor is an
+    ADDITIVE bonus: present when ATR is computable, silently zero otherwise. This is deliberately
+    NOT fail-closed on a missing ATR — freezing all stop tightening on a transient candle gap would
+    itself be a denial of protection; the fee floor still holds the line. Returns ``None`` only when
+    the mark itself is unusable (there is then no reference to measure any distance from).
+    """
+    if not math.isfinite(mark) or mark <= 0:
+        return None
+    fee_floor = mark * config.round_trip_fee_fraction * config.min_stop_fee_mult
+    atr = wilder_atr(candles, config.atr_period)
+    atr_floor = atr * config.min_stop_atr_mult if atr is not None else 0.0
+    return max(fee_floor, atr_floor)
+
+
+def noise_floored_stop(
+    frame: ManageFrame,
+    candles: Sequence[CandleBar],
+    config: PayoffConfig,
+    candidate: Optional[float],
+) -> Optional[float]:
+    """Clamp a tighten candidate out of the noise band, or abstain.
+
+    THE INVARIANT (2026-07-22): no protective stop may sit closer to the mark than
+    :func:`noise_floor_distance`. A candidate inside the band is pushed back OUT to the floor —
+    never accepted as-is — and then re-checked against no-retreat: if the floored stop no longer
+    improves on ``current_stop`` we return ``None`` (abstain, keep the existing wider stop) rather
+    than loosening it. Loosening is impossible by construction, so this can only ever make the bot
+    hold a stop it already had.
+
+    Fail-CLOSED on an uncomputable floor (ATR unavailable): we cannot prove the candidate is
+    outside the noise band, so we do not tighten. The position keeps its existing protection.
+    """
+    if candidate is None:
+        return None
+    position = frame.position
+    mark = frame.mark_price
+    floor = noise_floor_distance(mark, candles, config)
+    if floor is None:
+        return None
+    current_stop = position.current_stop
+
+    # THE EARNED-PROGRESS GATE (the condition-based grace, 대표님 2026-07-21). The clamp alone is
+    # not enough: it would still let the first tick jump a 1% entry stop straight to the 0.24% floor
+    # while the position has barely moved. A stop may only advance once the position has actually
+    # earned it — the mark must be in favour by at least ``progress_floor_mult`` fee-floor bands.
+    # Until then the wide entry stop stands untouched, so a position is never strangled while its
+    # thesis is still merely young. In the 01:09 live case BTC was only +0.035% in favour against a
+    # 0.48% requirement, so nothing would have tightened at all — the wide stop would have stood.
+    # This is a price condition (a proven move), not a timer — exactly what was asked for. It is
+    # keyed to the FEE floor rather than the ATR floor so the requirement is a stable ~0.5% of
+    # price; the ATR component lives in the clamp above, which governs stop PLACEMENT, not the
+    # decision of whether the position has proven itself.
+    progress = (
+        mark - position.entry_price
+        if position.side is Side.LONG
+        else position.entry_price - mark
+    )
+    fee_band = mark * config.round_trip_fee_fraction * config.min_stop_fee_mult
+    if progress < fee_band * config.progress_floor_mult:
+        return None
+
+    if position.side is Side.LONG:
+        floored = min(candidate, mark - floor)
+        if not (math.isfinite(floored) and floored > 0):
+            return None
+        if current_stop is not None and floored <= current_stop:
+            return None
+        return floored
+
+    if position.side is Side.SHORT:
+        floored = max(candidate, mark + floor)
+        if not math.isfinite(floored):
+            return None
+        if current_stop is not None and floored >= current_stop:
+            return None
+        return floored
+
+    return None
+
+
 def breakeven_stop(
     frame: ManageFrame, bars_held: int, config: PayoffConfig
 ) -> Optional[float]:
@@ -261,6 +379,8 @@ def tp1_scaleout_fraction(conviction: Conviction, config: PayoffConfig) -> float
 __all__ = [
     "PayoffConfig",
     "breakeven_stop",
+    "noise_floor_distance",
+    "noise_floored_stop",
     "runner_trail_stop",
     "tp1_scaleout_fraction",
 ]

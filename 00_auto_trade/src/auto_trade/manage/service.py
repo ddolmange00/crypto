@@ -114,6 +114,7 @@ from auto_trade.manage.models import (
 from auto_trade.manage.payoff import (
     PayoffConfig,
     breakeven_stop,
+    noise_floored_stop,
     runner_trail_stop,
     tp1_scaleout_fraction,
 )
@@ -1085,9 +1086,16 @@ def _tighten_stop_candidate(
         be_stop = None if bars_held is None else breakeven_stop(frame, bars_held, config)
         if Situation.EXHAUSTION_GIVEBACK in firing_situations:
             trail_stop = runner_trail_stop(frame, level_book, candles, conviction, config)
-            return more_protective_stop(frame.position.side, be_stop, trail_stop)
-        return be_stop
-    return runner_trail_stop(frame, level_book, candles, conviction, config)
+            candidate = more_protective_stop(frame.position.side, be_stop, trail_stop)
+        else:
+            candidate = be_stop
+    else:
+        candidate = runner_trail_stop(frame, level_book, candles, conviction, config)
+    # THE NOISE FLOOR (2026-07-22 실사고): every tighten candidate — trail, breakeven, and the
+    # more-protective merge of both — leaves through here, so the floor is enforced ONCE for the
+    # whole class rather than re-derived per producer. Without it the trail crushed a -1.027%
+    # entry stop to -0.032% (inside the round-trip fee) and killed swing positions in 5-8 minutes.
+    return noise_floored_stop(frame, candles, config, candidate)
 
 
 def _add_band_candidate(
