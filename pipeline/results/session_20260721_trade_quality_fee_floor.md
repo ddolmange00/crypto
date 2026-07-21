@@ -105,3 +105,31 @@ fee floor 오설정 가드 · 마진 여유가 필요한 픽스처 3종(진입�
 2. **2차진입 실발화** — 간격이 확보됐으니 rung 이 실제 생성/체결되는지 라이브 관측 필요.
 3. **조건부 스톱 조임** — "시간이 아니라 패턴·횡보·무효화 신호로" (대표님 지시). 현행은 기존 트레일/본절 기계에
    의존. 복기 데이터 쌓인 뒤 조건 설계.
+
+---
+
+## 3차 — L1 앵커 원인 제거 + 전체 초기화 (대표님 지시 "원인 그자체를 없애버려야지")
+
+### L1 앵커 근본 수정
+`weapons/L1_fvg_reclaim_day/blueprint.py` 의 좌표는 **전부 FVG 갭 폭(`width`) 에 비례**한다:
+`boundary = band.low − width × invalidation_buffer_fraction(0.25)`. 그런데 폭 검증이 **`width > 0` 뿐**이라
+반올림 수준의 미세 갭도 "거래 가능한 구조" 로 통과했다 → 진입→무효화 0.108% 중앙값(최소 **0.007%** = 0.7bp,
+15m ATR 의 **0.35배** = 노이즈 안쪽) → 승률 6%·평균 패 −1.894R·당일 최악 손실 전부 L1.
+
+**수정**: FVG 폭이 트리거 TF(15m) ATR 의 `min_width_atr_multiple`(기본 **0.5**) 미만이면
+`fvg_anchor_width_below_noise` 로 **DEFER**(거절 아님 — 같은 앵커가 후속 봉에서 진짜 불균형으로 자랄 수 있으므로).
+ATR 미가용도 `fvg_atr_unavailable` 로 defer(fail-safe). 0.5 근거 = 당일 L1 갭이 중앙값 ~0.46×ATR, 최악 0.03×ATR
+이었으므로 노이즈 꼬리를 잘라내되 진짜 불균형은 통과시키는 지점. **변동성 정규화라 심볼·국면에 자동 적응**한다.
+테스트 픽스처는 ATR(14) 창을 채우도록 12→16봉으로 확장하고 신호 인덱스를 `_SIGNAL_OFFSET` 상대참조로 전환.
+
+### 전체 초기화 (대표님 승인 — 백업 `data/auto_trade_runtime_backup_20260722_001640`, 45M)
+07-19(2건)·07-20(135건)·07-21(69건) **세 날 모두 같은 망가진 사이징·앵커 로직 산물**이라 수정된 시스템의 성적을
+왜곡하므로 전량 초기화. `runtime.sqlite3`(체결·포지션·계좌·효과·시나리오·authority) / `calibration.sqlite3`(관측 50) /
+`learning.sqlite3` 를 비우고 재생성. **시장 관측 데이터(observation_snapshots/observations/macro)는 보존** — 오염원이
+아니고 재수집 비용만 크다. authority 가 새로 초기화되며 `daily_loss` 킬도 함께 해제.
+
+**초기화 후 실측**: cash **10,000.00** = seed · fills 0 · 포지션 0 · outbox 0 · **kill_entries=0 (epoch=0)** ·
+관측 하트비트 정상. 봇 PID 13470 가동.
+
+### 검증
+`tests/auto_trade` **2827 passed**.

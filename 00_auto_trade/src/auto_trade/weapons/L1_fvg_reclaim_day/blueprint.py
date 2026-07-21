@@ -6,7 +6,8 @@ import hashlib
 import json
 from datetime import timedelta
 
-from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
@@ -33,6 +34,10 @@ from auto_trade.scenario.models import (
 from auto_trade.strategy.models import AnchorKind, Side
 
 
+# Wilder ATR period — the shared project convention (observe/conditions.py ``_ATR_PERIOD``).
+_ATR_PERIOD = 14
+
+
 class FVGReclaimDayBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
         {
@@ -42,9 +47,20 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
     )
     declared_invalidation_rules = frozenset({"closed_bar_beyond_fvg_far_edge"})
 
-    def __init__(self, *, invalidation_buffer_fraction: float = 0.25) -> None:
+    def __init__(
+        self,
+        *,
+        invalidation_buffer_fraction: float = 0.25,
+        min_width_atr_multiple: float = 0.5,
+    ) -> None:
         if not 0 < invalidation_buffer_fraction <= 1:
             raise ValueError("FVG invalidation buffer fraction must be in (0, 1]")
+        # 0.5 = the gap must span at least half a typical 15m bar's true range to count as a
+        # displacement at all. Live calibration (2026-07-21): the day's L1 gaps ran ~0.46x ATR at
+        # the median and 0.03x at the worst, so this floor removes the noise-scale tail — which was
+        # every one of the day's biggest losses — while leaving genuine imbalances materializable.
+        if not 0 < min_width_atr_multiple <= 10:
+            raise ValueError("FVG minimum width ATR multiple must be in (0, 10]")
         super().__init__(
             blueprint_id="L1_FVG_RECLAIM_DAY_V1",
             version=1,
@@ -53,6 +69,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             anchor_contract=AnchorContract(all_of=frozenset({AnchorKind.FVG.value})),
         )
         object.__setattr__(self, "invalidation_buffer_fraction", invalidation_buffer_fraction)
+        object.__setattr__(self, "min_width_atr_multiple", min_width_atr_multiple)
 
     def materialize(self, opinion, level_book, snapshot):
         if snapshot.market_conditions.primary_regime not in {
@@ -66,6 +83,25 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         width = anchor.band.high - anchor.band.low
         if width <= 0:
             raise BlueprintCannotMaterialize("fvg_anchor_width_invalid")
+        # NOISE FLOOR ON THE GAP ITSELF (2026-07-21 post-mortem root fix). Every coordinate this
+        # blueprint emits is proportional to ``width``: the invalidation is ``band edge -/+ width *
+        # invalidation_buffer_fraction``, so a microscopic "gap" yields a microscopic
+        # entry->invalidation distance. Live evidence: L1 entered on a 0.108% median stop (min
+        # 0.007% = 0.7 basis points) — 0.35x the 15m ATR, i.e. INSIDE ordinary noise — which produced
+        # a 6% win rate, an average loss of -1.894R, and 18 of the day's 30 entries including every
+        # one of the worst losses. The only width check here was ``> 0``, so a rounding-scale
+        # imbalance passed as a tradeable structure.
+        # A fair value gap IS an imbalance claim: it must be a real displacement, not a tick of
+        # noise. Requiring at least ``min_width_atr_multiple`` of the trigger timeframe's ATR is the
+        # volatility-normalised way to say that, so the floor adapts per symbol and per regime
+        # instead of hard-coding a percentage. A gap below it is DEFERRED (not rejected): the same
+        # anchor may widen into a genuine imbalance on a later bar.
+        atr_bars = snapshot.candles.get(Timeframe.M15, ())
+        atr = wilder_atr(atr_bars, _ATR_PERIOD) if atr_bars else None
+        if atr is None:
+            raise BlueprintCannotMaterialize("fvg_atr_unavailable", defer=True)
+        if width < atr * self.min_width_atr_multiple:
+            raise BlueprintCannotMaterialize("fvg_anchor_width_below_noise", defer=True)
 
         if opinion.side is Side.LONG:
             targets = tuple(
