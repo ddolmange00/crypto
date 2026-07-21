@@ -36,6 +36,7 @@ from auto_trade.infra.macro_observations import SqliteMacroObservationStore
 from auto_trade.infra.news_observations import SqliteNewsObservationStore
 from auto_trade.observe.macro_calendar import EventContext, resolve_event_context
 from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
+from auto_trade.observe.news_severity import classify_news
 from auto_trade.observe.sources.macro_sources import (
     FinnhubNewsSource,
     FinnhubQuoteSource,
@@ -151,15 +152,38 @@ class MacroContextCollector:
 
         events = self._event_resolver(now)
         us_market = UsMarketContext(resolved_at=now, session_state=state, fields=fields)
-        context = MarketContext(resolved_at=now, us_market=us_market, events=events)
+
+        # The news lane now feeds a JUDGMENT (severity -> entry sizing), so it must be polled and
+        # classified BEFORE the context is assembled rather than appended after it. Its fail-soft
+        # contract is unchanged and is what makes that safe: ``_news_assessment`` swallows every
+        # failure and returns ``None``, which ``MarketContext.news_severity`` reads as NONE. A news
+        # outage therefore leaves sizing exactly as it was — an absent feed is not a hazard.
+        news = self._news_assessment(now)
+        context = MarketContext(
+            resolved_at=now, us_market=us_market, events=events, news=news
+        )
 
         self._journal(context)
         self._alert(context)
         self._publish(context)
-        # LAST and fully isolated: the news lane is display-only, so a news failure must never
-        # change the MarketContext that was already assembled, alerted, and published above.
-        self._collect_news(context.resolved_at)
         return context
+
+    def _news_assessment(self, now: datetime):
+        """Poll + journal headlines, then classify them. ``None`` on ANY failure or absent lane.
+
+        Returning ``None`` rather than a NONE-severity assessment keeps "we have no news evidence"
+        distinguishable from "we looked and the tape is quiet" — the dashboard can say which, and
+        neither one shrinks an order.
+        """
+        try:
+            self._collect_news(now)
+            if self._news_store is None:
+                return None
+            rows = self._news_store.recent(now, limit=max(self._news_limit, 20))
+            return classify_news(rows, as_of=now)
+        except Exception:  # noqa: BLE001 - a headline must never break the macro cycle
+            logger.exception("news severity lane failed (isolated; sizing unchanged)")
+            return None
 
     def _etf_field(self, symbol: str, now: datetime, state: UsSessionState) -> MacroField:
         try:

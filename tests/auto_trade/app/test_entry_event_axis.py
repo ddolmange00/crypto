@@ -121,3 +121,81 @@ def test_staleness_bound_is_passed_to_the_holder() -> None:
     holder = _Holder(_Ctx(EventWindow.NONE))
     _pipeline(holder)._event_scaled_limits(NOW)
     assert holder.calls == [(NOW, _EVENT_CONTEXT_MAX_AGE_SECONDS)]
+
+
+# -- 뉴스 hazard 축 (2026-07-22) -------------------------------------------------
+# 대표님 요구: 뉴스가 "그냥 참고"가 아니라 실제 주문 크기에 영향을 줘야 한다. 아래가 그 잠금이다.
+
+from auto_trade.app.entry_execution import _NEWS_SIZE_MULTIPLIERS  # noqa: E402
+from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity  # noqa: E402
+
+
+class _NewsCtx(_Ctx):
+    def __init__(self, window: EventWindow, severity: NewsSeverity) -> None:
+        super().__init__(window)
+        self.news = (
+            None
+            if severity is NewsSeverity.NONE
+            else NewsAssessment(
+                resolved_at=NOW,
+                severity=severity,
+                driver_headline="Major exchange hacked",
+                driver_source="CoinDesk",
+                matched_terms=("hacked",),
+                considered_count=1,
+            )
+        )
+
+    @property
+    def news_severity(self) -> NewsSeverity:
+        return NewsSeverity.NONE if self.news is None else self.news.severity
+
+
+def _scaled(window: EventWindow, severity: NewsSeverity) -> RiskLimits:
+    return _pipeline(_Holder(_NewsCtx(window, severity)))._event_scaled_limits(NOW)
+
+
+def test_critical_news_actually_shrinks_the_order() -> None:
+    """THE NEWS-INFLUENCE LOCK: 헤드라인이 표시만 되는 게 아니라 명목가를 실제로 줄인다."""
+    base = RiskLimits()
+    scaled = _scaled(EventWindow.NONE, NewsSeverity.CRITICAL)
+
+    assert scaled.target_notional_fraction == (
+        base.target_notional_fraction * _NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
+    )
+    # 리스크 예산은 그대로 — hazard 는 크기를 줄일 뿐 방향도 예산도 바꾸지 않는다.
+    assert scaled.max_trade_risk_fraction == base.max_trade_risk_fraction
+
+
+def test_elevated_news_shrinks_less_than_critical() -> None:
+    base = RiskLimits().target_notional_fraction
+    elevated = _scaled(EventWindow.NONE, NewsSeverity.ELEVATED).target_notional_fraction
+    critical = _scaled(EventWindow.NONE, NewsSeverity.CRITICAL).target_notional_fraction
+    assert critical < elevated < base
+
+
+def test_quiet_news_tape_is_byte_identical() -> None:
+    """FAIL-QUIET: 뉴스가 조용하거나 레인이 없으면 사이징은 이전과 완전히 동일하다."""
+    assert _scaled(EventWindow.NONE, NewsSeverity.NONE) == RiskLimits()
+
+
+def test_event_and_news_hazards_compound() -> None:
+    """두 축은 독립 — 겹치면 테이프는 각각보다 나쁘므로 배수가 곱해진다(둘 다 줄이기만 한다)."""
+    expected = (
+        RiskLimits().target_notional_fraction
+        * _EVENT_RELEASE_SIZE_MULTIPLIER
+        * _NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
+    )
+    assert _scaled(EventWindow.RELEASE, NewsSeverity.CRITICAL).target_notional_fraction == expected
+
+
+def test_a_news_side_fault_cannot_disable_the_event_axis() -> None:
+    """축 독립 잠금: 뉴스 필드가 없는(구) 컨텍스트여도 이벤트 축은 정상 작동해야 한다.
+
+    공유 try/except 안에서 뉴스 필드를 직접 읽으면 뉴스 결함이 이벤트 스케일링까지 조용히
+    꺼버린다 — 실제로 첫 배선에서 그렇게 됐다.
+    """
+    scaled = _pipeline(_Holder(_Ctx(EventWindow.RELEASE)))._event_scaled_limits(NOW)
+    assert scaled.target_notional_fraction == (
+        RiskLimits().target_notional_fraction * _EVENT_RELEASE_SIZE_MULTIPLIER
+    )

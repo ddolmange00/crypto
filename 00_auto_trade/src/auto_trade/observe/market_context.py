@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.observe.macro_calendar import EventContext
+from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity
 from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 
 
@@ -80,14 +81,25 @@ class MarketContext:
     resolved_at: datetime
     us_market: UsMarketContext
     events: EventContext
+    # Headline-hazard verdict for this frame (2026-07-22). ``None`` on any deploy without the news
+    # credential, or whenever the news lane failed — consumers MUST treat None as "no hazard
+    # evidence" and change nothing, never as a reason to shrink. See ``observe/news_severity``.
+    news: Optional[NewsAssessment] = None
 
     @property
     def any_dead_feed(self) -> bool:
         return self.us_market.any_dead
 
+    @property
+    def news_severity(self) -> NewsSeverity:
+        """The frame's news hazard, defaulting to NONE when the lane is absent (fail-quiet)."""
+        return NewsSeverity.NONE if self.news is None else self.news.severity
+
 
 __all__ = [
     "MacroField",
     "MarketContext",
+    "NewsAssessment",
+    "NewsSeverity",
     "UsMarketContext",
 ]

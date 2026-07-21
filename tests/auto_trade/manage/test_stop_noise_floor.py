@@ -63,24 +63,24 @@ class _Position:
 
 
 class _Frame:
-    """진전 게이트를 통과한 상태가 기본값 — 하한(클램프) 자체를 검사하는 테스트를 위해.
-
-    ``earned=False`` 면 진입 직후(진전 0) 상태가 되어 진전 게이트를 검사한다.
-    """
-
     def __init__(
         self,
         side: Side,
         current_stop: Optional[float],
         *,
-        earned: bool = True,
         mark: float = MARK,
+        entry: Optional[float] = None,
     ) -> None:
-        # 유리한 방향으로 넉넉히 움직인 진입가(진전 = 10 노이즈 단위) vs 방금 진입(진전 0).
-        moved = _WON_PROGRESS if earned else 0.0
-        entry = mark - moved if side is Side.LONG else mark + moved
+        if entry is None:
+            entry = mark - _WON_PROGRESS if side is Side.LONG else mark + _WON_PROGRESS
         self.position = _Position(side, current_stop, entry)
         self.mark_price = mark
+
+
+# 이 포지션은 이미 스스로를 증명했다(피크 >= min_proven_r) — 클램프 자체를 보는 테스트의 기본값.
+PROVEN = 1.0
+# 아직 증명 못 한 포지션(진입 직후) — 유예 게이트를 보는 테스트용.
+UNPROVEN = 0.03
 
 
 def _floor() -> float:
@@ -91,8 +91,13 @@ def test_fee_floor_binds_when_volatility_is_tiny() -> None:
     """실사고 국면: ATR 이 아주 작아도 수수료 하한이 스톱을 밀어낸다."""
     fee_floor = MARK * CONFIG.round_trip_fee_fraction * CONFIG.min_stop_fee_mult
     assert _floor() == pytest.approx(fee_floor)
-    # 수수료 하한은 mark 의 0.24% — 실사고의 0.032% 스톱보다 7배 이상 넓다.
-    assert fee_floor / MARK == pytest.approx(0.0024)
+    # 06 진입 게이트(max_entry_cost_r=0.33)와 정확히 같은 불변식: fee/stop <= 0.33 → stop >= fee/0.33.
+    from auto_trade.risk.models import RiskLimits
+
+    entry_gate_min_stop = CONFIG.round_trip_fee_fraction / RiskLimits().max_entry_cost_r
+    assert fee_floor / MARK == pytest.approx(entry_gate_min_stop)
+    # 실사고의 0.032% 스톱보다 7배 이상 넓다.
+    assert fee_floor / MARK > 0.00032 * 7  # 실사고 스톱 0.032%
 
 
 def test_volatility_floor_binds_when_atr_is_large() -> None:
@@ -108,7 +113,7 @@ def test_candidate_inside_the_band_is_pushed_back_out(side: Side) -> None:
     inside = MARK * (1 - 0.00032) if side is Side.LONG else MARK * (1 + 0.00032)
     frame = _Frame(side, current_stop=None)
 
-    floored = noise_floored_stop(frame, _candles(), CONFIG, inside)
+    floored = noise_floored_stop(frame, _candles(), CONFIG, inside, PROVEN)
 
     assert floored is not None
     distance = abs(MARK - floored)
@@ -122,7 +127,7 @@ def test_candidate_outside_the_band_passes_through_untouched(side: Side) -> None
     outside = MARK * (1 - 0.01) if side is Side.LONG else MARK * (1 + 0.01)
     frame = _Frame(side, current_stop=None)
 
-    assert noise_floored_stop(frame, _candles(), CONFIG, outside) == pytest.approx(outside)
+    assert noise_floored_stop(frame, _candles(), CONFIG, outside, PROVEN) == pytest.approx(outside)
 
 
 @pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
@@ -134,9 +139,9 @@ def test_the_floor_becomes_a_condition_based_grace(side: Side) -> None:
     """
     entry_stop = MARK * (1 - 0.01) if side is Side.LONG else MARK * (1 + 0.01)
     greedy = MARK * (1 - 0.0003) if side is Side.LONG else MARK * (1 + 0.0003)
-    frame = _Frame(side, current_stop=entry_stop, earned=False)
+    frame = _Frame(side, current_stop=entry_stop)
 
-    assert noise_floored_stop(frame, _candles(), CONFIG, greedy) is None
+    assert noise_floored_stop(frame, _candles(), CONFIG, greedy, UNPROVEN) is None
 
 
 @pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
@@ -146,7 +151,7 @@ def test_a_genuine_move_still_tightens(side: Side) -> None:
     earned = MARK * (1 - 0.005) if side is Side.LONG else MARK * (1 + 0.005)
     frame = _Frame(side, current_stop=entry_stop)
 
-    tightened = noise_floored_stop(frame, _candles(), CONFIG, earned)
+    tightened = noise_floored_stop(frame, _candles(), CONFIG, earned, PROVEN)
 
     assert tightened == pytest.approx(earned)
 
@@ -162,7 +167,7 @@ def test_clamping_can_never_loosen_an_existing_stop(side: Side) -> None:
     inside = MARK * (1 - 0.0003) if side is Side.LONG else MARK * (1 + 0.0003)
     frame = _Frame(side, current_stop=tight_existing)
 
-    assert noise_floored_stop(frame, _candles(), CONFIG, inside) is None
+    assert noise_floored_stop(frame, _candles(), CONFIG, inside, PROVEN) is None
 
 
 def test_the_live_incident_cannot_recur() -> None:
@@ -177,10 +182,50 @@ def test_the_live_incident_cannot_recur() -> None:
     entry_stop = 65_945.9  # −1.027%
     incident_stop = 66_609.1  # 관리층이 실제로 설치했던 −0.032%
 
-    frame = _Frame(Side.LONG, current_stop=entry_stop, mark=mark)
-    frame.position.entry_price = entry
+    frame = _Frame(Side.LONG, current_stop=entry_stop, mark=mark, entry=entry)
+    # 피크가 진입 스톱 1.027% 대비 +0.035% = 0.034R — min_proven_r(0.5R) 에 한참 못 미친다.
+    peak_r = (mark - entry) / (entry - entry_stop)
 
-    assert noise_floored_stop(frame, _candles(), CONFIG, incident_stop) is None
+    assert peak_r < CONFIG.min_proven_r
+    assert noise_floored_stop(frame, _candles(), CONFIG, incident_stop, peak_r) is None
+
+
+def test_a_proven_runner_giving_back_can_still_tighten() -> None:
+    """THE EXHAUSTION REGRESSION LOCK (2-lens 검수 finding #1).
+
+    이 게이트의 첫 판은 **현재** 진전으로 판정해서, 피크에서 되돌아온 러너의 트레일을 막아버렸다 —
+    EXHAUSTION_GIVEBACK 은 정의상 "증명된 러너가 피크에서 되돌린" 상태라 현재 진전이 낮거나 음수다.
+    즉 이익을 잠그라고 만든 바로 그 트레일을 막는 정반대 동작이었다. 이제는 **피크**로 판정하므로,
+    현재 손실 구간이어도 한 번 증명된 포지션은 스톱을 조일 수 있다.
+    """
+    entry_stop = MARK * (1 - 0.01)
+    # 현재는 진입 아래(손실 중)지만 피크는 3R 였던 포지션.
+    frame = _Frame(Side.LONG, current_stop=entry_stop, mark=MARK, entry=MARK * 1.002)
+    candidate = MARK * (1 - 0.005)
+
+    assert noise_floored_stop(frame, _candles(), CONFIG, candidate, 3.0) == pytest.approx(candidate)
+
+
+def test_unevaluable_peak_abstains() -> None:
+    """결측=발화없음 — 피크를 못 구하면 조이지 않는다(giveback soft fact 와 동일 규율)."""
+    frame = _Frame(Side.LONG, current_stop=MARK * 0.99)
+    for bad in (None, float("nan")):
+        assert noise_floored_stop(frame, _candles(), CONFIG, MARK * 0.995, bad) is None
+
+
+def test_the_gate_is_style_invariant_because_it_is_denominated_in_r() -> None:
+    """첫 판의 가격분율 임계는 day 스톱엔 0.48R, scalp 스톱엔 0.96R 로 의미가 달라졌다(finding #3).
+
+    R 단위로 판정하면 스톱 폭과 무관하게 동일한 "증명" 기준이 된다.
+    """
+    proven = CONFIG.min_proven_r + 0.01
+    for stop_fraction in (0.01, 0.005, 0.0025):  # day / scalp / tight
+        entry = MARK * (1 + stop_fraction * 0.1)
+        frame = _Frame(Side.LONG, current_stop=MARK * (1 - stop_fraction), mark=MARK, entry=entry)
+        assert (
+            noise_floored_stop(frame, _candles(), CONFIG, MARK * (1 - stop_fraction / 2), proven)
+            is not None
+        )
 
 
 def test_missing_atr_falls_back_to_the_fee_floor() -> None:
@@ -193,7 +238,7 @@ def test_missing_atr_falls_back_to_the_fee_floor() -> None:
     assert fee_only == pytest.approx(MARK * CONFIG.round_trip_fee_fraction * CONFIG.min_stop_fee_mult)
     # 캔들이 없어도 넉넉히 넓은 후보(1%, 진전 게이트 통과)는 정상 통과한다.
     frame = _Frame(Side.LONG, current_stop=None)
-    assert noise_floored_stop(frame, [], CONFIG, MARK * 0.99) == pytest.approx(MARK * 0.99)
+    assert noise_floored_stop(frame, [], CONFIG, MARK * 0.99, PROVEN) == pytest.approx(MARK * 0.99)
 
 
 def test_invalid_mark_returns_none() -> None:
@@ -203,11 +248,11 @@ def test_invalid_mark_returns_none() -> None:
 
 def test_none_candidate_stays_none() -> None:
     frame = _Frame(Side.LONG, current_stop=None)
-    assert noise_floored_stop(frame, _candles(), CONFIG, None) is None
+    assert noise_floored_stop(frame, _candles(), CONFIG, None, PROVEN) is None
 
 
 @pytest.mark.parametrize(
-    "field", ["min_stop_atr_mult", "min_stop_fee_mult", "round_trip_fee_fraction"]
+    "field", ["min_stop_atr_mult", "min_stop_fee_mult", "round_trip_fee_fraction", "min_proven_r"]
 )
 @pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), True])
 def test_config_rejects_a_malformed_floor(field: str, bad) -> None:

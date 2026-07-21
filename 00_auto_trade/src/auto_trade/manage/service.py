@@ -679,8 +679,19 @@ def run_manage_tick(
         # from exit_fraction alone; the app re-arms the residual at the MORE-protective of {recorded
         # stop, this BE candidate}, so the partial banks AND the runner stop ratchets to breakeven on
         # one tick (no 1-tick protection lag). None (no bar count / not yet earned) leaves it unset.
+        # The noise floor applies HERE TOO (2-lens review finding #5): this residual is a real
+        # protective stop that gets armed on the position, so leaving it outside the floor would fix
+        # the incident at one call site while the same defect survived at another. TP1 may legally
+        # sit within ~0.24% of entry, in which case an unfloored breakeven residual lands inside the
+        # fee band — precisely the failure this slice exists to remove.
         be_residual_stop = (
-            breakeven_stop(frame, bars_held, config)
+            noise_floored_stop(
+                frame,
+                candles,
+                config,
+                breakeven_stop(frame, bars_held, config),
+                max_favorable_r,
+            )
             if Situation.BREAKEVEN_EARNED in firing_situations and bars_held is not None
             else None
         )
@@ -704,6 +715,7 @@ def run_manage_tick(
             conviction=conviction,
             config=config,
             bars_held=bars_held,
+            max_favorable_r=max_favorable_r,
             firing_situations=firing_situations,
         )
         if stop_price is not None:
@@ -1063,6 +1075,7 @@ def _tighten_stop_candidate(
     conviction: Conviction,
     config: PayoffConfig,
     bars_held: Optional[int],
+    max_favorable_r: Optional[float],
     firing_situations: frozenset[Situation] = frozenset(),
 ) -> Optional[float]:
     """The protective stop a TIGHTEN_STOP decision proposes, or ``None`` to abstain.
@@ -1095,7 +1108,7 @@ def _tighten_stop_candidate(
     # more-protective merge of both — leaves through here, so the floor is enforced ONCE for the
     # whole class rather than re-derived per producer. Without it the trail crushed a -1.027%
     # entry stop to -0.032% (inside the round-trip fee) and killed swing positions in 5-8 minutes.
-    return noise_floored_stop(frame, candles, config, candidate)
+    return noise_floored_stop(frame, candles, config, candidate, max_favorable_r)
 
 
 def _add_band_candidate(

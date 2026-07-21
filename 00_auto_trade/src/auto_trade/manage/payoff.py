@@ -68,9 +68,11 @@ class PayoffConfig:
     # -1.027%, the trail crushed it to -0.032% within minutes -- INSIDE the 0.08% round-trip
     # fee -- and the position died at -0.04R with gross P&L POSITIVE and net negative.
     # Two independent floors, whichever binds harder:
-    #   * fee: stop distance must be >= ``min_stop_fee_mult`` x round-trip fee. Same invariant
-    #     (and same 1/3-of-R number) the 06 entry gate already enforces via
-    #     ``RiskLimits.max_entry_cost_r`` -- a stop that cannot pay for its own exit is not a stop.
+    #   * fee: stop distance must be >= ``min_stop_fee_mult`` x round-trip fee. This is the SAME
+    #     invariant the 06 entry gate enforces via ``RiskLimits.max_entry_cost_r`` (0.33): that gate
+    #     denies when ``fee / stop_fraction > 0.33``, so the exactly-equivalent floor is ``1/0.33``,
+    #     not a rounded 3.0 -- at 3.0 this floor would admit a stop the entry gate itself rejects
+    #     (2-lens review finding #8). A stop that cannot pay for its own exit is not a stop.
     #   * volatility: >= ``min_stop_atr_mult`` x ATR, set to the SAME 0.5x the structure trail
     #     already uses for its own noise buffer (``trail_atr_buffer_mult``). Measuring that buffer
     #     from the MARK rather than from the anchor is the point: survivability is about distance
@@ -81,12 +83,15 @@ class PayoffConfig:
     # inside the floor is clamped, then fails no-retreat against the wide entry stop and abstains,
     # so the stop stays wide until price genuinely moves in favour. No timer involved.
     min_stop_atr_mult: float = 0.5
-    min_stop_fee_mult: float = 3.0
+    min_stop_fee_mult: float = 1.0 / 0.33
     round_trip_fee_fraction: float = 0.0008
-    # How much favourable progress (in noise-floor units) a position must show before its stop is
-    # allowed to advance at all. 2.0 = the move must clear two noise bands, i.e. be real rather
-    # than a wiggle, before protection tightens. See ``noise_floored_stop``.
-    progress_floor_mult: float = 2.0
+    # How much PEAK favourable excursion (in R) a position must have shown before its stop is
+    # allowed to advance at all. 0.5R is not a new number: it is the same ``proof_r`` the giveback
+    # soft facts already use to mean "a PROVEN runner" (manage/lifecycle), so the trail becomes
+    # available exactly when the rest of the system already considers the position proven — and
+    # therefore can never block ``EXHAUSTION_GIVEBACK``, whose own firing precondition is
+    # ``peak >= proof_r``. See ``noise_floored_stop``.
+    min_proven_r: float = 0.5
     tp1_scaleout_base: float = 0.5
     tp1_scaleout_min: float = 0.3
     tp1_scaleout_max: float = 0.7
@@ -107,7 +112,7 @@ class PayoffConfig:
             "conviction_buffer_min",
             "conviction_buffer_max",
             "min_stop_atr_mult",
-            "progress_floor_mult",
+            "min_proven_r",
             "min_stop_fee_mult",
             "round_trip_fee_fraction",
         ):
@@ -273,6 +278,7 @@ def noise_floored_stop(
     candles: Sequence[CandleBar],
     config: PayoffConfig,
     candidate: Optional[float],
+    peak_favorable_r: Optional[float],
 ) -> Optional[float]:
     """Clamp a tighten candidate out of the noise band, or abstain.
 
@@ -283,8 +289,9 @@ def noise_floored_stop(
     than loosening it. Loosening is impossible by construction, so this can only ever make the bot
     hold a stop it already had.
 
-    Fail-CLOSED on an uncomputable floor (ATR unavailable): we cannot prove the candidate is
-    outside the noise band, so we do not tighten. The position keeps its existing protection.
+    A missing ATR does NOT block the tighten: ``noise_floor_distance`` degrades to the fee floor
+    (always computable), which is the load-bearing half. Only an unusable MARK -- no reference to
+    measure any distance from -- abstains.
     """
     if candidate is None:
         return None
@@ -298,21 +305,25 @@ def noise_floored_stop(
     # THE EARNED-PROGRESS GATE (the condition-based grace, 대표님 2026-07-21). The clamp alone is
     # not enough: it would still let the first tick jump a 1% entry stop straight to the 0.24% floor
     # while the position has barely moved. A stop may only advance once the position has actually
-    # earned it — the mark must be in favour by at least ``progress_floor_mult`` fee-floor bands.
-    # Until then the wide entry stop stands untouched, so a position is never strangled while its
-    # thesis is still merely young. In the 01:09 live case BTC was only +0.035% in favour against a
-    # 0.48% requirement, so nothing would have tightened at all — the wide stop would have stood.
-    # This is a price condition (a proven move), not a timer — exactly what was asked for. It is
-    # keyed to the FEE floor rather than the ATR floor so the requirement is a stable ~0.5% of
-    # price; the ATR component lives in the clamp above, which governs stop PLACEMENT, not the
-    # decision of whether the position has proven itself.
-    progress = (
-        mark - position.entry_price
-        if position.side is Side.LONG
-        else position.entry_price - mark
-    )
-    fee_band = mark * config.round_trip_fee_fraction * config.min_stop_fee_mult
-    if progress < fee_band * config.progress_floor_mult:
+    # earned it. Until then the wide entry stop stands untouched, so a position is never strangled
+    # while its thesis is still merely young. In the 01:09 live case BTC peaked at ~0.03R, far short
+    # of the requirement, so nothing would have tightened — the wide stop would have stood.
+    #
+    # KEYED ON THE PEAK (``max_favorable_r``), NOT CURRENT PROGRESS. This is the correction from the
+    # 2-lens review of the first cut, which gated on ``mark - entry`` and thereby VOIDED
+    # ``EXHAUSTION_GIVEBACK`` — the situation that fires precisely when a proven runner has given
+    # back from its peak, i.e. exactly when current progress is low or negative. Gating on current
+    # progress would have blocked the one trail designed to lock in a fading winner. The honest
+    # question is "has this position EVER proven itself?", and once the answer is yes the trail must
+    # be allowed to protect, most of all while price is falling back. Because the peak arrives in R
+    # (risk-normalized), the requirement is also style-invariant: the first cut's price-fraction
+    # threshold silently meant 0.48R for a day stop but 0.96R for a scalp.
+    #
+    # An UNEVALUABLE peak (None / non-finite) abstains rather than tightening: the same
+    # 결측=발화없음 discipline the giveback soft facts already use for a missing peak.
+    if peak_favorable_r is None or not math.isfinite(peak_favorable_r):
+        return None
+    if peak_favorable_r < config.min_proven_r:
         return None
 
     if position.side is Side.LONG:

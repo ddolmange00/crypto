@@ -107,6 +107,7 @@ from auto_trade.infra.effect_store import (
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.macro_calendar import EventWindow
+from auto_trade.observe.news_severity import NewsSeverity
 from auto_trade.observe.models import OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
@@ -120,6 +121,15 @@ _EFFECT_OUTBOX_KEY = "effect-outbox"
 # 이벤트 축 (2026-07-22). RELEASE 윈도우에서 명목가 정책을 이만큼 축소한다(= 스톱은 그만큼 확대).
 # 값은 ``EventWindow.RELEASE`` 주석에 이미 선언돼 있던 Stage-2 설계치(x0.5)를 그대로 쓴다.
 _EVENT_RELEASE_SIZE_MULTIPLIER = 0.5
+# 뉴스 hazard 축 (2026-07-22) — 결정론적 분류기(observe/news_severity)의 severity 를 같은
+# 사이징 레버로 소비한다. 대표님 요구: 뉴스는 "참고"가 아니라 실제 주문에 영향을 줘야 한다.
+# CRITICAL(거래소 해킹·익스플로잇·디페그 등) = 0.5, ELEVATED(규제·구조 이슈) = 0.75.
+# 방향은 절대 바꾸지 않고 크기만 줄인다 — 헤드라인에서 방향을 추론하는 것은 자신있는 헛소리를
+# 만드는 지름길이고, hazard 는 우리를 작게 만들 뿐 가두지 않는다(청산은 이 레버와 무관).
+_NEWS_SIZE_MULTIPLIERS = {
+    NewsSeverity.CRITICAL: 0.5,
+    NewsSeverity.ELEVATED: 0.75,
+}
 # 매크로 컨텍스트 신선도 상한 — manage 레인의 macro 소비자와 동일(600s).
 _EVENT_CONTEXT_MAX_AGE_SECONDS = 600.0
 
@@ -600,9 +610,22 @@ class EntryExecutionPipeline:
             )
             if context is None:
                 return self._limits
-            if context.events.window is not EventWindow.RELEASE:
+            # Two INDEPENDENT hazard axes share one lever. The macro-event axis is scheduled hazard
+            # (we know FOMC is at 14:00); the news axis is unscheduled hazard (an exchange just got
+            # drained). They can co-occur, and when they do the tape is worse than either alone, so
+            # the multipliers COMPOUND rather than one overriding the other. Both only ever shrink.
+            multiplier = 1.0
+            if context.events.window is EventWindow.RELEASE:
+                multiplier *= _EVENT_RELEASE_SIZE_MULTIPLIER
+            # Read defensively: the two axes must stay INDEPENDENT. Reading the news field directly
+            # would let a context that predates the news lane (or any news-side fault) raise inside
+            # the shared try and silently disable the EVENT scaling as collateral damage — one axis
+            # must never be able to switch the other off. Absent field = NONE = no news effect.
+            severity = getattr(context, "news_severity", NewsSeverity.NONE)
+            multiplier *= _NEWS_SIZE_MULTIPLIERS.get(severity, 1.0)
+            if multiplier >= 1.0:
                 return self._limits
-            scaled = self._limits.target_notional_fraction * _EVENT_RELEASE_SIZE_MULTIPLIER
+            scaled = self._limits.target_notional_fraction * multiplier
             if not math.isfinite(scaled) or scaled <= 0:
                 return self._limits
             return replace(self._limits, target_notional_fraction=scaled)
