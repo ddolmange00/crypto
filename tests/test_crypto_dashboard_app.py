@@ -2489,14 +2489,18 @@ def test_daily_repeat_patterns_regret_and_abstain(tmp_path):
 def test_daily_review_method_zero_entry_and_integration(tmp_path, monkeypatch):
     """daily_review() — 오늘 0진입 종목 = universe − 오늘 진입 심볼(일 슬라이스 결합) + 축 통합."""
     db = tmp_path / "runtime.sqlite3"
+    # daily_review 는 KST 일로 버킷한다. 날짜를 하드코딩하면 KST 자정을 넘긴 순간 픽스처가 "어제" 로
+    # 빠져 테스트가 깨진다(2026-07-22 00:28 KST 실측 실패 — 하드코딩된 07-21 이 전날이 됨). 지금
+    # 이 순간을 쓰면 실행 시각과 무관하게 항상 KST 오늘 버킷에 들어간다.
+    _now_iso = datetime.now(timezone.utc).isoformat()
     _make_v3_runtime(db, fills=[
         {"position_id": "s1:leg1:BTCUSDT:long", "action": "entry", "side": "long", "quantity": 1.0,
-         "price": 100.0, "observed_at": "2026-07-21T02:00:00+00:00", "initial_risk_cash": 200.0},
+         "price": 100.0, "observed_at": _now_iso, "initial_risk_cash": 200.0},
     ])
     jrnl = tmp_path / "learning.sqlite3"
     _make_exit_reviews(jrnl, [
         {"position_id": "s1:leg1:BTCUSDT:long", "symbol": "BTCUSDT",
-         "closed_at": "2026-07-21T02:30:00+00:00", "verdict": "regret",
+         "closed_at": _now_iso, "verdict": "regret",
          "regret_kind": "premature_stop", "realized_net_r": -0.4, "markout_final_r": 0.5},
     ])
     monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
