@@ -410,6 +410,10 @@ def build_runtime(
         # no macro worker publishes, the holder stays empty → macro_context=None → 기존 거동 그대로.
         market_context_holder=macro_context_holder,
         risk_score_config=RiskScoreConfig.from_tuning(config.numeric_tuning),
+        # 관리 알림 (2026-07-22, 대표님 "텔레그램 관리 알림도 붙여"). A manage EXIT already reaches
+        # 대표님 through the fill observer wired above; a stop RATCHET trades nothing and so was
+        # invisible. Passing the same notifier closes that gap. Inert without credentials.
+        notifier=notifier,
     )
 
     ticks = RuntimeTicks(

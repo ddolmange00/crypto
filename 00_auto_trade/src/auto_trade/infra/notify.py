@@ -542,6 +542,120 @@ class TelegramNotifier:
         except Exception:  # noqa: BLE001 — observation must never break the record path
             logger.debug("telegram on_fill swallowed", exc_info=True)
 
+    def on_stop_moved(
+        self,
+        *,
+        position_id: str,
+        symbol: str,
+        side: Side,
+        entry_price: Optional[float],
+        previous_stop: Optional[float],
+        new_stop: float,
+        situation: str,
+        observed_at: Optional[datetime] = None,
+    ) -> None:
+        """Announce a protective stop that crossed a RISK BOUNDARY (관리 알림, 2026-07-22).
+
+        대표님: "관리되는게 텔레그램으로 알림도 안오고." Exits already surface — a manage REDUCE
+        produces a fill and ``on_fill`` announces it. What was invisible is the management that does
+        NOT trade: the stop being ratcheted. This closes that gap.
+
+        SPAM DISCIPLINE (the reason this is not "alert on every stop move"). The manage lane emits a
+        decision every tick — tens of thousands of them, overwhelmingly ``hold`` — and even a real
+        trail re-arms the protective order repeatedly with near-identical prices. Alerting on each
+        one would bury 대표님 and train them to ignore the channel, which is worse than silence.
+
+        So the trigger is a STATE TRANSITION across the entry price, not a magnitude:
+
+            위험 구간 (스톱이 진입가 반대편)  →  본절 확보  →  이익 확정
+
+        The entry price is a NATURAL boundary the position itself defines — there is no invented
+        threshold here, which is deliberate: an arbitrary "alert every 0.25R" dial would be one more
+        made-up number. Crossing into breakeven means the trade can no longer lose, and crossing into
+        profit means gain is banked even if stopped; those are the two moments an operator actually
+        wants pushed to their phone. Ordinary tightening inside the same band stays silent.
+
+        Guaranteed no-raise: this is observation riding on the manage path, so a formatting or send
+        fault must never disturb protection.
+        """
+        try:
+            if not self.configured:
+                return
+            band = self._stop_band(side, entry_price, new_stop)
+            if band is None:
+                return
+            previous_band = self._stop_band(side, entry_price, previous_stop)
+            if band == previous_band:
+                return  # 같은 구간 안에서의 미세 조정 — 침묵
+            self._enqueue(
+                f"stop:{position_id}:{band}",
+                self._format_stop_move(
+                    symbol=symbol,
+                    side=side,
+                    band=band,
+                    entry_price=entry_price,
+                    new_stop=new_stop,
+                    situation=situation,
+                    observed_at=observed_at,
+                ),
+                durable=True,
+            )
+        except Exception:  # noqa: BLE001 — 관측이 보호 경로를 방해할 수 없다
+            logger.debug("telegram on_stop_moved swallowed", exc_info=True)
+
+    @staticmethod
+    def _stop_band(
+        side: Side, entry_price: Optional[float], stop: Optional[float]
+    ) -> Optional[str]:
+        """Which risk band a stop sits in, relative to the position's own entry price.
+
+        ``None`` when either price is unusable — an unknown band is never guessed, and an unknown
+        band compares unequal to nothing, so a missing input simply produces no alert.
+        """
+        entry = _finite(entry_price)
+        level = _finite(stop)
+        if entry is None or level is None:
+            return None
+        if side is Side.LONG:
+            if level < entry:
+                return "at_risk"
+            return "breakeven" if level == entry else "profit_locked"
+        if level > entry:
+            return "at_risk"
+        return "breakeven" if level == entry else "profit_locked"
+
+    def _format_stop_move(
+        self,
+        *,
+        symbol: str,
+        side: Side,
+        band: str,
+        entry_price: Optional[float],
+        new_stop: float,
+        situation: str,
+        observed_at: Optional[datetime],
+    ) -> str:
+        headline = {
+            "breakeven": ("🛡️", "본절 확보 — 더 이상 잃지 않음"),
+            "profit_locked": ("🔒", "이익 확정 — 여기서 털려도 수익"),
+            "at_risk": ("⚠️", "보호 스톱 재설정"),
+        }[band]
+        emoji, title = headline
+        lines = [f"{emoji} <b>{title} — {html.escape(symbol)} {self._side_word(side)}</b>"]
+        stamp = _kst_stamp(observed_at)
+        if stamp:
+            lines.append(f"🕒 {stamp}")
+        entry = _finite(entry_price)
+        if entry is not None:
+            lines.append(f"📍 진입 {self._price(entry)} → 스톱 {self._price(new_stop)}")
+            # 확보된 폭은 순수 산술 사실(진입가 대비 스톱 거리) — 재판정이 아니다.
+            locked = (new_stop - entry) if side is Side.LONG else (entry - new_stop)
+            lines.append(f"💰 확보 {locked / entry * 100:+.2f}%")
+        else:
+            lines.append(f"📍 스톱 {self._price(new_stop)}")
+        lines.append(f"🧭 사유 {html.escape(situation)}")
+        return "\n".join(lines)
+
     def observe_kill_state(self, snapshot: AuthorityVersionSnapshot) -> None:
         """Notify on a kill-authority state that BLOCKS entries, or on a transition. Dedup by state.
 

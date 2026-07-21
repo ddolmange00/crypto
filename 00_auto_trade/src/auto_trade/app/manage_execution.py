@@ -703,7 +703,11 @@ class ManageExecutionPipeline:
         market_context_holder: Optional[LatestMarketContextHolder] = None,
         risk_score_config: Optional[RiskScoreConfig] = None,
         macro_context_max_age_seconds: float = 600.0,
+        # 관리 알림 (2026-07-22). Optional so every existing construction — tests, keyless deploys —
+        # stays byte-identical: None means the manage lane simply never announces.
+        notifier: Optional[object] = None,
     ) -> None:
+        self._notifier = notifier
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
         if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
@@ -2355,7 +2359,38 @@ class ManageExecutionPipeline:
             now,
             rearm_coids,
         )
+        # 관리 알림 (2026-07-22, 대표님 "관리되는게 텔레그램으로 알림도 안오고"). A manage EXIT
+        # already surfaces via the fill observer; a stop ratchet trades nothing and was therefore
+        # invisible. Announce it here — AFTER the re-arm is durably committed, so a message can only
+        # ever describe protection that actually exists. The notifier itself decides what is worth
+        # sending (it alerts on crossing into breakeven / profit, not on every tick's micro-move).
+        self._announce_stop_move(position, target_stop, plan, now)
         return _Outcome(rearmed=True)
+
+    def _announce_stop_move(
+        self,
+        position: OpenProtectedPosition,
+        new_stop: float,
+        plan: ManageTickPlan,
+        now: datetime,
+    ) -> None:
+        """Route a committed stop ratchet to the notifier. Fail-soft, never raises."""
+        notifier = self._notifier
+        if notifier is None:
+            return
+        try:
+            notifier.on_stop_moved(
+                position_id=f"{position.scenario_id}:{position.leg_id}",
+                symbol=position.symbol,
+                side=position.position_side,
+                entry_price=position.average_entry_price,
+                previous_stop=self._stop_price(position),
+                new_stop=new_stop,
+                situation=str(getattr(plan.decision.situation, "value", "")),
+                observed_at=now,
+            )
+        except Exception:  # noqa: BLE001 — 알림이 보호 경로를 방해할 수 없다
+            logger.debug("manage stop-move notify swallowed", exc_info=True)
 
     def _arm_residual_stop(
         self,
