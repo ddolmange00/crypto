@@ -872,8 +872,32 @@ class BinancePublicRestSource:
             # Defence-in-depth: the builder guard also rejects future event_times,
             # but the producer must not emit a VALID lookahead observation. Same
             # tolerance as the quality contract — no dual standard.
-            return self._failure(
-                response, FieldQuality.INVALID, "future_source_timestamp"
+            #
+            # PRESERVE THE VALUE (2026-07-21 kill-flap root fix). The value already passed
+            # every value-domain check above (finite, positive, in-domain) — the ONLY defect
+            # is that its exchange ``event_time`` leads our receive clock by >1s, which for a
+            # public exchange price is a CLIENT-CLOCK ARTIFACT (the exchange never sends a
+            # future price), not a bad value. The grade stays INVALID (the lookahead contract
+            # is untouched) and every VALID-gating consumer still rejects it exactly as before
+            # (entry trigger/watcher, level book, strategy requirement, manage evidence, and
+            # ``assess_quality`` itself all short-circuit on ``quality is not VALID`` and never
+            # read the value of a non-VALID field). Keeping the value + event_time alongside the
+            # INVALID grade lets the ONE consumer that KNOWS this is a clock artifact — the
+            # real-time risk reducer marking an OPEN position (risk/portfolio_reducer.py::_mark,
+            # bounded by the max plausible host-clock offset) — recover the freshest server mark
+            # instead of fail-closing the kill on a drifting client clock. Dropping it (the old
+            # ``_failure`` behaviour) flapped ``kill_entries`` every time the host clock stepped.
+            return Observed(
+                value,
+                FieldMeta(
+                    source=SOURCE_NAME,
+                    event_time=event_time,
+                    received_time=response.received_time,
+                    received_monotonic=response.received_monotonic,
+                    sequence=None,
+                    quality=FieldQuality.INVALID,
+                    errors=("future_source_timestamp",),
+                ),
             )
         return Observed(
             value,

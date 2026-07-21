@@ -806,6 +806,187 @@ def test_missing_observe_mark_fails_closed_without_candle_fallback(tmp_path) -> 
         adapter.current(NOW + timedelta(minutes=1))
 
 
+def _clock_skew_snapshot(
+    symbol: str,
+    mark: float | None,
+    watermark: datetime,
+    *,
+    skew_seconds: float,
+    errors: tuple[str, ...] = ("future_source_timestamp",),
+) -> SymbolSnapshot:
+    """A non-HEALTHY snapshot whose mark is INVALID with a future-skewed event_time.
+
+    Reproduces the live kill-flap capture: the producer preserves the value + event_time but grades
+    the mark INVALID(``future_source_timestamp``) because its exchange event_time led the (drift-
+    lagged) receive clock by >1s. ``skew_seconds`` = how far event_time leads the capture clock.
+    """
+    return SymbolSnapshot(
+        frame_id=f"frame:{symbol}:{watermark.isoformat()}",
+        symbol=symbol,
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={
+            "mark": Observed(
+                mark,
+                FieldMeta(
+                    source="binance_futures_public",
+                    event_time=watermark + timedelta(seconds=skew_seconds),
+                    received_time=watermark,
+                    received_monotonic=1.0,
+                    sequence=1,
+                    quality=FieldQuality.INVALID,
+                    errors=errors,
+                ),
+            )
+        },
+        candles={},
+        data_health=DataHealth(DataHealthState.UNUSABLE, invalid_fields=("mark",)),
+        market_conditions=MarketConditionSet(
+            MarketRegime.TREND,
+            frozenset(),
+            ("portfolio-test",),
+            watermark,
+            1,
+        ),
+    )
+
+
+def test_clock_skew_mark_within_bound_is_marked_not_killed(tmp_path) -> None:
+    # ROOT FIX (2026-07-21): a mark INVALID only because of a bounded future_source_timestamp skew is
+    # a CLIENT-CLOCK ARTIFACT — the position is marked against the preserved value, no fail-closed
+    # ``reducer:unavailable`` kill. This is the case that flapped the live kill switch.
+    path, _, order, _, _ = _filled_entry(tmp_path)
+    mark_price = order.reference_price * 1.02
+
+    class SkewReader:
+        def current(self, watermark: datetime):
+            return {
+                order.symbol: _clock_skew_snapshot(
+                    order.symbol, mark_price, watermark, skew_seconds=2.0
+                )
+            }
+
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, SkewReader(), authority, SpyClaimCounter(0))
+
+    reduction = adapter.current_reduction(NOW + timedelta(minutes=1))
+
+    assert reduction.snapshot.positions
+    assert reduction.snapshot.positions[0].mark_price == pytest.approx(mark_price)
+
+
+def test_clock_skew_mark_beyond_plausible_offset_fails_closed(tmp_path) -> None:
+    # A future lead BEYOND the max plausible host-clock offset is not drift — it stays fail-closed so
+    # a genuinely corrupt far-future stamp can never be marked against.
+    path, _, order, _, _ = _filled_entry(tmp_path)
+
+    class SkewReader:
+        def current(self, watermark: datetime):
+            return {
+                order.symbol: _clock_skew_snapshot(
+                    order.symbol,
+                    order.reference_price * 1.02,
+                    watermark,
+                    skew_seconds=120.0,
+                )
+            }
+
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, SkewReader(), authority, SpyClaimCounter(0))
+
+    with pytest.raises(ValueError, match="mark data health is not healthy"):
+        adapter.current_reduction(NOW + timedelta(minutes=1))
+
+
+def test_non_skew_invalid_mark_still_fails_closed(tmp_path) -> None:
+    # An INVALID mark whose defect is anything OTHER than a pure future-skew (e.g. a non-finite value)
+    # is a real fault, not a clock artifact, and stays fail-closed exactly as before.
+    path, _, order, _, _ = _filled_entry(tmp_path)
+
+    class BadReader:
+        def current(self, watermark: datetime):
+            return {
+                order.symbol: _clock_skew_snapshot(
+                    order.symbol,
+                    order.reference_price * 1.02,
+                    watermark,
+                    skew_seconds=2.0,
+                    errors=("non_finite_value:markPrice",),
+                )
+            }
+
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, BadReader(), authority, SpyClaimCounter(0))
+
+    with pytest.raises(ValueError, match="mark data health is not healthy"):
+        adapter.current_reduction(NOW + timedelta(minutes=1))
+
+
+def test_is_clock_skew_mark_distinguishes_the_two_failure_modes() -> None:
+    captured = NOW
+
+    def mk(value, errors, skew, quality=FieldQuality.INVALID):
+        return Observed(
+            value,
+            FieldMeta(
+                source="binance_futures_public",
+                event_time=captured + timedelta(seconds=skew),
+                received_time=captured,
+                received_monotonic=1.0,
+                sequence=None,
+                quality=quality,
+                errors=errors,
+            ),
+        )
+
+    art = reducer_module._is_clock_skew_mark
+    # Clock artifact: sole future-skew, bounded, finite positive value.
+    assert art(mk(100.0, ("future_source_timestamp",), 2.0), captured)
+    # Beyond the plausible-offset bound -> not an artifact.
+    assert not art(mk(100.0, ("future_source_timestamp",), 6.0), captured)
+    # Within the grading tolerance -> would grade VALID anyway, not a >1s skew artifact.
+    assert not art(mk(100.0, ("future_source_timestamp",), 0.5), captured)
+    # ── EXACT BOUNDARY LOCKS (inequality inclusivity — 2026-07-21 hardening) ──
+    # Lower edge is EXCLUSIVE: skew == FUTURE_SKEW_TOLERANCE_SECONDS (1.0s) is still inside the
+    # grading tolerance and grades VALID, so the ``FUTURE_SKEW_TOLERANCE_SECONDS < skew`` guard must
+    # reject it (a mark exactly at tolerance is not a >1s artifact).
+    assert not art(mk(100.0, ("future_source_timestamp",), 1.0), captured)
+    # Upper edge is INCLUSIVE: skew == _MAX_CLOCK_ARTIFACT_SKEW_SECONDS (5.0s) is the largest lead
+    # still treated as a plausible host-clock offset, so ``skew <= _MAX_...`` must accept it.
+    assert art(
+        mk(100.0, ("future_source_timestamp",), reducer_module._MAX_CLOCK_ARTIFACT_SKEW_SECONDS),
+        captured,
+    )
+    # A different (real) error -> fail-closed.
+    assert not art(mk(100.0, ("non_finite_value",), 2.0), captured)
+    # Non-positive / None value -> fail-closed.
+    assert not art(mk(-1.0, ("future_source_timestamp",), 2.0), captured)
+    assert not art(mk(None, ("future_source_timestamp",), 2.0), captured)
+    # A VALID grade is never an "artifact" (this helper only rescues INVALID marks).
+    assert not art(mk(100.0, (), 2.0, quality=FieldQuality.VALID), captured)
+    assert not art(None, captured)
+
+
+def test_clock_artifact_bound_is_locked_to_exchange_clock_offset() -> None:
+    # SSOT lock (2026-07-21 hardening): the reducer's max clock-artifact skew is DERIVED from the
+    # exchange clock's max plausible host-behind offset, not a copied literal. This pins the two
+    # equal so a future edit that re-hardcodes a divergent literal in either module is rejected.
+    from auto_trade.observe.sources import exchange_clock
+
+    assert (
+        reducer_module._MAX_CLOCK_ARTIFACT_SKEW_SECONDS
+        == exchange_clock._MAX_LOCAL_BEHIND_OFFSET_SECONDS
+    )
+    # And the concrete value stays 5.0 (a behind-offset lead beyond this is a broken clock, not drift).
+    assert reducer_module._MAX_CLOCK_ARTIFACT_SKEW_SECONDS == 5.0
+
+
 def test_portfolio_snapshot_port_declares_current_watermark_contract() -> None:
     assert hasattr(app_ports, "PortfolioSnapshotPort")
     assert "current" in app_ports.PortfolioSnapshotPort.__dict__

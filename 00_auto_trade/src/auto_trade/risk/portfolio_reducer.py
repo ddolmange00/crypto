@@ -19,15 +19,83 @@ from auto_trade.infra.kill import (
     KillPolicyTuning,
     claims_in_window,
 )
-from auto_trade.observe.health import DataHealthState, describe_data_health
+from auto_trade.observe.health import (
+    FUTURE_SKEW_TOLERANCE_SECONDS,
+    DataHealthState,
+    describe_data_health,
+)
 from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.quality import FieldQuality, Observed
+from auto_trade.observe.sources.exchange_clock import (
+    _MAX_LOCAL_BEHIND_OFFSET_SECONDS as _EXCHANGE_MAX_LOCAL_BEHIND_OFFSET_SECONDS,
+)
 from auto_trade.risk.models import (
     PortfolioRiskSnapshot,
     PositionRisk,
     RiskReservation,
 )
 from auto_trade.strategy.models import Side
+
+
+# Upper bound (seconds) on how far an INVALID ``future_source_timestamp`` mark's event_time may
+# lead the capture clock and still be treated as a CLIENT-CLOCK ARTIFACT usable for real-time
+# position marking. DERIVED from the exchange clock's max plausible host-behind offset
+# (observe/sources/exchange_clock.py ``_MAX_LOCAL_BEHIND_OFFSET_SECONDS`` = 5.0s — the largest
+# local lag that module will ever treat as drift rather than a broken/hostile clock). A future
+# lead beyond this is NOT clock drift, so it stays fail-closed (a genuinely corrupt far-future
+# stamp can never be marked against). This is NOT a widening of the 1.0s future-skew grading
+# tolerance (that lookahead contract is untouched at the producer); it is a SEPARATE bound on the
+# reducer's decision to *recover a value the observation layer already graded INVALID*.
+#
+# DERIVED (not a duplicated literal) from the exchange clock's own bound so the two can never
+# drift apart: if that module ever retunes the max plausible host-behind offset, this artifact
+# bound follows automatically, and if it renames/removes the symbol this import fails loudly at
+# load time rather than silently keeping a stale 5.0s. (A separate lock test also pins the
+# equality so a future edit that re-hardcodes a literal here is rejected —
+# tests/auto_trade/risk/test_portfolio_reducer.py.)
+_MAX_CLOCK_ARTIFACT_SKEW_SECONDS = _EXCHANGE_MAX_LOCAL_BEHIND_OFFSET_SECONDS
+
+
+def _is_clock_skew_mark(observed: object, captured_at: datetime) -> bool:
+    """True iff a non-HEALTHY mark is unusable ONLY because of a bounded client-clock skew.
+
+    Distinguishes the two failure modes that both surface as ``data_health != HEALTHY`` (kill-flap
+    root fix, 2026-07-21): a CLOCK ARTIFACT — a present, finite, positive mark whose SOLE defect is
+    ``future_source_timestamp`` and whose event_time leads the capture clock by more than the 1.0s
+    grading tolerance but no more than the max plausible host-clock offset — versus a REAL
+    unavailability (absent / non-finite / genuinely stale / any other error), which stays fail-closed.
+
+    The value was already validated (finite, positive, in-domain) at the producer; the exchange never
+    sends a future price, so a future-skewed public mark is a drifting local clock, not a bad price.
+    Every OTHER cause returns False so the caller fails closed exactly as before.
+
+    OPERATOR NOTE — the usable recovery margin is only what remains after the post-mark fetch delay:
+    the skew we test is measured at receipt, but by the time the reducer marks the position some wall
+    time has elapsed, so the effective margin is ``skew_captured = skew_received - elapsed_post_mark_fetch``.
+    Under high post-fetch latency the recovered lead can exceed the bound and the fix stops applying;
+    at that point the mark is no longer treated as a clock artifact and the reducer degrades to
+    fail-closed (``reducer:unavailable`` trip) rather than marking against a stale-beyond-bound price.
+    """
+    if not isinstance(observed, Observed):
+        return False
+    meta = observed.meta
+    if meta.quality is not FieldQuality.INVALID:
+        return False
+    # SOLE defect must be the future skew — any other error means a different, real fault.
+    if tuple(meta.errors) != ("future_source_timestamp",):
+        return False
+    if meta.event_time is None:
+        return False
+    value = observed.value
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        return False
+    skew_seconds = (meta.event_time - captured_at).total_seconds()
+    return FUTURE_SKEW_TOLERANCE_SECONDS < skew_seconds <= _MAX_CLOCK_ARTIFACT_SKEW_SECONDS
 
 
 class MarkSnapshotReader(Protocol):
@@ -465,13 +533,33 @@ class SqlitePortfolioSnapshotStore:
         snapshots: Mapping[str, SymbolSnapshot],
         watermark: datetime,
     ) -> float:
+        """Resolve the marking price for an OPEN position, fail-closed on a genuinely bad feed.
+
+        A bounded ``future_source_timestamp`` clock artifact is recovered (``_is_clock_skew_mark``);
+        every other non-HEALTHY cause raises. The clock-artifact recovery is not free of latency: the
+        usable margin is ``skew_captured - elapsed_post_mark_fetch``, so a high post-mark fetch delay
+        shrinks it and, past the bound, this method degrades to the fail-closed ``reducer:unavailable``
+        trip instead of marking against a stale-beyond-bound price.
+        """
         snapshot = snapshots.get(symbol)
         # Coherent contract: the mark must exist and not be from the future of the decision watermark
         # (frame freshness is the mark reader's ``current`` SSOT — see ``_read_marks``). A missing or
         # future frame fails closed (the open position cannot be marked this tick).
         if snapshot is None or snapshot.coherent_watermark > watermark:
             raise ValueError(f"mark snapshot unavailable for {symbol}")
-        if snapshot.data_health.state is not DataHealthState.HEALTHY:
+        observed = snapshot.fields.get("mark")
+        healthy = snapshot.data_health.state is DataHealthState.HEALTHY
+        # TWO FAILURE MODES, distinguished (2026-07-21 kill-flap root fix). A non-HEALTHY mark is
+        # normally a real feed problem -> fail-closed -> ``reducer:unavailable`` kill. But if the SOLE
+        # cause is a bounded ``future_source_timestamp`` skew on an otherwise present+finite+positive
+        # mark, that is a CLIENT-CLOCK ARTIFACT (our offset-corrected clock momentarily lagged the
+        # exchange by >1s between offset refreshes), NOT an unusable price. Marking an OPEN position
+        # (real-time equity/drawdown/liquidation) against the freshest server-priced mark is correct;
+        # fail-closing over it halts entries on a drifting client clock (exchange_clock.py) AND masks
+        # the financial kill axes behind ``reducer:unavailable``. So the clock-artifact case USES the
+        # value; every other non-HEALTHY cause (absent / non-finite / genuinely stale / any other
+        # error / a skew beyond the max plausible offset) stays fail-closed, unchanged.
+        if not healthy and not _is_clock_skew_mark(observed, snapshot.captured_at):
             # Name WHY (future_skew / stale age / absent). This raise is what trips
             # ``reducer:unavailable`` and blocks every entry, so it must carry its own
             # diagnosis rather than sending the reader to another log to find it.
@@ -483,8 +571,11 @@ class SqlitePortfolioSnapshotStore:
                     now=snapshot.coherent_watermark,
                 )
             )
-        observed = snapshot.fields.get("mark")
-        if observed is None or observed.meta.quality is not FieldQuality.VALID:
+        if observed is None:
+            raise ValueError(f"mark is not valid for {symbol}")
+        # A HEALTHY snapshot still requires a VALID mark grade; the clock-artifact branch above already
+        # proved value integrity (finite/positive/sole-future-skew) for the INVALID-but-usable case.
+        if healthy and observed.meta.quality is not FieldQuality.VALID:
             raise ValueError(f"mark is not valid for {symbol}")
         value = observed.value
         if (

@@ -383,8 +383,14 @@ def test_future_source_timestamp_beyond_skew_is_invalid() -> None:
 
     for observed in fields.values():
         assert observed.meta.quality is FieldQuality.INVALID
-        assert observed.value is None
         assert "future_source_timestamp" in observed.meta.errors
+        # Kill-flap root fix (2026-07-21): the value is PRESERVED alongside the INVALID grade
+        # (it passed every value-domain check; only the timestamp leads our clock). The grade
+        # stays INVALID so every VALID-gating consumer still rejects it — but the event_time is
+        # kept so the reducer can bound-check the skew. Lookahead grading tolerance unchanged.
+        assert observed.value is not None
+        assert observed.meta.event_time is not None
+    assert fields["mark_price"].value == pytest.approx(63990.45292029)
 
 
 def test_future_source_timestamp_within_skew_stays_valid() -> None:
