@@ -4397,23 +4397,27 @@ def _level_regime_cell(
         with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                f"SELECT value FROM {_V3_MACRO_TABLE} "
+                f"SELECT observed_at, value FROM {_V3_MACRO_TABLE} "
                 "WHERE kind='index' AND symbol=? AND observed_at >= ? ORDER BY observed_at ASC",
                 (symbol, since),
             ).fetchall()
     except sqlite3.Error:
         return None
-    history = [r["value"] for r in rows]
+    # 봇과 동일하게 (observed_at, value) 쌍을 넘긴다 — 일별 접기가 봇 함수 안에서 일어나므로
+    # 화면이 폴링 주기를 표본 수로 착각하는 일이 없다.
+    history = [(r["observed_at"], r["value"]) for r in rows]
     regime = classify_level_regime(symbol, float(level), history)
     if regime is None:
-        usable = sum(1 for v in history if isinstance(v, (int, float)))
+        from auto_trade.observe.level_regime import daily_levels
+
+        usable = len(daily_levels(history))
         return {
             "percentile": None,
             "score": None,
             "sample_count": usable,
             "min_samples": DEFAULT_MIN_SAMPLES,
             "blank_reason": (
-                f"이력 {usable}/{DEFAULT_MIN_SAMPLES}건 — 분위수 판정 대기"
+                f"이력 {usable}/{DEFAULT_MIN_SAMPLES}일 — 분위수 판정 대기"
                 "(봇도 이 구간에는 사이징에 반영하지 않습니다)."
             ),
         }

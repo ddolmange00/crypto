@@ -20,12 +20,23 @@ in this module — the distribution decides, and it keeps deciding as the regime
     percentile 0.5 (median)             ->  0.0
     percentile 0.0 (lowest ever seen)   -> -1.0
 
-COLD START IS HONEST, NOT GUESSED
-=================================
+COLD START IS HONEST, NOT GUESSED — AND COUNTED IN DAYS, NOT ROWS
+=================================================================
 A percentile over three samples is noise dressed as a statistic. Below ``min_samples`` this returns
-``None`` — the caller treats it as "no reading" and nothing moves. That means this feature is
-deliberately INERT until the history fills (weeks, not minutes), and that is the correct behaviour:
-a made-up early signal would be worse than silence.
+``None`` — the caller treats it as "no reading" and nothing moves.
+
+The unit of that count is a **DAY, not an observation row**, and that distinction is load-bearing.
+The collector polls on a fast cadence, so twenty ROWS can accumulate in a few hours — all of them
+the same quote. That happened live on 2026-07-22: twenty rows arrived within one session while VIX
+sat at 17.05, the row count passed the gate, and the current level ranked at the 100th percentile of
+a distribution that contained only itself. The bot then halved every entry on the claim that a calm
+17 was the most extreme volatility ever recorded.
+
+An intraday re-poll is not an independent observation of a daily variable — it is the SAME
+observation counted twice. So samples are folded to one value per UTC day (the day's last reading,
+i.e. its close) before ranking. Twenty samples therefore means twenty distinct days, which is what
+"enough distribution to rank against" actually requires. UTC days align with the US session by
+construction: 09:30–16:00 ET is 13:30–20:00 UTC, so a session never straddles the day boundary.
 
 DIRECTION IS PER-SERIES, NOT ASSUMED
 ====================================
@@ -40,12 +51,15 @@ Pure: no I/O, no clock, no config lookups. The caller supplies the samples.
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 # A percentile is a statement about a distribution, so it needs enough of one to mean anything.
-# 20 daily observations ~= a month of sessions: enough for a stable rank, short enough that the
-# window still tracks the prevailing regime rather than ancient history.
+# 20 DISTINCT DAYS ~= a month of sessions: enough for a stable rank, short enough that the window
+# still tracks the prevailing regime rather than ancient history. Counted in days (not rows) because
+# intraday re-polls of a daily variable are the same observation, not new evidence — see the module
+# docstring for the live incident this rule exists to prevent.
 DEFAULT_MIN_SAMPLES = 20
 
 
@@ -67,23 +81,52 @@ def _finite(value) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
+def daily_levels(observations: Sequence[Tuple[float, float]]) -> List[float]:
+    """Fold ``(epoch_seconds, value)`` observations to ONE value per UTC day — that day's last.
+
+    A daily variable re-polled every few minutes yields many rows describing the SAME datum; ranking
+    against those rows measures polling cadence, not market history. The day's LAST reading is used
+    because that is the close, matching how the daily series (FRED) reports the same number.
+
+    Non-finite values and unusable timestamps are dropped, never coerced — a missing observation must
+    not masquerade as a real one. Returns days in ascending order.
+    """
+    by_day: dict = {}
+    for item in observations:
+        if not isinstance(item, (tuple, list)) or len(item) != 2:
+            continue
+        stamp, value = item
+        moment = _finite(stamp)
+        level = _finite(value)
+        if moment is None or level is None:
+            continue
+        try:
+            day = datetime.fromtimestamp(moment, tz=timezone.utc).date()
+        except (ValueError, OverflowError, OSError):
+            continue
+        previous = by_day.get(day)
+        if previous is None or moment >= previous[0]:
+            by_day[day] = (moment, level)
+    return [by_day[day][1] for day in sorted(by_day)]
+
+
 def level_percentile(
     level: float,
-    history: Sequence[float],
+    observations: Sequence[Tuple[float, float]],
     *,
     min_samples: int = DEFAULT_MIN_SAMPLES,
 ) -> Optional[float]:
-    """Fraction of ``history`` at or below ``level``, or ``None`` when history is too thin.
+    """Fraction of the DAILY history at or below ``level``, or ``None`` when history is too thin.
 
-    Non-finite samples are dropped rather than treated as zeros — a missing observation must never
-    masquerade as an extreme low and drag the percentile.
+    ``observations`` are ``(epoch_seconds, value)`` pairs; they are folded to one value per UTC day
+    before ranking (see :func:`daily_levels`), so ``min_samples`` counts DAYS.
     """
     if min_samples < 1:
         raise ValueError("min_samples must be at least one")
     current = _finite(level)
     if current is None:
         return None
-    samples = [value for value in (_finite(item) for item in history) if value is not None]
+    samples = daily_levels(observations)
     if len(samples) < min_samples:
         return None
     at_or_below = sum(1 for value in samples if value <= current)
@@ -93,20 +136,23 @@ def level_percentile(
 def classify_level_regime(
     symbol: str,
     level: float,
-    history: Sequence[float],
+    observations: Sequence[Tuple[float, float]],
     *,
     min_samples: int = DEFAULT_MIN_SAMPLES,
 ) -> Optional[LevelRegime]:
-    """Score ``level`` against its own history. ``None`` when unusable or history is too thin.
+    """Score ``level`` against its own DAILY history. ``None`` when unusable or history is too thin.
+
+    ``observations`` are ``(epoch_seconds, value)`` pairs, folded to one value per UTC day before
+    ranking, so ``sample_count`` is a count of DAYS.
 
     ``score`` is the percentile stretched to ``[-1, +1]`` (median = 0). It is deliberately UNSIGNED
     with respect to trading meaning: "high for this series" is all it claims. Whether high is good or
     bad belongs to the consumer, which knows what the series is.
     """
-    percentile = level_percentile(level, history, min_samples=min_samples)
+    percentile = level_percentile(level, observations, min_samples=min_samples)
     if percentile is None:
         return None
-    samples = [value for value in (_finite(item) for item in history) if value is not None]
+    samples = daily_levels(observations)
     return LevelRegime(
         symbol=symbol.strip().upper(),
         level=float(level),
@@ -120,5 +166,6 @@ __all__ = [
     "DEFAULT_MIN_SAMPLES",
     "LevelRegime",
     "classify_level_regime",
+    "daily_levels",
     "level_percentile",
 ]

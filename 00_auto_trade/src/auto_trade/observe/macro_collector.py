@@ -267,8 +267,10 @@ class MacroContextCollector:
             except Exception:  # noqa: BLE001 - a journal read must never sink the cycle
                 logger.exception("level history read failed for %s", name)
                 continue
+            # (observed_at, value) 쌍 — 랭킹 전에 UTC 일별로 접히므로 폴링 주기가 분포를
+            # 오염시키지 않는다(같은 날 재폴링은 새 증거가 아니라 같은 관측이다).
             regime = classify_level_regime(
-                name, field.value, [row.value for row in rows]
+                name, field.value, [(row.observed_at, row.value) for row in rows]
             )
             if regime is not None:
                 regimes[name] = regime

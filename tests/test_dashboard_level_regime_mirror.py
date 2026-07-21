@@ -22,7 +22,7 @@ from dashboard.crypto_reader import _level_regime_cell
 NOW = datetime.now(timezone.utc)
 
 
-def _store(path, symbol: str, values, *, kind: str = "index"):
+def _store(path, symbol: str, values, *, kind: str = "index", spacing_hours: float = 1.0):
     with sqlite3.connect(path) as conn:
         conn.execute(
             """
@@ -39,17 +39,27 @@ def _store(path, symbol: str, values, *, kind: str = "index"):
                 "INSERT INTO macro_observations (observed_at, kind, symbol, value,"
                 " session_state, freshness) VALUES (?,?,?,?,?,?)",
                 (
-                    (NOW - timedelta(hours=len(values) - index)).timestamp(),
+                    (
+                        NOW - timedelta(hours=spacing_hours * (len(values) - index))
+                    ).timestamp(),
                     kind, symbol, value, "AFTER_HOURS", "SESSION_CLOSED",
                 ),
             )
 
 
 def test_the_dashboard_reproduces_the_bots_percentile_exactly(tmp_path) -> None:
-    """THE MIRROR LOCK: 화면 값이 봇 함수의 출력과 부동소수점까지 같아야 한다."""
+    """THE MIRROR LOCK: 화면 값이 봇 함수의 출력과 부동소수점까지 같아야 한다.
+
+    실제로 판정이 **나오는** 이력(하루 간격 40일)으로 검증한다 — 둘 다 None 인 경우만 보면
+    "같이 침묵하는지"만 확인될 뿐 계산이 일치하는지는 잠기지 않는다.
+    """
     path = tmp_path / "macro_observations.sqlite3"
-    history = [10.0 + i for i in range(40)]
-    _store(path, "^VIX", history)
+    values = [10.0 + i for i in range(40)]
+    _store(path, "^VIX", values, spacing_hours=24.0)  # 하루 간격 = 40일치
+    history = [
+        ((NOW - timedelta(hours=24.0 * (len(values) - i))).timestamp(), v)
+        for i, v in enumerate(values)
+    ]
 
     cell = _level_regime_cell(path, "^VIX", 29.0)
     expected = classify_level_regime("^VIX", 29.0, history)
@@ -57,8 +67,24 @@ def test_the_dashboard_reproduces_the_bots_percentile_exactly(tmp_path) -> None:
     assert cell is not None and expected is not None
     assert cell["percentile"] == pytest.approx(expected.percentile)
     assert cell["score"] == pytest.approx(expected.score)
-    assert cell["sample_count"] == expected.sample_count
+    assert cell["sample_count"] == expected.sample_count == 40
     assert cell["blank_reason"] is None
+
+
+def test_a_day_of_repolls_is_not_twenty_samples(tmp_path) -> None:
+    """실사고 잠금(화면 측): 같은 날 20번 폴링이 화면에서 "20/20" 으로 보여 활성화됐었다.
+
+    행 수를 표본 수로 세면 폴링 주기가 분포로 둔갑한다 — 봇과 화면이 함께 오탐에 빠졌다.
+    """
+    path = tmp_path / "macro_observations.sqlite3"
+    _store(path, "^VIX", [17.05] * 20)  # 헬퍼가 1시간 간격 -> 하루 이내
+
+    cell = _level_regime_cell(path, "^VIX", 17.05)
+
+    assert cell is not None
+    assert cell["percentile"] is None
+    assert cell["sample_count"] <= 2
+    assert "일" in cell["blank_reason"]
 
 
 def test_thin_history_shows_a_reason_not_a_neutral_number(tmp_path) -> None:
@@ -74,7 +100,8 @@ def test_thin_history_shows_a_reason_not_a_neutral_number(tmp_path) -> None:
     assert cell is not None
     assert cell["percentile"] is None
     assert cell["score"] is None
-    assert cell["sample_count"] == 3
+    # 세 행이 같은/인접 시각이므로 일 단위로는 1~2일에 불과하다.
+    assert cell["sample_count"] <= 2
     assert cell["min_samples"] == DEFAULT_MIN_SAMPLES
     assert "판정 대기" in cell["blank_reason"]
 
@@ -100,8 +127,8 @@ def test_the_window_matches_the_bots_window(tmp_path) -> None:
 
     cell = _level_regime_cell(path, "^VIX", 50.0)
     assert cell is not None
-    # 창 안 표본(50.0 x30)만 세었다면 sample_count 는 30 이다.
-    assert cell["sample_count"] == len(fresh)
+    # 창 밖(90일+10일 전) 행은 랭킹에 들어오지 않는다 — 창 안은 최근 30시간뿐이라 1~2일.
+    assert cell["sample_count"] <= 2
 
 
 def test_a_missing_level_or_unreadable_store_is_fail_soft(tmp_path) -> None:
