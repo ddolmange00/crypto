@@ -203,7 +203,7 @@ def test_kill_tick_trips_fail_closed_when_reduction_unavailable(tmp_path) -> Non
     assert authority.read().kill_entries is False
 
     class _RaisingReducer:
-        def current_reduction(self, watermark):
+        def current_reduction(self, watermark, *, mark_hold_max_age_seconds=None):
             raise RuntimeError("shadow account unreadable")
 
     assembled.ticks._portfolio_store = _RaisingReducer()
@@ -236,7 +236,7 @@ def test_kill_tick_auto_releases_the_reducer_axis_once_the_reducer_reads_again(t
     healthy_reducer = assembled.ticks._portfolio_store
 
     class _RaisingReducer:
-        def current_reduction(self, watermark):
+        def current_reduction(self, watermark, *, mark_hold_max_age_seconds=None):
             raise RuntimeError("shadow account unreadable")
 
     # 1) transient failure -> reducer axis latched

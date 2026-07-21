@@ -59,7 +59,7 @@ class _ScriptedReducer:
         self._debts = list(debts)
         self.calls = 0
 
-    def current_reduction(self, watermark: datetime):
+    def current_reduction(self, watermark: datetime, *, mark_hold_max_age_seconds=None):
         debt = self._debts[min(self.calls, len(self._debts) - 1)]
         self.calls += 1
         return _reduction(watermark, debt=debt)

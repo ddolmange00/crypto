@@ -10,7 +10,11 @@ import pytest
 
 from auto_trade.app.composition import assemble_weapons
 from auto_trade.app.runtime import RuntimeController
-from auto_trade.app.scan import ScanPipeline, _derive_fetch_limits
+from auto_trade.app.scan import (
+    ScanPipeline,
+    _NETWORK_RETRY_MAX_ATTEMPTS,
+    _derive_fetch_limits,
+)
 from auto_trade.app.types import DEFAULT_SCAN_TIMEOUT_SECONDS, ScanReport, TickContext
 from auto_trade.app.types import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -31,7 +35,7 @@ from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
     PREMIUM_INDEX_PATH,
 )
-from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.observe.sources.base import TransportNetworkError, TransportResponse
 from auto_trade.strategy.models import Side
 
 from tests.auto_trade.app.test_runtime import BootSpy, WorkerSpy, WEAPON_ASSEMBLY
@@ -307,6 +311,92 @@ def test_cooldown_retry_then_success() -> None:
     assert outcome.candidate_opinions == 1
     assert outcome.deferred == 1
     assert len(sleep.waits) == 1
+
+
+# ── connection-failure (TransportNetworkError) retry — network 순단 복원력 Fix③ ──
+
+
+class _NetworkFailTransport:
+    """Raise ``TransportNetworkError`` for ``path`` — once (then delegate 200) or on every hit."""
+
+    def __init__(self, inner: FakeScanTransport, path: str, *, always: bool) -> None:
+        self._inner = inner
+        self._path = path
+        self._always = always
+        self._fired = False
+        self.requests = inner.requests
+
+    def fetch(self, request):
+        if urlsplit(request.url).path == self._path and (self._always or not self._fired):
+            self._fired = True
+            self.requests.append(request)
+            raise TransportNetworkError(request.url, reason="connection reset by peer")
+        return self._inner.fetch(request)
+
+
+def test_network_error_retry_then_success() -> None:
+    """A one-shot wire blip is absorbed WITHIN the tick — the symbol still publishes its mark."""
+    source = BinancePublicRestSource(
+        transport=_NetworkFailTransport(FakeScanTransport(), PREMIUM_INDEX_PATH, always=False)
+    )
+    sleep = RecordingSleep()
+    pipeline = _pipeline(
+        source, fake_firing_assembly(side=Side.LONG), _config(), sleep=sleep
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error is None  # the retry recovered the blip
+    assert outcome.candidate_opinions == 1
+    assert len(sleep.waits) == 1  # exactly one short network backoff consumed
+
+
+def test_network_error_exhaustion_isolates_the_symbol() -> None:
+    """A SUSTAINED connection failure exhausts the small retry budget and isolates the symbol."""
+    source = BinancePublicRestSource(
+        transport=_NetworkFailTransport(FakeScanTransport(), PREMIUM_INDEX_PATH, always=True)
+    )
+    sleep = RecordingSleep()
+    pipeline = _pipeline(
+        source, fake_firing_assembly(side=Side.LONG), _config(), sleep=sleep
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error is not None
+    assert outcome.error.startswith("network_exhausted")
+    assert len(sleep.waits) == _NETWORK_RETRY_MAX_ATTEMPTS - 1  # retries before isolation
+
+
+def test_network_retry_never_sleeps_past_the_tick_deadline() -> None:
+    """BUDGET GUARD: a hard outage must not let the retry loop overrun the scan-tick deadline.
+
+    With the clock already at the deadline edge, the first backoff would cross it -> isolate
+    immediately WITHOUT sleeping (the next 30s cadence retries the symbol fresh; the kill-side Fix①
+    is the backstop for a sustained outage — the retry must never itself hang the tick).
+    """
+    source = BinancePublicRestSource(
+        transport=_NetworkFailTransport(FakeScanTransport(), PREMIUM_INDEX_PATH, always=True)
+    )
+    sleep = RecordingSleep()
+    pipeline = _pipeline(
+        source,
+        fake_firing_assembly(side=Side.LONG),
+        _config(),
+        sleep=sleep,
+        monotonic=lambda: 20.9,  # any backoff would cross the 21.0 deadline
+    )
+    tick = TickContext(tick_id="t1", started_monotonic=1.0, deadline_monotonic=21.0)
+
+    report = asyncio.run(pipeline.run_scan(tick))
+
+    outcome = report.outcomes[0]
+    assert outcome.error.startswith("network_exhausted")
+    assert sleep.waits == []  # never slept past the tick budget
 
 
 # ── runtime deadline fix (was `started`, immediate expiry) ──

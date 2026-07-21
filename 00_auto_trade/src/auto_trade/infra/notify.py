@@ -504,6 +504,16 @@ class TelegramNotifier:
         # whichever path reaches it first (explicit stop vs the atexit fallback).
         self._shutdown_hook_armed = False
         self._shutdown_sent = False
+        # Feed-gap edge state (network 순단 복원력): the market-data feed being down (fapi outage) is
+        # a distinct, operator-meaningful event from a kill. We alert ONCE when the whole-universe
+        # observation feed goes down and ONCE when it recovers — never per-tick (that per-tick kill
+        # spam was the 2026-07-21 symptom). In-process edge only (a gap in a later process is a new
+        # event; a restart mid-gap re-announces once, which is correct visibility).
+        self._feed_gap_active = False
+        # Per-episode sequence so a LATER gap is a distinct alert key (the ``_enqueue`` in-process
+        # dedup would otherwise suppress a repeated ``feed_gap`` key — the edge guard above already
+        # prevents per-tick spam, so this only distinguishes separate outages).
+        self._feed_gap_seq = 0
 
     # -- state ---------------------------------------------------------------
 
@@ -669,7 +679,51 @@ class TelegramNotifier:
         except Exception:  # noqa: BLE001
             logger.debug("telegram notify_worker_death swallowed", exc_info=True)
 
+    def notify_feed_gap(self, *, active: bool, detail: str = "") -> None:
+        """Alert ONCE when the market-data feed goes down, and ONCE when it recovers (edge-only).
+
+        The market feed (Binance public GETs) being unreachable — an fapi outage — is an operator
+        event 대표님 must SEE, but it must not spam: the old behaviour tripped ``reducer:unavailable``
+        and paged on EVERY kill tick through the gap. This fires on the transition only, so a routine
+        순단 is one "feed down" + one "recovered" message, and the bot keeps retrying and auto-resumes
+        in between (it never stops — entries just fail closed while the feed is down, open positions
+        stay protected by their resting SL). Sustained outages still escalate to a durable kill
+        separately (that alert is unchanged). NOT durable: an in-process edge, so a restart mid-gap
+        re-announces once (correct — the operator should re-learn the state after a restart).
+        """
+        try:
+            if not self.configured:
+                return
+            if active == self._feed_gap_active:
+                return  # no edge -> no message (the anti-spam invariant)
+            self._feed_gap_active = active
+            if active:
+                self._feed_gap_seq += 1  # a new outage episode -> a distinct alert key
+            edge = "down" if active else "up"
+            self._enqueue(
+                f"feed_gap:{edge}:{self._feed_gap_seq}",
+                self._format_feed_gap(active, detail),
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("telegram notify_feed_gap swallowed", exc_info=True)
+
     # -- message formatting --------------------------------------------------
+
+    @staticmethod
+    def _format_feed_gap(active: bool, detail: str) -> str:
+        if active:
+            body = (
+                "⚠️ <b>데이터 피드 순단 — 시장 관측 중단</b>\n"
+                "Binance 공개 시세(fapi) 도달 불가. 신규 진입은 보류되고, 열린 포지션은 "
+                "거래소 보호 SL로 유지됩니다. 봇은 계속 재시도하며 시세 복귀 시 자동 재개합니다."
+            )
+        else:
+            body = (
+                "✅ <b>데이터 피드 복구 — 시장 관측 재개</b>\n"
+                "Binance 공개 시세가 복귀했습니다. 관측·진입 판정이 정상 재개됩니다."
+            )
+        note = html.escape(detail.strip())
+        return f"{body}\n<code>{note}</code>" if note else body
 
     @staticmethod
     def _side_word(side: Side) -> str:

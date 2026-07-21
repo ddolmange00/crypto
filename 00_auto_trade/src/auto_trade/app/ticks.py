@@ -77,7 +77,11 @@ from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.risk.models import RiskLimits
-from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
+from auto_trade.risk.portfolio_reducer import (
+    DEFAULT_MARK_HOLD_MAX_AGE_SECONDS,
+    MarkUnavailable,
+    SqlitePortfolioSnapshotStore,
+)
 
 
 def _local_wall_now() -> datetime:
@@ -122,6 +126,25 @@ _MAX_COLD_REGISTRY_SKIPS: int = 6
 # later feeds real account/store/owner signals, the immediate-trip branch activates unchanged. Until
 # then, do NOT read the immediate-trip branch as live behaviour (§3-J latent-coupling lock).
 _RECOVERY_ESCALATION_DEBOUNCE_TICKS: int = 3
+
+# How long an OPEN position may stay UNMARKABLE (the reducer's ``MarkUnavailable`` — a data-feed 순단
+# where no fresh coherent mark exists) before the kill tick ESCALATES from a silent HOLD to the durable,
+# alerting ``reducer:unavailable`` kill (network 순단 복원력 Fix①/S3, 2026-07-21). Below this bound a
+# feed gap is treated as recoverable: entries fail closed on their own (entry_execution's own
+# ``current()`` raises the same ``MarkUnavailable`` per intent — see ``_run_kill_sync``), so NOT
+# tripping a durable kill is safe and stops the routine-순단 kill-flap + 대표님 paging that the 90s
+# frame-freshness bound produced. Past this bound an open position left unmarkable for minutes IS a
+# real risk (equity/drawdown blind), so the fail-closed durable kill + alert is warranted. 900s mirrors
+# V2's stale-price BLOCK bound (which likewise never KILLED — the escalate here is the V3 safety
+# addition on a SUSTAINED outage, not a routine gap). Measured on the offset-corrected monotonic clock.
+_MARK_UNAVAILABLE_ESCALATION_SECONDS: float = 900.0
+
+# Consecutive fully-down scan ticks before the feed-gap alert fires (network 순단 복원력). A single
+# bad scan tick (one flaky GET) must not page 대표님; a WHOLE-universe outage sustained past this many
+# ticks (≈60s at the 30s scan cadence) is a real feed 순단 worth ONE "feed down" message (recovery
+# sends ONE "back"). This is the operator-visibility signal that replaces the old per-tick kill spam —
+# 대표님 still learns the feed is down, without the flood, and the bot keeps retrying + auto-resumes.
+_FEED_GAP_DOWN_TICKS: int = 2
 
 
 class RuntimeTicks:
@@ -234,6 +257,17 @@ class RuntimeTicks:
         # only trips once this reaches ``_RECOVERY_ESCALATION_DEBOUNCE_TICKS`` (see ``_run_kill_sync``).
         # Reset to 0 the moment a tick does not escalate on that cause, so it counts CONSECUTIVE ticks.
         self._consecutive_escalation = 0
+        # First kill tick (offset-corrected monotonic instant) at which the OPEN-position mark went
+        # unavailable in an UNBROKEN run of ``MarkUnavailable`` holds (feed 순단). None whenever the
+        # last reducer read succeeded. Drives the HOLD→escalate boundary in ``_run_kill_sync`` (Fix①/S3)
+        # — reset to None the moment a reduction succeeds (feed recovered), so the escalate timer only
+        # ever measures a CONTINUOUS outage. Kill-tick-only state (kill ticks are reducer-lock
+        # serialized), but written under ``_state_lock`` for cross-thread visibility.
+        self._mark_unavailable_since: Optional[datetime] = None
+        # Consecutive fully-down scan ticks (feed-gap debounce, see ``_observe_scan``). Drives the
+        # edge-only ``notify_feed_gap`` operator alert — 대표님 visibility into a market-feed 순단
+        # WITHOUT the old per-tick kill spam.
+        self._consecutive_feed_down = 0
         self._health_revision = 0
         # Edge-trigger memo for the authority-state log line (observation only — see
         # ``_log_kill_state``). None until the first kill tick observes the authority.
@@ -473,7 +507,58 @@ class RuntimeTicks:
 
     def _run_kill_sync(self, now: datetime) -> None:
         try:
-            reduction = self._portfolio_store.current_reduction(now)
+            # KILL-PATH read: mark an OPEN position's equity/drawdown against a LAST-GOOD mark up to
+            # ``DEFAULT_MARK_HOLD_MAX_AGE_SECONDS`` old (Fix②), so a transient feed gap keeps the
+            # financial kill axes LIVE instead of immediately failing closed at the 90s entry bound.
+            # The ENTRY path (``portfolio_store.current`` from the entry tick) does NOT pass this and
+            # keeps the 90s freshness/lookahead contract. When even the wide bound is exceeded the
+            # read raises ``MarkUnavailable`` and the HOLD/escalate handler below owns it.
+            reduction = self._portfolio_store.current_reduction(
+                now, mark_hold_max_age_seconds=DEFAULT_MARK_HOLD_MAX_AGE_SECONDS
+            )
+        except MarkUnavailable:
+            # FEED-TRANSIENT (data-feed 순단), NOT an integrity loss: an OPEN position cannot be
+            # marked this tick because no fresh coherent mark exists (fapi outage / stale-beyond-bound
+            # frame). This is categorically distinct from the ``except Exception`` below — which is a
+            # shadow account/store/owner read FAILURE (a real integrity loss that must fail closed to
+            # a durable kill). Here we HOLD instead: new entries independently fail closed (the entry
+            # tick's own ``portfolio_port.current(now)`` raises this SAME ``MarkUnavailable`` per
+            # intent — entry_execution isolates it and never fills), so NOT tripping a durable kill is
+            # safe and stops the routine-순단 kill-flap + 대표님 paging that the 90s frame-freshness
+            # bound produced (2026-07-21: fapi 순단 -> ``reducer:unavailable`` re-trip every tick +
+            # restart-trap). We do NOT ``clear_if_reason`` — no healthy observation was made — so a
+            # kill latched before this survives untouched. Escalate to the durable kill ONLY once the
+            # outage is SUSTAINED past ``_MARK_UNAVAILABLE_ESCALATION_SECONDS`` (an open position blind
+            # to equity/drawdown for minutes IS a real risk).
+            with self._state_lock:
+                self._consecutive_healthy = 0
+                # No escalation OBSERVATION this tick (the reducer read did not complete), so break the
+                # recovery-escalation run exactly as the failure path below does.
+                self._consecutive_escalation = 0
+                if self._mark_unavailable_since is None:
+                    self._mark_unavailable_since = now
+                outage_seconds = (now - self._mark_unavailable_since).total_seconds()
+            if outage_seconds >= _MARK_UNAVAILABLE_ESCALATION_SECONDS:
+                tripped = self._authority.trip_if_clear(
+                    REDUCER_UNAVAILABLE_REASON, now=now
+                )
+                self._observe_kill(tripped)
+                self._log_kill_state(tripped, "reducer mark unavailable (sustained)")
+                logger.warning(
+                    "kill tick: open-position mark unavailable for %.0fs (>= %.0fs sustained) "
+                    "-> escalated to durable kill on '%s'",
+                    outage_seconds,
+                    _MARK_UNAVAILABLE_ESCALATION_SECONDS,
+                    REDUCER_UNAVAILABLE_REASON,
+                )
+            else:
+                logger.info(
+                    "kill tick: open-position mark unavailable (feed 순단, %.0fs < %.0fs) -> HOLD "
+                    "(entries fail closed independently; durable kill NOT tripped, no alert)",
+                    outage_seconds,
+                    _MARK_UNAVAILABLE_ESCALATION_SECONDS,
+                )
+            return
         except Exception:
             # The portfolio reduction (durable account read) is unavailable: block new entries
             # fail-closed and surface the failure (retried next tick). The entry claim's own
@@ -498,6 +583,14 @@ class RuntimeTicks:
                 exc_info=True,
             )
             raise
+
+        # FEED RECOVERED: the durable portfolio read just SUCCEEDED, so the open position is markable
+        # again — reset the ``MarkUnavailable`` outage timer so the HOLD→escalate boundary only ever
+        # measures a CONTINUOUS gap (a later, separate outage restarts the clock). Reset BEFORE the
+        # symmetric release below so an escalated ``reducer:unavailable`` kill is both cleared (there)
+        # and disarmed (here) on the same recovering tick.
+        with self._state_lock:
+            self._mark_unavailable_since = None
 
         # SYMMETRIC RELEASE (the trip above is only half a control loop). The durable portfolio
         # read just SUCCEEDED, which IS the observation that the ``reducer:unavailable`` condition
@@ -636,10 +729,35 @@ class RuntimeTicks:
             and outcome.error.startswith("cooldown_exhausted")
             for outcome in report.outcomes
         )
+        # Feed-gap edge detection (operator visibility into a market-data 순단). A WHOLE-universe
+        # outage (every scanned symbol failed) sustained past ``_FEED_GAP_DOWN_TICKS`` fires ONE
+        # "feed down" alert; a clearly-recovered tick (nothing failed) fires ONE "back" alert. A
+        # partial degrade (some symbols) is neither edge — left as-is (no flap). The notifier itself
+        # is edge-idempotent, so calling it every tick past the threshold is safe.
+        fully_down = (
+            report.symbols_scanned > 0
+            and report.failed_symbols == report.symbols_scanned
+        )
+        feed_recovered = report.symbols_scanned > 0 and report.failed_symbols == 0
         with self._state_lock:
             self._market_health = market_health
             if cooldown:
                 self._last_cooldown_at = self._clock()
+            if fully_down:
+                self._consecutive_feed_down += 1
+                announce_down = self._consecutive_feed_down >= _FEED_GAP_DOWN_TICKS
+            else:
+                announce_down = False
+                if feed_recovered:
+                    self._consecutive_feed_down = 0
+        if self._notifier is not None:
+            # Off the state lock (notifier enqueues/does I/O). Edge-idempotent both directions.
+            if announce_down:
+                self._notifier.notify_feed_gap(
+                    active=True, detail="every scanned symbol failed"
+                )
+            elif feed_recovered:
+                self._notifier.notify_feed_gap(active=False)
 
     @staticmethod
     def _aggregate_market_health(report) -> DataHealthState:

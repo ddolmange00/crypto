@@ -39,9 +39,16 @@ class SpyNotifier:
         self.kill_snapshots = []
         self.worker_deaths = []
         self.startups = []
+        self.feed_gaps = []
 
     def on_fill(self, fill) -> None:
         self.fills.append(fill)
+
+    def notify_feed_gap(self, *, active, detail="") -> None:
+        # Mirror the real notifier's edge-idempotence so the wiring test reads clean edges.
+        if self.feed_gaps and self.feed_gaps[-1] == active:
+            return
+        self.feed_gaps.append(active)
 
     def observe_kill_state(self, snapshot) -> None:
         self.kill_snapshots.append(snapshot)
@@ -191,3 +198,39 @@ def test_worker_death_reaches_notifier(tmp_path) -> None:
     )
     asyncio.run(assembled.workers._on_critical_failure("manage"))
     assert spy.worker_deaths == ["manage"]
+
+
+class _FakeScanReport:
+    """Minimal ScanReport duck for ``_observe_scan`` (feed-gap edge detection)."""
+
+    def __init__(self, *, scanned: int, failed: int) -> None:
+        self.symbols_scanned = scanned
+        self.failed_symbols = failed
+        self.deadline_skipped = ()
+        self.outcomes = ()  # no cooldown, no per-symbol data_health needed for this path
+
+
+def test_feed_gap_alert_wired_through_observe_scan_debounced(tmp_path) -> None:
+    """A whole-universe scan outage sustained past the debounce fires ONE feed-down alert; a
+    recovered scan fires ONE feed-back alert. A single bad tick does NOT alert (대표님 visibility
+    without the per-tick spam)."""
+    spy = SpyNotifier()
+    config = _config()
+    assembled = build_runtime(
+        config, base_path=tmp_path, transport=FakeRuntimeTransport(), notifier=spy
+    )
+    ticks = assembled.ticks
+
+    # One bad tick -> below the debounce -> no alert yet.
+    ticks._observe_scan(_FakeScanReport(scanned=6, failed=6))
+    assert spy.feed_gaps == []
+
+    # Second consecutive fully-down tick -> the down edge fires exactly once.
+    ticks._observe_scan(_FakeScanReport(scanned=6, failed=6))
+    ticks._observe_scan(_FakeScanReport(scanned=6, failed=6))  # still down -> no repeat
+    assert spy.feed_gaps == [True]
+
+    # A clearly-recovered tick fires the back edge exactly once.
+    ticks._observe_scan(_FakeScanReport(scanned=6, failed=0))
+    ticks._observe_scan(_FakeScanReport(scanned=6, failed=0))  # still up -> no repeat
+    assert spy.feed_gaps == [True, False]

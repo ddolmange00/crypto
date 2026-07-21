@@ -81,7 +81,7 @@ class MutableMarkReader:
         self.price = price
         self.calls: list[datetime] = []
 
-    def current(self, watermark: datetime):
+    def current(self, watermark: datetime, *, max_age_seconds: float | None = None):
         self.calls.append(watermark)
         return {self.symbol: _snapshot(self.symbol, self.price, watermark)}
 

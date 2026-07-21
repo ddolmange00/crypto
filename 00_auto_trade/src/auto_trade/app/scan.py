@@ -60,7 +60,11 @@ from auto_trade.observe.capture import (
 from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
-from auto_trade.observe.sources.base import CooldownRequired, CooldownRetryPolicy
+from auto_trade.observe.sources.base import (
+    CooldownRequired,
+    CooldownRetryPolicy,
+    TransportNetworkError,
+)
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
 from auto_trade.scenario.materializer import (
     MaterializationAction,
@@ -81,6 +85,20 @@ from auto_trade.strategy.models import OpinionDisposition
 # in-flight burst without changing the per-tick total.
 _DEFAULT_SCAN_CONCURRENCY = 2
 _TOP_DISQUALIFIERS = 8
+
+# Connection-failure (``TransportNetworkError`` — DNS/connect/timeout, NO HTTP status) retry
+# (network 순단 복원력 Fix③, 2026-07-21). A brief wire blip (fapi connection reset) should be
+# retried WITHIN the tick with a short backoff so it does not null the mark registry for a whole 30s
+# cadence (V2 governor parity). Kept SMALL and STRICTLY budget-bound: retries never sleep past the
+# scan tick deadline (a HARD outage's 10s connect timeouts must not let the retry loop itself blow
+# the 20s scan-tick budget — the kill-side Fix① is the real backstop for a SUSTAINED outage, not this
+# retry). A sustained outage simply exhausts the small attempt/budget and isolates the symbol this
+# tick; the next cadence retries fresh. Separate (tighter) curve from the cooldown policy's 2s/4s/8s
+# because a connection failure often already burned a 10s connect timeout, so the backoff must stay
+# sub-second-to-seconds, not add another exponential ramp.
+_NETWORK_RETRY_BASE_SECONDS = 0.5
+_NETWORK_RETRY_CAP_SECONDS = 2.0
+_NETWORK_RETRY_MAX_ATTEMPTS = 3
 
 logger = logging.getLogger(__name__)
 
@@ -267,7 +285,9 @@ class ScanPipeline:
                 # rather than overrun into the next tick. Symbols already in flight finish.
                 if self._monotonic() >= tick.deadline_monotonic:
                     return symbol, None
-                return symbol, await self._scan_symbol(symbol)
+                return symbol, await self._scan_symbol(
+                    symbol, deadline_monotonic=tick.deadline_monotonic
+                )
 
         results = await asyncio.gather(
             *(scan_one(symbol) for symbol in self._config.symbols)
@@ -333,7 +353,7 @@ class ScanPipeline:
             logger.debug("scan summary logging failed", exc_info=True)
 
     async def _scan_symbol(
-        self, symbol: str
+        self, symbol: str, *, deadline_monotonic: float
     ) -> Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]:
         loop = asyncio.get_running_loop()
         attempt = 1
@@ -351,6 +371,29 @@ class ScanPipeline:
                         Counter(),
                     )
                 await self._sleep(plan.wait_seconds)
+                attempt += 1
+            except TransportNetworkError as exc:
+                # CONNECTION failure (no HTTP status — a wire 순단), NOT a cooldown. Retry with a
+                # short backoff to absorb a sub-second blip (fapi connection reset) so it does not
+                # null this symbol's mark for a whole cadence. STRICTLY budget-bound: isolate the
+                # symbol the moment attempts are exhausted OR the next sleep would cross the scan
+                # tick deadline — a HARD outage (10s connect timeouts) must never let the retry loop
+                # itself overrun the tick budget (the kill-side Fix① is the backstop for a sustained
+                # outage; the next 30s cadence retries this symbol fresh either way).
+                wait = min(
+                    _NETWORK_RETRY_CAP_SECONDS,
+                    _NETWORK_RETRY_BASE_SECONDS * 2.0 ** (attempt - 1),
+                )
+                if (
+                    attempt >= _NETWORK_RETRY_MAX_ATTEMPTS
+                    or self._monotonic() + wait >= deadline_monotonic
+                ):
+                    return (
+                        self._error_outcome(symbol, f"network_exhausted: {exc.reason}"),
+                        (),
+                        Counter(),
+                    )
+                await self._sleep(wait)
                 attempt += 1
             except Exception as exc:  # per-symbol isolation — never abort the tick
                 return (

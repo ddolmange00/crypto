@@ -106,6 +106,63 @@ def test_current_excludes_stale_past_frame() -> None:
     assert registry.current(stale_watermark) == {}
 
 
+def test_current_wide_hold_bound_returns_a_frame_older_than_the_entry_freshness() -> None:
+    # network 순단 복원력 Fix②: the KILL-path read passes an explicit ``max_age_seconds`` (the
+    # open-position mark HOLD bound). A frame OLDER than the default entry-freshness bound but WITHIN
+    # the wide hold bound IS returned, so the reducer can mark an open position through a feed gap.
+    registry = _registry()
+    past = _snapshot("BTCUSDT", 100.0, NOW)
+    registry.publish(past)
+    beyond_entry_bound = NOW + timedelta(seconds=_MAX_FRAME_AGE + 30.0)
+
+    # Default (entry) read omits it — the 90s freshness / lookahead contract is unchanged.
+    assert registry.current(beyond_entry_bound) == {}
+    # The wide hold read (kill path) returns it.
+    wide = registry.current(beyond_entry_bound, max_age_seconds=_MAX_FRAME_AGE + 60.0)
+    assert set(wide) == {"BTCUSDT"}
+    assert wide["BTCUSDT"] is past
+
+
+def test_current_wide_hold_bound_still_omits_a_frame_beyond_it() -> None:
+    # The hold bound is a bound, not an amnesty: a frame older than ``max_age_seconds`` is still
+    # omitted, so a SUSTAINED outage past the hold bound still fails closed (MarkUnavailable -> the
+    # kill tick's escalate path).
+    registry = _registry()
+    registry.publish(_snapshot("BTCUSDT", 100.0, NOW))
+    far_watermark = NOW + timedelta(seconds=500.0)
+
+    assert registry.current(far_watermark, max_age_seconds=300.0) == {}
+
+
+def test_current_wide_hold_bound_never_relaxes_the_future_guard() -> None:
+    # Widening the STALENESS bound must NEVER admit a lookahead frame: a coherent_watermark in the
+    # future of the decision watermark is omitted regardless of how wide the hold bound is.
+    registry = _registry()
+    registry.publish(_snapshot("BTCUSDT", 100.0, NOW + timedelta(seconds=1)))
+
+    assert registry.current(NOW, max_age_seconds=900.0) == {}
+
+
+def test_current_wide_hold_bound_never_tightens_below_entry_freshness() -> None:
+    # A caller asking for tolerance must not accidentally get a STRICTER filter than the default: a
+    # ``max_age_seconds`` smaller than the entry policy is floored at the entry bound.
+    registry = _registry()
+    past = _snapshot("BTCUSDT", 100.0, NOW)
+    registry.publish(past)
+    within_entry_bound = NOW + timedelta(seconds=_MAX_FRAME_AGE - 1.0)
+
+    # Even with a tiny requested bound, a frame within the entry freshness stays visible.
+    wide = registry.current(within_entry_bound, max_age_seconds=1.0)
+    assert set(wide) == {"BTCUSDT"}
+
+
+def test_current_rejects_non_positive_hold_bound() -> None:
+    registry = _registry()
+    registry.publish(_snapshot("BTCUSDT", 100.0, NOW))
+    with pytest.raises(ValueError, match="max_age_seconds must be positive"):
+        registry.current(NOW, max_age_seconds=0.0)
+
+
 def test_current_excludes_future_frame() -> None:
     # A frame whose coherent_watermark is AFTER the decision watermark is a lookahead and is omitted.
     registry = _registry()

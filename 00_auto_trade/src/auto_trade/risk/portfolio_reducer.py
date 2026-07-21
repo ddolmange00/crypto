@@ -56,6 +56,41 @@ from auto_trade.strategy.models import Side
 _MAX_CLOCK_ARTIFACT_SKEW_SECONDS = _EXCHANGE_MAX_LOCAL_BEHIND_OFFSET_SECONDS
 
 
+# Default open-position MARKING stale tolerance (seconds) for the kill-path portfolio read
+# (network순단 복원력 Fix②, 2026-07-21). The registry's ``current`` filter serves the reducer only
+# marks fresher than the 90s mark-freshness policy (the ENTRY lookahead contract — UNCHANGED); this
+# wider bound is a SEPARATE, kill-path-only tolerance on how stale a LAST-GOOD mark the reducer may
+# reuse to keep an OPEN position's equity/drawdown live through a transient feed gap. Rationale: the
+# protective STOP is a resting order (exit lane's candle-triggered close), so the mechanical safety
+# floor does NOT depend on this mark — the mark only feeds portfolio equity/drawdown/heat, which
+# tolerates tens-to-hundreds of seconds of staleness. V2 parity: V2's stale-price BLOCK was 900s and
+# never killed.
+#   SSOT: this module constant is the value the kill tick passes (``app.ticks`` hardcodes it — there is
+#   NO env/typed dial; change it here). Interaction to know (2026-07-21 2-lens review): this HOLD bound
+#   and ``app.ticks._MARK_UNAVAILABLE_ESCALATION_SECONDS`` are ADDITIVE — a mark may be up to this many
+#   seconds stale before the kill read raises ``MarkUnavailable``, THEN the escalation timer runs, so an
+#   open position can be equity/drawdown-blind for up to the SUM (~1800s) before the durable
+#   ``reducer:unavailable`` kill trips. Bounded by the resting SL (mechanical floor) + entries failing
+#   closed independently throughout.
+DEFAULT_MARK_HOLD_MAX_AGE_SECONDS = 900.0
+
+
+class MarkUnavailable(ValueError):
+    """An OPEN position cannot be marked this tick because the feed mark is absent/stale/unhealthy.
+
+    This is the RECOVERABLE observation-gap failure class (a transient data-feed순단), categorically
+    distinct from an INTEGRITY loss (shadow account/store/owner/authority read failure) which stays a
+    plain ``RuntimeError``/``ValueError``. The kill tick catches THIS class to HOLD (block new entries
+    fail-closed, do NOT trip a durable kill, suppress the alert) and only escalates to a durable kill
+    once the gap is SUSTAINED past the long-outage threshold — see ``app/ticks._run_kill_sync``.
+
+    Subclasses ``ValueError`` so every existing ``except Exception`` / ``pytest.raises(ValueError,
+    match="mark snapshot unavailable")`` site keeps its exact prior behaviour and message; the kill
+    tick's NEW ``except MarkUnavailable`` (ordered before ``except Exception``) is the only site that
+    distinguishes the two classes.
+    """
+
+
 def _is_clock_skew_mark(observed: object, captured_at: datetime) -> bool:
     """True iff a non-HEALTHY mark is unusable ONLY because of a bounded client-clock skew.
 
@@ -99,7 +134,9 @@ def _is_clock_skew_mark(observed: object, captured_at: datetime) -> bool:
 
 
 class MarkSnapshotReader(Protocol):
-    def current(self, watermark: datetime) -> Mapping[str, SymbolSnapshot]: ...
+    def current(
+        self, watermark: datetime, *, max_age_seconds: float | None = None
+    ) -> Mapping[str, SymbolSnapshot]: ...
 
 
 class ReservationSnapshotReader(Protocol):
@@ -164,12 +201,20 @@ class SqlitePortfolioSnapshotStore:
         self._lock = threading.Lock()
 
     def current(self, watermark: datetime) -> PortfolioRiskSnapshot:
+        # ENTRY-PATH read: DEFAULT mark tolerance (the 90s entry freshness / lookahead contract). The
+        # wider ``mark_hold_max_age_seconds`` is passed ONLY by the kill tick's ``current_reduction``
+        # call (open-position marking through a feed gap) — a new entry must still see a mark fresh
+        # to the entry policy, so this deliberately does NOT widen it.
         return self.current_reduction(watermark).snapshot
 
-    def current_reduction(self, watermark: datetime) -> PortfolioReduction:
+    def current_reduction(
+        self, watermark: datetime, *, mark_hold_max_age_seconds: float | None = None
+    ) -> PortfolioReduction:
         self._aware(watermark, "watermark")
         with self._lock:
-            mark_snapshots = self._read_marks(watermark)
+            mark_snapshots = self._read_marks(
+                watermark, mark_hold_max_age_seconds=mark_hold_max_age_seconds
+            )
             reservations = tuple(self._reservation_reader.current(watermark))
             if any(not isinstance(item, RiskReservation) for item in reservations):
                 raise TypeError("reservation reader must return RiskReservation values")
@@ -374,8 +419,21 @@ class SqlitePortfolioSnapshotStore:
         finally:
             connection.close()
 
-    def _read_marks(self, watermark: datetime) -> Mapping[str, SymbolSnapshot]:
-        raw = self._mark_reader.current(watermark)
+    def _read_marks(
+        self, watermark: datetime, *, mark_hold_max_age_seconds: float | None = None
+    ) -> Mapping[str, SymbolSnapshot]:
+        # ``mark_hold_max_age_seconds`` widens the frame-age filter for the KILL-tick open-position
+        # marking read ONLY (Fix②); ``None`` keeps the reader's default (entry-freshness) bound. The
+        # future-guard below is applied to whatever the reader returns regardless (lookahead is never
+        # relaxed — only the LOWER staleness bound is widened, never the upper future bound). The
+        # kwarg is passed ONLY when set so the DEFAULT (entry) read keeps the plain ``current(wm)``
+        # call shape (a reader that does not model a hold bound is unaffected).
+        if mark_hold_max_age_seconds is None:
+            raw = self._mark_reader.current(watermark)
+        else:
+            raw = self._mark_reader.current(
+                watermark, max_age_seconds=mark_hold_max_age_seconds
+            )
         normalized: dict[str, SymbolSnapshot] = {}
         for key, snapshot in raw.items():
             symbol = str(key).strip().upper()
@@ -546,7 +604,7 @@ class SqlitePortfolioSnapshotStore:
         # (frame freshness is the mark reader's ``current`` SSOT — see ``_read_marks``). A missing or
         # future frame fails closed (the open position cannot be marked this tick).
         if snapshot is None or snapshot.coherent_watermark > watermark:
-            raise ValueError(f"mark snapshot unavailable for {symbol}")
+            raise MarkUnavailable(f"mark snapshot unavailable for {symbol}")
         observed = snapshot.fields.get("mark")
         healthy = snapshot.data_health.state is DataHealthState.HEALTHY
         # TWO FAILURE MODES, distinguished (2026-07-21 kill-flap root fix). A non-HEALTHY mark is
@@ -563,7 +621,7 @@ class SqlitePortfolioSnapshotStore:
             # Name WHY (future_skew / stale age / absent). This raise is what trips
             # ``reducer:unavailable`` and blocks every entry, so it must carry its own
             # diagnosis rather than sending the reader to another log to find it.
-            raise ValueError(
+            raise MarkUnavailable(
                 f"mark data health is not healthy for {symbol}: "
                 + describe_data_health(
                     snapshot.data_health,
@@ -572,11 +630,11 @@ class SqlitePortfolioSnapshotStore:
                 )
             )
         if observed is None:
-            raise ValueError(f"mark is not valid for {symbol}")
+            raise MarkUnavailable(f"mark is not valid for {symbol}")
         # A HEALTHY snapshot still requires a VALID mark grade; the clock-artifact branch above already
         # proved value integrity (finite/positive/sole-future-skew) for the INVALID-but-usable case.
         if healthy and observed.meta.quality is not FieldQuality.VALID:
-            raise ValueError(f"mark is not valid for {symbol}")
+            raise MarkUnavailable(f"mark is not valid for {symbol}")
         value = observed.value
         if (
             isinstance(value, bool)
@@ -584,7 +642,7 @@ class SqlitePortfolioSnapshotStore:
             or not math.isfinite(value)
             or value <= 0
         ):
-            raise ValueError(f"mark must be finite and positive for {symbol}")
+            raise MarkUnavailable(f"mark must be finite and positive for {symbol}")
         return float(value)
 
     @staticmethod
@@ -634,4 +692,4 @@ class SqlitePortfolioSnapshotStore:
         return normalized
 
 
-__all__ = ["PortfolioReduction", "SqlitePortfolioSnapshotStore"]
+__all__ = ["MarkUnavailable", "PortfolioReduction", "SqlitePortfolioSnapshotStore"]

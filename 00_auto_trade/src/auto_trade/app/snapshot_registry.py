@@ -69,20 +69,38 @@ class CoherentSnapshotRegistry:
         with self._lock:
             return MappingProxyType(dict(self._latest))
 
-    def current(self, watermark: datetime) -> Mapping[str, SymbolSnapshot]:
+    def current(
+        self, watermark: datetime, *, max_age_seconds: float | None = None
+    ) -> Mapping[str, SymbolSnapshot]:
         """Return the latest snapshots that are coherent AND fresh at ``watermark``.
 
         The reducer's ``MarkSnapshotReader`` contract (coherent): a mark is returned iff its
         ``coherent_watermark`` is (a) at-or-before ``watermark`` (never from the future of the
-        decision clock — a lookahead guard) AND (b) no older than the mark-freshness policy allows
-        (``watermark − coherent_watermark`` ≤ ``max_transport_age_seconds`` — the same transport-age
-        bound the watch tick grades the mark under). Any symbol failing either test is simply absent,
-        so a held open position with no fresh coherent mark fails closed at the reducer
-        (``mark snapshot unavailable``) rather than being marked against a stale or future frame.
+        decision clock — a lookahead guard, ALWAYS enforced) AND (b) no older than the frame-age
+        bound. The bound is the mark-freshness policy's ``max_transport_age_seconds`` by DEFAULT
+        (``max_age_seconds is None`` — the ENTRY lookahead contract, unchanged: the entry reducer
+        read keeps the 90s bound), or a WIDER ``max_age_seconds`` when the caller passes one. The
+        wider bound is the network 순단 복원력 Fix②: the KILL tick marks an OPEN position's
+        equity/drawdown against a LAST-GOOD mark for tens-to-hundreds of seconds through a transient
+        feed gap (the protective STOP is a resting candle-triggered order, so the mechanical safety
+        floor does NOT depend on this mark — it feeds portfolio equity/drawdown/heat, which tolerates
+        staleness). The future-guard (a) is NEVER relaxed — no lookahead either way. Any symbol
+        failing either test is simply absent, so a held open position with no acceptable coherent
+        mark still fails closed at the reducer (``MarkUnavailable``) rather than being marked against
+        a future frame.
         """
         if watermark.tzinfo is None or watermark.utcoffset() is None:
             raise ValueError("watermark must be timezone-aware")
-        max_frame_age = self._mark_freshness_policy.max_transport_age_seconds
+        if max_age_seconds is None:
+            max_frame_age = self._mark_freshness_policy.max_transport_age_seconds
+        else:
+            if max_age_seconds <= 0:
+                raise ValueError("max_age_seconds must be positive")
+            # The wider hold bound never TIGHTENS below the entry freshness policy (a caller asking
+            # for tolerance must not accidentally get a stricter filter than the default).
+            max_frame_age = max(
+                max_age_seconds, self._mark_freshness_policy.max_transport_age_seconds
+            )
         with self._lock:
             return MappingProxyType(
                 {

@@ -112,6 +112,37 @@ def _http_error(code: int, *, retry_after=None) -> HTTPError:
 # ── no-op when unconfigured ────────────────────────────────────────────────
 
 
+def test_feed_gap_alerts_on_edges_only_never_per_tick() -> None:
+    """대표님 visibility into a feed 순단 WITHOUT the old per-tick kill spam: one down, one back."""
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+
+    # Feed goes down and stays down for many ticks -> exactly ONE "down" message.
+    notifier.notify_feed_gap(active=True, detail="every scanned symbol failed")
+    notifier.notify_feed_gap(active=True)
+    notifier.notify_feed_gap(active=True)
+    assert len(transport.texts) == 1
+    assert "데이터 피드 순단" in transport.texts[0]
+
+    # Feed recovers and stays up -> exactly ONE more "back" message.
+    notifier.notify_feed_gap(active=False)
+    notifier.notify_feed_gap(active=False)
+    assert len(transport.texts) == 2
+    assert "데이터 피드 복구" in transport.texts[1]
+
+    # A new down edge alerts again (a later gap is a new event).
+    notifier.notify_feed_gap(active=True)
+    assert len(transport.texts) == 3
+
+
+def test_unconfigured_feed_gap_is_silent() -> None:
+    transport = RecordingTransport()
+    notifier = _notifier(transport, token="", chat_id="")
+    notifier.notify_feed_gap(active=True)
+    notifier.notify_feed_gap(active=False)
+    assert transport.requests == []
+
+
 def test_unconfigured_notifier_is_silent_noop() -> None:
     transport = RecordingTransport()
     notifier = _notifier(transport, token=None, chat_id=None)
