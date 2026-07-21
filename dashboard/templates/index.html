@@ -684,6 +684,28 @@
 
     <!-- ============== 성과 (리뷰 — 실현 손익·청산·성장) ============== -->
     <div id="cryptoPerf" class="tab">
+      <!-- ============== 일일 종합 복기 (daily review) ==============
+           대표님 요구: "매매 복기를 매일 종합 — 그날 뭐 걸렀는데 놓친 종목·타이밍까지 복기해
+           다음날 보완." 소스 = /api/crypto/daily_review. 봇이 남긴 값의 인용+산술이며 재판정·훈수 0
+           (feedback_dashboard_mirror_of_bot). 성적/진입은 KST 일 슬라이스(exit_reviews·fills), 놓친
+           사유는 로그(무타임스탬프) → 현재 실행 구간 정직 표기. 파라미터 자동조정 아님(표시 전용). -->
+      <section>
+        <h2>일일 종합 복기 <span class="hint muted" id="drMeta">그날 성적 · 놓친 것 · 반복 패턴 (봇 데이터 집계)</span></h2>
+        <div class="body">
+          <div id="drOffline"></div>
+          <div class="subhead">오늘 성적 <span class="hint muted" id="drGradedMeta"></span></div>
+          <div class="kpistrip" id="drGradedKpis" style="margin-top:6px"></div>
+          <div id="drBySymbol" style="margin-top:8px"></div>
+          <div class="subhead" style="margin-top:12px">놓친 것 <span class="hint muted" id="drMissedMeta"></span></div>
+          <div id="drMissed"></div>
+          <div class="subhead" style="margin-top:12px">반복 패턴 <span class="hint muted">보완 신호 — 봇 데이터가 말하는 것만</span></div>
+          <div id="drPatterns"></div>
+          <div class="subhead" style="margin-top:12px">아쉬운 청산 상세 <span class="hint muted">오늘</span></div>
+          <div id="drRegretItems"></div>
+          <div class="subhead" style="margin-top:12px">최근 7일 <span class="hint muted">KST 일별 청산 성적</span></div>
+          <div id="drRecent"></div>
+        </div>
+      </section>
       <section>
         <h2>PnL · 손익 요약 <span class="hint muted">paper</span></h2>
         <div class="body">
@@ -1626,6 +1648,7 @@
         btn.classList.add("active");
         $(btn.dataset.tab).classList.add("active");
         if (latestCrypto) { renderPnlChart(latestCrypto); renderMtm(); renderGrowth(); }  // charts need visible canvas to size
+        if (btn.dataset.tab === "cryptoPerf") renderDailyReview();     // 일일 종합 복기(성과 탭 활성 시 즉시)
         if (btn.dataset.tab === "cryptoObserve") renderEntryChart();
         if (btn.dataset.tab === "cryptoAdmin") { loadAdmin(); loadLogs(); }
         syncLogTimer();
@@ -3613,6 +3636,102 @@
       ], true);
     }
 
+    // ── 일일 종합 복기 (성과 탭) — /api/crypto/daily_review 직독, 봇 값 인용+산술만(재판정 0) ──
+    // 성과 탭이 열려 있을 때만 가져온다(닫혀 있으면 폴링 비용 0 — admin/entryChart 와 동일 패턴).
+    async function renderDailyReview() {
+      let d = null;
+      try { d = await getJSON("/api/crypto/daily_review"); } catch (e) { d = null; }
+      const off = $("drOffline");
+      if (!d) { off.innerHTML = '<div class="offline-note">/api/crypto/daily_review 미응답 — 일일 복기 미확인.</div>';
+        ["drGradedKpis","drBySymbol","drMissed","drPatterns","drRegretItems","drRecent"].forEach(id => $(id).innerHTML = ""); return; }
+      off.innerHTML = "";
+      $("drMeta").textContent = `${d.kst_day} (KST) · 그날 성적 · 놓친 것 · 반복 패턴`;
+
+      // ── 오늘 성적(exit_reviews closed_at KST 일) + 진입(fills) ──
+      const g = d.graded || {}, t = g.today || {}, en = d.entries || {};
+      $("drGradedMeta").textContent = g.available ? (g.reason || "learning.sqlite3 exit_reviews 직독")
+        : ("미확인 — " + (g.reason || ""));
+      const nr = t.net_r_sum;
+      const cel = (label, v, klass, sub) => `<div class="cmc"><div class="label">${esc(label)}</div>`
+        + `<div class="v ${klass||""}">${v}</div>${sub?`<div class="sub">${esc(sub)}</div>`:""}</div>`;
+      $("drGradedKpis").innerHTML =
+          cel("청산 복기", fmt(t.count), t.count?"":"muted", "오늘 KST")
+        + cel("잘함", fmt(t.good), t.good?"ok":"muted", "good verdict")
+        + cel("아쉬움", fmt(t.regret), t.regret?"warn":"muted", "regret verdict")
+        + cel("판정 보류", fmt(t.unevaluable), "muted", "markout 부족")
+        + cel("실현 net-R 합", nr==null?"—":num(nr,2), nr==null?"muted":(nr>=0?"ok":"bad"), "봇 net-R 공식")
+        + cel("진입 체결", fmt((en.today||{}).count), (en.today||{}).count?"":"muted",
+              en.available?"오늘 KST":(en.reason||"미확인"));
+
+      const bs = t.by_symbol || {};
+      const bsRows = Object.keys(bs).map(s => ({ sym:s, ...bs[s] }));
+      $("drBySymbol").innerHTML = bsRows.length ? table(bsRows, [
+        { key:"sym", label:"심볼" },
+        { key:"count", label:"청산", num:true },
+        { key:"good", label:"잘함", num:true, render:v=>`<span class="${v?'ok':'muted'}">${fmt(v)}</span>` },
+        { key:"regret", label:"아쉬움", num:true, render:v=>`<span class="${v?'warn':'muted'}">${fmt(v)}</span>` },
+        { key:"net_r_sum", label:"net-R 합", num:true, render:v=>v==null?'<span class="muted">—</span>':`<span class="${v>=0?'ok':'bad'}">${num(v,2)}</span>` },
+      ]) : '<div class="empty muted">오늘 청산 복기 기록 없음</div>';
+
+      // ── 놓친 것: funnel(로그·현재 실행 구간, 무타임스탬프 정직표기) + 오늘 0진입 종목(일 슬라이스) ──
+      const m = d.missed || {};
+      $("drMissedMeta").textContent = m.available
+        ? `${m.scope_note||""} (scan ${fmt(m.scan_lines)}회 · ${m.boot_scope||""})`
+        : ("미확인 — " + (m.reason || ""));
+      const ze = m.zero_entry_symbols || [], uni = m.universe || [];
+      let missedHtml = "";
+      missedHtml += `<div style="margin-bottom:6px">오늘 <b>0진입 종목</b>: `
+        + (ze.length ? ze.map(s=>`<span class="perm bad">${esc(s)}</span>`).join(" ")
+                     : `<span class="muted">없음 — 유니버스 ${fmt(uni.length)}종목 모두 오늘 진입</span>`)
+        + ` <span class="hint muted">(유니버스 − 오늘 진입 심볼 · 일 슬라이스)</span></div>`;
+      const abs = m.abstain_top || [], rej = m.reject_top || [];
+      if (abs.length) {
+        missedHtml += `<div class="subhead" style="color:var(--muted);margin:8px 0 4px">진입 미성사 사유 <span class="hint muted">최근 scan 1회 · 오피니언 abstain 총 ${fmt(m.abstain_total)}</span></div>`;
+        missedHtml += table(abs, [
+          { key:"label", label:"사유" },
+          { key:"reason", label:"코드", render:v=>`<span class="muted mono">${esc(v)}</span>` },
+          { key:"count", label:"건수", num:true },
+        ]);
+      }
+      if (rej.length) {
+        missedHtml += `<div class="subhead" style="color:var(--muted);margin:8px 0 4px">시나리오 reject <span class="hint muted">최근 scan 1회</span></div>`;
+        missedHtml += table(rej, [
+          { key:"label", label:"사유" }, { key:"count", label:"건수", num:true },
+        ]);
+      }
+      $("drMissed").innerHTML = missedHtml || '<div class="empty muted">funnel 데이터 없음</div>';
+
+      // ── 반복 패턴(보완 신호) — regret_kind 반복 + 최다 abstain 사유. 봇 데이터가 말하는 것만 ──
+      const pats = d.repeat_patterns || [];
+      $("drPatterns").innerHTML = pats.length ? pats.map(p =>
+        `<div class="alert ${p.repeat?'warning':'info'}" style="margin-bottom:6px">`
+        + `<span class="sev">${p.repeat?'반복':'관측'}</span>`
+        + `<span>${esc(p.detail)}</span>`
+        + `<div class="hint muted" style="margin-top:3px">소스: ${esc(p.source)}</div></div>`
+      ).join("") : '<div class="empty muted">반복 패턴 신호 없음(오늘 아쉬운 청산·미성사 사유 미검출)</div>';
+
+      // ── 아쉬운 청산 상세(오늘) ──
+      const ri = t.regret_items || [];
+      $("drRegretItems").innerHTML = ri.length ? table(ri, [
+        { key:"symbol", label:"심볼" },
+        { key:"regret_label", label:"아쉬움 종류" },
+        { key:"realized_net_r", label:"실현 net-R", num:true, render:v=>v==null?'—':`<span class="${v>=0?'ok':'bad'}">${num(v,2)}</span>` },
+        { key:"markout_final_r", label:"청산 후 markout-R", num:true, render:v=>v==null?'—':num(v,2) },
+        { key:"closed_at", label:"청산시각", render:v=>esc(fmtTs(v)) },
+      ], true) : '<div class="empty muted">오늘 아쉬운 청산 없음</div>';
+
+      // ── 최근 7일 KST 일별 성적 ──
+      const rd = g.recent_days || [];
+      $("drRecent").innerHTML = rd.length ? table(rd, [
+        { key:"date", label:"날짜(KST)" },
+        { key:"count", label:"청산", num:true },
+        { key:"good", label:"잘함", num:true, render:v=>`<span class="${v?'ok':'muted'}">${fmt(v)}</span>` },
+        { key:"regret", label:"아쉬움", num:true, render:v=>`<span class="${v?'warn':'muted'}">${fmt(v)}</span>` },
+        { key:"unevaluable", label:"보류", num:true, render:v=>`<span class="muted">${fmt(v)}</span>` },
+        { key:"net_r_sum", label:"net-R 합", num:true, render:v=>v==null?'<span class="muted">—</span>':`<span class="${v>=0?'ok':'bad'}">${num(v,2)}</span>` },
+      ]) : '<div class="empty muted">최근 7일 내 청산 복기 기록 없음</div>';
+    }
+
     async function refresh() {
       // crypto snapshot (fetch failure → honest offline pill, page never blanks)
       let crypto = null;
@@ -3651,6 +3770,7 @@
       paintCryptoDetail(crypto.analysis || {});
       paintV3Decisions();                                         // V3 저널 직독(별 endpoint · 독립 fail-soft)
       if ($("cryptoObserve").classList.contains("active")) renderEntryChart();
+      if ($("cryptoPerf").classList.contains("active")) renderDailyReview();   // 일일 종합 복기(성과 탭 열림 시만)
       loadAdmin();                                                // 상태·재발 감사 갱신(재발 배지는 탭과 무관하게 상시)
       $("lastUpdate").textContent = new Date().toLocaleTimeString();
       flashChanges();                                              // 값 변화 셀 점멸(모든 paint 후)

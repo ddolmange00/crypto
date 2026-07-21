@@ -146,6 +146,16 @@ def create_app(crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE) -> FastAPI:
         """
         return JSONResponse(crypto.logs(name, lines, level or None, q or None))
 
+    @app.get("/api/crypto/daily_review")
+    def crypto_daily_review() -> JSONResponse:
+        """일일 종합 복기 — 그날(KST) 성적·놓친 것·반복 패턴을 봇 데이터로 집계(표시 전용·읽기 전용).
+
+        대표님 요구("매매 복기를 매일 종합 — 그날 뭐 걸렀는데 놓친 종목·타이밍까지 복기해 다음날
+        보완"). 전부 봇이 남긴 값의 인용+산술이며(재판정·훈수 0), 파라미터를 바꾸지 않는다(자동조정은
+        학습 루프 소관). 각 축 독립 fail-soft — 한 소스가 없어도 나머지는 살아서 온다.
+        """
+        return JSONResponse(crypto.daily_review())
+
     return app
 
 

@@ -34,7 +34,7 @@ import os
 import re
 import sqlite3
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -4387,6 +4387,318 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
     }
 
 
+# ── 일일 종합 복기 (daily review) — 봇 데이터 집계·산술만, 재판정 0 ─────────────────────────
+# 대표님 요구: "매매 복기를 매일 종합 — 그날 뭐 걸렀는데 놓친 종목·타이밍까지 복기해 다음날 보완."
+# 이 패널은 **표시/집계**다. 파라미터 자동조정(calibration graduation)은 학습 루프 소관이지 여기가 아니다
+# — 여기서 임계를 바꾸지 않는다(§3-N: 종합 복기 = 사람이 읽는 복기 + 학습 입력).
+#
+# 실소스 backward-trace(2026-07-21 실측 — file:line 근거):
+#   · 그날 청산 성적/regret = learning.sqlite3 ``exit_reviews`` (closed_at ISO+tz → KST 일 슬라이스 가능).
+#     스키마 = auto_trade.learn.exit_review.SqliteExitReviewStore._initialize.
+#   · 그날 진입 성사        = runtime.sqlite3 ``shadow_account_fills`` action='entry' (observed_at ISO+tz).
+#   · 놓친 진입 사유(abstain/reject) = ``logs/v3_runtime.log`` scan 라인이 **유일** 소스. 어떤 DB(observations/
+#     runtime/learning)에도 funnel 사유 집계 저장이 없다 — infra/flow_observations.py 는 가격/OI/taker/
+#     funding 시계열이지 funnel 사유가 아니며(실측), scan.py 는 ScanReport 를 **로그로만** 내보내고 어떤
+#     store 에도 persist 하지 않는다(app/scan.py:308 `logger.info("scan[...")` — .record() 없음). 게다가
+#     이 로그는 **줄마다 타임스탬프가 없다**(포맷 `INFO:name:message` — 실측) → 사유는 KST 일로 못 자른다.
+#     따라서 funnel 사유는 '현재 실행 구간(부팅 이후)'으로만 정직하게 집계하고(_audit_log_signals 선례),
+#     '오늘 0진입 종목'은 fills 로 일 슬라이스가 되므로 그것만 일 단위로 낸다(지어낸 일 슬라이스 0).
+
+_KST = timezone(timedelta(hours=9))
+_DAILY_REVIEW_RECENT_DAYS = 7
+_DAILY_REVIEW_ROW_CAP = 4000  # exit_reviews 는 소규모지만 상한으로 응답시간 방어
+_DAILY_FUNNEL_TOP = 8
+# scan 라인의 `| abstain=[('reason', N), ...]` 리스트(오피니언 단위 abstain 사유) — opinions(...abstain=NN)
+# 의 스칼라와 구분하려 대괄호 형태만 잡는다. materialization=[('reject:..'|'materialized:..', N)] 동일.
+_ABSTAIN_LIST_RE = re.compile(r"\babstain=\[(.*?)\]")
+_MATERIALIZATION_LIST_RE = re.compile(r"\bmaterialization=\[(.*?)\]")
+_FUNNEL_TUPLE_RE = re.compile(r"\('([^']+)',\s*(\d+)\)")
+
+# 진입 funnel 사유 표시 라벨(원문 코드는 항상 보존 — 아는 코드에만 친절한 설명을 덧댄다, 재판정 아님).
+_FUNNEL_REASON_LABEL = {
+    "missing_required_evidence": "필수 근거 부족(관측 미충족)",
+    "no_usable_detection": "유효 감지 없음(패턴 미형성)",
+    "regime_not_allowed": "레짐이 해당 전략 불허",
+    "unsupported_side": "해당 방향 미지원",
+}
+_VERDICT_KO = {"good": "잘함", "regret": "아쉬움", "unevaluable": "판정 보류"}
+
+
+def _kst_day_of(iso_ts: Any) -> str | None:
+    """ISO(tz-aware) 타임스탬프 → KST 달력일 'YYYY-MM-DD' (파싱 실패 시 None). naive 는 UTC 가정."""
+    dt = _parse_ts(iso_ts)
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_KST).date().isoformat()
+
+
+def _finite_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _daily_review_graded(
+    learning_db_path: Path, now_utc: datetime, recent_days: int = _DAILY_REVIEW_RECENT_DAYS,
+) -> dict[str, Any]:
+    """그날(KST) 청산 성적 — learning.sqlite3 ``exit_reviews`` 를 closed_at KST 일로 버킷(ro·fail-soft).
+
+    봇이 durable 하게 남긴 verdict/regret_kind/realized_net_r/markout_final_r 를 **그대로 집계**한다
+    (재판정 0). closed_at 이 실제 '그날 트레이딩'의 시각이므로 그것으로 일을 가른다(reviewed_at 은 봇이
+    나중에 판정한 시각이라 일 슬라이스 기준이 아니다). 파일/테이블 부재는 정직 표기(raise 안 함).
+    """
+    empty = {"available": False, "reason": None, "today": None, "recent_days": []}
+    if not Path(learning_db_path).exists():
+        empty["reason"] = "learning.sqlite3 미생성 — exit-regret verdict 대기(runtime 기동 후 누적)."
+        return empty
+    uri = f"{Path(learning_db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        empty["reason"] = f"learning.sqlite3 열기 실패(fail-soft): {exc}"
+        return empty
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT position_id, symbol, closed_at, verdict, regret_kind, realized_net_r, "
+            f"markout_final_r, payload_json FROM {_V3_EXIT_REVIEWS_TABLE} "
+            f"ORDER BY closed_at DESC LIMIT {_DAILY_REVIEW_ROW_CAP}"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        empty["reason"] = f"exit_reviews 읽기 실패(fail-soft): {exc}"
+        return empty
+    finally:
+        conn.close()
+
+    today = now_utc.astimezone(_KST).date().isoformat()
+    keep_from = (now_utc - timedelta(days=recent_days)).astimezone(_KST).date().isoformat()
+
+    def _blank_day() -> dict[str, Any]:
+        return {"count": 0, "good": 0, "regret": 0, "unevaluable": 0,
+                "regret_kinds": {}, "net_r_sum": 0.0, "net_r_n": 0}
+
+    per_day: dict[str, dict[str, Any]] = {}
+    by_symbol_today: dict[str, dict[str, Any]] = {}
+    regret_items_today: list[dict[str, Any]] = []
+    for r in rows:
+        day = _kst_day_of(r["closed_at"])
+        if day is None or day < keep_from:
+            continue
+        bucket = per_day.setdefault(day, _blank_day())
+        bucket["count"] += 1
+        verdict = str(r["verdict"] or "unevaluable")
+        bucket[verdict if verdict in ("good", "regret", "unevaluable") else "unevaluable"] += 1
+        rk = str(r["regret_kind"] or "unevaluable")
+        nr = _finite_or_none(r["realized_net_r"])
+        if nr is not None:
+            bucket["net_r_sum"] += nr
+            bucket["net_r_n"] += 1
+        if verdict == "regret":
+            bucket["regret_kinds"][rk] = bucket["regret_kinds"].get(rk, 0) + 1
+        if day == today:
+            sym = str(r["symbol"] or _symbol_from_pos(r["position_id"]) or "—").upper()
+            sb = by_symbol_today.setdefault(
+                sym, {"count": 0, "good": 0, "regret": 0, "unevaluable": 0, "net_r_sum": 0.0, "net_r_n": 0})
+            sb["count"] += 1
+            sb[verdict if verdict in ("good", "regret", "unevaluable") else "unevaluable"] += 1
+            if nr is not None:
+                sb["net_r_sum"] += nr
+                sb["net_r_n"] += 1
+            if verdict == "regret":
+                try:
+                    payload = json.loads(r["payload_json"])
+                except (json.JSONDecodeError, TypeError):
+                    payload = {}
+                regret_items_today.append({
+                    "symbol": sym,
+                    "regret_kind": rk,
+                    "regret_label": _REGRET_KIND_LABEL.get(rk, rk),
+                    "realized_net_r": nr,
+                    "markout_final_r": _finite_or_none(r["markout_final_r"]),
+                    "reason": payload.get("reason") if isinstance(payload, dict) else None,
+                    "closed_at": r["closed_at"],
+                })
+
+    def _round_day(d: dict[str, Any]) -> dict[str, Any]:
+        out = dict(d)
+        out["net_r_sum"] = round(d["net_r_sum"], 4) if d["net_r_n"] else None
+        return out
+
+    recent = [{"date": day, **_round_day(per_day[day])} for day in sorted(per_day, reverse=True)]
+    today_detail = _round_day(per_day.get(today, _blank_day()))
+    today_detail["by_symbol"] = {
+        s: {**{k: v for k, v in b.items() if k != "net_r_n"},
+            "net_r_sum": round(b["net_r_sum"], 4) if b["net_r_n"] else None}
+        for s, b in sorted(by_symbol_today.items())
+    }
+    today_detail["regret_items"] = regret_items_today
+    return {
+        "available": True,
+        "reason": None if per_day else f"최근 {recent_days}일 KST 내 청산 복기 기록 없음(체결 대기).",
+        "kst_day": today,
+        "today": today_detail,
+        "recent_days": recent,
+    }
+
+
+def _daily_review_entries(
+    runtime_db_path: Path, now_utc: datetime, recent_days: int = _DAILY_REVIEW_RECENT_DAYS,
+) -> dict[str, Any]:
+    """그날(KST) 진입 성사 — runtime.sqlite3 ``shadow_account_fills`` action='entry' 를 일로 버킷(ro·fail-soft)."""
+    empty: dict[str, Any] = {"available": False, "reason": None,
+                             "today": {"count": 0, "symbols": {}}, "recent_days": []}
+    if not Path(runtime_db_path).exists():
+        empty["reason"] = "runtime.sqlite3 미생성 — 진입 체결 대기."
+        return empty
+    uri = f"{Path(runtime_db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        empty["reason"] = f"runtime.sqlite3 열기 실패(fail-soft): {exc}"
+        return empty
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT position_id, observed_at FROM shadow_account_fills WHERE action = 'entry' "
+            f"ORDER BY observed_at DESC LIMIT {_DAILY_REVIEW_ROW_CAP}"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        empty["reason"] = f"shadow_account_fills 읽기 실패(fail-soft): {exc}"
+        return empty
+    finally:
+        conn.close()
+
+    today = now_utc.astimezone(_KST).date().isoformat()
+    keep_from = (now_utc - timedelta(days=recent_days)).astimezone(_KST).date().isoformat()
+    per_day: dict[str, int] = {}
+    symbols_today: dict[str, int] = {}
+    for r in rows:
+        day = _kst_day_of(r["observed_at"])
+        if day is None or day < keep_from:
+            continue
+        per_day[day] = per_day.get(day, 0) + 1
+        if day == today:
+            sym = str(_symbol_from_pos(r["position_id"]) or "—").upper()
+            symbols_today[sym] = symbols_today.get(sym, 0) + 1
+    recent = [{"date": d, "count": per_day[d]} for d in sorted(per_day, reverse=True)]
+    return {
+        "available": True,
+        "reason": None if per_day else f"최근 {recent_days}일 KST 내 진입 체결 없음.",
+        "kst_day": today,
+        "today": {"count": per_day.get(today, 0), "symbols": dict(sorted(symbols_today.items()))},
+        "recent_days": recent,
+    }
+
+
+def _daily_funnel_from_log(log_path: Path) -> dict[str, Any]:
+    """놓친-진입 사유 — v3_runtime.log scan 라인의 abstain/reject 분포 + 스캔 유니버스(현재 실행 구간).
+
+    **한계를 먼저 밝힌다:** 로그는 줄마다 타임스탬프가 없어(포맷 INFO:name:message — 실측) '오늘'로
+    자를 수 없다. 따라서 사유 분포는 **현재 프로세스 부팅 이후 구간**의, 그중 **가장 최근 scan 1회**
+    스냅샷을 그대로 인용한다(scan 마다 상시 abstain 분포가 거의 같아 합산은 latest×N 로 부풀 뿐 —
+    최근 1회가 정직한 '현재 서 있는 funnel'). 이 기준을 화면에도 그대로 적는다(시각을 지어내지 않는다).
+    universe = 그 scan 의 health=[...] 심볼(봇이 실제 스캔한 유니버스).
+    """
+    out: dict[str, Any] = {
+        "available": False, "reason": None,
+        "scope_note": "로그 무타임스탬프 → '오늘'로 못 자름. 아래는 현재 실행 구간 최근 scan 1회 스냅샷.",
+        "boot_scope": None, "scan_lines": 0, "universe": [],
+        "abstain_top": [], "reject_top": [], "abstain_total": None, "source": "logs/" + log_path.name,
+    }
+    if not Path(log_path).exists():
+        out["reason"] = f"로그 파일 없음: {log_path.name}"
+        return out
+    try:
+        size = log_path.stat().st_size
+        with log_path.open("rb") as fh:
+            fh.seek(max(0, size - _LOG_TAIL_MAX_BYTES))
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError as exc:
+        out["reason"] = f"로그 읽기 실패: {exc}"
+        return out
+
+    lines = text.splitlines()
+    boots = [i for i, ln in enumerate(lines) if _BOOT_MARKER in ln]
+    seg = lines[boots[-1]:] if boots else lines
+    out["boot_scope"] = (
+        "부팅 마커 기준 현재 실행 구간" if boots else
+        "⚠️ 읽은 창에 부팅 마커 없음 — 창 전체 검사(더 오래된 실행분이 섞였을 수 있음)"
+    )
+    scan_lines = [ln for ln in seg if _ABSTAIN_LIST_RE.search(ln)]
+    out["scan_lines"] = len(scan_lines)
+    if not scan_lines:
+        out["reason"] = "현재 실행 구간에 abstain 분포를 담은 scan 라인 없음."
+        return out
+
+    latest = scan_lines[-1]
+    am = _ABSTAIN_LIST_RE.search(latest)
+    abstain = [(m.group(1), int(m.group(2))) for m in _FUNNEL_TUPLE_RE.finditer(am.group(1))] if am else []
+    mm = _MATERIALIZATION_LIST_RE.search(latest)
+    rejects = []
+    if mm:
+        for m in _FUNNEL_TUPLE_RE.finditer(mm.group(1)):
+            code, n = m.group(1), int(m.group(2))
+            if code.startswith("reject:"):
+                rejects.append((code[len("reject:"):], n))
+    hm = _SCAN_HEALTH_RE.search(latest)
+    universe = []
+    if hm:
+        for tok in hm.group(1).split():
+            sym = tok.split("=", 1)[0].strip().upper()
+            if sym:
+                universe.append(sym)
+
+    def _card(code: str, n: int) -> dict[str, Any]:
+        return {"reason": code, "label": _FUNNEL_REASON_LABEL.get(code, code), "count": n}
+
+    abstain_sorted = sorted(abstain, key=lambda kv: -kv[1])[:_DAILY_FUNNEL_TOP]
+    out.update({
+        "available": True,
+        "reason": None,
+        "universe": universe,
+        "abstain_total": sum(n for _, n in abstain) if abstain else 0,
+        "abstain_top": [_card(c, n) for c, n in abstain_sorted],
+        "reject_top": [_card(c, n) for c, n in sorted(rejects, key=lambda kv: -kv[1])[:_DAILY_FUNNEL_TOP]],
+    })
+    return out
+
+
+def _daily_repeat_patterns(
+    graded_today: dict[str, Any] | None, funnel: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """반복 패턴 — 봇 데이터가 말하는 것만(regret_kind 반복 + 최다 abstain 사유). 임의 훈수 0.
+
+    count>=2 = '반복'(보완 신호), count==1 = '관측'. 각 항목은 source 를 들고 다닌다(거울 도리).
+    """
+    out: list[dict[str, Any]] = []
+    kinds = (graded_today or {}).get("regret_kinds") or {}
+    for rk, n in sorted(kinds.items(), key=lambda kv: -kv[1]):
+        out.append({
+            "kind": "regret_habit",
+            "code": rk,
+            "label": _REGRET_KIND_LABEL.get(rk, rk),
+            "count": n,
+            "repeat": n >= 2,
+            "detail": f"오늘 아쉬운 청산 '{_REGRET_KIND_LABEL.get(rk, rk)}' {n}건"
+                      + ("  — 반복(보완 신호)" if n >= 2 else "  — 관측"),
+            "source": "learning.sqlite3 exit_reviews (closed_at=오늘 KST)",
+        })
+    if funnel.get("available") and funnel.get("abstain_top"):
+        top = funnel["abstain_top"][0]
+        out.append({
+            "kind": "abstain_reason",
+            "code": top["reason"],
+            "label": top["label"],
+            "count": top["count"],
+            "repeat": True,
+            "detail": f"진입 미성사 최다 사유 = '{top['label']}' (최근 scan {top['count']}건)",
+            "source": "logs/v3_runtime.log (현재 실행 구간 최근 scan 1회)",
+        })
+    return out
+
+
 class CryptoReader:
     """Reads the crypto export JSON; offline fallback on any failure."""
 
@@ -4647,3 +4959,43 @@ class CryptoReader:
         out: dict[str, Any] = {"available": True, "reason": reason, "db_path": str(path)}
         out.update(data)
         return out
+
+    def daily_review(self) -> dict[str, Any]:
+        """일일 종합 복기 — 그날(KST) 성적·놓친 것·반복 패턴을 봇 데이터로 집계(표시 전용).
+
+        대표님 요구("매매 복기를 매일 종합 — 그날 뭐 걸렀는데 놓친 종목·타이밍까지 복기해 다음날 보완").
+        전부 봇이 남긴 값의 **인용 + 산술**이다(재판정·훈수 0 — feedback_dashboard_mirror_of_bot). 이 패널은
+        파라미터를 바꾸지 않는다(자동조정은 학습 루프 소관 — §3-N). 각 축은 독립 fail-soft 이다:
+
+          * graded(성적)  = learning.sqlite3 exit_reviews closed_at 을 KST 일로 버킷(진짜 일 슬라이스).
+          * entries(진입) = runtime.sqlite3 shadow_account_fills action='entry' 를 KST 일로 버킷.
+          * missed(놓친것)= v3_runtime.log scan 라인 funnel(로그 무타임스탬프 → '현재 실행 구간' 정직
+                            표기) + 오늘 0진입 종목(universe − 오늘 진입 심볼, 이건 일 슬라이스 가능).
+        """
+        now = datetime.now(timezone.utc)
+        learning_db = _v3_learning_db_path()
+        runtime_db = _v3_runtime_db_path()
+        log_path = _log_path("runtime")
+
+        graded = _daily_review_graded(learning_db, now)
+        entries = _daily_review_entries(runtime_db, now)
+        funnel = _daily_funnel_from_log(log_path)
+
+        # 오늘 0진입 종목 = 스캔 유니버스 − 오늘 진입 심볼(일 슬라이스 가능한 유일한 '놓친 종목' 축).
+        universe = list(funnel.get("universe") or [])
+        entered_today = set((entries.get("today") or {}).get("symbols", {}).keys())
+        zero_entry = [s for s in universe if s not in entered_today]
+        missed = dict(funnel)
+        missed["zero_entry_symbols"] = zero_entry
+        missed["entered_symbols_today"] = sorted(entered_today)
+
+        patterns = _daily_repeat_patterns(graded.get("today"), funnel)
+        return {
+            "as_of": now.isoformat(),
+            "kst_day": now.astimezone(_KST).date().isoformat(),
+            "graded": graded,
+            "entries": entries,
+            "missed": missed,
+            "repeat_patterns": patterns,
+            "note": "표시/집계 전용 — 봇 값 인용+산술(재판정 0). 파라미터 자동조정은 학습 루프 소관.",
+        }

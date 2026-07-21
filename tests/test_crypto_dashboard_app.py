@@ -2323,3 +2323,222 @@ def test_exit_verdict_reader_read_only_no_write(tmp_path, monkeypatch):
     CryptoReader(tmp_path / "x.json").v3_account()
     assert jrnl.read_bytes() == before
     assert not (tmp_path / "learning.sqlite3-wal").exists()
+
+
+# ─── 일일 종합 복기(daily review) — 그날 성적·놓친 것·반복 패턴, 봇 데이터 집계·산술만 ──────────
+# 대표님 요구: "매매 복기를 매일 종합 — 그날 뭐 걸렀는데 놓친 종목·타이밍까지 복기해 다음날 보완."
+# 실소스(2026-07-21 실측): 성적=exit_reviews closed_at KST 일 슬라이스, 진입=shadow_account_fills,
+# 놓친 사유=v3_runtime.log(무타임스탬프 → 현재 실행 구간). 아래는 각 축의 집계·경계·fail-soft 검증.
+from datetime import datetime, timezone  # noqa: E402
+from dashboard.crypto_reader import (  # noqa: E402
+    _daily_review_graded, _daily_review_entries, _daily_funnel_from_log,
+    _daily_repeat_patterns,
+)
+
+_NOW_UTC = datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc)  # = KST 2026-07-21 14:00 → today
+
+
+def test_daily_review_graded_kst_day_slice_and_aggregate(tmp_path):
+    """exit_reviews 를 closed_at KST 일로 버킷 — 오늘 verdict/regret_kind/net-R/by_symbol/regret_items."""
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        # 오늘(KST 07-21): good 1, regret 2(missed_runner·premature_stop)
+        {"position_id": "s1:leg1:BTCUSDT:long", "symbol": "BTCUSDT",
+         "closed_at": "2026-07-20T15:00:00+00:00",  # = KST 07-21 00:00 (경계: 오늘)
+         "verdict": "good", "regret_kind": "captured", "realized_net_r": 0.5, "markout_final_r": 0.1},
+        {"position_id": "s2:leg1:BTCUSDT:long", "symbol": "BTCUSDT",
+         "closed_at": "2026-07-21T02:00:00+00:00",
+         "verdict": "regret", "regret_kind": "missed_runner", "realized_net_r": 0.3, "markout_final_r": 1.8},
+        {"position_id": "s3:leg1:ETHUSDT:short", "symbol": "ETHUSDT",
+         "closed_at": "2026-07-21T02:30:00+00:00",
+         "verdict": "regret", "regret_kind": "premature_stop", "realized_net_r": -1.0, "markout_final_r": 0.9},
+        # 어제(KST 07-20): 경계 반대편 — 오늘 버킷에 새면 안 됨
+        {"position_id": "s4:leg1:BTCUSDT:long", "symbol": "BTCUSDT",
+         "closed_at": "2026-07-20T14:59:00+00:00",  # = KST 07-20 23:59 (어제)
+         "verdict": "good", "regret_kind": "correct_invalidation", "realized_net_r": -0.5, "markout_final_r": -0.9},
+    ])
+    g = _daily_review_graded(jrnl, _NOW_UTC)
+    assert g["available"] is True and g["kst_day"] == "2026-07-21"
+    t = g["today"]
+    assert t["count"] == 3 and t["good"] == 1 and t["regret"] == 2 and t["unevaluable"] == 0
+    assert t["regret_kinds"] == {"missed_runner": 1, "premature_stop": 1}
+    assert t["net_r_sum"] == pytest.approx(-0.2)          # 0.5 + 0.3 - 1.0
+    assert t["by_symbol"]["BTCUSDT"]["count"] == 2 and t["by_symbol"]["BTCUSDT"]["good"] == 1
+    assert t["by_symbol"]["ETHUSDT"]["regret"] == 1
+    assert t["by_symbol"]["ETHUSDT"]["net_r_sum"] == pytest.approx(-1.0)
+    kinds = {ri["regret_kind"] for ri in t["regret_items"]}
+    assert kinds == {"missed_runner", "premature_stop"} and len(t["regret_items"]) == 2
+    # 아쉬운 청산 상세는 봇 markout 을 그대로 인용
+    mr = [ri for ri in t["regret_items"] if ri["regret_kind"] == "missed_runner"][0]
+    assert mr["markout_final_r"] == pytest.approx(1.8) and mr["symbol"] == "BTCUSDT"
+    # recent_days: 오늘 + 어제 두 날 모두 (어제는 count 1)
+    days = {d["date"]: d for d in g["recent_days"]}
+    assert days["2026-07-21"]["count"] == 3 and days["2026-07-20"]["count"] == 1
+
+
+def test_daily_review_graded_missing_db_fail_soft(tmp_path):
+    """learning.sqlite3 부재 → available False + 사유(절대 raise 안 함)."""
+    g = _daily_review_graded(tmp_path / "nope.sqlite3", _NOW_UTC)
+    assert g["available"] is False and "미생성" in g["reason"]
+    assert g["today"] is None and g["recent_days"] == []
+
+
+def test_daily_review_graded_empty_day(tmp_path):
+    """테이블은 있으나 최근 창에 청산 0 → available True + '기록 없음' 사유(빈날 정직)."""
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [])  # 테이블만 생성
+    g = _daily_review_graded(jrnl, _NOW_UTC)
+    assert g["available"] is True and "기록 없음" in g["reason"]
+    assert g["today"]["count"] == 0
+
+
+def test_daily_review_entries_kst_slice(tmp_path):
+    """shadow_account_fills action='entry' 를 KST 일로 버킷 — 오늘 진입 수·심볼."""
+    db = tmp_path / "runtime.sqlite3"
+    _make_v3_runtime(db, fills=[
+        {"position_id": "s1:leg1:BTCUSDT:long", "action": "entry", "side": "long", "quantity": 1.0,
+         "price": 100.0, "observed_at": "2026-07-21T02:00:00+00:00", "initial_risk_cash": 200.0},
+        {"position_id": "s2:leg1:ETHUSDT:short", "action": "entry", "side": "short", "quantity": 2.0,
+         "price": 50.0, "observed_at": "2026-07-21T03:00:00+00:00", "initial_risk_cash": 100.0},
+        # reduce 는 진입 아님 → 제외
+        {"position_id": "s1:leg1:BTCUSDT:long", "action": "reduce", "side": "long", "quantity": 1.0,
+         "price": 110.0, "observed_at": "2026-07-21T04:00:00+00:00", "initial_risk_cash": 200.0},
+        # 어제 진입(경계 반대) → 오늘 아님
+        {"position_id": "s3:leg1:SOLUSDT:long", "action": "entry", "side": "long", "quantity": 1.0,
+         "price": 10.0, "observed_at": "2026-07-20T14:00:00+00:00", "initial_risk_cash": 50.0},
+    ])
+    en = _daily_review_entries(db, _NOW_UTC)
+    assert en["available"] is True
+    assert en["today"]["count"] == 2
+    assert en["today"]["symbols"] == {"BTCUSDT": 1, "ETHUSDT": 1}
+    days = {d["date"]: d["count"] for d in en["recent_days"]}
+    assert days["2026-07-21"] == 2 and days["2026-07-20"] == 1
+
+
+def test_daily_review_entries_missing_db_fail_soft(tmp_path):
+    en = _daily_review_entries(tmp_path / "nope.sqlite3", _NOW_UTC)
+    assert en["available"] is False and en["today"]["count"] == 0
+
+
+_LOG_BOOT = "INFO:auto_trade.app.runtime:runtime phase -> reconciling"
+_SCAN_LINE_1 = (
+    "INFO:auto_trade.app.scan:scan[scan:1]: symbols=6 health=[BTCUSDT=healthy ETHUSDT=healthy "
+    "SOLUSDT=healthy XRPUSDT=healthy BNBUSDT=healthy DOGEUSDT=healthy] opinions(cand=3 abstain=99) "
+    "materialized=1 deferred=0 rejected=2 stored=1 | materialization=[('materialized:scenario_materialized', 1), "
+    "('reject:a5_no_valid_target', 1), ('reject:a6_no_valid_target', 1)] | abstain=[('stale_first', 5)] | "
+    "failed_symbols=0 deadline_skipped=[] weapon_errors=0"
+)
+_SCAN_LINE_2 = (
+    "INFO:auto_trade.app.scan:scan[scan:2]: symbols=6 health=[BTCUSDT=healthy ETHUSDT=healthy "
+    "SOLUSDT=healthy XRPUSDT=healthy BNBUSDT=healthy DOGEUSDT=healthy] opinions(cand=3 abstain=213) "
+    "materialized=1 deferred=0 rejected=1 stored=1 | materialization=[('materialized:scenario_materialized', 1), "
+    "('reject:a5_no_valid_target', 2)] | abstain=[('missing_required_evidence', 213), "
+    "('no_usable_detection', 198), ('regime_not_allowed', 72), ('unsupported_side', 18)] | "
+    "failed_symbols=0 deadline_skipped=[] weapon_errors=0"
+)
+
+
+def test_daily_funnel_from_log_parses_latest_scan(tmp_path):
+    """funnel = 현재 실행 구간 최근 scan 1회의 abstain/reject 분포 + universe(무타임스탬프 정직)."""
+    log = tmp_path / "v3_runtime.log"
+    log.write_text("\n".join([_LOG_BOOT, _SCAN_LINE_1, _SCAN_LINE_2]) + "\n")
+    f = _daily_funnel_from_log(log)
+    assert f["available"] is True
+    assert f["scan_lines"] == 2 and "현재 실행 구간" in f["boot_scope"]
+    # 최근(scan:2) 스냅샷을 인용 — scan:1 의 stale_first 5 는 나오면 안 됨
+    top = {c["reason"]: c["count"] for c in f["abstain_top"]}
+    assert top["missing_required_evidence"] == 213 and top["no_usable_detection"] == 198
+    assert "stale_first" not in top
+    assert f["abstain_top"][0]["reason"] == "missing_required_evidence"   # 최다 정렬
+    assert f["abstain_top"][0]["label"] == "필수 근거 부족(관측 미충족)"    # 아는 코드 친절 라벨
+    assert f["abstain_total"] == 213 + 198 + 72 + 18
+    # opinions(...abstain=213) 스칼라는 튜플로 오인 안 됨(대괄호 리스트만 파싱)
+    rej = {c["reason"]: c["count"] for c in f["reject_top"]}
+    assert rej == {"a5_no_valid_target": 2}                               # scan:2 는 a6 없음
+    assert f["universe"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"]
+
+
+def test_daily_funnel_missing_log_fail_soft(tmp_path):
+    f = _daily_funnel_from_log(tmp_path / "absent.log")
+    assert f["available"] is False and "없음" in f["reason"]
+    assert f["abstain_top"] == [] and f["universe"] == []
+
+
+def test_daily_funnel_no_boot_marker_honest_scope(tmp_path):
+    """부팅 마커가 창에 없으면 '창 전체 검사(오래된 실행분 섞임)'로 정직 표기(지어내지 않음)."""
+    log = tmp_path / "v3_runtime.log"
+    log.write_text(_SCAN_LINE_2 + "\n")
+    f = _daily_funnel_from_log(log)
+    assert f["available"] is True and "부팅 마커 없음" in f["boot_scope"]
+
+
+def test_daily_repeat_patterns_regret_and_abstain(tmp_path):
+    """반복 패턴 = regret_kind(count>=2=반복) + 최다 abstain 사유. 각 항목 source 동반, 훈수 0."""
+    graded_today = {"regret_kinds": {"premature_stop": 3, "missed_runner": 1}}
+    funnel = {"available": True,
+              "abstain_top": [{"reason": "missing_required_evidence",
+                               "label": "필수 근거 부족(관측 미충족)", "count": 208}]}
+    pats = _daily_repeat_patterns(graded_today, funnel)
+    ps = {p["code"]: p for p in pats}
+    assert ps["premature_stop"]["repeat"] is True and "반복" in ps["premature_stop"]["detail"]
+    assert ps["missed_runner"]["repeat"] is False and "관측" in ps["missed_runner"]["detail"]
+    assert ps["missing_required_evidence"]["kind"] == "abstain_reason"
+    assert all(p.get("source") for p in pats)            # 거울 도리 — 소스 필수
+
+
+def test_daily_review_method_zero_entry_and_integration(tmp_path, monkeypatch):
+    """daily_review() — 오늘 0진입 종목 = universe − 오늘 진입 심볼(일 슬라이스 결합) + 축 통합."""
+    db = tmp_path / "runtime.sqlite3"
+    _make_v3_runtime(db, fills=[
+        {"position_id": "s1:leg1:BTCUSDT:long", "action": "entry", "side": "long", "quantity": 1.0,
+         "price": 100.0, "observed_at": "2026-07-21T02:00:00+00:00", "initial_risk_cash": 200.0},
+    ])
+    jrnl = tmp_path / "learning.sqlite3"
+    _make_exit_reviews(jrnl, [
+        {"position_id": "s1:leg1:BTCUSDT:long", "symbol": "BTCUSDT",
+         "closed_at": "2026-07-21T02:30:00+00:00", "verdict": "regret",
+         "regret_kind": "premature_stop", "realized_net_r": -0.4, "markout_final_r": 0.5},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
+    # funnel(로그)은 고정 경로라 pure 함수를 monkeypatch 로 제어(universe 6종목 주입)
+    import dashboard.crypto_reader as cr
+    monkeypatch.setattr(cr, "_daily_funnel_from_log", lambda _p: {
+        "available": True, "scope_note": "…", "boot_scope": "현재 실행 구간",
+        "scan_lines": 10, "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"],
+        "abstain_top": [{"reason": "regime_not_allowed", "label": "레짐이 해당 전략 불허", "count": 72}],
+        "reject_top": [], "abstain_total": 72, "source": "logs/v3_runtime.log",
+    })
+    dr = CryptoReader(tmp_path / "x.json").daily_review()
+    assert dr["graded"]["available"] is True and dr["entries"]["available"] is True
+    assert dr["entries"]["today"]["symbols"] == {"BTCUSDT": 1}
+    # BTCUSDT 만 진입 → 나머지 5종목이 0진입(오늘)
+    assert dr["missed"]["zero_entry_symbols"] == ["ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"]
+    assert dr["missed"]["entered_symbols_today"] == ["BTCUSDT"]
+    # 반복 패턴에 오늘 regret(premature_stop) + 최다 abstain 이 섞여 나온다
+    codes = {p["code"] for p in dr["repeat_patterns"]}
+    assert "premature_stop" in codes and "regime_not_allowed" in codes
+
+
+def test_daily_review_api_and_read_only(tmp_path, monkeypatch):
+    """GET /api/crypto/daily_review 200 + 스키마, POST 405(mutation 경로 없음)."""
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(tmp_path / "absent_runtime.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(tmp_path / "absent_learning.sqlite3"))
+    client = TestClient(create_app(str(tmp_path / "x.json")))
+    body = client.get("/api/crypto/daily_review").json()
+    assert set(body) >= {"as_of", "kst_day", "graded", "entries", "missed", "repeat_patterns"}
+    # 소스 전부 부재여도 fail-soft(200) — 크래시 없음
+    assert body["graded"]["available"] is False and body["entries"]["available"] is False
+    assert client.post("/api/crypto/daily_review").status_code == 405
+
+
+def test_index_has_daily_review_panel(tmp_path):
+    from fastapi.testclient import TestClient
+    from dashboard.app import create_app
+    client = TestClient(create_app(str(tmp_path / "x.json")))
+    html = client.get("/").text
+    assert "/api/crypto/daily_review" in html
+    assert "일일 종합 복기" in html
+    assert 'id="drGradedKpis"' in html and 'id="drMissed"' in html
