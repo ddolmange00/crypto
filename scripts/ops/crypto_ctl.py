@@ -509,7 +509,11 @@ def start_dash(dry_run: bool) -> int:
         return 1
     cmd = [python_bin(), "-m", DASH_MODULE]
     # 대시보드는 .env 를 필요로 하지 않는다(비밀값 노출면 최소화 — app.py 도 load_dotenv 안 함).
-    env = child_env(with_dotenv=False, extra_pythonpath=[ROOT])
+    # 다만 봇 패키지(auto_trade)는 import 가능해야 한다: 대시보드가 봇의 SSOT 를 "직독" 하는
+    # 패널들(예: observe/macro_calendar 의 FOMC/CPI/NFP 일정)이 있고, 경로가 없으면 그 import 가
+    # 조용히 실패해 패널이 빈 채로 뜬다(2026-07-22 실측: 일정 패널이 계속 비어 보이던 원인).
+    # 스케줄을 대시보드에 복제하는 것은 SSOT 이원화라 금지 — 경로를 열어 봇 모듈을 그대로 읽는다.
+    env = child_env(with_dotenv=False, extra_pythonpath=[ROOT, BOT_PYTHONPATH])
     pid = _spawn(cmd, DASH_LOG, env, dry_run)
     if pid is not None:
         say(f"  ✅ 기동 PID {pid} → http://127.0.0.1:{DASH_PORT} (로그 {DASH_LOG})")
