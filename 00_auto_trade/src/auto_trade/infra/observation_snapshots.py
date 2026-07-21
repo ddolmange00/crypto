@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 # Same subordinate-plane discipline as the flow sink: the observation plane is never on the tick's
 # critical path, so its connect timeout is short and it fails soft (~1s) under any residual
@@ -251,6 +251,48 @@ class SqliteObservationSnapshotStore:
                 """
             ).fetchall()
         return [_row_to_summary(row) for row in rows]
+
+    def marks_after(
+        self, symbol: str, after: datetime, *, until: Optional[datetime] = None
+    ) -> List[Tuple[datetime, float]]:
+        """The observed ``(observed_at, mark_price)`` pairs for ``symbol`` in ``(after, until]``.
+
+        The post-hoc exit-review markout plane (:mod:`auto_trade.learn.exit_review`) reads this: after
+        a position closes, its markout is the price CONTINUATION the bot observed AFTER the exit, and
+        the only durable per-symbol price series the bot recorded is this observation plane's marks.
+        Rows are filtered to ``observed_at`` STRICTLY greater than ``after`` (the close instant — the
+        same ``open_time > closed_at`` post-exit exclusion :func:`compute_markout` applies) and, when
+        ``until`` is given, at-or-before it (a point-in-time upper bound so a review at ``now`` never
+        reads a mark stamped after ``now``). Only rows with a non-NULL ``mark_price`` are returned (a
+        degraded-mark row carries no price continuation). Ascending by ``observed_at``.
+
+        This is a pure read of already-observed marks — never a re-derivation. The consumer wraps each
+        mark as the close of a post-exit price point; nothing here judges or re-computes anything.
+        """
+        normalized = symbol.strip().upper()
+        lower = _epoch(after, "after")
+        upper = None if until is None else _epoch(until, "until")
+        with self._connect() as connection:
+            if upper is None:
+                rows = connection.execute(
+                    """
+                    SELECT observed_at, mark_price FROM observation_snapshots
+                    WHERE symbol = ? AND observed_at > ? AND mark_price IS NOT NULL
+                    ORDER BY observed_at ASC
+                    """,
+                    (normalized, lower),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT observed_at, mark_price FROM observation_snapshots
+                    WHERE symbol = ? AND observed_at > ? AND observed_at <= ?
+                      AND mark_price IS NOT NULL
+                    ORDER BY observed_at ASC
+                    """,
+                    (normalized, lower, upper),
+                ).fetchall()
+        return [(_aware(row["observed_at"]), float(row["mark_price"])) for row in rows]
 
     # -- retention -----------------------------------------------------------
 

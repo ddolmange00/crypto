@@ -146,6 +146,9 @@ class RuntimeTicks:
         kill_tuning: KillPolicyTuning,
         calibration_store: SqliteCalibrationStore,
         shadow_fill_reader,
+        exit_review_store=None,
+        exit_review_decision_reader=None,
+        exit_review_mark_reader=None,
         notifier=None,
         clock: Optional[Callable[[], datetime]] = None,
         exchange_clock=None,
@@ -166,6 +169,13 @@ class RuntimeTicks:
         self._kill_tuning = kill_tuning
         self._calibration_store = calibration_store
         self._shadow_fill_reader = shadow_fill_reader
+        # M9-c exit-review lane (post-hoc trade self-critique — record-only). All three are None in a
+        # runtime that did not wire the plane (byte-identical prior behaviour); bootstrap wires the
+        # verdict store + the decision-journal reader + the observation-mark reader. NOTHING here feeds
+        # a decision (lookahead firewall — the store is written only, never read on any judgment path).
+        self._exit_review_store = exit_review_store
+        self._exit_review_decision_reader = exit_review_decision_reader
+        self._exit_review_mark_reader = exit_review_mark_reader
         # ONE TIMELINE: the decision clock must sit on the same timeline as the
         # exchange-sourced ``coherent_watermark`` it is compared against
         # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
@@ -371,6 +381,23 @@ class RuntimeTicks:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._run_calibration_sync, now)
 
+    async def exit_review_tick(self, tick: TickContext) -> None:
+        """Review every closed, markout-mature position into an immutable exit-regret verdict.
+
+        Record-only (post-hoc trade self-critique). No-op when the plane is unwired. Runs off the loop
+        thread like calibration; the reviewer is fully fail-soft internally, so a review fault surfaces
+        as a (non-escalating) failed tick, never a trading effect.
+        """
+        if (
+            self._exit_review_store is None
+            or self._exit_review_decision_reader is None
+            or self._exit_review_mark_reader is None
+        ):
+            return
+        now = self._wall_now()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._run_exit_review_sync, now)
+
     # -- sync tick bodies (executor-bridged) ---------------------------------
 
     def _run_watch_sync(
@@ -401,6 +428,17 @@ class RuntimeTicks:
         # stays ungraduated (fail-closed: no arming) until the proof executor is a follow-up.
         self._calibration_store.refresh_from_shadow_fills(
             self._shadow_fill_reader, as_of=now
+        )
+
+    def _run_exit_review_sync(self, now: datetime) -> None:
+        # Post-hoc: fold every closed, markout-mature, not-yet-reviewed position into a durable
+        # exit-regret verdict. The reviewer isolates each position (fail-soft) and writes ONLY the
+        # dedicated exit_reviews plane — never any decision/trading state (lookahead firewall).
+        self._exit_review_store.review_matured_positions(
+            fill_reader=self._shadow_fill_reader,
+            decision_reader=self._exit_review_decision_reader,
+            mark_reader=self._exit_review_mark_reader,
+            now=now,
         )
 
     def _run_kill_sync(self, now: datetime) -> None:

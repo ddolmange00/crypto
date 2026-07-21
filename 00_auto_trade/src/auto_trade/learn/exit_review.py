@@ -1,0 +1,570 @@
+"""Durable post-hoc exit-review plane (M9-c LIVE wiring) — the bot's own trade self-critique.
+
+대표님 요구: "매매 복기 — 잘 한 매매인지 아쉬운 부분 보완할 부분 잘한부분 섬세하게." This module makes
+the bot judge every CLOSED shadow position for itself: for each fully-closed position it joins what 08
+manage decided (the durable :class:`~auto_trade.manage.journal.ManageDecisionRecord` stream) with what
+the account realized (the effect store's :class:`~auto_trade.infra.effect_store.ShadowFillRecord`
+fills) and the price CONTINUATION after the exit, via the pure M9-c core
+(:func:`auto_trade.learn.attribution.attribute_position`), into ONE immutable exit-regret VERDICT and
+persists it durably. Before this slice that core existed but was called by NOTHING in the runtime
+(offline-replay only); this is its live producer.
+
+VERDICT (봇 판독, not a re-judgment): the coarse operator label is a FIXED lookup off the M9-c
+:class:`~auto_trade.learn.attribution.RegretKind` — CAPTURED / CORRECT_INVALIDATION → ``good`` (잘함),
+MISSED_RUNNER / PREMATURE_STOP → ``regret`` (아쉬움), UNEVALUABLE → ``unevaluable`` (판정 불가). A
+consumer (dashboard / 복기) QUOTES ``verdict`` + ``regret_kind`` + the arithmetic (``realized_net_r``,
+``markout_final_r``); it never re-derives them (feedback_dashboard_mirror_of_bot).
+
+LOOKAHEAD RED LINE (S0 — the learning-loop invariant). The markout deliberately reads marks AFTER the
+exit; that is safe ONLY because this whole plane is MEASUREMENT, never a decision input:
+
+  * The verdict is derived from :func:`attribute_position` (post-hoc markout of post-exit candles) and
+    written to a DEDICATED ``exit_reviews`` table that NOTHING in the observe/scenario/strategy/entry/
+    manage decision plane reads — an AST arch test (``tests/auto_trade/learn/test_attribution_isolation``)
+    forbids the decision plane from importing this module OR the attribution core.
+  * The post-exit price series is filtered to marks STRICTLY after the close instant
+    (``observed_at > closed_at``) AND at-or-before the review clock (``observed_at <= now``) — a
+    point-in-time upper bound, so a review can never read a mark stamped after it ran.
+  * A verdict is computed ONCE per position (the ``_reviewed_ids`` gate skips any already-persisted
+    position) and is IMMUTABLE thereafter; a divergent re-write raises :class:`ExitReviewConflict`
+    (append-only correction-chain discipline, mirroring the decision journal / event ledger).
+
+Fail-soft: the review is subordinate to trading. It runs on a slow non-critical loop, each position's
+attribution is isolated (a bad row is logged and skipped, never crashes the batch), and the store lives
+on the DEDICATED ``learning.sqlite3`` file (never the effect store's execution write lock). A review
+failure can never block or delay the protection of an open position.
+
+MARKOUT DATA (라이브 확보 = 관측 캔들 누적). Exit-regret needs price AFTER the exit, so it cannot be
+judged at the close instant — it matures as the bot keeps observing. The only durable per-symbol price
+series the bot records is the observation-snapshot plane's marks (~scan cadence). A position is
+reviewed once EITHER a full markout horizon of post-exit marks has accumulated OR a wait deadline has
+elapsed (the backstop for a sparsely-observed / stale symbol, so a position is not re-scanned forever);
+whatever marks exist at that point are the honest markout (fewer → shorter horizon; none → an honest
+UNEVALUABLE verdict, still recorded so the position is marked reviewed).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import List, Optional, Protocol, Sequence, Tuple
+
+from auto_trade.execute.models import OrderAction
+from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.learn.attribution import (
+    DEFAULT_MARKOUT_HORIZON_BARS,
+    DEFAULT_REGRET_THRESHOLD_R,
+    RegretKind,
+    aggregate_realized_economics,
+    attribute_position,
+)
+from auto_trade.manage.journal import ManageDecisionRecord
+from auto_trade.observe.models import CandleBar
+
+logger = logging.getLogger(__name__)
+
+# Subordinate-plane connect timeout (mirrors decision_journal / event_ledger): the exit-review write
+# is never on a trading tick's critical path, so it fails soft in ~1s under any residual contention.
+_CONNECT_TIMEOUT_SECONDS = 1.0
+
+# The exit fills that realize a position (its close), and the entry fills that fund it. Public
+# OrderAction values — the SAME partition the attribution core / calibration store use.
+_EXIT_ACTIONS = (OrderAction.REDUCE, OrderAction.PROTECT)
+
+# Wait-deadline backstop (seconds): a closed position is reviewed as soon as a FULL markout horizon of
+# post-exit marks accrues; if the symbol is observed too sparsely for that (or observation stalled),
+# it is reviewed anyway once this long has passed since the close, taking whatever marks exist (honest
+# short/absent markout). 30 min comfortably exceeds a full 6-bar horizon at the ~30s scan cadence
+# (~3 min), so a normally-observed position is reviewed on horizon accrual long before this fires; it
+# only bounds the pathological sparse/stale case so a position is not re-scanned forever. A measurement
+# dial, not a trading threshold.
+DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS = 1800.0
+
+# The degenerate post-exit candle's span. A mark is an instantaneous price point, but the pure markout
+# core takes ``CandleBar`` (which requires ``close_time > open_time``); one microsecond is the minimal
+# valid span. ``compute_markout`` reads ONLY ``open_time`` (for the ``> closed_at`` filter and order)
+# and ``close`` (the price) — every other OHLC field is set to the mark, so the wrapper is a faithful
+# carrier of the observed mark, never a fabricated candle shape.
+_MARK_CANDLE_SPAN = timedelta(microseconds=1)
+
+
+# Fixed coarse operator verdict per exit-regret bucket (봇 판독 lookup — NOT a re-judgment).
+_VERDICT_BY_REGRET = {
+    RegretKind.CAPTURED: "good",  # winner, little more was available → 잘한 매매
+    RegretKind.CORRECT_INVALIDATION: "good",  # loss cut, price kept going against → 옳은 손절
+    RegretKind.MISSED_RUNNER: "regret",  # winner, a lot more was available → 아쉬움(일찍 나옴)
+    RegretKind.PREMATURE_STOP: "regret",  # loss cut, price then recovered → 아쉬움(성급한 손절)
+    RegretKind.UNEVALUABLE: "unevaluable",  # markout / net-R absent → 판정 불가
+}
+
+
+def verdict_for(regret_kind: RegretKind) -> str:
+    """The coarse operator label (good / regret / unevaluable) for an exit-regret bucket."""
+    return _VERDICT_BY_REGRET[regret_kind]
+
+
+def marks_to_post_exit_candles(
+    marks: Sequence[Tuple[datetime, float]]
+) -> Tuple[CandleBar, ...]:
+    """Wrap observed ``(observed_at, mark_price)`` marks as post-exit candles for the markout core.
+
+    Each mark becomes a degenerate ``CandleBar`` whose ``close`` IS the observed mark and whose
+    ``open_time`` IS the observation instant — the only two fields :func:`compute_markout` reads. The
+    OHLC are all set to the mark (a flat one-tick bar) so the ``CandleBar`` invariants hold; a
+    non-finite / non-positive mark is skipped (it cannot be a price). This is a faithful carrier of the
+    bot's observed mark, never a re-derived candle.
+    """
+    candles: List[CandleBar] = []
+    for observed_at, mark_price in marks:
+        if not math.isfinite(mark_price) or mark_price <= 0:
+            continue
+        candles.append(
+            CandleBar(
+                open_time=observed_at,
+                close_time=observed_at + _MARK_CANDLE_SPAN,
+                open=mark_price,
+                high=mark_price,
+                low=mark_price,
+                close=mark_price,
+                volume=0.0,
+            )
+        )
+    return tuple(candles)
+
+
+def _symbol_and_side_from_position_id(position_id: str) -> Optional[Tuple[str, str]]:
+    """Peel the trailing ``:{symbol}:{position_side}`` a position_id ends with (or None if malformed).
+
+    ``position_id = f"{scenario_id}:{leg_id}:{symbol}:{position_side}"`` (effect_store /
+    manage_execution / exit_execution SSOT). ``scenario_id`` may itself contain colons, so the symbol
+    and side are peeled from the RIGHT (``rsplit(":", 2)``); a symbol (BTCUSDT) and a side (long/short)
+    never contain a colon, so this recovers them unambiguously. Returns None when the id has too few
+    segments to carry both (a malformed id is skipped, never guessed).
+    """
+    parts = position_id.rsplit(":", 2)
+    if len(parts) != 3 or not parts[1].strip() or not parts[2].strip():
+        return None
+    return parts[1].strip().upper(), parts[2].strip()
+
+
+@dataclass(frozen=True)
+class ExitReviewRecord:
+    """One position's immutable exit-review verdict — the durable read contract for the 복기 consumer.
+
+    Every field is a value the bot itself derived (mirror discipline): ``verdict`` / ``regret_kind``
+    are the M9-c classification, ``realized_net_r`` / ``cost_r`` / ``markout_final_r`` are its
+    arithmetic, ``terminal_*`` is the last elected manage intent. A consumer quotes these; it never
+    re-judges. Optionals are ``None`` when honestly absent (never zero-filled).
+    """
+
+    position_id: str
+    symbol: str
+    side: str
+    opened_at: Optional[datetime]
+    closed_at: datetime
+    reviewed_at: datetime
+    holding_seconds: Optional[float]
+    decision_count: int
+    exit_channel: str
+    realized_net_r: Optional[float]
+    cost_r: Optional[float]
+    markout_evaluable: bool
+    markout_final_r: Optional[float]
+    markout_horizon_bars: int
+    regret_kind: str
+    regret_threshold_r: float
+    verdict: str
+    reason: str
+    terminal_situation: Optional[str]
+    terminal_action: Optional[str]
+    terminal_reason: Optional[str]
+
+
+class ExitReviewConflict(RuntimeError):
+    """A different verdict payload was presented for an already-reviewed ``position_id``.
+
+    The verdict is computed ONCE at markout maturity and is immutable; a divergent re-write means a
+    recompute produced a different measurement (e.g. more post-exit marks accrued after the row was
+    already final). The append-only plane fails closed rather than silently overwrite a committed
+    verdict — the ``_reviewed_ids`` gate normally prevents any recompute, so this is a defensive guard.
+    """
+
+
+class ShadowFillReader(Protocol):
+    def read_shadow_fills(self, *, as_of: datetime) -> Tuple[ShadowFillRecord, ...]: ...
+
+
+class DecisionRecordReader(Protocol):
+    def records_for_position(
+        self, position_id: str
+    ) -> Tuple[ManageDecisionRecord, ...]: ...
+
+
+class MarkSeriesReader(Protocol):
+    def marks_after(
+        self, symbol: str, after: datetime, *, until: Optional[datetime] = None
+    ) -> Sequence[Tuple[datetime, float]]: ...
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _payload_json(record: ExitReviewRecord) -> str:
+    """Canonical JSON of the verdict payload — the idempotency / conflict key (event-ledger style)."""
+    payload = {
+        "position_id": record.position_id,
+        "symbol": record.symbol,
+        "side": record.side,
+        "opened_at": None if record.opened_at is None else _iso(record.opened_at),
+        "closed_at": _iso(record.closed_at),
+        # ``reviewed_at`` is provenance (WHEN the immutable verdict was computed), not verdict content,
+        # so it is deliberately EXCLUDED from the conflict key — the same review re-run a tick later is
+        # an idempotent no-op, not a false conflict (mirrors the decision journal's available_at).
+        "holding_seconds": record.holding_seconds,
+        "decision_count": record.decision_count,
+        "exit_channel": record.exit_channel,
+        "realized_net_r": record.realized_net_r,
+        "cost_r": record.cost_r,
+        "markout_evaluable": record.markout_evaluable,
+        "markout_final_r": record.markout_final_r,
+        "markout_horizon_bars": record.markout_horizon_bars,
+        "regret_kind": record.regret_kind,
+        "regret_threshold_r": record.regret_threshold_r,
+        "verdict": record.verdict,
+        "reason": record.reason,
+        "terminal_situation": record.terminal_situation,
+        "terminal_action": record.terminal_action,
+        "terminal_reason": record.terminal_reason,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+class SqliteExitReviewStore:
+    """Durable (WAL) append-only exit-review verdicts + the live batch reviewer.
+
+    Storage discipline mirrors the decision journal / event ledger: WAL, ``BEGIN IMMEDIATE`` writes,
+    append-only rows keyed on ``position_id``, idempotent re-record, conflict-on-divergent-payload.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+        horizon_bars: int = DEFAULT_MARKOUT_HORIZON_BARS,
+        regret_threshold_r: float = DEFAULT_REGRET_THRESHOLD_R,
+        wait_deadline_seconds: float = DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+    ) -> None:
+        if horizon_bars <= 0:
+            raise ValueError("horizon_bars must be positive")
+        if not math.isfinite(regret_threshold_r) or regret_threshold_r < 0:
+            raise ValueError("regret_threshold_r must be finite and non-negative")
+        if not math.isfinite(wait_deadline_seconds) or wait_deadline_seconds <= 0:
+            raise ValueError("wait_deadline_seconds must be finite and positive")
+        self._path = str(path)
+        self._connect_timeout = float(connect_timeout)
+        self._horizon_bars = int(horizon_bars)
+        self._regret_threshold_r = float(regret_threshold_r)
+        self._wait_deadline_seconds = float(wait_deadline_seconds)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize(self) -> None:
+        with self._connect() as connection:
+            for attempt in range(3):
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS exit_reviews (
+                    position_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    closed_at TEXT NOT NULL,
+                    reviewed_at TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    regret_kind TEXT NOT NULL,
+                    realized_net_r REAL,
+                    markout_final_r REAL,
+                    payload_json TEXT NOT NULL
+                );
+                """
+            )
+
+    # -- write ---------------------------------------------------------------
+
+    def record(self, record: ExitReviewRecord) -> bool:
+        """Append one verdict (append-only, idempotent on ``position_id``).
+
+        Returns ``True`` when a NEW verdict row was written, ``False`` when the SAME verdict was
+        already stored (idempotent no-op). Raises :class:`ExitReviewConflict` when a DIFFERENT payload
+        is presented for an existing ``position_id`` (an immutable verdict is never overwritten).
+        """
+        _aware(record.closed_at, "closed_at")
+        _aware(record.reviewed_at, "reviewed_at")
+        encoded = _payload_json(record)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT payload_json FROM exit_reviews WHERE position_id = ?",
+                (record.position_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing["payload_json"] != encoded:
+                    raise ExitReviewConflict(
+                        f"position_id {record.position_id} already reviewed with a different verdict"
+                    )
+                connection.execute("COMMIT")
+                return False
+            connection.execute(
+                """
+                INSERT INTO exit_reviews (
+                    position_id, symbol, closed_at, reviewed_at, verdict, regret_kind,
+                    realized_net_r, markout_final_r, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.position_id,
+                    record.symbol,
+                    _iso(record.closed_at),
+                    _iso(record.reviewed_at),
+                    record.verdict,
+                    record.regret_kind,
+                    record.realized_net_r,
+                    record.markout_final_r,
+                    encoded,
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    # -- read ----------------------------------------------------------------
+
+    def read(self, position_id: str) -> Optional[ExitReviewRecord]:
+        """Return one position's stored verdict, or ``None``."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload_json, reviewed_at FROM exit_reviews WHERE position_id = ?",
+                (position_id,),
+            ).fetchone()
+        return None if row is None else _record_from_row(row)
+
+    def reviews(self, *, limit: Optional[int] = None) -> Tuple[ExitReviewRecord, ...]:
+        """Every stored verdict, most-recently-reviewed first (the 복기 consumer read)."""
+        query = (
+            "SELECT payload_json, reviewed_at FROM exit_reviews "
+            "ORDER BY reviewed_at DESC, rowid DESC"
+        )
+        params: tuple = ()
+        if limit is not None:
+            query += " LIMIT ?"
+            params = (int(limit),)
+        with self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return tuple(_record_from_row(row) for row in rows)
+
+    def _reviewed_ids(self) -> frozenset[str]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT position_id FROM exit_reviews").fetchall()
+        return frozenset(row["position_id"] for row in rows)
+
+    # -- batch reviewer (live wiring) ----------------------------------------
+
+    def review_matured_positions(
+        self,
+        *,
+        fill_reader: ShadowFillReader,
+        decision_reader: DecisionRecordReader,
+        mark_reader: MarkSeriesReader,
+        now: datetime,
+    ) -> int:
+        """Review every CLOSED, markout-mature, not-yet-reviewed position; return rows written.
+
+        Pure orchestration over injected readers + the pure attribution core. Each position is
+        isolated (fail-soft): a bad position is logged and skipped, never aborting the batch. Nothing
+        here writes any trading/decision state — only the ``exit_reviews`` verdict rows.
+        """
+        _aware(now, "now")
+        fills = fill_reader.read_shadow_fills(as_of=now)
+        grouped: dict[str, List[ShadowFillRecord]] = {}
+        for fill in fills:
+            grouped.setdefault(fill.position_id, []).append(fill)
+
+        already = self._reviewed_ids()
+        written = 0
+        for position_id, position_fills in grouped.items():
+            if position_id in already:
+                continue
+            try:
+                if self._review_one(
+                    position_id=position_id,
+                    fills=position_fills,
+                    decision_reader=decision_reader,
+                    mark_reader=mark_reader,
+                    now=now,
+                ):
+                    written += 1
+            except ExitReviewConflict:
+                # An immutable verdict must never be silently overwritten — surface it (defensive; the
+                # already-reviewed gate normally prevents any recompute).
+                raise
+            except Exception:  # noqa: BLE001 — one bad position must not abort the batch
+                logger.debug(
+                    "exit-review skipped position %s (fail-soft)", position_id, exc_info=True
+                )
+        return written
+
+    def _review_one(
+        self,
+        *,
+        position_id: str,
+        fills: Sequence[ShadowFillRecord],
+        decision_reader: DecisionRecordReader,
+        mark_reader: MarkSeriesReader,
+        now: datetime,
+    ) -> bool:
+        economics = aggregate_realized_economics(fills)
+        if not economics.is_closed:
+            return False  # still open — nothing to review yet
+        exits = tuple(f for f in fills if f.action in _EXIT_ACTIONS)
+        closed_at = max(f.observed_at for f in exits)
+        if closed_at > now:
+            # A close stamped after the review clock cannot be reviewed point-in-time (never observed
+            # its own future). Defensive: read_shadow_fills already filters observed_at <= now.
+            return False
+
+        parsed = _symbol_and_side_from_position_id(position_id)
+        if parsed is None:
+            logger.debug("exit-review: unparseable position_id %s", position_id)
+            return False
+        symbol, _side = parsed
+
+        # Post-exit price continuation: marks STRICTLY after the close and at-or-before now (PIT upper
+        # bound). Never a re-derivation — the bot's own observed marks, wrapped as the markout core's
+        # candle input.
+        marks = mark_reader.marks_after(symbol, closed_at, until=now)
+        post_exit_candles = marks_to_post_exit_candles(marks)
+
+        # Maturity: review once a FULL horizon has accrued OR the wait deadline has elapsed (the
+        # backstop so a sparsely-observed position is not re-scanned forever — it is then judged on
+        # whatever marks exist, honestly UNEVALUABLE when none).
+        elapsed = (now - closed_at).total_seconds()
+        mature = (
+            len(post_exit_candles) >= self._horizon_bars
+            or elapsed >= self._wait_deadline_seconds
+        )
+        if not mature:
+            return False
+
+        records = decision_reader.records_for_position(position_id)
+        attribution = attribute_position(
+            position_id=position_id,
+            records=records,
+            fills=fills,
+            post_exit_candles=post_exit_candles,
+            horizon_bars=self._horizon_bars,
+            regret_threshold_r=self._regret_threshold_r,
+        )
+        regret = attribution.regret
+        markout = attribution.markout
+        review = ExitReviewRecord(
+            position_id=position_id,
+            symbol=symbol,
+            side=_side,
+            opened_at=attribution.opened_at,
+            closed_at=closed_at,
+            reviewed_at=now,
+            holding_seconds=attribution.holding_seconds,
+            decision_count=attribution.decision_count,
+            exit_channel=attribution.exit_channel.value,
+            realized_net_r=attribution.economics.realized_net_r,
+            cost_r=attribution.economics.cost_r,
+            markout_evaluable=markout.evaluable,
+            markout_final_r=markout.final_r,
+            markout_horizon_bars=markout.horizon_bars,
+            regret_kind=regret.kind.value,
+            regret_threshold_r=regret.regret_threshold_r,
+            verdict=verdict_for(regret.kind),
+            reason=regret.reason,
+            terminal_situation=attribution.terminal_situation,
+            terminal_action=attribution.terminal_action,
+            terminal_reason=attribution.terminal_reason,
+        )
+        return self.record(review)
+
+
+def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
+    """Rehydrate a verdict from its ``payload_json`` + the durable ``reviewed_at`` column.
+
+    ``reviewed_at`` is deliberately NOT in ``payload_json`` (it is provenance, excluded from the
+    conflict key), so it is read from its own column — the single durable source of the review instant.
+    """
+    payload = json.loads(row["payload_json"])
+
+    def _dt(value: Optional[str]) -> Optional[datetime]:
+        return None if value is None else datetime.fromisoformat(value)
+
+    return ExitReviewRecord(
+        position_id=payload["position_id"],
+        symbol=payload["symbol"],
+        side=payload["side"],
+        opened_at=_dt(payload["opened_at"]),
+        closed_at=datetime.fromisoformat(payload["closed_at"]),
+        reviewed_at=datetime.fromisoformat(row["reviewed_at"]),
+        holding_seconds=payload["holding_seconds"],
+        decision_count=int(payload["decision_count"]),
+        exit_channel=payload["exit_channel"],
+        realized_net_r=payload["realized_net_r"],
+        cost_r=payload["cost_r"],
+        markout_evaluable=bool(payload["markout_evaluable"]),
+        markout_final_r=payload["markout_final_r"],
+        markout_horizon_bars=int(payload["markout_horizon_bars"]),
+        regret_kind=payload["regret_kind"],
+        regret_threshold_r=float(payload["regret_threshold_r"]),
+        verdict=payload["verdict"],
+        reason=payload["reason"],
+        terminal_situation=payload["terminal_situation"],
+        terminal_action=payload["terminal_action"],
+        terminal_reason=payload["terminal_reason"],
+    )
+
+
+__all__ = [
+    "DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS",
+    "DecisionRecordReader",
+    "ExitReviewConflict",
+    "ExitReviewRecord",
+    "MarkSeriesReader",
+    "ShadowFillReader",
+    "SqliteExitReviewStore",
+    "marks_to_post_exit_candles",
+    "verdict_for",
+]

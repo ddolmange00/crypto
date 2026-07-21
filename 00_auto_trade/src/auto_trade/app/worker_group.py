@@ -8,7 +8,8 @@ exit / kill / calibration) supervised by one :class:`TaskSupervisor`:
     consumer-side ceiling below the interval so a slow tick coalesces instead of overlapping;
   * scan/watch/entry/exit/kill are CRITICAL (a trading loop that exhausts its restart budget
     must escalate — the exit lane is a protective-close loop, so its failure is safety-
-    critical); calibration is non-critical (a learning refresh failure must not kill trading);
+    critical); calibration and exit_review (post-hoc trade self-critique) are non-critical (a
+    learning/review refresh failure must not kill trading);
   * ``on_critical_failure`` TRIPS the durable kill authority (blocks new entries) — it reacts
     through the gate's own atomic operation, never bypassing it;
   * ``stop`` sets the shared stop event and awaits the supervisor within a bounded deadline so
@@ -35,6 +36,8 @@ from auto_trade.app.types import (
     DEFAULT_ENTRY_INTERVAL_SECONDS,
     DEFAULT_ENTRY_TIMEOUT_SECONDS,
     DEFAULT_EXIT_INTERVAL_SECONDS,
+    DEFAULT_EXIT_REVIEW_INTERVAL_SECONDS,
+    DEFAULT_EXIT_REVIEW_TIMEOUT_SECONDS,
     DEFAULT_EXIT_TIMEOUT_SECONDS,
     DEFAULT_MACRO_INTERVAL_SECONDS,
     DEFAULT_MACRO_TIMEOUT_SECONDS,
@@ -51,6 +54,7 @@ from auto_trade.app.types import (
 )
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
+    APP_EXIT_REVIEW_INTERVAL_KEY,
     APP_CLOCK_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
@@ -119,6 +123,9 @@ class AppWorkerGroup:
             "manage": True,
             "kill": True,
             "calibration": False,
+            # NON-critical, like calibration: a record-only exit-review refresh failure must never
+            # escalate to a kill trip (it has zero trading effect).
+            "exit_review": False,
             "clock": False,
             # NON-critical: a macro-feed outage is graded DEAD + logged, never escalated to a
             # kill trip. A dead macro loop degrades to "no macro context" (record-only, so no
@@ -190,6 +197,17 @@ class AppWorkerGroup:
                 ),
                 DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
                 ticks.calibration_tick,
+            ),
+            (
+                # NON-critical, like calibration: the post-hoc exit-review lane (record-only trade
+                # self-critique). The tick is a no-op when the plane is unwired, so this loop simply
+                # idles in a runtime that did not build the verdict store.
+                "exit_review",
+                interval(
+                    APP_EXIT_REVIEW_INTERVAL_KEY, DEFAULT_EXIT_REVIEW_INTERVAL_SECONDS
+                ),
+                DEFAULT_EXIT_REVIEW_TIMEOUT_SECONDS,
+                ticks.exit_review_tick,
             ),
         )
         loop_specs = list(specs)

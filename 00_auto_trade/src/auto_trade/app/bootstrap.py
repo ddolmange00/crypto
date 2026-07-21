@@ -69,6 +69,7 @@ from auto_trade.infra.observation_snapshots import (
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.learn.exit_review import SqliteExitReviewStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
@@ -138,6 +139,7 @@ class AssembledRuntime:
     event_ledger: SqliteEventLedger
     flow_observation_store: SqliteFlowObservationStore
     observation_snapshot_store: SqliteObservationSnapshotStore
+    exit_review_store: SqliteExitReviewStore
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -275,6 +277,12 @@ def build_runtime(
     # EventEnvelope availability clock, not in file location.
     decision_journal = SqliteDecisionJournal(learning_db)
     event_ledger = SqliteEventLedger(learning_db)
+    # M9-c exit-review plane (post-hoc trade self-critique — "매매 복기"). Lives on the SAME dedicated
+    # learning_db (attribution plane, isolated from the effect store's execution write lock). It is
+    # WRITTEN ONLY by the record-only exit-review lane and read by NOTHING on any decision path — the
+    # lookahead firewall (it reads post-exit marks) holds because its verdict never re-enters a
+    # decision (arch test test_attribution_isolation forbids the decision plane importing it).
+    exit_review_store = SqliteExitReviewStore(learning_db)
 
     # 42i-h flow-observation plane: one store on a dedicated file; scan appends the point-in-time
     # history and the manage tick's reader consumes the rolling z/percentile/run from the SAME store
@@ -411,6 +419,13 @@ def build_runtime(
         kill_tuning=kill_tuning,
         calibration_store=calibration_store,
         shadow_fill_reader=effect_store,
+        # M9-c exit-review lane: the verdict store + its two read sources — the decision journal
+        # (records_for_position) and the observation-snapshot mark series (marks_after). All read-only
+        # inputs; the lane WRITES only the exit_review_store. Wired here so the plane is live; the tick
+        # is a fail-soft no-op if any is None.
+        exit_review_store=exit_review_store,
+        exit_review_decision_reader=decision_journal,
+        exit_review_mark_reader=observation_snapshot_store,
         # Kill-transition alerts (trip/clear) are observed at the kill tick — the notifier
         # dedups on the authority snapshot and skips worker_critical (that is the worker-death
         # alert). Inert when the notifier is unconfigured.
@@ -489,6 +504,7 @@ def build_runtime(
         event_ledger=event_ledger,
         flow_observation_store=flow_observation_store,
         observation_snapshot_store=observation_snapshot_store,
+        exit_review_store=exit_review_store,
     )
 
 

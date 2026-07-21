@@ -292,7 +292,7 @@ def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path
     assert after_manual.kill_entries is True
 
 
-def test_run_forever_ticks_all_eight_loops_and_keeps_a_public_get_only_wire(
+def test_run_forever_ticks_all_nine_loops_and_keeps_a_public_get_only_wire(
     tmp_path, monkeypatch
 ) -> None:
     # The macro lane is only wired when a data-vendor key is configured; clear them so the
@@ -351,6 +351,10 @@ def test_run_forever_ticks_all_eight_loops_and_keeps_a_public_get_only_wire(
         "manage",
         "kill",
         "calibration",
+        # "exit_review" = the post-hoc trade self-critique loop (non-critical, record-only). It
+        # reviews closed markout-mature positions into durable exit-regret verdicts; with no closed
+        # position in this fake-transport run it simply completes an empty batch each tick.
+        "exit_review",
         "clock",
     }
     for name, loop in health.items():
