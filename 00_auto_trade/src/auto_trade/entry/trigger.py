@@ -32,6 +32,22 @@ class TriggerAssessment:
 TriggerEvaluator = Callable[[LegSpec, Side, SymbolSnapshot], TriggerAssessment]
 
 
+def ladder_add_never_arms_evaluator(
+    leg: LegSpec, side: Side, snapshot: SymbolSnapshot
+) -> TriggerAssessment:
+    """A ``LegRole.ADD`` rung is an 08-managed second entry — the 05 entry lane NEVER arms it.
+
+    ``app/watch.py`` already skips ``LegRole.ADD`` legs before any trigger is evaluated, so this
+    evaluator is a DEFENSIVE second line only: registered to satisfy the weapon-arsenal invariant
+    (every declared trigger key needs an evaluator) while structurally guaranteeing that even if the
+    entry lane ever reached an ADD rung it can never approach/confirm/arm a phantom position. Always
+    returns not-approached / not-confirmed.
+    """
+    return TriggerAssessment(
+        approached=False, confirmed=False, evidence_refs=(), facts={}
+    )
+
+
 class TriggerEvaluatorRegistry:
     def __init__(self, evaluators: Mapping[Tuple[str, str], TriggerEvaluator]) -> None:
         copied = {}

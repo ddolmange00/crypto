@@ -14,6 +14,7 @@ import pytest
 
 from auto_trade.observe.models import MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
@@ -176,7 +177,13 @@ def test_long_blueprint_targets_the_nearest_structure_above_entry() -> None:
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
-    assert len(candidate.legs) == 1
+    # A5 now plans a conditional 2nd-entry ladder rung (LEG1 + ADD) on the pullback between the
+    # break-leg entry and the invalidation boundary; the ADD is a pullback zone below the LEG1 entry.
+    assert len(candidate.legs) == 2
+    assert candidate.legs[0].role is LegRole.LEG1
+    assert candidate.legs[1].role is LegRole.ADD
+    assert candidate.legs[1].band.high < candidate.legs[0].band.low  # ADD below entry (LONG pullback)
+    assert candidate.invalidation.boundary < candidate.legs[1].band.low  # ADD stays above invalidation
     assert candidate.invalidation.boundary == pytest.approx(103.0)
     assert candidate.invalidation.boundary < candidate.legs[0].band.low
     assert candidate.invalidation.noise_buffer == pytest.approx(0.5)  # 0.5*ATR

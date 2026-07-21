@@ -117,6 +117,30 @@ def test_tick_advances_waiting_leg_and_persists_event(tmp_path) -> None:
     assert leg.runtime.revision == 1
 
 
+def test_add_role_leg_is_never_armed_by_the_entry_watch(tmp_path) -> None:
+    # 대표님 2026-07-21: an ADD-role rung is an 08-managed second entry, NEVER a 05 entry. The entry
+    # watch must skip it so it can never emit an EntryIntent / open a phantom isolated position — it
+    # stays LegState.WAITING for the manage tick (_planned_add_leg) to surface. A_pullback now ladders.
+    from auto_trade.scenario.models import LegRole
+
+    store = _store(tmp_path)
+    scenario = _scenario()
+    add_legs = [leg for leg in scenario.legs if leg.role is LegRole.ADD]
+    assert add_legs, "fixture must carry a planned ADD rung for this guard to be meaningful"
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+
+    # Walk the tick three times: enough to drive LEG1 WAITING->APPROACHING->ARMED->INTENT_EMITTED.
+    for _ in range(3):
+        report = _tick(store, {scenario.symbol: snapshot}, now=snapshot.captured_at)
+        # Only ONE leg is ever evaluated/advanced per tick — the ADD leg is skipped before evaluation.
+        assert report.events_applied == 1
+
+    add_leg = store.read_leg(scenario.scenario_id, add_legs[0].leg_id)
+    assert add_leg.runtime.state is LegState.WAITING  # never armed, never an entry
+    assert add_leg.runtime.revision == 0
+
+
 def test_tick_walks_leg_to_intent_and_returns_emission(tmp_path) -> None:
     store = _store(tmp_path)
     scenario = _scenario()

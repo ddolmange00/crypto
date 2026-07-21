@@ -12,9 +12,14 @@ from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     ScenarioBlueprint,
 )
+from auto_trade.scenario.geometry_primitives.ladder import (
+    LADDER_ADD_TRIGGER_KEY,
+    LadderConfig,
+    ladder_add_trigger,
+    ladder_legs_and_allocation,
+)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
-    AllocationPlan,
     InvalidationSpec,
     LegRole,
     LegSpec,
@@ -30,7 +35,10 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 class FVGReclaimDayBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
-        {("fvg_reclaim_entry_window", "anchor_fresh_and_mark_inside_fvg_band")}
+        {
+            ("fvg_reclaim_entry_window", "anchor_fresh_and_mark_inside_fvg_band"),
+            LADDER_ADD_TRIGGER_KEY,
+        }
     )
     declared_invalidation_rules = frozenset({"closed_bar_beyond_fvg_far_edge"})
 
@@ -106,6 +114,37 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
 
         entry_band = PriceBand(anchor.band.low, anchor.band.high, anchor.band.mid)
         target_band = PriceBand(target.lo, target.hi, target.mid)
+        leg1 = LegSpec(
+            leg_id="leg1",
+            role=LegRole.LEG1,
+            anchor_id=anchor.anchor_id,
+            band=entry_band,
+            trigger=TriggerSpec(
+                "fvg_reclaim_entry_window",
+                "anchor_fresh_and_mark_inside_fvg_band",
+                900,
+                "15m",
+            ),
+            allocation_frac=0.90,
+            on_fail="cancel_leg",
+        )
+        # Grade-differentiated conditional 2nd-entry rung = a deeper reclaim inside the FVG, on the
+        # pullback between the reclaim entry and the FVG far-edge invalidation boundary (fires only
+        # under the 08 dynamic composite); a degenerate gap falls back to the single leg.
+        legs, allocation = ladder_legs_and_allocation(
+            leg1=leg1,
+            side=opinion.side,
+            invalidation_boundary=boundary,
+            opinion=opinion,
+            config=LadderConfig(),
+            add_trigger=ladder_add_trigger(
+                timeframe="15m", max_wait_seconds=900, not_before=None
+            ),
+            add_anchor_id=anchor.anchor_id,
+            fallback_reserve_frac=0.10,
+            single_leg_reason="single strategy-owned FVG reclaim entry",
+            ladder_reason="FVG reclaim entry with a conditional 2nd-entry ladder rung",
+        )
         evidence_refs = tuple(item.detector_id for item in opinion.detections)
         thesis = ThesisPlan(
             thesis_id=f"thesis-{digest[:16]}",
@@ -134,22 +173,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             style=opinion.style,
             created_at=created_at,
             expires_at=expires_at,
-            legs=(
-                LegSpec(
-                    leg_id="leg1",
-                    role=LegRole.LEG1,
-                    anchor_id=anchor.anchor_id,
-                    band=entry_band,
-                    trigger=TriggerSpec(
-                        "fvg_reclaim_entry_window",
-                        "anchor_fresh_and_mark_inside_fvg_band",
-                        900,
-                        "15m",
-                    ),
-                    allocation_frac=0.90,
-                    on_fail="cancel_leg",
-                ),
-            ),
+            legs=legs,
             invalidation=InvalidationSpec(
                 anchor_id=anchor.anchor_id,
                 boundary=boundary,
@@ -168,11 +192,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
                 "structure_trail",
                 14400,
             ),
-            allocation=AllocationPlan(
-                {LegRole.LEG1: 0.90},
-                0.10,
-                "single strategy-owned FVG reclaim entry",
-            ),
+            allocation=allocation,
             thesis_plan=thesis,
         )
 

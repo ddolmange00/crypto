@@ -428,7 +428,9 @@ def test_trigger_evaluation_skips_only_while_snapshot_precedes_not_before():
         scenario.legs[0],
         trigger=replace(scenario.legs[0].trigger, not_before=not_before),
     )
-    scenario = replace(scenario, legs=(leg,))
+    # Keep any planned ADD rung (A_pullback now ladders) so the allocation-role invariant holds;
+    # only leg1's not_before is under test here.
+    scenario = replace(scenario, legs=(leg, *scenario.legs[1:]))
 
     before = _watch(
         scenario,

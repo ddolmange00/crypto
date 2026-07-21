@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from auto_trade.entry.trigger import mark_inside_band_evaluator
+from auto_trade.entry.trigger import ladder_add_never_arms_evaluator, mark_inside_band_evaluator
 from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
+from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     MarketConditionSet,
@@ -87,6 +88,7 @@ def test_l1_active_mark_window_uses_owned_fail_closed_evaluators() -> None:
             "fvg_reclaim_entry_window",
             "anchor_fresh_and_mark_inside_fvg_band",
         ): mark_inside_band_evaluator,
+        LADDER_ADD_TRIGGER_KEY: ladder_add_never_arms_evaluator,
     }
     assert INVALIDATION_EVALUATORS == {
         "closed_bar_beyond_fvg_far_edge": closed_boundary_invalidation_evaluator,

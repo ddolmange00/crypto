@@ -14,6 +14,7 @@ import pytest
 from auto_trade.manage.adds import (
     AddConfig,
     PlannedAddLeg,
+    add_favorability,
     classify_add_situations,
     pyramid_add_band,
 )
@@ -80,6 +81,10 @@ def _classify(**overrides):
         momentum_value=None,
         candles=(_LADDER_BAR_LONG,),
         config=_CONFIG,
+        # A present, non-adverse dynamic composite by default (at the 0.0 floor -> permits) so the
+        # STRUCTURAL-trigger tests exercise the trigger. The dynamic-gate tests override this
+        # explicitly (adverse -0.5, favorable 0.8, unevaluable None) to drive the fail-closed gate.
+        favorability=0.0,
     )
     base.update(overrides)
     frame = base.pop("frame", _frame())
@@ -171,6 +176,81 @@ def test_ladder_rejects_stale_retouch_close_outside_band():
     reclaim = _candle(open_=92.0, high=97.0, low=90.5, close=96.0)  # close 96 > band high 95
     facts = _classify(frame=_frame(mark_price=94.0), candles=(reclaim,))
     assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+# ==================== dynamic composite favorability gate ====================
+# 대표님 2026-07-21: band-reach is only "consider this add"; the actual add is a CONTINUOUS composite
+# of conviction / regime / macro. A net-adverse composite abstains (애매/나쁨 = 스킵 = the martingale
+# guard "동적 판단이 나쁘면 add 안 함"); None (unevaluable = 판단 불가) now FAIL-CLOSES the dynamic
+# add too (grok 3-lens fix) — the structural gates (planned leg/pullback/dip-hold-resume/thesis) still
+# gate independently, so fail-closed means "no add without a live dynamic score", not "no structure".
+
+
+def test_add_favorability_blends_present_reads_and_drops_missing():
+    cfg = AddConfig()
+    # All present: weighted mean of conviction/regime/macro with the default (1.0, 0.5, 0.3) weights.
+    assert add_favorability(1.0, 1.0, 1.0, cfg) == pytest.approx(1.0)
+    assert add_favorability(-1.0, -1.0, -1.0, cfg) == pytest.approx(-1.0)
+    # Missing reads are dropped (present-only), not treated as a neutral 0.
+    assert add_favorability(0.6, None, None, cfg) == pytest.approx(0.6)
+    # All-missing -> None (unevaluable).
+    assert add_favorability(None, None, None, cfg) is None
+
+
+def test_adverse_composite_abstains_even_with_valid_structural_trigger():
+    # A structurally VALID ladder rung (band reached + dip-hold-resume) but a NET-ADVERSE dynamic
+    # composite (conviction/regime/macro all against) -> the add is never even produced.
+    facts = _classify(
+        frame=_frame(mark_price=94.0),
+        candles=(_LADDER_BAR_LONG,),
+        favorability=-0.5,
+    )
+    assert facts == ()
+
+
+def test_favorable_composite_permits_the_ladder():
+    facts = _classify(
+        frame=_frame(mark_price=94.0),
+        candles=(_LADDER_BAR_LONG,),
+        favorability=0.8,
+    )
+    assert Situation.PLANNED_LADDER_READY in _situations(facts)
+
+
+def test_neutral_composite_at_floor_permits_the_ladder():
+    # Exactly at the default 0.0 floor (net non-adverse) -> permitted (only strictly-below abstains).
+    facts = _classify(
+        frame=_frame(mark_price=94.0),
+        candles=(_LADDER_BAR_LONG,),
+        favorability=0.0,
+    )
+    assert Situation.PLANNED_LADDER_READY in _situations(facts)
+
+
+def test_unevaluable_composite_fail_closes_the_add():
+    # 대표님 2026-07-21 fail-CLOSED: favorability None (no evaluable dynamic read at all — conviction,
+    # regime, macro all absent) must ABSTAIN even on a structurally valid ladder ("판단 불가면 add
+    # 안 함"). The structural precondition alone is NOT sufficient; a the-moment judgment is required.
+    facts = _classify(
+        frame=_frame(mark_price=94.0),
+        candles=(_LADDER_BAR_LONG,),
+        favorability=None,
+    )
+    assert facts == ()
+
+
+def test_unevaluable_composite_fail_closes_the_pyramid_too():
+    # Fail-closed applies to BOTH triggers: a proven-winner pyramid with an unevaluable composite also
+    # abstains (the dynamic judgment gate precedes both structural triggers).
+    facts = _classify(
+        frame=_frame(mark_price=110.0),
+        favorable_r=1.2,
+        max_favorable_r=1.5,
+        momentum_value=0.5,
+        candles=(_RESUME_BAR_LONG,),
+        favorability=None,
+    )
+    assert facts == ()
 
 
 # ============================ PYRAMID_PROOF_READY ============================

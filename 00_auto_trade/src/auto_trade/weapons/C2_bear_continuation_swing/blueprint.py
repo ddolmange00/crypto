@@ -2,13 +2,17 @@
 
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
 from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
 from auto_trade.strategy.models import AnchorKind, Side
 
 
 class BearContinuationSwingBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
-        {("c2_bear_cont_retest", "new_closed_15m_rejects_broken_support_after_break")}
+        {
+            ("c2_bear_cont_retest", "new_closed_15m_rejects_broken_support_after_break"),
+            LADDER_ADD_TRIGGER_KEY,
+        }
     )
     declared_invalidation_rules = frozenset(
         {"closed_15m_above_bear_continuation_boundary"}
@@ -45,6 +49,7 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
             trigger_patience_seconds=4500,
             claim="a completed bearish continuation structure breaks support and rejects its first retest",
             expected_path="the broken flag or triangle support acts as resistance before continuation to the nearest eligible LevelBook structure",
+            enable_ladder=True,
         )
 
 

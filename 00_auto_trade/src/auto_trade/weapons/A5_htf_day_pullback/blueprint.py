@@ -20,9 +20,14 @@ from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     ScenarioBlueprint,
 )
+from auto_trade.scenario.geometry_primitives.ladder import (
+    LADDER_ADD_TRIGGER_KEY,
+    LadderConfig,
+    ladder_add_trigger,
+    ladder_legs_and_allocation,
+)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
-    AllocationPlan,
     InvalidationSpec,
     LegRole,
     LegSpec,
@@ -45,7 +50,7 @@ _TF_SECONDS = 900  # M15 trigger cadence
 
 
 class HtfDayPullbackBlueprint(ScenarioBlueprint):
-    declared_trigger_keys = frozenset({_TRIGGER_KEY})
+    declared_trigger_keys = frozenset({_TRIGGER_KEY, LADDER_ADD_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
 
     def __init__(self) -> None:
@@ -114,22 +119,39 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         evidence_refs = tuple(item.detector_id for item in opinion.detections)
-        legs = (
-            LegSpec(
-                leg_id="leg1",
-                role=LegRole.LEG1,
-                anchor_id=leg.anchor_id,
-                band=entry,
-                trigger=TriggerSpec(
-                    _TRIGGER_KEY[0],
-                    _TRIGGER_KEY[1],
-                    _TF_SECONDS * _RETEST_BARS,
-                    Timeframe.M15.value,
-                    leg.confirmed_at,
-                ),
-                allocation_frac=1.0,
-                on_fail="cancel_scenario",
+        leg1 = LegSpec(
+            leg_id="leg1",
+            role=LegRole.LEG1,
+            anchor_id=leg.anchor_id,
+            band=entry,
+            trigger=TriggerSpec(
+                _TRIGGER_KEY[0],
+                _TRIGGER_KEY[1],
+                _TF_SECONDS * _RETEST_BARS,
+                Timeframe.M15.value,
+                leg.confirmed_at,
             ),
+            allocation_frac=1.0,
+            on_fail="cancel_scenario",
+        )
+        # Grade-differentiated conditional 2nd-entry rung on the pullback between the break-leg entry
+        # and the prior-swing invalidation boundary (fires only under the 08 dynamic composite);
+        # a degenerate gap falls back to the original single leg (byte-identical).
+        legs, allocation = ladder_legs_and_allocation(
+            leg1=leg1,
+            side=opinion.side,
+            invalidation_boundary=boundary,
+            opinion=opinion,
+            config=LadderConfig(),
+            add_trigger=ladder_add_trigger(
+                timeframe=Timeframe.M15.value,
+                max_wait_seconds=_TF_SECONDS * _RETEST_BARS,
+                not_before=leg.confirmed_at,
+            ),
+            add_anchor_id=stop.anchor_id,
+            fallback_reserve_frac=0.0,
+            single_leg_reason="single closed-bar pullback-break entry toward the nearest structure",
+            ladder_reason="closed-bar pullback-break entry with a conditional 2nd-entry ladder rung",
         )
         claim = (
             "a HTF-aligned 15m pullback breaks the prior bar's extreme and "
@@ -160,11 +182,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
                 "structure_trail_while_htf_bias_holds",
                 _TF_SECONDS * _MAX_HOLDING_BARS,
             ),
-            allocation=AllocationPlan(
-                {LegRole.LEG1: 1.0},
-                0.0,
-                "single closed-bar pullback-break entry toward the nearest structure",
-            ),
+            allocation=allocation,
             thesis_plan=ThesisPlan(
                 thesis_id=f"thesis-{digest[:16]}",
                 claim=claim,

@@ -40,6 +40,7 @@ from auto_trade.entry.watcher import WatchAction, watch_leg
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.scenario.models import LegRole
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,14 @@ def run_scenario_watch_tick(
                 if leg_spec is None:
                     # A leg row without its owning spec is a corrupt pairing, not a normal
                     # tick outcome; skip it rather than fabricate a spec.
+                    continue
+                if leg_spec.role is LegRole.ADD:
+                    # An ADD-role rung is an 08-managed SECOND ENTRY (manage/adds.py +
+                    # app/manage_execution._planned_add_leg), NEVER a 05 entry: arming it here would
+                    # emit an EntryIntent and open a phantom ISOLATED position instead of blending
+                    # into the parent via the 08 ADD lane. It stays LegState.WAITING (which
+                    # _planned_add_leg's _ADD_LEG_REOPEN_STATES allows) so the manage tick surfaces
+                    # it. LEG1/LEG2 (plan-time split entries) are unaffected — only ADD is skipped.
                     continue
                 legs_evaluated += 1
                 result = watch_leg(

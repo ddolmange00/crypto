@@ -175,10 +175,13 @@ _LSR_FIELD = "long_short_ratio"
 # the pre-order states PLUS a CANCELLED leg (the clean-cancel re-open — a fully-unfilled CANCELLED
 # rung is re-usable; a partial-then-cancelled 08 rung is caught by the DURABLE ``filled_add_rung_ids``
 # check, not here). Every OTHER LegRuntime state (in-flight INTENT_EMITTED..CANCEL_PENDING, or a
-# genuine 05-lane terminal FILLED/PARTIALLY_FILLED/REJECTED/EXPIRED/INVALIDATED) blocks a fresh 08 ADD
-# — a DORMANT guard today (no ``LegRole.ADD`` ENTRY producer emits a 05 LEG2), kept for that future
-# wiring (L4 lock). The 08 rung-consumption SSOT is the DURABLE effect store, which a filled 08 ADD
-# stamps even though it never touches LegRuntime.
+# genuine 05-lane terminal FILLED/PARTIALLY_FILLED/REJECTED/EXPIRED/INVALIDATED) blocks a fresh 08 ADD.
+# The ladder producer IS now wired (pullback/continuation weapons emit a ``LegRole.ADD`` scenario rung
+# — geometry_primitives/ladder.py), but that rung is consumed by the 08 MANAGE lane, not armed by the
+# 05 ENTRY watcher (``app/watch.py`` excludes ``LegRole.ADD``); so THIS in-flight guard — which keys on
+# a 05-lane LEG2 ENTRY order for the add-leg — stays DORMANT (no 05-lane ``LegRole.ADD`` ENTRY producer
+# emits a LEG2), kept for that future wiring (L4 lock). The 08 rung-consumption SSOT is the DURABLE
+# effect store, which a filled 08 ADD stamps even though it never touches LegRuntime.
 _ADD_LEG_REOPEN_STATES = frozenset(
     {
         LegState.WAITING,
@@ -1913,10 +1916,13 @@ class ManageExecutionPipeline:
         un-filled CANCELLED) is NOT in the filled set, so it is re-available; only a genuinely-filled
         (or partial-then-cancelled) rung stays consumed.
 
-        A candidate carries at most one ``LegRole.ADD`` leg (roles are unique). The 05-lane in-flight
-        guard (``_ADD_LEG_REOPEN_STATES`` allow-list) is DORMANT today (no ``LegRole.ADD`` producer
-        05 LEG2), but kept so a future 05 LEG2 order in flight for this add-leg cannot be raced by an
-        08 ADD; pre-order / terminal LegRuntime states leave the rung to the durable fill check.
+        A candidate carries at most one ``LegRole.ADD`` leg (roles are unique) — now genuinely emitted
+        by the ladder producer and consumed HERE by the 08 lane. The 05-lane in-flight guard
+        (``_ADD_LEG_REOPEN_STATES`` allow-list) is still DORMANT today (the ladder rung is an
+        08-consumed scenario leg, never armed by the 05 ENTRY watcher, so no 05-lane ``LegRole.ADD``
+        ENTRY order exists), but kept so a future 05 LEG2 order in flight for this add-leg cannot be
+        raced by an 08 ADD; pre-order / terminal LegRuntime states leave the rung to the durable fill
+        check.
         """
         if stored is None:
             return None

@@ -113,6 +113,24 @@ class AddConfig:
     # Confirmed-swing half-window for the PYRAMID dynamic add band anchor — V2/PayoffConfig
     # swing_pivot_k = 2 (parity with the trail's structure anchor, no new constant).
     swing_pivot_k: int = 2
+    # --- Dynamic composite add-favorability (대표님 2026-07-21: "실제 트레이더처럼 ... 진짜 동적으로") ---
+    # The band-reach + dip-hold-resume structural precondition is only the "consider this add" trigger;
+    # whether to actually add is a DYNAMIC composite of the-moment reads (thesis signal strength /
+    # trend regime / US-macro), blended CONTINUOUSLY — not one fixed threshold on one factor. The blend
+    # (:func:`add_favorability`) must clear ``favorability_floor`` for a rung to fire; below it the add
+    # ABSTAINS (애매/나쁨 = 스킵) and setup COLLAPSE is handled upstream by the <=P2 blocking-fact gate
+    # (붕괴 = 청산). ``0.0`` floor = block a NET-ADVERSE composite (the martingale guard: "동적 판단이
+    # 나쁘면 add 안 함"); an absent composite (no evaluable read at all) FAIL-CLOSES the add (판단
+    # 불가 = add 안 함 — a 2nd entry needs a the-moment judgment; with none, don't add). Weights grade
+    # the reads by evidence strength, mirroring the
+    # conviction group-weight hierarchy: the strategy's own multi-group conviction is primary, the
+    # trend-continuation regime secondary, the US-macro a tertiary nudge (risk_score.py docstring).
+    # Floor + weights are documented forward-reweight targets (09 IC), tightened on paper data, not
+    # intuited constants (feedback_run_on_paper_not_kill_on_offline: start permissive, tune live).
+    favorability_floor: float = 0.0
+    favor_weight_conviction: float = 1.0
+    favor_weight_regime: float = 0.5
+    favor_weight_macro: float = 0.3
 
     def __post_init__(self) -> None:
         if (
@@ -135,6 +153,24 @@ class AddConfig:
             raise ValueError("rebound_retrace_min_r must be below rebound_retrace_max_r")
         if isinstance(self.swing_pivot_k, bool) or not isinstance(self.swing_pivot_k, int) or self.swing_pivot_k < 1:
             raise ValueError("swing_pivot_k must be an integer of at least one")
+        if (
+            isinstance(self.favorability_floor, bool)
+            or not isinstance(self.favorability_floor, (int, float))
+            or not math.isfinite(self.favorability_floor)
+            or not -1.0 <= float(self.favorability_floor) <= 1.0
+        ):
+            raise ValueError("favorability_floor must be finite in [-1, 1]")
+        for name in ("favor_weight_conviction", "favor_weight_regime", "favor_weight_macro"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be finite and non-negative")
+        if self.favor_weight_conviction + self.favor_weight_regime + self.favor_weight_macro <= 0:
+            raise ValueError("favor weights must sum to a positive total")
 
 
 @dataclass(frozen=True)
@@ -239,6 +275,64 @@ def _pyramid_retrace_ok(
     )
 
 
+def add_favorability(
+    conviction_delta: Optional[float],
+    regime_alignment: Optional[float],
+    macro_bias: Optional[float],
+    config: AddConfig,
+) -> Optional[float]:
+    """The dynamic composite add-favorability ∈ [-1, +1] (present-only weighted mean), or None.
+
+    Blends the-moment thesis reads the way a discretionary trader weighs a scale-in — signal strength
+    (``conviction_delta``, the strategy's own multi-group conviction), trend context
+    (``regime_alignment``: +1 trend-aligned continuation, -1 a regime in transition, 0 range) and the
+    US-macro nudge (``macro_bias`` ∈ {-1, 0, +1}). Each is oriented so ``+`` favors the add. Missing
+    reads (``None`` / non-finite) are DROPPED and the remaining weights renormalized (a neutral 0 IS a
+    present read, an absent one is not — same missingness discipline as the conviction synthesizer).
+    All-missing -> ``None`` (unevaluable: the caller then FAIL-CLOSES the add — no 2nd entry without a
+    dynamic read). This is a CONTINUOUS blend of multiple factors, never one fixed threshold on one
+    factor (대표님: "뭐 하나
+    정해서 하는 게 아니라 진짜 동적으로").
+    """
+    if not isinstance(config, AddConfig):
+        raise ValueError("config must be an AddConfig")
+    pairs = (
+        (_finite(conviction_delta), config.favor_weight_conviction),
+        (_finite(regime_alignment), config.favor_weight_regime),
+        (_finite(macro_bias), config.favor_weight_macro),
+    )
+    acc = 0.0
+    wsum = 0.0
+    for value, weight in pairs:
+        if value is None or weight <= 0:
+            continue
+        v = -1.0 if value < -1.0 else 1.0 if value > 1.0 else value
+        acc += v * weight
+        wsum += weight
+    if wsum <= 0:
+        return None
+    blended = acc / wsum
+    return -1.0 if blended < -1.0 else 1.0 if blended > 1.0 else blended
+
+
+def _favorability_permits_add(favorability: Optional[float], config: AddConfig) -> bool:
+    """The composite gate (FAIL-CLOSED): an unevaluable composite blocks; a present one must clear the floor.
+
+    대표님 2026-07-21 ("판단 불가면 2차 add 안 함"): the 2nd entry IS a discretionary the-moment
+    judgment, so with NO evaluable dynamic read (``None`` — conviction, regime, AND macro all absent)
+    the conservative default is to NOT add (fail-CLOSED), never a permissive fall-through. A present
+    composite BELOW the floor also abstains (애매/나쁨 = 스킵 — the martingale guard "동적 판단이
+    나쁘면 add 안 함"); at/above the floor it is permitted. This gate is layered ON TOP of the
+    structural preconditions (planned leg / pullback band / dip-hold-resume / thesis-intact), which
+    still gate independently — fail-closed here means "no add without a dynamic score", it does NOT
+    replace or weaken the structure.
+    """
+    fav = _finite(favorability)
+    if fav is None:
+        return False  # unevaluable dynamic judgment -> fail-closed (대표님: 판단 불가면 add 안 함)
+    return fav >= config.favorability_floor
+
+
 def _is_pullback_band(side: Side, band: Tuple[float, float], entry: float) -> bool:
     """A LADDER rung must be a PULLBACK zone relative to the average entry (grok S2-1).
 
@@ -264,6 +358,7 @@ def classify_add_situations(
     momentum_value: Optional[float],
     candles: Sequence[CandleBar],
     config: AddConfig,
+    favorability: Optional[float] = None,
 ) -> Tuple[SituationFact, ...]:
     """Emit the concurrent P5 add situation facts for one position on one tick (pure, no I/O).
 
@@ -277,12 +372,25 @@ def classify_add_situations(
     disqualifier OR any future adverse producer) fired this tick, so an add is never even PRODUCED
     beside a compromised thesis (not merely lattice-suppressed at execution). P3+ facts (TP1 /
     exhaustion / hold) do not block production — the lattice ranks them ahead at resolve time.
+
+    ``favorability`` (대표님 2026-07-21) is the-moment DYNAMIC composite read (:func:`add_favorability`
+    of conviction / regime / macro) the caller computes. Band-reach + dip-hold-resume is only the
+    "consider" trigger; a NET-ADVERSE composite (below ``config.favorability_floor``) ABSTAINS both
+    triggers (애매/나쁨 = 스킵; the martingale guard is this dynamic judgment, not a separate gate).
+    ``None`` (unevaluable — no dynamic read at all) FAIL-CLOSES: the add abstains (대표님: 판단 불가면
+    2차 add 안 함). The structural preconditions above still gate independently.
     """
     if not isinstance(config, AddConfig):
         raise ValueError("config must be an AddConfig")
     # Goal §4.3 common gate: an unconsumed planned add leg, an intact thesis (no <=P2 blocking fact
     # this tick), and no unknown orders. A martingale (no planned leg) is blocked here outright.
     if planned_add_leg is None or has_unknown_orders or blocking_fact_present:
+        return ()
+    # Dynamic composite gate (FAIL-CLOSED): a net-adverse the-moment read abstains outright (the add is
+    # never even produced beside an unfavorable dynamic judgment), AND an unevaluable composite (None —
+    # no conviction/regime/macro read at all) also abstains here (판단 불가 = add 안 함). The
+    # LADDER/PYRAMID structural triggers below only decide WHEN the composite is evaluable and non-adverse.
+    if not _favorability_permits_add(favorability, config):
         return ()
     if not candles:
         return ()  # no confirmed bar -> no resume can be proven -> abstain (never a touch-fire)
@@ -388,4 +496,10 @@ def _latest_on_side(
     return None
 
 
-__all__ = ["AddConfig", "PlannedAddLeg", "classify_add_situations", "pyramid_add_band"]
+__all__ = [
+    "AddConfig",
+    "PlannedAddLeg",
+    "add_favorability",
+    "classify_add_situations",
+    "pyramid_add_band",
+]

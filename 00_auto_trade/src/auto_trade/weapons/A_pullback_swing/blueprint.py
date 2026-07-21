@@ -10,9 +10,14 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.levels.query import nearest_resistance, nearest_support
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.ladder import (
+    LADDER_ADD_TRIGGER_KEY,
+    LadderConfig,
+    ladder_add_trigger,
+    ladder_legs_and_allocation,
+)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
 from auto_trade.scenario.models import (
-    AllocationPlan,
     InvalidationSpec,
     LegRole,
     LegSpec,
@@ -28,7 +33,7 @@ from auto_trade.strategy.models import Side
 
 class PullbackSwingBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
-        {("touch_anchor", "close_reclaims_anchor")}
+        {("touch_anchor", "close_reclaims_anchor"), LADDER_ADD_TRIGGER_KEY}
     )
     declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
 
@@ -136,6 +141,25 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             expected_path=expected_path,
             invalidation_ref=invalidation_anchor.id,
         )
+        # Plan a grade-differentiated conditional 2nd-entry (ADD) rung on the structure-anchored
+        # pullback between the entry and the invalidation boundary; a degenerate gap falls back to the
+        # original single leg (byte-identical). The rung only FIRES under the 08 dynamic composite.
+        legs, allocation = ladder_legs_and_allocation(
+            leg1=leg,
+            side=opinion.side,
+            invalidation_boundary=boundary,
+            opinion=opinion,
+            config=LadderConfig(),
+            add_trigger=ladder_add_trigger(
+                timeframe=leg.trigger.timeframe,
+                max_wait_seconds=leg.trigger.max_wait_seconds,
+                not_before=leg.trigger.not_before,
+            ),
+            add_anchor_id=invalidation_anchor.id,
+            fallback_reserve_frac=0.10,
+            single_leg_reason="single structural pullback entry",
+            ladder_reason="structural pullback entry with a conditional 2nd-entry ladder rung",
+        )
         return ScenarioCandidate(
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
@@ -149,12 +173,10 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             style=opinion.style,
             created_at=created_at,
             expires_at=expires_at,
-            legs=(leg,),
+            legs=legs,
             invalidation=invalidation,
             payoff=PayoffPlan((target_spec,), "structure_trail", 14400),
-            allocation=AllocationPlan(
-                {LegRole.LEG1: 0.90}, 0.10, "single structural pullback entry"
-            ),
+            allocation=allocation,
             thesis_plan=thesis,
         )
 

@@ -36,6 +36,7 @@ from auto_trade.manage.service import (
     ManageTickPlan,
     _assemble_add_intent,
     _assemble_directive,
+    _regime_alignment,
     run_manage_tick,
 )
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -331,6 +332,10 @@ def test_planned_ladder_resolves_and_assembles_a_quantity_free_add_intent() -> N
         has_unknown_orders=False,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        # A present (non-adverse) dynamic read so the fail-CLOSED composite gate permits: a live RANGE
+        # regime contributes a neutral 0.0 (>= the 0.0 floor). Without ANY dynamic read the gate would
+        # now fail-close (판단 불가면 add 안 함) — proven separately below.
+        current_regime=MarketRegime.RANGE,
     )
     assert plan.decision.situation is Situation.PLANNED_LADDER_READY
     assert plan.decision.action is ManageAction.ADD_PARTIAL
@@ -342,6 +347,75 @@ def test_planned_ladder_resolves_and_assembles_a_quantity_free_add_intent() -> N
     assert plan.add_intent.leg_id == "leg-1"  # the physical parent leg (judgment 2)
     assert plan.add_intent.add_band == (90.0, 95.0)
     assert plan.reason == REASON_ADD_INTENT_ASSEMBLED
+
+
+def test_adverse_dynamic_composite_blocks_the_ladder_in_the_service() -> None:
+    # 대표님 2026-07-21: the ladder rung is structurally valid (mark in band + dip-hold-resume) but a
+    # NET-ADVERSE the-moment composite — a bearish conviction AND a TRANSITION regime for a LONG —
+    # blocks the add end-to-end through run_manage_tick (proves the composite is wired, not dead).
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=Conviction(delta=-0.8, n_groups=3),  # strong against-thesis read
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        current_regime=MarketRegime.TRANSITION,  # regime rotating -> adverse continuation context
+    )
+    assert plan.decision.situation is not Situation.PLANNED_LADDER_READY
+    assert plan.decision.action is not ManageAction.ADD_PARTIAL
+    assert plan.add_intent is None
+
+
+def test_unevaluable_dynamic_composite_fail_closes_the_ladder_in_the_service() -> None:
+    # 대표님 2026-07-21 fail-CLOSED end-to-end: a structurally valid ladder rung but NO evaluable
+    # dynamic read at all — a neutral conviction (n_groups == 0 -> dropped), no regime (UNKNOWN/None
+    # -> dropped), no macro context -> the composite is None -> the add ABSTAINS (판단 불가면 add
+    # 안 함). This proves the gate is fail-closed at the service boundary, not merely a unit default.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.scenario.edge import CellKey
+
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    plan = run_manage_tick(
+        _frame(position, mark_price=94.0),
+        candles=(_ladder_bar(),),
+        level_book=_level_book(),
+        conviction=_NEUTRAL,  # n_groups == 0 -> no conviction read
+        config=_CONFIG,
+        now=NOW,
+        directive_ttl_sec=_TTL,
+        has_unknown_orders=False,
+        planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
+        cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        # current_regime omitted (None/UNKNOWN -> regime dropped) and no macro_context -> all reads absent.
+    )
+    assert plan.decision.situation is not Situation.PLANNED_LADDER_READY
+    assert plan.decision.action is not ManageAction.ADD_PARTIAL
+    assert Situation.PLANNED_LADDER_READY not in plan.decision.suppressed_situations
+    assert plan.add_intent is None
+
+
+def test_regime_alignment_boosts_only_thesis_aligned_trend() -> None:
+    # grok+quant S3: TREND is direction-agnostic, so its continuation boost is gated on the
+    # side-normalized thesis momentum. Aligned momentum (> 0) -> +1; a trend running AGAINST the
+    # position (momentum < 0) or an unknown direction (momentum None) -> 0 (no unearned boost), never
+    # the old unconditional +1. TRANSITION stays adverse (-1), RANGE neutral (0), UNKNOWN -> None.
+    assert _regime_alignment(MarketRegime.TREND, 0.8) == 1.0
+    assert _regime_alignment(MarketRegime.TREND, -0.8) == 0.0  # counter-trend: no favor
+    assert _regime_alignment(MarketRegime.TREND, 0.0) == 0.0  # flat: no favor
+    assert _regime_alignment(MarketRegime.TREND, None) == 0.0  # direction unknown: no favor
+    assert _regime_alignment(MarketRegime.TRANSITION, 0.8) == -1.0  # breaking down: adverse
+    assert _regime_alignment(MarketRegime.RANGE, 0.8) == 0.0  # not trending: neutral
+    assert _regime_alignment(MarketRegime.UNKNOWN, 0.8) is None  # uncomputable: dropped
+    assert _regime_alignment(None, 0.8) is None
 
 
 def test_planned_ladder_without_cell_key_defers_the_intent() -> None:
@@ -359,6 +433,7 @@ def test_planned_ladder_without_cell_key_defers_the_intent() -> None:
         has_unknown_orders=False,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
         cell_key=None,  # no cell_key -> the intent cannot assemble yet
+        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the gate permits
     )
     assert plan.decision.action is ManageAction.ADD_PARTIAL
     assert plan.add_intent is None
@@ -426,6 +501,7 @@ def test_augmentation_add_assembles_beside_a_tighten_directive() -> None:
         momentum_value=1.0,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the gate permits
     )
     # The elected lattice decision is the protective TIGHTEN (unchanged by the augmentation).
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
@@ -643,6 +719,7 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band() -> Non
         bars_held=5,           # >= min_bars_before_breakeven 3 -> BE stop computes (= entry 100)
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the add gate permits
     )
     # The protective TIGHTEN is elected and executes (BE-to-entry stop 100).
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
@@ -683,6 +760,7 @@ def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> N
         # bars_held omitted -> breakeven_stop abstains -> no tighten stop -> no invasion.
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
+        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the add gate permits
     )
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
@@ -801,6 +879,7 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() 
         bars_held=5,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.SHORT, style="swing"),
+        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the add gate permits
     )
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP

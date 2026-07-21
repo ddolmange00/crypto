@@ -5,11 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import timedelta
-from typing import FrozenSet
+from typing import FrozenSet, Optional
 
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime, Timeframe, candle_cadence_errors
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.geometry_primitives.ladder import (
+    LadderConfig,
+    ladder_add_trigger,
+    ladder_legs_and_allocation,
+)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
     AllocationPlan,
@@ -121,6 +126,8 @@ def build_short_pattern_retest_candidate(
     trigger_patience_seconds: int,
     claim: str,
     expected_path: str,
+    enable_ladder: bool = False,
+    ladder_config: Optional[LadderConfig] = None,
 ) -> ScenarioCandidate:
     if opinion.side is not Side.SHORT:
         raise BlueprintCannotMaterialize("pattern_side_unsupported")
@@ -203,6 +210,49 @@ def build_short_pattern_retest_candidate(
     ).hexdigest()
     evidence_refs = tuple(item.detector_id for item in opinion.detections)
     geometry_refs = tuple(anchor.anchor_id for anchor in anchors) + (target.id,)
+    leg1 = LegSpec(
+        leg_id="leg1",
+        role=LegRole.LEG1,
+        anchor_id=neckline.anchor_id,
+        band=entry,
+        trigger=TriggerSpec(
+            trigger_event,
+            trigger_confirmation,
+            trigger_patience_seconds,
+            Timeframe.M15.value,
+            geometry.break_bar_close_time,
+        ),
+        allocation_frac=1.0,
+        on_fail="cancel_scenario",
+    )
+    if enable_ladder:
+        # Opt-in grade-differentiated conditional 2nd-entry rung = a SHORT rally-retest between the
+        # broken-support entry and the pattern invalidation boundary (fires only under the 08 dynamic
+        # composite). A degenerate gap falls back to the single leg (byte-identical). Callers that do
+        # NOT opt in (e.g. C1 topping reversal) keep the exact single-leg candidate below.
+        legs, allocation = ladder_legs_and_allocation(
+            leg1=leg1,
+            side=opinion.side,
+            invalidation_boundary=boundary,
+            opinion=opinion,
+            config=ladder_config or LadderConfig(),
+            add_trigger=ladder_add_trigger(
+                timeframe=Timeframe.M15.value,
+                max_wait_seconds=trigger_patience_seconds,
+                not_before=geometry.break_bar_close_time,
+            ),
+            add_anchor_id=invalidation.anchor_id,
+            fallback_reserve_frac=0.0,
+            single_leg_reason="single post-break retest; no immediate chase and no averaging leg",
+            ladder_reason="post-break retest with a conditional 2nd-entry ladder rung",
+        )
+    else:
+        legs = (leg1,)
+        allocation = AllocationPlan(
+            {LegRole.LEG1: 1.0},
+            0.0,
+            "single post-break retest; no immediate chase and no averaging leg",
+        )
     return ScenarioCandidate(
         scenario_id=f"scenario-{digest[:20]}",
         input_digest=digest,
@@ -216,23 +266,7 @@ def build_short_pattern_retest_candidate(
         style=opinion.style,
         created_at=snapshot.captured_at,
         expires_at=expires_at,
-        legs=(
-            LegSpec(
-                leg_id="leg1",
-                role=LegRole.LEG1,
-                anchor_id=neckline.anchor_id,
-                band=entry,
-                trigger=TriggerSpec(
-                    trigger_event,
-                    trigger_confirmation,
-                    trigger_patience_seconds,
-                    Timeframe.M15.value,
-                    geometry.break_bar_close_time,
-                ),
-                allocation_frac=1.0,
-                on_fail="cancel_scenario",
-            ),
-        ),
+        legs=legs,
         invalidation=InvalidationSpec(
             anchor_id=invalidation.anchor_id,
             boundary=boundary,
@@ -244,11 +278,7 @@ def build_short_pattern_retest_candidate(
             "structure_target_then_trail_while_pattern_thesis_holds",
             14400,
         ),
-        allocation=AllocationPlan(
-            {LegRole.LEG1: 1.0},
-            0.0,
-            "single post-break retest; no immediate chase and no averaging leg",
-        ),
+        allocation=allocation,
         thesis_plan=ThesisPlan(
             thesis_id=f"thesis-{digest[:16]}",
             claim=claim,

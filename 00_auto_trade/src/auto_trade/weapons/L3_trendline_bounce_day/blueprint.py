@@ -8,9 +8,14 @@ from datetime import timedelta
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.geometry_primitives.ladder import (
+    LADDER_ADD_TRIGGER_KEY,
+    LadderConfig,
+    ladder_add_trigger,
+    ladder_legs_and_allocation,
+)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import (
-    AllocationPlan,
     InvalidationSpec,
     LegRole,
     LegSpec,
@@ -27,7 +32,10 @@ from auto_trade.weapons.L3_trendline_bounce_day.detectors import TrendlineGeomet
 
 class TrendlineBounceDayBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
-        {("trendline_retest_hold", "closed_bar_rejects_projected_trendline_band")}
+        {
+            ("trendline_retest_hold", "closed_bar_rejects_projected_trendline_band"),
+            LADDER_ADD_TRIGGER_KEY,
+        }
     )
     declared_invalidation_rules = frozenset(
         {"closed_bar_beyond_projected_trendline_buffer"}
@@ -116,6 +124,40 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
         if expires_at <= created_at:
             raise BlueprintCannotMaterialize("opinion_expired")
         evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        leg1 = LegSpec(
+            leg_id="leg1",
+            role=LegRole.LEG1,
+            anchor_id=anchor.anchor_id,
+            band=entry,
+            trigger=TriggerSpec(
+                "trendline_retest_hold",
+                "closed_bar_rejects_projected_trendline_band",
+                900,
+                geometry.timeframe.value,
+                target_close_time,
+            ),
+            allocation_frac=0.90,
+            on_fail="cancel_leg",
+        )
+        # Grade-differentiated conditional 2nd-entry rung = a deeper retest between the projected
+        # trendline entry and the trendline-buffer invalidation boundary (fires only under the 08
+        # dynamic composite); a degenerate gap falls back to the single leg.
+        legs, allocation = ladder_legs_and_allocation(
+            leg1=leg1,
+            side=opinion.side,
+            invalidation_boundary=boundary,
+            opinion=opinion,
+            config=LadderConfig(),
+            add_trigger=ladder_add_trigger(
+                timeframe=geometry.timeframe.value,
+                max_wait_seconds=900,
+                not_before=target_close_time,
+            ),
+            add_anchor_id=anchor.anchor_id,
+            fallback_reserve_frac=0.10,
+            single_leg_reason="single projected trendline retest entry",
+            ladder_reason="projected trendline retest with a conditional 2nd-entry ladder rung",
+        )
         return ScenarioCandidate(
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
@@ -129,23 +171,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             style=opinion.style,
             created_at=created_at,
             expires_at=expires_at,
-            legs=(
-                LegSpec(
-                    leg_id="leg1",
-                    role=LegRole.LEG1,
-                    anchor_id=anchor.anchor_id,
-                    band=entry,
-                    trigger=TriggerSpec(
-                        "trendline_retest_hold",
-                        "closed_bar_rejects_projected_trendline_band",
-                        900,
-                        geometry.timeframe.value,
-                        target_close_time,
-                    ),
-                    allocation_frac=0.90,
-                    on_fail="cancel_leg",
-                ),
-            ),
+            legs=legs,
             invalidation=InvalidationSpec(
                 anchor_id=anchor.anchor_id,
                 boundary=boundary,
@@ -164,11 +190,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
                 "projected_trendline_then_structure_trail",
                 14400,
             ),
-            allocation=AllocationPlan(
-                {LegRole.LEG1: 0.90},
-                0.10,
-                "single projected trendline retest entry",
-            ),
+            allocation=allocation,
             thesis_plan=ThesisPlan(
                 thesis_id=f"thesis-{digest[:16]}",
                 claim=claim,

@@ -69,6 +69,7 @@ from auto_trade.levels.models import LevelBook
 from auto_trade.manage.adds import (
     AddConfig,
     PlannedAddLeg,
+    add_favorability,
     classify_add_situations,
     pyramid_add_band,
 )
@@ -338,6 +339,35 @@ def _validate_closed_bars(candles: Sequence[CandleBar], observed_at: datetime) -
         )
 
 
+def _regime_alignment(
+    current_regime: Optional[MarketRegime], thesis_momentum: Optional[float]
+) -> Optional[float]:
+    """Map the live regime to a THESIS-ALIGNED ADD trend-context score ∈ {-1, 0, +1}, or None.
+
+    The regime axis (ADX+Hurst, observe/conditions.py) measures whether the market is TRENDING, not
+    its DIRECTION — so a bare TREND cannot tell whether the trend helps or hurts THIS position
+    (grok+quant S3). The continuation boost is therefore GATED on the side-normalized
+    ``thesis_momentum`` (soft_facts: +1 = strong thesis-aligned momentum, -1 = against): a TREND is
+    favorable (+1) ONLY when momentum still runs in the thesis direction (``> 0``); a trend whose
+    momentum has turned against the position — or whose direction is unknown (momentum missing) —
+    earns NO boost (0), never the unconditional +1 a counter-trend position used to receive (역행이면
+    부스트 없음). TRANSITION (the trend breaking down / rotating) stays adverse (-1); RANGE
+    neutral-present (0); UNKNOWN / absent -> None (dropped from the composite, not fabricated). This is
+    a soft continuation-context read layered on top of the already thesis-relative conviction (double
+    alignment), never a direction veto (risk_score docstring: coin setup is primary).
+    """
+    if current_regime is MarketRegime.TREND:
+        momentum = _finite(thesis_momentum)
+        if momentum is not None and momentum > 0:
+            return 1.0  # trending AND momentum still thesis-aligned -> continuation favor
+        return 0.0  # trending but momentum against / flat / unknown -> no unearned boost
+    if current_regime is MarketRegime.TRANSITION:
+        return -1.0
+    if current_regime is MarketRegime.RANGE:
+        return 0.0
+    return None  # UNKNOWN / None -> unevaluable
+
+
 def run_manage_tick(
     frame: ManageFrame,
     *,
@@ -484,10 +514,33 @@ def run_manage_tick(
         situation_priority(fact.situation) <= Priority.P2_FORCED_REDUCE
         for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
     )
+    # Dynamic composite add-favorability (대표님 2026-07-21: "실제 트레이더처럼 ... 진짜 동적으로").
+    # Band-reach is only the "consider this add" trigger; whether to actually add is a CONTINUOUS
+    # composite of the-moment reads — the strategy's own conviction (signal strength), the trend
+    # regime (continuation context), and the US-macro nudge — blended in adds.add_favorability and
+    # gated against ``favorability_floor``. Each read reuses an EXISTING live producer (no fabricated
+    # signal): conviction from build_group_evidence, current_regime from the coherent snapshot (its
+    # continuation boost gated on the side-normalized momentum so a COUNTER-trend position is never
+    # boosted, grok+quant S3), macro from the O6 read via the SAME resolved_risk_config the hold seam
+    # uses. A missing read is dropped (present-only); all-missing -> None -> the dynamic gate
+    # FAIL-CLOSES the add (판단 불가면 add 안 함), never a permissive fall-through.
+    add_conviction_delta = conviction.delta if conviction.n_groups > 0 else None
+    add_regime_alignment = _regime_alignment(current_regime, momentum_value)
+    add_macro_bias: Optional[float] = None
+    if macro_context is not None:
+        add_risk_score = synthesize_risk_score(macro_context.us_market, resolved_risk_config)
+        if add_risk_score is not None:
+            add_macro_bias = float(
+                macro_side_bias(add_risk_score, position.side is Side.LONG, resolved_risk_config)
+            )
+    add_favorability_score = add_favorability(
+        add_conviction_delta, add_regime_alignment, add_macro_bias, resolved_add_config
+    )
     # 42i-f: the P5 planned-add facts. Abstains unless an unconsumed planned add leg exists, the
-    # thesis is intact (no <=P2 fact), no unknown orders, and a trigger confirms with a resume bar
-    # (never a bare level touch / a loser add — see adds.py). An absent ``planned_add_leg`` (an
-    # existing caller) yields () so the pre-42i-f path is byte-identical.
+    # thesis is intact (no <=P2 fact), no unknown orders, an EVALUABLE non-adverse dynamic composite
+    # (unevaluable = 판단 불가 = fail-closed), and a trigger confirms with a resume bar (never a bare
+    # level touch / a loser add — see adds.py). An absent ``planned_add_leg`` (an existing caller)
+    # yields () so the pre-42i-f path is byte-identical.
     add_facts = classify_add_situations(
         frame,
         planned_add_leg=planned_add_leg,
@@ -498,6 +551,7 @@ def run_manage_tick(
         momentum_value=momentum_value,
         candles=candles,
         config=resolved_add_config,
+        favorability=add_favorability_score,
     )
     # 42j-b: SCALE_IN_INVALIDATED — an unconsumed planned add rung whose thesis was invalidated this
     # tick (a co-firing P1/P2 trigger). Computed over the trigger-bearing facts (NOT add_facts — the
