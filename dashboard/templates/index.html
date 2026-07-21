@@ -609,7 +609,7 @@
          2026-07-21 재배선: 미장 스냅샷(mbUs)/일정(mbUpcoming)은 V3 O6 매크로 관측
          (macro_observations.sqlite3)을 read-only 직독해 **실데이터**로 채운다. 아래는 소스 현황:
            · 미장 스냅샷(mbUs)        ← ✅ V3 macro 스토어 직독(SPY/QQQ/UUP/TLT/VIXY + FRED DGS10/VIXCLS)
-           · 다가오는 일정(mbUpcoming) ← FOMC/CPI/NFP — 봇이 tick 마다 계산하나 스토어에 미영속(표시 소스 없음)
+           · 다가오는 일정(mbUpcoming) ← FOMC/CPI/NFP — 봇의 observe/macro_calendar SSOT 직독(순수 계산·저장 불필요)
            · 오늘의 방향성(mbBias)     ← V3 미생산(방향 = setup 주도, 파이프라인 방향 veto 폐기)
            · 실적(mbEarnings)/소셜(mbSocial) ← 미관측(뉴스/소셜 RSS 생산자 후속 배선)
            · 주요 뉴스(newsList)      ← 미관측(뉴스 피드 후속 배선)
@@ -626,7 +626,7 @@
           <div class="brief-live">
             <div class="subhead">미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></div>
             <div class="kpistrip" id="mbUs" style="margin-top:8px"></div>
-            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">FOMC/CPI/NFP · 봇 tick 계산(미영속)</span></div>
+            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">FOMC/CPI/NFP · 봇 매크로 캘린더 직독</span></div>
             <div id="mbUpcoming"></div>
           </div>
           <!-- 아래 축(AI 해석·방향성·실적·소셜·뉴스)은 V2 외부 수집기(FRED/NEWS/CRYPTOPANIC/로컬 LLM)가
@@ -2231,7 +2231,7 @@
         upBox.innerHTML = ups.length ? ups.map(u => {
           const cls = u.d_days <= 0 ? "bad" : u.d_days <= 2 ? "warn" : "";
           return `<span class="evchip ${cls}"><b>${esc(u.kind)}</b> D-${u.d_days} · ${esc(u.date)}</span>`;
-        }).join("") : `<div class="empty muted">FOMC/CPI/NFP 일정은 봇이 관리 tick 마다 계산하나 관측 스토어에 미영속 — 표시 소스 없음(후속: EventContext 영속화 시 표기).</div>`;
+        }).join("") : `<div class="empty muted">등록된 FOMC/CPI/NFP 일정이 모두 지났습니다 — observe/macro_calendar 의 스케줄 갱신 필요(runway 소진).</div>`;
         // 해석 = 봇 동작 인용: 이벤트 게이트는 **발표 당일에만** 발동(차단 아님 — CAUTIOUS+사이즈 축소,
         // 2026-07-15 도리 코드화). D-n 은 사실 거리 표시일 뿐, 봇은 사전 감속하지 않는다.
         if (ups.length) {

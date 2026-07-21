@@ -4218,6 +4218,38 @@ def _read_v3_macro(
     return True, [dict(r) for r in rows], None
 
 
+def _build_upcoming_macro_events(now: datetime, *, limit: int = 6) -> list[dict[str, Any]]:
+    """다가오는 FOMC/CPI/NFP — 봇의 매크로 캘린더 SSOT 직독 (2026-07-22).
+
+    이 패널은 "봇이 tick 마다 계산하나 미영속이라 표시 소스 없음" 으로 비어 있었다. 그러나 일정은
+    피드가 아니라 ``observe/macro_calendar`` 의 **하드코딩 스케줄에서 나오는 순수 계산**이다 — 저장이
+    필요 없고, 같은 모듈을 호출하면 봇이 보는 것과 정확히 같은 값이 나온다(재판정 0, 거울 원칙).
+    영속화를 기다릴 이유가 없었던 항목이다.
+
+    ``runway_days`` 가 바닥나면(스케줄 소진) 빈 목록이 정상이므로, 호출부가 그 사유를 구분해 표기한다.
+    """
+    try:
+        from auto_trade.observe.macro_calendar import all_events
+    except Exception:  # noqa: BLE001 — 대시보드는 봇 import 실패에 절대 죽지 않는다
+        return []
+    out: list[dict[str, Any]] = []
+    for event in all_events():
+        delta_days = (event.scheduled_at - now).total_seconds() / 86400.0
+        if delta_days < -0.5:  # 이미 지난 발표는 제외(당일은 D-0 로 남긴다)
+            continue
+        out.append(
+            {
+                "kind": event.kind.value.upper(),
+                "label": event.label,
+                "date": event.scheduled_at.strftime("%m-%d %H:%M UTC"),
+                "d_days": max(0, int(delta_days) + (1 if delta_days > 0 else 0)),
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     """미장 스냅샷 패널(market_brief) — V3 macro 스토어 직독(mirror, fail-soft).
 
@@ -4227,7 +4259,11 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     """
     base: dict[str, Any] = {
         "us_indices": None, "macro_events": [], "earnings_events": [],
-        "social_events": [], "upcoming": [], "generated_at_utc": None,
+        "social_events": [],
+        # 봇의 매크로 캘린더 SSOT 직독(순수 계산 — 저장 불필요). 아래 조기 return 경로에서도
+        # 채워진 채로 나가야 한다: 미장 관측 스토어가 없어도 일정은 계산 가능하기 때문이다.
+        "upcoming": _build_upcoming_macro_events(datetime.now(timezone.utc)),
+        "generated_at_utc": None,
         "blank_reason": None, "error": None,
     }
     path = _v3_macro_db_path()
