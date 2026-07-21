@@ -801,8 +801,17 @@ def test_prepare_atomically_rejects_cross_group_shared_cap_overallocation(
     path = tmp_path / "runtime.sqlite3"
     first_order, first_decision = _order()
     shared_cap = getattr(first_decision.reservation, amount_field) * 1.5
+    # Margin headroom (inverted sizing, 2026-07-21): the policy notional is 1.0x equity, so the
+    # snapshot margin cap would trip before the SHARED cap this test parameterizes — unless the
+    # margin cap IS the parameterized cap, in which case it must keep the test's own value.
+    headroom = (
+        {}
+        if cap_field == "portfolio_margin_cap_cash"
+        else {"portfolio_margin_cap_cash": 1_000_000.0}
+    )
     first_reservation = replace(
         first_decision.reservation,
+        **headroom,
         **{cap_field: shared_cap},
     )
     second_decision, second_intent = _decision_and_intent()
@@ -818,6 +827,7 @@ def test_prepare_atomically_rejects_cross_group_shared_cap_overallocation(
         group_id=second_intent.reservation_group_id,
         intent_id=second_intent.intent_id,
         intent_payload_digest=second_intent.payload_digest,
+        **headroom,
         **{cap_field: shared_cap},
     )
     second_approval = replace(

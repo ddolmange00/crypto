@@ -592,18 +592,26 @@ class EntryExecutionPipeline:
         protect_client_order_id = f"protect:{client_order_id}"
 
         # STOP leg (mandatory protection) — armed FIRST so the position is never unprotected.
-        # The protective stop is the intent's invalidation boundary (== the approved stop):
-        # time-independent, so protection is also driven from the intent + projection.
-        # LATENT COUPLING (upstream ownership): the invalidation direction/level is OWNED by
-        # the scenario/thesis (entry.models.EntryIntent.invalidation); this module only reads
-        # it as the close-position stop. It never re-derives or flips it — a stop that faces
-        # the wrong side of the fill is an upstream (scenario/risk) defect to fix there, not a
-        # place to patch a direction here (that would fork the invalidation SSOT).
+        # The protective stop is the stop the RISK ENGINE APPROVED, read back from this order's own
+        # durable fact row. It is NOT the intent's invalidation any more (2026-07-21, sizing
+        # direction inverted): the engine now derives the stop from the size policy
+        # (``risk_fraction / target_notional_fraction``) and sizes the position against THAT, so
+        # arming the (tighter) thesis invalidation instead would stop the position out far earlier
+        # than the risk budget it was sized for — losing well under 1R per stop-out while dying to
+        # the ordinary noise the wider stop exists to survive. The invalidation stays on the intent
+        # and still governs THESIS death in 08 manage; it is simply not the mechanical stop.
+        # Durable (not the in-memory order) so this stays crash-resume safe, and single-sourced so
+        # the armed stop can never drift from the approved geometry.
+        approved_stop = self._effect_store.read_approved_stop_price(client_order_id)
+        if approved_stop is None:
+            raise RuntimeError(
+                "filled entry order has no durable approved stop to arm protection from"
+            )
         stop_approval = self._protective_approval(
             intent,
             order_base,
             management_approval_id=f"mgmt-protect:{client_order_id}",
-            stop_price=intent.invalidation.boundary,
+            stop_price=approved_stop,
             take_profit_price=None,
         )
         stop_order = plan_protection(

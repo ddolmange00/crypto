@@ -2746,6 +2746,29 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def read_approved_stop_price(self, client_order_id: str) -> Optional[float]:
+        """The stop the RISK ENGINE approved for an order, from its own durable fact row.
+
+        The protective arming SSOT (2026-07-21). The entry lane must arm the stop the engine SIZED
+        against — since the sizing direction was inverted, that is the policy stop
+        (``risk_fraction / target_notional_fraction``), NOT the thesis invalidation the intent
+        carries. Reading it from ``execution_order_facts`` (written atomically with the approval)
+        keeps ONE source: the intent-derived shortcut the entry lane used before is now wrong by
+        construction, and a duplicated re-derivation would fork the geometry. Durable, so it is also
+        crash-resume safe — which is exactly why the entry lane may not hold the in-memory order.
+
+        Returns ``None`` when the order has no recorded stop, so the caller can fail closed.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT stop_price FROM execution_order_facts WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        if row is None or row["stop_price"] is None:
+            return None
+        value = float(row["stop_price"])
+        return value if math.isfinite(value) and value > 0 else None
+
     def terminalize_settled_orders(self) -> int:
         """Terminalize every READY outbox row whose OWN projection already proves the order resolved.
 

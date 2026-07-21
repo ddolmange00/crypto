@@ -156,42 +156,45 @@ def _bracket(**overrides):
     return VenueBracket(**values)
 
 
-def _thin_stop_intent(stop_price: float):
-    """The live L1_fvg_reclaim_day geometry: an entry whose invalidation sits a hair away."""
+def _thin_invalidation_intent(stop_price: float):
+    """An entry whose THESIS invalidation sits a hair away (the live L1_fvg_reclaim_day geometry)."""
     base = _intent()
     thin = replace(base, invalidation=replace(base.invalidation, boundary=stop_price))
     return replace(thin, payload_digest=expected_entry_intent_payload_digest(thin))
 
 
-def test_fee_floor_denies_an_entry_whose_round_trip_costs_more_than_its_risk():
-    """THE 2026-07-21 POST-MORTEM LOCK. Sizing is risk_cash / stop_distance, so a hair-thin stop
-    buys a huge notional and the FEE alone exceeds the risk taken — arithmetically unwinnable.
-    Live day: L1_fvg_reclaim_day entered on a 0.108% median stop (min 0.007%) against a ~0.08%
-    round trip, produced a 6% win rate and an average loss of -1.894R, and burned the account to
-    the daily-loss kill before any calibration data could accumulate. The graduated EV gate does
-    NOT cover this (edge_sizing skips economically_selectable for ungraduated cells, and every cell
-    is ungraduated), so this floor is pure geometry and works during bootstrap."""
+def test_fee_floor_denies_a_stop_that_cannot_pay_for_its_own_round_trip():
+    """THE 2026-07-21 POST-MORTEM LOCK (defence in depth). The stop is now the WIDER of the policy
+    floor and the thesis invalidation, so under the SHIPPED policy (1.0x notional -> a 1.00% floor)
+    this gate is redundant by construction — it can only fire if the notional policy is
+    misconfigured wide enough to push the floor under the invalidation AND the invalidation is
+    itself hair-thin. That is exactly the state that burned the account before the inversion:
+    L1_fvg_reclaim_day ran a 0.108% median stop (min 0.007%) against a ~0.08% round trip, paid more
+    in fees than its whole risk budget on 10 of 30 positions, and produced a 6% win rate. Keep the
+    gate so a bad dial can never re-open that door."""
     entry = _intent().entry_band.reference
-    # 0.1% stop -> cost_r = 0.0008 / 0.001 = 0.8R of fee. Denied.
     decision = evaluate_entry_intent(
-        _thin_stop_intent(entry * 0.999),
+        _thin_invalidation_intent(entry * 0.9995),  # 0.05% invalidation
         _edge(),
         _feasibility(),
         _portfolio(),
         _bracket(),
-        RiskLimits(),
+        # 20x notional -> policy floor 1%/20 = 0.05%, so the max() is 0.05% and the round trip
+        # (0.08%) costs 1.6R. Denied.
+        RiskLimits(target_notional_fraction=20.0),
         NOW,
     )
     assert not decision.allowed
     assert "entry_cost_over_fee_floor" in decision.reasons
 
 
-def test_fee_floor_admits_a_structurally_sane_stop():
-    """The floor must NOT choke off bootstrap data collection: a stop wide enough to pay for its own
-    round trip still trades (live A5_htf_day_pullback ran a 0.429% median stop and is unaffected)."""
+def test_policy_floor_widens_a_hair_thin_thesis_invalidation():
+    """THE INVERSION'S CORE GUARANTEE: a razor invalidation can no longer buy a huge position.
+    The policy floor (risk_fraction / target_notional_fraction = 1.00%) replaces it, so notional
+    stays at the 1.0x-equity target instead of exploding to the notional cap."""
     entry = _intent().entry_band.reference
     decision = evaluate_entry_intent(
-        _thin_stop_intent(entry * 0.99),  # 1% stop -> cost_r = 0.08R
+        _thin_invalidation_intent(entry * 0.9995),  # 0.05% invalidation
         _edge(),
         _feasibility(),
         _portfolio(),
@@ -199,6 +202,19 @@ def test_fee_floor_admits_a_structurally_sane_stop():
         RiskLimits(),
         NOW,
     )
+    assert decision.allowed
+    # Floor applied: stop is 1.00% below the 100.0 entry, not the 0.05% invalidation.
+    assert decision.approval.stop_price == pytest.approx(99.0)
+    assert decision.approval.notional == pytest.approx(9000.0)
+
+
+def test_fee_floor_admits_the_default_notional_policy():
+    """The floor must NOT choke off bootstrap data collection: the shipped 1.0x policy yields a
+    1.00% stop (~3.2x the measured 15m ATR of the core symbols) at a 0.08R fee cost."""
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.allowed
     assert "entry_cost_over_fee_floor" not in decision.reasons
 
 
@@ -210,8 +226,12 @@ def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
     approval = decision.approval
     assert approval.intent_payload_digest == _intent().payload_digest
     assert approval.risk_cash == pytest.approx(90.0)
+    # Sizing direction inverted (2026-07-21) but the stop is the WIDER of the policy floor
+    # (risk_fraction/target_notional_fraction = 1.00%) and this fixture's thesis invalidation
+    # (95.0 = 5.00%), so the invalidation still governs here and the geometry is unchanged.
     assert approval.notional == pytest.approx(1800.0)
     assert approval.quantity == pytest.approx(18.0)
+    assert approval.stop_price == pytest.approx(95.0)
     assert decision.reservation.allocation_frac == pytest.approx(0.9)
     assert decision.reservation.group_risk_cap_cash == pytest.approx(100.0)
     assert approval.health_version == "health-v1"
@@ -538,6 +558,10 @@ def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
         max_trade_risk_fraction=0.03,
         max_portfolio_heat_fraction=0.06,
         max_cluster_heat_fraction=0.04,
+        # Keep CLUSTER HEAT the binding constraint under the inverted sizing (2026-07-21): the
+        # policy notional (1.0x equity) would otherwise trip the symbol-notional cap first and this
+        # test would stop exercising the cluster-heat min-combine it exists for.
+        max_symbol_notional_fraction=10.0,
     )
     decision = evaluate_entry_intent(
         _add_intent(),

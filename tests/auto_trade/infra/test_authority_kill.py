@@ -79,6 +79,10 @@ def _distinct_effect(index: int):
         group_id=intent.reservation_group_id,
         intent_id=intent.intent_id,
         intent_payload_digest=intent.payload_digest,
+        # Margin headroom for the inverted sizing (2026-07-21): the policy notional is 1.0x equity,
+        # so cloning this single approval N times exceeds the snapshot margin cap on the SECOND
+        # clone. These tests exercise claim-rate / kill / cap-group semantics, not margin policy.
+        portfolio_margin_cap_cash=1_000_000.0,
     )
     approval = replace(
         decision.approval,

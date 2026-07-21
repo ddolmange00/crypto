@@ -78,6 +78,26 @@ class RiskLimits:
     # the two best cells (0.25 scored marginally better on that single day) to avoid overfitting one
     # session and to keep the bootstrap sample flowing.
     max_entry_cost_r: float = 0.33
+    # SIZING DIRECTION (대표님 2026-07-21): position size is the POLICY variable and the stop width
+    # FOLLOWS it — not the other way round. The old direction (stop width -> size, i.e.
+    # ``quantity = risk_cash / stop_distance`` fed by the thesis invalidation) let a tight
+    # invalidation buy an enormous notional, which is what destroyed the account: the notional cap
+    # then pinned size at 2x equity while the realized risk collapsed to 15% of intent (worst: 1%),
+    # so a FULL-SIZE fee was paid for a 1%-size bet, and the entry died to ordinary noise (stops sat
+    # at 0.35x ATR; the one strategy that survived sat at 1.4x ATR).
+    # Inverting it makes the stop a pure policy ratio and a razor-thin stop structurally impossible:
+    #     stop_fraction = risk_fraction / target_notional_fraction
+    # and the EXISTING ``quantity = risk_cash / stop_distance`` then reproduces the target notional
+    # exactly (risk_f*eq / (px * risk_f/notional_f) = notional_f*eq/px), so the whole sizing pipeline
+    # and every cap below stay untouched — the caps become a safety net again instead of the binding
+    # constraint. At 1.0x equity notional a 1% day risk yields a 1.00% stop (~3.2x the measured 15m
+    # ATR of the core symbols, 0.22-0.36%) — "널널하되 과하지 않게" — while scalp's 0.5% base risk
+    # yields a 0.50% stop (~1.6x ATR). Fee/risk falls to ~0.08R (from >1.0R).
+    # The thesis invalidation is NOT the mechanical stop any more: it stays recorded on the intent and
+    # governs THESIS death (08 manage exits on a confirmed structural break), while this stop is the
+    # maximum loss allowed for the attempt. Manage tightens it later (``enforce_no_retreat`` already
+    # permits only tightening), which is the "일단 널널하게 주고 상황 보며 조인다" design.
+    target_notional_fraction: float = 1.0
     # Round-trip taker cost as a fraction of notional. Default mirrors ``app.fees``
     # (DEFAULT_TAKER_FEE_RATE 0.0004 x 2 sides); composition overrides it from that same resolved
     # SSOT so the gate always prices the fee the shadow ledger actually charges (no dual source).

@@ -1141,13 +1141,23 @@ def test_protective_execution_rejects_parent_position_identity_mismatch(
     store = SqliteEffectStore(path, shadow_fee_rate=0.0)
     long_order, long_decision = _order()
     short_order, short_decision = _entry_order_for_side(Side.SHORT)
-    store.prepare(long_order, long_decision.reservation)
+    store.prepare(
+        long_order,
+        # Margin headroom on BOTH legs (inverted sizing, 2026-07-21): the policy notional is 1.0x
+        # equity, so two prepared orders trip the snapshot margin cap. This test is about protective
+        # parent-identity validation, not margin policy.
+        replace(long_decision.reservation, portfolio_margin_cap_cash=1_000_000.0),
+    )
     store.prepare(
         short_order,
         replace(
             short_decision.reservation,
             group_id="reserve-scenario-short-cross-parent",
             correlation_cluster="cluster-short-cross-parent",
+            # Margin headroom (inverted sizing, 2026-07-21): the policy notional is 1.0x equity, so
+            # a SECOND prepared order trips the snapshot margin cap. This test is about protective
+            # parent-identity validation, not margin policy.
+            portfolio_margin_cap_cash=1_000_000.0,
         ),
     )
     lease = _lease(path)

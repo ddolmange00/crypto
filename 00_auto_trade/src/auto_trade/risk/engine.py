@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.models import EntryIntent
+from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import (
     PortfolioRiskSnapshot,
@@ -24,6 +26,7 @@ from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
 from auto_trade.scenario.models import LegRole
+from auto_trade.strategy.models import Side
 
 
 def _deny(*reasons: str) -> RiskDecision:
@@ -162,9 +165,44 @@ def evaluate_entry_intent(
     if reasons:
         return _deny(*reasons)
 
+    # PROTECTIVE STOP FROM THE SIZE POLICY (대표님 2026-07-21 — sizing direction inverted).
+    # The thesis invalidation stays on the intent (it governs THESIS death in 08 manage) but it is no
+    # longer the mechanical stop: driving the stop from it let a tight invalidation buy an enormous
+    # notional and then die to ordinary noise. Position size is now the policy variable and the stop
+    # width follows: ``stop_fraction = risk_fraction / target_notional_fraction``. Feeding THAT into
+    # the unchanged ``quantity = risk_cash / stop_distance`` reproduces the target notional exactly,
+    # so every cap below still applies on top (as a safety net, not the binding constraint).
+    # ``edge_sizing`` is pure, so calling it here and again inside ``resolve_leg_sizing`` is
+    # consistent by construction (one formula, no forked risk fraction).
+    policy_risk_fraction = edge_sizing(edge, limits).risk_fraction
+    if policy_risk_fraction <= 0:
+        return _deny("edge_not_selectable")
+    if limits.target_notional_fraction <= 0:
+        return _deny("notional_policy_unusable")
+    policy_stop_fraction = policy_risk_fraction / limits.target_notional_fraction
+    if not math.isfinite(policy_stop_fraction) or not 0 < policy_stop_fraction < 1:
+        return _deny("notional_policy_unusable")
+    entry_reference = intent.entry_band.reference
+    # WIDER OF THE TWO. The policy stop is a FLOOR, not a replacement: a razor-thin thesis
+    # invalidation must not buy a huge position (the 2026-07-21 disaster), but a thesis whose
+    # invalidation sits FARTHER away must not be stopped out while it is still valid either — that
+    # is the very "좋은 자리인데 스탑이 가까워 바로 털린다" failure, just from the other side. Taking
+    # the max honours both: the floor caps the position (notional = risk/stop <= the policy target,
+    # so the policy notional becomes a CEILING), and a wide invalidation simply sizes smaller.
+    invalidation_fraction = (
+        abs(entry_reference - intent.invalidation.boundary) / entry_reference
+    )
+    stop_fraction = max(policy_stop_fraction, invalidation_fraction)
+    if not math.isfinite(stop_fraction) or not 0 < stop_fraction < 1:
+        return _deny("notional_policy_unusable")
+    protective_stop = (
+        entry_reference * (1.0 - stop_fraction)
+        if intent.side is Side.LONG
+        else entry_reference * (1.0 + stop_fraction)
+    )
     geometry = risk_geometry(
-        entry_price=intent.entry_band.reference,
-        stop_price=intent.invalidation.boundary,
+        entry_price=entry_reference,
+        stop_price=protective_stop,
         side=intent.side,
     )
     # STRUCTURAL FEE FLOOR — deny a trade whose round trip costs more than
