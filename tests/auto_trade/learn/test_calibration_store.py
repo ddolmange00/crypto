@@ -88,6 +88,84 @@ def _lookup(store, key: CellKey, now: datetime):
     )
 
 
+def _closed_position_fills(extra=()):
+    """entry + exits that fully reconcile — optionally with MORE exits appended after closure."""
+    base = (
+        _fill("entry", OrderAction.ENTRY, 1.0, NOW, net_r=None),
+        _fill(
+            "close-1",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=2),
+            net_r=0.4,
+            initial_risk_cash=60.0,
+            fee_quote=3.0,
+            allocated_entry_fee_quote=1.0,
+        ),
+    )
+    return base + tuple(extra)
+
+
+def test_refresh_re_records_when_source_events_grow_after_closure(tmp_path):
+    """THE LANE-UNBRICK LOCK (2026-07-21): a position that kept filling past its own reconciliation
+    (the ghost-position class) must NOT freeze calibration forever — it re-records to the full
+    lifecycle. Before the fix every later tick raised ``calibration observation conflict`` and cell
+    statistics silently froze for 19h (the calibration worker is non-critical)."""
+    path = tmp_path / "calibration.sqlite3"
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(_closed_position_fills(), []),
+        as_of=NOW + timedelta(seconds=3),
+    ) == 1
+
+    # The SAME position later takes another exit fill (append-only growth of its event list).
+    grown = _closed_position_fills(
+        extra=(
+            _fill(
+                "close-2",
+                OrderAction.REDUCE,
+                1.0,
+                NOW + timedelta(seconds=4),
+                net_r=-0.5,
+                initial_risk_cash=60.0,
+            ),
+        )
+    )
+    # Must not raise — the lane keeps running.
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(grown, []), as_of=NOW + timedelta(seconds=5)
+    )
+
+
+def test_refresh_still_fails_closed_on_a_diverged_observation(tmp_path):
+    """Divergence (same event set, changed value) is real point-in-time corruption — still raises."""
+    path = tmp_path / "calibration.sqlite3"
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(_closed_position_fills(), []),
+        as_of=NOW + timedelta(seconds=3),
+    ) == 1
+
+    diverged = (
+        _fill("entry", OrderAction.ENTRY, 1.0, NOW, net_r=None),
+        _fill(
+            "close-1",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=2),
+            net_r=0.9,  # same events, DIFFERENT outcome -> corruption
+            initial_risk_cash=60.0,
+            fee_quote=3.0,
+            allocated_entry_fee_quote=1.0,
+        ),
+    )
+    with pytest.raises(ValueError, match="calibration observation conflict"):
+        store.refresh_from_shadow_fills(
+            StaticShadowFillReader(diverged, []), as_of=NOW + timedelta(seconds=5)
+        )
+
+
 def test_calibration_store_is_point_in_time_cell_local_and_durable(tmp_path):
     assert hasattr(calibration, "SqliteCalibrationStore")
     path = tmp_path / "calibration.sqlite3"

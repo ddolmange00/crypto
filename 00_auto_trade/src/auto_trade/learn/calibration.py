@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 from dataclasses import dataclass
@@ -19,6 +20,9 @@ import auto_trade.learn.effective_n as effective_n_module
 from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.strategy.models import Side
+
+
+logger = logging.getLogger(__name__)
 
 
 def _aware(value: datetime, name: str) -> None:
@@ -292,6 +296,25 @@ class SqliteCalibrationStore:
         )
 
     @staticmethod
+    def _is_append_only_growth(stored_event_ids: str, current_event_ids: str) -> bool:
+        """True iff ``current`` is the stored event list with MORE events appended after it.
+
+        The narrow, provable "the position kept filling past its own reconciliation" case: the stored
+        ids must be an exact PREFIX of the current ids (same events, same order, then extras). That
+        rules out a reordering, a substitution, or a vanished event — any of which is genuine
+        corruption of a point-in-time fact and must still fail closed. Malformed JSON is likewise not
+        growth (fail closed).
+        """
+        try:
+            stored = json.loads(stored_event_ids)
+            current = json.loads(current_event_ids)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(stored, list) or not isinstance(current, list):
+            return False
+        return len(current) > len(stored) and current[: len(stored)] == stored
+
+    @staticmethod
     def _fill_key(fill: ShadowFillRecord) -> CellKey | None:
         if (
             fill.strategy_id is None
@@ -444,7 +467,45 @@ class SqliteCalibrationStore:
                             existing["source_event_ids"],
                         )
                         if actual != values:
-                            raise ValueError("calibration observation conflict")
+                            # A recorded observation is immutable ON THE SAME FACTS. Two different
+                            # causes can make it differ, and conflating them bricked the whole lane
+                            # (2026-07-21: one position grew 43 -> 49 events and EVERY calibration
+                            # tick then raised, so cell statistics froze for 19h — silently, because
+                            # the calibration worker is non-critical):
+                            #   * APPEND-ONLY GROWTH — the stored source events are a strict prefix
+                            #     subset of the current ones: the position took MORE exit fills after
+                            #     a moment when its exits transiently reconciled (the ghost-position
+                            #     class: the row outlived its own closure and 08 manage kept reducing
+                            #     it). The CURRENT full lifecycle is the better truth, so re-record it
+                            #     and WARN — the anomaly stays visible instead of freezing learning.
+                            #   * DIVERGENCE — anything else (an event vanished, or a value changed
+                            #     under a fixed event set) is real corruption of a point-in-time fact
+                            #     and still fails closed, unchanged.
+                            if self._is_append_only_growth(
+                                existing["source_event_ids"], event_ids
+                            ):
+                                logger.warning(
+                                    "calibration observation re-recorded for %s: source events "
+                                    "grew after closure (%d -> %d) — a position kept filling past "
+                                    "its own reconciliation; re-recording to the full lifecycle",
+                                    position_id,
+                                    len(json.loads(existing["source_event_ids"])),
+                                    len(json.loads(event_ids)),
+                                )
+                                connection.execute(
+                                    "DELETE FROM calibration_observations WHERE position_id = ?",
+                                    (position_id,),
+                                )
+                                connection.execute(
+                                    """
+                                    INSERT INTO calibration_observations VALUES (
+                                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                                    )
+                                    """,
+                                    values,
+                                )
+                            else:
+                                raise ValueError("calibration observation conflict")
                 for cell_key in touched_keys:
                     self._record_transition_if_eligible(
                         connection, cell_key, as_of=as_of
