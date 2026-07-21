@@ -259,3 +259,19 @@ def test_config_rejects_a_malformed_floor(field: str, bad) -> None:
     """하한을 0/음수/NaN 으로 설정해 무력화할 수 없다 — fail-closed 구성."""
     with pytest.raises(ValueError):
         PayoffConfig(**{field: bad})
+
+
+def test_exit_substitute_tighten_is_not_blocked_by_the_gate() -> None:
+    """검수 finding #2 잠금 — 마감 지난 포지션은 유예 대상이 아니다.
+
+    SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED 는 FULL_EXIT 가 트레일로 **완화**된 것이라,
+    트레일이 abstain 하면 청산도 래칫도 없이 그냥 HOLD 로 떨어진다(정책이 의도한 어느 쪽보다 나쁨).
+    유예 게이트는 "어린 포지션을 조르지 말라"는 것이고 마감 지난 포지션은 어리지 않으므로 적용 제외.
+    """
+    from auto_trade.manage.priority import Situation, is_exit_substitute_tighten
+
+    # 청산이 완화된 상황 = 게이트 면제. 순수 이익보호 트레일 = 게이트 적용.
+    assert is_exit_substitute_tighten(Situation.SCENARIO_EXPIRED) is True
+    assert is_exit_substitute_tighten(Situation.TIME_BUDGET_EXHAUSTED) is True
+    assert is_exit_substitute_tighten(Situation.EXHAUSTION_GIVEBACK) is False
+    assert is_exit_substitute_tighten(Situation.TREND_ALIVE) is False

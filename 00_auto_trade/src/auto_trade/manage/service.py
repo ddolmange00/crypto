@@ -119,7 +119,11 @@ from auto_trade.manage.payoff import (
     tp1_scaleout_fraction,
 )
 from auto_trade.manage.ports import ManageFrame
-from auto_trade.manage.priority import resolve_manage_action, situation_priority
+from auto_trade.manage.priority import (
+    is_exit_substitute_tighten,
+    resolve_manage_action,
+    situation_priority,
+)
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -1104,11 +1108,25 @@ def _tighten_stop_candidate(
             candidate = be_stop
     else:
         candidate = runner_trail_stop(frame, level_book, candles, conviction, config)
+    # EXIT-SUBSTITUTE CARVE-OUT (2-lens review finding #2). SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED
+    # have a FULL_EXIT base that is SOFTENED to this tighten ("타임청산 전에 수익권이면 좀 더 홀드").
+    # Here the trail is not an opportunistic profit-protect — it is the PROTECTION STANDING IN FOR A
+    # FLATTEN. If the earned-progress gate abstained, the softened flatten would degrade to a plain
+    # HOLD: the position keeps running past its own deadline with neither an exit nor a ratchet,
+    # which is strictly worse than either branch the policy intended. The gate exists to stop a YOUNG
+    # position being strangled, and a position past its deadline is by definition not young, so the
+    # gate simply does not apply. The noise-floor CLAMP still does — a stop inside the fee band is
+    # never acceptable, whatever elected it.
+    proven = (
+        max_favorable_r
+        if not is_exit_substitute_tighten(situation)
+        else max(config.min_proven_r, _finite(max_favorable_r) or config.min_proven_r)
+    )
     # THE NOISE FLOOR (2026-07-22 실사고): every tighten candidate — trail, breakeven, and the
     # more-protective merge of both — leaves through here, so the floor is enforced ONCE for the
     # whole class rather than re-derived per producer. Without it the trail crushed a -1.027%
     # entry stop to -0.032% (inside the round-trip fee) and killed swing positions in 5-8 minutes.
-    return noise_floored_stop(frame, candles, config, candidate, max_favorable_r)
+    return noise_floored_stop(frame, candles, config, candidate, proven)
 
 
 def _add_band_candidate(

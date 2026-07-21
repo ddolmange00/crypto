@@ -233,6 +233,18 @@ _TIME_AXIS_HOLD_SITUATIONS = frozenset(
 )
 
 
+def is_exit_substitute_tighten(situation: Situation) -> bool:
+    """True when a TIGHTEN_STOP for this situation is STANDING IN FOR A FLATTEN, not protecting profit.
+
+    These are the time-axis situations whose conservative base is ``FULL_EXIT`` and which the
+    trail-and-hold policy softens to a tighten. A consumer that can ABSTAIN from producing a stop
+    must know the difference: abstaining on an opportunistic profit-trail is a harmless HOLD, but
+    abstaining here degrades a deliberate flatten into "run past the deadline with no ratchet
+    either" — weaker than both branches the policy offers.
+    """
+    return situation in _TIME_AXIS_HOLD_SITUATIONS
+
+
 def situation_priority(situation: Situation) -> Priority:
     """The lattice priority of a situation (public accessor over the ``_POLICY`` SSOT).
 
