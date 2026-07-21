@@ -68,7 +68,7 @@ separate slice — this module fabricates no bracket values.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Optional, Protocol, Tuple
@@ -106,6 +106,7 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.observe.macro_calendar import EventWindow
 from auto_trade.observe.models import OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
@@ -116,6 +117,11 @@ _FILL_COMPLETE_TOLERANCE = 1e-9
 _FEE_EVENT_MODEL_VERSION = "entry-fill-v1"
 _PROTECT_EVENT_MODEL_VERSION = "entry-protect-v1"
 _EFFECT_OUTBOX_KEY = "effect-outbox"
+# 이벤트 축 (2026-07-22). RELEASE 윈도우에서 명목가 정책을 이만큼 축소한다(= 스톱은 그만큼 확대).
+# 값은 ``EventWindow.RELEASE`` 주석에 이미 선언돼 있던 Stage-2 설계치(x0.5)를 그대로 쓴다.
+_EVENT_RELEASE_SIZE_MULTIPLIER = 0.5
+# 매크로 컨텍스트 신선도 상한 — manage 레인의 macro 소비자와 동일(600s).
+_EVENT_CONTEXT_MAX_AGE_SECONDS = 600.0
 
 
 class DepthBookSource(Protocol):
@@ -212,6 +218,7 @@ class EntryExecutionPipeline:
         bracket_port: VenueBracketPort,
         lease_store: OwnerLeaseStore,
         limits: RiskLimits,
+        market_context_holder=None,
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
@@ -245,6 +252,10 @@ class EntryExecutionPipeline:
         self._bracket_port = bracket_port
         self._lease_store = lease_store
         self._limits = limits
+        # EVENT AXIS (2026-07-22 — 프로젝트 목적서의 "이벤트 기반" 절반을 판정에 연결).
+        # 매크로 워커가 publish 하는 최신 MarketContext 홀더. None(워커 미가동/키 없음)이면
+        # 이벤트 배율이 항상 1.0 이라 기존 거동과 byte-identical.
+        self._market_context_holder = market_context_holder
         self._lease_owner_id = lease_owner_id.strip()
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
@@ -466,7 +477,7 @@ class EntryExecutionPipeline:
             feasibility=feasibility,
             portfolio=portfolio,
             bracket=bracket,
-            limits=self._limits,
+            limits=self._event_scaled_limits(now),
             now=now,
         )
         if result.action is EntryPreparationAction.RISK_DENIED:
@@ -556,6 +567,47 @@ class EntryExecutionPipeline:
             ),
             lease,
         )
+
+    def _event_scaled_limits(self, now: datetime) -> RiskLimits:
+        """Scale the entry's SIZE POLICY by the macro-event window (이벤트 축 배선, 2026-07-22).
+
+        WHY THIS LEVER. Under the inverted sizing (RiskLimits.target_notional_fraction) the stop is
+        ``risk_fraction / target_notional_fraction`` and ``quantity = risk_cash / stop_distance``.
+        Scaling ``risk_fraction`` would therefore shrink the STOP and leave the position size
+        unchanged — the opposite of the intent. Scaling ``target_notional_fraction`` is the correct
+        lever: x0.5 halves the notional AND doubles the stop width, which is exactly what a
+        high-volatility release window calls for.
+
+        POLICY (already declared in ``observe/macro_calendar.EventWindow``, previously unwired):
+          * RELEASE (D-3h..D+1h) -> x0.5. Never a BLOCK — the doctrine is "발표 당일에만 발동,
+            차단이 아니라 CAUTIOUS + 사이즈 축소", so the setup still trades, just smaller and wider.
+          * POST_VOL (D+1h..D+7h) -> the enum documents x1.3, deliberately NOT activated here.
+            Raising size is a different risk class from lowering it, and under this sizing it would
+            also TIGHTEN the stop (x1/1.3) — precisely the whipsaw failure mode fixed on 2026-07-21
+            (0.35x-ATR stops, 6% win rate). It stays 1.0 until live evidence justifies it.
+          * NONE / no context / stale context -> 1.0 (byte-identical to the pre-event behaviour).
+
+        Fail-soft: any holder/parse fault returns the unscaled limits — an event read must never be
+        able to block entries by throwing.
+        """
+        if self._market_context_holder is None:
+            return self._limits
+        try:
+            # ``latest_within`` applies the staleness bound itself (manage-lane parity): a context
+            # older than the macro cadence is not evidence about *now*.
+            context = self._market_context_holder.latest_within(
+                now, _EVENT_CONTEXT_MAX_AGE_SECONDS
+            )
+            if context is None:
+                return self._limits
+            if context.events.window is not EventWindow.RELEASE:
+                return self._limits
+            scaled = self._limits.target_notional_fraction * _EVENT_RELEASE_SIZE_MULTIPLIER
+            if not math.isfinite(scaled) or scaled <= 0:
+                return self._limits
+            return replace(self._limits, target_notional_fraction=scaled)
+        except Exception:  # noqa: BLE001 — an event read must never deny an otherwise-valid entry
+            return self._limits
 
     def _place_protection(
         self,
