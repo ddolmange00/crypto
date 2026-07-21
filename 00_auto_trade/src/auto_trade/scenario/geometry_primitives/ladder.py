@@ -101,6 +101,39 @@ class LadderConfig:
     rung_depth_frac: float = 0.50
     rung_half_width_frac: float = 0.12
     boundary_margin_frac: float = 0.15
+    # -- 수수료 대비 rung 실익 게이트 (2026-07-22) ---------------------------------
+    # A 2nd entry only helps if the better average price it buys EXCEEDS what the extra round trip
+    # costs. For one unit of ADD size the benefit is the rung's depth below/above entry and the cost
+    # is that unit's round-trip fee, so ``add_frac`` cancels and the whole question reduces to
+    #     rung_depth_fraction_of_price / round_trip_fee >= min_rung_fee_multiple
+    #
+    # Live measurement is why this exists (전 시나리오 실측): C1 median gap 1.149% -> rung depth
+    # 0.574% -> 7.2x (worth it), but A6 gap 0.310% -> depth 0.155% -> 1.9x and RF3 gap 0.298% ->
+    # 1.9x, i.e. the fee eats about half the averaging benefit. Wiring a ladder into those without
+    # this gate would have shipped a straight -EV 2nd entry — the SAME failure mode as the protective
+    # stop that got crushed inside the fee band earlier the same day.
+    #
+    # The multiple is NOT a new invented number: it is ``1 / RiskLimits.max_entry_cost_r`` (0.33),
+    # the identical "a cost may not exceed a third of the benefit" invariant the 06 entry gate
+    # already enforces. Failing the gate is not an error — ``add_rung_band`` returns ``None`` and the
+    # caller falls back to its single leg, which is exactly the pre-existing degenerate-gap path.
+    #
+    # ⚠️ THIS IS A NECESSARY CONDITION, NOT A SUFFICIENT ONE (2026-07-22 조사 반증). A dedicated study
+    # (41일 BTC/ETH 1m, 사이즈 정규화 + 블록 부트스트랩) showed the framing above is INCOMPLETE:
+    #   * "Average-price improvement" is an ACCOUNTING ARTEFACT, not a gain. Adding lower always
+    #     improves the average, so it cannot be the deciding metric. Leg 1 is sunk; the 2nd entry is
+    #     justified only if it is INDEPENDENTLY +EV at ITS OWN price.
+    #   * Measured adverse selection says it often is not: trades whose rung filled won 8~27% of the
+    #     time versus 55~85% for trades whose rung did NOT fill. A rung fills precisely when the
+    #     thesis is breaking (the Linnainmaa/Handa-Schwartz limit-order selection effect).
+    #   * The only statistically significant benefit found was the maker/taker fee differential, and
+    #     our entry path is TAKER-ONLY (``simulate_aggressive_fill``; ``app/fees`` states the maker
+    #     rate has "no live consumer yet"), so that benefit does not exist for us today.
+    # This gate is kept because it is strictly protective — it blocked A6 on 128/128 live scenarios —
+    # but it must NOT be read as proof that a passing rung is profitable. Establishing that needs the
+    # 2nd entry's own forward EV, which is not measured yet.
+    round_trip_fee_fraction: float = 0.0008
+    min_rung_fee_multiple: float = 1.0 / 0.33
 
     def __post_init__(self) -> None:
         for name in (
@@ -110,6 +143,8 @@ class LadderConfig:
             "rung_depth_frac",
             "rung_half_width_frac",
             "boundary_margin_frac",
+            "round_trip_fee_fraction",
+            "min_rung_fee_multiple",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -162,6 +197,20 @@ def ladder_split(confidence: float, config: LadderConfig) -> Tuple[float, float]
     return leg1_frac, add_frac
 
 
+def _rung_clears_fee(entry_ref: float, depth: float, config: LadderConfig) -> bool:
+    """True when averaging in at this rung earns materially more than the extra round trip costs.
+
+    ``depth`` is the rung centre's distance from the entry reference, in price. Per unit of ADD size
+    the benefit is ``depth / entry_ref`` and the cost is one round-trip fee, so the ADD fraction
+    cancels and the test is a pure geometry-vs-fee ratio. See ``LadderConfig`` for why the multiple
+    is the 06 entry gate's own invariant rather than a fresh constant.
+    """
+    if not (math.isfinite(entry_ref) and entry_ref > 0 and math.isfinite(depth) and depth > 0):
+        return False
+    benefit = depth / entry_ref
+    return benefit >= config.round_trip_fee_fraction * config.min_rung_fee_multiple
+
+
 def add_rung_band(
     side: Side,
     entry_band: PriceBand,
@@ -193,6 +242,8 @@ def add_rung_band(
         floor = invalidation_boundary + config.boundary_margin_frac * gap
         if not (low > floor and high < entry_ref and low > 0):
             return None
+        if not _rung_clears_fee(entry_ref, entry_ref - center, config):
+            return None
     else:
         entry_ref = entry_band.high
         gap = invalidation_boundary - entry_ref  # positive: boundary above entry
@@ -203,6 +254,8 @@ def add_rung_band(
         low, high = center - half, center + half
         ceiling = invalidation_boundary - config.boundary_margin_frac * gap
         if not (high < ceiling and low > entry_ref and low > 0):
+            return None
+        if not _rung_clears_fee(entry_ref, center - entry_ref, config):
             return None
     if not (0 < low < high):
         return None
