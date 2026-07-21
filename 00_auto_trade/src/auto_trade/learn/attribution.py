@@ -297,7 +297,8 @@ class RegretKind(str, Enum):
     mutually-exclusive bucket. ``UNEVALUABLE`` when markout or net-R is absent.
     """
 
-    CORRECT_INVALIDATION = "correct_invalidation"  # exited a loss; price kept going against / flat
+    CORRECT_INVALIDATION = "correct_invalidation"  # exited a loss; price kept going meaningfully against
+    INDECISIVE = "indecisive"  # exited a loss; price barely moved after — the cut is UNPROVEN, not good
     PREMATURE_STOP = "premature_stop"  # exited at a loss, then price recovered favorably (regret)
     MISSED_RUNNER = "missed_runner"  # exited a winner; a lot more was available after (regret)
     CAPTURED = "captured"  # exited a winner; little more was available (no regret)
@@ -326,11 +327,27 @@ def classify_exit_regret(
     Rules (``m`` = ``markout.final_r``, ``tau`` = ``regret_threshold_r``):
 
     * loser/scratch (``net_r <= 0``): ``m > tau`` -> PREMATURE_STOP (recovered after the cut),
-      else CORRECT_INVALIDATION (the exit avoided further loss).
+      ``m < -tau`` -> CORRECT_INVALIDATION (price kept going against — the cut demonstrably
+      avoided further loss), otherwise INDECISIVE (the post-exit drift was noise, so the cut is
+      simply UNPROVEN).
     * winner (``net_r > 0``): ``m > tau`` -> MISSED_RUNNER (left a runner on the table),
       else CAPTURED.
 
     UNEVALUABLE when net-R or markout is absent (never guessed).
+
+    WHY THE LOSER SIDE HAS A NEUTRAL BAND AND THE WINNER SIDE DOES NOT (2026-07-22, 대표님 지적).
+    The first cut made CORRECT_INVALIDATION the *else* branch, so ANY loss whose price did not
+    rebound past tau was labelled 옳은 손절 / "잘한 매매" — including a live case that drifted only
+    **-0.03R** after the exit. That is a causal claim ("cutting here saved me") asserted on a
+    noise-sized observation, and it is exactly the failure mode PRINCIPLES §3-N forbids: speaking
+    большой before confirming. A booked LOSS is only vindicated by loss that actually followed, so
+    the claim needs positive evidence and gets the same evidence bar (``tau``) the regret verdict
+    needs in the other direction — symmetric, and no new invented constant.
+
+    A booked PROFIT needs no such proof: the money is realized regardless of what price does next,
+    so the only open question for a winner is whether a runner followed (MISSED_RUNNER). That is
+    why CAPTURED legitimately remains the else branch and the asymmetry is deliberate, not an
+    oversight.
     """
     if not (_finite(regret_threshold_r) and regret_threshold_r >= 0):
         raise ValueError("regret_threshold_r must be finite and non-negative")
@@ -344,8 +361,12 @@ def classify_exit_regret(
     m = markout.final_r
     if realized_net_r > 0:
         kind = RegretKind.MISSED_RUNNER if m > regret_threshold_r else RegretKind.CAPTURED
+    elif m > regret_threshold_r:
+        kind = RegretKind.PREMATURE_STOP
+    elif m < -regret_threshold_r:
+        kind = RegretKind.CORRECT_INVALIDATION
     else:
-        kind = RegretKind.PREMATURE_STOP if m > regret_threshold_r else RegretKind.CORRECT_INVALIDATION
+        kind = RegretKind.INDECISIVE
     return ExitRegret(kind, realized_net_r, m, regret_threshold_r, "classified from net-R x markout")
 
 

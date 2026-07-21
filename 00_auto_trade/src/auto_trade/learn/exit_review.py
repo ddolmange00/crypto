@@ -100,6 +100,10 @@ _VERDICT_BY_REGRET = {
     RegretKind.CORRECT_INVALIDATION: "good",  # loss cut, price kept going against → 옳은 손절
     RegretKind.MISSED_RUNNER: "regret",  # winner, a lot more was available → 아쉬움(일찍 나옴)
     RegretKind.PREMATURE_STOP: "regret",  # loss cut, price then recovered → 아쉬움(성급한 손절)
+    # 손실 청산인데 청산 후 움직임이 노이즈 수준 → 손절이 옳았다는 증거가 없다. "good" 이 아니라
+    # 별도 등급이다(2026-07-22): 이전에는 이것도 "잘한 매매" 로 나가서, 청산 후 -0.03R 움직인
+    # 매매가 "옳은 손절" 로 칭찬받았다. 증거 없는 칭찬은 학습을 오염시킨다.
+    RegretKind.INDECISIVE: "inconclusive",  # 손절 정당성 미입증 → 판정 보류(노이즈)
     RegretKind.UNEVALUABLE: "unevaluable",  # markout / net-R absent → 판정 불가
 }
 

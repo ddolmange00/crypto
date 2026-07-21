@@ -1503,13 +1503,26 @@ _MARKOUT_FULL_HORIZON_BARS = 6
 _REGRET_KIND_LABEL = {
     "captured": "거의 다 먹음 — 청산 후 추가 여지 작음",
     "correct_invalidation": "옳은 손절 — 청산 후 계속 불리",
+    # 손실 청산인데 청산 후 움직임이 노이즈(±임계 이내) → 손절이 옳았다는 증거가 없다.
+    # 이전엔 이것도 correct_invalidation("잘한 매매")으로 나갔다(2026-07-22 교정).
+    "indecisive": "판정 보류 — 청산 후 유의미한 움직임 없음(손절 정당성 미입증)",
     "missed_runner": "더 갈 수 있었음 — 청산 후 유리하게 더 진행",
     "premature_stop": "너무 이른 손절 — 청산 후 되돌아옴",
     "unevaluable": "판정 불가 — markout/net-R 부족",
 }
 # verdict(봇 verdict_for() 값) → 한글 라벨 + 배지 클래스(good=녹/regret=주의/보류=muted).
-_VERDICT_LABEL = {"good": "잘한 매매", "regret": "아쉬운 부분", "unevaluable": "판정 보류"}
-_VERDICT_CLASS = {"good": "good", "regret": "warn", "unevaluable": "muted"}
+_VERDICT_LABEL = {
+    "good": "잘한 매매",
+    "regret": "아쉬운 부분",
+    "inconclusive": "판정 보류(노이즈)",
+    "unevaluable": "판정 보류",
+}
+_VERDICT_CLASS = {
+    "good": "good",
+    "regret": "warn",
+    "inconclusive": "muted",
+    "unevaluable": "muted",
+}
 
 
 def _exit_verdict_card(

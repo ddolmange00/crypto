@@ -156,7 +156,7 @@ def test_verdict_lookup_is_fixed_and_total():
     assert verdict_for(RegretKind.UNEVALUABLE) == "unevaluable"
     # every RegretKind is covered (no missing bucket).
     for kind in RegretKind:
-        assert verdict_for(kind) in {"good", "regret", "unevaluable"}
+        assert verdict_for(kind) in {"good", "regret", "inconclusive", "unevaluable"}
 
 
 # --------------------------------------------------------------------------- classification e2e
