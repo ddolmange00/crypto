@@ -189,6 +189,24 @@ class AppBoot:
             )
 
     async def reconcile(self) -> ReconcileReport:
+        # Outbox hygiene, FIRST and unconditionally (before the clean-state early return below, which
+        # would otherwise skip it on exactly the boots that have no open positions). Retires the
+        # outbox rows of protective orders that already resolved (canceled/superseded or filled) —
+        # nothing else ever moves them off READY, so they accumulated unboundedly (2026-07-21 live:
+        # 314 rows against 4 genuinely-live stops). This is the same durable-truth reconcile family as
+        # ``terminalize_unknown_orders`` and belongs here: STATE-ONLY on already-terminal projections
+        # (no position/fill/reservation/equity write), idempotent, and scoped to PROTECT so it can
+        # never strand a risk-increasing order's reservation. Fail-soft: a hygiene fault must never
+        # block the boot that trades.
+        try:
+            swept = self._effect_store.terminalize_settled_orders()
+            if swept:
+                logger.info(
+                    "boot reconcile: terminalized %d settled protective outbox rows", swept
+                )
+        except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
+            logger.warning("boot outbox settled-order sweep failed", exc_info=True)
+
         account = self._effect_store.read_shadow_account()
         if not account.open_positions:
             # Clean durable state (no open positions): unchanged from the pre-I5 path (byte-identical
