@@ -161,7 +161,9 @@ def test_bs_4500_contract_reaches_fourth_subsequent_m15_close(
     assert {item.expires_at for item in opinion.detections} == {
         NOW + timedelta(seconds=4500)
     }
-    assert scenario.expires_at == NOW + timedelta(seconds=4500)
+    # 셋업은 시계가 아니라 가격이 죽인다 (대표님 2026-07-22). detection 의 TTL 은 여전히 leg 의
+    # 트리거 대기 상한(max_wait_seconds=4500)을 정하지만, 그것이 시나리오 수명이 되지는 않는다.
+    assert scenario.expires_at is None
 
     runtime = LegRuntime(
         scenario.scenario_id,

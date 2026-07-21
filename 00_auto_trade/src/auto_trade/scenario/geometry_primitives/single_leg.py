@@ -58,10 +58,10 @@ def build_single_leg_candidate(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     created_at = snapshot.captured_at
-    detection_expiry = min(item.expires_at for item in opinion.detections)
-    expires_at = min(created_at + timedelta(hours=4), detection_expiry)
-    if expires_at <= created_at:
-        raise BlueprintCannotMaterialize("opinion_expired")
+    # 셋업은 시계가 아니라 가격이 죽인다 (대표님 2026-07-22: "수명을 없애 ... 무효화되면 없애").
+    # expires_at=None = 시간 만료 없음 — invalidation 경계를 가격이 깰 때만 죽는다. 이 공통
+    # primitive 는 여러 weapon 이 공유하므로, 여기 한 줄이 남아 있으면 클래스 해결이 반쪽이 된다.
+    expires_at = None
 
     leg = LegSpec(
         leg_id="leg1",

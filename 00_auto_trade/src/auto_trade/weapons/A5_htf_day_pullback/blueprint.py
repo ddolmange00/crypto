@@ -98,13 +98,11 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
         target_anchor_id, target_band = target
 
         created_at = snapshot.captured_at
-        expires_at = min(
-            min(item.expires_at for item in opinion.detections),
-            leg.expires_at,
-            stop.expires_at,
-        )
-        if expires_at <= created_at:
-            raise BlueprintCannotMaterialize("a5_opinion_expired")
+        # 셋업은 시계가 아니라 가격이 죽인다 (대표님 2026-07-22: "수명을 없애 ... 무효화되면
+        # 없애"). expires_at=None = 시간 만료 없음 — 이 시나리오는 invalidation 경계를
+        # 가격이 깰 때만 죽는다. 라이브 실측이 근거: scenario_expired 5444 vs
+        # structural_invalidation 14 — 타이머가 실제 논제 검증을 388:1로 앞질러 죽였다.
+        expires_at = None
 
         payload = {
             "blueprint": self.blueprint_id,

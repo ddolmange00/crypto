@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import fields, is_dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from types import MappingProxyType
 from typing import Any
@@ -13,6 +13,13 @@ from typing import Any
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
+
+# How long a built EntryIntent stays consumable by the order lane before it is reaped and must be
+# re-derived from a fresh trigger. This bounds a CALCULATION's freshness (the trigger evidence and
+# the band it was sized against), NOT the life of the setup — the setup dies to invalidation only
+# (2026-07-22). 15 minutes matches the leg trigger's own wait bound, so the two operational clocks
+# in the entry lane agree instead of drifting apart.
+_INTENT_FRESHNESS = timedelta(minutes=15)
 
 
 def _canonical(value: Any) -> Any:
@@ -119,7 +126,9 @@ def build_entry_intent(
         "invalidation": scenario.invalidation,
         "payoff": scenario.payoff,
         "created_at": evidence.observed_at,
-        "expires_at": scenario.expires_at,
+        # MUST equal the value stamped on the intent below, or the digest this payload produces can
+        # never be reproduced by ``expected_entry_intent_payload_digest`` (which reads the INTENT).
+        "expires_at": evidence.observed_at + _INTENT_FRESHNESS,
     }
     return EntryIntent(
         intent_id=intent_id,
@@ -146,7 +155,13 @@ def build_entry_intent(
         invalidation=scenario.invalidation,
         payoff=scenario.payoff,
         created_at=evidence.observed_at,
-        expires_at=scenario.expires_at,
+        # An INTENT is a price-sensitive CALCULATION, not a thesis, so it keeps a real clock bound
+        # even though the setup no longer has one (2026-07-22). It used to inherit the scenario's
+        # lifetime; once a setup stopped dying of old age that inheritance would have produced an
+        # intent that never goes stale — an order sized off an arbitrarily old trigger. The two
+        # concepts are now separated: the setup lives until PRICE invalidates it, while this intent
+        # must be consumed by the order lane promptly or be reaped and re-derived from fresh input.
+        expires_at=evidence.observed_at + _INTENT_FRESHNESS,
     )
 
 

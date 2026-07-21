@@ -268,13 +268,35 @@ def test_tick_isolates_a_raising_leg_and_continues_the_others(tmp_path) -> None:
 # ── TTL reaper wired into the tick ──
 
 
-def test_tick_reaps_expired_scenarios(tmp_path) -> None:
+def test_the_clock_alone_never_reaps_a_live_setup(tmp_path) -> None:
+    """대표님 2026-07-22: "수명을 없애 ... 그러고 무효화되면 없애."
+
+    blueprint 가 만든 시나리오는 ``expires_at is None`` 이므로, 시간이 아무리 흘러도 시계만으로는
+    청소되지 않는다. 셋업을 죽이는 것은 가격이 invalidation 경계를 깨는 것뿐이다.
+    """
     store = _store(tmp_path)
     scenario = _scenario()
+    assert scenario.expires_at is None
     store.write_candidate(scenario)
 
-    report = _tick(store, {}, now=scenario.expires_at + timedelta(minutes=1))
+    far_future = scenario.created_at + timedelta(days=30)
+    report = _tick(store, {}, now=far_future)
+
+    assert report.reaped == 0
+    assert [
+        item.candidate.scenario_id for item in store.active_scenarios(far_future)
+    ] == [scenario.scenario_id]
+
+
+def test_a_setup_with_an_explicit_expiry_is_still_reaped(tmp_path) -> None:
+    """수명 필드 자체는 남아 있다 — 명시적으로 넣은 만료는 여전히 청소된다(회귀 가드)."""
+    store = _store(tmp_path)
+    base = _scenario()
+    scenario = replace(base, expires_at=base.created_at + timedelta(minutes=30))
+    store.write_candidate(scenario)
+
+    past = scenario.expires_at + timedelta(minutes=1)
+    report = _tick(store, {}, now=past)
 
     assert report.reaped == 1
-    assert report.legs_evaluated == 0
-    assert store.active_scenarios(scenario.expires_at + timedelta(minutes=1)) == ()
+    assert store.active_scenarios(past) == ()

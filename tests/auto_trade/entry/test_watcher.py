@@ -408,15 +408,33 @@ def test_mark_freshness_gate_survives_the_degraded_relaxation():
     assert result.code == "mark_stale"
 
 
-def test_expiry_is_terminal_before_trigger_evaluation():
+def test_a_setup_no_longer_dies_of_old_age():
+    """대표님 2026-07-22: "수명을 없애 ... 그러고 무효화되면 없애."
+
+    셋업은 시계가 아니라 **가격이 전제를 깰 때** 죽는다. blueprint 가 만든 시나리오는 이제
+    ``expires_at is None`` 이라, 아무리 시간이 지나도 그것만으로는 만료되지 않는다.
+    (라이브 근거: scenario_expired 5444 vs structural_invalidation 14 — 타이머가 실제 논제
+    검증을 388:1 로 앞질러 죽여, 진입 10건이 전부 1차만 하고 2차가 0건이었다.)
+    """
+    scenario = _scenario()
+    assert scenario.expires_at is None
+
+
+def test_the_leg_still_stops_waiting_for_its_own_trigger():
+    """유예 제거가 "영원히 기다린다"가 되면 안 된다 — leg 는 자기 트리거 대기 상한을 유지한다.
+
+    이것은 셋업의 수명(제거됨)과 다른 축이다: "이 셋업은 죽었다"가 아니라 "이 leg 는 트리거를
+    기다리는 것을 그만둔다"이다.
+    """
     scenario = _scenario()
     runtime = _runtime(scenario)
-    result = _watch(
-        scenario,
-        scenario.legs[0],
-        runtime,
-        _snapshot(at=scenario.expires_at + timedelta(seconds=1)),
+    leg = scenario.legs[0]
+    past_wait = scenario.created_at + timedelta(
+        seconds=leg.trigger.max_wait_seconds + 1
     )
+
+    result = _watch(scenario, leg, runtime, _snapshot(at=past_wait))
+
     assert result.code == "scenario_expired"
     assert reduce_leg(runtime, result.event).state is LegState.EXPIRED
 

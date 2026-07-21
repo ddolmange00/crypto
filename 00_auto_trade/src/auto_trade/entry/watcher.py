@@ -116,10 +116,15 @@ def watch_leg(
     if runtime.state not in (LegState.WAITING, LegState.APPROACHING, LegState.ARMED):
         return _noop("leg_not_watchable")
     trigger_reference = leg.trigger.not_before or scenario.created_at
-    leg_deadline = min(
-        scenario.expires_at,
-        trigger_reference + timedelta(seconds=leg.trigger.max_wait_seconds),
-    )
+    # TWO DISTINCT BOUNDS, deliberately kept separate (2026-07-22):
+    #   * ``scenario.expires_at`` — the SETUP's lifetime. Now normally ``None``: a thesis dies when
+    #     PRICE breaks its premise (invalidation), not on a clock (대표님 "수명을 없애").
+    #   * ``trigger.max_wait_seconds`` — how long THIS leg waits for its entry trigger to fire. A
+    #     per-leg waiting bound, not a claim that the setup is dead.
+    # When the setup has no clock lifetime, only the leg's own wait bounds the watch.
+    leg_deadline = trigger_reference + timedelta(seconds=leg.trigger.max_wait_seconds)
+    if scenario.expires_at is not None:
+        leg_deadline = min(scenario.expires_at, leg_deadline)
     if snapshot.captured_at >= leg_deadline:
         return WatchResult(
             WatchAction.EVENT,

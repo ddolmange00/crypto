@@ -203,7 +203,22 @@ class ScenarioCandidate:
     side: Side
     style: str
     created_at: datetime
-    expires_at: datetime
+    # ``None`` = THIS SETUP DOES NOT DIE OF OLD AGE (대표님 2026-07-22: "수명을 없애 ...
+    # 그러고 무효화되면 없애").
+    #
+    # A setup is killed by PRICE breaking its premise (``invalidation``), not by a clock. The
+    # previous design gave every scenario a detection-derived TTL (a 'swing' strategy got 75
+    # minutes), and the live counters showed what that did: ``scenario_expired`` fired 5444 times
+    # against 14 ``structural_invalidation`` — the timer out-killed the actual thesis test 388:1,
+    # so the invalidation logic never got to do its job. Positions were flushed by
+    # ``scenario_expired -> partial_exit`` and every planned 2nd leg died with its scenario
+    # (ADD 0 / leg2 0 across 10 entries).
+    #
+    # This is DELIBERATELY distinct from ``feasibility.expires_at`` / ``edge.expires_at``, which
+    # stay time-bounded: those bound the freshness of a CALCULATION (you may not size an order off
+    # a five-minute-old book), not the life of a THESIS. Conflating the two is what produced the
+    # timer in the first place.
+    expires_at: Optional[datetime]
     legs: Tuple[LegSpec, ...]
     invalidation: InvalidationSpec
     payoff: PayoffPlan
@@ -236,9 +251,10 @@ class ScenarioCandidate:
         if self.blueprint_version <= 0:
             raise ValueError("blueprint_version must be positive")
         _aware(self.created_at, "created_at")
-        _aware(self.expires_at, "expires_at")
-        if self.expires_at <= self.created_at:
-            raise ValueError("expires_at must be after created_at")
+        if self.expires_at is not None:
+            _aware(self.expires_at, "expires_at")
+            if self.expires_at <= self.created_at:
+                raise ValueError("expires_at must be after created_at")
         legs = tuple(self.legs)
         if not legs:
             raise ValueError("scenario requires at least one leg")

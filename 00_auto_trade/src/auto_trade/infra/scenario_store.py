@@ -6,6 +6,14 @@ scenario/watch mutation lane (I-3). Two tables:
 
   * ``scenarios``      — one row per materialized :class:`ScenarioCandidate`
     (frozen contract serialized verbatim + created_at/expires_at/status).
+
+    NOTE on the ``expires_at`` COLUMN (2026-07-22). A scenario whose ``expires_at`` is ``None``
+    does not die of old age — only invalidation kills it (see ``ScenarioCandidate.expires_at``).
+    The column is NOT NULL and is used ONLY as a reap/active-filter INDEX ("after which instant may
+    this row be swept"), so a no-expiry setup stores ``_NO_CLOCK_EXPIRY_SENTINEL`` there: far enough
+    out that the clock never sweeps it, which is exactly the intended semantics. ``candidate_json``
+    remains the single source of truth for the setup's own expiry — the column is derived from it,
+    never consulted for a trading judgment.
   * ``scenario_legs``  — one row per leg, ``(scenario_id, leg_id)`` UNIQUE, carrying
     the serialized :class:`LegRuntime` and a ``revision`` column used for the
     monotonic +1 CAS (``reduce_leg`` advances the runtime revision by exactly one,
@@ -27,7 +35,7 @@ import json
 import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -55,6 +63,14 @@ INTENT_CONSUMED = "consumed"
 
 
 # ── frozen-contract codec (JSON, deterministic ordering for byte-stable round-trip) ──
+
+
+# Reap-index sentinel for a setup that does NOT die of old age (``ScenarioCandidate.expires_at is
+# None``). The ``scenarios.expires_at`` column is NOT NULL and is consulted ONLY by the
+# active-filter / sweep queries, so "never swept by the clock" is expressed as an instant the clock
+# does not reach. It is storage plumbing, NOT a trading horizon: no judgment path reads it, and the
+# candidate's own ``expires_at`` (None) stays the source of truth.
+_NO_CLOCK_EXPIRY_SENTINEL = datetime(9999, 12, 31, tzinfo=timezone.utc)
 
 
 def _band_payload(band: PriceBand) -> dict:
@@ -223,7 +239,9 @@ def _candidate_payload(candidate: ScenarioCandidate) -> dict:
         "side": candidate.side.value,
         "style": candidate.style,
         "created_at": candidate.created_at.isoformat(),
-        "expires_at": candidate.expires_at.isoformat(),
+        "expires_at": (
+            None if candidate.expires_at is None else candidate.expires_at.isoformat()
+        ),
         "legs": [_leg_payload(leg) for leg in candidate.legs],
         "invalidation": _invalidation_payload(candidate.invalidation),
         "payoff": _payoff_payload(candidate.payoff),
@@ -254,7 +272,11 @@ def deserialize_candidate(encoded: str) -> ScenarioCandidate:
         side=Side(payload["side"]),
         style=payload["style"],
         created_at=datetime.fromisoformat(payload["created_at"]),
-        expires_at=datetime.fromisoformat(payload["expires_at"]),
+        expires_at=(
+            None
+            if payload.get("expires_at") is None
+            else datetime.fromisoformat(payload["expires_at"])
+        ),
         legs=tuple(_leg_from(item) for item in payload["legs"]),
         invalidation=_invalidation_from(payload["invalidation"]),
         payoff=_payoff_from(payload["payoff"]),
@@ -512,7 +534,11 @@ class SqliteScenarioStore:
                     candidate.scenario_id,
                     serialize_candidate(candidate),
                     candidate.created_at.isoformat(),
-                    candidate.expires_at.isoformat(),
+                    (
+                        _NO_CLOCK_EXPIRY_SENTINEL.isoformat()
+                        if candidate.expires_at is None
+                        else candidate.expires_at.isoformat()
+                    ),
                     status,
                 ),
             ).rowcount
