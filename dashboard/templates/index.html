@@ -612,7 +612,7 @@
            · 다가오는 일정(mbUpcoming) ← FOMC/CPI/NFP — 봇의 observe/macro_calendar SSOT 직독(순수 계산·저장 불필요)
            · 오늘의 방향성(mbBias)     ← V3 미생산(방향 = setup 주도, 파이프라인 방향 veto 폐기)
            · 실적(mbEarnings)/소셜(mbSocial) ← 미관측(뉴스/소셜 RSS 생산자 후속 배선)
-           · 주요 뉴스(newsList)      ← 미관측(뉴스 피드 후속 배선)
+           · 주요 뉴스(newsList)      ← 봇 news_observations 스토어 직독(finnhub crypto 피드·표시 전용)
            · AI 데스크 해석(dbBody)   ← 미관측(로컬 LLM 브리핑 생산자 후속 배선)
          소비 계약(필드명)은 각 painter 함수 주석 참조. -->
     <div id="cryptoBrief" class="tab">

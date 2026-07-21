@@ -9,6 +9,7 @@ import pytest
 from auto_trade.observe.sources.base import TransportNetworkError, TransportResponse
 from auto_trade.observe.sources.macro_sources import (
     FinnhubEarningsSource,
+    FinnhubNewsSource,
     FinnhubQuoteSource,
     FredSeriesSource,
     MacroFetchError,
@@ -156,3 +157,57 @@ def test_parses_finnhub_earnings() -> None:
     assert events[0].ticker == "MSTR"
     assert events[0].event_date == date(2026, 7, 30)
     assert events[0].hour == "amc"
+
+
+# --- Finnhub crypto news (display-only lane, 2026-07-22) -------------------------------
+
+
+_NEWS_BODY = (
+    '[{"id":8249524,"datetime":1784646000,"headline":"Russia passes crypto law",'
+    '"source":"CoinDesk","url":"https://x/1","summary":"s1"},'
+    '{"id":8249525,"datetime":1784642000,"headline":"Augustus raises $180m",'
+    '"source":"Cointelegraph","url":"https://x/2","summary":"s2"}]'
+)
+
+
+def test_parses_finnhub_crypto_news() -> None:
+    transport = _FakeTransport(_resp(_NEWS_BODY))
+    articles = FinnhubNewsSource(transport).fetch(limit=10)
+
+    assert [a.headline for a in articles] == ["Russia passes crypto law", "Augustus raises $180m"]
+    assert articles[0].source == "CoinDesk"
+    assert articles[0].article_id == "8249524"
+    assert articles[0].published_at == datetime.fromtimestamp(1784646000, tz=timezone.utc)
+    # 허용목록 경로/카테고리를 그대로 요청한다(전송 계층 가드와 정합).
+    assert transport.requests[0].path == "/api/v1/news"
+    assert transport.requests[0].params["category"] == "crypto"
+
+
+def test_news_skips_malformed_rows_instead_of_failing_the_feed() -> None:
+    """한 행이 깨져도 나머지는 살린다 — 패널이 통째로 비는 것보다 몇 건이라도 정직하게 보여준다."""
+    body = (
+        '[{"id":1,"datetime":1784646000,"headline":"good","source":"S","url":"https://x/1"},'
+        '{"id":2,"datetime":0,"headline":"zero ts","source":"S","url":"https://x/2"},'
+        '{"id":3,"datetime":1784646000,"headline":"","source":"S","url":"https://x/3"},'
+        '{"id":4,"datetime":1784646000,"headline":"no url","source":"S","url":""},'
+        '"not-an-object"]'
+    )
+    articles = FinnhubNewsSource(_FakeTransport(_resp(body))).fetch()
+    assert [a.headline for a in articles] == ["good"]
+
+
+def test_news_respects_limit() -> None:
+    articles = FinnhubNewsSource(_FakeTransport(_resp(_NEWS_BODY))).fetch(limit=1)
+    assert len(articles) == 1
+
+
+def test_news_network_failure_raises_macro_fetch_error() -> None:
+    with pytest.raises(MacroFetchError, match="finnhub news: network failure"):
+        FinnhubNewsSource(_FakeTransport(raise_network=True)).fetch()
+
+
+def test_news_non_200_and_non_array_raise() -> None:
+    with pytest.raises(MacroFetchError):
+        FinnhubNewsSource(_FakeTransport(_resp("[]", status=429))).fetch()
+    with pytest.raises(MacroFetchError, match="payload is not an array"):
+        FinnhubNewsSource(_FakeTransport(_resp('{"ok":1}'))).fetch()

@@ -1995,7 +1995,11 @@ def test_desk_brief_honest_not_dead_v2(tmp_path, monkeypatch):
     assert "후속 배선" in dbf["blank_reason"]
     assert "V2 export" not in dbf["blank_reason"]
     # 뉴스·방향성도 죽은 V2 문구가 아니라 정직한 미관측/설계 사실.
-    assert "후속 배선" in st["news"]["blank_reason"]
+    # 뉴스는 2026-07-22 에 생산자가 배선되어 실제 스토어를 직독한다 — 스토어가 아직 없는 이 픽스처에서는
+    # "후속 배선 예정" 이 아니라 **축적 대기** 사유가 나와야 한다(죽은 소스 문구는 여전히 금지).
+    news_reason = st["news"]["blank_reason"]
+    assert "스토어" in news_reason and "V2" not in news_reason
+    assert st["news"]["items"] == []
     assert "setup 주도" in st["daily_bias"]["blank_reason"]
 
 

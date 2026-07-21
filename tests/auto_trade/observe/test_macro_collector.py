@@ -219,3 +219,89 @@ def test_context_sink_error_never_sinks_the_cycle(tmp_path) -> None:
     )
     ctx = collector.collect_and_record()  # does not raise
     assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+
+
+# --- display-only news lane (2026-07-22) ----------------------------------------------
+
+
+class _StubNewsSource:
+    """Returns a fixed article set, or raises to simulate a feed outage."""
+
+    def __init__(self, *, boom: bool = False) -> None:
+        self._boom = boom
+        self.calls = 0
+
+    def fetch(self, *, limit: int = 20):
+        self.calls += 1
+        if self._boom:
+            raise RuntimeError("news feed exploded")
+        from auto_trade.observe.sources.macro_sources import NewsArticle
+
+        return [
+            NewsArticle(
+                article_id="n1",
+                headline="BTC does a thing",
+                source="CoinDesk",
+                url="https://x/1",
+                summary="s",
+                published_at=NOW - timedelta(minutes=10),
+            )
+        ]
+
+
+def _news_collector(tmp_path, *, boom=False, store_boom=False):
+    from auto_trade.infra.news_observations import SqliteNewsObservationStore
+
+    news_store = SqliteNewsObservationStore(tmp_path / "news.sqlite3")
+    if store_boom:
+        class _BoomStore:
+            def record(self, **_kw):
+                raise RuntimeError("store exploded")
+
+        news_store = _BoomStore()
+    source = _StubNewsSource(boom=boom)
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(frozenset()),
+        fred_source=_StubFredSource(frozenset()),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=("DGS10",),
+        news_source=source,
+        news_store=news_store,
+    )
+    return collector, news_store, source
+
+
+def test_news_is_recorded_alongside_the_macro_cycle(tmp_path) -> None:
+    collector, news_store, _ = _news_collector(tmp_path)
+    ctx = collector.collect_and_record()
+
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH  # macro unaffected
+    rows = news_store.recent(NOW)
+    assert [r.headline for r in rows] == ["BTC does a thing"]
+
+
+def test_news_feed_outage_never_sinks_the_macro_cycle(tmp_path) -> None:
+    """THE ISOLATION LOCK. The news lane is display-only, so its failure must not cost the
+    MarketContext that the manage tick's risk_score depends on."""
+    collector, _, source = _news_collector(tmp_path, boom=True)
+
+    ctx = collector.collect_and_record()  # must NOT raise
+
+    assert source.calls == 1
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+    assert not ctx.us_market.any_dead
+
+
+def test_news_store_fault_never_sinks_the_macro_cycle(tmp_path) -> None:
+    collector, _, _ = _news_collector(tmp_path, store_boom=True)
+    ctx = collector.collect_and_record()  # must NOT raise
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+
+
+def test_collector_without_news_wiring_is_unchanged(tmp_path) -> None:
+    """Keyless / unwired deploys keep the pre-news behaviour exactly (no lane, no calls)."""
+    collector, _store = _collector(tmp_path)
+    ctx = collector.collect_and_record()
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH

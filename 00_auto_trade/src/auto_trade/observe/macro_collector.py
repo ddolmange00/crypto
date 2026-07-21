@@ -33,9 +33,11 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence
 
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
+from auto_trade.infra.news_observations import SqliteNewsObservationStore
 from auto_trade.observe.macro_calendar import EventContext, resolve_event_context
 from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
 from auto_trade.observe.sources.macro_sources import (
+    FinnhubNewsSource,
     FinnhubQuoteSource,
     FredSeriesSource,
     MacroFetchError,
@@ -59,6 +61,7 @@ DEFAULT_ETF_SYMBOLS = ("SPY", "QQQ", "UUP", "TLT", "VIXY")
 DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
 
 _MACRO_DB_FILENAME = "macro_observations.sqlite3"
+_NEWS_DB_FILENAME = "news_observations.sqlite3"
 
 # Env var names — read via os.getenv ONLY, never logged. FINNHUB_API_KEY_2 is a rotation
 # spare (Stage 2 rate-budget); Stage 1 uses the primary key.
@@ -94,6 +97,9 @@ class MacroContextCollector:
         fred_series: Sequence[str] = DEFAULT_FRED_SERIES,
         event_resolver: Callable[[datetime], EventContext] = resolve_event_context,
         context_sink: Optional[Callable[[MarketContext], None]] = None,
+        news_source: Optional["FinnhubNewsSource"] = None,
+        news_store: Optional["SqliteNewsObservationStore"] = None,
+        news_limit: int = 20,
     ) -> None:
         self._quote_source = quote_source
         self._fred_source = fred_source
@@ -108,6 +114,13 @@ class MacroContextCollector:
         # pure journal lane — no consumer, byte-identical to before. Publishing is fail-soft so a sink
         # error never sinks the collection cycle.
         self._context_sink = context_sink
+        # DISPLAY-ONLY news lane (2026-07-22). Both None on any deploy without the credential, which
+        # keeps this collector byte-identical to before. The articles never enter MarketContext and
+        # nothing on a judgment path reads them — they exist purely so the dashboard's briefing panel
+        # can show real headlines instead of a "생산자 미배선" placeholder.
+        self._news_source = news_source
+        self._news_store = news_store
+        self._news_limit = int(news_limit)
 
     def collect_and_record(self, now: Optional[datetime] = None) -> MarketContext:
         """Run one collection cycle.
@@ -143,6 +156,9 @@ class MacroContextCollector:
         self._journal(context)
         self._alert(context)
         self._publish(context)
+        # LAST and fully isolated: the news lane is display-only, so a news failure must never
+        # change the MarketContext that was already assembled, alerted, and published above.
+        self._collect_news(context.resolved_at)
         return context
 
     def _etf_field(self, symbol: str, now: datetime, state: UsSessionState) -> MacroField:
@@ -203,6 +219,39 @@ class MacroContextCollector:
             except Exception:  # noqa: BLE001 - a journal write must never abort the cycle
                 logger.exception("macro observation journal write failed for %s", field.name)
 
+    def _collect_news(self, observed_at: datetime) -> None:
+        """Poll + journal crypto headlines (display-only, fully fail-soft).
+
+        Isolated from every macro field: a feed outage, a vendor error, or a store fault is logged
+        and swallowed here, because a headline the dashboard shows is worth exactly zero risk to the
+        collection cycle that feeds the manage tick. Idempotent by ``article_id`` in the store, so
+        re-polling the same recent articles each cycle inserts each headline once.
+        """
+        if self._news_source is None or self._news_store is None:
+            return
+        try:
+            articles = self._news_source.fetch(limit=self._news_limit)
+        except Exception:  # noqa: BLE001 - display-only lane, never aborts the cycle
+            logger.warning("crypto news feed unavailable this cycle", exc_info=True)
+            return
+        inserted = 0
+        for article in articles:
+            try:
+                if self._news_store.record(
+                    observed_at=observed_at,
+                    published_at=article.published_at,
+                    article_id=article.article_id,
+                    headline=article.headline,
+                    source=article.source,
+                    url=article.url,
+                    summary=article.summary,
+                ):
+                    inserted += 1
+            except Exception:  # noqa: BLE001 - one bad row must not cost the rest of the feed
+                logger.exception("news journal write failed for %s", article.article_id)
+        if inserted:
+            logger.info("news feed: %d new headline(s) recorded", inserted)
+
     def _publish(self, context: MarketContext) -> None:
         """Publish the assembled context to the optional latest-context holder (B4, fail-soft)."""
         if self._context_sink is None:
@@ -254,6 +303,10 @@ def build_macro_collector(
         store=store,
         clock=clock,
         context_sink=context_sink,
+        # Display-only news lane on the SAME allowlisted transport/credential the quote source
+        # already uses — no new host, no new secret, no trading consumer.
+        news_source=FinnhubNewsSource(macro_transport),
+        news_store=SqliteNewsObservationStore(base / _NEWS_DB_FILENAME),
     )
 
 

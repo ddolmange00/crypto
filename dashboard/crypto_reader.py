@@ -4218,6 +4218,70 @@ def _read_v3_macro(
     return True, [dict(r) for r in rows], None
 
 
+def _v3_news_db_path() -> Path:
+    """V3 뉴스 관측 DB 경로 — 매크로와 동일 규칙(``<data_dir>/news_observations.sqlite3``).
+
+    env ``CRYPTO_V3_NEWS_DB`` 로 절대경로 override(테스트·비표준 배치용 — 매크로와 대칭).
+    """
+    env = os.environ.get("CRYPTO_V3_NEWS_DB")
+    if env:
+        return Path(env)
+    return _v3_macro_db_path().with_name("news_observations.sqlite3")
+
+
+def _build_news_panel(limit: int = 10) -> dict[str, Any]:
+    """주요 뉴스 — 봇의 news_observations 스토어 직독 (2026-07-22 생산자 배선 후).
+
+    거울 원칙: 봇이 기록한 헤드라인을 그대로 싣는다(재판정·요약 생성 0). 헤드라인은 외부 문자열이라
+    UNTRUSTED — 템플릿이 전부 escape 하고 링크는 tooltip 표시만 한다(자동 이동 없음).
+    스토어 부재/빈 상태는 "죽은 소스"가 아니라 **축적 대기**로 표기한다(수집기는 매크로 사이클마다 돈다).
+    """
+    base: dict[str, Any] = {"items": [], "generated_at_utc": None, "blank_reason": None, "error": None}
+    path = _v3_news_db_path()
+    if not path.exists():
+        base["blank_reason"] = (
+            "뉴스 관측 스토어 미생성 — 매크로 수집기 첫 사이클에서 생성됩니다(FINNHUB_API_KEY 필요)."
+        )
+        return base
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        base["error"] = str(exc)
+        base["blank_reason"] = f"뉴스 스토어 읽기 실패(fail-soft): {exc}"
+        return base
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT observed_at, published_at, headline, source, url "
+            "FROM news_observations ORDER BY published_at DESC, seq DESC LIMIT ?",
+            (int(max(1, limit)),),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        base["error"] = str(exc)
+        base["blank_reason"] = f"뉴스 스토어 질의 실패(fail-soft): {exc}"
+        return base
+    finally:
+        conn.close()
+    if not rows:
+        base["blank_reason"] = "뉴스 기록 없음 — 수집기 첫 사이클 대기(스토어는 준비됨)."
+        return base
+    items = []
+    newest_observed = 0.0
+    for r in rows:
+        newest_observed = max(newest_observed, float(r["observed_at"] or 0.0))
+        items.append({
+            "headline": r["headline"],
+            "provider": r["source"],
+            "url": r["url"],
+            "ts": datetime.fromtimestamp(float(r["published_at"]), tz=timezone.utc).isoformat(),
+            "symbols": [],
+        })
+    base["items"] = items
+    if newest_observed:
+        base["generated_at_utc"] = datetime.fromtimestamp(newest_observed, tz=timezone.utc).isoformat()
+    return base
+
+
 def _build_upcoming_macro_events(now: datetime, *, limit: int = 6) -> list[dict[str, Any]]:
     """다가오는 FOMC/CPI/NFP — 봇의 매크로 캘린더 SSOT 직독 (2026-07-22).
 
@@ -4406,14 +4470,7 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
             ),
             "error": None,
         },
-        "news": {
-            "items": [], "generated_at_utc": None,
-            "blank_reason": (
-                "뉴스 피드 미관측 — V3 는 뉴스/소셜 RSS 생산자가 아직 배선되지 않았습니다"
-                "(후속 배선 예정). V2 수집기는 purge 됨."
-            ),
-            "error": None,
-        },
+        "news": _build_news_panel(),
         "freq_kill": {
             "recent": None, "threshold": None, "window_min": None,
             "blank_reason": _DEAD_SOURCE_NOTE, "error": None,

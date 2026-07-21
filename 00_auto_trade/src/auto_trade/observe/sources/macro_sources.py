@@ -125,6 +125,83 @@ class FinnhubQuoteSource:
         )
 
 
+@dataclass(frozen=True)
+class NewsArticle:
+    """One crypto headline from the Finnhub news feed (display-only observation)."""
+
+    article_id: str  # vendor id — the idempotency key for the append-only store
+    headline: str
+    source: str  # publisher (CoinDesk / Cointelegraph / …)
+    url: str
+    summary: str
+    published_at: datetime  # vendor ``datetime`` epoch — the point-in-time coordinate
+
+
+class FinnhubNewsSource:
+    """Fetch + parse the Finnhub crypto news feed (``/api/v1/news?category=crypto``).
+
+    DISPLAY-ONLY (2026-07-22). Nothing here reaches a trading judgment: the articles are recorded
+    for the dashboard's market-briefing panel, which had been showing "뉴스 피드 미관측 — 생산자가
+    아직 배선되지 않았습니다" even though the credential and this exact transport were already in
+    use by the ETF quote source. Parsing mirrors :class:`FinnhubQuoteSource` — same host key, same
+    ``_require_200`` contract, same "a bad row is skipped, never crashes the cycle" discipline.
+    """
+
+    _PATH = "/api/v1/news"
+    _CATEGORY = "crypto"
+
+    def __init__(self, transport: MacroRestTransport) -> None:
+        self._transport = transport
+
+    def fetch(self, *, limit: int = 20) -> List[NewsArticle]:
+        request = MacroRestRequest("finnhub", self._PATH, {"category": self._CATEGORY})
+        try:
+            response = self._transport.fetch(request)
+        except TransportNetworkError as exc:
+            raise MacroFetchError("finnhub news: network failure") from exc
+        payload = _require_200(response, "finnhub news")
+        if isinstance(payload, dict) and "error" in payload:
+            raise MacroFetchError(
+                f"finnhub news: vendor error {redact_url(str(payload.get('error')))}"
+            )
+        if not isinstance(payload, list):
+            raise MacroFetchError("finnhub news: payload is not an array")
+        out: List[NewsArticle] = []
+        for row in payload:
+            # A malformed row is SKIPPED, never fatal: one vendor hiccup must not cost the whole
+            # feed (the panel degrades to fewer headlines, which is honest, rather than to empty).
+            if not isinstance(row, dict):
+                continue
+            headline = str(row.get("headline") or "").strip()
+            url = str(row.get("url") or "").strip()
+            raw_ts = row.get("datetime")
+            if not headline or not url:
+                continue
+            if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)) or raw_ts <= 0:
+                continue
+            try:
+                published_at = datetime.fromtimestamp(float(raw_ts), tz=timezone.utc)
+            except (ValueError, OverflowError, OSError):
+                continue
+            raw_id = row.get("id")
+            article_id = (
+                str(raw_id) if raw_id not in (None, "") else f"url:{url}"
+            )
+            out.append(
+                NewsArticle(
+                    article_id=article_id,
+                    headline=headline,
+                    source=str(row.get("source") or "").strip() or "unknown",
+                    url=url,
+                    summary=str(row.get("summary") or "").strip(),
+                    published_at=published_at,
+                )
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
 class FredSeriesSource:
     """Fetch + parse the latest observation of a FRED daily series."""
 
@@ -239,8 +316,10 @@ __all__ = [
     "EarningsEvent",
     "EtfQuote",
     "FinnhubEarningsSource",
+    "FinnhubNewsSource",
     "FinnhubQuoteSource",
     "FredObservation",
     "FredSeriesSource",
     "MacroFetchError",
+    "NewsArticle",
 ]

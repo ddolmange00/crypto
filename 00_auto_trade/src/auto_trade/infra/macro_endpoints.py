@@ -71,6 +71,7 @@ _FINNHUB = MacroHost(
         {
             "/api/v1/quote",  # ETF proxy quotes (SPY/QQQ/UUP/TLT/VIXY) — {c,d,dp,h,l,o,pc,t}
             "/api/v1/calendar/earnings",  # crypto-correlated tickers (MSTR/COIN/MARA/RIOT)
+            "/api/v1/news",  # crypto headline feed (category=crypto) — DISPLAY-ONLY observation
         }
     ),
 )
