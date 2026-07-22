@@ -7,13 +7,23 @@
 Mechanism — a STATELESS health-proportional ratchet (no durable peak-health state; the live
 ``open_quantity`` *is* the memory of how far we have already scaled):
 
-    desired_remaining(h) = runner_fraction + (1 - runner_fraction) · h        # ∈ [runner, 1]
+    MEAN_REVERSION (peak_gated=False):
+        desired_remaining = runner + (1 - runner) · alive**gamma            # ∈ [runner, 1]
+    MOMENTUM / CONTINUATION (peak_gated=True, 2026-07-23 "먹을 때 크게"):
+        desired_remaining = 1 - (1 - runner) · (1 - alive**gamma) · price_confirm
+        where price_confirm = clamp01((giveback - g0)/(g1 - g0)), giveback = max_favorable_r - favorable_r
 
-    As signal_health ``h`` decays 1 → 0, the target holding shrinks from the full base position
-    toward the declared ``runner_fraction``. Each tick, if we hold MORE than the target, shed the
-    excess. Because a partial only ever *reduces* ``open_quantity`` (we never buy back), the position
-    tracks the health LOWS: a recovery does not re-add, a new low sheds more. It naturally latches —
-    once ``open_quantity`` reaches the target it equals ``desired_remaining`` and stops re-firing.
+    ``alive = min(1, health/hold_full_health)``. As health decays the target shrinks toward
+    ``runner_fraction``; each tick, if we hold MORE than the target, shed the excess. A partial only
+    ever *reduces* ``open_quantity`` (we never buy back) so the position tracks the health LOWS and
+    latches once ``open_quantity`` reaches the target. The PRICE-PEAK gate (MOM/CONT) additionally
+    withholds banking until price has GIVEN BACK from its peak: at the peak (price_confirm 0) it holds
+    FULL even if health died (a signal dip at the high must not sell the trend); at a full giveback
+    (price_confirm 1) it reduces EXACTLY to the health ratchet above. So a structure-intact CONTINUATION
+    winner (health stays high → alive 1) is not signal-banked at all — its MFE giveback is bounded by
+    the P4 trail (EXHAUSTION_GIVEBACK / TREND_ALIVE no-retreat TIGHTEN), not by a size cut. That
+    trail-delegation is intentional (trend-follow: hold + trail, not bank-early); paper net-R confirms
+    whether the trail catches the giveback (grok+quant REFUTE 2026-07-23, uncertain — Stage-2 measure).
 
 Guards (the review contracts, locked here):
 

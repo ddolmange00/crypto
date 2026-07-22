@@ -54,9 +54,10 @@ def test_decay_sheds_toward_target() -> None:
 
 
 def test_continuation_holds_full_on_a_healthy_pullback() -> None:
-    # quant+grok REFUTE: CONTINUATION health tops out ~0.5 (structure intact, neutral momentum), so a
-    # 0.6 band would still scale a healthy pullback. CONTINUATION uses a lower band (0.45) -> health
-    # 0.5 holds full, while the same 0.5 on a MOMENTUM weapon (default 0.6 band) does scale.
+    # CONTINUATION uses a LOWER hold-full band (0.45) than the default (0.6): at a given health 0.5 a
+    # CONT weapon holds full (alive = 0.5/0.45 → 1) while the same 0.5 on a MOMENTUM weapon (0.6 band)
+    # scales. (Band mechanics — health is passed directly here; 2026-07-23 structure-primary raised the
+    # CONT health SCALE so a real structure-intact pullback reads even higher, holding all the more.)
     from auto_trade.manage.signal_exit import hold_full_health_for
     from auto_trade.scenario.models import ThesisKind
 
@@ -188,6 +189,18 @@ def test_classify_holds_a_decayed_winner_AT_its_price_peak() -> None:
     mr = _frame(_snapshot(exit_policy=_policy(ThesisKind.MEAN_REVERSION)))
     facts = classify_signal_exit(mr, health=0.0, favorable_r=1.2, max_favorable_r=1.2, config=_CFG)
     assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
+
+
+def test_classify_without_max_favorable_r_fails_safe_to_hold_for_peak_gated() -> None:
+    # CONTRACT LOCK (quant+grok REFUTE 2026-07-23): a caller that OMITS max_favorable_r on a peak-gated
+    # (MOMENTUM/CONTINUATION) winner must fail SAFE — no peak → giveback 0 → HOLD, never a blind bank.
+    # This pins the ``max_favorable_r: Optional = None`` default so a future/test caller cannot silently
+    # bank a winner at its peak by forgetting the peak input. (The lone production caller threads it.)
+    frame = _frame(_snapshot(exit_policy=_policy()))  # MOMENTUM (peak-gated)
+    assert classify_signal_exit(frame, health=0.0, favorable_r=1.2, config=_CFG) == ()  # no max → hold
+    # supplying the peak WITH a giveback is what fires it (proving the input is load-bearing):
+    fired = classify_signal_exit(frame, health=0.0, favorable_r=1.2, max_favorable_r=2.2, config=_CFG)
+    assert len(fired) == 1 and fired[0].situation is Situation.SIGNAL_DECAY
 
 
 def test_classify_abstains_without_exit_policy() -> None:
