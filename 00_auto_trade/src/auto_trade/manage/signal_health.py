@@ -16,9 +16,13 @@ way (design doc §2/§3, ``session_20260722_signal_driven_exit_design.md``):
 * ``CONTINUATION``   소진 = 구조 이탈 / 추세 꺾임, 되돌림은 관용. ``health = structure_floor ×
   trend_ramp`` — structure breaking (``structure ≤ 0``) zeroes health, while a momentum *pullback*
   only softens it (neutral momentum → 0.5 factor, not 0), so a healthy pullback holds a partial.
-* ``MEAN_REVERSION`` 소진 = 공정가 도달. ``health = 남은 거리 / 진입→공정가 거리`` toward the declared
-  fair-value coordinate (``ExitPolicy.structural_ceiling``): full at entry, 0 at the mean, so the
-  runner banks as price reverts. Absent/malformed ceiling → a momentum-reversal proxy.
+* ``MEAN_REVERSION`` 소진 = 반전 목적지 도달. ``health = 남은 거리 / 진입→목적지 거리`` toward the
+  declared reversion destination (``ExitPolicy.structural_ceiling``): full at entry, 0 at the
+  destination, so the runner banks as price reverts. NOTE the destination is weapon-specific — a
+  statistical mean/POC for some fades (L2 naked-POC, L4/RF1 envelope mid) but the nearest structural
+  target for others (RF3/RF4/RF6/S), NOT always a statistical mean (grok REFUTE: the "공정가" prose was
+  imprecise). The distance metric is correct either way — it measures remaining travel to whatever
+  coordinate the weapon declared as its fade destination. Absent/malformed ceiling → a momentum-reversal proxy.
 
 Discipline (mirrors :mod:`auto_trade.manage.soft_facts`):
 
@@ -137,7 +141,8 @@ def signal_health(
         return _clamp01(_positive_unit(structure) * _trend_ramp(momentum))
 
     if kind is ThesisKind.MEAN_REVERSION:
-        # 공정가까지 남은 거리 (가까울수록 낮음). Fair value = the declared structural ceiling.
+        # 반전 목적지까지 남은 거리 (가까울수록 낮음). Destination = the declared structural ceiling
+        # (a POC/mean for some fades, a structural target for others — weapon-specific, not always a mean).
         ceiling = policy.structural_ceiling
         if ceiling is not None:
             # A DECLARED fair-value coordinate is the primary driver. If the mark/entry needed to

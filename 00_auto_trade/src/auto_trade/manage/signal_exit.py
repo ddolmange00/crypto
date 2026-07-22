@@ -140,7 +140,12 @@ def signal_exit_fraction(
     if open_fraction <= 0 or open_fraction > 1.0 + _ADD_EPS:
         # no live base, or an ADD lifted open above the initial base -> abstain (see module docstring)
         return None
-    if not math.isfinite(runner_fraction) or not 0 <= runner_fraction <= 1:
+    if not math.isfinite(runner_fraction) or not 0 < runner_fraction <= 1:
+        # runner MUST be strictly positive (grok REFUTE): with the _cap_partial_reduce bypass, a
+        # runner of 0 gives ``desired = 0`` so the ratchet never latches above zero and nibbles the
+        # residual geometrically to dust (the exact Zeno the cap prevents). A signal-exit weapon must
+        # declare a positive runner; a 0 runner abstains here (falls to the trail / hard lines) rather
+        # than dust-loop. Inert today (all weapons declare >= 0.15) — this closes the latent trap.
         return None
     if not math.isfinite(gamma) or gamma <= 0:
         return None

@@ -142,7 +142,19 @@ ExitPolicy:
       CONTINUATION 재검(페이퍼 데이터). ⑤MOMENTUM/MR는 절대 SWING 안 됨=의도.
     - **S3 note:** stale "TP leg" docstring(entry/exit lane, cosmetic — 코드는 정확) follow-up.
     - **rejected(검증 안전):** MEAN_REVERSION 거리 degenerate·short 부호·crash·TP1 double·lookahead·kill-bypass.
-  - **→ 2-lens(safety+quant) 완료·S0=0·critical S1 수정 반영.** 독립스택(grok/deep-review)은 S7 재기동 전 권고.
+  - **→ 2-lens(safety+quant) 완료·S0=0·critical S1 수정 반영.**
+  - **grok 독립 교차검수 (모델-독립, 완료 2026-07-22):** **S0=0, go-live blocker 없음.** 5개 load-bearing
+    주장 전부 CONFIRM(스톱 독립·lattice P3 아래·SIGNAL_DECAY tiebreak[REGIME뿐 아니라 EVENT_WINDOW도
+    올바르게 이김]·winners-only·lookahead/leak/kill-bypass 0). 2건 advisory 즉시 수정:
+    - **runner_fraction=0 Zeno 지뢰(latent) 수정:** cap 우회 + runner 0 → desired 0 → 잔량 geometric
+      dust nibble(cap이 막던 바로 그것). 현행 무해(전 weapon ≥0.15)이나 미래 함정 → **signal_exit_fraction이
+      runner>0 요구(0이면 abstain)**. 테스트 추가.
+    - **structural_ceiling 의미 docstring 교정:** S/RF3/RF4/RF6는 targets[0]가 통계적 mean 아니라 nearest
+      구조 target(반전 목적지). 거동은 정확(각 weapon 자기 목적지서 bank)하나 "공정가/fair-value" 표현이
+      부정확(Claude 두 렌즈가 prose 신뢰한 shared-blind) → signal_health docstring "반전 목적지(weapon별
+      POC/mean 또는 구조선)"로 정직화.
+    - style directionality·C1/BM2 thesis_kind는 grok도 defensible 판정(18/18 coverage 확인).
+  - **전 스위트 3177 passed. 3채널 검수(safety+quant+grok) 전부 S0=0.** deep-review는 미실행(3채널로 충분 판단).
   --- 원 설계 노트 ---
   **18 weapon**(15 아님 — A5/A6/A/BM1~3/B/C1/C2/L1~4/RF1/3/4/6/S). 설계 = **materializer-stamp**:
   - **weapon 선언**: 각 blueprint에 `thesis_kind`(ClassVar) + `runner_fraction`(ClassVar) 추가(2줄/weapon).

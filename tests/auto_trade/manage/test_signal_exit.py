@@ -70,8 +70,14 @@ def test_add_position_abstains() -> None:
 
 
 def test_partial_ceiling_caps_the_shed() -> None:
-    # runner 0.0, h 0.0 -> desired 0 -> raw shed would be ~1.0; capped at the ceiling (0.90).
-    assert signal_exit_fraction(0.0, 1.0, 0.0, _CFG) == pytest.approx(_CFG.partial_ceiling)
+    # runner 0.01, h 0.0 -> desired ~0.01 -> raw shed ~0.99; capped at the ceiling (0.90).
+    assert signal_exit_fraction(0.0, 1.0, 0.01, _CFG) == pytest.approx(_CFG.partial_ceiling)
+
+
+def test_zero_runner_abstains_no_dust_loop() -> None:
+    # grok REFUTE: runner 0 + cap bypass would nibble to dust; the ratchet abstains instead.
+    assert signal_exit_fraction(0.0, 1.0, 0.0, _CFG) is None
+    assert signal_exit_fraction(0.5, 0.8, 0.0, _CFG) is None
 
 
 def test_sub_threshold_overhang_is_dust_and_abstains() -> None:
