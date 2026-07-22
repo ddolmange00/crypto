@@ -125,7 +125,7 @@ from auto_trade.manage.intent import (
     TightenDirective,
 )
 from auto_trade.manage.journal import build_decision_record, decision_record_digest
-from auto_trade.manage.models import Situation
+from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick, more_protective_stop
@@ -1122,6 +1122,22 @@ class ManageExecutionPipeline:
         if self._decision_journal is None and self._event_ledger is None:
             return
         decision = plan.decision
+        # Intra-frame no-op suppression (2026-07-22, tighten_stop DIVERGENCE root fix — MEASURED):
+        # manage runs every ~5s but the snapshot mark is frozen for the ~30s scan window, so ~6 manage
+        # ticks re-process ONE frame. A protective TIGHTEN/REARM that moved the stop on the FIRST tick
+        # (a real ``protect`` directive — which does NOT bump position_version) finds ``no_stop_candidate``
+        # on the later ticks (already at its most-protective) → a NULL-directive no-op re-recorded under
+        # the SAME decision_id (frame+version+situation+action all identical) → a journal DIVERGENCE flood
+        # (measured DRIFT: directive_action 'protect' → None). Such a decision executed NOTHING, so it has
+        # nothing to attribute — skip journaling it. This removes the collision AT THE SOURCE while leaving
+        # the FIRST (real) record intact and STILL catching a genuine crash-replay divergence (a DIFFERENT
+        # REAL directive under the same decision_id). HOLD (its own action, no collision) and
+        # ADD/PARTIAL/EXIT (real effects via directive/add_intent) are unaffected.
+        if plan.directive is None and decision.action in (
+            ManageAction.TIGHTEN_STOP,
+            ManageAction.REARM_PROTECTION,
+        ):
+            return
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
         # fires even on an UNFRESH frame (구조확정 2). The 09 event's event_time/observed_at/ingested_at
         # stay at the frame watermark for crash-retry idempotency (see the clock note below), but on a
