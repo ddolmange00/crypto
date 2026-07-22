@@ -652,10 +652,8 @@
             <summary>시장 컨텍스트 — 뉴스·AI 데스크 해석 <b>관측 중</b> · 소셜·실적 미배선</summary>
             <div class="subhead">AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></div>
             <div id="dbBody"></div>
-            <div class="subhead" style="margin-top:10px">오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></div>
+            <div class="subhead" style="margin-top:10px">봇 방향 컨텍스트 <span class="hint muted" id="mbBiasMeta">봇 실제 편향 + 관측 · verdict 아님</span></div>
             <div id="mbBias"></div>
-            <div class="subhead" style="margin-top:10px">실적 발표</div>
-            <div id="mbEarnings"></div>
             <div class="subhead" style="margin-top:10px">소셜 · 헤드라인 이벤트</div>
             <div id="mbSocial"></div>
             <div class="subhead" style="margin-top:10px">주요 뉴스 <span class="hint muted" id="newsMeta"></span></div>
@@ -2265,40 +2263,29 @@
       // ②-b 주요 일정 달력(KST 월 그리드) — 봇 매크로 캘린더 SSOT 직독(mirror)
       renderMacroCalendar(mb.calendar || null);
       // ③ 오늘의 방향성 상세(bias 전체 근거 + 컴포넌트 + 주의 시간대)
-      const biasBox = $("mbBias"), bMeta = $("mbBiasMeta");
+      // ③ 봇 방향 컨텍스트 — V3 는 사전 방향 verdict 를 내지 않는다(방향=setup 주도, top-down veto
+      //    폐기). 대신 봇이 **실제로 잡은 방향 편향**(열린 포지션 side)과 관측 컨텍스트(미장·센티멘트)를
+      //    사실로 표시한다(verdict 재판정 아님 — 거울 원칙: 봇이 한 것 + 봇이 관측한 값만).
+      const biasBox = $("mbBias");
       if (biasBox) {
-        if (!db.verdict) {
-          biasBox.innerHTML = `<div class="empty muted">${esc(db.blank_reason || db.error || "미생성")}</div>`;
-          if (bMeta) bMeta.textContent = "";
-        } else {
-          const vmap = { LONG_FAVORED: "good", SHORT_FAVORED: "bad", STAND_DOWN: "bad", NEUTRAL: "warn" };
-          const vlabel = { LONG_FAVORED: "롱 우세", SHORT_FAVORED: "숏 우세", STAND_DOWN: "관망", NEUTRAL: "중립" }[db.verdict] || db.verdict;
-          const comps = Object.entries(db.components || {})
-            .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-            .map(([k, v]) => `<span class="mbcomp ${v > 0 ? "up" : v < 0 ? "dn" : ""}">${esc(k)} ${v > 0 ? "+" : ""}${v}</span>`).join("");
-          biasBox.innerHTML =
-            `<div style="margin-bottom:8px"><span class="perm ${vmap[db.verdict] || "warn"}">${esc(vlabel)}</span>`
-            + ` <span class="muted" style="font-size:12px">신뢰 ${esc(db.confidence || "—")} · 점수 ${db.score > 0 ? "+" : ""}${db.score ?? "—"}</span></div>`
-            + (db.reasons || []).map(r => `<div class="mbreason">${esc(r)}</div>`).join("")
-            + ((db.caution_windows || []).length
-               ? `<div style="margin-top:8px">${db.caution_windows.map(w => `<span class="evchip warn">⚠ ${esc(w)}</span>`).join("")}</div>` : "")
-            + (comps ? `<div style="margin-top:8px">${comps}</div>` : "");
-          if (bMeta) bMeta.textContent = db.generated_at ? "생성 " + fmtTs(db.generated_at) : "";
-        }
-      }
-      // ④ 실적 발표
-      const eBox = $("mbEarnings");
-      if (eBox) {
-        const es = mb.earnings_events || [];
-        eBox.innerHTML = es.length ? es.map(e => {
-          const dir = e.direction === "risk_on" ? `<span style="color:var(--green)">▲</span>`
-                    : e.direction === "risk_off" ? `<span style="color:var(--red)">▼</span>` : "";
-          const sp = (e.surprise_pct != null && e.surprise_pct !== 0)
-            ? ` · 서프라이즈 ${e.surprise_pct > 0 ? "+" : ""}${num(e.surprise_pct, 1)}%` : "";
-          return `<div class="newsrow"><span class="prov">${esc(e.ticker)}</span>`
-            + `<span class="hl">${dir} ${esc(e.tier || "")}${sp}</span>`
-            + `<span class="when">${e.timestamp ? fmtTs(e.timestamp) : "—"}</span></div>`;
-        }).join("") : `<div class="empty muted">±3일 창 내 실적 이벤트 없음</div>`;
+        const ops = (typeof latestV3Account !== "undefined" && latestV3Account && latestV3Account.open_positions) || [];
+        const L = ops.filter(p => String(p.side || "").toLowerCase() === "long").length;
+        const S = ops.filter(p => String(p.side || "").toLowerCase() === "short").length;
+        const net = L - S;
+        const biasTxt = net > 0 ? "롱 편향" : net < 0 ? "숏 편향" : (L + S ? "롱·숏 균형" : "무포지션");
+        const biasCol = net > 0 ? "var(--green)" : net < 0 ? "var(--red)" : "var(--muted)";
+        let html = `<div class="hint muted" style="margin-bottom:6px">봇은 사전 방향 판독(verdict)을 하지 않습니다 — 방향은 setup(시나리오)이 결정합니다. 아래는 봇이 <b>실제로 잡은 방향 편향</b> + 관측 컨텍스트(매매 verdict 아님).</div>`;
+        html += `<div style="margin-bottom:8px"><span class="label" style="color:var(--mute2);font-size:10px;text-transform:uppercase;letter-spacing:.4px;font-family:var(--mono)">봇 실제 편향</span> `
+          + `<b style="color:${biasCol};font-size:16px">${esc(biasTxt)}</b> <span class="muted">(롱 ${L} · 숏 ${S})</span></div>`;
+        const us = mb.us_indices || {};
+        const soc = mb.social || {};
+        const ctx = [];
+        if (us.sp500_change_pct != null) ctx.push(`SPY ${us.sp500_change_pct > 0 ? "+" : ""}${num(us.sp500_change_pct, 2)}%`);
+        if (us.nasdaq_change_pct != null) ctx.push(`QQQ ${us.nasdaq_change_pct > 0 ? "+" : ""}${num(us.nasdaq_change_pct, 2)}%`);
+        if (us.vix_level != null) ctx.push(`VIX ${num(us.vix_level, 1)}`);
+        if (soc.sentiment && soc.sentiment.fng_value != null) ctx.push(`공포탐욕 ${soc.sentiment.fng_value}(${esc(soc.sentiment.fng_class || "")})`);
+        if (ctx.length) html += `<div class="mbreason"><span class="muted">관측 컨텍스트:</span> ${ctx.join(" · ")}</div>`;
+        biasBox.innerHTML = html;
       }
       // ⑤ 소셜·센티멘트 (무키 관측 피드 — Fear&Greed + CoinGecko 트렌딩 · 매매 미사용)
       const sBox = $("mbSocial");
