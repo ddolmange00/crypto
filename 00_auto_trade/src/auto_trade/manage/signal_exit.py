@@ -80,6 +80,11 @@ class SignalExitConfig:
     # trend_alive). Normalizing health by this makes health>=hold_full_health = no scale-out. Forward-
     # reweight prior (entries fire at high signal; bank only as it genuinely fades).
     hold_full_health: float = 0.6
+    # CONTINUATION health = structure × trend_ramp(momentum) tops out at ~0.5 for a textbook healthy
+    # pullback (structure intact, neutral momentum → trend_ramp=0.5), so a 0.6 hold-full band would
+    # scale a healthy pullback anyway — undermining 되돌림 관용 (quant+grok REFUTE). CONTINUATION gets a
+    # lower band so a structure-intact mild pullback holds full. Forward-reweight prior.
+    hold_full_health_continuation: float = 0.45
     # PROOF gate: signal-exit engages only once the position has EARNED this favorable_r (an R-multiple).
     # A barely-green 3-minute-old position is not banked (라이브: "진입 3분만에 축소" 방지). Reuses the
     # lifecycle proof_r (0.5R) SSOT so "proven" means the same everywhere. Still strictly excludes
@@ -98,16 +103,18 @@ class SignalExitConfig:
                 raise ValueError(f"{name} must be a float in (0, 1)")
         if self.min_exit_fraction > self.partial_ceiling:
             raise ValueError("min_exit_fraction must not exceed partial_ceiling")
-        if (
-            isinstance(self.hold_full_health, bool)
-            or not isinstance(self.hold_full_health, (int, float))
-            or not math.isfinite(self.hold_full_health)
-            or not 0 < self.hold_full_health < 1
-        ):
-            # STRICTLY < 1: at exactly 1.0 the normalization is a no-op and the pre-fix over-scaling
-            # returns (health<1 -> desired<1 -> sheds a strong fresh entry). Excluded so the fix can't
-            # be silently reverted by config (quant REFUTE S3).
-            raise ValueError("hold_full_health must be a float in (0, 1)")
+        for name in ("hold_full_health", "hold_full_health_continuation"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 < value < 1
+            ):
+                # STRICTLY < 1: at exactly 1.0 the normalization is a no-op and the pre-fix over-scaling
+                # returns (health<1 -> desired<1 -> sheds a strong fresh entry). Excluded so the fix
+                # can't be silently reverted by config (quant REFUTE S3).
+                raise ValueError(f"{name} must be a float in (0, 1)")
         if (
             isinstance(self.min_scale_favorable_r, bool)
             or not isinstance(self.min_scale_favorable_r, (int, float))
@@ -142,6 +149,15 @@ def style_gamma(style: ExitStyle, config: SignalExitConfig) -> float:
     return 1.0
 
 
+def hold_full_health_for(thesis_kind: ThesisKind, config: SignalExitConfig) -> float:
+    """The hold-full band for a ThesisKind. CONTINUATION uses a lower band because its health scale
+    tops out ~0.5 for a healthy pullback; MOMENTUM/MEAN_REVERSION use the default (their healthy
+    signal reads near 1.0). Keeps the "hold full while healthy" promise commensurate per thesis."""
+    if thesis_kind is ThesisKind.CONTINUATION:
+        return config.hold_full_health_continuation
+    return config.hold_full_health
+
+
 def signal_exit_fraction(
     health: Optional[float],
     open_fraction: Optional[float],
@@ -149,13 +165,17 @@ def signal_exit_fraction(
     config: SignalExitConfig,
     *,
     gamma: float = 1.0,
+    hold_full_health: Optional[float] = None,
 ) -> Optional[float]:
     """The fraction of the CURRENT open to shed so the position holds ``desired_remaining(health)``
     of its initial base, or ``None`` (no scale-out this tick).
 
-    ``desired = runner + (1-runner)·health**gamma``. ``gamma`` is the ExitStyle sensitivity exponent
+    ``alive = min(1, health/hold_full_health)`` (hold FULL while healthy — 대표님 라이브 실사고 수정),
+    then ``desired = runner + (1-runner)·alive**gamma``. ``gamma`` is the ExitStyle sensitivity exponent
     (S5): ``> 1`` sheds steeply on early weakening (SCALP), ``< 1`` tolerates a pullback (SWING),
-    ``1.0`` (default) is the neutral linear ratchet. All exponents reach the runner at ``health == 0``.
+    ``1.0`` (default) is the neutral linear ratchet. ``hold_full_health`` (default = config, resolved
+    per-thesis by :func:`hold_full_health_for`) is the health at/above which the position holds its
+    full open. All exponents reach the runner at ``health == 0``.
 
     ``open_fraction`` = ``open_quantity / initial_quantity``. ``None`` when any driver is
     missing/non-finite, when there is no position, when an ADD is active (``open_fraction`` above 1),
@@ -184,7 +204,7 @@ def signal_exit_fraction(
     # health >= hold_full_health -> alive == 1 -> desired == 1 (no scale-out). The ratchet only
     # scales DOWN as the signal DECAYS below that band (2026-07-22 라이브 실사고: a strong fresh
     # entry was shed because absolute desired < 1 at any health < 1).
-    hfh = config.hold_full_health
+    hfh = config.hold_full_health if hold_full_health is None else hold_full_health
     alive = min(1.0, health_clamped / hfh) if hfh > 0 else health_clamped
     desired = runner_fraction + (1.0 - runner_fraction) * (alive ** gamma)
     if open_fraction <= desired:
@@ -242,8 +262,14 @@ def classify_signal_exit(
     # S5: the ExitStyle (enum — contract 3, NEVER the legacy candidate.style string) sets the ratchet
     # sensitivity. SCALP sheds steeply on the first weakening; SWING tolerates a pullback.
     gamma = style_gamma(position.exit_policy.style, config)
+    hfh = hold_full_health_for(position.exit_policy.thesis_kind, config)
     fraction = signal_exit_fraction(
-        health, open_fraction, position.exit_policy.runner_fraction, config, gamma=gamma
+        health,
+        open_fraction,
+        position.exit_policy.runner_fraction,
+        config,
+        gamma=gamma,
+        hold_full_health=hfh,
     )
     if fraction is None:
         return ()
@@ -264,4 +290,10 @@ def classify_signal_exit(
     )
 
 
-__all__ = ["SignalExitConfig", "classify_signal_exit", "signal_exit_fraction", "style_gamma"]
+__all__ = [
+    "SignalExitConfig",
+    "classify_signal_exit",
+    "hold_full_health_for",
+    "signal_exit_fraction",
+    "style_gamma",
+]

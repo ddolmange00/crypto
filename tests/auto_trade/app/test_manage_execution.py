@@ -979,10 +979,10 @@ def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeyp
             payoff=replace(stored.candidate.payoff, exit_policy=policy),
         ),
     )
-    # Winning mark -> favorable_r > 0 (winners-only gate); forced health 0.5 -> SIGNAL_DECAY fires
-    # (open 1.0 > desired = 0.2 + 0.8*0.5 = 0.6).
+    # Winning mark -> favorable_r above the proof floor; forced health 0.3 (below the CONTINUATION
+    # hold-full band 0.45) -> a decayed signal -> SIGNAL_DECAY fires.
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
-    monkeypatch.setattr(svc, "signal_health", lambda *a, **k: 0.5)
+    monkeypatch.setattr(svc, "signal_health", lambda *a, **k: 0.3)
     pipeline = _manage_pipeline(assembled)
     monkeypatch.setattr(
         pipeline._scenario_store,

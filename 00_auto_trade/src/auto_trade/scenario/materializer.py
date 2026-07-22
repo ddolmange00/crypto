@@ -123,7 +123,7 @@ def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
     # swing weapon SCALP → over-scaling patient trades (2026-07-22 라이브: A6_swing shed 3분만에).
     # This DERIVES the ExitStyle enum from candidate.style; it does NOT bind candidate.style AS an
     # ExitStyle (contract 3 holds — the ratchet still reads exit_policy.style). VOL_SHOCK forces SCALP.
-    htf_trend_aligned = candidate.style in ("swing", "day")
+    htf_trend_aligned = str(candidate.style).strip().lower() in ("swing", "day")
     volatility_shock = MarketOverlay.VOL_SHOCK in conditions.overlays
     style = determine_exit_style(
         htf_trend_aligned=htf_trend_aligned, volatility_shock=volatility_shock

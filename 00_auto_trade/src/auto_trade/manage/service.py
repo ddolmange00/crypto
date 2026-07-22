@@ -129,6 +129,7 @@ from auto_trade.manage.priority import (
 from auto_trade.manage.signal_exit import (
     SignalExitConfig,
     classify_signal_exit,
+    hold_full_health_for,
     signal_exit_fraction,
     style_gamma,
 )
@@ -764,6 +765,11 @@ def run_manage_tick(
                     style_gamma(exit_policy.style, resolved_signal_exit_config)
                     if exit_policy is not None
                     else 1.0
+                ),
+                hold_full_health=(
+                    hold_full_health_for(exit_policy.thesis_kind, resolved_signal_exit_config)
+                    if exit_policy is not None
+                    else None
                 ),
             )
             proposed_geometry = ProposedGeometry(

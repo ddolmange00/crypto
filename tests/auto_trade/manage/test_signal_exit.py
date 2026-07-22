@@ -53,6 +53,20 @@ def test_decay_sheds_toward_target() -> None:
     assert signal_exit_fraction(0.5, 1.0, 0.3, _CFG) == pytest.approx(1.0 - (0.3 + 0.7 * alive))
 
 
+def test_continuation_holds_full_on_a_healthy_pullback() -> None:
+    # quant+grok REFUTE: CONTINUATION health tops out ~0.5 (structure intact, neutral momentum), so a
+    # 0.6 band would still scale a healthy pullback. CONTINUATION uses a lower band (0.45) -> health
+    # 0.5 holds full, while the same 0.5 on a MOMENTUM weapon (default 0.6 band) does scale.
+    from auto_trade.manage.signal_exit import hold_full_health_for
+    from auto_trade.scenario.models import ThesisKind
+
+    cont_hfh = hold_full_health_for(ThesisKind.CONTINUATION, _CFG)
+    assert cont_hfh < _CFG.hold_full_health  # continuation band is lower
+    assert signal_exit_fraction(0.5, 1.0, 0.35, _CFG, gamma=_CFG.swing_gamma, hold_full_health=cont_hfh) is None
+    # a MOMENTUM weapon at the same health 0.5 (default 0.6 band) DOES scale (health < band):
+    assert signal_exit_fraction(0.5, 1.0, 0.2, _CFG, gamma=_CFG.scalp_gamma) is not None
+
+
 def test_healthy_signal_holds_full_no_scale_out() -> None:
     # 라이브 실사고 회귀 잠금: while the signal is healthy (health >= hold_full_health) the position
     # holds its FULL open — no shedding a strong fresh entry (the "진입 3분만에 축소" bug).
