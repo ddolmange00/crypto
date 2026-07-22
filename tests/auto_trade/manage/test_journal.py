@@ -269,7 +269,8 @@ def test_build_decision_record_rejects_a_directive_and_add_intent_together():
         created_at=T0,
         ttl_sec=300.0,
     )
-    with pytest.raises(ValueError, match="both a directive and an add intent"):
+    # a FLATTEN (risk-reducing) directive with an ADD is contradictory -> still rejected (2026-07-23).
+    with pytest.raises(ValueError, match="risk-reducing .REDUCE/FLATTEN. directive cannot carry an add"):
         build_decision_record(
             decision=decision,
             frame=frame,
@@ -279,6 +280,53 @@ def test_build_decision_record_rejects_a_directive_and_add_intent_together():
             favorable_r=None,
             max_favorable_r=None,
         )
+
+
+def test_build_decision_record_allows_a_protective_tighten_with_an_add() -> None:
+    # 2026-07-23 latent-coupling fix (#1 불타기): the augmentation lane raises the stop (TightenDirective)
+    # AND adds to a winner in the SAME tick (Turtle 스탑인상+증량). The record must carry BOTH — the prior
+    # blanket "directive XOR add" guard silently dropped every such record (codex REFUTE). Now it persists.
+    from auto_trade.manage.intent import build_tighten_directive
+
+    decision = _decision(
+        situation=Situation.TREND_ALIVE,
+        action=ManageAction.TIGHTEN_STOP,
+        priority=Priority.P4_HOLD,
+        route=DownstreamRoute.RISK_REDUCE,  # a stop-tighten is risk-reducing (assembler-required)
+        geometry=ProposedGeometry(stop_price=63500.0),
+    )
+    frame = _frame(_position(current_stop=63000.0))  # improving stop -> non-None tighten directive
+    tighten = build_tighten_directive(decision, frame, issued_at=T0, ttl_sec=300.0)
+    assert tighten.directive is not None
+    add_decision = _decision(
+        situation=Situation.PLANNED_LADDER_READY,
+        action=ManageAction.ADD_PARTIAL,
+        priority=Priority.P5_PLANNED_ADD,
+        route=DownstreamRoute.RISK_INCREASE,
+        geometry=ProposedGeometry(add_band=(64000.0, 64500.0)),
+    )
+    add_intent = build_add_intent(
+        add_decision,
+        frame,
+        cell_key=CellKey(strategy_id="s1", regime="trend", side=Side.LONG, style="swing"),
+        planned_add_leg_id="rung-2",
+        created_at=T0,
+        ttl_sec=300.0,
+    )
+    record = build_decision_record(
+        decision=decision,
+        frame=frame,
+        directive=tighten.directive,
+        add_intent=add_intent,
+        reason="accepted",
+        favorable_r=1.2,
+        max_favorable_r=1.5,
+    )
+    # both the protective stop AND the add band are journaled (neither dropped):
+    assert record.directive_stop_price == pytest.approx(63500.0)
+    assert record.add_planned_leg_id == "rung-2"
+    assert record.add_band_low == pytest.approx(64000.0)
+    assert record.add_band_high == pytest.approx(64500.0)
 
 
 @pytest.mark.parametrize(

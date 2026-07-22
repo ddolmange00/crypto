@@ -34,8 +34,10 @@ from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.manage.intent import (
+    FlattenDirective,
     ManageIntent,
     ManageProtectiveDirective,
+    ReduceDirective,
 )
 from auto_trade.manage.models import ManageDecision
 from auto_trade.manage.ports import ManageFrame
@@ -282,9 +284,16 @@ def build_decision_record(
     kill fact is elected OR suppressed in this decision, so the RECORD (not only the 09 event) is
     replay-visible no earlier than the kill actually tripped.
     """
-    if directive is not None and add_intent is not None:
+    # A REDUCE/FLATTEN directive (risk-reducing) with an ADD is genuinely contradictory — fail closed.
+    # But a PROTECTIVE directive (TightenDirective/RearmDirective) MAY coexist with an add: the
+    # augmentation lane (service.py — "PYRAMID격자 = ADD 증강 레인") deliberately raises the stop AND
+    # adds to a winner in the SAME tick (Turtle 스탑인상+증량). The record carries directive_* AND add_*
+    # fields (below), so both persist. The prior blanket "directive XOR add" guard silently DROPPED every
+    # augmentation record (build raised → manage_execution swallowed it), making pyramiding invisible in
+    # the journal (codex REFUTE 2026-07-23 — all Claude lenses missed it). (2026-07-23 latent-coupling fix.)
+    if isinstance(directive, (ReduceDirective, FlattenDirective)) and add_intent is not None:
         raise ValueError(
-            "a decision record cannot carry both a directive and an add intent"
+            "a risk-reducing (REDUCE/FLATTEN) directive cannot carry an add intent"
         )
     summary = _directive_summary(directive)
     return ManageDecisionRecord(
