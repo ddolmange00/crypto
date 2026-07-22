@@ -120,21 +120,90 @@ class TargetSpec:
             raise ValueError("exit_frac must be in (0, 1]")
 
 
+class ThesisKind(str, Enum):
+    """What the ENTRY thesis is — hence what "signal decay" (the exit trigger) means for it.
+
+    대표님 2026-07-22: 청산은 가격 목표가 아니라 **신호 상태**로 한다. 그 신호가 무엇인지가 셋업마다
+    다르므로, 각 시나리오가 자기 종류를 선언하고 단일 관리 경로가 종류별로 소진을 측정한다.
+
+    * ``MOMENTUM``       — 돌파/임펄스. 소진 = 모멘텀 정체. 첫 정체에 크게 확정(돌파 단타의 정석).
+    * ``MEAN_REVERSION`` — 페이드/역추세. 소진 = 공정가(평균) 도달 / 모멘텀 반전. 접근하며 확정.
+    * ``CONTINUATION``   — 추세 눌림 지속. 소진 = 구조 이탈 / 큰 상승 후 exhaustion. 되돌림 관용.
+    """
+
+    MOMENTUM = "momentum"
+    MEAN_REVERSION = "mean_reversion"
+    CONTINUATION = "continuation"
+
+
+class ExitStyle(str, Enum):
+    """청산 성격 — 같은 신호 하락에 얼마나 민감하게/공격적으로 스케일아웃하는가.
+
+    전략 고정이 아니라 진입 시 맥락(HTF 정렬·변동성)으로 결정된다: 같은 전략이 SCALP 로도 SWING 으로도.
+
+    * ``SCALP`` — 첫 약화에 크게·빨리. 되돌림 관용 0(단타엔 되돌림 = 신호 죽음). 시간예산 짧음.
+    * ``SWING`` — 되돌림 관용(HEALTHY_PULLBACK = 홀드). 구조 깨짐/실증 소진에서만. 인내.
+    """
+
+    SCALP = "scalp"
+    SWING = "swing"
+
+
+@dataclass(frozen=True)
+class ExitPolicy:
+    """신호 기반 청산 선언 — 미리 정한 TP 가격을 **대체**한다 (대표님 2026-07-22).
+
+    시나리오는 "이 셋업의 청산 신호가 무엇인가"(``thesis_kind``)와 "얼마나 민감하게 나올까"
+    (``style``)를 선언하고, 가까운 구조선은 *주문*이 아니라 *맥락*(``structural_ceiling``)으로만 둔다.
+    관리 로직은 단일이되 이 선언으로 파라미터화된다 — 전략별로 관리를 박지 않는다.
+
+    ``structural_ceiling`` 은 ``None`` 가능(순수 신호 청산). 있으면 러너(마지막 물량)가 참고만 한다.
+    ``runner_fraction`` = 신호가 살아있는 동안 끝까지 들고 갈 비율(스케일아웃 후 남기는 몫).
+    """
+
+    thesis_kind: ThesisKind
+    style: ExitStyle
+    runner_fraction: float
+    structural_ceiling: Optional[PriceBand] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.thesis_kind, ThesisKind):
+            raise ValueError("thesis_kind must be a ThesisKind")
+        if not isinstance(self.style, ExitStyle):
+            raise ValueError("style must be an ExitStyle")
+        if not math.isfinite(self.runner_fraction) or not 0 <= self.runner_fraction <= 1:
+            raise ValueError("runner_fraction must be in [0, 1]")
+        if self.structural_ceiling is not None and not isinstance(
+            self.structural_ceiling, PriceBand
+        ):
+            raise ValueError("structural_ceiling must be a PriceBand or None")
+
+
 @dataclass(frozen=True)
 class PayoffPlan:
+    """Exit plan. ``targets`` are OPTIONAL as of 2026-07-22 (대표님 "시나리오에서 tp를 없애라").
+
+    A scenario may now declare an ``exit_policy`` (signal-driven) and NO price targets. When both a
+    target list and an ``exit_policy`` are absent the plan is a pure time-bounded hold; the manager's
+    hard-safety lines (invalidation / kill / liquidation buffer) still bound it. A target list, when
+    present, keeps its old meaning (structural ceilings the manager may still bank at) — this slice
+    does not remove targets, it stops REQUIRING them, so every existing scenario is byte-identical.
+    """
+
     targets: Tuple[TargetSpec, ...]
     runner_policy: str
     max_holding_seconds: int
+    exit_policy: Optional[ExitPolicy] = None
 
     def __post_init__(self) -> None:
         targets = tuple(self.targets)
-        if not targets:
-            raise ValueError("payoff plan requires a target")
         ids = [target.target_id for target in targets]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate target_id")
         if sum(target.exit_frac for target in targets) > 1.0 + 1e-12:
             raise ValueError("target exit fractions exceed 1")
+        if self.exit_policy is not None and not isinstance(self.exit_policy, ExitPolicy):
+            raise ValueError("exit_policy must be an ExitPolicy or None")
         object.__setattr__(self, "targets", targets)
         object.__setattr__(self, "runner_policy", _text(self.runner_policy, "runner_policy"))
         if self.max_holding_seconds <= 0:
@@ -281,10 +350,13 @@ __all__ = [
     "InvalidationSpec",
     "LegRole",
     "LegSpec",
+    "ExitPolicy",
+    "ExitStyle",
     "PayoffPlan",
     "PriceBand",
     "ScenarioCandidate",
     "TargetSpec",
+    "ThesisKind",
     "ThesisPlan",
     "TriggerSpec",
 ]

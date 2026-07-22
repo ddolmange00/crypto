@@ -1,0 +1,95 @@
+# 신호 기반 동적 청산 재설계 — TP 제거, 시나리오를 읽고 관리 (2026-07-22)
+
+> 대표님 확정 방향: "시나리오에서 TP 자체를 없애고 익절 신호를 주게 하라. 단타/스윙, 같은 전략이여도
+> 다르다. 시나리오를 읽고 매매에 참고하면서 포지션 관리하게 하라."
+> skeleton-first. 이 문서 = 골격. 구현은 아래 슬라이스 순서로.
+
+## 0. 목적 (owner 발화 그대로)
+
+- "시나리오에서 자체를 tp를 없애고 그냥 익절 신호를 주게 하면되는거잖아"
+- "단타로 들어갈때, 스윙으로 들어갈때 그리고 같은 전략이여도 다르지 않아?"
+- "시나리오를 읽고 매매에 참고하면서 포지션관리 할 수 있도록"
+
+내 해석(분리 표기): 청산을 **가격 목표(TP/RR)**가 아니라 **신호 상태의 함수**로 만든다.
+전략은 시나리오에 "이 셋업의 청산 신호가 무엇인가"를 선언하고(TP 가격 아님), **단일 관리 경로**가
+그 선언 + 매 tick 측정된 신호 강도 + 스타일을 읽어 동적으로 스케일아웃한다.
+
+## 1. 진단 (실측 근거 — 왜 지금 안 되나)
+
+| 병 | 근거 (file) |
+|---|---|
+| 시나리오가 TP 를 **강제** | `scenario/models.py` `PayoffPlan.__post_init__`: `if not targets: raise "payoff plan requires a target"` |
+| `style` 이 관리에서 **죽음** | manage/*.py 전수: `style` 은 `intent.py:294` 저널에만. 로직 미사용 |
+| 신호 약화가 **스톱만** 조임 | `priority.py`: EXHAUSTION_GIVEBACK/HEALTHY_PULLBACK → TIGHTEN_STOP. PARTIAL_EXIT 은 TP1_REACHED(미리 정한 가격 도달)에서만 |
+| 관리가 시나리오를 **안 읽음** | `manage_execution.py:1563~` : candidate 에서 invalidation/TP1/expiry/time_budget **스칼라 4개만** 추출. thesis_plan·style·청산신호 미소비 |
+
+있는 것(재사용): 매 tick `momentum_value`·`structure_value`·`favorable_r`·`max_favorable_r` 측정됨
+(`manage_execution.py:1024`). 부분익절(`tp1_scaleout_fraction`)·트레일(`runner_trail_stop`) 존재.
+관리는 **단일 경로**(strategy_id 분기 없음). candidate 전체가 프레임 빌드 시점에 이미 가용.
+
+## 2. 핵심 설계 — `ExitPolicy` (TP 대체)
+
+시나리오가 TP 가격 대신 **청산 정책**을 선언한다:
+
+```
+ExitPolicy:
+  thesis_kind: MOMENTUM | MEAN_REVERSION | CONTINUATION
+      # "신호 소진"의 정의가 셋업마다 다르다:
+      #   MOMENTUM(돌파/임펄스)      소진 = 모멘텀 정체. 첫 정체에 크게 확정.
+      #   MEAN_REVERSION(페이드)     소진 = 평균 도달 / 모멘텀 반전. 공정가 접근하며 확정.
+      #   CONTINUATION(추세눌림)     소진 = 구조 이탈 / 큰 상승 후 exhaustion.
+  style: SCALP | SWING
+      # 청산 성격(민감도·되돌림 관용):
+      #   SCALP  첫 약화에 크게·빨리. 되돌림 관용 0(단타엔 되돌림=신호 죽음). 시간예산 짧음.
+      #   SWING  되돌림 관용(HEALTHY_PULLBACK=홀드). 구조 깨짐/실증 소진에서만. 인내.
+  structural_ceiling: Optional[band]
+      # 주문이 아니라 맥락. 러너(마지막 물량)가 닿으면 참고. TP 아님.
+  runner_fraction: float   # 신호 살아있는 동안 끝까지 들고 갈 비율
+```
+
+`style` 은 전략 고정이 아니라 **진입 시 맥락으로 결정**(HTF 정렬·변동성·TF). A5 가 HTF 정렬이면 SWING,
+정렬 없이 버스트만 타면 SCALP. → 같은 전략이 상황따라 단타도 스윙도.
+
+## 3. 단일 관리 경로가 읽는 법 (시나리오를 읽고 관리)
+
+매 tick:
+1. 시나리오의 `ExitPolicy` 를 프레임에 실어 관리로 전달(지금 스칼라 4개 → 정책 객체 추가).
+2. `thesis_kind` 별로 **신호 건강도** `signal_health ∈ [0,1]` 계산 (측정된 momentum/structure/favorable_r 로):
+     MOMENTUM     health = 모멘텀이 진입 대비 유지되는 정도
+     MEAN_REVERSION health = 공정가까지 남은 거리(가까울수록 낮음)
+     CONTINUATION  health = 구조 유지 × 추세 정렬
+3. `signal_health` 하락 + 수익 중 → **PARTIAL_EXIT**(익절폭 = 하락폭 × 수익 × style 배수).
+   가격이 TP 에 닿아서가 아니라 **신호가 죽어서** 익절.
+4. `style` 이 민감도 결정: SCALP 은 작은 하락에도 크게, SWING 은 큰 하락에만.
+5. 러너는 `signal_health > 0` 인 동안 홀드, structural_ceiling 은 참고만.
+
+핵심: 전략별로 관리를 안 박는다. 전략은 `ExitPolicy` 를 **선언**하고, 관리 로직은 **단일**이되
+그 선언으로 **파라미터화**된다. = "시나리오를 읽고 참고하며 관리".
+
+## 4. 슬라이스 (skeleton-first, 거동 보존하며 갈아엎기)
+
+- **S1 스키마**: `PayoffPlan.targets` 선택적 허용 + `ExitPolicy` dataclass 신설(scenario/models).
+  검증: 기존 시나리오 전부 통과, TP-less 시나리오 생성 가능. 거동 불변(소비자 미배선).
+- **S2 관리 전달**: 프레임 빌드가 candidate.ExitPolicy 를 읽어 manage frame 에 실음.
+  검증: 프레임에 정책 도착, 미소비면 거동 불변.
+- **S3 신호 건강도**: `thesis_kind` 별 signal_health 계산기(pure) + 2-lens 검수.
+- **S4 신호 청산 배선**: signal_health 하락 → PARTIAL_EXIT (단일 경로). TP1_REACHED 의존 제거.
+- **S5 스타일 캘리브레이션**: SCALP/SWING 민감도. style 을 진입 맥락으로 결정.
+- **S6 전략별 ExitPolicy 선언**: 15 weapon 각각 thesis_kind/style-유도 선언 (TP 제거).
+- **S7 라이브 검증**: 재기동 후 신호 청산이 실제 발화하는지 실측.
+
+각 슬라이스: 자료조사→구현→pytest→2-lens(위험 영역)→라이브. TP 제거는 리스크-감소 방향이나
+청산 방식 근본 변경이라 review_priority(liquidation_logic) 2-lens 필수.
+
+## 5. 경계·불변식 (건드리지 않음)
+
+실거래 차단·kill_switch·무효화(STRUCTURAL_INVALIDATION=하드 청산)·청산버퍼·no-retreat 는 교체 대상
+아니라 교체의 제약. 신호 청산은 이것들 **위에** 얹힌다(하드 안전선이 항상 우선).
+
+## 6. A+ 기준 (완료 시 참일 것)
+
+1. TP-less 시나리오가 스키마상 가능하고, 최소 1 전략이 TP 없이 매매됨.
+2. 관리가 시나리오 ExitPolicy 를 실제로 읽어 로그/저널에 인용.
+3. 신호 약화(momentum 하락)가 라이브에서 PARTIAL_EXIT 을 발화(TP 도달 아님).
+4. SCALP 과 SWING 이 같은 신호 하락에 다른 익절폭을 냄(실측 대조).
+5. 하드 안전선(무효화·kill·청산버퍼)이 신호 청산보다 항상 우선(테스트 잠금).

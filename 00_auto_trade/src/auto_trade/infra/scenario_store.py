@@ -43,11 +43,14 @@ from auto_trade.entry.lifecycle import LegRuntime, LegState
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
+    ExitPolicy,
+    ExitStyle,
     AllocationPlan,
     InvalidationSpec,
     LegRole,
     LegSpec,
     PayoffPlan,
+    ThesisKind,
     PriceBand,
     ScenarioCandidate,
     TargetSpec,
@@ -164,11 +167,39 @@ def _target_from(payload: dict) -> TargetSpec:
     )
 
 
+def _exit_policy_payload(policy) -> Optional[dict]:
+    if policy is None:
+        return None
+    return {
+        "thesis_kind": policy.thesis_kind.value,
+        "style": policy.style.value,
+        "runner_fraction": policy.runner_fraction,
+        "structural_ceiling": (
+            None
+            if policy.structural_ceiling is None
+            else _band_payload(policy.structural_ceiling)
+        ),
+    }
+
+
+def _exit_policy_from(payload) -> Optional[ExitPolicy]:
+    if payload is None:
+        return None
+    ceiling = payload.get("structural_ceiling")
+    return ExitPolicy(
+        thesis_kind=ThesisKind(payload["thesis_kind"]),
+        style=ExitStyle(payload["style"]),
+        runner_fraction=payload["runner_fraction"],
+        structural_ceiling=None if ceiling is None else _band_from(ceiling),
+    )
+
+
 def _payoff_payload(payoff: PayoffPlan) -> dict:
     return {
         "targets": [_target_payload(target) for target in payoff.targets],
         "runner_policy": payoff.runner_policy,
         "max_holding_seconds": payoff.max_holding_seconds,
+        "exit_policy": _exit_policy_payload(payoff.exit_policy),
     }
 
 
@@ -177,6 +208,8 @@ def _payoff_from(payload: dict) -> PayoffPlan:
         targets=tuple(_target_from(item) for item in payload["targets"]),
         runner_policy=payload["runner_policy"],
         max_holding_seconds=payload["max_holding_seconds"],
+        # 구 payload 에는 키가 없다 → None(신호 정책 없음, 기존 거동).
+        exit_policy=_exit_policy_from(payload.get("exit_policy")),
     )
 
 
