@@ -88,7 +88,19 @@ ExitPolicy:
   take_profit_1 억제(단일 경로) + 빈 targets guard(S1 IndexError 봉합). SIGNAL_DECAY∩TP1_REACHED 상호배타
   문서화. **S6 전까지 inert**(exit_policy 생산자 0 → 전 시나리오 byte-identical). 49 테스트 + 전 스위트
   3149 passed. **2-lens(liquidation_logic) + 독립스택(grok/deep-review) 진행 예정** → S6 전 반영.
-- **S5 스타일 캘리브레이션**: SCALP/SWING 민감도. style 을 진입 맥락으로 결정.
+- **S5 스타일 캘리브레이션** ✅ (2026-07-22): 두 파트.
+  - **A 민감도 곡선**: ratchet target = `runner + (1−runner)·health**γ`. γ=style별 지수 — SCALP γ=2.0
+    (첫 약화에 steep=크게), SWING γ=0.6(early flat=되돌림 관용), **둘 다 h=0서 runner 도달**. 중립 γ=1.0=
+    S4 선형(하위호환). `style_gamma(exit_policy.style, config)`가 **ExitStyle enum 바인딩(계약 3 준수 —
+    legacy candidate.style 절대 미사용, grep 검증)**. classify+geometry 동일 γ(무drift). SignalExitConfig
+    scalp_gamma>swing_gamma>0 검증. 부호 원칙(>1 공격·<1 관용), 크기는 09 IC forward prior.
+  - **B 스타일 결정**: `scenario/models.determine_exit_style(htf_trend_aligned, volatility_shock)→ExitStyle`
+    순수 함수(scenario 계층 — manage 아님, cycle 방지). HTF 추세 정렬+저변동=SWING, 그 외(버스트·chop·
+    vol_shock)=SCALP. 대표님 §2 "같은 전략이 상황따라 단타도 스윙도" 물질화. **S6 materializer가 birth
+    frame 맥락으로 호출**해 ExitPolicy.style 스탬프.
+  - 14 테스트(γ 단조·SCALP>SWING·runner 도달·관용·2×2 truth table) + 전 스위트 3165 passed.
+  - **검수**: S5는 검증된 S4 ratchet의 bounded 확장(γ 지수·순수 결정)이라 자체 2-lens 생략, **S6 pre-go-live
+    통합 2-lens + 독립스택(grok/deep-review)에 포함**(S4 렌즈 권고 — 완성 시스템 일괄 검수). 계약 3 self-verify 완료.
 - **S6 전략별 ExitPolicy 선언**: 15 weapon 각각 thesis_kind/style-유도 선언 (TP 제거).
 - **S7 라이브 검증**: 재기동 후 신호 청산이 실제 발화하는지 실측.
 

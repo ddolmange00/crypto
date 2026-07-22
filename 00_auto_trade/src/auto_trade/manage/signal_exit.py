@@ -44,6 +44,7 @@ from typing import List, Optional, Tuple
 
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
+from auto_trade.scenario.models import ExitStyle
 
 # Floating-point slack for the "position has an ADD" test (open > initial). A genuine ADD lifts
 # open_quantity by a whole leg allocation, far above this; the epsilon only absorbs rounding.
@@ -57,12 +58,20 @@ class SignalExitConfig:
     ``min_exit_fraction`` — do not fire a partial smaller than this (dust-avoidance; the residual
     guard in ``build_reduce_directive`` handles absolute dust, this avoids frequent tiny nibbles).
     ``partial_ceiling`` — never shed more than this of the current open in one tick, so a soft signal
-    decay always leaves a runner (a full flatten is a hard-line decision, never a soft one). Both are
-    structural bounds (not tuned magnitudes) and forward-reweight targets once 09 IC matures.
+    decay always leaves a runner (a full flatten is a hard-line decision, never a soft one).
+
+    ``scalp_gamma`` / ``swing_gamma`` (S5) — the ExitStyle SENSITIVITY exponent shaping the ratchet
+    target ``desired = runner + (1-runner)·health**gamma``. SCALP ``> 1`` sheds STEEPLY on the first
+    weakening (첫 약화에 크게·빨리); SWING ``< 1`` stays flat early (되돌림 관용) and only sheds hard
+    near a dead signal — BOTH reach the runner at ``health == 0``. The SIGN/ordering is principled
+    (aggressive > 1 > tolerant); the magnitudes are forward-reweight priors (09 IC), the same
+    discipline as the conviction weight priors — not intuited hard constants.
     """
 
     min_exit_fraction: float = 0.05
     partial_ceiling: float = 0.90
+    scalp_gamma: float = 2.0
+    swing_gamma: float = 0.6
 
     def __post_init__(self) -> None:
         for name in ("min_exit_fraction", "partial_ceiling"):
@@ -76,6 +85,31 @@ class SignalExitConfig:
                 raise ValueError(f"{name} must be a float in (0, 1)")
         if self.min_exit_fraction > self.partial_ceiling:
             raise ValueError("min_exit_fraction must not exceed partial_ceiling")
+        for name in ("scalp_gamma", "swing_gamma"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be a positive float")
+        if not self.scalp_gamma > self.swing_gamma:
+            raise ValueError("scalp_gamma must exceed swing_gamma (SCALP more aggressive than SWING)")
+
+
+def style_gamma(style: ExitStyle, config: SignalExitConfig) -> float:
+    """The ratchet sensitivity exponent for an ExitStyle: SCALP steep (>1), SWING tolerant (<1).
+
+    Binds ``ExitPolicy.style`` (the enum — S5 contract 3), NEVER the legacy ``ScenarioCandidate.style``
+    string. An unrecognized style falls back to the neutral linear exponent 1.0 (defensive; the enum
+    is closed today).
+    """
+    if style is ExitStyle.SCALP:
+        return config.scalp_gamma
+    if style is ExitStyle.SWING:
+        return config.swing_gamma
+    return 1.0
 
 
 def signal_exit_fraction(
@@ -83,9 +117,15 @@ def signal_exit_fraction(
     open_fraction: Optional[float],
     runner_fraction: float,
     config: SignalExitConfig,
+    *,
+    gamma: float = 1.0,
 ) -> Optional[float]:
     """The fraction of the CURRENT open to shed so the position holds ``desired_remaining(health)``
     of its initial base, or ``None`` (no scale-out this tick).
+
+    ``desired = runner + (1-runner)·health**gamma``. ``gamma`` is the ExitStyle sensitivity exponent
+    (S5): ``> 1`` sheds steeply on early weakening (SCALP), ``< 1`` tolerates a pullback (SWING),
+    ``1.0`` (default) is the neutral linear ratchet. All exponents reach the runner at ``health == 0``.
 
     ``open_fraction`` = ``open_quantity / initial_quantity``. ``None`` when any driver is
     missing/non-finite, when there is no position, when an ADD is active (``open_fraction`` above 1),
@@ -102,8 +142,10 @@ def signal_exit_fraction(
         return None
     if not math.isfinite(runner_fraction) or not 0 <= runner_fraction <= 1:
         return None
+    if not math.isfinite(gamma) or gamma <= 0:
+        return None
     health_clamped = 0.0 if health < 0 else 1.0 if health > 1 else health
-    desired = runner_fraction + (1.0 - runner_fraction) * health_clamped
+    desired = runner_fraction + (1.0 - runner_fraction) * (health_clamped ** gamma)
     if open_fraction <= desired:
         return None  # already at/below the health-implied target -> latched, hold
     fraction = 1.0 - desired / open_fraction
@@ -144,8 +186,11 @@ def classify_signal_exit(
     if initial is None or initial <= 0:
         return ()  # no base to ratchet against -> abstain
     open_fraction = position.open_quantity / initial
+    # S5: the ExitStyle (enum — contract 3, NEVER the legacy candidate.style string) sets the ratchet
+    # sensitivity. SCALP sheds steeply on the first weakening; SWING tolerates a pullback.
+    gamma = style_gamma(position.exit_policy.style, config)
     fraction = signal_exit_fraction(
-        health, open_fraction, position.exit_policy.runner_fraction, config
+        health, open_fraction, position.exit_policy.runner_fraction, config, gamma=gamma
     )
     if fraction is None:
         return ()
@@ -159,10 +204,11 @@ def classify_signal_exit(
                 f"favorable_r:{fav}",
                 f"open_fraction:{open_fraction}",
                 f"runner_fraction:{position.exit_policy.runner_fraction}",
+                f"style:{position.exit_policy.style.value}",
                 f"exit_fraction:{fraction}",
             ),
         ),
     )
 
 
-__all__ = ["SignalExitConfig", "classify_signal_exit", "signal_exit_fraction"]
+__all__ = ["SignalExitConfig", "classify_signal_exit", "signal_exit_fraction", "style_gamma"]

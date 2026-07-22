@@ -15,7 +15,30 @@ from auto_trade.scenario.models import (
     PriceBand,
     TargetSpec,
     ThesisKind,
+    determine_exit_style,
 )
+
+
+@pytest.mark.parametrize(
+    "htf_trend_aligned, volatility_shock, expected",
+    [
+        (True, False, ExitStyle.SWING),   # HTF trend backs the entry, calm -> ride it (SWING)
+        (True, True, ExitStyle.SCALP),    # trend but vol-shocked -> take it fast
+        (False, False, ExitStyle.SCALP),  # burst without trend backing -> SCALP
+        (False, True, ExitStyle.SCALP),
+    ],
+)
+def test_determine_exit_style_is_context_not_strategy_fixed(
+    htf_trend_aligned, volatility_shock, expected
+) -> None:
+    # S5: the SAME strategy is SWING or SCALP depending on the entry context (대표님 §2), not a
+    # per-strategy constant — SWING only when a HTF trend backs the side AND volatility is calm.
+    assert (
+        determine_exit_style(
+            htf_trend_aligned=htf_trend_aligned, volatility_shock=volatility_shock
+        )
+        is expected
+    )
 
 
 def test_a_scenario_can_declare_no_price_target() -> None:

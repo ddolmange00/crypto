@@ -149,6 +149,26 @@ class ExitStyle(str, Enum):
     SWING = "swing"
 
 
+def determine_exit_style(*, htf_trend_aligned: bool, volatility_shock: bool) -> ExitStyle:
+    """Decide the exit STYLE from the entry's market context — NOT fixed per strategy (S5).
+
+    대표님 2026-07-22 §2: "단타로 들어갈 때, 스윙으로 들어갈 때, 같은 전략이여도 다르다." style 은 전략에
+    박히지 않고 진입 맥락으로 정해진다 — A5 가 HTF 정렬이면 SWING, 정렬 없이 버스트만 타면 SCALP.
+
+    * ``SWING`` — a higher-timeframe trend BACKS the entry (aligned with the side) AND volatility is
+      not shocked: ride it patiently, tolerate pullbacks (the tolerant ``swing_gamma`` ratchet).
+    * ``SCALP`` — anything else (a burst without trend backing, chop, or a volatility shock): take it
+      fast, bank on the first weakening (the aggressive ``scalp_gamma`` ratchet).
+
+    Inputs are booleans the scenario materializer (S6) derives from the birth frame — ``htf_trend_aligned``
+    from the primary regime (TREND) agreeing with the opinion side, ``volatility_shock`` from the
+    VOL_SHOCK overlay. Keeping them booleans keeps this decision pure and observe-independent.
+    """
+    if htf_trend_aligned and not volatility_shock:
+        return ExitStyle.SWING
+    return ExitStyle.SCALP
+
+
 @dataclass(frozen=True)
 class ExitPolicy:
     """신호 기반 청산 선언 — 미리 정한 TP 가격을 **대체**한다 (대표님 2026-07-22).
@@ -352,6 +372,7 @@ __all__ = [
     "LegSpec",
     "ExitPolicy",
     "ExitStyle",
+    "determine_exit_style",
     "PayoffPlan",
     "PriceBand",
     "ScenarioCandidate",

@@ -130,6 +130,7 @@ from auto_trade.manage.signal_exit import (
     SignalExitConfig,
     classify_signal_exit,
     signal_exit_fraction,
+    style_gamma,
 )
 from auto_trade.manage.signal_health import signal_health
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
@@ -758,6 +759,12 @@ def run_manage_tick(
                 open_fraction,
                 exit_policy.runner_fraction if exit_policy is not None else 0.0,
                 resolved_signal_exit_config,
+                # S5: same ExitStyle gamma the classifier used (deterministic; no drift).
+                gamma=(
+                    style_gamma(exit_policy.style, resolved_signal_exit_config)
+                    if exit_policy is not None
+                    else 1.0
+                ),
             )
             proposed_geometry = ProposedGeometry(
                 exit_fraction=signal_fraction,

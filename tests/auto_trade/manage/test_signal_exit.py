@@ -23,6 +23,7 @@ from auto_trade.manage.signal_exit import (
     SignalExitConfig,
     classify_signal_exit,
     signal_exit_fraction,
+    style_gamma,
 )
 from auto_trade.scenario.models import ExitPolicy, ExitStyle, PriceBand, ThesisKind
 from auto_trade.strategy.models import Side
@@ -200,14 +201,63 @@ def _run(frame, **soft):
 
 def test_signal_decay_elected_as_partial_with_signal_fraction() -> None:
     # A MOMENTUM winner whose momentum has stalled (health = max(0, 0.05) = 0.05) scales out via the
-    # SIGNAL path. runner 0.3, open 1.0 -> desired 0.335 -> exit_fraction 0.665 (NOT the ~0.5
-    # tp1_scaleout base) — proves the signal fraction, not the conviction fraction, drives the partial.
-    frame = _frame(_snapshot(exit_policy=_policy(runner=0.3)))
+    # SIGNAL ratchet, NOT the conviction-based tp1_scaleout. The fraction must equal the style-shaped
+    # ratchet (SWING gamma here) recomputed from the same inputs — proving the signal path drives it.
+    frame = _frame(_snapshot(exit_policy=_policy(runner=0.3)))  # _policy default = MOMENTUM / SWING
     plan = _run(frame, favorable_r=0.7, max_favorable_r=0.7, momentum_value=0.05, structure_value=0.5)
     assert plan.decision.situation is Situation.SIGNAL_DECAY
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert isinstance(plan.directive, ReduceDirective)
-    assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(0.665)
+    expected = signal_exit_fraction(
+        0.05, 1.0, 0.3, _CFG, gamma=style_gamma(ExitStyle.SWING, _CFG)
+    )
+    assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
+
+
+# =============================== S5 style calibration ========================
+
+
+def test_style_gamma_scalp_aggressive_swing_tolerant() -> None:
+    assert style_gamma(ExitStyle.SCALP, _CFG) == _CFG.scalp_gamma > 1.0
+    assert style_gamma(ExitStyle.SWING, _CFG) == _CFG.swing_gamma < 1.0
+
+
+def test_config_requires_scalp_gamma_above_swing_gamma() -> None:
+    with pytest.raises(ValueError):
+        SignalExitConfig(scalp_gamma=0.5, swing_gamma=2.0)  # inverted
+    for bad in ({"scalp_gamma": 0.0}, {"swing_gamma": -1.0}):
+        with pytest.raises(ValueError):
+            SignalExitConfig(**bad)
+
+
+@pytest.mark.parametrize("health", [0.3, 0.5, 0.7])
+def test_scalp_sheds_more_than_swing_on_the_same_health_drop(health) -> None:
+    # A+ criterion 4: same signal decay, different scale-out by style (SCALP banks harder).
+    scalp = signal_exit_fraction(health, 1.0, 0.3, _CFG, gamma=_CFG.scalp_gamma)
+    swing = signal_exit_fraction(health, 1.0, 0.3, _CFG, gamma=_CFG.swing_gamma)
+    assert scalp is not None and swing is not None
+    assert scalp > swing
+
+
+def test_swing_tolerates_a_shallow_pullback_that_scalp_acts_on() -> None:
+    # 되돌림 관용: at a shallow decay (health 0.9) SCALP already scales out while SWING holds (the
+    # shed falls below the dust floor) — the defining SCALP/SWING behavioral split.
+    assert signal_exit_fraction(0.9, 1.0, 0.3, _CFG, gamma=_CFG.scalp_gamma) is not None
+    assert signal_exit_fraction(0.9, 1.0, 0.3, _CFG, gamma=_CFG.swing_gamma) is None
+
+
+@pytest.mark.parametrize("gamma", [0.6, 1.0, 2.0])
+def test_every_style_reaches_the_runner_at_dead_signal(gamma) -> None:
+    # health 0 -> desired = runner for ANY gamma (both SCALP and SWING fully scale out a dead signal).
+    frac = signal_exit_fraction(0.0, 0.65, 0.3, _CFG, gamma=gamma)
+    assert 0.65 * (1.0 - frac) == pytest.approx(0.3)
+
+
+def test_neutral_gamma_default_is_linear() -> None:
+    # gamma omitted -> 1.0 -> the S4 linear ratchet (backward-compatible).
+    assert signal_exit_fraction(0.5, 1.0, 0.3, _CFG) == signal_exit_fraction(
+        0.5, 1.0, 0.3, _CFG, gamma=1.0
+    )
 
 
 def test_signal_decay_outranks_trend_alive_trail_f2() -> None:
