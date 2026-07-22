@@ -35,6 +35,7 @@ def _isolate_v3_env(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "_iso_macro.sqlite3"))
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "_iso_ollama.sqlite3"))
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(tmp_path / "_iso_shadow.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(tmp_path / "_iso_desk.sqlite3"))
 
 
 def _valid_state() -> dict:
@@ -256,6 +257,45 @@ def test_macro_calendar_reaches_market_brief(tmp_path):
     mb = _build_market_brief(tmp_path)  # 미장 스토어 부재 → 조기 return 경로
     assert "calendar" in mb and isinstance(mb["calendar"].get("events"), list)
     assert mb["calendar"]["events"], "조기 return 경로에서 calendar 가 비었다"
+
+
+def _make_desk_store(path: Path, thesis: str) -> None:
+    con = sqlite3.connect(str(path))
+    con.execute(
+        "CREATE TABLE desk_brief (id INTEGER PRIMARY KEY CHECK (id=1), market_thesis TEXT, "
+        "us_impact_on_crypto TEXT, event_watch TEXT, caveats TEXT, model TEXT, generated_at TEXT)"
+    )
+    con.execute("INSERT INTO desk_brief VALUES (1,?,?,?,?,?,?)",
+                (thesis, "크립토 함의", "FOMC 주시", "관측 해석 · 매매 미사용",
+                 "qwen2.5:14b", "2026-07-23T00:00:00+00:00"))
+    con.commit()
+    con.close()
+
+
+def test_desk_brief_reads_store_else_honest_blank(tmp_path, monkeypatch):
+    """AI 데스크 해석: store 있으면 채우고(관측 해석), 없으면 정직한 미생성 표기(raise 안 함)."""
+    from dashboard.crypto_reader import _build_desk_brief
+
+    # store 부재 → 미생성 폴백(blank_reason 있고 market_thesis None)
+    d0 = _build_desk_brief()
+    assert d0["market_thesis"] is None and d0["blank_reason"] and "매매 미사용" in d0["blank_reason"]
+
+    # store 존재 → 채워짐(blank_reason None)
+    store = tmp_path / "ollama_desk_brief.sqlite3"
+    _make_desk_store(store, "위험 선호 국면")
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
+    d1 = _build_desk_brief()
+    assert d1["market_thesis"] == "위험 선호 국면" and d1["blank_reason"] is None
+    assert d1["news_notes"] == [] and d1["model"] == "qwen2.5:14b"
+
+
+def test_desk_brief_top_level_in_state(tmp_path, monkeypatch):
+    """desk_brief 는 state() top-level 소비자(paintDeskBrief)까지 실려야 한다."""
+    store = tmp_path / "ollama_desk_brief.sqlite3"
+    _make_desk_store(store, "리스크오프")
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
+    st = CryptoReader(tmp_path / "nope.json").state()
+    assert st["desk_brief"]["market_thesis"] == "리스크오프"
 
 
 # ─── app (needs fastapi; skips cleanly if the dep is not yet installed) ──────
@@ -2131,7 +2171,8 @@ def test_desk_brief_honest_not_dead_v2(tmp_path, monkeypatch):
     st = CryptoReader(tmp_path / "x.json").state()
     dbf = st["desk_brief"]
     assert dbf["market_thesis"] is None
-    assert "후속 배선" in dbf["blank_reason"]
+    # 생산자(ollama_desk_brief)가 배선된 뒤이므로 "미생성 — 생산자 실행 대기"(관측 해석 전용) 표기.
+    assert "생산자" in dbf["blank_reason"] and "매매 미사용" in dbf["blank_reason"]
     assert "V2 export" not in dbf["blank_reason"]
     # 뉴스·방향성도 죽은 V2 문구가 아니라 정직한 미관측/설계 사실.
     # 뉴스는 2026-07-22 에 생산자가 배선되어 실제 스토어를 직독한다 — 스토어가 아직 없는 이 픽스처에서는

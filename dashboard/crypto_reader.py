@@ -4736,18 +4736,55 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
 
 
 def _build_desk_brief() -> dict[str, Any]:
-    """AI 데스크 해석(desk_brief) — 정직한 미관측 표기(숨김 아님).
+    """AI 데스크 해석(desk_brief) — Ollama 데스크 해석 store 직독, 없으면 정직한 미관측(숨김 아님).
 
-    V3 는 뉴스/소셜 피드(RSS)·로컬 LLM 브리핑 생산자가 아직 배선되지 않았다(V2 수집기는 purge).
-    죽은 "V2 폐기 소스 없음" 좌절 문구가 아니라 "미관측 — 후속 배선 예정"의 능동 표기를 싣는다.
+    생산자 = ``scripts/llm/ollama_desk_brief.py`` (Ollama 가 봇 관측 미장 스냅샷을 서사로 해석).
+    봇 밖 LLM 해석이라 **매매 미사용**(표시 전용·재판정 0 — 대시보드=봇 거울, caveats 에 자기 라벨).
+    store 부재/미생성이면 능동 "미관측 — 생산자 대기" 표기(죽은 V2 문구 아님).
     """
+    brief = _read_ollama_desk_brief()
+    if brief is not None:
+        return brief
     return {
         "market_thesis": None, "us_impact_on_crypto": None, "event_watch": None,
         "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
         "blank_reason": (
-            "AI 데스크 해석 미관측 — V3 는 뉴스/소셜 피드(RSS)·로컬 LLM 브리핑 생산자가 아직 "
-            "배선되지 않았습니다(후속 배선 예정). 미장 스냅샷은 위에 실데이터로 표시됩니다."
+            "AI 데스크 해석 미생성 — 로컬 LLM 데스크 해석 생산자(ollama_desk_brief) 실행 대기. "
+            "미장 스냅샷은 위에 실데이터로 표시됩니다. (관측 해석 전용 · 봇 매매 미사용)"
         ),
+        "error": None,
+    }
+
+
+def _read_ollama_desk_brief() -> dict[str, Any] | None:
+    """Ollama 데스크 해석 store(``ollama_desk_brief.sqlite3``) 직독 → desk_brief shape (ro·fail-soft).
+
+    단일 최신행(id=1). market_thesis 없으면 None(호출부가 미관측 폴백). 봇 매매 미사용(관측 해석).
+    """
+    path = _v3_sibling_db_path("ollama_desk_brief.sqlite3", "CRYPTO_V3_OLLAMA_DESK_DB")
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT market_thesis, us_impact_on_crypto, event_watch, caveats, model, generated_at "
+            "FROM desk_brief WHERE id = 1"
+        ).fetchone()
+        conn.close()
+    except sqlite3.Error:
+        return None
+    if row is None or not (row["market_thesis"] or row["us_impact_on_crypto"]):
+        return None
+    return {
+        "market_thesis": row["market_thesis"],
+        "us_impact_on_crypto": row["us_impact_on_crypto"],
+        "event_watch": row["event_watch"],
+        "news_notes": [],  # 뉴스 피드 생산자 부재 — 빈 리스트(정직)
+        "caveats": row["caveats"],
+        "model": row["model"],
+        "generated_at_utc": row["generated_at"],
+        "blank_reason": None,
         "error": None,
     }
 
