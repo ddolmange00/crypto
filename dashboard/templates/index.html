@@ -631,7 +631,7 @@
           </div>
           <!-- 아래 축(AI 해석·방향성·실적·소셜·뉴스)은 V2 외부 수집기(FRED/NEWS/CRYPTOPANIC/로컬 LLM)가
                2026-07-20 purge 로 삭제됨 — 생산자 없음(재구축 미정). shell·painter 만 보존(재부착용). -->
-          <details class="plan-fold" style="margin-top:12px">
+          <details class="plan-fold" open style="margin-top:12px">
             <summary>뉴스·소셜·실적·AI 해석 (미관측 — 후속 배선 예정)</summary>
             <div class="subhead">AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></div>
             <div id="dbBody"></div>
@@ -3776,15 +3776,32 @@
       flashChanges();                                              // 값 변화 셀 점멸(모든 paint 후)
     }
 
-    // ── 스크롤 보존: 새로고침마다 화면이 위로 튀거나 내부 스크롤이 리셋되는 것 방지 ──
+    // ── 스크롤 + <details> 열림 상태 보존 ──
+    // 새로고침마다 화면이 위로 튀거나(스크롤 리셋) 펼쳐둔 섹션이 다시 접히는 것을 막는다.
+    // 원인: paint*()가 innerHTML 을 갈아끼우면 그 안의 <details>가 기본값(닫힘)으로 재생성되고,
+    // 섹션이 접히며 페이지 높이가 줄어 저장한 스크롤 위치가 어긋난다. → 열림 상태를 키로 스냅/복원하고,
+    // 높이 확정(열림 복원) 후에 스크롤을 복원한다. 정적 <details>는 노드가 유지되지만 동일 로직으로 안전.
+    function _detailsKey(d) {
+      const s = d.querySelector(":scope > summary");
+      return (d.id || "") + "::" + (s ? s.textContent.trim().slice(0, 120) : "");
+    }
     function snapScroll() {
-      const m = { _w: window.scrollY };
+      const m = { _w: window.scrollY, _open: [] };
       document.querySelectorAll(".scrollwrap").forEach(el => {
         const p = el.parentElement; if (p && p.id) m[p.id] = el.scrollTop;
       });
+      document.querySelectorAll("details").forEach(d => { if (d.open) m._open.push(_detailsKey(d)); });
       return m;
     }
     function restoreScroll(m) {
+      // 1) 사용자가 펼쳐둔 <details> 를 먼저 다시 연다(높이 확정 → 스크롤 복원이 정확해진다).
+      if (m._open && m._open.length) {
+        const want = new Set(m._open);
+        document.querySelectorAll("details").forEach(d => {
+          if (!d.open && want.has(_detailsKey(d))) d.open = true;
+        });
+      }
+      // 2) 그 다음 스크롤 복원.
       window.scrollTo(window.scrollX, m._w || 0);
       document.querySelectorAll(".scrollwrap").forEach(el => {
         const p = el.parentElement; if (p && p.id && m[p.id] != null) el.scrollTop = m[p.id];
@@ -3793,7 +3810,12 @@
     async function tickRefresh() {
       const m = snapScroll();
       await refresh();
-      requestAnimationFrame(() => restoreScroll(m));
+      // 두 프레임에 걸쳐 복원 — 첫 프레임에서 열림 복원 후 비동기 paint(차트/로그/관리)가
+      // 늦게 reflow 하며 스크롤을 다시 튕기는 것을 두 번째 프레임이 눌러 잡는다.
+      requestAnimationFrame(() => {
+        restoreScroll(m);
+        requestAnimationFrame(() => restoreScroll(m));
+      });
     }
 
     // ── 일시정지 / 카운트다운 / 수동 새로고침 (V2 패리티) ──
