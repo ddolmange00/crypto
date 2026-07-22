@@ -42,6 +42,7 @@ import math
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from auto_trade.manage.lifecycle import _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.scenario.models import ExitStyle
@@ -72,6 +73,18 @@ class SignalExitConfig:
     partial_ceiling: float = 0.90
     scalp_gamma: float = 2.0
     swing_gamma: float = 0.6
+    # HOLD-FULL band (2026-07-22 라이브 실사고 수정): the health at/above which the position holds its
+    # FULL open — the ratchet only scales DOWN as the signal DECAYS below it. Without this the absolute
+    # target `runner+(1-runner)·health**γ` is < 1 for ANY health < 1, so a still-STRONG fresh entry gets
+    # shed minutes after entry (A6 SOLUSDT: health dipped transiently, banked, then recovered to
+    # trend_alive). Normalizing health by this makes health>=hold_full_health = no scale-out. Forward-
+    # reweight prior (entries fire at high signal; bank only as it genuinely fades).
+    hold_full_health: float = 0.6
+    # PROOF gate: signal-exit engages only once the position has EARNED this favorable_r (an R-multiple).
+    # A barely-green 3-minute-old position is not banked (라이브: "진입 3분만에 축소" 방지). Reuses the
+    # lifecycle proof_r (0.5R) SSOT so "proven" means the same everywhere. Still strictly excludes
+    # losers/breakeven (any positive floor > 0 does).
+    min_scale_favorable_r: float = _DEFAULT_PROOF_R
 
     def __post_init__(self) -> None:
         for name in ("min_exit_fraction", "partial_ceiling"):
@@ -85,6 +98,20 @@ class SignalExitConfig:
                 raise ValueError(f"{name} must be a float in (0, 1)")
         if self.min_exit_fraction > self.partial_ceiling:
             raise ValueError("min_exit_fraction must not exceed partial_ceiling")
+        if (
+            isinstance(self.hold_full_health, bool)
+            or not isinstance(self.hold_full_health, (int, float))
+            or not math.isfinite(self.hold_full_health)
+            or not 0 < self.hold_full_health <= 1
+        ):
+            raise ValueError("hold_full_health must be a float in (0, 1]")
+        if (
+            isinstance(self.min_scale_favorable_r, bool)
+            or not isinstance(self.min_scale_favorable_r, (int, float))
+            or not math.isfinite(self.min_scale_favorable_r)
+            or self.min_scale_favorable_r <= 0
+        ):
+            raise ValueError("min_scale_favorable_r must be a positive float (proven-winner floor)")
         for name in ("scalp_gamma", "swing_gamma"):
             value = getattr(self, name)
             if (
@@ -150,7 +177,13 @@ def signal_exit_fraction(
     if not math.isfinite(gamma) or gamma <= 0:
         return None
     health_clamped = 0.0 if health < 0 else 1.0 if health > 1 else health
-    desired = runner_fraction + (1.0 - runner_fraction) * (health_clamped ** gamma)
+    # Hold FULL while the signal is still healthy: normalize health by hold_full_health so
+    # health >= hold_full_health -> alive == 1 -> desired == 1 (no scale-out). The ratchet only
+    # scales DOWN as the signal DECAYS below that band (2026-07-22 라이브 실사고: a strong fresh
+    # entry was shed because absolute desired < 1 at any health < 1).
+    hfh = config.hold_full_health
+    alive = min(1.0, health_clamped / hfh) if hfh > 0 else health_clamped
+    desired = runner_fraction + (1.0 - runner_fraction) * (alive ** gamma)
     if open_fraction <= desired:
         return None  # already at/below the health-implied target -> latched, hold
     fraction = 1.0 - desired / open_fraction
@@ -183,8 +216,11 @@ def classify_signal_exit(
     fav = favorable_r
     if fav is None or isinstance(fav, bool) or not isinstance(fav, (int, float)):
         return ()
-    if not math.isfinite(fav) or fav <= 0:
-        return ()  # winners only (contract 1): never bank a losing/breakeven position
+    if not math.isfinite(fav) or fav < config.min_scale_favorable_r:
+        # PROVEN winners only: never bank a losing/breakeven (fav<=0) NOR an unproven fresh position
+        # (fav below the proof floor). A barely-green 3-minute-old position must earn
+        # min_scale_favorable_r before the signal ratchet engages (2026-07-22 라이브: "진입 3분만에 축소").
+        return ()
     if position.has_filled_add:
         return ()  # an ADD has filled -> ratchet would shed the ADD leg; defer to trail/hard lines
     initial = position.initial_quantity

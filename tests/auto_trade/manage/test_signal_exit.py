@@ -48,8 +48,16 @@ def test_full_health_holds_everything() -> None:
 
 
 def test_decay_sheds_toward_target() -> None:
-    # h=0.5, runner=0.3 -> desired 0.65; open 1.0 -> shed 0.35 (1 - 0.65/1.0).
-    assert signal_exit_fraction(0.5, 1.0, 0.3, _CFG) == pytest.approx(0.35)
+    # h=0.5 is BELOW hold_full_health(0.6) -> alive=0.5/0.6 -> desired=0.3+0.7*alive; open 1.0 sheds.
+    alive = 0.5 / _CFG.hold_full_health
+    assert signal_exit_fraction(0.5, 1.0, 0.3, _CFG) == pytest.approx(1.0 - (0.3 + 0.7 * alive))
+
+
+def test_healthy_signal_holds_full_no_scale_out() -> None:
+    # 라이브 실사고 회귀 잠금: while the signal is healthy (health >= hold_full_health) the position
+    # holds its FULL open — no shedding a strong fresh entry (the "진입 3분만에 축소" bug).
+    for h in (0.6, 0.7, 0.9, 1.0):
+        assert signal_exit_fraction(h, 1.0, 0.35, _CFG, gamma=_CFG.scalp_gamma) is None
 
 
 def test_latches_at_target_no_renibble() -> None:
@@ -144,11 +152,19 @@ def test_classify_abstains_without_exit_policy() -> None:
     assert classify_signal_exit(frame, health=0.0, favorable_r=1.0, config=_CFG) == ()
 
 
-@pytest.mark.parametrize("favorable_r", [0.0, -0.5, None, float("nan")])
-def test_classify_is_winners_only(favorable_r) -> None:
-    # A losing/breakeven/unevaluable position never signal-exits even at health 0 (contract 1).
+@pytest.mark.parametrize("favorable_r", [0.0, -0.5, None, float("nan"), 0.2, 0.49])
+def test_classify_is_proven_winners_only(favorable_r) -> None:
+    # A losing/breakeven/unevaluable OR UNPROVEN (below min_scale_favorable_r 0.5R) position never
+    # signal-exits even at health 0 — the "진입 3분만에 축소" guard + strict loser exclusion.
     frame = _frame(_snapshot(exit_policy=_policy()))
     assert classify_signal_exit(frame, health=0.0, favorable_r=favorable_r, config=_CFG) == ()
+
+
+def test_classify_fires_once_proven() -> None:
+    # at/above the proof floor with a decayed signal it DOES fire.
+    frame = _frame(_snapshot(exit_policy=_policy()))
+    facts = classify_signal_exit(frame, health=0.1, favorable_r=0.6, config=_CFG)
+    assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
 
 
 def test_classify_abstains_without_initial_quantity() -> None:
@@ -236,7 +252,7 @@ def test_config_requires_scalp_gamma_above_swing_gamma() -> None:
             SignalExitConfig(**bad)
 
 
-@pytest.mark.parametrize("health", [0.3, 0.5, 0.7])
+@pytest.mark.parametrize("health", [0.3, 0.4, 0.5])
 def test_scalp_sheds_more_than_swing_on_the_same_health_drop(health) -> None:
     # A+ criterion 4: same signal decay, different scale-out by style (SCALP banks harder).
     scalp = signal_exit_fraction(health, 1.0, 0.3, _CFG, gamma=_CFG.scalp_gamma)
@@ -246,10 +262,10 @@ def test_scalp_sheds_more_than_swing_on_the_same_health_drop(health) -> None:
 
 
 def test_swing_tolerates_a_shallow_pullback_that_scalp_acts_on() -> None:
-    # 되돌림 관용: at a shallow decay (health 0.9) SCALP already scales out while SWING holds (the
-    # shed falls below the dust floor) — the defining SCALP/SWING behavioral split.
-    assert signal_exit_fraction(0.9, 1.0, 0.3, _CFG, gamma=_CFG.scalp_gamma) is not None
-    assert signal_exit_fraction(0.9, 1.0, 0.3, _CFG, gamma=_CFG.swing_gamma) is None
+    # 되돌림 관용: at a shallow decay just below the hold-full band (health 0.55) SCALP already scales
+    # out while SWING holds (its shed falls below the dust floor) — the SCALP/SWING behavioral split.
+    assert signal_exit_fraction(0.55, 1.0, 0.3, _CFG, gamma=_CFG.scalp_gamma) is not None
+    assert signal_exit_fraction(0.55, 1.0, 0.3, _CFG, gamma=_CFG.swing_gamma) is None
 
 
 @pytest.mark.parametrize("gamma", [0.6, 1.0, 2.0])
