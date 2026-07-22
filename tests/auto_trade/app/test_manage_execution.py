@@ -62,6 +62,7 @@ def _mark_snapshot(
     captured_at=None,
     funding=None,
     funding_quality=FieldQuality.VALID,
+    extra_candles=None,
 ):
     """A coherent SymbolSnapshot carrying a VALID mark + one closed M3 candle.
 
@@ -109,7 +110,10 @@ def _mark_snapshot(
         captured_at=captured_at,
         coherent_watermark=_WATERMARK,
         fields=fields,
-        candles={Timeframe.M3: (candle,)},
+        # extra_candles lets a test add the invalidation TF (leg trigger TF, default H1) so the
+        # closed-bar STRUCTURAL_INVALIDATION path (2026-07-23) is exercised end-to-end, not just the
+        # M3-only case that always falls back to the mark.
+        candles={Timeframe.M3: (candle,), **(extra_candles or {})},
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(
             regime, frozenset(), ("manage-test",), BASE, 1
@@ -294,6 +298,54 @@ def test_invalidation_breach_flattens_the_position(tmp_path) -> None:
     # The position is fully closed and its bracket is gone (a settled REDUCE close).
     assert assembled.effect_store.read_shadow_account().open_positions == ()
     assert _open_protective_count(assembled) == 0
+
+
+def _invalidation_tf_candle(close: float):
+    # A CLOSED H1 bar (the fixture leg's trigger TF is "1h") whose LOW pierces the 62000 invalidation
+    # intra-bar but whose CLOSE is the caller's value. close_time == the M3 bar's so it is <= watermark.
+    return {
+        Timeframe.H1: (
+            CandleBar(
+                open_time=BASE + timedelta(minutes=3) - timedelta(hours=1),
+                close_time=BASE + timedelta(minutes=3),
+                open=63000.0,
+                high=68000.0,
+                low=60000.0,  # wick pierces the 62000 invalidation
+                close=close,
+                volume=10.0,
+            ),
+        )
+    }
+
+
+def test_invalidation_wick_that_bar_closes_above_does_NOT_flatten(tmp_path) -> None:
+    # premature-stop 근본수정 E2E (2026-07-23): mark 61000 pierces the 62000 invalidation intra-bar,
+    # BUT the invalidation-TF (H1) bar CLOSED at 63000 (above) -> invalidation_closed_confirmed=False
+    # -> STRUCTURAL_INVALIDATION does NOT fire -> position is NOT flattened (the wick-recovery case).
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 61000.0, extra_candles=_invalidation_tf_candle(63000.0))
+    )
+
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 0  # NOT flattened — closed bar confirmed the thesis is still alive
+    assert assembled.effect_store.read_shadow_account().open_positions != ()
+
+
+def test_invalidation_confirmed_by_closed_bar_flattens(tmp_path) -> None:
+    # Counterpart: same wick, but the H1 bar CLOSED at 61500 (below 62000) -> confirmed=True -> FULL_EXIT.
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 61000.0, extra_candles=_invalidation_tf_candle(61500.0))
+    )
+
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.flattened == 1  # closed bar confirmed the break -> flattened
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
 
 
 def test_manage_holds_on_stale_frame_instead_of_acting(tmp_path) -> None:

@@ -1601,7 +1601,13 @@ class ManageExecutionPipeline:
             invalidation_price = candidate.invalidation.boundary
             # premature-stop 근본수정 (2026-07-23): 무효화 이탈을 intra-bar mark(wick)가 아니라 무효화
             # TF의 마지막 닫힌봉 종가로 확인한다. 엔트리와 동일한 closed_boundary evaluator 재사용(일관성).
-            # 닫힌봉/TF 미가용(ValueError) → None → classifier 가 mark 로 폴백(기존 거동, fail-safe).
+            # 닫힌봉/TF 미가용(ValueError) 또는 leg 미발견 → None → classifier 가 mark 로 폴백(기존 거동,
+            # fail-safe). 레지스트리(observation_rule→evaluator) 우회는 의도적: 관리층 STRUCTURAL_
+            # INVALIDATION 은 *항상* boundary 만 봤지 무기별 엔트리 규칙(예: L2 POC pre-touch)은 안 봤다
+            # (safety-auditor/quant 확인). 그러니 boundary 를 닫힌봉으로 확인하는 것은 전 무기에 보편타당
+            # (경계는 가격 레벨이고, 그 레벨을 닫힌봉이 넘었나는 규칙 무관). 미래에 boundary 를 못 키잉하는
+            # 비-closed-boundary 규칙이 생기면 evaluator 가 그 규칙엔 안 맞을 수 있으나, 그건 여전히 mark
+            # 폴백 수준(fail-safe)이지 보호 약화가 아니다.
             leg = next(
                 (lg for lg in candidate.legs if lg.leg_id == position.leg_id), None
             )

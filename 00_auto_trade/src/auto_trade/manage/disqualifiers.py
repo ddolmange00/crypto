@@ -280,7 +280,7 @@ _UNEVALUABLE: Mapping[str, str] = {
     "taker_flow_left_fade_side": "crossing the ~1.0 taker mean is a P1 hair-trigger (no noise margin)",
     # Structure/geometry — need an entry-time anchor price/pattern (geometry_ref) that the manage
     # frame does not rehydrate.
-    "closed_bar_invalidates_structure": "closed-bar rule + noise_buffer not rehydrated; mark-based STRUCTURAL_INVALIDATION already owns boundary breach",
+    "closed_bar_invalidates_structure": "swing-geometry rule not rehydrated; the boundary breach is now owned by STRUCTURAL_INVALIDATION with CLOSED-BAR confirmation (2026-07-23), which subsumes the closed-bar boundary check",
     "closed_bar_traverses_fvg_far_edge": "needs the FVG far-edge price (entry geometry_ref, not rehydrated)",
     "closed_bar_loses_projected_trendline": "needs the projected (time-varying) trendline price (not rehydrated)",
     "session_poc_touched": "needs the session-POC anchor price (entry geometry_ref, not rehydrated)",

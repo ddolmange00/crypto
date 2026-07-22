@@ -6,7 +6,9 @@ time, kill state, or protection-debt comparisons:
 
 * ``LIQUIDATION_IMMINENT``     — mark breached the buffer-adjusted liquidation guard (owned by 06)
 * ``KILL_EXIT_REQUIRED``       — the kill authority demands exit
-* ``STRUCTURAL_INVALIDATION``  — mark breached the 04 scenario invalidation boundary
+* ``STRUCTURAL_INVALIDATION``  — a CLOSED bar of the invalidation TF breached the 04 scenario
+  boundary (2026-07-23 premature-stop fix: intra-bar mark WICK no longer triggers it; the frame
+  carries ``invalidation_closed_confirmed``, and a None there falls back to the mark for fail-safe)
 * ``PROTECTION_DEBT``          — open quantity exceeds the protected quantity
 * ``SCENARIO_EXPIRED``         — the tick observed at/after the scenario expiry
 * ``TP1_REACHED``              — mark reached the first take-profit
