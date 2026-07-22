@@ -4210,6 +4210,69 @@ def _offline_analysis() -> dict[str, Any]:
     }
 
 
+def _read_ollama_reviews() -> dict[str, Any]:
+    """Ollama 매매 복기 store(``ollama_reviews.sqlite3``) 직독 → ⑥ 패널 shape (ro·fail-soft).
+
+    생산자 = ``scripts/llm/ollama_trade_review.py`` (Ollama qwen2.5:14b 가 청산 사실을 사후 채점).
+    LLM 해석은 봇 매매에 **미사용**(표시 전용·재판정 0) — 대시보드=봇 거울 원칙. 파일/테이블 부재나
+    어떤 오류도 빈 shape 로 폴백(패널이 "Ollama 분석 대기" 표기). 봇 값(net_r)은 인용, 점수/소견은 LLM.
+    경로 = V3 store 와 동일 규칙(_v3_sibling_db_path — self._data_dir 은 V2 state 경로라 부적합).
+    """
+    path = _v3_sibling_db_path("ollama_reviews.sqlite3", "CRYPTO_V3_OLLAMA_REVIEWS_DB")
+    empty = {"reviews": [], "signal_aggregate": []}
+    if not path.exists():
+        return empty
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+        conn.row_factory = sqlite3.Row
+        rows = list(
+            conn.execute(
+                "SELECT symbol, side, engine, net_r, signal_quality_score, exit_timing_score, "
+                "note, reviewed_at FROM ollama_reviews ORDER BY reviewed_at"
+            )
+        )
+        conn.close()
+    except sqlite3.Error:
+        return empty
+    reviews: list[dict[str, Any]] = []
+    agg: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        eng = r["engine"] or "?"
+        pnl = float(r["net_r"]) if r["net_r"] is not None else None
+        sq, et = r["signal_quality_score"], r["exit_timing_score"]
+        reviews.append(
+            {
+                "symbol": r["symbol"],
+                "direction": str(r["side"] or "").upper(),
+                "signal": eng,
+                "holding_minutes": None,
+                "close_type": None,
+                "pnl": pnl,
+                "review": {
+                    "signal_quality_score": sq,
+                    "exit_timing_score": et,
+                    "lesson": r["note"],
+                },
+            }
+        )
+        a = agg.setdefault(eng, {"signal": eng, "n": 0, "total_pnl": 0.0, "_sq": [], "_et": []})
+        a["n"] += 1
+        if pnl is not None:
+            a["total_pnl"] += pnl
+        if sq is not None:
+            a["_sq"].append(sq)
+        if et is not None:
+            a["_et"].append(et)
+    signal_aggregate: list[dict[str, Any]] = []
+    for a in agg.values():
+        sq_l, et_l = a.pop("_sq"), a.pop("_et")
+        a["avg_signal_quality"] = round(sum(sq_l) / len(sq_l), 1) if sq_l else None
+        a["avg_exit_timing"] = round(sum(et_l) / len(et_l), 1) if et_l else None
+        a["total_pnl"] = round(a["total_pnl"], 2)
+        signal_aggregate.append(a)
+    return {"reviews": reviews, "signal_aggregate": signal_aggregate}
+
+
 # ── V3 미장(macro) 관측 직독 (macro_observations.sqlite3 · O6 Stage 1 · read-only) ──────
 # V3 runtime 의 O6 매크로 수집기(``auto_trade.observe.macro_collector``)는 미장 ETF 프록시
 # (SPY/QQQ/UUP/TLT/VIXY)와 FRED 일별 시리즈(DGS10/VIXCLS)를 슬로우 케이던스로 DEDICATED 스토어
@@ -4935,6 +4998,20 @@ class CryptoReader:
         self._data_dir = _data_dir_from_state_path(self._path)
 
     def state(self) -> dict[str, Any]:
+        """Full crypto snapshot with the Ollama 복기 store injected into ``analysis``.
+
+        SSOT 주입 지점: ``/api/crypto`` 번들(자연 갱신 tickRefresh 소비)과 ``/api/crypto/analysis``
+        (standalone) 둘 다 이 한 곳을 통과하므로 두 소비자가 동일한 reviews 를 본다(소비자 이원화 방지,
+        [[feedback_wiring_to_consumer_and_live_over_review]] §1). 표시 전용·재판정 0.
+        """
+        out = self._state_snapshot()
+        analysis_sub = out.get("analysis")
+        merged = dict(analysis_sub if isinstance(analysis_sub, dict) else _offline_analysis())
+        merged["reviews"] = _read_ollama_reviews()
+        out["analysis"] = merged
+        return out
+
+    def _state_snapshot(self) -> dict[str, Any]:
         try:
             raw = _read_json_or_none(self._path)
         except (json.JSONDecodeError, OSError):
@@ -4973,9 +5050,10 @@ class CryptoReader:
         return alerts if isinstance(alerts, list) else []
 
     def analysis(self) -> dict[str, Any]:
+        # reviews 는 state() 가 analysis 서브트리에 이미 단일 주입(위 SSOT 주석) — 그대로 반환.
         st = self.state()
         analysis = st.get("analysis")
-        return analysis if isinstance(analysis, dict) else _offline_analysis()
+        return dict(analysis) if isinstance(analysis, dict) else _offline_analysis()
 
     def chart(self, symbol: str, interval: str, limit: int) -> dict[str, Any]:
         """Candles (live mainnet klines) + entry/exit markers (from the snapshot).

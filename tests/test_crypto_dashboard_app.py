@@ -33,6 +33,7 @@ def _isolate_v3_env(monkeypatch, tmp_path):
         "CRYPTO_V3_OBS_SNAPSHOTS_DB", str(tmp_path / "_iso_obs_snapshots.sqlite3")
     )
     monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "_iso_macro.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "_iso_ollama.sqlite3"))
 
 
 def _valid_state() -> dict:
@@ -117,6 +118,53 @@ def test_analysis_offline_when_missing(tmp_path):
     assert a["ai"]["total"] == 0
     assert a["shadow"]["recent"] == []
     assert a["policy_lab"]["candidates"] == []
+    # Ollama 복기 store 부재 → 빈 shape (패널 "Ollama 분석 대기"), 절대 raise 안 함
+    assert a["reviews"] == {"reviews": [], "signal_aggregate": []}
+
+
+def _make_ollama_store(path: Path, rows: list[tuple]) -> None:
+    """rows = (symbol, side, engine, net_r, signal_quality_score, exit_timing_score, note)."""
+    con = sqlite3.connect(str(path))
+    con.execute(
+        "CREATE TABLE ollama_reviews (position_id TEXT PRIMARY KEY, symbol TEXT, side TEXT, "
+        "engine TEXT, regime TEXT, net_r REAL, verdict TEXT, regret_kind TEXT, "
+        "signal_quality_score REAL, exit_timing_score REAL, note TEXT, model TEXT, "
+        "closed_at TEXT, reviewed_at TEXT)"
+    )
+    for i, (sym, side, eng, r, sq, et, note) in enumerate(rows):
+        con.execute(
+            "INSERT INTO ollama_reviews VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"p{i}", sym, side, eng, "trend", r, "ok", None, sq, et, note,
+             "qwen2.5:14b", None, f"2026-07-23T0{i}:00:00+00:00"),
+        )
+    con.commit()
+    con.close()
+
+
+def test_ollama_reviews_reach_both_consumers(tmp_path, monkeypatch):
+    """SSOT 계약: reviews 는 state().analysis(자연 갱신 /api/crypto 소비) 와 analysis()
+    (/api/crypto/analysis) **둘 다** 실려야 한다 — 소비자 하나만 배선하는 함정 방지
+    ([[feedback_wiring_to_consumer_and_live_over_review]] §1·§2)."""
+    store = tmp_path / "ollama_reviews.sqlite3"
+    _make_ollama_store(store, [
+        ("BTCUSDT", "long", "A5_htf_day_pullback", 0.58, 80.0, 30.0, "추세 살아있는데 조기청산"),
+        ("ETHUSDT", "long", "A5_htf_day_pullback", 0.47, 70.0, 20.0, "추세 약화되는데 청산"),
+        ("SOLUSDT", "short", "A6_breakdown_short_swing", -0.95, 40.0, 25.0, "역추세 진입 약함"),
+    ])
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(store))
+    reader = CryptoReader(tmp_path / "nope.json")  # offline snapshot — reviews still inject
+
+    for label, rv in (("analysis()", reader.analysis()["reviews"]),
+                      ("state().analysis", reader.state()["analysis"]["reviews"])):
+        assert len(rv["reviews"]) == 3, f"{label} lost individual reviews"
+        # aggregate: A5 두 건 병합 → n=2, 합산 PnL, 평균 점수
+        a5 = next(a for a in rv["signal_aggregate"] if a["signal"] == "A5_htf_day_pullback")
+        assert a5["n"] == 2 and round(a5["total_pnl"], 2) == 1.05, f"{label} agg wrong"
+        assert a5["avg_signal_quality"] == 75.0 and a5["avg_exit_timing"] == 25.0, f"{label} avg wrong"
+        # 봇 값(net_r) 인용 · direction 대문자 정규화
+        one = next(x for x in rv["reviews"] if x["symbol"] == "SOLUSDT")
+        assert one["direction"] == "SHORT" and one["pnl"] == -0.95
+        assert one["review"]["lesson"] == "역추세 진입 약함"
 
 
 # ─── app (needs fastapi; skips cleanly if the dep is not yet installed) ──────
