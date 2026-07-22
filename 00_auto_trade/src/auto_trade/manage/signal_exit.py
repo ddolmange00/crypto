@@ -1,0 +1,164 @@
+"""S4 (2026-07-22) — signal-driven scale-out: the SIGNAL_DECAY situation + its exit fraction.
+
+대표님 2026-07-22: 청산을 미리 정한 가격(TP)이 아니라 **신호가 죽어서** 한다. This module turns a
+:mod:`auto_trade.manage.signal_health` reading into a single-path partial exit, replacing the
+``TP1_REACHED`` price-target partial for any scenario that declares an ``ExitPolicy``.
+
+Mechanism — a STATELESS health-proportional ratchet (no durable peak-health state; the live
+``open_quantity`` *is* the memory of how far we have already scaled):
+
+    desired_remaining(h) = runner_fraction + (1 - runner_fraction) · h        # ∈ [runner, 1]
+
+    As signal_health ``h`` decays 1 → 0, the target holding shrinks from the full base position
+    toward the declared ``runner_fraction``. Each tick, if we hold MORE than the target, shed the
+    excess. Because a partial only ever *reduces* ``open_quantity`` (we never buy back), the position
+    tracks the health LOWS: a recovery does not re-add, a new low sheds more. It naturally latches —
+    once ``open_quantity`` reaches the target it equals ``desired_remaining`` and stops re-firing.
+
+Guards (the review contracts, locked here):
+
+* **Winners only** (contract 1 / A+ 기준 5): fires only when ``favorable_r > 0``. ``signal_health``
+  can legitimately read 0 on a LOSING position (a stalled momentum underwater); banking that would
+  flatten a loser at a bad price. The profit gate lives HERE, not in the health calculator.
+* **No ADD entanglement**: abstains when ``open_quantity > initial_quantity`` (an active pyramid/
+  ladder ADD). Otherwise the ratchet, anchored on the initial base, would immediately shed the ADD
+  at full health. ADD'd positions stay governed by exhaustion/trail/hard lines; scoped-out here and
+  flagged as an S4 follow-up. (``open_quantity > initial_quantity`` is the codebase's ADD signal —
+  effect_store / soft_facts.)
+* **Always leaves a runner** (``partial_ceiling``): never sheds more than the ceiling in one tick, so
+  a soft signal decay never fully flattens a position — full exits belong to the hard lines.
+* **Dust-avoidance** (``min_exit_fraction``): a sub-threshold overhang does not fire a nibble.
+
+Pure: no I/O, no clock, no order submission. It reads the frame + the already-computed
+``signal_health`` scalar and emits a :class:`SituationFact`; the elected fraction is recomputed by
+the SAME pure function in the service geometry lane from the SAME ``health`` (no dualization).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
+
+from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.ports import ManageFrame
+
+# Floating-point slack for the "position has an ADD" test (open > initial). A genuine ADD lifts
+# open_quantity by a whole leg allocation, far above this; the epsilon only absorbs rounding.
+_ADD_EPS = 1e-9
+
+
+@dataclass(frozen=True)
+class SignalExitConfig:
+    """Validated signal-exit thresholds (bounds checked at build, PayoffConfig pattern).
+
+    ``min_exit_fraction`` — do not fire a partial smaller than this (dust-avoidance; the residual
+    guard in ``build_reduce_directive`` handles absolute dust, this avoids frequent tiny nibbles).
+    ``partial_ceiling`` — never shed more than this of the current open in one tick, so a soft signal
+    decay always leaves a runner (a full flatten is a hard-line decision, never a soft one). Both are
+    structural bounds (not tuned magnitudes) and forward-reweight targets once 09 IC matures.
+    """
+
+    min_exit_fraction: float = 0.05
+    partial_ceiling: float = 0.90
+
+    def __post_init__(self) -> None:
+        for name in ("min_exit_fraction", "partial_ceiling"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 < value < 1
+            ):
+                raise ValueError(f"{name} must be a float in (0, 1)")
+        if self.min_exit_fraction > self.partial_ceiling:
+            raise ValueError("min_exit_fraction must not exceed partial_ceiling")
+
+
+def signal_exit_fraction(
+    health: Optional[float],
+    open_fraction: Optional[float],
+    runner_fraction: float,
+    config: SignalExitConfig,
+) -> Optional[float]:
+    """The fraction of the CURRENT open to shed so the position holds ``desired_remaining(health)``
+    of its initial base, or ``None`` (no scale-out this tick).
+
+    ``open_fraction`` = ``open_quantity / initial_quantity``. ``None`` when any driver is
+    missing/non-finite, when there is no position, when an ADD is active (``open_fraction`` above 1),
+    when we already hold at/below the target, or when the resulting shed is below ``min_exit_fraction``.
+    The returned value is clamped into ``[min_exit_fraction, partial_ceiling] ⊂ (0, 1)`` so it is
+    always a legal ``ProposedGeometry.exit_fraction``.
+    """
+    if health is None or not math.isfinite(health):
+        return None
+    if open_fraction is None or not math.isfinite(open_fraction):
+        return None
+    if open_fraction <= 0 or open_fraction > 1.0 + _ADD_EPS:
+        # no live base, or an ADD lifted open above the initial base -> abstain (see module docstring)
+        return None
+    if not math.isfinite(runner_fraction) or not 0 <= runner_fraction <= 1:
+        return None
+    health_clamped = 0.0 if health < 0 else 1.0 if health > 1 else health
+    desired = runner_fraction + (1.0 - runner_fraction) * health_clamped
+    if open_fraction <= desired:
+        return None  # already at/below the health-implied target -> latched, hold
+    fraction = 1.0 - desired / open_fraction
+    if not math.isfinite(fraction) or fraction <= 0:
+        return None
+    fraction = min(fraction, config.partial_ceiling)
+    if fraction < config.min_exit_fraction:
+        return None
+    return fraction
+
+
+def classify_signal_exit(
+    frame: ManageFrame,
+    *,
+    health: Optional[float],
+    favorable_r: Optional[float],
+    config: SignalExitConfig,
+) -> Tuple[SituationFact, ...]:
+    """Emit ``SIGNAL_DECAY`` when a WINNER's signal has decayed enough to scale out, else ``()``.
+
+    Winners-only (``favorable_r > 0``); abstains on any missing driver (결측 = 발화 없음). The elected
+    scale-out fraction is recomputed downstream by :func:`signal_exit_fraction` with the SAME
+    ``health`` (deterministic — no second, drifting computation).
+    """
+    if not isinstance(config, SignalExitConfig):
+        raise ValueError("config must be a SignalExitConfig")
+    position = frame.position
+    if position.exit_policy is None:
+        return ()  # no signal-exit declaration -> price-target path owns exits (byte-identical)
+    fav = favorable_r
+    if fav is None or isinstance(fav, bool) or not isinstance(fav, (int, float)):
+        return ()
+    if not math.isfinite(fav) or fav <= 0:
+        return ()  # winners only (contract 1): never bank a losing/breakeven position
+    initial = position.initial_quantity
+    if initial is None or initial <= 0:
+        return ()  # no base to ratchet against -> abstain
+    open_fraction = position.open_quantity / initial
+    fraction = signal_exit_fraction(
+        health, open_fraction, position.exit_policy.runner_fraction, config
+    )
+    if fraction is None:
+        return ()
+    return (
+        SituationFact(
+            situation=Situation.SIGNAL_DECAY,
+            observed_at=frame.observed_at,
+            evidence_refs=(
+                f"frame:{frame.frame_id}",
+                f"signal_health:{health}",
+                f"favorable_r:{fav}",
+                f"open_fraction:{open_fraction}",
+                f"runner_fraction:{position.exit_policy.runner_fraction}",
+                f"exit_fraction:{fraction}",
+            ),
+        ),
+    )
+
+
+__all__ = ["SignalExitConfig", "classify_signal_exit", "signal_exit_fraction"]

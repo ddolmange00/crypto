@@ -1572,17 +1572,23 @@ class ManageExecutionPipeline:
             # snapshot so the single manage path can read it (thesis_kind/style parameterization,
             # slices S3/S4). ``None`` until a weapon declares one (S6) → behaviour byte-identical.
             exit_policy = candidate.payoff.exit_policy
-            # F5: a target on the wrong side of entry (a corrupt/mismatched scenario) would raise
-            # in PositionSnapshot and crash-skip the whole position every tick. Abstain instead —
-            # TP1 is a soft profit fact whose absence is safe.
-            target = candidate.payoff.targets[0].band.reference
-            gain_side = target > entry if side is Side.LONG else target < entry
-            take_profit_1 = target if gain_side else None
-            # 42i-a repeated-TP1 fix: once a TP1 partial has banked (durable marker), suppress the
-            # target so the classifier abstains — no re-partial each tick (the classifier is
-            # unmodified; the frame owns the suppression).
-            if position.tp1_consumed:
-                take_profit_1 = None
+            # S4 (2026-07-22): a scenario that DECLARES a signal-driven exit_policy has the signal
+            # path (SIGNAL_DECAY) own its partials — suppress the price-target TP1 so the two never
+            # both drive one scenario (single path, "TP 의존 제거"). And S1 made ``targets`` OPTIONAL,
+            # so a TP-less scenario has an EMPTY target tuple — guard the ``targets[0]`` index (else
+            # every tick crash-skips the position). Both cases leave take_profit_1 = None (safe: TP1
+            # is a soft profit fact whose absence just abstains the price-target partial).
+            if exit_policy is None and candidate.payoff.targets:
+                # F5: a target on the wrong side of entry (a corrupt/mismatched scenario) would raise
+                # in PositionSnapshot and crash-skip the whole position every tick. Abstain instead.
+                target = candidate.payoff.targets[0].band.reference
+                gain_side = target > entry if side is Side.LONG else target < entry
+                take_profit_1 = target if gain_side else None
+                # 42i-a repeated-TP1 fix: once a TP1 partial has banked (durable marker), suppress the
+                # target so the classifier abstains — no re-partial each tick (the classifier is
+                # unmodified; the frame owns the suppression).
+                if position.tp1_consumed:
+                    take_profit_1 = None
             # 42i-b time budget: the EARLIEST entry-fill instant + the scenario's
             # max_holding_seconds. Anchored on ``first_fill_at`` (not the projection's LAST
             # observation, which a multi-fill entry would drift later = a fail-open budget); a

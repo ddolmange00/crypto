@@ -81,6 +81,9 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     Situation.REVERSAL_EVIDENCE: (P2, ManageAction.EXIT_ONLY),
     Situation.SCALE_IN_INVALIDATED: (P2, ManageAction.CANCEL_RESTING),
     Situation.TP1_REACHED: (P3, ManageAction.PARTIAL_EXIT),
+    # S4 (2026-07-22): the signal-driven partial. Same P3/PARTIAL_EXIT band as TP1_REACHED (it
+    # REPLACES it for ExitPolicy scenarios), so it out-ranks the P4 TREND_ALIVE trail (F2).
+    Situation.SIGNAL_DECAY: (P3, ManageAction.PARTIAL_EXIT),
     Situation.BREAKEVEN_EARNED: (P3, ManageAction.TIGHTEN_STOP),
     Situation.EXHAUSTION_GIVEBACK: (P3, ManageAction.TIGHTEN_STOP),
     Situation.TIME_BUDGET_EXHAUSTED: (P3, ManageAction.FULL_EXIT),
@@ -132,6 +135,11 @@ INFEASIBLE_COFIRE: dict[frozenset, str] = {
     ),
     frozenset({Situation.TREND_ALIVE, Situation.HEALTHY_PULLBACK}): (
         "soft_facts.py — split on the momentum boundary (>= vs < trend_align_min); at most one fires."
+    ),
+    frozenset({Situation.SIGNAL_DECAY, Situation.TP1_REACHED}): (
+        "manage_execution.py _assemble_frame — take_profit_1 is suppressed to None when an exit_policy "
+        "is present, and signal_exit.classify_signal_exit returns () when it is absent; so SIGNAL_DECAY "
+        "(needs exit_policy) and TP1_REACHED (needs take_profit_1) are mutually exclusive per scenario."
     ),
     # NOTE (grok REFUTE batch-2, corrected): PLANNED_LADDER_READY ∩ PYRAMID_PROOF_READY is FEASIBLE,
     # not excluded. adds.py has NO ``favorable_r<=0`` gate on LADDER and its docstring states the two

@@ -90,6 +90,12 @@ _POLICY = {
         Priority.P2_FORCED_REDUCE, ManageAction.EXIT_ONLY
     ),
     Situation.TP1_REACHED: _PolicyEntry(Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
+    # S4 signal-driven partial (2026-07-22): a winner whose declared signal has decayed. Same
+    # P3_PROFIT_PROTECT / PARTIAL_EXIT as TP1_REACHED. At P3 it out-ranks the P4 TREND_ALIVE /
+    # HEALTHY_PULLBACK trail — the F2 resolver-precedence contract (a MOMENTUM stall must scale out,
+    # not merely trail, even while momentum still reads slightly ≥0 = TREND_ALIVE). The fraction is
+    # signal-based (signal_exit_fraction), not tp1_scaleout — the service geometry lane branches on it.
+    Situation.SIGNAL_DECAY: _PolicyEntry(Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
     Situation.BREAKEVEN_EARNED: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT, ManageAction.TIGHTEN_STOP
     ),

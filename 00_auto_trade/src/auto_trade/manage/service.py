@@ -126,6 +126,12 @@ from auto_trade.manage.priority import (
     resolve_manage_action,
     situation_priority,
 )
+from auto_trade.manage.signal_exit import (
+    SignalExitConfig,
+    classify_signal_exit,
+    signal_exit_fraction,
+)
+from auto_trade.manage.signal_health import signal_health
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -408,6 +414,7 @@ def run_manage_tick(
     hold_context: Optional[ManageHoldContext] = None,
     macro_context: Optional[MarketContext] = None,
     risk_score_config: Optional[RiskScoreConfig] = None,
+    signal_exit_config: Optional[SignalExitConfig] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -472,6 +479,33 @@ def run_manage_tick(
         config=resolved_soft_config,
         macro_context=macro_context,
         risk_score_config=resolved_risk_config,
+    )
+    # S4 (2026-07-22): signal-driven scale-out. Compute signal_health ONCE from the birth ExitPolicy
+    # + the SAME momentum/structure evidence and mark the soft facts read (no second, drifting
+    # computation), then emit SIGNAL_DECAY when a WINNER's declared signal has decayed enough to
+    # ratchet the position down toward its runner. ``signal_health`` is called ONLY when an exit_policy
+    # is declared (contract 2 — the calculator raises on a None policy); an undeclared scenario leaves
+    # health None -> classify_signal_exit returns () and the tick is byte-identical. The elected exit
+    # fraction is recomputed from THIS SAME ``signal_health_value`` in the geometry lane below.
+    resolved_signal_exit_config = signal_exit_config or SignalExitConfig()
+    exit_policy = position.exit_policy
+    signal_health_value = (
+        signal_health(
+            exit_policy,
+            momentum_value=momentum_value,
+            structure_value=structure_value,
+            mark_price=frame.mark_price,
+            entry_price=position.entry_price,
+            side=position.side,
+        )
+        if exit_policy is not None
+        else None
+    )
+    signal_exit_facts = classify_signal_exit(
+        frame,
+        health=signal_health_value,
+        favorable_r=favorable_r,
+        config=resolved_signal_exit_config,
     )
     # 42i-e: the scenario's declared thesis disqualifiers -> 0-or-1 P1 THESIS_DISQUALIFIER_FIRED
     # (a hard invalidation the resolver maps to FULL_EXIT, un-overridable by conviction). An empty
@@ -576,6 +610,7 @@ def run_manage_tick(
     )
     if (
         soft_facts
+        or signal_exit_facts
         or disqualifier_facts
         or adverse_facts
         or reversal_facts
@@ -592,6 +627,7 @@ def run_manage_tick(
     facts = (
         hard_facts
         + soft_facts
+        + signal_exit_facts
         + disqualifier_facts
         + adverse_facts
         + reversal_facts
@@ -701,10 +737,33 @@ def run_manage_tick(
             if Situation.BREAKEVEN_EARNED in firing_situations and bars_held is not None
             else None
         )
-        proposed_geometry = ProposedGeometry(
-            exit_fraction=tp1_scaleout_fraction(conviction, config),
-            stop_price=be_residual_stop,
-        )
+        if prelim.situation is Situation.SIGNAL_DECAY:
+            # S4 signal-driven partial: the fraction is the health-implied ratchet
+            # (signal_exit_fraction), NOT the conviction-based tp1_scaleout. Recomputed from the SAME
+            # signal_health_value + frame the classifier fired on, so the fired fact and the elected
+            # fraction can never drift. Deterministic: SIGNAL_DECAY fires ONLY when classify_signal_exit
+            # got a non-None fraction, so this recompute is non-None too (exit_policy is likewise
+            # non-None — the fact requires it). The ternaries are defensive belts, not live None paths.
+            open_fraction = (
+                position.open_quantity / position.initial_quantity
+                if position.initial_quantity
+                else None
+            )
+            signal_fraction = signal_exit_fraction(
+                signal_health_value,
+                open_fraction,
+                exit_policy.runner_fraction if exit_policy is not None else 0.0,
+                resolved_signal_exit_config,
+            )
+            proposed_geometry = ProposedGeometry(
+                exit_fraction=signal_fraction,
+                stop_price=be_residual_stop,
+            )
+        else:
+            proposed_geometry = ProposedGeometry(
+                exit_fraction=tp1_scaleout_fraction(conviction, config),
+                stop_price=be_residual_stop,
+            )
     elif prelim.action is ManageAction.TIGHTEN_STOP:
         # A profit-protect TIGHTEN needs a concrete stop level. BREAKEVEN_EARNED moves to the
         # entry-price breakeven (``breakeven_stop`` = entry, no fee buffer — a fee-buffered BE is a

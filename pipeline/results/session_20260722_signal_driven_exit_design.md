@@ -79,7 +79,15 @@ ExitPolicy:
   관용) · MEAN_REVERSION=진입→structural_ceiling 남은거리(공정가 도달=0, 없으면 momentum proxy).
   결측=None(abstain). 89 테스트 + 전 스위트 3093 passed. **2-lens REFUTE(quant+safety) 진행중**
   → findings S4 배선 전 반영. 소비는 S4.
-- **S4 신호 청산 배선**: signal_health 하락 → PARTIAL_EXIT (단일 경로). TP1_REACHED 의존 제거.
+- **S4 신호 청산 배선** ✅ (2026-07-22): `manage/signal_exit.py` 신설 + `SIGNAL_DECAY` situation(P3
+  PARTIAL_EXIT). **stateless 건강도-비례 ratchet**(peak-health 내구상태 불필요 — open_quantity가 메모리):
+  `desired = runner + (1−runner)·health`, 수익 중일 때만 open을 target까지 감축, 자연 latching(되사기
+  없음). 6계약 전부 잠금: ①favorable_r>0(승자만) ②exit_policy None시 signal_health 미호출 ⑤F2 resolver
+  우선(SIGNAL_DECAY P3 > TREND_ALIVE P4) + ADD 포지션(open>initial) abstain + partial_ceiling(runner 보존)
+  + dust floor. service.py: health 1회 계산→facts 합류→geometry 분기. manage_execution: exit_policy 있으면
+  take_profit_1 억제(단일 경로) + 빈 targets guard(S1 IndexError 봉합). SIGNAL_DECAY∩TP1_REACHED 상호배타
+  문서화. **S6 전까지 inert**(exit_policy 생산자 0 → 전 시나리오 byte-identical). 49 테스트 + 전 스위트
+  3149 passed. **2-lens(liquidation_logic) + 독립스택(grok/deep-review) 진행 예정** → S6 전 반영.
 - **S5 스타일 캘리브레이션**: SCALP/SWING 민감도. style 을 진입 맥락으로 결정.
 - **S6 전략별 ExitPolicy 선언**: 15 weapon 각각 thesis_kind/style-유도 선언 (TP 제거).
 - **S7 라이브 검증**: 재기동 후 신호 청산이 실제 발화하는지 실측.

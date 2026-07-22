@@ -24,6 +24,12 @@ class Situation(str, Enum):
     ADVERSE_LIQUIDITY_SHIFT = "adverse_liquidity_shift"
     REVERSAL_EVIDENCE = "reversal_evidence"
     TP1_REACHED = "tp1_reached"
+    # S4 (2026-07-22): a WINNER whose declared signal (ExitPolicy.thesis_kind) has decayed enough to
+    # scale out — the signal-driven partial that REPLACES TP1_REACHED for ExitPolicy scenarios
+    # (청산 = 가격 목표 도달이 아니라 신호가 죽어서). Same P3_PROFIT_PROTECT band / PARTIAL_EXIT action
+    # as TP1_REACHED; the two never both drive a scenario because the frame suppresses take_profit_1
+    # when an exit_policy is present (single path).
+    SIGNAL_DECAY = "signal_decay"
     BREAKEVEN_EARNED = "breakeven_earned"
     EXHAUSTION_GIVEBACK = "exhaustion_giveback"
     TIME_BUDGET_EXHAUSTED = "time_budget_exhausted"
