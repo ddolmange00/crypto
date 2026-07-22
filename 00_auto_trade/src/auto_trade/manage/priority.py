@@ -348,6 +348,16 @@ def resolve_manage_action(
         key=lambda fact: (
             int(_POLICY[fact.situation].priority),
             ACTION_RISK_ORDER[_POLICY[fact.situation].action],
+            # S6 go-live fix (quant REFUTE S1): a signal-driven exit OWNS its scale-out, so among
+            # co-firing SAME-(priority, action) P3 PARTIAL_EXIT peers SIGNAL_DECAY must win the tiebreak.
+            # Otherwise the LEVEL-triggered REGIME_TRANSITION (fires EVERY tick while current≠birth
+            # regime — the normal death of a range fade) out-sorts it alphabetically each tick, banks one
+            # capped tp1_scaleout partial, then _cap_partial_reduce exhausts it to HOLD: the signal
+            # ratchet never runs and the runner SL freezes (the c527 frozen-SL class this lattice exists
+            # to prevent). SIGNAL_DECAY winning is safe — it bypasses the cap, self-latches (open<=desired),
+            # then REGIME_TRANSITION resumes and its trail can run. Only affects P3 PARTIAL ties (a P2
+            # forced-reduce still out-ranks SIGNAL_DECAY by priority; TP1_REACHED is mutually exclusive).
+            0 if fact.situation is Situation.SIGNAL_DECAY else 1,
             fact.situation.value,
         ),
     )

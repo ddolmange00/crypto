@@ -123,7 +123,26 @@ ExitPolicy:
        **docstring 근거를 실제 불변식으로 교정**. C1=CONTINUATION은 semantics 맞음(target=하위 구조선, mean 아님).
     ② **geometry.py:15 (S2):** targets[0] 무조건 read — S6가 targets 유지라 inert, TP-less 미도달(향후 guard).
     ③ **stale docstring (S3):** entry/exit lane "TP leg" 주석 — signal-exit single-leg 반영.
-  - **quant-reviewer:** 진행 중(structural_ceiling RF3/4/6/S 정확성·thesis_kind·sizing 불일치).
+  - **quant-reviewer (완료 2026-07-22):** S0 잔존=0. **하지만 critical S1(go-live gate) 발견 → 즉시 수정**
+    (safety 렌즈+내 S4 "benign" 예측이 놓친 것):
+    - **S1 fix-now — REGIME_TRANSITION이 신호 ratchet 영구 무력화 + runner SL 재동결:** 내 재확인 계약⑦
+      "SIGNAL_DECAY∩REGIME co-fire benign, 자기교정" = **거짓**. REGIME_TRANSITION은 **level-triggered**
+      (current≠birth regime인 동안 매 tick 발화). MEAN_REVERSION 페이드의 정상 청산(range→trend)이 바로
+      regime transition → 알파벳순("regime"<"signal")으로 매 tick REGIME 당선 → tp1_scaleout 1회 capped
+      partial → `_cap_partial_reduce` exhausted→HOLD → **신호 ratchet 영영 안 돌고 runner SL 동결(c527 결함
+      재현)**. 7 MEAN_REVERSION weapon에 최악. **고침 = resolver 정렬키에 SIGNAL_DECAY 우선 tier**(P3
+      PARTIAL 동률서 SIGNAL_DECAY 먼저; P2 forced-reduce는 여전히 priority로 이김). 안전(cap 우회·self-latch
+      후 REGIME trail 재개). 회귀 lock + end-to-end 테스트 2개. **전 스위트 3176 passed.**
+    - **S2 defer(calibration/learning-loop, feedback_run_on_paper):** ①C1 SWING 불변식 구멍(regime 무방향
+      →counter-trend CONTINUATION이 SWING 될 수 있음, winners-only+hard-lines가 bound — **materializer
+      docstring 근거 실제 불변식으로 교정 완료**, side-aware regime 게이트는 follow-up) ②target-reward
+      over-sizing(sizing은 targets[0] 보상 쓰나 실청산은 signal-driven, SCALP γ=2 조기 shed→실R<target R→
+      과대사이징 — 학습루프가 signal-exit-aware 보상으로 귀인) ③uniform runner 0.15가 full-close 페이드
+      (RF1/3/4/6)서 공정가 15% 초과 홀드(per-weapon runner override follow-up) ④B thesis_kind MOMENTUM vs
+      CONTINUATION 재검(페이퍼 데이터). ⑤MOMENTUM/MR는 절대 SWING 안 됨=의도.
+    - **S3 note:** stale "TP leg" docstring(entry/exit lane, cosmetic — 코드는 정확) follow-up.
+    - **rejected(검증 안전):** MEAN_REVERSION 거리 degenerate·short 부호·crash·TP1 double·lookahead·kill-bypass.
+  - **→ 2-lens(safety+quant) 완료·S0=0·critical S1 수정 반영.** 독립스택(grok/deep-review)은 S7 재기동 전 권고.
   --- 원 설계 노트 ---
   **18 weapon**(15 아님 — A5/A6/A/BM1~3/B/C1/C2/L1~4/RF1/3/4/6/S). 설계 = **materializer-stamp**:
   - **weapon 선언**: 각 blueprint에 `thesis_kind`(ClassVar) + `runner_fraction`(ClassVar) 추가(2줄/weapon).

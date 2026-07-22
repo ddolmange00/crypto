@@ -283,3 +283,23 @@ def test_losing_position_with_dead_signal_never_flattens() -> None:
     frame = _frame(_snapshot(exit_policy=_policy()))
     plan = _run(frame, favorable_r=-0.5, max_favorable_r=0.2, momentum_value=-0.5, structure_value=-0.5)
     assert plan.decision.situation is not Situation.SIGNAL_DECAY
+
+
+def test_signal_decay_wins_over_a_live_regime_transition_end_to_end() -> None:
+    # S6 go-live fix (quant REFUTE S1) end-to-end: a range fade whose range ends (birth RANGE ->
+    # current TREND) fires the LEVEL-triggered REGIME_TRANSITION every tick. SIGNAL_DECAY must still
+    # be elected so the signal ratchet runs (not the capped tp1_scaleout that would freeze the runner).
+    from auto_trade.observe.models import MarketRegime
+
+    frame = _frame(_snapshot(exit_policy=_policy()))
+    plan = _run(
+        frame,
+        favorable_r=0.7,
+        max_favorable_r=0.7,
+        momentum_value=0.05,
+        structure_value=0.5,
+        current_regime=MarketRegime.TREND,
+        birth_regime=MarketRegime.RANGE,  # differs -> REGIME_TRANSITION fires
+    )
+    assert plan.decision.situation is Situation.SIGNAL_DECAY
+    assert Situation.REGIME_TRANSITION in plan.decision.suppressed_situations

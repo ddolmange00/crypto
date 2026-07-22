@@ -96,9 +96,14 @@ def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
     구조확정 1). This boundary derives the remaining two fields from the birth-frame CONTEXT:
 
     * ``style`` (S5) — SWING only when a CONTINUATION thesis (trend-pullback resumption) is CONFIRMED
-      by a live TREND regime AND volatility is calm; otherwise SCALP. Regime is directionless, so a
-      naive "regime is TREND" would mislabel counter-trend reversals — gating on CONTINUATION avoids
-      that (reversal weapons are MEAN_REVERSION and never qualify).
+      by a live TREND regime AND volatility is calm; otherwise SCALP. Regime is directionless, so this
+      cannot check the trend DIRECTION vs the side — a counter-trend CONTINUATION (e.g. C1's breakdown
+      short while a stale up-trend still reads TREND) CAN be mislabeled SWING. That mislabel is BOUNDED,
+      not prevented here: style shapes ONLY the scale-out aggressiveness of a WINNING position
+      (signal_exit gates ``favorable_r > 0``, and signal_health ignores style entirely), and the hard
+      safety lines (invalidation / kill / liquidation) are style-independent — so a mislabeled SWING at
+      worst banks a winner slightly slower, never holds a loser. (A side-aware regime-direction gate is
+      the calibration follow-up — quant/safety REFUTE S2.)
     * ``structural_ceiling`` — the weapon's first structural target: the fair-value coordinate a
       MEAN_REVERSION fade rotates toward (signal_health's distance metric), inert context for the rest.
 

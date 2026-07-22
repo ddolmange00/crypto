@@ -104,15 +104,33 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
 
 
 def _expected_winner(a: Situation, b: Situation) -> Situation:
-    """The situation the lattice elects (Goal §2: priority → risk-reduction rank → value)."""
+    """The situation the lattice elects (Goal §2: priority → risk-reduction rank → signal-decay
+    precedence → value). The signal-decay tier mirrors the resolver's S6 go-live fix: SIGNAL_DECAY
+    wins any same-(priority, action) tie so a level-triggered REGIME_TRANSITION cannot starve it."""
     return min(
         (a, b),
         key=lambda s: (
             int(EXPECTED_POLICY[s][0]),
             ACTION_RISK_ORDER[EXPECTED_POLICY[s][1]],
+            0 if s is Situation.SIGNAL_DECAY else 1,
             s.value,
         ),
     )
+
+
+def test_signal_decay_wins_the_p3_partial_tiebreak_over_regime_transition() -> None:
+    """S6 go-live regression lock (quant REFUTE S1): SIGNAL_DECAY out-elects a co-firing
+    REGIME_TRANSITION (both P3/PARTIAL_EXIT) so the signal ratchet owns the exit instead of being
+    starved by the level-triggered regime fact (which would freeze the runner SL)."""
+    decision = resolve_manage_action(
+        "pos-1",
+        "frame-1",
+        3,
+        (_fact(Situation.SIGNAL_DECAY), _fact(Situation.REGIME_TRANSITION)),
+    )
+    assert decision.situation is Situation.SIGNAL_DECAY
+    assert decision.action is ManageAction.PARTIAL_EXIT
+    assert Situation.REGIME_TRANSITION in decision.suppressed_situations
 
 
 # ---------------------------------------------------------------------------
