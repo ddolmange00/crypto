@@ -101,7 +101,22 @@ ExitPolicy:
   - 14 테스트(γ 단조·SCALP>SWING·runner 도달·관용·2×2 truth table) + 전 스위트 3165 passed.
   - **검수**: S5는 검증된 S4 ratchet의 bounded 확장(γ 지수·순수 결정)이라 자체 2-lens 생략, **S6 pre-go-live
     통합 2-lens + 독립스택(grok/deep-review)에 포함**(S4 렌즈 권고 — 완성 시스템 일괄 검수). 계약 3 self-verify 완료.
-- **S6 전략별 ExitPolicy 선언**: 15 weapon 각각 thesis_kind/style-유도 선언 (TP 제거).
+- **S6 전략별 ExitPolicy 선언** 🔬 (설계 확정 2026-07-22, 구현 대기 — researcher 매핑 후):
+  **18 weapon**(15 아님 — A5/A6/A/BM1~3/B/C1/C2/L1~4/RF1/3/4/6/S). 설계 = **materializer-stamp**:
+  - **weapon 선언**: 각 blueprint에 `thesis_kind`(ClassVar) + `runner_fraction`(ClassVar) 추가(2줄/weapon).
+    thesis_kind 매핑은 researcher가 detector 의미로 판정(burst/breakout=MOMENTUM · fade/mr/reversal/magnet=
+    MEAN_REVERSION · pullback/continuation/bounce/reclaim=CONTINUATION, 이름 아닌 detector 검증).
+  - **materializer가 조립**(materialize_scenario, market_overlays stamp과 같은 `replace` 지점 line 162,
+    input_digest 후라 idempotency 불변): ExitPolicy(thesis_kind=blueprint 선언, **style=determine_exit_style(
+    htf_trend_aligned=primary_regime is TREND, volatility_shock=VOL_SHOCK in overlays)**, runner_fraction=
+    blueprint 선언, structural_ceiling=MEAN_REVERSION이면 targets[0].band). 스타일은 진입 맥락(regime)으로 결정.
+  - **⚠️ TP 제거 = 신호경로가 청산 소유 (targets는 유지)**: 실측 발견 — `entry_execution.py:755-774`가
+    체결 시 targets[0]에 **실제 TP 주문**(full-close OCO) 배치 = S4가 안 막은 가격-목표 청산. `geometry.py:15`은
+    targets[0] 무조건 검증. → **targets 드롭 안 함**(geometry·sizing·edge·structural_ceiling 소비자 보존),
+    대신 **entry_execution이 exit_policy 있으면 TP 주문 스킵**(신호경로가 청산 소유). manage TP1은 S4서 이미 억제.
+    결과: target = sizing/edge 기하(청산 트리거 아님), exit_policy = 청산 트리거(정합 분리).
+  - **검수**: go-live 슬라이스라 **통합 2-lens + 독립스택(grok/deep-review)** 필수 + S4 재확인 계약
+    (P3 tiebreak REGIME co-fire·partial_ceiling). thesis_kind 오분류 = MEAN_REVERSION 좌표 오류 → S1 위험.
 - **S7 라이브 검증**: 재기동 후 신호 청산이 실제 발화하는지 실측.
 
 각 슬라이스: 자료조사→구현→pytest→2-lens(위험 영역)→라이브. TP 제거는 리스크-감소 방향이나
