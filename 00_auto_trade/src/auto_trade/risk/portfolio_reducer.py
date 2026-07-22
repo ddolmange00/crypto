@@ -14,6 +14,7 @@ from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import OrderAction, OrderKind
 from auto_trade.infra.effect_store import current_open_protection_debt_quantity
 from auto_trade.infra.kill import (
+    _KST,  # 리스크 일 경계 SSOT (KST 00:00, 대표님 2026-07-23)
     AuthorityVersionSnapshot,
     KillFacts,
     KillPolicyTuning,
@@ -323,7 +324,10 @@ class SqlitePortfolioSnapshotStore:
             if not math.isfinite(equity) or equity <= 0:
                 raise ValueError("marked equity must be finite and positive")
 
-            utc_day = watermark.astimezone(timezone.utc).date().isoformat()
+            # 리스크 일 경계 = KST 00:00 (대표님 2026-07-23). daily_start_equity 는 KST 하루가 바뀔 때
+            # 리셋되고 daily_pnl = equity − daily_start 가 KST 일 기준이 된다. 컬럼명 utc_day 는 스키마
+            # 마이그레이션 회피 위해 유지하되 값은 이제 KST 달력일이다(kill.daily_loss 경계와 동일 SSOT).
+            utc_day = watermark.astimezone(_KST).date().isoformat()
             last_equity = account["last_equity"]
             last_reduced_at = account["last_reduced_at"]
             if (last_equity is None) != (last_reduced_at is None):

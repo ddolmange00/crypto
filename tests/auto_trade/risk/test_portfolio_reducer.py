@@ -534,14 +534,15 @@ def test_unfilled_add_facts_do_not_make_open_position_metadata_ambiguous(
     assert snapshot.positions[0].leverage == order.leverage
 
 
-def test_utc_rollover_resets_durable_daily_equity_basis(tmp_path) -> None:
+def test_kst_rollover_resets_durable_daily_equity_basis(tmp_path) -> None:
+    # 리스크 일 경계 = KST 00:00 (= 15:00 UTC). 대표님 2026-07-23. 롤오버는 KST 자정에 일어난다.
     path, _, order, _, _ = _filled_entry(tmp_path)
     marks = MutableMarkReader(order.symbol, order.reference_price)
     authority = SpyAuthorityStore(
         AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
     )
     adapter = _adapter(path, marks, authority, SpyClaimCounter(0))
-    before_midnight = datetime(2026, 7, 16, 23, 59, tzinfo=timezone.utc)
+    before_midnight = datetime(2026, 7, 16, 14, 59, tzinfo=timezone.utc)  # 23:59 KST 07-16
 
     assert adapter.current(before_midnight).daily_pnl == 0.0
     marks.price = order.reference_price * 1.01
@@ -550,7 +551,7 @@ def test_utc_rollover_resets_durable_daily_equity_basis(tmp_path) -> None:
         (marks.price - order.reference_price) * order.quantity
     )
 
-    after_midnight = datetime(2026, 7, 17, 0, 0, tzinfo=timezone.utc)
+    after_midnight = datetime(2026, 7, 16, 15, 0, tzinfo=timezone.utc)  # 00:00 KST 07-17 → 롤오버
     assert adapter.current(after_midnight).daily_pnl == 0.0
     marks.price = order.reference_price * 1.005
     next_tick = adapter.current(after_midnight + timedelta(seconds=30))

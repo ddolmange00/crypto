@@ -16,6 +16,10 @@ from auto_trade.infra.recovery import (
 from auto_trade.risk.models import RiskLimits
 
 
+# 리스크 일 경계 = KST 00:00 (대표님 2026-07-23 — 텔레그램·대시보드와 통일). 봇이 실제로 트레이딩하는
+# 시간대의 하루로 일일 손실한도(daily_loss)를 리셋한다(UTC 00:00 = KST 09:00 아님). KST 는 DST 없는
+# 고정 +9h 오프셋이므로 상수. effect_store._daily_realized_pnl(관측)·dashboard 도 이미 KST 로 통일됨.
+_KST = timezone(timedelta(hours=9))
 _SINGLETON_ID = 1
 _UNAVAILABLE_VERSION = "unavailable"
 _UNREADABLE_REASON = "authority_store_unreadable"
@@ -175,9 +179,9 @@ class KillPolicy:
         invalid_field = KillPolicy._invalid_field(facts)
         if invalid_field is not None:
             return f"authority_facts_invalid:{invalid_field}"
-        utc_day = facts.now.astimezone(timezone.utc).date().isoformat()
+        kst_day = facts.now.astimezone(_KST).date().isoformat()  # 리스크 일 경계 = KST 00:00
         if facts.daily_pnl <= -(facts.equity * limits.max_daily_loss_fraction):
-            return f"daily_loss:{utc_day}"
+            return f"daily_loss:{kst_day}"
         if facts.drawdown_fraction >= limits.max_drawdown_fraction:
             return "drawdown:limit"
         if facts.claims_in_window >= tuning.count:
@@ -192,7 +196,7 @@ class KillPolicy:
                 parsed_day = date.fromisoformat(reason_day)
             except ValueError:
                 return None
-            if parsed_day != facts.now.astimezone(timezone.utc).date():
+            if parsed_day != facts.now.astimezone(_KST).date():  # 리스크 일 경계 = KST 00:00
                 return "daily_loss:"
         if reason.startswith("entry_rate:") and facts.claims_in_window == 0:
             return "entry_rate:"
