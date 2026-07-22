@@ -649,7 +649,7 @@
           <!-- 아래 축(AI 해석·방향성·실적·소셜·뉴스)은 V2 외부 수집기(FRED/NEWS/CRYPTOPANIC/로컬 LLM)가
                2026-07-20 purge 로 삭제됨 — 생산자 없음(재구축 미정). shell·painter 만 보존(재부착용). -->
           <details class="plan-fold" open style="margin-top:12px">
-            <summary>뉴스·소셜·실적·AI 해석 (미관측 — 후속 배선 예정)</summary>
+            <summary>시장 컨텍스트 — 뉴스·AI 데스크 해석 <b>관측 중</b> · 소셜·실적 미배선</summary>
             <div class="subhead">AI 데스크 해석 <span class="hint muted" id="dbMeta"></span></div>
             <div id="dbBody"></div>
             <div class="subhead" style="margin-top:10px">오늘의 방향성 상세 <span class="hint muted" id="mbBiasMeta"></span></div>
@@ -2312,7 +2312,7 @@
             + `<span class="prov">${esc(who)}</span>`
             + `<span class="hl">${esc(s.headline || s.topic || "")}${dir}</span>`
             + `<span class="when">${s.timestamp ? fmtTs(s.timestamp) : "—"}</span></div>`;
-        }).join("") : `<div class="empty muted">최근 수집된 소셜 이벤트 없음(키 미설정 시 skip)</div>`;
+        }).join("") : `<div class="empty muted">V3 소셜 수집기 미배선 — 봇은 뉴스는 관측하나(위 '주요 뉴스') 소셜은 아직 수집하지 않습니다.</div>`;
       }
     }
     // 최근 진입 게이트 판정 — V3 binding_telemetry 직독(2026-07-21 재배선).
