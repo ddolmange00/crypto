@@ -67,6 +67,22 @@ def test_continuation_holds_full_on_a_healthy_pullback() -> None:
     assert signal_exit_fraction(0.5, 1.0, 0.2, _CFG, gamma=_CFG.scalp_gamma) is not None
 
 
+def test_mean_reversion_holds_full_until_near_the_target() -> None:
+    # 2026-07-22 라이브 실사고 근본수정 (대표님 "목적지 근처까지 홀드 후 뱅크"): MR health = remaining
+    # distance to the target. At the default 0.6 band a fade shed at only 40% travelled ("3분만에 축소",
+    # DOGEUSDT banked 85% at fav_r ~0.1). The MR band (0.25) holds FULL until ~75% travelled, then banks.
+    from auto_trade.manage.signal_exit import hold_full_health_for
+    from auto_trade.scenario.models import ThesisKind
+
+    mr_hfh = hold_full_health_for(ThesisKind.MEAN_REVERSION, _CFG)
+    assert mr_hfh < _CFG.hold_full_health  # MR band is much lower than the default
+    # health 0.4 (60% travelled to target) HOLDS full — the pre-fix 0.6 band would have shed here:
+    assert signal_exit_fraction(0.4, 1.0, 0.15, _CFG, gamma=_CFG.scalp_gamma, hold_full_health=mr_hfh) is None
+    assert signal_exit_fraction(0.4, 1.0, 0.15, _CFG, gamma=_CFG.scalp_gamma) is not None  # default band DID shed
+    # health 0.10 (near the target, ~83% travelled) DOES bank toward the runner:
+    assert signal_exit_fraction(0.10, 1.0, 0.15, _CFG, gamma=_CFG.scalp_gamma, hold_full_health=mr_hfh) is not None
+
+
 def test_healthy_signal_holds_full_no_scale_out() -> None:
     # 라이브 실사고 회귀 잠금: while the signal is healthy (health >= hold_full_health) the position
     # holds its FULL open — no shedding a strong fresh entry (the "진입 3분만에 축소" bug).

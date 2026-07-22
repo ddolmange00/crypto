@@ -1581,11 +1581,19 @@ class ManageExecutionPipeline:
         if stored is not None:
             candidate = stored.candidate
             invalidation_price = candidate.invalidation.boundary
-            scenario_expiry = candidate.expires_at
             # S2 (2026-07-22): carry the birth scenario's signal-driven exit declaration onto the
             # snapshot so the single manage path can read it (thesis_kind/style parameterization,
             # slices S3/S4). ``None`` until a weapon declares one (S6) → behaviour byte-identical.
             exit_policy = candidate.payoff.exit_policy
+            # CHURN FIX (2026-07-22 라이브 실사고): a signal-driven scenario dies by SIGNAL DECAY (the
+            # ratchet toward its runner) or a HARD line (invalidation / SL / liquidation / kill) — NOT a
+            # clock. Suppress the clock exits SCENARIO_EXPIRED (candidate.expires_at) and
+            # TIME_BUDGET_EXHAUSTED (max_holding_seconds, below) so a still-valid position is not
+            # full-exited on a timer and immediately re-entered by a fresh scenario (대표님 "글러거면 청산
+            # 왜한거임"). The design intent ("수명 없앰 — 가격 무효화로만 죽인다") reached single_leg
+            # (expires_at=None) but not the other 16 weapons; this centralizes it for every exit_policy
+            # scenario, on top of the hard lines which still bound it.
+            scenario_expiry = None if exit_policy is not None else candidate.expires_at
             # S4 (2026-07-22): a scenario that DECLARES a signal-driven exit_policy has the signal
             # path (SIGNAL_DECAY) own its partials — suppress the price-target TP1 so the two never
             # both drive one scenario (single path, "TP 의존 제거"). And S1 made ``targets`` OPTIONAL,
@@ -1603,11 +1611,12 @@ class ManageExecutionPipeline:
                 # unmodified; the frame owns the suppression).
                 if position.tp1_consumed:
                     take_profit_1 = None
-            # 42i-b time budget: the EARLIEST entry-fill instant + the scenario's
-            # max_holding_seconds. Anchored on ``first_fill_at`` (not the projection's LAST
-            # observation, which a multi-fill entry would drift later = a fail-open budget); a
-            # missing first-fill instant leaves the deadline unset (classifier abstains).
-            if position.first_fill_at is not None:
+            # 42i-b time budget: the EARLIEST entry-fill instant + the scenario's max_holding_seconds.
+            # SUPPRESSED for a signal-driven scenario (see the churn fix above) — the clock must not
+            # full-exit a still-valid position. Anchored on ``first_fill_at`` (not the projection's LAST
+            # observation, which a multi-fill entry would drift later = a fail-open budget); a missing
+            # first-fill instant leaves the deadline unset (classifier abstains).
+            if exit_policy is None and position.first_fill_at is not None:
                 time_budget_deadline = position.first_fill_at + timedelta(
                     seconds=candidate.payoff.max_holding_seconds
                 )

@@ -85,6 +85,15 @@ class SignalExitConfig:
     # scale a healthy pullback anyway — undermining 되돌림 관용 (quant+grok REFUTE). CONTINUATION gets a
     # lower band so a structure-intact mild pullback holds full. Forward-reweight prior.
     hold_full_health_continuation: float = 0.45
+    # MEAN_REVERSION hold-full band (2026-07-22 라이브 실사고 근본수정, 대표님 확정 "목적지 근처까지 홀드
+    # 후 뱅크"): a fade's health = REMAINING distance to the reversion target, so at the 0.6 default it
+    # started shedding at only 40% travelled — a close-target fade (small total distance) then banked
+    # ~85% at ~0.1R, minutes after entry ("3분만에 축소"; DOGEUSDT: 66358 shed at fav_r 0.099). A MUCH
+    # lower band holds the FULL position until price is NEAR the target (~75% travelled = health < 0.25),
+    # then banks toward the runner — classic fade behaviour (익절 at the destination), not a ratchet that
+    # bleeds the position out on the way there. If the reversion fails first, SL/invalidation exits (a
+    # tiny-edge fade banking near a ~0.1R target is then an ENTRY-quality question, not this ratchet's).
+    hold_full_health_mean_reversion: float = 0.25
     # PROOF gate: signal-exit engages only once the position has EARNED this favorable_r (an R-multiple).
     # A barely-green 3-minute-old position is not banked (라이브: "진입 3분만에 축소" 방지). Reuses the
     # lifecycle proof_r (0.5R) SSOT so "proven" means the same everywhere. Still strictly excludes
@@ -103,7 +112,11 @@ class SignalExitConfig:
                 raise ValueError(f"{name} must be a float in (0, 1)")
         if self.min_exit_fraction > self.partial_ceiling:
             raise ValueError("min_exit_fraction must not exceed partial_ceiling")
-        for name in ("hold_full_health", "hold_full_health_continuation"):
+        for name in (
+            "hold_full_health",
+            "hold_full_health_continuation",
+            "hold_full_health_mean_reversion",
+        ):
             value = getattr(self, name)
             if (
                 isinstance(value, bool)
@@ -151,10 +164,15 @@ def style_gamma(style: ExitStyle, config: SignalExitConfig) -> float:
 
 def hold_full_health_for(thesis_kind: ThesisKind, config: SignalExitConfig) -> float:
     """The hold-full band for a ThesisKind. CONTINUATION uses a lower band because its health scale
-    tops out ~0.5 for a healthy pullback; MOMENTUM/MEAN_REVERSION use the default (their healthy
-    signal reads near 1.0). Keeps the "hold full while healthy" promise commensurate per thesis."""
+    tops out ~0.5 for a healthy pullback. MEAN_REVERSION uses a MUCH lower band (2026-07-22 대표님
+    "목적지 근처까지 홀드 후 뱅크") because its health = remaining distance to the target: the default
+    would bleed the fade out at 40% travelled, so it holds full until price is near the target (~75%)
+    then banks. MOMENTUM uses the default (its healthy signal reads near 1.0). Keeps the "hold full
+    while healthy" promise commensurate per thesis."""
     if thesis_kind is ThesisKind.CONTINUATION:
         return config.hold_full_health_continuation
+    if thesis_kind is ThesisKind.MEAN_REVERSION:
+        return config.hold_full_health_mean_reversion
     return config.hold_full_health
 
 

@@ -266,3 +266,20 @@ ExitPolicy:
 3. 신호 약화(momentum 하락)가 라이브에서 PARTIAL_EXIT 을 발화(TP 도달 아님).
 4. SCALP 과 SWING 이 같은 신호 하락에 다른 익절폭을 냄(실측 대조).
 5. 하드 안전선(무효화·kill·청산버퍼)이 신호 청산보다 항상 우선(테스트 잠금).
+
+---
+
+## 7. 라이브 실사고 진단 정정 (2026-07-22 저녁 — 실 저널 데이터 대조)
+
+> **⚠️ 밴드에이드 회피 사고 기록.** "봇 재가동 후 divergence 홍수 + 3분만에 축소" 실사고를 처음에 **signal_decay 문제로 오진**하고 per-bar 게이트를 만들었으나, **실 저널(learning.sqlite3) 5362 결정 대조로 오진 확정 → 게이트 revert.** 3채널 검수(grok+safety-auditor+quant-reviewer) 전부 "게이트 안전(S0/S1 없음)"이라 했으나, quant-reviewer가 독립적으로 `frame_id`가 닫힌봉 해시가 아니라 **30s scan-capture 해시(live mark 포함)** 임을 밝혀 게이트의 "closed-bar" 근거가 거짓임을 확인(내 실측과 일치).
+
+**실 저널 3대 사실 (실측):**
+1. **signal_decay 정상.** 6 발화 전부 capture(30s)당 1회, open_quantity 단조 감소로 latch. **signal_decay divergence = 0건.** → per-bar 게이트는 no-op. **Revert.**
+2. **divergence 54건 전부 `tighten_stop`** (trend_alive 21·scenario_expired 18·time_budget 8·healthy_pullback 7). 트레일의 crash-replay 재드라이브 아티팩트(fail-soft — 더 보호적인 스톱 항상 보존). 07-21 49건·07-22 5건 = 산발(홍수 아님), **내 반복 재시작이 증폭.** signal-exit과 무관·매매안전 무관.
+3. **over-scaling "3분만에 축소" = MEAN_REVERSION fade.** DOGEUSDT short가 fav_r 0.099/0.111/0.117/0.282(전부 <0.5R proof floor)에서 90초에 85% 뱅크(runner 15%까지). MR이 proof gate **면제**(내 이전 수정 — close-target fade의 max R가 작음)라, 목적지가 ~0.14R로 가까운 fade가 70% 이동 시점에 대부분 뱅크. **진짜 over-scaling 뿌리.**
+
+**확정 조치:**
+- ✅ per-bar signal_decay 게이트 revert (no-op·거짓 근거).
+- ✅ **churn 수정 유지·검증됨** — 시계 청산(scenario_expired 7 + time_budget 12 = 19 full_exit)이 "청산하고 다시 매수" 뿌리. exit_policy 시나리오는 시계 억제(하드선은 유지). 3채널 S0/S1=0.
+- 🔲 **MR over-scaling** — proof gate 전면 면제 → 부분 floor로 완화 결정 대기(대표님 판정).
+- 🔲 divergence(tighten_stop) — 별도 scoped 조사(benign·선순위 아님).
