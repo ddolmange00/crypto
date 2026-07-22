@@ -160,9 +160,12 @@ def determine_exit_style(*, htf_trend_aligned: bool, volatility_shock: bool) -> 
     * ``SCALP`` — anything else (a burst without trend backing, chop, or a volatility shock): take it
       fast, bank on the first weakening (the aggressive ``scalp_gamma`` ratchet).
 
-    Inputs are booleans the scenario materializer (S6) derives from the birth frame — ``htf_trend_aligned``
-    from the primary regime (TREND) agreeing with the opinion side, ``volatility_shock`` from the
-    VOL_SHOCK overlay. Keeping them booleans keeps this decision pure and observe-independent.
+    Inputs are booleans the scenario materializer (S6) derives — ``htf_trend_aligned`` from the weapon's
+    manifest style (a swing/day weapon fires only when a higher-TF trend backs its entry, so it IS
+    HTF-aligned; a scalp weapon rides a burst/fade), ``volatility_shock`` from the VOL_SHOCK overlay.
+    (The earlier regime-based derivation over-scaled patient swings — the directionless regime read
+    "transition" most of the time and mislabeled every swing SCALP, 2026-07-22 라이브.) Keeping them
+    booleans keeps this decision pure and observe-independent.
     """
     if htf_trend_aligned and not volatility_shock:
         return ExitStyle.SWING

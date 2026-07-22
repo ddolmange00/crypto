@@ -45,7 +45,7 @@ from typing import List, Optional, Tuple
 from auto_trade.manage.lifecycle import _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
-from auto_trade.scenario.models import ExitStyle
+from auto_trade.scenario.models import ExitStyle, ThesisKind
 
 # Floating-point slack for the "position has an ADD" test (open > initial). A genuine ADD lifts
 # open_quantity by a whole leg allocation, far above this; the epsilon only absorbs rounding.
@@ -102,9 +102,12 @@ class SignalExitConfig:
             isinstance(self.hold_full_health, bool)
             or not isinstance(self.hold_full_health, (int, float))
             or not math.isfinite(self.hold_full_health)
-            or not 0 < self.hold_full_health <= 1
+            or not 0 < self.hold_full_health < 1
         ):
-            raise ValueError("hold_full_health must be a float in (0, 1]")
+            # STRICTLY < 1: at exactly 1.0 the normalization is a no-op and the pre-fix over-scaling
+            # returns (health<1 -> desired<1 -> sheds a strong fresh entry). Excluded so the fix can't
+            # be silently reverted by config (quant REFUTE S3).
+            raise ValueError("hold_full_health must be a float in (0, 1)")
         if (
             isinstance(self.min_scale_favorable_r, bool)
             or not isinstance(self.min_scale_favorable_r, (int, float))
@@ -216,10 +219,19 @@ def classify_signal_exit(
     fav = favorable_r
     if fav is None or isinstance(fav, bool) or not isinstance(fav, (int, float)):
         return ()
-    if not math.isfinite(fav) or fav < config.min_scale_favorable_r:
-        # PROVEN winners only: never bank a losing/breakeven (fav<=0) NOR an unproven fresh position
-        # (fav below the proof floor). A barely-green 3-minute-old position must earn
-        # min_scale_favorable_r before the signal ratchet engages (2026-07-22 라이브: "진입 3분만에 축소").
+    if not math.isfinite(fav) or fav <= 0:
+        return ()  # never bank a losing/breakeven position
+    # PROOF gate for MOMENTUM/CONTINUATION: a barely-green 3-minute-old position must earn
+    # min_scale_favorable_r before the ratchet engages (2026-07-22 라이브: "진입 3분만에 축소" — a
+    # momentum dip on a fresh unproven position). MEAN_REVERSION is EXEMPT: a fade banks AS it travels
+    # toward its destination, and its hold_full_health distance band already gates that (health<0.6 ==
+    # 40%+ traveled). A close-target fade's max R can be < min_scale_favorable_r, so an absolute floor
+    # would DISABLE its whole edge — bank-nothing-at-the-mean instead of the intended bank (quant REFUTE
+    # S1). The band + winners-only is its proof.
+    if (
+        position.exit_policy.thesis_kind is not ThesisKind.MEAN_REVERSION
+        and fav < config.min_scale_favorable_r
+    ):
         return ()
     if position.has_filled_add:
         return ()  # an ADD has filled -> ratchet would shed the ADD leg; defer to trail/hard lines

@@ -161,10 +161,23 @@ def test_classify_is_proven_winners_only(favorable_r) -> None:
 
 
 def test_classify_fires_once_proven() -> None:
-    # at/above the proof floor with a decayed signal it DOES fire.
+    # at/above the proof floor with a decayed signal it DOES fire (MOMENTUM default).
     frame = _frame(_snapshot(exit_policy=_policy()))
     facts = classify_signal_exit(frame, health=0.1, favorable_r=0.6, config=_CFG)
     assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
+
+
+def test_mean_reversion_is_exempt_from_the_proof_gate() -> None:
+    # quant REFUTE S1: a close-target MR fade whose max R < 0.5R must STILL bank at its destination —
+    # MEAN_REVERSION is exempt from min_scale_favorable_r (its hold-full distance band is the proof).
+    mr = _frame(_snapshot(exit_policy=_policy(ThesisKind.MEAN_REVERSION)))
+    facts = classify_signal_exit(mr, health=0.0, favorable_r=0.2, config=_CFG)  # sub-0.5R winner
+    assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
+    # a CONTINUATION at the same sub-0.5R does NOT fire (proof gate still applies to non-MR):
+    cont = _frame(_snapshot(exit_policy=_policy(ThesisKind.CONTINUATION)))
+    assert classify_signal_exit(cont, health=0.0, favorable_r=0.2, config=_CFG) == ()
+    # a LOSING mean-reversion still never banks:
+    assert classify_signal_exit(mr, health=0.0, favorable_r=-0.1, config=_CFG) == ()
 
 
 def test_classify_abstains_without_initial_quantity() -> None:
