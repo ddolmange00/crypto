@@ -138,13 +138,25 @@ def signal_health(
 
     if kind is ThesisKind.MEAN_REVERSION:
         # 공정가까지 남은 거리 (가까울수록 낮음). Fair value = the declared structural ceiling.
-        distance = _reversion_distance_health(
-            policy.structural_ceiling, mark_price, entry_price, side
-        )
-        if distance is not None:
-            return distance
-        # No usable fair-value coordinate → momentum-reversal proxy: reversion momentum still in our
-        # favor = signal alive, momentum flipped = dead. Abstains if momentum is also missing.
+        ceiling = policy.structural_ceiling
+        if ceiling is not None:
+            # A DECLARED fair-value coordinate is the primary driver. If the mark/entry needed to
+            # measure distance to it is corrupt (non-finite), ABSTAIN — never fall through to the
+            # momentum proxy, which would fabricate an "alive" health and spike the S4 decay series
+            # (결측 = 발화 없음, the same discipline momentum/structure already get above). F1 fix:
+            # mark/entry get the same _finite gate the group evidence does.
+            mark = _finite(mark_price)
+            entry = _finite(entry_price)
+            if mark is None or entry is None:
+                return None
+            distance = _reversion_distance_health(ceiling, mark, entry, side)
+            if distance is not None:
+                return distance
+            # ceiling present but on the WRONG side of entry (span<=0, malformed target): fall through
+            # to the momentum proxy below (a genuine no-usable-coordinate case).
+        # No fair-value coordinate declared (or a malformed wrong-side one) → momentum-reversal proxy:
+        # reversion momentum still in our favor = signal alive, momentum flipped = dead. Abstains if
+        # momentum is also missing.
         if momentum is None:
             return None
         return _positive_unit(momentum)

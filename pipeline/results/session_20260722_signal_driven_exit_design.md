@@ -92,7 +92,20 @@ ExitPolicy:
 **S3 signal_health 2-lens REFUTE:**
 - **safety-auditor (완료 2026-07-22):** S0 잔존=0. 모듈 자체 clean — 순수·결측 abstain(0.0 조작 아님)·
   방향 정확·하드라인 불가촉. div0/PriceBand 기형/bool 입력 전부 guard 확인. → S3 계산기 그대로 유지.
-- **quant-reviewer:** 진행 중(단조·부호·경계 재계산).
+- **quant-reviewer (완료 2026-07-22):** S0 잔존=0. 단조·SHORT 부호·div0·NaN·underwater clamp·경계
+  전부 REJECT(정확). **F1 accepted 1건 → S3에서 즉시 수정 완료:** MEAN_REVERSION이 momentum/structure는
+  `_finite`로 검증하나 mark/entry는 raw로 통과 → 손상된(non-finite) mark가 proxy로 fall-through해
+  "alive" health(1.0 스파이크) 조작(= S4 decay 계열에 스퓨리어스 스케일아웃 주입, 유일 비단조 균열).
+  고침 = 선언된 ceiling이 있으면 mark/entry도 `_finite` 게이트, 손상 시 abstain(proxy는 진짜 무-좌표만).
+  테스트 3+1건 추가. **F3(fail-closed 안전, note) → 닫힌-enum 커버리지 테스트 추가**(미래 4번째 kind가
+  None 반환 시 스위트 실패). → S3 계산기 검수 통과.
+
+**추가 S4 계약 (quant forward findings):**
+5. **F2 — resolver 우선순위:** MOMENTUM health(정체 시 0)이 soft_facts TREND_ALIVE(momentum≥0=hold)와
+   같은 tick에 상충. S4 resolver는 MOMENTUM-kind 포지션에서 signal_health를 TREND_ALIVE보다 우선시키거나
+   soft_facts를 thesis_kind로 게이트해야 함(정체 돌파가 "hold"와 "scale out" 동시 지시되는 것 방지).
+6. **MEAN_REVERSION 상관 주의:** S4 `health-drop × profit`에서 MR은 health-decay와 profit이 둘 다
+   distance-to-fair를 추적 → 상관(공정가 근처서 banking 가속). 의도된 feature일 개연 크나 S4 캘리브레이션서 인지.
 
 **S4/S5 배선이 반드시 강제할 계약 (safety 렌즈 forward findings — 테스트로 잠근다):**
 1. **S4 PARTIAL_EXIT 은 `favorable_r > 0` 게이트 필수** (A+ 기준 5 "승자만 스케일아웃"). signal_health 는

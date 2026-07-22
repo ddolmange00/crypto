@@ -196,6 +196,55 @@ def test_mean_reversion_abstains_without_ceiling_or_momentum() -> None:
     )
 
 
+@pytest.mark.parametrize("mark, entry", [(float("nan"), 100.0), (100.0, float("inf")), (float("inf"), float("nan"))])
+def test_mean_reversion_with_declared_ceiling_abstains_on_corrupt_mark(mark, entry) -> None:
+    # F1 (quant REFUTE): with a DECLARED, well-formed ceiling, a corrupt mark/entry must ABSTAIN
+    # (None) — NOT fall through to the momentum proxy and fabricate an "alive" health (which would
+    # spike the S4 decay series into a spurious scale-out). momentum is finite here to prove the
+    # abstain wins over the proxy.
+    assert (
+        signal_health(
+            _policy(ThesisKind.MEAN_REVERSION, ceiling=_LONG_CEILING),
+            momentum_value=1.0,
+            structure_value=None,
+            mark_price=mark,
+            entry_price=entry,
+            side=Side.LONG,
+        )
+        is None
+    )
+
+
+def test_mean_reversion_without_ceiling_ignores_corrupt_mark_via_proxy() -> None:
+    # Complement to F1: when NO ceiling is declared the mark is irrelevant (proxy path), so a corrupt
+    # mark does not abstain — momentum still drives. The abstain is scoped to a DECLARED coordinate.
+    assert signal_health(
+        _policy(ThesisKind.MEAN_REVERSION, ceiling=None),
+        momentum_value=0.5,
+        structure_value=None,
+        mark_price=float("nan"),
+        entry_price=float("nan"),
+        side=Side.LONG,
+    ) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("kind", list(ThesisKind))
+def test_every_thesis_kind_yields_a_health_with_valid_drivers(kind) -> None:
+    # F3 (quant REFUTE): a fail-closed unrecognized kind returns None (silent no-exit). This locks
+    # that EVERY kind currently in the enum produces a health when its drivers are valid — a future
+    # 4th kind added without wiring signal_health would fail this test instead of silently no-exiting.
+    health = signal_health(
+        _policy(kind, ceiling=_LONG_CEILING),
+        momentum_value=0.8,
+        structure_value=0.8,
+        mark_price=104.0,  # finite, inside the entry→ceiling span for the MR distance path
+        entry_price=100.0,
+        side=Side.LONG,
+    )
+    assert health is not None
+    assert 0.0 <= health <= 1.0
+
+
 # ------------------------------------------------------------- invariants ----
 
 
