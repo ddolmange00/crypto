@@ -82,13 +82,26 @@ def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
         _emit(Situation.KILL_EXIT_REQUIRED, frame_ref, "kill:exit_required")
 
     invalidation = position.invalidation_price
-    if invalidation is not None and _breached_downside(mark, invalidation, side):
-        _emit(
-            Situation.STRUCTURAL_INVALIDATION,
-            frame_ref,
-            f"mark:{mark}",
-            f"invalidation:{invalidation}",
+    if invalidation is not None:
+        # premature-stop 근본수정 (2026-07-23, 실측: intra-bar wick가 무효화선 스치고 봉은 위로 마감→회복
+        # 하는데도 −0.445R 손절당한 케이스 4건, 각 +0.63R 회복). 무효화 이탈은 무효화 TF의 마지막 닫힌봉
+        # 종가로 확인한다(frame 조립에서 계산). closed_confirmed=True(확정 이탈→청산)/False(봉 안쪽 마감=
+        # wick 회복→청산 안 함)/None(닫힌봉 미가용 → mark 폴백, fail-safe·기존 거동). resting SL·
+        # LIQUIDATION_IMMINENT(P0)는 여전히 intra-bar mark 로 발화 = wick 동안의 하드 백스톱(무보호 아님).
+        confirmed = position.invalidation_closed_confirmed
+        breached = (
+            confirmed
+            if confirmed is not None
+            else _breached_downside(mark, invalidation, side)
         )
+        if breached:
+            _emit(
+                Situation.STRUCTURAL_INVALIDATION,
+                frame_ref,
+                f"mark:{mark}",
+                f"invalidation:{invalidation}",
+                f"closed_confirmed:{confirmed}",
+            )
 
     open_quantity = position.open_quantity
     protected = frame.protected_quantity

@@ -74,6 +74,12 @@ class PositionSnapshot:
     liquidation_guard_price: Optional[float] = None
     take_profit_1: Optional[float] = None
     invalidation_price: Optional[float] = None
+    # STRUCTURAL_INVALIDATION 닫힌봉 확인 (2026-07-23 premature-stop 근본수정, 실측: false-break wick 에
+    # −0.445R 손절 후 +0.63R 회복 4건). 무효화선 관통을 intra-bar mark(wick)가 아니라 무효화 TF의 마지막
+    # 닫힌봉 종가로 확인한다: True=닫힌봉이 경계를 넘음(확정 이탈→청산), False=봉이 경계 안쪽으로 마감
+    # (wick 회복→청산 안 함, 이게 수정의 핵심), None=닫힌봉 미가용 → classifier 가 mark 로 폴백(기존 거동,
+    # fail-safe). LIQUIDATION_IMMINENT(P0)·resting SL 은 intra-bar mark 유지 = wick 동안 안전 백스톱.
+    invalidation_closed_confirmed: Optional[bool] = None
     # The quantity the position opened with. When ``open_quantity`` exceeds it a 2nd entry (ADD) has
     # filled, which the stop lane must know: the position's R/MFE anchor stays pinned to the ORIGINAL
     # entry order (effect_store: "the R/MFE anchor"), so leg 1's high-water mark would otherwise

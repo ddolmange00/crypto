@@ -101,6 +101,7 @@ from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
+from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
 from auto_trade.entry.lifecycle import (
     EntryEvent,
     EntryEventType,
@@ -1591,12 +1592,26 @@ class ManageExecutionPipeline:
         current_stop = self._stop_price(position)
         guard = self._liquidation_guard(position, side, now)
         invalidation_price = take_profit_1 = scenario_expiry = None
+        invalidation_closed_confirmed: Optional[bool] = None
         time_budget_deadline = None
         exit_policy = None
         stored = scenarios.get(position.scenario_id)
         if stored is not None:
             candidate = stored.candidate
             invalidation_price = candidate.invalidation.boundary
+            # premature-stop 근본수정 (2026-07-23): 무효화 이탈을 intra-bar mark(wick)가 아니라 무효화
+            # TF의 마지막 닫힌봉 종가로 확인한다. 엔트리와 동일한 closed_boundary evaluator 재사용(일관성).
+            # 닫힌봉/TF 미가용(ValueError) → None → classifier 가 mark 로 폴백(기존 거동, fail-safe).
+            leg = next(
+                (lg for lg in candidate.legs if lg.leg_id == position.leg_id), None
+            )
+            if leg is not None:
+                try:
+                    invalidation_closed_confirmed = closed_boundary_invalidation_evaluator(
+                        candidate, leg, snapshot
+                    )
+                except ValueError:
+                    invalidation_closed_confirmed = None
             # S2 (2026-07-22): carry the birth scenario's signal-driven exit declaration onto the
             # snapshot so the single manage path can read it (thesis_kind/style parameterization,
             # slices S3/S4). ``None`` until a weapon declares one (S6) → behaviour byte-identical.
@@ -1662,6 +1677,7 @@ class ManageExecutionPipeline:
             liquidation_guard_price=guard,
             take_profit_1=take_profit_1,
             invalidation_price=invalidation_price,
+            invalidation_closed_confirmed=invalidation_closed_confirmed,
             initial_quantity=position.initial_quantity,
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,

@@ -161,6 +161,29 @@ def test_structural_invalidation_is_side_symmetric(side, mark, boundary, should_
     assert fired is should_fire
 
 
+def test_structural_invalidation_uses_closed_bar_confirmation_over_wick():
+    # premature-stop 근본수정 (2026-07-23): intra-bar mark 가 무효화선을 관통(wick)해도, 무효화 TF 닫힌봉이
+    # 경계 안쪽으로 마감(closed_confirmed=False)했으면 청산 안 함(wick 회복 케이스). 확정(True)이면 청산.
+    # None(닫힌봉 미가용)이면 mark 폴백(fail-safe).
+    LONG, boundary = Side.LONG, 95.0
+
+    # (1) mark 가 wick 로 경계 관통(94 < 95)했지만 봉은 위로 마감 → closed_confirmed=False → 청산 안 함
+    pos_wick = _position(side=LONG, invalidation_price=boundary, invalidation_closed_confirmed=False)
+    assert Situation.STRUCTURAL_INVALIDATION not in _situations(
+        _frame(mark_price=94.0, position=pos_wick)
+    )
+    # (2) 닫힌봉이 경계를 넘어 마감 → closed_confirmed=True → mark 가 위여도 청산(확정 이탈)
+    pos_confirmed = _position(side=LONG, invalidation_price=boundary, invalidation_closed_confirmed=True)
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=96.0, position=pos_confirmed)
+    )
+    # (3) 닫힌봉 미가용(None) → mark 폴백: 관통하면 청산(기존 거동)
+    pos_fallback = _position(side=LONG, invalidation_price=boundary, invalidation_closed_confirmed=None)
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=94.0, position=pos_fallback)
+    )
+
+
 @pytest.mark.parametrize(
     ("side", "mark", "tp1", "should_fire"),
     (
