@@ -70,8 +70,10 @@ ExitPolicy:
 
 - **S1 스키마**: `PayoffPlan.targets` 선택적 허용 + `ExitPolicy` dataclass 신설(scenario/models).
   검증: 기존 시나리오 전부 통과, TP-less 시나리오 생성 가능. 거동 불변(소비자 미배선).
-- **S2 관리 전달**: 프레임 빌드가 candidate.ExitPolicy 를 읽어 manage frame 에 실음.
-  검증: 프레임에 정책 도착, 미소비면 거동 불변.
+- **S2 관리 전달** ✅ (2026-07-22): `_assemble_frame` 가 `candidate.payoff.exit_policy` 를 읽어
+  `PositionSnapshot.exit_policy` 로 실음(원-시나리오 기하 옆, 매 tick 1회 읽기). 미선언=None →
+  거동 byte-identical. 검증: 신규 delivery 테스트(`test_frame_carries_scenario_exit_policy`) +
+  전 스위트 3004 passed. 소비는 S3/S4.
 - **S3 신호 건강도**: `thesis_kind` 별 signal_health 계산기(pure) + 2-lens 검수.
 - **S4 신호 청산 배선**: signal_health 하락 → PARTIAL_EXIT (단일 경로). TP1_REACHED 의존 제거.
 - **S5 스타일 캘리브레이션**: SCALP/SWING 민감도. style 을 진입 맥락으로 결정.

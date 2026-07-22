@@ -1562,11 +1562,16 @@ class ManageExecutionPipeline:
         guard = self._liquidation_guard(position, side, now)
         invalidation_price = take_profit_1 = scenario_expiry = None
         time_budget_deadline = None
+        exit_policy = None
         stored = scenarios.get(position.scenario_id)
         if stored is not None:
             candidate = stored.candidate
             invalidation_price = candidate.invalidation.boundary
             scenario_expiry = candidate.expires_at
+            # S2 (2026-07-22): carry the birth scenario's signal-driven exit declaration onto the
+            # snapshot so the single manage path can read it (thesis_kind/style parameterization,
+            # slices S3/S4). ``None`` until a weapon declares one (S6) → behaviour byte-identical.
+            exit_policy = candidate.payoff.exit_policy
             # F5: a target on the wrong side of entry (a corrupt/mismatched scenario) would raise
             # in PositionSnapshot and crash-skip the whole position every tick. Abstain instead —
             # TP1 is a soft profit fact whose absence is safe.
@@ -1605,6 +1610,7 @@ class ManageExecutionPipeline:
             initial_quantity=position.initial_quantity,
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,
+            exit_policy=exit_policy,
         )
         # #7 / Slice-9: reuse the pre-gate SINGLE read when the caller supplied it (no dual read);
         # otherwise derive BOTH the exit flag AND its manual origin here for the reduce/protect-only

@@ -909,6 +909,53 @@ def test_wrong_side_take_profit_abstains_instead_of_crash_skipping(tmp_path, mon
     assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
 
 
+def test_frame_carries_scenario_exit_policy(tmp_path, monkeypatch) -> None:
+    # S2 (2026-07-22): the assembled manage frame must carry the birth scenario's ExitPolicy onto the
+    # snapshot so the single manage path can read it (thesis_kind/style parameterization for the
+    # signal-exit slices S3/S4). Delivery only — unconsumed here, so behaviour is unchanged; this
+    # locks the wiring. When the scenario declares NO policy the snapshot field stays None.
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    stored = assembled.scenario_store.active_scenarios(BASE)[0]
+
+    # Default fixture scenario declares no exit policy -> field is None (byte-identical delivery).
+    assert stored.candidate.payoff.exit_policy is None
+
+    policy = ExitPolicy(
+        thesis_kind=ThesisKind.MOMENTUM, style=ExitStyle.SCALP, runner_fraction=0.3
+    )
+    seeded = replace(
+        stored,
+        candidate=replace(
+            stored.candidate,
+            payoff=replace(stored.candidate.payoff, exit_policy=policy),
+        ),
+    )
+    pipeline = _manage_pipeline(assembled)
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids=None: (seeded,),
+    )
+
+    captured: list[ManageFrame] = []
+    original = pipeline._assemble_frame
+
+    def _spy(*args, **kwargs):
+        frame = original(*args, **kwargs)
+        captured.append(frame)
+        return frame
+
+    monkeypatch.setattr(pipeline, "_assemble_frame", _spy)
+
+    pipeline.run_once(_WATERMARK)
+
+    assert captured, "the manage tick assembled a frame for the open position"
+    assert captured[0].position.exit_policy == policy
+
+
 # ============================ 42i-a/b R/MFE wiring ============================
 
 

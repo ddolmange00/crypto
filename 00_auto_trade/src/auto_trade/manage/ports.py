@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
+from auto_trade.scenario.models import ExitPolicy
 from auto_trade.strategy.models import Side
 
 
@@ -52,6 +53,13 @@ class PositionSnapshot:
     ``invalidation_price``, ``scenario_expiry``, ``time_budget_deadline``) is left ``None``
     when the upstream input is unavailable; the classifier then abstains on the dependent
     situation (conservative — a missing boundary never fabricates a hard exit).
+
+    ``exit_policy`` is the birth scenario's signal-driven exit declaration
+    (``candidate.payoff.exit_policy``), carried alongside the other original-scenario geometry so
+    the single manage path can parameterize its scale-out by ``thesis_kind``/``style`` rather than a
+    fixed TP price (대표님 2026-07-22). ``None`` = the scenario declared no signal-exit policy (the
+    case for every scenario until the weapons declare one), so the signal-exit lane abstains and
+    behaviour is byte-identical to the pre-S2 contract.
     """
 
     position_id: str
@@ -74,6 +82,7 @@ class PositionSnapshot:
     initial_quantity: Optional[float] = None
     scenario_expiry: Optional[datetime] = None
     time_budget_deadline: Optional[datetime] = None
+    exit_policy: Optional[ExitPolicy] = None
 
     def __post_init__(self) -> None:
         position_id = self.position_id.strip()
@@ -120,6 +129,8 @@ class PositionSnapshot:
             value = getattr(self, name)
             if value is not None:
                 _require_aware(value, name)
+        if self.exit_policy is not None and not isinstance(self.exit_policy, ExitPolicy):
+            raise ValueError("exit_policy must be an ExitPolicy or None")
         object.__setattr__(self, "position_id", position_id)
         object.__setattr__(self, "scenario_id", scenario_id)
         object.__setattr__(self, "leg_id", leg_id)
