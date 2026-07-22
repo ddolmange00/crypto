@@ -34,6 +34,7 @@ def _isolate_v3_env(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "_iso_macro.sqlite3"))
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "_iso_ollama.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(tmp_path / "_iso_shadow.sqlite3"))
 
 
 def _valid_state() -> dict:
@@ -165,6 +166,63 @@ def test_ollama_reviews_reach_both_consumers(tmp_path, monkeypatch):
         one = next(x for x in rv["reviews"] if x["symbol"] == "SOLUSDT")
         assert one["direction"] == "SHORT" and one["pnl"] == -0.95
         assert one["review"]["lesson"] == "역추세 진입 약함"
+
+
+def _make_shadow_store(path: Path, rows: list[tuple]) -> None:
+    """rows = (decision_id, symbol, side, situation, bot_action, llm_action, confidence,
+    agrees, clamp_source, rationale)."""
+    con = sqlite3.connect(str(path))
+    con.execute(
+        "CREATE TABLE manage_shadow (decision_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT, "
+        "side TEXT, engine TEXT, regime TEXT, situation TEXT, bot_action TEXT, llm_action TEXT, "
+        "confidence REAL, agrees INTEGER, clamp_source TEXT, favorable_r REAL, rationale TEXT, "
+        "model TEXT, observed_at TEXT, reviewed_at TEXT)"
+    )
+    for i, (did, sym, side, sit, ba, la, conf, agr, clamp, note) in enumerate(rows):
+        con.execute(
+            "INSERT INTO manage_shadow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (did, f"pos:{sym}:{side}", sym, side, "A5", "trend", sit, ba, la, conf, agr, clamp,
+             0.4, note, "qwen2.5:14b", None, f"2026-07-23T0{i}:00:00+00:00"),
+        )
+    con.commit()
+    con.close()
+
+
+def test_manage_shadow_reaches_both_consumers(tmp_path, monkeypatch):
+    """SSOT 계약: ai(관리 섀도우) 는 state().analysis(자연 갱신) 와 analysis() 둘 다 실려야 한다
+    — reviews 와 동형의 소비자-이원화 방지. renderAi shape(total/by_action/dry_run/success/
+    fallback/by_tier/recent) 정합도 검증."""
+    store = tmp_path / "ollama_manage_shadow.sqlite3"
+    _make_shadow_store(store, [
+        # decision, symbol, side, situation, bot_action, llm_action, confidence, agrees, clamp, note
+        ("d1", "BTCUSDT", "long", "trend_alive", "hold", "hold", 0.8, 1, "LLM_CLAMPED", "추세 홀드"),
+        ("d2", "SOLUSDT", "short", "signal_decay", "partial_exit", "full_exit", 0.6, 0,
+         "LLM_CLAMPED", "신호 죽어 전량 청산"),
+        ("d3", "DOGEUSDT", "short", "no_material_change", "hold", "add_partial", 0.5, 0,
+         "DETERMINISTIC_FALLBACK", "불타기 제안"),  # 위험 완화 → clamp 차단
+    ])
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(store))
+    reader = CryptoReader(tmp_path / "nope.json")
+
+    for label, ai in (("analysis()", reader.analysis()["ai"]),
+                      ("state().analysis", reader.state()["analysis"]["ai"])):
+        assert ai["total"] == 3, f"{label} total wrong"
+        assert ai["dry_run"] == {"true": 3, "false": 0}, f"{label} 섀도우는 전부 관측"
+        assert ai["success"]["true"] == 1, f"{label} 봇동의 1건"
+        assert ai["fallback"]["true"] == 1, f"{label} clamp 차단 1건"
+        # by_action: 3개 서로 다른 액션 → 각 count=1
+        acts = {a["action"]: a for a in ai["by_action"]}
+        assert acts["add_partial"]["fallback_rate"] == 100.0, f"{label} add_partial 전부 차단"
+        assert acts["hold"]["success_rate"] == 100.0, f"{label} hold 봇동의"
+        # recent: 최신순, 봇 액션이 reason 에 인용, 섀도우 dry_run
+        assert ai["recent"][0]["dry_run"] is True
+        assert "봇:" in ai["recent"][0]["reason"]
+
+
+def test_manage_shadow_offline_empty_when_missing(tmp_path):
+    """store 부재 → 빈 shape(total=0 → 패널 '로그 없음'), 절대 raise 안 함."""
+    ai = CryptoReader(tmp_path / "nope.json").analysis()["ai"]
+    assert ai["total"] == 0 and ai["by_action"] == [] and ai["recent"] == []
 
 
 # ─── app (needs fastapi; skips cleanly if the dep is not yet installed) ──────

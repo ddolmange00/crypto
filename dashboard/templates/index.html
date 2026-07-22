@@ -906,7 +906,7 @@
           <span class="muted">Gate 차단 · AI Native 액션 · Shadow 성과 · 백테스트 큐 · 정책 후보를 분리해서 봅니다.</span></div>
       </section>
       <section><h2>① Gate Blocking — 진입 차단 현황</h2><div class="body"><div id="cdGates"></div></div></section>
-      <section><h2>② AI Native Actions — 포지션 관리 액션</h2><div class="body"><div id="cdAi"></div></div></section>
+      <section><h2>② AI Native Actions — 포지션 관리 섀도우 논평</h2><div class="body"><div id="cdAi"></div></div></section>
       <section><h2>③ Shadow Block Performance — 차단 신호 사후 성과</h2><div class="body"><div id="cdShadow"></div></div></section>
       <section>
         <h2>④ Backtest Queue · ⑤ Policy Lab</h2>
@@ -3443,39 +3443,44 @@
     function renderAi(d) {
       d = d || {};
       const actions = d.by_action || [], recent = d.recent || [], total = Number(d.total || 0);
-      if (!total) { $("cdAi").innerHTML = '<div class="empty">AI Native 액션 로그 없음</div>'; return; }
-      const real = Number(d.dry_run?.["false"] || 0), dry = Number(d.dry_run?.["true"] || 0);
+      if (!total) { $("cdAi").innerHTML = '<div class="empty">AI Native 섀도우 논평 없음 (Ollama 관측 대기)</div>'; return; }
+      const dry = Number(d.dry_run?.["true"] || 0);
       const succ = Number(d.success?.["true"] || 0), fb = Number(d.fallback?.["true"] || 0);
-      const actColor = (a) => ["FULL_EXIT","PARTIAL_EXIT","DOWNGRADE"].includes(a) ? "var(--red)"
-        : ["TIGHTEN_SL","TRAIL","EXTEND"].includes(a) ? "var(--amber)"
-        : ["ADD_PARTIAL","HEDGE_SMALL"].includes(a) ? "var(--blue)" : "var(--muted)";
-      const tierLine = (d.by_tier || []).map(t => `<span>${tierBadge(t.tier)} <b>${fmt(t.count)}</b></span>`).join("");
+      // 봇 관리 액션(소문자 vocab) 색: 위험감소 청산=red · 보호=amber · 위험증가 불타기=blue · hold=muted
+      const actColor = (a) => ["full_exit","exit_only","protect_or_exit","partial_exit"].includes(a) ? "var(--red)"
+        : ["tighten_stop","rearm_protection","cancel_resting"].includes(a) ? "var(--amber)"
+        : ["add_partial"].includes(a) ? "var(--blue)" : "var(--muted)";
+      const clampBadge = (s) => s==="LLM_CLAMPED" ? '<span class="spill info">통과</span>'
+        : s==="DETERMINISTIC_FALLBACK" ? '<span class="spill off">차단</span>'
+        : s==="DETERMINISTIC_HARD" ? '<span class="spill">하드</span>' : `<span class="muted">${esc(s||"—")}</span>`;
+      const tierLine = (d.by_tier || []).map(t => `<span>${clampBadge(t.tier)} <b>${fmt(t.count)}</b></span>`).join("");
+      const agreePct = total ? (100*succ/total) : 0;
       $("cdAi").innerHTML = `
+        <div class="hint muted" style="margin-bottom:8px">관측 전용 · 봇 매매 미반영(섀도우) — 봇의 결정론적 관리 판정을 로컬 LLM 이 사후 논평. 봇 값(situation·action)은 인용, 제안·동의·근거만 LLM.</div>
         <div class="kpistrip">
-          <div><div class="label">총 액션</div><div class="v">${fmt(total)}</div></div>
-          <div><div class="label">Testnet</div><div class="v gold">${fmt(real)}</div></div>
-          <div><div class="label">Dry</div><div class="v muted">${fmt(dry)}</div></div>
-          <div><div class="label">성공</div><div class="v pos">${fmt(succ)}/${fmt(total)}</div></div>
-          <div><div class="label">Fallback</div><div class="v ${fb?'warn':'pos'}">${fmt(fb)}</div></div>
+          <div><div class="label">총 제안</div><div class="v">${fmt(total)}</div></div>
+          <div><div class="label">봇과 일치</div><div class="v ${agreePct>=50?'pos':'warn'}">${fmt(succ)}/${fmt(total)}</div></div>
+          <div><div class="label">일치율</div><div class="v ${agreePct>=50?'pos':'warn'}">${num(agreePct,0)}%</div></div>
+          <div><div class="label">clamp 차단</div><div class="v ${fb?'warn':'pos'}">${fmt(fb)}</div></div>
+          <div><div class="label">모드</div><div class="v muted">섀도우</div></div>
         </div>
-        <div class="metastrip">${tierLine || '<span class="muted">티어 집계 없음</span>'}</div>
+        <div class="metastrip">${tierLine || '<span class="muted">clamp 집계 없음</span>'}</div>
         ${table(actions.slice(0,8), [
-          { key:"action", label:"Action", render:v=>`<b style="color:${actColor(v)}">${esc(v)}</b>` },
+          { key:"action", label:"AI 제안", render:v=>`<b style="color:${actColor(v)}">${esc(v)}</b>` },
           { key:"count", label:"건수", num:true },
           { key:"avg_confidence", label:"평균확신", num:true, render:v=>v==null?"—":num(v,3) },
-          { key:"success_rate", label:"성공률", num:true, render:v=>num(v,1)+"%" },
-          { key:"fallback_rate", label:"Fallback", num:true, render:v=>num(v,1)+"%" },
+          { key:"success_rate", label:"봇일치율", num:true, render:v=>num(v,1)+"%" },
+          { key:"fallback_rate", label:"clamp차단", num:true, render:v=>num(v,1)+"%" },
         ])}
-        <div class="subhead">최근 액션 로그</div>
+        <div class="subhead">최근 섀도우 논평 (봇 관리 vs AI 제안)</div>
         ${table(recent.slice(0,12), [
           { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
           { key:"symbol", label:"심볼", render:v=>`<b>${esc(v||"—")}</b>` },
-          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
-          { key:"action", label:"Action", render:v=>`<span style="color:${actColor(v)};font-weight:600">${esc(v||"—")}</span>` },
-          { key:"dry_run", label:"모드", render:v=>v?'<span class="spill off">dry</span>':'<span class="spill info">testnet</span>' },
-          { key:"success", label:"결과", render:v=>v?'<span class="pos">OK</span>':'<span class="neg">FAIL</span>' },
+          { key:"tier", label:"clamp", render:v=>clampBadge(v) },
+          { key:"action", label:"AI 제안", render:v=>`<span style="color:${actColor(v)};font-weight:600">${esc(v||"—")}</span>` },
+          { key:"success", label:"봇 동의", render:v=>v?'<span class="pos">일치</span>':'<span class="warn">이견</span>' },
           { key:"confidence", label:"확신", num:true, render:v=>v==null?"—":num(v,3) },
-          { key:"reason", label:"flag/reason", render:(v,r)=>`<span class="muted">${esc((r.risk_flags||[]).slice(0,3).join(", ") || v || "")}</span>` },
+          { key:"reason", label:"근거", render:(v,r)=>`<span class="muted">${esc(v||"")}</span>` },
         ], true)}`;
     }
 

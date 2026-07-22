@@ -4273,6 +4273,90 @@ def _read_ollama_reviews() -> dict[str, Any]:
     return {"reviews": reviews, "signal_aggregate": signal_aggregate}
 
 
+def _read_ollama_manage_shadow() -> dict[str, Any]:
+    """AI-native 관리 섀도우 store(``ollama_manage_shadow.sqlite3``) 직독 → ② 패널 ``ai`` shape.
+
+    생산자 = ``scripts/llm/ollama_manage_shadow.py`` (Ollama 가 봇의 결정론적 관리 판정을 사후
+    논평 — 봇 관리 LLM 은 런타임 미배선(휴면)이라 이 섀도우가 유일한 AI 관리 관측원). 제안은
+    **봇 매매에 미반영**(표시 전용·재판정 0·섀도우) — 대시보드=봇 거울. renderAi 계약에 맞춰
+    total/by_action/dry_run/success/fallback/by_tier/recent 로 성형. 파일/테이블 부재·오류는 빈
+    shape(total=0 → 패널 "AI Native 액션 로그 없음"). agrees=봇 동의, clamp_source=안전 clamp 근사.
+    """
+    path = _v3_sibling_db_path("ollama_manage_shadow.sqlite3", "CRYPTO_V3_OLLAMA_SHADOW_DB")
+    empty = {"total": 0, "by_action": [], "recent": [], "dry_run": {"true": 0, "false": 0},
+             "success": {"true": 0}, "fallback": {"true": 0}, "by_tier": []}
+    if not path.exists():
+        return empty
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+        conn.row_factory = sqlite3.Row
+        rows = list(
+            conn.execute(
+                "SELECT symbol, side, engine, situation, bot_action, llm_action, confidence, "
+                "agrees, clamp_source, favorable_r, rationale, reviewed_at "
+                "FROM manage_shadow ORDER BY reviewed_at DESC"
+            )
+        )
+        conn.close()
+    except sqlite3.Error:
+        return empty
+    if not rows:
+        return empty
+
+    total = len(rows)
+    agree_total = sum(1 for r in rows if r["agrees"])
+    fallback_total = sum(1 for r in rows if r["clamp_source"] == "DETERMINISTIC_FALLBACK")
+    # by_action: LLM 제안 액션별 집계 (건수·평균확신·봇동의율·clamp차단율)
+    by_act: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        a = by_act.setdefault(
+            r["llm_action"] or "?", {"action": r["llm_action"] or "?", "count": 0, "_c": [],
+                                     "_agree": 0, "_fb": 0}
+        )
+        a["count"] += 1
+        if r["confidence"] is not None:
+            a["_c"].append(float(r["confidence"]))
+        if r["agrees"]:
+            a["_agree"] += 1
+        if r["clamp_source"] == "DETERMINISTIC_FALLBACK":
+            a["_fb"] += 1
+    by_action: list[dict[str, Any]] = []
+    for a in sorted(by_act.values(), key=lambda x: -x["count"]):
+        c, agr, fb, n = a.pop("_c"), a.pop("_agree"), a.pop("_fb"), a["count"]
+        a["avg_confidence"] = round(sum(c) / len(c), 3) if c else None
+        a["success_rate"] = round(100.0 * agr / n, 1) if n else 0.0
+        a["fallback_rate"] = round(100.0 * fb / n, 1) if n else 0.0
+        by_action.append(a)
+    # by_tier: clamp 결과별(통과/차단/하드) — 봇 안전선이 AI 제안을 얼마나 눌렀나
+    tiers: dict[str, int] = {}
+    for r in rows:
+        tiers[r["clamp_source"] or "?"] = tiers.get(r["clamp_source"] or "?", 0) + 1
+    by_tier = [{"tier": k, "count": v} for k, v in sorted(tiers.items(), key=lambda x: -x[1])]
+    # recent: 최신 12건 (봇 액션 대비 AI 제안 + 근거)
+    recent = [
+        {
+            "ts": r["reviewed_at"],
+            "symbol": r["symbol"],
+            "tier": r["clamp_source"],
+            "action": r["llm_action"],
+            "dry_run": True,  # 섀도우 — 항상 관측(실행 0)
+            "success": bool(r["agrees"]),  # 봇 동의 여부
+            "confidence": r["confidence"],
+            "reason": f"{r['rationale'] or ''} (봇:{r['bot_action']})",
+        }
+        for r in rows[:12]
+    ]
+    return {
+        "total": total,
+        "by_action": by_action,
+        "recent": recent,
+        "dry_run": {"true": total, "false": 0},  # 섀도우: 전부 관측, 실집행 0
+        "success": {"true": agree_total},  # 봇과 일치 건수
+        "fallback": {"true": fallback_total},  # 안전 clamp 가 AI 제안 거부한 건수
+        "by_tier": by_tier,
+    }
+
+
 # ── V3 미장(macro) 관측 직독 (macro_observations.sqlite3 · O6 Stage 1 · read-only) ──────
 # V3 runtime 의 O6 매크로 수집기(``auto_trade.observe.macro_collector``)는 미장 ETF 프록시
 # (SPY/QQQ/UUP/TLT/VIXY)와 FRED 일별 시리즈(DGS10/VIXCLS)를 슬로우 케이던스로 DEDICATED 스토어
@@ -5008,6 +5092,8 @@ class CryptoReader:
         analysis_sub = out.get("analysis")
         merged = dict(analysis_sub if isinstance(analysis_sub, dict) else _offline_analysis())
         merged["reviews"] = _read_ollama_reviews()
+        # ② AI Native 관리 섀도우(휴면 봇 LLM 대신 프로세스-밖 관측자) — reviews 와 동일 SSOT 주입.
+        merged["ai"] = _read_ollama_manage_shadow()
         out["analysis"] = merged
         return out
 
