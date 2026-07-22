@@ -87,6 +87,25 @@ ExitPolicy:
 각 슬라이스: 자료조사→구현→pytest→2-lens(위험 영역)→라이브. TP 제거는 리스크-감소 방향이나
 청산 방식 근본 변경이라 review_priority(liquidation_logic) 2-lens 필수.
 
+### 4-A. S3 검수 결과 + S4/S5 계약 (강제 반영 대상)
+
+**S3 signal_health 2-lens REFUTE:**
+- **safety-auditor (완료 2026-07-22):** S0 잔존=0. 모듈 자체 clean — 순수·결측 abstain(0.0 조작 아님)·
+  방향 정확·하드라인 불가촉. div0/PriceBand 기형/bool 입력 전부 guard 확인. → S3 계산기 그대로 유지.
+- **quant-reviewer:** 진행 중(단조·부호·경계 재계산).
+
+**S4/S5 배선이 반드시 강제할 계약 (safety 렌즈 forward findings — 테스트로 잠근다):**
+1. **S4 PARTIAL_EXIT 은 `favorable_r > 0` 게이트 필수** (A+ 기준 5 "승자만 스케일아웃"). signal_health 는
+   손실 포지션에서도 0.0 을 낼 수 있다(MOMENTUM 정체+수중 · MEAN_REVERSION momentum-proxy 경로).
+   "수익 중" 불변식은 계산기가 아니라 **S4 게이트**가 소유 → 미게이트 시 손실 포지션이 나쁜 가격에 청산.
+2. **S4 는 `exit_policy is None` 일 때 `signal_health` 호출 금지** (비-ExitPolicy 에 ValueError). 호출 전
+   `policy is not None` guard — 미선언(TP-less 아닌 legacy) 포지션마다 manage tick 이 raise 하는 것 방지.
+3. **S5 는 `exit_policy.style`(ExitStyle enum) 을 읽는다. 절대 legacy `candidate.style`(str) 아님.**
+   두 필드가 같은 "scalp"/"swing" 토큰을 담을 수 있어 오배선이 "그럴듯하게 작동"하나 의미가 틀림
+   (S2 latent_coupling). S5 는 enum 을 바인딩.
+4. S4 wiring 슬라이스는 독립 스택(`/deep-review` liquidation + grok/indie)으로 추가 교차(Claude breadth
+   pass 는 sign-off 아님).
+
 ## 5. 경계·불변식 (건드리지 않음)
 
 실거래 차단·kill_switch·무효화(STRUCTURAL_INVALIDATION=하드 청산)·청산버퍼·no-retreat 는 교체 대상
