@@ -171,7 +171,19 @@ ExitPolicy:
     결과: target = sizing/edge 기하(청산 트리거 아님), exit_policy = 청산 트리거(정합 분리).
   - **검수**: go-live 슬라이스라 **통합 2-lens + 독립스택(grok/deep-review)** 필수 + S4 재확인 계약
     (P3 tiebreak REGIME co-fire·partial_ceiling). thesis_kind 오분류 = MEAN_REVERSION 좌표 오류 → S1 위험.
-- **S7 라이브 검증**: 재기동 후 신호 청산이 실제 발화하는지 실측.
+- **S7 라이브 검증** 🟡 진행 (2026-07-22 17:34, 대표님 조건부 승인 — 노이즈/급락 우려 실코드 검증 후):
+  - **대표님 3대 우려 실코드 답변:** ①"1초만에 본절" 불가 — manage tick=5초·momentum/structure는 **마감봉만**
+    (`_validate_closed_bars`)·SIGNAL_DECAY=PARTIAL(전량 아님·partial_ceiling runner 보존)·winners-only
+    ·본절 스톱은 별개 favorable_r≥1.0R. ②TP 기준 구간=MEAN_REVERSION structural_ceiling 세팅됨(각 무기 목적지).
+    ③노이즈 완충 있음(마감봉·부분·수익중·dust floor·tanh)이나 **N봉 확인 게이트는 없음(단일봉 반응=의도적
+    "첫 정체에 크게")** → 오프라인 추측 아닌 **페이퍼 관측으로 판정**(feedback_run_on_paper).
+  - **재기동 실행:** 구 런타임(PID 37246, 구 코드) SIGTERM 정상종료 확인 → S6 코드로 신규 기동(PID 65742).
+    boot-reconcile OK(reconciling→running)·scan 6심볼 healthy·materialized=2·기존 4포지션 old-path 복귀.
+  - **✅ S6 stamp 라이브 검증(read-only store probe):** 신규 시나리오가 exit_policy 정확 탑재 —
+    MEAN_REVERSION(runner 0.15·scalp·structural_ceiling) · CONTINUATION(0.35·scalp·ceiling). 기존 포지션은
+    old-path grandfathered(exit_policy 부재→신호청산 미적용, TP/구 관리로 마감).
+  - **⏳ 실발화 관측:** Monitor(b4gq3e00m) — logs/v3_runtime.log에서 `situation=signal_decay` + crash 시그니처
+    감시. 신규 포지션이 수익 중 신호 소진 시 발화 예정. 노이즈 과반응 여부도 여기서 실측 → 있으면 확인 게이트 추가.
 
 각 슬라이스: 자료조사→구현→pytest→2-lens(위험 영역)→라이브. TP 제거는 리스크-감소 방향이나
 청산 방식 근본 변경이라 review_priority(liquidation_logic) 2-lens 필수.
