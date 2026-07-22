@@ -143,6 +143,7 @@ from auto_trade.observe.risk_score import (
     synthesize_risk_score,
 )
 from auto_trade.scenario.edge import CellKey
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import Side
 
 # A RISK_INCREASE (ADD) route resolved but its intent could NOT be assembled this tick (no cell_key,
@@ -507,6 +508,7 @@ def run_manage_tick(
         frame,
         health=signal_health_value,
         favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
         config=resolved_signal_exit_config,
     )
     # 42i-e: the scenario's declared thesis disqualifiers -> 0-or-1 P1 THESIS_DISQUALIFIER_FIRED
@@ -770,6 +772,14 @@ def run_manage_tick(
                     hold_full_health_for(exit_policy.thesis_kind, resolved_signal_exit_config)
                     if exit_policy is not None
                     else None
+                ),
+                # SAME price-peak inputs + gate the classifier fired on (deterministic; no drift).
+                favorable_r=favorable_r,
+                max_favorable_r=max_favorable_r,
+                peak_gated=(
+                    exit_policy.thesis_kind is not ThesisKind.MEAN_REVERSION
+                    if exit_policy is not None
+                    else False
                 ),
             )
             proposed_geometry = ProposedGeometry(

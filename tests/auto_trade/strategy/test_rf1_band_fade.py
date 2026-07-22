@@ -313,7 +313,7 @@ def test_vwap_long_blueprint_targets_the_range_mean() -> None:
     exit_policy = candidate.payoff.exit_policy
     assert exit_policy is not None
     assert exit_policy.thesis_kind is ThesisKind.MEAN_REVERSION  # RF1 fades to the mean
-    assert exit_policy.runner_fraction == pytest.approx(0.15)
+    assert exit_policy.runner_fraction == pytest.approx(0.35)  # MR runner raised 0.15→0.35 (2026-07-23)
     # the fair-value coordinate (structural_ceiling) = the weapon's range-mean target, kept in place
     assert exit_policy.structural_ceiling == candidate.payoff.targets[0].band
 

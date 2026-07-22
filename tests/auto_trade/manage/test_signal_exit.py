@@ -171,8 +171,22 @@ def _frame(snapshot, *, mark_price=104.0) -> ManageFrame:
 
 
 def test_classify_fires_signal_decay_for_a_decayed_winner() -> None:
+    # 2026-07-23 peak gate: a decayed MOMENTUM/CONT winner fires ONLY once price has GIVEN BACK from its
+    # peak. Here fav 0.8 but peak 1.6 (giveback 0.8 ≥ g1 0.75 → full price_confirm) → decay banks.
     frame = _frame(_snapshot(exit_policy=_policy()))
-    facts = classify_signal_exit(frame, health=0.2, favorable_r=0.8, config=_CFG)
+    facts = classify_signal_exit(frame, health=0.2, favorable_r=0.8, max_favorable_r=1.6, config=_CFG)
+    assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
+
+
+def test_classify_holds_a_decayed_winner_AT_its_price_peak() -> None:
+    # ★핵심 신계약(먹을 때 크게): a MOMENTUM/CONT winner whose SIGNAL died but whose PRICE is still at its
+    # peak (giveback 0) does NOT bank — a signal dip at the high must not sell the trend. (max=fav → no
+    # giveback → price_confirm 0 → desired 1 → hold full.)
+    frame = _frame(_snapshot(exit_policy=_policy()))
+    assert classify_signal_exit(frame, health=0.0, favorable_r=1.2, max_favorable_r=1.2, config=_CFG) == ()
+    # MEAN_REVERSION is NOT peak-gated — it still banks toward its destination at health 0:
+    mr = _frame(_snapshot(exit_policy=_policy(ThesisKind.MEAN_REVERSION)))
+    facts = classify_signal_exit(mr, health=0.0, favorable_r=1.2, max_favorable_r=1.2, config=_CFG)
     assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
 
 
@@ -191,9 +205,10 @@ def test_classify_is_proven_winners_only(favorable_r) -> None:
 
 
 def test_classify_fires_once_proven() -> None:
-    # at/above the proof floor with a decayed signal it DOES fire (MOMENTUM default).
+    # at/above the proof floor with a decayed signal AND a price giveback from peak it DOES fire
+    # (MOMENTUM default; peak 1.4 vs fav 0.6 → giveback 0.8 confirms).
     frame = _frame(_snapshot(exit_policy=_policy()))
-    facts = classify_signal_exit(frame, health=0.1, favorable_r=0.6, config=_CFG)
+    facts = classify_signal_exit(frame, health=0.1, favorable_r=0.6, max_favorable_r=1.4, config=_CFG)
     assert len(facts) == 1 and facts[0].situation is Situation.SIGNAL_DECAY
 
 
@@ -269,12 +284,14 @@ def test_signal_decay_elected_as_partial_with_signal_fraction() -> None:
     # SIGNAL ratchet, NOT the conviction-based tp1_scaleout. The fraction must equal the style-shaped
     # ratchet (SWING gamma here) recomputed from the same inputs — proving the signal path drives it.
     frame = _frame(_snapshot(exit_policy=_policy(runner=0.3)))  # _policy default = MOMENTUM / SWING
-    plan = _run(frame, favorable_r=0.7, max_favorable_r=0.7, momentum_value=0.05, structure_value=0.5)
+    # peak 1.5 vs fav 0.7 → giveback 0.8 (≥ g1 0.75 → full price_confirm) so the peak-gated ratchet banks.
+    plan = _run(frame, favorable_r=0.7, max_favorable_r=1.5, momentum_value=0.05, structure_value=0.5)
     assert plan.decision.situation is Situation.SIGNAL_DECAY
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert isinstance(plan.directive, ReduceDirective)
     expected = signal_exit_fraction(
-        0.05, 1.0, 0.3, _CFG, gamma=style_gamma(ExitStyle.SWING, _CFG)
+        0.05, 1.0, 0.3, _CFG, gamma=style_gamma(ExitStyle.SWING, _CFG),
+        favorable_r=0.7, max_favorable_r=1.5, peak_gated=True,
     )
     assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
 
@@ -328,8 +345,10 @@ def test_neutral_gamma_default_is_linear() -> None:
 def test_signal_decay_outranks_trend_alive_trail_f2() -> None:
     # momentum 0.05 >= trend_align_min(0) so TREND_ALIVE (P4 TIGHTEN) ALSO fires; SIGNAL_DECAY (P3
     # PARTIAL) must win — a stalling breakout scales out rather than merely trailing (F2 contract).
+    # 2026-07-23 peak gate: giveback 0.4 ∈ (g0 0.25, _GIVEBACK_CAP 0.5] — enough to shed via the peak-
+    # gated ratchet YET below the exhaustion cap so TREND_ALIVE (not EXHAUSTION_GIVEBACK) is the co-fact.
     frame = _frame(_snapshot(exit_policy=_policy()))
-    plan = _run(frame, favorable_r=0.7, max_favorable_r=0.7, momentum_value=0.05, structure_value=0.5)
+    plan = _run(frame, favorable_r=0.7, max_favorable_r=1.1, momentum_value=0.05, structure_value=0.5)
     assert plan.decision.situation is Situation.SIGNAL_DECAY
     assert Situation.TREND_ALIVE in plan.decision.suppressed_situations
 
@@ -360,7 +379,7 @@ def test_signal_decay_wins_over_a_live_regime_transition_end_to_end() -> None:
     plan = _run(
         frame,
         favorable_r=0.7,
-        max_favorable_r=0.7,
+        max_favorable_r=1.5,  # giveback 0.8 → peak-gated ratchet banks (2026-07-23)
         momentum_value=0.05,
         structure_value=0.5,
         current_regime=MarketRegime.TREND,

@@ -54,7 +54,7 @@ class Day5mTransitionBlueprint(ScenarioBlueprint):
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.CONTINUATION
-    runner_fraction = 0.35
+    runner_fraction = 0.6
 
     def __init__(self) -> None:
         super().__init__(

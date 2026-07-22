@@ -99,6 +99,17 @@ class SignalExitConfig:
     # lifecycle proof_r (0.5R) SSOT so "proven" means the same everywhere. Still strictly excludes
     # losers/breakeven (any positive floor > 0 does).
     min_scale_favorable_r: float = _DEFAULT_PROOF_R
+    # PRICE-PEAK giveback gate (2026-07-23, "먹을 때 크게" 수술 — codex+grok 수렴). For MOMENTUM/
+    # CONTINUATION only, the ratchet no longer banks the moment SIGNAL health dips; it banks only once
+    # PRICE has actually GIVEN BACK from its peak (max_favorable_r). ``giveback = peak - favorable_r``
+    # (in R); ``price_confirm = clamp01((giveback - g0)/(g1 - g0))`` ramps 0→1 across [g0, g1]. At the
+    # price peak (giveback ≤ g0) price_confirm = 0 → hold FULL even if the momentum bar died; at a full
+    # give-back (giveback ≥ g1) it reduces to the old health ratchet. This stops "먹을 때 크게 못 함"
+    # (MFE 반납 −67%: +1.5R banked at +0.06R) at its mechanical root — a signal dip at the high is not a
+    # reason to sell the trend. MEAN_REVERSION is EXEMPT (it banks AS it nears its destination = the peak;
+    # a peak gate would disable its 익절-at-target edge). Forward-reweight priors (09 IC), grid-tuned.
+    giveback_floor_r: float = 0.25
+    giveback_span_top_r: float = 0.75
 
     def __post_init__(self) -> None:
         for name in ("min_exit_fraction", "partial_ceiling"):
@@ -146,6 +157,18 @@ class SignalExitConfig:
                 raise ValueError(f"{name} must be a positive float")
         if not self.scalp_gamma > self.swing_gamma:
             raise ValueError("scalp_gamma must exceed swing_gamma (SCALP more aggressive than SWING)")
+        for name in ("giveback_floor_r", "giveback_span_top_r"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative float (R-multiple giveback threshold)")
+        if not self.giveback_span_top_r > self.giveback_floor_r:
+            # STRICT: the ramp denominator (g1 - g0) must be positive so price_confirm is well-defined.
+            raise ValueError("giveback_span_top_r must exceed giveback_floor_r (positive ramp span)")
 
 
 def style_gamma(style: ExitStyle, config: SignalExitConfig) -> float:
@@ -184,9 +207,17 @@ def signal_exit_fraction(
     *,
     gamma: float = 1.0,
     hold_full_health: Optional[float] = None,
+    favorable_r: Optional[float] = None,
+    max_favorable_r: Optional[float] = None,
+    peak_gated: bool = False,
 ) -> Optional[float]:
     """The fraction of the CURRENT open to shed so the position holds ``desired_remaining(health)``
     of its initial base, or ``None`` (no scale-out this tick).
+
+    ``peak_gated`` (MOMENTUM/CONTINUATION) adds a PRICE-PEAK giveback gate on top of the health ratchet:
+    the position banks only once price has GIVEN BACK from ``max_favorable_r`` (a signal dip at the high
+    does not sell the trend). ``peak_gated=False`` (MEAN_REVERSION / default) keeps the pure health
+    ratchet (a fade banks AS it nears its destination = the peak, so a peak gate would disable its edge).
 
     ``alive = min(1, health/hold_full_health)`` (hold FULL while healthy — 대표님 라이브 실사고 수정),
     then ``desired = runner + (1-runner)·alive**gamma``. ``gamma`` is the ExitStyle sensitivity exponent
@@ -224,7 +255,34 @@ def signal_exit_fraction(
     # entry was shed because absolute desired < 1 at any health < 1).
     hfh = config.hold_full_health if hold_full_health is None else hold_full_health
     alive = min(1.0, health_clamped / hfh) if hfh > 0 else health_clamped
-    desired = runner_fraction + (1.0 - runner_fraction) * (alive ** gamma)
+    if peak_gated:
+        # PRICE-PEAK giveback gate (MOMENTUM/CONTINUATION, 2026-07-23 "먹을 때 크게" 수술): bank only
+        # once PRICE has actually retreated from its peak. favorable_r is the giveback denominator —
+        # missing/non-finite -> abstain (defer to the trail / hard lines, never a blind bank).
+        fav = favorable_r if (favorable_r is not None and math.isfinite(favorable_r)) else None
+        if fav is None:
+            return None
+        mfav = (
+            max_favorable_r
+            if (max_favorable_r is not None and math.isfinite(max_favorable_r))
+            else fav
+        )
+        peak = mfav if mfav > fav else fav  # fold live read into the durable monotone peak
+        giveback = peak - fav
+        if giveback < 0.0:
+            giveback = 0.0
+        # price_confirm ramps 0→1 across [g0, g1]; g1 > g0 guaranteed at config build (positive span).
+        price_confirm = (giveback - config.giveback_floor_r) / (
+            config.giveback_span_top_r - config.giveback_floor_r
+        )
+        price_confirm = 0.0 if price_confirm < 0.0 else 1.0 if price_confirm > 1.0 else price_confirm
+        # severity folds signal decay (1 - alive**gamma) with price giveback. At the peak
+        # (price_confirm 0) severity 0 -> desired 1 -> hold FULL even if health died. At a full giveback
+        # (price_confirm 1) it reduces EXACTLY to the health ratchet: 1-(1-r)(1-alive**γ) = r+(1-r)alive**γ.
+        severity = (1.0 - alive ** gamma) * price_confirm
+        desired = 1.0 - (1.0 - runner_fraction) * severity
+    else:
+        desired = runner_fraction + (1.0 - runner_fraction) * (alive ** gamma)
     if open_fraction <= desired:
         return None  # already at/below the health-implied target -> latched, hold
     fraction = 1.0 - desired / open_fraction
@@ -241,6 +299,7 @@ def classify_signal_exit(
     *,
     health: Optional[float],
     favorable_r: Optional[float],
+    max_favorable_r: Optional[float] = None,
     config: SignalExitConfig,
 ) -> Tuple[SituationFact, ...]:
     """Emit ``SIGNAL_DECAY`` when a WINNER's signal has decayed enough to scale out, else ``()``.
@@ -281,6 +340,8 @@ def classify_signal_exit(
     # sensitivity. SCALP sheds steeply on the first weakening; SWING tolerates a pullback.
     gamma = style_gamma(position.exit_policy.style, config)
     hfh = hold_full_health_for(position.exit_policy.thesis_kind, config)
+    # PRICE-PEAK gate for MOMENTUM/CONTINUATION only — MEAN_REVERSION banks toward its destination.
+    peak_gated = position.exit_policy.thesis_kind is not ThesisKind.MEAN_REVERSION
     fraction = signal_exit_fraction(
         health,
         open_fraction,
@@ -288,6 +349,9 @@ def classify_signal_exit(
         config,
         gamma=gamma,
         hold_full_health=hfh,
+        favorable_r=fav,
+        max_favorable_r=max_favorable_r,
+        peak_gated=peak_gated,
     )
     if fraction is None:
         return ()

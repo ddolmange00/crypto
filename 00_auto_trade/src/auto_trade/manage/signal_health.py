@@ -134,11 +134,19 @@ def signal_health(
         return _positive_unit(momentum)
 
     if kind is ThesisKind.CONTINUATION:
-        # 구조 유지 × 추세 정렬 (되돌림 관용). Structure breaking zeroes health; a momentum pullback
-        # only softens it. Both inputs required — a missing driver abstains (결측 = 발화 없음).
+        # STRUCTURE-PRIMARY (2026-07-23 "먹을 때 크게" 수술 — audit+codex): structure is the trend's
+        # backbone; momentum only MODULATES the top quartile. The prior ``structure × trend_ramp(momentum)``
+        # multiplicative form let a SINGLE adverse-momentum bar (trend_ramp→0) zero the health even with
+        # structure fully intact, banking 65% of a healthy pullback (defeating 되돌림 관용). Now a broken
+        # structure (``structure ≤ 0``) still zeroes health, but an intact structure floors health at 0.75
+        # of its structure strength and momentum only scales the remaining 0.25. Both inputs required —
+        # a missing driver abstains (결측 = 발화 없음).
         if momentum is None or structure is None:
             return None
-        return _clamp01(_positive_unit(structure) * _trend_ramp(momentum))
+        structure_pos = _positive_unit(structure)
+        if structure_pos <= 0.0:
+            return 0.0
+        return _clamp01(structure_pos * (0.75 + 0.25 * _trend_ramp(momentum)))
 
     if kind is ThesisKind.MEAN_REVERSION:
         # 반전 목적지까지 남은 거리 (가까울수록 낮음). Destination = the declared structural ceiling

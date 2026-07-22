@@ -68,15 +68,18 @@ def test_momentum_abstains_on_missing_momentum() -> None:
 @pytest.mark.parametrize(
     "structure, momentum, expected",
     [
-        (1.0, 1.0, 1.0),    # structure intact + trend aligned → full
-        (1.0, 0.0, 0.5),    # PULLBACK tolerated: neutral momentum only softens (눌림 not 붕괴)
-        (1.0, -1.0, 0.0),   # trend fully reversed → dead even with structure
-        (0.0, 1.0, 0.0),    # structure gone → dead regardless of momentum (구조 이탈)
-        (-1.0, 1.0, 0.0),   # structure broken → dead
-        (0.5, 0.5, 0.5 * 0.75),  # partial structure × partial trend ramp
+        # STRUCTURE-PRIMARY (2026-07-23): health = structure_pos·(0.75 + 0.25·trend_ramp(momentum)).
+        # Structure is the backbone (broken → 0); momentum only modulates the top quartile.
+        (1.0, 1.0, 1.0),        # structure intact + trend aligned → full (1·(0.75+0.25·1))
+        (1.0, 0.0, 0.875),      # PULLBACK tolerated: neutral momentum → 1·(0.75+0.25·0.5)
+        (1.0, -1.0, 0.75),      # ★핵심 수정: 구조 멀쩡 + momentum 완전 역행 → 0.75(NOT 0). 한 봉의
+                                # adverse momentum이 intact structure를 죽이지 않음(되돌림 관용 회복).
+        (0.0, 1.0, 0.0),        # structure gone → dead regardless of momentum (구조 이탈)
+        (-1.0, 1.0, 0.0),       # structure broken → dead
+        (0.5, 0.5, 0.5 * (0.75 + 0.25 * 0.75)),  # partial structure floors, momentum modulates top 25%
     ],
 )
-def test_continuation_is_structure_floor_times_trend_ramp(
+def test_continuation_is_structure_primary_momentum_modulates(
     structure, momentum, expected
 ) -> None:
     health = signal_health(

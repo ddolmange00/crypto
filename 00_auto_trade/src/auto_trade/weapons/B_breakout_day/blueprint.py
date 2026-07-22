@@ -21,7 +21,7 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
     declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MOMENTUM
-    runner_fraction = 0.2
+    runner_fraction = 0.5
 
     def __init__(self) -> None:
         super().__init__(

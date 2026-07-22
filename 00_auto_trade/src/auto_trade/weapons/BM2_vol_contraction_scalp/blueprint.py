@@ -56,7 +56,7 @@ class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MOMENTUM
-    runner_fraction = 0.2
+    runner_fraction = 0.5
 
     def __init__(self) -> None:
         super().__init__(

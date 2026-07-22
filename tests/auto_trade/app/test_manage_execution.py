@@ -1032,10 +1032,14 @@ def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeyp
         ),
     )
     # Winning mark -> favorable_r above the proof floor; forced health 0.3 (below the CONTINUATION
-    # hold-full band 0.45) -> a decayed signal -> SIGNAL_DECAY fires.
+    # hold-full band 0.45) -> a decayed signal. 2026-07-23 PRICE-PEAK gate: a CONTINUATION SIGNAL_DECAY
+    # also needs price to have GIVEN BACK from its peak, so inject a (favorable_r, max_favorable_r) pair
+    # with a give-back (fav 1.0R, peak 2.0R -> giveback 1.0R >= g1 0.75 -> full price_confirm) so the
+    # peak-gated ratchet fires. (Isolating the _cap_partial_reduce bypass is this test's point.)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
     monkeypatch.setattr(svc, "signal_health", lambda *a, **k: 0.3)
     pipeline = _manage_pipeline(assembled)
+    monkeypatch.setattr(pipeline, "_favorable_r_pair", lambda position, mark: (1.0, 2.0))
     monkeypatch.setattr(
         pipeline._scenario_store,
         "active_scenarios",
