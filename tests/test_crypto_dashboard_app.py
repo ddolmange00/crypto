@@ -36,6 +36,7 @@ def _isolate_v3_env(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "_iso_ollama.sqlite3"))
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(tmp_path / "_iso_shadow.sqlite3"))
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(tmp_path / "_iso_desk.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_SOCIAL_DB", str(tmp_path / "_iso_social.sqlite3"))
 
 
 def _valid_state() -> dict:
@@ -296,6 +297,40 @@ def test_desk_brief_top_level_in_state(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
     st = CryptoReader(tmp_path / "nope.json").state()
     assert st["desk_brief"]["market_thesis"] == "리스크오프"
+
+
+def _make_social_store(path: Path, fng: int, fng_prev: int, trending: list[tuple]) -> None:
+    con = sqlite3.connect(str(path))
+    con.execute("CREATE TABLE social_sentiment (id INTEGER PRIMARY KEY CHECK (id=1), fng_value INTEGER, "
+                "fng_class TEXT, fng_prev INTEGER, source TEXT, fetched_at TEXT)")
+    con.execute("CREATE TABLE social_trending (rank INTEGER PRIMARY KEY, symbol TEXT, name TEXT, "
+                "market_cap_rank INTEGER, fetched_at TEXT)")
+    con.execute("INSERT INTO social_sentiment VALUES (1,?,?,?,?,?)",
+                (fng, "Fear", fng_prev, "alternative.me", "2026-07-23T00:00:00+00:00"))
+    for rank, sym, name, mcr in trending:
+        con.execute("INSERT INTO social_trending VALUES (?,?,?,?,?)",
+                    (rank, sym, name, mcr, "2026-07-23T00:00:00+00:00"))
+    con.commit()
+    con.close()
+
+
+def test_social_feed_reads_store_and_computes_change(tmp_path, monkeypatch):
+    """소셜 피드: store 있으면 sentiment(fng_change 산출)+trending 채우고, 없으면 None(패널 미배선 폴백).
+    market_brief 소비자까지 도달 검증(매매 미사용 관측 피드)."""
+    from dashboard.crypto_reader import _build_market_brief, _read_social_feed
+
+    assert _read_social_feed() is None  # store 부재(격리 env) → None
+
+    store = tmp_path / "social_observations.sqlite3"
+    _make_social_store(store, 33, 25, [(1, "ADA", "Cardano", 18), (2, "ONDO", "Ondo", 41)])
+    monkeypatch.setenv("CRYPTO_V3_SOCIAL_DB", str(store))
+    soc = _read_social_feed()
+    assert soc["sentiment"]["fng_value"] == 33 and soc["sentiment"]["fng_change"] == 8  # 33-25
+    assert soc["sentiment"]["fng_class"] == "Fear"
+    assert [t["symbol"] for t in soc["trending"]] == ["ADA", "ONDO"]
+    # market_brief 소비자까지 실림
+    mb = _build_market_brief(tmp_path)
+    assert mb["social"]["sentiment"]["fng_value"] == 33
 
 
 # ─── app (needs fastapi; skips cleanly if the dep is not yet installed) ──────

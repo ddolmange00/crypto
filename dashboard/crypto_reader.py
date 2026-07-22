@@ -4638,6 +4638,52 @@ def _level_regime_cell(
     }
 
 
+def _read_social_feed() -> dict[str, Any] | None:
+    """소셜·센티멘트 store(``social_observations.sqlite3``) 직독 → 소셜 패널 shape (ro·fail-soft).
+
+    생산자 = ``scripts/social/fetch_social_feed.py`` (무키 공개 소스 — Fear&Greed + CoinGecko 트렌딩).
+    봇은 아직 소셜을 관측하지 않는다 — **매매 미사용**(관측 참고 · 품질 테스트용, 대표님 observe-first).
+    store/행 부재나 오류는 None(호출부가 '미배선' 폴백). 봇 밖 관측이라 대시보드에 '매매 미사용' 격리.
+    """
+    path = _v3_sibling_db_path("social_observations.sqlite3", "CRYPTO_V3_SOCIAL_DB")
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+        conn.row_factory = sqlite3.Row
+        s = conn.execute(
+            "SELECT fng_value, fng_class, fng_prev, fetched_at FROM social_sentiment WHERE id = 1"
+        ).fetchone()
+        tr = conn.execute(
+            "SELECT rank, symbol, name, market_cap_rank FROM social_trending ORDER BY rank"
+        ).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return None
+    sentiment = None
+    if s is not None and s["fng_value"] is not None:
+        prev = s["fng_prev"]
+        sentiment = {
+            "fng_value": s["fng_value"],
+            "fng_class": s["fng_class"],
+            "fng_prev": prev,
+            "fng_change": (s["fng_value"] - prev) if prev is not None else None,
+        }
+    trending = [
+        {"rank": r["rank"], "symbol": r["symbol"], "name": r["name"],
+         "market_cap_rank": r["market_cap_rank"]}
+        for r in tr
+    ]
+    if sentiment is None and not trending:
+        return None
+    return {
+        "sentiment": sentiment,
+        "trending": trending,
+        "generated_at_utc": (s["fetched_at"] if s is not None else None),
+        "blank_reason": None,
+    }
+
+
 def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     """미장 스냅샷 패널(market_brief) — V3 macro 스토어 직독(mirror, fail-soft).
 
@@ -4653,6 +4699,8 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
         "upcoming": _build_upcoming_macro_events(datetime.now(timezone.utc)),
         # 달력 위젯(KST 월 그리드) — upcoming 과 같은 SSOT, 조기 return 경로에서도 채워 나간다.
         "calendar": _build_macro_calendar(datetime.now(timezone.utc)),
+        # 소셜·센티멘트(무키 관측 피드 — 매매 미사용). 조기 return 경로에서도 채워 나간다(외부 store 직독).
+        "social": _read_social_feed(),
         "generated_at_utc": None,
         "blank_reason": None, "error": None,
     }
