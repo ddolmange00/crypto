@@ -74,7 +74,11 @@ ExitPolicy:
   `PositionSnapshot.exit_policy` 로 실음(원-시나리오 기하 옆, 매 tick 1회 읽기). 미선언=None →
   거동 byte-identical. 검증: 신규 delivery 테스트(`test_frame_carries_scenario_exit_policy`) +
   전 스위트 3004 passed. 소비는 S3/S4.
-- **S3 신호 건강도**: `thesis_kind` 별 signal_health 계산기(pure) + 2-lens 검수.
+- **S3 신호 건강도** ✅ (2026-07-22): `manage/signal_health.py` — pure `signal_health(policy, ...) →
+  [0,1]|None`. MOMENTUM=max(0,momentum)(첫 정체=0) · CONTINUATION=structure_floor×trend_ramp(되돌림
+  관용) · MEAN_REVERSION=진입→structural_ceiling 남은거리(공정가 도달=0, 없으면 momentum proxy).
+  결측=None(abstain). 89 테스트 + 전 스위트 3093 passed. **2-lens REFUTE(quant+safety) 진행중**
+  → findings S4 배선 전 반영. 소비는 S4.
 - **S4 신호 청산 배선**: signal_health 하락 → PARTIAL_EXIT (단일 경로). TP1_REACHED 의존 제거.
 - **S5 스타일 캘리브레이션**: SCALP/SWING 민감도. style 을 진입 맥락으로 결정.
 - **S6 전략별 ExitPolicy 선언**: 15 weapon 각각 thesis_kind/style-유도 선언 (TP 제거).
