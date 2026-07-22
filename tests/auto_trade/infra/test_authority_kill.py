@@ -309,7 +309,9 @@ def test_effect_store_claimed_at_migration_is_concurrency_safe(
             future.result()
 
 
-def test_daily_loss_trips_and_releases_next_utc_day(tmp_path) -> None:
+def test_daily_loss_trips_and_releases_next_kst_day(tmp_path) -> None:
+    # 리스크 일 경계 = KST 00:00 (= 15:00 UTC). NOW = 12:00 UTC 07-17 = 21:00 KST 07-17 → KST 자정은
+    # NOW+3h (15:00 UTC). 23:59 KST(=14:59 UTC)엔 아직 같은 KST일이라 트립 유지, 00:00 KST 다음날엔 해제.
     store = _ready_store(tmp_path / "runtime.sqlite3")
     limits = RiskLimits(max_daily_loss_fraction=0.05)
     tuning = kill_module.KillPolicyTuning()
@@ -320,23 +322,23 @@ def test_daily_loss_trips_and_releases_next_utc_day(tmp_path) -> None:
         limits,
         tuning,
     )
-    same_day = kill_module.KillProducer.evaluate_and_apply(
+    same_kst_day = kill_module.KillProducer.evaluate_and_apply(
         store,
-        _facts(now=NOW + timedelta(hours=1)),
+        _facts(now=NOW + timedelta(hours=2, minutes=59)),  # 14:59 UTC = 23:59 KST 07-17 (같은 KST일)
         limits,
         tuning,
     )
-    next_day = kill_module.KillProducer.evaluate_and_apply(
+    next_kst_day = kill_module.KillProducer.evaluate_and_apply(
         store,
-        _facts(now=NOW + timedelta(days=1)),
+        _facts(now=NOW + timedelta(hours=3)),  # 15:00 UTC = 00:00 KST 07-18 (다음 KST일 → 해제)
         limits,
         tuning,
     )
 
-    assert tripped.kill_reason == "daily_loss:2026-07-17"
-    assert same_day == tripped
-    assert not next_day.kill_entries
-    assert next_day.kill_epoch == tripped.kill_epoch
+    assert tripped.kill_reason == "daily_loss:2026-07-17"  # KST 달력일
+    assert same_kst_day == tripped  # 23:59 KST: 트립 유지
+    assert not next_kst_day.kill_entries  # 00:00 KST 다음날: 해제
+    assert next_kst_day.kill_epoch == tripped.kill_epoch
 
 
 def test_drawdown_kill_has_no_auto_release(tmp_path) -> None:

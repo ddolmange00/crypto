@@ -575,7 +575,8 @@ class SqlitePortfolioSnapshotStore:
         if first_fill_at is not None:
             first_fill = datetime.fromisoformat(first_fill_at)
             SqlitePortfolioSnapshotStore._aware(first_fill, "first fill time")
-            day_start = watermark.astimezone(timezone.utc).replace(
+            # 첫-init 베이스라인도 KST 일 경계(롤오버·kill 과 동일 SSOT — grok 검수 S2: 여기만 UTC 잔재였음).
+            day_start = watermark.astimezone(_KST).replace(
                 hour=0,
                 minute=0,
                 second=0,

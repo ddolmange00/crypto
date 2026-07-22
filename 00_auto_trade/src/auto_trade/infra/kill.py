@@ -59,7 +59,7 @@ _LEGACY_REDUCER_UNAVAILABLE_REASON = "reducer_unavailable"
 # Restricted to the OPERATIONAL axes above: each one denotes a system/plumbing failure whose
 # producer re-trips it on the very next tick if the condition is still breaching (kill tick cadence
 # = 10s), so an operator release can never durably mask a live failure. A financial breach is NOT
-# operator-clearable — it is released only by its own policy rule (a new UTC day, a drained entry
+# operator-clearable — it is released only by its own policy rule (a new KST day, a drained entry
 # window), which is why ``daily_loss:``/``drawdown:``/``entry_rate:`` are absent here.
 OPERATOR_CLEARABLE_METRIC_PREFIXES = frozenset(
     {
