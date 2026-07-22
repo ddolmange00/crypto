@@ -1898,7 +1898,7 @@
         if (t.fills === 0) zero.push("체결 0건");
         if (t.manage_decisions === 0) zero.push("관리 판정 0건");
         if (t.gate_decisions === 0) zero.push("진입 게이트 판정 0건");
-        const parts = [`오늘(UTC ${esc(t.utc_date || "—")}) 산출 — `
+        const parts = [`오늘(KST ${esc(t.kst_date || "—")}) 산출 — `
           + `진입 게이트 판정 ${t.gate_decisions == null ? "—" : fmt(t.gate_decisions)}건 · `
           + `체결 ${t.fills == null ? "—" : fmt(t.fills)}건 · `
           + `관리 판정 ${t.manage_decisions == null ? "—" : fmt(t.manage_decisions)}건.`];

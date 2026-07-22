@@ -2129,7 +2129,7 @@ def _read_v3_account(
     total_closed = 0
     win = 0
     r_vals: list[float] = []
-    today = now.strftime("%Y-%m-%d")
+    today = now.astimezone(_KST).strftime("%Y-%m-%d")  # KST 일 경계(텔레그램·대표님 시간대와 일치)
     today_realized = 0.0
     # 먼지 제외(real) 통계는 원본(raw)과 **나란히** 낸다 — 어느 쪽도 몰래 대체하지 않는다.
     dust_closed = 0
@@ -2140,7 +2140,7 @@ def _read_v3_account(
     # exits 는 화면 표시용 limit 이 걸려 있어 롤링20 표본을 잘라먹는다 → 여기서 따로 모은다.
     real_r_series: list[tuple[str, float]] = []
     for r in closes:
-        day = str(r["observed_at"] or "")[:10]
+        day = _kst_day_of(r["observed_at"]) or str(r["observed_at"] or "")[:10]  # KST 일 버킷
         np_ = r["net_pnl"]
         total_closed += 1
         opened_qty = (entry_by_pos.get(r["position_id"], {}) or {}).get("opened_qty") or None
@@ -2664,16 +2664,17 @@ def _read_v3_liveness(
         ),
     ]
 
-    # 오늘(UTC) 산출량 — "오늘 판정 0건"이 화면에 드러나야 한다(대표님이 직접 발견하셔야 했던 갭).
-    today = now.strftime("%Y-%m-%d")
-    today_counts: dict[str, Any] = {"utc_date": today}
+    # 오늘(KST) 산출량 — "오늘 판정 0건"이 화면에 드러나야 한다(대표님이 직접 발견하셔야 했던 갭).
+    # 텔레그램·대표님과 같은 KST 일 경계로 통일(observed_at 은 UTC ISO → +9h 로 KST 일 버킷).
+    today = now.astimezone(_KST).strftime("%Y-%m-%d")
+    today_counts: dict[str, Any] = {"kst_date": today}
     for key, db, sql in (
         ("gate_decisions", runtime_db,
-         "SELECT COUNT(*) FROM binding_telemetry WHERE substr(observed_at,1,10) = ?"),
+         "SELECT COUNT(*) FROM binding_telemetry WHERE substr(datetime(observed_at,'+9 hours'),1,10) = ?"),
         ("fills", runtime_db,
-         "SELECT COUNT(*) FROM shadow_account_fills WHERE substr(observed_at,1,10) = ?"),
+         "SELECT COUNT(*) FROM shadow_account_fills WHERE substr(datetime(observed_at,'+9 hours'),1,10) = ?"),
         ("manage_decisions", learning_db,
-         "SELECT COUNT(*) FROM manage_decisions WHERE substr(observed_at,1,10) = ?"),
+         "SELECT COUNT(*) FROM manage_decisions WHERE substr(datetime(observed_at,'+9 hours'),1,10) = ?"),
     ):
         today_counts[key] = None
         if not db.exists():
