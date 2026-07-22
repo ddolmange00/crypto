@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from auto_trade.observe.models import MarketOverlay, MarketRegime
+from auto_trade.observe.models import MarketOverlay
 from auto_trade.scenario.materializer import _build_exit_policy
 from auto_trade.scenario.models import ExitStyle, PriceBand, ThesisKind
 
@@ -22,14 +22,14 @@ def _blueprint(thesis_kind=ThesisKind.CONTINUATION, runner_fraction=0.35):
     return SimpleNamespace(thesis_kind=thesis_kind, runner_fraction=runner_fraction)
 
 
-def _candidate(*, has_target=True):
+def _candidate(*, has_target=True, style="swing"):
     targets = (SimpleNamespace(band=_CEILING),) if has_target else ()
-    return SimpleNamespace(payoff=SimpleNamespace(targets=targets))
+    return SimpleNamespace(payoff=SimpleNamespace(targets=targets), style=style)
 
 
-def _snapshot(regime=MarketRegime.TREND, overlays=frozenset()):
+def _snapshot(overlays=frozenset()):
     return SimpleNamespace(
-        market_conditions=SimpleNamespace(primary_regime=regime, overlays=overlays)
+        market_conditions=SimpleNamespace(primary_regime=None, overlays=overlays)
     )
 
 
@@ -41,22 +41,26 @@ def test_declared_fields_pass_through_and_ceiling_comes_from_the_target() -> Non
 
 
 @pytest.mark.parametrize(
-    "thesis_kind, regime, overlays, expected_style",
+    "manifest_style, vol_shock, expected_style",
     [
-        # SWING only when a CONTINUATION thesis is confirmed by a live TREND regime AND vol is calm.
-        (ThesisKind.CONTINUATION, MarketRegime.TREND, frozenset(), ExitStyle.SWING),
-        (ThesisKind.CONTINUATION, MarketRegime.RANGE, frozenset(), ExitStyle.SCALP),
-        (ThesisKind.CONTINUATION, MarketRegime.TRANSITION, frozenset(), ExitStyle.SCALP),
-        # a CONTINUATION trend under a vol shock -> fast SCALP
-        (ThesisKind.CONTINUATION, MarketRegime.TREND, frozenset({MarketOverlay.VOL_SHOCK}), ExitStyle.SCALP),
-        # MOMENTUM burst / MEAN_REVERSION fade never qualify as trend-aligned -> SCALP (even in TREND)
-        (ThesisKind.MOMENTUM, MarketRegime.TREND, frozenset(), ExitStyle.SCALP),
-        (ThesisKind.MEAN_REVERSION, MarketRegime.TREND, frozenset(), ExitStyle.SCALP),
+        # swing/day weapons are HTF-backed by their entry conditions -> patient SWING when calm.
+        ("swing", False, ExitStyle.SWING),
+        ("day", False, ExitStyle.SWING),
+        # a scalp weapon rides a burst/fade -> aggressive SCALP.
+        ("scalp", False, ExitStyle.SCALP),
+        # VOL_SHOCK forces SCALP even for a swing/day weapon.
+        ("swing", True, ExitStyle.SCALP),
+        ("day", True, ExitStyle.SCALP),
     ],
 )
-def test_style_is_derived_from_context(thesis_kind, regime, overlays, expected_style) -> None:
+def test_style_is_derived_from_manifest_style_and_volatility(
+    manifest_style, vol_shock, expected_style
+) -> None:
+    # 2026-07-22 라이브 실사고: swing weapon이 regime 'transition'서 scalp 받아 과축소 → 무기 manifest
+    # 스타일 기반 판정으로 교체(swing/day=SWING·scalp=SCALP·vol_shock=SCALP).
+    overlays = frozenset({MarketOverlay.VOL_SHOCK}) if vol_shock else frozenset()
     policy = _build_exit_policy(
-        _blueprint(thesis_kind=thesis_kind), _candidate(), _snapshot(regime, overlays)
+        _blueprint(), _candidate(style=manifest_style), _snapshot(overlays=overlays)
     )
     assert policy.style is expected_style
 

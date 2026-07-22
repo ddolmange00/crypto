@@ -10,7 +10,6 @@ from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import (
     MarketOverlay,
-    MarketRegime,
     SymbolSnapshot,
     gating_overlays,
 )
@@ -95,15 +94,15 @@ def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
     The weapon DECLARES ``thesis_kind`` + ``runner_fraction`` (blueprint class attrs — colocated,
     구조확정 1). This boundary derives the remaining two fields from the birth-frame CONTEXT:
 
-    * ``style`` (S5) — SWING only when a CONTINUATION thesis (trend-pullback resumption) is CONFIRMED
-      by a live TREND regime AND volatility is calm; otherwise SCALP. Regime is directionless, so this
-      cannot check the trend DIRECTION vs the side — a counter-trend CONTINUATION (e.g. C1's breakdown
-      short while a stale up-trend still reads TREND) CAN be mislabeled SWING. That mislabel is BOUNDED,
-      not prevented here: style shapes ONLY the scale-out aggressiveness of a WINNING position
-      (signal_exit gates ``favorable_r > 0``, and signal_health ignores style entirely), and the hard
-      safety lines (invalidation / kill / liquidation) are style-independent — so a mislabeled SWING at
-      worst banks a winner slightly slower, never holds a loser. (A side-aware regime-direction gate is
-      the calibration follow-up — quant/safety REFUTE S2.)
+    * ``style`` (S5) — SWING for a swing/day weapon in calm volatility, else SCALP. The weapon's
+      manifest style (``candidate.style``) is the HTF-alignment signal: swing/day weapons fire only
+      when a higher-TF trend backs the entry, so they warrant patient banking; scalp weapons ride a
+      burst/fade and bank fast. A VOL_SHOCK forces SCALP regardless. (Superseded the earlier
+      regime-based gate, which — the regime being directionless and "transition" most of the time —
+      mislabeled every swing weapon SCALP and over-scaled patient trades, 2026-07-22 라이브.) This
+      DERIVES the enum from candidate.style; it does not bind candidate.style as an ExitStyle (contract
+      3 — the ratchet reads exit_policy.style). Style shapes only WINNER scale-out aggressiveness; the
+      hard safety lines are style-independent.
     * ``structural_ceiling`` — the weapon's first structural target: the fair-value coordinate a
       MEAN_REVERSION fade rotates toward (signal_health's distance metric), inert context for the rest.
 
@@ -117,10 +116,14 @@ def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
     if isinstance(runner_fraction, bool) or not isinstance(runner_fraction, (int, float)):
         return None
     conditions = snapshot.market_conditions
-    htf_trend_aligned = (
-        thesis_kind is ThesisKind.CONTINUATION
-        and conditions.primary_regime is MarketRegime.TREND
-    )
+    # A weapon's OWN entry conditions encode its HTF-alignment: swing/day weapons fire only when a
+    # higher-TF trend backs the entry (their 1h-EMA alignment gate), scalp weapons ride a burst/fade.
+    # The manifest style (candidate.style ∈ {swing, day, scalp}) captures that disposition FAR better
+    # than the directionless regime, which is "transition" most of the time and so mislabeled every
+    # swing weapon SCALP → over-scaling patient trades (2026-07-22 라이브: A6_swing shed 3분만에).
+    # This DERIVES the ExitStyle enum from candidate.style; it does NOT bind candidate.style AS an
+    # ExitStyle (contract 3 holds — the ratchet still reads exit_policy.style). VOL_SHOCK forces SCALP.
+    htf_trend_aligned = candidate.style in ("swing", "day")
     volatility_shock = MarketOverlay.VOL_SHOCK in conditions.overlays
     style = determine_exit_style(
         htf_trend_aligned=htf_trend_aligned, volatility_shock=volatility_shock
