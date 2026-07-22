@@ -744,9 +744,13 @@ def run_manage_tick(
             # fraction can never drift. Deterministic: SIGNAL_DECAY fires ONLY when classify_signal_exit
             # got a non-None fraction, so this recompute is non-None too (exit_policy is likewise
             # non-None — the fact requires it). The ternaries are defensive belts, not live None paths.
+            # Same guard FORM as classify_signal_exit (initial is not None and > 0) so the fire
+            # decision and the fraction recompute can never desync on the open_fraction domain
+            # (quant REFUTE D). SIGNAL_DECAY only fired because classify passed this, so it is non-None.
+            _initial_qty = position.initial_quantity
             open_fraction = (
-                position.open_quantity / position.initial_quantity
-                if position.initial_quantity
+                position.open_quantity / _initial_qty
+                if _initial_qty is not None and _initial_qty > 0
                 else None
             )
             signal_fraction = signal_exit_fraction(

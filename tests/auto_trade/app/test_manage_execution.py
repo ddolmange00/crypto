@@ -956,6 +956,57 @@ def test_frame_carries_scenario_exit_policy(tmp_path, monkeypatch) -> None:
     assert captured[0].position.exit_policy == policy
 
 
+def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeypatch) -> None:
+    # S4 A/B fix (quant REFUTE): a SIGNAL_DECAY partial must NOT pass through _cap_partial_reduce.
+    # That cap pins a first-fire runner floor (the Zeno guard for fraction-of-residual partials) and
+    # would (a) freeze the signal ratchet's progressive scale-out at one episode and (b) — because a
+    # capped-to-no-op SIGNAL_DECAY keeps winning the P3 election — perpetually suppress the runner
+    # trails (frozen SL). This asserts the partial actually reduces AND that _cap_partial_reduce was
+    # never consulted for it (the absolute-target ratchet self-bounds; open_quantity is the memory).
+    import auto_trade.manage.service as svc
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    stored = assembled.scenario_store.active_scenarios(BASE)[0]
+    policy = ExitPolicy(
+        thesis_kind=ThesisKind.CONTINUATION, style=ExitStyle.SWING, runner_fraction=0.2
+    )
+    seeded = replace(
+        stored,
+        candidate=replace(
+            stored.candidate,
+            payoff=replace(stored.candidate.payoff, exit_policy=policy),
+        ),
+    )
+    # Winning mark -> favorable_r > 0 (winners-only gate); forced health 0.5 -> SIGNAL_DECAY fires
+    # (open 1.0 > desired = 0.2 + 0.8*0.5 = 0.6).
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    monkeypatch.setattr(svc, "signal_health", lambda *a, **k: 0.5)
+    pipeline = _manage_pipeline(assembled)
+    monkeypatch.setattr(
+        pipeline._scenario_store,
+        "active_scenarios",
+        lambda now, include_scenario_ids=None: (seeded,),
+    )
+    cap_calls: list[int] = []
+    original_cap = pipeline._cap_partial_reduce
+
+    def _spy_cap(position, approval):
+        cap_calls.append(1)
+        return original_cap(position, approval)
+
+    monkeypatch.setattr(pipeline, "_cap_partial_reduce", _spy_cap)
+
+    report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.reduced == 1  # the signal partial executed
+    assert cap_calls == []  # _cap_partial_reduce was BYPASSED for SIGNAL_DECAY (A/B fix)
+    open_after = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assert open_after < open_before  # ratcheted down toward the runner
+
+
 # ============================ 42i-a/b R/MFE wiring ============================
 
 

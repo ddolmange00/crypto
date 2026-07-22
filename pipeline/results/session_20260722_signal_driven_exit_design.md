@@ -116,7 +116,20 @@ ExitPolicy:
   라이브 tick raise 불가(전 경로 abstain·geometry recompute arg-identical). take_profit_1 억제는 소프트
   TP1만 무력화(guard·invalidation·current_stop 불가촉). 빈/wrong-side targets guard 확인. → 진행 승인
   (단 breadth pre-pass, sign-off 아님 — 독립스택 필요).
-- **quant-reviewer:** 진행 중(ratchet 경계·Zeno·dualization 재계산).
+- **quant-reviewer (완료 2026-07-22):** S0 잔존=0. ratchet 경계·SHORT 부호·NaN·winners-only·dualization
+  crash 전부 REJECT(정확). **하지만 load-bearing 결함 A/B 발견 → 즉시 수정 완료** (safety 렌즈가 놓친 것):
+  - **A/B (S1 accepted):** 내 stateless ratchet 가정이 기존 `_cap_partial_reduce`(fraction-of-residual
+    Zeno 가드 — 첫 발화에 floor 못박고 "1 에피소드/포지션")와 충돌. SIGNAL_DECAY 이 progressive 못 하고
+    (B), capped-no-op 상태로 P3 선출 계속 이겨 runner 트레일(EXHAUSTION/TREND/BREAKEVEN) 영구 억제 →
+    **frozen SL**(A). **고침 = SIGNAL_DECAY 은 `_cap_partial_reduce` 우회**: 절대-타깃 ratchet 이 스스로
+    bound(desired≥runner=runner floor)·self-latch(open≤desired시 미발화→트레일 재개). Zeno 없음(절대타깃,
+    geometric-to-dust 아님). open_quantity 가 메모리.
+  - **C (S2 accepted):** `open>initial` ADD 게이트가 partial-then-ADD(open≤initial) 놓침 → ratchet 이
+    ADD leg shed. **고침 = 내구 `has_filled_add`(filled_add_rung_ids) 게이트**(exit_policy 있을 때만 read →
+    S6 전 비용 0). ADD 포지션은 트레일/하드라인 소관.
+  - **D (S3 note):** classify(`initial<=0`) vs geometry(truthiness) 가드 폼 상이 → 통일(desync 잠재 봉합).
+  테스트: A/B 통합(spy로 `_cap_partial_reduce` 미호출 + 실감축 확인)·Fix-C 순수 — 전 스위트 3151 passed.
+  → S4 계산기+배선 검수 통과(2-lens S0=0, A/B/C/D 반영). 독립스택(grok/deep-review)은 S6 전 교차.
 
 **S6 재확인 계약 (safety forward findings — 라이브 되기 전 잠금):**
 7. **P3 tiebreak fraction-source (benign·inert):** SIGNAL_DECAY가 REGIME_TRANSITION(둘 다 P3

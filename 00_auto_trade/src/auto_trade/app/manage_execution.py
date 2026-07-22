@@ -1508,9 +1508,23 @@ class ManageExecutionPipeline:
             # (a FlattenDirective, which does not pass through here), and PARTIAL_EXIT is only ever
             # the conviction-softened leg. One partial episode per position, then hold-or-flatten.
             approval = directive.approval
-            approval, partial_floor, exhausted = self._cap_partial_reduce(position, approval)
-            if exhausted:
-                return _HOLD  # episode target already met (the partial budget is spent)
+            if plan.decision.situation is Situation.SIGNAL_DECAY:
+                # S4 (quant REFUTE A/B fix): the signal ratchet reduces to an ABSOLUTE health-implied
+                # target (``desired = runner + (1-runner)·health``, so open never drops below
+                # ``runner_fraction`` = the runner floor) and self-latches (classify_signal_exit
+                # abstains once ``open <= desired``). It is NOT the fraction-of-residual partial the
+                # Zeno cap guards, so ``_cap_partial_reduce`` must not apply: pinning its first-fire
+                # floor would (a) freeze the progressive scale-out at one episode and (b) — because a
+                # capped-to-no-op SIGNAL_DECAY keeps winning the P3 election every tick — perpetually
+                # SUPPRESS the EXHAUSTION/TREND/BREAKEVEN runner trails, leaving the runner on a frozen
+                # SL. Bypassing lets each new health-low actually reduce; once latched, SIGNAL_DECAY
+                # stops firing and the trails resume. No durable floor is persisted — the live
+                # ``open_quantity`` is the ratchet's memory.
+                partial_floor = None
+            else:
+                approval, partial_floor, exhausted = self._cap_partial_reduce(position, approval)
+                if exhausted:
+                    return _HOLD  # episode target already met (the partial budget is spent)
             result = self._market_reduce(
                 plan, approval, position, mark, lease, now,
                 tp1_partial=tp1_partial, partial_floor=partial_floor,
@@ -1597,6 +1611,16 @@ class ManageExecutionPipeline:
                 time_budget_deadline = position.first_fill_at + timedelta(
                     seconds=candidate.payoff.max_holding_seconds
                 )
+        # Only an exit_policy scenario's signal ratchet consults ``has_filled_add`` (S4 quant REFUTE C),
+        # so the durable ADD read is skipped entirely for the price-target path — zero added cost until
+        # a weapon declares an exit_policy (S6), then only those scenarios pay the indexed read.
+        has_filled_add = False
+        if exit_policy is not None:
+            has_filled_add = bool(
+                self._effect_store.filled_add_rung_ids(
+                    position.scenario_id, position.leg_id, position.symbol, side
+                )
+            )
         position_id = (
             f"{position.scenario_id}:{position.leg_id}:{position.symbol}:{side.value}"
         )
@@ -1617,6 +1641,7 @@ class ManageExecutionPipeline:
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,
             exit_policy=exit_policy,
+            has_filled_add=has_filled_add,
         )
         # #7 / Slice-9: reuse the pre-gate SINGLE read when the caller supplied it (no dual read);
         # otherwise derive BOTH the exit flag AND its manual origin here for the reduce/protect-only

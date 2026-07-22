@@ -83,6 +83,12 @@ class PositionSnapshot:
     scenario_expiry: Optional[datetime] = None
     time_budget_deadline: Optional[datetime] = None
     exit_policy: Optional[ExitPolicy] = None
+    # True when this position has ever filled an 08 ADD (durable ``filled_add_rung_ids`` non-empty).
+    # The signal-exit ratchet (S4) is anchored on the INITIAL base, so it abstains once an ADD has
+    # filled — otherwise a partial-then-ADD sequence (which leaves ``open_quantity <= initial`` so the
+    # plain ``open > initial`` test misses it) would let the ratchet shed the ADD leg (quant REFUTE
+    # C). ADD'd positions stay governed by exhaustion/trail/hard lines. ``False`` = no ADD (기존 거동).
+    has_filled_add: bool = False
 
     def __post_init__(self) -> None:
         position_id = self.position_id.strip()

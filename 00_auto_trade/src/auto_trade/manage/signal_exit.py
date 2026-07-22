@@ -20,11 +20,13 @@ Guards (the review contracts, locked here):
 * **Winners only** (contract 1 / A+ 기준 5): fires only when ``favorable_r > 0``. ``signal_health``
   can legitimately read 0 on a LOSING position (a stalled momentum underwater); banking that would
   flatten a loser at a bad price. The profit gate lives HERE, not in the health calculator.
-* **No ADD entanglement**: abstains when ``open_quantity > initial_quantity`` (an active pyramid/
-  ladder ADD). Otherwise the ratchet, anchored on the initial base, would immediately shed the ADD
-  at full health. ADD'd positions stay governed by exhaustion/trail/hard lines; scoped-out here and
-  flagged as an S4 follow-up. (``open_quantity > initial_quantity`` is the codebase's ADD signal —
-  effect_store / soft_facts.)
+* **No ADD entanglement**: abstains when the position has ever filled an 08 ADD
+  (``frame.position.has_filled_add`` — the durable ``filled_add_rung_ids`` signal), NOT merely when
+  ``open_quantity > initial_quantity``. The plain ``open > initial`` test misses a partial-THEN-add
+  sequence (a signal partial drops open below initial, then an ADD refills to ``<= initial``), where
+  the initial-anchored ratchet would shed the ADD leg (quant REFUTE C). The durable flag catches it.
+  ADD'd positions stay governed by exhaustion/trail/hard lines. (The ``open_fraction > 1`` guard in
+  :func:`signal_exit_fraction` stays as a defensive belt for the open-above-initial case.)
 * **Always leaves a runner** (``partial_ceiling``): never sheds more than the ceiling in one tick, so
   a soft signal decay never fully flattens a position — full exits belong to the hard lines.
 * **Dust-avoidance** (``min_exit_fraction``): a sub-threshold overhang does not fire a nibble.
@@ -136,6 +138,8 @@ def classify_signal_exit(
         return ()
     if not math.isfinite(fav) or fav <= 0:
         return ()  # winners only (contract 1): never bank a losing/breakeven position
+    if position.has_filled_add:
+        return ()  # an ADD has filled -> ratchet would shed the ADD leg; defer to trail/hard lines
     initial = position.initial_quantity
     if initial is None or initial <= 0:
         return ()  # no base to ratchet against -> abstain

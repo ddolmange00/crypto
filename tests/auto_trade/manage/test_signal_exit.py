@@ -95,7 +95,9 @@ def _policy(kind=ThesisKind.MOMENTUM, runner=0.3, ceiling=None) -> ExitPolicy:
     )
 
 
-def _snapshot(*, exit_policy, open_quantity=1.0, initial_quantity=1.0, side=Side.LONG) -> PositionSnapshot:
+def _snapshot(
+    *, exit_policy, open_quantity=1.0, initial_quantity=1.0, side=Side.LONG, has_filled_add=False
+) -> PositionSnapshot:
     return PositionSnapshot(
         position_id="pos-1",
         position_version=1,
@@ -108,6 +110,7 @@ def _snapshot(*, exit_policy, open_quantity=1.0, initial_quantity=1.0, side=Side
         liquidation_guard_price=70.0,
         initial_quantity=initial_quantity,
         exit_policy=exit_policy,
+        has_filled_add=has_filled_add,
     )
 
 
@@ -144,6 +147,16 @@ def test_classify_is_winners_only(favorable_r) -> None:
 def test_classify_abstains_without_initial_quantity() -> None:
     frame = _frame(_snapshot(exit_policy=_policy(), initial_quantity=None))
     assert classify_signal_exit(frame, health=0.0, favorable_r=1.0, config=_CFG) == ()
+
+
+def test_classify_abstains_on_a_filled_add_even_below_initial() -> None:
+    # Fix C (quant REFUTE): a position that has filled an ADD is frozen for signal-exit even when
+    # open_quantity <= initial_quantity (the partial-then-ADD sequence the plain open>initial test
+    # misses) — else the initial-anchored ratchet would shed the ADD leg.
+    frame = _frame(
+        _snapshot(exit_policy=_policy(), open_quantity=0.8, initial_quantity=1.0, has_filled_add=True)
+    )
+    assert classify_signal_exit(frame, health=0.2, favorable_r=1.0, config=_CFG) == ()
 
 
 def test_classify_holds_a_healthy_winner() -> None:
