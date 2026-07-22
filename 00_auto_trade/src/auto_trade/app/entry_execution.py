@@ -749,29 +749,36 @@ class EntryExecutionPipeline:
         # patched here, §3-J). Partial exits + runner (08 manage, slice 41b) are deferred — this
         # is a single closePosition target (the OCO sibling of the stop). The target level is
         # OWNED upstream (scenario payoff); this module only reads targets[0].
-        fill_price = entry_projection.average_fill_price
-        if fill_price is None:
-            raise RuntimeError("filled entry projection must carry an average price")
-        target_price = intent.payoff.targets[0].band.reference
-        tp_on_gain_side = (
-            target_price > fill_price
-            if intent.side is Side.LONG
-            else target_price < fill_price
-        )
-        if tp_on_gain_side:
-            take_profit_approval = self._protective_approval(
-                intent,
-                order_base,
-                management_approval_id=f"mgmt-take-profit:{client_order_id}",
-                stop_price=None,
-                take_profit_price=target_price,
+        # S6 "TP 제거": a signal-driven scenario (``exit_policy`` declared) OWNS its exits via the
+        # SIGNAL_DECAY ratchet (08 manage) — do NOT place a fixed price-target take-profit order (the
+        # OCO sibling that would close at ``targets[0]``). The stop still protects the position (armed
+        # below, independent of this block); the signal path banks. An un-migrated scenario (no
+        # exit_policy) keeps the price-target TP exactly as before. ``targets`` guarded for the
+        # (defensive) empty-targets case S1 permits.
+        if intent.payoff.exit_policy is None and intent.payoff.targets:
+            fill_price = entry_projection.average_fill_price
+            if fill_price is None:
+                raise RuntimeError("filled entry projection must carry an average price")
+            target_price = intent.payoff.targets[0].band.reference
+            tp_on_gain_side = (
+                target_price > fill_price
+                if intent.side is Side.LONG
+                else target_price < fill_price
             )
-            take_profit_order = build_protective_order(
-                take_profit_approval,
-                entry_projection,
-                client_order_id=f"take-profit:{client_order_id}",
-            )
-            self._arm_protective_order(take_profit_order, lease, now)
+            if tp_on_gain_side:
+                take_profit_approval = self._protective_approval(
+                    intent,
+                    order_base,
+                    management_approval_id=f"mgmt-take-profit:{client_order_id}",
+                    stop_price=None,
+                    take_profit_price=target_price,
+                )
+                take_profit_order = build_protective_order(
+                    take_profit_approval,
+                    entry_projection,
+                    client_order_id=f"take-profit:{client_order_id}",
+                )
+                self._arm_protective_order(take_profit_order, lease, now)
 
         # Credit the stop's protection debt LAST — the single idempotency barrier that fires
         # only after BOTH bracket legs are armed, so a resume re-drives every prior txn as a

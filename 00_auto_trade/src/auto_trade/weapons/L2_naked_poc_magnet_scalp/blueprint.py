@@ -8,6 +8,7 @@ import json
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
@@ -16,6 +17,9 @@ class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
         {("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body")}
     )
     declared_invalidation_rules = frozenset({"closed_break_or_poc_pretouch"})
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.MEAN_REVERSION
+    runner_fraction = 0.15
 
     def __init__(self) -> None:
         super().__init__(

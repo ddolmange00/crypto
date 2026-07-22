@@ -7,6 +7,7 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.single_leg import build_single_leg_candidate
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import Side
 
 
@@ -18,6 +19,9 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
         {("breakout_retest", "close_accepts_beyond_broken_level")}
     )
     declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.MOMENTUM
+    runner_fraction = 0.2
 
     def __init__(self) -> None:
         super().__init__(

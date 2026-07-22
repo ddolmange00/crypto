@@ -101,7 +101,19 @@ ExitPolicy:
   - 14 테스트(γ 단조·SCALP>SWING·runner 도달·관용·2×2 truth table) + 전 스위트 3165 passed.
   - **검수**: S5는 검증된 S4 ratchet의 bounded 확장(γ 지수·순수 결정)이라 자체 2-lens 생략, **S6 pre-go-live
     통합 2-lens + 독립스택(grok/deep-review)에 포함**(S4 렌즈 권고 — 완성 시스템 일괄 검수). 계약 3 self-verify 완료.
-- **S6 전략별 ExitPolicy 선언** 🔬 (설계 확정 2026-07-22, 구현 대기 — researcher 매핑 후):
+- **S6 전략별 ExitPolicy 선언** ✅ 구현 완료 (2026-07-22, 🔒 go-live 2-lens 검수 중):
+  **18 weapon 전부 선언** — thesis_kind 매핑(researcher detector 검증): MOMENTUM=3(B/BM1/BM2, runner 0.2) ·
+  CONTINUATION=8(A/A5/A6/BM3/C1/C2/L1/L3, 0.35) · MEAN_REVERSION=7(L2/L4/RF1/RF3/RF4/RF6/S, 0.15).
+  각 blueprint에 `thesis_kind`+`runner_fraction` ClassVar(colocated, 3 병렬 에이전트). materializer가
+  `_build_exit_policy`로 조립·stamp: **style=determine_exit_style(htf_trend_aligned=(CONTINUATION∧regime
+  TREND), volatility_shock=VOL_SHOCK)** — regime 무방향성으로 reversal 오분류하는 naive 'regime TREND'
+  회피(reversal=MEAN_REVERSION이라 절대 SWING 안 됨). structural_ceiling=targets[0].band(MEAN_REVERSION
+  공정가). **targets 유지**(sizing/edge/geometry 보존), entry_execution이 exit_policy시 **실제 TP 주문 스킵**
+  (진짜 TP 제거 — S4는 manage partial만 억제했음). 미선언 weapon=None(graceful, byte-identical).
+  end-to-end 검증: RF1 materialize→exit_policy(MEAN_REVERSION·0.15·range-mean ceiling). _build_exit_policy
+  9 테스트 + 전 스위트 3174 passed. **go-live라 통합 2-lens(safety+quant, S4 재확인 계약 P3 tiebreak·
+  partial_ceiling 포함) + 독립스택(grok/deep-review) 필수 → S7 재기동 전.**
+  --- 원 설계 노트 ---
   **18 weapon**(15 아님 — A5/A6/A/BM1~3/B/C1/C2/L1~4/RF1/3/4/6/S). 설계 = **materializer-stamp**:
   - **weapon 선언**: 각 blueprint에 `thesis_kind`(ClassVar) + `runner_fraction`(ClassVar) 추가(2줄/weapon).
     thesis_kind 매핑은 researcher가 detector 의미로 판정(burst/breakout=MOMENTUM · fade/mr/reversal/magnet=

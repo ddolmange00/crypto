@@ -26,6 +26,7 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 from auto_trade.weapons.L3_trendline_bounce_day.detectors import TrendlineGeometry
 
@@ -40,6 +41,9 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
     declared_invalidation_rules = frozenset(
         {"closed_bar_beyond_projected_trendline_buffer"}
     )
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.CONTINUATION
+    runner_fraction = 0.35
 
     def __init__(self, *, invalidation_buffer_atr: float = 0.25) -> None:
         if not 0 < invalidation_buffer_atr <= 2:

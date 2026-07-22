@@ -8,13 +8,23 @@ from typing import Optional
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.models import MarketOverlay, SymbolSnapshot, gating_overlays
+from auto_trade.observe.models import (
+    MarketOverlay,
+    MarketRegime,
+    SymbolSnapshot,
+    gating_overlays,
+)
 from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     BlueprintDeclarationError,
 )
 from auto_trade.scenario.geometry import validate_scenario_geometry
-from auto_trade.scenario.models import ScenarioCandidate
+from auto_trade.scenario.models import (
+    ExitPolicy,
+    ScenarioCandidate,
+    ThesisKind,
+    determine_exit_style,
+)
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion
 
@@ -76,6 +86,48 @@ def _unsupported_overlays(blueprint, snapshot: SymbolSnapshot) -> frozenset:
     return gating_overlays(
         snapshot.market_conditions.overlays,
         frozenset(MarketOverlay) - frozenset(declared),
+    )
+
+
+def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
+    """The signal-driven ExitPolicy for a materialized candidate (S6), or ``None``.
+
+    The weapon DECLARES ``thesis_kind`` + ``runner_fraction`` (blueprint class attrs — colocated,
+    구조확정 1). This boundary derives the remaining two fields from the birth-frame CONTEXT:
+
+    * ``style`` (S5) — SWING only when a CONTINUATION thesis (trend-pullback resumption) is CONFIRMED
+      by a live TREND regime AND volatility is calm; otherwise SCALP. Regime is directionless, so a
+      naive "regime is TREND" would mislabel counter-trend reversals — gating on CONTINUATION avoids
+      that (reversal weapons are MEAN_REVERSION and never qualify).
+    * ``structural_ceiling`` — the weapon's first structural target: the fair-value coordinate a
+      MEAN_REVERSION fade rotates toward (signal_health's distance metric), inert context for the rest.
+
+    ``None`` when the weapon has not declared a ``thesis_kind`` (an un-migrated blueprint keeps its
+    price-target exit path — graceful rollout, never a hard break).
+    """
+    thesis_kind = getattr(blueprint, "thesis_kind", None)
+    if not isinstance(thesis_kind, ThesisKind):
+        return None
+    runner_fraction = getattr(blueprint, "runner_fraction", None)
+    if isinstance(runner_fraction, bool) or not isinstance(runner_fraction, (int, float)):
+        return None
+    conditions = snapshot.market_conditions
+    htf_trend_aligned = (
+        thesis_kind is ThesisKind.CONTINUATION
+        and conditions.primary_regime is MarketRegime.TREND
+    )
+    volatility_shock = MarketOverlay.VOL_SHOCK in conditions.overlays
+    style = determine_exit_style(
+        htf_trend_aligned=htf_trend_aligned, volatility_shock=volatility_shock
+    )
+    structural_ceiling = (
+        candidate.payoff.targets[0].band if candidate.payoff.targets else None
+    )
+    return ExitPolicy(
+        thesis_kind=thesis_kind,
+        style=style,
+        runner_fraction=float(runner_fraction),
+        structural_ceiling=structural_ceiling,
     )
 
 
@@ -156,6 +208,18 @@ def materialize_scenario(
     # this field, and after ``input_digest`` / ``scenario_id`` have been computed by the blueprint
     # from the OPINION inputs — so idempotency keys (entry/idempotency.py:104 uses input_digest)
     # are byte-identical whether or not an overlay was active.
+    # S6: stamp the signal-driven ExitPolicy (thesis_kind/runner declared by the weapon; style +
+    # structural_ceiling derived from the birth-frame context here). Applied AFTER the blueprint's
+    # geometry/emission assertions and the digest — like market_overlays — so the weapon can neither
+    # set nor be blamed for it and idempotency keys stay byte-identical. targets are KEPT (they remain
+    # the sizing/edge geometry + the structural_ceiling source); the signal path OWNS exits (the entry
+    # TP order is skipped in entry_execution and the manage TP1 partial is suppressed). ``None`` for an
+    # un-migrated weapon -> the price-target path is unchanged (byte-identical rollout).
+    exit_policy = _build_exit_policy(blueprint, candidate, snapshot)
+    if exit_policy is not None:
+        candidate = replace(
+            candidate, payoff=replace(candidate.payoff, exit_policy=exit_policy)
+        )
     return MaterializationResult(
         action=MaterializationAction.MATERIALIZED,
         code="scenario_materialized",

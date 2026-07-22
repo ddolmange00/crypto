@@ -9,6 +9,7 @@ from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
@@ -24,6 +25,9 @@ class MomentumBurstScalpBlueprint(ScenarioBlueprint):
     declared_invalidation_rules = frozenset(
         {"closed_15m_breaks_impulse_origin_with_prior_atr_buffer"}
     )
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.MOMENTUM
+    runner_fraction = 0.2
 
     def __init__(self) -> None:
         super().__init__(

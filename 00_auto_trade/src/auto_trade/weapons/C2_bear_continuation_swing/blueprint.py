@@ -4,6 +4,7 @@ from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
 from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
@@ -17,6 +18,9 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
     declared_invalidation_rules = frozenset(
         {"closed_15m_above_bear_continuation_boundary"}
     )
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.CONTINUATION
+    runner_fraction = 0.35
 
     def __init__(self, *, invalidation_buffer_atr: float = 0.25) -> None:
         if not 0 < invalidation_buffer_atr <= 2:

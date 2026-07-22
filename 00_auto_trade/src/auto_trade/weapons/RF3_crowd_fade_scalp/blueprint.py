@@ -32,6 +32,7 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
@@ -48,6 +49,9 @@ _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
 class CrowdFadeScalpBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.MEAN_REVERSION
+    runner_fraction = 0.15
 
     def __init__(self) -> None:
         super().__init__(

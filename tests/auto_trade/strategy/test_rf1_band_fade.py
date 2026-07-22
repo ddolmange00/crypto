@@ -307,6 +307,15 @@ def test_vwap_long_blueprint_targets_the_range_mean() -> None:
         detection.micro_anchors[0].band.mid  # envelope mid == VWAP
     )
     assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
+    # S6 end-to-end: the materializer stamped a signal-driven ExitPolicy on this REAL weapon.
+    from auto_trade.scenario.models import ThesisKind
+
+    exit_policy = candidate.payoff.exit_policy
+    assert exit_policy is not None
+    assert exit_policy.thesis_kind is ThesisKind.MEAN_REVERSION  # RF1 fades to the mean
+    assert exit_policy.runner_fraction == pytest.approx(0.15)
+    # the fair-value coordinate (structural_ceiling) = the weapon's range-mean target, kept in place
+    assert exit_policy.structural_ceiling == candidate.payoff.targets[0].band
 
 
 def test_vwap_short_blueprint_is_the_geometric_mirror() -> None:

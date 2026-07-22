@@ -29,6 +29,7 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
@@ -45,6 +46,9 @@ _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
 class FundingFadeScalpBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+    # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
+    thesis_kind = ThesisKind.MEAN_REVERSION
+    runner_fraction = 0.15
     # Overlay opt-in (scenario/materializer._unsupported_overlays). DERIVATIVE_DISLOCATION is
     # the regime this weapon is FOR: the overlay enters at |funding| >= 0.003
     # (observe/conditions.py:106), a strict subset of the detector's own |funding| >= 0.0005
