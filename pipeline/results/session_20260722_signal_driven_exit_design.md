@@ -108,7 +108,28 @@ ExitPolicy:
   테스트 3+1건 추가. **F3(fail-closed 안전, note) → 닫힌-enum 커버리지 테스트 추가**(미래 4번째 kind가
   None 반환 시 스위트 실패). → S3 계산기 검수 통과.
 
-**추가 S4 계약 (quant forward findings):**
+### 4-B. S4 검수 결과 + S6 재확인 계약
+
+**S4 signal-exit 2-lens REFUTE (liquidation_logic):**
+- **safety-auditor (완료 2026-07-22):** S0 잔존=0. 4대 red line 전부 보존 — SIGNAL_DECAY(P3)은 모든
+  hard fact(P0~P2) 아래, flatten 불가(partial_ceiling·no FULL_EXIT), 손실 청산 불가(favorable_r>0),
+  라이브 tick raise 불가(전 경로 abstain·geometry recompute arg-identical). take_profit_1 억제는 소프트
+  TP1만 무력화(guard·invalidation·current_stop 불가촉). 빈/wrong-side targets guard 확인. → 진행 승인
+  (단 breadth pre-pass, sign-off 아님 — 독립스택 필요).
+- **quant-reviewer:** 진행 중(ratchet 경계·Zeno·dualization 재계산).
+
+**S6 재확인 계약 (safety forward findings — 라이브 되기 전 잠금):**
+7. **P3 tiebreak fraction-source (benign·inert):** SIGNAL_DECAY가 REGIME_TRANSITION(둘 다 P3
+   PARTIAL_EXIT)과 co-fire 시 `situation.value` 알파벳순("regime"<"signal")으로 REGIME이 tiebreak을
+   이겨 fraction이 `signal_exit_fraction`이 아닌 `tp1_scaleout_fraction`이 됨. 무해(둘 다 runner 남김·
+   다음 tick 자기교정·same_priority_floor로 TIGHTEN 강등 방지)하나 신호 ratchet이 그 co-fire서 fraction을
+   구동 못 함. S6서 라이브 될 때 재확인 — 신호가 fraction을 구동해야 하면 SIGNAL_DECAY에 P3 tiebreak
+   우선 부여(또는 firing facts에 SIGNAL_DECAY 있으면 신호 fraction 사용). EVENT_WINDOW는 NO_PRODUCER라
+   실 co-fire 불가(REGIME만 라이브).
+8. **partial_ceiling >0.9999 config edge (uncertain):** 기본 0.90서 unreachable·env 미노출(S6-inert).
+   S5/S6가 partial_ceiling을 튜닝 노출하면 그때 하드닝(residual<DUST → build_reduce_directive raise).
+
+**추가 S4 계약 (S3 quant forward findings):**
 5. **F2 — resolver 우선순위:** MOMENTUM health(정체 시 0)이 soft_facts TREND_ALIVE(momentum≥0=hold)와
    같은 tick에 상충. S4 resolver는 MOMENTUM-kind 포지션에서 signal_health를 TREND_ALIVE보다 우선시키거나
    soft_facts를 thesis_kind로 게이트해야 함(정체 돌파가 "hold"와 "scale out" 동시 지시되는 것 방지).
