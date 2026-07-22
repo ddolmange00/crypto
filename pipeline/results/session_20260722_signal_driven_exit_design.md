@@ -113,6 +113,17 @@ ExitPolicy:
   end-to-end 검증: RF1 materialize→exit_policy(MEAN_REVERSION·0.15·range-mean ceiling). _build_exit_policy
   9 테스트 + 전 스위트 3174 passed. **go-live라 통합 2-lens(safety+quant, S4 재확인 계약 P3 tiebreak·
   partial_ceiling 포함) + 독립스택(grok/deep-review) 필수 → S7 재기동 전.**
+
+  **S6 go-live 검수 결과:**
+  - **safety-auditor (완료 2026-07-22):** S0 잔존=0, 미차단. red line 전부 코드 확인 — 스톱은 TP와 독립·먼저
+    arm(포지션 무보호 불가), SIGNAL_DECAY(P3) hard fact 못 이김, TP1 억제는 소프트만(invalidation/guard/stop
+    불가촉), style은 손실 포지션에 무효과(winners-only). forward 3건:
+    ① **C1 (S2):** CONTINUATION 선언이 materializer docstring 근거("reversal은 MEAN_REVERSION이라 SWING 불가")를
+       거짓으로 만듦 — C1은 reversal-이름 CONTINUATION(breakdown 지속). 안전은 winners-only+hard-lines가 bound →
+       **docstring 근거를 실제 불변식으로 교정**. C1=CONTINUATION은 semantics 맞음(target=하위 구조선, mean 아님).
+    ② **geometry.py:15 (S2):** targets[0] 무조건 read — S6가 targets 유지라 inert, TP-less 미도달(향후 guard).
+    ③ **stale docstring (S3):** entry/exit lane "TP leg" 주석 — signal-exit single-leg 반영.
+  - **quant-reviewer:** 진행 중(structural_ceiling RF3/4/6/S 정확성·thesis_kind·sizing 불일치).
   --- 원 설계 노트 ---
   **18 weapon**(15 아님 — A5/A6/A/BM1~3/B/C1/C2/L1~4/RF1/3/4/6/S). 설계 = **materializer-stamp**:
   - **weapon 선언**: 각 blueprint에 `thesis_kind`(ClassVar) + `runner_fraction`(ClassVar) 추가(2줄/weapon).
