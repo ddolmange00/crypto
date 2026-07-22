@@ -34,11 +34,22 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
+
+# 봇의 순수-계산 모듈(observe/macro_calendar·level_regime)을 SSOT 로 import 하기 위해
+# ``00_auto_trade/src`` 를 경로에 얹는다. 대시보드는 프로젝트 루트에서 ``python3 -m dashboard.app``
+# 로 뜨는데 그 경로엔 auto_trade 가 없어, 이 삽입이 없으면 _build_upcoming_macro_events /
+# _build_macro_calendar / _level_regime_cell 의 ``from auto_trade... import`` 가 전부 조용히 실패
+# (fail-soft [])해 **주요 일정·달력이 항상 빈칸**이었다(2026-07-23 실측 — 조용한 폴백=거짓 정상).
+# V3 durable STORE 는 여전히 sqlite 직독(이 경로와 무관 — 결합 아님). 순수-계산만 봇 모듈 재사용.
+_AUTO_TRADE_SRC = Path(__file__).resolve().parents[1] / "00_auto_trade" / "src"
+if _AUTO_TRADE_SRC.is_dir() and str(_AUTO_TRADE_SRC) not in sys.path:
+    sys.path.insert(0, str(_AUTO_TRADE_SRC))
 
 # Binance USDⓈ-M futures **mainnet** public base (klines/ticker — 무인증). 2026-07-20 인라인:
 # V2 cutover 로 은퇴하는 ``trade/`` 트리 의존을 끊기 위해 상수를 대시보드 자체 보유(단일 리터럴).
@@ -4508,13 +4519,62 @@ def _build_upcoming_macro_events(now: datetime, *, limit: int = 6) -> list[dict[
             {
                 "kind": event.kind.value.upper(),
                 "label": event.label,
-                "date": event.scheduled_at.strftime("%m-%d %H:%M UTC"),
+                # KST 표기 — 달력 위젯(KST 셀)·대시보드 전체 KST 경계와 정합(UTC 표기면 FOMC 가
+                # 달력의 익일 셀과 하루 어긋나 보인다).
+                "date": event.scheduled_at.astimezone(_KST).strftime("%m-%d %H:%M KST"),
                 "d_days": max(0, int(delta_days) + (1 if delta_days > 0 else 0)),
             }
         )
         if len(out) >= limit:
             break
     return out
+
+
+def _build_macro_calendar(now: datetime) -> dict[str, Any]:
+    """봇 매크로 캘린더(FOMC/CPI/NFP) → KST 달력 위젯 데이터 (mirror·순수계산·fail-soft).
+
+    ``_build_upcoming_macro_events`` 와 같은 SSOT(``observe/macro_calendar.all_events``)를 쓰되,
+    달력 그리드가 필요한 **KST 기준 날짜/시각**(iso·time)과 전 미래 이벤트를 낸다. 시각 변환이
+    핵심: FOMC 는 UTC 18:00(=KST 익일 03:00)이라 UTC 날짜로 셀을 찍으면 하루 어긋난다 — 대시보드
+    전체 KST 경계(텔레그램·대표님 시간대)와 정합시킨다. import/계산 실패는 빈 shape(fail-soft).
+    """
+    try:
+        from auto_trade.observe.macro_calendar import all_events, calendar_runway_days
+    except Exception:  # noqa: BLE001 — 대시보드는 봇 import 실패에 죽지 않는다
+        return {"events": [], "runway_days": None, "months": [], "today_kst": None}
+    events: list[dict[str, Any]] = []
+    for event in all_events():
+        delta_days = (event.scheduled_at - now).total_seconds() / 86400.0
+        if delta_days < -0.5:
+            continue
+        local = event.scheduled_at.astimezone(_KST)
+        events.append(
+            {
+                "kind": event.kind.value.upper(),
+                "label": event.label,
+                "iso": local.strftime("%Y-%m-%d"),  # KST 날짜 = 달력 셀 배치 기준
+                "time": local.strftime("%H:%M"),     # KST 시각
+                "d_days": max(0, int(delta_days) + (1 if delta_days > 0 else 0)),
+            }
+        )
+    now_kst = now.astimezone(_KST)
+    months: list[str] = []
+    y, m = now_kst.year, now_kst.month
+    for _ in range(2):  # 그리드 = 이번 달 + 다음 달(KST); 그 이후는 JS 가 "이후 일정" 리스트로
+        months.append(f"{y:04d}-{m:02d}")
+        m += 1
+        if m > 12:
+            m, y = 1, y + 1
+    try:
+        runway = round(calendar_runway_days(now), 1)
+    except Exception:  # noqa: BLE001
+        runway = None
+    return {
+        "events": events,
+        "runway_days": runway,
+        "months": months,
+        "today_kst": now_kst.strftime("%Y-%m-%d"),
+    }
 
 
 def _level_regime_cell(
@@ -4591,6 +4651,8 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
         # 봇의 매크로 캘린더 SSOT 직독(순수 계산 — 저장 불필요). 아래 조기 return 경로에서도
         # 채워진 채로 나가야 한다: 미장 관측 스토어가 없어도 일정은 계산 가능하기 때문이다.
         "upcoming": _build_upcoming_macro_events(datetime.now(timezone.utc)),
+        # 달력 위젯(KST 월 그리드) — upcoming 과 같은 SSOT, 조기 return 경로에서도 채워 나간다.
+        "calendar": _build_macro_calendar(datetime.now(timezone.utc)),
         "generated_at_utc": None,
         "blank_reason": None, "error": None,
     }

@@ -225,6 +225,39 @@ def test_manage_shadow_offline_empty_when_missing(tmp_path):
     assert ai["total"] == 0 and ai["by_action"] == [] and ai["recent"] == []
 
 
+def test_macro_calendar_kst_shape():
+    """봇 매크로 캘린더 → KST 달력 데이터. crypto_reader 의 sys.path 삽입 덕에 auto_trade
+    import 가 되어 events 가 채워짐(프로덕션 PYTHONPATH 부재서 [] 로 조용히 비던 버그 회귀 잠금).
+    FOMC(UTC 18:00) → KST 03:00 익일 변환이 핵심 불변식."""
+    from datetime import datetime, timezone
+
+    from dashboard.crypto_reader import _build_macro_calendar
+
+    now = datetime(2026, 7, 23, 5, 0, tzinfo=timezone.utc)  # = KST 2026-07-23 14:00
+    cal = _build_macro_calendar(now)
+    assert cal["today_kst"] == "2026-07-23"
+    assert cal["months"] == ["2026-07", "2026-08"]  # 이번 달 + 다음 달(KST)
+    assert cal["runway_days"] and cal["runway_days"] > 0
+    assert cal["events"], "이벤트 비어있음 — auto_trade import 실패(sys.path 회귀)"
+    for e in cal["events"]:
+        assert len(e["iso"]) == 10 and e["iso"][4] == "-"  # YYYY-MM-DD
+        assert ":" in e["time"] and e["kind"] in ("FOMC", "CPI", "NFP")
+        assert isinstance(e["d_days"], int) and e["d_days"] >= 0
+    # FOMC = 14:00 ET → KST 익일 새벽(하루 넘어감). ET DST 반영: 여름(EDT)=03:00, 겨울(EST)=04:00.
+    # 이 변환이 틀리면 달력 셀이 하루 어긋난다(UTC 날짜로 찍는 버그).
+    fomcs = [e for e in cal["events"] if e["kind"] == "FOMC"]
+    assert fomcs and all(e["time"] in ("03:00", "04:00") for e in fomcs)
+
+
+def test_macro_calendar_reaches_market_brief(tmp_path):
+    """calendar 는 market_brief 소비자까지 실려야 한다(store 부재 offline 경로에서도 순수계산 채움)."""
+    from dashboard.crypto_reader import _build_market_brief
+
+    mb = _build_market_brief(tmp_path)  # 미장 스토어 부재 → 조기 return 경로
+    assert "calendar" in mb and isinstance(mb["calendar"].get("events"), list)
+    assert mb["calendar"]["events"], "조기 return 경로에서 calendar 가 비었다"
+
+
 # ─── app (needs fastapi; skips cleanly if the dep is not yet installed) ──────
 
 def test_create_app_and_api_crypto(tmp_path):

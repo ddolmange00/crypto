@@ -383,6 +383,22 @@
     .mbcomp{ display:inline-block; border:1px solid var(--line); border-radius:4px; padding:2px 8px;
       margin:0 5px 5px 0; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums }
     .mbcomp.up{ color:#0f8a5f; border-color:#bfe2cd } .mbcomp.dn{ color:#c0392b; border-color:#eccaca }
+    /* 주요 일정 달력(KST 월 그리드 — 봇 매크로 캘린더 mirror) */
+    .calwrap{ display:flex; gap:16px; flex-wrap:wrap; margin-top:4px }
+    .calmonth{ flex:1 1 280px; min-width:250px }
+    .calhdr{ font-weight:600; font-size:13px; margin-bottom:6px; color:var(--txt) }
+    .calgrid{ display:grid; grid-template-columns:repeat(7,1fr); gap:3px }
+    .calwd{ text-align:center; font-size:10.5px; color:var(--mute2); padding:2px 0; font-family:var(--mono) }
+    .calwd.sun{ color:var(--red) } .calwd.sat{ color:var(--blue) }
+    .calcell{ min-height:38px; border:1px solid var(--line); border-radius:5px; padding:3px 4px;
+      display:flex; flex-direction:column; gap:2px; background:var(--panel2) }
+    .calcell.blank{ border:none; background:transparent }
+    .calcell .caldate{ font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums }
+    .calcell.hasev{ background:rgba(47,107,214,.07); border-color:#cdd8ee }
+    .calcell.today{ outline:2px solid var(--amber); outline-offset:-1px }
+    .calcell.today .caldate{ font-weight:700; color:var(--txt) }
+    .calev{ display:flex; flex-wrap:wrap; gap:3px; font-size:9.5px; font-weight:700; line-height:1.1; font-family:var(--mono) }
+    .caldot{ display:inline-block; width:8px; height:8px; border-radius:50%; vertical-align:middle; margin-right:3px }
     .mbreason{ padding:5px 0 5px 14px; position:relative; font-size:13.5px; line-height:1.6; color:var(--txt) }
     .mbreason::before{ content:"·"; position:absolute; left:2px; color:var(--mute2) }
     /* P0 주요 뉴스 카드 */
@@ -626,8 +642,9 @@
           <div class="brief-live">
             <div class="subhead">미장 스냅샷 <span class="hint muted" id="mbUsMeta"></span></div>
             <div class="kpistrip" id="mbUs" style="margin-top:8px"></div>
-            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">FOMC/CPI/NFP · 봇 매크로 캘린더 직독</span></div>
+            <div class="subhead" style="margin-top:12px">다가오는 주요 일정 <span class="hint muted">FOMC/CPI/NFP · 봇 매크로 캘린더 직독 · KST</span></div>
             <div id="mbUpcoming"></div>
+            <div id="mbCalendar" style="margin-top:12px"></div>
           </div>
           <!-- 아래 축(AI 해석·방향성·실적·소셜·뉴스)은 V2 외부 수집기(FRED/NEWS/CRYPTOPANIC/로컬 LLM)가
                2026-07-20 purge 로 삭제됨 — 생산자 없음(재구축 미정). shell·painter 만 보존(재부착용). -->
@@ -2245,6 +2262,8 @@
             `<div class="interp ${near.d_days <= 0 ? "warn" : ""}">${esc(evTxt)}</div>`);
         }
       }
+      // ②-b 주요 일정 달력(KST 월 그리드) — 봇 매크로 캘린더 SSOT 직독(mirror)
+      renderMacroCalendar(mb.calendar || null);
       // ③ 오늘의 방향성 상세(bias 전체 근거 + 컴포넌트 + 주의 시간대)
       const biasBox = $("mbBias"), bMeta = $("mbBiasMeta");
       if (biasBox) {
@@ -3482,6 +3501,55 @@
           { key:"confidence", label:"확신", num:true, render:v=>v==null?"—":num(v,3) },
           { key:"reason", label:"근거", render:(v,r)=>`<span class="muted">${esc(v||"")}</span>` },
         ], true)}`;
+    }
+
+    function renderMacroCalendar(cal) {
+      const box = $("mbCalendar");
+      if (!box) return;
+      cal = cal || {};
+      const events = cal.events || [], months = cal.months || [], today = cal.today_kst || "";
+      if (!events.length || !months.length) {
+        box.innerHTML = `<div class="empty muted">매크로 일정 없음${cal.runway_days != null ? ` (runway ${cal.runway_days}일)` : " — 봇 매크로 캘린더 로드 실패(observe/macro_calendar)"}</div>`;
+        return;
+      }
+      const kindColor = { FOMC: "var(--red)", CPI: "var(--blue)", NFP: "var(--amber)" };
+      const kindLabel = { FOMC: "FOMC", CPI: "CPI", NFP: "고용" };
+      const byDay = {};
+      events.forEach(e => { (byDay[e.iso] = byDay[e.iso] || []).push(e); });
+      const WD = ["일", "월", "화", "수", "목", "금", "토"];
+      const pad = (n) => String(n).padStart(2, "0");
+      const monthGrid = (ym) => {
+        const [Y, M] = ym.split("-").map(Number);
+        const startWd = new Date(Date.UTC(Y, M - 1, 1)).getUTCDay();   // TZ-무관(KST 셀은 reader 가 확정)
+        const days = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+        let cells = "";
+        for (let i = 0; i < startWd; i++) cells += `<div class="calcell blank"></div>`;
+        for (let d = 1; d <= days; d++) {
+          const iso = `${Y}-${pad(M)}-${pad(d)}`;
+          const evs = byDay[iso] || [];
+          const isToday = iso === today;
+          const evLabel = evs.length
+            ? `<div class="calev">${evs.map(e => `<span title="${esc(e.label)} ${esc(e.time)} KST" style="color:${kindColor[e.kind] || "var(--muted)"}">${esc(kindLabel[e.kind] || e.kind)}</span>`).join("")}</div>`
+            : "";
+          cells += `<div class="calcell${isToday ? " today" : ""}${evs.length ? " hasev" : ""}"><span class="caldate">${d}</span>${evLabel}</div>`;
+        }
+        return `<div class="calmonth"><div class="calhdr">${Y}년 ${M}월</div><div class="calgrid">`
+          + WD.map((w, i) => `<div class="calwd${i === 0 ? " sun" : i === 6 ? " sat" : ""}">${w}</div>`).join("")
+          + `${cells}</div></div>`;
+      };
+      const inGrid = new Set(months);
+      const later = events.filter(e => !inGrid.has(e.iso.slice(0, 7)));
+      const laterHtml = later.length
+        ? `<div class="subhead" style="margin-top:10px">이후 일정 <span class="hint muted">(그리드 범위 밖)</span></div>`
+          + later.map(e => `<span class="evchip"><b style="color:${kindColor[e.kind] || "var(--muted)"}">${esc(e.kind)}</b> ${esc(e.iso)} · D-${e.d_days}</span>`).join("")
+        : "";
+      const legend = `<div class="metastrip" style="margin-top:6px">`
+        + `<span><span class="caldot" style="background:var(--red)"></span> FOMC</span>`
+        + `<span><span class="caldot" style="background:var(--blue)"></span> CPI</span>`
+        + `<span><span class="caldot" style="background:var(--amber)"></span> 고용(NFP)</span>`
+        + (cal.runway_days != null ? `<span class="muted">캘린더 runway ${cal.runway_days}일</span>` : "")
+        + `</div>`;
+      box.innerHTML = `<div class="calwrap">${months.map(monthGrid).join("")}</div>${legend}${laterHtml}`;
     }
 
     function renderShadow(d) {
