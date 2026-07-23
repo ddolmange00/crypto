@@ -604,7 +604,9 @@ def run_manage_tick(
     # It is P2/CANCEL_RESTING and always suppressed by its own trigger; the companion lane below retires
     # the rung durably. An absent planned_add_leg / intact thesis yields () (byte-identical old path).
     scale_in_facts = _scale_in_invalidation_facts(
-        planned_add_leg_present=planned_add_leg is not None,
+        # a REAL fee-covered ladder rung, NOT a permission-only PYRAMID plan — a permission has no resting
+        # rung to retire, so SCALE_IN_INVALIDATED must not fire a phantom CANCEL_RESTING no-op.
+        planned_add_leg_present=_plan_has_ladder_rung(planned_add_leg),
         firing_situations=frozenset(
             fact.situation
             for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
@@ -963,6 +965,20 @@ def run_manage_tick(
     )
 
 
+def _plan_has_ladder_rung(planned_add_leg: Optional[PlannedAddLeg]) -> bool:
+    """True iff the plan carries a REAL fee-covered LADDER rung (a ``(low, high)`` band), NOT a
+    permission-only PYRAMID plan (band None) that exists on every MOM/CONT tick (2026-07-23 #1-body).
+
+    The two consumers that mean "a resting pullback rung exists" (the profit-stop cap ``scaling_cap_active``
+    and the SCALE_IN_INVALIDATED rung-retirement) MUST use this — passing a raw ``is not None`` would treat
+    the standing pyramid permission as a rung and (a) pin every stop at birth invalidation (defeat the #2
+    breakeven/trail ratchet for 11/18 weapons — quant REFUTE S1) and (b) journal phantom CANCEL_RESTING
+    no-ops (grok+quant). Consumers that mean "any add permission" (the classifier gate, the augmentation
+    assembly) correctly keep the raw ``is not None``.
+    """
+    return planned_add_leg is not None and planned_add_leg.band is not None
+
+
 def _scale_in_invalidation_facts(
     *,
     planned_add_leg_present: bool,
@@ -1222,7 +1238,9 @@ def _tighten_stop_candidate(
     # 체결되지 못한다 — 사다리와 이익보호가 서로를 무효화하던 모순.
     # 2차 진입이 계획 중이거나, 방금 체결됐는데 확대된 포지션이 아직 자기 평단에서 증명되지
     # 않았으면 스톱은 무효화까지만 (대표님 "2차 체결하고나서 바로 0.001퍼만에 손절나가지 않도록").
-    cap_active = scaling_cap_active(frame, candles, config, planned_add_leg is not None)
+    # rung_planned = a REAL fee-covered ladder rung, NOT a permission-only PYRAMID plan (which exists on
+    # every MOM/CONT tick and would pin every stop at birth invalidation, defeating the #2 ratchet).
+    cap_active = scaling_cap_active(frame, candles, config, _plan_has_ladder_rung(planned_add_leg))
     return rung_preserving_stop(
         frame.position.side,
         floored,

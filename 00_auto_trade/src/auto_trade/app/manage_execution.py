@@ -2035,8 +2035,9 @@ class ManageExecutionPipeline:
                 return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
             return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
         # NO fee-covered ladder rung -> a PERMISSION-ONLY PYRAMID plan (2026-07-23 #1-body 불타기 부활).
-        # The winner add anchors its OWN dynamic band (pyramid_add_band); MOMENTUM/CONTINUATION only —
-        # MEAN_REVERSION/scalp get NO plan (adverse late-chase, codex). The fee-covered ladder RUNG is
+        # The winner add anchors its OWN dynamic band (pyramid_add_band); permission is granted by
+        # thesis_kind — MOMENTUM/CONTINUATION get it, MEAN_REVERSION and a policy-less scenario get NO
+        # plan (adverse late-chase; ExitStyle.SCALP is NOT separately gated). The fee-covered ladder RUNG is
         # deliberately NOT synthesized (adverse-selected 물타기, ladder.py:121-134). One add per scenario:
         # a filled pyramid retires the synthetic id via filled_add_rung_ids (== consumed_leg_ids SSOT).
         exit_policy = stored.candidate.payoff.exit_policy

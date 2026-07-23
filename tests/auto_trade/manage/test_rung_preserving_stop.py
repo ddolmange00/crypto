@@ -178,3 +178,15 @@ def test_an_unmeasurable_noise_floor_stays_capped() -> None:
     frame = _Frm(_Pos(open_quantity=2.0, initial_quantity=1.0, entry_price=99.5), 0.0)
 
     assert scaling_cap_active(frame, _flat_candles(99.0), _CFG, rung_planned=False) is True
+
+
+def test_plan_has_ladder_rung_excludes_permission_only_pyramid() -> None:
+    # #1-body S1 lock (quant REFUTE 2026-07-23): the profit-stop cap (scaling_cap_active) must treat a
+    # permission-only PYRAMID plan (band None — present on EVERY MOM/CONT tick) as NO rung, or it pins
+    # every stop at birth invalidation and defeats the #2 breakeven/trail ratchet for 11/18 weapons.
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.service import _plan_has_ladder_rung
+
+    assert _plan_has_ladder_rung(None) is False
+    assert _plan_has_ladder_rung(PlannedAddLeg(leg_id="pyramid:scn", band=None)) is False  # permission
+    assert _plan_has_ladder_rung(PlannedAddLeg(leg_id="rung-1", band=(90.0, 95.0))) is True  # real rung
