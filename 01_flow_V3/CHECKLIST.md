@@ -1,7 +1,7 @@
 ---
 type: checklist
 status: active
-updated: 2026-07-20
+updated: 2026-07-23
 tags: [crypto, flow_v3, owner, command, verification]
 ---
 
@@ -16,7 +16,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
-| 현재 작업 | V3 단독 가동(runtime+대시보드) — 수익 게이트 데이터 누적·라이브 관찰 |
+| 현재 작업 | (07-23) "먹을때크게·자를때빠르게" 관리/청산 알고리즘 수술 완료(#2 라쳇·#1 불타기·#3 net-BE, 3채널 검수 S0=0) — 구 코드 가동 중, **재가동은 대표님** 후 페이퍼 관측(효과 미측정) |
 | 최신 완료 증거 | Phase 1 게이트 7/7 통과·슬라이스 42 완결·M9 학습 귀인 후 V3 단독 cutover + 대시보드 V3 직독 전환 + V2 전면 purge(`5dbc104`), `tests/auto_trade` **2336+ passed(purge 후)** |
 | 아직 완료 아님 | Phase 2 수익 게이트(V3 단독 데이터 누적 대기), purge 후 stale 참조·문서 정리(Phase 5 잔여) |
 
@@ -51,6 +51,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 개편된 지침·phase·설계·flow 문서 무결 점검·보완 | ✅ | 본체 무결 확인. wrapper 잔존 참조 11건·drift-audit 스캔 공백·AGENTS 팀표 v2 불일치 등 보완 적용, drift audit PASS. 개편+보완 커밋 `90858b4`(대표님 승인) · 라이브 cron(crypto-daily-retro) 소스도 승인받아 PHASE/CHECKLIST/PLAN 체계로 교체 완료 | [점검 결과](../pipeline/results/session_20260719_docstack_overhaul_audit.md) |
 | 대표님 지시 수행 여부를 한 장에서 확인 | ✅ | 이 체크리스트 생성, 각 항목에 상세·증거 링크 연결 | 이 파일 |
 | 문서 최신화+codex 전체 독립검수+보완 업그레이드 → 무결 판정 시 봇 재점화 (07-20 밤) | 🟡 | 밤샘 캠페인 진행 중 — A 문서 stale 전수조사·B codex 크리티컬 검수 병렬 가동. 무결 판정 전 재점화 금지 | [캠페인 로그](../pipeline/results/session_20260720_overnight_upgrade_campaign.md) · [건의 2026-07-20-02](../건의사항.md) |
+| (07-23) 알고리즘 최종점검 — 전략·시나리오 타당성·익절/손절, "위아래 발라먹기" | ✅ | 3축 적대검수+grok+codex 감사: **전략·시나리오는 탄탄, EXIT/관리가 결함**(payoff 0.74·MFE 반납 −67%·불타기 1/7148·89% CONT). A6 숏 게이트 부실·롱측 차트패턴 부재 식별 | [감사 보고서](../pipeline/results/session_20260723_algo_audit_updown.md) |
+| (07-23) "먹을때크게·자를때빠르게" 수술 (codex+grok 동시활용·재가동 전 결함 해결) | ✅ | **#2 라쳇**(가격-피크 게이트·runner↑·구조우선, 3채널 S0=0 `e431856`·`7592a6e`) + **#1-a journal 공존버그**(codex 발견 `a406344`) + **#1-body PYRAMID 부활**(permission-only, 3채널+quant S1 근본수정 `b102564`·`ed76c88`) + **#3 net-BE**(`b06bc02`). 조기-BE·crash-replay·A6게이트·#4는 후속. **효과=재가동 페이퍼 관측 후 측정(미단정)** | [수술 설계·상태](../pipeline/results/session_20260723_pyramid_revival_design.md) · memory project_winner_capture_surgery |
 
 ## 지금 남은 실행 순서
 
