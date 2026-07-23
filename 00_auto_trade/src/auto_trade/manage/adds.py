@@ -175,17 +175,22 @@ class AddConfig:
 
 @dataclass(frozen=True)
 class PlannedAddLeg:
-    """The scenario's unconsumed ``LegRole.ADD`` leg (its planned identity + price band).
+    """An unconsumed ADD permission (its identity + OPTIONAL ladder band).
 
-    ``leg_id`` is the SCENARIO planned add-leg id (the consumption-bookkeeping identity — 06's
-    ``leg_already_consumed`` keys on it, judgment 2), NOT the parent position leg. ``band`` is the
-    planned rung's ``(low, high)`` price band (from ``LegSpec.band``). The caller supplies this only
-    when the leg's durable runtime is not yet FILLED, so the mere presence of a ``PlannedAddLeg`` IS
-    the "unconsumed planned leg exists" precondition (Goal §4.3-1).
+    ``leg_id`` is the consumption-bookkeeping identity — 06's ``leg_already_consumed`` keys on it
+    (a plain set membership, NOT a scenario-store lookup — judgment 2), NOT the parent position leg.
+
+    ``band`` (2026-07-23 #1-body — PYRAMID 부활): the planned LADDER rung's ``(low, high)`` when the
+    scenario carries a fee-covered ``LegRole.ADD`` rung; **``None`` = a PERMISSION-ONLY add plan** — the
+    weapon is PYRAMID-eligible (MOMENTUM/CONTINUATION) but has NO fee-covered ladder rung. A
+    permission-only plan gates PYRAMID_PROOF_READY (which anchors its OWN dynamic band, ``pyramid_add_band``)
+    but NOT PLANNED_LADDER_READY (a pullback rung needs a real fee-covered band — and the ladder rung is
+    adverse-selected, ladder.py:121-134, so it is deliberately NOT synthesized). The mere presence of a
+    ``PlannedAddLeg`` (band or permission) IS the "unconsumed plan exists" precondition (Goal §4.3-1).
     """
 
     leg_id: str
-    band: Tuple[float, float]
+    band: Optional[Tuple[float, float]]
 
     def __post_init__(self) -> None:
         leg_id = self.leg_id.strip()
@@ -193,8 +198,10 @@ class PlannedAddLeg:
             raise ValueError("planned_add_leg_id must be non-empty")
         object.__setattr__(self, "leg_id", leg_id)
         band = self.band
+        if band is None:
+            return  # permission-only plan (PYRAMID-eligible, no ladder rung) — no band to validate
         if not isinstance(band, tuple) or len(band) != 2:
-            raise ValueError("band must be a (low, high) tuple")
+            raise ValueError("band must be a (low, high) tuple or None")
         low, high = band
         for value in (low, high):
             if (
@@ -414,20 +421,23 @@ def classify_add_situations(
 
     # PLANNED_LADDER_READY — the mark is at/within the planned rung band, the rung is a PULLBACK zone
     # (not an upward chase, S2-1), AND the last closed bar dipped in, closed inside, and resumed.
-    band_low, band_high = planned_add_leg.band
+    # A PERMISSION-ONLY plan (band None — PYRAMID-eligible, no fee-covered ladder rung) fires no LADDER:
+    # a pullback rung needs a real band, and the ladder rung is adverse-selected (ladder.py:121-134).
     mark = frame.mark_price
-    in_band = band_low <= mark <= band_high
-    if (
-        in_band
-        and _is_pullback_band(side, planned_add_leg.band, position.entry_price)
-        and _ladder_dip_hold_resume(side, planned_add_leg.band, last)
-    ):
-        _emit(
-            Situation.PLANNED_LADDER_READY,
-            f"mark:{mark}",
-            f"band:({band_low},{band_high})",
-            "resume_bar:confirmed",
-        )
+    if planned_add_leg.band is not None:
+        band_low, band_high = planned_add_leg.band
+        in_band = band_low <= mark <= band_high
+        if (
+            in_band
+            and _is_pullback_band(side, planned_add_leg.band, position.entry_price)
+            and _ladder_dip_hold_resume(side, planned_add_leg.band, last)
+        ):
+            _emit(
+                Situation.PLANNED_LADDER_READY,
+                f"mark:{mark}",
+                f"band:({band_low},{band_high})",
+                "resume_bar:confirmed",
+            )
 
     # PYRAMID_PROOF_READY — a proven winner (favorable_r past the proof gate) with thesis-aligned
     # momentum, a shallow peak retrace inside the rebound band, and a confirmed resume bar.

@@ -137,7 +137,7 @@ from auto_trade.risk.management import (
 )
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
-from auto_trade.scenario.models import LegRole
+from auto_trade.scenario.models import LegRole, ThesisKind
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.market_context import MarketContext
@@ -2015,24 +2015,37 @@ class ManageExecutionPipeline:
         """
         if stored is None:
             return None
-        add_leg = next(
-            (leg for leg in stored.candidate.legs if leg.role is LegRole.ADD), None
-        )
-        if add_leg is None:
-            return None
-        if add_leg.leg_id in self._effect_store.filled_add_rung_ids(
+        filled = self._effect_store.filled_add_rung_ids(
             position.scenario_id,
             position.leg_id,
             position.symbol,
             position.position_side,
-        ):
-            return None  # durably consumed by a filled 08 ADD order (never re-fire)
-        runtime = next(
-            (sl.runtime for sl in stored.legs if sl.leg_id == add_leg.leg_id), None
         )
-        if runtime is not None and runtime.state not in _ADD_LEG_REOPEN_STATES:
-            return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
-        return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
+        add_leg = next(
+            (leg for leg in stored.candidate.legs if leg.role is LegRole.ADD), None
+        )
+        if add_leg is not None:
+            # Fee-covered LADDER rung (unchanged path): a real (low, high) pullback band.
+            if add_leg.leg_id in filled:
+                return None  # durably consumed by a filled 08 ADD order (never re-fire)
+            runtime = next(
+                (sl.runtime for sl in stored.legs if sl.leg_id == add_leg.leg_id), None
+            )
+            if runtime is not None and runtime.state not in _ADD_LEG_REOPEN_STATES:
+                return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
+            return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
+        # NO fee-covered ladder rung -> a PERMISSION-ONLY PYRAMID plan (2026-07-23 #1-body 불타기 부활).
+        # The winner add anchors its OWN dynamic band (pyramid_add_band); MOMENTUM/CONTINUATION only —
+        # MEAN_REVERSION/scalp get NO plan (adverse late-chase, codex). The fee-covered ladder RUNG is
+        # deliberately NOT synthesized (adverse-selected 물타기, ladder.py:121-134). One add per scenario:
+        # a filled pyramid retires the synthetic id via filled_add_rung_ids (== consumed_leg_ids SSOT).
+        exit_policy = stored.candidate.payoff.exit_policy
+        if exit_policy is None or exit_policy.thesis_kind is ThesisKind.MEAN_REVERSION:
+            return None
+        pyramid_leg_id = f"pyramid:{position.scenario_id}"
+        if pyramid_leg_id in filled:
+            return None  # a pyramid add already filled for this scenario (one add per plan)
+        return PlannedAddLeg(leg_id=pyramid_leg_id, band=None)
 
     def _execute_cancel_resting(
         self, directive: CancelRestingDirective, now: datetime

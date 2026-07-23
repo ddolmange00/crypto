@@ -294,6 +294,43 @@ def test_pyramid_abstains_on_retrace_too_shallow_new_high():
     )
 
 
+# ============== PERMISSION-ONLY plan (2026-07-23 #1-body PYRAMID 부활) ==============
+
+_PERMISSION = PlannedAddLeg(leg_id="pyramid:scn-1", band=None)  # PYRAMID-eligible, no ladder rung
+
+
+def test_pyramid_fires_on_a_permission_only_plan_no_ladder_rung():
+    # #1-body: a MOMENTUM/CONTINUATION winner with NO fee-covered ladder rung still PYRAMIDS — the plan
+    # carries only the ADD permission (band None); the winner add anchors its own dynamic band at
+    # assembly. This is the whole revival: pyramiding no longer requires the (fee-gated, adverse-selected)
+    # ladder rung to be armed.
+    facts = _pyramid(planned_add_leg=_PERMISSION)
+    assert Situation.PYRAMID_PROOF_READY in _situations(facts)
+
+
+def test_permission_only_plan_never_fires_planned_ladder():
+    # A permission-only plan (band None) has NO fee-covered pullback band -> LADDER can never fire off it
+    # (a pullback rung needs a real band; the ladder rung is adverse-selected 물타기, ladder.py:121-134).
+    # Even with a mark AND a dip-hold-resume bar that WOULD satisfy a real band, band None -> no LADDER.
+    facts = _classify(
+        planned_add_leg=_PERMISSION,
+        frame=_frame(mark_price=94.0),
+        candles=(_LADDER_BAR_LONG,),
+    )
+    assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_permission_only_still_gated_by_favorability_and_hard_facts():
+    # The permission-only path does NOT relax the safety gates: an adverse dynamic composite (< floor)
+    # or a blocking (<=P2) fact still abstains the pyramid (martingale/hard-fact guards intact).
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(planned_add_leg=_PERMISSION, favorability=-0.5)
+    )
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(planned_add_leg=_PERMISSION, blocking_fact_present=True)
+    )
+
+
 def test_pyramid_abstains_without_peak():
     assert Situation.PYRAMID_PROOF_READY not in _situations(
         _pyramid(max_favorable_r=None)

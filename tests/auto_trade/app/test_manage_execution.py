@@ -264,6 +264,38 @@ def test_planned_add_leg_reopens_clean_cancel_and_blocks_inflight(tmp_path) -> N
         assert pipeline._planned_add_leg(_stored_with_add_leg(blocked), position) is None
 
 
+def _stored_no_add_leg(thesis_kind):
+    """A stored scenario with NO fee-covered LegRole.ADD rung, carrying a payoff.exit_policy."""
+    from types import SimpleNamespace
+
+    exit_policy = None if thesis_kind is None else SimpleNamespace(thesis_kind=thesis_kind)
+    return SimpleNamespace(
+        candidate=SimpleNamespace(legs=(), payoff=SimpleNamespace(exit_policy=exit_policy)),
+        legs=(),
+    )
+
+
+def test_planned_add_leg_synthesizes_a_pyramid_permission_for_momentum_continuation(tmp_path) -> None:
+    # #1-body 불타기 부활: a MOMENTUM/CONTINUATION scenario with NO fee-covered ladder rung still yields
+    # a PERMISSION-ONLY plan (band None, synthetic pyramid leg_id) so the winner can PYRAMID off its own
+    # dynamic band. MEAN_REVERSION (adverse late-chase) and a policy-less scenario yield NO plan.
+    from auto_trade.scenario.models import ThesisKind
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)  # empty durable ADD set (no filled pyramid yet)
+
+    for kind in (ThesisKind.MOMENTUM, ThesisKind.CONTINUATION):
+        plan = pipeline._planned_add_leg(_stored_no_add_leg(kind), position)
+        assert plan is not None, f"{kind} should get a pyramid permission"
+        assert plan.band is None, "a permission-only plan carries no ladder band"
+        assert plan.leg_id == f"pyramid:{position.scenario_id}"
+
+    # MEAN_REVERSION and a policy-less scenario get NO plan (no pyramiding):
+    assert pipeline._planned_add_leg(_stored_no_add_leg(ThesisKind.MEAN_REVERSION), position) is None
+    assert pipeline._planned_add_leg(_stored_no_add_leg(None), position) is None
+
+
 def test_favorable_r_denominator_stays_original_entry_risk_after_add() -> None:
     # 42i-f judgment 1 LOCK: the manage-side favorable_r denominator is the ORIGINAL entry per-unit
     # risk (initial_risk_cash / initial_quantity), FIXED even after an ADD moves avg_entry — R is
