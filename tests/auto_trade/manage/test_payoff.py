@@ -430,9 +430,10 @@ def test_breakeven_suppressed_before_min_bars():
     assert breakeven_stop(frame, CFG.min_bars_before_breakeven - 1, CFG) is None
 
 
-def test_breakeven_at_min_bars_returns_entry_for_long_winner():
+def test_breakeven_at_min_bars_returns_net_be_for_long_winner():
+    # #3 net-BE: entry 100 + round-trip fee 0.0008 = 100.08 (risk-free after both fees, not raw entry).
     frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
-    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.0)
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.08)
 
 
 def test_breakeven_none_when_unrealized_loss():
@@ -440,16 +441,20 @@ def test_breakeven_none_when_unrealized_loss():
     assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) is None
 
 
-def test_breakeven_none_when_stop_already_at_or_above_entry():
-    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.0))
-    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) is None
-    frame2 = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=101.0))
-    assert breakeven_stop(frame2, CFG.min_bars_before_breakeven, CFG) is None
+def test_breakeven_none_when_stop_already_at_or_above_net_be():
+    # #3 net-BE = 100.08. A stop AT/above net-BE = no move; a stop BELOW (incl. raw entry 100) IS improved.
+    at = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.08))
+    assert breakeven_stop(at, CFG.min_bars_before_breakeven, CFG) is None
+    above = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=101.0))
+    assert breakeven_stop(above, CFG.min_bars_before_breakeven, CFG) is None
+    below = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.0))
+    assert breakeven_stop(below, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.08)
 
 
 def test_breakeven_short_mirror():
+    # #3 net-BE SHORT: entry 100 − round-trip fee = 99.92 (stop below entry on the profit side).
     frame = _frame(mark_price=90.0, position=_position(side=Side.SHORT, entry_price=100.0))
-    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.0)
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(99.92)
     # short with unrealized loss (mark above entry) -> None
     loss = _frame(mark_price=105.0, position=_position(side=Side.SHORT, entry_price=100.0))
     assert breakeven_stop(loss, CFG.min_bars_before_breakeven, CFG) is None

@@ -173,8 +173,8 @@ def test_breakeven_earned_tightens_the_stop_to_breakeven() -> None:
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert isinstance(plan.directive, TightenDirective)
-    # The BE move is to entry (100), CAS-improved from the recorded 98.
-    assert plan.directive.approval.stop_price == pytest.approx(100.0)
+    # The BE move is to NET-BE (entry 100 + round-trip fee = 100.08, #3), CAS-improved from recorded 98.
+    assert plan.directive.approval.stop_price == pytest.approx(100.08)
     assert plan.reason == "accepted"
 
 

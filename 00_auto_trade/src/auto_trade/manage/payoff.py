@@ -452,11 +452,19 @@ def rung_preserving_stop(
 def breakeven_stop(
     frame: ManageFrame, bars_held: int, config: PayoffConfig
 ) -> Optional[float]:
-    """Entry-price stop once the position has survived enough bars and is in profit.
+    """NET-breakeven stop (entry + round-trip fee) once the position survived enough bars and is
+    in profit past the net-BE line.
 
-    Returns ``None`` (no move) before ``min_bars_before_breakeven`` bars, when the
-    position is not yet in unrealized profit, or when the stop is already at/beyond
-    breakeven. Negative ``bars_held`` is invalid.
+    2026-07-23 (#3 자를 때 — codex+grok): moves to entry ± the round-trip fee, NOT raw entry. Raw
+    entry is a LOSS after costs (you paid a taker fee in and pay one out), so a raw-entry "breakeven"
+    exit still bleeds ``round_trip_fee``. The net-BE line ``entry·(1 ± round_trip_fee_fraction)`` is the
+    price at which exiting nets ~0 after both fees — a genuine risk-free floor. (The comment that a
+    fee-buffered BE was "a 09-IC decision" — service.py — is now that decision.) Slippage is stochastic
+    and NOT added (no SSOT to size it without a guess — 0-A); the fee is the deterministic cost.
+
+    Returns ``None`` before ``min_bars_before_breakeven`` bars, when the mark is not yet beyond the
+    net-BE line (so the stop would sit on the wrong side of the mark), or when the stop is already
+    at/beyond net-BE. Negative ``bars_held`` is invalid.
     """
     if bars_held < 0:
         raise ValueError("bars_held must be non-negative")
@@ -468,13 +476,16 @@ def breakeven_stop(
     entry = position.entry_price
     mark = frame.mark_price
     current_stop = position.current_stop
+    fee = config.round_trip_fee_fraction
     if position.side is Side.LONG:
-        if mark > entry and (current_stop is None or entry > current_stop):
-            return entry
+        net_be = entry * (1.0 + fee)
+        if mark > net_be and (current_stop is None or net_be > current_stop):
+            return net_be
         return None
     if position.side is Side.SHORT:
-        if mark < entry and (current_stop is None or entry < current_stop):
-            return entry
+        net_be = entry * (1.0 - fee)
+        if mark < net_be and (current_stop is None or net_be < current_stop):
+            return net_be
         return None
     return None
 

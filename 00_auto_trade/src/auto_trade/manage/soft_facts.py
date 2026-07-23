@@ -92,6 +92,13 @@ class SoftFactConfig:
     # default 1.0R ("+R multiple required to trigger BE move" — the validated basis, reference only,
     # never imported). Strictly above ``proof_r`` (0.5) so "breakeven earned" is a stronger proof
     # than the lifecycle proof gate, i.e. a runner is proven before it has earned BE protection.
+    # 2026-07-23 (#3): the BE STOP LEVEL is now net-BE (payoff.breakeven_stop, entry + round-trip fee)
+    # so a "breakeven" exit is genuinely risk-free after both taker fees, not a raw-entry loss. The
+    # EARLIER-BE tuning (this threshold 1.0R → 0.5R) is DEFERRED to a focused follow-up: at 0.5R
+    # BREAKEVEN_EARNED (P3, alphabetically < exhaustion_giveback) would preempt the EXHAUSTION/TREND
+    # structure trail's FIRST tighten in the [0.5R, 1.0R) band — analysably safe (net-BE is a one-shot
+    # floor, then it abstains and the trail supersedes via no-retreat), but an election-behavior change
+    # that needs the 3-channel interaction review + paper data before shipping. Kept at 1.0R here.
     be_earn_r: float = 1.0
     # TREND_ALIVE / HEALTHY_PULLBACK momentum boundary. ``momentum_value`` (42i-c) is already
     # side-normalized to [-1, +1] where +1 = strong thesis-aligned momentum; ``>= 0.0`` = the
