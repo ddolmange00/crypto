@@ -197,6 +197,34 @@ _SCALE_IN_INVALIDATION_TRIGGERS = frozenset(
 _FULL_FLATTEN_ACTIONS = frozenset({ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY})
 
 
+# S3 (2026-07-25) thesis-state exit — the ONLY situations that mean the thesis is DEAD (or a hard
+# safety event). Structural invalidation (S1 decisive closed-bar break), a confirmed reversal,
+# liquidation, kill, a fired disqualifier, or an exchange-degraded position. Time, regime transition,
+# and pullback are deliberately NOT here: they do not kill a thesis (대표님 A — 무효화선이 진짜
+# 손절선). While NONE of these fire, the thesis is structurally alive and a SOFT time/regime exit is
+# incoherent (scan would re-enter the same setup — live: SOFT-exit→same-side re-entry 36 vs HARD 6).
+_THESIS_DEATH_SITUATIONS = frozenset(
+    {
+        Situation.LIQUIDATION_IMMINENT,
+        Situation.EXCHANGE_DEGRADED_WITH_POSITION,
+        Situation.KILL_EXIT_REQUIRED,
+        Situation.STRUCTURAL_INVALIDATION,
+        Situation.THESIS_DISQUALIFIER_FIRED,
+        Situation.REVERSAL_EVIDENCE,
+    }
+)
+# The hold floor for a thesis-alive but LOSING runner: hold past the time/regime exit down to the
+# structural invalidation, which for a 1R-sized position is ≈ −1R (the mechanical stop lives there
+# too). Bounded by ManageHoldContext to [-1, 0]; −1.0 = "the invalidation line is the stop" (대표님 A).
+# Beyond it the mechanical resting SL / decisive invalidation exits (separate lanes, unchanged).
+_THESIS_ALIVE_HOLD_FLOOR_R = -1.0
+
+
+def _thesis_alive(firing_situations: frozenset[Situation]) -> bool:
+    """True when no thesis-death / hard-safety fact is firing → the thesis is structurally alive."""
+    return not (firing_situations & _THESIS_DEATH_SITUATIONS)
+
+
 @dataclass(frozen=True)
 class ManageHoldContext:
     """Injection seam for external (index/news/macro) context into the trail-and-hold decision
@@ -681,19 +709,34 @@ def run_manage_tick(
     # When macro is absent / adverse / neutral the macro read yields no extension and the pre-existing
     # ``hold_context`` (default None from every live caller) is used unchanged — so the pure profit gate
     # (favorable_r>0) is byte-identical to before, and 미장 부재/불리 grants NO extra rope (상대적 단축).
-    effective_hold_context = hold_context
+    # Trail-and-hold EXTENSION seam (ManageHoldContext): whether a losing runner may hold past a
+    # LATCHING time-axis flatten. Two independent grantors, OR-combined, deepest (most-negative) floor:
+    #   • B4 macro (대표님 2026-07-20/21): a macro-FAVORABLE read for this side, floor = hold_floor_r.
+    #   • S3 thesis-state (대표님 2026-07-25 A): while the thesis is structurally ALIVE (no death fact),
+    #     a time exit is incoherent (scan re-enters) — hold to the invalidation (floor −1R). This is the
+    #     coherent-exit core: 시간/regime 은 thesis 를 안 죽이니 청산 권한이 없다.
+    firing = frozenset(fact.situation for fact in facts)
+    thesis_alive = _thesis_alive(firing)
+    _hold_extends = hold_context is not None and hold_context.favor_extends_hold
+    _hold_floor = hold_context.hold_floor_r if _hold_extends else 0.0
     if macro_context is not None:
         macro_risk_score = synthesize_risk_score(macro_context.us_market, resolved_risk_config)
         if macro_side_bias(macro_risk_score, position.side is Side.LONG, resolved_risk_config) == 1:
-            effective_hold_context = ManageHoldContext(
-                favor_extends_hold=True,
-                hold_floor_r=resolved_risk_config.hold_floor_r,
-            )
+            _hold_extends = True
+            _hold_floor = min(_hold_floor, resolved_risk_config.hold_floor_r)
+    if thesis_alive:
+        _hold_extends = True
+        _hold_floor = min(_hold_floor, _THESIS_ALIVE_HOLD_FLOOR_R)
+    effective_hold_context = (
+        ManageHoldContext(favor_extends_hold=True, hold_floor_r=_hold_floor)
+        if _hold_extends
+        else hold_context
+    )
     # TRAIL-AND-HOLD profit gate (대표님 2026-07-20): a LATCHING time-axis flatten (SCENARIO_EXPIRED /
-    # TIME_BUDGET_EXHAUSTED) converts to the TIGHTEN_STOP runner trail ONLY for a still-winning runner
-    # (favorable_r>0), optionally extended by the ManageHoldContext index/news seam. A losing/unevaluable
-    # expired scenario keeps the conservative FULL_EXIT base. Scoped to those two situations inside the
-    # resolver (:data:`priority._TIME_AXIS_HOLD_SITUATIONS`); every other conviction alternate is ungated.
+    # TIME_BUDGET_EXHAUSTED) converts to the TIGHTEN_STOP runner trail for a still-winning runner
+    # (favorable_r>0) OR when the ManageHoldContext seam extends the hold (macro / thesis-alive) down to
+    # its bounded floor. A dead thesis (death fact fires → out-ranks anyway) keeps the conservative
+    # FULL_EXIT. Scoped to those two situations inside the resolver (:data:`priority._TIME_AXIS_HOLD_SITUATIONS`).
     time_axis_hold_permitted = _time_axis_hold_permitted(favorable_r, effective_hold_context)
 
     # First resolve (no geometry) to learn the selected action, then compute the geometry that

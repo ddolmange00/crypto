@@ -150,12 +150,15 @@ def _run(position: PositionSnapshot, *, favorable_r: float, macro_context=None) 
     )
 
 
-def test_expired_below_breakeven_flattens_without_macro() -> None:
-    # A dipped-below-breakeven expired scenario, no macro read -> conservative FULL_EXIT (the pure
-    # profit gate does not hold a non-winner).
+def test_expired_thesis_alive_holds_without_macro() -> None:
+    # S3 (2026-07-25 대표님 A "무효화선이 진짜 손절선"): an expired scenario whose thesis is still ALIVE
+    # (no death fact firing) holds to the −1R invalidation floor instead of flattening on the clock —
+    # a soft time exit on a live thesis is incoherent (scan would re-enter). A −0.1R dip is well within
+    # the floor, so the latching flatten softens to the TIGHTEN_STOP trail even with NO macro tailwind
+    # (thesis-state supersedes the pre-S3 pure profit gate).
     plan = _run(_expired_position(), favorable_r=-0.1, macro_context=None)
     assert plan.decision.situation is Situation.SCENARIO_EXPIRED
-    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
 
 
 def test_expired_below_breakeven_trail_holds_when_macro_favorable() -> None:
@@ -173,16 +176,28 @@ def test_expired_short_trail_holds_when_macro_risk_off() -> None:
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
 
 
-def test_expired_flattens_when_macro_adverse() -> None:
-    # LONG + risk-OFF (SPY down) = adverse -> NO extension -> FULL_EXIT (불리 = 상대적 단축).
+def test_expired_thesis_alive_holds_even_when_macro_adverse() -> None:
+    # S3: adverse macro no longer flattens an expired THESIS-ALIVE position — the thesis-state hold
+    # (floor −1R) supersedes the macro read. The macro seam still narrows/absent-extends when the
+    # thesis is dead, but a live thesis holds to its invalidation regardless of the macro backdrop.
     plan = _run(_expired_position(Side.LONG), favorable_r=-0.1, macro_context=_macro_context(-2.0))
     assert plan.decision.situation is Situation.SCENARIO_EXPIRED
-    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
 
 
-def test_expired_flattens_when_loss_exceeds_the_floor_even_if_macro_favorable() -> None:
-    # Favorable macro but the dip is BEYOND the -0.25 floor -> the bound flattens it (a deep loser is
-    # never held past its time-stop, the reserved-placeholder contract's core guarantee).
+def test_expired_thesis_alive_holds_a_moderate_loss_to_the_invalidation() -> None:
+    # S3: a −0.5R dip with the thesis alive holds to the −1R invalidation floor (it was flattened at
+    # the shallower −0.25 macro floor pre-S3; the thesis-state floor is deeper because the STRUCTURE,
+    # not a macro tailwind, justifies holding to the real stop).
     plan = _run(_expired_position(Side.LONG), favorable_r=-0.5, macro_context=_macro_context(2.0))
+    assert plan.decision.situation is Situation.SCENARIO_EXPIRED
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+
+
+def test_expired_flattens_when_loss_exceeds_the_thesis_floor() -> None:
+    # S3 bound: a loss BEYOND the −1R invalidation floor is NEVER held — the latching flatten stands.
+    # (In live flow a position this deep has its structural invalidation broken → STRUCTURAL_INVALIDATION
+    # out-ranks and flattens anyway; this pins the seam's own bound so the hold can't run unbounded.)
+    plan = _run(_expired_position(Side.LONG), favorable_r=-1.5, macro_context=None)
     assert plan.decision.situation is Situation.SCENARIO_EXPIRED
     assert plan.decision.action is ManageAction.FULL_EXIT
