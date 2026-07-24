@@ -83,6 +83,11 @@ APP_MACRO_INTERVAL_KEY = "app.macro_interval_seconds"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
+        # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 STRUCTURAL_INVALIDATION 을
+        # 발화하려면 넘어야 하는 ATR 노이즈 밴드 배수(비-chop / RANGE·TRANSITION chop). 0=밴드 없음=pre-S1
+        # (항상 발화). manage_execution.InvalidationDecisivenessConfig.from_tuning 이 소비.
+        "manage.invalidation_decisive_atr_mult",
+        "manage.invalidation_decisive_atr_mult_chop",
         "risk.edge_slope",
         "conditions.regime_adx_trend",
         "conditions.regime_adx_range",
@@ -127,6 +132,8 @@ NUMERIC_TUNING_KEYS = frozenset(
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
     {
         "entry.buffer_atr": (0.0, 5.0),
+        "manage.invalidation_decisive_atr_mult": (0.0, 5.0),
+        "manage.invalidation_decisive_atr_mult_chop": (0.0, 5.0),
         "risk.edge_slope": (0.0, 1.0),
         "conditions.regime_adx_trend": (0.0, 100.0),
         "conditions.regime_adx_range": (0.0, 100.0),

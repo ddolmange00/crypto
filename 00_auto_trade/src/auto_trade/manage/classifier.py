@@ -96,13 +96,21 @@ def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
             if confirmed is not None
             else _breached_downside(mark, invalidation, side)
         )
-        if breached:
+        # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉이 경계를 넘었어도(``breached``) 그 이탈이
+        # marginal(``invalidation_decisive is False`` = ATR 노이즈 밴드 안)이면 STRUCTURAL_INVALIDATION 을
+        # 발화하지 않는다 — chop/원웨이 끝물의 false-break 로 전량청산 후 되돌아오는 premature-stop 을 막고,
+        # 홀드하며 기존 resting SL(intra-bar mark 백스톱, 불변)에 맡긴다. decisive 가 True(결정적) 또는
+        # None(판정 불가/미가용 → fail-safe)이면 기존 거동대로 발화한다. mark-폴백 경로(confirmed=None)는
+        # decisive 도 None 이라 항상 발화 = 기존 fail-safe 유지.
+        decisive = position.invalidation_decisive
+        if breached and decisive is not False:
             _emit(
                 Situation.STRUCTURAL_INVALIDATION,
                 frame_ref,
                 f"mark:{mark}",
                 f"invalidation:{invalidation}",
                 f"closed_confirmed:{confirmed}",
+                f"decisive:{decisive}",
             )
 
     open_quantity = position.open_quantity

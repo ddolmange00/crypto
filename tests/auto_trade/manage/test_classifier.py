@@ -184,6 +184,54 @@ def test_structural_invalidation_uses_closed_bar_confirmation_over_wick():
     )
 
 
+def test_structural_invalidation_decisiveness_gate_suppresses_marginal_chop_break():
+    # S1 (2026-07-24) chop-shakeout 게이트: 닫힌봉이 경계를 넘었어도(closed_confirmed=True) 그 이탈이
+    # marginal(invalidation_decisive=False, ATR 노이즈 밴드 안)이면 STRUCTURAL_INVALIDATION 을 억제해
+    # 홀드한다(premature-stop 방지). decisive=True(결정적) 또는 None(판정 불가·fail-safe)이면 발화.
+    LONG, boundary = Side.LONG, 95.0
+
+    # (1) 닫힌봉이 경계를 넘음 + marginal(decisive=False) → 억제(홀드)
+    pos_marginal = _position(
+        side=LONG,
+        invalidation_price=boundary,
+        invalidation_closed_confirmed=True,
+        invalidation_decisive=False,
+    )
+    assert Situation.STRUCTURAL_INVALIDATION not in _situations(
+        _frame(mark_price=94.0, position=pos_marginal)
+    )
+    # (2) 닫힌봉 이탈 + 결정적(decisive=True) → 발화(진짜 무효화는 놓치지 않음)
+    pos_decisive = _position(
+        side=LONG,
+        invalidation_price=boundary,
+        invalidation_closed_confirmed=True,
+        invalidation_decisive=True,
+    )
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=94.0, position=pos_decisive)
+    )
+    # (3) 닫힌봉 이탈 + 결정성 미판정(decisive=None, 게이트 휴면/ATR 미가용) → 발화(fail-safe = 기존 거동)
+    pos_unjudged = _position(
+        side=LONG,
+        invalidation_price=boundary,
+        invalidation_closed_confirmed=True,
+        invalidation_decisive=None,
+    )
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=94.0, position=pos_unjudged)
+    )
+    # (4) marginal(decisive=False)이어도 애초에 닫힌봉이 경계 안쪽 마감(confirmed=False)이면 원래 미발화
+    pos_not_breached = _position(
+        side=LONG,
+        invalidation_price=boundary,
+        invalidation_closed_confirmed=False,
+        invalidation_decisive=False,
+    )
+    assert Situation.STRUCTURAL_INVALIDATION not in _situations(
+        _frame(mark_price=94.0, position=pos_not_breached)
+    )
+
+
 @pytest.mark.parametrize(
     ("side", "mark", "tp1", "should_fire"),
     (

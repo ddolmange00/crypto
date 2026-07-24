@@ -42,6 +42,7 @@ from auto_trade.app.entry_service import EntryPreparationService
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.manage_execution import (
     AuthorityKillExitSource,
+    InvalidationDecisivenessConfig,
     ManageExecutionPipeline,
 )
 from auto_trade.app.fees import (
@@ -384,6 +385,12 @@ def build_runtime(
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         limits=limits,
         payoff_config=PayoffConfig(),
+        # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 ATR 노이즈 밴드를 넘을 때만
+        # STRUCTURAL_INVALIDATION → FULL_EXIT. RANGE/TRANSITION(chop·원웨이 끝물)엔 더 큰 밴드. 실측 최근
+        # premature-stop 3/3(structural→full_exit→~+0.6R 회복) 대응. dial 0 = pre-S1(항상 발화)로 롤백.
+        invalidation_decisiveness_config=InvalidationDecisivenessConfig.from_tuning(
+            config.numeric_tuning
+        ),
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
         # 08 ADD lane (42i-g): the SAME calibration edge + portfolio reducer the entry lane reads,

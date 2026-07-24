@@ -80,6 +80,13 @@ class PositionSnapshot:
     # (wick 회복→청산 안 함, 이게 수정의 핵심), None=닫힌봉 미가용 → classifier 가 mark 로 폴백(기존 거동,
     # fail-safe). LIQUIDATION_IMMINENT(P0)·resting SL 은 intra-bar mark 유지 = wick 동안 안전 백스톱.
     invalidation_closed_confirmed: Optional[bool] = None
+    # S1 chop-shakeout 결정성 게이트 (2026-07-24). ``invalidation_closed_confirmed`` 가 True(닫힌봉이
+    # 무효화 경계를 넘음)일 때, 그 이탈이 노이즈 밴드(atr_mult × ATR) 를 넘는 *결정적* 이탈인지: True=결정적
+    # (STRUCTURAL_INVALIDATION 발화), False=경계는 넘었으나 marginal(chop false-break → 홀드, 기존 SL 백스톱),
+    # None=판정 불가/미가용 → classifier 가 기존 거동(닫힌봉 이탈=발화)으로 fail-safe. 실측: 최근 premature-stop
+    # 3/3 이 structural_invalidation→full_exit 후 ~+0.6R 회복(원웨이 끝물 TRANSITION 노이즈). resting SL·
+    # LIQUIDATION_IMMINENT(P0) 는 이 게이트와 무관(intra-bar mark 백스톱 유지).
+    invalidation_decisive: Optional[bool] = None
     # The quantity the position opened with. When ``open_quantity`` exceeds it a 2nd entry (ADD) has
     # filled, which the stop lane must know: the position's R/MFE anchor stays pinned to the ORIGINAL
     # entry order (effect_store: "the R/MFE anchor"), so leg 1's high-water mark would otherwise

@@ -101,7 +101,10 @@ from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
-from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
+from auto_trade.entry.invalidation import (
+    closed_boundary_invalidation_decisive,
+    closed_boundary_invalidation_evaluator,
+)
 from auto_trade.entry.lifecycle import (
     EntryEvent,
     EntryEventType,
@@ -664,6 +667,60 @@ class ManageExecutionReport:
                 raise ValueError("manage tick counts must be non-negative")
 
 
+@dataclass(frozen=True)
+class InvalidationDecisivenessConfig:
+    """S1 (2026-07-24) chop-shakeout gate parameters — injected, env-configured at composition.
+
+    A closed-bar invalidation breach only fires STRUCTURAL_INVALIDATION when it clears an
+    ATR-scaled noise band, so a marginal chop / end-of-trend false-break holds instead of
+    full-exiting (and reverting). ``enabled=False`` (or injecting ``None``) is byte-identical to
+    the pre-S1 behaviour. ``atr_mult_chop`` applies in RANGE/TRANSITION regimes (wider band for
+    chop, where the shakeouts concentrate); ``atr_mult`` applies otherwise (TREND/UNKNOWN — a
+    break against a live trend is more meaningful, so a tighter band). 0.25/0.5 mirror the
+    entry-side ``invalidation_buffer_atr`` precedent (L3/C1/C2 weapons).
+    """
+
+    enabled: bool = True
+    atr_mult: float = 0.25
+    atr_mult_chop: float = 0.5
+    atr_period: int = 14
+
+    def __post_init__(self) -> None:
+        for name in ("atr_mult", "atr_mult_chop"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
+        if not isinstance(self.atr_period, int) or self.atr_period < 2:
+            raise ValueError("atr_period must be an integer of at least two")
+
+    def mult_for_regime(self, regime: Optional[MarketRegime]) -> float:
+        """The noise-band ATR multiplier for this live regime (chop = RANGE/TRANSITION)."""
+        if regime in (MarketRegime.RANGE, MarketRegime.TRANSITION):
+            return self.atr_mult_chop
+        return self.atr_mult
+
+    @classmethod
+    def from_tuning(
+        cls, tuning: Optional[Mapping[str, float]]
+    ) -> "InvalidationDecisivenessConfig":
+        """Build from the runtime ``numeric_tuning`` dials (defaults = the entry-side precedent).
+
+        Only the two load-bearing ATR multipliers are dials (§7-6 no dial sprawl); ``enabled`` and
+        ``atr_period`` stay fixed defaults. Rollback to pre-S1 (always-fire) = set both dials to 0.0,
+        which makes any closed breach clear a zero-width band → decisive → fire, exactly as before.
+        """
+        if not tuning:
+            return cls()
+        base = cls()
+        d = dict(tuning)
+        return cls(
+            atr_mult=float(d.get("manage.invalidation_decisive_atr_mult", base.atr_mult)),
+            atr_mult_chop=float(
+                d.get("manage.invalidation_decisive_atr_mult_chop", base.atr_mult_chop)
+            ),
+        )
+
+
 class ManageExecutionPipeline:
     """Concrete manage tick — assembles the 08 judgment lane from injected parts."""
 
@@ -695,6 +752,9 @@ class ManageExecutionPipeline:
         add_config: Optional[AddConfig] = None,
         reversal_config: Optional[ReversalConfig] = None,
         adverse_flow_config: Optional[AdverseFlowConfig] = None,
+        # S1 (2026-07-24) chop-shakeout 결정성 게이트. None = 게이트 휴면 → STRUCTURAL_INVALIDATION 은
+        # 닫힌봉 이탈이면 즉시 발화(pre-S1 byte-identical). composition 이 env 로 활성 config 를 주입한다.
+        invalidation_decisiveness_config: Optional[InvalidationDecisivenessConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
         reversal_htf_timeframe: Timeframe = Timeframe.H1,
         protection_expiry: timedelta = timedelta(minutes=5),
@@ -737,6 +797,8 @@ class ManageExecutionPipeline:
         self._lease_owner_id = lease_owner_id.strip()
         self._limits = limits
         self._payoff_config = payoff_config
+        # S1 chop-shakeout gate (None = dormant, pre-S1 byte-identical).
+        self._invalidation_decisiveness = invalidation_decisiveness_config
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
         self._kill_exit_source = kill_exit_source
@@ -1593,6 +1655,7 @@ class ManageExecutionPipeline:
         guard = self._liquidation_guard(position, side, now)
         invalidation_price = take_profit_1 = scenario_expiry = None
         invalidation_closed_confirmed: Optional[bool] = None
+        invalidation_decisive: Optional[bool] = None
         time_budget_deadline = None
         exit_policy = None
         stored = scenarios.get(position.scenario_id)
@@ -1618,6 +1681,31 @@ class ManageExecutionPipeline:
                     )
                 except ValueError:
                     invalidation_closed_confirmed = None
+                # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉이 경계를 넘었을 때(True)만 그 이탈이
+                # ATR 노이즈 밴드를 넘는 결정적 이탈인지 판정한다. False(=marginal chop false-break)면
+                # classifier 가 STRUCTURAL_INVALIDATION 을 억제(홀드) → premature-stop 방지. None(닫힌봉
+                # 미이탈/ATR 미가용/게이트 휴면)이면 결정성 미기입 → classifier 기존 거동(발화) fail-safe.
+                decisiveness = self._invalidation_decisiveness
+                if (
+                    invalidation_closed_confirmed
+                    and decisiveness is not None
+                    and decisiveness.enabled
+                ):
+                    mult = decisiveness.mult_for_regime(
+                        snapshot.market_conditions.primary_regime
+                    )
+                    try:
+                        verdict = closed_boundary_invalidation_decisive(
+                            candidate,
+                            leg,
+                            snapshot,
+                            atr_mult=mult,
+                            atr_period=decisiveness.atr_period,
+                        )
+                    except Exception:
+                        verdict = None
+                    # False = marginal(억제). True/None = 발화(None = ATR 미가용 fail-safe).
+                    invalidation_decisive = False if verdict is False else True
             # S2 (2026-07-22): carry the birth scenario's signal-driven exit declaration onto the
             # snapshot so the single manage path can read it (thesis_kind/style parameterization,
             # slices S3/S4). ``None`` until a weapon declares one (S6) → behaviour byte-identical.
@@ -1684,6 +1772,7 @@ class ManageExecutionPipeline:
             take_profit_1=take_profit_1,
             invalidation_price=invalidation_price,
             invalidation_closed_confirmed=invalidation_closed_confirmed,
+            invalidation_decisive=invalidation_decisive,
             initial_quantity=position.initial_quantity,
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,
