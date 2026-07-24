@@ -61,6 +61,11 @@ class PayoffConfig:
     trail_atr_buffer_mult: float = 0.5
     conviction_buffer_min: float = 0.6
     conviction_buffer_max: float = 1.4
+    # S2 (2026-07-24) winner-runner slack: multiplies the trail's ATR noise buffer when the caller
+    # sees a CONFIRMED live runner (TREND_ALIVE / HEALTHY_PULLBACK on a position past ``min_proven_r``).
+    # >1 loosens the ratchet so a live winner is not choked by the micro-swing-tight trail on a normal
+    # pullback (live missed_runner left up to +1.27R). 1.0 = pre-S2 (byte-identical). Paper-tunable knob.
+    trail_runner_slack: float = 1.5
     min_bars_before_breakeven: int = 3
     # -- protective noise floor (2026-07-22 실사고) -------------------------------
     # A stop closer to the mark than the market's own noise is not protection: it is a
@@ -111,6 +116,7 @@ class PayoffConfig:
             "trail_atr_buffer_mult",
             "conviction_buffer_min",
             "conviction_buffer_max",
+            "trail_runner_slack",
             "min_stop_atr_mult",
             "min_proven_r",
             "min_stop_fee_mult",
@@ -126,6 +132,10 @@ class PayoffConfig:
                 raise ValueError(f"{name} must be finite and positive")
         if self.conviction_buffer_min >= self.conviction_buffer_max:
             raise ValueError("conviction_buffer_min must be below conviction_buffer_max")
+        # A runner slack below 1.0 would TIGHTEN a confirmed winner's trail — the exact opposite of
+        # S2's intent — so reject it; 1.0 disables the slack (byte-identical), >1.0 loosens.
+        if self.trail_runner_slack < 1.0:
+            raise ValueError("trail_runner_slack must be >= 1.0 (below 1 would tighten winners)")
         for name in ("tp1_scaleout_base", "tp1_scaleout_min", "tp1_scaleout_max"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -169,8 +179,19 @@ def runner_trail_stop(
     candles: Sequence[CandleBar],
     conviction: Conviction,
     config: PayoffConfig,
+    *,
+    runner_slack_mult: float = 1.0,
 ) -> Optional[float]:
     """Structure-anchored volatility trail candidate, or ``None`` to abstain.
+
+    ``runner_slack_mult`` (S2, 2026-07-24) widens the ATR noise buffer for a CONFIRMED live
+    runner: when the caller sees TREND_ALIVE / HEALTHY_PULLBACK on a proven position it passes
+    ``config.trail_runner_slack`` (>1), so each tighten proposes a LOOSER candidate and the
+    no-retreat ratchet climbs more gently — a normal pullback in a live trend no longer tags the
+    micro-swing-tight stop (live exit_reviews: missed_runner left up to +1.27R on the table). The
+    default 1.0 is byte-identical to the pre-S2 trail. It only ever LOOSENS the profit trail, never
+    the protective floor: ``noise_floored_stop`` still clamps out of the fee/ATR band, and the
+    mechanical resting stop (a separate lane) remains the hard backstop.
 
     Anchor rule (deliberate, not a heuristic): the anchor is the **tightest protective
     structure** among two evidence sources — the latest confirmed swing pivot on the
@@ -207,7 +228,12 @@ def runner_trail_stop(
     mark = frame.mark_price
     side = position.side
     current_stop = position.current_stop
-    buffer = atr * config.trail_atr_buffer_mult * _conviction_scale(conviction.delta, config)
+    buffer = (
+        atr
+        * config.trail_atr_buffer_mult
+        * _conviction_scale(conviction.delta, config)
+        * runner_slack_mult
+    )
 
     if side is Side.LONG:
         anchors = []

@@ -295,8 +295,12 @@ def test_trend_alive_trails_the_runner_stop() -> None:
     # TRAIL-AND-HOLD (대표님 2026-07-20): the P4 trail seam is authorized — TREND_ALIVE now elects
     # TIGHTEN_STOP and rides the structure-anchored runner trail (with an HVN anchor below mark a
     # concrete tighter stop is produced), so a healthy winner ratchets its SL up instead of holding it
-    # static. This was the pinned "currently HOLD pending the seam" lock; the seam is now applied.
-    position = _position(current_stop=80.0)
+    # static. S2 (2026-07-24): TREND_ALIVE fires only on a PROVEN runner (max_favorable_r 0.8 >=
+    # min_proven_r 0.5), so the runner slack (1.5x) LOOSENS the trail to give the winner room. Anchor
+    # 100, ATR 30, scale(0.3)=1.12: pre-S2 buffer 30*0.5*1.12=16.8 -> stop 83.2; S2 buffer *1.5=25.2
+    # -> stop 74.8 (looser). Prior stop 70.0 so the looser 74.8 still ratchets strictly UP (no-retreat
+    # holds if a wider slack ever fell below the prior stop — that is the intended "give room").
+    position = _position(current_stop=70.0)
     plan = _run(
         _frame(position, mark_price=110.0),
         candles=_flat_rising_candles(),
@@ -310,9 +314,10 @@ def test_trend_alive_trails_the_runner_stop() -> None:
     assert plan.decision.situation is Situation.TREND_ALIVE
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert isinstance(plan.directive, TightenDirective)
-    # The trail ratchets the LONG stop strictly UP from the prior 80.0 (locks profit) and never above
-    # mark — proving it is a real profit-protecting tighten, not a static hold.
-    assert 80.0 < plan.directive.approval.stop_price < 110.0
+    # The S2-slacked trail ratchets the LONG stop strictly UP from the prior 70.0 (locks profit) yet
+    # sits LOOSER than the pre-S2 83.2 (74.8) — the winner-runner room — and never above mark.
+    assert plan.directive.approval.stop_price == pytest.approx(74.8)
+    assert 70.0 < plan.directive.approval.stop_price < 83.2
 
 
 def test_trend_alive_reduces_the_lifecycle_out_of_a_false_exhaustion() -> None:

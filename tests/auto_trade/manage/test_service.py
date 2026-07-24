@@ -37,6 +37,7 @@ from auto_trade.manage.service import (
     _assemble_add_intent,
     _assemble_directive,
     _regime_alignment,
+    _runner_slack_mult,
     run_manage_tick,
 )
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -903,3 +904,33 @@ def test_structural_invalidation_and_debt_cofire_flattens_through_the_service() 
     assert Situation.PROTECTION_DEBT in plan.decision.suppressed_situations
     assert isinstance(plan.directive, FlattenDirective)
     assert plan.directive.supersede.full_close is True
+
+
+# ==================== S2 winner-runner trail slack gate ====================
+
+
+@pytest.mark.parametrize(
+    ("situations", "peak_r", "expected"),
+    (
+        # confirmed runner (proven peak >= min_proven_r 0.5) -> slack applies
+        (frozenset({Situation.TREND_ALIVE}), 0.6, 1.5),
+        (frozenset({Situation.HEALTHY_PULLBACK}), 0.5, 1.5),  # boundary is inclusive
+        # not a proven runner yet -> no slack
+        (frozenset({Situation.TREND_ALIVE}), 0.49, 1.0),
+        (frozenset({Situation.TREND_ALIVE}), None, 1.0),
+        # thesis giving back its peak (mutually exclusive with TREND_ALIVE) -> stays tight
+        (frozenset({Situation.EXHAUSTION_GIVEBACK}), 1.0, 1.0),
+        # neutral / no soft runner fact -> no slack
+        (frozenset(), 1.0, 1.0),
+        (frozenset({Situation.NO_MATERIAL_CHANGE}), 1.0, 1.0),
+    ),
+)
+def test_runner_slack_mult_gate(situations, peak_r, expected) -> None:
+    # _CONFIG defaults: trail_runner_slack=1.5, min_proven_r=0.5.
+    assert _runner_slack_mult(situations, peak_r, _CONFIG) == pytest.approx(expected)
+
+
+def test_runner_slack_mult_disabled_config_is_neutral() -> None:
+    # trail_runner_slack=1.0 disables the slack even for a confirmed proven runner.
+    cfg = PayoffConfig(trail_runner_slack=1.0)
+    assert _runner_slack_mult(frozenset({Situation.TREND_ALIVE}), 1.0, cfg) == 1.0

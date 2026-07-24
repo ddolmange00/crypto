@@ -263,6 +263,29 @@ def test_trail_non_major_support_is_ignored():
     assert result is None
 
 
+def test_trail_runner_slack_loosens_the_stop():
+    # S2 (2026-07-24): a confirmed-runner slack widens the ATR buffer so the trail sits FURTHER
+    # from the mark (looser), giving a live winner room. Same swing anchor 104, ATR(2)=4.125,
+    # conviction 0 (scale 1.0): base buffer 4.125*0.5*1.0=2.0625 -> stop 101.9375; slack 1.5 ->
+    # buffer 3.09375 -> stop 100.90625 (1.03125 lower = looser for a LONG).
+    base = runner_trail_stop(_frame(), _book(), _swing_candles(), _conv(0.0), CFG)
+    slacked = runner_trail_stop(
+        _frame(), _book(), _swing_candles(), _conv(0.0), CFG, runner_slack_mult=1.5
+    )
+    assert base == pytest.approx(101.9375)
+    assert slacked == pytest.approx(100.90625)
+    assert slacked < base  # looser (further below mark) for a LONG winner
+
+
+def test_trail_runner_slack_default_is_byte_identical():
+    # runner_slack_mult=1.0 (the default) reproduces the pre-S2 trail exactly.
+    default = runner_trail_stop(_frame(), _book(), _swing_candles(), _conv(0.0), CFG)
+    explicit_one = runner_trail_stop(
+        _frame(), _book(), _swing_candles(), _conv(0.0), CFG, runner_slack_mult=1.0
+    )
+    assert default == explicit_one == pytest.approx(101.9375)
+
+
 def test_trail_no_structure_anchor_returns_none_even_with_valid_atr():
     # Valid ATR exists but there is neither a swing pivot nor a VPVR major:
     # the isolated k×ATR trail path must not exist (anti-idea).

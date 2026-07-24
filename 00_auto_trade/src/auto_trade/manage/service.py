@@ -1175,6 +1175,29 @@ def _tighten_invades_add_band(
     return not tighten_stop > band_high
 
 
+def _runner_slack_mult(
+    firing_situations: frozenset[Situation],
+    max_favorable_r: Optional[float],
+    config: PayoffConfig,
+) -> float:
+    """S2 (2026-07-24) winner-runner trail slack multiplier (1.0 = pre-S2, byte-identical).
+
+    Loosen the structure-anchored trail's ATR buffer ONLY for a CONFIRMED live runner: TREND_ALIVE
+    or HEALTHY_PULLBACK firing on a position already past ``min_proven_r`` (the system's existing
+    "proven runner" bar, reused — no new number). EXHAUSTION_GIVEBACK is mutually exclusive with
+    TREND_ALIVE (the classifier fires one OR the other on the SAME momentum evidence), so a runner
+    that is giving back its peak never earns slack — its trail stays tight. A non-runner (peak below
+    ``min_proven_r``), a weakening thesis, or a neutral tick returns 1.0 so nothing is loosened.
+    """
+    runner_confirmed = bool(
+        firing_situations & {Situation.TREND_ALIVE, Situation.HEALTHY_PULLBACK}
+    )
+    is_proven_runner = (_finite(max_favorable_r) or 0.0) >= config.min_proven_r
+    if runner_confirmed and is_proven_runner:
+        return config.trail_runner_slack
+    return 1.0
+
+
 def _tighten_stop_candidate(
     situation: Situation,
     frame: ManageFrame,
@@ -1205,15 +1228,22 @@ def _tighten_stop_candidate(
     BOTH candidates and keep the MORE protective one (side-aware), the same protection the CAS would
     ratchet to.
     """
+    runner_slack_mult = _runner_slack_mult(firing_situations, max_favorable_r, config)
     if situation is Situation.BREAKEVEN_EARNED:
         be_stop = None if bars_held is None else breakeven_stop(frame, bars_held, config)
         if Situation.EXHAUSTION_GIVEBACK in firing_situations:
-            trail_stop = runner_trail_stop(frame, level_book, candles, conviction, config)
+            trail_stop = runner_trail_stop(
+                frame, level_book, candles, conviction, config,
+                runner_slack_mult=runner_slack_mult,
+            )
             candidate = more_protective_stop(frame.position.side, be_stop, trail_stop)
         else:
             candidate = be_stop
     else:
-        candidate = runner_trail_stop(frame, level_book, candles, conviction, config)
+        candidate = runner_trail_stop(
+            frame, level_book, candles, conviction, config,
+            runner_slack_mult=runner_slack_mult,
+        )
     # EXIT-SUBSTITUTE CARVE-OUT (2-lens review finding #2). SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED
     # have a FULL_EXIT base that is SOFTENED to this tighten ("타임청산 전에 수익권이면 좀 더 홀드").
     # Here the trail is not an opportunistic profit-protect — it is the PROTECTION STANDING IN FOR A
