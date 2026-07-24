@@ -192,3 +192,36 @@ k·졸업 임계·band threshold = Stage 2 실측(캠페인 n_eff=200은 캠페�
 2. **shrinkage/임계 수치**: 09 research 후보 범위 우선 추출. 부재 시 표준 credibility 형 `shrunk = prior + (raw − prior)·n/(n+k)`(PRINCIPLES §7-8② 명문) 채택, k·minimum_n_eff·A/B/C 밴드 경계 = **보수 하단 + 다이얼 명시**(임의 발명 금지 — 단조성이 밴드 정의에 내장되도록 경계는 shrunk-EV 단조 컷).
 3. **durable binding**: `execution_order_facts`에 strategy_id·regime·style(+기존 side) **prepare 시점 사실 고정**(PIT — regime은 주문 시점 관측값, 사후 재계산 금지) → fill join = client_order_id. `read_shadow_fills(as_of=...)` PIT 파라미터 신설(미래 fill 제외).
 4. **BindingTelemetry 최소 스키마 신설**(구조확정 5 deny 영속): cell_key·decision(approve/deny)·reasons·arming_state·observed_at — durable append. 확장(09 전체 원장)은 별도 슬라이스.
+
+## L4c immutable birth attribution + ledger recovery (2026-07-24 대표님 승인)
+
+> **상위 문제:** 포지션 성과의 귀속 셀은 최초 진입 당시 이미 고정됐는데, 현
+> `CalibrationStore.refresh_from_shadow_fills`가 ENTRY·ADD·REDUCE·PROTECT 각 주문의 로컬 CellKey가
+> 전부 같아야 한다고 요구한다. 포지션 유지 중 regime이 바뀐 정상 ADD/관리 fill이 있으면 완결된 표본 전체가
+> 조용히 제외되어 학습 데이터가 하방/상방 어느 쪽으로도 선택 편향될 수 있다.
+>
+> **일반 계약:** calibration의 `CellKey`와 `correlation_cluster`는 position의 가장 이른 ENTRY fill에
+> 결합된 immutable birth fact만 사용한다. 이후 ADD/REDUCE/PROTECT의 시점별 regime·binding fact는 감사용으로
+> 그대로 보존하되 birth cell을 다시 라벨링하지 않는다. ENTRY birth fact가 없거나 복수 ENTRY birth fact가
+> 서로 충돌하면 fail-closed로 제외한다. 완결 수량·net-R·비용·PIT(`observed_at <= as_of`) 검사는 기존 단일
+> 계산경로를 그대로 사용한다.
+
+### 구현 순서 (TDD)
+
+- [x] **RED 1 — regime drift:** ENTRY=`transition`, ADD/exit=`trend`인 완결 position이 ENTRY birth cell에
+  정확히 1회 귀속되고 net-R/비용은 전체 lifecycle로 계산되는 회귀 테스트.
+- [x] **RED 2 — birth integrity:** ENTRY fill 자체의 CellKey/cluster가 없거나 같은 position의 ENTRY facts가
+  충돌하면 표본 0; 이후 fill의 CellKey 누락·regime 변화만으로는 완결 표본을 버리지 않는 테스트.
+- [x] `00_auto_trade/src/auto_trade/learn/calibration.py`의 셀/cluster 선택을 최초 ENTRY birth fact 전용
+  helper로 교체. `execution_order_facts`나 fill ledger를 사후 UPDATE하지 않고 immutable source를 읽는다.
+- [x] 현재 `runtime.sqlite3`의 immutable fill ledger를 같은 fold로 재실행해 누락 표본을 idempotent 복구.
+  `position_id` PK와 기존 conflict/digest 규율을 유지하고, 실행 전 DB 백업·후보 목록·전후 count/net-R 합계를
+  증거로 남긴다.
+- [x] 과거 backup DB는 current ledger와 position/event provenance가 완전히 닫힌 표본만 별도 판정한다.
+  파일 전체 병합이나 중복/출처 불명 표본의 추정 복구는 금지한다.
+- [x] graduation candidate/proposal 생산은 record-only 유지. monotonicity/transitions/apply/전략·관리·사이징
+  코드는 변경하지 않는다.
+- [x] 검증: learn 타깃 → calibration app/E2E → `tests/auto_trade` 전체 → compileall → safety invariant →
+  learning-loop lookahead/approval-boundary REFUTE. 결과는 `pipeline/results/session_*`에 저장하고 같은 증거로
+  중앙 PLAN/CHECKLIST를 동기화한다. **결과:** [2026-07-24 증거](../../pipeline/results/session_20260724_learning_birth_attribution_recovery.md)
+  — 125/125 provenance 폐쇄, 3208 passed, S0=0. `/deep-review`는 weekly limit로 미실행임을 증거에 명시했다.

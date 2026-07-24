@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -8,7 +10,7 @@ import pytest
 
 import auto_trade.learn.calibration as calibration
 from auto_trade.execute.models import OrderAction
-from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.infra.effect_store import ShadowFillRecord, SqliteEffectStore
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -36,10 +38,14 @@ def _fill(
     *,
     net_r: float | None,
     position_id: str = "scenario-1:leg1:BTCUSDT:LONG",
-    correlation_cluster: str = "btc-beta",
+    correlation_cluster: str | None = "btc-beta",
     initial_risk_cash: float = 100.0,
     fee_quote: float = 0.0,
     allocated_entry_fee_quote: float = 0.0,
+    strategy_id: str | None = "A_pullback_swing",
+    regime: str | None = "trend",
+    position_side: Side | None = Side.LONG,
+    style: str | None = "swing",
 ) -> ShadowFillRecord:
     return ShadowFillRecord(
         event_id=event_id,
@@ -47,10 +53,10 @@ def _fill(
         position_id=position_id,
         action=action,
         side=Side.LONG if action is OrderAction.ENTRY else Side.SHORT,
-        strategy_id="A_pullback_swing",
-        regime="trend",
-        position_side=Side.LONG,
-        style="swing",
+        strategy_id=strategy_id,
+        regime=regime,
+        position_side=position_side,
+        style=style,
         correlation_cluster=correlation_cluster,
         quantity=quantity,
         price=100.0,
@@ -104,6 +110,480 @@ def _closed_position_fills(extra=()):
         ),
     )
     return base + tuple(extra)
+
+
+def test_refresh_attributes_full_lifecycle_to_immutable_entry_birth_cell(tmp_path):
+    """A later ADD approval may use the CURRENT regime without relabelling the position outcome.
+
+    Regression for the live DOGE episode: ENTRY was born in ``transition`` and a later ADD was
+    correctly approved in ``trend``. Calibration used to require every fill-local CellKey to match,
+    silently dropping the complete +R position. The full economics belong to the immutable ENTRY
+    cell, while the ADD's own decision-time CellKey remains untouched evidence.
+    """
+    path = tmp_path / "calibration.sqlite3"
+    birth_key = CellKey("A_pullback_swing", "transition", Side.LONG, "swing")
+    position_id = "scenario-mixed-regime:leg1:BTCUSDT:LONG"
+    fills = (
+        _fill(
+            "entry-transition",
+            OrderAction.ENTRY,
+            1.0,
+            NOW,
+            net_r=None,
+            position_id=position_id,
+            regime="transition",
+            correlation_cluster="birth-cluster",
+        ),
+        _fill(
+            "add-trend",
+            OrderAction.ADD,
+            0.5,
+            NOW + timedelta(seconds=1),
+            net_r=None,
+            position_id=position_id,
+            regime="trend",
+            correlation_cluster="current-cluster",
+        ),
+        _fill(
+            "close-trend",
+            OrderAction.PROTECT,
+            1.5,
+            NOW + timedelta(seconds=2),
+            net_r=0.6,
+            position_id=position_id,
+            regime="trend",
+            correlation_cluster=None,
+            initial_risk_cash=150.0,
+            fee_quote=3.0,
+            allocated_entry_fee_quote=1.5,
+        ),
+    )
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=2)
+    ) == 1
+
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(
+            "SELECT regime, correlation_cluster, net_r, cost_r, source_event_ids "
+            "FROM calibration_observations WHERE position_id = ?",
+            (position_id,),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == birth_key.regime
+    assert row[1] == "birth-cluster"
+    assert row[2] == pytest.approx(0.6)
+    assert row[3] == pytest.approx(0.03)
+    assert tuple(json.loads(row[4])) == (
+        "entry-transition",
+        "add-trend",
+        "close-trend",
+    )
+
+
+def test_recovery_fold_is_observation_only_and_idempotent(tmp_path, monkeypatch):
+    """Backfill must not turn historical observations into an approval bypass."""
+    path = tmp_path / "calibration.sqlite3"
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    reader = StaticShadowFillReader(_closed_position_fills(), [])
+
+    def _transition_write_is_forbidden(*args, **kwargs):
+        raise AssertionError("recovery must not evaluate or write graduation transitions")
+
+    monkeypatch.setattr(
+        store, "_record_transition_if_eligible", _transition_write_is_forbidden
+    )
+
+    assert store.recover_observations_from_shadow_fills(
+        reader, as_of=NOW + timedelta(seconds=3)
+    ) == 1
+    assert store.recover_observations_from_shadow_fills(
+        reader, as_of=NOW + timedelta(seconds=3)
+    ) == 0
+
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_observations"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_monotonicity"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0] == 0
+
+
+def test_recovery_invalidates_an_existing_arm_without_writing_a_transition(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(_closed_position_fills(), []),
+        as_of=NOW + timedelta(seconds=3),
+    )
+    store.record_monotonicity_verification(
+        key,
+        verified=True,
+        data_as_of=NOW + timedelta(seconds=3),
+        observed_at=NOW + timedelta(seconds=4),
+        evidence_digest="pre-recovery-proof",
+    )
+    assert _lookup(store, key, NOW + timedelta(seconds=5)).graduated is True
+
+    recovered_position = "scenario-recovered:leg1:BTCUSDT:LONG"
+    recovered = (
+        _fill(
+            "recovered-entry",
+            OrderAction.ENTRY,
+            1.0,
+            NOW + timedelta(seconds=5),
+            net_r=None,
+            position_id=recovered_position,
+        ),
+        _fill(
+            "recovered-close",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=6),
+            net_r=0.3,
+            position_id=recovered_position,
+        ),
+    )
+    assert store.recover_observations_from_shadow_fills(
+        StaticShadowFillReader(recovered, []), as_of=NOW + timedelta(seconds=6)
+    ) == 1
+
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_monotonicity"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0] == 1
+    assert _lookup(store, key, NOW + timedelta(seconds=7)).graduated is False
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    (
+        ({"strategy_id": None}, "incomplete_birth_cell_key"),
+        ({"regime": None}, "incomplete_birth_cell_key"),
+        ({"position_side": None}, "incomplete_birth_cell_key"),
+        ({"style": None}, "incomplete_birth_cell_key"),
+        ({"correlation_cluster": None}, "incomplete_birth_cluster"),
+    ),
+)
+def test_refresh_abstains_and_warns_once_for_incomplete_birth_facts(
+    tmp_path, caplog, overrides, reason
+):
+    path = tmp_path / "calibration.sqlite3"
+    position_id = "scenario-incomplete-birth:leg1:BTCUSDT:LONG"
+    entry_kwargs = {
+        "position_id": position_id,
+        **overrides,
+    }
+    fills = (
+        _fill("entry", OrderAction.ENTRY, 1.0, NOW, net_r=None, **entry_kwargs),
+        _fill(
+            "close",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=1),
+            net_r=-0.2,
+            position_id=position_id,
+        ),
+    )
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    with caplog.at_level("WARNING", logger="auto_trade.learn.calibration"):
+        assert store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+        ) == 0
+        assert store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+        ) == 0
+
+    matches = [record for record in caplog.records if reason in record.message]
+    assert len(matches) == 1
+    assert position_id in matches[0].message
+
+
+def test_refresh_accepts_agreeing_multifill_entry_and_missing_later_keys(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    position_id = "scenario-multifill-birth:leg1:BTCUSDT:LONG"
+    fills = (
+        _fill(
+            "entry-part-one",
+            OrderAction.ENTRY,
+            0.4,
+            NOW,
+            net_r=None,
+            position_id=position_id,
+        ),
+        _fill(
+            "entry-part-two",
+            OrderAction.ENTRY,
+            0.6,
+            NOW + timedelta(microseconds=1),
+            net_r=None,
+            position_id=position_id,
+        ),
+        _fill(
+            "add-without-approval-cell",
+            OrderAction.ADD,
+            0.5,
+            NOW + timedelta(seconds=1),
+            net_r=None,
+            position_id=position_id,
+            strategy_id=None,
+            regime=None,
+            position_side=None,
+            style=None,
+            correlation_cluster=None,
+        ),
+        _fill(
+            "close-without-approval-cell",
+            OrderAction.PROTECT,
+            1.5,
+            NOW + timedelta(seconds=2),
+            net_r=0.2,
+            position_id=position_id,
+            strategy_id=None,
+            regime=None,
+            position_side=None,
+            style=None,
+            correlation_cluster=None,
+            initial_risk_cash=150.0,
+        ),
+    )
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=2)
+    ) == 1
+
+
+def test_effect_store_fill_join_keeps_add_regime_separate_from_birth_attribution(
+    tmp_path,
+):
+    runtime_path = tmp_path / "runtime.sqlite3"
+    calibration_path = tmp_path / "calibration.sqlite3"
+    reader = SqliteEffectStore(runtime_path)
+    position_id = "scenario-effect-store:leg1:BTCUSDT:long"
+
+    with sqlite3.connect(runtime_path) as connection:
+        for client_order_id, regime, quantity in (
+            ("entry-order", "transition", 1.0),
+            ("add-order", "trend", 0.5),
+            ("close-order", "trend", 1.5),
+        ):
+            connection.execute(
+                """
+                INSERT INTO execution_order_facts (
+                    client_order_id, scenario_id, leg_id, symbol, position_side,
+                    strategy_id, regime, style, leverage, order_kind,
+                    correlation_cluster, working_type, order_quantity, initial_risk_cash
+                ) VALUES (?, 'scenario-effect-store', 'leg1', 'BTCUSDT', 'long',
+                          'A_pullback_swing', ?, 'swing', 1, 'market',
+                          'birth-cluster', 'CONTRACT_PRICE', ?, 100.0)
+                """,
+                (client_order_id, regime, quantity),
+            )
+        for values in (
+            (
+                "entry-event",
+                "entry-order",
+                OrderAction.ENTRY.value,
+                "long",
+                1.0,
+                None,
+                None,
+                NOW.isoformat(),
+            ),
+            (
+                "add-event",
+                "add-order",
+                OrderAction.ADD.value,
+                "long",
+                0.5,
+                None,
+                None,
+                (NOW + timedelta(seconds=1)).isoformat(),
+            ),
+            (
+                "close-event",
+                "close-order",
+                OrderAction.PROTECT.value,
+                "short",
+                1.5,
+                45.0,
+                0.3,
+                (NOW + timedelta(seconds=2)).isoformat(),
+            ),
+        ):
+            connection.execute(
+                """
+                INSERT INTO shadow_account_fills (
+                    event_id, client_order_id, position_id, action, side, quantity,
+                    price, realized_pnl, fee_quote, initial_risk_cash,
+                    allocated_entry_fee_quote, net_pnl, net_r, observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 100.0, 0.0, 0.0, 150.0, 0.0, ?, ?, ?)
+                """,
+                (values[0], values[1], position_id, *values[2:]),
+            )
+
+    fills = reader.read_shadow_fills(as_of=NOW + timedelta(seconds=2))
+    assert {fill.regime for fill in fills} == {"transition", "trend"}
+    store = calibration.SqliteCalibrationStore(calibration_path, config=_config())
+    assert store.refresh_from_shadow_fills(
+        reader, as_of=NOW + timedelta(seconds=2)
+    ) == 1
+    with sqlite3.connect(calibration_path) as connection:
+        row = connection.execute(
+            "SELECT regime, net_r FROM calibration_observations WHERE position_id = ?",
+            (position_id,),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "transition"
+    assert row[1] == pytest.approx(0.3, abs=1e-12)
+
+
+def test_concurrent_recovery_calls_are_exactly_once(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    reader = StaticShadowFillReader(_closed_position_fills(), [])
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = tuple(
+            executor.map(
+                lambda _: store.recover_observations_from_shadow_fills(
+                    reader, as_of=NOW + timedelta(seconds=3)
+                ),
+                range(2),
+            )
+        )
+
+    assert sorted(results) == [0, 1]
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_observations"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0] == 0
+
+
+def test_refresh_abstains_when_entry_birth_facts_conflict(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    position_id = "scenario-conflicting-birth:leg1:BTCUSDT:LONG"
+    fills = (
+        _fill(
+            "entry-one",
+            OrderAction.ENTRY,
+            0.5,
+            NOW,
+            net_r=None,
+            position_id=position_id,
+            regime="transition",
+        ),
+        _fill(
+            "entry-two",
+            OrderAction.ENTRY,
+            0.5,
+            NOW + timedelta(microseconds=1),
+            net_r=None,
+            position_id=position_id,
+            regime="trend",
+        ),
+        _fill(
+            "close",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=1),
+            net_r=-0.2,
+            position_id=position_id,
+        ),
+    )
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    ) == 0
+
+
+def test_refresh_abstains_when_reconciled_lifecycle_has_no_entry(tmp_path, caplog):
+    path = tmp_path / "calibration.sqlite3"
+    position_id = "scenario-missing-entry:leg1:BTCUSDT:LONG"
+    fills = (
+        _fill(
+            "orphan-add",
+            OrderAction.ADD,
+            1.0,
+            NOW,
+            net_r=None,
+            position_id=position_id,
+        ),
+        _fill(
+            "orphan-close",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=1),
+            net_r=-0.2,
+            position_id=position_id,
+        ),
+    )
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    with caplog.at_level("WARNING", logger="auto_trade.learn.calibration"):
+        assert store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+        ) == 0
+
+    assert any("missing_birth_entry" in record.message for record in caplog.records)
+
+
+def test_refresh_abstains_when_entry_clusters_conflict(tmp_path, caplog):
+    path = tmp_path / "calibration.sqlite3"
+    position_id = "scenario-conflicting-cluster:leg1:BTCUSDT:LONG"
+    fills = (
+        _fill(
+            "entry-cluster-one",
+            OrderAction.ENTRY,
+            0.5,
+            NOW,
+            net_r=None,
+            position_id=position_id,
+            correlation_cluster="cluster-one",
+        ),
+        _fill(
+            "entry-cluster-two",
+            OrderAction.ENTRY,
+            0.5,
+            NOW + timedelta(microseconds=1),
+            net_r=None,
+            position_id=position_id,
+            correlation_cluster="cluster-two",
+        ),
+        _fill(
+            "close",
+            OrderAction.PROTECT,
+            1.0,
+            NOW + timedelta(seconds=1),
+            net_r=-0.2,
+            position_id=position_id,
+        ),
+    )
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+
+    with caplog.at_level("WARNING", logger="auto_trade.learn.calibration"):
+        assert store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+        ) == 0
+
+    assert any(
+        "conflicting_birth_cluster" in record.message for record in caplog.records
+    )
 
 
 def test_refresh_re_records_when_source_events_grow_after_closure(tmp_path):

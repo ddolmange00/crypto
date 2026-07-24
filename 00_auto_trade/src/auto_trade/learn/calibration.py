@@ -199,6 +199,7 @@ class SqliteCalibrationStore:
         self._path = str(path)
         self._config = config or CalibrationConfig()
         self._config_digest = _config_digest(self._config)
+        self._reported_birth_rejections: set[str] = set()
         with self._connect() as connection:
             connection.executescript(
                 """
@@ -330,8 +331,85 @@ class SqliteCalibrationStore:
             fill.style,
         )
 
+    @classmethod
+    def _birth_attribution(
+        cls, position_fills: list[ShadowFillRecord]
+    ) -> tuple[CellKey, str] | None:
+        """Resolve immutable position attribution from ENTRY facts only.
+
+        Every fill carries the CellKey used by THAT order's approval. An ADD is deliberately
+        re-approved against the current market regime, so its approval key may differ from the
+        position's birth key without corrupting the lifecycle. Calibration attribution is instead
+        fixed by the ENTRY order facts available when exposure was first opened. Later fills remain
+        in ``source_event_ids`` and in the economic fold, but can never relabel the outcome.
+
+        Multi-fill ENTRY executions are valid only when every ENTRY fragment agrees on one complete
+        CellKey and one correlation cluster. Missing or conflicting birth facts abstain fail-closed;
+        no ADD/exit/current-market fallback is allowed because that would introduce lookahead.
+        """
+        entry_fills = tuple(
+            fill for fill in position_fills if fill.action is OrderAction.ENTRY
+        )
+        if not entry_fills:
+            return None
+        keys = {key for key in (cls._fill_key(fill) for fill in entry_fills) if key}
+        if len(keys) != 1 or any(cls._fill_key(fill) is None for fill in entry_fills):
+            return None
+        clusters = {
+            fill.correlation_cluster
+            for fill in entry_fills
+            if fill.correlation_cluster is not None
+        }
+        if len(clusters) != 1 or any(
+            fill.correlation_cluster is None for fill in entry_fills
+        ):
+            return None
+        return next(iter(keys)), next(iter(clusters))
+
+    @classmethod
+    def _birth_attribution_failure(cls, position_fills: list[ShadowFillRecord]) -> str:
+        entry_fills = tuple(
+            fill for fill in position_fills if fill.action is OrderAction.ENTRY
+        )
+        if not entry_fills:
+            return "missing_birth_entry"
+        keys = tuple(cls._fill_key(fill) for fill in entry_fills)
+        if any(key is None for key in keys):
+            return "incomplete_birth_cell_key"
+        if len(set(keys)) != 1:
+            return "conflicting_birth_cell_key"
+        clusters = tuple(fill.correlation_cluster for fill in entry_fills)
+        if any(cluster is None for cluster in clusters):
+            return "incomplete_birth_cluster"
+        if len(set(clusters)) != 1:
+            return "conflicting_birth_cluster"
+        return "unknown_birth_attribution_failure"
+
     def refresh_from_shadow_fills(
         self, reader: ShadowFillReader, *, as_of: datetime
+    ) -> int:
+        """Fold live completed positions and run the normal graduation state evaluation."""
+        return self._fold_shadow_fills(reader, as_of=as_of, record_transitions=True)
+
+    def recover_observations_from_shadow_fills(
+        self, reader: ShadowFillReader, *, as_of: datetime
+    ) -> int:
+        """Backfill completed observations without touching proof/transition state.
+
+        Recovery changes the historical sample cut. It must therefore be observation-only: an old
+        monotonicity proof cannot authorize a newly reconstructed dataset, and applying a graduation
+        transition here would bypass the proposal/owner-approval plane. The separate proposal tick
+        may evaluate the enlarged cut through the existing record-only candidate path; this method
+        never creates the proof or transition itself.
+        """
+        return self._fold_shadow_fills(reader, as_of=as_of, record_transitions=False)
+
+    def _fold_shadow_fills(
+        self,
+        reader: ShadowFillReader,
+        *,
+        as_of: datetime,
+        record_transitions: bool,
     ) -> int:
         _aware(as_of, "as_of")
         fills = tuple(
@@ -351,27 +429,6 @@ class SqliteCalibrationStore:
             try:
                 for position_id, position_fills in grouped.items():
                     position_fills.sort(key=lambda item: (item.observed_at, item.event_id))
-                    keys = {
-                        key
-                        for key in (self._fill_key(fill) for fill in position_fills)
-                        if key is not None
-                    }
-                    if len(keys) != 1 or any(
-                        self._fill_key(fill) is None for fill in position_fills
-                    ):
-                        continue
-                    cell_key = next(iter(keys))
-                    touched_keys.add(cell_key)
-                    clusters = {
-                        fill.correlation_cluster
-                        for fill in position_fills
-                        if fill.correlation_cluster is not None
-                    }
-                    if len(clusters) != 1 or any(
-                        fill.correlation_cluster is None for fill in position_fills
-                    ):
-                        continue
-                    correlation_cluster = next(iter(clusters))
                     entries = tuple(
                         fill
                         for fill in position_fills
@@ -401,6 +458,19 @@ class SqliteCalibrationStore:
                         )
                     ):
                         continue
+                    birth_attribution = self._birth_attribution(position_fills)
+                    if birth_attribution is None:
+                        if position_id not in self._reported_birth_rejections:
+                            reason = self._birth_attribution_failure(position_fills)
+                            logger.warning(
+                                "calibration_birth_attribution_rejected position_id=%s reason=%s",
+                                position_id,
+                                reason,
+                            )
+                            self._reported_birth_rejections.add(position_id)
+                        continue
+                    cell_key, correlation_cluster = birth_attribution
+                    touched_keys.add(cell_key)
                     total_risk_cash = sum(fill.initial_risk_cash for fill in exits)
                     if any(
                         not math.isclose(
@@ -506,10 +576,11 @@ class SqliteCalibrationStore:
                                 )
                             else:
                                 raise ValueError("calibration observation conflict")
-                for cell_key in touched_keys:
-                    self._record_transition_if_eligible(
-                        connection, cell_key, as_of=as_of
-                    )
+                if record_transitions:
+                    for cell_key in touched_keys:
+                        self._record_transition_if_eligible(
+                            connection, cell_key, as_of=as_of
+                        )
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")
