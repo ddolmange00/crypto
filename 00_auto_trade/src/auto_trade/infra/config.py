@@ -84,8 +84,10 @@ NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 STRUCTURAL_INVALIDATION 을
-        # 발화하려면 넘어야 하는 ATR 노이즈 밴드 배수(비-chop / RANGE·TRANSITION chop). 0=밴드 없음=pre-S1
-        # (항상 발화). manage_execution.InvalidationDecisivenessConfig.from_tuning 이 소비.
+        # 발화하려면 넘어야 하는 ATR 노이즈 밴드 배수(비-chop / RANGE·TRANSITION chop). bounds 는 lower-
+        # EXCLUSIVE (0,5] 라 exact 0 은 거부된다 — 작은 양수로 낮추면 밴드≈0≈pre-S1(거의 항상 발화). 완전
+        # disable(byte-identical pre-S1)은 InvalidationDecisivenessConfig(enabled=False)/None 주입.
+        # manage_execution.InvalidationDecisivenessConfig.from_tuning 이 소비.
         "manage.invalidation_decisive_atr_mult",
         "manage.invalidation_decisive_atr_mult_chop",
         "risk.edge_slope",

@@ -71,11 +71,40 @@ def test_only_registered_numeric_tuning_keys_are_accepted(key: str) -> None:
         ("entry.buffer_atr", 5.01),
         ("risk.edge_slope", 0.0),
         ("risk.edge_slope", 1.01),
+        # S1: bounds are lower-EXCLUSIVE, so an exact 0.0 dial is rejected — locks the corrected
+        # rollback contract (the earlier "set dial to 0.0" note would crash config load).
+        ("manage.invalidation_decisive_atr_mult", 0.0),
+        ("manage.invalidation_decisive_atr_mult", 5.01),
+        ("manage.invalidation_decisive_atr_mult_chop", 0.0),
+        ("manage.invalidation_decisive_atr_mult_chop", 5.01),
     ),
 )
 def test_numeric_tuning_values_obey_registered_bounds(key: str, value: float) -> None:
     with pytest.raises(ValueError, match="outside registered bounds"):
         RuntimeConfig(mode=RuntimeMode.SHADOW, numeric_tuning={key: value})
+
+
+def test_s1_invalidation_decisive_rollback_contract() -> None:
+    # S1 chop-shakeout 게이트 롤백 계약 (quant REFUTE 후 교정): exact 0.0 dial 은 bounds 가 거부하므로
+    # SOFT rollback = 작은 양수(밴드≈0≈pre-S1), HARD disable = enabled=False/None 주입. 이 계약을 잠근다.
+    from auto_trade.app.manage_execution import InvalidationDecisivenessConfig
+
+    # (1) exact 0.0 은 config load 에서 거부(위 파라미터라이즈가 커버) — 여기선 작은 양수/상한 허용 확인.
+    for value in (0.001, 5.0):
+        config = RuntimeConfig(
+            mode=RuntimeMode.SHADOW,
+            numeric_tuning={"manage.invalidation_decisive_atr_mult": value},
+        )
+        assert config.numeric_tuning["manage.invalidation_decisive_atr_mult"] == value
+    # (2) SOFT rollback: 작은 dial → 밴드가 0 으로 수렴 → 사실상 pre-S1(항상 발화)에 근접.
+    soft = InvalidationDecisivenessConfig.from_tuning(
+        {"manage.invalidation_decisive_atr_mult": 0.001,
+         "manage.invalidation_decisive_atr_mult_chop": 0.001}
+    )
+    assert soft.enabled is True and soft.atr_mult == 0.001 and soft.atr_mult_chop == 0.001
+    # (3) HARD disable: enabled=False 는 구성 가능 (frame builder 가 게이트를 통째로 건너뜀 → pre-S1).
+    hard = InvalidationDecisivenessConfig(enabled=False)
+    assert hard.enabled is False
 
 
 def test_public_market_data_endpoint_is_credential_free_and_read_only() -> None:

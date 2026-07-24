@@ -387,7 +387,9 @@ def build_runtime(
         payoff_config=PayoffConfig(),
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 ATR 노이즈 밴드를 넘을 때만
         # STRUCTURAL_INVALIDATION → FULL_EXIT. RANGE/TRANSITION(chop·원웨이 끝물)엔 더 큰 밴드. 실측 최근
-        # premature-stop 3/3(structural→full_exit→~+0.6R 회복) 대응. dial 0 = pre-S1(항상 발화)로 롤백.
+        # premature-stop 3/3(structural→full_exit→~+0.6R 회복) 대응. 롤백: 작은 양수 dial→밴드≈0≈pre-S1
+        # (config bounds 가 exact 0 거부); 하드 disable 은 이 줄을 InvalidationDecisivenessConfig(enabled=
+        # False) 또는 None 으로 교체(byte-identical pre-S1). resting SL·P0 는 이 게이트와 독립(안전 불변).
         invalidation_decisiveness_config=InvalidationDecisivenessConfig.from_tuning(
             config.numeric_tuning
         ),

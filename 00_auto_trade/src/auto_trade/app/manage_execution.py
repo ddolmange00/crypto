@@ -706,8 +706,17 @@ class InvalidationDecisivenessConfig:
         """Build from the runtime ``numeric_tuning`` dials (defaults = the entry-side precedent).
 
         Only the two load-bearing ATR multipliers are dials (§7-6 no dial sprawl); ``enabled`` and
-        ``atr_period`` stay fixed defaults. Rollback to pre-S1 (always-fire) = set both dials to 0.0,
-        which makes any closed breach clear a zero-width band → decisive → fire, exactly as before.
+        ``atr_period`` stay fixed defaults.
+
+        ROLLBACK CONTRACT (a protection-suppressing gate must have a real one):
+          * SOFTEN toward pre-S1 (fire on ~every closed breach): set the two dials to their
+            smallest allowed positive value — the band ``mult*ATR`` shrinks toward 0 so only a
+            near-zero breach is suppressed. NOTE the config bounds are lower-EXCLUSIVE ``(0.0, 5.0)``
+            so an *exact* ``0.0`` dial is REJECTED at ``RuntimeConfig`` load — never document 0.0.
+          * HARD DISABLE (byte-identical pre-S1): construct with ``enabled=False`` (below the
+            ``enabled`` gate skips the band entirely → ``invalidation_decisive`` stays ``None`` →
+            the classifier fires on every closed breach), or inject ``None`` for the whole config.
+            The bootstrap wiring can flip to either without touching this method.
         """
         if not tuning:
             return cls()
