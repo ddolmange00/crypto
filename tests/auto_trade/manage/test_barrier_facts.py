@@ -110,6 +110,24 @@ def test_no_fire_on_a_non_winner():
     ) == ()
 
 
+def test_self_latch_no_fire_when_a_partial_episode_is_already_open():
+    # S3b self-latch (quant S1 fix): once a partial-exit episode is open (durable tp1_residual_floor
+    # set → partial_episode_consumed), the barrier abstains so it banks ONCE then yields the P3
+    # election to the protective trail (no frozen-SL re-fire while price hovers at the level).
+    book = _book(supports=(_hvn_support(86.0, 88.0, 90.0),))
+    bar = _bar(low=87.0, high=91.0, close=89.0)  # a genuine rejection bar
+    latched = _frame(
+        mark_price=90.0,
+        position=_position(side=Side.SHORT, entry_price=100.0, partial_episode_consumed=True),
+    )
+    assert classify_profit_barrier_situation(
+        latched, book, (bar,), favorable_r=0.5, config=CFG
+    ) == ()
+    # ...and the SAME rejection DOES fire when the episode is not yet open (opens it once).
+    fresh = _frame(mark_price=90.0, position=_position(side=Side.SHORT, entry_price=100.0))
+    assert len(classify_profit_barrier_situation(fresh, book, (bar,), favorable_r=0.5, config=CFG)) == 1
+
+
 def test_no_fire_without_a_major_barrier():
     # No VPVR HVN/POC on the profit side → abstain (a minor level does not anchor a structure exit).
     book = _book(supports=())

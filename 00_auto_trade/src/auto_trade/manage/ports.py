@@ -102,6 +102,14 @@ class PositionSnapshot:
     # plain ``open > initial`` test misses it) would let the ratchet shed the ADD leg (quant REFUTE
     # C). ADD'd positions stay governed by exhaustion/trail/hard lines. ``False`` = no ADD (기존 거동).
     has_filled_add: bool = False
+    # S3b (2026-07-25) self-latch for the level-triggered PROFIT_BARRIER_REJECTION producer: True once
+    # a partial-exit episode has opened (the durable ``tp1_residual_floor`` is set — first-write-wins
+    # across TP1 / SIGNAL_DECAY / barrier). A stateless barrier producer would otherwise re-fire and
+    # re-win the P3 election every tick price hovers at the level, exhausting to HOLD and SUPPRESSING
+    # the protective trail (the c527 frozen-SL class — quant REFUTE S1). Gating the barrier fact on
+    # ``not partial_episode_consumed`` makes it bank ONCE (opening the episode), then abstain so a
+    # co-firing EXHAUSTION_GIVEBACK / trail ratchets the runner SL. ``False`` = no episode (기존 거동).
+    partial_episode_consumed: bool = False
 
     def __post_init__(self) -> None:
         position_id = self.position_id.strip()

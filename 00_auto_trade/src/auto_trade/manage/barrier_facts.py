@@ -78,6 +78,13 @@ def classify_profit_barrier_situation(
     position = frame.position
     if position.open_quantity <= 0:
         return ()
+    # SELF-LATCH (quant REFUTE S1 fix): once a partial-exit episode is open, abstain. A stateless
+    # barrier fact would otherwise re-fire and re-win the P3 election every tick price hovers at the
+    # level — banking once (cap-exhausted) then HOLDing while it SUPPRESSES the protective trail
+    # (EXHAUSTION_GIVEBACK), freezing the runner SL (the c527 class). Banking ONCE to OPEN the episode,
+    # then yielding, lets the trail ratchet the SL as the runner gives back.
+    if position.partial_episode_consumed:
+        return ()
     fav = favorable_r
     if fav is None or not math.isfinite(fav) or fav < config.min_favorable_r:
         return ()  # bank a real winner only — a barrier touch on a loser is not a take-profit

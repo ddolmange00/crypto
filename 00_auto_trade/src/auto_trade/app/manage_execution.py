@@ -1787,6 +1787,10 @@ class ManageExecutionPipeline:
             time_budget_deadline=time_budget_deadline,
             exit_policy=exit_policy,
             has_filled_add=has_filled_add,
+            # S3b self-latch: the durable partial-exit episode marker (first-write-wins across TP1 /
+            # SIGNAL_DECAY / barrier). Non-None => an episode is open => the barrier producer abstains
+            # so it banks once and then yields the P3 election to the protective trail (quant S1 fix).
+            partial_episode_consumed=position.tp1_residual_floor is not None,
         )
         # #7 / Slice-9: reuse the pre-gate SINGLE read when the caller supplied it (no dual read);
         # otherwise derive BOTH the exit flag AND its manual origin here for the reduce/protect-only
