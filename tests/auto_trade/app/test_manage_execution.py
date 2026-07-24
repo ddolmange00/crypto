@@ -1195,10 +1195,15 @@ def test_tp1_partial_refire_never_over_closes_past_the_target(tmp_path) -> None:
     assert total_reduced == pytest.approx(target, abs=1e-9)
 
 
-def test_time_budget_exhausted_flattens_the_position(tmp_path, monkeypatch, caplog) -> None:
+def test_time_budget_exhausted_thesis_alive_holds_not_flattens(tmp_path, monkeypatch, caplog) -> None:
     # 42i-b time budget wiring: entry_fill_instant + max_holding_seconds is the deadline. A benign
     # mark (above invalidation, below TP, above the liq guard, fully protected) fires no other hard
-    # fact, so only TIME_BUDGET_EXHAUSTED can flatten the position.
+    # fact — so the thesis is structurally ALIVE.
+    # S3 (2026-07-25 대표님 A "무효화선이 진짜 손절선, 시간은 손절선 아님"): TIME_BUDGET_EXHAUSTED on a
+    # thesis-alive position no longer FLATTENS on the clock — it softens to the TIGHTEN_STOP trail
+    # (which here abstains for want of an anchor → HOLD-equivalent), so the position stays OPEN instead
+    # of being clock-culled and immediately re-entered (the 86% soft-exit churn this slice removes). A
+    # thesis-DEAD (death fact out-ranks) or unevaluable-R or beyond-−1R position still flattens.
     from dataclasses import replace as _replace
 
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
@@ -1224,9 +1229,11 @@ def test_time_budget_exhausted_flattens_the_position(tmp_path, monkeypatch, capl
         report = pipeline.run_once(_WATERMARK)
 
     assert report.position_errors == ()
-    assert report.flattened == 1
+    assert report.flattened == 0  # S3: thesis-alive → not clock-flattened
+    assert report.held == 1  # trail abstained (no anchor) → HOLD-equivalent, position kept
     assert "time_budget_exhausted" in caplog.text
-    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assert "tighten_stop" in caplog.text  # softened from FULL_EXIT to the trail
+    assert assembled.effect_store.read_shadow_account().open_positions != ()  # still open
 
 
 def test_declared_funding_disqualifier_flattens_through_the_pipeline(

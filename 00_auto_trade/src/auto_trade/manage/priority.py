@@ -420,14 +420,22 @@ def resolve_manage_action(
     # ManageHoldContext seam). When not permitted the conservative FULL_EXIT base is kept so a losing /
     # unevaluable expired scenario flattens rather than holding forever on a trail that can't improve.
     # Every non-time-axis alternate is ungated (its base is already a reduce/hold).
-    time_axis_alternate_ok = (
-        selected.situation not in _TIME_AXIS_HOLD_SITUATIONS or time_axis_hold_permitted
+    # The softer conviction_action is permitted when:
+    #  • a TIME-AXIS flatten (SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED): by ``time_axis_hold_permitted``
+    #    ALONE — the S3 thesis-state / profit / macro hold is conviction-INDEPENDENT (대표님 2026-07-25
+    #    A: a structurally-ALIVE runner holds to its invalidation regardless of the soft conviction
+    #    delta). Decoupled from ``conviction_permits_alternate`` (quant REFUTE S2-a): the old AND-gate
+    #    silently flattened a thesis-alive-but-conviction-neutral/negative runner despite the hold seam.
+    #    Safe: the alternate is the risk-REDUCING TIGHTEN_STOP trail, and the same_priority_floor clamp
+    #    below still forces FULL_EXIT on any co-firing reversal/adverse peer (a dying thesis exits).
+    #  • every OTHER situation: by ``conviction_permits_alternate`` (unchanged — a risk-increasing ADD
+    #    upgrade / a non-time reduce-vs-hold must still have live conviction).
+    alternate_permitted = (
+        time_axis_hold_permitted
+        if selected.situation in _TIME_AXIS_HOLD_SITUATIONS
+        else conviction_permits_alternate
     )
-    if (
-        conviction_permits_alternate
-        and entry.conviction_action is not None
-        and time_axis_alternate_ok
-    ):
+    if alternate_permitted and entry.conviction_action is not None:
         alt = entry.conviction_action
         # Same-priority co-firing floor: the strongest POSITION risk reduction any other fact in the
         # SAME priority band demands (Goal §2, 55 lattice). The conviction alternate must never fall
