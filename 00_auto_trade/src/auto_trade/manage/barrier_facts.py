@@ -28,10 +28,11 @@ from dataclasses import dataclass
 import math
 from typing import Optional, Sequence
 
-from auto_trade.levels.models import LevelBook, LevelBookQuality, LevelKind
+from auto_trade.levels.models import Level, LevelBook, LevelBookQuality, LevelKind
 from auto_trade.levels.query import nearest_resistance, nearest_support
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
+from auto_trade.observe.indicators import wilder_atr
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
 
@@ -42,13 +43,28 @@ _MAJOR_BARRIER_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
 
 @dataclass(frozen=True)
 class ProfitBarrierConfig:
-    """Validated profit-barrier rejection thresholds (paper-tunable)."""
+    """Validated profit-barrier rejection thresholds (paper-tunable).
+
+    Owns BOTH faces of the structure engine: the S3b rejection gate (:func:`classify_profit_barrier_
+    situation`) AND the B1 pyramid continuation/room reads (:func:`pyramid_structure_reads`) — the two
+    read the SAME major-VPVR SSOT so an exit-on-rejection and a pyramid-on-break can never disagree
+    about what "the structure" is.
+    """
 
     # Only bank a position ALREADY in profit — a barrier touch on a non-winner is not a take-profit,
     # and the invalidation/stop still governs a loser. 0.3R = a modest proven gain (below the
     # min_proven_r 0.5 runner bar, since a stall at structure is worth banking earlier than a full
     # runner proof).
     min_favorable_r: float = 0.3
+    # B1 pyramid barrier-room floor (대표님 실패① "배리어 코앞에서 불타면 바로 stall"): a pyramid may fire
+    # only when the nearest OPPOSING major barrier ahead of the mark is at least this many ATR away (or
+    # there is none = clear runway). 1.0 ATR = at least twice the trail's 0.5-ATR noise buffer of runway,
+    # so the enlarged position has a real move to make before it stalls at structure. A forward-reweight
+    # (09 IC) target tuned on paper, not an intuited constant.
+    continuation_min_room_atr: float = 1.0
+    # ATR period for the barrier-room measure — the SAME wilder_atr SSOT + default the payoff trail uses
+    # (PayoffConfig.atr_period), so the room yardstick and the trail buffer share one ATR definition.
+    atr_period: int = 14
 
     def __post_init__(self) -> None:
         if (
@@ -58,6 +74,19 @@ class ProfitBarrierConfig:
             or self.min_favorable_r < 0.0
         ):
             raise ValueError("min_favorable_r must be finite and non-negative")
+        if (
+            isinstance(self.continuation_min_room_atr, bool)
+            or not isinstance(self.continuation_min_room_atr, (int, float))
+            or not math.isfinite(self.continuation_min_room_atr)
+            or self.continuation_min_room_atr < 0.0
+        ):
+            raise ValueError("continuation_min_room_atr must be finite and non-negative")
+        if (
+            isinstance(self.atr_period, bool)
+            or not isinstance(self.atr_period, int)
+            or self.atr_period < 2
+        ):
+            raise ValueError("atr_period must be an integer of at least two")
 
 
 def classify_profit_barrier_situation(
@@ -133,7 +162,103 @@ def _barrier_fact(
     )
 
 
+@dataclass(frozen=True)
+class PyramidStructureReads:
+    """The B1 pyramid's structure-engine reads = the OPPOSITE FACE of the S3b rejection fact.
+
+    S3b (:func:`classify_profit_barrier_situation`) exits when a winner is REJECTED at its opposing
+    major barrier (a wick through, close back on the adverse side). B1 pyramids when the SAME kind of
+    structure is instead BROKEN in the thesis direction (a decisive close through it = continuation
+    confirmed) AND there is runway to the NEXT opposing barrier (so the enlarged position does not
+    stall immediately). Both are pure reads of the same major-VPVR SSOT.
+
+    * ``continuation_break`` — the last CLOSED bar closed decisively through a thesis-direction major
+      level it opened on the wrong side of (LONG: opened below a major resistance, closed above it;
+      SHORT mirror). Fresh-break only: a bar whose open is already past the level does not re-fire (its
+      nearest overhead obstacle is the NEXT level, which it did not break), so this never re-confirms a
+      stale break tick after tick.
+    * ``barrier_room_ok`` — the nearest OPPOSING major barrier ahead of the LIVE mark is at least
+      ``continuation_min_room_atr`` ATR away, OR there is none (clear runway). FAIL-CLOSED: an unusable
+      book / no candle / uncomputable ATR yields ``False`` (a risk increase needs a positive read).
+      Using the live mark also self-checks a break that failed to hold — if price fell back below the
+      broken level, that level is the nearest barrier again and its ~0 room denies the add.
+    * ``forward_barrier`` — there IS a nearest opposing major barrier ahead of the mark (a DEFINED next
+      objective, not blue sky). The continuation-break pyramid REQUIRES this (2-lens review): breaking
+      the TOP-MOST major level into unexplored territory is indistinguishable from a climax / blow-off
+      at the moment of the break, so a continuation add fires only as a MEASURED move toward a real next
+      node. The pullback-resume mode does NOT require it (an established trend resuming toward blue sky
+      is a normal continuation, not a fresh breakout into a vacuum).
+    """
+
+    continuation_break: bool
+    barrier_room_ok: bool
+    forward_barrier: bool
+
+
+_NO_STRUCTURE = PyramidStructureReads(
+    continuation_break=False, barrier_room_ok=False, forward_barrier=False
+)
+
+
+def _room_ok(
+    barrier: Optional[Level], mark: float, atr: Optional[float], side: Side, config: ProfitBarrierConfig
+) -> bool:
+    """Runway to the nearest opposing barrier is >= the ATR floor (or clear runway = no barrier)."""
+    if barrier is None:
+        return True  # no opposing major barrier ahead -> clear runway (never fail-close a clear path)
+    if atr is None or not math.isfinite(atr) or atr <= 0.0:
+        return False  # cannot measure room -> fail-closed for a risk increase
+    room = (barrier.mid - mark) if side is Side.LONG else (mark - barrier.mid)
+    return room >= config.continuation_min_room_atr * atr
+
+
+def pyramid_structure_reads(
+    frame: ManageFrame,
+    level_book: LevelBook,
+    candles: Sequence[CandleBar],
+    *,
+    config: ProfitBarrierConfig,
+) -> PyramidStructureReads:
+    """Structure-engine reads for a B1 pyramid (the opposite face of the rejection fact).
+
+    ``candles`` MUST be closed bars sliced to the coherent watermark (same contract as
+    :func:`classify_profit_barrier_situation` / ``runner_trail_stop`` — the last bar is read as closed).
+    FAIL-CLOSED to :data:`_NO_STRUCTURE` (no break, no room) on a flat position, an unusable book, or no
+    candle — a pyramid is a risk increase, so an unevaluable structure never permits it.
+    """
+    position = frame.position
+    if position.open_quantity <= 0:
+        return _NO_STRUCTURE
+    if level_book.quality is LevelBookQuality.UNUSABLE or not candles:
+        return _NO_STRUCTURE
+    bar = candles[-1]  # last CLOSED bar (caller slices to the coherent watermark)
+    mark = frame.mark_price
+    side = position.side
+    atr = wilder_atr(candles, config.atr_period)
+
+    if side is Side.LONG:
+        # continuation break: the bar opened BELOW a major resistance and CLOSED decisively above it.
+        # Anchoring the obstacle on the bar OPEN (not the live mark) makes this a fresh-break read: once
+        # the open is above the level, its nearest overhead obstacle is the next level up, so a held
+        # break stops re-firing.
+        obstacle = nearest_resistance(level_book, bar.open, kinds=_MAJOR_BARRIER_KINDS)
+        continuation_break = obstacle is not None and bar.close > obstacle.mid
+        next_barrier = nearest_resistance(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
+    else:  # SHORT (mirror)
+        obstacle = nearest_support(level_book, bar.open, kinds=_MAJOR_BARRIER_KINDS)
+        continuation_break = obstacle is not None and bar.close < obstacle.mid
+        next_barrier = nearest_support(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
+
+    return PyramidStructureReads(
+        continuation_break=continuation_break,
+        barrier_room_ok=_room_ok(next_barrier, mark, atr, side, config),
+        forward_barrier=next_barrier is not None,
+    )
+
+
 __all__ = [
     "ProfitBarrierConfig",
+    "PyramidStructureReads",
     "classify_profit_barrier_situation",
+    "pyramid_structure_reads",
 ]

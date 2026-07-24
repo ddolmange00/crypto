@@ -513,3 +513,55 @@ def test_three_way_debt_degraded_kill_flattens_when_the_g_flag_is_on():
     assert {Situation.PROTECTION_DEBT, Situation.EXCHANGE_DEGRADED_WITH_POSITION} <= set(
         decision.suppressed_situations
     )
+
+
+# ============ B1 pyramid 끝물 exclusion set (2-lens review 실패① fix) lock ============
+
+
+def test_pyramid_block_set_is_the_intended_p3_caution_facts():
+    """The B1 pyramid 끝물 exclusion set (_PYRAMID_BLOCK_SITUATIONS) must be exactly the P3 caution/
+    adverse facts a pyramid must never be assembled beside, and must not silently drift.
+
+    A pyramid rides the augmentation lane, which fires only beside a benign HOLD/TIGHTEN_STOP elect. The
+    REAL gap the 2-lens found: three P3 facts (REGIME_TRANSITION / TIME_BUDGET_EXHAUSTED /
+    EVENT_WINDOW_APPROACHING) soften to TIGHTEN_STOP, so they DO reach that lane, yet are P3 (not caught
+    by the ≤P2 production gate). EXHAUSTION_GIVEBACK (P3 TIGHTEN base) reaches it too. PROFIT_BARRIER_
+    REJECTION is P3 PARTIAL (defense-in-depth: it elects a reduce so the lattice already skips the lane,
+    but it is the S3b barrier-exit signal and belongs semantically).
+    """
+    from auto_trade.manage.models import ACTION_RISK_ORDER
+    from auto_trade.manage.service import _PYRAMID_BLOCK_SITUATIONS
+
+    assert _PYRAMID_BLOCK_SITUATIONS == frozenset(
+        {
+            Situation.EXHAUSTION_GIVEBACK,
+            Situation.PROFIT_BARRIER_REJECTION,
+            Situation.REGIME_TRANSITION,
+            Situation.TIME_BUDGET_EXHAUSTED,
+            Situation.EVENT_WINDOW_APPROACHING,
+        }
+    )
+    # Every member is P3 — below (≤P2) the production gate already blocks the add; above (P4) is a
+    # benign hold, not a caution.
+    for sit in _PYRAMID_BLOCK_SITUATIONS:
+        assert _POLICY[sit].priority is Priority.P3_PROFIT_PROTECT, sit
+    # The three genuinely-reach-the-lane facts each soften to a TIGHTEN_STOP (benign) elect.
+    for sit in (
+        Situation.REGIME_TRANSITION,
+        Situation.TIME_BUDGET_EXHAUSTED,
+        Situation.EVENT_WINDOW_APPROACHING,
+    ):
+        assert _POLICY[sit].conviction_action is ManageAction.TIGHTEN_STOP, sit
+    # SIGNAL_DECAY is deliberately EXCLUDED (quant REFUTE): P3 but its base is PARTIAL_EXIT, which is
+    # more risk-reducing than TIGHTEN within P3, so it is elected (reduce) and the augmentation lane is
+    # skipped — a pyramid can never co-fire beside it.
+    assert Situation.SIGNAL_DECAY not in _PYRAMID_BLOCK_SITUATIONS
+    assert _POLICY[Situation.SIGNAL_DECAY].priority is Priority.P3_PROFIT_PROTECT
+    assert (
+        ACTION_RISK_ORDER[_POLICY[Situation.SIGNAL_DECAY].action]
+        < ACTION_RISK_ORDER[ManageAction.TIGHTEN_STOP]
+    )
+    # REVERSAL_EVIDENCE is deliberately EXCLUDED: it is ≤P2, so blocking_fact_present blocks add
+    # PRODUCTION before a pyramid is ever produced.
+    assert Situation.REVERSAL_EVIDENCE not in _PYRAMID_BLOCK_SITUATIONS
+    assert int(_POLICY[Situation.REVERSAL_EVIDENCE].priority) <= int(Priority.P2_FORCED_REDUCE)

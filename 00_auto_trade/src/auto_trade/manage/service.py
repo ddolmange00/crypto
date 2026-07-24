@@ -76,6 +76,7 @@ from auto_trade.manage.adds import (
 from auto_trade.manage.barrier_facts import (
     ProfitBarrierConfig,
     classify_profit_barrier_situation,
+    pyramid_structure_reads,
 )
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import Conviction
@@ -226,6 +227,25 @@ _THESIS_ALIVE_HOLD_FLOOR_R = -1.0
 # S3b (2026-07-25) structure-aware profit-barrier take-profit. Module default (paper-tunable) — a
 # single principled threshold (bank a >=0.3R winner rejected at its opposing major VPVR barrier).
 _PROFIT_BARRIER_CONFIG = ProfitBarrierConfig()
+
+# B1 끝물 배제집합 (2-lens review): the P3 caution/adverse situations a pyramid must NOT be assembled
+# beside. All are P3 — so the ≤P2 ``blocking_fact_present`` gate does NOT catch them — yet each can
+# soften to a benign TIGHTEN_STOP elect (EXHAUSTION_GIVEBACK/PROFIT_BARRIER_REJECTION are P3 TIGHTEN/
+# PARTIAL; REGIME_TRANSITION/EVENT_WINDOW_APPROACHING soften PARTIAL→TIGHTEN under conviction; TIME_
+# BUDGET_EXHAUSTED softens FULL_EXIT→TIGHTEN on favorable_r>0 alone), so a firing one would let the
+# augmentation lane add a pyramid into an exhausting / reversing / regime-shifting / time-spent /
+# event-approaching context (대표님 실패① 끝물 불타기). SIGNAL_DECAY/REVERSAL_EVIDENCE are deliberately
+# EXCLUDED (quant REFUTE): SIGNAL_DECAY elects PARTIAL_EXIT (rank 3 < TIGHTEN 6) so the benign gate
+# skips the pyramid; REVERSAL_EVIDENCE is P2 so blocking_fact_present already blocks add production.
+_PYRAMID_BLOCK_SITUATIONS = frozenset(
+    {
+        Situation.EXHAUSTION_GIVEBACK,
+        Situation.PROFIT_BARRIER_REJECTION,
+        Situation.REGIME_TRANSITION,
+        Situation.TIME_BUDGET_EXHAUSTED,
+        Situation.EVENT_WINDOW_APPROACHING,
+    }
+)
 
 
 def _thesis_alive(firing_situations: frozenset[Situation]) -> bool:
@@ -628,6 +648,28 @@ def run_manage_tick(
     add_favorability_score = add_favorability(
         add_conviction_delta, add_regime_alignment, add_macro_bias, resolved_add_config
     )
+    # B1 structure-confirmed pyramid inputs (the OPPOSITE FACE of the S3b barrier fact, same major-VPVR
+    # SSOT — barrier_facts.pyramid_structure_reads). ``continuation_break`` = a decisive thesis-direction
+    # close through a major level (a 2nd fire mode beside pullback-resume, §3.3); ``barrier_room_ok`` =
+    # runway to the next opposing barrier (fail-closed on an unusable book, §3.2). Read once here and
+    # passed to the pure add producer so adds.py stays free of the LevelBook.
+    pyramid_reads = pyramid_structure_reads(frame, level_book, candles, config=_PROFIT_BARRIER_CONFIG)
+    # §3.2 끝물/반전 배제 (대표님 실패①): a P3 caution/adverse fact (:data:`_PYRAMID_BLOCK_SITUATIONS`)
+    # that can reach the augmentation lane is P3 — so it does NOT trip the ≤P2 ``blocking_fact_present``
+    # gate — yet a pyramid must not be assembled beside it. Computed over ALL pre-add fact sets (incl.
+    # ``hard_facts`` — TIME_BUDGET_EXHAUSTED is a hard fact) so every producer of a block situation is
+    # covered.
+    pyramid_blocked_by_adverse_context = any(
+        fact.situation in _PYRAMID_BLOCK_SITUATIONS
+        for fact in (
+            *hard_facts,
+            *soft_facts,
+            *disqualifier_facts,
+            *adverse_facts,
+            *reversal_facts,
+            *barrier_facts,
+        )
+    )
     # 42i-f: the P5 planned-add facts. Abstains unless an unconsumed planned add leg exists, the
     # thesis is intact (no <=P2 fact), no unknown orders, an EVALUABLE non-adverse dynamic composite
     # (unevaluable = 판단 불가 = fail-closed), and a trigger confirms with a resume bar (never a bare
@@ -644,6 +686,10 @@ def run_manage_tick(
         candles=candles,
         config=resolved_add_config,
         favorability=add_favorability_score,
+        continuation_break=pyramid_reads.continuation_break,
+        barrier_room_ok=pyramid_reads.barrier_room_ok,
+        forward_barrier=pyramid_reads.forward_barrier,
+        pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
     )
     # 42j-b: SCALE_IN_INVALIDATED — an unconsumed planned add rung whose thesis was invalidated this
     # tick (a co-firing P1/P2 trigger). Computed over the trigger-bearing facts (NOT add_facts — the

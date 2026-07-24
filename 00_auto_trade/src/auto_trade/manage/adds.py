@@ -104,6 +104,15 @@ class AddConfig:
     # Strictly above the lifecycle proof gate (0.5) so a pyramid needs a *strong* proof, not the mere
     # PROOF the runner reaches at 0.5R.
     pyramid_proof_r: float = 1.0
+    # PYRAMID 끝물 upper cap (대표님 실패① "끝물에 불타기 금지"): a pyramid abstains once favorable_r is
+    # ABOVE this — the easy move is already spent, an add here chases the exhausted tail. 2.0R = TWICE
+    # the proof gain = the Turtle "add only in the early trend" window (adds happen in the first ~2 units
+    # of a move, not at its tail); beyond it the reward-vs-remaining-runway inverts ("don't chase
+    # extended moves"). Lowered 3.0->2.0 on the 2-lens review (a 2.9R add is a late-tail chase). The
+    # STRUCTURAL 끝물 guards (barrier-room + adverse-context exclusion + the continuation forward-barrier
+    # requirement, threaded by the caller) are the primary defense; this absolute cap is the backstop.
+    # A forward-reweight (09 IC) paper-tune target.
+    pyramid_favorable_max_r: float = 2.0
     # PYRAMID shallow-retrace band (peak - current, in R). V2 rebound band
     # ``CRYPTO_ADDON_REBOUND_RETRACE_MIN_R`` / ``..._MAX_R`` defaults 0.2 / 1.0
     # (``trade/manage/pyramiding_engine.py::_rebound_retrace_band``, reference only): below the min is
@@ -140,6 +149,13 @@ class AddConfig:
             or self.pyramid_proof_r <= 0
         ):
             raise ValueError("pyramid_proof_r must be finite and positive")
+        if (
+            isinstance(self.pyramid_favorable_max_r, bool)
+            or not isinstance(self.pyramid_favorable_max_r, (int, float))
+            or not math.isfinite(self.pyramid_favorable_max_r)
+            or self.pyramid_favorable_max_r <= self.pyramid_proof_r
+        ):
+            raise ValueError("pyramid_favorable_max_r must be finite and above pyramid_proof_r")
         for name in ("rebound_retrace_min_r", "rebound_retrace_max_r"):
             value = getattr(self, name)
             if (
@@ -366,6 +382,10 @@ def classify_add_situations(
     candles: Sequence[CandleBar],
     config: AddConfig,
     favorability: Optional[float] = None,
+    continuation_break: bool = False,
+    barrier_room_ok: bool = False,
+    forward_barrier: bool = False,
+    pyramid_blocked_by_adverse_context: bool = False,
 ) -> Tuple[SituationFact, ...]:
     """Emit the concurrent P5 add situation facts for one position on one tick (pure, no I/O).
 
@@ -386,6 +406,25 @@ def classify_add_situations(
     triggers (애매/나쁨 = 스킵; the martingale guard is this dynamic judgment, not a separate gate).
     ``None`` (unevaluable — no dynamic read at all) FAIL-CLOSES: the add abstains (대표님: 판단 불가면
     2차 add 안 함). The structural preconditions above still gate independently.
+
+    ``continuation_break`` / ``barrier_room_ok`` / ``forward_barrier`` / ``pyramid_blocked_by_adverse_
+    context`` (B1, the caller computes them from the structure engine
+    :func:`~auto_trade.manage.barrier_facts.pyramid_structure_reads` + the firing fact set) gate the
+    PYRAMID trigger ONLY (LADDER is untouched). ALL default to the SAFE (fail-closed) value so a caller
+    that omits them can never fire a pyramid it did not vet:
+    * ``continuation_break`` (default ``False``) — a decisive thesis-direction close through a major
+      level: a SECOND structure-confirmed fire mode beside pullback-resume (§3.3).
+    * ``barrier_room_ok`` (default ``False`` = fail-closed) — the nearest opposing major barrier ahead
+      has ≥ the ATR runway (or is clear); the caller fails it closed on an unusable book. Required by BOTH
+      modes.
+    * ``forward_barrier`` (default ``False``) — there IS a defined next objective ahead. Required by the
+      CONTINUATION mode only (no blue-sky blow-off chase, 2-lens review); the pullback mode ignores it.
+    * ``pyramid_blocked_by_adverse_context`` (default ``False``) — a P3 caution/adverse fact that reaches
+      the augmentation lane (``EXHAUSTION_GIVEBACK`` / ``PROFIT_BARRIER_REJECTION`` / ``REGIME_TRANSITION``
+      / ``TIME_BUDGET_EXHAUSTED`` / ``EVENT_WINDOW_APPROACHING`` — all P3, so NOT caught by the ≤P2
+      ``blocking_fact_present`` gate, yet each can soften to a benign TIGHTEN elect the pyramid would ride
+      beside) fired this tick; a pyramid abstains so it never adds into an exhausting / reversing / regime-
+      shifting / time-spent / event-approaching context (반전·끝물 신호).
     """
     if not isinstance(config, AddConfig):
         raise ValueError("config must be an AddConfig")
@@ -439,23 +478,44 @@ def classify_add_situations(
                 "resume_bar:confirmed",
             )
 
-    # PYRAMID_PROOF_READY — a proven winner (favorable_r past the proof gate) with thesis-aligned
-    # momentum, a shallow peak retrace inside the rebound band, and a confirmed resume bar.
+    # PYRAMID_PROOF_READY (B1 structure-confirmed pyramid) — a proven winner (favorable_r AT/past the
+    # proof gate, NOT past the 끝물 upper cap) with thesis-aligned momentum, structure CONFIRMED via
+    # EITHER (a) a shallow pullback-then-resume OR (b) a decisive thesis-direction continuation break,
+    # a resume 확인봉, RUNWAY to the next opposing barrier, and NOT in an exhaustion / opposing-rejection
+    # tick. The 끝물 upper cap + exhaustion exclusion + barrier-room gate are 대표님 실패① (끝물 불타기)
+    # defenses; the structure-behind stop is 대표님 실패② and lives in the trail (payoff), not here.
     fav = _finite(favorable_r)
     momentum = _finite(momentum_value)
+    # §3.3 structure, gated so a blow-off can never masquerade as a continuation (2-lens review):
+    #   (a) pullback-resume — a shallow retrace + resume 확인봉 in an ESTABLISHED trend. Clear runway
+    #       ahead (no forward barrier) is fine here (a resuming trend runs to new highs), so it needs
+    #       only ``barrier_room_ok``.
+    #   (b) continuation break — a decisive close through a major level. This REQUIRES a DEFINED forward
+    #       objective (``forward_barrier``): breaking the TOP-MOST level into blue sky is a climax /
+    #       blow-off at the moment of the break, so a continuation add fires only as a MEASURED move
+    #       toward a real next node (``forward_barrier`` AND ``barrier_room_ok``).
+    # Both still require the thesis-direction resume 확인봉 (a continuation-break bar is a resume bar by
+    # construction, so the gate is a redundant belt for (b) and the sole confirm for (a)).
+    pullback_resume = _pyramid_retrace_ok(favorable_r, max_favorable_r, config)
+    structure_and_room_ok = (
+        (pullback_resume and barrier_room_ok)
+        or (continuation_break and forward_barrier and barrier_room_ok)
+    )
     if (
         fav is not None
-        and fav >= config.pyramid_proof_r
+        and config.pyramid_proof_r <= fav <= config.pyramid_favorable_max_r  # §3.2 proof .. 끝물 cap
         and momentum is not None
         and momentum > 0
-        and _pyramid_retrace_ok(favorable_r, max_favorable_r, config)
-        and _resume_bar(side, last)
+        and not pyramid_blocked_by_adverse_context  # §3.2 소진/반전/전환/시간소진 배제 (반전 신호에 불타지 않음)
+        and structure_and_room_ok                    # §3.2 배리어 여유 + §3.3 (a)|(b) 구조 확인
+        and _resume_bar(side, last)                  # 확인봉 필수 (both modes: thesis-direction close)
     ):
         _emit(
             Situation.PYRAMID_PROOF_READY,
             f"favorable_r:{fav}",
             f"max_favorable_r:{_finite(max_favorable_r)}",
             f"momentum_value:{momentum}",
+            f"trigger:{'pullback' if pullback_resume else 'continuation'}",
             "resume_bar:confirmed",
         )
 

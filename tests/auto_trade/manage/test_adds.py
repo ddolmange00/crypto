@@ -85,6 +85,11 @@ def _classify(**overrides):
         # STRUCTURAL-trigger tests exercise the trigger. The dynamic-gate tests override this
         # explicitly (adverse -0.5, favorable 0.8, unevaluable None) to drive the fail-closed gate.
         favorability=0.0,
+        # B1 structure gates (fail-closed defaults in the producer): the caller normally computes these
+        # from the structure engine. The base grants runway + a forward objective so the pullback /
+        # continuation triggers are exercised; the 끝물-guard tests override each explicitly.
+        barrier_room_ok=True,
+        forward_barrier=True,
     )
     base.update(overrides)
     frame = base.pop("frame", _frame())
@@ -352,6 +357,97 @@ def test_pyramid_retrace_at_exact_min_boundary_fires_float_safe():
     # rounding — the epsilon tolerance keeps the boundary inclusive.
     assert (1.2 - 1.0) < 0.2  # the float boundary the epsilon guards against
     facts = _pyramid(favorable_r=1.0, max_favorable_r=1.2)
+    assert Situation.PYRAMID_PROOF_READY in _situations(facts)
+
+
+# ===================== B1 structure-confirmed pyramid (끝물 필터 + continuation) =====================
+# The pullback-resume mode still fires; B1 layers a 끝물 upper cap, exhaustion/barrier exclusion, a
+# barrier-room gate, and a SECOND continuation-break fire mode — 대표님 2대 실패(끝물·즉시털림) 방지.
+_BEARISH_BAR_LONG = _candle(open_=111.0, high=112.0, low=107.0, close=108.0)
+
+
+def test_pyramid_abstains_above_the_kkeutmul_upper_cap():
+    # favorable_r 2.1 > cap 2.0 (끝물, easy move spent) → no pyramid even with a valid shallow retrace.
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=2.1, max_favorable_r=2.3)
+    )
+    # and just BELOW the cap (1.9, retrace 0.2) still fires — the cap is an upper bound, not a floor.
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(favorable_r=1.9, max_favorable_r=2.1)
+    )
+
+
+def test_pyramid_abstains_when_blocked_by_adverse_context():
+    # A P3 caution/adverse fact (EXHAUSTION_GIVEBACK / PROFIT_BARRIER_REJECTION / REGIME_TRANSITION /
+    # TIME_BUDGET_EXHAUSTED / EVENT_WINDOW_APPROACHING — all P3, NOT caught by the ≤P2 blocking gate)
+    # fired this tick → the caller flags it → a pyramid never adds into an exhausting / reversing /
+    # regime-shifting / time-spent context (반전·끝물 신호).
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(pyramid_blocked_by_adverse_context=True)
+    )
+
+
+def test_pyramid_abstains_when_no_barrier_room():
+    # The opposing barrier is within the ATR room floor → the add would stall immediately → no pyramid.
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(barrier_room_ok=False))
+
+
+def test_pyramid_fires_on_continuation_break_without_a_pullback():
+    # New §3.3 mode: retrace 0.05 (< min 0.2 = "new high", pullback mode does NOT fire) but a decisive
+    # continuation break + a resume 확인봉 + a forward objective fires the pyramid — the structural
+    # confirmation the narrow pullback-resume window kept missing (PYRAMID 0회 근본 unlock).
+    pullback_only = _pyramid(favorable_r=1.2, max_favorable_r=1.25)
+    assert Situation.PYRAMID_PROOF_READY not in _situations(pullback_only)  # pullback mode: no fire
+    with_break = _pyramid(favorable_r=1.2, max_favorable_r=1.25, continuation_break=True)
+    assert Situation.PYRAMID_PROOF_READY in _situations(with_break)  # continuation mode: fires
+
+
+def test_continuation_break_into_blue_sky_is_barred():
+    # 2-lens 실패① fix: a continuation break with NO forward objective (forward_barrier False = broke the
+    # top-most level into blue sky = a potential blow-off) does NOT fire, even with room + resume + momentum.
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=1.2, max_favorable_r=1.25, continuation_break=True, forward_barrier=False)
+    )
+    # ...while the pullback mode is UNAFFECTED by forward_barrier (an established trend may resume into
+    # clear runway).
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(favorable_r=1.2, max_favorable_r=1.5, forward_barrier=False)  # pullback retrace 0.3
+    )
+
+
+def test_continuation_break_still_requires_a_resume_bar():
+    # A continuation flag with a BEARISH last bar (no thesis-direction close) never fires — 확인봉 필수
+    # (belt-and-suspenders: the service-computed break bar IS a resume bar, but the gate is independent).
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=1.2, max_favorable_r=1.25, continuation_break=True, candles=(_BEARISH_BAR_LONG,))
+    )
+
+
+def test_continuation_break_still_gated_by_cap_adverse_context_and_room():
+    # The new fire mode does NOT bypass any 끝물 safety filter.
+    base = dict(favorable_r=1.2, max_favorable_r=1.25, continuation_break=True)
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(**base, barrier_room_ok=False))
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(**base, pyramid_blocked_by_adverse_context=True)
+    )
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=2.1, max_favorable_r=2.1, continuation_break=True)  # above cap 2.0
+    )
+
+
+def test_continuation_break_short_symmetric():
+    # SHORT mirror: a bearish resume bar (close < open) + continuation break fires; long-only bias 없음.
+    short_frame = _frame(side=Side.SHORT, mark_price=90.0)
+    short_resume = _candle(open_=92.0, high=93.0, low=88.0, close=89.0)  # bearish close = SHORT resume
+    facts = _classify(
+        frame=short_frame,
+        planned_add_leg=_PERMISSION,
+        favorable_r=1.2,
+        max_favorable_r=1.25,
+        momentum_value=0.5,
+        candles=(short_resume,),
+        continuation_break=True,
+    )
     assert Situation.PYRAMID_PROOF_READY in _situations(facts)
 
 
