@@ -1,0 +1,132 @@
+"""Structure-aware profit-barrier rejection (S3b, 2026-07-25 대표님 goal).
+
+대표님: "4시간봉 하락추세라고 숏 홀딩하다가 추세 바뀌어도 파악 못하고 계속 홀딩하다가 손절날 수 있으니까,
+근처 매물대/지지·저항을 잘 보고 뚫을지 못뚫을지 판단하면서 홀딩해야 한다. 익절도 제대로." — the exit must
+read the STRUCTURE the move is heading INTO, not ride blindly to the invalidation.
+
+The **opposing profit barrier** is the nearest MAJOR VPVR level in the thesis's PROFIT direction — the
+structure the move must break to keep running:
+  * a SHORT (profit = down): the nearest strong SUPPORT below the mark (where the down-move stalls),
+  * a LONG (profit = up): the nearest strong RESISTANCE above the mark.
+
+While price heads toward and *through* that barrier the thesis is progressing → hold (S1/S2/S3 own the
+hold). But when the last CLOSED bar TESTS the barrier and is REJECTED — pierces it intrabar yet closes
+back on the thesis-ADVERSE side (a short's support holds → close back ABOVE it; a long's resistance
+holds → close back BELOW it) — the move has STALLED at structure. That is exactly the 4h-trend-reversal-
+in-the-making: continuing to hold rides the position all the way back to the stop. This fact banks the
+profit AT the barrier instead (``PROFIT_BARRIER_REJECTION`` → P3 PARTIAL_EXIT), symmetric long/short.
+
+A decisive BREAK (the bar closes THROUGH the barrier in the profit direction) does NOT fire — the level
+is cleared and the runner keeps going. Only a *winner* (``favorable_r >= min_favorable_r``) is banked:
+a barrier touch on a non-winner is not a take-profit (the invalidation / stop still governs that).
+Structure-only (no ATR): the closed-bar wick-through-but-close-back IS the rejection evidence.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Optional, Sequence
+
+from auto_trade.levels.models import LevelBook, LevelBookQuality, LevelKind
+from auto_trade.levels.query import nearest_resistance, nearest_support
+from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.ports import ManageFrame
+from auto_trade.observe.models import CandleBar
+from auto_trade.strategy.models import Side
+
+# Major VPVR structure only (strong volume acceptance) — the SAME kinds runner_trail_stop anchors to
+# (payoff._MAJOR_ANCHOR_KINDS), so the trail and the barrier read one structure SSOT.
+_MAJOR_BARRIER_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+
+
+@dataclass(frozen=True)
+class ProfitBarrierConfig:
+    """Validated profit-barrier rejection thresholds (paper-tunable)."""
+
+    # Only bank a position ALREADY in profit — a barrier touch on a non-winner is not a take-profit,
+    # and the invalidation/stop still governs a loser. 0.3R = a modest proven gain (below the
+    # min_proven_r 0.5 runner bar, since a stall at structure is worth banking earlier than a full
+    # runner proof).
+    min_favorable_r: float = 0.3
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.min_favorable_r, bool)
+            or not isinstance(self.min_favorable_r, (int, float))
+            or not math.isfinite(self.min_favorable_r)
+            or self.min_favorable_r < 0.0
+        ):
+            raise ValueError("min_favorable_r must be finite and non-negative")
+
+
+def classify_profit_barrier_situation(
+    frame: ManageFrame,
+    level_book: LevelBook,
+    candles: Sequence[CandleBar],
+    *,
+    favorable_r: Optional[float],
+    config: ProfitBarrierConfig,
+) -> tuple[SituationFact, ...]:
+    """Emit 0-or-1 ``PROFIT_BARRIER_REJECTION`` when a winning move is REJECTED at its opposing barrier.
+
+    ``candles`` MUST be closed bars sliced to the coherent watermark (same contract as
+    ``runner_trail_stop`` — the last bar is read and an unclosed bar would repaint / lookahead).
+    Abstains (``()``) on a flat/unevaluable/non-winner position, an unusable book, no candle, no major
+    barrier on the profit side, a decisive break-through, or a bar that never reached the barrier.
+    """
+    position = frame.position
+    if position.open_quantity <= 0:
+        return ()
+    fav = favorable_r
+    if fav is None or not math.isfinite(fav) or fav < config.min_favorable_r:
+        return ()  # bank a real winner only — a barrier touch on a loser is not a take-profit
+    if level_book.quality is LevelBookQuality.UNUSABLE:
+        return ()
+    if not candles:
+        return ()
+    bar = candles[-1]  # last CLOSED bar (caller slices to the coherent watermark)
+    mark = frame.mark_price
+    side = position.side
+
+    if side is Side.SHORT:
+        barrier = nearest_support(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
+        if barrier is None:
+            return ()
+        level = barrier.mid
+        # REJECTION: the bar pierced the support intrabar (low <= level) yet CLOSED back above it —
+        # the breakdown failed, the support held, the down-move stalled → bank. A close AT/below the
+        # level is a break (or breaking) → do not fire, let the runner / invalidation govern.
+        if bar.low <= level < bar.close:
+            return (_barrier_fact(frame, barrier.id, level, mark),)
+        return ()
+
+    # LONG (mirror): rejected at the nearest major resistance above.
+    barrier = nearest_resistance(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
+    if barrier is None:
+        return ()
+    level = barrier.mid
+    if bar.high >= level > bar.close:
+        return (_barrier_fact(frame, barrier.id, level, mark),)
+    return ()
+
+
+def _barrier_fact(
+    frame: ManageFrame, barrier_id: str, level: float, mark: float
+) -> SituationFact:
+    return SituationFact(
+        situation=Situation.PROFIT_BARRIER_REJECTION,
+        observed_at=frame.observed_at,
+        evidence_refs=(
+            f"frame:{frame.frame_id}",
+            f"barrier:{barrier_id}",
+            f"barrier_level:{level}",
+            f"mark:{mark}",
+        ),
+    )
+
+
+__all__ = [
+    "ProfitBarrierConfig",
+    "classify_profit_barrier_situation",
+]

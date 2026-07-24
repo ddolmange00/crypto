@@ -84,6 +84,11 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     # S4 (2026-07-22): the signal-driven partial. Same P3/PARTIAL_EXIT band as TP1_REACHED (it
     # REPLACES it for ExitPolicy scenarios), so it out-ranks the P4 TREND_ALIVE trail (F2).
     Situation.SIGNAL_DECAY: (P3, ManageAction.PARTIAL_EXIT),
+    # S3b (2026-07-25): a winning move rejected at its opposing profit barrier banks at the structure.
+    # Same P3/PARTIAL_EXIT band as TP1/SIGNAL_DECAY, so it out-ranks the P4 TREND_ALIVE trail and the
+    # P3 REGIME_TRANSITION; within the P3-PARTIAL value tiebreak "profit_barrier_rejection" precedes
+    # them (SIGNAL_DECAY still wins its own precedence tie).
+    Situation.PROFIT_BARRIER_REJECTION: (P3, ManageAction.PARTIAL_EXIT),
     Situation.BREAKEVEN_EARNED: (P3, ManageAction.TIGHTEN_STOP),
     Situation.EXHAUSTION_GIVEBACK: (P3, ManageAction.TIGHTEN_STOP),
     Situation.TIME_BUDGET_EXHAUSTED: (P3, ManageAction.FULL_EXIT),

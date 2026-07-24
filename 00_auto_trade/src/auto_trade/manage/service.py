@@ -73,6 +73,10 @@ from auto_trade.manage.adds import (
     classify_add_situations,
     pyramid_add_band,
 )
+from auto_trade.manage.barrier_facts import (
+    ProfitBarrierConfig,
+    classify_profit_barrier_situation,
+)
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.disqualifiers import (
@@ -218,6 +222,10 @@ _THESIS_DEATH_SITUATIONS = frozenset(
 # too). Bounded by ManageHoldContext to [-1, 0]; −1.0 = "the invalidation line is the stop" (대표님 A).
 # Beyond it the mechanical resting SL / decisive invalidation exits (separate lanes, unchanged).
 _THESIS_ALIVE_HOLD_FLOOR_R = -1.0
+
+# S3b (2026-07-25) structure-aware profit-barrier take-profit. Module default (paper-tunable) — a
+# single principled threshold (bank a >=0.3R winner rejected at its opposing major VPVR barrier).
+_PROFIT_BARRIER_CONFIG = ProfitBarrierConfig()
 
 
 def _thesis_alive(firing_situations: frozenset[Situation]) -> bool:
@@ -575,6 +583,17 @@ def run_manage_tick(
         reversal_config=resolved_reversal_config,
         flow_config=resolved_adverse_flow_config,
     )
+    # S3b (2026-07-25 대표님 goal): a WINNER rejected at its opposing profit barrier (short's support
+    # held / long's resistance held on a closed bar) banks profit AT the structure — the 4h-reversal-
+    # in-the-making that would otherwise ride back to the stop. P3 PARTIAL_EXIT, symmetric long/short;
+    # abstains on a non-winner / unusable book / no major barrier / a decisive break-through.
+    barrier_facts = classify_profit_barrier_situation(
+        frame,
+        level_book,
+        candles,
+        favorable_r=favorable_r,
+        config=_PROFIT_BARRIER_CONFIG,
+    )
     # Thesis-intact gate (grok S1-2, generalized): an add is not even PRODUCED when ANY fact of
     # priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis disqualifier OR any future
     # adverse producer) fired this tick, so an ADD fact never sits beside a compromised thesis in the
@@ -665,6 +684,7 @@ def run_manage_tick(
         + disqualifier_facts
         + adverse_facts
         + reversal_facts
+        + barrier_facts
         + add_facts
         + scale_in_facts
     )

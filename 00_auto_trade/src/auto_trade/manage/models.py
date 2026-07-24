@@ -30,6 +30,12 @@ class Situation(str, Enum):
     # as TP1_REACHED; the two never both drive a scenario because the frame suppresses take_profit_1
     # when an exit_policy is present (single path).
     SIGNAL_DECAY = "signal_decay"
+    # S3b (2026-07-25 대표님 goal): a WINNER whose move was REJECTED at its opposing profit barrier —
+    # a short's nearest major support held (close back above after piercing it) / a long's resistance
+    # held. The move STALLED at structure (a 4h-trend-reversal-in-the-making); bank the profit AT the
+    # barrier instead of riding back to the invalidation. Same P3_PROFIT_PROTECT / PARTIAL_EXIT band as
+    # TP1_REACHED / SIGNAL_DECAY — a structure take-profit, symmetric long/short.
+    PROFIT_BARRIER_REJECTION = "profit_barrier_rejection"
     BREAKEVEN_EARNED = "breakeven_earned"
     EXHAUSTION_GIVEBACK = "exhaustion_giveback"
     TIME_BUDGET_EXHAUSTED = "time_budget_exhausted"

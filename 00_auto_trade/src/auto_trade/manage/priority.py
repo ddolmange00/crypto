@@ -96,6 +96,15 @@ _POLICY = {
     # not merely trail, even while momentum still reads slightly ≥0 = TREND_ALIVE). The fraction is
     # signal-based (signal_exit_fraction), not tp1_scaleout — the service geometry lane branches on it.
     Situation.SIGNAL_DECAY: _PolicyEntry(Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
+    # S3b (2026-07-25): a winning move REJECTED at its opposing profit barrier (structure stall /
+    # reversal). Banks profit at the structure — same P3_PROFIT_PROTECT / PARTIAL_EXIT as TP1/SIGNAL,
+    # so it out-ranks the P4 TREND_ALIVE/HEALTHY_PULLBACK trail and the P3 REGIME_TRANSITION hold (by
+    # the ``situation.value`` tiebreak within P3 it sits among the profit-protect partials). The
+    # fraction reuses the tp1_scaleout path (service geometry), keeping a runner if the level later
+    # breaks.
+    Situation.PROFIT_BARRIER_REJECTION: _PolicyEntry(
+        Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT
+    ),
     Situation.BREAKEVEN_EARNED: _PolicyEntry(
         Priority.P3_PROFIT_PROTECT, ManageAction.TIGHTEN_STOP
     ),
