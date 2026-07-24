@@ -224,6 +224,12 @@ def runner_trail_stop(
     atr = wilder_atr(candles, config.atr_period)
     if atr is None:
         return None
+    # Boundary guard (2-lens review): the slack only ever LOOSENS. A caller-supplied value below 1.0
+    # would TIGHTEN a winner's trail — the opposite of intent — so neutralize it to 1.0 (no slack)
+    # here too, not only in the config validator. A non-finite slack folds into the isfinite candidate
+    # guard below.
+    if not (runner_slack_mult >= 1.0):
+        runner_slack_mult = 1.0
 
     mark = frame.mark_price
     side = position.side

@@ -286,6 +286,15 @@ def test_trail_runner_slack_default_is_byte_identical():
     assert default == explicit_one == pytest.approx(101.9375)
 
 
+def test_trail_runner_slack_below_one_is_clamped_to_no_slack():
+    # Boundary guard (2-lens review): a slack < 1.0 would TIGHTEN a winner — neutralize it to 1.0.
+    base = runner_trail_stop(_frame(), _book(), _swing_candles(), _conv(0.0), CFG)
+    clamped = runner_trail_stop(
+        _frame(), _book(), _swing_candles(), _conv(0.0), CFG, runner_slack_mult=0.5
+    )
+    assert clamped == base == pytest.approx(101.9375)  # 0.5 treated as 1.0, not a tighter stop
+
+
 def test_trail_no_structure_anchor_returns_none_even_with_valid_atr():
     # Valid ATR exists but there is neither a swing pivot nor a VPVR major:
     # the isolated k×ATR trail path must not exist (anti-idea).

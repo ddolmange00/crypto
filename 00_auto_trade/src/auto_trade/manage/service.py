@@ -1185,10 +1185,20 @@ def _runner_slack_mult(
     Loosen the structure-anchored trail's ATR buffer ONLY for a CONFIRMED live runner: TREND_ALIVE
     or HEALTHY_PULLBACK firing on a position already past ``min_proven_r`` (the system's existing
     "proven runner" bar, reused — no new number). EXHAUSTION_GIVEBACK is mutually exclusive with
-    TREND_ALIVE (the classifier fires one OR the other on the SAME momentum evidence), so a runner
-    that is giving back its peak never earns slack — its trail stays tight. A non-runner (peak below
-    ``min_proven_r``), a weakening thesis, or a neutral tick returns 1.0 so nothing is loosened.
+    TREND_ALIVE/HEALTHY_PULLBACK — all three derive from the single tri-state ``exhausted`` giveback
+    flag (soft_facts: EXHAUSTION requires ``exhausted is True``; both runner facts require
+    ``exhausted is False``), so a runner giving back its peak can never reach the confirm set and its
+    trail stays tight (momentum only splits TREND_ALIVE vs HEALTHY_PULLBACK, NOT runner-vs-exhaustion).
+    A non-runner (peak below ``min_proven_r``, which TREND_ALIVE alone does NOT guarantee), a weakening
+    thesis, or a neutral tick returns 1.0 so nothing is loosened.
     """
+    # Defense-in-depth (safety-auditor §3-J): TREND_ALIVE/HEALTHY_PULLBACK and EXHAUSTION_GIVEBACK are
+    # mutually exclusive TODAY (all derive from the single tri-state ``exhausted`` in soft_facts), so
+    # a giving-back runner already cannot reach the confirm set below. Make that guarantee EXPLICIT so
+    # a future classifier edit that let a giveback fact co-fire can never silently loosen the trail of
+    # a runner that is handing back its peak.
+    if Situation.EXHAUSTION_GIVEBACK in firing_situations:
+        return 1.0
     runner_confirmed = bool(
         firing_situations & {Situation.TREND_ALIVE, Situation.HEALTHY_PULLBACK}
     )
@@ -1216,8 +1226,9 @@ def _tighten_stop_candidate(
     BREAKEVEN_EARNED -> :func:`~auto_trade.manage.payoff.breakeven_stop` (needs the survived-bar
     count; ``None`` when it is unavailable so a bar-0 breakeven can never sneak in). Every other
     profit-protect tighten -> :func:`~auto_trade.manage.payoff.runner_trail_stop`, the structure-
-    anchored volatility trail (EXHAUSTION_GIVEBACK now; TREND_ALIVE once its P4 conviction seam is
-    authorized). Both payoff producers already abstain (``None``) on a missing anchor / no-retreat
+    anchored volatility trail (EXHAUSTION_GIVEBACK and the now-authorized TREND_ALIVE P4 seam; the
+    latter carries the S2 runner slack via ``_runner_slack_mult``). Both payoff producers already
+    abstain (``None``) on a missing anchor / no-retreat
     non-improvement, so this is a thin dispatch, not a second policy.
 
     BE∩EXHAUSTION policy (S1 fix, not an alphabetical accident): BREAKEVEN_EARNED and

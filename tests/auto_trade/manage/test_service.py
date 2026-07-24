@@ -920,6 +920,10 @@ def test_structural_invalidation_and_debt_cofire_flattens_through_the_service() 
         (frozenset({Situation.TREND_ALIVE}), None, 1.0),
         # thesis giving back its peak (mutually exclusive with TREND_ALIVE) -> stays tight
         (frozenset({Situation.EXHAUSTION_GIVEBACK}), 1.0, 1.0),
+        # defense-in-depth: even if a future classifier let EXHAUSTION_GIVEBACK co-fire with
+        # TREND_ALIVE (impossible today via the ``exhausted`` flag), the explicit guard keeps a
+        # giving-back runner's trail tight (no slack).
+        (frozenset({Situation.TREND_ALIVE, Situation.EXHAUSTION_GIVEBACK}), 1.0, 1.0),
         # neutral / no soft runner fact -> no slack
         (frozenset(), 1.0, 1.0),
         (frozenset({Situation.NO_MATERIAL_CHANGE}), 1.0, 1.0),
