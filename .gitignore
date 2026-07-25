@@ -39,3 +39,6 @@ html/
 # aibrain 생성 대시보드(재생성가능)
 project_brain/dashboard.html
 project_brain/.dash_serve/
+
+# session-local backups (worktree removal insurance — not project content)
+.claude/backups/

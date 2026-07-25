@@ -26,7 +26,8 @@ tags: [crypto, phase, roadmap, ssot]
 Phase 1(V3 이론적 완성)은 2026-07-20 완료됐고(§4 게이트 7/7), 같은 날 05:04 대표님 지시로 V3 단독
 운영 cutover가 이뤄졌다(V2 봇 중단). 이후 07-20 대표님 지시로 V2 코드·데이터·테스트가 `5dbc104`로 전면
 purge됐다. 최신 증거 = 슬라이스 42 전체(a~j) 완결·M9-a/b/c 학습
-귀인 완결(`1bb4e22`·`87d3df6`)이고, 현재 `tests/auto_trade` `2343 passed`(2026-07-20 lead 실행)다.
+귀인 완결(`1bb4e22`·`87d3df6`)이고, 현재 `tests/auto_trade` **`3315 passed`**(2026-07-25 lead 실행 —
+07-25 청산/성장 슬라이스 B1·A·B + scenario_store db-lock·Layer-0 reaper 반영본)다.
 잔여 계약은 `01_flow_V3/PLAN.md`와 `01_flow_V3/08_manage/plan.md`가 소유한다.
 
 ## 2. 문서 권위와 읽는 순서
