@@ -61,7 +61,13 @@ def _dip_hold_resume_bar() -> CandleBar:
     )
 
 
-def _position(*, current_stop=94.0, open_quantity=1.0, initial_quantity=1.0):
+def _position(
+    *,
+    current_stop=94.0,
+    open_quantity=1.0,
+    initial_quantity=1.0,
+    invalidation_judgment_price=None,
+):
     return PositionSnapshot(
         position_id="pos-1",
         position_version=3,
@@ -74,6 +80,7 @@ def _position(*, current_stop=94.0, open_quantity=1.0, initial_quantity=1.0):
         current_stop=current_stop,
         liquidation_guard_price=90.0,
         invalidation_price=INVALIDATION,
+        invalidation_judgment_price=invalidation_judgment_price,
         initial_quantity=initial_quantity,
     )
 
@@ -130,6 +137,19 @@ def test_a_pullback_elect_does_not_suppress_the_2nd_entry() -> None:
 
     assert plan.decision.action in (ManageAction.HOLD, ManageAction.TIGHTEN_STOP)
     assert plan.add_intent is not None, "P4 elect 가 P5 2차를 억눌렀다"
+
+
+def test_invalidation_judgment_zone_can_hold_and_still_assemble_confirmed_second_entry() -> None:
+    plan = _tick(
+        _position(invalidation_judgment_price=98.5),
+        mark_price=98.4,
+        favorable_r=0.1,
+        max_favorable_r=0.1,
+    )
+
+    assert plan.decision.situation is Situation.INVALIDATION_ZONE_APPROACHED
+    assert plan.decision.action is ManageAction.HOLD
+    assert plan.add_intent is not None
 
 
 def test_a_price_that_never_reaches_the_rung_produces_no_2nd_entry() -> None:

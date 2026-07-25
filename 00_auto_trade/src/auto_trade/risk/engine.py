@@ -25,6 +25,10 @@ from auto_trade.risk.sizing import ACTIVE_RESERVATION_STATES, resolve_leg_sizing
 from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    StructuralTargetPolicy,
+    target_reward_fraction,
+)
 from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.models import Side
 
@@ -164,6 +168,44 @@ def evaluate_entry_intent(
         reasons.append(heat.unknown_reason.split(":", 1)[0])
     if reasons:
         return _deny(*reasons)
+
+    # FINAL TARGET FEE FLOOR (defence in depth). Materialization protects newly-created
+    # candidates, but durable scenarios/intents may predate that policy and are intentionally
+    # deserialized without rewriting their evidence. 06 is the last universal risk-increase gate,
+    # and already owns the resolved runtime fee through ``limits``. Re-check here so a restart can
+    # never revive an old sub-fee target.
+    #
+    # The entry estimate is adverse in two independent ways: the worst edge of the declared band,
+    # and the current feasibility tail converted back from R into quote-price distance. Taking the
+    # worse of those two covers a fresh book that has moved past the birth-frame band without
+    # pretending the eventual fill is known. Targetless signal-exit policies have no price target
+    # to test and continue through the existing hard-stop/edge gates.
+    if intent.payoff.targets:
+        entry_reference = intent.entry_band.reference
+        risk_per_unit = abs(entry_reference - intent.invalidation.boundary)
+        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
+        if intent.side is Side.LONG:
+            adverse_entry = max(
+                intent.entry_band.high,
+                entry_reference + execution_tail_price,
+            )
+            target_near_edge = intent.payoff.targets[0].band.low
+        else:
+            adverse_entry = min(
+                intent.entry_band.low,
+                entry_reference - execution_tail_price,
+            )
+            target_near_edge = intent.payoff.targets[0].band.high
+        target_policy = StructuralTargetPolicy(
+            round_trip_fee_fraction=limits.round_trip_fee_fraction,
+            max_cost_to_reward=limits.max_entry_cost_r,
+        )
+        if target_reward_fraction(
+            entry_price=adverse_entry,
+            target_near_edge=target_near_edge,
+            side=intent.side,
+        ) < target_policy.min_target_reward_fraction:
+            return _deny("target_reward_under_fee_floor")
 
     # PROTECTIVE STOP FROM THE SIZE POLICY (대표님 2026-07-21 — sizing direction inverted).
     # The thesis invalidation stays on the intent (it governs THESIS death in 08 manage) but it is no

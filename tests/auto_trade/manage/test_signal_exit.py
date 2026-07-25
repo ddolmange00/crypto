@@ -8,6 +8,7 @@ trail (F2), and that a scenario with NO exit_policy never calls the health calcu
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -307,6 +308,48 @@ def test_signal_decay_elected_as_partial_with_signal_fraction() -> None:
         favorable_r=0.7, max_favorable_r=1.5, peak_gated=True,
     )
     assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
+
+
+def test_target_zone_starts_judgment_without_forcing_an_exit() -> None:
+    policy = _policy(
+        ceiling=PriceBand(low=103.0, high=105.0, reference=104.0)
+    )
+    plan = _run(_frame(_snapshot(exit_policy=policy), mark_price=104.0))
+
+    assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
+    assert plan.decision.action is ManageAction.HOLD
+    assert plan.directive is None
+
+
+def test_signal_decay_still_decides_the_action_inside_the_target_zone() -> None:
+    policy = _policy(
+        ceiling=PriceBand(low=103.0, high=105.0, reference=104.0)
+    )
+    frame = _frame(_snapshot(exit_policy=policy), mark_price=104.0)
+    plan = _run(
+        frame,
+        favorable_r=0.7,
+        max_favorable_r=1.5,
+        momentum_value=0.05,
+        structure_value=0.5,
+    )
+
+    assert plan.decision.situation is Situation.SIGNAL_DECAY
+    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    assert Situation.TARGET_ZONE_REACHED in plan.decision.suppressed_situations
+
+
+def test_hard_invalidation_still_wins_inside_the_judgment_zone() -> None:
+    snapshot = replace(
+        _snapshot(exit_policy=None),
+        invalidation_price=96.0,
+        invalidation_judgment_price=98.0,
+    )
+    plan = _run(_frame(snapshot, mark_price=95.0))
+
+    assert plan.decision.situation is Situation.STRUCTURAL_INVALIDATION
+    assert plan.decision.action is ManageAction.FULL_EXIT
+    assert Situation.INVALIDATION_ZONE_APPROACHED in plan.decision.suppressed_situations
 
 
 # =============================== S5 style calibration ========================

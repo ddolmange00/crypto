@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Optional
@@ -18,6 +20,10 @@ from auto_trade.scenario.blueprint import (
     BlueprintDeclarationError,
 )
 from auto_trade.scenario.geometry import validate_scenario_geometry
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    StructuralTargetPolicy,
+)
 from auto_trade.scenario.models import (
     ExitPolicy,
     ScenarioCandidate,
@@ -50,6 +56,36 @@ class MaterializationResult:
 
 def _result(action: MaterializationAction, code: str) -> MaterializationResult:
     return MaterializationResult(action=action, code=code)
+
+
+def _bind_structural_policy_identity(
+    candidate: ScenarioCandidate,
+    policy: StructuralTargetPolicy,
+) -> ScenarioCandidate:
+    """Bind policy-dependent geometry to the persisted candidate/idempotency identity.
+
+    Blueprints hash their market/opinion inputs before emitting legs. The injected structural
+    policy can still change the selected target or whether an ADD rung exists, so that blueprint
+    digest alone is not an authoritative persistence key. Re-hash it with the exact two runtime
+    policy scalars at the shared materialization boundary; every weapon then receives the same
+    collision-proof rule without relying on 18 hand-maintained payload dictionaries.
+    """
+    payload = {
+        "blueprint_input_digest": candidate.input_digest,
+        "structural_target_policy": {
+            "round_trip_fee_fraction": policy.round_trip_fee_fraction,
+            "max_cost_to_reward": policy.max_cost_to_reward,
+        },
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return replace(
+        candidate,
+        scenario_id=f"scenario-{digest[:20]}",
+        input_digest=digest,
+        thesis_plan=replace(candidate.thesis_plan, thesis_id=f"thesis-{digest[:16]}"),
+    )
 
 
 def _unsupported_overlays(blueprint, snapshot: SymbolSnapshot) -> frozenset:
@@ -144,7 +180,11 @@ def materialize_scenario(
     level_book: LevelBook,
     snapshot: SymbolSnapshot,
     registry: BlueprintRegistry,
+    *,
+    target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
 ) -> MaterializationResult:
+    if not isinstance(target_policy, StructuralTargetPolicy):
+        raise TypeError("target_policy must be a StructuralTargetPolicy")
     if opinion.disposition is not OpinionDisposition.CANDIDATE:
         return _result(MaterializationAction.REJECT, "opinion_abstained")
     if len({opinion.symbol, level_book.symbol, snapshot.symbol}) != 1:
@@ -199,9 +239,15 @@ def materialize_scenario(
         return _result(MaterializationAction.DEFER, "required_anchor_missing")
 
     try:
-        candidate = blueprint.materialize(opinion, level_book, snapshot)
+        candidate = blueprint.materialize(
+            opinion,
+            level_book,
+            snapshot,
+            target_policy=target_policy,
+        )
         blueprint.assert_declared_emissions(candidate)
-        validate_scenario_geometry(candidate)
+        validate_scenario_geometry(candidate, target_policy=target_policy)
+        candidate = _bind_structural_policy_identity(candidate, target_policy)
     except BlueprintCannotMaterialize as exc:
         action = MaterializationAction.DEFER if exc.defer else MaterializationAction.REJECT
         return _result(action, exc.code)
@@ -213,12 +259,13 @@ def materialize_scenario(
 
     # Stamp the point-in-time overlay state onto the accepted candidate. Applied AFTER the
     # blueprint's own emission/geometry assertions so a blueprint can neither set nor be blamed for
-    # this field, and after ``input_digest`` / ``scenario_id`` have been computed by the blueprint
-    # from the OPINION inputs — so idempotency keys (entry/idempotency.py:104 uses input_digest)
-    # are byte-identical whether or not an overlay was active.
+    # this field, and after authoritative ``input_digest`` / ``scenario_id`` have been bound to
+    # both blueprint inputs and the runtime structural-target policy — so idempotency keys
+    # (entry/idempotency.py uses input_digest) are byte-identical whether or not an overlay was
+    # active, but NEVER collide across a policy change that alters target/ladder geometry.
     # S6: stamp the signal-driven ExitPolicy (thesis_kind/runner declared by the weapon; style +
     # structural_ceiling derived from the birth-frame context here). Applied AFTER the blueprint's
-    # geometry/emission assertions and the digest — like market_overlays — so the weapon can neither
+    # geometry/emission assertions and policy-bound digest — like market_overlays — so the weapon can neither
     # set nor be blamed for it and idempotency keys stay byte-identical. targets are KEPT (they remain
     # the sizing/edge geometry + the structural_ceiling source); the signal path OWNS exits (the entry
     # TP order is skipped in entry_execution and the manage TP1 partial is suppressed). ``None`` for an

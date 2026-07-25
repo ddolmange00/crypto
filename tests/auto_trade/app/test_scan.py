@@ -501,7 +501,8 @@ def test_scan_persists_materialized_candidate_and_is_replay_safe(tmp_path) -> No
     assert report.total_stored == 1
     stored = store.active_scenarios(BASE)
     assert len(stored) == 1
-    assert stored[0].candidate.scenario_id == "scn-1"
+    assert stored[0].candidate.scenario_id.startswith("scenario-")
+    assert stored[0].candidate.scenario_id != "scn-1"  # policy-bound authority identity
 
     # A second identical scan re-materializes the same scenario; the UNIQUE store write
     # ignores the duplicate (replay-safe) so nothing new is persisted.

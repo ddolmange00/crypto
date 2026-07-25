@@ -55,6 +55,7 @@ from auto_trade.scenario.models import (
     PriceBand,
     TriggerSpec,
 )
+from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 from auto_trade.strategy.models import Side
 
 # The (event, confirmation) trigger key stamped on every ADD rung leg. A weapon that opts into a
@@ -134,6 +135,16 @@ class LadderConfig:
     # 2nd entry's own forward EV, which is not measured yet.
     round_trip_fee_fraction: float = 0.0008
     min_rung_fee_multiple: float = 1.0 / 0.33
+
+    @classmethod
+    def from_target_policy(cls, policy: StructuralTargetPolicy) -> "LadderConfig":
+        """Bind ADD economics to the composition-injected fee/benefit policy."""
+        if not isinstance(policy, StructuralTargetPolicy):
+            raise TypeError("policy must be a StructuralTargetPolicy")
+        return cls(
+            round_trip_fee_fraction=policy.round_trip_fee_fraction,
+            min_rung_fee_multiple=1.0 / policy.max_cost_to_reward,
+        )
 
     def __post_init__(self) -> None:
         for name in (

@@ -221,8 +221,27 @@ def _stored_with_add_leg(state):
         allocation_frac=0.5,
         on_fail="skip",
     )
+    leg1_spec = LegSpec(
+        leg_id="leg-1",
+        role=LegRole.LEG1,
+        anchor_id="entry-anchor",
+        band=PriceBand(low=98.0, high=102.0, reference=100.0),
+        trigger=TriggerSpec(event="e", confirmation="c", max_wait_seconds=60),
+        allocation_frac=0.5,
+        on_fail="skip",
+    )
     return SimpleNamespace(
-        candidate=SimpleNamespace(legs=(add_spec,)),
+        candidate=SimpleNamespace(
+            legs=(leg1_spec, add_spec),
+            payoff=SimpleNamespace(
+                exit_policy=None,
+                targets=(
+                    SimpleNamespace(
+                        band=PriceBand(low=105.0, high=110.0, reference=107.5)
+                    ),
+                ),
+            ),
+        ),
         legs=(SimpleNamespace(leg_id="add-1", runtime=SimpleNamespace(state=state)),),
     )
 
@@ -262,6 +281,24 @@ def test_planned_add_leg_reopens_clean_cancel_and_blocks_inflight(tmp_path) -> N
         LegState.INVALIDATED,
     ):
         assert pipeline._planned_add_leg(_stored_with_add_leg(blocked), position) is None
+
+
+def test_planned_add_leg_carries_persisted_conservative_target_edge(tmp_path) -> None:
+    from auto_trade.entry.lifecycle import LegState
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)
+    stored = _stored_with_add_leg(LegState.WAITING)
+
+    long_plan = pipeline._planned_add_leg(stored, replace(position, tp1_consumed=True))
+    short_plan = pipeline._planned_add_leg(
+        stored,
+        replace(position, position_side=Side.SHORT, tp1_consumed=True),
+    )
+
+    assert long_plan is not None and long_plan.target_near_edge == pytest.approx(105.0)
+    assert short_plan is not None and short_plan.target_near_edge == pytest.approx(110.0)
 
 
 def _stored_no_add_leg(thesis_kind):
@@ -1008,7 +1045,10 @@ def test_frame_carries_scenario_exit_policy(tmp_path, monkeypatch) -> None:
     assert stored.candidate.payoff.exit_policy is None
 
     policy = ExitPolicy(
-        thesis_kind=ThesisKind.MOMENTUM, style=ExitStyle.SCALP, runner_fraction=0.3
+        thesis_kind=ThesisKind.MOMENTUM,
+        style=ExitStyle.SCALP,
+        runner_fraction=0.3,
+        structural_ceiling=stored.candidate.payoff.targets[0].band,
     )
     seeded = replace(
         stored,
@@ -1038,6 +1078,13 @@ def test_frame_carries_scenario_exit_policy(tmp_path, monkeypatch) -> None:
 
     assert captured, "the manage tick assembled a frame for the open position"
     assert captured[0].position.exit_policy == policy
+    expected_judgment = (
+        seeded.candidate.invalidation.boundary
+        + seeded.candidate.invalidation.noise_buffer
+    )
+    assert captured[0].position.invalidation_judgment_price == pytest.approx(
+        expected_judgment
+    )
 
 
 def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeypatch) -> None:

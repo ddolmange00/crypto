@@ -203,7 +203,9 @@ class UnsatisfiableAnchorBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset({("break", "close")})
     declared_invalidation_rules = frozenset({"close_break"})
 
-    def materialize(self, opinion, level_book, snapshot):  # pragma: no cover - unreachable
+    def materialize(
+        self, opinion, level_book, snapshot, *, target_policy=None
+    ):  # pragma: no cover - unreachable
         raise BlueprintCannotMaterialize("unreachable_materialize", defer=True)
 
 
@@ -231,7 +233,7 @@ class SatisfiableAnchorBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset({("reclaim", "close")})
     declared_invalidation_rules = frozenset({"close_below"})
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         created = snapshot.captured_at
         leg = LegSpec(
             leg_id="leg-1",

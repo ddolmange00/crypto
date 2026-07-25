@@ -173,6 +173,55 @@ def test_build_add_intent_uses_geometry_band_single_source():
     assert result.expires_at > result.created_at
 
 
+def test_build_add_intent_carries_the_add_specific_reward_coordinate():
+    decision = _decision(
+        Situation.PLANNED_LADDER_READY,
+        geometry=ProposedGeometry(add_band=(100.0, 101.0), take_profit_price=102.0),
+    )
+    frame = _frame(_position(side=Side.LONG))
+
+    result = build_add_intent(
+        decision,
+        frame,
+        cell_key=_cell_key(),
+        planned_add_leg_id="add-leg-1",
+        created_at=NOW,
+        ttl_sec=60,
+    )
+
+    assert result.target_near_edge == pytest.approx(102.0)
+
+
+def test_add_intent_identity_and_digest_include_the_reward_coordinate():
+    frame = _frame(_position(side=Side.LONG))
+    targetless = build_add_intent(
+        _decision(
+            Situation.PLANNED_LADDER_READY,
+            geometry=ProposedGeometry(add_band=(100.0, 101.0)),
+        ),
+        frame,
+        cell_key=_cell_key(),
+        planned_add_leg_id="add-leg-1",
+        created_at=NOW,
+        ttl_sec=60,
+    )
+    targeted = build_add_intent(
+        _decision(
+            Situation.PLANNED_LADDER_READY,
+            geometry=ProposedGeometry(add_band=(100.0, 101.0), take_profit_price=102.0),
+        ),
+        frame,
+        cell_key=_cell_key(),
+        planned_add_leg_id="add-leg-1",
+        created_at=NOW,
+        ttl_sec=60,
+    )
+
+    assert targetless.target_near_edge is None
+    assert targetless.manage_intent_id != targeted.manage_intent_id
+    assert targetless.payload_digest != targeted.payload_digest
+
+
 def test_build_add_intent_requires_geometry_add_band():
     decision = _decision(Situation.PLANNED_LADDER_READY, geometry=ProposedGeometry())
     frame = _frame(_position())

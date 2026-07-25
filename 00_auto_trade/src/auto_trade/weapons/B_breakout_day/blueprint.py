@@ -7,6 +7,10 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.single_leg import build_single_leg_candidate
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+)
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import Side
 
@@ -32,7 +36,14 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
             anchor_contract=AnchorContract(all_of=frozenset({"swing"})),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime not in {
             MarketRegime.TREND,
             MarketRegime.TRANSITION,
@@ -49,7 +60,10 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
             if entry.hi >= mark:
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
-            target = min(targets, key=lambda level: level.mid) if targets else None
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                targets, reference=mark, side=Side.LONG, policy=target_policy
+            )
             boundary = entry.lo - max(entry.uncertainty, 1e-12) if entry else 0.0
             claim = "accepted breakout retests former resistance as support"
             path = "retest holds then price expands toward next overhead structure"
@@ -58,7 +72,10 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
             if entry.lo <= mark:
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
-            target = max(targets, key=lambda level: level.mid) if targets else None
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                targets, reference=mark, side=Side.SHORT, policy=target_policy
+            )
             boundary = entry.hi + max(entry.uncertainty, 1e-12) if entry else 0.0
             claim = "accepted breakdown retests former support as resistance"
             path = "retest rejects then price expands toward next underlying structure"

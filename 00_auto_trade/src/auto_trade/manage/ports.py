@@ -74,6 +74,10 @@ class PositionSnapshot:
     liquidation_guard_price: Optional[float] = None
     take_profit_1: Optional[float] = None
     invalidation_price: Optional[float] = None
+    # Strategy-declared invalidation judgment coordinate: hard boundary shifted toward entry by
+    # the scenario's noise buffer (LONG boundary+buffer / SHORT boundary-buffer). Reaching it opens
+    # P4 judgment; it does NOT replace or weaken the hard invalidation/resting-SL boundary.
+    invalidation_judgment_price: Optional[float] = None
     # STRUCTURAL_INVALIDATION 닫힌봉 확인 (2026-07-23 premature-stop 근본수정, 실측: false-break wick 에
     # −0.445R 손절 후 +0.63R 회복 4건). 무효화선 관통을 intra-bar mark(wick)가 아니라 무효화 TF의 마지막
     # 닫힌봉 종가로 확인한다: True=닫힌봉이 경계를 넘음(확정 이탈→청산), False=봉이 경계 안쪽으로 마감
@@ -143,6 +147,7 @@ class PositionSnapshot:
             "liquidation_guard_price",
             "take_profit_1",
             "invalidation_price",
+            "invalidation_judgment_price",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -160,6 +165,22 @@ class PositionSnapshot:
             short_bad = self.side is Side.SHORT and self.liquidation_guard_price <= self.entry_price
             if long_bad or short_bad:
                 raise ValueError("liquidation_guard_price must sit on the loss side of entry")
+        if self.invalidation_judgment_price is not None:
+            if self.invalidation_price is None:
+                raise ValueError(
+                    "invalidation_judgment_price requires invalidation_price"
+                )
+            judgment = self.invalidation_judgment_price
+            boundary = self.invalidation_price
+            valid = (
+                boundary <= judgment < self.entry_price
+                if self.side is Side.LONG
+                else self.entry_price < judgment <= boundary
+            )
+            if not valid:
+                raise ValueError(
+                    "invalidation_judgment_price must sit between entry and hard invalidation"
+                )
         for name in ("scenario_expiry", "time_budget_deadline"):
             value = getattr(self, name)
             if value is not None:

@@ -20,6 +20,10 @@ from auto_trade.scenario.geometry_primitives.ladder import (
     ladder_legs_and_allocation,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+)
 from auto_trade.scenario.models import (
     InvalidationSpec,
     LegRole,
@@ -75,7 +79,14 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         object.__setattr__(self, "invalidation_buffer_fraction", invalidation_buffer_fraction)
         object.__setattr__(self, "min_width_atr_multiple", min_width_atr_multiple)
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime not in {
             MarketRegime.TREND,
             MarketRegime.TRANSITION,
@@ -113,7 +124,13 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
                 for level in level_book.resistances
                 if level.lo > anchor.band.high
             )
-            target = min(targets, key=lambda level: (level.mid, level.id)) if targets else None
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                targets,
+                reference=anchor.band.high,
+                side=Side.LONG,
+                policy=target_policy,
+            )
             boundary = anchor.band.low - width * self.invalidation_buffer_fraction
             claim = "a fresh bullish imbalance holds after a closed-candle midpoint reclaim"
             path = "the reclaimed imbalance rotates toward the next confirmed resistance"
@@ -121,7 +138,13 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             targets = tuple(
                 level for level in level_book.supports if level.hi < anchor.band.low
             )
-            target = max(targets, key=lambda level: (level.mid, level.id)) if targets else None
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                targets,
+                reference=anchor.band.low,
+                side=Side.SHORT,
+                policy=target_policy,
+            )
             boundary = anchor.band.high + width * self.invalidation_buffer_fraction
             claim = "a fresh bearish imbalance holds after a closed-candle midpoint reclaim"
             path = "the reclaimed imbalance rotates toward the next confirmed support"
@@ -174,7 +197,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig(),
+            config=LadderConfig.from_target_policy(target_policy),
             add_trigger=ladder_add_trigger(
                 timeframe="15m", max_wait_seconds=900, not_before=None
             ),

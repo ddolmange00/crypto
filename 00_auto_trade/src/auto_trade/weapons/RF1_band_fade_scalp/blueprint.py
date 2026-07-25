@@ -14,6 +14,11 @@ import json
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+    target_reward_fraction,
+)
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -61,7 +66,14 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
             ),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime is not MarketRegime.RANGE:
             raise BlueprintCannotMaterialize("rf1_regime_unsupported", defer=True)
         envelope = require_micro_anchor(opinion, AnchorKind.BOLLINGER_ENVELOPE)
@@ -94,7 +106,13 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
         # Target: range mean first, then the nearest structural level beyond the
         # entry (the RSI-50 re-entry often reclaims the mean, so the structural
         # fallback keeps the fade tradeable). Fail-closed when neither is valid.
-        target = self._select_target(opinion.side, entry, envelope, level_book)
+        target = self._select_target(
+            opinion.side,
+            entry,
+            envelope,
+            level_book,
+            target_policy=target_policy,
+        )
         if target is None:
             raise BlueprintCannotMaterialize("rf1_no_valid_target")
         target_anchor_id, target_band = target
@@ -190,22 +208,52 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
         )
 
     @staticmethod
-    def _select_target(side, entry, envelope, level_book):
+    def _select_target(side, entry, envelope, level_book, *, target_policy):
         if side is Side.LONG:
             mean = envelope.band.mid
-            if mean > entry.high:
+            if (
+                mean > entry.high
+                and target_reward_fraction(
+                    entry_price=entry.high,
+                    target_near_edge=mean,
+                    side=Side.LONG,
+                )
+                >= target_policy.min_target_reward_fraction
+            ):
                 return envelope.anchor_id, PriceBand(mean, mean, mean)
             candidates = [level for level in level_book.resistances if level.lo > entry.high]
-            if candidates:
-                level = min(candidates, key=lambda item: item.lo)
+            # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+            # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+            level = nearest_target_clearing_cost(
+                candidates,
+                reference=entry.high,
+                side=Side.LONG,
+                policy=target_policy,
+            )
+            if level is not None:
                 return level.id, PriceBand(level.lo, level.hi, level.mid)
             return None
         mean = envelope.band.mid
-        if mean < entry.low:
+        if (
+            mean < entry.low
+            and target_reward_fraction(
+                entry_price=entry.low,
+                target_near_edge=mean,
+                side=Side.SHORT,
+            )
+            >= target_policy.min_target_reward_fraction
+        ):
             return envelope.anchor_id, PriceBand(mean, mean, mean)
         candidates = [level for level in level_book.supports if level.hi < entry.low]
-        if candidates:
-            level = max(candidates, key=lambda item: item.hi)
+        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+        # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+        level = nearest_target_clearing_cost(
+            candidates,
+            reference=entry.low,
+            side=Side.SHORT,
+            policy=target_policy,
+        )
+        if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)
         return None
 

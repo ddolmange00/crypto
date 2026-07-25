@@ -141,6 +141,11 @@ from auto_trade.risk.management import (
 )
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    StructuralTargetPolicy,
+    add_rung_reward_fraction,
+    target_reward_fraction,
+)
 from auto_trade.scenario.models import LegRole, ThesisKind
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.latest_context import LatestMarketContextHolder
@@ -1664,6 +1669,7 @@ class ManageExecutionPipeline:
         current_stop = self._stop_price(position)
         guard = self._liquidation_guard(position, side, now)
         invalidation_price = take_profit_1 = scenario_expiry = None
+        invalidation_judgment_price = None
         invalidation_closed_confirmed: Optional[bool] = None
         invalidation_decisive: Optional[bool] = None
         invalidation_held: Optional[bool] = None
@@ -1673,6 +1679,21 @@ class ManageExecutionPipeline:
         if stored is not None:
             candidate = stored.candidate
             invalidation_price = candidate.invalidation.boundary
+            # The noise-buffer edge nearer entry begins judgment before the hard invalidation.
+            # It is only carried when it is genuinely between entry and the hard boundary;
+            # malformed/wrong-side geometry abstains here instead of crashing the manage tick.
+            proposed_judgment = (
+                invalidation_price + candidate.invalidation.noise_buffer
+                if side is Side.LONG
+                else invalidation_price - candidate.invalidation.noise_buffer
+            )
+            judgment_between = (
+                invalidation_price <= proposed_judgment < entry
+                if side is Side.LONG
+                else entry < proposed_judgment <= invalidation_price
+            )
+            if judgment_between:
+                invalidation_judgment_price = proposed_judgment
             # premature-stop 근본수정 (2026-07-23): 무효화 이탈을 intra-bar mark(wick)가 아니라 무효화
             # TF의 마지막 닫힌봉 종가로 확인한다. 엔트리와 동일한 closed_boundary evaluator 재사용(일관성).
             # 닫힌봉/TF 미가용(ValueError) 또는 leg 미발견 → None → classifier 가 mark 로 폴백(기존 거동,
@@ -1798,6 +1819,7 @@ class ManageExecutionPipeline:
             liquidation_guard_price=guard,
             take_profit_1=take_profit_1,
             invalidation_price=invalidation_price,
+            invalidation_judgment_price=invalidation_judgment_price,
             invalidation_closed_confirmed=invalidation_closed_confirmed,
             invalidation_decisive=invalidation_decisive,
             invalidation_held=invalidation_held,
@@ -2154,7 +2176,38 @@ class ManageExecutionPipeline:
             )
             if runtime is not None and runtime.state not in _ADD_LEG_REOPEN_STATES:
                 return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
-            return PlannedAddLeg(leg_id=add_leg.leg_id, band=(add_leg.band.low, add_leg.band.high))
+            payoff = stored.candidate.payoff
+            exit_policy = payoff.exit_policy
+            target_band = (
+                exit_policy.structural_ceiling
+                if exit_policy is not None and exit_policy.structural_ceiling is not None
+                else payoff.targets[0].band
+                if payoff.targets
+                else None
+            )
+            target_near_edge = (
+                None
+                if target_band is None
+                else target_band.low
+                if position.position_side is Side.LONG
+                else target_band.high
+            )
+            leg1 = next(
+                (leg for leg in stored.candidate.legs if leg.role is LegRole.LEG1),
+                None,
+            )
+            if leg1 is None:
+                return None  # malformed ladder cannot prove its birth entry edge
+            return PlannedAddLeg(
+                leg_id=add_leg.leg_id,
+                band=(add_leg.band.low, add_leg.band.high),
+                target_near_edge=target_near_edge,
+                ladder_entry_near_edge=(
+                    leg1.band.low
+                    if position.position_side is Side.LONG
+                    else leg1.band.high
+                ),
+            )
         # NO fee-covered ladder rung -> a PERMISSION-ONLY PYRAMID plan (2026-07-23 #1-body 불타기 부활).
         # The winner add anchors its OWN dynamic band (pyramid_add_band); permission is granted by
         # thesis_kind — MOMENTUM/CONTINUATION get it, MEAN_REVERSION and a policy-less scenario get NO
@@ -3222,7 +3275,11 @@ class ManageExecutionPipeline:
                 intent.position_id,
             )
             return False
-        add_coid = f"mng-add:{intent.manage_intent_id}"
+        logical_add_coid = f"mng-add:{intent.manage_intent_id}"
+        add_coid = self._effect_store.resolve_add_attempt_client_order_id(
+            logical_add_coid,
+            now,
+        )
         outbox = self._effect_store.outbox_state(add_coid)
         freshly_claimed = False
         if outbox is None:
@@ -3235,7 +3292,12 @@ class ManageExecutionPipeline:
                     intent.position_id,
                 )
                 return False
-            decision = self._evaluate_add(intent, position, now)
+            decision = self._evaluate_add(
+                intent,
+                position,
+                now,
+                attempt_identity=(None if add_coid == logical_add_coid else add_coid),
+            )
             if decision is None or not decision.allowed:
                 reasons = "no_inputs" if decision is None else ",".join(decision.reasons)
                 logger.info(
@@ -3288,7 +3350,8 @@ class ManageExecutionPipeline:
                 # the durable authority (정책3: kill blocks every new risk increase) before it.
                 if self._effect_store.resume_entry_or_abandon(add_coid, now, lease) is not None:
                     return False
-            self._fill_add(intent, projection, mark, lease, now)
+            if not self._fill_add(intent, projection, mark, lease, now):
+                return False
             projection = self._effect_store.read_projection(add_coid)
             filled_this_tick = True
 
@@ -3321,6 +3384,8 @@ class ManageExecutionPipeline:
         intent: ManageIntent,
         position: OpenProtectedPosition,
         now: datetime,
+        *,
+        attempt_identity: str | None = None,
     ) -> Optional[RiskDecision]:
         """Assemble the 06 R4'' inputs and return the ADD RiskDecision (None when inputs are absent).
 
@@ -3397,7 +3462,15 @@ class ManageExecutionPipeline:
             ),
         )
         return evaluate_management_intent(
-            intent, context, edge, feasibility, portfolio, bracket, self._limits, now
+            intent,
+            context,
+            edge,
+            feasibility,
+            portfolio,
+            bracket,
+            self._limits,
+            now,
+            attempt_identity=attempt_identity,
         )
 
     def _fill_add(
@@ -3407,7 +3480,7 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
-    ) -> None:
+    ) -> bool:
         """Single-shot X6 shadow taker fill for the ADD (folds into the SAME position row: blend)."""
         add_coid = projection.client_order_id
         depth = self._book_source.depth(intent.symbol, self._depth_limit)
@@ -3426,6 +3499,125 @@ class ManageExecutionPipeline:
             taker_fee_rate=self._taker_fee_rate,
             latency_adverse_move_bps=self._latency_adverse_move_bps,
         )
+        # The periodic reservation reaper is not an authorization boundary. Revalidate every
+        # fresh/resumed ADD at the executing book's honest receive time before any position,
+        # fee, or rung-consumption record can commit.
+        reason = self._effect_store.resume_entry_or_abandon(
+            add_coid,
+            accepted_at,
+            lease,
+        )
+        if reason is not None:
+            logger.info(
+                "manage add fill denied position=%s reason=%s",
+                intent.position_id,
+                reason,
+            )
+            return False
+        # A CLAIMED ADD may resume after a crash without re-running 06. Re-read the durable parent
+        # for EVERY fresh/resumed fill so a meanwhile-closed/changed position or a stop tightened
+        # into the planned band cannot consume the old approval. Manage/exit share the reducer
+        # serialization, so this read and the following record are within one ordered app tick.
+        current_position = self._fresh_position(intent.position_id)
+        current_stop = (
+            None if current_position is None else self._stop_price(current_position)
+        )
+        prefill_reason = None
+        if current_position is None:
+            prefill_reason = "position_gone_before_add_fill"
+        elif current_position.position_version != intent.position_version:
+            prefill_reason = "position_version_changed_before_add_fill"
+        elif (
+            current_position.protected_quantity + _QTY_TOLERANCE
+            < current_position.open_quantity
+        ):
+            prefill_reason = "protection_debt_before_add_fill"
+        elif current_stop is None:
+            prefill_reason = "protection_missing_before_add_fill"
+        elif (
+            intent.side is Side.LONG
+            and current_stop >= intent.add_band[0]
+        ) or (
+            intent.side is Side.SHORT
+            and current_stop <= intent.add_band[1]
+        ):
+            prefill_reason = "add_band_crosses_current_stop"
+        elif (
+            intent.side is Side.LONG
+            and fill.average_fill_price <= current_stop
+        ) or (
+            intent.side is Side.SHORT
+            and fill.average_fill_price >= current_stop
+        ):
+            prefill_reason = "add_fill_crosses_current_stop"
+        if prefill_reason is not None:
+            reason = self._effect_store.resume_entry_or_abandon(
+                add_coid,
+                accepted_at,
+                lease,
+                forced_reason=prefill_reason,
+            )
+            if reason is None:
+                raise RuntimeError("claimed add parent-state deny did not abandon")
+            logger.info(
+                "manage add fill denied position=%s reason=%s",
+                intent.position_id,
+                reason,
+            )
+            return False
+        if intent.target_near_edge is not None:
+            policy = StructuralTargetPolicy(
+                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
+                max_cost_to_reward=self._limits.max_entry_cost_r,
+            )
+            if target_reward_fraction(
+                entry_price=fill.average_fill_price,
+                target_near_edge=intent.target_near_edge,
+                side=intent.side,
+            ) < policy.min_target_reward_fraction:
+                reason = self._effect_store.resume_entry_or_abandon(
+                    add_coid,
+                    accepted_at,
+                    lease,
+                    forced_reason="target_reward_under_fee_floor_at_fill",
+                )
+                if reason is None:
+                    raise RuntimeError("claimed add fill economics deny did not abandon")
+                logger.info(
+                    "manage add fill denied position=%s reason=%s",
+                    intent.position_id,
+                    reason,
+                )
+                return False
+        if intent.ladder_entry_near_edge is not None:
+            economic_reference = (
+                min(intent.ladder_entry_near_edge, current_position.average_entry_price)
+                if intent.side is Side.LONG
+                else max(intent.ladder_entry_near_edge, current_position.average_entry_price)
+            )
+            policy = StructuralTargetPolicy(
+                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
+                max_cost_to_reward=self._limits.max_entry_cost_r,
+            )
+            if add_rung_reward_fraction(
+                entry_near_edge=economic_reference,
+                add_price=fill.average_fill_price,
+                side=intent.side,
+            ) < policy.min_target_reward_fraction:
+                reason = self._effect_store.resume_entry_or_abandon(
+                    add_coid,
+                    accepted_at,
+                    lease,
+                    forced_reason="add_rung_reward_under_fee_floor_at_fill",
+                )
+                if reason is None:
+                    raise RuntimeError("claimed add rung economics deny did not abandon")
+                logger.info(
+                    "manage add fill denied position=%s reason=%s",
+                    intent.position_id,
+                    reason,
+                )
+                return False
         complete = fill.unfilled_quantity <= _FILL_COMPLETE_TOLERANCE
         status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
         self._effect_store.record_execution(
@@ -3443,6 +3635,7 @@ class ManageExecutionPipeline:
             ),
             lease,
         )
+        return True
 
     def _arm_add_protection(
         self,

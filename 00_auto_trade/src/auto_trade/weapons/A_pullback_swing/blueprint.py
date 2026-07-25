@@ -7,7 +7,6 @@ import json
 from datetime import timedelta
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.levels.query import nearest_resistance, nearest_support
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import (
@@ -17,6 +16,10 @@ from auto_trade.scenario.geometry_primitives.ladder import (
     ladder_legs_and_allocation,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+)
 from auto_trade.scenario.models import (
     InvalidationSpec,
     LegRole,
@@ -50,7 +53,14 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             anchor_contract=AnchorContract(all_of=frozenset({"swing"})),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime is not MarketRegime.TREND:
             raise BlueprintCannotMaterialize("pullback_requires_trend", defer=True)
         mark_observed = snapshot.fields.get("mark")
@@ -63,7 +73,11 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
             deeper = [level for level in level_book.supports if entry and level.hi < entry.lo]
             invalidation_anchor = max(deeper, key=lambda level: level.mid) if deeper else entry
-            target = nearest_resistance(level_book, mark)
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                [lv for lv in level_book.resistances if lv.lo > mark],
+                reference=mark, side=Side.LONG, policy=target_policy,
+            )
             boundary = (
                 invalidation_anchor.lo - max(invalidation_anchor.uncertainty, 1e-12)
                 if invalidation_anchor
@@ -75,7 +89,11 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
             deeper = [level for level in level_book.resistances if entry and level.lo > entry.hi]
             invalidation_anchor = min(deeper, key=lambda level: level.mid) if deeper else entry
-            target = nearest_support(level_book, mark)
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                [lv for lv in level_book.supports if lv.hi < mark],
+                reference=mark, side=Side.SHORT, policy=target_policy,
+            )
             boundary = (
                 invalidation_anchor.hi + max(invalidation_anchor.uncertainty, 1e-12)
                 if invalidation_anchor
@@ -155,7 +173,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig(),
+            config=LadderConfig.from_target_policy(target_policy),
             add_trigger=ladder_add_trigger(
                 timeframe=leg.trigger.timeframe,
                 max_wait_seconds=leg.trigger.max_wait_seconds,

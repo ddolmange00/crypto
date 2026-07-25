@@ -23,6 +23,7 @@ protection-debt (a risk INCREASE, so blocked by kill — unlike an exit).
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import timedelta
 
 import pytest
@@ -39,11 +40,13 @@ from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import resolve_manage_action
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
+    BookLevel,
     CandleBar,
     MarketConditionSet,
     MarketRegime,
     SymbolSnapshot,
     Timeframe,
+    OrderBookSnapshot,
 )
 from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
@@ -120,18 +123,29 @@ def _publish_mark(assembled, mark, watermark):
     )
 
 
-def _add_intent(position):
+def _add_intent(
+    position,
+    *,
+    add_band=_ADD_BAND,
+    target_near_edge=None,
+    ladder_entry_near_edge=None,
+    current_stop=62000.0,
+    cell_key=_CELL,
+):
     """Build the rung-stable ADD ManageIntent targeting the real durable position."""
     snap = PositionSnapshot(
-        position_id="scn-1:leg-1:BTCUSDT:long",
+        position_id=(
+            f"{position.scenario_id}:{position.leg_id}:"
+            f"{position.symbol}:{position.position_side.value}"
+        ),
         position_version=position.position_version,
-        symbol="BTCUSDT",
-        side=Side.LONG,
+        symbol=position.symbol,
+        side=position.position_side,
         entry_price=position.average_entry_price,
         open_quantity=position.open_quantity,
-        scenario_id="scn-1",
-        leg_id="leg-1",
-        current_stop=62000.0,
+        scenario_id=position.scenario_id,
+        leg_id=position.leg_id,
+        current_stop=current_stop,
     )
     frame = ManageFrame(
         frame_id="add-frame-1",
@@ -152,13 +166,17 @@ def _add_intent(position):
                 evidence_refs=("frame:add-frame-1", "planned_add_leg:add-leg-2"),
             ),
         ),
-        proposed_geometry=ProposedGeometry(add_band=_ADD_BAND),
+        proposed_geometry=ProposedGeometry(
+            add_band=add_band,
+            take_profit_price=target_near_edge,
+        ),
     )
     return build_add_intent(
         decision,
         frame,
-        cell_key=_CELL,
+        cell_key=cell_key,
         planned_add_leg_id="add-leg-2",
+        ladder_entry_near_edge=ladder_entry_near_edge,
         created_at=_ADD_NOW,
         ttl_sec=300.0,
     )
@@ -285,6 +303,86 @@ class _FutureDepth:
         return self._replace(self._inner.depth(symbol, limit), received_at=self._received_at)
 
 
+class _DecisionThenAdverseDepth:
+    """Use normal depth for 06, then a worse public book for the actual shadow fill."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.calls = 0
+
+    def depth(self, symbol, limit):
+        self.calls += 1
+        if self.calls == 1:
+            return OrderBookSnapshot(
+                last_update_id=998,
+                bids=(BookLevel(63990.0, 1000.0),),
+                asks=(BookLevel(64000.0, 1000.0),),
+                received_at=_ADD_NOW,
+            )
+        return OrderBookSnapshot(
+            last_update_id=999,
+            bids=(BookLevel(64990.0, 1000.0),),
+            asks=(BookLevel(65000.0, 1000.0),),
+            received_at=_ADD_NOW + timedelta(seconds=5),
+        )
+
+
+class _DecisionThenLateDepth:
+    """Use a timely 06 book, then unchanged prices received after reservation expiry."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def depth(self, symbol, limit):
+        self.calls += 1
+        return OrderBookSnapshot(
+            last_update_id=1000 + self.calls,
+            bids=(BookLevel(63990.0, 1000.0),),
+            asks=(BookLevel(64000.0, 1000.0),),
+            received_at=(
+                _ADD_NOW
+                if self.calls == 1
+                else _ADD_NOW + timedelta(seconds=6)
+            ),
+        )
+
+
+class _StopCrossedDepth:
+    """A fresh LONG fill book whose executable ask has crossed below the durable STOP."""
+
+    def depth(self, symbol, limit):
+        return OrderBookSnapshot(
+            last_update_id=1003,
+            bids=(BookLevel(60990.0, 1000.0),),
+            asks=(BookLevel(61000.0, 1000.0),),
+            received_at=_ADD_NOW + timedelta(seconds=1),
+        )
+
+
+class _ShortDecisionThenFillDepth:
+    """A valid SHORT ADD decision book followed by a controlled executable fill bid."""
+
+    def __init__(self, fill_bid):
+        self.calls = 0
+        self.fill_bid = fill_bid
+
+    def depth(self, symbol, limit):
+        self.calls += 1
+        if self.calls == 1:
+            return OrderBookSnapshot(
+                last_update_id=1004,
+                bids=(BookLevel(101.9, 1000.0),),
+                asks=(BookLevel(102.0, 1000.0),),
+                received_at=_ADD_NOW,
+            )
+        return OrderBookSnapshot(
+            last_update_id=1005,
+            bids=(BookLevel(self.fill_bid, 1000.0),),
+            asks=(BookLevel(self.fill_bid + 0.1, 1000.0),),
+            received_at=_ADD_NOW + timedelta(seconds=1),
+        )
+
+
 def test_add_fill_observed_at_is_the_consumed_book_receive_time_not_tick_now(tmp_path) -> None:
     # Lookahead fix (mirror of the REDUCE case): the ADD fill's ExecutionEvent.observed_at must be
     # the consumed book's receive time (book.as_of), not the tick-start ``now`` the old code stamped.
@@ -317,6 +415,226 @@ def test_add_fill_observed_at_is_the_consumed_book_receive_time_not_tick_now(tmp
     assert projection.status is ExecutionStatus.FILLED
     assert projection.last_observed_at == future_receive  # == book.as_of
     assert projection.last_observed_at != _ADD_NOW  # NOT the tick now (the old lookahead bug)
+
+
+def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_path) -> None:
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    fees_before = assembled.effect_store.read_shadow_account().fees_paid
+    source = _DecisionThenAdverseDepth(assembled.source)
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+    # 06 sees the normal ~64k book and permits a 65.1k target. The execution read then moves
+    # to 65k, leaving only ~0.154% reward — below the shared 0.08% / 0.33 fee floor.
+    intent = _add_intent(before, target_near_edge=65100.0)
+
+    assert _run_add(assembled, pipeline, intent) is False
+
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    assert after.open_quantity == pytest.approx(before.open_quantity)
+    assert after.average_entry_price == pytest.approx(before.average_entry_price)
+    assert after.position_version == before.position_version
+    assert assembled.effect_store.read_shadow_account().fees_paid == pytest.approx(fees_before)
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset()
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            """
+            SELECT o.state, o.reason, a.state, a.reason, r.state
+            FROM effect_outbox o
+            JOIN effect_approvals a ON a.approval_id = o.approval_id
+            JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+            WHERE o.client_order_id = ?
+            """,
+            (add_coid,),
+        ).fetchone()
+    assert row == (
+        "denied",
+        "target_reward_under_fee_floor_at_fill",
+        "denied",
+        "target_reward_under_fee_floor_at_fill",
+        "released",
+    )
+    denial = assembled.effect_store.read_binding_telemetry()[-1]
+    assert denial.decision == "deny"
+    assert denial.observed_at == _ADD_NOW + timedelta(seconds=5)
+    assert denial.observed_at != _ADD_NOW
+
+    # The rung is a logical opportunity, while this DENIED effect is only one physical attempt.
+    # A later favorable book must mint a new durable attempt rather than get stuck forever on the
+    # rung-stable DENIED coid. The rung is consumed only when that later attempt actually fills.
+    retry_at = _ADD_NOW + timedelta(seconds=7)
+    retry_pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_FutureDepth(assembled.source, retry_at),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+    _publish_mark(assembled, _ADD_MARK, retry_at)
+    retry_lease = assembled.ownership_store.acquire(
+        "effect-outbox",
+        _ENTRY_LEASE_OWNER_ID,
+        retry_at,
+        timedelta(seconds=60),
+    )
+
+    assert retry_pipeline._execute_add(intent, _ADD_MARK, retry_lease, retry_at) is True
+
+    retry_coid = f"mng-add:{intent.manage_intent_id}:attempt-1"
+    assert assembled.effect_store.read_projection(retry_coid).status is ExecutionStatus.FILLED
+    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset({intent.planned_add_leg_id})
+
+
+def test_add_book_after_reservation_expiry_is_atomically_abandoned(tmp_path) -> None:
+    """ADD uses the same fill-time reservation-expiry authority as ENTRY."""
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    fees_before = assembled.effect_store.read_shadow_account().fees_paid
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_DecisionThenLateDepth(),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+    intent = _add_intent(before)
+
+    assert _run_add(assembled, pipeline, intent) is False
+
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    assert after.open_quantity == pytest.approx(before.open_quantity)
+    assert after.average_entry_price == pytest.approx(before.average_entry_price)
+    assert after.position_version == before.position_version
+    assert assembled.effect_store.read_shadow_account().fees_paid == pytest.approx(fees_before)
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset()
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            """
+            SELECT o.state, o.reason, a.state, a.reason, r.state
+            FROM effect_outbox o
+            JOIN effect_approvals a ON a.approval_id = o.approval_id
+            JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+            WHERE o.client_order_id = ?
+            """,
+            (add_coid,),
+        ).fetchone()
+    assert row == (
+        "denied",
+        "reservation_expired",
+        "denied",
+        "reservation_expired",
+        "released",
+    )
+    denial = assembled.effect_store.read_binding_telemetry()[-1]
+    assert denial.decision == "deny"
+    assert denial.reasons == ("reservation_expired",)
+    assert denial.observed_at == _ADD_NOW + timedelta(seconds=6)
+
+
+def test_add_fill_that_loses_ladder_fee_benefit_is_atomically_abandoned(tmp_path) -> None:
+    """The actual fill cannot consume a rung whose price improvement disappeared in transit."""
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_DecisionThenAdverseDepth(assembled.source),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+    # 06 prices a band wholly below the actual position average (pass). The execution book then
+    # jumps to 65k and erases that improvement before the fill commits.
+    ladder_reference = before.average_entry_price
+    intent = _add_intent(
+        before,
+        add_band=(ladder_reference - 1000.0, ladder_reference - 500.0),
+        target_near_edge=70000.0,
+        ladder_entry_near_edge=ladder_reference,
+    )
+
+    assert _run_add(assembled, pipeline, intent) is False
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            "SELECT o.state, o.reason, r.state "
+            "FROM effect_outbox o "
+            "JOIN effect_approvals a ON a.approval_id = o.approval_id "
+            "JOIN risk_reservations r ON r.reservation_id = a.reservation_id "
+            "WHERE o.client_order_id = ?",
+            (add_coid,),
+        ).fetchone()
+    assert row == (
+        "denied",
+        "add_rung_reward_under_fee_floor_at_fill",
+        "released",
+    )
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset()
 
 
 def test_add_no_false_protection_debt_on_next_manage_tick(tmp_path) -> None:
@@ -597,7 +915,7 @@ def test_filled_add_rung_is_durably_consumed_regardless_of_leg_runtime(tmp_path)
 
 
 def _stored_with_leg_id(leg_id, state):
-    """A SimpleNamespace scenario carrying ONE ADD-role leg with the given id + LegRuntime state."""
+    """A minimal ladder scenario carrying LEG1 plus the requested ADD rung/runtime."""
     from types import SimpleNamespace
 
     from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
@@ -611,8 +929,20 @@ def _stored_with_leg_id(leg_id, state):
         allocation_frac=0.5,
         on_fail="skip",
     )
+    leg1_spec = LegSpec(
+        leg_id="leg-1",
+        role=LegRole.LEG1,
+        anchor_id="entry-anchor",
+        band=PriceBand(low=64000.0, high=64500.0, reference=64200.0),
+        trigger=TriggerSpec(event="e", confirmation="c", max_wait_seconds=60),
+        allocation_frac=0.5,
+        on_fail="skip",
+    )
     return SimpleNamespace(
-        candidate=SimpleNamespace(legs=(add_spec,)),
+        candidate=SimpleNamespace(
+            legs=(leg1_spec, add_spec),
+            payoff=SimpleNamespace(exit_policy=None, targets=()),
+        ),
         legs=(SimpleNamespace(leg_id=leg_id, runtime=SimpleNamespace(state=state)),),
     )
 
@@ -762,6 +1092,351 @@ def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> N
         lease,
     )
     assert "add-leg-2" in assembled.effect_store.filled_add_rung_ids(*ident)
+
+
+@pytest.mark.parametrize(
+    ("parent_change", "expected_reason"),
+    (
+        ("position_gone", "position_gone_before_add_fill"),
+        ("position_version", "position_version_changed_before_add_fill"),
+        ("protection_missing", "protection_missing_before_add_fill"),
+        ("stop_into_band", "add_band_crosses_current_stop"),
+        ("protection_debt", "protection_debt_before_add_fill"),
+        ("fill_crosses_stop", "add_fill_crosses_current_stop"),
+    ),
+)
+def test_crash_resumed_claim_revalidates_parent_safety(
+    tmp_path,
+    parent_change,
+    expected_reason,
+) -> None:
+    """A pre-crash 06 approval cannot bypass current stop/debt state on resume."""
+    from auto_trade.execute.approval import ApprovalContext
+    from auto_trade.execute.models import build_add_approved_order
+    from auto_trade.infra.effect_store import EffectState
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    lease = _lease(assembled)
+    intent = _add_intent(before)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    decision = pipeline._evaluate_add(intent, before, _ADD_NOW)
+    assert decision is not None and decision.allowed
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    order = build_add_approved_order(
+        approval=decision.approval,
+        decision_id=intent.decision_id,
+        scenario_id=intent.scenario_id,
+        cell_key=intent.cell_key,
+        client_order_id=add_coid,
+        quantity=decision.approval.quantity,
+    )
+    assembled.effect_store.prepare(
+        order,
+        decision.reservation,
+        planned_add_leg_id=intent.planned_add_leg_id,
+    )
+    assert assembled.effect_store.claim(
+        order,
+        ApprovalContext(
+            now=_ADD_NOW,
+            portfolio_version=order.portfolio_version,
+            reservation_version=order.reservation_version,
+            bracket_version=order.bracket_version,
+            health_version=order.health_version,
+            kill_epoch=order.kill_epoch,
+            kill_entries=False,
+        ),
+        lease,
+    ).state is EffectState.CLAIMED
+
+    # Crash before fill. Durable parent safety changes without consuming the old approval.
+    if parent_change == "position_gone":
+        # The exit reducer's terminal durable effect is deletion of this authority row. Inject that
+        # post-commit state directly: this test owns ADD resume fencing, not the exit simulator.
+        with sqlite3.connect(assembled.effect_store._path) as connection:
+            connection.execute(
+                "DELETE FROM shadow_account_positions WHERE position_id = ?",
+                (f"{before.scenario_id}:{before.leg_id}:{before.symbol}:"
+                 f"{before.position_side.value}",),
+            )
+        assert assembled.effect_store.read_open_protective_positions() == ()
+    elif parent_change == "position_version":
+        with sqlite3.connect(assembled.effect_store._path) as connection:
+            connection.execute(
+                "UPDATE shadow_account_positions "
+                "SET position_version = position_version + 1 "
+                "WHERE position_id = ?",
+                (f"{before.scenario_id}:{before.leg_id}:{before.symbol}:"
+                 f"{before.position_side.value}",),
+            )
+    elif parent_change == "protection_missing":
+        from auto_trade.execute.lifecycle import ExecutionEvent
+
+        stop_leg = next(
+            leg
+            for leg in before.protective_legs
+            if leg.order_kind is OrderKind.STOP_MARKET
+            and leg.projection.status is ExecutionStatus.NEW
+        )
+        assembled.effect_store.record_execution_batch(
+            (
+                ExecutionEvent(
+                    event_id=f"cancel-stop-before-add|{stop_leg.client_order_id}",
+                    client_order_id=stop_leg.client_order_id,
+                    exchange_order_id=stop_leg.projection.exchange_order_id,
+                    status=ExecutionStatus.CANCELED,
+                    cumulative_filled_quantity=stop_leg.projection.cumulative_filled_quantity,
+                    average_fill_price=None,
+                    source_sequence=stop_leg.projection.last_source_sequence + 1,
+                    observed_at=_ADD_NOW,
+                ),
+            ),
+            lease,
+        )
+        # A missing STOP normally also revokes protection credit. Restore the credited parent row to
+        # emulate a corrupt/stale-credit crash image and prove the explicit no-STOP fail-closed branch
+        # cannot be bypassed merely because the numeric debt looks covered.
+        with sqlite3.connect(assembled.effect_store._path) as connection:
+            connection.execute(
+                "UPDATE execution_projections SET protected_quantity = ? "
+                "WHERE client_order_id = ?",
+                (before.open_quantity, before.entry_client_order_id),
+            )
+    elif parent_change == "stop_into_band":
+        # A protective tighten deliberately does not bump position_version, so stop geometry itself
+        # must be re-read rather than relying on version alone.
+        tightened = 63500.0
+        armed = pipeline._arm_stop(
+            "crash-resume-stop-tighten",
+            before,
+            tightened,
+            before.open_quantity,
+            65000.0,
+            lease,
+            _ADD_NOW,
+        )
+        pipeline._supersede(
+            before,
+            SupersedeScope.STOP_LEG_ONLY,
+            "crash-resume-stop-tighten",
+            lease,
+            _ADD_NOW,
+            armed,
+        )
+    elif parent_change == "protection_debt":
+        # Emulate a reconciled partial protection loss while one stop remains active. This is the
+        # exact durable shape the fresh 06 protection-debt gate rejects.
+        with sqlite3.connect(assembled.effect_store._path) as connection:
+            connection.execute(
+                "UPDATE execution_projections "
+                "SET protected_quantity = protected_quantity / 2.0 "
+                "WHERE client_order_id = ?",
+                (before.entry_client_order_id,),
+            )
+    if parent_change != "position_gone":
+        changed = assembled.effect_store.read_open_protective_positions()[0]
+        if parent_change == "position_version":
+            assert changed.position_version == before.position_version + 1
+        else:
+            assert changed.position_version == before.position_version
+        if parent_change == "stop_into_band":
+            assert pipeline._stop_price(changed) == pytest.approx(63500.0)
+        elif parent_change == "protection_debt":
+            assert pipeline._stop_price(changed) is not None
+            assert changed.protected_quantity < changed.open_quantity
+        elif parent_change == "protection_missing":
+            assert pipeline._stop_price(changed) is None
+
+    resume_at = _ADD_NOW + timedelta(seconds=1)
+    resumed = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=(
+            _StopCrossedDepth()
+            if parent_change == "fill_crosses_stop"
+            else _FutureDepth(assembled.source, resume_at)
+        ),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+    resume_lease = assembled.ownership_store.acquire(
+        "effect-outbox",
+        _ENTRY_LEASE_OWNER_ID,
+        resume_at,
+        timedelta(seconds=60),
+    )
+
+    assert resumed._execute_add(intent, _ADD_MARK, resume_lease, resume_at) is False
+    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (add_coid,),
+        ).fetchone()
+    assert row == ("denied", expected_reason)
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("fill_bid", "target_near_edge", "ladder_entry_near_edge", "expected_reason"),
+    (
+        (106.0, None, None, "add_fill_crosses_current_stop"),
+        (100.2, 100.0, None, "target_reward_under_fee_floor_at_fill"),
+        (100.1, None, 100.0, "add_rung_reward_under_fee_floor_at_fill"),
+    ),
+)
+def test_short_add_actual_fill_gates_are_directionally_symmetric(
+    tmp_path,
+    fill_bid,
+    target_near_edge,
+    ladder_entry_near_edge,
+    expected_reason,
+) -> None:
+    """STOP, target, and ladder final-fill gates are not LONG-only integration accidents."""
+    from auto_trade.execute.protection import protection_ack_event
+    from tests.auto_trade.app.test_shadow_e2e_smoke import _build
+    from tests.auto_trade.execute.test_models_approval import NOW as ENTRY_NOW
+    from tests.auto_trade.infra.test_shadow_account_ledger import (
+        _activate_protective,
+        _claim_entry,
+        _entry_order_for_side,
+        _fill,
+        _protective_close,
+    )
+    from tests.auto_trade.risk.test_management_intent import (
+        _bracket as _risk_bracket,
+        _portfolio as _risk_portfolio,
+        _position_risk as _risk_position,
+    )
+    from tests.auto_trade.app.test_entry_execution import _FakeBracketPort
+
+    assembled, _weapons, _transport = _build(tmp_path)
+    entry_order, entry_decision = _entry_order_for_side(Side.SHORT)
+    assembled.effect_store.prepare(entry_order, entry_decision.reservation)
+    entry_lease = assembled.ownership_store.acquire(
+        "effect-outbox",
+        _ENTRY_LEASE_OWNER_ID,
+        ENTRY_NOW,
+        timedelta(minutes=10),
+    )
+    _claim_entry(assembled.effect_store, entry_order, entry_decision, entry_lease)
+    entry_projection = assembled.effect_store.record_execution(
+        _fill(
+            entry_order,
+            event_id="short-add-parent-fill",
+            price=entry_order.reference_price,
+        ),
+        entry_lease,
+    )
+    stop = _protective_close(entry_order, entry_projection, stop_price=105.0)
+    assembled.effect_store.prepare_management(stop)
+    _activate_protective(assembled.effect_store, stop, entry_lease)
+    assembled.effect_store.record_protection(
+        protection_ack_event(
+            entry_projection,
+            stop,
+            source_sequence=2,
+            observed_at=ENTRY_NOW + timedelta(seconds=2),
+        ),
+        entry_lease,
+    )
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    assert before.position_side is Side.SHORT
+    assert before.protected_quantity == pytest.approx(before.open_quantity)
+
+    class _ShortPortfolio:
+        def current(self, now):
+            return _risk_portfolio(
+                as_of=now,
+                positions=(
+                    _risk_position(
+                        position_id=(
+                            f"{before.scenario_id}:{before.leg_id}:{before.symbol}:"
+                            f"{before.position_side.value}"
+                        ),
+                        side=Side.SHORT,
+                        quantity=before.open_quantity,
+                        entry_price=before.average_entry_price,
+                        mark_price=102.0,
+                        stop_price=105.0,
+                        leverage=before.entry_leverage,
+                    ),
+                ),
+            )
+
+    source = _ShortDecisionThenFillDepth(fill_bid)
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=source,
+        bracket_source=_FakeBracketPort(
+            _risk_bracket(
+                as_of=_ADD_NOW - timedelta(minutes=1),
+                expires_at=_ADD_NOW + timedelta(hours=1),
+            )
+        ),
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=_ShortPortfolio(),
+    )
+    intent = _add_intent(
+        before,
+        add_band=(101.0, 103.0),
+        target_near_edge=target_near_edge,
+        ladder_entry_near_edge=ladder_entry_near_edge,
+        current_stop=105.0,
+        cell_key=CellKey(
+            strategy_id="A_pullback_swing",
+            regime="trend",
+            side=Side.SHORT,
+            style="swing",
+        ),
+    )
+    _publish_mark(assembled, 102.0, _ADD_NOW)
+    add_lease = assembled.ownership_store.acquire(
+        "effect-outbox",
+        _ENTRY_LEASE_OWNER_ID,
+        _ADD_NOW,
+        timedelta(seconds=60),
+    )
+
+    assert pipeline._execute_add(intent, 102.0, add_lease, _ADD_NOW) is False
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (add_coid,),
+        ).fetchone()
+    assert row == ("denied", expected_reason)
+    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset()
 
 
 # ============================ gate 3 — post-ADD exit-lane close (OCO probe) ============================

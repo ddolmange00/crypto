@@ -70,6 +70,10 @@ from auto_trade.scenario.materializer import (
     MaterializationAction,
     materialize_scenario,
 )
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    StructuralTargetPolicy,
+)
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import OpinionDisposition
@@ -230,14 +234,18 @@ class ScanPipeline:
         flow_observation_config: Optional[FlowObservationConfig] = None,
         observation_snapshot_store: Optional[SqliteObservationSnapshotStore] = None,
         observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
+        target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1")
+        if not isinstance(target_policy, StructuralTargetPolicy):
+            raise TypeError("target_policy must be a StructuralTargetPolicy")
         self._source = source
         self._assembly = assembly
         self._config = config
+        self._target_policy = target_policy
         # When present, MATERIALIZED candidates are persisted (I-3b); each per-symbol scan
         # runs in its own executor thread and the store opens a fresh connection per write,
         # so concurrent symbol writes serialize on BEGIN IMMEDIATE without a shared handle.
@@ -455,6 +463,7 @@ class ScanPipeline:
                         level_book,
                         snapshot,
                         self._assembly.blueprint_registry,
+                        target_policy=self._target_policy,
                     )
                     material_codes[f"{result.action.value}:{result.code}"] += 1
                     if result.action is MaterializationAction.MATERIALIZED:

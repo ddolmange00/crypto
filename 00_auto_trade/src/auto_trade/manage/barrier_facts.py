@@ -193,10 +193,14 @@ class PyramidStructureReads:
     continuation_break: bool
     barrier_room_ok: bool
     forward_barrier: bool
+    forward_barrier_near_edge: Optional[float]
 
 
 _NO_STRUCTURE = PyramidStructureReads(
-    continuation_break=False, barrier_room_ok=False, forward_barrier=False
+    continuation_break=False,
+    barrier_room_ok=False,
+    forward_barrier=False,
+    forward_barrier_near_edge=None,
 )
 
 
@@ -261,6 +265,13 @@ def pyramid_structure_reads(
         continuation_break=continuation_break,
         barrier_room_ok=_room_ok(next_barrier, mark, atr, side, config),
         forward_barrier=next_barrier is not None,
+        forward_barrier_near_edge=(
+            None
+            if next_barrier is None
+            else next_barrier.lo
+            if side is Side.LONG
+            else next_barrier.hi
+        ),
     )
 
 

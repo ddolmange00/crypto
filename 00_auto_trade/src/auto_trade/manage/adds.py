@@ -207,6 +207,14 @@ class PlannedAddLeg:
 
     leg_id: str
     band: Optional[Tuple[float, float]]
+    # Persisted fixed reward coordinate for this plan, already reduced to the conservative
+    # band edge nearest entry (LONG low / SHORT high). ``None`` is legal for a genuine
+    # open-runway/signal-only plan. It travels with the rung so TP1-consumption display state
+    # cannot silently erase the ADD's own payoff proof.
+    target_near_edge: Optional[float] = None
+    # Birth-plan LEG1 edge used by the ladder's marginal fee-benefit proof (LONG low / SHORT
+    # high). None marks a permission-only PYRAMID plan, whose economics are target/proof driven.
+    ladder_entry_near_edge: Optional[float] = None
 
     def __post_init__(self) -> None:
         leg_id = self.leg_id.strip()
@@ -214,22 +222,43 @@ class PlannedAddLeg:
             raise ValueError("planned_add_leg_id must be non-empty")
         object.__setattr__(self, "leg_id", leg_id)
         band = self.band
-        if band is None:
-            return  # permission-only plan (PYRAMID-eligible, no ladder rung) — no band to validate
-        if not isinstance(band, tuple) or len(band) != 2:
-            raise ValueError("band must be a (low, high) tuple or None")
-        low, high = band
-        for value in (low, high):
+        if band is not None:
+            if not isinstance(band, tuple) or len(band) != 2:
+                raise ValueError("band must be a (low, high) tuple or None")
+            low, high = band
+            for value in (low, high):
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value <= 0
+                ):
+                    raise ValueError("band bounds must be finite and positive")
+            if not low < high:
+                raise ValueError("band low must be below high")
+            object.__setattr__(self, "band", (float(low), float(high)))
+        target = self.target_near_edge
+        if target is not None:
             if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value <= 0
+                isinstance(target, bool)
+                or not isinstance(target, (int, float))
+                or not math.isfinite(target)
+                or target <= 0
             ):
-                raise ValueError("band bounds must be finite and positive")
-        if not low < high:
-            raise ValueError("band low must be below high")
-        object.__setattr__(self, "band", (float(low), float(high)))
+                raise ValueError("target_near_edge must be finite and positive")
+            object.__setattr__(self, "target_near_edge", float(target))
+        ladder_entry = self.ladder_entry_near_edge
+        if ladder_entry is not None:
+            if (
+                isinstance(ladder_entry, bool)
+                or not isinstance(ladder_entry, (int, float))
+                or not math.isfinite(ladder_entry)
+                or ladder_entry <= 0
+            ):
+                raise ValueError("ladder_entry_near_edge must be finite and positive")
+            if self.band is None:
+                raise ValueError("ladder_entry_near_edge requires a concrete ladder band")
+            object.__setattr__(self, "ladder_entry_near_edge", float(ladder_entry))
 
 
 def _resume_bar(side: Side, candle: CandleBar) -> bool:
@@ -359,10 +388,10 @@ def _favorability_permits_add(favorability: Optional[float], config: AddConfig) 
 def _is_pullback_band(side: Side, band: Tuple[float, float], entry: float) -> bool:
     """A LADDER rung must be a PULLBACK zone relative to the average entry (grok S2-1).
 
-    LONG: the rung reaches at/below entry (``band_low <= entry``) — a scale-in at a better price.
-    SHORT: the rung reaches at/above entry (``band_high >= entry``). A rung entirely on the adverse
-    side (a LONG rung above entry / a SHORT rung below entry) is an UPWARD CHASE — that is PYRAMID's
-    domain (proof-gated), never a plain ladder, so the LADDER trigger abstains on it.
+    LONG: the rung reaches at/below entry (``band_low <= entry``). SHORT: the rung reaches at/above
+    entry (``band_high >= entry``). This is an early structural classifier only; the 06/current-fill
+    fee gate prices the conservative whole-band edge against the actual average and rejects any
+    straddling zone whose loss-side fill would worsen it.
     """
     band_low, band_high = band
     if side is Side.LONG:

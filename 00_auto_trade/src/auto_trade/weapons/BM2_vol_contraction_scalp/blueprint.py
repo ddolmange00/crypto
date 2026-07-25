@@ -23,6 +23,10 @@ from auto_trade.scenario.blueprint import (
     ScenarioBlueprint,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+)
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -75,7 +79,14 @@ class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
             ),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime not in _ALLOWED_REGIMES:
             raise BlueprintCannotMaterialize("bm2_regime_unsupported", defer=True)
         envelope = require_micro_anchor(opinion, AnchorKind.BOLLINGER_ENVELOPE)
@@ -96,7 +107,9 @@ class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
             if boundary <= entry.high:
                 raise BlueprintCannotMaterialize("bm2_short_stop_invalid")
 
-        target = self._select_target(opinion.side, entry, level_book)
+        target = self._select_target(
+            opinion.side, entry, level_book, target_policy=target_policy
+        )
         if target is None:
             raise BlueprintCannotMaterialize("bm2_no_valid_target")
         target_anchor_id, target_band = target
@@ -195,16 +208,30 @@ class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
         )
 
     @staticmethod
-    def _select_target(side, entry, level_book):
+    def _select_target(side, entry, level_book, *, target_policy):
         if side is Side.LONG:
             candidates = [level for level in level_book.resistances if level.lo > entry.high]
-            if candidates:
-                level = min(candidates, key=lambda item: item.lo)
+            # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+            # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+            level = nearest_target_clearing_cost(
+                candidates,
+                reference=entry.high,
+                side=Side.LONG,
+                policy=target_policy,
+            )
+            if level is not None:
                 return level.id, PriceBand(level.lo, level.hi, level.mid)
             return None
         candidates = [level for level in level_book.supports if level.hi < entry.low]
-        if candidates:
-            level = max(candidates, key=lambda item: item.hi)
+        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+        # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+        level = nearest_target_clearing_cost(
+            candidates,
+            reference=entry.low,
+            side=Side.SHORT,
+            policy=target_policy,
+        )
+        if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)
         return None
 

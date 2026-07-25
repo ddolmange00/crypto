@@ -27,6 +27,7 @@ from auto_trade.infra.config import (
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_WATCH_INTERVAL_KEY,
+    EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
     RuntimeMode,
 )
@@ -116,6 +117,30 @@ def test_fee_co_injection_is_the_real_path(tmp_path) -> None:
     # value the entry pipeline charges — one resolve, both sinks, no dualization.
     assert assembled.effect_store.shadow_fee_rate == resolve_taker_fee(config)
     assert assembled.ticks._entry_pipeline._taker_fee_rate == resolve_taker_fee(config)
+
+
+def test_runtime_fee_override_reaches_scenario_risk_ladder_and_manage_policy(tmp_path) -> None:
+    config = _config(**{EXECUTION_TAKER_FEE_KEY: 0.0006})
+    assembled = _build(tmp_path, config=config)
+    expected_round_trip = 0.0012
+
+    target_policy = assembled.ticks._scan_pipeline._target_policy
+    assert target_policy.round_trip_fee_fraction == pytest.approx(expected_round_trip)
+    assert target_policy.max_cost_to_reward == pytest.approx(
+        assembled.ticks._limits.max_entry_cost_r
+    )
+    assert assembled.ticks._limits.round_trip_fee_fraction == pytest.approx(
+        expected_round_trip
+    )
+    assert assembled.ticks._entry_pipeline._limits is assembled.ticks._limits
+    assert assembled.ticks._manage_pipeline._limits is assembled.ticks._limits
+    assert assembled.ticks._entry_pipeline._taker_fee_rate == pytest.approx(0.0006)
+    assert assembled.ticks._manage_pipeline._taker_fee_rate == pytest.approx(0.0006)
+    payoff = assembled.ticks._manage_pipeline._payoff_config
+    assert payoff.round_trip_fee_fraction == pytest.approx(expected_round_trip)
+    assert payoff.min_stop_fee_mult == pytest.approx(
+        1.0 / target_policy.max_cost_to_reward
+    )
 
 
 def test_snapshot_registry_is_the_single_mark_source(tmp_path) -> None:

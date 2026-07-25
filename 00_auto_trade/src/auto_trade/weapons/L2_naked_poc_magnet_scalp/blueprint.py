@@ -38,7 +38,7 @@ class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
             ),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         target = require_micro_anchor(opinion, AnchorKind.NAKED_POC)
         entry_anchor = require_micro_anchor(opinion, AnchorKind.BAND)
         invalidation_anchor = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)

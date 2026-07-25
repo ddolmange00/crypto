@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -27,6 +28,7 @@ from auto_trade.scenario.materializer import (
     MaterializationAction,
     materialize_scenario,
 )
+from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import (
     EvidenceGroup,
@@ -189,6 +191,94 @@ def test_exact_pullback_blueprint_materializes_level_owned_geometry():
     assert candidate.payoff.targets[0].anchor_id == "resistance-target"
     assert candidate.invalidation.boundary < candidate.legs[0].band.low
     assert "qty" not in candidate.__dataclass_fields__
+
+
+def test_runtime_target_policy_pushes_selection_to_the_next_structure():
+    near = _level("near-runtime-fee", LevelRole.RESISTANCE, 103.30, 103.35, 103.40)
+    far = _level("far-clearing-fee", LevelRole.RESISTANCE, 104.00, 104.05, 104.10)
+    base = _book()
+    book = LevelBook(
+        symbol=base.symbol,
+        frame_id=base.frame_id,
+        as_of=base.as_of,
+        watermark=base.watermark,
+        config_fingerprint=base.config_fingerprint,
+        supports=base.supports,
+        resistances=(far, near),
+        nodes=base.nodes,
+        quality=base.quality,
+    )
+    policy = StructuralTargetPolicy(
+        round_trip_fee_fraction=0.0012,
+        max_cost_to_reward=0.33,
+    )
+
+    result = materialize_scenario(
+        _opinion(),
+        book,
+        _snapshot(mark_value=103.0),
+        _registry(),
+        target_policy=policy,
+    )
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate.payoff.targets[0].anchor_id == "far-clearing-fee"
+
+
+def test_runtime_target_policy_is_bound_into_authoritative_candidate_identity():
+    """A fee-policy change cannot collide with a differently shaped persisted ladder."""
+    low_fee = materialize_scenario(
+        _opinion(),
+        _book(),
+        _snapshot(),
+        _registry(),
+        target_policy=StructuralTargetPolicy(
+            round_trip_fee_fraction=0.0001,
+            max_cost_to_reward=0.33,
+        ),
+    ).candidate
+    high_fee = materialize_scenario(
+        _opinion(),
+        _book(),
+        _snapshot(),
+        _registry(),
+        target_policy=StructuralTargetPolicy(
+            round_trip_fee_fraction=0.008,
+            max_cost_to_reward=0.33,
+        ),
+    ).candidate
+
+    assert low_fee is not None and high_fee is not None
+    assert low_fee.payoff.targets[0].anchor_id == high_fee.payoff.targets[0].anchor_id
+    assert len(low_fee.legs) == 2
+    assert len(high_fee.legs) == 1
+    assert low_fee.input_digest != high_fee.input_digest
+    assert low_fee.scenario_id != high_fee.scenario_id
+
+
+def test_invalid_blueprint_geometry_becomes_a_typed_reject_not_an_exception():
+    class _InvalidStopPullback(PullbackSwingBlueprint):
+        def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
+            candidate = super().materialize(
+                opinion,
+                level_book,
+                snapshot,
+                target_policy=target_policy,
+            )
+            return replace(
+                candidate,
+                invalidation=replace(candidate.invalidation, boundary=102.0),
+            )
+
+    result = materialize_scenario(
+        _opinion(),
+        _book(),
+        _snapshot(),
+        BlueprintRegistry((_InvalidStopPullback(),)),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "long_invalidation_geometry_invalid"
 
 
 def test_pullback_short_uses_resistance_entry_and_support_target() -> None:

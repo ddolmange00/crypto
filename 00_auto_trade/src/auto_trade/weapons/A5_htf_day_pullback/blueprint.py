@@ -27,6 +27,10 @@ from auto_trade.scenario.geometry_primitives.ladder import (
     ladder_legs_and_allocation,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+)
 from auto_trade.scenario.models import (
     InvalidationSpec,
     LegRole,
@@ -70,7 +74,14 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             ),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime not in _ALLOWED_REGIMES:
             raise BlueprintCannotMaterialize("a5_regime_unsupported", defer=True)
         leg = require_micro_anchor(opinion, AnchorKind.IMPULSE_LEG)
@@ -96,7 +107,9 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
         if noise_buffer <= 0:
             raise BlueprintCannotMaterialize("a5_stop_buffer_invalid")
 
-        target = self._select_target(opinion.side, entry, level_book)
+        target = self._select_target(
+            opinion.side, entry, level_book, target_policy=target_policy
+        )
         if target is None:
             raise BlueprintCannotMaterialize("a5_no_valid_target")
         target_anchor_id, target_band = target
@@ -144,7 +157,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig(),
+            config=LadderConfig.from_target_policy(target_policy),
             add_trigger=ladder_add_trigger(
                 timeframe=Timeframe.M15.value,
                 max_wait_seconds=_TF_SECONDS * _RETEST_BARS,
@@ -206,16 +219,30 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
         )
 
     @staticmethod
-    def _select_target(side, entry, level_book):
+    def _select_target(side, entry, level_book, *, target_policy):
         if side is Side.LONG:
             candidates = [level for level in level_book.resistances if level.lo > entry.high]
-            if candidates:
-                level = min(candidates, key=lambda item: item.lo)
+            # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+            # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+            level = nearest_target_clearing_cost(
+                candidates,
+                reference=entry.high,
+                side=Side.LONG,
+                policy=target_policy,
+            )
+            if level is not None:
                 return level.id, PriceBand(level.lo, level.hi, level.mid)
             return None
         candidates = [level for level in level_book.supports if level.hi < entry.low]
-        if candidates:
-            level = max(candidates, key=lambda item: item.hi)
+        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+        # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+        level = nearest_target_clearing_cost(
+            candidates,
+            reference=entry.low,
+            side=Side.SHORT,
+            policy=target_policy,
+        )
+        if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)
         return None
 

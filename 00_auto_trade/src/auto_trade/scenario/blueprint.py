@@ -116,7 +116,7 @@ class ScenarioBlueprint(ABC):
             )
 
     @abstractmethod
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         raise NotImplementedError
 
 

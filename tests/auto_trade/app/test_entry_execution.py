@@ -18,8 +18,9 @@ import pytest
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService, _client_order_id
 from auto_trade.entry.idempotency import build_entry_intent
+from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import (
     INTENT_READY,
@@ -285,6 +286,15 @@ def _thin_book(received_at: datetime = NOW) -> OrderBookSnapshot:
     )
 
 
+def _adverse_execution_book(received_at: datetime = NOW) -> OrderBookSnapshot:
+    return OrderBookSnapshot(
+        last_update_id=3,
+        bids=(BookLevel(101.0, 1000.0),),
+        asks=(BookLevel(101.1, 1000.0),),
+        received_at=received_at,
+    )
+
+
 def _seed_ready_intent(path, intent) -> None:
     with sqlite3.connect(path) as connection:
         connection.execute(
@@ -330,9 +340,10 @@ def _build(
     trip_kill=False,
     effect_store_cls=SqliteEffectStore,
     effect_store_kwargs=None,
+    intent=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
-    intent = _intent()
+    intent = _intent() if intent is None else intent
     portfolio = portfolio if portfolio is not None else _portfolio()
 
     effect_store = effect_store_cls(path, **(effect_store_kwargs or {}))
@@ -415,6 +426,112 @@ def test_ready_intent_flows_to_filled_protected_and_consumed(tmp_path) -> None:
     # Exactly one entry execution event (the single-shot fill).
     assert len(projection.execution_event_digests) == 1
     # The intent is retired from the durable outbox.
+    assert harness.scenario_store.read_ready_intents() == ()
+
+
+def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_path) -> None:
+    """06 may pass, but the later execution book/latency must be rechecked before commit."""
+    base = _intent()
+    near = replace(
+        base.payoff.targets[0],
+        band=replace(base.payoff.targets[0].band, low=101.25, high=101.30, reference=101.275),
+    )
+    intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+    harness = _build(
+        tmp_path,
+        intent=intent,
+        depth_books=[_deep_book(), _adverse_execution_book(NOW + timedelta(seconds=5))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.partially_filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PREPARED
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+    assert state == "denied"
+    assert reason == "target_reward_under_fee_floor_at_fill"
+    assert reservation_state == "released"
+    denial = harness.effect_store.read_binding_telemetry()[-1]
+    assert denial.decision == "deny"
+    assert denial.observed_at == NOW + timedelta(seconds=5)
+    assert denial.observed_at != NOW
+
+
+def test_execution_book_after_reservation_expiry_is_atomically_abandoned(tmp_path) -> None:
+    """A late fill is denied even when no periodic reservation reaper ran first."""
+    late_receive = NOW + timedelta(seconds=6)
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _deep_book(received_at=late_receive)],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.partially_filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PREPARED
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+    assert state == "denied"
+    assert reason == "reservation_expired"
+    assert reservation_state == "released"
+    denial = harness.effect_store.read_binding_telemetry()[-1]
+    assert denial.decision == "deny"
+    assert denial.reasons == ("reservation_expired",)
+    assert denial.observed_at == late_receive
+
+
+def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> None:
+    path = tmp_path / "entry-exec.sqlite3"
+    real_scenario_store = SqliteScenarioStore(path)
+    flaky = _FlakyConsumeStore(real_scenario_store)
+    base = _intent()
+    near = replace(
+        base.payoff.targets[0],
+        band=replace(base.payoff.targets[0].band, low=101.25, high=101.30, reference=101.275),
+    )
+    intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+    harness = _build(
+        tmp_path,
+        intent=intent,
+        scenario_store=flaky,
+        depth_books=[_deep_book(), _adverse_execution_book()],
+    )
+
+    first = harness.pipeline.run_once(NOW)
+    assert first.consumed == 0
+    assert len(first.intent_errors) == 1
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert harness.scenario_store.read_ready_intents()
+
+    second = harness.pipeline.run_once(NOW + timedelta(seconds=1))
+    assert second.claim_denied == 1
+    assert second.consumed == 1
+    assert second.intent_errors == ()
+    assert harness.effect_store.read_projection(harness.client_order_id).status is ExecutionStatus.PREPARED
+    assert harness.effect_store.read_shadow_account().open_positions == ()
     assert harness.scenario_store.read_ready_intents() == ()
 
 

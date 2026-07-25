@@ -113,6 +113,27 @@ def test_long_and_short_geometry_are_validated_separately():
         validate_scenario_geometry(bad_short)
 
 
+def test_targetless_signal_exit_policy_does_not_crash_geometry_validation():
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+
+    base = _candidate(Side.LONG)
+    targetless = _candidate(
+        Side.LONG,
+        payoff=PayoffPlan(
+            (),
+            "signal_decay",
+            14_400,
+            exit_policy=ExitPolicy(
+                thesis_kind=ThesisKind.CONTINUATION,
+                style=ExitStyle.SWING,
+                runner_fraction=0.5,
+            ),
+        ),
+    )
+
+    validate_scenario_geometry(targetless)
+
+
 def test_scenario_has_no_risk_order_or_runtime_state_fields():
     names = {field.name for field in fields(ScenarioCandidate)}
     forbidden = {
@@ -138,4 +159,3 @@ def test_candidate_rejects_duplicate_legs_or_expired_creation():
         _candidate(legs=duplicate)
     with pytest.raises(ValueError, match="expires"):
         _candidate(expires_at=NOW - timedelta(seconds=1))
-

@@ -14,6 +14,7 @@ from auto_trade.execute.models import (
     OrderAction,
     OrderKind,
     PositionRef,
+    build_add_approved_order,
     build_approved_order,
     build_protective_order,
 )
@@ -188,6 +189,142 @@ def test_prepare_crash_reaper_releases_expired_unclaimed_cap_exclusively(tmp_pat
     assert prepared.state is EffectState.READY
 
 
+def test_resolving_expired_ready_add_atomically_releases_old_reservation(tmp_path) -> None:
+    """A retry ID cannot become visible while its predecessor still consumes risk capacity."""
+    path = tmp_path / "expired-ready-add.sqlite3"
+    decision, intent = _decision_and_intent()
+    logical_client_order_id = "mng-add:logical-rung-1"
+    order = build_add_approved_order(
+        approval=decision.approval,
+        decision_id=intent.decision_id,
+        scenario_id=intent.scenario_id,
+        cell_key=intent.cell_key,
+        client_order_id=logical_client_order_id,
+        quantity=decision.approval.quantity,
+    )
+    store = SqliteEffectStore(path)
+    store.prepare(
+        order,
+        decision.reservation,
+        planned_add_leg_id="add-leg-2",
+    )
+    assert store.outbox_state(logical_client_order_id) is EffectState.READY
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+    assert store.resolve_add_attempt_client_order_id(
+        logical_client_order_id,
+        decision.reservation.expires_at,
+    ) == logical_client_order_id
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+
+    # Two manage workers racing after expiry must observe one serialized release and the SAME retry
+    # identity; neither may expose attempt-2 or leave the predecessor consuming cap.
+    retry_at = decision.reservation.expires_at + timedelta(microseconds=1)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        retry_client_order_ids = tuple(
+            pool.map(
+                lambda _: SqliteEffectStore(path).resolve_add_attempt_client_order_id(
+                    logical_client_order_id,
+                    retry_at,
+                ),
+                range(2),
+            )
+        )
+
+    assert retry_client_order_ids == (
+        f"{logical_client_order_id}:attempt-1",
+        f"{logical_client_order_id}:attempt-1",
+    )
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+    assert store.read_active_reservations() == ()
+    retry_order, retry_reservation = _same_group_order_and_reservation("after-add-release")
+    assert store.prepare(retry_order, retry_reservation).acquired
+
+
+def test_ready_add_with_missing_expiry_never_mints_a_retry(tmp_path) -> None:
+    """Corrupt legacy expiry evidence stays on the same fail-closed attempt and keeps its cap."""
+    path = tmp_path / "missing-expiry-add.sqlite3"
+    decision, intent = _decision_and_intent()
+    logical_client_order_id = "mng-add:missing-expiry-rung"
+    order = build_add_approved_order(
+        approval=decision.approval,
+        decision_id=intent.decision_id,
+        scenario_id=intent.scenario_id,
+        cell_key=intent.cell_key,
+        client_order_id=logical_client_order_id,
+        quantity=decision.approval.quantity,
+    )
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation, planned_add_leg_id="add-leg-2")
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE risk_reservations SET expires_at = NULL WHERE reservation_id = ?",
+            (decision.reservation.reservation_id,),
+        )
+
+    assert store.resolve_add_attempt_client_order_id(
+        logical_client_order_id,
+        decision.reservation.expires_at + timedelta(days=1),
+    ) == logical_client_order_id
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+    with pytest.raises(ValueError, match="missing durable expiry evidence"):
+        store.read_active_reservations()
+
+
+def test_claimed_and_filled_add_attempts_never_advance_retry_identity(tmp_path) -> None:
+    path = tmp_path / "claimed-filled-add.sqlite3"
+    decision, intent = _decision_and_intent()
+    logical_client_order_id = "mng-add:claimed-filled-rung"
+    order = build_add_approved_order(
+        approval=decision.approval,
+        decision_id=intent.decision_id,
+        scenario_id=intent.scenario_id,
+        cell_key=intent.cell_key,
+        client_order_id=logical_client_order_id,
+        quantity=decision.approval.quantity,
+    )
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation, planned_add_leg_id="add-leg-2")
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "add-resolver-test", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).state is EffectState.CLAIMED
+    assert store.resolve_add_attempt_client_order_id(
+        logical_client_order_id,
+        decision.reservation.expires_at + timedelta(days=1),
+    ) == logical_client_order_id
+
+    store.record_execution(
+        ExecutionEvent(
+            event_id="filled-claimed-add",
+            client_order_id=logical_client_order_id,
+            exchange_order_id="shadow-filled-claimed-add",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+        lease,
+    )
+    assert store.resolve_add_attempt_client_order_id(
+        logical_client_order_id,
+        decision.reservation.expires_at + timedelta(days=1),
+    ) == logical_client_order_id
+
+
 def test_legacy_null_expiry_is_migrated_as_never_expiring_and_not_reaped(tmp_path) -> None:
     path = tmp_path / "legacy-null-expiry.sqlite3"
     with sqlite3.connect(path) as connection:
@@ -322,6 +459,32 @@ def test_resume_entry_or_abandon_allows_a_live_claimed_entry(tmp_path) -> None:
     )
 
 
+def test_resume_entry_or_abandon_denies_and_releases_an_expired_reservation(
+    tmp_path,
+) -> None:
+    """The fill-time gate owns expiry even when the periodic reaper has not run yet."""
+    path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
+
+    reason = store.resume_entry_or_abandon(
+        order.client_order_id,
+        decision.reservation.expires_at + timedelta(seconds=1),
+        lease,
+    )
+
+    assert reason == "reservation_expired"
+    assert store.outbox_state(order.client_order_id) is EffectState.DENIED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+    telemetry = store.read_binding_telemetry()
+    assert telemetry[-1].decision == "deny"
+    assert telemetry[-1].reasons == ("reservation_expired",)
+    assert telemetry[-1].observed_at == decision.reservation.expires_at + timedelta(
+        seconds=1
+    )
+
+
 def test_resume_entry_or_abandon_denies_and_releases_on_kill(tmp_path) -> None:
     # 정책3: a kill tripped during downtime blocks the resume fill (a fresh simulation,
     # not an in-flight order) — the claimed entry is denied and its reservation released.
@@ -361,6 +524,83 @@ def test_resume_entry_or_abandon_denies_on_released_reservation(tmp_path) -> Non
 
     assert reason == "reservation_released"
     assert store.outbox_state(order.client_order_id) is EffectState.DENIED
+
+
+def test_resume_entry_or_abandon_forced_reason_denies_only_unfilled_claim(tmp_path) -> None:
+    path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
+
+    reason = store.resume_entry_or_abandon(
+        order.client_order_id,
+        NOW + timedelta(seconds=1),
+        lease,
+        forced_reason="target_reward_under_fee_floor_at_fill",
+    )
+
+    assert reason == "target_reward_under_fee_floor_at_fill"
+    assert store.outbox_state(order.client_order_id) is EffectState.DENIED
+    assert store.read_projection(order.client_order_id).status is ExecutionStatus.PREPARED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+    telemetry = store.read_binding_telemetry()
+    assert telemetry[-1].decision == "deny"
+    assert telemetry[-1].reasons == ("target_reward_under_fee_floor_at_fill",)
+
+
+def test_resume_entry_or_abandon_rejects_a_non_risk_increasing_effect(tmp_path) -> None:
+    path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_outbox SET action = ? WHERE client_order_id = ?",
+            (OrderAction.REDUCE.value, order.client_order_id),
+        )
+
+    with pytest.raises(ApprovalConflict, match="risk-increasing"):
+        store.resume_entry_or_abandon(
+            order.client_order_id,
+            NOW + timedelta(seconds=1),
+            lease,
+            forced_reason="target_reward_under_fee_floor_at_fill",
+        )
+
+    assert store.outbox_state(order.client_order_id) is EffectState.CLAIMED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RESERVED
+    )
+
+
+def test_resume_entry_or_abandon_cannot_rewrite_an_already_filled_claim(tmp_path) -> None:
+    path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
+    store.record_execution(
+        ExecutionEvent(
+            event_id="filled-before-forced-abandon",
+            client_order_id=order.client_order_id,
+            exchange_order_id="exchange-filled-before-forced-abandon",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+
+    with pytest.raises(ApprovalConflict, match="claimed and unfilled"):
+        store.resume_entry_or_abandon(
+            order.client_order_id,
+            NOW + timedelta(seconds=2),
+            lease,
+            forced_reason="target_reward_under_fee_floor_at_fill",
+        )
+
+    assert store.outbox_state(order.client_order_id) is EffectState.CLAIMED
+    assert store.read_projection(order.client_order_id).status is ExecutionStatus.FILLED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.CONSUMED
+    )
 
 
 def _regress_reservation_to_reserved(path, reservation_id: str) -> None:

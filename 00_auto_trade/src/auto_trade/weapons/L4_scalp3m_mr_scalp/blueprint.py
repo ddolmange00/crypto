@@ -50,7 +50,7 @@ class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
             ),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         if snapshot.market_conditions.primary_regime is not MarketRegime.RANGE:
             raise BlueprintCannotMaterialize("scalp3m_regime_unsupported", defer=True)
         envelope = require_micro_anchor(opinion, AnchorKind.BOLLINGER_ENVELOPE)

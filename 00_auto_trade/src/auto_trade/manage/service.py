@@ -138,6 +138,7 @@ from auto_trade.manage.signal_exit import (
     signal_exit_fraction,
     style_gamma,
 )
+from auto_trade.manage.zone_facts import classify_judgment_zone_situations
 from auto_trade.manage.signal_health import signal_health
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
 from auto_trade.observe.market_context import MarketContext
@@ -614,6 +615,10 @@ def run_manage_tick(
         favorable_r=favorable_r,
         config=_PROFIT_BARRIER_CONFIG,
     )
+    # Strategy coordinates begin judgment; they are not direct action triggers. Both facts are P4
+    # HOLD observations, so P0/P1 safety and P3 signal/structure exits still win, while a separately
+    # confirmed P5 add can use the existing augmentation lane after its fresh 06 approval.
+    zone_facts = classify_judgment_zone_situations(frame)
     # Thesis-intact gate (grok S1-2, generalized): an add is not even PRODUCED when ANY fact of
     # priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis disqualifier OR any future
     # adverse producer) fired this tick, so an ADD fact never sits beside a compromised thesis in the
@@ -624,7 +629,14 @@ def run_manage_tick(
     # fallback drop below); NO_MATERIAL_CHANGE is P4 so it never trips the <=P2 test.
     blocking_fact_present = any(
         situation_priority(fact.situation) <= Priority.P2_FORCED_REDUCE
-        for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
+        for fact in (
+            *hard_facts,
+            *soft_facts,
+            *disqualifier_facts,
+            *adverse_facts,
+            *reversal_facts,
+            *zone_facts,
+        )
     )
     # Dynamic composite add-favorability (대표님 2026-07-21: "실제 트레이더처럼 ... 진짜 동적으로").
     # Band-reach is only the "consider this add" trigger; whether to actually add is a CONTINUOUS
@@ -668,6 +680,7 @@ def run_manage_tick(
             *adverse_facts,
             *reversal_facts,
             *barrier_facts,
+            *zone_facts,
         )
     )
     # 42i-f: the P5 planned-add facts. Abstains unless an unconsumed planned add leg exists, the
@@ -715,6 +728,7 @@ def run_manage_tick(
         or reversal_facts
         or add_facts
         or scale_in_facts
+        or zone_facts
     ):
         # Any soft / disqualifier / detector / add / scale-in fact firing means the tick is NOT "no
         # material change", so the hard classifier's fallback is dropped (else it would tie a P4-HOLD
@@ -731,6 +745,7 @@ def run_manage_tick(
         + adverse_facts
         + reversal_facts
         + barrier_facts
+        + zone_facts
         + add_facts
         + scale_in_facts
     )
@@ -938,7 +953,14 @@ def run_manage_tick(
             prelim.situation, frame, planned_add_leg, candles, resolved_add_config
         )
         if add_band is not None:
-            proposed_geometry = ProposedGeometry(add_band=add_band)
+            proposed_geometry = ProposedGeometry(
+                add_band=add_band,
+                take_profit_price=_add_target_candidate(
+                    prelim.situation,
+                    planned_add_leg,
+                    pyramid_reads.forward_barrier_near_edge,
+                ),
+            )
     decision = (
         prelim
         if proposed_geometry is None
@@ -996,6 +1018,7 @@ def run_manage_tick(
                 planned_add_leg=planned_add_leg,
                 candles=candles,
                 config=resolved_add_config,
+                pyramid_target_near_edge=pyramid_reads.forward_barrier_near_edge,
                 now=now,
                 directive_ttl_sec=directive_ttl_sec,
             )
@@ -1153,6 +1176,7 @@ def _assemble_augmentation_add_intent(
     planned_add_leg: Optional[PlannedAddLeg],
     candles: Sequence[CandleBar],
     config: AddConfig,
+    pyramid_target_near_edge: Optional[float],
     now: datetime,
     directive_ttl_sec: float,
 ) -> Optional[ManageIntent]:
@@ -1199,7 +1223,14 @@ def _assemble_augmentation_add_intent(
         position.position_version,
         add_facts,
         conviction_permits_alternate=False,
-        proposed_geometry=ProposedGeometry(add_band=add_band),
+        proposed_geometry=ProposedGeometry(
+            add_band=add_band,
+            take_profit_price=_add_target_candidate(
+                add_decision.situation,
+                planned_add_leg,
+                pyramid_target_near_edge,
+            ),
+        ),
         lifecycle_before=None,
         lifecycle_after=lifecycle_after,
     )
@@ -1208,6 +1239,7 @@ def _assemble_augmentation_add_intent(
         frame,
         cell_key=cell_key,
         planned_add_leg_id=planned_add_leg.leg_id,
+        ladder_entry_near_edge=planned_add_leg.ladder_entry_near_edge,
         # TTL bound to the EVIDENCE watermark (the frame's coherent observation instant), NOT wall
         # ``now``: a frame that was fresh at assembly but sat in the durable outbox must not keep a live
         # ADD intent measured from a later wall read — the expiry now counts from the evidence time, so
@@ -1461,6 +1493,19 @@ def _add_band_candidate(
     return None
 
 
+def _add_target_candidate(
+    situation: Situation,
+    planned_add_leg: Optional[PlannedAddLeg],
+    pyramid_target_near_edge: Optional[float],
+) -> Optional[float]:
+    """Fixed reward coordinate owned by the selected ADD mode, or None for open runway."""
+    if situation is Situation.PYRAMID_PROOF_READY:
+        return pyramid_target_near_edge
+    if situation is not Situation.PLANNED_LADDER_READY:
+        return None
+    return None if planned_add_leg is None else planned_add_leg.target_near_edge
+
+
 def _assemble_add_intent(
     decision: ManageDecision,
     frame: ManageFrame,
@@ -1493,6 +1538,7 @@ def _assemble_add_intent(
         frame,
         cell_key=cell_key,
         planned_add_leg_id=planned_add_leg.leg_id,
+        ladder_entry_near_edge=planned_add_leg.ladder_entry_near_edge,
         # TTL bound to the EVIDENCE watermark (frame.observed_at = coherent watermark), NOT wall ``now``
         # — a stale-evidence ADD is born already-expired so the intent reaper drops it (see the sibling
         # assembler above; one TTL-binding rule, no dual standard).

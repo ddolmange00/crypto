@@ -2,36 +2,90 @@
 
 from __future__ import annotations
 
+from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    StructuralTargetPolicy,
+    target_reward_fraction,
+)
 from auto_trade.scenario.models import LegRole, ScenarioCandidate
 from auto_trade.strategy.models import Side
 
 
-def validate_scenario_geometry(candidate: ScenarioCandidate) -> None:
+def _reward_fraction(candidate: ScenarioCandidate, leg1) -> float:
+    """TP1 까지의 거리(진입 대비 분수), **가장 불리한 체결가 기준**.
+
+    LONG 은 진입 밴드의 위쪽 끝(가장 비싸게 사는 경우)에서 목표 밴드의 아래쪽 끝(가장 일찍 닿는
+    곳)까지 — 즉 실현 가능한 **최소** 보상이다. SHORT 은 대칭. 중앙(``reference``)으로 재면 실제로는
+    하한 안쪽에서 끝나는 기하를 통과시킨다.
+    """
+    target = candidate.payoff.targets[0].band
+    if candidate.side is Side.LONG:
+        worst_entry = leg1.band.high
+        target_near_edge = target.low
+    else:
+        worst_entry = leg1.band.low
+        target_near_edge = target.high
+    return target_reward_fraction(
+        entry_price=worst_entry,
+        target_near_edge=target_near_edge,
+        side=candidate.side,
+    )
+
+
+def validate_scenario_geometry(
+    candidate: ScenarioCandidate,
+    *,
+    target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
+) -> None:
     by_role = {leg.role: leg for leg in candidate.legs}
     leg1 = by_role.get(LegRole.LEG1)
     if leg1 is None:
-        raise ValueError("scenario requires leg1")
+        raise BlueprintCannotMaterialize("scenario_leg1_missing")
     leg2 = by_role.get(LegRole.LEG2)
-    first_target = candidate.payoff.targets[0].band
+    first_target = (
+        candidate.payoff.targets[0].band if candidate.payoff.targets else None
+    )
     stop = candidate.invalidation.boundary
 
     if candidate.side is Side.LONG:
         if stop >= leg1.band.low:
-            raise ValueError("long invalidation must be below leg1")
+            raise BlueprintCannotMaterialize("long_invalidation_geometry_invalid")
         if leg2 is not None:
             if not stop < leg2.band.low <= leg2.band.high <= leg1.band.low:
-                raise ValueError("long leg2 geometry is invalid")
-        if first_target.low <= leg1.band.high:
-            raise ValueError("long target must be above entry bands")
-        return
+                raise BlueprintCannotMaterialize("long_leg2_geometry_invalid")
+        if first_target is not None and first_target.low <= leg1.band.high:
+            raise BlueprintCannotMaterialize("long_target_geometry_invalid")
+    else:
+        if stop <= leg1.band.high:
+            raise BlueprintCannotMaterialize("short_invalidation_geometry_invalid")
+        if leg2 is not None:
+            if not leg1.band.high <= leg2.band.low <= leg2.band.high < stop:
+                raise BlueprintCannotMaterialize("short_leg2_geometry_invalid")
+        if first_target is not None and first_target.high >= leg1.band.low:
+            raise BlueprintCannotMaterialize("short_target_geometry_invalid")
 
-    if stop <= leg1.band.high:
-        raise ValueError("short invalidation must be above leg1")
-    if leg2 is not None:
-        if not leg1.band.high <= leg2.band.low <= leg2.band.high < stop:
-            raise ValueError("short leg2 geometry is invalid")
-    if first_target.high >= leg1.band.low:
-        raise ValueError("short target must be below entry bands")
+    # ── 비용 하한 (2026-07-26) — 이 파일이 **모든 후보가 반드시 지나는 단일 관문**이다
+    # (materializer.py의 ``validate_scenario_geometry`` 호출, 무기가 어떤 경로로 목표를 만들었든
+    # 여기를 통과해야 한다 — 숫자 line 참조 대신 symbol로 고정해 편집 drift를 막는다).
+    #
+    # 왜 무기 쪽이 아니라 여기인가: 목표를 만드는 경로가 최소 4종이다 — 레벨북에서 고르기(11개 무기),
+    # 밴드 중심(RF1 envelope-mean), 계산된 투영(BM1 measured-move), 앵커 직결(L2 naked POC).
+    # 무기마다 하한을 얹으면 새 무기가 또 우회한다(적대검수가 실제로 4경로 우회를 잡아냈다).
+    # 순서 검증과 같은 자리에 두면 **경로와 무관하게** 닫힌다.
+    #
+    # 왜 이 크기인가: ``MIN_TARGET_REWARD_FRACTION`` docstring 참조(왕복수수료 / max_entry_cost_r).
+    # 거리는 **가장 불리한 체결**에서 잰다 — 진입은 밴드고, 밴드 끝에서 체결되면 중앙 기준 하한은
+    # 샌다(적대검수가 A·S 무기에서 실측한 누수: 밴드폭 0.25%면 실효 배수가 3.03x → 1.25x 로 붕괴).
+    #
+    # ValueError 가 아니라 DEFER 로 낸다: 위의 순서 위반들은 무기가 잘못 만든 **프로그래밍 오류**지만,
+    # "지금 이 가격에서는 수수료를 넘는 목표가 없다"는 **시장 조건**이고 다음 틱이면 달라진다.
+    # 둘을 같은 예외로 내면 퍼널 진단이 오염된다(적대검수 지적).
+    if first_target is None:
+        return
+    reward = _reward_fraction(candidate, leg1)
+    if reward < target_policy.min_target_reward_fraction:
+        raise BlueprintCannotMaterialize("target_inside_cost_floor", defer=True)
 
 
 __all__ = ["validate_scenario_geometry"]

@@ -2,8 +2,9 @@
 
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
-from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
+from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY, LadderConfig
 from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
+from auto_trade.scenario.geometry_primitives.structural_target import DEFAULT_STRUCTURAL_TARGET_POLICY
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
@@ -38,7 +39,14 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
         )
         object.__setattr__(self, "invalidation_buffer_atr", invalidation_buffer_atr)
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         return build_short_pattern_retest_candidate(
             blueprint=self,
             opinion=opinion,
@@ -54,6 +62,8 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
             claim="a completed bearish continuation structure breaks support and rejects its first retest",
             expected_path="the broken flag or triangle support acts as resistance before continuation to the nearest eligible LevelBook structure",
             enable_ladder=True,
+            ladder_config=LadderConfig.from_target_policy(target_policy),
+            target_policy=target_policy,
         )
 
 

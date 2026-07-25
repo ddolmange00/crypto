@@ -55,6 +55,11 @@ class Situation(str, Enum):
     # (risk_score sign). A SOFT P4-HOLD observability fact — its real effect is the
     # ManageHoldContext trail-and-hold seam, never a hard action. Never P0-P2 (soft-only lock).
     MACRO_FAVORABLE_HOLD = "macro_favorable_hold"
+    # Strategy-declared coordinates are JUDGMENT STARTS, never direct order commands. These P4
+    # observations let the existing P3/P4/P5 lattice choose hold / partial / add from the full
+    # signal context while P0/P1 hard safety facts remain unoverrideable.
+    TARGET_ZONE_REACHED = "target_zone_reached"
+    INVALIDATION_ZONE_APPROACHED = "invalidation_zone_approached"
 
 
 class ManageAction(str, Enum):

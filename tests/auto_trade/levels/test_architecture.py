@@ -41,10 +41,10 @@ _FILTERED_CONSUMERS = {
 _UNFILTERED_CONSUMERS = {
     # M3 봉·M3 ATR 이 레벨을 심판한다 -> 레벨만 H1 로 올리면 자·피심판자 스케일이 어긋난다.
     "manage/barrier_facts.py": 6,
-    # 시나리오 TP target 선택 = 진입 기하. 별도 슬라이스(§3-K 미완 항목으로 명시 추적).
-    "weapons/A_pullback_swing/blueprint.py": 2,
-    "weapons/S_sweep_reversal_swing/blueprint.py": 2,
 }
+# 무기 blueprint 는 이제 nearest_* 를 전혀 쓰지 않는다 — TP 목표 선택은 비용 하한을 가진 공유
+# 프리미티브(scenario/geometry_primitives/structural_target.py)가 SSOT 다. 여기 무기가 다시
+# 나타나면 누군가 그 프리미티브를 우회한 것이다.
 
 
 def _nearest_call_sites():
@@ -83,4 +83,25 @@ def test_structural_filter_is_applied_to_exactly_the_declared_call_sites():
         "levels/query.py 의 STRUCTURAL_MIN_TIMEFRAME 주석 기준으로 위치-앵커(필터)인지 "
         "심판-대상/진입-기하(미필터)인지 판정해 위 표에 등록하십시오.\n"
         f"실제={sites}\n기대={expected}"
+    )
+
+
+def test_weapon_blueprints_never_select_targets_without_the_cost_floor():
+    """무기가 TP 목표를 직접 고르면(비용 하한 우회) 여기서 잡는다.
+
+    2026-07-26 실측: 무기 9개가 같은 "진입 너머 최근접 레벨" 코드를 복제했고, 그 결과 라이브에서
+    선택된 TP1 12건 중 **7건이 왕복 수수료(0.08%)보다 가까웠다** — 정확히 맞아도 손실인 목표.
+    선택 로직은 structural_target 프리미티브로 통합됐다. 후보를 방향으로 거르는 것은 무기가 계속
+    소유하지만(무기마다 진입 밴드 기준이 다름), **고르는 것**은 프리미티브만 한다.
+    """
+    offenders = []
+    for path in (_SRC / "weapons").rglob("blueprint.py"):
+        text = path.read_text(encoding="utf-8")
+        picks = ("min(candidates, key" in text or "max(candidates, key" in text
+                 or "min(targets, key" in text or "max(targets, key" in text)
+        if picks:
+            offenders.append(str(path.relative_to(_SRC)))
+    assert offenders == [], (
+        "무기가 목표를 직접 고르고 있습니다 — nearest_target_clearing_cost 를 쓰십시오: "
+        f"{offenders}"
     )

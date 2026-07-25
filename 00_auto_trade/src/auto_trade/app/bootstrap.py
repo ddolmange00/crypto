@@ -90,6 +90,7 @@ from auto_trade.observe.sources.exchange_clock import ExchangeClock
 from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
+from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 
 # Conservative all-in-one correlation cluster (see module docstring): every configured symbol
 # shares this cluster, so the cluster-heat cap governs the WHOLE portfolio (the tightest, safe
@@ -365,6 +366,17 @@ def build_runtime(
     observation_snapshot_store = SqliteObservationSnapshotStore(observation_snapshots_db)
     observation_snapshot_config = ObservationSnapshotConfig()
 
+    # One economic-geometry policy is derived from the SAME resolved fee + RiskLimits that 06
+    # consumes. Inject it into scan/materialization before any candidate is born; no scenario
+    # module imports app/risk configuration, and a runtime fee override cannot drift by layer.
+    limits = _risk_limits_from_tuning(
+        config, round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0
+    )
+    target_policy = StructuralTargetPolicy(
+        round_trip_fee_fraction=limits.round_trip_fee_fraction,
+        max_cost_to_reward=limits.max_entry_cost_r,
+    )
+
     scan_pipeline = ScanPipeline(
         source=source,
         clock=exchange_clock.now_with_monotonic,
@@ -376,6 +388,7 @@ def build_runtime(
         flow_observation_config=flow_observation_config,
         observation_snapshot_store=observation_snapshot_store,
         observation_snapshot_config=observation_snapshot_config,
+        target_policy=target_policy,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)
@@ -384,12 +397,6 @@ def build_runtime(
         calibration_store=calibration_store,
     )
 
-    # Price the structural fee floor from the SAME resolved taker rate the shadow ledger charges
-    # (app.fees SSOT) rather than the dataclass default, so the gate can never drift from the fee the
-    # fills actually pay. Round trip = entry taker + exit taker.
-    limits = _risk_limits_from_tuning(
-        config, round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0
-    )
     kill_tuning = KillPolicyTuning()
     portfolio_store = SqlitePortfolioSnapshotStore(
         main_db,
@@ -452,7 +459,10 @@ def build_runtime(
         lease_store=ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         limits=limits,
-        payoff_config=PayoffConfig(),
+        payoff_config=PayoffConfig(
+            round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
+            min_stop_fee_mult=1.0 / target_policy.max_cost_to_reward,
+        ),
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 ATR 노이즈 밴드를 넘을 때만
         # STRUCTURAL_INVALIDATION → FULL_EXIT. RANGE/TRANSITION(chop·원웨이 끝물)엔 더 큰 밴드. 실측 최근
         # premature-stop 3/3(structural→full_exit→~+0.6R 회복) 대응. 롤백: 작은 양수 dial→밴드≈0≈pre-S1

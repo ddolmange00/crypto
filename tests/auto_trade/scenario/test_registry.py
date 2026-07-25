@@ -6,7 +6,7 @@ from auto_trade.strategy.models import Side
 
 
 class _Blueprint(ScenarioBlueprint):
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         raise NotImplementedError
 
 

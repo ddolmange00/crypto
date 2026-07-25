@@ -185,6 +185,8 @@ _POLICY = {
     # flattens (they win by priority); it only surfaces the macro tailwind in the journal and, when
     # it is the lone fact, keeps the conservative HOLD. Never P0-P2 (soft-only lock, tested).
     Situation.MACRO_FAVORABLE_HOLD: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
+    Situation.TARGET_ZONE_REACHED: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
+    Situation.INVALIDATION_ZONE_APPROACHED: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
     Situation.NO_MATERIAL_CHANGE: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
 }
 

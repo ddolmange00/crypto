@@ -26,13 +26,15 @@ def _fact(situation):
     )
 
 
-def test_situation_contract_contains_exactly_25_unique_states():
+def test_situation_contract_contains_exactly_27_unique_states():
     # 21 Goal-lattice situations + SCALE_IN_INVALIDATED (#22, 42j-b MF6 extension)
     # + MACRO_FAVORABLE_HOLD (#23, B4 soft macro-consumption hold)
     # + SIGNAL_DECAY (#24, S4 signal-driven scale-out replacing TP1 for ExitPolicy scenarios)
     # + PROFIT_BARRIER_REJECTION (#25, S3b structure take-profit at the opposing VPVR barrier).
-    assert len(Situation) == 25
-    assert len({item.value for item in Situation}) == 25
+    # + TARGET_ZONE_REACHED / INVALIDATION_ZONE_APPROACHED (#26-27): P4 judgment begins here;
+    # neither coordinate is an immediate order command.
+    assert len(Situation) == 27
+    assert len({item.value for item in Situation}) == 27
 
 
 def test_hard_invalidation_beats_positive_runner_and_add_candidates():

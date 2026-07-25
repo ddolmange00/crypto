@@ -34,6 +34,18 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 #: 0.019–0.042%, an order of magnitude INSIDE it.** That is the whole justification: below this
 #: floor a "level" cannot carry information the fee floor does not already erase.
 #:
+#: INDEPENDENT CORROBORATION (2026-07-26 문헌 조사) — the same H1 cut falls out of sampling theory,
+#: on an axis that has nothing to do with fees. A volume profile IS a histogram, and the minimum bin
+#: width a sample of n observations can support is standard statistics: Scott (1979) ``h = 3.49·σ·
+#: n^(-1/3)``, Freedman–Diaconis ``h = 2·IQR·n^(-1/3)``. Applied to the live windows above
+#: (σ approximated from the window range) the statistically supportable bin width is 3m 0.074%,
+#: 5m 0.066%, 15m 0.114%, 1h 0.674%, 4h 1.144% — **only H1/H4 clear the 0.242% floor, exactly the
+#: same split.** Two facts follow: (a) the fixed 240-bin grid is 24–48× over-partitioned versus any
+#: standard rule (31 bars supports ~5 bins, not 240), and (b) a 3m profile cannot produce a
+#: structural level even with a corrected grid, because its statistically honest bin width (0.074%)
+#: is still inside the fee floor. Fixing the bin count at the source is the deeper repair and is
+#: deliberately NOT done here — it would move every level in the system and needs its own campaign.
+#:
 #: CAVEATS this filter does NOT cover (do not re-derive them as new claims):
 #:   * NOT a distance guarantee. Grid resolution bounds the level's *width*, not its distance
 #:     from the mark — measured the same day, H1 nodes still sat at 0.085%/0.190%/0.222%, inside

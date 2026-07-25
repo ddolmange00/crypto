@@ -699,7 +699,9 @@ def test_a_tighten_is_capped_below_the_rung_so_the_2nd_entry_survives() -> None:
     from auto_trade.scenario.edge import CellKey
 
     position = _position(
-        current_stop=85.0, liquidation_guard_price=80.0, invalidation_price=96.0
+        current_stop=85.0,
+        liquidation_guard_price=80.0,
+        invalidation_price=96.0,
     )
     plan = run_manage_tick(
         _frame(position, mark_price=100.5),
@@ -741,7 +743,9 @@ def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> N
     from auto_trade.scenario.edge import CellKey
 
     position = _position(
-        current_stop=85.0, liquidation_guard_price=80.0, invalidation_price=96.0
+        current_stop=85.0,
+        liquidation_guard_price=80.0,
+        invalidation_price=96.0,
     )
     plan = run_manage_tick(
         _frame(position, mark_price=100.5),
@@ -840,10 +844,7 @@ def _short_straddle_ladder_bar():
 
 
 def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() -> None:
-    # 42j-c #1 SHORT e2e (grok rec 3): the mirror of the LONG invasion. A SHORT BREAKEVEN tighten moves
-    # the stop DOWN to entry (100) while a SHORT pullback LADDER rung (band 99, 101, reaching at/above
-    # entry) co-fires. The BE stop (100) invades the band on the SHORT profit side (100 <= band_high 101),
-    # so the augmentation ADD is suppressed with the same visible journal reason; the TIGHTEN still runs.
+    # 42j-c #1 SHORT e2e (grok rec 3): mirror of the LONG structural stop-cap contract.
     from auto_trade.manage.adds import PlannedAddLeg
     from auto_trade.manage.intent import TightenDirective
     from auto_trade.manage.ports import PositionSnapshot

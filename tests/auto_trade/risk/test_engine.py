@@ -188,6 +188,82 @@ def test_fee_floor_denies_a_stop_that_cannot_pay_for_its_own_round_trip():
     assert "entry_cost_over_fee_floor" in decision.reasons
 
 
+def test_target_fee_floor_denies_a_persisted_intent_under_runtime_fee():
+    """Defence in depth: old durable scenarios bypass new materialization checks.
+
+    The 06 gate owns the final risk-increase decision and receives the resolved runtime fee, so a
+    READY intent restored from SQLite must be denied even when it was born under an older policy.
+    """
+    base = _intent()
+    near = replace(
+        base.payoff.targets[0],
+        band=replace(base.payoff.targets[0].band, low=100.20, high=100.25, reference=100.225),
+    )
+    intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(round_trip_fee_fraction=0.0012),
+        NOW,
+    )
+
+    assert not decision.allowed
+    assert "target_reward_under_fee_floor" in decision.reasons
+
+
+def test_target_fee_floor_consumes_the_feasibility_tail_not_only_the_birth_band():
+    """A current execution tail can move a just-valid target below the runtime floor."""
+    base = _intent()
+    target = replace(
+        base.payoff.targets[0],
+        band=replace(base.payoff.targets[0].band, low=101.25, high=101.30, reference=101.275),
+    )
+    intent = replace(base, payoff=replace(base.payoff, targets=(target,)))
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+
+    allowed = evaluate_entry_intent(
+        intent, _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    denied = evaluate_entry_intent(
+        intent,
+        _edge(),
+        _feasibility(gap_through_r=0.13),  # total tail 0.21R -> adverse entry 101.05
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert allowed.allowed
+    assert not denied.allowed
+    assert "target_reward_under_fee_floor" in denied.reasons
+
+
+def test_targetless_signal_exit_intent_is_not_rejected_by_the_target_floor():
+    base = _intent()
+    targetless = replace(base, payoff=replace(base.payoff, targets=()))
+    targetless = replace(
+        targetless, payload_digest=expected_entry_intent_payload_digest(targetless)
+    )
+
+    decision = evaluate_entry_intent(
+        targetless,
+        _edge(),
+        _feasibility(gap_through_r=0.50),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert decision.allowed
+
+
 def test_policy_floor_widens_a_hair_thin_thesis_invalidation():
     """THE INVERSION'S CORE GUARANTEE: a razor invalidation can no longer buy a huge position.
     The policy floor (risk_fraction / target_notional_fraction = 1.00%) replaces it, so notional

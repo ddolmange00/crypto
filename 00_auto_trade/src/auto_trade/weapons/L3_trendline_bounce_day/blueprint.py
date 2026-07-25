@@ -15,6 +15,10 @@ from auto_trade.scenario.geometry_primitives.ladder import (
     ladder_legs_and_allocation,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    nearest_target_clearing_cost,
+)
 from auto_trade.scenario.models import (
     InvalidationSpec,
     LegRole,
@@ -57,7 +61,14 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
         )
         object.__setattr__(self, "invalidation_buffer_atr", invalidation_buffer_atr)
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         if snapshot.market_conditions.primary_regime not in {
             MarketRegime.TREND,
             MarketRegime.TRANSITION,
@@ -89,13 +100,19 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
         buffer = geometry.atr_at_confirmation * self.invalidation_buffer_atr
         if opinion.side is Side.LONG:
             targets = tuple(level for level in level_book.resistances if level.lo > entry.high)
-            target = min(targets, key=lambda level: (level.mid, level.id)) if targets else None
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                targets, reference=entry.high, side=Side.LONG, policy=target_policy
+            )
             boundary = projected - buffer
             claim = "an established rising trendline holds on a projected retest"
             path = "the confirmed bounce retests dynamic support before rotating to resistance"
         else:
             targets = tuple(level for level in level_book.supports if level.hi < entry.low)
-            target = max(targets, key=lambda level: (level.mid, level.id)) if targets else None
+            # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            target = nearest_target_clearing_cost(
+                targets, reference=entry.low, side=Side.SHORT, policy=target_policy
+            )
             boundary = projected + buffer
             claim = "an established falling trendline rejects a projected retest"
             path = "the confirmed rejection retests dynamic resistance before rotating to support"
@@ -149,7 +166,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig(),
+            config=LadderConfig.from_target_policy(target_policy),
             add_trigger=ladder_add_trigger(
                 timeframe=geometry.timeframe.value,
                 max_wait_seconds=900,

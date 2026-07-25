@@ -2,8 +2,9 @@
 
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
-from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
+from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY, LadderConfig
 from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
+from auto_trade.scenario.geometry_primitives.structural_target import DEFAULT_STRUCTURAL_TARGET_POLICY
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
@@ -38,7 +39,14 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
         )
         object.__setattr__(self, "invalidation_buffer_atr", invalidation_buffer_atr)
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(
+        self,
+        opinion,
+        level_book,
+        snapshot,
+        *,
+        target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
+    ):
         return build_short_pattern_retest_candidate(
             blueprint=self,
             opinion=opinion,
@@ -62,6 +70,8 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
             # rung 은 진입~무효화 갭 안에만 놓이고(무효화 너머 물타기 불가) 08 관리 레인이
             # 셋업 유효성을 재판정한 뒤에야 발화한다 — 마틴게일이 아니라 조건부 분할이다.
             enable_ladder=True,
+            ladder_config=LadderConfig.from_target_policy(target_policy),
+            target_policy=target_policy,
         )
 
 

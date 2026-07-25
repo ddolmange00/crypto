@@ -199,7 +199,7 @@ def test_anchor_contract_distinguishes_mandatory_and_alternative_kinds() -> None
 
 
 class _MicroAnchorBlueprint(ScenarioBlueprint):
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         raise BlueprintCannotMaterialize("micro_anchor_reached")
 
 

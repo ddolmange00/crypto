@@ -112,6 +112,10 @@ from auto_trade.observe.models import OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    StructuralTargetPolicy,
+    target_reward_fraction,
+)
 from auto_trade.strategy.models import Side
 
 _FILL_COMPLETE_TOLERANCE = 1e-9
@@ -440,7 +444,11 @@ class EntryExecutionPipeline:
             # PARTIALLY_FILLED (a thinner execution book than the decision book). Neither
             # is censored as a zero-fill.
             try:
-                projection = self._fill_entry(intent, projection, lease, now)
+                filled_projection = self._fill_entry(intent, projection, lease, now)
+                if filled_projection is None:
+                    self._scenario_store.mark_consumed(intent.intent_id)
+                    return EntryExecutionOutcome.CLAIM_DENIED
+                projection = filled_projection
             except KillReTripConflict:
                 # A kill tripped in the claim->fill window fail-closed the fill transaction
                 # (record_execution rolled back: no position, outbox still CLAIMED,
@@ -562,7 +570,7 @@ class EntryExecutionPipeline:
         projection: ExecutionProjection,
         lease: OwnerLease,
         now: datetime,
-    ) -> ExecutionProjection:
+    ) -> Optional[ExecutionProjection]:
         # All fill inputs are time-independent and reconstructable from the intent + the
         # stored projection (approved_entry_price == entry_band.reference, requested_quantity
         # == the sized order quantity), so the fill is driven WITHOUT the stale-clock order —
@@ -586,6 +594,37 @@ class EntryExecutionPipeline:
             taker_fee_rate=self._taker_fee_rate,
             latency_adverse_move_bps=self._latency_adverse_move_bps,
         )
+        # Every risk-increasing fill — fresh and resumed alike — revalidates the durable
+        # reservation against the executing book's honest receive time. A periodic reaper is
+        # maintenance, not fill authorization; an expired-but-still-RESERVED row must not fill.
+        reason = self._effect_store.resume_entry_or_abandon(
+            client_order_id,
+            accepted_at,
+            lease,
+        )
+        if reason is not None:
+            return None
+        if intent.payoff.targets:
+            target = intent.payoff.targets[0].band
+            target_near_edge = target.low if intent.side is Side.LONG else target.high
+            policy = StructuralTargetPolicy(
+                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
+                max_cost_to_reward=self._limits.max_entry_cost_r,
+            )
+            if target_reward_fraction(
+                entry_price=fill.average_fill_price,
+                target_near_edge=target_near_edge,
+                side=intent.side,
+            ) < policy.min_target_reward_fraction:
+                reason = self._effect_store.resume_entry_or_abandon(
+                    client_order_id,
+                    accepted_at,
+                    lease,
+                    forced_reason="target_reward_under_fee_floor_at_fill",
+                )
+                if reason is None:
+                    raise RuntimeError("claimed entry fill economics deny did not abandon")
+                return None
         # simulate_aggressive_fill never returns a zero fill (it raises on an empty book),
         # so any residual is a genuine PARTIAL. Record the executed units + their taker fee
         # honestly — a REJECTED zero-fill would delete a real fill (and its fee) from the

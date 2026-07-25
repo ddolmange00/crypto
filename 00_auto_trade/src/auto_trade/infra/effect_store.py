@@ -1748,6 +1748,8 @@ class SqliteEffectStore:
         client_order_id: str,
         now: datetime,
         lease: OwnerLease,
+        *,
+        forced_reason: str | None = None,
     ) -> str | None:
         """Resume-time durable gate for a CLAIMED-but-unfilled entry.
 
@@ -1759,18 +1761,26 @@ class SqliteEffectStore:
         구조확정2's risk-reduction carve-out, which applies only to protection/exit paths.
 
         Returns the durable deny reason (and denies the outbox + releases the reservation in
-        one transaction) when the entry can no longer legitimately fill:
+        one transaction) when the risk increase can no longer legitimately fill:
 
           * ``kill_entries`` — the kill was tripped during downtime.
-          * ``reservation_released`` — the reservation is no longer RESERVED (released by
-            ``reap_expired_reservations`` once its window lapsed = a late fill is forbidden).
+          * ``reservation_released`` — the reservation is no longer RESERVED.
+          * ``reservation_expiry_missing`` / ``reservation_expired`` — the risk increase cannot
+            prove a live bounded capacity approval at ``now``; this gate owns the check even when
+            the periodic reaper has not run.
+          * ``forced_reason`` — the caller's post-claim/pre-commit execution check rejected the
+            simulated fill (for example the actual fill moved a fixed target below its fee floor).
 
-        Returns ``None`` when the entry may still resume-fill (CLAIMED, reservation live,
+        Returns ``None`` when the risk increase may still fill (CLAIMED, reservation live,
         no kill). Idempotent (guarded RESERVED -> RELEASED, CLAIMED -> DENIED CAS), fenced
         by the effect-outbox lease like ``claim``.
         """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
+        if forced_reason is not None:
+            forced_reason = forced_reason.strip()
+            if not forced_reason:
+                raise ValueError("forced_reason must be non-empty when provided")
         if lease.aggregate_key != "effect-outbox":
             raise OwnershipConflict("effect-outbox lease is required")
         connection = self._connect()
@@ -1791,11 +1801,20 @@ class SqliteEffectStore:
                 """
                 SELECT a.approval_id, a.reservation_id,
                        o.state AS outbox_state,
+                       o.action AS outbox_action,
                        o.kill_epoch AS approved_kill_epoch,
-                       r.state AS reservation_state
+                       r.state AS reservation_state,
+                       r.expires_at AS reservation_expires_at,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity AS cumulative_filled_quantity,
+                       bt.cell_key AS binding_cell_key,
+                       bt.arming_state AS binding_arming_state
                 FROM effect_approvals a
                 JOIN effect_outbox o ON o.approval_id = a.approval_id
+                JOIN execution_projections p ON p.client_order_id = a.client_order_id
                 LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                LEFT JOIN binding_telemetry_effects bte ON bte.approval_id = a.approval_id
+                LEFT JOIN binding_telemetry bt ON bt.id = bte.telemetry_id
                 WHERE a.client_order_id = ?
                 """,
                 (client_order_id,),
@@ -1807,9 +1826,30 @@ class SqliteEffectStore:
                 # disposition the resume caller already handles.
                 connection.execute("COMMIT")
                 return None
+            if row["outbox_action"] not in (
+                OrderAction.ENTRY.value,
+                OrderAction.ADD.value,
+            ):
+                raise ApprovalConflict(
+                    "resume_entry_or_abandon requires a risk-increasing effect"
+                )
+            if (
+                ExecutionStatus(row["projection_status"])
+                is not ExecutionStatus.PREPARED
+                or float(row["cumulative_filled_quantity"]) != 0.0
+            ):
+                # The outbox deliberately remains CLAIMED after record_execution, so the
+                # outbox state alone is not proof that abandoning is safe. Never rewrite an
+                # already-filled economic effect to DENIED or release its consumed risk cap.
+                raise ApprovalConflict("entry is no longer claimed and unfilled")
             authority = AuthorityVersionStore.read_from_connection(connection)
             reservation_active = (
                 row["reservation_state"] == ReservationState.RESERVED.value
+            )
+            reservation_expires_at = (
+                None
+                if row["reservation_expires_at"] is None
+                else datetime.fromisoformat(row["reservation_expires_at"])
             )
             approved_kill_epoch = row["approved_kill_epoch"]
             if authority.kill_entries:
@@ -1825,6 +1865,17 @@ class SqliteEffectStore:
                 reason = "kill_epoch_changed"
             elif not reservation_active:
                 reason = "reservation_released"
+            elif reservation_expires_at is None:
+                # A risk-increasing effect without a bounded reservation cannot prove that
+                # its capacity approval is still live. Fail closed and durably release it.
+                reason = "reservation_expiry_missing"
+            elif reservation_expires_at < now:
+                # Do not depend on the periodic reaper having run before a fill. The book's
+                # honest receive time is the commit authority, so a RESERVED row can still be
+                # too old to consume.
+                reason = "reservation_expired"
+            elif forced_reason is not None:
+                reason = forced_reason
             else:
                 connection.execute("COMMIT")
                 return None
@@ -1856,6 +1907,23 @@ class SqliteEffectStore:
                         ReservationState.RELEASED.value,
                         row["reservation_id"],
                         ReservationState.RESERVED.value,
+                    ),
+                )
+            if row["binding_cell_key"] is not None:
+                raw_key = json.loads(row["binding_cell_key"])
+                self._append_binding_telemetry(
+                    connection,
+                    BindingTelemetryRecord(
+                        cell_key=CellKey(
+                            strategy_id=raw_key["strategy_id"],
+                            regime=raw_key["regime"],
+                            side=Side(raw_key["side"]),
+                            style=raw_key["style"],
+                        ),
+                        decision="deny",
+                        reasons=(reason,),
+                        arming_state=row["binding_arming_state"],
+                        observed_at=now,
                     ),
                 )
             connection.execute("COMMIT")
@@ -2975,6 +3043,123 @@ class SqliteEffectStore:
                 (client_order_id,),
             ).fetchone()
         return None if row is None else EffectState(row["state"])
+
+    def resolve_add_attempt_client_order_id(
+        self,
+        logical_client_order_id: str,
+        now: datetime,
+    ) -> str:
+        """Return the crash-stable physical attempt id for one logical ADD rung.
+
+        ``logical_client_order_id`` is stable for the rung. A live READY/CLAIMED attempt or an
+        already-filled projection is resumed with the same id. A durably DENIED, unfilled attempt
+        (or an unclaimed READY attempt whose expired reservation is atomically released here)
+        returns the deterministic next ``:attempt-N`` id, which the following ``prepare`` persists.
+        This separates retry identity from rung consumption: only a positive fill consumes
+        ``planned_add_leg_id``.
+        """
+        logical_client_order_id = logical_client_order_id.strip()
+        if not logical_client_order_id:
+            raise ValueError("logical_client_order_id must be non-empty")
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        attempt_prefix = f"{logical_client_order_id}:attempt-"
+        connection = self._connect()
+        try:
+            # A READY expiry transition and the returned retry identity are one serialized decision.
+            # Without BEGIN IMMEDIATE, manage can expose ``:attempt-N`` while the predecessor remains
+            # RESERVED in read_active_reservations/prepare cap sums until the independent entry-loop
+            # reaper happens to run. That stale cap can starve or under-size the retry.
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT o.client_order_id, o.state AS outbox_state,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity,
+                       r.reservation_id,
+                       r.state AS reservation_state,
+                       r.expires_at AS reservation_expires_at
+                FROM effect_outbox o
+                JOIN effect_approvals a ON a.approval_id = o.approval_id
+                JOIN execution_projections p ON p.client_order_id = o.client_order_id
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                WHERE o.action = ?
+                  AND (o.client_order_id = ? OR o.client_order_id GLOB ?)
+                """,
+                (
+                    OrderAction.ADD.value,
+                    logical_client_order_id,
+                    f"{attempt_prefix}[0-9]*",
+                ),
+            ).fetchall()
+            attempts = []
+            for row in rows:
+                client_order_id = row["client_order_id"]
+                if client_order_id == logical_client_order_id:
+                    attempt_number = 0
+                elif client_order_id.startswith(attempt_prefix):
+                    suffix = client_order_id[len(attempt_prefix) :]
+                    if not suffix.isdigit():
+                        continue
+                    attempt_number = int(suffix)
+                    if attempt_number <= 0:
+                        continue
+                else:
+                    continue
+                attempts.append((attempt_number, row))
+            if not attempts:
+                result = logical_client_order_id
+            else:
+                attempt_number, latest = max(attempts, key=lambda item: item[0])
+                projection_unfilled = (
+                    ExecutionStatus(latest["projection_status"])
+                    is ExecutionStatus.PREPARED
+                    and float(latest["cumulative_filled_quantity"]) == 0.0
+                )
+                outbox_state = EffectState(latest["outbox_state"])
+                advance = projection_unfilled and outbox_state is EffectState.DENIED
+                if projection_unfilled and outbox_state is EffectState.READY:
+                    reservation_state = latest["reservation_state"]
+                    reservation_expires_at = (
+                        None
+                        if latest["reservation_expires_at"] is None
+                        else datetime.fromisoformat(latest["reservation_expires_at"])
+                    )
+                    advance = reservation_state != ReservationState.RESERVED.value
+                    if (
+                        reservation_state == ReservationState.RESERVED.value
+                        and reservation_expires_at is not None
+                        and reservation_expires_at < now
+                    ):
+                        released = connection.execute(
+                            "UPDATE risk_reservations SET state = ? "
+                            "WHERE reservation_id = ? AND state = ?",
+                            (
+                                ReservationState.RELEASED.value,
+                                latest["reservation_id"],
+                                ReservationState.RESERVED.value,
+                            ),
+                        ).rowcount
+                        if released != 1:
+                            raise RuntimeError(
+                                "expired READY ADD reservation release lost serialization"
+                            )
+                        advance = True
+                    # Missing durable expiry is corrupt legacy evidence. Keep the same fail-closed
+                    # attempt; never mint a retry while an unbounded RESERVED row still consumes cap.
+                result = (
+                    f"{attempt_prefix}{attempt_number + 1}"
+                    if advance
+                    else latest["client_order_id"]
+                )
+            connection.execute("COMMIT")
+            return result
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     @property
     def shadow_fee_rate(self) -> float:

@@ -226,6 +226,12 @@ class ManageIntent:
     add_band: Tuple[float, float]
     created_at: datetime
     expires_at: datetime
+    # Fixed reward coordinate for THIS add, measured at the target band edge nearest entry.
+    # ``None`` is legal for a genuinely signal-driven/open-runway add with no fixed objective.
+    target_near_edge: Optional[float] = None
+    # Birth-plan LEG1 edge used to reprice a LADDER rung under the CURRENT runtime fee policy.
+    # None distinguishes a dynamic PYRAMID add from a persisted pullback ladder.
+    ladder_entry_near_edge: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -249,6 +255,38 @@ class ManageIntent:
         if self.position_version < 0:
             raise ValueError("position_version must be non-negative")
         object.__setattr__(self, "add_band", _validate_band(self.add_band))
+        if self.target_near_edge is not None:
+            target = self.target_near_edge
+            if (
+                isinstance(target, bool)
+                or not isinstance(target, (int, float))
+                or not math.isfinite(target)
+                or target <= 0
+            ):
+                raise ValueError("target_near_edge must be finite and positive")
+            low, high = self.add_band
+            long_bad = self.side is Side.LONG and target <= high
+            short_bad = self.side is Side.SHORT and target >= low
+            if long_bad or short_bad:
+                raise ValueError("target_near_edge must be beyond the add band in the gain direction")
+            object.__setattr__(self, "target_near_edge", float(target))
+        ladder_entry = self.ladder_entry_near_edge
+        if ladder_entry is not None:
+            if (
+                isinstance(ladder_entry, bool)
+                or not isinstance(ladder_entry, (int, float))
+                or not math.isfinite(ladder_entry)
+                or ladder_entry <= 0
+            ):
+                raise ValueError("ladder_entry_near_edge must be finite and positive")
+            low, high = self.add_band
+            long_bad = self.side is Side.LONG and ladder_entry <= high
+            short_bad = self.side is Side.SHORT and ladder_entry >= low
+            if long_bad or short_bad:
+                raise ValueError(
+                    "ladder_entry_near_edge must be beyond the add band toward the original entry"
+                )
+            object.__setattr__(self, "ladder_entry_near_edge", float(ladder_entry))
         _aware(self.created_at, "created_at")
         _aware(self.expires_at, "expires_at")
         if self.expires_at <= self.created_at:
@@ -269,7 +307,8 @@ def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]
 
     RUNG-STABLE digest (grok S1-1): the payload is the intent's ECONOMIC-RUNG identity —
     ``position_id`` / ``position_version`` / ``scenario_id`` / ``leg_id`` (parent) /
-    ``planned_add_leg_id`` (rung) / ``symbol`` / ``side`` / ``cell_key`` / ``add_band``. The per-tick
+    ``planned_add_leg_id`` (rung) / ``symbol`` / ``side`` / ``cell_key`` / ``add_band`` /
+    ``target_near_edge`` / ``ladder_entry_near_edge``. The per-tick
     provenance (``decision_id`` / ``idempotency_key`` — both fold the per-tick ``frame_id``) and the
     per-tick freshness (``created_at`` / ``expires_at``) are DELIBERATELY EXCLUDED so the SAME rung
     re-assembled on a later tick yields the SAME digest (and the SAME rung-stable
@@ -277,7 +316,7 @@ def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]
     excluded fields remain on the intent: 06 validates freshness against the actual
     ``created_at`` / ``expires_at`` values directly (not via the digest), and ``decision_id`` stays
     for attribution. A change that IS economically real (a moved band, an advanced position_version,
-    a different rung) still changes the digest.
+    a different rung or fixed reward coordinate) still changes the digest.
     """
     return {
         "position_id": intent.position_id,
@@ -294,6 +333,8 @@ def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]
             "style": intent.cell_key.style,
         },
         "add_band": [intent.add_band[0], intent.add_band[1]],
+        "target_near_edge": intent.target_near_edge,
+        "ladder_entry_near_edge": intent.ladder_entry_near_edge,
     }
 
 
@@ -310,6 +351,7 @@ def build_add_intent(
     planned_add_leg_id: str,
     created_at: datetime,
     ttl_sec: float,
+    ladder_entry_near_edge: Optional[float] = None,
 ) -> ManageIntent:
     """Assemble the risk-increasing ManageIntent for an ADD_PARTIAL decision.
 
@@ -329,9 +371,9 @@ def build_add_intent(
     ``position.consumed_leg_ids`` for ``leg_already_consumed``, so re-firing the same rung is blocked
     while the parent leg (shared by every add) is never falsely reported consumed. The manage-intent
     id AND the payload digest are RUNG-STABLE (grok S1-1) — keyed on position + rung id + position
-    version + add band, with no per-tick frame/decision/freshness — so the SAME rung re-assembled on a
+    version + add band + fixed reward coordinate, with no per-tick frame/decision/freshness — so the SAME rung re-assembled on a
     later tick dedups at 07's exactly-once ledger; two distinct rungs (or a moved band / advanced
-    version) stay distinct.
+    version, fixed target, or ladder economics reference) stay distinct.
     """
     _require_route(decision, DownstreamRoute.RISK_INCREASE)
     if decision.action is not ManageAction.ADD_PARTIAL:
@@ -362,6 +404,8 @@ def build_add_intent(
                     str(position.position_version),
                     repr(low),
                     repr(high),
+                    repr(geometry.take_profit_price),
+                    repr(ladder_entry_near_edge),
                 )
             )
         )
@@ -382,6 +426,8 @@ def build_add_intent(
         add_band=(low, high),
         created_at=created_at,
         expires_at=expires_at,
+        target_near_edge=geometry.take_profit_price,
+        ladder_entry_near_edge=ladder_entry_near_edge,
     )
     return replace(intent, payload_digest=manage_intent_payload_digest(intent))
 

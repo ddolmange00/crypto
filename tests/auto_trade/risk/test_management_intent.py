@@ -241,6 +241,168 @@ def test_add_produces_blended_approval_and_reservation():
     assert reservation.allocation_frac == pytest.approx(1.0)
 
 
+def test_add_target_fee_floor_uses_the_current_execution_tail():
+    intent = _intent(
+        add_band=(90.0, 91.0),
+        target_near_edge=91.30,
+    )
+    position = _position(current_stop=80.0)
+    allowed = _evaluate(
+        intent=intent,
+        position=position,
+        feasibility=_feasibility(
+            spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
+        ),
+    )
+    denied = _evaluate(
+        intent=intent,
+        position=position,
+        feasibility=_feasibility(
+            spread_r=0.0,
+            impact_tail_r=0.0,
+            adverse_selection_r=0.0,
+            gap_through_r=0.01,
+        ),
+    )
+
+    assert allowed.allowed
+    assert not denied.allowed
+    assert "target_reward_under_fee_floor" in denied.reasons
+
+
+def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetrically():
+    intent = _intent(
+        side=Side.SHORT,
+        cell_key=_cell_key(side=Side.SHORT),
+        add_band=(109.0, 110.0),
+        target_near_edge=108.70,
+    )
+    position = _position(side=Side.SHORT, entry_price=100.0, current_stop=120.0)
+    position_risk = _position_risk(
+        side=Side.SHORT,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=120.0,
+    )
+    edge = _edge(side=Side.SHORT)
+    zero_tail = _feasibility(
+        spread_r=0.0,
+        impact_tail_r=0.0,
+        adverse_selection_r=0.0,
+        gap_through_r=0.0,
+    )
+
+    allowed = _evaluate(
+        intent=intent,
+        position=position,
+        edge=edge,
+        feasibility=zero_tail,
+        portfolio=_portfolio(positions=(position_risk,)),
+    )
+    denied = _evaluate(
+        intent=intent,
+        position=position,
+        edge=edge,
+        feasibility=replace(zero_tail, gap_through_r=0.01),
+        portfolio=_portfolio(positions=(position_risk,)),
+    )
+
+    assert allowed.allowed
+    assert not denied.allowed
+    assert "target_reward_under_fee_floor" in denied.reasons
+
+
+def test_ladder_rung_is_repriced_against_the_current_runtime_fee_policy():
+    """An old active scenario cannot submit a rung that the current fee policy would omit."""
+    intent = _intent(
+        add_band=(97.0, 98.0),
+        ladder_entry_near_edge=100.0,
+    )
+    zero_tail = _feasibility(
+        spread_r=0.0,
+        expected_impact_r=0.0,
+        impact_tail_r=0.0,
+        adverse_selection_r=0.0,
+        gap_through_r=0.0,
+        cancel_risk=0.0,
+    )
+
+    allowed = _evaluate(intent=intent, feasibility=zero_tail)
+    denied = _evaluate(
+        intent=intent,
+        feasibility=zero_tail,
+        limits=RiskLimits(
+            round_trip_fee_fraction=0.008,
+            max_entry_cost_r=0.33,
+        ),
+    )
+
+    assert allowed.allowed
+    assert not denied.allowed
+    assert "add_rung_reward_under_fee_floor" in denied.reasons
+
+    # Birth geometry alone is not enough: after a better actual LEG1 fill, a straddling rung can
+    # worsen the current average even while it remains below the birth-plan edge.
+    worsens_actual_average = _evaluate(
+        intent=intent,
+        position=_position(entry_price=97.5, current_stop=90.0),
+        portfolio=_portfolio(
+            positions=(_position_risk(entry_price=97.5, stop_price=90.0),)
+        ),
+        feasibility=zero_tail,
+    )
+    assert not worsens_actual_average.allowed
+    assert "add_rung_reward_under_fee_floor" in worsens_actual_average.reasons
+
+
+def test_short_ladder_rung_is_repriced_against_current_fee_policy_symmetrically():
+    intent = _intent(
+        side=Side.SHORT,
+        cell_key=_cell_key(side=Side.SHORT),
+        add_band=(102.0, 103.0),
+        ladder_entry_near_edge=100.0,
+    )
+    position = _position(side=Side.SHORT, entry_price=100.0, current_stop=120.0)
+    position_risk = _position_risk(
+        side=Side.SHORT,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=120.0,
+    )
+    edge = _edge(side=Side.SHORT)
+    zero_tail = _feasibility(
+        spread_r=0.0,
+        expected_impact_r=0.0,
+        impact_tail_r=0.0,
+        adverse_selection_r=0.0,
+        gap_through_r=0.0,
+        cancel_risk=0.0,
+    )
+
+    allowed = _evaluate(
+        intent=intent,
+        position=position,
+        edge=edge,
+        feasibility=zero_tail,
+        portfolio=_portfolio(positions=(position_risk,)),
+    )
+    denied = _evaluate(
+        intent=intent,
+        position=position,
+        edge=edge,
+        feasibility=zero_tail,
+        portfolio=_portfolio(positions=(position_risk,)),
+        limits=RiskLimits(
+            round_trip_fee_fraction=0.008,
+            max_entry_cost_r=0.33,
+        ),
+    )
+
+    assert allowed.allowed
+    assert not denied.allowed
+    assert "add_rung_reward_under_fee_floor" in denied.reasons
+
+
 def test_allow_is_deterministic():
     first = _evaluate()
     second = _evaluate()

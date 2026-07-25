@@ -101,6 +101,8 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     # B4 macro-favorable hold (대표님 2026-07-20): a soft P4 observability HOLD for a macro-aligned
     # winner; its real "hold longer" effect is the service ManageHoldContext seam, not this action.
     Situation.MACRO_FAVORABLE_HOLD: (P4, ManageAction.HOLD),
+    Situation.TARGET_ZONE_REACHED: (P4, ManageAction.HOLD),
+    Situation.INVALIDATION_ZONE_APPROACHED: (P4, ManageAction.HOLD),
     Situation.NO_MATERIAL_CHANGE: (P4, ManageAction.HOLD),
     Situation.PLANNED_LADDER_READY: (P5, ManageAction.ADD_PARTIAL),
     Situation.PYRAMID_PROOF_READY: (P5, ManageAction.ADD_PARTIAL),

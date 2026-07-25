@@ -16,6 +16,11 @@ from auto_trade.scenario.geometry_primitives.ladder import (
     ladder_legs_and_allocation,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
+    StructuralTargetPolicy,
+    target_clears_cost,
+)
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -96,11 +101,27 @@ def _breakdown_bar(snapshot, geometry: PatternGeometry):
     return matched[0]
 
 
-def _nearest_structural_target(level_book, entry: PriceBand, measured):
+def _nearest_structural_target(
+    level_book,
+    entry: PriceBand,
+    measured,
+    *,
+    target_policy: StructuralTargetPolicy,
+):
     candidates = tuple(level_book.supports) + tuple(
         level for level in level_book.nodes if level.kind in _NODE_TARGET_KINDS
     )
     candidates = tuple(level for level in candidates if level.hi < entry.low)
+    candidates = tuple(
+        level
+        for level in candidates
+        if target_clears_cost(
+            level,
+            reference=entry.low,
+            side=Side.SHORT,
+            policy=target_policy,
+        )
+    )
     if measured is not None:
         cap = measured.band.mid
         if cap >= entry.low:
@@ -128,6 +149,7 @@ def build_short_pattern_retest_candidate(
     expected_path: str,
     enable_ladder: bool = False,
     ladder_config: Optional[LadderConfig] = None,
+    target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
 ) -> ScenarioCandidate:
     if opinion.side is not Side.SHORT:
         raise BlueprintCannotMaterialize("pattern_side_unsupported")
@@ -177,7 +199,12 @@ def build_short_pattern_retest_candidate(
     if break_bar.close >= entry.low:
         raise BlueprintCannotMaterialize("pattern_breakdown_not_confirmed")
 
-    target = _nearest_structural_target(level_book, entry, measured)
+    target = _nearest_structural_target(
+        level_book,
+        entry,
+        measured,
+        target_policy=target_policy,
+    )
     target_band = PriceBand(target.lo, target.hi, target.mid)
     buffer = geometry.atr_at_confirmation * invalidation_buffer_atr
     boundary = invalidation.band.mid + buffer
@@ -229,7 +256,8 @@ def build_short_pattern_retest_candidate(
         # Opt-in grade-differentiated conditional 2nd-entry rung = a SHORT rally-retest between the
         # broken-support entry and the pattern invalidation boundary (fires only under the 08 dynamic
         # composite). A degenerate gap falls back to the single leg (byte-identical). Callers that do
-        # NOT opt in (e.g. C1 topping reversal) keep the exact single-leg candidate below.
+        # NOT opt in keep the exact single-leg candidate below. Current production callers opt in;
+        # the branch remains the primitive's explicit compatibility contract for direct callers.
         legs, allocation = ladder_legs_and_allocation(
             leg1=leg1,
             side=opinion.side,

@@ -47,7 +47,7 @@ class MomentumBurstScalpBlueprint(ScenarioBlueprint):
             ),
         )
 
-    def materialize(self, opinion, level_book, snapshot):
+    def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         del level_book
         if snapshot.market_conditions.primary_regime is not MarketRegime.TREND:
             raise BlueprintCannotMaterialize("bm1_regime_unsupported", defer=True)

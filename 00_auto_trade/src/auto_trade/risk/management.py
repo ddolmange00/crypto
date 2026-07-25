@@ -66,6 +66,11 @@ from auto_trade.risk.sizing import resolve_leg_sizing
 from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    StructuralTargetPolicy,
+    add_rung_reward_fraction,
+    target_reward_fraction,
+)
 from auto_trade.strategy.models import Side
 
 # 06's integrity self-check delegates to the manage-side canonical SSOT (F6) so the producer
@@ -94,6 +99,8 @@ def evaluate_management_intent(
     bracket: VenueBracket,
     limits: RiskLimits,
     now: datetime,
+    *,
+    attempt_identity: Optional[str] = None,
 ) -> RiskDecision:
     """Approve or deny an 08 risk-increasing ADD against blended portfolio state.
 
@@ -103,6 +110,10 @@ def evaluate_management_intent(
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
+    if attempt_identity is not None:
+        if not isinstance(attempt_identity, str) or not attempt_identity.strip():
+            raise ValueError("attempt_identity must be a non-empty string when provided")
+        attempt_identity = attempt_identity.strip()
     reasons = []
 
     # ---- identity / integrity ------------------------------------------------
@@ -203,6 +214,58 @@ def evaluate_management_intent(
         if long_bad or short_bad:
             reasons.append("add_band_crosses_stop")
 
+    # Fixed-target economics for this ADD. The intent carries the objective selected for the rung
+    # (initial structural target for a ladder, next forward barrier for a pyramid). A genuinely
+    # signal-driven/open-runway add leaves it None. When present, price it from the worse of the
+    # declared band extreme and the current execution tail, mirroring the entry gate.
+    if intent.target_near_edge is not None and position.current_stop is not None:
+        worst_fill = _worst_fill_price(intent)
+        risk_per_unit = abs(worst_fill - position.current_stop)
+        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
+        adverse_entry = (
+            worst_fill + execution_tail_price
+            if intent.side is Side.LONG
+            else worst_fill - execution_tail_price
+        )
+        target_policy = StructuralTargetPolicy(
+            round_trip_fee_fraction=limits.round_trip_fee_fraction,
+            max_cost_to_reward=limits.max_entry_cost_r,
+        )
+        if target_reward_fraction(
+            entry_price=adverse_entry,
+            target_near_edge=intent.target_near_edge,
+            side=intent.side,
+        ) < target_policy.min_target_reward_fraction:
+            reasons.append("target_reward_under_fee_floor")
+
+    # A persisted LADDER rung is re-priced against the CURRENT runtime policy, not trusted merely
+    # because its birth policy once admitted it. This prevents old active scenario rows from
+    # surviving a fee increase with a now-sub-economic add. PYRAMID intents carry no ladder edge.
+    if intent.ladder_entry_near_edge is not None and position.current_stop is not None:
+        worst_fill = _worst_fill_price(intent)
+        risk_per_unit = abs(worst_fill - position.current_stop)
+        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
+        adverse_entry = (
+            worst_fill + execution_tail_price
+            if intent.side is Side.LONG
+            else worst_fill - execution_tail_price
+        )
+        target_policy = StructuralTargetPolicy(
+            round_trip_fee_fraction=limits.round_trip_fee_fraction,
+            max_cost_to_reward=limits.max_entry_cost_r,
+        )
+        economic_reference = (
+            min(intent.ladder_entry_near_edge, position.entry_price)
+            if intent.side is Side.LONG
+            else max(intent.ladder_entry_near_edge, position.entry_price)
+        )
+        if add_rung_reward_fraction(
+            entry_near_edge=economic_reference,
+            add_price=adverse_entry,
+            side=intent.side,
+        ) < target_policy.min_target_reward_fraction:
+            reasons.append("add_rung_reward_under_fee_floor")
+
     heat = project_heat(portfolio, limits)
     if heat.unknown_reason:
         reasons.append(heat.unknown_reason.split(":", 1)[0])
@@ -281,7 +344,10 @@ def evaluate_management_intent(
 
     # ---- position-bound approval + scenario-group reservation ----------------
     reservation_id = _identity(
-        "reservation", intent.manage_intent_id, intent.payload_digest, portfolio.version
+        "reservation",
+        attempt_identity or intent.manage_intent_id,
+        intent.payload_digest,
+        portfolio.version,
     )
     expiry = min(
         intent.expires_at,
@@ -338,7 +404,7 @@ def evaluate_management_intent(
         constraint_bindings=resolved.bindings,
         issued_at=now,
         expires_at=expiry,
-        policy_version="management-add-blended-buffer-v2",
+        policy_version="management-add-blended-buffer-v3",
     )
     return RiskDecision(True, (), approval, reservation)
 
