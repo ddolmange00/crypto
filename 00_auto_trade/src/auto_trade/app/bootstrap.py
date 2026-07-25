@@ -415,6 +415,16 @@ def build_runtime(
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+        # 위험 국면 사이징 축소 3축 배선 (2026-07-26 — 배선 갭 봉합). ``_event_scaled_limits`` 가
+        # 예정 이벤트(FOMC/CPI/NFP RELEASE 창 ×0.5)·뉴스 hazard(CRITICAL ×0.5 / ELEVATED ×0.75)·
+        # 변동성 레짐(VIX 자기이력 분위수 ×1.0→0.5)을 곱해 ``target_notional_fraction`` 을 줄인다.
+        # 로직·단위테스트는 완성돼 있었으나 이 인자가 빠져 holder=None → 라이브에서 **한 번도 발동한
+        # 적이 없었다**(대표님 실패 시나리오 "지표 발표 전 진입했다가 사이즈 축소를 못해 털림"에
+        # 정확히 대응하는 방어가 죽어 있던 것). 관리 레인(아래 ManageExecutionPipeline)은 같은
+        # holder 를 이미 받고 있었다 — 생산자·소비자 한쪽만 배선된 전형(§3-N).
+        # 축소 전용(곱이 1.0 이상이면 원본 반환)이라 위험을 늘리는 방향으로는 작동할 수 없다.
+        # 재발 방지 = tests/auto_trade/app/test_hazard_sizing_wiring.py (composition 계약).
+        market_context_holder=macro_context_holder,
     )
 
     # The exit lane shares the entry lane's effect-outbox owner (they are reducer-serialized,
