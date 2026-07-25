@@ -537,6 +537,12 @@ class SqliteScenarioStore:
                     state TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                -- Reap-path index: ``reap_expired`` filters ``WHERE expires_at <= now`` every
+                -- watch tick. Without this, that filter is a full table scan; with the unbounded
+                -- accumulation of no-clock-expiry (sentinel) scenarios the scan grew large enough
+                -- to hold the write lock past ``timeout`` and starve concurrent ``write_candidate``.
+                CREATE INDEX IF NOT EXISTS idx_scenarios_expires_at
+                    ON scenarios(expires_at);
                 """
             )
 
@@ -568,9 +574,16 @@ class SqliteScenarioStore:
                     serialize_candidate(candidate),
                     candidate.created_at.isoformat(),
                     (
-                        _NO_CLOCK_EXPIRY_SENTINEL.isoformat()
+                        _NO_CLOCK_EXPIRY_SENTINEL.isoformat()  # already UTC
                         if candidate.expires_at is None
-                        else candidate.expires_at.isoformat()
+                        # Normalize to UTC so the ``expires_at`` COLUMN is always a ``+00:00``
+                        # isoformat. The reap-path lexical ``WHERE expires_at <= now`` filter is
+                        # correct only within one offset (ISO-8601 lexical order == chronological
+                        # order iff the offset is uniform). ``ScenarioCandidate`` enforces tz-aware
+                        # but NOT UTC, so enforcing it HERE at the write boundary locks the invariant
+                        # rather than merely assuming every producer emits UTC. ``candidate_json``
+                        # keeps the original (it is the SSOT); the column is a reap index only.
+                        else candidate.expires_at.astimezone(timezone.utc).isoformat()
                     ),
                     status,
                 ),
@@ -601,7 +614,12 @@ class SqliteScenarioStore:
             connection.execute("COMMIT")
             return inserted == 1
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
+            # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
+            # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -770,7 +788,12 @@ class SqliteScenarioStore:
             connection.execute("COMMIT")
             return updated == 1
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
+            # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
+            # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -813,7 +836,12 @@ class SqliteScenarioStore:
             connection.execute("COMMIT")
             return updated == 1
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
+            # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
+            # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -878,7 +906,12 @@ class SqliteScenarioStore:
             connection.execute("COMMIT")
             return len(doomed)
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
+            # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
+            # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -899,11 +932,29 @@ class SqliteScenarioStore:
         """
         _require_aware(now, "now")
         protected = protected_scenario_ids or frozenset()
+        # Normalize to UTC so both sides of the lexical filter share the ``+00:00`` offset that
+        # ``write_candidate`` stores (see the invariant locked there).
+        now_iso = now.astimezone(timezone.utc).isoformat()
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            # Only rows already past their stored expiry are reap candidates. Filtering in SQL
+            # (index-backed via ``idx_scenarios_expires_at``) — instead of fetching EVERY row
+            # and parsing its timestamp in Python — keeps the BEGIN IMMEDIATE write-lock hold
+            # proportional to what is actually deleted, not to the whole (unbounded) table. This
+            # is the fix for the live starvation: a no-clock-expiry setup stores
+            # ``_NO_CLOCK_EXPIRY_SENTINEL`` (year 9999), and those accumulate without bound
+            # (nothing reaps them), so the pre-filter's old full scan grew to tens of thousands
+            # of rows and held the lock ~1s uncontended (far longer under scan-thread GIL load),
+            # timing out every concurrent ``write_candidate``. Both sides are UTC ``+00:00``
+            # isoformat (enforced at the write boundary), so ISO-8601 lexical order == chronological
+            # order and the SQL ``<=`` set EQUALS the true expired set (the sentinel's 9999 is never
+            # ``<= now`` → correctly excluded); the Python re-check below stays the AUTHORITY on the
+            # exact per-row decision, so a microsecond-boundary row merely reaps one tick later —
+            # reaping is cleanup, never time-critical, and never reaps early.
             rows = connection.execute(
-                "SELECT scenario_id, expires_at FROM scenarios"
+                "SELECT scenario_id, expires_at FROM scenarios WHERE expires_at <= ?",
+                (now_iso,),
             ).fetchall()
             expired = []
             for row in rows:
@@ -923,7 +974,12 @@ class SqliteScenarioStore:
             connection.execute("COMMIT")
             return len(expired)
         except Exception:
-            connection.execute("ROLLBACK")
+            # Guard the ROLLBACK: when ``BEGIN IMMEDIATE`` itself failed (SQLITE_BUSY — the write
+            # lock was held past ``timeout`` by another writer), NO transaction is active, and an
+            # unconditional ROLLBACK raises "cannot rollback - no transaction is active", MASKING
+            # the real "database is locked" cause. Only roll back a transaction that actually began.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()

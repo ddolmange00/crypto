@@ -730,3 +730,98 @@ def test_conflicting_payload_for_same_intent_id_raises_and_rolls_back_cas(tmp_pa
     ready = store.read_ready_intents()
     assert len(ready) == 1
     assert ready[0] == intent
+
+
+# ── reap efficiency / lock-error surfacing (chronic 'database is locked' regression) ──
+
+
+def test_reap_never_deletes_no_clock_expiry_scenario(tmp_path) -> None:
+    # A no-clock-expiry setup (candidate.expires_at is None) stores the _NO_CLOCK_EXPIRY_SENTINEL
+    # (year 9999) and must NEVER be reaped by the clock — only invalidation kills it. The fast-reap
+    # SQL pre-filter (``WHERE expires_at <= now``) must exclude that sentinel even far in the future
+    # while a real-expiry sibling at the same instant IS reaped. This is the row class that
+    # accumulated to ~25k rows in production (nothing reaps it), whose full-table Python scan inside
+    # BEGIN IMMEDIATE held the write lock long enough to starve every concurrent write_candidate.
+    store = _store(tmp_path)
+    immortal = replace(
+        _candidate(scenario_id="scn-immortal", created_at=NOW), expires_at=None
+    )
+    mortal = _candidate(
+        scenario_id="scn-mortal", symbol="ETHUSDT", created_at=NOW, ttl_hours=1.0
+    )
+    store.write_candidate(immortal)
+    store.write_candidate(mortal)
+
+    far_future = NOW + timedelta(days=3650)  # decade later, still far below the 9999 sentinel
+    reaped = store.reap_expired(far_future)
+    assert reaped == 1  # the mortal one only
+
+    remaining = {s.candidate.scenario_id for s in store.active_scenarios(far_future)}
+    assert remaining == {"scn-immortal"}
+    assert store.read_leg("scn-immortal", "leg-1") is not None
+    assert store.read_leg("scn-mortal", "leg-1") is None
+    # The surviving row round-trips as a genuine no-expiry candidate (the 9999 column is storage
+    # plumbing; candidate_json stays the source of truth and keeps expires_at None).
+    assert store.active_scenarios(far_future)[0].candidate.expires_at is None
+
+
+def test_write_candidate_surfaces_real_lock_error_not_rollback_mask(tmp_path) -> None:
+    # When BEGIN IMMEDIATE fails because another writer holds the lock past the busy timeout, the
+    # except handler must re-raise the REAL "database is locked" — not mask it behind an
+    # unconditional ROLLBACK's "cannot rollback - no transaction is active". Regression for the live
+    # chronic failure whose surfaced exception hid the true cause on every starved candidate write.
+    db = tmp_path / "scenarios.db"
+    store = SqliteScenarioStore(db)
+
+    # Force the store's own connections to give up fast (instead of the 10s production timeout).
+    def _fast_connect() -> sqlite3.Connection:
+        conn = sqlite3.connect(str(db), timeout=0.2, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    store._connect = _fast_connect  # type: ignore[method-assign]
+
+    # A separate connection holds the write lock so the store's BEGIN IMMEDIATE times out.
+    holder = sqlite3.connect(str(db), timeout=5, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    holder.execute(
+        "INSERT INTO scenarios (scenario_id, candidate_json, created_at, expires_at, status) "
+        "VALUES ('lock-holder', '{}', 't', 't', 'active')"
+    )
+    try:
+        with pytest.raises(sqlite3.OperationalError) as excinfo:
+            store.write_candidate(_candidate())
+        message = str(excinfo.value)
+        assert "locked" in message, message
+        assert "cannot rollback" not in message, message  # the masking bug is fixed
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_write_candidate_normalizes_non_utc_expiry_to_utc_column(tmp_path) -> None:
+    # The reap-path lexical ``WHERE expires_at <= now`` filter is correct only when every stored
+    # expires_at shares the UTC ``+00:00`` offset (ISO-8601 lexical order == chronological order
+    # within one offset). ScenarioCandidate enforces tz-aware but NOT UTC, so write_candidate
+    # normalizes the column to UTC at the write boundary. A candidate whose expires_at is a +09:00
+    # instant must (a) land in the column as a ``+00:00`` string and (b) reap at the true
+    # chronological instant — never late, never early — regardless of the source offset.
+    store = _store(tmp_path)
+    kst = timezone(timedelta(hours=9))
+    expiry_kst = datetime(2026, 7, 18, 22, 0, 0, tzinfo=kst)  # == 2026-07-18T13:00:00+00:00 (NOW+1h)
+    cand = replace(_candidate(scenario_id="scn-kst"), expires_at=expiry_kst)
+    store.write_candidate(cand)
+
+    raw = (
+        sqlite3.connect(str(tmp_path / "scenarios.db"))
+        .execute("SELECT expires_at FROM scenarios WHERE scenario_id = 'scn-kst'")
+        .fetchone()[0]
+    )
+    assert raw == expiry_kst.astimezone(timezone.utc).isoformat()  # '...T13:00:00+00:00'
+    assert raw.endswith("+00:00"), raw
+
+    just_before = expiry_kst - timedelta(seconds=1)
+    assert store.reap_expired(just_before) == 0
+    assert {s.candidate.scenario_id for s in store.active_scenarios(just_before)} == {"scn-kst"}
+    just_after = expiry_kst + timedelta(seconds=1)
+    assert store.reap_expired(just_after) == 1

@@ -96,7 +96,11 @@ class SqliteOwnershipStore:
             connection.execute("COMMIT")
             return OwnerLease(key, owner, token, expires_at)
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -137,7 +141,11 @@ class SqliteOwnershipStore:
                 raise OwnershipConflict("stale fencing token")
             connection.execute("COMMIT")
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
