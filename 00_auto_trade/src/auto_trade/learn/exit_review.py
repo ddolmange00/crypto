@@ -120,6 +120,29 @@ def verdict_for(regret_kind: RegretKind) -> str:
     return _VERDICT_BY_REGRET[regret_kind]
 
 
+def capture_ratio(
+    realized_net_r: Optional[float], peak_favorable_r: Optional[float]
+) -> Optional[float]:
+    """실현 ÷ 보유중 최고점 = 벌 수 있었던 것 중 실제로 챙긴 비율. 판정 불가면 ``None``.
+
+    대표님 2026-07-26: "너무 익절을 빨리한다는 뜻 아니야?" — 그 질문을 상시 계기판으로 만든 값이다.
+    1.0 = 꼭지에서 청산 · 0.4 = 60% 반납 · 음수 = 수익권 갔다가 손실로 마감.
+
+    ``None`` 을 돌려주는 경우(0 이나 1 로 위장하지 않는다 — 결측을 값으로 바꾸면 집계 평균이 조용히
+    오염된다):
+      * 실현 R 또는 피크가 결측/비유한 → 분자·분모 자체가 없음
+      * **피크 <= 0** → 한 번도 유리하게 가지 않은 포지션. "얼마를 뱉었나"라는 질문이 성립하지 않고
+        (뱉을 것이 없었다), 0 으로 나누거나 부호가 뒤집힌 비율을 만들어 통계를 망친다.
+    """
+    if realized_net_r is None or peak_favorable_r is None:
+        return None
+    if not math.isfinite(realized_net_r) or not math.isfinite(peak_favorable_r):
+        return None
+    if peak_favorable_r <= 0.0:
+        return None
+    return realized_net_r / peak_favorable_r
+
+
 def marks_to_post_exit_candles(
     marks: Sequence[Tuple[datetime, float]]
 ) -> Tuple[CandleBar, ...]:
@@ -204,6 +227,15 @@ class ExitReviewRecord:
     markout_trough_r: Optional[float] = None
     markout_trough_offset_seconds: Optional[float] = None
     markout_span_seconds: Optional[float] = None
+    # 포획률 계측 (2026-07-26 — 대표님 "너무 익절을 빨리한다"의 상시 계기판).
+    # ``peak_favorable_r`` = 보유 **중** 도달했던 최대 유리 이동(EntryR). markout_* 은 청산 *이후*
+    # 경로라 "먹을 수 있었는데 뱉은 양"을 못 잰다 — 그 분모가 여기 있다.
+    # ``capture_ratio`` = realized_net_r / peak_favorable_r. 1.0=꼭지 청산, 0.4=60% 반납, 음수=수익권
+    # 갔다가 손실 마감. 피크가 0 이하(한 번도 유리하게 안 감)면 비율이 의미 없으므로 ``None``
+    # (0 이나 1 로 위장하면 집계 평균이 오염된다 — 결측은 결측으로).
+    # 실측 기준선(2026-07-26, 99건): 승자 포획률 **중앙값 39%**, 승자 평균 MFE 1.097R → 실현 0.428R.
+    peak_favorable_r: Optional[float] = None
+    capture_ratio: Optional[float] = None
 
 
 class ExitReviewConflict(RuntimeError):
@@ -272,6 +304,8 @@ def _payload_json(record: ExitReviewRecord) -> str:
         "terminal_situation": record.terminal_situation,
         "terminal_action": record.terminal_action,
         "terminal_reason": record.terminal_reason,
+        "peak_favorable_r": record.peak_favorable_r,
+        "capture_ratio": record.capture_ratio,
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
@@ -547,6 +581,10 @@ class SqliteExitReviewStore:
             terminal_situation=attribution.terminal_situation,
             terminal_action=attribution.terminal_action,
             terminal_reason=attribution.terminal_reason,
+            peak_favorable_r=attribution.peak_favorable_r,
+            capture_ratio=capture_ratio(
+                attribution.economics.realized_net_r, attribution.peak_favorable_r
+            ),
         )
         return self.record(review)
 
@@ -576,6 +614,8 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         cost_r=payload["cost_r"],
         markout_evaluable=bool(payload["markout_evaluable"]),
         markout_final_r=payload["markout_final_r"],
+        peak_favorable_r=payload.get("peak_favorable_r"),
+        capture_ratio=payload.get("capture_ratio"),
         markout_peak_r=payload.get("markout_peak_r"),
         markout_peak_offset_seconds=payload.get("markout_peak_offset_seconds"),
         markout_trough_r=payload.get("markout_trough_r"),

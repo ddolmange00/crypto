@@ -468,6 +468,12 @@ class PositionAttribution:
     terminal_reason: Optional[str]
     markout: Markout
     regret: ExitRegret
+    # IN-TRADE 최대 유리 이동 (2026-07-26 포획률 계측). ``markout``은 청산 *이후* 경로이고, 이것은
+    # 보유 *중* 도달했던 최고점이다 — "벌 수 있었던 것"의 분모. 결정 저널의 ``max_favorable_r``
+    # (EntryR 단위, ADD 이후에도 최초 진입 리스크에 고정)의 최댓값으로, 새로 계산하지 않고 봇이
+    # 그 순간 실제로 본 값을 그대로 집계한다(재계산은 lookahead·단위 드리프트를 부른다).
+    # ``None`` = R 분모 미가용(기록 전무) → 포획률 계산 자체를 건너뛴다(0으로 위장 금지).
+    peak_favorable_r: Optional[float] = None
 
 
 def _exit_vwap(exits: Sequence[ShadowFillRecord]) -> Optional[float]:
@@ -582,7 +588,22 @@ def attribute_position(
         terminal_reason=terminal.reason if terminal else None,
         markout=markout,
         regret=regret,
+        peak_favorable_r=_peak_favorable_r(ordered_records),
     )
+
+
+def _peak_favorable_r(records: Sequence[ManageDecisionRecord]) -> Optional[float]:
+    """보유 중 도달했던 최대 유리 이동(EntryR). 기록이 없거나 전부 결측이면 ``None``.
+
+    각 결정 레코드의 ``max_favorable_r``은 그 시점까지의 running peak 이므로 최댓값이 곧 포지션
+    전체의 MFE 다. 유한값만 취해 NaN/inf 가 분모로 새는 것을 막는다.
+    """
+    values = [
+        float(r.max_favorable_r)
+        for r in records
+        if r.max_favorable_r is not None and math.isfinite(float(r.max_favorable_r))
+    ]
+    return max(values) if values else None
 
 
 # --------------------------------------------------------------------------- deterministic replay
