@@ -118,5 +118,5 @@ assembly **18 total / 18 active**, active blueprint target-policy 누락 0. 신�
   로컬 코드와 공식 경계가 최종 권위.
 
 **운영 경계:** 봇 시작·재시작 없음. 운영 DB write 없음. `.env` 변경 없음. mainnet/private endpoint·주문·
-서명 없음. 로컬 코드·테스트 커밋 `44a0c7e5`만 생성했고 문서 커밋과 local main fast-forward는 이 기록
-직후 수행한다. push 없음. 실행된 DB write는 pytest 임시 디렉터리 안의 테스트 DB뿐이다.
+서명 없음. 로컬 코드·테스트 `44a0c7e5`, 문서 SSOT `139ff938`을 생성해 local `main`으로 fast-forward
+통합했다. push 없음. 실행된 DB write는 pytest 임시 디렉터리 안의 테스트 DB뿐이다.

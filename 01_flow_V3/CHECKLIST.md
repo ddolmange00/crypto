@@ -16,8 +16,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
-| 현재 작업 | (07-26) **TP/SL 판단구역 + 구조 목표 비용 하한의 원 69-path 최종 경계감사·문서 SSOT 정리 완료, local main 통합 준비.** expired READY ADD가 stale reservation cap을 남기는 S1을 원자 release→attempt 전진으로 근본 봉합했고, 상위 `PHASE.md` 동기화 1경로를 더해 최종 변경 경계는 70경로다. 코드·테스트는 `44a0c7e5`로 보존했으며 운영 봇·DB·`.env`는 건드리지 않았다. |
-| 최신 완료 증거 | Phase 1 게이트 7/7·슬라이스 42·M9 이후 슬라이스 43 TP/SL 판단구역과 ADD retry 원자성까지 완료(`44a0c7e5`). `tests/auto_trade` **3515 passed**(2026-07-26 fresh full run). |
+| 현재 작업 | (07-26) **TP/SL 판단구역 + 구조 목표 비용 하한의 원 69-path 최종 경계감사·문서 SSOT 정리·local main 통합 완료.** expired READY ADD가 stale reservation cap을 남기는 S1을 원자 release→attempt 전진으로 근본 봉합했고, 상위 `PHASE.md` 동기화 1경로를 더해 최종 변경 경계는 70경로다. 코드·테스트 `44a0c7e5`, 문서 `139ff938`을 `main`에 fast-forward 통합했으며 운영 봇·DB·`.env`는 건드리지 않았다. |
+| 최신 완료 증거 | Phase 1 게이트 7/7·슬라이스 42·M9 이후 슬라이스 43 TP/SL 판단구역과 ADD retry 원자성까지 완료(`44a0c7e5`), 문서 SSOT 동기화 및 local `main` 통합 완료(`139ff938`). `tests/auto_trade` **3515 passed**(2026-07-26 fresh full run). |
 | 아직 완료 아님 | Phase 2 수익 게이트(V3 단독 데이터 누적 대기), purge 후 stale 참조·문서 정리(Phase 5 잔여) |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
