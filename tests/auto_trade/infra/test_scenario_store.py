@@ -825,3 +825,340 @@ def test_write_candidate_normalizes_non_utc_expiry_to_utc_column(tmp_path) -> No
     assert {s.candidate.scenario_id for s in store.active_scenarios(just_before)} == {"scn-kst"}
     just_after = expiry_kst + timedelta(seconds=1)
     assert store.reap_expired(just_after) == 1
+
+
+# ── reap_dead_scenarios (Layer-0 state-based reaper) ─────────────────────────
+#
+# The clock reaper (reap_expired) cannot touch a no-clock-expiry setup (year-9999 sentinel), and a
+# leg that emitted its intent / expired / invalidated freezes non-watchable while its scenarios row
+# stays status='active' forever (26k live-measured, 83% of legs terminal). This reaper is the
+# state-based sweep those rows need. KEEP if ANY of: (A) protected open position, (B) a non-ADD leg
+# is watchable, (C) a READY intent references it, (D) fresh within grace. Reap only when NONE hold.
+
+# _REAP_LATER is > the 30-min freshness grace after NOW, so a dead row created at NOW is reapable.
+_REAP_LATER = NOW + timedelta(days=1)
+
+
+def _reap_candidate(
+    scenario_id: str,
+    *,
+    roles: tuple = (LegRole.LEG1,),
+    created_at: datetime = NOW,
+    no_clock_expiry: bool = True,
+) -> ScenarioCandidate:
+    """A minimal valid candidate with one leg per role. Default = single-leg, no-clock-expiry — the
+    exact shape single_leg.py materializes and the accumulation the reaper must eventually collect."""
+    frac = round(1.0 / len(roles), 6)
+    legs = tuple(
+        LegSpec(
+            leg_id=f"leg-{i}",
+            role=role,
+            anchor_id=f"anchor-{i}",
+            band=PriceBand(low=63000.0, high=64000.0, reference=63500.0),
+            trigger=TriggerSpec(
+                event="reclaim", confirmation="close", max_wait_seconds=900, timeframe="15m"
+            ),
+            allocation_frac=frac,
+            on_fail="cancel_leg",
+        )
+        for i, role in enumerate(roles)
+    )
+    return ScenarioCandidate(
+        scenario_id=scenario_id,
+        input_digest=f"digest-{scenario_id}",
+        strategy_id="A_pullback_swing",
+        blueprint_id="A_PULLBACK_SWING_V1",
+        blueprint_version=1,
+        opinion_id="op-1",
+        frame_id=f"frame-{scenario_id}",
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        style="swing",
+        created_at=created_at,
+        expires_at=None if no_clock_expiry else created_at + timedelta(hours=1),
+        legs=legs,
+        invalidation=InvalidationSpec(
+            anchor_id="anchor-0",
+            boundary=61000.0,
+            observation_rule="closed_bar_beyond_boundary",
+            noise_buffer=10.0,
+        ),
+        payoff=PayoffPlan(
+            targets=(
+                TargetSpec(
+                    target_id="t1",
+                    anchor_id="target-anchor",
+                    band=PriceBand(low=66000.0, high=67000.0, reference=66500.0),
+                    exit_frac=0.6,
+                ),
+            ),
+            runner_policy="trail_structure",
+            max_holding_seconds=7200,
+        ),
+        allocation=AllocationPlan(
+            leg_fractions={role: frac for role in roles},
+            add_reserve_frac=0.0,
+            reason="reap test",
+        ),
+        thesis_plan=ThesisPlan(
+            thesis_id="th-1",
+            claim="c",
+            evidence_refs=("vpvr_poc",),
+            disqualifiers=("regime_flip",),
+            eligibility_conditions=("healthy",),
+            geometry_refs=("anchor-0",),
+            expected_path="reclaim_and_run",
+            invalidation_ref="anchor-0",
+        ),
+    )
+
+
+def _force_leg(
+    store: SqliteScenarioStore,
+    candidate: ScenarioCandidate,
+    leg_id: str,
+    state: LegState,
+    *,
+    occurred_at: datetime = NOW,
+    intent: EntryIntent = None,
+) -> None:
+    """Jump a persisted leg to ``state`` via a single CAS (apply_leg_event enforces the +1 revision
+    and identity, not the legal transition graph — so a test can set any target state directly)."""
+    current = store.read_leg(candidate.scenario_id, leg_id)
+    advanced = LegRuntime(
+        scenario_id=candidate.scenario_id,
+        leg_id=leg_id,
+        state=state,
+        revision=current.revision + 1,
+        last_occurred_at=occurred_at,
+        seen_event_ids=frozenset(),
+    )
+    assert store.apply_leg_event(
+        candidate.scenario_id,
+        leg_id,
+        advanced,
+        expected_revision=current.revision,
+        intent=intent,
+    )
+
+
+def test_reap_removes_intent_emitted_scenario_with_no_open_position(tmp_path) -> None:
+    # The dominant accumulation (67% of live legs): a single-leg setup whose leg emitted its intent
+    # and whose intent has since resolved (no READY intent, no open position). It froze non-watchable
+    # and status='active' forever — this reaper is the ONLY path that removes it.
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-dead")
+    store.write_candidate(cand)
+    _force_leg(store, cand, "leg-0", LegState.INTENT_EMITTED, occurred_at=NOW)
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+    assert store.active_scenarios(_REAP_LATER) == ()
+    # legs deleted too — no orphan leg rows left behind.
+    assert store.read_leg("scn-dead", "leg-0") is None
+
+
+def test_reap_removes_expired_and_invalidated_scenarios(tmp_path) -> None:
+    store = _store(tmp_path)
+    exp = _reap_candidate("scn-exp")
+    store.write_candidate(exp)
+    _force_leg(store, exp, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    inv = _reap_candidate("scn-inv")
+    store.write_candidate(inv)
+    _force_leg(store, inv, "leg-0", LegState.INVALIDATED, occurred_at=NOW)
+    assert store.reap_dead_scenarios(_REAP_LATER) == 2
+    assert store.active_scenarios(_REAP_LATER) == ()
+
+
+def test_reap_keeps_watchable_scenario(tmp_path) -> None:
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-live")
+    store.write_candidate(cand)  # leg seeded WAITING
+    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    for state in (LegState.APPROACHING, LegState.ARMED):
+        _force_leg(store, cand, "leg-0", state, occurred_at=NOW)
+        assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    assert {s.candidate.scenario_id for s in store.active_scenarios(_REAP_LATER)} == {"scn-live"}
+
+
+def test_reap_keeps_intent_emitted_scenario_while_intent_is_ready(tmp_path) -> None:
+    # The order-lane safety edge: an emitted intent still READY in the outbox can FILL and open a
+    # position. The scenario MUST survive until the intent resolves (mark_consumed only lands after
+    # the position row exists — so a READY intent or an open position always covers the scenario).
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-inflight")
+    store.write_candidate(cand)
+    intent = _intent_for(cand, "leg-0")
+    _force_leg(store, cand, "leg-0", LegState.INTENT_EMITTED, occurred_at=NOW, intent=intent)
+    assert store.reap_dead_scenarios(_REAP_LATER) == 0  # READY intent references it → kept
+    # once consumed (order resolved, no position opened), the scenario becomes reapable.
+    assert store.mark_consumed(intent.intent_id) is True
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+
+
+def test_reap_never_deletes_a_protected_open_position_scenario(tmp_path) -> None:
+    # The manage/boot lanes read a live position's scenario for its SL/TP/invalidation; deleting it
+    # strands the position on a mark-only bracket. Protect-set = the same open_position set the clock
+    # reaper uses. Even a fully-terminal, past-grace, no-intent scenario is kept while protected.
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-open")
+    store.write_candidate(cand)
+    _force_leg(store, cand, "leg-0", LegState.INTENT_EMITTED, occurred_at=NOW)
+    protected = frozenset({"scn-open"})
+    assert store.reap_dead_scenarios(_REAP_LATER, protected_scenario_ids=protected) == 0
+    surviving = store.active_scenarios(_REAP_LATER, include_scenario_ids=protected)
+    assert {s.candidate.scenario_id for s in surviving} == {"scn-open"}
+
+
+def test_reap_respects_freshness_grace_then_reaps_after_it(tmp_path) -> None:
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-fresh")
+    store.write_candidate(cand)
+    _force_leg(store, cand, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    # Within the default 1800s grace → kept (a resting-order late-fill could still open its position).
+    assert store.reap_dead_scenarios(NOW + timedelta(seconds=600)) == 0
+    # Past grace → reaped.
+    assert store.reap_dead_scenarios(NOW + timedelta(seconds=1801)) == 1
+
+
+def test_reap_excludes_waiting_add_leg_from_liveness(tmp_path) -> None:
+    # An ADD rung sits WAITING until the manage lane fires it and only matters under an open position.
+    # A WAITING ADD must NOT keep an otherwise-dead scenario alive (else a smaller residual leak).
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-add", roles=(LegRole.LEG1, LegRole.ADD))
+    store.write_candidate(cand)
+    _force_leg(store, cand, "leg-0", LegState.EXPIRED, occurred_at=NOW)  # LEG1 terminal
+    # leg-1 (ADD) stays WAITING, no open position → still reaped.
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+    assert store.active_scenarios(_REAP_LATER) == ()
+
+
+def test_reap_keeps_scenario_while_any_entry_leg_is_watchable(tmp_path) -> None:
+    store = _store(tmp_path)
+    cand = _reap_candidate("scn-leg2", roles=(LegRole.LEG1, LegRole.LEG2))
+    store.write_candidate(cand)
+    _force_leg(store, cand, "leg-0", LegState.EXPIRED, occurred_at=NOW)  # LEG1 terminal
+    # leg-1 (LEG2) still WAITING → watchable → kept.
+    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    _force_leg(store, cand, "leg-1", LegState.INVALIDATED, occurred_at=NOW)  # now both terminal
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+
+
+def test_reap_batches_large_doomed_set(tmp_path) -> None:
+    store = _store(tmp_path)
+    for i in range(7):
+        c = _reap_candidate(f"scn-{i}")
+        store.write_candidate(c)
+        _force_leg(store, c, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    # A small batch_size forces several short transactions; every doomed row is still deleted.
+    assert store.reap_dead_scenarios(_REAP_LATER, batch_size=2) == 7
+    assert store.active_scenarios(_REAP_LATER) == ()
+
+
+def test_reap_returns_zero_when_nothing_is_doomed(tmp_path) -> None:
+    store = _store(tmp_path)
+    store.write_candidate(_reap_candidate("scn-live"))  # WAITING → kept
+    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+
+
+def test_reap_max_delete_caps_per_call_and_drains_over_calls(tmp_path) -> None:
+    # A large backlog must drain over several bounded calls (worst-case lock-contention bound), never
+    # one long burst. The cap deletes at most max_delete per call; repeated calls clear the rest.
+    store = _store(tmp_path)
+    for i in range(5):
+        c = _reap_candidate(f"scn-{i}")
+        store.write_candidate(c)
+        _force_leg(store, c, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    assert store.reap_dead_scenarios(_REAP_LATER, max_delete=2) == 2  # capped
+    assert store.reap_dead_scenarios(_REAP_LATER, max_delete=2) == 2  # capped again
+    assert store.reap_dead_scenarios(_REAP_LATER, max_delete=2) == 1  # remainder
+    assert store.reap_dead_scenarios(_REAP_LATER, max_delete=2) == 0  # drained
+    assert store.active_scenarios(_REAP_LATER) == ()
+
+
+def test_reap_requires_timezone_aware_now(tmp_path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(ValueError):
+        store.reap_dead_scenarios(datetime(2026, 7, 18, 12, 0, 0))  # naive
+
+
+def test_reap_rejects_non_positive_batch_size(tmp_path) -> None:
+    store = _store(tmp_path)
+    for bad in (0, -1):
+        with pytest.raises(ValueError):
+            store.reap_dead_scenarios(_REAP_LATER, batch_size=bad)
+
+
+def test_reap_keeps_a_scenario_whose_row_is_unparseable_and_reaps_the_rest(tmp_path) -> None:
+    # Per-row isolation: a single corrupt candidate_json must NOT abort the pass (which would let the
+    # table silently regrow) NOR cause the corrupt scenario to be reaped (it might still be live).
+    store = _store(tmp_path)
+    good = _reap_candidate("scn-good")
+    store.write_candidate(good)
+    _force_leg(store, good, "leg-0", LegState.EXPIRED, occurred_at=NOW)  # dead → reapable
+    bad = _reap_candidate("scn-bad")
+    store.write_candidate(bad)
+    _force_leg(store, bad, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    # Corrupt the bad scenario's candidate_json out-of-band.
+    raw = sqlite3.connect(str(tmp_path / "scenarios.db"))
+    raw.execute("UPDATE scenarios SET candidate_json = ? WHERE scenario_id = ?", ("{not json", "scn-bad"))
+    raw.commit()
+    raw.close()
+    # The good one is reaped; the unreadable one is KEPT (fail-safe), pass not aborted.
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+    remaining = {r[0] for r in sqlite3.connect(str(tmp_path / "scenarios.db")).execute("SELECT scenario_id FROM scenarios")}
+    assert remaining == {"scn-bad"}
+
+
+def test_reap_keeps_a_scenario_with_a_naive_timestamp_and_does_not_abort(tmp_path) -> None:
+    # A naive-but-parseable timestamp (out-of-band corruption) parses fine but would crash the
+    # `<= fresh_after` compare; it must be caught as unreadable → the scenario is KEPT, pass not
+    # aborted (the good one still reaps).
+    store = _store(tmp_path)
+    good = _reap_candidate("scn-good")
+    store.write_candidate(good)
+    _force_leg(store, good, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    naive = _reap_candidate("scn-naive")
+    store.write_candidate(naive)
+    _force_leg(store, naive, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    raw = sqlite3.connect(str(tmp_path / "scenarios.db"))
+    raw.execute(
+        "UPDATE scenarios SET created_at = ? WHERE scenario_id = ?",
+        ("2026-07-18T12:00:00", "scn-naive"),  # no offset → naive
+    )
+    raw.commit()
+    raw.close()
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1  # scn-good only; no crash
+    remaining = {r[0] for r in sqlite3.connect(str(tmp_path / "scenarios.db")).execute("SELECT scenario_id FROM scenarios")}
+    assert remaining == {"scn-naive"}
+
+
+def test_reap_mixed_population_keeps_live_reaps_dead(tmp_path) -> None:
+    # One pass over a mixed table: live/in-flight/protected survive, resolved-dead are reaped.
+    store = _store(tmp_path)
+    store.write_candidate(_reap_candidate("scn-live"))  # WAITING (B)
+    d1 = _reap_candidate("scn-d1")
+    store.write_candidate(d1)
+    _force_leg(store, d1, "leg-0", LegState.INTENT_EMITTED, occurred_at=NOW)  # resolved, dead
+    d2 = _reap_candidate("scn-d2")
+    store.write_candidate(d2)
+    _force_leg(store, d2, "leg-0", LegState.EXPIRED, occurred_at=NOW)  # dead
+    inflight = _reap_candidate("scn-if")
+    store.write_candidate(inflight)
+    _force_leg(
+        store, inflight, "leg-0", LegState.INTENT_EMITTED,
+        occurred_at=NOW, intent=_intent_for(inflight, "leg-0"),  # READY intent (C)
+    )
+    open_pos = _reap_candidate("scn-open")
+    store.write_candidate(open_pos)
+    _force_leg(store, open_pos, "leg-0", LegState.INTENT_EMITTED, occurred_at=NOW)  # protected (A)
+
+    reaped = store.reap_dead_scenarios(
+        _REAP_LATER, protected_scenario_ids=frozenset({"scn-open"})
+    )
+    assert reaped == 2  # scn-d1, scn-d2
+    survivors = {
+        s.candidate.scenario_id
+        for s in store.active_scenarios(
+            _REAP_LATER, include_scenario_ids=frozenset({"scn-open"})
+        )
+    }
+    assert survivors == {"scn-live", "scn-if", "scn-open"}
