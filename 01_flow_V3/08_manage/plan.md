@@ -153,7 +153,7 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   (flow 이력 대기)라 EXIT_ONLY 라이브 미발화 → 위험 0. REVERSAL 활성 슬라이스에 동반)
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence schema, hard-priority precedence,
   no-retreat/distance/action/fraction clamps 구현; prompt adapter·journal·06 intent routing 잔여)
-- [~] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
+- [x] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
   entry bit-불변 추출, 상세 06_risk/plan §R4''. **42h: 하드 fact 닫힌 루프 배선 완료** —
   `manage/service.py`(순수 one-tick 스파인: closed-bar 검증·double-resolve·ADD typed defer) +
   `app/manage_execution.py`(frame 조립: 06 projected_liquidation_price guard 생산·실잔량 read model) +
@@ -161,9 +161,8 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   2렌즈 S1 4건 봉합: ①closePosition 체결=현재 잔량(keystone — TP1 후 잔량 STOP 체결불가 역전)
   ②reduce-first 재배열(crash-window 무방비 고아 제거 — 중단점별 상태표 무방비 0)
   ③thin-book partial 정직화(old bracket 유지·성공 집계 금지) ④kill_exit typed port 승격.
-  잔여 42i: ADD 실행·soft facts·conviction 생산자·runner TP 재무장·kill_exit 생산자·
-  position_version 소스·repeated-TP1 멱등·X7 잔량 재체결)
-- [~] 42i (a~h 분해 = session_20260719_slice42i_design_pass): **a+b 완료** — R/MFE 원장 keystone:
+  후속 42i a~h도 아래 증거대로 모두 완료.)
+- [x] 42i (a~h 분해 = session_20260719_slice42i_design_pass): **a+b 완료** — R/MFE 원장 keystone:
   shadow_account_positions 3컬럼(position_version 단조·peak_favorable_price·tp1_consumed_at)+ALTER
   마이그레이션·initial_risk_cash/initial_qty/first_fill_at reader join·**favorable_r=가격기반
   R-multiple**((mark−평단)/초기 stop거리 — partial 불변, 수량 오염 제거)·lifecycle 실입력·
@@ -203,10 +202,9 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   **h 후속**: ①flow 이력 생산자 슬라이스(append-only 관측 테이블+rolling z/percentile+min-n —
   ADVERSE/REVERSAL 활성 전제) ②kill_exit 활성=처분표 승인 시 config 한 줄 ③42i-g batch-3
   (grok 델타: REARM loss-side 계약·F6 완전성 재정의 — 진행 중)
-- [ ] M9 attribution/replay (+42e 이관: 능동 조기컷 arming(09 IC)·runner survival/regret 분해)
-  — **Phase 1 크리티컬 패스(게이트 감사 2026-07-20)**: M9-a durable 결정 저널(logger.info→영속,
-  suppressed 포함) → M9-b 09 point-in-time 이벤트 원장 배선(InMemory→durable+bootstrap) →
-  M9-c attribution/replay 코어
+- [x] M9 attribution/replay — M9-a durable 결정 저널(suppressed 포함) → M9-b 09 point-in-time
+  이벤트 원장 durable+bootstrap → M9-c attribution/replay 코어 완결(`87d3df6`, 2026-07-20).
+  능동 조기컷 arming(09 IC)·runner survival/regret의 후속 튜닝은 별도 이월 계약이다.
 - [~] M10 property/stress (42j-a 231쌍 property-lock+대칭이 상당 커버 — 잔여 축: NaN frame
   matrix·concurrent version 갱신·전 pending 상태 restart 전수. M9 뒤 마무리 슬라이스)
 - [ ] legacy migration/delete (Phase 5 cutover 잠금 소관)
@@ -231,7 +229,7 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [ ] S2-3: `ClampedManagementProposal.__post_init__` 신설 — TIGHTEN_STOP+stop_price=None 거부(`llm.py:83-91`·`_fallback:106-118`이 action 무관 None 고정).
 - [ ] **S3-1(payoff 급소)**: LLM escalate(위험↓) 무조건 통과(`llm.py:161-168`) → P4 HOLD runner를 LLM 단일 환각 호출로 FULL_EXIT 가능. → escalation 게이트(evidence 코러보레이션 or 동일 priority 밴드 제한). "winner 크게"에 정면 역행하는 지점.
 - [ ] SSOT 통일: `_ACTION_RISK_ORDER`(priority.py:64-74) ≡ `_RISK_REDUCTION_ORDER`(llm.py:93-103) **byte-동일 중복**(lead 확인) → 단일 모듈.
-- [ ] CANCEL_RESTING orphan: enum·순서표엔 있으나 `_POLICY` 생산 상황 0(lead 확인) → scale-in 무효화 상황 배선.
+- [x] CANCEL_RESTING orphan: `SCALE_IN_INVALIDATED` 생산 → companion intent → planned-rung durable 은퇴를 42j-b에서 배선·회귀 잠금.
 - [ ] Goal §3 "OR" 액션(EXIT_OR_REDUCE 등) 붕괴: enum 신설 아님 — conviction이 degree를 채우는 방식으로 흡수(과설계 회피, lead 채택).
 - [ ] SCENARIO_EXPIRED→무조건 FULL_EXIT(priority.py:32): winner 만료 포지션 통째 컷 → conviction-degree로 EXIT_OR_REDUCE 복원.
 
@@ -246,13 +244,13 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [ ] Runner survival curve + Exit regret decomposition(correct_invalidation|premature_stop|execution_cost|missed_runner) → 09 counterfactual 훅(병렬 실행경로 없이) (→M9 이관, 42e 판정 — 동일 사유).
 
 ### MF4 — 2차진입 조건부 분할 (마틴게일 아님 — feedback 코드화)
-- [ ] `adds.py`: LADDER(계획된 미소비 leg)/PYRAMID(winner proof) 트리거 — **price move 단독 발화 금지**.
-- [ ] **★실행 품질 트리거 (대표님 2026-07-17)**: 불타기/2차 add는 **레벨 터치 즉시 매수 금지** — "오르다가 눌리면 거기서": **눌림-재개(pullback-resume) 확인**(예: add 레벨 도달 후 얕은 눌림 + 재개 종가/구조 hold) 후 발화. 05 trigger evaluator와 동일 계약(터치≠확정, 확인봉 필요). 구체 확인식 = 조사+전략별 설계(Stage 2).
-- [ ] **셋업 재판정 게이트**: add 시점 thesis 생존 재판정(invalidation·disqualifier·debt=0·UNKNOWN=0). 무효→보류(fail-CLOSED, leg1 유지). `initial_r_cash` 분모 고정(attribution 무결).
+- [x] `adds.py`: LADDER(계획된 미소비 leg)/PYRAMID(winner proof) 트리거 구현 — **price move 단독 발화 금지**.
+- [x] **★실행 품질 트리거 (대표님 2026-07-17)**: LADDER dip-hold-resume 확인봉과 PYRAMID proof/continuation-break 확인을 구현·LONG/SHORT 회귀 잠금(터치≠확정).
+- [x] **셋업 재판정 게이트**: add 시점 invalidation·disqualifier·debt·UNKNOWN·position/version·current STOP을 06과 실제 fill 직전에 재검증한다. 무효는 fail-closed, `initial_r_cash` 분모 불변.
 
 ### MF6 — 실행 디테일 상황 매트릭스 (대표님 2026-07-17 "20년차 트레이더" — 예시→클래스 승격)
 > 대표님 예시(①불타기=눌림에서, ②불타기×1차익절 겹침)가 대표하는 클래스 = **"관리 액션이 실전에서 부딪히는 모든 디테일 상황"**. 21상황 lattice는 **하한** — 이 슬라이스가 전수 발굴·확장한다.
-- [ ] **액션×액션 충돌 매트릭스**: 동시/근접 발화하는 액션 쌍의 해소 규칙을 전수 열거·설계. 확정 원칙 = **리스크-감소 우선**(충돌 시 익절/보호가 add보다 먼저) + **충돌 후 재판정**(예: add 레벨이 TP1과 겹침 → TP1 부분익절 먼저 집행 → 남은 포지션 기준으로 add 셋업 재판정 — 같은 가격대에서 사고팔며 수수료만 내는 churn 금지). 최소 열거 대상: add×TP1 겹침 · add 대기 중 SL 타이트닝 발동 · trail×TP2 겹침 · partial-fill 중 invalidation · add 직후 EXHAUSTION_GIVEBACK · resting leg2×시나리오 무효(E4b) · TP1 체결과 동시 재추세(re-entry?) · 이벤트 윈도 진입×보유 add 예약. 각 쌍 = 해소 규칙 + 테스트.
+- [x] **액션×액션 충돌 매트릭스**: 231쌍 전수 property-lock(feasible 169), 리스크-감소 우선·TP1∩BE graft·LADDER 우선·CANCEL_RESTING companion과 충돌 후 재판정을 42j-a~d에서 완결.
 - [ ] **상황 전수 발굴 워크스루**: Stage 2에서 전략(무기)별로 "진입→관리→청산 전 경로"를 시나리오 워크스루 — 각 무기 구현 시 그 전략 특유의 상황(예: breakout 재테스트 실패 후 재돌파, sweep 후 재sweep)을 발굴해 lattice/충돌 매트릭스에 추가. **발굴된 신규 상황 = Situation enum 추가**(21 고정 아님) + Goal/plan/research 갱신.
 - [ ] 매 상황 추가 시: 조사(문헌·실전 트레이더 사례) → 대처 설계 → conviction/payoff와 배선 → 테스트. 구조확정 5 준수(대처=binary 조건 기반, 점수 차단 금지).
 
@@ -288,8 +286,43 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 ### MF5 — 06/07 라우팅 신설 (구조확정 2 착지 — 현재 섬)
 - [x] `ManageDecision` 확장 (42f): required_downstream_route(ACTION_ROUTE 전수표+import fail-fast)·proposed_geometry(typed)·idempotency_key(**geometry digest 편입** — fraction 변경이 같은 approval id로 삼켜지는 07 ledger 결함 봉합)·policy_version·lifecycle before/after.
 - [x] `intent.py` 2레인 조립기 (42f): ADD→수량-free ManageIntent(cell_key 필수, 06 edge 교차검증용)→06(42g) / REDUCE→ManagementApproval 보호레인(X5b/X5c, kill 불차단). **레인 4종**: REARM 전용(same-stop 재배치 진행 — no_improvement 삼킴 봉합, no_stop_source=P0 escalation)·TIGHTEN(CAS 깔때기)·**즉시 flatten**(execute 매트릭스에 REDUCE+close_position=True 전량 신설 — 42 설계패스 판정이 X5b "full close=PROTECT" override, FULL_EXIT/EXIT_ONLY가 resting 대기주문으로 치환되던 결함 봉합)·PROTECT_OR_EXIT(stop 소스 유무 결정 분기). BracketSupersede scope(STOP_LEG_ONLY/ALL_PROTECTIVE_LEGS)로 TP 유실·이중 브래킷 타입 봉쇄. DirectiveOutcome(reason 상수)로 silent None 제거. 2렌즈(grok+quant) S1 4·S2 다수 전부 봉합, S0=0.
-- [ ] `service.py` one-tick 오케스트레이션 + broker/executor import 0 arch test.
+- [x] `service.py` one-tick 오케스트레이션 + broker/executor import 0 architecture test.
 - [x] 의존 해소: 06 R4''(42g)·07 X5b/X5c(슬라이스 4~5) 완비 — 42h는 배선만 남음.
 
 ### 미확인
 conviction factor 목록·정규화식·half-life 수치 = Stage 2 실측(계약 shape만 확정). 조기컷 임계·트레일 계수 = prior+shrinkage 대상.
+
+## MF7 — TP/SL 판단 개시 구역 (대표님 2026-07-26, 완료)
+
+**상위 문제:** 구조 좌표가 가격 도달 즉시 청산하는 단발 트리거로 축소되면, 같은 좌표에서도 전략 논제가
+살아 있는 추세·평균회귀·모멘텀을 구분하지 못한다. 좌표는 판단을 시작시키고, 실제 액션은 기존 증거와
+우선순위가 고른다.
+
+**일반 계약:**
+
+1. 04의 `ExitPolicy.structural_ceiling` 근접면 → `TARGET_ZONE_REACHED`; 04의
+   `InvalidationSpec(boundary, noise_buffer)`가 만든 진입측 loss coordinate →
+   `INVALIDATION_ZONE_APPROACHED`.
+2. 두 사실의 기본은 P4 `HOLD`다. 좌표 단독으로 주문 mutation을 만들지 않는다.
+3. P3 `SIGNAL_DECAY|PROFIT_BARRIER_REJECTION`이 동시 발화하면 기존 부분익절이 우선하고, 건강한
+   P4 추세/눌림은 기존 trail/HOLD를 유지하며, 검증된 P5 ladder/pyramid는 augmentation lane에서 함께 간다.
+4. P0/P1 `LIQUIDATION|PROTECTION_DEBT|KILL|STRUCTURAL_INVALIDATION|DISQUALIFIER`와 resting SL은
+   변경하지 않는다. 구역 판단은 hard line을 완화하거나 우회할 권한이 없다.
+5. `exit_policy=None` legacy scenario는 기존 fixed `TP1_REACHED` 거동을 보존한다.
+
+**producer -> consumer:** `04 candidate/ExitPolicy -> app._assemble_frame -> PositionSnapshot ->
+manage.zone_facts -> service facts -> priority resolver -> 기존 08 directive/add assembler -> 06/07`.
+
+**검증:** LONG/SHORT 대칭·결측 abstain·target-only HOLD·target+decay partial·invalidation-zone HOLD·
+hard invalidation 우선·zone+confirmed add 공존·legacy TP 회귀·전체 conflict matrix와 전 회귀.
+
+**구현·검수 결과:**
+
+- [x] `TARGET_ZONE_REACHED` / `INVALIDATION_ZONE_APPROACHED`를 P4 HOLD로 등록하고 기존 P0/P1/P3/P5
+  우선순위와 augmentation 경로를 그대로 사용했다.
+- [x] `exit_policy=None`의 `TP1_REACHED -> PARTIAL_EXIT` 회귀를 보존했다.
+- [x] 구조 목표 비용 하한을 runtime fee SSOT에 결합하고 ENTRY·ADD의 06 및 실제 체결 직전까지 재검증했다.
+- [x] crash-resume ADD의 reservation 만료·kill·부모 version·protection debt·현재 stop·실체결가를
+  precommit에서 다시 확인하고, 거부된 물리 attempt와 논리 rung 소비 identity를 분리했다.
+- [x] 독립 safety/quant REFUTE 결과 accepted S0~S2 없음. 상세 증거:
+  [`session_20260726_tp_sl_judgment_zone_and_cost_floor.md`](../../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md).

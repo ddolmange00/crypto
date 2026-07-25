@@ -1,7 +1,7 @@
 ---
 type: checklist
 status: active
-updated: 2026-07-23
+updated: 2026-07-26
 tags: [crypto, flow_v3, owner, command, verification]
 ---
 
@@ -16,8 +16,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
-| 현재 작업 | (07-26) **포획률 개선 캠페인 — 계측 + 진입품질 3종 라이브 배포 완료.** 봇 **PID 4214**(`a2c35cc`, 03:01 재기동, 3포지션 reconcile·텔레그램 활성). 이번 재시작으로 함께 활성화: 위험국면 사이징 ENTRY 배선(`42d9159`) + 포획률 계측(`3883fb1`) + 구조 TF 하한(`a2c35cc`). **측정 기준선 = 승자 포획률 중앙 39%(MFE 1.097R→실현 0.428R, n=99). 효과는 미측정 — exit_reviews.capture_ratio 표본 축적 후에만 판정** |
-| 최신 완료 증거 | Phase 1 게이트 7/7 통과·슬라이스 42 완결·M9 학습 귀인 후 V3 단독 cutover + 대시보드 V3 직독 전환 + V2 전면 purge(`5dbc104`), `tests/auto_trade` **2336+ passed(purge 후)** · (07-26) `tests/auto_trade` **3395 passed** |
+| 현재 작업 | (07-26) **TP/SL 판단구역 + 구조 목표 비용 하한의 원 69-path 최종 경계감사·문서 SSOT 정리 완료, local main 통합 준비.** expired READY ADD가 stale reservation cap을 남기는 S1을 원자 release→attempt 전진으로 근본 봉합했고, 상위 `PHASE.md` 동기화 1경로를 더해 최종 변경 경계는 70경로다. 코드·테스트는 `44a0c7e5`로 보존했으며 운영 봇·DB·`.env`는 건드리지 않았다. |
+| 최신 완료 증거 | Phase 1 게이트 7/7·슬라이스 42·M9 이후 슬라이스 43 TP/SL 판단구역과 ADD retry 원자성까지 완료(`44a0c7e5`). `tests/auto_trade` **3515 passed**(2026-07-26 fresh full run). |
 | 아직 완료 아님 | Phase 2 수익 게이트(V3 단독 데이터 누적 대기), purge 후 stale 참조·문서 정리(Phase 5 잔여) |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
@@ -57,6 +57,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | (07-25) "최근 청산내역 보고 지금 시스템이면 어땠을지 예측·회고, 부족한 부분 찾자" → 청산 결함 2종 수정 | ✅ | **실측 반사실**(exit_reviews 95건): 현 시스템 post-S1 **+2.89R·승률65%**(pre-S1 −12.0R·35%)로 개선됐으나 병목 이동 — **missed_runner 45%**(트레일이 정상 눌림에 승자 절단: BNB숏 peak+0.59R→+0.2R 청산→이후+2.24R) · **premature_stop**(structural_invalidation 후 reclaim, BNB 4건). **A**(`aa77b84`) 러너 트레일 3단 trend-strength 다이얼(regime TREND+구조 intact→wide 3.0, 순수 widening) · **B**(`17f770e`) invalidation 1봉 reclaim hold. 3렌즈 **S0=0**·보완 `23894ac`·pytest **3296**. **효과 미측정(페이퍼 대기)** | [설계·검수](08_manage/EXIT_runner_hold_and_reclaim_design.md) · memory project_final_10pct_roadmap |
 | (07-25) 다른 세션 scenario_store 작업 마무리·통일·워크트리 정리 | ✅ | **작업 검증**: db-lock 근본수정(`fd19876`→`432bea3`) + Layer-0 dead-scenario reaper(`c67f776`→`b989750`, ticks 배선+prune 스크립트+테스트 337줄) 병합 확인·pytest **3315**. **🔴배포갭 발견**: 커밋만 되고 재시작 안 돼 봇이 26,143 불멸 시나리오 스캔에 갈려 **stall**(CPU 60~100%·17분 무진전·포지션 관리 중단). **복구**: 정지→`prune --apply --vacuum`(24,159→**67행**, 안전검사 전부 0)→재시작 → DB 124MB→**7MB**·CPU→0.4%·lock에러 0·manage 재개. **워크트리 3개 제거**(패치 백업 후)·병합/폐기 브랜치 9개 삭제(잔존=main·feat/flow-v3-baseline·codex-m11-ref) | memory project_scenario_store_layer0_reaper |
 | (07-25) "이긴 걸 키워야 고수익 — 불타기 정교하게(끝물·즉시털림 금지)" B1 구조-확인 불타기 | ✅ | **실측 정정**: 설계 근본원인(BE out-rank) 반증 — BE 3회만 선출·PYRAMID 저널 0회=**생산 자체 0**(트리거 협소). 해법=S3b 반대면 **continuation-break 트리거**(measured move, forward_barrier 필수) + 끝물 5축(favorable_max 2.0R·adverse-context 5팩트 배제·barrier-room·소진배제·감소사이징). 3렌즈(safety+quant+grok) **S0=0**·pytest **3284 PASS**. §3.4 스탑=기존 scaling_cap 커버(코드 무변경). **효과=재가동 페이퍼 관측 후 측정(미단정)** | [설계·검수](08_manage/B1_structure_pyramid_design.md) · memory project_final_10pct_roadmap |
+| (07-26) Claude 중단 작업 인계 — TP/SL 좌표를 전략별 판단 개시 구역으로 전환 | ✅ | 좌표=P4 판단 사실, 기존 P3 부분익절·P5 확인형 ADD 공존, P0/P1·resting SL 불변. 구조 목표 runtime fee/identity/실체결 하한·부모보호 6축 crash-resume·expired READY reservation 원자 release까지 봉합. 최종 독립 REFUTE 반영 후 accepted S0~S2=0, **3515 passed**, 코드·테스트 `44a0c7e5`. 봇/운영DB/.env 미변경 | [완료 증거](../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md) · [04 계약](04_scenario/plan.md#g11--구조-좌표의-관리-판단구역-handoff-대표님-2026-07-26-완료) · [08 계약](08_manage/plan.md#mf7--tpsl-판단-개시-구역-대표님-2026-07-26-완료) |
 
 ## 지금 남은 실행 순서
 

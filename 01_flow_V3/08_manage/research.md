@@ -176,3 +176,55 @@ stop mutation은 `expected_position_version` CAS와 side monotonic 조건을 동
 반박 · RIBAF 2026 BTC jumps · FRL 2025 multi-source reversal · Glassnode LPOC · Amberdata
 $31B deleveraging(단일출처 주의) · CryptoQuant taker 가이드 · Binance funding 공식.
 상세·전체 URL = 세션 조사 원문(2026-07-19 researcher 산출).
+
+## 2026-07-26 — TP/SL 좌표를 전략별 판단 개시 구역으로 쓰는 계약
+
+### 조사 질문
+
+고정 가격 도달을 곧바로 청산으로 번역하지 않고, 기존 전략 논제·구조·모멘텀과 함께 보유·부분익절·
+추가진입을 판단하게 만들되 하드 안전선을 훼손하지 않는 일반 계약은 무엇인가.
+
+### 외부 근거와 채택 판정
+
+1. **Gârleanu & Pedersen, Dynamic Trading with Predictable Returns and Transaction Costs (JF 2013)** —
+   거래비용 아래 최적 포지션은 매 순간 목표 포지션으로 전량 점프하지 않고, 예측 신호의 지속성과 비용을
+   반영해 움직이는 aim portfolio 쪽으로 부분 조정한다. **채택:** 좌표 도달은 독립 청산명령이 아니라
+   상태 사실이며, 기존 신호 health·구조 증거가 실제 축소/보유를 결정한다.
+   <https://doi.org/10.1111/jofi.12080>
+2. **Leung & Zhang, Optimal Trading with a Trailing Stop (2017)** — trailing stop은 재량적 최적청산과
+   별개의 확률적 hard constraint이며, 최적청산이 stop보다 먼저 일어날 수 있다. **채택:** 판단 구역과
+   resting SL을 분리한다. 구역 사실은 P4지만 실제 invalidation·청산버퍼·kill은 P0/P1로 계속 우선한다.
+   <https://arxiv.org/abs/1701.03960>
+3. **NautilusTrader execution architecture** — 전략 명령도 risk/execution 계층을 거치는 분리 구조를
+   둔다. **채택:** weapon 또는 zone classifier가 broker를 부르지 않고, 모든 mutation은 기존
+   `08 -> (06) -> 07` 경로만 사용한다. <https://nautilustrader.io/docs/latest/concepts/execution/>
+4. **QuantConnect LEAN RiskManagementModel** — 포트폴리오 목표와 위험 조정 모델을 분리한다.
+   **보조 채택:** 판단 사실과 실행 mutation을 분리하는 구조적 참고로만 사용하며, LEAN의 구체 임계는
+   이 프로젝트 권위가 아니다.
+   <https://www.quantconnect.com/docs/v2/writing-algorithms/algorithm-framework/risk-management/key-concepts>
+
+### 로컬 실코드 대조
+
+- 18개 활성 weapon은 이미 `ExitPolicy.thesis_kind`를 선언한다(MR 7 / CONT 8 / MOM 3).
+- `structural_ceiling`은 현재 MR signal-health만 소비하고 CONT/MOM에서는 inert다.
+- P3 `SIGNAL_DECAY`·`PROFIT_BARRIER_REJECTION`, P4 trail/HOLD, P5 ADD와 augmentation lane이 이미
+  존재한다. 따라서 새 전략별 action 플러그인은 중복 주문경로가 된다.
+- `InvalidationSpec`은 hard `boundary`와 전략이 산출한 `noise_buffer`를 함께 보유한다. 이 둘로
+  loss-side 판단 좌표를 만들 수 있어 새 임의 퍼센트/ATR 다이얼이 필요 없다.
+
+### 채택 계약
+
+- `TARGET_ZONE_REACHED`: `ExitPolicy.structural_ceiling`의 진입측 경계에 닿으면 P4 HOLD 사실을 낸다.
+- `INVALIDATION_ZONE_APPROACHED`: `boundary`에서 `noise_buffer`만큼 진입 쪽인 좌표에 닿으면 P4 HOLD
+  사실을 낸다. buffer=0이면 경계와 같고, 기존 닫힌봉·결정성·reclaim 확인 동안 판단 사실만 남는다.
+- P3 신호소진/구조거절은 부분익절, P4 건강한 추세는 trail/HOLD, 검증된 P5 add는 기존 augmentation으로
+  함께 조립된다. P0/P1 hard 사실은 항상 이 사실들을 제압한다.
+- 구형 `exit_policy=None` 시나리오는 기존 `TP1_REACHED -> PARTIAL_EXIT` 거동을 유지한다.
+
+### 기각
+
+- weapon이 `HOLD|PARTIAL|ADD` 실행 액션을 직접 선언하는 `ZoneJudgmentPolicy`: 전략=의견 생산자 경계를
+  깨고 현재 resolver/augmentation을 복제하므로 기각.
+- SL 자체를 없애거나 zone 판정으로 resting SL·liquidation·kill을 늦추기: 안전 불변식 위반으로 기각.
+- 목표/손절 근접 임계를 새 고정 퍼센트 또는 env 토글로 추가: 기존 구조 band/noise 계약을 두 갈래로
+  만들므로 기각.

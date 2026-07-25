@@ -181,7 +181,7 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
 
-- [ ] **S2 geometry fail-closed 거짓** (`scenario/materializer.py:78-82`, `geometry.py:24-25`) — materializer가 `BlueprintCannotMaterialize`(subclass)만 catch, geometry의 bare `ValueError`는 미포획 → 03→04 경계 밖으로 전파. sweep_reversal/breakout에서 `target.lo<=entry.hi` 재현. → `validate_scenario_geometry`를 `BlueprintCannotMaterialize`로 raise or materializer가 `ValueError`도 REJECT 매핑. (safety+quant S2-1)
+- [x] **S2 geometry fail-closed 거짓 — 해소**: `validate_scenario_geometry`가 모든 geometry 위반을 typed `BlueprintCannotMaterialize`로 내고 materializer가 REJECT/DEFER로 접는다. bare `ValueError` 경계 누수 회귀 잠금. (safety+quant S2-1)
 - [ ] **S2 RR 바닥 부재 7/8 blueprint** (`scenario/blueprints/*` — momentum_burst만 RR 체크) — geometry는 순서만 검사, 비율 미검사 → sweep_reversal LONG RR=0.60 통과. → **처방 정정(2026-07-17 3-part)**: target-분리 필터 확산이 아니라(분리는 이미 geometry:24/33 전역 — RR=0.60은 분리를 통과함) **momentum의 worst-fill gross-RR 바닥을 geometry로 승격**(§G2). (quant S2-2, 처방 교정)
 - [ ] **S2 fee 비용체인 누락 + max() 삼킴** (`scenario/feasibility.py:95-101`, `edge.py:100-107`) — `conservative_cost_tail_r`에 commission 항 없음. `edge = max(cost_r_tail, feasibility_tail)`인데 feasibility는 fee-free → 0.04R 왕복수수료 소멸(한계 트레이드 좌우). → fee를 **명시적 가산항**으로(동일 basis에서만 max). (quant S2-5)
 - [ ] **S2/설계 EdgeEstimate 생산자 부재 + 식별자 계약 불가능** (`scenario/edge.py` grep 1건=클래스 정의만, `risk/engine.py:67`) — `scenario_id`가 per-instance digest라 n_eff≥200 calibrated edge가 live id와 **구조적 매칭 불가**. net_lcb 계산 실체 없음(항등식만). → **생산자 작성 전** 키축(strategy×blueprint×regime×side×liquidity) 먼저 결정. DEFER=설계결정(§7-8). (quant S2-4)
@@ -191,7 +191,7 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 
 > 핵심 판정: organ 11파일 전부 KEEP(+FIX 6) — 재작성 0. **★lead 결정 G8=A안**: arbiter heat는 `provisional_risk_cash`(06 provisional sizer가 arbitration 전 산출, 04 비소유) 주입 + `heat_budget_cash`(project_heat 잔여) 비교 — B안(heat 통째 06 이관)은 "admit 후 serial deny" 불일치를 재도입하므로 기각. **edge identity 체크 유지**: scenario_id는 캘리브 키가 아니라 바인딩 토큰(CalibrationStore가 lookup 후 live scenario_id를 payload에 stamp).
 
-- [ ] **G1 geometry fail-closed**: bare ValueError(geometry.py:13-34 6곳) → `BlueprintCannotMaterialize(code, defer=False)` raise(broaden catch 아님 — 진짜 버그를 REJECT로 삼키는 latent 방지, import cycle 없음 확인). RED: sweep/breakout target≤entry → REJECT(예외 아님). (S2-1)
+- [x] **G1 geometry fail-closed**: geometry 6축이 `BlueprintCannotMaterialize(code, defer=False)`를 raise하고 materializer가 typed REJECT로 수렴한다. sweep/breakout target≤entry 회귀 포함. (S2-1)
 - [ ] **G2 shared gross-RR 바닥**: geometry에 worst-fill gross RR≥1.0(LONG 기저=leg1.band.high, momentum:66 관례). momentum inline 중복 제거. RED: sweep RR=0.60 → REJECT. (S2-2 교정판)
 - [ ] **G3 `scenario/sl_tp.py` 신설**: `resolve_invalidation_px`(02 L6a `invalidation_candidates` 소비 — pullback hand-roll 대체) · `apply_buffer = max(spread_pad, k_buf×ATR, **level.uncertainty**)`(현재 blueprint별 버퍼 4종 불일치 통일) · `atr_floor_ok`. k_buf∈[0.3,0.5]·atr_floor≈1.0 = config(리터럴 금지).
 - [ ] **G4 canonical ATR 필드** (선행 의존): SymbolSnapshot.fields에 "atr" 0건(lead 재확인 필요 probe) → 01 O7 field registry에 atr_<tf> 등재 후 pullback/sweep/breakout atr_floor 강제 가능. G4 전까지 atr_floor는 ATR 보유 blueprint(trendline·momentum)만.
@@ -204,3 +204,19 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 
 ### 미확인
 CalibrationStore/CellKey = 09 E5c에서 구현·05→09→06 생산경로 배선 완료. snapshot ATR 필드 = 런타임 dict라 정적 확정 불가(probe). G9 blended 관례 명세.
+
+## G11 — 구조 좌표의 관리 판단구역 handoff (대표님 2026-07-26, 완료)
+
+- 04는 주문 액션을 선언하지 않는다. 기존 `ExitPolicy(thesis_kind, style, runner_fraction,
+  structural_ceiling)`와 `InvalidationSpec(boundary, noise_buffer)`만 판단에 필요한 전략·좌표 계약이다.
+- target 판단면은 LONG=`structural_ceiling.low`, SHORT=`structural_ceiling.high`(진입에서 가까운 면).
+- invalidation 판단면은 LONG=`boundary + noise_buffer`, SHORT=`boundary - noise_buffer`; 반드시 hard
+  boundary와 entry 사이에 있을 때만 08에 전달하고, malformed/결측이면 soft 판단만 abstain한다.
+- hard invalidation boundary와 resting SL은 그대로 유지한다. 04에서 HOLD/PARTIAL/ADD 또는 broker 경로를
+  만들지 않는다.
+- 별도 전략별 zone 파일/env 토글 없이 18개 weapon의 기존 선언을 공통 계약으로 소비한다.
+- [x] `materializer -> ExitPolicy.structural_ceiling`과
+  `app._assemble_frame -> PositionSnapshot.invalidation_judgment_price` 생산자를 실제 배선했다.
+- [x] `manage/zone_facts.py`가 LONG/SHORT 대칭·결측/malformed abstain으로 두 좌표를 사실화하며,
+  주문·broker import는 없다.
+- [x] 검증·적대검수 증거: [`session_20260726_tp_sl_judgment_zone_and_cost_floor.md`](../../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md).
