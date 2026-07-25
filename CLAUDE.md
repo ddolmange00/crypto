@@ -276,6 +276,31 @@ python3 scripts/diagnostics/prompt_drift_audit.py
 # V3 runtime smoke는 collector/runtime 시작에 해당하므로 대표님 명시 승인 후에만 수행
 ```
 
+### 5-OPS. 봇·대시보드 운영 = `./ctl` 단일 진입점 (수동 nohup/kill 금지)
+
+**봇/대시보드를 직접 `nohup ... &` 로 띄우거나 `kill -9` 로 죽이지 않는다.** 운영은 전부 이 한 줄이다
+(로직 SSOT = `scripts/ops/crypto_ctl.py`, `./ctl` 은 얇은 래퍼 — 어느 cwd 에서나 동작):
+
+```bash
+./ctl all status      # 봇+대시보드 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
+./ctl bot restart     # 봇 재시작 (SIGTERM → 유예 폴링 → 필요시 SIGKILL 자동 escalate)
+./ctl bot start|stop  # 기동 / 종료
+./ctl dash restart    # 대시보드만 (:9102)
+```
+
+이 CLI 를 써야 하는 이유(직접 실행이 만든 실사고):
+- **`.env` 자동 소싱** — 봇은 `load_dotenv` 를 하지 않아 수동 기동 시 텔레그램 알림 4종이 전부 silent
+  no-op 이 된다. CLI 가 소싱을 대행한다(값은 로깅하지 않음, `configured=True/False` 만 표시).
+- **종료 escalate 내장** — graceful 이 안 끝나면 자동 SIGKILL. 2026-07-25 SIGTERM hang 3회는 전부
+  scenario 백로그 그라인드가 원인이었고(정상 상태 실측 = **2초 종료**), 그 상황에서도 이 CLI 는 스스로 회수한다.
+- **타 프로젝트 오탐 차단** — 이 기기엔 STOCKBOT_V3 가 같은 `-m dashboard.app` 모듈명으로 떠 있다
+  (실측 PID 65428, cwd=`/Users/ljm/STOCKBOT_V3`). CLI 는 cwd/lock/port 로 소유를 증명하고 남의 것은
+  hard-exclude 한다 — 수동 `pkill -f` 는 **타 프로젝트를 죽인다**(scope red line 위반).
+- **중복 기동 방지** — 이미 살아 있으면 재사용하고 두 번 띄우지 않는다.
+
+> 봇 기동/재기동은 runtime 시작이므로 **대표님 명시 승인 후에만** 수행한다(정책 불변). CLI 는 승인 후의
+> *실행 방법*이지 승인 면제가 아니다.
+
 ---
 
 ## 6. 미해결 후속 작업
