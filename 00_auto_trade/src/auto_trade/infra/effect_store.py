@@ -1183,7 +1183,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return released
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -1452,7 +1456,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return EffectOutcome(True, EffectState.READY, "prepared")
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -1586,7 +1594,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return EffectOutcome(True, EffectState.READY, "prepared")
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -1722,7 +1734,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return EffectOutcome(reason is None, next_state, next_reason)
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -1845,7 +1861,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return reason
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -1965,7 +1985,11 @@ class SqliteEffectStore:
                 self._apply_position_marker(connection, marker)
             connection.execute("COMMIT")
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -2412,7 +2436,11 @@ class SqliteEffectStore:
             )
             connection.execute("COMMIT")
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -2600,7 +2628,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return accrued
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
@@ -3238,7 +3270,11 @@ class SqliteEffectStore:
             connection.execute("COMMIT")
             return updated
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
