@@ -3,10 +3,20 @@
 전체 시스템 설계·데이터 흐름·모듈 구조 문서.
 
 ## 현황
+
 | 파일 | 내용 |
 |---|---|
-| system_overview.html | 시각화 참고 자료. CLI/Phase 권위 문서가 아님 |
-| trading_pipeline_diagram.html | **매매 플로우맵 (2026-07-14)** — 10단계·SVG·전략 카드·**라이브 큐/포지션/퍼널 오버레이**. **동봉 권장 위치 = `flow_V2/PIPELINE_FLOW_MAP.html`**(단계 문서와 같이 봄). 스냅샷 갱신: `python3 scripts/viz/export_pipeline_overlay.py --embed`. 권위 아님. |
-| pipeline_3d.html | 매매 파이프라인 3D 시각화(2026-07-03, 루트 오생성분 이관). 시각화 참고 자료 |
+| **trading_pipeline_diagram.html** | **V3 매매 시스템 상세 맵 (2026-07-25)** — 설계 철학 · 00–10 스파인 · **18 weapons 신호/설계 이유** · **포지션 관리 P0–P5 전체 표** · mutation · 계약. 권위 아님(시각 안내). SSOT 계획 = `PHASE.md` · `01_flow_V3/PLAN.md`. 동봉 사본 = `flow_V2/PIPELINE_FLOW_MAP.html`. |
+| ARCHITECTURE_MAP_2026-06-17.md | 2026-06-17 계층 재배치 스냅샷(역사) |
 
-> **배치 규칙 (DOC_PLACEMENT.md §시각화 산출물):** 렌더된 시각화(.html/.svg/.png 다이어그램)는 **이 폴더가 SSOT** — 루트 생성 금지. 같은 주제는 새 파일 신설보다 **기존 파일 갱신** 우선, 신규 생성 시 이 README 표에 등록. 세대교체된 구본은 삭제(git 가역).
+> **세대교체 (2026-07-25):** 구 V2 시각화 `system_overview.html` · `trading_flow_animated.html` · `pipeline_3d.html` · 루트 `system_architecture.html` 삭제(git 가역). 단일 SSOT = 위 trading_pipeline_diagram.
+
+> **배치 규칙 (DOC_PLACEMENT.md §시각화 산출물):** 렌더된 시각화는 **이 폴더가 SSOT** — 루트 생성 금지. 같은 주제는 **기존 파일 갱신** 우선.
+
+## 열기
+
+```bash
+open docs/architecture/trading_pipeline_diagram.html
+# 또는
+open flow_V2/PIPELINE_FLOW_MAP.html
+```

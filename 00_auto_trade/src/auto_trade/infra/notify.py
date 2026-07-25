@@ -68,7 +68,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, Mapping, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -238,12 +238,15 @@ def send_telegram_message(
     transport: Transport,
     timeout_seconds: float,
     redact: Optional[Callable[[object], str]] = None,
+    reply_markup: Optional[Mapping[str, object]] = None,
 ) -> SendOutcome:
     """Low-level sendMessage SSOT (POST + reliability guards + fail-soft no-raise).
 
     - 429: honours retry_after, backs off, retries ONCE (total wait capped).
     - >4096: codepoint-safe truncate.
     - Any failure returns a SendOutcome(ok=False, ...) — never raises.
+    - ``reply_markup`` (optional) — ReplyKeyboard / InlineKeyboard JSON object; serialized
+      as Telegram expects. Callers that omit it keep the historical bare-text send.
     """
     _redact = redact or (lambda v: str(v))
     text = _truncate_for_telegram(text)
@@ -254,6 +257,8 @@ def send_telegram_message(
         "parse_mode": "HTML",
         "disable_web_page_preview": "true",
     }
+    if reply_markup is not None:
+        fields["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False, separators=(",", ":"))
     payload = urlencode(fields).encode("utf-8")
 
     for attempt in range(1, _MAX_SEND_ATTEMPTS + 1):

@@ -103,6 +103,7 @@ class AppWorkerGroup:
         shutdown_deadline_seconds: float = _SHUTDOWN_DEADLINE_SECONDS,
         notifier=None,
         macro_collector: MacroContextCollector | None = None,
+        telegram_desk=None,
     ) -> None:
         self._ticks = ticks
         self._config = config
@@ -115,6 +116,10 @@ class AppWorkerGroup:
         # MarketContext and NOTHING in the judgment/order path reads it, so its presence or
         # absence cannot change any trading decision.
         self._macro_collector = macro_collector
+        # Inbound Telegram command desk (None / unconfigured -> no getUpdates thread). Observation
+        # + operator kill-clear only; never on the judgment/order path. Started with the worker
+        # group so build_runtime-only tests never open a network poller.
+        self._telegram_desk = telegram_desk
         self._restart_policy = restart_policy
         self._shutdown_deadline = shutdown_deadline_seconds
         self._loops: dict[str, CadencedLoop] = self._build_loops(ticks, config)
@@ -288,6 +293,12 @@ class AppWorkerGroup:
         self._stop = stop
         self._supervisor = supervisor
         self._task = asyncio.create_task(supervisor.run(stop), name="worker-group")
+        desk = self._telegram_desk
+        if desk is not None:
+            try:
+                desk.start()
+            except Exception:  # noqa: BLE001 — desk must never block worker start
+                logger.warning("telegram command desk failed to start", exc_info=True)
 
     async def stop(self) -> None:
         if self._stop is not None:
@@ -295,6 +306,12 @@ class AppWorkerGroup:
         task = self._task
         self._task = None
         if task is None:
+            desk = self._telegram_desk
+            if desk is not None:
+                try:
+                    desk.stop()
+                except Exception:  # noqa: BLE001
+                    logger.debug("telegram desk stop (idle) failed", exc_info=True)
             return
         try:
             await asyncio.wait_for(task, timeout=self._shutdown_deadline)
@@ -310,6 +327,12 @@ class AppWorkerGroup:
         finally:
             # Loops are stopped: release the dedicated reducer executor thread.
             self._ticks.close()
+            desk = self._telegram_desk
+            if desk is not None:
+                try:
+                    desk.stop()
+                except Exception:  # noqa: BLE001
+                    logger.debug("telegram desk stop failed", exc_info=True)
 
     def loop_health(self) -> Mapping[str, LoopHealth]:
         return {name: loop.health() for name, loop in self._loops.items()}

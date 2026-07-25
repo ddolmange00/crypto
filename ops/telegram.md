@@ -1,35 +1,52 @@
 # 텔레그램 — 운영/관리 (ops)
 
 ## 무엇인가
-체결/바이어스 알림 + long-polling 명령봇. 매매 결정·주문 발주는 안 함(알림·조회 전용).
+체결·킬·기동 알림(out) + long-poll 명령 desk(in). 매매 결정·신규 주문 발주 없음.
 
-## 코드 위치 (SSOT)
+## 코드 위치 (V3 SSOT)
 | 조각 | 파일 |
 |---|---|
-| 알림(체결/바이어스) | `engine/infra/notify/telegram.py` (`TelegramNotifier`) |
-| 명령봇 엔진(폴링) | `engine/infra/notify/telegram_bot.py` (`TelegramCommandBot`) |
-| 러너 | `bot.py` (메인 — 봇 polling 기동) |
+| 알림(out) | `00_auto_trade/src/auto_trade/infra/notify.py` |
+| 명령 desk(in) + **하단 버튼판** | `00_auto_trade/src/auto_trade/infra/telegram_desk.py` |
+| 배선 | `app/bootstrap.py` · `app/worker_group.py` (start/stop) |
+
+## 설정
+| 키 | 용도 |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | 봇 토큰 |
+| `TELEGRAM_CHAT_ID` | allowlist 단일 chat (다른 chat 무시) |
+
+## 하단 버튼 (V2 IMP-294 호환)
+```
+📊 상태 | 📍 포지션 | 🔎 시장
+🧭 매크로 | 📰 뉴스 | 📈 오늘
+🩺 진단 | ❓ 도움말 | 🚨 KILL
+```
+- 버튼 탭 = 라벨 텍스트 도착 → `/status` 등으로 정규화
+- `killoff` / `killall` 은 fat-finger 방지로 **버튼 제외** (타이핑만)
+- `/keyboard` 로 버튼판 재표시
+- 기동 시 `deleteWebhook` + `setMyCommands` + 키보드 1회 push
+
+## 명령 (V2 별칭 포함)
+| 명령 | 내용 |
+|---|---|
+| `/status` `/s` | 생존·kill·계좌·오픈 |
+| `/positions` `/p` | 오픈 포지션 |
+| `/today` `/stats` | 오늘(KST) 요약 |
+| `/market` `/scan` | 마크·레짐·펀딩 |
+| `/macro` `/bias` | 지수·FRED·ETF |
+| `/news` | 뉴스 |
+| `/diagnose` `/diag` `/ai` | 한 장 진단 |
+| `/kill` `/killall` | 수동 킬 ON |
+| `/killoff` | 수동 킬 OFF |
+| `/keyboard` `/help` | UI·도움말 |
 
 ## 실행
 ```bash
-python3 bot.py
-# 파일 로그 + 백그라운드:
-CRYPTO_LOG_FILE=/tmp/cryptobot.log nohup python3 -u bot.py > /tmp/cryptobot.out 2>&1 &
+./ctl bot restart   # desk 는 run 워커 기동과 함께
 ```
 
-## 설정 (env)
-| 키 | 용도 |
-|---|---|
-| `TELEGRAM_BOT_TOKEN` | 봇 토큰(필수) |
-| `TELEGRAM_CHAT_ID` | 알림 대상 chat(필수) |
-
-## 명령어 (대표)
-- `/positions` — 보유 포지션(engine·MFE/MAE·보유시간·R-multiple)
-- (그 외 telegram_bot.py 핸들러 참조)
-
-## ⚠️ 주의
-- **STOCKBOT_V2 와 토큰 충돌** → CRYPTO 전용 봇 별도 생성됨. 기동 시 `deleteWebhook` 선행 호출로 409 Conflict 예방.
-- 알림만 — 텔레그램 경로로 주문/리스크 우회 없음(실거래 차단 불가침).
-
-## 상태 (2026-06-14)
-가동 중. 토큰/챗ID 연결 완료(2026-05-16).
+## 주의
+- STOCKBOT 과 토큰 충돌 금지 — CRYPTO 전용 봇
+- financial kill 원격 해제 불가
+- `/stop` 원격 종료 없음 → `./ctl bot stop`

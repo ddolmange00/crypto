@@ -59,7 +59,7 @@ PHASE.md
 | **1** | V3 단일 폐회로의 이론적 완성 | **✅ 완료 (2026-07-20)** | §4 게이트 7/7 · `01_flow_V3/PLAN.md` |
 | **2** | paper-shadow 최종 검증·수익 게이트 | **진행 중** (cutover 07-20 05:04 · 데이터 누적) | 전 계층 완성 뒤 Stage 4 |
 | **3** | V3 정본을 읽는 전용 Dashboard | 🟡 최소본 완료 · 전용 표면 대기 | 대시보드가 V3 store(`runtime.sqlite3`) 직독(cutover 동반) · 전용 재구축은 이월 |
-| **4** | Telegram 알림·조회 관제 | 🟡 최소본 완료 · 조회 관제 대기 | V3 알림 4종(진입/청산/kill/워커사망) 배선 완료 · 조회 명령 관제는 이월 |
+| **4** | Telegram 알림·조회 관제 | 🟡 알림+조회 desk 구현 · 재시작 후 운용 | V3 알림 + `infra/telegram_desk.py` 명령(`/status`·`/positions`·`/today`·`/market`·`/news`·`/macro`·`/kill`·`/killclear`) · financial kill 원격 해제 없음 |
 | **5** | V2 정리 | 🟡 V2 코드 purge 선집행(`5dbc104`) · 잔여 정리는 승인 후 | cutover는 07-20 05:04 완료 · V2 코드 삭제는 대표님 지시로 선집행됨 |
 
 부분 코드나 테스트 존재만으로 Phase를 완료 처리하지 않는다. 완료 게이트와 실제 producer→consumer→runtime

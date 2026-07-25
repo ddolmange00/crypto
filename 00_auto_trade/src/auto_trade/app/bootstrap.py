@@ -63,6 +63,7 @@ from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
 from auto_trade.infra.notify import TelegramNotifier, build_telegram_notifier_from_env
+from auto_trade.infra.telegram_desk import TelegramCommandDesk, build_telegram_desk_from_env
 from auto_trade.infra.observation_snapshots import (
     ObservationSnapshotConfig,
     SqliteObservationSnapshotStore,
@@ -143,6 +144,7 @@ class AssembledRuntime:
     observation_snapshot_store: SqliteObservationSnapshotStore
     exit_review_store: SqliteExitReviewStore
     graduation_proposal_store: SqliteGraduationProposalStore
+    telegram_desk: Optional[TelegramCommandDesk] = None
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -478,6 +480,15 @@ def build_runtime(
         # owner as the manage tick (reducer-serialized; boot holds the lease briefly before workers).
         protection_reconciler=manage_pipeline,
     )
+    # Inbound Telegram command desk (status / positions / today / market / news / macro /
+    # killclear). Same credentials as the notifier; inert when unset. Started with the worker
+    # group so assembly-only tests never open getUpdates.
+    telegram_desk = build_telegram_desk_from_env(
+        data_dir=base,
+        authority_store=authority_store,
+        symbols=config.symbols,
+    )
+
     workers = AppWorkerGroup(
         ticks=ticks,
         config=config,
@@ -488,6 +499,7 @@ def build_runtime(
         # O6 macro lane (record-only, non-critical). None when no data-vendor key is set -> no
         # macro loop is registered at all (worker set unchanged).
         macro_collector=macro_collector,
+        telegram_desk=telegram_desk if telegram_desk.configured else None,
     )
     controller = RuntimeController(
         config=config,
@@ -535,6 +547,7 @@ def build_runtime(
         observation_snapshot_store=observation_snapshot_store,
         exit_review_store=exit_review_store,
         graduation_proposal_store=graduation_proposal_store,
+        telegram_desk=telegram_desk if telegram_desk.configured else None,
     )
 
 

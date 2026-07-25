@@ -67,8 +67,7 @@
 | Path | Treatment |
 |---|---|
 | `README.md` | Current high-level project entrypoint. |
-| `docs/architecture/system_overview.html` | Visual architecture reference only. Not a Phase or CLI authority. |
-| `system_architecture.html` | Root visual architecture reference preserved for historical handoff links. Not a Phase or CLI authority. |
+| `docs/architecture/trading_pipeline_diagram.html` | V3 visual system map (detail). Not a Phase or CLI authority. Supersedes removed V2 HTMLs (2026-07-25). |
 | `~/aibrain/domains/invest/crypto/{references,research}` | 재사용 지식(참고문헌·리서치) — 2026-07-04 docs/에서 aibrain 백과사전 이관. 프로젝트엔 포인터만. |
 | `docs/strategy/**` | Strategy/design reference. |
 | `docs/reviews/**` | Historical implementation reviews. Verify current code before acting on old findings. |

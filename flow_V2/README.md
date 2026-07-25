@@ -22,24 +22,20 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 | 이 README | (본 파일) | Wave 재구축 **이력·규칙** (완료 서사) |
 | `01_`…`08_/` | plan/research/result | **세부 근거** (슬라이스 증거·장문) |
 
-## 한눈에 보기 (플로우맵 · 라이브 오버레이)
+## 한눈에 보기 (V3 시스템 맵 동봉)
 
 | 파일 | 용도 |
 |---|---|
-| **`PIPELINE_FLOW_MAP.html`** | 매매 파이프라인 상세 맵 (10단계 클릭 · 전략→시나리오 SVG · **라이브 큐/포지션/퍼널 오버레이**). 이 폴더 단계 문서와 같이 열기. |
-| **`live_overlay_snapshot.json`** | read-only 스냅샷 (`scenario_queue` · `position_state` · cooldown · funnel tail · paper). |
-| 갱신 명령 | `python3 scripts/viz/export_pipeline_overlay.py --embed` (봇/주문 경로 무변경) |
+| **`PIPELINE_FLOW_MAP.html`** | **V3 매매 시스템 상세 맵** 동봉 사본 (설계 철학 · weapons 신호/이유 · manage P0–P5 표). SSOT 위치 = `docs/architecture/trading_pipeline_diagram.html`. |
+| `live_overlay_snapshot.json` | (역사) V2 read-only 스냅샷 — V3 맵은 오버레이 비의존. |
 
 ```bash
-# 스냅샷 갱신 후 브라우저로 열기
-python3 scripts/viz/export_pipeline_overlay.py --embed
 open flow_V2/PIPELINE_FLOW_MAP.html
-# 또는 로컬 서버에서 상대경로 fetch
-# python3 -m http.server 8765  # repo root
-# open http://127.0.0.1:8765/flow_V2/PIPELINE_FLOW_MAP.html
+# 또는
+open docs/architecture/trading_pipeline_diagram.html
 ```
 
-권위 문서 아님. 설계 SSOT = `flow_V2/SYSTEM_FLOW_MAP.md`, 진행 = `PHASE.md`. 아키텍처 사본 = `docs/architecture/trading_pipeline_diagram.html`.
+권위 문서 아님. 현재 계획 SSOT = `PHASE.md` · `01_flow_V3/PLAN.md`. `flow_V2/` 본문은 V2 역사 설계.
 
 ## 캠페인 3대 규칙 (대표님 2026-07-11 확정)
 

@@ -6,7 +6,7 @@
 | 폴더/파일 | 내용 | 상태 |
 |---|---|---|
 | **architecture/ARCHITECTURE_MAP_2026-06-17.md** | 7계층 뼈대 지도(P1~P8+P7 완료 반영) | 🟢 현행 권위 |
-| architecture/system_overview.html · trading_flow_animated.html | 시각화 참고(권위 아님) | 📚 참조 |
+| architecture/trading_pipeline_diagram.html | V3 매매 시스템 상세 맵(권위 아님) | 📚 참조 |
 | strategy/SIGNAL_ENGINE_REDESIGN_PLAN.md | 시그널엔진 인벤토리·백테 edge | 🟢 현행 참조(②차트패턴) |
 | strategy/STRATEGY_EDGE_REPORT_2026-05-16.md | 전략 edge 리포트 | 🗄 historical |
 | reviews/IMPLEMENTATION_REVIEW_2026-05-16.md | 구현 리뷰 | 🗄 historical |

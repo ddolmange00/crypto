@@ -45,7 +45,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 매매 상황 21개는 하한이며 충돌 상황을 계속 확장 | ✅ | 42j MF6 231쌍 전수 property-lock 완결(feasible 169·carve-out 포함) | [MF6 상황 매트릭스](08_manage/plan.md#mf6--실행-디테일-상황-매트릭스-대표님-2026-07-17-20년차-트레이더--예시클래스-승격) |
 | 전 계층 이론 완성 뒤 성능·수익 검증 | ⬜ | 의도대로 아직 실행하지 않음. Phase 1 완료 후 nested WFA/holdout/net-R 검증 | [PHASE 2](../PHASE.md#5-phase-2--paper-shadow-검증수익-게이트) · [Stage 4](PLAN.md#stage-4--검증수익-게이트) |
 | V3 Dashboard 구축 | ⬜ | Phase 3 대기. V3 원장 read-only consumer로 구축 예정 | [제품 Phase 3](../PHASE.md#3-전체-승격-순서) |
-| Telegram 알림·조회 관제 | ⬜ | Phase 4 대기. 주문·kill 해제 권한 없이 구축 예정 | [제품 Phase 4](../PHASE.md#3-전체-승격-순서) |
+| Telegram 알림·조회 관제 | 🟡 | 알림 최소본 + **조회 명령 desk** (`/status` `/positions` `/today` `/market` `/news` `/macro` `/kill` · `/killclear confirm`) 구현(2026-07-25). 봇 재시작 후 활성. financial kill 텔레그램 해제 불가 | [제품 Phase 4](../PHASE.md#3-전체-승격-순서) · `infra/telegram_desk.py` |
 | V3 cutover와 V2 정리 | 🟡 | cutover(07-20 05:04)·V2 코드 purge(`5dbc104`) 선집행 완료. 잔여 stale 참조 정리는 진행 | [cutover 조건](../PHASE.md#6-phase-35-제품-표면과-cutover) |
 | 계획·설계 파일을 `PHASE → V3 PLAN → layer plan`으로 통합 | ✅ | 중복·완료·superseded 51개 제거, 지침·bootstrap·검증 도구 정렬 | [통합 결과](../pipeline/results/session_20260719_1556_planning_ssot_consolidation.md) |
 | 개편된 지침·phase·설계·flow 문서 무결 점검·보완 | ✅ | 본체 무결 확인. wrapper 잔존 참조 11건·drift-audit 스캔 공백·AGENTS 팀표 v2 불일치 등 보완 적용, drift audit PASS. 개편+보완 커밋 `90858b4`(대표님 승인) · 라이브 cron(crypto-daily-retro) 소스도 승인받아 PHASE/CHECKLIST/PLAN 체계로 교체 완료 | [점검 결과](../pipeline/results/session_20260719_docstack_overhaul_audit.md) |

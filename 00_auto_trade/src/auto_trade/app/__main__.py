@@ -26,6 +26,7 @@ from typing import Optional, Sequence
 
 from auto_trade.app.bootstrap import build_runtime, open_authority_store
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.resolver import install_resilient_resolver
 from auto_trade.infra.kill import (
     OPERATOR_CLEARABLE_METRIC_PREFIXES,
     clear_manual,
@@ -154,6 +155,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if args.command == "kill-clear":
         _kill_clear(args.data_dir, args.metric)
         return
+    # 공유기 DNS 순단 방어 (2026-07-26 실측: 바이낸스 6심볼 + 텔레그램이 동시에 EAI_NONAME 로 전멸
+    # → 관측 stale → manage/kill HOLD). 성공 경로·TLS 검증·allowlist 는 불변이고, 해석이 *실패했을
+    # 때만* 유한 시간(기본 300s) 내 마지막 성공 주소로 폴백한다. 상세 = infra/resolver.py.
+    # 주문 경로가 아니라 관측 전송 계층이므로 실거래 정책과 무관하다(paper-shadow 불변).
+    install_resilient_resolver()
     config = RuntimeConfig(mode=RuntimeMode.SHADOW)
     if args.command == "run":
         asyncio.run(_run(config, args.data_dir))
