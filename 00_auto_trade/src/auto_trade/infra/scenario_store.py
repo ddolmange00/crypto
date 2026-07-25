@@ -35,7 +35,7 @@ import json
 import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -74,6 +74,47 @@ INTENT_CONSUMED = "consumed"
 # does not reach. It is storage plumbing, NOT a trading horizon: no judgment path reads it, and the
 # candidate's own ``expires_at`` (None) stays the source of truth.
 _NO_CLOCK_EXPIRY_SENTINEL = datetime(9999, 12, 31, tzinfo=timezone.utc)
+
+
+# ── Layer-0 dead-scenario reaper (state-based, complements the clock reaper) ──
+#
+# The clock reaper (``reap_expired``) sweeps rows whose ``expires_at <= now``. It CANNOT touch
+# a no-clock-expiry setup: single_leg scenarios store ``_NO_CLOCK_EXPIRY_SENTINEL`` (year 9999),
+# so ``expires_at`` is never ``<= now`` and the clock never sweeps them. Meanwhile a leg that has
+# done its job — emitted its intent (``INTENT_EMITTED``), expired, or invalidated — freezes in a
+# non-watchable state (the watcher NOOPs it forever, watcher.py:116) while the ``scenarios`` row
+# stays ``status='active'`` indefinitely. Nothing deletes those rows, so they accumulate without
+# bound (26k live-measured, all sentinel/active). This reaper is the STATE-based sweep they need.
+#
+# ``_WATCHABLE_LEG_STATE_VALUES`` — the leg states the WATCH lane still acts on (it can still arm a
+# NEW entry from them). Deliberately EXCLUDES ``INTENT_EMITTED``: a leg past ARMED never re-arms, so
+# an intent-emitted scenario is reapable ONCE its intent's fate is resolved (guarded separately by
+# the READY-intent and open-position checks in ``reap_dead_scenarios``), not kept alive forever by
+# a frozen leg state. Stored as string VALUES to compare directly against the serialized runtime.
+_WATCHABLE_LEG_STATE_VALUES = frozenset(
+    {LegState.WAITING.value, LegState.APPROACHING.value, LegState.ARMED.value}
+)
+# An ADD-role rung sits WAITING until the 08 manage lane fires it and is only reachable while the
+# parent position is open (protected). A WAITING ADD on an otherwise-dead scenario must therefore
+# NOT count as watchable, or a scenario whose entry legs are all terminal would never be reaped.
+_ADD_ROLE_VALUE = LegRole.ADD.value
+# Freshness backstop: never reap a scenario whose last leg activity is within this window. Its value
+# outlives the 15-minute intent TTL (``entry/idempotency._INTENT_FRESHNESS``) with margin.
+#
+# ⚠️ SAFETY DEPENDS ON THE FILL REGIME, NOT ON THIS MAGNITUDE (§3-J latent coupling). Today a
+# scenario's order fate resolves at most ~15 min after its INTENT_EMITTED activity because entry
+# fills are SINGLE-SHOT SYNCHRONOUS shadow fills and a resume fill past the reservation window is
+# forbidden (``app/entry_execution`` / ``effect_store`` "a late fill is forbidden") — so by the time
+# grace lapses either a position exists (protected by A) or none ever will. The (A)+(C) checks are
+# the real invariant; this grace is only a coarse backstop over that same window.
+#
+# ⚠️ FUTURE ADAPTER: ``_LATE_FILL_STATES`` / ``PROTECTIVE_RECONCILE_REQUIRED`` (entry/lifecycle.py)
+# are unwired scaffolding for a real-venue RESTING-ORDER adapter. If such an adapter can fill a
+# resting order MORE than ``grace`` after the intent's activity (its intent row reaped at 15 min, no
+# position yet), a late fill could then open a position whose scenario this reaper already deleted →
+# an unprotected stranded position. When that adapter lands, protect must key on non-terminal
+# order/reservation liveness (not just a READY intent + this grace) — do NOT rely on enlarging grace.
+_DEAD_SCENARIO_REAP_GRACE_SECONDS = 1800.0
 
 
 def _band_payload(band: PriceBand) -> dict:
@@ -978,6 +1019,180 @@ class SqliteScenarioStore:
             # lock was held past ``timeout`` by another writer), NO transaction is active, and an
             # unconditional ROLLBACK raises "cannot rollback - no transaction is active", MASKING
             # the real "database is locked" cause. Only roll back a transaction that actually began.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def reap_dead_scenarios(
+        self,
+        now: datetime,
+        *,
+        protected_scenario_ids: Optional[frozenset[str]] = None,
+        grace_seconds: float = _DEAD_SCENARIO_REAP_GRACE_SECONDS,
+        batch_size: int = 500,
+        max_delete: Optional[int] = None,
+    ) -> int:
+        """Delete scenarios that can no longer produce a NEW entry and hold no live position.
+
+        The Layer-0 sweep for the no-clock-expiry accumulation ``reap_expired`` cannot reach (see
+        the module note): a state-based reaper, not a clock one. A scenario is KEPT — never reaped —
+        when ANY of these hold, and reaped only when NONE do:
+
+          (A) **Protected** — ``scenario_id in protected_scenario_ids``. A live shadow position's
+              scenario supplies its SL/TP/invalidation/thesis to the 08 manage lane and the boot
+              orphan-stop reconstruction (manage_execution.py:901,3128); deleting it strands that
+              position on a mark-only bracket. Pass the SAME set the clock reaper protects
+              (``effect_store.open_position_scenario_ids()``) so both lanes share one SSOT.
+          (B) **Watchable** — a non-ADD leg is in ``_WATCHABLE_LEG_STATE_VALUES`` ({WAITING,
+              APPROACHING, ARMED}); the watch lane can still arm a fresh entry from it. ADD rungs are
+              excluded (they sit WAITING until the manage lane fires them and only matter under an
+              open position, already covered by (A)).
+          (C) **Order in flight** — a READY intent in the outbox references this ``scenario_id``. It
+              can still FILL and open a position. The order lane marks an intent CONSUMED only AFTER
+              the position row exists (entry_execution → record_execution → open_position_scenario_ids
+              → mark_consumed), so at every instant of order processing EITHER a READY intent (C) OR
+              an open position (A) covers the scenario — there is no strand window. Leg state alone is
+              NOT a reliable resolution signal (the leg freezes at INTENT_EMITTED; its true fate lives
+              in the intents/effect stores), which is exactly why this checks the intent, not the leg.
+          (D) **Fresh** — the scenario's last activity (max of ``created_at`` and every leg's
+              ``last_occurred_at``) is within ``grace_seconds``; the late-fill backstop above.
+
+        The doomed set is computed on a READ connection (no write lock held during the O(table) scan
+        — the very hold that starved ``write_candidate`` before the db-lock fix), then deleted in
+        bounded batches under short ``BEGIN IMMEDIATE`` transactions, so the write-lock hold is
+        proportional to what is deleted, never to the whole (initially unbounded) table.
+
+        ``max_delete`` caps deletions PER CALL (the doomed set is still computed in full, but at most
+        this many rows are removed). It bounds worst-case write-lock contention when a large backlog
+        exists (e.g. the one-time 26k accumulation on first run): the reaper then drains the backlog
+        over several maintenance ticks instead of one long lock-holding burst. It is NOT a silent
+        truncation — the caller compares the returned count to the cap and logs a still-draining
+        backlog. Steady-state reaps a handful of rows per cycle, well under any cap. ``None`` = no cap
+        (the one-time prune script uses this, run with the bot stopped so contention is a non-issue).
+
+        TOCTOU-safe by construction: a doomed scenario has no watchable leg (so the watch lane cannot
+        advance/arm it), no READY intent (so no order can fill it into a position), and is past grace
+        — it is inert between the lock-free read and the batched delete, so no re-check is needed. A
+        scenario that opens a position mid-pass necessarily had a READY intent (C) and was therefore
+        never doomed. Deletion — not a status flip — is what caps growth, mirroring ``reap_expired``.
+        """
+        _require_aware(now, "now")
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        if max_delete is not None and max_delete < 0:
+            raise ValueError("max_delete must be non-negative or None")
+        protected = protected_scenario_ids or frozenset()
+        fresh_after = now - timedelta(seconds=grace_seconds)
+
+        # ── compute the doomed set on a READ connection (no write lock) ──
+        # Per-row isolation (mirrors the watch tick's per-leg fail-closed): a single malformed
+        # candidate/runtime row, or a naive-tz timestamp, must NOT abort the whole pass and let the
+        # table silently regrow. On any parse fault the affected scenario is KEPT (never reaped) —
+        # fail-safe, exactly like the (A)–(D) keep conditions.
+        read_conn = self._connect()
+        try:
+            ready_scenario_ids = {
+                json.loads(row["intent_json"])["scenario_id"]
+                for row in read_conn.execute(
+                    "SELECT intent_json FROM intents WHERE state = ?", (INTENT_READY,)
+                ).fetchall()
+            }
+            scenario_rows = read_conn.execute(
+                "SELECT scenario_id, candidate_json, created_at FROM scenarios WHERE status = ?",
+                (STATUS_ACTIVE,),
+            ).fetchall()
+            # leg_id → role and scenario birth, per active scenario (roles decide ADD exclusion).
+            roles_by_scenario: dict[str, dict[str, str]] = {}
+            activity_by_scenario: dict[str, datetime] = {}
+            unreadable: set[str] = set()  # scenarios whose row/leg failed to parse → force KEEP
+            for srow in scenario_rows:
+                scenario_id = srow["scenario_id"]
+                try:
+                    payload = json.loads(srow["candidate_json"])
+                    roles = {leg["leg_id"]: leg["role"] for leg in payload.get("legs", ())}
+                    created = datetime.fromisoformat(srow["created_at"])
+                    # Assert aware INSIDE the try: a naive-but-parseable timestamp would otherwise
+                    # slip through here and raise at the ``<= fresh_after`` compare below (outside any
+                    # guard), aborting the whole pass. Caught here → the scenario is kept (fail-safe).
+                    _require_aware(created, "created_at")
+                except (ValueError, TypeError, KeyError):
+                    unreadable.add(scenario_id)  # corrupt/naive row — keep it (never reap)
+                    continue
+                roles_by_scenario[scenario_id] = roles
+                activity_by_scenario[scenario_id] = created
+            watchable_scenarios: set[str] = set()
+            for lrow in read_conn.execute(
+                "SELECT scenario_id, leg_id, runtime_json FROM scenario_legs"
+            ).fetchall():
+                scenario_id = lrow["scenario_id"]
+                roles = roles_by_scenario.get(scenario_id)
+                if roles is None:
+                    continue  # leg of a non-active / already-gone / unreadable scenario — ignore
+                try:
+                    runtime = json.loads(lrow["runtime_json"])
+                    occurred = datetime.fromisoformat(runtime["last_occurred_at"])
+                    _require_aware(occurred, "last_occurred_at")  # naive → keep (see above)
+                    state = runtime["state"]
+                except (ValueError, TypeError, KeyError):
+                    # A leg we cannot read might be the one keeping the scenario alive — force KEEP.
+                    unreadable.add(scenario_id)
+                    continue
+                if occurred > activity_by_scenario[scenario_id]:
+                    activity_by_scenario[scenario_id] = occurred
+                if (
+                    roles.get(lrow["leg_id"]) != _ADD_ROLE_VALUE
+                    and state in _WATCHABLE_LEG_STATE_VALUES
+                ):
+                    watchable_scenarios.add(scenario_id)
+
+            doomed = [
+                scenario_id
+                for scenario_id in roles_by_scenario
+                if scenario_id not in protected
+                and scenario_id not in watchable_scenarios
+                and scenario_id not in ready_scenario_ids
+                and scenario_id not in unreadable
+                and activity_by_scenario[scenario_id] <= fresh_after
+            ]
+        finally:
+            read_conn.close()
+
+        # Cap deletions per call (a large backlog drains over several ticks, bounding lock
+        # contention). ``roles_by_scenario`` iterates in the SELECT's rowid order (oldest-inserted
+        # first), so the cap reaps the oldest dead rows first.
+        if max_delete is not None and len(doomed) > max_delete:
+            doomed = doomed[:max_delete]
+
+        if not doomed:
+            return 0
+
+        # ── delete the doomed set in bounded batches (short write-lock holds) ──
+        connection = self._connect()
+        try:
+            deleted = 0
+            for start in range(0, len(doomed), batch_size):
+                chunk = doomed[start : start + batch_size]
+                placeholders = ",".join("?" * len(chunk))
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute(
+                    f"DELETE FROM scenario_legs WHERE scenario_id IN ({placeholders})",
+                    chunk,
+                )
+                removed = connection.execute(
+                    f"DELETE FROM scenarios WHERE scenario_id IN ({placeholders})",
+                    chunk,
+                ).rowcount
+                connection.execute("COMMIT")
+                # Count rows ACTUALLY removed, not chunk length: the watch-lane clock reaper shares
+                # this protect-set SSOT and may have deleted a genuinely-dead row first, so an
+                # already-gone id must not inflate the count (which the caller compares to the cap).
+                deleted += removed if removed >= 0 else 0
+            return deleted
+        except Exception:
+            # Same ROLLBACK guard the other mutators use: a failed ``BEGIN IMMEDIATE`` (SQLITE_BUSY)
+            # leaves no active transaction, so an unconditional ROLLBACK would mask the real cause.
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise

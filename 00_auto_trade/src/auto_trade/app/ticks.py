@@ -146,6 +146,13 @@ _MARK_UNAVAILABLE_ESCALATION_SECONDS: float = 900.0
 # 대표님 still learns the feed is down, without the flood, and the bot keeps retrying + auto-resumes.
 _FEED_GAP_DOWN_TICKS: int = 2
 
+# Max dead scenario rows the calibration-tick reaper deletes per call. Steady-state reaps a handful
+# (well under this), so it never truncates normal operation; the cap only matters if a large backlog
+# exists (e.g. a restart onto the fix without first running scripts/ops/prune_dead_scenarios.py) — it
+# then drains the backlog over several calibration ticks (≈5min cadence) instead of one long
+# lock-holding burst that would contend with the live scan/watch writers.
+_DEAD_SCENARIO_REAP_MAX_PER_TICK: int = 2000
+
 
 class RuntimeTicks:
     """Shared runtime state + the five async loop ticks (constructor-injected ports)."""
@@ -497,6 +504,37 @@ class RuntimeTicks:
                 logger.info("outbox sweep: terminalized %d settled order rows", swept)
         except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
             logger.debug("outbox settled-order sweep failed", exc_info=True)
+        # Layer-0 scenario hygiene (2026-07-25): reap scenarios that can no longer produce a NEW
+        # entry and hold no live position. The clock reaper (``reap_expired``, run in the watch tick)
+        # cannot touch a no-clock-expiry setup (year-9999 sentinel), and a leg that emitted its intent
+        # / expired / invalidated freezes non-watchable while its ``scenarios`` row stays
+        # status='active' forever — so those rows accumulated without bound (26k live-measured). This
+        # state-based sweep removes them. The protect-set is the SAME live-position query the watch
+        # reaper and manage join use (one SSOT), read fresh here. Fail-soft and isolated for the same
+        # reason as the outbox sweep above: a hygiene fault must never abort the calibration tick.
+        try:
+            reaped = self._scenario_store.reap_dead_scenarios(
+                now,
+                protected_scenario_ids=self._effect_store.open_position_scenario_ids(),
+                max_delete=_DEAD_SCENARIO_REAP_MAX_PER_TICK,
+            )
+            if reaped:
+                # reaped == cap ⇒ a backlog is still draining (the one-time accumulation was not
+                # pre-cleared by scripts/ops/prune_dead_scenarios.py); it drains further next tick.
+                if reaped >= _DEAD_SCENARIO_REAP_MAX_PER_TICK:
+                    logger.info(
+                        "scenario sweep: reaped %d dead scenario rows (per-tick cap hit; "
+                        "backlog still draining — run scripts/ops/prune_dead_scenarios.py to clear "
+                        "it in one pass)",
+                        reaped,
+                    )
+                else:
+                    logger.info("scenario sweep: reaped %d dead scenario rows", reaped)
+        except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
+            # WARNING (not debug): a persistently-failing sweep silently lets the scenarios table
+            # regrow to the unbounded state this reaper exists to prevent — that must be visible at
+            # prod log levels, unlike the settled-order sweep above (whose failure is self-healing).
+            logger.warning("dead-scenario sweep failed", exc_info=True)
 
     def _run_exit_review_sync(self, now: datetime) -> None:
         # Post-hoc: fold every closed, markout-mature, not-yet-reviewed position into a durable
