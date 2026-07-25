@@ -938,3 +938,56 @@ def test_runner_slack_mult_disabled_config_is_neutral() -> None:
     # trail_runner_slack=1.0 disables the slack even for a confirmed proven runner.
     cfg = PayoffConfig(trail_runner_slack=1.0)
     assert _runner_slack_mult(frozenset({Situation.TREND_ALIVE}), 1.0, cfg) == 1.0
+
+
+# ============ missed_runner fix: trend-strength runner-slack dial (2026-07-25) ============
+_RUNNER = frozenset({Situation.TREND_ALIVE})  # proven runner set below via peak >= 0.5
+
+
+def test_runner_slack_wide_tier_only_in_trend_regime_with_room():
+    # A proven runner in a TREND regime with continuation structure intact gets the WIDE strong tier —
+    # the pullback-survival room (the missed_runner fix). _CONFIG: strong=3.0, mid=1.5.
+    assert _runner_slack_mult(
+        _RUNNER, 1.0, _CONFIG, current_regime=MarketRegime.TREND, continuation_intact=True
+    ) == pytest.approx(_CONFIG.trail_runner_slack_strong)
+
+
+def test_runner_slack_mid_tier_when_no_room_or_barrier_rejection():
+    # TREND regime but no runway ahead (continuation_intact False) -> mid tier, never the wide room.
+    assert _runner_slack_mult(
+        _RUNNER, 1.0, _CONFIG, current_regime=MarketRegime.TREND, continuation_intact=False
+    ) == pytest.approx(_CONFIG.trail_runner_slack)
+    # a co-firing PROFIT_BARRIER_REJECTION (structure stalled at the barrier) also withholds the wide tier.
+    assert _runner_slack_mult(
+        frozenset({Situation.TREND_ALIVE, Situation.PROFIT_BARRIER_REJECTION}),
+        1.0, _CONFIG, current_regime=MarketRegime.TREND, continuation_intact=True,
+    ) == pytest.approx(_CONFIG.trail_runner_slack)
+
+
+def test_runner_slack_mid_tier_outside_trend_regime():
+    # RANGE / TRANSITION / UNKNOWN regime -> a proven runner keeps only the mid tier (no extra room in chop).
+    for regime in (MarketRegime.RANGE, MarketRegime.TRANSITION, MarketRegime.UNKNOWN, None):
+        assert _runner_slack_mult(
+            _RUNNER, 1.0, _CONFIG, current_regime=regime, continuation_intact=True
+        ) == pytest.approx(_CONFIG.trail_runner_slack), regime
+
+
+def test_runner_slack_dial_never_tightens_below_the_mid_tier():
+    # PURE WIDENING invariant: for any proven-runner tick, the dial is >= the mid tier (== pre-fix 1.5),
+    # so the fix can never make a winner's trail TIGHTER than S2 did. Only exhaustion / non-runner tighten.
+    for regime in (MarketRegime.TREND, MarketRegime.RANGE, MarketRegime.TRANSITION, None):
+        for intact in (True, False):
+            assert _runner_slack_mult(
+                _RUNNER, 1.0, _CONFIG, current_regime=regime, continuation_intact=intact
+            ) >= _CONFIG.trail_runner_slack
+
+
+def test_runner_slack_wide_tier_still_yields_to_exhaustion_and_non_runner():
+    # The wide tier NEVER overrides the giveback / non-runner guards (giveback bound preserved).
+    assert _runner_slack_mult(
+        frozenset({Situation.TREND_ALIVE, Situation.EXHAUSTION_GIVEBACK}),
+        1.0, _CONFIG, current_regime=MarketRegime.TREND, continuation_intact=True,
+    ) == 1.0
+    assert _runner_slack_mult(  # not yet a proven runner
+        _RUNNER, 0.49, _CONFIG, current_regime=MarketRegime.TREND, continuation_intact=True
+    ) == 1.0

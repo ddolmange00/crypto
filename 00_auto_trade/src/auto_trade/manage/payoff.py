@@ -66,6 +66,17 @@ class PayoffConfig:
     # >1 loosens the ratchet so a live winner is not choked by the micro-swing-tight trail on a normal
     # pullback (live missed_runner left up to +1.27R). 1.0 = pre-S2 (byte-identical). Paper-tunable knob.
     trail_runner_slack: float = 1.5
+    # STRONG-trend runner slack (2026-07-25 missed_runner fix): the WIDE tier used only when the caller
+    # sees a proven runner in a TREND regime with continuation structure intact (barrier room ahead) —
+    # the "School A" trend-following doctrine (wider trail in a strong trend, tighten as it weakens /
+    # structure breaks). This is the pullback-survival room the binary 1.0/1.5 lacked: live BNBUSDT short
+    # rode +0.59R, the 1.5-slack trail cut it on a 0.26R pullback, then price ran +2.24R (captured ~10%).
+    # 3.0 = the chandelier/supertrend literature default (ATRx3); anchored on our nearer micro-swing it
+    # yields ~0.9-2.1xATR of buffer (vs 0.5-1.05x at 1.5). A forward-reweight (09 IC) paper-tune target,
+    # NOT a turnkey crypto number (0-A). Giveback stays bounded: the moment a runner gives back >0.5R the
+    # EXHAUSTION_GIVEBACK short-circuit drops the slack to 1.0, so the wide tier only ever applies while
+    # the runner is NOT handing back its peak. Must be >= trail_runner_slack (never tighter than the mid tier).
+    trail_runner_slack_strong: float = 3.0
     min_bars_before_breakeven: int = 3
     # -- protective noise floor (2026-07-22 실사고) -------------------------------
     # A stop closer to the mark than the market's own noise is not protection: it is a
@@ -117,6 +128,7 @@ class PayoffConfig:
             "conviction_buffer_min",
             "conviction_buffer_max",
             "trail_runner_slack",
+            "trail_runner_slack_strong",
             "min_stop_atr_mult",
             "min_proven_r",
             "min_stop_fee_mult",
@@ -136,6 +148,9 @@ class PayoffConfig:
         # S2's intent — so reject it; 1.0 disables the slack (byte-identical), >1.0 loosens.
         if self.trail_runner_slack < 1.0:
             raise ValueError("trail_runner_slack must be >= 1.0 (below 1 would tighten winners)")
+        # The strong tier must never be TIGHTER than the mid tier — the trend dial only ever widens.
+        if self.trail_runner_slack_strong < self.trail_runner_slack:
+            raise ValueError("trail_runner_slack_strong must be >= trail_runner_slack")
         for name in ("tp1_scaleout_base", "tp1_scaleout_min", "tp1_scaleout_max"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

@@ -921,6 +921,11 @@ def run_manage_tick(
             max_favorable_r=max_favorable_r,
             planned_add_leg=planned_add_leg,
             firing_situations=firing_situations,
+            # missed_runner fix (2026-07-25): the runner trail widens (survives normal pullbacks) only in
+            # a TREND regime with continuation structure intact — reuse the coherent regime read + the
+            # already-computed B1 ``barrier_room_ok`` (same major-VPVR SSOT), no new I/O.
+            current_regime=current_regime,
+            continuation_intact=pyramid_reads.barrier_room_ok,
         )
         if stop_price is not None:
             proposed_geometry = ProposedGeometry(stop_price=stop_price)
@@ -1288,33 +1293,55 @@ def _runner_slack_mult(
     firing_situations: frozenset[Situation],
     max_favorable_r: Optional[float],
     config: PayoffConfig,
+    *,
+    current_regime: Optional[MarketRegime] = None,
+    continuation_intact: bool = True,
 ) -> float:
-    """S2 (2026-07-24) winner-runner trail slack multiplier (1.0 = pre-S2, byte-identical).
+    """Winner-runner trail slack multiplier — a 3-tier trend-strength dial (1.0 = pre-S2 byte-identical).
 
     Loosen the structure-anchored trail's ATR buffer ONLY for a CONFIRMED live runner: TREND_ALIVE
     or HEALTHY_PULLBACK firing on a position already past ``min_proven_r`` (the system's existing
-    "proven runner" bar, reused — no new number). EXHAUSTION_GIVEBACK is mutually exclusive with
-    TREND_ALIVE/HEALTHY_PULLBACK — all three derive from the single tri-state ``exhausted`` giveback
-    flag (soft_facts: EXHAUSTION requires ``exhausted is True``; both runner facts require
-    ``exhausted is False``), so a runner giving back its peak can never reach the confirm set and its
-    trail stays tight (momentum only splits TREND_ALIVE vs HEALTHY_PULLBACK, NOT runner-vs-exhaustion).
-    A non-runner (peak below ``min_proven_r``, which TREND_ALIVE alone does NOT guarantee), a weakening
-    thesis, or a neutral tick returns 1.0 so nothing is loosened.
+    "proven runner" bar). EXHAUSTION_GIVEBACK is mutually exclusive with TREND_ALIVE/HEALTHY_PULLBACK —
+    all three derive from the single tri-state ``exhausted`` giveback flag — so a runner giving back its
+    peak can never reach the confirm set and its trail stays tight.
+
+    Three tiers (2026-07-25 missed_runner fix — the binary 1.0/1.5 cut winners on normal pullbacks):
+      * **STRONG (``trail_runner_slack_strong``, wide)** — a proven runner in a TREND regime with
+        continuation structure intact. This is the pullback-survival room a trending winner needs: the
+        regime (not the instantaneous momentum) is the trend read, because a HEALTHY_PULLBACK has
+        momentum<0 BY DEFINITION, so a momentum gate would deny room exactly when the pullback is cutting
+        the winner. ``continuation_intact`` (the caller's B1 ``barrier_room_ok`` — same major-VPVR SSOT)
+        withholds the wide tier when price is about to stall at an opposing barrier / the book is unusable.
+      * **MID (``trail_runner_slack``, 1.5)** — a proven runner NOT in a strong-trend regime, or with
+        structure caution (barrier ahead / rejection). The pre-fix behaviour, preserved.
+      * **TIGHT (1.0)** — not a proven runner, or EXHAUSTION_GIVEBACK is handing back the peak.
+    The dial is PURE WIDENING: a proven runner never gets a slack below the 1.5 mid tier (== pre-fix), so
+    no case tightens vs today. Unsupplied ``current_regime`` / ``continuation_intact`` defaults keep the
+    pre-fix 1.5 mid tier (a caller that does not thread the new reads is byte-identical to S2).
     """
     # Defense-in-depth (safety-auditor §3-J): TREND_ALIVE/HEALTHY_PULLBACK and EXHAUSTION_GIVEBACK are
     # mutually exclusive TODAY (all derive from the single tri-state ``exhausted`` in soft_facts), so
     # a giving-back runner already cannot reach the confirm set below. Make that guarantee EXPLICIT so
     # a future classifier edit that let a giveback fact co-fire can never silently loosen the trail of
-    # a runner that is handing back its peak.
+    # a runner that is handing back its peak. This is ALSO the giveback bound for the wide tier: the
+    # moment giveback exceeds the exhaustion cap the slack collapses to 1.0, so the wide tier can never
+    # apply while a runner is reversing.
     if Situation.EXHAUSTION_GIVEBACK in firing_situations:
         return 1.0
     runner_confirmed = bool(
         firing_situations & {Situation.TREND_ALIVE, Situation.HEALTHY_PULLBACK}
     )
     is_proven_runner = (_finite(max_favorable_r) or 0.0) >= config.min_proven_r
-    if runner_confirmed and is_proven_runner:
-        return config.trail_runner_slack
-    return 1.0
+    if not (runner_confirmed and is_proven_runner):
+        return 1.0
+    # Structure caution: a barrier rejection fired, or there is no runway ahead (barrier too close /
+    # unusable book). Withhold the WIDE tier — keep the pre-fix 1.5 mid tier (never tighter).
+    structure_caution = (
+        Situation.PROFIT_BARRIER_REJECTION in firing_situations or not continuation_intact
+    )
+    if current_regime is MarketRegime.TREND and not structure_caution:
+        return config.trail_runner_slack_strong
+    return config.trail_runner_slack
 
 
 def _tighten_stop_candidate(
@@ -1329,6 +1356,8 @@ def _tighten_stop_candidate(
     max_favorable_r: Optional[float],
     planned_add_leg=None,
     firing_situations: frozenset[Situation] = frozenset(),
+    current_regime: Optional[MarketRegime] = None,
+    continuation_intact: bool = True,
 ) -> Optional[float]:
     """The protective stop a TIGHTEN_STOP decision proposes, or ``None`` to abstain.
 
@@ -1348,7 +1377,13 @@ def _tighten_stop_candidate(
     BOTH candidates and keep the MORE protective one (side-aware), the same protection the CAS would
     ratchet to.
     """
-    runner_slack_mult = _runner_slack_mult(firing_situations, max_favorable_r, config)
+    runner_slack_mult = _runner_slack_mult(
+        firing_situations,
+        max_favorable_r,
+        config,
+        current_regime=current_regime,
+        continuation_intact=continuation_intact,
+    )
     if situation is Situation.BREAKEVEN_EARNED:
         be_stop = None if bars_held is None else breakeven_stop(frame, bars_held, config)
         if Situation.EXHAUSTION_GIVEBACK in firing_situations:
