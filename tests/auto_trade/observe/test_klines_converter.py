@@ -30,7 +30,21 @@ def _aligned_base_ms(timeframe: Timeframe) -> int:
     return base_s * 1000
 
 
-def _row(open_ms: int, interval_s: int, *, o=100.0, h=110.0, low=90.0, c=105.0, v=12.5, close_ms=None):
+def _row(
+    open_ms: int,
+    interval_s: int,
+    *,
+    o=100.0,
+    h=110.0,
+    low=90.0,
+    c=105.0,
+    v=12.5,
+    close_ms=None,
+    quote_v="999999.9",
+    trades=250,
+    taker_base="1.0",
+    taker_quote="1.0",
+):
     if close_ms is None:
         # Real Binance wire value: openTime + interval - 1ms.
         close_ms = open_ms + interval_s * 1000 - 1
@@ -42,11 +56,11 @@ def _row(open_ms: int, interval_s: int, *, o=100.0, h=110.0, low=90.0, c=105.0, 
         str(c),
         str(v),
         close_ms,
-        "999999.9",  # quote asset volume (ignored)
-        250,          # number of trades (ignored)
-        "1.0",       # taker buy base (ignored)
-        "1.0",       # taker buy quote (ignored)
-        "0",         # unused field
+        quote_v,      # 7 quote asset volume
+        trades,       # 8 number of trades
+        taker_base,   # 9 taker buy base asset volume
+        taker_quote,  # 10 taker buy quote asset volume
+        "0",          # 11 ignore
     ]
 
 
@@ -212,3 +226,112 @@ def test_unsupported_timeframe_cadence_is_rejected() -> None:
 def test_returned_values_are_candlebar_instances() -> None:
     candles = klines_to_candles(_series(Timeframe.M5, 2), timeframe=Timeframe.M5)
     assert all(isinstance(candle, CandleBar) for candle in candles)
+
+
+# ---------------------------------------------------------------------------
+# additive order-flow block (wire indices 7..10) — same response, no extra GET
+# ---------------------------------------------------------------------------
+
+
+def test_flow_fields_are_parsed_from_a_real_wire_row() -> None:
+    # Verbatim /fapi/v1/klines row (public GET probe, BTCUSDT 1m, 2026-07-26):
+    # quote volume 321.8346 ~= 0.005 * 64367, taker buy quote 64.367 = 0.001 * 64367.
+    row = [
+        1_785_022_140_000,
+        "64366.90",
+        "64367.00",
+        "64366.90",
+        "64367.00",
+        "0.005",
+        1_785_022_199_999,
+        "321.83460",
+        2,
+        "0.001",
+        "64.36700",
+        "0",
+    ]
+
+    (candle,) = klines_to_candles([row], timeframe=Timeframe.M1)
+
+    assert candle.volume == pytest.approx(0.005)
+    assert candle.quote_volume == pytest.approx(321.8346)
+    assert candle.trade_count == 2
+    assert candle.taker_buy_volume == pytest.approx(0.001)
+    assert candle.taker_buy_quote_volume == pytest.approx(64.367)
+
+
+def test_legacy_six_field_row_leaves_flow_fields_absent_not_zero() -> None:
+    # Explicit absence: a row that carries only the six core fields must not
+    # fabricate a 0.0 flow reading (0.0 is a real value — "all sell" delta).
+    interval_s = timeframe_seconds(Timeframe.M5)
+    open_ms = _aligned_base_ms(Timeframe.M5)
+    row = _row(open_ms, interval_s)[:6]  # openTime..volume only
+
+    (candle,) = klines_to_candles([row], timeframe=Timeframe.M5)
+
+    assert candle.quote_volume is None
+    assert candle.trade_count is None
+    assert candle.taker_buy_volume is None
+    assert candle.taker_buy_quote_volume is None
+
+
+def test_partial_row_parses_only_the_present_flow_prefix() -> None:
+    interval_s = timeframe_seconds(Timeframe.M5)
+    open_ms = _aligned_base_ms(Timeframe.M5)
+    row = _row(open_ms, interval_s)[:9]  # through index 8 (number of trades)
+
+    (candle,) = klines_to_candles([row], timeframe=Timeframe.M5)
+
+    assert candle.quote_volume == pytest.approx(999999.9)
+    assert candle.trade_count == 250
+    assert candle.taker_buy_volume is None
+    assert candle.taker_buy_quote_volume is None
+
+
+@pytest.mark.parametrize("bad", ("nan", "inf", "garbage", None, "-1"))
+def test_unusable_flow_value_drops_only_that_field_and_keeps_the_bar(bad) -> None:
+    interval_s = timeframe_seconds(Timeframe.M5)
+    open_ms = _aligned_base_ms(Timeframe.M5)
+    row = _row(open_ms, interval_s, quote_v=bad)
+
+    (candle,) = klines_to_candles([row], timeframe=Timeframe.M5)
+
+    # The six core fields own the fail-closed contract; the additive block does not.
+    assert candle.close == pytest.approx(105.0)
+    assert candle.volume == pytest.approx(12.5)
+    assert candle.quote_volume is None
+    assert candle.taker_buy_volume == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("bad_count", ("250.5", -3, "garbage", None, True))
+def test_non_integral_or_negative_trade_count_is_absent(bad_count) -> None:
+    interval_s = timeframe_seconds(Timeframe.M5)
+    open_ms = _aligned_base_ms(Timeframe.M5)
+    row = _row(open_ms, interval_s, trades=bad_count)
+
+    (candle,) = klines_to_candles([row], timeframe=Timeframe.M5)
+
+    assert candle.trade_count is None
+    assert candle.quote_volume == pytest.approx(999999.9)
+
+
+def test_taker_buy_volume_above_total_volume_is_dropped_not_fatal() -> None:
+    # Physically impossible (taker buys are a subset of total volume): drop the
+    # single incoherent field rather than discard an otherwise valid bar.
+    interval_s = timeframe_seconds(Timeframe.M5)
+    open_ms = _aligned_base_ms(Timeframe.M5)
+    row = _row(open_ms, interval_s, v=12.5, taker_base="12.6", taker_quote="9999999.9")
+
+    (candle,) = klines_to_candles([row], timeframe=Timeframe.M5)
+
+    assert candle.taker_buy_volume is None
+    # taker buy quote above quote volume is the same impossibility on the quote axis.
+    assert candle.taker_buy_quote_volume is None
+    assert candle.volume == pytest.approx(12.5)
+
+
+def test_flow_block_does_not_disturb_the_core_series() -> None:
+    candles = klines_to_candles(_series(Timeframe.M5, 4), timeframe=Timeframe.M5)
+
+    assert candle_cadence_errors(candles, Timeframe.M5) == ()
+    assert all(candle.trade_count == 250 for candle in candles)

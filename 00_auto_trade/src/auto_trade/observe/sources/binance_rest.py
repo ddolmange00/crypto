@@ -106,9 +106,13 @@ WEAPON_OWNED_FRESHNESS_FIELDS = (
     CROWD_TOP_DIVERGENCE_Z_FIELD,
 )
 
-# Binance USD-M kline row layout (index -> field). Only 0..5 are consumed; the wire
-# closeTime (index 6 = openTime + interval - 1ms) is intentionally NOT trusted (see
-# klines_to_candles). https://binance-docs.github.io/apidocs/futures/en/#kline-candlestick-data
+# Binance USD-M kline row layout (index -> field). Indices 0..5 are the required core;
+# the wire closeTime (index 6 = openTime + interval - 1ms) is intentionally NOT trusted
+# (see klines_to_candles); indices 7..10 are the per-bar order-flow aggregates the same
+# response already carries (verified against a live public GET probe, BTCUSDT 1m
+# 2026-07-26: quote volume = volume * price and taker buy quote = taker buy base *
+# price); index 11 is documented "ignore".
+# https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Kline-Candlestick-Data
 _KLINE_OPEN_TIME = 0
 _KLINE_OPEN = 1
 _KLINE_HIGH = 2
@@ -116,6 +120,10 @@ _KLINE_LOW = 3
 _KLINE_CLOSE = 4
 _KLINE_VOLUME = 5
 _KLINE_MIN_FIELDS = 6
+_KLINE_QUOTE_VOLUME = 7
+_KLINE_TRADE_COUNT = 8
+_KLINE_TAKER_BUY_VOLUME = 9
+_KLINE_TAKER_BUY_QUOTE_VOLUME = 10
 _KLINE_PRICE_FIELDS = (
     ("open", _KLINE_OPEN),
     ("high", _KLINE_HIGH),
@@ -267,6 +275,54 @@ def _aligned_divergences(
     return aligned
 
 
+def _optional_non_negative(row: Sequence[object], index: int) -> Optional[float]:
+    """Row cell -> finite non-negative float, or ``None`` when absent/unusable.
+
+    Used only for the additive flow block: a short row (index absent), a non-finite
+    or non-numeric cell, or a negative aggregate yields explicit absence for that one
+    field instead of a raise. The required core fields keep their fail-closed contract.
+    """
+    if index >= len(row):
+        return None
+    value = _parse_finite(row[index])
+    if value is None or value < 0:
+        return None
+    return value
+
+
+def _kline_flow_fields(row: Sequence[object], *, volume: float) -> dict[str, object]:
+    """Additive per-bar order-flow kwargs (wire indices 7..10) for :class:`CandleBar`.
+
+    Non-fatal by design (the six core OHLCV fields own the fail-closed contract): a
+    legacy/short row or an unusable cell degrades that single field to ``None`` —
+    explicit absence, never a fabricated 0.0 — and the bar survives intact.
+
+    ``trade_count`` is a count, so a non-integral or negative value is not a count at
+    all and drops. A taker buy aggregate above the bar's total on the same axis is
+    physically impossible (taker buys are a subset), so it drops here rather than
+    tripping the ``CandleBar`` coherence guard and discarding the whole bar.
+    """
+    quote_volume = _optional_non_negative(row, _KLINE_QUOTE_VOLUME)
+    taker_buy_volume = _optional_non_negative(row, _KLINE_TAKER_BUY_VOLUME)
+    taker_buy_quote_volume = _optional_non_negative(row, _KLINE_TAKER_BUY_QUOTE_VOLUME)
+    raw_count = _optional_non_negative(row, _KLINE_TRADE_COUNT)
+    trade_count = int(raw_count) if raw_count is not None and raw_count.is_integer() else None
+    if taker_buy_volume is not None and taker_buy_volume > volume:
+        taker_buy_volume = None
+    if (
+        taker_buy_quote_volume is not None
+        and quote_volume is not None
+        and taker_buy_quote_volume > quote_volume
+    ):
+        taker_buy_quote_volume = None
+    return {
+        "quote_volume": quote_volume,
+        "trade_count": trade_count,
+        "taker_buy_volume": taker_buy_volume,
+        "taker_buy_quote_volume": taker_buy_quote_volume,
+    }
+
+
 # Deferred (slice-30 safety review, accepted): this is the pure klines *converter*
 # only. The klines producer *fetch* method — the one that calls the transport for
 # ``KLINES_PATH`` and hands the rows to this converter — is an I-2 responsibility
@@ -293,6 +349,12 @@ def klines_to_candles(
     Every row is returned, including the last (possibly still-forming) bar — pruning
     unclosed bars is the builder's job against the coherent watermark
     (builder.py:99-102), not the converter's.
+
+    The additive order-flow block (indices 7..10 -> ``quote_volume``/``trade_count``/
+    ``taker_buy_volume``/``taker_buy_quote_volume``) rides the SAME response, so it costs
+    no extra request. It is parsed non-fatally (``_kline_flow_fields``): a legacy six-field
+    row or an unusable cell leaves that one field ``None`` (explicit absence) and never
+    discards a bar whose required fields are sound.
     """
     interval = timedelta(seconds=timeframe_seconds(timeframe))
     candles: List[CandleBar] = []
@@ -320,6 +382,7 @@ def klines_to_candles(
             low=prices["low"],
             close=prices["close"],
             volume=volume,
+            **_kline_flow_fields(row, volume=volume),
         )
         if previous_open is not None and open_time <= previous_open:
             raise ValueError("kline open_time must be strictly increasing")

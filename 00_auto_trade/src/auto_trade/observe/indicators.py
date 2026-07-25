@@ -163,6 +163,63 @@ def confirmed_swing_highs(
     return tuple(pivots)
 
 
+def bar_taker_delta(bar: CandleBar) -> Optional[float]:
+    """Signed taker (aggressor) volume of one bar: buys - sells, in base units.
+
+    The exchange reports only the taker BUY share, so the sell share is the remainder
+    of the bar's total volume: ``sells = volume - taker_buy_volume`` and therefore
+    ``delta = taker_buy - sells = 2 * taker_buy_volume - volume``. The result is bounded
+    by ``[-volume, +volume]`` (fully sell-side .. fully buy-side) because the model
+    guarantees ``taker_buy_volume <= volume``.
+
+    ``None`` when the source did not carry the taker aggregate — an unknown delta is
+    absent, never 0.0 (0.0 is the real "perfectly balanced bar" reading).
+    """
+    if bar.taker_buy_volume is None:
+        return None
+    return 2.0 * bar.taker_buy_volume - bar.volume
+
+
+def cumulative_volume_delta(bars: Sequence[CandleBar]) -> list[Optional[float]]:
+    """Running sum of :func:`bar_taker_delta` over ``bars`` (CVD), aligned 1:1 to input.
+
+    Entry ``i`` is the cumulative delta through bar ``i``. A bar whose delta is unknown
+    breaks the sum irrecoverably — the missing term cannot be zero-filled without
+    silently claiming balanced flow — so entry ``i`` and **every later entry** are
+    ``None``. Restarting the accumulation after a hole would emit levels that look
+    absolute but are not comparable to the pre-hole ones, which is the failure mode this
+    rule exists to prevent.
+
+    Pure and replay-deterministic; the caller owns the closed-bar slicing (feeding an
+    unclosed bar repaints the newest CVD level and is a lookahead-class error).
+    """
+    running = 0.0
+    broken = False
+    series: list[Optional[float]] = []
+    for bar in bars:
+        delta = bar_taker_delta(bar)
+        if delta is None:
+            broken = True
+        if broken:
+            series.append(None)
+            continue
+        running += delta
+        series.append(running)
+    return series
+
+
+def average_trade_size(bar: CandleBar) -> Optional[float]:
+    """Mean executed size per trade in the bar (``volume / trade_count``), base units.
+
+    Separates "one whale" from "a thousand retail clips" at identical volume.
+    ``None`` when the trade count is absent or zero — a bar with no trades has no
+    average size (never a division by zero, never a fabricated 0.0).
+    """
+    if bar.trade_count is None or bar.trade_count <= 0:
+        return None
+    return bar.volume / bar.trade_count
+
+
 def hurst_exponent(
     series: Sequence[float], *, min_lag: int = 10, max_lag: int = 100
 ) -> Optional[float]:
@@ -236,8 +293,11 @@ def hurst_exponent(
 
 
 __all__ = [
+    "average_trade_size",
+    "bar_taker_delta",
     "confirmed_swing_highs",
     "confirmed_swing_lows",
+    "cumulative_volume_delta",
     "hurst_exponent",
     "wilder_adx",
     "wilder_atr",

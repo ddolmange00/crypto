@@ -60,6 +60,75 @@ def test_candle_rejects_impossible_ohlc():
         )
 
 
+def test_candle_flow_fields_default_to_absent():
+    # Additive block: every pre-existing six-field construction stays valid and
+    # reads as explicit absence (None), never a fabricated 0.0.
+    bar = _bar()
+
+    assert bar.quote_volume is None
+    assert bar.trade_count is None
+    assert bar.taker_buy_volume is None
+    assert bar.taker_buy_quote_volume is None
+
+
+def test_candle_accepts_a_coherent_flow_block():
+    bar = CandleBar(
+        open_time=NOW - timedelta(minutes=1),
+        close_time=NOW,
+        open=100.0,
+        high=102.0,
+        low=99.0,
+        close=101.0,
+        volume=12.0,
+        quote_volume=1206.0,
+        trade_count=30,
+        taker_buy_volume=7.0,
+        taker_buy_quote_volume=703.5,
+    )
+
+    assert bar.trade_count == 30
+    assert bar.taker_buy_volume == 7.0
+
+
+@pytest.mark.parametrize(
+    "field",
+    ("quote_volume", "taker_buy_volume", "taker_buy_quote_volume"),
+)
+@pytest.mark.parametrize("bad", (-1.0, float("nan"), float("inf")))
+def test_candle_rejects_negative_or_nonfinite_flow_values(field, bad):
+    with pytest.raises(ValueError, match=field):
+        _bar_with(**{field: bad})
+
+
+@pytest.mark.parametrize("bad", (-1, 2.5, True, "3"))
+def test_candle_rejects_non_integer_trade_count(bad):
+    with pytest.raises(ValueError, match="trade_count"):
+        _bar_with(trade_count=bad)
+
+
+def test_candle_rejects_taker_buy_volume_above_total_volume():
+    with pytest.raises(ValueError, match="taker_buy_volume"):
+        _bar_with(taker_buy_volume=12.5)  # volume is 12.0
+
+
+def test_candle_rejects_taker_buy_quote_above_quote_volume():
+    with pytest.raises(ValueError, match="taker_buy_quote_volume"):
+        _bar_with(quote_volume=100.0, taker_buy_quote_volume=100.5)
+
+
+def _bar_with(**flow):
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=1),
+        close_time=NOW,
+        open=100.0,
+        high=102.0,
+        low=99.0,
+        close=101.0,
+        volume=12.0,
+        **flow,
+    )
+
+
 def test_orderbook_rejects_crossed_quotes():
     with pytest.raises(ValueError, match="crossed"):
         OrderBookSnapshot(

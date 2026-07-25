@@ -14,8 +14,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.observe.indicators import (
+    average_trade_size,
+    bar_taker_delta,
     confirmed_swing_highs,
     confirmed_swing_lows,
+    cumulative_volume_delta,
     wilder_atr,
 )
 from auto_trade.observe.models import CandleBar
@@ -146,3 +149,77 @@ def test_confirmed_swings_too_short_returns_empty():
     series = _low_series([5, 3, 5, 4])
     assert confirmed_swing_lows(series, 2) == ()
     assert confirmed_swing_highs(_high_series([3, 5, 3, 4]), 2) == ()
+
+
+# --------------------------------------------------- per-bar order-flow organs
+
+
+def _flow_bar(index: int, *, volume: float, taker_buy=None, trades=None) -> CandleBar:
+    return CandleBar(
+        open_time=BASE + timedelta(hours=index),
+        close_time=BASE + timedelta(hours=index + 1),
+        open=100.0,
+        high=101.0,
+        low=99.0,
+        close=100.0,
+        volume=volume,
+        taker_buy_volume=taker_buy,
+        trade_count=trades,
+    )
+
+
+def test_bar_taker_delta_is_buy_minus_sell_volume():
+    # taker sells = volume - taker buys, so delta = 2 * taker_buy - volume.
+    assert bar_taker_delta(_flow_bar(0, volume=10.0, taker_buy=7.0)) == pytest.approx(4.0)
+    assert bar_taker_delta(_flow_bar(0, volume=10.0, taker_buy=3.0)) == pytest.approx(-4.0)
+    assert bar_taker_delta(_flow_bar(0, volume=10.0, taker_buy=5.0)) == pytest.approx(0.0)
+
+
+def test_bar_taker_delta_saturates_at_full_one_sided_volume():
+    assert bar_taker_delta(_flow_bar(0, volume=10.0, taker_buy=10.0)) == pytest.approx(10.0)
+    assert bar_taker_delta(_flow_bar(0, volume=10.0, taker_buy=0.0)) == pytest.approx(-10.0)
+    assert bar_taker_delta(_flow_bar(0, volume=0.0, taker_buy=0.0)) == pytest.approx(0.0)
+
+
+def test_bar_taker_delta_absent_when_the_source_did_not_carry_it():
+    assert bar_taker_delta(_flow_bar(0, volume=10.0)) is None
+
+
+def test_cumulative_volume_delta_runs_the_signed_sum():
+    bars = (
+        _flow_bar(0, volume=10.0, taker_buy=7.0),   # +4
+        _flow_bar(1, volume=10.0, taker_buy=3.0),   # -4
+        _flow_bar(2, volume=10.0, taker_buy=8.0),   # +6
+    )
+
+    assert cumulative_volume_delta(bars) == [
+        pytest.approx(4.0),
+        pytest.approx(0.0),
+        pytest.approx(6.0),
+    ]
+
+
+def test_cumulative_volume_delta_is_unrecoverable_after_a_hole():
+    # A cumulative sum with a missing term is not a cumulative sum: everything
+    # from the gap onward is absent rather than silently zero-filled.
+    bars = (
+        _flow_bar(0, volume=10.0, taker_buy=7.0),
+        _flow_bar(1, volume=10.0),  # source carried no taker volume
+        _flow_bar(2, volume=10.0, taker_buy=8.0),
+    )
+
+    assert cumulative_volume_delta(bars) == [pytest.approx(4.0), None, None]
+
+
+def test_cumulative_volume_delta_empty_series():
+    assert cumulative_volume_delta(()) == []
+
+
+def test_average_trade_size_divides_volume_by_trade_count():
+    assert average_trade_size(_flow_bar(0, volume=10.0, trades=4)) == pytest.approx(2.5)
+    assert average_trade_size(_flow_bar(0, volume=0.0, trades=4)) == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("trades", (None, 0))
+def test_average_trade_size_absent_without_a_positive_trade_count(trades):
+    assert average_trade_size(_flow_bar(0, volume=10.0, trades=trades)) is None

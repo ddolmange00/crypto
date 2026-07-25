@@ -153,6 +153,18 @@ class CandleBar:
     low: float
     close: float
     volume: float
+    # ── Additive per-bar order-flow block (optional, default absent) ───────────
+    # The same Binance USD-M kline response that carries OHLCV already carries these
+    # four aggregates (wire indices 7..10), so they cost zero extra requests. They are
+    # additive and default ``None`` — every pre-existing six-field construction stays
+    # valid, and ``None`` means "the source did not carry it", never 0.0 (a 0.0 taker
+    # buy volume is a real, fully sell-side bar and must stay distinguishable from an
+    # unknown one). Derived reads (taker delta / CVD / average trade size) live in
+    # ``observe/indicators.py``; this model owns only the value invariants.
+    quote_volume: Optional[float] = None
+    trade_count: Optional[int] = None
+    taker_buy_volume: Optional[float] = None
+    taker_buy_quote_volume: Optional[float] = None
 
     def __post_init__(self) -> None:
         _aware(self.open_time, "open_time")
@@ -167,6 +179,29 @@ class CandleBar:
         if self.low > min(self.open, self.close, self.high):
             raise ValueError("low must be the least OHLC value")
         _finite_non_negative(self.volume, "volume")
+        for name in ("quote_volume", "taker_buy_volume", "taker_buy_quote_volume"):
+            value = getattr(self, name)
+            if value is not None:
+                _finite_non_negative(value, name)
+        if self.trade_count is not None and (
+            isinstance(self.trade_count, bool)
+            or not isinstance(self.trade_count, int)
+            or self.trade_count < 0
+        ):
+            raise ValueError("trade_count must be a non-negative integer")
+        # Taker buys are a subset of the bar's total volume on both axes, so an
+        # excess is physically impossible — reject it here (same stance as the OHLC
+        # coherence guard) rather than let it reach the delta math, where it would
+        # read as more buying than there was trading. The kline parser drops such a
+        # field to ``None`` before construction, so a well-formed feed never trips this.
+        if self.taker_buy_volume is not None and self.taker_buy_volume > self.volume:
+            raise ValueError("taker_buy_volume cannot exceed volume")
+        if (
+            self.taker_buy_quote_volume is not None
+            and self.quote_volume is not None
+            and self.taker_buy_quote_volume > self.quote_volume
+        ):
+            raise ValueError("taker_buy_quote_volume cannot exceed quote_volume")
 
 
 def validate_closed_candles(candles: Iterable[CandleBar], *, watermark: datetime) -> None:
