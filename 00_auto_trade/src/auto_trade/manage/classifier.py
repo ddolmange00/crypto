@@ -103,7 +103,15 @@ def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
         # None(판정 불가/미가용 → fail-safe)이면 기존 거동대로 발화한다. mark-폴백 경로(confirmed=None)는
         # decisive 도 None 이라 항상 발화 = 기존 fail-safe 유지.
         decisive = position.invalidation_decisive
-        if breached and decisive is not False:
+        # Reclaim-tolerance hold (2026-07-25 premature-stop 근본수정): a DECISIVE closed break that
+        # RECLAIMS on the next bar (4 BNBUSDT full-exits that reverted +0.52..0.68R — not marginal, so S1
+        # cannot catch them) must not full-exit on the first break bar. ``held`` is True only when the
+        # break persisted (prior closed bar also beyond the boundary = 2 consecutive breaks); False = a
+        # fresh single-bar break (provisional, HOLD one bar); None = < 2 closed bars → fail-safe fire.
+        # ``held is not False`` so None/True fire and only a provisional single-bar break is suppressed;
+        # the resting SL / LIQUIDATION_IMMINENT (intra-bar mark) back-stop the one-bar hold.
+        held = position.invalidation_held
+        if breached and decisive is not False and held is not False:
             _emit(
                 Situation.STRUCTURAL_INVALIDATION,
                 frame_ref,
@@ -111,6 +119,7 @@ def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
                 f"invalidation:{invalidation}",
                 f"closed_confirmed:{confirmed}",
                 f"decisive:{decisive}",
+                f"held:{held}",
             )
 
     open_quantity = position.open_quantity

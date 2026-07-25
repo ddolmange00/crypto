@@ -127,9 +127,55 @@ def closed_boundary_invalidation_decisive(
     return breach >= atr_mult * atr
 
 
+def closed_boundary_invalidation_held(
+    scenario: ScenarioCandidate,
+    leg: LegSpec,
+    snapshot: SymbolSnapshot,
+) -> Optional[bool]:
+    """Has a closed-bar boundary breach PERSISTED for one confirmation bar (next-bar reclaim tolerance)?
+
+    premature-stop 근본수정 (2026-07-25). The S1 decisiveness gate already suppresses a MARGINAL close
+    inside the ATR noise band, but a bar can close DECISIVELY beyond the boundary (clearing even the ATR
+    band) and then RECLAIM on the very next bar — live exit_reviews: 4 BNBUSDT ``structural_invalidation
+    -> full_exit`` that reverted +0.52..0.68R. S1 cannot catch these (they are not marginal). This adds a
+    one-bar HOLD confirmation on top of the closed-bar + decisive gates:
+
+      * ``True``  — the PRIOR closed bar (``series[-2]``) also closed beyond the boundary = 2 consecutive
+        closed breaks: the break persisted → the classifier fires STRUCTURAL_INVALIDATION (with breached +
+        decisive). Unchanged full-exit behaviour once a break holds.
+      * ``False`` — the prior closed bar was INSIDE the boundary: this tick is a FRESH single-bar break —
+        PROVISIONAL, do NOT fire yet, wait one bar. A next-bar reclaim closes back inside, so the current
+        breach (``closed_boundary_invalidation_evaluator``) is False then and no exit fires either — the
+        position survives the shakeout. A REAL break closes beyond again next bar and fires one bar later,
+        backstopped meanwhile by the resting protective SL / LIQUIDATION_IMMINENT (intra-bar ``mark``,
+        unchanged). Held is only meaningful when the CURRENT bar breached — the caller computes it under
+        ``invalidation_closed_confirmed`` and ANDs it as ``held is not False``.
+      * ``None``  — fewer than two closed invalidation bars (cannot inspect the prior bar): fail safe to
+        the pre-fix single-bar fire, never weakening protection when history is thin.
+
+    A provisional (not-yet-held) break can never mask a risk-increase: the invalidation boundary sits on
+    the ADVERSE side of entry (below leg1 for LONG / above for SHORT, ``scenario/geometry.py``), so a bar
+    closing beyond it means ``favorable_r`` is negative — a PYRAMID (which needs ``favorable_r >= 1.0R``)
+    is structurally impossible there, so a delayed STRUCTURAL_INVALIDATION never lets a pyramid add into a
+    breaking structure (대표님 실패① 보존, no separate add-block plumbing needed).
+    """
+    try:
+        series = _closed_invalidation_series(leg, snapshot)
+    except ValueError:
+        return None
+    if len(series) < 2:
+        return None  # need the prior closed bar to confirm a hold — fail safe to single-bar fire
+    boundary = scenario.invalidation.boundary
+    prior_close = series[-2].close
+    if scenario.side is Side.LONG:
+        return prior_close < boundary
+    return prior_close > boundary
+
+
 __all__ = [
     "InvalidationEvaluator",
     "InvalidationEvaluatorRegistry",
     "closed_boundary_invalidation_evaluator",
     "closed_boundary_invalidation_decisive",
+    "closed_boundary_invalidation_held",
 ]

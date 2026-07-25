@@ -87,6 +87,14 @@ class PositionSnapshot:
     # 3/3 이 structural_invalidation→full_exit 후 ~+0.6R 회복(원웨이 끝물 TRANSITION 노이즈). resting SL·
     # LIQUIDATION_IMMINENT(P0) 는 이 게이트와 무관(intra-bar mark 백스톱 유지).
     invalidation_decisive: Optional[bool] = None
+    # Reclaim-tolerance hold confirmation (2026-07-25 premature-stop 근본수정). Only meaningful when
+    # ``invalidation_closed_confirmed`` is True. True = the PRIOR closed invalidation bar also closed
+    # beyond the boundary (2 consecutive breaks → the break HELD → STRUCTURAL_INVALIDATION fires),
+    # False = a FRESH single-bar break (prior bar inside → provisional, HOLD one bar; a next-bar reclaim
+    # then closes back inside so ``invalidation_closed_confirmed`` is False and nothing fires — the
+    # shakeout is survived), None = < 2 closed bars → classifier keeps the pre-fix single-bar fire
+    # (fail-safe). resting SL / LIQUIDATION_IMMINENT (intra-bar mark) still back-stop the one-bar hold.
+    invalidation_held: Optional[bool] = None
     # The quantity the position opened with. When ``open_quantity`` exceeds it a 2nd entry (ADD) has
     # filled, which the stop lane must know: the position's R/MFE anchor stays pinned to the ORIGINAL
     # entry order (effect_store: "the R/MFE anchor"), so leg 1's high-water mark would otherwise

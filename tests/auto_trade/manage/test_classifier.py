@@ -220,6 +220,30 @@ def test_structural_invalidation_decisiveness_gate_suppresses_marginal_chop_brea
     assert Situation.STRUCTURAL_INVALIDATION in _situations(
         _frame(mark_price=94.0, position=pos_unjudged)
     )
+
+
+def test_structural_invalidation_reclaim_hold_gate_suppresses_a_fresh_single_bar_break():
+    # 2026-07-25 premature-stop 근본수정: a DECISIVE closed break that has NOT yet HELD (invalidation_held
+    # =False = a fresh single-bar break, prior bar inside) is suppressed one tick so a next-bar reclaim
+    # survives. held True (2 consecutive) / None (< 2 bars, fail-safe) / default None still fire.
+    LONG, boundary = Side.LONG, 95.0
+    base = dict(side=LONG, invalidation_price=boundary, invalidation_closed_confirmed=True, invalidation_decisive=True)
+    # (1) provisional single-bar break (held False) → 억제(홀드)
+    assert Situation.STRUCTURAL_INVALIDATION not in _situations(
+        _frame(mark_price=94.0, position=_position(**base, invalidation_held=False))
+    )
+    # (2) the break HELD (held True, 2 consecutive closed breaks) → 발화
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=94.0, position=_position(**base, invalidation_held=True))
+    )
+    # (3) held None (< 2 closed bars / fail-safe) → 발화(기존 단일봉 거동)
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=94.0, position=_position(**base, invalidation_held=None))
+    )
+    # (4) a caller that does not thread held (default None) still fires — byte-identical.
+    assert Situation.STRUCTURAL_INVALIDATION in _situations(
+        _frame(mark_price=94.0, position=_position(**base))
+    )
     # (4) marginal(decisive=False)이어도 애초에 닫힌봉이 경계 안쪽 마감(confirmed=False)이면 원래 미발화
     pos_not_breached = _position(
         side=LONG,

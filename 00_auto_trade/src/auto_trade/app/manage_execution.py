@@ -104,6 +104,7 @@ from auto_trade.levels.models import LevelBook
 from auto_trade.entry.invalidation import (
     closed_boundary_invalidation_decisive,
     closed_boundary_invalidation_evaluator,
+    closed_boundary_invalidation_held,
 )
 from auto_trade.entry.lifecycle import (
     EntryEvent,
@@ -1665,6 +1666,7 @@ class ManageExecutionPipeline:
         invalidation_price = take_profit_1 = scenario_expiry = None
         invalidation_closed_confirmed: Optional[bool] = None
         invalidation_decisive: Optional[bool] = None
+        invalidation_held: Optional[bool] = None
         time_budget_deadline = None
         exit_policy = None
         stored = scenarios.get(position.scenario_id)
@@ -1715,6 +1717,20 @@ class ManageExecutionPipeline:
                         verdict = None
                     # False = marginal(억제). True/None = 발화(None = ATR 미가용 fail-safe).
                     invalidation_decisive = False if verdict is False else True
+                # Reclaim-tolerance hold (2026-07-25 premature-stop 근본수정): when the CURRENT closed bar
+                # breached, require the break to have PERSISTED one confirmation bar (prior closed bar also
+                # beyond the boundary) before STRUCTURAL_INVALIDATION full-exits. A fresh single-bar break is
+                # provisional → the classifier holds one tick; a next-bar reclaim then closes back inside so
+                # ``invalidation_closed_confirmed`` is False and nothing fires. Always on (a fixed 1-bar
+                # confirmation, not a dial, §7-6); computed only under a confirmed breach so a non-breach /
+                # mark-fallback leaves ``held`` None (classifier fail-safe single-bar fire, unchanged).
+                if invalidation_closed_confirmed:
+                    try:
+                        invalidation_held = closed_boundary_invalidation_held(
+                            candidate, leg, snapshot
+                        )
+                    except Exception:
+                        invalidation_held = None
             # S2 (2026-07-22): carry the birth scenario's signal-driven exit declaration onto the
             # snapshot so the single manage path can read it (thesis_kind/style parameterization,
             # slices S3/S4). ``None`` until a weapon declares one (S6) → behaviour byte-identical.
@@ -1782,6 +1798,7 @@ class ManageExecutionPipeline:
             invalidation_price=invalidation_price,
             invalidation_closed_confirmed=invalidation_closed_confirmed,
             invalidation_decisive=invalidation_decisive,
+            invalidation_held=invalidation_held,
             initial_quantity=position.initial_quantity,
             scenario_expiry=scenario_expiry,
             time_budget_deadline=time_budget_deadline,
