@@ -276,6 +276,26 @@ python3 scripts/diagnostics/prompt_drift_audit.py
 # V3 runtime smoke는 collector/runtime 시작에 해당하므로 대표님 명시 승인 후에만 수행
 ```
 
+### 5-TUNE. 수치 다이얼 = `config/runtime_tuning.json` (env 토글 아님)
+
+포지션 사이즈·리스크 한도·주기 등 **등록된 수치 다이얼**은 이 파일 하나로 조정한다. 파일이 없으면
+(기본) 전 소비자가 코드 기본값을 쓴다 = 현재 라이브 거동.
+
+```bash
+cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 현재 기본값 + 설명 주석
+# 값 수정 후
+./ctl bot restart
+```
+
+- **사이즈 주 레버 3개**: `risk.target_notional_fraction`(포지션당 명목가 배수, 현재 1.0=자본 100%) ·
+  `risk.style_base_r_{scalp,day,swing}`(트레이드당 리스크, 현재 0.005/0.01/0.01) ·
+  `risk.max_total_margin_fraction`(총 증거금 상한, 현재 0.50). 사이즈를 키우면 heat·심볼·레버리지
+  안전망이 먼저 물릴 수 있으니 함께 본다.
+- ⚠️ `target_notional_fraction` 을 올리면 **스톱이 좁아진다**(`stop = risk / notional`) → 수수료/리스크가
+  올라 `max_entry_cost_r`(0.33) 게이트에 걸릴 수 있다. 사이즈만 키우려면 `style_base_r` 쪽이 안전하다.
+- **오타·범위 밖 값·등록 안 된 키 = 부팅 실패**(조용한 무시·클램프 없음). 키/범위 SSOT =
+  `infra/config.py` 의 `NUMERIC_TUNING_KEYS` / `NUMERIC_TUNING_BOUNDS`, 기본값은 각 consumer 소유.
+
 ### 5-OPS. 봇·대시보드 운영 = `./ctl` 단일 진입점 (수동 nohup/kill 금지)
 
 **봇/대시보드를 직접 `nohup ... &` 로 띄우거나 `kill -9` 로 죽이지 않는다.** 운영은 전부 이 한 줄이다

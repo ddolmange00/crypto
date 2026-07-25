@@ -168,6 +168,60 @@ def _correlation_clusters(config: RuntimeConfig) -> Mapping[str, str]:
     return {symbol: _DEFAULT_CORRELATION_CLUSTER for symbol in config.symbols}
 
 
+def _risk_limits_from_tuning(
+    config: RuntimeConfig, *, round_trip_fee_fraction: float
+) -> RiskLimits:
+    """Build :class:`RiskLimits` from the registered sizing dials (대표님 2026-07-26 설정화).
+
+    기존엔 사이징 한도가 dataclass 기본값으로 코드에 박혀 있어 수치 변경 = 소스 수정이었다. 이제
+    ``infra.config`` 에 등록된 ``risk.*`` 다이얼로 주입한다. **미주입 키는 dataclass 기본값을 그대로
+    쓴다** — 기존 다이얼(entry.buffer_atr 등)과 같은 "키/범위는 config, 기본값은 consumer" 규약이라
+    다이얼을 하나도 안 넣으면 거동은 byte-identical 이다(현재 라이브가 이 상태).
+
+    범위 검증은 두 겹이다: ``RuntimeConfig`` 가 등록된 bounds 로 1차(오타 차단), ``RiskLimits.
+    __post_init__`` 이 정합성으로 2차(트레이드 리스크<=heat 캡, style_base_r<=트레이드 캡 등). 잘못된
+    조합은 **부팅 실패**로 드러나며 조용히 클램프되지 않는다.
+
+    ``style_base_r`` 은 Mapping 이라 스타일별 스칼라 키(``risk.style_base_r_scalp`` 등)로 노출하고,
+    주입된 스타일만 덮어쓴다(나머지 스타일과 ``tier_mult`` 은 기본값 유지 — dataclass 가 두 키 집합이
+    정확히 일치할 것을 요구하므로 스타일을 새로 만들지 않는다).
+    """
+    tuning = config.numeric_tuning
+    defaults = RiskLimits()
+    overrides: dict[str, object] = {"round_trip_fee_fraction": round_trip_fee_fraction}
+    for field_name, key in (
+        ("target_notional_fraction", "risk.target_notional_fraction"),
+        ("max_total_margin_fraction", "risk.max_total_margin_fraction"),
+        ("max_trade_risk_fraction", "risk.max_trade_risk_fraction"),
+        ("max_portfolio_heat_fraction", "risk.max_portfolio_heat_fraction"),
+        ("max_cluster_heat_fraction", "risk.max_cluster_heat_fraction"),
+        ("max_symbol_notional_fraction", "risk.max_symbol_notional_fraction"),
+        ("max_daily_loss_fraction", "risk.max_daily_loss_fraction"),
+        ("max_drawdown_fraction", "risk.max_drawdown_fraction"),
+    ):
+        value = tuning.get(key)
+        if value is not None:
+            overrides[field_name] = float(value)
+    leverage = tuning.get("risk.max_leverage")
+    if leverage is not None:
+        # 다이얼은 float 로 들어오지만 필드는 int (dataclass 가 >=1 을 강제).
+        overrides["max_leverage"] = int(leverage)
+    style_base_r = dict(defaults.style_base_r)
+    style_dirty = False
+    for style, key in (
+        ("scalp", "risk.style_base_r_scalp"),
+        ("day", "risk.style_base_r_day"),
+        ("swing", "risk.style_base_r_swing"),
+    ):
+        value = tuning.get(key)
+        if value is not None and style in style_base_r:
+            style_base_r[style] = float(value)
+            style_dirty = True
+    if style_dirty:
+        overrides["style_base_r"] = style_base_r
+    return RiskLimits(**overrides)  # type: ignore[arg-type]
+
+
 def open_authority_store(base_path: str | Path) -> AuthorityVersionStore:
     """Open ONLY the durable kill authority at a runtime data-dir (no full runtime assembly).
 
@@ -333,7 +387,9 @@ def build_runtime(
     # Price the structural fee floor from the SAME resolved taker rate the shadow ledger charges
     # (app.fees SSOT) rather than the dataclass default, so the gate can never drift from the fee the
     # fills actually pay. Round trip = entry taker + exit taker.
-    limits = RiskLimits(round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0)
+    limits = _risk_limits_from_tuning(
+        config, round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0
+    )
     kill_tuning = KillPolicyTuning()
     portfolio_store = SqlitePortfolioSnapshotStore(
         main_db,

@@ -22,11 +22,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+from pathlib import Path
 from typing import Optional, Sequence
 
 from auto_trade.app.bootstrap import build_runtime, open_authority_store
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.config import (
+    RUNTIME_TUNING_FILENAME,
+    RuntimeConfig,
+    RuntimeMode,
+    load_numeric_tuning,
+)
 from auto_trade.infra.resolver import install_resilient_resolver
+
+# 운영자 튜닝 파일이 사는 곳 = 레포 루트의 ``config/`` (대표님이 직접 여는 디렉터리).
+# __main__.py 는 ``00_auto_trade/src/auto_trade/app/`` 에 있으므로 5단계 위가 레포 루트다.
+_CONFIG_DIR = Path(__file__).resolve().parents[4] / "config"
 from auto_trade.infra.kill import (
     OPERATOR_CLEARABLE_METRIC_PREFIXES,
     clear_manual,
@@ -160,7 +170,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     # 때만* 유한 시간(기본 300s) 내 마지막 성공 주소로 폴백한다. 상세 = infra/resolver.py.
     # 주문 경로가 아니라 관측 전송 계층이므로 실거래 정책과 무관하다(paper-shadow 불변).
     install_resilient_resolver()
-    config = RuntimeConfig(mode=RuntimeMode.SHADOW)
+    # 운영자 튜닝 파일(config/runtime_tuning.json) — 있으면 등록된 typed 다이얼 값을 덮어쓴다.
+    # 없으면 빈 매핑 → 전 소비자가 자기 기본값 사용(현재 라이브와 byte-identical). 등록 안 된 키나
+    # 범위 밖 값은 RuntimeConfig 검증에서 **부팅 실패**로 잡힌다(조용한 무시·클램프 없음).
+    tuning = load_numeric_tuning(_CONFIG_DIR)
+    if tuning:
+        logger.info(
+            "runtime tuning overrides loaded from %s: %s",
+            _CONFIG_DIR / RUNTIME_TUNING_FILENAME,
+            ", ".join(f"{k}={v}" for k, v in sorted(tuning.items())),
+        )
+    config = RuntimeConfig(mode=RuntimeMode.SHADOW, numeric_tuning=tuning)
     if args.command == "run":
         asyncio.run(_run(config, args.data_dir))
     else:

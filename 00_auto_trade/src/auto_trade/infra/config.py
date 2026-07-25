@@ -91,6 +91,41 @@ NUMERIC_TUNING_KEYS = frozenset(
         "manage.invalidation_decisive_atr_mult",
         "manage.invalidation_decisive_atr_mult_chop",
         "risk.edge_slope",
+        # ── 포지션 사이징·노출 한도 다이얼 (대표님 2026-07-26: "사이즈를 키우고 싶다 — 일단 설정화만
+        # 해두고 값은 그대로") ────────────────────────────────────────────────────────────────
+        # 기존엔 RiskLimits dataclass 기본값이 코드에 박혀 있어 수치를 바꾸려면 소스를 고쳐야 했다.
+        # 여기 등록해 두면 `RuntimeConfig.numeric_tuning` 로 주입되고, 범위를 벗어난 값은 부팅에서
+        # 거부된다(오타로 10배 사이즈가 나가는 사고 차단). **기본값은 consumer(risk/models.py
+        # RiskLimits)가 계속 소유** — 기존 다이얼(entry.buffer_atr·risk.edge_slope)과 동일한 규약이라
+        # 미주입 시 거동은 byte-identical 이다.
+        #
+        # 사이즈를 "키우는" 주 레버 3개:
+        #   * ``risk.target_notional_fraction``  포지션 1건 목표 명목가(자본 배수). 현재 1.0(=100%).
+        #     dataclass 에 1.0 상한이 없어 위로 열려 있다 — 이게 사이즈 확대의 1차 손잡이다.
+        #     주의: 사이징은 ``stop_fraction = risk_fraction / target_notional_fraction`` 이라
+        #     이 값을 올리면 **스톱이 좁아진다**(같은 리스크로 더 큰 명목가). 수수료/리스크 비율이
+        #     같이 오르므로 ``max_entry_cost_r`` 게이트에 먼저 걸릴 수 있다.
+        #   * ``risk.style_base_r_*``            스타일별 트레이드당 기본 리스크(현재 scalp 0.005 /
+        #     day 0.01 / swing 0.01). 리스크 기반 사이징이라 실질 사이즈를 직접 키운다.
+        #   * ``risk.max_total_margin_fraction`` 동시 보유 총 증거금 상한(현재 0.50 = 자본 50%).
+        # 나머지는 안전망(heat·심볼 캡·레버리지·일일손실·MDD)이며, 사이즈를 키울 때 함께 올리지
+        # 않으면 이들이 먼저 물려 실제 사이즈가 안 커진다(그래서 같이 노출한다).
+        #
+        # 정합 제약은 RiskLimits.__post_init__ 이 계속 강제한다: 단위 필드는 (0,1] · 트레이드 리스크
+        # <= heat/cluster 캡 · style_base_r <= max_trade_risk_fraction. 잘못된 조합은 부팅 실패로
+        # 드러나지 조용히 클램프되지 않는다.
+        "risk.target_notional_fraction",
+        "risk.max_total_margin_fraction",
+        "risk.max_trade_risk_fraction",
+        "risk.max_portfolio_heat_fraction",
+        "risk.max_cluster_heat_fraction",
+        "risk.max_symbol_notional_fraction",
+        "risk.max_leverage",
+        "risk.max_daily_loss_fraction",
+        "risk.max_drawdown_fraction",
+        "risk.style_base_r_scalp",
+        "risk.style_base_r_day",
+        "risk.style_base_r_swing",
         "conditions.regime_adx_trend",
         "conditions.regime_adx_range",
         "conditions.regime_hurst_trend",
@@ -137,6 +172,29 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "manage.invalidation_decisive_atr_mult": (0.0, 5.0),
         "manage.invalidation_decisive_atr_mult_chop": (0.0, 5.0),
         "risk.edge_slope": (0.0, 1.0),
+        # 사이징 한도 bounds — 위로 열되(대표님 "키우고 싶다") 오타성 폭주는 막는 천장.
+        # bounds 는 lower-EXCLUSIVE (low, high] 라 0 은 항상 거부된다.
+        # 5.0 = 자본의 5배 명목가까지 허용(현재 1.0). 10x 레버리지 상한과 곱해도 청산버퍼 게이트가
+        # 별도로 물리므로 여기서는 "명백한 오타(50)"만 차단한다.
+        "risk.target_notional_fraction": (0.0, 5.0),
+        # 단위 필드들은 dataclass 가 (0,1] 을 강제하므로 bounds 도 동일하게 둔다(이중 방어).
+        "risk.max_total_margin_fraction": (0.0, 1.0),
+        # 트레이드당 리스크는 heat 캡 이하여야 하고(dataclass 강제) 1 미만이어야 한다. 0.5 는
+        # "한 방에 자본 절반"이라 이미 비현실적 — 0.05 를 5 로 잘못 넣는 사고를 잡는 천장.
+        "risk.max_trade_risk_fraction": (0.0, 0.5),
+        "risk.max_portfolio_heat_fraction": (0.0, 1.0),
+        "risk.max_cluster_heat_fraction": (0.0, 1.0),
+        # 심볼당 명목가 배수(현재 2.0 = 200%). 단위 필드가 아니라 위로 열려 있다.
+        "risk.max_symbol_notional_fraction": (0.0, 10.0),
+        # 정수로 강제되지만 다이얼은 float 로 들어오므로 소비부에서 int() 변환한다.
+        "risk.max_leverage": (0.0, 25.0),
+        "risk.max_daily_loss_fraction": (0.0, 1.0),
+        "risk.max_drawdown_fraction": (0.0, 1.0),
+        # 스타일별 기본 리스크(현재 scalp 0.005 / day 0.01 / swing 0.01). dataclass 가
+        # style_base_r <= max_trade_risk_fraction 을 강제하므로 캡을 넘기면 부팅에서 거부된다.
+        "risk.style_base_r_scalp": (0.0, 0.5),
+        "risk.style_base_r_day": (0.0, 0.5),
+        "risk.style_base_r_swing": (0.0, 0.5),
         "conditions.regime_adx_trend": (0.0, 100.0),
         "conditions.regime_adx_range": (0.0, 100.0),
         "conditions.regime_hurst_trend": (0.0, 1.0),
@@ -256,3 +314,32 @@ class RuntimeConfig:
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+# 운영자 튜닝 파일 (대표님 2026-07-26 "env 에서 수치값 설정하게 할 수 있나").
+# 정책: V3 는 파이프라인 env 토글을 만들지 않는다(구조확정). 대신 **등록된 typed 다이얼**을 담는
+# JSON 파일 하나를 운영자 표면으로 둔다 — 키·범위는 위 레지스트리가 소유하고, 파일은 값만 덮어쓴다.
+#   * 파일이 없으면 → 빈 튜닝 → 전 소비자가 자기 기본값 사용(현재 라이브 상태와 byte-identical).
+#   * 등록 안 된 키·범위 밖 값 → **부팅 실패**(조용한 무시·클램프 없음). 오타로 사이즈가 10배
+#     나가는 사고를 기동 시점에 잡는다.
+RUNTIME_TUNING_FILENAME = "runtime_tuning.json"
+
+
+def load_numeric_tuning(config_dir) -> Mapping[str, float]:
+    """``config/runtime_tuning.json`` 을 읽어 numeric_tuning 매핑으로 돌려준다(없으면 빈 매핑).
+
+    반환값은 그대로 ``RuntimeConfig(numeric_tuning=...)`` 에 넣으면 되고, 키/범위 검증은
+    ``RuntimeConfig.__post_init__`` 이 수행한다(검증 SSOT 이원화 금지 — 여기서 다시 검사하지 않는다).
+    파일이 깨졌으면 그대로 예외를 올린다: 잘못된 튜닝으로 조용히 기동하는 것보다 안 뜨는 게 안전하다.
+    """
+    from pathlib import Path
+
+    path = Path(config_dir) / RUNTIME_TUNING_FILENAME
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    if not isinstance(payload, dict):
+        raise ValueError(f"{RUNTIME_TUNING_FILENAME} must contain a JSON object")
+    # ``_`` 로 시작하는 키는 주석용으로 허용하고 버린다(JSON 에 주석이 없으므로).
+    return {k: v for k, v in payload.items() if not str(k).startswith("_")}
