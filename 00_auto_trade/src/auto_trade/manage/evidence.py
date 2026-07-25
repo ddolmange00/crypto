@@ -51,7 +51,11 @@ from datetime import datetime
 from typing import Dict, List, Mapping, Optional, Tuple
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality, LevelKind
-from auto_trade.levels.query import nearest_resistance, nearest_support
+from auto_trade.levels.query import (
+    STRUCTURAL_MIN_TIMEFRAME,
+    nearest_resistance,
+    nearest_support,
+)
 from auto_trade.manage.conviction import ConvictionGroup, GroupEvidence
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.capture import FUNDING_FIELD
@@ -332,8 +336,12 @@ def _vpvr_signal(
     """
     if book.quality is LevelBookQuality.UNUSABLE:
         return None
-    support = nearest_support(book, mark, kinds=_MAJOR_ANCHOR_KINDS)
-    resistance = nearest_resistance(book, mark, kinds=_MAJOR_ANCHOR_KINDS)
+    support = nearest_support(
+        book, mark, kinds=_MAJOR_ANCHOR_KINDS, min_timeframe=STRUCTURAL_MIN_TIMEFRAME
+    )
+    resistance = nearest_resistance(
+        book, mark, kinds=_MAJOR_ANCHOR_KINDS, min_timeframe=STRUCTURAL_MIN_TIMEFRAME
+    )
     if side is Side.LONG:
         favorable, unfavorable = support, resistance
     else:

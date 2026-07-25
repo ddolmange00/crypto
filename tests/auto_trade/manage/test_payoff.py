@@ -84,19 +84,21 @@ def _degenerate_flat_candles():
     return tuple(_bar(i, 100.0, 100.0) for i in range(6))
 
 
-def _prov():
+def _prov(timeframe: str = "1h"):
     return LevelProvenance(
         source="vpvr",
-        timeframe="1h",
+        timeframe=timeframe,
         observed_at=WM,
         confirmed_at=WM,
         input_frame_id="frame-lvl",
     )
 
 
-def _level(role: LevelRole, kind: LevelKind, lo: float, mid: float, hi: float) -> Level:
+def _level(
+    role: LevelRole, kind: LevelKind, lo: float, mid: float, hi: float, timeframe: str = "1h"
+) -> Level:
     return Level(
-        id=f"lvl-{role.value}-{lo}",
+        id=f"lvl-{role.value}-{timeframe}-{lo}",
         symbol="BTCUSDT",
         role=role,
         kind=kind,
@@ -106,7 +108,7 @@ def _level(role: LevelRole, kind: LevelKind, lo: float, mid: float, hi: float) -
         base_strength=0.8,
         uncertainty=0.1,
         evidence=LevelEvidence(),
-        provenance=(_prov(),),
+        provenance=(_prov(timeframe),),
     )
 
 
@@ -154,8 +156,8 @@ def _conv(delta: float) -> Conviction:
     return Conviction(delta=delta, n_groups=1)
 
 
-def _hvn_support(lo, mid, hi):
-    return _level(LevelRole.SUPPORT, LevelKind.VPVR_HVN, lo, mid, hi)
+def _hvn_support(lo, mid, hi, timeframe: str = "1h"):
+    return _level(LevelRole.SUPPORT, LevelKind.VPVR_HVN, lo, mid, hi, timeframe)
 
 
 # ------------------------------------------------------------- config guard
@@ -528,3 +530,83 @@ def test_tp1_scaleout_defensive_clamp_on_corrupt_conviction():
     assert tp1_scaleout_fraction(conv, CFG) == pytest.approx(CFG.tp1_scaleout_min)
     object.__setattr__(conv, "delta", -5.0)
     assert tp1_scaleout_fraction(conv, CFG) == pytest.approx(CFG.tp1_scaleout_max)
+
+
+# ------------------------------------- trail: 구조 타임프레임 필터 (2026-07-26)
+
+
+def test_trail_ignores_a_micro_timeframe_vpvr_anchor():
+    # 결함 재현: 3m HVN 은 kind 상 major(VPVR_HVN)라 옛 코드는 트레일 앵커로 채택했다.
+    # 실측 라이브 북에서 3m 노드는 마크에서 0.05~0.10% — 스톱을 수수료 노이즈 안쪽으로 끌어올린다.
+    micro = _hvn_support(100.0, 102.0, 104.0, timeframe="3m")
+    assert runner_trail_stop(
+        _frame(), _book(supports=(micro,)), _flat_rising_candles(), _conv(0.0), CFG
+    ) is None  # 캔들 스윙도 없음 -> 앵커 0개 -> 기권(ATR-only 폴백 없음)
+
+
+def test_trail_micro_anchor_never_beats_the_structural_one():
+    # 3m 노드(105)가 1h 노드(100)보다 높아도 트레일은 1h 만 본다 — 스톱이 덜 올라간다(=덜 털린다).
+    structural_only = runner_trail_stop(
+        _frame(),
+        _book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        _flat_rising_candles(),
+        _conv(0.0),
+        CFG,
+    )
+    with_micro = runner_trail_stop(
+        _frame(),
+        _book(
+            supports=(
+                _hvn_support(100.0, 102.0, 104.0),
+                _hvn_support(105.0, 106.0, 107.0, timeframe="3m"),
+            )
+        ),
+        _flat_rising_candles(),
+        _conv(0.0),
+        CFG,
+    )
+    assert with_micro == pytest.approx(structural_only)
+
+
+def test_trail_still_accepts_a_slower_than_floor_anchor():
+    # 필터가 구조 레벨까지 잡아먹으면 트레일 자체가 죽는다 — 4h 는 그대로 통과해야 한다.
+    result = runner_trail_stop(
+        _frame(),
+        _book(supports=(_hvn_support(100.0, 102.0, 104.0, timeframe="4h"),)),
+        _flat_rising_candles(),
+        _conv(0.0),
+        CFG,
+    )
+    assert result == pytest.approx(100.0 - 15.0)
+
+
+def test_structural_filter_can_only_loosen_the_trail_never_tighten_it():
+    """안전 불변식: TF 필터는 앵커 집합에서 원소를 **빼기만** 한다.
+
+    LONG 후보 = ``max(anchors) - buffer``, SHORT 후보 = ``min(anchors) + buffer``.
+    집합에서 원소를 빼면 max 는 오르지 못하고 min 은 내리지 못한다 → 필터가 만든 스톱은
+    **항상 필터 없는 스톱보다 같거나 느슨**하다. 즉 이 변경은 스톱을 조이는 방향으로는
+    절대 움직이지 않는다(no-retreat CAS 가 별도로 이완 자체를 막으므로, 이미 올라간 스톱은
+    이 변경으로 내려가지도 않는다 — 새 후보가 개선이 아니면 ``runner_trail_stop`` 이 기권한다).
+    """
+    micro_high = _hvn_support(105.0, 106.0, 107.0, timeframe="3m")   # 더 높은(=더 타이트한) 앵커
+    structural = _hvn_support(100.0, 102.0, 104.0, timeframe="1h")
+    filtered = runner_trail_stop(
+        _frame(), _book(supports=(structural, micro_high)), _flat_rising_candles(), _conv(0.0), CFG
+    )
+    # 대조군: 같은 책을 필터가 없었을 때의 앵커(3m 105)로 계산한 값 = 100.0 대신 105.0 기준
+    unfiltered_equivalent = 105.0 - 15.0
+    assert filtered == pytest.approx(100.0 - 15.0)
+    assert filtered < unfiltered_equivalent  # 필터가 스톱을 더 아래(=느슨)로 둔다
+
+
+def test_short_trail_filter_also_only_loosens():
+    micro_low = _level(LevelRole.RESISTANCE, LevelKind.VPVR_HVN, 94.0, 95.0, 96.0, "3m")
+    structural = _level(LevelRole.RESISTANCE, LevelKind.VPVR_HVN, 104.0, 106.0, 108.0, "1h")
+    frame = _frame(mark_price=90.0, position=_position(side=Side.SHORT, entry_price=100.0))
+    filtered = runner_trail_stop(
+        frame, _book(resistances=(structural, micro_low)), _flat_rising_candles(), _conv(0.0), CFG
+    )
+    assert filtered is not None
+    # SHORT 는 min(anchors)+buffer. 3m(hi 96)이 빠지면서 앵커가 1h(hi 108)로 올라간다 = 더 느슨.
+    assert filtered > 96.0

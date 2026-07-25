@@ -35,7 +35,11 @@ from dataclasses import dataclass
 from typing import Optional
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality, LevelKind
-from auto_trade.levels.query import nearest_resistance, nearest_support
+from auto_trade.levels.query import (
+    STRUCTURAL_MIN_TIMEFRAME,
+    nearest_resistance,
+    nearest_support,
+)
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.indicators import (
@@ -267,7 +271,9 @@ def runner_trail_stop(
         )
         if swing is not None:
             anchors.append(swing)
-        support = nearest_support(book, mark, kinds=_MAJOR_ANCHOR_KINDS)
+        support = nearest_support(
+            book, mark, kinds=_MAJOR_ANCHOR_KINDS, min_timeframe=STRUCTURAL_MIN_TIMEFRAME
+        )
         if support is not None:
             anchors.append(support.lo)  # band lower bound = conservative anchor
         if not anchors:
@@ -286,7 +292,9 @@ def runner_trail_stop(
         )
         if swing is not None:
             anchors.append(swing)
-        resistance = nearest_resistance(book, mark, kinds=_MAJOR_ANCHOR_KINDS)
+        resistance = nearest_resistance(
+            book, mark, kinds=_MAJOR_ANCHOR_KINDS, min_timeframe=STRUCTURAL_MIN_TIMEFRAME
+        )
         if resistance is not None:
             anchors.append(resistance.hi)  # band upper bound = conservative anchor
         if not anchors:

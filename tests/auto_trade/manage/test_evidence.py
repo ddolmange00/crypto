@@ -118,15 +118,21 @@ def _fields(*, taker=None, divz=None, funding=None, lsr=None, ages=None) -> dict
     return out
 
 
-def _prov():
+def _prov(timeframe: str = "1h"):
     return LevelProvenance(
-        source="vpvr", timeframe="1h", observed_at=WM, confirmed_at=WM, input_frame_id="frame-lvl"
+        source="vpvr",
+        timeframe=timeframe,
+        observed_at=WM,
+        confirmed_at=WM,
+        input_frame_id="frame-lvl",
     )
 
 
-def _hvn(role: LevelRole, mid: float, *, strength: float = 0.8) -> Level:
+def _hvn(
+    role: LevelRole, mid: float, *, strength: float = 0.8, timeframe: str = "1h"
+) -> Level:
     return Level(
-        id=f"lvl-{role.value}-{mid}",
+        id=f"lvl-{role.value}-{timeframe}-{mid}",
         symbol="BTCUSDT",
         role=role,
         kind=LevelKind.VPVR_HVN,
@@ -136,7 +142,7 @@ def _hvn(role: LevelRole, mid: float, *, strength: float = 0.8) -> Level:
         base_strength=strength,
         uncertainty=0.1,
         evidence=LevelEvidence(),
-        provenance=(_prov(),),
+        provenance=(_prov(timeframe),),
     )
 
 
@@ -467,3 +473,21 @@ def test_all_groups_none_yields_a_neutral_synthesis():
     conviction = synthesize_conviction(ev)
     assert conviction.n_groups == 0
     assert conviction.delta == pytest.approx(0.0)
+
+
+def test_structure_ignores_a_micro_timeframe_level():
+    # 구조 근거(conviction 입력)도 같은 결함을 공유했다: 3m HVN 이 "major 구조 쿠션"으로 읽혔다.
+    # 3m 만 있는 책은 구조 판정에서 빈 책과 같아야 한다(스윙도 없으면 기권).
+    flat = _h1([100.0] * 7, spread=2.0)
+    frame = _frame(mark=108.0, entry=100.0, invalidation=95.0)
+    micro = build_group_evidence(
+        frame, {}, flat, _book(supports=(_hvn(LevelRole.SUPPORT, 106.0, timeframe="3m"),)), CFG
+    )
+    empty = build_group_evidence(frame, {}, flat, _unusable_book(), CFG)
+    assert micro[G.STRUCTURE].value == empty[G.STRUCTURE].value
+
+    # 같은 레벨이 1h 이면 구조로 읽혀 값이 생긴다 — 필터가 전부를 죽이지 않았다는 대조군.
+    structural = build_group_evidence(
+        frame, {}, flat, _book(supports=(_hvn(LevelRole.SUPPORT, 106.0, timeframe="1h"),)), CFG
+    )
+    assert structural[G.STRUCTURE].value != micro[G.STRUCTURE].value

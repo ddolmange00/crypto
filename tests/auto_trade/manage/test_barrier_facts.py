@@ -32,8 +32,8 @@ def _bar(*, low: float, high: float, close: float) -> CandleBar:
     )
 
 
-def _hvn_resistance(lo, mid, hi):
-    return _level(LevelRole.RESISTANCE, LevelKind.VPVR_HVN, lo, mid, hi)
+def _hvn_resistance(lo, mid, hi, timeframe: str = "1h"):
+    return _level(LevelRole.RESISTANCE, LevelKind.VPVR_HVN, lo, mid, hi, timeframe)
 
 
 def _short_frame(mark: float):

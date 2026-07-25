@@ -249,6 +249,14 @@ def pyramid_structure_reads(
         continuation_break = obstacle is not None and bar.close < obstacle.mid
         next_barrier = nearest_support(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
 
+    # 구조 TF 필터를 여기에 걸지 않는 이유 (2026-07-26, 2렌즈 수렴 결론 — 침묵하면 다음 세션이 다시 건다):
+    # 이 파일의 판정은 전부 **M3 봉이 레벨을 심판하는** 형태다(``bar.close > obstacle.mid`` 돌파,
+    # S3b 의 관통-후-되마감, ``_room_ok`` 의 M3 wilder_atr 자). 레벨만 H1+ 로 올리면 심판자(M3 봉·M3 ATR)
+    # 와 피심판자(H1 레벨)의 스케일이 어긋나 ① room 게이트 여유가 ~20배로 벌어져 사실상 무력화되고
+    # ② "3분봉 하나로 1시간 레벨 돌파를 확정"하는 터치≠확정 안티패턴이 된다.
+    # 지평 정합(심판 봉/ATR 도 배리어 지평으로 승급)은 별도 슬라이스다. 그때까지 여기는 M3 레벨 ↔ M3 봉
+    # 으로 자기정합을 유지한다. 위치 앵커로만 쓰이는 소비자(트레일 앵커·구조 근거)는 심판 봉이 없어
+    # 이 문제가 없으므로 거기만 필터를 건다.
     return PyramidStructureReads(
         continuation_break=continuation_break,
         barrier_room_ok=_room_ok(next_barrier, mark, atr, side, config),
