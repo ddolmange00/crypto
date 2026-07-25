@@ -1295,7 +1295,7 @@ def _runner_slack_mult(
     config: PayoffConfig,
     *,
     current_regime: Optional[MarketRegime] = None,
-    continuation_intact: bool = True,
+    continuation_intact: bool = False,
 ) -> float:
     """Winner-runner trail slack multiplier — a 3-tier trend-strength dial (1.0 = pre-S2 byte-identical).
 
@@ -1316,16 +1316,19 @@ def _runner_slack_mult(
         structure caution (barrier ahead / rejection). The pre-fix behaviour, preserved.
       * **TIGHT (1.0)** — not a proven runner, or EXHAUSTION_GIVEBACK is handing back the peak.
     The dial is PURE WIDENING: a proven runner never gets a slack below the 1.5 mid tier (== pre-fix), so
-    no case tightens vs today. Unsupplied ``current_regime`` / ``continuation_intact`` defaults keep the
-    pre-fix 1.5 mid tier (a caller that does not thread the new reads is byte-identical to S2).
+    no case tightens vs today. Defaults are FAIL-CLOSED (3렌즈 §3-J): ``current_regime=None`` and
+    ``continuation_intact=False`` both resolve to the pre-fix 1.5 mid tier, so a caller that omits the new
+    reads is byte-identical to S2 AND never gets the wide upgrade by default (symmetric with the pyramid
+    ``barrier_room_ok`` fail-closed read the live caller threads).
     """
     # Defense-in-depth (safety-auditor §3-J): TREND_ALIVE/HEALTHY_PULLBACK and EXHAUSTION_GIVEBACK are
     # mutually exclusive TODAY (all derive from the single tri-state ``exhausted`` in soft_facts), so
     # a giving-back runner already cannot reach the confirm set below. Make that guarantee EXPLICIT so
     # a future classifier edit that let a giveback fact co-fire can never silently loosen the trail of
-    # a runner that is handing back its peak. This is ALSO the giveback bound for the wide tier: the
-    # moment giveback exceeds the exhaustion cap the slack collapses to 1.0, so the wide tier can never
-    # apply while a runner is reversing.
+    # a runner that is handing back its peak. This is ALSO the wide tier's giveback governor (NOT a hard
+    # 0.5R cap — 3렌즈 §3-N): once giveback exceeds the exhaustion cap the slack switches to 1.0 and the
+    # trail STARTS re-tightening, so the wide tier only applies while a runner is not yet reversing; the
+    # realized peak-to-exit giveback is ~0.5R + the still-standing wide buffer (paper-measured, not capped).
     if Situation.EXHAUSTION_GIVEBACK in firing_situations:
         return 1.0
     runner_confirmed = bool(
@@ -1357,7 +1360,7 @@ def _tighten_stop_candidate(
     planned_add_leg=None,
     firing_situations: frozenset[Situation] = frozenset(),
     current_regime: Optional[MarketRegime] = None,
-    continuation_intact: bool = True,
+    continuation_intact: bool = False,
 ) -> Optional[float]:
     """The protective stop a TIGHTEN_STOP decision proposes, or ``None`` to abstain.
 

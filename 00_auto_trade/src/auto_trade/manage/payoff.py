@@ -73,9 +73,13 @@ class PayoffConfig:
     # rode +0.59R, the 1.5-slack trail cut it on a 0.26R pullback, then price ran +2.24R (captured ~10%).
     # 3.0 = the chandelier/supertrend literature default (ATRx3); anchored on our nearer micro-swing it
     # yields ~0.9-2.1xATR of buffer (vs 0.5-1.05x at 1.5). A forward-reweight (09 IC) paper-tune target,
-    # NOT a turnkey crypto number (0-A). Giveback stays bounded: the moment a runner gives back >0.5R the
-    # EXHAUSTION_GIVEBACK short-circuit drops the slack to 1.0, so the wide tier only ever applies while
-    # the runner is NOT handing back its peak. Must be >= trail_runner_slack (never tighter than the mid tier).
+    # NOT a turnkey crypto number (0-A). Giveback is BOUNDED-BUT-NOT-HARD-CAPPED (3렌즈 정정, §3-N): once a
+    # runner gives back >0.5R the EXHAUSTION_GIVEBACK short-circuit switches the slack tier to 1.0 (starts
+    # RE-tightening), so the wide tier only applies while the runner is NOT yet handing back its peak — but
+    # the REALIZED peak-to-exit giveback is ~0.5R PLUS the still-standing wide buffer (the re-tighten only
+    # ratchets on an improving structure anchor; the no-retreat CAS never yanks the stop in), so the wide
+    # tier's realized-giveback distribution MUST be measured on paper, not assumed capped at 0.5R. Must be
+    # >= trail_runner_slack (never tighter than the mid tier).
     trail_runner_slack_strong: float = 3.0
     min_bars_before_breakeven: int = 3
     # -- protective noise floor (2026-07-22 실사고) -------------------------------

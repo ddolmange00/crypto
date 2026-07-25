@@ -1720,7 +1720,9 @@ class ManageExecutionPipeline:
                 # Reclaim-tolerance hold (2026-07-25 premature-stop 근본수정): when the CURRENT closed bar
                 # breached, require the break to have PERSISTED one confirmation bar (prior closed bar also
                 # beyond the boundary) before STRUCTURAL_INVALIDATION full-exits. A fresh single-bar break is
-                # provisional → the classifier holds one tick; a next-bar reclaim then closes back inside so
+                # provisional → the classifier holds for ONE CLOSED INVALIDATION BAR (not one manage tick —
+                # every manage tick within that bar re-reads the same series[-2], 3렌즈 정정); a next-bar
+                # reclaim then closes back inside so
                 # ``invalidation_closed_confirmed`` is False and nothing fires. Always on (a fixed 1-bar
                 # confirmation, not a dial, §7-6); computed only under a confirmed breach so a non-breach /
                 # mark-fallback leaves ``held`` None (classifier fail-safe single-bar fire, unchanged).

@@ -73,3 +73,27 @@ crypto 1m/5m 재튠 대상. 앵커 자체 교체(chandelier extreme)는 이 슬�
 
 ## 5. 완료 정의
 A·B 각각 3렌즈 S0=0·pytest PASS·B1 회귀 0·슬라이스 커밋. 효과=재가동 페이퍼 표본 후 측정(배포 시 미확정).
+
+## 6. 3렌즈 검수 결과 (safety-auditor + quant-reviewer + grok · 2026-07-25)
+
+**S0 = 0 (3렌즈 합치).** 반증됨(rejected): 노이즈-내부 스탑(wide는 mark서 멀어짐·floor 미결속)·회귀(순수
+widening, proven runner 하한 1.5)·B1 pyramid 확대 캡(scaling_cap phase-2가 `open_qty>initial`로 pyramid도
+캡 — 제 B1-우려 완화)·부호/대칭·lookahead(닫힌봉만)·실거래 leak·fail-safe(held None→발화)·double-suppress
+(정확히 1봉 지연)·add 누출.
+
+**accepted/uncertain → 반영 완료 (행동 변경 0, 수사 정직화·fail-closed):**
+- **A#2 giveback "0.5R 상한" 과장 정정(§3-N)**: EXHAUSTION_GIVEBACK은 0.5R에서 **조임 시작**이지 하드캡
+  아님 — 실현 giveback ≈ 0.5R + wide buffer, 페이퍼 측정 대상. payoff/service 주석·본 doc 정정.
+- **continuation_intact 기본값 True→False(§3-J fail-closed)**: barrier_room_ok(False)와 대칭. 라이브
+  caller는 실값 주입이라 무영향.
+- **hold 창 "1 tick"→"무효화 TF 1봉" 주석 정정**(manage_execution).
+- **held docstring에 LADDER 기하 보호 추가**(add-block이 PYRAMID fav<0 + LADDER resume-geometry 둘 다에
+  의존) + **regression lock 테스트**(breakdown 봉에 add 0 — test_adds).
+
+**잔여 위험(문서 lock — 페이퍼 관측, 코드 미변경):**
+- (S2) B#6: 실 non-reclaim 붕괴에서 1봉 hold가 resting SL(무효화보다 넓으면)까지 1봉 더 태움 = (SL−무효화)
+  추가 손실. resting SL·LIQUIDATION_IMMINENT(intra-bar mark) bounded. SL-vs-무효화 gap·deferred-loss 분포 측정.
+- (S2) 경계 진동(break/reclaim 교대): held=False 반복→resting SL까지. 1봉(N봉 아님) 확인이라 flicker latch 불가,
+  decisive 게이트로 추가 필터. 고변동 경계 chop 관측.
+- (S2) A#5: HEALTHY_PULLBACK 승자(momentum<0·fav>0) + 비방향 TREND + room → wide(0.5R EXHAUSTION bound). 반전 지연 관측.
+- (S2) A#3 잔여: 확대 pyramid가 blended 평단서 proven되면 wide 적용(no-retreat + 구조앵커 bound). 확대 트레일폭 관측.

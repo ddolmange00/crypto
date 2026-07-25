@@ -451,6 +451,24 @@ def test_continuation_break_short_symmetric():
     assert Situation.PYRAMID_PROOF_READY in _situations(facts)
 
 
+def test_no_add_on_a_breakdown_bar_locks_provisional_break_add_block():
+    # 3렌즈 §3-J lock: the B reclaim-hold defers STRUCTURAL_INVALIDATION one bar, so during a provisional
+    # break the add-block must rest on the PRODUCER gates, not on that fact. A bearish breakdown bar closing
+    # below the band with a LOSING R fires NO add — PYRAMID (fav<0 < proof) and LADDER (bearish close, not a
+    # dip-hold-resume) both abstain. Prevents an add into a breaking structure (대표님 실패① 보존).
+    breakdown = _candle(open_=94.0, high=94.5, low=88.0, close=89.0)  # bearish, closes below band floor 90
+    assert _classify(
+        planned_add_leg=_LADDER, frame=_frame(mark_price=89.0),
+        favorable_r=-0.8, max_favorable_r=0.1, momentum_value=-0.5, candles=(breakdown,),
+    ) == ()
+    # even a (spurious) continuation flag cannot fire a permission-only PYRAMID while favorable_r is negative.
+    assert _classify(
+        planned_add_leg=_PERMISSION, frame=_frame(mark_price=89.0),
+        favorable_r=-0.8, max_favorable_r=0.1, momentum_value=-0.5, candles=(breakdown,),
+        continuation_break=True, forward_barrier=True,
+    ) == ()
+
+
 # ============================ pyramid_add_band ==============================
 
 

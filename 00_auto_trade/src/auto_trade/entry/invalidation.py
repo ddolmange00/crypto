@@ -153,11 +153,18 @@ def closed_boundary_invalidation_held(
       * ``None``  — fewer than two closed invalidation bars (cannot inspect the prior bar): fail safe to
         the pre-fix single-bar fire, never weakening protection when history is thin.
 
-    A provisional (not-yet-held) break can never mask a risk-increase: the invalidation boundary sits on
-    the ADVERSE side of entry (below leg1 for LONG / above for SHORT, ``scenario/geometry.py``), so a bar
-    closing beyond it means ``favorable_r`` is negative — a PYRAMID (which needs ``favorable_r >= 1.0R``)
-    is structurally impossible there, so a delayed STRUCTURAL_INVALIDATION never lets a pyramid add into a
-    breaking structure (대표님 실패① 보존, no separate add-block plumbing needed).
+    A provisional (not-yet-held) break can never mask a risk-increase during the 1-bar hold (3렌즈 확인,
+    both P5 add types blocked): the invalidation boundary sits on the ADVERSE side of entry (below leg1 for
+    LONG / above for SHORT, ``scenario/geometry.py``), so a bar closing beyond it means ``favorable_r`` is
+    negative — (i) a PYRAMID needs ``favorable_r >= pyramid_proof_r`` (1.0R), structurally impossible there;
+    (ii) a PLANNED_LADDER add needs a thesis-direction resume bar closing INSIDE the pullback band
+    (``_ladder_dip_hold_resume``), which the bearish breakdown bar (closed BEYOND the boundary, past the
+    rung band that sits on the thesis side of it) fails. So a delayed STRUCTURAL_INVALIDATION never lets an
+    add into a breaking structure (대표님 실패① 보존). ⚠️ This add-block now rests on the pyramid fav-gate +
+    the ladder resume-geometry rather than on STRUCTURAL_INVALIDATION firing — a future geometry change
+    letting a ladder band reach the invalidation boundary must keep the resume-bar gate (regression-locked
+    in tests). The 1-bar hold also defers the fact's rung-retirement / thesis-death by one closed bar,
+    backstopped by the resting protective SL / LIQUIDATION_IMMINENT (intra-bar mark).
     """
     try:
         series = _closed_invalidation_series(leg, snapshot)
