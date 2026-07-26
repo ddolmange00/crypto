@@ -52,6 +52,7 @@ import math
 from dataclasses import dataclass
 from typing import List, Mapping, Optional, Tuple
 
+from auto_trade.manage.charter import effective_proof_r
 from auto_trade.manage.lifecycle import _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
@@ -125,7 +126,8 @@ class SignalExitConfig:
     # PROOF gate: signal-exit engages only once the position has EARNED this favorable_r (an R-multiple).
     # A barely-green 3-minute-old position is not banked (라이브: "진입 3분만에 축소" 방지). Reuses the
     # lifecycle proof_r (0.5R) SSOT so "proven" means the same everywhere. Still strictly excludes
-    # losers/breakeven (any positive floor > 0 does).
+    # losers/breakeven (any positive floor > 0 does). S2 role demotion: a chartered position uses its
+    # OWN ``charter.proof_r`` (same constant, position units) and this stays the BOOK FALLBACK.
     min_scale_favorable_r: float = _DEFAULT_PROOF_R
     # PRICE-PEAK giveback gate (2026-07-23, "먹을 때 크게" 수술 — codex+grok 수렴). For MOMENTUM/
     # CONTINUATION only, the ratchet no longer banks the moment SIGNAL health dips; it banks only once
@@ -400,9 +402,11 @@ def classify_signal_exit(
     # 40%+ traveled). A close-target fade's max R can be < min_scale_favorable_r, so an absolute floor
     # would DISABLE its whole edge — bank-nothing-at-the-mean instead of the intended bank (quant REFUTE
     # S1). The band + winners-only is its proof.
+    # S2: the proof bar is the position's own (``charter.proof_r`` — the book's 0.5R re-expressed in the
+    # units of the stop this position was born with); no charter -> the book field, unchanged.
     if (
         position.exit_policy.thesis_kind is not ThesisKind.MEAN_REVERSION
-        and fav < config.min_scale_favorable_r
+        and fav < effective_proof_r(position.charter, config.min_scale_favorable_r)
     ):
         return ()
     if position.has_filled_add:

@@ -22,19 +22,25 @@ observations of the fill:
 
 and one derived census scalar:
 
-* ``floor_r = floor / S``  — how much of one R the protective noise floor eats. A position whose
-  floor is WIDER than its R can never ratchet its stop forward at all (``floor_no_improvement`` was
-  the #1 live ratchet blocker at 48%). This slice MEASURES it; the noise floor VALUE is not touched
-  (07-22 스톱압착 참사의 정당한 수정 — 노브 왕복 금지, §7.2).
+* ``floor_r = floor / S``  — how much of one R the protective noise floor eats. The floor bounds how
+  CLOSE a stop may sit to the mark, so a position with ``floor_r > 1`` cannot reach a break-even stop
+  until it has earned ``floor_r`` of R (and its trail's first improvement over the entry stop needs
+  ``favorable_r > floor_r − 1``). ``floor_no_improvement`` was the #1 live ratchet blocker at 48%.
+  MEASURED only — the noise floor VALUE is not touched (07-22 스톱압착 참사의 정당한 수정 — 노브 왕복
+  금지, §7.2), and it does NOT raise ``proof_r``: see the F3-1 판정 at :data:`_PROOF_R_MIN`.
 
 IMMUTABILITY (§4.5). A charter is resolved once and never revised: the durable marker mechanism
 writes it COALESCE first-write-wins, so a crash-retry keeps the first value. Adaptation to changing
 conditions is the (later) Outlook's job, not a charter rewrite — otherwise two components decide the
 same thing and no audit can say which won.
 
-⚠️ THIS SLICE (S1) HAS NO DECISION CONSUMER. Nothing in the manage lane reads these fields to choose
-an action; the charter is produced, persisted, and journalled as census so the thresholds S2 rewires
-can be chosen from measured distributions instead of intuition. Behaviour diff must be ZERO.
+S2 (2026-07-27) WIRES THE CONSUMERS. The four ``effective_*`` resolvers at the bottom of this module
+are the SINGLE source of the "charter if present, book value otherwise" rule that every consumer
+follows, so the legacy fallback (``charter is None`` — a pre-slice row, an un-migrated weapon, an
+uncomputable birth ATR) and the degenerate case (``kappa == kappa_ref`` ⇒ charter == book) travel the
+SAME code path: that is what makes "the unit changed, not the value" a mechanical claim (§7.1-3)
+rather than a promise. ``kappa``/``rho``/``phi``/``floor_r`` stay pure census — no threshold is
+derived from them beyond ``kappa_scale``.
 
 PURITY: no I/O, no clock, no env. Every input is a value the caller already read.
 """
@@ -67,6 +73,26 @@ _G_MAX = 1.6
 # proof floor 0.25 = ``SignalExitConfig.giveback_floor_r`` (the giveback CONFIRMATION threshold): a
 # proof threshold may never fall below the level at which a giveback is even acknowledged.
 # proof ceiling 1.0 = ``SoftFactConfig.be_earn_r`` default (proof may never outgrow breakeven).
+#
+# 🔴 F3-1 판정 (S2, 2026-07-27) — THE NOISE FLOOR DOES NOT RAISE ``proof_r``. The design sketched an
+# extra lower bound ``proof_r >= floor_r + giveback_floor_r``, which is REJECTED for three reasons,
+# the first of which is decisive:
+#   1. ``proof_r`` is ONE constant read by EIGHT consumers (trail arming, runner-slack tier, signal-exit
+#      ratchet, pyramid gate, the proof-preserving add cushion, the lifecycle payoff core, the giveback
+#      fact, the exit-substitute floor) and only ONE of them — the trail — is affected by the noise
+#      floor at all. Raising it to clear the floor would distort the other seven for a defect none of
+#      them has.
+#   2. It is unsatisfiable inside this clamp for the very cohort it targets: the policy-floor cohort
+#      measures ``floor_r ≈ 1.25``, so the bound demands ``proof_r >= 1.5`` — above the 1.0 ceiling —
+#      and satisfying it would ARM THE RATCHET LATER on exactly the positions that already struggle to
+#      ratchet (the opposite of the intent).
+#   3. The design's own remedy for a floor-dominated position is not a threshold at all but a ROUTING
+#      one (manage by partial-exit instead of by trail — ``outlook.trail_available``), which belongs to
+#      the later Outlook slice.
+# So the conflict is recorded, not coupled: ``floor_r`` is resolved at birth, journalled every tick
+# (``manage/journal.py`` charter census) and therefore queryable — ``floor_r > 1`` IS the "the stop
+# advance mechanism cannot arm on this entry" census signal, and no second flag is stored for a fact
+# the stored scalar already carries.
 _PROOF_R_MIN = 0.25
 _PROOF_R_MAX = 1.0
 # ``be_earn_r`` keeps the code's existing floor-lock (``soft_facts``: be_earn_r must STRICTLY exceed
@@ -78,6 +104,23 @@ _BE_EARN_R_MAX = 2.0
 # tolerance is a MONOTONE FUNCTION OF ACHIEVED PROFIT (3 ATR → 1.5 ATR → 1.0 ATR → "as close as half
 # an ATR"), not one constant per thesis. Only the SHAPE is adopted; the multiples are a
 # forward-reweight prior (that bulletin carries zero performance statistics).
+#
+# 🔴 AND THE LADDER CARRIES A NOISE FLOOR (S2, 2026-07-27 — the R-vs-ATR unit constraint). Every cap
+# this charter can produce — the birth cap AND every rung — is floored at ``noise_floor_atr_mult /
+# kappa``, i.e. at the trail's OWN ATR noise buffer re-expressed in R. WHY: the cap is denominated in
+# R while the noise it must clear is denominated in ATR, and the two only coincide at the Turtle
+# anchor. If the giveback cap were SMALLER than the trail's own noise buffer, a retreat of exactly the
+# size THIS SYSTEM DEFINES AS NOISE would be classified EXHAUSTION — the runner would lose its wide
+# slack tier (the 07-25 missed_runner fix) and hand a P3 tighten the election on a pullback the
+# protective floor would refuse to act on anyway. Measured arithmetic that forced this: in the
+# unclamped kappa band the birth cap is exactly 1.0 ATR (0.5·g(kappa)·kappa), but rung 3 (×0.33) lands
+# at 0.33 ATR — BELOW the 0.5 ATR buffer — and a policy-floor stop (kappa 0.5) reaches 0.13 ATR.
+#
+# ⚠️ THIS FLOOR IS NOT A TUNING KNOB. It invents no number: the multiple is the SAME
+# ``noise_floor_atr_mult`` the protective floor already uses (injected via ``CharterBook``, sourced
+# from ``PayoffConfig.min_stop_atr_mult`` — documented there as the same 0.5x the structure trail uses
+# for its own buffer, ``trail_atr_buffer_mult``). It is a COHERENCE CONSTRAINT between two unit
+# systems, and it mechanizes 대표님 도리: 되돌림 허용 폭은 구조/노이즈 기준이지 평단 기준이 아니다.
 _GIVEBACK_LADDER = ((1.0, 1.0), (2.0, 0.6), (4.0, 0.33))
 # The minimum favourable excursion at which a profit-barrier rejection may bank, kept at the CURRENT
 # ratio (``ProfitBarrierConfig.profit_barrier_min_favorable_r`` 0.3 / proof 0.5 = 0.6) so the
@@ -258,7 +301,11 @@ class PositionManagementCharter:
         object.__setattr__(self, "giveback_ladder", ladder)
 
 
-CHARTER_VERSION = 1
+# 2 (S2, 2026-07-27): the giveback cap + every ladder rung gained the ATR noise floor (see
+# :data:`_GIVEBACK_LADDER`). The KEY SET is unchanged and nothing branches on this number — it exists so
+# an offline reader can tell a version-1 document (ladder as written by S1, un-floored) from a floored
+# one instead of having to infer it from the values.
+CHARTER_VERSION = 2
 
 
 def resolve_management_charter(
@@ -328,9 +375,17 @@ def resolve_management_charter(
 
     proof_r = _clamp(book.proof_r * kappa_scale, _PROOF_R_MIN, _PROOF_R_MAX)
     kind_mult = 1.0 + (spec.kind_giveback_mult - 1.0) * _shrinkage_weight(kind_sample_count)
-    giveback_cap_r = book.giveback_cap_r * kind_mult * kappa_scale
+    # The ATR noise floor of the giveback cap, in R: the volatility half of ``floor_r`` above, i.e. the
+    # trail's own noise buffer measured in this position's R. Applied to the birth cap AND to every
+    # ladder rung so NO cap this charter can ever hand a consumer sits inside the band the system
+    # itself calls noise (see :data:`_GIVEBACK_LADDER` for the arithmetic that forced it). It is a
+    # unit-coherence constraint, not a dial — the multiple is the injected ``noise_floor_atr_mult``.
+    giveback_noise_floor_r = book.noise_floor_atr_mult / kappa
+    giveback_cap_r = max(
+        book.giveback_cap_r * kind_mult * kappa_scale, giveback_noise_floor_r
+    )
     giveback_ladder = tuple(
-        (proof_r * peak_mult, giveback_cap_r * cap_mult)
+        (proof_r * peak_mult, max(giveback_cap_r * cap_mult, giveback_noise_floor_r))
         for peak_mult, cap_mult in _GIVEBACK_LADDER
     )
     be_earn_r = _clamp(
@@ -459,8 +514,133 @@ def charter_digest(charter: PositionManagementCharter) -> str:
     return hashlib.sha256(serialize_charter(charter).encode()).hexdigest()
 
 
+#: The charter schemas this build understands. A document stamped by a NEWER writer (or a tampered
+#: version) is not "probably compatible": it may carry a field whose meaning changed, so it is refused
+#: and the position falls back to the book — the same state as a legacy row.
+SUPPORTED_CHARTER_VERSIONS = frozenset(range(1, CHARTER_VERSION + 1))
+#: Relative tolerance for the derived-identity checks below (float round-trip through JSON).
+_VALIDATION_REL_TOL = 1e-9
+
+
+def validate_charter(
+    charter: PositionManagementCharter, *, noise_floor_atr_mult: float
+) -> Optional[str]:
+    """``None`` when this charter satisfies every invariant its writer guarantees, else the REASON.
+
+    WHY A READER-SIDE GATE (FIX-2, 2026-07-27). ``deserialize_charter`` only proves a document is
+    well-FORMED; the dataclass validators only prove each field is individually finite/positive. A
+    document that is merely PARSEABLE — ``version: 99``, ``be_earn_r: 0.01`` under a 0.5 proof bar, a
+    giveback cap of 999, an INCREASING ladder — would otherwise be trusted by the P3 protection lane and
+    the P5 add lane, which is worse than having no charter at all: the thresholds it distorts are the
+    ones that decide when a stop advances and when a unit goes on. A charter is durable, migrated, and
+    written by a build that may not be this build, so the reader re-checks what the writer promised.
+
+    EVERY RULE HERE MIRRORS A WRITER CLAMP AND SHARES ITS CONSTANT (no second source of truth):
+    ``resolve_management_charter`` clamps ``proof_r`` into ``[_PROOF_R_MIN, _PROOF_R_MAX]``,
+    ``kappa_scale`` into ``[_G_MIN, _G_MAX]``, ``be_earn_r`` into
+    ``[proof_r x _BE_EARN_PROOF_RATIO, _BE_EARN_R_MAX]``, derives ``barrier_bank_min_favorable_r``,
+    ``add_ladder.spacing_atr_mult`` / ``total_risk_r`` / ``favorable_ceiling_r`` from fixed factors, and
+    floors every giveback cap at the trail's ATR noise buffer. ``noise_floor_atr_mult`` is INJECTED for
+    that last rule exactly as it is injected into the writer (``CharterBook.noise_floor_atr_mult`` <-
+    ``PayoffConfig.min_stop_atr_mult``), so the two sides cannot drift apart.
+
+    The ATR-floor rule is scoped to ``version >= 2`` because that is the version that introduced it: a
+    v1 document is held to what ITS writer promised, not to a later invariant (an anachronistic check
+    would demote a coherent v1 row to a book fallback that is no less sub-noise).
+    """
+    if charter.version not in SUPPORTED_CHARTER_VERSIONS:
+        return f"unsupported_version:{charter.version}"
+    if not _PROOF_R_MIN <= charter.proof_r <= _PROOF_R_MAX:
+        return f"proof_r_out_of_band:{charter.proof_r}"
+    if not _G_MIN <= charter.kappa_scale <= _G_MAX:
+        return f"kappa_scale_out_of_band:{charter.kappa_scale}"
+    if not math.isclose(
+        charter.kappa,
+        charter.stop_distance / charter.thesis_atr,
+        rel_tol=_VALIDATION_REL_TOL,
+    ):
+        return "kappa_inconsistent_with_geometry"
+    if charter.be_earn_r < charter.proof_r * _BE_EARN_PROOF_RATIO:
+        return f"be_earn_r_below_proof_ratio:{charter.be_earn_r}"
+    if charter.be_earn_r > _BE_EARN_R_MAX:
+        return f"be_earn_r_above_ceiling:{charter.be_earn_r}"
+    if not math.isclose(
+        charter.barrier_bank_min_favorable_r,
+        charter.proof_r * _BARRIER_BANK_PROOF_RATIO,
+        rel_tol=_VALIDATION_REL_TOL,
+    ):
+        return "barrier_bank_threshold_not_derived_from_proof"
+    if charter.min_bars < 2:
+        return f"min_bars_below_floor:{charter.min_bars}"
+    # Ladder: rung peaks are the proof multiples the writer used, caps are NON-INCREASING (tolerance
+    # only ever tightens with achieved profit), and no cap sits inside the trail's own noise buffer.
+    expected_peaks = [charter.proof_r * peak_mult for peak_mult, _ in _GIVEBACK_LADDER]
+    if len(charter.giveback_ladder) != len(_GIVEBACK_LADDER):
+        return f"ladder_arity:{len(charter.giveback_ladder)}"
+    caps = [cap for _, cap in charter.giveback_ladder]
+    for expected, (peak, _) in zip(expected_peaks, charter.giveback_ladder):
+        if not math.isclose(peak, expected, rel_tol=_VALIDATION_REL_TOL):
+            return "ladder_peaks_not_derived_from_proof"
+    if any(later > earlier for earlier, later in zip(caps, caps[1:])):
+        return "ladder_caps_increase_with_profit"
+    if caps[0] > charter.giveback_cap_r * (1.0 + _VALIDATION_REL_TOL):
+        return f"ladder_first_rung_above_birth_cap:{caps[0]}"
+    if charter.version >= 2:
+        floor_r = noise_floor_atr_mult / charter.kappa
+        if charter.giveback_cap_r < floor_r * (1.0 - _VALIDATION_REL_TOL):
+            return f"giveback_cap_inside_noise_buffer:{charter.giveback_cap_r}"
+        if min(caps) < floor_r * (1.0 - _VALIDATION_REL_TOL):
+            return f"ladder_cap_inside_noise_buffer:{min(caps)}"
+    ladder = charter.add_ladder
+    if not math.isclose(
+        ladder.spacing_atr_mult, _ADD_SPACING_ATR_MULT, rel_tol=_VALIDATION_REL_TOL
+    ):
+        return f"add_spacing_not_turtle:{ladder.spacing_atr_mult}"
+    if not math.isclose(
+        ladder.total_risk_r,
+        ladder.units * _ADD_RISK_R_PER_UNIT,
+        rel_tol=_VALIDATION_REL_TOL,
+        abs_tol=_VALIDATION_REL_TOL,
+    ):
+        return f"add_risk_budget_not_derived_from_units:{ladder.total_risk_r}"
+    if not math.isclose(
+        ladder.favorable_ceiling_r,
+        charter.proof_r + charter.giveback_cap_r,
+        rel_tol=_VALIDATION_REL_TOL,
+    ):
+        return "add_favorable_ceiling_not_derived"
+    return None
+
+
+def load_charter(
+    document: Optional[str], *, noise_floor_atr_mult: float
+) -> Tuple[Optional[PositionManagementCharter], Optional[str]]:
+    """Decode + validate a durable charter document: ``(charter, None)`` or ``(None, reason)``.
+
+    The ONE reader path (the app lane wraps this with its logging). ``document is None`` is the ordinary
+    absence and yields ``(None, None)`` — no reason, nothing to report. Anything undecodable or
+    invariant-violating yields a REASON so the demotion to book thresholds is announced rather than
+    silent: a position quietly managed by different thresholds than its journal implies is the class of
+    defect this gate exists to prevent.
+    """
+    if document is None:
+        return None, None
+    try:
+        charter = deserialize_charter(document)
+    except Exception as exc:  # noqa: BLE001 — any malformed document is one rejection class
+        return None, f"undecodable:{type(exc).__name__}"
+    reason = validate_charter(charter, noise_floor_atr_mult=noise_floor_atr_mult)
+    if reason is not None:
+        return None, reason
+    return charter, None
+
+
 def deserialize_charter(encoded: str) -> PositionManagementCharter:
-    """Reconstruct a charter from :func:`serialize_charter` output (round-trip inverse)."""
+    """Reconstruct a charter from :func:`serialize_charter` output (round-trip inverse).
+
+    Decoding ONLY — a decoded charter is not yet a trusted one. Durable documents go through
+    :func:`load_charter`, which adds the invariant gate (:func:`validate_charter`).
+    """
     payload = json.loads(encoded)
     return PositionManagementCharter(
         version=int(payload["version"]),
@@ -500,14 +680,147 @@ def deserialize_charter(encoded: str) -> PositionManagementCharter:
     )
 
 
+# ── S2 consumer resolvers ────────────────────────────────────────────────────────────────────────
+# ONE place decides "charter value or book value" for every consumer. Each takes the charter the frame
+# carries (``None`` = a legacy row / no declared thesis / an uncomputable birth ATR) and the book
+# constant that consumer owns, and returns the value to use THIS tick. Keeping the rule here rather
+# than at eight call sites is what makes the legacy fallback and the degenerate identity ONE code path
+# (§7.1-3) — and what stops the constant from silently forking again.
+
+
+def effective_proof_r(
+    charter: Optional[PositionManagementCharter], book_value: float
+) -> float:
+    """The R excursion that counts as PROVEN for this position (F1).
+
+    🔴 THE CHARTER NORMALIZES THE CALLER'S BOOK VALUE — it does not REPLACE it (FIX-1, 2026-07-27).
+    ``kappa_scale`` (frozen at birth) is a UNIT CONVERSION, so applying it to whatever book value the
+    consumer owns preserves every ordering between those consumers while letting each keep its own
+    source. Returning the stored ``charter.proof_r`` to everyone was a real defect: the proof constant
+    has THREE consumer-owned names (``payoff.min_proven_r`` / ``signal_exit.min_scale_favorable_r`` /
+    ``adds.pyramid_proof_r``) and the last one is a REGISTERED OPERATOR DIAL
+    (``manage.pyramid_proof_r``), so a chartered position ignored an operator who raised the pyramid
+    gate — the exact direction that permits an EARLIER risk increase than was asked for.
+
+    For the default book (0.5 — every consumer whose value is not dialled) this is byte-identical to
+    ``charter.proof_r``: same factor, same clamps, locked by test. The clamp band WIDENS to include a
+    dialled book value (``[min(0.25, book), max(1.0, book)]``) so the normalized bar can never cross
+    the operator's own number in the direction the normalizer does not point — the absolute band is the
+    DEFAULT family's coherence guard (proof >= giveback confirmation floor, proof <= BE default), not a
+    ceiling on operator intent.
+
+    Dial semantics are therefore unchanged from every other book dial: it is resolved at boot
+    (``from_tuning``) and applies to every live position after a restart. What stays birth-FROZEN is the
+    charter document itself — ``kappa_scale``, ``be_earn_r``, ``min_bars``, the giveback ladder and the
+    add plan — so moving a dial never rewrites a position's stored charter.
+    """
+    if charter is None:
+        return book_value
+    return _clamp(
+        book_value * charter.kappa_scale,
+        min(_PROOF_R_MIN, book_value),
+        max(_PROOF_R_MAX, book_value),
+    )
+
+
+def effective_be_earn_r(
+    charter: Optional[PositionManagementCharter], book_value: float
+) -> float:
+    """The R excursion that EARNS the break-even stop for this position (F4).
+
+    Frozen at birth (unlike :func:`effective_proof_r`) and that asymmetry is deliberate: this threshold
+    has exactly ONE consumer (the BREAKEVEN_EARNED fact) and therefore one book source, so there is no
+    second value to keep in step and no way for a consumer's own dial to be ignored. Its dial
+    (``manage.breakeven_earned_r``) flows into the charter at RESOLUTION via
+    ``CharterBook.be_earn_r``, i.e. it applies to positions born after the change — the birth-immutable
+    contract (§4.5). ``min_bars`` and the giveback ladder are frozen for the same reason.
+    """
+    return book_value if charter is None else charter.be_earn_r
+
+
+def effective_min_bars(
+    charter: Optional[PositionManagementCharter], book_value: int
+) -> int:
+    """Bars of protection delay before break-even may arm, in MANAGE bars (F4).
+
+    The book counts them in manage-tick bars, so "3 bars" is 9 minutes for a swing weapon and a third
+    of a scalp's life. The charter converted the same 3 bars into the thesis timeframe (and back into
+    manage bars for this counter), which makes the delay MEAN the same thing for every weapon — a unit
+    correction, not a value change. Time thresholds stay in bars and are never scaled by volatility
+    (for a ±k·sigma barrier the expected first-passage time is k² bars, independent of sigma).
+    """
+    return book_value if charter is None else charter.min_bars
+
+
+def effective_giveback_cap_r(
+    charter: Optional[PositionManagementCharter],
+    book_value: float,
+    *,
+    favorable_r: Optional[float] = None,
+    max_favorable_r: Optional[float] = None,
+) -> float:
+    """How much of its peak this position may hand back before it is EXHAUSTION (F2 + the ladder).
+
+    Two layers, both from the charter:
+
+    * the birth-normalized cap (``charter.giveback_cap_r``);
+    * the PROFIT-MILESTONE LADDER (``charter.giveback_ladder``) — tolerance is a monotone function of
+      ACHIEVED profit, not one constant per position: the deepest milestone the peak has reached wins.
+      LeBeau's ratchet (3 ATR → 1.5 → 1.0 → "as close as half an ATR") is the documented shape; the
+      multiples are a forward-reweight prior (that bulletin carries zero performance statistics).
+
+    Both layers were already floored at the trail's ATR noise buffer when the charter was RESOLVED
+    (:data:`_GIVEBACK_LADDER`), so this function needs no volatility read of its own and every stored
+    document carries its floor with it — one more reason the charter is resolved once and frozen.
+
+    The peak is normalized against the current read (``peak = max(max_favorable_r, favorable_r)``) the
+    same way the lifecycle reducer and the giveback fact do, so observation lag (a stale recorded max
+    below a fresh new high) can never step the ladder DOWN a rung. An unevaluable peak keeps the birth
+    cap — the ladder only ever tightens, and tightening on an unknown peak would be a fabricated read.
+
+    Callers resolve this ONCE per tick and inject it, because the lifecycle reducer's alive test
+    (``giveback <= cap``) and the soft fact's exhaustion test (``giveback > cap``) are exact
+    complements: two independent resolutions could disagree at the boundary.
+    """
+    if charter is None:
+        return book_value
+    peak = _normalized_peak_r(favorable_r, max_favorable_r)
+    if peak is None:
+        return charter.giveback_cap_r
+    cap = charter.giveback_cap_r
+    for milestone_r, milestone_cap in charter.giveback_ladder:
+        if peak >= milestone_r:
+            cap = milestone_cap
+    return cap
+
+
+def _normalized_peak_r(
+    favorable_r: Optional[float], max_favorable_r: Optional[float]
+) -> Optional[float]:
+    """``max(max_favorable_r, favorable_r)``, or ``None`` when either read is unusable."""
+    for value in (favorable_r, max_favorable_r):
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if not math.isfinite(float(value)):
+            return None
+    return max(float(favorable_r), float(max_favorable_r))
+
+
 __all__ = [
     "AddLadderPlan",
     "CHARTER_VERSION",
     "CharterBook",
     "PositionManagementCharter",
+    "SUPPORTED_CHARTER_VERSIONS",
     "charter_digest",
     "charter_payload",
     "deserialize_charter",
+    "effective_be_earn_r",
+    "effective_giveback_cap_r",
+    "effective_min_bars",
+    "effective_proof_r",
+    "load_charter",
     "resolve_management_charter",
     "serialize_charter",
+    "validate_charter",
 ]

@@ -94,6 +94,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import List, Mapping, Optional, Tuple
 
+from auto_trade.manage.charter import effective_giveback_cap_r, effective_proof_r
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.models import Situation, SituationFact
@@ -128,6 +129,9 @@ class AddConfig:
     # the units go on at +0.25R / +0.5R / +0.75R and the LAST unit is on BEFORE 1R — gating the FIRST
     # add at 1.0R is "pyramiding after the pyramid is over". 0.5R is the earliest excursion this system
     # already calls PROVEN, so the add rides the Turtle window while staying inside one proof SSOT.
+    # S2 role demotion: a chartered position gates on ``charter.proof_r`` (the same constant in the
+    # units of ITS stop — a 0.5-ATR stop's "0.5R" is not the Turtle's 1N), and this dial stays the BOOK
+    # FALLBACK for a legacy row.
     pyramid_proof_r: float = _DEFAULT_PROOF_R
     # PYRAMID unit cap — Turtle bounds pyramiding by UNIT COUNT (max 4 units per market), NOT by an
     # R-distance ceiling. PYR-1 retires the old ``pyramid_favorable_max_r`` (2.0R) R-cap, which had no
@@ -188,18 +192,25 @@ class AddConfig:
     favor_weight_regime: float = 0.5
     favor_weight_macro: float = 0.3
 
-    @property
-    def effective_retrace_max_r(self) -> float:
-        """The retrace upper bound actually reachable = ``min(declared, lifecycle giveback cap)``.
+    def effective_retrace_max_r_for(self, giveback_cap: float) -> float:
+        """The retrace upper bound actually reachable = ``min(declared, this tick's giveback cap)``.
 
-        F4 (PYR-1): a retrace ABOVE ``_DEFAULT_GIVEBACK_CAP`` fires ``EXHAUSTION_GIVEBACK``, which the
-        caller threads back as ``pyramid_blocked_by_adverse_context``, so a declared bound above the cap
-        is unreachable (사문). Deriving the effective bound from the giveback SSOT keeps the declaration
+        F4 (PYR-1): a retrace ABOVE the giveback cap fires ``EXHAUSTION_GIVEBACK``, which the caller
+        threads back as ``pyramid_blocked_by_adverse_context``, so a declared bound above the cap is
+        unreachable (사문). Deriving the effective bound from the giveback SSOT keeps the declaration
         and the behaviour identical instead of leaving a dead parameter range. Boundary parity holds:
         the giveback fact is STRICT ``>`` cap while this band is inclusive ``<=`` cap, so a retrace of
         exactly the cap is a pyramid-eligible live runner, never an exhaustion contradiction.
+
+        ``giveback_cap`` is the PER-POSITION cap (S2, from the charter + its profit-milestone ladder);
+        :attr:`effective_retrace_max_r` keeps the book-level view for the boot-time coherence check.
         """
-        return min(float(self.rebound_retrace_max_r), _DEFAULT_GIVEBACK_CAP)
+        return min(float(self.rebound_retrace_max_r), float(giveback_cap))
+
+    @property
+    def effective_retrace_max_r(self) -> float:
+        """The BOOK-level reachable bound (no charter) — the declaration's own coherence check."""
+        return self.effective_retrace_max_r_for(_DEFAULT_GIVEBACK_CAP)
 
     def __post_init__(self) -> None:
         if (
@@ -260,16 +271,18 @@ class AddConfig:
         a live knob) stay fixed (§7-6).
 
         SCOPE CAVEAT — ``pyramid_proof_r`` governs only the PYRAMID_PROOF_READY *gate*. The separate
-        proof-PRESERVING quantity cap (:func:`proof_preserving_add_quantity_cap`) is pinned to
-        ``lifecycle._DEFAULT_PROOF_R`` on purpose: it answers "does the blended peak R stay above the
-        level the runner trail needs?", which is the TRAIL's constant (``payoff.min_proven_r``), not
-        this gate's. Lowering this dial therefore opens the gate earlier while the cap still returns
-        ``None`` below 0.5R (no add possible) — the sizing rule remains the binding constraint, so the
-        dial cannot smuggle in an unproven pyramid.
+        proof-PRESERVING quantity cap (:func:`proof_preserving_add_quantity_cap`) answers a different
+        question — "does the blended peak R stay above the level the runner TRAIL needs?" — so it is fed
+        the TRAIL's bar, not this dial: the book's ``payoff.min_proven_r`` for a legacy position and the
+        position's ``charter.proof_r`` once it carries one (S2, resolved by the service). Lowering this
+        dial therefore opens the gate earlier while the cap still returns ``None`` below the trail's bar
+        (no add possible) — the sizing rule remains the binding constraint, so the dial cannot smuggle in
+        a pyramid the trail would not protect.
 
-        ``rebound_retrace_max_r`` above the lifecycle giveback cap (0.5R) is INERT by construction
-        (:attr:`effective_retrace_max_r` takes the min), and the __post_init__ emptiness check still
-        rejects a band whose min sits at/above that effective max.
+        ``rebound_retrace_max_r`` above the giveback cap is INERT by construction (the effective bound
+        takes the min — the BOOK cap here, the position's ladder-resolved cap at classification time),
+        and the __post_init__ emptiness check still rejects a band whose min sits at/above that
+        book-level effective max.
         """
         if not tuning:
             return cls()
@@ -377,7 +390,10 @@ _CUSHION_EPS = 1e-9
 
 
 def proof_preserving_add_quantity_cap(
-    favorable_r: Optional[float], open_quantity: float
+    favorable_r: Optional[float],
+    open_quantity: float,
+    *,
+    proof_r: float = _DEFAULT_PROOF_R,
 ) -> Optional[float]:
     """Max add quantity that keeps a PROVEN position proven after the fill, or ``None`` (no bound).
 
@@ -402,17 +418,25 @@ def proof_preserving_add_quantity_cap(
     not a third literal.
 
     Returns ``None`` = NO bound when it cannot apply: an unevaluable ``favorable_r``, a non-positive
-    ``open_quantity``, or a position not yet proven (``fav < min_proven_r``). The last case is the
+    ``open_quantity``, or a position not yet proven (``fav < proof_r``). The last case is the
     LADDER lane's normal state (an underwater pullback rung) and is safe by construction — an add
     cannot un-prove a position that was never proven, and that lane's trail is already BELOW_PROOF.
     The caller treats ``0.0`` as "no add is possible this tick" (abstain), never as "unbounded".
+
+    ``proof_r`` (S2) must be the SAME proof bar the trail will use for this position — its charter's,
+    else the book default. The bound exists to keep ``peak_R_post`` above the level the trail needs, so
+    resolving it from a different source than the trail would re-open the exact hole it closes: a tight
+    (policy-floor) stop demands MORE proof, and an add sized against the book's 0.5R would then leave a
+    position the trail still reads as unproven.
     """
     fav = _finite(favorable_r)
     if fav is None or not math.isfinite(open_quantity) or open_quantity <= 0:
         return None
-    if fav < _DEFAULT_PROOF_R:
+    if not math.isfinite(proof_r) or proof_r <= 0:
+        raise ValueError("proof_r must be finite and positive")
+    if fav < proof_r:
         return None  # not proven -> an add cannot cost proof that was never earned
-    raw = open_quantity * (fav / _DEFAULT_PROOF_R - 1.0)
+    raw = open_quantity * (fav / proof_r - 1.0)
     if not math.isfinite(raw) or raw <= 0:
         return 0.0  # exactly at proof: the cushion affords no unit at all
     return raw * (1.0 - _CUSHION_EPS)
@@ -504,17 +528,27 @@ def _ladder_dip_hold_resume(
 
 
 def _pyramid_retrace_ok(
-    favorable_r: Optional[float], max_favorable_r: Optional[float], config: AddConfig
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    config: AddConfig,
+    *,
+    giveback_cap: float = _DEFAULT_GIVEBACK_CAP,
 ) -> bool:
     """A shallow peak retrace inside ``[min_r, effective_max_r]`` (V2 rebound band), else False.
 
     Peak is normalized against the current read (``peak = max(peak, fav)``) exactly as the lifecycle
     reducer / soft giveback do, so observation lag never manufactures a negative retrace. The upper
-    bound is the F4-derived :attr:`AddConfig.effective_retrace_max_r` (declared band ∩ lifecycle
-    giveback cap) so the band declared here is the band that can actually fire. The comparison carries
-    a small float epsilon so a retrace at exactly the min/max boundary is not rejected by IEEE rounding
-    (grok S3). False when either R read is missing/non-finite (unevaluable — the pyramid then abstains,
-    결측=발화 없음).
+    bound is the F4-derived effective max (declared band ∩ giveback cap) so the band declared here is
+    the band that can actually fire — S2 threads the POSITION's cap (its charter, profit-milestone
+    ladder applied) rather than the book constant, because the whole point of that bound is that a
+    retrace above the cap fires EXHAUSTION_GIVEBACK and blocks the add anyway; the two must be the same
+    number for the same tick. The comparison carries a small float epsilon so a retrace at exactly the
+    min/max boundary is not rejected by IEEE rounding (grok S3). False when either R read is
+    missing/non-finite (unevaluable — the pyramid then abstains, 결측=발화 없음).
+
+    A DEEP runner whose ladder-tightened cap falls below the declared ``rebound_retrace_min_r`` has an
+    EMPTY pullback band, and that is coherent rather than a mis-configuration: at that point any retrace
+    big enough to qualify is already exhaustion, so its remaining add mode is the continuation break.
     """
     fav = _finite(favorable_r)
     peak_raw = _finite(max_favorable_r)
@@ -525,7 +559,7 @@ def _pyramid_retrace_ok(
     return (
         config.rebound_retrace_min_r - _RETRACE_EPS
         <= retrace
-        <= config.effective_retrace_max_r + _RETRACE_EPS
+        <= config.effective_retrace_max_r_for(giveback_cap) + _RETRACE_EPS
     )
 
 
@@ -730,14 +764,27 @@ def classify_add_situations(
     #       toward a real next node (``forward_barrier`` AND ``barrier_room_ok``).
     # Both still require the thesis-direction resume 확인봉 (a continuation-break bar is a resume bar by
     # construction, so the gate is a redundant belt for (b) and the sole confirm for (a)).
-    pullback_resume = _pyramid_retrace_ok(favorable_r, max_favorable_r, config)
+    # S2 per-position thresholds: the pyramid gate and the retrace band read THIS position's charter
+    # (proof + the profit-milestone giveback ladder), falling back to the book constants for a legacy
+    # row. Resolved once here so the gate and the band cannot disagree about the same tick.
+    charter = position.charter
+    pyramid_proof_r = effective_proof_r(charter, config.pyramid_proof_r)
+    giveback_cap_r = effective_giveback_cap_r(
+        charter,
+        _DEFAULT_GIVEBACK_CAP,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+    )
+    pullback_resume = _pyramid_retrace_ok(
+        favorable_r, max_favorable_r, config, giveback_cap=giveback_cap_r
+    )
     structure_and_room_ok = (
         (pullback_resume and barrier_room_ok)
         or (continuation_break and forward_barrier and barrier_room_ok)
     )
     if (
         fav is not None
-        and fav >= config.pyramid_proof_r  # §3.2 proof gate (system proof SSOT, PYR-1)
+        and fav >= pyramid_proof_r  # §3.2 proof gate (system proof SSOT, PYR-1)
         and momentum is not None
         and momentum > 0
         and not pyramid_blocked_by_adverse_context  # §3.2 소진/반전/전환/시간소진 배제 (반전 신호에 불타지 않음)

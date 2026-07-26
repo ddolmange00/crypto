@@ -338,14 +338,25 @@ def test_retrace_band_declaration_equals_its_effective_reach_f4():
     assert _CONFIG.rebound_retrace_max_r == _DEFAULT_GIVEBACK_CAP
     assert _CONFIG.effective_retrace_max_r == _DEFAULT_GIVEBACK_CAP
     # A retrace exactly AT the cap is still a live runner for both SSOTs (giveback fact is strict >).
-    assert _giveback_exhausted(1.0, 1.5) is False
+    assert (
+        _giveback_exhausted(
+            1.0, 1.5, proof_r=_DEFAULT_PROOF_R, giveback_cap=_DEFAULT_GIVEBACK_CAP
+        )
+        is False
+    )
     assert Situation.PYRAMID_PROOF_READY in _situations(
         _pyramid(favorable_r=1.0, max_favorable_r=1.5)
     )
     # A declaration ABOVE the cap cannot widen the reachable band (the old 사문 range stays closed).
     wide = AddConfig(rebound_retrace_max_r=1.0)
     assert wide.effective_retrace_max_r == _DEFAULT_GIVEBACK_CAP
-    assert _giveback_exhausted(1.0, 1.8) is True  # retrace 0.8 -> EXHAUSTION -> caller blocks the add
+    # retrace 0.8 -> EXHAUSTION -> caller blocks the add
+    assert (
+        _giveback_exhausted(
+            1.0, 1.8, proof_r=_DEFAULT_PROOF_R, giveback_cap=_DEFAULT_GIVEBACK_CAP
+        )
+        is True
+    )
     assert Situation.PYRAMID_PROOF_READY not in _situations(
         _pyramid(favorable_r=1.0, max_favorable_r=1.8, config=wide)
     )

@@ -128,11 +128,16 @@ class PositionSnapshot:
     # carried here like every other birth fact — 08 reads it, never re-derives or revises it (§3-J, the
     # same contract as the scenario geometry above).
     #
-    # ⚠️ NO DECISION READS IT IN THIS SLICE. It is carried so the decision journal can record the birth
-    # census (kappa/rho/phi/floor_r + digest) that the threshold rewiring will be chosen from; every
-    # threshold still comes from the runtime-wide ``ManageConfigs``. ``None`` = a legacy position, an
-    # un-migrated weapon, or an uncomputable birth ATR — which is also the state that proves the
-    # rewiring keeps a book-value fallback.
+    # S2 (2026-07-27) THE PAYOFF-CORE THRESHOLDS NOW COME FROM HERE. ``proof_r`` (trail arming, runner
+    # slack, signal-exit ratchet, pyramid gate, add cushion, lifecycle core, giveback fact),
+    # ``giveback_cap_r`` (+ its profit-milestone ladder), ``be_earn_r`` and the break-even bar delay are
+    # read off this document — the runtime-wide ``ManageConfigs`` values are the BOOK FALLBACK, resolved
+    # through ``manage/charter.effective_*``. ``None`` = a legacy position, an un-migrated weapon, or an
+    # uncomputable birth ATR: every consumer then uses the book constant, which is the pre-S2 behaviour
+    # and the same code path the degenerate (kappa == 2) charter takes.
+    #
+    # The birth census (kappa/rho/phi/floor_r + digest) rides along and is journalled every tick, so a
+    # decision can always be re-derived from the exact thresholds it was taken under.
     charter: Optional[PositionManagementCharter] = None
 
     def __post_init__(self) -> None:

@@ -143,11 +143,12 @@ from auto_trade.manage.conviction import (
     ConvictionGroup,
     GroupEvidence,
     synthesize_conviction,
+    thesis_group_weights,
 )
 from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.charter import (
     PositionManagementCharter,
-    deserialize_charter,
+    load_charter,
 )
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
@@ -898,6 +899,10 @@ class ManageExecutionPipeline:
         self._lease_owner_id = lease_owner_id.strip()
         self._limits = limits
         self._payoff_config = payoff_config
+        # Charters this process has already REFUSED, as (position_id, reason). The refusal notice must be
+        # visible but not repeated every manage tick (:meth:`_position_charter`); a durable document's
+        # verdict is deterministic, so one line per reason is the whole information.
+        self._rejected_charters: set[tuple[str, str]] = set()
         # S1 chop-shakeout gate (None = dormant, pre-S1 byte-identical).
         self._invalidation_decisiveness = invalidation_decisiveness_config
         self._taker_fee_rate = taker_fee_rate
@@ -1339,7 +1344,18 @@ class ManageExecutionPipeline:
             level_book,
             self._evidence_config,
         )
-        conviction = synthesize_conviction(evidence)
+        # S2 charter F7: the group weights follow THIS position's thesis (a fade is argued from
+        # structure, a burst from momentum). The per-thesis multipliers are empty until 09 IC measures
+        # them, so this resolves to the book weights and the blend is byte-identical — the seam exists so
+        # the reweight has one home instead of being unreachable. No charter (legacy row / no declared
+        # thesis) -> the book weights too.
+        frame_charter = frame.position.charter
+        conviction = synthesize_conviction(
+            evidence,
+            thesis_group_weights(
+                None if frame_charter is None else frame_charter.thesis_kind
+            ),
+        )
         # 42i-e: the scenario's DECLARED thesis disqualifiers + the positioning reads their
         # (regime/positioning) predicates evaluate. ``stored`` is the live scenario (now surfaced
         # past expiry via the protected-scenario join above); an absent one leaves the labels empty
@@ -2524,10 +2540,11 @@ class ManageExecutionPipeline:
             # SIGNAL_DECAY / barrier). Non-None => an episode is open => the barrier producer abstains
             # so it banks once and then yields the P3 election to the protective trail (quant S1 fix).
             partial_episode_consumed=position.tp1_residual_floor is not None,
-            # S1 charter (CENSUS ONLY): the immutable per-position threshold document stamped at the
-            # entry fill. Decoded here so the decision journal records its birth normalizers; NO
-            # threshold in this tick reads it (the rewiring is a later slice). A malformed/absent
-            # document degrades to ``None`` = the legacy state, never a tick failure.
+            # The immutable per-position threshold document stamped at the entry fill. Decoded ONCE per
+            # tick here: S2's consumers read their payoff-core thresholds off it (proof / giveback cap +
+            # ladder / breakeven R / breakeven bar delay) and the decision journal records its birth
+            # normalizers. A malformed/absent document degrades to ``None`` = the book thresholds (the
+            # legacy state), never a tick failure.
             charter=self._position_charter(position),
         )
         # #7 / Slice-9: reuse the pre-gate SINGLE read when the caller supplied it (no dual read);
@@ -4435,31 +4452,43 @@ class ManageExecutionPipeline:
             return False
         return projection.terminal
 
-    @staticmethod
     def _position_charter(
-        position: OpenProtectedPosition,
+        self, position: OpenProtectedPosition
     ) -> Optional[PositionManagementCharter]:
-        """Decode the position's durable charter document, or ``None`` (S1 census).
+        """Load + VALIDATE the position's durable charter, or ``None`` (the book-fallback state).
 
         ``None`` covers every legitimate absence — a legacy row, a weapon with no declared thesis, an
-        uncomputable birth ATR — and ALSO a document this build can no longer parse (a schema the
-        writer produced and this reader does not know). The latter is logged and degraded rather than
-        raised: the charter is census in this slice, so it may not be able to abort a manage tick that
-        must still protect a live position.
+        uncomputable birth ATR — and ALSO a document this build refuses: undecodable (a schema this
+        reader does not know) or one that parses but breaks an invariant its writer guarantees
+        (``manage.charter.validate_charter`` — unsupported version, a threshold outside the band the
+        writer clamps to, an increasing giveback ladder, a cap inside the trail's noise buffer).
+
+        REFUSAL DEGRADES, IT NEVER RAISES: this tick then manages the position with the BOOK thresholds
+        (the pre-S2 behaviour every legacy row still gets), whereas raising would strand an OPEN position
+        with no protective action at all. The refusal is never silent — a distorted charter that quietly
+        governed a stop advance / an ADD would be exactly the defect the gate exists to prevent — but it
+        is announced ONCE per (position, reason): the decode is deterministic, so re-logging it every
+        manage tick would only bury the notice under its own repetition.
+
+        The validator's ATR-noise-floor rule needs the SAME multiple the writer was given, so it is
+        taken from this lane's own ``PayoffConfig`` (``min_stop_atr_mult``) — the field the composition
+        root feeds into ``CharterBook``, not a second copy of the number.
         """
-        document = position.charter_json
-        if document is None:
-            return None
-        try:
-            return deserialize_charter(document)
-        except Exception:  # noqa: BLE001 — census must never abort a protective tick
-            logger.warning(
-                "unreadable management charter for position=%s:%s (census skipped)",
-                position.scenario_id,
-                position.leg_id,
-                exc_info=True,
-            )
-            return None
+        charter, reason = load_charter(
+            position.charter_json,
+            noise_floor_atr_mult=self._payoff_config.min_stop_atr_mult,
+        )
+        if reason is not None:
+            key = (self._position_id(position), reason)
+            if key not in self._rejected_charters:
+                self._rejected_charters.add(key)
+                logger.warning(
+                    "refusing management charter for position=%s reason=%s — managing this "
+                    "position with the BOOK thresholds",
+                    self._position_id(position),
+                    reason,
+                )
+        return charter
 
     @staticmethod
     def _position_id(position: OpenProtectedPosition) -> str:

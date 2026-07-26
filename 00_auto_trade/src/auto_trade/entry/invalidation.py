@@ -156,8 +156,9 @@ def closed_boundary_invalidation_held(
     A provisional (not-yet-held) break can never mask a risk-increase during the 1-bar hold (3렌즈 확인,
     both P5 add types blocked): the invalidation boundary sits on the ADVERSE side of entry (below leg1 for
     LONG / above for SHORT, ``scenario/geometry.py``), so a bar closing beyond it means ``favorable_r`` is
-    negative — (i) a PYRAMID needs ``favorable_r >= pyramid_proof_r`` (the system proof SSOT, 0.5R since
-    PYR-1 — still strictly positive, so structurally impossible there);
+    negative — (i) a PYRAMID needs ``favorable_r >= pyramid_proof_r`` (the system proof SSOT: the book's
+    0.5R since PYR-1, or the position's charter-normalized bar since S2 — clamped strictly positive either
+    way, so structurally impossible there);
     (ii) a PLANNED_LADDER add needs a thesis-direction resume bar closing INSIDE the pullback band
     (``_ladder_dip_hold_resume``), which the bearish breakdown bar (closed BEYOND the boundary, past the
     rung band that sits on the thesis side of it) fails. So a delayed STRUCTURAL_INVALIDATION never lets an

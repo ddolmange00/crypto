@@ -1,9 +1,12 @@
-"""S1 — the charter is CENSUS: it is journalled and it changes no decision.
+"""S1 — the charter's CENSUS half: it is journalled, and it moves no decision by itself.
 
-This is the slice's completion condition, asserted two ways:
+This is the S1 completion condition, asserted two ways:
 
-* the elected decision + assembled directive are IDENTICAL with and without a charter on the frame
-  (nothing in the manage lane reads it yet);
+* the elected decision + assembled directive are IDENTICAL with and without a charter on the frame,
+  for elections that read no R at all (a kill flatten, a structural invalidation, a bare hold) and a
+  charter resolved at the Turtle anchor (``kappa == 2``). ⚠️ S2 (2026-07-27) wired the THRESHOLD half,
+  so this is no longer "nothing reads it": it is now the statement that the census normalizers alone
+  change nothing, and the per-consumer threshold direction lives in ``test_charter_thresholds.py``.
 * the journal row gains exactly the five census keys and nothing else, so a row WITHOUT a charter is
   byte-identical to a pre-slice row — which is what keeps every already-stored ``payload_digest`` (and
   the 09 ledger's ``record_digest`` links to it) valid without a rewrite.
@@ -95,7 +98,8 @@ def _charter():
     "position_kwargs, frame_kwargs",
     [
         # a kill flatten (P1), a structural invalidation (P2), and a plain hold — three different
-        # elections, none of which may notice the charter.
+        # elections, none of which reads an R threshold, so none may notice the charter (S2: the
+        # threshold consumers are all R- or bar-gated; these paths are hard-fact only).
         ({}, {"kill_exit_required": True}),
         ({"invalidation_price": 98.0}, {"mark_price": 97.0}),
         ({}, {}),

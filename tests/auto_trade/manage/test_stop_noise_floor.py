@@ -54,12 +54,21 @@ def _candles(true_range: float = _ATR, count: int = 40) -> list[CandleBar]:
 
 
 class _Position:
-    def __init__(self, side: Side, current_stop: Optional[float], entry_price: float) -> None:
+    def __init__(
+        self,
+        side: Side,
+        current_stop: Optional[float],
+        entry_price: float,
+        charter=None,
+    ) -> None:
         self.side = side
         self.current_stop = current_stop
         self.entry_price = entry_price
         self.open_quantity = 1.0
         self.position_version = 1
+        # S2: the earned-progress gate reads the position's management charter (its own proof bar);
+        # ``None`` = the legacy/no-charter path these clamp tests exercise = the book's min_proven_r.
+        self.charter = charter
 
 
 class _Frame:

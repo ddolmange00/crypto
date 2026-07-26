@@ -350,6 +350,21 @@ def _charter_book(
     calls ``_DEFAULT_PROOF_R`` — one number with two names today. ``manage_timeframe_seconds`` is the
     cadence the "N bars" thresholds are currently counted in, and it is what the charter converts AWAY
     from (into thesis-timeframe bars).
+
+    OPERATOR-DIAL FLOW (audited 2026-07-27, FIX-1). ``configs`` is the ``from_tuning``-resolved bundle,
+    so every registered dial that feeds a charter input arrives here ALREADY RESOLVED:
+    ``manage.breakeven_earned_r`` -> ``configs.soft.be_earn_r`` and
+    ``manage.min_bars_before_breakeven`` -> ``configs.payoff.min_bars_before_breakeven``. The remaining
+    inputs have no dial by design (``min_proven_r`` / ``min_stop_atr_mult`` are unexposed derived-SSOT
+    constants — ``infra.config`` states that principle explicitly) or are fee co-injections
+    (``min_stop_fee_mult`` / ``round_trip_cost``). Because a charter is birth-immutable, a dial change
+    reaches POSITIONS BORN AFTER IT; already-open positions keep the charter they were stamped with.
+
+    ⚠️ ``manage.pyramid_proof_r`` is deliberately NOT pulled in here. It is the PYRAMID GATE's envelope
+    (``adds.AddConfig``), not the trail's proof bar, and its own docs state that scope — routing it into
+    the charter's single ``proof_r`` would silently move the trail / signal-exit / add-cushion bars too.
+    That dial reaches chartered positions the correct way instead: ``charter.effective_proof_r``
+    normalizes the CALLER's book value, so the pyramid consumer's dialled number is what gets converted.
     """
     return CharterBook(
         proof_r=configs.payoff.min_proven_r,

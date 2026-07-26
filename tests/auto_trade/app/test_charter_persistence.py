@@ -16,14 +16,17 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.charter import (
     CharterBook,
     charter_digest,
+    charter_payload,
     deserialize_charter,
     resolve_management_charter,
     serialize_charter,
@@ -68,6 +71,27 @@ def _charter_row(path) -> tuple:
         return connection.execute(
             "SELECT charter_json, charter_digest FROM shadow_account_positions"
         ).fetchone()
+
+
+def _reader() -> SimpleNamespace:
+    """The manage lane's charter-reading collaborators, without assembling the whole pipeline.
+
+    S2 made ``_position_charter`` an instance method because the reader-side invariant gate needs the
+    SAME ATR multiple the writer was given (``PayoffConfig.min_stop_atr_mult`` — the field the
+    composition root feeds into ``CharterBook``) and a per-process refusal log-once set. Those three
+    attributes are its entire dependency surface, so the real method is exercised against them.
+    """
+    return SimpleNamespace(
+        _payoff_config=PayoffConfig(),
+        _rejected_charters=set(),
+        _position_id=lambda position: f"{position.scenario_id}:{position.leg_id}",
+    )
+
+
+def _read_charter(position):
+    from auto_trade.app.manage_execution import ManageExecutionPipeline
+
+    return ManageExecutionPipeline._position_charter(_reader(), position)
 
 
 def test_the_entry_fill_persists_the_resolved_charter(tmp_path) -> None:
@@ -116,8 +140,6 @@ def test_the_persisted_charter_matches_a_direct_resolution(tmp_path) -> None:
 def test_the_stored_charter_reaches_the_manage_lane_reader(tmp_path) -> None:
     # Producer-to-consumer: the durable column must actually arrive at the layer that journals it, not
     # merely exist in the table (a producer wired to nobody is the failure this checks for).
-    from auto_trade.app.manage_execution import ManageExecutionPipeline
-
     harness = _build(tmp_path, charter_book=_BOOK)
     _seed_scenario(harness.path)
     harness.pipeline.run_once(NOW)
@@ -127,14 +149,12 @@ def test_the_stored_charter_reaches_the_manage_lane_reader(tmp_path) -> None:
 
     assert position.charter_json == document
     assert position.charter_digest == digest
-    charter = ManageExecutionPipeline._position_charter(position)
+    charter = _read_charter(position)
     assert charter is not None
     assert charter_digest(charter) == digest
 
 
 def test_an_uncharted_position_reaches_the_manage_lane_as_absent(tmp_path) -> None:
-    from auto_trade.app.manage_execution import ManageExecutionPipeline
-
     harness = _build(tmp_path)
     _seed_scenario(harness.path)
     harness.pipeline.run_once(NOW)
@@ -142,7 +162,7 @@ def test_an_uncharted_position_reaches_the_manage_lane_as_absent(tmp_path) -> No
     (position,) = harness.effect_store.read_open_protective_positions()
 
     assert position.charter_json is None
-    assert ManageExecutionPipeline._position_charter(position) is None
+    assert _read_charter(position) is None
 
 
 def test_no_charter_book_leaves_the_position_uncharted(tmp_path) -> None:
@@ -248,13 +268,10 @@ def test_a_second_open_of_a_migrated_database_is_idempotent(tmp_path) -> None:
     assert columns.count("charter_digest") == 1
 
 
-def test_a_charter_document_written_by_a_future_build_degrades_to_uncharted(tmp_path) -> None:
-    # The manage lane must read a charter it cannot parse as ABSENT (census skipped), never crash the
-    # tick that has to keep protecting the position.
-    from auto_trade.app.manage_execution import ManageExecutionPipeline
+def _protected_position(document):
     from auto_trade.infra.effect_store import OpenProtectedPosition
 
-    position = OpenProtectedPosition(
+    return OpenProtectedPosition(
         entry_client_order_id="coid-1",
         entry_projection=None,
         scenario_id="scenario-1",
@@ -272,6 +289,49 @@ def test_a_charter_document_written_by_a_future_build_degrades_to_uncharted(tmp_
         first_fill_at=None,
         protective_legs=(),
         protected_quantity=0.0,
-        charter_json=json.dumps({"version": 99, "unknown": True}),
+        charter_json=document,
     )
-    assert ManageExecutionPipeline._position_charter(position) is None
+
+
+def test_a_charter_document_written_by_a_future_build_degrades_to_uncharted(caplog) -> None:
+    # The manage lane must read a charter it cannot parse as ABSENT (book thresholds), never crash the
+    # tick that has to keep protecting the position — and never do it SILENTLY (S2 FIX-2).
+    position = _protected_position(json.dumps({"version": 99, "unknown": True}))
+
+    with caplog.at_level("WARNING"):
+        assert _read_charter(position) is None
+
+    assert "refusing management charter" in caplog.text
+    assert "BOOK thresholds" in caplog.text
+
+
+def test_a_parseable_but_incoherent_charter_is_refused_at_the_reader(caplog) -> None:
+    # THE FIX-2 DEFECT: this document DECODES and every field passes its own validator, but the
+    # be_earn_r/proof_r floor-lock the writer guarantees is broken — so before the gate it would have
+    # governed the P3 BE election with a threshold the writer could never have produced.
+    charter = resolve_management_charter(
+        _SPEC, _BOOK, entry_price=100.0, stop_distance=5.0, invalidation_boundary=95.0
+    )
+    payload = charter_payload(charter)
+    payload["be_earn_r"] = 0.01
+    position = _protected_position(json.dumps(payload, sort_keys=True))
+
+    with caplog.at_level("WARNING"):
+        assert _read_charter(position) is None
+
+    assert "be_earn_r_below_proof_ratio" in caplog.text
+
+
+def test_a_refusal_is_announced_once_per_position_and_reason(caplog) -> None:
+    # Announced, not repeated: the verdict on a durable document is deterministic, so re-logging it on
+    # every manage tick would bury the notice under its own repetition.
+    from auto_trade.app.manage_execution import ManageExecutionPipeline
+
+    reader = _reader()
+    position = _protected_position(json.dumps({"version": 99, "unknown": True}))
+
+    with caplog.at_level("WARNING"):
+        for _ in range(5):
+            assert ManageExecutionPipeline._position_charter(reader, position) is None
+
+    assert caplog.text.count("refusing management charter") == 1

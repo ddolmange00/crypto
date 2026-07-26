@@ -60,6 +60,7 @@ import math
 from dataclasses import dataclass
 from typing import List, Mapping, Optional
 
+from auto_trade.manage.charter import effective_be_earn_r
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.payoff import (
@@ -82,6 +83,10 @@ from auto_trade.strategy.models import Side
 # ``proof_r``, and gives back a runner once it retreats more than ``giveback_cap`` from that peak.
 # Both are the ats-validated 0.5 defaults owned by :mod:`auto_trade.manage.lifecycle`; importing
 # them here keeps a single source so the soft fact and the lifecycle reducer can never disagree.
+#
+# S2 (2026-07-27) ROLE DEMOTION: these two are now the BOOK FALLBACK. A position carrying a management
+# charter is judged against ITS thresholds, which the caller resolves ONCE per tick and injects (see
+# ``classify_soft_situations``) precisely so the reducer and this fact cannot resolve them differently.
 _PROOF_R = _DEFAULT_PROOF_R
 _GIVEBACK_CAP = _DEFAULT_GIVEBACK_CAP
 
@@ -132,6 +137,10 @@ class SoftFactConfig:
         # 3-channel interaction review the docstring requires. Codifying it means the invariant fails
         # LOUDLY at boot instead of silently re-ordering the P3 election. Lowering BE to/below proof is
         # a DESIGN slice (review + paper data), not a dial.
+        # BOOK-level invariant (both sides are book constants). The per-position charter preserves the
+        # same ordering by construction — ``charter.be_earn_r >= charter.proof_r * 1.5`` is clamped at
+        # resolution (``manage/charter``) — so re-unitizing the pair cannot smuggle the deferred
+        # election change past this boot check.
         if self.be_earn_r <= _PROOF_R:
             raise ValueError(
                 "be_earn_r must exceed the lifecycle proof_r "
@@ -172,7 +181,11 @@ def _finite(value: Optional[float]) -> Optional[float]:
 
 
 def _giveback_exhausted(
-    favorable_r: Optional[float], max_favorable_r: Optional[float]
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    *,
+    proof_r: float,
+    giveback_cap: float,
 ) -> Optional[bool]:
     """Whether a proven runner has given back MORE than the cap from its peak (lifecycle core), or
     ``None``.
@@ -187,13 +200,15 @@ def _giveback_exhausted(
     lifecycle reducer's alive test (``giveback <= giveback_cap`` -> TREND_ALIVE). At ``giveback ==
     cap`` the reducer keeps the runner alive, so this soft fact must NOT call it exhausted, else the
     two SSOTs contradict at the boundary (the module docstring's "VERBATIM" claim would be false).
+    Both thresholds are therefore INJECTED (S2): the caller resolves the position's charter once and
+    hands the SAME two numbers to the reducer, so the complement holds per position, not just globally.
     """
     fav = _finite(favorable_r)
     peak_raw = _finite(max_favorable_r)
     if fav is None or peak_raw is None:
         return None
     peak = max(peak_raw, fav)
-    return peak >= _PROOF_R and (peak - fav) > _GIVEBACK_CAP
+    return peak >= proof_r and (peak - fav) > giveback_cap
 
 
 def _already_breakeven(position, side: Side, payoff_config: PayoffConfig) -> bool:
@@ -234,6 +249,8 @@ def classify_soft_situations(
     payoff_config: PayoffConfig,
     macro_context: Optional[MarketContext] = None,
     risk_score_config: Optional[RiskScoreConfig] = None,
+    proof_r: Optional[float] = None,
+    giveback_cap_r: Optional[float] = None,
 ) -> tuple[SituationFact, ...]:
     """Emit the concurrent soft situation facts for one position on one tick (pure, no I/O).
 
@@ -241,6 +258,14 @@ def classify_soft_situations(
     except TREND_ALIVE / HEALTHY_PULLBACK which are split by the momentum boundary. Every fact
     abstains when its driving input is missing (결측=발화 없음). Returns an empty tuple when nothing
     fires (the caller concatenates these onto the hard facts before resolving).
+
+    ``proof_r`` / ``giveback_cap_r`` (S2) are the PER-POSITION payoff-core thresholds the caller
+    resolved from this position's management charter — the SAME two numbers it feeds the lifecycle
+    reducer, so the reducer's alive test and this fact's exhaustion test stay exact complements. Both
+    ``None`` (an offline caller, or a position with no charter) falls back to the module's book
+    constants = byte-identical to the pre-S2 tick. ``be_earn_r`` is charter-resolved off the frame
+    (``charter.be_earn_r``) because the BE fact is the only consumer of that threshold, so there is no
+    second resolution to keep in step.
     """
     if not isinstance(config, SoftFactConfig):
         raise ValueError("config must be a SoftFactConfig")
@@ -267,19 +292,27 @@ def classify_soft_situations(
     fav = _finite(favorable_r)
     momentum = _finite(momentum_value)
     structure = _finite(structure_value)
-    exhausted = _giveback_exhausted(favorable_r, max_favorable_r)
+    resolved_proof_r = _PROOF_R if proof_r is None else proof_r
+    resolved_giveback_cap = _GIVEBACK_CAP if giveback_cap_r is None else giveback_cap_r
+    resolved_be_earn_r = effective_be_earn_r(position.charter, config.be_earn_r)
+    exhausted = _giveback_exhausted(
+        favorable_r,
+        max_favorable_r,
+        proof_r=resolved_proof_r,
+        giveback_cap=resolved_giveback_cap,
+    )
 
     # BREAKEVEN_EARNED — favorable excursion earned BE protection, and the stop is not already
     # at/beyond the NET-BE line (a re-fire would be a no-op protection move).
     if (
         fav is not None
-        and fav >= config.be_earn_r
+        and fav >= resolved_be_earn_r
         and not _already_breakeven(position, side, payoff_config)
     ):
         _emit(
             Situation.BREAKEVEN_EARNED,
             f"favorable_r:{fav}",
-            f"be_earn_r:{config.be_earn_r}",
+            f"be_earn_r:{resolved_be_earn_r}",
         )
 
     # EXHAUSTION_GIVEBACK — a proven runner retreated more than the cap from its peak.
@@ -288,7 +321,7 @@ def classify_soft_situations(
             Situation.EXHAUSTION_GIVEBACK,
             f"favorable_r:{fav}",
             f"max_favorable_r:{_finite(max_favorable_r)}",
-            f"giveback_cap:{_GIVEBACK_CAP}",
+            f"giveback_cap:{resolved_giveback_cap}",
         )
 
     # TREND_ALIVE — in favorable profit, momentum still thesis-aligned, and PROVEN-NOT-exhausting.

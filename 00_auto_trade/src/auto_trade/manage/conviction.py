@@ -64,6 +64,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, Mapping, Optional
 
+from auto_trade.scenario.models import ThesisKind
+
 
 class ConvictionGroup(str, Enum):
     """The six orthogonal soft factor groups (plan.md MF2, 165). Soft only —
@@ -100,6 +102,37 @@ DEFAULT_GROUP_WEIGHTS: Dict[ConvictionGroup, float] = {
     ConvictionGroup.LIQUIDITY: 0.3,
     ConvictionGroup.EVENT: 0.3,
 }
+
+# ── per-thesis weight profile (charter F7 seam, S2 2026-07-27) ───────────────────────────────────
+# ``synthesize_conviction`` has always accepted a per-call weight override and no caller ever passed
+# one, so "which evidence matters for THIS thesis" was structurally unexpressible: a mean-reversion
+# fade is argued from structure/overextension while a momentum burst is argued from momentum, yet both
+# were blended with one runtime-wide weight vector.
+#
+# ⚠️ THE MULTIPLIERS ARE DELIBERATELY EMPTY. The ORDERING the design argues for (MR: structure up,
+# MOM: momentum up, CONT: unchanged) is principled, but the MAGNITUDES are not measured — and a weight
+# is exactly the kind of number that must come from 09 IC rather than from intuition (0-A). An empty
+# profile is the identity, so every position resolves to ``DEFAULT_GROUP_WEIGHTS`` and the seam ships
+# byte-identical. What this wiring buys today is that the per-thesis reweight has ONE home instead of
+# being unreachable: when a measured multiplier arrives it lands here and nothing else moves.
+_THESIS_GROUP_WEIGHT_MULTS: Dict[ThesisKind, Mapping[ConvictionGroup, float]] = {}
+
+
+def thesis_group_weights(
+    thesis_kind: Optional[ThesisKind],
+) -> Dict[ConvictionGroup, float]:
+    """The group weights for a position whose thesis is ``thesis_kind`` (charter F7).
+
+    ``DEFAULT_GROUP_WEIGHTS`` scaled by that thesis's declared multipliers. With no declared
+    multipliers (every thesis today — see :data:`_THESIS_GROUP_WEIGHT_MULTS`) or an unknown/absent
+    thesis this returns the book weights unchanged, so passing the result to
+    :func:`synthesize_conviction` is a no-op rather than a silent re-weighting.
+    """
+    mults = _THESIS_GROUP_WEIGHT_MULTS.get(thesis_kind, {}) if thesis_kind is not None else {}
+    return {
+        group: weight * float(mults.get(group, 1.0))
+        for group, weight in DEFAULT_GROUP_WEIGHTS.items()
+    }
 
 
 @dataclass(frozen=True)

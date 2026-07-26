@@ -42,6 +42,7 @@ from auto_trade.levels.query import (
     nearest_resistance,
     nearest_support,
 )
+from auto_trade.manage.charter import effective_min_bars, effective_proof_r
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.indicators import (
@@ -181,6 +182,10 @@ class PayoffConfig:
     # tier's realized-giveback distribution MUST be measured on paper, not assumed capped at 0.5R. Must be
     # >= trail_runner_slack (never tighter than the mid tier).
     trail_runner_slack_strong: float = 3.0
+    # Bars of grace before the break-even stop may arm, counted in MANAGE-tick bars. S2 role demotion
+    # (same contract as ``min_proven_r`` below): a chartered position converts these bars into its own
+    # thesis timeframe (``manage/charter.effective_min_bars``); this stays the BOOK FALLBACK and the
+    # value the conversion starts from.
     min_bars_before_breakeven: int = 3
     # -- protective noise floor (2026-07-22 실사고) -------------------------------
     # A stop closer to the mark than the market's own noise is not protection: it is a
@@ -231,6 +236,12 @@ class PayoffConfig:
     # available exactly when the rest of the system already considers the position proven — and
     # therefore can never block ``EXHAUSTION_GIVEBACK``, whose own firing precondition is
     # ``peak >= proof_r``. See ``noise_floored_stop``.
+    #
+    # S2 (2026-07-27) ROLE DEMOTION, not removal: a position that carries a management charter reads
+    # its OWN ``charter.proof_r`` (this same number re-expressed in the units of the stop it was born
+    # with — ``manage/charter.effective_proof_r``). This field is now the BOOK FALLBACK: the value a
+    # legacy row / an un-migrated weapon / an uncomputable birth ATR uses, and the number the charter
+    # normalizes FROM. It stays the single declared source of the constant.
     min_proven_r: float = 0.5
     tp1_scaleout_base: float = 0.5
     tp1_scaleout_min: float = 0.3
@@ -634,7 +645,10 @@ def noise_floored_stop_outcome(
         # position's stop can never advance until the data defect is fixed — a state that must not
         # hide inside the benign, self-resolving ``below_proof`` bucket.
         return StopCandidateOutcome(None, STOP_ABSTAIN_PEAK_UNAVAILABLE)
-    if peak_favorable_r < config.min_proven_r:
+    # S2: the proof bar is the POSITION's (its charter), not the runtime's. "0.5R of proof" means "one
+    # ATR of proof" only for a 2-ATR stop; on the measured 71% policy-floor cohort it is 0.15-0.4 ATR,
+    # i.e. noise certified as evidence. No charter (legacy row) -> the book constant, unchanged.
+    if peak_favorable_r < effective_proof_r(position.charter, config.min_proven_r):
         return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
 
     if position.side is Side.LONG:
@@ -873,16 +887,20 @@ def breakeven_stop_outcome(
     round-trip COST (fees + the latency slippage the shadow fill charges on both legs) instead of
     fees alone.
 
-    Abstains before ``min_bars_before_breakeven`` bars or while the mark is not yet beyond the
+    Abstains before the position's bar-delay (its charter's ``min_bars``, else the book's
+    ``min_bars_before_breakeven``) or while the mark is not yet beyond the
     net-BE line (``below_proof`` — the BE move is not earned yet, and the stop would otherwise sit on
     the wrong side of the mark), and when the stop is already at/beyond net-BE (``no_improvement``).
     Negative ``bars_held`` is invalid.
     """
     if bars_held < 0:
         raise ValueError("bars_held must be non-negative")
-    if bars_held < config.min_bars_before_breakeven:
-        return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
     position = frame.position
+    # S2: the delay is counted in the position's OWN judgment horizon (charter.min_bars, re-expressed
+    # in manage bars) instead of a global 3-manage-bar cadence, so "3 bars of grace" is 3 bars of the
+    # timeframe the thesis is judged on for every weapon. No charter -> the book constant, unchanged.
+    if bars_held < effective_min_bars(position.charter, config.min_bars_before_breakeven):
+        return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
     if position.open_quantity <= 0:
         # nothing left to protect (parity with runner_trail_stop)
         return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)

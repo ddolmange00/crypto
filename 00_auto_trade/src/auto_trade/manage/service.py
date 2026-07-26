@@ -79,6 +79,10 @@ from auto_trade.manage.barrier_facts import (
     classify_profit_barrier_situation,
     pyramid_structure_reads,
 )
+from auto_trade.manage.charter import (
+    effective_giveback_cap_r,
+    effective_proof_r,
+)
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.disqualifiers import (
@@ -108,6 +112,7 @@ from auto_trade.manage.intent import (
     build_tighten_directive,
 )
 from auto_trade.manage.lifecycle import (
+    _DEFAULT_GIVEBACK_CAP,
     LifecyclePendingFacts,
     LifecycleTransition,
     classify_lifecycle_transition,
@@ -626,6 +631,27 @@ def run_manage_tick(
     hard_facts = classify_hard_situations(frame)
     resolved_soft_config = soft_config or SoftFactConfig()
     resolved_add_config = add_config or AddConfig()
+    # S2 (2026-07-27) PER-POSITION PAYOFF-CORE THRESHOLDS — resolved ONCE here and injected, the same
+    # "classified once, injected" discipline the lifecycle itself follows (Goal §5). The charter is the
+    # book's thresholds re-expressed in the units of the geometry THIS position was born with; a
+    # position without one (legacy row / no declared thesis / uncomputable birth ATR) resolves to the
+    # book constants, so that path is byte-identical to the pre-S2 tick.
+    #
+    # WHY HERE AND NOT AT EACH CONSUMER: the reducer's alive test (``giveback <= cap``) and the soft
+    # fact's exhaustion test (``giveback > cap``) are exact complements, and the giveback cap is now a
+    # function of the achieved peak (the profit-milestone ladder), so two independent resolutions could
+    # disagree at the boundary and produce a tick that is simultaneously TREND_ALIVE and exhausted. One
+    # resolution, two consumers. (The consumers that own their own threshold end-to-end — the trail's
+    # proof bar, the BE bar count, the signal-exit and pyramid proof gates — read the charter off the
+    # frame themselves; there is no second reader to keep in step there.)
+    charter = position.charter
+    tick_proof_r = effective_proof_r(charter, config.min_proven_r)
+    tick_giveback_cap_r = effective_giveback_cap_r(
+        charter,
+        _DEFAULT_GIVEBACK_CAP,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+    )
     # B4 macro read SSOT: resolve the RiskScoreConfig ONCE and use the SAME instance for BOTH the
     # observability fact (classify_soft_situations) and the trail-and-hold seam derivation below, so
     # the two can never diverge on a different weight/floor config (§3-J dualization guard).
@@ -644,6 +670,9 @@ def run_manage_tick(
         payoff_config=config,
         macro_context=macro_context,
         risk_score_config=resolved_risk_config,
+        # S2: the position's own payoff-core thresholds (see the resolution block above).
+        proof_r=tick_proof_r,
+        giveback_cap_r=tick_giveback_cap_r,
     )
     # S4 (2026-07-22): signal-driven scale-out. Compute signal_health ONCE from the birth ExitPolicy
     # + the SAME momentum/structure evidence and mark the soft facts read (no second, drifting
@@ -952,6 +981,10 @@ def run_manage_tick(
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
         trend_aligned=trend_aligned,
+        # S2: the SAME two numbers the soft giveback fact was judged against (one resolution above), so
+        # the reducer's ``giveback <= cap`` and the fact's ``giveback > cap`` stay exact complements.
+        proof_r=tick_proof_r,
+        giveback_cap=tick_giveback_cap_r,
     )
     lifecycle_after = lifecycle.after
 
@@ -1177,7 +1210,11 @@ def run_manage_tick(
     # ``favorable_r`` the facts were judged on. ``None`` = the bound does not apply (an unproven
     # position — the LADDER lane's normal state); ``0.0`` = the cushion affords no unit, so the
     # assemblers abstain rather than emit an intent 06 could only deny.
-    add_quantity_cap = proof_preserving_add_quantity_cap(favorable_r, position.open_quantity)
+    # S2: bounded against the SAME proof bar the trail will use for this position (its charter's), so an
+    # add can never be sized to leave the position below the level its own trail needs.
+    add_quantity_cap = proof_preserving_add_quantity_cap(
+        favorable_r, position.open_quantity, proof_r=tick_proof_r
+    )
     directive: Optional[ManageProtectiveDirective] = None
     add_intent: Optional[ManageIntent] = None
     add_lane_deferred = False
@@ -1661,6 +1698,7 @@ def _runner_slack_mult(
     *,
     current_regime: Optional[MarketRegime] = None,
     continuation_intact: bool = False,
+    proof_r: Optional[float] = None,
 ) -> float:
     """Winner-runner trail slack multiplier — a 3-tier trend-strength dial (1.0 = pre-S2 byte-identical).
 
@@ -1685,6 +1723,10 @@ def _runner_slack_mult(
     ``continuation_intact=False`` both resolve to the pre-fix 1.5 mid tier, so a caller that omits the new
     reads is byte-identical to S2 AND never gets the wide upgrade by default (symmetric with the pyramid
     ``barrier_room_ok`` fail-closed read the live caller threads).
+
+    ``proof_r`` (charter S2) is the position's own proven-runner bar; ``None`` = the book's
+    ``min_proven_r``. It must be the SAME bar the trail's earned-progress gate uses, else a position
+    could be granted runner slack the trail then refuses to apply (or vice versa).
     """
     # Defense-in-depth (safety-auditor §3-J): TREND_ALIVE/HEALTHY_PULLBACK and EXHAUSTION_GIVEBACK are
     # mutually exclusive TODAY (all derive from the single tri-state ``exhausted`` in soft_facts), so
@@ -1699,7 +1741,8 @@ def _runner_slack_mult(
     runner_confirmed = bool(
         firing_situations & {Situation.TREND_ALIVE, Situation.HEALTHY_PULLBACK}
     )
-    is_proven_runner = (_finite(max_favorable_r) or 0.0) >= config.min_proven_r
+    proven_bar = config.min_proven_r if proof_r is None else proof_r
+    is_proven_runner = (_finite(max_favorable_r) or 0.0) >= proven_bar
     if not (runner_confirmed and is_proven_runner):
         return 1.0
     # Structure caution: a barrier rejection fired, or there is no runway ahead (barrier too close /
@@ -1768,12 +1811,17 @@ def _tighten_stop_candidate(
     remedies (loosen the trail vs. resize the floor). The three stages run in a fixed order here, so
     each ``None`` is attributable to exactly one of them.
     """
+    # S2: one proof bar for this whole lane — the slack tier, the earned-progress gate inside
+    # ``noise_floored_stop_outcome`` (which reads the charter off the same frame), and the
+    # exit-substitute floor below all use the POSITION's bar, not the runtime's.
+    proof_r = effective_proof_r(frame.position.charter, config.min_proven_r)
     runner_slack_mult = _runner_slack_mult(
         firing_situations,
         max_favorable_r,
         config,
         current_regime=current_regime,
         continuation_intact=continuation_intact,
+        proof_r=proof_r,
     )
     trail = runner_trail_stop_outcome(
         frame, level_book, candles, conviction, config,
@@ -1818,7 +1866,7 @@ def _tighten_stop_candidate(
     proven = (
         max_favorable_r
         if not is_exit_substitute_tighten(situation)
-        else max(config.min_proven_r, _finite(max_favorable_r) or config.min_proven_r)
+        else max(proof_r, _finite(max_favorable_r) or proof_r)
     )
     # THE NOISE FLOOR (2026-07-22 실사고): every tighten candidate — trail, breakeven, and the
     # more-protective merge of both — leaves through here, so the floor is enforced ONCE for the

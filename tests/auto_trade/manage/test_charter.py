@@ -226,6 +226,10 @@ def test_the_giveback_ladder_tightens_with_achieved_profit() -> None:
         pytest.approx(4 * charter.proof_r),
     ]
     assert caps[0] == pytest.approx(charter.giveback_cap_r)
+    # STRICTLY decreasing here because this charter sits at the anchor (kappa 2 -> the birth cap is
+    # 1.0 ATR, twice the noise buffer), so the S2 ATR floor does not bind on any rung. At a tighter
+    # kappa the floor legitimately FLATTENS rungs (never inverts them) — asserted in
+    # ``test_charter_thresholds.py`` alongside the coherence constraint itself.
     assert all(later < earlier for earlier, later in zip(caps, caps[1:]))
 
 
