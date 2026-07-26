@@ -16,6 +16,14 @@ from auto_trade.learn.acceptance import (
     AcceptanceSpec,
     evaluate_acceptance,
 )
+from auto_trade.learn.scan_disposition import (
+    ScanDisposition,
+    ScanDispositionAsOf,
+    ScanDispositionRecord,
+    ScanDispositionRun,
+    SqliteScanDispositionStore,
+    classify_reasons,
+)
 
 __all__ = [
     "AcceptanceDisposition",
@@ -27,8 +35,14 @@ __all__ = [
     "EffectiveObservation",
     "EventEnvelope",
     "GraduationState",
+    "ScanDisposition",
+    "ScanDispositionAsOf",
+    "ScanDispositionRecord",
+    "ScanDispositionRun",
     "SqliteCalibrationStore",
+    "SqliteScanDispositionStore",
     "build_event",
+    "classify_reasons",
     "evaluate_acceptance",
     "effective_sample_size",
     "resolve_edge_estimate",

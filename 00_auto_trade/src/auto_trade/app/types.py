@@ -140,6 +140,18 @@ class SymbolScanOutcome:
     # (strategy_id, error) for any weapon whose evaluation raised this tick — a per-weapon
     # exception is isolated (fail-closed: that weapon abstains) and never aborts the symbol.
     weapon_errors: Tuple[Tuple[str, str], ...] = ()
+    # P2-D0 denominator capture completeness for this symbol's frame (0/0/0 when the scan-disposition
+    # plane is not wired). ``expected`` = the cells the producer owed (active weapons x sides),
+    # ``written`` = cells that produced a NEW durable observation, ``failed`` = cells the plane never
+    # accepted (record build failure, conflict, or a whole-frame write fault). A replayed cell counts
+    # as none of the three, so ``expected - written - failed`` is the replayed remainder.
+    #
+    # These exist because the sink is fail-soft: without them a silent write failure is indistinguish-
+    # able from "nothing to record", which is exactly the missing-not-at-random hole this plane was
+    # built to close (codex S1). They are the precursor of the ``CaptureCompletenessManifest``.
+    disposition_expected: int = 0
+    disposition_written: int = 0
+    disposition_failed: int = 0
 
     def __post_init__(self) -> None:
         counts = (
@@ -149,9 +161,14 @@ class SymbolScanOutcome:
             self.deferred,
             self.rejected,
             self.stored,
+            self.disposition_expected,
+            self.disposition_written,
+            self.disposition_failed,
         )
         if any(value < 0 for value in counts):
             raise ValueError("scan outcome counts must be non-negative")
+        if self.disposition_written + self.disposition_failed > self.disposition_expected:
+            raise ValueError("disposition capture counts cannot exceed the expected cells")
 
 
 @dataclass(frozen=True)
@@ -216,4 +233,24 @@ class ScanReport:
     @property
     def total_stored(self) -> int:
         return sum(outcome.stored for outcome in self.outcomes)
+
+    @property
+    def total_disposition_expected(self) -> int:
+        """Denominator cells this tick's scanned frames owed the scan-disposition plane."""
+        return sum(outcome.disposition_expected for outcome in self.outcomes)
+
+    @property
+    def total_disposition_written(self) -> int:
+        """Denominator cells that produced a new durable observation this tick."""
+        return sum(outcome.disposition_written for outcome in self.outcomes)
+
+    @property
+    def total_disposition_failed(self) -> int:
+        """Denominator cells the plane never accepted this tick (the MNAR signal — 0 is healthy).
+
+        Symbols the deadline skipped are NOT counted here: they produced no frame, so they owed no
+        cells. ``deadline_skipped`` names them, and closing that gap end-to-end is the
+        ``CaptureCompletenessManifest`` slice.
+        """
+        return sum(outcome.disposition_failed for outcome in self.outcomes)
 

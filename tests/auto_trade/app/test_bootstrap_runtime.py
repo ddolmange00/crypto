@@ -589,3 +589,20 @@ def test_kill_clear_without_metric_still_targets_only_the_manual_axis(tmp_path) 
     entry.main(["kill-clear", "--data-dir", str(tmp_path)])
     # No manual kill was active -> the metric latch is untouched (no accidental widening).
     assert open_authority_store(str(tmp_path)).read().kill_entries is True
+
+
+def test_an_unopenable_scan_disposition_store_degrades_capture_not_the_runtime(tmp_path) -> None:
+    """An OBSERVATION sink must never hold the bot's availability hostage (codex S1).
+
+    The scan denominator is promotion-grade EVIDENCE, not a trading dependency: if its file cannot be
+    opened the runtime still assembles (with capture disabled and an ERROR logged), because refusing
+    to boot would mean an unwritable disk stops the bot from managing live positions.
+    """
+    # A directory where the sqlite file belongs -> sqlite3 cannot open it.
+    (tmp_path / "scan_dispositions.sqlite3").mkdir()
+
+    assembled = _build(tmp_path)
+
+    assert assembled.scan_disposition_store is None
+    assert assembled.controller is not None  # composition still produced a usable runtime
+    assert assembled.ticks._scan_pipeline._scan_disposition_store is None

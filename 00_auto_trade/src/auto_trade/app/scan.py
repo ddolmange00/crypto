@@ -32,6 +32,7 @@ import logging
 import math
 import time
 from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping, Optional, Tuple
@@ -47,6 +48,20 @@ from auto_trade.infra.observation_snapshots import (
     SqliteObservationSnapshotStore,
 )
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.learn.scan_disposition import (
+    CLASSIFIER_CODE_DIGEST,
+    FRAME_ERROR_REASON_PREFIX,
+    OPINION_NOT_PRODUCED_REASON,
+    WEAPON_ERROR_REASON_PREFIX,
+    ScanDisposition,
+    ScanDispositionRecord,
+    ScanDispositionWriteResult,
+    SqliteScanDispositionStore,
+    arsenal_digest,
+    classify_reasons,
+    disposition_for_materialization,
+    new_capture_session_id,
+)
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
@@ -68,6 +83,7 @@ from auto_trade.observe.sources.base import (
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
 from auto_trade.scenario.materializer import (
     MaterializationAction,
+    MaterializationResult,
     materialize_scenario,
 )
 from auto_trade.scenario.geometry_primitives.structural_target import (
@@ -76,7 +92,8 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
 )
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.strategy.models import OpinionDisposition
+from auto_trade.strategy.models import OpinionDisposition, Side, StrategyOpinion
+from auto_trade.strategy.spec import StrategySpec
 
 
 # Bounded per-tick symbol concurrency. Each symbol issues ~12 public GETs (one per
@@ -120,6 +137,66 @@ _TAKER_FIELD = "taker_buy_sell_ratio"
 _OBS_MAX_SUPPORTS = 6
 _OBS_MAX_RESISTANCES = 6
 _OBS_MAX_NODES = 8
+
+# The denominator's cell width per weapon: the evaluator produces one explicit opinion per side for
+# every ACTIVE strategy (``strategy/evaluator.py`` iterates exactly these two), so a frame's scan
+# denominator is ``active_specs x SCAN_SIDES`` — the sides a weapon does not support are recorded
+# too (they REJECT with ``unsupported_side``), because "we never asked" and "we asked and it cannot
+# trade this side" are different facts.
+SCAN_SIDES: Tuple[Side, Side] = (Side.LONG, Side.SHORT)
+
+
+@dataclass(frozen=True)
+class _WeaponOutcome:
+    """What one ``strategy x side`` cell produced on this frame — raw facts, no classification.
+
+    Collected INSIDE the per-weapon isolation block but deliberately validation-free (a plain frozen
+    holder with no ``__post_init__``): the P2-D0 evidence capture must never be able to raise where a
+    raise would be caught by the weapon-isolation ``except`` and turn a working weapon into an error.
+    Classification and record construction happen after the loop, in a fail-soft block.
+    """
+
+    spec: StrategySpec
+    side: Side
+    opinion: Optional[StrategyOpinion] = None
+    materialization: Optional[MaterializationResult] = None
+    error: Optional[BaseException] = None
+    # True when ``error`` killed the whole frame rather than this one weapon — the two faults get
+    # different typed reasons so a consumer can tell "this weapon broke" from "the frame broke".
+    frame_level: bool = False
+
+
+@dataclass(frozen=True)
+class _SymbolScanResult:
+    """One symbol's scan product: the funnel outcome plus this frame's denominator records.
+
+    The records travel OUT of the per-symbol executor instead of being written inside it: a durable
+    write inside the deadline-guarded section can delay the symbol and push later symbols past
+    ``TickContext.deadline_monotonic`` (codex S1 — a 1s store lock skipped a symbol). They are
+    persisted once, after every symbol has finished.
+    """
+
+    outcome: SymbolScanOutcome
+    disqualifiers: Tuple[str, ...]
+    materialization_codes: Counter
+    dispositions: Tuple[ScanDispositionRecord, ...] = ()
+
+
+class _FrameFailed(Exception):
+    """A frame that was captured and then died downstream, carrying the denominator it still owes.
+
+    Once a coherent frame exists, its cells were real: letting the exception unwind without them
+    would silently drop the whole symbol's denominator for that tick (codex S1 — a level-book fault
+    censored 36 cells at once). The scan lane converts this into the same error outcome the bare
+    exception produced, and writes the records.
+    """
+
+    def __init__(
+        self, cause: BaseException, dispositions: Tuple[ScanDispositionRecord, ...]
+    ) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.dispositions = dispositions
 
 
 def _valid_field(
@@ -286,6 +363,7 @@ class ScanPipeline:
         flow_observation_config: Optional[FlowObservationConfig] = None,
         observation_snapshot_store: Optional[SqliteObservationSnapshotStore] = None,
         observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
+        scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
         target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
@@ -322,6 +400,25 @@ class ScanPipeline:
         self._observation_snapshot_config = (
             observation_snapshot_config or ObservationSnapshotConfig()
         )
+        # When present, EVERY ``strategy x side`` cell of every scanned frame is appended to the
+        # durable scan-denominator plane (P2-D0) — candidate/abstain/defer/reject/error with the
+        # decision lane's OWN typed reasons. This is the censorship fix: the other durable planes
+        # record a cell only if it fired, so any threshold tuned on them was tuned on a sample
+        # selected by outcome. Recording is fail-soft and happens AFTER every scan decision is made,
+        # so it cannot change one (locked by test).
+        self._scan_disposition_store = scan_disposition_store
+        # Deployment identity bound into every denominator row. ``RuntimeConfig.digest`` covers
+        # neither a weapon's declared surface (parameters / regimes / sides / requirements) nor a
+        # code-only redeploy, so a run could otherwise span two different arsenals: the spec digest
+        # closes the declared half and the per-process capture session closes the rest.
+        self._arsenal_digest = arsenal_digest(assembly.strategy_registry.active_specs)
+        self._capture_session_id = new_capture_session_id()
+        # The producer's own per-frame cell expectation (NOT derived from the batch it managed to
+        # build): compared against what actually reached the plane, this is what makes a missing cell
+        # detectable instead of tautologically accounted for.
+        self._expected_cells_per_frame = len(
+            assembly.strategy_registry.active_specs
+        ) * len(SCAN_SIDES)
         self._level_config = level_config or LevelConfig()
         self._retry_policy = retry_policy or CooldownRetryPolicy()
         self._clock = clock
@@ -338,7 +435,7 @@ class ScanPipeline:
 
         async def scan_one(
             symbol: str,
-        ) -> Tuple[str, Optional[Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]]]:
+        ) -> Tuple[str, Optional[_SymbolScanResult]]:
             async with semaphore:
                 # Deadline honored per symbol at its turn (once the semaphore admits it):
                 # if the per-tick budget is already spent, skip this and every later symbol
@@ -356,14 +453,24 @@ class ScanPipeline:
         deadline_skipped = []
         disqualifiers: Counter = Counter()
         materialization_codes: Counter = Counter()
+        frames: list = []
         for symbol, result in results:
             if result is None:
                 deadline_skipped.append(symbol)
                 continue
-            outcome, codes, material_codes = result
-            outcomes.append(outcome)
-            disqualifiers.update(codes)
-            materialization_codes.update(material_codes)
+            outcomes.append(result.outcome)
+            disqualifiers.update(result.disqualifiers)
+            materialization_codes.update(result.materialization_codes)
+            frames.append((symbol, result.dispositions))
+        # Durable denominator write: OUTSIDE the per-symbol deadline gate (a store lock must not cost
+        # a symbol its turn) and in the executor (blocking sqlite must not stall the event loop).
+        # Deliberately not deadline-gated itself: skipping the write to save milliseconds would
+        # manufacture exactly the missing-not-at-random hole this plane exists to remove.
+        if self._scan_disposition_store is not None and frames:
+            written = await asyncio.get_running_loop().run_in_executor(
+                None, self._write_dispositions, tuple(frames)
+            )
+            outcomes = [self._with_capture_counts(outcome, written) for outcome in outcomes]
         report = ScanReport(
             tick_id=tick.tick_id,
             outcomes=tuple(outcomes),
@@ -393,7 +500,7 @@ class ScanPipeline:
                 "scan[%s]: symbols=%d health=[%s] opinions(cand=%d abstain=%d) "
                 "materialized=%d deferred=%d rejected=%d stored=%d | "
                 "materialization=%s | abstain=%s | failed_symbols=%d deadline_skipped=%s "
-                "weapon_errors=%d",
+                "weapon_errors=%d | denominator(expected=%d written=%d failed=%d)",
                 report.tick_id,
                 report.symbols_scanned,
                 per_symbol_health,
@@ -408,22 +515,36 @@ class ScanPipeline:
                 report.failed_symbols,
                 list(report.deadline_skipped),
                 len(report.weapon_errors),
+                report.total_disposition_expected,
+                report.total_disposition_written,
+                report.total_disposition_failed,
             )
         except Exception:  # telemetry must never abort a scan tick
             logger.debug("scan summary logging failed", exc_info=True)
 
     async def _scan_symbol(
         self, symbol: str, *, deadline_monotonic: float
-    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]:
+    ) -> _SymbolScanResult:
         loop = asyncio.get_running_loop()
         attempt = 1
         while True:
             try:
                 return await loop.run_in_executor(None, self._scan_symbol_sync, symbol)
+            except _FrameFailed as failed:
+                # A captured frame that died downstream: same error outcome the bare exception
+                # produced (byte-identical string), but the frame's denominator still ships.
+                return _SymbolScanResult(
+                    self._error_outcome(
+                        symbol, f"{type(failed.cause).__name__}: {failed.cause}"
+                    ),
+                    (),
+                    Counter(),
+                    failed.dispositions,
+                )
             except CooldownRequired as cooldown:
                 plan = self._retry_policy.plan(cooldown, attempt=attempt)
                 if not plan.should_retry:
-                    return (
+                    return _SymbolScanResult(
                         self._error_outcome(
                             symbol, f"cooldown_exhausted:http_{cooldown.status_code}"
                         ),
@@ -448,7 +569,7 @@ class ScanPipeline:
                     attempt >= _NETWORK_RETRY_MAX_ATTEMPTS
                     or self._monotonic() + wait >= deadline_monotonic
                 ):
-                    return (
+                    return _SymbolScanResult(
                         self._error_outcome(symbol, f"network_exhausted: {exc.reason}"),
                         (),
                         Counter(),
@@ -456,15 +577,13 @@ class ScanPipeline:
                 await self._sleep(wait)
                 attempt += 1
             except Exception as exc:  # per-symbol isolation — never abort the tick
-                return (
+                return _SymbolScanResult(
                     self._error_outcome(symbol, f"{type(exc).__name__}: {exc}"),
                     (),
                     Counter(),
                 )
 
-    def _scan_symbol_sync(
-        self, symbol: str
-    ) -> Tuple[SymbolScanOutcome, Tuple[str, ...], Counter]:
+    def _scan_symbol_sync(self, symbol: str) -> _SymbolScanResult:
         snapshot = build_symbol_frame(
             self._source,
             symbol,
@@ -479,10 +598,26 @@ class ScanPipeline:
             self._snapshot_registry.publish(snapshot)
         if self._flow_observation_store is not None:
             self._record_flow_observation(snapshot)
+        evaluated_at = snapshot.captured_at
+        # From here on a COHERENT FRAME EXISTS, so its denominator is owed even if the rest of the
+        # lane dies: any downstream failure is re-raised as ``_FrameFailed`` carrying one ERROR cell
+        # per strategy x side, and the caller turns it into the identical error outcome.
+        try:
+            return self._judge_frame(symbol, snapshot, evaluated_at)
+        except (CooldownRequired, TransportNetworkError):
+            raise  # transport verdicts keep their own retry semantics untouched
+        except _FrameFailed:
+            raise
+        except Exception as exc:
+            raise _FrameFailed(exc, self._frame_error_records(snapshot, exc)) from exc
+
+    def _judge_frame(
+        self, symbol: str, snapshot: SymbolSnapshot, evaluated_at: datetime
+    ) -> _SymbolScanResult:
+        """Levels + weapon loop + this frame's denominator records (no durable disposition write)."""
         level_book = build_level_book(snapshot, self._level_config)
         if self._observation_snapshot_store is not None:
             self._record_observation_snapshot(snapshot, level_book)
-        evaluated_at = snapshot.captured_at
 
         candidates = abstained = materialized = deferred = rejected = stored = 0
         disqualifiers: list = []
@@ -492,10 +627,15 @@ class ScanPipeline:
         # still materialize on a later frame) from a REJECT (structurally impossible for this
         # opinion). Observation only; nothing downstream reads it.
         material_codes: Counter = Counter()
+        # P2-D0 denominator accumulation: the raw per-cell facts of this frame. Appending to a list
+        # cannot raise, so the capture is invisible to the weapon-isolation contract below.
+        cell_outcomes: list = []
         for spec in self._assembly.strategy_registry.active_specs:
             # Per-weapon isolation (fail-closed): one weapon's evaluate/materialize
             # exception must not abort the whole symbol — record it and abstain that
             # weapon only, so every other weapon still produces its opinion.
+            failure: Optional[BaseException] = None
+            unopined = list(SCAN_SIDES)
             try:
                 context = DetectionContext(
                     snapshot=snapshot,
@@ -508,6 +648,14 @@ class ScanPipeline:
                     if opinion.disposition is not OpinionDisposition.CANDIDATE:
                         abstained += 1
                         disqualifiers.extend(opinion.disqualifiers)
+                        cell_outcomes.append(
+                            _WeaponOutcome(spec=spec, side=opinion.side, opinion=opinion)
+                        )
+                        # Marked covered ONLY after the cell is appended: clearing it earlier let a
+                        # materializer exception leave the side neither recorded nor completed (codex
+                        # S1 — the LONG cell vanished while SHORT was reported as the error).
+                        if opinion.side in unopined:
+                            unopined.remove(opinion.side)
                         continue
                     candidates += 1
                     result = materialize_scenario(
@@ -518,6 +666,16 @@ class ScanPipeline:
                         target_policy=self._target_policy,
                     )
                     material_codes[f"{result.action.value}:{result.code}"] += 1
+                    cell_outcomes.append(
+                        _WeaponOutcome(
+                            spec=spec,
+                            side=opinion.side,
+                            opinion=opinion,
+                            materialization=result,
+                        )
+                    )
+                    if opinion.side in unopined:
+                        unopined.remove(opinion.side)
                     if result.action is MaterializationAction.MATERIALIZED:
                         materialized += 1
                         # Persist the candidate on the durable scenario lane (I-3b). A
@@ -532,6 +690,7 @@ class ScanPipeline:
                     else:
                         rejected += 1
             except Exception as exc:
+                failure = exc
                 weapon_errors.append(
                     (spec.strategy_id, f"{type(exc).__name__}: {exc}")
                 )
@@ -544,6 +703,18 @@ class ScanPipeline:
                     symbol,
                     exc_info=True,
                 )
+            # Denominator completion (never a hole): a side the weapon produced no opinion for is
+            # recorded as an ERROR cell — with the isolated exception when there was one, and
+            # otherwise with ``opinion_not_produced`` (the evaluator returned fewer opinions than
+            # sides). Either way the frame carries one disposition for EVERY cell.
+            for side in unopined:
+                cell_outcomes.append(_WeaponOutcome(spec=spec, side=side, error=failure))
+
+        dispositions = (
+            ()
+            if self._scan_disposition_store is None
+            else self._disposition_records(snapshot, tuple(cell_outcomes))
+        )
 
         outcome = SymbolScanOutcome(
             symbol=symbol,
@@ -564,7 +735,217 @@ class ScanPipeline:
             error=None,
             weapon_errors=tuple(weapon_errors),
         )
-        return outcome, tuple(disqualifiers), material_codes
+        return _SymbolScanResult(
+            outcome, tuple(disqualifiers), material_codes, dispositions
+        )
+
+    def _disposition_records(
+        self,
+        snapshot: SymbolSnapshot,
+        outcomes: Tuple[_WeaponOutcome, ...],
+    ) -> Tuple[ScanDispositionRecord, ...]:
+        """Build this frame's ``strategy x side`` denominator records (pure, per-cell fail-soft).
+
+        Each cell's disposition and reasons are the decision lane's own values — the opinion's
+        ``disqualifiers``, the materializer's ``code``, or the isolated exception's type
+        (:func:`classify_reasons` only sorts them into the five-way axis and the full list is stored
+        beside it).
+
+        Construction is guarded PER CELL: one malformed cell must cost one cell, not the frame's
+        other 35 (quant S1). A dropped cell is not hidden either — the store compares what arrived
+        against the producer's ``expected`` count, so the shortfall surfaces as ``missing``.
+        """
+        # One digest per frame, not per cell: ``RuntimeConfig.digest`` re-serializes + hashes on every
+        # read, and a frame's cells are all bound to the same config by construction.
+        config_digest = self._config.digest
+        # ``available_at`` = when this disposition was actually KNOWN. Read AFTER the weapon loop, so
+        # it is never stamped earlier than the work that produced it (quant S1: ``captured_at`` would
+        # claim knowledge at capture time, which is early in the PIT-unsafe direction).
+        known_at, _ = self._clock()
+        if known_at < snapshot.captured_at:
+            # A non-monotonic wall clock must not produce an impossible record; the capture instant is
+            # the latest defensible lower bound and keeps the clock order valid.
+            known_at = snapshot.captured_at
+        records = []
+        for outcome in outcomes:
+            try:
+                records.append(
+                    self._disposition_record(
+                        snapshot, known_at, outcome, config_digest
+                    )
+                )
+            except Exception:  # one bad cell must not censor the frame's other cells
+                logger.warning(
+                    "scan-disposition record build failed for %s/%s/%s",
+                    snapshot.symbol,
+                    outcome.spec.strategy_id,
+                    outcome.side.value,
+                    exc_info=True,
+                )
+        return tuple(records)
+
+    def _frame_error_records(
+        self, snapshot: SymbolSnapshot, cause: BaseException
+    ) -> Tuple[ScanDispositionRecord, ...]:
+        """One ERROR cell per ``strategy x side`` for a frame that died after capture.
+
+        The frame existed, so every cell it owed is recorded with the frame-level fault instead of
+        the whole symbol silently leaving the denominator (codex S1).
+        """
+        outcomes = tuple(
+            _WeaponOutcome(spec=spec, side=side, error=cause, frame_level=True)
+            for spec in self._assembly.strategy_registry.active_specs
+            for side in SCAN_SIDES
+        )
+        return self._disposition_records(snapshot, outcomes)
+
+    def _write_dispositions(
+        self, frames: Tuple[Tuple[str, Tuple[ScanDispositionRecord, ...]], ...]
+    ) -> Mapping[str, Optional[ScanDispositionWriteResult]]:
+        """Persist every scanned frame's denominator (fail-soft per symbol, off the deadline path).
+
+        Runs in the executor after all symbols finished, so a store lock can never cost a symbol its
+        turn in the tick. A symbol whose write raised maps to ``None`` = nothing reached the plane,
+        which the report then publishes as ``disposition_failed`` rather than swallowing.
+        """
+        store = self._scan_disposition_store
+        results: dict = {}
+        if store is None:
+            return results
+        for symbol, records in frames:
+            if not records:
+                results[symbol] = None
+                continue
+            try:
+                results[symbol] = store.record_frame(
+                    records, expected=self._expected_cells_per_frame
+                )
+            except Exception:  # never let an evidence append abort a scan tick
+                results[symbol] = None
+                logger.warning(
+                    "scan-disposition record failed for %s", symbol, exc_info=True
+                )
+        return results
+
+    def _with_capture_counts(
+        self,
+        outcome: SymbolScanOutcome,
+        written: Mapping[str, Optional[ScanDispositionWriteResult]],
+    ) -> SymbolScanOutcome:
+        """Publish the denominator's completeness counts on the symbol's outcome (MNAR instrument).
+
+        ``expected`` is the producer's cell count, ``written`` the cells that produced a new durable
+        observation, ``failed`` the cells the plane never accepted (build failures, conflicts, or a
+        whole-frame write fault). A replay contributes to none of the three — it is neither a new
+        observation nor a loss — so ``expected - written - failed`` is the replayed remainder.
+        """
+        if outcome.symbol not in written:
+            return outcome
+        result = written[outcome.symbol]
+        expected = self._expected_cells_per_frame
+        if result is None:
+            failed = expected
+            wrote = 0
+        else:
+            expected = result.expected
+            wrote = result.written
+            failed = result.missing + result.conflict
+        if failed:
+            logger.warning(
+                "scan-disposition capture incomplete for %s: expected=%d written=%d failed=%d",
+                outcome.symbol,
+                expected,
+                wrote,
+                failed,
+            )
+        return replace(
+            outcome,
+            disposition_expected=expected,
+            disposition_written=wrote,
+            disposition_failed=failed,
+        )
+
+    def _disposition_record(
+        self,
+        snapshot: SymbolSnapshot,
+        known_at: datetime,
+        outcome: _WeaponOutcome,
+        config_digest: str,
+    ) -> ScanDispositionRecord:
+        """One raw cell outcome -> one typed :class:`ScanDispositionRecord` (pure)."""
+        spec = outcome.spec
+        opinion = outcome.opinion
+        result = outcome.materialization
+        detail: dict = {}
+        if opinion is None:
+            # No opinion exists for this cell: an isolated weapon failure, a frame that died after
+            # capture, or an evaluator that returned fewer opinions than sides. All are ERROR — the
+            # cell was never judged. ``frame_error`` is kept distinct from ``weapon_error`` because
+            # one names a fault of this weapon and the other a fault of the whole frame.
+            disposition = ScanDisposition.ERROR
+            if outcome.error is None:
+                reason = OPINION_NOT_PRODUCED_REASON
+            else:
+                prefix = (
+                    FRAME_ERROR_REASON_PREFIX
+                    if outcome.frame_level
+                    else WEAPON_ERROR_REASON_PREFIX
+                )
+                reason = f"{prefix}{type(outcome.error).__name__}"
+                detail["message"] = str(outcome.error)
+            reasons = (reason,)
+            fired = False
+            opinion_id = scenario_id = input_digest = None
+            detections = 0
+            group_scores: Mapping[str, float] = {}
+        else:
+            fired = opinion.disposition is OpinionDisposition.CANDIDATE
+            opinion_id = opinion.opinion_id
+            detections = len(opinion.detections)
+            group_scores = {
+                group.value: score for group, score in opinion.group_scores.items()
+            }
+            scenario_id = input_digest = None
+            if result is None:
+                # An ABSTAINED opinion never reaches materialization: its own typed disqualifiers
+                # are the reason set, and the axis is derived from them.
+                disposition, reason = classify_reasons(opinion.disqualifiers or (opinion.reason,))
+                reasons = tuple(opinion.disqualifiers) or (opinion.reason,)
+            else:
+                disposition = disposition_for_materialization(result.action)
+                reason = result.code
+                reasons = (result.code,)
+                if result.candidate is not None:
+                    scenario_id = result.candidate.scenario_id
+                    input_digest = result.candidate.input_digest
+        return ScanDispositionRecord(
+            symbol=snapshot.symbol,
+            frame_id=snapshot.frame_id,
+            strategy_id=spec.strategy_id,
+            side=outcome.side,
+            style=spec.style,
+            regime=snapshot.market_conditions.primary_regime.value,
+            disposition=disposition,
+            reason=reason,
+            reasons=reasons,
+            # The three point-in-time clocks: the market instant the frame is coherent at, the
+            # capture instant, and the instant this disposition was actually known (read after the
+            # weapon loop — never stamped before the work that produced it).
+            event_time=snapshot.coherent_watermark,
+            observed_at=snapshot.captured_at,
+            available_at=known_at,
+            config_digest=config_digest,
+            code_digest=CLASSIFIER_CODE_DIGEST,
+            arsenal_digest=self._arsenal_digest,
+            capture_session_id=self._capture_session_id,
+            opinion_fired=fired,
+            opinion_id=opinion_id,
+            scenario_id=scenario_id,
+            input_digest=input_digest,
+            detection_count=detections,
+            group_scores=group_scores,
+            detail=detail,
+        )
 
     def _record_flow_observation(self, snapshot: SymbolSnapshot) -> None:
         """Append this snapshot's flow fields to the durable history (fail-soft, off critical path).
@@ -679,4 +1060,4 @@ class ScanPipeline:
         )
 
 
-__all__ = ["ScanPipeline"]
+__all__ = ["SCAN_SIDES", "ScanPipeline"]

@@ -1,0 +1,1046 @@
+"""The scan DENOMINATOR — one typed disposition per ``frame x strategy x side``, durably.
+
+Why this plane exists (P2-D0 evidence-capture contract): every durable trace the bot left about a
+scan tick was CONDITIONAL ON FIRING. ``infra/scenario_store`` keeps MATERIALIZED candidates,
+``infra/decision_journal`` keeps manage decisions, and the funnel counters
+(:class:`~auto_trade.app.types.SymbolScanOutcome`) are per-symbol aggregates that name no cell. So a
+weapon that abstained, could not be evaluated, or whose geometry deferred left NOTHING identifiable
+behind — the surviving record was selected on the outcome. Any threshold tuned on that record is
+tuned on a censored sample: the cells that did not fire are exactly the counterfactual the tuning
+needs, and they were the ones being dropped. This module is the missing denominator: for EVERY
+active strategy, on BOTH sides, on EVERY frame, one of five typed dispositions is recorded —
+``candidate`` / ``abstain`` / ``defer`` / ``reject`` / ``error``.
+
+**Nothing here judges.** The disposition and its reason codes are the values the decision lane
+already produced: the opinion's own ``disqualifiers`` (``strategy/requirements.py`` +
+``strategy/confluence.py``), the materializer's own ``MaterializationResult.code``, or the isolated
+exception type. :func:`classify_reasons` only SORTS those existing typed codes into the five-way
+axis, and the FULL reason list is stored alongside — so a later consumer can re-derive its own axis
+without any loss. The classification is a convenience view over the raw codes, never a replacement.
+
+Point-in-time discipline (three clocks, same ordering rule as
+:class:`~auto_trade.learn.events.EventEnvelope`):
+
+* ``event_time``   = the frame's ``coherent_watermark`` — the market instant the evidence is coherent at.
+* ``observed_at``  = the frame's ``captured_at`` — when the bot's frame existed.
+* ``available_at`` = when this disposition was actually KNOWN (the producer reads its clock after the
+  weapon loop finished, so it is never stamped earlier than the work that produced it).
+
+``event_time <= observed_at <= available_at`` is enforced. No field in a record may be derived from
+anything the frame did not already contain (the frame's ``frame_id`` IS its input fingerprint —
+``observe/builder.py`` hashes the inputs into it), so there is no path for post-frame data to enter.
+
+**Compression (the honest kind).** 6 symbols x 18 active weapons x 2 sides = 216 cell-observations
+every 30s scan tick = ~622k/day, and a measured row costs ~500 B with both indexes, so one row per
+cell-observation would be ~296 MiB/day for a plane whose overwhelming majority is a cell repeating
+the SAME typed abstention for hours. So a non-firing cell is stored as a RUN: one row per unbroken
+stretch of frames whose (disposition, reasons, regime, style, config/code/arsenal digest, capture
+session) were identical, carrying the run's first/last frame + clocks + ``observation_count``. The
+denominator is preserved EXACTLY — every frame in the span is covered by the run
+(:meth:`SqliteScanDispositionStore.dispositions_at` reconstructs any frame's cell map) — while a
+stable cell costs one row instead of thousands.
+
+A cell whose weapon actually FIRED an opinion (``candidate`` / ``defer`` / ``reject`` after a
+CANDIDATE opinion) is NEVER compressed: it carries per-frame identity (``opinion_id`` /
+``scenario_id`` / ``input_digest`` / group scores) that a run cannot represent. Firing cells are the
+rare, decision-relevant ones, so they are recorded one row per frame.
+
+Three guards keep the compression from LYING (codex + quant REFUTE, 2026-07-26):
+
+* **Adjacency.** A run may only be extended by an observation adjacent to its last one on the
+  CAPTURE clock (``observed_at``, which advances once per scan tick). If the sink was down or a tick
+  was lost, the gap exceeds ``max_observation_gap_seconds`` and a NEW run opens — a missing stretch
+  stays visibly missing instead of being absorbed into a longer run.
+* **Frame identity, not watermark identity.** Replay detection is keyed on ``frame_id``, never on
+  ``event_time``. Two DISTINCT frames legitimately share a coherent watermark (the watermark is the
+  minimum over source event times, so it is quantized by the coarsest field bucket while the scan
+  cadence is 30s), and an earlier design discarded those as "duplicates" — silently deleting real
+  observations in the common live case. A replayed frame whose payload DIVERGES from what was stored
+  is counted as a conflict, never ignored.
+* **Deployment identity.** ``arsenal_digest`` (the normalized active-spec surface: parameters,
+  regimes, sides, detectors, requirements) and ``capture_session_id`` (this process's capture
+  session) are part of run identity, because ``RuntimeConfig.digest`` covers neither. A redeploy or
+  restart therefore opens fresh runs instead of letting one run span two different arsenals.
+
+**Evidence sample vs. observation count.** For a compressed run the evidence columns are prefixed
+``first_`` and are a SINGLE sample (the run's opening frame), while ``observation_count`` is N.
+Consumer contract: weight FREQUENCY by ``observation_count``, but treat ``first_group_scores`` /
+``first_detection_count`` / ``first_detail`` as n=1 — averaging them as if they described N frames
+is wrong. Firing cells are uncompressed, so for them sample and count coincide (N=1).
+
+As-of reads (:meth:`SqliteScanDispositionStore.dispositions_at`) return a NARROWED projection
+(:class:`ScanDispositionAsOf`) carrying only what was knowable at the requested instant: the run row
+itself holds ``last_*`` / ``observation_count`` describing frames that may be in the FUTURE relative
+to that instant, so handing the row out as-of ``t`` would be a lookahead leak.
+
+Placement: the learning-evidence plane owns its own stores (``learn/calibration.py``,
+``learn/exit_review.py``, ``learn/graduation_proposals.py``), and this one gets a DEDICATED sqlite
+file. It is by far the highest-volume writer in the tree; putting it in ``learning.sqlite3`` would
+make it contend with the decision journal / event ledger / exit reviews, and in ``runtime.sqlite3``
+it would contend with execution truth on the manage tick's critical write lock. Same
+subordinate-plane discipline as the other observation sinks: WAL, short connect timeout, fresh
+connection per op, ``BEGIN IMMEDIATE`` writes with a rollback guard, idempotent replay.
+
+Timestamps are REAL epoch seconds (UTC), never ISO strings — the same convention as
+``infra/flow_observations`` and ``infra/observation_snapshots``. A consumer joining this plane to an
+ISO-string plane must convert explicitly; an exact-equality join across the two representations is
+invalid.
+
+Unmeasured after deployment (deliberately NOT pre-solved here — no speculative code): the live
+reason-transition rate (hence the real row volume and whether any retention/reaper is ever needed),
+and the cost of the per-frame ``MAX(seq) GROUP BY`` open-run lookup on a large table. Both are
+measurements, and the completeness counters on the scan report are the instrument.
+
+Read by NOTHING on a decision path — a pure durable evidence sink.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from types import MappingProxyType
+from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from auto_trade.scenario.materializer import MaterializationAction
+from auto_trade.strategy.models import Side
+from auto_trade.strategy.spec import StrategySpec
+
+
+# Subordinate-plane discipline (same as the flow / observation-summary sinks): this plane is never on
+# the tick's critical path, so its connect timeout is short and the caller fails soft under any
+# residual contention rather than stalling a scan tick.
+_CONNECT_TIMEOUT_SECONDS = 1.0
+
+# Maximum capture-clock gap between two observations of the same cell that may still share one run.
+# The composition root injects the RESOLVED scan cadence x this headroom; the default here is the V3
+# default cadence (``app/types.DEFAULT_SCAN_INTERVAL_SECONDS`` = 30s — not imported, the learn plane
+# must not depend on the app layer, and bootstrap passes the live dial so the two cannot drift) plus
+# 50% jitter headroom, i.e. a single lost tick (60s apart) already breaks the run.
+#
+# The error direction is deliberate: too TIGHT only costs rows (a new run opens where one would have
+# served), while too LOOSE hides a lost frame inside a longer run — so the tolerance sits on the
+# tight side of "one cadence".
+DEFAULT_MAX_OBSERVATION_GAP_SECONDS = 45.0
+
+# Declared semantic version of the CLASSIFICATION contract below (the five-way axis + the reason
+# prefix tables). Bump ONLY when a change alters what a stored disposition means — a cosmetic edit
+# must not invalidate the accumulated denominator (the same reason ``learn/calibration.py`` declares
+# a semantic ``_CODE_DIGEST`` instead of hashing its own file bytes).
+CLASSIFIER_CODE_DIGEST = "scan-disposition-v1"
+
+# Bound on the free-text detail carried for an isolated weapon failure. The typed reason code is the
+# dedup key; the exception message is diagnostic only, so it is capped to keep rows small (a
+# pathological message must not fatten the plane).
+_MAX_DETAIL_TEXT = 240
+
+
+class ScanDisposition(str, Enum):
+    """The five-way scan disposition axis (P2-D0 §4.1).
+
+    * ``CANDIDATE`` — the weapon fired and the materializer produced a scenario.
+    * ``ABSTAIN``   — the weapon was evaluated and declined (evidence judgment).
+    * ``DEFER``     — the bot could NOT judge this frame (data missing / stale / geometry not yet
+      available); retryable on a later frame.
+    * ``REJECT``    — structurally impossible for this cell (side not supported, contract mismatch);
+      no data and no market state could make it a candidate.
+    * ``ERROR``     — the cell could not be evaluated at all (isolated exception, no opinion).
+    """
+
+    CANDIDATE = "candidate"
+    ABSTAIN = "abstain"
+    DEFER = "defer"
+    REJECT = "reject"
+    ERROR = "error"
+
+
+# Reasons this module itself supplies for the cells no decision-lane code can name: an isolated
+# weapon exception, an evaluator that returned fewer opinions than sides, and a frame that died
+# after capture (so the whole symbol's denominator is recorded as error rather than vanishing).
+WEAPON_ERROR_REASON_PREFIX = "weapon_error:"
+FRAME_ERROR_REASON_PREFIX = "frame_error:"
+OPINION_NOT_PRODUCED_REASON = "opinion_not_produced"
+
+# Reason codes whose meaning is "this cell could not be evaluated" — a fault, not a judgment. The
+# producer-supplied codes are listed too so that re-classifying a STORED reason set yields the same
+# disposition the producer stored (a consumer must never disagree with the row it is reading).
+EVALUATION_ERROR_REASON_PREFIXES: Tuple[str, ...] = (
+    "detector_configuration_error:",
+    WEAPON_ERROR_REASON_PREFIX,
+    FRAME_ERROR_REASON_PREFIX,
+    OPINION_NOT_PRODUCED_REASON,
+)
+
+# Codes that make the cell STRUCTURALLY impossible, not merely unpersuasive on this frame. They rank
+# ABOVE the data-unusable class — "this weapon cannot trade this side at all" dominates "a required
+# field was stale" — and grading them as abstentions put a permanent 18-cells-per-tick bias into the
+# abstain bucket (codex S1). Ranking also fixes the PRIMARY reason: a structural code wins over an
+# alphabetically-earlier evidence code, so the cell is not mislabelled "no evidence" (quant S1).
+# ``unsupported_side`` is the strategy spec's own declaration (``strategy/evaluator.py``); the
+# materialization boundary's structural refusals arrive as ``MaterializationAction.REJECT`` instead.
+STRUCTURAL_REJECT_REASONS: Tuple[str, ...] = ("unsupported_side",)
+
+# Typed reason codes whose meaning is "the required INPUT was not usable on this frame" — the bot
+# could not judge, so the cell DEFERs (retryable) rather than abstaining (a judgment it never made).
+# Every prefix here is produced verbatim by ``strategy/requirements.py``; grouping them is the only
+# thing this module does.
+DATA_UNUSABLE_REASON_PREFIXES: Tuple[str, ...] = (
+    "required_field_missing:",
+    "required_field_quality:",
+    "required_field_source:",
+    "required_field_type:",
+    "required_field_event_time_missing:",
+    "required_field_event_time_invalid:",
+    "required_field_event_stale:",
+    "required_field_receive_time_invalid:",
+    "required_field_receive_stale:",
+    "required_candles_insufficient:",
+    "required_candles_time_invalid:",
+    "required_candles_stale:",
+    # ``candle_cadence_errors`` codes (gapped / duplicated / misordered / ...) ride in as
+    # ``required_candles_<error>:<timeframe>``; the shared prefix covers every member.
+    "required_candles_",
+)
+
+# Severity order of the classification table: a fault beats a structural impossibility beats an
+# unusable input beats a judgment. Evaluated top-down; the first class with a match wins, and its
+# lexicographically-first code becomes the primary reason (deterministic dedup key).
+_REASON_CLASSES: Tuple[Tuple[ScanDisposition, Tuple[str, ...]], ...] = (
+    (ScanDisposition.ERROR, EVALUATION_ERROR_REASON_PREFIXES),
+    (ScanDisposition.REJECT, STRUCTURAL_REJECT_REASONS),
+    (ScanDisposition.DEFER, DATA_UNUSABLE_REASON_PREFIXES),
+)
+
+_MATERIALIZATION_DISPOSITIONS: Mapping[MaterializationAction, ScanDisposition] = MappingProxyType(
+    {
+        MaterializationAction.MATERIALIZED: ScanDisposition.CANDIDATE,
+        MaterializationAction.DEFER: ScanDisposition.DEFER,
+        MaterializationAction.REJECT: ScanDisposition.REJECT,
+    }
+)
+
+
+def disposition_for_materialization(action: MaterializationAction) -> ScanDisposition:
+    """The disposition a fired opinion's materialization outcome lands in (total over the enum)."""
+    try:
+        return _MATERIALIZATION_DISPOSITIONS[action]
+    except KeyError:  # a new MaterializationAction must be classified explicitly, never guessed
+        raise ValueError(f"unclassified materialization action: {action}") from None
+
+
+def classify_reasons(reasons: Iterable[str]) -> Tuple[ScanDisposition, str]:
+    """Sort a cell's own typed reason codes into ``(disposition, primary reason)``.
+
+    Unknown codes (every weapon-specific disqualifier) fall to ``ABSTAIN``: the weapon was evaluated
+    and declined. That default loses nothing — the caller stores the FULL reason list beside the
+    axis, so a consumer can re-classify any code this table does not yet name.
+    """
+    codes = sorted({str(reason).strip() for reason in reasons if str(reason).strip()})
+    if not codes:
+        raise ValueError("classification requires at least one typed reason")
+    for disposition, prefixes in _REASON_CLASSES:
+        matched = [code for code in codes if code.startswith(prefixes)]
+        if matched:
+            return disposition, matched[0]
+    return ScanDisposition.ABSTAIN, codes[0]
+
+
+def _normalize(value: object) -> object:
+    """Canonicalize a spec value for hashing (enums -> value, sets -> sorted, dataclass -> dict)."""
+    if isinstance(value, Enum):
+        return _normalize(value.value)
+    if isinstance(value, (frozenset, set)):
+        return sorted(_canonical_json(_normalize(item)) for item in value)
+    if isinstance(value, Mapping):
+        return {str(key): _normalize(item) for key, item in sorted(value.items())}
+    if isinstance(value, (tuple, list)):
+        return [_normalize(item) for item in value]
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _normalize(getattr(value, item.name))
+            for item in dataclass_fields(value)
+        }
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("spec values must be finite")
+    return value
+
+
+def arsenal_digest(specs: Iterable[StrategySpec]) -> str:
+    """Fingerprint the ACTIVE strategy surface a frame was judged by.
+
+    ``RuntimeConfig.digest`` covers mode / symbols / strategy ids / numeric dials — it does NOT cover
+    a weapon's parameters, allowed regimes, supported sides, detector set or observation requirements
+    (quant S1). Without this digest one run could silently span two different arsenals, so a later
+    consumer would attribute observations to a configuration that never produced them. The whole spec
+    is normalized (enums, sets, nested requirement dataclasses) and hashed, so any declared change
+    breaks the run.
+    """
+    payload = [_normalize(spec) for spec in sorted(specs, key=lambda item: item.strategy_id)]
+    return hashlib.sha256(_canonical_json(payload).encode()).hexdigest()
+
+
+def new_capture_session_id() -> str:
+    """A fresh identity for one process's capture session (part of run identity).
+
+    A restart or redeploy can change weapon LOGIC without changing any declared value, so neither
+    ``RuntimeConfig.digest`` nor :func:`arsenal_digest` would notice. Binding runs to the capture
+    session means a run never spans two processes: the cost is one row per cell per boot (~216 rows,
+    ~81 KB), and the gain is that no run can attribute observations across a redeploy.
+    """
+    return uuid.uuid4().hex[:16]
+
+
+def _text(value: str, name: str) -> str:
+    normalized = str(value).strip()
+    if not normalized:
+        raise ValueError(f"{name} must be non-empty")
+    return normalized
+
+
+def _aware(value: datetime, name: str) -> None:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be a timezone-aware datetime")
+
+
+def _epoch(value: datetime, name: str) -> float:
+    _aware(value, name)
+    return value.timestamp()
+
+
+def _instant(epoch: float) -> datetime:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+@dataclass(frozen=True)
+class ScanDispositionRecord:
+    """One cell's disposition on one frame — the atom of the scan denominator.
+
+    Every field is a value the decision lane already produced on this frame. ``reasons`` is the
+    complete typed reason set (the opinion's disqualifiers, the materializer's code, or the isolated
+    exception's type); ``reason`` is the primary one :func:`classify_reasons` selected. ``regime`` and
+    ``style`` are carried because they are two of the four learning-cell axes
+    (``CellKey(strategy_id, regime, side, style)``) and neither is reconstructible after the frame is
+    gone. ``group_scores`` is the opinion's own evidence-group scoring, verbatim.
+    """
+
+    symbol: str
+    frame_id: str
+    strategy_id: str
+    side: Side
+    style: str
+    regime: str
+    disposition: ScanDisposition
+    reason: str
+    reasons: Tuple[str, ...]
+    event_time: datetime
+    observed_at: datetime
+    available_at: datetime
+    config_digest: str
+    code_digest: str
+    arsenal_digest: str
+    capture_session_id: str
+    opinion_fired: bool = False
+    opinion_id: Optional[str] = None
+    scenario_id: Optional[str] = None
+    input_digest: Optional[str] = None
+    detection_count: int = 0
+    group_scores: Mapping[str, float] = field(default_factory=dict)
+    detail: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        for name in (
+            "frame_id",
+            "strategy_id",
+            "style",
+            "regime",
+            "reason",
+            "config_digest",
+            "code_digest",
+            "arsenal_digest",
+            "capture_session_id",
+        ):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be a Side")
+        if not isinstance(self.disposition, ScanDisposition):
+            raise ValueError("disposition must be a ScanDisposition")
+        reasons = tuple(sorted({_text(value, "reason") for value in self.reasons}))
+        if not reasons:
+            raise ValueError("reasons must carry at least one typed code")
+        if self.reason not in reasons:
+            raise ValueError("primary reason must be one of the recorded reasons")
+        object.__setattr__(self, "reasons", reasons)
+
+        for name in ("event_time", "observed_at", "available_at"):
+            _aware(getattr(self, name), name)
+        if not self.event_time <= self.observed_at <= self.available_at:
+            raise ValueError(
+                "clock order must satisfy event_time <= observed_at <= available_at"
+            )
+
+        if not isinstance(self.opinion_fired, bool):
+            raise ValueError("opinion_fired must be a bool")
+        # A fired cell is the only one that can carry per-frame opinion identity, and the only one
+        # whose disposition came from the materialization boundary.
+        if self.opinion_fired:
+            if self.disposition not in (
+                ScanDisposition.CANDIDATE,
+                ScanDisposition.DEFER,
+                ScanDisposition.REJECT,
+            ):
+                raise ValueError("a fired opinion cannot abstain or error")
+            if self.opinion_id is None:
+                raise ValueError("a fired opinion must carry its opinion_id")
+        else:
+            if self.scenario_id is not None:
+                raise ValueError("only a fired opinion can carry a scenario_id")
+        if self.disposition is ScanDisposition.CANDIDATE:
+            if not self.opinion_fired:
+                raise ValueError("a candidate disposition requires a fired opinion")
+            if self.scenario_id is None or self.input_digest is None:
+                raise ValueError("a candidate must carry its scenario identity")
+        for name in ("opinion_id", "scenario_id", "input_digest"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _text(value, name))
+
+        if isinstance(self.detection_count, bool) or not isinstance(self.detection_count, int):
+            raise ValueError("detection_count must be an int")
+        if self.detection_count < 0:
+            raise ValueError("detection_count must be non-negative")
+
+        scores = {}
+        for key, value in dict(self.group_scores).items():
+            name = _text(key, "group score key")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("group score values must be numeric")
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                raise ValueError("group score values must be finite")
+            scores[name] = numeric
+        object.__setattr__(self, "group_scores", MappingProxyType(scores))
+
+        detail = {}
+        for key, value in dict(self.detail).items():
+            detail[_text(key, "detail key")] = str(value)[:_MAX_DETAIL_TEXT]
+        object.__setattr__(self, "detail", MappingProxyType(detail))
+
+    @property
+    def cell(self) -> Tuple[str, str, str]:
+        """The denominator cell this record covers: ``(symbol, strategy_id, side)``."""
+        return (self.symbol, self.strategy_id, self.side.value)
+
+    @property
+    def compressible(self) -> bool:
+        """Whether consecutive identical observations of this cell may share one run row.
+
+        A FIRED cell is never compressible: ``opinion_id`` / ``scenario_id`` / ``input_digest`` /
+        group scores are per-frame identity a run cannot represent.
+        """
+        return not self.opinion_fired
+
+    @property
+    def reasons_json(self) -> str:
+        return _canonical_json(list(self.reasons))
+
+
+@dataclass(frozen=True)
+class ScanDispositionAsOf:
+    """What a cell's disposition WAS at one frame instant — the point-in-time projection.
+
+    Deliberately narrower than :class:`ScanDispositionRun`: it omits ``last_*`` and
+    ``observation_count``, which describe how long the run turned out to last and therefore encode
+    frames AFTER the requested instant (codex S0 — returning them as-of ``t`` is a lookahead leak).
+    Every field here was already true at ``t``: the run had opened (``first_*`` clocks are at or
+    before ``t``) and its evidence sample is the opening frame's.
+    """
+
+    seq: int
+    symbol: str
+    strategy_id: str
+    side: Side
+    style: str
+    regime: str
+    disposition: ScanDisposition
+    reason: str
+    reasons: Tuple[str, ...]
+    opinion_fired: bool
+    first_frame_id: str
+    first_event_time: datetime
+    first_observed_at: datetime
+    first_available_at: datetime
+    config_digest: str
+    code_digest: str
+    arsenal_digest: str
+    capture_session_id: str
+    first_opinion_id: Optional[str]
+    first_scenario_id: Optional[str]
+    first_input_digest: Optional[str]
+    first_detection_count: int
+    first_group_scores: Mapping[str, float]
+    first_detail: Mapping[str, str]
+
+    @property
+    def cell(self) -> Tuple[str, str, str]:
+        return (self.symbol, self.strategy_id, self.side.value)
+
+
+@dataclass(frozen=True)
+class ScanDispositionRun:
+    """One persisted run — an unbroken stretch of frames in which a cell's disposition held.
+
+    ``observation_count`` is the number of distinct frames covered (1 for a firing cell, which is
+    never compressed). ``first_*`` / ``last_*`` bound the span. The ``first_``-prefixed evidence
+    fields are a SINGLE sample from the opening frame, NOT a summary of the N frames: weight
+    frequency by ``observation_count``, but treat the evidence sample as n=1.
+    """
+
+    seq: int
+    symbol: str
+    strategy_id: str
+    side: Side
+    style: str
+    regime: str
+    disposition: ScanDisposition
+    reason: str
+    reasons: Tuple[str, ...]
+    opinion_fired: bool
+    first_frame_id: str
+    first_event_time: datetime
+    first_observed_at: datetime
+    first_available_at: datetime
+    last_frame_id: str
+    last_event_time: datetime
+    last_observed_at: datetime
+    last_available_at: datetime
+    observation_count: int
+    config_digest: str
+    code_digest: str
+    arsenal_digest: str
+    capture_session_id: str
+    first_opinion_id: Optional[str]
+    first_scenario_id: Optional[str]
+    first_input_digest: Optional[str]
+    first_detection_count: int
+    first_group_scores: Mapping[str, float]
+    first_detail: Mapping[str, str]
+
+    @property
+    def cell(self) -> Tuple[str, str, str]:
+        return (self.symbol, self.strategy_id, self.side.value)
+
+
+@dataclass(frozen=True)
+class ScanDispositionWriteResult:
+    """What one frame's batch did to the plane — the completeness primitives.
+
+    ``expected`` is the PRODUCER's expectation (active weapons x sides), NOT the batch length: a
+    batch-derived expectation is a tautology that can never detect a missing cell (quant S1). So
+    ``missing = expected - opened - extended - duplicate - conflict`` counts cells the producer owed
+    the plane and never handed over — the MNAR signal a fail-soft sink otherwise hides.
+    """
+
+    expected: int
+    opened: int
+    extended: int
+    duplicate: int
+    conflict: int
+
+    def __post_init__(self) -> None:
+        for name in ("expected", "opened", "extended", "duplicate", "conflict"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative int")
+        if self.accounted > self.expected:
+            raise ValueError("write result accounted for more cells than expected")
+
+    @property
+    def accounted(self) -> int:
+        return self.opened + self.extended + self.duplicate + self.conflict
+
+    @property
+    def written(self) -> int:
+        """Cells that produced a NEW durable observation (a replay is not a write)."""
+        return self.opened + self.extended
+
+    @property
+    def missing(self) -> int:
+        return self.expected - self.accounted
+
+
+_RUN_COLUMNS = """
+    seq, symbol, strategy_id, side, style, regime, disposition, reason, reasons_json,
+    opinion_fired, first_frame_id, first_event_time, first_observed_at, first_available_at,
+    last_frame_id, last_event_time, last_observed_at, last_available_at, observation_count,
+    config_digest, code_digest, arsenal_digest, capture_session_id, first_opinion_id,
+    first_scenario_id, first_input_digest, first_detection_count, first_group_scores_json,
+    first_detail_json
+"""
+
+
+class SqliteScanDispositionStore:
+    """Durable (WAL) append-only scan-denominator plane: run-compressed writes + span reads."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+        max_observation_gap_seconds: float = DEFAULT_MAX_OBSERVATION_GAP_SECONDS,
+    ) -> None:
+        gap = float(max_observation_gap_seconds)
+        if not math.isfinite(gap) or gap <= 0:
+            raise ValueError("max_observation_gap_seconds must be a finite positive duration")
+        self._path = str(path)
+        self._connect_timeout = float(connect_timeout)
+        self._max_gap = gap
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize(self) -> None:
+        connection = self._connect()
+        try:
+            for attempt in range(3):
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS scan_dispositions (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    strategy_id TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    style TEXT NOT NULL,
+                    regime TEXT NOT NULL,
+                    disposition TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    reasons_json TEXT NOT NULL,
+                    opinion_fired INTEGER NOT NULL,
+                    first_frame_id TEXT NOT NULL,
+                    first_event_time REAL NOT NULL,
+                    first_observed_at REAL NOT NULL,
+                    first_available_at REAL NOT NULL,
+                    last_frame_id TEXT NOT NULL,
+                    last_event_time REAL NOT NULL,
+                    last_observed_at REAL NOT NULL,
+                    last_available_at REAL NOT NULL,
+                    observation_count INTEGER NOT NULL,
+                    config_digest TEXT NOT NULL,
+                    code_digest TEXT NOT NULL,
+                    arsenal_digest TEXT NOT NULL,
+                    capture_session_id TEXT NOT NULL,
+                    first_opinion_id TEXT,
+                    first_scenario_id TEXT,
+                    first_input_digest TEXT,
+                    first_detection_count INTEGER NOT NULL,
+                    first_group_scores_json TEXT,
+                    first_detail_json TEXT,
+                    -- Replay identity is (cell, frame, capture session). The session belongs in the
+                    -- key because it is part of run identity: a frame_id is a hash of the frame's
+                    -- INPUTS, so a restart on unchanged data re-derives the same frame_id, and
+                    -- without the session that legitimate second deployment's observation would be
+                    -- rejected as a divergent replay (a false capture-loss alarm).
+                    UNIQUE (symbol, strategy_id, side, first_frame_id, capture_session_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_scan_dispositions_cell
+                    ON scan_dispositions (symbol, strategy_id, side, seq);
+                CREATE INDEX IF NOT EXISTS idx_scan_dispositions_span
+                    ON scan_dispositions (first_event_time, last_event_time);
+                """
+            )
+        finally:
+            connection.close()
+
+    # -- write ---------------------------------------------------------------
+
+    def record_frame(
+        self, records: Sequence[ScanDispositionRecord], *, expected: int
+    ) -> ScanDispositionWriteResult:
+        """Persist ONE frame's cell batch in a single transaction.
+
+        ``expected`` is the producer's own cell count for the frame (active weapons x sides) so the
+        result can expose cells that never arrived. Every record must share the same
+        ``(symbol, frame_id)`` and the same three clocks — a frame is one coherent instant, so a
+        batch that mixes frames is a producer bug and is refused (fail-loud here; the scan lane's
+        call site swallows it so a sink fault never aborts a tick).
+
+        Per cell, in order:
+
+        * the same capture session already opened or last extended this cell's run with this frame —
+          a REPLAY. Identical payload = ``duplicate`` (no-op); divergent payload = ``conflict``
+          (never silently ignored). A DIFFERENT session re-deriving the same ``frame_id`` (a restart
+          on unchanged inputs) is a new observation, not a replay.
+        * the frame is older than the run's last observation on either clock — ``conflict``
+          (recording it would make the span run backwards).
+        * compressible, same durable fact, and ADJACENT on the capture clock — the run is extended.
+        * anything else opens a NEW run. Note two distinct frames may share one ``event_time``
+          (the watermark is quantized by the coarsest field bucket), which is a real second
+          observation, not a duplicate.
+        """
+        batch = tuple(records)
+        if not batch:
+            raise ValueError("record_frame requires at least one record")
+        if isinstance(expected, bool) or not isinstance(expected, int) or expected < len(batch):
+            raise ValueError("expected must be an int no smaller than the batch")
+        symbols = {record.symbol for record in batch}
+        frames = {record.frame_id for record in batch}
+        clocks = {(record.event_time, record.observed_at, record.available_at) for record in batch}
+        if len(symbols) != 1 or len(frames) != 1 or len(clocks) != 1:
+            raise ValueError("one batch must carry exactly one symbol/frame/clock set")
+        cells = [record.cell for record in batch]
+        if len(set(cells)) != len(cells):
+            raise ValueError("a frame batch must carry each cell at most once")
+
+        symbol = batch[0].symbol
+        opened = extended = duplicate = conflict = 0
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            open_runs = {
+                (row["strategy_id"], row["side"]): row
+                for row in connection.execute(
+                    f"""
+                    SELECT {_RUN_COLUMNS} FROM scan_dispositions
+                    WHERE symbol = ? AND seq IN (
+                        SELECT MAX(seq) FROM scan_dispositions WHERE symbol = ?
+                        GROUP BY strategy_id, side
+                    )
+                    """,
+                    (symbol, symbol),
+                ).fetchall()
+            }
+            for record in batch:
+                row = open_runs.get((record.strategy_id, record.side.value))
+                if (
+                    row is not None
+                    and row["capture_session_id"] == record.capture_session_id
+                    and record.frame_id
+                    in (row["first_frame_id"], row["last_frame_id"])
+                ):
+                    # Replayed frame. Only a byte-identical fact is a no-op; a divergent payload for
+                    # the same frame is a producer/consistency fault and must stay visible.
+                    if _same_fact(row, record):
+                        duplicate += 1
+                    else:
+                        conflict += 1
+                    continue
+                if row is not None and (
+                    record.event_time.timestamp() < row["last_event_time"]
+                    or record.observed_at.timestamp() < row["last_observed_at"]
+                ):
+                    conflict += 1
+                    continue
+                if (
+                    row is not None
+                    and record.compressible
+                    and _same_fact(row, record)
+                    and row["opinion_fired"] == 0
+                    and (record.observed_at.timestamp() - row["last_observed_at"]) <= self._max_gap
+                ):
+                    connection.execute(
+                        """
+                        UPDATE scan_dispositions
+                        SET last_frame_id = ?, last_event_time = ?, last_observed_at = ?,
+                            last_available_at = ?, observation_count = observation_count + 1
+                        WHERE seq = ?
+                        """,
+                        (
+                            record.frame_id,
+                            record.event_time.timestamp(),
+                            record.observed_at.timestamp(),
+                            record.available_at.timestamp(),
+                            row["seq"],
+                        ),
+                    )
+                    extended += 1
+                    continue
+                if self._insert_run(connection, record):
+                    opened += 1
+                else:
+                    # UNIQUE (symbol, strategy_id, side, first_frame_id): this frame already opened
+                    # this cell's run and a LATER run has since superseded it (so the replay guard
+                    # above did not see it). Compare the stored fact before calling it a no-op.
+                    stored = connection.execute(
+                        f"""
+                        SELECT {_RUN_COLUMNS} FROM scan_dispositions
+                        WHERE symbol = ? AND strategy_id = ? AND side = ? AND first_frame_id = ?
+                          AND capture_session_id = ?
+                        """,
+                        (
+                            record.symbol,
+                            record.strategy_id,
+                            record.side.value,
+                            record.frame_id,
+                            record.capture_session_id,
+                        ),
+                    ).fetchone()
+                    if stored is not None and _same_fact(stored, record):
+                        duplicate += 1
+                    else:
+                        conflict += 1
+            connection.execute("COMMIT")
+        except Exception:
+            # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would
+            # raise "cannot rollback - no transaction is active", masking the real cause.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+        return ScanDispositionWriteResult(
+            expected=expected,
+            opened=opened,
+            extended=extended,
+            duplicate=duplicate,
+            conflict=conflict,
+        )
+
+    @staticmethod
+    def _insert_run(
+        connection: sqlite3.Connection, record: ScanDispositionRecord
+    ) -> bool:
+        """Open a new run row for ``record``; False when this frame already opened one."""
+        event_time = record.event_time.timestamp()
+        observed_at = record.observed_at.timestamp()
+        available_at = record.available_at.timestamp()
+        return (
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO scan_dispositions (
+                    symbol, strategy_id, side, style, regime, disposition, reason, reasons_json,
+                    opinion_fired, first_frame_id, first_event_time, first_observed_at,
+                    first_available_at, last_frame_id, last_event_time, last_observed_at,
+                    last_available_at, observation_count, config_digest, code_digest,
+                    arsenal_digest, capture_session_id, first_opinion_id, first_scenario_id,
+                    first_input_digest, first_detection_count, first_group_scores_json,
+                    first_detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.symbol,
+                    record.strategy_id,
+                    record.side.value,
+                    record.style,
+                    record.regime,
+                    record.disposition.value,
+                    record.reason,
+                    record.reasons_json,
+                    1 if record.opinion_fired else 0,
+                    record.frame_id,
+                    event_time,
+                    observed_at,
+                    available_at,
+                    record.frame_id,
+                    event_time,
+                    observed_at,
+                    available_at,
+                    record.config_digest,
+                    record.code_digest,
+                    record.arsenal_digest,
+                    record.capture_session_id,
+                    record.opinion_id,
+                    record.scenario_id,
+                    record.input_digest,
+                    record.detection_count,
+                    _canonical_json(dict(record.group_scores)) if record.group_scores else None,
+                    _canonical_json(dict(record.detail)) if record.detail else None,
+                ),
+            ).rowcount
+            > 0
+        )
+
+    # -- read ----------------------------------------------------------------
+
+    def runs(
+        self,
+        *,
+        symbol: Optional[str] = None,
+        strategy_id: Optional[str] = None,
+        side: Optional[Side] = None,
+    ) -> List[ScanDispositionRun]:
+        """Every recorded run matching the filters, ascending by insertion order."""
+        clauses = []
+        parameters: List[object] = []
+        if symbol is not None:
+            clauses.append("symbol = ?")
+            parameters.append(symbol.strip().upper())
+        if strategy_id is not None:
+            clauses.append("strategy_id = ?")
+            parameters.append(strategy_id.strip())
+        if side is not None:
+            clauses.append("side = ?")
+            parameters.append(side.value)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                f"SELECT {_RUN_COLUMNS} FROM scan_dispositions {where} ORDER BY seq ASC",
+                tuple(parameters),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [_row_to_run(row) for row in rows]
+
+    def dispositions_at(
+        self, event_time: datetime
+    ) -> Mapping[Tuple[str, str, str], ScanDispositionAsOf]:
+        """Every cell's disposition AT one frame instant — the denominator, reconstructed.
+
+        This is what makes run compression lossless: a frame is covered by a run whose span contains
+        its ``event_time``, so the cell map of any past frame is recoverable even though most of its
+        cells cost no row of their own. Returns the NARROWED
+        :class:`ScanDispositionAsOf` — never the run row, whose ``last_*`` / ``observation_count``
+        describe frames after ``event_time``.
+
+        When two frames share one watermark (possible — the watermark is quantized by the coarsest
+        field bucket), the LAST run recorded at that instant wins, i.e. the most recent knowledge as
+        of ``event_time``. Frame-level resolution is available through :meth:`runs` and
+        ``first_frame_id`` / ``last_frame_id``.
+        """
+        instant = _epoch(event_time, "event_time")
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                f"""
+                SELECT {_RUN_COLUMNS} FROM scan_dispositions
+                WHERE first_event_time <= ? AND last_event_time >= ?
+                ORDER BY seq ASC
+                """,
+                (instant, instant),
+            ).fetchall()
+        finally:
+            connection.close()
+        covering = [_row_to_as_of(row) for row in rows]
+        return MappingProxyType({entry.cell: entry for entry in covering})
+
+    def observation_count(self) -> int:
+        """Total cell-observations covered by the plane (runs weighted by their frame count).
+
+        A full-table aggregate: an audit read, never a hot path.
+        """
+        connection = self._connect()
+        try:
+            total = connection.execute(
+                "SELECT COALESCE(SUM(observation_count), 0) FROM scan_dispositions"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        return int(total)
+
+
+def _same_fact(row: sqlite3.Row, record: ScanDispositionRecord) -> bool:
+    """Whether ``record`` states the SAME durable fact as an existing run row.
+
+    Identity includes the learning-cell axes (``regime``, ``style``) and the deployment identity
+    (config / code / arsenal digest + capture session): a regime flip, a dial change, a weapon-spec
+    change or a restart must all start a NEW run, otherwise one run would span two different cells
+    or two different arsenals and the per-cell denominator would be wrong.
+    """
+    return (
+        row["disposition"] == record.disposition.value
+        and row["reasons_json"] == record.reasons_json
+        and row["regime"] == record.regime
+        and row["style"] == record.style
+        and row["opinion_fired"] == (1 if record.opinion_fired else 0)
+        and row["config_digest"] == record.config_digest
+        and row["code_digest"] == record.code_digest
+        and row["arsenal_digest"] == record.arsenal_digest
+        and row["capture_session_id"] == record.capture_session_id
+    )
+
+
+def _evidence(row: sqlite3.Row) -> dict:
+    return {
+        "seq": int(row["seq"]),
+        "symbol": row["symbol"],
+        "strategy_id": row["strategy_id"],
+        "side": Side(row["side"]),
+        "style": row["style"],
+        "regime": row["regime"],
+        "disposition": ScanDisposition(row["disposition"]),
+        "reason": row["reason"],
+        "reasons": tuple(json.loads(row["reasons_json"])),
+        "opinion_fired": bool(row["opinion_fired"]),
+        "first_frame_id": row["first_frame_id"],
+        "first_event_time": _instant(row["first_event_time"]),
+        "first_observed_at": _instant(row["first_observed_at"]),
+        "first_available_at": _instant(row["first_available_at"]),
+        "config_digest": row["config_digest"],
+        "code_digest": row["code_digest"],
+        "arsenal_digest": row["arsenal_digest"],
+        "capture_session_id": row["capture_session_id"],
+        "first_opinion_id": row["first_opinion_id"],
+        "first_scenario_id": row["first_scenario_id"],
+        "first_input_digest": row["first_input_digest"],
+        "first_detection_count": int(row["first_detection_count"]),
+        "first_group_scores": MappingProxyType(
+            {}
+            if row["first_group_scores_json"] is None
+            else json.loads(row["first_group_scores_json"])
+        ),
+        "first_detail": MappingProxyType(
+            {} if row["first_detail_json"] is None else json.loads(row["first_detail_json"])
+        ),
+    }
+
+
+def _row_to_as_of(row: sqlite3.Row) -> ScanDispositionAsOf:
+    return ScanDispositionAsOf(**_evidence(row))
+
+
+def _row_to_run(row: sqlite3.Row) -> ScanDispositionRun:
+    return ScanDispositionRun(
+        last_frame_id=row["last_frame_id"],
+        last_event_time=_instant(row["last_event_time"]),
+        last_observed_at=_instant(row["last_observed_at"]),
+        last_available_at=_instant(row["last_available_at"]),
+        observation_count=int(row["observation_count"]),
+        **_evidence(row),
+    )
+
+
+__all__ = [
+    "CLASSIFIER_CODE_DIGEST",
+    "DATA_UNUSABLE_REASON_PREFIXES",
+    "DEFAULT_MAX_OBSERVATION_GAP_SECONDS",
+    "EVALUATION_ERROR_REASON_PREFIXES",
+    "FRAME_ERROR_REASON_PREFIX",
+    "OPINION_NOT_PRODUCED_REASON",
+    "STRUCTURAL_REJECT_REASONS",
+    "ScanDisposition",
+    "ScanDispositionAsOf",
+    "ScanDispositionRecord",
+    "ScanDispositionRun",
+    "ScanDispositionWriteResult",
+    "SqliteScanDispositionStore",
+    "WEAPON_ERROR_REASON_PREFIX",
+    "arsenal_digest",
+    "classify_reasons",
+    "disposition_for_materialization",
+    "new_capture_session_id",
+]
