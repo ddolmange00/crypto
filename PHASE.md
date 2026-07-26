@@ -112,6 +112,13 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
 이후 기록을 promotion-grade 기준선으로 삼는다. 이 문서 갱신은 실행 중 runtime을 시작·중단하거나 `.env`를
 변경하는 승인이 아니다.
 
+**수익 돌파 게이트 구조 편입 (대표님 승인 2026-07-26):** Phase 2의 수익 축 실행 구조 =
+[`01_flow_V3/DESIGN_PROFIT_BREAKTHROUGH.md`](01_flow_V3/DESIGN_PROFIT_BREAKTHROUGH.md)의
+**G0(P2 큐)→G1(기대값 양전환)→G2(러너 공장·사냥)→G3(사이징 6배)→G4(차별화)→G5(수익 게이트)** —
+북극성 = 일 +10% 이상(§0.3 목표 고정). 대표님 4건 일괄 승인(07-26): ①G3 사이징 6배 = **상시 승인**
+(적용 점화 = G1 실측 통과 즉시, 재승인 불요 — 다이얼 콤보는 설계 §5-A/G3) ②`drawdown:`/`daily_loss:`
+실처분 승격(P2-KX evaluator 완성 후 적용) ③M7 외부 LLM 실호출 ④본 게이트 구조의 SSOT 편입.
+
 ## 6. Phase 3~5 제품 표면과 cutover
 
 - Dashboard와 Telegram은 V3 원장·상태의 read-only consumer다. 별도 매매 판단이나 주문 경로를 만들지 않는다.

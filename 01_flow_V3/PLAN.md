@@ -62,6 +62,9 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 ### Phase 2 승격용 데이터 준비 큐 (2026-07-26)
 
 > 상세 감사: [`session_20260726_0730_deferred_contract_shadow_readiness_audit.md`](../pipeline/results/session_20260726_0730_deferred_contract_shadow_readiness_audit.md).
+> **캠페인 게이트 SSOT(대표님 승인 07-26)**: 이 큐는 [`DESIGN_PROFIT_BREAKTHROUGH.md`](DESIGN_PROFIT_BREAKTHROUGH.md)
+> G0~G5의 G0에 해당한다. 승인 4건: G3 사이징 상시승인(점화=G1 실측)·drawdown/daily_loss 실처분
+> (KX 후 적용)·M7 외부 LLM 실호출·게이트 SSOT 편입. P2-D0-a(스캔 분모)는 `8c2a16d2`로 배포·수집 개시.
 > 구조·생산자·journal·replay·검증기는 데이터 전에 완성한다. 데이터 뒤로 미루는 것은 임계 튜닝, 실제
 > `drawdown:` flatten 승격(🔒대표님 승인), LLM 신뢰 가중과 최종 성능 판정뿐이다.
 
