@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import FrozenSet, Optional, Tuple
 
 from auto_trade.levels.models import Level, LevelBook, LevelKind
@@ -87,7 +88,13 @@ STRUCTURAL_MIN_TIMEFRAME = Timeframe.H1
 _MONTH_RANK_SECONDS = 2_592_000
 
 
-def _rank_seconds(timeframe: Timeframe) -> int:
+def timeframe_rank_seconds(timeframe: Timeframe) -> int:
+    """Cadence of ``timeframe`` in seconds, for ORDERING only (MO1 approximated, never a duration).
+
+    Public because the SWING producer needs the same ranking to decide which windows may publish a
+    horizontal level at all (``levels/swing.py``): if the producer ranked timeframes with its own
+    table, "structural" would mean two different things in the producer and in this filter.
+    """
     if timeframe is Timeframe.MO1:
         return _MONTH_RANK_SECONDS
     return timeframe_seconds(timeframe)
@@ -107,12 +114,47 @@ def level_horizon_seconds(level: Level) -> Optional[int]:
     best: Optional[int] = None
     for provenance in level.provenance:
         try:
-            seconds = _rank_seconds(Timeframe(provenance.timeframe))
+            seconds = timeframe_rank_seconds(Timeframe(provenance.timeframe))
         except ValueError:
             continue
         if best is None or seconds > best:
             best = seconds
     return best
+
+
+def level_precision(level: Level, *, scale_fraction: float) -> float:
+    """무차원 [0,1] 좌표 정밀도 — 밴드가 좁을수록 1, ``scale_fraction`` 만큼 두꺼우면 0.
+
+    **왜 이 함수가 필요한가 (C9, 2026-07-26 실물림).** ``Level.uncertainty`` 는 **절대 가격**(밴드
+    반폭)이다. 소비자들이 그것을 ``clamp01(1.0 - level.uncertainty)`` 로 [0,1] 신뢰도로 취급해 왔고,
+    그 식은 가격 단위를 확률처럼 읽는다 — BTC H1 VPVR 레벨의 unc 는 약 9.5(USDT)라 결과가 **상시
+    0.0**, SWING 클러스터(unc 12~42)도 상시 0.0 이다. reliability=0 은 confluence 의 STRUCTURE 그룹을
+    통째로 무력화한다(그 그룹의 유일 증거가 구조 검출기다).
+
+    올바른 무차원화는 밴드 반폭을 **가격 대비 분수**로 만들고, 그 무기가 이미 선언한 **판정 스케일**과
+    견주는 것이다: ``uncertainty / (mid × scale_fraction)``. 이 비교는 새 상수가 아니라 코드베이스에
+    이미 있는 관용구다 — A/B 검출기는 터치 판정 분모로 ``max(level.mid * tolerance, level.hi -
+    level.lo)`` 를 이미 쓰고 있다(같은 두 양의 비교). 뜻: *"레벨의 밴드가 내 터치 허용오차만큼
+    두꺼우면 그 좌표는 나에게 정보를 주지 못한다."*
+
+    ``scale_fraction`` 은 호출하는 무기가 이미 소유한 무차원 파라미터를 넘긴다(A/B = retest/pullback
+    tolerance, S = 최소 sweep 깊이). 여기서 기본값을 주지 않는 이유가 그것이다 — 스케일은 판정하는
+    쪽의 것이고, 이 함수는 **산식 한 곳**만 소유한다(세 무기가 같은 식을 복제하지 않게).
+
+    비양수 ``scale_fraction`` 이나 비유한 입력은 **0.0**(정보 없음)으로 fail-closed 한다.
+
+    열린 질문 (F13, 2026-07-26 — 이번 슬라이스에서 고치지 않음): 0.0 은 "정보 없음"인데
+    ``strategy/confluence`` 는 증거의 **존재**로 그룹 충족을 세고 점수는 가중치로만 쓴다. 따라서
+    reliability 0.0 짜리 증거도 그룹을 "채운" 것으로 읽힐 수 있다. 무차원화로 상시-0 은 사라졌지만
+    (그것이 이 함수의 목적) "0 점 증거 = 부재로 취급"해야 하는지는 confluence 층의 계약 문제이므로
+    그 층의 슬라이스에서 판정한다.
+    """
+    if not math.isfinite(scale_fraction) or scale_fraction <= 0:
+        return 0.0
+    if not math.isfinite(level.uncertainty) or not math.isfinite(level.mid) or level.mid <= 0:
+        return 0.0
+    ratio = (level.uncertainty / level.mid) / scale_fraction
+    return max(0.0, min(1.0, 1.0 - ratio))
 
 
 def _timeframe_ok(level: Level, min_timeframe: Optional[Timeframe]) -> bool:
@@ -121,7 +163,7 @@ def _timeframe_ok(level: Level, min_timeframe: Optional[Timeframe]) -> bool:
     horizon = level_horizon_seconds(level)
     if horizon is None:
         return False  # unrankable -> excluded from structural reads (fail-closed)
-    return horizon >= _rank_seconds(min_timeframe)
+    return horizon >= timeframe_rank_seconds(min_timeframe)
 
 
 def nearest_support(
@@ -196,7 +238,9 @@ __all__ = [
     "STRUCTURAL_MIN_TIMEFRAME",
     "invalidation_candidates",
     "level_horizon_seconds",
+    "level_precision",
     "levels_between",
     "nearest_resistance",
     "nearest_support",
+    "timeframe_rank_seconds",
 ]

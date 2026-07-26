@@ -9,19 +9,28 @@ bars can never be a confirmed pivot yet.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from auto_trade.observe.indicators import (
+    DEFAULT_EMA_STACK_PERIODS,
+    TREND_ATR_PERIOD,
     average_trade_size,
     bar_taker_delta,
+    build_trend_facts,
     confirmed_swing_highs,
     confirmed_swing_lows,
     cumulative_volume_delta,
+    ema_series,
+    ema_stack,
+    normalized_slope,
     wilder_atr,
 )
 from auto_trade.observe.models import CandleBar
+from auto_trade.strategy import primitives
+from auto_trade.weapons.BM1_momentum_burst_scalp import detectors as bm1_detectors
 
 BASE = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
@@ -223,3 +232,158 @@ def test_average_trade_size_divides_volume_by_trade_count():
 @pytest.mark.parametrize("trades", (None, 0))
 def test_average_trade_size_absent_without_a_positive_trade_count(trades):
     assert average_trade_size(_flow_bar(0, volume=10.0, trades=trades)) is None
+
+
+# ─────────────────── EMA stack + 빗각 organ (DC-4) ───────────────────
+#
+# The load-bearing property of this block is BYTE-IDENTITY: promoting the EMA to the observe
+# organ must not move a single weapon's number. ``_reference_sma_seed_ema`` below is a verbatim
+# copy of the two private recursions that existed before the promotion (``strategy/primitives
+# .ema`` and ``weapons/BM1_momentum_burst_scalp/detectors._ema_series`` at 28cfbb51), so the
+# equality assertions are exact (``==``), never ``approx``.
+
+# Deterministic, non-monotone, non-round series (so a seeding or ordering slip cannot hide
+# behind a coincidence like a perfect ramp).
+_EMA_CLOSES = tuple(
+    100.0 + 7.0 * math.sin(index / 3.0) + 0.37 * index for index in range(80)
+)
+
+
+def _reference_sma_seed_ema(values, period):
+    """Verbatim pre-DC-4 recursion — the byte-identity golden for the shared organ."""
+    alpha = 2.0 / (period + 1.0)
+    result = [sum(values[:period]) / period]
+    for value in values[period:]:
+        result.append(alpha * value + (1.0 - alpha) * result[-1])
+    return tuple(result)
+
+
+@pytest.mark.parametrize("period", (2, 9, 12, 20, 21, 26, 50))
+def test_ema_series_is_byte_identical_to_the_pre_promotion_recursion(period):
+    assert ema_series(_EMA_CLOSES, period) == _reference_sma_seed_ema(_EMA_CLOSES, period)
+
+
+def test_ema_series_abstains_before_the_seed_window_is_full():
+    assert ema_series(_EMA_CLOSES[:8], 9) == ()
+    assert ema_series((), 2) == ()
+    assert len(ema_series(_EMA_CLOSES[:9], 9)) == 1
+
+
+@pytest.mark.parametrize("period", (1, 0, -3, 2.5, True))
+def test_ema_series_rejects_a_non_period(period):
+    with pytest.raises(ValueError):
+        ema_series(_EMA_CLOSES, period)
+
+
+@pytest.mark.parametrize("period", (2, 9, 20, 21, 50))
+def test_strategy_primitives_ema_delegates_to_the_observe_organ(period):
+    # No dual implementation: the strategy seam is the organ's last entry, exactly.
+    assert primitives.ema(_EMA_CLOSES, period) == ema_series(_EMA_CLOSES, period)[-1]
+    assert primitives.ema(_EMA_CLOSES, period) == _reference_sma_seed_ema(_EMA_CLOSES, period)[-1]
+
+
+def test_strategy_primitives_ema_keeps_its_strict_window_contract():
+    with pytest.raises(ValueError):
+        primitives.ema(_EMA_CLOSES, 1)
+    with pytest.raises(ValueError):
+        primitives.ema(_EMA_CLOSES[:5], 9)
+
+
+def test_bm1_private_indicator_duplicates_are_gone():
+    # BM1 was the last weapon carrying its own EMA/ATR recursions; both now resolve to the organ.
+    assert not hasattr(bm1_detectors, "_ema_series")
+    assert not hasattr(bm1_detectors, "_wilder_atr")
+    assert bm1_detectors.ema_series is ema_series
+    assert bm1_detectors.wilder_atr is wilder_atr
+
+
+def test_ema_stack_aligns_to_its_periods_and_abstains_per_member():
+    values = _EMA_CLOSES[:25]
+    assert ema_stack(values, (9, 20, 21, 50)) == (
+        ema_series(values, 9)[-1],
+        ema_series(values, 20)[-1],
+        ema_series(values, 21)[-1],
+        None,  # 50-bar EMA is not seeded on a 25-bar window
+    )
+
+
+def test_ema_stack_default_periods_cover_every_live_consumer_pair():
+    # 9/21 = manage/evidence conviction pair; 20/50 = the weapons' HTF trend pair.
+    assert DEFAULT_EMA_STACK_PERIODS == (9, 20, 21, 50)
+    assert ema_stack(_EMA_CLOSES) == ema_stack(_EMA_CLOSES, DEFAULT_EMA_STACK_PERIODS)
+
+
+@pytest.mark.parametrize("periods", ((), (20, 9), (9, 9), (1, 9), (9, 21.0)))
+def test_ema_stack_rejects_an_unordered_or_degenerate_period_set(periods):
+    with pytest.raises(ValueError):
+        ema_stack(_EMA_CLOSES, periods)
+
+
+def test_normalized_slope_is_dimensionless_under_price_scaling():
+    base = normalized_slope(_EMA_CLOSES, 3.5, 14)
+    assert base is not None
+    for factor in (2.0, 8.0, 1024.0, 0.125):  # exact binary rescalings -> exact equality
+        scaled = normalized_slope(
+            tuple(value * factor for value in _EMA_CLOSES), 3.5 * factor, 14
+        )
+        assert scaled == base
+    decimal = normalized_slope(
+        tuple(value * 1000.0 for value in _EMA_CLOSES), 3.5 * 1000.0, 14
+    )
+    assert decimal == pytest.approx(base)
+
+
+def test_normalized_slope_reads_in_atr_per_bar_units():
+    ramp = tuple(100.0 + 0.5 * index for index in range(20))
+    assert normalized_slope(ramp, 4.0, 14) == pytest.approx(0.125)  # 0.5/bar over a 4.0 ATR
+
+
+def test_normalized_slope_is_side_symmetric_and_zero_on_a_flat_tape():
+    up = tuple(100.0 + index for index in range(20))
+    down = tuple(reversed(up))
+    assert normalized_slope(up, 2.0, 14) == pytest.approx(-normalized_slope(down, 2.0, 14))
+    assert normalized_slope((100.0,) * 20, 2.0, 14) == 0.0
+
+
+@pytest.mark.parametrize("atr", (None, 0.0, -1.0, float("nan"), float("inf")))
+def test_normalized_slope_abstains_without_a_volatility_unit(atr):
+    assert normalized_slope(_EMA_CLOSES, atr, 14) is None
+
+
+def test_normalized_slope_abstains_on_a_short_window():
+    assert normalized_slope(_EMA_CLOSES[:13], 2.0, 14) is None
+
+
+@pytest.mark.parametrize("lookback", (1, 0, -2, 14.0, True))
+def test_normalized_slope_rejects_a_non_lookback(lookback):
+    with pytest.raises(ValueError):
+        normalized_slope(_EMA_CLOSES, 2.0, lookback)
+
+
+def test_build_trend_facts_carries_the_stack_and_the_slope_of_the_window():
+    ramp = tuple(_bar(index, open_=c - 1.0, high=c + 2.0, low=c - 2.0, close=c)
+                 for index, c in enumerate(100.0 + 0.5 * i for i in range(39)))
+    facts = build_trend_facts(ramp)
+
+    closes = tuple(bar.close for bar in ramp)
+    assert facts.ema_periods == DEFAULT_EMA_STACK_PERIODS
+    assert facts.ema_values == ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
+    assert facts.ema(9) == ema_series(closes, 9)[-1]
+    assert facts.ema(50) is None  # 39 bars < 50
+    assert facts.slope_lookback == TREND_ATR_PERIOD
+    # 0.5 price/bar over the window's own ATR (TR is a constant 4.0 on this ramp).
+    assert wilder_atr(ramp, TREND_ATR_PERIOD) == pytest.approx(4.0)
+    assert facts.slope_atr_per_bar == pytest.approx(0.125)
+
+
+def test_build_trend_facts_abstains_member_wise_on_a_bare_window():
+    facts = build_trend_facts(_ATR_BARS)  # 5 bars
+
+    assert facts.ema_values == (None,) * len(DEFAULT_EMA_STACK_PERIODS)
+    assert facts.slope_atr_per_bar is None
+
+
+def test_trend_facts_rejects_an_undeclared_ema_period():
+    facts = build_trend_facts(_ATR_BARS)
+    with pytest.raises(ValueError):
+        facts.ema(200)

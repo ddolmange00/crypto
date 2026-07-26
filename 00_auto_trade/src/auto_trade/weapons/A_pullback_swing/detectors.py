@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from auto_trade.levels.models import LevelKind
+from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
@@ -20,6 +22,12 @@ from auto_trade.strategy.models import EvidenceGroup, Side, SignalDetection
 
 
 _STRATEGY = "A_pullback_swing"
+
+#: 이 무기의 blueprint 는 ``anchor_contract=AnchorContract(all_of={"swing"})`` 를 선언한다. 그 계약의
+#: 뜻은 "책에 SWING 이 하나라도 있으면 된다"가 아니라 **"이 무기는 SWING 의 기하로 매매한다"**다
+#: (grok S1, 2026-07-26: 계약이 kind-blind 라서 VPVR 노드 기하로 시나리오가 materialize 될 수 있었다).
+#: 그래서 후보 순회를 여기서 kind 로 묶는다 — 검출·도면·목표가 같은 계보를 본다.
+_LEVEL_KIND = LevelKind.SWING
 
 
 def _max_age(context: DetectionContext) -> float:
@@ -52,6 +60,8 @@ class PullbackStructureDetector:
         )
         candidates = []
         for level in context.level_book.supports:
+            if level.kind is not _LEVEL_KIND:
+                continue
             touched = (
                 previous.low <= level.hi * (1.0 + tolerance)
                 and level.lo * (1.0 - tolerance)
@@ -64,6 +74,8 @@ class PullbackStructureDetector:
                 quality = clamp01(0.55 * level.base_strength + 0.45 * clamp01(reclaim))
                 candidates.append((quality, level, Side.LONG))
         for level in context.level_book.resistances:
+            if level.kind is not _LEVEL_KIND:
+                continue
             touched = (
                 previous.high >= level.lo * (1.0 - tolerance)
                 and level.lo * (1.0 - tolerance)
@@ -93,7 +105,9 @@ class PullbackStructureDetector:
             side=side,
             group=self.evidence_group,
             strength=quality,
-            reliability=clamp01(1.0 - level.uncertainty),
+            # C9: 절대 가격(unc)을 [0,1] 로 읽던 버그 수정 — 무차원 정밀도 SSOT 사용.
+            # 스케일은 이 검출기가 이미 터치 판정에 쓰는 tolerance 다(새 상수 0개).
+            reliability=level_precision(level, scale_fraction=tolerance),
             facts={"event": "level_pullback_reclaim", "level_id": level.id, "quality": quality},
             reason=f"closed pullback reclaimed structural {level.role.value} {level.id}",
             anchor_id=level.id,

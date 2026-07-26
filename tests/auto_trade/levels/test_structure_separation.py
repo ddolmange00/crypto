@@ -18,7 +18,7 @@ from auto_trade.app.fees import DEFAULT_TAKER_FEE_RATE
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBookQuality, LevelKind
-from auto_trade.levels.profile import _structure_abstained, build_volume_profile
+from auto_trade.levels.profile import structure_abstained, build_volume_profile
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     CandleBar,
@@ -211,9 +211,9 @@ def test_abstain_boundary_is_the_fee_distance_itself_not_a_bin_rounded_one() -> 
     """
     config = LevelConfig(min_structure_separation_fraction=0.03125)
 
-    assert _structure_abstained(64512.0, 66560.0, config) is True   # 정확히 수수료 거리 -> abstain
-    assert _structure_abstained(64512.0, 66560.5, config) is False  # 한 틱 넓으면 발행
-    assert _structure_abstained(64512.0, 66559.5, config) is True   # 한 틱 좁으면 abstain
+    assert structure_abstained(64512.0, 66560.0, config) is True   # 정확히 수수료 거리 -> abstain
+    assert structure_abstained(64512.0, 66560.5, config) is False  # 한 틱 넓으면 발행
+    assert structure_abstained(64512.0, 66559.5, config) is True   # 한 틱 좁으면 abstain
 
 
 @pytest.mark.parametrize(

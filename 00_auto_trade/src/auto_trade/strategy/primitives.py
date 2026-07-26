@@ -9,6 +9,7 @@ from typing import Iterable, Optional, Sequence
 
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.indicators import ema_series
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import EvidenceGroup, MicroAnchor, Side, SignalDetection
@@ -81,13 +82,17 @@ def candles(
 
 
 def ema(values: Sequence[float], period: int) -> float:
+    """Current SMA-seeded EMA (the observe organ's single definition, last entry only).
+
+    Delegates to ``observe/indicators.py::ema_series`` — same seeding, same alpha, same
+    operation order, so every weapon's number is byte-unchanged. The strict raise (rather
+    than the organ's ``()`` abstention) is this seam's contract: a detector asking for an
+    EMA it has no window for is a configuration error, and the callers all pre-check their
+    bar requirement.
+    """
     if period < 2 or len(values) < period:
         raise ValueError("EMA requires at least period observations")
-    alpha = 2.0 / (period + 1.0)
-    result = sum(values[:period]) / period
-    for value in values[period:]:
-        result = alpha * value + (1.0 - alpha) * result
-    return result
+    return ema_series(values, period)[-1]
 
 
 def median_volume(series: Sequence[CandleBar]) -> float:

@@ -150,6 +150,8 @@ class LevelBook:
     #: degrade ``quality`` (a DEGRADED book stops scenario materialization system-wide). It exists so
     #: a consumer can tell "no level on that side" (a real, informative read) apart from "that horizon
     #: was never judged" (an absence of information) — the two must not both read as clear runway.
+    #: Covers EVERY lineage of that timeframe, not just VPVR: the SWING producer (``levels/swing.py``)
+    #: applies the identical predicate, so an abstained timeframe publishes no level of any kind.
     structure_abstained_timeframes: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:

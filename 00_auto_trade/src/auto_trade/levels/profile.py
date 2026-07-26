@@ -129,7 +129,19 @@ def _structure_separation_bins(
     return math.ceil(config.min_structure_separation_fraction * reference_price / bin_size)
 
 
-def _structure_abstained(price_min: float, price_max: float, config: LevelConfig) -> bool:
+def structure_separation_distance(
+    price_min: float, price_max: float, config: LevelConfig
+) -> float:
+    """"서로 다른 두 구조"의 최소 **절대 가격 거리** (C5' 술어의 거리 형태 SSOT).
+
+    기준가는 윈도 중앙가다 — abstain 판정(:func:`structure_abstained`)과 **같은 기준**이어야 두
+    술어가 같은 경계를 말한다. 이 함수를 쓰는 계보가 둘 이상이므로(VPVR 봉우리 병합 · SWING 피벗
+    클러스터링) 거리를 각자 재계산하면 "한쪽만 병합하는" 이원화가 생긴다.
+    """
+    return config.min_structure_separation_fraction * ((price_min + price_max) / 2.0)
+
+
+def structure_abstained(price_min: float, price_max: float, config: LevelConfig) -> bool:
     """윈도 range 가 왕복 수수료 거리 이하인가 (= 이 윈도는 구조 질문에 답할 수 없다).
 
     정직한 abstain: 병합 거리가 윈도 전체를 덮으면 그 안에는 구조가 없다 — 노드를 하나도 발행하지
@@ -141,9 +153,13 @@ def _structure_abstained(price_min: float, price_max: float, config: LevelConfig
     윈도까지 abstain 시켰다 — abstain 의 근거는 "수수료가 이 폭을 지운다"는 **가격 사실**이므로
     양자화 오차가 그 경계를 밀면 안 된다. 병합 separation 계산은 격자 단위 그대로다(그쪽은 실제로
     bin 인덱스를 다루므로 올림이 옳다).
+
+    이름이 공개(``_`` 없음)인 이유: 소비 계보가 둘이다 — 이 파일의 VPVR 노드 발행과
+    ``levels/swing.py`` 의 SWING 피벗 클러스터. 두 계보는 같은 윈도를 보므로 **같은 술어로 함께
+    침묵해야** 한다(한쪽만 발행하면 "구조 없음"과 "판정 못 함"의 구분이 계보별로 갈린다).
     """
-    return (price_max - price_min) <= config.min_structure_separation_fraction * (
-        (price_min + price_max) / 2.0
+    return (price_max - price_min) <= structure_separation_distance(
+        price_min, price_max, config
     )
 
 
@@ -159,9 +175,9 @@ def _nodes(
         return (), ()
 
     # ── 구조 유의성 술어 (C5', 2026-07-26) — 정의·근거는 ``_structure_separation_bins`` 참조 ──
-    # abstain 판정은 ``_structure_abstained`` 단일 정의를 그대로 쓴다(프로파일 플래그와 노드 발행이
+    # abstain 판정은 ``structure_abstained`` 단일 정의를 그대로 쓴다(프로파일 플래그와 노드 발행이
     # 갈리면 "노드는 없는데 abstain 은 아니다" 같은 불가능한 상태가 생긴다).
-    if _structure_abstained(price_min, price_min + len(histogram) * bin_size, config):
+    if structure_abstained(price_min, price_min + len(histogram) * bin_size, config):
         return (), ()
     separation = max(
         1,
@@ -301,8 +317,15 @@ def build_volume_profile(
         histogram=histogram,
         allocation_method="range_overlap_uniform",
         config_fingerprint=config.fingerprint,
-        structure_abstained=_structure_abstained(price_min, price_max, config),
+        structure_abstained=structure_abstained(price_min, price_max, config),
     )
 
 
-__all__ = ["ProfileShapeFacts", "VolumeNode", "VolumeProfile", "build_volume_profile"]
+__all__ = [
+    "ProfileShapeFacts",
+    "VolumeNode",
+    "VolumeProfile",
+    "build_volume_profile",
+    "structure_abstained",
+    "structure_separation_distance",
+]

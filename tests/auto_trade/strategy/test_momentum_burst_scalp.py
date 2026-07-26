@@ -7,6 +7,7 @@ import pytest
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.watcher import WatchAction, watch_leg
+from auto_trade.observe.indicators import ema_series, wilder_atr
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
@@ -15,6 +16,7 @@ from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import (
     MomentumBurstFlowDetector,
     MomentumBurstTrendDetector,
     _adx,
+    _macd_histograms,
     _stochastic,
 )
 from auto_trade.strategy.evaluator import StrategyEvaluator
@@ -189,6 +191,23 @@ def test_bm1_adx_golden_vector_locks_wilder_seed_and_direction() -> None:
     assert _adx(series, 14) == pytest.approx(
         (38.47883520814313, 14.665452054553816, 13.38410416421854)
     )
+
+
+def test_bm1_macd_and_h1_ema_golden_vector_survives_the_shared_ema_organ() -> None:
+    # Byte-identity lock for DC-4: BM1's private ``_ema_series``/``_wilder_atr`` recursions were
+    # replaced by the observe organ. These literals were captured from the pre-promotion code on
+    # this same fixture, so an equality (not approx) failure means the promotion moved a number.
+    context = _context(Side.LONG)
+    m15 = context.snapshot.candles[Timeframe.M15]
+    h1_closes = tuple(bar.close for bar in context.snapshot.candles[Timeframe.H1])
+
+    assert _macd_histograms(tuple(bar.close for bar in m15), 12, 26, 9)[-2:] == (
+        -0.08316368654672157,
+        0.04322300174083371,
+    )
+    assert ema_series(h1_closes, 20)[-1] == 94.85
+    assert ema_series(h1_closes, 50)[-1] == 90.35
+    assert wilder_atr(m15[:-1], 14) == 1.0
 
 
 def test_bm1_identity_binds_configuration_and_ttl_does_not_slide() -> None:

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import DataHealthState, FieldRequirement
+from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_stack
 from auto_trade.observe.models import (
     CandleBar,
     MarketConditionSet,
@@ -119,3 +123,82 @@ def test_missing_or_unknown_time_required_field_is_unusable() -> None:
 
     assert snapshot.data_health.state is DataHealthState.UNUSABLE
     assert snapshot.data_health.invalid_fields == ("mark",)
+
+
+# ───────────────── DC-4 trend facts mount + frame_id byte-identity ─────────────────
+
+
+def _ramp_bars(count: int) -> tuple[CandleBar, ...]:
+    """``count`` H1 bars closing on a +0.5/bar ramp with a constant 4.0 true range."""
+    return tuple(
+        CandleBar(
+            NOW - timedelta(hours=count + 1 - index),
+            NOW - timedelta(hours=count - index),
+            100.0 + 0.5 * index - 1.0,
+            100.0 + 0.5 * index + 2.0,
+            100.0 + 0.5 * index - 2.0,
+            100.0 + 0.5 * index,
+            10.0,
+        )
+        for index in range(count)
+    )
+
+
+def _ramp_snapshot():
+    return build_symbol_snapshot(
+        symbol="BTCUSDT",
+        fields={"mark": _observed(101.0, NOW - timedelta(seconds=1))},
+        candles={Timeframe.H1: _ramp_bars(39)},
+        requirements=(FieldRequirement("mark", 5, 5),),
+        market_conditions=_conditions(),
+        captured_at=NOW,
+        monotonic_now=11.0,
+    )
+
+
+def test_builder_mounts_per_timeframe_trend_facts_over_the_truncated_window() -> None:
+    snapshot = _ramp_snapshot()
+    facts = snapshot.trend_facts[Timeframe.H1]
+
+    # A fact per timeframe the snapshot carries candles for — no extras, no missing.
+    assert set(snapshot.trend_facts) == set(snapshot.candles)
+    # Derived from the SAME closed window the snapshot exposes (not the raw fetch).
+    closes = tuple(bar.close for bar in snapshot.candles[Timeframe.H1])
+    assert facts.ema_periods == DEFAULT_EMA_STACK_PERIODS
+    assert facts.ema_values == ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
+    assert facts.ema(9) is not None and facts.ema(50) is None  # 39 bars
+    assert facts.slope_atr_per_bar == pytest.approx(0.125)  # 0.5/bar over the 4.0 ATR
+
+
+def test_builder_trend_facts_follow_the_watermark_truncation() -> None:
+    # The bar newer than the required field's event_time is dropped, so the derived stack must be
+    # the stack of the SURVIVING bars — never of the raw window (that would be a lookahead read).
+    bars = _ramp_bars(39)
+    snapshot = build_symbol_snapshot(
+        symbol="BTCUSDT",
+        fields={"mark": _observed(101.0, bars[-1].open_time)},
+        candles={Timeframe.H1: bars},
+        requirements=(FieldRequirement("mark", 100000, 100000),),
+        market_conditions=_conditions(),
+        captured_at=NOW,
+        monotonic_now=11.0,
+    )
+
+    kept = snapshot.candles[Timeframe.H1]
+    assert len(kept) == 38
+    assert snapshot.trend_facts[Timeframe.H1].ema_values == ema_stack(
+        tuple(bar.close for bar in kept), DEFAULT_EMA_STACK_PERIODS
+    )
+
+
+def test_builder_frame_id_is_byte_unchanged_by_the_trend_facts_mount() -> None:
+    # Golden captured at 28cfbb51 (pre-DC-4) on this exact fixture. The trend facts are a pure
+    # function of the hashed candles, so admitting them to the fingerprint would add zero
+    # discriminating power while invalidating every persisted frame reference.
+    assert _ramp_snapshot().frame_id == "frame-702843da898079c3628d4a0e"
+
+
+def test_snapshot_rejects_trend_facts_for_a_timeframe_it_has_no_candles_for() -> None:
+    snapshot = _ramp_snapshot()
+    with pytest.raises(ValueError, match="no candles"):
+        replace(snapshot, trend_facts={Timeframe.M5: snapshot.trend_facts[Timeframe.H1]})

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.levels.models import LevelRole
+from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.single_leg import build_single_leg_candidate
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
@@ -16,6 +16,10 @@ from auto_trade.strategy.models import Side
 
 
 _TRIGGER_PATIENCE_SECONDS = 4500
+
+
+#: ``anchor_contract`` 가 선언한 계보 — 목표 후보도 진입과 같은 kind 에서 고른다 (grok S1).
+_LEVEL_KIND = LevelKind.SWING
 
 
 class BreakoutDayBlueprint(ScenarioBlueprint):
@@ -56,7 +60,11 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
         source_boundary = max(item.observed_at for item in opinion.detections)
 
         if opinion.side is Side.LONG:
-            targets = [level for level in level_book.resistances if level.mid > mark]
+            targets = [
+                level
+                for level in level_book.resistances
+                if level.kind is _LEVEL_KIND and level.mid > mark
+            ]
             entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
             if entry.hi >= mark:
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
@@ -68,7 +76,11 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
             claim = "accepted breakout retests former resistance as support"
             path = "retest holds then price expands toward next overhead structure"
         else:
-            targets = [level for level in level_book.supports if level.mid < mark]
+            targets = [
+                level
+                for level in level_book.supports
+                if level.kind is _LEVEL_KIND and level.mid < mark
+            ]
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
             if entry.lo <= mark:
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")

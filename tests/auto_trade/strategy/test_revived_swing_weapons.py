@@ -1,0 +1,548 @@
+"""부활한 SWING 무기 3종의 건전화 계약 (DC-3 소비 경로, 2026-07-26).
+
+DC-3 이 ``LevelKind.SWING`` 생산자를 만들자, ``anchor_contract=AnchorContract(all_of={"swing"})`` 를
+선언한 무기 3종(A_pullback_swing · B_breakout_day · S_sweep_reversal_swing)이 **영구 DEFER
+(``required_anchor_missing``)에서 라이브로 돌아왔다.** 생산자만 건전해도 부활한 소비 경로가 병들어
+있으면 슬라이스는 미완이므로, 두 독립 렌즈(grok · quant)가 지목한 결함을 여기서 계약으로 잠근다.
+
+  ① [S1/F2] ``reliability = clamp01(1 - level.uncertainty)`` — **절대 가격**을 [0,1] 확률로 읽었다.
+     BTC 급 가격에서 unc 는 10 단위라 결과가 **상시 0.0** → confluence STRUCTURE 그룹 무력화.
+  ② [S1/F3] kind-blind 계약 — "책에 SWING 이 있다"만 검사하므로 detector 가 VPVR 노드 기하로
+     시나리오를 만들 수 있었다.
+  ③ [S1] S 순위키 ``base_strength - 0.10 * uncertainty`` — 같은 단위 오류. 두께 패널티가 강도를
+     압도해 터치 증거가 순위에 영향을 못 줬다.
+  ④ [S2/F6] outside bar 하나가 고·저 피벗을 동시 만족 → 한 봉으로 "터치 2회" 선 발행.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.levels.book import build_level_book
+from auto_trade.levels.config import LevelConfig
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+)
+from auto_trade.levels.query import level_precision
+from auto_trade.levels.swing import build_swing_levels
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.weapons.A_pullback_swing.detectors import PullbackStructureDetector
+from auto_trade.weapons.B_breakout_day.detectors import BreakoutAcceptanceDetector
+from auto_trade.weapons.S_sweep_reversal_swing.detectors import RangeEdgeSweepDetector
+
+from tests.auto_trade.weapon_fixtures import activated_spec, all_detectors
+
+NOW = datetime(2026, 7, 26, 12, tzinfo=timezone.utc)
+
+
+# ── 픽스처 ────────────────────────────────────────────────────────────────────────
+
+
+def _level(level_id, role, lo, mid, hi, *, kind=LevelKind.SWING, touches=3):
+    """생산 관계식을 지키는 레벨: ``uncertainty=(hi-lo)/2`` · ``base_strength=n/(n+1)``."""
+    return Level(
+        id=level_id,
+        symbol="BTCUSDT",
+        role=role,
+        kind=kind,
+        lo=lo,
+        mid=mid,
+        hi=hi,
+        base_strength=touches / (touches + 1),
+        uncertainty=(hi - lo) / 2,
+        evidence=LevelEvidence(
+            touch_count=touches,
+            age_bars=4,
+            source_families=frozenset({"swing"}),
+        ),
+        provenance=(LevelProvenance("swing_pivot_cluster", "1h", NOW, NOW, "frame-1"),),
+    )
+
+
+def _book(*, supports=(), resistances=(), nodes=()):
+    return LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=supports,
+        resistances=resistances,
+        nodes=nodes,
+        quality=LevelBookQuality.VALID,
+    )
+
+
+def _bars(closes, *, minutes, lows=None, highs=None, volumes=None):
+    result = []
+    previous = closes[0]
+    for index, close in enumerate(closes):
+        open_time = NOW - timedelta(minutes=minutes * (len(closes) - index))
+        low = lows[index] if lows else min(previous, close)
+        high = highs[index] if highs else max(previous, close)
+        result.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=open_time + timedelta(minutes=minutes),
+                open=previous,
+                high=max(high, previous, close),
+                low=min(low, previous, close),
+                close=close,
+                volume=volumes[index] if volumes else 100.0,
+            )
+        )
+        previous = close
+    return tuple(result)
+
+
+def _snapshot(*, regime, m15, h1=None, mark=100.0):
+    candles = {Timeframe.M15: m15}
+    if h1 is not None:
+        candles[Timeframe.H1] = h1
+    observed = Observed(
+        value=mark,
+        meta=FieldMeta(
+            source="binance_futures_public",
+            event_time=NOW,
+            received_time=NOW,
+            received_monotonic=1.0,
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    return SymbolSnapshot(
+        frame_id="frame-1",
+        symbol="BTCUSDT",
+        captured_at=NOW,
+        coherent_watermark=NOW,
+        fields={"mark": observed},
+        candles=candles,
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            primary_regime=regime,
+            overlays=frozenset(),
+            evidence=(),
+            entered_at=NOW,
+            revision=0,
+        ),
+    )
+
+
+# ── ① 무차원 reliability (F2) ─────────────────────────────────────────────────────
+
+
+def test_absolute_uncertainty_would_have_zeroed_every_high_price_level() -> None:
+    """버그의 크기를 수치로 못박는다: 구식 산식은 BTC 급 가격에서 **상시 0.0** 이었다.
+
+    (이 테스트는 구식 산식을 재현해 대조한다 — 회귀하면 여기서 잡힌다.)
+    """
+    btc_vpvr = _level(
+        "vpvr-btc", LevelRole.SUPPORT, 64_390.5, 64_400.0, 64_409.5, kind=LevelKind.VPVR_HVN
+    )
+    btc_swing = _level("swing-btc", LevelRole.SUPPORT, 64_380.0, 64_400.0, 64_420.0)
+
+    for level in (btc_vpvr, btc_swing):
+        legacy = max(0.0, min(1.0, 1.0 - level.uncertainty))
+        assert legacy == 0.0, "구식 산식이 0 이 아니면 이 테스트의 전제가 틀렸다"
+
+    # 수정판: 같은 레벨이 실제 정밀도를 반영한다(밴드가 판정 스케일 대비 얼마나 두꺼운가).
+    tolerance = 0.003  # = A/B 검출기의 retest/pullback tolerance 기본값
+    assert level_precision(btc_vpvr, scale_fraction=tolerance) == pytest.approx(
+        1.0 - (9.5 / 64_400.0) / 0.003, rel=1e-9
+    )
+    assert level_precision(btc_vpvr, scale_fraction=tolerance) > 0.94
+    assert level_precision(btc_swing, scale_fraction=tolerance) > 0.89
+    # 두꺼운 밴드가 얇은 밴드보다 낮게 나온다(순서 보존).
+    assert level_precision(btc_swing, scale_fraction=tolerance) < level_precision(
+        btc_vpvr, scale_fraction=tolerance
+    )
+
+
+def test_level_precision_is_scale_free_across_symbols() -> None:
+    """무차원의 뜻: 같은 *분수* 두께면 심볼 가격과 무관하게 같은 값."""
+    cheap = _level("cheap", LevelRole.SUPPORT, 0.99, 1.00, 1.01)
+    dear = _level("dear", LevelRole.SUPPORT, 64_350.0, 65_000.0, 65_650.0)
+
+    assert level_precision(cheap, scale_fraction=0.02) == pytest.approx(
+        level_precision(dear, scale_fraction=0.02), rel=1e-9
+    )
+
+
+def test_level_precision_fails_closed_on_a_degenerate_scale() -> None:
+    level = _level("x", LevelRole.SUPPORT, 99.0, 100.0, 101.0)
+    assert level_precision(level, scale_fraction=0.0) == 0.0
+    assert level_precision(level, scale_fraction=-0.01) == 0.0
+    assert level_precision(level, scale_fraction=float("nan")) == 0.0
+    # 밴드가 스케일보다 두꺼우면 0 으로 포화(음수 신뢰도 없음).
+    assert level_precision(level, scale_fraction=0.001) == 0.0
+
+
+def test_pullback_detector_reliability_is_dimensionless_and_nonzero() -> None:
+    """A 검출기가 실제로 0 이 아닌 reliability 를 낸다(STRUCTURE 그룹이 살아난다).
+
+    밴드 폭은 **생산 가능한 범위**로 잡는다(0.1 = 가격 100 의 0.1% = 왕복 수수료 = 생산자 스팬 캡).
+    2.0 폭짜리 레거시 픽스처는 tolerance(0.3%) 보다 6.7배 두꺼워 정밀도가 정당하게 0 이 되므로,
+    "0 이 아니다"를 그 픽스처로 시험하면 산식이 아니라 픽스처를 시험하는 셈이 된다.
+    """
+    level = _level("swing-support", LevelRole.SUPPORT, 99.95, 100.0, 100.05)
+    m15 = _bars(
+        [100.5, 100.2, 102.0],
+        minutes=15,
+        lows=[100.0, 99.5, 101.0],
+        highs=[101.0, 101.0, 102.5],
+    )
+    h1 = _bars([90.0 + index * 0.4 for index in range(50)], minutes=60)
+    context = DetectionContext(
+        _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1),
+        _book(supports=(level,)),
+        activated_spec("A_pullback_swing"),
+        NOW,
+    )
+
+    result = PullbackStructureDetector().evaluate(context)
+
+    assert result is not None
+    assert result.reliability > 0.0
+    assert result.reliability == pytest.approx(
+        level_precision(level, scale_fraction=0.003)
+    )
+    # 산술: 반폭 0.05 / (100 × 0.003 = 0.30) = 1/6 -> 1 - 0.1667 = 0.8333.
+    assert result.reliability == pytest.approx(1.0 - (0.05 / 100.0) / 0.003)
+
+
+# ── ② kind-blind 계약 (F3) ────────────────────────────────────────────────────────
+
+
+def _vpvr(level_id, role, lo, mid, hi):
+    return _level(level_id, role, lo, mid, hi, kind=LevelKind.VPVR_HVN)
+
+
+def test_pullback_detector_ignores_vpvr_geometry() -> None:
+    """같은 좌표라도 kind 가 VPVR 이면 A 는 의견을 내지 않는다(계약 = SWING 기하로 매매)."""
+    m15 = _bars(
+        [100.5, 100.2, 102.0],
+        minutes=15,
+        lows=[100.0, 99.5, 101.0],
+        highs=[101.0, 101.0, 102.5],
+    )
+    h1 = _bars([90.0 + index * 0.4 for index in range(50)], minutes=60)
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1)
+    spec = activated_spec("A_pullback_swing")
+
+    swing_book = _book(supports=(_level("s", LevelRole.SUPPORT, 99.0, 100.0, 101.0),))
+    vpvr_book = _book(supports=(_vpvr("v", LevelRole.SUPPORT, 99.0, 100.0, 101.0),))
+
+    assert PullbackStructureDetector().evaluate(
+        DetectionContext(snapshot, swing_book, spec, NOW)
+    ) is not None
+    assert PullbackStructureDetector().evaluate(
+        DetectionContext(snapshot, vpvr_book, spec, NOW)
+    ) is None
+
+
+def test_breakout_detector_ignores_vpvr_geometry() -> None:
+    m15 = _bars(
+        [100.0] * 20 + [100.5, 102.0, 101.5],
+        minutes=15,
+        lows=[99.5] * 20 + [100.0, 101.0, 100.8],
+        highs=[100.5] * 20 + [101.0, 102.5, 102.0],
+        volumes=[100.0] * 20 + [100.0, 400.0, 150.0],
+    )
+    snapshot = _snapshot(regime=MarketRegime.TRANSITION, m15=m15, mark=101.5)
+    spec = activated_spec("B_breakout_day")
+    coords = ("r", LevelRole.RESISTANCE, 100.2, 100.6, 101.0)
+
+    swing_book = _book(resistances=(_level(*coords),))
+    vpvr_book = _book(resistances=(_vpvr(*coords),))
+
+    assert BreakoutAcceptanceDetector().evaluate(
+        DetectionContext(snapshot, swing_book, spec, NOW)
+    ) is not None
+    assert BreakoutAcceptanceDetector().evaluate(
+        DetectionContext(snapshot, vpvr_book, spec, NOW)
+    ) is None
+
+
+def test_sweep_detector_ignores_vpvr_geometry() -> None:
+    m15 = _bars(
+        [104.0] * 20 + [103.0, 101.5],
+        minutes=15,
+        lows=[103.5] * 20 + [97.5, 100.0],
+        highs=[104.5] * 20 + [103.5, 102.0],
+        volumes=[100.0] * 20 + [240.0, 90.0],
+    )
+    snapshot = _snapshot(regime=MarketRegime.RANGE, m15=m15, mark=101.5)
+    spec = activated_spec("S_sweep_reversal_swing")
+    coords = ("edge", LevelRole.SUPPORT, 99.0, 100.0, 101.0)
+
+    assert RangeEdgeSweepDetector().evaluate(
+        DetectionContext(snapshot, _book(supports=(_level(*coords),)), spec, NOW)
+    ) is not None
+    assert RangeEdgeSweepDetector().evaluate(
+        DetectionContext(snapshot, _book(supports=(_vpvr(*coords),)), spec, NOW)
+    ) is None
+
+
+def test_a_book_of_only_vpvr_levels_materializes_no_swing_weapon_scenario() -> None:
+    """계약의 최종 형태: VPVR 만 담긴 책에서는 세 무기 중 어느 것도 의견을 내지 못한다."""
+    m15 = _bars(
+        [104.0] * 20 + [103.0, 101.5],
+        minutes=15,
+        lows=[103.5] * 20 + [97.5, 100.0],
+        highs=[104.5] * 20 + [103.5, 102.0],
+        volumes=[100.0] * 20 + [240.0, 90.0],
+    )
+    h1 = _bars([90.0 + index * 0.4 for index in range(50)], minutes=60)
+    vpvr_only = _book(
+        supports=(_vpvr("v-sup", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        resistances=(_vpvr("v-res", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),),
+    )
+    for strategy_id, regime, hint in (
+        ("A_pullback_swing", MarketRegime.TREND, "trend_pullback"),
+        ("B_breakout_day", MarketRegime.TRANSITION, "breakout_retest"),
+        ("S_sweep_reversal_swing", MarketRegime.RANGE, "liquidity_sweep_reclaim"),
+    ):
+        opinions = StrategyEvaluator(all_detectors()).evaluate(
+            DetectionContext(
+                _snapshot(regime=regime, m15=m15, h1=h1, mark=101.5),
+                vpvr_only,
+                activated_spec(strategy_id),
+                NOW,
+            ),
+            situation_hint=hint,
+        )
+        structural = [
+            opinion
+            for opinion in opinions
+            if opinion.strategy_id == strategy_id and opinion.anchor_hints
+        ]
+        assert structural == [], f"{strategy_id} 가 VPVR 기하로 앵커를 잡았다"
+
+
+# ── ③ S 순위키 무차원화 ───────────────────────────────────────────────────────────
+
+
+def test_sweep_ranking_lets_touch_evidence_outweigh_band_thickness() -> None:
+    """두꺼워도 터치가 많은 레벨이 이긴다 — 절대 unc 패널티였다면 항상 얇은 쪽이 이겼다.
+
+    BTC 급 가격에서 구식 키(``base_strength - 0.10*unc``)는 두께 항이 10 단위여서 강도(<=1)를
+    완전히 압도했다 = 사실상 "가장 얇은 레벨" 정렬. 무차원화 후에는 두께 패널티 상한이 0.10 이므로
+    6-터치(0.857) 가 2-터치(0.667) 를 정상적으로 이긴다.
+    """
+    # 두 레벨 모두 생산 가능한 폭(<= 왕복 수수료 118)이고, 하나는 캡에 붙어 두껍다.
+    thick_strong = _level(
+        "thick-6touch", LevelRole.SUPPORT, 117_941.0, 118_000.0, 118_059.0, touches=6
+    )
+    thin_weak = _level(
+        "thin-2touch", LevelRole.SUPPORT, 117_999.95, 118_000.0, 118_000.05, touches=2
+    )
+    m15 = _bars(
+        [118_300.0] * 20 + [118_200.0, 118_100.0],
+        minutes=15,
+        lows=[118_250.0] * 20 + [117_800.0, 118_050.0],
+        highs=[118_350.0] * 20 + [118_300.0, 118_150.0],
+        volumes=[100.0] * 20 + [240.0, 90.0],
+    )
+    context = DetectionContext(
+        _snapshot(regime=MarketRegime.RANGE, m15=m15, mark=118_100.0),
+        _book(supports=(thin_weak, thick_strong)),
+        activated_spec("S_sweep_reversal_swing"),
+        NOW,
+    )
+
+    result = RangeEdgeSweepDetector().evaluate(context)
+
+    assert result is not None
+    legacy_key = {
+        level.id: level.base_strength - 0.10 * level.uncertainty
+        for level in (thick_strong, thin_weak)
+    }
+    assert legacy_key["thin-2touch"] > legacy_key["thick-6touch"], (
+        "구식 키가 얇은 쪽을 이기게 하지 않으면 이 테스트의 전제가 틀렸다"
+    )
+    assert result.facts["level_id"] == "thick-6touch"
+
+
+# ── ④ F6: outside bar 한 봉은 두 점이 아니다 ──────────────────────────────────────
+
+
+def _outside_bar_window(*, extra_high_at=None):
+    """한 봉이 고점 피벗 **과** 저점 피벗을 동시에 만족하는 H1 윈도.
+
+    앞 6봉은 **단조 하강**이라 확정 피벗을 하나도 만들지 않으면서 윈도 range 를 905 로 벌려 준다
+    (range <= 왕복 수수료면 abstain 이 먼저 발동해 F6 를 시험하지 못한다). 뒤 11봉은 평탄하고,
+    그 중 한 봉만 위아래로 삐죽 나온 outside bar 다 — 그 한 봉이 고점 피벗 118,015 와 저점 피벗
+    117,995 를 **동시에** 만들고, 둘의 간격 20 은 분리 거리 118.4 안쪽이라 같은 클러스터가 된다.
+
+    ``extra_high_at`` 을 주면 **다른 봉**에 고점 피벗을 하나 더 만든다(서로 다른 봉 2개 = 선).
+    """
+    base = 118_000.0
+    bars = []
+
+    def bar(index, low, high):
+        open_time = datetime(2026, 7, 15, tzinfo=timezone.utc) + timedelta(hours=index)
+        return CandleBar(
+            open_time=open_time,
+            close_time=open_time + timedelta(hours=1),
+            open=(low + high) / 2,
+            high=high,
+            low=low,
+            close=(low + high) / 2,
+            volume=100.0,
+        )
+
+    for index in range(6):
+        top = base + 900.0 - index * 150.0
+        bars.append(bar(index, top - 40.0, top))
+    for index in range(6, 17):
+        if index == 11:
+            bars.append(bar(index, base - 5.0, base + 15.0))
+        elif extra_high_at is not None and index == extra_high_at:
+            bars.append(bar(index, base, base + 18.0))
+        else:
+            bars.append(bar(index, base, base + 10.0))
+    return tuple(bars)
+
+
+def test_one_outside_bar_cannot_become_a_two_touch_line() -> None:
+    """F6: 한 봉의 고·저 피벗은 두 점이 아니다 — 그 봉만으로는 선이 발행되지 않는다."""
+    config = LevelConfig()
+    bars = _outside_bar_window()
+
+    facts = build_swing_levels(
+        bars, timeframe="1h", watermark=bars[-1].close_time, config=config
+    )
+
+    assert facts == (), (
+        "한 봉이 고점·저점 피벗을 동시에 만족해 '터치 2회' 선이 발행됐다 — 같은 순간의 같은 사건이다"
+    )
+
+
+def test_touch_count_counts_bars_not_pivots() -> None:
+    """같은 봉의 두 피벗이 한 클러스터에 들어가도 ``touch_count`` 는 봉 수로 센다."""
+    config = LevelConfig()
+    series = _outside_bar_window(extra_high_at=14)
+
+    facts = build_swing_levels(
+        series, timeframe="1h", watermark=series[-1].close_time, config=config
+    )
+
+    assert len(facts) == 1
+    # outside bar(고+저) + 추가 봉(고) = 피벗 3개이지만 봉은 2개.
+    assert facts[0].touch_count == 2
+    assert facts[0].base_strength == pytest.approx(2 / 3)
+
+
+# ── 손검증: 부활 3무기가 SWING 기하로 SL/TP 를 산출한다 ────────────────────────────
+
+
+def _h1_swing_window(touch_prices, *, filler_high, base_low_offset=40.0):
+    bars = []
+    def bar(index, high):
+        open_time = datetime(2026, 7, 15, tzinfo=timezone.utc) + timedelta(hours=index)
+        low = high - base_low_offset
+        return CandleBar(
+            open_time=open_time,
+            close_time=open_time + timedelta(hours=1),
+            open=(low + high) / 2,
+            high=high,
+            low=low,
+            close=(low + high) / 2,
+            volume=100.0,
+        )
+
+    bars.append(bar(0, filler_high))
+    for price in touch_prices:
+        for _ in range(3):
+            bars.append(bar(len(bars), filler_high))
+        bars.append(bar(len(bars), price))
+    while len(bars) < 17:
+        bars.append(bar(len(bars), filler_high))
+    return tuple(bars)
+
+
+def test_producer_grown_swing_level_feeds_real_stop_geometry() -> None:
+    """생산자에서 나온 SWING 레벨 하나로 무효화 경계 산술을 손검증한다.
+
+    무기 blueprint 들이 쓰는 식은 ``boundary = anchor.lo - max(anchor.uncertainty, 1e-12)``
+    (LONG) 이고, 그 ``uncertainty`` 는 이제 생산자 관계식 ``(hi - lo) / 2`` 다. 수치를 못박아
+    "책이 낸 값"과 "도면이 쓰는 값"이 갈리지 않게 한다.
+    """
+    config = LevelConfig()
+    bars = _h1_swing_window((118_000.0, 118_020.0, 118_010.0), filler_high=117_600.0)
+    facts = build_swing_levels(
+        bars, timeframe="1h", watermark=bars[-1].close_time, config=config
+    )
+
+    assert len(facts) == 1
+    level = facts[0]
+    assert level.touch_count == 3
+    assert (level.low, level.high) == (118_000.0, 118_020.0)
+    assert level.price == pytest.approx(118_010.0)
+
+    snapshot_mark = 118_500.0  # 마크 위 -> RESISTANCE 역할
+    book = build_level_book(
+        SymbolSnapshot(
+            frame_id="frame-hand",
+            symbol="BTCUSDT",
+            captured_at=bars[-1].close_time,
+            coherent_watermark=bars[-1].close_time,
+            fields={
+                "mark": Observed(
+                    value=snapshot_mark,
+                    meta=FieldMeta(
+                        source="binance_futures_public",
+                        event_time=bars[-1].close_time,
+                        received_time=bars[-1].close_time,
+                        received_monotonic=1.0,
+                        sequence=None,
+                        quality=FieldQuality.VALID,
+                    ),
+                )
+            },
+            candles={Timeframe.H1: bars},
+            data_health=DataHealth(DataHealthState.HEALTHY),
+            market_conditions=MarketConditionSet(
+                primary_regime=MarketRegime.TREND,
+                overlays=frozenset(),
+                evidence=(),
+                entered_at=bars[-1].close_time,
+                revision=0,
+            ),
+        ),
+        config,
+    )
+    published = [lv for lv in book.supports if lv.kind is LevelKind.SWING]
+    assert len(published) == 1
+    swing = published[0]
+
+    # 책이 낸 좌표 = 생산자 사실 그대로, uncertainty = 밴드 반폭.
+    assert (swing.lo, swing.mid, swing.hi) == (118_000.0, pytest.approx(118_010.0), 118_020.0)
+    assert swing.uncertainty == pytest.approx(10.0)
+    assert swing.base_strength == pytest.approx(0.75)
+
+    # 무기 blueprint 의 무효화 경계 산술(LONG): 118,000 - 10 = 117,990.
+    assert swing.lo - max(swing.uncertainty, 1e-12) == pytest.approx(117_990.0)
+    # S 는 2배 여유를 쓴다: 118,000 - 20 = 117,980.
+    assert swing.lo - max(2 * swing.uncertainty, 1e-12) == pytest.approx(117_980.0)
+    # 정밀도 점수: 밴드 반폭 10 / (118,010 × 0.003 = 354.03) = 2.82% -> 0.972.
+    assert level_precision(swing, scale_fraction=0.003) == pytest.approx(
+        1.0 - (10.0 / 118_010.0) / 0.003, rel=1e-9
+    )
+    assert level_precision(swing, scale_fraction=0.003) > 0.97

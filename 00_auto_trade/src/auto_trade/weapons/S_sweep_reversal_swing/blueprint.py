@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from auto_trade.levels.models import LevelRole
+from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
@@ -16,6 +16,10 @@ from auto_trade.strategy.models import Side
 
 
 _TRIGGER_PATIENCE_SECONDS = 4500
+
+
+#: ``anchor_contract`` 가 선언한 계보 — 목표 후보도 진입과 같은 kind 에서 고른다 (grok S1).
+_LEVEL_KIND = LevelKind.SWING
 
 
 class SweepReversalSwingBlueprint(ScenarioBlueprint):
@@ -56,7 +60,11 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                [lv for lv in level_book.resistances if lv.lo > mark],
+                [
+                    lv
+                    for lv in level_book.resistances
+                    if lv.kind is _LEVEL_KIND and lv.lo > mark
+                ],
                 reference=mark, side=Side.LONG, policy=target_policy,
             )
             boundary = entry.lo - max(2 * entry.uncertainty, 1e-12) if entry else 0.0
@@ -66,7 +74,11 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                [lv for lv in level_book.supports if lv.hi < mark],
+                [
+                    lv
+                    for lv in level_book.supports
+                    if lv.kind is _LEVEL_KIND and lv.hi < mark
+                ],
                 reference=mark, side=Side.SHORT, policy=target_policy,
             )
             boundary = entry.hi + max(2 * entry.uncertainty, 1e-12) if entry else 0.0

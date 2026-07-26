@@ -343,3 +343,27 @@ def test_l4_default_watchers_register_both_legs_and_require_new_bar_for_leg2() -
     armed = watch_leg(scenario, leg2, runtime, future, registry, invalidations)
     assert armed.action is WatchAction.EVENT
     assert armed.code == "leg_armed"
+
+
+def test_l4_atr_golden_vector_survives_the_shared_atr_organ() -> None:
+    """DC-4 scope extension: L4's private ``_wilder_atr`` recursion was the last byte-identical
+    ATR duplicate outside the observe organ. The literal was captured from the pre-removal code
+    on this fixture, so an exact (not approx) mismatch means the promotion moved a number.
+    ``scalp3m_atr_period`` is bounded ``lower=5`` (detectors.py:131), so the organ's ``period < 2``
+    raise is unreachable from this weapon — the two contracts differ only on impossible inputs.
+    """
+    from auto_trade.observe.indicators import wilder_atr
+    from auto_trade.weapons.L4_scalp3m_mr_scalp import detectors as l4
+
+    assert not hasattr(l4, "_wilder_atr")
+    assert l4.wilder_atr is wilder_atr
+
+    for side in (Side.LONG, Side.SHORT):
+        context = _context(side)
+        prior = context.snapshot.candles[Timeframe.M3][:-1]  # trigger-excluded, as the detector slices
+        assert wilder_atr(prior, 14) == 1.1466055119938372
+
+        detection = Scalp3mMeanReversionDetector().evaluate(context)
+        assert detection is not None
+        assert detection.facts["atr"] == 1.1466055119938372
+        assert detection.facts["trigger_range_atr"] == 1.7442790733860956

@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.indicators import ema_series, wilder_atr
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
@@ -21,21 +22,11 @@ _STRATEGY = "BM1_momentum_burst_scalp"
 _BLOCKED_OVERLAYS = frozenset(MarketOverlay)
 
 
-def _ema_series(values: Sequence[float], period: int) -> tuple[float, ...]:
-    if period <= 0 or len(values) < period:
-        return ()
-    result = [sum(values[:period]) / period]
-    alpha = 2.0 / (period + 1.0)
-    for value in values[period:]:
-        result.append(alpha * value + (1.0 - alpha) * result[-1])
-    return tuple(result)
-
-
 def _macd_histograms(
     values: Sequence[float], fast: int, slow: int, signal: int
 ) -> tuple[float, ...]:
-    fast_values = _ema_series(values, fast)
-    slow_values = _ema_series(values, slow)
+    fast_values = ema_series(values, fast)
+    slow_values = ema_series(values, slow)
     count = min(len(fast_values), len(slow_values))
     if count < signal:
         return ()
@@ -43,7 +34,7 @@ def _macd_histograms(
         fast_values[-count + index] - slow_values[-count + index]
         for index in range(count)
     )
-    signal_values = _ema_series(line, signal)
+    signal_values = ema_series(line, signal)
     aligned = min(len(line), len(signal_values))
     return tuple(
         line[-aligned + index] - signal_values[-aligned + index]
@@ -73,19 +64,6 @@ def _stochastic(
         (smoothed[-count + index], slow[-count + index])
         for index in range(count)
     )
-
-
-def _wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
-    if len(series) < period + 1:
-        return None
-    ranges = tuple(
-        max(bar.high - bar.low, abs(bar.high - previous.close), abs(bar.low - previous.close))
-        for previous, bar in zip(series, series[1:])
-    )
-    value = sum(ranges[:period]) / period
-    for item in ranges[period:]:
-        value = ((period - 1) * value + item) / period
-    return value if math.isfinite(value) and value > 0 else None
 
 
 def _adx(series: Sequence[CandleBar], period: int) -> Optional[tuple[float, float, float]]:
@@ -236,7 +214,7 @@ def _series(context: DetectionContext, config: _Configuration):
 def _shape(series: Sequence[CandleBar], config: _Configuration):
     prior = series[:-1]
     trigger = series[-1]
-    atr = _wilder_atr(prior, config.atr_period)
+    atr = wilder_atr(prior, config.atr_period)
     if atr is None:
         return None
     origin = prior[-config.origin_bars:]
@@ -394,8 +372,8 @@ class MomentumBurstTrendDetector:
             return None
         side = shape[0]
         h1_closes = tuple(bar.close for bar in h1)
-        h1_fast = _ema_series(h1_closes, config.h1_fast)[-1]
-        h1_slow = _ema_series(h1_closes, config.h1_slow)[-1]
+        h1_fast = ema_series(h1_closes, config.h1_fast)[-1]
+        h1_slow = ema_series(h1_closes, config.h1_slow)[-1]
         if (side is Side.LONG and h1_fast <= h1_slow) or (side is Side.SHORT and h1_fast >= h1_slow):
             return None
         histograms = _macd_histograms(tuple(bar.close for bar in m15), config.macd_fast, config.macd_slow, config.macd_signal)

@@ -9,7 +9,7 @@ a decision, so it belongs to the fact layer. ``strategy/pattern_primitives`` re-
 :func:`wilder_adx` and :func:`wilder_atr` from here so existing weapon/test import paths
 are byte-unchanged (single ATR/ADX home — no dual implementation).
 
-Both organs are pure functions with no wall-clock, disk or mutable state — the same
+Every organ is a pure function with no wall-clock, disk or mutable state — the same
 closed-bar input always yields the same output (replay-deterministic).
 """
 
@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Optional
+from typing import Optional, Tuple
 
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.models import CandleBar, TrendFacts
 
 
 def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
@@ -292,13 +292,163 @@ def hurst_exponent(
     return max(0.0, min(1.0, slope))
 
 
+# ─────────────────────────── EMA stack + 빗각 (DC-4) ───────────────────────────
+#
+# ONE EMA definition for the whole tree. Seeding = simple mean of the first ``period``
+# values (the same SMA-init style :func:`wilder_atr`/:func:`wilder_adx` use), then the
+# standard ``alpha = 2/(period + 1)`` exponential update. This is not a new dialect: it is
+# the convention the seven EMA-consuming weapons already shared through
+# ``strategy/primitives.ema`` (A_pullback_swing, A5, A6, BM2, BM3, RF1, RF4), so promoting
+# it here *removes* the two remaining private recursions (``strategy/primitives.ema`` now
+# delegates; BM1's local ``_ema_series`` is deleted) instead of adding a third.
+#
+# Deliberately NOT folded in (documented at its site): ``manage/evidence.py::_ema_last``
+# seeds at ``values[0]`` and updates as ``ema += alpha * (value - ema)``. That differs from
+# the above in BOTH the seed and the (algebraically equal, numerically different) update
+# form, and it is pinned to V2 conviction parity — folding it in would silently move the
+# soft conviction score, which this promotion's byte-preservation contract forbids.
+
+# The declared stack = the union of the EMA periods live consumers actually read, so a
+# consumer never has to recompute one off-contract:
+#   9, 21  — manage/evidence.py ManageEvidenceConfig.ema_fast/ema_slow (V2
+#            conviction_from_candles directional-momentum pair).
+#   20, 50 — the HTF trend pair every trend weapon declares (A_pullback_swing
+#            trend_fast_ema/trend_slow_ema, A5/A6/BM1/BM2/BM3 h1 fast/slow, RF4
+#            rf4_ema_fast_period/rf4_ema_slow_period — all defaulted 20/50).
+DEFAULT_EMA_STACK_PERIODS: Tuple[int, ...] = (9, 20, 21, 50)
+
+# The 빗각 horizon is NOT a free dial: the slope window is the ATR period, so numerator
+# (drift per bar) and denominator (bar volatility) are measured over the SAME window and
+# the ratio is a per-bar drift-to-noise reading rather than two unrelated horizons glued
+# together. 14 = the Wilder standard already fixed elsewhere (conditions.py ``_ADX_PERIOD``,
+# ManageEvidenceConfig.atr_period, PayoffConfig).
+TREND_ATR_PERIOD = 14
+
+
+def _validate_ema_period(period: int) -> None:
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("EMA period must be an integer of at least two")
+
+
+def ema_series(values: Sequence[float], period: int) -> Tuple[float, ...]:
+    """SMA-seeded EMA over ``values``, one entry per update (last entry = current EMA).
+
+    The single EMA recursion of the tree (see the block comment above). Returns ``()``
+    when the window is shorter than ``period`` — an EMA that has not been seeded yet is
+    *absent*, never a partially-seeded number. ``period`` below 2 raises (parity with the
+    :func:`wilder_atr` / :func:`wilder_adx` period contract).
+
+    Closed-bar contract: the caller owns the slicing; feeding an unclosed bar's close
+    repaints the newest EMA entry and is a lookahead-class error downstream.
+    """
+    _validate_ema_period(period)
+    if len(values) < period:
+        return ()
+    alpha = 2.0 / (period + 1.0)
+    result = [sum(values[:period]) / period]
+    for value in values[period:]:
+        result.append(alpha * value + (1.0 - alpha) * result[-1])
+    return tuple(result)
+
+
+def ema_stack(
+    values: Sequence[float], periods: Sequence[int] = DEFAULT_EMA_STACK_PERIODS
+) -> Tuple[Optional[float], ...]:
+    """Current EMA for each of ``periods``, aligned 1:1 to it (``None`` = window too short).
+
+    ``periods`` must be strictly ascending (fast -> slow): the ordering *is* the stack
+    contract, so a caller reading ``stack[0]`` as "the fast EMA" can never be silently
+    handed the slow one. Values only — whether a stack is "bullishly ordered" is a
+    judgment and belongs to the strategy layer.
+    """
+    ordered = tuple(periods)
+    if not ordered:
+        raise ValueError("EMA stack must declare at least one period")
+    for period in ordered:
+        _validate_ema_period(period)
+    if any(left >= right for left, right in zip(ordered, ordered[1:])):
+        raise ValueError("EMA stack periods must be strictly ascending (fast to slow)")
+    resolved: list[Optional[float]] = []
+    for period in ordered:
+        series = ema_series(values, period)
+        resolved.append(series[-1] if series else None)
+    return tuple(resolved)
+
+
+def normalized_slope(
+    values: Sequence[float], atr: Optional[float], lookback: int
+) -> Optional[float]:
+    """빗각 — least-squares slope per bar over the last ``lookback`` values, in ATR units.
+
+    ``slope_per_bar / ATR`` is **dimensionless**: scaling every price by ``k`` scales both
+    the fitted slope and the ATR by ``k``, so the reading is invariant to the instrument's
+    price level and comparable across symbols *and* across timeframes (each timeframe's own
+    ATR is its own bar-volatility unit). This is the convention C2 already applies inline
+    (``weapons/C2_bear_continuation_swing/detectors.py:566-570`` compares
+    ``abs(line.slope_per_bar)`` against ``c2_triangle_*_slope_atr * atr``); promoting it
+    gives the regime axes (ADX/Hurst = direction-free strength) a signed direction axis.
+
+    ``None`` when the window is short, when ``atr`` is absent/non-positive (no volatility
+    unit -> no dimensionless reading, the same fail-closed stance as :func:`wilder_atr`),
+    or when the fit degenerates. ``lookback`` below 2 raises.
+    """
+    if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback < 2:
+        raise ValueError("slope lookback must be an integer of at least two")
+    if atr is None or not math.isfinite(atr) or atr <= 0:
+        return None
+    if len(values) < lookback:
+        return None
+    window = tuple(values[-lookback:])
+    mean_x = (lookback - 1) / 2.0
+    mean_y = sum(window) / lookback
+    variance = sum((index - mean_x) ** 2 for index in range(lookback))
+    if variance <= 0:
+        return None
+    slope = (
+        sum((index - mean_x) * (window[index] - mean_y) for index in range(lookback))
+        / variance
+    )
+    value = slope / atr
+    return value if math.isfinite(value) else None
+
+
+def build_trend_facts(
+    series: Sequence[CandleBar],
+    *,
+    ema_periods: Sequence[int] = DEFAULT_EMA_STACK_PERIODS,
+    atr_period: int = TREND_ATR_PERIOD,
+) -> TrendFacts:
+    """The per-timeframe direction facts of one closed-bar window (values only).
+
+    Assembles :func:`ema_stack` over the closes and :func:`normalized_slope` over the same
+    closes with the window's own :func:`wilder_atr` as the volatility unit. Every component
+    abstains independently (``None``), so a short window yields a well-formed fact with
+    absent members rather than a raise — the caller decides what an absent member means.
+    """
+    closes = tuple(bar.close for bar in series)
+    return TrendFacts(
+        ema_periods=tuple(ema_periods),
+        ema_values=ema_stack(closes, ema_periods),
+        slope_lookback=atr_period,
+        slope_atr_per_bar=normalized_slope(
+            closes, wilder_atr(series, atr_period), atr_period
+        ),
+    )
+
+
 __all__ = [
+    "DEFAULT_EMA_STACK_PERIODS",
+    "TREND_ATR_PERIOD",
     "average_trade_size",
     "bar_taker_delta",
+    "build_trend_facts",
     "confirmed_swing_highs",
     "confirmed_swing_lows",
     "cumulative_volume_delta",
+    "ema_series",
+    "ema_stack",
     "hurst_exponent",
+    "normalized_slope",
     "wilder_adx",
     "wilder_atr",
 ]

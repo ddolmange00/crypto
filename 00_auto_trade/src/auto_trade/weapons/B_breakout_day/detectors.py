@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from auto_trade.levels.models import LevelKind
+from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.primitives import (
@@ -20,6 +22,10 @@ from auto_trade.strategy.models import EvidenceGroup, Side, SignalDetection
 
 
 _STRATEGY = "B_breakout_day"
+
+#: ``anchor_contract=AnchorContract(all_of={"swing"})`` 의 뜻 = "이 무기는 SWING 기하로 매매한다"
+#: (grok S1, 2026-07-26 — kind-blind 계약이 VPVR 기하 유출을 허용했다). 후보 순회를 kind 로 묶는다.
+_LEVEL_KIND = LevelKind.SWING
 
 
 def _detection_ttl(context: DetectionContext) -> int:
@@ -52,6 +58,8 @@ def _setup(context: DetectionContext):
     )
     candidates = []
     for level in context.level_book.resistances:
+        if level.kind is not _LEVEL_KIND:
+            continue
         crossed = before.close <= level.hi and broken.close > level.hi
         extension = (retest.close - level.hi) / level.hi
         accepted = (
@@ -62,6 +70,8 @@ def _setup(context: DetectionContext):
         if crossed and accepted:
             candidates.append((abs(broken.close - level.hi), level, Side.LONG))
     for level in context.level_book.supports:
+        if level.kind is not _LEVEL_KIND:
+            continue
         crossed = before.close >= level.lo and broken.close < level.lo
         extension = (level.lo - retest.close) / level.lo
         accepted = (
@@ -94,16 +104,15 @@ class BreakoutAcceptanceDetector:
         retest = series[-1]
         boundary = level.hi if side is Side.LONG else level.lo
         touch_price = retest.low if side is Side.LONG else retest.high
+        tolerance = parameter(
+            context,
+            "breakout_retest_tolerance_fraction",
+            0.003,
+            lower=0.0,
+            upper=0.03,
+        )
         touch_distance = abs(touch_price - boundary) / max(
-            level.hi - level.lo,
-            boundary
-            * parameter(
-                context,
-                "breakout_retest_tolerance_fraction",
-                0.003,
-                lower=0.0,
-                upper=0.03,
-            ),
+            level.hi - level.lo, boundary * tolerance
         )
         quality = clamp01(
             0.60 * level.base_strength + 0.40 * (1.0 - clamp01(touch_distance))
@@ -119,7 +128,8 @@ class BreakoutAcceptanceDetector:
             side=side,
             group=self.evidence_group,
             strength=quality,
-            reliability=clamp01(1.0 - level.uncertainty),
+            # C9: 절대 가격(unc)을 [0,1] 로 읽던 버그 수정 — 무차원 정밀도 SSOT 사용.
+            reliability=level_precision(level, scale_fraction=tolerance),
             facts={"event": "closed_break_retest_acceptance", "level_id": level.id},
             reason=f"closed breakout and retest accepted beyond {level.id}",
             anchor_id=level.id,

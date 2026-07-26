@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import timedelta
 
-from auto_trade.levels.models import LevelRole
+from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import (
@@ -33,6 +33,24 @@ from auto_trade.scenario.models import (
 )
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import Side
+
+
+#: LEG1 트리거 인내시간 = 확인 타임프레임의 **5 배**(F8, 2026-07-26 퀀트 렌즈).
+#:
+#: 초판은 900초였는데 확인 캐덴스는 1h 종가다 — 900초 창 안에 1h 종가가 들어올 확률은 900/3600 =
+#: **25%** 이고, 들어와도 최대 한 개다. 즉 진입 트리거의 3/4 가 "확인할 봉이 아직 없다"로 조용히
+#: 만료됐다(가격이 실제로 앵커를 되찾았는지와 무관하게).
+#:
+#: 5 배는 새 값이 아니라 형제 무기의 관계식을 그대로 가져온 것이다: B/S 는 15m 확인에 4500초
+#: (= 15m × 5)를 준다(``B_breakout_day``/``S_sweep_reversal_swing`` ``_TRIGGER_PATIENCE_SECONDS``).
+#: 같은 관계를 1h 에 적용하면 3600 × 5 = 18000. 인내시간을 늘리는 것이 위험을 늘리지 않는 이유:
+#: 무효화는 시계가 아니라 가격이 소유하고(``expires_at=None``, 아래), 트리거는 "앵커 터치 후 종가
+#: 되찾음"이라 조건이 성립하지 않으면 아무 일도 일어나지 않는다.
+_TRIGGER_PATIENCE_SECONDS = 3600 * 5
+
+#: ``anchor_contract`` 가 선언한 계보 — 진입/무효화/목표 기하를 모두 이 kind 에서 고른다
+#: (grok S1, 2026-07-26: 계약이 "책에 SWING 존재"만 검사해 VPVR 기하가 새어 들어갈 수 있었다).
+_LEVEL_KIND = LevelKind.SWING
 
 
 class PullbackSwingBlueprint(ScenarioBlueprint):
@@ -71,11 +89,19 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
 
         if opinion.side is Side.LONG:
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
-            deeper = [level for level in level_book.supports if entry and level.hi < entry.lo]
+            deeper = [
+                level
+                for level in level_book.supports
+                if level.kind is _LEVEL_KIND and entry and level.hi < entry.lo
+            ]
             invalidation_anchor = max(deeper, key=lambda level: level.mid) if deeper else entry
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                [lv for lv in level_book.resistances if lv.lo > mark],
+                [
+                    lv
+                    for lv in level_book.resistances
+                    if lv.kind is _LEVEL_KIND and lv.lo > mark
+                ],
                 reference=mark, side=Side.LONG, policy=target_policy,
             )
             boundary = (
@@ -87,11 +113,19 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             expected_path = "support reclaim then continuation to overhead resistance"
         else:
             entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
-            deeper = [level for level in level_book.resistances if entry and level.lo > entry.hi]
+            deeper = [
+                level
+                for level in level_book.resistances
+                if level.kind is _LEVEL_KIND and entry and level.lo > entry.hi
+            ]
             invalidation_anchor = min(deeper, key=lambda level: level.mid) if deeper else entry
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                [lv for lv in level_book.supports if lv.hi < mark],
+                [
+                    lv
+                    for lv in level_book.supports
+                    if lv.kind is _LEVEL_KIND and lv.hi < mark
+                ],
                 reference=mark, side=Side.SHORT, policy=target_policy,
             )
             boundary = (
@@ -135,7 +169,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             trigger=TriggerSpec(
                 "touch_anchor",
                 "close_reclaims_anchor",
-                900,
+                _TRIGGER_PATIENCE_SECONDS,
                 "1h",
                 not_before=source_boundary,
             ),

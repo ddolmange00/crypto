@@ -252,11 +252,15 @@ def test_watcher_advances_one_event_per_tick_then_emits_one_intent():
 def test_closed_bar_invalidation_beats_trigger_and_emits_no_intent():
     scenario = _scenario()
     runtime = _runtime(scenario, LegState.APPROACHING)
+    # F9 (2026-07-26): 이 시나리오의 무효화 경계는 ``anchor.lo - anchor.uncertainty`` 이고, 그
+    # ``uncertainty`` 가 생산 관계식((hi-lo)/2)으로 정정되면서 94.75 -> 94.00 으로 내려갔다.
+    # 종가 94.0 은 이제 경계 **위**(= 무효화 아님)이므로, 경계를 확실히 넘긴 종가를 넣는다.
+    assert scenario.invalidation.boundary == 94.0
     result = _watch(
         scenario,
         scenario.legs[0],
         runtime,
-        _snapshot(mark=94.0, close=94.0),
+        _snapshot(mark=93.5, close=93.5),
     )
     assert result.action is WatchAction.EVENT
     assert result.code == "scenario_invalidated"

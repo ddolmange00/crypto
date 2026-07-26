@@ -14,6 +14,7 @@ from auto_trade.observe.health import (
     FieldRequirement,
     assess_fields,
 )
+from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.models import CandleBar, MarketConditionSet, SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import Observed
 
@@ -171,6 +172,12 @@ def build_symbol_snapshot(
             )
         },
         "condition_revision": market_conditions.revision,
+        # Deliberately ABSENT from the fingerprint: the DC-4 ``trend_facts`` block (and the
+        # DC-1 per-bar flow fields, same rationale). The frame_id identifies the *market
+        # frame*, and every trend fact is a pure function of the closed candles already
+        # hashed above plus statically declared periods — adding it would contribute zero
+        # discriminating power while breaking byte-identity with every pre-DC-4 frame_id
+        # (and with every persisted decision that references one).
     }
     encoded = json.dumps(
         identity, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str
@@ -185,6 +192,12 @@ def build_symbol_snapshot(
         candles=closed_candles,
         data_health=health,
         market_conditions=market_conditions,
+        # Derived from the truncated closed window (not the raw fetch), so the stack/slope a
+        # consumer reads is computed over exactly the bars the snapshot exposes.
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in closed_candles.items()
+        },
     )
 
 

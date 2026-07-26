@@ -234,7 +234,24 @@ def _mean(values: Sequence[float]) -> float:
 
 
 def _ema_last(values: Sequence[float], span: float) -> float:
-    """Full-series EMA ending at the last value (byte-identical to V2 _ema_last)."""
+    """Full-series EMA ending at the last value (byte-identical to V2 _ema_last).
+
+    Deliberately NOT the shared EMA organ (``observe/indicators.py::ema_series``, DC-4), and
+    the divergence is recorded here rather than left to be "discovered" later (§3-J). Two
+    numerical differences, either of which alone breaks byte-parity:
+
+    1. Seed — this one starts at ``values[0]`` (so the earliest bar keeps a residual weight);
+       the organ seeds on the simple mean of the first ``span`` values (Wilder-style init,
+       the convention every weapon uses).
+    2. Update form — ``ema += alpha * (value - ema)`` is algebraically equal to the organ's
+       ``alpha * value + (1 - alpha) * ema`` but not equal in floating point.
+
+    Swapping to the organ would therefore move the soft conviction score of every open
+    position, which is a *measured* behaviour change (own slice, own before/after ledger
+    comparison) — not something a shared-organ refactor may do silently. Until then this is
+    the one intentional EMA dialect in the tree; ``span`` is also float-typed here (V2
+    parity) whereas the organ contracts an integer period.
+    """
     alpha = 2.0 / (span + 1.0)
     ema = values[0]
     for value in values:

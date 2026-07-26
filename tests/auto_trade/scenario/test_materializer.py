@@ -42,7 +42,13 @@ from auto_trade.strategy.models import (
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
 
 
-def _level(level_id, role, lo, mid, hi):
+def _level(level_id, role, lo, mid, hi, *, touches=3):
+    """SWING level in PRODUCER shape (F9, 2026-07-26): ``uncertainty=(hi-lo)/2`` and
+    ``base_strength=n/(n+1)``. The old fixture invented ``uncertainty=0.25`` on a 2.0-wide band (4x
+    off), and the invalidation boundary is derived from exactly that field. Band width vs the
+    round-trip-fee cap is a known residual — see the note in
+    ``tests/auto_trade/strategy/test_pilot_detectors.py::_level``.
+    """
     return Level(
         id=level_id,
         symbol="BTCUSDT",
@@ -51,11 +57,13 @@ def _level(level_id, role, lo, mid, hi):
         lo=lo,
         mid=mid,
         hi=hi,
-        base_strength=0.8,
-        uncertainty=0.25,
-        evidence=LevelEvidence(touch_count=3, source_families=frozenset({"swing"})),
+        base_strength=touches / (touches + 1),
+        uncertainty=(hi - lo) / 2,
+        evidence=LevelEvidence(
+            touch_count=touches, age_bars=4, source_families=frozenset({"swing"})
+        ),
         provenance=(
-            LevelProvenance("closed_candles", "1h", NOW, NOW, "frame-1"),
+            LevelProvenance("swing_pivot_cluster", "1h", NOW, NOW, "frame-1"),
         ),
     )
 
@@ -242,8 +250,13 @@ def test_runtime_target_policy_is_bound_into_authoritative_candidate_identity():
         _book(),
         _snapshot(),
         _registry(),
+        # F9 (2026-07-26): 픽스처 ``uncertainty`` 가 생산 관계식((hi-lo)/2)으로 정정되면서 무효화
+        # 경계가 94.75 -> 94.00 으로 내려가 rung gap 이 4.25 -> 5.00(rung depth = 진입가의 2.146%
+        # -> 2.525%)이 됐다. 이 테스트의 뜻은 "높은 수수료는 rung 을 기각한다"이므로 그 뜻이 성립
+        # 하는 요율로 올린다: 임계 = fee/0.33 이므로 0.010 -> 3.030% > 2.525% 기각.
+        # (0.008 = 2.424% 는 정정된 기하에서 통과해버려 테스트가 뜻을 잃는다.)
         target_policy=StructuralTargetPolicy(
-            round_trip_fee_fraction=0.008,
+            round_trip_fee_fraction=0.010,
             max_cost_to_reward=0.33,
         ),
     ).candidate

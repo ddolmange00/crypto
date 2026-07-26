@@ -230,6 +230,13 @@ def materialize_scenario(
     if _unsupported_overlays(blueprint, snapshot):
         return _result(MaterializationAction.DEFER, "market_state_unsupported")
 
+    # ⚠️ 이 검사는 **존재(presence)** 만 본다 — "책에 그 kind 가 하나라도 있는가". "blueprint 가
+    # 실제로 그 kind 의 기하를 썼는가"는 검사하지 않는다(F3, 2026-07-26 퀀트/grok 렌즈). 즉
+    # ``all_of={"swing"}`` 를 선언한 무기가 책의 SWING 존재만으로 통과한 뒤 VPVR 노드 좌표로
+    # 시나리오를 만들 수 있었다. 현재는 **각 무기가 자기 후보 순회를 선언한 kind 로 묶어** 그 구멍을
+    # 막는다(``weapons/{A_pullback_swing,B_breakout_day,S_sweep_reversal_swing}`` 의 ``_LEVEL_KIND``);
+    # 해결된 앵커의 kind 를 이 층에서 강제하는 전면 개정(계약을 '사용된 기하'로 재정의)은 별도
+    # 슬라이스로 이월한다 — 그것은 18 개 무기 전부의 계약 의미를 바꾸는 변경이다.
     available_kinds = {
         level.kind.value
         for level in level_book.supports + level_book.resistances + level_book.nodes

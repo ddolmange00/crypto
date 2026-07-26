@@ -18,6 +18,8 @@ from auto_trade.levels.models import (
 )
 from auto_trade.levels.naked_poc import build_naked_poc_facts
 from auto_trade.levels.profile import VolumeNode, build_volume_profile
+from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
+from auto_trade.levels.swing import SwingLevelFacts, build_swing_levels
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
@@ -69,6 +71,64 @@ def _level_from_node(
         ),
         provenance=(provenance,),
         metadata={"allocation_method": "range_overlap_uniform"},
+    )
+
+
+def _level_from_swing(
+    *,
+    snapshot: SymbolSnapshot,
+    timeframe: str,
+    role: LevelRole,
+    facts: SwingLevelFacts,
+) -> Level:
+    """One horizontal pivot-cluster level (SWING lineage, DC-3).
+
+    Provenance is the pivot's own clock, not the frame watermark: ``observed_at`` = the close of the
+    touching bar, ``confirmed_at`` = the close of the bar that made it confirmable. That is strictly
+    more honest than stamping both with the watermark (as the VPVR lineage must, because a profile is
+    a whole-window aggregate with no single event time) and it puts this level's no-lookahead
+    boundary in the book where a replay can audit it.
+
+    The band is the ACTUAL touched-price dispersion (lowest..highest pivot in the cluster), not a
+    fabricated tolerance, and the producer caps that dispersion at one round trip
+    (``levels/swing._cluster`` condition 2) so ``uncertainty <= separation / 2`` always. A ZERO-width
+    band therefore means "two or more touches landed on the identical price", not "single touch" —
+    single-touch clusters are never published (``_MIN_TOUCHES_FOR_A_LINE``). Widening the band to some
+    tick multiple would loosen every ``level.hi < entry.low`` style test in the consumers for no
+    evidence.
+    """
+    provenance = LevelProvenance(
+        source="swing_pivot_cluster",
+        timeframe=timeframe,
+        observed_at=facts.newest_touch_at,
+        confirmed_at=facts.newest_confirmed_at,
+        input_frame_id=snapshot.frame_id,
+    )
+    return Level(
+        id=_level_id(snapshot.symbol, timeframe, LevelKind.SWING, facts.price),
+        symbol=snapshot.symbol,
+        role=role,
+        kind=LevelKind.SWING,
+        lo=facts.low,
+        mid=facts.price,
+        hi=facts.high,
+        base_strength=max(0.0, min(1.0, facts.base_strength)),
+        uncertainty=(facts.high - facts.low) / 2.0,
+        evidence=LevelEvidence(
+            touch_count=facts.touch_count,
+            age_bars=facts.age_bars,
+            prominence_atr=facts.prominence_atr,
+            source_families=frozenset({"swing"}),
+        ),
+        provenance=(provenance,),
+        metadata={"cluster_rule": "fee_separated_average_linkage"},
+    )
+
+
+def _publishes_swing(timeframe: Timeframe) -> bool:
+    """Is this window's horizon structural enough to carry a horizontal level? (see levels/swing.py)"""
+    return timeframe_rank_seconds(timeframe) >= timeframe_rank_seconds(
+        STRUCTURAL_MIN_TIMEFRAME
     )
 
 
@@ -130,6 +190,38 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
             # "그 지평을 판정하지 못함"을 구분할 수 있게 한다.
             abstained_timeframes.append(timeframe.value)
             continue
+        # ── SWING 계보 (DC-3, 2026-07-26): 수평 피벗 클러스터. VPVR 과 **공존**한다 ──
+        # kind 가 다르므로 기존 소비자의 kind 필터(``_MAJOR_ANCHOR_KINDS``/``_MAJOR_BARRIER_KINDS``/
+        # ``_NODE_TARGET_KINDS`` = 전부 VPVR 집합)는 자연히 이 계보를 구분한다 — 트레일 앵커·배리어
+        # 심판은 지금 그대로 VPVR 만 읽는다. 반대로 kind 를 안 거르는 표면(무기 blueprint/detector 의
+        # ``level_book.supports`` 직접 순회)은 이 계보를 즉시 소비한다.
+        #
+        # abstain 판정의 **단일 권위는 위 ``profile.structure_abstained``** 다(F11, 2026-07-26 퀀트
+        # 렌즈). ``build_swing_levels`` 도 같은 술어를 자체 가드로 갖지만, 그것은 원가격 min/max 로
+        # 재는 반면 프로파일은 격자로 재구성한 ``price_min + bins*bin_size`` 로 잰다 — 두 값은 1 ULP
+        # 어긋날 수 있고, 그러면 "abstain 으로 기록된 TF 가 SWING 은 발행"하는 상태가 생겨
+        # ``LevelBook.structure_abstained_timeframes`` 불변식(models.py)이 깨진다. 그래서 이 블록을
+        # abstain ``continue`` **뒤에** 두어, 책 안에서는 판정이 한 곳에서만 내려지게 한다(swing 쪽
+        # 자체 가드는 직접 호출 API 를 위한 다중 방어로 남는다).
+        if _publishes_swing(timeframe):
+            for facts in build_swing_levels(
+                candles,
+                timeframe=timeframe.value,
+                watermark=snapshot.coherent_watermark,
+                config=config,
+            ):
+                swing_role = (
+                    LevelRole.SUPPORT if facts.price < mark_price else LevelRole.RESISTANCE
+                )
+                swing_level = _level_from_swing(
+                    snapshot=snapshot,
+                    timeframe=timeframe.value,
+                    role=swing_role,
+                    facts=facts,
+                )
+                (
+                    supports if swing_role is LevelRole.SUPPORT else resistances
+                ).append(swing_level)
         for node in profile.hvn:
             role = LevelRole.SUPPORT if node.price < mark_price else LevelRole.RESISTANCE
             level = _level_from_node(

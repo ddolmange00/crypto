@@ -31,6 +31,16 @@ class LevelConfig:
     value_area_fraction: float = 0.70
     hvn_mean_factor: float = 1.0
     peak_separation_fraction: float = 0.05
+    #: Confirmed-pivot half-window of the SWING lineage (``levels/swing.py``). 2 is NOT a new dial:
+    #: every existing pivot reader defaults to the same half-window (``manage/payoff.py`` trail
+    #: anchor, ``manage/adds.py`` pyramid structure, ``manage/evidence.py`` conviction — all
+    #: ``swing_pivot_k: int = 2``), so the book and the 08 lane call the same bar a pivot. Forking it
+    #: would let the trail anchor on a pivot the book denies exists.
+    swing_pivot_k: int = 2
+    #: ATR period for the SWING ``prominence_atr`` evidence. 14 = the single ATR period already used
+    #: at every consumer of ``wilder_atr`` (payoff/evidence/barrier_facts/manage_execution/entry
+    #: invalidation), so prominence is measured with the ruler the rest of the system trades on.
+    swing_atr_period: int = 14
     tick_size: float = 0.01
     minimum_candles: int = 10
     naked_poc_max_age_sessions: int = 10
@@ -58,6 +68,18 @@ class LevelConfig:
             or not 0 < self.peak_separation_fraction <= 0.5
         ):
             raise ValueError("peak_separation_fraction must be in (0, 0.5]")
+        if (
+            isinstance(self.swing_pivot_k, bool)
+            or not isinstance(self.swing_pivot_k, int)
+            or self.swing_pivot_k < 1
+        ):
+            raise ValueError("swing_pivot_k must be an integer of at least one")
+        if (
+            isinstance(self.swing_atr_period, bool)
+            or not isinstance(self.swing_atr_period, int)
+            or self.swing_atr_period < 2
+        ):
+            raise ValueError("swing_atr_period must be an integer of at least two")
         if not math.isfinite(self.tick_size) or self.tick_size <= 0:
             raise ValueError("tick_size must be finite and positive")
         if (

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from auto_trade.levels.models import LevelKind
+from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
@@ -20,6 +22,10 @@ from auto_trade.strategy.models import EvidenceGroup, Side, SignalDetection
 
 
 _STRATEGY = "S_sweep_reversal_swing"
+
+#: ``anchor_contract=AnchorContract(all_of={"swing"})`` 의 뜻 = "이 무기는 SWING 기하로 매매한다"
+#: (grok S1, 2026-07-26 — kind-blind 계약이 VPVR 기하 유출을 허용했다). 후보 순회를 kind 로 묶는다.
+_LEVEL_KIND = LevelKind.SWING
 
 
 def _detection_ttl(context: DetectionContext) -> int:
@@ -52,19 +58,28 @@ def _setup(context: DetectionContext):
         )
     candidates = []
     for level in context.level_book.supports:
+        if level.kind is not _LEVEL_KIND:
+            continue
         depth = (level.lo - sweep.low) / level.mid
         if minimum <= depth <= maximum and reclaim.close > level.hi:
             candidates.append((depth, level, Side.LONG))
     for level in context.level_book.resistances:
+        if level.kind is not _LEVEL_KIND:
+            continue
         depth = (sweep.high - level.hi) / level.mid
         if minimum <= depth <= maximum and reclaim.close < level.lo:
             candidates.append((depth, level, Side.SHORT))
     if not candidates:
         return None
+    # C9: 순위키의 두께 패널티도 무차원이어야 한다 (grok S1). 절대 ``uncertainty`` 를 강도에서
+    # 빼면 고가 심볼에서 패널티가 강도를 압도해(BTC unc~10 vs strength<=1) **두꺼운 SWING 이 얇은
+    # VPVR 에 상시 패배**한다. ``1 - level_precision`` = 같은 SSOT 로 정규화한 두께 비율이므로
+    # 0.10 이라는 가중치가 "밴드 반폭이 최소 sweep 깊이만큼 두꺼우면 강도 0.10 손실"을 뜻한다.
     depth, level, side = max(
         candidates,
         key=lambda item: (
-            item[1].base_strength - 0.10 * item[1].uncertainty,
+            item[1].base_strength
+            - 0.10 * (1.0 - level_precision(item[1], scale_fraction=minimum)),
             -abs(reclaim.close - item[1].mid),
             -item[0],
         ),
@@ -87,13 +102,15 @@ class RangeEdgeSweepDetector:
             return None
         _, _, _, level, side, depth = setup
         strength = clamp01(0.60 * level.base_strength + 0.40 * depth / 0.02)
+        minimum = parameter(context, "sweep_min_depth_fraction", 0.001, lower=0.0, upper=0.03)
         return detection(
             context,
             detector_id=self.detector_id,
             side=side,
             group=self.evidence_group,
             strength=strength,
-            reliability=clamp01(1.0 - level.uncertainty),
+            # C9: 절대 가격(unc)을 [0,1] 로 읽던 버그 수정 — 무차원 정밀도 SSOT 사용.
+            reliability=level_precision(level, scale_fraction=minimum),
             facts={"event": "range_edge_sweep_reclaim", "depth_fraction": depth, "level_id": level.id},
             reason=f"range edge {level.id} was swept and reclaimed on closed bars",
             anchor_id=level.id,

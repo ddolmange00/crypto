@@ -70,8 +70,26 @@ def _level(
     mid: float,
     hi: float,
     *,
-    strength: float = 0.85,
+    touches: int = 3,
+    strength: float | None = None,
 ) -> Level:
+    """A SWING level in the shape the PRODUCER actually emits (F9, 2026-07-26).
+
+    The pre-DC-3 fixture invented ``uncertainty=0.15`` on a 2.0-wide band and stamped a 15m
+    provenance — neither is producible, and the uncertainty error propagated straight into the
+    invalidation boundary (``anchor.lo - uncertainty``), so the tested stop geometry was ~6.7x
+    tighter than any real level would give. The producer relations
+    (``levels/swing.py``/``levels/book.py``) are:
+
+        uncertainty   = (hi - lo) / 2          # band is the touched-price dispersion
+        base_strength = n / (n + 1)            # Laplace shrinkage on the touch count
+        provenance TF >= STRUCTURAL_MIN_TIMEFRAME   # H1 floor
+
+    KNOWN residual (deliberate, documented rather than silently wrong): these bands are 2.0 wide at
+    price ~100 = 2% of price, whereas the producer caps a band at one round-trip fee (0.1%). Fixing
+    that means re-deriving every candle fixture in this file from ``build_level_book``; it is a
+    separate slice. What matters for these detector tests is the RELATIONS above, which now hold.
+    """
     return Level(
         id=level_id,
         symbol="BTCUSDT",
@@ -80,14 +98,15 @@ def _level(
         lo=lo,
         mid=mid,
         hi=hi,
-        base_strength=strength,
-        uncertainty=0.15,
+        base_strength=touches / (touches + 1) if strength is None else strength,
+        uncertainty=(hi - lo) / 2,
         evidence=LevelEvidence(
-            touch_count=3,
+            touch_count=touches,
+            age_bars=4,
             prominence_atr=1.5,
             source_families=frozenset({"swing"}),
         ),
-        provenance=(LevelProvenance("closed_candles", "15m", NOW, NOW, "frame-1"),),
+        provenance=(LevelProvenance("swing_pivot_cluster", "1h", NOW, NOW, "frame-1"),),
     )
 
 

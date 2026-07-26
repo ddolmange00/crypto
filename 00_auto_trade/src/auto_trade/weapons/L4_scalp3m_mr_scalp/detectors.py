@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.indicators import wilder_atr
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
@@ -58,19 +59,6 @@ def _wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
         return 100.0
     ratio = average_gain / average_loss
     return 100.0 - 100.0 / (1.0 + ratio)
-
-
-def _wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
-    if len(series) < period + 1:
-        return None
-    ranges = tuple(
-        max(current.high - current.low, abs(current.high - previous.close), abs(current.low - previous.close))
-        for previous, current in zip(series, series[1:])
-    )
-    value = sum(ranges[:period]) / period
-    for item in ranges[period:]:
-        value = ((period - 1) * value + item) / period
-    return value if math.isfinite(value) and value > 0 else None
 
 
 def _rejection(trigger: CandleBar, envelope: AnchorBand, side: Side, wick_ratio: float) -> bool:
@@ -140,7 +128,7 @@ class Scalp3mMeanReversionDetector:
         prior, trigger = series[:-1], series[-1]
         deviations = parameter(context, "scalp3m_bb_std", 2.0, lower=0.5, upper=5.0)
         envelope = _bollinger(tuple(bar.close for bar in prior), bb_period, deviations)
-        atr = _wilder_atr(prior, atr_period)
+        atr = wilder_atr(prior, atr_period)
         rsi = _wilder_rsi(tuple(bar.close for bar in series), rsi_period)
         if envelope is None or atr is None or rsi is None:
             return None

@@ -240,6 +240,64 @@ def candle_cadence_errors(
 
 
 @dataclass(frozen=True)
+class TrendFacts:
+    """Per-timeframe direction facts of one closed-bar window: EMA stack + 빗각 (DC-4).
+
+    Values only — the *ordering* of the stack and the sign of the slope are facts; whether
+    either supports a side is a judgment owned by 03/08. Produced by
+    ``observe/indicators.py::build_trend_facts`` (the single EMA/slope definition); every
+    member abstains independently with ``None`` so a short window is a well-formed fact
+    with absent members, never a fabricated number.
+
+    ``slope_atr_per_bar`` is dimensionless (least-squares price slope per bar divided by
+    the window's own Wilder ATR), so it is comparable across symbols and timeframes.
+    """
+
+    ema_periods: Tuple[int, ...]
+    ema_values: Tuple[Optional[float], ...]
+    slope_lookback: int
+    slope_atr_per_bar: Optional[float]
+
+    def __post_init__(self) -> None:
+        periods = tuple(self.ema_periods)
+        if not periods:
+            raise ValueError("trend facts must declare at least one EMA period")
+        for period in periods:
+            if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+                raise ValueError("trend facts EMA periods must be integers of at least two")
+        if any(left >= right for left, right in zip(periods, periods[1:])):
+            raise ValueError("trend facts EMA periods must be strictly ascending")
+        values = tuple(self.ema_values)
+        if len(values) != len(periods):
+            raise ValueError("trend facts EMA values must align 1:1 to the periods")
+        for value in values:
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError("trend facts EMA values must be finite and positive")
+        if (
+            isinstance(self.slope_lookback, bool)
+            or not isinstance(self.slope_lookback, int)
+            or self.slope_lookback < 2
+        ):
+            raise ValueError("trend facts slope_lookback must be an integer of at least two")
+        if self.slope_atr_per_bar is not None and not math.isfinite(self.slope_atr_per_bar):
+            raise ValueError("trend facts slope_atr_per_bar must be finite when present")
+        object.__setattr__(self, "ema_periods", periods)
+        object.__setattr__(self, "ema_values", values)
+
+    def ema(self, period: int) -> Optional[float]:
+        """The current EMA of ``period``, or ``None`` when the window was too short.
+
+        Raises for a period this fact does not carry: an undeclared period is a wiring
+        error, and returning ``None`` for it would be indistinguishable from "declared but
+        not yet seeded" (fail-closed rather than silently neutral).
+        """
+        for declared, value in zip(self.ema_periods, self.ema_values):
+            if declared == period:
+                return value
+        raise ValueError(f"trend facts carry no EMA period {period}")
+
+
+@dataclass(frozen=True)
 class BookLevel:
     price: float
     quantity: float
@@ -285,6 +343,9 @@ class OrderBookSnapshot:
             _aware(self.received_at, "received_at")
 
 
+_NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class SymbolSnapshot:
     frame_id: str
@@ -295,6 +356,14 @@ class SymbolSnapshot:
     candles: Mapping[Timeframe, Tuple[CandleBar, ...]]
     data_health: DataHealth
     market_conditions: MarketConditionSet
+    # ── Additive derived direction block (DC-4, optional, default absent) ──────
+    # One :class:`TrendFacts` per timeframe the snapshot carries candles for, derived by
+    # ``observe/builder.py`` from the SAME watermark-truncated closed window stored above
+    # (so a consumer can never read a stack computed over a different window than the bars
+    # it sees). Additive with an empty default: every pre-DC-4 construction stays valid and
+    # an empty mapping means "this producer did not derive them", never "flat trend".
+    # NOT part of the frame_id fingerprint — see the rationale in builder.py's identity dict.
+    trend_facts: Mapping[Timeframe, "TrendFacts"] = _NO_TREND_FACTS
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -334,7 +403,17 @@ class SymbolSnapshot:
         for series in copied_candles.values():
             validate_closed_candles(series, watermark=self.coherent_watermark)
 
+        copied_trend = dict(self.trend_facts)
+        for timeframe, facts in copied_trend.items():
+            if not isinstance(facts, TrendFacts):
+                raise ValueError("trend_facts values must be TrendFacts")
+            if timeframe not in copied_candles:
+                raise ValueError(
+                    f"trend_facts carry timeframe '{timeframe.value}' with no candles"
+                )
+
         object.__setattr__(self, "frame_id", frame_id)
         object.__setattr__(self, "symbol", symbol)
         object.__setattr__(self, "fields", MappingProxyType(copied_fields))
         object.__setattr__(self, "candles", MappingProxyType(copied_candles))
+        object.__setattr__(self, "trend_facts", MappingProxyType(copied_trend))
