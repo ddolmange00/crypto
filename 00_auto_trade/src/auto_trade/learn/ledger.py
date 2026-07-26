@@ -38,6 +38,14 @@ class EventConflict(RuntimeError):
     pass
 
 
+def _prefix(value: str) -> str:
+    """Validate a ``source_sequence`` namespace prefix (an empty one = a full-table scan)."""
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("source sequence prefix must be non-empty")
+    return normalized
+
+
 def _reject_non_monotonic_correction(event: EventEnvelope, prior: EventEnvelope) -> None:
     """A correction (``prior_event_id`` set) may not carry an availability clock that runs
     behind the event it supersedes — time cannot go backwards along a correction chain, or a
@@ -82,6 +90,18 @@ class InMemoryEventLedger:
     def events(self) -> tuple[EventEnvelope, ...]:
         with self._lock:
             return tuple(self._events)
+
+    def events_by_source_prefix(
+        self, source: str, prefix: str
+    ) -> tuple[EventEnvelope, ...]:
+        """Events of ``source`` whose ``source_sequence`` starts with ``prefix`` (append order)."""
+        prefix = _prefix(prefix)
+        with self._lock:
+            return tuple(
+                event
+                for event in self._events
+                if event.source == source and event.source_sequence.startswith(prefix)
+            )
 
 
 # ── EventEnvelope codec (durable JSON, deterministic; reconstructs via build_event) ──
@@ -266,6 +286,31 @@ class SqliteEventLedger:
             rows = connection.execute(
                 "SELECT event_id, event_json FROM evidence_events ORDER BY seq"
             ).fetchall()
+        return self._rebuild(rows)
+
+    def events_by_source_prefix(
+        self, source: str, prefix: str
+    ) -> Tuple[EventEnvelope, ...]:
+        """Events of ``source`` whose ``source_sequence`` starts with ``prefix`` (append order).
+
+        A narrow, INDEXED read (the P2-KX kill-counterfactual join's access path): the half-open
+        range ``[prefix, prefix+\\uffff)`` on the ``UNIQUE (source, source_sequence)`` index selects
+        one namespace without a LIKE scan, so the join never deserializes the whole ledger (26k rows
+        live-measured 2026-07-26) to find a handful of kill events. An empty prefix is rejected —
+        that would be the full scan this read exists to avoid.
+        """
+        prefix = _prefix(prefix)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT event_id, event_json FROM evidence_events "
+                "WHERE source = ? AND source_sequence >= ? AND source_sequence < ? "
+                "ORDER BY seq",
+                (source, prefix, prefix + "￿"),
+            ).fetchall()
+        return self._rebuild(rows)
+
+    @staticmethod
+    def _rebuild(rows) -> Tuple[EventEnvelope, ...]:
         rebuilt: list[EventEnvelope] = []
         for row in rows:
             event = deserialize_event(row["event_json"])

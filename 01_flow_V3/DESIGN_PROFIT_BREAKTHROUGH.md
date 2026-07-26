@@ -439,6 +439,334 @@ reaper가 정리하므로 **전략별 손실 귀속이 사후 복원 불가**(10
 구조 상한 = 심볼당 1포지션 × 6심볼이며, "더 나은 셋업의 기존 포지션 교체"(M6 reverse/교체
 계약 + arbiter 비교)가 기회비용을 여는 열쇠임을 데이터가 확인. M6 슬라이스 설계에 반영.
 
+### ⚡⚡ G1 2차 측정 (07-27 01:xx · n=110 청산) — **손실 엔진이 이름을 얻었다: 능동 관리 청산**
+
+D0-c 로 `cell_key` 가 영속된 뒤 처음으로 **전략별·채널별 귀속이 가능**해졌다. `exit_reviews`
+전량(n=110, `realized_net_r` 합 **−16.47R**) 직접 쿼리:
+
+**① 종료 채널로 가른 순간 손익이 완전히 갈라진다**
+
+| 종료 채널 | n | sum net-R | 평균 peak MFE |
+|---|---|---|---|
+| `manage_reduce` (관리층 **능동** 청산) | 54 | **−23.48R** | 0.14R |
+| `protective_leg` (레스팅 스톱·트레일 = **수동**) | 56 | **+7.00R** | 1.07R |
+
+**수동 보호 레그는 흑자다(+7.0R). 적자는 전부 능동 관리 청산에서 나온다(−23.5R).**
+
+**② 능동 청산을 상황별로 분해**
+
+| terminal_situation | n | sum net-R | 평균 MFE | 평균 보유 |
+|---|---|---|---|---|
+| `structural_invalidation` | 34 | **−18.93R** | **0.143R** | 232분 |
+| `time_budget_exhausted` | 12 | −2.66R | **0.000R** | 131분 |
+| `scenario_expired` | 7 | −1.52R | **0.000R** | 42분 |
+| `thesis_disqualifier_fired` | 1 | −0.36R | 0.000R | 15분 |
+
+`structural_invalidation` **34건 중 승리 0건.**
+
+**🔴 정정(07-27 03:0x — 내 측정 오염 자백)**: 위 표와 이하 서술의 "평균 MFE"·"MFE 정확히 0.000" 수치는
+**오염**이다. `exit_reviews.peak_favorable_r` 은 07-25 16:00 이후 종료분 **13건에만 존재**(99건 None —
+배치 절단 산물)하고, 내 집계 스크립트의 `if pk else 0` 가드가 **빈 리스트를 0.000 으로 출력**했다.
+"MFE 정확히 0.000인 19건(time_budget·scenario_expired)" 주장은 **철회한다** — 그 19건은 MFE 가 0 이
+아니라 **미측정(None)**이다. 유효하게 남는 것: ①채널·상황별 net-R 분해(realized_net_r 은 112건 완전)
+②markout 반사실(110/110 평가가능) ③`structural_invalidation` 저 MFE 자체는 **별도 파이프라인**인
+capture_audit(1차 측정, 평균 MFE 0.174R)가 독립 산출한 값이라 방향은 유지 — 단 이 문서의 소수점
+수치는 13건 부분표본 기준이므로 인용 금지.
+
+**③ 무기·국면 귀속 (n 작음 — 개별 셀은 신뢰구간 넓다, 집계만 강하다)**
+
+| strategy_id | regime | n | sum net-R | 평균 MFE |
+|---|---|---|---|---|
+| `A5_htf_day_pullback` | **transition** | 11 | −5.99R | 0.153 |
+| `A6_breakdown_short_swing` | **transition** | 5 | −3.41R | **0.000** |
+| `A5_htf_day_pullback` | trend | 4 | −2.04R | 0.108 |
+| `RF6_lsr_flat_funding_scalp` | transition | 4 | −2.24R | 0.141 |
+| `L1_fvg_reclaim_day` | transition | 3 | −1.21R | 0.000 |
+
+전 종료 기준 무기별 net: A5 **−9.15R**(n=30) · A6 **−4.53R**(n=34) · RF6 −3.55R(n=16) ·
+L1 **+1.52R**(n=13) · BM3 **+1.75R**(n=5) · C1 −0.65R(n=7).
+
+**④ 내가 세운 가설 2개가 같은 세션에 전부 반증됐다 (§3-N — 기록으로 남긴다)**
+
+*가설 1 (기각)* "국면 불일치가 원인 — A5·A6 가 `transition` 에서 전제 없이 발화한다."
+→ **반증**: 국면별 전 종료 실측 `transition` n=72 평균 **−0.158R**(승률 39%) vs `trend` n=38 평균
+**−0.134R**(승률 34%). **두 국면이 똑같이 적자**이고 trend 가 오히려 건당 더 나쁘다. 손실이 transition 에
+몰린 것은 거래의 65%가 거기서 일어나기 때문이지 국면 때문이 아니다. 참고로 `allowed_regimes`
+(`strategy/spec.py:104`)는 이미 존재하나 18 무기 중 12개가 TRANSITION 을 선언해 **변별력이 거의 없다**
+(국면 축을 조여도 이 손실은 안 줄어든다).
+
+*가설 2 (기각)* "능동 관리 청산(−23.5R)이 손실 엔진이다."
+→ **반증**: `markout_*`(청산 후 가격이 원래 방향으로 더 갔는지 = 진짜 반사실) 실측 n=110 전량 평가가능.
+
+| 채널/상황 | n | 청산후 final | "버텼으면 이득" |
+|---|---|---|---|
+| `manage_reduce` (능동) | 54 | **−0.083R** | 50% |
+| `protective_leg` (수동) | 56 | +0.123R | 61% |
+| ↳ `structural_invalidation` | 34 | **−0.147R** | 50% |
+
+`structural_invalidation` 으로 자른 뒤 가격은 평균 **0.147R 더 불리하게** 갔다 — **버텼으면 더 잃었다.**
+능동 청산은 제 일을 하고 있다. −23.5R 은 **선택 효과**(나쁜 트레이드가 능동 청산으로 간다)이지
+처치 효과가 아니다. 청산층을 건드리는 것은 이 손실을 줄이지 못한다.
+
+**남는 결론(반증을 통과한 것만)**: 청산은 정상이고 국면도 변별하지 못한다. 남는 것은 **진입에 edge 가
+없다**는 것 하나다 — 110건 E[net R] **−0.15R**, 그리고 청산 후에도 계속 불리하게 가므로 "일찍 잘랐다"로
+설명되지 않는다. *단 강도 정직화(§3-N)*: n=110, 건당 σ≈0.8R 이면 SE≈0.076R 이라 −0.15R 은 약 2σ —
+**"edge 없음이 입증됐다"가 아니라 "edge 가 입증되지 않았고 점추정은 음수"**다(Harvey-Liu-Zhu t>3 기준
+미달). 방향은 메모리의 기존 판정(gross $3.63 < 수수료 $5.15)과 일치한다.
+
+*동시에 관측된 기계 사실 3개(같은 이야기의 다른 면)*:
+- **라쳇이 한 번도 발화하지 않았다**: 로그의 스톱 라인 3,671건이 **전부 no-effect**.
+  사유 = `below_proof` 2,327(63%) · `no_improvement` 890 · `rung_preserved` 454.
+  0.5R 증명 문턱 아래에서는 스톱이 움직이지 않는데, 위 트레이드들의 MFE 는 0.14R 이라 **영원히 문턱 아래**다.
+- **ADD 승인율 1.1%**(risk_decisions 원장: allowed 14 / deny 1,260). deny 지배 binding =
+  `["trade_risk","group_budget"]` **729건(58%)** — R 예산 소진. 승인된 14건은 전부 ETH,
+  binding=`margin_capacity`, notional **$0.95~$71**(자본 $9,310 대비 먼지) = 러너 공장이 사실상 정지.
+- 즉 **진입 → (전제 불성립) → MFE 0.14R → 증명 문턱 미달 → 스톱 전진 없음 → ADD 예산 없음 →
+  4시간 뒤 능동 청산으로 사망**. 하나의 사슬이다.
+
+**⑤ 러너 공장이 죽은 기전 — 산술로 확정 (내 가설 3도 반증, 진짜 식이 나왔다)**
+
+*가설 3 (기각)* "전진한 스톱이 되돌려준 리스크를 예산이 credit 하지 않는다."
+→ **반증**: `risk/management.py:343-348` 이 `existing_loss_distance = entry − **current_stop**` 에
+`max(…, 0.0)` 을 씌운다. `current_stop` 생산자는 **라이브 최보호 STOP**(`manage_execution.py:2737-2755`)이라
+진입시 스톱이 아니다. BE 이상이면 기존 리스크가 **전액 credit** 되고 그 거동이 테스트로 잠겨 있다
+(`test_management_intent.py:1039` — BE+ 러너에서 `risk_cash == 100.0` 풀 R 복귀).
+
+*그래서 진짜 식은 이것이다* (E=평단, S₀=최초스톱, S=현재스톱, P=ADD가격, Q=기존수량):
+```
+q/Q = (S − S₀) / (P − S)
+```
+**ADD 가능 수량은 스톱이 전진한 거리에 정비례한다. 스톱이 안 움직였으면 q = 0 — 예외 없이.**
+
+*그리고 라쳇 실발화율을 측정했다* — **🔴정정(07-27): "전부 no-effect·발화 0회"는 내 오독**이었다.
+3,671은 F7 no-effect 텔레메트리 라인만 센 것이고 성공은 `manage decision … reason=accepted` 로
+기록된다. 전수 재집계: tighten_stop 결정 **178,063건 중 accepted 536건 = 실발화율 0.30%**
+(no_stop_candidate 계열 177,527: bare 153,964 · below_proof 14,363 · no_improvement 5,849 ·
+rung_preserved 3,351). "0회"가 아니라 **0.3%** — 방향은 유지되나(라쳇이 사실상 잠들어 있고 ADD 예산이
+안 열린다) 절대 서술은 철회한다.
+
+→ **두 측정이 정확히 맞물린다: 스톱 전진 0 ⇒ ADD 예산 0 ⇒ 피라미딩 0.** `no_addable_quantity` 663건과
+`["trade_risk","group_budget"]` binding 729건의 기전이 이것이고, 이는 **설계된 불변식**이지 회계 버그가
+아니다(설계 SSOT `06_risk/Goal.md:120`·`sizing.py:153-155` 독스트링이 Turtle sequencing 으로 명시).
+⚠️단 원전 Turtle 과의 괴리는 실재: 원전은 **유닛마다 스톱을 2N 으로 당겨** 결합 리스크를 1R 로 유지하며
+불타지만, 우리는 **스톱이 스스로 전진할 때까지 대기**한다. 같은 상한, 다른 점화 조건 — 그래서
+"1R 승자에 2번 불타면 3R"(§G2)은 **트레일 공격성과 커플링**돼 있는데 설계 문서에 그 결합이 없었다.
+
+**⑥ 그 아래서 발견된 별개 결함 3건 (사이징·증거금 — review_priority, 독립검수 대상)**
+
+| # | 결함 | 근거 | 효과 |
+|---|---|---|---|
+| M1 | **진입 레인이 증거금을 최대로 태운다** — `leverage = max(1, min(safe, ceil(notional/remaining_margin)))` 은 "들어가는 가장 낮은 정수 레버리지"라 posted margin 을 **최대화**한다. `notional ≤ remaining` 이면 leverage=1 = 명목가 전액을 증거금으로 | `risk/sizing.py:385-395` | 진입 1건이 0.50×equity 예산을 크게 먹어 후속 ADD·진입에 부스러기만 남김. 승인 ADD 14건이 $0.95~$71 인 직접 원인. **대표님 사이징 목표(증거금 30%×10배)와 정반대 방향** |
+| M2 | `lane=add` 의 `liquidation_buffer_unavailable` 138건은 **청산버퍼 문제가 아니라 잔여 증거금 0** — 사유 코드가 원인을 오도 | `sizing.py:344` + `liquidation.py:76-80` (available_margin ≤ 0 이면 즉시 0 반환) | 진단 오도(S2). M1 의 증상 |
+| M3 | **거래소 최소 명목가(minNotional) 미구현** — 설계는 "미달이면 수량 올리지 말고 DENY"인데(`06_risk/Goal.md:129-130`) `min_notional\|min_qty\|step_size\|lot_size` 전부 **0건**(`00_auto_trade/src` 전수) | grep 부재 | $0.95 ADD 가 승인·체결됨 = 실거래소면 거부될 크기. 페이퍼 원장에 먼지 체결이 실제 ADD 로 기록돼 **학습 오염** |
+| M4 | **한 포지션의 결함이 전 종목 ADD 를 죽인다** — 트레일이 가격을 추월하면 `stop_price=None`+`forced_unprotected` → `portfolio_heat_unknown_stop` → 포트폴리오 전역 deny | `portfolio_reducer.py:532-536` → `heat.py:76-81` → `management.py:211-212, 321-322` | **실측 23건**(확정 쿼리 완료 — 내 초기 추정 484건은 틀렸다, 아래 참조). blast radius 는 실재하나 현 규모는 작음 |
+| M5 | heat 축은 스톱 전진을 credit 하지 않는다 — `abs(mark − stop)` 이라 BE 스톱 러너가 자본 리스크 0인데 heat 를 계속 점유 | `risk/models.py:200-204` · `heat.py:76-86` | 현재 binding 관측 0건이므로 **잠재(S2)**. 러너가 늘면 즉시 병목이 됨 |
+
+**⑦ ADD deny 1,260건 전량 회계 (확정 쿼리 — 추정 아님)**
+
+| 사유 | 건수 | 처분 |
+|---|---|---|
+| `no_addable_quantity` (스톱 미전진 ⇒ 예산 0) | 663 | **설계된 불변식** — 라쳇 점화 조건 재설계 대상(⑤) |
+| `kill_entries` | **461** | **KILL-1 이 고치는 자기차단** — ENTRY+ADD 합산 카운터가 정상 피라미딩에 킬을 밟았다. 배치-11 배포로 해소 예정 |
+| `liquidation_buffer_unavailable` (=실제로는 잔여 증거금 0) | 138 | **M1** 증거금 배분 수술 |
+| `protection_debt` + `portfolio_heat_unknown_stop` | 23 | **M4** blast radius |
+
+→ **배치-11 배포만으로 ADD deny 의 37%(461/1,260)가 사라진다.** 내가 초기에 "binding NULL 484건이
+M4 전역 deny 일 것"이라 추정했으나 확정 쿼리 결과 461건이 `kill_entries` 였다 — 추정이 틀렸고
+실측이 KILL-1 의 가치를 훨씬 크게 만들었다.
+
+**→ 캠페인 1번 병목 재정의(2차, 반증 3회 후)**: 포획률도, 청산층도, 국면도 아니다.
+① **진입 edge 미입증**(E[net R] −0.15R, 청산 후에도 계속 불리) — 최상류.
+② **러너 공장 점화 조건 = 스톱 전진**인데 라쳇이 0회 발화 — `below_proof` 63%가 관문.
+③ **증거금 배분(M1)** 이 진입·ADD 를 동시에 굶긴다 — 가장 값싸고 결정적인 수정 후보이며
+대표님 사이징 목표와 직결.
+다음 슬라이스 순서: **M1·M3·M4 (사이징·증거금 수술)** → 라쳇 점화 조건 재설계(원전 Turtle 결합 복원)
+→ 진입 edge. ①이 최상류지만 ②③은 값싸고 확정적이며 ①의 측정 신호를 살려낸다(먼지 체결·전역 deny 가
+원장을 오염시키는 한 진입 edge 측정 자체가 못 믿을 값이 된다).
+
+### ⚡⚡⚡ 계좌 전 생애 손익 분해 (07-27 02:1x · `shadow_account_state`+`shadow_account_fills` 직접 쿼리)
+### — **총손실의 71%가 수수료다. 그리고 350 체결 전부가 taker다.**
+
+이번 캠페인에서 처음으로 **계좌 원장 자체**(청산 복기가 아니라 회계 SSOT)를 분해했다.
+
+| 항목 | 값 |
+|---|---|
+| seed | $10,000 |
+| **gross 실현손익** | **−$239.69** |
+| **지불 수수료** | **−$581.71** |
+| funding | +$0.20 |
+| 총손실 | **−$821.20 = 시드의 8.2%** |
+
+검산: `realized_pnl − fees_paid + funding_pnl = −821.20` ≈ `equity − seed = −819.01`(차이는 미실현).
+즉 `realized_pnl` 은 **수수료 차감 전(gross)** 이고, **수수료가 총손실의 71%** 다.
+
+**체결 350건 전수 분해:**
+
+| liquidity_role | action | 건수 | 수수료 | 명목가 | 실효율 |
+|---|---|---|---|---|---|
+| taker | entry | 118 | $281.87 | $690,635 | 0.0408% |
+| taker | reduce | 139 | $189.82 | $467,324 | 0.0406% |
+| (빈값) | protect | 58 | $97.11 | $235,336 | 0.0413% |
+| taker | add | 35 | $12.91 | $29,312 | 0.0440% |
+| **maker** | — | **0** | **$0** | — | — |
+
+- **총 체결 명목가 $1,422,607 / 자본 $9,180 = 자본 회전 155배.**
+- **maker 체결 0건 / 350건.**
+
+**🔴 그리고 maker 체결 시뮬레이터는 이미 완성돼 있다 — 호출자만 0이다.**
+`execute/queue_model.py` 에 `simulate_passive_fill`(`:282`)·`PassiveFill`(`:246`)·`PassiveOutcome`(`:78`)
++ 큐 위치 모델(`_queue_ahead` `:121`)·markout(`_signed_markout_bps` `:109`)·**maker 수수료 청구**
+(`:367` `fee_quote = filled_notional * maker_fee_rate`)가 전부 구현돼 있고 전용 테스트
+(`tests/auto_trade/execute/test_passive_fill.py`)까지 있다. 그런데 **런타임 호출자 전수 = 0**
+(`__init__.py` 재수출 + 자기 테스트뿐). 대조군 `simulate_aggressive_fill`(taker)은 런타임 3지점에서
+호출된다 — `app/entry_execution.py:777`(진입)·`app/manage_execution.py:3777`·`:4973`(관리 축소).
+코드베이스 자신도 알고 있다 — `scenario/geometry_primitives/ladder.py:131` 주석:
+*"our entry path is TAKER-ONLY (`simulate_aggressive_fill`; `app/fees` states the maker …)"*.
+
+**= 생산자를 완성해 놓고 소비자에 배선하지 않은 §3-O 결함**이고, 그 대가가 **총손실의 71%**다.
+즉 이 슬라이스는 "maker 시뮬레이션을 만든다"가 아니라 **"이미 있는 것을 꽂는다"** 다.
+
+**산술 (이것이 파산의 식이다)**: 왕복 taker 0.082% × 회전 155배 = **자본의 6.3%**가 수수료로 나갔다
+($582/$9,180 = 6.3% — 일치). 즉 **손익분기에 서려면 왕복당 gross 0.082% 를 먼저 벌어야 한다.**
+현재 gross 는 −$240 이므로 그 문턱에 도달조차 못 하고 있다.
+
+**전환 가능 물량과 상금(산술)**: protective(58건 $97)는 stop-market 이라 본질상 taker 로 남는다.
+entry(118·$282) + reduce(139·$190) + add(35·$13) = **$485 가 전환 대상**이고, maker 0.02% vs taker
+0.05% = **60% 절감 → 약 $291 = 이 기간 자본의 3.2%**. 총손실 8.2% 중 **3.2%p 를 전략 변경 0으로
+회수**한다. 진입 자체가 "존에 도달하면 산다"이므로 **존 경계에 지정가를 걸어두는 것이 원래
+자연스러운 형태**이고(지금은 도달을 감지한 뒤 시장가로 때린다), TP 축소도 목표가 지정가가 정석이다.
+
+**→ ❌ "1번 레버 = maker 전환" 판정 철회 (대표님 정정 2026-07-27, 원문 인용)**:
+*"수수료가 총 손실의 71퍼인 이유는 지금 전략과 시나리오, 포지션관리가 개판이라는거야 사이징이
+문제가 아니라. 애초에 수수료가 0.2퍼인가 될텐데 수익이 0.2퍼보다 안나온다는게 말이 안되는거잖아.
+그 매매에서 나오는 수수료보다 수익이 더 크면 상관이 없는거지."*
+
+산술이 대표님 논지를 확인한다: 왕복 taker 실측 0.082%인데 **왕복당 gross 가 −0.017%**
+(−$240 / 155회전). 즉 전략이 수수료를 내기 *전에* 이미 잃는다. 수수료 71%는 원인이 아니라
+**gross 가 0 근처라 비용이 상대적으로 커 보이는 증상**이다. 트레이드당 gross 가 +0.1%만 넘으면
+수수료율은 아무 문제가 아니다.
+
+**우선순위 재조정**: MK-1(maker 전환)·M1(증거금 배분)은 **보류**(둘 다 비용/용량 수술이지 edge
+수술이 아님 — MK-1 조사 산출물은 후일 재사용). 전면 = **gross edge 3축**:
+① **진입 확증** — 11개 무기가 확증 단계 없는 `mark_inside_band` 트리거로 진입, MFE 정확히 0.000
+이 19건(위 📚 조사 대안 1·2·3이 이 축의 실행안)
+② **러너 공장 점화** — 라쳇 실발화율 **0.30%**(178,063 결정 중 accepted 536 — "발화 0회"는 철회,
+위 정정 참조) → 스톱 전진 희귀 → ADD 예산 안 열림. 원전 Turtle 은 유닛마다 스톱을 당겨 결합
+리스크를 유지하며 불탄다 — 트레일 공격성과 ADD 점화의 재결합 설계.
+**RUN-1 1차 과제 = abstain 귀속 완성**: 전수 census 에서 bare `no_stop_candidate`(코드 없음)가
+**153,964건 = 86%** 인데 그 지배 상황이 `trend_alive` 66,490 · `exhaustion_giveback` 39,332 —
+**승자를 잡고 있는 동안** 스톱 후보가 **사유 미기록으로** 죽고 있다(F8 귀속이 BE/trail 생산자
+abstain 만 코드화했고, 하류 기각·다른 상황 경로는 bare 로 떨어짐 — `service.py:225-229`
+`no_stop_candidate_reason` 이 abstain None/ACCEPTED 를 bare 로 접음. **accepted 인데 하류에서
+기각된 케이스가 bare 에 섞여 있을 가능성** 포함). 사유를 모르는 채 문턱을 고치는 것은 §3-I 위반 —
+귀속 먼저, 문턱 재설계는 그 데이터로.
+③ **시나리오·관리 정합** — MFE 0.000 인 진입이 4시간 물려 있다 죽는 사슬의 시나리오층 원인.
+~~존 경계 지정가(진입 방식의 자연형)~~ → **🔴 그 표현은 우리 자체 실측이 반증한 변형이다**(MK-1
+조사, 07-27): 41일 BTC/ETH ladder 실측에서 **깊은 지정가(rung)가 체결된 트레이드 승률 8~27% vs
+미체결 55~85%** — 지정가는 정확히 thesis 가 깨질 때 체결된다(Linnainmaa limit-order selection).
+maker 를 쓴다면 "존 경계 대기"가 아니라 **근접 터치 조인 + 유한 대기 + taker 폴백**만이 하방 유계다
+(n=9,643 자체 시뮬: 그 변형만 72/72 grid 양수). MK-1 전체 설계·슬라이스 분해는 조사 산출물로 보존
+(착수는 gross edge 3축 뒤) — 핵심 제약: 진입 maker 는 `risk/engine.py:302` 예약 5초 상한이 물리적으로
+차단(예약 정책 변경 = 별도 판정), 유일하게 값싼 첫 구멍은 TP1 부분청산, 보호 청산(SL·kill) maker 는
+코드 가드(`execute/models.py:358-365`)가 이미 금지하며 그 가드 해제 제안 = S0.
+
+### 📚 진입 edge 이중트랙 조사 (07-27 · aibrain + 외부 문헌 9건) — **관습해를 문헌이 기각**
+
+**관습해(모두가 할 뻔한 것)** = "진입 edge 가 없으니 OFI/OBI/CVD-다이버전스를 새로 fetch 해 붙인다".
+**기각한다.** 근거:
+- **유효 지평 불일치 3~4자릿수**: LOB 알파의 유효 지평 = "평균 가격변화 2회분"(Kolm·Turiel·Westray,
+  *Mathematical Finance* 2023) → BTC 퍼프 환산 시 **sub-second**. 우리 스냅샷은 **30초**
+  (`app/types.py` `DEFAULT_SCAN_INTERVAL_SECONDS=30.0` — watch tick 이 5초여도 **읽는 데이터는 30초**),
+  보유는 42~232분.
+- **BTC 에서 실증 효과 ≈ 0**: Binance 퍼프 1분/5분 L2+order-flow 실증에서 NLL 개선 BTC **+0.001/+0.003**
+  (ETH 만 +0.020/+0.016) — arXiv 2607.09230.
+- **수수료 벽**: Binance 퍼프 6종 quarter-hour 효과의 예측가능분 ≈ **0.5bp** (arXiv 2607.09426).
+  우리 왕복 taker = **10bp**. **10bp 를 못 넘는 마이크로구조 edge 는 우리에게 존재하지 않는다.**
+- **CVD 다이버전스는 학술 근거 0건** — 검색 전량이 벤더 블로그. hype 로 분류.
+- **동시점 R² 착시**: OFI 의 71%·다층 87%(Cont 계열)는 전부 **contemporaneous 설명력**이지 예측력이
+  아니다. 이 숫자로 신호를 채택하는 것이 이 분야 최대 오독 지점.
+- 반면 **크립토에서는 호가(OFI)보다 체결(TFI/CVD)이 우월**하다(Silantyev 2019: 1시간 R² TFI 75.2%
+  vs OFI ~55%, 10초 초과 구간 역전) — 그리고 그 원자재는 **DC-1 로 이미 확보돼 있다(추가 GET 0)**.
+
+**aibrain 대조**: `domains/invest/crypto/README.md` ⭐핵심 1번이 이미 같은 판정을 내려두었다 —
+*"CVD/OI order flow = S/R 컨펌 레이어(standalone 아님)"*. 외부 재조사가 이 판정을 **강화**했고
+뒤집은 것은 없다. 새로 확보한 것은 "얼마나 빨리 죽는가"의 정량이다.
+
+**대안(채택) — 전부 추가 GET 0:**
+1. **트리거 확증 승급**: `entry/trigger.py:126-140` `mark_inside_band_evaluator` 는
+   `approached`와 `confirmed`가 **같은 값**이다 — 확증 단계가 아예 없다. 18무기 중 **11개**가 이것이고
+   손실 1~3위(A5·A6·RF6)가 전부 여기 속한다. 대조군 `new_closed_reclaim_evaluator`(`:208`)는
+   닫힌 봉이 존 밖으로 되돌아 마감해야 확증한다 = **arming 시점에 유리한 움직임이 이미 발생했음을
+   기계적으로 보증**. 신규 파라미터 0(구조 술어).
+   **🔴 인과 미입증(정직화)**: 원장 대조 결과 mark_inside n=102 평균 −0.147R vs closed_reclaim
+   **n=8** 평균 −0.183R — **대조군 표본이 8건이라 판정 불가**이고, L1(+1.52R)·BM3(+1.75R)이
+   mark_inside 인데 흑자다. 주장할 수 있는 것은 "기전이 MFE=0.000(19건)을 정확히 설명하고,
+   검증 비용이 0"까지다.
+2. **문제 재정의: 방향 → 움직임**. MFE 가 **정확히 0.000**인 19건은 방향 오답이 아니라 **아무 일도
+   안 일어난** 것이다. 문헌상 방향 예측 OOS R² 는 1% 미만인 반면 **실현변동성 예측은 OOS R² 13.24%**
+   (ScienceDirect S106294082200081X), VPIN 은 점프를 유의하게 선행한다. **우리가 이길 수 있는 게임은
+   방향이 아니라 "이 자리에서 무언가 일어나는가"다.**
+3. ~~**DC-2 진입층 배선**~~ → **오프라인 실측으로 기각(07-27 03:0x)**. 종료 112건 × 진입 직전
+   flow 스냅샷(lookahead 없음, 조인 112/112) 을 승자 41 vs 패자 71 로 갈라 side-정렬
+   `delta_z`·`delta_ratio`·`cvd_slope`·`divergence` × 4TF = **16축 전부 |t| < 1.3** (최대 1h
+   delta_ratio t=+1.21). **분리력이 측정되지 않았다** — feedback_design_first_data_last 에 따라
+   배선하지 않는다(배선하면 노이즈 적합). 1h 축이 방향상 유일하게 흥미로우나(승자 +, 패자 −)
+   유의 미달 — 표본 n≥300 축적 후 재측정만 예약. **이 기각 자체가 조사의 성과다** — 쓸모없는
+   게이트 하나를 배선 전에 죽였다.
+
+**신규 반대증거(채택·기록)**: OBI 를 진입 필터로 쓰면 **페이퍼 자기참조 편향**이 생긴다 —
+`entry_execution.py:694` feasibility depth 와 `:768` fill depth 가 **같은 호가**라, 선택과 체결
+시뮬레이션이 공통 노이즈를 공유해 페이퍼 성적이 실제보다 좋게 나온다(실거래에서 사라질 가짜 개선).
+S2 latent — OBI 안을 채택한다면 별도 스냅샷을 쓰거나 이 편향을 명시 계측해야 한다.
+
+### 💰 M1 증거금 배분 — 판정 완료, **그러나 이것은 사실상 4배 사이징이라 대표님 결정 사항**
+
+`risk/sizing.py:385-395` 의 `ceil` 은 **정당화 불가**(CONFIRMED). 정당화 가설 3개 전부 기각:
+①"내림하면 증거금 초과" → 초과 방지는 `:354` `margin_capacity` 캡이 이미 담당, `ceil` 기여 0
+②`forced_leverage` 분기 주석(`:159`)이 **작성자 본인이 "자유선택 저레버 = 큰 증거금"을 인지**하고
+ADD 경로에서만 회피했음을 보여줌 = 의도된 안전장치가 아니라 **미이관 결함**
+③"저레버가 안전" → **isolated margin 에서 거짓**. 손실이 posted margin 에서 캡되므로
+포지션당 최대손실 = `N/L`: L=2 → **50R**, L=10 → **10R**. 레버리지를 올리면 꼬리손실이 **줄어든다**.
+정확한 성격 = **회계 이원화**: 용량은 `safe_leverage`로 값매기고(`:354`) 소비는 `ceil(raw)`로 한다(`:392`)
+→ 레그당 **최대 5배 과소비**. `ceil` 을 잠그는 주석·테스트는 **없다**(정확 단언 2건 모두 margin-binding
+케이스라 새 규칙도 통과).
+
+**🔴 그러나 내 논리 "증거금 효율↑ = 리스크 중립"은 부분 반증됐다.** 하드 상한(트레이드당 R·heat·
+증거금 캡·청산버퍼)은 전부 불변이지만 **실현 동시 노출이 1% → 4%**로 오른다(binding 이 우연한
+반올림에서 설계된 cluster_heat 로 이동). 게다가 ①`bootstrap.py:119,203` 이 **전 심볼 단일 클러스터**라
+cluster 캡 4%는 상관을 반영하지 않는다(일중 상관 0.8~0.9 = 사실상 하나의 방향성 베팅)
+②heat 는 **동시** 리스크만 막고 **회전율**을 안 막는다 — 현재 E[net R] 음수에서 4배면 일손실률도 4배
+③**신규 S2**: `risk/models.py:200-204` heat = `q×|mark−stop|` 이라 **포지션이 지고 있는 중에 heat 가
+풀린다**(드로다운 중 신규 슬롯 생성, pro-cyclical). 지금은 증거금 고갈이 이 구멍을 우연히 막고 있고
+**M1 을 고치는 순간 열린다**.
+
+→ **판정**: M1 은 "리스크 중립적 효율 개선"이 아니라 **사실상 4배 사이징**이며 G3 와 같은 급이다.
+따라서 **G1 실측 통과 선행 규율이 M1 에도 적용**된다. 다만 "고치지 말자"가 아니다 — 추천 규칙은
+*fair-share leverage* (`n_slots = floor(min(portfolio_heat, cluster_heat)/risk_fraction)`,
+`L* = min(safe, max(1, ceil(N/m_share), ceil(N/M_remaining)))`, **새 다이얼 0**, 단조 증거금 감소라
+기존 승인 레그 회귀 불가)이고, 이것을 넣으면 노출이 **우연한 반올림이 아니라 명시적 리스크 다이얼로**
+결정된다. 노출 수준 자체는 대표님이 그 다이얼을 보고 정하실 사항이다.
+⚠️라이브 대조: quant 는 "구조적 1-포지션"이라 판정했으나 **실측은 4포지션·총 명목가 1.87× 자본**이라
+그 서술은 과장이다(무효화선이 정책 하한보다 넓은 심볼에서 N 이 줄어 여러 포지션이 들어간다).
+
+**동반 필수 — M3 venue 수량 필터(S1, 이것은 승인 불요·즉시 대상)**: `min_notional|step_size|lot_size`
+가 `00_auto_trade/src` 전수 **0건**이고 `app/entry_service.py:274` 가 원시 수량을 그대로 제출한다.
+BTC stepSize 0.001 이면 관측된 **$0.95 ADD 는 수량 0 으로 양자화** — 실거래소에서 **주문 자체가
+성립하지 않는 크기**가 페이퍼 원장에 실체결로 기록되고 있다(학습 오염, 보고보다 심각도 한 단계 위).
+규칙 = `q_q = floor(q/stepSize)×stepSize`, **절대 반올림 UP 금지**, `q_q < minQty` 또는
+`q_q×ref < minNotional` 이면 **06 에서 DENY**(불가능한 크기로 reservation 생성 금지), 양자화는 07.
+`/fapi/v1/exchangeInfo` 는 **이미 공개 GET allowlist 에 등재**(`infra/market_data.py:26`)돼 있어
+정책 경계 안에서 생산자 신설 가능. ⚠️`config/universe.py:71-87` 의 값(minNotional 5.0 USDT 등)은
+2026-05 스냅샷 fallback 이지 1차 출처 실측이 아니다 — 라이브 exchangeInfo 를 권위로 둘 것.
+
+**G3 다이얼 콤보 정정(S2)**: 문서 §G3 의 2-다이얼 조합은 **그대로 넣으면 부팅 실패**한다 —
+`style_base_r 0.03 > max_trade_risk_fraction 0.02` → `risk/models.py:145-148` ValueError.
+완전한 콤보는 **7개**: `target_notional_fraction 3.0` + `style_base_r_{day,swing} 0.03` +
+`max_trade_risk_fraction ≥0.03` + `max_portfolio_heat_fraction ≥0.09` + `max_cluster_heat_fraction ≥0.09`
++ `max_total_margin_fraction ≥0.90` + `max_symbol_notional_fraction ≥3.0`. (heat 는 3×3%=9% > 현 6%/4%,
+증거금은 3×30%=90% > 현 50%, 심볼 명목가는 3.0E > 현 2.0E 라 각각 먼저 문다.)
+`max_entry_cost_r` 는 무사하다(stop 0.03/3.0 = 1% 불변 → fee/stop = 0.1R < 0.33).
+
 ### 배포 원장 (07-26 캠페인 — 배치 1~9 + HF-2/HF-3)
 
 | 배치 | 슬라이스 | 커밋 |
@@ -468,6 +796,14 @@ reaper가 정리하므로 **전략별 손실 귀속이 사후 복원 불가**(10
 | 6 | REDUCE 고아 reaper · 대시보드 M10/GEX 표면 · abstain 절벽 · walk-forward O(N²) | S2/S3 | 각각 별 슬라이스(배치-3~8 검수 이월분) |
 | 7 | **고아 보호주문 정리 producer 부재**(07/protection 도메인) | S2 | grep 전수 확증(07-27): `_supersede` 호출 4곳 전부 live-position JOIN 산출물을 받으므로 **포지션 행 없는 고아를 구조적으로 못 봄** · `CANCEL_RISK_INCREASING_RESTING`은 보호주문과 disjoint(자체 문서화) · scenario reaper는 leg 은퇴만. M6는 reverse 레인이 이 부재로 **영구 차단되지 않게 상한(1 protection window→escalate)만** 걸었고 **고아 row는 계속 남는다**(위생·회계 잔여). 진짜 해결 = "포지션 행 없는 보호주문 회수 producer" |
 | 8 | escalate가 알림 채널 미연결(WARNING 로그만) | S3 | `infra/notify.py` 4종 편입 여부 = 알림 정책 판정 |
+
+| 9 | **secondary add에 포지션당 횟수 상한 부재** | S2 | KILL-1 구현자가 lead 브리프 전제를 라이브로 반박: 07-26 ADD claim 10건이 **전부 `secondary:` 계열**이고, secondary는 "신선 시나리오 id당 1회"만 보장할 뿐 **포지션당 카운트 캡이 없다**(`manage/secondary.py`) — pyramid는 `pyramid_max_adds=3`으로 묶여 있는데 secondary는 무제한. 리스크는 06 min-combine 예산이 묶지만 **횟수·수수료 축은 무방비**. KILL-1의 add_rate 24는 그 부재를 대신 메우는 rate bound(물리적 불가 증명 아님 — 구현자 명시) |
+
+**⚡ 오늘 수술의 첫 라이브 효과 실측(07-26T15 UTC)**: ADD claim이 시간당 1~2건 → **10건**
+(PYR-1 proof 0.5R + HF-3 hazard 정상화 + M6 secondary). 그 결과 빈도 kill이 `entry_rate:6/10m`으로
+트립 — **정상 피라미딩이 신규 진입을 자기차단**. KILL-1이 축 분리로 봉합(그 창을 새 카운터로 재계산:
+ENTRY 1<5·ADD 5<24 → 미트립). 해당 래치는 창 소진으로 **자동 해제됨**(16:28Z 실측 epoch 144·
+kill_entries=0) — KILL-1은 재발 방지이지 현재 래치 해소가 아님.
 
 **반복 패턴 (오늘 5회 관측 — 클래스로 추적)**: "**fail-closed로 막았는데 푸는 경로가 없음**".
 ①청산 게이트 `exit_pending` stuck-True(HF-2 정정) ②`RELEASE_PENDING` 예약 영구 점유(이월 #2)

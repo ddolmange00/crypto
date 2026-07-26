@@ -9,8 +9,16 @@ Behaviour is selected by an explicit CLI command, never an env feature toggle (p
   * ``kill-clear`` — release an active manual kill (re-enable entries). No-op if the active kill is
                      not a ``manual:`` reason. With ``--metric <namespace>`` it instead releases an
                      OPERATIONAL metric kill (``reducer:`` / ``recovery:`` / ``worker_critical:``) —
-                     the escape hatch for a system-degradation latch. Financial breaches
-                     (``daily_loss:`` / ``drawdown:`` / ``entry_rate:``) are never clearable here.
+                     the escape hatch for a system-degradation latch. Financial/rate breaches
+                     (``daily_loss:`` / ``drawdown:`` / ``entry_rate:`` / ``add_rate:``) are never
+                     clearable here.
+
+WHICH KILLS FLATTEN (SSOT = ``infra/kill.DEFAULT_EXIT_FLATTEN_PREFIXES`` — this list is a pointer,
+not a second copy): ``manual:`` is not the only one any more. ``daily_loss:`` ALSO flattens every open
+position, and it releases itself on the next KST day — so a daily-loss kill both blocks entries and
+closes the book, with no operator action available or needed. ``drawdown:`` deliberately does NOT
+flatten (it is observed only) until its release path is wired: a flatten gate with no release is a
+permanent deadlock. The freq-kill and system-degradation reasons can never flatten (code-hard veto).
 
 Only paper-shadow mode is supported (``binance_virtual`` was removed — 구조확정 4). The only
 network I/O is public unauthenticated GETs performed by the REST transport; nothing here places
@@ -78,7 +86,8 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
             "kill-clear only: release an OPERATIONAL metric kill by reason namespace instead of "
             "the manual axis (allowed: "
             + ", ".join(sorted(OPERATOR_CLEARABLE_METRIC_PREFIXES))
-            + "). Financial breaches (daily_loss:/drawdown:/entry_rate:) are never clearable here."
+            + "). Financial/rate breaches (daily_loss:/drawdown:/entry_rate:/add_rate:) are "
+            "never clearable here."
         ),
     )
     return parser.parse_args(argv)

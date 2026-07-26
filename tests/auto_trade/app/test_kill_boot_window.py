@@ -233,7 +233,8 @@ def _healthy_reduction(watermark: datetime):
         daily_pnl=0.0,
         equity=10_000.0,
         drawdown_fraction=0.0,
-        claims_in_window=0,
+        entry_claims_in_window=0,
+        add_claims_in_window=0,
         now=watermark,
     )
     return SimpleNamespace(snapshot=snapshot, kill_facts=facts)

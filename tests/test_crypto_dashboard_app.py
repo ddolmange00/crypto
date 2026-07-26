@@ -1636,6 +1636,77 @@ def test_v3_admin_kill_latch_reads_live_authority(tmp_path, monkeypatch):
     assert checks["kill_latch_stuck"]["verdict"] == "정상"
 
 
+def test_kill_effect_text_mirrors_the_bot_flatten_policy():
+    """S2 (2026-07-27): 화면 문구가 봇 거동과 반대면 대표님이 "포지션 유지 중"으로 오독한다.
+
+    ``effect`` 는 활성 킬이면 무조건 "신규 진입 전면 차단(리스크-감소 청산…은 계속 허용)" 한 문장이었다.
+    재무 축이 청산 권한을 갖는 순간 거짓말이 된다 — 이제 봇의 처분 정책(SSOT)에 물어서 갈린다
+    (대시보드=봇 사고의 거울: 독자 재판정 0).
+    """
+    from auto_trade.infra.kill import reason_demands_flatten
+    from dashboard.crypto_reader import _kill_effect_text
+
+    assert _kill_effect_text(False, "", "") == "신규 진입 허용"
+    for kill_reason, manual_reason in (
+        ("drawdown:limit", ""),  # 관찰 전용 — 청산 권한 없음
+        ("entry_rate:9/10m", ""),  # code-hard veto
+        ("daily_loss:2026-07-27", ""),  # 청산함
+        ("", "manual:panic"),  # 청산함
+    ):
+        text = _kill_effect_text(True, kill_reason, manual_reason)
+        flattens = reason_demands_flatten(manual_reason) or reason_demands_flatten(
+            kill_reason
+        )
+        assert ("전 포지션 청산" in text) is flattens
+        assert "신규 진입 전면 차단" in text
+
+
+def test_ctl_kill_judgement_asks_the_bot_policy_not_a_local_string():
+    """S2 (2026-07-27): `./ctl status` 도 모든 kill 을 "진입 차단"으로만 설명하던 잔여 표면.
+
+    운영자가 제일 먼저 보는 화면이라 여기서 거짓말하면 청산 중인 계좌를 방치하게 된다. 판정은
+    ``auto_trade.infra.kill.reason_demands_flatten`` 하나뿐이고(문자열 복제 0), 봇 모듈을 못 읽으면
+    **미확인**으로 남긴다 — 추정하지 않는다.
+    """
+    import importlib.util
+
+    from auto_trade.infra.kill import reason_demands_flatten
+
+    spec = importlib.util.spec_from_file_location(
+        "crypto_ctl_probe", Path("scripts/ops/crypto_ctl.py")
+    )
+    ctl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ctl)
+
+    assert ctl.kill_flattens(None) is False
+    assert (
+        ctl.kill_flattens(
+            {"kill_entries": 0, "kill_epoch": 1, "kill_reason": "", "manual_reason": ""}
+        )
+        is False
+    )
+    for kill_reason, manual_reason in (
+        ("daily_loss:2026-07-27", ""),
+        ("drawdown:limit", ""),
+        ("entry_rate:9/10m", ""),
+        ("", "manual:panic"),
+    ):
+        state = {
+            "kill_entries": 1,
+            "kill_epoch": 1,
+            "kill_reason": kill_reason,
+            "manual_reason": manual_reason,
+        }
+        assert ctl.kill_flattens(state) is (
+            reason_demands_flatten(manual_reason) or reason_demands_flatten(kill_reason)
+        )
+    # 두 축을 모두 읽는다: manual 축만 활성이어도(metric 축은 빈 문자열) 청산 판정이 나와야 한다
+    # (#1 축 분리 — 구 kill_state() 는 kill_reason 만 select 해서 manual 청산을 못 봤다).
+    assert ctl.kill_flattens(
+        {"kill_entries": 1, "kill_epoch": 1, "kill_reason": "", "manual_reason": "manual:x"}
+    ) is True
+
+
 def test_logs_tail_masks_secrets_and_bounds_window(tmp_path, monkeypatch):
     """로그 tail: 크레덴셜 형태 마스킹 + 필터 + allowlist 경로."""
     logdir = tmp_path / "logs"

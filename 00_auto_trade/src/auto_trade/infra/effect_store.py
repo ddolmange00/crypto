@@ -1868,9 +1868,9 @@ class SqliteEffectStore:
                     # ENTRY/ADD (the resume gate) and — added by M10 — REDUCE. Without it a
                     # claimed-but-unfilled REDUCE is ageless, so "working right now" and "orphaned days
                     # ago" are indistinguishable and any duplicate-exit guard keyed on it would seal
-                    # exits forever (worse than the duplicate it prevents). Safe for the entry-rate kill
-                    # metric: ``count_claims_since`` filters ``action IN (ENTRY, ADD)`` explicitly, so
-                    # the NULL was a redundant second guard, not the guard.
+                    # exits forever (worse than the duplicate it prevents). Safe for the claim-rate kill
+                    # metrics: ``_count_claims_since`` filters on ONE explicit action (ENTRY or ADD, one
+                    # axis each), so the NULL was a redundant second guard, not the guard.
                     # PROTECT stays NULL on purpose: a resting protective order rests indefinitely by
                     # design, so a "claim age" carries no meaning for it (and nothing reads one).
                     # A DENIED claim records nothing — it never became in-flight.
@@ -2133,7 +2133,22 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
-    def count_claims_since(self, cutoff: datetime) -> int:
+    def count_entry_claims_since(self, cutoff: datetime) -> int:
+        """Claims that opened a NEW position since ``cutoff`` (the ``entry_rate:`` kill axis)."""
+        return self._count_claims_since(cutoff, OrderAction.ENTRY)
+
+    def count_add_claims_since(self, cutoff: datetime) -> int:
+        """Claims that INCREMENTED an open position since ``cutoff`` (the ``add_rate:`` kill axis).
+
+        KILL-1 (2026-07-27): ADD used to be summed into the single entry-rate counter, so planned
+        pyramiding onto a winner spent the churn budget meant for NEW positions and killed the
+        bot's own entries. The two axes are counted and thresholded independently now — see
+        ``infra/kill.py``. REDUCE/PROTECT are excluded from BOTH (a risk-reducing or protective
+        claim is never rate-limited: 구조확정 2).
+        """
+        return self._count_claims_since(cutoff, OrderAction.ADD)
+
+    def _count_claims_since(self, cutoff: datetime, action: OrderAction) -> int:
         if cutoff.tzinfo is None or cutoff.utcoffset() is None:
             raise ValueError("cutoff must be timezone-aware")
         with self._connect() as connection:
@@ -2142,15 +2157,14 @@ class SqliteEffectStore:
                 SELECT COUNT(*)
                 FROM effect_outbox
                 WHERE claimed_at IS NOT NULL
-                  AND action IN (?, ?)
+                  AND action = ?
                   AND (
                     julianday(claimed_at) >= julianday(?)
                     OR julianday(claimed_at) IS NULL
                   )
                 """,
                 (
-                    OrderAction.ENTRY.value,
-                    OrderAction.ADD.value,
+                    action.value,
                     cutoff.isoformat(),
                 ),
             ).fetchone()

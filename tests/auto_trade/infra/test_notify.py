@@ -646,6 +646,72 @@ def test_kill_transition_baseline_then_trip_then_clear() -> None:
     assert "킬스위치 해제" in transport.texts[1]
 
 
+@pytest.mark.parametrize("reason", ("entry_rate:6/10m", "add_rate:24/10m"))
+def test_both_freq_kill_axes_are_alerted_verbatim(reason) -> None:
+    """KILL-1 소비자 회귀: 새 ``add_rate:`` 사유도 기존 축과 똑같이 알림에 실린다.
+
+    알림 계층은 사유 문자열을 파싱하지 않고 그대로 싣는다(유일한 접두사 분기는 중복 방지용
+    ``worker_critical:``). 새 네임스페이스가 조용히 삼켜지면 대표님이 차단 원인을 못 본다.
+    """
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.observe_kill_state(_snapshot(killed=False, reason=""))
+    notifier.observe_kill_state(_snapshot(killed=True, reason=reason, epoch=3))
+
+    assert len(transport.texts) == 1
+    assert reason in transport.texts[0]
+    assert "신규 진입 차단" in transport.texts[0]
+    assert "청산·손절 보호는 계속 동작" in transport.texts[0]
+
+
+@pytest.mark.parametrize(
+    "reason,manual_reason",
+    (
+        ("daily_loss:2026-07-27", ""),  # a promoted financial axis — it DOES liquidate
+        ("", "manual:operator drill"),  # the operator full-exit channel
+    ),
+)
+def test_a_flattening_kill_says_so_instead_of_entry_block_only(reason, manual_reason) -> None:
+    """S2 (2026-07-27): 문구가 실제 거동과 반대면 대표님이 상황을 오판한다.
+
+    Every kill alert used to end with the single sentence "신규 진입 차단 (청산·손절 보호는 계속 동작)".
+    That was true when ``manual:`` was the only flattening reason and became a LIE the moment a
+    financial axis could liquidate the book: 대표님 would read "진입만 막힘" on the phone while the
+    manage tick was closing every position. The sentence is now derived from the kill policy itself.
+    """
+    transport = RecordingTransport()
+    notifier = _notifier(transport)
+    notifier.observe_kill_state(_snapshot(killed=False, reason=""))
+    notifier.observe_kill_state(
+        _snapshot(killed=True, reason=reason, epoch=4, manual_reason=manual_reason)
+    )
+
+    text = transport.texts[0]
+    assert "전 포지션 청산" in text
+    assert "청산·손절 보호는 계속 동작" not in text  # the entry-block-only sentence must be gone
+
+
+def test_the_wording_tracks_the_policy_not_a_hardcoded_sentence() -> None:
+    # §3-O consumer wiring: the alert asks the kill policy SSOT, so a reason that does NOT flatten
+    # keeps the old sentence and one that does gets the liquidation sentence — from ONE source.
+    from auto_trade.infra.kill import snapshot_demands_flatten
+    from auto_trade.infra.notify import _kill_effect_line
+
+    for reason, manual_reason in (
+        ("drawdown:limit", ""),  # observed-only: no flatten authority
+        ("entry_rate:9/10m", ""),  # code-hard vetoed
+        ("reducer:unavailable", ""),  # system degradation
+        ("daily_loss:2026-07-27", ""),  # flattens
+        ("", "manual:panic"),  # flattens
+    ):
+        snapshot = _snapshot(
+            killed=True, reason=reason, epoch=1, manual_reason=manual_reason
+        )
+        line = _kill_effect_line(snapshot)
+        assert ("전 포지션 청산" in line) is snapshot_demands_flatten(snapshot)
+        assert "신규 진입 차단" in line  # every active kill blocks entries, always
+
+
 def test_boot_time_active_kill_alerts_on_first_observation() -> None:
     """REGRESSION (2026-07-20 outage): a kill ACTIVE on the very first observation must alert.
 

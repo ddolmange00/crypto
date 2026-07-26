@@ -10,7 +10,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from auto_trade.infra.kill import AuthorityVersionStore, trip_manual
+from auto_trade.infra.kill import AuthorityVersionStore, clear_manual, trip_manual
 from auto_trade.infra.telegram_desk import (
     DeskPaths,
     RuntimeStatusFormatter,
@@ -196,6 +196,33 @@ def test_kill_and_killall_trip_manual(tmp_path: Path) -> None:
     assert store.read().manual_reason
     assert "수동 킬 해제" in desk.handle_text("/killoff")
     assert "수동 킬 ON" in desk.handle_text("/killall")
+
+
+def test_kill_status_line_states_whether_the_kill_also_flattens(tmp_path: Path) -> None:
+    """S2 (2026-07-27): ``/status`` 가 모든 kill 을 "entries 차단"으로만 설명하던 잔여 표면.
+
+    재무 축이 청산 권한을 가진 뒤로 이 문장은 청산 중인 계좌를 "진입만 막힘"으로 보고했다. 문구는
+    이제 정책 SSOT(``snapshot_demands_flatten``)에 물어서 갈린다 — 문자열 복제 0.
+    """
+    from auto_trade.infra.kill import snapshot_demands_flatten
+
+    store = AuthorityVersionStore(tmp_path / "runtime.sqlite3")
+    formatter = RuntimeStatusFormatter(DeskPaths(tmp_path))
+    # 청산하는 축(운영자 manual): 그 사실을 말해야 한다.
+    trip_manual(store, "phone test")
+    assert snapshot_demands_flatten(store.read()) is True
+    assert "전 포지션 청산" in formatter.kill_status(store)
+
+    # 해제하면 다시 OFF.
+    clear_manual(store)
+    assert "kill OFF" in formatter.kill_status(store)
+
+    # 청산하지 않는 축(관찰 전용 drawdown): 진입만 막힌다는 기존 문구 유지.
+    store.trip("drawdown:limit")
+    assert snapshot_demands_flatten(store.read()) is False
+    observed = formatter.kill_status(store)
+    assert "entries 차단" in observed
+    assert "전 포지션 청산" not in observed
 
 
 def test_killclear_metric_rejects_financial(tmp_path: Path) -> None:

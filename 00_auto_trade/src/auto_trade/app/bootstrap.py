@@ -63,7 +63,12 @@ from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
 from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-from auto_trade.infra.kill import AuthorityVersionStore, KillPolicyTuning
+from auto_trade.infra.kill import (
+    AuthorityVersionStore,
+    KillPolicyTuning,
+    derive_add_rate_count,
+    derive_entry_rate_count,
+)
 from auto_trade.infra.notify import TelegramNotifier, build_telegram_notifier_from_env
 from auto_trade.infra.telegram_desk import TelegramCommandDesk, build_telegram_desk_from_env
 from auto_trade.infra.observation_snapshots import (
@@ -74,7 +79,7 @@ from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.reverse_store import SqliteReverseProposalStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
-from auto_trade.learn.exit_review import SqliteExitReviewStore
+from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
 from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore
@@ -592,7 +597,25 @@ def build_runtime(
         risk_decision_store=risk_decision_store,
     )
 
-    kill_tuning = KillPolicyTuning()
+    # KILL-1 (2026-07-27): the freq kill counts ENTRY and ADD claims on SEPARATE axes with SEPARATE
+    # thresholds. BOTH ceilings are DERIVED here — at the one place that holds every structural input:
+    #   * ADD   = the LIVE concurrent-position ceiling (one open position per allowed symbol, the
+    #     ``risk/engine.py`` setup dedup) x the LIVE per-position Turtle unit cap + its single planned
+    #     ladder rung. A retuned ``manage.pyramid_max_adds`` moves the kill ceiling with it.
+    #   * ENTRY = the SAME concurrent-position ceiling x (1 + one legitimate turnover per symbol). The
+    #     hand-picked literal it replaces (5) sat BELOW the structural normal maximum (6 core symbols),
+    #     so a normally-full book tripped ``entry_rate:`` on itself — the exact defect KILL-1 fixed for
+    #     ADD, left standing on ENTRY.
+    # An explicit ``kill.entry_rate_count`` / ``kill.add_rate_count`` dial still overrides its
+    # derivation (derived -> dialled ladder).
+    kill_tuning = KillPolicyTuning.from_tuning(
+        config.numeric_tuning,
+        derived_add_count=derive_add_rate_count(
+            symbol_count=len(config.symbols),
+            pyramid_max_adds=manage_configs.add.pyramid_max_adds,
+        ),
+        derived_entry_count=derive_entry_rate_count(symbol_count=len(config.symbols)),
+    )
     portfolio_store = SqlitePortfolioSnapshotStore(
         main_db,
         mark_reader=registry,
@@ -691,11 +714,14 @@ def build_runtime(
         # P2-D0-b: the SAME verdict plane the entry lane writes, so both lanes' 06 evidence lands in
         # one file with one schema (no per-lane fork).
         risk_decision_store=risk_decision_store,
-        # 08 kill-exit axis (42i-h + 건의 2026-07-20 판정): the concrete durable-authority exit-demand
-        # source with its APPROVED default policy — ``manual:`` FLATTENs on demand (operator kill CLI),
-        # ``drawdown:`` stays dormant but is SHADOW-observed (would_flatten counterfactual), ``daily_
-        # loss:`` fully dormant. The class defaults ARE the policy SSOT; pass explicit prefixes here to
-        # override. Reason-prefix hard-거부 (entry_rate / system-degradation) is enforced in code.
+        # 08 kill-exit axis (42i-h · P2-KX): the concrete durable-authority exit-demand source with its
+        # APPROVED policy — ``manual:`` (operator kill CLI) and ``daily_loss:`` FLATTEN; ``drawdown:``
+        # is SHADOW-OBSERVED only, because it has no release path (2026-07-27 withdrawal of its
+        # 2026-07-26 promotion — a flatten gate that cannot be released is a permanent deadlock).
+        # Every non-manual episode records its cost-honest valuation to the 09 ledger, which the
+        # exit-review lane joins to the realized outcome. The policy SSOT is ``infra/kill.py`` and the
+        # class defaults read from it; pass explicit prefixes here to override. Reason-prefix hard-거부
+        # (entry_rate / system-degradation) is enforced in code and is NOT widened by this.
         kill_exit_source=AuthorityKillExitSource(authority_store),
         # 42i-h flow reads: the SAME flow-observation store the scan lane writes, read as a rolling
         # z/percentile/run at each frame watermark. Dormant until the self-collected history clears
@@ -748,6 +774,10 @@ def build_runtime(
         exit_review_store=exit_review_store,
         exit_review_decision_reader=decision_journal,
         exit_review_mark_reader=observation_snapshot_store,
+        # P2-KX: the SAME evidence ledger the manage tick writes its cost-honest kill-exit valuations
+        # to, read back (indexed prefix scan, PIT-bounded) so every closed position's verdict carries
+        # "the kill said flatten here" next to "what holding actually produced".
+        exit_review_kill_reader=LedgerKillEpisodeReader(event_ledger),
         # Record-only graduation proof lane: the read-only proof runner over the calibration store,
         # persisting predicted transitions as durable proposals. Applies nothing (the store is written
         # only, read by no decision/promotion path), so the tick is a fail-soft no-op when unwired.

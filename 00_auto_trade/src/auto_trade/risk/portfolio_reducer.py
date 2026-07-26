@@ -149,7 +149,11 @@ class AuthoritySnapshotReader(Protocol):
 
 
 class ClaimCounter(Protocol):
-    def count_claims_since(self, cutoff: datetime) -> int: ...
+    """The two INDEPENDENT freq-kill claim counts (KILL-1) — see ``infra/kill.py``."""
+
+    def count_entry_claims_since(self, cutoff: datetime) -> int: ...
+
+    def count_add_claims_since(self, cutoff: datetime) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -222,7 +226,7 @@ class SqlitePortfolioSnapshotStore:
             authority = self._authority_store.read()
             if not isinstance(authority, AuthorityVersionSnapshot):
                 raise TypeError("authority store must return AuthorityVersionSnapshot")
-            claim_count = claims_in_window(
+            claim_counts = claims_in_window(
                 self._claim_counter,
                 now=watermark,
                 tuning=self._kill_tuning,
@@ -249,7 +253,8 @@ class SqlitePortfolioSnapshotStore:
                 daily_pnl=snapshot.daily_pnl,
                 equity=snapshot.equity,
                 drawdown_fraction=snapshot.drawdown_fraction,
-                claims_in_window=claim_count,
+                entry_claims_in_window=claim_counts.entry,
+                add_claims_in_window=claim_counts.add,
                 now=watermark,
             )
             return PortfolioReduction(snapshot, facts, account.peak_guard_reason)

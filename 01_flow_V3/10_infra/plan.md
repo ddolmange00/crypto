@@ -88,7 +88,13 @@ code_target: 00_auto_trade/src/auto_trade/infra/
   | `entry_rate:` | 윈도우 내 claimed 진입 effect ≥ count | 윈도우 비면 자동(V2 freq disarm) |
   | `recovery:` | decide_recovery = FAILED or ESCALATE 포함 | health READY 복귀 시 자동 |
 - **KillProducer**: `evaluate_and_apply(facts, limits, now)` — 조건 true→`trip_if_clear`, 자기-prefix 자동해제 조건 충족→`clear_if_reason`. 운영자 경로 = 무조건 `trip("manual:…")`/`clear()`. 재trip는 epoch 전진(in-flight 승인 무효)=의도.
-- **freq 카운트 SSOT** = effect store 자체(별도 deque 영속 미이식): `effect_outbox.claimed_at` 컬럼 신설(claim 시 context.now 기록) + `count_claims_since(cutoff)`. ※X5c 보호 레인 도입 시 PROTECT/REDUCE는 카운트 제외.
+- **freq 카운트 SSOT** = effect store 자체(별도 deque 영속 미이식): `effect_outbox.claimed_at` 컬럼(claim 시 context.now 기록). ※X5c 보호 레인 PROTECT/REDUCE는 카운트 제외.
+  **KILL-1(2026-07-27) 축 분리**: 구 `count_claims_since`(ENTRY+ADD 합산)가 **정상 피라미딩이 신규
+  진입을 자기차단**하게 만들어(라이브 `entry_rate:6/10m` 실측 — ADD 10건/시간) `count_entry_claims_since`/
+  `count_add_claims_since` 2축으로 분리하고 사유도 `entry_rate:`/`add_rate:`로 구분. add 임계는
+  `symbol_count × (pyramid_max_adds + 1)`에서 유도(bootstrap이 라이브 입력으로 계산) — 단 secondary
+  계열이 포지션당 캡이 없어 **물리적 불가 증명이 아니라 설계-의도 rate bound**(구현자 명시).
+  두 사유 모두 진입만 차단·탈출 불차단(`_FORBIDDEN_EXIT_KILL_PREFIXES` SSOT 공유).
 - **recovery 브리지**: `apply_recovery_kill(decision, store)` — FAILED/ESCALATE→`trip_if_clear("recovery:…")`, READY→`clear_if_reason("recovery:")`. (app 배선은 Stage 3.)
 - **06 소비자 계약 integration test**(06 plan §검수반영 S1 소비자 계약 이행): store.trip → snapshot kill 필드=store.read() 기원 → `evaluate_entry_intent` deny `kill_entries` + approval.kill_epoch=store epoch → claim CAS DENIED.
 - 테스트(RED→GREEN): trip_if_clear가 기존 kill 보존 / clear_if_reason 타-사유 불소거 / daily_loss 익일 자동해제·당일 유지 / drawdown 자동해제 없음 / entry_rate 윈도우 드레인 해제 / recovery FAILED→trip·READY→해제 / 06 integration.

@@ -37,6 +37,7 @@ from auto_trade.infra.kill import (
     AuthorityVersionStore,
     clear_manual,
     clear_metric_reason,
+    snapshot_demands_flatten,
     trip_manual,
 )
 from auto_trade.infra.notify import Transport, send_telegram_message
@@ -682,8 +683,13 @@ class RuntimeStatusFormatter:
             return f"kill: 읽기 실패 ({_esc(type(exc).__name__)})"
         if not snap.kill_entries:
             base = "✅ kill OFF (entries 허용)"
+        elif snapshot_demands_flatten(snap):
+            # 이 사유는 진입만 막는 게 아니라 전 포지션을 청산한다 — 정책 SSOT 에 물어서 판정한다
+            # (하드코딩 문장 금지, 2026-07-27). 구 문구는 "entries 차단" 하나뿐이라, 재무 축이 청산
+            # 권한을 가진 뒤로는 /status 가 청산 중인 계좌를 "진입만 막힘"으로 보고했다.
+            base = "⛔ kill ON (entries 차단 + 전 포지션 청산)"
         else:
-            base = "⛔ kill ON (entries 차단)"
+            base = "⛔ kill ON (entries 차단 · 청산·손절 보호는 계속 동작)"
         if not verbose and not snap.kill_entries and not snap.manual_reason:
             return base
         return (

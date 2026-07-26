@@ -498,6 +498,52 @@ def test_protect_claim_passes_during_kill_trip_without_reservation(tmp_path) -> 
     assert denied.reason == "kill_entries"
 
 
+@pytest.mark.parametrize("reason", ("entry_rate:6/10m", "add_rate:24/10m"))
+def test_protective_claim_is_never_blocked_by_a_freq_kill(tmp_path, reason) -> None:
+    """구조확정 2: a freq kill blocks ENTRIES, never the protective/exit lane.
+
+    KILL-1 added the second rate axis (``add_rate:``) — it must inherit the SAME carve-out, so a
+    position can still be protected / tightened / flattened while an ADD-rate latch is active.
+    """
+    path = tmp_path / f"protect-{reason.split(':')[0]}.sqlite3"
+    order = _protective_order()
+    store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
+    store.prepare_management(order)
+    authority = store.authority_store()
+    authority.initialize(
+        kill_epoch=order.kill_epoch,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+    )
+    authority.clear()
+    authority.trip(reason)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-protect", NOW, timedelta(minutes=1)
+    )
+
+    claimed = store.claim(
+        order,
+        ApprovalContext(
+            now=NOW + timedelta(seconds=1),
+            # Deliberately stale/mismatched versions + kill_entries True: the risk-REDUCING carve-out
+            # short-circuits before every one of those gates.
+            portfolio_version=999,
+            reservation_version=999,
+            bracket_version="stale",
+            health_version="stale",
+            kill_epoch=999,
+            kill_entries=True,
+        ),
+        lease,
+    )
+
+    assert claimed.acquired
+    assert claimed.state is EffectState.CLAIMED
+    assert authority.read().kill_reason == reason  # the latch is still up — exits ran under it
+
+
 def test_protective_claim_never_counts_toward_entry_rate(tmp_path) -> None:
     """claimed_at feeds only the entry-rate kill metric; a protective re-arm
     burst must not trip (or count toward) the entry freq kill."""
@@ -534,7 +580,8 @@ def test_protective_claim_never_counts_toward_entry_rate(tmp_path) -> None:
     )
 
     assert claimed.acquired
-    assert store.count_claims_since(NOW) == 0
+    assert store.count_entry_claims_since(NOW) == 0
+    assert store.count_add_claims_since(NOW) == 0
     with sqlite3.connect(path) as connection:
         row = connection.execute(
             "SELECT claimed_at FROM effect_outbox WHERE approval_id = ?",

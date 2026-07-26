@@ -2336,24 +2336,41 @@ def test_manage_decision_event_identity_is_watermark_derived_not_wallclock(tmp_p
 # --------------------------------------------- 건의 2026-07-20 판정: manual flatten + would-flatten 관찰
 
 
-def _kill_exit_pipeline(assembled, *, event_ledger=None):
-    """A manage pipeline wired with the concrete kill-exit axis (건의 2026-07-20 approved defaults:
-    ``manual:`` flattens, ``drawdown:`` observed-but-dormant) + the 09 ledger for the would-flatten seam."""
+def _kill_exit_pipeline(
+    assembled,
+    *,
+    event_ledger=None,
+    kill_exit_source=None,
+    book_source=None,
+    taker_fee_rate=0.0,
+    latency_adverse_move_bps=0.0,
+):
+    """A manage pipeline wired with the concrete kill-exit axis + the 09 ledger.
+
+    Defaults = the APPROVED policy (2026-07-26 P2-KX 승격): ``manual:`` / ``drawdown:`` /
+    ``daily_loss:`` all FLATTEN, nothing is observed-but-dormant. A caller overrides
+    ``kill_exit_source`` to exercise the dormant observe seam, and the fee/latency dials to price the
+    kill-exit valuation with real execution costs.
+    """
     from auto_trade.app.manage_execution import AuthorityKillExitSource
 
     return ManageExecutionPipeline(
         effect_store=assembled.effect_store,
         scenario_store=assembled.scenario_store,
         snapshot_source=assembled.snapshot_registry,
-        book_source=assembled.source,
+        book_source=book_source if book_source is not None else assembled.source,
         bracket_source=assembled.bracket_port,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         limits=RiskLimits(),
         payoff_config=PayoffConfig(),
-        taker_fee_rate=0.0,
-        latency_adverse_move_bps=0.0,
-        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        taker_fee_rate=taker_fee_rate,
+        latency_adverse_move_bps=latency_adverse_move_bps,
+        kill_exit_source=(
+            kill_exit_source
+            if kill_exit_source is not None
+            else AuthorityKillExitSource(assembled.authority_store)
+        ),
         event_ledger=event_ledger if event_ledger is not None else assembled.event_ledger,
     )
 
@@ -2445,50 +2462,497 @@ def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
     assert kill_event.available_at < stale_now
 
 
-def test_drawdown_kill_records_would_flatten_and_stays_dormant(tmp_path) -> None:
-    # 대표님 판정: drawdown flattening is APPROVED-but-dormant + SHADOW-observed. A drawdown kill does
-    # NOT flatten (the position is HELD) but a point-in-time would-flatten counterfactual is recorded.
+# The static fixture book is 63999 bid / 64001 ask; its MID is the only mark for which the
+# mark-vs-executable delta is a pure execution cost (an arbitrary mark decoupled from the book would
+# measure the fixture's price gap instead).
+_BOOK_MID = 64000.0
+
+
+def _flatten_estimate_events(ledger):
+    return [e for e in ledger.events() if e.event_type == "kill_exit.flatten_estimate"]
+
+
+def _observe_pipeline(assembled, *, observe_prefix="drawdown:", **overrides):
+    """A pipeline whose kill policy keeps ``observe_prefix`` DORMANT (the counterfactual seam).
+
+    After the 2026-07-26 promotion no APPROVED reason is dormant any more, so the observe lane is
+    exercised through an explicit policy override — the seam itself (and its cost-honest valuation)
+    must keep working for any future dormant reason.
+    """
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+
+    return _kill_exit_pipeline(
+        assembled,
+        kill_exit_source=AuthorityKillExitSource(
+            assembled.authority_store,
+            exit_reason_prefixes=frozenset({"manual:"}),
+            observe_reason_prefixes=frozenset({observe_prefix}),
+        ),
+        **overrides,
+    )
+
+
+def test_drawdown_kill_is_observed_not_flattened_under_the_default_policy(tmp_path) -> None:
+    # KILL-2 규율 (2026-07-27): the 2026-07-26 ``drawdown:`` promotion is WITHDRAWN end-to-end — the
+    # axis has no release path (no ``release_prefix`` arm, operator-clear rejected, all-time durable
+    # equity peak), so a flatten would have been an unrecoverable deadlock. It blocks entries and is
+    # SHADOW-observed instead: the position survives and the cost-honest counterfactual still accrues,
+    # which is the evidence a future (release-path-first) promotion has to be decided on.
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
-    # Slice-10 (S0 no-lookahead): trip the drawdown kill at a DETERMINISTIC instant AFTER the frame
-    # watermark so the would-flatten counterfactual's availability is anchored on the real trip time.
     trip_instant = _WATERMARK + timedelta(seconds=1)
     assembled.authority_store.trip("drawdown:limit", now=trip_instant)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    # A mark at the fixture book's MID (63999/64001) — a realistic decoupling-free frame, so the
+    # mark-vs-executable comparison below measures execution cost and nothing else.
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
 
-    report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
+    report = _kill_exit_pipeline(
+        assembled, taker_fee_rate=0.0005, latency_adverse_move_bps=1.0
+    ).run_once(_WATERMARK)
 
-    # Dormant: the position is HELD, not flattened (kill_exit_required stayed False).
+    assert report.position_errors == ()
     assert report.flattened == 0
     assert report.held == 1
     account = assembled.effect_store.read_shadow_account()
-    assert len(account.open_positions) == 1
     assert account.open_positions[0].quantity == pytest.approx(open_before)
-    # A single would-flatten counterfactual carrying the reason + this position's point-in-time state.
+    # No real-exit record; the would-flatten counterfactual is the evidence lane for this axis.
+    assert _flatten_estimate_events(assembled.event_ledger) == []
     events = _would_flatten_events(assembled.event_ledger)
     assert len(events) == 1
     payload = events[0].payload
     assert payload["reason"] == "drawdown:limit"
-    assert payload["mark"] == pytest.approx(63500.0)
+    assert payload["disposition"] == "observed"
     assert payload["open_quantity"] == pytest.approx(open_before)
-    assert "favorable_r" in payload  # present (float or None), the counterfactual R at the mark
-    assert events[0].position_id is not None
-    assert events[0].frame_id is not None
-    # Point-in-time: the WRITE clocks are the frame watermark (crash-retry idempotency), but the
-    # availability is anchored at the durable drawdown trip (Slice-10) so a stale-frame counterfactual
-    # is never replay-visible before the kill tripped.
+    assert payload["kill_epoch"] == assembled.authority_store.read().kill_epoch
+    # COST HONESTY: the counterfactual is priced on the real opposite-side book + taker fee + latency,
+    # so it is strictly WORSE than the mark-only seed the pre-slice lane recorded.
+    assert payload["mark"] == pytest.approx(_BOOK_MID)
+    assert payload["executable_price"] < payload["mark"]  # a LONG exits by selling into the bids
+    assert payload["fee_quote"] > 0.0
+    assert payload["net_r"] < payload["mark_only_net_r"]
+    assert payload["cost_r"] == pytest.approx(
+        payload["mark_only_net_r"] - payload["net_r"]
+    )
+    assert payload["cost_r"] > 0.0
+    # Book identity + the policy that priced it (evidence from different dispositions never pools).
+    assert payload["book_frame_id"]
+    assert payload["book_as_of"]
+    assert payload["fill_model"] == "public_book_taker"
+    assert events[0].policy_version == (
+        "kill_exit;flatten=daily_loss:+manual:;observe=drawdown:"
+    )
+    # PIT: write clocks stay at the frame watermark; availability is anchored past the kill trip.
     assert events[0].observed_at == _WATERMARK
-    assert events[0].available_at == trip_instant
-    assert events[0].available_at > _WATERMARK
+    assert events[0].available_at >= trip_instant
 
 
-def test_would_flatten_is_deduped_per_kill_epoch(tmp_path) -> None:
-    # Spam guard: one would-flatten per (reason, position, kill epoch). A later tick's differing
+def test_flatten_cost_is_measured_after_the_exit_not_in_front_of_it(tmp_path) -> None:
+    # S0 (구조확정 2 — 측정은 탈출 앞을 막지 않는다): the kill-exit valuation does a LIVE public depth
+    # GET (up to the transport's 10s timeout) plus a durable write. Running it BEFORE the flatten put
+    # that latency directly in front of a kill-demanded, risk-REDUCING exit. It now runs AFTER.
+    #
+    # The probe is the shadow ACCOUNT state observed at each depth read: the exit's own fill reads the
+    # book while the position is still open (1), and the valuation's read must therefore see a FLAT
+    # account (0). Pre-fix the order was reversed and the LAST read saw an open position.
+    class _AccountWatchingDepth:
+        def __init__(self, inner, effect_store):
+            self._inner = inner
+            self._effect_store = effect_store
+            self.open_at_read: list[int] = []
+
+        def depth(self, symbol, limit):
+            self.open_at_read.append(
+                len(self._effect_store.read_shadow_account().open_positions)
+            )
+            return self._inner.depth(symbol, limit)
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=trip_instant)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
+    watcher = _AccountWatchingDepth(assembled.source, assembled.effect_store)
+
+    report = _kill_exit_pipeline(
+        assembled, book_source=watcher, taker_fee_rate=0.0005, latency_adverse_move_bps=1.0
+    ).run_once(_WATERMARK)
+
+    assert report.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assert watcher.open_at_read[0] == 1  # the EXIT priced its own fill first (position still open)
+    assert watcher.open_at_read[-1] == 0  # the measurement ran only after the book was flat
+    events = _flatten_estimate_events(assembled.event_ledger)
+    assert len(events) == 1
+    payload = events[0].payload
+    # The record still describes the exit that happened: pre-exit quantity + frame mark, and the
+    # LATER book's own clock is persisted and anchors availability (no-lookahead survives reordering).
+    assert payload["disposition"] == "flattened"
+    assert payload["open_quantity"] > 0.0
+    assert payload["mark"] == pytest.approx(_BOOK_MID)
+    assert events[0].observed_at == _WATERMARK
+    assert events[0].available_at >= datetime.fromisoformat(payload["book_as_of"])
+    assert events[0].available_at >= trip_instant
+
+
+def test_observe_lane_cost_is_also_measured_after_the_directive(tmp_path) -> None:
+    # S0 (codex REFUTE 2026-07-27): the first revision kept the OBSERVE counterfactual in FRONT of
+    # ``_execute_plan`` on the reasoning that "an observed kill flattens nothing". Wrong — a dormant
+    # ``drawdown:`` kill does not stop the SAME tick from electing a liquidation exit, a structural
+    # full-exit or a stop tighten, and exit/manage share one reducer executor, so the valuation's live
+    # depth GET (10s transport timeout) delayed those account-wide. Both lanes now measure AFTER.
+    #
+    # Ordering is asserted DIRECTLY (a marker per side) rather than through an engineered reduce, so
+    # the lock holds for every directive the tick could elect, not just the one a fixture can produce.
+    calls: list[str] = []
+
+    class _MarkingDepth:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def depth(self, symbol, limit):
+            calls.append("depth")
+            return self._inner.depth(symbol, limit)
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    assembled.authority_store.trip("drawdown:limit", now=trip_instant)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
+    pipeline = _observe_pipeline(
+        assembled,
+        book_source=_MarkingDepth(assembled.source),
+        taker_fee_rate=0.0005,
+        latency_adverse_move_bps=1.0,
+    )
+    inner_execute = pipeline._execute_plan
+
+    def _marking_execute(*args, **kwargs):
+        calls.append("execute_plan")
+        return inner_execute(*args, **kwargs)
+
+    pipeline._execute_plan = _marking_execute
+
+    report = pipeline.run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    assert report.held == 1  # a dormant kill still holds the position
+    assert calls[0] == "execute_plan"  # the directive ran BEFORE any measurement I/O
+    assert "depth" in calls
+    assert calls.index("execute_plan") < calls.index("depth")
+    # ...and the counterfactual is still recorded (moving it must not lose the evidence).
+    events = _would_flatten_events(assembled.event_ledger)
+    assert len(events) == 1
+    assert events[0].payload["disposition"] == "observed"
+    assert events[0].available_at >= datetime.fromisoformat(
+        events[0].payload["book_as_of"]
+    )
+
+
+def test_flatten_disposition_is_an_execution_fact_not_a_demand(tmp_path) -> None:
+    # S2 (codex REFUTE 2026-07-27): a flatten DEMAND is not a flatten. A refused claim, a directive
+    # the tick elected instead (EXCHANGE_DEGRADED -> REARM), or a suppressed exit all left
+    # ``kill_exit != None`` — and the record said ``flattened`` anyway. Because the dedup key is per
+    # kill EPOCH, the real close later in the same episode could never correct it, and the 09 join
+    # PREFERS a ``flattened`` episode as "the decision that ended the position" (FIX-3): a refused
+    # claim would outrank the true exit in the learning plane.
+    from auto_trade.app.manage_execution import KillExitFlatten, _Outcome
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _kill_exit_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    demand = KillExitFlatten(
+        reason="daily_loss:2026-07-26",
+        kill_epoch=1,
+        manual_origin=False,
+        tripped_at=_WATERMARK,
+    )
+
+    # Executed -> an evidence record (full close or a partial fill both really moved the position).
+    for executed in (_Outcome(flattened=True), _Outcome(partial=True)):
+        case = pipeline._kill_exit_estimate_case(position, demand, _WATERMARK, executed)
+        assert case is not None and case[0] == "flattened"
+    # NOT executed -> no record at all, so the memo is not consumed and the NEXT tick's real exit
+    # can still be captured under the same kill epoch.
+    for refused in (
+        _Outcome(held=True),  # claim denied / exit suppressed -> HOLD
+        _Outcome(rearmed=True),  # a metric flatten that yielded to EXCHANGE_DEGRADED
+        _Outcome(reduced=True, rearmed=True),  # some other protective directive won the election
+    ):
+        assert pipeline._kill_exit_estimate_case(position, demand, _WATERMARK, refused) is None
+
+
+def test_a_deferred_flatten_records_nothing_and_the_next_tick_records_the_real_exit(
+    tmp_path,
+) -> None:
+    # The FIX-12 rule end-to-end, using the FIX-5 deferral as a real non-executing tick: the deferred
+    # tick must leave NO evidence (and must not burn the per-episode memo), and the following tick —
+    # same kill, same epoch — records the exit that actually happened.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+
+    policy = _mark_freshness_policy()
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0005,
+        latency_adverse_move_bps=1.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        event_ledger=assembled.event_ledger,
+    )
+
+    deferred = pipeline.run_once(
+        _WATERMARK + timedelta(seconds=policy.max_transport_age_seconds + 60.0)
+    )
+    assert deferred.flattened == 0
+    assert _flatten_estimate_events(assembled.event_ledger) == []  # no phantom 'flattened' row
+
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, _BOOK_MID, captured_at=_WATERMARK + timedelta(seconds=30))
+    )
+    resumed = pipeline.run_once(_WATERMARK + timedelta(seconds=1))
+
+    assert resumed.flattened == 1
+    events = _flatten_estimate_events(assembled.event_ledger)
+    assert len(events) == 1  # the memo was NOT burned by the deferred tick
+    payload = events[0].payload
+    assert payload["disposition"] == "flattened"
+    assert payload["complete"] is True
+    # Measured against the durable account, not simulated: the whole position left.
+    assert payload["executed_quantity"] == pytest.approx(payload["open_quantity"])
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_a_partial_flatten_is_recorded_as_incomplete_with_the_measured_quantity(
+    tmp_path,
+) -> None:
+    # A thin book only partially closes the position. The record must not claim a whole-position
+    # flatten: ``complete`` is False (so the 09 comparability gate stays fail-closed) and
+    # ``executed_quantity`` is the MEASURED durable delta, not the valuation's simulated fill.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
+
+    report = _kill_exit_pipeline(
+        assembled,
+        book_source=_ThinDepth(assembled.source),
+        taker_fee_rate=0.0005,
+        latency_adverse_move_bps=1.0,
+    ).run_once(_WATERMARK)
+
+    assert report.partial == 1
+    assert report.flattened == 0
+    events = _flatten_estimate_events(assembled.event_ledger)
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["disposition"] == "flattened"  # the exit really moved the position...
+    assert payload["complete"] is False  # ...but it did NOT cover the whole of it
+    executed = payload["executed_quantity"]
+    assert 0.0 < executed < open_before
+    remaining = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    assert executed == pytest.approx(open_before - remaining)
+
+
+def test_metric_kill_flatten_is_deferred_on_an_unfresh_frame(tmp_path) -> None:
+    # S1 (2026-07-27): the kill TICK may compute equity/drawdown/daily_pnl from a last-good mark up to
+    # 900s old (risk/portfolio_reducer DEFAULT_MARK_HOLD_MAX_AGE_SECONDS) — harmless while a metric kill
+    # only blocked entries, load-bearing once it can LIQUIDATE. The trip stays fail-closed; only the
+    # EXECUTION waits for a frame that is fresh under the SAME 90s mark contract the entry lane uses.
+    # This deferral has a release path by construction: the next fresh tick flattens.
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+    from auto_trade.app.manage_execution import AuthorityKillExitSource
+
+    policy = _mark_freshness_policy()
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        kill_exit_source=AuthorityKillExitSource(assembled.authority_store),
+        event_ledger=assembled.event_ledger,
+    )
+    stale_now = _WATERMARK + timedelta(seconds=policy.max_transport_age_seconds + 60.0)
+
+    deferred = pipeline.run_once(stale_now)
+
+    assert deferred.position_errors == ()
+    assert deferred.flattened == 0  # NOT liquidated on evidence the entry lane would refuse
+    assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
+    # 기계적 바닥은 유지: the protective STOP is still armed (the exit lane still triggers it).
+    assert any(
+        leg.order_kind is OrderKind.STOP_MARKET
+        and leg.projection.status is ExecutionStatus.NEW
+        for leg in assembled.effect_store.read_open_protective_positions()[0].protective_legs
+    )
+    # RELEASE PATH: a fresh frame on the very next tick executes the same kill (no latch, no operator).
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=30))
+    )
+    resumed = pipeline.run_once(_WATERMARK + timedelta(seconds=1))
+
+    assert resumed.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_daily_loss_kill_flattens_after_the_promotion(tmp_path) -> None:
+    # The second promoted financial axis. ``daily_loss:<KST day>`` was fully dormant (neither
+    # flattened nor observed) before 2026-07-26.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.flattened == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assert len(_flatten_estimate_events(assembled.event_ledger)) == 1
+
+
+def test_forbidden_kill_reasons_still_never_flatten_after_the_promotion(tmp_path) -> None:
+    # The financial promotion must not widen the code-hard veto: a freq-kill / degradation reason
+    # still holds the position (건의 2026-07-19-01 불변식) and produces no exit evidence.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("entry_rate:burst", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.flattened == 0
+    assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
+    assert _flatten_estimate_events(assembled.event_ledger) == []
+
+
+def test_promoted_flatten_is_idempotent_across_a_repeated_tick(tmp_path) -> None:
+    # 멱등: the same kill epoch must not flatten (or re-record) twice. The position is gone after the
+    # first tick, so the second is a no-op — and the evidence stays exactly one row.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = _kill_exit_pipeline(assembled)
+
+    first = pipeline.run_once(_WATERMARK)
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63600.0, captured_at=_WATERMARK + timedelta(seconds=30))
+    )
+    second = pipeline.run_once(_WATERMARK)
+
+    assert first.flattened == 1
+    assert second.flattened == 0
+    assert second.open_positions == 0
+    reduce_fills = [
+        f
+        for f in assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+        if f.action.value == "reduce"
+    ]
+    assert len(reduce_fills) == 1  # no double close on the promoted axis
+    assert len(_flatten_estimate_events(assembled.event_ledger)) == 1
+
+
+def test_promoted_flatten_retries_after_a_thin_book_partial(tmp_path) -> None:
+    # 부분 체결에서 고착되지 않는다: a thin book only partially closes the position, the OLD bracket
+    # keeps protecting the residual, and the NEXT tick (kill still tripped) resumes the exit instead
+    # of leaving the position stranded in a half-flattened state.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("daily_loss:2026-07-26", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    thin = _kill_exit_pipeline(assembled, book_source=_ThinDepth(assembled.source))
+
+    partial_report = thin.run_once(_WATERMARK)
+
+    assert partial_report.position_errors == ()
+    assert partial_report.flattened == 0
+    open_positions = assembled.effect_store.read_shadow_account().open_positions
+    assert len(open_positions) == 1  # residual still open AND still protected
+    assert any(
+        leg.order_kind is OrderKind.STOP_MARKET
+        and leg.projection.status is ExecutionStatus.NEW
+        for leg in assembled.effect_store.read_open_protective_positions()[0].protective_legs
+    )
+    # Book recovers -> the very next tick completes the exit (no stuck state, no operator step).
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=30))
+    )
+    resumed = _kill_exit_pipeline(assembled).run_once(_WATERMARK + timedelta(seconds=1))
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assert resumed.position_errors == ()
+
+
+def test_manual_kill_lane_records_no_estimate_event(tmp_path) -> None:
+    # The audited operator lane stays byte-identical: a ``manual:`` flatten is a command, not a policy
+    # disposition needing cost evidence, so it appends NO kill_exit.* evidence (pre-slice behaviour).
+    from auto_trade.infra.kill import trip_manual
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    trip_manual(assembled.authority_store, "operator drill")
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.flattened == 1
+    assert _would_flatten_events(assembled.event_ledger) == []
+    assert _flatten_estimate_events(assembled.event_ledger) == []
+
+
+def test_dormant_kill_records_a_cost_honest_would_flatten_counterfactual(tmp_path) -> None:
+    # The observe seam (now reached via an explicit policy override): a DORMANT kill holds the
+    # position and records what flattening WOULD have cost — priced on the executable book, not the
+    # mark. That difference is the whole point of P2-KX.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    trip_instant = _WATERMARK + timedelta(seconds=1)
+    assembled.authority_store.trip("drawdown:limit", now=trip_instant)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
+
+    report = _observe_pipeline(
+        assembled, taker_fee_rate=0.0005, latency_adverse_move_bps=1.0
+    ).run_once(_WATERMARK)
+
+    assert report.flattened == 0
+    assert report.held == 1
+    account = assembled.effect_store.read_shadow_account()
+    assert account.open_positions[0].quantity == pytest.approx(open_before)
+    events = _would_flatten_events(assembled.event_ledger)
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["reason"] == "drawdown:limit"
+    assert payload["disposition"] == "observed"
+    assert payload["mark"] == pytest.approx(_BOOK_MID)
+    assert payload["open_quantity"] == pytest.approx(open_before)
+    assert payload["filled_quantity"] == pytest.approx(open_before)
+    assert payload["complete"] is True
+    assert payload["net_r"] < payload["mark_only_net_r"]
+    assert payload["cost_r"] > 0.0
+    assert events[0].observed_at == _WATERMARK
+    assert events[0].available_at >= trip_instant
+
+
+def test_kill_exit_estimate_is_deduped_per_kill_epoch(tmp_path) -> None:
+    # Spam guard: one record per (reason, position, kill epoch). A later tick's differing
     # point-in-time snapshot (a new mark) collides on the deterministic source_sequence and is
-    # swallowed, so the counterfactual is captured ONCE (at the first observing tick).
+    # swallowed, so the episode is captured ONCE (at the first observing tick).
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.authority_store.trip("drawdown:limit")
-    pipeline = _kill_exit_pipeline(assembled)
+    pipeline = _observe_pipeline(assembled)
 
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
     pipeline.run_once(_WATERMARK)
@@ -2503,6 +2967,49 @@ def test_would_flatten_is_deduped_per_kill_epoch(tmp_path) -> None:
     assert len(events) == 1  # deduped across the two ticks
     # Captured at the FIRST observing tick (the first mark), not overwritten by the later tick.
     assert events[0].payload["mark"] == pytest.approx(63500.0)
+
+
+def test_kill_estimate_availability_is_anchored_past_the_book_that_priced_it(tmp_path) -> None:
+    # PIT (S0 class): the record now carries BOOK knowledge as well as kill knowledge, so its
+    # availability must sit at or after the instant that book was received. Pre-slice the payload had
+    # no book, so anchoring only on (watermark, kill trip) was sufficient; a valuation priced on a
+    # later book and stamped at the watermark would be replay-visible before its own inputs existed.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("drawdown:limit", now=_WATERMARK)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _BOOK_MID))
+    book_received_at = _WATERMARK + timedelta(minutes=5)
+
+    _observe_pipeline(
+        assembled, book_source=_FutureDepth(assembled.source, book_received_at)
+    ).run_once(_WATERMARK)
+
+    events = _would_flatten_events(assembled.event_ledger)
+    assert len(events) == 1
+    assert events[0].observed_at == _WATERMARK  # write clocks stay on the frame (crash-retry id)
+    assert events[0].available_at == book_received_at
+    assert events[0].payload["book_as_of"] == book_received_at.isoformat()
+
+
+def test_unavailable_depth_degrades_to_the_mark_only_seed(tmp_path) -> None:
+    # Fail-soft: a book fault must not lose the episode NOR fabricate a price. The seed is recorded
+    # with the executable keys ABSENT (결측을 값으로 위장하지 않는다), and the position is untouched.
+    class _BrokenDepth:
+        def depth(self, symbol, limit):
+            raise RuntimeError("depth unavailable")
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.authority_store.trip("drawdown:limit")
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _observe_pipeline(assembled, book_source=_BrokenDepth()).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    events = _would_flatten_events(assembled.event_ledger)
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["mark"] == pytest.approx(63500.0)
+    assert "executable_price" not in payload
+    assert "net_r" not in payload
 
 
 # ------------------------- codex pass4 Slice-7: fail-soft + PIT hardening -------------------------

@@ -301,8 +301,12 @@ KILL_SWITCH_GATE_ANCHORS = (
     # Entry gate: risk engine + durable claim/fill CAS both read kill_entries.
     ("00_auto_trade/src/auto_trade/risk/engine.py", "kill_entries"),
     ("00_auto_trade/src/auto_trade/infra/effect_store.py", "authority.kill_entries"),
-    # Exit-demand kill axis (manual FULL-EXIT) wired into manage execution.
-    ("00_auto_trade/src/auto_trade/app/manage_execution.py", "MANUAL_KILL_REASON_PREFIX"),
+    # Exit-demand kill axis (which reasons FULL-EXIT) — the policy SSOT and its consumer. The
+    # allowlist moved into infra/kill.py on 2026-07-27 so that "어느 사유가 청산하나" sits beside
+    # "그 사유가 어떻게 풀리나" (release_prefix / OPERATOR_CLEARABLE_METRIC_PREFIXES / clear_manual);
+    # both anchors are checked so neither the SSOT nor its manage-lane wiring can vanish silently.
+    ("00_auto_trade/src/auto_trade/infra/kill.py", "DEFAULT_EXIT_FLATTEN_PREFIXES"),
+    ("00_auto_trade/src/auto_trade/app/manage_execution.py", "DEFAULT_EXIT_FLATTEN_PREFIXES"),
 )
 
 

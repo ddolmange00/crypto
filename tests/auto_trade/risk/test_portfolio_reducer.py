@@ -102,13 +102,21 @@ class SpyAuthorityStore:
 
 
 class SpyClaimCounter:
-    def __init__(self, count: int) -> None:
-        self.count = count
-        self.cutoffs: list[datetime] = []
+    """Two INDEPENDENT axes (KILL-1): ``count`` is the ENTRY axis, ``add_count`` the ADD axis."""
 
-    def count_claims_since(self, cutoff: datetime) -> int:
+    def __init__(self, count: int, add_count: int = 0) -> None:
+        self.count = count
+        self.add_count = add_count
+        self.cutoffs: list[datetime] = []
+        self.add_cutoffs: list[datetime] = []
+
+    def count_entry_claims_since(self, cutoff: datetime) -> int:
         self.cutoffs.append(cutoff)
         return self.count
+
+    def count_add_claims_since(self, cutoff: datetime) -> int:
+        self.add_cutoffs.append(cutoff)
+        return self.add_count
 
 
 def _filled_entry(
@@ -258,9 +266,12 @@ def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kil
     assert facts.equity == snapshot.equity
     assert facts.daily_pnl == snapshot.daily_pnl
     assert facts.drawdown_fraction == snapshot.drawdown_fraction
-    assert facts.claims_in_window == 3
+    assert facts.entry_claims_in_window == 3
+    assert facts.add_claims_in_window == 0
     assert facts.now == watermark
+    # ONE cutoff instant feeds BOTH axes (kill.claims_in_window derives it once).
     assert claims.cutoffs == [watermark - timedelta(minutes=10)]
+    assert claims.add_cutoffs == claims.cutoffs
 
 
 def test_stop_through_demotes_stop_to_debt_without_losing_snapshot(tmp_path) -> None:

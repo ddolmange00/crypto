@@ -2592,11 +2592,31 @@ def _read_v3_kill(db_path: Path) -> tuple[bool, dict[str, Any], str | None]:
         # 마이그레이션 전 DB 에서 어떤 축이 "미확인"인지 화면이 알 수 있게 노출(추정 방지).
         "schema_has_manual_axis": "manual_reason" in cols,
         "schema_has_tripped_at": "kill_tripped_at" in cols,
-        "effect": (
-            "신규 진입 전면 차단(리스크-감소 청산·SL 타이트닝은 계속 허용)"
-            if active else "신규 진입 허용"
-        ),
+        "effect": _kill_effect_text(active, kill_reason, manual_reason),
     }, None
+
+
+def _kill_effect_text(active: bool, kill_reason: str, manual_reason: str) -> str:
+    """이 킬이 실제로 무엇을 하는지 — 봇의 정책 SSOT 에 물어서 인용(하드코딩 문장 금지).
+
+    2026-07-27 이전에는 활성 킬이면 무조건 "신규 진입 전면 차단(리스크-감소 청산·SL 타이트닝은 계속
+    허용)" 한 문장이었다. ``manual:`` 만 청산하던 시절엔 맞았지만 재무 축이 청산 권한을 갖는 순간
+    거짓말이 된다 — 화면은 "포지션 유지 중"이라 읽히는데 manage tick 은 전량 청산 중일 수 있다.
+    ``auto_trade.infra.kill`` 의 처분 정책을 그대로 물어보므로 allowlist 가 바뀌면 이 문장도 따라온다
+    (봇 사고의 거울 — 대시보드가 독자 재판정하지 않는다).
+
+    봇 모듈을 못 읽으면 **아는 것만** 말한다(진입 차단은 kill_entries 로 확정, 청산 여부는 미확인).
+    """
+    if not active:
+        return "신규 진입 허용"
+    try:
+        from auto_trade.infra.kill import reason_demands_flatten
+    except Exception:  # noqa: BLE001 — 봇 모듈 미가용: 모르는 것을 지어내지 않는다
+        return "신규 진입 전면 차단(청산 여부는 미확인 — 봇 kill 정책 모듈 미가용)"
+    flattens = reason_demands_flatten(manual_reason) or reason_demands_flatten(kill_reason)
+    if flattens:
+        return "신규 진입 전면 차단 + 전 포지션 청산(다음 manage tick)"
+    return "신규 진입 전면 차단(리스크-감소 청산·SL 타이트닝은 계속 허용)"
 
 
 def _read_v3_liveness(

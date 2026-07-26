@@ -179,6 +179,7 @@ class RuntimeTicks:
         exit_review_store=None,
         exit_review_decision_reader=None,
         exit_review_mark_reader=None,
+        exit_review_kill_reader=None,
         graduation_proposal_store=None,
         notifier=None,
         clock: Optional[Callable[[], datetime]] = None,
@@ -207,6 +208,9 @@ class RuntimeTicks:
         self._exit_review_store = exit_review_store
         self._exit_review_decision_reader = exit_review_decision_reader
         self._exit_review_mark_reader = exit_review_mark_reader
+        # P2-KX: the durable kill-exit valuation reader (09 side of the counterfactual join). None ->
+        # the verdict rows simply carry no kill axes (byte-identical prior behaviour).
+        self._exit_review_kill_reader = exit_review_kill_reader
         # Record-only graduation proof lane (auto-adjust slice 1). None in a runtime that did not wire
         # it (byte-identical prior behaviour). The proof runner is READ-ONLY on the calibration store
         # (it applies no transition); its output is written ONLY to this proposals store, which NOTHING
@@ -545,6 +549,8 @@ class RuntimeTicks:
             decision_reader=self._exit_review_decision_reader,
             mark_reader=self._exit_review_mark_reader,
             now=now,
+            # P2-KX: joins each closed position to the kill-exit valuation(s) it met while open.
+            kill_reader=self._exit_review_kill_reader,
         )
 
     def _run_graduation_proof_sync(self, now: datetime) -> None:

@@ -1,9 +1,10 @@
 """Kill-exit axis (42i-h + 건의 2026-07-20 판정): AuthorityKillExitSource 3-disposition invariants.
 
-건의 2026-07-20 판정 exit-axis 처분표 (the APPROVED policy this source's defaults encode):
-  * ``manual:``    FLATTENs on demand (operator kill CLI) — allowlist default;
-  * ``drawdown:``  stays DORMANT but is SHADOW-observed (would-flatten counterfactual) — observe default;
-  * ``daily_loss:``stays fully dormant (유지 — neither flattened nor observed);
+exit-axis 처분표 (the APPROVED policy this source's defaults encode — SSOT = ``infra/kill.py``):
+  * ``manual:``    FLATTENs on demand (operator kill CLI) — released by ``clear_manual``;
+  * ``daily_loss:``FLATTENs (2026-07-26 승격) — released by ``release_prefix`` on the next KST day;
+  * ``drawdown:``  stays DORMANT but is SHADOW-observed (would-flatten counterfactual) — it has NO
+    release path, so it may not hold flatten authority (2026-07-27 철회, KILL-2 규율);
   * the 7 forbidden reasons (freq-kill + system-degradation) can NEVER flatten (code-hard veto).
 
 These tests lock:
@@ -189,9 +190,10 @@ def test_forbidden_prefix_in_allowlist_warns(caplog) -> None:
 # --------------------------------------------------- (5) 건의 2026-07-20 approved defaults (처분표)
 
 
-def test_default_flatten_allowlist_is_manual_only() -> None:
-    # 건의 2026-07-20: the class DEFAULT flattens ONLY on a ``manual:`` reason. #1 axis split: a real
-    # manual kill lives on the ``manual_reason`` axis (kill_reason empty), and it still flattens.
+def test_default_flatten_allowlist_is_manual_plus_daily_loss_only() -> None:
+    # 처분표 (2026-07-27): the class DEFAULT flattens on ``manual:`` and ``daily_loss:`` — the two axes
+    # with a reachable RELEASE path. #1 axis split: a real manual kill lives on the ``manual_reason``
+    # axis (kill_reason empty), and it still flattens.
     manual = AuthorityKillExitSource(
         _FakeAuthority(kill_entries=True, kill_reason="", manual_reason="manual:panic")
     )
@@ -203,15 +205,120 @@ def test_default_flatten_allowlist_is_manual_only() -> None:
         )
     )
     assert manual_over_metric.exit_required("BTCUSDT", NOW) is True
-    # drawdown is NOT in the default flatten allowlist -> dormant (역량 승인·발동 보류).
-    drawdown = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"))
-    assert drawdown.exit_required("BTCUSDT", NOW) is False
-    # daily_loss is in NEITHER default set -> fully dormant (유지).
     daily = AuthorityKillExitSource(
         _FakeAuthority(kill_entries=True, kill_reason="daily_loss:2026-07-20")
     )
-    assert daily.exit_required("BTCUSDT", NOW) is False
-    assert daily.observe_reason("BTCUSDT", NOW) is None
+    assert daily.exit_required("BTCUSDT", NOW) is True
+    assert daily.observe_reason("BTCUSDT", NOW) is None  # a real flatten is not a counterfactual
+    # The code-hard veto is untouched: a freq-kill still never flattens.
+    freq = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="entry_rate:9/10m")
+    )
+    assert freq.exit_required("BTCUSDT", NOW) is False
+
+
+def test_drawdown_is_observed_not_flattened_until_its_release_path_exists() -> None:
+    """KILL-2 규율 (2026-07-27 철회): 해제 경로 없는 축은 청산 권한을 갖지 못한다 — 그러나 측정은 켠 채로.
+
+    ``drawdown:`` was promoted to a real flatten on 2026-07-26 with NO release path: it has no arm in
+    :meth:`KillPolicy.release_prefix`, ``clear_metric_reason`` rejects it by design, and the portfolio
+    peak is an all-time durable high-water mark — so recovery needs equity growth that needs trading
+    that the kill blocks (교착: 수동 DB 수술 외 복구 불가). It is demoted back to the OBSERVE set, not
+    deleted: the would-flatten counterfactual is the only evidence stream that can justify a future
+    (release-path-first) promotion, and it executes nothing.
+    """
+    from auto_trade.infra.kill import KillFacts, KillPolicy
+    from auto_trade.risk.models import RiskLimits
+
+    source = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit")
+    )
+    assert source.exit_required("BTCUSDT", NOW) is False  # no flatten authority
+    assert source.flatten_epoch("BTCUSDT", NOW) is None
+    # ...but the counterfactual keeps accruing (측정을 끄지 않는다).
+    assert source.observe_reason("BTCUSDT", NOW) == KillExitObservation(
+        reason="drawdown:limit", kill_epoch=1
+    )
+    # WHY: no release arm exists for this axis, on ANY facts (drained windows, a new KST day).
+    facts = KillFacts(
+        daily_pnl=0.0,
+        equity=1000.0,
+        drawdown_fraction=0.0,
+        entry_claims_in_window=0,
+        add_claims_in_window=0,
+        now=NOW,
+    )
+    assert KillPolicy.release_prefix("drawdown:limit", facts) is None
+    # Contrast: the axis that KEPT its flatten authority does have one (yesterday's label, new day).
+    assert KillPolicy.release_prefix("daily_loss:2026-07-18", facts) == "daily_loss:"
+    assert RiskLimits().max_drawdown_fraction > 0  # the axis itself is still armed for ENTRY blocking
+
+
+def test_every_flatten_prefix_has_a_reachable_release_path() -> None:
+    """LOCK (2026-07-27, S2 latent_coupling): "청산은 하는데 푸는 경로가 없다" 클래스를 구조적으로 차단.
+
+    The flatten allowlist and the release rules used to live in two modules that referenced nothing of
+    each other, so a prefix could gain the power to liquidate the book with no way back — we shipped
+    exactly that defect. Every member of the allowlist must therefore prove ONE of:
+
+      * an operator channel — ``manual:`` is released by :func:`clear_manual` (CLI/Telegram), or a
+        namespace listed in :data:`OPERATOR_CLEARABLE_METRIC_PREFIXES`;
+      * a policy channel — :meth:`KillPolicy.release_prefix` returns that prefix for SOME reachable
+        facts (proved here by construction, not by inspection).
+    """
+    from auto_trade.infra.kill import (
+        DEFAULT_EXIT_FLATTEN_PREFIXES,
+        MANUAL_KILL_REASON_PREFIX,
+        OPERATOR_CLEARABLE_METRIC_PREFIXES,
+        KillFacts,
+        KillPolicy,
+    )
+
+    def _facts(now: datetime) -> KillFacts:
+        return KillFacts(
+            daily_pnl=0.0,
+            equity=1000.0,
+            drawdown_fraction=0.0,
+            entry_claims_in_window=0,
+            add_claims_in_window=0,
+            now=now,
+        )
+
+    # A reachable reason string per prefix + the facts under which its release rule must fire.
+    releasable_by_policy = {
+        "daily_loss:": ("daily_loss:2026-07-18", _facts(NOW)),
+    }
+    for prefix in DEFAULT_EXIT_FLATTEN_PREFIXES:
+        if prefix == MANUAL_KILL_REASON_PREFIX:
+            continue  # released by clear_manual (its own durable axis) — asserted below
+        if prefix in OPERATOR_CLEARABLE_METRIC_PREFIXES:
+            continue
+        assert prefix in releasable_by_policy, (
+            f"'{prefix}' can flatten the book but has NO release path — wire the release FIRST "
+            "(KILL-2), or keep the prefix in the observe set"
+        )
+        reason, facts = releasable_by_policy[prefix]
+        assert KillPolicy.release_prefix(reason, facts) == prefix
+
+    # The manual channel really is a release path (not an assumption): clear_manual is exported and
+    # the manual axis is the one it clears.
+    from auto_trade.infra import kill as kill_module
+
+    assert "clear_manual" in kill_module.__all__
+    assert MANUAL_KILL_REASON_PREFIX in DEFAULT_EXIT_FLATTEN_PREFIXES
+
+
+def test_policy_version_names_the_disposition_that_priced_an_episode() -> None:
+    # P2-KX provenance: any promotion/demotion changes this string, so evidence priced under different
+    # dispositions can never be silently pooled by a 09 consumer (the exit-review join preserves it).
+    live = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"))
+    assert live.policy_version == "kill_exit;flatten=daily_loss:+manual:;observe=drawdown:"
+    if_promoted = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"),
+        exit_reason_prefixes=frozenset({"manual:", "daily_loss:", "drawdown:"}),
+        observe_reason_prefixes=frozenset(),
+    )
+    assert if_promoted.policy_version != live.policy_version
 
 
 def test_flatten_epoch_returns_the_kill_epoch_for_a_real_manual_flatten() -> None:
@@ -230,8 +337,12 @@ def test_flatten_epoch_is_none_when_no_real_flatten_is_demanded() -> None:
         exit_reason_prefixes=frozenset(),
     )
     assert dormant.flatten_epoch("BTCUSDT", NOW) is None  # empty allowlist -> no read
-    observe_only = AuthorityKillExitSource(_FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"))
-    assert observe_only.flatten_epoch("BTCUSDT", NOW) is None  # drawdown observed, not flattened
+    observe_only = AuthorityKillExitSource(
+        _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"),
+        exit_reason_prefixes=frozenset({"manual:"}),
+        observe_reason_prefixes=frozenset({"drawdown:"}),
+    )
+    assert observe_only.flatten_epoch("BTCUSDT", NOW) is None  # observed, not flattened
     inactive = AuthorityKillExitSource(
         _FakeAuthority(kill_entries=False, kill_reason="", manual_reason="manual:panic")
     )
@@ -243,9 +354,16 @@ def test_flatten_epoch_is_none_when_no_real_flatten_is_demanded() -> None:
     assert forbidden.flatten_epoch("BTCUSDT", NOW) is None  # freq-kill hard-vetoed, never flattened
 
 
-def test_default_observe_records_drawdown_but_stays_dormant() -> None:
+def test_configured_observe_records_a_dormant_reason_without_flattening() -> None:
+    # The observe seam survives the promotion: any reason an operator keeps DORMANT is still recorded
+    # as a would-flatten counterfactual (reached by an explicit policy now that no approved reason is
+    # dormant by default).
     authority = _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit")
-    source = AuthorityKillExitSource(authority)  # approved defaults
+    source = AuthorityKillExitSource(
+        authority,
+        exit_reason_prefixes=frozenset({"manual:"}),
+        observe_reason_prefixes=frozenset({"drawdown:"}),
+    )
     assert source.exit_required("BTCUSDT", NOW) is False  # dormant: no real flatten
     # ...but the would-flatten counterfactual is observable (reason + kill epoch for dedup).
     assert source.observe_reason("BTCUSDT", NOW) == KillExitObservation(
@@ -260,7 +378,9 @@ def test_manual_flatten_reason_is_not_observed() -> None:
     source = AuthorityKillExitSource(
         _FakeAuthority(
             kill_entries=True, kill_reason="drawdown:limit", manual_reason="manual:panic"
-        )
+        ),
+        exit_reason_prefixes=frozenset({"manual:"}),
+        observe_reason_prefixes=frozenset({"drawdown:"}),
     )
     assert source.exit_required("BTCUSDT", NOW) is True
     assert source.observe_reason("BTCUSDT", NOW) is None
@@ -268,7 +388,9 @@ def test_manual_flatten_reason_is_not_observed() -> None:
 
 def test_observe_none_when_kill_inactive() -> None:
     source = AuthorityKillExitSource(
-        _FakeAuthority(kill_entries=False, kill_reason="drawdown:limit")
+        _FakeAuthority(kill_entries=False, kill_reason="drawdown:limit"),
+        exit_reason_prefixes=frozenset({"manual:"}),
+        observe_reason_prefixes=frozenset({"drawdown:"}),
     )
     assert source.observe_reason("BTCUSDT", NOW) is None
 

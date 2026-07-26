@@ -80,6 +80,14 @@ APP_EXIT_REVIEW_INTERVAL_KEY = "app.exit_review_interval_seconds"
 APP_GRADUATION_PROOF_INTERVAL_KEY = "app.graduation_proof_interval_seconds"
 APP_CLOCK_INTERVAL_KEY = "app.clock_interval_seconds"
 APP_MACRO_INTERVAL_KEY = "app.macro_interval_seconds"
+# KILL-1 (2026-07-27) freq-kill rate ceilings — TWO INDEPENDENT axes. Before this slice ONE counter
+# summed ENTRY + ADD claims against ONE threshold, so a winner being pyramided on plan (Turtle 유닛
+# 계단식 증량) spent the budget meant for runaway NEW-position churn and the bot killed its own entries
+# (실측 2026-07-26T15:54 window: 5 ADD + 1 ENTRY -> ``entry_rate:6/10m``). The two axes now count and
+# trip separately; the default *values* live consumer-side in ``infra/kill.py`` (``KillPolicyTuning``,
+# with the ADD ceiling DERIVED — see ``derive_add_rate_count``), only keys + bounds register here.
+KILL_ENTRY_RATE_COUNT_KEY = "kill.entry_rate_count"
+KILL_ADD_RATE_COUNT_KEY = "kill.add_rate_count"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
@@ -182,6 +190,8 @@ NUMERIC_TUNING_KEYS = frozenset(
         APP_GRADUATION_PROOF_INTERVAL_KEY,
         APP_CLOCK_INTERVAL_KEY,
         APP_MACRO_INTERVAL_KEY,
+        KILL_ENTRY_RATE_COUNT_KEY,
+        KILL_ADD_RATE_COUNT_KEY,
         EXECUTION_TAKER_FEE_KEY,
         EXECUTION_MAKER_FEE_KEY,
         EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
@@ -306,6 +316,22 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # fat-fingered sub-second value would just hammer the vendor GETs, so it fails
         # config validation instead.
         APP_MACRO_INTERVAL_KEY: (0.0, 3600.0),
+        # KILL-1 freq-kill ceilings (claims per ``KillPolicyTuning.window_minutes``, default 10m).
+        # Integers arriving as floats — the consumer truncates with ``int()`` like the other count
+        # dials (``manage.pyramid_max_adds`` / ``risk.max_leverage``). Each ceiling is the "이 값이면
+        # 게이트가 무의미" line, not a policy: a dial above it would only disable that kill silently, so
+        # it fails config validation instead. Lower is always allowed (tightening).
+        #   * ENTRY: the DERIVED default is ``symbol_count x (1 + max_reentries_per_window)`` = 12 for
+        #     the 6-symbol book (``infra/kill.derive_entry_rate_count``); the bound must sit ABOVE the
+        #     structural normal maximum, since a bound below it is the very self-block this axis had
+        #     (count=5 < 6 symbols). The 1000 ceiling is deliberate HEADROOM, not a target: a runaway
+        #     claim-storm (6 symbols x one claim per 5s entry tick) would need ~14 minutes to reach it,
+        #     i.e. it could no longer latch inside the 10-minute window at all — that is the "gate is
+        #     meaningless" line, and it stays wide so a future larger symbol universe can still be
+        #     dialled. Anything near it disables the axis; the live value is 12.
+        #   * ADD: derived default 24, unchanged 100 ceiling (~4x).
+        KILL_ENTRY_RATE_COUNT_KEY: (0.0, 1000.0),
+        KILL_ADD_RATE_COUNT_KEY: (0.0, 100.0),
         # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0
         # taker is 0.05%, far below) so a fat-fingered fee fails config validation instead
         # of silently draining the shadow ledger. A literal zero-fee run is set by direct

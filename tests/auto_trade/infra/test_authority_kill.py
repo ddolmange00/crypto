@@ -9,6 +9,11 @@ from threading import Barrier, BrokenBarrierError
 import pytest
 
 from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
+from auto_trade.infra.config import (
+    CORE_SYMBOLS,
+    KILL_ADD_RATE_COUNT_KEY,
+    KILL_ENTRY_RATE_COUNT_KEY,
+)
 import auto_trade.infra.effect_store as effect_store_module
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 import auto_trade.infra.kill as kill_module
@@ -58,7 +63,8 @@ def _facts(**changes):
         daily_pnl=0.0,
         equity=10_000.0,
         drawdown_fraction=0.0,
-        claims_in_window=0,
+        entry_claims_in_window=0,
+        add_claims_in_window=0,
         now=NOW,
     )
     values.update(changes)
@@ -381,12 +387,13 @@ def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:
     effect_store.prepare(ready_order, ready_decision.reservation)
 
     cutoff = EFFECT_NOW + timedelta(seconds=1, microseconds=500_000)
-    assert effect_store.count_claims_since(EFFECT_NOW) == 1
-    assert effect_store.count_claims_since(cutoff) == 0
+    assert effect_store.count_entry_claims_since(EFFECT_NOW) == 1
+    assert effect_store.count_entry_claims_since(cutoff) == 0
+    assert effect_store.count_add_claims_since(EFFECT_NOW) == 0
     same_instant_different_offset = outside.astimezone(
         timezone(timedelta(hours=9))
     )
-    assert effect_store.count_claims_since(same_instant_different_offset) == 1
+    assert effect_store.count_entry_claims_since(same_instant_different_offset) == 1
 
     authority.trip("drawdown:test-denied-claim")  # a METRIC kill (manual: is now reserved, #D)
     denied_lease = SqliteOwnershipStore(path).acquire(
@@ -410,25 +417,34 @@ def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:
     recorded = timestamps["approval-1"]
     assert recorded == outside.isoformat()
     assert timestamps["approval-2"] is None
-    assert effect_store.count_claims_since(EFFECT_NOW) == 1
+    assert effect_store.count_entry_claims_since(EFFECT_NOW) == 1
     authority.clear()
 
     tuning = kill_module.KillPolicyTuning()
+    # STRICTLY ABOVE (2026-07-27): the ceiling IS the legitimate maximum, so exactly ``count`` claims
+    # must NOT trip — only one more does. (The off-by-one lock lives in its own test below.)
+    at_ceiling = kill_module.KillProducer.evaluate_and_apply(
+        authority,
+        _facts(entry_claims_in_window=tuning.count),
+        RiskLimits(),
+        tuning,
+    )
+    assert not at_ceiling.kill_entries
     tripped = kill_module.KillProducer.evaluate_and_apply(
         authority,
-        _facts(claims_in_window=tuning.count),
+        _facts(entry_claims_in_window=tuning.count + 1),
         RiskLimits(),
         tuning,
     )
     not_drained = kill_module.KillProducer.evaluate_and_apply(
         authority,
-        _facts(claims_in_window=1),
+        _facts(entry_claims_in_window=1),
         RiskLimits(),
         tuning,
     )
     drained = kill_module.KillProducer.evaluate_and_apply(
         authority,
-        _facts(claims_in_window=0),
+        _facts(entry_claims_in_window=0),
         RiskLimits(),
         tuning,
     )
@@ -437,6 +453,328 @@ def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:
     assert not_drained == tripped
     assert not drained.kill_entries
     assert drained.kill_epoch == tripped.kill_epoch
+
+
+# ---------------------------------------------------------- KILL-1: ENTRY / ADD are separate axes
+
+
+def test_add_claims_never_feed_the_entry_rate_axis(tmp_path) -> None:
+    """THE regression this slice exists for: planned pyramiding must not kill NEW entries.
+
+    실측 2026-07-26T15:54Z: a 10-minute window held 5 ADD + 1 ENTRY claim, the single summed
+    counter read 6 >= 5 and latched ``entry_rate:6/10m`` — correct 계단식 증량 blocked the whole
+    scan lane. With the axes split the ENTRY axis sees only its own 1 claim and never trips.
+    """
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    tuning = kill_module.KillPolicyTuning()
+    # Both ceilings are DERIVED from structure, so each must sit ABOVE its own axis's legitimate
+    # maximum: ADD >= one full planned increment budget, ENTRY > the concurrent-position ceiling
+    # (a normally-full book must never trip its own entry axis — the 2026-07-27 self-block fix).
+    assert tuning.count > len(CORE_SYMBOLS)
+    assert tuning.add_count >= len(CORE_SYMBOLS)
+
+    live_window = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=1, add_claims_in_window=5),
+        RiskLimits(),
+        tuning,
+    )
+
+    assert not live_window.kill_entries
+    assert live_window.kill_reason == ""
+
+    # And an ADD burst ALONE — even one an order of magnitude past the old entry threshold —
+    # leaves the entry axis untouched while it stays under the derived ADD ceiling.
+    heavy_adds = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=0, add_claims_in_window=tuning.add_count - 1),
+        RiskLimits(),
+        tuning,
+    )
+
+    assert not heavy_adds.kill_entries
+
+
+def test_add_rate_trips_on_its_own_ceiling_and_releases_on_its_own_drain(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    tuning = kill_module.KillPolicyTuning()
+
+    tripped = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=0, add_claims_in_window=tuning.add_count + 1),
+        RiskLimits(),
+        tuning,
+    )
+    # A drained ENTRY window must NOT release an ADD latch (per-axis release, not a shared one).
+    entry_drained = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=0, add_claims_in_window=1),
+        RiskLimits(),
+        tuning,
+    )
+    drained = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=0, add_claims_in_window=0),
+        RiskLimits(),
+        tuning,
+    )
+
+    assert tripped.kill_entries
+    assert tripped.kill_reason == (
+        f"{kill_module.ADD_RATE_KILL_REASON_PREFIX}{tuning.add_count + 1}/10m"
+    )
+    assert entry_drained == tripped
+    assert not drained.kill_entries
+    assert drained.kill_epoch == tripped.kill_epoch
+
+
+def test_entry_rate_latch_is_not_released_by_a_drained_add_window(tmp_path) -> None:
+    """Mirror of the above: the ENTRY latch releases on ITS OWN window only."""
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    tuning = kill_module.KillPolicyTuning()
+
+    tripped = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=tuning.count + 1, add_claims_in_window=0),
+        RiskLimits(),
+        tuning,
+    )
+    held = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=2, add_claims_in_window=0),
+        RiskLimits(),
+        tuning,
+    )
+
+    assert tripped.kill_reason.startswith(kill_module.ENTRY_RATE_KILL_REASON_PREFIX)
+    assert held == tripped
+
+
+def test_a_drained_axis_is_not_released_while_the_other_axis_breaches(tmp_path) -> None:
+    """Fail-closed across the split: releasing per-axis must never open entries mid-breach.
+
+    ``KillProducer.evaluate_and_apply`` only reaches the release path when NO axis is tripping, so
+    an ``entry_rate:`` latch whose own window drained stays up while ADD is still over its ceiling.
+    The reason LABEL lags (it still names the axis that latched first — the same pre-existing
+    behaviour as a ``daily_loss:`` label holding through a drawdown breach); the important
+    invariant is that ``kill_entries`` never drops while any axis breaches.
+    """
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    tuning = kill_module.KillPolicyTuning()
+
+    tripped = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=tuning.count + 1, add_claims_in_window=0),
+        RiskLimits(),
+        tuning,
+    )
+    entry_drained_add_breaching = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=0, add_claims_in_window=tuning.add_count + 1),
+        RiskLimits(),
+        tuning,
+    )
+    both_drained = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(entry_claims_in_window=0, add_claims_in_window=0),
+        RiskLimits(),
+        tuning,
+    )
+
+    assert tripped.kill_entries
+    assert entry_drained_add_breaching.kill_entries  # NOT released mid-breach
+    assert entry_drained_add_breaching.kill_reason == tripped.kill_reason
+    assert not both_drained.kill_entries
+
+
+def test_add_rate_default_tracks_pyramid_unit_cap() -> None:
+    """Lock test: the mirrored Turtle unit cap in kill.py may never drift from ``AddConfig``.
+
+    ``infra`` deliberately does not import the 08 manage layer for the safety-critical kill
+    authority, so the default is a mirrored literal — pinned here (and the PRODUCTION value is
+    derived from the live AddConfig in ``app/bootstrap``, covered separately).
+    """
+    from auto_trade.manage.adds import AddConfig
+
+    assert kill_module._REFERENCE_PYRAMID_MAX_ADDS == AddConfig().pyramid_max_adds
+    assert kill_module.DEFAULT_ADD_RATE_COUNT == kill_module.derive_add_rate_count(
+        symbol_count=len(CORE_SYMBOLS),
+        pyramid_max_adds=AddConfig().pyramid_max_adds,
+    )
+    # 6 core symbols x (3 Turtle units + 1 scenario-planned ladder rung).
+    assert kill_module.DEFAULT_ADD_RATE_COUNT == 24
+
+
+def test_derive_add_rate_count_follows_its_structural_inputs() -> None:
+    assert (
+        kill_module.derive_add_rate_count(symbol_count=2, pyramid_max_adds=3) == 8
+    )
+    assert (
+        kill_module.derive_add_rate_count(symbol_count=6, pyramid_max_adds=1) == 12
+    )
+    for bad in ({"symbol_count": 0}, {"pyramid_max_adds": 0}, {"symbol_count": 1.5}):
+        kwargs = {"symbol_count": 6, "pyramid_max_adds": 3}
+        kwargs.update(bad)
+        with pytest.raises(ValueError):
+            kill_module.derive_add_rate_count(**kwargs)
+
+
+def test_kill_tuning_from_tuning_prefers_dial_over_derived_over_default() -> None:
+    assert kill_module.KillPolicyTuning.from_tuning({}).add_count == (
+        kill_module.DEFAULT_ADD_RATE_COUNT
+    )
+    assert kill_module.KillPolicyTuning.from_tuning({}).count == (
+        kill_module.DEFAULT_ENTRY_RATE_COUNT
+    )
+    derived = kill_module.KillPolicyTuning.from_tuning(
+        None, derived_add_count=12, derived_entry_count=30
+    )
+    assert (derived.count, derived.add_count) == (30, 12)
+    # An unsupplied derivation falls back to the module default (never a stale literal).
+    assert kill_module.KillPolicyTuning.from_tuning(None, derived_add_count=12).count == (
+        kill_module.DEFAULT_ENTRY_RATE_COUNT
+    )
+    dialled = kill_module.KillPolicyTuning.from_tuning(
+        {
+            KILL_ADD_RATE_COUNT_KEY: 9.0,
+            KILL_ENTRY_RATE_COUNT_KEY: 3.0,
+        },
+        derived_add_count=12,
+        derived_entry_count=30,
+    )
+    assert (dialled.count, dialled.add_count) == (3, 9)
+    assert dialled.window_minutes == 10  # never dial-forked (one window for both axes)
+
+
+def test_entry_rate_default_is_derived_above_the_structural_normal_maximum() -> None:
+    """Lock test (2026-07-27 self-block fix): the ENTRY ceiling may never sit at/below normal use.
+
+    The old hand-picked ``count = 5`` was BELOW the concurrent-position ceiling (6 core symbols x one
+    open position each), so filling the book tripped ``entry_rate:`` on the 6th entry and the release
+    rule then demanded a full 10 minutes with ZERO entries. The default is derived now, and this pins
+    both halves of the correction: it must CLEAR the structural maximum (no self-block) and it must
+    stay a runaway defence — a first revision derived the turnover term from the scan cadence (=20,
+    "every symbol re-enters every scan tick"), which is the runaway profile itself and would have
+    loosened the axis ~25x. The observed normal maximum over 5 live days is 3 entries per window.
+    """
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT == kill_module.derive_entry_rate_count(
+        symbol_count=len(CORE_SYMBOLS)
+    )
+    # 6 core symbols x (1 concurrent position + 1 legitimate turnover per 10m window).
+    assert kill_module._MAX_REENTRIES_PER_WINDOW == 1
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT == 12
+    # No self-block: strictly above a fully-populated book...
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT > len(CORE_SYMBOLS)
+    # ...and still a real bound: 4x the measured busiest window (3), far under the runaway profile a
+    # scan-cadence turnover term would have produced.
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT == 4 * 3
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT < len(CORE_SYMBOLS) * (1 + 20)
+
+
+def test_derive_entry_rate_count_follows_its_structural_inputs() -> None:
+    # The book scales the ceiling; the turnover term is an explicit, named input (never inlined).
+    assert kill_module.derive_entry_rate_count(symbol_count=2) == 4
+    assert kill_module.derive_entry_rate_count(symbol_count=6) == 12
+    assert kill_module.derive_entry_rate_count(
+        symbol_count=6, max_reentries_per_window=2
+    ) == 18
+    # Zero turnover is a legal (tightest sane) policy: exactly one full book, no re-entry.
+    assert kill_module.derive_entry_rate_count(
+        symbol_count=6, max_reentries_per_window=0
+    ) == 6
+    for bad in (
+        {"symbol_count": 0},
+        {"symbol_count": -1},
+        {"symbol_count": 1.5},
+        {"max_reentries_per_window": -1},
+        {"max_reentries_per_window": 1.5},
+    ):
+        kwargs = {"symbol_count": 6}
+        kwargs.update(bad)
+        with pytest.raises(ValueError):
+            kill_module.derive_entry_rate_count(**kwargs)
+
+
+@pytest.mark.parametrize("axis", ("entry", "add"))
+def test_the_legitimate_maximum_does_not_trip_either_freq_axis(tmp_path, axis) -> None:
+    """Off-by-one lock (2026-07-27): ``>=`` made the DERIVED legitimate maximum trip its own kill.
+
+    Both ceilings are derived AS the normal maximum — the fully-turned-over book (ENTRY) and the whole
+    book spending its entire planned increment budget (ADD). Under ``>=`` that exact, documented-normal
+    value latched the kill, i.e. the derivation contradicted the comparison. A runaway EXCEEDS the
+    maximum, so the trip must be strictly above it.
+    """
+    store = _ready_store(tmp_path / f"runtime-{axis}.sqlite3")
+    tuning = kill_module.KillPolicyTuning()
+    ceiling = tuning.count if axis == "entry" else tuning.add_count
+    prefix = (
+        kill_module.ENTRY_RATE_KILL_REASON_PREFIX
+        if axis == "entry"
+        else kill_module.ADD_RATE_KILL_REASON_PREFIX
+    )
+
+    def _apply(count: int):
+        return kill_module.KillProducer.evaluate_and_apply(
+            store,
+            _facts(
+                entry_claims_in_window=count if axis == "entry" else 0,
+                add_claims_in_window=count if axis == "add" else 0,
+            ),
+            RiskLimits(),
+            tuning,
+        )
+
+    assert not _apply(ceiling).kill_entries  # the documented normal maximum is NOT a kill
+    over = _apply(ceiling + 1)
+    assert over.kill_entries
+    assert over.kill_reason == f"{prefix}{ceiling + 1}/10m"
+
+
+@pytest.mark.parametrize(
+    "field", ("entry_claims_in_window", "add_claims_in_window")
+)
+def test_a_malformed_count_on_either_axis_fails_closed(tmp_path, field) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+
+    state = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(**{field: -1}),
+        RiskLimits(),
+        kill_module.KillPolicyTuning(),
+    )
+
+    assert state.kill_entries
+    assert state.kill_reason == f"authority_facts_invalid:{field}"
+
+
+def test_effect_store_counts_entry_and_add_claims_on_separate_axes(tmp_path) -> None:
+    """The durable counter SSOT: one row per action, each axis sees only its own."""
+    path = tmp_path / "runtime.sqlite3"
+    effect_store = SqliteEffectStore(path)
+    with sqlite3.connect(path) as connection:
+        for index, action in enumerate(("entry", "add", "add", "reduce", "protect")):
+            connection.execute(
+                """
+                INSERT INTO effect_outbox (
+                    effect_id, approval_id, client_order_id, payload_digest,
+                    state, owner_fencing_token, claimed_at, action, reason
+                ) VALUES (?, ?, ?, ?, 'claimed', 1, ?, ?, 'claimed')
+                """,
+                (
+                    f"effect:{index}",
+                    f"approval-{index}",
+                    f"order-{index}",
+                    f"digest-{index}",
+                    EFFECT_NOW.isoformat(),
+                    action,
+                ),
+            )
+
+    assert effect_store.count_entry_claims_since(EFFECT_NOW) == 1
+    assert effect_store.count_add_claims_since(EFFECT_NOW) == 2
+    later = EFFECT_NOW + timedelta(minutes=1)
+    assert effect_store.count_entry_claims_since(later) == 0
+    assert effect_store.count_add_claims_since(later) == 0
 
 
 @pytest.mark.parametrize(
@@ -629,7 +967,7 @@ def test_clear_if_reason_requires_namespace_prefix(tmp_path) -> None:
     assert store.read().kill_entries
 
 
-def test_count_claims_since_counts_unparseable_claimed_at(tmp_path) -> None:
+def test_count_entry_claims_since_counts_unparseable_claimed_at(tmp_path) -> None:
     path = tmp_path / "runtime.sqlite3"
     effect_store = SqliteEffectStore(path)
     with sqlite3.connect(path) as connection:
@@ -643,7 +981,7 @@ def test_count_claims_since_counts_unparseable_claimed_at(tmp_path) -> None:
             """
         )
 
-    assert effect_store.count_claims_since(EFFECT_NOW) == 1
+    assert effect_store.count_entry_claims_since(EFFECT_NOW) == 1
 
 
 def test_claim_counter_filters_non_entry_actions_even_with_claimed_at(tmp_path) -> None:
@@ -668,7 +1006,8 @@ def test_claim_counter_filters_non_entry_actions_even_with_claimed_at(tmp_path) 
                 ),
             )
 
-    assert effect_store.count_claims_since(EFFECT_NOW) == 0
+    assert effect_store.count_entry_claims_since(EFFECT_NOW) == 0
+    assert effect_store.count_add_claims_since(EFFECT_NOW) == 0
 
 
 def test_claims_in_window_derives_cutoff_from_tuning(tmp_path) -> None:
@@ -676,17 +1015,23 @@ def test_claims_in_window_derives_cutoff_from_tuning(tmp_path) -> None:
         def __init__(self) -> None:
             self.cutoffs = []
 
-        def count_claims_since(self, cutoff):
+        def count_entry_claims_since(self, cutoff):
             self.cutoffs.append(cutoff)
             return 3
+
+        def count_add_claims_since(self, cutoff):
+            self.cutoffs.append(cutoff)
+            return 4
 
     counter = Counter()
     tuning = kill_module.KillPolicyTuning(window_minutes=7)
 
-    count = kill_module.claims_in_window(counter, now=NOW, tuning=tuning)
+    counts = kill_module.claims_in_window(counter, now=NOW, tuning=tuning)
 
-    assert count == 3
-    assert counter.cutoffs == [NOW - timedelta(minutes=7)]
+    # BOTH axes are read over the SAME derived cutoff (one window instant, never two).
+    assert counts == (3, 4)
+    assert counts.entry == 3 and counts.add == 4
+    assert counter.cutoffs == [NOW - timedelta(minutes=7)] * 2
     with pytest.raises(ValueError):
         kill_module.claims_in_window(
             counter, now=NOW.replace(tzinfo=None), tuning=tuning
@@ -1001,7 +1346,15 @@ def test_clear_metric_reason_normalizes_a_missing_namespace_colon(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "prefix", ("daily_loss:", "drawdown:", "entry_rate:", "authority_facts_invalid:", "manual:")
+    "prefix",
+    (
+        "daily_loss:",
+        "drawdown:",
+        "entry_rate:",
+        "add_rate:",
+        "authority_facts_invalid:",
+        "manual:",
+    ),
 )
 def test_clear_metric_reason_refuses_non_operational_axes(tmp_path, prefix):
     """정책3: an operator CLI must never be able to zero a financial breach or the manual axis."""

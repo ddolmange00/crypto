@@ -7,7 +7,13 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Mapping, NamedTuple, Optional
 
+from auto_trade.infra.config import (
+    CORE_SYMBOLS,
+    KILL_ADD_RATE_COUNT_KEY,
+    KILL_ENTRY_RATE_COUNT_KEY,
+)
 from auto_trade.infra.recovery import (
     RecoveryAction,
     RecoveryDecision,
@@ -31,6 +37,23 @@ _UNINITIALIZED_REASON = "authority_uninitialized"
 # allowlist (``app/manage_execution.py``) all key on ONE string.
 MANUAL_KILL_REASON_PREFIX = "manual:"
 
+# ── Freq-kill (claim-rate) METRIC reason namespaces — TWO INDEPENDENT AXES (KILL-1, 2026-07-27) ──
+# The freq kill exists to stop a RUNAWAY LOOP (a claim storm / churn), and until this slice it counted
+# ENTRY and ADD claims into ONE number against ONE threshold. Those two are different animals:
+#   * an ENTRY claim opens a NEW independent position (the setup-dedup in ``risk/engine.py`` allows at
+#     most one per symbol), so a burst of them IS the churn the kill was built for;
+#   * an ADD claim is a planned increment onto an ALREADY-open winner (Turtle 유닛 계단식 증량 /
+#     scenario ladder rung / secondary-signal add). A trending day legitimately produces several.
+# Summing them made "먹을 때 크게" self-terminating: 실측 2026-07-26T15:54Z window = 5 ADD + 1 ENTRY ->
+# ``entry_rate:6/10m`` tripped and blocked every NEW entry, i.e. correct pyramiding killed the scan
+# lane. Each axis now owns its own counter, its own threshold and its own reason namespace, so a
+# journal/telegram reader can tell "신규 진입 폭주" from "증량 폭주" at a glance. BOTH block entries
+# (``kill_entries`` is one durable flag) and NEITHER may ever flatten a position — they are in
+# ``app/manage_execution._FORBIDDEN_EXIT_KILL_PREFIXES`` (건의 2026-07-19-01 불변식: a freq-kill misfire
+# must never be turned into a realized loss). Both auto-release when their OWN window drains.
+ENTRY_RATE_KILL_REASON_PREFIX = "entry_rate:"
+ADD_RATE_KILL_REASON_PREFIX = "add_rate:"
+
 # ── Operational (non-financial) METRIC reason namespaces ──────────────────────────────────────
 # 대표님 2026-07-21 판정 ("섀도우에서 보수적으로 갈 필요 없다"): a kill tripped by an OPERATIONAL
 # failure (the durable portfolio read, a recovery escalation, a dead worker) must be RELEASABLE —
@@ -43,8 +66,8 @@ MANUAL_KILL_REASON_PREFIX = "manual:"
 # The namespaced form (``reducer:unavailable``) mirrors the existing ``recovery:<state>`` /
 # ``worker_critical:<name>`` convention so the ONE reason-prefix release primitive
 # (:meth:`AuthorityVersionStore.clear_if_reason`, which requires a namespace ending in ``:``)
-# applies uniformly. FINANCIAL axes are deliberately NOT in this set: ``daily_loss:`` /
-# ``drawdown:`` / ``entry_rate:`` / ``authority_facts_invalid:`` keep their existing
+# applies uniformly. FINANCIAL/RATE axes are deliberately NOT in this set: ``daily_loss:`` /
+# ``drawdown:`` / ``entry_rate:`` / ``add_rate:`` / ``authority_facts_invalid:`` keep their existing
 # release rules untouched and are never operator-clearable.
 REDUCER_KILL_REASON_PREFIX = "reducer:"
 REDUCER_UNAVAILABLE_REASON = "reducer:unavailable"
@@ -58,9 +81,10 @@ _LEGACY_REDUCER_UNAVAILABLE_REASON = "reducer_unavailable"
 # Metric namespaces the operator (대표님) may release from the CLI (``kill-clear --metric``).
 # Restricted to the OPERATIONAL axes above: each one denotes a system/plumbing failure whose
 # producer re-trips it on the very next tick if the condition is still breaching (kill tick cadence
-# = 10s), so an operator release can never durably mask a live failure. A financial breach is NOT
-# operator-clearable — it is released only by its own policy rule (a new KST day, a drained entry
-# window), which is why ``daily_loss:``/``drawdown:``/``entry_rate:`` are absent here.
+# = 10s), so an operator release can never durably mask a live failure. A financial/rate breach is
+# NOT operator-clearable — it is released only by its own policy rule (a new KST day, a drained
+# window on its OWN axis), which is why ``daily_loss:``/``drawdown:``/``entry_rate:``/``add_rate:``
+# are absent here.
 OPERATOR_CLEARABLE_METRIC_PREFIXES = frozenset(
     {
         REDUCER_KILL_REASON_PREFIX,
@@ -68,6 +92,108 @@ OPERATOR_CLEARABLE_METRIC_PREFIXES = frozenset(
         "worker_critical:",
     }
 )
+
+# ── Exit-axis disposition policy (SSOT, moved here 2026-07-27) ─────────────────────────────────
+# WHY HERE: this module already owns every kill REASON string (``KillPolicy.trip_reason`` produces
+# them) AND every RELEASE rule (``KillPolicy.release_prefix`` / :data:`OPERATOR_CLEARABLE_METRIC_PREFIXES`
+# / :func:`clear_manual`). The disposition sets used to live in ``app/manage_execution.py``, which put
+# "which reason flattens" and "how that reason is released" in two modules that referenced nothing of
+# each other — the exact latent coupling that let a reason gain flatten authority with NO release path
+# (see the flatten allowlist note below). Keeping all three lists here lets a lock test bind them
+# (``tests/auto_trade/app/test_manage_kill_exit.py``), and lets the OPERATOR-FACING surfaces
+# (``infra/notify.py``, the dashboard reader) ask the policy itself whether a reason really flattens
+# instead of hardcoding a sentence (they are at or below this layer, so no app import is needed).
+
+#: Kill reasons that must NEVER demand a manage-time position exit, regardless of the operator
+#: allowlist (a code-hard veto — defense-in-depth, so a mis-set allowlist can never flatten on these):
+#:
+#:   * ``entry_rate:`` / ``add_rate:`` — the TWO freq-kill axes. 건의 2026-07-19-01 불변식: flattening a
+#:     network-oversensitive misfire would transfer a phantom kill into a real realized loss.
+#:   * ``recovery:`` / ``worker_critical:`` / ``reducer:`` / ``authority_facts_invalid:`` + the two
+#:     fail-closed markers — system-degradation kills. A blind flatten mid-degradation is MORE
+#:     dangerous, and the per-position P0 EXCHANGE_DEGRADED_WITH_POSITION already owns protect-or-exit.
+#:
+#: Every entry is the module's own reason constant where one exists, so a renamed namespace can never
+#: leave this veto silently DEAD (the exact way a ``reducer_unavailable`` literal rotted once).
+FORBIDDEN_EXIT_KILL_PREFIXES = frozenset(
+    {
+        ENTRY_RATE_KILL_REASON_PREFIX,
+        ADD_RATE_KILL_REASON_PREFIX,
+        "recovery:",
+        "worker_critical:",
+        REDUCER_KILL_REASON_PREFIX,
+        "authority_facts_invalid:",
+        _UNREADABLE_REASON,
+        _UNINITIALIZED_REASON,
+    }
+)
+
+#: Reasons whose active kill FLATTENS every open position (the approved exit-axis disposition).
+#:
+#: 🔴 RULE (KILL-2 규율, 2026-07-27): **a prefix may only sit here when it has a reachable RELEASE
+#: path.** A flatten gate with no release is a permanent deadlock: it blocks entries forever AND
+#: liquidates the book, and only hand-editing the durable row can undo it. The two members qualify:
+#:
+#:   * ``manual:``     — released by :func:`clear_manual` (operator CLI / Telegram desk).
+#:   * ``daily_loss:`` — released by :meth:`KillPolicy.release_prefix` on the next KST day, and the
+#:     release is self-consistent (``daily_start_equity`` re-bases, so ``daily_pnl`` restarts near 0
+#:     and does not immediately re-trip).
+#:
+#: ``drawdown:`` was promoted here on 2026-07-26 and is DEMOTED back to the observe set below: it has
+#: NO release arm in ``release_prefix``, ``clear_metric_reason`` explicitly rejects it, and the
+#: portfolio peak is an all-time durable high-water mark (``risk/portfolio_reducer.py`` —
+#: ``peak = max(peak, equity)``), so recovery needs equity growth that needs trading that the kill
+#: blocks. Re-promoting it requires wiring its release path FIRST (KILL-2).
+DEFAULT_EXIT_FLATTEN_PREFIXES = frozenset({MANUAL_KILL_REASON_PREFIX, "daily_loss:"})
+
+#: Reasons kept DORMANT but shadow-observed: no flatten, but the manage tick records a cost-honest
+#: "would-flatten" counterfactual (``manage/kill_counterfactual.py``) for each episode.
+#:
+#: ``drawdown:`` lives here rather than nowhere because demoting it out of the flatten set must not
+#: turn the MEASUREMENT off (승격이 측정을 끄지 않는다, and neither does a demotion). The other two
+#: approved axes cannot produce the hold-vs-flatten evidence a future promotion decision needs:
+#: ``manual:`` records no estimate at all (an operator command is not a policy disposition), and a
+#: ``daily_loss:`` flatten's own tick closes the position, so its hold-vs-flatten delta is ~0 by
+#: construction. The dormant drawdown counterfactual is therefore the ONLY axis that can accumulate
+#: real evidence for the KILL-2 promotion decision.
+DEFAULT_EXIT_OBSERVE_PREFIXES = frozenset({"drawdown:"})
+
+
+def reason_demands_flatten(
+    reason: str,
+    *,
+    flatten_prefixes: frozenset[str] = DEFAULT_EXIT_FLATTEN_PREFIXES,
+) -> bool:
+    """True when an ACTIVE kill carrying ``reason`` really flattens every open position.
+
+    ONE arithmetic for every consumer — the manage exit axis (``app/manage_execution.py``), the
+    operator alerts (``infra/notify.py``) and the dashboard reader all call this, so a message can
+    never describe a disposition the exit lane does not apply. The forbidden veto is checked FIRST
+    and always wins, so a forbidden prefix placed in an allowlist by mistake is silently IGNORED
+    (건의 2026-07-19-01 불변식 — a runtime hard-거부, never overridable).
+
+    An empty reason (an inactive axis) never matches: a non-empty prefix cannot prefix ``""``.
+    """
+    if any(reason.startswith(veto) for veto in FORBIDDEN_EXIT_KILL_PREFIXES):
+        return False
+    return any(reason.startswith(prefix) for prefix in flatten_prefixes)
+
+
+def snapshot_demands_flatten(
+    snapshot: "AuthorityVersionSnapshot",
+    *,
+    flatten_prefixes: frozenset[str] = DEFAULT_EXIT_FLATTEN_PREFIXES,
+) -> bool:
+    """True when EITHER active kill axis of ``snapshot`` demands a full-exit (#1 axis split).
+
+    An inactive kill (``kill_entries`` False) never flattens, whatever the residual reason strings
+    say — the axes hold their last reason only while they are active.
+    """
+    if not snapshot.kill_entries:
+        return False
+    return reason_demands_flatten(
+        snapshot.manual_reason, flatten_prefixes=flatten_prefixes
+    ) or reason_demands_flatten(snapshot.kill_reason, flatten_prefixes=flatten_prefixes)
 
 
 def _require_trip_now(now: "datetime | None") -> datetime:
@@ -108,7 +234,8 @@ class AuthorityStoreUnavailable(RuntimeError):
 @dataclass(frozen=True)
 class AuthorityVersionSnapshot:
     # Two INDEPENDENT kill axes are stored durably (#1): ``kill_reason`` is the METRIC/system axis
-    # (daily_loss / drawdown / entry_rate / recovery / worker_critical / uninitialized / unreadable)
+    # (daily_loss / drawdown / entry_rate / add_rate / recovery / worker_critical / uninitialized /
+    # unreadable)
     # and ``manual_reason`` is the operator MANUAL axis (``manual:<note>``). ``kill_entries`` is the
     # EFFECTIVE flag = (metric axis active) OR (manual axis active). Splitting them removes the
     # one-tick re-entry window: a manual trip no longer OVERWRITES an active metric reason (so a
@@ -147,7 +274,11 @@ class KillFacts:
     daily_pnl: float
     equity: float
     drawdown_fraction: float
-    claims_in_window: int
+    # KILL-1: the two claim-rate axes are counted SEPARATELY (see the reason-prefix block above).
+    # Both are required (no default) so every assembly site has to say which axis it means — a
+    # silently-defaulted 0 on the ADD axis would be a fail-OPEN freq kill.
+    entry_claims_in_window: int
+    add_claims_in_window: int
     now: datetime
 
     def __post_init__(self) -> None:
@@ -155,16 +286,206 @@ class KillFacts:
             raise ValueError("now must be timezone-aware")
 
 
+#: Planned ADD-role legs one scenario can ever contribute. DERIVED, not chosen: a
+#: ``ScenarioCandidate`` rejects duplicate leg ROLES (``scenario/models.py`` __post_init__ —
+#: ``len(set(leg_roles)) != len(leg_roles)`` raises), so a scenario carries at most ONE
+#: ``LegRole.ADD`` leg, i.e. exactly one ladder rung per position birth-plan.
+_SCENARIO_PLANNED_ADD_LEGS = 1
+
+#: The Turtle unit cap this module derives its DEFAULT ADD ceiling from. Mirrors
+#: ``manage.adds.AddConfig.pyramid_max_adds`` (default 3 = LEG1 + 3 adds). It is a mirrored literal
+#: rather than an import because ``infra`` must not take a runtime dependency on the 08 manage layer
+#: for the safety-critical kill authority; the equality is pinned by a lock test
+#: (``tests/auto_trade/infra/test_authority_kill.py::test_add_rate_default_tracks_pyramid_unit_cap``)
+#: so the two can never drift silently. The PRODUCTION value is not this mirror at all — the
+#: composition root passes the LIVE ``AddConfig.pyramid_max_adds`` (dial included) into
+#: :func:`derive_add_rate_count` (``app/bootstrap.py``), so a retuned pyramid cap moves the ceiling
+#: with it. This constant only backs direct ``KillPolicyTuning()`` construction (tests, tools).
+_REFERENCE_PYRAMID_MAX_ADDS = 3
+
+#: The freq-kill counting window (minutes). Both axes share it — forking it would desynchronize the
+#: counted window from the reason label and from the release rules keyed on the same window.
+_KILL_WINDOW_MINUTES = 10
+
+#: Complete position turnovers ONE symbol slot may legitimately go through inside the freq window
+#: (a full exit followed by a fresh entry on the same symbol). Named rather than inlined so the
+#: derivation reads as an assumption that can be argued with, not a magic number.
+#:
+#: WHY 1 (measured, 2026-07-27): a direct ``shadow_account_fills`` query over 5 live days
+#: (07-21~07-26, 118 ENTRY fills) shows the busiest 10-minute window held **3** entries, and the top
+#: four windows all held 3. One re-entry per symbol per window therefore covers the observed regime
+#: with room to spare (see the 4x margin arithmetic in :func:`derive_entry_rate_count`). An earlier
+#: revision of this function derived the turnover term from the SCAN cadence
+#: (``floor(window / scan_interval)`` = 20), which is not a legitimate maximum at all — it is the
+#: RUNAWAY profile ("every symbol re-enters on every scan tick"), and adopting it as the ceiling
+#: would have loosened this axis ~25x to the point of constraining nothing.
+_MAX_REENTRIES_PER_WINDOW = 1
+
+
+def derive_entry_rate_count(
+    *,
+    symbol_count: int,
+    max_reentries_per_window: int = _MAX_REENTRIES_PER_WINDOW,
+) -> int:
+    """The ENTRY-axis freq ceiling, DERIVED from the structural caps that bound new position births.
+
+        entry_rate_count = symbol_count x (1 + max_reentries_per_window)
+
+    Each factor is read off a declared cap or a measurement, never intuited (0-A):
+
+    * ``symbol_count`` — the concurrent-position ceiling (the ``1``): filling the whole book once.
+      ``risk/engine.py`` denies a LEG1 whose symbol already carries an open position (side-agnostic
+      setup dedup), so at most ONE position per allowed symbol is open at a time and the count cannot
+      exceed ``symbol_count`` WITHOUT turnover. Live confirmation: all 524 observed entry denials
+      carry that dedup reason. The composition root passes ``len(RuntimeConfig.symbols)`` (6 today).
+    * ``max_reentries_per_window`` — the TURNOVER term (:data:`_MAX_REENTRIES_PER_WINDOW` = 1): one
+      complete exit→re-entry cycle per symbol inside the window.
+
+    So the default is 6 x (1 + 1) = **12**, and the margin is stated rather than assumed:
+
+      * measured normal maximum = 3 entries per 10-minute window (5 live days) -> **4x headroom**;
+      * daily equivalent 288 entries/day vs ~20/day actually observed;
+      * a RUNAWAY (one ENTRY claim per symbol on every entry tick, ``app.entry_interval_seconds`` = 5s)
+        produces 6 claims/tick and crosses 12 in **2 ticks ≈ 10 seconds**.
+
+    WHY THE OLD LITERAL WAS A SELF-BLOCK (the defect this fixes): the hand-picked ``count = 5`` sat
+    BELOW the structural normal maximum of 6 (one position per core symbol), so simply filling the book
+    tripped ``entry_rate:`` on the 6th entry — and the release rule needs ``entry_claims_in_window == 0``
+    (a full 10 minutes with no entry at all). That is the exact defect KILL-1 fixed on the ADD axis,
+    left standing on the ENTRY axis. The fix is to clear the structural maximum, NOT to clear the
+    runaway profile.
+
+    SCOPE (§3-K, so the next reader does not re-widen this): **this axis is a RUNAWAY defence, not a
+    churn defence.** Repeated but slow re-entry — the behaviour that mints taker fees (measured
+    2026-07-27: fees are 71% of total loss, $581.71 on 350 all-taker fills, 155x capital turnover) —
+    is bounded by a per-symbol RE-ENTRY COOLDOWN, which belongs to the MK-1 fee-surgery slice, not to
+    this threshold. Raising this ceiling to "cover" churn would disable the runaway defence and fix
+    nothing.
+
+    HONEST LIMIT (§3-N, no false precision): a DESIGN-INTENT bound, not a proof of physical
+    impossibility. Nothing in the code enforces one turnover per symbol per window, so a legitimate-
+    looking 13th entry IS reachable in a volatile window; the ceiling is a dialled policy
+    (``kill.entry_rate_count`` overrides the derivation) chosen against 5 days of live evidence.
+    """
+    for name, value in (
+        ("symbol_count", symbol_count),
+        ("max_reentries_per_window", max_reentries_per_window),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    if symbol_count <= 0:
+        raise ValueError("symbol_count must be a positive integer")
+    return symbol_count * (1 + max_reentries_per_window)
+
+
+def derive_add_rate_count(
+    *,
+    symbol_count: int,
+    pyramid_max_adds: int,
+    scenario_planned_add_legs: int = _SCENARIO_PLANNED_ADD_LEGS,
+) -> int:
+    """The ADD-axis freq ceiling, DERIVED from the structural caps that bound planned increments.
+
+        add_rate_count = symbol_count x (pyramid_max_adds + scenario_planned_add_legs)
+
+    Each factor is read off a declared cap, never intuited (0-A):
+
+    * ``symbol_count`` — the concurrent-position ceiling. ``risk/engine.py`` denies a LEG1 whose
+      symbol already carries an open position (side-agnostic setup dedup, ``symbol_position_exists``),
+      so at most ONE position per allowed symbol can be open at a time; the composition root passes
+      ``len(RuntimeConfig.symbols)`` (6 core symbols today).
+    * ``pyramid_max_adds`` — the per-position Turtle unit cap (``manage.adds.AddConfig``, enforced by
+      ``manage.adds.pyramid_permission``).
+    * ``scenario_planned_add_legs`` — the ladder rung, structurally 1 (:data:`_SCENARIO_PLANNED_ADD_LEGS`).
+
+    So the default is 6 x (3 + 1) = 24: the whole book spending its ENTIRE planned increment budget
+    inside one 10-minute window. Live reference for the margin: the busiest observed 10-minute window
+    (2026-07-26T15:54Z) held 5 ADD claims and the busiest hour held 10 — ~5x under this ceiling.
+
+    The ceiling is the LEGITIMATE MAXIMUM, so the axis trips STRICTLY ABOVE it (``> add_count``, see
+    :meth:`KillPolicy.trip_reason`) — spending the entire declared budget must not itself be a kill.
+
+    HONEST LIMIT (§3-N, no false precision): this is a DESIGN-INTENT bound, not a proof of physical
+    impossibility. The third ADD family — SECONDARY signal adds (``manage/secondary.py``, one add per
+    FRESH scenario id) — has no declared per-position count cap, and a re-claimed zero-fill rung can
+    repeat, so more than 24 ADD claims per window IS reachable. That is precisely what this axis is
+    for: it is the rate bound the secondary family otherwise lacks. At the manage cadence a genuine
+    runaway (one ADD per position per tick) crosses 24 within a couple of minutes, while planned
+    pyramiding stays far below it.
+    """
+    for name, value in (
+        ("symbol_count", symbol_count),
+        ("pyramid_max_adds", pyramid_max_adds),
+        ("scenario_planned_add_legs", scenario_planned_add_legs),
+    ):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
+    return symbol_count * (pyramid_max_adds + scenario_planned_add_legs)
+
+
+#: Default ADD ceiling for direct construction (production derives from the live config — see above).
+DEFAULT_ADD_RATE_COUNT = derive_add_rate_count(
+    symbol_count=len(CORE_SYMBOLS),
+    pyramid_max_adds=_REFERENCE_PYRAMID_MAX_ADDS,
+)
+
+#: Default ENTRY ceiling for direct construction (production derives from the live config — above).
+DEFAULT_ENTRY_RATE_COUNT = derive_entry_rate_count(symbol_count=len(CORE_SYMBOLS))
+
+
 @dataclass(frozen=True)
 class KillPolicyTuning:
-    window_minutes: int = 10
-    count: int = 5
+    window_minutes: int = _KILL_WINDOW_MINUTES
+    #: ENTRY-axis ceiling — derived (:func:`derive_entry_rate_count`), never a hand-picked number.
+    count: int = DEFAULT_ENTRY_RATE_COUNT
+    #: ADD-axis ceiling — derived (:func:`derive_add_rate_count`), never a hand-picked number.
+    add_count: int = DEFAULT_ADD_RATE_COUNT
 
     def __post_init__(self) -> None:
         if type(self.window_minutes) is not int or self.window_minutes <= 0:
             raise ValueError("window_minutes must be a positive integer")
         if type(self.count) is not int or self.count <= 0:
             raise ValueError("count must be a positive integer")
+        if type(self.add_count) is not int or self.add_count <= 0:
+            raise ValueError("add_count must be a positive integer")
+
+    @classmethod
+    def from_tuning(
+        cls,
+        tuning: Optional[Mapping[str, float]],
+        *,
+        derived_add_count: Optional[int] = None,
+        derived_entry_count: Optional[int] = None,
+    ) -> "KillPolicyTuning":
+        """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
+
+        ``derived_add_count`` / ``derived_entry_count`` are the composition root's
+        :func:`derive_add_rate_count` / :func:`derive_entry_rate_count` results (the LIVE symbol count
+        x the LIVE pyramid unit cap, and the LIVE symbol count x the legitimate per-window turnover).
+        Each replaces the module default, and an explicit ``kill.add_rate_count`` /
+        ``kill.entry_rate_count`` dial in
+        turn overrides it — so both operator ladders are derived -> dialled, never a silent literal.
+        ``window_minutes`` is deliberately NOT exposed: it is the shared clock both axes and their
+        release rules are keyed on, and forking it would desynchronize the counted window from the
+        reason label (§7-6, no dial sprawl).
+        """
+        base_add_count = (
+            cls().add_count if derived_add_count is None else derived_add_count
+        )
+        base_entry_count = (
+            cls().count if derived_entry_count is None else derived_entry_count
+        )
+        if not tuning:
+            return cls(count=base_entry_count, add_count=base_add_count)
+        d = dict(tuning)
+        base = cls()
+        # One numeric registry -> the dials arrive as floats; both fields are ints the dataclass
+        # validates as >= 1, so truncate deterministically here (same rule as manage.pyramid_max_adds).
+        return cls(
+            window_minutes=base.window_minutes,
+            count=int(d.get(KILL_ENTRY_RATE_COUNT_KEY, base_entry_count)),
+            add_count=int(d.get(KILL_ADD_RATE_COUNT_KEY, base_add_count)),
+        )
 
 
 class KillPolicy:
@@ -184,8 +505,26 @@ class KillPolicy:
             return f"daily_loss:{kst_day}"
         if facts.drawdown_fraction >= limits.max_drawdown_fraction:
             return "drawdown:limit"
-        if facts.claims_in_window >= tuning.count:
-            return f"entry_rate:{facts.claims_in_window}/{tuning.window_minutes}m"
+        # KILL-1: two INDEPENDENT rate axes. ENTRY first, then ADD against its own derived ceiling.
+        # Only the ordering of two mutually exclusive reason strings is decided here — a breach on
+        # either axis kills entries, and ``trip_if_clear`` keeps whichever tripped first until ITS OWN
+        # window drains.
+        #
+        # STRICTLY-ABOVE (2026-07-27 off-by-one fix): both ceilings are DERIVED as the LEGITIMATE
+        # MAXIMUM (``derive_entry_rate_count`` = the fully-turned-over book; ``derive_add_rate_count``
+        # = the whole book spending its entire planned increment budget). Under the previous ``>=``
+        # the derivation contradicted itself — the exact maximum the docstrings called normal was the
+        # value that tripped the kill. A runaway exceeds the maximum, so the trip is ``>``.
+        if facts.entry_claims_in_window > tuning.count:
+            return (
+                f"{ENTRY_RATE_KILL_REASON_PREFIX}"
+                f"{facts.entry_claims_in_window}/{tuning.window_minutes}m"
+            )
+        if facts.add_claims_in_window > tuning.add_count:
+            return (
+                f"{ADD_RATE_KILL_REASON_PREFIX}"
+                f"{facts.add_claims_in_window}/{tuning.window_minutes}m"
+            )
         return None
 
     @staticmethod
@@ -198,8 +537,18 @@ class KillPolicy:
                 return None
             if parsed_day != facts.now.astimezone(_KST).date():  # 리스크 일 경계 = KST 00:00
                 return "daily_loss:"
-        if reason.startswith("entry_rate:") and facts.claims_in_window == 0:
-            return "entry_rate:"
+        # Each rate axis releases on ITS OWN drained window (the V2 freq-disarm rule, now per-axis):
+        # an ``add_rate:`` latch must not be held open by unrelated ENTRY traffic, and vice versa.
+        if (
+            reason.startswith(ENTRY_RATE_KILL_REASON_PREFIX)
+            and facts.entry_claims_in_window == 0
+        ):
+            return ENTRY_RATE_KILL_REASON_PREFIX
+        if (
+            reason.startswith(ADD_RATE_KILL_REASON_PREFIX)
+            and facts.add_claims_in_window == 0
+        ):
+            return ADD_RATE_KILL_REASON_PREFIX
         return None
 
     @staticmethod
@@ -214,11 +563,12 @@ class KillPolicy:
             return "equity"
         if not 0 <= facts.drawdown_fraction <= 1:
             return "drawdown_fraction"
-        if (
-            type(facts.claims_in_window) is not int
-            or facts.claims_in_window < 0
-        ):
-            return "claims_in_window"
+        # Both rate axes are validated: a malformed count on EITHER must fail closed
+        # (``authority_facts_invalid:<field>``), never be compared as-is against a threshold.
+        for name in ("entry_claims_in_window", "add_claims_in_window"):
+            count = getattr(facts, name)
+            if type(count) is not int or count < 0:
+                return name
         return None
 
 
@@ -1048,24 +1398,38 @@ def apply_recovery_kill(
         store.clear_if_reason("recovery:")
 
 
+class ClaimRateCounts(NamedTuple):
+    """The two freq-kill axis counts read over ONE window (KILL-1)."""
+
+    entry: int
+    add: int
+
+
 def claims_in_window(
     claim_counter,
     *,
     now: datetime,
     tuning: KillPolicyTuning,
-) -> int:
-    """Derive the entry-rate count with the cutoff pinned to tuning.window_minutes.
+) -> ClaimRateCounts:
+    """Derive BOTH rate counts with the cutoff pinned to tuning.window_minutes.
 
-    Single derivation point so the entry_rate trip threshold and the counted
-    window can never desynchronize across assemblies.
+    Single derivation point so the trip thresholds and the counted window can never
+    desynchronize across assemblies — and, since KILL-1, so the ENTRY and ADD axes are always
+    counted over the SAME instant (two cutoffs computed independently could straddle a claim
+    and make one axis's release rule disagree with the other's trip).
     """
 
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    count = claim_counter.count_claims_since(now - timedelta(minutes=tuning.window_minutes))
-    if type(count) is not int or count < 0:
-        raise ValueError("claim counter must return a non-negative integer")
-    return count
+    cutoff = now - timedelta(minutes=tuning.window_minutes)
+    counts = ClaimRateCounts(
+        entry=claim_counter.count_entry_claims_since(cutoff),
+        add=claim_counter.count_add_claims_since(cutoff),
+    )
+    for value in counts:
+        if type(value) is not int or value < 0:
+            raise ValueError("claim counter must return a non-negative integer")
+    return counts
 
 
 def run_kill_producers(
@@ -1088,7 +1452,7 @@ def run_kill_producers(
     ``escalation_confirmed`` (default True = previous behaviour) is forwarded to the recovery
     bridge as the trip-side debounce verdict: a not-yet-sustained recovery escalation is not
     tripped this tick. The metric policy pass below is NOT gated by it — financial breaches
-    (daily_loss / drawdown / entry_rate) and their re-trip-after-recovery-clear contract are
+    (daily_loss / drawdown / entry_rate / add_rate) and their re-trip-after-recovery-clear contract are
     untouched.
     """
 
@@ -1141,9 +1505,9 @@ def clear_metric_reason(store: AuthorityVersionStore, prefix: str) -> bool:
 
     ``prefix`` is normalized to a ``<namespace>:`` form and must be in
     :data:`OPERATOR_CLEARABLE_METRIC_PREFIXES` — the operational axes whose producer re-trips on
-    the next tick if the condition still holds. A FINANCIAL breach (``daily_loss:`` /
-    ``drawdown:`` / ``entry_rate:``) is rejected here: those are released only by their own policy
-    rule, and letting an operator zero them would be a 정책3 (kill-switch) bypass.
+    the next tick if the condition still holds. A FINANCIAL/RATE breach (``daily_loss:`` /
+    ``drawdown:`` / ``entry_rate:`` / ``add_rate:``) is rejected here: those are released only by
+    their own policy rule, and letting an operator zero them would be a 정책3 (kill-switch) bypass.
     """
     normalized = prefix.strip()
     if not normalized:
@@ -1170,6 +1534,13 @@ def clear_manual(store: AuthorityVersionStore) -> bool:
 
 
 __all__ = [
+    "ADD_RATE_KILL_REASON_PREFIX",
+    "DEFAULT_ADD_RATE_COUNT",
+    "DEFAULT_ENTRY_RATE_COUNT",
+    "DEFAULT_EXIT_FLATTEN_PREFIXES",
+    "DEFAULT_EXIT_OBSERVE_PREFIXES",
+    "ENTRY_RATE_KILL_REASON_PREFIX",
+    "FORBIDDEN_EXIT_KILL_PREFIXES",
     "MANUAL_KILL_REASON_PREFIX",
     "OPERATOR_CLEARABLE_METRIC_PREFIXES",
     "REDUCER_KILL_REASON_PREFIX",
@@ -1177,14 +1548,19 @@ __all__ = [
     "AuthorityStoreUnavailable",
     "AuthorityVersionSnapshot",
     "AuthorityVersionStore",
+    "ClaimRateCounts",
     "KillFacts",
     "KillPolicy",
     "KillPolicyTuning",
     "KillProducer",
     "apply_recovery_kill",
     "claims_in_window",
+    "derive_add_rate_count",
+    "derive_entry_rate_count",
     "clear_manual",
     "clear_metric_reason",
+    "reason_demands_flatten",
     "run_kill_producers",
+    "snapshot_demands_flatten",
     "trip_manual",
 ]

@@ -75,7 +75,7 @@ from urllib.request import Request, urlopen
 
 from auto_trade.execute.models import OrderAction, OrderKind
 from auto_trade.infra.effect_store import RecordedFill
-from auto_trade.infra.kill import AuthorityVersionSnapshot
+from auto_trade.infra.kill import AuthorityVersionSnapshot, snapshot_demands_flatten
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -117,6 +117,21 @@ def _finite(value: Optional[float]) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _kill_effect_line(snapshot: AuthorityVersionSnapshot) -> str:
+    """What this ACTIVE kill actually does to the book — asked of the policy, never hardcoded.
+
+    Until 2026-07-27 every kill alert ended with the single sentence "신규 진입 차단 (청산·손절 보호는
+    계속 동작)". That was true when ``manual:`` was the only flattening reason and false the moment a
+    financial axis was promoted: 대표님 would read "진입만 막힘" on the phone while the manage tick was
+    liquidating every position. The disposition is now READ from the kill policy SSOT
+    (:func:`~auto_trade.infra.kill.snapshot_demands_flatten`), so an allowlist change moves this
+    sentence with it — a message can never describe a disposition the exit lane does not apply.
+    """
+    if snapshot_demands_flatten(snapshot):
+        return "신규 진입 차단 + 다음 manage tick 에 전 포지션 청산"
+    return "신규 진입 차단 · 청산·손절 보호는 계속 동작"
 
 
 def _hold_duration(opened_at: Optional[datetime], closed_at: Optional[datetime]) -> Optional[str]:
@@ -994,7 +1009,7 @@ class TelegramNotifier:
                 f"{head}\n"
                 f"{clock}"
                 f"사유 {html.escape(reason)} (epoch {snapshot.kill_epoch})\n"
-                f"신규 진입 차단 (청산·손절 보호는 계속 동작)"
+                f"{_kill_effect_line(snapshot)}"
             )
         return (
             f"✅ <b>킬스위치 해제</b>\n"
@@ -1029,7 +1044,10 @@ class TelegramNotifier:
                     or kill_snapshot.kill_reason
                     or "unknown"
                 )
-                lines.append(f"⛔ 킬스위치 활성 — {html.escape(reason)} (신규 진입 차단)")
+                lines.append(
+                    f"⛔ 킬스위치 활성 — {html.escape(reason)} "
+                    f"({_kill_effect_line(kill_snapshot)})"
+                )
             else:
                 lines.append("✅ 킬스위치 정상 — 신규 진입 허용")
         return "\n".join(lines)

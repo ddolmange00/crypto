@@ -312,9 +312,15 @@ def kill_state() -> Optional[dict]:
     if conn is None:
         return None
     try:
+        # #1 축 분리: 자동(metric) 축과 운영자 manual 축은 독립이고 kill_entries 는 둘의 OR 다.
+        # manual_reason 은 마이그레이션 이후 컬럼이라 없는 DB 도 있으므로 존재 확인 후 읽는다.
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(authority_versions)")
+        }
+        manual_column = "manual_reason" if "manual_reason" in columns else "''"
         row = conn.execute(
-            "SELECT kill_entries, kill_epoch, kill_reason "
-            "FROM authority_versions WHERE singleton_id = 1"
+            "SELECT kill_entries, kill_epoch, kill_reason, "
+            f"{manual_column} FROM authority_versions WHERE singleton_id = 1"
         ).fetchone()
     except sqlite3.Error:
         return None
@@ -322,7 +328,34 @@ def kill_state() -> Optional[dict]:
         conn.close()
     if row is None:
         return None
-    return {"kill_entries": row[0], "kill_epoch": row[1], "kill_reason": row[2]}
+    return {
+        "kill_entries": row[0],
+        "kill_epoch": row[1],
+        "kill_reason": row[2],
+        "manual_reason": row[3] or "",
+    }
+
+
+def kill_flattens(state: Optional[dict]) -> Optional[bool]:
+    """이 kill 이 전 포지션을 청산하는가 — 봇의 처분 정책 SSOT 에 물어서 판정.
+
+    ``None`` = 판정 불가(봇 모듈을 못 읽음). 모르면 모른다고 말한다 — 문자열을 여기에 복제해서
+    "아마 진입만 막힐 것"이라고 단정하는 순간, 정책이 바뀌면 이 CLI 가 조용히 거짓말을 시작한다
+    (2026-07-27: ``daily_loss:`` 가 청산 권한을 얻었는데 모든 운영 표면이 "진입 차단"만 말하고
+    있었다). ``infra/kill.py`` 의 ``reason_demands_flatten`` 이 유일한 판정자다.
+    """
+    if not state or not state["kill_entries"]:
+        return False
+    try:
+        if str(BOT_PYTHONPATH) not in sys.path:
+            sys.path.insert(0, str(BOT_PYTHONPATH))
+        from auto_trade.infra.kill import reason_demands_flatten
+    except Exception:  # noqa: BLE001 — 봇 모듈 미가용: 추정하지 않고 미확인으로 보고한다
+        return None
+    return bool(
+        reason_demands_flatten(str(state.get("manual_reason") or ""))
+        or reason_demands_flatten(str(state.get("kill_reason") or ""))
+    )
 
 
 def open_positions() -> Optional[int]:
@@ -406,9 +439,18 @@ def status_bot(log_lines: int) -> int:
     if ks is None:
         say("  kill 상태: 미확인 (runtime.sqlite3 조회 불가)")
     elif ks["kill_entries"]:
+        reason = ks["manual_reason"] or ks["kill_reason"]
         say(f"  kill 상태: 🚨 **진입 차단 래치 ON** "
-            f"(kill_entries=1, epoch={ks['kill_epoch']}, reason={ks['kill_reason']!r})")
-        say("      → 프로세스는 살아 있으나 **신규 진입이 전부 차단**된 상태입니다.")
+            f"(kill_entries=1, epoch={ks['kill_epoch']}, reason={reason!r})")
+        flattens = kill_flattens(ks)
+        if flattens is None:
+            say("      → 프로세스는 살아 있으나 **신규 진입이 전부 차단**된 상태입니다. "
+                "(청산 여부는 미확인 — 봇 kill 정책 모듈을 읽지 못했습니다)")
+        elif flattens:
+            say("      → **신규 진입 차단 + 다음 manage tick 에 전 포지션 청산**되는 사유입니다.")
+        else:
+            say("      → 프로세스는 살아 있으나 **신규 진입이 전부 차단**된 상태입니다 "
+                "(열린 포지션의 청산·손절 보호는 계속 동작).")
         say("      → 해제: python3 -m auto_trade.app kill-clear   (사유 확인 후)")
     else:
         say(f"  kill 상태: ✅ 정상 (kill_entries=0, epoch={ks['kill_epoch']})")
@@ -428,7 +470,11 @@ def status_bot(log_lines: int) -> int:
     if not working:
         say("  ▶ 종합: 🚨 봇이 일하고 있지 않습니다.")
     elif ks and ks["kill_entries"]:
-        say("  ▶ 종합: ⚠️ 봇은 살아서 관측 중이나 **kill 래치로 신규 진입 정지** 상태입니다.")
+        if kill_flattens(ks):
+            say("  ▶ 종합: 🚨 봇은 살아 있으나 **kill 이 신규 진입 정지 + 전 포지션 청산**을 "
+                "요구하는 상태입니다.")
+        else:
+            say("  ▶ 종합: ⚠️ 봇은 살아서 관측 중이나 **kill 래치로 신규 진입 정지** 상태입니다.")
     else:
         say("  ▶ 종합: ✅ 봇이 살아서 정상 가동 중입니다.")
     return 0

@@ -278,3 +278,56 @@ def test_append_surfaces_the_real_lock_error_not_a_rollback_mask(tmp_path):
     finally:
         holder.execute("ROLLBACK")
         holder.close()
+
+
+# ── P2-KX indexed prefix read (the kill-counterfactual join's ledger access path) ──
+
+
+def _prefixed(sequence, **references):
+    return build_event(
+        event_type="kill_exit.would_flatten",
+        source="manage",
+        source_sequence=sequence,
+        payload={"reason": "drawdown:limit"},
+        event_time=T0,
+        observed_at=T0,
+        ingested_at=T0,
+        available_at=T0,
+        schema_version=1,
+        **references,
+    )
+
+
+@pytest.mark.parametrize("factory", ["memory", "sqlite"])
+def test_events_by_source_prefix_selects_only_the_matching_namespace(tmp_path, factory):
+    # The 09 kill-counterfactual join must not deserialize the whole (26k-row live) ledger to find a
+    # handful of kill events. Both implementations expose the SAME narrow read: one source + one
+    # source_sequence namespace, in durable append order.
+    ledger = (
+        InMemoryEventLedger()
+        if factory == "memory"
+        else SqliteEventLedger(tmp_path / "learning.sqlite3")
+    )
+    first = ledger.append(_prefixed("kill_exit_would_flatten:1:drawdown:limit:pos-a"))
+    second = ledger.append(_prefixed("kill_exit_would_flatten:2:drawdown:limit:pos-b"))
+    ledger.append(_prefixed("kill_exit_flatten_estimate:2:drawdown:limit:pos-b"))
+    ledger.append(_event(sequence="other-source-sequence"))  # different source AND namespace
+
+    selected = ledger.events_by_source_prefix("manage", "kill_exit_would_flatten:")
+
+    assert [e.event_id for e in selected] == [first.event_id, second.event_id]
+    # A neighbouring namespace is not swept in by a loose match, and a wrong source selects nothing.
+    assert len(ledger.events_by_source_prefix("manage", "kill_exit_")) == 3
+    assert ledger.events_by_source_prefix("shadow-broker", "kill_exit_") == ()
+
+
+@pytest.mark.parametrize("factory", ["memory", "sqlite"])
+def test_events_by_source_prefix_rejects_an_empty_prefix(tmp_path, factory):
+    # An empty prefix would silently degrade to a full-table scan (the cost this read exists to avoid).
+    ledger = (
+        InMemoryEventLedger()
+        if factory == "memory"
+        else SqliteEventLedger(tmp_path / "learning.sqlite3")
+    )
+    with pytest.raises(ValueError):
+        ledger.events_by_source_prefix("manage", "  ")

@@ -65,6 +65,7 @@ from auto_trade.learn.attribution import (
     attribute_position,
 )
 from auto_trade.manage.journal import ManageDecisionRecord
+from auto_trade.manage.kill_counterfactual import DISPOSITION_FLATTENED
 from auto_trade.observe.models import CandleBar
 from auto_trade.scenario.edge import CellKey
 
@@ -298,6 +299,33 @@ class ExitReviewRecord:
     cell_regime: Optional[str] = None
     cell_side: Optional[str] = None
     cell_style: Optional[str] = None
+    # P2-KX kill-exit join (2026-07-26) — "그때 킬로 청산한 것이 옳았나". When a kill demanded (or, in the
+    # dormant seam, would have demanded) this position's exit while it was open, the 08 lane recorded a
+    # COST-HONEST valuation of that flatten; these fields join it to what HOLDING actually produced
+    # (``realized_net_r`` + the multi-horizon ``markout_*`` peak/trough this record already carries).
+    #
+    # ``kill_hold_minus_flatten_r`` > 0 = holding beat the kill exit (the kill would have cost us);
+    # < 0 = the kill saved us. It is ``None`` unless the two sides are provably in the SAME R unit —
+    # single ENTRY leg (no ADD re-based the risk), nothing already reduced before the kill instant, and
+    # a flatten the visible depth could fully absorb. The entry-side fee is added back to the flatten
+    # branch because ``realized_net_r`` carries it and the exit-side valuation does not; funding is
+    # deliberately NOT normalized away (holding really does pay it). Absent = the axes are omitted from
+    # the payload entirely, so a pre-slice row stays byte-identical.
+    #
+    # ``kill_policy_version`` is the DISPOSITION POLICY that priced the joined episode
+    # (``AuthorityKillExitSource.policy_version`` — e.g. which prefixes flattened vs were only
+    # observed). Without it a consumer pools evidence from before and after a promotion/demotion as if
+    # one policy produced it, which is exactly what the provenance string was stamped for. ``None`` =
+    # a legacy row whose event carried no policy (never fabricated).
+    kill_epoch: Optional[int] = None
+    kill_reason: Optional[str] = None
+    kill_disposition: Optional[str] = None
+    kill_policy_version: Optional[str] = None
+    kill_observed_at: Optional[datetime] = None
+    kill_episode_count: Optional[int] = None
+    kill_flatten_net_r: Optional[float] = None
+    kill_flatten_cost_r: Optional[float] = None
+    kill_hold_minus_flatten_r: Optional[float] = None
 
 
 class ExitReviewConflict(RuntimeError):
@@ -308,6 +336,97 @@ class ExitReviewConflict(RuntimeError):
     already final). The append-only plane fails closed rather than silently overwrite a committed
     verdict — the ``_reviewed_ids`` gate normally prevents any recompute, so this is a defensive guard.
     """
+
+
+@dataclass(frozen=True)
+class KillEpisode:
+    """One durable kill-exit valuation for a position (P2-KX 09 side of the join).
+
+    Parsed from the 08 evidence event the manage tick appended when a kill demanded (or would have
+    demanded) this position's exit. ``disposition`` distinguishes a REAL flatten's cost
+    (``flattened``) from a dormant counterfactual (``observed``); the R fields are the cost-honest
+    valuation (:mod:`auto_trade.manage.kill_counterfactual`) and are ``None`` when the book was
+    unavailable at the kill instant (the mark-only degradation — never zero-filled).
+
+    ``policy_version`` is the event's own disposition-policy stamp (which prefixes flattened vs were
+    observed when this episode was priced). It is PRESERVED here rather than dropped so a verdict can
+    never silently pool pre- and post-promotion evidence; ``None`` on a legacy event that carried none.
+    """
+
+    position_id: str
+    kill_epoch: Optional[int]
+    reason: str
+    disposition: str
+    observed_at: datetime
+    flatten_net_r: Optional[float]
+    mark_only_net_r: Optional[float]
+    cost_r: Optional[float]
+    complete: bool
+    policy_version: Optional[str] = None
+
+
+class KillEpisodeReader(Protocol):
+    def kill_episodes(self, *, as_of: datetime) -> Sequence[KillEpisode]: ...
+
+
+class LedgerKillEpisodeReader:
+    """Reads the 08 kill-exit valuation events out of the durable evidence ledger.
+
+    Uses the ledger's INDEXED source_sequence-prefix read, so the join never deserializes the whole
+    ledger. PIT: only events whose ``available_at <= as_of`` are returned (a kill episode is not
+    joinable before its own knowledge was durable). Fail-soft: a malformed/legacy payload is skipped
+    rather than aborting a review batch.
+
+    KNOWN LIMIT (S3, accepted 2026-07-27 — stated so no consumer over-trusts it): this reader does NOT
+    collapse the ledger's append-only CORRECTION CHAIN. If a kill-exit event were ever superseded by a
+    correction event, both would be returned and the join would treat them as two episodes. It is
+    latent, not live: no writer in this lane emits corrections today (the 08 lane appends once per
+    (reason, position, epoch) and swallows the conflict on replay), so the chain is always length 1.
+    Wiring a correction writer REQUIRES teaching this reader to collapse the chain first.
+    """
+
+    #: (source_sequence namespace, ledger source) of both kill-exit evidence lanes.
+    _NAMESPACES = (
+        "kill_exit_flatten_estimate:",
+        "kill_exit_would_flatten:",
+    )
+    _SOURCE = "manage"
+
+    def __init__(self, ledger) -> None:
+        self._ledger = ledger
+
+    def kill_episodes(self, *, as_of: datetime) -> Tuple[KillEpisode, ...]:
+        _aware(as_of, "as_of")
+        episodes: List[KillEpisode] = []
+        for namespace in self._NAMESPACES:
+            try:
+                events = self._ledger.events_by_source_prefix(self._SOURCE, namespace)
+            except Exception:  # noqa: BLE001 — an evidence-read fault never breaks the review
+                logger.debug("kill-episode read failed for %s", namespace, exc_info=True)
+                continue
+            for event in events:
+                if event.available_at > as_of or event.position_id is None:
+                    continue
+                payload = event.payload
+                reason = payload.get("reason")
+                if not isinstance(reason, str) or not reason:
+                    continue
+                episodes.append(
+                    KillEpisode(
+                        position_id=event.position_id,
+                        kill_epoch=_optional_int(payload.get("kill_epoch")),
+                        reason=reason,
+                        disposition=str(payload.get("disposition", "")),
+                        observed_at=event.observed_at,
+                        flatten_net_r=_optional_float(payload.get("net_r")),
+                        mark_only_net_r=_optional_float(payload.get("mark_only_net_r")),
+                        cost_r=_optional_float(payload.get("cost_r")),
+                        complete=bool(payload.get("complete", False)),
+                        # Envelope provenance (not payload): the disposition policy that priced it.
+                        policy_version=event.policy_version,
+                    )
+                )
+        return tuple(sorted(episodes, key=lambda item: item.observed_at))
 
 
 class ShadowFillReader(Protocol):
@@ -335,6 +454,21 @@ def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
+def _optional_float(value: object) -> Optional[float]:
+    """A FINITE float from a payload value, else ``None`` — a missing measure is never zero-filled."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _optional_int(value: object) -> Optional[int]:
+    """An int from a payload value, else ``None`` (a bool is not an epoch)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return int(value)
+
+
 # The P2-D0-c birth-cell axes, in payload/rehydration order. Serialized SPARSELY (omitted when the
 # cell is unresolvable) so a pre-slice payload stays byte-identical — the same lossless-schema-addition
 # discipline the decision journal's ``_SPARSE_KEYS`` uses.
@@ -343,6 +477,20 @@ _CELL_KEYS: Tuple[str, ...] = (
     "cell_regime",
     "cell_side",
     "cell_style",
+)
+
+# The P2-KX kill-join axes, serialized under the SAME sparse discipline (absent when this position
+# never met a kill while open) so a pre-slice payload stays byte-identical. ``kill_observed_at`` is
+# handled separately (a datetime needs ISO encoding).
+_KILL_KEYS: Tuple[str, ...] = (
+    "kill_epoch",
+    "kill_reason",
+    "kill_disposition",
+    "kill_policy_version",
+    "kill_episode_count",
+    "kill_flatten_net_r",
+    "kill_flatten_cost_r",
+    "kill_hold_minus_flatten_r",
 )
 
 
@@ -383,10 +531,12 @@ def _payload_json(record: ExitReviewRecord) -> str:
     # P2-D0-c cell axes are SPARSE: present only when the birth cell resolved. An unresolvable cell
     # therefore serializes to the EXACT pre-slice bytes, so a re-presented legacy payload is an
     # idempotent no-op rather than a false :class:`ExitReviewConflict`.
-    for key in _CELL_KEYS:
+    for key in _CELL_KEYS + _KILL_KEYS:
         value = getattr(record, key)
         if value is not None:
             payload[key] = value
+    if record.kill_observed_at is not None:
+        payload["kill_observed_at"] = _iso(record.kill_observed_at)
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
@@ -544,6 +694,7 @@ class SqliteExitReviewStore:
         decision_reader: DecisionRecordReader,
         mark_reader: MarkSeriesReader,
         now: datetime,
+        kill_reader: Optional[KillEpisodeReader] = None,
     ) -> int:
         """Review every CLOSED, markout-mature, not-yet-reviewed position; return rows written.
 
@@ -557,6 +708,16 @@ class SqliteExitReviewStore:
         for fill in fills:
             grouped.setdefault(fill.position_id, []).append(fill)
 
+        # P2-KX: the kill-exit valuations are read ONCE per batch (one indexed prefix scan) and
+        # grouped by position — never per position. Unwired reader -> no kill axes (byte-identical).
+        kill_episodes: dict[str, List[KillEpisode]] = {}
+        if kill_reader is not None:
+            try:
+                for episode in kill_reader.kill_episodes(as_of=now):
+                    kill_episodes.setdefault(episode.position_id, []).append(episode)
+            except Exception:  # noqa: BLE001 — evidence read is subordinate to the verdict batch
+                logger.debug("kill-episode batch read failed (fail-soft)", exc_info=True)
+
         already = self._reviewed_ids()
         written = 0
         for position_id, position_fills in grouped.items():
@@ -569,6 +730,7 @@ class SqliteExitReviewStore:
                     decision_reader=decision_reader,
                     mark_reader=mark_reader,
                     now=now,
+                    kill_episodes=tuple(kill_episodes.get(position_id, ())),
                 ):
                     written += 1
             except ExitReviewConflict:
@@ -589,6 +751,7 @@ class SqliteExitReviewStore:
         decision_reader: DecisionRecordReader,
         mark_reader: MarkSeriesReader,
         now: datetime,
+        kill_episodes: Sequence[KillEpisode] = (),
     ) -> bool:
         economics = aggregate_realized_economics(fills)
         if not economics.is_closed:
@@ -638,6 +801,13 @@ class SqliteExitReviewStore:
         )
         regret = attribution.regret
         markout = attribution.markout
+        kill = _join_kill_episodes(
+            kill_episodes,
+            fills=fills,
+            exits=exits,
+            closed_at=closed_at,
+            economics=attribution.economics,
+        )
         review = ExitReviewRecord(
             position_id=position_id,
             symbol=symbol,
@@ -673,8 +843,91 @@ class SqliteExitReviewStore:
             cell_regime=None if cell is None else cell.regime,
             cell_side=None if cell is None else cell.side.value,
             cell_style=None if cell is None else cell.style,
+            **kill,
         )
         return self.record(review)
+
+
+def _join_kill_episodes(
+    episodes: Sequence[KillEpisode],
+    *,
+    fills: Sequence[ShadowFillRecord],
+    exits: Sequence[ShadowFillRecord],
+    closed_at: datetime,
+    economics,
+) -> dict:
+    """Join this position's kill-exit valuation(s) to what HOLDING actually produced (P2-KX ②).
+
+    Returns the ``ExitReviewRecord`` kill axes as kwargs — an EMPTY dict when this position never met
+    a kill while it was open (the axes then stay absent and the payload is byte-identical to a
+    pre-slice row).
+
+    SELECTION RULE (2026-07-27 fix — a policy boundary used to hide the decision that mattered):
+
+      1. If ANY joinable episode actually FLATTENED (``disposition == 'flattened'``), the EARLIEST of
+         those is joined. A flatten is not an opinion about this position, it is the decision that
+         ENDED it, so it is the decision the comparison is about.
+      2. Otherwise (only would-flatten counterfactuals exist) the EARLIEST joinable episode is used —
+         the instant a kill first would have demanded this position's exit.
+
+    Before rule 1 the join was "earliest, period", so a position held across a disposition change
+    (a dormant ``observed`` episode early, the ``flattened`` one that actually closed it later)
+    reported the OBSERVED counterfactual and buried the real exit — pooling evidence across the very
+    policy boundary ``kill_policy_version`` exists to separate. Later episodes of the same hold are
+    still counted (``kill_episode_count``) so a consumer can see the position met more than one kill.
+
+    ``kill_hold_minus_flatten_r`` is formed ONLY when both branches are provably in the same R unit
+    (see :class:`ExitReviewRecord`); otherwise it is ``None`` and the consumer reads the two sides
+    separately. Never a fabricated scalar — an incomparable pair is reported as incomparable.
+    """
+    joinable = tuple(e for e in episodes if e.observed_at <= closed_at)
+    if not joinable:
+        return {}
+    flattened = tuple(e for e in joinable if e.disposition == DISPOSITION_FLATTENED)
+    episode = min(flattened or joinable, key=lambda item: item.observed_at)
+    axes: dict = {
+        "kill_epoch": episode.kill_epoch,
+        "kill_reason": episode.reason,
+        "kill_disposition": episode.disposition or None,
+        "kill_policy_version": episode.policy_version,
+        "kill_observed_at": episode.observed_at,
+        "kill_episode_count": len(joinable),
+        "kill_flatten_net_r": episode.flatten_net_r,
+        "kill_flatten_cost_r": episode.cost_r,
+        "kill_hold_minus_flatten_r": None,
+    }
+    realized_net_r = economics.realized_net_r
+    total_risk_cash = economics.total_initial_risk_cash
+    comparable = (
+        episode.complete
+        and episode.flatten_net_r is not None
+        and realized_net_r is not None
+        and _finite_positive(total_risk_cash)
+        # A post-ADD position's blended risk unit is NOT the entry-leg unit the 08 valuation used.
+        and not any(fill.action is OrderAction.ADD for fill in fills)
+        # A reduce BEFORE the kill means the valuation covered only the residual while the realized
+        # R covers the whole position — different coverage, not comparable.
+        and all(fill.observed_at > episode.observed_at for fill in exits)
+    )
+    if comparable:
+        # The realized branch carries the entry-side fee (it is inside ``net_pnl``); the exit-side
+        # valuation does not. Add it back so the delta measures the DECISION, not that asymmetry.
+        entry_fee_r = (
+            sum(float(fill.allocated_entry_fee_quote) for fill in exits) / total_risk_cash
+        )
+        axes["kill_hold_minus_flatten_r"] = realized_net_r - (
+            episode.flatten_net_r - entry_fee_r
+        )
+    return axes
+
+
+def _finite_positive(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and value > 0
+    )
 
 
 def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
@@ -723,6 +976,17 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         cell_regime=payload.get("cell_regime"),
         cell_side=payload.get("cell_side"),
         cell_style=payload.get("cell_style"),
+        # Sparse P2-KX kill-join axes: absent -> None (a pre-slice row, or a position that never met
+        # a kill while open).
+        kill_epoch=payload.get("kill_epoch"),
+        kill_reason=payload.get("kill_reason"),
+        kill_disposition=payload.get("kill_disposition"),
+        kill_policy_version=payload.get("kill_policy_version"),
+        kill_observed_at=_dt(payload.get("kill_observed_at")),
+        kill_episode_count=payload.get("kill_episode_count"),
+        kill_flatten_net_r=payload.get("kill_flatten_net_r"),
+        kill_flatten_cost_r=payload.get("kill_flatten_cost_r"),
+        kill_hold_minus_flatten_r=payload.get("kill_hold_minus_flatten_r"),
     )
 
 
@@ -731,6 +995,9 @@ __all__ = [
     "DecisionRecordReader",
     "ExitReviewConflict",
     "ExitReviewRecord",
+    "KillEpisode",
+    "KillEpisodeReader",
+    "LedgerKillEpisodeReader",
     "MarkSeriesReader",
     "ShadowFillReader",
     "SqliteExitReviewStore",
