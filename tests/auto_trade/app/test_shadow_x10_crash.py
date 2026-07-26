@@ -78,14 +78,14 @@ class _KillDuringFill(SqliteEffectStore):
         super().__init__(path, **kwargs)
         self._raced = False
 
-    def record_execution(self, event, lease):
+    def record_execution(self, event, lease, **kwargs):
         if not self._raced and event.status in (
             ExecutionStatus.FILLED,
             ExecutionStatus.PARTIALLY_FILLED,
         ):
             self._raced = True
             self.authority_store().trip("kill during claim->fill race")
-        return super().record_execution(event, lease)
+        return super().record_execution(event, lease, **kwargs)
 
 
 # ── helpers ──

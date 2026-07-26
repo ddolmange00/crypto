@@ -95,6 +95,7 @@ from auto_trade.infra.effect_store import (
     PendingExitEffect,
     PositionMarker,
     SqliteEffectStore,
+    position_identity,
 )
 from auto_trade.infra.kill import (
     DEFAULT_EXIT_FLATTEN_PREFIXES,
@@ -144,6 +145,10 @@ from auto_trade.manage.conviction import (
     synthesize_conviction,
 )
 from auto_trade.manage.barrier_facts import ProfitBarrierConfig
+from auto_trade.manage.charter import (
+    PositionManagementCharter,
+    deserialize_charter,
+)
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
 from auto_trade.manage.flow_facts import AdverseFlowConfig, FlowReads, ReversalConfig
@@ -2490,8 +2495,8 @@ class ManageExecutionPipeline:
                     position.scenario_id, position.leg_id, position.symbol, side
                 )
             )
-        position_id = (
-            f"{position.scenario_id}:{position.leg_id}:{position.symbol}:{side.value}"
+        position_id = position_identity(
+            position.scenario_id, position.leg_id, position.symbol, side.value
         )
         snap = PositionSnapshot(
             position_id=position_id,
@@ -2519,6 +2524,11 @@ class ManageExecutionPipeline:
             # SIGNAL_DECAY / barrier). Non-None => an episode is open => the barrier producer abstains
             # so it banks once and then yields the P3 election to the protective trail (quant S1 fix).
             partial_episode_consumed=position.tp1_residual_floor is not None,
+            # S1 charter (CENSUS ONLY): the immutable per-position threshold document stamped at the
+            # entry fill. Decoded here so the decision journal records its birth normalizers; NO
+            # threshold in this tick reads it (the rewiring is a later slice). A malformed/absent
+            # document degrades to ``None`` = the legacy state, never a tick failure.
+            charter=self._position_charter(position),
         )
         # #7 / Slice-9: reuse the pre-gate SINGLE read when the caller supplied it (no dual read);
         # otherwise derive BOTH the exit flag AND its manual origin here for the reduce/protect-only
@@ -4426,10 +4436,38 @@ class ManageExecutionPipeline:
         return projection.terminal
 
     @staticmethod
+    def _position_charter(
+        position: OpenProtectedPosition,
+    ) -> Optional[PositionManagementCharter]:
+        """Decode the position's durable charter document, or ``None`` (S1 census).
+
+        ``None`` covers every legitimate absence — a legacy row, a weapon with no declared thesis, an
+        uncomputable birth ATR — and ALSO a document this build can no longer parse (a schema the
+        writer produced and this reader does not know). The latter is logged and degraded rather than
+        raised: the charter is census in this slice, so it may not be able to abort a manage tick that
+        must still protect a live position.
+        """
+        document = position.charter_json
+        if document is None:
+            return None
+        try:
+            return deserialize_charter(document)
+        except Exception:  # noqa: BLE001 — census must never abort a protective tick
+            logger.warning(
+                "unreadable management charter for position=%s:%s (census skipped)",
+                position.scenario_id,
+                position.leg_id,
+                exc_info=True,
+            )
+            return None
+
+    @staticmethod
     def _position_id(position: OpenProtectedPosition) -> str:
-        return (
-            f"{position.scenario_id}:{position.leg_id}:{position.symbol}:"
-            f"{position.position_side.value}"
+        return position_identity(
+            position.scenario_id,
+            position.leg_id,
+            position.symbol,
+            position.position_side.value,
         )
 
     def _current_open_quantity(self, position: OpenProtectedPosition) -> float:

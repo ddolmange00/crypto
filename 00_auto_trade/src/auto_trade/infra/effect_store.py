@@ -278,9 +278,16 @@ class ProtectiveLegFacts:
 _POSITION_MARKER_COLUMNS = {
     "tp1_consumed": "tp1_consumed_at",
     "tp1_residual_floor": "tp1_residual_floor",
+    # S1 per-position management charter: the resolved charter document and its sha256. Two kinds
+    # (one column each) rather than one kind writing two columns, so the recorder keeps knowing
+    # nothing about a marker's meaning — computing the digest here would be exactly that knowledge.
+    "charter": "charter_json",
+    "charter_digest": "charter_digest",
 }
 # Kinds that store a NUMERIC value (via ``PositionMarker.value``) instead of the ``at`` timestamp.
 _NUMERIC_MARKER_KINDS = frozenset({"tp1_residual_floor"})
+# Kinds that store a TEXT value (via ``PositionMarker.text``) instead of the ``at`` timestamp.
+_TEXT_MARKER_KINDS = frozenset({"charter", "charter_digest"})
 
 
 @dataclass(frozen=True)
@@ -290,16 +297,21 @@ class PositionMarker:
     ``kind`` selects the target column via :data:`_POSITION_MARKER_COLUMNS`; the store stamps it with
     COALESCE so a re-run keeps the FIRST value written (first-write-wins). A timestamp kind
     (``tp1_consumed``) stores ``at``; a NUMERIC kind (``tp1_residual_floor``, in
-    :data:`_NUMERIC_MARKER_KINDS`) stores ``value`` (``at`` is still carried for the crash-window doc
-    but ignored for the column). Committing the marker WITH its fill (a ``record_execution_batch``
+    :data:`_NUMERIC_MARKER_KINDS`) stores ``value``; a TEXT kind (``charter`` / ``charter_digest``, in
+    :data:`_TEXT_MARKER_KINDS`) stores ``text`` (``at`` is still carried for the crash-window doc but
+    ignored for the column). Committing the marker WITH its fill (a ``record_execution_batch``
     keyword, not a separate commit) closes the crash window where a fill lands but its marker does
     not. The recorder never learns the marker's meaning (kept generic).
+
+    First-write-wins is also what makes the charter IMMUTABLE by MECHANISM rather than by convention:
+    a crash-retry of the same entry fill re-presents the same marker and the stored value never moves.
     """
 
     position_id: str
     kind: str
     at: datetime
     value: Optional[float] = None
+    text: Optional[str] = None
 
     def __post_init__(self) -> None:
         position_id = self.position_id.strip()
@@ -321,6 +333,13 @@ class PositionMarker:
             object.__setattr__(self, "value", float(self.value))
         elif self.value is not None:
             raise ValueError(f"position marker {self.kind} does not accept a value")
+        if self.kind in _TEXT_MARKER_KINDS:
+            if not isinstance(self.text, str) or not self.text.strip():
+                raise ValueError(
+                    f"text position marker {self.kind} requires a non-empty text"
+                )
+        elif self.text is not None:
+            raise ValueError(f"position marker {self.kind} does not accept text")
         object.__setattr__(self, "position_id", position_id)
 
 
@@ -406,6 +425,18 @@ _PENDING_EXIT_SCHEMA: dict[tuple[EffectState, ExecutionStatus], tuple[str, bool]
 # became in-flight and a terminalized row is done. Together with the terminal projection statuses
 # these enumerate every legitimate "not pending" cell, so anything outside both sets is schema drift.
 _SETTLED_EXIT_STATES = frozenset({EffectState.DENIED, EffectState.TERMINAL})
+
+
+def position_identity(
+    scenario_id: str, leg_id: str, symbol: str, position_side: str
+) -> str:
+    """The durable position id: ``scenario:leg:symbol:position_side`` (ONE dialect).
+
+    Every position-scoped durable key (``shadow_account_positions.position_id``, the marker target,
+    the manage/exit lane's row lookups) is this string, and it was spelled out by hand at each site.
+    One function so a new consumer cannot invent a fourth spelling.
+    """
+    return f"{scenario_id}:{leg_id}:{symbol}:{position_side}"
 
 
 def _aware_utc(value: "str | None") -> "datetime | None":
@@ -542,6 +573,11 @@ class OpenProtectedPosition:
     # then caps every TP1 retry so cumulative reduction can never push open below this floor (no
     # over-close past the target). Read-only durable scalar; no write path added here.
     tp1_residual_floor: float | None = None
+    # S1 management charter: the immutable per-position threshold document stamped at the entry fill,
+    # plus its sha256. ``None`` = no charter (a legacy row, a weapon with no declared thesis, or an
+    # uncomputable birth ATR) -> the manage lane reads the global book values, i.e. current behaviour.
+    charter_json: str | None = None
+    charter_digest: str | None = None
 
 
 def current_open_protection_debt_quantity(
@@ -870,7 +906,9 @@ class SqliteEffectStore:
                     position_version INTEGER NOT NULL DEFAULT 0,
                     peak_favorable_price REAL,
                     tp1_consumed_at TEXT,
-                    tp1_residual_floor REAL
+                    tp1_residual_floor REAL,
+                    charter_json TEXT,
+                    charter_digest TEXT
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_fills (
                     event_id TEXT PRIMARY KEY,
@@ -1135,6 +1173,21 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE shadow_account_positions "
                         "ADD COLUMN tp1_residual_floor REAL"
+                    )
+                # S1 per-position management charter (설계 §4.4). Deliberately on the POSITION row and
+                # not on ``scenarios``: that table is reaper-eligible, and a reaped row already takes
+                # ``exit_policy``/``invalidation``/TP1/deadlines down with it — the same trap that made
+                # a closed position's birth cell unjoinable (0/108) until the axes were stamped at
+                # decision time. A legacy row keeps NULL = "no charter", which every consumer must read
+                # as "use the global book value"; that fallback path is the same code path as the
+                # identity-normalizer degenerate check, so it is exercised by construction.
+                if "charter_json" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions ADD COLUMN charter_json TEXT"
+                    )
+                if "charter_digest" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions ADD COLUMN charter_digest TEXT"
                     )
                 approval_columns = {
                     row["name"]: row
@@ -2188,8 +2241,13 @@ class SqliteEffectStore:
         self,
         event: ExecutionEvent,
         lease: OwnerLease,
+        *,
+        position_markers: tuple["PositionMarker", ...] = (),
     ) -> ExecutionProjection:
-        return self.record_execution_batch((event,), lease)[0]
+        """Record ONE execution event (+ any durable position markers) in one transaction."""
+        return self.record_execution_batch(
+            (event,), lease, position_markers=position_markers
+        )[0]
 
     def record_execution_batch(
         self,
@@ -2359,7 +2417,9 @@ class SqliteEffectStore:
                        sp.position_version AS position_version,
                        sp.peak_favorable_price AS peak_favorable_price,
                        sp.tp1_consumed_at AS tp1_consumed_at,
-                       sp.tp1_residual_floor AS tp1_residual_floor
+                       sp.tp1_residual_floor AS tp1_residual_floor,
+                       sp.charter_json AS charter_json,
+                       sp.charter_digest AS charter_digest
                 FROM execution_order_facts f
                 JOIN effect_outbox o ON o.client_order_id = f.client_order_id
                 JOIN execution_projections p ON p.client_order_id = f.client_order_id
@@ -2412,6 +2472,8 @@ class SqliteEffectStore:
                     peak_favorable_price=first["peak_favorable_price"],
                     tp1_consumed_at=first["tp1_consumed_at"],
                     tp1_residual_floor=first["tp1_residual_floor"],
+                    charter_json=first["charter_json"],
+                    charter_digest=first["charter_digest"],
                     protective_leg_rows=rows,
                 )
                 if built is not None:
@@ -2443,6 +2505,8 @@ class SqliteEffectStore:
                        sp.peak_favorable_price AS peak_favorable_price,
                        sp.tp1_consumed_at AS tp1_consumed_at,
                        sp.tp1_residual_floor AS tp1_residual_floor,
+                       sp.charter_json AS charter_json,
+                       sp.charter_digest AS charter_digest,
                        f.scenario_id AS scenario_id,
                        f.leg_id AS leg_id,
                        f.symbol AS symbol,
@@ -2491,6 +2555,8 @@ class SqliteEffectStore:
                     peak_favorable_price=row["peak_favorable_price"],
                     tp1_consumed_at=row["tp1_consumed_at"],
                     tp1_residual_floor=row["tp1_residual_floor"],
+                    charter_json=row["charter_json"],
+                    charter_digest=row["charter_digest"],
                     protective_leg_rows=(),
                 )
                 if built is not None:
@@ -2511,6 +2577,8 @@ class SqliteEffectStore:
         peak_favorable_price,
         tp1_consumed_at,
         tp1_residual_floor,
+        charter_json=None,
+        charter_digest=None,
         protective_leg_rows: Sequence[sqlite3.Row],
     ) -> Optional[OpenProtectedPosition]:
         """Resolve one open position's durable facts into an OpenProtectedPosition (shared builder).
@@ -2691,6 +2759,8 @@ class SqliteEffectStore:
             tp1_residual_floor=(
                 None if tp1_residual_floor is None else float(tp1_residual_floor)
             ),
+            charter_json=None if charter_json is None else str(charter_json),
+            charter_digest=None if charter_digest is None else str(charter_digest),
         )
 
     def note_position_mark(self, position_id: str, mark_price: float) -> None:
@@ -2935,11 +3005,12 @@ class SqliteEffectStore:
         timestamp and the numeric floor).
         """
         column = _POSITION_MARKER_COLUMNS[marker.kind]
-        stored = (
-            marker.value
-            if marker.kind in _NUMERIC_MARKER_KINDS
-            else marker.at.isoformat()
-        )
+        if marker.kind in _NUMERIC_MARKER_KINDS:
+            stored = marker.value
+        elif marker.kind in _TEXT_MARKER_KINDS:
+            stored = marker.text
+        else:
+            stored = marker.at.isoformat()
         connection.execute(
             f"UPDATE shadow_account_positions "
             f"SET {column} = COALESCE({column}, ?) WHERE position_id = ?",
@@ -3180,6 +3251,41 @@ class SqliteEffectStore:
             return None
         value = float(row["stop_price"])
         return value if math.isfinite(value) and value > 0 else None
+
+    def read_approved_unit_risk(self, client_order_id: str) -> Optional[float]:
+        """The PER-UNIT risk 06 approved for an order (``initial_risk_cash / order_quantity``).
+
+        The charter's R denominator (S1). It is read from ``execution_order_facts`` — the row written
+        atomically with the approval — rather than recomputed from the stop, because this is the exact
+        quantity the manage lane divides by to get ``favorable_r``: taking the fill-price-to-stop
+        distance instead would fork the R unit by the fill slippage, and the charter's ``kappa`` /
+        ``phi`` / ``floor_r`` are only meaningful in the SAME R the thresholds they normalize live in
+        (R-UNIT-1: one denominator, ``initial_risk_cash``, is not up for renegotiation).
+
+        Durable, so it is crash-resume safe — the entry lane may not hold the in-memory order (same
+        constraint as :meth:`read_approved_stop_price`). ``None`` when the row/values are missing or
+        unusable, so the caller fails closed (no charter) instead of dividing by a fabricated risk.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT initial_risk_cash, order_quantity FROM execution_order_facts "
+                "WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        risk_cash = row["initial_risk_cash"]
+        quantity = row["order_quantity"]
+        if risk_cash is None or quantity is None:
+            return None
+        risk_cash = float(risk_cash)
+        quantity = float(quantity)
+        if not math.isfinite(risk_cash) or not math.isfinite(quantity):
+            return None
+        if risk_cash <= 0 or quantity <= 0:
+            return None
+        unit_risk = risk_cash / quantity
+        return unit_risk if math.isfinite(unit_risk) and unit_risk > 0 else None
 
     def terminalize_settled_orders(self) -> int:
         """Terminalize every READY outbox row whose OWN projection already proves the order resolved.
@@ -4988,16 +5094,17 @@ class SqliteEffectStore:
 
     @classmethod
     def _position_id(cls, order: ApprovedOrder) -> str:
-        return (
-            f"{order.scenario_id}:{order.leg_id}:{order.symbol}:"
-            f"{cls._position_side(order).value}"
+        return position_identity(
+            order.scenario_id,
+            order.leg_id,
+            order.symbol,
+            cls._position_side(order).value,
         )
 
     @staticmethod
     def _position_id_from_row(row: sqlite3.Row) -> str:
-        return (
-            f"{row['scenario_id']}:{row['leg_id']}:{row['symbol']}:"
-            f"{row['position_side']}"
+        return position_identity(
+            row["scenario_id"], row["leg_id"], row["symbol"], row["position_side"]
         )
 
     @classmethod

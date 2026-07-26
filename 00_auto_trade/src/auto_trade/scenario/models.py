@@ -203,6 +203,89 @@ class ExitPolicy:
 
 
 @dataclass(frozen=True)
+class ManagementCharterSpec:
+    """04's DECLARATION half of a position's management charter (S1, 설계 §4.3).
+
+    A charter is "the management book's thresholds expressed in the units of the position that was
+    actually born" (``manage/charter.py``). Two layers own the two halves, and this is the first:
+
+    * **04 declares** — the ratios/orderings that follow from the weapon's own thesis (this record),
+      plus the ONE birth observation that only exists on the materialization frame and can never be
+      recovered later: the thesis-timeframe ATR. The level book and the coherent snapshot live HERE
+      and nowhere downstream (``entry/`` holds no level book; the fill lane holds no candles), so an
+      observation not captured here is lost.
+    * **the entry fill resolves** — ``kappa``/``rho``/``phi`` and every threshold, from this spec
+      plus the geometry the fill produced (average fill price, approved per-unit risk).
+
+    ``thesis_atr`` is point-in-time by construction: ``SymbolSnapshot.candles`` is already truncated
+    to the coherent watermark, so the ATR is computed over closed bars only. It is the ATR of the
+    scenario's own invalidation/entry timeframe — not a global 3m — because that is the horizon the
+    thesis is judged on.
+
+    Absent (``None`` on the candidate) for any scenario whose weapon declares no ``thesis_kind``, or
+    whose ATR / timeframe is not computable: the position then has no charter, exactly like every
+    pre-slice row.
+    """
+
+    thesis_kind: ThesisKind
+    exit_style: ExitStyle
+    # h_raw(thesis_kind) — the giveback-tolerance ORDERING that follows from what the thesis is: a
+    # fade hands back nothing (its giveback IS the thesis failing), a continuation is meant to
+    # tolerate pullbacks. The code already grades tolerance by thesis for the signal-health band
+    # (MR 0.25 < CONT 0.45 < MOM 0.6) but NOT for the giveback cap, which is the dualization this
+    # removes. ⚠️ The SIGNS of the two axes are opposite (MR wants the LOWEST health band and the
+    # SMALLEST giveback tolerance), so these values are derived from the thesis meaning, not copied
+    # from the health band. Unverified forward-reweight prior — only the ordering is principled, and
+    # it is applied as a shrinkage estimate (``manage/charter.resolve_management_charter``), so with
+    # no closed-sample source it collapses to the global book value.
+    kind_giveback_mult: float
+    # The unit budget the two ADD families SHARE (pyramid + secondary), not one each: both count the
+    # same physical thing ("another unit on this position"), and counting it twice is how one live
+    # position took 15 adds. Anti-martingale relative sizes, non-increasing.
+    add_units: int
+    add_size_ratios: Tuple[float, ...]
+    thesis_timeframe: str
+    thesis_atr: float
+    atr_period: int
+    birth_regime: str
+    max_holding_seconds: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.thesis_kind, ThesisKind):
+            raise ValueError("thesis_kind must be a ThesisKind")
+        if not isinstance(self.exit_style, ExitStyle):
+            raise ValueError("exit_style must be an ExitStyle")
+        for name in ("kind_giveback_mult", "thesis_atr"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be a real number")
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        for name in ("add_units", "atr_period", "max_holding_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
+        if self.add_units < 0:
+            raise ValueError("add_units must be non-negative")
+        if self.atr_period < 2:
+            raise ValueError("atr_period must be at least two")
+        if self.max_holding_seconds <= 0:
+            raise ValueError("max_holding_seconds must be positive")
+        ratios = tuple(float(item) for item in self.add_size_ratios)
+        if len(ratios) != self.add_units:
+            raise ValueError("add_size_ratios must match add_units")
+        if any(not math.isfinite(item) or item <= 0 for item in ratios):
+            raise ValueError("add_size_ratios must be finite and positive")
+        if any(later > earlier for earlier, later in zip(ratios, ratios[1:])):
+            raise ValueError("add_size_ratios must be non-increasing (anti-martingale)")
+        object.__setattr__(self, "add_size_ratios", ratios)
+        object.__setattr__(
+            self, "thesis_timeframe", _text(self.thesis_timeframe, "thesis_timeframe")
+        )
+        object.__setattr__(self, "birth_regime", _text(self.birth_regime, "birth_regime"))
+
+
+@dataclass(frozen=True)
 class PayoffPlan:
     """Exit plan. ``targets`` are OPTIONAL as of 2026-07-22 (대표님 "시나리오에서 tp를 없애라").
 
@@ -327,6 +410,12 @@ class ScenarioCandidate:
     # empty tuple means "no overlay was active", NOT "unknown": every materialized candidate is
     # stamped, including the empty case.
     market_overlays: Tuple[str, ...] = ()
+    # The 04-declared management charter spec (S1). Like ``market_overlays`` and ``exit_policy`` it is
+    # stamped by the materializer AFTER the blueprint's emission/geometry assertions and after the
+    # authoritative ``input_digest`` has been bound, so no weapon can set it, no weapon is blamed for
+    # it, and entry idempotency keys stay byte-identical. ``None`` = no charter is resolvable for
+    # positions born from this scenario (an un-migrated weapon, or an uncomputable birth ATR).
+    charter_spec: Optional[ManagementCharterSpec] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -366,6 +455,10 @@ class ScenarioCandidate:
         if len(set(overlays)) != len(overlays):
             raise ValueError("duplicate market overlay")
         object.__setattr__(self, "market_overlays", overlays)
+        if self.charter_spec is not None and not isinstance(
+            self.charter_spec, ManagementCharterSpec
+        ):
+            raise ValueError("charter_spec must be a ManagementCharterSpec or None")
 
 
 __all__ = [
@@ -375,6 +468,7 @@ __all__ = [
     "LegSpec",
     "ExitPolicy",
     "ExitStyle",
+    "ManagementCharterSpec",
     "determine_exit_style",
     "PayoffPlan",
     "PriceBand",

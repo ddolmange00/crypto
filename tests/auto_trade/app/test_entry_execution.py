@@ -129,11 +129,11 @@ class _FlakyFillStore(SqliteEffectStore):
         super().__init__(path)
         self._entry_fill_calls = 0
 
-    def record_execution(self, event, lease):
+    def record_execution(self, event, lease, **kwargs):
         if event.status is ExecutionStatus.FILLED and self._entry_fill_calls == 0:
             self._entry_fill_calls += 1
             raise RuntimeError("simulated crash before fill commit")
-        return super().record_execution(event, lease)
+        return super().record_execution(event, lease, **kwargs)
 
 
 class _FlakyClaimStore(SqliteEffectStore):
@@ -179,7 +179,7 @@ class _KillRaceStore(SqliteEffectStore):
         self._raced = False
         self._clear_after_trip = clear_after_trip
 
-    def record_execution(self, event, lease):
+    def record_execution(self, event, lease, **kwargs):
         if not self._raced and event.status in (
             ExecutionStatus.FILLED,
             ExecutionStatus.PARTIALLY_FILLED,
@@ -189,7 +189,7 @@ class _KillRaceStore(SqliteEffectStore):
             authority.trip("kill during claim->fill race")
             if self._clear_after_trip:
                 authority.clear()
-        return super().record_execution(event, lease)
+        return super().record_execution(event, lease, **kwargs)
 
 
 @dataclass
@@ -344,6 +344,9 @@ def _build(
     # P2-M6 ⑥ passthrough. ``None`` (every existing caller) keeps the pipeline's pre-M6 default, so
     # the reverse gate is absent and behaviour here is unchanged.
     reverse_proposal_port=None,
+    # S1 charter passthrough. ``None`` (every existing caller) resolves no charter, which is the
+    # legacy state — so those tests stay byte-identical.
+    charter_book=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -382,6 +385,7 @@ def _build(
         lease_store=ownership_store,
         limits=RiskLimits(),
         reverse_proposal_port=reverse_proposal_port,
+        charter_book=charter_book,
         lease_owner_id="executor-entry",
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,

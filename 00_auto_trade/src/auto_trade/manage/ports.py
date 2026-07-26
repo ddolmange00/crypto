@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
+from auto_trade.manage.charter import PositionManagementCharter
 from auto_trade.scenario.models import ExitPolicy
 from auto_trade.strategy.models import Side
 
@@ -122,6 +123,17 @@ class PositionSnapshot:
     # ``not partial_episode_consumed`` makes it bank ONCE (opening the episode), then abstain so a
     # co-firing EXHAUSTION_GIVEBACK / trail ratchets the runner SL. ``False`` = no episode (기존 거동).
     partial_episode_consumed: bool = False
+    # S1 (2026-07-27) per-position management charter: the book's thresholds re-expressed in the units
+    # of the geometry THIS position was born with (``manage/charter.py``), frozen at the entry fill and
+    # carried here like every other birth fact — 08 reads it, never re-derives or revises it (§3-J, the
+    # same contract as the scenario geometry above).
+    #
+    # ⚠️ NO DECISION READS IT IN THIS SLICE. It is carried so the decision journal can record the birth
+    # census (kappa/rho/phi/floor_r + digest) that the threshold rewiring will be chosen from; every
+    # threshold still comes from the runtime-wide ``ManageConfigs``. ``None`` = a legacy position, an
+    # un-migrated weapon, or an uncomputable birth ATR — which is also the state that proves the
+    # rewiring keeps a book-value fallback.
+    charter: Optional[PositionManagementCharter] = None
 
     def __post_init__(self) -> None:
         position_id = self.position_id.strip()
@@ -187,6 +199,10 @@ class PositionSnapshot:
                 _require_aware(value, name)
         if self.exit_policy is not None and not isinstance(self.exit_policy, ExitPolicy):
             raise ValueError("exit_policy must be an ExitPolicy or None")
+        if self.charter is not None and not isinstance(
+            self.charter, PositionManagementCharter
+        ):
+            raise ValueError("charter must be a PositionManagementCharter or None")
         object.__setattr__(self, "position_id", position_id)
         object.__setattr__(self, "scenario_id", scenario_id)
         object.__setattr__(self, "leg_id", leg_id)

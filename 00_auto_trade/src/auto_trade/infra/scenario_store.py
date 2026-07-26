@@ -49,6 +49,7 @@ from auto_trade.scenario.models import (
     InvalidationSpec,
     LegRole,
     LegSpec,
+    ManagementCharterSpec,
     PayoffPlan,
     ThesisKind,
     PriceBand,
@@ -300,6 +301,40 @@ def _thesis_from(payload: dict) -> ThesisPlan:
     )
 
 
+def _charter_spec_payload(spec: Optional[ManagementCharterSpec]) -> Optional[dict]:
+    if spec is None:
+        return None
+    return {
+        "thesis_kind": spec.thesis_kind.value,
+        "exit_style": spec.exit_style.value,
+        "kind_giveback_mult": spec.kind_giveback_mult,
+        "add_units": spec.add_units,
+        "add_size_ratios": list(spec.add_size_ratios),
+        "thesis_timeframe": spec.thesis_timeframe,
+        "thesis_atr": spec.thesis_atr,
+        "atr_period": spec.atr_period,
+        "birth_regime": spec.birth_regime,
+        "max_holding_seconds": spec.max_holding_seconds,
+    }
+
+
+def _charter_spec_from(payload) -> Optional[ManagementCharterSpec]:
+    if payload is None:
+        return None
+    return ManagementCharterSpec(
+        thesis_kind=ThesisKind(payload["thesis_kind"]),
+        exit_style=ExitStyle(payload["exit_style"]),
+        kind_giveback_mult=payload["kind_giveback_mult"],
+        add_units=payload["add_units"],
+        add_size_ratios=tuple(payload["add_size_ratios"]),
+        thesis_timeframe=payload["thesis_timeframe"],
+        thesis_atr=payload["thesis_atr"],
+        atr_period=payload["atr_period"],
+        birth_regime=payload["birth_regime"],
+        max_holding_seconds=payload["max_holding_seconds"],
+    )
+
+
 def _candidate_payload(candidate: ScenarioCandidate) -> dict:
     return {
         "scenario_id": candidate.scenario_id,
@@ -322,6 +357,7 @@ def _candidate_payload(candidate: ScenarioCandidate) -> dict:
         "allocation": _allocation_payload(candidate.allocation),
         "thesis_plan": _thesis_payload(candidate.thesis_plan),
         "market_overlays": list(candidate.market_overlays),
+        "charter_spec": _charter_spec_payload(candidate.charter_spec),
     }
 
 
@@ -362,6 +398,10 @@ def deserialize_candidate(encoded: str) -> ScenarioCandidate:
         # the honest reading, since the pre-upgrade gate DEFERRED every overlay-active frame:
         # a stored pre-upgrade scenario provably had no gating overlay on.
         market_overlays=tuple(payload.get("market_overlays", ())),
+        # ``.get`` for the same reason as ``market_overlays``: a scenario row written before the
+        # charter existed is legitimately absent and must stay readable. Absent -> no charter, which
+        # is exactly the legacy state (no threshold depends on it).
+        charter_spec=_charter_spec_from(payload.get("charter_spec")),
     )
 
 
@@ -753,6 +793,29 @@ class SqliteScenarioStore:
         available_at = datetime.fromisoformat(str(row["created_at"]))
         _require_aware(available_at, "stored scenario created_at")
         return available_at
+
+    def read_charter_spec(self, scenario_id: str) -> Optional[ManagementCharterSpec]:
+        """The 04-declared charter spec of a stored scenario, or ``None`` (S1).
+
+        The entry fill lane needs it to resolve the position's charter, and it deliberately runs off
+        DURABLE state only (never the in-memory order / a market read), so this is a primary-key read
+        like :meth:`read_scenario_available_at` — one index hit per entry fill, not per tick.
+
+        ``None`` for every reason that is not an error: the scenario was reaped, the row predates the
+        charter, or the weapon declared no thesis. The position then opens with no charter, which is
+        the same state as every legacy position — so a missing spec is never an entry failure.
+        """
+        scenario_id = scenario_id.strip()
+        if not scenario_id:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
+                (scenario_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return _charter_spec_from(json.loads(row["candidate_json"]).get("charter_spec"))
 
     def read_leg(self, scenario_id: str, leg_id: str) -> Optional[StoredLeg]:
         with self._connect() as connection:

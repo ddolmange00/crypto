@@ -103,10 +103,18 @@ from auto_trade.execute.shadow import (
 from auto_trade.infra.effect_store import (
     EffectState,
     KillReTripConflict,
+    PositionMarker,
     SqliteEffectStore,
+    position_identity,
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.manage.charter import (
+    CharterBook,
+    charter_digest,
+    resolve_management_charter,
+    serialize_charter,
+)
 from auto_trade.manage.reverse import (
     ReverseGateVerdict,
     ReverseProposalPort,
@@ -133,6 +141,7 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
     StructuralTargetPolicy,
     target_reward_fraction,
 )
+from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -268,6 +277,11 @@ class EntryExecutionPipeline:
         # The gate is monotone-tightening (a proposal can only ADD a requirement), so this default is
         # safe rather than merely convenient.
         reverse_proposal_port: Optional[ReverseProposalPort] = None,
+        # S1 charter book: the 08 constants a position's charter normalizes, supplied by the
+        # composition root (the one place that already owns ``ManageConfigs``). ``None`` = no charter
+        # is resolved at all, which is the legacy state and byte-identical behaviour — the degenerate
+        # arm of the identity check, not a dormant flag.
+        charter_book: Optional[CharterBook] = None,
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
@@ -306,6 +320,9 @@ class EntryExecutionPipeline:
         # 이벤트 배율이 항상 1.0 이라 기존 거동과 byte-identical.
         self._market_context_holder = market_context_holder
         self._reverse_proposal_port = reverse_proposal_port
+        if charter_book is not None and not isinstance(charter_book, CharterBook):
+            raise TypeError("charter_book must be a CharterBook or None")
+        self._charter_book = charter_book
         self._lease_owner_id = lease_owner_id.strip()
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
@@ -823,6 +840,16 @@ class EntryExecutionPipeline:
         status = (
             ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
         )
+        # S1: resolve this position's management charter from the geometry it is opening with, and
+        # commit it in the SAME transaction as the fill (so a fill can never exist without its
+        # charter). ADD orders are excluded: an ADD joins an EXISTING position whose charter was
+        # already frozen at its birth fill, and the marker's first-write-wins would ignore a second
+        # write anyway — resolving one here would only spend a read.
+        markers = (
+            ()
+            if intent.leg_role is LegRole.ADD
+            else self._charter_markers(intent, projection, fill.average_fill_price)
+        )
         return self._effect_store.record_execution(
             ExecutionEvent(
                 event_id=self._event_id(
@@ -844,6 +871,69 @@ class EntryExecutionPipeline:
                 liquidity_role="taker",
             ),
             lease,
+            position_markers=markers,
+        )
+
+    def _charter_markers(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        average_fill_price: Optional[float],
+    ) -> Tuple[PositionMarker, ...]:
+        """The durable charter markers for the position this ENTRY fill opens (S1), or ``()``.
+
+        Every input is durable or already in hand, so this stays inside the lane's "resume from
+        durable state alone" contract: the 04 declaration comes from the scenario row, the per-unit
+        risk from the immutable order fact 06 wrote with the approval, the price from the fill being
+        recorded, and the invalidation boundary from the intent itself.
+
+        Empty (no charter) whenever any of those is unavailable or the geometry cannot be normalized —
+        a legacy/uncharted position is a supported state, never an entry failure. Fully fail-soft: a
+        charter is CENSUS in this slice, so no fault here may abort a fill that risk already approved.
+        """
+        book = self._charter_book
+        if book is None or average_fill_price is None:
+            return ()
+        try:
+            spec = self._scenario_store.read_charter_spec(intent.scenario_id)
+            if spec is None:
+                return ()
+            unit_risk = self._effect_store.read_approved_unit_risk(
+                projection.client_order_id
+            )
+            if unit_risk is None:
+                return ()
+            charter = resolve_management_charter(
+                spec,
+                book,
+                entry_price=average_fill_price,
+                stop_distance=unit_risk,
+                invalidation_boundary=intent.invalidation.boundary,
+            )
+            if charter is None:
+                return ()
+            document = serialize_charter(charter)
+            digest = charter_digest(charter)
+        except Exception:  # noqa: BLE001 — census must never block an approved entry fill
+            logger.warning(
+                "management charter resolution failed intent=%s scenario=%s",
+                intent.intent_id,
+                intent.scenario_id,
+                exc_info=True,
+            )
+            return ()
+        # An ENTRY order's position side IS the order side (the store's own
+        # ``_position_side``), so this is the position the fill opens.
+        position_id = position_identity(
+            intent.scenario_id, intent.leg_id, intent.symbol, intent.side.value
+        )
+        # The marker instant is the intent's own (durable, replay-stable) clock, NOT this tick's
+        # ``now``: a crash-retry must re-present a byte-identical marker. It is documentation for the
+        # crash window anyway — a TEXT marker stores its ``text``, not its timestamp.
+        at = intent.created_at
+        return (
+            PositionMarker(position_id, "charter", at, text=document),
+            PositionMarker(position_id, "charter_digest", at, text=digest),
         )
 
     def _event_scaled_limits(self, now: datetime) -> RiskLimits:

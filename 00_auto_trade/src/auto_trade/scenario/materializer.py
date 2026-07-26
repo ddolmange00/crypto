@@ -10,9 +10,12 @@ from typing import Optional
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.indicators import wilder_atr
 from auto_trade.observe.models import (
     MarketOverlay,
+    MarketRegime,
     SymbolSnapshot,
+    Timeframe,
     gating_overlays,
 )
 from auto_trade.scenario.blueprint import (
@@ -26,12 +29,22 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
 )
 from auto_trade.scenario.models import (
     ExitPolicy,
+    LegRole,
+    ManagementCharterSpec,
     ScenarioCandidate,
     ThesisKind,
     determine_exit_style,
 )
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion
+
+
+# The charter's birth ATR uses the SAME period the manage lane measures with (``PayoffConfig``
+# ``atr_period`` / the invalidation decisiveness gate) — one ATR definition across the layers. It is
+# a MIRROR (04 may not import an 08 config) locked by
+# ``tests/auto_trade/scenario/test_management_charter_spec.py``, and the resolved charter records the
+# period durably so any future divergence is visible in the census rather than silent.
+_CHARTER_ATR_PERIOD = 14
 
 
 class MaterializationAction(str, Enum):
@@ -175,6 +188,97 @@ def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
     )
 
 
+# ── charter DECLARATION tables (S1 · 설계 §4.2 F2·F5) ────────────────────────────────────────────
+# Keyed by what the thesis IS, which is the only axis 04 can declare — never by symbol (a per-symbol
+# coefficient set would be a 5^6 = 15,625-trial search surface; Bailey·Borwein·López de Prado·Zhu
+# 2014 counts N as the product of values searched per parameter, and at N=128 a random strategy's
+# in-sample Sharpe already exceeds 2.6).
+#
+# Giveback tolerance ordering: a fade that hands profit back has FAILED its thesis; a continuation is
+# supposed to sit through pullbacks. See ``ManagementCharterSpec.kind_giveback_mult`` for why these
+# are NOT copied from the signal-health bands (opposite signs) and how the shrinkage keeps them inert
+# until measured.
+_KIND_GIVEBACK_MULT = {
+    ThesisKind.MEAN_REVERSION: 0.6,
+    ThesisKind.MOMENTUM: 1.0,
+    ThesisKind.CONTINUATION: 1.4,
+}
+# Shared unit budget per thesis (pyramid + secondary TOGETHER). A mean-reversion position gets ONE
+# unit — its planned ladder rung — and never pyramids, which is what the code already does for the
+# pyramid family (MOMENTUM/CONTINUATION only) and what the secondary family currently ignores.
+_KIND_ADD_UNITS = {
+    ThesisKind.MEAN_REVERSION: 1,
+    ThesisKind.MOMENTUM: 2,
+    ThesisKind.CONTINUATION: 3,
+}
+# A range regime spends one unit of the budget: there is no trend to pyramid into.
+_RANGE_ADD_UNIT_PENALTY = 1
+# Anti-martingale: each unit is smaller than the one before. Kelly with serially correlated bets
+# (Hsieh·Barmish·Gubner 2020, IEEE L-CSS) makes the optimal fraction largest immediately after
+# confirmation and decay as 1/n toward the i.i.d. value, so a decreasing ladder is the discrete
+# approximation of that decay — the Turtle's flat 1/2N ladder plus a hard cap is the cruder form.
+_ADD_SIZE_RATIOS = (1.0, 0.5, 0.25)
+
+
+def _build_management_charter(
+    candidate: ScenarioCandidate,
+    snapshot: SymbolSnapshot,
+    exit_policy: Optional[ExitPolicy],
+) -> Optional[ManagementCharterSpec]:
+    """The 04 charter DECLARATION for a materialized candidate (S1), or ``None``.
+
+    Two inputs, both already in hand at this boundary and nowhere downstream:
+
+    * the weapon's thesis (via ``exit_policy`` — ``thesis_kind`` + the birth-context ``style``),
+      which fixes the ratios/orderings;
+    * the coherent snapshot, which supplies the ONE birth observation a later layer cannot recover:
+      the ATR of the scenario's own judgment timeframe. ``entry/`` carries no candles at trigger time
+      and the fill lane is deliberately driven from durable state only (no market reads), so an ATR
+      not captured here does not exist later — and without it ``kappa`` (the whole normalization) is
+      undefined.
+
+    Fail-closed and silent: ``None`` whenever the thesis is undeclared, the entry legs disagree on
+    their timeframe (the scenario then has no single judgment horizon), the timeframe is unsupported,
+    or the ATR is not computable from the watermark-truncated window. A ``None`` charter is the same
+    state as every legacy position — no behaviour depends on it in this slice.
+    """
+    if exit_policy is None:
+        return None
+    entry_timeframes = {
+        leg.trigger.timeframe for leg in candidate.legs if leg.role is not LegRole.ADD
+    }
+    if len(entry_timeframes) != 1:
+        return None
+    timeframe_label = next(iter(entry_timeframes))
+    try:
+        timeframe = Timeframe(timeframe_label)
+    except ValueError:
+        return None
+    # ``SymbolSnapshot.candles`` is validated closed-and-watermark-truncated at construction
+    # (observe/models: ``validate_closed_candles``), so this window carries no unclosed bar and the
+    # ATR cannot see the future. Same ATR organ (and default period) the payoff trail and the
+    # invalidation decisiveness gate use — one ATR definition, not a second dialect.
+    atr = wilder_atr(snapshot.candles.get(timeframe, ()), _CHARTER_ATR_PERIOD)
+    if atr is None:
+        return None
+    regime = snapshot.market_conditions.primary_regime
+    units = _KIND_ADD_UNITS[exit_policy.thesis_kind]
+    if regime is MarketRegime.RANGE:
+        units = max(0, units - _RANGE_ADD_UNIT_PENALTY)
+    return ManagementCharterSpec(
+        thesis_kind=exit_policy.thesis_kind,
+        exit_style=exit_policy.style,
+        kind_giveback_mult=_KIND_GIVEBACK_MULT[exit_policy.thesis_kind],
+        add_units=units,
+        add_size_ratios=_ADD_SIZE_RATIOS[:units],
+        thesis_timeframe=timeframe.value,
+        thesis_atr=atr,
+        atr_period=_CHARTER_ATR_PERIOD,
+        birth_regime=regime.value,
+        max_holding_seconds=candidate.payoff.max_holding_seconds,
+    )
+
+
 def materialize_scenario(
     opinion: StrategyOpinion,
     level_book: LevelBook,
@@ -282,6 +386,10 @@ def materialize_scenario(
         candidate = replace(
             candidate, payoff=replace(candidate.payoff, exit_policy=exit_policy)
         )
+    # S1: stamp the management charter DECLARATION on the same principle and at the same place as the
+    # two stamps above (after geometry/emission assertions and after the identity digest is bound, so
+    # idempotency keys are untouched). ``None`` for an un-migrated weapon or an uncomputable birth
+    # ATR — the position then simply has no charter, which no behaviour depends on in this slice.
     return MaterializationResult(
         action=MaterializationAction.MATERIALIZED,
         code="scenario_materialized",
@@ -290,6 +398,7 @@ def materialize_scenario(
             market_overlays=tuple(
                 sorted(overlay.value for overlay in snapshot.market_conditions.overlays)
             ),
+            charter_spec=_build_management_charter(candidate, snapshot, exit_policy),
         ),
     )
 

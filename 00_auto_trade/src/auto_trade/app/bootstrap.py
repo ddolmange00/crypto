@@ -92,8 +92,13 @@ from auto_trade.levels.config import LevelConfig
 from auto_trade.manage.adds import AddConfig
 from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.disqualifiers import DisqualifierConfig
+from auto_trade.manage.charter import CharterBook
 from auto_trade.manage.evidence import ManageEvidenceConfig
 from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
+# The giveback cap is deliberately NOT a dial (exposing it would fork the constant), so the charter
+# book reads the module constant itself — the same cross-module private import ``manage/adds.py`` and
+# ``manage/soft_facts.py`` already use for it, i.e. one value with one home.
+from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.signal_exit import SignalExitConfig
 from auto_trade.manage.soft_facts import SoftFactConfig
@@ -105,6 +110,7 @@ from auto_trade.observe.macro_collector import (
     build_macro_collector,
     env_macro_credentials,
 )
+from auto_trade.observe.models import Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.sources.base import PublicRestTransport
@@ -125,6 +131,11 @@ _DEFAULT_CORRELATION_CLUSTER = "crypto-majors"
 # per-tick effect-outbox fencing lease) — kept distinct so their fences never collide.
 _RUNTIME_OWNER_ID = "v3-runtime"
 _ENTRY_LEASE_OWNER_ID = "v3-entry"
+# The cadence the manage lane judges bars on. Passed EXPLICITLY to both consumers (the manage tick and
+# the charter book) instead of relying on each one's own default: the charter's whole job for the "N
+# bars" thresholds is to convert AWAY from this cadence into the scenario's own timeframe, so the two
+# may not be able to disagree.
+_MANAGE_CANDLE_TIMEFRAME = Timeframe.M3
 _MAIN_DB_FILENAME = "runtime.sqlite3"
 _CALIBRATION_DB_FILENAME = "calibration.sqlite3"
 _LEARNING_DB_FILENAME = "learning.sqlite3"
@@ -323,6 +334,32 @@ def _manage_configs_from_tuning(
         disqualifier=DisqualifierConfig(),
         reversal=ReversalConfig(),
         adverse_flow=AdverseFlowConfig(),
+    )
+
+
+def _charter_book(
+    configs: ManageConfigs, manage_timeframe: Timeframe = _MANAGE_CANDLE_TIMEFRAME
+) -> CharterBook:
+    """The book constants a per-position charter normalizes (S1) — read from ONE place.
+
+    Every value is taken from the SAME ``ManageConfigs`` instance the manage lane is given, so the
+    charter can never normalize against a threshold different from the one in force. ``manage/charter``
+    holds no defaults of its own for exactly this reason (one source per constant).
+
+    ``proof_r`` is the payoff config's ``min_proven_r``, which is the same 0.5 the lifecycle reducer
+    calls ``_DEFAULT_PROOF_R`` — one number with two names today. ``manage_timeframe_seconds`` is the
+    cadence the "N bars" thresholds are currently counted in, and it is what the charter converts AWAY
+    from (into thesis-timeframe bars).
+    """
+    return CharterBook(
+        proof_r=configs.payoff.min_proven_r,
+        giveback_cap_r=_DEFAULT_GIVEBACK_CAP,
+        be_earn_r=configs.soft.be_earn_r,
+        min_bars_before_breakeven=configs.payoff.min_bars_before_breakeven,
+        noise_floor_atr_mult=configs.payoff.min_stop_atr_mult,
+        noise_floor_fee_mult=configs.payoff.min_stop_fee_mult,
+        round_trip_cost_fraction=configs.payoff.round_trip_cost(),
+        manage_timeframe_seconds=timeframe_seconds(manage_timeframe),
     )
 
 
@@ -666,6 +703,10 @@ def build_runtime(
         # 축소 전용(곱이 1.0 이상이면 원본 반환)이라 위험을 늘리는 방향으로는 작동할 수 없다.
         # 재발 방지 = tests/auto_trade/app/test_hazard_sizing_wiring.py (composition 계약).
         market_context_holder=macro_context_holder,
+        # S1 per-position charter: the entry fill resolves it from the 04 declaration + the geometry it
+        # opens with, and commits it in the fill's own transaction. CENSUS ONLY in this slice — no
+        # manage threshold reads it yet (behaviour diff 0 is the slice's completion condition).
+        charter_book=_charter_book(manage_configs),
     )
 
     # The exit lane shares the entry lane's effect-outbox owner (they are reducer-serialized,
@@ -690,6 +731,7 @@ def build_runtime(
         mark_freshness_policy=mark_freshness_policy,
         book_source=source,
         bracket_source=bracket_port,
+        candle_timeframe=_MANAGE_CANDLE_TIMEFRAME,
         lease_store=ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         limits=limits,

@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
+from auto_trade.manage.charter import charter_digest
 from auto_trade.manage.intent import (
     FlattenDirective,
     ManageIntent,
@@ -177,6 +178,31 @@ class ManageDecisionRecord:
     cell_regime: Optional[str] = None
     cell_side: Optional[str] = None
     cell_style: Optional[str] = None
+    # ---- S1 management-charter census (2026-07-27) ----------------------------------------------
+    # WHICH per-position charter governed this decision (``charter_digest``) and the four birth
+    # normalizers it was resolved from: ``kappa`` = stop distance in ATR, ``rho`` = structural room per
+    # unit of risk, ``phi`` = round-trip cost per R, ``floor_r`` = how much of one R the protective
+    # noise floor eats.
+    #
+    # WHY on the record: the thresholds a later slice re-expresses in these units must be chosen from a
+    # MEASURED distribution, and the distribution only exists if each decision says what geometry it was
+    # taken under. It also makes the charter's effect auditable the moment it starts having one: a
+    # decision and the exact document that parameterized it are linked by digest.
+    #
+    # These are decision-time CONTENT, not provenance, so they stay INSIDE the content digest (the same
+    # judgment P2-D0-c made for the birth cell): a decision re-recorded under a DIFFERENT charter would
+    # be a genuine divergence, not benign process drift — and it cannot happen for a benign reason,
+    # because the charter is immutable by mechanism (COALESCE first-write-wins).
+    #
+    # Point-in-time: the charter is a BIRTH fact, durably true before this tick. All five are omitted
+    # from the payload when ``None`` (:data:`_SPARSE_KEYS`), so a record without a charter is
+    # byte-identical to a pre-slice row and every already-stored ``payload_digest`` — plus the 09
+    # ledger's ``record_digest`` links to it — stays valid without a rewrite.
+    charter_digest: Optional[str] = None
+    charter_kappa: Optional[float] = None
+    charter_rho: Optional[float] = None
+    charter_phi: Optional[float] = None
+    charter_floor_r: Optional[float] = None
     # Slice-11 (0-A honesty): False marks a LEGACY row whose stored payload predates ``available_at``
     # — the field above then holds the conservative ``observed_at`` fallback, which is a PLACEHOLDER,
     # not a measured availability. A legacy decision that carried kill knowledge could truly have become
@@ -284,6 +310,7 @@ class ManageDecisionRecord:
             if self.protection_version < 0:
                 raise ValueError("protection_version must be non-negative")
         self._normalize_cell_axes()
+        self._normalize_charter_census()
         if self.lifecycle_before is not None and self.lifecycle_after is None:
             # A ``before`` without an ``after`` is an impossible transition record (the reducer always
             # produces an ``after``) — fail closed rather than persist a half transition.
@@ -298,6 +325,42 @@ class ManageDecisionRecord:
             and not self.add_band_low < self.add_band_high
         ):
             raise ValueError("add_band low must be below high")
+
+    def _normalize_charter_census(self) -> None:
+        """Validate the S1 charter census — ALL FIVE or NONE, and every scalar usable.
+
+        A half-recorded census is a wiring defect, not a partial label (the same rule the birth-cell
+        axes follow): if a charter governed this decision, its digest AND its four normalizers are all
+        knowable, and a record that carries some of them would silently poison the distribution the
+        threshold rewiring is chosen from. ``rho`` may be exactly 0 (entry sitting on its invalidation
+        boundary is degenerate but arithmetically real); the rest must be strictly positive.
+        """
+        names = (
+            "charter_digest",
+            "charter_kappa",
+            "charter_rho",
+            "charter_phi",
+            "charter_floor_r",
+        )
+        present = [name for name in names if getattr(self, name) is not None]
+        if present and len(present) != len(names):
+            raise ValueError(
+                "charter census must carry the digest and all four normalizers, or none"
+            )
+        if not present:
+            return
+        object.__setattr__(
+            self, "charter_digest", _require_text(self.charter_digest, "charter_digest")
+        )
+        for name in ("charter_kappa", "charter_phi", "charter_floor_r"):
+            object.__setattr__(
+                self, name, _require_optional_positive(getattr(self, name), name)
+            )
+        object.__setattr__(
+            self,
+            "charter_rho",
+            _require_optional_non_negative(self.charter_rho, "charter_rho"),
+        )
 
     def _normalize_cell_axes(self) -> None:
         """Validate + normalize the birth cell axes through the ``CellKey`` contract (or all-None).
@@ -420,6 +483,10 @@ def build_decision_record(
             "a risk-reducing (REDUCE/FLATTEN) directive cannot carry an add intent"
         )
     summary = _directive_summary(directive)
+    # S1 census: read off the frame's carried charter (a birth fact), never recomputed here — this
+    # module derives nothing (see the module docstring's point-in-time contract).
+    charter = frame.position.charter
+    charter_digest_value = None if charter is None else charter_digest(charter)
     return ManageDecisionRecord(
         decision_id=decision.decision_id,
         position_id=decision.position_id,
@@ -455,6 +522,11 @@ def build_decision_record(
         pending_since=None if pending is None else pending.pending_since,
         protection_version=None if pending is None else pending.protection_version,
         resume_disposition=None if pending is None else pending.resume_disposition,
+        charter_digest=None if charter is None else charter_digest_value,
+        charter_kappa=None if charter is None else charter.kappa,
+        charter_rho=None if charter is None else charter.rho,
+        charter_phi=None if charter is None else charter.phi,
+        charter_floor_r=None if charter is None else charter.floor_r,
         cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
         cell_regime=None if cell_key is None else cell_key.regime,
         cell_side=None if cell_key is None else cell_key.side.value,
@@ -513,6 +585,12 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "cell_regime",
     "cell_side",
     "cell_style",
+    # S1 charter census — CONTENT (inside the digest), same reasoning as the cell axes above.
+    "charter_digest",
+    "charter_kappa",
+    "charter_rho",
+    "charter_phi",
+    "charter_floor_r",
 )
 
 
@@ -634,6 +712,12 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         cell_regime=payload.get("cell_regime"),
         cell_side=payload.get("cell_side"),
         cell_style=payload.get("cell_style"),
+        # S1 charter census: absent -> None (a pre-slice row, or a position with no charter).
+        charter_digest=payload.get("charter_digest"),
+        charter_kappa=payload.get("charter_kappa"),
+        charter_rho=payload.get("charter_rho"),
+        charter_phi=payload.get("charter_phi"),
+        charter_floor_r=payload.get("charter_floor_r"),
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],
