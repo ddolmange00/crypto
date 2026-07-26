@@ -2126,32 +2126,36 @@ def test_protection_version_is_monotonic_across_the_active_leg_view(tmp_path) ->
     assert pipeline._protection_version(position) is None  # unknown, never fabricated
 
 
-def test_a_future_pending_since_defers_record_availability(tmp_path) -> None:
-    # S0-2: ``pending_since`` is read from the EFFECT plane and is not bounded by the frozen frame
-    # watermark, so the record must not be replay-visible before that provenance was durable.
+def test_pending_provenance_never_defers_availability_and_stays_retry_idempotent(
+    tmp_path,
+) -> None:
+    """HF-2 item 4: ``pending_since`` is recorded but must NOT move ``available_at``.
+
+    It briefly did (a claim landing mid-frame is stamped past the frozen watermark, so folding it in
+    looked like the right PIT correction). That broke crash-retry idempotency: the FIRST write of a
+    decision has no pending effect (available_at = watermark) while a retry of the SAME decision_id —
+    after its own claim landed — computed available_at = pending_since. Content digest identical,
+    availability column different = a conflict on a perfectly normal retry.
+
+    Both halves are asserted here: availability stays at the watermark, and a re-tick that NOW sees a
+    pending effect is an idempotent no-op with zero divergence events.
+    """
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
     pipeline = _recording_pipeline(assembled)
     pipeline.run_once(_WATERMARK)
-    baseline = assembled.decision_journal.records()[0]
-    assert baseline.available_at == _WATERMARK  # no kill, no pending provenance
+    first = assembled.decision_journal.records()[0]
+    assert first.available_at == _WATERMARK
+    assert first.pending_since is None
 
-    later = _WATERMARK + timedelta(seconds=20)
-    assembled.snapshot_registry.publish(
-        replace(
-            _mark_snapshot(intent.symbol, 63500.0, captured_at=later),
-            frame_id=f"manage-frame:{intent.symbol}:t2",
-            captured_at=later,
-            coherent_watermark=later,
-        )
-    )
-    claimed_at = later + timedelta(seconds=5)  # a claim landing inside the frozen-frame window
+    # The retry of the SAME frame, now with a pending exit effect whose durable instant is LATER than
+    # the watermark (exactly the mid-frame claim case).
+    claimed_at = _WATERMARK + timedelta(seconds=5)
     real_pending = pipeline._lifecycle_pending
 
     def _with_pending(position, **kwargs):
-        facts = real_pending(position, **kwargs)
         return replace(
-            facts,
+            real_pending(position, **kwargs),
             exit_pending=True,
             pending_effect_id="mng-reduce:mid-frame",
             pending_action="reduce",
@@ -2159,11 +2163,18 @@ def test_a_future_pending_since_defers_record_availability(tmp_path) -> None:
         )
 
     pipeline._lifecycle_pending = _with_pending
-    pipeline.run_once(later)
-    record = assembled.decision_journal.records()[-1]
-    assert record.pending_since == claimed_at
-    assert record.available_at == claimed_at  # deferred past the watermark, never before it
-    assert record.observed_at == later
+    pipeline.run_once(_WATERMARK)
+
+    records = assembled.decision_journal.records()
+    assert len(records) == 1  # idempotent no-op: no second row, no conflict
+    assert records[0] == first  # the first tick's payload is preserved verbatim
+    assert records[0].available_at == _WATERMARK  # provenance never deferred availability
+    divergences = [
+        event
+        for event in assembled.event_ledger.events()
+        if "divergence" in event.event_type
+    ]
+    assert divergences == []
 
 
 def test_manage_tick_recording_is_idempotent_across_a_crash_resume(tmp_path) -> None:

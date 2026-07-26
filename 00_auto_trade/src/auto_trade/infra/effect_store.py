@@ -395,6 +395,42 @@ _PENDING_EXIT_SCHEMA: dict[tuple[EffectState, ExecutionStatus], tuple[str, bool]
 _SETTLED_EXIT_STATES = frozenset({EffectState.DENIED, EffectState.TERMINAL})
 
 
+def _aware_utc(value: "str | None") -> "datetime | None":
+    """Parse a durable ISO instant into an AWARE UTC datetime (``None`` passes through).
+
+    Every writer in this store persists an aware UTC instant, but a legacy / out-of-band row can hold
+    a naive string. A naive value must never escape into a consumer: ``now - since`` with a naive
+    operand raises ``TypeError``, and in the manage tick that fault would abort the WHOLE position tick
+    — skipping the kill exit and the protective lane with it (measured on a hand-written naive row).
+    So a naive string is interpreted in UTC (this store's own write convention, stated here rather
+    than assumed silently) and an unparseable one degrades to ``None`` = unknown age, which every
+    consumer must already treat as "freshness unprovable".
+    """
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        logger.warning("pending-exit instant is unparseable (treated as unknown): %r", value)
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        logger.warning(
+            "pending-exit instant is naive (interpreted as UTC — this store writes aware UTC): %r",
+            value,
+        )
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _newest_first_key(value: "datetime | None") -> float:
+    """Sort key ordering instants NEWEST-first (negated epoch seconds); ``None`` -> 0.0.
+
+    Homogeneous float (never a str/float mix) so the sort can never raise on a tie between a row with
+    a known instant and one without.
+    """
+    return 0.0 if value is None else -value.timestamp()
+
+
 @dataclass(frozen=True)
 class PendingExitEffect:
     """One durable, not-yet-settled risk-reducing REDUCE effect for a position (M10 provenance).
@@ -483,6 +519,11 @@ class OpenProtectedPosition:
     # hand-built fixture silently read as fully unprotected (a fake PROTECTION_DEBT).
     protected_quantity: float
     birth_regime: str | None = None
+    # The remaining two BIRTH attribution axes from the same immutable entry order fact (HF-2 5b).
+    # Sourced here — not from the live scenario row — because that row is reaper-eligible and its
+    # disappearance used to erase a closed position's attribution cell. ``None`` on a legacy entry.
+    birth_strategy_id: str | None = None
+    birth_style: str | None = None
     # #6 TP1 durable runner-floor: the open quantity a TP1 partial episode must RETAIN (open at the
     # first TP1 fire minus the target). ``None`` until the first TP1 partial pins it; the manage tick
     # then caps every TP1 retry so cumulative reduction can never push open below this floor (no
@@ -2503,7 +2544,7 @@ class SqliteEffectStore:
             # close against a phantom position (parity with the prior per-parent guard).
             return None
         entry_facts = connection.execute(
-            "SELECT leverage, initial_risk_cash, order_quantity, regime "
+            "SELECT leverage, initial_risk_cash, order_quantity, regime, strategy_id, style "
             "FROM execution_order_facts WHERE client_order_id = ?",
             (entry_client_order_id,),
         ).fetchone()
@@ -2515,6 +2556,14 @@ class SqliteEffectStore:
         # Birth regime bound at OPEN on the immutable entry order fact (CellKey.regime).
         # NULL on a legacy / pre-CellKey entry -> None -> REGIME_TRANSITION abstains.
         birth_regime = entry_facts["regime"]
+        # HF-2 item 5b: the OTHER two birth attribution axes, from the SAME immutable entry order fact
+        # (never from the live scenario row). The scenario row is reaper-eligible, so sourcing the
+        # attribution cell there made a decision record's ``strategy_id``/``style`` vanish once the
+        # scenario was reaped — the axes were dropped exactly for the closed positions attribution
+        # cares about. This is the source ``learn/exit_review`` already uses (order facts), so the two
+        # planes now name a position's owning cell identically. NULL on a legacy/pre-CellKey entry.
+        birth_strategy_id = entry_facts["strategy_id"]
+        birth_style = entry_facts["style"]
         # The favorable-R denominator (per-unit risk = initial_risk_cash / initial_quantity)
         # lives ONCE on the immutable entry order fact — no dual on the position row. A
         # legacy/pre-X4b entry left either 0/NULL, so expose None and let the favorable-R
@@ -2609,6 +2658,8 @@ class SqliteEffectStore:
             first_fill_at=first_fill_at,
             protective_legs=tuple(legs),
             birth_regime=birth_regime,
+            birth_strategy_id=birth_strategy_id,
+            birth_style=birth_style,
             protected_quantity=protected_quantity,
             tp1_residual_floor=(
                 None if tp1_residual_floor is None else float(tp1_residual_floor)
@@ -2989,8 +3040,8 @@ class SqliteEffectStore:
                     )
                 continue  # declared-settled (denied / terminalized / terminal projection), or drift
             disposition, in_flight = entry
-            # Last durable observation of this pending effect; ``claimed_at`` is the fallback and is
-            # itself NULL for a REDUCE (see PendingExitEffect.since).
+            # Last durable observation of this pending effect; ``claimed_at`` is the fallback (see
+            # PendingExitEffect.since).
             since_raw = row["last_observed_at"] or row["claimed_at"]
             candidates.append(
                 PendingExitEffect(
@@ -3001,19 +3052,27 @@ class SqliteEffectStore:
                     disposition=disposition,
                     in_flight=in_flight,
                     filled_quantity=float(row["filled_quantity"]),
-                    since=None if since_raw is None else datetime.fromisoformat(since_raw),
+                    since=_aware_utc(since_raw),
                 )
             )
         if not candidates:
             return None
+        # Selection order (HF-2 item 2 — this is a CONSUMER-driven choice, not cosmetics):
+        #   1. in-flight before settled-partial;
+        #   2. the FRESHEST ``since`` first (newest durable instant), unknown-``since`` last.
+        # The consumer question is "is an exit working RIGHT NOW" (the duplicate-exit gate). Returning
+        # the OLDEST in-flight row — the previous order — let a STALE orphan MASK a genuinely fresh
+        # claim (measured: stale −31s + fresh −1s returned the stale one, the gate read
+        # ``exit_pending_fresh=False`` and a third partial was admitted). The freshest in-flight claim is
+        # also the one whose id/action/instant describe the attempt currently in progress, so provenance
+        # and the gate agree on one row. An orphan is still visible as ``exit_pending`` (the label) —
+        # it just no longer hides the live exit.
         return sorted(
             candidates,
             key=lambda item: (
                 not item.in_flight,
-                # Unknown ``since`` sorts last among equals (an unclaimed row is older evidence than
-                # a claimed one only by luck) — deterministic either way.
                 item.since is None,
-                "" if item.since is None else item.since.isoformat(),
+                _newest_first_key(item.since),
                 item.client_order_id,
             ),
         )[0]

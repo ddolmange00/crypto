@@ -51,6 +51,7 @@ from typing import Optional, Tuple
 
 from auto_trade.manage.intent import ManageIntent, manage_intent_payload_digest
 from auto_trade.risk.engine import _deny, _identity, _source_digest
+from auto_trade.risk.hazard_sizing_policy import apply_size_multiplier
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import (
     OpenPositionContext,
@@ -100,6 +101,7 @@ def evaluate_management_intent(
     limits: RiskLimits,
     now: datetime,
     *,
+    size_multiplier: float = 1.0,
     attempt_identity: Optional[str] = None,
     sizing_trace: Optional[SizingTrace] = None,
 ) -> RiskDecision:
@@ -113,9 +115,38 @@ def evaluate_management_intent(
     preserves the blended min-combine's candidate map / winner / outcome so a durable
     ``no_addable_quantity`` row can name the cap that was empty (``learn/risk_decisions.py``). Never
     read here, so the judgment is byte-identical with or without it.
+
+    ``size_multiplier`` (HF-2 item 1) is the shrink-only hazard factor in ``(0, 1]`` — the SAME policy
+    output the entry lane applies (``risk/hazard_sizing_policy``). It is taken as a MULTIPLIER rather
+    than as pre-shrunken ``limits`` because an ADD needs TWO coupled adjustments that must never
+    desync (§3-J), and only this function knows both terms:
+
+      * the per-trade / style R budget scales by the multiplier (``apply_size_multiplier``), and
+      * the EXISTING leg risk netted out of that budget (``existing_leg_risk_cash`` — "the blended
+        position owns one R") scales by the same multiplier.
+
+    Scaling only the first term is the defect this parameter fixes: ``m*cap - existing`` collapses the
+    increment, so a scale-in that calm conditions sized at 6.6667 units came back
+    ``no_addable_quantity`` (codex reproduction). Scaling both gives ``m*cap - m*existing =
+    m*(cap - existing)`` — the calm increment times ``m``, so a hazard can only make an ADD SMALLER,
+    never refuse one. The blended risk is then ``existing + m*(cap - existing) <= cap``, i.e. still
+    inside the UNSCALED per-trade cap, so this is never more permissive than a calm ADD.
+
+    Untouched by the multiplier, deliberately: the liquidation buffer, heat, portfolio and cluster caps
+    (``apply_size_multiplier`` scales only notional / trade-risk / style-base-R), so every hard safety
+    line is still evaluated at full strength.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
+    if (
+        isinstance(size_multiplier, bool)
+        or not isinstance(size_multiplier, (int, float))
+        or not math.isfinite(size_multiplier)
+        or not 0.0 < size_multiplier <= 1.0
+    ):
+        # Shrink-only by contract: a multiplier above 1 would RELAX a risk budget, which no hazard
+        # axis may ever do, and a non-finite one would silently distort sizing. Fail loud.
+        raise ValueError("size_multiplier must be finite and within (0, 1]")
     if attempt_identity is not None:
         if not isinstance(attempt_identity, str) or not attempt_identity.strip():
             raise ValueError("attempt_identity must be a non-empty string when provided")
@@ -301,6 +332,13 @@ def evaluate_management_intent(
         else position.current_stop - position.entry_price
     )
     existing_leg_risk_cash = position.open_quantity * max(existing_loss_distance, 0.0)
+    # HF-2 item 1 — ONE coupled transformation (see ``size_multiplier`` in the docstring): the per-trade
+    # R budget and the existing-leg risk netted out of it scale TOGETHER, so the hazard shrinks the
+    # INCREMENT (m*(cap - existing)) instead of eating the budget the existing leg already occupies.
+    # Applied here, at the single place that owns both terms, so the two can never desync.
+    sizing_limits = apply_size_multiplier(limits, size_multiplier)
+    if sizing_limits is not limits:
+        existing_leg_risk_cash *= size_multiplier
     resolved = resolve_leg_sizing(
         geometry=geometry,
         symbol=intent.symbol,
@@ -311,7 +349,7 @@ def evaluate_management_intent(
         feasibility=feasibility,
         portfolio=portfolio,
         bracket=bracket,
-        limits=limits,
+        limits=sizing_limits,
         heat=heat,
         capacity_exhausted_reason="no_addable_quantity",
         zero_capacity_reason="no_addable_quantity",

@@ -24,6 +24,7 @@ protection-debt (a risk INCREASE, so blocked by kill — unlike an exit).
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -32,7 +33,7 @@ from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import OrderKind
+from auto_trade.execute.models import OrderKind, build_reduce_order
 from auto_trade.manage.intent import SupersedeScope, build_add_intent
 from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
 from auto_trade.manage.payoff import PayoffConfig
@@ -1037,6 +1038,146 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
     assert first.position_errors == () and second.position_errors == ()
     assert first.rearmed == 0 and second.rearmed == 0
     assert first.held == 1 and second.held == 1
+
+
+def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> None:
+    """HF-2 item 5a: the RESUME path re-checks what the claim-time guard would have enforced.
+
+    A crash between a reduce's claim and its fill leaves a durable CLAIMED+PREPARED effect.
+    ``_market_reduce`` resumes off that projection WITHOUT re-claiming (the rebuilt order's clock
+    cannot reproduce the claim), so the store's ``position_not_open`` / ``reduce_exceeds_open`` guard
+    never runs again — and the position can be gone by then. Resuming would fill a reduce against a
+    position that no longer exists.
+
+    Driven exactly that way: the fill is suppressed on the first tick (the crash), the position is then
+    closed through the store, and the SAME frame is re-ticked so the same decision resumes the same
+    coid.
+    """
+    from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+
+    # TICK 1 with the fill suppressed = the claim->fill crash window.
+    prepared: list[str] = []
+
+    def _crash_before_fill(reduce_coid, *args, **kwargs):
+        prepared.append(reduce_coid)
+
+    pipeline._fill_reduce = _crash_before_fill
+    _publish_mark(assembled, 66700.0, _ADD_NOW)  # TP1 mark -> PARTIAL_EXIT elected
+    pipeline.run_once(_ADD_NOW)
+    assert prepared, "the TP1 partial did not reach the reduce lane"
+    reduce_coid = prepared[0]
+    assert (
+        assembled.effect_store.read_projection(reduce_coid).status
+        is ExecutionStatus.PREPARED
+    )
+
+    # The position is closed through the store while that effect sits unfilled.
+    lease = _lease(assembled)
+    flatten = build_reduce_order(
+        replace(
+            _reduce_approval(before),
+            quantity=before.open_quantity,
+            close_position=True,
+        ),
+        before.entry_projection,
+        client_order_id="flatten-out-of-band",
+    )
+    assembled.effect_store.prepare_management(flatten)
+    assembled.effect_store.record_execution(
+        ExecutionEvent(
+            event_id="flatten-out-of-band-fill",
+            client_order_id=flatten.client_order_id,
+            exchange_order_id="shadow:flatten",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=before.open_quantity,
+            average_fill_price=before.average_entry_price,
+            source_sequence=9,
+            observed_at=_ADD_NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+    # TICK 2 on the SAME frame with the real fill restored: the resume must REFUSE, not fill.
+    del pipeline._fill_reduce
+    report = pipeline.run_once(_ADD_NOW)
+    assert report.position_errors == ()
+    assert (
+        assembled.effect_store.read_projection(reduce_coid).cumulative_filled_quantity
+        == 0.0
+    )
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+
+
+def _reduce_approval(position):
+    """A minimal REDUCE ManagementApproval bound to ``position`` (test-local, store-level flatten)."""
+    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+
+    return ManagementApproval(
+        management_approval_id="flatten-out-of-band-approval",
+        position_ref=PositionRef(
+            position.scenario_id,
+            position.leg_id,
+            position.symbol,
+            position.position_side,
+        ),
+        action=OrderAction.REDUCE,
+        quantity=position.open_quantity,
+        close_position=True,
+        stop_price=None,
+        take_profit_price=None,
+        issued_at=_ADD_NOW,
+        expires_at=_ADD_NOW + timedelta(minutes=5),
+    )
+
+
+def test_a_hazard_shrinks_the_add_size_without_denying_it(tmp_path) -> None:
+    """HF-2 item 1 invariant: an ADD allowed in calm conditions stays ALLOWED under a hazard, at
+    ``multiplier x`` the size.
+
+    The regression: the hazard axis used to shrink ``RiskLimits`` for the ADD lane. That is
+    ratio-preserving for an ENTRY, but an ADD nets the EXISTING leg's risk out of the per-trade R
+    budget ("the blended position owns one R"), so a shrunken budget minus the FULL existing risk
+    collapsed the increment and a normally-allowed scale-in came back ``no_addable_quantity``
+    (codex reproduction: qty 6.6667 -> deny). The axis now scales the approved QUANTITY instead, so a
+    hazard can only make an ADD smaller — never refuse one.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    intent = _add_intent(before)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+
+    calm = _add_pipeline(assembled)
+    calm_decision = calm._evaluate_add(intent, before, _ADD_NOW)
+    assert calm_decision is not None and calm_decision.allowed
+    calm_quantity = calm_decision.approval.quantity
+
+    hazard = _add_pipeline(assembled)
+    hazard._hazard_size_multiplier = lambda _as_of: 0.5
+    hazard_decision = hazard._evaluate_add(intent, before, _ADD_NOW)
+
+    assert hazard_decision is not None
+    assert hazard_decision.allowed is True  # the axis never turns an allow into a deny
+    # The axis has teeth (strictly smaller) and never exceeds the calm size. It is NOT exactly half
+    # here because this fixture's calm ADD is bound by ``margin_capacity``, not by the R axis — only
+    # the R-axis candidates scale. The exact halving of the R axis itself is pinned at the 06 level in
+    # tests/auto_trade/risk/test_management_intent.py::
+    # test_a_hazard_multiplier_halves_the_add_increment_without_denying_it.
+    assert hazard_decision.approval.quantity < calm_quantity
+    assert hazard_decision.approval.quantity >= calm_quantity * 0.5
+    # The approval stays internally consistent (built by 06, never post-scaled by the app).
+    assert hazard_decision.approval.notional == pytest.approx(
+        hazard_decision.approval.quantity * hazard_decision.approval.approved_entry_price
+    )
+    # A multiplier of 1.0 is byte-identical to the calm path (no second evaluation).
+    neutral = _add_pipeline(assembled)
+    neutral._hazard_size_multiplier = lambda _as_of: 1.0
+    neutral_decision = neutral._evaluate_add(intent, before, _ADD_NOW)
+    assert neutral_decision.approval.quantity == pytest.approx(calm_quantity)
 
 
 def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> None:

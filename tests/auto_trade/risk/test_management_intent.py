@@ -219,6 +219,43 @@ def _evaluate(**overrides):
 # ============================ allow path =====================================
 
 
+def test_a_hazard_multiplier_halves_the_add_increment_without_denying_it():
+    """HF-2 item 1 (codex reproduction, RED before this fix): a hazard must SHRINK an ADD, not deny it.
+
+    Calm baseline (asserted by the test below): per-trade R = 10_000 * 0.01 = 100, the existing leg
+    nets 40 out of it (F4), so the increment budget is 60 -> qty 3.0 at a stop distance of 20.
+
+    The regression was that the hazard axis shrank ``RiskLimits`` only: budget 0.5*100 = 50 minus the
+    FULL existing 40 = 10 -> qty 0.5 (and with a slightly larger existing leg, <= 0 =
+    ``no_addable_quantity``). Both terms of that one axis now scale together, so the increment is
+    0.5*(100-40) = 30 -> qty 1.5 = EXACTLY half the calm size, and the blended risk 40+30 = 70 is
+    still inside the UNSCALED per-trade cap of 100.
+    """
+    calm = _evaluate()
+    assert calm.allowed
+    assert calm.approval.quantity == pytest.approx(3.0)
+    assert calm.approval.risk_cash == pytest.approx(60.0)
+
+    hazard = _evaluate(size_multiplier=0.5)
+    assert hazard.allowed is True, "a hazard multiplier must never turn an allowed ADD into a deny"
+    assert hazard.approval.quantity == pytest.approx(1.5)  # exactly half the calm increment
+    assert hazard.approval.risk_cash == pytest.approx(30.0)
+    assert hazard.approval.notional == pytest.approx(150.0)
+    assert hazard.approval.leverage == pytest.approx(4.0)  # inherited, unscaled (F1)
+    # The blended position still sits inside the UNSCALED per-trade cap (never more permissive).
+    assert 40.0 + hazard.approval.risk_cash <= 100.0
+    # Neutral multiplier = byte-identical judgment.
+    assert _evaluate(size_multiplier=1.0).approval == calm.approval
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.5, 1.5, float("nan"), float("inf"), True])
+def test_a_relaxing_or_corrupt_size_multiplier_fails_loud(bad):
+    # Shrink-only by contract: a multiplier above 1 would RELAX a risk budget and a non-finite one
+    # would silently distort sizing.
+    with pytest.raises(ValueError):
+        _evaluate(size_multiplier=bad)
+
+
 def test_add_produces_blended_approval_and_reservation():
     # per-trade R = 10_000 * 0.01 = 100; existing open risk = 2 * |100-80| = 40 (F4),
     # so the blended add budget is 60. worst-fill (F2) LONG = band high = 100, stop 80 =>

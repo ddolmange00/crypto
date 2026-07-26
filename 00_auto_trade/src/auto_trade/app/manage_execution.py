@@ -180,10 +180,7 @@ from auto_trade.observe.models import (
 )
 from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
-from auto_trade.risk.hazard_sizing_policy import (
-    apply_size_multiplier,
-    hazard_size_multiplier,
-)
+from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskDecision, RiskLimits
 from auto_trade.risk.sizing import SizingTrace
@@ -965,21 +962,24 @@ class ManageExecutionPipeline:
             as_of, self._macro_context_max_age_seconds
         )
 
-    def _hazard_scaled_limits(self, as_of: datetime) -> RiskLimits:
-        """``self._limits`` shrunk by the hazard axes for a RISK-INCREASING manage action (ADD).
+    def _hazard_size_multiplier(self, as_of: datetime) -> float:
+        """The hazard size multiplier in ``(0, 1]`` for a RISK-INCREASING manage action (ADD).
 
-        Same policy module, same composition and same ratio-preserving application as the entry lane
-        (``risk/hazard_sizing_policy``) — the ADD lane must not re-derive its own version of "how big
-        during a FOMC release". Reads are isolated per lane and the whole thing is fail-soft: any
-        fault leaves the unscaled limits, so a hazard read can never refuse an ADD (the risk engine's
-        own gates still decide that).
+        Same policy module and same composition as the entry lane (``risk/hazard_sizing_policy``) — the
+        ADD lane must not re-derive its own version of "how big during a FOMC release". Returns the
+        MULTIPLIER rather than shrunken ``RiskLimits`` (HF-2 item 1): the caller applies it to the ADD's
+        approved QUANTITY, because an ADD nets the existing leg's risk out of the per-trade R budget, so
+        shrinking that budget denied scale-ins that calm conditions allowed.
 
-        Risk-REDUCING actions (exits, stop tightening) never call this: shrinking their limits could
-        only get in the way of a protective action.
+        Reads are isolated per lane and the whole thing is fail-soft: any fault yields ``1.0`` (no
+        scaling), so a hazard read can never refuse an ADD — the risk engine's own gates decide that.
+
+        Risk-REDUCING actions (exits, stop tightening) never call this: shrinking them could only get in
+        the way of a protective action.
         """
         holder = self._market_context_holder
         if holder is None:
-            return self._limits
+            return 1.0
         fact = None
         reader = getattr(holder, "latest_event_window", None)
         if callable(reader):
@@ -992,8 +992,7 @@ class ManageExecutionPipeline:
         except Exception:  # noqa: BLE001 — numeric-lane fault takes down neither hazard axis
             logger.debug("manage macro context read failed", exc_info=True)
             context = None
-        multiplier = hazard_size_multiplier(event_window=fact, macro_context=context)
-        return apply_size_multiplier(self._limits, multiplier)
+        return float(hazard_size_multiplier(event_window=fact, macro_context=context))
 
     # -- tick ----------------------------------------------------------------
 
@@ -1410,17 +1409,19 @@ class ManageExecutionPipeline:
         available_at = watermark
         if kill_tripped_at is not None and kill_tripped_at > watermark:
             available_at = kill_tripped_at
-        # M10 S0-2 (same rule as the kill anchor above): the record's payload also carries
-        # ``pending_since`` — a durable instant read from the EFFECT plane, which is NOT bounded by this
-        # frame's watermark (a frozen frame is re-ticked for ~30s, and a claim landing inside that window
-        # is stamped at wall time). Publishing the record as available at the watermark would let a
-        # point-in-time replay see provenance that was not yet durable then (a lookahead). Availability
-        # is therefore max(watermark, kill tripped_at, pending_since) — deferral only, so the
-        # observed <= ingested <= available clock order still holds, and the value is DURABLE (a
-        # crash-retry recomputes the same instant, keeping the event_id idempotent).
-        pending_since = None if pending is None else pending.pending_since
-        if pending_since is not None and pending_since > available_at:
-            available_at = pending_since
+        # M10 HF-2 item 4 — ``pending_since`` is deliberately NOT folded into ``available_at``.
+        # It was, for one batch (S0-2: a claim landing mid-frame is stamped at wall time, past the
+        # frozen watermark). That broke crash-retry idempotency: the FIRST write of a decision has no
+        # pending effect yet (available_at = watermark) and a retry of the SAME decision_id — after its
+        # own claim landed — computed available_at = pending_since. The content digest matched (pending_*
+        # is provenance, outside the digest) but the availability column did not, which the append-only
+        # store correctly reports as a conflict. Since the DIGESTED content is entirely frame-derived,
+        # the watermark (plus the kill anchor) already bounds every PIT claim the record makes about its
+        # CONTENT, so the fold bought nothing and cost idempotency.
+        # LIMIT, stated so no consumer over-trusts it: ``available_at`` bounds the record's CONTENT, not
+        # its M10 provenance columns. A provenance value may have become durable slightly AFTER
+        # ``available_at`` (up to one frame window), so a point-in-time consumer must not treat
+        # ``pending_*`` / ``protection_version`` as available at that instant.
         try:
             record = build_decision_record(
                 decision=decision,
@@ -1925,7 +1926,11 @@ class ManageExecutionPipeline:
         if pending_exit is None or not pending_exit.in_flight:
             return False
         since = pending_exit.since
-        if since is None:
+        if since is None or since.tzinfo is None or since.utcoffset() is None:
+            # Defence in depth (HF-2 item 3): the store already normalizes a naive durable instant to
+            # UTC, but an aware-naive subtraction here would raise TypeError and — since this call sits
+            # on the tick's main path — abort the WHOLE position tick, skipping the kill exit and the
+            # protective lane. An unusable instant is simply "age unknown" = not fresh = no suppression.
             return False
         age = (now - since).total_seconds()
         if age < 0:
@@ -2824,21 +2829,29 @@ class ManageExecutionPipeline:
         fact reads). Using the current regime here would relabel a position's owner mid-flight and make
         the loss attribution non-reproducible.
 
-        Strategy/style come from the scenario the position was born from; ``None`` when the scenario
-        row is gone (reaped), the birth regime was never stamped (a pre-CellKey entry), or the
-        candidate is malformed — the record then carries no cell axes rather than a guessed one.
+        Every axis comes from the IMMUTABLE ENTRY ORDER FACTS (HF-2 item 5b): ``birth_regime`` /
+        ``birth_strategy_id`` / ``birth_style``. The live scenario row is only a FALLBACK for a legacy
+        entry whose facts predate the stamp, because that row is reaper-eligible — sourcing the cell
+        there erased the axes for exactly the closed positions attribution cares about, and left the
+        manage plane naming a different owner than ``learn/exit_review`` (which reads order facts).
+        ``None`` when no source has the axes — the record then carries no cell rather than a guess.
         """
-        if stored is None or position.birth_regime is None:
+        if position.birth_regime is None:
             return None
-        candidate = getattr(stored, "candidate", None)
+        strategy_id = position.birth_strategy_id
+        style = position.birth_style
+        if strategy_id is None or style is None:
+            candidate = getattr(stored, "candidate", None)
+            strategy_id = strategy_id or getattr(candidate, "strategy_id", None)
+            style = style or getattr(candidate, "style", None)
         try:
             return CellKey(
-                strategy_id=candidate.strategy_id,
+                strategy_id=strategy_id,
                 regime=position.birth_regime,
                 side=position.position_side,
-                style=candidate.style,
+                style=style,
             )
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             return None
 
     def _closed_candles(self, snapshot: SymbolSnapshot):
@@ -2954,6 +2967,41 @@ class ManageExecutionPipeline:
                 return "denied"
         elif outbox is EffectState.DENIED:
             return "denied"
+        else:
+            # RESUME path (HF-2 item 5a): a durable effect already exists, so the claim — and with it
+            # the store's claim-time residual guard (``reduce_exceeds_open`` / ``position_not_open``) —
+            # is NOT re-run. A prepare/claim-crash row can therefore sit here for many ticks while the
+            # position shrinks underneath it (a stop fires, another partial settles), and filling its
+            # ORIGINAL requested quantity would over-close. Re-check the residual against the CURRENT
+            # durable open before resuming and refuse with a typed reason otherwise.
+            #
+            # Refuse, never re-size: the recorded quantity is the economic effect 06 approved, so
+            # shrinking it here would be the app inventing an approval. A refusal is safe — the next
+            # tick's fresh decision mints its own coid and passes through the REAL claim guard, and the
+            # store's fill-time accounting remains the last line either way. A full flatten
+            # (``close_position``) is exempt: it closes whatever is open by definition.
+            open_now = self._current_open_quantity(position)
+            if open_now <= _QTY_TOLERANCE:
+                logger.info(
+                    "manage reduce resume refused (position not open) position=%s coid=%s",
+                    self._position_id(position),
+                    reduce_coid,
+                )
+                return "denied"
+            resume_projection = self._effect_store.read_projection(reduce_coid)
+            if (
+                not resume_projection.close_position
+                and resume_projection.requested_quantity > open_now + _QTY_TOLERANCE
+            ):
+                logger.info(
+                    "manage reduce resume refused (exceeds current open) position=%s coid=%s "
+                    "requested=%s open=%s",
+                    self._position_id(position),
+                    reduce_coid,
+                    resume_projection.requested_quantity,
+                    open_now,
+                )
+                return "denied"
         projection = self._effect_store.read_projection(reduce_coid)
         if projection.status is ExecutionStatus.PREPARED:
             self._fill_reduce(
@@ -4132,6 +4180,23 @@ class ManageExecutionPipeline:
                 position.position_side,
             ),
         )
+        # An ADD is a risk INCREASE, so it is priced by the same hazard sizing policy the entry lane
+        # uses (2026-07-26 review): otherwise a scale-in kept FULL size straight through a FOMC release
+        # that had already halved every fresh entry.
+        #
+        # HF-2 item 1 — the axis is applied to the ADD's QUANTITY, not to its limits. Shrinking
+        # ``RiskLimits`` is ratio-preserving for an ENTRY, but an ADD nets the EXISTING leg's risk out
+        # of the per-trade R budget (``existing_leg_risk_cash`` — "the blended position owns one R"), so
+        # a shrunken budget minus the FULL existing risk collapses the increment and a normally-allowed
+        # scale-in came back ``no_addable_quantity`` (codex reproduction: qty 6.6667 -> deny). That is a
+        # hazard artifact, not a risk judgment.
+        #
+        # INVARIANT this restores: an ADD allowed in calm conditions stays ALLOWED under a hazard and is
+        # merely SMALLER. The multiplier is handed to 06 (``size_multiplier``) instead of being applied
+        # here, because the correction needs TWO coupled terms — the per-trade R budget AND the existing
+        # leg risk netted out of it — and only the evaluator owns both. Applying it here (by shrinking
+        # limits, or by rewriting ``intent.max_add_quantity``) is exactly what produced the defect and
+        # would additionally forge a digest-bearing risk bound outside 08's assembler.
         decision = evaluate_management_intent(
             intent,
             context,
@@ -4139,12 +4204,9 @@ class ManageExecutionPipeline:
             feasibility,
             portfolio,
             bracket,
-            # An ADD is a risk INCREASE, so it is priced by the same hazard sizing policy the entry
-            # lane uses (2026-07-26 review): otherwise a scale-in kept FULL size straight through a
-            # FOMC release that had already halved every fresh entry — the axis would be defending
-            # only one of its two risk-increasing consumers.
-            self._hazard_scaled_limits(now),
+            self._limits,
             now,
+            size_multiplier=self._hazard_size_multiplier(now),
             attempt_identity=attempt_identity,
             sizing_trace=capture.sizing,
         )

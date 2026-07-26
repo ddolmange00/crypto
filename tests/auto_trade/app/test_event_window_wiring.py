@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from auto_trade.observe.event_window import EventWindowSourceStatus
 from auto_trade.observe.macro_calendar import EventKind, EventWindow
 from auto_trade.risk.hazard_sizing_policy import EVENT_RELEASE_SIZE_MULTIPLIER
+from auto_trade.risk.models import RiskLimits
 
 from tests.auto_trade.app.test_bootstrap_runtime import _build
 
@@ -200,22 +201,21 @@ def test_the_add_lane_prices_the_same_hazard_as_the_entry_lane(
     entry = assembled.ticks._entry_pipeline
     monkeypatch.setattr(scan, "_clock", lambda: (IN_RELEASE, 1.0))
 
-    baseline = manage._hazard_scaled_limits(IN_RELEASE)
-    assert baseline == manage._limits
+    assert manage._hazard_size_multiplier(IN_RELEASE) == 1.0  # 창 발행 전 = 무배수
 
     scan._refresh_event_window()
-    scaled = manage._hazard_scaled_limits(IN_RELEASE)
+    multiplier = manage._hazard_size_multiplier(IN_RELEASE)
 
-    assert scaled.target_notional_fraction == (
-        manage._limits.target_notional_fraction * EVENT_RELEASE_SIZE_MULTIPLIER
-    )
+    assert multiplier == EVENT_RELEASE_SIZE_MULTIPLIER
     # 두 레인이 같은 배수를 적용한다(정책 SSOT 공유).
     entry_scaled = entry._event_scaled_limits(IN_RELEASE)
-    assert (
-        scaled.target_notional_fraction / manage._limits.target_notional_fraction
-        == entry_scaled.target_notional_fraction / entry._limits.target_notional_fraction
+    assert multiplier == (
+        entry_scaled.target_notional_fraction / entry._limits.target_notional_fraction
     )
-    # 비율 보존 → ADD 판정 기하도 불변.
-    assert scaled.max_trade_risk_fraction / scaled.target_notional_fraction == (
-        manage._limits.max_trade_risk_fraction / manage._limits.target_notional_fraction
+    # ENTRY 레인은 비율 보존 limits 축소를 유지한다(그 레인에선 그것이 옳다).
+    assert entry_scaled.max_trade_risk_fraction / entry_scaled.target_notional_fraction == (
+        entry._limits.max_trade_risk_fraction / entry._limits.target_notional_fraction
     )
+    # ADD 레인은 limits 를 건드리지 않는다 — 배수는 승인 수량에 적용된다(HF-2 item 1):
+    # limits 축소는 ADD 의 기존-레그 리스크 네팅과 겹쳐 평시 허용 ADD 를 no_addable_quantity 로 만들었다.
+    assert manage._limits.max_trade_risk_fraction == RiskLimits().max_trade_risk_fraction

@@ -427,6 +427,84 @@ def test_pending_selection_prefers_in_flight_then_deterministic_order(tmp_path):
     assert _pending(SqliteEffectStore(path, shadow_fee_rate=0.0), entry_order) == selected
 
 
+def test_a_stale_in_flight_reduce_never_masks_a_fresh_one(tmp_path) -> None:
+    """HF-2 item 2 (measured): the oldest-first selection let an ORPHAN hide the live exit.
+
+    With a stale claim (-31s, past the protection window) and a fresh one (-1s) both in flight, the
+    read returned the STALE row, its consumer computed ``exit_pending_fresh=False``, and a THIRD partial
+    exit was admitted while the second was still working. The selection is now freshest-in-flight, so
+    the row that answers "is an exit working right now" is the one the gate sees.
+    """
+    path = tmp_path / "stale-masks-fresh.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    quantity = entry_order.quantity * 0.2
+
+    stale_at = NOW - timedelta(seconds=31)
+    fresh_at = NOW - timedelta(seconds=1)
+    # ``a-stale`` sorts FIRST alphabetically and is the OLDEST — under either previous tiebreak it won.
+    stale = _reduce(
+        entry_order, entry_projection, quantity=quantity, client_order_id="mng-reduce:a-stale"
+    )
+    store.prepare_management(stale)
+    assert store.claim(stale, replace(_reduce_context(stale), now=stale_at), lease).acquired
+    fresh = _reduce(
+        entry_order, entry_projection, quantity=quantity, client_order_id="mng-reduce:z-fresh"
+    )
+    store.prepare_management(fresh)
+    assert store.claim(fresh, replace(_reduce_context(fresh), now=fresh_at), lease).acquired
+
+    selected = _pending(SqliteEffectStore(path, shadow_fee_rate=0.0), entry_order)
+    assert selected is not None
+    assert selected.in_flight is True
+    assert selected.client_order_id == fresh.client_order_id
+    assert selected.since == fresh_at
+    # Deterministic across handles and repeated reads.
+    assert _pending(store, entry_order) == selected
+
+
+def test_a_naive_durable_instant_is_normalized_not_propagated(tmp_path) -> None:
+    """HF-2 item 3: a naive stored instant must not reach a consumer's aware arithmetic.
+
+    ``now - since`` with a naive operand raises TypeError, and on the manage tick's main path that
+    fault aborts the WHOLE position tick — the kill exit and the protective lane with it. The store
+    interprets a naive value in UTC (its own write convention) and degrades an unparseable one to
+    ``None`` = unknown age.
+    """
+    path = tmp_path / "naive-instant.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    reduce_order = _reduce(
+        entry_order, entry_projection, quantity=entry_order.quantity * 0.5,
+        client_order_id="mng-reduce:naive",
+    )
+    store.prepare_management(reduce_order)
+    assert store.claim(reduce_order, _reduce_context(reduce_order), lease).acquired
+    naive = NOW.replace(tzinfo=None)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_outbox SET claimed_at = ? WHERE client_order_id = ?",
+            (naive.isoformat(), reduce_order.client_order_id),
+        )
+
+    pending = _pending(SqliteEffectStore(path, shadow_fee_rate=0.0), entry_order)
+    assert pending is not None
+    assert pending.since is not None
+    assert pending.since.tzinfo is not None  # aware, so consumer arithmetic cannot raise
+    assert pending.since == NOW
+    assert (NOW - pending.since).total_seconds() == 0.0
+
+    # An unparseable instant degrades to unknown age (never a crash, never a guess).
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE effect_outbox SET claimed_at = ? WHERE client_order_id = ?",
+            ("not-a-timestamp", reduce_order.client_order_id),
+        )
+    degraded = _pending(SqliteEffectStore(path, shadow_fee_rate=0.0), entry_order)
+    assert degraded is not None
+    assert degraded.since is None
+
+
 def test_a_protective_leg_is_never_read_as_an_in_flight_exit(tmp_path):
     # §3-J lock: a resting PROTECT order sits in NEW for the whole life of the position. Counting it
     # as a pending exit would pin every protected position at EXIT_PENDING forever.

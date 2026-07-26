@@ -14,6 +14,12 @@
     직렬화는 저장소(``learn/exit_review._payload_json``)와 동일한 정규형(sort_keys·구분자·ASCII)이라
     복원된 행은 향후 재계산 payload 와 byte-identical 이다.
   * 판정 내용(verdict/regret/R)은 절대 재계산하지 않는다 — 이 스크립트는 라벨만 붙인다.
+  * **복원 한계(legacy action-migration, HF-2 5c)**: 귀속은 ``execution_order_facts`` 의 ENTRY 주문
+    사실에 의존한다. ``effect_outbox.action`` 컬럼이 생기기 전의 행은 부팅 시 보수적으로 ``ENTRY`` 로
+    backfill 되었고(``infra/effect_store._initialize``: 예약을 가진 legacy effect = 위험 증가 = ENTRY),
+    ADD 였는지 ENTRY 였는지는 그 시점에 복원 불가였다. 따라서 그 코호트에서는 (a) ADD 조각이 ENTRY 로
+    보여 셀 합의가 어긋나거나 (b) ``strategy_id``/``style`` 자체가 NULL 이다. 두 경우 모두 이 스크립트는
+    **빈칸을 남긴다**(추정 라벨 금지) — 즉 legacy 구간의 미복원은 결함이 아니라 이 한계의 정직한 표현이다.
 
 기본은 ``--dry-run``(읽기만). 실제 쓰기는 ``--apply``. 쓰기는 ``BEGIN IMMEDIATE`` 단일 트랜잭션이며,
 실패하면 전량 롤백한다. 봇을 세우지 않아도 안전하지만(WAL·리뷰어는 기존 행을 재작성하지 않는다),
