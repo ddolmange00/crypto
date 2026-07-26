@@ -25,6 +25,7 @@ from typing import Mapping, Optional, Tuple
 from auto_trade.observe.macro_calendar import EventContext
 from auto_trade.observe.level_regime import LevelRegime
 from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity
+from auto_trade.observe.option_gamma import GammaProfile
 from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 
 
@@ -91,6 +92,14 @@ class MarketContext:
     # Empty until the history reaches ``min_samples`` — an absent entry means "no reading", never
     # "neutral by measurement", and every consumer must treat it as no-op.
     level_regimes: Mapping[str, LevelRegime] = MappingProxyType({})
+    # Dealer gamma-exposure profiles by CURRENCY ("BTC"/"ETH", not "BTCUSDT") from the Deribit
+    # option chain (observe/option_gamma). RECORD-ONLY (INN-1): nothing in detector / materializer /
+    # entry / risk / manage reads this, so its presence or absence cannot change a decision. An
+    # absent entry means "no reading" (feed dead or chain unusable), never a measured zero — the
+    # arithmetic's sign also depends on a dealer-positioning assumption that is still unproven for
+    # crypto (see ``option_gamma.SIGN_CONVENTION``), so a consumer may not be wired to the SIGN
+    # before that is measured from taker flow.
+    option_gamma: Mapping[str, GammaProfile] = MappingProxyType({})
 
     @property
     def any_dead_feed(self) -> bool:
@@ -100,6 +109,10 @@ class MarketContext:
         """The percentile regime for one index symbol, or ``None`` when there is no reading."""
         return self.level_regimes.get(symbol.strip().upper())
 
+    def gamma_profile(self, currency: str) -> Optional[GammaProfile]:
+        """The dealer-gamma profile for one option currency, or ``None`` when there is no reading."""
+        return self.option_gamma.get(currency.strip().upper())
+
     @property
     def news_severity(self) -> NewsSeverity:
         """The frame's news hazard, defaulting to NONE when the lane is absent (fail-quiet)."""
@@ -107,6 +120,7 @@ class MarketContext:
 
 
 __all__ = [
+    "GammaProfile",
     "MacroField",
     "MarketContext",
     "LevelRegime",

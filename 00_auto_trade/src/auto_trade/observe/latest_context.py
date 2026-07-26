@@ -38,10 +38,20 @@ class LatestMarketContextHolder:
         self._context: Optional[MarketContext] = None
 
     def publish(self, context: MarketContext) -> None:
-        """Replace the held context (called by the macro worker each cycle)."""
+        """Replace the held context, unless that would move the slot BACKWARDS in time.
+
+        A cycle may publish more than once (the macro lanes land first, then the slower options lane
+        enriches the same frame), and two cycles can overlap if one runs long. Both make ordering a
+        real concern, so an OLDER ``resolved_at`` is refused: the slot may only ever move forward or
+        be re-published at the same instant. Without this, a slow cycle finishing late could
+        overwrite a newer frame and hand the manage tick staler evidence than it already had.
+        """
         if not isinstance(context, MarketContext):
             raise ValueError("context must be a MarketContext")
         with self._lock:
+            held = self._context
+            if held is not None and context.resolved_at < held.resolved_at:
+                return
             self._context = context
 
     def latest_within(self, now: datetime, max_age_seconds: float) -> Optional[MarketContext]:

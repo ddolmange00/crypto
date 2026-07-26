@@ -178,7 +178,14 @@ def test_build_macro_collector_with_fake_transport(tmp_path) -> None:
                 status_code=200, body=body, headers=(), received_time=NOW, received_monotonic=1.0
             )
 
-    collector = build_macro_collector(tmp_path, transport=_FakeTransport(), clock=lambda: NOW)
+    collector = build_macro_collector(
+        tmp_path,
+        transport=_FakeTransport(),
+        clock=lambda: NOW,
+        # The options lane has its OWN key-less transport, so it must be faked too — otherwise this
+        # unit test would reach the live Deribit endpoints.
+        gamma_transport=_FakeDeribitTransport(),
+    )
     ctx = collector.collect_and_record()
     # Default universe: 5 ETFs + 2 FRED series + 2 index LEVELS (^VIX/^TNX via Yahoo).
     assert len(ctx.us_market.fields) == 9
@@ -368,3 +375,479 @@ def test_bond_index_close_is_not_mis_graded_as_a_dead_feed(tmp_path) -> None:
     assert not tnx.is_dead
     # 허용치가 실제 구조 차이(1시간)를 덮는다.
     assert _INDEX_CLOSED_TOLERANCE_SECONDS >= 3600
+
+
+# --- INN-1 dealer-gamma (GEX) lane, record-only ----------------------------------------
+
+_GEX_EXPIRY_MS = 1785052800000  # 2026-07-26 08:00Z (a real Deribit expiry stamp)
+
+
+def _deribit_bodies(*, stamp_ms: int):
+    """Trimmed VERBATIM field sets from the live Deribit public endpoints (probed 2026-07-26)."""
+    from auto_trade.infra.deribit_endpoints import (
+        BOOK_SUMMARY_PATH,
+        INDEX_PRICE_PATH,
+        INSTRUMENTS_PATH,
+    )
+
+    return {
+        INDEX_PRICE_PATH: {"result": {"index_price": 64340.63}},
+        INSTRUMENTS_PATH: {
+            "result": [
+                {
+                    "instrument_name": "BTC-26JUL26-58000-P",
+                    "option_type": "put",
+                    "strike": 58000.0,
+                    "expiration_timestamp": _GEX_EXPIRY_MS,
+                    "contract_size": 1.0,
+                },
+                {
+                    "instrument_name": "BTC-26JUL26-70000-C",
+                    "option_type": "call",
+                    "strike": 70000.0,
+                    "expiration_timestamp": _GEX_EXPIRY_MS,
+                    "contract_size": 1.0,
+                },
+            ]
+        },
+        BOOK_SUMMARY_PATH: {
+            "result": [
+                {
+                    "instrument_name": "BTC-26JUL26-58000-P",
+                    "open_interest": 400.0,
+                    "mark_iv": 41.2,
+                    "underlying_price": 64566.4,
+                    "interest_rate": 0.0,
+                    "creation_timestamp": stamp_ms,
+                },
+                {
+                    "instrument_name": "BTC-26JUL26-70000-C",
+                    "open_interest": 900.0,
+                    "mark_iv": 39.7,
+                    "underlying_price": 64566.4,
+                    "interest_rate": 0.0,
+                    "creation_timestamp": stamp_ms,
+                },
+            ]
+        },
+    }
+
+
+class _FakeDeribitTransport:
+    """Key-less options transport stand-in: canned payloads + a request counter."""
+
+    def __init__(self, *, stamp: datetime = None, fail: bool = False) -> None:
+        self._stamp_ms = int(((stamp or (NOW - timedelta(seconds=30)))).timestamp() * 1000)
+        self._fail = fail
+        self.calls = 0
+
+    def fetch(self, request) -> TransportResponse:
+        import json as _json
+
+        self.calls += 1
+        if self._fail:
+            raise TransportNetworkError("https://www.deribit.com/x", reason="injected outage")
+        body = _deribit_bodies(stamp_ms=self._stamp_ms)[request.path]
+        return TransportResponse(
+            status_code=200, body=_json.dumps(body), headers=(),
+            received_time=NOW, received_monotonic=1.0,
+        )
+
+
+def _gamma_collector(tmp_path, *, transport=None, currencies=("BTC",), refresh=300.0):
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+
+    options_transport = transport if transport is not None else _FakeDeribitTransport()
+    gex_store = SqliteGexObservationStore(tmp_path / "gex.sqlite3")
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        gamma_source=DeribitOptionChainSource(options_transport),
+        gamma_store=gex_store,
+        gamma_currencies=currencies,
+        gamma_refresh_seconds=refresh,
+    )
+    return collector, gex_store, options_transport
+
+
+def test_gamma_lane_publishes_a_reading_and_journals_it(tmp_path) -> None:
+    collector, gex_store, _transport = _gamma_collector(tmp_path)
+    ctx = collector.collect_and_record()
+
+    profile = ctx.gamma_profile("btc")
+    assert profile is not None
+    assert profile.currency == "BTC"
+    assert profile.spot == pytest.approx(64340.63)
+    assert profile.instrument_count == 2
+    assert profile.sign_convention == "dealer_long_call_short_put"
+    # Journaled to the DEDICATED gamma plane with the chain's own source stamp.
+    rows = gex_store.latest_as_of(NOW)
+    assert [row.currency for row in rows] == ["BTC"]
+    assert rows[0].freshness == MacroFreshness.FRESH.value
+    assert rows[0].gex_total == pytest.approx(profile.gex_total)
+    assert rows[0].snapshot_at == profile.snapshot_at.timestamp()
+    # The macro journal is untouched by the options lane (separate planes).
+    assert {(r.kind, r.symbol) for r in _macro_rows(collector)} == {("etf", "SPY")}
+
+
+def _macro_rows(collector):
+    return collector._store.latest_as_of(NOW)  # noqa: SLF001 - plane isolation assertion
+
+
+def test_gamma_lane_is_absent_when_unwired_and_the_cycle_is_unchanged(tmp_path) -> None:
+    collector, _store = _collector(tmp_path)
+    ctx = collector.collect_and_record()
+    assert dict(ctx.option_gamma) == {}
+    assert ctx.gamma_profile("BTC") is None
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+
+
+def test_an_options_feed_outage_is_dead_and_never_sinks_the_macro_cycle(tmp_path) -> None:
+    collector, gex_store, _transport = _gamma_collector(
+        tmp_path, transport=_FakeDeribitTransport(fail=True)
+    )
+    ctx = collector.collect_and_record()  # does not raise
+    # Macro fields are untouched…
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+    # …and the outage is published as NO READING, not as a measured zero.
+    assert ctx.gamma_profile("BTC") is None
+    row = gex_store.latest_as_of(NOW)[0]
+    assert row.freshness == MacroFreshness.DEAD.value
+    assert row.gex_total is None
+
+
+def test_a_gamma_store_fault_never_sinks_the_cycle(tmp_path) -> None:
+    collector, _gex_store, _transport = _gamma_collector(tmp_path)
+
+    class _BrokenStore:
+        def record(self, **_kwargs):
+            raise RuntimeError("gamma store down")
+
+    collector._gamma_store = _BrokenStore()  # noqa: SLF001 - fault injection
+    ctx = collector.collect_and_record()  # does not raise
+    assert ctx.gamma_profile("BTC") is not None
+
+
+def test_the_slow_sub_cadence_reuses_the_cached_chain_between_refreshes(tmp_path) -> None:
+    """Three GETs per refresh — a second cycle inside the window must add none."""
+    collector, _gex_store, transport = _gamma_collector(tmp_path, refresh=300.0)
+    collector.collect_and_record(NOW)
+    first_calls = transport.calls
+    assert first_calls == 3
+
+    ctx = collector.collect_and_record(NOW + timedelta(seconds=120))
+    assert transport.calls == first_calls  # cached, no re-fetch
+    assert ctx.gamma_profile("BTC") is not None
+
+    collector.collect_and_record(NOW + timedelta(seconds=301))
+    assert transport.calls == first_calls + 3  # window elapsed -> refreshed
+
+
+def test_a_stale_chain_stamp_is_journaled_but_dropped_from_the_reading(tmp_path) -> None:
+    collector, gex_store, _transport = _gamma_collector(
+        tmp_path, transport=_FakeDeribitTransport(stamp=NOW - timedelta(hours=9))
+    )
+    ctx = collector.collect_and_record()
+    assert ctx.gamma_profile("BTC") is None  # no reading — a 9h-old chain is not an observation
+    row = gex_store.latest_as_of(NOW)[0]
+    assert row.freshness == MacroFreshness.DEAD.value
+    assert row.gex_total is not None  # the computed value is still auditable in the journal
+
+
+def test_one_dead_currency_does_not_cost_the_other(tmp_path) -> None:
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+    from auto_trade.observe.sources.macro_sources import MacroFetchError
+
+    class _EthDown:
+        def __init__(self) -> None:
+            self._inner = DeribitOptionChainSource(_FakeDeribitTransport())
+
+        def fetch_chain(self, currency: str):
+            if currency.upper() == "ETH":
+                raise MacroFetchError("ETH: injected outage")
+            return self._inner.fetch_chain(currency)
+
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        gamma_source=_EthDown(),
+        gamma_store=SqliteGexObservationStore(tmp_path / "gex.sqlite3"),
+        gamma_currencies=("BTC", "ETH"),
+    )
+    ctx = collector.collect_and_record()
+    assert ctx.gamma_profile("BTC") is not None
+    assert ctx.gamma_profile("ETH") is None
+
+
+def test_the_gamma_lane_reaches_no_judgment_module(tmp_path) -> None:
+    """Record-only lock: the gamma plane must not be imported by any decision layer."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "00_auto_trade" / "src" / "auto_trade"
+    watched = ("option_gamma", "gex_observations", "deribit_options", "deribit_transport")
+    offenders = []
+    for layer in ("strategy", "scenario", "entry", "risk", "execute", "manage", "weapons"):
+        for path in (root / layer).rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.ImportFrom):
+                    names.append(node.module or "")
+                elif isinstance(node, ast.Import):
+                    names.extend(alias.name for alias in node.names)
+                for name in names:
+                    if any(watched_name in name for watched_name in watched):
+                        offenders.append(f"{path}:{node.lineno}:{name}")
+    assert not offenders, offenders
+
+
+# --- INN-1 hardening: budget, ordering, retry, post-fetch stamping ---------------------
+
+
+class _SlowDeribitTransport(_FakeDeribitTransport):
+    """Serves payloads but burns ``cost_seconds`` of the injected monotonic clock per request."""
+
+    def __init__(self, elapsed: list, *, cost_seconds: float, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._elapsed = elapsed
+        self._cost = float(cost_seconds)
+
+    def fetch(self, request):
+        self._elapsed[0] += self._cost
+        return super().fetch(request)
+
+
+def test_a_stalling_options_vendor_cannot_spend_the_gamma_lane_budget_on_every_currency(
+    tmp_path,
+) -> None:
+    """The wall-clock ceiling cuts the round off; the second currency is skipped, not attempted."""
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+
+    elapsed = [0.0]
+    transport = _SlowDeribitTransport(elapsed, cost_seconds=6.0)  # 3 GETs = 18s per currency
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        gamma_source=DeribitOptionChainSource(transport),
+        gamma_store=SqliteGexObservationStore(tmp_path / "gex.sqlite3"),
+        gamma_currencies=("BTC", "ETH"),
+        gamma_budget_seconds=12.0,
+        monotonic=lambda: elapsed[0],
+    )
+    ctx = collector.collect_and_record()
+    # First currency consumed 18s > the 12s ceiling, so the second is never even requested.
+    assert transport.calls == 3
+    assert ctx.gamma_profile("BTC") is not None
+    assert ctx.gamma_profile("ETH") is None
+    # The macro lane is completely unaffected by the options stall.
+    assert ctx.us_market.field("SPY").freshness is MacroFreshness.FRESH
+
+
+def test_a_budget_skipped_currency_retries_on_the_next_cycle(tmp_path) -> None:
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+
+    elapsed = [0.0]
+    transport = _SlowDeribitTransport(elapsed, cost_seconds=6.0)
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        gamma_source=DeribitOptionChainSource(transport),
+        gamma_store=SqliteGexObservationStore(tmp_path / "gex.sqlite3"),
+        gamma_currencies=("BTC", "ETH"),
+        gamma_budget_seconds=12.0,
+        monotonic=lambda: elapsed[0],
+    )
+    collector.collect_and_record(NOW)
+    assert transport.calls == 3
+    # Next macro tick (inside the 300s refresh window): BTC is stamped and skipped, ETH was NEVER
+    # stamped, so it is the one retried — a spent budget must not seal a currency for a window.
+    ctx = collector.collect_and_record(NOW + timedelta(seconds=120))
+    assert transport.calls == 6
+    assert ctx.gamma_profile("ETH") is not None
+
+
+def test_the_judgment_bearing_context_is_published_before_any_options_io(tmp_path) -> None:
+    """A slow options vendor must not delay the frame the manage tick reads."""
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+
+    published = []
+    order = []
+
+    class _OrderingTransport(_FakeDeribitTransport):
+        def fetch(self, request):
+            order.append(("fetch", len(published)))
+            return super().fetch(request)
+
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        context_sink=published.append,
+        gamma_source=DeribitOptionChainSource(_OrderingTransport()),
+        gamma_store=SqliteGexObservationStore(tmp_path / "gex.sqlite3"),
+        gamma_currencies=("BTC",),
+    )
+    ctx = collector.collect_and_record()
+    # Every options GET happened AFTER the first publish had already landed.
+    assert order and all(count >= 1 for _label, count in order)
+    # First publish carries the macro readings with no gamma; the enrichment follows.
+    assert dict(published[0].option_gamma) == {}
+    assert published[0].us_market.field("SPY").freshness is MacroFreshness.FRESH
+    assert published[-1].gamma_profile("BTC") is not None
+    assert published[-1].resolved_at == published[0].resolved_at
+    assert ctx.gamma_profile("BTC") is not None
+
+
+def test_a_dead_options_feed_does_not_trigger_a_redundant_second_publish(tmp_path) -> None:
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+
+    published = []
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        context_sink=published.append,
+        gamma_source=DeribitOptionChainSource(_FakeDeribitTransport(fail=True)),
+        gamma_store=SqliteGexObservationStore(tmp_path / "gex.sqlite3"),
+        gamma_currencies=("BTC",),
+    )
+    collector.collect_and_record()
+    assert len(published) == 1  # nothing changed, so nothing is re-published
+
+
+def test_an_options_outage_does_not_seal_the_currency_for_a_whole_refresh_window(tmp_path) -> None:
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+    from auto_trade.observe.sources.macro_sources import MacroFetchError
+
+    class _FailsOnce:
+        def __init__(self) -> None:
+            self.calls = 0
+            self._inner = DeribitOptionChainSource(_FakeDeribitTransport())
+
+        def fetch_chain(self, currency: str):
+            self.calls += 1
+            if self.calls == 1:
+                raise MacroFetchError("injected first-cycle outage")
+            return self._inner.fetch_chain(currency)
+
+    source = _FailsOnce()
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: NOW,
+        etf_symbols=("SPY",),
+        fred_series=(),
+        gamma_source=source,
+        gamma_store=SqliteGexObservationStore(tmp_path / "gex.sqlite3"),
+        gamma_currencies=("BTC",),
+        gamma_refresh_seconds=300.0,
+    )
+    assert collector.collect_and_record(NOW).gamma_profile("BTC") is None
+    # 60s later — well inside the 300s window. A failure must NOT have been stamped as a refresh.
+    ctx = collector.collect_and_record(NOW + timedelta(seconds=60))
+    assert source.calls == 2
+    assert ctx.gamma_profile("BTC") is not None
+
+
+def test_observed_at_is_stamped_after_the_fetch_not_at_the_cycle_start(tmp_path) -> None:
+    """Back-dating to the cycle start would claim we knew the chain earlier than we did."""
+    from auto_trade.infra.gex_observations import SqliteGexObservationStore
+    from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+
+    wall = [NOW]
+    fetch_finished = NOW + timedelta(seconds=7)
+
+    class _AdvancingTransport(_FakeDeribitTransport):
+        def fetch(self, request):
+            wall[0] = fetch_finished  # the fetch took real time
+            return super().fetch(request)
+
+    gex_store = SqliteGexObservationStore(tmp_path / "gex.sqlite3")
+    collector = MacroContextCollector(
+        quote_source=_StubQuoteSource(),
+        fred_source=_StubFredSource(),
+        store=SqliteMacroObservationStore(tmp_path / "macro.sqlite3"),
+        clock=lambda: wall[0],
+        etf_symbols=("SPY",),
+        fred_series=(),
+        gamma_source=DeribitOptionChainSource(_AdvancingTransport()),
+        gamma_store=gex_store,
+        gamma_currencies=("BTC",),
+    )
+    collector.collect_and_record(NOW)
+    row = gex_store.latest_as_of(fetch_finished)[0]
+    assert row.observed_at == fetch_finished.timestamp()
+    assert row.observed_at > NOW.timestamp()
+
+
+def test_a_repeatedly_reused_profile_ages_out_instead_of_being_republished_forever(
+    tmp_path,
+) -> None:
+    """Reuse is re-graded every cycle, so a stuck lane degrades to no reading, not a stale one."""
+    collector, _gex_store, transport = _gamma_collector(tmp_path, refresh=1e9)
+    assert collector.collect_and_record(NOW).gamma_profile("BTC") is not None
+    assert transport.calls == 3
+    # An enormous refresh window means the profile is reused forever — until it ages past DEAD.
+    assert collector.collect_and_record(NOW + timedelta(minutes=10)).gamma_profile("BTC") is not None
+    aged = collector.collect_and_record(NOW + timedelta(hours=5))
+    assert aged.gamma_profile("BTC") is None
+    assert transport.calls == 3  # no re-fetch happened; the drop came from re-grading
+
+
+def test_the_context_holder_refuses_to_move_backwards_in_time() -> None:
+    """Two publishes per cycle + overlapping cycles make ordering real; older frames are refused."""
+    from auto_trade.observe.latest_context import LatestMarketContextHolder
+
+    holder = LatestMarketContextHolder()
+
+    def _ctx(at: datetime):
+        from auto_trade.observe.macro_calendar import resolve_event_context
+        from auto_trade.observe.market_context import MarketContext, UsMarketContext
+
+        return MarketContext(
+            resolved_at=at,
+            us_market=UsMarketContext(
+                resolved_at=at, session_state=UsSessionState.REGULAR, fields={}
+            ),
+            events=resolve_event_context(at),
+        )
+
+    newer = _ctx(NOW)
+    holder.publish(newer)
+    holder.publish(_ctx(NOW - timedelta(seconds=30)))  # a slow earlier cycle finishing late
+    assert holder.latest_within(NOW, 600.0) is newer  # the older frame was refused
+    # Same instant = the same cycle's gamma enrichment, which MUST be accepted.
+    enriched = _ctx(NOW)
+    holder.publish(enriched)
+    assert holder.latest_within(NOW, 600.0) is enriched

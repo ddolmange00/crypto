@@ -9,37 +9,51 @@ One :meth:`MacroContextCollector.collect_and_record` cycle:
      cadence (FRED), so "market closed" is SESSION_CLOSED (normal) and a broken feed is
      DEAD (alert) — never a silent neutral,
   4. resolves the macro-event window (FOMC/CPI/NFP) and the schedule-exhaustion alert,
-  5. assembles a :class:`MarketContext` and appends every field to the durable store WITH
+  5. on its OWN slower sub-cadence, pulls the Deribit option chains and scores dealer gamma
+     (INN-1: gex_total / gamma_flip_level / max_pain / OI walls) into their own durable plane,
+  6. assembles a :class:`MarketContext` and appends every field to the durable store WITH
      its source ``event_time`` (point-in-time provenance),
-  6. logs DEAD feeds and an exhausting calendar.
+  7. logs DEAD feeds and an exhausting calendar.
 
 NOTHING here is read by detector / materializer / risk. It is a pure observation lane.
 The whole cycle is wrapped so a caller loop can never be killed by a macro outage
 (matching the scan lane's isolation discipline).
 
-WIRING (Stage 1 -> live, deferred to a 대표님-approved restart): the runtime's clock/worker
-group calls ``collect_and_record`` on a SLOW cadence (minutes — NOT the ~2s scan lane; the
-macro cadence and external-IO failure modes are distinct). ``build_macro_collector`` is the
-one-line composition entry. It is intentionally NOT wired into the in-flight scan/bootstrap
-here, so this Stage-1 delivery stays record-only and conflict-free.
+WIRING: ``app/bootstrap.py`` composes this collector via ``build_macro_collector`` when a macro
+data-vendor key is configured, and ``app/worker_group.py`` runs it as the NON-critical ``macro``
+loop on a SLOW cadence (minutes — NOT the ~2s scan lane; the macro cadence and external-IO failure
+modes are distinct). Being wired does not make it a consumer: no judgment/order path reads what it
+produces, and the loop is non-critical so a persistently dead feed shows up in ``loop_health`` and
+the logs rather than in a kill trip.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
+import time
 from dataclasses import replace
 from types import MappingProxyType
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence
 
+from auto_trade.infra.gex_observations import SqliteGexObservationStore
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
 from auto_trade.infra.news_observations import SqliteNewsObservationStore
 from auto_trade.observe.level_regime import classify_level_regime
 from auto_trade.observe.macro_calendar import EventContext, resolve_event_context
 from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
 from auto_trade.observe.news_severity import classify_news
+from auto_trade.observe.option_gamma import (
+    SIGN_CONVENTION,
+    GammaProfile,
+    build_gamma_profile,
+    grade_chain_freshness,
+)
+from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
+from auto_trade.observe.sources.deribit_transport import DeribitPublicRestTransport
 from auto_trade.observe.sources.macro_sources import (
     FinnhubNewsSource,
     YahooIndexSource,
@@ -85,6 +99,31 @@ DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
 
 _MACRO_DB_FILENAME = "macro_observations.sqlite3"
 _NEWS_DB_FILENAME = "news_observations.sqlite3"
+_GEX_DB_FILENAME = "gex_observations.sqlite3"
+
+# Option currencies whose Deribit chains carry real open interest (probed 2026-07-26: BTC 721
+# instruments with OI across 12 expiries). Empty tuple = the lane is off and the collector is
+# byte-identical to before it existed.
+DEFAULT_GAMMA_CURRENCIES = ("BTC", "ETH")
+# The gamma lane runs on its OWN, SLOWER sub-cadence inside the macro cycle (which itself ticks
+# every ~120s). Reasons this must not ride the macro cadence: an option chain is ~0.4-0.8 MB per
+# currency per round and open interest only changes on trades/settlement, so re-pulling it every
+# macro tick would triple the process's egress for no new information. 300s keeps the whole feed at
+# ~6 GETs / 5 min (0.02 req/s) — deliberately far below any plausible public budget, because
+# Deribit's rate-limit documentation page is a JS app whose exact unauthenticated credit budget we
+# could NOT read (unverified), so the cadence is set by margin of safety rather than by a number we
+# would be guessing. Between refreshes the last profile is reused verbatim (with its original
+# ``snapshot_at``), and every reuse is re-graded so the age of what is reported stays honest.
+_GAMMA_REFRESH_SECONDS = 300.0
+# HARD wall-clock ceiling, checked BEFORE STARTING each currency, so a stall cannot multiply by the
+# number of currencies. Derivation: one currency is 3 GETs at the transport's 8s timeout = 24s worst
+# case, so the worst total is ``budget + 24s`` (the currency already in flight when the ceiling is
+# reached). At 10s that is ~34s worst — well inside the macro worker's 90s per-tick timeout, whose
+# firing would ALSO cost this cycle's macro journal/publish. The healthy round is far below the
+# ceiling (measured live 2026-07-26: 24 samples, median < 0.6s per call, so a full BTC+ETH round is
+# a few seconds), while a single stalled currency (24s > 10s) ends the round instead of dragging the
+# next one down with it. A skipped currency is NOT stamped, so it is retried on the next macro tick.
+_GAMMA_BUDGET_SECONDS = 10.0
 
 # Env var names — read via os.getenv ONLY, never logged. FINNHUB_API_KEY_2 is a rotation
 # spare (Stage 2 rate-budget); Stage 1 uses the primary key.
@@ -125,6 +164,12 @@ class MacroContextCollector:
         news_source: Optional["FinnhubNewsSource"] = None,
         news_store: Optional["SqliteNewsObservationStore"] = None,
         news_limit: int = 20,
+        gamma_source: Optional["DeribitOptionChainSource"] = None,
+        gamma_store: Optional["SqliteGexObservationStore"] = None,
+        gamma_currencies: Sequence[str] = (),
+        gamma_refresh_seconds: float = _GAMMA_REFRESH_SECONDS,
+        gamma_budget_seconds: float = _GAMMA_BUDGET_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._quote_source = quote_source
         # Index level feed (Yahoo). None / empty symbols = OFF, and the collector is then
@@ -154,6 +199,34 @@ class MacroContextCollector:
         self._news_source = news_source
         self._news_store = news_store
         self._news_limit = int(news_limit)
+        # INN-1 dealer-gamma (GEX) lane — RECORD-ONLY. Both None / no currencies on any deploy that
+        # does not wire it, which keeps this collector byte-identical to before. Nothing on a
+        # judgment path reads the profiles: they are journaled to their own sqlite plane and hung
+        # on MarketContext purely so the operator surfaces can show them while the distribution is
+        # measured (weapon promotion = INN-1b, and only after the crypto dealer sign is measured
+        # from taker flow rather than inherited from the equity-index convention).
+        self._gamma_source = gamma_source
+        self._gamma_store = gamma_store
+        self._gamma_currencies = tuple(
+            currency.strip().upper() for currency in gamma_currencies if currency.strip()
+        )
+        if not math.isfinite(gamma_refresh_seconds) or gamma_refresh_seconds < 0:
+            raise ValueError("gamma_refresh_seconds must be finite and non-negative")
+        self._gamma_refresh_seconds = float(gamma_refresh_seconds)
+        if not math.isfinite(gamma_budget_seconds) or gamma_budget_seconds <= 0:
+            raise ValueError("gamma_budget_seconds must be finite and positive")
+        self._gamma_budget_seconds = float(gamma_budget_seconds)
+        # Monotonic source for the wall-clock budget (injected so a test can advance it without
+        # sleeping). Monotonic, not the wall clock, because a budget must not be affected by a
+        # clock step.
+        self._monotonic = monotonic
+        # Last profile per currency, and the cycle instant of each currency's last SUCCESSFUL fetch.
+        # Keyed per currency and stamped only on success so one currency's outage neither seals the
+        # other's refresh nor puts the failing one to sleep for a whole window. A reused profile
+        # keeps its ORIGINAL ``snapshot_at`` and is re-graded on every publish, so reuse can never
+        # present an aged chain as a live reading.
+        self._gamma_cache: Dict[str, GammaProfile] = {}
+        self._gamma_refreshed_at: Dict[str, datetime] = {}
 
     def collect_and_record(self, now: Optional[datetime] = None) -> MarketContext:
         """Run one collection cycle.
@@ -201,11 +274,27 @@ class MacroContextCollector:
             events=events,
             news=news,
             level_regimes=level_regimes,
+            # Whatever the options lane last produced. It is NOT refreshed yet: see below.
+            option_gamma=MappingProxyType(dict(self._gamma_cache)),
         )
 
+        # JUDGMENT-BEARING CONTEXT IS JOURNALED AND PUBLISHED FIRST, BEFORE ANY OPTIONS I/O.
+        # ``news``/``events``/``level_regimes`` are what the manage tick reads through the holder, so
+        # their publication must not queue behind an external options vendor: if the gamma refresh
+        # below stalled long enough for the worker's per-tick timeout to fire, an ordering where
+        # gamma came first would cost this cycle's macro journal AND its publish. Ordering plus the
+        # wall-clock budget inside the refresh are two independent guards on the same hazard.
         self._journal(context)
         self._alert(context)
         self._publish(context)
+
+        # Now the record-only options lane, and a SECOND publish carrying its result. Same
+        # ``resolved_at``, so the holder's monotonic guard accepts it as an enrichment of this cycle
+        # rather than as an older frame.
+        refreshed = self._gamma_profiles(now)
+        if refreshed != context.option_gamma:
+            context = replace(context, option_gamma=refreshed)
+            self._publish(context)
         return context
 
     def _news_assessment(self, now: datetime):
@@ -224,6 +313,184 @@ class MacroContextCollector:
         except Exception:  # noqa: BLE001 - a headline must never break the macro cycle
             logger.exception("news severity lane failed (isolated; sizing unchanged)")
             return None
+
+    def _gamma_profiles(self, now: datetime):
+        """Refresh (or reuse) the dealer-gamma profiles for this cycle. FULLY fail-soft.
+
+        Runs on the slow ``_GAMMA_REFRESH_SECONDS`` sub-cadence, under a HARD wall-clock budget that
+        is checked before every currency: a stalled vendor costs at most one currency's transport
+        timeouts and the rest of the round is skipped, so this lane can never spend the macro
+        worker's per-tick allowance (the transport timeout is sized so 3 GETs fit inside the budget).
+
+        Only HEALTHY readings (FRESH/DEGRADED) are published. A DEAD chain is journaled as a DEAD row
+        (so the outage is auditable) and DROPPED from the mapping, because an absent entry must read
+        as "no reading" rather than as a measured neutral. Every cached profile is RE-GRADED against
+        ``now`` on the way out, so a profile that keeps being reused (repeated budget skips, or a
+        currency whose refresh keeps failing) ages out instead of being republished forever.
+        """
+        if self._gamma_source is None or not self._gamma_currencies:
+            return MappingProxyType({})
+        deadline = self._monotonic() + self._gamma_budget_seconds
+        for currency in self._gamma_currencies:
+            if not self._needs_gamma_refresh(currency, now):
+                continue
+            if self._monotonic() >= deadline:
+                # Budget spent. Do NOT stamp the skipped currencies — they retry next cycle, and
+                # their cached profiles are re-graded below so a persistent skip cannot masquerade
+                # as a live reading.
+                logger.warning(
+                    "gamma lane wall-clock budget (%.0fs) spent; skipping %s this round",
+                    self._gamma_budget_seconds,
+                    currency,
+                )
+                break
+            try:
+                self._refresh_gamma(currency, now)
+            except Exception:  # noqa: BLE001 - an options feed must never sink the macro cycle
+                logger.exception("gamma profile lane failed for %s (isolated)", currency)
+        return self._published_gamma(now)
+
+    def _published_gamma(self, now: datetime):
+        """The cached profiles that are still fresh enough to be called a reading, re-graded now."""
+        published = {}
+        for currency, profile in list(self._gamma_cache.items()):
+            grade = grade_chain_freshness(snapshot_at=profile.snapshot_at, now=now)
+            if grade is MacroFreshness.DEAD:
+                logger.warning(
+                    "cached gamma profile for %s aged out (snapshot %s) — dropped from the reading",
+                    currency,
+                    profile.snapshot_at.isoformat(),
+                )
+                self._gamma_cache.pop(currency, None)
+                continue
+            published[currency] = profile
+        return MappingProxyType(published)
+
+    def _needs_gamma_refresh(self, currency: str, now: datetime) -> bool:
+        """True unless this currency was SUCCESSFULLY fetched inside the refresh window.
+
+        Keyed per currency and stamped only on success, so one currency's outage neither seals the
+        other's refresh nor puts the failing one to sleep for a whole window.
+        """
+        last = self._gamma_refreshed_at.get(currency)
+        if last is None:
+            return True
+        return (now - last).total_seconds() >= self._gamma_refresh_seconds
+
+    def _refresh_gamma(self, currency: str, now: datetime) -> None:
+        """Fetch + score one currency's chain, journal it, and (if healthy) cache the reading."""
+        try:
+            fetched = self._gamma_source.fetch_chain(currency)
+        except MacroFetchError as exc:
+            # NOT stamped: an outage must not seal this currency for a whole refresh window.
+            logger.warning("options chain %s DEAD: %s", currency, exc)
+            self._gamma_cache.pop(currency, None)
+            self._journal_gamma(currency, self._clock(), None, MacroFreshness.DEAD)
+            return
+        # The observation instant is read AFTER the fetch returns, never the cycle-start ``now``:
+        # back-dating it would both claim we knew the chain earlier than we did and turn our own
+        # cycle latency into a fake "venue clock anomaly" when the snapshot is graded.
+        observed_at = self._clock()
+        self._gamma_refreshed_at[currency] = now
+        if fetched.skipped_rows:
+            # Split on purpose: ``unjoined`` is the expected expiry-roll skew (a settled series the
+            # book still lists), while the remainder is a real parse concern. Logging one number
+            # would make a benign roll look like a data-quality incident.
+            logger.info(
+                "options chain %s: %d parsed, %d dropped (%d unjoined at an expiry roll, "
+                "%d malformed)",
+                currency,
+                len(fetched.chain.quotes),
+                fetched.skipped_rows,
+                fetched.unjoined_rows,
+                fetched.skipped_rows - fetched.unjoined_rows,
+            )
+        profile = build_gamma_profile(fetched.chain, now=observed_at)
+        if profile is None:
+            # "No usable option in the chain" is an absence of information, not a gamma-flat
+            # market — it is journaled as DEAD and published as no reading.
+            logger.warning("options chain %s held no usable option (no reading)", currency)
+            self._gamma_cache.pop(currency, None)
+            self._journal_gamma(currency, observed_at, None, MacroFreshness.DEAD)
+            return
+        freshness = grade_chain_freshness(snapshot_at=profile.snapshot_at, now=observed_at)
+        self._journal_gamma(currency, observed_at, profile, freshness)
+        if freshness is MacroFreshness.DEAD:
+            logger.warning(
+                "options chain %s snapshot stamp is implausible vs the post-fetch clock "
+                "(snapshot %s, observed %s) — dropped from the reading",
+                currency,
+                profile.snapshot_at.isoformat(),
+                observed_at.isoformat(),
+            )
+            self._gamma_cache.pop(currency, None)
+            return
+        self._gamma_cache[currency] = profile
+        # Convention-FREE readings lead: the unsigned notional and the flip level survive the open
+        # question of which side the dealer holds, while the signed total does not — so it trails,
+        # always next to the label that says which assumption produced it.
+        logger.info(
+            "gex %s: notional=%.4g flip=%s max_pain=%s walls=%s (%d instruments, %d expiries) | "
+            "signed_total=%.4g under %s",
+            currency,
+            profile.gamma_notional_total,
+            profile.gamma_flip_level,
+            profile.max_pain,
+            (profile.put_wall, profile.call_wall),
+            profile.instrument_count,
+            profile.expiry_count,
+            profile.gex_total,
+            profile.sign_convention,
+        )
+
+    def _journal_gamma(
+        self,
+        currency: str,
+        observed_at: datetime,
+        profile: Optional[GammaProfile],
+        freshness: MacroFreshness,
+    ) -> None:
+        """Append one gamma row. ``observed_at`` is the POST-FETCH instant, not the cycle start."""
+        if self._gamma_store is None:
+            return
+        try:
+            if profile is None:
+                self._gamma_store.record(
+                    observed_at=observed_at,
+                    currency=currency,
+                    sign_convention=SIGN_CONVENTION,
+                    freshness=freshness.value,
+                )
+                return
+            self._gamma_store.record(
+                observed_at=observed_at,
+                currency=profile.currency,
+                sign_convention=profile.sign_convention,
+                freshness=freshness.value,
+                spot=profile.spot,
+                gex_total=profile.gex_total,
+                gamma_notional_total=profile.gamma_notional_total,
+                gamma_flip_level=profile.gamma_flip_level,
+                max_pain=profile.max_pain,
+                max_pain_expiry=profile.max_pain_expiry,
+                max_pain_open_interest=profile.max_pain_open_interest,
+                call_wall=profile.call_wall,
+                put_wall=profile.put_wall,
+                walls=[
+                    {
+                        "strike": wall.strike,
+                        "call_oi": wall.call_open_interest,
+                        "put_oi": wall.put_open_interest,
+                        "gamma_notional": wall.gamma_notional,
+                    }
+                    for wall in profile.walls
+                ],
+                instrument_count=profile.instrument_count,
+                expiry_count=profile.expiry_count,
+                snapshot_at=profile.snapshot_at,
+            )
+        except Exception:  # noqa: BLE001 - a journal write must never abort the cycle
+            logger.exception("gamma observation journal write failed for %s", currency)
 
     def _etf_field(self, symbol: str, now: datetime, state: UsSessionState) -> MacroField:
         try:
@@ -409,6 +676,7 @@ def build_macro_collector(
     clock: Callable[[], datetime] = _utc_now,
     transport: Optional[MacroRestTransport] = None,
     context_sink: Optional[Callable[[MarketContext], None]] = None,
+    gamma_transport: Optional[DeribitPublicRestTransport] = None,
 ) -> MacroContextCollector:
     """Compose a live macro collector at a runtime data-dir (env-keyed, durable store).
 
@@ -417,10 +685,16 @@ def build_macro_collector(
     file at ``base_path`` (isolated from every trading-critical sqlite plane). ``context_sink``
     (optional) receives each assembled MarketContext for the B4 manage-tick read; None keeps the
     collector record-only.
+
+    ``gamma_transport`` is the INN-1 options lane's own KEY-LESS transport (Deribit public GET). It
+    is a separate injection point from ``transport`` because the two surfaces have different
+    credential contracts — a test that fakes one must fake the other rather than silently reaching
+    the network on the un-faked half.
     """
     base = Path(base_path)
     base.mkdir(parents=True, exist_ok=True)
     macro_transport = transport or MacroRestTransport(credential_provider)
+    options_transport = gamma_transport or DeribitPublicRestTransport()
     store = SqliteMacroObservationStore(base / _MACRO_DB_FILENAME)
     return MacroContextCollector(
         quote_source=FinnhubQuoteSource(macro_transport),
@@ -437,11 +711,18 @@ def build_macro_collector(
         # already uses — no new host, no new secret, no trading consumer.
         news_source=FinnhubNewsSource(macro_transport),
         news_store=SqliteNewsObservationStore(base / _NEWS_DB_FILENAME),
+        # INN-1 dealer-gamma lane: key-less Deribit public GETs on their OWN allowlist/transport,
+        # journaled to their OWN sqlite plane, on their own slow sub-cadence. Record-only — no
+        # judgment consumer exists, and the sign convention is declared-not-proven (option_gamma).
+        gamma_source=DeribitOptionChainSource(options_transport),
+        gamma_store=SqliteGexObservationStore(base / _GEX_DB_FILENAME),
+        gamma_currencies=DEFAULT_GAMMA_CURRENCIES,
     )
 
 
 __all__ = [
     "DEFAULT_ETF_SYMBOLS",
+    "DEFAULT_GAMMA_CURRENCIES",
     "DEFAULT_INDEX_SYMBOLS",
     "DEFAULT_FRED_SERIES",
     "MacroCollectionError",
