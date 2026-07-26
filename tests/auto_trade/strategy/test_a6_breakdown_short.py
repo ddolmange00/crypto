@@ -63,37 +63,93 @@ GATING_OVERLAYS = tuple(
 
 def _osc_base() -> list[float]:
     # ±0.5 oscillation keeps Wilder RSI(14) mid-range while the EMA20 stays ~100.
-    return [100.0 + (0.5 if i % 2 else -0.5) for i in range(47)]
+    return [100.0 + (0.5 if i % 2 else -0.5) for i in range(45)]
+
+
+# WPN-1 (2026-07-27) reshaped every firing fixture. The old ones had bar[-2] closing
+# ABOVE the 15m EMA20 (100.0 vs ~99.88) and no bounce leg at all — they passed only
+# because the legacy gate was an undirected abs() proximity with no bounce premise. The
+# firing shape now has to be an actual dead cat: a dip (98.5 -> 97.8), a rally back into
+# the mean (99.0 -> 99.5, whose high 100.0 touches the ~99.52 EMA20), a close back UNDER
+# the mean, and then the breakdown bar. Probed on this fixture: ATR14(prior) 1.459,
+# EMA20 99.516, bounce leg 1.85 ATR, RSI 47.6, vol_pct -14.1%.
+_DECAYING_VOLUMES = [100.0] * 45 + [100.0, 100.0, 70.0, 70.0, 70.0]
 
 
 def _m15_fire():
-    # bar[-2]=100.0 on the ~99.88 EMA20 (proximity 0.12%), trigger 99.3 breaks below.
-    # Last-3 volumes decay but the trigger is a falling (non-bouncing) leg, so the
-    # setup is healthy and the trigger is also a bearish reversal candle.
     return _bars(
-        _osc_base() + [99.6, 100.0, 99.3],
+        _osc_base() + [98.5, 97.8, 99.0, 99.5, 99.0],
         minutes=15,
-        volumes=[100.0] * 45 + [100.0, 100.0, 80.0, 78.0, 80.0],
+        volumes=_DECAYING_VOLUMES,
     )
 
 
 def _m15_pullback_far():
-    # bar[-2]=104.0 pushes proximity to ~3.5% (> 1.00% tolerance).
-    return _bars(_osc_base() + [103.0, 104.0, 99.3], minutes=15)
+    # bar[-2]=96.0 is under the mean and its high still reaches it, but the close sits
+    # ~2.9 (>1.0 ATR) below the ~98.88 EMA20: a straight collapse, not a rejection at
+    # the mean. This is the WPN-1 ATR body bound, replacing the old fixed 1.00% band.
+    return _bars(
+        _osc_base() + [98.5, 97.8, 99.0, 96.0, 95.5],
+        minutes=15,
+        volumes=_DECAYING_VOLUMES,
+    )
+
+
+def _m15_bounce_above_mean():
+    # WPN-1: bar[-2]=100.6 closes ABOVE the ~99.61 EMA20 — the bounce was never rejected
+    # there, so the dead-cat premise is absent. Every other gate in the chain passes,
+    # which makes this the isolated test of the "from below" direction the legacy abs()
+    # threw away (and the shape the old _m15_fire fixture actually had).
+    return _bars(
+        _osc_base() + [98.5, 97.8, 99.0, 100.6, 99.0],
+        minutes=15,
+        volumes=_DECAYING_VOLUMES,
+    )
+
+
+def _m15_no_bounce():
+    # WPN-1: a quiet monotone grind down into the mean — bar[-2] closes just under the
+    # EMA20 and its high touches it, but there is no rally leg at all (probed 0.024 ATR
+    # << the 1.0 ATR existence bar), so there is no dead cat to reject. Every other gate
+    # in the chain passes (probed EMA20 99.94, ATR 4.14, RSI 50.0, vol_pct -14.1%), so
+    # the bounce premise is the sole blocker.
+    #
+    # The wide-wicked head is load-bearing, not decoration: with the default ±0.5 wicks
+    # the leg (bar[-2].high - recent swing low) always carries +2 wicks while the ATR is
+    # ~2 wicks, so leg/ATR can never drop below 1 and the gate could not be exercised.
+    # A volatile head keeps Wilder ATR14 elevated while the quiet tail supplies a bounce
+    # leg near zero.
+    head = [100.0 + (3.0 if i % 2 else -3.0) for i in range(38)]
+    tail = [100.0 - 0.02 * i for i in range(12)]
+    return _bars(
+        head + tail,
+        minutes=15,
+        volumes=_DECAYING_VOLUMES,
+        lows=[value - 3.0 for value in head] + [value - 0.05 for value in tail],
+        highs=[value + 3.0 for value in head] + [value + 0.05 for value in tail],
+    )
 
 
 def _m15_no_breakdown():
     # trigger 100.8 closes above the EMA20 — no closed breakdown.
-    return _bars(_osc_base() + [99.6, 100.0, 100.8], minutes=15)
+    return _bars(
+        _osc_base() + [98.5, 97.8, 99.0, 99.5, 100.8],
+        minutes=15,
+        volumes=_DECAYING_VOLUMES,
+    )
 
 
 def _m15_deep_break():
-    # Deep dead-cat breakdown (grok's reproduction): bar[-2]=100.0 on the ~99.47
-    # EMA20 (proximity 0.53%), trigger 95.0 breaks ~3.1 ATR below it (probed
-    # depth_atr ~3.13). Under the old trigger-close stop anchor this pushed the stop
-    # (95.0 + 1.50*ATR ~97.15) at/below entry.high (the EMA20 ~99.47), so the
-    # blueprint silently rejected the strongest breakdown class (a6_short_stop_invalid).
-    return _bars(_osc_base() + [99.6, 100.0, 95.0], minutes=15)
+    # Deep dead-cat breakdown (grok's reproduction) on the WPN-1 firing shape: bar[-2]
+    # closes 99.0 under the ~99.09 EMA20 after touching it, and the trigger 95.0 breaks
+    # ~2.8 ATR below. Under the old trigger-close stop anchor this pushed the stop
+    # (95.0 + 1.50*ATR) at/below entry.high (the EMA20), so the blueprint silently
+    # rejected the strongest breakdown class (a6_short_stop_invalid).
+    return _bars(
+        _osc_base() + [98.5, 97.8, 99.0, 99.0, 95.0],
+        minutes=15,
+        volumes=_DECAYING_VOLUMES,
+    )
 
 
 def _m15_rsi_block():
@@ -183,6 +239,13 @@ def _snapshot(
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, overlays, ("fixture",), NOW, 1),
     )
+
+
+def _h4_ema_pair(bars):
+    from auto_trade.strategy.primitives import ema
+
+    closes = tuple(bar.close for bar in bars)
+    return ema(closes, 20), ema(closes, 50)
 
 
 def _context(snapshot):
@@ -327,7 +390,21 @@ def test_one_hour_uptrend_blocks_the_breakdown_short() -> None:
 
 
 def test_pullback_beyond_tolerance_does_not_fire() -> None:
+    # WPN-1: the tolerance is now `a6_pullback_tolerance_atr` ATR, not 1.00% of price.
     assert _detect(m15=_m15_pullback_far) is None
+
+
+def test_bounce_that_closes_above_the_mean_was_never_rejected() -> None:
+    # WPN-1 surgery 3: the legacy abs() proximity had no direction, so a bounce closing
+    # ABOVE the 15m EMA20 counted as "near the EMA20 from below". It no longer does.
+    assert _detect(m15=_m15_bounce_above_mean) is None
+
+
+def test_breakdown_without_a_bounce_leg_does_not_fire() -> None:
+    # WPN-1 surgery 1: a dead-cat breakdown requires a dead cat. The legacy chain had no
+    # bounce premise at all — short_bounce_vol_state reports healthy=True unconditionally
+    # when nothing bounced, so a plain grind-down passed the setup gate.
+    assert _detect(m15=_m15_no_bounce) is None
 
 
 def test_trigger_that_does_not_close_below_the_ema20_does_not_fire() -> None:
@@ -351,7 +428,25 @@ def test_clear_four_hour_uptrend_blocks_the_short() -> None:
     assert _detect(h4=_h4_bull_block) is None
 
 
-def test_setup_without_healthy_bounce_or_bearish_pattern_does_not_fire() -> None:
+def test_four_hour_downtrend_alignment_is_required_not_merely_no_uptrend() -> None:
+    # WPN-1 surgery 4: legacy blocked only a *clear 4h uptrend* (price above EMA20 AND
+    # EMA20 above EMA50), so a 4h rally that has since stalled passed whenever the 15m
+    # trigger happened to sit under the 4h EMA20. The gate is now a downtrend
+    # requirement (close < EMA20 AND EMA20 < EMA50).
+    def _h4_stalled_rally():
+        return _bars([90.0 + 0.4 * i for i in range(40)] + [105.5] * 10, minutes=240)
+
+    ema20, ema50 = _h4_ema_pair(_h4_stalled_rally())
+    trigger_close = _m15_fire()[-1].close
+    assert ema20 > ema50  # a 4h uptrend structure — not a downtrend alignment
+    assert trigger_close < ema20  # so the legacy "clear uptrend" block did NOT fire
+    assert _detect(h4=_h4_stalled_rally) is None
+
+
+def test_setup_without_volume_decay_or_bearish_pattern_does_not_fire() -> None:
+    # WPN-1 surgery 1 (volume half): the gate reads the organ's measured vol_pct instead
+    # of ShortBounceVolState.healthy, which is unconditionally True whenever the organ's
+    # own `bouncing` test fails — and on a breakdown bar it essentially always fails.
     assert _detect(m15=_m15_setup_block) is None
 
 
@@ -537,3 +632,19 @@ def test_a6_detector_declares_factual_anchor_kinds() -> None:
     assert BreakdownShortStructureDetector.produced_anchor_kinds == frozenset(
         {"impulse_leg", "prior_stop"}
     )
+
+
+def test_confirmation_key_is_the_closed_reclaim_not_mark_inside():
+    """WPN-1 lock (grok S2): the trigger's confirmation identity must stay the closed-bar
+    reclaim. A revert to ``mark_inside_*`` (or any registry drift) would silently restore
+    the unconfirmed chase entry this surgery removed, and the existing fixtures only assert
+    timeframe/max_wait — so the key itself is pinned here."""
+    from auto_trade.entry.trigger import new_closed_reclaim_evaluator
+    from auto_trade.weapons.A6_breakdown_short_swing import blueprint, evaluators
+
+    assert blueprint._TRIGGER_KEY == (
+        "a6_breakdown_retest_limit",
+        "new_closed_15m_reclaims_breakdown_leg",
+    )
+    assert evaluators.TRIGGER_EVALUATORS[blueprint._TRIGGER_KEY] is new_closed_reclaim_evaluator
+    assert not any("mark_inside" in key[1] for key in evaluators.TRIGGER_EVALUATORS)

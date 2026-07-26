@@ -110,9 +110,30 @@ def test_short_structure_is_the_mirror() -> None:
 
 
 def test_pullback_beyond_tolerance_does_not_fire() -> None:
-    # bar[-2] pushed to 108 (proximity > 1.0% of the ~104 EMA20 mean).
+    # bar[-2] pushed to 108 (proximity far beyond any ATR band around the ~104 EMA20).
     far = _bars([104.0] * 28 + [108.0, 109.0], minutes=15)
     assert HtfDayPullbackStructureDetector().evaluate(_context(far, _RISING_H1)) is None
+
+
+def test_pullback_zone_is_measured_in_atr_not_in_percent_of_price() -> None:
+    # WPN-1 surgery 2. bar[-2]=104.7 sits 0.609% from the ~104.07 EMA20 — inside the
+    # legacy fixed 1.00% band, which is why that band was not a filter (replayed live it
+    # admitted 98.1% of break bars) — but 0.624 ATR away, outside the 0.5 ATR retrace
+    # zone. The closed break of the prior extreme is intact, so the retrace zone is the
+    # sole blocker.
+    from auto_trade.observe.indicators import wilder_atr
+    from auto_trade.strategy.primitives import ema as _ema
+
+    bars = _bars([104.0] * 28 + [104.7, 106.0], minutes=15)
+    prior, trigger = bars[:-1], bars[-1]
+    mean = _ema(tuple(bar.close for bar in prior), 20)
+    atr = wilder_atr(prior, 14)
+    distance = abs(prior[-1].close - mean)
+    assert distance / mean < 0.010  # the legacy band would have admitted it
+    assert distance > 0.5 * atr  # the ATR retrace zone does not
+    assert trigger.close > prior[-1].high  # and the break itself is valid
+
+    assert HtfDayPullbackStructureDetector().evaluate(_context(bars, _RISING_H1)) is None
 
 
 def test_trigger_that_does_not_break_prior_high_does_not_fire() -> None:
@@ -127,6 +148,29 @@ def test_trend_detector_reads_the_1h_ema_bias() -> None:
     assert up is not None and up.side is Side.LONG
     assert down is not None and down.side is Side.SHORT
     assert up.facts["ema_fast_1h"] > up.facts["ema_slow_1h"]
+    assert up.facts["separation_atr"] >= 1.0
+
+
+def test_ema_ordering_inside_one_hour_of_noise_is_not_a_trend() -> None:
+    # WPN-1 surgery 1. The 1h EMA20 IS above the EMA50 (the legacy chain's entire trend
+    # test), but the gap is 0.375 of a 1h ATR — a single bar swallows it. Live A5 firings
+    # had a median gap of ~0.35 ATR, which is the class this gate removes.
+    from auto_trade.observe.indicators import wilder_atr
+    from auto_trade.strategy.primitives import ema as _ema
+
+    closes = [100.0 + 0.05 * index for index in range(60)]
+    noisy = _bars(
+        closes,
+        minutes=60,
+        lows=[value - 1.0 for value in closes],
+        highs=[value + 1.0 for value in closes],
+    )
+    series = tuple(bar.close for bar in noisy)
+    gap = _ema(series, 20) - _ema(series, 50)
+    assert gap > 0  # the legacy ordering test passes
+    assert gap / wilder_atr(noisy, 14) < 1.0  # the strength floor does not
+
+    assert HtfTrendAlignmentDetector().evaluate(_context(_long_m15(), noisy)) is None
 
 
 @pytest.mark.parametrize(
@@ -241,3 +285,18 @@ def test_a5_detectors_declare_factual_anchor_kinds() -> None:
         {"impulse_leg", "prior_stop"}
     )
     assert HtfTrendAlignmentDetector.produced_anchor_kinds == frozenset()
+
+
+def test_confirmation_key_is_the_closed_reclaim_not_mark_inside():
+    """WPN-1 lock (grok S2): pin the trigger confirmation identity to the closed-bar
+    reclaim so a revert to ``mark_inside_*`` cannot pass silently (existing fixtures only
+    assert timeframe/max_wait)."""
+    from auto_trade.entry.trigger import new_closed_reclaim_evaluator
+    from auto_trade.weapons.A5_htf_day_pullback import blueprint, evaluators
+
+    assert blueprint._TRIGGER_KEY == (
+        "a5_pullback_breakout_limit",
+        "new_closed_15m_reclaims_pullback_breakout_leg",
+    )
+    assert evaluators.TRIGGER_EVALUATORS[blueprint._TRIGGER_KEY] is new_closed_reclaim_evaluator
+    assert not any("mark_inside" in key[1] for key in evaluators.TRIGGER_EVALUATORS)

@@ -43,12 +43,22 @@ SPEC = StrategySpec(
         "a5_lookback_bars_15m": 30.0,
         "a5_ema_fast_15m": 20.0,  # legacy _EMA_FAST_15M (:49)
         "a5_atr_period": 14.0,  # legacy _ATR_PERIOD (:46)
-        "a5_pullback_tolerance_fraction": 0.010,  # legacy _DEFAULT_PULLBACK_TOL (:44)
+        # WPN-1: replaces the legacy fixed 1.00% band (_DEFAULT_PULLBACK_TOL, :44). That
+        # constant is a record of what legacy did, not a justification: 1% of price is
+        # 2~4x a 15m ATR14, so the "did it retrace to the mean" test admitted 98.1% of
+        # break bars (2026-07-27 replay, 1500 bars x 6 core symbols). 0.5 ATR is the
+        # measured median retrace distance at a break bar, i.e. the Raschke/Brooks
+        # "average touch" meaning, and admits 48.4%.
+        "a5_pullback_tolerance_atr": 0.5,
         "a5_atr_stop_buffer": 0.5,  # legacy _ATR_SL_BUFFER (:47)
         "a5_detection_ttl_bars": 4.0,
         "a5_structure_reliability": 0.62,
         "a5_ema_fast_1h": 20.0,  # legacy _EMA_FAST_1H (:50)
         "a5_ema_slow_1h": 50.0,  # legacy _EMA_SLOW_1H (:51)
+        "a5_atr_period_1h": 14.0,  # WPN-1 trend-strength unit (matches the 15m ATR period)
+        # WPN-1 trend-strength floor in 1h ATR units. Legacy had no such gate — the EMA
+        # ordering alone was "trend". Live A5 firings had a median gap of 0.35 ATR.
+        "a5_htf_min_separation_atr": 1.0,
         "a5_trend_reliability": 0.72,
         "max_frame_age_seconds": 900.0,
     },

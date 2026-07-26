@@ -46,7 +46,12 @@ from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
-_TRIGGER_KEY = ("a5_pullback_breakout_limit", "mark_inside_pullback_breakout_leg")
+# WPN-1: the confirmation half of the key names the actual evaluator semantics — a new
+# closed 15m bar reclaiming the break leg (evaluators.py). Scenarios persisted under the
+# old ``mark_inside_*`` confirmation resolve to no evaluator and the 05 watcher defers
+# them as ``trigger_unavailable`` (entry/watcher.py:224) rather than arming a chase entry,
+# which is the intended outcome: they were built on the premises this slice replaced.
+_TRIGGER_KEY = ("a5_pullback_breakout_limit", "new_closed_15m_reclaims_pullback_breakout_leg")
 _INVALIDATION_RULE = "a5_closed_bar_breaks_pullback_swing"
 _ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
 _RETEST_BARS = 4

@@ -49,7 +49,12 @@ from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
 
-_TRIGGER_KEY = ("a6_breakdown_retest_limit", "mark_inside_breakdown_leg")
+# WPN-1: the confirmation half of the key names the actual evaluator semantics — a new
+# closed 15m bar reclaiming the breakdown leg (evaluators.py). Scenarios persisted under
+# the old ``mark_inside_*`` confirmation resolve to no evaluator and the 05 watcher defers
+# them as ``trigger_unavailable`` (entry/watcher.py:224) rather than arming a chase entry,
+# which is the intended outcome: they were built on the premises this slice replaced.
+_TRIGGER_KEY = ("a6_breakdown_retest_limit", "new_closed_15m_reclaims_breakdown_leg")
 _INVALIDATION_RULE = "a6_closed_bar_recovers_breakdown_stop"
 # Mirrors the detector gate: a 1h downtrend premise, so {TREND, TRANSITION} is
 # allowed and RANGE/UNKNOWN stay fail-closed (slice-23 design pass).

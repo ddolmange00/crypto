@@ -1,15 +1,18 @@
 """Manifest for the active A6_breakdown_short_swing weapon (first H4 requirement).
 
 ``candle_requirements`` declares the H4 timeframe for the first time in the
-arsenal: the 4h clear-uptrend block (legacy breakdown_signal.py:162-171) needs a
-4h EMA20/EMA50, so this weapon owns the H4 contract. The 4h producer is not yet
+arsenal: the 4h alignment gate (legacy breakdown_signal.py:162-171, promoted from a
+clear-uptrend block to a downtrend requirement by WPN-1) needs a 4h EMA20/EMA50, so
+this weapon owns the H4 contract. The 4h producer is not yet
 wired in Observe — that supply is deferred to Stage 3 (mirroring the M5 pattern in
 BM3). Until it is wired, the requirement gate emits ``required_candles_insufficient:4h``
 and the detector fails closed; there is deliberately no silent fallback.
 
-Thresholds are the *live* YAML cells (config/profiles/tier_thresholds.yaml), not
-the engine fallback constants (breakdown_signal.py:43-46), which are a dead
-resolver-failure path the slice brief forbids porting.
+Inherited thresholds are the *live* YAML cells (config/profiles/tier_thresholds.yaml),
+not the engine fallback constants (breakdown_signal.py:43-46), which are a dead
+resolver-failure path the slice brief forbids porting. WPN-1 (2026-07-27) additionally
+replaces the price-fraction dials with ATR-normalised ones — a live cell records what
+legacy did, it does not justify keeping a threshold that filters nothing.
 """
 
 from auto_trade.observe.models import MarketRegime, Timeframe
@@ -77,17 +80,50 @@ SPEC = StrategySpec(
         ),
     ),
     parameters={
-        "a6_max_funding_rate": 0.0005,  # breakdown_signal.py:88 max_funding_rate (current mode)
+        # breakdown_signal.py:88 max_funding_rate (current mode). WPN-1 keeps both the
+        # value and the gate DIRECTION; only the boundary is a dial. Flipping the sign is
+        # a measurement decision (split realised R by funding sign using
+        # shadow_account_fills.allocated_funding_quote), not a code-reading decision.
+        "a6_max_funding_rate": 0.0005,
         "a6_ema_period_15m": 20.0,  # :146 ema_series(closes_15m, 20)
         "a6_ema_period_1h": 20.0,  # :121 ema_series(closes_1h, 20)
-        "a6_ema_fast_4h": 20.0,  # :165 ema20_4h
-        "a6_ema_slow_4h": 50.0,  # :166 ema50_4h
+        # :165-166 ema20_4h/ema50_4h. WPN-1 turns the legacy strong-uptrend BLOCK into a
+        # downtrend REQUIREMENT (close < EMA20 AND EMA20 < EMA50) — 44.9% vs 83.4%.
+        "a6_ema_fast_4h": 20.0,
+        "a6_ema_slow_4h": 50.0,
         "a6_atr_period": 14.0,  # :224 wilder_atr(..., 14)
         "a6_rsi_period": 14.0,  # :158 calc_rsi(closes_15m, 14)
-        # tier_thresholds.yaml:57 btc.scalp.neutral.ema_pullback_pct = 1.00% (live cell;
-        # entry is a single scalp-cell lookup, breakdown_signal.py:126-139). The engine
-        # fallback _DEFAULT_EMA_PULLBACK_PCT = 2.50 (:43) is a dead path, not ported.
-        "a6_pullback_tolerance_fraction": 0.0100,
+        # ── WPN-1 (2026-07-27) dead-cat premise dials ──────────────────────────────────
+        # Evidence: 1500 closed 15m bars x the six core symbols, replayed against this
+        # weapon's own chain (breakdown bar + 1h downtrend, 3079 bars). The legacy live
+        # cell (tier_thresholds.yaml:57 btc.scalp.neutral.ema_pullback_pct = 1.00%,
+        # breakdown_signal.py:126-139) admitted 96.4% of them — a fixed 1% of price is
+        # 2~4x a 15m ATR14, so it selected nothing. Replacements, with the share of
+        # breakdown bars each admits on its own:
+        #   pullback_tolerance_atr 1.0  the rejection body may sit at most one ATR under
+        #                               the mean; a straight collapse is not a rejection.
+        #   ema_touch_atr          0.25 the bounce high must actually reach the mean.
+        #                               0.1~0.5 is the arsenal's touch-tolerance band
+        #                               (L3 trendline_touch_tolerance_atr = 0.1,
+        #                               C1 pattern_neckline_tolerance_atr = 0.05); the
+        #                               EMA20 is a softer line than a fitted trendline,
+        #                               so the looser end of that band is used (31.4%).
+        #   bounce_lookback_bars   10   the swing-low window the bounce is measured from —
+        #                               the same 10 bars the volume organ already calls the
+        #                               "recent" window (_SHORT_BOUNCE_RECENT_WINDOW).
+        #   min_bounce_atr         1.0  a rally of at least one ATR into that high; this is
+        #                               an EXISTENCE bar, not a size filter (84.7% alone,
+        #                               median observed leg 1.55 ATR).
+        # Together the four admit 24.4%, and with the 4h downtrend requirement 11.5%.
+        "a6_pullback_tolerance_atr": 1.0,
+        "a6_ema_touch_atr": 0.25,
+        "a6_bounce_lookback_bars": 10.0,
+        "a6_min_bounce_atr": 1.0,
+        # Magnitude of the legacy healthy-bounce volume decay (reversal_candle.py:213
+        # vol_pct <= -10%), expressed as a positive dial because the detector compares
+        # against its negation. Passes 61.5% of the bars clearing the new chain, so it
+        # remains a live discriminator rather than the vacuous verdict it replaced.
+        "a6_bounce_vol_decay_pct": 10.0,
         # tier_thresholds.yaml:56 btc.scalp.neutral.rsi_short[0] = 30 (live cell).
         "a6_rsi_short_min": 30.0,
         # tier_thresholds.yaml:59,105 btc.{scalp,swing}.neutral.atr_sl_mult = 1.50 (both

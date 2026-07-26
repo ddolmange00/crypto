@@ -2,17 +2,26 @@
 
 Parity port of the legacy short breakdown engine
 (``trade/strategy/engines/breakdown_signal.py::BreakdownSignalEngine.evaluate``):
-a 1h downtrend (last close <= EMA20), a 15m dead-cat rejection (bar[-2] within the
-pullback tolerance of the 15m EMA20 from below) that closes back under the EMA20 on
-the trigger bar, a non-oversold 15m RSI(14), no strong 4h uptrend, and a healthy
-short setup (a low-volume dead-cat bounce or a bearish reversal candle). A single
+a 1h downtrend (last close <= EMA20), a 15m dead-cat rejection (bar[-2] rises into the
+15m EMA20 from below and is rejected there) that closes back under the EMA20 on
+the trigger bar, a non-oversold 15m RSI(14), a 4h downtrend alignment, and a healthy
+short setup (a volume-decayed dead-cat bounce or a bearish reversal candle). A single
 STRUCTURE detector owns the whole chain (legacy `score`/1d/divergence/strong_buy
 are excluded per the slice-23 design pass — they only fed a non-blocking score).
 
-Thresholds are the live YAML cells (config/profiles/tier_thresholds.yaml), *not*
-the engine fallback constants, which are a dead resolver-failure path: pullback
-tolerance 1.00% (btc.scalp.neutral.ema_pullback_pct, :57 — legacy entry is a single
-scalp-cell lookup), RSI short floor 30 (btc.scalp.neutral.rsi_short[0], :56). The
+WPN-1 (2026-07-27) implements the premises the port declared but never enforced: the
+bounce must exist and be rejected at the mean (the legacy chain fired with no bounce at
+all and with an undirected abs() proximity), the proximity is ATR-normalised, the 4h
+gate is a downtrend requirement rather than a strong-uptrend block, and the volume
+half of the setup gate reads the organ's measured decay instead of a verdict that was
+vacuously true. The funding gate keeps its legacy direction on purpose (see inline).
+
+Inherited thresholds are the live YAML cells (config/profiles/tier_thresholds.yaml),
+*not* the engine fallback constants, which are a dead resolver-failure path: RSI short
+floor 30 (btc.scalp.neutral.rsi_short[0], :56). The legacy pullback tolerance
+(btc.scalp.neutral.ema_pullback_pct = 1.00%, :57) is NOT inherited — WPN-1 replaced it
+with an ATR-normalised rejection test, because a fixed price fraction admitted 96.4% of
+breakdown bars in replay (see the dial notes in manifest.py). The
 ATR is computed on the prior (trigger-excluded) window per the RF1 closed-bar
 doctrine (the legacy folded the trigger into its ATR — a documented V3 parity
 divergence); the 15m EMA20/RSI stay trigger-included (legacy parity, mirroring
@@ -112,14 +121,23 @@ class BreakdownShortStructureDetector:
         lookback_1h = integer_parameter(context, "a6_lookback_bars_1h", 50, lower=1, upper=500)
         lookback_4h = integer_parameter(context, "a6_lookback_bars_4h", 50, lower=1, upper=500)
         ttl_bars = integer_parameter(context, "a6_detection_ttl_bars", 5, lower=1, upper=48)
-        pullback_tol = parameter(
-            context, "a6_pullback_tolerance_fraction", 0.0100, lower=0.0, upper=0.10
+        # WPN-1 dials (all ATR-normalised — see manifest.py for the probe evidence).
+        pullback_tol_atr = parameter(
+            context, "a6_pullback_tolerance_atr", 1.0, lower=0.0, upper=5.0
+        )
+        ema_touch_atr = parameter(context, "a6_ema_touch_atr", 0.25, lower=0.0, upper=5.0)
+        bounce_lookback = integer_parameter(
+            context, "a6_bounce_lookback_bars", 10, lower=2, upper=100
+        )
+        min_bounce_atr = parameter(context, "a6_min_bounce_atr", 1.0, lower=0.0, upper=10.0)
+        bounce_vol_decay_pct = parameter(
+            context, "a6_bounce_vol_decay_pct", 10.0, lower=0.0, upper=100.0
         )
         rsi_short_min = parameter(context, "a6_rsi_short_min", 30.0, lower=0.0, upper=100.0)
         sl_mult = parameter(context, "a6_atr_sl_mult", 1.50, lower=0.0, upper=10.0)
         if ema_fast_4h >= ema_slow_4h:
             raise DetectorConfigurationError("a6 4h EMA periods must be ordered fast < slow")
-        minimum_15m = max(ema_period_15m, atr_period + 1, rsi_period + 1) + 2
+        minimum_15m = max(ema_period_15m, atr_period + 1, rsi_period + 1, bounce_lookback + 1) + 2
         if lookback_15m < minimum_15m:
             raise DetectorConfigurationError("a6 15m lookback is shorter than configured indicators")
         if lookback_1h < ema_period_1h:
@@ -140,9 +158,14 @@ class BreakdownShortStructureDetector:
 
         # Funding gate — legacy :102-105 "current" mode: block when funding is a
         # positive-overheated long crowd. This is *doctrine-reversed* (a crowded long
-        # side is bearish fuel for a short), preserved byte-for-byte until a paper
-        # backtest proves a flip (memory project_breakdown_funding_gate; no blanket
-        # flip without evidence — feedback_short_edge_unproven).
+        # side is bearish fuel for a short, and a positive funding rate pays the short
+        # to hold), preserved byte-for-byte until evidence proves a flip (memory
+        # project_breakdown_funding_gate; no blanket flip — feedback_short_edge_unproven).
+        # WPN-1 deliberately keeps the DIRECTION and only leaves the boundary tunable:
+        # the literature does not establish either sign, so the flip decision belongs to a
+        # measurement, not to this slice. The measurement that settles it already has its
+        # data source wired — ``shadow_account_fills.allocated_funding_quote`` carries the
+        # realised funding cash per A6 fill, so realised R can be split by funding sign.
         funding = _gated_field_value(context, "funding_rate")
         max_funding = parameter(context, "a6_max_funding_rate", 0.0005, lower=0.0, upper=0.05)
         if funding > max_funding:  # legacy :105 strict '>' — exactly the threshold passes
@@ -167,31 +190,81 @@ class BreakdownShortStructureDetector:
         atr = wilder_atr(prior_15m, atr_period)
         if atr is None or atr <= 0:
             return None
-        near_ema_from_below = abs(previous.close - ema20_15m) / ema20_15m <= pullback_tol
         breakdown = trigger.close < ema20_15m  # legacy :152 (prev.low break relaxed away)
-        if not (near_ema_from_below and breakdown):
+        if not breakdown:
             return None
+
+        # WPN-1 — the declared premise, actually implemented. The legacy chain only asked
+        # "is bar[-2] within 1.00% of the EMA20 (absolute distance)", which on 1500 closed
+        # 15m bars x six core symbols admitted 96.4% of breakdown bars and, being an
+        # abs(), did not care whether price was under the mean at all. The premise is a
+        # dead-cat bounce that RISES INTO the mean FROM BELOW and is REJECTED there:
+        #   (a) from below   — bar[-2] closes under the EMA20 (the variable name's meaning)
+        #   (b) rejection    — its high reaches the mean (within a touch tolerance) yet the
+        #                      close is back under it: a failed reclaim, not a drift-by
+        #   (c) body bound   — the close is at most `pullback_tol_atr` ATR under the mean,
+        #                      so a straight collapse is not read as a "rejection at the mean"
+        #   (d) bounce leg   — a real rally leg into that high, measured against the recent
+        #                      swing low, so "no bounce at all" can no longer pass
+        # Combined the four admit 24.4% of breakdown bars in the same replay (vs 96.4%).
+        near_ema_from_below = (
+            previous.close < ema20_15m
+            and previous.high >= ema20_15m - ema_touch_atr * atr
+            and (ema20_15m - previous.close) <= pullback_tol_atr * atr
+        )
+        if not near_ema_from_below:
+            return None
+        # The leg low is taken from bars STRICTLY BEFORE ``previous`` (grok REFUTE 2026-07-27):
+        # with ``previous`` inside its own window, a single wide-wicked bar's high-low range
+        # could clear 1.0 ATR with no rally at all — "rejection-bar range" is not "a bounce".
+        # Excluding it makes the predicate measure an actual up-leg from an earlier low INTO
+        # the rejected high. Fewer than one earlier bar => no leg is provable => fail-closed.
+        bounce_window = prior_15m[-bounce_lookback:-1]
+        if not bounce_window:
+            return None
+        bounce_low = min(bar.low for bar in bounce_window)
+        bounce_leg_atr = (previous.high - bounce_low) / atr
+        if bounce_leg_atr < min_bounce_atr:
+            return None  # nothing bounced — there is no dead cat to reject
 
         # RSI oversold floor (legacy :158-160): a too-oversold 15m is a bounce risk.
         rsi_value = wilder_rsi(closes_15m, rsi_period)
         if rsi_value is None or rsi_value < rsi_short_min:
             return None
 
-        # 4h clear-uptrend block (legacy :162-171): price above 4h EMA20 with EMA20
-        # above EMA50. This is the gate that promotes H4 to a declared requirement.
+        # 4h alignment (legacy :162-171 was a clear-UPTREND *block*). WPN-1 promotes it to
+        # a downtrend *requirement*: price under the 4h EMA20 AND EMA20 under EMA50.
+        #
+        # Note for the lead: the replacement written in the slice brief — "close < EMA20(4h)
+        # OR EMA20 < EMA50" — is De Morgan-identical to the legacy block it was meant to
+        # replace (NOT(a AND b) == (NOT a) OR (NOT b)), i.e. a no-op modulo strict/non-strict
+        # equality. Measured: both forms admit exactly 2567/3079 breakdown bars. Only the
+        # conjunction is an actual promotion, and it admits 1382/3079 (44.9%), so the AND is
+        # what is implemented here.
         closes_4h = tuple(bar.close for bar in bars_4h)
         ema20_4h = ema(closes_4h, ema_fast_4h)
         ema50_4h = ema(closes_4h, ema_slow_4h)
-        if trigger.close > ema20_4h and ema20_4h > ema50_4h:
+        if not (trigger.close < ema20_4h and ema20_4h < ema50_4h):
             return None
 
-        # Short setup quality (legacy :178-181): a healthy low-volume dead-cat bounce
-        # OR a bearish reversal candle. Doji/inside-bar are excluded evidence (the V3
+        # Short setup quality (legacy :178-181): a low-volume dead-cat bounce OR a bearish
+        # reversal candle. Doji/inside-bar are excluded evidence (the V3
         # directional_reversal_pattern organ is narrower than the legacy detector).
+        #
+        # WPN-1 reads the organ's FACT (``vol_pct``) instead of its verdict (``healthy``).
+        # ``ShortBounceVolState.healthy`` is unconditionally True when the organ's own
+        # ``bouncing`` test fails, and that test measures the TRIGGER close against the
+        # 10-bar low — on a breakdown bar it is essentially never true. Measured on the
+        # bars that clear this weapon's full new chain: ``bouncing`` was True in 0 of 353,
+        # i.e. the volume half of this gate has been vacuously satisfied 100% of the time.
+        # The bounce premise now lives above (bounce_leg_atr), so what is asked here is the
+        # thing that made the legacy bounce "healthy": volume decayed into the bounce.
         vol_state = short_bounce_vol_state(bars_15m, trigger.close)
-        healthy = vol_state is not None and vol_state.healthy
+        if vol_state is None:
+            return None
+        volume_decayed = vol_state.vol_pct <= -bounce_vol_decay_pct
         bearish_pattern = directional_reversal_pattern(bars_15m, Side.SHORT)
-        if not healthy and not bearish_pattern:
+        if not volume_decayed and not bearish_pattern:
             return None
 
         # Orderly-approach gate (legacy :187-193): block only a panic approach that
@@ -245,7 +318,11 @@ class BreakdownShortStructureDetector:
             "ema_slow_4h": ema_slow_4h,
             "atr_period": atr_period,
             "rsi_period": rsi_period,
-            "pullback_tolerance_fraction": pullback_tol,
+            "pullback_tolerance_atr": pullback_tol_atr,
+            "ema_touch_atr": ema_touch_atr,
+            "bounce_lookback_bars": bounce_lookback,
+            "min_bounce_atr": min_bounce_atr,
+            "bounce_vol_decay_pct": bounce_vol_decay_pct,
             "rsi_short_min": rsi_short_min,
             "max_funding_rate": max_funding,
             "atr_sl_mult": sl_mult,
@@ -291,14 +368,19 @@ class BreakdownShortStructureDetector:
             "ema20_1h": ema20_1h,
             "ema20_15m": ema20_15m,
             "prior_bar_close": previous.close,
+            "prior_bar_high": previous.high,
             "pullback_proximity": abs(previous.close - ema20_15m) / ema20_15m,
+            "pullback_proximity_atr": (ema20_15m - previous.close) / atr,
+            "bounce_leg_atr": bounce_leg_atr,
+            "bounce_low": bounce_low,
             "trigger_close": trigger.close,
             "rsi_15m": rsi_value,
             "ema20_4h": ema20_4h,
             "ema50_4h": ema50_4h,
             "atr_15m": atr,
             "breakdown_depth_atr": breakdown_depth_atr,
-            "setup_healthy": healthy,
+            "bounce_vol_pct": vol_state.vol_pct,
+            "setup_volume_decayed": volume_decayed,
             "setup_bearish_pattern": bearish_pattern,
             "approach_character": approach.character if approach is not None else "none",
             "trigger_close_time": trigger.close_time.isoformat(),

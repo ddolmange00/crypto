@@ -11,6 +11,11 @@ that only checked the 15m break in the HTF-aligned direction (day_15m_signal.py
 the trigger bar cannot move its own reference (RF1 closed-bar doctrine); the
 legacy engine folded the trigger into its 15m EMA/ATR, a documented parity
 difference (session_20260718 note 4).
+
+WPN-1 (2026-07-27) restores the two premises the legacy port declared but never
+enforced: the 15m retrace zone is measured in ATR instead of a fixed 1% of price,
+and the 1h EMA20/50 gap must clear one 1h ATR before it counts as a trend. Both
+thresholds are probed dials, not intuitions — see the inline evidence notes.
 """
 
 from __future__ import annotations
@@ -88,8 +93,15 @@ class HtfDayPullbackStructureDetector:
         # 0.5·ATR swing stop buffer (:47), 30 bar minimum (:52).
         ema_period = integer_parameter(context, "a5_ema_fast_15m", 20, lower=2, upper=100)
         atr_period = integer_parameter(context, "a5_atr_period", 14, lower=2, upper=100)
-        tolerance = parameter(
-            context, "a5_pullback_tolerance_fraction", 0.010, lower=0.0, upper=0.10
+        # WPN-1: the retrace zone is measured in ATR, not in a fixed price fraction.
+        # The legacy 1.00% band was not a filter: replayed on 1500 closed 15m bars x the
+        # six core symbols (2026-07-27 public-kline probe), 98.1% of all pullback-break
+        # bars cleared it, because 1% of price is ~2-4x a 15m ATR14. The same probe puts
+        # the median |bar[-2].close - EMA20| at 0.53 ATR, so a 0.5-ATR band is literally
+        # "closer to the mean than the typical break bar" — the Raschke/Brooks "retrace
+        # touches the average" premise restored (48.4% of break bars clear it).
+        tolerance_atr = parameter(
+            context, "a5_pullback_tolerance_atr", 0.5, lower=0.0, upper=5.0
         )
         stop_buffer_atr = parameter(
             context, "a5_atr_stop_buffer", 0.5, lower=0.0, upper=5.0
@@ -116,8 +128,8 @@ class HtfDayPullbackStructureDetector:
         if atr is None or atr <= 0:
             return None
 
-        proximity = abs(pullback_bar.close - ema20) / ema20
-        if proximity > tolerance:  # 15m did not retrace to the dynamic mean
+        proximity = abs(pullback_bar.close - ema20)
+        if proximity > tolerance_atr * atr:  # 15m did not retrace to the dynamic mean
             return None
 
         if trigger.close > pullback_bar.high and trigger.close > ema20:
@@ -157,7 +169,7 @@ class HtfDayPullbackStructureDetector:
             "lookback": lookback,
             "ema_period": ema_period,
             "atr_period": atr_period,
-            "tolerance": tolerance,
+            "tolerance_atr": tolerance_atr,
             "stop_buffer_atr": stop_buffer_atr,
             "ttl_bars": ttl_bars,
         }
@@ -199,7 +211,8 @@ class HtfDayPullbackStructureDetector:
             "timeframe": Timeframe.M15.value,
             "config_fingerprint": fingerprint,
             "ema20_15m": ema20,
-            "pullback_proximity": proximity,
+            "pullback_proximity": proximity / ema20,
+            "pullback_proximity_atr": proximity / atr,
             "prior_bar_high": pullback_bar.high,
             "prior_bar_low": pullback_bar.low,
             "trigger_close": trigger.close,
@@ -227,7 +240,17 @@ class HtfDayPullbackStructureDetector:
 
 @dataclass(frozen=True)
 class HtfTrendAlignmentDetector:
-    """1h EMA20 vs EMA50 trend bias (legacy htf_bull / htf_bear, :101-102)."""
+    """1h EMA20 vs EMA50 trend bias, gated on an ATR-normalised trend strength.
+
+    WPN-1: the fast/slow gap used to be *scored* but never *gated* — any non-zero
+    ordering counted as "HTF trend", so a 0.0017%-wide EMA20/50 gap fired the weapon.
+    Measured on this weapon's own live firings (``scan_dispositions``, 1372 A5
+    candidates, separation recovered from the trend_momentum group score): median gap
+    0.173% of price, i.e. ~0.35x a 1h ATR14 — the bottom quartile of trend strength.
+    The gap is now a blocking predicate expressed in 1h ATR units: the EMA20/50
+    displacement must exceed one average 1h bar's true range, otherwise a single bar
+    can flip the alignment sign and the "trend" is indistinguishable from noise.
+    """
 
     produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "a5_htf_trend_alignment"
@@ -246,8 +269,21 @@ class HtfTrendAlignmentDetector:
 
         fast = integer_parameter(context, "a5_ema_fast_1h", 20, lower=2, upper=100)
         slow = integer_parameter(context, "a5_ema_slow_1h", 50, lower=3, upper=250)
+        atr_period_1h = integer_parameter(context, "a5_atr_period_1h", 14, lower=2, upper=100)
+        # Cross-symbol probe (2026-07-27, 500 closed 1h bars x six core symbols): the
+        # unconditional |EMA20-EMA50| / ATR14(1h) median is 0.57~0.90 and p75 is
+        # 0.88~1.29, so a 1.0 floor keeps roughly the upper third of 1h bars. Replayed
+        # against A5's own 1372 live firings the retained share is a 12.0% PLATEAU for
+        # every floor in [0.75, 1.5] (the surviving firings cluster at 1.2~1.36% of
+        # price), so the value sits in the interior of a flat region rather than on a
+        # cliff — and it is not a zero-fire gate.
+        min_separation_atr = parameter(
+            context, "a5_htf_min_separation_atr", 1.0, lower=0.0, upper=5.0
+        )
         if fast >= slow:
             raise DetectorConfigurationError("a5 1h EMA periods must be ordered")
+        if slow < atr_period_1h + 1:
+            raise DetectorConfigurationError("a5 1h window is shorter than the ATR period")
         series = candles(context, Timeframe.H1, slow)
         if series is None:
             return None
@@ -262,7 +298,14 @@ class HtfTrendAlignmentDetector:
             side = Side.SHORT
         else:
             return None  # flat HTF — no clear alignment (legacy :104)
-        separation = abs(fast_value - slow_value) / slow_value
+        atr_1h = wilder_atr(series, atr_period_1h)
+        if atr_1h is None or atr_1h <= 0:
+            return None
+        gap = abs(fast_value - slow_value)
+        separation_atr = gap / atr_1h
+        if separation_atr < min_separation_atr:
+            return None  # the EMA ordering is inside one bar's noise — not a trend
+        separation = gap / slow_value
         return detection(
             context,
             detector_id=self.detector_id,
@@ -276,7 +319,9 @@ class HtfTrendAlignmentDetector:
                 "event": "closed_1h_ema_trend_alignment",
                 "ema_fast_1h": fast_value,
                 "ema_slow_1h": slow_value,
+                "atr_1h": atr_1h,
                 "separation": separation,
+                "separation_atr": separation_atr,
             },
             reason=f"1h EMA{fast}/{slow} bias supports {side.value} continuation",
             anchor_id=None,
