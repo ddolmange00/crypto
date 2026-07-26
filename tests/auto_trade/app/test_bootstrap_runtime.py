@@ -143,6 +143,34 @@ def test_runtime_fee_override_reaches_scenario_risk_ladder_and_manage_policy(tmp
     )
 
 
+def test_structure_separation_is_fed_by_the_same_fee_ssot(tmp_path) -> None:
+    """C5': "서로 다른 두 구조"의 최소 거리 = 왕복 수수료. 값이 아니라 SSOT 가 흘러야 한다.
+
+    거리를 코드 상수로 두면 수수료 다이얼을 바꿔도 "수수료보다 촘촘한 피크는 하나"라는 술어가 조용히
+    낡는다. 여기서는 (a) 두 레인이 같은 config 객체를 보는지(=같은 기준으로 태어난 레벨을 관리
+    레인이 다시 만드는지), (b) 수수료 오버라이드가 술어까지 도달하는지를 잠근다.
+    """
+    assembled = _build(tmp_path, config=_config())
+    scan_config = assembled.ticks._scan_pipeline._level_config
+    manage_config = assembled.ticks._manage_pipeline._level_config
+    assert scan_config is manage_config, (
+        "scan 과 manage 가 서로 다른 기준으로 레벨 책을 만들면 같은 프레임에서 다른 레벨이 나온다"
+    )
+    assert scan_config.min_structure_separation_fraction == pytest.approx(
+        assembled.ticks._limits.round_trip_fee_fraction
+    )
+
+    overridden = _build(
+        tmp_path / "fee_override", config=_config(**{EXECUTION_TAKER_FEE_KEY: 0.0006})
+    )
+    override_config = overridden.ticks._scan_pipeline._level_config
+    assert override_config.min_structure_separation_fraction == pytest.approx(0.0012), (
+        "수수료 다이얼을 바꿨는데 구조 분리 거리가 따라오지 않는다 — 값 이중화"
+    )
+    # 격자(좌표 정밀도)는 수수료와 무관하게 고정이다 — 이 둘을 한 다이얼로 묶지 않는 것이 C5' 의 요지.
+    assert override_config.profile_bins == 240
+
+
 def test_snapshot_registry_is_the_single_mark_source(tmp_path) -> None:
     assembled = _build(tmp_path)
     # dual-view resolution: the scan publisher, the watch input, and the reducer's mark reader

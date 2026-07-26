@@ -74,6 +74,7 @@ from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.exit_review import SqliteExitReviewStore
 from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
+from auto_trade.levels.config import LevelConfig
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
 from auto_trade.observe.latest_context import LatestMarketContextHolder
@@ -376,6 +377,16 @@ def build_runtime(
         round_trip_fee_fraction=limits.round_trip_fee_fraction,
         max_cost_to_reward=limits.max_entry_cost_r,
     )
+    # C5' (2026-07-26): what counts as TWO structures comes from the SAME resolved fee. Peaks closer
+    # than one round trip are one peak (the gap between them is cost, not information), and a window
+    # narrower than one round trip has no structure to publish. The GRID stays fine — level
+    # coordinate precision must not pay for that predicate. Sourcing the distance from ``limits`` —
+    # not a second literal — means a fee dial change moves the predicate with it. ONE config object
+    # feeds both the scan lane and the manage lane's rebuild, so both read one level book with one
+    # config fingerprint (no dualization).
+    level_config = LevelConfig(
+        min_structure_separation_fraction=limits.round_trip_fee_fraction
+    )
 
     scan_pipeline = ScanPipeline(
         source=source,
@@ -389,6 +400,7 @@ def build_runtime(
         observation_snapshot_store=observation_snapshot_store,
         observation_snapshot_config=observation_snapshot_config,
         target_policy=target_policy,
+        level_config=level_config,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)
@@ -473,6 +485,10 @@ def build_runtime(
         ),
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+        # The SAME level config the scan lane builds its book with (C5). The manage tick rebuilds the
+        # book from the published snapshot, so an un-injected default here would rebuild it on a
+        # different grid than the one every scenario was born on.
+        level_config=level_config,
         # 08 ADD lane (42i-g): the SAME calibration edge + portfolio reducer the entry lane reads,
         # so an ADD re-approval sees one edge/portfolio SSOT (no dual source vs 05).
         calibration_store=calibration_store,

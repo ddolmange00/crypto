@@ -34,6 +34,13 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 #: 0.019–0.042%, an order of magnitude INSIDE it.** That is the whole justification: below this
 #: floor a "level" cannot carry information the fee floor does not already erase.
 #:
+#: UPDATE (C5', 2026-07-26) — the grid above is unchanged (240 bins, so every "window range" and
+#: "bin" figure still holds), but the "min HVN spacing" column is now a MAX of the 5%-of-range term
+#: and an absolute round-trip-fee distance (``min_structure_separation_fraction``, levels/profile.py
+#: ``_nodes``). The low-TF rows therefore read 0.080% rather than 0.019–0.042%; H1/H4 are unmoved
+#: (5% of range = 0.344% already dominates 0.080%). The conclusion below is unaffected: 0.080% is
+#: still an order of magnitude inside the 0.242% floor, so low-TF nodes remain non-structural.
+#:
 #: INDEPENDENT CORROBORATION (2026-07-26 문헌 조사) — the same H1 cut falls out of sampling theory,
 #: on an axis that has nothing to do with fees. A volume profile IS a histogram, and the minimum bin
 #: width a sample of n observations can support is standard statistics: Scott (1979) ``h = 3.49·σ·

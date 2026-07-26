@@ -106,7 +106,30 @@ def _nodes(
     if poc_volume <= 0 or not nonzero:
         return (), ()
 
-    separation = max(1, int(config.peak_separation_fraction * len(histogram)))
+    # ── 구조 유의성 술어 (C5', 2026-07-26) ──────────────────────────────────────────
+    # 격자(bin 개수)는 건드리지 않는다 — 격자를 굵히면 레벨의 좌표 정밀도(``uncertainty = bin/2``,
+    # 밴드 모서리 ``mid ∓ bin/2``, naked POC 터치 밴드)가 함께 굵어져 트레일 앵커가 내려가고 터치
+    # 판정이 헐거워진다(포획률 목표와 정반대). 대신 "무엇을 하나의 구조로 볼 것인가"만 분리해 정의한다.
+    #
+    # 병합 거리는 절대 가격 거리다: **왕복 수수료보다 가까운 두 봉우리는 같은 봉우리**다. 수수료가
+    # 이미 지워버리는 간격을 두 개의 레벨로 발행하면, 그 사이 되돌림은 정보가 아니라 비용이다.
+    # 실측(2026-07-26 levels/query.py 표): 3m 격자의 bin 은 0.0015% 라 수수료 0.08% = 약 53 bin —
+    # 수수료보다 촘촘한 미세 피크가 여기서 구조적으로 소멸한다. H1 은 bin 0.0287% 라 약 3 bin 으로
+    # 기존 거동(range 5% = 12 bin)이 그대로 지배한다.
+    reference_price = price_min + len(histogram) * bin_size / 2.0
+    structure_bins = math.ceil(
+        config.min_structure_separation_fraction * reference_price / bin_size
+    )
+    # 정직한 abstain: 병합 거리가 윈도 전체를 덮으면(= 윈도 range 가 왕복 수수료 거리 이하, 격자
+    # 단위로 반올림) 그 안에는 구조가 없다 — 노드를 하나도 발행하지 않는다. 발행했다면 "윈도 전체가
+    # 하나의 최대강도 레벨"이라는 가짜 구조가 만들어지고, 그것이 곧 가짜 반등/거절 판정의 재료가 된다.
+    if structure_bins >= len(histogram):
+        return (), ()
+    separation = max(
+        1,
+        int(config.peak_separation_fraction * len(histogram)),
+        structure_bins,
+    )
     smooth = _smooth(histogram, separation)
     smooth_nonzero = [value for value in smooth if value > 0]
     threshold = config.hvn_mean_factor * sum(smooth_nonzero) / len(smooth_nonzero)
