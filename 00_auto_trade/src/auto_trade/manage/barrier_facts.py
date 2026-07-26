@@ -178,10 +178,24 @@ class PyramidStructureReads:
       nearest overhead obstacle is the NEXT level, which it did not break), so this never re-confirms a
       stale break tick after tick.
     * ``barrier_room_ok`` — the nearest OPPOSING major barrier ahead of the LIVE mark is at least
-      ``continuation_min_room_atr`` ATR away, OR there is none (clear runway). FAIL-CLOSED: an unusable
-      book / no candle / uncomputable ATR yields ``False`` (a risk increase needs a positive read).
-      Using the live mark also self-checks a break that failed to hold — if price fell back below the
-      broken level, that level is the nearest barrier again and its ~0 room denies the add.
+      ``continuation_min_room_atr`` ATR away, OR there is none AND the book could actually see that
+      far (clear runway). FAIL-CLOSED: an unusable book / no candle / uncomputable ATR / an UNJUDGED
+      structure yields ``False`` (a risk increase needs a positive read). Using the live mark also
+      self-checks a break that failed to hold — if price fell back below the broken level, that level
+      is the nearest barrier again and its ~0 room denies the add.
+    * ``barrier_room_unjudged`` — the read-contract field that splits the ``barrier_room_ok=False``
+      bucket: True means "no barrier was FOUND but a profiled window abstained (sub-fee range), so the
+      runway was never judged", as opposed to a measured barrier sitting too close. Before LV-1 the
+      unjudged state silently read as a CLEAR runway (fail-open). It currently has NO runtime branch
+      of its own — wiring it into a durable census is a follow-up slice.
+    * ``continuation_caution`` — the PROTECTIVE lane's read, deliberately NOT ``not barrier_room_ok``
+      (quant REFUTE S2, 2026-07-26). The two lanes fail safe in OPPOSITE directions: for a risk
+      INCREASE (pyramid) an unjudged runway must deny, but for the runner TRAIL a False
+      ``continuation_intact`` HALVES the buffer (mid 1.5 vs strong 3.0) — i.e. tightening on an
+      absence of information would cut winners, the exact opposite of the capture-rate goal. So the
+      trail's caution is MEASURED PROXIMITY ONLY: a barrier was FOUND ahead and the runway to it is
+      short (or unmeasurable). One abstained M3 window can no longer tighten the trail of a runner
+      whose H1 structure is perfectly readable.
     * ``forward_barrier`` — there IS a nearest opposing major barrier ahead of the mark (a DEFINED next
       objective, not blue sky). The continuation-break pyramid REQUIRES this (2-lens review): breaking
       the TOP-MOST major level into unexplored territory is indistinguishable from a climax / blow-off
@@ -194,6 +208,9 @@ class PyramidStructureReads:
     barrier_room_ok: bool
     forward_barrier: bool
     forward_barrier_near_edge: Optional[float]
+    barrier_room_unjudged: bool = False
+    #: Defaults to the trail-conservative value so an omitted read never grants the wide tier.
+    continuation_caution: bool = True
 
 
 _NO_STRUCTURE = PyramidStructureReads(
@@ -205,11 +222,26 @@ _NO_STRUCTURE = PyramidStructureReads(
 
 
 def _room_ok(
-    barrier: Optional[Level], mark: float, atr: Optional[float], side: Side, config: ProfitBarrierConfig
+    barrier: Optional[Level],
+    mark: float,
+    atr: Optional[float],
+    side: Side,
+    config: ProfitBarrierConfig,
+    *,
+    structure_unjudged: bool,
 ) -> bool:
-    """Runway to the nearest opposing barrier is >= the ATR floor (or clear runway = no barrier)."""
+    """Runway to the nearest opposing barrier is >= the ATR floor (or a JUDGED clear runway).
+
+    ``structure_unjudged`` (LV-1) is the honesty term. "No barrier ahead" is only informative when
+    the book could have seen one: a window narrower than one round trip publishes no node at all
+    (``levels/profile.structure_abstained``), so an absent barrier there says nothing about the
+    runway. Reading it as CLEAR was a fail-OPEN — the one place in this file where a missing read
+    granted permission — and it fed a risk INCREASE (pyramid) plus the runner trail's wide tier.
+    """
     if barrier is None:
-        return True  # no opposing major barrier ahead -> clear runway (never fail-close a clear path)
+        # no opposing major barrier ahead -> clear runway, but only if some window actually judged
+        # this horizon; an abstained structure is 판단 불가, and 판단 불가는 허가가 아니다.
+        return not structure_unjudged
     if atr is None or not math.isfinite(atr) or atr <= 0.0:
         return False  # cannot measure room -> fail-closed for a risk increase
     room = (barrier.mid - mark) if side is Side.LONG else (mark - barrier.mid)
@@ -261,9 +293,16 @@ def pyramid_structure_reads(
     # 지평 정합(심판 봉/ATR 도 배리어 지평으로 승급)은 별도 슬라이스다. 그때까지 여기는 M3 레벨 ↔ M3 봉
     # 으로 자기정합을 유지한다. 위치 앵커로만 쓰이는 소비자(트레일 앵커·구조 근거)는 심판 봉이 없어
     # 이 문제가 없으므로 거기만 필터를 건다.
+    # LV-1: "판정 못 한 지평"과 "전방이 실제로 비었음"의 분리. 이 판정은 TF 필터 없이 책 전체를 읽으므로
+    # (바로 위 주석 참조), 어느 윈도든 abstain 했다면 그 지평의 배리어 유무는 미판정이다 — 전방 배리어를
+    # 실제로 찾은 tick 은 영향이 없고(측정된 room 이 그대로 지배), 못 찾은 tick 만 fail-closed 로 간다.
+    structure_unjudged = bool(level_book.structure_abstained_timeframes)
+    room_ok = _room_ok(
+        next_barrier, mark, atr, side, config, structure_unjudged=structure_unjudged
+    )
     return PyramidStructureReads(
         continuation_break=continuation_break,
-        barrier_room_ok=_room_ok(next_barrier, mark, atr, side, config),
+        barrier_room_ok=room_ok,
         forward_barrier=next_barrier is not None,
         forward_barrier_near_edge=(
             None
@@ -272,6 +311,9 @@ def pyramid_structure_reads(
             if side is Side.LONG
             else next_barrier.hi
         ),
+        barrier_room_unjudged=next_barrier is None and structure_unjudged,
+        # 보호 레인: 측정된 근접만 caution (미판정은 트레일을 조이지 않는다 — 위 필드 주석).
+        continuation_caution=next_barrier is not None and not room_ok,
     )
 
 

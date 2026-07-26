@@ -383,6 +383,26 @@ tags: [crypto, flow_v3, profit, roadmap, moonshot, evidence-capture]
 - grok S2 "잔존 밴드: BE 후보가 noise floor에 막혀 팩트만 발화·스톱 미전진" = 관측 유지(mark
   이동 시 자연 해소 — floor는 churn 방지 목적이라 의도된 거동. census로 빈도 추적).
 
+**캠페인 진행 현황 (07-26 — 배포 2배치 완료):**
+| 배치 | 슬라이스 | 커밋 | 검수 | 배포 |
+|---|---|---|---|---|
+| 1 | DC-1 kline 확장 / SL-1 스톱 전진 수술 / C5′ VPVR 술어 | `ecf3c3cc`·`ec29a619`·`fa792400` | 2렌즈+codex+grok (codex S0 1건→HF-1) | ✅ 09:5x |
+| 2 | FEE-1 수수료 현실화 / PYR-1 불타기+쿠션 바운드 / HF-1 PIT | `a33d98de` (3652 passed) | 2렌즈 S0/S1 잔존 0 | ✅ 10:5x PID 55622 · 오염 census 253행 정리 |
+
+미측정(§3-N — 페이퍼가 심판): 포획률·ADD 실생산·비용 하한 상승의 후보 수 영향·calibration
+pre/post fee 혼합(S2-5 — C3에서 세그먼트). S2-6(결정경로 PIT 유예)는 durable `stop_armed_at`
+앵커가 생기는 P2-M10에서(crash-retry 멱등성 보존 — 불변식 테스트로 잠금).
+
+**배치-3 검수 이월(quant+codex, 07-26 — 별도 슬라이스 규모라 defer, 침묵 금지):**
+- **abstain 절벽**: range/mid∈(f,~20f) 구간에서 평활창이 윈도 전체를 덮어 "단일 POC=최대강도
+  HVN"이 여전히 발행됨(LV-1은 꼬리만 절단) — 노드 붕괴 술어(len(hvn)==1 ∧ separation≥bins/2 →
+  abstain) 또는 barrier_facts 지평 정합으로 후속.
+- **walk-forward O(N²logN) × 무한 누적 관측** — scenario_store stall과 동일 클래스, 졸업 tick 부하
+  실측 후 rolling window/증분화.
+- barrier_room_unjudged·barrier_room_ok census 저널 sink(생산자만 있음 — §3-N①).
+- 라이브 실측(07-26): calibration transitions=0·monotonicity=0·obs=154, proposals store 미생성 —
+  C3 재바인딩·proposals 누수 모두 라이브 잠재형(발생 전 봉합).
+
 ### LANE E — G0 승격 데이터 준비 (기존 P2 큐 그대로: D0→O6→M10→M6→KX→M7→D1)
 
 실행 편성: **병렬 3레인** — (i) LANE B1+A1/A2(러너·예산·관측 — 포획률 직격) (ii) LANE C(문헌 합류

@@ -18,7 +18,7 @@ from auto_trade.app.fees import DEFAULT_TAKER_FEE_RATE
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBookQuality, LevelKind
-from auto_trade.levels.profile import build_volume_profile
+from auto_trade.levels.profile import _structure_abstained, build_volume_profile
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     CandleBar,
@@ -181,6 +181,142 @@ def test_window_narrower_than_the_round_trip_publishes_no_node() -> None:
     assert profile.hvn == ()
     assert profile.lvn == ()
     assert profile.shape.peak_count == 0
+    assert profile.structure_abstained is True  # LV-1: abstain 이 1급 사실로 노출된다
+
+
+def _window_with_range(base: float, price_range: float, *, minutes: int = 3, count: int = 12):
+    """정확히 ``[base, base+price_range]`` 를 덮는 균일 윈도(경계 테스트용)."""
+    inner = tuple(
+        _candle(index, base + price_range * 0.2, base + price_range * 0.8, 100.0, minutes)
+        for index in range(1, count - 1)
+    )
+    return (
+        _candle(0, base, base + price_range * 0.5, 100.0, minutes),
+        *inner,
+        _candle(count - 1, base + price_range * 0.5, base + price_range, 100.0, minutes),
+    )
+
+
+def _range_for(multiple: float, base: float, fraction: float) -> float:
+    """``range = multiple × fraction × 중앙가`` 를 만족하는 range (중앙가가 range 에 의존하므로 역산)."""
+    return multiple * fraction * base / (1 - multiple * fraction / 2)
+
+
+def test_abstain_boundary_is_the_fee_distance_itself_not_a_bin_rounded_one() -> None:
+    """codex S3: 경계는 **가격 사실**(수수료 거리)이지 격자 양자화가 아니다.
+
+    초판은 ``ceil`` 로 올린 병합 bin 수(예: 239.52 -> 240)를 격자 길이와 견줘서, 수수료보다 최대
+    1 bin 넓은 윈도까지 abstain 시켰다. 여기서는 2진수로 정확한 값(중앙가 65536, range 2048 =
+    0.03125 × 65536)으로 경계 자체를 못박는다.
+    """
+    config = LevelConfig(min_structure_separation_fraction=0.03125)
+
+    assert _structure_abstained(64512.0, 66560.0, config) is True   # 정확히 수수료 거리 -> abstain
+    assert _structure_abstained(64512.0, 66560.5, config) is False  # 한 틱 넓으면 발행
+    assert _structure_abstained(64512.0, 66559.5, config) is True   # 한 틱 좁으면 abstain
+
+
+@pytest.mark.parametrize(
+    "multiple, abstained",
+    [(1.001, False), (1.0, True), (0.999, True)],
+)
+def test_profile_abstains_exactly_at_and_below_the_fee_width(multiple, abstained) -> None:
+    """같은 경계를 실제 봉·격자를 통과시켜 확인(1.001배=발행 / 정확히 = abstain / 0.999배=abstain)."""
+    config = LevelConfig()
+    base = 118_000.0
+    candles = _window_with_range(
+        base, _range_for(multiple, base, config.min_structure_separation_fraction)
+    )
+
+    profile = _profile(candles, config, timeframe="3m")
+
+    assert profile is not None
+    assert profile.structure_abstained is abstained
+    # abstain 쪽은 노드가 0 임이 계약이다. 발행 쪽의 **개수**는 여기서 단정하지 않는다: range 가
+    # 수수료를 겨우 넘긴 구간(<= 수수료×240/239)에서는 병합 반경이 격자 전체를 덮어 평활값이 모두
+    # 같아지고, 그 다음 임계 비교가 부동소수 ULP 로 갈려 0개 또는 1개(POC 위치)가 된다. 어느 쪽이든
+    # 가짜 노드 **쌍**은 나오지 않으므로(ⓔ 계약) 해롭지 않고, 입력이 같으면 결과도 같다(복기 안전).
+    if abstained:
+        assert profile.hvn == () and profile.lvn == ()
+    assert len(profile.hvn) <= 1  # 수수료 폭 근처 윈도는 많아야 하나로 병합된다
+
+
+def test_a_resolvable_window_is_not_marked_abstained() -> None:
+    """정상 윈도는 abstain 플래그가 꺼져 있다(플래그가 상시 참이면 아무것도 발행 못 한다)."""
+    profile = _profile(_hourly_snapshot().candles[Timeframe.H1], LevelConfig())
+
+    assert profile is not None
+    assert profile.structure_abstained is False
+    assert profile.hvn
+
+
+def test_abstained_window_publishes_no_poc_and_is_recorded_on_the_book() -> None:
+    """LV-1(codex S2): POC 는 히스토그램 argmax 라 병합 술어를 우회한다 — 동반 abstain 시킨다.
+
+    POC 가 살아남으면 "가짜 구조 미발행" 계약이 반쪽이 된다: 그 POC 가 major 배리어
+    (``manage/barrier_facts``)와 구조 TP 앵커(``scenario/.../pattern_retest``)로 그대로 소비된다.
+    """
+    config = LevelConfig()
+    snapshot = _narrow_m3_snapshot()
+
+    book = build_level_book(snapshot, config)
+
+    assert book.supports == () and book.resistances == ()
+    assert book.nodes == ()  # POC 도 발행되지 않는다
+    assert book.structure_abstained_timeframes == (Timeframe.M3.value,)
+    # abstain 은 오류가 아니다 — 책 품질을 떨어뜨리면 시나리오 생성이 시스템 전역에서 멎는다.
+    assert book.quality is LevelBookQuality.VALID
+    assert book.errors == ()
+
+
+def test_a_resolvable_window_still_publishes_its_poc() -> None:
+    """과차단 금지 회귀: 판정 가능한 윈도의 POC 는 그대로 실린다."""
+    book = build_level_book(_hourly_snapshot(), LevelConfig())
+
+    assert book.structure_abstained_timeframes == ()
+    assert [level for level in book.nodes if level.kind is LevelKind.VPVR_POC]
+
+
+def _narrow_m3_snapshot():
+    """range 0.05% (< 왕복 수수료 0.10%) 인 3분봉 윈도 하나만 담은 스냅샷."""
+    base = 118_000.0
+    span = base * 0.0005
+    middle = tuple(
+        _candle(index, base + span * 0.1, base + span * 0.9, 100.0, 3) for index in range(1, 11)
+    )
+    candles = (
+        _candle(0, base, base + span * 0.5, 100.0, 3),
+        *middle,
+        _candle(11, base + span * 0.5, base + span, 100.0, 3),
+    )
+    watermark = candles[-1].close_time
+    mark = Observed(
+        value=base + span * 0.5,
+        meta=FieldMeta(
+            source="binance_futures_public",
+            event_time=watermark,
+            received_time=watermark,
+            received_monotonic=1.0,
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    return SymbolSnapshot(
+        frame_id="frame-lv1-1",
+        symbol="BTCUSDT",
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={"mark": mark},
+        candles={Timeframe.M3: candles},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            primary_regime=MarketRegime.UNKNOWN,
+            overlays=frozenset(),
+            evidence=(),
+            entered_at=watermark,
+            revision=0,
+        ),
+    )
 
 
 def test_anchor_precision_is_unchanged_by_the_separation_predicate() -> None:

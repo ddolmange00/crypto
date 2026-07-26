@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Optional, Protocol
+from typing import Mapping, Optional, Protocol, Sequence
 
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.effect_store import ShadowFillRecord
@@ -39,24 +39,61 @@ def _timestamp(value: datetime) -> str:
 class CalibrationConfig:
     """Stage-2 measurement dials, not performance claims.
 
-    k=150 is the conservative lower edge of the researched 150-300 range.
-    The per-cell sample floor and net-R band cuts had no research authority, so
-    their conservative lower-bound defaults remain explicit constructor dials.
+    ``minimum_cell_n_eff`` is the CONTINUOUS per-cell graduation (arm) floor. It is deliberately NOT
+    the campaign promotion floor — that is ``AcceptanceSpec.minimum_campaign_n_eff``
+    (``learn/acceptance.py``), a one-shot judgement against an untouched holdout. The two planes are
+    separate by design (졸업 = 게이트를 켠다 / 캠페인 = 게이트의 숫자를 정한다), and they used to
+    share the name ``minimum_n_eff`` with a 10x gap, which read as one dial contradicting itself.
+
+    100 is an OPERATING floor, and it is explicitly NOT the Harvey-Liu-Zhu hurdle. HLZ (RFS 2016)
+    show that after decades of factor mining the honest multiple-testing hurdle is t > 3.0, i.e.
+    n >= (3s/mu)^2 — at the dispersion we actually measure (s ~ 1.2R) a mu = +0.2R edge needs
+    n ~ 324. 100 is where the arm gate stops being vacuous: the previous floor of 20 scored
+    t ~ 0.75, so a cell could arm on pure noise, while at n = 100 the same +0.2R/1.2R edge scores
+    t = 1.667, which is essentially the one-sided 95% test the LCB gate (``shrunk_lcb > 0``, z =
+    1.645) already applies. In other words the floor and the LCB gate now agree on the same
+    (single-test) standard instead of contradicting each other; closing the remaining gap to t > 3
+    needs the band cuts redefined as significance measures (below), not a bigger n floor.
+
+    Shrinkage does NOT add to that burden of proof, and must not be described as if it did: with
+    ``prior_net_r = 0`` the credibility factor ``n/(n+k)`` is strictly positive, so
+    ``shrunk_lcb = credibility * raw_lcb`` has the SAME SIGN as the raw LCB — arming is decided by
+    the raw one-sided bound alone. Shrinkage only moves the magnitude, which is what the A/B/C band
+    grade reads.
+
+    ``shrinkage_k`` is not a free constant either: Buhlmann credibility fixes k = EPV / VHM =
+    s^2 / tau^2 (within-cell process variance over the between-cell variance of true edges). k=150 is
+    retained as the conservative lower edge of the researched 150-300 range only until the ledger has
+    enough closed cells to measure it — :func:`derive_shrinkage_k` computes exactly that estimate
+    offline. Nothing consumes that estimate yet; replacing k is a separate judgement once the sample
+    exists.
+
+    The A/B/C band cuts (+0.20/+0.10/0.00 net-R) remain PROVISIONAL absolute-R dials with no research
+    authority. The literature-correct form is a significance measure (PSR/DSR) rather than an
+    absolute return, carrying a multiple-comparison correction across the cell grid (for N cells the
+    hurdle scales like t* ~ sqrt(2 ln N)). That redefinition is deferred, not done here.
+
+    LIVE EFFECT OF THESE DIALS TODAY: none. Arming requires a stored monotonicity proof, and
+    ``record_monotonicity_verification`` has NO caller in the runtime (the proof lane is
+    record-only: ``evaluate_graduation_candidates`` -> proposals store, applying nothing), so every
+    cell is ungraduated and ``lookup`` returns the bootstrap edge regardless of these numbers. This
+    slice therefore hardens a contract and an offline measurement tool; it is not a live risk
+    reduction and must not be reported as one.
     """
 
     prior_net_r: float = 0.0
     shrinkage_k: float = 150.0
-    minimum_n_eff: float = 20.0
+    minimum_cell_n_eff: float = 100.0
     band_a_min: float = 0.20
     band_b_min: float = 0.10
     band_c_min: float = 0.0
-    model_version: str = "cell-calibration-v2:k150:n20:a020:b010:c000"
+    model_version: str = "cell-calibration-v3:k150:n100:a020:b010:c000"
 
     def __post_init__(self) -> None:
         for name in (
             "prior_net_r",
             "shrinkage_k",
-            "minimum_n_eff",
+            "minimum_cell_n_eff",
             "band_a_min",
             "band_b_min",
             "band_c_min",
@@ -68,14 +105,95 @@ class CalibrationConfig:
             if not math.isfinite(value):
                 raise ValueError(f"{name} must be finite")
             object.__setattr__(self, name, value)
-        if self.shrinkage_k <= 0 or self.minimum_n_eff <= 0:
-            raise ValueError("shrinkage_k and minimum_n_eff must be positive")
+        if self.shrinkage_k <= 0 or self.minimum_cell_n_eff <= 0:
+            raise ValueError("shrinkage_k and minimum_cell_n_eff must be positive")
         if not self.band_a_min > self.band_b_min > self.band_c_min:
             raise ValueError("calibration band cuts must satisfy A > B > C")
         version = self.model_version.strip()
         if not version:
             raise ValueError("model_version must be non-empty")
         object.__setattr__(self, "model_version", version)
+
+
+@dataclass(frozen=True)
+class ShrinkageEstimate:
+    """Measured Buhlmann credibility components behind ``CalibrationConfig.shrinkage_k``."""
+
+    epv: float
+    vhm: float
+    shrinkage_k: float
+    cell_count: int
+    observation_count: int
+
+
+def derive_shrinkage_k(
+    cell_net_r: Mapping[object, Sequence[float]],
+) -> ShrinkageEstimate | None:
+    """Estimate k = EPV / VHM = s^2 / tau^2 from realised per-cell net-R — OFFLINE, unconsumed.
+
+    ``shrinkage_k`` is not a taste parameter. Buhlmann credibility fixes the weight
+    ``n / (n + k)`` with k = (expected within-cell process variance) / (variance of the cells' TRUE
+    means). Both are measurable from the observation ledger, so this replaces "k=150 is the
+    conservative end of a researched range" with an arithmetic identity once enough cells have
+    closed samples: at s = 1.2R and tau = 0.098R it returns k ~ 150, which is why the current
+    default is not being changed on the spot.
+
+    ``cell_net_r`` maps a cell (any hashable label — ``CellKey`` in practice) to that cell's realised
+    net-R values. EPV is the pooled within-cell sample variance. VHM is the Buhlmann-Straub unbiased
+    estimator ``[ SUM n_i (m_i - m_w)^2 - (r - 1) EPV ] / [ N - SUM n_i^2 / N ]`` with the
+    exposure-weighted grand mean ``m_w``: each cell mean carries noise ``EPV / n_i``, so the spread of
+    a few short cells is mostly sampling error and must be subtracted, not credited. Cell counts are
+    deeply unequal in practice, which is exactly where the naive corrections break — an equally
+    weighted spread minus ``EPV / mean(n_i)`` UNDER-subtracts noise (by Jensen, ``mean(1/n_i) >=
+    1 / mean(n_i)``) and reports a confident k where there is no measurable signal: at
+    ``n = (2, 2, 100)`` with unit within-cell variance and cell means separated only by sampling
+    noise, that form returns k = 16.4 while this estimator correctly abstains.
+
+    Returns ``None`` — never a fabricated number — when the estimate is not measurable: fewer than
+    two cells carry >= 2 observations, or the corrected VHM is non-positive (the cells are
+    indistinguishable at this sample size, i.e. k is effectively unbounded).
+
+    Nothing in the live path calls this; it is the measurement tool for replacing k, and the
+    replacement itself is a separate judgement made on the ledger.
+    """
+    groups: list[tuple[float, ...]] = []
+    for values in cell_net_r.values():
+        sample = tuple(float(value) for value in values)
+        if any(not math.isfinite(value) for value in sample):
+            raise ValueError("cell net-R observations must be finite")
+        if len(sample) >= 2:
+            groups.append(sample)
+    if len(groups) < 2:
+        return None
+
+    means = [sum(sample) / len(sample) for sample in groups]
+    sizes = [len(sample) for sample in groups]
+    total = sum(sizes)
+    degrees_of_freedom = sum(size - 1 for size in sizes)
+    epv = sum(
+        sum((value - mean) ** 2 for value in sample)
+        for sample, mean in zip(groups, means)
+    ) / degrees_of_freedom
+    weighted_grand_mean = (
+        sum(size * mean for size, mean in zip(sizes, means)) / total
+    )
+    weighted_between = sum(
+        size * (mean - weighted_grand_mean) ** 2
+        for size, mean in zip(sizes, means)
+    )
+    denominator = total - sum(size**2 for size in sizes) / total
+    if denominator <= 0:
+        return None
+    vhm = (weighted_between - (len(groups) - 1) * epv) / denominator
+    if epv <= 0 or vhm <= 0:
+        return None
+    return ShrinkageEstimate(
+        epv=epv,
+        vhm=vhm,
+        shrinkage_k=epv / vhm,
+        cell_count=len(groups),
+        observation_count=sum(len(sample) for sample in groups),
+    )
 
 
 class GraduationState(str, Enum):
@@ -144,13 +262,20 @@ class GraduationCandidate:
 # every persisted graduation proof).
 _CODE_DIGEST = "calibration-model-v1"
 
+# Raised when a store instance tries to write graduation evidence after ANOTHER instance rebound the
+# stored contract digests: its dials are no longer the store's dials, so the write would attach
+# superseded config to permanent evidence.
+_STALE_CONTRACT_ERROR = (
+    "calibration contract rebound under an open store; refusing stale graduation write"
+)
+
 
 def _config_digest(config: CalibrationConfig) -> str:
     payload = {
         "band_a_min": config.band_a_min,
         "band_b_min": config.band_b_min,
         "band_c_min": config.band_c_min,
-        "minimum_n_eff": config.minimum_n_eff,
+        "minimum_cell_n_eff": config.minimum_cell_n_eff,
         "model_version": config.model_version,
         "prior_net_r": config.prior_net_r,
         "shrinkage_k": config.shrinkage_k,
@@ -257,27 +382,102 @@ class SqliteCalibrationStore:
             )
             self._bind_store_contract(connection)
 
+    @staticmethod
+    def _committed_evidence_count(connection: sqlite3.Connection) -> int:
+        """Rows whose meaning DEPENDS on the code/config digests: proofs and transitions.
+
+        ``calibration_observations`` is deliberately excluded — a recorded net-R/cost-R is a raw
+        point-in-time fact of what the shadow lane filled, independent of every dial in
+        :class:`CalibrationConfig`.
+        """
+        return int(
+            connection.execute(
+                "SELECT ("
+                " SELECT COUNT(*) FROM calibration_transitions"
+                ") + ("
+                " SELECT COUNT(*) FROM calibration_monotonicity"
+                ")"
+            ).fetchone()[0]
+        )
+
+    @property
+    def config_digest(self) -> str:
+        """The contract digest of THIS store's dials — what evidence written now is bound to.
+
+        Read by any plane that persists derived graduation artefacts (the proposals store) so a
+        consumer can refuse rows produced under superseded dials.
+        """
+        return self._config_digest
+
+    @property
+    def code_digest(self) -> str:
+        """The declared graduation-math version this store computes with."""
+        return _CODE_DIGEST
+
+    def _contract_is_bound(self, connection: sqlite3.Connection) -> bool:
+        """Compare-and-swap guard for graduation writes — evaluated INSIDE the writing transaction.
+
+        The rebind below is keyed on "no evidence was ever committed", which is a fact about the
+        store at the moment the digest is read. That is not enough on its own: an OLDER store
+        instance can still be alive with its own dials, and after another instance rebinds, the old
+        one would happily commit a proof/transition computed under the SUPERSEDED config — the
+        armed cell then carries dials that no longer exist anywhere (reproduced: a rebound store
+        showing the new metadata digest alongside a transition armed at the old n_eff floor).
+        Checking at read/boot time cannot catch that, because the divergence appears afterwards.
+        So every evidence write re-verifies the binding immediately before it writes, holding the
+        same write lock (``BEGIN IMMEDIATE``) that a rebind would need: a stale instance dies
+        instead of recording.
+        """
+        stored = {
+            row["key"]: row["value"]
+            for row in connection.execute(
+                "SELECT key, value FROM calibration_metadata WHERE key IN (?, ?)",
+                ("calibration_code_digest", "calibration_config_digest"),
+            )
+        }
+        return (
+            stored.get("calibration_code_digest") == _CODE_DIGEST
+            and stored.get("calibration_config_digest") == self._config_digest
+        )
+
     def _bind_store_contract(self, connection: sqlite3.Connection) -> None:
         expected = {
             "calibration_code_digest": _CODE_DIGEST,
             "calibration_config_digest": self._config_digest,
         }
+        committed = self._committed_evidence_count(connection)
         for key, value in expected.items():
             existing = connection.execute(
                 "SELECT value FROM calibration_metadata WHERE key = ?", (key,)
             ).fetchone()
             if existing is None:
-                if connection.execute(
-                    "SELECT COUNT(*) FROM calibration_transitions"
-                ).fetchone()[0]:
-                    raise ValueError("legacy calibration transitions lack contract digest")
+                if committed:
+                    raise ValueError(
+                        "legacy calibration graduation evidence lacks contract digest"
+                    )
                 connection.execute(
                     "INSERT INTO calibration_metadata (key, value) VALUES (?, ?)",
                     (key, value),
                 )
             elif existing["value"] != value:
                 label = "config" if key.endswith("config_digest") else "code"
-                raise ValueError(f"calibration {label} digest mismatch")
+                if committed:
+                    raise ValueError(f"calibration {label} digest mismatch")
+                # Nothing was ever committed under the stored digest, so it attests to nothing and a
+                # re-theorised dial must not make the runtime unbootable (C3 raised the per-cell
+                # floor 20 -> 100 against a live store holding observations but zero proofs). The
+                # instant any proof or transition exists the digest is load-bearing again and the
+                # branch above refuses. Loud, not silent: the rebind is a warning in the log.
+                logger.warning(
+                    "calibration %s digest rebound (no graduation evidence committed): %s -> %s",
+                    label,
+                    existing["value"],
+                    value,
+                )
+                connection.execute(
+                    "UPDATE calibration_metadata SET value = ? WHERE key = ?",
+                    (value, key),
+                )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._path, timeout=30.0)
@@ -607,6 +807,9 @@ class SqliteCalibrationStore:
             raise ValueError("evidence_digest must be non-empty")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if not self._contract_is_bound(connection):
+                connection.execute("ROLLBACK")
+                raise ValueError(_STALE_CONTRACT_ERROR)
             existing = connection.execute(
                 """
                 SELECT verified, data_as_of, evidence_digest
@@ -729,8 +932,28 @@ class SqliteCalibrationStore:
         return hashlib.sha256(encoded).hexdigest()
 
     def _statistics(
-        self, observations: tuple[sqlite3.Row, ...]
+        self,
+        observations: tuple[sqlite3.Row, ...],
+        *,
+        since: datetime | None = None,
     ) -> _CalibrationStats | None:
+        """Shrunk cell statistics over a point-in-time observation set.
+
+        COST-REGIME BREAK: a cell keeps every observation it ever recorded and there is no rolling
+        window, so observations priced under different cost models are averaged into ONE mean
+        forever — an older, cheaper cohort flatters ``mean_cost_r`` (and therefore ``raw_net_r``)
+        indefinitely. Each row carries its own ``cost_r``, so the regimes ARE separable: ``since``
+        restricts the fold to ``observed_at >= since`` and makes a single cost regime interrogable.
+        It defaults to ``None`` (= every observation), which is exactly the live graduation/lookup
+        cut; nothing on the live path passes it. Segmenting production statistics — i.e. deciding
+        that pre-break samples must stop counting toward an arm — is a separate judgement.
+        """
+        if since is not None:
+            _aware(since, "since")
+            cutoff = _timestamp(since)
+            observations = tuple(
+                row for row in observations if row["observed_at"] >= cutoff
+            )
         n_eff = self._effective_n(observations)
         if n_eff <= 0:
             return None
@@ -788,7 +1011,7 @@ class SqliteCalibrationStore:
             and proof_cut_is_current
             and data_digest == proof["data_digest"]
             and stats is not None
-            and stats.n_eff >= self._config.minimum_n_eff
+            and stats.n_eff >= self._config.minimum_cell_n_eff
             and stats.shrunk_net_r >= self._config.band_c_min
             and stats.shrunk_lcb > 0
         )
@@ -807,6 +1030,8 @@ class SqliteCalibrationStore:
             target = GraduationState.DEMOTED.value
         if target is None or (latest is not None and latest["state"] == target):
             return
+        if not self._contract_is_bound(connection):
+            raise ValueError(_STALE_CONTRACT_ERROR)
         connection.execute(
             """
             INSERT INTO calibration_transitions (
@@ -899,7 +1124,7 @@ class SqliteCalibrationStore:
         if stats is None:
             gate_failures.append("no_statistics")
         else:
-            if stats.n_eff < self._config.minimum_n_eff:
+            if stats.n_eff < self._config.minimum_cell_n_eff:
                 gate_failures.append("n_eff_below_floor")
             if stats.shrunk_net_r < self._config.band_c_min:
                 gate_failures.append("shrunk_net_r_below_band_c")
@@ -996,7 +1221,7 @@ class SqliteCalibrationStore:
         The stored ``verified`` bool never had an in-code producer; this is a conservative, defensible
         first definition. Walking the observations forward by their availability (``observed_at``), the
         proof holds iff at EVERY point-in-time cut where the cell had already met the sample floor
-        (``n_eff >= minimum_n_eff``), the shrunk net-R stayed at/above the band-C floor with a positive
+        (``n_eff >= minimum_cell_n_eff``), the shrunk net-R stayed at/above the band-C floor with a positive
         shrunk LCB — i.e. the edge, once it had enough samples, was SUSTAINED and never an edge that
         appeared then vanished. Requires at least one qualifying cut (else the cell has no proven edge
         history → unverified, fail-closed).
@@ -1012,7 +1237,7 @@ class SqliteCalibrationStore:
         for cut in cut_points:
             prefix = tuple(row for row in observations if row["observed_at"] <= cut)
             stats = self._statistics(prefix)
-            if stats is None or stats.n_eff < self._config.minimum_n_eff:
+            if stats is None or stats.n_eff < self._config.minimum_cell_n_eff:
                 continue
             qualified = True
             if (
@@ -1106,7 +1331,7 @@ class SqliteCalibrationStore:
         )
         if (
             stats is None
-            or stats.n_eff < self._config.minimum_n_eff
+            or stats.n_eff < self._config.minimum_cell_n_eff
             or not authoritative_arm
             or self._band(stats.shrunk_net_r) is None
             or stats.shrunk_lcb <= 0
@@ -1129,7 +1354,7 @@ class SqliteCalibrationStore:
             f"transition:{transition['observed_at']}:{transition['data_digest']}",
             (
                 f"dials:k={self._config.shrinkage_k}:"
-                f"n={self._config.minimum_n_eff}:"
+                f"n={self._config.minimum_cell_n_eff}:"
                 f"cuts={self._config.band_a_min},{self._config.band_b_min},"
                 f"{self._config.band_c_min}"
             ),
@@ -1235,6 +1460,8 @@ __all__ = [
     "GraduationCandidate",
     "GraduationState",
     "ShadowFillReader",
+    "ShrinkageEstimate",
     "SqliteCalibrationStore",
+    "derive_shrinkage_k",
     "resolve_edge_estimate",
 ]

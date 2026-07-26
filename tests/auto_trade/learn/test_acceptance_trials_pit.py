@@ -10,6 +10,7 @@ from auto_trade.learn.acceptance import (
     AcceptanceSpec,
     evaluate_acceptance,
 )
+from auto_trade.learn.calibration import CalibrationConfig
 from auto_trade.learn.point_in_time import FeatureValue, latest_available
 from auto_trade.learn.trials import Campaign, InMemoryTrialLedger, TrialRecord
 
@@ -54,6 +55,21 @@ def test_frozen_acceptance_spec_has_stable_digest_and_requires_every_gate() -> N
     inconclusive = evaluate_acceptance(spec, passing_metrics(n_eff=20.0))
     assert inconclusive.disposition is AcceptanceDisposition.INCONCLUSIVE
     assert "n_eff" in inconclusive.reasons
+
+
+def test_campaign_and_cell_sample_floors_are_named_apart() -> None:
+    """C3 dual-SSOT fix: the two sample floors are different planes, so they carry different names.
+
+    ``AcceptanceSpec.minimum_campaign_n_eff`` (200) gates a ONE-SHOT campaign promotion against an
+    untouched holdout; ``CalibrationConfig.minimum_cell_n_eff`` (100) gates the CONTINUOUS per-cell
+    graduation arm. They used to share the name ``minimum_n_eff`` with a 10x gap, which read as one
+    dial contradicting itself (09_learn/plan.md: 졸업 != AcceptanceSpec 캠페인).
+    """
+    spec = AcceptanceSpec.stage_one_default()
+    assert spec.minimum_campaign_n_eff == 200.0
+    assert CalibrationConfig().minimum_cell_n_eff == 100.0
+    assert not hasattr(spec, "minimum_n_eff")
+    assert not hasattr(CalibrationConfig(), "minimum_n_eff")
 
 
 def test_cost_stress_and_worst_core_cell_cannot_be_hidden_by_good_aggregate() -> None:

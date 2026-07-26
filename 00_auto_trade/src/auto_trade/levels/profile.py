@@ -28,6 +28,20 @@ class ProfileShapeFacts:
 
 @dataclass(frozen=True)
 class VolumeProfile:
+    """Volume-at-price facts for one window.
+
+    ``structure_abstained`` (LV-1, 2026-07-26) is the C5' abstain raised to a FIRST-CLASS fact: the
+    window is narrower than one round trip (:attr:`LevelConfig.min_structure_separation_fraction`),
+    so it resolves NO structure and publishes no node. It is not the same statement as "no node
+    happened to clear the threshold" — it is "this window cannot answer the structure question at
+    all", and every consumer must be able to tell the two apart (a missing barrier means CLEAR only
+    when the window could have seen one).
+
+    ``poc``/``vah``/``val`` stay populated when ``structure_abstained`` is True: they are arithmetic
+    facts of the histogram (argmax / value-area walk), not structure claims. Publishing them AS
+    structure is exactly what the abstain forbids — see ``levels/book.py`` and ``levels/naked_poc.py``.
+    """
+
     timeframe: str
     watermark: datetime
     poc: float
@@ -42,6 +56,7 @@ class VolumeProfile:
     histogram: Tuple[float, ...]
     allocation_method: str
     config_fingerprint: str
+    structure_abstained: bool = False
 
 
 def _range_overlap_histogram(
@@ -95,6 +110,43 @@ def _smooth(histogram: Sequence[float], radius: int) -> List[float]:
     return output
 
 
+def _structure_separation_bins(
+    bin_count: int, price_min: float, bin_size: float, config: LevelConfig
+) -> int:
+    """구조 병합 거리를 격자 단위로 환산 (C5' 술어의 단일 정의 — 노드 생성과 abstain 판정의 SSOT).
+
+    격자(bin 개수)는 건드리지 않는다 — 격자를 굵히면 레벨의 좌표 정밀도(``uncertainty = bin/2``,
+    밴드 모서리 ``mid ∓ bin/2``, naked POC 터치 밴드)가 함께 굵어져 트레일 앵커가 내려가고 터치
+    판정이 헐거워진다(포획률 목표와 정반대). 대신 "무엇을 하나의 구조로 볼 것인가"만 분리해 정의한다.
+
+    병합 거리는 절대 가격 거리다: **왕복 수수료보다 가까운 두 봉우리는 같은 봉우리**다. 수수료가
+    이미 지워버리는 간격을 두 개의 레벨로 발행하면, 그 사이 되돌림은 정보가 아니라 비용이다.
+    실측(2026-07-26 levels/query.py 표): 3m 격자의 bin 은 0.0015% 라 수수료 0.10% = 약 67 bin —
+    수수료보다 촘촘한 미세 피크가 여기서 구조적으로 소멸한다. H1 은 bin 0.0287% 라 약 4 bin 으로
+    기존 거동(range 5% = 12 bin)이 그대로 지배한다.
+    """
+    reference_price = price_min + bin_count * bin_size / 2.0
+    return math.ceil(config.min_structure_separation_fraction * reference_price / bin_size)
+
+
+def _structure_abstained(price_min: float, price_max: float, config: LevelConfig) -> bool:
+    """윈도 range 가 왕복 수수료 거리 이하인가 (= 이 윈도는 구조 질문에 답할 수 없다).
+
+    정직한 abstain: 병합 거리가 윈도 전체를 덮으면 그 안에는 구조가 없다 — 노드를 하나도 발행하지
+    않는다. 발행했다면 "윈도 전체가 하나의 최대강도 레벨"이라는 가짜 구조가 만들어지고, 그것이 곧
+    가짜 반등/거절 판정의 재료가 된다.
+
+    비교는 **가격 직접**이지 격자 환산이 아니다(codex S3, 2026-07-26). 초판은 ``ceil`` 로 올림한
+    병합 bin 수를 격자 길이와 견줬는데, 그 올림(예: 239.52 -> 240 bin)이 수수료보다 최대 1 bin 넓은
+    윈도까지 abstain 시켰다 — abstain 의 근거는 "수수료가 이 폭을 지운다"는 **가격 사실**이므로
+    양자화 오차가 그 경계를 밀면 안 된다. 병합 separation 계산은 격자 단위 그대로다(그쪽은 실제로
+    bin 인덱스를 다루므로 올림이 옳다).
+    """
+    return (price_max - price_min) <= config.min_structure_separation_fraction * (
+        (price_min + price_max) / 2.0
+    )
+
+
 def _nodes(
     histogram: Sequence[float],
     price_min: float,
@@ -106,29 +158,15 @@ def _nodes(
     if poc_volume <= 0 or not nonzero:
         return (), ()
 
-    # ── 구조 유의성 술어 (C5', 2026-07-26) ──────────────────────────────────────────
-    # 격자(bin 개수)는 건드리지 않는다 — 격자를 굵히면 레벨의 좌표 정밀도(``uncertainty = bin/2``,
-    # 밴드 모서리 ``mid ∓ bin/2``, naked POC 터치 밴드)가 함께 굵어져 트레일 앵커가 내려가고 터치
-    # 판정이 헐거워진다(포획률 목표와 정반대). 대신 "무엇을 하나의 구조로 볼 것인가"만 분리해 정의한다.
-    #
-    # 병합 거리는 절대 가격 거리다: **왕복 수수료보다 가까운 두 봉우리는 같은 봉우리**다. 수수료가
-    # 이미 지워버리는 간격을 두 개의 레벨로 발행하면, 그 사이 되돌림은 정보가 아니라 비용이다.
-    # 실측(2026-07-26 levels/query.py 표): 3m 격자의 bin 은 0.0015% 라 수수료 0.10% = 약 67 bin —
-    # 수수료보다 촘촘한 미세 피크가 여기서 구조적으로 소멸한다. H1 은 bin 0.0287% 라 약 4 bin 으로
-    # 기존 거동(range 5% = 12 bin)이 그대로 지배한다.
-    reference_price = price_min + len(histogram) * bin_size / 2.0
-    structure_bins = math.ceil(
-        config.min_structure_separation_fraction * reference_price / bin_size
-    )
-    # 정직한 abstain: 병합 거리가 윈도 전체를 덮으면(= 윈도 range 가 왕복 수수료 거리 이하, 격자
-    # 단위로 반올림) 그 안에는 구조가 없다 — 노드를 하나도 발행하지 않는다. 발행했다면 "윈도 전체가
-    # 하나의 최대강도 레벨"이라는 가짜 구조가 만들어지고, 그것이 곧 가짜 반등/거절 판정의 재료가 된다.
-    if structure_bins >= len(histogram):
+    # ── 구조 유의성 술어 (C5', 2026-07-26) — 정의·근거는 ``_structure_separation_bins`` 참조 ──
+    # abstain 판정은 ``_structure_abstained`` 단일 정의를 그대로 쓴다(프로파일 플래그와 노드 발행이
+    # 갈리면 "노드는 없는데 abstain 은 아니다" 같은 불가능한 상태가 생긴다).
+    if _structure_abstained(price_min, price_min + len(histogram) * bin_size, config):
         return (), ()
     separation = max(
         1,
         int(config.peak_separation_fraction * len(histogram)),
-        structure_bins,
+        _structure_separation_bins(len(histogram), price_min, bin_size, config),
     )
     smooth = _smooth(histogram, separation)
     smooth_nonzero = [value for value in smooth if value > 0]
@@ -241,6 +279,7 @@ def build_volume_profile(
     if result is None:
         return None
     histogram, price_min, bin_size = result
+    price_max = price_min + len(histogram) * bin_size
     poc_index = max(range(len(histogram)), key=lambda index: histogram[index])
     low_index, high_index = _value_area(
         histogram, poc_index, config.value_area_fraction
@@ -257,11 +296,12 @@ def build_volume_profile(
         lvn=lvn,
         shape=shape,
         price_min=price_min,
-        price_max=price_min + len(histogram) * bin_size,
+        price_max=price_max,
         bin_size=bin_size,
         histogram=histogram,
         allocation_method="range_overlap_uniform",
         config_fingerprint=config.fingerprint,
+        structure_abstained=_structure_abstained(price_min, price_max, config),
     )
 
 

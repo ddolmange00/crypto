@@ -962,9 +962,13 @@ def run_manage_tick(
             firing_situations=firing_situations,
             # missed_runner fix (2026-07-25): the runner trail widens (survives normal pullbacks) only in
             # a TREND regime with continuation structure intact — reuse the coherent regime read + the
-            # already-computed B1 ``barrier_room_ok`` (same major-VPVR SSOT), no new I/O.
+            # already-computed B1 structure reads (same major-VPVR SSOT), no new I/O. The PROTECTIVE
+            # lane reads ``continuation_caution`` (MEASURED proximity), NOT ``barrier_room_ok``: the
+            # pyramid's read fails closed on an UNJUDGED structure, and borrowing that here would
+            # TIGHTEN a readable runner's trail on an absence of information (quant REFUTE S2 — the
+            # two lanes fail safe in opposite directions).
             current_regime=current_regime,
-            continuation_intact=pyramid_reads.barrier_room_ok,
+            continuation_intact=not pyramid_reads.continuation_caution,
         )
         if tighten_outcome.stop is not None:
             proposed_geometry = ProposedGeometry(stop_price=tighten_outcome.stop)

@@ -18,12 +18,22 @@ class AcceptanceDisposition(str, Enum):
 
 @dataclass(frozen=True)
 class AcceptanceSpec:
+    """Frozen ONE-SHOT campaign promotion contract.
+
+    ``minimum_campaign_n_eff`` gates a campaign verdict against an untouched holdout (with DSR/PBO
+    and the multiple-testing corrections beside it). It is NOT the per-cell graduation floor — that
+    is ``CalibrationConfig.minimum_cell_n_eff`` (``learn/calibration.py``), a continuous per-cell arm
+    gate on a different plane (졸업 = 게이트를 켠다 / 캠페인 = 게이트의 숫자를 정한다). Both were
+    once called ``minimum_n_eff``, 200 here and 20 there, which read as a single dial disagreeing
+    with itself instead of two contracts that legitimately differ.
+    """
+
     minimum_net_r_lcb: float
     minimum_profit_factor_lcb: float
     minimum_dsr_probability: float
     maximum_pbo: float
     maximum_bh_q: float
-    minimum_n_eff: float
+    minimum_campaign_n_eff: float
     minimum_calendar_days: int
     minimum_regime_coverage: float
     maximum_drawdown_fraction: float
@@ -64,7 +74,7 @@ class AcceptanceSpec:
             if not 0 <= value <= 1:
                 raise ValueError("probability/fraction thresholds must be in [0, 1]")
         if (
-            self.minimum_n_eff <= 0
+            self.minimum_campaign_n_eff <= 0
             or self.minimum_calendar_days <= 0
             or self.maximum_expected_shortfall_r <= 0
             or self.maximum_drawdown_duration_days <= 0
@@ -81,7 +91,7 @@ class AcceptanceSpec:
             minimum_dsr_probability=0.95,
             maximum_pbo=0.20,
             maximum_bh_q=0.05,
-            minimum_n_eff=200.0,
+            minimum_campaign_n_eff=200.0,
             minimum_calendar_days=180,
             minimum_regime_coverage=0.80,
             maximum_drawdown_fraction=0.15,
@@ -146,7 +156,7 @@ def evaluate_acceptance(
 ) -> AcceptanceResult:
     insufficient = []
     rejected = []
-    if metrics.n_eff < spec.minimum_n_eff:
+    if metrics.n_eff < spec.minimum_campaign_n_eff:
         insufficient.append("n_eff")
     if metrics.calendar_days < spec.minimum_calendar_days:
         insufficient.append("calendar_days")

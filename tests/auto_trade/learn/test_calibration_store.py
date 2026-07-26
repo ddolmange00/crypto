@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -75,7 +76,7 @@ def _config():
     return calibration.CalibrationConfig(
         prior_net_r=0.0,
         shrinkage_k=1.0,
-        minimum_n_eff=1.0,
+        minimum_cell_n_eff=1.0,
         band_a_min=0.20,
         band_b_min=0.10,
         band_c_min=0.0,
@@ -812,7 +813,7 @@ def test_negative_cell_does_not_arm_and_config_cannot_silently_change(tmp_path):
     changed = calibration.CalibrationConfig(
         prior_net_r=0.0,
         shrinkage_k=2.0,
-        minimum_n_eff=1.0,
+        minimum_cell_n_eff=1.0,
         band_a_min=0.20,
         band_b_min=0.10,
         band_c_min=0.0,
@@ -969,7 +970,7 @@ def test_band_cut_configuration_makes_ordering_inherent():
     with pytest.raises(ValueError, match="A > B > C"):
         calibration.CalibrationConfig(
             shrinkage_k=150.0,
-            minimum_n_eff=20.0,
+            minimum_cell_n_eff=100.0,
             band_a_min=0.10,
             band_b_min=0.20,
             band_c_min=0.0,
@@ -984,3 +985,354 @@ def test_band_cut_boundaries_are_deterministic_and_c_is_not_a_dead_dial(tmp_path
     assert store._band(0.10) == "B"
     assert store._band(0.0) == "C"
     assert store._band(-1e-12) is None
+
+
+def _sequential_closed_fills(count: int, *, net_r: float = 0.6):
+    """``count`` non-overlapping single-cluster positions -> n_eff == count exactly.
+
+    Identical net-R makes the lag-1 autocorrelation term degenerate (denominator 0 -> no decay) and
+    the intervals never overlap, so the cluster/concurrency collapse keeps every observation. The
+    sample floor is therefore the ONLY dial the test is measuring.
+    """
+    fills = []
+    for index in range(count):
+        opened = NOW + timedelta(seconds=index * 2)
+        position_id = f"seq-{index}:leg1:BTCUSDT:LONG"
+        fills.append(
+            _fill(
+                f"entry-{index}",
+                OrderAction.ENTRY,
+                1.0,
+                opened,
+                net_r=None,
+                position_id=position_id,
+            )
+        )
+        fills.append(
+            _fill(
+                f"close-{index}",
+                OrderAction.PROTECT,
+                1.0,
+                opened + timedelta(seconds=1),
+                net_r=net_r,
+                position_id=position_id,
+            )
+        )
+    return tuple(fills)
+
+
+def test_cell_graduation_floor_is_the_multiple_testing_operating_floor(tmp_path):
+    """C3: the per-cell arm floor is 100 effective samples, not 20.
+
+    20 had no research authority and no power: at the live dispersion (s ~ 1.2R) a +0.2R edge scores
+    t ~ 0.75 there, so a cell could arm on noise. Harvey-Liu-Zhu (RFS 2016) require t > 3 after
+    multiple testing -> n >= (3 s / mu)^2. 100 is the operating floor that removes the null-power
+    regime; the boundary is asserted behaviourally, not just as a constant.
+    """
+    assert calibration.CalibrationConfig().minimum_cell_n_eff == 100.0
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+
+    for count, expected in ((99, False), (100, True)):
+        path = tmp_path / f"floor-{count}.sqlite3"
+        store = calibration.SqliteCalibrationStore(
+            path,
+            config=calibration.CalibrationConfig(
+                prior_net_r=0.0,
+                shrinkage_k=1.0,
+                minimum_cell_n_eff=100.0,
+                band_a_min=0.20,
+                band_b_min=0.10,
+                band_c_min=0.0,
+                model_version="test-floor-v1",
+            ),
+        )
+        fills = _sequential_closed_fills(count)
+        last_close = max(fill.observed_at for fill in fills)
+        assert store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []), as_of=last_close
+        ) == count
+        store.record_monotonicity_verification(
+            key,
+            verified=True,
+            data_as_of=last_close,
+            observed_at=last_close + timedelta(seconds=1),
+            evidence_digest=f"floor-proof-{count}",
+        )
+        edge = _lookup(store, key, last_close + timedelta(seconds=2))
+        assert edge.graduated is expected
+        assert edge.n_eff == pytest.approx(float(count) if expected else 0.0)
+
+
+def test_derive_shrinkage_k_reproduces_the_buhlmann_identity():
+    """k is EPV/VHM = s^2 / tau^2, not a free constant — s=1.2R, tau=0.098R reproduces k~150."""
+    within_sd = 1.2
+    between_sd = 0.098
+    per_cell = 100
+    # Within-cell: half at -d, half at +d gives sample variance 2*half*d^2/(n-1) = within_sd^2.
+    deviation = math.sqrt(within_sd**2 * (per_cell - 1) / per_cell)
+    # The unbiased VHM estimator subtracts EPV/n_bar, so the cell means must carry that back.
+    between_variance = between_sd**2 + within_sd**2 / per_cell
+    offset = math.sqrt(between_variance / 2.0)
+    half = per_cell // 2
+    cells = {
+        label: tuple([mean - deviation] * half + [mean + deviation] * half)
+        for label, mean in (("cell-a", -offset), ("cell-b", offset))
+    }
+
+    estimate = calibration.derive_shrinkage_k(cells)
+
+    assert estimate is not None
+    assert estimate.cell_count == 2
+    assert estimate.observation_count == 2 * per_cell
+    assert estimate.epv == pytest.approx(within_sd**2)
+    assert estimate.vhm == pytest.approx(between_sd**2)
+    assert estimate.shrinkage_k == pytest.approx(within_sd**2 / between_sd**2)
+    assert estimate.shrinkage_k == pytest.approx(150.0, rel=0.01)
+
+
+def test_derive_shrinkage_k_fails_closed_when_between_cell_variance_is_unmeasurable():
+    """No fabricated k: an unmeasurable EPV/VHM returns None instead of a plausible number."""
+    assert calibration.derive_shrinkage_k({"cell-a": (0.1, -0.1, 0.3, -0.3)}) is None
+    assert calibration.derive_shrinkage_k({"cell-a": (0.1,), "cell-b": (0.2,)}) is None
+    # Identical cell means -> between-cell spread is pure sampling noise -> VHM <= 0.
+    assert (
+        calibration.derive_shrinkage_k({"cell-a": (0.1, -0.1), "cell-b": (0.1, -0.1)})
+        is None
+    )
+
+
+def _cell_with(mean: float, size: int, *, variance: float = 1.0):
+    """A cell of ``size`` net-R values with EXACT sample variance ``variance`` around ``mean``."""
+    deviation = math.sqrt(variance * (size - 1) / size)
+    half = size // 2
+    return tuple([mean - deviation] * half + [mean + deviation] * half)
+
+
+def test_derive_shrinkage_k_subtracts_short_cell_noise_on_unequal_samples():
+    """Cell counts are wildly unequal in practice, and that is where a naive correction invents k.
+
+    A cell mean carries noise EPV/n_i, so two-sample cells scatter hugely even when every cell has
+    the SAME true edge. The Buhlmann-Straub correction (weighted grand mean, ``-(r-1) EPV`` in the
+    numerator) charges that scatter to noise; the equal-weight form we started from subtracts only
+    ``EPV / mean(n_i)`` and reports a confident k for the same data.
+    """
+    # tau^2 = 0 in truth: the two short cells differ only by sampling noise around the long cell.
+    noise_only = {
+        "short-a": _cell_with(-0.3, 2),
+        "short-b": _cell_with(0.3, 2),
+        "long": _cell_with(0.0, 100),
+    }
+    assert calibration.derive_shrinkage_k(noise_only) is None  # naive form reported k = 16.4
+
+    # A genuine (large) between-cell spread survives the same correction and yields the weighted
+    # estimate — locking the Buhlmann-Straub form, whose value differs from the equal-weight one.
+    real_spread = {
+        "short-a": _cell_with(-1.0, 2),
+        "short-b": _cell_with(0.0, 2),
+        "long": _cell_with(1.0, 100),
+    }
+    estimate = calibration.derive_shrinkage_k(real_spread)
+    assert estimate is not None
+    assert estimate.epv == pytest.approx(1.0)
+    assert estimate.vhm == pytest.approx(0.985149, rel=1e-5)
+    assert estimate.shrinkage_k == pytest.approx(1.015075, rel=1e-5)
+
+
+def test_a_stale_instance_cannot_write_graduation_evidence_after_a_rebind(tmp_path):
+    """The rebind gate is at WRITE time, not at read/boot time.
+
+    Reproduction of the race the read-time-only check let through: instance A opens the store with
+    permissive dials, instance B rebinds the contract (no evidence committed yet), and A then records
+    a proof/transition — the store ends up showing B's metadata digest beside a cell armed under A's
+    superseded floor. Every evidence write now re-verifies the binding inside its own write lock.
+    """
+    path = tmp_path / "race.sqlite3"
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    stale = calibration.SqliteCalibrationStore(path, config=_config())
+    stale.refresh_from_shadow_fills(
+        StaticShadowFillReader(_closed_position_fills(), []),
+        as_of=NOW + timedelta(seconds=2),
+    )
+    strict = calibration.SqliteCalibrationStore(
+        path,
+        config=calibration.CalibrationConfig(
+            prior_net_r=0.0,
+            shrinkage_k=150.0,
+            minimum_cell_n_eff=100.0,
+            band_a_min=0.20,
+            band_b_min=0.10,
+            band_c_min=0.0,
+            model_version="test-calibration-strict-v1",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="rebound under an open store"):
+        stale.record_monotonicity_verification(
+            key,
+            verified=True,
+            data_as_of=NOW + timedelta(seconds=2),
+            observed_at=NOW + timedelta(seconds=3),
+            evidence_digest="stale-instance-proof",
+        )
+
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_monotonicity"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0] == 0
+    assert _lookup(strict, key, NOW + timedelta(seconds=4)).graduated is False
+
+
+def test_a_stale_instance_cannot_arm_through_the_fold_path_after_a_rebind(tmp_path):
+    """Same gate on the OTHER writer: the fold's transition step, not just the proof method."""
+    path = tmp_path / "race-fold.sqlite3"
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    reader = StaticShadowFillReader(_closed_position_fills(), [])
+    stale = calibration.SqliteCalibrationStore(path, config=_config())
+    stale.refresh_from_shadow_fills(reader, as_of=NOW + timedelta(seconds=2))
+    stale.record_monotonicity_verification(
+        key,
+        verified=True,
+        data_as_of=NOW + timedelta(seconds=2),
+        observed_at=NOW + timedelta(seconds=3),
+        evidence_digest="proof-before-rebind",
+    )
+    # Evidence now exists, so a differing config can no longer rebind at all.
+    with pytest.raises(ValueError, match="config digest mismatch"):
+        calibration.SqliteCalibrationStore(
+            path,
+            config=calibration.CalibrationConfig(
+                prior_net_r=0.0,
+                shrinkage_k=150.0,
+                minimum_cell_n_eff=100.0,
+                band_a_min=0.20,
+                band_b_min=0.10,
+                band_c_min=0.0,
+                model_version="test-calibration-strict-v2",
+            ),
+        )
+
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0] == 1
+
+    # Tamper the metadata digest directly (an out-of-band rebind) and fold a loss that would DEMOTE
+    # the cell: the transition write inside the fold transaction must refuse rather than move
+    # graduation state under a contract this instance no longer owns.
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE calibration_metadata SET value = ? WHERE key = ?",
+            ("someone-elses-config-digest", "calibration_config_digest"),
+        )
+        connection.commit()
+    losing_position = "loser:leg1:BTCUSDT:LONG"
+    with_loss = StaticShadowFillReader(
+        reader.fills
+        + (
+            _fill("entry-loss", OrderAction.ENTRY, 1.0, NOW + timedelta(seconds=4),
+                  net_r=None, position_id=losing_position),
+            _fill("close-loss", OrderAction.PROTECT, 1.0, NOW + timedelta(seconds=5),
+                  net_r=-2.0, position_id=losing_position),
+        ),
+        [],
+    )
+    with pytest.raises(ValueError, match="rebound under an open store"):
+        stale.refresh_from_shadow_fills(with_loss, as_of=NOW + timedelta(seconds=5))
+    with sqlite3.connect(path) as connection:
+        # The whole fold rolled back: no demotion row, and the losing observation is not recorded
+        # either — a stale instance simply stops writing.
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_observations"
+        ).fetchone()[0] == 1
+
+
+def test_statistics_can_segment_a_fee_regime_without_changing_the_live_cut(tmp_path):
+    """S2-5: pre/post fee-model observations are averaged into one cell mean forever.
+
+    ``since`` makes a single cost regime interrogable; the default (None) must stay byte-identical to
+    the live graduation path, which is what the ``since=None`` equality assertion locks.
+    """
+    path = tmp_path / "fee-regime.sqlite3"
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    cheap_open = NOW
+    dear_open = NOW + timedelta(hours=1)
+    fills = (
+        _fill("entry-cheap", OrderAction.ENTRY, 1.0, cheap_open, net_r=None,
+              position_id="cheap:leg1:BTCUSDT:LONG"),
+        _fill("close-cheap", OrderAction.PROTECT, 1.0, cheap_open + timedelta(seconds=1),
+              net_r=0.4, position_id="cheap:leg1:BTCUSDT:LONG", fee_quote=10.0),
+        _fill("entry-dear", OrderAction.ENTRY, 1.0, dear_open, net_r=None,
+              position_id="dear:leg1:BTCUSDT:LONG"),
+        _fill("close-dear", OrderAction.PROTECT, 1.0, dear_open + timedelta(seconds=1),
+              net_r=0.8, position_id="dear:leg1:BTCUSDT:LONG", fee_quote=30.0),
+    )
+    cut = dear_open + timedelta(seconds=2)
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=cut
+    ) == 2
+
+    with store._connect() as connection:
+        observations = store._observations(connection, key, cut)
+
+    blended = store._statistics(observations)
+    assert blended is not None
+    assert store._statistics(observations, since=None) == blended
+    assert blended.raw_net_r == pytest.approx(0.6)
+    assert blended.mean_cost_r == pytest.approx(0.2)
+
+    segmented = store._statistics(observations, since=dear_open)
+    assert segmented is not None
+    assert segmented.raw_net_r == pytest.approx(0.8)
+    assert segmented.mean_cost_r == pytest.approx(0.3)
+    assert store._statistics(observations, since=cut) is None
+
+
+def test_config_rebinds_only_while_no_graduation_evidence_is_committed(tmp_path):
+    """A dial change must not brick a store that never committed a proof or a transition.
+
+    The contract digests bind COMMITTED graduation evidence (monotonicity proofs, transitions) to the
+    config/code that produced it. With neither table populated they attest to nothing, and raw
+    observations are config-independent facts — so a re-theorised dial rebinds (loudly) instead of
+    making the runtime unbootable. The moment evidence exists the digest is load-bearing again.
+    """
+    path = tmp_path / "rebind.sqlite3"
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(_closed_position_fills(), []),
+        as_of=NOW + timedelta(seconds=2),
+    )
+    retheorised = calibration.CalibrationConfig(
+        prior_net_r=0.0,
+        shrinkage_k=150.0,
+        minimum_cell_n_eff=100.0,
+        band_a_min=0.20,
+        band_b_min=0.10,
+        band_c_min=0.0,
+        model_version="test-calibration-rebound-v1",
+    )
+
+    rebound = calibration.SqliteCalibrationStore(path, config=retheorised)
+
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_observations"
+        ).fetchone()[0] == 1
+
+    rebound.record_monotonicity_verification(
+        key,
+        verified=True,
+        data_as_of=NOW + timedelta(seconds=2),
+        observed_at=NOW + timedelta(seconds=3),
+        evidence_digest="rebind-locks-here",
+    )
+    with pytest.raises(ValueError, match="config digest mismatch"):
+        calibration.SqliteCalibrationStore(path, config=_config())

@@ -100,7 +100,7 @@ def _hvn_support(lo: float, mid: float, hi: float) -> Level:
     )
 
 
-def _book(*, supports=(), quality=LevelBookQuality.VALID) -> LevelBook:
+def _book(*, supports=(), quality=LevelBookQuality.VALID, abstained=()) -> LevelBook:
     return LevelBook(
         symbol="BTCUSDT",
         frame_id="frame-lvl",
@@ -111,6 +111,7 @@ def _book(*, supports=(), quality=LevelBookQuality.VALID) -> LevelBook:
         resistances=(),
         nodes=(),
         quality=quality,
+        structure_abstained_timeframes=tuple(abstained),
     )
 
 
@@ -455,6 +456,39 @@ def test_trend_alive_trails_the_runner_stop() -> None:
     # sits LOOSER than the pre-S2 83.2 (74.8) — the winner-runner room — and never above mark.
     assert plan.directive.approval.stop_price == pytest.approx(74.8)
     assert 70.0 < plan.directive.approval.stop_price < 83.2
+
+
+def test_an_abstained_micro_window_never_tightens_a_readable_runners_trail() -> None:
+    """LV-1 배선 잠금 (quant REFUTE S2): 미판정 구조가 **보호** 레인을 조이면 안 된다.
+
+    불타기(리스크 증가)는 미판정 활주로에서 fail-close 가 맞지만, 같은 불리언을 러너 트레일이
+    빌려 쓰면 M3 한 윈도의 abstain 이 버퍼를 절반(3.0 -> 1.5)으로 줄여 승자를 잘라낸다 —
+    포획률 목표와 정반대. 그래서 service 는 ``continuation_caution``(측정된 근접만)을 읽는다.
+    같은 tick 을 abstain 있는 책 / 없는 책으로 두 번 돌려 **스톱이 동일**해야 한다.
+    """
+    def _trail_stop(abstained) -> float:
+        plan = _run(
+            _frame(_position(current_stop=40.0), mark_price=110.0),
+            candles=_flat_rising_candles(),
+            level_book=_book(
+                supports=(_hvn_support(100.0, 102.0, 104.0),), abstained=abstained
+            ),
+            config=_TRAIL_CFG,
+            conviction=Conviction(delta=0.3, n_groups=2),
+            favorable_r=0.7,
+            max_favorable_r=0.8,
+            momentum_value=0.3,
+            current_regime=MarketRegime.TREND,
+        )
+        assert plan.decision.situation is Situation.TREND_ALIVE
+        assert isinstance(plan.directive, TightenDirective)
+        return plan.directive.approval.stop_price
+
+    judged = _trail_stop(())
+    abstained = _trail_stop(("3m",))
+    assert abstained == pytest.approx(judged)
+    # 그리고 그 값은 WIDE(3.0) 티어다 — MID(1.5) 로 떨어졌다면 74.8 이 나온다(회귀 감지 지점).
+    assert judged == pytest.approx(49.6)
 
 
 def test_trend_alive_reduces_the_lifecycle_out_of_a_false_exhaustion() -> None:

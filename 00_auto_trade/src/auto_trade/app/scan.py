@@ -157,6 +157,12 @@ def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dic
     Keeps the nearest ``_OBS_MAX_*`` supports (below the mark) and resistances (above) — the book
     already sorts them closest-first — plus the POC/LVN reference nodes. No re-derivation: every
     coordinate is the book's own ``Level.mid`` / kind / role / strength.
+
+    ``structure_abstained_timeframes`` is recorded too (LV-1, codex S2): without it an EMPTY partition
+    is ambiguous forever — "that horizon judged the runway and found nothing" and "that horizon could
+    not judge at all (sub-fee window)" serialize identically, so a post-hoc replay could never tell
+    which one the bot acted on. Additive key; existing readers fetch by explicit key
+    (``dashboard/crypto_reader.py`` ``_obs_levels``) and are unaffected.
     """
     return {
         "mark_price": mark_price,
@@ -167,6 +173,7 @@ def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dic
             _level_summary(level) for level in level_book.resistances[:_OBS_MAX_RESISTANCES]
         ],
         "nodes": [_level_summary(level) for level in level_book.nodes[:_OBS_MAX_NODES]],
+        "structure_abstained_timeframes": list(level_book.structure_abstained_timeframes),
     }
 
 

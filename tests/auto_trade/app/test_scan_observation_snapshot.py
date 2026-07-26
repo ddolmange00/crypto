@@ -11,11 +11,12 @@ import asyncio
 import json
 import sqlite3
 
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.scan import ScanPipeline, _summarize_levels
 from auto_trade.app.types import TickContext
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
 from auto_trade.observe.models import MarketRegime
+from tests.auto_trade.manage.test_payoff import _book
 from tests.auto_trade.scan_fixtures import (
     BASE,
     BASE_PRICE,
@@ -61,6 +62,24 @@ def test_scan_records_observation_summary(tmp_path) -> None:
     # the VPVR level book was summarized; the satisfiable-anchor fixture always emits a POC node
     levels = json.loads(row.levels_json)
     assert any(node["kind"] == "vpvr_poc" for node in levels["nodes"])
+
+
+def test_levels_summary_records_which_horizons_abstained(tmp_path) -> None:
+    """LV-1(codex S2): 빈 파티션의 **사유**가 영속돼야 사후 복기가 가능하다.
+
+    abstain(윈도 range <= 왕복 수수료 -> 노드 미발행)과 "정상 판정했는데 그쪽에 레벨이 없음"은
+    직렬화가 같으면 영원히 구분되지 않는다 — 봇이 어느 상태에서 행동했는지 복구할 수 없다.
+    """
+    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+    asyncio.run(_pipeline(store).run_scan(_tick()))
+
+    levels = json.loads(store.latest("BTCUSDT").levels_json)
+    assert levels["structure_abstained_timeframes"] == []  # 키는 항상 존재(정상 = 빈 목록)
+
+    # abstain 이 있는 책은 그 지평을 그대로 싣는다(요약은 재판정하지 않는 거울).
+    assert _summarize_levels(_book(abstained=("3m",)), 100.0)[
+        "structure_abstained_timeframes"
+    ] == ["3m"]
 
 
 def test_observation_summary_idempotent_across_replayed_ticks(tmp_path) -> None:

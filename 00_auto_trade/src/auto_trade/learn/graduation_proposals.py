@@ -230,20 +230,44 @@ class SqliteGraduationProposalStore:
     # -- read (dashboard approval queue) -------------------------------------
 
     def proposals(
-        self, *, limit: Optional[int] = None
+        self,
+        *,
+        config_digest: str,
+        code_digest: str,
+        limit: Optional[int] = None,
     ) -> Tuple[GraduationCandidate, ...]:
-        """Every stored proposal, most-recently-recorded first (the approval-queue read)."""
-        query = (
-            "SELECT payload_json, as_of FROM graduation_proposals "
-            "ORDER BY recorded_at DESC, rowid DESC"
-        )
-        params: tuple = ()
-        if limit is not None:
-            query += " LIMIT ?"
-            params = (int(limit),)
+        """Stored proposals judged under the CURRENT contract, most-recently-recorded first.
+
+        This table is append-only and immutable, so it keeps proposals produced under dials that no
+        longer exist — a cell judged eligible under an old sample floor stays on disk verbatim after
+        the calibration contract is re-theorised. Returning those would put a candidate in front of
+        대표님 for approval whose verdict the live math no longer supports, so both digests are
+        REQUIRED arguments (no default that silently means "any"): callers pass
+        ``SqliteCalibrationStore.config_digest`` / ``.code_digest``, and rows from any other contract
+        are filtered out rather than silently re-labelled. Filtering happens before ``limit`` so a
+        page is never padded with superseded rows.
+        """
+        if not config_digest.strip() or not code_digest.strip():
+            raise ValueError("config_digest and code_digest must be non-empty")
         with self._connect() as connection:
-            rows = connection.execute(query, params).fetchall()
-        return tuple(_candidate_from_row(row) for row in rows)
+            rows = connection.execute(
+                "SELECT payload_json, as_of FROM graduation_proposals "
+                "ORDER BY recorded_at DESC, rowid DESC"
+            ).fetchall()
+        current = tuple(
+            row
+            for row in rows
+            if _row_contract(row) == (config_digest, code_digest)
+        )
+        if limit is not None:
+            current = current[: max(int(limit), 0)]
+        return tuple(_candidate_from_row(row) for row in current)
+
+
+def _row_contract(row: sqlite3.Row) -> tuple[str, str]:
+    """The (config, code) digests the stored proposal was judged under."""
+    payload = json.loads(row["payload_json"])
+    return payload["config_digest"], payload["code_digest"]
 
 
 def _candidate_from_row(row: sqlite3.Row) -> GraduationCandidate:

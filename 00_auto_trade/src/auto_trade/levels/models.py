@@ -144,6 +144,13 @@ class LevelBook:
     quality: LevelBookQuality
     errors: Tuple[str, ...] = ()
     naked_pocs: Tuple[NakedPocFact, ...] = ()
+    #: Timeframes whose window was narrower than one round trip and therefore resolved NO structure
+    #: (LV-1, 2026-07-26 — ``profile.structure_abstained``). This is NOT an error: the profile built
+    #: fine and answered honestly that the question is unanswerable at that horizon, so it does NOT
+    #: degrade ``quality`` (a DEGRADED book stops scenario materialization system-wide). It exists so
+    #: a consumer can tell "no level on that side" (a real, informative read) apart from "that horizon
+    #: was never judged" (an absence of information) — the two must not both read as clear runway.
+    structure_abstained_timeframes: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         symbol = _non_empty(self.symbol, "symbol").upper()
@@ -182,6 +189,12 @@ class LevelBook:
                     ):
                         raise ValueError("level provenance exceeds book watermark")
         object.__setattr__(self, "errors", tuple(self.errors))
+        abstained = tuple(
+            _non_empty(value, "abstained timeframe") for value in self.structure_abstained_timeframes
+        )
+        if len(set(abstained)) != len(abstained):
+            raise ValueError("duplicate abstained timeframe")
+        object.__setattr__(self, "structure_abstained_timeframes", abstained)
         naked_pocs = tuple(self.naked_pocs)
         if any(not isinstance(fact, NakedPocFact) for fact in naked_pocs):
             raise ValueError("naked_pocs must contain NakedPocFact")

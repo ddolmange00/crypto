@@ -93,7 +93,7 @@ def _config():
     return calibration.CalibrationConfig(
         prior_net_r=0.0,
         shrinkage_k=1.0,
-        minimum_n_eff=1.0,
+        minimum_cell_n_eff=1.0,
         band_a_min=0.20,
         band_b_min=0.10,
         band_c_min=0.0,
@@ -269,7 +269,9 @@ def test_proposals_round_trip_and_idempotent(tmp_path):
     # Same proof identity re-recorded (a later tick, same data) → idempotent no-op, not a duplicate.
     assert proposals.record(candidate, now=NOW + timedelta(seconds=99)) is False
 
-    stored = proposals.proposals()
+    stored = proposals.proposals(
+        config_digest=store.config_digest, code_digest=store.code_digest
+    )
     assert len(stored) == 1
     assert stored[0].cell_key == KEY
     assert stored[0].proposed_state == GraduationState.ARMED_TIERED.value
@@ -311,6 +313,55 @@ def test_divergent_payload_under_existing_key_conflicts(tmp_path):
         proposals.record(candidate, now=NOW + timedelta(seconds=3))
 
 
+def test_approval_queue_hides_proposals_judged_under_superseded_dials(tmp_path):
+    """A rebind must not leave old-contract candidates sitting in the approval queue.
+
+    The proposals table is append-only, so a candidate judged eligible under the OLD sample floor
+    survives verbatim after the calibration contract is re-theorised. Showing it for approval would
+    ask 대표님 to arm a cell whose verdict the current math no longer produces.
+    """
+    cal_path = tmp_path / "calibration.sqlite3"
+    prop_path = tmp_path / "learning.sqlite3"
+    store = SqliteCalibrationStore(cal_path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    )
+    as_of = NOW + timedelta(seconds=2)
+    proposals = SqliteGraduationProposalStore(prop_path)
+    proposals.record_candidates(
+        store.evaluate_graduation_candidates(as_of=as_of), now=as_of
+    )
+    assert len(
+        proposals.proposals(
+            config_digest=store.config_digest, code_digest=store.code_digest
+        )
+    ) == 1
+
+    # No graduation evidence was committed, so a re-theorised config rebinds the calibration store.
+    rebound = SqliteCalibrationStore(
+        cal_path,
+        config=calibration.CalibrationConfig(
+            prior_net_r=0.0,
+            shrinkage_k=150.0,
+            minimum_cell_n_eff=100.0,
+            band_a_min=0.20,
+            band_b_min=0.10,
+            band_c_min=0.0,
+            model_version="test-graduation-v2",
+        ),
+    )
+    assert rebound.config_digest != store.config_digest
+
+    assert proposals.proposals(
+        config_digest=rebound.config_digest, code_digest=rebound.code_digest
+    ) == ()
+    # The row is not deleted — it is simply no longer presented as current.
+    assert _table_count(prop_path, "graduation_proposals") == 1
+    with pytest.raises(ValueError, match="must be non-empty"):
+        proposals.proposals(config_digest=" ", code_digest=rebound.code_digest)
+
+
 def test_proof_runner_and_recorder_leave_lookup_untouched_end_to_end(tmp_path):
     """The full record-only lane (evaluate → record_candidates) applies nothing to the live edge."""
     cal_path = tmp_path / "calibration.sqlite3"
@@ -323,7 +374,11 @@ def test_proof_runner_and_recorder_leave_lookup_untouched_end_to_end(tmp_path):
     proposals = SqliteGraduationProposalStore(prop_path)
     proposals.record_candidates(store.evaluate_graduation_candidates(as_of=as_of), now=as_of)
 
-    assert len(proposals.proposals()) == 1
+    assert len(
+        proposals.proposals(
+            config_digest=store.config_digest, code_digest=store.code_digest
+        )
+    ) == 1
     assert _table_count(cal_path, "calibration_transitions") == 0
     assert _table_count(cal_path, "calibration_monotonicity") == 0
     assert _lookup(store, as_of + timedelta(seconds=1)).graduated is False

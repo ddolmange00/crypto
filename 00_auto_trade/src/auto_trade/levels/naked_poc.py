@@ -173,7 +173,10 @@ def build_naked_poc_facts(
             watermark=session_close,
             config=config,
         )
-        if profile is None:
+        if profile is None or profile.structure_abstained:
+            # LV-1: a session whose whole range fits inside one round trip resolves no structure, so
+            # its argmax bin is not a virgin-POC magnet — publishing it would re-open the same
+            # "fake structure from a sub-fee window" path the book-level abstain closes.
             continue
         half_bin = profile.bin_size / 2
         band = PocBand(profile.poc - half_bin, profile.poc, profile.poc + half_bin)

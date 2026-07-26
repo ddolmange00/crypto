@@ -126,7 +126,9 @@ def _level(
     )
 
 
-def _book(*, supports=(), resistances=(), quality=LevelBookQuality.VALID) -> LevelBook:
+def _book(
+    *, supports=(), resistances=(), quality=LevelBookQuality.VALID, abstained=()
+) -> LevelBook:
     return LevelBook(
         symbol="BTCUSDT",
         frame_id="frame-lvl",
@@ -137,6 +139,7 @@ def _book(*, supports=(), resistances=(), quality=LevelBookQuality.VALID) -> Lev
         resistances=tuple(resistances),
         nodes=(),
         quality=quality,
+        structure_abstained_timeframes=tuple(abstained),
     )
 
 

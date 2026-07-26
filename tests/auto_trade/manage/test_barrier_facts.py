@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from auto_trade.levels.models import LevelBookQuality, LevelKind, LevelRole
 from auto_trade.manage.barrier_facts import (
     ProfitBarrierConfig,
@@ -11,9 +13,12 @@ from auto_trade.manage.barrier_facts import (
     pyramid_structure_reads,
 )
 from auto_trade.manage.models import Situation
-from auto_trade.observe.models import CandleBar
+from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.service import _runner_slack_mult
+from auto_trade.observe.models import CandleBar, MarketRegime
 from auto_trade.strategy.models import Side
 
+from tests.auto_trade.manage.test_adds import _pyramid, _situations
 from tests.auto_trade.manage.test_payoff import _book, _frame, _hvn_support, _level, _position
 
 CFG = ProfitBarrierConfig()  # min_favorable_r 0.3
@@ -234,3 +239,96 @@ def test_pyramid_reads_fail_closed_on_unusable_book_and_no_candle():
     good = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
     reads2 = pyramid_structure_reads(_long_frame(113.0), good, (), config=CFG)
     assert (reads2.continuation_break, reads2.barrier_room_ok, reads2.forward_barrier) == (False, False, False)
+
+
+# ===================== LV-1: 미판정 지평 ≠ 청명한 활주로 (fail-open 봉합) =====================
+# C5' 이후 sub-fee 윈도는 노드를 하나도 발행하지 않는다. 그 상태에서 "전방 배리어 없음"을 그대로
+# 청명으로 읽으면, 이 파일에서 유일하게 **부재가 허가로 바뀌는** 경로가 된다(리스크 증가 = 불타기).
+
+
+def test_clear_runway_is_denied_and_flagged_when_a_window_abstained():
+    # 전방 major 레벨 없음 + 어떤 윈도가 구조 abstain → 활주로는 "비었다"가 아니라 "못 봤다".
+    book = _book(abstained=("3m",))
+    reads = pyramid_structure_reads(_long_frame(113.0), book, _flat(16), config=CFG)
+    assert reads.barrier_room_ok is False       # 리스크 증가는 긍정 판독이 있을 때만
+    assert reads.barrier_room_unjudged is True  # "너무 가까움"이 아니라 "미판정"
+    assert reads.forward_barrier is False
+    # ...그러나 보호 레인은 조이지 않는다(측정된 근접이 아니므로) — quant REFUTE S2.
+    assert reads.continuation_caution is False
+
+
+def test_clear_runway_still_permits_when_no_window_abstained():
+    # 과차단 금지 회귀: 판정 가능한 책에서 전방이 실제로 비어 있으면 예전 그대로 True.
+    book = _book()
+    reads = pyramid_structure_reads(_long_frame(113.0), book, _flat(16), config=CFG)
+    assert reads.barrier_room_ok is True
+    assert reads.barrier_room_unjudged is False
+    assert reads.continuation_caution is False
+
+
+def test_measured_room_governs_even_when_another_window_abstained():
+    # abstain 은 "배리어를 못 찾은" tick 만 fail-close 한다. 실제로 찾은 tick 은 측정된 room 이 지배 —
+    # 멀면 통과(과차단 금지), 가까우면 기존대로 차단, 둘 다 unjudged 가 아니다.
+    far = _book(resistances=(_hvn_resistance(102.5, 103.0, 103.5),), abstained=("3m",))
+    far_reads = pyramid_structure_reads(_long_frame(100.0), far, _flat(16), config=CFG)
+    assert (far_reads.barrier_room_ok, far_reads.barrier_room_unjudged) == (True, False)
+    assert far_reads.continuation_caution is False
+    near = _book(resistances=(_hvn_resistance(100.5, 101.0, 101.5),), abstained=("3m",))
+    near_reads = pyramid_structure_reads(_long_frame(100.0), near, _flat(16), config=CFG)
+    assert (near_reads.barrier_room_ok, near_reads.barrier_room_unjudged) == (False, False)
+    # 측정된 근접 = 보호 레인도 caution (트레일 WIDE 보류는 여기서만).
+    assert near_reads.continuation_caution is True
+
+
+def _slack(reads, config: PayoffConfig) -> float:
+    """service.py 배선을 그대로 재현: 보호 레인은 ``continuation_caution`` 을 읽는다.
+
+    실제 배선 자체(service.py 의 그 한 줄)는 end-to-end 로 잠긴다 —
+    ``test_service_soft.test_an_abstained_micro_window_never_tightens_a_readable_runners_trail``.
+    여기서는 reads 계약과 두 레인의 방향성만 본다.
+    """
+    return _runner_slack_mult(
+        frozenset({Situation.TREND_ALIVE}),
+        1.0,
+        config,
+        current_regime=MarketRegime.TREND,
+        continuation_intact=not reads.continuation_caution,
+    )
+
+
+def test_unjudged_structure_blocks_the_pyramid_but_never_tightens_the_runner_trail():
+    """전파 회귀 (quant REFUTE S2): 두 소비자의 fail-safe 방향이 반대다.
+
+    미판정 활주로에서 **리스크 증가**(불타기)는 막아야 하지만, **보호**(러너 트레일)를 조이면 정보
+    부재를 이유로 승자를 잘라 포획률 목표와 정반대가 된다. M3 한 윈도 abstain 이 H1 구조가 멀쩡한
+    러너의 트레일을 좁히지 않는지까지 잠근다.
+    """
+    trail_config = PayoffConfig()
+    abstained = pyramid_structure_reads(_long_frame(113.0), _book(abstained=("3m",)), _flat(16), config=CFG)
+    judged = pyramid_structure_reads(_long_frame(113.0), _book(), _flat(16), config=CFG)
+
+    # ① 05/08 리스크-증가 레인: service 가 넘기는 그대로 (adds.py 는 LevelBook 을 모른다).
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(barrier_room_ok=abstained.barrier_room_ok)
+    )
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(barrier_room_ok=judged.barrier_room_ok)
+    )
+
+    # ② 보호 레인: 미판정이어도 WIDE 유지 (판정 가능한 책과 같은 티어).
+    assert _slack(abstained, trail_config) == pytest.approx(trail_config.trail_runner_slack_strong)
+    assert _slack(judged, trail_config) == pytest.approx(trail_config.trail_runner_slack_strong)
+
+    # ③ 반면 **측정된** 근접 배리어는 예전 그대로 WIDE 를 보류한다(회귀 잠금).
+    near = _book(resistances=(_hvn_resistance(100.5, 101.0, 101.5),), abstained=("3m",))
+    near_reads = pyramid_structure_reads(_long_frame(100.0), near, _flat(16), config=CFG)
+    assert _slack(near_reads, trail_config) == pytest.approx(trail_config.trail_runner_slack)
+    # 사용 불가 책(_NO_STRUCTURE)도 보수적 기본값(MID)을 유지한다 — 기존 거동 그대로.
+    unusable = pyramid_structure_reads(
+        _long_frame(113.0),
+        _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),), quality=LevelBookQuality.UNUSABLE),
+        _flat(16),
+        config=CFG,
+    )
+    assert unusable.continuation_caution is True
+    assert _slack(unusable, trail_config) == pytest.approx(trail_config.trail_runner_slack)

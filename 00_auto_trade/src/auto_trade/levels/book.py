@@ -111,6 +111,7 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     resistances: List[Level] = []
     nodes: List[Level] = []
     errors = []
+    abstained_timeframes: List[str] = []
     for timeframe, candles in sorted(snapshot.candles.items(), key=lambda item: item[0].value):
         profile = build_volume_profile(
             candles,
@@ -120,6 +121,14 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
         )
         if profile is None:
             errors.append(f"{timeframe.value}: profile unavailable")
+            continue
+        if profile.structure_abstained:
+            # LV-1 (2026-07-26): 이 윈도는 구조 질문에 답하지 못한다(range <= 왕복 수수료). HVN/LVN 은
+            # C5' 가 이미 비웠지만 POC 는 히스토그램 argmax 라 병합 술어와 무관하게 살아남아, 같은
+            # 윈도에서 "가짜 구조 미발행" 계약을 우회한 채 major 배리어·구조 TP 앵커로 소비돼 왔다.
+            # 노드 전체를 동반 abstain 하고, 그 사실을 책에 기록해 소비자가 "전방에 레벨 없음"과
+            # "그 지평을 판정하지 못함"을 구분할 수 있게 한다.
+            abstained_timeframes.append(timeframe.value)
             continue
         for node in profile.hvn:
             role = LevelRole.SUPPORT if node.price < mark_price else LevelRole.RESISTANCE
@@ -181,6 +190,7 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
         quality=quality,
         errors=tuple(errors),
         naked_pocs=naked_pocs,
+        structure_abstained_timeframes=tuple(abstained_timeframes),
     )
 
 
