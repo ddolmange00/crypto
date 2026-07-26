@@ -259,7 +259,9 @@ def test_derivative_dislocation_unavailable_records_coverage(funding):
     )
 
 
-# ── Six unimplemented overlays: contract skeleton + coverage telemetry only ──
+# ── Five unimplemented overlays: contract skeleton + coverage telemetry only ──
+# (EVENT_WINDOW left this set on 2026-07-26 — P2-O6 gave it a credential-free feed; its own
+# contract is locked in ``test_conditions_event_window.py``.)
 def test_unimplemented_overlays_never_active_but_report_coverage():
     result = classify_market_conditions(
         candles_1h=_candles_from_closes(_TREND),
@@ -271,12 +273,12 @@ def test_unimplemented_overlays_never_active_but_report_coverage():
         MarketOverlay.DATA_DEGRADED,
         MarketOverlay.LIQUIDATION_CASCADE,
         MarketOverlay.LIQUIDITY_DROUGHT,
-        MarketOverlay.EVENT_WINDOW,
         MarketOverlay.EXCHANGE_DEGRADED,
     }
     assert not (result.overlays & unimplemented)
     coverage = [e for e in result.evidence if "coverage=unimplemented" in e]
     assert len(coverage) == len(unimplemented)
+    assert MarketOverlay.EVENT_WINDOW not in unimplemented
 
 
 # ── Replay determinism + entered_at/revision contract ──

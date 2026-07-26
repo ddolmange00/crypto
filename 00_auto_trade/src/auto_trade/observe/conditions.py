@@ -29,9 +29,10 @@ calibration candidate):
     UNKNOWN would silence every downstream weapon (trade-0 regression), so the split
     is locked by the test matrix.
 
-Overlay condition specs (implemented — 2 of 8; the other 6 are contract skeletons with
+Overlay condition specs (implemented — 3 of 8; the other 5 are contract skeletons with
 coverage telemetry only, see ``_UNIMPLEMENTED_OVERLAYS``). An overlay false-positive
-DEFERs an entire symbol, so the implemented pair is minimal and conservative:
+DEFERs an entire symbol unless the overlay is demoted to observe-only, so the implemented
+set is minimal and conservative:
 
     VOL_SHOCK
       required facts   : >= atr_period+2 closed 1h candles (ATR%/price series)
@@ -52,6 +53,18 @@ DEFERs an entire symbol, so the implemented pair is minimal and conservative:
       minimum evidence : 1 VALID funding sample
       missing-data     : overlay off + coverage evidence
       revision rule    : point-in-time — does not enter the hysteresis timeline
+
+    EVENT_WINDOW (P2-O6)
+      required facts   : an injected versioned ``EventWindowFact`` (observe/event_window)
+      enter condition  : a USABLE fact whose window is RELEASE (D-3h..D+1h) or POST_VOL
+      exit condition   : the window's own geometry (the schedule is the state — no hysteresis)
+      minimum evidence : a published, fresh, past-dated reading; every other status records
+                         the reason (missing / stale / future / error / schedule_exhausted)
+      missing-data     : overlay off + coverage evidence, never a measured "no event"
+      revision rule    : the publisher's monotonic revision travels ON the fact, not in the
+                         hysteresis timeline (this overlay is not path-dependent)
+      gating           : DEMOTED to observe-only (models.OBSERVE_ONLY_OVERLAYS) — the window is
+                         a 06 SIZE dial (risk/event_window_policy), never an entry veto
 
 Wiring contract (the I-2 integrator that calls this producer MUST honor these three — they
 are what keeps the re-derived facts replay-deterministic and lookahead-free):
@@ -75,6 +88,14 @@ are what keeps the re-derived facts replay-deterministic and lookahead-free):
   3. Funding unit = per-interval funding-rate fraction (e.g. 0.0003 = 0.03% per funding
      interval), matching ``_DERIV_ENTER``. Do not pass an annualized or percent-scaled
      value or the DERIVATIVE_DISLOCATION magnitude comparison is wrong.
+
+  4. ``event_window`` (P2-O6, optional) = the versioned :class:`EventWindowFact` read ONCE per scan
+     tick from ``LatestMarketContextHolder.latest_event_window`` and passed unchanged for every
+     symbol of that frame, so one frame carries one revision. This producer only RECORDS it (fact,
+     not policy): an active window sets the EVENT_WINDOW overlay — demoted to observe-only in
+     ``models.OBSERVE_ONLY_OVERLAYS``, so it cannot veto a detector or a materialization — and the
+     evidence line carries the status/revision/digest. Absent (None) = "no reading published",
+     reported as coverage, never as a measured "no event".
 """
 
 from __future__ import annotations
@@ -83,7 +104,12 @@ import math
 from datetime import datetime
 from typing import List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from auto_trade.observe.event_window import (
+    EventWindowFact,
+    EventWindowSourceStatus,
+)
 from auto_trade.observe.indicators import hurst_exponent, wilder_adx
+from auto_trade.observe.macro_calendar import EventWindow
 from auto_trade.observe.models import (
     CandleBar,
     MarketConditionSet,
@@ -191,14 +217,16 @@ _REGIME_BY_LABEL = {
     "transition": MarketRegime.TRANSITION,
 }
 
-# Six overlays kept as contract skeletons only (never activated) with a coverage reason.
+# Overlays kept as contract skeletons only (never activated) with a coverage reason.
 # Inventing thresholds/feeds for these would be a guess (0-A) or a duplicate.
+# EVENT_WINDOW left this map on 2026-07-26 (P2-O6): its feed is the credential-free
+# ``observe/event_window`` publisher, so claiming "no_feed" about a fact we can compute was the
+# false absence the audit named. It is now carried below from the injected EventWindowFact.
 _UNIMPLEMENTED_OVERLAYS = {
     MarketOverlay.CONTAGION: "no_formula_source(await_research)",
     MarketOverlay.DATA_DEGRADED: "duplicate_of_materializer_non_healthy_defer(via_negativa)",
     MarketOverlay.LIQUIDATION_CASCADE: "no_feed(ws_trade_stream_unbuilt)",
     MarketOverlay.LIQUIDITY_DROUGHT: "no_feed(l2_depth_unbuilt)",
-    MarketOverlay.EVENT_WINDOW: "no_feed(o6_macro_calendar_unbuilt)",
     MarketOverlay.EXCHANGE_DEGRADED: "no_feed(exchange_incident_unbuilt)",
 }
 _UNIMPLEMENTED_COVERAGE: Tuple[str, ...] = tuple(
@@ -397,12 +425,60 @@ def _entered_at_and_revision(
     return window[entered_index].close_time, revision
 
 
+def _event_window_evidence(fact: EventWindowFact) -> str:
+    """One evidence line carrying the whole event-window provenance (single token + version).
+
+    Same shape for every status so a log/replay parser never has to branch: the leading
+    ``event_window=<label>`` is the six-way status axis (``EventWindowFact.label``), followed by the
+    revision + schedule digest that identify WHICH reading was consumed, then either the event
+    identity (usable) or the fallback reason (unusable).
+    """
+    head = (
+        f"event_window={fact.label} revision={fact.revision} "
+        f"digest={fact.schedule_digest or 'none'} source={fact.source or 'none'}"
+    )
+    if fact.usable:
+        if fact.window is EventWindow.NONE:
+            runway = "none" if fact.runway_days is None else str(fact.runway_days)
+            return f"{head} runway_days={runway}"
+        scheduled = "none" if fact.scheduled_at is None else fact.scheduled_at.isoformat()
+        kind = "none" if fact.event_kind is None else fact.event_kind.value
+        return f"{head} kind={kind} scheduled_at={scheduled}"
+    return f"{head} reason={fact.fallback_reason}"
+
+
+def _event_window_facts(
+    fact: Optional[EventWindowFact], captured_at: datetime
+) -> Tuple[bool, str]:
+    """``(overlay_active, evidence)`` for the event axis — record-only, never a policy.
+
+    A fact resolved AFTER this frame's capture clock is demoted to FUTURE here (defense in depth):
+    the holder already refuses a publication from the reader's future, but the frame's own watermark
+    is a different, EARLIER instant than the tick's read clock, so the frame re-asserts it against
+    ``captured_at`` rather than trusting the caller's timing.
+    """
+    if fact is None:
+        return False, "event_window=unpublished coverage=no_event_window_fact"
+    if (
+        fact.usable
+        and fact.resolved_at is not None
+        and fact.resolved_at > captured_at
+    ):
+        return False, (
+            f"event_window={EventWindowSourceStatus.FUTURE.value} revision={fact.revision} "
+            f"digest={fact.schedule_digest or 'none'} source={fact.source or 'none'} "
+            "reason=resolved_after_frame_watermark"
+        )
+    return fact.active, _event_window_evidence(fact)
+
+
 def classify_market_conditions(
     *,
     candles_1h: Sequence[CandleBar],
     funding: Optional[Observed[object]],
     captured_at: datetime,
     dials: Optional[Mapping[str, float]] = None,
+    event_window: Optional[EventWindowFact] = None,
 ) -> MarketConditionSet:
     """Re-derive market-condition facts from a closed 1h window + point-in-time funding.
 
@@ -482,6 +558,11 @@ def classify_market_conditions(
             f"derivative_dislocation abs_funding={abs(funding_value):.5f}"
             f"<enter{resolved.deriv_enter}"
         )
+
+    event_active, event_evidence = _event_window_facts(event_window, captured_at)
+    if event_active:
+        overlays.add(MarketOverlay.EVENT_WINDOW)
+    evidence.append(event_evidence)
 
     adx_text = f"{adx_value:.2f}" if adx_value is not None else "none"
     hurst_text = f"{hurst_value:.3f}" if hurst_value is not None else "none"

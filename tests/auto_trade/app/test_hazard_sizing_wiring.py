@@ -15,11 +15,10 @@ RELEASE 창 ×0.5) · 뉴스 hazard(CRITICAL ×0.5 / ELEVATED ×0.75) · 변동�
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from auto_trade.observe.macro_calendar import EventContext, EventWindow
-from auto_trade.observe.market_context import MarketContext, UsMarketContext
-from auto_trade.observe.us_session import UsSessionState
+from auto_trade.observe.event_window import EventSchedulePublication
+from auto_trade.observe.macro_calendar import EventKind, MacroEvent
 
 from tests.auto_trade.app.test_bootstrap_runtime import _build
 
@@ -43,35 +42,36 @@ def test_entry_and_manage_share_one_macro_holder(tmp_path):
     assert entry_holder is manage_holder
 
 
-def test_published_event_context_actually_shrinks_entry_size(tmp_path):
+def test_published_event_schedule_actually_shrinks_entry_size(tmp_path):
     """publish 된 RELEASE 창이 엔트리 사이징까지 도달해 실제로 축소하는가.
 
-    배선 존재만 보면 "연결은 됐는데 값이 안 흐르는" 경우를 놓친다 — 홀더에 publish 하고 파이프라인이
-    내놓는 한도가 줄어드는지 end-to-end 로 확인한다.
+    배선 존재만 보면 "연결은 됐는데 값이 안 흐르는" 경우를 놓친다 — 이벤트 레인에 publish 하고
+    파이프라인이 내놓는 한도가 줄어드는지 end-to-end 로 확인한다.
+
+    주의(P2-O6): 이벤트 축의 SSOT 는 발행된 **일정**이다(``latest_event_window`` = read-time 재판정).
+    ``MarketContext.events`` 는 그 프레임의 저널 스탬프일 뿐 판정 입력이 아니므로, 여기서는 실제
+    생산자(``EventWindowPublisher``)로 발행한다.
     """
     assembled = _build(tmp_path)
     entry = assembled.ticks._entry_pipeline
+    # A one-event schedule whose release window contains ``now`` (D-1h).
     now = datetime.now(timezone.utc)
+    event = MacroEvent(
+        kind=EventKind.FOMC, label="FOMC", scheduled_at=now + timedelta(hours=1)
+    )
 
     baseline = entry._event_scaled_limits(now)
     assert baseline.target_notional_fraction == entry._limits.target_notional_fraction
 
-    entry._market_context_holder.publish(
-        MarketContext(
-            resolved_at=now,
-            us_market=UsMarketContext(
-                resolved_at=now, session_state=UsSessionState.REGULAR, fields={}
-            ),
-            events=EventContext(
-                resolved_at=now,
-                window=EventWindow.RELEASE,
-                active_event=None,
-                next_event=None,
-                runway_days=120,
-                exhausting=False,
-            ),
+    entry._market_context_holder.publish_event_window(
+        EventSchedulePublication(
+            published_at=now,
+            schedule=(event,),
+            schedule_digest="fomc-only-probe",
+            source="local_schedule",
         )
     )
+
     scaled = entry._event_scaled_limits(now)
     assert scaled.target_notional_fraction < baseline.target_notional_fraction, (
         "RELEASE 창을 publish 했는데 엔트리 사이즈가 줄지 않았다 — 값이 흐르지 않는 배선"

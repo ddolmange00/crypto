@@ -42,6 +42,7 @@ from typing import Callable, Mapping, Optional, Tuple
 
 from auto_trade.observe.builder import build_symbol_snapshot, coherent_watermark
 from auto_trade.observe.conditions import classify_market_conditions
+from auto_trade.observe.event_window import EventWindowFact
 from auto_trade.observe.health import FieldRequirement
 from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality, Observed
@@ -158,6 +159,7 @@ def build_symbol_frame(
     clock: Callable[[], Tuple[datetime, float]],
     fetch_limits: Mapping[Timeframe, int],
     conditions_dials: Optional[Mapping[str, float]] = None,
+    event_window: Optional[EventWindowFact] = None,
 ) -> SymbolSnapshot:
     """Assemble one coherent :class:`SymbolSnapshot` for ``symbol`` from public GETs.
 
@@ -168,6 +170,11 @@ def build_symbol_frame(
     ``(captured_at, monotonic_now)`` pair for this tick — so no field's event_time can
     lead the capture clock (no lookahead) and the cache-age is well defined. Blocking
     transport I/O runs on the calling thread; the scan scheduler bridges it to asyncio.
+
+    ``event_window`` is the symbol-INDEPENDENT macro-event reading for this frame (P2-O6), read once
+    per scan tick by the caller and passed unchanged for every symbol so one frame carries one
+    revision. Capture does not resolve it itself — a per-symbol resolution would let two symbols of
+    the same tick disagree about the macro window (the V2 IMP-361 drift, in a new coat).
     """
     # Fetch each kline window with its transport receive clock. A bar still forming when its window
     # was RECEIVED must not be promoted to a closed bar by the later single capture clock (repaint) —
@@ -225,6 +232,7 @@ def build_symbol_frame(
         funding=funding_observed,
         captured_at=captured_at,
         dials=conditions_dials,
+        event_window=event_window,
     )
 
     return build_symbol_snapshot(

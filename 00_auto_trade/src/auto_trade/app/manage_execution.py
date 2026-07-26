@@ -84,8 +84,10 @@ from auto_trade.infra.decision_journal import (
     SqliteDecisionJournal,
 )
 from auto_trade.infra.effect_store import (
+    PENDING_EXIT_NONE,
     EffectState,
     OpenProtectedPosition,
+    PendingExitEffect,
     PositionMarker,
     SqliteEffectStore,
 )
@@ -141,10 +143,16 @@ from auto_trade.manage.intent import (
     TightenDirective,
 )
 from auto_trade.manage.journal import build_decision_record, decision_record_digest
+from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState
 from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.service import ManageTickPlan, run_manage_tick, more_protective_stop
+from auto_trade.manage.service import (
+    REASON_EXIT_ALREADY_IN_FLIGHT,
+    ManageTickPlan,
+    more_protective_stop,
+    run_manage_tick,
+)
 from auto_trade.manage.signal_exit import SignalExitConfig
 from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.risk.management import (
@@ -172,6 +180,10 @@ from auto_trade.observe.models import (
 )
 from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
+from auto_trade.risk.hazard_sizing_policy import (
+    apply_size_multiplier,
+    hazard_size_multiplier,
+)
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskDecision, RiskLimits
 from auto_trade.risk.sizing import SizingTrace
@@ -953,6 +965,36 @@ class ManageExecutionPipeline:
             as_of, self._macro_context_max_age_seconds
         )
 
+    def _hazard_scaled_limits(self, as_of: datetime) -> RiskLimits:
+        """``self._limits`` shrunk by the hazard axes for a RISK-INCREASING manage action (ADD).
+
+        Same policy module, same composition and same ratio-preserving application as the entry lane
+        (``risk/hazard_sizing_policy``) — the ADD lane must not re-derive its own version of "how big
+        during a FOMC release". Reads are isolated per lane and the whole thing is fail-soft: any
+        fault leaves the unscaled limits, so a hazard read can never refuse an ADD (the risk engine's
+        own gates still decide that).
+
+        Risk-REDUCING actions (exits, stop tightening) never call this: shrinking their limits could
+        only get in the way of a protective action.
+        """
+        holder = self._market_context_holder
+        if holder is None:
+            return self._limits
+        fact = None
+        reader = getattr(holder, "latest_event_window", None)
+        if callable(reader):
+            try:
+                fact = reader(as_of, self._macro_context_max_age_seconds)
+            except Exception:  # noqa: BLE001 — observation never blocks a manage decision
+                logger.debug("manage event window read failed", exc_info=True)
+        try:
+            context = self._latest_macro_context(as_of)
+        except Exception:  # noqa: BLE001 — numeric-lane fault takes down neither hazard axis
+            logger.debug("manage macro context read failed", exc_info=True)
+            context = None
+        multiplier = hazard_size_multiplier(event_window=fact, macro_context=context)
+        return apply_size_multiplier(self._limits, multiplier)
+
     # -- tick ----------------------------------------------------------------
 
     def run_once(self, now: datetime) -> ManageExecutionReport:
@@ -1157,6 +1199,18 @@ class ManageExecutionPipeline:
         planned_add_leg = self._planned_add_leg(stored, position, frame.frame_id)
         has_unknown_orders = self._unknown_orders_for(position)
         add_cell_key = self._add_cell_key(stored, snapshot, position.position_side)
+        # M10: the lifecycle's durable process inputs (prior / in-flight exit / fill grace) + the
+        # pending effect's provenance. ``bars_held`` is computed ONCE here and shared by the fill-grace
+        # read and the soft-fact input below (one source — the two can never disagree).
+        bars_held = self._bars_held(position, snapshot)
+        lifecycle_pending = self._lifecycle_pending(
+            position,
+            frame_id=frame.frame_id,
+            observed_at=frame.observed_at,
+            now=now,
+            bars_held=bars_held,
+            has_unknown_orders=has_unknown_orders,
+        )
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -1176,7 +1230,7 @@ class ManageExecutionPipeline:
             # and mapped back to the enum. A legacy/absent stamp -> None -> REGIME_TRANSITION
             # abstains (판정 불가) rather than firing on a fabricated regime.
             birth_regime=_regime_from_stored(position.birth_regime),
-            bars_held=self._bars_held(position, snapshot),
+            bars_held=bars_held,
             soft_config=self._soft_config,
             declared_disqualifiers=declared_disqualifiers,
             funding_rate=funding_rate,
@@ -1199,6 +1253,7 @@ class ManageExecutionPipeline:
             adverse_flow_config=self._adverse_flow_config,
             planned_add_leg=planned_add_leg,
             has_unknown_orders=has_unknown_orders,
+            lifecycle_pending=lifecycle_pending,
             cell_key=add_cell_key,
             add_config=self._add_config,
             # B4: the symbol-agnostic O6 macro read (None when the holder is absent/stale) + the
@@ -1223,7 +1278,17 @@ class ManageExecutionPipeline:
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
         self._record_decision(
-            plan, frame, favorable_r, max_favorable_r, kill_exit, evaluated_at=now
+            plan,
+            frame,
+            favorable_r,
+            max_favorable_r,
+            kill_exit,
+            evaluated_at=now,
+            pending=lifecycle_pending,
+            # P2-D0-c: WHOSE position this decision managed (birth weapon/regime/side/style). Stamped
+            # here because the ``scenarios`` join that used to answer it is reaped — without it a loss
+            # cannot be attributed to a weapon after the fact.
+            cell_key=self._birth_cell_key(stored, position),
         )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
@@ -1251,6 +1316,8 @@ class ManageExecutionPipeline:
         max_favorable_r: Optional[float],
         kill_exit: Optional["KillExitFlatten"] = None,
         evaluated_at: Optional[datetime] = None,
+        pending: Optional[LifecyclePendingFacts] = None,
+        cell_key: Optional[CellKey] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1296,6 +1363,15 @@ class ManageExecutionPipeline:
         ):
             self._record_stop_no_effect(plan, frame, evaluated_at=evaluated_at)
             return
+        # M10 S0-1: a PARTIAL_EXIT suppressed because a fresh exit is already in flight executed
+        # NOTHING, and its ``reason`` is frame-VOLATILE (the first tick of this frame journalled
+        # ``accepted``; a re-tick after the claim landed would present ``exit_already_in_flight`` under
+        # the SAME decision_id = exactly the phantom DecisionJournalConflict the tighten no-effect
+        # suppression above exists to prevent). So it rides the 09 no-effect census instead, where the
+        # typed reason is the discriminator.
+        if plan.directive is None and plan.reason == REASON_EXIT_ALREADY_IN_FLIGHT:
+            self._record_stop_no_effect(plan, frame, evaluated_at=evaluated_at)
+            return
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
         # fires even on an UNFRESH frame (구조확정 2). The 09 event's event_time/observed_at/ingested_at
         # stay at the frame watermark for crash-retry idempotency (see the clock note below), but on a
@@ -1334,6 +1410,17 @@ class ManageExecutionPipeline:
         available_at = watermark
         if kill_tripped_at is not None and kill_tripped_at > watermark:
             available_at = kill_tripped_at
+        # M10 S0-2 (same rule as the kill anchor above): the record's payload also carries
+        # ``pending_since`` — a durable instant read from the EFFECT plane, which is NOT bounded by this
+        # frame's watermark (a frozen frame is re-ticked for ~30s, and a claim landing inside that window
+        # is stamped at wall time). Publishing the record as available at the watermark would let a
+        # point-in-time replay see provenance that was not yet durable then (a lookahead). Availability
+        # is therefore max(watermark, kill tripped_at, pending_since) — deferral only, so the
+        # observed <= ingested <= available clock order still holds, and the value is DURABLE (a
+        # crash-retry recomputes the same instant, keeping the event_id idempotent).
+        pending_since = None if pending is None else pending.pending_since
+        if pending_since is not None and pending_since > available_at:
+            available_at = pending_since
         try:
             record = build_decision_record(
                 decision=decision,
@@ -1344,6 +1431,13 @@ class ManageExecutionPipeline:
                 favorable_r=favorable_r,
                 max_favorable_r=max_favorable_r,
                 available_at=available_at,
+                # M10: the reduced transition + the durable pending provenance this tick ran on.
+                # Both None for a caller without the seam -> the record is byte-identical to pre-M10.
+                lifecycle=plan.lifecycle_transition,
+                pending=pending,
+                # P2-D0-c: the birth attribution cell (None when unresolvable -> axes stay absent and
+                # the record is byte-identical to a pre-slice one).
+                cell_key=cell_key,
             )
         except Exception:  # never let record assembly abort the tick
             logger.warning(
@@ -1703,6 +1797,171 @@ class ManageExecutionPipeline:
             effective_peak = min(peak, mark)
         max_favorable_r = _favorable_r(side, effective_peak, entry, risk, qty0)
         return favorable_r, max_favorable_r
+
+    def _lifecycle_pending(
+        self,
+        position: OpenProtectedPosition,
+        *,
+        frame_id: str,
+        observed_at: datetime,
+        now: datetime,
+        bars_held: Optional[int],
+        has_unknown_orders: bool,
+    ) -> LifecyclePendingFacts:
+        """Restore the manage lifecycle's DURABLE process inputs for this position (M10 / I10a).
+
+        Replaces the three literals ``run_manage_tick`` used to pass (``prior=None`` /
+        ``exit_pending=False`` / ``within_grace=False``) with real durable reads, and carries the
+        provenance of whatever made them true so the decision journal can answer "why was this tick
+        EXIT_PENDING/SEED":
+
+        * ``prior`` — the last journaled ``lifecycle_after`` for this position from a STRICTLY EARLIER
+          observation (``latest_record_for_position(before_observed_at=...)``). This is the only
+          durable history of the reducer's own output, so it is what a restart resumes from. A pre-M10
+          row has no such field and a fresh position has no row → ``None`` = exactly the pre-M10
+          behaviour.
+        * ``exit_pending`` + provenance — the position's unsettled REDUCE effect
+          (``read_pending_exit_effect``): a crash between the reduce claim and its fill leaves a
+          durable claimed-unfilled effect that the old literal ``False`` forgot. A settled-partial
+          episode is journaled as provenance but is NOT in-flight (the shadow venue fills
+          synchronously, so nothing is working at the venue).
+        * ``within_grace`` — no confirmed bar has closed since the first fill (``bars_held == 0``).
+          Reuses the EXISTING ``_bars_held`` producer (first_fill_at + the manage candle cadence) —
+          one fill-grace definition, no new dial. ``None`` bars (legacy row / unknown open instant)
+          stays ``False``: conservative and byte-identical to before.
+        * ``protection_version`` — the monotonic count of durable protection events across this
+          position's parent (ENTRY + ADD) projections, already in memory from
+          ``read_open_protective_positions``. Append-only, so it is restart-stable and non-decreasing.
+
+        Fail-soft on the durable reads (a locked/corrupt store must never abort a protective tick):
+        each read degrades to "unknown" (``prior=None`` / no pending effect), which is the
+        conservative pre-M10 input, and is logged.
+        """
+        prior: Optional[LifecycleState] = None
+        if self._decision_journal is not None:
+            try:
+                latest = self._decision_journal.latest_record_for_position(
+                    self._position_id(position),
+                    # FRAME IDENTITY decides what "previous" means (S2-d): manage re-ticks one frozen
+                    # frame several times per scan, and those re-ticks are this same observation being
+                    # re-processed — not prior evidence. Excluding by frame (rather than by "strictly
+                    # earlier watermark") also survives a FROZEN watermark: during a required-field
+                    # event_time stall (the live fapi TLS-stall class) the watermark stops advancing
+                    # while new frames keep arriving, and a watermark-only filter would silently
+                    # degrade every such tick to ``no_prior``. ``not_after_observed_at`` stays as the
+                    # PIT guard so an out-of-order publication can never seed a future prior.
+                    exclude_frame_id=frame_id,
+                    not_after_observed_at=observed_at,
+                )
+            except Exception:
+                latest = None
+                logger.warning(
+                    "lifecycle prior restore failed (fail-soft) position=%s",
+                    self._position_id(position),
+                    exc_info=True,
+                )
+            if latest is not None and latest.lifecycle_after is not None:
+                try:
+                    prior = LifecycleState(latest.lifecycle_after)
+                except ValueError:
+                    # An unrecognised stored state (a future/renamed value) is NOT guessed at.
+                    logger.warning(
+                        "lifecycle prior unrecognised position=%s value=%s",
+                        self._position_id(position),
+                        latest.lifecycle_after,
+                    )
+        try:
+            pending_exit = self._effect_store.read_pending_exit_effect(
+                position.scenario_id,
+                position.leg_id,
+                position.symbol,
+                position.position_side,
+            )
+        except Exception:
+            pending_exit = None
+            logger.warning(
+                "pending exit read failed (fail-soft) position=%s",
+                self._position_id(position),
+                exc_info=True,
+            )
+        # SINGLE AXIS (S3-a): ``resume_disposition`` describes the pending-EFFECT axis only. The
+        # orthogonal UNKNOWN_RECONCILE axis (``has_unknown_orders``, action-agnostic) is reported by
+        # ``lifecycle_after`` itself — folding it in here let one axis overwrite the other and could
+        # contradict the lifecycle state when both were true.
+        disposition = (
+            PENDING_EXIT_NONE if pending_exit is None else pending_exit.disposition
+        )
+        return LifecyclePendingFacts(
+            prior=prior,
+            exit_pending=pending_exit is not None and pending_exit.in_flight,
+            exit_pending_fresh=self._exit_pending_fresh(pending_exit, now),
+            within_grace=bars_held is not None and bars_held < 1,
+            pending_effect_id=None if pending_exit is None else pending_exit.client_order_id,
+            pending_action=None if pending_exit is None else pending_exit.action,
+            pending_since=None if pending_exit is None else pending_exit.since,
+            protection_version=self._protection_version(position),
+            resume_disposition=disposition,
+        )
+
+    def _exit_pending_fresh(
+        self, pending_exit: Optional["PendingExitEffect"], now: datetime
+    ) -> bool:
+        """Is the in-flight exit effect PROVABLY still working (M10 S0-1 duplicate-exit gate input)?
+
+        True only when the effect is in-flight AND carries a durable instant AND that instant is inside
+        the manage protection window (``self._protection_expiry`` — the same bound the tick already uses
+        for its directive TTL, so no new dial). Everything else is False:
+
+        * no pending effect / a settled-partial one -> nothing to duplicate;
+        * ``since is None`` (a PREPARED-but-never-claimed row, or a row claimed before M10 recorded
+          ``claimed_at`` for reductions) -> age UNKNOWN, so freshness is unprovable;
+        * older than the window -> the effect is orphaned (there is no REDUCE recovery sweep today), and
+          suppressing on it would seal this position's exits for the rest of its life.
+
+        The two failure directions are NOT symmetric, which is why this fails OPEN: a false "fresh"
+        blocks a legitimate exit (unbounded harm), a false "stale" allows a duplicate partial (bounded,
+        and still bounded again by the store's residual/`position_not_open` guards).
+        """
+        if pending_exit is None or not pending_exit.in_flight:
+            return False
+        since = pending_exit.since
+        if since is None:
+            return False
+        age = (now - since).total_seconds()
+        if age < 0:
+            # A future durable instant (clock skew) is not evidence of freshness either — unprovable.
+            return False
+        return age <= self._protection_expiry.total_seconds()
+
+    def _protection_version(self, position: OpenProtectedPosition) -> Optional[int]:
+        """The position's MONOTONIC durable protection version = its total protection-event count.
+
+        Protection events (ACKNOWLEDGED / LOST / CONSUMED) append to the PARENT order's projection
+        (``execute.lifecycle.apply_protection_event``), and a parent's event list is append-only, so a
+        count over a FIXED parent set can only grow.
+
+        The parent set must therefore be the position's FUNDED parents (every FILLED ENTRY + ADD order —
+        ``read_position_funded_orders``, the same set the re-arm lane uses), NOT the parents visible
+        through the currently-ACTIVE protective legs: an ADD parent whose last active leg is retired
+        drops out of the active view, so counting that way would make the version DECREASE (a
+        non-monotonic "version" is a lie the restart matrix would inherit). Returns ``None`` when the
+        durable read fails — unknown, never a fabricated count.
+        """
+        try:
+            parents = self._effect_store.read_position_funded_orders(
+                position.scenario_id,
+                position.leg_id,
+                position.symbol,
+                position.position_side,
+            )
+        except Exception:
+            logger.warning(
+                "protection version read failed (fail-soft) position=%s",
+                self._position_id(position),
+                exc_info=True,
+            )
+            return None
+        return sum(len(parent.protection_event_digests) for parent in parents)
 
     def _bars_held(
         self, position: OpenProtectedPosition, snapshot: SymbolSnapshot
@@ -2547,6 +2806,36 @@ class ManageExecutionPipeline:
                 strategy_id=candidate.strategy_id,
                 regime=regime.value,
                 side=side,
+                style=candidate.style,
+            )
+        except (ValueError, AttributeError):
+            return None
+
+    @staticmethod
+    def _birth_cell_key(
+        stored: Optional[object], position: OpenProtectedPosition
+    ) -> Optional[CellKey]:
+        """The position's BIRTH attribution cell (P2-D0-c) — for the durable decision record only.
+
+        Deliberately NOT :meth:`_add_cell_key`: that one keys an ADD *re-approval* on the CURRENT
+        regime (06 cross-checks it against a fresh edge), whereas attribution asks "which weapon/cell
+        opened this exposure" and must therefore use the regime bound at OPEN — the immutable entry
+        order fact ``OpenProtectedPosition.birth_regime`` (the same value the 42i-d REGIME_TRANSITION
+        fact reads). Using the current regime here would relabel a position's owner mid-flight and make
+        the loss attribution non-reproducible.
+
+        Strategy/style come from the scenario the position was born from; ``None`` when the scenario
+        row is gone (reaped), the birth regime was never stamped (a pre-CellKey entry), or the
+        candidate is malformed — the record then carries no cell axes rather than a guessed one.
+        """
+        if stored is None or position.birth_regime is None:
+            return None
+        candidate = getattr(stored, "candidate", None)
+        try:
+            return CellKey(
+                strategy_id=candidate.strategy_id,
+                regime=position.birth_regime,
+                side=position.position_side,
                 style=candidate.style,
             )
         except (ValueError, AttributeError):
@@ -3850,7 +4139,11 @@ class ManageExecutionPipeline:
             feasibility,
             portfolio,
             bracket,
-            self._limits,
+            # An ADD is a risk INCREASE, so it is priced by the same hazard sizing policy the entry
+            # lane uses (2026-07-26 review): otherwise a scale-in kept FULL size straight through a
+            # FOMC release that had already halved every fresh entry — the axis would be defending
+            # only one of its two risk-increasing consumers.
+            self._hazard_scaled_limits(now),
             now,
             attempt_identity=attempt_identity,
             sizing_trace=capture.sizing,

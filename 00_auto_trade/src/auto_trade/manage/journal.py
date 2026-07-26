@@ -39,8 +39,15 @@ from auto_trade.manage.intent import (
     ManageProtectiveDirective,
     ReduceDirective,
 )
+from auto_trade.manage.lifecycle import (
+    LifecyclePendingFacts,
+    LifecycleState,
+    LifecycleTransition,
+)
 from auto_trade.manage.models import ManageDecision
 from auto_trade.manage.ports import ManageFrame
+from auto_trade.scenario.edge import CellKey
+from auto_trade.strategy.models import Side
 
 
 def _require_aware(value: datetime, name: str) -> None:
@@ -131,6 +138,45 @@ class ManageDecisionRecord:
     add_planned_leg_id: Optional[str] = None
     add_band_low: Optional[float] = None
     add_band_high: Optional[float] = None
+    # ---- M10 lifecycle + pending provenance (2026-07-26) -------------------------------------
+    # The reduced lifecycle transition and WHICH durable pending effect produced this tick's process
+    # state. All ``None`` for a caller that supplies no lifecycle/pending facts, and every one of
+    # these keys is OMITTED from the serialized payload when ``None`` (see :func:`_record_payload`) —
+    # that sparseness is what keeps an already-committed row's ``payload_digest`` valid under BOTH
+    # durable digest formulas without rewriting it (the Slice-11 lesson: a rewrite breaks the 09
+    # ledger's ``record_digest`` links).
+    lifecycle_before: Optional[str] = None
+    lifecycle_after: Optional[str] = None
+    transition_reason: Optional[str] = None
+    pending_effect_id: Optional[str] = None
+    pending_action: Optional[str] = None
+    pending_since: Optional[datetime] = None
+    protection_version: Optional[int] = None
+    resume_disposition: Optional[str] = None
+    # ---- P2-D0-c birth attribution cell (2026-07-26) --------------------------------------------
+    # WHICH weapon/cell owned the position this decision managed — the four
+    # :class:`~auto_trade.scenario.edge.CellKey` axes (strategy_id · regime · side · style), flattened
+    # one-scalar-per-axis like every other summary on this record.
+    #
+    # WHY on the record: the decision row used to say WHAT was decided but not WHOSE position it was,
+    # and the only join that could answer it (``scenarios``) is REAPED by the Layer-0 dead-scenario
+    # reaper — so "which weapon produced this loss" became unanswerable after the fact (measured
+    # 2026-07-26: 0/108 exit reviews joinable to a surviving scenario row). Stamping the axes at
+    # decision time removes the post-hoc join entirely.
+    #
+    # Point-in-time: these are BIRTH facts (the strategy/style the scenario was born with + the regime
+    # bound at OPEN + the position's own side), all durably true before this tick — never the CURRENT
+    # regime (that is the ADD re-approval key, a different question) and never a post-exit value.
+    #
+    # ALL FOUR or NONE, validated through the ``CellKey`` contract itself (one normalization dialect):
+    # a half-labelled cell is a wiring defect, not a partial label. Every axis is OMITTED from the
+    # serialized payload when ``None`` (see :data:`_SPARSE_KEYS`), so a record without them is
+    # byte-identical to a pre-slice row and its stored ``payload_digest`` — plus every 09
+    # ``record_digest`` link to it — stays valid without a rewrite.
+    cell_strategy_id: Optional[str] = None
+    cell_regime: Optional[str] = None
+    cell_side: Optional[str] = None
+    cell_style: Optional[str] = None
     # Slice-11 (0-A honesty): False marks a LEGACY row whose stored payload predates ``available_at``
     # — the field above then holds the conservative ``observed_at`` fallback, which is a PLACEHOLDER,
     # not a measured availability. A legacy decision that carried kill knowledge could truly have become
@@ -217,6 +263,33 @@ class ManageDecisionRecord:
                 "add_planned_leg_id",
                 _require_text(self.add_planned_leg_id, "add_planned_leg_id"),
             )
+        for name in ("lifecycle_before", "lifecycle_after"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            # Validate against the reducer's own enum: a forged/garbled state must not enter the
+            # durable attribution plane (it would seed a later restart's ``prior``).
+            object.__setattr__(self, name, LifecycleState(value).value)
+        for name in ("transition_reason", "pending_effect_id", "pending_action", "resume_disposition"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _require_text(value, name))
+        if self.pending_since is not None:
+            _require_aware(self.pending_since, "pending_since")
+        if self.protection_version is not None:
+            if isinstance(self.protection_version, bool) or not isinstance(
+                self.protection_version, int
+            ):
+                raise ValueError("protection_version must be an int when present")
+            if self.protection_version < 0:
+                raise ValueError("protection_version must be non-negative")
+        self._normalize_cell_axes()
+        if self.lifecycle_before is not None and self.lifecycle_after is None:
+            # A ``before`` without an ``after`` is an impossible transition record (the reducer always
+            # produces an ``after``) — fail closed rather than persist a half transition.
+            raise ValueError("lifecycle_before requires lifecycle_after")
+        if self.transition_reason is not None and self.lifecycle_after is None:
+            raise ValueError("transition_reason requires lifecycle_after")
         if (self.add_band_low is None) != (self.add_band_high is None):
             raise ValueError("add_band low/high must both be present or both absent")
         if (
@@ -225,6 +298,41 @@ class ManageDecisionRecord:
             and not self.add_band_low < self.add_band_high
         ):
             raise ValueError("add_band low must be below high")
+
+    def _normalize_cell_axes(self) -> None:
+        """Validate + normalize the birth cell axes through the ``CellKey`` contract (or all-None).
+
+        Delegating to :class:`~auto_trade.scenario.edge.CellKey` is deliberate: it already owns the
+        normalization (regime/style lowercased so a case variant cannot split one cell's history in
+        two; strategy_id keeps its exact roster casing) and the side check. Re-implementing those rules
+        here would be a second dialect that could drift from the calibration plane's cell identity
+        (§3-J). ``ValueError`` on a half-labelled or malformed cell — a durable attribution row must
+        never carry a forged cell that a later graduation/sizing read would trust.
+        """
+        axes = (
+            self.cell_strategy_id,
+            self.cell_regime,
+            self.cell_side,
+            self.cell_style,
+        )
+        if all(axis is None for axis in axes):
+            return
+        if any(axis is None for axis in axes):
+            raise ValueError("cell axes must all be present or all absent")
+        try:
+            side = Side(self.cell_side)
+        except ValueError as error:
+            raise ValueError("cell_side must be a Side value") from error
+        key = CellKey(
+            strategy_id=self.cell_strategy_id,
+            regime=self.cell_regime,
+            side=side,
+            style=self.cell_style,
+        )
+        object.__setattr__(self, "cell_strategy_id", key.strategy_id)
+        object.__setattr__(self, "cell_regime", key.regime)
+        object.__setattr__(self, "cell_side", key.side.value)
+        object.__setattr__(self, "cell_style", key.style)
 
 
 def _directive_summary(
@@ -268,6 +376,9 @@ def build_decision_record(
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
     available_at: Optional[datetime] = None,
+    lifecycle: Optional[LifecycleTransition] = None,
+    pending: Optional[LifecyclePendingFacts] = None,
+    cell_key: Optional[CellKey] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
 
@@ -277,6 +388,19 @@ def build_decision_record(
     for this tick's decision); nothing is re-derived, so the record cannot encode future information.
     A directive and an add intent are mutually exclusive by construction upstream (an ADD produces no
     protective directive); if both are somehow present that is a wiring defect — fail closed.
+
+    ``lifecycle`` / ``pending`` (M10) carry the reduced lifecycle transition and the durable pending
+    provenance the app restored for this tick. Both ``None`` (a caller with no lifecycle facts) leaves
+    every M10 field unset, and an unset field is omitted from the payload — so such a record is
+    byte-identical to a pre-M10 one. ``lifecycle_before`` is taken from the transition (the restored
+    prior), NOT from ``decision.lifecycle_before``, so the record attributes the transition the
+    reducer actually performed even if a caller stamped the decision differently.
+
+    ``cell_key`` (P2-D0-c) is the position's BIRTH attribution cell — the weapon/regime/side/style the
+    exposure was opened under. ``None`` (a caller that cannot resolve it, e.g. the scenario row is gone
+    or the pre-CellKey entry carried no birth regime) leaves all four axes unset, and an unset axis is
+    omitted from the payload — so such a record is byte-identical to a pre-slice one. It is never
+    guessed from the CURRENT market state: an unresolvable cell stays honestly absent.
 
     ``available_at`` is the no-lookahead availability of the payload (Slice-10). ``None`` (the default,
     for a decision whose payload carries no kill-authority knowledge) falls back to the frame watermark
@@ -319,12 +443,87 @@ def build_decision_record(
         add_planned_leg_id=None if add_intent is None else add_intent.planned_add_leg_id,
         add_band_low=None if add_intent is None else add_intent.add_band[0],
         add_band_high=None if add_intent is None else add_intent.add_band[1],
+        lifecycle_before=(
+            None
+            if lifecycle is None or lifecycle.before is None
+            else lifecycle.before.value
+        ),
+        lifecycle_after=None if lifecycle is None else lifecycle.after.value,
+        transition_reason=None if lifecycle is None else lifecycle.transition_reason,
+        pending_effect_id=None if pending is None else pending.pending_effect_id,
+        pending_action=None if pending is None else pending.pending_action,
+        pending_since=None if pending is None else pending.pending_since,
+        protection_version=None if pending is None else pending.protection_version,
+        resume_disposition=None if pending is None else pending.resume_disposition,
+        cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
+        cell_regime=None if cell_key is None else cell_key.regime,
+        cell_side=None if cell_key is None else cell_key.side.value,
+        cell_style=None if cell_key is None else cell_key.style,
     )
 
 
+# M10 keys are SPARSE: present in the payload only when set. A record without lifecycle/pending facts
+# therefore serializes to the EXACT pre-M10 bytes, so (a) every already-committed row's stored
+# ``payload_digest`` still validates under both durable formulas without a rewrite, and (b) the 09
+# ledger's ``record_digest`` links stay resolvable across this schema addition.
+#
+# They are also OUTSIDE THE CONTENT DIGEST (:func:`_digest_payload`), exactly like ``available_at``:
+# they are PROVENANCE about the tick's process state, not the decision's content. The reason is a
+# hard identity constraint, not taste — ``decision_id`` folds frame + version + facts + action, but
+# NOT process state, while several of these values are read from DURABLE state that can legitimately
+# change between the first write of a decision and a crash-retry of the SAME decision_id:
+#   * ``protection_version`` advances on any protection event (an arm on an ADD parent need not move
+#     ``protected_quantity``, so the facts — hence the decision_id — can be unchanged);
+#   * ``pending_*`` / ``resume_disposition`` / ``lifecycle_after`` flip the moment an exit effect is
+#     claimed mid-frame (PROOF -> EXIT_PENDING) without bumping ``position_version``.
+# Digesting them would turn those benign re-ticks into phantom ``DecisionJournalConflict`` floods —
+# the same failure mode the ``tighten_stop`` no-effect suppression was added to stop. Excluded, a
+# re-record is an idempotent no-op and the FIRST tick's provenance is kept (never overwritten).
+# The trade, stated plainly: an out-of-band edit of these columns is not caught by the digest (the
+# genuine decision CONTENT — situation/action/route/reason/R/directive/add — still is).
+#
+# The M10 subset that is PROVENANCE (excluded from the content digest — see :func:`_digest_payload`).
+# Kept as its own tuple so a later sparse addition that IS content (e.g. the decision-time cell axes)
+# is not silently dropped from the digest by sharing one list.
+_PROVENANCE_KEYS: Tuple[str, ...] = (
+    "lifecycle_before",
+    "lifecycle_after",
+    "transition_reason",
+    "pending_effect_id",
+    "pending_action",
+    "pending_since",
+    "protection_version",
+    "resume_disposition",
+)
+
+# P2-D0-c adds the four birth-cell axes to the SPARSE set (same lossless-addition reason) but NOT to
+# ``_PROVENANCE_KEYS``: the cell is decision-time CONTENT (the weapon/regime/side/style the position was
+# opened under, immutable for its whole life), so it stays inside the content digest — a decision
+# re-recorded under a different owner is a genuine divergence, not benign process drift.
+_SPARSE_KEYS: Tuple[str, ...] = (
+    "lifecycle_before",
+    "lifecycle_after",
+    "transition_reason",
+    "pending_effect_id",
+    "pending_action",
+    "pending_since",
+    "protection_version",
+    "resume_disposition",
+    "cell_strategy_id",
+    "cell_regime",
+    "cell_side",
+    "cell_style",
+)
+
+
 def _record_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
-    """Canonical jsonable mapping of a record (deterministic key set; byte-stable round-trip)."""
-    return {
+    """Canonical jsonable mapping of a record (deterministic key set; byte-stable round-trip).
+
+    The pre-M10 keys are always present; the M10 lifecycle/pending keys and the P2-D0-c birth-cell
+    axes (:data:`_SPARSE_KEYS`) appear only when set, so an absent one is byte-indistinguishable from
+    the older row shape.
+    """
+    payload = {
         "decision_id": record.decision_id,
         "position_id": record.position_id,
         "frame_id": record.frame_id,
@@ -348,6 +547,12 @@ def _record_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
         "add_band_low": record.add_band_low,
         "add_band_high": record.add_band_high,
     }
+    for key in _SPARSE_KEYS:
+        value = getattr(record, key)
+        if value is None:
+            continue
+        payload[key] = value.isoformat() if isinstance(value, datetime) else value
+    return payload
 
 
 def _digest_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
@@ -371,6 +576,13 @@ def _digest_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
     """
     payload = dict(_record_payload(record))
     payload.pop("available_at", None)
+    # M10 provenance (:data:`_PROVENANCE_KEYS` — a STRICT SUBSET of the sparse keys) is excluded for the
+    # same reason and, additionally, because several of its values are durable process state that can
+    # change between a decision's first write and a crash-retry under the SAME decision_id — digesting
+    # them would manufacture phantom conflicts. The other sparse keys (the decision-time cell axes) ARE
+    # frame-derived content and stay INSIDE the digest.
+    for key in _PROVENANCE_KEYS:
+        payload.pop(key, None)
     return payload
 
 
@@ -402,8 +614,26 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
     available_at = (
         observed_at if available_raw is None else datetime.fromisoformat(available_raw)
     )
+    pending_since_raw = payload.get("pending_since")
     return ManageDecisionRecord(
         available_at_verified=available_raw is not None,
+        # M10 sparse keys: absent -> None (a pre-M10 row, or a tick with no lifecycle/pending facts).
+        lifecycle_before=payload.get("lifecycle_before"),
+        lifecycle_after=payload.get("lifecycle_after"),
+        transition_reason=payload.get("transition_reason"),
+        pending_effect_id=payload.get("pending_effect_id"),
+        pending_action=payload.get("pending_action"),
+        pending_since=(
+            None if pending_since_raw is None else datetime.fromisoformat(pending_since_raw)
+        ),
+        protection_version=payload.get("protection_version"),
+        resume_disposition=payload.get("resume_disposition"),
+        # P2-D0-c sparse cell axes: absent -> None (a pre-slice row, or a tick whose birth cell was
+        # unresolvable). Never back-filled from the current market state on read.
+        cell_strategy_id=payload.get("cell_strategy_id"),
+        cell_regime=payload.get("cell_regime"),
+        cell_side=payload.get("cell_side"),
+        cell_style=payload.get("cell_style"),
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],

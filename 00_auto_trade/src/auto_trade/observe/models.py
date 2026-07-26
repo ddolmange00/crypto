@@ -104,13 +104,25 @@ class MarketOverlay(str, Enum):
 # actually unprofitable under VOL_SHOCK cannot be collected while VOL_SHOCK blocks collection. This
 # demotion breaks that circular dependency; the recorded stamp is what makes the answer derivable.
 #
+# Why EVENT_WINDOW (P2-O6, 2026-07-26). The scheduled-macro window (FOMC/CPI/NFP) became a REAL
+# published fact in this slice (``observe/event_window.py``), and the doctrine for it — settled
+# 2026-07-15 and encoded in ``risk/event_window_policy.py`` — is "발표 당일에만, 차단이 아니라
+# 사이즈 축소": it is a SIZE dial (×0.5 on the notional policy), never an entry veto. Every weapon
+# blanket-declares EVENT_WINDOW in its blocked set (a declaration written while the overlay could
+# never fire), so activating the fact WITHOUT this demotion would silence the whole arsenal for
+# ~4-7 hours around each release — turning a size dial into a blackout, which is exactly the
+# VOL_SHOCK mistake above. Demoted = the window is recorded on the snapshot and the scenario and
+# priced by 06 sizing, while the firing surface is unchanged.
+#
 # NOT demoted: DERIVATIVE_DISLOCATION (an ABSOLUTE |funding| >= 0.003 threshold — a real, rare,
-# unambiguous state) and the six unimplemented overlays (``conditions._UNIMPLEMENTED_OVERLAYS``),
-# which stay fail-closed for whenever their feeds get built.
+# unambiguous state) and the remaining unimplemented overlays
+# (``conditions._UNIMPLEMENTED_OVERLAYS``), which stay fail-closed for whenever their feeds get built.
 #
 # REVERSAL POINT: this frozenset is the single switch. Emptying it restores the pre-2026-07-21
 # blocking behaviour at BOTH layers at once (no env toggle — 방식 개편은 코드 상수 SSOT로).
-OBSERVE_ONLY_OVERLAYS: frozenset["MarketOverlay"] = frozenset({MarketOverlay.VOL_SHOCK})
+OBSERVE_ONLY_OVERLAYS: frozenset["MarketOverlay"] = frozenset(
+    {MarketOverlay.VOL_SHOCK, MarketOverlay.EVENT_WINDOW}
+)
 
 
 def gating_overlays(
@@ -124,6 +136,11 @@ def gating_overlays(
     a true SSOT: a demotion cannot be honoured at one layer and silently ignored at another, which
     is exactly the drift that made blueprint-level ``allowed_overlays`` declarations a no-op for the
     weapons whose detector had already abstained.
+
+    There is deliberately NO per-caller opt-out parameter: a demotion-override channel with zero
+    declared consumers would be a new BLOCKING capability nobody asked for (P2-O6 review, 2026-07-26).
+    If a weapon ever needs to stand down inside a demoted overlay rather than merely size smaller,
+    that is its own designed slice — contract and evidence first, then the mechanism.
     """
     return (frozenset(active) & frozenset(blocked)) - OBSERVE_ONLY_OVERLAYS
 

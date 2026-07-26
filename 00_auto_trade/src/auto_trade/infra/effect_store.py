@@ -311,6 +311,120 @@ class PositionMarker:
         object.__setattr__(self, "position_id", position_id)
 
 
+# ---------------------------------------------------------------- pending exit (M10 / I10a)
+#
+# The DECLARED legal ``(effect state, projection status)`` schema for a risk-reducing REDUCE effect
+# that has not settled, and how a restart disposes of each cell. Explicit table (not derived
+# branching) so "which pending states are legal" is one auditable declaration the restart matrix
+# generates from.
+#
+# TRIAGE OF A CELL THAT IS NOT IN THIS TABLE (the read must be honest about which of the two it is):
+#   * a DECLARED-SETTLED cell (:data:`_SETTLED_EXIT_STATES` / a terminal projection status) = a normal,
+#     expected non-pending state -> no record, silently;
+#   * anything else = this table has drifted from the enums (a new EffectState / ExecutionStatus).
+#     That is a schema gap, not a pending state, so the read treats it as NOT pending (never invents
+#     an in-flight exit) but logs it LOUDLY — a silent fall-through would hide the drift for as long
+#     as the new state exists. It does not raise: a schema gap must not abort a protective tick.
+#
+# Scope (S2-f, deliberate and NOT yet a general "is an exit in flight" oracle): manage-issued
+# ``OrderAction.REDUCE`` effects ONLY.
+#   * ``PROTECT`` is excluded because an armed stop/TP rests in ``NEW`` for the whole life of the
+#     position, so counting it would pin every protected position at EXIT_PENDING forever;
+#   * consequently a TRIGGERED resting STOP/TP (a bracket-driven exit) is structurally INVISIBLE
+#     here. Harmless in today's shadow venue — the shadow fill is synchronous inside the manage tick,
+#     so no bracket exit is ever "in flight" across ticks — but a future resting/venue adapter MUST
+#     revisit this schema before treating this read as the exit-in-flight authority.
+#   * ENTRY/ADD are risk INCREASES with their own resume gate (``resume_entry_or_abandon``).
+PENDING_EXIT_PREPARED = "exit_prepared"
+PENDING_EXIT_CLAIMED_UNFILLED = "exit_claimed_unfilled"
+PENDING_EXIT_RESTING = "exit_resting"
+PENDING_EXIT_UNKNOWN = "exit_unknown"
+# A partial fill was RECORDED and no order rests (the shadow venue fills synchronously — the unfilled
+# remainder was never working), so the episode is SETTLED-partial: provenance worth journaling, but
+# NOT in-flight (marking it in-flight would freeze the lifecycle at EXIT_PENDING for the rest of the
+# position's life while the manage lane keeps managing the residual normally).
+PENDING_EXIT_PARTIALLY_SETTLED = "exit_partially_settled"
+# No pending REDUCE effect for this position — set by the consumer, never returned by
+# :meth:`SqliteEffectStore.read_pending_exit_effect` (which returns ``None`` instead).
+#
+# SINGLE AXIS (S3-a): every value in this vocabulary describes the PENDING-EFFECT axis and nothing
+# else. The orthogonal UNKNOWN_RECONCILE axis (``count_unknown_orders_for_position`` — action-agnostic)
+# is reported by the lifecycle state itself, never folded in here: mixing them let one axis's value
+# overwrite the other's and could contradict ``lifecycle_after``.
+PENDING_EXIT_NONE = "no_pending"
+
+_PENDING_EXIT_SCHEMA: dict[tuple[EffectState, ExecutionStatus], tuple[str, bool]] = {
+    # (outbox state, projection status) -> (resume disposition, in_flight)
+    (EffectState.READY, ExecutionStatus.PREPARED): (PENDING_EXIT_PREPARED, True),
+    (EffectState.READY, ExecutionStatus.NEW): (PENDING_EXIT_RESTING, True),
+    (EffectState.READY, ExecutionStatus.UNKNOWN): (PENDING_EXIT_UNKNOWN, True),
+    (EffectState.READY, ExecutionStatus.PARTIALLY_FILLED): (
+        PENDING_EXIT_PARTIALLY_SETTLED,
+        False,
+    ),
+    (EffectState.CLAIMED, ExecutionStatus.PREPARED): (
+        PENDING_EXIT_CLAIMED_UNFILLED,
+        True,
+    ),
+    (EffectState.CLAIMED, ExecutionStatus.NEW): (PENDING_EXIT_RESTING, True),
+    (EffectState.CLAIMED, ExecutionStatus.UNKNOWN): (PENDING_EXIT_UNKNOWN, True),
+    (EffectState.CLAIMED, ExecutionStatus.PARTIALLY_FILLED): (
+        PENDING_EXIT_PARTIALLY_SETTLED,
+        False,
+    ),
+    (EffectState.UNKNOWN_RECONCILE, ExecutionStatus.PREPARED): (
+        PENDING_EXIT_UNKNOWN,
+        True,
+    ),
+    (EffectState.UNKNOWN_RECONCILE, ExecutionStatus.NEW): (PENDING_EXIT_UNKNOWN, True),
+    (EffectState.UNKNOWN_RECONCILE, ExecutionStatus.UNKNOWN): (
+        PENDING_EXIT_UNKNOWN,
+        True,
+    ),
+    (EffectState.UNKNOWN_RECONCILE, ExecutionStatus.PARTIALLY_FILLED): (
+        PENDING_EXIT_UNKNOWN,
+        True,
+    ),
+    # DENIED / TERMINAL outbox rows and every TERMINAL projection status
+    # (FILLED/CANCELED/REJECTED/EXPIRED) are deliberately ABSENT: nothing is pending there.
+}
+
+# The outbox states whose ABSENCE from the schema above is DECLARED, not drift: a denied claim never
+# became in-flight and a terminalized row is done. Together with the terminal projection statuses
+# these enumerate every legitimate "not pending" cell, so anything outside both sets is schema drift.
+_SETTLED_EXIT_STATES = frozenset({EffectState.DENIED, EffectState.TERMINAL})
+
+
+@dataclass(frozen=True)
+class PendingExitEffect:
+    """One durable, not-yet-settled risk-reducing REDUCE effect for a position (M10 provenance).
+
+    ``disposition`` / ``in_flight`` come from :data:`_PENDING_EXIT_SCHEMA` (the declared legal
+    pending-state schema). ``filled_quantity`` is the projection's recorded cumulative fill.
+
+    ``since`` is the last DURABLE instant this pending effect was observed at: the projection's
+    ``last_observed_at`` (set by every recorded execution event), falling back to the outbox
+    ``claimed_at`` (recorded for EVERY successful claim since M10 — see :meth:`SqliteEffectStore.claim`;
+    that is what gives a claimed-but-unfilled REDUCE a measurable age instead of an indistinguishable
+    "working now vs orphaned days ago"). It stays ``None`` for a PREPARED-but-never-claimed row
+    (``prepare_management`` persists no timestamp) and for rows claimed before M10 — reported as
+    unknown (0-A) rather than back-filled from a wall clock.
+
+    CONSUMER CONTRACT for ``since is None``: unknown age means freshness is UNPROVABLE, so a consumer
+    must NOT suppress anything on it. Suppressing an exit on an ageless in-flight row would seal
+    exits for the life of an orphaned effect, which is strictly worse than the duplicate it prevents.
+    """
+
+    client_order_id: str
+    action: str
+    effect_state: EffectState
+    projection_status: ExecutionStatus
+    disposition: str
+    in_flight: bool
+    filled_quantity: float
+    since: Optional[datetime] = None
+
+
 @dataclass(frozen=True)
 class OpenProtectedPosition:
     """An open shadow position plus its live protective bracket (exit-tick material).
@@ -1092,6 +1206,21 @@ class SqliteEffectStore:
                         ExecutionStatus.EXPIRED.value,
                     ),
                 )
+                # M10 (2026-07-26) per-position lookup index. ``execution_order_facts`` and
+                # ``effect_outbox`` are append-only and grow without bound, and the per-position reads
+                # (``read_pending_exit_effect`` on EVERY manage tick, ``count_unknown_orders_for_position``,
+                # ``read_position_funded_orders``, ``filled_add_rung_ids``) all filter on this exact
+                # 4-tuple. Without the index each is an O(rows) scan per position per tick — the same
+                # class of degradation that stalled the bot through scenario_store on 2026-07-25. Pure
+                # additive DDL: no row is rewritten and no query semantics change.
+                connection.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_order_facts_position
+                        ON execution_order_facts (
+                            scenario_id, leg_id, symbol, position_side
+                        )
+                    """
+                )
                 AuthorityVersionStore.initialize_schema(connection)
                 connection.execute(
                     """
@@ -1681,12 +1810,21 @@ class SqliteEffectStore:
                 (
                     next_state.value,
                     lease.fencing_token,
-                    # claimed_at feeds only the entry-rate kill metric; protective
-                    # re-arms must never count toward (or trip) the entry freq kill.
+                    # The claim instant, recorded for every action whose IN-FLIGHT AGE is consumed:
+                    # ENTRY/ADD (the resume gate) and — added by M10 — REDUCE. Without it a
+                    # claimed-but-unfilled REDUCE is ageless, so "working right now" and "orphaned days
+                    # ago" are indistinguishable and any duplicate-exit guard keyed on it would seal
+                    # exits forever (worse than the duplicate it prevents). Safe for the entry-rate kill
+                    # metric: ``count_claims_since`` filters ``action IN (ENTRY, ADD)`` explicitly, so
+                    # the NULL was a redundant second guard, not the guard.
+                    # PROTECT stays NULL on purpose: a resting protective order rests indefinitely by
+                    # design, so a "claim age" carries no meaning for it (and nothing reads one).
+                    # A DENIED claim records nothing — it never became in-flight.
                     (
                         context.now.isoformat()
                         if reason is None
-                        and order.action in (OrderAction.ENTRY, OrderAction.ADD)
+                        and order.action
+                        in (OrderAction.ENTRY, OrderAction.ADD, OrderAction.REDUCE)
                         else None
                     ),
                     order.action.value,
@@ -2794,6 +2932,91 @@ class SqliteEffectStore:
                 ),
             ).fetchone()
         return int(row["n"]) if row is not None and row["n"] is not None else 0
+
+    def read_pending_exit_effect(
+        self, scenario_id: str, leg_id: str, symbol: str, side: Side
+    ) -> "PendingExitEffect | None":
+        """The position's not-yet-settled risk-reducing REDUCE effect, or ``None`` (M10 / I10a).
+
+        This is the durable producer for the manage lifecycle's ``exit_pending`` input (before M10 a
+        literal ``False``, so a crash between the reduce claim and its fill was forgotten on restart).
+        Joins ``effect_outbox`` to ``execution_order_facts`` on the position identity
+        (``scenario_id:leg_id:symbol:side`` — every order that mutates this position shares its parent
+        leg) and to the order's own ``execution_projections`` row, then classifies the pair through
+        the DECLARED :data:`_PENDING_EXIT_SCHEMA`.
+
+        Selection when several unsettled REDUCE rows exist: in-flight first, then the EARLIEST
+        ``since`` (the longest-pending effect is the one a restart must resolve first; a row with no
+        durable instant sorts last among equals), then the client_order_id — fully deterministic, so
+        two workers reading the same durable state resume identically. Read-only (no state
+        transition, no write path).
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT o.client_order_id AS client_order_id,
+                       o.state AS effect_state,
+                       o.action AS action,
+                       o.claimed_at AS claimed_at,
+                       p.status AS projection_status,
+                       p.last_observed_at AS last_observed_at,
+                       p.cumulative_filled_quantity AS filled_quantity
+                FROM effect_outbox o
+                JOIN execution_order_facts f ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = o.client_order_id
+                WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ?
+                  AND f.position_side = ? AND o.action = ?
+                """,
+                (scenario_id, leg_id, symbol, side.value, OrderAction.REDUCE.value),
+            ).fetchall()
+        candidates: list[PendingExitEffect] = []
+        for row in rows:
+            key = (
+                EffectState(row["effect_state"]),
+                ExecutionStatus(row["projection_status"]),
+            )
+            entry = _PENDING_EXIT_SCHEMA.get(key)
+            if entry is None:
+                if not (key[0] in _SETTLED_EXIT_STATES or key[1] in _TERMINAL):
+                    # Schema drift (a new EffectState/ExecutionStatus this table never declared).
+                    # Not pending (never invent an in-flight exit) but never silent either.
+                    logger.warning(
+                        "pending-exit schema gap: undeclared cell state=%s status=%s "
+                        "client_order_id=%s (treated as NOT pending)",
+                        key[0].value,
+                        key[1].value,
+                        row["client_order_id"],
+                    )
+                continue  # declared-settled (denied / terminalized / terminal projection), or drift
+            disposition, in_flight = entry
+            # Last durable observation of this pending effect; ``claimed_at`` is the fallback and is
+            # itself NULL for a REDUCE (see PendingExitEffect.since).
+            since_raw = row["last_observed_at"] or row["claimed_at"]
+            candidates.append(
+                PendingExitEffect(
+                    client_order_id=str(row["client_order_id"]),
+                    action=OrderAction.REDUCE.value,
+                    effect_state=key[0],
+                    projection_status=key[1],
+                    disposition=disposition,
+                    in_flight=in_flight,
+                    filled_quantity=float(row["filled_quantity"]),
+                    since=None if since_raw is None else datetime.fromisoformat(since_raw),
+                )
+            )
+        if not candidates:
+            return None
+        return sorted(
+            candidates,
+            key=lambda item: (
+                not item.in_flight,
+                # Unknown ``since`` sorts last among equals (an unclaimed row is older evidence than
+                # a claimed one only by luck) — deterministic either way.
+                item.since is None,
+                "" if item.since is None else item.since.isoformat(),
+                item.client_order_id,
+            ),
+        )[0]
 
     def terminalize_unknown_orders(self) -> int:
         """Terminalize every order stuck in UNKNOWN_RECONCILE from its OWN durable projection (I5 §1).

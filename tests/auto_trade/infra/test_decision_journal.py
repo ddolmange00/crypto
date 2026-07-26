@@ -6,7 +6,7 @@ import json
 import sqlite3
 import time
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -97,6 +97,168 @@ def test_records_for_position_filters_and_preserves_order(tmp_path):
         "manage-p1b",
     ]
     assert journal.records_for_position("absent") == ()
+
+
+def test_latest_record_for_position_reads_the_newest_in_durable_order(tmp_path):
+    # M10 lifecycle restore: the bounded per-position read (durable ``seq`` order, not the clock —
+    # several manage ticks share one frame watermark, so ``observed_at`` cannot order them).
+    journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
+    first = _record(decision_id="manage-p1a", position_id="pos-1")
+    other = _record(decision_id="manage-p2", position_id="pos-2")
+    second = _record(decision_id="manage-p1b", position_id="pos-1", observed_at=T0, available_at=T0)
+    journal.record(first)
+    journal.record(other)
+    journal.record(second)
+    assert journal.latest_record_for_position("pos-1").decision_id == "manage-p1b"
+    assert journal.latest_record_for_position("pos-2").decision_id == "manage-p2"
+    assert journal.latest_record_for_position("absent") is None
+
+
+def test_latest_record_for_position_excludes_the_current_frame(tmp_path):
+    # FRAME IDENTITY, not the clock, decides what "previous" means: manage re-ticks one frozen frame
+    # several times per scan and those re-ticks are the same observation being re-processed. Without
+    # the filter a re-record of one tick would restore its own lifecycle_after and present a divergent
+    # payload under the same decision_id.
+    journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
+    earlier = _record(
+        decision_id="manage-t0",
+        position_id="pos-1",
+        frame_id="manage:frame-0",
+        observed_at=T0,
+        available_at=T0,
+    )
+    current = _record(
+        decision_id="manage-t1",
+        position_id="pos-1",
+        frame_id="manage:frame-1",
+        observed_at=T1,
+        available_at=T1,
+    )
+    journal.record(earlier)
+    journal.record(current)
+    # Excluding the CURRENT frame restores the previous frame's record …
+    assert (
+        journal.latest_record_for_position(
+            "pos-1", exclude_frame_id="manage:frame-1", not_after_observed_at=T1
+        ).decision_id
+        == "manage-t0"
+    )
+    # … excluding every present frame restores nothing (an honest "no prior", never a guess) …
+    assert (
+        journal.latest_record_for_position(
+            "pos-1", exclude_frame_id="manage:frame-0", not_after_observed_at=T0
+        )
+        is None
+    )
+    # … and the PIT guard drops a record observed AFTER the current frame (out-of-order publication).
+    assert (
+        journal.latest_record_for_position(
+            "pos-1", exclude_frame_id="manage:frame-1", not_after_observed_at=T0 - timedelta(hours=1)
+        )
+        is None
+    )
+    with pytest.raises(ValueError):
+        journal.latest_record_for_position(
+            "pos-1", not_after_observed_at=datetime(2026, 7, 20, 12)
+        )
+    with pytest.raises(ValueError):
+        journal.latest_record_for_position("pos-1", scan_limit=0)
+
+
+def test_prior_restore_normalizes_offsets_instead_of_comparing_strings(tmp_path):
+    # S0-3 (codex-reproduced): the PIT guard used a raw TEXT compare, and ISO strings do not sort by
+    # instant across offsets — '...T02:30:00-05:00' (12:30 UTC, the FUTURE) sorts BEFORE
+    # '...T07:30:00+00:00'. Such a row was therefore selected as "prior", seeding the reducer with
+    # evidence from the future of the frame. julianday() on both sides normalizes the comparison.
+    journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
+    watermark = datetime(2026, 7, 20, 12, tzinfo=timezone.utc)
+    future_in_western_offset = datetime(
+        2026, 7, 20, 8, 30, tzinfo=timezone(timedelta(hours=-5))
+    )  # == 13:30 UTC, one hour AFTER the watermark
+    assert future_in_western_offset.isoformat() < watermark.isoformat()  # the string-sort trap
+    assert future_in_western_offset > watermark  # the true instant order
+    journal.record(
+        _record(
+            decision_id="manage-future",
+            position_id="pos-1",
+            frame_id="manage:frame-future",
+            observed_at=future_in_western_offset,
+            available_at=future_in_western_offset,
+        )
+    )
+    assert (
+        journal.latest_record_for_position(
+            "pos-1",
+            exclude_frame_id="manage:frame-now",
+            not_after_observed_at=watermark,
+        )
+        is None
+    )
+
+
+def test_a_new_observation_is_a_new_frame_identity(tmp_path):
+    # WHY the watermark filter is sufficient (the dependency this restore rests on): the observe
+    # builder folds captured_at + watermark into ``frame_id``, and ``decision_id`` folds ``frame_id``.
+    # So a genuinely NEW observation is always a NEW decision identity, and a re-record under an
+    # EXISTING decision_id can only come from the SAME observation — whose restored prior the filter
+    # holds invariant. If this coupling ever changed, the lifecycle payload would start diverging on
+    # crash-replay, so it is pinned here rather than assumed.
+    from datetime import timedelta as _timedelta
+
+    from auto_trade.observe.builder import build_symbol_snapshot
+    from auto_trade.observe.health import FieldRequirement
+    from auto_trade.observe.models import (
+        CandleBar,
+        MarketConditionSet,
+        MarketRegime,
+        Timeframe,
+    )
+    from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+
+    captured_at = T0
+    meta = FieldMeta(
+        source="journal-test",
+        event_time=captured_at - _timedelta(seconds=1),
+        received_time=captured_at - _timedelta(seconds=1),
+        received_monotonic=1.0,
+        sequence=1,
+        quality=FieldQuality.VALID,
+    )
+    bar = CandleBar(
+        open_time=captured_at - _timedelta(hours=1),
+        close_time=captured_at - _timedelta(minutes=30),
+        open=1.0,
+        high=2.0,
+        low=0.5,
+        close=1.5,
+        volume=10.0,
+    )
+    values = dict(
+        symbol="BTCUSDT",
+        fields={"mark": Observed(value=101.0, meta=meta)},
+        candles={Timeframe.H1: (bar,)},
+        requirements=(FieldRequirement("mark", 5, 5),),
+        market_conditions=MarketConditionSet(
+            MarketRegime.TREND, frozenset(), ("journal-test",), captured_at, 1
+        ),
+        captured_at=captured_at,
+        monotonic_now=2.0,
+    )
+    first = build_symbol_snapshot(**values)
+    later_meta = replace(
+        meta,
+        event_time=captured_at + _timedelta(seconds=59),
+        received_time=captured_at + _timedelta(seconds=59),
+    )
+    later = build_symbol_snapshot(
+        **{
+            **values,
+            "captured_at": captured_at + _timedelta(minutes=1),
+            "fields": {"mark": Observed(value=101.0, meta=later_meta)},
+        }
+    )
+    assert later.coherent_watermark > first.coherent_watermark
+    assert later.frame_id != first.frame_id
 
 
 def test_records_survive_a_reopen_of_the_store(tmp_path):

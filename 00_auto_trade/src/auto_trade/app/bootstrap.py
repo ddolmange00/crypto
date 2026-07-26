@@ -88,6 +88,7 @@ from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.signal_exit import SignalExitConfig
 from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
+from auto_trade.observe.event_window import EventWindowPublisher
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.macro_collector import (
     MacroContextCollector,
@@ -409,8 +410,24 @@ def build_runtime(
         env_macro_credentials("finnhub") or env_macro_credentials("fred")
     ):
         macro_collector = build_macro_collector(
-            base, context_sink=macro_context_holder.publish
+            base,
+            context_sink=macro_context_holder.publish,
+            # Same exchange-corrected clock the scan/entry lanes stamp with (2026-07-26 review): with
+            # the collector on raw local time, a host clock offset showed up as macro frames dated in
+            # the consumer's future, which the PIT read then refuses — the numeric lane would go dark
+            # from clock skew alone. One clock, one point-in-time coordinate system.
+            clock=exchange_clock.now,
         )
+    # P2-O6 EVENT_WINDOW producer — assembled UNCONDITIONALLY (no credential, no network: the
+    # FOMC/CPI/NFP schedule is a constant in observe/macro_calendar). This is the gap the 2026-07-26
+    # audit found: the scheduled-event hazard could only be published by the credentialed collector
+    # above, so on a keyless deploy the ×0.5 release-window sizing never fired once. The scan lane
+    # ticks it (see ScanPipeline._refresh_event_window) so the published reading and the frame that
+    # consumes it are the same revision. ``supplement`` stays None here: a vendor economic calendar
+    # would only ENRICH the schedule, and adding one is a credentialed slice of its own.
+    event_window_publisher = EventWindowPublisher(
+        sink=macro_context_holder.publish_event_window
+    )
 
     # Fee co-injection: one resolve feeds both the shadow ledger and the entry taker fill.
     fee_stores = build_fee_injected_stores(config, main_db)
@@ -557,6 +574,8 @@ def build_runtime(
         scan_disposition_store=scan_disposition_store,
         target_policy=target_policy,
         level_config=level_config,
+        event_window_publisher=event_window_publisher,
+        market_context_holder=macro_context_holder,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)

@@ -208,3 +208,54 @@ def test_forming_bar_between_kline_receipt_and_capture_clock_is_not_promoted() -
     assert all(candle.close_time <= receipt for candle in stored_h1)
     assert all(candle.close_time != BASE for candle in stored_h1)
     assert snapshot.data_health.state is DataHealthState.HEALTHY
+
+
+# ── P2-O6: the frame carries the injected EVENT_WINDOW fact (never resolves its own) ──
+
+
+def test_injected_event_window_fact_lands_on_the_frame() -> None:
+    """capture 는 사실을 받아 싣기만 한다 — 심볼별로 스스로 해석하면 한 tick 안에서 두 심볼이
+    서로 다른 매크로 창을 볼 수 있다(V2 IMP-361 드리프트의 재현)."""
+    from auto_trade.observe.event_window import (
+        EventSchedulePublication,
+        grade_event_window,
+    )
+    from auto_trade.observe.macro_calendar import SCHEDULE_DIGEST, all_events
+
+    fact = grade_event_window(
+        EventSchedulePublication(
+            published_at=BASE,
+            schedule=all_events(),
+            schedule_digest=SCHEDULE_DIGEST,
+            source="local_schedule",
+        ),
+        available_at=BASE,
+        revision=42,
+    )
+    snapshot = build_symbol_frame(
+        fake_source(),
+        "BTCUSDT",
+        clock=clock,
+        fetch_limits=SCAN_FETCH_LIMITS,
+        event_window=fact,
+    )
+
+    evidence = next(
+        item
+        for item in snapshot.market_conditions.evidence
+        if item.startswith("event_window")
+    )
+    assert f"event_window={fact.label}" in evidence
+    assert "revision=42" in evidence
+
+
+def test_absent_event_window_keeps_the_frame_byte_identical() -> None:
+    """주입 없음 = 이전과 동일한 프레임 + 정직한 coverage 한 줄(측정된 '이벤트 없음' 아님)."""
+    snapshot = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+    assert MarketOverlay.EVENT_WINDOW not in snapshot.market_conditions.overlays
+    assert (
+        "event_window=unpublished coverage=no_event_window_fact"
+        in snapshot.market_conditions.evidence
+    )

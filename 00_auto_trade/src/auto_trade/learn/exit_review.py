@@ -66,6 +66,7 @@ from auto_trade.learn.attribution import (
 )
 from auto_trade.manage.journal import ManageDecisionRecord
 from auto_trade.observe.models import CandleBar
+from auto_trade.scenario.edge import CellKey
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,54 @@ def marks_to_post_exit_candles(
     return tuple(candles)
 
 
+def birth_cell_key(fills: Sequence[ShadowFillRecord]) -> Optional[CellKey]:
+    """The position's BIRTH attribution cell from its ENTRY fills, or ``None`` (fail-soft).
+
+    손익 귀속 사슬 (P2-D0-c). A verdict that does not say WHICH WEAPON owned the position cannot be
+    acted on: the loss table is a list of exit reasons with no owner. The axes are read from the fills
+    the review ALREADY holds — every :class:`~auto_trade.infra.effect_store.ShadowFillRecord` carries
+    its order's ``strategy_id`` / ``regime`` / ``position_side`` / ``style``, joined by the store from
+    the IMMUTABLE ``execution_order_facts`` row — so nothing here depends on the ``scenarios`` table,
+    whose rows the Layer-0 dead-scenario reaper removes (measured 2026-07-26: 0 of 108 reviewed
+    positions still had a scenario row, while 108 of 108 still had their entry order facts).
+
+    Attribution is fixed by the **ENTRY** fills only, the same rule the calibration store's birth
+    attribution applies: an 08 ADD is deliberately re-approved against the CURRENT market regime, so
+    its own key may differ without the position changing owner. Later fills still count in the economic
+    fold; they can never RELABEL the outcome. No exit-side or current-market fallback exists — that
+    would be a lookahead into facts the open never had.
+
+    ``None`` (never a guess) when there is no ENTRY fill, when any ENTRY fragment is missing an axis
+    (a legacy / pre-CellKey entry), or when multi-fragment ENTRY fills disagree on the cell.
+    """
+    entries = tuple(fill for fill in fills if fill.action is OrderAction.ENTRY)
+    if not entries:
+        return None
+    keys = set()
+    for fill in entries:
+        if (
+            fill.strategy_id is None
+            or fill.regime is None
+            or fill.position_side is None
+            or fill.style is None
+        ):
+            return None
+        try:
+            keys.add(
+                CellKey(
+                    strategy_id=fill.strategy_id,
+                    regime=fill.regime,
+                    side=fill.position_side,
+                    style=fill.style,
+                )
+            )
+        except ValueError:
+            return None  # a blank axis is not a cell
+    if len(keys) != 1:
+        return None
+    return next(iter(keys))
+
+
 def _symbol_and_side_from_position_id(position_id: str) -> Optional[Tuple[str, str]]:
     """Peel the trailing ``:{symbol}:{position_side}`` a position_id ends with (or None if malformed).
 
@@ -236,6 +285,19 @@ class ExitReviewRecord:
     # 실측 기준선(2026-07-26, 99건): 승자 포획률 **중앙값 39%**, 승자 평균 MFE 1.097R → 실현 0.428R.
     peak_favorable_r: Optional[float] = None
     capture_ratio: Optional[float] = None
+    # 손익 귀속 사슬 (P2-D0-c, 2026-07-26) — WHOSE trade this verdict judges. The four
+    # :class:`~auto_trade.scenario.edge.CellKey` axes of the position's BIRTH cell, flattened one
+    # scalar per axis, read from the ENTRY fills at verdict time (:func:`birth_cell_key`).
+    #
+    # Before this the verdict named the exit REASON but not the WEAPON, and the ``scenarios`` join that
+    # could recover it is reaped — so the loss table had no owner and no surgery target could be
+    # identified (measured: 33 ``structural_invalidation`` closes produced 122% of the loss, 0 of them
+    # attributable). ``None`` = honestly unresolvable (no/incomplete/conflicting ENTRY facts); the four
+    # keys are then OMITTED from the payload entirely, so a pre-slice row stays byte-identical.
+    cell_strategy_id: Optional[str] = None
+    cell_regime: Optional[str] = None
+    cell_side: Optional[str] = None
+    cell_style: Optional[str] = None
 
 
 class ExitReviewConflict(RuntimeError):
@@ -273,6 +335,17 @@ def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
+# The P2-D0-c birth-cell axes, in payload/rehydration order. Serialized SPARSELY (omitted when the
+# cell is unresolvable) so a pre-slice payload stays byte-identical — the same lossless-schema-addition
+# discipline the decision journal's ``_SPARSE_KEYS`` uses.
+_CELL_KEYS: Tuple[str, ...] = (
+    "cell_strategy_id",
+    "cell_regime",
+    "cell_side",
+    "cell_style",
+)
+
+
 def _payload_json(record: ExitReviewRecord) -> str:
     """Canonical JSON of the verdict payload — the idempotency / conflict key (event-ledger style)."""
     payload = {
@@ -307,6 +380,13 @@ def _payload_json(record: ExitReviewRecord) -> str:
         "peak_favorable_r": record.peak_favorable_r,
         "capture_ratio": record.capture_ratio,
     }
+    # P2-D0-c cell axes are SPARSE: present only when the birth cell resolved. An unresolvable cell
+    # therefore serializes to the EXACT pre-slice bytes, so a re-presented legacy payload is an
+    # idempotent no-op rather than a false :class:`ExitReviewConflict`.
+    for key in _CELL_KEYS:
+        value = getattr(record, key)
+        if value is not None:
+            payload[key] = value
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
@@ -543,6 +623,10 @@ class SqliteExitReviewStore:
         if not mature:
             return False
 
+        # 손익 귀속 (P2-D0-c): the BIRTH cell, read from the ENTRY fills THIS review already holds.
+        # Stamped at verdict time so the attribution never depends on the reap-prone ``scenarios``
+        # join. ``None`` when unresolvable — the axes then stay absent (never guessed).
+        cell = birth_cell_key(fills)
         records = decision_reader.records_for_position(position_id)
         attribution = attribute_position(
             position_id=position_id,
@@ -585,6 +669,10 @@ class SqliteExitReviewStore:
             capture_ratio=capture_ratio(
                 attribution.economics.realized_net_r, attribution.peak_favorable_r
             ),
+            cell_strategy_id=None if cell is None else cell.strategy_id,
+            cell_regime=None if cell is None else cell.regime,
+            cell_side=None if cell is None else cell.side.value,
+            cell_style=None if cell is None else cell.style,
         )
         return self.record(review)
 
@@ -629,6 +717,12 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         terminal_situation=payload["terminal_situation"],
         terminal_action=payload["terminal_action"],
         terminal_reason=payload["terminal_reason"],
+        # Sparse cell axes: absent -> None (a pre-slice row, or a verdict whose birth cell could not
+        # be resolved). Never reconstructed from the current market state on read.
+        cell_strategy_id=payload.get("cell_strategy_id"),
+        cell_regime=payload.get("cell_regime"),
+        cell_side=payload.get("cell_side"),
+        cell_style=payload.get("cell_style"),
     )
 
 
@@ -640,6 +734,7 @@ __all__ = [
     "MarkSeriesReader",
     "ShadowFillReader",
     "SqliteExitReviewStore",
+    "birth_cell_key",
     "marks_to_post_exit_candles",
     "verdict_for",
 ]

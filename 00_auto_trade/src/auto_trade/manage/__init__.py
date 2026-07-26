@@ -14,7 +14,13 @@ from auto_trade.manage.conviction import (
     GroupEvidence,
     synthesize_conviction,
 )
-from auto_trade.manage.lifecycle import LifecycleState, classify_lifecycle
+from auto_trade.manage.lifecycle import (
+    LifecyclePendingFacts,
+    LifecycleState,
+    LifecycleTransition,
+    classify_lifecycle,
+    classify_lifecycle_transition,
+)
 from auto_trade.manage.models import (
     ManageAction,
     ManageDecision,
@@ -49,7 +55,9 @@ __all__ = [
     "ConvictionGroup",
     "GroupEvidence",
     "LLMManagementProposal",
+    "LifecyclePendingFacts",
     "LifecycleState",
+    "LifecycleTransition",
     "ManageAction",
     "ManageDecision",
     "ManageFrame",
@@ -68,6 +76,7 @@ __all__ = [
     "pyramid_add_band",
     "pyramid_permission",
     "classify_lifecycle",
+    "classify_lifecycle_transition",
     "clamp_management_proposal",
     "enforce_no_retreat",
     "resolve_manage_action",

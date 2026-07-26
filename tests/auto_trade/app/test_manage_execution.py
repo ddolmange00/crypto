@@ -1994,6 +1994,178 @@ def test_manage_tick_durably_records_the_elected_decision_and_reference_event(tm
     assert "favorable_r" not in event.payload
 
 
+def test_manage_tick_journals_the_restored_lifecycle_and_pending_provenance(tmp_path) -> None:
+    # M10: the three literals the service used to pass are now DURABLE reads, and their provenance is
+    # journaled. A first tick has no earlier observation -> ``no_prior``; the pending lane reports the
+    # position's real (absent) exit effect and its real protection version.
+    from auto_trade.manage.lifecycle import TRANSITION_NO_PRIOR
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))  # HOLD tick
+    _recording_pipeline(assembled).run_once(_WATERMARK)
+
+    records = assembled.decision_journal.records()
+    assert len(records) == 1
+    record = records[0]
+    assert record.lifecycle_after is not None  # the reduced state is now attributable
+    assert record.lifecycle_before is None  # first observation -> no durable prior
+    assert record.transition_reason == TRANSITION_NO_PRIOR
+    assert record.resume_disposition == "no_pending"  # no unsettled REDUCE effect exists
+    assert record.pending_effect_id is None
+    assert record.pending_action is None
+    # The protection version is the position's durable protection-event count (>=1: the bracket armed).
+    assert record.protection_version is not None
+    assert record.protection_version >= 1
+
+
+def test_a_later_observation_restores_the_prior_lifecycle_state(tmp_path) -> None:
+    # The closed loop: tick 1 journals ``lifecycle_after``; a LATER frame (a new watermark — the same
+    # thing a restart sees) restores it as ``lifecycle_before``.
+    from auto_trade.manage.lifecycle import TRANSITION_UNCHANGED
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = _recording_pipeline(assembled)
+    pipeline.run_once(_WATERMARK)
+    first = assembled.decision_journal.records()[0]
+
+    # A LATER coherent observation. In production ``frame_id`` is a content fingerprint that FOLDS
+    # captured_at + watermark (observe/builder.py), so a new observation is always a new frame — the
+    # hand-built fixture id is bumped here to mirror that (a fixed id would make two different
+    # observations share one decision_id, which the fixture, not the runtime, would be modelling).
+    later = _WATERMARK + timedelta(minutes=1)
+    assembled.snapshot_registry.publish(
+        replace(
+            _mark_snapshot(intent.symbol, 63500.0, captured_at=later),
+            frame_id=f"manage-frame:{intent.symbol}:t2",
+            captured_at=later,
+            coherent_watermark=later,
+        )
+    )
+    pipeline.run_once(later)
+    records = assembled.decision_journal.records()
+    assert len(records) == 2
+    resumed = records[1]
+    assert resumed.decision_id != first.decision_id  # a new observation = a new decision identity
+    assert resumed.lifecycle_before == first.lifecycle_after
+    assert resumed.lifecycle_after == first.lifecycle_after  # unchanged inputs -> fixpoint
+    assert resumed.transition_reason == TRANSITION_UNCHANGED
+
+
+def test_exit_pending_freshness_is_bounded_and_fails_open(tmp_path) -> None:
+    # M10 S0-1 gate input. Freshness is PROVABLE only inside the protection window; every unprovable
+    # case is False so an orphaned effect (no REDUCE recovery sweep exists today) can never seal this
+    # position's exits.
+    from auto_trade.infra.effect_store import (
+        PENDING_EXIT_CLAIMED_UNFILLED,
+        PENDING_EXIT_PARTIALLY_SETTLED,
+        EffectState,
+        PendingExitEffect,
+    )
+    from auto_trade.execute.lifecycle import ExecutionStatus
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+    window = pipeline._protection_expiry
+
+    def _effect(*, since, in_flight=True, disposition=PENDING_EXIT_CLAIMED_UNFILLED):
+        return PendingExitEffect(
+            client_order_id="mng-reduce:x",
+            action="reduce",
+            effect_state=EffectState.CLAIMED,
+            projection_status=ExecutionStatus.PREPARED,
+            disposition=disposition,
+            in_flight=in_flight,
+            filled_quantity=0.0,
+            since=since,
+        )
+
+    now = _WATERMARK
+    assert pipeline._exit_pending_fresh(None, now) is False
+    assert pipeline._exit_pending_fresh(_effect(since=None), now) is False  # age unknown
+    assert pipeline._exit_pending_fresh(_effect(since=now), now) is True
+    assert pipeline._exit_pending_fresh(_effect(since=now - window), now) is True  # boundary
+    assert (
+        pipeline._exit_pending_fresh(
+            _effect(since=now - window - timedelta(seconds=1)), now
+        )
+        is False  # orphaned -> reissue permitted
+    )
+    assert (
+        pipeline._exit_pending_fresh(_effect(since=now + timedelta(seconds=30)), now)
+        is False  # clock skew is not proof of freshness
+    )
+    assert (
+        pipeline._exit_pending_fresh(
+            _effect(since=now, in_flight=False, disposition=PENDING_EXIT_PARTIALLY_SETTLED),
+            now,
+        )
+        is False  # settled-partial: nothing is working
+    )
+
+
+def test_protection_version_is_monotonic_across_the_active_leg_view(tmp_path) -> None:
+    # S2: the version must be counted over the position's FUNDED parents (append-only), not over the
+    # parents visible through currently-ACTIVE protective legs — an ADD parent whose last leg is
+    # retired drops out of the active view and would make a "version" DECREASE.
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+    (position,) = assembled.effect_store.read_open_protective_positions()
+    baseline = pipeline._protection_version(position)
+    assert baseline is not None and baseline >= 1
+    # The same position with NO active protective legs (every leg retired) still reports the same
+    # count, because the funded-parent set is unchanged.
+    stripped = replace(position, protective_legs=())
+    assert pipeline._protection_version(stripped) == baseline
+
+    class _FailingStore:
+        def read_position_funded_orders(self, *args, **kwargs):
+            raise RuntimeError("durable read unavailable")
+
+    pipeline._effect_store = _FailingStore()
+    assert pipeline._protection_version(position) is None  # unknown, never fabricated
+
+
+def test_a_future_pending_since_defers_record_availability(tmp_path) -> None:
+    # S0-2: ``pending_since`` is read from the EFFECT plane and is not bounded by the frozen frame
+    # watermark, so the record must not be replay-visible before that provenance was durable.
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = _recording_pipeline(assembled)
+    pipeline.run_once(_WATERMARK)
+    baseline = assembled.decision_journal.records()[0]
+    assert baseline.available_at == _WATERMARK  # no kill, no pending provenance
+
+    later = _WATERMARK + timedelta(seconds=20)
+    assembled.snapshot_registry.publish(
+        replace(
+            _mark_snapshot(intent.symbol, 63500.0, captured_at=later),
+            frame_id=f"manage-frame:{intent.symbol}:t2",
+            captured_at=later,
+            coherent_watermark=later,
+        )
+    )
+    claimed_at = later + timedelta(seconds=5)  # a claim landing inside the frozen-frame window
+    real_pending = pipeline._lifecycle_pending
+
+    def _with_pending(position, **kwargs):
+        facts = real_pending(position, **kwargs)
+        return replace(
+            facts,
+            exit_pending=True,
+            pending_effect_id="mng-reduce:mid-frame",
+            pending_action="reduce",
+            pending_since=claimed_at,
+        )
+
+    pipeline._lifecycle_pending = _with_pending
+    pipeline.run_once(later)
+    record = assembled.decision_journal.records()[-1]
+    assert record.pending_since == claimed_at
+    assert record.available_at == claimed_at  # deferred past the watermark, never before it
+    assert record.observed_at == later
+
+
 def test_manage_tick_recording_is_idempotent_across_a_crash_resume(tmp_path) -> None:
     # A re-run of the SAME frame (same coherent watermark) yields the SAME decision_id, so the durable
     # record + 09 event are idempotent no-ops — a HOLD tick (guard degraded) re-runs cleanly.

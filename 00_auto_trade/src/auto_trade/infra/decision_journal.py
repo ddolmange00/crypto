@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Tuple
 
@@ -46,6 +46,11 @@ from auto_trade.manage.journal import (
 # db file (bootstrap wires ``learning_db``), so it never contends with the effect store's execution
 # writes in the first place. 1s is ample for a quick BEGIN IMMEDIATE append when uncontended.
 _CONNECT_TIMEOUT_SECONDS = 1.0
+
+# Bounded newest-first scan for the M10 lifecycle-prior restore: manage re-ticks one frozen frame
+# roughly every 5s inside a ~30s scan window (~6 rows per frame), so this covers ~10 frames of
+# re-ticks. A bound (rather than an unbounded walk) keeps the per-tick read O(1) in journal size.
+_PRIOR_SCAN_LIMIT = 64
 
 
 class DecisionJournalConflict(RuntimeError):
@@ -163,6 +168,12 @@ class SqliteDecisionJournal:
                 CREATE TABLE IF NOT EXISTS manage_decisions_seq (
                     id INTEGER PRIMARY KEY AUTOINCREMENT
                 );
+                -- M10: the per-position reads (``records_for_position`` replay and the per-tick
+                -- ``latest_record_for_position`` lifecycle restore) are O(rows) table scans without
+                -- it, and the manage tick runs one restore per open position every few seconds.
+                -- Pure additive DDL (idempotent, no row rewrite, digests untouched).
+                CREATE INDEX IF NOT EXISTS idx_manage_decisions_position_seq
+                    ON manage_decisions (position_id, seq);
                 """
             )
             self._migrate_available_at(connection)
@@ -308,6 +319,77 @@ class SqliteDecisionJournal:
                 "ORDER BY seq, decision_id"
             ).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
+
+    def latest_record_for_position(
+        self,
+        position_id: str,
+        *,
+        not_after_observed_at: "datetime | None" = None,
+        exclude_frame_id: "str | None" = None,
+        scan_limit: int = _PRIOR_SCAN_LIMIT,
+    ) -> "ManageDecisionRecord | None":
+        """The MOST RECENT recorded decision for one position (M10 lifecycle restore), or ``None``.
+
+        Bounded (``ORDER BY seq DESC LIMIT 1`` over the position index), because the manage tick calls
+        it once per open position per tick to restore the durable ``prior`` lifecycle state — the
+        unbounded ``records_for_position`` replay read would grow with the journal.
+
+        Durable append order (``seq``) is the authority for "most recent", not ``observed_at``: several
+        ticks share one frame watermark, so the clock does not order them.
+
+        Two filters, both required by the lifecycle restore (which passes the current frame's identity
+        and watermark):
+
+        * ``exclude_frame_id`` — **frame identity**, not the clock, decides what "a previous
+          observation" is. Manage re-ticks one frozen frame several times per scan, and those re-ticks
+          are the SAME observation being re-processed, not prior evidence. Excluding by frame is also
+          the only formulation that survives a FROZEN watermark (a required-field event_time stall —
+          the live fapi TLS-stall class — leaves the watermark pinned while new frames keep arriving);
+          a watermark-only filter would silently degrade every such frame to ``no_prior``.
+        * ``not_after_observed_at`` — a point-in-time GUARD: never adopt a prior whose observation
+          instant is in the future of the current frame (an out-of-order publication would otherwise
+          seed the reducer with evidence the decision could not have had). Compared with
+          ``julianday()`` on BOTH sides, so a stored row written with a non-UTC offset is normalized
+          instead of being TEXT-compared (a raw string compare puts ``...T02:30-05:00`` before
+          ``...T07:30+00:00`` even though they are the same instant — the codex-reproduced defect).
+          Rows are written by :meth:`record` from ``datetime.isoformat()``, so mixed offsets are
+          possible in principle and must not be trusted to sort lexicographically.
+
+        Together they also preserve **crash-retry idempotency**: ``decision_id`` folds the frame +
+        version + facts + action but NOT the lifecycle payload, so without the frame filter a
+        re-record of the SAME tick would restore the prior from its OWN first write and present a
+        different payload (a phantom :class:`DecisionJournalConflict`).
+
+        ``scan_limit`` bounds the work: rows are read newest-first for this position and the first one
+        from a DIFFERENT frame wins. Manage re-ticks a frame ~6x, so the default covers ~10 frames of
+        re-ticks; if every scanned row belongs to the excluded frame the result is ``None`` (an honest
+        "no prior found within the bound", never a guess).
+
+        Digest-cross-checked like every other read, so a tampered row fails closed instead of seeding
+        the reducer with a forged prior.
+        """
+        if not_after_observed_at is not None and (
+            not_after_observed_at.tzinfo is None
+            or not_after_observed_at.utcoffset() is None
+        ):
+            raise ValueError("not_after_observed_at must be timezone-aware")
+        if not isinstance(scan_limit, int) or isinstance(scan_limit, bool) or scan_limit < 1:
+            raise ValueError("scan_limit must be a positive int")
+        sql = "SELECT record_json, payload_digest, available_at FROM manage_decisions WHERE position_id = ?"
+        params: list[object] = [position_id]
+        if not_after_observed_at is not None:
+            sql += " AND julianday(observed_at) <= julianday(?)"
+            params.append(not_after_observed_at.astimezone(timezone.utc).isoformat())
+        sql += " ORDER BY seq DESC, decision_id DESC LIMIT ?"
+        params.append(scan_limit)
+        with self._connect() as connection:
+            rows = connection.execute(sql, tuple(params)).fetchall()
+        for row in rows:
+            record = self._row_to_record(row)
+            if exclude_frame_id is not None and record.frame_id == exclude_frame_id:
+                continue
+            return record
+        return None
 
     def records_for_position(self, position_id: str) -> Tuple[ManageDecisionRecord, ...]:
         """Return one position's recorded decisions in durable append order (M9-c replay input)."""

@@ -72,7 +72,9 @@ from auto_trade.observe.capture import (
     O5_H1_MIN_HISTORY_BARS,
     build_symbol_frame,
 )
+from auto_trade.observe.event_window import EventWindowFact, EventWindowPublisher
 from auto_trade.observe.health import describe_data_health
+from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.sources.base import (
@@ -365,6 +367,8 @@ class ScanPipeline:
         observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
         scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
         target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
+        event_window_publisher: Optional[EventWindowPublisher] = None,
+        market_context_holder: Optional[LatestMarketContextHolder] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -419,6 +423,17 @@ class ScanPipeline:
         self._expected_cells_per_frame = len(
             assembly.strategy_registry.active_specs
         ) * len(SCAN_SIDES)
+        # O6 EVENT_WINDOW axis (P2-O6). The publisher is CREDENTIAL-FREE (the FOMC/CPI/NFP schedule
+        # is a constant — pure arithmetic, no network, no key), which is why it rides this lane
+        # instead of the credentialed macro worker: that worker only exists when a data-vendor key is
+        # configured, and its absence is exactly why the scheduled-hazard sizing never fired in live.
+        # Publishing at the START of the tick that consumes it also makes the frame and the fact
+        # coherent by construction (one revision per frame) with no new cadence/config surface.
+        self._event_window_publisher = event_window_publisher
+        self._market_context_holder = market_context_holder
+        # Telemetry latch for the usable<->unusable transition warning (see _refresh_event_window).
+        # Starts True so the FIRST tick of a runtime that cannot produce a reading says so once.
+        self._event_window_usable = True
         self._level_config = level_config or LevelConfig()
         self._retry_policy = retry_policy or CooldownRetryPolicy()
         self._clock = clock
@@ -430,8 +445,57 @@ class ScanPipeline:
         # kline window that auto-tracks the active weapons' bar requirements + O5 floor.
         self._fetch_limits = _derive_fetch_limits(assembly)
 
+    def _refresh_event_window(self) -> Optional[EventWindowFact]:
+        """Publish + read the tick's EVENT_WINDOW fact (one reading for every symbol of this frame).
+
+        Publishing here rather than in a worker loop is what makes the axis credential-free AND
+        frame-coherent: building a publication is pure (no I/O), and the read that follows grades the
+        publication this tick just minted, so every symbol of this tick — and the durable observation
+        row it produces — carries one revision.
+
+        ONE STORY ON FAULTS: the publisher RECORDS its own failure as a publication
+        (``failure_reason``), so the frame's evidence and the entry lane's sizing grade the identical
+        ERROR instead of each inventing a status. This method only returns None when the fault is
+        upstream of the axis itself (no holder wired, or the clock read failed) — observation must
+        never be able to abort a scan tick.
+        """
+        try:
+            now = self._clock()[0]
+        except Exception:  # noqa: BLE001 — an observation axis never aborts a scan tick
+            logger.debug("event window refresh could not read the clock", exc_info=True)
+            return None
+        if self._event_window_publisher is not None:
+            # ``publish`` is itself fail-soft (it publishes the fault); this guard only covers a
+            # broken sink so a holder fault cannot kill the tick.
+            try:
+                self._event_window_publisher.publish(now)
+            except Exception:  # noqa: BLE001
+                logger.warning("event window publication sink failed", exc_info=True)
+        if self._market_context_holder is None:
+            return None
+        try:
+            fact = self._market_context_holder.latest_event_window(now)
+        except Exception:  # noqa: BLE001 — grading is total, but a broken holder must not abort
+            logger.warning("event window read failed", exc_info=True)
+            return None
+        # Transition alert: an axis that WAS usable going unusable is the interesting event (a dead
+        # producer, a clock skew, an exhausted schedule). Logging the transition rather than the state
+        # keeps a persistent condition from flooding the scan log while still surfacing the moment it
+        # happened. Pure telemetry — nothing downstream reads this latch.
+        if self._event_window_usable and not fact.usable:
+            logger.warning(
+                "event window axis degraded: %s (%s) — scheduled-hazard sizing now inert",
+                fact.label,
+                fact.fallback_reason,
+            )
+        elif fact.usable and not self._event_window_usable:
+            logger.info("event window axis usable again: %s", fact.label)
+        self._event_window_usable = fact.usable
+        return fact
+
     async def run_scan(self, tick: TickContext) -> ScanReport:
         semaphore = asyncio.Semaphore(self._max_concurrency)
+        event_window = self._refresh_event_window()
 
         async def scan_one(
             symbol: str,
@@ -443,7 +507,9 @@ class ScanPipeline:
                 if self._monotonic() >= tick.deadline_monotonic:
                     return symbol, None
                 return symbol, await self._scan_symbol(
-                    symbol, deadline_monotonic=tick.deadline_monotonic
+                    symbol,
+                    deadline_monotonic=tick.deadline_monotonic,
+                    event_window=event_window,
                 )
 
         results = await asyncio.gather(
@@ -523,13 +589,19 @@ class ScanPipeline:
             logger.debug("scan summary logging failed", exc_info=True)
 
     async def _scan_symbol(
-        self, symbol: str, *, deadline_monotonic: float
+        self,
+        symbol: str,
+        *,
+        deadline_monotonic: float,
+        event_window: Optional[EventWindowFact] = None,
     ) -> _SymbolScanResult:
         loop = asyncio.get_running_loop()
         attempt = 1
         while True:
             try:
-                return await loop.run_in_executor(None, self._scan_symbol_sync, symbol)
+                return await loop.run_in_executor(
+                    None, self._scan_symbol_sync, symbol, event_window
+                )
             except _FrameFailed as failed:
                 # A captured frame that died downstream: same error outcome the bare exception
                 # produced (byte-identical string), but the frame's denominator still ships.
@@ -583,13 +655,16 @@ class ScanPipeline:
                     Counter(),
                 )
 
-    def _scan_symbol_sync(self, symbol: str) -> _SymbolScanResult:
+    def _scan_symbol_sync(
+        self, symbol: str, event_window: Optional[EventWindowFact] = None
+    ) -> _SymbolScanResult:
         snapshot = build_symbol_frame(
             self._source,
             symbol,
             clock=self._clock,
             fetch_limits=self._fetch_limits,
             conditions_dials=self._config.numeric_tuning,
+            event_window=event_window,
         )
         # Publish the coherent capture before downstream weapon evaluation: the snapshot is
         # the successful product of symbol capture, and a later weapon-loop failure is

@@ -4,8 +4,12 @@
 이벤트가 어떤 판정에도 닿지 않았다(전수 grep 0건 — 건의사항 2026-07-21-07). 이 파일은 그 축이
 실제로 주문 크기를 바꾼다는 것을 잠근다: 표시만 하는 게 아니라 **영향을 준다**.
 
-배율 레버가 ``target_notional_fraction`` 인 이유도 함께 잠근다 — 뒤집힌 사이징에서
-``risk_fraction`` 을 줄이면 스톱만 좁아지고 크기는 그대로라 의도와 반대가 된다.
+적용 방식도 함께 잠근다(2026-07-26 독립검수 S0 봉합): 명목가만 반감하면 06 이 검사하는
+``risk_fraction / target_notional_fraction`` 비율이 2배가 되어 legal 한 설정에서도
+``notional_policy_unusable`` DENY 로 변신한다 — 사이즈 다이얼이 차단으로 바뀌는 것. 그래서 배수는
+명목가와 리스크 쪽에 **동시** 적용해 비율을 보존한다(진입 가능성 판정 불변, 크기만 절반).
+
+리스크-증가 소비자는 진입만이 아니다: manage ADD 도 같은 정책을 경유한다(test_event_window_wiring).
 """
 
 from __future__ import annotations
@@ -15,43 +19,53 @@ from datetime import datetime, timedelta, timezone
 
 from auto_trade.app.entry_execution import (
     _EVENT_CONTEXT_MAX_AGE_SECONDS,
-    _EVENT_RELEASE_SIZE_MULTIPLIER,
     EntryExecutionPipeline,
 )
+from auto_trade.observe.event_window import (
+    EVENT_WINDOW_MAX_AGE_SECONDS,
+    EventSchedulePublication,
+    grade_event_window,
+)
 from auto_trade.observe.macro_calendar import (
-    EventContext,
     EventKind,
     EventWindow,
     MacroEvent,
 )
+from auto_trade.risk.hazard_sizing_policy import EVENT_RELEASE_SIZE_MULTIPLIER
 from auto_trade.risk.models import RiskLimits
 
 NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
+_STAND_IN_REVISION = 7
+# A one-event schedule so the desired window is produced by the REAL read-time resolver:
+# NOW sits at D-1h (inside RELEASE) / D+2h (inside POST_VOL) / D-9h (outside any window).
+_SCHEDULED_AT = {
+    EventWindow.RELEASE: NOW + timedelta(hours=1),
+    EventWindow.POST_VOL: NOW - timedelta(hours=2),
+    EventWindow.NONE: NOW + timedelta(hours=9),
+}
 
 
 class _Ctx:
-    """Minimal MarketContext stand-in — the lane reads only ``events.window``."""
+    """Minimal MarketContext stand-in for the NUMERIC lane (news / volatility axes)."""
 
     def __init__(self, window: EventWindow) -> None:
-        event = MacroEvent(
-            kind=EventKind.FOMC, label="FOMC", scheduled_at=NOW + timedelta(hours=1)
-        )
-        self.events = EventContext(
-            resolved_at=NOW,
-            window=window,
-            active_event=event if window is not EventWindow.NONE else None,
-            next_event=event,
-            runway_days=60,
-            exhausting=False,
-        )
+        self.window = window
         self.resolved_at = NOW
 
 
 class _Holder:
+    """Holder stand-in whose event axis runs the REAL publisher-grader path (P2-O6 contract).
+
+    Deliberately not a hand-rolled fact: the lane must consume what
+    ``LatestMarketContextHolder.latest_event_window`` produces, so the stand-in feeds a real
+    ``EventSchedulePublication`` through the real grader — including the read-time window resolution.
+    """
+
     def __init__(self, context=None, *, stale=False) -> None:
         self._context = context
         self._stale = stale
         self.calls: list = []
+        self.event_calls: list = []
 
     def latest_within(self, now, max_age_seconds):
         self.calls.append((now, max_age_seconds))
@@ -59,9 +73,39 @@ class _Holder:
             return None
         return self._context
 
+    def latest_event_window(self, now, max_age_seconds=EVENT_WINDOW_MAX_AGE_SECONDS):
+        self.event_calls.append((now, max_age_seconds))
+        if self._context is None:
+            return grade_event_window(
+                None, available_at=now, revision=_STAND_IN_REVISION,
+                max_age_seconds=max_age_seconds,
+            )
+        event = MacroEvent(
+            kind=EventKind.FOMC,
+            label="FOMC",
+            scheduled_at=_SCHEDULED_AT[self._context.window],
+        )
+        published_at = (
+            now - timedelta(seconds=max_age_seconds * 2) if self._stale else now
+        )
+        return grade_event_window(
+            EventSchedulePublication(
+                published_at=published_at,
+                schedule=(event,),
+                schedule_digest="deadbeefdeadbeef",
+                source="local_schedule",
+            ),
+            available_at=now,
+            revision=_STAND_IN_REVISION,
+            max_age_seconds=max_age_seconds,
+        )
+
 
 class _BoomHolder:
     def latest_within(self, now, max_age_seconds):
+        raise RuntimeError("holder exploded")
+
+    def latest_event_window(self, now, max_age_seconds=EVENT_WINDOW_MAX_AGE_SECONDS):
         raise RuntimeError("holder exploded")
 
 
@@ -79,13 +123,20 @@ def test_release_window_halves_the_notional_policy() -> None:
     scaled = _pipeline(_Holder(_Ctx(EventWindow.RELEASE)))._event_scaled_limits(NOW)
 
     assert scaled.target_notional_fraction == (
-        base.target_notional_fraction * _EVENT_RELEASE_SIZE_MULTIPLIER
+        base.target_notional_fraction * EVENT_RELEASE_SIZE_MULTIPLIER
     )
-    # 스톱은 그만큼 넓어진다(stop = risk_fraction / target_notional_fraction) — 고변동 구간에 정합.
-    assert scaled.target_notional_fraction < base.target_notional_fraction
-    # 리스크 예산 자체는 건드리지 않는다: 줄이는 것은 크기이지 스톱 폭이 아니다.
-    assert scaled.style_base_r == base.style_base_r
-    assert scaled.max_trade_risk_fraction == base.max_trade_risk_fraction
+    # RATIO-PRESERVING (검수 S0 봉합): 리스크 쪽도 같은 배수로 줄어 06 이 검사하는
+    # ``risk_fraction / target_notional_fraction`` 비율이 불변이다 — 명목가만 줄이면 그 비율이 2배가
+    # 되어 legal 한 설정에서도 ``notional_policy_unusable`` DENY 로 변신했다(사이즈 다이얼→차단).
+    assert scaled.max_trade_risk_fraction == (
+        base.max_trade_risk_fraction * EVENT_RELEASE_SIZE_MULTIPLIER
+    )
+    assert scaled.style_base_r == {
+        style: value * EVENT_RELEASE_SIZE_MULTIPLIER
+        for style, value in base.style_base_r.items()
+    }
+    ratio = scaled.max_trade_risk_fraction / scaled.target_notional_fraction
+    assert ratio == base.max_trade_risk_fraction / base.target_notional_fraction
 
 
 def test_post_vol_window_is_deliberately_neutral() -> None:
@@ -122,12 +173,15 @@ def test_staleness_bound_is_passed_to_the_holder() -> None:
     holder = _Holder(_Ctx(EventWindow.NONE))
     _pipeline(holder)._event_scaled_limits(NOW)
     assert holder.calls == [(NOW, _EVENT_CONTEXT_MAX_AGE_SECONDS)]
+    # 이벤트 축도 같은 상한을 쓴다 — 두 축이 서로 다른 "현재"를 쓰면 한 축만 유효한 조합이 생긴다.
+    assert holder.event_calls == [(NOW, _EVENT_CONTEXT_MAX_AGE_SECONDS)]
+    assert _EVENT_CONTEXT_MAX_AGE_SECONDS == EVENT_WINDOW_MAX_AGE_SECONDS
 
 
 # -- 뉴스 hazard 축 (2026-07-22) -------------------------------------------------
 # 대표님 요구: 뉴스가 "그냥 참고"가 아니라 실제 주문 크기에 영향을 줘야 한다. 아래가 그 잠금이다.
 
-from auto_trade.app.entry_execution import _NEWS_SIZE_MULTIPLIERS  # noqa: E402
+from auto_trade.risk.hazard_sizing_policy import NEWS_SIZE_MULTIPLIERS  # noqa: E402
 from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity  # noqa: E402
 
 
@@ -162,10 +216,12 @@ def test_critical_news_actually_shrinks_the_order() -> None:
     scaled = _scaled(EventWindow.NONE, NewsSeverity.CRITICAL)
 
     assert scaled.target_notional_fraction == (
-        base.target_notional_fraction * _NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
+        base.target_notional_fraction * NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
     )
-    # 리스크 예산은 그대로 — hazard 는 크기를 줄일 뿐 방향도 예산도 바꾸지 않는다.
-    assert scaled.max_trade_risk_fraction == base.max_trade_risk_fraction
+    # 방향·게이트는 그대로, 크기만 절반 — 비율 보존이므로 스톱 기하와 진입 가능성 판정은 불변이다.
+    assert scaled.max_trade_risk_fraction / scaled.target_notional_fraction == (
+        base.max_trade_risk_fraction / base.target_notional_fraction
+    )
 
 
 def test_elevated_news_shrinks_less_than_critical() -> None:
@@ -184,8 +240,8 @@ def test_event_and_news_hazards_compound() -> None:
     """두 축은 독립 — 겹치면 테이프는 각각보다 나쁘므로 배수가 곱해진다(둘 다 줄이기만 한다)."""
     expected = (
         RiskLimits().target_notional_fraction
-        * _EVENT_RELEASE_SIZE_MULTIPLIER
-        * _NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
+        * EVENT_RELEASE_SIZE_MULTIPLIER
+        * NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
     )
     assert _scaled(EventWindow.RELEASE, NewsSeverity.CRITICAL).target_notional_fraction == expected
 
@@ -198,15 +254,15 @@ def test_a_news_side_fault_cannot_disable_the_event_axis() -> None:
     """
     scaled = _pipeline(_Holder(_Ctx(EventWindow.RELEASE)))._event_scaled_limits(NOW)
     assert scaled.target_notional_fraction == (
-        RiskLimits().target_notional_fraction * _EVENT_RELEASE_SIZE_MULTIPLIER
+        RiskLimits().target_notional_fraction * EVENT_RELEASE_SIZE_MULTIPLIER
     )
 
 
 # ── 변동성 레벨 축 (2026-07-22) ────────────────────────────────────────────────
 
-from auto_trade.app.entry_execution import (  # noqa: E402
-    _VOLATILITY_MAX_REDUCTION,
-    _volatility_regime_multiplier,
+from auto_trade.risk.hazard_sizing_policy import (  # noqa: E402
+    VOLATILITY_MAX_REDUCTION as _VOLATILITY_MAX_REDUCTION,
+    volatility_regime_multiplier as _volatility_regime_multiplier,
 )
 from auto_trade.observe.level_regime import LevelRegime  # noqa: E402
 
@@ -268,8 +324,8 @@ def test_all_three_hazard_axes_compound() -> None:
 
     expected = (
         RiskLimits().target_notional_fraction
-        * _EVENT_RELEASE_SIZE_MULTIPLIER
-        * _NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
+        * EVENT_RELEASE_SIZE_MULTIPLIER
+        * NEWS_SIZE_MULTIPLIERS[NewsSeverity.CRITICAL]
         * (1.0 - _VOLATILITY_MAX_REDUCTION)
     )
     assert scaled.target_notional_fraction == pytest.approx(expected)
@@ -281,3 +337,62 @@ def test_a_malformed_percentile_is_ignored() -> None:
             return LevelRegime("^VIX", 30.0, float("nan"), 0.0, 40)
 
     assert _volatility_regime_multiplier(_Bad(EventWindow.NONE, NewsSeverity.NONE, 1.0)) == 1.0
+
+
+# ── S0 회귀 (2026-07-26 독립검수): 사이즈 다이얼이 DENY 로 변신하지 못한다 ──────────────
+#
+# 06 은 ``policy_stop_fraction = risk_fraction / target_notional_fraction`` 이 (0,1) 밖이면
+# ``notional_policy_unusable`` 로 거부한다. 명목가만 반감하던 이전 형태는 그 비율을 2배로 만들어,
+# 평시에 통과하던 설정이 RELEASE 창에서 통째로 거부되는 경로가 있었다 — 크기 조절 축이 진입 차단으로
+# 변신하는 것(정책 위반). 아래는 그 재현 케이스를 실제 엔진으로 잠근다.
+
+from auto_trade.risk.engine import evaluate_entry_intent  # noqa: E402
+from auto_trade.risk.hazard_sizing_policy import apply_size_multiplier  # noqa: E402
+from tests.auto_trade.risk.test_engine import (  # noqa: E402
+    _bracket,
+    _edge,
+    _feasibility,
+    _intent,
+    _portfolio,
+)
+
+_ENGINE_NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
+# risk_fraction(=style_base_r day 0.01) / target 0.02 = 0.5 → 평시 stop 50%, 정상 통과.
+# 이전 형태(명목가만 ×0.5)면 0.01/0.01 = 1.0 → (0,1) 이탈 → notional_policy_unusable.
+_DENY_BOUND_LIMITS = RiskLimits(target_notional_fraction=0.02)
+
+
+def _decide(limits: RiskLimits):
+    return evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), limits, _ENGINE_NOW
+    )
+
+
+def test_the_release_multiplier_never_turns_an_allow_into_a_deny() -> None:
+    """평시 allow ⇒ RELEASE 창에서도 allow + 크기 절반(차단 0)."""
+    baseline = _decide(_DENY_BOUND_LIMITS)
+    assert baseline.allowed, baseline.reasons
+
+    scaled = _decide(apply_size_multiplier(_DENY_BOUND_LIMITS, EVENT_RELEASE_SIZE_MULTIPLIER))
+
+    assert scaled.allowed, scaled.reasons
+    assert "notional_policy_unusable" not in scaled.reasons
+    assert scaled.approval.notional == pytest.approx(
+        baseline.approval.notional * EVENT_RELEASE_SIZE_MULTIPLIER
+    )
+    # 스톱 가격은 그대로 — 비율 보존이 곧 기하 보존이다(스톱을 넓히는 것은 별개의 다이얼).
+    assert scaled.approval.stop_price == pytest.approx(baseline.approval.stop_price)
+
+
+@pytest.mark.parametrize("multiplier", [0.5, 0.25, 0.125])
+def test_compounded_hazard_multipliers_stay_inside_the_gate_bounds(multiplier) -> None:
+    """세 축이 동시에 물려 배수가 깊어져도(0.5·0.5·0.5) 게이트 경계를 벗어나지 않는다."""
+    decision = _decide(apply_size_multiplier(_DENY_BOUND_LIMITS, multiplier))
+    assert decision.allowed, decision.reasons
+    assert decision.approval.notional > 0
+
+
+def test_a_pathological_multiplier_is_ignored_rather_than_denying() -> None:
+    """0·음수·NaN·>=1 은 무효 → 원본 한도(축 미참여). 사이징 축은 어떤 값으로도 거부를 만들 수 없다."""
+    for bad in (0.0, -0.5, float("nan"), float("inf"), 1.0, 2.0):
+        assert apply_size_multiplier(_DENY_BOUND_LIMITS, bad) == _DENY_BOUND_LIMITS

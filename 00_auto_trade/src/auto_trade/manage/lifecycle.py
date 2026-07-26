@@ -21,11 +21,20 @@ Reducer discipline:
   exit core. ``CLOSED`` is terminal for those states but is *not* strictly absorbing: a ghost or
   orphan order observed after close legitimately reopens ``UNKNOWN_RECONCILE`` (a reconcile need,
   never a crash), and that reconcile may return to ``CLOSED`` once resolved.
+
+M10 (2026-07-26) adds the DURABLE side of the same reducer: :class:`LifecyclePendingFacts` is the
+restored process state (prior / in-flight exit / fill grace + the pending effect's provenance) and
+:func:`classify_lifecycle_transition` reports ``before -> after`` with a journalable
+``transition_reason``. The reducer itself is unchanged — ``prior`` still only gates transition
+legality — so restoring it cannot alter any decision; it makes the transition ATTRIBUTABLE and makes
+a restart resume from the state it left instead of from three literals.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from typing import Optional
 
@@ -87,6 +96,182 @@ def _is_legal_transition(
     return True
 
 
+@dataclass(frozen=True)
+class LifecyclePendingFacts:
+    """The DURABLE lifecycle inputs a restart must restore (M10 / I10a), read once per tick.
+
+    Before M10 the service passed three literals (``prior=None`` / ``exit_pending=False`` /
+    ``within_grace=False``), so a process restart silently forgot every pending state. These are the
+    same three inputs plus the PROVENANCE of the pending effect that produced them, all sourced from
+    durable state by the app layer (``app.manage_execution``):
+
+    * ``prior`` — the last journaled ``lifecycle_after`` for this position (the only durable history
+      of the reducer's own output). ``None`` = no journaled history (a fresh position, an unwired
+      journal, or a pre-M10 row) → the reducer skips its transition-legality check exactly as before.
+    * ``exit_pending`` — an in-flight risk-reducing exit effect exists for this position (a durable
+      REDUCE whose fill has not been recorded). ``within_grace`` — the position is still inside its
+      fill grace (no confirmed bar has closed since the first fill).
+    * ``pending_effect_id`` / ``pending_action`` / ``pending_since`` / ``resume_disposition`` — WHICH
+      durable effect made ``exit_pending`` true and how a restart disposed of it
+      (``infra.effect_store.PendingExitEffect``); ``protection_version`` = the monotonic durable
+      protection-event count of this position's bracket. All journaled, so "why was this tick
+      EXIT_PENDING" is answerable after the fact instead of being invisible.
+
+    Every field defaults to the pre-M10 literal, so ``LifecyclePendingFacts()`` reproduces the old
+    behaviour byte-for-byte (the seam is dormant until a caller supplies durable reads).
+    """
+
+    prior: Optional[LifecycleState] = None
+    exit_pending: bool = False
+    # M10 gate input (the S0-1 duplicate-exit guard): the in-flight exit's durable claim instant is
+    # KNOWN and still inside the manage protection window — i.e. it is plausibly working right now, so
+    # issuing a SECOND partial exit for the same position would be a duplicate reduce (measured: two
+    # 50% intents flattened a position, tests/auto_trade/infra/test_manage_pending_restart.py).
+    #
+    # ``False`` whenever freshness is UNPROVABLE (no in-flight exit, no durable claim instant, or the
+    # instant is older than the window) and that direction is deliberate: an orphaned effect has no
+    # recovery sweep today (``resume_entry_or_abandon`` covers ENTRY/ADD only,
+    # ``terminalize_unknown_orders`` covers UNKNOWN_RECONCILE only), so suppressing on an ageless
+    # in-flight row would seal that position's exits for its whole remaining life — strictly worse than
+    # the duplicate it would prevent. Fail-OPEN on this axis is the safe direction.
+    exit_pending_fresh: bool = False
+    within_grace: bool = False
+    pending_effect_id: Optional[str] = None
+    pending_action: Optional[str] = None
+    pending_since: Optional[datetime] = None
+    protection_version: Optional[int] = None
+    resume_disposition: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.prior is not None:
+            object.__setattr__(self, "prior", LifecycleState(self.prior))
+        for name in ("exit_pending", "exit_pending_fresh", "within_grace"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be boolean")
+        if self.exit_pending_fresh and not self.exit_pending:
+            # "the in-flight exit is fresh" is meaningless without an in-flight exit — fail closed so a
+            # miswired caller cannot suppress a mutation on a phantom pending effect.
+            raise ValueError("exit_pending_fresh requires exit_pending")
+        for name in ("pending_effect_id", "pending_action", "resume_disposition"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string when present")
+            object.__setattr__(self, name, value.strip())
+        if self.pending_since is not None:
+            if (
+                self.pending_since.tzinfo is None
+                or self.pending_since.utcoffset() is None
+            ):
+                raise ValueError("pending_since must be timezone-aware")
+        if self.protection_version is not None:
+            if isinstance(self.protection_version, bool) or not isinstance(
+                self.protection_version, int
+            ):
+                raise ValueError("protection_version must be an int when present")
+            if self.protection_version < 0:
+                raise ValueError("protection_version must be non-negative")
+
+
+# ``transition_reason`` vocabulary (journaled verbatim, so the strings are the contract).
+TRANSITION_NO_PRIOR = "no_prior"
+TRANSITION_UNCHANGED = "unchanged"
+TRANSITION_ADVANCED = "advanced"
+# The restored prior would make this tick's target an ILLEGAL transition. The reducer's own contract
+# raises there; a manage tick must NOT die on it (an exception would strand an open position with no
+# protective action this tick), so the transition is re-derived WITHOUT the prior and the anomaly is
+# journaled with both states instead of being swallowed. Behaviour is unchanged either way — ``prior``
+# only gates legality, never the target state (see :func:`classify_lifecycle`).
+TRANSITION_ILLEGAL_PRIOR_IGNORED = "illegal_prior_ignored"
+
+
+def illegal_prior_reason(prior: LifecycleState, after: LifecycleState) -> str:
+    """``illegal_prior_ignored:<prior>-><after>`` — the journaled anomaly label."""
+    return f"{TRANSITION_ILLEGAL_PRIOR_IGNORED}:{prior.value}->{after.value}"
+
+
+@dataclass(frozen=True)
+class LifecycleTransition:
+    """The reduced ``before -> after`` pair plus WHY (M10 journal provenance).
+
+    ``before`` is the restored durable prior (``None`` when there is no journaled history);
+    ``after`` is this tick's classified state; ``transition_reason`` is one of the
+    ``TRANSITION_*`` labels (an illegal restored prior carries both states — see
+    :func:`illegal_prior_reason`).
+    """
+
+    before: Optional[LifecycleState]
+    after: LifecycleState
+    transition_reason: str
+
+    def __post_init__(self) -> None:
+        if self.before is not None and not isinstance(self.before, LifecycleState):
+            raise ValueError("before must be a LifecycleState or None")
+        if not isinstance(self.after, LifecycleState):
+            raise ValueError("after must be a LifecycleState")
+        if not isinstance(self.transition_reason, str) or not self.transition_reason.strip():
+            raise ValueError("transition_reason must be a non-empty string")
+
+
+def classify_lifecycle_transition(
+    *,
+    pending: LifecyclePendingFacts,
+    is_closed: bool,
+    has_unknown_orders: bool,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    trend_aligned: Optional[bool],
+    proof_r: float = _DEFAULT_PROOF_R,
+    giveback_cap: float = _DEFAULT_GIVEBACK_CAP,
+) -> LifecycleTransition:
+    """Reduce this tick's lifecycle from the DURABLE pending facts and report the transition.
+
+    Thin wrapper over :func:`classify_lifecycle` (one reducer, no second classification path): it
+    feeds the restored ``prior`` / ``exit_pending`` / ``within_grace`` and reports
+    ``before -> after`` with a ``transition_reason`` for the journal.
+
+    Restart safety: an illegal restored transition (leaving CLOSED, or re-entering SEED) is a
+    HISTORY anomaly, not a reason to abort the protective tick — the target is re-derived without the
+    prior and labelled :data:`TRANSITION_ILLEGAL_PRIOR_IGNORED`. This cannot change any decision:
+    ``prior`` participates only in the legality check, so the ``after`` state is identical with or
+    without it. Every OTHER ``ValueError`` (a corrupt ``proof_r`` / ``giveback_cap``) still raises —
+    a distorted payoff core must fail loud.
+    """
+    kwargs = dict(
+        is_closed=is_closed,
+        has_unknown_orders=has_unknown_orders,
+        exit_pending=pending.exit_pending,
+        within_grace=pending.within_grace,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        trend_aligned=trend_aligned,
+        proof_r=proof_r,
+        giveback_cap=giveback_cap,
+    )
+    prior = pending.prior
+    if prior is None:
+        return LifecycleTransition(
+            before=None,
+            after=classify_lifecycle(prior=None, **kwargs),
+            transition_reason=TRANSITION_NO_PRIOR,
+        )
+    after = classify_lifecycle(prior=None, **kwargs)
+    if not _is_legal_transition(prior, after):
+        return LifecycleTransition(
+            before=prior,
+            after=after,
+            transition_reason=illegal_prior_reason(prior, after),
+        )
+    return LifecycleTransition(
+        before=prior,
+        after=after,
+        transition_reason=(
+            TRANSITION_UNCHANGED if after is prior else TRANSITION_ADVANCED
+        ),
+    )
+
+
 def classify_lifecycle(
     *,
     prior: Optional[LifecycleState] = None,
@@ -107,6 +292,13 @@ def classify_lifecycle(
     Raises ``ValueError`` on a non-finite/out-of-range ``proof_r``/``giveback_cap`` (silent
     distortion of the payoff core is forbidden) or an impossible transition (leaving CLOSED for
     anything but UNKNOWN_RECONCILE, or re-entering SEED).
+
+    SCOPE OF THE TRANSITION ``ValueError`` (M10, do not over-read it): it is a DIRECT-CALLER
+    invariant — a validation surface for this reducer's own contract and its tests. It is NOT reachable
+    from the live manage tick, which goes through :func:`classify_lifecycle_transition` and absorbs it
+    into a journaled ``illegal_prior_ignored`` transition (a history anomaly must not abort the tick
+    that protects an open position). So an illegal restored history is EVIDENCE in production, not an
+    exception; only a direct caller of this function sees the raise.
     """
     if not math.isfinite(proof_r) or proof_r <= 0:
         raise ValueError("proof_r must be finite and positive")
@@ -134,4 +326,15 @@ def classify_lifecycle(
     return target
 
 
-__all__ = ["LifecycleState", "classify_lifecycle"]
+__all__ = [
+    "TRANSITION_ADVANCED",
+    "TRANSITION_ILLEGAL_PRIOR_IGNORED",
+    "TRANSITION_NO_PRIOR",
+    "TRANSITION_UNCHANGED",
+    "LifecyclePendingFacts",
+    "LifecycleState",
+    "LifecycleTransition",
+    "classify_lifecycle",
+    "classify_lifecycle_transition",
+    "illegal_prior_reason",
+]

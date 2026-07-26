@@ -67,8 +67,9 @@ separate slice — this module fabricates no bracket values.
 
 from __future__ import annotations
 
+import logging
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Optional, Protocol, Tuple
@@ -106,10 +107,17 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.observe.macro_calendar import EventWindow
-from auto_trade.observe.news_severity import NewsSeverity
+from auto_trade.observe.event_window import (
+    EVENT_WINDOW_MAX_AGE_SECONDS,
+    EventWindowFact,
+)
 from auto_trade.observe.models import OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
+from auto_trade.risk.hazard_sizing_policy import (
+    apply_size_multiplier,
+    event_size_multiplier,
+    hazard_size_multiplier,
+)
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.geometry_primitives.structural_target import (
@@ -118,64 +126,16 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
 )
 from auto_trade.strategy.models import Side
 
+logger = logging.getLogger(__name__)
+
 _FILL_COMPLETE_TOLERANCE = 1e-9
 _FEE_EVENT_MODEL_VERSION = "entry-fill-v1"
 _PROTECT_EVENT_MODEL_VERSION = "entry-protect-v1"
 _EFFECT_OUTBOX_KEY = "effect-outbox"
-# 이벤트 축 (2026-07-22). RELEASE 윈도우에서 명목가 정책을 이만큼 축소한다(= 스톱은 그만큼 확대).
-# 값은 ``EventWindow.RELEASE`` 주석에 이미 선언돼 있던 Stage-2 설계치(x0.5)를 그대로 쓴다.
-_EVENT_RELEASE_SIZE_MULTIPLIER = 0.5
-# 뉴스 hazard 축 (2026-07-22) — 결정론적 분류기(observe/news_severity)의 severity 를 같은
-# 사이징 레버로 소비한다. 대표님 요구: 뉴스는 "참고"가 아니라 실제 주문에 영향을 줘야 한다.
-# CRITICAL(거래소 해킹·익스플로잇·디페그 등) = 0.5, ELEVATED(규제·구조 이슈) = 0.75.
-# 방향은 절대 바꾸지 않고 크기만 줄인다 — 헤드라인에서 방향을 추론하는 것은 자신있는 헛소리를
-# 만드는 지름길이고, hazard 는 우리를 작게 만들 뿐 가두지 않는다(청산은 이 레버와 무관).
-_NEWS_SIZE_MULTIPLIERS = {
-    NewsSeverity.CRITICAL: 0.5,
-    NewsSeverity.ELEVATED: 0.75,
-}
-# 매크로 컨텍스트 신선도 상한 — manage 레인의 macro 소비자와 동일(600s).
-_EVENT_CONTEXT_MAX_AGE_SECONDS = 600.0
-
-# 변동성 레벨 축 (2026-07-22) — 세 번째 hazard 축. 이벤트(예정된 위험)·뉴스(돌발 위험)에 이어
-# "지금 변동성이 자기 이력 대비 어디쯤인가"를 사이징에 반영한다. VIXY 변동률이 이미 risk_score 에
-# 들어가지만 그것은 '오늘 얼마나 움직였나'이고, 이 축은 '레짐 자체가 얼마나 험한가'라 다른 정보다.
-#
-# 임계가 없다: 분위수를 연속 배수로 매핑한다. 중앙값 이하는 전혀 건드리지 않고, 상위로 갈수록만
-# 축소한다(축소 전용 — 사이즈를 키우면 뒤집힌 사이징에서 스톱이 좁아져 2026-07-21 휩쏘 실패모드로
-# 회귀하므로, POST_VOL x1.3 을 비활성으로 둔 것과 같은 이유다).
-#     분위수 0.5(중앙값) -> x1.00   변화 없음
-#     분위수 0.75        -> x0.75
-#     분위수 1.0(역대최고) -> x0.50   뉴스 CRITICAL 과 같은 최대 축소
-# 최대 축소폭을 뉴스 CRITICAL(0.5)과 맞춘 것은 새 상수를 만들지 않기 위해서다 — 자기 이력 최고치의
-# 변동성은 CRITICAL 급 위험으로 취급한다는 뜻이고, 두 축의 최악 케이스가 같은 크기를 갖는다.
-_VOLATILITY_REGIME_SYMBOL = "^VIX"
-_VOLATILITY_MAX_REDUCTION = 0.5
-
-
-def _volatility_regime_multiplier(context) -> float:
-    """Size multiplier from the volatility LEVEL's own-history percentile (1.0 = no effect).
-
-    Returns 1.0 whenever there is NO READING — no store, too little history (the percentile is
-    inert until ~a month of observations), a dead feed, or a context that predates this axis. An
-    absent reading is never treated as a measured neutral, and the axis simply does not participate.
-
-    Only ``^VIX`` drives this. The 10-year yield is collected and ranked too, but the SIGN of a high
-    yield for crypto is genuinely contested (growth repricing vs risk-off), and this codebase's rule
-    is that a contested direction stays out of the order path until measured — so it is recorded and
-    displayed, not sized on.
-    """
-    regime = None
-    getter = getattr(context, "level_regime", None)
-    if callable(getter):
-        regime = getter(_VOLATILITY_REGIME_SYMBOL)
-    if regime is None:
-        return 1.0
-    percentile = getattr(regime, "percentile", None)
-    if not isinstance(percentile, (int, float)) or not math.isfinite(percentile):
-        return 1.0
-    above_median = max(0.0, float(percentile) - 0.5)
-    return 1.0 - above_median * 2.0 * _VOLATILITY_MAX_REDUCTION
+# 매크로 컨텍스트 신선도 상한 — manage 레인의 macro 소비자와 동일(600s). 이벤트 축의 상한과 같은
+# 상수를 공유한다(observe/event_window SSOT): 두 축이 서로 다른 "현재"를 쓰면 같은 tick 에서 한 축은
+# 유효하고 다른 축은 무효인 조합이 조용히 생긴다.
+_EVENT_CONTEXT_MAX_AGE_SECONDS = EVENT_WINDOW_MAX_AGE_SECONDS
 
 
 class DepthBookSource(Protocol):
@@ -664,59 +624,77 @@ class EntryExecutionPipeline:
         )
 
     def _event_scaled_limits(self, now: datetime) -> RiskLimits:
-        """Scale the entry's SIZE POLICY by the macro-event window (이벤트 축 배선, 2026-07-22).
+        """Scale the entry's SIZE POLICY by the three hazard axes (이벤트/뉴스/변동성 축).
 
-        WHY THIS LEVER. Under the inverted sizing (RiskLimits.target_notional_fraction) the stop is
-        ``risk_fraction / target_notional_fraction`` and ``quantity = risk_cash / stop_distance``.
-        Scaling ``risk_fraction`` would therefore shrink the STOP and leave the position size
-        unchanged — the opposite of the intent. Scaling ``target_notional_fraction`` is the correct
-        lever: x0.5 halves the notional AND doubles the stop width, which is exactly what a
-        high-volatility release window calls for.
+        HOW IT IS APPLIED. The composed multiplier goes through
+        ``risk/event_window_policy.apply_size_multiplier``, which scales the notional target AND the
+        risk side together so the gate-inspected ratio ``risk_fraction / target_notional_fraction``
+        is invariant. Scaling the notional alone (the 2026-07-22 form) doubled that ratio and could
+        push it out of 06's legal ``(0, 1)`` band — turning this SIZE dial into a
+        ``notional_policy_unusable`` DENY on perfectly ordinary configurations. A hazard axis may
+        shrink the order; it may never refuse it.
 
-        POLICY (already declared in ``observe/macro_calendar.EventWindow``, previously unwired):
-          * RELEASE (D-3h..D+1h) -> x0.5. Never a BLOCK — the doctrine is "발표 당일에만 발동,
-            차단이 아니라 CAUTIOUS + 사이즈 축소", so the setup still trades, just smaller and wider.
-          * POST_VOL (D+1h..D+7h) -> the enum documents x1.3, deliberately NOT activated here.
-            Raising size is a different risk class from lowering it, and under this sizing it would
-            also TIGHTEN the stop (x1/1.3) — precisely the whipsaw failure mode fixed on 2026-07-21
-            (0.35x-ATR stops, 6% win rate). It stays 1.0 until live evidence justifies it.
-          * NONE / no context / stale context -> 1.0 (byte-identical to the pre-event behaviour).
+        POLICY OWNERSHIP (P2-O6, 2026-07-26): the event multiplier itself is NOT decided here — it is
+        ``event_size_multiplier`` applied to the versioned ``EventWindowFact`` this lane reads from
+        the holder. Same value (RELEASE ×0.5, POST_VOL deliberately 1.0), but one axis with one
+        provenance instead of an ad-hoc ``context.events.window`` peek that only worked when a
+        CREDENTIALED macro collector happened to be publishing (it never was on a keyless deploy —
+        the defense was dead).
 
-        Fail-soft: any holder/parse fault returns the unscaled limits — an event read must never be
-        able to block entries by throwing.
+        THREE INDEPENDENT AXES: scheduled hazard (event window), unscheduled hazard (news severity)
+        and volatility regime. Composition + per-axis fault isolation live in the policy module
+        (``hazard_size_multiplier``) so the manage ADD lane consumes the identical policy — a second
+        copy is how "scale-in kept full size through a FOMC release" happens. This method owns only
+        the two READS, each isolated so a fault in one lane cannot silence the other.
+
+        Fail-soft everywhere: any fault leaves that axis at 1.0 — a hazard read must never be able to
+        block entries by throwing.
         """
-        if self._market_context_holder is None:
+        holder = self._market_context_holder
+        if holder is None:
             return self._limits
+        fact = self._event_window_fact(now)
+        context: Optional[object] = None
         try:
-            # ``latest_within`` applies the staleness bound itself (manage-lane parity): a context
-            # older than the macro cadence is not evidence about *now*.
-            context = self._market_context_holder.latest_within(
-                now, _EVENT_CONTEXT_MAX_AGE_SECONDS
-            )
-            if context is None:
-                return self._limits
-            # Two INDEPENDENT hazard axes share one lever. The macro-event axis is scheduled hazard
-            # (we know FOMC is at 14:00); the news axis is unscheduled hazard (an exchange just got
-            # drained). They can co-occur, and when they do the tape is worse than either alone, so
-            # the multipliers COMPOUND rather than one overriding the other. Both only ever shrink.
-            multiplier = 1.0
-            if context.events.window is EventWindow.RELEASE:
-                multiplier *= _EVENT_RELEASE_SIZE_MULTIPLIER
-            # Read defensively: the two axes must stay INDEPENDENT. Reading the news field directly
-            # would let a context that predates the news lane (or any news-side fault) raise inside
-            # the shared try and silently disable the EVENT scaling as collateral damage — one axis
-            # must never be able to switch the other off. Absent field = NONE = no news effect.
-            severity = getattr(context, "news_severity", NewsSeverity.NONE)
-            multiplier *= _NEWS_SIZE_MULTIPLIERS.get(severity, 1.0)
-            multiplier *= _volatility_regime_multiplier(context)
-            if multiplier >= 1.0:
-                return self._limits
-            scaled = self._limits.target_notional_fraction * multiplier
-            if not math.isfinite(scaled) or scaled <= 0:
-                return self._limits
-            return replace(self._limits, target_notional_fraction=scaled)
-        except Exception:  # noqa: BLE001 — an event read must never deny an otherwise-valid entry
-            return self._limits
+            # ``latest_within`` applies the staleness bound itself (manage-lane parity): a numeric
+            # frame older than the macro cadence is not evidence about *now*. This read serves the
+            # NEWS and VOLATILITY axes only — the event axis has its own slot and clock.
+            context = holder.latest_within(now, _EVENT_CONTEXT_MAX_AGE_SECONDS)
+        except Exception:  # noqa: BLE001 — a numeric-lane fault takes down neither hazard axis
+            logger.debug("macro context read failed", exc_info=True)
+        multiplier = hazard_size_multiplier(event_window=fact, macro_context=context)
+        return apply_size_multiplier(self._limits, multiplier)
+
+    def _event_window_fact(self, now: datetime) -> Optional[EventWindowFact]:
+        """The versioned EVENT_WINDOW reading for this entry decision (single provenance axis).
+
+        Logged when it actually changes the order so the applied multiplier, the reading's revision
+        and its status are recoverable after the fact — the sizing decision must not be a silent one.
+        Fail-soft: a holder fault or a holder without the event API (an older stand-in) returns None,
+        which the policy treats as "axis absent" = no effect.
+        """
+        holder = self._market_context_holder
+        reader = getattr(holder, "latest_event_window", None)
+        if not callable(reader):
+            return None
+        try:
+            fact = reader(now, _EVENT_CONTEXT_MAX_AGE_SECONDS)
+        except Exception:  # noqa: BLE001 — never deny an entry over an observation read
+            logger.debug("event window read failed", exc_info=True)
+            return None
+        if isinstance(fact, EventWindowFact) and fact.active:
+            applied = event_size_multiplier(fact)
+            if applied != 1.0:
+                logger.info(
+                    "entry event-window sizing: label=%s revision=%s digest=%s "
+                    "baseline_notional=%.4f applied_multiplier=%.3f",
+                    fact.label,
+                    fact.revision,
+                    fact.schedule_digest or "none",
+                    self._limits.target_notional_fraction,
+                    applied,
+                )
+        return fact
 
     def _place_protection(
         self,

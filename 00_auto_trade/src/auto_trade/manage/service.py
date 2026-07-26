@@ -107,7 +107,11 @@ from auto_trade.manage.intent import (
     build_reduce_directive,
     build_tighten_directive,
 )
-from auto_trade.manage.lifecycle import classify_lifecycle
+from auto_trade.manage.lifecycle import (
+    LifecyclePendingFacts,
+    LifecycleTransition,
+    classify_lifecycle_transition,
+)
 from auto_trade.manage.models import (
     DownstreamRoute,
     ManageAction,
@@ -185,6 +189,24 @@ REASON_CANCEL_RESTING_ASSEMBLED = "cancel_resting_assembled"
 # ``add_band_crosses_stop`` re-check would deny. The pure layer suppresses the assembly (1st defense,
 # no churn / honest journal); the 06 F3 deny remains the crash-window backstop (2nd defense).
 REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY = "add_suppressed_by_tighten_geometry"
+# M10 S0-1: a PARTIAL_EXIT was elected while a FRESH in-flight exit effect for this position is still
+# unsettled, so the partial is NOT assembled this tick — issuing it would be a DUPLICATE reduce.
+# MEASURED defect (not theoretical): two 50% partial intents from consecutive frames each mint their own
+# ``mng-reduce:<idempotency_key>`` effect, both claim (the store's residual check compares against the
+# CURRENT open, which the unfilled first reduce has not moved yet), and both fill — flattening a position
+# that was only ever asked to scale out twice by half
+# (tests/auto_trade/infra/test_manage_pending_restart.py::test_a_second_frames_partial_reduce_duplicates_the_exit).
+#
+# DELIBERATELY NARROW — this suppresses ONE thing and nothing else:
+#   * only ``PARTIAL_EXIT`` (the quantity-partial reduce, the only action that can duplicate silently);
+#   * NEVER a FULL_EXIT / EXIT_ONLY / PROTECT_OR_EXIT flatten, a kill exit, a TIGHTEN_STOP / REARM
+#     protective move, a CANCEL_RESTING, or an ADD. Sealing an exit or a stop move would be far worse
+#     than a duplicate partial, and the store's own ``position_not_open`` / full-equality guards already
+#     bound a duplicate flatten;
+#   * only while the in-flight effect is PROVABLY fresh (``exit_pending_fresh`` — see
+#     :class:`LifecyclePendingFacts`). An ageless or expired pending effect never suppresses, so a
+#     re-issue is always possible and no position can be frozen out of exiting.
+REASON_EXIT_ALREADY_IN_FLIGHT = "exit_already_in_flight"
 
 
 def no_stop_candidate_reason(abstain: Optional[str]) -> str:
@@ -382,6 +404,11 @@ class ManageTickPlan:
     journal_entries: Tuple[ManageJournalEntry, ...]
     add_intent: Optional[ManageIntent] = None
     cancel_resting: Optional[CancelRestingDirective] = None
+    # M10: the reduced lifecycle ``before -> after`` + ``transition_reason`` for this tick. The app
+    # layer persists it (with the pending provenance it supplied) on the durable decision record, so a
+    # restart's ``prior`` has a durable source and "why was this tick EXIT_PENDING / SEED" is
+    # answerable. ``None`` only for a plan built without the lifecycle seam (a direct fixture).
+    lifecycle_transition: Optional[LifecycleTransition] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ManageDecision):
@@ -482,6 +509,7 @@ def run_manage_tick(
     reversal_config: Optional[ReversalConfig] = None,
     adverse_flow_config: Optional[AdverseFlowConfig] = None,
     has_unknown_orders: bool,
+    lifecycle_pending: Optional[LifecyclePendingFacts] = None,
     planned_add_leg: Optional[PlannedAddLeg] = None,
     cell_key: Optional[CellKey] = None,
     add_config: Optional[AddConfig] = None,
@@ -790,24 +818,33 @@ def run_manage_tick(
     # its conservative EXHAUSTION fallback. ``has_unknown_orders`` is now the caller's real durable
     # read (42i-f — the app tick's per-position UNKNOWN_RECONCILE count > 0; the SAME signal that
     # gates the P5 add), so an open position with a pending reconcile reduces to UNKNOWN_RECONCILE
-    # instead of a false PROOF. The remaining process signals (in-flight exit, fill grace) have no
-    # frame-derivable producer yet and stay conservatively unset. ``favorable_r`` / ``max_favorable_r``
-    # are ``None`` when the risk denominator is unavailable (the reducer then abstains to the pre-proof
-    # states). Stamped on the decision downstream.
+    # instead of a false PROOF. ``favorable_r`` / ``max_favorable_r`` are ``None`` when the risk
+    # denominator is unavailable (the reducer then abstains to the pre-proof states). Stamped on the
+    # decision downstream.
+    #
+    # M10 (2026-07-26): the last three process inputs — ``prior`` / ``exit_pending`` / ``within_grace``
+    # — were LITERALS here (None/False/False), so a process restart forgot every pending state and no
+    # tick could say which durable effect its state came from. They now arrive as
+    # :class:`LifecyclePendingFacts` restored from durable state by the app layer (last journaled
+    # ``lifecycle_after``; the position's unsettled REDUCE effect; the fill-grace bar count). Omitting
+    # them (``None``) rebuilds the exact pre-M10 literals, so an offline caller is byte-identical.
+    # DECISION-NEUTRAL by construction: ``prior`` only gates transition legality (never the target),
+    # and the two booleans feed the same reducer they always did — what changes is that the state is
+    # now TRUE across a restart and its provenance is journaled.
     momentum = _finite(momentum_value)
     trend_aligned = (
         None if momentum is None else momentum >= resolved_soft_config.trend_align_min
     )
-    lifecycle_after = classify_lifecycle(
-        prior=None,
+    pending = lifecycle_pending if lifecycle_pending is not None else LifecyclePendingFacts()
+    lifecycle = classify_lifecycle_transition(
+        pending=pending,
         is_closed=position.open_quantity <= 0,
         has_unknown_orders=has_unknown_orders,
-        exit_pending=False,
-        within_grace=False,
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
         trend_aligned=trend_aligned,
     )
+    lifecycle_after = lifecycle.after
 
     # A neutral conviction (n_groups == 0) never permits the 42d soft alternate — the resolver
     # keeps the conservative base action. Deriving the flag from the conviction (rather than a
@@ -866,7 +903,7 @@ def run_manage_tick(
         # flatten allowlist ({``manual:``}) every KILL_EXIT is manual-origin, so this is byte-identical.
         manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
         proposed_geometry=None,
-        lifecycle_before=None,
+        lifecycle_before=lifecycle.before,
         lifecycle_after=lifecycle_after,
     )
     firing_situations = frozenset(fact.situation for fact in facts)
@@ -1012,7 +1049,7 @@ def run_manage_tick(
             p1_full_exit_overrides_protection_debt=True,
             manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
             proposed_geometry=proposed_geometry,
-            lifecycle_before=None,
+            lifecycle_before=lifecycle.before,
             lifecycle_after=lifecycle_after,
         )
     )
@@ -1041,6 +1078,17 @@ def run_manage_tick(
         )
         add_lane_deferred = add_intent is None
         journal_entries = (_decision_journal(decision, reason),)
+    elif (
+        decision.action is ManageAction.PARTIAL_EXIT
+        and pending.exit_pending
+        and pending.exit_pending_fresh
+    ):
+        # M10 S0-1 duplicate-exit guard: a FRESH in-flight exit for this position is still unsettled,
+        # so this partial is not assembled (see REASON_EXIT_ALREADY_IN_FLIGHT for the measured defect
+        # and the exact scope). A visible typed journal line, never a silent drop — and never applied
+        # to a flatten / kill / protective move, so no exit or stop can be sealed by this branch.
+        reason = REASON_EXIT_ALREADY_IN_FLIGHT
+        journal_entries = (_decision_journal(decision, reason),)
     else:
         directive, reason = _assemble_directive(
             decision,
@@ -1062,7 +1110,7 @@ def run_manage_tick(
                 add_facts,
                 frame,
                 position,
-                lifecycle_after,
+                lifecycle,
                 cell_key=cell_key,
                 planned_add_leg=planned_add_leg,
                 candles=candles,
@@ -1124,7 +1172,7 @@ def run_manage_tick(
             scale_in_facts,
             frame,
             position,
-            lifecycle_after,
+            lifecycle,
             planned_add_leg=planned_add_leg,
         )
         if cancel_resting is not None:
@@ -1149,6 +1197,7 @@ def run_manage_tick(
         journal_entries=journal_entries,
         add_intent=add_intent,
         cancel_resting=cancel_resting,
+        lifecycle_transition=lifecycle,
     )
 
 
@@ -1220,7 +1269,7 @@ def _assemble_augmentation_add_intent(
     add_facts: Tuple,
     frame: ManageFrame,
     position,
-    lifecycle_after,
+    lifecycle: LifecycleTransition,
     *,
     cell_key: Optional[CellKey],
     planned_add_leg: Optional[PlannedAddLeg],
@@ -1260,8 +1309,8 @@ def _assemble_augmentation_add_intent(
         add_facts,
         conviction_permits_alternate=False,
         proposed_geometry=None,
-        lifecycle_before=None,
-        lifecycle_after=lifecycle_after,
+        lifecycle_before=lifecycle.before,
+        lifecycle_after=lifecycle.after,
     )
     if add_decision.action is not ManageAction.ADD_PARTIAL:
         return None
@@ -1284,8 +1333,8 @@ def _assemble_augmentation_add_intent(
                 pyramid_target_near_edge,
             ),
         ),
-        lifecycle_before=None,
-        lifecycle_after=lifecycle_after,
+        lifecycle_before=lifecycle.before,
+        lifecycle_after=lifecycle.after,
     )
     return build_add_intent(
         add_decision,
@@ -1308,7 +1357,7 @@ def _assemble_cancel_resting_directive(
     scale_in_facts: Tuple[SituationFact, ...],
     frame: ManageFrame,
     position,
-    lifecycle_after,
+    lifecycle: LifecycleTransition,
     *,
     planned_add_leg: "PlannedAddLeg",
 ) -> Optional[CancelRestingDirective]:
@@ -1329,8 +1378,8 @@ def _assemble_cancel_resting_directive(
         scale_in_facts,
         conviction_permits_alternate=False,
         proposed_geometry=None,
-        lifecycle_before=None,
-        lifecycle_after=lifecycle_after,
+        lifecycle_before=lifecycle.before,
+        lifecycle_after=lifecycle.after,
     )
     if cancel_decision.action is not ManageAction.CANCEL_RESTING:
         return None
