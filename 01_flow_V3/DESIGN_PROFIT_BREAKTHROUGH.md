@@ -439,6 +439,42 @@ reaper가 정리하므로 **전략별 손실 귀속이 사후 복원 불가**(10
 구조 상한 = 심볼당 1포지션 × 6심볼이며, "더 나은 셋업의 기존 포지션 교체"(M6 reverse/교체
 계약 + arbiter 비교)가 기회비용을 여는 열쇠임을 데이터가 확인. M6 슬라이스 설계에 반영.
 
+### 배포 원장 (07-26 캠페인 — 배치 1~9 + HF-2/HF-3)
+
+| 배치 | 슬라이스 | 커밋 |
+|---|---|---|
+| 1 | DC-1 kline 확장 · SL-1 스톱 전진 · C5′ VPVR 수수료 술어 | `ecf3c3cc`~`fa792400` |
+| 2 | FEE-1 수수료 현실화 · PYR-1 Turtle 정합+쿠션 바운드 · HF-1 PIT | `a33d98de` |
+| 3 | LV-1 abstain fail-closed · C3 졸업 이론값+계약 CAS | `28cfbb51` |
+| 4 | DC-3 수평 S/R · DC-4 EMA/빗각 organ · **무기 3종 부활** | `f18342d5` |
+| 5 | C6 튜닝 19다이얼 · DC-2 CVD fact+영속 | `1f3869fe`·`8f9ee050` |
+| 6 | P2-D0-a 스캔 분모 · P2-D0-b 06 deny durable | `8c2a16d2`·`ff4fb03b` |
+| 7 | INN-1 Deribit GEX(혁신 상시승인 1호) | `55c4962f` |
+| 8 | O6 이벤트창 단일축 · M10 lifecycle+중복청산 게이트 · D0-c 귀속 사슬 | `ebf353b6` |
+| 9 | HF-2 배치-8 사후 S1 4건 · M6 선행계약 | `096e6fbf` |
+| HF-3 | hazard 적용점 재설계(결함 3건 동시 해소) | `e88c4910` |
+
+라이브 수집 실측(07-26 23:5x): 스캔 분모 12,177행 · risk_decisions 1,576행 · GEX 97행.
+
+### 🔻 이월 원장 (침묵 금지 — 각 항목 owner·선행조건 명시)
+
+| # | 항목 | 성격 | 선행조건/판정 |
+|---|---|---|---|
+| 1 | **M6 terminal proof 비원자 3-read** | S1 후보 | 원자성 필요 시 composite-key reader 1개 신설. 현재는 읽기순서 보수화+구조적 근거(닫힌 position_id 재개방 불가·UNKNOWN 생산자 부재)로 방어 — **원자성 주장 안 함** |
+| 2 | **`RELEASE_PENDING` 예약 예산 점유** | S2 잠재(라이브 0건) | HF-3가 구현 후 되돌림 — 기존 의도 계약(zero-fill이 X9 정산 지평까지 보수 점유) 파괴. 진짜 선행 = "ENTRY/ADD 주문 최종 사망" durable 신호 **설계 판정** |
+| 3 | hazard 배수 미영속(사이징 판정면) | S3 관측 | 배수를 SizingTrace·RiskDecisionRecord에 실으면 learn 스키마 변경 → 별 슬라이스 |
+| 4 | secondary 발화율·`available_at` 상한 | 측정 | 페이퍼 표본이 답할 문제(저널 사유 3종으로 측정 가능하게 배선됨) |
+| 5 | M6 e2e 체결 포함 완전 흐름 | 테스트 | exit 레인 전체 하니스 필요 |
+| 6 | REDUCE 고아 reaper · 대시보드 M10/GEX 표면 · abstain 절벽 · walk-forward O(N²) | S2/S3 | 각각 별 슬라이스(배치-3~8 검수 이월분) |
+| 7 | **고아 보호주문 정리 producer 부재**(07/protection 도메인) | S2 | grep 전수 확증(07-27): `_supersede` 호출 4곳 전부 live-position JOIN 산출물을 받으므로 **포지션 행 없는 고아를 구조적으로 못 봄** · `CANCEL_RISK_INCREASING_RESTING`은 보호주문과 disjoint(자체 문서화) · scenario reaper는 leg 은퇴만. M6는 reverse 레인이 이 부재로 **영구 차단되지 않게 상한(1 protection window→escalate)만** 걸었고 **고아 row는 계속 남는다**(위생·회계 잔여). 진짜 해결 = "포지션 행 없는 보호주문 회수 producer" |
+| 8 | escalate가 알림 채널 미연결(WARNING 로그만) | S3 | `infra/notify.py` 4종 편입 여부 = 알림 정책 판정 |
+
+**반복 패턴 (오늘 5회 관측 — 클래스로 추적)**: "**fail-closed로 막았는데 푸는 경로가 없음**".
+①청산 게이트 `exit_pending` stuck-True(HF-2 정정) ②`RELEASE_PENDING` 예약 영구 점유(이월 #2)
+③TTL이 terminal proof 우회(M6 3R) ④`protection_unresolved` 영구 차단(M6 4R) ⑤CONSUMING 고아(M6 4R).
+**교훈**: 차단 게이트를 신설할 때마다 "무엇이 이것을 푸는가"를 같은 슬라이스에서 배선하거나 상한을
+두어야 한다 — 안전 방향이라도 무기한 차단은 처리가 아니다(§3-M②).
+
 ### LANE E — G0 승격 데이터 준비 (기존 P2 큐 그대로: D0→O6→M10→M6→KX→M7→D1)
 
 실행 편성: **병렬 3레인** — (i) LANE B1+A1/A2(러너·예산·관측 — 포획률 직격) (ii) LANE C(문헌 합류

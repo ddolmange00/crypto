@@ -341,6 +341,9 @@ def _build(
     effect_store_cls=SqliteEffectStore,
     effect_store_kwargs=None,
     intent=None,
+    # P2-M6 ⑥ passthrough. ``None`` (every existing caller) keeps the pipeline's pre-M6 default, so
+    # the reverse gate is absent and behaviour here is unchanged.
+    reverse_proposal_port=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -378,6 +381,7 @@ def _build(
         bracket_port=_FakeBracketPort(_bracket()),
         lease_store=ownership_store,
         limits=RiskLimits(),
+        reverse_proposal_port=reverse_proposal_port,
         lease_owner_id="executor-entry",
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,

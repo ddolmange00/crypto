@@ -676,13 +676,45 @@ def test_another_symbols_proposal_is_never_governed() -> None:
     assert decision.verdict is ReverseGateVerdict.PASS
 
 
-@pytest.mark.parametrize("factory", [_open, _requested, _terminal])
-def test_a_pre_permission_proposal_retires_the_opposite_intent(factory) -> None:
+@pytest.mark.parametrize("factory", [_open, _requested])
+def test_a_not_yet_flat_proposal_retires_the_opposite_intent(factory) -> None:
+    # S1-1: only CANDIDATE / EXIT_REQUESTED are "not yet flat" and retire unconditionally.
     proposal = factory()
     decision = _gate(proposals=(proposal,))
     assert decision.verdict is ReverseGateVerdict.RETIRE
     assert decision.reason == f"reverse_pre_permission:{proposal.state.value}"
     assert decision.proposal is proposal
+
+
+def test_a_proven_flat_proposal_revalidates_on_a_post_terminal_scenario() -> None:
+    # S1-1 THE OPENING GATE: EXIT_TERMINAL + a scenario born after the terminal = REVALIDATE. Before
+    # the fix this returned RETIRE, so the chain dead-ended and no reverse could ever open.
+    proposal = _terminal()
+    decision = _gate(
+        proposals=(proposal,), scenario_available_at=proposal.exit_terminal_at + timedelta(seconds=1)
+    )
+    assert decision.verdict is ReverseGateVerdict.REVALIDATE
+    assert decision.proposal is proposal
+
+
+def test_a_proven_flat_proposal_retires_a_pre_terminal_scenario() -> None:
+    proposal = _terminal()
+    decision = _gate(
+        proposals=(proposal,), scenario_available_at=proposal.exit_terminal_at
+    )
+    assert decision.verdict is ReverseGateVerdict.RETIRE
+    assert decision.reason == REVERSE_REJECT_SCENARIO_NOT_FRESH
+
+
+def test_a_proven_flat_proposal_blocks_on_a_kill_retrip() -> None:
+    proposal = _terminal()
+    decision = _gate(
+        proposals=(proposal,),
+        kill_epoch=proposal.kill_epoch + 1,
+        scenario_available_at=proposal.exit_terminal_at + timedelta(seconds=1),
+    )
+    assert decision.verdict is ReverseGateVerdict.BLOCK
+    assert decision.reason == REVERSE_REJECT_KILL_RETRIP
 
 
 def test_a_revalidated_proposal_consumes_on_a_permitted_claim() -> None:
@@ -714,10 +746,20 @@ def test_a_pre_exit_scenario_blocks() -> None:
     assert decision.reason == REVERSE_REJECT_SCENARIO_NOT_FRESH
 
 
-def test_an_expired_proposal_blocks() -> None:
-    decision = _gate(proposals=(_revalidated(),), now=EXPIRY + timedelta(seconds=1))
-    assert decision.verdict is ReverseGateVerdict.BLOCK
-    assert decision.reason == REVERSE_REJECT_EXPIRED
+def test_an_expired_proposal_stops_governing_entirely() -> None:
+    """S1-2: an expired proposal must not govern — neither permitting NOR retiring.
+
+    Before the fix the expiry check lived only inside ``opposite_entry_permitted``, which the
+    pre-permission branch never reached, so an expired CANDIDATE kept RETIRING every opposite intent
+    for the symbol forever. Expiry now drops the proposal from the governing set, so the intent falls
+    through to the ordinary 06 path (which still owns the duplicate-position gate).
+    """
+    for factory in (_open, _requested, _terminal, _revalidated):
+        decision = _gate(
+            proposals=(factory(),), now=EXPIRY + timedelta(seconds=1)
+        )
+        assert decision.verdict is ReverseGateVerdict.PASS
+        assert decision.reason == REVERSE_GATE_NO_PROPOSAL
 
 
 def test_terminal_states_stop_governing() -> None:

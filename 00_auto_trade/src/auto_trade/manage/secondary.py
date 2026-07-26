@@ -248,6 +248,53 @@ def _eligible_same_reads(
     return tuple(surviving)
 
 
+def elect_secondary_read(
+    frame: ManageFrame,
+    reads: Iterable[FreshScenarioRead],
+    *,
+    correlation_clusters: Mapping[str, str],
+    consumed_secondary_ids: frozenset[str],
+) -> Optional[FreshScenarioRead]:
+    """The single SAME-relation read this tick supports on, or ``None``.
+
+    The ELECTION SSOT. The manage service needs the elected read twice — once for the situation fact
+    and once for the add geometry / leg permission — and re-deriving it at the second call site would
+    be exactly the kind of duplicated selection that lets a fact and its geometry disagree (§3-J). So
+    the election is this function, and :func:`classify_secondary_situations` is its fact projection.
+    """
+    if not isinstance(frame, ManageFrame):
+        raise ValueError("frame must be a ManageFrame")
+    if not isinstance(consumed_secondary_ids, frozenset):
+        raise ValueError("consumed_secondary_ids must be a frozenset")
+    eligible = _eligible_same_reads(
+        frame,
+        reads,
+        correlation_clusters=correlation_clusters,
+        consumed_secondary_ids=consumed_secondary_ids,
+    )
+    return eligible[0] if eligible else None
+
+
+def secondary_support_fact(
+    frame: ManageFrame, read: FreshScenarioRead
+) -> SituationFact:
+    """The ``SECONDARY_SIGNAL_SUPPORTS`` fact for an already-ELECTED read (pure projection)."""
+    age_seconds = (frame.observed_at - read.available_at).total_seconds()
+    return SituationFact(
+        situation=Situation.SECONDARY_SIGNAL_SUPPORTS,
+        observed_at=frame.observed_at,
+        evidence_refs=(
+            f"frame:{frame.frame_id}",
+            f"secondary_scenario:{read.scenario_id}",
+            f"secondary_strategy:{read.strategy_id}",
+            f"evidence_digest:{read.evidence_digest}",
+            f"relation:{SecondaryRelation.SAME.value}",
+            f"age_seconds:{age_seconds}",
+            f"entry_band:({read.entry_band[0]},{read.entry_band[1]})",
+        ),
+    )
+
+
 def classify_secondary_situations(
     frame: ManageFrame,
     *,
@@ -267,35 +314,13 @@ def classify_secondary_situations(
     (planned permission, band, thesis intact, dynamic favorability) hold. A support signal can
     therefore never *by itself* increase exposure.
     """
-    if not isinstance(frame, ManageFrame):
-        raise ValueError("frame must be a ManageFrame")
-    if not isinstance(consumed_secondary_ids, frozenset):
-        raise ValueError("consumed_secondary_ids must be a frozenset")
-    eligible = _eligible_same_reads(
+    elected = elect_secondary_read(
         frame,
         reads,
         correlation_clusters=correlation_clusters,
         consumed_secondary_ids=consumed_secondary_ids,
     )
-    if not eligible:
-        return ()
-    elected = eligible[0]
-    age_seconds = (frame.observed_at - elected.available_at).total_seconds()
-    return (
-        SituationFact(
-            situation=Situation.SECONDARY_SIGNAL_SUPPORTS,
-            observed_at=frame.observed_at,
-            evidence_refs=(
-                f"frame:{frame.frame_id}",
-                f"secondary_scenario:{elected.scenario_id}",
-                f"secondary_strategy:{elected.strategy_id}",
-                f"evidence_digest:{elected.evidence_digest}",
-                f"relation:{SecondaryRelation.SAME.value}",
-                f"age_seconds:{age_seconds}",
-                f"entry_band:({elected.entry_band[0]},{elected.entry_band[1]})",
-            ),
-        ),
-    )
+    return () if elected is None else (secondary_support_fact(frame, elected),)
 
 
 def _require_same_symbol_side(frame: ManageFrame, read: FreshScenarioRead) -> None:
@@ -376,7 +401,9 @@ __all__ = [
     "SecondaryRelation",
     "classify_secondary_relation",
     "classify_secondary_situations",
+    "elect_secondary_read",
     "secondary_add_band",
     "secondary_permission",
+    "secondary_support_fact",
     "secondary_rung_id",
 ]

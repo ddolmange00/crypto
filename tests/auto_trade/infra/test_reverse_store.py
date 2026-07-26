@@ -15,6 +15,10 @@ import pytest
 from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.reverse_store import SqliteReverseProposalStore
 from auto_trade.manage.reverse import (
+    REVERSE_ADVANCE_EXIT_REQUESTED,
+    REVERSE_ADVANCE_EXPIRED,
+    REVERSE_ADVANCE_REVALIDATED,
+    REVERSE_ADVANCE_TERMINAL,
     ReverseProposalState,
     consume_reverse_proposal,
     expire_reverse_proposal,
@@ -249,8 +253,25 @@ def test_a_terminal_disposition_is_logged_with_its_reason(store) -> None:
     assert store.apply_reverse_transition(expired) is True
     log = store.read_transition_log(proposal.proposal_id)
     assert log[-1]["after_state"] == ReverseProposalState.EXPIRED.value
-    assert log[-1]["reason"] == ReverseProposalState.EXPIRED.value
+    # The log's free-text field carries the per-transition NARRATIVE, never a restatement of
+    # ``after_state`` (which is its own column). The operator's disposition text lives on the row.
+    assert log[-1]["reason"] == REVERSE_ADVANCE_EXPIRED
+    assert log[-1]["reason"] != ReverseProposalState.EXPIRED.value
     assert store.read_reverse_proposal("pos-1", 4).disposition_reason == "scenario_retired"
+
+
+def test_every_accepted_advance_logs_a_narrative_not_the_state_name(store) -> None:
+    proposal = _candidate()
+    store.open_reverse_proposal(proposal)
+    revalidated = _to_revalidated(store, proposal)
+    log = store.read_transition_log(revalidated.proposal_id)
+    assert [entry["reason"] for entry in log[1:]] == [
+        REVERSE_ADVANCE_EXIT_REQUESTED,
+        REVERSE_ADVANCE_TERMINAL,
+        REVERSE_ADVANCE_REVALIDATED,
+    ]
+    for entry in log[1:]:
+        assert entry["reason"] != entry["after_state"]
 
 
 # ------------------------------------------------------------------ active read / gate join
@@ -430,3 +451,89 @@ def test_schema_initialization_is_idempotent(tmp_path) -> None:
     store.open_reverse_proposal(_candidate())
     SqliteReverseProposalStore(path)  # re-init must not wipe or fail
     assert SqliteReverseProposalStore(path).read_reverse_proposal("pos-1", 4) is not None
+
+
+# ------------------------------------------------------------------ S2-b / S2-c / 2순위
+
+
+def test_expiry_agrees_across_mixed_offsets(store) -> None:
+    """S2-b: pure (absolute) and durable (ISO TEXT, lexicographic) expiry must agree.
+
+    A row written with a non-UTC offset compared lexicographically against a UTC bound gave the WRONG
+    verdict. Both sides are normalized to UTC now, so the two definitions are identical.
+    """
+    from datetime import timedelta as _td
+    from datetime import timezone as _tz
+
+    kst = _tz(_td(hours=9))
+    proposal = open_reverse_proposal(
+        position_id="pos-kst",
+        symbol="BTCUSDT",
+        exiting_side=Side.LONG,
+        position_version=1,
+        kill_epoch=7,
+        created_at=NOW.astimezone(kst),
+        # 12:30 UTC expressed as 21:30+09:00 — lexicographically LATER than a 13:00Z bound even though
+        # it is absolutely EARLIER, which is exactly how the two verdicts used to diverge.
+        expires_at=(NOW + _td(minutes=30)).astimezone(kst),
+        evidence_refs=("frame:frame-kst",),
+    )
+    assert store.open_reverse_proposal(proposal)
+    stored = store.read_reverse_proposal("pos-kst", 1)
+    assert stored.expires_at.utcoffset() == _td(0)  # normalized on the way in
+
+    bound = NOW + _td(hours=1)  # absolutely after the expiry
+    assert [p.position_id for p in store.read_expired_proposals(bound)] == ["pos-kst"]
+    # ...and the pure gate agrees at the same instant
+    assert bound > stored.expires_at
+
+
+def test_a_corrupt_row_does_not_starve_the_sweep(store, tmp_path) -> None:
+    """S2-c: one bad row used to raise inside a comprehension and starve the ENTIRE sweep."""
+    import sqlite3
+
+    healthy = _candidate(position_id="pos-ok")
+    assert store.open_reverse_proposal(healthy)
+    corrupt = _candidate(position_id="pos-corrupt")
+    assert store.open_reverse_proposal(corrupt)
+    with sqlite3.connect(tmp_path / "effects.sqlite3") as connection:
+        connection.execute(
+            "UPDATE reverse_proposals SET evidence_refs = ? WHERE position_id = ?",
+            ("[]", "pos-corrupt"),  # empty refs violate the dataclass invariant
+        )
+
+    surviving = store.read_active_reverse_proposals("BTCUSDT")
+
+    assert [p.position_id for p in surviving] == ["pos-ok"]  # the healthy row still observed
+
+
+def test_the_store_gives_up_fast_rather_than_delaying_an_exit() -> None:
+    """2순위: the busy timeout is sub-second so a locked table cannot make an exit WAIT."""
+    assert SqliteReverseProposalStore._BUSY_TIMEOUT_SECONDS <= 0.2
+
+
+def test_a_protection_unresolved_flag_survives_a_restart(tmp_path) -> None:
+    # 1순위: the flag is what keeps an expired-but-risky proposal governing, so it must be durable.
+    path = tmp_path / "flag.sqlite3"
+    first = SqliteReverseProposalStore(path)
+    proposal = _candidate()
+    first.open_reverse_proposal(proposal)
+    from dataclasses import replace as _replace
+
+    from auto_trade.manage.reverse import ReverseTransition as _RT
+
+    flagged = _RT(
+        before=proposal.state,
+        proposal=_replace(
+            proposal, version=proposal.version + 1, protection_unresolved=True
+        ),
+        accepted=True,
+        reason="protective_leg_unresolved_at_expiry",
+    )
+    assert first.apply_reverse_transition(flagged)
+    assert (
+        SqliteReverseProposalStore(path)
+        .read_reverse_proposal("pos-1", 4)
+        .protection_unresolved
+        is True
+    )

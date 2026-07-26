@@ -419,3 +419,140 @@ def test_secondary_leg_namespace_is_disjoint_from_ladder_and_pyramid() -> None:
     permission = secondary_permission(_frame(), _read(), consumed_rung_ids=frozenset())
     assert permission is not None
     assert not permission.leg_id.startswith(f"{PYRAMID_LEG_PREFIX}:")
+
+
+# --------------------------------------------------------------------------- service wiring (①②)
+
+
+def test_the_service_emits_the_support_fact_and_owns_its_geometry() -> None:
+    """P2-M6 ①②: run_manage_tick must (a) surface the fact and (b) use the SECONDARY band.
+
+    Locks the two things a reviewer would most want proven about the wiring: the elected read reaches
+    the lattice, and the geometry/leg the add lane would use is the SECONDARY one — never the
+    parent's ladder rung.
+    """
+    from auto_trade.manage.service import _add_band_candidate, _elected_add_permission
+    from auto_trade.manage.adds import AddConfig, PlannedAddLeg
+
+    frame = _frame()
+    read = _read(entry_band=(99.0, 100.5))
+    ladder = PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0))
+
+    band = _add_band_candidate(
+        Situation.SECONDARY_SIGNAL_SUPPORTS,
+        frame,
+        ladder,
+        (),
+        AddConfig(),
+        secondary_read=read,
+    )
+    assert band == (99.0, 100.5)  # the fresh scenario's own zone, NOT the ladder's (90, 95)
+
+    secondary_leg = secondary_permission(frame, read, consumed_rung_ids=frozenset())
+    elected = _elected_add_permission(
+        Situation.SECONDARY_SIGNAL_SUPPORTS, ladder, secondary_leg
+    )
+    assert elected is secondary_leg
+    assert elected.leg_id.startswith(f"{SECONDARY_LEG_PREFIX}:")
+    # and the ladder/pyramid modes still own theirs
+    assert (
+        _elected_add_permission(Situation.PLANNED_LADDER_READY, ladder, secondary_leg)
+        is ladder
+    )
+
+
+def test_the_secondary_band_is_none_for_a_non_secondary_situation() -> None:
+    from auto_trade.manage.service import _add_band_candidate
+    from auto_trade.manage.adds import AddConfig
+
+    # A LADDER election with no planned leg must not borrow the secondary read's band.
+    assert (
+        _add_band_candidate(
+            Situation.PLANNED_LADDER_READY,
+            _frame(),
+            None,
+            (),
+            AddConfig(),
+            secondary_read=_read(),
+        )
+        is None
+    )
+
+
+# --------------------------------------------------------------------------- #4 augmentation lane
+
+
+def test_the_augmentation_lane_can_assemble_a_secondary_add() -> None:
+    """#4: SECONDARY rides the SAME augmentation lane, but only under LIVE conviction.
+
+    Its base action is HOLD, so ``conviction_permits_alternate=False`` (the pre-#4 default every other
+    caller uses) must yield nothing, and ``True`` must yield the ADD — proving the lane requires the
+    conviction alternate rather than firing a support add unconditionally.
+    """
+    from datetime import datetime as _dt
+
+    from auto_trade.manage.adds import AddConfig
+    from auto_trade.manage.lifecycle import LifecycleState, LifecycleTransition
+    from auto_trade.manage.service import _assemble_augmentation_add_intent
+    from auto_trade.scenario.edge import CellKey
+
+    frame = _frame()
+    read = _read()
+    facts = classify_secondary_situations(
+        frame,
+        reads=(read,),
+        correlation_clusters=CLUSTERS,
+        consumed_secondary_ids=frozenset(),
+    )
+    assert facts
+    leg = secondary_permission(frame, read, consumed_rung_ids=frozenset())
+    lifecycle = LifecycleTransition(
+        before=None, after=LifecycleState.PROOF, transition_reason="no_prior"
+    )
+    cell_key = CellKey(
+        strategy_id="A5_pullback_long_day",
+        regime="trend",
+        side=Side.LONG,
+        style="day",
+    )
+    kwargs = dict(
+        cell_key=cell_key,
+        planned_add_leg=leg,
+        candles=(),
+        config=AddConfig(),
+        pyramid_target_near_edge=None,
+        now=NOW,
+        directive_ttl_sec=300.0,
+        secondary_read=read,
+    )
+
+    without = _assemble_augmentation_add_intent(
+        facts, frame, frame.position, lifecycle, conviction_permits_alternate=False, **kwargs
+    )
+    assert without is None  # HOLD base -> no add without conviction
+
+    with_conviction = _assemble_augmentation_add_intent(
+        facts, frame, frame.position, lifecycle, conviction_permits_alternate=True, **kwargs
+    )
+    assert with_conviction is not None
+    # the SECONDARY band and the SECONDARY rung, never the ladder's
+    assert with_conviction.add_band == (99.0, 100.5)
+    assert isinstance(with_conviction.created_at, _dt)
+
+
+def test_the_support_lane_reasons_exist_for_measurement() -> None:
+    # §3-N①: the non-firing outcomes are named constants so the journal can be grouped on them and
+    # the lane's firing RATE is measurable after the fact.
+    from auto_trade.manage.service import (
+        REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT,
+        REASON_SECONDARY_ADD_NO_PERMISSION,
+        REASON_SECONDARY_ADD_NOT_ASSEMBLED,
+    )
+
+    reasons = {
+        REASON_SECONDARY_ADD_NOT_ASSEMBLED,
+        REASON_SECONDARY_ADD_NO_PERMISSION,
+        REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT,
+    }
+    assert len(reasons) == 3
+    assert all(r.startswith("secondary_add_") for r in reasons)

@@ -136,6 +136,13 @@ from auto_trade.manage.payoff import (
     tp1_scaleout_fraction,
 )
 from auto_trade.manage.ports import ManageFrame
+from auto_trade.manage.secondary import (
+    FreshScenarioRead,
+    elect_secondary_read,
+    secondary_add_band,
+    secondary_permission,
+    secondary_support_fact,
+)
 from auto_trade.manage.priority import (
     is_exit_substitute_tighten,
     resolve_manage_action,
@@ -207,6 +214,12 @@ REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY = "add_suppressed_by_tighten_geometry"
 #     :class:`LifecyclePendingFacts`). An ageless or expired pending effect never suppresses, so a
 #     re-issue is always possible and no position can be frozen out of exiting.
 REASON_EXIT_ALREADY_IN_FLIGHT = "exit_already_in_flight"
+# P2-M6 #4 support-lane observability (§3-N① — a wired lane whose firing rate is unmeasurable is
+# not finished). One of these is journalled on EVERY tick a SECONDARY support fact fires without
+# producing an add, so "how often does support actually add" is answerable from the journal alone.
+REASON_SECONDARY_ADD_NOT_ASSEMBLED = "secondary_add_not_assembled"
+REASON_SECONDARY_ADD_NO_PERMISSION = "secondary_add_no_permission"
+REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT = "secondary_add_blocked_by_adverse_context"
 
 
 def no_stop_candidate_reason(abstain: Optional[str]) -> str:
@@ -518,6 +531,13 @@ def run_manage_tick(
     risk_score_config: Optional[RiskScoreConfig] = None,
     signal_exit_config: Optional[SignalExitConfig] = None,
     profit_barrier_config: Optional[ProfitBarrierConfig] = None,
+    # P2-M6 ①② — the fresh-scenario reads for this position's symbol (app assembles them from the
+    # SAME active-scenario map the manage tick already reads), the cluster map the relation
+    # resolver needs, and the durable consumed-rung set. All default to empty, so a caller that
+    # supplies none is byte-identical to the pre-M6 tick (every secondary read abstains).
+    secondary_reads: Sequence[FreshScenarioRead] = (),
+    correlation_clusters: Optional[Mapping[str, str]] = None,
+    consumed_secondary_ids: frozenset = frozenset(),
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -674,6 +694,23 @@ def run_manage_tick(
     # HOLD observations, so P0/P1 safety and P3 signal/structure exits still win, while a separately
     # confirmed P5 add can use the existing augmentation lane after its fresh 06 approval.
     zone_facts = classify_judgment_zone_situations(frame)
+    # P2-M6 ① SECONDARY support. Elected ONCE here (elect_secondary_read is the election SSOT) and
+    # reused below for the add geometry / leg permission, so the fact and its geometry can never
+    # disagree about WHICH secondary signal fired (§3-J). SAME relation only — OPPOSITE is the
+    # reverse lifecycle's and CORRELATED is 06's cluster budget (manage/secondary.py). The fact's
+    # base action is HOLD, so on its own it changes nothing; it becomes an ADD only when conviction
+    # permits the P5 alternate AND the geometry/permission below resolve.
+    secondary_read = elect_secondary_read(
+        frame,
+        secondary_reads,
+        correlation_clusters=correlation_clusters or {},
+        consumed_secondary_ids=consumed_secondary_ids,
+    )
+    secondary_facts = (
+        (secondary_support_fact(frame, secondary_read),)
+        if secondary_read is not None
+        else ()
+    )
     # Thesis-intact gate (grok S1-2, generalized): an add is not even PRODUCED when ANY fact of
     # priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis disqualifier OR any future
     # adverse producer) fired this tick, so an ADD fact never sits beside a compromised thesis in the
@@ -693,6 +730,14 @@ def run_manage_tick(
             *zone_facts,
         )
     )
+    # P2-M6 ①: a SECONDARY support fact is DROPPED beside a compromised thesis, the same discipline
+    # adds.py applies to its P5 producers. The lattice would suppress it anyway (any <=P2 fact
+    # out-ranks P5), but dropping it at PRODUCTION keeps a support fact out of the journal/attribution
+    # next to a forced exit, and — load-bearing — makes it impossible for the conviction alternate to
+    # upgrade to ADD_PARTIAL on a tick whose thesis is already invalidated.
+    if blocking_fact_present:
+        secondary_read = None
+        secondary_facts = ()
     # Dynamic composite add-favorability (대표님 2026-07-21: "실제 트레이더처럼 ... 진짜 동적으로").
     # Band-reach is only the "consider this add" trigger; whether to actually add is a CONTINUOUS
     # composite of the-moment reads — the strategy's own conviction (signal strength), the trend
@@ -761,6 +806,18 @@ def run_manage_tick(
         forward_barrier=pyramid_reads.forward_barrier,
         pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
     )
+    # P2-M6 ②: the SECONDARY add's OWN leg permission (``secondary:<scenario_id>`` namespace) and
+    # band, derived from the elected read. Distinct from ``planned_add_leg`` (the ladder rung /
+    # pyramid unit): the two permissions may coexist and the add-lane helpers below select by the
+    # ELECTED situation, so a secondary add can never consume a ladder rung or vice versa.
+    # ``None`` when the read is absent or its band cannot be proven against the parent stop.
+    secondary_add_leg = (
+        secondary_permission(
+            frame, secondary_read, consumed_rung_ids=consumed_secondary_ids
+        )
+        if secondary_read is not None and not has_unknown_orders
+        else None
+    )
     # 42j-b: SCALE_IN_INVALIDATED — an unconsumed planned add rung whose thesis was invalidated this
     # tick (a co-firing P1/P2 trigger). Computed over the trigger-bearing facts (NOT add_facts — the
     # <=P2 gate above already blocked add production when any trigger fired, so the two never co-exist).
@@ -786,6 +843,7 @@ def run_manage_tick(
         or add_facts
         or scale_in_facts
         or zone_facts
+        or secondary_facts
     ):
         # Any soft / disqualifier / detector / add / scale-in fact firing means the tick is NOT "no
         # material change", so the hard classifier's fallback is dropped (else it would tie a P4-HOLD
@@ -804,6 +862,7 @@ def run_manage_tick(
         + barrier_facts
         + zone_facts
         + add_facts
+        + secondary_facts
         + scale_in_facts
     )
 
@@ -1025,7 +1084,12 @@ def run_manage_tick(
         # planned leg / no structural anchor) leaves the geometry unset and the intent lane journals a
         # visible skip rather than fabricating a band.
         add_band = _add_band_candidate(
-            prelim.situation, frame, planned_add_leg, candles, resolved_add_config
+            prelim.situation,
+            frame,
+            planned_add_leg,
+            candles,
+            resolved_add_config,
+            secondary_read=secondary_read,
         )
         if add_band is not None:
             proposed_geometry = ProposedGeometry(
@@ -1071,7 +1135,9 @@ def run_manage_tick(
             decision,
             frame,
             cell_key=cell_key,
-            planned_add_leg=planned_add_leg,
+            planned_add_leg=_elected_add_permission(
+                decision.situation, planned_add_leg, secondary_add_leg
+            ),
             now=now,
             directive_ttl_sec=directive_ttl_sec,
             max_add_quantity=add_quantity_cap,
@@ -1120,6 +1186,71 @@ def run_manage_tick(
                 directive_ttl_sec=directive_ttl_sec,
                 max_add_quantity=add_quantity_cap,
             )
+            augmentation_facts = add_facts
+            # P2-M6 #4 — SECONDARY rides the SAME augmentation lane (lead 승인: this is the existing
+            # design applied to a new P5 family, not a new policy). It is attempted only when the
+            # primary (LADDER/PYRAMID) attempt produced nothing, so the pyramid path is untouched, and
+            # it reuses the pyramid's 끝물 exclusion verdict VERBATIM
+            # (``pyramid_blocked_by_adverse_context`` over ``_PYRAMID_BLOCK_SITUATIONS``) — no new
+            # exclusion set and no new dial. Live conviction is still required (the ADD is that fact's
+            # conviction ALTERNATE, not its base).
+            secondary_attempted = (
+                add_intent is None
+                and bool(secondary_facts)
+                and secondary_add_leg is not None
+                and not pyramid_blocked_by_adverse_context
+            )
+            if secondary_attempted:
+                add_intent = _assemble_augmentation_add_intent(
+                    secondary_facts,
+                    frame,
+                    position,
+                    lifecycle,
+                    cell_key=cell_key,
+                    planned_add_leg=secondary_add_leg,
+                    candles=candles,
+                    config=resolved_add_config,
+                    pyramid_target_near_edge=None,
+                    now=now,
+                    directive_ttl_sec=directive_ttl_sec,
+                    max_add_quantity=add_quantity_cap,
+                    conviction_permits_alternate=conviction_permits_alternate,
+                    secondary_read=secondary_read,
+                )
+                if add_intent is not None:
+                    augmentation_facts = secondary_facts
+                else:
+                    # §3-N①: journal the NON-firing attempt too, so the support lane's firing RATE is
+                    # measurable after the fact instead of being invisible ("배선했다"로 끝내지 않기).
+                    journal_entries = (
+                        *journal_entries,
+                        ManageJournalEntry(
+                            position_id=position.position_id,
+                            decision_id=decision.decision_id,
+                            situation=Situation.SECONDARY_SIGNAL_SUPPORTS.value,
+                            action=ManageAction.ADD_PARTIAL.value,
+                            route=DownstreamRoute.RISK_INCREASE.value,
+                            reason=REASON_SECONDARY_ADD_NOT_ASSEMBLED,
+                        ),
+                    )
+            elif secondary_facts and add_intent is None:
+                # A support fact fired but the lane did not even attempt (no permission / blocked
+                # context). Also journalled — the denominator must include it.
+                journal_entries = (
+                    *journal_entries,
+                    ManageJournalEntry(
+                        position_id=position.position_id,
+                        decision_id=decision.decision_id,
+                        situation=Situation.SECONDARY_SIGNAL_SUPPORTS.value,
+                        action=ManageAction.HOLD.value,
+                        route=DownstreamRoute.NONE.value,
+                        reason=(
+                            REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT
+                            if pyramid_blocked_by_adverse_context
+                            else REASON_SECONDARY_ADD_NO_PERMISSION
+                        ),
+                    ),
+                )
             if add_intent is not None:
                 # F3-stale suppression (42j-c #1, lead judgment — 1st defense): when the ELECTED
                 # action is a TIGHTEN_STOP whose stop was raised INTO the just-assembled add band
@@ -1141,7 +1272,7 @@ def run_manage_tick(
                     ManageJournalEntry(
                         position_id=add_intent.position_id,
                         decision_id=add_intent.decision_id,
-                        situation=_augmentation_situation(add_facts).value,
+                        situation=_augmentation_situation(augmentation_facts).value,
                         action=ManageAction.ADD_PARTIAL.value,
                         route=DownstreamRoute.RISK_INCREASE.value,
                         reason=(
@@ -1279,8 +1410,17 @@ def _assemble_augmentation_add_intent(
     now: datetime,
     directive_ttl_sec: float,
     max_add_quantity: Optional[float] = None,
+    conviction_permits_alternate: bool = False,
+    secondary_read: Optional[FreshScenarioRead] = None,
 ) -> Optional[ManageIntent]:
     """Assemble the augmentation ManageIntent from the P5 add facts (parallel to a protective elect).
+
+    ``conviction_permits_alternate`` (P2-M6 #4) exists because the P5 families differ in HOW they
+    reach ``ADD_PARTIAL``: LADDER/PYRAMID have it as their BASE action, while
+    ``SECONDARY_SIGNAL_SUPPORTS`` has ``HOLD`` as its base and ADD only as the conviction alternate
+    (``priority._POLICY``). Defaulting to ``False`` keeps every pre-#4 caller byte-identical; the
+    secondary attempt threads the tick's real conviction verdict so a support add still requires live
+    conviction. ``secondary_read`` supplies that family's own band (never the ladder's).
 
     Resolves an ADD-only decision (only the P5 add facts are ranked, so ADD_PARTIAL is elected),
     stamps the add-band geometry, and builds the rung-stable :class:`ManageIntent`. Returns ``None``
@@ -1307,7 +1447,7 @@ def _assemble_augmentation_add_intent(
         frame.frame_id,
         position.position_version,
         add_facts,
-        conviction_permits_alternate=False,
+        conviction_permits_alternate=conviction_permits_alternate,
         proposed_geometry=None,
         lifecycle_before=lifecycle.before,
         lifecycle_after=lifecycle.after,
@@ -1315,7 +1455,12 @@ def _assemble_augmentation_add_intent(
     if add_decision.action is not ManageAction.ADD_PARTIAL:
         return None
     add_band = _add_band_candidate(
-        add_decision.situation, frame, planned_add_leg, candles, config
+        add_decision.situation,
+        frame,
+        planned_add_leg,
+        candles,
+        config,
+        secondary_read=secondary_read,
     )
     if add_band is None:
         return None
@@ -1324,7 +1469,7 @@ def _assemble_augmentation_add_intent(
         frame.frame_id,
         position.position_version,
         add_facts,
-        conviction_permits_alternate=False,
+        conviction_permits_alternate=conviction_permits_alternate,
         proposed_geometry=ProposedGeometry(
             add_band=add_band,
             take_profit_price=_add_target_candidate(
@@ -1612,14 +1757,27 @@ def _add_band_candidate(
     planned_add_leg: Optional[PlannedAddLeg],
     candles: Sequence[CandleBar],
     config: AddConfig,
+    secondary_read: Optional[FreshScenarioRead] = None,
 ) -> Optional[Tuple[float, float]]:
     """The add band a P5 ADD decision proposes, or ``None`` to abstain.
 
-    PLANNED_LADDER_READY re-uses the planned rung's band verbatim (single source — the same
-    ``LegSpec.band`` the fact fired on). PYRAMID_PROOF_READY computes the structure-anchored dynamic
-    pullback band (:func:`~auto_trade.manage.adds.pyramid_add_band`). A missing planned leg or no
-    structural anchor yields ``None`` (the caller journals a visible skip, never fabricates a band).
+    Each P5 mode owns its OWN geometry — the selection is by ELECTED situation, never a shared
+    fallback, so one mode can never silently borrow another's band:
+
+    * PLANNED_LADDER_READY re-uses the planned rung's band verbatim (single source — the same
+      ``LegSpec.band`` the fact fired on);
+    * PYRAMID_PROOF_READY computes the structure-anchored dynamic pullback band
+      (:func:`~auto_trade.manage.adds.pyramid_add_band`);
+    * SECONDARY_SIGNAL_SUPPORTS (P2-M6 ②) uses the FRESH SCENARIO's own declared entry band, clipped
+      at the parent's protective stop (:func:`~auto_trade.manage.secondary.secondary_add_band`).
+      Re-using the ladder rung here is exactly what the contract forbids ("기존 ladder geometry를
+      증거 없이 재사용"), which is why this branch reads the elected read and not ``planned_add_leg``.
+
+    A missing plan / read, or no structural anchor, yields ``None`` (the caller journals a visible
+    skip, never fabricates a band).
     """
+    if situation is Situation.SECONDARY_SIGNAL_SUPPORTS:
+        return None if secondary_read is None else secondary_add_band(frame, secondary_read)
     if planned_add_leg is None:
         return None
     if situation is Situation.PLANNED_LADDER_READY:
@@ -1640,6 +1798,23 @@ def _add_target_candidate(
     if situation is not Situation.PLANNED_LADDER_READY:
         return None
     return None if planned_add_leg is None else planned_add_leg.target_near_edge
+
+
+def _elected_add_permission(
+    situation: Situation,
+    planned_add_leg: Optional[PlannedAddLeg],
+    secondary_add_leg: Optional[PlannedAddLeg],
+) -> Optional[PlannedAddLeg]:
+    """The add PERMISSION owned by the elected P5 mode (P2-M6 ②).
+
+    ``SECONDARY_SIGNAL_SUPPORTS`` consumes its OWN ``secondary:<scenario_id>`` rung; LADDER/PYRAMID
+    consume the scenario rung / pyramid unit. Selecting by elected situation (rather than falling back
+    to ``planned_add_leg``) is what keeps the three leg namespaces from consuming each other's rung —
+    a secondary add must never mark a planned ladder leg as spent.
+    """
+    if situation is Situation.SECONDARY_SIGNAL_SUPPORTS:
+        return secondary_add_leg
+    return planned_add_leg
 
 
 def _assemble_add_intent(

@@ -67,7 +67,7 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Iterable, Optional, Protocol, Tuple
 
@@ -89,6 +89,23 @@ REVERSE_REJECT_KILL_RETRIP = "kill_epoch_changed"
 REVERSE_REJECT_POSITION_OPEN = "symbol_position_open"
 #: The proposal outlived its window.
 REVERSE_REJECT_EXPIRED = "expired"
+#: The candidate scenario's availability instant could not be resolved (the row was reaped), so
+#: "did it become available after the terminal exit" is UNPROVABLE. Contract 4 admits only a proven
+#: post-terminal scenario, so this is a refusal, never a pass.
+REVERSE_REJECT_SCENARIO_CLOCK_UNKNOWN = "scenario_availability_unknown"
+
+# Accepted-advance reasons (stored verbatim in the append-only transition log, so these strings
+# ARE the durable contract — a reader groups on them).
+REVERSE_ADVANCE_EXIT_REQUESTED = "flatten_effect_issued"
+REVERSE_ADVANCE_TERMINAL = "full_close_proven_flat"
+REVERSE_ADVANCE_REVALIDATED = "post_terminal_scenario_accepted"
+REVERSE_ADVANCE_CONSUMED = "opposite_intent_claimed"
+REVERSE_ADVANCE_EXPIRED = "retired"
+REVERSE_ADVANCE_REOPENED = "reversal_refired_after_retirement"
+REVERSE_ADVANCE_CONSUMING = "opposite_entry_claiming"
+REVERSE_ADVANCE_CONSUME_REVERTED = "opposite_entry_failed_permission_restored"
+#: A permission is mid-claim (``CONSUMING``): it still BLOCKS, so no second opposite intent may pass.
+REVERSE_REJECT_CONSUME_IN_FLIGHT = "opposite_entry_claim_in_flight"
 
 
 class ReverseProposalState(str, Enum):
@@ -96,6 +113,10 @@ class ReverseProposalState(str, Enum):
     EXIT_REQUESTED = "exit_requested"
     EXIT_TERMINAL = "exit_terminal"
     REVALIDATED = "revalidated"
+    # 3순위 (codex): the two-phase consume's intermediate state. NON-terminal and STILL BLOCKING, so it
+    # is held across the prepare/claim window: a second opposite intent in the same tick cannot pass
+    # (double reverse), and a failed entry does not leave a spent permission behind (an unproven PASS).
+    CONSUMING = "consuming"
     CONSUMED = "consumed"
     EXPIRED = "expired"
 
@@ -144,6 +165,18 @@ class ReverseProposal:
     updated_at: datetime
     expires_at: datetime
     evidence_refs: Tuple[str, ...]
+    # The position's 4-tuple identity components (P2-M6 #1). ``position_id`` is their composite, but
+    # splitting it back is unsafe (a scenario_id may itself contain ':'), and the terminal-proof sweep
+    # must call the existing 4-tuple readers (``count_unknown_orders_for_position``). Carried
+    # explicitly so the sweep never parses a composite. ``None`` = a pre-#1 row: the sweep then cannot
+    # prove the unknown-order leg and leaves the proposal pending (fail-closed, never a false terminal).
+    scenario_id: Optional[str] = None
+    leg_id: Optional[str] = None
+    # 1순위 (codex): True once the sweep OBSERVED a live protective leg blocking this proposal's
+    # terminal proof. A TTL lapse must not release an UNRESOLVED RISK — an orphaned bracket left on a
+    # flat position would sit against the NEW side once a reverse filled — so an expired proposal
+    # carrying this flag keeps GOVERNING (fail-closed) instead of being dropped from the governing set.
+    protection_unresolved: bool = False
     exit_effect_id: Optional[str] = None
     exit_requested_at: Optional[datetime] = None
     exit_terminal_at: Optional[datetime] = None
@@ -173,8 +206,14 @@ class ReverseProposal:
             self, "position_version", _require_epoch(self.position_version, "position_version")
         )
         object.__setattr__(self, "kill_epoch", _require_epoch(self.kill_epoch, "kill_epoch"))
+        # S2-b (codex probe): normalize every instant to UTC. The durable layer compares expiry as an
+        # ISO TEXT string (lexicographic), which only agrees with an absolute datetime comparison when
+        # both sides share one offset — a mixed-offset row made the pure and durable expiry verdicts
+        # disagree. Normalizing here makes the two definitionally identical (HF-2 item 3's class).
         for name in ("created_at", "updated_at", "expires_at"):
-            _require_aware(getattr(self, name), name)
+            value = getattr(self, name)
+            _require_aware(value, name)
+            object.__setattr__(self, name, value.astimezone(timezone.utc))
         if self.updated_at < self.created_at:
             raise ValueError("updated_at must not precede created_at")
         if self.expires_at <= self.created_at:
@@ -190,14 +229,19 @@ class ReverseProposal:
             "revalidated_scenario_id",
             "consumed_intent_id",
             "disposition_reason",
+            "scenario_id",
+            "leg_id",
         ):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, _require_text(value, name))
+        if not isinstance(self.protection_unresolved, bool):
+            raise ValueError("protection_unresolved must be boolean")
         for name in ("exit_requested_at", "exit_terminal_at", "revalidated_at", "consumed_at"):
             value = getattr(self, name)
             if value is not None:
                 _require_aware(value, name)
+                object.__setattr__(self, name, value.astimezone(timezone.utc))
         self._validate_state_coherence()
 
     def _validate_state_coherence(self) -> None:
@@ -235,19 +279,19 @@ class ReverseProposal:
 _REACHED_BY = {
     ReverseProposalState.CANDIDATE: frozenset(),
     ReverseProposalState.EXIT_REQUESTED: frozenset({ReverseProposalState.EXIT_REQUESTED}),
-    ReverseProposalState.EXIT_TERMINAL: frozenset(
-        {ReverseProposalState.EXIT_REQUESTED, ReverseProposalState.EXIT_TERMINAL}
-    ),
+    # 4순위 (codex): ``EXIT_REQUESTED`` is NOT required. The three terminal evidences (residual /
+    # unknown / live protective legs) are observable from the store WITHOUT an exit effect, so a
+    # CANDIDATE whose position is already flat can be proven terminal directly — which preserves the
+    # reverse chain instead of retiring a legitimate reduce-commit crash.
+    ReverseProposalState.EXIT_TERMINAL: frozenset({ReverseProposalState.EXIT_TERMINAL}),
     ReverseProposalState.REVALIDATED: frozenset(
-        {
-            ReverseProposalState.EXIT_REQUESTED,
-            ReverseProposalState.EXIT_TERMINAL,
-            ReverseProposalState.REVALIDATED,
-        }
+        {ReverseProposalState.EXIT_TERMINAL, ReverseProposalState.REVALIDATED}
+    ),
+    ReverseProposalState.CONSUMING: frozenset(
+        {ReverseProposalState.EXIT_TERMINAL, ReverseProposalState.REVALIDATED}
     ),
     ReverseProposalState.CONSUMED: frozenset(
         {
-            ReverseProposalState.EXIT_REQUESTED,
             ReverseProposalState.EXIT_TERMINAL,
             ReverseProposalState.REVALIDATED,
         }
@@ -290,6 +334,9 @@ def open_reverse_proposal(
     created_at: datetime,
     expires_at: datetime,
     evidence_refs: Tuple[str, ...],
+    scenario_id: Optional[str] = None,
+    leg_id: Optional[str] = None,
+    exit_effect_id: Optional[str] = None,
 ) -> ReverseProposal:
     """Open a CANDIDATE proposal for one (position, position_version) reverse opportunity.
 
@@ -324,6 +371,12 @@ def open_reverse_proposal(
         updated_at=created_at,
         expires_at=expires_at,
         evidence_refs=evidence_refs,
+        scenario_id=scenario_id,
+        leg_id=leg_id,
+        # 4순위: the EXPECTED reduce effect id may be stamped at OPEN (the id is deterministic from the
+        # deciding tick), which is what lets the sweep later PROVE that this reversal's own reduce
+        # committed rather than inferring causation from a bare flat position.
+        exit_effect_id=exit_effect_id,
     )
 
 
@@ -360,10 +413,20 @@ def _reject(proposal: ReverseProposal, reason: str) -> ReverseTransition:
     )
 
 
-def _advance(proposal: ReverseProposal, *, at: datetime, **changes) -> ReverseTransition:
+def _advance(
+    proposal: ReverseProposal, *, at: datetime, reason: str, **changes
+) -> ReverseTransition:
+    """Build an accepted transition one version forward, carrying a DESCRIPTIVE reason.
+
+    The reason is the per-transition narrative that the durable append-only log stores verbatim
+    (``reverse_proposal_transitions.reason``). It is deliberately NOT the after-state name: the log
+    already has an ``after_state`` column, so restating it there would waste the only free-text field
+    on the row and leave "why did this advance happen" unanswerable (lead 승인 2026-07-26). A
+    disposition's operator text stays additionally on the row's ``disposition_reason``.
+    """
     updated = replace(proposal, version=proposal.version + 1, updated_at=at, **changes)
     return ReverseTransition(
-        before=proposal.state, proposal=updated, accepted=True, reason=updated.state.value
+        before=proposal.state, proposal=updated, accepted=True, reason=reason
     )
 
 
@@ -391,6 +454,7 @@ def request_reverse_exit(
     return _advance(
         proposal,
         at=at,
+        reason=REVERSE_ADVANCE_EXIT_REQUESTED,
         state=ReverseProposalState.EXIT_REQUESTED,
         exit_effect_id=_require_text(exit_effect_id, "exit_effect_id"),
         exit_requested_at=at,
@@ -444,7 +508,14 @@ def observe_exit_settlement(
                 reason=REVERSE_UNCHANGED,
             )
     rejected = _guard(
-        proposal, expected_version, frozenset({ReverseProposalState.EXIT_REQUESTED})
+        proposal,
+        expected_version,
+        # 4순위 (codex): CANDIDATE is legal here too. The three evidences are store-observable WITHOUT
+        # an exit effect, so a reduce-commit crash (CANDIDATE + already-flat position) is PROVEN
+        # terminal and keeps its reverse chain instead of being retired as "out-of-band".
+        frozenset(
+            {ReverseProposalState.CANDIDATE, ReverseProposalState.EXIT_REQUESTED}
+        ),
     )
     if rejected is not None:
         return rejected
@@ -459,6 +530,7 @@ def observe_exit_settlement(
     return _advance(
         proposal,
         at=available_at,
+        reason=REVERSE_ADVANCE_TERMINAL,
         state=ReverseProposalState.EXIT_TERMINAL,
         exit_terminal_at=available_at,
     )
@@ -499,6 +571,7 @@ def revalidate_reverse_proposal(
     return _advance(
         proposal,
         at=at,
+        reason=REVERSE_ADVANCE_REVALIDATED,
         state=ReverseProposalState.REVALIDATED,
         revalidated_scenario_id=_require_text(scenario_id, "scenario_id"),
         revalidated_at=scenario_available_at,
@@ -540,9 +613,99 @@ def consume_reverse_proposal(
     return _advance(
         proposal,
         at=at,
+        reason=REVERSE_ADVANCE_CONSUMED,
         state=ReverseProposalState.CONSUMED,
         consumed_intent_id=_require_text(intent_id, "intent_id"),
         consumed_at=at,
+    )
+
+
+def begin_consume_reverse_proposal(
+    proposal: ReverseProposal,
+    *,
+    expected_version: int,
+    intent_id: str,
+    kill_epoch: int,
+    symbol_position_open: bool,
+    at: datetime,
+) -> ReverseTransition:
+    """REVALIDATED -> CONSUMING: claim the permission for the duration of the entry attempt (3순위).
+
+    Phase 1 of 2. ``CONSUMING`` is NON-terminal and STILL BLOCKS, which is what makes both failure
+    modes impossible at once: a second opposite intent in the same tick is refused (no double reverse,
+    the reason the consume happens BEFORE the claim), and a permission is never spent on an entry that
+    never became durable (the pre-fix hole: proposal CONSUMED + no entry effect left ``active == 0``,
+    so the NEXT pre-exit intent passed with no proof at all).
+    """
+    _require_aware(at, "at")
+    if not isinstance(symbol_position_open, bool):
+        raise ValueError("symbol_position_open must be boolean")
+    rejected = _guard(
+        proposal, expected_version, frozenset({ReverseProposalState.REVALIDATED})
+    )
+    if rejected is not None:
+        return rejected
+    if at < proposal.updated_at:
+        return _reject(proposal, REVERSE_REJECT_ILLEGAL)
+    if at > proposal.expires_at:
+        return _reject(proposal, REVERSE_REJECT_EXPIRED)
+    if _require_epoch(kill_epoch, "kill_epoch") != proposal.kill_epoch:
+        return _reject(proposal, REVERSE_REJECT_KILL_RETRIP)
+    if symbol_position_open:
+        return _reject(proposal, REVERSE_REJECT_POSITION_OPEN)
+    return _advance(
+        proposal,
+        at=at,
+        reason=REVERSE_ADVANCE_CONSUMING,
+        state=ReverseProposalState.CONSUMING,
+        consumed_intent_id=_require_text(intent_id, "intent_id"),
+    )
+
+
+def finalize_consume_reverse_proposal(
+    proposal: ReverseProposal, *, expected_version: int, at: datetime
+) -> ReverseTransition:
+    """CONSUMING -> CONSUMED once the opposite entry's effect is DURABLE (phase 2 of 2)."""
+    _require_aware(at, "at")
+    rejected = _guard(
+        proposal, expected_version, frozenset({ReverseProposalState.CONSUMING})
+    )
+    if rejected is not None:
+        return rejected
+    if at < proposal.updated_at:
+        return _reject(proposal, REVERSE_REJECT_ILLEGAL)
+    return _advance(
+        proposal,
+        at=at,
+        reason=REVERSE_ADVANCE_CONSUMED,
+        state=ReverseProposalState.CONSUMED,
+        consumed_at=at,
+    )
+
+
+def revert_consume_reverse_proposal(
+    proposal: ReverseProposal, *, expected_version: int, at: datetime
+) -> ReverseTransition:
+    """CONSUMING -> REVALIDATED when the entry attempt failed (risk deny / claim deny / store error).
+
+    The permission is RESTORED rather than burned, so a transient 06/07 refusal does not cost the
+    reverse. The window (``expires_at``) is unchanged, so the restored permission cannot outlive its
+    original opportunity.
+    """
+    _require_aware(at, "at")
+    rejected = _guard(
+        proposal, expected_version, frozenset({ReverseProposalState.CONSUMING})
+    )
+    if rejected is not None:
+        return rejected
+    if at < proposal.updated_at:
+        return _reject(proposal, REVERSE_REJECT_ILLEGAL)
+    return _advance(
+        proposal,
+        at=at,
+        reason=REVERSE_ADVANCE_CONSUME_REVERTED,
+        state=ReverseProposalState.REVALIDATED,
+        consumed_intent_id=None,
     )
 
 
@@ -570,8 +733,119 @@ def expire_reverse_proposal(
     return _advance(
         proposal,
         at=at,
+        reason=REVERSE_ADVANCE_EXPIRED,
         state=ReverseProposalState.EXPIRED,
         disposition_reason=_require_text(reason, "reason"),
+    )
+
+
+def reopen_reverse_proposal(
+    proposal: ReverseProposal,
+    *,
+    expected_version: int,
+    expires_at: datetime,
+    at: datetime,
+    kill_epoch: int,
+    evidence_refs: Tuple[str, ...],
+    exit_effect_id: Optional[str] = None,
+    allowed_reasons: frozenset = frozenset({"exit_denied"}),
+) -> ReverseTransition:
+    """EXPIRED -> CANDIDATE for a re-fired reversal on the SAME position version (codex #4).
+
+    WHY THIS EXISTS. Retiring a proposal whose exit was DENIED is right (an un-retired CANDIDATE would
+    keep blocking legitimate opposite intents for its whole window), but the durable row key is
+    ``(position_id, position_version)`` and a denial does NOT bump the position version — so without a
+    re-open the next tick's re-elected reversal could not record itself at all, and a later successful
+    reduce would find a non-CANDIDATE proposal and silently skip its ``EXIT_REQUESTED`` bookkeeping.
+    Re-opening restores the chain instead.
+
+    Legal ONLY from ``EXPIRED``. ``CONSUMED`` is deliberately NOT re-openable: that reverse already
+    took its permission for this position version, and re-opening it would mint a second one. The
+    version still advances monotonically (no reset), so the CAS and the append-only log stay intact,
+    and a fresh ``expires_at`` is required — a re-open earns a NEW window rather than inheriting a
+    lapsed one.
+    """
+    _require_aware(at, "at")
+    _require_aware(expires_at, "expires_at")
+    rejected = _guard(
+        proposal, expected_version, frozenset({ReverseProposalState.EXPIRED})
+    )
+    if rejected is not None:
+        return rejected
+    if at < proposal.updated_at:
+        return _reject(proposal, REVERSE_REJECT_ILLEGAL)
+    if expires_at <= at:
+        return _reject(proposal, REVERSE_REJECT_EXPIRED)
+    # S2-a (codex): only a retirement whose CAUSE was a transient exit failure may be re-opened. A
+    # ``ttl_lapsed`` / ``candidate_position_closed_out_of_band`` retirement is a real end-of-opportunity
+    # and re-opening it would resurrect a chain whose premise is gone.
+    if (proposal.disposition_reason or "") not in allowed_reasons:
+        return _reject(proposal, REVERSE_REJECT_ILLEGAL)
+    return _advance(
+        proposal,
+        at=at,
+        reason=REVERSE_ADVANCE_REOPENED,
+        state=ReverseProposalState.CANDIDATE,
+        expires_at=expires_at,
+        # FRESH attempt authority. Without a new ``kill_epoch`` a re-open made after a kill trip was
+        # permanently blocked by its own stale stamp (``kill_epoch_changed`` forever), and reusing the
+        # old ``created_at`` / ``evidence_refs`` attributed the new attempt to the old one's provenance.
+        kill_epoch=_require_epoch(kill_epoch, "kill_epoch"),
+        created_at=at,
+        evidence_refs=evidence_refs,
+        protection_unresolved=False,
+        # The prior attempt's proof is cleared, but the NEW attempt's EXPECTED reduce id is stamped
+        # immediately ([b], grok final): leaving it ``None`` until ``request`` left a window in which a
+        # flat position had no causation stamp to check at all.
+        exit_effect_id=exit_effect_id,
+        exit_requested_at=None,
+        exit_terminal_at=None,
+        revalidated_scenario_id=None,
+        revalidated_at=None,
+        disposition_reason=None,
+    )
+
+
+def restamp_expected_exit_effect(
+    proposal: ReverseProposal,
+    *,
+    expected_version: int,
+    exit_effect_id: str,
+    at: datetime,
+) -> ReverseTransition:
+    """Refresh a CANDIDATE's EXPECTED reduce-effect id to the current deciding tick's ([b]).
+
+    The stamp is derived from the electing decision's ``idempotency_key``, which changes as the frame /
+    geometry changes. A CANDIDATE that survives several ticks (its reduce kept failing before commit)
+    therefore holds a STALE stamp while the real reduce mints a different id — so the causation check
+    would look for an effect that was never going to exist and the chain could never be proven.
+    Re-stamping on every re-election keeps the expectation aligned with what the reduce will actually
+    write. Legal from CANDIDATE only (once ``request`` has recorded the REAL effect id, the stamp is
+    evidence and must not be rewritten); a no-op when the id already matches, so it costs no version
+    churn on a stable frame.
+    """
+    _require_aware(at, "at")
+    exit_effect_id = _require_text(exit_effect_id, "exit_effect_id")
+    rejected = _guard(
+        proposal, expected_version, frozenset({ReverseProposalState.CANDIDATE})
+    )
+    if rejected is not None:
+        return rejected
+    if at < proposal.updated_at:
+        return _reject(proposal, REVERSE_REJECT_ILLEGAL)
+    if proposal.exit_effect_id == exit_effect_id:
+        return ReverseTransition(
+            before=proposal.state,
+            proposal=proposal,
+            accepted=True,
+            reason=REVERSE_UNCHANGED,
+        )
+    return _advance(
+        proposal,
+        at=at,
+        reason="expected_exit_effect_restamped",
+        state=ReverseProposalState.CANDIDATE,
+        exit_effect_id=exit_effect_id,
     )
 
 
@@ -581,7 +855,7 @@ def opposite_entry_permitted(
     now: datetime,
     kill_epoch: int,
     symbol_position_open: bool,
-    scenario_available_at: datetime,
+    scenario_available_at: Optional[datetime],
 ) -> Tuple[bool, str]:
     """``(permitted, reason)`` for the opposite entry — True in REVALIDATED only.
 
@@ -593,7 +867,8 @@ def opposite_entry_permitted(
     if not isinstance(proposal, ReverseProposal):
         raise ValueError("proposal must be a ReverseProposal")
     _require_aware(now, "now")
-    _require_aware(scenario_available_at, "scenario_available_at")
+    if scenario_available_at is not None:
+        _require_aware(scenario_available_at, "scenario_available_at")
     if not isinstance(symbol_position_open, bool):
         raise ValueError("symbol_position_open must be boolean")
     if now > proposal.expires_at:
@@ -604,6 +879,8 @@ def opposite_entry_permitted(
         return False, REVERSE_REJECT_KILL_RETRIP
     if symbol_position_open:
         return False, REVERSE_REJECT_POSITION_OPEN
+    if scenario_available_at is None:
+        return False, REVERSE_REJECT_SCENARIO_CLOCK_UNKNOWN
     terminal_at = proposal.exit_terminal_at
     if terminal_at is None or scenario_available_at <= terminal_at:
         return False, REVERSE_REJECT_SCENARIO_NOT_FRESH
@@ -620,6 +897,13 @@ PRE_PERMISSION_STATES = frozenset(
         ReverseProposalState.EXIT_REQUESTED,
         ReverseProposalState.EXIT_TERMINAL,
     }
+)
+
+#: The subset of :data:`PRE_PERMISSION_STATES` where the exit is NOT YET PROVEN FLAT. An opposite
+#: intent seen here is unconditionally retired: in a one-way venue it could only net against a
+#: residual.
+NOT_FLAT_STATES = frozenset(
+    {ReverseProposalState.CANDIDATE, ReverseProposalState.EXIT_REQUESTED}
 )
 
 #: No active proposal governs this intent — the entry lane behaves exactly as before (see
@@ -654,6 +938,11 @@ class ReverseGateVerdict(str, Enum):
     PASS = "pass"
     #: A governing proposal has not earned permission — retire this pre-exit opposite intent.
     RETIRE = "retire"
+    #: The exit is PROVEN FLAT and this candidate's scenario became available AFTER that terminal, so
+    #: the proposal may advance ``EXIT_TERMINAL -> REVALIDATED`` and then be consumed. This is the
+    #: verdict that actually OPENS a reverse (S1-1): without it the chain dead-ended at EXIT_TERMINAL
+    #: and the lane only ever blocked the opposite side harder and longer.
+    REVALIDATE = "revalidate"
     #: Permission holds at claim time — claim it and CONSUME the proposal in the same lane.
     CONSUME = "consume"
     #: Governed and revalidated, but a claim-time re-read failed (kill re-trip / position back /
@@ -689,7 +978,7 @@ def resolve_opposite_entry_gate(
     now: datetime,
     kill_epoch: int,
     symbol_position_open: bool,
-    scenario_available_at: datetime,
+    scenario_available_at: Optional[datetime],
 ) -> ReverseGateDecision:
     """Decide one ready intent against the symbol's active reverse proposals (pure).
 
@@ -716,7 +1005,8 @@ def resolve_opposite_entry_gate(
     if not isinstance(side, Side):
         raise ValueError("side must be a Side")
     _require_aware(now, "now")
-    _require_aware(scenario_available_at, "scenario_available_at")
+    if scenario_available_at is not None:
+        _require_aware(scenario_available_at, "scenario_available_at")
     if not isinstance(symbol_position_open, bool):
         raise ValueError("symbol_position_open must be boolean")
     governing = [
@@ -725,13 +1015,26 @@ def resolve_opposite_entry_gate(
         if proposal.symbol == symbol
         and proposal.state not in TERMINAL_STATES
         and reverse_entry_side(proposal) is side
+        # S1-2 (grok): an EXPIRED proposal must stop governing. Without this an expired CANDIDATE kept
+        # RETIRING every opposite intent for the symbol FOREVER (the expiry check lived only inside
+        # ``opposite_entry_permitted``, which the pre-permission branch never reached) — a permanent
+        # burn of legitimate opportunities. The durable row is retired separately by the manage sweep;
+        # this makes the JUDGMENT immune to that housekeeping having not run yet.
+        # 1순위 (codex): TTL expresses "the OPPORTUNITY lapsed", never "an unresolved RISK is
+        # released". A proposal whose terminal proof is blocked by a LIVE protective leg keeps
+        # governing past its expiry — otherwise the gate would let a reverse fill while an orphaned
+        # bracket still sits on the position, and that bracket would then act against the NEW side.
+        and (now <= proposal.expires_at or proposal.protection_unresolved)
     ]
     if not governing:
         return ReverseGateDecision(
             verdict=ReverseGateVerdict.PASS, reason=REVERSE_GATE_NO_PROPOSAL
         )
+    # S1-1: the exit is not yet PROVEN FLAT -> unconditional retire (a one-way venue would net against
+    # the residual). EXIT_TERMINAL is deliberately NOT here any more: a proven-flat proposal is exactly
+    # the case a post-terminal scenario may REVALIDATE.
     pre_permission = [
-        proposal for proposal in governing if proposal.state in PRE_PERMISSION_STATES
+        proposal for proposal in governing if proposal.state in NOT_FLAT_STATES
     ]
     if pre_permission:
         # Deterministic election among several (newest first, id tiebreak) so the journalled
@@ -746,9 +1049,62 @@ def resolve_opposite_entry_gate(
             reason=f"reverse_pre_permission:{elected.state.value}",
             proposal=elected,
         )
+    # 3순위 (codex): the CONSUMING block is a FAIL-CLOSED CONJUNCTION over the whole governing set,
+    # exactly like the not-yet-flat check above — not a property of the elected row. Applying it only
+    # to the election let a NEWER REVALIDATED proposal out-sort an older CONSUMING one and consume a
+    # second permission for the same symbol (the double reverse the two-phase consume exists to stop).
+    consuming = [
+        proposal
+        for proposal in governing
+        if proposal.state is ReverseProposalState.CONSUMING
+    ]
+    if consuming:
+        return ReverseGateDecision(
+            verdict=ReverseGateVerdict.BLOCK,
+            reason=REVERSE_REJECT_CONSUME_IN_FLIGHT,
+            proposal=sorted(
+                consuming, key=lambda item: (item.created_at, item.proposal_id), reverse=True
+            )[0],
+        )
     elected = sorted(
         governing, key=lambda item: (item.created_at, item.proposal_id), reverse=True
     )[0]
+    if elected.state is ReverseProposalState.EXIT_TERMINAL:
+        # S1-1 THE OPENING GATE. The flat is proven; the only remaining question is contract 4's
+        # freshness: did THIS candidate's scenario become available strictly AFTER the terminal exit?
+        # If yes the caller advances the proposal to REVALIDATED and consumes it (the reverse opens).
+        # If not, this candidate is a PRE-EXIT thesis and is retired — the proposal itself stays
+        # EXIT_TERMINAL so a genuinely fresh scenario can still revalidate it later.
+        terminal_at = elected.exit_terminal_at
+        if scenario_available_at is None:
+            return ReverseGateDecision(
+                verdict=ReverseGateVerdict.RETIRE,
+                reason=REVERSE_REJECT_SCENARIO_CLOCK_UNKNOWN,
+                proposal=elected,
+            )
+        if terminal_at is None or scenario_available_at <= terminal_at:
+            return ReverseGateDecision(
+                verdict=ReverseGateVerdict.RETIRE,
+                reason=REVERSE_REJECT_SCENARIO_NOT_FRESH,
+                proposal=elected,
+            )
+        if kill_epoch != elected.kill_epoch:
+            return ReverseGateDecision(
+                verdict=ReverseGateVerdict.BLOCK,
+                reason=REVERSE_REJECT_KILL_RETRIP,
+                proposal=elected,
+            )
+        if symbol_position_open:
+            return ReverseGateDecision(
+                verdict=ReverseGateVerdict.BLOCK,
+                reason=REVERSE_REJECT_POSITION_OPEN,
+                proposal=elected,
+            )
+        return ReverseGateDecision(
+            verdict=ReverseGateVerdict.REVALIDATE,
+            reason=REVERSE_ADVANCE_REVALIDATED,
+            proposal=elected,
+        )
     permitted, reason = opposite_entry_permitted(
         elected,
         now=now,
@@ -756,21 +1112,44 @@ def resolve_opposite_entry_gate(
         symbol_position_open=symbol_position_open,
         scenario_available_at=scenario_available_at,
     )
-    return ReverseGateDecision(
-        verdict=ReverseGateVerdict.CONSUME if permitted else ReverseGateVerdict.BLOCK,
-        reason=reason,
-        proposal=elected,
+    if permitted:
+        return ReverseGateDecision(
+            verdict=ReverseGateVerdict.CONSUME, reason=reason, proposal=elected
+        )
+    # An UNPROVABLE scenario clock is permanent (the row was reaped and never returns), so BLOCKing
+    # would retry the same refusal every tick until the proposal expired. Retire the intent instead;
+    # every OTHER refusal (kill re-trip, position back, stale-but-known clock, expiry) is transient in
+    # principle and stays retryable.
+    verdict = (
+        ReverseGateVerdict.RETIRE
+        if reason == REVERSE_REJECT_SCENARIO_CLOCK_UNKNOWN
+        else ReverseGateVerdict.BLOCK
     )
+    return ReverseGateDecision(verdict=verdict, reason=reason, proposal=elected)
 
 
 __all__ = [
+    "revert_consume_reverse_proposal",
+    "finalize_consume_reverse_proposal",
+    "begin_consume_reverse_proposal",
+    "REVERSE_REJECT_CONSUME_IN_FLIGHT",
+    "REVERSE_ADVANCE_CONSUME_REVERTED",
+    "REVERSE_ADVANCE_CONSUMING",
+    "NOT_FLAT_STATES",
     "PRE_PERMISSION_STATES",
+    "REVERSE_ADVANCE_CONSUMED",
+    "REVERSE_ADVANCE_EXIT_REQUESTED",
+    "REVERSE_ADVANCE_EXPIRED",
+    "REVERSE_ADVANCE_REOPENED",
+    "REVERSE_ADVANCE_REVALIDATED",
+    "REVERSE_ADVANCE_TERMINAL",
     "REVERSE_GATE_NO_PROPOSAL",
     "REVERSE_REJECT_EXPIRED",
     "REVERSE_REJECT_ILLEGAL",
     "REVERSE_REJECT_KILL_RETRIP",
     "REVERSE_REJECT_NOT_TERMINAL",
     "REVERSE_REJECT_POSITION_OPEN",
+    "REVERSE_REJECT_SCENARIO_CLOCK_UNKNOWN",
     "REVERSE_REJECT_SCENARIO_NOT_FRESH",
     "REVERSE_REJECT_STALE_VERSION",
     "REVERSE_UNCHANGED",
@@ -786,7 +1165,9 @@ __all__ = [
     "observe_exit_settlement",
     "open_reverse_proposal",
     "opposite_entry_permitted",
+    "reopen_reverse_proposal",
     "request_reverse_exit",
+    "restamp_expected_exit_effect",
     "resolve_opposite_entry_gate",
     "revalidate_reverse_proposal",
     "reverse_entry_side",

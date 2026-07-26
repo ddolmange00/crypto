@@ -68,6 +68,19 @@ class EffectState(str, Enum):
     TERMINAL = "terminal"
 
 
+#: Effect-outbox states that PROVE an order was actually CLAIMED at the venue (as opposed to merely
+#: prepared). ``READY`` = prepared but never claimed; ``DENIED`` = refused outright. Both are explicitly
+#: NOT proof. Named once because two independent consumers ask the same question — "did this effect
+#: really happen?" — and a divergent inline predicate in either place is the §3-J dualization this
+#: constant exists to prevent (P2-M6: the entry-side ``has_durable_entry_effect`` and the manage-side
+#: reverse causation check).
+CLAIMED_OR_BEYOND_STATES: tuple = (
+    EffectState.CLAIMED,
+    EffectState.UNKNOWN_RECONCILE,
+    EffectState.TERMINAL,
+)
+
+
 class ReleasedReservationConflict(RuntimeError):
     """A fill arrived for a reservation whose cap was already released.
 
@@ -3250,6 +3263,80 @@ class SqliteEffectStore:
                 (OrderAction.ADD.value, scenario_id, leg_id, symbol, side.value),
             ).fetchall()
         return frozenset(row["planned_add_leg_id"] for row in rows)
+
+    def has_durable_entry_effect(self, intent_id: str) -> bool:
+        """Whether an ENTRY/ADD effect for this intent was durably CLAIMED (not merely prepared).
+
+        P2-M6 (codex #1, CONSUMING reconciliation). A ``CONSUMING`` reverse permission survives a
+        restart only when the process died between the permission claim and its finalization, and the
+        recovery decision needs the FACT of whether the entry actually became durable. The reservation
+        is the durable record created by ``prepare`` and keyed on ``intent_id``, so its existence is
+        that fact — read-only, no state change.
+        """
+        intent_id = intent_id.strip()
+        if not intent_id:
+            return False
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM risk_reservations r
+                JOIN effect_approvals a ON a.reservation_id = r.reservation_id
+                JOIN effect_outbox o ON o.approval_id = a.approval_id
+                WHERE r.intent_id = ? AND o.state IN (?, ?, ?)
+                LIMIT 1
+                """,
+                (
+                    intent_id,
+                    # 2순위 (codex): a bare RESERVATION is NOT an entry — ``prepare`` commits the
+                    # reservation and only ``claim`` produces an order. The predicate is the shared
+                    # :data:`CLAIMED_OR_BEYOND_STATES` so the manage-side causation check cannot drift
+                    # from it.
+                    *(state.value for state in CLAIMED_OR_BEYOND_STATES),
+                ),
+            ).fetchone()
+        return row is not None
+
+    def count_live_protective_legs(
+        self, scenario_id: str, leg_id: str, symbol: str, side: Side
+    ) -> int:
+        """Live protective legs for one position identity — WITHOUT the live-position join.
+
+        P2-M6 S1-3 (grok). ``read_open_protective_positions`` joins ``shadow_account_positions``, so a
+        CLOSED position necessarily reports zero protective legs. A terminal-proof that derived its
+        "no protection left" evidence from that join was therefore VACUOUS: it could only ever agree
+        with ``residual == 0``, collapsing a claimed 3-part proof into a single-part one.
+
+        This counts the same protective rows (PROTECT action, CONTRACT_PRICE, NEW/PARTIALLY_FILLED —
+        the identical predicate) keyed ONLY on the position's 4-tuple, so an ORPHANED bracket left live
+        after the position row disappeared is still visible. That makes it genuine INDEPENDENT evidence:
+        a flat position with a stranded protective leg is not yet safe to reverse into, because that leg
+        would sit against the NEW (opposite) side once the reverse fills.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS n
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ?
+                  AND f.position_side = ?
+                  AND o.action = ? AND f.working_type = ?
+                  AND p.status IN (?, ?)
+                """,
+                (
+                    scenario_id,
+                    leg_id,
+                    symbol,
+                    side.value,
+                    OrderAction.PROTECT.value,
+                    WorkingType.CONTRACT_PRICE.value,
+                    ExecutionStatus.NEW.value,
+                    ExecutionStatus.PARTIALLY_FILLED.value,
+                ),
+            ).fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def read_position_funded_orders(
         self, scenario_id: str, leg_id: str, symbol: str, side: Side

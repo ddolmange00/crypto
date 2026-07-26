@@ -107,6 +107,15 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.manage.reverse import (
+    ReverseGateVerdict,
+    ReverseProposalPort,
+    begin_consume_reverse_proposal,
+    finalize_consume_reverse_proposal,
+    resolve_opposite_entry_gate,
+    revert_consume_reverse_proposal,
+    revalidate_reverse_proposal,
+)
 from auto_trade.observe.event_window import (
     EVENT_WINDOW_MAX_AGE_SECONDS,
     EventWindowFact,
@@ -174,6 +183,19 @@ class EntryExecutionOutcome(str, Enum):
     # Prepared-but-never-claimed after a crash: cannot be re-claimed (the order clock is
     # unreproducible), left for the reservation/intent reapers. NOT consumed.
     DEFERRED = "deferred"
+    # P2-M6 ⑥ — a REVERSE gate verdict. Both get their OWN outcome rather than being folded into
+    # ``risk_denied`` / ``deferred``: the whole P2-D0 capture contract exists so a denominator is
+    # attributable, and hiding a reverse refusal inside an existing bucket would make "why did the
+    # reverse not happen" unanswerable from the tick report (§3-N).
+    #
+    # REVERSE_RETIRED — a governing proposal has not proven its flat (or has not been revalidated by
+    # a post-terminal scenario), so this opposite intent was built from PRE-EXIT evidence. Permanently
+    # retired (consumed) per contract 4: it must be replaced by a fresh post-terminal scenario.
+    REVERSE_RETIRED = "reverse_retired"
+    # REVERSE_BLOCKED — governed and revalidated, but a claim-time re-read failed (kill re-trip, the
+    # position re-appeared, a stale scenario, expiry). RETRYABLE, so NOT consumed — the next tick
+    # re-evaluates. Distinct from DEFERRED, whose meaning is the crash-window unclaimed prepare.
+    REVERSE_BLOCKED = "reverse_blocked"
 
 
 _CONSUMING_OUTCOMES = frozenset(
@@ -183,6 +205,7 @@ _CONSUMING_OUTCOMES = frozenset(
         EntryExecutionOutcome.FILLED,
         EntryExecutionOutcome.PARTIALLY_FILLED,
         EntryExecutionOutcome.ZERO_FILL,
+        EntryExecutionOutcome.REVERSE_RETIRED,
     }
 )
 
@@ -201,6 +224,10 @@ class EntryExecutionReport:
     deferred: int
     consumed: int
     intent_errors: Tuple[Tuple[str, str], ...] = ()
+    # P2-M6 ⑥ reverse-gate counters. Default 0 so every existing constructor/test stays valid, and
+    # both stay 0 for the whole pre-⑤ period (no proposal exists -> every intent PASSes).
+    reverse_retired: int = 0
+    reverse_blocked: int = 0
 
     def __post_init__(self) -> None:
         for name in (
@@ -213,6 +240,8 @@ class EntryExecutionReport:
             "zero_fill",
             "deferred",
             "consumed",
+            "reverse_retired",
+            "reverse_blocked",
         ):
             if getattr(self, name) < 0:
                 raise ValueError("entry execution tick counts must be non-negative")
@@ -233,6 +262,12 @@ class EntryExecutionPipeline:
         lease_store: OwnerLeaseStore,
         limits: RiskLimits,
         market_context_holder=None,
+        # P2-M6 ⑥ — the durable reverse plane (``infra.reverse_store.SqliteReverseProposalStore``).
+        # OPTIONAL and ``None`` by default: with no port every intent PASSes the gate, which is the
+        # same verdict an empty store returns, so an unwired deployment is byte-identical to pre-M6.
+        # The gate is monotone-tightening (a proposal can only ADD a requirement), so this default is
+        # safe rather than merely convenient.
+        reverse_proposal_port: Optional[ReverseProposalPort] = None,
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
@@ -270,6 +305,7 @@ class EntryExecutionPipeline:
         # 매크로 워커가 publish 하는 최신 MarketContext 홀더. None(워커 미가동/키 없음)이면
         # 이벤트 배율이 항상 1.0 이라 기존 거동과 byte-identical.
         self._market_context_holder = market_context_holder
+        self._reverse_proposal_port = reverse_proposal_port
         self._lease_owner_id = lease_owner_id.strip()
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
@@ -343,6 +379,8 @@ class EntryExecutionPipeline:
             deferred=tally[EntryExecutionOutcome.DEFERRED],
             consumed=sum(tally[outcome] for outcome in _CONSUMING_OUTCOMES),
             intent_errors=tuple(errors),
+            reverse_retired=tally[EntryExecutionOutcome.REVERSE_RETIRED],
+            reverse_blocked=tally[EntryExecutionOutcome.REVERSE_BLOCKED],
         )
 
     def _process_intent(
@@ -357,12 +395,24 @@ class EntryExecutionPipeline:
 
         freshly_claimed = False
         if outbox is None:
+            # P2-M6 ⑥ REVERSE GATE — consulted on the FRESH path ONLY, and deliberately so: once a
+            # durable effect exists the position may already be open, and refusing then would strand a
+            # claimed effect (the same reason 06's duplicate-position gate is fresh-path only). The
+            # gate can therefore only ever prevent an opposite entry from being CREATED.
+            reverse_outcome, consuming = self._reverse_gate(intent, portfolio, now)
+            if reverse_outcome is not None:
+                return reverse_outcome
             # FRESH: no durable effect for this intent yet. Size (06), prepare (05->06), and
             # claim (07) here — the only place the order is rebuilt, and its digest matches
             # because it was prepared this same tick.
             outcome = self._prepare_and_claim(intent, portfolio, lease, now)
             if outcome is not None:
+                # The entry never became durable (risk deny / claim deny), so PHASE 2 restores the
+                # permission instead of burning it — a transient 06/07 refusal must not cost the reverse.
+                self._settle_reverse_consume(consuming, durable=False, now=now)
                 return outcome
+            # The effect is durably CLAIMED — the permission is now genuinely spent.
+            self._settle_reverse_consume(consuming, durable=True, now=now)
             outbox = EffectState.CLAIMED
             freshly_claimed = True
 
@@ -445,6 +495,179 @@ class EntryExecutionPipeline:
         # older tick replays here — the live fill path no longer produces one). Retire it.
         self._scenario_store.mark_consumed(intent.intent_id)
         return EntryExecutionOutcome.ZERO_FILL
+
+    def _reverse_gate(
+        self,
+        intent: EntryIntent,
+        portfolio: PortfolioRiskSnapshot,
+        now: datetime,
+    ) -> "tuple[Optional[EntryExecutionOutcome], Optional[object]]":
+        """Refuse / retire an opposite entry, else proceed — returning any CONSUMING permission held.
+
+        ``None`` (proceed) is returned whenever nothing governs the intent — no port injected, or no
+        active proposal for this symbol on this side. That is the pre-M6 byte-identical path.
+
+        The three claim-time re-reads come from THIS intent's freshly re-read portfolio snapshot
+        (``run_once`` re-reads per intent, so it already reflects a position opened by an earlier
+        intent in the same tick):
+
+        * ``kill_epoch`` — a re-trip since the proposal was stamped closes the gate;
+        * ``symbol_position_open`` — the flat the proposal proved no longer holds;
+        * ``scenario_available_at`` = the SCENARIO's availability instant, read from the scenario
+          store by ``intent.scenario_id`` (:meth:`SqliteScenarioStore.read_scenario_available_at`).
+          It is deliberately NOT ``intent.created_at``: contract 4 requires a post-terminal
+          **scenario**, and a PRE-EXIT scenario can mint a brand-new intent whose own clock would sail
+          past the terminal test it has no right to pass (the hole this fix closes). An unresolvable
+          clock (the scenario was reaped) is treated as freshness-UNPROVABLE and RETIRED, never fresh.
+
+        On ``CONSUME`` the proposal is consumed BEFORE the prepare/claim, not after the fill. That
+        ordering is the conservative one: burning a permission on an entry that 06 then denies costs a
+        reverse opportunity (⑤ can propose again), whereas consuming after the fill leaves a
+        claim->fill window in which a second opposite intent would still read ``REVALIDATED`` and pass
+        — a DOUBLE reverse. A lost CAS race (another writer consumed it first) is treated as
+        not-permitted for the same reason.
+        """
+        port = self._reverse_proposal_port
+        if port is None:
+            return None, None
+        proposals = port.read_active_reverse_proposals(intent.symbol)
+        if not proposals:
+            return None, None
+        # TWO DISTINCT FAILURE MODES, deliberately NOT conflated (#5):
+        #   (a) the row is provably ABSENT -> ``None`` -> passed THROUGH to the resolver, which retires
+        #       the intent. This is PERMANENT: a reaped scenario never comes back, so a BLOCK would
+        #       re-refuse the same intent every tick until the proposal expired.
+        #   (b) the read FAILED (database is locked / IO / a corrupt stored instant) -> raises here.
+        #       That is TRANSIENT (or at least not provably permanent), and retiring on it would
+        #       permanently destroy a LEGITIMATE reverse over a momentary lock. So it is caught and
+        #       converted to a typed BLOCK: retryable, intent NOT consumed.
+        # When the two cannot be told apart the conservative choice is BLOCK, because its cost is
+        # bounded by the proposal's TTL while a wrong RETIRE is irreversible (lead 판정).
+        try:
+            scenario_available_at = self._scenario_store.read_scenario_available_at(
+                intent.scenario_id
+            )
+        except Exception as exc:
+            logger.warning(
+                "reverse gate could not read the scenario clock (blocking, will retry) "
+                "intent=%s scenario=%s: %s: %s",
+                intent.intent_id,
+                intent.scenario_id,
+                type(exc).__name__,
+                exc,
+            )
+            return EntryExecutionOutcome.REVERSE_BLOCKED, None
+        decision = resolve_opposite_entry_gate(
+            symbol=intent.symbol,
+            side=intent.side,
+            proposals=proposals,
+            now=now,
+            kill_epoch=portfolio.kill_epoch,
+            symbol_position_open=any(
+                position.symbol == intent.symbol for position in portfolio.positions
+            ),
+            scenario_available_at=scenario_available_at,
+        )
+        if decision.verdict is ReverseGateVerdict.PASS:
+            return None, None
+        if decision.verdict is ReverseGateVerdict.RETIRE:
+            logger.info(
+                "reverse gate retired a pre-exit opposite intent intent=%s symbol=%s side=%s "
+                "proposal=%s reason=%s",
+                intent.intent_id,
+                intent.symbol,
+                intent.side.value,
+                decision.proposal.proposal_id,
+                decision.reason,
+            )
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.REVERSE_RETIRED, None
+        if decision.verdict is ReverseGateVerdict.BLOCK:
+            logger.info(
+                "reverse gate blocked an opposite intent intent=%s symbol=%s proposal=%s reason=%s",
+                intent.intent_id,
+                intent.symbol,
+                decision.proposal.proposal_id,
+                decision.reason,
+            )
+            return EntryExecutionOutcome.REVERSE_BLOCKED, None
+        proposal = decision.proposal
+        if decision.verdict is ReverseGateVerdict.REVALIDATE:
+            # S1-1: the flat is proven AND this candidate's scenario is post-terminal, so advance
+            # EXIT_TERMINAL -> REVALIDATED here. This is the ONLY production producer of that
+            # transition; without it the chain dead-ended at EXIT_TERMINAL and the lane could only
+            # ever block the opposite side. The proposal is then consumed below in the same tick, so
+            # the reverse takes exactly one permission.
+            revalidated = revalidate_reverse_proposal(
+                proposal,
+                expected_version=proposal.version,
+                scenario_id=intent.scenario_id,
+                scenario_available_at=scenario_available_at,
+                kill_epoch=portfolio.kill_epoch,
+                at=now,
+            )
+            if not revalidated.accepted or not port.apply_reverse_transition(revalidated):
+                logger.info(
+                    "reverse gate could not revalidate its proposal intent=%s proposal=%s reason=%s",
+                    intent.intent_id,
+                    proposal.proposal_id,
+                    revalidated.reason if not revalidated.accepted else "cas_lost",
+                )
+                return EntryExecutionOutcome.REVERSE_BLOCKED, None
+            proposal = revalidated.proposal
+        # CONSUME, PHASE 1 of 2 (3순위). ``CONSUMING`` is claimed BEFORE the prepare/claim so a second
+        # opposite intent in the same tick is blocked (no double reverse), but it is NOT terminal — so a
+        # risk/claim denial cannot leave a spent permission with no entry behind it (which would empty
+        # the active set and let the NEXT pre-exit intent pass with no proof at all). Phase 2
+        # (``finalize``) runs only once the entry effect is durable; a failure reverts to REVALIDATED.
+        transition = begin_consume_reverse_proposal(
+            proposal,
+            expected_version=proposal.version,
+            intent_id=intent.intent_id,
+            kill_epoch=portfolio.kill_epoch,
+            symbol_position_open=any(
+                position.symbol == intent.symbol for position in portfolio.positions
+            ),
+            at=now,
+        )
+        if not transition.accepted or not port.apply_reverse_transition(transition):
+            logger.info(
+                "reverse gate could not claim its permission intent=%s proposal=%s reason=%s",
+                intent.intent_id,
+                proposal.proposal_id,
+                transition.reason if not transition.accepted else "cas_lost",
+            )
+            return EntryExecutionOutcome.REVERSE_BLOCKED, None
+        logger.info(
+            "reverse gate permitted an opposite entry intent=%s symbol=%s side=%s proposal=%s",
+            intent.intent_id,
+            intent.symbol,
+            intent.side.value,
+            proposal.proposal_id,
+        )
+        return None, transition.proposal
+
+    def _settle_reverse_consume(self, proposal, *, durable: bool, now: datetime) -> None:
+        """CONSUME PHASE 2 (3순위): finalize on a durable entry effect, else restore the permission."""
+        port = self._reverse_proposal_port
+        if port is None or proposal is None:
+            return
+        transition = (
+            finalize_consume_reverse_proposal(
+                proposal, expected_version=proposal.version, at=now
+            )
+            if durable
+            else revert_consume_reverse_proposal(
+                proposal, expected_version=proposal.version, at=now
+            )
+        )
+        if not transition.accepted or not port.apply_reverse_transition(transition):
+            logger.warning(
+                "reverse permission could not be settled (durable=%s) proposal=%s reason=%s",
+                durable,
+                proposal.proposal_id,
+                transition.reason if not transition.accepted else "cas_lost",
+            )
 
     def _prepare_and_claim(
         self,

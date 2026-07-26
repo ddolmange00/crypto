@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS reverse_proposals (
     consumed_intent_id TEXT,
     consumed_at TEXT,
     disposition_reason TEXT,
+    scenario_id TEXT,
+    leg_id TEXT,
+    protection_unresolved INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (position_id, position_version)
 );
 CREATE TABLE IF NOT EXISTS reverse_proposal_transitions (
@@ -90,7 +93,10 @@ CREATE TABLE IF NOT EXISTS reverse_proposal_transitions (
     before_state TEXT NOT NULL,
     after_state TEXT NOT NULL,
     reason TEXT NOT NULL,
-    recorded_at TEXT NOT NULL
+    recorded_at TEXT NOT NULL,
+    kill_epoch INTEGER,
+    attempt_created_at TEXT,
+    evidence_refs TEXT
 );
 """
 
@@ -113,6 +119,8 @@ _INDICES = (
 _TERMINAL_VALUES = tuple(sorted(state.value for state in TERMINAL_STATES))
 
 _OPTIONAL_TEXT_COLUMNS = (
+    "scenario_id",
+    "leg_id",
     "exit_effect_id",
     "revalidated_scenario_id",
     "consumed_intent_id",
@@ -151,6 +159,7 @@ def _row_to_proposal(row: sqlite3.Row) -> ReverseProposal:
         updated_at=datetime.fromisoformat(str(row["updated_at"])),
         expires_at=datetime.fromisoformat(str(row["expires_at"])),
         evidence_refs=tuple(json.loads(str(row["evidence_refs"]))),
+        protection_unresolved=bool(row["protection_unresolved"]),
         **optional,
     )
 
@@ -177,6 +186,9 @@ def _proposal_values(proposal: ReverseProposal) -> tuple:
         proposal.consumed_intent_id,
         None if proposal.consumed_at is None else proposal.consumed_at.isoformat(),
         proposal.disposition_reason,
+        proposal.scenario_id,
+        proposal.leg_id,
+        1 if proposal.protection_unresolved else 0,
     )
 
 
@@ -188,6 +200,30 @@ def _is_fixpoint(transition: ReverseTransition) -> bool:
     )
 
 
+def _rehydrate_isolated(rows) -> Tuple[ReverseProposal, ...]:
+    """Rehydrate rows one-by-one, SKIPPING (and logging) any that fail validation.
+
+    S2-c (codex): the batch readers feed a sweep that runs on EVERY manage tick. A single corrupt row
+    raising inside a comprehension starved the whole sweep forever — every OTHER proposal stopped being
+    observed because of one bad neighbour. Per-row isolation bounds the damage to the bad row, and the
+    skip is logged rather than silent. Validation still happens (the constructor is the SSOT), so a
+    corrupt row is never silently "repaired" into a usable proposal.
+    """
+    healthy: list[ReverseProposal] = []
+    for row in rows:
+        try:
+            healthy.append(_row_to_proposal(row))
+        except Exception as exc:
+            logger.warning(
+                "skipping a corrupt reverse_proposals row position=%s version=%s: %s: %s",
+                row["position_id"],
+                row["position_version"],
+                type(exc).__name__,
+                exc,
+            )
+    return tuple(healthy)
+
+
 class SqliteReverseProposalStore:
     """Durable :class:`ReverseProposalPort` implementation (see module docstring)."""
 
@@ -195,8 +231,17 @@ class SqliteReverseProposalStore:
         self._path = str(path)
         self._initialize()
 
+    #: 2순위 (codex). A 10s busy timeout meant a locked reverse table could DELAY a risk-reducing
+    #: flatten by up to 10s even though the exception was swallowed — 구조확정 2 requires the exit not to
+    #: WAIT on an observation plane either. 0.2s mirrors the ``risk_decisions`` verdict-plane precedent:
+    #: give up almost immediately and lose the bookkeeping (a lost row blocks nothing — it is an
+    #: opportunity cost, never a safety one).
+    _BUSY_TIMEOUT_SECONDS = 0.2
+
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
+        connection = sqlite3.connect(
+            self._path, timeout=self._BUSY_TIMEOUT_SECONDS, isolation_level=None
+        )
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -213,6 +258,41 @@ class SqliteReverseProposalStore:
             connection.executescript(_SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
             try:
+                # #1 identity columns. Additive + idempotent (the column check makes re-running safe);
+                # pre-#1 rows stay NULL, which the sweep reads as "cannot prove the unknown-order leg"
+                # and therefore leaves pending — never a fabricated terminal.
+                existing_columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(reverse_proposals)")
+                }
+                for column in ("scenario_id", "leg_id"):
+                    if column not in existing_columns:
+                        connection.execute(
+                            f"ALTER TABLE reverse_proposals ADD COLUMN {column} TEXT"
+                        )
+                # S2 (codex): attempt-level authority in the append-only log. A re-open OVERWRITES
+                # ``kill_epoch`` / ``created_at`` / ``evidence_refs`` on the current row, so without
+                # these the first attempt's authority was unrecoverable from the audit trail.
+                log_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(reverse_proposal_transitions)"
+                    )
+                }
+                for column, decl in (
+                    ("kill_epoch", "INTEGER"),
+                    ("attempt_created_at", "TEXT"),
+                    ("evidence_refs", "TEXT"),
+                ):
+                    if column not in log_columns:
+                        connection.execute(
+                            f"ALTER TABLE reverse_proposal_transitions ADD COLUMN {column} {decl}"
+                        )
+                if "protection_unresolved" not in existing_columns:
+                    connection.execute(
+                        "ALTER TABLE reverse_proposals "
+                        "ADD COLUMN protection_unresolved INTEGER NOT NULL DEFAULT 0"
+                    )
                 for statement in _INDICES:
                     connection.execute(statement)
                 connection.execute("COMMIT")
@@ -270,8 +350,9 @@ class SqliteReverseProposalStore:
                     state, version, kill_epoch, created_at, updated_at, expires_at,
                     evidence_refs, exit_effect_id, exit_requested_at, exit_terminal_at,
                     revalidated_scenario_id, revalidated_at, consumed_intent_id,
-                    consumed_at, disposition_reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    consumed_at, disposition_reason, scenario_id, leg_id,
+                    protection_unresolved
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 _proposal_values(proposal),
             )
@@ -279,8 +360,9 @@ class SqliteReverseProposalStore:
                 """
                 INSERT INTO reverse_proposal_transitions (
                     proposal_id, position_id, position_version, from_version, to_version,
-                    before_state, after_state, reason, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    before_state, after_state, reason, recorded_at,
+                    kill_epoch, attempt_created_at, evidence_refs
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     proposal.proposal_id,
@@ -292,6 +374,9 @@ class SqliteReverseProposalStore:
                     ReverseProposalState.CANDIDATE.value,
                     "opened",
                     proposal.created_at.isoformat(),
+                    proposal.kill_epoch,
+                    proposal.created_at.isoformat(),
+                    json.dumps(list(proposal.evidence_refs), separators=(",", ":")),
                 ),
             )
             connection.execute("COMMIT")
@@ -332,10 +417,12 @@ class SqliteReverseProposalStore:
                 """
                 UPDATE reverse_proposals
                 SET proposal_id = ?, symbol = ?, exiting_side = ?, state = ?, version = ?,
-                    kill_epoch = ?, updated_at = ?, expires_at = ?, evidence_refs = ?,
+                    kill_epoch = ?, created_at = ?, updated_at = ?, expires_at = ?,
+                    evidence_refs = ?,
                     exit_effect_id = ?, exit_requested_at = ?, exit_terminal_at = ?,
                     revalidated_scenario_id = ?, revalidated_at = ?, consumed_intent_id = ?,
-                    consumed_at = ?, disposition_reason = ?
+                    consumed_at = ?, disposition_reason = ?, scenario_id = ?, leg_id = ?,
+                    protection_unresolved = ?
                 WHERE position_id = ? AND position_version = ? AND version = ?
                 """,
                 (
@@ -345,6 +432,11 @@ class SqliteReverseProposalStore:
                     proposal.state.value,
                     proposal.version,
                     proposal.kill_epoch,
+                    # ``created_at`` IS mutable — the S2-a re-open stamps a fresh attempt instant.
+                    # Omitting it here let the durable row keep the OLD instant while the in-memory
+                    # record carried the new one: a silent read-back drift (the class of defect where a
+                    # writer persists only some of a record's mutable fields).
+                    proposal.created_at.isoformat(),
                     proposal.updated_at.isoformat(),
                     proposal.expires_at.isoformat(),
                     json.dumps(list(proposal.evidence_refs), separators=(",", ":")),
@@ -360,6 +452,9 @@ class SqliteReverseProposalStore:
                     proposal.consumed_intent_id,
                     None if proposal.consumed_at is None else proposal.consumed_at.isoformat(),
                     proposal.disposition_reason,
+                    proposal.scenario_id,
+                    proposal.leg_id,
+                    1 if proposal.protection_unresolved else 0,
                     proposal.position_id,
                     proposal.position_version,
                     from_version,
@@ -372,8 +467,9 @@ class SqliteReverseProposalStore:
                 """
                 INSERT INTO reverse_proposal_transitions (
                     proposal_id, position_id, position_version, from_version, to_version,
-                    before_state, after_state, reason, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    before_state, after_state, reason, recorded_at,
+                    kill_epoch, attempt_created_at, evidence_refs
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     proposal.proposal_id,
@@ -385,6 +481,9 @@ class SqliteReverseProposalStore:
                     proposal.state.value,
                     transition.reason,
                     proposal.updated_at.isoformat(),
+                    proposal.kill_epoch,
+                    proposal.created_at.isoformat(),
+                    json.dumps(list(proposal.evidence_refs), separators=(",", ":")),
                 ),
             )
             connection.execute("COMMIT")
@@ -428,14 +527,78 @@ class SqliteReverseProposalStore:
                 """,
                 (symbol.strip().upper(), *_TERMINAL_VALUES),
             ).fetchall()
+        return _rehydrate_isolated(rows)
+
+    def read_pending_terminal_proposals(self) -> Tuple[ReverseProposal, ...]:
+        """Every proposal awaiting its terminal proof (``EXIT_REQUESTED`` or ``CANDIDATE``), oldest first.
+
+        The tick-level sweep's input (#1). It is deliberately NOT scoped to open positions: a proposal
+        reaches its terminal exactly when its position STOPS being open, so a position-scoped read
+        could never observe it (``read_open_protective_positions`` joins the live position row).
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM reverse_proposals
+                WHERE state IN (?, ?)
+                ORDER BY created_at, proposal_id
+                """,
+                (
+                    ReverseProposalState.EXIT_REQUESTED.value,
+                    # codex 3순위: a crash between the reduce COMMIT and the EXIT_REQUESTED write
+                    # leaves a CANDIDATE whose position row is already gone — the manage loop can
+                    # never revisit it (no live position) so, queried on EXIT_REQUESTED alone, it
+                    # stuck forever and RETIRED every later opposite intent. It must be swept too.
+                    ReverseProposalState.CANDIDATE.value,
+                ),
+            ).fetchall()
         return tuple(_row_to_proposal(row) for row in rows)
+
+    def read_expired_proposals(self, now: datetime) -> Tuple[ReverseProposal, ...]:
+        """Non-terminal proposals whose window has lapsed (``expires_at < now``), oldest first.
+
+        S1-2 housekeeping input: the pure gate already refuses to let an expired proposal GOVERN, so
+        this only retires the durable row (keeping the active set small and the disposition auditable).
+        """
+        placeholders = ",".join("?" for _ in _TERMINAL_VALUES)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT * FROM reverse_proposals
+                WHERE state NOT IN ({placeholders}) AND expires_at < ?
+                ORDER BY created_at, proposal_id
+                """,
+                # S2-b: the stored instants are UTC-normalized by ``ReverseProposal``, so the bound must
+                # be too — an ISO TEXT (lexicographic) comparison only agrees with an absolute datetime
+                # comparison when both sides carry the same offset.
+                (*_TERMINAL_VALUES, now.astimezone(timezone.utc).isoformat()),
+            ).fetchall()
+        return _rehydrate_isolated(rows)
+
+    def read_consuming_proposals(self) -> Tuple[ReverseProposal, ...]:
+        """Permissions stranded mid-claim (state ``CONSUMING``), oldest first (codex #1).
+
+        ``CONSUMING`` BLOCKS, so a row left here by a process death would block that symbol's opposite
+        side indefinitely — it needs an explicit reconciliation producer, which is what reads this.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM reverse_proposals
+                WHERE state = ?
+                ORDER BY created_at, proposal_id
+                """,
+                (ReverseProposalState.CONSUMING.value,),
+            ).fetchall()
+        return _rehydrate_isolated(rows)
 
     def read_transition_log(self, proposal_id: str) -> Tuple[dict, ...]:
         """The append-only transition log for one proposal, oldest first (replay/attribution)."""
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT from_version, to_version, before_state, after_state, reason, recorded_at
+                SELECT from_version, to_version, before_state, after_state, reason, recorded_at,
+                       kill_epoch, attempt_created_at, evidence_refs
                 FROM reverse_proposal_transitions
                 WHERE proposal_id = ?
                 ORDER BY to_version, id
