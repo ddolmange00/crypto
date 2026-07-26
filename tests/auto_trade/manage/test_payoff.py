@@ -10,6 +10,7 @@ gave back MFE). All three are pure functions of already-read values.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -25,9 +26,22 @@ from auto_trade.levels.models import (
 )
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.payoff import (
+    STOP_ABSTAIN_BELOW_PROOF,
+    STOP_ABSTAIN_NO_ANCHOR,
+    STOP_ABSTAIN_NO_IMPROVEMENT,
+    STOP_ABSTAIN_PEAK_UNAVAILABLE,
+    STOP_ABSTAIN_RUNG_PRESERVED,
+    STOP_CANDIDATE_ACCEPTED,
     PayoffConfig,
+    StopCandidateOutcome,
     breakeven_stop,
+    breakeven_stop_outcome,
+    net_breakeven_price,
+    noise_floored_stop_outcome,
+    rung_preserving_stop_outcome,
     runner_trail_stop,
+    runner_trail_stop_outcome,
+    stop_at_or_beyond,
     tp1_scaleout_fraction,
 )
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
@@ -504,6 +518,161 @@ def test_breakeven_zero_open_quantity_abstains():
     # A flat position (nothing left to protect) must not propose a breakeven move (F2).
     frame = _frame(mark_price=110.0, position=_position(entry_price=100.0, open_quantity=0.0))
     assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) is None
+
+
+# ------------------------------------------------- F10 net-BE line (single SSOT)
+
+
+def test_net_breakeven_price_is_the_line_the_breakeven_stop_moves_to():
+    # The fact that decides "already breakeven" and the producer that MOVES the stop must read ONE
+    # line. Locking the producer to this function is what makes that true (F10).
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    assert net_breakeven_price(Side.LONG, 100.0, CFG) == pytest.approx(100.08)
+    assert net_breakeven_price(Side.SHORT, 100.0, CFG) == pytest.approx(99.92)
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(
+        net_breakeven_price(Side.LONG, 100.0, CFG)
+    )
+
+
+def test_the_breakeven_boundary_uses_one_tolerant_predicate_on_both_sides():
+    # S2 latent coupling: the FACT ("already breakeven?") and the PRODUCER ("does the move improve?")
+    # must answer the same at the boundary. A stop one ulp off the recomputed line (a float round trip
+    # through the store) previously made the fact say "not yet" and the producer say "no improvement"
+    # — the lane would propose and reject the same level on every tick forever.
+    line = net_breakeven_price(Side.LONG, 100.0, CFG)
+    one_ulp_below = math.nextafter(line, 0.0)
+    assert one_ulp_below < line  # a strict > / >= would call this "not yet at breakeven"
+    assert stop_at_or_beyond(Side.LONG, one_ulp_below, line) is True
+    assert stop_at_or_beyond(Side.LONG, line, line) is True
+    # SHORT mirror.
+    short_line = net_breakeven_price(Side.SHORT, 100.0, CFG)
+    assert stop_at_or_beyond(Side.SHORT, math.nextafter(short_line, 1e9), short_line) is True
+    # The tolerance is a float-representation band ONLY: a real price gap still reads as "not there".
+    assert stop_at_or_beyond(Side.LONG, line - 0.01, line) is False
+    assert stop_at_or_beyond(Side.SHORT, short_line + 0.01, short_line) is False
+    # And the producer agrees with the predicate at that same ulp (one SSOT, no dual comparison).
+    frame = _frame(
+        mark_price=110.0, position=_position(entry_price=100.0, current_stop=one_ulp_below)
+    )
+    outcome = breakeven_stop_outcome(frame, CFG.min_bars_before_breakeven, CFG)
+    assert outcome.stop is None and outcome.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+
+
+def test_net_breakeven_price_tracks_the_configured_fee():
+    doubled = PayoffConfig(round_trip_fee_fraction=0.0016)
+    assert net_breakeven_price(Side.LONG, 100.0, doubled) == pytest.approx(100.16)
+    assert net_breakeven_price(Side.SHORT, 100.0, doubled) == pytest.approx(99.84)
+
+
+# --------------------------------------- F8 attributed abstains (4 codes, no bucketing)
+
+
+def test_stop_candidate_outcome_rejects_incoherent_pairs():
+    # A present stop with an abstain code (or an absent stop marked accepted) would let a caller
+    # journal a lie; the type refuses to construct.
+    with pytest.raises(ValueError):
+        StopCandidateOutcome(100.0, STOP_ABSTAIN_NO_ANCHOR)
+    with pytest.raises(ValueError):
+        StopCandidateOutcome(None, STOP_CANDIDATE_ACCEPTED)
+    with pytest.raises(ValueError):
+        StopCandidateOutcome(None, "  ")
+
+
+def test_trail_outcome_reports_no_anchor_and_no_improvement_distinctly():
+    # (1) unusable book + no pivots -> nothing to anchor on.
+    unusable = runner_trail_stop_outcome(
+        _frame(), _book(quality=LevelBookQuality.UNUSABLE), _flat_rising_candles(), _conv(0.0), CFG
+    )
+    assert unusable.stop is None and unusable.reason == STOP_ABSTAIN_NO_ANCHOR
+    # (2) a level WAS computed (anchor 100 - buffer 15 = 85) but the recorded stop is already
+    # tighter -> no-retreat, a DIFFERENT state that used to collapse into the same bucket.
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    blocked = runner_trail_stop_outcome(
+        _frame(position=_position(current_stop=90.0)), book, _flat_rising_candles(), _conv(0.0), CFG
+    )
+    assert blocked.stop is None and blocked.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+    accepted = runner_trail_stop_outcome(
+        _frame(position=_position(current_stop=80.0)), book, _flat_rising_candles(), _conv(0.0), CFG
+    )
+    assert accepted.stop == pytest.approx(85.0)
+    assert accepted.reason == STOP_CANDIDATE_ACCEPTED
+
+
+def test_breakeven_outcome_separates_unearned_from_non_improving():
+    winner = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    too_young = breakeven_stop_outcome(winner, CFG.min_bars_before_breakeven - 1, CFG)
+    assert too_young.stop is None and too_young.reason == STOP_ABSTAIN_BELOW_PROOF
+    # mark still short of the net-BE line -> not earned yet (NOT "no anchor").
+    unearned = breakeven_stop_outcome(
+        _frame(mark_price=100.04, position=_position(entry_price=100.0)),
+        CFG.min_bars_before_breakeven,
+        CFG,
+    )
+    assert unearned.stop is None and unearned.reason == STOP_ABSTAIN_BELOW_PROOF
+    already = breakeven_stop_outcome(
+        _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.08)),
+        CFG.min_bars_before_breakeven,
+        CFG,
+    )
+    assert already.stop is None and already.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+    flat = breakeven_stop_outcome(
+        _frame(mark_price=110.0, position=_position(entry_price=100.0, open_quantity=0.0)),
+        CFG.min_bars_before_breakeven,
+        CFG,
+    )
+    assert flat.stop is None and flat.reason == STOP_ABSTAIN_NO_ANCHOR
+
+
+def test_noise_floor_outcome_separates_an_unmeasurable_peak_from_a_young_one():
+    # S3 census split: "measured but too young" (self-resolving) vs "no R denominator at all" (a data
+    # defect that never resolves) must not share a bucket.
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=80.0))
+    unproven = noise_floored_stop_outcome(
+        frame, _flat_rising_candles(), CFG, 85.0, CFG.min_proven_r - 0.01
+    )
+    assert unproven.stop is None and unproven.reason == STOP_ABSTAIN_BELOW_PROOF
+    for unmeasurable in (None, float("nan"), float("inf")):
+        missing_peak = noise_floored_stop_outcome(
+            frame, _flat_rising_candles(), CFG, 85.0, unmeasurable
+        )
+        assert missing_peak.stop is None
+        assert missing_peak.reason == STOP_ABSTAIN_PEAK_UNAVAILABLE
+    proven = noise_floored_stop_outcome(
+        frame, _flat_rising_candles(), CFG, 85.0, CFG.min_proven_r
+    )
+    assert proven.stop == pytest.approx(85.0) and proven.reason == STOP_CANDIDATE_ACCEPTED
+    # proven, but the candidate does not improve on the recorded stop -> no-retreat, not below_proof.
+    tight = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=90.0))
+    stale = noise_floored_stop_outcome(tight, _flat_rising_candles(), CFG, 85.0, 2.0)
+    assert stale.stop is None and stale.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+
+
+def test_rung_preserving_outcome_attributes_the_cap():
+    # No rung planned -> pass-through (accepted).
+    free = rung_preserving_stop_outcome(Side.LONG, 98.0, 90.0, False, 96.0)
+    assert free.stop == pytest.approx(98.0) and free.reason == STOP_CANDIDATE_ACCEPTED
+    # Rung planned: the stop may rise only to the invalidation.
+    capped = rung_preserving_stop_outcome(Side.LONG, 98.0, 90.0, True, 96.0)
+    assert capped.stop == pytest.approx(96.0) and capped.reason == STOP_CANDIDATE_ACCEPTED
+    # Capped level no longer improves -> the CAP is what blocked the advance.
+    blocked = rung_preserving_stop_outcome(Side.LONG, 98.0, 96.0, True, 96.0)
+    assert blocked.stop is None and blocked.reason == STOP_ABSTAIN_RUNG_PRESERVED
+    # No invalidation to prove the raise clears the fill zone -> same attribution.
+    unprovable = rung_preserving_stop_outcome(Side.LONG, 98.0, 90.0, True, None)
+    assert unprovable.stop is None and unprovable.reason == STOP_ABSTAIN_RUNG_PRESERVED
+
+
+def test_plain_stop_functions_stay_thin_wrappers_over_the_outcomes():
+    # The Optional[float] API must never drift from the attributed one (single computation).
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    frame = _frame(position=_position(current_stop=80.0))
+    assert runner_trail_stop(frame, book, _flat_rising_candles(), _conv(0.0), CFG) == (
+        runner_trail_stop_outcome(frame, book, _flat_rising_candles(), _conv(0.0), CFG).stop
+    )
+    winner = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    assert breakeven_stop(winner, CFG.min_bars_before_breakeven, CFG) == (
+        breakeven_stop_outcome(winner, CFG.min_bars_before_breakeven, CFG).stop
+    )
 
 
 # ------------------------------------------------------------ tp1 scaleout

@@ -117,11 +117,16 @@ from auto_trade.manage.models import (
     SituationFact,
 )
 from auto_trade.manage.payoff import (
+    STOP_ABSTAIN_BELOW_PROOF,
+    STOP_CANDIDATE_ACCEPTED,
     PayoffConfig,
+    StopCandidateOutcome,
     breakeven_stop,
+    breakeven_stop_outcome,
     noise_floored_stop,
-    rung_preserving_stop,
-    runner_trail_stop,
+    noise_floored_stop_outcome,
+    rung_preserving_stop_outcome,
+    runner_trail_stop_outcome,
     scaling_cap_active,
     tp1_scaleout_fraction,
 )
@@ -161,9 +166,13 @@ REASON_ADD_LANE_DEFERRED = "add_lane_deferred_42i"
 REASON_ADD_INTENT_ASSEMBLED = "add_intent_assembled"
 # A HOLD / DEFER decision produces no order effect — journaled with this reason.
 REASON_HOLD = "hold"
-# A profit-protect TIGHTEN_STOP fired but no protective stop candidate could be computed / improved
-# (no survived-bar count for BREAKEVEN, no structural anchor for the trail, or no no-retreat gain):
-# a visible journaled skip, never a crash or a silent no-op.
+# A profit-protect TIGHTEN_STOP fired but no protective stop candidate could be computed / improved:
+# a visible journaled skip, never a crash or a silent no-op. F8 (SL-1) SUFFIXES this base reason with
+# the producer's abstain code (``:below_proof`` / ``:no_anchor`` / ``:no_improvement`` /
+# ``:rung_preserved`` — payoff.STOP_ABSTAIN_*) so the most frequent manage outcome is attributable
+# instead of one opaque bucket. The base string stays the PREFIX, so any prefix-matching consumer
+# (log/journal readers) keeps working; the bare reason survives only for the (unreachable-today)
+# case where the elected TIGHTEN never ran the candidate lane.
 REASON_NO_STOP_CANDIDATE = "no_stop_candidate"
 # A companion CANCEL_RESTING (42j-b) was assembled beside the elected exit: a planned add rung is
 # retired durably because the thesis was invalidated this tick (the position is NOT being fully
@@ -175,6 +184,14 @@ REASON_CANCEL_RESTING_ASSEMBLED = "cancel_resting_assembled"
 # ``add_band_crosses_stop`` re-check would deny. The pure layer suppresses the assembly (1st defense,
 # no churn / honest journal); the 06 F3 deny remains the crash-window backstop (2nd defense).
 REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY = "add_suppressed_by_tighten_geometry"
+
+
+def no_stop_candidate_reason(abstain: Optional[str]) -> str:
+    """``no_stop_candidate`` (+ ``:<abstain code>`` when the producer supplied one) — F8."""
+    if not abstain or abstain == STOP_CANDIDATE_ACCEPTED:
+        return REASON_NO_STOP_CANDIDATE
+    return f"{REASON_NO_STOP_CANDIDATE}:{abstain}"
+
 
 # 42j-b CANCEL_RESTING trigger set: the P1/P2 thesis-invalidation facts that, when co-firing with an
 # unconsumed planned add rung, retire that rung (SCALE_IN_INVALIDATED). Every one of these out-ranks
@@ -537,6 +554,9 @@ def run_manage_tick(
         current_regime=current_regime,
         birth_regime=birth_regime,
         config=resolved_soft_config,
+        # F10: the SAME PayoffConfig the BE stop producer uses below, so "already at breakeven"
+        # and "move the stop to breakeven" read ONE net-BE line (payoff.net_breakeven_price).
+        payoff_config=config,
         macro_context=macro_context,
         risk_score_config=resolved_risk_config,
     )
@@ -842,11 +862,14 @@ def run_manage_tick(
     )
     firing_situations = frozenset(fact.situation for fact in facts)
     proposed_geometry: Optional[ProposedGeometry] = None
+    # F8: WHY the elected TIGHTEN produced no stop (None when the tighten lane did not run or the
+    # candidate was accepted) — journaled as ``no_stop_candidate:<code>`` by the assembler.
+    tighten_abstain: Optional[str] = None
     if prelim.action is ManageAction.PARTIAL_EXIT:
         # TP1∩BE carve-out (42j-a, lead judgment = graft): when TP1_REACHED (PARTIAL_EXIT, elected)
         # co-fires with BREAKEVEN_EARNED (TIGHTEN_STOP, suppressed), also compute the breakeven stop
-        # (``breakeven_stop`` = the ENTRY price; no fee buffer applied — a fee-buffered BE is a 09-IC
-        # tuning matter, not implemented here) and ride it on the geometry's stop_price slot. The exit
+        # (``breakeven_stop`` = the NET-BE line ``payoff.net_breakeven_price`` = entry ± the round-trip
+        # fee, since 2026-07-23 #3) and ride it on the geometry's stop_price slot. The exit
         # quantity still derives
         # from exit_fraction alone; the app re-arms the residual at the MORE-protective of {recorded
         # stop, this BE candidate}, so the partial banks AND the runner stop ratchets to breakeven on
@@ -918,14 +941,14 @@ def run_manage_tick(
                 stop_price=be_residual_stop,
             )
     elif prelim.action is ManageAction.TIGHTEN_STOP:
-        # A profit-protect TIGHTEN needs a concrete stop level. BREAKEVEN_EARNED moves to the
-        # entry-price breakeven (``breakeven_stop`` = entry, no fee buffer — a fee-buffered BE is a
-        # 09-IC tuning matter); every other TIGHTEN elect rides the structure-anchored runner trail —
-        # EXHAUSTION_GIVEBACK, the now-authorized TREND_ALIVE / HEALTHY_PULLBACK trail (대표님 2026-07-20),
-        # the REGIME_TRANSITION conviction trail, and the SCENARIO_EXPIRED / TIME_BUDGET trail-and-hold.
-        # A ``None`` candidate (no bar count / no anchor / no no-retreat gain) leaves the geometry
-        # unset and the assembler journals a visible skip rather than fabricating a stop.
-        stop_price = _tighten_stop_candidate(
+        # A profit-protect TIGHTEN needs a concrete stop level. BREAKEVEN_EARNED moves to the NET-BE
+        # line (``breakeven_stop`` = entry ± the round-trip fee); every other TIGHTEN elect rides the
+        # structure-anchored runner trail — EXHAUSTION_GIVEBACK, the now-authorized TREND_ALIVE /
+        # HEALTHY_PULLBACK trail (대표님 2026-07-20), the REGIME_TRANSITION conviction trail, and the
+        # SCENARIO_EXPIRED / TIME_BUDGET trail-and-hold. A ``None`` candidate (no bar count / no anchor /
+        # no no-retreat gain / rung cap) leaves the geometry unset and the assembler journals a visible
+        # skip carrying WHICH of those four blocked it (F8), never a fabricated stop.
+        tighten_outcome = _tighten_stop_candidate(
             prelim.situation,
             frame,
             level_book=level_book,
@@ -942,8 +965,10 @@ def run_manage_tick(
             current_regime=current_regime,
             continuation_intact=pyramid_reads.barrier_room_ok,
         )
-        if stop_price is not None:
-            proposed_geometry = ProposedGeometry(stop_price=stop_price)
+        if tighten_outcome.stop is not None:
+            proposed_geometry = ProposedGeometry(stop_price=tighten_outcome.stop)
+        else:
+            tighten_abstain = tighten_outcome.reason
     elif prelim.action is ManageAction.ADD_PARTIAL:
         # A P5 ADD needs a concrete add band. LADDER re-uses the planned rung's band (single source);
         # PYRAMID computes a structure-anchored dynamic pullback band. A ``None`` candidate (no
@@ -998,7 +1023,11 @@ def run_manage_tick(
         journal_entries = (_decision_journal(decision, reason),)
     else:
         directive, reason = _assemble_directive(
-            decision, frame, now=now, directive_ttl_sec=directive_ttl_sec
+            decision,
+            frame,
+            now=now,
+            directive_ttl_sec=directive_ttl_sec,
+            tighten_abstain=tighten_abstain,
         )
         journal_entries = (_decision_journal(decision, reason),)
         # AUGMENTATION lane (lead policy 42i-g — PYRAMID격자 = ADD 증강 레인): the elected lattice
@@ -1393,8 +1422,8 @@ def _tighten_stop_candidate(
     firing_situations: frozenset[Situation] = frozenset(),
     current_regime: Optional[MarketRegime] = None,
     continuation_intact: bool = False,
-) -> Optional[float]:
-    """The protective stop a TIGHTEN_STOP decision proposes, or ``None`` to abstain.
+) -> StopCandidateOutcome:
+    """The protective stop a TIGHTEN_STOP decision proposes, or an ATTRIBUTED abstain (F8).
 
     BREAKEVEN_EARNED -> :func:`~auto_trade.manage.payoff.breakeven_stop` (needs the survived-bar
     count; ``None`` when it is unavailable so a bar-0 breakeven can never sneak in). Every other
@@ -1404,13 +1433,28 @@ def _tighten_stop_candidate(
     abstain (``None``) on a missing anchor / no-retreat
     non-improvement, so this is a thin dispatch, not a second policy.
 
-    BE∩EXHAUSTION policy (S1 fix, not an alphabetical accident): BREAKEVEN_EARNED and
-    EXHAUSTION_GIVEBACK share ``P3 + TIGHTEN_STOP``, so the resolver's ``situation.value`` tiebreak
-    always ELECTS BREAKEVEN_EARNED. But when EXHAUSTION_GIVEBACK co-fires the runner is giving back
-    its peak, and the BE-to-entry stop can be LOOSER (further from price) than the exhaustion trail
-    — electing BE's geometry alone would install the weaker protection. So when both fire, compute
-    BOTH candidates and keep the MORE protective one (side-aware), the same protection the CAS would
-    ratchet to.
+    BE policy (S1 fix, not an alphabetical accident): BREAKEVEN_EARNED shares ``P3 + TIGHTEN_STOP``
+    with EXHAUSTION_GIVEBACK, and the resolver's ``situation.value`` tiebreak always ELECTS
+    BREAKEVEN_EARNED. But the net-BE stop is a FLOOR near entry, so on a runner it is routinely
+    LOOSER (further from price) than the structure trail — electing BE's geometry alone would install
+    the weaker protection. So on a BE elect we compute BOTH candidates and keep the MORE protective
+    one (side-aware), the same protection the CAS would ratchet to.
+
+    THE MERGE IS UNCONDITIONAL (2렌즈 S1, 2026-07-26). It used to be gated on EXHAUSTION_GIVEBACK
+    co-firing, which meant a BE elect WITHOUT exhaustion never even computed the trail: a proven
+    winner whose BE producer abstained (no survived-bar count, or the stop already at net-BE) got NO
+    stop advance at all — frozen for as long as BE kept winning the P3 election — and the census
+    blamed the BE producer's ``below_proof`` while a perfectly good trail level sat uncomputed. Always
+    merging cannot loosen anything: ``more_protective_stop`` returns the lone non-``None`` candidate
+    when only one exists, and whatever survives still passes the SAME earned-progress + noise floor,
+    rung cap, and no-retreat CAS funnel.
+
+    ABSTAIN ATTRIBUTION (F8): the returned :class:`StopCandidateOutcome` carries the stage that
+    abstained — the producer (``no_anchor`` / ``below_proof`` / ``no_improvement``), the earned-progress
+    + noise floor, or the rung cap (``rung_preserved``). The caller journals it as
+    ``no_stop_candidate:<code>``. On a BE∩EXHAUSTION co-fire where BOTH producers abstain, the reported
+    reason is the BE producer's: BREAKEVEN_EARNED is the ELECTED situation and the trail is only its
+    supplement here.
     """
     runner_slack_mult = _runner_slack_mult(
         firing_situations,
@@ -1419,21 +1463,28 @@ def _tighten_stop_candidate(
         current_regime=current_regime,
         continuation_intact=continuation_intact,
     )
+    trail = runner_trail_stop_outcome(
+        frame, level_book, candles, conviction, config,
+        runner_slack_mult=runner_slack_mult,
+    )
     if situation is Situation.BREAKEVEN_EARNED:
-        be_stop = None if bars_held is None else breakeven_stop(frame, bars_held, config)
-        if Situation.EXHAUSTION_GIVEBACK in firing_situations:
-            trail_stop = runner_trail_stop(
-                frame, level_book, candles, conviction, config,
-                runner_slack_mult=runner_slack_mult,
-            )
-            candidate = more_protective_stop(frame.position.side, be_stop, trail_stop)
-        else:
-            candidate = be_stop
-    else:
-        candidate = runner_trail_stop(
-            frame, level_book, candles, conviction, config,
-            runner_slack_mult=runner_slack_mult,
+        be = (
+            # No survived-bar count: the BE move is not EARNED yet (a bar-0 BE is the thing the
+            # producer's own bar gate exists to prevent), so the same ``below_proof`` code applies.
+            StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
+            if bars_held is None
+            else breakeven_stop_outcome(frame, bars_held, config)
         )
+        candidate = more_protective_stop(frame.position.side, be.stop, trail.stop)
+        # Attribution on a DOUBLE abstain: the ELECTED situation's own producer owns the reason (the
+        # trail is BE's supplement here). When only one abstained the other supplied a candidate, so
+        # no abstain reason is emitted at all.
+        candidate_reason = be.reason
+    else:
+        candidate = trail.stop
+        candidate_reason = trail.reason
+    if candidate is None:
+        return StopCandidateOutcome(None, candidate_reason)
     # EXIT-SUBSTITUTE CARVE-OUT (2-lens review finding #2). SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED
     # have a FULL_EXIT base that is SOFTENED to this tighten ("타임청산 전에 수익권이면 좀 더 홀드").
     # Here the trail is not an opportunistic profit-protect — it is the PROTECTION STANDING IN FOR A
@@ -1452,7 +1503,9 @@ def _tighten_stop_candidate(
     # more-protective merge of both — leaves through here, so the floor is enforced ONCE for the
     # whole class rather than re-derived per producer. Without it the trail crushed a -1.027%
     # entry stop to -0.032% (inside the round-trip fee) and killed swing positions in 5-8 minutes.
-    floored = noise_floored_stop(frame, candles, config, candidate, proven)
+    floored = noise_floored_stop_outcome(frame, candles, config, candidate, proven)
+    if floored.stop is None:
+        return floored
     # RUNG 보존 (대표님 2026-07-22): 2차 진입이 아직 계획돼 있으면 스톱은 그 구간 바깥까지만
     # 올라간다. 이게 없으면 되돌림을 사려던 바로 그 딥에서 자기 스톱에 먼저 털려 2차가 영원히
     # 체결되지 못한다 — 사다리와 이익보호가 서로를 무효화하던 모순.
@@ -1461,9 +1514,9 @@ def _tighten_stop_candidate(
     # rung_planned = a REAL fee-covered ladder rung, NOT a permission-only PYRAMID plan (which exists on
     # every MOM/CONT tick and would pin every stop at birth invalidation, defeating the #2 ratchet).
     cap_active = scaling_cap_active(frame, candles, config, _plan_has_ladder_rung(planned_add_leg))
-    return rung_preserving_stop(
+    return rung_preserving_stop_outcome(
         frame.position.side,
-        floored,
+        floored.stop,
         frame.position.current_stop,
         cap_active,
         frame.position.invalidation_price,
@@ -1554,11 +1607,16 @@ def _assemble_directive(
     *,
     now: datetime,
     directive_ttl_sec: float,
+    tighten_abstain: Optional[str] = None,
 ) -> tuple[Optional[ManageProtectiveDirective], str]:
     """Route a NONE / RISK_REDUCE decision to the matching 42f assembler; return (directive, reason).
 
     The RISK_INCREASE (ADD) lane is handled separately by :func:`_assemble_add_intent` (it produces a
     ManageIntent, not a protective directive), so this only sees HOLD and the risk-reducing actions.
+
+    ``tighten_abstain`` is the candidate lane's abstain code (F8) — the caller's
+    :func:`_tighten_stop_candidate` result — used to journal WHICH of the four stop-advance blockers
+    fired. ``None`` (the default) keeps the legacy bare ``no_stop_candidate`` reason.
     """
     route = decision.required_downstream_route
     if route is DownstreamRoute.NONE:
@@ -1583,8 +1641,9 @@ def _assemble_directive(
         geometry = decision.proposed_geometry
         if geometry is None or geometry.stop_price is None:
             # A profit-protect TIGHTEN fired but no protective stop candidate could be computed /
-            # improved: journal a visible skip (never crash build_tighten_directive on a None stop).
-            return None, REASON_NO_STOP_CANDIDATE
+            # improved: journal a visible, ATTRIBUTED skip (never crash build_tighten_directive on a
+            # None stop).
+            return None, no_stop_candidate_reason(tighten_abstain)
         outcome = build_tighten_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
@@ -1622,5 +1681,6 @@ __all__ = [
     "ManageJournalEntry",
     "ManageTickPlan",
     "more_protective_stop",
+    "no_stop_candidate_reason",
     "run_manage_tick",
 ]

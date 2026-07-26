@@ -2755,3 +2755,144 @@ def test_slice10_suppressed_kill_still_corrects_availability(tmp_path) -> None:
     # SURFACE 3: availability corrected despite the kill being suppressed (not elected).
     assert rec.available_at == trip_instant
     assert rec.available_at > rec.observed_at
+
+
+# ── F7 (SL-1): the no-effect protective tick is EVIDENCE, not silence ──
+
+
+def _no_effect_plan(*, reason, decision_id="dec-noeffect-1", action=None):
+    """A ManageTickPlan-shaped stand-in for a protective tick that assembled NO directive."""
+    from types import SimpleNamespace
+
+    from auto_trade.manage.models import DownstreamRoute, ManageAction, Situation
+
+    return SimpleNamespace(
+        directive=None,
+        reason=reason,
+        decision=SimpleNamespace(
+            decision_id=decision_id,
+            position_id="pos-noeffect",
+            situation=Situation.BREAKEVEN_EARNED,
+            action=action or ManageAction.TIGHTEN_STOP,
+            required_downstream_route=DownstreamRoute.RISK_REDUCE,
+            policy_version="",
+        ),
+    )
+
+
+def _no_effect_frame():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(frame_id="frame-noeffect", observed_at=_WATERMARK)
+
+
+def _stop_no_effect_events(assembled):
+    return [
+        e for e in assembled.event_ledger.events() if e.event_type == "manage.stop_no_effect"
+    ]
+
+
+def test_a_no_effect_tighten_tick_is_recorded_as_evidence(tmp_path) -> None:
+    # Pre-F7 this tick returned before every sink, so "the stop did not advance" — the most common
+    # protective outcome — left NO trace and could not be aggregated at all.
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+
+    pipeline._record_decision(
+        _no_effect_plan(reason="no_stop_candidate:below_proof"),
+        _no_effect_frame(),
+        0.2,
+        0.3,
+    )
+
+    events = _stop_no_effect_events(assembled)
+    assert len(events) == 1
+    assert events[0].payload["reason"] == "no_stop_candidate:below_proof"
+    assert events[0].payload["situation"] == "breakeven_earned"
+    assert events[0].payload["action"] == "tighten_stop"
+    assert events[0].position_id == "pos-noeffect"
+    assert events[0].observed_at == _WATERMARK  # point-in-time = the frame watermark
+    # The decision journal (EXECUTED-decision content SSOT) is untouched: writing a no-effect payload
+    # under the same decision_id is exactly the DecisionJournalConflict this lane must not cause.
+    assert assembled.decision_journal.records() == ()
+
+
+def test_repeated_no_effect_ticks_on_one_frame_record_once(tmp_path) -> None:
+    # The DIVERGENCE-flood geometry: ~6 manage ticks re-process ONE frozen frame under the SAME
+    # decision_id. The dedup must collapse them to a single row (both layers: the memo and the
+    # content-identical event_id).
+    class _CountingLedger:
+        def __init__(self, inner) -> None:
+            self._inner = inner
+            self.appends = 0
+
+        def append(self, event):
+            self.appends += 1
+            return self._inner.append(event)
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    ledger = _CountingLedger(assembled.event_ledger)
+    pipeline = _recording_pipeline(assembled, event_ledger=ledger)
+    plan = _no_effect_plan(reason="no_stop_candidate:no_improvement")
+
+    for _ in range(6):
+        pipeline._record_decision(plan, _no_effect_frame(), 0.2, 0.3)
+
+    assert len(_stop_no_effect_events(assembled)) == 1
+    # The memo short-circuits BEFORE the store: the repeats never even reach sqlite (the identical
+    # event_id would make them harmless no-ops, but 6 writes per frame per position is the volume
+    # this dedup exists to remove).
+    assert ledger.appends == 1
+
+
+def test_a_changed_no_effect_reason_is_recorded_again(tmp_path) -> None:
+    # Dedup must not swallow a genuine TRANSITION: the same position moving from "not proven yet"
+    # to "no-retreat blocked it" is exactly the census this slice exists to collect.
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+
+    pipeline._record_decision(
+        _no_effect_plan(reason="no_stop_candidate:below_proof"), _no_effect_frame(), 0.2, 0.3
+    )
+    pipeline._record_decision(
+        _no_effect_plan(reason="no_stop_candidate:no_improvement"), _no_effect_frame(), 0.2, 0.3
+    )
+
+    reasons = [e.payload["reason"] for e in _stop_no_effect_events(assembled)]
+    assert reasons == ["no_stop_candidate:below_proof", "no_stop_candidate:no_improvement"]
+
+
+def test_a_no_effect_rearm_tick_is_recorded_too(tmp_path) -> None:
+    from auto_trade.manage.models import ManageAction
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+
+    pipeline._record_decision(
+        _no_effect_plan(
+            reason="no_improvement",
+            decision_id="dec-noeffect-rearm",
+            action=ManageAction.REARM_PROTECTION,
+        ),
+        _no_effect_frame(),
+        None,
+        None,
+    )
+
+    events = _stop_no_effect_events(assembled)
+    assert len(events) == 1
+    assert events[0].payload["action"] == "rearm_protection"
+
+
+def test_a_failing_ledger_never_aborts_the_no_effect_record(tmp_path) -> None:
+    class _RaisingLedger:
+        def append(self, event):
+            raise RuntimeError("ledger unavailable")
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled, event_ledger=_RaisingLedger())
+
+    # fail-soft: swallowed, never raised out of the tick.
+    pipeline._record_decision(
+        _no_effect_plan(reason="no_stop_candidate:no_anchor"), _no_effect_frame(), 0.2, 0.3
+    )

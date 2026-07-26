@@ -9,9 +9,11 @@ Three side-effect-free candidate producers that shape "winner를 크게 / loser�
   a lone ATR trail plus a bar-0 breakeven move stopped winners out on noise (registered
   anti-idea). If no structural anchor exists the function abstains (``None``); there is
   no ATR-only fallback.
-* :func:`breakeven_stop` — move the stop to entry only after the position has survived
-  ``min_bars_before_breakeven`` bars and is in unrealized profit (Goal.md §6 "bar-0 BE
-  이동을 피하고" — the premature BE that gave back MFE in V2).
+* :func:`breakeven_stop` — move the stop to the NET-breakeven line (:func:`net_breakeven_price`
+  — entry ± the round-trip fee, the SSOT both this producer and the BREAKEVEN_EARNED soft fact
+  read) only after the position has survived ``min_bars_before_breakeven`` bars and is in
+  unrealized profit past that line (Goal.md §6 "bar-0 BE 이동을 피하고" — the premature BE that
+  gave back MFE in V2).
 * :func:`tp1_scaleout_fraction` — the fraction taken at TP1; higher conviction keeps a
   bigger runner (smaller scale-out), lower conviction banks more.
 
@@ -53,6 +55,65 @@ from auto_trade.strategy.models import Side
 # Only VPVR high-volume nodes / point-of-control are "major" enough to anchor a trail;
 # thinner structural kinds are ignored so the trail rests on real acceptance zones.
 _MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+
+# ── Stop-candidate outcome vocabulary (F8, SL-1) ──────────────────────────────
+# A stop candidate that comes back ``None`` used to collapse FOUR distinct states into one
+# ``no_stop_candidate`` journal reason, which made "왜 스톱이 안 움직였나" unattributable (it is the
+# most frequent manage outcome in production). Every producer below therefore reports WHY it
+# abstained, using exactly these codes (mirrors ``manage.stops.StopUpdateOutcome``):
+#
+#   * ``below_proof``     — the advance was not EARNED yet: the peak is MEASURED but below
+#     ``min_proven_r``, the position has not survived ``min_bars_before_breakeven`` bars, or the
+#     mark has not crossed the net-BE line. Nothing is wrong; the position is simply too young.
+#   * ``peak_unavailable`` — the earned-progress gate could not be EVALUATED at all: the peak R is
+#     missing / non-finite (e.g. no risk denominator — ``initial_risk_cash`` absent on the position
+#     row). Split from ``below_proof`` deliberately: "too young" is normal and self-resolving,
+#     "unmeasurable" is a DATA defect that never resolves on its own, and a census that merges the
+#     two would hide a stuck position behind a benign-looking bucket.
+#   * ``no_anchor``       — no level could be COMPUTED: unusable level book / ATR, no confirmed
+#     structural pivot on the protective side, a degenerate level (wrong side of the mark), an
+#     unusable mark, or a flat position.
+#   * ``no_improvement``  — a level WAS computed but it does not improve on ``current_stop``
+#     (no-retreat); the existing wider stop stands.
+#   * ``rung_preserved``  — the level was withheld to keep the stop OUT of a planned 2nd entry's
+#     fill zone (``rung_preserving_stop``).
+STOP_CANDIDATE_ACCEPTED = "accepted"
+STOP_ABSTAIN_BELOW_PROOF = "below_proof"
+STOP_ABSTAIN_PEAK_UNAVAILABLE = "peak_unavailable"
+STOP_ABSTAIN_NO_ANCHOR = "no_anchor"
+STOP_ABSTAIN_NO_IMPROVEMENT = "no_improvement"
+STOP_ABSTAIN_RUNG_PRESERVED = "rung_preserved"
+
+# Float-representation equivalence for stop-vs-line comparisons (``stop_at_or_beyond``). The net-BE
+# line is RECOMPUTED per tick from ``entry x (1 +- fee)`` and the stop it produced makes a round trip
+# through the effect store (float -> text -> float), so the two can differ in the last ulp. An exact
+# ``>=`` then reads "not yet at breakeven" for a stop that IS the line, and the lane proposes the
+# same level forever (cancel + re-arm churn on every tick). At crypto prices (1e2..1e5) this band is
+# 1e-7..1e-4 — orders of magnitude BELOW any venue tick size, so it can never absorb a real one-tick
+# gap; it only makes "the same price" compare equal. (A tick-size-aware equivalence would need the
+# symbol filter and is a separate concern.)
+_STOP_EQUIVALENCE_REL_TOL = 1e-9
+
+
+@dataclass(frozen=True)
+class StopCandidateOutcome:
+    """A stop-candidate producer's result plus the reason it resolved that way.
+
+    ``stop is None`` is never silent: ``reason`` is one of the ``STOP_ABSTAIN_*`` codes above. A
+    present ``stop`` always carries ``STOP_CANDIDATE_ACCEPTED``. The plain ``Optional[float]``
+    functions below are thin ``.stop`` wrappers over these, so the two can never disagree.
+    """
+
+    stop: Optional[float]
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise ValueError("reason must be a non-empty string")
+        if self.stop is not None and self.reason != STOP_CANDIDATE_ACCEPTED:
+            raise ValueError("a present stop must carry the accepted reason")
+        if self.stop is None and self.reason == STOP_CANDIDATE_ACCEPTED:
+            raise ValueError("an absent stop must carry an abstain reason")
 
 
 @dataclass(frozen=True)
@@ -205,7 +266,22 @@ def runner_trail_stop(
     *,
     runner_slack_mult: float = 1.0,
 ) -> Optional[float]:
-    """Structure-anchored volatility trail candidate, or ``None`` to abstain.
+    """The structure-anchored trail candidate only (see :func:`runner_trail_stop_outcome`)."""
+    return runner_trail_stop_outcome(
+        frame, book, candles, conviction, config, runner_slack_mult=runner_slack_mult
+    ).stop
+
+
+def runner_trail_stop_outcome(
+    frame: ManageFrame,
+    book: LevelBook,
+    candles: Sequence[CandleBar],
+    conviction: Conviction,
+    config: PayoffConfig,
+    *,
+    runner_slack_mult: float = 1.0,
+) -> StopCandidateOutcome:
+    """Structure-anchored volatility trail candidate, or an attributed abstain.
 
     ``runner_slack_mult`` (S2, 2026-07-24) widens the ATR noise buffer for a CONFIRMED live
     runner: when the caller sees TREND_ALIVE / HEALTHY_PULLBACK on a proven position it passes
@@ -235,18 +311,18 @@ def runner_trail_stop(
     Closed-bar contract: ``candles`` must be sliced to confirmed bars (coherent
     watermark) — ATR reads the last bar and swing pivots repaint on unclosed bars.
 
-    Abstains when the position is flat, the level book is unusable, ATR is uncomputable,
-    or no structural anchor exists on the protective side. Only proposes a stop that
-    improves on ``current_stop`` in the no-retreat direction.
+    Abstains (``no_anchor``) when the position is flat, the level book is unusable, ATR is
+    uncomputable, or no structural anchor exists on the protective side. Only proposes a stop that
+    improves on ``current_stop`` in the no-retreat direction (else ``no_improvement``).
     """
     position = frame.position
     if position.open_quantity <= 0:
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     if book.quality is LevelBookQuality.UNUSABLE:
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     atr = wilder_atr(candles, config.atr_period)
     if atr is None:
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     # Boundary guard (2-lens review): the slack only ever LOOSENS. A caller-supplied value below 1.0
     # would TIGHTEN a winner's trail — the opposite of intent — so neutralize it to 1.0 (no slack)
     # here too, not only in the config validator. A non-finite slack folds into the isfinite candidate
@@ -277,13 +353,14 @@ def runner_trail_stop(
         if support is not None:
             anchors.append(support.lo)  # band lower bound = conservative anchor
         if not anchors:
-            return None  # no ATR-only fallback (anti-idea)
+            # no ATR-only fallback (anti-idea)
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         candidate = max(anchors) - buffer
         if not (math.isfinite(candidate) and 0 < candidate < mark):
-            return None
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         if current_stop is not None and candidate <= current_stop:
-            return None
-        return candidate
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+        return StopCandidateOutcome(candidate, STOP_CANDIDATE_ACCEPTED)
 
     if side is Side.SHORT:
         anchors = []
@@ -298,15 +375,15 @@ def runner_trail_stop(
         if resistance is not None:
             anchors.append(resistance.hi)  # band upper bound = conservative anchor
         if not anchors:
-            return None
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         candidate = min(anchors) + buffer
         if not (math.isfinite(candidate) and candidate > mark):
-            return None
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         if current_stop is not None and candidate >= current_stop:
-            return None
-        return candidate
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+        return StopCandidateOutcome(candidate, STOP_CANDIDATE_ACCEPTED)
 
-    return None
+    return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
 
 
 def noise_floor_distance(
@@ -339,7 +416,20 @@ def noise_floored_stop(
     candidate: Optional[float],
     peak_favorable_r: Optional[float],
 ) -> Optional[float]:
-    """Clamp a tighten candidate out of the noise band, or abstain.
+    """The floored stop only (see :func:`noise_floored_stop_outcome`)."""
+    return noise_floored_stop_outcome(
+        frame, candles, config, candidate, peak_favorable_r
+    ).stop
+
+
+def noise_floored_stop_outcome(
+    frame: ManageFrame,
+    candles: Sequence[CandleBar],
+    config: PayoffConfig,
+    candidate: Optional[float],
+    peak_favorable_r: Optional[float],
+) -> StopCandidateOutcome:
+    """Clamp a tighten candidate out of the noise band, or abstain with a reason.
 
     THE INVARIANT (2026-07-22): no protective stop may sit closer to the mark than
     :func:`noise_floor_distance`. A candidate inside the band is pushed back OUT to the floor —
@@ -353,12 +443,14 @@ def noise_floored_stop(
     measure any distance from -- abstains.
     """
     if candidate is None:
-        return None
+        # Nothing to floor: the producer upstream already abstained (its own reason is the
+        # attribution). Reported as ``no_anchor`` so this function is total.
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     position = frame.position
     mark = frame.mark_price
     floor = noise_floor_distance(mark, candles, config)
     if floor is None:
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     current_stop = position.current_stop
 
     # THE EARNED-PROGRESS GATE (the condition-based grace, 대표님 2026-07-21). The clamp alone is
@@ -381,27 +473,30 @@ def noise_floored_stop(
     # An UNEVALUABLE peak (None / non-finite) abstains rather than tightening: the same
     # 결측=발화없음 discipline the giveback soft facts already use for a missing peak.
     if peak_favorable_r is None or not math.isfinite(peak_favorable_r):
-        return None
+        # UNMEASURABLE, not "too young" (S3 census split): the R denominator is missing, so this
+        # position's stop can never advance until the data defect is fixed — a state that must not
+        # hide inside the benign, self-resolving ``below_proof`` bucket.
+        return StopCandidateOutcome(None, STOP_ABSTAIN_PEAK_UNAVAILABLE)
     if peak_favorable_r < config.min_proven_r:
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
 
     if position.side is Side.LONG:
         floored = min(candidate, mark - floor)
         if not (math.isfinite(floored) and floored > 0):
-            return None
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         if current_stop is not None and floored <= current_stop:
-            return None
-        return floored
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+        return StopCandidateOutcome(floored, STOP_CANDIDATE_ACCEPTED)
 
     if position.side is Side.SHORT:
         floored = max(candidate, mark + floor)
         if not math.isfinite(floored):
-            return None
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         if current_stop is not None and floored >= current_stop:
-            return None
-        return floored
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+        return StopCandidateOutcome(floored, STOP_CANDIDATE_ACCEPTED)
 
-    return None
+    return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
 
 
 def scaling_cap_active(
@@ -460,6 +555,19 @@ def rung_preserving_stop(
     rung_planned: bool,
     invalidation_price: Optional[float],
 ) -> Optional[float]:
+    """The rung-capped stop only (see :func:`rung_preserving_stop_outcome`)."""
+    return rung_preserving_stop_outcome(
+        side, candidate, current_stop, rung_planned, invalidation_price
+    ).stop
+
+
+def rung_preserving_stop_outcome(
+    side: Side,
+    candidate: Optional[float],
+    current_stop: Optional[float],
+    rung_planned: bool,
+    invalidation_price: Optional[float],
+) -> StopCandidateOutcome:
     """Hold the stop OUT of the zone where a planned 2nd entry fills (대표님 2026-07-22).
 
     THE CONTRADICTION THIS RESOLVES. A ladder plans to buy a pullback into its rung, while profit
@@ -485,11 +593,19 @@ def rung_preserving_stop(
     raised level is clear of the fill zone, so we ABSTAIN (``None`` → the existing protective stop
     stands) rather than guess a cap. Loosening is impossible either way — a capped level that does not
     improve on ``current_stop`` also abstains, never retreats.
+
+    Every abstain here is attributed ``rung_preserved`` (F8): the caller only reaches this stage
+    with a candidate that ALREADY cleared the noise floor and no-retreat, so any ``None`` out of
+    this function was caused by the rung cap itself.
     """
-    if candidate is None or not rung_planned:
-        return candidate
+    if candidate is None:
+        # Nothing to cap (the upstream producer's own reason is the attribution).
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
+    if not rung_planned:
+        return StopCandidateOutcome(candidate, STOP_CANDIDATE_ACCEPTED)
     if invalidation_price is None or not math.isfinite(invalidation_price):
-        return None  # cannot prove the raise clears the fill zone → keep the existing stop
+        # cannot prove the raise clears the fill zone → keep the existing stop
+        return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_PRESERVED)
     # (rung_planned already encodes "a 2nd entry is pending OR one just filled and is unproven" —
     # see ``scaling_cap_active``.)
 
@@ -498,19 +614,61 @@ def rung_preserving_stop(
     elif side is Side.SHORT:
         capped = max(candidate, invalidation_price)
     else:
-        return candidate
+        return StopCandidateOutcome(candidate, STOP_CANDIDATE_ACCEPTED)
     if not (math.isfinite(capped) and capped > 0):
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_PRESERVED)
     if current_stop is not None:
         improves = capped > current_stop if side is Side.LONG else capped < current_stop
         if not improves:
-            return None
-    return capped
+            return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_PRESERVED)
+    return StopCandidateOutcome(capped, STOP_CANDIDATE_ACCEPTED)
+
+
+def net_breakeven_price(side: Side, entry_price: float, config: PayoffConfig) -> float:
+    """THE net-breakeven line for a position: exiting here nets ~0 after the round-trip fee.
+
+    Single source of truth (F10, SL-1) for "where is breakeven?". Both the producer that MOVES the
+    stop there (:func:`breakeven_stop`) and the soft fact that decides the stop is ALREADY there
+    (``manage.soft_facts._already_breakeven``) call this, so the two can never disagree. They used to:
+    the fact compared against RAW entry while the stop was placed at entry ± fee, so for a stop inside
+    the band ``[entry, net_BE)`` the fact read "already breakeven" and the upgrade to the fee-covering
+    line was suppressed. SCOPE OF THAT DEFECT (measured band, not "forever"): it persisted only while
+    the stop stayed in that band — any other advance (the structure trail, once it has an anchor and
+    clears the noise floor) lifts the stop past ``net_BE`` on its own; the BE fact's own re-fire was
+    the only path that was blocked.
+
+    ``entry_price`` is a validated positive price (``PositionSnapshot``), so the line is always finite.
+    """
+    fee = config.round_trip_fee_fraction
+    return entry_price * (1.0 + fee) if side is Side.LONG else entry_price * (1.0 - fee)
+
+
+def stop_at_or_beyond(side: Side, stop: float, line: float) -> bool:
+    """Is ``stop`` already AT (within float-representation tolerance) or beyond ``line``?
+
+    THE single predicate for "the stop has already reached this level" (S2 latent-coupling fix). Both
+    consumers of the net-BE line — the BREAKEVEN_EARNED fact (``soft_facts._already_breakeven``: is
+    there anything to add?) and :func:`breakeven_stop_outcome` (would the move improve?) — ask exactly
+    this question, so they share one implementation and one tolerance rather than two hand-written
+    float comparisons that could answer differently at the boundary (fact says "not yet" while the
+    producer says "no improvement" = a stop lane that proposes and rejects the same level every tick).
+    See ``_STOP_EQUIVALENCE_REL_TOL`` for what the tolerance does and does not cover.
+    """
+    if math.isclose(stop, line, rel_tol=_STOP_EQUIVALENCE_REL_TOL, abs_tol=0.0):
+        return True
+    return stop > line if side is Side.LONG else stop < line
 
 
 def breakeven_stop(
     frame: ManageFrame, bars_held: int, config: PayoffConfig
 ) -> Optional[float]:
+    """The net-breakeven stop only (see :func:`breakeven_stop_outcome`)."""
+    return breakeven_stop_outcome(frame, bars_held, config).stop
+
+
+def breakeven_stop_outcome(
+    frame: ManageFrame, bars_held: int, config: PayoffConfig
+) -> StopCandidateOutcome:
     """NET-breakeven stop (entry + round-trip fee) once the position survived enough bars and is
     in profit past the net-BE line.
 
@@ -518,35 +676,45 @@ def breakeven_stop(
     entry is a LOSS after costs (you paid a taker fee in and pay one out), so a raw-entry "breakeven"
     exit still bleeds ``round_trip_fee``. The net-BE line ``entry·(1 ± round_trip_fee_fraction)`` is the
     price at which exiting nets ~0 after both fees — a genuine risk-free floor. (The comment that a
-    fee-buffered BE was "a 09-IC decision" — service.py — is now that decision.) Slippage is stochastic
-    and NOT added (no SSOT to size it without a guess — 0-A); the fee is the deterministic cost.
+    fee-buffered BE was "a 09-IC decision" — service.py — is now that decision.) The line covers FEES
+    ONLY: adverse-move/latency cost is NOT folded in here. That is a scope boundary, not an absence of
+    a source — the runtime already carries a ``latency_adverse_move_bps`` dial through this same manage
+    pipeline (``app/manage_execution``) — and widening the BE line by it is deferred to the fee slice
+    rather than decided inside this producer.
 
-    Returns ``None`` before ``min_bars_before_breakeven`` bars, when the mark is not yet beyond the
-    net-BE line (so the stop would sit on the wrong side of the mark), or when the stop is already
-    at/beyond net-BE. Negative ``bars_held`` is invalid.
+    Abstains before ``min_bars_before_breakeven`` bars or while the mark is not yet beyond the
+    net-BE line (``below_proof`` — the BE move is not earned yet, and the stop would otherwise sit on
+    the wrong side of the mark), and when the stop is already at/beyond net-BE (``no_improvement``).
+    Negative ``bars_held`` is invalid.
     """
     if bars_held < 0:
         raise ValueError("bars_held must be non-negative")
     if bars_held < config.min_bars_before_breakeven:
-        return None
+        return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
     position = frame.position
     if position.open_quantity <= 0:
-        return None  # nothing left to protect (parity with runner_trail_stop)
-    entry = position.entry_price
+        # nothing left to protect (parity with runner_trail_stop)
+        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     mark = frame.mark_price
     current_stop = position.current_stop
-    fee = config.round_trip_fee_fraction
+    net_be = net_breakeven_price(position.side, position.entry_price, config)
+    # The improvement test is the SHARED ``stop_at_or_beyond`` predicate — the same one the
+    # BREAKEVEN_EARNED fact uses to decide there is nothing to add — so the fact and this producer can
+    # never disagree at the boundary (S2: an exact float compare made "not yet BE" and "no improvement"
+    # both true for a stop that IS the line, i.e. propose-and-reject churn every tick).
     if position.side is Side.LONG:
-        net_be = entry * (1.0 + fee)
-        if mark > net_be and (current_stop is None or net_be > current_stop):
-            return net_be
-        return None
+        if not mark > net_be:
+            return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
+        if current_stop is not None and stop_at_or_beyond(Side.LONG, current_stop, net_be):
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+        return StopCandidateOutcome(net_be, STOP_CANDIDATE_ACCEPTED)
     if position.side is Side.SHORT:
-        net_be = entry * (1.0 - fee)
-        if mark < net_be and (current_stop is None or net_be < current_stop):
-            return net_be
-        return None
-    return None
+        if not mark < net_be:
+            return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
+        if current_stop is not None and stop_at_or_beyond(Side.SHORT, current_stop, net_be):
+            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+        return StopCandidateOutcome(net_be, STOP_CANDIDATE_ACCEPTED)
+    return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
 
 
 def tp1_scaleout_fraction(conviction: Conviction, config: PayoffConfig) -> float:
@@ -563,11 +731,24 @@ def tp1_scaleout_fraction(conviction: Conviction, config: PayoffConfig) -> float
 
 __all__ = [
     "PayoffConfig",
+    "STOP_ABSTAIN_BELOW_PROOF",
+    "STOP_ABSTAIN_NO_ANCHOR",
+    "STOP_ABSTAIN_NO_IMPROVEMENT",
+    "STOP_ABSTAIN_PEAK_UNAVAILABLE",
+    "STOP_ABSTAIN_RUNG_PRESERVED",
+    "STOP_CANDIDATE_ACCEPTED",
+    "StopCandidateOutcome",
     "breakeven_stop",
+    "breakeven_stop_outcome",
+    "net_breakeven_price",
     "noise_floor_distance",
     "noise_floored_stop",
+    "noise_floored_stop_outcome",
+    "stop_at_or_beyond",
     "rung_preserving_stop",
+    "rung_preserving_stop_outcome",
     "scaling_cap_active",
     "runner_trail_stop",
+    "runner_trail_stop_outcome",
     "tp1_scaleout_fraction",
 ]

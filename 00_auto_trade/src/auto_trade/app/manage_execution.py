@@ -176,6 +176,14 @@ _MANAGE_ADD_FILL_MODEL = "manage-add-fill"
 _MANAGE_ADD_PROTECT_MODEL = "manage-add-protect"
 _FILL_COMPLETE_TOLERANCE = 1e-9
 
+# F7 (SL-1) no-effect stop telemetry — the 09 event type + the bound on its in-process dedup memo.
+# The memo holds ONE entry per position (the last emitted ``(decision_id, reason)``), so its natural
+# size is the open-position count; the cap is a memory backstop for a long-lived process that has
+# cycled through many positions. Dropping the memo can only re-emit an event that is idempotent by
+# content (same event_id), never lose one.
+_MANAGE_STOP_NO_EFFECT_EVENT = "manage.stop_no_effect"
+_NO_EFFECT_MEMO_CAP = 512
+
 # LSR positioning field name (mirrors manage/evidence.py::_LSR_FIELD; both drift-locked against the
 # producer SSOT ``binance_rest.CORE_FIELD_NAMES`` by a unit test). ``funding_rate`` and the crowd
 # divergence-z name are imported as public constants above; LSR has no exported per-name constant.
@@ -835,13 +843,18 @@ class ManageExecutionPipeline:
         # fail-soft: a journal/ledger error is logged and swallowed, never aborting the manage tick.
         self._decision_journal = decision_journal
         self._event_ledger = event_ledger
+        # F7: position_id -> the last (decision_id, reason) emitted as no-effect stop telemetry.
+        # See ``_record_stop_no_effect`` for the dedup contract.
+        self._no_effect_memo: dict[str, Tuple[str, str]] = {}
         self._feasibility_ttl = feasibility_ttl
-        # Level-book config SSOT: default LevelConfig() is byte-identical to the scan pipeline's
-        # default (app/scan.py::ScanPipeline uses ``level_config or LevelConfig()`` with no
-        # injection), so the book manage rebuilds from the same published snapshot has an identical
-        # config fingerprint — no dualization. The book is not published to the registry (only the
-        # SymbolSnapshot is), so rebuilding via the shared build_level_book seam + shared config is
-        # the single non-dual path.
+        # Level-book config SSOT: bootstrap injects the SAME LevelConfig object into both the scan
+        # pipeline and this manage pipeline (C5': min_structure_separation_fraction derives from
+        # the fee SSOT),
+        # so the book manage rebuilds from the same published snapshot has an identical config
+        # fingerprint — no dualization. The ``or LevelConfig()`` fallback exists only for direct
+        # construction in tests; production composition always injects. The book is not published
+        # to the registry (only the SymbolSnapshot is), so rebuilding via the shared
+        # build_level_book seam + shared config is the single non-dual path.
         self._level_config = level_config or LevelConfig()
         self._evidence_config = evidence_config or ManageEvidenceConfig()
         self._soft_config = soft_config or SoftFactConfig()
@@ -1211,10 +1224,16 @@ class ManageExecutionPipeline:
         # the FIRST (real) record intact and STILL catching a genuine crash-replay divergence (a DIFFERENT
         # REAL directive under the same decision_id). HOLD (its own action, no collision) and
         # ADD/PARTIAL/EXIT (real effects via directive/add_intent) are unaffected.
+        # F7 (SL-1): the tick is still EVIDENCE — "왜 스톱이 안 움직였나" is the question the capture-rate
+        # campaign has to answer — so it is recorded on the 09 evidence plane instead of vanishing.
+        # It is NOT written to the decision journal: that store is keyed by ``decision_id``, which is
+        # IDENTICAL to the first (real) tick's, so a second, different payload under it is exactly the
+        # DecisionJournalConflict this early return was added to stop. See ``_record_stop_no_effect``.
         if plan.directive is None and decision.action in (
             ManageAction.TIGHTEN_STOP,
             ManageAction.REARM_PROTECTION,
         ):
+            self._record_stop_no_effect(plan, frame)
             return
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
         # fires even on an UNFRESH frame (구조확정 2). The 09 event's event_time/observed_at/ingested_at
@@ -1405,6 +1424,83 @@ class ManageExecutionPipeline:
                     decision.decision_id,
                     exc_info=True,
                 )
+
+    def _record_stop_no_effect(self, plan: ManageTickPlan, frame: ManageFrame) -> None:
+        """Record a protective tick that moved NOTHING (F7, SL-1) — the stop-advance failure census.
+
+        A TIGHTEN_STOP / REARM_PROTECTION that assembled no directive used to leave NO trace at all
+        (the intra-frame no-op suppression above returned before any sink), so the single most common
+        protective outcome — the stop did not advance — was unmeasurable, and with it the winner
+        capture-rate / ADD-budget chain that depends on stop advance.
+
+        WHERE. The 09 evidence ledger, NOT the decision journal. The decision journal is keyed on
+        ``decision_id`` and is the content SSOT for EXECUTED decisions; the ~6 manage ticks that
+        re-process one frozen frame all carry the SAME ``decision_id``, so writing a no-effect payload
+        there would either collide with the first tick's real record (the measured DIVERGENCE flood
+        this suppression exists to prevent) or, if it landed first, DISPLACE a later real directive's
+        record. The evidence event carries its own ``source_sequence`` namespace, so neither can happen.
+
+        DEDUP (two layers, both required):
+
+        * ``source_sequence`` = ``stop_no_effect:<decision_id>:<reason>``. Same decision + same reason
+          ⇒ identical payload and clocks (the frame watermark) ⇒ identical ``event_id`` ⇒ the ledger
+          append is an idempotent no-op. A CHANGED reason gets its own sequence, so a genuine
+          transition (e.g. ``below_proof`` → ``no_improvement``) is never lost to a source clash.
+        * an in-process memo keyed by position ⇒ the repeat ticks do not even touch sqlite. The memo
+          is written BEFORE the append on purpose: it bounds WRITE VOLUME, and a failed append is
+          already reported by the fail-soft warning below (retrying it every 5s would only flood).
+
+        Fail-soft like every other sink here: a ledger error is logged and swallowed — the tick that
+        protects an open position must never abort on a telemetry write.
+        """
+        decision = plan.decision
+        reason = plan.reason
+        memo_value = (decision.decision_id, reason)
+        if self._no_effect_memo.get(decision.position_id) == memo_value:
+            return
+        if len(self._no_effect_memo) >= _NO_EFFECT_MEMO_CAP:
+            self._no_effect_memo.clear()
+        self._no_effect_memo[decision.position_id] = memo_value
+        logger.info(
+            "manage stop no-effect position=%s decision=%s situation=%s action=%s reason=%s",
+            decision.position_id,
+            decision.decision_id,
+            decision.situation.value,
+            decision.action.value,
+            reason,
+        )
+        if self._event_ledger is None:
+            return
+        watermark = frame.observed_at
+        try:
+            event = build_event(
+                event_type=_MANAGE_STOP_NO_EFFECT_EVENT,
+                source="manage",
+                source_sequence=f"stop_no_effect:{decision.decision_id}:{reason}",
+                payload={
+                    "situation": decision.situation.value,
+                    "action": decision.action.value,
+                    "route": decision.required_downstream_route.value,
+                    "reason": reason,
+                },
+                event_time=watermark,
+                observed_at=watermark,
+                ingested_at=watermark,
+                available_at=watermark,
+                schema_version=1,
+                decision_id=decision.decision_id,
+                position_id=decision.position_id,
+                frame_id=frame.frame_id,
+                policy_version=decision.policy_version or None,
+            )
+            self._event_ledger.append(event)
+        except Exception:
+            logger.warning(
+                "manage stop no-effect event append failed position=%s decision=%s",
+                decision.position_id,
+                decision.decision_id,
+                exc_info=True,
+            )
 
     @staticmethod
     def _availability_with_stored(

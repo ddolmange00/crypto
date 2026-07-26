@@ -244,3 +244,37 @@ def test_sqlite_correction_event_clock_cannot_precede_the_superseded_event(tmp_p
     with pytest.raises(EventConflict, match="precedes superseded"):
         ledger.append(backwards)
     assert len(ledger.events()) == 1  # the rejected correction left no partial row
+
+
+def test_append_surfaces_the_real_lock_error_not_a_rollback_mask(tmp_path):
+    # Same defect class as the 2026-07-25 scenario_store fix: when BEGIN IMMEDIATE itself times out
+    # (another writer holds the lock), no transaction is active, so an UNCONDITIONAL ROLLBACK raises
+    # "cannot rollback - no transaction is active" and the caller's fail-soft handler logs THAT
+    # instead of "database is locked" — the real cause of a starved evidence write.
+    import sqlite3
+
+    db = tmp_path / "learning.sqlite3"
+    ledger = SqliteEventLedger(db)
+
+    def _fast_connect() -> sqlite3.Connection:
+        conn = sqlite3.connect(str(db), timeout=0.2, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    ledger._connect = _fast_connect  # type: ignore[method-assign]
+
+    holder = sqlite3.connect(str(db), timeout=5, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    holder.execute(
+        "INSERT INTO evidence_events (event_id, source, source_sequence, prior_event_id, event_json)"
+        " VALUES ('lock-holder', 's', 'seq', NULL, '{}')"
+    )
+    try:
+        with pytest.raises(sqlite3.OperationalError) as excinfo:
+            ledger.append(_event())
+        message = str(excinfo.value)
+        assert "locked" in message, message
+        assert "cannot rollback" not in message, message  # the masking bug is fixed
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()

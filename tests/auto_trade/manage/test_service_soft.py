@@ -25,11 +25,19 @@ from auto_trade.levels.models import (
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.intent import FlattenDirective, ReduceDirective, TightenDirective
 from auto_trade.manage.models import ManageAction, Situation
-from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.payoff import (
+    STOP_ABSTAIN_BELOW_PROOF,
+    STOP_ABSTAIN_NO_ANCHOR,
+    STOP_ABSTAIN_NO_IMPROVEMENT,
+    STOP_ABSTAIN_PEAK_UNAVAILABLE,
+    STOP_ABSTAIN_RUNG_PRESERVED,
+    PayoffConfig,
+)
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import (
     REASON_NO_STOP_CANDIDATE,
     ManageTickPlan,
+    no_stop_candidate_reason,
     run_manage_tick,
 )
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -117,6 +125,7 @@ def _position(
     current_stop=None,
     liquidation_guard_price=70.0,
     take_profit_1=None,
+    initial_quantity=None,
 ) -> PositionSnapshot:
     return PositionSnapshot(
         position_id="pos-1",
@@ -130,6 +139,7 @@ def _position(
         current_stop=current_stop,
         liquidation_guard_price=liquidation_guard_price,
         take_profit_1=take_profit_1,
+        initial_quantity=initial_quantity,
     )
 
 
@@ -178,15 +188,56 @@ def test_breakeven_earned_tightens_the_stop_to_breakeven() -> None:
     assert plan.reason == "accepted"
 
 
+def test_breakeven_elect_falls_back_to_the_trail_when_the_be_producer_abstains() -> None:
+    # 2렌즈 S1 (2026-07-26): the BE↔trail merge used to require a co-firing EXHAUSTION_GIVEBACK, so a
+    # BE elect whose producer abstained (here: no survived-bar count) never even COMPUTED the trail —
+    # a proven winner's stop stayed frozen while BE kept winning the P3 election, and the census
+    # blamed ``below_proof``. The trail level (anchor 100 - buffer 15 = 85) must now be installed.
+    position = _position(current_stop=80.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        candles=_flat_rising_candles(),
+        level_book=_book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        config=_TRAIL_CFG,
+        favorable_r=1.0,
+        max_favorable_r=1.2,  # giveback 0.2 < cap -> EXHAUSTION does NOT fire (the old gate's miss)
+    )
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert Situation.EXHAUSTION_GIVEBACK not in plan.decision.suppressed_situations
+    assert isinstance(plan.directive, TightenDirective)
+    assert plan.directive.approval.stop_price == pytest.approx(85.0)
+
+
+def test_breakeven_elect_keeps_the_more_protective_of_be_and_trail() -> None:
+    # Both producers available: net-BE (100.08) vs the structure trail (anchor 130 - buffer 15 = 115).
+    # The LONG-more-protective (higher) level wins — installing the BE floor here would have thrown
+    # away 15 points of locked profit.
+    position = _position(current_stop=80.0)
+    plan = _run(
+        _frame(position, mark_price=150.0),
+        candles=_flat_rising_candles(),
+        level_book=_book(supports=(_hvn_support(130.0, 132.0, 134.0),)),
+        config=_TRAIL_CFG,
+        favorable_r=1.0,
+        max_favorable_r=1.2,
+        bars_held=5,
+    )
+    assert plan.decision.situation is Situation.BREAKEVEN_EARNED
+    assert isinstance(plan.directive, TightenDirective)
+    assert plan.directive.approval.stop_price == pytest.approx(115.0)
+
+
 def test_breakeven_earned_without_a_bar_count_journals_a_skip() -> None:
     # BREAKEVEN fires but no survived-bar count -> breakeven_stop cannot compute -> journaled skip
-    # (no crash on a None stop).
+    # (no crash on a None stop). F8: the skip is ATTRIBUTED — a missing bar count means the BE move
+    # is not EARNED yet (``below_proof``), not that no anchor existed.
     position = _position(current_stop=98.0)
     plan = _run(_frame(position, mark_price=105.0), favorable_r=1.0, max_favorable_r=1.0)
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert plan.directive is None
-    assert plan.reason == REASON_NO_STOP_CANDIDATE
+    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_BELOW_PROOF)
+    assert plan.reason.startswith(REASON_NO_STOP_CANDIDATE)  # prefix stays consumer-compatible
 
 
 # ------------------------------------------------ EXHAUSTION_GIVEBACK -> structure trail
@@ -222,7 +273,62 @@ def test_exhaustion_giveback_without_a_structural_anchor_journals_a_skip() -> No
     assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert plan.directive is None
-    assert plan.reason == REASON_NO_STOP_CANDIDATE
+    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_NO_ANCHOR)
+
+
+def test_tighten_skip_reports_no_improvement_when_the_stop_is_already_tighter() -> None:
+    # F8 code 3/4: the trail DID compute a level (anchor 100 - buffer 15 = 85) but the recorded stop
+    # (90) is already tighter, so no-retreat blocks it. Journaling this as the same string as
+    # "no anchor existed" is what made the 63% bucket unattributable.
+    position = _position(current_stop=90.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        candles=_flat_rising_candles(),
+        level_book=_book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        config=_TRAIL_CFG,
+        favorable_r=0.6,
+        max_favorable_r=1.2,
+    )
+    assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert plan.directive is None
+    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_NO_IMPROVEMENT)
+
+
+def test_tighten_skip_reports_rung_preserved_when_the_scaling_cap_holds_the_stop() -> None:
+    # F8 code 4/4: the trail level (85) improves on the recorded stop (80) and clears the noise floor,
+    # but the position is LARGER than it opened and not yet safely in profit at the new average, so
+    # the scaling cap is active. With no invalidation to prove the raise clears the 2nd-entry fill
+    # zone the stop is withheld — a deliberate policy hold, NOT a missing anchor.
+    position = _position(current_stop=80.0, open_quantity=2.0, initial_quantity=1.0)
+    plan = _run(
+        _frame(position, mark_price=110.0),
+        candles=_flat_rising_candles(),
+        level_book=_book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        config=_TRAIL_CFG,
+        favorable_r=0.6,
+        max_favorable_r=1.2,
+    )
+    assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert plan.directive is None
+    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_RUNG_PRESERVED)
+
+
+def test_the_tighten_skip_codes_are_distinct_and_prefix_compatible() -> None:
+    # The whole point of F8: distinct states, distinct strings, one stable prefix for consumers.
+    codes = [
+        STOP_ABSTAIN_BELOW_PROOF,
+        STOP_ABSTAIN_PEAK_UNAVAILABLE,
+        STOP_ABSTAIN_NO_ANCHOR,
+        STOP_ABSTAIN_NO_IMPROVEMENT,
+        STOP_ABSTAIN_RUNG_PRESERVED,
+    ]
+    reasons = [no_stop_candidate_reason(code) for code in codes]
+    assert len(set(reasons)) == len(codes)
+    assert all(reason.startswith(f"{REASON_NO_STOP_CANDIDATE}:") for reason in reasons)
+    # An accepted candidate never produces a skip reason; the bare legacy string is the only fallback.
+    assert no_stop_candidate_reason(None) == REASON_NO_STOP_CANDIDATE
 
 
 def test_exhaustion_giveback_loses_the_p3_tiebreak_to_a_concurrent_tp1() -> None:
@@ -269,7 +375,7 @@ def test_regime_transition_softens_to_trail_when_conviction_permits() -> None:
     assert plan.decision.situation is Situation.REGIME_TRANSITION
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert plan.directive is None
-    assert plan.reason == REASON_NO_STOP_CANDIDATE
+    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_NO_ANCHOR)
 
 
 # ------------------------------------------------------------ hard beats soft (no regression)

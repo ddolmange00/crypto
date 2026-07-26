@@ -250,7 +250,12 @@ class SqliteEventLedger:
             connection.execute("COMMIT")
             return event
         except Exception:
-            connection.execute("ROLLBACK")
+            # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
+            # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
+            # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()

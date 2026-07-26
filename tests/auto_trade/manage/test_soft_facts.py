@@ -8,9 +8,13 @@ favorable-R is already side-normalized, so only the BREAKEVEN stop comparison is
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
+import pytest
+
 from auto_trade.manage.models import Priority, Situation
+from auto_trade.manage.payoff import PayoffConfig, net_breakeven_price
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import _POLICY
 from auto_trade.manage.soft_facts import SoftFactConfig, classify_soft_situations
@@ -37,6 +41,9 @@ def _macro_context(spy_change_pct: float) -> MarketContext:
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 _CONFIG = SoftFactConfig()
+# F10: the BE fact reads the SAME net-BE line the BE stop producer places the stop at, so the
+# classifier takes the PayoffConfig that owns the round-trip fee.
+_PAYOFF = PayoffConfig()
 
 
 def _position(
@@ -78,6 +85,7 @@ def _classify(frame: ManageFrame, **kwargs):
         current_regime=None,
         birth_regime=None,
         config=_CONFIG,
+        payoff_config=_PAYOFF,
     )
     base.update(kwargs)
     return classify_soft_situations(frame, **base)
@@ -103,12 +111,49 @@ def test_breakeven_earned_boundary_below_threshold_abstains() -> None:
     assert Situation.BREAKEVEN_EARNED not in _situations(facts)
 
 
-def test_breakeven_earned_abstains_when_stop_already_at_or_beyond_entry() -> None:
-    # LONG stop already at entry (100) -> already breakeven -> no re-fire.
+def test_breakeven_earned_still_fires_when_the_long_stop_sits_at_raw_entry() -> None:
+    # F10 (SL-1) — THE REGRESSION THIS FIX REMOVES. A LONG stop at RAW entry (100.0) is NOT breakeven:
+    # exiting there still pays the round-trip fee. The net-BE line is 100.08 (entry x (1+0.0008)), so
+    # the fact must still fire and let the stop be upgraded to the fee-covering line. Before the fix
+    # the comparison was against raw entry, so the fact abstained for as long as the stop stayed in
+    # the [entry, net_BE) band (the trail could still lift it out — this path alone was blocked).
     facts = _classify(
         _frame(_position(current_stop=100.0)), favorable_r=2.0, max_favorable_r=2.0
     )
+    assert Situation.BREAKEVEN_EARNED in _situations(facts)
+
+
+def test_breakeven_earned_abstains_when_the_long_stop_reached_the_net_be_line() -> None:
+    # AT the net-BE line (100.08) -> genuinely nothing to add -> abstain (the exact boundary).
+    net_be = net_breakeven_price(Side.LONG, 100.0, _PAYOFF)
+    assert net_be == pytest.approx(100.08)
+    facts = _classify(
+        _frame(_position(current_stop=net_be)), favorable_r=2.0, max_favorable_r=2.0
+    )
     assert Situation.BREAKEVEN_EARNED not in _situations(facts)
+
+
+def test_breakeven_earned_abstains_one_ulp_short_of_the_net_be_line() -> None:
+    # S2 latent coupling: the fact and the producer share ``stop_at_or_beyond``, so a stop that is the
+    # line to within float representation (a store round trip) reads as ALREADY breakeven on both
+    # sides. Otherwise the fact fires, the producer answers "no improvement", and the pair proposes
+    # and rejects the same level on every tick.
+    net_be = net_breakeven_price(Side.LONG, 100.0, _PAYOFF)
+    facts = _classify(
+        _frame(_position(current_stop=math.nextafter(net_be, 0.0))),
+        favorable_r=2.0,
+        max_favorable_r=2.0,
+    )
+    assert Situation.BREAKEVEN_EARNED not in _situations(facts)
+
+
+def test_breakeven_earned_fires_between_raw_entry_and_the_net_be_line() -> None:
+    # Strictly INSIDE the fee band (100.04): the stop covers half the round trip, so the upgrade to
+    # the full net-BE line is still owed -> fires.
+    facts = _classify(
+        _frame(_position(current_stop=100.04)), favorable_r=2.0, max_favorable_r=2.0
+    )
+    assert Situation.BREAKEVEN_EARNED in _situations(facts)
 
 
 def test_breakeven_earned_abstains_on_missing_favorable_r() -> None:
@@ -318,6 +363,7 @@ def test_all_none_inputs_produce_no_soft_facts() -> None:
         current_regime=None,
         birth_regime=None,
         config=_CONFIG,
+        payoff_config=_PAYOFF,
     ) == ()
 
 
@@ -374,10 +420,22 @@ def test_long_short_symmetry_of_the_side_normalized_facts() -> None:
     assert _situations(long_facts) == _situations(short_facts)
 
 
-def test_short_breakeven_abstains_when_stop_already_below_entry() -> None:
-    # SHORT already-breakeven = stop at/below entry.
+def test_short_breakeven_still_fires_when_the_stop_sits_at_raw_entry() -> None:
+    # F10 mirror of the LONG case: SHORT net-BE is 99.92 (entry x (1-0.0008)); a stop at raw entry
+    # (100.0) is still a fee-paying exit, so the fact must fire.
     facts = _classify(
         _frame(_position(side=Side.SHORT, entry_price=100.0, current_stop=100.0)),
+        favorable_r=2.0,
+        max_favorable_r=2.0,
+    )
+    assert Situation.BREAKEVEN_EARNED in _situations(facts)
+
+
+def test_short_breakeven_abstains_at_the_net_be_line() -> None:
+    net_be = net_breakeven_price(Side.SHORT, 100.0, _PAYOFF)
+    assert net_be == pytest.approx(99.92)
+    facts = _classify(
+        _frame(_position(side=Side.SHORT, entry_price=100.0, current_stop=net_be)),
         favorable_r=2.0,
         max_favorable_r=2.0,
     )

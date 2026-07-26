@@ -6,7 +6,8 @@ payoff/context reads whose triggers are continuous R-multiples, soft-conviction 
 a regime change rather than unambiguous geometry:
 
 * ``BREAKEVEN_EARNED``     — favorable excursion earned the breakeven-protection threshold (and the
-                             stop has not already ratcheted to/beyond entry).
+                             stop has not already ratcheted to/beyond the NET-BE line — the same
+                             ``payoff.net_breakeven_price`` the BE stop is placed at, F10).
 * ``EXHAUSTION_GIVEBACK``  — a *proven* runner has given back more than the cap from its peak.
 * ``TREND_ALIVE``          — in favorable profit with thesis-aligned momentum and no exhaustion.
 * ``HEALTHY_PULLBACK``     — favorable but momentum weakened while structure holds ("눌림 not 붕괴").
@@ -61,6 +62,11 @@ from typing import List, Optional
 
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.payoff import (
+    PayoffConfig,
+    net_breakeven_price,
+    stop_at_or_beyond,
+)
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import MarketRegime
@@ -154,14 +160,24 @@ def _giveback_exhausted(
     return peak >= _PROOF_R and (peak - fav) > _GIVEBACK_CAP
 
 
-def _already_breakeven(position, side: Side) -> bool:
-    """True when the stop has already ratcheted to/beyond entry (side-aware) — BE nothing to add."""
+def _already_breakeven(position, side: Side, payoff_config: PayoffConfig) -> bool:
+    """True when the stop already sits at/beyond the NET-BE line (side-aware) — nothing to add.
+
+    F10 (SL-1) — THE LINE IS ``payoff.net_breakeven_price``, NOT RAW ENTRY. The BE move this fact
+    authorizes places the stop at entry ± the round-trip fee (``payoff.breakeven_stop``), so judging
+    "already breakeven" against RAW entry compared two different lines: a LONG stop anywhere in
+    ``[entry, net_BE)`` — e.g. exactly at entry 100.00 when the line is 100.08 (fee 0.0008) — read as
+    already-breakeven, so the fee-covering upgrade was suppressed for as long as the stop stayed in
+    that band. It was NOT unconditional: any other advance (the structure trail, when it has an anchor
+    and clears the noise floor) still lifts the stop past the line. SHORT is the mirror image. Sharing
+    ``net_breakeven_price`` AND the ``stop_at_or_beyond`` predicate with the producer ends both the
+    line disagreement and the boundary disagreement (S2).
+    """
     stop = position.current_stop
     if stop is None:
         return False
-    if side is Side.LONG:
-        return stop >= position.entry_price
-    return stop <= position.entry_price
+    net_be = net_breakeven_price(side, position.entry_price, payoff_config)
+    return stop_at_or_beyond(side, stop, net_be)
 
 
 def _is_resolvable_regime(regime: Optional[MarketRegime]) -> bool:
@@ -179,6 +195,7 @@ def classify_soft_situations(
     current_regime: Optional[MarketRegime],
     birth_regime: Optional[MarketRegime],
     config: SoftFactConfig,
+    payoff_config: PayoffConfig,
     macro_context: Optional[MarketContext] = None,
     risk_score_config: Optional[RiskScoreConfig] = None,
 ) -> tuple[SituationFact, ...]:
@@ -191,6 +208,11 @@ def classify_soft_situations(
     """
     if not isinstance(config, SoftFactConfig):
         raise ValueError("config must be a SoftFactConfig")
+    # F10: the BE fact and the BE stop producer must read ONE net-BE line, so the caller passes the
+    # SAME PayoffConfig it will hand ``breakeven_stop`` (no default instance here — a silently
+    # defaulted fee would re-create the dual-SSOT this fix removes).
+    if not isinstance(payoff_config, PayoffConfig):
+        raise ValueError("payoff_config must be a PayoffConfig")
     position = frame.position
     side = position.side
     observed_at = frame.observed_at
@@ -212,8 +234,12 @@ def classify_soft_situations(
     exhausted = _giveback_exhausted(favorable_r, max_favorable_r)
 
     # BREAKEVEN_EARNED — favorable excursion earned BE protection, and the stop is not already
-    # at/beyond entry (a re-fire would be a no-op protection move).
-    if fav is not None and fav >= config.be_earn_r and not _already_breakeven(position, side):
+    # at/beyond the NET-BE line (a re-fire would be a no-op protection move).
+    if (
+        fav is not None
+        and fav >= config.be_earn_r
+        and not _already_breakeven(position, side, payoff_config)
+    ):
         _emit(
             Situation.BREAKEVEN_EARNED,
             f"favorable_r:{fav}",
