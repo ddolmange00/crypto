@@ -243,10 +243,6 @@ _THESIS_DEATH_SITUATIONS = frozenset(
 # Beyond it the mechanical resting SL / decisive invalidation exits (separate lanes, unchanged).
 _THESIS_ALIVE_HOLD_FLOOR_R = -1.0
 
-# S3b (2026-07-25) structure-aware profit-barrier take-profit. Module default (paper-tunable) — a
-# single principled threshold (bank a >=0.3R winner rejected at its opposing major VPVR barrier).
-_PROFIT_BARRIER_CONFIG = ProfitBarrierConfig()
-
 # B1 끝물 배제집합 (2-lens review): the P3 caution/adverse situations a pyramid must NOT be assembled
 # beside. All are P3 — so the ≤P2 ``blocking_fact_present`` gate does NOT catch them — yet each can
 # soften to a benign TIGHTEN_STOP elect (EXHAUSTION_GIVEBACK/PROFIT_BARRIER_REJECTION are P3 TIGHTEN/
@@ -493,6 +489,7 @@ def run_manage_tick(
     macro_context: Optional[MarketContext] = None,
     risk_score_config: Optional[RiskScoreConfig] = None,
     signal_exit_config: Optional[SignalExitConfig] = None,
+    profit_barrier_config: Optional[ProfitBarrierConfig] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -629,12 +626,17 @@ def run_manage_tick(
     # held / long's resistance held on a closed bar) banks profit AT the structure — the 4h-reversal-
     # in-the-making that would otherwise ride back to the stop. P3 PARTIAL_EXIT, symmetric long/short;
     # abstains on a non-winner / unusable book / no major barrier / a decisive break-through.
+    # ONE barrier config for BOTH faces of the structure engine (the S3b rejection gate here and the
+    # B1 pyramid continuation/room reads below), resolved once: an exit-on-rejection and a
+    # pyramid-on-break can never disagree about what "the structure" is. Injected by the composition
+    # root (C6 — 다이얼 주입); ``None`` keeps the consumer defaults (byte-identical).
+    resolved_barrier_config = profit_barrier_config or ProfitBarrierConfig()
     barrier_facts = classify_profit_barrier_situation(
         frame,
         level_book,
         candles,
         favorable_r=favorable_r,
-        config=_PROFIT_BARRIER_CONFIG,
+        config=resolved_barrier_config,
     )
     # Strategy coordinates begin judgment; they are not direct action triggers. Both facts are P4
     # HOLD observations, so P0/P1 safety and P3 signal/structure exits still win, while a separately
@@ -686,7 +688,9 @@ def run_manage_tick(
     # close through a major level (a 2nd fire mode beside pullback-resume, §3.3); ``barrier_room_ok`` =
     # runway to the next opposing barrier (fail-closed on an unusable book, §3.2). Read once here and
     # passed to the pure add producer so adds.py stays free of the LevelBook.
-    pyramid_reads = pyramid_structure_reads(frame, level_book, candles, config=_PROFIT_BARRIER_CONFIG)
+    pyramid_reads = pyramid_structure_reads(
+        frame, level_book, candles, config=resolved_barrier_config
+    )
     # §3.2 끝물/반전 배제 (대표님 실패①): a P3 caution/adverse fact (:data:`_PYRAMID_BLOCK_SITUATIONS`)
     # that can reach the augmentation lane is P3 — so it does NOT trip the ≤P2 ``blocking_fact_present``
     # gate — yet a pyramid must not be assembled beside it. Computed over ALL pre-add fact sets (incl.

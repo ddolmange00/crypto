@@ -19,7 +19,8 @@ import math
 from collections.abc import Sequence
 from typing import Optional, Tuple
 
-from auto_trade.observe.models import CandleBar, TrendFacts
+from auto_trade.observe.models import BarFlowFacts, CandleBar, TrendFacts
+from auto_trade.observe.robust_stats import robust_zscore
 
 
 def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
@@ -436,15 +437,197 @@ def build_trend_facts(
     )
 
 
+# ──────────── 봉단위 taker delta / CVD derived facts (DC-2) ────────────
+#
+# DC-1 gave the tree the raw per-bar organs (:func:`bar_taker_delta`, :func:`cumulative_volume_delta`)
+# with no consumer. This block is their derived-fact layer: the readings 08 (and any future 03 organ)
+# needs, standardized so they are comparable across symbols and timeframes. It reads the SAME kline
+# response the OHLCV came from, so it costs zero extra requests — and unlike the 5m-bucket
+# ``/futures/data/takerlongshortRatio`` series the 42i-h flow reader consumes, it is BAR-ALIGNED and
+# available on the very first frame (no exchange aggregation lag, no rolling-history min-n wait for
+# the ratio itself).
+#
+# Two horizons, both inherited rather than invented (0-A: no fabricated magnitude):
+#   * the slope / divergence lookback = :data:`TREND_ATR_PERIOD` — the SAME window the DC-4 빗각 uses,
+#     so "price drift per bar" and "flow drift per bar" are measured over ONE horizon (a consumer
+#     comparing them is never gluing two unrelated windows together);
+#   * the delta z baseline = the WHOLE supplied closed window (deliberately wider): a z is a POINT
+#     read of the newest bar against its own distribution, so it wants every sample available, and
+#     the min-n floor below — not a window length — decides whether it is trustworthy at all.
+BAR_FLOW_LOOKBACK = TREND_ATR_PERIOD
+# Minimum baseline bars before a robust delta z is trustworthy. NOT a new dial: it is the floor the
+# tree's other robust-z consumers already fixed (``observe/sources/binance_rest.py``
+# ``_DIVERGENCE_MIN_SAMPLES = 20``, ``app/flow_reader.py`` ``*_min_samples``). Below it the z is
+# ABSENT — no z without a real distribution.
+BAR_FLOW_MIN_SAMPLES = 20
+
+
+def bar_delta_ratio(bar: CandleBar) -> Optional[float]:
+    """Taker imbalance of one bar = ``bar_taker_delta / volume`` in ``[-1, +1]``, or ``None``.
+
+    Dimensionless (a share of the bar's own traded volume), so a BTC bar and an XRP bar are directly
+    comparable and the reading needs no history at all beyond the one bar. ``None`` when the source
+    carried no taker aggregate or the bar traded zero volume (no volume -> no imbalance, never a
+    division by zero).
+    """
+    delta = bar_taker_delta(bar)
+    if delta is None or bar.volume <= 0:
+        return None
+    ratio = delta / bar.volume
+    # The model invariant (``taker_buy_volume <= volume``) already bounds this to [-1, +1]; the clamp
+    # only absorbs float rounding at the fully one-sided extremes so the bounded fact contract holds
+    # exactly. It can never mask a real out-of-band reading, because one cannot be constructed.
+    return max(-1.0, min(1.0, ratio))
+
+
+def bar_delta_robust_z(
+    series: Sequence[CandleBar], *, min_samples: int = BAR_FLOW_MIN_SAMPLES
+) -> Optional[float]:
+    """Robust z of the NEWEST bar's taker delta against the strictly-earlier bars' deltas.
+
+    Uses the ONE robust-z SSOT (:func:`~auto_trade.observe.robust_stats.robust_zscore`: median + MAD,
+    outlier-robust) over the baseline of every EARLIER bar whose delta is known — the current bar is
+    never part of its own baseline (the "z before record" ordering the divergence producer and the
+    42i-h flow reader already use). ``None`` when the newest delta is unknown, the baseline is shorter
+    than ``min_samples`` (min-n gate), or the baseline has no dispersion (MAD 0 -> z undefined).
+
+    Bars with a missing delta are SKIPPED from the baseline rather than zero-filled: an unknown bar
+    carries no information about the distribution, while a fabricated 0.0 would shrink its scale.
+    """
+    bars = tuple(series)
+    if len(bars) < 2:
+        return None
+    baseline = [
+        delta
+        for delta in (bar_taker_delta(bar) for bar in bars[:-1])
+        if delta is not None
+    ]
+    return robust_zscore(bar_taker_delta(bars[-1]), baseline, min_samples=min_samples)
+
+
+def _flow_window(
+    series: Sequence[CandleBar], lookback: int
+) -> Optional[Tuple[Tuple[CandleBar, ...], Tuple[float, ...]]]:
+    """The last ``lookback`` bars plus their CVD series, or ``None`` when unreadable.
+
+    The CVD is computed over the SLICE, so its absolute level is slice-relative — which is exactly why
+    only offset-invariant reads (a slope, a min-max rank) are derived from it below and the level
+    itself is never exposed. Slicing (instead of running the sum from the window's first bar) also
+    keeps an OLD taker hole from poisoning every later reading (DC-1's cumulative sum is
+    unrecoverable after a hole, by design). ``None`` when the window is short or any bar inside it
+    lacks the taker aggregate.
+    """
+    if isinstance(lookback, bool) or not isinstance(lookback, int) or lookback < 2:
+        raise ValueError("bar flow lookback must be an integer of at least two")
+    bars = tuple(series)[-lookback:]
+    if len(bars) < lookback:
+        return None
+    cvd = cumulative_volume_delta(bars)
+    if any(value is None for value in cvd):
+        return None
+    return bars, tuple(float(value) for value in cvd)
+
+
+def cvd_slope_per_bar(
+    series: Sequence[CandleBar], *, lookback: int = BAR_FLOW_LOOKBACK
+) -> Optional[float]:
+    """빗각 of the flow: least-squares CVD slope per bar in mean-bar-volume units, or ``None``.
+
+    Reuses the ONE least-squares slope organ (:func:`normalized_slope`) with the window's own mean bar
+    volume as the normalizing unit — the volume-dimension counterpart of the price 빗각's ATR unit, so
+    the reading is dimensionless ("net aggressor volume gained per bar, in typical-bars") and
+    comparable across symbols and timeframes. ``None`` when the window is short, a taker hole makes the
+    CVD unreadable, or the window traded no volume (no unit -> no dimensionless reading).
+    """
+    window = _flow_window(series, lookback)
+    if window is None:
+        return None
+    bars, cvd = window
+    volumes = [bar.volume for bar in bars]
+    return normalized_slope(cvd, sum(volumes) / len(volumes), lookback)
+
+
+def _range_rank(values: Sequence[float]) -> Optional[float]:
+    """Min-max position of the LAST value inside its own window, in ``[0, 1]``, or ``None``.
+
+    ``None`` when the window has no range (every value equal): a rank inside a zero-width range is
+    undefined, and reporting 0.0 or 0.5 would invent a position that the data does not carry.
+    """
+    low = min(values)
+    high = max(values)
+    if not math.isfinite(low) or not math.isfinite(high) or high <= low:
+        return None
+    return (values[-1] - low) / (high - low)
+
+
+def cvd_price_divergence(
+    series: Sequence[CandleBar], *, lookback: int = BAR_FLOW_LOOKBACK
+) -> Optional[float]:
+    """``price_rank - cvd_rank`` over the last ``lookback`` bars, in ``[-1, +1]``, or ``None``.
+
+    Each rank is the min-max position of the series' LAST value inside its own window (closes for
+    price, cumulative volume delta for flow), so the gap answers "did price finish at an extreme the
+    flow did not follow?" as a CONTINUOUS reading rather than a thresholded boolean:
+
+    * ``+1``  price closed at its window HIGH while the CVD closed at its window LOW (a high with no
+      aggressor support — the textbook bearish CVD divergence);
+    * ``-1``  the mirror (a low the sellers did not confirm);
+    * ``0``   both sit at the same relative position (confirmation, in either direction).
+
+    Deliberately rank-based: it needs no distribution, no threshold and no invented magnitude, and it
+    is exactly the "새 고점/저점 갱신 vs CVD 미갱신" comparison on a closing basis. Whether a given gap
+    is actionable is a judgment for 03/08 (this layer produces values, never decisions). ``None`` when
+    the window is short, the CVD is unreadable, or either axis has no range.
+    """
+    window = _flow_window(series, lookback)
+    if window is None:
+        return None
+    bars, cvd = window
+    price_rank = _range_rank([bar.close for bar in bars])
+    cvd_rank = _range_rank(cvd)
+    if price_rank is None or cvd_rank is None:
+        return None
+    return price_rank - cvd_rank
+
+
+def build_bar_flow_facts(
+    series: Sequence[CandleBar],
+    *,
+    lookback: int = BAR_FLOW_LOOKBACK,
+    min_samples: int = BAR_FLOW_MIN_SAMPLES,
+) -> BarFlowFacts:
+    """The per-timeframe order-flow facts of one closed-bar window (values only).
+
+    Assembles the four reads above over the SAME window. Every member abstains independently
+    (``None``), so a short window or a source that carried no taker aggregate yields a well-formed
+    fact with absent members rather than a raise — the caller decides what an absent member means.
+    """
+    bars = tuple(series)
+    return BarFlowFacts(
+        lookback=lookback,
+        delta_ratio=bar_delta_ratio(bars[-1]) if bars else None,
+        delta_z=bar_delta_robust_z(bars, min_samples=min_samples),
+        cvd_slope=cvd_slope_per_bar(bars, lookback=lookback),
+        divergence=cvd_price_divergence(bars, lookback=lookback),
+    )
+
+
 __all__ = [
+    "BAR_FLOW_LOOKBACK",
+    "BAR_FLOW_MIN_SAMPLES",
     "DEFAULT_EMA_STACK_PERIODS",
     "TREND_ATR_PERIOD",
     "average_trade_size",
+    "bar_delta_ratio",
+    "bar_delta_robust_z",
     "bar_taker_delta",
+    "build_bar_flow_facts",
     "build_trend_facts",
     "confirmed_swing_highs",
     "confirmed_swing_lows",
     "cumulative_volume_delta",
+    "cvd_price_divergence",
+    "cvd_slope_per_bar",
     "ema_series",
     "ema_stack",
     "hurst_exponent",

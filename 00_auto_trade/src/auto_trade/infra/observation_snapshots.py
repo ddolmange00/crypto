@@ -28,6 +28,10 @@ a no-op.
 Timestamps are REAL epoch seconds (UTC), never ISO strings — unambiguous range/order, exactly the
 coordinate the "latest per symbol" read needs.
 
+Schema growth is an additive, nullable column + an idempotent ALTER (:meth:`_migrate`): every reader in
+the tree selects EXPLICIT columns (``dashboard/crypto_reader``, ``infra/telegram_desk``) or maps by
+name, so appending one never disturbs them, and a pre-column row stays valid unrewritten.
+
 Retention: rows are fat (they carry a JSON level summary), so the default window is short (3 days) —
 enough for a dashboard to render a recent observation trail without unbounded growth. The dashboard's
 primary read is "latest row per symbol", so history depth is a convenience, not a load-bearing need.
@@ -94,6 +98,12 @@ class ObservationSnapshotRow:
     condition_revision: int
     level_book_quality: str
     levels_json: str
+    # Additive (DC-2): the per-timeframe order-flow facts the snapshot carried, summarized by the scan
+    # lane exactly like ``levels_json`` (mirror discipline — the values are ``SymbolSnapshot``'s own
+    # ``bar_flow_facts``, never re-derived here). ``None`` = this row predates the column or the
+    # producer supplied nothing; a recorded member that is JSON ``null`` = that reading ABSTAINED on
+    # this frame (short window / no taker aggregate) — the two stay distinguishable.
+    bar_flow_json: Optional[str] = None
 
 
 def _epoch(value: datetime, name: str) -> float:
@@ -154,10 +164,29 @@ class SqliteObservationSnapshotStore:
                     condition_revision INTEGER NOT NULL,
                     level_book_quality TEXT NOT NULL,
                     levels_json TEXT NOT NULL,
+                    bar_flow_json TEXT,
                     UNIQUE (symbol, observed_at)
                 );
                 """
             )
+            self._migrate(connection)
+
+    @staticmethod
+    def _migrate(connection: sqlite3.Connection) -> None:
+        """Idempotent DDL append for a database created before a column existed.
+
+        ``CREATE TABLE IF NOT EXISTS`` is a no-op on an existing table, so a live 3-day history opened
+        by a newer build would otherwise lack ``bar_flow_json`` and every append would fail. The
+        column-presence guard makes the ALTER safe to re-run (an interrupted construction simply
+        re-adds nothing), and the column is NULLABLE so existing rows stay valid unrewritten — a
+        pre-column row honestly reports "not recorded" rather than a fabricated flow reading.
+        """
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(observation_snapshots)").fetchall()
+        }
+        if "bar_flow_json" not in columns:
+            connection.execute("ALTER TABLE observation_snapshots ADD COLUMN bar_flow_json TEXT")
 
     # -- write ---------------------------------------------------------------
 
@@ -176,13 +205,16 @@ class SqliteObservationSnapshotStore:
         level_book_quality: str,
         levels_json: str,
         mark_price: Optional[float] = None,
+        bar_flow_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
 
         Idempotent: a duplicate ``(symbol, observed_at)`` (a crash-replayed scan tick with the same
-        coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. ``mark_price`` is the
-        only nullable field — a symbol whose mark graded non-VALID still gets a row (with the health
-        diagnosis explaining why), so the observation plane is never blank for a degraded symbol.
+        coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. ``mark_price`` and
+        ``bar_flow_json`` are the nullable fields — a symbol whose mark graded non-VALID still gets a
+        row (with the health diagnosis explaining why), so the observation plane is never blank for a
+        degraded symbol, and a producer that derived no flow facts records ``NULL`` rather than an
+        empty-but-present summary.
         """
         normalized = symbol.strip().upper()
         if not normalized:
@@ -197,8 +229,8 @@ class SqliteObservationSnapshotStore:
                 INSERT OR IGNORE INTO observation_snapshots (
                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
                     regime, overlays, condition_evidence, condition_revision,
-                    level_book_quality, levels_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    level_book_quality, levels_json, bar_flow_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     normalized,
@@ -213,6 +245,7 @@ class SqliteObservationSnapshotStore:
                     int(condition_revision),
                     str(level_book_quality),
                     str(levels_json),
+                    None if bar_flow_json is None else str(bar_flow_json),
                 ),
             )
             return cursor.rowcount > 0
@@ -340,6 +373,11 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
         condition_revision=int(row["condition_revision"]),
         level_book_quality=row["level_book_quality"],
         levels_json=row["levels_json"],
+        # Column-presence guard: the store migrates its own database, but this mapper is also handed
+        # rows from a hand-built table in tests / an older dump. A missing COLUMN and a NULL value mean
+        # the same thing here ("this row carries no flow summary"), so mapping both to None is honest
+        # rather than a silent fallback — a recorded summary is never turned into None by this branch.
+        bar_flow_json=row["bar_flow_json"] if "bar_flow_json" in row.keys() else None,
     )
 
 

@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 from auto_trade.manage.lifecycle import _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
@@ -60,6 +60,24 @@ from auto_trade.scenario.models import ExitStyle, ThesisKind
 # Floating-point slack for the "position has an ADD" test (open > initial). A genuine ADD lifts
 # open_quantity by a whole leg allocation, far above this; the epsilon only absorbs rounding.
 _ADD_EPS = 1e-9
+
+# Registered operator dials (C6, 대표님 "섀도우 모드 돌리면서 튜닝 가능하도록"). The KEYS + sanity
+# BOUNDS live in ``infra.config`` (NUMERIC_TUNING_KEYS / _BOUNDS); the DEFAULT VALUES stay here at
+# the consumer — the established 다이얼 규약 (entry.buffer_atr / conditions.* / risk.*), so an
+# un-tuned runtime is byte-identical to the hard-coded defaults. ``manage`` must not import
+# ``infra`` (layer 08 -> 10 inversion), so the key strings are declared here and a contract test
+# (tests/auto_trade/app/test_manage_config_tuning.py) locks them against the registry.
+SIGNAL_EXIT_HOLD_FULL_HEALTH_KEY = "manage.signal_exit_hold_full_health"
+SIGNAL_EXIT_HOLD_FULL_HEALTH_CONTINUATION_KEY = (
+    "manage.signal_exit_hold_full_health_continuation"
+)
+SIGNAL_EXIT_HOLD_FULL_HEALTH_MEAN_REVERSION_KEY = (
+    "manage.signal_exit_hold_full_health_mean_reversion"
+)
+SIGNAL_EXIT_SCALP_GAMMA_KEY = "manage.signal_exit_scalp_gamma"
+SIGNAL_EXIT_SWING_GAMMA_KEY = "manage.signal_exit_swing_gamma"
+SIGNAL_EXIT_GIVEBACK_FLOOR_R_KEY = "manage.signal_exit_giveback_floor_r"
+SIGNAL_EXIT_GIVEBACK_SPAN_TOP_R_KEY = "manage.signal_exit_giveback_span_top_r"
 
 
 @dataclass(frozen=True)
@@ -179,6 +197,53 @@ class SignalExitConfig:
         if not self.giveback_span_top_r > self.giveback_floor_r:
             # STRICT: the ramp denominator (g1 - g0) must be positive so price_confirm is well-defined.
             raise ValueError("giveback_span_top_r must exceed giveback_floor_r (positive ramp span)")
+
+    @classmethod
+    def from_tuning(cls, tuning: Optional[Mapping[str, float]]) -> "SignalExitConfig":
+        """Build from the runtime ``numeric_tuning`` dials; every unset dial keeps its default.
+
+        The seven exposed dials are the load-bearing shape of the ratchet (the three hold-full bands,
+        the two style gammas, the giveback ramp). ``min_exit_fraction`` / ``partial_ceiling`` /
+        ``min_scale_favorable_r`` stay fixed: the first two are dust/runner mechanics rather than a
+        tuning question, and the third is DERIVED from the proof SSOT (``lifecycle._DEFAULT_PROOF_R``)
+        — exposing it would fork that constant (§7-6 no dial sprawl).
+
+        The __post_init__ invariants still bind (scalp_gamma > swing_gamma, bands strictly in (0,1),
+        positive ramp span), so an incoherent dial COMBINATION fails at boot rather than silently
+        distorting the ratchet.
+        """
+        if not tuning:
+            return cls()
+        base = cls()
+        d = dict(tuning)
+        return cls(
+            min_exit_fraction=base.min_exit_fraction,
+            partial_ceiling=base.partial_ceiling,
+            scalp_gamma=float(d.get(SIGNAL_EXIT_SCALP_GAMMA_KEY, base.scalp_gamma)),
+            swing_gamma=float(d.get(SIGNAL_EXIT_SWING_GAMMA_KEY, base.swing_gamma)),
+            hold_full_health=float(
+                d.get(SIGNAL_EXIT_HOLD_FULL_HEALTH_KEY, base.hold_full_health)
+            ),
+            hold_full_health_continuation=float(
+                d.get(
+                    SIGNAL_EXIT_HOLD_FULL_HEALTH_CONTINUATION_KEY,
+                    base.hold_full_health_continuation,
+                )
+            ),
+            hold_full_health_mean_reversion=float(
+                d.get(
+                    SIGNAL_EXIT_HOLD_FULL_HEALTH_MEAN_REVERSION_KEY,
+                    base.hold_full_health_mean_reversion,
+                )
+            ),
+            min_scale_favorable_r=base.min_scale_favorable_r,
+            giveback_floor_r=float(
+                d.get(SIGNAL_EXIT_GIVEBACK_FLOOR_R_KEY, base.giveback_floor_r)
+            ),
+            giveback_span_top_r=float(
+                d.get(SIGNAL_EXIT_GIVEBACK_SPAN_TOP_R_KEY, base.giveback_span_top_r)
+            ),
+        )
 
 
 def style_gamma(style: ExitStyle, config: SignalExitConfig) -> float:
@@ -383,6 +448,13 @@ def classify_signal_exit(
 
 
 __all__ = [
+    "SIGNAL_EXIT_GIVEBACK_FLOOR_R_KEY",
+    "SIGNAL_EXIT_GIVEBACK_SPAN_TOP_R_KEY",
+    "SIGNAL_EXIT_HOLD_FULL_HEALTH_CONTINUATION_KEY",
+    "SIGNAL_EXIT_HOLD_FULL_HEALTH_KEY",
+    "SIGNAL_EXIT_HOLD_FULL_HEALTH_MEAN_REVERSION_KEY",
+    "SIGNAL_EXIT_SCALP_GAMMA_KEY",
+    "SIGNAL_EXIT_SWING_GAMMA_KEY",
     "SignalExitConfig",
     "classify_signal_exit",
     "hold_full_health_for",

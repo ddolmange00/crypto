@@ -7,8 +7,14 @@ import pytest
 
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import DataHealthState, FieldRequirement
-from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_stack
+from auto_trade.observe.indicators import (
+    BAR_FLOW_LOOKBACK,
+    DEFAULT_EMA_STACK_PERIODS,
+    build_bar_flow_facts,
+    ema_stack,
+)
 from auto_trade.observe.models import (
+    BarFlowFacts,
     CandleBar,
     MarketConditionSet,
     MarketRegime,
@@ -202,3 +208,94 @@ def test_snapshot_rejects_trend_facts_for_a_timeframe_it_has_no_candles_for() ->
     snapshot = _ramp_snapshot()
     with pytest.raises(ValueError, match="no candles"):
         replace(snapshot, trend_facts={Timeframe.M5: snapshot.trend_facts[Timeframe.H1]})
+
+
+# ───────────────── DC-2 per-bar flow facts mount + frame_id byte-identity ─────────────────
+
+
+def _flow_ramp_bars(count: int) -> tuple[CandleBar, ...]:
+    """The same ramp, with the DC-1 taker aggregates the live kline response carries."""
+    return tuple(
+        replace(
+            bar,
+            volume=10.0,
+            taker_buy_volume=(10.0 + (2.0, -2.0, 0.0)[index % 3]) / 2.0,
+            trade_count=20 + index,
+            quote_volume=10.0 * bar.close,
+        )
+        for index, bar in enumerate(_ramp_bars(count))
+    )
+
+
+def _flow_snapshot(bars: tuple[CandleBar, ...] = ()):
+    return build_symbol_snapshot(
+        symbol="BTCUSDT",
+        fields={"mark": _observed(101.0, NOW - timedelta(seconds=1))},
+        candles={Timeframe.H1: bars or _flow_ramp_bars(39)},
+        requirements=(FieldRequirement("mark", 5, 5),),
+        market_conditions=_conditions(),
+        captured_at=NOW,
+        monotonic_now=11.0,
+    )
+
+
+def test_builder_mounts_per_timeframe_bar_flow_facts_over_the_truncated_window() -> None:
+    snapshot = _flow_snapshot()
+    facts = snapshot.bar_flow_facts[Timeframe.H1]
+
+    # A fact per timeframe with candles — the same mount contract as the DC-4 trend block.
+    assert set(snapshot.bar_flow_facts) == set(snapshot.candles)
+    assert isinstance(facts, BarFlowFacts)
+    # Derived from the SAME closed window the snapshot exposes (never the raw fetch).
+    assert facts == build_bar_flow_facts(snapshot.candles[Timeframe.H1])
+    assert facts.lookback == BAR_FLOW_LOOKBACK
+    assert facts.delta_ratio is not None and facts.delta_z is not None
+    assert facts.cvd_slope is not None and facts.divergence is not None
+
+
+def test_builder_bar_flow_facts_follow_the_watermark_truncation() -> None:
+    bars = _flow_ramp_bars(39)
+    snapshot = build_symbol_snapshot(
+        symbol="BTCUSDT",
+        fields={"mark": _observed(101.0, bars[-1].open_time)},
+        candles={Timeframe.H1: bars},
+        requirements=(FieldRequirement("mark", 100000, 100000),),
+        market_conditions=_conditions(),
+        captured_at=NOW,
+        monotonic_now=11.0,
+    )
+
+    kept = snapshot.candles[Timeframe.H1]
+    assert len(kept) == 38
+    # The truncated bar must not reach the flow reads (that would be a lookahead read).
+    assert snapshot.bar_flow_facts[Timeframe.H1] == build_bar_flow_facts(kept)
+    assert snapshot.bar_flow_facts[Timeframe.H1] != build_bar_flow_facts(bars)
+
+
+def test_builder_bar_flow_facts_abstain_on_a_window_without_taker_aggregates() -> None:
+    facts = _ramp_snapshot().bar_flow_facts[Timeframe.H1]
+
+    assert facts.lookback == BAR_FLOW_LOOKBACK
+    assert (facts.delta_ratio, facts.delta_z, facts.cvd_slope, facts.divergence) == (
+        None,
+        None,
+        None,
+        None,
+    )
+
+
+def test_builder_frame_id_is_byte_unchanged_by_the_bar_flow_mount() -> None:
+    # The frame identifies the MARKET FRAME: the DC-1 per-bar flow aggregates and this derived block
+    # are deliberately outside the fingerprint, so the SAME OHLCV window fingerprints identically
+    # whether or not the source carried the taker aggregates (and every persisted frame reference
+    # from before this slice stays valid).
+    assert _flow_snapshot().frame_id == _ramp_snapshot().frame_id
+    assert _flow_snapshot().frame_id == "frame-702843da898079c3628d4a0e"
+
+
+def test_snapshot_rejects_bar_flow_facts_for_a_timeframe_it_has_no_candles_for() -> None:
+    snapshot = _flow_snapshot()
+    with pytest.raises(ValueError, match="no candles"):
+        replace(
+            snapshot, bar_flow_facts={Timeframe.M5: snapshot.bar_flow_facts[Timeframe.H1]}
+        )

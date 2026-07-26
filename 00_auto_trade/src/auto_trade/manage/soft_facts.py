@@ -58,7 +58,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Mapping, Optional
 
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
@@ -84,6 +84,11 @@ from auto_trade.strategy.models import Side
 # them here keeps a single source so the soft fact and the lifecycle reducer can never disagree.
 _PROOF_R = _DEFAULT_PROOF_R
 _GIVEBACK_CAP = _DEFAULT_GIVEBACK_CAP
+
+# Registered operator dial (C6). Key + sanity bounds live in ``infra.config``; the DEFAULT VALUE
+# stays here at the consumer. ``manage`` never imports ``infra`` (layer inversion), so the key
+# string is declared here and a contract test locks it against the registry.
+BREAKEVEN_EARNED_R_KEY = "manage.breakeven_earned_r"
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,23 @@ class SoftFactConfig:
             or not math.isfinite(self.trend_align_min)
         ):
             raise ValueError("trend_align_min must be finite")
+
+    @classmethod
+    def from_tuning(cls, tuning: Optional[Mapping[str, float]]) -> "SoftFactConfig":
+        """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
+
+        Only ``be_earn_r`` is a dial — the R multiple at which BREAKEVEN_EARNED arms the net-BE stop
+        (the 1.0R→0.5R question the field docstring defers). ``trend_align_min`` stays fixed at the
+        neutral 0.0 boundary of an already-normalized momentum read: it is a SIGN convention, not a
+        magnitude to tune (§7-6 no dial sprawl).
+        """
+        if not tuning:
+            return cls()
+        base = cls()
+        return cls(
+            be_earn_r=float(dict(tuning).get(BREAKEVEN_EARNED_R_KEY, base.be_earn_r)),
+            trend_align_min=base.trend_align_min,
+        )
 
 
 def _finite(value: Optional[float]) -> Optional[float]:
@@ -330,4 +352,4 @@ def classify_soft_situations(
     return tuple(facts)
 
 
-__all__ = ["SoftFactConfig", "classify_soft_situations"]
+__all__ = ["BREAKEVEN_EARNED_R_KEY", "SoftFactConfig", "classify_soft_situations"]

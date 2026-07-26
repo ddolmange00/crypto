@@ -37,5 +37,47 @@
   "risk.max_drawdown_fraction": 0.15,
   "_risk.max_drawdown_fraction": "최대 낙폭 15%. 범위 (0,1].",
 
-  "_4_참고": "사이즈와 무관한 기존 다이얼도 같은 파일에서 조정 가능하다 (entry.buffer_atr, risk.edge_slope, manage.*, conditions.*, app.*_interval_seconds, execution.* 등). 전체 목록·범위는 00_auto_trade/src/auto_trade/infra/config.py 의 NUMERIC_TUNING_KEYS / NUMERIC_TUNING_BOUNDS 참조."
+  "_4_포지션_관리_신호청산_라쳇": "신호가 죽을 때 얼마나 빨리 줄이나. health 가 아래 밴드 '이상'이면 전량 홀드하고, 밴드 밑으로 감쇠할 때만 runner 까지 단계적으로 줄인다 → 밴드를 낮추면 더 오래 full 홀드(늦게 뱅크), 높이면 일찍 뱅크.",
+  "manage.signal_exit_hold_full_health": 0.6,
+  "_manage.signal_exit_hold_full_health": "MOMENTUM 기본 홀드 밴드. 범위 (0,0.99].",
+  "manage.signal_exit_hold_full_health_continuation": 0.45,
+  "_manage.signal_exit_hold_full_health_continuation": "CONTINUATION 홀드 밴드. 이 논제의 health 는 건강한 눌림에서도 ~0.5가 상한이라 기본 밴드보다 낮다. 범위 (0,0.99].",
+  "manage.signal_exit_hold_full_health_mean_reversion": 0.25,
+  "_manage.signal_exit_hold_full_health_mean_reversion": "MEAN_REVERSION 홀드 밴드. 이 논제의 health = 목표까지 남은 거리라, 낮을수록 '목적지 근처까지 홀드 후 뱅크'. 범위 (0,0.99].",
+  "manage.signal_exit_scalp_gamma": 2.0,
+  "manage.signal_exit_swing_gamma": 0.6,
+  "_manage.signal_exit_*_gamma": "라쳇 민감도 지수. >1 = 첫 약화에 크게 줄임(scalp), <1 = 되돌림 관용(swing). scalp > swing 이어야 하고(부팅 검증) 둘 다 범위 (0,10].",
+  "manage.signal_exit_giveback_floor_r": 0.25,
+  "manage.signal_exit_giveback_span_top_r": 0.75,
+  "_manage.signal_exit_giveback_*": "MOMENTUM/CONTINUATION 전용 가격-피크 게이트(R 단위). 고점에서 floor 만큼 반납할 때까지는 신호가 죽어도 전량 홀드하고, span_top 반납에서 health 라쳇 전량 적용. 올리면 '먹을 때 더 크게'(대신 반납 허용↑). span_top > floor 필수(부팅 검증). 범위 floor (0,5] / span_top (0,10].",
+
+  "_5_트레일_본절_TP1": "이익을 얼마나 넓게 두고 어디서 보호로 전환하나",
+  "manage.trail_atr_buffer_mult": 0.5,
+  "_manage.trail_atr_buffer_mult": "구조 앵커 안쪽 ATR 노이즈 버퍼 배수. 올리면 스톱이 넓어져 눌림에 안 털리지만 반납이 커진다. 범위 (0,5].",
+  "manage.trail_runner_slack": 1.5,
+  "manage.trail_runner_slack_strong": 3.0,
+  "_manage.trail_runner_slack*": "증명된 runner 의 트레일 완화 2단(일반 / 강추세+구조여유). 위 버퍼에 곱해진다. strong >= 일반 >= 1.0 이어야 한다(1.0 = 완화 없음, 1 미만은 winner 를 조이는 방향이라 부팅에서 거부). 범위 (0,10].",
+  "manage.breakeven_earned_r": 1.0,
+  "_manage.breakeven_earned_r": "이 R 을 벌면 BREAKEVEN_EARNED 이 순-본절(수수료 포함) 스톱을 건다. 낮추면 더 빨리 무위험이 되지만 그만큼 일찍 털릴 수 있다. 범위 (0,10].",
+  "manage.min_bars_before_breakeven": 3,
+  "_manage.min_bars_before_breakeven": "본절 이동 전 최소 생존 봉수(정수, 소수는 절단). 범위 (0,100].",
+  "manage.tp1_scaleout_base": 0.5,
+  "_manage.tp1_scaleout_base": "TP1 기본 축소 비율(확신도에 따라 min 0.3 ~ max 0.7 사이로 이동). 이 두 경계 밖 값은 부팅 실패. 범위 (0,0.99].",
+
+  "_6_불타기_피라미드": "이익 중인 포지션에 추가로 얹는 조건 (2차 진입 = 조건부 분할, 마틴게일 아님)",
+  "manage.pyramid_proof_r": 0.5,
+  "_manage.pyramid_proof_r": "불타기 허용 최소 증명 R. 주의: 사이즈 상한(증명 보존 규칙)은 별도로 0.5R 기준을 쓰므로 이 값을 낮춰도 0.5R 미만에서는 실제 추가가 안 된다. 범위 (0,5].",
+  "manage.pyramid_max_adds": 3,
+  "_manage.pyramid_max_adds": "포지션당 불타기 추가 횟수 상한(1차 + 3 = Turtle 4유닛). 정수, 범위 (0,20].",
+  "manage.pyramid_retrace_min_r": 0.2,
+  "manage.pyramid_retrace_max_r": 0.5,
+  "_manage.pyramid_retrace_*": "얕은 되돌림 밴드(고점 대비 R). min 밑 = 눌림 없음(추격 금지), max 위 = 추세 훼손(추가 금지). 실효 상한은 lifecycle giveback cap 0.5 와의 min 이라 0.5 위로 올려도 무효. min < 실효 max 필수(부팅 검증). 범위 (0,5].",
+  "manage.pyramid_min_room_atr": 1.0,
+  "_manage.pyramid_min_room_atr": "다음 반대편 매물대까지 최소 runway(ATR 배수). 배리어 코앞 불타기 방지. 범위 (0,10].",
+
+  "_7_구조_배리어_익절": "이익 중 이동이 매물대에서 거부되면(관통 후 되돌아 마감) 그 자리서 뱅크",
+  "manage.profit_barrier_min_favorable_r": 0.3,
+  "_manage.profit_barrier_min_favorable_r": "배리어 거부 익절의 승자 하한 R. 올리면 더 큰 이익에서만 뱅크한다. 범위 (0,5].",
+
+  "_8_참고": "그 외 다이얼도 같은 파일에서 조정 가능하다 (entry.buffer_atr, risk.edge_slope, manage.invalidation_decisive_atr_mult*, conditions.*, app.*_interval_seconds, execution.*, venue.*, macro.* 등). 전체 목록·범위는 00_auto_trade/src/auto_trade/infra/config.py 의 NUMERIC_TUNING_KEYS / NUMERIC_TUNING_BOUNDS 참조."
 }

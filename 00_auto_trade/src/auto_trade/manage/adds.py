@@ -92,7 +92,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.ports import ManageFrame
@@ -101,6 +101,14 @@ from auto_trade.manage.soft_facts import _finite
 from auto_trade.observe.indicators import confirmed_swing_highs, confirmed_swing_lows
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
+
+# Registered operator dials (C6). Keys + sanity bounds live in ``infra.config``; the DEFAULT VALUES
+# stay here at the consumer. ``manage`` never imports ``infra`` (layer inversion), so the key strings
+# are declared here and a contract test locks them against the registry.
+PYRAMID_PROOF_R_KEY = "manage.pyramid_proof_r"
+PYRAMID_MAX_ADDS_KEY = "manage.pyramid_max_adds"
+PYRAMID_RETRACE_MIN_R_KEY = "manage.pyramid_retrace_min_r"
+PYRAMID_RETRACE_MAX_R_KEY = "manage.pyramid_retrace_max_r"
 
 
 @dataclass(frozen=True)
@@ -227,6 +235,48 @@ class AddConfig:
                 raise ValueError(f"{name} must be finite and non-negative")
         if self.favor_weight_conviction + self.favor_weight_regime + self.favor_weight_macro <= 0:
             raise ValueError("favor weights must sum to a positive total")
+
+    @classmethod
+    def from_tuning(cls, tuning: Optional[Mapping[str, float]]) -> "AddConfig":
+        """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
+
+        The four exposed dials are the pyramid's firing envelope: the proof gate, the Turtle unit
+        cap, and the shallow-retrace band. ``swing_pivot_k`` (an indicator organ period) and the
+        favorability floor/weights (a 09-IC reweight family, not a live knob) stay fixed (§7-6).
+
+        SCOPE CAVEAT — ``pyramid_proof_r`` governs only the PYRAMID_PROOF_READY *gate*. The separate
+        proof-PRESERVING quantity cap (:func:`proof_preserving_add_quantity_cap`) is pinned to
+        ``lifecycle._DEFAULT_PROOF_R`` on purpose: it answers "does the blended peak R stay above the
+        level the runner trail needs?", which is the TRAIL's constant (``payoff.min_proven_r``), not
+        this gate's. Lowering this dial therefore opens the gate earlier while the cap still returns
+        ``None`` below 0.5R (no add possible) — the sizing rule remains the binding constraint, so the
+        dial cannot smuggle in an unproven pyramid.
+
+        ``rebound_retrace_max_r`` above the lifecycle giveback cap (0.5R) is INERT by construction
+        (:attr:`effective_retrace_max_r` takes the min), and the __post_init__ emptiness check still
+        rejects a band whose min sits at/above that effective max.
+        """
+        if not tuning:
+            return cls()
+        base = cls()
+        d = dict(tuning)
+        return cls(
+            pyramid_proof_r=float(d.get(PYRAMID_PROOF_R_KEY, base.pyramid_proof_r)),
+            # One numeric registry -> the dial arrives as a float; the field is an int the dataclass
+            # validates as >= 1, so truncate deterministically here.
+            pyramid_max_adds=int(d.get(PYRAMID_MAX_ADDS_KEY, base.pyramid_max_adds)),
+            rebound_retrace_min_r=float(
+                d.get(PYRAMID_RETRACE_MIN_R_KEY, base.rebound_retrace_min_r)
+            ),
+            rebound_retrace_max_r=float(
+                d.get(PYRAMID_RETRACE_MAX_R_KEY, base.rebound_retrace_max_r)
+            ),
+            swing_pivot_k=base.swing_pivot_k,
+            favorability_floor=base.favorability_floor,
+            favor_weight_conviction=base.favor_weight_conviction,
+            favor_weight_regime=base.favor_weight_regime,
+            favor_weight_macro=base.favor_weight_macro,
+        )
 
 
 @dataclass(frozen=True)
@@ -734,6 +784,10 @@ def _latest_on_side(
 
 __all__ = [
     "PYRAMID_LEG_PREFIX",
+    "PYRAMID_MAX_ADDS_KEY",
+    "PYRAMID_PROOF_R_KEY",
+    "PYRAMID_RETRACE_MAX_R_KEY",
+    "PYRAMID_RETRACE_MIN_R_KEY",
     "AddConfig",
     "PlannedAddLeg",
     "add_favorability",

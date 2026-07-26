@@ -6,6 +6,7 @@ import pytest
 
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
+    BarFlowFacts,
     BookLevel,
     CandleBar,
     MarketConditionSet,
@@ -114,6 +115,48 @@ def test_candle_rejects_taker_buy_volume_above_total_volume():
 def test_candle_rejects_taker_buy_quote_above_quote_volume():
     with pytest.raises(ValueError, match="taker_buy_quote_volume"):
         _bar_with(quote_volume=100.0, taker_buy_quote_volume=100.5)
+
+
+def test_bar_flow_facts_accept_a_fully_absent_block():
+    # Every member abstains independently, so a short / pre-DC-1 window is a well-formed fact.
+    facts = BarFlowFacts(
+        lookback=14, delta_ratio=None, delta_z=None, cvd_slope=None, divergence=None
+    )
+
+    assert facts.lookback == 14
+    assert (facts.delta_ratio, facts.delta_z, facts.cvd_slope, facts.divergence) == (
+        None,
+        None,
+        None,
+        None,
+    )
+
+
+def _flow_facts(**overrides):
+    payload = dict(lookback=14, delta_ratio=0.4, delta_z=1.5, cvd_slope=0.2, divergence=-0.3)
+    payload.update(overrides)
+    return BarFlowFacts(**payload)
+
+
+@pytest.mark.parametrize("bad", (1, 0, -3, 14.0, True))
+def test_bar_flow_facts_reject_a_non_lookback(bad):
+    with pytest.raises(ValueError, match="lookback"):
+        _flow_facts(lookback=bad)
+
+
+@pytest.mark.parametrize("field", ("delta_ratio", "delta_z", "cvd_slope", "divergence"))
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_bar_flow_facts_reject_a_non_finite_member(field, bad):
+    with pytest.raises(ValueError, match=field):
+        _flow_facts(**{field: bad})
+
+
+@pytest.mark.parametrize("field", ("delta_ratio", "divergence"))
+@pytest.mark.parametrize("bad", (1.5, -1.5))
+def test_bar_flow_facts_reject_an_out_of_band_bounded_member(field, bad):
+    # Both are bounded ratios by construction (imbalance / rank gap): out-of-band is a wiring defect.
+    with pytest.raises(ValueError, match=field):
+        _flow_facts(**{field: bad})
 
 
 def _bar_with(**flow):

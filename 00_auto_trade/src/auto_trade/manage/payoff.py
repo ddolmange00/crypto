@@ -34,7 +34,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Optional
+from typing import Mapping, Optional
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality, LevelKind
 from auto_trade.levels.query import (
@@ -55,6 +55,16 @@ from auto_trade.strategy.models import Side
 # Only VPVR high-volume nodes / point-of-control are "major" enough to anchor a trail;
 # thinner structural kinds are ignored so the trail rests on real acceptance zones.
 _MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+
+# Registered operator dials (C6). Keys + sanity bounds live in ``infra.config``; the DEFAULT VALUES
+# stay here at the consumer (the established 다이얼 규약 — an un-tuned runtime is byte-identical).
+# ``manage`` never imports ``infra`` (layer inversion), so the key strings are declared here and a
+# contract test locks them against the registry.
+TRAIL_ATR_BUFFER_MULT_KEY = "manage.trail_atr_buffer_mult"
+TRAIL_RUNNER_SLACK_KEY = "manage.trail_runner_slack"
+TRAIL_RUNNER_SLACK_STRONG_KEY = "manage.trail_runner_slack_strong"
+MIN_BARS_BEFORE_BREAKEVEN_KEY = "manage.min_bars_before_breakeven"
+TP1_SCALEOUT_BASE_KEY = "manage.tp1_scaleout_base"
 
 # ── Stop-candidate outcome vocabulary (F8, SL-1) ──────────────────────────────
 # A stop candidate that comes back ``None`` used to collapse FOUR distinct states into one
@@ -266,6 +276,69 @@ class PayoffConfig:
                 raise ValueError(
                     "round_trip_cost_fraction must be >= round_trip_fee_fraction"
                 )
+
+    @classmethod
+    def from_tuning(
+        cls,
+        tuning: Optional[Mapping[str, float]],
+        *,
+        round_trip_fee_fraction: Optional[float] = None,
+        round_trip_cost_fraction: Optional[float] = None,
+        min_stop_fee_mult: Optional[float] = None,
+    ) -> "PayoffConfig":
+        """Build from the runtime ``numeric_tuning`` dials + the composition root's fee co-injection.
+
+        Two DISTINCT input classes, deliberately separated:
+
+          * the three keyword arguments are the FEE-DERIVED economics the composition root resolves
+            from ONE ``app.fees`` source (fee, fee+latency cost, the 06 ``max_entry_cost_r`` inverse).
+            They are NOT operator dials — moving them independently of the fee SSOT is exactly the
+            dual-pricing bug the co-injection exists to prevent. ``None`` keeps the dataclass default.
+          * the tuning mapping supplies the five registered manage dials: the trail's ATR noise
+            buffer, its two runner slack tiers, the bars-before-breakeven gate, and the TP1 scale-out
+            base fraction. Every unset dial keeps its default.
+
+        ``atr_period`` / ``swing_pivot_k`` / the conviction buffer span / ``min_proven_r`` stay fixed:
+        the first two are indicator-organ periods shared with observe, and ``min_proven_r`` is the
+        proof SSOT (``lifecycle._DEFAULT_PROOF_R``) that ``adds`` and ``signal_exit`` also read — a
+        dial there would fork one constant into three (§7-6).
+
+        The __post_init__ invariants still bind (slack tiers ordered and >= 1.0, TP1
+        ``min <= base <= max``, cost >= fee), so an out-of-family dial fails at boot loudly.
+        """
+        base = cls()
+        d = dict(tuning) if tuning else {}
+        return cls(
+            trail_atr_buffer_mult=float(
+                d.get(TRAIL_ATR_BUFFER_MULT_KEY, base.trail_atr_buffer_mult)
+            ),
+            trail_runner_slack=float(
+                d.get(TRAIL_RUNNER_SLACK_KEY, base.trail_runner_slack)
+            ),
+            trail_runner_slack_strong=float(
+                d.get(TRAIL_RUNNER_SLACK_STRONG_KEY, base.trail_runner_slack_strong)
+            ),
+            # The dial arrives as a float (one numeric registry); the field is an int the
+            # dataclass validates as >= 1, so a fractional dial truncates deterministically here
+            # rather than raising a type error deep in a bar comparison.
+            min_bars_before_breakeven=int(
+                d.get(MIN_BARS_BEFORE_BREAKEVEN_KEY, base.min_bars_before_breakeven)
+            ),
+            tp1_scaleout_base=float(
+                d.get(TP1_SCALEOUT_BASE_KEY, base.tp1_scaleout_base)
+            ),
+            min_stop_fee_mult=(
+                base.min_stop_fee_mult if min_stop_fee_mult is None else float(min_stop_fee_mult)
+            ),
+            round_trip_fee_fraction=(
+                base.round_trip_fee_fraction
+                if round_trip_fee_fraction is None
+                else float(round_trip_fee_fraction)
+            ),
+            round_trip_cost_fraction=(
+                None if round_trip_cost_fraction is None else float(round_trip_cost_fraction)
+            ),
+        )
 
     def round_trip_cost(self) -> float:
         """The round-trip cost a position must clear to leave: fees + latency, else fees alone.
@@ -811,7 +884,12 @@ def tp1_scaleout_fraction(conviction: Conviction, config: PayoffConfig) -> float
 
 
 __all__ = [
+    "MIN_BARS_BEFORE_BREAKEVEN_KEY",
     "PayoffConfig",
+    "TP1_SCALEOUT_BASE_KEY",
+    "TRAIL_ATR_BUFFER_MULT_KEY",
+    "TRAIL_RUNNER_SLACK_KEY",
+    "TRAIL_RUNNER_SLACK_STRONG_KEY",
     "STOP_ABSTAIN_BELOW_PROOF",
     "STOP_ABSTAIN_NO_ANCHOR",
     "STOP_ABSTAIN_NO_IMPROVEMENT",

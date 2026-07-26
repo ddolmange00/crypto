@@ -298,6 +298,59 @@ class TrendFacts:
 
 
 @dataclass(frozen=True)
+class BarFlowFacts:
+    """Per-timeframe order-flow facts of one closed-bar window: taker delta + CVD reads (DC-2).
+
+    Values only — whether "price made a high the flow did not confirm" *matters* is a judgment owned
+    by 03/08; this fact carries only the measured readings. Produced by
+    ``observe/indicators.py::build_bar_flow_facts`` from the DC-1 per-bar taker aggregates (the same
+    kline response that carries OHLCV), so a consumer never re-derives the delta math. Every member
+    abstains independently with ``None`` — a window whose source carried no taker aggregate, or one
+    shorter than ``lookback``, is a well-formed fact with absent members, never a fabricated 0.0
+    (0.0 delta is a REAL perfectly-balanced bar and must stay distinguishable from an unknown one).
+
+    Every member is dimensionless, so the readings are comparable across symbols and timeframes:
+
+    * ``delta_ratio`` — the newest bar's taker imbalance ``delta / volume`` in ``[-1, +1]``
+      (-1 = every contract traded into the bid, +1 = into the ask).
+    * ``delta_z`` — robust (median/MAD) z of the newest bar's taker delta against the STRICTLY
+      EARLIER bars of the window (no self-inclusion), gated by a min-n floor.
+    * ``cvd_slope`` — least-squares slope per bar of the cumulative volume delta over ``lookback``
+      bars, in units of that window's own mean bar volume.
+    * ``divergence`` — the rank gap ``price_rank - cvd_rank`` in ``[-1, +1]``, each rank being the
+      min-max position of the last value inside its own ``lookback`` window: positive = price sits
+      higher in its range than the CVD does in its (a high unconfirmed by flow), negative = the
+      mirror. No threshold is applied — the gap is the fact.
+    """
+
+    lookback: int
+    delta_ratio: Optional[float]
+    delta_z: Optional[float]
+    cvd_slope: Optional[float]
+    divergence: Optional[float]
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.lookback, bool)
+            or not isinstance(self.lookback, int)
+            or self.lookback < 2
+        ):
+            raise ValueError("bar flow facts lookback must be an integer of at least two")
+        for name in ("delta_ratio", "delta_z", "cvd_slope", "divergence"):
+            value = getattr(self, name)
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"bar flow facts {name} must be finite when present")
+        # Both of these are BOUNDED ratios by construction (an imbalance share and a rank gap), so an
+        # out-of-band value is a wiring/derivation defect rather than an extreme market — fail closed
+        # here (same stance as the OHLC coherence guard) instead of letting it reach a consumer that
+        # would read, say, a 1.5 imbalance as "more one-sided than fully one-sided".
+        for name in ("delta_ratio", "divergence"):
+            value = getattr(self, name)
+            if value is not None and not -1.0 <= value <= 1.0:
+                raise ValueError(f"bar flow facts {name} must lie in [-1, +1]")
+
+
+@dataclass(frozen=True)
 class BookLevel:
     price: float
     quantity: float
@@ -344,6 +397,7 @@ class OrderBookSnapshot:
 
 
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
+_NO_BAR_FLOW_FACTS: Mapping[Timeframe, "BarFlowFacts"] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -364,6 +418,13 @@ class SymbolSnapshot:
     # an empty mapping means "this producer did not derive them", never "flat trend".
     # NOT part of the frame_id fingerprint — see the rationale in builder.py's identity dict.
     trend_facts: Mapping[Timeframe, "TrendFacts"] = _NO_TREND_FACTS
+    # ── Additive derived order-flow block (DC-2, optional, default absent) ─────
+    # One :class:`BarFlowFacts` per timeframe with candles, derived by ``observe/builder.py`` from the
+    # SAME watermark-truncated closed window as ``trend_facts`` above (same mount contract, same
+    # anti-lookahead guarantee) out of the DC-1 per-bar taker aggregates. Additive with an empty
+    # default: an empty mapping means "this producer did not derive them", never "balanced flow".
+    # Also OUTSIDE the frame_id fingerprint (same rationale as the trend block).
+    bar_flow_facts: Mapping[Timeframe, "BarFlowFacts"] = _NO_BAR_FLOW_FACTS
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -412,8 +473,18 @@ class SymbolSnapshot:
                     f"trend_facts carry timeframe '{timeframe.value}' with no candles"
                 )
 
+        copied_flow = dict(self.bar_flow_facts)
+        for timeframe, flow_facts in copied_flow.items():
+            if not isinstance(flow_facts, BarFlowFacts):
+                raise ValueError("bar_flow_facts values must be BarFlowFacts")
+            if timeframe not in copied_candles:
+                raise ValueError(
+                    f"bar_flow_facts carry timeframe '{timeframe.value}' with no candles"
+                )
+
         object.__setattr__(self, "frame_id", frame_id)
         object.__setattr__(self, "symbol", symbol)
         object.__setattr__(self, "fields", MappingProxyType(copied_fields))
         object.__setattr__(self, "candles", MappingProxyType(copied_candles))
         object.__setattr__(self, "trend_facts", MappingProxyType(copied_trend))
+        object.__setattr__(self, "bar_flow_facts", MappingProxyType(copied_flow))

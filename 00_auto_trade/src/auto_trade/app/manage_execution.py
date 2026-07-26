@@ -123,6 +123,7 @@ from auto_trade.manage.conviction import (
     GroupEvidence,
     synthesize_conviction,
 )
+from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
 from auto_trade.manage.flow_facts import AdverseFlowConfig, FlowReads, ReversalConfig
@@ -139,6 +140,7 @@ from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import ManageTickPlan, run_manage_tick, more_protective_stop
+from auto_trade.manage.signal_exit import SignalExitConfig
 from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.risk.management import (
     build_open_position_context,
@@ -780,6 +782,11 @@ class ManageExecutionPipeline:
         add_config: Optional[AddConfig] = None,
         reversal_config: Optional[ReversalConfig] = None,
         adverse_flow_config: Optional[AdverseFlowConfig] = None,
+        # C6 (2026-07-26) 관리층 튜닝 표면: 이 둘은 주입 seam 자체가 없어서 ``run_manage_tick`` 이
+        # 매 tick 자기 기본 인스턴스를 만들어 썼다(signal-exit 라쳇) / 모듈 상수였다(profit barrier).
+        # None = consumer 기본값(byte-identical); composition root 가 다이얼로 만든 인스턴스를 넣는다.
+        signal_exit_config: Optional[SignalExitConfig] = None,
+        profit_barrier_config: Optional[ProfitBarrierConfig] = None,
         # S1 (2026-07-24) chop-shakeout 결정성 게이트. None = 게이트 휴면 → STRUCTURAL_INVALIDATION 은
         # 닫힌봉 이탈이면 즉시 발화(pre-S1 byte-identical). composition 이 env 로 활성 config 를 주입한다.
         invalidation_decisiveness_config: Optional[InvalidationDecisivenessConfig] = None,
@@ -867,6 +874,11 @@ class ManageExecutionPipeline:
         self._add_config = add_config or AddConfig()
         self._reversal_config = reversal_config or ReversalConfig()
         self._adverse_flow_config = adverse_flow_config or AdverseFlowConfig()
+        # C6: resolved ONCE per pipeline (not per tick) and threaded into run_manage_tick, so the
+        # classify pass and the geometry pass read one config instance — same discipline as the
+        # payoff/soft/add configs above.
+        self._signal_exit_config = signal_exit_config or SignalExitConfig()
+        self._profit_barrier_config = profit_barrier_config or ProfitBarrierConfig()
         self._candle_timeframe = candle_timeframe
         self._reversal_htf_timeframe = reversal_htf_timeframe
         self._protection_expiry = protection_expiry
@@ -1167,6 +1179,9 @@ class ManageExecutionPipeline:
             # line down to the bounded hold_floor_r. None → byte-identical to the pre-B4 tick.
             macro_context=macro_context,
             risk_score_config=self._risk_score_config,
+            # C6: the tuned manage configs (defaults when no dial is set → byte-identical).
+            signal_exit_config=self._signal_exit_config,
+            profit_barrier_config=self._profit_barrier_config,
         )
         for entry in plan.journal_entries:
             logger.info(

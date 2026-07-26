@@ -14,7 +14,7 @@ from auto_trade.observe.health import (
     FieldRequirement,
     assess_fields,
 )
-from auto_trade.observe.indicators import build_trend_facts
+from auto_trade.observe.indicators import build_bar_flow_facts, build_trend_facts
 from auto_trade.observe.models import CandleBar, MarketConditionSet, SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import Observed
 
@@ -172,12 +172,14 @@ def build_symbol_snapshot(
             )
         },
         "condition_revision": market_conditions.revision,
-        # Deliberately ABSENT from the fingerprint: the DC-4 ``trend_facts`` block (and the
-        # DC-1 per-bar flow fields, same rationale). The frame_id identifies the *market
-        # frame*, and every trend fact is a pure function of the closed candles already
-        # hashed above plus statically declared periods — adding it would contribute zero
-        # discriminating power while breaking byte-identity with every pre-DC-4 frame_id
-        # (and with every persisted decision that references one).
+        # Deliberately ABSENT from the fingerprint: the DC-4 ``trend_facts`` block, the DC-2
+        # ``bar_flow_facts`` block, and the DC-1 per-bar flow fields they derive from (one
+        # rationale for all three). The frame_id identifies the *market frame*, and every
+        # derived fact is a pure function of the closed candles already hashed above plus
+        # statically declared periods — adding it would contribute zero discriminating power
+        # while breaking byte-identity with every pre-DC-4 frame_id (and with every persisted
+        # decision that references one). Note this also means the SAME OHLCV window fingerprints
+        # identically whether or not the source carried the taker aggregates.
     }
     encoded = json.dumps(
         identity, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str
@@ -196,6 +198,12 @@ def build_symbol_snapshot(
         # consumer reads is computed over exactly the bars the snapshot exposes.
         trend_facts={
             timeframe: build_trend_facts(series)
+            for timeframe, series in closed_candles.items()
+        },
+        # Same window, same anti-lookahead guarantee as the trend block above: the per-bar taker
+        # delta / CVD reads are derived from the truncated closed candles, never the raw fetch.
+        bar_flow_facts={
+            timeframe: build_bar_flow_facts(series)
             for timeframe, series in closed_candles.items()
         },
     )

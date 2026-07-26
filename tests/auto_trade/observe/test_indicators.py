@@ -15,14 +15,21 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.observe.indicators import (
+    BAR_FLOW_LOOKBACK,
+    BAR_FLOW_MIN_SAMPLES,
     DEFAULT_EMA_STACK_PERIODS,
     TREND_ATR_PERIOD,
     average_trade_size,
+    bar_delta_ratio,
+    bar_delta_robust_z,
     bar_taker_delta,
+    build_bar_flow_facts,
     build_trend_facts,
     confirmed_swing_highs,
     confirmed_swing_lows,
     cumulative_volume_delta,
+    cvd_price_divergence,
+    cvd_slope_per_bar,
     ema_series,
     ema_stack,
     normalized_slope,
@@ -232,6 +239,188 @@ def test_average_trade_size_divides_volume_by_trade_count():
 @pytest.mark.parametrize("trades", (None, 0))
 def test_average_trade_size_absent_without_a_positive_trade_count(trades):
     assert average_trade_size(_flow_bar(0, volume=10.0, trades=trades)) is None
+
+
+# ─────────────── derived per-bar flow facts (DC-2: delta z / CVD slope / divergence) ───────────────
+#
+# The DC-1 organs above are the raw math; this block is the derived-fact layer the snapshot mounts.
+# Every read must be (a) dimensionless (comparable across symbols/timeframes), (b) side-symmetric,
+# and (c) ABSENT rather than fabricated when the taker aggregates are missing or the window is short.
+
+
+def _delta_bar(index: int, *, delta: float, volume: float = 10.0, close: float = 100.0) -> CandleBar:
+    """A bar whose taker delta is exactly ``delta`` (taker_buy = (volume + delta) / 2)."""
+    return CandleBar(
+        open_time=BASE + timedelta(hours=index),
+        close_time=BASE + timedelta(hours=index + 1),
+        open=close,
+        high=close + 1.0,
+        low=close - 1.0,
+        close=close,
+        volume=volume,
+        taker_buy_volume=(volume + delta) / 2.0,
+    )
+
+
+def test_bar_delta_ratio_is_the_dimensionless_taker_imbalance():
+    assert bar_delta_ratio(_flow_bar(0, volume=10.0, taker_buy=7.0)) == pytest.approx(0.4)
+    assert bar_delta_ratio(_flow_bar(0, volume=10.0, taker_buy=3.0)) == pytest.approx(-0.4)
+    # Fully one-sided bars saturate at the +-1 bounds the model invariant guarantees.
+    assert bar_delta_ratio(_flow_bar(0, volume=10.0, taker_buy=10.0)) == pytest.approx(1.0)
+    assert bar_delta_ratio(_flow_bar(0, volume=10.0, taker_buy=0.0)) == pytest.approx(-1.0)
+    # Scale invariance: the ratio of a 1000x larger bar with the same imbalance is identical.
+    assert bar_delta_ratio(_flow_bar(0, volume=10000.0, taker_buy=7000.0)) == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(
+    "bar",
+    (
+        _flow_bar(0, volume=10.0),  # source carried no taker aggregate
+        _flow_bar(0, volume=0.0, taker_buy=0.0),  # no traded volume -> no imbalance
+    ),
+)
+def test_bar_delta_ratio_abstains_without_a_measurable_imbalance(bar):
+    assert bar_delta_ratio(bar) is None
+
+
+def _cycled_delta(index: int) -> float:
+    """A +2 / -2 / 0 cycle: median 0 with a non-degenerate MAD of 2 at any window length >= 3."""
+    return (2.0, -2.0, 0.0)[index % 3]
+
+
+def test_bar_delta_robust_z_standardizes_the_newest_bar_against_the_earlier_ones():
+    # 20 baseline bars on the +2/-2/0 cycle -> median 0, MAD 2 (sigma = 2 * 1.4826); newest delta +6.
+    baseline = [_delta_bar(index, delta=_cycled_delta(index)) for index in range(20)]
+    series = (*baseline, _delta_bar(20, delta=6.0))
+
+    assert bar_delta_robust_z(series) == pytest.approx(6.0 / (2.0 * 1.4826))
+    # Side symmetry: the mirrored tape yields the mirrored z.
+    mirrored = tuple(
+        _delta_bar(index, delta=-bar_taker_delta(bar)) for index, bar in enumerate(series)
+    )
+    assert bar_delta_robust_z(mirrored) == pytest.approx(-6.0 / (2.0 * 1.4826))
+
+
+def test_bar_delta_robust_z_abstains_below_the_min_n_floor():
+    # The floor is the tree's existing robust-z min-n (binance_rest _DIVERGENCE_MIN_SAMPLES), not new.
+    assert BAR_FLOW_MIN_SAMPLES == 20
+    thin = tuple(_delta_bar(index, delta=_cycled_delta(index)) for index in range(19)) + (
+        _delta_bar(19, delta=6.0),
+    )  # 19 baseline bars < 20
+
+    assert bar_delta_robust_z(thin) is None
+    # Only the floor blocked it: the same window standardizes once the floor admits 19 samples.
+    assert bar_delta_robust_z(thin, min_samples=19) == pytest.approx(6.0 / (2.0 * 1.4826))
+
+
+def test_bar_delta_robust_z_abstains_when_the_current_or_the_baseline_is_absent():
+    baseline = [_delta_bar(index, delta=_cycled_delta(index)) for index in range(20)]
+    # The newest bar carries no taker aggregate -> the read it standardizes does not exist.
+    assert bar_delta_robust_z((*baseline, _flow_bar(20, volume=10.0))) is None
+    # A dispersion-free baseline (MAD 0) has no z scale -> absent, never a divide-by-zero.
+    flat = tuple(_delta_bar(index, delta=2.0) for index in range(20))
+    assert bar_delta_robust_z((*flat, _delta_bar(20, delta=6.0))) is None
+    assert bar_delta_robust_z(()) is None
+    assert bar_delta_robust_z((_delta_bar(0, delta=1.0),)) is None
+
+
+def test_cvd_slope_reads_in_mean_bar_volume_units_per_bar():
+    # Constant +2 delta per bar on 10.0-volume bars: CVD climbs 2 per bar = 0.2 mean-bar-volumes.
+    buying = tuple(_delta_bar(index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK))
+    selling = tuple(_delta_bar(index, delta=-2.0) for index in range(BAR_FLOW_LOOKBACK))
+    balanced = tuple(_delta_bar(index, delta=0.0) for index in range(BAR_FLOW_LOOKBACK))
+
+    assert cvd_slope_per_bar(buying) == pytest.approx(0.2)
+    assert cvd_slope_per_bar(selling) == pytest.approx(-0.2)
+    assert cvd_slope_per_bar(balanced) == pytest.approx(0.0)
+    # Dimensionless: a 1000x larger tape with the same imbalance reads the same slope.
+    scaled = tuple(
+        _delta_bar(index, delta=2000.0, volume=10000.0) for index in range(BAR_FLOW_LOOKBACK)
+    )
+    assert cvd_slope_per_bar(scaled) == pytest.approx(0.2)
+
+
+def test_cvd_slope_reads_only_the_lookback_window_so_the_slice_level_cannot_leak():
+    # The CVD LEVEL is slice-relative (the running sum restarts at the slice); the slope is not, so a
+    # longer prefix history must not move it.
+    prefix = tuple(_delta_bar(index, delta=-5.0) for index in range(16))
+    window = tuple(
+        _delta_bar(16 + index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK)
+    )
+
+    assert cvd_slope_per_bar(prefix + window) == pytest.approx(cvd_slope_per_bar(window))
+
+
+def test_cvd_slope_abstains_on_a_short_window_or_a_taker_hole():
+    window = [_delta_bar(index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK)]
+    assert cvd_slope_per_bar(tuple(window[:-1])) is None  # fewer than lookback bars
+    holed = tuple(window[:-1]) + (_flow_bar(BAR_FLOW_LOOKBACK - 1, volume=10.0),)
+    assert cvd_slope_per_bar(holed) is None  # a hole makes the cumulative sum unrecoverable
+    zero_volume = tuple(
+        _delta_bar(index, delta=0.0, volume=0.0) for index in range(BAR_FLOW_LOOKBACK)
+    )
+    assert cvd_slope_per_bar(zero_volume) is None  # no volume unit -> no dimensionless reading
+
+
+def test_cvd_price_divergence_is_the_rank_gap_between_price_and_the_cvd():
+    # Price closes at its window HIGH (rank 1.0) while the CVD peaked mid-window and faded: the
+    # classic "new high unconfirmed by flow" reading, positive by construction.
+    bars = []
+    for index in range(7):
+        bars.append(_delta_bar(index, delta=2.0, close=100.0 + index))
+    for index in range(7, BAR_FLOW_LOOKBACK):
+        bars.append(_delta_bar(index, delta=-1.0, close=100.0 + index))
+    # CVD: 2,4,..,14 then 13,12,..,7 -> min 2, max 14, last 7 -> rank 5/12; price rank 1.0.
+    assert cvd_price_divergence(tuple(bars)) == pytest.approx(1.0 - 5.0 / 12.0)
+
+    # Mirror (price at its window LOW while the CVD held up) yields the mirrored sign.
+    mirrored = [
+        _delta_bar(index, delta=-bar_taker_delta(bar), close=200.0 - bar.close)
+        for index, bar in enumerate(bars)
+    ]
+    assert cvd_price_divergence(tuple(mirrored)) == pytest.approx(-(1.0 - 5.0 / 12.0))
+
+
+def test_cvd_price_divergence_abstains_without_a_range_on_either_axis():
+    flat_price = tuple(
+        _delta_bar(index, delta=2.0 if index % 2 == 0 else -1.0, close=100.0)
+        for index in range(BAR_FLOW_LOOKBACK)
+    )
+    flat_cvd = tuple(
+        _delta_bar(index, delta=0.0, close=100.0 + index) for index in range(BAR_FLOW_LOOKBACK)
+    )
+
+    assert cvd_price_divergence(flat_price) is None
+    assert cvd_price_divergence(flat_cvd) is None
+    assert cvd_price_divergence(flat_price[:-1]) is None  # short window
+
+
+def test_build_bar_flow_facts_assembles_the_declared_reads_over_one_window():
+    series = tuple(
+        _delta_bar(index, delta=_cycled_delta(index), close=100.0 + index)
+        for index in range(24)
+    ) + (_delta_bar(24, delta=6.0, close=124.0),)
+    facts = build_bar_flow_facts(series)
+
+    # The flow horizon IS the 빗각 horizon — one window for the price-drift and flow-drift pair.
+    assert facts.lookback == BAR_FLOW_LOOKBACK == TREND_ATR_PERIOD
+    assert facts.delta_ratio == bar_delta_ratio(series[-1])
+    assert facts.delta_z == bar_delta_robust_z(series, min_samples=BAR_FLOW_MIN_SAMPLES)
+    assert facts.cvd_slope == cvd_slope_per_bar(series, lookback=BAR_FLOW_LOOKBACK)
+    assert facts.divergence == cvd_price_divergence(series, lookback=BAR_FLOW_LOOKBACK)
+    assert facts.delta_z is not None and facts.cvd_slope is not None
+
+
+def test_build_bar_flow_facts_abstains_member_wise_on_a_pre_dc1_window():
+    # A window whose source carried no taker aggregates (or an empty one) is a well-formed fact with
+    # every member absent — never a fabricated 0.0 flow reading.
+    plain = tuple(_flow_bar(index, volume=10.0) for index in range(30))
+    for facts in (build_bar_flow_facts(plain), build_bar_flow_facts(())):
+        assert facts.lookback == BAR_FLOW_LOOKBACK
+        assert facts.delta_ratio is None
+        assert facts.delta_z is None
+        assert facts.cvd_slope is None
+        assert facts.divergence is None
 
 
 # ─────────────────── EMA stack + 빗각 organ (DC-4) ───────────────────

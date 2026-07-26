@@ -393,6 +393,14 @@ tags: [crypto, flow_v3, profit, roadmap, moonshot, evidence-capture]
 pre/post fee 혼합(S2-5 — C3에서 세그먼트). S2-6(결정경로 PIT 유예)는 durable `stop_armed_at`
 앵커가 생기는 P2-M10에서(crash-retry 멱등성 보존 — 불변식 테스트로 잠금).
 
+**배치-4 배포 (07-26 12:55 KST, `f18342d5`, PID 89360) — ★측정 기준선 절단점**: 수평 S/R
+계보(DC-3)+EMA/빗각 organ(DC-4) + **무기 3종 부활**(A_pullback/B_breakout/S_sweep — swing 앵커
+생산자 부재로 캠페인 내내 영구 DEFER였음을 발견·건전화 후 활성). 이 시각 이후 표본은 모집단이
+다름(quant F7) — 포획률·기대값 전후 비교 시 이 절단점 필수. 배치-4 이월: TP1 floor-pinning
+분포 probe(F4)·reachability probe(F1/F2)·level_book_degraded율(U2)·trend_facts 소비자 배선
+(DC-4b: HTF 정렬 게이트·regime 방향축)·materializer presence-only 계약 전면 개정·evidence
+EMA 방언 통합(측정형)·role 이진 극성·B thesis 폭 0.050% 거동.
+
 **배치-3 검수 이월(quant+codex, 07-26 — 별도 슬라이스 규모라 defer, 침묵 금지):**
 - **abstain 절벽**: range/mid∈(f,~20f) 구간에서 평활창이 윈도 전체를 덮어 "단일 POC=최대강도
   HVN"이 여전히 발행됨(LV-1은 꼬리만 절단) — 노드 붕괴 술어(len(hvn)==1 ∧ separation≥bins/2 →

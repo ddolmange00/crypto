@@ -177,6 +177,41 @@ def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dic
     }
 
 
+def _summarize_bar_flow(snapshot: SymbolSnapshot) -> Optional[dict]:
+    """The snapshot's per-timeframe DC-2 order-flow facts as a plain JSON dict (observation mirror).
+
+    One entry per timeframe the snapshot derived facts for, quoting ``BarFlowFacts`` VERBATIM — the
+    scan lane summarizes, it never re-derives the delta math (the organ already ran inside
+    ``observe/builder``, over exactly the closed window the snapshot exposes).
+
+    Why this plane: these readings are the bar-aligned taker-flow facts DC-1/DC-2 produced, and their
+    live distribution is UNMEASURED — so nothing gates on them yet (``manage/flow_facts`` only
+    annotates a fired fact). Persisting them here, on the always-visible per-symbol/per-tick plane the
+    bot already writes (~30s cadence, every configured symbol, 3-day retention), is what makes that
+    distribution measurable at all: it is the only plane that samples symbols the bot looked at and
+    moved on from. Additive key — existing readers fetch by explicit column/key and are unaffected.
+
+    A member serialized as ``null`` means that reading ABSTAINED on this frame (window shorter than
+    the organ's lookback, a taker hole, or a source that carried no aggregate); the whole value is
+    ``None`` (SQL NULL) only when the snapshot derived no facts at all, so "abstained" and "not
+    recorded" never collapse into one another.
+    """
+    if not snapshot.bar_flow_facts:
+        return None
+    return {
+        timeframe.value: {
+            "lookback": facts.lookback,
+            "delta_ratio": facts.delta_ratio,
+            "delta_z": facts.delta_z,
+            "cvd_slope": facts.cvd_slope,
+            "divergence": facts.divergence,
+        }
+        for timeframe, facts in sorted(
+            snapshot.bar_flow_facts.items(), key=lambda item: item[0].value
+        )
+    }
+
+
 def _default_clock() -> Tuple[datetime, float]:
     """Single wall+monotonic clock reading (one instant) for one snapshot."""
     return datetime.now(timezone.utc), time.monotonic()
@@ -576,7 +611,9 @@ class ScanPipeline:
         mirroring ONLY values the bot already computed: the mark (nullable — a non-VALID mark still
         gets a row so the plane is never blank for a degraded symbol), the ``MarketConditionSet``
         regime / overlays / evidence VERBATIM (the evidence strings already carry ADX / Hurst / ATR%
-        percentile — no re-derivation), and the VPVR level book summarized to the nearest structure.
+        percentile — no re-derivation), the VPVR level book summarized to the nearest structure, and
+        the DC-2 per-timeframe order-flow facts (taker imbalance / delta z / CVD 빗각 / price-vs-CVD
+        rank gap) the snapshot derived — the durable sample the unmeasured flow distribution needs.
         Retention prunes the rolling floor at most once per configured interval. Any store error is
         logged and swallowed: an observation-summary append must never abort a scan tick.
         """
@@ -587,6 +624,7 @@ class ScanPipeline:
             mark_value, _ = _valid_field(snapshot, MARK_FIELD)
             conditions = snapshot.market_conditions
             overlays = ",".join(sorted(overlay.value for overlay in conditions.overlays))
+            bar_flow = _summarize_bar_flow(snapshot)
             store.record(
                 snapshot.symbol,
                 snapshot.coherent_watermark,
@@ -602,6 +640,7 @@ class ScanPipeline:
                 condition_revision=conditions.revision,
                 level_book_quality=level_book.quality.value,
                 levels_json=json.dumps(_summarize_levels(level_book, mark_value)),
+                bar_flow_json=None if bar_flow is None else json.dumps(bar_flow),
             )
             config = self._observation_snapshot_config
             store.maybe_prune(

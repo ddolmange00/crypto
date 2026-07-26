@@ -10,12 +10,23 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from dataclasses import replace
+from datetime import timedelta
 
-from auto_trade.app.scan import ScanPipeline, _summarize_levels
+from auto_trade.app.scan import ScanPipeline, _summarize_bar_flow, _summarize_levels
 from auto_trade.app.types import TickContext
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
-from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.builder import build_symbol_snapshot
+from auto_trade.observe.health import FieldRequirement
+from auto_trade.observe.indicators import BAR_FLOW_LOOKBACK
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from tests.auto_trade.manage.test_payoff import _book
 from tests.auto_trade.scan_fixtures import (
     BASE,
@@ -105,3 +116,100 @@ def test_scan_survives_observation_store_failure(tmp_path) -> None:
     report = asyncio.run(_pipeline(_RaisingStore()).run_scan(_tick()))
     # the scan completes and publishes its symbol despite the summary store raising (fail-soft).
     assert report.symbols_scanned == 1
+
+
+# ------------------------- DC-2: the per-timeframe order-flow summary is persisted -------------------------
+
+
+def _flow_snapshot(*, with_taker: bool):
+    """One built snapshot whose H1 window optionally carries the DC-1 taker aggregates."""
+    bars = tuple(
+        CandleBar(
+            open_time=BASE - timedelta(hours=30 - index),
+            close_time=BASE - timedelta(hours=29 - index),
+            open=100.0 + index,
+            high=101.0 + index,
+            low=99.0 + index,
+            close=100.0 + index,
+            volume=10.0,
+            taker_buy_volume=(10.0 + (2.0, -2.0, 0.0)[index % 3]) / 2.0 if with_taker else None,
+        )
+        for index in range(30)
+    )
+    return build_symbol_snapshot(
+        symbol="BTCUSDT",
+        fields={
+            "mark": Observed(
+                100.0,
+                FieldMeta(
+                    source="binance_futures_public",
+                    event_time=BASE - timedelta(seconds=1),
+                    received_time=BASE,
+                    received_monotonic=1.0,
+                    sequence=1,
+                    quality=FieldQuality.VALID,
+                ),
+            )
+        },
+        candles={Timeframe.H1: bars},
+        requirements=(FieldRequirement("mark", 5, 5),),
+        market_conditions=MarketConditionSet(MarketRegime.TREND, frozenset(), ("trend",), BASE, 1),
+        captured_at=BASE,
+        monotonic_now=2.0,
+    )
+
+
+def test_bar_flow_summary_quotes_the_snapshot_facts_verbatim() -> None:
+    snapshot = _flow_snapshot(with_taker=True)
+    summary = _summarize_bar_flow(snapshot)
+    facts = snapshot.bar_flow_facts[Timeframe.H1]
+
+    # A mirror, not a re-derivation: every value is the organ's own reading, keyed by timeframe.
+    assert set(summary) == {Timeframe.H1.value}
+    assert summary[Timeframe.H1.value] == {
+        "lookback": facts.lookback,
+        "delta_ratio": facts.delta_ratio,
+        "delta_z": facts.delta_z,
+        "cvd_slope": facts.cvd_slope,
+        "divergence": facts.divergence,
+    }
+    # The window carries the aggregates, so the distribution-free reads are present ...
+    assert facts.delta_ratio is not None and facts.cvd_slope is not None
+    # ... and the summary survives JSON round-tripping unchanged (what the durable row stores).
+    assert json.loads(json.dumps(summary)) == summary
+
+
+def test_bar_flow_summary_keeps_abstained_members_as_explicit_nulls() -> None:
+    # A window whose source carried no taker aggregate: the row still exists with every member null,
+    # so "the bot observed nothing here" is recoverable — never confused with "not recorded".
+    summary = _summarize_bar_flow(_flow_snapshot(with_taker=False))
+
+    assert summary[Timeframe.H1.value] == {
+        "lookback": BAR_FLOW_LOOKBACK,
+        "delta_ratio": None,
+        "delta_z": None,
+        "cvd_slope": None,
+        "divergence": None,
+    }
+
+
+def test_bar_flow_summary_is_absent_when_no_facts_were_derived() -> None:
+    # A producer that derived no facts records SQL NULL (not an empty dict) — no fabricated plane.
+    snapshot = replace(
+        _flow_snapshot(with_taker=True), candles={}, trend_facts={}, bar_flow_facts={}
+    )
+    assert _summarize_bar_flow(snapshot) is None
+
+
+def test_scan_records_the_bar_flow_summary_per_timeframe(tmp_path) -> None:
+    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+    asyncio.run(_pipeline(store).run_scan(_tick()))
+
+    row = store.latest("BTCUSDT")
+    flow = json.loads(row.bar_flow_json)
+    # One entry per timeframe the live scan derived facts for, each carrying the declared reads.
+    assert flow, "the scan must persist the per-timeframe flow summary"
+    for timeframe, reads in flow.items():
+        assert timeframe in {member.value for member in Timeframe}
+        assert set(reads) == {"lookback", "delta_ratio", "delta_z", "cvd_slope", "divergence"}
+        assert reads["lookback"] == BAR_FLOW_LOOKBACK

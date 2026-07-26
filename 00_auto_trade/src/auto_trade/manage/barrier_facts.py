@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 from auto_trade.levels.models import Level, LevelBook, LevelBookQuality, LevelKind
 from auto_trade.levels.query import nearest_resistance, nearest_support
@@ -39,6 +39,12 @@ from auto_trade.strategy.models import Side
 # Major VPVR structure only (strong volume acceptance) — the SAME kinds runner_trail_stop anchors to
 # (payoff._MAJOR_ANCHOR_KINDS), so the trail and the barrier read one structure SSOT.
 _MAJOR_BARRIER_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+
+# Registered operator dials (C6). Keys + sanity bounds live in ``infra.config``; the DEFAULT VALUES
+# stay here at the consumer. ``manage`` never imports ``infra`` (layer inversion), so the key strings
+# are declared here and a contract test locks them against the registry.
+PROFIT_BARRIER_MIN_FAVORABLE_R_KEY = "manage.profit_barrier_min_favorable_r"
+PYRAMID_MIN_ROOM_ATR_KEY = "manage.pyramid_min_room_atr"
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,28 @@ class ProfitBarrierConfig:
             or self.atr_period < 2
         ):
             raise ValueError("atr_period must be an integer of at least two")
+
+    @classmethod
+    def from_tuning(cls, tuning: Optional[Mapping[str, float]]) -> "ProfitBarrierConfig":
+        """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
+
+        Both faces of the structure engine are dialled: the rejection gate's winner floor and the
+        pyramid's barrier-room requirement. ``atr_period`` stays fixed — it is the shared wilder_atr
+        organ period (parity with ``PayoffConfig.atr_period``), not a live knob (§7-6).
+        """
+        if not tuning:
+            return cls()
+        base = cls()
+        d = dict(tuning)
+        return cls(
+            min_favorable_r=float(
+                d.get(PROFIT_BARRIER_MIN_FAVORABLE_R_KEY, base.min_favorable_r)
+            ),
+            continuation_min_room_atr=float(
+                d.get(PYRAMID_MIN_ROOM_ATR_KEY, base.continuation_min_room_atr)
+            ),
+            atr_period=base.atr_period,
+        )
 
 
 def classify_profit_barrier_situation(
@@ -318,6 +346,8 @@ def pyramid_structure_reads(
 
 
 __all__ = [
+    "PROFIT_BARRIER_MIN_FAVORABLE_R_KEY",
+    "PYRAMID_MIN_ROOM_ATR_KEY",
     "ProfitBarrierConfig",
     "PyramidStructureReads",
     "classify_profit_barrier_situation",

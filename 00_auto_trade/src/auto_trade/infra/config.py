@@ -90,6 +90,39 @@ NUMERIC_TUNING_KEYS = frozenset(
         # manage_execution.InvalidationDecisivenessConfig.from_tuning 이 소비.
         "manage.invalidation_decisive_atr_mult",
         "manage.invalidation_decisive_atr_mult_chop",
+        # ── 08 관리층 다이얼 (C6, 대표님 2026-07-26 "섀도우 모드 돌리면서 튜닝 가능하도록") ──────────
+        # 관리층 config 들은 dataclass 기본값이 코드에 박혀 있어 수치 하나를 바꾸려면 소스를 고치고
+        # 재배포해야 했다. 여기 등록된 키는 ``config/runtime_tuning.json`` → ``RuntimeConfig.
+        # numeric_tuning`` → 각 config 의 ``from_tuning`` 으로 흐르고, composition root 한 곳
+        # (``app/bootstrap._manage_configs_from_tuning``)이 전 관리층 config 를 만들어 주입한다.
+        # **기본값은 consumer(manage/*.py)가 계속 소유** — 미주입 시 거동은 byte-identical 이다.
+        #
+        # 노출 원칙(§7-6 다이얼 남발 금지): 파생 SSOT 상수(proof_r·수수료·ATR/스윙 조직 주기)와
+        # 부호 규약(trend_align_min)은 노출하지 않는다 — 노출하면 하나의 상수가 여러 개로 갈라진다.
+        #
+        # signal-exit 라쳇 (manage/signal_exit.py — 신호 감쇠 시 얼마나 빨리 줄이나):
+        "manage.signal_exit_hold_full_health",
+        "manage.signal_exit_hold_full_health_continuation",
+        "manage.signal_exit_hold_full_health_mean_reversion",
+        "manage.signal_exit_scalp_gamma",
+        "manage.signal_exit_swing_gamma",
+        "manage.signal_exit_giveback_floor_r",
+        "manage.signal_exit_giveback_span_top_r",
+        # 트레일·BE·TP1 (manage/payoff.py + manage/soft_facts.py — winner 를 얼마나 넓게 두나):
+        "manage.trail_atr_buffer_mult",
+        "manage.trail_runner_slack",
+        "manage.trail_runner_slack_strong",
+        "manage.breakeven_earned_r",
+        "manage.min_bars_before_breakeven",
+        "manage.tp1_scaleout_base",
+        # 불타기(피라미드) 발화 envelope (manage/adds.py + manage/barrier_facts.py):
+        "manage.pyramid_proof_r",
+        "manage.pyramid_max_adds",
+        "manage.pyramid_retrace_min_r",
+        "manage.pyramid_retrace_max_r",
+        "manage.pyramid_min_room_atr",
+        # 구조 배리어 익절 (manage/barrier_facts.py):
+        "manage.profit_barrier_min_favorable_r",
         "risk.edge_slope",
         # ── 포지션 사이징·노출 한도 다이얼 (대표님 2026-07-26: "사이즈를 키우고 싶다 — 일단 설정화만
         # 해두고 값은 그대로") ────────────────────────────────────────────────────────────────
@@ -171,6 +204,46 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "entry.buffer_atr": (0.0, 5.0),
         "manage.invalidation_decisive_atr_mult": (0.0, 5.0),
         "manage.invalidation_decisive_atr_mult_chop": (0.0, 5.0),
+        # ── 08 관리층 다이얼 bounds (C6) ────────────────────────────────────────────────────────
+        # bounds 는 lower-EXCLUSIVE ``(low, high]`` 라 **exact 0 은 항상 거부**된다(0 을 쓰려면 아주
+        # 작은 양수). 여기 범위는 "명백한 오타" 차단선이고, 정합성(2차 방어)은 각 dataclass
+        # ``__post_init__`` 이 계속 강제한다 — 범위는 통과해도 조합이 깨지면 **부팅 실패**다:
+        #   * hold_full_health* / tp1_scaleout_base 는 dataclass 가 strictly < 1 을 요구하므로
+        #     상한을 0.99 로 두어 레지스트리 범위가 dataclass 계약 안쪽에 있게 한다.
+        #   * scalp_gamma > swing_gamma · trail_runner_slack_strong >= trail_runner_slack >= 1.0 ·
+        #     tp1 min(0.3) <= base <= max(0.7) · pyramid retrace min < effective max(=min(선언,0.5))
+        #     는 dataclass 가 검증한다(이 범위만 통과해도 조합이 어긋나면 안 뜬다).
+        "manage.signal_exit_hold_full_health": (0.0, 0.99),
+        "manage.signal_exit_hold_full_health_continuation": (0.0, 0.99),
+        "manage.signal_exit_hold_full_health_mean_reversion": (0.0, 0.99),
+        # 라쳇 민감도 지수. 1 = 선형, >1 = 첫 약화에 급하게 축소, <1 = 되돌림 관용. 10 = 사실상
+        # 계단함수라 그 위는 오타로 본다.
+        "manage.signal_exit_scalp_gamma": (0.0, 10.0),
+        "manage.signal_exit_swing_gamma": (0.0, 10.0),
+        # 가격 반납 램프(R 단위). 5R 반납을 기다리는 설정은 게이트를 사실상 끄는 것이라 상한으로 막는다.
+        "manage.signal_exit_giveback_floor_r": (0.0, 5.0),
+        "manage.signal_exit_giveback_span_top_r": (0.0, 10.0),
+        # 트레일 ATR 노이즈 버퍼 배수(현재 0.5) + runner slack 2단(1.5 / 3.0). slack 은 dataclass 가
+        # >= 1.0 을 강제하므로 1 미만 값은 부팅에서 거부된다(winner 트레일을 조이는 방향 금지).
+        "manage.trail_atr_buffer_mult": (0.0, 5.0),
+        "manage.trail_runner_slack": (0.0, 10.0),
+        "manage.trail_runner_slack_strong": (0.0, 10.0),
+        # BREAKEVEN_EARNED 임계(R). 현재 1.0R.
+        "manage.breakeven_earned_r": (0.0, 10.0),
+        # BE 이전 최소 생존 봉수 — 정수 필드라 소비부에서 int() 로 절단한다(현재 3).
+        "manage.min_bars_before_breakeven": (0.0, 100.0),
+        # TP1 기본 축소 비율(현재 0.5). dataclass 의 min(0.3)~max(0.7) 밖이면 부팅 실패.
+        "manage.tp1_scaleout_base": (0.0, 0.99),
+        # 불타기 발화 envelope. proof=증명 임계 R(현재 0.5) · max_adds=Turtle 유닛 상한(현재 3, 정수
+        # 절단) · retrace 밴드(현재 0.2~0.5R, 상한은 lifecycle giveback cap 0.5 로 잘려 그 위는 무효) ·
+        # min_room_atr=다음 배리어까지 필요한 runway(현재 1.0 ATR).
+        "manage.pyramid_proof_r": (0.0, 5.0),
+        "manage.pyramid_max_adds": (0.0, 20.0),
+        "manage.pyramid_retrace_min_r": (0.0, 5.0),
+        "manage.pyramid_retrace_max_r": (0.0, 5.0),
+        "manage.pyramid_min_room_atr": (0.0, 10.0),
+        # 구조 배리어 거부 익절의 승자 하한(현재 0.3R).
+        "manage.profit_barrier_min_favorable_r": (0.0, 5.0),
         "risk.edge_slope": (0.0, 1.0),
         # 사이징 한도 bounds — 위로 열되(대표님 "키우고 싶다") 오타성 폭주는 막는 천장.
         # bounds 는 lower-EXCLUSIVE (low, high] 라 0 은 항상 거부된다.

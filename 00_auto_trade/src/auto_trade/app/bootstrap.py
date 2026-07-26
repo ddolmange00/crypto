@@ -76,7 +76,14 @@ from auto_trade.learn.exit_review import SqliteExitReviewStore
 from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.levels.config import LevelConfig
+from auto_trade.manage.adds import AddConfig
+from auto_trade.manage.barrier_facts import ProfitBarrierConfig
+from auto_trade.manage.disqualifiers import DisqualifierConfig
+from auto_trade.manage.evidence import ManageEvidenceConfig
+from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.signal_exit import SignalExitConfig
+from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.macro_collector import (
@@ -223,6 +230,70 @@ def _risk_limits_from_tuning(
     if style_dirty:
         overrides["style_base_r"] = style_base_r
     return RiskLimits(**overrides)  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True)
+class ManageConfigs:
+    """Every 08 manage-layer tuning config, built in ONE place (C6).
+
+    Before this bundle each config reached the manage lane by a different route: ``payoff`` was
+    constructed inline here, six others relied on ``ManageExecutionPipeline``'s ``or XConfig()``
+    fallbacks (so composition never actually injected them), ``signal_exit`` had no seam at all
+    (``run_manage_tick`` built its own default every tick) and ``profit_barrier`` was a module-level
+    constant in ``manage/service.py``. That meant a numeric change needed a source edit + redeploy
+    in four different shapes, and there was no single site an operator dial could enter.
+    """
+
+    payoff: PayoffConfig
+    signal_exit: SignalExitConfig
+    profit_barrier: ProfitBarrierConfig
+    soft: SoftFactConfig
+    add: AddConfig
+    evidence: ManageEvidenceConfig
+    disqualifier: DisqualifierConfig
+    reversal: ReversalConfig
+    adverse_flow: AdverseFlowConfig
+
+
+def _manage_configs_from_tuning(
+    config: RuntimeConfig,
+    *,
+    round_trip_fee_fraction: float,
+    round_trip_cost_fraction: float,
+    min_stop_fee_mult: float,
+) -> ManageConfigs:
+    """Build the whole 08 config set from the registered ``manage.*`` dials (defaults = consumers).
+
+    Same 규약 as :func:`_risk_limits_from_tuning`: the registry (``infra.config``) owns the KEYS and
+    sanity BOUNDS, each consumer dataclass owns its DEFAULT VALUES, and an un-tuned runtime is
+    byte-identical to the hard-coded behaviour. Range violations fail at ``RuntimeConfig`` load;
+    incoherent COMBINATIONS fail in each dataclass ``__post_init__`` — never a silent clamp.
+
+    The three fee arguments are NOT operator dials: they are the fee co-injection this composition
+    root resolves once from ``app.fees`` (see the module docstring's FEE CO-INJECTION invariant), and
+    they flow only into ``PayoffConfig``'s cost economics.
+
+    ``evidence`` / ``disqualifier`` / ``reversal`` / ``adverse_flow`` have no registered dial yet;
+    they are constructed here anyway so the bundle is the ONE site a later dial gets wired (no second
+    route back into ``or XConfig()`` fallbacks).
+    """
+    tuning = config.numeric_tuning
+    return ManageConfigs(
+        payoff=PayoffConfig.from_tuning(
+            tuning,
+            round_trip_fee_fraction=round_trip_fee_fraction,
+            round_trip_cost_fraction=round_trip_cost_fraction,
+            min_stop_fee_mult=min_stop_fee_mult,
+        ),
+        signal_exit=SignalExitConfig.from_tuning(tuning),
+        profit_barrier=ProfitBarrierConfig.from_tuning(tuning),
+        soft=SoftFactConfig.from_tuning(tuning),
+        add=AddConfig.from_tuning(tuning),
+        evidence=ManageEvidenceConfig(),
+        disqualifier=DisqualifierConfig(),
+        reversal=ReversalConfig(),
+        adverse_flow=AdverseFlowConfig(),
+    )
 
 
 def open_authority_store(base_path: str | Path) -> AuthorityVersionStore:
@@ -388,6 +459,23 @@ def build_runtime(
     level_config = LevelConfig(
         min_structure_separation_fraction=limits.round_trip_fee_fraction
     )
+    # C6 (2026-07-26 대표님 "섀도우 모드 돌리면서 튜닝 가능하도록"): the whole 08 config set is built HERE,
+    # once, from the registered ``manage.*`` dials — no manage config is left to a per-tick default or a
+    # module constant. The three fee arguments stay the composition root's fee co-injection (NOT dials),
+    # so the net-BE line / stop noise floor keep pricing the same round trip the shadow fill charges.
+    manage_configs = _manage_configs_from_tuning(
+        config,
+        round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
+        # FEE-1: the manage lane's two "can this position afford to leave?" lines (net-BE, protective
+        # noise floor) price the FULL round trip — fees plus the latency slippage the shadow fill
+        # deterministically charges on both legs. Resolved from the same fee SSOT + latency dial
+        # (``app/fees``) so neither number is written down twice.
+        round_trip_cost_fraction=resolve_round_trip_cost_fraction(
+            config,
+            round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
+        ),
+        min_stop_fee_mult=1.0 / target_policy.max_cost_to_reward,
+    )
 
     scan_pipeline = ScanPipeline(
         source=source,
@@ -472,18 +560,18 @@ def build_runtime(
         lease_store=ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         limits=limits,
-        payoff_config=PayoffConfig(
-            round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
-            # FEE-1: the manage lane's two "can this position afford to leave?" lines (net-BE,
-            # protective noise floor) price the FULL round trip — fees plus the latency slippage
-            # the shadow fill deterministically charges on both legs. Resolved from the same fee
-            # SSOT + latency dial (``app/fees``) so neither number is written down twice.
-            round_trip_cost_fraction=resolve_round_trip_cost_fraction(
-                config,
-                round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
-            ),
-            min_stop_fee_mult=1.0 / target_policy.max_cost_to_reward,
-        ),
+        # C6: every 08 config comes from the ONE ``manage_configs`` bundle above (dial-injected,
+        # defaults = consumers). Passing them explicitly retires the pipeline's ``or XConfig()``
+        # fallbacks on the production path — those now exist only for direct construction in tests.
+        payoff_config=manage_configs.payoff,
+        signal_exit_config=manage_configs.signal_exit,
+        profit_barrier_config=manage_configs.profit_barrier,
+        soft_config=manage_configs.soft,
+        add_config=manage_configs.add,
+        evidence_config=manage_configs.evidence,
+        disqualifier_config=manage_configs.disqualifier,
+        reversal_config=manage_configs.reversal,
+        adverse_flow_config=manage_configs.adverse_flow,
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 ATR 노이즈 밴드를 넘을 때만
         # STRUCTURAL_INVALIDATION → FULL_EXIT. RANGE/TRANSITION(chop·원웨이 끝물)엔 더 큰 밴드. 실측 최근
         # premature-stop 3/3(structural→full_exit→~+0.6R 회복) 대응. 롤백: 작은 양수 dial→밴드≈0≈pre-S1

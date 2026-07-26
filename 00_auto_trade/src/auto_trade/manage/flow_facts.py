@@ -44,6 +44,12 @@ Discipline (mirrors :mod:`auto_trade.manage.soft_facts` / :mod:`~.disqualifiers`
   kill_exit axis. The rolling-stats producer (append-only observation history + z/percentile reader,
   min-n gated) is a follow-up slice that can measure the distribution first; wiring it needs no change
   here (the reads simply become non-``None``). Thresholds are 09-IC forward-tuning dials throughout.
+* **Bar-aligned flow is annotated, not judged (DC-2).** The HTF window already passed in carries the
+  per-bar taker aggregates, so :func:`bar_flow_evidence` attaches the bar-level readings (imbalance,
+  robust delta z, CVD 빗각, price-vs-CVD rank gap) to a fact that ALREADY fired. That distribution is
+  unmeasured, so it gates nothing: both detectors' firing conditions are byte-identical with or without
+  it (mutation-locked by test). Promoting any of these readings to a factor requires a measured
+  distribution first — the same rule the ``FlowReads`` thresholds live under.
 
 The ``EXIT_ONLY`` a fired REVERSAL routes to is a *terminal* exit ONLY: the opposite (reverse) entry
 must re-enter through a fresh 03->07 pipeline in a NEW frame (Goal.md §1 REVERSE / §9 #5, research §6).
@@ -57,11 +63,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.soft_facts import _finite
+from auto_trade.observe.indicators import build_bar_flow_facts
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.pattern_primitives import directional_reversal_pattern
@@ -308,6 +315,41 @@ def _volume_expanded(candles: Sequence[CandleBar], config: ReversalConfig) -> Op
     return last >= config.vol_expansion_mult * mean_vol
 
 
+def bar_flow_evidence(candles: Sequence[CandleBar]) -> Tuple[str, ...]:
+    """RECORD-ONLY per-bar order-flow companion ref for a fired fact (never a firing input).
+
+    The HTF window this detector already reads carries the DC-1 taker aggregates (the same kline
+    response the OHLCV came from), so the bar-aligned flow readings — taker imbalance, robust delta z,
+    CVD 빗각, price-vs-CVD rank gap — are available here at zero extra cost and with none of the 5m
+    bucket lag of the ``FlowReads`` series. They are attached as an ANNOTATION on a fact that already
+    fired, deliberately NOT as a factor:
+
+    * no threshold is invented (0-A) — the live distribution of these bar-level reads is unmeasured, and
+      a gate built on a guessed magnitude could trim/flatten a winner on garbage;
+    * so the firing conditions of BOTH detectors stay byte-identical (mutation-locked by test), and the
+      readings only ride along on the elected decision's evidence for later measurement.
+
+    Derived through the ONE observe organ (:func:`~auto_trade.observe.indicators.build_bar_flow_facts`)
+    — no manage-local dialect of the delta math. Returns ``()`` when every member abstains (a window
+    whose source carried no taker aggregate, or one shorter than the organ's lookback), so a pre-DC-1
+    caller's evidence set is unchanged.
+    """
+    facts = build_bar_flow_facts(candles)
+    parts = [
+        f"{name}={_fmt(value)}"
+        for name, value in (
+            ("ratio", facts.delta_ratio),
+            ("z", facts.delta_z),
+            ("cvd_slope", facts.cvd_slope),
+            ("div", facts.divergence),
+        )
+        if value is not None
+    ]
+    if not parts:
+        return ()
+    return (f"bar_flow:{','.join(parts)}",)
+
+
 def _htf_reversal_pattern(
     htf_candles: Sequence[CandleBar], side: Side, config: ReversalConfig
 ) -> Optional[str]:
@@ -376,7 +418,15 @@ def classify_reversal_situation(
         SituationFact(
             situation=Situation.REVERSAL_EVIDENCE,
             observed_at=frame.observed_at,
-            evidence_refs=(f"frame:{frame.frame_id}", pattern_ref, momentum_ref, *flow_details),
+            evidence_refs=(
+                f"frame:{frame.frame_id}",
+                pattern_ref,
+                momentum_ref,
+                *flow_details,
+                # Record-only annotation of the bar-aligned flow at the reversal bar (DC-2). Computed
+                # AFTER the three-category gate above, so it cannot participate in the decision.
+                *bar_flow_evidence(htf_candles),
+            ),
         ),
     )
 
@@ -385,6 +435,7 @@ __all__ = [
     "AdverseFlowConfig",
     "FlowReads",
     "ReversalConfig",
+    "bar_flow_evidence",
     "classify_adverse_situation",
     "classify_reversal_situation",
 ]
