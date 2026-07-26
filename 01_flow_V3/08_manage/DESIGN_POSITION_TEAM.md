@@ -11,7 +11,9 @@ code_target: 00_auto_trade/src/auto_trade/manage/ · scenario/ · infra/
 # 포지션 전담팀 — 관리 아키텍처 설계
 
 > **이 문서는 설계 제안이다.** 코드는 한 줄도 바꾸지 않았다. 현행 서술은 전부 실코드
-> `file:line` 대조이며(워킹 트리 기준 — 미커밋 ADD-1 변경 포함), 미확인 항목은 `미확인`으로 표기했다.
+> `file:line` 대조다. **기준 커밋 = `ccea0ece`(배치-14 ADD 규율 수술) / 문서 `a7b530f2`** — 이 문서를
+> 쓰는 동안 배치-14(ADD-1+ADD-2)가 착륙했고, 조사는 그 코드(당시 워킹 트리 = 현 HEAD)를 읽었으므로
+> 모든 `file:line` 은 HEAD 기준으로 유효하다. 미확인 항목은 `미확인`으로 표기했다.
 > 성능·효과 주장은 하지 않는다(§3-N — 페이퍼가 심판).
 
 ---
@@ -302,7 +304,8 @@ if exit_policy is None and position.first_fill_at is not None:
   즉 secondary 추매 1회가 그 포지션의 신호기반 익절 기계를 영구히 끈다 — charter 가 add 를 계획으로
   선언하면 이 절벽을 "계획된 유닛 추가 후에도 라쳇은 blended base 로 계속"으로 바꿀 수 있다(§4.2 F5).
 
-**(c) ADD 계열 캡의 현재 상태 — 관습해가 이미 적용됨.** 워킹 트리(미커밋)에 ADD-1 이 있다:
+**(c) ADD 계열 캡의 현재 상태 — 관습해가 이미 적용됨(배치-14 `ccea0ece`, 4961 passed·codex S0=0).**
+ADD-1 이 다이얼로 캡을 메웠다:
 `manage.secondary_max_adds_per_position = 3` 등록(`infra/config.py:132-136`, 소비 `adds.py:156` →
 `secondary.py:453`). 라이브 사고 = 07-26 원장에서 **DOGE 1포지션 15 ADD · ETH 2포지션 각 10 ADD, 전부
 secondary**(`adds.py:142-155` 주석). 그 주석 자신이 관습해의 한계를 명시한다:
@@ -738,7 +741,11 @@ charter.add_ladder = (
 - **핵심 판정 1 — 계열 통합 예산.** 현행은 pyramid 3 + secondary 3 = 최대 6 유닛이 한 포지션에 들어갈
   수 있고, 두 계열이 같은 물리량("한 포지션에 더한 유닛")을 세면서 별도 카운터를 쓴다
   (`adds.py:142-155` 가 그 부조리를 자인). charter 는 **하나의 유닛 예산**을 선언하고 두 계열이 그것을
-  공유한다 — ADD-1 의 "다이얼 하나 더"를 구조로 대체하는 것이 ADD-2 의 정확한 내용이다.
+  공유한다. ⚠️ **배치-14 의 ADD-2 와 혼동하지 말 것** — 그 ADD-2 가 한 일은 (i) 프레임 래치를
+  `(position_id, family)` 로 일반화(연사 차단) (ii) secondary 에 품질 게이트(확인봉·pullback존) 편입
+  (iii) `target_near_edge` 배선으로 06 수수료 실익 게이트 활성화 였고, **유닛 예산 자체는 여전히
+  계열별 별도 3+3 다이얼**이다(`adds.py:141`·`:156`). charter 의 통합 예산은 배치-14 **위에 얹는
+  다음 단계**이지 그것의 재서술이 아니다.
 - **핵심 판정 2 — 간격을 ATR 로.** Turtle 원전은 +0.5**N**(ATR) 마다 유닛을 넣는다. 현행
   `pyramid_retrace_min_r/max_r`(0.2/0.5 R, `adds.py:167-168`)은 **R 단위**여서 §1.8 의 71% 코호트에서
   0.2R = 0.08 ATR = 노이즈다. `0.5 × A_t` 는 원전 복원이며 새 숫자가 아니다.
@@ -1858,7 +1865,7 @@ DevStop 1991). 2004년 **>50,000 데이터포인트**·상품·금융 선물 전
 
 | # | 슬라이스 | 내용 | 선행 | review_priority | 검증 |
 |---|---|---|---|---|---|
-| **S1** | **charter 산출·영속 (계측 전용)** | 04 `_build_management_charter` 신설(§4.3) · 체결 시점 해소 · `shadow_account_positions.charter_json/charter_digest` 컬럼 + `PositionMarker` kind 추가(§4.4) · `κ`·`ρ`·`φ`·`floor_r` census 저널 | ADD-1 커밋 | — | digest 재현 100회 1값 · 단조 스윕 · **거동 diff 0** |
+| **S1** | **charter 산출·영속 (계측 전용)** | 04 `_build_management_charter` 신설(§4.3) · 체결 시점 해소 · `shadow_account_positions.charter_json/charter_digest` 컬럼 + `PositionMarker` kind 추가(§4.4) · `κ`·`ρ`·`φ`·`floor_r` census 저널 | — (배치-14 착륙) | — | digest 재현 100회 1값 · 단조 스윕 · **거동 diff 0** |
 | **S2** | **charter 소비 전수 재배선** | `proof_r`(8 소비자 전수 — §4.2 F1) · `giveback_cap_r` · `be_earn_r` · `min_bars` · `noise_floor` 라우팅(F3-1) · `conviction_weights` seam(F7, 값은 1.0) | S1 | `position_sizing`·`stop_loss_logic` | 죽은 소스 참조 0 grep(§3-O①) · degenerate |
 | **S3** | **레벨-터치 판단층 (층1 봉합 1차)** | `classify_approach_character(htf_candles, side)` 08 배선(§3.4) → Outlook 입력 · `PROFIT_BARRIER_REJECTION` 을 접근-성격 조건부로 · 레거시 `TP1_REACHED` 를 zone-fact 로 강등 | S1 | `stop_loss_logic` | H1 시리즈만 사용 lock 테스트 · 21봉 미만 abstain |
 | **S4** | **실현 액션 판단층 (층1 봉합 2차)** | `ADVERSE_LIQUIDITY_SHIFT`·`REVERSAL_EVIDENCE` 에 `conviction_action` 추가(P2 는 구조상 허용 — `priority.py:210-221`) · `EXHAUSTION_GIVEBACK`·`BREAKEVEN_EARNED` 를 charter 문턱 + tier 조건부로 | S2 | `stop_loss_logic`·`liquidation_logic` | `_validate_policy` import 가드 통과 · 완화 하한(같은 밴드 suppressed rank) 보존 테스트 |
@@ -1870,7 +1877,7 @@ DevStop 1991). 2004년 **>50,000 데이터포인트**·상품·금융 선물 전
 | **S10** | **Outlook degree 배선** | `conviction_permits_alternate` → `outlook_permits_alternate`(등급) · P3 fraction 변조 입력 교체 · P5 favorability 4번째 인자 | S9·S4 | `gate_policy`·`position_sizing` | P0/P1 무영향 lock(타입 차단) · AUC 관측 시작 |
 
 **병렬 가능 레인 3개** (§7-9③ 팀 스케일): (i) S1→S2→S4→S6 (charter·문턱) (ii) S7→S8 (신호 흐름)
-(iii) S3→S9→S10 (판단층). S5 는 (i) 의 S2 뒤·ADD-1 커밋 뒤에 독립 삽입.
+(iii) S3→S9→S10 (판단층). S5 는 (i) 의 S2 뒤에 독립 삽입(배치-14 선행조건은 이미 충족).
 
 **최소 유용 절단면:** S1+S2+S5 만 완료해도 owner 의 불타기 경고(§0.3)와 P4 커버리지 갭이 해소되고
 문턱이 포지션 지형에 정규화된다. S3+S9+S10 은 "그림"의 본체이고 **AUC 반증 위험이 가장 크므로**
@@ -1896,7 +1903,7 @@ DevStop 1991). 2004년 **>50,000 데이터포인트**·상품·금융 선물 전
 
 | 항목 | 선행조건 | 누구 몫 | 내가 못 하는 이유 |
 |---|---|---|---|
-| S1~S10 전부 | ADD-1(워킹 트리 미커밋)의 커밋·배포 | **lead** | — (내 몫) |
+| S1~S10 전부 | ~~ADD-1/ADD-2 커밋·배포~~ → ✅ **충족**(배치-14 `ccea0ece`, 배포 원장 `a7b530f2`) | — | — |
 | S5 kill lock 재검 | 없음 | **lead** | — |
 | §5.4 셀 성적 가중 | CalibrationStore 졸업 활성화 — `record_monotonicity_verification` **호출자 부재**(`calibration.py:76-81`) + 이월 3b(feasibility 비용 단위, 졸업 전 수정 필수) + 이월 3d(미졸업 셀 사이징 기제 부재) | **lead** (별 캠페인) | — (설계 판정은 §5.4 에서 이미 "오늘은 배선하지 않는다"로 종결) |
 | 무기쌍 상관 ρ̂ 추정기 | V3 에 부재(§5.5 전수 확인). V2 산출물도 없음 | **lead** (별 슬라이스) | — |
@@ -1917,9 +1924,15 @@ DevStop 1991). 2004년 **>50,000 데이터포인트**·상품·금융 선물 전
    `EXIT_runner_hold_and_reclaim_design.md` 자기모순(§8.3-9) · `03_strategy/plan.md:244`(§8.3-10) ·
    `PLAN.md:79-80`+`08_manage/plan.md:155-157·230-235` 의 M6 secondary 미착수 기재
    (`DESIGN_PROFIT_BREAKTHROUGH.md:848` 이월 3g).
-3. **관측 항목 등재 2건** (이 캠페인에서 고치지 않되 침묵하지 않는 것):
-   A6 detector 의 접근-성격 TF 15m 사용(연구 변별력 ~35%, §8.3-11) · `barrier_facts` 의 M3 심판 ↔
-   H1 앵커 지평 불일치(`barrier_facts.py:316-323` 의 자기 문서화, §4.2 F5-A).
+3. **관측 항목 등재 5건** (이 캠페인에서 고치지 않되 침묵하지 않는 것 — §3-J):
+   ① A6 detector 의 접근-성격 TF 15m 사용(연구 변별력 ~35%, §8.3-11)
+   ② `barrier_facts` 의 M3 심판 ↔ H1 앵커 지평 불일치(`barrier_facts.py:316-323` 자기 문서화, §4.2 F5-A)
+   ③ **`ManageEvidenceConfig.hurst_trend = 0.55`(`evidence.py:120`) 가 랜덤워크 분포 한복판** — 대안 =
+      Lo & MacKinlay 이분산 강건 variance ratio(닫힌 형식 SE 제공). 상세 §6.1
+   ④ **`adx_trend_ref = 25.0`(`evidence.py:116`) 은 Wilder 근거가 아니다**(그의 25/20 은 ADX 아니라
+      CSI/ADXR, 시장-선택 필터 용도). 상세 §6.1
+   ⑤ **활동(dollar/volume) 봉 전환** — de Prado 의 시간 정규화 답(AFML ch.2.3, dollar bars *"the most
+      stable of the 4 types"*). 이 설계의 시간 문턱 봉-단위화(§4.2 F4)의 상위 형태이고 별 캠페인.
 4. **`config/runtime_tuning.json` 부재 사실의 표면화:** 22개 `manage.*` 다이얼이 등록됐는데 파일이
    없어 전부 코드 기본값으로 가동 중이다(§1.1 실측). 대표님이 "섀도우 돌리면서 튜닝"을 지시해
    C6 이 배선됐으나(`infra/config.py:101`) **그 표면이 실제로 쓰이지 않고 있다** — 운영 표면 정직화 대상.
@@ -1986,8 +1999,145 @@ Situation 도 action 도 아니라 **문턱의 단위(②)·판단의 주체(③
 | 채널 | 상태 |
 |---|---|
 | 자기 검증 | 전 현행 서술을 실코드 `file:line` 대조(5개 조사 레인, 워킹 트리 기준) |
-| 실측 반증 수용 | **2건** — ① owner 의 "평단↑로 바로 손절" 기전은 무장 문턱 상쇄로 **부분 반증**(§4.2 F5-B ③); 실재 위해는 레그1 이익 반납으로 재정의 ② "R 단위면 이미 포지션 정규화"라는 lead 의 초기 전제는 **71% 정책바닥 실측으로 반증**(§1.8) |
+| 실측·문헌 반증 수용 | **4건** — ① owner 의 "평단↑로 바로 손절" 기전은 무장 문턱 상쇄로 **부분 반증**(§4.2 F5-B ③); 실재 위해는 레그1 이익 반납으로 재정의 ② "R 단위면 이미 포지션 정규화"라는 lead 의 초기 전제는 **71% 정책바닥 실측으로 반증**(§1.8) ③ **"정규화는 자유도를 늘리지 않는다"는 lead 의 §7.1 초안 논증이 문헌으로 반증**(Ye GDF 의 데이터 의존 변환 · DIC 비불변 · Pardo DF 회계) → 계층적 shrinkage 로 전면 재작성 ④ **포획률 39%→70% 목표가 벤치마크 부재·상한 존재·EV 와 역행 가능으로 반증** → 북극성에서 강등 |
+| 외부 문헌 교차 | ✅ **완료 — 다출처 적대 교차, verdict 전량 = 부록 D.** 이 조사가 설계를 바꾼 지점 **14곳**을 부록 D-7 에 열거. 날조 수치 **5건 사전 차단**(D-0) |
 | 서브에이전트 적대 검수 | **미수행** — 이 문서는 설계 제안이고 코드 변경 0이다. 각 슬라이스가 §8.1 의 게이트(2렌즈 + 모델독립)를 개별로 통과해야 한다 |
-| 모델-독립 교차 | **미수행** — `self-reviewed, no cross-model` |
-| 외부 문헌 교차 | **부분** — 로컬 확보분만 사용(`08_manage/research.md:43-59`·`:189-197`). §7.1 의 자유도 논증에 대한 외부 문헌 확보 **실패(미확인)**, 그 사실을 §7.1 에 명시 |
+| 모델-독립 교차 | **미수행** — `self-reviewed, no cross-model`. 설계 판정 5건(§4.3 소유권 · §4.5 불변성 · §5.7 비원자성 · §6.3 파생+저널 · §6.4 격자 재해석)은 **모델-독립 REFUTE 를 받는 것이 권장**된다 |
 | 효과 | **전부 미측정** — 이 문서는 코드를 바꾸지 않았고, 배포되지 않았다 |
+
+## 부록 D — 외부 문헌 verdict (다출처 적대 교차 · 2026-07-27)
+
+> 규율: 각 항목에 **CONFIRMED**(다출처 합의) / **CONTESTED**(출처 불일치, 어떻게) /
+> **UNSUPPORTED**(근거 없는 마케팅 주장) / **WEAK**(단일 블로그 출처) 를 붙인다. 그리고
+> **이 설계가 그 결과로 무엇을 바꿨는지**를 함께 적는다 — 읽고 안 바꿨으면 조사한 의미가 없다.
+
+### D-0. 🔴 먼저 — 문서에 들어가기 전에 죽여야 했던 숫자 5개
+
+| 유통되는 주장 | 실제 | 이 문서 상태 |
+|---|---|---|
+| "0.4×ATR 구조 버퍼, Bulkowski 중앙값 0.3~0.5" | **날조.** Bulkowski 본인 방법은 `average(High−Low, 22봉) × 2` (최근 저점 기준) — 인용값의 4~10배. 그의 실측: 2×HL(22) 는 peak 후 **평균 6.88% giveback** 후 스톱아웃(~100 실거래, 2003–2005) | ✅ **미사용**(전수 grep 확인). 대신 노이즈 바닥은 우리 코드의 `max(cost, ATR×0.5)` 만 사용 |
+| "MinBTL 45 trials / 2년" | **7 trials / 2년, 45 trials / 5년** (Bailey et al. Fig.2 caption; Theorem 2 로 수치 재현: N=7 → 1.92yr, N=45 → 5.00yr) | ✅ 미사용 |
+| "Chandelier = 2.5~3.0 × ATR, 22봉" | LeBeau 1999 Bulletin #35 원문: *"in the neighborhood of **2.5 to 4** Average True Ranges"*, *"we normally use about **twenty** bars"*, *"**there is no universal formula that we would recommend**"*. 22봉은 후대 플랫폼 기본값. LeBeau & Lucas(1992) 귀속은 블로그 오류 | 🟡 §1.5 표에 "chandelier ATR×3" 1회 — 그것은 **우리 코드 주석의 인용**(`payoff.py:176-183`)이므로 유지하되 이 정정을 참조 |
+| Turtle 4유닛 총리스크 "2%" | **~5%** (문서 자체 표: 0.5+1.0+1.5+2.0 = 5.0N). 2% 는 *Whipsaw* 변형만. 유통되는 "최악 8%" 는 roll-up 무시로 **오류** | ✅ §4.2 F5 판정2 에 정정 반영 + `charter.add_total_risk_r` 명시 요구 |
+| "R-multiple = 변동성 정규화" | **단위 변경일 뿐.** R 은 **스톱이 이미 변동성 정규화된 경우에만** 변동성 정규화다 | ✅ §1.8 이 실측으로 같은 결론(71% 정책바닥 → R 은 price-정규화) |
+
+### D-1. 변동성 스케일 청산 문턱
+
+| 주장 | verdict | 근거·수치 |
+|---|---|---|
+| 변동성은 예측 가능하고 수익률은 아니다 (정규화의 근본 정당화) | **CONFIRMED — 이 보고서에서 가장 강한 결과** | 일간 실현변동성 예측 adj R² ≈ **0.41(HAR-RV)**, 확장형 0.51~0.61 · GARCH(1,1) 지속성 α+β ≈ **0.99** · 일간 *수익률* 예측 R² ≈ 0. Engle(1982) *Econometrica* 50(4) · Bollerslev(1986) *J.Econometrics* 31(3) · Andersen & Bollerslev(1998) *IER* 39(4) · Corsi(2009). ⚠️ R² 수치는 중국 주식 일간 — 크립토 아님 |
+| σ-of-range 단위 문턱은 종목 간 이전된다 | **CONFIRMED** | Kase(2005), >50,000 데이터포인트 재검증: 데이터셋별 σ **0.13** vs 상품별 변동 **0.03**; *"no adjustment must be made… based on the futures contract traded"*. **charter 핵심 주장의 직접 지지.** ⚠️ range percentile 검증이지 P&L 검증 아님 |
+| 학술 vol-targeting 이 청산 문턱을 지지한다 | 🔴 **CONTESTED — 그리고 보통 인용되는 뜻이 아니다** | Moreira-Muir(2017) *JF* 72(4)·Barroso-Santa-Clara(2015) *JFE* 116(1)·Harvey et al.(2018) *JPM* 45(1) 는 전부 **사전 노출(notional)** 을 스케일하고 **어떤 논문도 stop/trail/giveback 을 검정하지 않는다.** 그리고 Cederburg et al.(2020) *JFE* 138(1): 103 전략 중 managed 가 Sharpe 우위 **53/103**(동전), 유의 개선 **8/103**, 시장요인 OOS Sharpe **0.42(managed) vs 0.46(unmanaged)**. Liu-Tang-Zhou(SSRN 3283395): look-ahead 교정 후 *"maximum drawdown is 68–93% in almost all cases"* |
+| ⇒ **이 문서가 채택한 프레이밍** | — | **정규화를 "드로다운·꼬리 통제"로 프레임하면 견고하고(Harvey et al. 전 자산군; Barroso 초과첨도 18.24→2.68), "Sharpe 개선"으로 프레임하면 Cederburg 가 반증한다.** §7.1 이 그렇게 서술한다 |
+| Chandelier 유효성 (LeBeau) | **UNSUPPORTED** | Bulletin 에 **성과 통계 0건**. *"We have had good results"* = 일화 |
+| Kaufman 적응 파라미터 우위 | **UNSUPPORTED** | ER/KAMA 공식은 CONFIRMED(`SC = [ER×(0.6667−0.0645)+0.0645]²` — 제곱 주의, KAMA(10,2,30))이나 ER→SC 매핑은 **유도 없는 임의 함수 선택**이고 독립 검증 0. Kaufman 의 실제 변동성 스톱 = `2 × average(High−Low)` 약 1개월, **True Range 아님, 3× 아님** |
+| Tharp/Basso 랜덤 진입 연구 | **WEAK** | 실재·기계적으로 정밀(동전 진입, 10 선물, 3×ATR(10일 EMA) 종가 트레일, 라쳇만, 1% 리스크, **승률 38%**)이나 **미발표**, Sharpe/MDD/PF 없음, 1980~90년대 추세 이례 국면. **"청산이 진입보다 중요"의 근거로 쓰지 말 것** |
+| ⭐ **채용한 기제 2개** | — | ① **이익 마일스톤 라쳇**: 3 ATR → 1.5 → 1.0 → *"as close as half an ATR"* → §4.2 F2 의 `giveback_ladder` ② **max-of-two-ATRs 가드**: *"a short average and a longer average (maybe four bars and twenty bars) and use the average that produces the widest stop"* → §4.2 F2 의 `A_t` 정의 후보 |
+| 🔴 **문헌 자신의 경고 = 우리 문제** | **CONFIRMED** | 측정한 모든 출처가 단일 vol-scaled 트레일이 **최상위 트레이드를 절단한다**고 말한다. Bulkowski 원문: *"all of the stop methods tended to take you out of the best performing trades prematurely, so you can't use the method as the ONLY way to exit a trade."* **39% 포획률은 대칭 vol-scaled 트레일의 예상된 실패 모드**이고 문서화된 처방은 정확히 3개 — 이익 마일스톤 라쳇 · 비대칭/semi-variance 스케일 · vol 스톱을 유일 청산으로 쓰지 않기 |
+| ⭐ 트레일 폭 | **CONFIRMED — 07-22 스톱압착 사고의 직접 인용처** | **Dai · Marshall · Nguyen & Visaltanachoti (2021), *International Review of Finance* 21(4):1334–1352**: 트레일링 스톱은 총·하방 리스크를 줄이고 **더 넓은 문턱(고점 아래 20% 까지)이 가장 효과적**이며 평균수익엔 비용이 있다. **즉 tight trail 은 wide 보다 나쁘다** — §7.2 의 "바닥 값 불변" 판정을 문헌이 지지 |
+
+### D-2. Triple-barrier 와 시간 배리어 (1차 코드 확인)
+
+- **CONFIRMED verbatim** (AFML ch.3 요약): *"Two horizontal barriers: profit-taking and stop-loss —
+  **based of a dynamic function of estimated volatility**. One vertical barrier: expiration limit —
+  **defined in terms of number of bars elapsed** since position was taken."*
+- σ 추정자 = **`close.pct_change().ewm(span=100).std()`** (snippet 3.1) — **일간 종가 수익률의 EWM std,
+  ATR 아님.** 배리어 = `p·(1 ± multiplier·σ)` (snippet 3.2). `minRet` 이 우리 수수료 바닥의 직접 유사물.
+- 수직 배리어 = `addVerticalBarrier(..., numDays=1)` (snippet 3.4) — **고정 봉수, 변동성 미스케일.**
+- **질문의 직접 답**: 시간 배리어의 vol-스케일은 **문헌의 미해결 공백**이다(관행이 아님). de Prado
+  본인의 답은 **시계 시간 → 활동(dollar) 시간 대체**다(ch.2.3; dollar bars *"the most stable of the 4 types"*).
+- **자체 유도(시뮬 검증)**: `E[τ] = k² 봉`, σ 무관 → 가격 문턱을 k·σ 로 두면 기대 보유시간이 이미 정규화.
+  ⇒ **시간 문턱은 봉 단위, ATR 곱하지 않기** (§4.2 F4 채택).
+- **경고 인용**: AFML ch.13 — *"Trying to discover the optimal thresholds by brute force with historical
+  data easily leads to overfitting."* → §7.1 의 "스윕 금지" 조건과 같은 축.
+- **AFML ch.15**: 대칭 payoff 에서 `θ[p,n] = (2p−1)/(2√(p(1−p)))·√n` — **π 가 소거**되어 Sharpe 는
+  precision 과 빈도만의 함수. p=0.55 → θ=2 에 **n≈396 베팅/년** 필요; 주간(n=52)이면 **p≈0.634** 필요.
+  비대칭 payoff 에선 소거가 깨진다 = **승자 포획을 깎으면 필요 precision 이 올라간다**의 형식적 진술.
+
+### D-3. 자유도 — §7.1 본문에 반영 완료
+
+(a) CONFIRMED 정량 · (b) CONTESTED · 진짜 근거 = 계층적 shrinkage. 상세는 §7.1.
+추가 수치: Harvey & Liu(2015) *JPM* 42(1) `p_M = 1−(1−p_S)^N`, N=10@0.05 → **0.401**; T=240·SR 0.75·
+N=200 → haircut ≈**60%**; 규칙 원문 *"the haircut is almost always more than… 50% when the annualized
+Sharpe ratio is less than 0.4… when the Sharpe ratio is greater than 1.0, the haircut is at most 25%."*
+Harvey·Liu·Zhu(2016) *RFS* 29(1): **t > 3.0**, BHY-함축 임계 post-2010 **3.39**, FWER 5% 면 **3.9**,
+*"It reaches **4.00 in 2032**"*; 296 공표 유의 요인 중 **158 false discovery(Bonferroni)**.
+PBO/CSCV 기각 규칙 원문: *"reject models for which PBO is estimated to be greater than **0.05**"*
+(블로그가 인용하는 0.5 가 아니다). ⚠️ Pardo 의 WFE 임계값(50%/0.6/0.3)은 **블로그·팟캐스트 전용
+= WEAK, Pardo 에 귀속 금지**. plateau-vs-peak 는 일관 귀속되나 **정량 규칙은 전부 블로거 창작**.
+"파라미터당 30 트레이드" 규칙은 **찾을 수 없었음 = 미확인**(원서 전문 미확보).
+
+### D-4. 사전 계획(playbook) — §0.5 의 포획률 정정 근거
+
+| 주장 | verdict | 근거 |
+|---|---|---|
+| Disposition effect 존재·크기 | **CONFIRMED, 수치 정확** | Odean(1998) *JF* 53(5) Table I: PLR **0.098** / PGR **0.148**, t=**−35**; 원문 *"more than 50 percent more likely to be sold"*. 계좌 수준(1,893): PGR 0.57/PLR 0.36, diff 0.21, t=19 |
+| 조기 익절의 기회비용 | **CONFIRMED** | Table VI: 판 승자 vs 유지한 미실현 손실, 252거래일 초과수익 **+0.0341, p=0.001**. ⭐ Table III: **판 승자 평균 +0.275 vs 유지한 미실현 이익 +0.463** — 이익이 작게 수확된다 |
+| 그것이 **비용인가** | 🔴 **CONTESTED — 자기에게 불리하게 표기** | Locke & Mann(2005) *JFE* 76(2), CME 플로어 트레이더: *"hold onto losses significantly longer than gains, but we find **no evidence of costs**"* + 동시에 *"measures of relative trading discipline have predictive power for subsequent trading success"* — **양쪽을 함께 인용하거나 둘 다 빼야 한다.** Dorn & Strobl(2023) *JBF* 153: disposition-정합 매매가 정보 비대칭 변화에 대한 **최적** 반응일 수 있다. Ben-David & Hirshleifer(2012) *RFS* 25(8): 매도 확률이 손익에 **V자**이고 0에서 점프 없음 → 기제 자체 공격 |
+| ⇒ **이 문서의 표현 규율** | — | **"disposition effect 가 우리에게 X 를 물린다"고 주장하지 않는다.** 우리 자체 측정된 포획 부족이 비용이라는 주장만 하고, 그 주장엔 문헌이 필요 없다 |
+| 크립토 disposition | **CONTESTED / weak** | Schatzmann & Haslhofer(2023) *Digital Finance*: 존재하나 *"not consistently present throughout the observation period"*, 18지표 중 **11**; 2017 TRB 는 유의 **음수**(−29.31 등). Odean 급 per-trader PGR/PLR 크립토 연구 **없음** |
+| Implementation intentions | **d=0.65 CONFIRMED / 매매 적용 UNSUPPORTED** | Gollwitzer & Sheeran(2006) *AESP* 38: *"**94 independent tests** showed… **d = .65**"*. 효과 4종 중 3번째가 우리 문제 — *"**disengagement from failing courses of action**"*. ⚠️ "~8,000 참가자" 는 **미확인 — 쓰지 말 것.** 🔴 **매매·포지션 관리·청산 결정에 적용한 엄정 연구는 존재하지 않는다** — 우리는 유추로 채용하고 그렇게 표기한다 |
+| 사전 커밋 장치 | **CONFIRMED, 반전 포함** | Ariely & Wertenbroch(2002) *Psych.Sci* 13(3): 자발적 데드라인은 성능을 **개선하지만 최적으로 설정하지 못한다** — 외부 부과(균등 간격) **M=88.76** > 자발 **M=85.67**, t(97)=3.03. ⭐ **최선은 외부 부과였고 자발은 중간이었다. 결핍은 커밋 실패가 아니라 간격 최적화 실패였다** ⇒ **"좋은 계획에 사전 커밋"이 승리 요인이고, 사다리 캘리브레이션이 커밋 행위만큼 일한다.** Ashraf et al.(2006) *QJE* 121(2): +81% 저축이지만 **take-up 28.4%** — 자동 시스템은 take-up 100% 이므로 **playbook 을 하드코딩하는 편이 낫다는 논거** |
+| 🔴 **MFE 포획률 벤치마크** | 🔴 **존재하지 않음** | 학술·업계 기준값 조사 **0건**. 유통 수치는 저널링 SaaS 블로그 전용 = **UNSUPPORTED**. 구조적 이유 3개(인과 규칙의 <100% 천장 · 고변동성이 기계적으로 낮춤 · 목적함수 아님) → §0.5 정정 |
+| ⭐ Turtle 의 자기 서술 | **CONFIRMED verbatim** | *"watching decent profits of 10% to 30% fade to a small loss… a profit of 80% to 100% drop by 30% to 40%"*, *"Waiting for a 10 or 20 day new low can often mean watching 20%, 40% even 100% of significant profits evaporate."* 그리고 **전 유닛 일괄 청산, scale-out 없음** |
+| 스톱 규칙의 조건부 구조 | **CONTESTED — 그리고 그 조건 구조가 유용한 산출** | 랜덤워크·0/1 규칙 → **엄격히 손해**(Kaminski & Lo 2014 *JFM* 18C) · 짧은 샘플링 주기 → 가치 없음(같은 논문) · 모멘텀/직렬의존 존재 → 있음 · **고변동성 → 가치가 커진다**(Han·Zhou·Zhu barrier-option 논리) · 평범한 주식 롱온리 → 수익 개선 없음, 리스크만(Lei & Li 2009 *FSR* 18(1)) |
+| ⚠️ Kaminski & Lo 50~100bps 인용 시 필수 단서 3개 | — | ① *"during stop-out periods"* 조건부이고 무조건 알파 아님 ② 스톱 자산이 **미국 장기국채**라 flight-to-quality 수익이 포함 — 크립토 perp 엔 대응 leg 없음 ③ **짧은 샘플링 주기에서 가치 없음** → 인트라데이 크립토 외삽은 이 논문이 지지하지 않음 |
+| ⭐ 최상급 on-domain | **CONFIRMED** | **Sadaqat & Butt (2023), "Stop-loss rules and momentum payoffs in cryptocurrencies," *J. Behavioral & Experimental Finance* 39:100833** — **147 크립토, 2015-01~2022-06, ±30%**: 스톱로스 모멘텀이 **모든 시장 국면·모든 문턱 수준에서** raw·위험조정 수익·Sharpe·알파 우위. 저자들이 명시적으로 스톱을 disposition effect 에 대한 행동 가드레일로 프레임. ⚠️ 초록 2개 인덱스 경유(전문 미독), Sharpe 우위는 **2022 제외** 대부분 연도 유지 |
+| ⭐ 크립토에서 스톱이 더 가치있는 이유 | **CONFIRMED(모델)** | Han·Zhou·Zhu(SSRN 2407199) 일반균형 모델이 차이를 배리어 옵션으로 가격한다: *"The greater the volatility, the greater the value of the option, and the greater chance for the stop-loss strategy to outperform."* 1926–2013, 10% 스톱: EW 모멘텀 최악월 **−49.79% → −11.36%**, Sharpe **0.165 → 0.369** |
+| 체계적 vs 재량 | **CONFIRMED, 단 우리 질문에 답하지 않음** | Harvey et al.(2017) *JPM* 43(4), >9,000 펀드: systematic macro appraisal **0.44** vs discretionary **0.31**. **그러나 이것은 펀드 계열 비교이고 전략 내 계획 준수를 다루지 않는다 — 중도 override 를 전혀 다루지 않는다.** 계획 이탈이 해롭다는 근거로 인용 금지 |
+| 🔴 "계획 override 가 해로운가" | 🔴 **UNSUPPORTED (매매 도메인)** | 엄정 연구 없음. Locke & Mann 이 가장 근접하고 모호. 자주 인용되는 "override 90% 는 무작위와 다르지 않다"는 **사법 판단 지원** 세팅 |
+
+### D-5. 국면/상태 조건부 청산
+
+| 주장 | verdict | 근거 |
+|---|---|---|
+| ⭐ **상태 조건부 청산의 이론적 근거** | **CONFIRMED — 최상급** | **Lipton & López de Prado (2020) arXiv:2003.10502.** §4.1 에 원문 인용. 강한 논지 → 홀드, 약한 논지 → 조기 익절. 배리어가 평균회귀 속도·변동성 단위에서 무차원 |
+| 국면 조건부의 부가가치 | **CONFIRMED but modest** | Ang & Bekaert (NBER WP 10080 / *FAJ* 2004): 기대 체류 **9.2개월(calm) / 7.6(bear)**, σ **2.81%/5.04%**; OOS 전주식 Sharpe **1.07(regime) vs 0.90**. **≈ +0.10~0.20 Sharpe, 거래비용 총액 기준(gross)**. 저자 자기 caveat: *"the presence of regimes with different correlations and expected returns is **difficult to exploit**"* |
+| ⚠️ Kritzman·Page·Turkington(2012) *FAJ* 68(3) | **UNVERIFIED** | 유료·**정정(erratum) 존재**(FAJ 2016) → **간접 인용 수치를 문서에 넣지 말 것** |
+| 🔴 **핵심 실패 모드** | **CONFIRMED — 이 설계의 형태를 정한 결과** | **Daccò & Satchell (1999) *Journal of Forecasting* 18(1):1–16**: 국면 모델은 IS 에서 아름답게 맞고 *"usually outperformed by random walks… out-of-sample"*. 기제가 결정적 — **국면 오분류만으로도, 비선형 모델이 참이고 문턱 외 모든 파라미터를 알아도, 선형 모델보다 나쁘게 예측할 수 있다.** 처방: **통계 손실함수 아니라 경제 손실함수로 평가** ⇒ **상태 변수는 틀려도 싸야 한다 = 연속 소프트 배수, 절대 이진 게이트 금지.** §6.4 가 Outlook 을 degree 로만 두는 이유이자, §3-O④(소프트 다이얼을 이진 게이트로 이식한 실사고)와 같은 교훈 |
+| 탐지 지연 | **CONFIRMED, 정량** | Alvarez·Camacho·Ruiz(2019) *JBES* 37(3): 실시간 필터 확률이 **2001:3 / 2008:4** 에야 0.5 교차 = NBER 시작 후 **1분기·3분기**; 실시간 오탐 1967:1·1979:2·1990 이후 1년. ⭐ 그리고 *"the uncertainty… **increases significantly around the turning points**"* — **전환점에서 상태 추정이 가장 못 믿을 만하다.** ⇒ 체류 ~8기 × 지연 1~3기 = **국면 가치의 12~38% 가 탐지에 소실.** ⚠️ Hamilton **filtered**(과거+현재, 거래 가능) vs Kim(1994) **smoothed**(미래 사용) 구분 필수 — smoothed 를 국면 신호로 그리는 것은 look-ahead |
+| Hysteresis | **필요성 CONFIRMED / 특정 임계 UNSUPPORTED** | Shu·Yu·Mulvey (arXiv 2402.05272v2) statistical jump model: `Σ l(x_t,θ_{s_t}) + λ·Σ 1{s_t≠s_{t−1}}` — **λ = 상태 전환에 스스로 매기는 값**. *"the jump penalty moderates the frequency of state transitions"*, **λ 는 통계 기준이 아니라 전략 Sharpe 를 최대화하는 시계열 CV 로 선택.** OOS 1990–2023, 거래비용+1일 지연 포함, 연수익 **+1~4%p** 개선. 원리 인용(Nystrup et al.): 목적은 *"**not to predict regime shifts**… but to identify **when a regime shift has occurred**, and then benefit from the persistence."* 🔴 **"0.7 진입 / 0.3 해제"를 처방한 1차 출처는 없다 — 하드코딩 금지** |
+| vol percentile 로 청산 공격성 차등 | 🔴 **미입증, 가장 가까운 검정은 음성** | Tanaka(2026, Zenodo 20840128) 크립토 perp 롱숏 ~696일: 8종 익절 트리거 전부에서 **트리거 후 되돌림 ≈50%**, 최선 방향 필터 ~53% 이고 **Bonferroni 에서 사망**(p≈0.53); *"any apparent Sharpe improvement is volatility reduction, not reversion capture."* ⇒ **vol percentile 조건화는 분산 감소로 예산하고 알파로 예산하지 말 것** |
+| 상태변수 품질 | **CONFIRMED** | 실현변동성 percentile ≫ 이분산 강건 variance ratio(Lo & MacKinlay 1988 *RFS* 1(1)) > ADX ≫ 단기 Hurst(사용 불가). Hurst·ADX 상세 = §6.1 경고 2건 |
+| 국면 전환의 회전 비용 | **미확인** | Kritzman 유료. Ang & Bekaert 의 +0.1~0.2 는 **gross**. **"국면 조건화가 비용을 넘는가" 는 우리가 검정해야 하는 열린 문제** |
+
+### D-6. Anti-martingale 불타기 (2003 1차 문서 직독)
+
+출처: *The Original Turtle Trading Rules*, © 2003 OriginalTurtles.org, 37pp, 서문 서명 "Curtis Faith."
+
+| 항목 | verdict | 원문 |
+|---|---|---|
+| N 정의 | **CONFIRMED verbatim** | *"**N is simply the 20-day exponential moving average of the True Range**… N represents the average range in price movement that a particular market makes in a single day, accounting for opening gaps."* `TR = Max(H−L, H−PDC, PDC−L)`; `N = (19·PDN + TR)/20`; 초기값은 20일 단순평균 |
+| Unit 산정 | **CONFIRMED verbatim** | *"**Units were sized so that 1 N represented 1% of the account equity**."* `Unit = (1% of Account)/(N × $/point)`. 워크드: N=0.0141, $1M, $/pt=42,000 → **16.88 → 16 계약**. $100k 면 1.688 → 1 = *"the granularity of adjustment is too large"*. **N 은 주간 1회 갱신** |
+| 사다리 간격 | **CONFIRMED verbatim** | *"added to those positions at **½ N intervals**… based on the **actual fill price of the previous order**"*; *"**it was possible to add the maximum four Units in a single day**"* |
+| 스톱·roll-up | **CONFIRMED verbatim** | *"**No trade could incur more than 2% risk**… stops were set at **2 N below the entry**"*; *"**if additional units were added, the stops for earlier units were raised by ½ N**… all the stops for the entire position would be placed at 2 N from the most recently added unit."* 갭 케이스는 예외(자기 체결가 기준 2N) |
+| 유닛 상한 4단 | **CONFIRMED verbatim** | 단일시장 **4** · 밀접상관 **6** · 느슨상관 **10** · 단일방향 **12**. 존재 이유: 1987-10 폭락 다음날 금리선물 롱 만재 → *"**20% to 40% of account equity was lost in a single day**"*. 그리고 *"decrease the size of the notional account by **20% each time we went down 10%**"* — **불타기는 공격적 드로다운 디리스킹과 짝**이었다 |
+| 🔴 4유닛 총리스크 | **~5%, 문서가 명시하지 않음(내가 계산, 독립 재현됨)** | 0.5N+1.0N+1.5N+2.0N = **5.0N**. Whipsaw 변형만 4×0.5N = **2.0N = 정확히 2%** |
+| 청산 | **CONFIRMED verbatim** | System1 10일 저점 / System2 20일 저점, *"**All the Units in the position would be exited**"* — **scale-out 없음** |
+| 볼록성 논거 | **CONFIRMED, 정량** | CFM, "The Convexity of Trend Following"(2018): 추세 크기에 **비례**하는 포지션은 P&L 이 누적 이동의 **2차**(α=2). 부호만(±1)로 바꾸면 *"a reduction in convexity"* 이고 그 효과는 *"to **reduce the size of the fat tails**. **If one continues to build up a position as trends get bigger, one assumes more risk infrequently, the definition of Kurtosis, or fat tails**."* 또 *"Diversifying reduces that convexity but improves the Sharpe ratio"*. SG CTA 지수 ~6개월 지평 α=2 적합 **R²=0.18** vs 월수익 산점도 **0.02** ⇒ **4유닛 캡은 리스크 사후생각이 아니라 Sharpe-vs-볼록성 다이얼이다** |
+| 전제(추세 자기상관) | **CONFIRMED, 그러나 우리 지평이 아니다** | Moskowitz·Ooi·Pedersen(2012) *JFE* 104(2): *"**all of the most recent 12-month lag returns positive** (and nine statistically significant)"*, t 최대 +6~7; 58 상품 1965–2009 전부 양수. Hurst·Ooi·Pedersen(2017) *JPM* 44(1): 67 시장 **1880–2016**, **1880년 이후 모든 10년**에서 양수, 60/40 최대 드로다운 10개 중 **8개**에서 양수. ⚠️ **이것은 유동 선물의 1~12 개월 lag 이다.** MOP 는 고빈도를 명시적으로 피했다 — *"contaminated by market microstructure effects such as stale prices."* **"lag 1~12 자기상관 양수"를 인트라데이 불타기의 허가로 수입하지 말 것** |
+| ⭐ Kelly 가 불타기를 지지하나 | **CONFIRMED, 정식화됨** | Hsieh·Barmish·Gubner(2020) *IEEE L-CSS*. §4.2 F5 판정2-b 에 반영 |
+| 🔴 불타기의 직접 실증 | 🔴 **UNSUPPORTED** | **어떤 검색 각도에서도 peer-reviewed 검정 0건.** 전부 블로그·벤더·강의. 간접 근거 3개(CFM 볼록성 · MOP/HOP 자기상관 · Kelly 확장)는 존중할 만하나 **실증 검정이 아니다** |
+| 최선의 음성 근거 | — | Rajadhyaksha(2026) 페어트레이딩 11 섹터 2021–2026, 스프레드 크기로 사이즈 스케일: *"**scaling parameters are not statistically significant predictors of returns**"*(adj R² ≈ 0.03) 이나 *"**ARE significantly associated with maximum drawdown**"* ⇒ **"스케일링은 평균이 아니라 드로다운을 움직인다"가 우리 불타기 작업이 이겨야 하는 귀무가설** |
+| 우리 자체 반론 확인 | **CONFIRMED, 2경로** | ① 산술: 4유닛에서 평균진입은 돌파 위 0.75N, 공통 스톱은 그 **아래** 0.5N (총 5N vs 2N) ② CFM: *"one assumes more risk infrequently, the definition of Kurtosis"* — **최대 포지션이 최대 추세 확장과 일치한다** |
+| Scale-out | **UNSUPPORTED as alpha** | Turtle 은 하지 않았다. Tanaka(2026) ~50% 되돌림, 최선 필터가 Bonferroni 실패. **분산 감소로만 정당** |
+| Ryan Jones fixed-ratio · Tharp "anti-martingale" 라벨 | **UNSUPPORTED / 마케팅** | 학술 검정 0, 독립 검증 0. 자기 서술 목적이 *"accelerate the growth of small accounts"*. Tharp 의 "anti-martingale" 은 fixed-fractional sizing 의 **라벨**이고 근거가 아니다. (단 실질적 *비판* 논문도 없음 = "지지 근거 없음"이지 "반대 근거 있음"이 아님) |
+
+### D-7. 이 조사가 이 설계를 바꾼 지점 (읽고 안 바꿨으면 조사한 의미가 없다)
+
+| # | 바꾼 것 | 어디 |
+|---|---|---|
+| 1 | §7.1 의 자유도 논증을 "(b) 는 자유도 0" → **"(b) 는 CONTESTED, 진짜 근거는 계층적 shrinkage"** 로 전면 재작성 | §7.1 |
+| 2 | 범주별 계수 `h(kind)`·`w(kind)` 를 **고정 상수 → shrinkage 추정치 `n/(n+k)`** 로 변경 | §7.1 · §4.2 F2·F7 |
+| 3 | **정규화 인자를 `NUMERIC_TUNING_KEYS` 에 등록 금지**를 명시 조건으로 추가(등록하면 논증 무효) | §7.1 |
+| 4 | 포획률 39%→70% 를 **북극성에서 제거**하고 진단 보조 지표로 강등 | §0.5 |
+| 5 | giveback cap 을 **스칼라 → 이익 마일스톤 사다리**(LeBeau) | §4.2 F2 |
+| 6 | `A_t` 정의에 **max-of-two-ATRs 가드**(4봉/20봉) 후보 추가 | §4.2 F2 |
+| 7 | Turtle 총리스크 5% 정정 + **`charter.add_total_risk_r` 명시 선언 요구** | §4.2 F5 판정2 |
+| 8 | 유닛 크기 감쇠에 **Kelly 시간상관 정식화** 근거 부여 + `ω₁` 측정 항목 추가 | §4.2 F5 판정2-b · §8 S1 |
+| 9 | 시간 문턱을 **봉 단위, ATR 곱 금지**로 확정(자체 유도 + de Prado 1차) | §4.2 F4 |
+| 10 | **Hurst 0.55 · ADX 25 가 기존 conviction 입력에서 실패**함을 명시하고 `c_approach` 최상위 가중을 그것으로 강화 | §6.1 |
+| 11 | Outlook 을 **연속 degree only, 이진 게이트 금지**에 Daccò & Satchell 근거 부여 | §6.4 · D-5 |
+| 12 | 상태 조건부 청산에 **Lipton & de Prado 닫힌 형식 근거** 부여 | §4.1 |
+| 13 | 정규화 자체에 **Kase >50,000 포인트 이전성 실측** 근거 부여 | §7.1 |
+| 14 | 07-22 스톱압착 판정("바닥 낮추지 않는다")에 **Dai et al. 2021 wide>tight 근거** 부여 | §7.2 · D-1 |
