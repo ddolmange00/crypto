@@ -134,6 +134,14 @@ const LENS_SETS = {
 }
 const selected = LENS_SETS[focus] || LENS_SETS.general
 
+// ── sub-agent model: EXPLICIT, never inherited (aibrain PRINCIPLES §7-0, 2026-07-26 개정) ──
+// `model` 생략 = 세션 모델 상속. 최상위(fable) 세션에서 렌즈 전량 + refuter + critic 이 fable 로 돌아
+// 토큰이 폭증했다(실측 사고). 최상위는 lead 전용 지휘관(프레이밍·통합·최종판단·최종검수 1회)이고,
+// 서브에이전트 검수는 opus 로 돈다. fable 요청은 구조적으로 거부한다.
+const _reqSubModel = (typeof A === 'object' && A && A.sub_model) || 'opus'
+const SUB_MODEL = _reqSubModel === 'fable' ? 'opus' : _reqSubModel
+if (_reqSubModel === 'fable') log('deep-review: sub_model=fable 금지(lead 전용 티어) → opus 강제')
+
 const COMMON = `너는 적대적 reviewer 다. 코드를 칭찬이 아니라 BREAK 하는 게 임무다. 모든 파일을 전문 읽고 ACTUAL
 코드에서 추론하라; 모든 주장에 file:line 인용. 저자가 이미 버그를 합리화해 치웠다고 가정하라 — 저자의 self-assessment 는
 의도적으로 주지 않았으니 어떤 "이건 안전함" 주석도 액면 신뢰하지 마라.
@@ -178,11 +186,11 @@ ${FILES_BLOCK}
 // ── Phase 1: Attack (다양 렌즈 + BLIND 렌즈 1개, 병렬) ────────────────────────
 phase('Attack')
 const attackThunks = selected.map((key) => () =>
-  agent(`${COMMON}\n\nYOUR LENS:\n${LENSES[key]}`, { label: `attack:${key}`, phase: 'Attack', schema: FINDINGS_SCHEMA })
+  agent(`${COMMON}\n\nYOUR LENS:\n${LENSES[key]}`, { label: `attack:${key}`, phase: 'Attack', schema: FINDINGS_SCHEMA, model: SUB_MODEL })
 )
 attackThunks.push(() =>
   agent(`${BLIND_COMMON}\n\nYOUR LENS: BLIND HARDENING HUNTER — intent 없이 최악의 진짜 결함을 찾아라.`,
-    { label: 'attack:blind', phase: 'Attack', schema: FINDINGS_SCHEMA })
+    { label: 'attack:blind', phase: 'Attack', schema: FINDINGS_SCHEMA, model: SUB_MODEL })
 )
 const lensReports = (await parallel(attackThunks)).filter(Boolean)
 
@@ -212,7 +220,7 @@ severity 가 부풀려졌으면 REFUTED 기본. 진짜면 정직하게 인정.
   claim: ${f.claim}
   concrete_repro: ${f.concrete_repro}
   why: ${f.why_it_matters}`,
-          { label: `refute:${f.id}`, phase: 'Refute', schema: VERDICT_SCHEMA }
+          { label: `refute:${f.id}`, phase: 'Refute', schema: VERDICT_SCHEMA, model: SUB_MODEL }
         ).then((v) => ({ finding: f, verdict: v }))
       )
     )).filter(Boolean)
@@ -237,7 +245,7 @@ ${confirmedBrief}
 
 리뷰가 다루지 않은 것을 명시하라: 검토 안 한 차원, assert 했지만 검증 안 한 주장, 얕게/안 읽은 파일·함수, 그리고
 미래 실패가 가장 나올 법한 단 하나의 최고 잔여위험.`,
-  { label: 'completeness', phase: 'Completeness', schema: COMPLETENESS_SCHEMA }
+  { label: 'completeness', phase: 'Completeness', schema: COMPLETENESS_SCHEMA, model: SUB_MODEL }
 )
 
 // confirmed 를 severity 순 정렬해 caller 에 반환.

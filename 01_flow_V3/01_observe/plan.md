@@ -1,7 +1,7 @@
 ---
 type: implementation_plan
 status: active
-updated: 2026-07-16
+updated: 2026-07-26
 component: 01_observe
 tags: [crypto, flow_v3, observe, tdd, market-data]
 authority: detailed implementation plan
@@ -355,6 +355,28 @@ architecture test로 01에 `ALLOW`, `HALT_NEW`, `REDUCE`, `position`, `order`, `
 context는 immutable revision object로 캐시하고 SymbolSnapshot은 revision id를 참조한다. 스캔마다 동일한 큰
 context를 복사하지 않는다.
 
+### O6 현행 감사와 구현 계약 (2026-07-26)
+
+**현행 판정 = 부분 구현.** `macro_calendar.py`의 FOMC/CPI/NFP resolver, entry RELEASE 구간 0.5 sizing,
+entry/manage 공용 `LatestMarketContext` 소비는 존재한다. 그러나 로컬 일정까지 Finnhub/FRED credential 조건에
+묶여 keyless runtime에는 producer가 없고, `conditions.py`의 `EVENT_WINDOW`는 여전히
+`no_feed(o6_macro_calendar_unbuilt)`다. risk approval/journal에도 event revision·multiplier·fallback이 없다.
+
+- [ ] `observe/macro_calendar.py`의 네트워크 불필요 일정 판정을 credential-free publisher로 분리하고
+  `app/bootstrap.py`·`app/worker_group.py`에서 항상 조립한다. Finnhub/FRED numeric field 수집만 credential 조건부다.
+- [ ] versioned `EventWindowFact(event_kind, window, scheduled_at, resolved_at, available_at,
+  context_revision, source_status, schedule_digest, schedule_exhausted)`를 단일 사실 계약으로 만든다.
+- [ ] `observe/latest_context.py`에 monotonic revision/CAS를 두어 older publication을 거부하고 restart 뒤에도
+  revision·nested timestamp coherence를 검증한다.
+- [ ] `observe/conditions.py`는 EVENT_WINDOW 사실만 snapshot/scenario에 싣는다. 전략별 hard disqualifier와
+  risk size-only 정책은 분리하며, overlay 활성화가 기존 0.5 sizing을 전면 진입거부로 바꾸지 못한다.
+- [ ] `app/entry_execution.py`·`manage/service.py`·06 approval·09 journal이 동일 context revision을 소비하고
+  `NONE/missing/stale/future/error/schedule_exhausted`, baseline/applied multiplier, fallback reason을 보존한다.
+- [ ] 테스트: keyless calendar publication, event 경계·일정 소진, stale/future/error 구분, out-of-order reject,
+  entry/management/risk/journal revision parity. 타깃=`tests/auto_trade/observe/test_macro_calendar.py`,
+  `test_conditions.py`, `test_latest_context.py`, `tests/auto_trade/app/test_entry_event_axis.py`,
+  `test_hazard_sizing_wiring.py`.
+
 ## 7.5 Slice O7 - split-9 raw fact 수용 스키마 + field-use registry [3-part 검토 2026-07-17]
 
 > A1(03 research §엔진분배)이 split 9엔진의 raw fetch를 observe 생산자로 이전 확정 → 01이 **선언된 스키마 + 필드별 신선도 + WS sequence-gap 계약**으로 수용해야 lookahead 없이 착지. 현 코드는 이 계약 전무(generic `fields` bag만, 5개 약속 타입 grep 0 — lead 검증).
@@ -392,6 +414,10 @@ Goal §1.1 output 계약(`ObservationFrame = MarketContext + SymbolSnapshot[]`)�
 
 ## 9. 기존 파일 처분 계획
 
+> **역사 이관 기준(비활성):** 아래 `trade/` 경로는 V3 설계 당시 migration source였다. V2 코드는
+> 2026-07-20 `5dbc104`로 purge됐으므로 현재 실행 큐나 수정 대상이 아니다. 현행 구현 대상은
+> `00_auto_trade/src/auto_trade/observe/`와 §O6 계약뿐이다.
+
 | 현재 파일/경로 | 작업 | 삭제/종료 조건 |
 |---|---|---|
 | `trade/observe/scanner/market_types.py` | REPLACE | V3 consumers 이관 + schema parity test |
@@ -404,7 +430,7 @@ Goal §1.1 output 계약(`ObservationFrame = MarketContext + SymbolSnapshot[]`)�
 | `trade/execute/support_resistance_gate.py` capitulation | MOVE to 03 | execute import 0 |
 | split-9 raw fetch 원본(GEX/max-pain/spot-perp/OBI/TFI/funding-to-settle/liq/orderbook-gap) | EXTRACT parse→observe producer | detector는 값 read만, raw fetch 0 (03 §S7-0 item-7 강제) |
 
-cutover 전 기존 파일은 삭제하지 않는다. user dirty changes를 보존하고 V3는 새 package에서 독립 테스트한다.
+당시 보존 조건은 cutover와 `5dbc104` purge로 종료됐다. 남은 일은 실재 V3 파일과 문서의 stale 참조 정리뿐이다.
 
 ## 10. env 정리 계획
 
@@ -457,7 +483,8 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
   post-watermark exclusion, deterministic frame identity와 durable capture/replay integration 완료)
 - [x] O5 market condition facts (2026-07-18 슬라이스31 — 2축 regime, overlays,
   hysteresis, PIT/lookahead guards와 scan consumer 배선 완료)
-- [ ] O6 context
+- [~] O6 context (calendar+entry sizing+manage macro 소비는 구현; credential-free event producer,
+  단일 EventWindowFact, revision/provenance journal 잔여 — §O6 현행 감사)
 - [x] core6 public-data shadow smoke (Stage 3 I5 public-data shadow E2E)
 - [x] 02/03 consumer architecture tests (슬라이스32/34 및 composition tests)
 

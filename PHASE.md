@@ -17,7 +17,7 @@ tags: [crypto, phase, roadmap, ssot]
 | Field | Value |
 |---|---|
 | Active Phase | **Phase 2 — V3 단독 paper-shadow 검증·수익 게이트 (운영 cutover 07-20 05:04, 대표님 지시)** |
-| Immediate next task | V3 단독 데이터 누적·라이브 관찰 + 일일 다이제스트 등 후속 알림 슬라이스 |
+| Immediate next task | 승격용 데이터 누적 전 evidence-capture 계약과 이월 계약(M6·M7·O6·M10·kill counterfactual) 완결 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
@@ -28,7 +28,9 @@ Phase 1(V3 이론적 완성)은 2026-07-20 완료됐고(§4 게이트 7/7), 같�
 purge됐다. 최신 증거 = 슬라이스 42 전체(a~j)·M9-a/b/c 학습 귀인(`1bb4e22`·`87d3df6`)과
 슬라이스 43 TP/SL 판단구역·구조 목표 비용 하한·ADD retry 원자성 봉합이고, 현재 `tests/auto_trade`
 **`3515 passed`**(2026-07-26 lead 실행)다.
-잔여 계약은 `01_flow_V3/PLAN.md`와 `01_flow_V3/08_manage/plan.md`가 소유한다.
+잔여 계약의 횡단 순서는 `01_flow_V3/PLAN.md`, 세부 소유는 `01_observe`·`06_risk`·`08_manage`·
+`09_learn`·`10_infra`의 `plan.md`다. 2026-07-26 감사로 기존 이월 문구 중 **flow 이력 생산자와
+ADVERSE/REVERSAL 소비 배선은 이미 완료**, `manual:` kill_exit도 이미 실제 활성임을 재확인했다.
 
 ## 2. 문서 권위와 읽는 순서
 
@@ -57,7 +59,7 @@ PHASE.md
 | Phase | 목표 | 현재 판정 | 상세 |
 |---|---|---|---|
 | **1** | V3 단일 폐회로의 이론적 완성 | **✅ 완료 (2026-07-20)** | §4 게이트 7/7 · `01_flow_V3/PLAN.md` |
-| **2** | paper-shadow 최종 검증·수익 게이트 | **진행 중** (cutover 07-20 05:04 · 데이터 누적) | 전 계층 완성 뒤 Stage 4 |
+| **2** | paper-shadow 최종 검증·수익 게이트 | **진행 중** (cutover 07-20 05:04 · diagnostic/provisional 누적 + 승격용 evidence 준비) | 준비 게이트 뒤 promotion-grade 누적·Stage 4 |
 | **3** | V3 정본을 읽는 전용 Dashboard | 🟡 최소본 완료 · 전용 표면 대기 | 대시보드가 V3 store(`runtime.sqlite3`) 직독(cutover 동반) · 전용 재구축은 이월 |
 | **4** | Telegram 알림·조회 관제 | 🟡 알림+조회 desk 구현 · 재시작 후 운용 | V3 알림 + `infra/telegram_desk.py` 명령(`/status`·`/positions`·`/today`·`/market`·`/news`·`/macro`·`/kill`·`/killclear`) · financial kill 원격 해제 없음 |
 | **5** | V2 정리 | 🟡 V2 코드 purge 선집행(`5dbc104`) · 잔여 정리는 승인 후 | cutover는 07-20 05:04 완료 · V2 코드 삭제는 대표님 지시로 선집행됨 |
@@ -90,15 +92,25 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
 - [x] `tests/auto_trade` 전체와 관련 아키텍처·안전 검사가 통과 (**2268 passed EXIT=0**, 2026-07-20)
 - [x] 열린 항목이 `01_flow_V3/PLAN.md`와 계층 plan에만 존재하고 임시 task 문서가 누적되지 않음
 
-> **Phase 1 완료 (2026-07-20)** — 감사·최종 판정 = [게이트 감사](pipeline/results/session_20260720_phase1_gate_audit.md) · [M9 완결·게이트 통과](pipeline/results/session_20260720_m9_attribution_phase1_close.md). 이월 항목(M6·M7·flow 이력·kill_exit 활성·O6·M10 잔여)은 PLAN·계층 plan에 기재.
+> **Phase 1 완료 (2026-07-20)** — 감사·최종 판정 = [게이트 감사](pipeline/results/session_20260720_phase1_gate_audit.md) · [M9 완결·게이트 통과](pipeline/results/session_20260720_m9_attribution_phase1_close.md). 당시 이월 목록은 M6·M7·flow 이력·kill_exit·O6·M10이었다. **07-26 현행 정정:** flow 이력/ADVERSE/REVERSAL 배선과 `manual:` kill flatten은 완료됐고, 실제 잔여는 Phase 2 §5와 V3 PLAN의 P2 큐다.
 
 ## 5. Phase 2 — paper-shadow 검증·수익 게이트
 
+- [ ] **승격용 데이터 준비 게이트:** candidate/abstain/defer/reject/error 분모, 결정시점 feature·freshness·
+  정책버전, 06 deny, 실행결과, counterfactual, capture-completeness를 append-only로 보존하고 semantic replay·
+  restart parity를 증명
+- [ ] M6 secondary/reverse 종단 계약, M7 proposal journal·기존 06/07 재라우팅, O6 단일 EVENT_WINDOW fact,
+  M10 lifecycle/pending 영속화·실동시성 matrix, drawdown kill counterfactual evaluator 구현
 - [ ] 전 계층 완성 후 nested walk-forward와 untouched holdout 실행
 - [ ] 전략×regime×side×style 셀별 표본·net-R·payoff·비용·MDD 판정
 - [ ] funding cost, KST 일일 경계, 02~06시 유동성, CPI/FOMC, stablecoin depeg 반영
 - [ ] 배관 통과와 수익성 통과를 별도 판정하고 표본 부족을 실패와 구분
 - [ ] 검증 결과로 임계 수치만 조정하며 미완성 구조를 성능값에 맞춰 되돌리지 않음
+
+현재까지 쌓인 원장은 결정론적 manager 진단에는 사용할 수 있지만, 미발화 분모·event provenance·M7 trace·
+장기 파생 feature가 완결되지 않아 **승격·임계 튜닝의 최종 증거로는 잠정 데이터**다. 위 준비 게이트 통과
+이후 기록을 promotion-grade 기준선으로 삼는다. 이 문서 갱신은 실행 중 runtime을 시작·중단하거나 `.env`를
+변경하는 승인이 아니다.
 
 ## 6. Phase 3~5 제품 표면과 cutover
 

@@ -1,7 +1,7 @@
 ---
 type: implementation-plan
 status: active
-updated: 2026-07-16
+updated: 2026-07-26
 component: 10_infra
 code_target: 00_auto_trade/src/auto_trade/infra/
 ---
@@ -156,7 +156,26 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 - disk full/corruption/clock skew.
 - endpoint/secret/import architecture scans.
 
+### I10a Phase 2 evidence durability + recovery matrix (2026-07-26)
+
+- [ ] append-only evidence stores가 decision/effect store와 별도 WAL plane이어도 동일 frame/position/effect id로
+  완전 조인되게 하고, divergent duplicate는 conflict event로 남긴다.
+- [ ] `CaptureCompletenessManifest`에 worker/tick별 expected/written/conflict/error와 gap interval을 기록한다.
+  fail-soft write 실패를 logger-only로 삼키지 않으며 거래 mutation을 역으로 차단하는 평행 제어경로도 만들지 않는다.
+- [ ] compact decision-time derived evidence는 실험 전체 기간 보존하고, rolling runtime flow DB·3일 dashboard
+  snapshot은 계산/표시용 projection으로 구분한다. backup manifest에 schema/config/code digest와 기준시각을 포함한다.
+- [ ] manage lifecycle/pending 상태를 position/effect projection에서 복원해 `prior/exit_pending/within_grace`와
+  pending effect/action/since, position/protection version을 journal에 공급한다.
+- [ ] 합법 action×pending-state schema를 선언하고 새 process/store handle로 PREPARED/CLAIMED/NEW/PARTIAL/
+  UNKNOWN/CANCELED/REJECTED/EXPIRED/TERMINAL restart를 생성 검증한다.
+- [ ] concurrent action CAS, disk-full/journal failure, out-of-order context publication, crash-after-each-durable-
+  boundary fault injection에서 exactly-once/no-orphan/no-exposure-increase/protection parity를 검증한다.
+
 ## 3. 기존 파일 수정·삭제
+
+> **역사 이관 기준(비활성):** 아래 `trade/`·구 config 경로는 V3 설계 당시 migration source다. V2 코드는
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/infra/`
+> 및 app/effect/learning의 명시된 경계다.
 
 1. `config/settings.py`: V3 typed config로 교체하고 grade sizing/feature rollback env 제거.
 2. `trade/infra/ws/binance_ws_client.py`: public read-only market client로 분리; account/order method 0.
@@ -171,8 +190,8 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 11. `infra/startup.py` 신설 — 10단계 coordinator + weapon boot gate + proof manifest (I5·I5b).
 12. `app/entry_service.py` — typed 예외 분기(I3d).
 
-삭제 조건: migration dry-run checksum, backup/restore drill, open-state reconcile, double-owner test, full safety scan,
-대표님 cutover 승인 후다. `.env` 값 변경과 runtime 시작은 별도 명시승인 없이는 수행하지 않는다.
+역사 migration/cutover 조건은 종료됐다. backup/restore·reconcile·ownership·safety의 실질 잔여는 §4와
+I10a에서 추적한다. `.env` 값 변경과 runtime 시작은 별도 명시승인 없이는 수행하지 않는다.
 
 ## 4. 상태
 
@@ -196,7 +215,8 @@ code_target: 00_auto_trade/src/auto_trade/infra/
   promotion evidence/spec digest/atomic activation journal 잔여)
 - [ ] I9 cutover migration
 - [ ] I10 stress/safety
-- [ ] legacy migration/delete
+- [ ] I10a evidence durability/recovery matrix (Phase 2 P2-D0/M10 선행)
+- [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증
 

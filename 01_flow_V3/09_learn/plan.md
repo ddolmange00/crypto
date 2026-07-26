@@ -1,7 +1,7 @@
 ---
 type: implementation-plan
 status: active
-updated: 2026-07-16
+updated: 2026-07-26
 component: 09_learn
 code_target: 00_auto_trade/src/auto_trade/learn/
 ---
@@ -33,6 +33,32 @@ code_target: 00_auto_trade/src/auto_trade/learn/
 ```
 
 ## 2. TDD 순서
+
+### Phase 2 선행 P2-D0 — 승격용 Evidence Capture 계약 (2026-07-26)
+
+현재 결정 저널·PIT event ledger·attribution 기반은 배선됐지만 materialized decision 중심이다. scan의
+abstain/defer/reject/error 분모, detector 원값/threshold margin, 06 초기 deny, macro/flow provenance,
+suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager 진단용이지 promotion-grade 튜닝 원장이 아니다.
+
+- [ ] **ScanDispositionRecord:** `app/scan.py`의 `frame×strategy×side`마다
+  `candidate/abstain/defer/reject/error`, typed reason, confidence/disqualifier, evidence refs, input/config/code
+  digest, event/available clocks를 append-only 저장한다. materialized scenario만 저장하는 검열을 없앤다.
+- [ ] **DecisionContextSnapshot:** `manage/journal.py`·`infra/decision_journal.py`에 raw flow reads와 sample
+  count/baseline, missing/stale reason, factor fired/not_fired/unevaluable, HTF·momentum, conviction contribution,
+  event window/revision, lifecycle before/after, candidate/elected/suppressed와 policy/config digest를 보존한다.
+- [ ] **Risk/Execution trace:** 06 allowed/deny/no-input부터 intent/approval/effect/client-order/fill/protection까지
+  id를 닫고 baseline/applied multiplier, approved/actual qty, fee·funding·slippage·book identity를 저장한다.
+- [ ] **CounterfactualOutcome:** suppressed candidate, reversal expiry, `kill_exit.would_flatten`, deterministic-vs-LLM
+  plan을 actual future data와 사후 조인한다. 이 결과는 learning plane 전용이며 당일 decision/risk로 import 금지다.
+- [ ] **CaptureCompletenessManifest:** tick/worker/store별 expected/written/conflict/error count와 gap interval을
+  남겨 fail-soft sink의 silent missing-not-at-random을 검출한다.
+- [ ] 운영용 flow/snapshot raw retention과 별도로 compact derived evidence·multi-horizon mark series·trial ancestry를
+  전체 실험 기간 보존한다. `learn/trials.py`의 holdout access ledger도 durable하게 만든다.
+- [ ] `learn/attribution.py` replay를 codec/digest 확인에서 저장 context로 classifier/resolver/clamp를 다시 실행하는
+  semantic replay로 확장한다. 동일 입력 byte-stable decision, PIT 위반 0, 필수 join closure를 gate로 둔다.
+- [ ] 테스트 파일=`tests/auto_trade/app/test_scan_disposition_journal.py`,
+  `tests/auto_trade/manage/test_decision_context_snapshot.py`, `tests/auto_trade/learn/test_semantic_replay.py`,
+  `test_capture_completeness.py`, `test_counterfactual_outcomes.py`.
 
 ### L1 event envelope/ledger
 
@@ -105,6 +131,10 @@ code_target: 00_auto_trade/src/auto_trade/learn/
 
 ## 3. 기존 파일 수정·삭제
 
+> **역사 이관 기준(비활성):** 아래 `trade/` 파일명은 V3 설계 당시 migration source다. V2 코드는
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/learn/`
+> 및 §P2-D0의 app/manage/infra journal 경계다.
+
 1. `trade/learn/trade_logger.py`, `trade_journal.py`: canonical event adapter로 이동.
 2. `position_reconstructor.py`: V3 order/fill event projector로 교체.
 3. `data_rollup.py`, `archive_jsonl.py`: authoritative storage가 아닌 export/retention projection으로 변경.
@@ -115,10 +145,13 @@ code_target: 00_auto_trade/src/auto_trade/learn/
 7. AI Native reviewers: 주문/parameter write 제거, offline typed proposal만 유지.
 8. legacy gross-R/hand join consumer는 reconstructor parity 이후 삭제.
 
-삭제 조건: historical migration checksum, reconstruction/rollup parity, trial ledger import, holdout seal,
-lookahead review, 10 activation integration, 대표님 cutover 승인 후다.
+위 역사 migration/cutover 조건은 종료됐다. reconstruction·durable trial·holdout·lookahead·10 activation의
+실질 잔여는 §4와 P2-D0에서 계속 추적한다.
 
 ## 4. 상태
+
+- [ ] P2-D0 승격용 evidence capture와 data-quality gate — **Phase 2 최우선**. 기존 누적분을 삭제·변조하지 않고
+  diagnostic/provisional로 라벨링하며, gate 통과 시각 이후를 promotion-grade baseline으로 기록한다.
 
 - [x] legacy learning assets/Goal contradiction 1차 감사
 - [x] DSR/PBO/FDR/block-bootstrap 조사
@@ -137,7 +170,7 @@ lookahead review, 10 activation integration, 대표님 cutover 승인 후다.
 - [ ] L8 stress/capacity
 - [ ] L9 promotion
 - [ ] L10 LLM/report/replay
-- [ ] legacy migration/delete
+- [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증
 

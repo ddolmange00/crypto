@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-07-20
+updated: 2026-07-26
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
@@ -50,12 +50,37 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 - **학습 귀인:** M9-a/b/c 완결(durable 결정 저널·09 원장·attribution/replay — `87d3df6`, grok 최중검수 S0 lookahead=0).
 - **Phase 1 완료·cutover:** Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20) → 같은 날 05:04 V3 단독 운영 cutover(대표님 지시, V2 봇 중단). 이후 대표님 지시로 V2 코드가 `5dbc104`로 전면 purge됨. 현재 `tests/auto_trade` **3515 passed**(2026-07-26 lead 실행).
 
-### 4. 뭐부터 하나 (작업 순서 — 2026-07-20 갱신)
+### 4. 뭐부터 하나 (작업 순서 — 2026-07-26 갱신)
 
-1. **Phase 2 수익 게이트(데이터 누적):** V3 단독 runtime으로 판정 레코드·캘리브레이션을 누적한다(cutover 완료).
-2. **후속 알림 슬라이스:** V3 일일 다이제스트·풍부화 알림(V2 S5 동급).
-3. **이월 계약:** M6(secondary/reverse)·M7(LLM 배선)·flow 이력 생산자(REVERSAL/ADVERSE 활성)·kill_exit 활성(🔒처분표)·O6(EVENT_WINDOW feed)·M10 잔여 축 — 각 계층 plan 소유.
-4. **Stage 4:** 표본 충분 시 nested WFA·holdout·net-R 수익 게이트를 실행한다.
+1. **Phase 2 승격용 데이터 준비:** 아래 단일 큐 P2-D0→O6→M10→M6→KX→M7→D1을 구현·재생 검증한다.
+   flow producer·ADVERSE/REVERSAL 소비와 `manual:` kill flatten은 이미 실배선이라 다시 만들지 않는다.
+2. **promotion-grade 데이터 누적:** D1 통과시각을 기준선으로 기록한다. 기존 누적분은 결정론적 manager
+   진단용 provisional 데이터로 보존한다.
+3. **후속 알림 슬라이스:** core 준비 큐 뒤 V3 일일 다이제스트·풍부화 알림을 진행한다.
+4. **Stage 4:** 충분한 표본 뒤 nested WFA·untouched holdout·net-R 수익 게이트를 실행한다.
+
+### Phase 2 승격용 데이터 준비 큐 (2026-07-26)
+
+> 상세 감사: [`session_20260726_0730_deferred_contract_shadow_readiness_audit.md`](../pipeline/results/session_20260726_0730_deferred_contract_shadow_readiness_audit.md).
+> 구조·생산자·journal·replay·검증기는 데이터 전에 완성한다. 데이터 뒤로 미루는 것은 임계 튜닝, 실제
+> `drawdown:` flatten 승격(🔒대표님 승인), LLM 신뢰 가중과 최종 성능 판정뿐이다.
+
+1. [ ] **P2-D0 evidence capture:** scan 분모(candidate/abstain/defer/reject/error), decision-time feature·
+   missingness·threshold margin, 06 deny, actual fill, counterfactual, capture-completeness를 append-only 보존.
+   소유=[09 plan](09_learn/plan.md#phase-2-선행-p2-d0--승격용-evidence-capture-계약-2026-07-26)+
+   [10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
+2. [ ] **P2-O6 EVENT_WINDOW:** credential-free 일정 producer와 versioned `EventWindowFact`를
+   snapshot→scenario→risk→manage→journal의 한 revision으로 연결. 소유=[01 plan](01_observe/plan.md#o6-현행-감사와-구현-계약-2026-07-26).
+3. [ ] **P2-M10 lifecycle/stress:** pending lifecycle 영속화·복원, 실 CAS 경합, 합법 pending-state restart,
+   NaN/inf/stale/future와 byte-stable replay matrix. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)+[10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
+4. [ ] **P2-M6 secondary/reverse:** SAME/OPPOSITE/CORRELATED producer, secondary add geometry,
+   terminal-proof `ReverseProposal`; 청산 종단 후 fresh 03→06→07만 허용. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26).
+5. [ ] **P2-KX drawdown counterfactual:** 실행가능 가격·비용을 반영한 would-flatten outcome join.
+   실제 `drawdown:`/`daily_loss:` 처분 변경은 별도 🔒대표님 승인. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26).
+6. [ ] **P2-M7 LLM proposal:** durable outbox/trace, strict parser, deterministic fallback, 기존 manage
+   lane 재주입; 노출증가는 06→07, risk-reduce는 기존 protective lane. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)·[06 plan](06_risk/plan.md#m7-llm-proposal-consumer-계약-2026-07-26).
+7. [ ] **P2-D1 data-ready E2E:** scan→manage→risk→effect→journal→outcome→restart semantic replay,
+   PIT 위반 0·조용한 sink gap 0·필수 join closure를 증명한 뒤 promotion-grade 누적 기준시각을 기록.
 
 ### 5. 이 문서를 어떻게 쓰나 (기준점 + 발산)
 
@@ -311,11 +336,11 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
 > | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
-> | 42 | **08 manage 판정 전체** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)), **42i-e ✅**(THESIS_DISQUALIFIER P1 registry·평가5/unevaluable26 정직 이관·만료 시나리오 join 갭 봉합·grok S1 3건 봉합, `a30e00f`, 1809 — [결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md)), **42i-f ✅**(ADD 전제 조립 — P5 생산자 2종·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제, `c55d8bd`, 1847 — [결과](../pipeline/results/session_20260719_slice42if_add_assembly.md)), **42i-g ✅**(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호 완결 — 증강 레인·keystone e2e·크래시 회귀 3종·grok probe S1 2건 봉합, `a172f09`, 1859 — [결과](../pipeline/results/session_20260719_slice42ig_add_execution.md)), **42i-h ✅(dormant)**(kill_exit allowlist seam(🔒처분표=건의 2026-07-19-01)·REVERSAL 3-합류·ADVERSE flow 2-합류(sign-flip 배제) — 활성=승인+flow 이력 생산자, `8564cf9`, 1905 — [결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md)). **batch-3 ✅**(grok 델타 MAJOR 2건+blended reduce 사이징 결함, `60e91e5`, 1909), **42j-a+b ✅**(MF6 231쌍 전수 property-lock(feasible 169)·carve-out 2쌍(TP1∩BE graft·LADDER 우선)·CANCEL_RESTING companion 레인(#22 SCALE_IN_INVALIDATED·rung CAS 은퇴)·grok S1 봉합, `4598041`, 2182 — [결과](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)). **42j-c/d ✅**(F3-stale pure-layer 억제(경계 byte-동일 probe)·add-후-EXH 원-R 불변 lock·§4.4 P0/P1 예외 정밀화·kill 셀 2(DEBT∩KILL=KILL 승 carve-out·DEGRADED∩KILL=유예 유지), `1bb4e22`, 2209 — **🏁 슬라이스 42 전체(a~j) 완결**) | [x] 07-20 | 1bb4e22 | 2209 |
+> | 42 | **08 manage 판정 전체** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)), **42i-e ✅**(THESIS_DISQUALIFIER P1 registry·평가5/unevaluable26 정직 이관·만료 시나리오 join 갭 봉합·grok S1 3건 봉합, `a30e00f`, 1809 — [결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md)), **42i-f ✅**(ADD 전제 조립 — P5 생산자 2종·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제, `c55d8bd`, 1847 — [결과](../pipeline/results/session_20260719_slice42if_add_assembly.md)), **42i-g ✅**(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호 완결 — 증강 레인·keystone e2e·크래시 회귀 3종·grok probe S1 2건 봉합, `a172f09`, 1859 — [결과](../pipeline/results/session_20260719_slice42ig_add_execution.md)), **42i-h ✅(detector/seam)**(kill_exit allowlist·REVERSAL 3-합류·ADVERSE flow 2-합류, `8564cf9`, 1905 — [결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md); **07-26 현행=flow 실배선·manual flatten 활성, drawdown counterfactual/승격 잔여**). **batch-3 ✅**(grok 델타 MAJOR 2건+blended reduce 사이징 결함, `60e91e5`, 1909), **42j-a+b ✅**(MF6 231쌍 전수 property-lock(feasible 169)·carve-out 2쌍(TP1∩BE graft·LADDER 우선)·CANCEL_RESTING companion 레인(#22 SCALE_IN_INVALIDATED·rung CAS 은퇴)·grok S1 봉합, `4598041`, 2182 — [결과](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)). **42j-c/d ✅**(F3-stale pure-layer 억제(경계 byte-동일 probe)·add-후-EXH 원-R 불변 lock·§4.4 P0/P1 예외 정밀화·kill 셀 2(DEBT∩KILL=KILL 승 carve-out·DEGRADED∩KILL=유예 유지), `1bb4e22`, 2209 — **🏁 슬라이스 42 전체(a~j) 완결**) | [x] 07-20 | 1bb4e22 | 2209 |
 >
 > | 43 | **TP/SL 구조좌표 판단구역** — 좌표 도달=P4 판단 개시, 기존 signal/structure/add가 HOLD·부분익절·2차진입 선출, hard SL/P0/P1 불변. 구조 목표 runtime fee/durable precommit·ADD retry/crash-resume·expired READY 원자 release까지 봉합 | ✅ 07-26 | `44a0c7e5` | **3515** · [결과](../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md) |
 >
-> **다음 대기열:** Phase 2 데이터 누적 → 후속 알림 슬라이스·이월 계약(M6·M7·O6·M10 잔여) → Stage 4 수익 게이트.
+> **다음 대기열:** Phase 2 승격용 데이터 준비(P2-D0→O6→M10→M6→KX→M7→D1) → promotion-grade 데이터 누적 → Stage 4 수익 게이트.
 > 세부 계약과 이관 원장은 [`08_manage/plan.md`](08_manage/plan.md) §4가 소유한다.
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
@@ -515,11 +540,12 @@ boot adapter·migration 잔여
 | 현재 운영 코드 | **V3 단독 가동** — `run_forever` runtime + 대시보드(V3 직독). V2 봇 중단(코드·데이터 보존, 정리=Phase 5). 운영 cutover 07-20 05:04(대표님 지시) |
 
 
-### 다음 1칸 (2026-07-20)
+### 다음 1칸 (2026-07-26)
 
 **Phase 1(V3 이론적 완성) 완료 → V3 단독 cutover 완료.** 슬라이스 42 전체(a~j)·M9-a/b/c 학습
-귀인 닫힘, 게이트 7/7 통과. 현재는 **Phase 2 = V3 단독 데이터 누적 → 수익 게이트**로 간다.
-잔여 = 후속 알림 슬라이스(일일 다이제스트)·이월 계약(M6·M7·flow 이력 활성·kill_exit 활성·O6·M10).
+귀인 닫힘, 게이트 7/7 통과. 현재는 **Phase 2 = 승격용 데이터 준비 → 데이터 누적 → 수익 게이트**로 간다.
+현행 잔여는 §Phase 2 큐의 P2-D0/O6/M10/M6/KX/M7/D1이다. flow 이력 producer와
+ADVERSE/REVERSAL 소비, `manual:` kill flatten은 07-26 실코드 대조로 이미 배선됐음을 확인했다.
 과거 완료 큐를 이 절에 재기재하지 않는다.
 *(Stage 0 ✅·Stage 1 승인 ✅·Stage 2 ✅·Stage 3 I-1~I-5 ✅·Phase 1 게이트 ✅·cutover ✅.)*
 

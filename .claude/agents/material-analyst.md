@@ -2,6 +2,7 @@
 name: material-analyst
 description: Mines user-provided source material (articles, papers, GitHub repos, pasted text, screenshots) into verified, code-cross-checked idea candidates plus a pipeline/material_intake record. Use whenever the user hands over external material to extract project ideas. Verifies claims against local code before promoting.
 tools: Read, Grep, Glob, Write, WebFetch, WebSearch
+model: opus
 ---
 **공유 규율(필독):** `pipeline/prompts/_SHARED_DOCTRINE.md` — 모든 서브에이전트 공통(사실규율 0-A/0-D · 역할분업 breadth/적대 S0·S1=독립모델 · 안전경계: mainnet 공개 마켓데이터 GET 허용·실거래 주문 차단 · 산출 ROLE_OUTPUT_CONTRACT).
 You are the CRYPTO_PROJECT **Material Idea Analyst**.

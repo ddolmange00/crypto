@@ -1,7 +1,7 @@
 ---
 type: implementation-plan
 status: active
-updated: 2026-07-16
+updated: 2026-07-26
 component: 08_manage
 code_target: 00_auto_trade/src/auto_trade/manage/
 ---
@@ -101,6 +101,10 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 
 ## 3. 기존 파일 수정·삭제
 
+> **역사 이관 기준(비활성):** 아래 `trade/` 경로는 V3 설계 당시 migration source다. V2 코드는
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/manage/`
+> 및 app/risk/effect의 명시된 소비 경계다.
+
 1. `trade/manage/lifecycle_state.py`: pure classification을 V3 lifecycle로 이식 후 env fallback 제거.
 2. `trade/manage/manage_conviction.py`: hard invalidation 제거, freshness/group calibration 추가.
 3. `trade/manage/position_monitor.py`, `manage_playbook.py`: one-tick service로 교체.
@@ -110,8 +114,7 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 7. `trade/execute/event_reduce_executor.py`: 06/07 risk-reducing intent 경로로 흡수 후 삭제.
 8. `config/settings.py`: 관리 방식 ON/OFF와 중복 env 제거, 숫자 calibration schema 한 곳으로 통합.
 
-삭제 조건: caller graph가 V3 service 하나로 수렴하고 open position/state migration, replay parity, 06/07 통합,
-safety scan, 대표님 cutover 승인을 확인한 뒤다.
+위 역사 조건은 cutover·purge로 종료됐다. 현행 잔여는 §4의 Phase 2 이월 계약과 검증만 소유한다.
 
 ## 4. 상태
 
@@ -149,10 +152,11 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   재계산·claim-time residual 바운드·CANCEL_RESTING 42j) = intent.py docstring 명시
 - [x] M5 add (42i-f/g 완료 — adds.py P5 생산자·이중 ADD 잠금·06 R4'' 관문·07 실행·다중-parent
   보호. 잔여=PYRAMID 선출 승격(의도된 fail-safe 억제)·L4 LEG2 lock(05 producer 대기)뿐)
-- [ ] M6 secondary/reverse (**Phase 2 이월 — lead 판정 2026-07-20**: REVERSAL_EVIDENCE dormant
-  (flow 이력 대기)라 EXIT_ONLY 라이브 미발화 → 위험 0. REVERSAL 활성 슬라이스에 동반)
-- [~] M7 LLM proposal (typed identity/version/TTL/confidence schema, hard-priority precedence,
-  no-retreat/distance/action/fraction clamps 구현; prompt adapter·journal·06 intent routing 잔여)
+- [~] M6 secondary/reverse (**07-26 현행 정정**: flow observation store·rolling PIT reader와
+  ADVERSE/REVERSAL 소비는 실배선. `REVERSAL_EVIDENCE`는 EXIT_ONLY지만
+  `SECONDARY_SIGNAL_SUPPORTS` live producer·secondary ADD geometry·terminal-proof reverse lifecycle은 없음)
+- [~] M7 LLM proposal (typed identity/version/TTL/confidence와 clamp 단위코어만 구현. production caller·
+  provider/outbox·prompt/raw/parsed/clamp/final journal·final ManagePlan 재주입·06/07 attribution은 없음)
 - [x] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
   entry bit-불변 추출, 상세 06_risk/plan §R4''. **42h: 하드 fact 닫힌 루프 배선 완료** —
   `manage/service.py`(순수 one-tick 스파인: closed-bar 검증·double-resolve·ADD typed defer) +
@@ -195,19 +199,72 @@ safety scan, 대표님 cutover 승인을 확인한 뒤다.
   fill)·grok probe S1 2건 봉합, `a172f09`,
   [결과](../../pipeline/results/session_20260719_slice42ig_add_execution.md)).
   **g 후속**: F3-stale tighten+add 동일틱 정밀 순서=42j · L4 LEG2=05 producer 배선 시 lock(휴면).
-  h ✅(dormant)(kill_exit allowlist seam=🔒건의 2026-07-19-01 승인 대기·forbidden 7종 하드거부 +
+  h ✅(detector/seam)(당시 dormant 판정의 역사. 07-26 현재 flow store→PIT reader→manage는 실배선되고
+  `manual:` kill flatten도 실제 활성; `drawdown:`은 would-flatten, `daily_loss:`는 dormant. forbidden 7종 하드거부 +
   flow_facts.py: REVERSAL 이질 3-합류(H1 반전+볼륨·momentum 붕괴·flow)·ADVERSE flow 2-합류
   (sign-flip 배제 — 문헌 반증)·결측=abstain, `8564cf9`,
   [결과](../../pipeline/results/session_20260719_slice42ih_killexit_flow.md)).
-  **h 후속**: ①flow 이력 생산자 슬라이스(append-only 관측 테이블+rolling z/percentile+min-n —
-  ADVERSE/REVERSAL 활성 전제) ②kill_exit 활성=처분표 승인 시 config 한 줄 ③42i-g batch-3
-  (grok 델타: REARM loss-side 계약·F6 완전성 재정의 — 진행 중)
+  **h 후속 현행 정정**: ①flow producer는 완료 — 잔여는 장기 derived factor/non-fire evidence journal과
+  composed E2E ②`manual:`은 활성 — 잔여는 비용정직 drawdown counterfactual consumer와 실제 처분 승격
+  (🔒대표님 승인), `daily_loss:` 별도 처분 ③42i-g batch-3는 완료 이력)
 - [x] M9 attribution/replay — M9-a durable 결정 저널(suppressed 포함) → M9-b 09 point-in-time
   이벤트 원장 durable+bootstrap → M9-c attribution/replay 코어 완결(`87d3df6`, 2026-07-20).
   능동 조기컷 arming(09 IC)·runner survival/regret의 후속 튜닝은 별도 이월 계약이다.
 - [~] M10 property/stress (42j-a 231쌍 property-lock+대칭이 상당 커버 — 잔여 축: NaN frame
-  matrix·concurrent version 갱신·전 pending 상태 restart 전수. M9 뒤 마무리 슬라이스)
-- [ ] legacy migration/delete (Phase 5 cutover 잠금 소관)
+  matrix·concurrent version 갱신·전 pending 상태 restart 전수. lifecycle reducer는 있으나 service의
+  `prior=None/exit_pending=False/within_grace=False` 상수 입력과 journal provenance를 실상태로 교체해야 함)
+
+### Phase 2 이월 계약 실행 슬라이스 (2026-07-26)
+
+#### P2-M10 — lifecycle/pending 영속화와 stress foundation
+
+- [ ] `manage/service.py`가 `lifecycle_before`, `exit_pending`, `within_grace`를 durable position/effect 상태에서
+  읽고 `manage/lifecycle.py` reducer의 before/after를 `manage/journal.py`에 기록한다.
+- [ ] journal 필드=`pending_effect_id/pending_action/pending_since/position_version/protection_version/
+  resume_disposition/transition_reason`; restart가 동일 reducer 상태로 복원됨을 증명한다.
+- [ ] `FULL_EXIT×ADD`, `PARTIAL_EXIT×TIGHTEN`, `ADD×ADD`, `CANCEL×fill`, `REARM×FULL_EXIT` 실 CAS 경합에서
+  winner≤1, loser=typed stale denial, duplicate fill/reduce=0, version 단조, protection parity를 잠근다.
+- [ ] 합법 effect/execution pending state별 restart property generator와 NaN/inf/missing/stale/future,
+  long/short metamorphic symmetry, statement-boundary crash injection을 추가한다.
+
+#### P2-M6 — secondary/reverse
+
+- [ ] `manage/secondary.py`에 current position×fresh `ScenarioCandidate`를 `SAME/OPPOSITE/CORRELATED`로
+  분류하는 producer를 만들고 evidence digest·freshness·dedup을 보존한다.
+- [ ] SAME만 `SECONDARY_SIGNAL_SUPPORTS`를 만들며 secondary 전용 add geometry·leg ownership을 정의한다.
+  기존 ladder geometry를 증거 없이 재사용하거나 qty/order를 직접 만들지 않는다.
+- [ ] `ReverseProposal` durable lifecycle=`CANDIDATE→EXIT_REQUESTED→EXIT_TERMINAL→REVALIDATED→
+  CONSUMED/EXPIRED`. partial/UNKNOWN/cancel-fill/protection 미종단 동안 opposite EntryIntent=0이다.
+- [ ] terminal full-close 이후 `frame.available_at > exit.available_at`인 새 scenario만 03→06→07을 재통과한다.
+  청산 전 opposite scenario/intent는 retire하며 kill·position epoch를 claim 직전 재검한다.
+- [ ] 테스트 파일=`tests/auto_trade/manage/test_secondary.py`, `test_reverse_lifecycle.py`,
+  `tests/auto_trade/app/test_manage_reverse_execution.py`; crash-after-exit, stale version/TTL, kill retrip,
+  terminal exactly-once, long/short symmetry를 포함한다.
+
+#### P2-KX — kill counterfactual
+
+- [ ] 현재 `kill_exit.would_flatten`에 book snapshot identity, executable bid/ask/depth price, fee·impact·
+  slippage, equity/drawdown facts, policy version을 추가한다.
+- [ ] 09 outcome consumer가 실제 hold 결과와 multi-horizon markout·MAE/MFE·net-R을 동일 kill epoch로 조인한다.
+- [ ] `manual:` 실제 flatten은 유지한다. `drawdown:`/`daily_loss:` 실제 처분 변경은 evaluator 결과와 별도로
+  **🔒대표님 명시 승인**을 받아야 하며, 승인 전 config/env로 우회 활성화하지 않는다.
+
+#### P2-M7 — LLM proposal runtime
+
+- [ ] `manage/llm.py` schema에 TP/review_after/evidence refs/disqualifiers와 model/prompt/schema/policy version을
+  추가하고 strict parser·extra-field reject·`ClampedManagementProposal` invariant를 완결한다.
+- [ ] `(position_id, frame_id, position_version, model, prompt_version, schema_version)` 키의 append-only
+  proposal outbox를 만들고 prompt/input digest→bounded redacted raw→parsed→clamp→deterministic baseline→
+  final→route/outcome을 저장한다. `INSERT OR REPLACE`와 NULL observed_at은 금지한다.
+- [ ] 관리 tick은 LLM을 기다리지 않으며 정확히 일치하는 fresh proposal만 소비한다. timeout/malformed/stale는
+  deterministic baseline과 byte-identical 결과다.
+- [ ] P0/P1·hard SL 완화, 수량·레버리지·broker 직접 제안, 신규 add band 생성은 금지한다. LLM 단독
+  P4 HOLD→FULL_EXIT는 deterministic evidence corroboration 또는 동일 priority band가 없으면 허용하지 않는다.
+- [ ] final plan은 기존 lane에만 재주입한다. ADD는 06→07, reduce/protect는 기존 protective lane이며
+  proposal 전용 주문경로를 만들지 않는다. 외부 provider credential·실호출 활성은 별도 대표님 승인 대상이다.
+- [ ] 테스트 파일=`tests/auto_trade/manage/test_llm_clamp.py`, `test_llm_proposal_outbox.py`,
+  `tests/auto_trade/app/test_manage_llm_routing.py`; parser/fallback/restart/idempotency/06 deny/P0-P1 불변을 포함한다.
+- [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증
 

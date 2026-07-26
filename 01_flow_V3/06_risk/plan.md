@@ -1,7 +1,7 @@
 ---
 type: implementation-plan
 status: active
-updated: 2026-07-16
+updated: 2026-07-26
 component: 06_risk
 code_target: 00_auto_trade/src/auto_trade/risk/
 ---
@@ -87,6 +87,10 @@ code_target: 00_auto_trade/src/auto_trade/risk/
 
 ## 3. 기존 파일 수정·삭제
 
+> **역사 이관 기준(비활성):** 아래 `trade/`·구 config 경로는 V3 설계 당시 migration source다. V2 코드는
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/risk/`와
+> app/effect 소비 경계다.
+
 1. `trade/risk/risk_engine.py`: kill/loss persistence를 adapter로 추출한 뒤 신규 engine으로 교체.
 2. `trade/risk/liquidation_gate.py`: fail-open helper 폐기, required input typed model로 대체.
 3. `trade/risk/correlation_guard.py`, `rolling_correlation.py`: PSD cluster model로 교체.
@@ -95,8 +99,8 @@ code_target: 00_auto_trade/src/auto_trade/risk/
 6. `config/settings.py`: effective composed cap validation 추가 후 V3 cutover 때 중복 sizing env 제거.
 7. 기존 tests는 V3 property/integration test로 치환하되 cutover 전 회귀 기준으로 보존.
 
-삭제 조건: 모든 production caller가 V3 approval 경로로 이동, open/pending state migration, replay parity,
-mainnet safety scan, 대표님 cutover 승인. env OFF rollback 경로는 만들지 않는다.
+위 역사 조건은 cutover·purge로 종료됐다. 현행 잔여는 §4와 M7 consumer 계약만 소유하며 env OFF rollback
+경로는 만들지 않는다.
 
 ## 4. 구현 상태
 
@@ -116,7 +120,7 @@ mainnet safety scan, 대표님 cutover 승인. env OFF rollback 경로는 만들
 - [~] R7 integration/concurrency (approval source digest/version + concurrent one-use consume,
   typed 05→06→07 atomic prepare service 완료; claim/fill/position-management adapter 통합 잔여)
 - [ ] R8 stress/property/replay
-- [ ] legacy migration/delete
+- [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증
 
@@ -164,6 +168,23 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 - [x] `evaluate_management_intent` 신설 (42g 2026-07-19): `risk/management.py` — entry min-combine 골격을 `risk/sizing.py`로 추출 공유(entry bit-불변, 2렌즈 교차 확정) + blended 재평가 5불변식: ①단일 레버리지(add=position.leverage 상속·pin, 이질 IM 합산 false-allow 봉합) ②worst-fill 기준가(밴드 손실측 극단) ③밴드 전체 stop 클리어런스 ④blended risk가 per-trade R 소유(기존 open risk 차감 — 트레일로 risk 줄면 add 예산 자연 해제=Turtle 시퀀싱 회계) ⑤context↔portfolio 정합 게이트(팬텀 fail-closed). digest SSOT=manage/intent.py canonical 단일화. 2렌즈(grok+quant) S1 5 봉합·S0=0. 소비 배선=08 42h.
 - [x] reduce-only carve-out: kill/protection_debt 중에도 보호 reduce-only는 항상 승인 — 07 X5c action-aware claim(effect_store: PROTECT/REDUCE는 kill 검사 전면 skip)으로 이미 충족(42f flatten 포함), 06 경유 불필요(리스크-감소=08→07 보호경로, 구조확정 2).
+
+### M7 LLM proposal consumer 계약 (2026-07-26)
+
+M7은 06에 새 판단권자나 별도 주문경로를 만들지 않는다. `manage/llm.py` proposal은 08의 결정론적 plan에
+대한 bounded opinion이며, clamp가 끝난 **최종 ManagePlan**만 기존 라우팅으로 들어온다.
+
+- [ ] 노출 증가(`ADD_PARTIAL`)는 기존 `ManageIntent → evaluate_management_intent → 07 prepare/claim`을
+  통과하며 open+pending aggregate, kill epoch, liquidation, heat, position-version을 재검한다.
+- [ ] `TIGHTEN_STOP/PARTIAL_EXIT/FULL_EXIT`은 기존 protective/reduce lane을 사용한다. risk-reducing이라는
+  이유로 identity·실잔량·version·protection debt 검증을 생략하지 않는다.
+- [ ] provider/model/prompt 필드는 06 승인조건이 아니라 audit provenance다. timeout·malformed·stale는
+  deterministic baseline과 동일한 approval/intent digest를 만든다.
+- [ ] 06 `allowed/deny/no_inputs`와 reason, proposal/decision/intent/approval id를 반환 전에 durable event로
+  남긴다. 현재 ADD 최초 deny의 logger-only return을 없애 검열된 분모를 복원한다.
+- [ ] 테스트: LLM ADD의 06 우회 0, kill 재점화·stale version deny, malformed parity, risk-reduce identity
+  검증, durable deny/no-input coverage. 타깃=`tests/auto_trade/risk/test_management.py`,
+  `tests/auto_trade/app/test_manage_add_execution.py`, `tests/auto_trade/manage/test_llm_clamp.py`.
 
 ### 부트스트랩 telemetry (채택-lite)
 
