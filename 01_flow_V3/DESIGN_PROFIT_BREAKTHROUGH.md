@@ -841,7 +841,10 @@ no_improvement 84(15%)** — 현행 런 1위 차단자는 증명 문턱이 아�
 S0=0(S2 2건 지적→봉합) · 4961 passed(+58) · **배포 07-27 06:0x PID 29595**(fetch 성공 = 실측값
 verbatim · 직후 secondary `no_permission` 거부 첫 관측 = 게이트 실동) |
 
-**🏛️ 전담팀 아키텍처 (대표님 07-27 새벽 비전 4건 — 설계문서 작성 중 `08_manage/DESIGN_POSITION_TEAM.md`)**:
+| **15** | **전담팀 S1** — PositionManagementCharter 산출·영속(계측 전용, 거동 diff 0 잠금). κ·ρ·φ 정규화 인자 + proof/giveback/BE/add 사다리 인스턴스화, 04 선언→체결 해소→durable | `425da3de` — 5029 passed(+68) · 배포 07-27 06:5x PID 91112 · **첫 라이브 charter**: DOGE κ=5.38 → proof 0.5→0.3, floor_r(0.364)>proof_r 병리 실계측 |
+| **16** | **전담팀 S2** — charter 소비 전수 재배선(proof 8곳·giveback 사다리·BE·noise 라우팅). 사다리 ATR 바닥(단위 정합) · reader 검증 게이트 · **다이얼이 charter 에 흐름**(정규화 인자 방식) | `804995f7` — codex S0=0(S2 2건→봉합) · 뮤테이션 16/16 · 5077 passed · **배포 07-27 08:1x PID 70600 — 포지션-정규화 문턱 실동 개시** |
+
+**🏛️ 전담팀 아키텍처 (대표님 07-27 새벽 비전 4건 — 설계 SSOT `08_manage/DESIGN_POSITION_TEAM.md` 완성·S1~S2 배포)**:
 ①포지션관리북(공유) × 전담팀 인스턴스(Charter — 포지션별 값 인스턴스화) × 큰 그림(Outlook —
 tick 간 지속 갱신) ②SignalFlow — 보유 중 SAME/OPPOSITE 신호 흐름을 홀딩 근거·조기청산 압력·
 스위칭 검토로(M6 분류기 재사용, one-way 라 헤지=부분청산 등가) ③불타기 상황표 P1~P4(초입/되돌림/
