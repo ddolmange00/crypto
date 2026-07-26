@@ -139,6 +139,7 @@ def resolve_leg_sizing(
     existing_leg_risk_cash: float = 0.0,
     forced_leverage: Optional[float] = None,
     max_quantity: Optional[float] = None,
+    size_multiplier: float = 1.0,
     trace: Optional[SizingTrace] = None,
 ) -> Union[ResolvedSizing, str]:
     """Min-combine an edge target against every remaining budget + liquidation buffer.
@@ -167,10 +168,43 @@ def resolve_leg_sizing(
     freeze its trail, so the unit is capped by the profit cushion that pays for it. ``None`` (entry
     and every non-pyramid path) leaves the candidate set byte-identical.
 
+    ``size_multiplier`` (HF-3) is the shrink-only hazard factor in ``(0, 1]``
+    (``risk/hazard_sizing_policy.hazard_size_multiplier``) applied to the FINAL ``allowed_notional``,
+    i.e. AFTER the whole min-combine and BEFORE the quantity is derived. Because quantity and
+    risk_cash are both linear in the notional at a fixed geometry (``quantity = notional /
+    entry_price``, ``risk_cash = quantity * stop_distance``) and ``initial_margin = notional /
+    leverage`` on the pinned-leverage (ADD) path, all four outputs come out EXACTLY ``m`` times the
+    unscaled resolution — whichever cap was binding. That is the property the ADD lane needs and the
+    reason the multiplier is applied here rather than folded into ``limits``:
+
+      * scaling ``limits`` only moves the ``trade_risk`` / ``group_budget`` candidates, so a leg bound
+        by ``execution_capacity`` / ``margin_capacity`` / ``proof_cushion`` / heat / cluster /
+        ``symbol_notional`` / ``venue_bracket`` got NO shrink at all (a silent no-op), and
+      * the group-budget candidate subtracts already-reserved risk (``ΣR``, in UNSCALED cash) from a
+        SCALED cap, so ``m*cap - ΣR - m*X`` could go NEGATIVE and REFUSE an add that calm conditions
+        allowed (``ΣR > m*(cap - X)``) — a hazard artifact, not a risk judgment.
+
+    ``bindings`` (and the trace's candidate map) stay the UNSCALED winner set on purpose: "which cap
+    was tightest" is a fact about the book, not about the hazard, and reporting a hazard-scaled winner
+    would make the diagnosis lie about what constrained the leg. The multiplier can only reduce, so it
+    never moves the leg past a cap the unscaled winner already satisfied. When the shrink lands below
+    representable size the leg is refused with ``hazard_shrunk_to_dust`` (a POSITIVE binding value —
+    the cause is the hazard factor, not an empty budget; see ``learn/risk_decisions``'s causal
+    boundary). ``1.0`` (entry and every non-hazard caller) is byte-identical.
+
     ``trace`` (P2-D0-b) is an optional :class:`SizingTrace` the caller hands in to CAPTURE the
     candidate map + winner + outcome of this resolution for the durable 06 verdict plane. It is
     write-only — nothing here reads it — so ``None`` (every existing caller) is byte-identical.
     """
+    if (
+        isinstance(size_multiplier, bool)
+        or not isinstance(size_multiplier, (int, float))
+        or not math.isfinite(size_multiplier)
+        or not 0.0 < size_multiplier <= 1.0
+    ):
+        # Shrink-only by contract: above 1 would RELAX a budget (no hazard axis may) and a non-finite
+        # one would silently distort every output. Fail loud rather than size on garbage.
+        raise ValueError("size_multiplier must be finite and within (0, 1]")
     sizing = edge_sizing(edge, limits)
     risk_fraction = sizing.risk_fraction
     if risk_fraction <= 0:
@@ -322,6 +356,14 @@ def resolve_leg_sizing(
     if not math.isfinite(allowed_notional) or allowed_notional <= 0:
         return _traced(trace, capacity_exhausted_reason, candidates)
     bindings = _binding_names(candidates, allowed_notional)
+    if size_multiplier != 1.0:
+        # HF-3: ONE application point for the hazard, on the min-combine's WINNER. Every cap above was
+        # evaluated at full strength (so no safety line is scaled) and the result is exactly ``m`` times
+        # the unscaled leg, whichever cap bound it. ``bindings`` deliberately keeps the unscaled winner.
+        allowed_notional *= size_multiplier
+        if allowed_notional * geometry.stop_fraction / portfolio.equity <= 0:
+            # Shrunk below a representable risk fraction (``quantity_from_risk`` requires > 0).
+            return _traced(trace, "hazard_shrunk_to_dust", candidates)
     allowed_risk_fraction = (
         allowed_notional * geometry.stop_fraction / portfolio.equity
     )

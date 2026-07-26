@@ -25,7 +25,9 @@ from auto_trade.risk.models import (
     OpenPositionContext,
     PortfolioRiskSnapshot,
     PositionRisk,
+    ReservationState,
     RiskLimits,
+    RiskReservation,
     VenueBracket,
 )
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
@@ -219,17 +221,42 @@ def _evaluate(**overrides):
 # ============================ allow path =====================================
 
 
+def _same_group_reservation(**overrides):
+    """An ACTIVE reservation in this scenario's OWN reservation group (a sibling ladder rung)."""
+    values = dict(
+        reservation_id="sibling-reservation",
+        group_id="reserve-scenario-1",
+        intent_id="sibling-intent",
+        intent_payload_digest="sibling-digest",
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=40.0,
+        notional=200.0,
+        initial_margin=50.0,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(seconds=1),
+        expires_at=NOW + timedelta(seconds=5),
+    )
+    values.update(overrides)
+    return RiskReservation(**values)
+
+
 def test_a_hazard_multiplier_halves_the_add_increment_without_denying_it():
-    """HF-2 item 1 (codex reproduction, RED before this fix): a hazard must SHRINK an ADD, not deny it.
+    """HF-3: a hazard must SHRINK an ADD, not deny it — and shrink it by EXACTLY the multiplier.
 
     Calm baseline (asserted by the test below): per-trade R = 10_000 * 0.01 = 100, the existing leg
     nets 40 out of it (F4), so the increment budget is 60 -> qty 3.0 at a stop distance of 20.
 
-    The regression was that the hazard axis shrank ``RiskLimits`` only: budget 0.5*100 = 50 minus the
-    FULL existing 40 = 10 -> qty 0.5 (and with a slightly larger existing leg, <= 0 =
-    ``no_addable_quantity``). Both terms of that one axis now scale together, so the increment is
-    0.5*(100-40) = 30 -> qty 1.5 = EXACTLY half the calm size, and the blended risk 40+30 = 70 is
-    still inside the UNSCALED per-trade cap of 100.
+    History of this assertion. The first wiring shrank ``RiskLimits`` for the ADD lane: budget
+    0.5*100 = 50 minus the FULL existing 40 = 10 -> qty 0.5 (and with a slightly larger existing leg,
+    <= 0 = ``no_addable_quantity``). HF-2 coupled the two R terms, which fixed THIS fixture but left
+    the defect alive in the other two terms of the same sum (see the two tests below). HF-3 applies the
+    multiplier ONCE to the min-combine's winning notional instead, so the ADD is exactly ``m`` times
+    the calm ADD whatever bound it: 0.5 * 300 = 150 notional -> qty 1.5, risk 30, and the blended risk
+    40+30 = 70 is still inside the UNSCALED per-trade cap of 100.
     """
     calm = _evaluate()
     assert calm.allowed
@@ -242,10 +269,98 @@ def test_a_hazard_multiplier_halves_the_add_increment_without_denying_it():
     assert hazard.approval.risk_cash == pytest.approx(30.0)
     assert hazard.approval.notional == pytest.approx(150.0)
     assert hazard.approval.leverage == pytest.approx(4.0)  # inherited, unscaled (F1)
+    assert hazard.approval.initial_margin == pytest.approx(37.5)  # 150 / 4 — also exactly half
     # The blended position still sits inside the UNSCALED per-trade cap (never more permissive).
     assert 40.0 + hazard.approval.risk_cash <= 100.0
     # Neutral multiplier = byte-identical judgment.
     assert _evaluate(size_multiplier=1.0).approval == calm.approval
+
+
+def test_a_hazard_cannot_deny_an_add_that_shares_its_group_with_active_reservations():
+    """HF-3 S2-1(a) reproduction (RED before the fix): the group budget mixes two coordinate systems.
+
+    ``remaining_group = group_cap - (SUM(active reservation risk) + existing_leg_risk)``. Scaling the
+    LIMITS scales the cap and (after HF-2) the existing leg, but an already-reserved sibling rung's
+    ``risk_cash`` is a durable CASH number that no multiplier touches — so the sum became
+    ``m*cap - SIGMA_R - m*X`` and went NEGATIVE whenever ``SIGMA_R > m*(cap - X)``. Here cap=100,
+    SIGMA_R=40, X=40: calm leaves 20 of group budget (qty 1.0), while the old hazard path computed
+    50 - 40 - 20 = -10 -> 0 -> ``no_addable_quantity``. A hazard turning an allowed ADD into a REFUSAL
+    is exactly what this axis is forbidden to do.
+    """
+    portfolio = _portfolio(reservations=(_same_group_reservation(),))
+
+    calm = _evaluate(portfolio=portfolio)
+    assert calm.allowed, calm.reasons
+    assert "group_budget" in calm.approval.constraint_bindings
+    assert calm.approval.quantity == pytest.approx(1.0)  # 20 of R left / 20 stop distance
+    assert calm.approval.risk_cash == pytest.approx(20.0)
+
+    hazard = _evaluate(portfolio=portfolio, size_multiplier=0.5)
+    assert hazard.allowed is True, hazard.reasons
+    assert hazard.approval.quantity == pytest.approx(0.5)  # exactly half, not a denial
+    assert hazard.approval.risk_cash == pytest.approx(10.0)
+    # The winner label still names the cap that was actually tightest (unscaled fact, not a hazard).
+    assert "group_budget" in hazard.approval.constraint_bindings
+
+
+@pytest.mark.parametrize(
+    "overrides,binding",
+    [
+        ({"intent": _intent(max_add_quantity=1.5)}, "proof_cushion"),
+        ({"portfolio": _portfolio(available_balance=50.0)}, "margin_capacity"),
+    ],
+)
+def test_a_hazard_shrinks_by_exactly_the_multiplier_on_a_non_r_binding_cap(overrides, binding):
+    """HF-3 S2-2 reproduction (RED before the fix): a NON-R binding cap made the hazard a NO-OP.
+
+    Scaling ``RiskLimits`` only moves the ``trade_risk`` / ``group_budget`` candidates. When the
+    min-combine winner is any other cap — here the PYR-1 proof cushion (1.5 units = 150 notional) and
+    the inherited-leverage margin capacity (50 available * 4x = 200 notional) — the scaled R candidates
+    stayed ABOVE it, so the winner was unchanged and a FOMC release sized the ADD exactly as a calm
+    tape would. The multiplier is now applied to the winner itself, so the shrink is exactly ``m``
+    regardless of which budget won.
+    """
+    calm = _evaluate(**overrides)
+    assert calm.allowed, calm.reasons
+    assert binding in calm.approval.constraint_bindings
+
+    hazard = _evaluate(**overrides, size_multiplier=0.5)
+    assert hazard.allowed is True, hazard.reasons
+    assert hazard.approval.quantity == pytest.approx(calm.approval.quantity * 0.5)
+    assert hazard.approval.notional == pytest.approx(calm.approval.notional * 0.5)
+    assert hazard.approval.risk_cash == pytest.approx(calm.approval.risk_cash * 0.5)
+    assert hazard.approval.initial_margin == pytest.approx(calm.approval.initial_margin * 0.5)
+    # The binding label describes the book, not the hazard: same winner as the calm evaluation.
+    assert hazard.approval.constraint_bindings == calm.approval.constraint_bindings
+
+
+def test_a_hazard_never_writes_a_shrunken_cap_into_the_durable_reservation():
+    """HF-3 S2-3: the caps a reservation row carries must be the UNSCALED policy caps.
+
+    ``SqliteEffectStore.prepare`` folds a new leg's cap with ``MIN(group_risk_cap_cash)`` over the
+    group's active rows (``infra/effect_store.py``), so a hazard-scaled cap persisted by one rung
+    becomes the EFFECTIVE cap for every later rung of the same scenario — including a calm one, which
+    would then be refused with ``ReservationCapExceeded`` (a refusal the ADD lane does not even
+    attribute to the hazard). Sizing the leg down must not rewrite the policy cap.
+    """
+    calm = _evaluate()
+    hazard = _evaluate(size_multiplier=0.5)
+
+    assert calm.reservation.group_risk_cap_cash == pytest.approx(100.0)  # equity * risk_fraction
+    assert hazard.reservation.group_risk_cap_cash == pytest.approx(
+        calm.reservation.group_risk_cap_cash
+    )
+    for name in (
+        "portfolio_risk_cap_cash",
+        "cluster_risk_cap_cash",
+        "portfolio_margin_cap_cash",
+    ):
+        assert getattr(hazard.reservation, name) == pytest.approx(
+            getattr(calm.reservation, name)
+        ), name
+    # Only the leg's OWN consumption shrinks (that is the whole point of the axis).
+    assert hazard.reservation.risk_cash == pytest.approx(calm.reservation.risk_cash * 0.5)
+    assert hazard.reservation.notional == pytest.approx(calm.reservation.notional * 0.5)
 
 
 @pytest.mark.parametrize("bad", [0.0, -0.5, 1.5, float("nan"), float("inf"), True])
@@ -254,6 +369,19 @@ def test_a_relaxing_or_corrupt_size_multiplier_fails_loud(bad):
     # would silently distort sizing.
     with pytest.raises(ValueError):
         _evaluate(size_multiplier=bad)
+
+
+def test_a_multiplier_that_shrinks_below_representable_size_refuses_with_a_typed_reason():
+    """The dust boundary refuses instead of raising out of ``quantity_from_risk``.
+
+    Unreachable through the policy (``hazard_size_multiplier`` floors the composition at 1e-6, which
+    still sizes a real 3e-06 unit above), so this pins the GUARD: an underflowed size is a typed 06
+    denial with a POSITIVE binding value — the cause is the hazard factor, not an empty budget.
+    """
+    assert _evaluate(size_multiplier=1e-320).allowed  # subnormal but still representable
+    dust = _evaluate(size_multiplier=1e-323)
+    assert not dust.allowed
+    assert dust.reasons == ("hazard_shrunk_to_dust",)
 
 
 def test_add_produces_blended_approval_and_reservation():

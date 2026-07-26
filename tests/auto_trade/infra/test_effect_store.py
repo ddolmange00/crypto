@@ -87,7 +87,8 @@ def _active_stop(store, order, projection, lease):
     return stop
 
 
-def _same_group_order_and_reservation(suffix: str):
+def _same_group_order_and_reservation(suffix: str, *, quantity_scale: float = 1.0):
+    """A same-group entry leg. ``quantity_scale`` sizes the ORDER down (default 1.0 = unchanged)."""
     decision, intent = _decision_and_intent()
     intent = replace(
         intent,
@@ -115,9 +116,24 @@ def _same_group_order_and_reservation(suffix: str):
         action=OrderAction.ENTRY,
         order_kind=OrderKind.MARKET,
         client_order_id=f"v3-{suffix}",
-        quantity=approval.quantity,
+        quantity=approval.quantity * quantity_scale,
     )
     return order, reservation
+
+
+def _halved_leg(suffix: str):
+    """A same-group leg sized at HALF the fixture size, with the UNSCALED policy caps (HF-3).
+
+    Exactly what a ``size_multiplier=0.5`` ADD now produces: quantity / notional / risk_cash halved,
+    ``group_risk_cap_cash`` (the policy cap the leg was judged against) untouched.
+    """
+    order, reservation = _same_group_order_and_reservation(suffix, quantity_scale=0.5)
+    return order, replace(
+        reservation,
+        risk_cash=reservation.risk_cash / 2,
+        notional=reservation.notional / 2,
+        initial_margin=reservation.initial_margin / 2,
+    )
 
 
 def _reservation_state(path, reservation_id: str) -> ReservationState:
@@ -428,6 +444,31 @@ def test_reaper_releases_expired_claimed_but_unfilled_orphan_reservation(tmp_pat
     assert store.reap_expired_reservations(
         decision.reservation.expires_at + timedelta(seconds=2)
     ) == 0
+
+
+def test_a_hazard_shrunken_leg_must_not_persist_a_shrunken_group_cap(tmp_path) -> None:
+    """HF-3 S2-3 round trip: ``prepare`` folds group caps with ``MIN(...)`` over the ACTIVE rows.
+
+    Both halves below persist the SAME hazard-shrunken leg (risk_cash 45 instead of 90). The only
+    difference is the ``group_risk_cap_cash`` the row carries — and that alone decides whether the
+    scenario's NEXT (calm) rung is admissible. Writing a hazard-scaled cap silently converts a size
+    dial into a ``ReservationCapExceeded`` refusal of a later leg, attributed to nothing.
+    """
+    shrunken_order, shrunken_reservation = _halved_leg("hazard")
+    sibling_order, sibling_reservation = _halved_leg("sibling")
+
+    poisoned = SqliteEffectStore(tmp_path / "poisoned.sqlite3")
+    poisoned.prepare(
+        shrunken_order, replace(shrunken_reservation, group_risk_cap_cash=50.0)
+    )
+    with pytest.raises(ApprovalConflict, match="group risk cap"):
+        poisoned.prepare(sibling_order, sibling_reservation)
+
+    # What 06 writes now: the leg is shrunken, the POLICY cap it was judged against is not.
+    honest = SqliteEffectStore(tmp_path / "honest.sqlite3")
+    honest.prepare(shrunken_order, shrunken_reservation)
+    honest.prepare(sibling_order, sibling_reservation)
+    assert honest.counts()["reservations"] == 2
 
 
 def _claimed_entry(tmp_path):

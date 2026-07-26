@@ -51,7 +51,6 @@ from typing import Optional, Tuple
 
 from auto_trade.manage.intent import ManageIntent, manage_intent_payload_digest
 from auto_trade.risk.engine import _deny, _identity, _source_digest
-from auto_trade.risk.hazard_sizing_policy import apply_size_multiplier
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import (
     OpenPositionContext,
@@ -116,25 +115,40 @@ def evaluate_management_intent(
     ``no_addable_quantity`` row can name the cap that was empty (``learn/risk_decisions.py``). Never
     read here, so the judgment is byte-identical with or without it.
 
-    ``size_multiplier`` (HF-2 item 1) is the shrink-only hazard factor in ``(0, 1]`` — the SAME policy
-    output the entry lane applies (``risk/hazard_sizing_policy``). It is taken as a MULTIPLIER rather
-    than as pre-shrunken ``limits`` because an ADD needs TWO coupled adjustments that must never
-    desync (§3-J), and only this function knows both terms:
+    ``size_multiplier`` (HF-3) is the shrink-only hazard factor in ``(0, 1]`` — the SAME policy output
+    the entry lane applies (``risk/hazard_sizing_policy``). It is handed DOWN to the shared min-combine
+    (``resolve_leg_sizing``), which evaluates every budget at FULL strength and then scales the winning
+    ``allowed_notional`` ONCE. Quantity, risk_cash and initial_margin are all linear in that notional at
+    a fixed geometry and pinned leverage, so the approved ADD is exactly ``m`` times the calm ADD —
+    whichever cap was binding — and a hazard can only make an ADD SMALLER, never refuse one (the single
+    exception is stated below).
 
-      * the per-trade / style R budget scales by the multiplier (``apply_size_multiplier``), and
-      * the EXISTING leg risk netted out of that budget (``existing_leg_risk_cash`` — "the blended
-        position owns one R") scales by the same multiplier.
+    The two lanes apply the SAME multiplier at DIFFERENT points, and the asymmetry is deliberate (§3-J):
 
-    Scaling only the first term is the defect this parameter fixes: ``m*cap - existing`` collapses the
-    increment, so a scale-in that calm conditions sized at 6.6667 units came back
-    ``no_addable_quantity`` (codex reproduction). Scaling both gives ``m*cap - m*existing =
-    m*(cap - existing)`` — the calm increment times ``m``, so a hazard can only make an ADD SMALLER,
-    never refuse one. The blended risk is then ``existing + m*(cap - existing) <= cap``, i.e. still
-    inside the UNSCALED per-trade cap, so this is never more permissive than a calm ADD.
+      * ENTRY scales the LIMITS ratio-preservingly (``apply_size_multiplier``), because there the stop
+        geometry is DERIVED from the policy ratio ``risk_fraction / target_notional_fraction`` —
+        scaling the final size instead would leave the stop of a full-size entry on a half-size leg.
+      * ADD scales the final SIZE, because an ADD inherits the position's existing stop (its geometry is
+        a given, not a policy output) and its R budget nets out the already-open leg risk. Scaling the
+        LIMITS there produced two defects: ``m*cap - existing`` collapsed the increment (HF-2's
+        ``no_addable_quantity`` reproduction), and after HF-2 coupled the two R terms the same shrink
+        still mis-scaled the group budget against UNSCALED active reservations (``m*cap - ΣR - m*X``)
+        while leaving a leg bound by any NON-R cap (margin / execution capacity / proof cushion / heat /
+        cluster / symbol notional / venue bracket) completely unshrunk.
 
-    Untouched by the multiplier, deliberately: the liquidation buffer, heat, portfolio and cluster caps
-    (``apply_size_multiplier`` scales only notional / trade-risk / style-base-R), so every hard safety
-    line is still evaluated at full strength.
+    The blended risk stays ``existing + m*(cap - existing) <= cap`` on the R-bound path, i.e. inside the
+    UNSCALED per-trade cap, so this is never more permissive than a calm ADD.
+
+    Untouched by the multiplier, deliberately: every hard safety line (liquidation buffer, heat,
+    portfolio / cluster / symbol / bracket caps, ``max_leverage``) is evaluated on unscaled limits, and
+    the inherited leverage is not rescaled.
+
+    ONE HONEST EXCEPTION to "never refuses one": the blended liquidation-buffer re-check below is not
+    monotone in the add size. Its slope is ``d/dq = worst_fill/leverage - (worst_fill - stop) -
+    stop*mmr - worst_fill*buffer_fraction``, which is POSITIVE at low inherited leverage — there a
+    SMALLER add contributes less margin than it adds required buffer, so a hazard-shrunk add can fail a
+    buffer check the full-size add passed. That is a real property of blended isolated margin, not an
+    artifact of where the multiplier is applied, and it fails CLOSED (denies the risk increase).
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -332,13 +346,6 @@ def evaluate_management_intent(
         else position.current_stop - position.entry_price
     )
     existing_leg_risk_cash = position.open_quantity * max(existing_loss_distance, 0.0)
-    # HF-2 item 1 — ONE coupled transformation (see ``size_multiplier`` in the docstring): the per-trade
-    # R budget and the existing-leg risk netted out of it scale TOGETHER, so the hazard shrinks the
-    # INCREMENT (m*(cap - existing)) instead of eating the budget the existing leg already occupies.
-    # Applied here, at the single place that owns both terms, so the two can never desync.
-    sizing_limits = apply_size_multiplier(limits, size_multiplier)
-    if sizing_limits is not limits:
-        existing_leg_risk_cash *= size_multiplier
     resolved = resolve_leg_sizing(
         geometry=geometry,
         symbol=intent.symbol,
@@ -349,7 +356,7 @@ def evaluate_management_intent(
         feasibility=feasibility,
         portfolio=portfolio,
         bracket=bracket,
-        limits=sizing_limits,
+        limits=limits,
         heat=heat,
         capacity_exhausted_reason="no_addable_quantity",
         zero_capacity_reason="no_addable_quantity",
@@ -361,6 +368,12 @@ def evaluate_management_intent(
         # ``min(every existing cap, max_add_quantity)``. ``None`` (a LADDER / unproven position)
         # leaves the candidate set unchanged.
         max_quantity=intent.max_add_quantity,
+        # HF-3 — the hazard is applied to the min-combine's WINNER (one place, after every cap has been
+        # evaluated at full strength), so the approved ADD is exactly ``m`` times the calm ADD no matter
+        # which cap bound it, and the durable caps this leg records stay UNSCALED (a hazard-scaled
+        # ``group_risk_cap_cash`` row would become ``MIN(cap)`` for the NEXT, calm leg of the same
+        # scenario group and refuse it with ``ReservationCapExceeded``).
+        size_multiplier=size_multiplier,
         trace=sizing_trace,
     )
     if isinstance(resolved, str):

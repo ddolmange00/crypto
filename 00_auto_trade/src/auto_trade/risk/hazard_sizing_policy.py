@@ -29,8 +29,23 @@ EVENT DOCTRINE (2026-07-15 판정, unchanged by this refactor)
     reading is never a measured neutral and never a reason to shrink OR to block; the axis simply
     does not participate.
 
-HOW IT IS APPLIED — RATIO-PRESERVING (``apply_size_multiplier``, codex S0 2026-07-26)
-=====================================================================================
+WHERE IT IS APPLIED — TWO LANES, TWO POINTS (HF-3, 2026-07-26)
+==============================================================
+The composed multiplier is ONE policy but it enters the two risk-increasing lanes at different points,
+because the two lanes own different things:
+
+  * ENTRY scales the LIMITS ratio-preservingly (``apply_size_multiplier`` — derivation below). The
+    entry's stop geometry is DERIVED from the policy ratio, so the limits are the correct handle.
+  * MANAGE ADD scales the FINAL approved SIZE (``risk/sizing.resolve_leg_sizing``'s ``size_multiplier``,
+    applied once to the min-combine's winning notional). An ADD inherits the position's existing stop —
+    its geometry is a given, not a policy output — and its R budget nets out the already-open leg risk,
+    so scaling the LIMITS there both mis-scaled the group budget against unscaled active reservations
+    and left any leg bound by a NON-R cap (margin, execution capacity, proof cushion, heat, cluster,
+    symbol notional, venue bracket) entirely unshrunk. See ``risk/management`` for the full asymmetry
+    contract.
+
+HOW THE ENTRY LANE APPLIES IT — RATIO-PRESERVING (``apply_size_multiplier``, codex S0 2026-07-26)
+=================================================================================================
 Under the inverted sizing the stop follows the size policy: ``stop_fraction = risk_fraction /
 target_notional_fraction`` and ``quantity = risk_cash / stop_distance``. Scaling
 ``target_notional_fraction`` ALONE therefore doubles ``stop_fraction`` — and 06 denies
@@ -45,8 +60,19 @@ The fix is to scale the RISK SIDE by the same multiplier (``style_base_r`` and t
     stop_fraction = (m·risk_fraction) / (m·target_notional) = risk_fraction / target_notional
 
 Consequences, stated plainly: entry ADMISSIBILITY is byte-unchanged (same stop geometry, same fee
-floor in R, same deny/allow verdicts) and the position is exactly ``m`` times smaller, because
-``risk_cash`` scales by ``m`` at an unchanged stop distance. What this form does NOT do is widen the
+floor in R, same deny/allow verdicts) and an entry bound by its per-trade R budget is exactly ``m``
+times smaller, because ``risk_cash`` scales by ``m`` at an unchanged stop distance.
+
+Stated exactly (HF-3 §3-N correction — the earlier unconditional "exactly ``m`` times smaller" was
+false): scaling the limits moves only the ``trade_risk`` and ``group_budget`` min-combine candidates.
+An entry whose binding cap is a NON-R one (execution capacity, margin capacity, symbol notional, venue
+bracket, portfolio/cluster heat) therefore shrinks by LESS than ``m`` — possibly not at all. That is
+conservative (the hazard can only reduce, never relax a cap) and the ratio-preservation that keeps this
+axis from becoming a denial holds regardless, but it is not a uniform ``m``. The manage ADD lane needs
+the uniform property (an ADD is re-approved against a book already full of the position it grows), which
+is why it applies the same multiplier to the final size instead — see the two-lane section above.
+
+What this form does NOT do is widen the
 stop — halving notional at a constant stop distance necessarily halves the risked amount. Widening
 the stop inside a release window is a different (and gate-bounded) idea; it would need its own dial
 and its own evidence, not a silent side effect of a size multiplier.
@@ -97,6 +123,16 @@ NEWS_SIZE_MULTIPLIERS = {
 # 변동성은 CRITICAL 급 위험으로 취급한다는 뜻이고, 두 축의 최악 케이스가 같은 크기를 갖는다.
 VOLATILITY_REGIME_SYMBOL = "^VIX"
 VOLATILITY_MAX_REDUCTION = 0.5
+
+# Absolute floor for the COMPOSED multiplier (HF-3 S3-1). Every declared axis returns a value in
+# ``[0.5, 1.0]``, so the composition of all three cannot reach this floor through policy — it exists
+# because this module is the PRODUCER and its consumers have opposite failure modes on an out-of-range
+# value: the ADD gate REJECTS a non-positive multiplier by raising (a hazard read must never be able to
+# refuse an order), while ``apply_size_multiplier`` returns the limits UNCHANGED (a hazard read must
+# never silently produce NO shrink). A degenerate axis input (e.g. a percentile above 1, which the
+# linear volatility map turns into a non-positive factor) would otherwise hit one of those. Clamping in
+# the producer means neither consumer needs its own clamp, so the two cannot drift.
+HAZARD_MULTIPLIER_FLOOR = 1e-6
 
 
 def event_size_multiplier(fact: Optional[EventWindowFact]) -> float:
@@ -164,6 +200,11 @@ def hazard_size_multiplier(
     Each axis is computed in its OWN ``try``: a fault in one must never silently disable another (that
     collateral damage happened for real in the first wiring, and a shared news/volatility block would
     have re-created it between those two). Total — never raises, so no hazard read can deny an order.
+
+    The return value is CLAMPED to ``[HAZARD_MULTIPLIER_FLOOR, 1.0]`` here, in the producer (HF-3
+    S3-1), so every consumer receives a usable shrink factor and none has to guess what an
+    out-of-range one means. A non-finite composition is not a shrink at all — it is an unusable
+    reading, and this module's standing rule is that an unusable reading returns 1.0.
     """
     multiplier = 1.0
     try:
@@ -178,7 +219,12 @@ def hazard_size_multiplier(
         multiplier *= volatility_regime_multiplier(macro_context)
     except Exception:  # noqa: BLE001 — axis independence
         logger.debug("volatility sizing axis unavailable", exc_info=True)
-    return multiplier
+    if not math.isfinite(multiplier):
+        logger.debug("hazard multiplier composed to a non-finite value; axis ignored")
+        return 1.0
+    if multiplier > 1.0 or multiplier < HAZARD_MULTIPLIER_FLOOR:
+        logger.debug("hazard multiplier %r clamped into range", multiplier)
+    return min(1.0, max(HAZARD_MULTIPLIER_FLOOR, multiplier))
 
 
 def apply_size_multiplier(limits: RiskLimits, multiplier: float) -> RiskLimits:
@@ -220,6 +266,7 @@ def apply_size_multiplier(limits: RiskLimits, multiplier: float) -> RiskLimits:
 __all__ = [
     "EVENT_POST_VOL_SIZE_MULTIPLIER",
     "EVENT_RELEASE_SIZE_MULTIPLIER",
+    "HAZARD_MULTIPLIER_FLOOR",
     "NEWS_SIZE_MULTIPLIERS",
     "VOLATILITY_MAX_REDUCTION",
     "VOLATILITY_REGIME_SYMBOL",

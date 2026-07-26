@@ -331,10 +331,26 @@ def test_all_three_hazard_axes_compound() -> None:
     assert scaled.target_notional_fraction == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.1, 1.5, "0.5", None])
+def test_the_type_refuses_a_percentile_outside_zero_to_one(bad) -> None:
+    """HF-3: 분위수는 [0,1] — 타입 경계에서 막는다.
+
+    소비자의 선형 매핑(``1 - 2*max(0, p-0.5)*0.5``)은 p=1.5 에서 배수 0.0, 그 위에서 음수를 만든다.
+    사이즈 축소 다이얼이 "주문 불가"나 음수 사이즈로 변신하는 경로라 생산 시점에 거부한다.
+    """
+    with pytest.raises(ValueError):
+        LevelRegime(symbol="^VIX", level=30.0, percentile=bad, score=0.0, sample_count=40)
+
+
 def test_a_malformed_percentile_is_ignored() -> None:
+    """소비자는 ``getattr`` 로 duck-typed 객체를 읽으므로(LevelRegime 강제 아님) 방어는 유지된다."""
+
+    class _ForeignRegime:
+        percentile = float("nan")  # 이 축이 생기기 전 컨텍스트 / 손상된 외부 객체
+
     class _Bad(_VolCtx):
         def level_regime(self, symbol):
-            return LevelRegime("^VIX", 30.0, float("nan"), 0.0, 40)
+            return _ForeignRegime()
 
     assert _volatility_regime_multiplier(_Bad(EventWindow.NONE, NewsSeverity.NONE, 1.0)) == 1.0
 
@@ -396,3 +412,48 @@ def test_a_pathological_multiplier_is_ignored_rather_than_denying() -> None:
     """0·음수·NaN·>=1 은 무효 → 원본 한도(축 미참여). 사이징 축은 어떤 값으로도 거부를 만들 수 없다."""
     for bad in (0.0, -0.5, float("nan"), float("inf"), 1.0, 2.0):
         assert apply_size_multiplier(_DENY_BOUND_LIMITS, bad) == _DENY_BOUND_LIMITS
+
+
+# ── HF-3 S3-1: 배수 클램프는 생산자(정책 SSOT)에 있다 ──────────────────────────────
+#
+# 두 소비자의 실패 모드가 반대라서(ADD 게이트는 비양수 배수를 raise, 진입은 원본 한도로 no-op)
+# 범위 밖 값을 소비자마다 다르게 해석하면 정책이 갈라진다. 생산자에서 한 번 클램프한다.
+
+from auto_trade.risk.hazard_sizing_policy import (  # noqa: E402
+    HAZARD_MULTIPLIER_FLOOR,
+    hazard_size_multiplier,
+)
+
+
+class _BrokenAxisCtx:
+    """한 축이 범위 밖 값을 만드는 컨텍스트(손상된 분위수를 그대로 흘리는 duck-typed 객체)."""
+
+    def __init__(self, percentile: float) -> None:
+        self._percentile = percentile
+        self.news_severity = NewsSeverity.NONE
+
+    def level_regime(self, symbol):
+        class _R:
+            percentile = self._percentile
+
+        return _R()
+
+
+@pytest.mark.parametrize(
+    "percentile,expected",
+    [
+        (1.0, 0.5),  # 정상 최대 축소 — 클램프가 정상값을 건드리지 않는다
+        (1.5, HAZARD_MULTIPLIER_FLOOR),  # 선형 매핑상 0.0 → 바닥으로
+        (3.0, HAZARD_MULTIPLIER_FLOOR),  # 음수(-1.0) → 바닥으로 (음수 사이즈 불가)
+    ],
+)
+def test_the_composed_multiplier_is_clamped_by_the_producer(percentile, expected) -> None:
+    multiplier = hazard_size_multiplier(macro_context=_BrokenAxisCtx(percentile))
+    assert multiplier == pytest.approx(expected)
+    # 항상 (0, 1] — 두 소비자의 계약(축소 전용, 거부 불가)이 이 범위에 의존한다.
+    assert 0.0 < multiplier <= 1.0
+
+
+def test_a_non_finite_composition_is_an_unusable_reading_not_a_shrink() -> None:
+    """NaN 은 축소가 아니라 '판독 불가' — 이 모듈의 표준 규칙대로 1.0(축 미참여)."""
+    assert hazard_size_multiplier(macro_context=_BrokenAxisCtx(float("nan"))) == 1.0

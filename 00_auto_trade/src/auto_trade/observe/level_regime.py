@@ -73,6 +73,20 @@ class LevelRegime:
     score: float  # [-1, +1] — the percentile recentred; sign is the CONSUMER's to interpret
     sample_count: int
 
+    def __post_init__(self) -> None:
+        """Enforce the ``percentile in [0, 1]`` range this type's whole meaning rests on (HF-3).
+
+        A fraction of history cannot be negative or exceed one, and the sizing consumer maps it
+        LINEARLY (``1 - 2*max(0, p-0.5)*0.5``): a percentile of 1.5 would yield a multiplier of 0.5 -
+        1.0*0.5 = 0.0, and one above 1.5 a NEGATIVE size factor. Rejecting it at construction keeps
+        that impossible reading from ever reaching a risk lane — the producer
+        (:func:`classify_level_regime`) can only emit ``(0, 1]``, so this only ever fires on a
+        hand-built or corrupt value.
+        """
+        percentile = _finite(self.percentile)
+        if percentile is None or not 0.0 <= percentile <= 1.0:
+            raise ValueError("percentile must be finite and within [0, 1]")
+
 
 def _finite(value) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):

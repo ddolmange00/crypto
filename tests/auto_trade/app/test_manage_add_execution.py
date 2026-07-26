@@ -1145,6 +1145,12 @@ def test_a_hazard_shrinks_the_add_size_without_denying_it(tmp_path) -> None:
     collapsed the increment and a normally-allowed scale-in came back ``no_addable_quantity``
     (codex reproduction: qty 6.6667 -> deny). The axis now scales the approved QUANTITY instead, so a
     hazard can only make an ADD smaller — never refuse one.
+
+    HF-3 strengthened the assertion below to an EXACT equality. This fixture's calm ADD is bound by
+    ``margin_capacity``, not by the R axis, and while the multiplier was applied to the LIMITS that cap
+    did not scale at all — so the hazard was a partial (here 0.75x) or total no-op depending on the
+    fixture. The multiplier is now applied once to the min-combine's winning notional, so the shrink is
+    exactly ``m`` whichever cap won.
     """
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
@@ -1162,13 +1168,16 @@ def test_a_hazard_shrinks_the_add_size_without_denying_it(tmp_path) -> None:
 
     assert hazard_decision is not None
     assert hazard_decision.allowed is True  # the axis never turns an allow into a deny
-    # The axis has teeth (strictly smaller) and never exceeds the calm size. It is NOT exactly half
-    # here because this fixture's calm ADD is bound by ``margin_capacity``, not by the R axis — only
-    # the R-axis candidates scale. The exact halving of the R axis itself is pinned at the 06 level in
-    # tests/auto_trade/risk/test_management_intent.py::
-    # test_a_hazard_multiplier_halves_the_add_increment_without_denying_it.
-    assert hazard_decision.approval.quantity < calm_quantity
-    assert hazard_decision.approval.quantity >= calm_quantity * 0.5
+    # EXACTLY half, even though this fixture's binding cap is ``margin_capacity`` (a non-R cap that no
+    # limits-scaling could reach). Per-cap coverage is at the 06 level in
+    # tests/auto_trade/risk/test_management_intent.py.
+    assert "margin_capacity" in calm_decision.approval.constraint_bindings
+    assert hazard_decision.approval.quantity == pytest.approx(calm_quantity * 0.5)
+    # The binding label reports the book's tightest cap, not a hazard-scaled one.
+    assert (
+        hazard_decision.approval.constraint_bindings
+        == calm_decision.approval.constraint_bindings
+    )
     # The approval stays internally consistent (built by 06, never post-scaled by the app).
     assert hazard_decision.approval.notional == pytest.approx(
         hazard_decision.approval.quantity * hazard_decision.approval.approved_entry_price
