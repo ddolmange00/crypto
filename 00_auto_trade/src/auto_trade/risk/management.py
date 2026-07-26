@@ -62,7 +62,7 @@ from auto_trade.risk.models import (
     RiskReservation,
     VenueBracket,
 )
-from auto_trade.risk.sizing import resolve_leg_sizing
+from auto_trade.risk.sizing import SizingTrace, resolve_leg_sizing
 from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
@@ -101,12 +101,18 @@ def evaluate_management_intent(
     now: datetime,
     *,
     attempt_identity: Optional[str] = None,
+    sizing_trace: Optional[SizingTrace] = None,
 ) -> RiskDecision:
     """Approve or deny an 08 risk-increasing ADD against blended portfolio state.
 
     Accumulates *all* identity/eligibility denial reasons (never first-only, like entry). On
     success returns a :class:`RiskDecision` carrying a position-bound RiskApproval (worst-fill add
     price, existing stop, inherited leverage) and a RiskReservation sharing the scenario's group.
+
+    ``sizing_trace`` (P2-D0-b) is the same optional write-only capture the entry evaluator takes: it
+    preserves the blended min-combine's candidate map / winner / outcome so a durable
+    ``no_addable_quantity`` row can name the cap that was empty (``learn/risk_decisions.py``). Never
+    read here, so the judgment is byte-identical with or without it.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -317,6 +323,7 @@ def evaluate_management_intent(
         # ``min(every existing cap, max_add_quantity)``. ``None`` (a LADDER / unproven position)
         # leaves the candidate set unchanged.
         max_quantity=intent.max_add_quantity,
+        trace=sizing_trace,
     )
     if isinstance(resolved, str):
         return _deny(resolved)

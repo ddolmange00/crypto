@@ -76,6 +76,7 @@ from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.exit_review import SqliteExitReviewStore
 from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
+from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore
 from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
 from auto_trade.levels.config import LevelConfig
 from auto_trade.manage.adds import AddConfig
@@ -131,6 +132,12 @@ _OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
 # put it against the decision journal / event ledger / exit reviews, and ``runtime.sqlite3`` would put
 # it against execution truth on the manage tick's critical write lock.
 _SCAN_DISPOSITIONS_DB_FILENAME = "scan_dispositions.sqlite3"
+# Dedicated file for the P2-D0-b 06 verdict plane (one row per entry/ADD risk evaluation, including
+# every deny and every "inputs absent"). Its writes land at the instant the entry / manage tick is
+# about to prepare + claim an effect, so sharing ``runtime.sqlite3`` would put a fail-soft evidence
+# append against execution truth's critical write lock; ``learning.sqlite3`` would put the ADD lane
+# against the decision journal it writes on the same tick.
+_RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
 # Durable sent-once ledger for the Telegram alert layer — a tiny, dedicated file (alert keys only, no
 # credential) so the same fill/kill alert is announced once for the life of the fact, not re-flooded on
 # every restart (the 2026-07-20 overnight bomb). Isolated from every trading store: notification
@@ -164,6 +171,7 @@ class AssembledRuntime:
     graduation_proposal_store: SqliteGraduationProposalStore
     # None when the evidence sink could not be opened: capture degrades, the runtime still boots.
     scan_disposition_store: Optional[SqliteScanDispositionStore] = None
+    risk_decision_store: Optional[SqliteRiskDecisionStore] = None
     telegram_desk: Optional[TelegramCommandDesk] = None
 
 
@@ -344,6 +352,7 @@ def build_runtime(
     observations_db = base / _OBSERVATIONS_DB_FILENAME
     observation_snapshots_db = base / _OBSERVATION_SNAPSHOTS_DB_FILENAME
     scan_dispositions_db = base / _SCAN_DISPOSITIONS_DB_FILENAME
+    risk_decisions_db = base / _RISK_DECISIONS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons()
@@ -480,6 +489,22 @@ def build_runtime(
             exc_info=True,
         )
 
+    # P2-D0-b 06 verdict plane: every entry / ADD risk evaluation — allowed, denied, or "inputs
+    # absent" — with its full reason list and the min-combine candidate map that names the binding
+    # cap. Same fail-soft construction discipline as the scan denominator above (an evidence sink
+    # never holds the bot's availability hostage) and the same ERROR log, because losing the plane
+    # means the next tuning campaign is back to grepping stdout for its denominator.
+    risk_decision_store: Optional[SqliteRiskDecisionStore]
+    try:
+        risk_decision_store = SqliteRiskDecisionStore(risk_decisions_db)
+    except Exception:  # noqa: BLE001 — an evidence sink never blocks the runtime from assembling
+        risk_decision_store = None
+        logger.error(
+            "risk-decision store unavailable — 06 verdicts will NOT be captured this run (%s)",
+            risk_decisions_db,
+            exc_info=True,
+        )
+
     # One economic-geometry policy is derived from the SAME resolved fee + RiskLimits that 06
     # consumes. Inject it into scan/materialization before any candidate is born; no scenario
     # module imports app/risk configuration, and a runtime fee override cannot drift by layer.
@@ -538,6 +563,7 @@ def build_runtime(
     entry_service = EntryPreparationService(
         effect_store=effect_store,
         calibration_store=calibration_store,
+        risk_decision_store=risk_decision_store,
     )
 
     kill_tuning = KillPolicyTuning()
@@ -632,6 +658,9 @@ def build_runtime(
         # so an ADD re-approval sees one edge/portfolio SSOT (no dual source vs 05).
         calibration_store=calibration_store,
         portfolio_port=portfolio_store,
+        # P2-D0-b: the SAME verdict plane the entry lane writes, so both lanes' 06 evidence lands in
+        # one file with one schema (no per-lane fork).
+        risk_decision_store=risk_decision_store,
         # 08 kill-exit axis (42i-h + 건의 2026-07-20 판정): the concrete durable-authority exit-demand
         # source with its APPROVED default policy — ``manual:`` FLATTENs on demand (operator kill CLI),
         # ``drawdown:`` stays dormant but is SHADOW-observed (would_flatten counterfactual), ``daily_
@@ -777,6 +806,7 @@ def build_runtime(
         flow_observation_store=flow_observation_store,
         observation_snapshot_store=observation_snapshot_store,
         scan_disposition_store=scan_disposition_store,
+        risk_decision_store=risk_decision_store,
         exit_review_store=exit_review_store,
         graduation_proposal_store=graduation_proposal_store,
         telegram_desk=telegram_desk if telegram_desk.configured else None,

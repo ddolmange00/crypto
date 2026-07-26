@@ -1,0 +1,587 @@
+"""The 06 verdict plane — one durable row per risk evaluation, INCLUDING the ones that denied.
+
+Why this plane exists (P2-D0 evidence-capture contract, §4.3 "06 ``allowed/deny/no_inputs``를 반환 전에
+durable 기록"): the only durable trace 06 left behind was conditional on getting far enough. An
+APPROVED entry became an effect + a ``binding_telemetry`` row (``infra/effect_store.py``); an entry
+DENY became a ``binding_telemetry`` row carrying the cell key and reason codes only; and the whole 08
+ADD lane — deny AND "inputs absent" alike — left nothing but a ``logger.info`` line
+(``app/manage_execution.py`` ``_execute_add``). That is why the 2026-07-26 ADD-starvation diagnosis
+had to grep stdout for its ``no_addable_quantity`` count (396 per that campaign's report — a log
+count, not a stored one), and why it still could not say WHICH budget was empty: the min-combine's
+candidate map (``risk/sizing.py``) is computed, compared, and then thrown away with only the winning
+reason string surviving.
+
+So this plane records, per evaluation:
+
+* the VERDICT — ``allowed`` / ``deny`` / ``no_inputs`` (the third is the lane's own "06 was never
+  asked, because an input was missing" state, with the typed cause; without it a lane that stops
+  short of 06 vanishes from the denominator exactly like the pre-P2-D0 scan cells did).
+* the FULL reason list, not the first one (06 accumulates its identity/eligibility reasons).
+* the min-combine CANDIDATE MAP and its WINNER(s) (``sizing_candidates`` / ``bindings``): every cap's
+  remaining notional at judgment time, so "no addable quantity" resolves to "``trade_risk`` was 0
+  because the blended position already owned its whole R" versus "``symbol_notional`` was 0" as DATA.
+* the join keys — decision / intent / scenario / position / leg / approval / reservation ids +
+  ``intent_payload_digest`` — so a row joins to the scan disposition upstream and to the effect /
+  fill / outcome downstream (§4.3 id closure).
+* the approved quantity / notional / risk / leverage / margin when the verdict allowed.
+
+**Nothing here judges.** Every field is a value the risk gate already produced on this evaluation;
+this module only types and stores it. The plane is read by NOTHING on a decision path.
+
+Point-in-time discipline — TWO clocks, and the second one is not decoration (codex S0):
+
+* ``evaluated_at`` = the risk gate's OWN judgment clock (the ``now`` handed to
+  ``evaluate_entry_intent`` / ``evaluate_management_intent``: the exchange-corrected runtime clock,
+  never a fresh local wall clock — ONE TIMELINE).
+* ``available_at`` = ``max(evaluated_at, the latest receive clock of the inputs the verdict consumed)``.
+  Both lanes size against a public ORDER BOOK, and a book can be RECEIVED after the tick's ``now``
+  (``observe/models.OrderBookSnapshot.received_at``; the shadow fill already anchors to that honest
+  receive time for exactly this reason). Stamping such a verdict at ``evaluated_at`` alone would make
+  knowledge that existed only at 12:00:05 look available at 12:00:00 — future data persisted into the
+  past. So a PIT consumer must filter on ``available_at``, and ``evaluated_at`` is the decision label,
+  not an availability claim. ``available_at > evaluated_at`` is legal and expected; the reverse is
+  refused by the record.
+
+The row is committed synchronously with the evaluation (same tick, same call chain), so no third
+"when was it written" clock exists.
+
+Placement — a DEDICATED sqlite file, for the same reason ``learn/scan_disposition.py`` takes one, and
+one more that is specific to this plane:
+
+* ``runtime.sqlite3`` is the execution-truth store, and this write lands at the exact moment the
+  entry / manage tick is about to prepare + claim an effect. Sharing that file would put a fail-soft
+  observation append in contention with the tick's critical write lock — the worst possible place.
+* ``learning.sqlite3`` holds the decision journal / event ledger / exit reviews, which the manage
+  tick also writes; the ADD lane would contend with itself.
+* the ``binding_telemetry`` table stays where it is and is NOT replaced. It is a different grain and
+  a different durability contract: per-CELL arming/eligibility counters, whose approve rows are
+  committed inside the effect transaction (exactly-once with the effect). This plane is per-EVALUATION
+  full-trace evidence with fail-soft durability. The overlap is the deny reason list, deliberately
+  duplicated rather than re-pointed — a fail-soft evidence sink must not become the source of a row
+  the execution-truth transaction depends on.
+
+Idempotency: the UNIQUE key is a digest of the WHOLE row, so re-recording a byte-identical evaluation
+(a crash-resume that re-runs the same tick at the same clock) is a no-op, while any divergence for the
+same intent + instant inserts a second row and stays visible instead of being silently dropped. Two
+rows sharing ``(intent_id, evaluated_at)`` with different verdicts is therefore a detectable anomaly,
+never a hidden overwrite.
+
+**Plane boundary (quant REFUTE S2-2): this plane is the 06 JUDGMENT, not the outcome.** 07-lane
+dispositions — ``reservation_contention``, ``approval_conflict``, a claim refusal, a resume abandon —
+are NOT here (they are the effect store's own durable truth). So some ``ALLOWED`` rows are approvals
+that were never executed, and the shortfall is computed by joining ``approval_id`` to the effect
+store, never by reading this plane alone. Counting "why did an ADD not happen?" from this plane by
+itself under-counts every post-approval refusal.
+
+Fail-soft, and honest about what that costs: the two lanes write from different threads, so a write
+can in principle lose to the busy timeout. Such a loss is LOGGED by the caller (never silent) but is
+not counted here — counting expected-vs-written belongs to the ``CaptureCompletenessManifest`` (a
+separate P2-D0 item), not to a second bookkeeping scheme invented in this module.
+
+Unmeasured after deployment (deliberately not pre-solved): the live row volume (bounded by intents
+reaching 06 + assembled ADD attempts, so orders of magnitude below the scan denominator) and hence
+whether any retention is ever needed, and the real contention rate between the two lanes.
+
+Timestamps are REAL epoch seconds (UTC), the same convention as ``learn/scan_disposition.py`` and
+``infra/flow_observations.py``. Joining to an ISO-string plane requires an explicit conversion.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from types import MappingProxyType
+from typing import List, Mapping, Optional, Tuple
+
+from auto_trade.scenario.edge import CellKey
+from auto_trade.strategy.models import Side
+
+# Subordinate-plane discipline (same as the scan denominator / flow sinks): this plane is written on
+# the tick's path but is never allowed to stall it, so the connect timeout is short and every caller
+# fails soft.
+#
+# 0.2s, not the 1.0s the sibling planes use (codex S1 — the write sits on a lane that is about to
+# prepare/claim/fill). Measured on this host: an uncontended commit is p50 2.3ms / p95 5.4ms / max
+# 7.6ms, while a write blocked by a held lock consumed the WHOLE timeout before raising. So the
+# timeout is the only real exposure, and lowering it caps a pathological stall at ~0.2s (a fifth of
+# one manage tick) at the price of losing that one row — which is logged, and is the correct trade for
+# an evidence plane whose reader is offline.
+_CONNECT_TIMEOUT_SECONDS = 0.2
+
+
+class RiskLane(str, Enum):
+    """Which risk gate produced the verdict.
+
+    * ``ENTRY`` — ``risk/engine.evaluate_entry_intent`` (05 -> 06 -> 07 entry lane).
+    * ``ADD``   — ``risk/management.evaluate_management_intent`` (08 risk-increasing ADD lane).
+    """
+
+    ENTRY = "entry"
+    ADD = "add"
+
+
+class RiskVerdict(str, Enum):
+    """The three-way verdict axis (audit §4.3).
+
+    * ``ALLOWED``   — the gate approved; the row carries the approval identity + sized quantity.
+    * ``DENY``      — the gate refused; the row carries the FULL reason list.
+    * ``NO_INPUTS`` — the gate was never asked because an input was absent; the row carries the typed
+      cause. Without this state a lane that stops short of 06 leaves no trace at all.
+    """
+
+    ALLOWED = "allowed"
+    DENY = "deny"
+    NO_INPUTS = "no_inputs"
+
+
+def _text(value: str, name: str) -> str:
+    normalized = str(value).strip()
+    if not normalized:
+        raise ValueError(f"{name} must be non-empty")
+    return normalized
+
+
+def _optional_text(value: Optional[str], name: str) -> Optional[str]:
+    if value is None:
+        return None
+    return _text(value, name)
+
+
+def _finite(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be numeric")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"{name} must be finite")
+    return numeric
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _instant(epoch: float) -> datetime:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+@dataclass(frozen=True)
+class RiskDecisionRecord:
+    """One risk evaluation, durably. Every field is a value the gate already produced.
+
+    ``reasons`` is the gate's complete reason tuple for a ``DENY`` (never the first one only) or the
+    lane's typed cause for a ``NO_INPUTS``; an ``ALLOWED`` verdict carries none. ``sizing_candidates``
+    is the min-combine candidate map (cap name -> remaining notional) at judgment time and
+    ``bindings`` its winner(s) — present whenever the evaluation reached sizing, which is what turns
+    a bare ``no_addable_quantity`` into "this cap was the empty one". ``sizing_outcome`` is
+    ``"resolved"`` or the sizing-stage reason, and stays ``None`` when the evaluation denied BEFORE
+    sizing (so "sizing was never reached" is distinguishable from "sizing refused").
+
+    **Causal boundary (quant REFUTE S2-1): ``sizing_outcome`` owns the cause, not ``bindings``.** A
+    binding is the CAUSE only when its value is 0 — an exhausted cap (``no_addable_quantity`` /
+    ``risk_capacity_exhausted``, and the zero-cap case of the solver reasons). For
+    ``liquidation_buffer_unavailable`` / ``position_leverage_exceeds_safe`` /
+    ``margin_capacity_exhausted`` with a POSITIVE binding value the cause is the leverage/buffer
+    SOLVER, not the cap; there ``bindings`` is context (which budget was tightest), never the reason.
+    Reading a non-zero binding as the cause would misattribute a solver refusal to a budget.
+    """
+
+    lane: RiskLane
+    verdict: RiskVerdict
+    symbol: str
+    side: Side
+    cell_key: CellKey
+    intent_id: str
+    decision_id: str
+    scenario_id: str
+    evaluated_at: datetime
+    # REQUIRED, never defaulted (codex S0): a caller that forgets it would silently backdate a verdict
+    # informed by a book received after ``evaluated_at``. See the module docstring's clock contract.
+    available_at: datetime
+    reasons: Tuple[str, ...] = ()
+    intent_payload_digest: Optional[str] = None
+    position_id: Optional[str] = None
+    leg_id: Optional[str] = None
+    planned_add_leg_id: Optional[str] = None
+    approval_id: Optional[str] = None
+    reservation_id: Optional[str] = None
+    arming_state: Optional[str] = None
+    policy_version: Optional[str] = None
+    sizing_outcome: Optional[str] = None
+    sizing_candidates: Mapping[str, float] = field(default_factory=dict)
+    bindings: Tuple[str, ...] = ()
+    quantity: Optional[float] = None
+    notional: Optional[float] = None
+    risk_cash: Optional[float] = None
+    leverage: Optional[float] = None
+    initial_margin: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.lane, RiskLane):
+            raise ValueError("lane must be a RiskLane")
+        if not isinstance(self.verdict, RiskVerdict):
+            raise ValueError("verdict must be a RiskVerdict")
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be a Side")
+        if not isinstance(self.cell_key, CellKey):
+            raise ValueError("cell_key must be a CellKey")
+        if self.cell_key.side is not self.side:
+            raise ValueError("record and cell_key side mismatch")
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        for name in ("intent_id", "decision_id", "scenario_id"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        for name in (
+            "intent_payload_digest",
+            "position_id",
+            "leg_id",
+            "planned_add_leg_id",
+            "approval_id",
+            "reservation_id",
+            "arming_state",
+            "policy_version",
+            "sizing_outcome",
+        ):
+            object.__setattr__(self, name, _optional_text(getattr(self, name), name))
+
+        reasons = tuple(_text(value, "reason") for value in self.reasons)
+        object.__setattr__(self, "reasons", reasons)
+        # The gate's own contract (``risk/models.RiskDecision``): an allowed decision carries no
+        # reasons and an approval, a refusal carries reasons and no approval. Mirroring it here means
+        # a mis-assembled row is refused at the boundary instead of poisoning the plane.
+        if self.verdict is RiskVerdict.ALLOWED:
+            if reasons:
+                raise ValueError("an allowed verdict cannot carry reasons")
+            if self.approval_id is None or self.quantity is None:
+                raise ValueError("an allowed verdict must carry its approval identity and quantity")
+        else:
+            if not reasons:
+                raise ValueError("a deny/no-input verdict requires at least one typed reason")
+            if self.approval_id is not None or self.quantity is not None:
+                raise ValueError("a refused verdict cannot carry an approval or a quantity")
+        if self.verdict is RiskVerdict.NO_INPUTS and self.sizing_candidates:
+            raise ValueError("a no-input verdict never reached sizing")
+
+        for name in ("evaluated_at", "available_at"):
+            value = getattr(self, name)
+            if (
+                not isinstance(value, datetime)
+                or value.tzinfo is None
+                or value.utcoffset() is None
+            ):
+                raise ValueError(f"{name} must be a timezone-aware datetime")
+        if self.available_at < self.evaluated_at:
+            raise ValueError("available_at must not precede evaluated_at")
+
+        candidates = {}
+        for key, value in dict(self.sizing_candidates).items():
+            candidates[_text(key, "sizing candidate name")] = _finite(
+                value, "sizing candidate"
+            )
+        object.__setattr__(self, "sizing_candidates", MappingProxyType(candidates))
+        bindings = tuple(_text(value, "binding") for value in self.bindings)
+        if bindings and not candidates:
+            raise ValueError("bindings require the candidate map they were selected from")
+        for name in bindings:
+            if name not in candidates:
+                raise ValueError(f"binding {name} is not one of the recorded candidates")
+        object.__setattr__(self, "bindings", bindings)
+
+        for name in ("quantity", "notional", "risk_cash", "leverage", "initial_margin"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _finite(value, name))
+
+    @property
+    def row_digest(self) -> str:
+        """Content identity of the whole row — the replay key (see module docstring)."""
+        payload = {
+            "lane": self.lane.value,
+            "verdict": self.verdict.value,
+            "symbol": self.symbol,
+            "side": self.side.value,
+            "strategy_id": self.cell_key.strategy_id,
+            "regime": self.cell_key.regime,
+            "style": self.cell_key.style,
+            "intent_id": self.intent_id,
+            "decision_id": self.decision_id,
+            "scenario_id": self.scenario_id,
+            "evaluated_at": self.evaluated_at.timestamp(),
+            "available_at": self.available_at.timestamp(),
+            "reasons": list(self.reasons),
+            "intent_payload_digest": self.intent_payload_digest,
+            "position_id": self.position_id,
+            "leg_id": self.leg_id,
+            "planned_add_leg_id": self.planned_add_leg_id,
+            "approval_id": self.approval_id,
+            "reservation_id": self.reservation_id,
+            "arming_state": self.arming_state,
+            "policy_version": self.policy_version,
+            "sizing_outcome": self.sizing_outcome,
+            "sizing_candidates": dict(self.sizing_candidates),
+            "bindings": list(self.bindings),
+            "quantity": self.quantity,
+            "notional": self.notional,
+            "risk_cash": self.risk_cash,
+            "leverage": self.leverage,
+            "initial_margin": self.initial_margin,
+        }
+        return hashlib.sha256(_canonical_json(payload).encode()).hexdigest()
+
+
+_ROW_COLUMNS = """
+    seq, lane, verdict, symbol, side, strategy_id, regime, style, intent_id, decision_id,
+    scenario_id, evaluated_at, available_at, reasons_json, intent_payload_digest, position_id,
+    leg_id,
+    planned_add_leg_id, approval_id, reservation_id, arming_state, policy_version,
+    sizing_outcome, sizing_candidates_json, bindings_json, quantity, notional, risk_cash,
+    leverage, initial_margin
+"""
+
+
+class SqliteRiskDecisionStore:
+    """Durable (WAL) append-only 06 verdict plane: one row per evaluation, idempotent on replay."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+    ) -> None:
+        self._path = str(path)
+        self._connect_timeout = float(connect_timeout)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._path, timeout=self._connect_timeout, isolation_level=None
+        )
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize(self) -> None:
+        connection = self._connect()
+        try:
+            for attempt in range(3):
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS risk_decisions (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lane TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    strategy_id TEXT NOT NULL,
+                    regime TEXT NOT NULL,
+                    style TEXT NOT NULL,
+                    intent_id TEXT NOT NULL,
+                    decision_id TEXT NOT NULL,
+                    scenario_id TEXT NOT NULL,
+                    evaluated_at REAL NOT NULL,
+                    available_at REAL NOT NULL,
+                    reasons_json TEXT NOT NULL,
+                    intent_payload_digest TEXT,
+                    position_id TEXT,
+                    leg_id TEXT,
+                    planned_add_leg_id TEXT,
+                    approval_id TEXT,
+                    reservation_id TEXT,
+                    arming_state TEXT,
+                    policy_version TEXT,
+                    sizing_outcome TEXT,
+                    sizing_candidates_json TEXT,
+                    bindings_json TEXT,
+                    quantity REAL,
+                    notional REAL,
+                    risk_cash REAL,
+                    leverage REAL,
+                    initial_margin REAL,
+                    -- Whole-row content identity: a byte-identical re-record is a no-op, any
+                    -- divergence inserts a visible second row (never a silent overwrite).
+                    row_digest TEXT NOT NULL UNIQUE
+                );
+                CREATE INDEX IF NOT EXISTS idx_risk_decisions_intent
+                    ON risk_decisions (intent_id, evaluated_at);
+                CREATE INDEX IF NOT EXISTS idx_risk_decisions_verdict
+                    ON risk_decisions (lane, verdict, evaluated_at);
+                """
+            )
+        finally:
+            connection.close()
+
+    # -- write ---------------------------------------------------------------
+
+    def record(self, record: RiskDecisionRecord) -> bool:
+        """Append one verdict. Returns False when this exact row was already stored (replay)."""
+        if not isinstance(record, RiskDecisionRecord):
+            raise TypeError("record must be a RiskDecisionRecord")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            written = (
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO risk_decisions (
+                        lane, verdict, symbol, side, strategy_id, regime, style, intent_id,
+                        decision_id, scenario_id, evaluated_at, available_at, reasons_json,
+                        intent_payload_digest, position_id, leg_id, planned_add_leg_id,
+                        approval_id, reservation_id, arming_state, policy_version,
+                        sizing_outcome, sizing_candidates_json, bindings_json, quantity,
+                        notional, risk_cash, leverage, initial_margin, row_digest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                              ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record.lane.value,
+                        record.verdict.value,
+                        record.symbol,
+                        record.side.value,
+                        record.cell_key.strategy_id,
+                        record.cell_key.regime,
+                        record.cell_key.style,
+                        record.intent_id,
+                        record.decision_id,
+                        record.scenario_id,
+                        record.evaluated_at.timestamp(),
+                        record.available_at.timestamp(),
+                        _canonical_json(list(record.reasons)),
+                        record.intent_payload_digest,
+                        record.position_id,
+                        record.leg_id,
+                        record.planned_add_leg_id,
+                        record.approval_id,
+                        record.reservation_id,
+                        record.arming_state,
+                        record.policy_version,
+                        record.sizing_outcome,
+                        (
+                            _canonical_json(dict(record.sizing_candidates))
+                            if record.sizing_candidates
+                            else None
+                        ),
+                        _canonical_json(list(record.bindings)) if record.bindings else None,
+                        record.quantity,
+                        record.notional,
+                        record.risk_cash,
+                        record.leverage,
+                        record.initial_margin,
+                        record.row_digest,
+                    ),
+                ).rowcount
+                > 0
+            )
+            connection.execute("COMMIT")
+        except Exception:
+            # Only roll back a transaction that actually began: when ``BEGIN IMMEDIATE`` itself
+            # failed (SQLITE_BUSY) no transaction is active, and an unconditional ROLLBACK would
+            # raise "cannot rollback - no transaction is active", masking the real cause.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+        return written
+
+    # -- read ----------------------------------------------------------------
+
+    def records(
+        self,
+        *,
+        lane: Optional[RiskLane] = None,
+        verdict: Optional[RiskVerdict] = None,
+        intent_id: Optional[str] = None,
+    ) -> List[RiskDecisionRecord]:
+        """Every stored verdict matching the filters, ascending by insertion order."""
+        clauses = []
+        parameters: List[object] = []
+        if lane is not None:
+            clauses.append("lane = ?")
+            parameters.append(lane.value)
+        if verdict is not None:
+            clauses.append("verdict = ?")
+            parameters.append(verdict.value)
+        if intent_id is not None:
+            clauses.append("intent_id = ?")
+            parameters.append(intent_id.strip())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                f"SELECT {_ROW_COLUMNS} FROM risk_decisions {where} ORDER BY seq ASC",
+                tuple(parameters),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [_row_to_record(row) for row in rows]
+
+    def count(self) -> int:
+        """Total stored verdicts (an audit read, never a hot path)."""
+        connection = self._connect()
+        try:
+            total = connection.execute("SELECT COUNT(*) FROM risk_decisions").fetchone()[0]
+        finally:
+            connection.close()
+        return int(total)
+
+
+def _row_to_record(row: sqlite3.Row) -> RiskDecisionRecord:
+    return RiskDecisionRecord(
+        lane=RiskLane(row["lane"]),
+        verdict=RiskVerdict(row["verdict"]),
+        symbol=row["symbol"],
+        side=Side(row["side"]),
+        cell_key=CellKey(
+            strategy_id=row["strategy_id"],
+            regime=row["regime"],
+            side=Side(row["side"]),
+            style=row["style"],
+        ),
+        intent_id=row["intent_id"],
+        decision_id=row["decision_id"],
+        scenario_id=row["scenario_id"],
+        evaluated_at=_instant(row["evaluated_at"]),
+        available_at=_instant(row["available_at"]),
+        reasons=tuple(json.loads(row["reasons_json"])),
+        intent_payload_digest=row["intent_payload_digest"],
+        position_id=row["position_id"],
+        leg_id=row["leg_id"],
+        planned_add_leg_id=row["planned_add_leg_id"],
+        approval_id=row["approval_id"],
+        reservation_id=row["reservation_id"],
+        arming_state=row["arming_state"],
+        policy_version=row["policy_version"],
+        sizing_outcome=row["sizing_outcome"],
+        sizing_candidates=(
+            {}
+            if row["sizing_candidates_json"] is None
+            else json.loads(row["sizing_candidates_json"])
+        ),
+        bindings=(
+            () if row["bindings_json"] is None else tuple(json.loads(row["bindings_json"]))
+        ),
+        quantity=row["quantity"],
+        notional=row["notional"],
+        risk_cash=row["risk_cash"],
+        leverage=row["leverage"],
+        initial_margin=row["initial_margin"],
+    )
+
+
+__all__ = [
+    "RiskDecisionRecord",
+    "RiskLane",
+    "RiskVerdict",
+    "SqliteRiskDecisionStore",
+]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -21,6 +22,11 @@ from auto_trade.infra.effect_store import (
     EffectOutcome,
     ReservationCapExceeded,
 )
+from auto_trade.learn.risk_decisions import (
+    RiskDecisionRecord,
+    RiskLane,
+    RiskVerdict,
+)
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import (
@@ -30,9 +36,12 @@ from auto_trade.risk.models import (
     RiskReservation,
     VenueBracket,
 )
+from auto_trade.risk.sizing import SizingTrace
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
 from auto_trade.scenario.models import LegRole
+
+logger = logging.getLogger(__name__)
 
 
 class EffectPreparationPort(Protocol):
@@ -43,6 +52,12 @@ class EffectPreparationPort(Protocol):
     ) -> EffectOutcome: ...
 
     def append_binding_telemetry(self, record: BindingTelemetryRecord) -> None: ...
+
+
+class RiskDecisionSink(Protocol):
+    """The durable 06 verdict plane (``learn/risk_decisions.SqliteRiskDecisionStore``)."""
+
+    def record(self, record: RiskDecisionRecord) -> bool: ...
 
 
 class EdgeCalibrationPort(Protocol):
@@ -83,9 +98,14 @@ class EntryPreparationService:
         *,
         effect_store: EffectPreparationPort,
         calibration_store: EdgeCalibrationPort,
+        # P2-D0-b durable 06 verdict plane. Optional so every existing construction (tests, a boot
+        # whose evidence sink could not be opened) stays byte-identical: None = no verdict capture,
+        # never a changed decision.
+        risk_decision_store: Optional[RiskDecisionSink] = None,
     ) -> None:
         self._effect_store = effect_store
         self._calibration_store = calibration_store
+        self._risk_decision_store = risk_decision_store
 
     def _record_binding(
         self,
@@ -106,6 +126,74 @@ class EntryPreparationService:
             )
         )
 
+    def _record_risk_decision(
+        self,
+        *,
+        intent: EntryIntent,
+        decision: RiskDecision,
+        trace: SizingTrace,
+        arming_state: str,
+        now: datetime,
+        book_received_at: Optional[datetime],
+    ) -> None:
+        """Persist THIS 06 verdict (P2-D0-b). Fail-soft, never a judgment input.
+
+        Called for both outcomes, so the plane holds the approvals AND the denials — the deny reason
+        list plus the min-combine candidate map the sizing would otherwise have discarded. A store
+        fault degrades to a logged warning: an evidence append must never turn a legitimate entry into
+        a crash.
+
+        ``book_received_at`` is the receive clock of the depth snapshot the caller built ``feasibility``
+        from (``None`` when the caller has no book — a direct/unit construction). ``available_at`` is
+        ``max(now, book_received_at)``, because a book received AFTER this tick's ``now`` means the
+        verdict consumed knowledge that only existed later (codex S0). The quote fetched alongside that
+        depth carries no local receive clock (``BookTickerQuote`` has an exchange ``event_time`` only)
+        and is fetched BEFORE the depth in the one production assembler
+        (``app/entry_execution.py:_prepare_and_claim``), so the depth's receive time dominates both
+        reads.
+        """
+        store = self._risk_decision_store
+        if store is None:
+            return
+        approval = decision.approval
+        available_at = now if book_received_at is None else max(now, book_received_at)
+        try:
+            store.record(
+                RiskDecisionRecord(
+                    lane=RiskLane.ENTRY,
+                    verdict=(
+                        RiskVerdict.ALLOWED if decision.allowed else RiskVerdict.DENY
+                    ),
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    cell_key=intent.cell_key,
+                    intent_id=intent.intent_id,
+                    decision_id=intent.decision_id,
+                    scenario_id=intent.scenario_id,
+                    evaluated_at=now,
+                    available_at=available_at,
+                    reasons=decision.reasons,
+                    intent_payload_digest=intent.payload_digest,
+                    leg_id=intent.leg_id,
+                    approval_id=None if approval is None else approval.approval_id,
+                    reservation_id=None if approval is None else approval.reservation_id,
+                    arming_state=arming_state,
+                    policy_version=None if approval is None else approval.policy_version,
+                    sizing_outcome=trace.outcome,
+                    sizing_candidates=trace.candidates,
+                    bindings=trace.bindings,
+                    quantity=None if approval is None else approval.quantity,
+                    notional=None if approval is None else approval.notional,
+                    risk_cash=None if approval is None else approval.risk_cash,
+                    leverage=None if approval is None else approval.leverage,
+                    initial_margin=None if approval is None else approval.initial_margin,
+                )
+            )
+        except Exception:  # noqa: BLE001 — an evidence append never blocks an entry decision
+            logger.warning(
+                "risk-decision capture failed for intent=%s", intent.intent_id, exc_info=True
+            )
+
     def prepare(
         self,
         *,
@@ -115,6 +203,10 @@ class EntryPreparationService:
         bracket: VenueBracket,
         limits: RiskLimits,
         now: datetime,
+        # Receive clock of the depth snapshot ``feasibility`` was built from — the PIT availability
+        # bound for this verdict (see ``_record_risk_decision``). Optional so a direct construction
+        # (tests) needs no book; production always passes it.
+        book_received_at: Optional[datetime] = None,
     ) -> EntryPreparationResult:
         edge = self._calibration_store.lookup(
             intent.cell_key,
@@ -127,6 +219,7 @@ class EntryPreparationService:
             ),
             capacity_notional=feasibility.capacity_notional,
         )
+        sizing_trace = SizingTrace()
         decision = evaluate_entry_intent(
             intent,
             edge,
@@ -135,12 +228,23 @@ class EntryPreparationService:
             bracket,
             limits,
             now,
+            sizing_trace=sizing_trace,
         )
         try:
             evaluated_arming_state = edge_sizing(edge, limits).arming_state
         except ValueError:
             evaluated_arming_state = "unconfigured"
         if not decision.allowed:
+            # A DENY ends this intent's tick work: nothing downstream can be delayed by the append, so
+            # it is written BEFORE the verdict surfaces (구조확정 5 / audit §4.3, unchanged).
+            self._record_risk_decision(
+                intent=intent,
+                decision=decision,
+                trace=sizing_trace,
+                arming_state=evaluated_arming_state,
+                now=now,
+                book_received_at=book_received_at,
+            )
             self._record_binding(
                 intent=intent,
                 decision="deny",
@@ -171,7 +275,7 @@ class EntryPreparationService:
         )
         try:
             outcome = self._effect_store.prepare(order, reservation)
-        except ReservationCapExceeded:
+        except ReservationCapExceeded:  # noqa: B012 — see the finally below (records, never returns)
             # Capacity contention (group/portfolio/cluster cap full): a soft risk
             # denial, resolved via a typed exception rather than message sniffing.
             contention = RiskDecision(False, ("reservation_contention",))
@@ -199,6 +303,24 @@ class EntryPreparationService:
                 observed_at=now,
             )
             raise
+        finally:
+            # An ALLOWED verdict is recorded AFTER the effect-preparation attempt (codex S1): the
+            # measured 2-5ms commit must not sit between the judgment and the durable effect, where a
+            # lock stall would move the book the fill then reads. ``finally`` covers every exit
+            # (prepared / replay / contention / integrity abort) so the approval is written exactly
+            # once on all of them — the 06 verdict WAS "allowed" even when 07 then refused, and 07's
+            # own disposition lives in the effect store (this plane's boundary). A crash inside the
+            # prepare window can lose this row while the effect exists; that direction is the safe one
+            # (the effect store still holds approval_id / quantity), and the loss is what the
+            # completeness manifest is for.
+            self._record_risk_decision(
+                intent=intent,
+                decision=decision,
+                trace=sizing_trace,
+                arming_state=evaluated_arming_state,
+                now=now,
+                book_received_at=book_received_at,
+            )
         result_action = (
             EntryPreparationAction.PREPARED
             if outcome.acquired
@@ -213,4 +335,5 @@ __all__ = [
     "EntryPreparationAction",
     "EntryPreparationResult",
     "EntryPreparationService",
+    "RiskDecisionSink",
 ]

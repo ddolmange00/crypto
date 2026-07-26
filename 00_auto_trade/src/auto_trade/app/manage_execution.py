@@ -60,11 +60,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
 
-from auto_trade.app.entry_service import EdgeCalibrationPort
+from auto_trade.app.entry_service import EdgeCalibrationPort, RiskDecisionSink
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
@@ -98,6 +98,11 @@ from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.events import build_event
 from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
+from auto_trade.learn.risk_decisions import (
+    RiskDecisionRecord,
+    RiskLane,
+    RiskVerdict,
+)
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
@@ -169,6 +174,7 @@ from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskDecision, RiskLimits
+from auto_trade.risk.sizing import SizingTrace
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -751,6 +757,21 @@ class InvalidationDecisivenessConfig:
         )
 
 
+@dataclass
+class _AddEvaluationCapture:
+    """Out-parameter carrying ONE ADD evaluation's evidence back to its caller (P2-D0-b).
+
+    ``_evaluate_add`` owns the inputs (so it owns the sizing trace and the consumed book's receive
+    clock) while ``_execute_add`` owns WHEN an approved verdict may be written (after the effect is
+    durable — codex S1). An explicit per-evaluation object passes the two across that boundary without
+    changing ``_evaluate_add``'s return contract and without any pipeline-level state two evaluations
+    could share.
+    """
+
+    sizing: SizingTrace = field(default_factory=SizingTrace)
+    book_received_at: Optional[datetime] = None
+
+
 class ManageExecutionPipeline:
     """Concrete manage tick — assembles the 08 judgment lane from injected parts."""
 
@@ -773,6 +794,10 @@ class ManageExecutionPipeline:
         flow_reads_source: Optional[FlowReadsSource] = None,
         calibration_store: Optional[EdgeCalibrationPort] = None,
         portfolio_port: Optional[PortfolioSnapshotPort] = None,
+        # P2-D0-b: the durable 06 verdict plane for THIS lane's ADD evaluations (allowed / deny /
+        # no_inputs). Optional so existing constructions stay byte-identical — None = the ADD verdicts
+        # remain logger-only, exactly as before.
+        risk_decision_store: Optional[RiskDecisionSink] = None,
         decision_journal: Optional[SqliteDecisionJournal] = None,
         event_ledger: Optional[SqliteEventLedger] = None,
         level_config: Optional[LevelConfig] = None,
@@ -848,6 +873,9 @@ class ManageExecutionPipeline:
         # store + portfolio reducer the entry lane uses (one edge/portfolio SSOT, no dual source).
         self._calibration_store = calibration_store
         self._portfolio_port = portfolio_port
+        # P2-D0-b ADD verdict plane (see ``_record_risk_decision``): every 06 ADD evaluation — and
+        # every "06 was never asked" input gap — becomes a durable row instead of a log line.
+        self._risk_decision_store = risk_decision_store
         # M9-a/M9-b durable attribution sinks (both Optional so the reduce/protect-only manage tick
         # — existing callers/tests — constructs unchanged and stays byte-identical). When present the
         # tick durably records the elected decision (M9-a content SSOT) AND appends a point-in-time
@@ -3466,6 +3494,92 @@ class ManageExecutionPipeline:
 
     # -- 08 ADD lane (42i-g: 06 re-approval -> 07 submit -> shadow fill -> ADD-parented re-arm) ----
 
+    def _record_risk_decision(
+        self,
+        intent: ManageIntent,
+        now: datetime,
+        *,
+        decision: Optional[RiskDecision] = None,
+        no_input_reason: Optional[str] = None,
+        trace: Optional[SizingTrace] = None,
+        book_received_at: Optional[datetime] = None,
+    ) -> None:
+        """Persist ONE 06 ADD verdict (P2-D0-b §4.3). Fail-soft.
+
+        Three verdicts, one writer: an ``allowed`` / ``deny`` from ``evaluate_management_intent``
+        (``decision``), or a ``no_inputs`` with the typed cause (``no_input_reason``) when the lane
+        could not even assemble 06's inputs. Before this the whole ADD lane left only ``logger.info``,
+        which is why the 2026-07-26 ADD-starvation diagnosis had to count ``no_addable_quantity`` by
+        grepping stdout and still could not name the binding cap. A store fault is logged and
+        swallowed — an evidence append must never abort a manage tick that is protecting an open
+        position.
+
+        ``book_received_at`` is the depth snapshot's receive clock when this verdict consumed one, so
+        the row's ``available_at`` is ``max(now, that clock)``. A public book can be RECEIVED after the
+        tick's ``now`` (the ADD fill already anchors to that honest time), and stamping the verdict at
+        ``now`` alone would persist later knowledge into an earlier instant (codex S0). ``None`` = no
+        book was consumed (the pre-depth input gaps), so availability is the judgment clock.
+        """
+        # The XOR contract is checked BEFORE the sink short-circuit (quant REFUTE S3-3): a mis-called
+        # site must fail the same way whether or not a store happens to be wired, otherwise the bug
+        # hides in every unwired construction (tests, a degraded boot) and only surfaces in
+        # production.
+        if (decision is None) == (no_input_reason is None):
+            raise ValueError("record exactly one of decision / no_input_reason")
+        store = self._risk_decision_store
+        if store is None:
+            return
+        approval = None if decision is None else decision.approval
+        if decision is None:
+            verdict = RiskVerdict.NO_INPUTS
+            reasons: Tuple[str, ...] = (no_input_reason,)
+        elif decision.allowed:
+            verdict = RiskVerdict.ALLOWED
+            reasons = ()
+        else:
+            verdict = RiskVerdict.DENY
+            reasons = decision.reasons
+        try:
+            store.record(
+                RiskDecisionRecord(
+                    lane=RiskLane.ADD,
+                    verdict=verdict,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    cell_key=intent.cell_key,
+                    intent_id=intent.manage_intent_id,
+                    decision_id=intent.decision_id,
+                    scenario_id=intent.scenario_id,
+                    evaluated_at=now,
+                    available_at=(
+                        now if book_received_at is None else max(now, book_received_at)
+                    ),
+                    reasons=reasons,
+                    intent_payload_digest=intent.payload_digest,
+                    position_id=intent.position_id,
+                    leg_id=intent.leg_id,
+                    planned_add_leg_id=intent.planned_add_leg_id,
+                    approval_id=None if approval is None else approval.approval_id,
+                    reservation_id=None if approval is None else approval.reservation_id,
+                    arming_state=None if approval is None else approval.arming_state,
+                    policy_version=None if approval is None else approval.policy_version,
+                    sizing_outcome=None if trace is None else trace.outcome,
+                    sizing_candidates={} if trace is None else trace.candidates,
+                    bindings=() if trace is None else trace.bindings,
+                    quantity=None if approval is None else approval.quantity,
+                    notional=None if approval is None else approval.notional,
+                    risk_cash=None if approval is None else approval.risk_cash,
+                    leverage=None if approval is None else approval.leverage,
+                    initial_margin=None if approval is None else approval.initial_margin,
+                )
+            )
+        except Exception:  # noqa: BLE001 — an evidence append never aborts a manage tick
+            logger.warning(
+                "risk-decision capture failed for add intent=%s",
+                intent.manage_intent_id,
+                exc_info=True,
+            )
+
     def _execute_add(
         self,
         intent: ManageIntent,
@@ -3484,6 +3598,9 @@ class ManageExecutionPipeline:
         deny, or a stale/gone position is journaled and returns False, never crashes the tick.
         """
         if self._calibration_store is None or self._portfolio_port is None:
+            self._record_risk_decision(
+                intent, now, no_input_reason="add_lane_unwired"
+            )
             logger.info(
                 "manage add deferred position=%s reason=add_lane_unwired",
                 intent.position_id,
@@ -3501,16 +3618,25 @@ class ManageExecutionPipeline:
             # the 06 gate, then prepare + claim (the only place the ADD order is built).
             position = self._fresh_position(intent.position_id)
             if position is None:
+                self._record_risk_decision(
+                    intent, now, no_input_reason="position_gone"
+                )
                 logger.info(
                     "manage add deferred position=%s reason=position_gone",
                     intent.position_id,
                 )
                 return False
+            # The capture is allocated HERE (not inside) so this scope can record the approved verdict
+            # after the effect is durable — a refusal is recorded by ``_evaluate_add`` itself, where
+            # its typed cause is known. An explicit out-parameter, never pipeline state: two ADD
+            # evaluations must not be able to read each other's evidence.
+            capture = _AddEvaluationCapture()
             decision = self._evaluate_add(
                 intent,
                 position,
                 now,
                 attempt_identity=(None if add_coid == logical_add_coid else add_coid),
+                capture=capture,
             )
             if decision is None or not decision.allowed:
                 reasons = "no_inputs" if decision is None else ",".join(decision.reasons)
@@ -3530,6 +3656,17 @@ class ManageExecutionPipeline:
             )
             self._effect_store.prepare(
                 order, decision.reservation, planned_add_leg_id=intent.planned_add_leg_id
+            )
+            # ALLOWED is recorded only now (codex S1): the evidence commit must not sit between the 06
+            # judgment and the durable effect, where a lock stall would move the book the fill reads.
+            # A crash in that window loses this row while the effect survives (approval_id / quantity
+            # remain readable there) — the safe direction for a fail-soft plane.
+            self._record_risk_decision(
+                intent,
+                now,
+                decision=decision,
+                trace=capture.sizing,
+                book_received_at=capture.book_received_at,
             )
             # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore inside
             # its own transaction); the context kill flag is advisory (the durable read governs).
@@ -3600,23 +3737,48 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         attempt_identity: str | None = None,
+        capture: Optional["_AddEvaluationCapture"] = None,
     ) -> Optional[RiskDecision]:
         """Assemble the 06 R4'' inputs and return the ADD RiskDecision (None when inputs are absent).
 
         Inputs mirror the entry lane's 06 assembly but on the BLENDED position: the durable
         OpenPositionContext (worst-fill/blended-buffer SSOT), a public-depth feasibility, the same
         calibration edge and portfolio/bracket the entry lane reads (one SSOT, no dual source).
+
+        Evidence (P2-D0-b): every REFUSING path records its own durable row here, because only here is
+        the typed cause known — a ``no_inputs`` per distinct input gap (an unprotected position is not
+        a dead book), and the ``deny`` verdict with its sizing candidate map. The ALLOWED verdict is
+        deliberately NOT recorded here: the caller writes it after the effect is durable (codex S1), so
+        the evidence commit never sits between the judgment and the order. ``capture`` is the caller's
+        out-parameter carrying the sizing trace + the consumed book's receive clock out to that write.
         """
+        capture = capture or _AddEvaluationCapture()
         current_stop = self._stop_price(position)
         if current_stop is None:
-            return None  # unprotected -> evaluate_management_intent would deny; skip inputs build
+            # Unprotected -> evaluate_management_intent would deny; skip the inputs build.
+            self._record_risk_decision(
+                intent, now, no_input_reason="position_unprotected"
+            )
+            return None
         try:
             depth = self._book_source.depth(position.symbol, self._depth_limit)
         except Exception:
             logger.debug("manage add depth unavailable for %s", position.symbol)
+            self._record_risk_decision(
+                intent, now, no_input_reason="depth_unavailable"
+            )
             return None
         if not depth.bids or not depth.asks or depth.received_at is None:
+            self._record_risk_decision(
+                intent,
+                now,
+                no_input_reason="depth_incomplete",
+                book_received_at=depth.received_at,
+            )
             return None
+        # From here the verdict is informed by THIS book, so its receive clock bounds the row's
+        # availability (a book received after ``now`` must not be stamped as known at ``now``).
+        capture.book_received_at = depth.received_at
         best_bid = depth.bids[0].price
         best_ask = depth.asks[0].price
         # Worst-fill within the add band (F2) drives the feasibility risk unit — the same loss-side
@@ -3625,6 +3787,12 @@ class ManageExecutionPipeline:
         worst_fill = high if intent.side is Side.LONG else low
         risk_per_unit = abs(worst_fill - current_stop)
         if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
+            self._record_risk_decision(
+                intent,
+                now,
+                no_input_reason="add_band_risk_per_unit_invalid",
+                book_received_at=capture.book_received_at,
+            )
             return None
         portfolio = self._portfolio_port.current(now)
         feasibility = build_execution_feasibility(
@@ -3675,7 +3843,7 @@ class ManageExecutionPipeline:
                 position.position_side,
             ),
         )
-        return evaluate_management_intent(
+        decision = evaluate_management_intent(
             intent,
             context,
             edge,
@@ -3685,7 +3853,18 @@ class ManageExecutionPipeline:
             self._limits,
             now,
             attempt_identity=attempt_identity,
+            sizing_trace=capture.sizing,
         )
+        if not decision.allowed:
+            # A refusal ends this intent's tick work, so recording it here delays nothing.
+            self._record_risk_decision(
+                intent,
+                now,
+                decision=decision,
+                trace=capture.sizing,
+                book_received_at=capture.book_received_at,
+            )
+        return decision
 
     def _fill_add(
         self,

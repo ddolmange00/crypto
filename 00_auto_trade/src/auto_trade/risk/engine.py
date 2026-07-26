@@ -7,6 +7,7 @@ import json
 import math
 from dataclasses import asdict
 from datetime import datetime, timedelta
+from typing import Optional
 
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.models import EntryIntent
@@ -21,7 +22,11 @@ from auto_trade.risk.models import (
     RiskReservation,
     VenueBracket,
 )
-from auto_trade.risk.sizing import ACTIVE_RESERVATION_STATES, resolve_leg_sizing
+from auto_trade.risk.sizing import (
+    ACTIVE_RESERVATION_STATES,
+    SizingTrace,
+    resolve_leg_sizing,
+)
 from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
@@ -57,7 +62,17 @@ def evaluate_entry_intent(
     bracket: VenueBracket,
     limits: RiskLimits,
     now: datetime,
+    *,
+    sizing_trace: Optional[SizingTrace] = None,
 ) -> RiskDecision:
+    """Approve or deny one 05 entry intent (deterministic min-combine).
+
+    ``sizing_trace`` (P2-D0-b) is an optional write-only capture the caller hands in so the
+    min-combine's candidate map / winner / outcome survive the return for the durable 06 verdict plane
+    (``learn/risk_decisions.py``). It is never read here and never reaches a branch, so the judgment
+    is byte-identical with or without it. Reasons themselves need no trace: they are already the
+    returned :class:`RiskDecision`'s own content.
+    """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     reasons = []
@@ -271,6 +286,7 @@ def evaluate_entry_intent(
         limits=limits,
         heat=heat,
         capacity_exhausted_reason="risk_capacity_exhausted",
+        trace=sizing_trace,
     )
     if isinstance(resolved, str):
         return _deny(resolved)

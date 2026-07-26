@@ -16,8 +16,8 @@ context here; the caller owns building the reservation/approval from the result.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import Optional, Tuple, Union
+from dataclasses import dataclass, field
+from typing import Dict, Mapping, Optional, Tuple, Union
 
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.heat import HeatBudget
@@ -46,6 +46,62 @@ ACTIVE_RESERVATION_STATES = frozenset(
         ReservationState.UNKNOWN_RECONCILE,
     }
 )
+
+
+@dataclass
+class SizingTrace:
+    """Write-only capture of ONE min-combine evaluation — evidence, never an input.
+
+    The min-combine computes a candidate notional per budget, takes the minimum, and (on a refusal)
+    returns only a reason string — so the answer to "WHICH cap was empty?" was computed and then
+    discarded on every denial. That is why the 2026-07-26 ``no_addable_quantity`` ADD refusals could
+    not be attributed to a cap. Handing an instance of this in makes the same numbers durable
+    (``learn/risk_decisions.py``); it is filled by assignment only, is read by nothing inside the
+    sizing, and every field is a value the resolution already produced. Passing ``None`` (the default)
+    leaves the resolution byte-identical.
+
+    ``candidates`` is the cap map at the moment of the outcome (``margin_capacity`` is absent when the
+    resolution refused BEFORE the margin candidate was added — that absence is itself the fact that
+    the leg died on a pre-margin budget). ``bindings`` are the winner(s): the candidates equal to the
+    binding value under the same tolerance the approval's ``constraint_bindings`` uses.
+
+    **One outcome owns the WHOLE trace.** Every write path sets all three fields together, so a reused
+    instance can never mix a new outcome with a previous evaluation's candidate map (codex S3 — a
+    refusal that never reached the min-combine must show an EMPTY map, not the last run's).
+    """
+
+    candidates: Dict[str, float] = field(default_factory=dict)
+    bindings: Tuple[str, ...] = ()
+    outcome: Optional[str] = None
+
+
+def _binding_names(candidates: Mapping[str, float], value: float) -> Tuple[str, ...]:
+    """Candidate names equal to ``value`` — the min-combine's winner set (one tolerance, one place)."""
+    return tuple(
+        name
+        for name, item in candidates.items()
+        if math.isclose(item, value, rel_tol=1e-9, abs_tol=1e-12)
+    )
+
+
+def _traced(
+    trace: Optional[SizingTrace],
+    outcome: str,
+    candidates: Optional[Mapping[str, float]] = None,
+) -> str:
+    """Record ``outcome`` (+ the candidate map, when one exists yet) and hand the reason back.
+
+    Returns its argument unchanged so a refusal site stays a one-line ``return`` — the trace cannot
+    alter what the resolution returns or which branch it takes. A refusal with no candidate map yet
+    CLEARS the map/bindings, so this outcome always describes this evaluation alone.
+    """
+    if trace is not None:
+        trace.outcome = outcome
+        trace.candidates = dict(candidates) if candidates else {}
+        trace.bindings = (
+            _binding_names(candidates, min(candidates.values())) if candidates else ()
+        )
+    return outcome
 
 
 @dataclass(frozen=True)
@@ -83,6 +139,7 @@ def resolve_leg_sizing(
     existing_leg_risk_cash: float = 0.0,
     forced_leverage: Optional[float] = None,
     max_quantity: Optional[float] = None,
+    trace: Optional[SizingTrace] = None,
 ) -> Union[ResolvedSizing, str]:
     """Min-combine an edge target against every remaining budget + liquidation buffer.
 
@@ -109,11 +166,15 @@ def resolve_leg_sizing(
     (``adds.proof_preserving_add_quantity_cap``): an add big enough to un-prove a proven runner would
     freeze its trail, so the unit is capped by the profit cushion that pays for it. ``None`` (entry
     and every non-pyramid path) leaves the candidate set byte-identical.
+
+    ``trace`` (P2-D0-b) is an optional :class:`SizingTrace` the caller hands in to CAPTURE the
+    candidate map + winner + outcome of this resolution for the durable 06 verdict plane. It is
+    write-only — nothing here reads it — so ``None`` (every existing caller) is byte-identical.
     """
     sizing = edge_sizing(edge, limits)
     risk_fraction = sizing.risk_fraction
     if risk_fraction <= 0:
-        return "edge_not_selectable"
+        return _traced(trace, "edge_not_selectable")
 
     group_risk_cap_cash = portfolio.equity * risk_fraction
     if existing_leg_risk_cash > 0:
@@ -236,7 +297,7 @@ def resolve_leg_sizing(
         candidates["proof_cushion"] = max_quantity * geometry.entry_price
     non_margin_notional_cap = min(candidates.values())
     if zero_capacity_reason is not None and non_margin_notional_cap <= 0:
-        return zero_capacity_reason
+        return _traced(trace, zero_capacity_reason, candidates)
     safe_leverage = isolated_stop_leverage_cap(
         geometry=geometry,
         bracket=bracket,
@@ -246,25 +307,21 @@ def resolve_leg_sizing(
         liquidation_buffer_fraction=limits.liquidation_buffer_fraction,
     )
     if safe_leverage < 1:
-        return "liquidation_buffer_unavailable"
+        return _traced(trace, "liquidation_buffer_unavailable", candidates)
     if forced_leverage is not None:
         # ADD path (F1): the leg inherits the position's single isolated leverage. A pinned
         # leverage above the leg's safe leverage cannot keep the buffer -> deny (conservative).
         if forced_leverage > safe_leverage and not math.isclose(
             forced_leverage, safe_leverage, rel_tol=1e-12, abs_tol=1e-12
         ):
-            return "position_leverage_exceeds_safe"
+            return _traced(trace, "position_leverage_exceeds_safe", candidates)
         candidates["margin_capacity"] = remaining_margin_cash * forced_leverage
     else:
         candidates["margin_capacity"] = remaining_margin_cash * safe_leverage
     allowed_notional = min(candidates.values())
     if not math.isfinite(allowed_notional) or allowed_notional <= 0:
-        return capacity_exhausted_reason
-    bindings = tuple(
-        name
-        for name, value in candidates.items()
-        if math.isclose(value, allowed_notional, rel_tol=1e-9, abs_tol=1e-12)
-    )
+        return _traced(trace, capacity_exhausted_reason, candidates)
+    bindings = _binding_names(candidates, allowed_notional)
     allowed_risk_fraction = (
         allowed_notional * geometry.stop_fraction / portfolio.equity
     )
@@ -276,7 +333,7 @@ def resolve_leg_sizing(
     risk_cash = risk_from_quantity(quantity, geometry)
     margin_basis = remaining_margin_cash
     if margin_basis <= 0:
-        return "margin_capacity_exhausted"
+        return _traced(trace, "margin_capacity_exhausted", candidates)
     if forced_leverage is not None:
         # Leverage is fixed to the position's; margin_capacity already capped allowed_notional at
         # remaining_margin * forced_leverage, so initial_margin <= remaining_margin_cash holds.
@@ -289,11 +346,17 @@ def resolve_leg_sizing(
         if raw_leverage > safe_leverage and not math.isclose(
             raw_leverage, safe_leverage, rel_tol=1e-12, abs_tol=1e-12
         ):
-            return "liquidation_buffer_unavailable"
+            return _traced(trace, "liquidation_buffer_unavailable", candidates)
         leverage = max(1, min(safe_leverage, math.ceil(raw_leverage)))
         if leverage > safe_leverage:
-            return "liquidation_buffer_unavailable"
+            return _traced(trace, "liquidation_buffer_unavailable", candidates)
         initial_margin = allowed_notional / leverage
+    if trace is not None:
+        # The approval's own ``constraint_bindings`` are the winner set here (same tuple), so the
+        # trace of an approved leg and the approval agree by construction.
+        trace.outcome = "resolved"
+        trace.candidates = dict(candidates)
+        trace.bindings = bindings
     return ResolvedSizing(
         quantity=quantity,
         notional=allowed_notional,
@@ -309,4 +372,9 @@ def resolve_leg_sizing(
     )
 
 
-__all__ = ["ACTIVE_RESERVATION_STATES", "ResolvedSizing", "resolve_leg_sizing"]
+__all__ = [
+    "ACTIVE_RESERVATION_STATES",
+    "ResolvedSizing",
+    "SizingTrace",
+    "resolve_leg_sizing",
+]

@@ -537,6 +537,12 @@ class EntryExecutionPipeline:
             bracket=bracket,
             limits=self._event_scaled_limits(now),
             now=now,
+            # PIT availability bound for the durable 06 verdict (codex S0): the decision book can be
+            # RECEIVED after this tick's ``now`` (the DOC-LOCK above notes the feasibility carries the
+            # decision clock, not the receive clock), and a verdict informed by a later book must not
+            # be stamped as available earlier. The judgment itself is untouched — this clock only
+            # labels the evidence row.
+            book_received_at=feasibility_depth.received_at,
         )
         if result.action is EntryPreparationAction.RISK_DENIED:
             self._scenario_store.mark_consumed(intent.intent_id)
