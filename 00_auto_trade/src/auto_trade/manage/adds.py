@@ -109,6 +109,7 @@ PYRAMID_PROOF_R_KEY = "manage.pyramid_proof_r"
 PYRAMID_MAX_ADDS_KEY = "manage.pyramid_max_adds"
 PYRAMID_RETRACE_MIN_R_KEY = "manage.pyramid_retrace_min_r"
 PYRAMID_RETRACE_MAX_R_KEY = "manage.pyramid_retrace_max_r"
+SECONDARY_MAX_ADDS_KEY = "manage.secondary_max_adds_per_position"
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,21 @@ class AddConfig:
     # exclusion (exhaustion / reversal / regime / time), barrier room, and the continuation
     # forward-barrier requirement — all threaded by the caller.
     pyramid_max_adds: int = 3
+    # SECONDARY add unit cap PER POSITION (ADD-1 2026-07-27). The secondary family keyed its single
+    # add on the FRESH SCENARIO ID (``secondary:<scenario_id>`` — manage/secondary.py), which is a
+    # per-SIGNAL idempotency key and therefore no bound at all on the position: the scanner emits a
+    # new scenario id every few ticks, so each one granted its own fresh add. Live consequence
+    # (2026-07-26 ledger, ``execution_order_facts`` action='add'): ONE DOGE position took 15 adds and
+    # two ETH positions took 10 each — ALL of them secondary, while the pyramid family sat at its
+    # cap of 3. This is the count bound that family lacked, and it is deliberately the SAME 3 as
+    # ``pyramid_max_adds``: both are "units added to one position", and Turtle's 4-units-per-market
+    # ceiling (LEG1 + 3 adds) is the documented basis already cited above — a second, looser number
+    # for the same physical thing would just be the old defect with a dial on it. Enforced by the
+    # permission producer (:func:`~auto_trade.manage.secondary.secondary_permission`) off the SAME
+    # durable consumed-rung set the pyramid counts (``EffectStore.filled_add_rung_ids``), so it needs
+    # no new runtime state and survives a restart. LADDER rungs are scenario-planned splits and are
+    # counted by neither cap.
+    secondary_max_adds_per_position: int = 3
     # PYRAMID shallow-retrace band (peak - current, in R). V2 rebound band
     # ``CRYPTO_ADDON_REBOUND_RETRACE_MIN_R`` / ``..._MAX_R`` defaults 0.2 / 1.0
     # (``trade/manage/pyramiding_engine.py::_rebound_retrace_band``, reference only): below the min is
@@ -193,12 +209,10 @@ class AddConfig:
             or self.pyramid_proof_r <= 0
         ):
             raise ValueError("pyramid_proof_r must be finite and positive")
-        if (
-            isinstance(self.pyramid_max_adds, bool)
-            or not isinstance(self.pyramid_max_adds, int)
-            or self.pyramid_max_adds < 1
-        ):
-            raise ValueError("pyramid_max_adds must be an integer of at least one")
+        for name in ("pyramid_max_adds", "secondary_max_adds_per_position"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer of at least one")
         for name in ("rebound_retrace_min_r", "rebound_retrace_max_r"):
             value = getattr(self, name)
             if (
@@ -240,9 +254,10 @@ class AddConfig:
     def from_tuning(cls, tuning: Optional[Mapping[str, float]]) -> "AddConfig":
         """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
 
-        The four exposed dials are the pyramid's firing envelope: the proof gate, the Turtle unit
-        cap, and the shallow-retrace band. ``swing_pivot_k`` (an indicator organ period) and the
-        favorability floor/weights (a 09-IC reweight family, not a live knob) stay fixed (§7-6).
+        The exposed dials are the add families' firing envelope: the pyramid proof gate, the two
+        per-position unit caps (pyramid / secondary), and the shallow-retrace band. ``swing_pivot_k``
+        (an indicator organ period) and the favorability floor/weights (a 09-IC reweight family, not
+        a live knob) stay fixed (§7-6).
 
         SCOPE CAVEAT — ``pyramid_proof_r`` governs only the PYRAMID_PROOF_READY *gate*. The separate
         proof-PRESERVING quantity cap (:func:`proof_preserving_add_quantity_cap`) is pinned to
@@ -265,6 +280,9 @@ class AddConfig:
             # One numeric registry -> the dial arrives as a float; the field is an int the dataclass
             # validates as >= 1, so truncate deterministically here.
             pyramid_max_adds=int(d.get(PYRAMID_MAX_ADDS_KEY, base.pyramid_max_adds)),
+            secondary_max_adds_per_position=int(
+                d.get(SECONDARY_MAX_ADDS_KEY, base.secondary_max_adds_per_position)
+            ),
             rebound_retrace_min_r=float(
                 d.get(PYRAMID_RETRACE_MIN_R_KEY, base.rebound_retrace_min_r)
             ),
@@ -788,6 +806,7 @@ __all__ = [
     "PYRAMID_PROOF_R_KEY",
     "PYRAMID_RETRACE_MAX_R_KEY",
     "PYRAMID_RETRACE_MIN_R_KEY",
+    "SECONDARY_MAX_ADDS_KEY",
     "AddConfig",
     "PlannedAddLeg",
     "add_favorability",

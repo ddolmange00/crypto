@@ -160,7 +160,7 @@ from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState
 from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.secondary import FreshScenarioRead
+from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
 from auto_trade.manage.reverse import (
     TERMINAL_STATES as REVERSE_TERMINAL_STATES,
     ReverseProposal,
@@ -965,16 +965,81 @@ class ManageExecutionPipeline:
         self._macro_context_max_age_seconds = macro_context_max_age_seconds
         self._correlation_clusters: Mapping[str, str] = correlation_clusters or {}
         self._reverse_proposal_port = reverse_proposal_port
-        # PYR-1 S2-2: per-position latch of the frame a pyramid permission was last ISSUED on. A
-        # frozen frame (same coherent watermark, ~30s of ticks) would otherwise let a chain of small
-        # 06-approved units fire inside ONE observation window, each paying a taker round trip. The
-        # cushion bound caps a unit's SIZE, not the chain, so the chain is bounded here: one pyramid
-        # permission per (position, frame). In-process only (a restart re-opens the current frame at
-        # most once) — the same shape as the stop-no-effect memo.
-        self._pyramid_frame_latch: dict[str, str] = {}
+        # PYR-1 S2-2 / ADD-1 S1: per-(position, ADD FAMILY) latch of the frame that family's add
+        # permission was last ISSUED on. A frozen frame (same coherent watermark, ~30s of ticks) would
+        # otherwise let a chain of small 06-approved units fire inside ONE observation window, each
+        # paying a taker round trip. A per-unit size cap bounds a unit's SIZE, not the chain, so the
+        # chain is bounded here: one permission per (position, family, frame).
+        #
+        # ADD-1 generalized the key from ``position_id`` to ``(position_id, family)`` because the
+        # latch guarded PYRAMID only, while the S2-2 comment above described the SECONDARY lane
+        # verbatim — and that lane is the one that actually chained (15 filled adds on one DOGE
+        # position, 10 on each of two ETH positions, ledger 2026-07-26). Including the family in the
+        # key preserves the pyramid behaviour exactly (its entries are simply keyed
+        # ``(position_id, "pyramid")``) and lets each family latch independently, which is correct:
+        # they consume different rungs and are justified by different reads.
+        # In-process only (a restart re-opens the current frame at most once) — the same shape as the
+        # stop-no-effect memo.
+        self._add_frame_latch: dict[tuple[str, str], str] = {}
+        # The OPEN positions of the current tick, published by ``run_once`` (ADD-1 FIX-A). It is the
+        # eviction ORACLE for the latch above: an entry may only be dropped when its position is no
+        # longer open, so a live position's latch can never be evicted by unrelated growth.
+        self._latch_active_position_ids: frozenset[str] = frozenset()
         # PYR-1 S2-3: positions whose pyramid permission was RETIRED by a rung-retirement directive
         # (thesis invalidation). In-process (see _execute_cancel_resting for the durability caveat).
         self._pyramid_retired: set[str] = set()
+
+    def _add_frame_latched(self, position_id: str, family: str, frame_id: Optional[str]) -> bool:
+        """Whether this (position, family) already issued an add permission on ``frame_id``.
+
+        ``frame_id is None`` (a caller with no frame identity) is never latched — the latch is a
+        per-OBSERVATION-WINDOW bound and has nothing to compare without one.
+        """
+        if frame_id is None:
+            return False
+        return self._add_frame_latch.get((position_id, family)) == frame_id
+
+    def _prune_add_frame_latch(self, active_position_ids: frozenset[str]) -> None:
+        """Drop latch entries whose position is no longer open, and publish the active set (FIX-A).
+
+        Called once per tick with the tick's OWN open-position ids. Closed-position turnover is what
+        makes the latch grow at all, so removing exactly those entries is a natural, correct bound —
+        the residual size is ``open positions x add families``, which is a handful. Publishing the set
+        gives :meth:`_latch_add_frame` its eviction oracle.
+        """
+        self._latch_active_position_ids = active_position_ids
+        stale = [key for key in self._add_frame_latch if key[0] not in active_position_ids]
+        for key in stale:
+            del self._add_frame_latch[key]
+
+    def _latch_add_frame(self, position_id: str, family: str, frame_id: Optional[str]) -> None:
+        """Record that this (position, family) issued its add permission on ``frame_id``.
+
+        FIX-A (codex S2): the memory backstop is a SELECTIVE eviction, never a wholesale ``clear()``.
+        A blanket clear coupled the families it is supposed to isolate — secondary entries accumulating
+        past the cap would evict a LIVE pyramid latch and re-open its permission on the same frozen
+        frame, which is precisely the chain the latch exists to stop. Eviction order is therefore:
+        inactive entries first (oldest-inserted first — dict order), and only if the cap is still met
+        with EVERY entry belonging to a live position does it drop the oldest live one, loudly. That
+        last branch is unreachable in practice (the residual is ``open positions x families``, single
+        digits) and is a memory guarantee, not a policy.
+        """
+        if frame_id is None:
+            return
+        if len(self._add_frame_latch) >= _NO_EFFECT_MEMO_CAP:
+            active = self._latch_active_position_ids
+            for key in [k for k in self._add_frame_latch if k[0] not in active]:
+                del self._add_frame_latch[key]
+            if len(self._add_frame_latch) >= _NO_EFFECT_MEMO_CAP:
+                oldest = next(iter(self._add_frame_latch))
+                logger.warning(
+                    "add-frame latch at cap with every entry live; evicting the oldest %s "
+                    "(latch size=%d) — a stuck open-position set is the likely cause",
+                    oldest,
+                    len(self._add_frame_latch),
+                )
+                del self._add_frame_latch[oldest]
+        self._add_frame_latch[(position_id, family)] = frame_id
 
     def _latest_macro_context(self, as_of: datetime) -> Optional[MarketContext]:
         """The freshest PIT-safe MarketContext as-of ``as_of``, or None (holder absent/stale/future).
@@ -1004,7 +1069,9 @@ class ManageExecutionPipeline:
         shrinking that budget denied scale-ins that calm conditions allowed.
 
         Reads are isolated per lane and the whole thing is fail-soft: any fault yields ``1.0`` (no
-        scaling), so a hazard read can never refuse an ADD — the risk engine's own gates decide that.
+        scaling), so a FAILED hazard read can never refuse an ADD. (A SUCCESSFUL read can contribute to
+        one: 06 denies when the shrunken leg lands under an absolute floor — ``below_venue_minimum`` /
+        ``add_below_min_unit``, ADD-1. The refusal is always 06's, never this read's.)
 
         Risk-REDUCING actions (exits, stop tightening) never call this: shrinking them could only get in
         the way of a protective action.
@@ -1038,6 +1105,13 @@ class ManageExecutionPipeline:
         # positions`` joins the live position row). Returning early on an empty position list would
         # therefore strand every pending proposal forever.
         self._sweep_reverse_terminals(positions, now)
+        # ADD-1 FIX-A: retire add-frame latches for positions that are no longer open, and publish the
+        # live set as the eviction oracle. Done BEFORE the early return so a tick that closed the last
+        # position still cleans up (otherwise the latch would only ever be pruned while positions
+        # exist, i.e. never at the moment its entries actually become stale).
+        self._prune_add_frame_latch(
+            frozenset(self._position_id(position) for position in positions)
+        )
         if not positions:
             return ManageExecutionReport(0, 0, 0, 0, 0, 0, 0)
 
@@ -1358,6 +1432,12 @@ class ManageExecutionPipeline:
             secondary_reads=secondary_reads,
             correlation_clusters=self._correlation_clusters,
             consumed_secondary_ids=consumed_secondary_ids,
+            # ADD-1 S1: the SECONDARY family's per-(position, frame) latch, read here (the app owns the
+            # in-process latch) and applied by the pure service to the PERMISSION only — the support
+            # FACT still fires, so the journal keeps an honest denominator for the lane.
+            secondary_add_latched=self._add_frame_latched(
+                self._position_id(position), SECONDARY_LEG_PREFIX, frame.frame_id
+            ),
         )
         for entry in plan.journal_entries:
             logger.info(
@@ -1414,6 +1494,14 @@ class ManageExecutionPipeline:
         # never bypasses 06 (kill/blended-buffer/protection-debt all re-checked there). Re-read the
         # position AFTER the directive so the ADD sees the post-tighten stop (Turtle: raise then add).
         if plan.add_intent is not None:
+            # ADD-1 S1: latch the SECONDARY family on this frame as soon as its permission became an
+            # intent — the same set-point the pyramid uses (permission issued, not fill observed), so a
+            # 06 refusal cannot be retried on the SAME frozen frame with the NEXT fresh scenario id.
+            # Keyed off the intent's rung namespace, which is the family identity itself.
+            if plan.add_intent.planned_add_leg_id.startswith(f"{SECONDARY_LEG_PREFIX}:"):
+                self._latch_add_frame(
+                    self._position_id(position), SECONDARY_LEG_PREFIX, frame.frame_id
+                )
             if self._execute_add(plan.add_intent, mark, lease, now):
                 outcome = replace(outcome, added=True)
         # 42j-b COMPANION CANCEL_RESTING: retire the planned add rung durably when its thesis was
@@ -2927,21 +3015,8 @@ class ManageExecutionPipeline:
             )
             if runtime is not None and runtime.state not in _ADD_LEG_REOPEN_STATES:
                 return None  # a 05 LEG2 order is in flight / terminal for this leg (dormant guard)
-            payoff = stored.candidate.payoff
-            exit_policy = payoff.exit_policy
-            target_band = (
-                exit_policy.structural_ceiling
-                if exit_policy is not None and exit_policy.structural_ceiling is not None
-                else payoff.targets[0].band
-                if payoff.targets
-                else None
-            )
-            target_near_edge = (
-                None
-                if target_band is None
-                else target_band.low
-                if position.position_side is Side.LONG
-                else target_band.high
+            target_near_edge = self._scenario_target_near_edge(
+                stored.candidate, position.position_side
             )
             leg1 = next(
                 (leg for leg in stored.candidate.legs if leg.role is LegRole.LEG1),
@@ -2981,7 +3056,7 @@ class ManageExecutionPipeline:
         # The SAME composite identity the directives/journal use (``_position_id``), never a second
         # derivation — the retirement latch is keyed on the id CancelRestingDirective carries.
         position_id = self._position_id(position)
-        if frame_id is not None and self._pyramid_frame_latch.get(position_id) == frame_id:
+        if self._add_frame_latched(position_id, PYRAMID_LEG_PREFIX, frame_id):
             return None  # already issued a pyramid permission on this frame
         permission = pyramid_permission(
             position.scenario_id,
@@ -2989,13 +3064,8 @@ class ManageExecutionPipeline:
             self._add_config,
             retired=position_id in self._pyramid_retired,
         )
-        if permission is not None and frame_id is not None:
-            # Same memory backstop as the no-effect memo: one entry per position, cleared wholesale if
-            # a long-lived process cycles through more than the cap. Dropping the latch can at worst
-            # re-open the CURRENT frame once — every size/budget/cap gate downstream is unchanged.
-            if len(self._pyramid_frame_latch) >= _NO_EFFECT_MEMO_CAP:
-                self._pyramid_frame_latch.clear()
-            self._pyramid_frame_latch[position_id] = frame_id
+        if permission is not None:
+            self._latch_add_frame(position_id, PYRAMID_LEG_PREFIX, frame_id)
         return permission
 
     def _sweep_reverse_terminals(
@@ -3431,6 +3501,30 @@ class ManageExecutionPipeline:
         if transition.accepted:
             port.apply_reverse_transition(transition)
 
+    @staticmethod
+    def _scenario_target_near_edge(candidate, side: Side) -> Optional[float]:
+        """A scenario candidate's reward objective, reduced to the band edge NEAREST entry.
+
+        ONE derivation for both add families that need it (ADD-1 S3): the LADDER rung on the
+        position's birth scenario and the SECONDARY rung on a fresh scenario. The conservative edge
+        (LONG low / SHORT high) is the nearest point that still counts as reaching the objective, so
+        pricing it against the fee floor can only UNDER-state the reward. Priority: the exit policy's
+        structural ceiling (the thesis's own structural objective) else the first declared target
+        band; neither present -> ``None`` (open runway / signal-only, no fixed coordinate to prove).
+        """
+        payoff = candidate.payoff
+        exit_policy = payoff.exit_policy
+        target_band = (
+            exit_policy.structural_ceiling
+            if exit_policy is not None and exit_policy.structural_ceiling is not None
+            else payoff.targets[0].band
+            if payoff.targets
+            else None
+        )
+        if target_band is None:
+            return None
+        return target_band.low if side is Side.LONG else target_band.high
+
     def _secondary_reads(
         self, scenarios: Mapping[str, object], position: OpenProtectedPosition
     ) -> Tuple[FreshScenarioRead, ...]:
@@ -3445,6 +3539,12 @@ class ManageExecutionPipeline:
           no LEG1 is skipped: without a declared entry zone there is no secondary geometry to own.
         * ``invalidation_price`` = ``candidate.invalidation.boundary``.
         * ``evidence_digest`` = ``candidate.input_digest`` (dedup + provenance).
+        * ``target_near_edge`` (ADD-1 S3) = the candidate's OWN reward objective, reduced to the band
+          edge nearest entry, resolved by :meth:`_scenario_target_near_edge` — the SAME derivation the
+          LADDER rung uses on the position's birth scenario (structural ceiling first, else the first
+          declared target band). It is what lets 06's ``target_reward_under_fee_floor`` price a
+          secondary add at all; a candidate with no derivable objective yields ``None`` and the
+          permission refuses the add.
 
         The position's OWN birth scenario is excluded here as well as in the pure producer (a
         secondary signal is by definition a different scenario) — belt and braces, and it keeps this
@@ -3475,6 +3575,9 @@ class ManageExecutionPipeline:
                         entry_band=(leg1.band.low, leg1.band.high),
                         invalidation_price=candidate.invalidation.boundary,
                         evidence_digest=candidate.input_digest,
+                        target_near_edge=self._scenario_target_near_edge(
+                            candidate, candidate.side
+                        ),
                     )
                 )
             except ValueError as exc:
@@ -4977,8 +5080,11 @@ class ManageExecutionPipeline:
         # scale-in came back ``no_addable_quantity`` (codex reproduction: qty 6.6667 -> deny). That is a
         # hazard artifact, not a risk judgment.
         #
-        # INVARIANT this restores: an ADD allowed in calm conditions stays ALLOWED under a hazard and is
-        # merely SMALLER. The multiplier is handed to 06 (``size_multiplier``) instead of being applied
+        # INVARIANT this restores (stated precisely — FIX-D): a hazard never denies an ADD for a
+        # BUDGET-COORDINATE reason; it makes the leg SMALLER. It may still deny by shrinking that leg
+        # under an ABSOLUTE floor (``below_venue_minimum`` / ``add_below_min_unit``, ADD-1) — a
+        # judgment, not an artifact, since below those floors "smaller" no longer exists.
+        # The multiplier is handed to 06 (``size_multiplier``) instead of being applied
         # here, because the correction needs TWO coupled terms — the per-trade R budget AND the existing
         # leg risk netted out of it — and only the evaluator owns both. Applying it here (by shrinking
         # limits, or by rewriting ``intent.max_add_quantity``) is exactly what produced the defect and

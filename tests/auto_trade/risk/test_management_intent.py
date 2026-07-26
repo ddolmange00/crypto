@@ -198,6 +198,11 @@ def _bracket(**overrides):
         margin_mode="isolated",
         as_of=NOW - timedelta(minutes=1),
         expires_at=NOW + timedelta(hours=1),
+        # ADD-1 venue order grid — fine step / permissive minimums, because these fixtures exercise
+        # the BLENDED BUDGET gates at a synthetic ~100 price. The dust filters have their own tests.
+        step_size=0.001,
+        min_quantity=0.001,
+        min_notional=5.0,
     )
     values.update(overrides)
     return VenueBracket(**values)
@@ -244,8 +249,13 @@ def _same_group_reservation(**overrides):
     return RiskReservation(**values)
 
 
-def test_a_hazard_multiplier_halves_the_add_increment_without_denying_it():
-    """HF-3: a hazard must SHRINK an ADD, not deny it — and shrink it by EXACTLY the multiplier.
+def test_a_hazard_multiplier_halves_the_add_increment_instead_of_collapsing_it():
+    """HF-3: a hazard must SHRINK an ADD by the multiplier, not collapse its budget.
+
+    SCOPE (FIX-D): "not deny" here means not denied for a BUDGET-COORDINATE reason — the defect below.
+    A hazard CAN still deny by shrinking the leg under an absolute ADD-1 floor
+    (``below_venue_minimum`` / ``add_below_min_unit``); that is pinned in
+    ``test_venue_quantity_filter.py`` and in the subnormal-multiplier test above.
 
     Calm baseline (asserted by the test below): per-trade R = 10_000 * 0.01 = 100, the existing leg
     nets 40 out of it (F4), so the increment budget is 60 -> qty 3.0 at a stop distance of 20.
@@ -264,7 +274,7 @@ def test_a_hazard_multiplier_halves_the_add_increment_without_denying_it():
     assert calm.approval.risk_cash == pytest.approx(60.0)
 
     hazard = _evaluate(size_multiplier=0.5)
-    assert hazard.allowed is True, "a hazard multiplier must never turn an allowed ADD into a deny"
+    assert hazard.allowed is True, "a hazard must not manufacture a budget-coordinate deny"
     assert hazard.approval.quantity == pytest.approx(1.5)  # exactly half the calm increment
     assert hazard.approval.risk_cash == pytest.approx(30.0)
     assert hazard.approval.notional == pytest.approx(150.0)
@@ -276,7 +286,7 @@ def test_a_hazard_multiplier_halves_the_add_increment_without_denying_it():
     assert _evaluate(size_multiplier=1.0).approval == calm.approval
 
 
-def test_a_hazard_cannot_deny_an_add_that_shares_its_group_with_active_reservations():
+def test_a_hazard_cannot_collapse_the_group_budget_of_an_add_with_sibling_reservations():
     """HF-3 S2-1(a) reproduction (RED before the fix): the group budget mixes two coordinate systems.
 
     ``remaining_group = group_cap - (SUM(active reservation risk) + existing_leg_risk)``. Scaling the
@@ -284,8 +294,9 @@ def test_a_hazard_cannot_deny_an_add_that_shares_its_group_with_active_reservati
     ``risk_cash`` is a durable CASH number that no multiplier touches — so the sum became
     ``m*cap - SIGMA_R - m*X`` and went NEGATIVE whenever ``SIGMA_R > m*(cap - X)``. Here cap=100,
     SIGMA_R=40, X=40: calm leaves 20 of group budget (qty 1.0), while the old hazard path computed
-    50 - 40 - 20 = -10 -> 0 -> ``no_addable_quantity``. A hazard turning an allowed ADD into a REFUSAL
-    is exactly what this axis is forbidden to do.
+    50 - 40 - 20 = -10 -> 0 -> ``no_addable_quantity``. A hazard manufacturing a BUDGET refusal out of
+    mixed coordinate systems is exactly what this axis is forbidden to do (it may still refuse on an
+    absolute ADD-1 floor — a different, intended cause; FIX-D).
     """
     portfolio = _portfolio(reservations=(_same_group_reservation(),))
 
@@ -374,11 +385,18 @@ def test_a_relaxing_or_corrupt_size_multiplier_fails_loud(bad):
 def test_a_multiplier_that_shrinks_below_representable_size_refuses_with_a_typed_reason():
     """The dust boundary refuses instead of raising out of ``quantity_from_risk``.
 
-    Unreachable through the policy (``hazard_size_multiplier`` floors the composition at 1e-6, which
-    still sizes a real 3e-06 unit above), so this pins the GUARD: an underflowed size is a typed 06
-    denial with a POSITIVE binding value — the cause is the hazard factor, not an empty budget.
+    Unreachable through the policy (``hazard_size_multiplier`` floors the composition at 1e-6), so
+    this pins the GUARDS — both of them, in the order the resolution meets them:
+
+    * 1e-320 still sizes a REPRESENTABLE risk fraction, so it clears ``hazard_shrunk_to_dust`` and is
+      then caught by the ADD-1 venue grid: a 3e-318 unit is far below one 0.001 step, hence
+      ``below_venue_minimum``. (Before ADD-1 this case was ALLOWED and produced exactly the
+      unsubmittable sliver the surgery removes.)
+    * 1e-323 underflows the risk fraction itself, which is the hazard factor's own typed denial.
     """
-    assert _evaluate(size_multiplier=1e-320).allowed  # subnormal but still representable
+    unsubmittable = _evaluate(size_multiplier=1e-320)
+    assert not unsubmittable.allowed
+    assert unsubmittable.reasons == ("below_venue_minimum",)
     dust = _evaluate(size_multiplier=1e-323)
     assert not dust.allowed
     assert dust.reasons == ("hazard_shrunk_to_dust",)
@@ -1054,7 +1072,11 @@ def test_add_on_breakeven_plus_winner_nets_zero_existing_leg_risk():
     )
     assert long_decision.allowed
     assert long_decision.approval.quantity > 0
-    assert long_decision.approval.risk_cash == pytest.approx(100.0)  # full R, existing risk floored to 0
+    # Full R, existing risk floored to 0 — measured on the VENUE GRID (ADD-1): 100/3 = 33.3333.. units
+    # truncates DOWN to the 0.001 step (33.333), so the realized risk is one step of stop distance
+    # short of the budget and can only ever be short, never over.
+    assert long_decision.approval.risk_cash == pytest.approx(100.0, abs=3.0 * 0.001)
+    assert long_decision.approval.risk_cash <= 100.0
     # SHORT mirror: entry 100, stop 99 (BE+ = below entry), add band 96-98 below the stop; mark 90 has
     # run past the stop (stop 99 > mark 90) so it stays a valid loss-from-mark short stop.
     short_decision = _evaluate(
@@ -1073,7 +1095,8 @@ def test_add_on_breakeven_plus_winner_nets_zero_existing_leg_risk():
     )
     assert short_decision.allowed
     assert short_decision.approval.quantity > 0
-    assert short_decision.approval.risk_cash == pytest.approx(100.0)
+    assert short_decision.approval.risk_cash == pytest.approx(100.0, abs=3.0 * 0.001)
+    assert short_decision.approval.risk_cash <= 100.0
 
 
 def test_add_on_exact_breakeven_stop_nets_zero_existing_leg_risk():

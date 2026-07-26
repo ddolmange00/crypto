@@ -12,8 +12,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.manage.adds import AddConfig
 from auto_trade.manage.models import Situation
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.observe.models import CandleBar
 from auto_trade.manage.secondary import (
     SECONDARY_LEG_PREFIX,
     FreshScenarioRead,
@@ -21,12 +23,17 @@ from auto_trade.manage.secondary import (
     classify_secondary_relation,
     classify_secondary_situations,
     secondary_add_band,
+    secondary_add_cap_reached,
     secondary_permission,
+    secondary_units_on,
 )
 from auto_trade.strategy.models import Side
 
 NOW = datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc)
 CLUSTERS = {"BTCUSDT": "majors", "ETHUSDT": "majors", "XRPUSDT": "alts"}
+#: Sentinel so ``_read(target_near_edge=None)`` (an explicit "no objective") stays distinguishable
+#: from "use the side-aware default".
+_DEFAULT_TARGET = object()
 
 
 def _position(*, side: Side = Side.LONG, entry_price: float = 100.0) -> PositionSnapshot:
@@ -66,7 +73,15 @@ def _read(
     invalidation_price: float = 96.5,
     evidence_digest: str = "digest-fresh",
     strategy_id: str = "A5_pullback_long_day",
+    # ADD-1 S3: the fresh scenario's own reward objective, on the GAIN side of its band (LONG above
+    # the high / SHORT below the low). Defaulted (side-aware) so the fixture exercises the ALLOW path;
+    # the refusal on a missing objective is its own test. Pass ``None`` explicitly to drop it.
+    target_near_edge: float | None = _DEFAULT_TARGET,
 ) -> FreshScenarioRead:
+    if target_near_edge is _DEFAULT_TARGET:
+        target_near_edge = (
+            entry_band[1] + 3.5 if side is Side.LONG else entry_band[0] - 3.5
+        )
     return FreshScenarioRead(
         scenario_id=scenario_id,
         strategy_id=strategy_id,
@@ -76,6 +91,48 @@ def _read(
         entry_band=entry_band,
         invalidation_price=invalidation_price,
         evidence_digest=evidence_digest,
+        target_near_edge=target_near_edge,
+    )
+
+
+def _confirm_bar(
+    *, side: Side = Side.LONG, band: tuple[float, float] = (99.0, 100.5)
+) -> CandleBar:
+    """A dip-hold-resume 확인봉 inside ``band`` (ADD-1 S2 — the LADDER discipline, now on SECONDARY).
+
+    LONG: wicks below the band floor, closes INSIDE the band, closes green. SHORT mirrors.
+    """
+    low, high = band
+    if side is Side.LONG:
+        return CandleBar(
+            open_time=NOW - timedelta(minutes=15),
+            close_time=NOW,
+            open=low + 0.1,
+            high=high,
+            low=low - 0.2,
+            close=high - 0.2,
+            volume=10.0,
+        )
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=15),
+        close_time=NOW,
+        open=high - 0.1,
+        high=high + 0.2,
+        low=low,
+        close=low + 0.2,
+        volume=10.0,
+    )
+
+
+def _permission(read=None, *, frame=None, consumed=frozenset(), candles=None, config=None):
+    """``secondary_permission`` with the ADD-1 inputs defaulted to the ALLOW path."""
+    resolved_read = _read() if read is None else read
+    return secondary_permission(
+        _frame() if frame is None else frame,
+        resolved_read,
+        consumed_rung_ids=consumed,
+        config=config or AddConfig(),
+        candles=(_confirm_bar(band=resolved_read.entry_band),) if candles is None else candles,
     )
 
 
@@ -391,32 +448,33 @@ def test_secondary_add_band_rejects_an_opposite_side_read() -> None:
 
 
 def test_secondary_permission_owns_its_own_leg_namespace() -> None:
-    permission = secondary_permission(
-        _frame(), _read(), consumed_rung_ids=frozenset()
-    )
+    permission = _permission()
     assert permission is not None
     assert permission.leg_id == f"{SECONDARY_LEG_PREFIX}:scenario-fresh"
     # The band travels with the permission so 06 re-approves the SECONDARY geometry, not a ladder.
     assert permission.band == (99.0, 100.5)
+    # ADD-1 S3: and so does the fresh scenario's OWN objective, which is what turns on 06's
+    # ``target_reward_under_fee_floor`` for this family. ``ladder_entry_near_edge`` stays None (this
+    # rung has no LEG1 of its own to prove a marginal-fee benefit against).
+    assert permission.target_near_edge == 104.0
+    assert permission.ladder_entry_near_edge is None
 
 
 def test_secondary_permission_is_refused_once_its_rung_is_consumed() -> None:
     consumed = frozenset({f"{SECONDARY_LEG_PREFIX}:scenario-fresh"})
-    assert (
-        secondary_permission(_frame(), _read(), consumed_rung_ids=consumed) is None
-    )
+    assert _permission(consumed=consumed) is None
 
 
 def test_secondary_permission_is_refused_without_a_usable_band() -> None:
-    read = _read(entry_band=(90.0, 95.0), invalidation_price=88.0)
-    assert secondary_permission(_frame(), read, consumed_rung_ids=frozenset()) is None
+    read = _read(entry_band=(90.0, 95.0), invalidation_price=88.0, target_near_edge=99.0)
+    assert _permission(read) is None
 
 
 def test_secondary_leg_namespace_is_disjoint_from_ladder_and_pyramid() -> None:
     from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
 
     assert SECONDARY_LEG_PREFIX != PYRAMID_LEG_PREFIX
-    permission = secondary_permission(_frame(), _read(), consumed_rung_ids=frozenset())
+    permission = _permission()
     assert permission is not None
     assert not permission.leg_id.startswith(f"{PYRAMID_LEG_PREFIX}:")
 
@@ -448,7 +506,7 @@ def test_the_service_emits_the_support_fact_and_owns_its_geometry() -> None:
     )
     assert band == (99.0, 100.5)  # the fresh scenario's own zone, NOT the ladder's (90, 95)
 
-    secondary_leg = secondary_permission(frame, read, consumed_rung_ids=frozenset())
+    secondary_leg = _permission(read, frame=frame)
     elected = _elected_add_permission(
         Situation.SECONDARY_SIGNAL_SUPPORTS, ladder, secondary_leg
     )
@@ -505,7 +563,7 @@ def test_the_augmentation_lane_can_assemble_a_secondary_add() -> None:
         consumed_secondary_ids=frozenset(),
     )
     assert facts
-    leg = secondary_permission(frame, read, consumed_rung_ids=frozenset())
+    leg = _permission(read, frame=frame)
     lifecycle = LifecycleTransition(
         before=None, after=LifecycleState.PROOF, transition_reason="no_prior"
     )
@@ -556,3 +614,277 @@ def test_the_support_lane_reasons_exist_for_measurement() -> None:
     }
     assert len(reasons) == 3
     assert all(r.startswith("secondary_add_") for r in reasons)
+
+
+# ═══════════════ ADD-1 (2026-07-27) — the discipline profile this lane lacked ═══════════════
+#
+# Live defect (durable ledger, ``execution_order_facts`` action='add' joined to filled projections):
+# ONE DOGEUSDT position absorbed 15 secondary adds and two ETHUSDT positions 10 each, notionals down
+# to $0.003, while the pyramid family sat at its cap of 3. Root cause was NOT sizing: this lane
+# referenced no plan at all — its permission identity was the fresh SCENARIO id, and the scanner
+# mints a new one every scan. Four bounds, one test group each.
+
+
+def test_the_position_unit_cap_refuses_the_fourth_secondary_add() -> None:
+    """THE 15-ADD REPRODUCTION: three filled secondary rungs exhaust the position's unit budget.
+
+    Each add carries a DIFFERENT scenario id (that is exactly how the chain happened — a new id per
+    scan), so the pre-ADD-1 per-signal dedup let every one of them through. The count is read off the
+    durable consumed-rung set, so the 4th is refused no matter which new id arrives.
+    """
+    consumed = frozenset(
+        {
+            f"{SECONDARY_LEG_PREFIX}:scenario-a",
+            f"{SECONDARY_LEG_PREFIX}:scenario-b",
+            f"{SECONDARY_LEG_PREFIX}:scenario-c",
+        }
+    )
+    assert secondary_units_on(consumed) == 3
+    assert secondary_add_cap_reached(consumed, AddConfig()) is True
+    # A brand-new scenario id (never consumed) is still refused — the bound is the POSITION's.
+    assert _permission(_read(scenario_id="scenario-d"), consumed=consumed) is None
+    # ... and the third one was still allowed (the cap binds AT 3, not before).
+    two_spent = frozenset(list(consumed)[:2])
+    assert secondary_add_cap_reached(two_spent, AddConfig()) is False
+    assert _permission(_read(scenario_id="scenario-d"), consumed=two_spent) is not None
+
+
+def test_the_unit_cap_counts_only_its_own_namespace() -> None:
+    # Ladder rungs and pyramid units are bounded by their OWN rules; they must not spend the
+    # secondary budget (nor be spent by it).
+    from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
+
+    foreign = frozenset(
+        {
+            f"{PYRAMID_LEG_PREFIX}:scenario-birth:0",
+            f"{PYRAMID_LEG_PREFIX}:scenario-birth:1",
+            f"{PYRAMID_LEG_PREFIX}:scenario-birth:2",
+            "add-leg-2",
+        }
+    )
+    assert secondary_units_on(foreign) == 0
+    assert secondary_add_cap_reached(foreign, AddConfig()) is False
+    assert _permission(consumed=foreign) is not None
+
+
+def test_the_unit_cap_is_durable_across_a_restart() -> None:
+    """The cap survives a restart because it reads the DURABLE consumed-rung set, not a counter.
+
+    Simulated the only honest way at this layer: a fresh process has no in-memory state at all, so
+    handing the SAME durably-read set to a brand-new evaluation must reproduce the same refusal. (The
+    set's producer is ``EffectStore.filled_add_rung_ids``, whose own durability is covered in the
+    effect-store tests.)
+    """
+    durable = frozenset(
+        {
+            f"{SECONDARY_LEG_PREFIX}:scenario-a",
+            f"{SECONDARY_LEG_PREFIX}:scenario-b",
+            f"{SECONDARY_LEG_PREFIX}:scenario-c",
+        }
+    )
+    before_restart = _permission(_read(scenario_id="scenario-x"), consumed=durable)
+    after_restart = _permission(_read(scenario_id="scenario-y"), consumed=durable)
+    assert before_restart is None and after_restart is None
+
+
+def test_the_unit_cap_is_an_operator_dial() -> None:
+    consumed = frozenset({f"{SECONDARY_LEG_PREFIX}:scenario-a"})
+    tight = AddConfig(secondary_max_adds_per_position=1)
+    assert secondary_add_cap_reached(consumed, tight) is True
+    assert _permission(_read(scenario_id="scenario-b"), consumed=consumed, config=tight) is None
+    assert _permission(_read(scenario_id="scenario-b"), consumed=consumed) is not None
+
+
+# ── S2 trigger quality: 확인봉 + pullback zone (the LADDER discipline, now here) ──
+
+
+def test_a_bare_fresh_signal_without_a_confirmed_bar_grants_no_permission() -> None:
+    """터치≠확정. The pre-ADD-1 lane fired on "a fresh same-side scenario exists" alone.
+
+    No closed bar at all (the empty-candles default of the pure API) must refuse: with nothing
+    confirmed there is nothing to add into.
+    """
+    assert _permission(candles=()) is None
+
+
+def test_a_bar_that_does_not_close_inside_the_band_grants_no_permission() -> None:
+    # Touched the zone and ran away (close ABOVE the band = a breakout, not a rung resume).
+    runaway = CandleBar(
+        open_time=NOW - timedelta(minutes=15),
+        close_time=NOW,
+        open=100.0,
+        high=102.0,
+        low=99.2,
+        close=101.8,  # outside (above) the (99.0, 100.5) band
+        volume=10.0,
+    )
+    assert _permission(candles=(runaway,)) is None
+
+
+def test_a_red_bar_inside_the_band_grants_no_permission() -> None:
+    # Dipped in and closed inside, but closed DOWN — no resume, so no add (a falling knife).
+    no_resume = CandleBar(
+        open_time=NOW - timedelta(minutes=15),
+        close_time=NOW,
+        open=100.4,
+        high=100.5,
+        low=98.8,
+        close=99.2,  # inside the band but bearish
+        volume=10.0,
+    )
+    assert _permission(candles=(no_resume,)) is None
+
+
+def test_a_band_beyond_the_mark_is_a_chase_and_grants_no_permission() -> None:
+    """A LONG rung entirely ABOVE the mark is chasing, not scaling in.
+
+    This is the boundary the module's docstring used to declare out of scope ("06 will price it") —
+    which was measurably wrong, because 06's two add fee-floor gates were both inert for this family.
+    """
+    frame = _frame(mark_price=98.0)  # mark BELOW the whole (99.0, 100.5) rung
+    assert _permission(frame=frame) is None
+    # The same read IS a pullback once the mark is above the rung floor (the allow control).
+    assert _permission(frame=_frame(mark_price=101.0)) is not None
+
+
+def test_the_short_mirror_of_the_trigger_gates() -> None:
+    # LONG/SHORT symmetry: a SHORT position, a SHORT fresh scenario, a bearish 확인봉 inside the rung.
+    frame = _frame(side=Side.SHORT, mark_price=99.0)
+    read = _read(side=Side.SHORT, entry_band=(99.5, 101.0), invalidation_price=103.0)
+    allowed = _permission(read, frame=frame, candles=(_confirm_bar(side=Side.SHORT, band=(99.5, 101.0)),))
+    assert allowed is not None
+    assert allowed.band[0] >= 99.5  # the fresh scenario's own zone (clipped at the parent stop)
+    # A bullish bar in the same zone is no resume for a SHORT.
+    bullish = CandleBar(
+        open_time=NOW - timedelta(minutes=15),
+        close_time=NOW,
+        open=99.6,
+        high=101.2,
+        low=99.5,
+        close=100.9,
+        volume=10.0,
+    )
+    assert _permission(read, frame=frame, candles=(bullish,)) is None
+
+
+# ── S3 fee-provable objective ──
+
+
+def test_a_fresh_scenario_with_no_objective_grants_no_permission() -> None:
+    """No declared target = nothing for 06's fee floor to price = no add.
+
+    Before ADD-1 the permission hard-coded ``target_near_edge=None``, so BOTH of 06's add fee-floor
+    gates (``target_reward_under_fee_floor`` / ``add_rung_reward_under_fee_floor``) were skipped for
+    every secondary add: LADDER cleared two, PYRAMID one, SECONDARY zero.
+    """
+    assert _permission(_read(target_near_edge=None)) is None
+
+
+def test_the_objective_reaches_the_intent_so_06_can_price_it() -> None:
+    """End of the wire: the objective travels permission -> geometry -> ManageIntent.
+
+    ``ManageIntent.target_near_edge`` is exactly the field 06 reads to run
+    ``target_reward_under_fee_floor``, so a non-None value here IS the gate being live.
+    """
+    from auto_trade.manage.adds import AddConfig as _AddConfig
+    from auto_trade.manage.lifecycle import LifecycleState, LifecycleTransition
+    from auto_trade.manage.service import _assemble_augmentation_add_intent
+    from auto_trade.scenario.edge import CellKey
+
+    frame = _frame()
+    read = _read()
+    facts = classify_secondary_situations(
+        frame,
+        reads=(read,),
+        correlation_clusters=CLUSTERS,
+        consumed_secondary_ids=frozenset(),
+    )
+    intent = _assemble_augmentation_add_intent(
+        facts,
+        frame,
+        frame.position,
+        LifecycleTransition(
+            before=None, after=LifecycleState.PROOF, transition_reason="no_prior"
+        ),
+        cell_key=CellKey(
+            strategy_id="A5_pullback_long_day", regime="trend", side=Side.LONG, style="day"
+        ),
+        planned_add_leg=_permission(read, frame=frame),
+        candles=(),
+        config=_AddConfig(),
+        pyramid_target_near_edge=None,
+        now=NOW,
+        directive_ttl_sec=30.0,
+        conviction_permits_alternate=True,
+        secondary_read=read,
+    )
+    assert intent is not None
+    assert intent.target_near_edge == read.target_near_edge
+    # The LADDER-only economics reference stays absent (this rung has no LEG1 of its own).
+    assert intent.ladder_entry_near_edge is None
+
+
+def test_every_add_1_refusal_reason_is_a_named_constant() -> None:
+    # §3-N①: the new refusal causes must be groupable in the journal, not folded into a generic one.
+    from auto_trade.manage.service import (
+        REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT,
+        REASON_SECONDARY_ADD_CAP_REACHED,
+        REASON_SECONDARY_ADD_FRAME_LATCHED,
+        REASON_SECONDARY_ADD_NO_PERMISSION,
+        REASON_SECONDARY_ADD_NOT_ASSEMBLED,
+        _secondary_no_attempt_reason,
+    )
+
+    reasons = {
+        REASON_SECONDARY_ADD_NOT_ASSEMBLED,
+        REASON_SECONDARY_ADD_NO_PERMISSION,
+        REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT,
+        REASON_SECONDARY_ADD_CAP_REACHED,
+        REASON_SECONDARY_ADD_FRAME_LATCHED,
+    }
+    assert len(reasons) == 5  # all distinct
+    spent = frozenset(
+        {
+            f"{SECONDARY_LEG_PREFIX}:scenario-a",
+            f"{SECONDARY_LEG_PREFIX}:scenario-b",
+            f"{SECONDARY_LEG_PREFIX}:scenario-c",
+        }
+    )
+    # Precedence: adverse context -> frame latch -> unit cap -> generic.
+    assert (
+        _secondary_no_attempt_reason(True, True, spent, AddConfig())
+        == REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT
+    )
+    assert (
+        _secondary_no_attempt_reason(False, True, spent, AddConfig())
+        == REASON_SECONDARY_ADD_FRAME_LATCHED
+    )
+    assert (
+        _secondary_no_attempt_reason(False, False, spent, AddConfig())
+        == REASON_SECONDARY_ADD_CAP_REACHED
+    )
+    assert (
+        _secondary_no_attempt_reason(False, False, frozenset(), AddConfig())
+        == REASON_SECONDARY_ADD_NO_PERMISSION
+    )
+
+
+def test_the_support_fact_is_independent_of_every_add_1_gate() -> None:
+    """The FACT is an observation; only the PERMISSION is gated (ADD-1).
+
+    A fresh same-side scenario really did appear, so the support fact fires even when the add is
+    refused — that is what keeps the lane's refusal RATE measurable instead of looking like an absent
+    signal. The whole-tick behaviour of each gate (allow + block) lives in
+    ``test_secondary_fires_end_to_end.py``; the frame latch's state machine lives in the app tests.
+    """
+    frame = _frame(mark_price=98.0)  # a CHASE zone: the permission below refuses
+    read = _read(target_near_edge=None)  # ... and no objective either
+    facts = classify_secondary_situations(
+        frame,
+        reads=(read,),
+        correlation_clusters=CLUSTERS,
+        consumed_secondary_ids=frozenset(),
+    )
+    assert len(facts) == 1
+    assert facts[0].situation is Situation.SECONDARY_SIGNAL_SUPPORTS
+    assert _permission(read, frame=frame) is None

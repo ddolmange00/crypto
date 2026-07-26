@@ -151,6 +151,13 @@ def _bracket(**overrides):
         margin_mode="isolated",
         as_of=NOW - timedelta(minutes=1),
         expires_at=NOW + timedelta(hours=1),
+        # ADD-1 venue order grid. These fixtures price BTCUSDT at a synthetic ~100 and exercise the
+        # BUDGET gates, so the grid is deliberately fine and its minimums permissive — the venue
+        # filter itself is exercised with realistic values in the dedicated tests below and in
+        # tests/auto_trade/risk/test_venue_quantity_filter.py.
+        step_size=0.001,
+        min_quantity=0.001,
+        min_notional=5.0,
     )
     values.update(overrides)
     return VenueBracket(**values)

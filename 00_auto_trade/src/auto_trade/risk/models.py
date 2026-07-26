@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
@@ -106,6 +107,24 @@ class RiskLimits:
     # tail cost is owned by 04 feasibility. Adding it in both places would double-count.
     round_trip_fee_fraction: float = 0.0010
     max_portfolio_age_seconds: float = 10.0
+    # MINIMUM MEANINGFUL ADD (ADD-1 2026-07-27 live post-mortem). The venue minimum alone does not
+    # stop a pointless scale-in: with a $5-50 ``min_notional`` the runtime filled 15 ADDs into ONE
+    # DOGE position and 10 into ONE ETH position, whose notionals ran $0.003 / $0.11 / $0.13 / $0.16 /
+    # $0.37 / $0.64 ... against a ~$9,180 account — each one paying a full round-trip fee to move the
+    # blended average by nothing. An add that small is not a position decision, it is a rounding
+    # artifact of whatever budget crumb the mark drift freed that tick.
+    # The floor is expressed as a fraction of the CURRENT open quantity, which makes it scale-free
+    # (no price basis to dualize) and derives from the Turtle unit lineage the pyramid already cites:
+    # Turtle runs at most 4 units per market, so the LAST unit that goes on is exactly 1/4 of the
+    # finished position — 0.25 of the open size is therefore the smallest increment this system is
+    # entitled to call a UNIT. It never blocks a genuine Turtle unit (at 1 unit open a full unit is
+    # 1.00 of the open; at 3 units it is 0.33) and it does block the crumb class outright.
+    # Consequence, deliberate: the proof-cushion cap (``adds.proof_preserving_add_quantity_cap``)
+    # affords 0.25Q only from ~0.625R of favourable excursion, so a pyramid at the bare 0.5R proof
+    # line now WAITS instead of buying a sliver — "먼지 추매" is not a smaller add, it is no add.
+    # Applies to the ADD lane only (``risk/management.py``): an ENTRY has no existing position to be
+    # a fraction of, and a risk-REDUCING exit is never filtered (an exit must always be able to leave).
+    min_add_fraction_of_open: float = 0.25
 
     def __post_init__(self) -> None:
         unit_fields = (
@@ -128,6 +147,14 @@ class RiskLimits:
         if self.max_cluster_heat_fraction >= 1:
             raise ValueError("max_cluster_heat_fraction must be in (0, 1)")
         _positive(self.max_symbol_notional_fraction, "max_symbol_notional_fraction")
+        if (
+            not math.isfinite(self.min_add_fraction_of_open)
+            or not 0 < self.min_add_fraction_of_open <= 1
+        ):
+            # Above 1 would demand an add LARGER than the position it grows (structurally
+            # unreachable under the per-trade R budget = a permanently closed ADD lane), and a
+            # non-positive value would disable the dust floor silently.
+            raise ValueError("min_add_fraction_of_open must be finite and in (0, 1]")
         if self.max_leverage < 1:
             raise ValueError("max_leverage must be positive")
         _positive(self.max_portfolio_age_seconds, "max_portfolio_age_seconds")
@@ -438,8 +465,31 @@ class PortfolioRiskSnapshot:
         object.__setattr__(self, "health_version", _text(self.health_version, "health_version"))
 
 
+#: Fractional-step window treated as IEEE noise rather than a genuine shortfall when flooring a
+#: quantity onto the venue step grid (:meth:`VenueBracket.quantize_quantity`). A sized quantity
+#: arrives from a chain of float divisions, so an exact step multiple can present as
+#: ``2.9999999999999996`` — flooring that literally would silently shave a whole step off the order.
+#: The repair is bounded at 1e-9 OF ONE STEP and is NOT a policy round-up: a quantity genuinely below
+#: a venue minimum is DENIED, never raised to meet it (06 Goal.md M3).
+_STEP_SNAP_FRACTION = Decimal("1e-9")
+#: Relative slack on the venue minimum comparisons so a quantity sitting EXACTLY on ``min_quantity``
+#: / ``min_notional`` (the common boundary after quantization) is admitted instead of being rejected
+#: by a last-ulp representation difference.
+_VENUE_MINIMUM_TOLERANCE = 1e-9
+
+
 @dataclass(frozen=True)
 class VenueBracket:
+    """Per-symbol venue facts: the leverage/maintenance bracket AND the order quantity filters.
+
+    ``step_size`` / ``min_quantity`` / ``min_notional`` are the exchange's LOT_SIZE +
+    MARKET_LOT_SIZE + MIN_NOTIONAL filters (Binance USD-M ``/fapi/v1/exchangeInfo``). They are
+    REQUIRED, never defaulted: a permissive default would be a silent fail-open on exactly the gate
+    that stops dust orders, and the runtime has ONE bracket producer
+    (``app/venue_bracket.ConfigVenueBracketPort``), so no construction path legitimately "does not
+    know" the filters.
+    """
+
     symbol: str
     version: str
     max_notional: float
@@ -449,6 +499,9 @@ class VenueBracket:
     margin_mode: str
     as_of: datetime
     expires_at: datetime
+    step_size: float
+    min_quantity: float
+    min_notional: float
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
@@ -464,6 +517,9 @@ class VenueBracket:
             raise ValueError("maintenance_margin_rate must be in [0, 1)")
         if not math.isfinite(self.maintenance_amount) or self.maintenance_amount < 0:
             raise ValueError("maintenance_amount must be finite and non-negative")
+        for name in ("step_size", "min_quantity", "min_notional"):
+            _positive(getattr(self, name), name)
+            object.__setattr__(self, name, float(getattr(self, name)))
         _aware(self.as_of, "as_of")
         _aware(self.expires_at, "expires_at")
         if self.expires_at <= self.as_of:
@@ -477,6 +533,45 @@ class VenueBracket:
             and self.symbol == symbol.upper()
             and self.as_of <= now <= self.expires_at
         )
+
+    def quantize_quantity(self, quantity: float) -> float:
+        """``floor(quantity / step_size) * step_size`` — NEVER rounded up (06 Goal.md M3).
+
+        Exact decimal arithmetic (``Decimal`` over the step's decimal repr) so a 0.001 step does not
+        accumulate binary error across the divide/multiply round trip. The only upward adjustment is
+        the bounded :data:`_STEP_SNAP_FRACTION` noise repair documented there; a larger shortfall is
+        truncated, and a quantity below one whole step returns ``0.0`` — the caller must then DENY
+        (raising a size to reach a venue minimum is forbidden).
+        """
+        if isinstance(quantity, bool) or not isinstance(quantity, (int, float)):
+            raise TypeError("quantity must be numeric")
+        if not math.isfinite(quantity) or quantity <= 0:
+            return 0.0
+        step = Decimal(repr(self.step_size))
+        units = Decimal(repr(float(quantity))) / step
+        floor_units = units.to_integral_value(rounding=ROUND_FLOOR)
+        if units - floor_units >= Decimal(1) - _STEP_SNAP_FRACTION:
+            floor_units += 1  # a hair below the next multiple = float noise, not a real shortfall
+        if floor_units <= 0:
+            return 0.0
+        return float(floor_units * step)
+
+    def meets_venue_minimums(self, quantity: float, reference_price: float) -> bool:
+        """Whether an ALREADY-QUANTIZED quantity clears ``min_quantity`` and ``min_notional``.
+
+        ``reference_price`` is the price the order's notional is measured at (the risk gate's
+        approved / worst-fill price). Both comparisons carry :data:`_VENUE_MINIMUM_TOLERANCE`
+        relative slack so an exact-boundary size is admitted. A non-positive quantity (a fully
+        truncated sub-step size) returns False, which is how dust reaches its denial.
+        """
+        if not math.isfinite(quantity) or quantity <= 0:
+            return False
+        if not math.isfinite(reference_price) or reference_price <= 0:
+            return False
+        if quantity < self.min_quantity * (1.0 - _VENUE_MINIMUM_TOLERANCE):
+            return False
+        notional = quantity * reference_price
+        return notional >= self.min_notional * (1.0 - _VENUE_MINIMUM_TOLERANCE)
 
 
 @dataclass(frozen=True)

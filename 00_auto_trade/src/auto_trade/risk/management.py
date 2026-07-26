@@ -23,6 +23,10 @@ own leg budgets is still denied if the combined position breaches a hard line:
   (fail-closed against a phantom or stale context).
 * **Blended isolated liquidation buffer.** The whole position (existing + add) must keep MM+buffer
   at the planned stop on the blended average / combined quantity.
+* **A minimum MEANINGFUL unit (ADD-1).** Beyond the venue's own grid/minimums (enforced in the shared
+  min-combine as ``below_venue_minimum``), an add must be at least
+  ``limits.min_add_fraction_of_open`` of the open quantity or it denies ``add_below_min_unit`` — a
+  crumb-sized scale-in only pays fees. Neither filter ever UP-sizes to reach a minimum.
 
 Directional discipline vs 07 (Goal.md §4.2-4.3): an ADD is a *risk increase*, so — unlike a
 risk-reducing exit — it is blocked by ``kill_entries``, ``protection_debt``, unknown orders, and
@@ -119,9 +123,14 @@ def evaluate_management_intent(
     the entry lane applies (``risk/hazard_sizing_policy``). It is handed DOWN to the shared min-combine
     (``resolve_leg_sizing``), which evaluates every budget at FULL strength and then scales the winning
     ``allowed_notional`` ONCE. Quantity, risk_cash and initial_margin are all linear in that notional at
-    a fixed geometry and pinned leverage, so the approved ADD is exactly ``m`` times the calm ADD —
-    whichever cap was binding — and a hazard can only make an ADD SMALLER, never refuse one (the single
-    exception is stated below).
+    a fixed geometry and pinned leverage, so the approved ADD is ``m`` times the calm ADD (up to the
+    venue step grid, which only ever truncates further down — ADD-1) whichever cap was binding.
+
+    WHAT THE AXIS GUARANTEES (stated precisely — FIX-D; the earlier "never refuses one" was FALSE after
+    ADD-1): a hazard never denies an ADD for a BUDGET-COORDINATE reason — no cap is mixed across scaled
+    and unscaled units, so ``no_addable_quantity`` / ``ReservationCapExceeded`` cannot be manufactured
+    by the multiplier. It CAN deny by shrinking the leg under an ABSOLUTE floor (the two exceptions
+    below), which is a judgment, not an artifact: below those floors "smaller" no longer exists.
 
     The two lanes apply the SAME multiplier at DIFFERENT points, and the asymmetry is deliberate (§3-J):
 
@@ -143,12 +152,20 @@ def evaluate_management_intent(
     portfolio / cluster / symbol / bracket caps, ``max_leverage``) is evaluated on unscaled limits, and
     the inherited leverage is not rescaled.
 
-    ONE HONEST EXCEPTION to "never refuses one": the blended liquidation-buffer re-check below is not
-    monotone in the add size. Its slope is ``d/dq = worst_fill/leverage - (worst_fill - stop) -
-    stop*mmr - worst_fill*buffer_fraction``, which is POSITIVE at low inherited leverage — there a
-    SMALLER add contributes less margin than it adds required buffer, so a hazard-shrunk add can fail a
-    buffer check the full-size add passed. That is a real property of blended isolated margin, not an
-    artifact of where the multiplier is applied, and it fails CLOSED (denies the risk increase).
+    THE TWO ABSOLUTE-FLOOR EXCEPTIONS — both fail CLOSED, i.e. they refuse the risk increase rather
+    than mis-size it:
+
+    1. the blended liquidation-buffer re-check below is not monotone in the add size. Its slope is
+       ``d/dq = worst_fill/leverage - (worst_fill - stop) - stop*mmr - worst_fill*buffer_fraction``,
+       which is POSITIVE at low inherited leverage — there a SMALLER add contributes less margin than
+       it adds required buffer, so a hazard-shrunk add can fail a buffer check the full-size add
+       passed. That is a real property of blended isolated margin, not an artifact of where the
+       multiplier is applied.
+    2. ADD-1's two dust floors are ABSOLUTE, so a deep enough shrink lands under them and denies
+       (``below_venue_minimum`` in the shared min-combine, ``add_below_min_unit`` here). This is the
+       intended reading of a hazard: if the risk-off factor leaves only a crumb, the correct action is
+       to add NOTHING and wait, not to pay a full round-trip fee for a sliver. A hazard is a reason to
+       be smaller, and below these floors "smaller" stops existing.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -378,6 +395,20 @@ def evaluate_management_intent(
     )
     if isinstance(resolved, str):
         return _deny(resolved)
+
+    # ---- minimum MEANINGFUL add (ADD-1) -------------------------------------
+    # The venue floor (``below_venue_minimum``, applied inside the shared min-combine) only stops
+    # what the exchange itself would reject — $5-50 of notional. That is still dust against this
+    # account, and the 2026-07-27 ledger shows exactly what it produces: 15 ADDs into one DOGE
+    # position at $0.13 / $0.26 / $0.28 ... each paying a full round trip to move the blended average
+    # by nothing. An add must be a UNIT of the position it grows, so it is measured as a fraction of
+    # the CURRENT open quantity (``limits.min_add_fraction_of_open``, Turtle 4-unit lineage — see the
+    # field's own basis note). DENY, never up-size: whatever cap produced the crumb (the proof
+    # cushion, a freed margin sliver, the netted R budget) is a real constraint, and the correct
+    # answer to "the budget only affords dust" is to add NOTHING and wait for a real unit.
+    min_unit_quantity = position.open_quantity * limits.min_add_fraction_of_open
+    if resolved.quantity < min_unit_quantity * (1.0 - 1e-9):
+        return _deny("add_below_min_unit")
 
     # ---- blended isolated-margin liquidation buffer re-check -----------------
     # Mirror the entry single-bracket buffer inequality (liquidation.isolated_stop_leverage_cap) on

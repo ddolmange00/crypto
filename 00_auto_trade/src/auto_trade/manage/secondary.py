@@ -51,18 +51,42 @@ because a band reaching through the parent's stop would place the rung already p
 ``service._tighten_invades_add_band`` mirrors it), so the producer fails closed instead of assembling
 an intent 06 must reject.
 
-DELIBERATE BOUNDARY — the band is NOT additionally clipped at the mark. A secondary scenario may
-legitimately declare a zone above (LONG) the current mark, and whether filling there is economic for
-the ALREADY-OPEN position is a blended-average question this pure producer cannot answer: 06's
-``evaluate_management_intent`` (``risk/management.py:93``) prices the conservative band edge against
-the blended average, the fee floor and the liquidation buffer and denies an adverse rung. Clipping
-here too would fork that judgment into two places (§3-J), so the geometry states the *secondary
-signal's* zone and 06 remains the single economic gate.
+BAND vs MARK (ADD-1 S2 — this boundary MOVED; the pre-ADD-1 text said the opposite). The band is
+still not *clipped* at the mark, but the permission now REFUSES a band that is not a pullback zone
+relative to the mark (``adds._is_pullback_band`` against ``frame.mark_price``). The retired reasoning
+was "06 prices the conservative edge against the blended average, so let it decide" — measurably
+wrong in the direction that mattered: 06's two add fee-floor gates were BOTH inert for this family
+(see S3 below), so nothing downstream actually judged an upward chase. Zone quality is a TRIGGER
+property, and the trigger is this module's job; 06 remains the single ECONOMIC gate (blended average,
+liquidation buffer, sizing) and now finally receives an objective to price.
 
 Leg ownership is its own namespace, ``secondary:<scenario_id>`` — disjoint from ladder leg ids and
-from the ``pyramid:<scenario>:<n>`` unit sequence. That gives each secondary signal exactly ONE add
-(its scenario id IS its dedup identity) and keeps 06's ``leg_already_consumed`` idempotency intact
-without a new counter or a new dial.
+from the ``pyramid:<scenario>:<n>`` unit sequence, keeping 06's ``leg_already_consumed`` idempotency
+intact.
+
+## ADD-1 (2026-07-27) — the discipline profile this family was missing entirely
+
+The other two add families each reference a PLAN; this one referenced only "a fresh same-side
+scenario exists". Measured consequence in the durable ledger (``execution_order_facts`` action='add',
+filled): ONE DOGE position absorbed 15 secondary adds and two ETH positions 10 each — notionals down
+to $0.003 — while the pyramid family sat at its cap of 3. Four bounds, all reusing existing assets:
+
+1. **Per-POSITION unit cap** (:func:`secondary_add_cap_reached`). "One add per secondary SIGNAL" is a
+   per-signal dedup, not a bound on the position: the scanner mints a new scenario id every scan
+   (``scenario/materializer`` folds the frame id into the digest), so every fresh id arrived with its
+   own untouched permission and the tick-local ``seen_digests`` dedup had no memory across ticks. The
+   count is read off the SAME durable consumed-rung set the pyramid counts
+   (``EffectStore.filled_add_rung_ids``, scoped to one position) — no new state, survives a restart.
+   Value = ``AddConfig.secondary_max_adds_per_position`` (same Turtle 4-unit basis as
+   ``pyramid_max_adds``).
+2. **Trigger quality** — a confirmed dip-hold-resume bar (``adds._ladder_dip_hold_resume``: dipped
+   into the band, CLOSED inside it, closed in the thesis direction) plus the pullback-zone test
+   above. ``adds``'s own rule ("a bare touch never fires", 대표님 2026-07-17) now applies here too.
+3. **Fee-provable objective** — the fresh scenario's own ``target_near_edge`` travels on the
+   permission so 06's ``target_reward_under_fee_floor`` finally prices this family (see the field's
+   note on :class:`FreshScenarioRead`). No target = no add.
+4. **Frame latch** — the app's per-(position, frame) latch, generalized from the pyramid's, bounds
+   the CHAIN inside one frozen observation window (``app/manage_execution._add_frame_latch``).
 
 No I/O, no env, no order construction, no quantity: this module produces a relation, a
 ``SituationFact``, a band, and a :class:`~auto_trade.manage.adds.PlannedAddLeg` permission. Sizing
@@ -75,11 +99,22 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Iterable, Mapping, Optional, Tuple
+from typing import Iterable, Mapping, Optional, Sequence, Tuple
 
-from auto_trade.manage.adds import PlannedAddLeg
+# Same-layer reuse of the ADD trigger-quality predicates (ADD-1 S2). They are module-private in
+# ``adds`` because they are that module's own vocabulary, and importing them rather than restating
+# them is deliberate: a second "is this a confirmed pullback resume?" implementation is exactly the
+# dualization that let this lane fire on a bare level touch (the discipline ``adds`` documents as
+# "터치≠확정" was never applied here). Precedent: ``adds`` itself imports ``soft_facts._finite``.
+from auto_trade.manage.adds import (
+    AddConfig,
+    PlannedAddLeg,
+    _is_pullback_band,
+    _ladder_dip_hold_resume,
+)
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
 
 #: Leg-id namespace for a secondary-signal add. Disjoint from ``adds.PYRAMID_LEG_PREFIX`` and from
@@ -128,6 +163,15 @@ class FreshScenarioRead:
       downstream (the same discipline ``PositionSnapshot`` applies to TP1 / liquidation guard).
     * ``evidence_digest`` — the candidate's input digest: the dedup + provenance identity that is
       journaled with the fact.
+    * ``target_near_edge`` (ADD-1 S3) — the FRESH scenario's OWN reward coordinate, reduced to the
+      band edge nearest entry (LONG low / SHORT high), i.e. the objective that scenario itself
+      planned. It is what makes the secondary add economically provable: 06's
+      ``target_reward_under_fee_floor`` gate prices exactly this coordinate against the adverse fill,
+      and before ADD-1 the permission passed a hard-coded ``None``, so BOTH of 06's add fee-floor
+      gates were skipped (LADDER cleared two, PYRAMID one, SECONDARY zero). ``None`` is accepted by
+      the type (an older projection, a candidate with no declared target) but :func:`
+      secondary_permission` then REFUSES the add — a scale-in with no provable objective is the
+      "계획 없이 막 한다" case this closes, so the missing-data direction is fail-closed.
     """
 
     scenario_id: str
@@ -138,6 +182,7 @@ class FreshScenarioRead:
     entry_band: Tuple[float, float]
     invalidation_price: float
     evidence_digest: str
+    target_near_edge: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in ("scenario_id", "strategy_id", "evidence_digest"):
@@ -167,6 +212,19 @@ class FreshScenarioRead:
                 "invalidation_price must sit on the loss side of the entry band"
             )
         object.__setattr__(self, "invalidation_price", boundary)
+        target = self.target_near_edge
+        if target is not None:
+            target = _require_positive(target, "target_near_edge")
+            # The objective must sit on the GAIN side of the declared entry band, the same shape
+            # ``ManageIntent`` validates downstream (LONG target > band high / SHORT target < band
+            # low). Rejecting it here means a malformed candidate is SKIPPED by the projection (which
+            # already catches ValueError per candidate) instead of raising out of the add assembler.
+            gain_side_ok = target > high if self.side is Side.LONG else target < low
+            if not gain_side_ok:
+                raise ValueError(
+                    "target_near_edge must sit on the gain side of the entry band"
+                )
+            object.__setattr__(self, "target_near_edge", target)
 
 
 def classify_secondary_relation(
@@ -365,34 +423,84 @@ def secondary_add_band(
     return (float(low), float(high))
 
 
+def secondary_units_on(consumed_rung_ids: frozenset[str]) -> int:
+    """How many SECONDARY adds this position has durably filled (the unit count, ADD-1).
+
+    Counts the ``secondary:`` namespace inside the caller's per-position consumed-rung set
+    (``EffectStore.filled_add_rung_ids``, keyed on scenario/leg/symbol/side). Ladder rungs and
+    ``pyramid:`` units live in other namespaces and are not counted here — each family owns its own
+    cap.
+    """
+    if not isinstance(consumed_rung_ids, frozenset):
+        raise ValueError("consumed_rung_ids must be a frozenset")
+    prefix = f"{SECONDARY_LEG_PREFIX}:"
+    return sum(1 for rung in consumed_rung_ids if rung.startswith(prefix))
+
+
+def secondary_add_cap_reached(
+    consumed_rung_ids: frozenset[str], config: AddConfig
+) -> bool:
+    """Whether this position already spent its secondary unit budget (ADD-1 cap SSOT).
+
+    ONE decision function with two consumers: :func:`secondary_permission` refuses the permission
+    with it, and the manage service reads it to journal the DISTINCT
+    ``secondary_add_cap_reached`` reason instead of the generic "no permission" (a silent cap would be
+    indistinguishable from a missing band). Re-deriving the comparison at the journal site would be
+    exactly the kind of duplicated judgment that lets the reason and the refusal disagree (§3-J).
+    """
+    if not isinstance(config, AddConfig):
+        raise ValueError("config must be an AddConfig")
+    return secondary_units_on(consumed_rung_ids) >= config.secondary_max_adds_per_position
+
+
 def secondary_permission(
     frame: ManageFrame,
     read: FreshScenarioRead,
     *,
     consumed_rung_ids: frozenset[str],
+    config: AddConfig,
+    candles: Sequence[CandleBar] = (),
 ) -> Optional[PlannedAddLeg]:
-    """The secondary signal's single unconsumed add permission, or ``None``.
+    """The secondary signal's add permission, or ``None`` — the ADD-1 discipline gate for this family.
 
-    Leg ownership: ``secondary:<scenario_id>``. Because the scenario id IS the identity, one
-    secondary signal grants at most one add — no counter, no dial, and 06's
-    ``leg_already_consumed`` idempotency keeps a re-fire of the same rung blocked. ``None`` when the
-    rung is already durably consumed or when :func:`secondary_add_band` cannot prove a band.
+    Refuses (in order, all fail-closed) when:
 
-    The permission carries the SECONDARY band (contract 2), so every downstream consumer (the add
-    assembler, 06's blended re-check, 07) prices the secondary geometry and never the parent's
-    ladder rung. ``target_near_edge`` / ``ladder_entry_near_edge`` stay ``None``: this is not a
-    fee-covered ladder rung, so it must not claim a ladder's marginal-fee proof — its economics are
-    re-derived by 06 on the blended position, exactly like a permission-only pyramid unit.
+    1. the POSITION has spent its secondary unit budget (:func:`secondary_add_cap_reached`);
+    2. this signal's own rung is already durably consumed (unchanged idempotency);
+    3. :func:`secondary_add_band` cannot prove a band against the parent stop;
+    4. the band is not a PULLBACK zone relative to the mark (``adds._is_pullback_band``) — a rung
+       beyond the mark in the gain direction is a chase, not a scale-in;
+    5. the last CLOSED bar does not confirm a dip-hold-resume inside that band
+       (``adds._ladder_dip_hold_resume``) — 터치≠확정, and with no closed bar at all there is nothing
+       to confirm, so an empty ``candles`` refuses;
+    6. the fresh scenario declares no reward objective (``read.target_near_edge is None``) — an add
+       with no provable target cannot be priced against the fee floor at all.
+
+    On success the permission carries the SECONDARY band (contract 2) AND that objective, so every
+    downstream consumer (the add assembler, 06's blended re-check, 07) prices the secondary geometry
+    and 06's ``target_reward_under_fee_floor`` gate is finally live for this family.
+    ``ladder_entry_near_edge`` stays ``None`` deliberately: that coordinate is a LADDER birth-plan
+    edge (it drives ``add_rung_reward_under_fee_floor``, a pullback-rung-vs-LEG1 test), and this rung
+    has no LEG1 of its own — claiming one would be a fabricated proof, not a stricter gate.
     """
-    if not isinstance(consumed_rung_ids, frozenset):
-        raise ValueError("consumed_rung_ids must be a frozenset")
+    if secondary_add_cap_reached(consumed_rung_ids, config):
+        return None
     rung_id = secondary_rung_id(read.scenario_id)
     if rung_id in consumed_rung_ids:
         return None
+    if read.target_near_edge is None:
+        return None  # no planned objective -> nothing for 06's fee floor to price -> no add
     band = secondary_add_band(frame, read)
     if band is None:
         return None
-    return PlannedAddLeg(leg_id=rung_id, band=band)
+    side = frame.position.side
+    if not _is_pullback_band(side, band, frame.mark_price):
+        return None  # an upward (LONG) / downward (SHORT) chase, not a pullback scale-in
+    if not candles or not _ladder_dip_hold_resume(side, band, candles[-1]):
+        return None  # no confirmed dip-hold-resume bar inside the rung (터치≠확정)
+    return PlannedAddLeg(
+        leg_id=rung_id, band=band, target_near_edge=read.target_near_edge
+    )
 
 
 __all__ = [
@@ -403,7 +511,9 @@ __all__ = [
     "classify_secondary_situations",
     "elect_secondary_read",
     "secondary_add_band",
+    "secondary_add_cap_reached",
     "secondary_permission",
     "secondary_support_fact",
     "secondary_rung_id",
+    "secondary_units_on",
 ]

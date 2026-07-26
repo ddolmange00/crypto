@@ -139,6 +139,7 @@ from auto_trade.manage.secondary import (
     FreshScenarioRead,
     elect_secondary_read,
     secondary_add_band,
+    secondary_add_cap_reached,
     secondary_permission,
     secondary_support_fact,
 )
@@ -236,6 +237,14 @@ REASON_EXIT_ALREADY_IN_FLIGHT = "exit_already_in_flight"
 REASON_SECONDARY_ADD_NOT_ASSEMBLED = "secondary_add_not_assembled"
 REASON_SECONDARY_ADD_NO_PERMISSION = "secondary_add_no_permission"
 REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT = "secondary_add_blocked_by_adverse_context"
+# ADD-1: the position spent its per-position secondary unit budget. Distinct from the generic
+# "no permission" so the cap is VISIBLE in the journal — a silent cap reads exactly like a missing
+# band, which is how the 15-add DOGE position looked normal for hours.
+REASON_SECONDARY_ADD_CAP_REACHED = "secondary_add_cap_reached"
+# ADD-1 S1: this (position, frame) already issued its secondary unit — the next one needs a NEW
+# observation window. Named separately from the cap so "one window, many units" and "position budget
+# spent" stay measurable apart.
+REASON_SECONDARY_ADD_FRAME_LATCHED = "secondary_add_frame_latched"
 
 
 def no_stop_candidate_reason(abstain: Optional[str]) -> str:
@@ -563,6 +572,11 @@ def run_manage_tick(
     secondary_reads: Sequence[FreshScenarioRead] = (),
     correlation_clusters: Optional[Mapping[str, str]] = None,
     consumed_secondary_ids: frozenset = frozenset(),
+    # ADD-1 S1 — the app's per-(position, frame) SECONDARY add latch (the app owns the in-process
+    # state; this pure tick only consumes the verdict). ``True`` refuses the PERMISSION while leaving
+    # the support fact intact, so one observation window can issue at most one secondary unit.
+    # Defaults False = byte-identical to a caller that does not latch.
+    secondary_add_latched: bool = False,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -836,11 +850,22 @@ def run_manage_tick(
     # pyramid unit): the two permissions may coexist and the add-lane helpers below select by the
     # ELECTED situation, so a secondary add can never consume a ladder rung or vice versa.
     # ``None`` when the read is absent or its band cannot be proven against the parent stop.
+    # ADD-1: the SECONDARY permission is now held to the same discipline profile the other two add
+    # families already satisfy — a per-position unit cap (the count bound it lacked), the
+    # dip-hold-resume 확인봉 + pullback-zone trigger quality (``candles``, so a bare "a fresh
+    # same-side scenario exists" can no longer fire an add), and the per-(position, frame) latch
+    # (``secondary_add_latched``) that stops a chain of units inside ONE frozen observation window.
     secondary_add_leg = (
         secondary_permission(
-            frame, secondary_read, consumed_rung_ids=consumed_secondary_ids
+            frame,
+            secondary_read,
+            consumed_rung_ids=consumed_secondary_ids,
+            config=resolved_add_config,
+            candles=candles,
         )
-        if secondary_read is not None and not has_unknown_orders
+        if secondary_read is not None
+        and not has_unknown_orders
+        and not secondary_add_latched
         else None
     )
     # 42j-b: SCALE_IN_INVALIDATED — an unconsumed planned add rung whose thesis was invalidated this
@@ -1121,7 +1146,11 @@ def run_manage_tick(
                 add_band=add_band,
                 take_profit_price=_add_target_candidate(
                     prelim.situation,
-                    planned_add_leg,
+                    # The ELECTED mode's own permission (ADD-1 S3) — a SECONDARY election carries its
+                    # objective on the secondary rung, not on the ladder/pyramid plan.
+                    _elected_add_permission(
+                        prelim.situation, planned_add_leg, secondary_add_leg
+                    ),
                     pyramid_reads.forward_barrier_near_edge,
                 ),
             )
@@ -1235,6 +1264,10 @@ def run_manage_tick(
                     planned_add_leg=secondary_add_leg,
                     candles=candles,
                     config=resolved_add_config,
+                    # NOT the pyramid's forward barrier — that objective belongs to a different
+                    # thesis. The secondary add's own objective rides its permission
+                    # (``secondary_add_leg.target_near_edge``, ADD-1 S3) and is read from there by
+                    # ``_add_target_candidate``, so this argument is genuinely inapplicable here.
                     pyramid_target_near_edge=None,
                     now=now,
                     directive_ttl_sec=directive_ttl_sec,
@@ -1269,10 +1302,11 @@ def run_manage_tick(
                         situation=Situation.SECONDARY_SIGNAL_SUPPORTS.value,
                         action=ManageAction.HOLD.value,
                         route=DownstreamRoute.NONE.value,
-                        reason=(
-                            REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT
-                            if pyramid_blocked_by_adverse_context
-                            else REASON_SECONDARY_ADD_NO_PERMISSION
+                        reason=_secondary_no_attempt_reason(
+                            pyramid_blocked_by_adverse_context,
+                            secondary_add_latched,
+                            consumed_secondary_ids,
+                            resolved_add_config,
                         ),
                     ),
                 )
@@ -1369,6 +1403,29 @@ def _plan_has_ladder_rung(planned_add_leg: Optional[PlannedAddLeg]) -> bool:
     assembly) correctly keep the raw ``is not None``.
     """
     return planned_add_leg is not None and planned_add_leg.band is not None
+
+
+def _secondary_no_attempt_reason(
+    blocked_by_adverse_context: bool,
+    latched: bool,
+    consumed_secondary_ids: frozenset,
+    config: AddConfig,
+) -> str:
+    """Which typed reason a NON-attempted secondary add is journaled with (ADD-1).
+
+    Ordered by precedence of cause: an adverse context blocks the lane outright, then the frame latch
+    (this observation window already spent its unit), then the per-position unit cap (asked through
+    the cap SSOT ``secondary_add_cap_reached``, never a second comparison here), else the generic "no
+    permission" — which after ADD-1 also covers the new trigger-quality refusals (no 확인봉, not a
+    pullback zone, no fee-provable target) as well as a consumed rung / an unprovable band.
+    """
+    if blocked_by_adverse_context:
+        return REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT
+    if latched:
+        return REASON_SECONDARY_ADD_FRAME_LATCHED
+    if secondary_add_cap_reached(consumed_secondary_ids, config):
+        return REASON_SECONDARY_ADD_CAP_REACHED
+    return REASON_SECONDARY_ADD_NO_PERMISSION
 
 
 def _scale_in_invalidation_facts(
@@ -1497,6 +1554,9 @@ def _assemble_augmentation_add_intent(
         conviction_permits_alternate=conviction_permits_alternate,
         proposed_geometry=ProposedGeometry(
             add_band=add_band,
+            # ``planned_add_leg`` here is ALREADY the elected mode's permission (the caller selects it
+            # via ``_elected_add_permission`` before invoking this assembler), so a SECONDARY attempt
+            # reads its objective off the secondary rung — ADD-1 S3.
             take_profit_price=_add_target_candidate(
                 add_decision.situation,
                 planned_add_leg,
@@ -1822,15 +1882,27 @@ def _add_band_candidate(
 
 def _add_target_candidate(
     situation: Situation,
-    planned_add_leg: Optional[PlannedAddLeg],
+    elected_add_leg: Optional[PlannedAddLeg],
     pyramid_target_near_edge: Optional[float],
 ) -> Optional[float]:
-    """Fixed reward coordinate owned by the selected ADD mode, or None for open runway."""
+    """Fixed reward coordinate owned by the selected ADD mode, or None for open runway.
+
+    ``elected_add_leg`` must be the permission the ELECTED mode owns (``_elected_add_permission``),
+    not the ladder plan by default: a SECONDARY election carries its objective on ITS OWN permission.
+
+    ADD-1 S3: ``SECONDARY_SIGNAL_SUPPORTS`` used to fall through to ``None`` here, which is what made
+    06's ``target_reward_under_fee_floor`` inert for the whole family (the gate skips a ``None``
+    target). The dead branch and the "economics are re-derived by 06" comment that justified it are
+    both gone — the permission now carries the fresh scenario's own target.
+    """
     if situation is Situation.PYRAMID_PROOF_READY:
         return pyramid_target_near_edge
-    if situation is not Situation.PLANNED_LADDER_READY:
-        return None
-    return None if planned_add_leg is None else planned_add_leg.target_near_edge
+    if situation in (
+        Situation.PLANNED_LADDER_READY,
+        Situation.SECONDARY_SIGNAL_SUPPORTS,
+    ):
+        return None if elected_add_leg is None else elected_add_leg.target_near_edge
+    return None
 
 
 def _elected_add_permission(

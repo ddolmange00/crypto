@@ -25,6 +25,10 @@ def _bracket() -> VenueBracket:
         margin_mode="isolated",
         as_of=NOW,
         expires_at=NOW + timedelta(hours=1),
+        # ADD-1 venue order grid (unused by the liquidation cap, required by the type).
+        step_size=0.001,
+        min_quantity=0.001,
+        min_notional=5.0,
     )
 
 

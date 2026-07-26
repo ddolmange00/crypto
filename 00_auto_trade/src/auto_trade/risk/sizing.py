@@ -173,9 +173,11 @@ def resolve_leg_sizing(
     i.e. AFTER the whole min-combine and BEFORE the quantity is derived. Because quantity and
     risk_cash are both linear in the notional at a fixed geometry (``quantity = notional /
     entry_price``, ``risk_cash = quantity * stop_distance``) and ``initial_margin = notional /
-    leverage`` on the pinned-leverage (ADD) path, all four outputs come out EXACTLY ``m`` times the
-    unscaled resolution — whichever cap was binding. That is the property the ADD lane needs and the
-    reason the multiplier is applied here rather than folded into ``limits``:
+    leverage`` on the pinned-leverage (ADD) path, all four outputs come out ``m`` times the unscaled
+    resolution — whichever cap was binding — up to the venue step grid the quantity is finally
+    quantized onto (ADD-1: ``quantize(m*q)``, which can only truncate DOWNWARD by less than one step,
+    never up). That is the property the ADD lane needs and the reason the multiplier is applied here
+    rather than folded into ``limits``:
 
       * scaling ``limits`` only moves the ``trade_risk`` / ``group_budget`` candidates, so a leg bound
         by ``execution_capacity`` / ``margin_capacity`` / ``proof_cushion`` / heat / cluster /
@@ -195,6 +197,12 @@ def resolve_leg_sizing(
     ``trace`` (P2-D0-b) is an optional :class:`SizingTrace` the caller hands in to CAPTURE the
     candidate map + winner + outcome of this resolution for the durable 06 verdict plane. It is
     write-only — nothing here reads it — so ``None`` (every existing caller) is byte-identical.
+
+    VENUE QUANTITY FILTER (ADD-1 M3) — the resolved quantity is finally quantized DOWN onto the
+    bracket's ``step_size`` grid and checked against ``min_quantity`` / ``min_notional``; a size the
+    venue would reject denies ``below_venue_minimum`` instead of minting an unsubmittable reservation.
+    The size is never raised to reach a minimum. It applies to BOTH risk-increasing lanes (this is
+    their shared min-combine) and to NO risk-reducing lane (an exit does not size here at all).
     """
     if (
         isinstance(size_multiplier, bool)
@@ -372,6 +380,26 @@ def resolve_leg_sizing(
         risk_fraction=allowed_risk_fraction,
         geometry=geometry,
     )
+    # ---- venue quantity filter (ADD-1 M3) — the LAST step before the leg becomes an approval ----
+    # The exchange grid (LOT_SIZE stepSize / minQty, MIN_NOTIONAL) is a HARD venue fact, so a size
+    # that cannot be submitted must never become a reservation: quantize DOWN onto the step grid and
+    # DENY when the result is under a minimum. Raising the size to reach ``min_notional`` is
+    # forbidden (06 Goal.md M3) — that would silently buy MORE risk than every budget above allowed.
+    # Placed here, in the ONE min-combine both risk-increasing lanes share, so ENTRY and ADD are
+    # filtered identically and the approval/reservation/order all carry the SAME venue-legal quantity
+    # (``ApprovedOrder.payload_digest`` folds the quantity, so quantizing after the approval would
+    # either break that digest's re-derivation or over-reserve against a smaller submitted size).
+    # A risk-REDUCING exit never routes through here — an exit must be able to leave a position whose
+    # residual is below minQty, and a real venue applies different rules to reduce-only orders.
+    quantized_quantity = bracket.quantize_quantity(quantity)
+    if not bracket.meets_venue_minimums(quantized_quantity, geometry.entry_price):
+        return _traced(trace, "below_venue_minimum", candidates)
+    if quantized_quantity != quantity:
+        # Re-derive the dependent exposure from the quantized quantity on the SAME product the
+        # approval's own consistency check uses (``notional == quantity * entry_price``), so the
+        # truncation cannot leave notional/risk_cash/margin describing a size that is not submitted.
+        quantity = quantized_quantity
+        allowed_notional = quantity * geometry.entry_price
     risk_cash = risk_from_quantity(quantity, geometry)
     margin_basis = remaining_margin_cash
     if margin_basis <= 0:

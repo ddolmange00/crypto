@@ -1135,16 +1135,21 @@ def _reduce_approval(position):
     )
 
 
-def test_a_hazard_shrinks_the_add_size_without_denying_it(tmp_path) -> None:
-    """HF-2 item 1 invariant: an ADD allowed in calm conditions stays ALLOWED under a hazard, at
-    ``multiplier x`` the size.
+def test_a_hazard_shrinks_the_add_size_instead_of_collapsing_its_budget(tmp_path) -> None:
+    """HF-2 item 1 invariant: a hazard SIZES an ADD down by ``multiplier x`` instead of collapsing the
+    budget that would refuse it.
+
+    SCOPE (FIX-D): the invariant is about BUDGET-COORDINATE denials (the regression below). A hazard
+    CAN still deny by shrinking the leg under an absolute ADD-1 floor (``below_venue_minimum`` /
+    ``add_below_min_unit``) — an intended fail-closed judgment, pinned in
+    ``tests/auto_trade/risk/test_venue_quantity_filter.py``.
 
     The regression: the hazard axis used to shrink ``RiskLimits`` for the ADD lane. That is
     ratio-preserving for an ENTRY, but an ADD nets the EXISTING leg's risk out of the per-trade R
     budget ("the blended position owns one R"), so a shrunken budget minus the FULL existing risk
     collapsed the increment and a normally-allowed scale-in came back ``no_addable_quantity``
-    (codex reproduction: qty 6.6667 -> deny). The axis now scales the approved QUANTITY instead, so a
-    hazard can only make an ADD smaller — never refuse one.
+    (codex reproduction: qty 6.6667 -> deny). The axis now scales the approved QUANTITY instead, so no
+    budget is mixed across scaled and unscaled units.
 
     HF-3 strengthened the assertion below to an EXACT equality. This fixture's calm ADD is bound by
     ``margin_capacity``, not by the R axis, and while the multiplier was applied to the LIMITS that cap
@@ -1167,12 +1172,20 @@ def test_a_hazard_shrinks_the_add_size_without_denying_it(tmp_path) -> None:
     hazard_decision = hazard._evaluate_add(intent, before, _ADD_NOW)
 
     assert hazard_decision is not None
-    assert hazard_decision.allowed is True  # the axis never turns an allow into a deny
-    # EXACTLY half, even though this fixture's binding cap is ``margin_capacity`` (a non-R cap that no
+    assert hazard_decision.allowed is True  # no budget-coordinate deny was manufactured
+    # Half, even though this fixture's binding cap is ``margin_capacity`` (a non-R cap that no
     # limits-scaling could reach). Per-cap coverage is at the 06 level in
     # tests/auto_trade/risk/test_management_intent.py.
+    # ADD-1: the shrink is ``quantize(m x calm)`` — this BTCUSDT bracket's step is 0.001, so a calm
+    # 0.081 halves to 0.0405 and truncates DOWN to 0.040. The invariant is unchanged in substance (a
+    # hazard only ever makes an ADD smaller, and never denies it); it is exact only up to the venue
+    # grid, which no sizing axis may round up past.
     assert "margin_capacity" in calm_decision.approval.constraint_bindings
-    assert hazard_decision.approval.quantity == pytest.approx(calm_quantity * 0.5)
+    step = calm._bracket_source.current(before.symbol, _ADD_NOW).step_size
+    assert hazard_decision.approval.quantity == pytest.approx(
+        calm_quantity * 0.5, abs=step
+    )
+    assert hazard_decision.approval.quantity <= calm_quantity * 0.5
     # The binding label reports the book's tightest cap, not a hazard-scaled one.
     assert (
         hazard_decision.approval.constraint_bindings
@@ -1834,3 +1847,214 @@ def test_arm_residual_stop_without_graft_uses_the_recorded_stop(tmp_path) -> Non
         if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
     ]
     assert new_stops and all(leg.stop_price == pytest.approx(62000.0) for leg in new_stops)
+
+
+# ═════════ ADD-1 S1 — the frame latch, generalized from PYRAMID-only to per-family ═════════
+#
+# The S2-2 latch comment described "small units chained on a frozen frame" verbatim, but the latch
+# itself was keyed on ``position_id`` alone and only consulted on the PYRAMID path — while the lane
+# that actually chained was SECONDARY (15 filled adds on one DOGE position). Re-keying to
+# (position_id, family) bounds every family per observation window and must leave the pyramid's own
+# behaviour byte-identical.
+
+
+def _permission_only_pyramid_scenario():
+    """A MOMENTUM scenario with NO fee-covered ADD rung = a permission-only pyramid plan."""
+    from types import SimpleNamespace
+
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+
+    return SimpleNamespace(
+        legs=(),
+        candidate=SimpleNamespace(
+            legs=(),
+            payoff=SimpleNamespace(
+                targets=(),
+                exit_policy=ExitPolicy(
+                    thesis_kind=ThesisKind.MOMENTUM,
+                    style=ExitStyle.SWING,
+                    runner_fraction=0.3,
+                ),
+            ),
+        ),
+    )
+
+
+def test_the_pyramid_frame_latch_still_issues_one_permission_per_frame(tmp_path) -> None:
+    """Byte-invariant: the pyramid keeps its "one permission per (position, frame)" behaviour."""
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    stored = _permission_only_pyramid_scenario()
+
+    first = pipeline._planned_add_leg(stored, position, "frame-A")
+    assert first is not None and first.band is None  # a permission-only pyramid plan
+    assert pipeline._planned_add_leg(stored, position, "frame-A") is None  # latched
+    # A NEW observation window re-opens it (that is the whole point: the reads can have changed).
+    assert pipeline._planned_add_leg(stored, position, "frame-B") is not None
+
+
+def test_the_latch_is_per_family_so_the_two_add_lanes_cannot_latch_each_other(tmp_path) -> None:
+    """The generalization's load-bearing property: family-keyed, not position-keyed.
+
+    A pyramid permission issued on this frame must NOT consume the secondary lane's window (they
+    consume different rungs and are justified by different reads), and vice versa.
+    """
+    from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
+    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    position_id = pipeline._position_id(position)
+
+    assert pipeline._planned_add_leg(_permission_only_pyramid_scenario(), position, "frame-A")
+    assert pipeline._add_frame_latched(position_id, PYRAMID_LEG_PREFIX, "frame-A") is True
+    assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, "frame-A") is False
+
+    pipeline._latch_add_frame(position_id, SECONDARY_LEG_PREFIX, "frame-A")
+    assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, "frame-A") is True
+    # ... and neither latch leaks into the next window.
+    assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, "frame-B") is False
+    assert pipeline._add_frame_latched(position_id, PYRAMID_LEG_PREFIX, "frame-B") is False
+
+
+def test_the_secondary_frame_latch_bounds_the_chain_inside_one_window(tmp_path) -> None:
+    """THE 15-ADD CHAIN, at the layer that owns the latch state.
+
+    Live shape: the same frozen frame produced tick after tick, each electing a DIFFERENT fresh
+    scenario id (the previous one now durably consumed), so nothing per-signal could stop it. Once the
+    window is latched the tick passes ``secondary_add_latched=True`` into the pure service and no
+    permission is issued at all, whatever new id arrives.
+    """
+    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    position_id = pipeline._position_id(position)
+
+    assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, "frame-frozen") is False
+    pipeline._latch_add_frame(position_id, SECONDARY_LEG_PREFIX, "frame-frozen")
+    # Every later tick on the SAME watermark is refused, regardless of how many fresh ids appear.
+    for _ in range(5):
+        assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, "frame-frozen") is True
+    # A genuinely new observation window is required for the next unit.
+    assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, "frame-next") is False
+
+
+def test_a_frameless_caller_is_never_latched(tmp_path) -> None:
+    # The latch is a per-OBSERVATION-WINDOW bound; with no frame identity there is nothing to compare,
+    # so it must neither block nor record (the pre-latch callers stay byte-identical).
+    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    position_id = pipeline._position_id(position)
+
+    pipeline._latch_add_frame(position_id, SECONDARY_LEG_PREFIX, None)
+    assert pipeline._add_frame_latch == {}
+    assert pipeline._add_frame_latched(position_id, SECONDARY_LEG_PREFIX, None) is False
+
+
+def test_the_production_tick_actually_passes_the_secondary_latch(tmp_path, monkeypatch) -> None:
+    """WIRING (배선은 소비자까지가 완결): the pure gate is only real if the tick supplies it.
+
+    ``run_manage_tick``'s ``secondary_add_latched`` defaults to False, so a producer-only latch would
+    be a silent no-op — exactly the failure class that left the hazard sizing dial dead for weeks.
+    This captures the kwargs the REAL tick is called with (the real function still runs), asserts the
+    latch is threaded, and asserts it flips once the window is latched.
+    """
+    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    import auto_trade.app.manage_execution as manage_execution_module
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+
+    captured: list[dict] = []
+    real_tick = manage_execution_module.run_manage_tick
+
+    def _recording_tick(*args, **kwargs):
+        captured.append(kwargs)
+        return real_tick(*args, **kwargs)
+
+    monkeypatch.setattr(manage_execution_module, "run_manage_tick", _recording_tick)
+
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    assert pipeline.run_once(_ADD_NOW + timedelta(seconds=1)).position_errors == ()
+    assert captured, "the manage tick did not run"
+    assert captured[-1]["secondary_add_latched"] is False  # an unlatched window
+    assert pipeline._add_frame_latch == {}  # nothing latched it (no secondary add was assembled)
+
+    # Latch the exact window this tick observed (the ManageFrame id the pipeline minted from the
+    # snapshot), then re-run on the SAME frame: the tick must now be handed True.
+    observed_frame_id = f"manage:add-benign:BTCUSDT:{pipeline._position_id(position)}"
+    pipeline._latch_add_frame(
+        pipeline._position_id(position), SECONDARY_LEG_PREFIX, observed_frame_id
+    )
+    captured.clear()
+    assert pipeline.run_once(_ADD_NOW + timedelta(seconds=1)).position_errors == ()
+    assert captured[-1]["secondary_add_latched"] is True
+
+
+def test_the_latch_backstop_evicts_only_closed_positions(tmp_path) -> None:
+    """FIX-A (codex S2): the memory backstop must not break the family isolation it guards.
+
+    THE DEFECT: at the cap the latch used to ``clear()`` WHOLESALE, so secondary entries accumulating
+    from closed-position turnover would evict a LIVE pyramid latch — re-opening its permission on the
+    same frozen frame, which is the exact chain the latch exists to stop. Eviction is now selective:
+    inactive first, live never (until the unreachable all-live branch).
+    """
+    from auto_trade.app.manage_execution import _NO_EFFECT_MEMO_CAP
+    from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
+    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    live_id = pipeline._position_id(position)
+
+    # The live position holds a PYRAMID latch on the current frame.
+    pipeline._prune_add_frame_latch(frozenset({live_id}))
+    pipeline._latch_add_frame(live_id, PYRAMID_LEG_PREFIX, "frame-frozen")
+    # ... and the process has since accumulated latches for long-closed positions up to the cap.
+    for index in range(_NO_EFFECT_MEMO_CAP):
+        pipeline._add_frame_latch[(f"closed-position-{index}", SECONDARY_LEG_PREFIX)] = "old-frame"
+    assert len(pipeline._add_frame_latch) > _NO_EFFECT_MEMO_CAP
+
+    # One more latch trips the backstop. Pre-FIX-A this cleared everything and the live pyramid
+    # permission re-opened on "frame-frozen"; now only the closed-position entries go.
+    pipeline._latch_add_frame(live_id, SECONDARY_LEG_PREFIX, "frame-frozen")
+
+    assert pipeline._add_frame_latched(live_id, PYRAMID_LEG_PREFIX, "frame-frozen") is True
+    assert pipeline._add_frame_latched(live_id, SECONDARY_LEG_PREFIX, "frame-frozen") is True
+    assert not any(
+        key[0].startswith("closed-position-") for key in pipeline._add_frame_latch
+    )
+
+
+def test_the_tick_prunes_latches_of_positions_that_closed(tmp_path) -> None:
+    """Closed-position turnover is what makes the latch grow, so the tick retires exactly that.
+
+    Also covers the empty-book path: a tick that finds NO open position still prunes (otherwise the
+    latch would only ever be cleaned while positions exist — i.e. never at the moment its entries
+    become stale).
+    """
+    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    live_id = pipeline._position_id(position)
+
+    pipeline._latch_add_frame(live_id, SECONDARY_LEG_PREFIX, "frame-1")
+    pipeline._latch_add_frame("gone-position", SECONDARY_LEG_PREFIX, "frame-1")
+
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    assert pipeline.run_once(_ADD_NOW + timedelta(seconds=1)).position_errors == ()
+
+    assert (live_id, SECONDARY_LEG_PREFIX) in pipeline._add_frame_latch      # still open -> kept
+    assert ("gone-position", SECONDARY_LEG_PREFIX) not in pipeline._add_frame_latch
+    assert pipeline._latch_active_position_ids == frozenset({live_id})

@@ -54,6 +54,11 @@ def _decision_and_intent():
         margin_mode="isolated",
         as_of=NOW - timedelta(minutes=1),
         expires_at=NOW + timedelta(hours=1),
+        # ADD-1 venue order grid — fine step / permissive minimums (this test builds an order from a
+        # real risk approval; the dust filters are exercised in the risk tests).
+        step_size=0.001,
+        min_quantity=0.001,
+        min_notional=5.0,
     )
     decision = evaluate_entry_intent(
         intent,

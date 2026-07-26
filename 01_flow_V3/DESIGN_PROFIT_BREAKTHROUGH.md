@@ -843,6 +843,9 @@ no_improvement 84(15%)** — 현행 런 1위 차단자는 증명 문턱이 아�
 | 3b | **feasibility 비용 단위 불일치**: `edge.py:163-168` `max(cost_r_tail[정책스톱 단위], execution_cost_tail_r[무효화 단위])` — 무효화 단위가 ~5배 부풀어 항상 승리(보수 방향) | S2 **휴면**(graduated 셀 0) | **셀 졸업 슬라이스 전에 수정 필수** — 졸업이 켜지는 순간 edge 게이트 과조임이 활성화. 수정 = 정책스톱 계산을 앞으로 끌어 `× (invalidation_fraction/stop_fraction)` 환산(게이트 재배치라 별 슬라이스) |
 | 3c | **invalidation 경계·entry_band 미영속** — `execution_order_facts.stop_price` 는 정책 스톱뿐, 원본은 reaper 대상 `scenarios` 뿐이라 "사망선이 진입에서 몇 R였나" 사후 측정 불가 | S2 증거 갭 | D0 계열 1슬라이스(진입 체결 시 invalidation_price·band 영속). A5/A6 감사가 (b) 판정을 데이터로 못 닫은 직접 원인 |
 | 3d | **미졸업 무기의 활성·사이징 정책 기제 부재** — "숏 edge 미입증" 같은 보류를 집행할 코드가 없다(StrategyState 2값·미졸업 셀은 경제 게이트 스킵). A6/C1/C2 동일 클래스 | S2 아키텍처 갭 | CalibrationStore 졸업 축은 기존재 — 배선 문제. scout 사이징(미졸업 셀 축소 배수) 설계 판정 필요 |
+| 3e | **durable add-plan 등록**(포지션 오픈 시 유닛 수·가격대·크기 사다리를 durable 선언, 집행은 plan 소진까지만 — Turtle 완전형·대표님 "미리 계획" 지시의 종단형) | 설계 후속 | ADD-2(규율 프로파일 편입)가 즉시 수술이고, 이것은 P2-M6 종단 계약+P2-D0 닫힌 뒤 08_manage/plan.md 슬라이스로. 신규 durable SSOT 라 소유권 판정(04 vs 08) 선행 |
+| 3f | **관리 계획 좌표 3종이 현대 무기에서 전부 미발화** — `exit_policy` 선언 시 TP1·scenario_expiry·time_budget 을 설정하지 않음(`manage_execution.py:2359-2394`). 18무기 전부 thesis_kind 선언이라 실운영 계획 좌표는 무효화 경계+LADDER rung 뿐 | 정보(의도된 S6 설계) | 신호 기반 청산 재설계(TP 제거→signal_health)의 의도된 결과 — 결함 아님. 단 "관리가 계획을 참조하는 면적"이 좁다는 사실은 add-plan(3e) 설계 시 입력 |
+| 3g | **문서 드리프트**: `PLAN.md:79-80`·`08_manage/plan.md:155-157·230-235` 가 M6 secondary 를 미착수/"live producer 없음"으로 기재 — 실제는 배치-10 으로 라이브(producer·geometry·service 배선 완비). 계획 SSOT 가 라이브 기능을 모르는 상태가 "캡 없이 배포"의 배경 | 0-DOC | ADD-2 배포 시 함께 동기화 |
 | 4 | secondary 발화율·`available_at` 상한 | 측정 | 페이퍼 표본이 답할 문제(저널 사유 3종으로 측정 가능하게 배선됨) |
 | 5 | M6 e2e 체결 포함 완전 흐름 | 테스트 | exit 레인 전체 하니스 필요 |
 | 6 | REDUCE 고아 reaper · 대시보드 M10/GEX 표면 · abstain 절벽 · walk-forward O(N²) | S2/S3 | 각각 별 슬라이스(배치-3~8 검수 이월분) |

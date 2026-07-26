@@ -27,6 +27,7 @@ from auto_trade.manage.adds import (
     PYRAMID_PROOF_R_KEY,
     PYRAMID_RETRACE_MAX_R_KEY,
     PYRAMID_RETRACE_MIN_R_KEY,
+    SECONDARY_MAX_ADDS_KEY,
     AddConfig,
 )
 from auto_trade.manage.barrier_facts import (
@@ -102,6 +103,7 @@ _DIAL_FIELDS = {
     BREAKEVEN_EARNED_R_KEY: ("soft", "be_earn_r", 0.8),
     PYRAMID_PROOF_R_KEY: ("add", "pyramid_proof_r", 0.75),
     PYRAMID_MAX_ADDS_KEY: ("add", "pyramid_max_adds", 4),
+    SECONDARY_MAX_ADDS_KEY: ("add", "secondary_max_adds_per_position", 2),
     PYRAMID_RETRACE_MIN_R_KEY: ("add", "rebound_retrace_min_r", 0.3),
     PYRAMID_RETRACE_MAX_R_KEY: ("add", "rebound_retrace_max_r", 0.4),
     PROFIT_BARRIER_MIN_FAVORABLE_R_KEY: ("profit_barrier", "min_favorable_r", 0.4),

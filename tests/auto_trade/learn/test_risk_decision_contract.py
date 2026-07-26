@@ -262,3 +262,29 @@ def test_the_plane_is_durable_across_reopen(tmp_path) -> None:
 def test_store_rejects_a_foreign_payload(tmp_path) -> None:
     with pytest.raises(TypeError, match="RiskDecisionRecord"):
         _store(tmp_path).record({"verdict": "allowed"})
+
+
+def test_the_add_1_dust_refusal_reasons_land_in_the_verdict_plane(tmp_path) -> None:
+    """ADD-1: the two new refusal causes are readable back off the durable plane.
+
+    The plane keeps reason codes as free-form typed strings (no allowlist), which is what lets a new
+    gate become measurable the day it ships — but "no allowlist" is only useful if it is ASSERTED, so
+    the next campaign can count ``below_venue_minimum`` / ``add_below_min_unit`` without a schema
+    change. Both are ADD-lane refusals, so the lane label rides along.
+    """
+    store = SqliteRiskDecisionStore(tmp_path / "risk_decisions.sqlite3")
+    for reason in ("below_venue_minimum", "add_below_min_unit"):
+        assert store.record(
+            _record(
+                lane=RiskLane.ADD,
+                intent_id=f"intent-{reason}",
+                reasons=(reason,),
+                sizing_outcome=reason,
+                sizing_candidates={"proof_cushion": 0.16, "trade_risk": 8_900.0},
+                bindings=("proof_cushion",),
+            )
+        )
+    rows = store.records(lane=RiskLane.ADD)
+    stored = {row.reasons[0] for row in rows}
+    assert {"below_venue_minimum", "add_below_min_unit"} <= stored
+    assert all(row.lane is RiskLane.ADD for row in rows)

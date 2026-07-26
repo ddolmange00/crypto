@@ -129,6 +129,11 @@ NUMERIC_TUNING_KEYS = frozenset(
         "manage.pyramid_retrace_min_r",
         "manage.pyramid_retrace_max_r",
         "manage.pyramid_min_room_atr",
+        # ADD-1 (2026-07-27): 2차신호(secondary) add 의 **포지션당 유닛 상한**. 이 축이 없어서 한
+        # 포지션에 15회(DOGE)·10회(ETH) 추매가 들어갔다 — 피라미드 계열엔 있던 카운트 캡이 secondary
+        # 계열엔 없었다(식별자가 시나리오 id 라 새 시나리오마다 새 권한). 기본값 3 = pyramid 와 동일
+        # (Turtle 4유닛 계보, manage/adds.py 근거 주석 참조).
+        "manage.secondary_max_adds_per_position",
         # 구조 배리어 익절 (manage/barrier_facts.py):
         "manage.profit_barrier_min_favorable_r",
         "risk.edge_slope",
@@ -167,6 +172,10 @@ NUMERIC_TUNING_KEYS = frozenset(
         "risk.style_base_r_scalp",
         "risk.style_base_r_day",
         "risk.style_base_r_swing",
+        # ADD-1 (2026-07-27): 추매 1건의 **최소 유의미 크기** = 현재 보유수량 대비 비율. 거래소
+        # minNotional($5~20)만으로는 $0.16 추매가 통과해 수수료만 물었다. 기본 0.25 = Turtle 4유닛
+        # 계보(마지막 유닛이 완성 포지션의 1/4). 근거 = risk/models.py RiskLimits 필드 주석.
+        "risk.min_add_fraction_of_open",
         "conditions.regime_adx_trend",
         "conditions.regime_adx_range",
         "conditions.regime_hurst_trend",
@@ -258,6 +267,9 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "manage.pyramid_retrace_min_r": (0.0, 5.0),
         "manage.pyramid_retrace_max_r": (0.0, 0.5),
         "manage.pyramid_min_room_atr": (0.0, 10.0),
+        # secondary 유닛 상한(현재 3, 정수 절단). 상한 20 = pyramid_max_adds 와 같은 "이 값이면 캡이
+        # 무의미" 선. 낮추는 방향(조이기)은 항상 허용된다.
+        "manage.secondary_max_adds_per_position": (0.0, 20.0),
         # 구조 배리어 거부 익절의 승자 하한(현재 0.3R).
         "manage.profit_barrier_min_favorable_r": (0.0, 5.0),
         "risk.edge_slope": (0.0, 1.0),
@@ -284,6 +296,9 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "risk.style_base_r_scalp": (0.0, 0.5),
         "risk.style_base_r_day": (0.0, 0.5),
         "risk.style_base_r_swing": (0.0, 0.5),
+        # 최소 유의미 추매 비율. dataclass 가 (0,1] 을 강제하므로 bounds 도 동일(이중 방어). 1.0 =
+        # "추매는 최소한 현재 포지션과 같은 크기여야 한다"(사실상 ADD 봉쇄)가 상한이다.
+        "risk.min_add_fraction_of_open": (0.0, 1.0),
         "conditions.regime_adx_trend": (0.0, 100.0),
         "conditions.regime_adx_range": (0.0, 100.0),
         "conditions.regime_hurst_trend": (0.0, 1.0),

@@ -56,7 +56,11 @@ from auto_trade.app.runtime import RuntimeController
 from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.ticks import RuntimeTicks
-from auto_trade.app.venue_bracket import ConfigVenueBracketPort, config_bracket_version
+from auto_trade.app.venue_bracket import (
+    ConfigVenueBracketPort,
+    config_bracket_version,
+    fetch_venue_quantity_filters,
+)
 from auto_trade.app.worker_group import AppWorkerGroup
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
@@ -233,6 +237,7 @@ def _risk_limits_from_tuning(
         ("max_symbol_notional_fraction", "risk.max_symbol_notional_fraction"),
         ("max_daily_loss_fraction", "risk.max_daily_loss_fraction"),
         ("max_drawdown_fraction", "risk.max_drawdown_fraction"),
+        ("min_add_fraction_of_open", "risk.min_add_fraction_of_open"),
     ):
         value = tuning.get(key)
         if value is not None:
@@ -626,7 +631,14 @@ def build_runtime(
         correlation_clusters=_correlation_clusters(config),
         kill_tuning=kill_tuning,
     )
-    bracket_port = ConfigVenueBracketPort(config)
+    # ADD-1 venue order-grid source: ONE public, credential-free GET of ``/fapi/v1/exchangeInfo`` at
+    # composition, resolved per symbol against the measured fallback snapshot (any fetch failure ->
+    # fallback, logged, never a boot abort). It is fetched HERE rather than lazily in the port because
+    # ``bracket_port.current`` runs on the risk path of every entry/manage tick and must not do I/O.
+    bracket_port = ConfigVenueBracketPort(
+        config,
+        quantity_filters=fetch_venue_quantity_filters(rest_transport, config.symbols),
+    )
 
     entry_pipeline = EntryExecutionPipeline(
         scenario_store=scenario_store,

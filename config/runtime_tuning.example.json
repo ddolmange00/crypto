@@ -30,6 +30,8 @@
   "_risk.max_symbol_notional_fraction": "심볼당 명목가 상한 = 자본의 200%. 범위 (0,10].",
   "risk.max_leverage": 10,
   "_risk.max_leverage": "최대 레버리지. 범위 (0,25]. 청산버퍼 게이트가 별도로 물린다.",
+  "risk.min_add_fraction_of_open": 0.25,
+  "_risk.min_add_fraction_of_open": "추매(ADD) 1건의 **최소 유의미 크기** = 현재 보유수량 대비 비율. 거래소 최소주문($5~50)만으로는 $0.16 추매가 통과해 수수료만 물었다(2026-07-27 실측: 한 포지션 15회 먼지 추매). 기본 0.25 = Turtle 4유닛 계보(마지막 유닛이 완성 포지션의 1/4)라 정상 유닛은 안 막고 부스러기만 막는다. 미달이면 크기를 올려 맞추지 않고 **DENY**(add_below_min_unit). 범위 (0,1]. 진입(ENTRY)·청산에는 적용되지 않는다.",
 
   "_3_손실_차단": "여기 걸리면 신규 진입이 막힌다(kill)",
   "risk.max_daily_loss_fraction": 0.05,
@@ -80,6 +82,8 @@
   "_manage.pyramid_retrace_*": "얕은 되돌림 밴드(고점 대비 R). min 밑 = 눌림 없음(추격 금지), max 위 = 추세 훼손(추가 금지). max 는 lifecycle giveback cap(0.5R = EXHAUSTION_GIVEBACK 발화선)이 실효 천장이라 **범위 자체가 (0,0.5]** — 그 위 값은 조용히 무시되지 않고 부팅에서 거부된다(더 넓히려면 giveback cap 을 바꾸는 설계 변경이 필요). min < max 필수, min 범위 (0,5].",
   "manage.pyramid_min_room_atr": 1.0,
   "_manage.pyramid_min_room_atr": "다음 반대편 매물대까지 최소 runway(ATR 배수). 배리어 코앞 불타기 방지. 범위 (0,10].",
+  "manage.secondary_max_adds_per_position": 3,
+  "_manage.secondary_max_adds_per_position": "포지션당 **2차신호(secondary) 추매** 횟수 상한. 불타기와 같은 Turtle 4유닛 계보라 기본값도 동일(3). 이 축이 없어서 한 포지션에 15회(DOGE)·10회(ETH) 추매가 들어갔다 — secondary 권한 식별자가 '시나리오 id'라 스캔마다 새 권한이 발급됐고 포지션 단위 상한이 없었다(2026-07-27 실측 결함). 정수, 범위 (0,20].",
 
   "_7_구조_배리어_익절": "이익 중 이동이 매물대에서 거부되면(관통 후 되돌아 마감) 그 자리서 뱅크",
   "manage.profit_barrier_min_favorable_r": 0.3,
