@@ -27,9 +27,12 @@ from auto_trade.levels.models import (
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.payoff import (
     STOP_ABSTAIN_BELOW_PROOF,
+    STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+    STOP_ABSTAIN_FLOOR_UNUSABLE,
     STOP_ABSTAIN_NO_ANCHOR,
     STOP_ABSTAIN_NO_IMPROVEMENT,
     STOP_ABSTAIN_PEAK_UNAVAILABLE,
+    STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE,
     STOP_ABSTAIN_RUNG_PRESERVED,
     STOP_CANDIDATE_ACCEPTED,
     PayoffConfig,
@@ -765,10 +768,26 @@ def test_noise_floor_outcome_separates_an_unmeasurable_peak_from_a_young_one():
         frame, _flat_rising_candles(), CFG, 85.0, CFG.min_proven_r
     )
     assert proven.stop == pytest.approx(85.0) and proven.reason == STOP_CANDIDATE_ACCEPTED
-    # proven, but the candidate does not improve on the recorded stop -> no-retreat, not below_proof.
+    # proven, but the CLAMPED candidate does not improve on the recorded stop -> the FLOOR is the
+    # binding constraint (RUN-1 stage split: NOT the producer's ``no_improvement``, which would send
+    # the reader looking at the structure anchor instead of at the fee/ATR floor).
     tight = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=90.0))
     stale = noise_floored_stop_outcome(tight, _flat_rising_candles(), CFG, 85.0, 2.0)
-    assert stale.stop is None and stale.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+    assert stale.stop is None and stale.reason == STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT
+    assert stale.reason != STOP_ABSTAIN_NO_IMPROVEMENT
+
+
+def test_noise_floor_outcome_reports_a_degenerate_clamp_as_a_floor_defect():
+    # RUN-1: the clamp itself produced an unusable level (the floor is wider than the mark, so
+    # ``mark - floor`` is not a price). That is a DATA defect owned by THIS stage, not the producer's
+    # (normal, self-resolving) "no structural anchor" — a census that merged them would hide a
+    # permanently pinned stop inside a benign bucket. ATR 30 vs a mark of 1.0 forces it.
+    # (The sibling ``floor is None`` branch — an unusable mark — is defensive only: ManageFrame's own
+    # validator already refuses a non-finite/non-positive mark_price.)
+    penny = _frame(mark_price=1.0, position=_position(entry_price=100.0, current_stop=0.5))
+    outcome = noise_floored_stop_outcome(penny, _flat_rising_candles(), CFG, 0.9, 2.0)
+    assert outcome.stop is None and outcome.reason == STOP_ABSTAIN_FLOOR_UNUSABLE
+    assert outcome.reason != STOP_ABSTAIN_NO_ANCHOR
 
 
 def test_rung_preserving_outcome_attributes_the_cap():
@@ -778,12 +797,36 @@ def test_rung_preserving_outcome_attributes_the_cap():
     # Rung planned: the stop may rise only to the invalidation.
     capped = rung_preserving_stop_outcome(Side.LONG, 98.0, 90.0, True, 96.0)
     assert capped.stop == pytest.approx(96.0) and capped.reason == STOP_CANDIDATE_ACCEPTED
-    # Capped level no longer improves -> the CAP is what blocked the advance.
+    # Capped level no longer improves -> the CAP is what blocked the advance. Self-resolving: the
+    # hold ends when the rung fills or retires.
     blocked = rung_preserving_stop_outcome(Side.LONG, 98.0, 96.0, True, 96.0)
     assert blocked.stop is None and blocked.reason == STOP_ABSTAIN_RUNG_PRESERVED
-    # No invalidation to prove the raise clears the fill zone -> same attribution.
+    # RUN-1 split: no invalidation to prove the raise clears the fill zone is a DIFFERENT state —
+    # the cap could not be computed at all, so the stop is pinned until that data appears.
     unprovable = rung_preserving_stop_outcome(Side.LONG, 98.0, 90.0, True, None)
-    assert unprovable.stop is None and unprovable.reason == STOP_ABSTAIN_RUNG_PRESERVED
+    assert unprovable.stop is None and unprovable.reason == STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE
+    assert unprovable.reason != STOP_ABSTAIN_RUNG_PRESERVED
+    # A degenerate cap is the same unmeasurable state.
+    degenerate = rung_preserving_stop_outcome(Side.LONG, 98.0, 90.0, True, -1.0)
+    assert degenerate.stop is None
+    assert degenerate.reason == STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE
+
+
+def test_every_stage_owns_a_distinct_abstain_code():
+    # The whole point of the RUN-1 split: no two STAGES may share a string, or the census cannot say
+    # which one blocked the advance (and the remedies differ — anchor vs floor vs cap vs data).
+    codes = (
+        STOP_ABSTAIN_BELOW_PROOF,
+        STOP_ABSTAIN_PEAK_UNAVAILABLE,
+        STOP_ABSTAIN_NO_ANCHOR,
+        STOP_ABSTAIN_NO_IMPROVEMENT,
+        STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+        STOP_ABSTAIN_FLOOR_UNUSABLE,
+        STOP_ABSTAIN_RUNG_PRESERVED,
+        STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE,
+    )
+    assert len(set(codes)) == len(codes)
+    assert STOP_CANDIDATE_ACCEPTED not in codes
 
 
 def test_plain_stop_functions_stay_thin_wrappers_over_the_outcomes():

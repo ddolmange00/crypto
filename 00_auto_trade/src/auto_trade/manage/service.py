@@ -123,7 +123,6 @@ from auto_trade.manage.models import (
 )
 from auto_trade.manage.payoff import (
     STOP_ABSTAIN_BELOW_PROOF,
-    STOP_CANDIDATE_ACCEPTED,
     PayoffConfig,
     StopCandidateOutcome,
     breakeven_stop,
@@ -180,12 +179,29 @@ REASON_ADD_INTENT_ASSEMBLED = "add_intent_assembled"
 REASON_HOLD = "hold"
 # A profit-protect TIGHTEN_STOP fired but no protective stop candidate could be computed / improved:
 # a visible journaled skip, never a crash or a silent no-op. F8 (SL-1) SUFFIXES this base reason with
-# the producer's abstain code (``:below_proof`` / ``:no_anchor`` / ``:no_improvement`` /
-# ``:rung_preserved`` — payoff.STOP_ABSTAIN_*) so the most frequent manage outcome is attributable
-# instead of one opaque bucket. The base string stays the PREFIX, so any prefix-matching consumer
-# (log/journal readers) keeps working; the bare reason survives only for the (unreachable-today)
-# case where the elected TIGHTEN never ran the candidate lane.
+# the producing STAGE's abstain code (``:below_proof`` / ``:no_anchor`` / ``:no_improvement`` /
+# ``:floor_no_improvement`` / ``:rung_preserved`` / ... — payoff.STOP_ABSTAIN_*) so the most frequent
+# manage outcome is attributable instead of one opaque bucket. The base string stays the PREFIX, so
+# any prefix-matching consumer (log/journal readers) keeps working; the bare reason survives only for
+# the (unreachable-today) case where the elected TIGHTEN never ran the candidate lane.
+#
+# LIVE STATUS (measured 2026-07-27, logs/v3_runtime.log): the bare form is 100% PRE-F8. All 153,964
+# bare lines sit before the ``crypto_ctl start 2026-07-26T09:45:41+09:00`` restart that deployed F8
+# (ec29a619, committed 09:45:20 — 21s earlier); after it there are 0 bare lines in 24,668 tighten
+# decisions, every one subtyped. So the elected-TIGHTEN lane is fully attributed and the bare string
+# is a legacy-log artifact, NOT a live hole — the remaining ambiguity was WITHIN the codes (two
+# stages sharing one string), closed by the stage split in payoff.py.
 REASON_NO_STOP_CANDIDATE = "no_stop_candidate"
+# A stop candidate WAS produced and accepted by the candidate lane, and the directive assembler then
+# rejected it (the version CAS / no-retreat funnel in ``intent.build_tighten_directive``). A DIFFERENT
+# class from "no candidate": there was a level, and a downstream GATE refused it. Suffixed with that
+# gate's own name (``:stale_version`` / ``:no_improvement`` — manage.stops.StopUpdateOutcome) so the
+# census can name it. Unreachable on today's wiring (the candidate lane already enforces no-retreat
+# against the same ``current_stop``, and the decision's version is the frame's own), which is exactly
+# why it must be journaled distinctly if it ever does fire: returning the gate's bare reason made it
+# indistinguishable from the candidate lane's identically-named abstain and invisible to a
+# ``no_stop_candidate``-prefixed census.
+REASON_STOP_CANDIDATE_REJECTED = "stop_candidate_rejected"
 # A companion CANCEL_RESTING (42j-b) was assembled beside the elected exit: a planned add rung is
 # retired durably because the thesis was invalidated this tick (the position is NOT being fully
 # flattened — a full flatten reaps the scenario, so no companion is produced there).
@@ -223,8 +239,17 @@ REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT = "secondary_add_blocked_by_adverse_cont
 
 
 def no_stop_candidate_reason(abstain: Optional[str]) -> str:
-    """``no_stop_candidate`` (+ ``:<abstain code>`` when the producer supplied one) — F8."""
-    if not abstain or abstain == STOP_CANDIDATE_ACCEPTED:
+    """``no_stop_candidate`` (+ ``:<abstain code>`` when the producer supplied one) — F8.
+
+    Only a MISSING code (``None``) folds to the bare string. ``accepted`` used to fold too, which
+    DELETED information: an accepted candidate that produced no directive is a downstream REJECTION
+    (:data:`REASON_STOP_CANDIDATE_REJECTED`), not an absent candidate, and burying it in the bare
+    bucket is precisely the attribution hole this lane exists to close. It cannot occur today
+    (:class:`~auto_trade.manage.payoff.StopCandidateOutcome` forbids an absent stop carrying
+    ``accepted``, and the caller only passes a code when ``stop is None``), so surfacing it as a
+    visible ``no_stop_candidate:accepted`` anomaly costs nothing and hides nothing.
+    """
+    if not abstain:
         return REASON_NO_STOP_CANDIDATE
     return f"{REASON_NO_STOP_CANDIDATE}:{abstain}"
 
@@ -1668,12 +1693,20 @@ def _tighten_stop_candidate(
     when only one exists, and whatever survives still passes the SAME earned-progress + noise floor,
     rung cap, and no-retreat CAS funnel.
 
-    ABSTAIN ATTRIBUTION (F8): the returned :class:`StopCandidateOutcome` carries the stage that
-    abstained — the producer (``no_anchor`` / ``below_proof`` / ``no_improvement``), the earned-progress
-    + noise floor, or the rung cap (``rung_preserved``). The caller journals it as
+    ABSTAIN ATTRIBUTION (F8 + the RUN-1 stage split): the returned :class:`StopCandidateOutcome`
+    carries the stage that abstained, and each stage owns its OWN codes so they can never be confused
+    in the census — producer (``no_anchor`` / ``below_proof`` / ``no_improvement``), earned-progress +
+    noise floor (``below_proof`` / ``peak_unavailable`` / ``floor_no_improvement`` / ``floor_unusable``),
+    rung cap (``rung_preserved`` / ``rung_cap_unavailable``). The caller journals it as
     ``no_stop_candidate:<code>``. On a BE∩EXHAUSTION co-fire where BOTH producers abstain, the reported
     reason is the BE producer's: BREAKEVEN_EARNED is the ELECTED situation and the trail is only its
     supplement here.
+
+    WHY THE STAGE MATTERS (measured): a lone ``no_improvement`` used to mean either "the structure
+    anchor never advanced past the recorded stop" (producer) or "it advanced and the noise-floor clamp
+    took it back inside" (floor) — 25% of the live tighten census behind one string with two opposite
+    remedies (loosen the trail vs. resize the floor). The three stages run in a fixed order here, so
+    each ``None`` is attributable to exactly one of them.
     """
     runner_slack_mult = _runner_slack_mult(
         firing_situations,
@@ -1911,6 +1944,12 @@ def _assemble_directive(
         outcome = build_tighten_directive(
             decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
         )
+        if outcome.directive is None:
+            # ACCEPTED-then-REJECTED: the candidate lane produced a level and the CAS funnel refused
+            # it. Its bare gate name (``stale_version`` / ``no_improvement``) collides verbatim with
+            # the candidate lane's own abstain vocabulary and carries no ``no_stop_candidate`` prefix,
+            # so a census reading either bucket would MISS it entirely. Name the class and the gate.
+            return None, f"{REASON_STOP_CANDIDATE_REJECTED}:{outcome.reason}"
         return outcome.directive, outcome.reason
     if action is ManageAction.REARM_PROTECTION:
         outcome = build_rearm_directive(
@@ -1941,6 +1980,7 @@ __all__ = [
     "REASON_CANCEL_RESTING_ASSEMBLED",
     "REASON_HOLD",
     "REASON_NO_STOP_CANDIDATE",
+    "REASON_STOP_CANDIDATE_REJECTED",
     "ManageHoldContext",
     "ManageJournalEntry",
     "ManageTickPlan",

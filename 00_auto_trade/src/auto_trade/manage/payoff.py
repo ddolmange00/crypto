@@ -87,12 +87,37 @@ TP1_SCALEOUT_BASE_KEY = "manage.tp1_scaleout_base"
 #     (no-retreat); the existing wider stop stands.
 #   * ``rung_preserved``  — the level was withheld to keep the stop OUT of a planned 2nd entry's
 #     fill zone (``rung_preserving_stop``).
+#
+# STAGE ATTRIBUTION (RUN-1, 2026-07-27). The tighten candidate passes through THREE stages —
+# producer (trail / breakeven) -> noise floor -> rung cap — and the first cut let the later stages
+# borrow the producer's vocabulary. A lone ``no_improvement`` therefore meant EITHER "the structure
+# anchor never advanced past the recorded stop" (remedy: the trail's anchor / slack) OR "the anchor
+# DID advance, and the noise-floor clamp pushed it back inside the recorded stop" (remedy: the floor
+# itself) — two different fixes behind one string, and 27% of the live tighten census (6,573 of
+# 24,668 decisions since the 07-26 F8 deploy) sat in it. The floor stage and the rung stage own
+# their own codes, so every abstain names the stage that produced it:
+#
+#   * ``floor_no_improvement`` — the candidate cleared the earned-progress gate and was then CLAMPED
+#     out of the noise band, and the clamped level no longer improves on ``current_stop``. The
+#     BINDING constraint is the fee/ATR floor, not the structure.
+#   * ``floor_unusable``       — the floor stage could not measure at all: an unusable mark (no
+#     reference to measure a distance from) or a degenerate clamped level. A DATA defect, split from
+#     ``no_anchor`` for the same reason ``peak_unavailable`` was split from ``below_proof``: the
+#     producer's ``no_anchor`` is a normal, self-resolving market state, this never resolves itself.
+#   * ``rung_cap_unavailable`` — a 2nd entry is in play but the cap could not be PROVEN: no usable
+#     invalidation price (or a degenerate capped level), so the raise cannot be shown to clear the
+#     fill zone and is withheld. Distinct from ``rung_preserved`` (the cap was computed and the stop
+#     is already saturated at it — the intended policy hold, which resolves when the rung fills or
+#     retires).
 STOP_CANDIDATE_ACCEPTED = "accepted"
 STOP_ABSTAIN_BELOW_PROOF = "below_proof"
 STOP_ABSTAIN_PEAK_UNAVAILABLE = "peak_unavailable"
 STOP_ABSTAIN_NO_ANCHOR = "no_anchor"
 STOP_ABSTAIN_NO_IMPROVEMENT = "no_improvement"
+STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT = "floor_no_improvement"
+STOP_ABSTAIN_FLOOR_UNUSABLE = "floor_unusable"
 STOP_ABSTAIN_RUNG_PRESERVED = "rung_preserved"
+STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE = "rung_cap_unavailable"
 
 # Float-representation equivalence for stop-vs-line comparisons (``stop_at_or_beyond``). The net-BE
 # line is RECOMPUTED per tick from ``entry x (1 +- fee)`` and the stop it produced makes a round trip
@@ -567,16 +592,22 @@ def noise_floored_stop_outcome(
     A missing ATR does NOT block the tighten: ``noise_floor_distance`` degrades to the fee floor
     (always computable), which is the load-bearing half. Only an unusable MARK -- no reference to
     measure any distance from -- abstains.
+
+    Every abstain that originates HERE names this stage (``floor_*`` / ``below_proof`` /
+    ``peak_unavailable``), so it can never be read as the producer's own ``no_anchor`` /
+    ``no_improvement`` — see the stage-attribution note in the vocabulary block above.
     """
     if candidate is None:
         # Nothing to floor: the producer upstream already abstained (its own reason is the
-        # attribution). Reported as ``no_anchor`` so this function is total.
+        # attribution). Reported as ``no_anchor`` so this function is total. Unreachable from the
+        # tighten lane (``service._tighten_stop_candidate`` returns the producer's reason before
+        # calling this), so it never competes with the producer's own code in the census.
         return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     position = frame.position
     mark = frame.mark_price
     floor = noise_floor_distance(mark, candles, config)
     if floor is None:
-        return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
+        return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
     current_stop = position.current_stop
 
     # THE EARNED-PROGRESS GATE (the condition-based grace, 대표님 2026-07-21). The clamp alone is
@@ -609,20 +640,22 @@ def noise_floored_stop_outcome(
     if position.side is Side.LONG:
         floored = min(candidate, mark - floor)
         if not (math.isfinite(floored) and floored > 0):
-            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
+            return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
         if current_stop is not None and floored <= current_stop:
-            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+            # The producer's level DID improve (it got this far); the CLAMP is what took it back
+            # inside the recorded stop. Attributed to the floor, not to the structure.
+            return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT)
         return StopCandidateOutcome(floored, STOP_CANDIDATE_ACCEPTED)
 
     if position.side is Side.SHORT:
         floored = max(candidate, mark + floor)
         if not math.isfinite(floored):
-            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
+            return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
         if current_stop is not None and floored >= current_stop:
-            return StopCandidateOutcome(None, STOP_ABSTAIN_NO_IMPROVEMENT)
+            return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT)
         return StopCandidateOutcome(floored, STOP_CANDIDATE_ACCEPTED)
 
-    return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
+    return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
 
 
 def scaling_cap_active(
@@ -720,9 +753,12 @@ def rung_preserving_stop_outcome(
     stands) rather than guess a cap. Loosening is impossible either way — a capped level that does not
     improve on ``current_stop`` also abstains, never retreats.
 
-    Every abstain here is attributed ``rung_preserved`` (F8): the caller only reaches this stage
-    with a candidate that ALREADY cleared the noise floor and no-retreat, so any ``None`` out of
-    this function was caused by the rung cap itself.
+    Every abstain here is caused by the rung cap itself (F8): the caller only reaches this stage
+    with a candidate that ALREADY cleared the noise floor and no-retreat. RUN-1 splits the two
+    states behind that cap, because they demand different answers: ``rung_preserved`` = the cap was
+    COMPUTED and the stop already sits at it (the intended hold, self-resolving when the rung fills
+    or retires), ``rung_cap_unavailable`` = the cap could not be computed at all (no usable
+    invalidation price), which pins the stop indefinitely and is a data defect, not a policy.
     """
     if candidate is None:
         # Nothing to cap (the upstream producer's own reason is the attribution).
@@ -731,7 +767,7 @@ def rung_preserving_stop_outcome(
         return StopCandidateOutcome(candidate, STOP_CANDIDATE_ACCEPTED)
     if invalidation_price is None or not math.isfinite(invalidation_price):
         # cannot prove the raise clears the fill zone → keep the existing stop
-        return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_PRESERVED)
+        return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE)
     # (rung_planned already encodes "a 2nd entry is pending OR one just filled and is unproven" —
     # see ``scaling_cap_active``.)
 
@@ -742,7 +778,8 @@ def rung_preserving_stop_outcome(
     else:
         return StopCandidateOutcome(candidate, STOP_CANDIDATE_ACCEPTED)
     if not (math.isfinite(capped) and capped > 0):
-        return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_PRESERVED)
+        # A degenerate cap is the same unmeasurable state as a missing invalidation price.
+        return StopCandidateOutcome(None, STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE)
     if current_stop is not None:
         improves = capped > current_stop if side is Side.LONG else capped < current_stop
         if not improves:
@@ -891,9 +928,12 @@ __all__ = [
     "TRAIL_RUNNER_SLACK_KEY",
     "TRAIL_RUNNER_SLACK_STRONG_KEY",
     "STOP_ABSTAIN_BELOW_PROOF",
+    "STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT",
+    "STOP_ABSTAIN_FLOOR_UNUSABLE",
     "STOP_ABSTAIN_NO_ANCHOR",
     "STOP_ABSTAIN_NO_IMPROVEMENT",
     "STOP_ABSTAIN_PEAK_UNAVAILABLE",
+    "STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE",
     "STOP_ABSTAIN_RUNG_PRESERVED",
     "STOP_CANDIDATE_ACCEPTED",
     "StopCandidateOutcome",

@@ -24,19 +24,31 @@ from auto_trade.levels.models import (
 )
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.intent import FlattenDirective, ReduceDirective, TightenDirective
-from auto_trade.manage.models import ManageAction, Situation
+from auto_trade.manage.models import (
+    ManageAction,
+    ProposedGeometry,
+    Situation,
+    SituationFact,
+)
+from auto_trade.manage.priority import resolve_manage_action
 from auto_trade.manage.payoff import (
     STOP_ABSTAIN_BELOW_PROOF,
+    STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+    STOP_ABSTAIN_FLOOR_UNUSABLE,
     STOP_ABSTAIN_NO_ANCHOR,
     STOP_ABSTAIN_NO_IMPROVEMENT,
     STOP_ABSTAIN_PEAK_UNAVAILABLE,
+    STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE,
     STOP_ABSTAIN_RUNG_PRESERVED,
+    STOP_CANDIDATE_ACCEPTED,
     PayoffConfig,
 )
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import (
     REASON_NO_STOP_CANDIDATE,
+    REASON_STOP_CANDIDATE_REJECTED,
     ManageTickPlan,
+    _assemble_directive,
     _tighten_stop_candidate,
     no_stop_candidate_reason,
     run_manage_tick,
@@ -327,11 +339,12 @@ def test_tighten_skip_reports_no_improvement_when_the_stop_is_already_tighter() 
     assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_NO_IMPROVEMENT)
 
 
-def test_tighten_skip_reports_rung_preserved_when_the_scaling_cap_holds_the_stop() -> None:
-    # F8 code 4/4: the trail level (85) improves on the recorded stop (80) and clears the noise floor,
-    # but the position is LARGER than it opened and not yet safely in profit at the new average, so
-    # the scaling cap is active. With no invalidation to prove the raise clears the 2nd-entry fill
-    # zone the stop is withheld — a deliberate policy hold, NOT a missing anchor.
+def test_tighten_skip_reports_the_cap_as_unprovable_without_an_invalidation() -> None:
+    # The trail level (85) improves on the recorded stop (80) and clears the noise floor, but the
+    # position is LARGER than it opened and not yet safely in profit at the new average, so the
+    # scaling cap is active. RUN-1: with NO invalidation price the cap cannot be COMPUTED, so the
+    # withheld stop is a data state (``rung_cap_unavailable``) that never resolves on its own — not
+    # the self-resolving policy hold (``rung_preserved``) the F8 cut lumped it with.
     position = _position(current_stop=80.0, open_quantity=2.0, initial_quantity=1.0)
     plan = _run(
         _frame(position, mark_price=110.0),
@@ -344,23 +357,98 @@ def test_tighten_skip_reports_rung_preserved_when_the_scaling_cap_holds_the_stop
     assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert plan.directive is None
-    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_RUNG_PRESERVED)
+    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE)
+
+
+def test_the_tighten_candidate_lane_separates_the_floor_from_the_producer() -> None:
+    # RUN-1, the 25%-of-the-census collision. SAME lane, SAME code name, TWO stages:
+    #  (1) the trail's own level does not beat the recorded stop -> the STRUCTURE never advanced;
+    #  (2) the trail's level DOES beat it, and the noise-floor clamp takes it back inside -> the
+    #      FLOOR is the binding constraint.
+    # A tightened conviction buffer (delta=-1 -> 0.6x, so buffer 9 < the 15 floor) is what lets the
+    # producer accept a level the floor then clamps away.
+    book = _book(supports=(_hvn_support(108.0, 109.0, 109.5),))
+    tight_conviction = Conviction(delta=-1.0, n_groups=2)
+    floor_bound = _tighten_stop_candidate(
+        Situation.EXHAUSTION_GIVEBACK,
+        _frame(_position(current_stop=97.0), mark_price=110.0),
+        level_book=book,
+        candles=_flat_rising_candles(),
+        conviction=tight_conviction,
+        config=_TRAIL_CFG,
+        bars_held=5,
+        max_favorable_r=1.2,
+    )
+    assert floor_bound.stop is None
+    assert floor_bound.reason == STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT
+    producer_bound = _tighten_stop_candidate(
+        Situation.EXHAUSTION_GIVEBACK,
+        # recorded stop 99.5 is already tighter than the trail level (108 - 9 = 99)
+        _frame(_position(current_stop=99.5), mark_price=110.0),
+        level_book=book,
+        candles=_flat_rising_candles(),
+        conviction=tight_conviction,
+        config=_TRAIL_CFG,
+        bars_held=5,
+        max_favorable_r=1.2,
+    )
+    assert producer_bound.stop is None
+    assert producer_bound.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+    # Two states, two journal strings — the census can now name which stage blocked the advance.
+    assert no_stop_candidate_reason(floor_bound.reason) != no_stop_candidate_reason(
+        producer_bound.reason
+    )
+
+
+def test_an_accepted_candidate_rejected_downstream_is_its_own_class() -> None:
+    # The other half of the attribution hole: the candidate lane ACCEPTED a level and the directive
+    # assembler's version CAS refused it. Journaling the gate's bare name (``stale_version``) put it
+    # in NEITHER census bucket — no ``no_stop_candidate`` prefix, and identical to the candidate
+    # lane's own vocabulary. It is now its own class, carrying the gate that refused it.
+    position = _position(current_stop=80.0)
+    frame = _frame(position, mark_price=110.0)
+    decision = resolve_manage_action(
+        position.position_id,
+        frame.frame_id,
+        position.position_version + 1,  # a stale manager: the CAS must refuse the write
+        (
+            SituationFact(
+                situation=Situation.EXHAUSTION_GIVEBACK,
+                observed_at=NOW,
+                evidence_refs=("ev-1",),
+            ),
+        ),
+        proposed_geometry=ProposedGeometry(stop_price=85.0),
+    )
+    assert decision.action is ManageAction.TIGHTEN_STOP
+    directive, reason = _assemble_directive(decision, frame, now=NOW, directive_ttl_sec=_TTL)
+    assert directive is None
+    assert reason == f"{REASON_STOP_CANDIDATE_REJECTED}:stale_version"
+    assert not reason.startswith(REASON_NO_STOP_CANDIDATE)
 
 
 def test_the_tighten_skip_codes_are_distinct_and_prefix_compatible() -> None:
-    # The whole point of F8: distinct states, distinct strings, one stable prefix for consumers.
+    # The whole point of F8 (+ the RUN-1 stage split): distinct states, distinct strings, one stable
+    # prefix for consumers.
     codes = [
         STOP_ABSTAIN_BELOW_PROOF,
         STOP_ABSTAIN_PEAK_UNAVAILABLE,
         STOP_ABSTAIN_NO_ANCHOR,
         STOP_ABSTAIN_NO_IMPROVEMENT,
+        STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+        STOP_ABSTAIN_FLOOR_UNUSABLE,
         STOP_ABSTAIN_RUNG_PRESERVED,
+        STOP_ABSTAIN_RUNG_CAP_UNAVAILABLE,
     ]
     reasons = [no_stop_candidate_reason(code) for code in codes]
     assert len(set(reasons)) == len(codes)
     assert all(reason.startswith(f"{REASON_NO_STOP_CANDIDATE}:") for reason in reasons)
-    # An accepted candidate never produces a skip reason; the bare legacy string is the only fallback.
+    # Only a MISSING code folds to the bare legacy string. An ``accepted`` code must NOT: an accepted
+    # candidate that produced no directive is a downstream REJECTION, and burying it in the bare
+    # bucket is the information deletion this lane exists to remove (it cannot occur today — the
+    # StopCandidateOutcome invariant forbids it — so this only keeps the fold from ever re-appearing).
     assert no_stop_candidate_reason(None) == REASON_NO_STOP_CANDIDATE
+    assert no_stop_candidate_reason(STOP_CANDIDATE_ACCEPTED) != REASON_NO_STOP_CANDIDATE
 
 
 def test_exhaustion_giveback_loses_the_p3_tiebreak_to_a_concurrent_tp1() -> None:
