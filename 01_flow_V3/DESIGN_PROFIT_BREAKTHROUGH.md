@@ -820,8 +820,18 @@ BTC stepSize 0.001 이면 관측된 **$0.95 ADD 는 수량 0 으로 양자화** 
 | HF-3 | hazard 적용점 재설계(결함 3건 동시 해소) | `e88c4910` |
 | **11** | **KILL-1 kill 2축 분리(entry 12·add 24, `>` 경계) + P2-KX 비용정직 반사실 + `daily_loss:` 실처분 승격**(drawdown:=관측 셋 — 해제 경로 부재로 승격 보류=KILL-2 대기) + stale-mark flatten 보류 게이트 + FIX-10 해제경로 lock + 운영자 표면 6곳 정직화 | `71190fab` — 4채널(codex×2·grok·safety/quant) S0 4건 전부 봉합 · 4891 passed · **배포 07-27 03:3x PID 35101** |
 
+| **12** | RUN-1 abstain 귀속 완성 — 단계 충돌 코드 분할(floor/생산자/캡/하류기각), 계측 전용 거동 0. bare 86% 전제는 반증(F8 배포 전 로그가 전부) — 라쳇 실발화율 권위값 = 배포 후 tighten 전용 **0.32%** | `867d7463` — 4895 passed · 배포 07-27 03:5x PID 58384 |
+| **13** | **WPN-1 A5/A6 전제 구현 수술** — A5 추세강도 게이트 승급·되돌림 ATR 정규화·트리거 확증 승급 / A6 바운스 실재+거절 3항+4h conjunction(브리프 공식 De Morgan 동치를 구현자가 정정)+확증 승급. 예상 잔존율 A5 ~12%·A6 ~11.5%(전제 없는 발화 제거) | `179b5cc8` — grok S0=0(S2 2건 즉시 수용: 단일봉 윅 방지·확증 키 lock) · 4902 passed · **배포 07-27 04:5x PID 17010** |
+
 라이브 수집 실측(07-26 23:5x): 스캔 분모 12,177행 · risk_decisions 1,576행 · GEX 97행.
 배치-11 기대 효과(미측정): ADD deny 의 37%(kill_entries 461건) 소멸 — 다음 원장 판독에서 확인.
+배치-12 첫 분할 census(35분): **floor_no_improvement 275(48%) > below_proof 216(38%) > 생산자
+no_improvement 84(15%)** — 현행 런 1위 차단자는 증명 문턱이 아니라 **노이즈 바닥 클램프**(생산자가
+전진시킨 스톱을 바닥이 되돌림). ⚠️바닥은 07-22 스톱압착 참사의 정당한 수정 — 노브 왕복 금지,
+포지션 단위 dedup + 표본 축적 후 RUN-1 슬라이스 2 판정.
+배치-13 기대 효과(미측정): A5/A6 발화 ~88% 감소 → structural_invalidation 코호트 축소 여부가
+1차 판정 지표. 관측 예고: 재기동 직후 구 confirmation 키 시나리오의 `trigger_unavailable` defer
+(무해 — max_wait 만료로 자연 소멸).
 
 ### 🔻 이월 원장 (침묵 금지 — 각 항목 owner·선행조건 명시)
 
