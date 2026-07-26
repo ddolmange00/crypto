@@ -781,8 +781,10 @@ BTC stepSize 0.001 이면 관측된 **$0.95 ADD 는 수량 0 으로 양자화** 
 | 8 | O6 이벤트창 단일축 · M10 lifecycle+중복청산 게이트 · D0-c 귀속 사슬 | `ebf353b6` |
 | 9 | HF-2 배치-8 사후 S1 4건 · M6 선행계약 | `096e6fbf` |
 | HF-3 | hazard 적용점 재설계(결함 3건 동시 해소) | `e88c4910` |
+| **11** | **KILL-1 kill 2축 분리(entry 12·add 24, `>` 경계) + P2-KX 비용정직 반사실 + `daily_loss:` 실처분 승격**(drawdown:=관측 셋 — 해제 경로 부재로 승격 보류=KILL-2 대기) + stale-mark flatten 보류 게이트 + FIX-10 해제경로 lock + 운영자 표면 6곳 정직화 | `71190fab` — 4채널(codex×2·grok·safety/quant) S0 4건 전부 봉합 · 4891 passed · **배포 07-27 03:3x PID 35101** |
 
 라이브 수집 실측(07-26 23:5x): 스캔 분모 12,177행 · risk_decisions 1,576행 · GEX 97행.
+배치-11 기대 효과(미측정): ADD deny 의 37%(kill_entries 461건) 소멸 — 다음 원장 판독에서 확인.
 
 ### 🔻 이월 원장 (침묵 금지 — 각 항목 owner·선행조건 명시)
 
