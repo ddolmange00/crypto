@@ -149,6 +149,7 @@ from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.charter import (
     PositionManagementCharter,
     load_charter,
+    signal_window_seconds,
 )
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
@@ -167,6 +168,7 @@ from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
+from auto_trade.manage.signal_flow import SignalFlowCensus, signal_arrivals
 from auto_trade.manage.reverse import (
     TERMINAL_STATES as REVERSE_TERMINAL_STATES,
     ReverseProposal,
@@ -1469,6 +1471,13 @@ class ManageExecutionPipeline:
                 entry.route,
                 entry.reason,
             )
+        # S7 SignalFlow census (계측 전용 — 소비자 0). READ ONLY here, and read AFTER ``plan`` already
+        # exists, so the plane provably cannot shape this tick's decision: the only consumer of its
+        # value is the decision record below. The WRITE is deliberately downstream of execution (see
+        # ``_record_signal_arrivals`` past ``_execute_plan``) — a WAL reader never waits on a lock,
+        # whereas a write to this DB in front of a risk-REDUCING action could (측정은 실행 앞을 막지
+        # 않는다, the same ordering the kill-exit valuation lane was corrected to).
+        signal_census = self._signal_flow_census(frame)
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
         self._record_decision(
@@ -1483,6 +1492,9 @@ class ManageExecutionPipeline:
             # here because the ``scenarios`` join that used to answer it is reaped — without it a loss
             # cannot be attributed to a weapon after the fact.
             cell_key=self._birth_cell_key(stored, position),
+            # S7: what the strategy layer was saying about this symbol while the decision was taken
+            # (None when the plane could not measure -> the record is byte-identical to a pre-slice one).
+            signal_flow=signal_census,
         )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
@@ -1531,6 +1543,13 @@ class ManageExecutionPipeline:
         # blocked add production). A no-op if the rung is already gone/retired (idempotent).
         if plan.cancel_resting is not None:
             self._execute_cancel_resting(plan.cancel_resting, now)
+        # S7 SignalFlow WRITE (계측 전용). Downstream of every effect for the ordering reason above: this
+        # is the only write this lane adds to the runtime DB, and that DB's write lock is exactly what
+        # the protective/exit path needs (contention on it is a MEASURED live failure mode —
+        # 2026-07-25 database-is-locked). A tick that FLATTENED skips it: the position row is gone, so
+        # its arrivals would be born orphaned (the reaper would clear them, but writing them is pointless).
+        if not outcome.flattened:
+            self._record_signal_arrivals(frame, secondary_reads)
         return outcome
 
     def _record_decision(
@@ -1543,6 +1562,7 @@ class ManageExecutionPipeline:
         evaluated_at: Optional[datetime] = None,
         pending: Optional[LifecyclePendingFacts] = None,
         cell_key: Optional[CellKey] = None,
+        signal_flow: Optional[SignalFlowCensus] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1665,6 +1685,8 @@ class ManageExecutionPipeline:
                 # P2-D0-c: the birth attribution cell (None when unresolvable -> axes stay absent and
                 # the record is byte-identical to a pre-slice one).
                 cell_key=cell_key,
+                # S7: the signal-arrival census (None -> the four keys stay absent).
+                signal_flow=signal_flow,
             )
         except Exception:  # never let record assembly abort the tick
             logger.warning(
@@ -4489,6 +4511,74 @@ class ManageExecutionPipeline:
                     reason,
                 )
         return charter
+
+    def _signal_flow_census(self, frame: ManageFrame) -> Optional[SignalFlowCensus]:
+        """This position's signal-arrival flow as of this frame, or ``None`` (S7 — 계측 전용).
+
+        A READ (WAL: never waits on the write lock, so it cannot delay the protective lane) of the plane
+        the write half below fills. Returns ``None`` — and the decision row then carries no signal keys —
+        whenever the flow is not MEASURABLE:
+
+        * the position has no charter, so nothing owns the window (설계 §5.3: "창 w 는 charter 가
+          소유한다"). That is the same cohort every other charter consumer falls back to the book for
+          (a legacy row / an un-migrated weapon / an uncomputable birth ATR), and it stays visible in the
+          journal by construction: the signal keys are absent exactly where ``charter_digest`` is;
+        * any store fault — fail-soft like every other observation lane here (an instrument may not abort
+          a tick that must protect a live position), and never silent.
+
+        LAG, stated rather than hidden: the write is downstream of execution, so the census a decision
+        carries counts arrivals recorded through the PREVIOUS tick (≤ one manage interval, ~5s, against a
+        window of 100 minutes at the shortest thesis TF). It therefore never OVER-counts, and it is bounded
+        above by the frame watermark either way (no lookahead).
+        """
+        window_seconds = signal_window_seconds(frame.position.charter)
+        if window_seconds is None:
+            return None
+        try:
+            return self._effect_store.signal_flow_census(
+                frame.position.position_id,
+                as_of=frame.observed_at,
+                window_seconds=window_seconds,
+            )
+        except Exception:  # noqa: BLE001 — an instrument never aborts a protective tick
+            logger.warning(
+                "signal-flow census unavailable for position=%s (frame=%s)",
+                frame.position.position_id,
+                frame.frame_id,
+                exc_info=True,
+            )
+            return None
+
+    def _record_signal_arrivals(
+        self, frame: ManageFrame, reads: Sequence[FreshScenarioRead]
+    ) -> int:
+        """Durably record this frame's signal arrivals (S7 write half). Returns rows created.
+
+        The reads are the SAME ``secondary_reads`` projection the M6 lane elects from — no second
+        projection and no second availability clock (§3-J) — and the relation is the M6 classifier's
+        verdict, so this lane adds observation, never judgment. Charter-gated and fail-soft exactly like
+        the census read above; a position with no charter has no window, hence no plane.
+        """
+        window_seconds = signal_window_seconds(frame.position.charter)
+        if window_seconds is None:
+            return 0
+        try:
+            return self._effect_store.record_signal_arrivals(
+                signal_arrivals(
+                    frame,
+                    reads,
+                    correlation_clusters=self._correlation_clusters,
+                    window_seconds=window_seconds,
+                )
+            )
+        except Exception:  # noqa: BLE001 — an instrument never aborts a protective tick
+            logger.warning(
+                "signal-flow arrivals not recorded for position=%s (frame=%s)",
+                frame.position.position_id,
+                frame.frame_id,
+                exc_info=True,
+            )
+            return 0
 
     @staticmethod
     def _position_id(position: OpenProtectedPosition) -> str:

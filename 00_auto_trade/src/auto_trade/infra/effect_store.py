@@ -40,6 +40,12 @@ from auto_trade.execute.protection import (
 )
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
+# S7: the SignalFlow plane's row + aggregate VALUE types. Same direction as the ``execute`` /
+# ``scenario`` / ``risk`` imports above — this store persists upper layers' frozen records and owns no
+# vocabulary of its own for them (``manage`` imports nothing from ``infra``, so the direction is
+# one-way by construction).
+from auto_trade.manage.signal_flow import SignalArrival, SignalFlowCensus
+from auto_trade.manage.secondary import SecondaryRelation
 from auto_trade.risk.models import ReservationState, RiskReservation
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
@@ -464,6 +470,18 @@ def _aware_utc(value: "str | None") -> "datetime | None":
         )
         return parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _epoch_seconds(value: datetime) -> float:
+    """An aware instant as REAL epoch seconds (UTC) — the SignalFlow plane's clock dialect.
+
+    That plane stores numbers rather than ISO text so its window filter and its reaper are SQL range
+    predicates (see the table's DDL comment). Aware-only by contract: a naive instant has no epoch
+    without inventing a zone, and the arrivals it would produce feed a point-in-time census.
+    """
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("instant must be timezone-aware")
+    return value.timestamp()
 
 
 def _newest_first_key(value: "datetime | None") -> float:
@@ -964,6 +982,40 @@ class SqliteEffectStore:
                     observed_at TEXT NOT NULL,
                     PRIMARY KEY (position_id, settlement_grid)
                 );
+                -- S7 SignalFlow arrivals (설계 §5.2-5): the fresh scenarios that arrived while a
+                -- position was open. ONE row per (position, scenario evidence); the PK is the dedup.
+                -- Read by NOTHING on a decision path in this slice — the census below feeds the
+                -- decision journal only (S8 is the consumer).
+                --
+                -- 🔴 BOUNDED BY THREE RULES, all in this file (§8.3-5 — this is the highest row-rate
+                -- table in the tree and an unbounded observation plane is what stalled the bot on
+                -- 2026-07-25): (1) ``expires_at`` is ALWAYS finite (available_at + the position's
+                -- charter window) and ``reap_signal_arrivals`` deletes past it in ONE indexed SQL
+                -- statement; (2) the same reaper drops rows whose position is no longer open;
+                -- (3) the full-close path deletes the position's rows in the SAME transaction as its
+                -- position row (``record_execution``), exactly like the funding ledger.
+                --
+                -- Clocks are REAL epoch seconds (UTC), not ISO text, because the window filter and
+                -- the reaper MUST be expressible as SQL range predicates — the alternative (parsing
+                -- rows in Python inside a write lock) is the measured root cause of the
+                -- ``scenario_store`` stall. Same convention as ``infra/flow_observations``.
+                CREATE TABLE IF NOT EXISTS position_signal_arrivals (
+                    position_id TEXT NOT NULL,
+                    evidence_digest TEXT NOT NULL,
+                    scenario_id TEXT NOT NULL,
+                    strategy_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    relation TEXT NOT NULL,
+                    observed_at REAL NOT NULL,
+                    available_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    PRIMARY KEY (position_id, evidence_digest)
+                );
+                CREATE INDEX IF NOT EXISTS idx_signal_arrivals_window
+                    ON position_signal_arrivals (position_id, available_at);
+                CREATE INDEX IF NOT EXISTS idx_signal_arrivals_expiry
+                    ON position_signal_arrivals (expires_at);
                 """
             )
             connection.execute("BEGIN IMMEDIATE")
@@ -1428,6 +1480,172 @@ class SqliteEffectStore:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
+        finally:
+            connection.close()
+
+    # -- S7 SignalFlow arrivals ---------------------------------------------------------------
+
+    def record_signal_arrivals(self, arrivals: Sequence[SignalArrival]) -> int:
+        """Persist this tick's signal arrivals; return how many rows were NEW (§5.2).
+
+        ``INSERT OR IGNORE`` on ``(position_id, evidence_digest)`` — the dedup SSOT, so a candidate the
+        scenario store keeps re-presenting on every manage tick costs one row for its whole life.
+
+        A second, CHEAPER filter runs first: an arrival whose availability precedes the position's
+        LAST RECORDED availability is skipped without an insert attempt. Without it every tick would
+        re-attempt one insert per in-window candidate (measured 2026-07-27: 1,060 live scenarios, a
+        manage tick every 5s), i.e. thousands of ignored statements per tick holding the write lock of
+        the DB the protective lane depends on. With it the steady-state write set is the scan's NEW
+        candidates only. The comparison is ``>=``, not ``>``: several candidates share one scan's
+        availability instant, so a strict test would drop a sibling first seen on a later tick.
+
+        THE ONE THING THIS FILTER GIVES UP, stated rather than hidden: a candidate that is OLDER than the
+        frontier and reaches the manage lane for the first time (the scenario store presented it late) is
+        never back-filled. Everything else it skips is already stored (the PK would have ignored it). The
+        plane is an observation sink whose consumer is a WINDOW aggregate, so a missed late row understates
+        a count by one — the conservative direction — and it buys the removal of thousands of ignored
+        statements per tick from the DB the protective lane writes to.
+
+        Fail-loud (a caller that must not be disturbed by a sink fault wraps it) and one transaction,
+        so a crash leaves either all of this tick's arrivals or none.
+        """
+        if not arrivals:
+            return 0
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                watermarks: dict[str, float] = {}
+                inserted = 0
+                for arrival in arrivals:
+                    position_id = arrival.position_id
+                    if position_id not in watermarks:
+                        row = connection.execute(
+                            "SELECT MAX(available_at) AS latest "
+                            "FROM position_signal_arrivals WHERE position_id = ?",
+                            (position_id,),
+                        ).fetchone()
+                        latest = None if row is None else row["latest"]
+                        watermarks[position_id] = (
+                            -math.inf if latest is None else float(latest)
+                        )
+                    available_at = _epoch_seconds(arrival.available_at)
+                    if available_at < watermarks[position_id]:
+                        continue
+                    inserted += connection.execute(
+                        """
+                        INSERT OR IGNORE INTO position_signal_arrivals (
+                            position_id, evidence_digest, scenario_id, strategy_id, symbol,
+                            side, relation, observed_at, available_at, expires_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            position_id,
+                            arrival.evidence_digest,
+                            arrival.scenario_id,
+                            arrival.strategy_id,
+                            arrival.symbol,
+                            arrival.side.value,
+                            arrival.relation.value,
+                            _epoch_seconds(arrival.observed_at),
+                            available_at,
+                            _epoch_seconds(arrival.expires_at),
+                        ),
+                    ).rowcount
+                connection.execute("COMMIT")
+                return inserted
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        finally:
+            connection.close()
+
+    def signal_flow_census(
+        self, position_id: str, *, as_of: datetime, window_seconds: float
+    ) -> SignalFlowCensus:
+        """This position's arrival flow over ``[as_of - window, as_of]`` (one SQL aggregate).
+
+        POINT-IN-TIME: the upper bound is the frame watermark, so an arrival that became available
+        AFTER the frame — recorded, because it is a real observation — cannot enter the frame it
+        postdates (the same rule ``manage/secondary.py:293-294`` applies to the elected read).
+
+        Aggregated IN SQLITE (``COUNT`` / ``COUNT(DISTINCT strategy_id)`` grouped by relation) rather
+        than by reading rows into Python: the window can legitimately hold thousands of rows for a
+        20-hour swing horizon, and a per-row Python loop is what turned a large observation table into
+        a stall on 2026-07-25.
+        """
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        if not math.isfinite(window_seconds) or window_seconds <= 0:
+            raise ValueError("window_seconds must be finite and positive")
+        upper = _epoch_seconds(as_of)
+        lower = upper - float(window_seconds)
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT relation,
+                       COUNT(*) AS arrivals,
+                       COUNT(DISTINCT strategy_id) AS weapons
+                FROM position_signal_arrivals
+                WHERE position_id = ?
+                  AND available_at <= ?
+                  AND available_at >= ?
+                GROUP BY relation
+                """,
+                (position_id, upper, lower),
+            ).fetchall()
+        totals = {
+            row["relation"]: (int(row["arrivals"]), int(row["weapons"])) for row in rows
+        }
+        same = totals.get(SecondaryRelation.SAME.value, (0, 0))
+        opposite = totals.get(SecondaryRelation.OPPOSITE.value, (0, 0))
+        return SignalFlowCensus(
+            as_of=as_of,
+            window_seconds=float(window_seconds),
+            same_count=same[0],
+            same_weapons=same[1],
+            opposite_count=opposite[0],
+            opposite_weapons=opposite[1],
+        )
+
+    def reap_signal_arrivals(self, now: datetime) -> int:
+        """Bound the SignalFlow plane — the co-shipped reaper (§8.3-5). Returns rows deleted.
+
+        Two disjoint rules, both pure SQL over an index (no Python row loop inside the write lock):
+
+        * **Window expiry** — ``expires_at <= now``. Every row carries a FINITE expiry (its arrival
+          instant plus the position's charter window), so unlike the ``scenarios`` plane there is no
+          no-clock-expiry cohort this reaper cannot reach.
+        * **Closed / unknown position** — rows whose ``position_id`` has no live position row. The
+          full-close path already deletes them inside the fill transaction; this is the backstop for
+          the crash window between the two, and it is what makes the table's size bounded by the OPEN
+          position set rather than by history.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = connection.execute(
+                    "DELETE FROM position_signal_arrivals WHERE expires_at <= ?",
+                    (_epoch_seconds(now),),
+                ).rowcount
+                deleted += connection.execute(
+                    """
+                    DELETE FROM position_signal_arrivals
+                    WHERE position_id NOT IN (
+                        SELECT position_id FROM shadow_account_positions
+                    )
+                    """
+                ).rowcount
+                connection.execute("COMMIT")
+                return deleted
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
         finally:
             connection.close()
 
@@ -4774,6 +4992,16 @@ class SqliteEffectStore:
                 )
                 connection.execute(
                     "DELETE FROM shadow_funding_accrual WHERE position_id = ?",
+                    (position_id,),
+                )
+                # S7 (§8.3-5): the position's signal-arrival plane dies WITH the position, in this
+                # same transaction — the state-based half of the reaper. Nothing re-derives those rows
+                # after a close: their aggregate was already journalled onto every decision the
+                # position took (``manage/journal.py`` signal census), which is the durable trace that
+                # OUTLIVES the position. Keeping them would make the table grow with history instead of
+                # with the open-position set (the accumulation class of 2026-07-25).
+                connection.execute(
+                    "DELETE FROM position_signal_arrivals WHERE position_id = ?",
                     (position_id,),
                 )
             else:

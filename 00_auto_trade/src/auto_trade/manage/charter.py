@@ -134,6 +134,13 @@ _ADD_SPACING_ATR_MULT = 0.5
 # unit budget of n carries ~n × 0.5 R of add risk. Recorded so a unit COUNT can never quietly grow
 # the risk (the widely repeated "worst case 2%" ignores the roll-up; the original is ~5%).
 _ADD_RISK_R_PER_UNIT = 0.5
+# S7 SignalFlow horizon, in THESIS bars (설계 §5.3: "창 w 는 charter 가 소유한다 — thesis TF × 20봉").
+# A bar count, not a wall duration, for the same reason ``min_bars`` / ``stall_bars`` are: "20 bars"
+# means the same thing to a 3m scalp (1h) and a 1h swing (20h), while "1 hour" would mean 20 bars to
+# one and 1 bar to the other. ⚠️ It is a forward-tuning PRIOR (§5.3's own honesty note: z_ref, k and
+# this multiple are confirmed only once the arrival distribution exists), which is why S7 records the
+# window's CONTENTS and no threshold is derived from it here.
+_SIGNAL_WINDOW_BARS = 20
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -794,6 +801,30 @@ def effective_giveback_cap_r(
     return cap
 
 
+def signal_window_seconds(
+    charter: Optional[PositionManagementCharter],
+) -> Optional[float]:
+    """The horizon over which this position's SIGNAL arrivals are counted, or ``None`` (S7 §5.3).
+
+    ``thesis TF × _SIGNAL_WINDOW_BARS``. ``None`` = no window owner, so the SignalFlow plane records
+    nothing for this position: a legacy row / an un-migrated weapon / an uncomputable birth ATR (all
+    the ordinary ``charter is None`` cases), or a document whose stored ``thesis_timeframe`` is not a
+    timeframe this build knows. The last case degrades rather than raising because this is an
+    OBSERVATION plane: it may not abort a tick that must protect a live position.
+
+    Deliberately DERIVED rather than stored: adding a key to :func:`charter_payload` would change every
+    digest and make the already-committed v2 documents undecodable (:func:`deserialize_charter` requires
+    its key set), demoting every live position to the book fallback for a census field.
+    """
+    if charter is None:
+        return None
+    try:
+        seconds = timeframe_seconds(Timeframe(charter.thesis_timeframe))
+    except ValueError:
+        return None
+    return float(_SIGNAL_WINDOW_BARS * seconds)
+
+
 def _normalized_peak_r(
     favorable_r: Optional[float], max_favorable_r: Optional[float]
 ) -> Optional[float]:
@@ -822,5 +853,6 @@ __all__ = [
     "load_charter",
     "resolve_management_charter",
     "serialize_charter",
+    "signal_window_seconds",
     "validate_charter",
 ]

@@ -47,6 +47,7 @@ from auto_trade.manage.lifecycle import (
 )
 from auto_trade.manage.models import ManageDecision
 from auto_trade.manage.ports import ManageFrame
+from auto_trade.manage.signal_flow import SignalFlowCensus
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -203,6 +204,48 @@ class ManageDecisionRecord:
     charter_rho: Optional[float] = None
     charter_phi: Optional[float] = None
     charter_floor_r: Optional[float] = None
+    # ---- S7 SignalFlow census (2026-07-27) -------------------------------------------------------
+    # WHAT the strategy layer was saying about THIS symbol while this decision was taken: how many
+    # distinct scenario evidences arrived in the position's signal window agreeing with it
+    # (``signal_same_*``) and opposing it (``signal_opposite_*``), and how many DISTINCT WEAPONS
+    # produced each — the maximally conservative diversity discount of 설계 §5.5-1 (one weapon
+    # re-emitting all window long counts as one).
+    #
+    # WHY on the record: the arrival rows are REAPED when the position closes (§8.3-5, the bound this
+    # plane must have), so after the fact the decision row is the ONLY place the flow survives — and
+    # "was there opposing pressure before this exit / this loss?" is exactly the question S8's
+    # thresholds must be chosen from a MEASURED distribution to answer.
+    #
+    # 🔴 NOT the design's third key ``signal_opposite_pressure``: that is
+    # ``clamp01((count − λ̂·w)/sqrt(λ̂·w)/z_ref)`` and BOTH ``z_ref`` and the shrinkage ``k`` are
+    # unconfirmed priors (§5.3's own honesty note), while the λ̂ denominator's consumption is S8's by
+    # scope. Recording a number derived from an invented constant would bake that constant into the
+    # census the constant is supposed to be chosen FROM (the same refusal ``charter._shrinkage_weight``
+    # makes for ``k``). The counts + the weapon axis are measurements; pressure is exactly
+    # reconstructible from them offline for ANY candidate ``z_ref`` once the denominator is measured.
+    #
+    # Point-in-time: only arrivals with ``available_at <= observed_at`` are counted (the store's window
+    # query), so a scenario that became available after this frame cannot enter it.
+    #
+    # ALL FOUR or NONE (like the cell axes and the charter census) and sparse (:data:`_SPARSE_KEYS`).
+    #
+    # 🔴 PROVENANCE, NOT CONTENT — a MEASURED correction to 설계 §8.3-1, which assigned every new
+    # ``signal_*`` key to the content digest. That assignment assumed the value is frame-derived; it is
+    # not. The census is read from a DURABLE plane that legitimately advances between two ticks of ONE
+    # frozen frame (manage runs every ~5s against a ~30s scan window, so ~6 ticks re-process one frame;
+    # the arrivals write is downstream of execution, so the first tick reads an empty plane and the
+    # second reads its own rows — reproduced: 0 then 1). That is verbatim the criterion this file already
+    # states for provenance ("read from DURABLE state that can legitimately change between the first
+    # write of a decision and a crash-retry of the SAME decision_id"), and digesting it would turn every
+    # position's first frame into a phantom ``DecisionJournalConflict`` — the exact flood the
+    # ``tighten_stop`` no-effect suppression was added to stop. Consequence, stated plainly: the stored
+    # census is the value read on the FIRST tick of a frame (a re-record is an idempotent no-op and never
+    # overwrites it), i.e. up to one frame stale against a window of 100+ minutes, and an out-of-band
+    # edit of these four columns is not caught by the digest.
+    signal_same_count: Optional[int] = None
+    signal_same_weapons: Optional[int] = None
+    signal_opposite_count: Optional[int] = None
+    signal_opposite_weapons: Optional[int] = None
     # Slice-11 (0-A honesty): False marks a LEGACY row whose stored payload predates ``available_at``
     # — the field above then holds the conservative ``observed_at`` fallback, which is a PLACEHOLDER,
     # not a measured availability. A legacy decision that carried kill knowledge could truly have become
@@ -311,6 +354,7 @@ class ManageDecisionRecord:
                 raise ValueError("protection_version must be non-negative")
         self._normalize_cell_axes()
         self._normalize_charter_census()
+        self._normalize_signal_census()
         if self.lifecycle_before is not None and self.lifecycle_after is None:
             # A ``before`` without an ``after`` is an impossible transition record (the reducer always
             # produces an ``after``) — fail closed rather than persist a half transition.
@@ -361,6 +405,37 @@ class ManageDecisionRecord:
             "charter_rho",
             _require_optional_non_negative(self.charter_rho, "charter_rho"),
         )
+
+    def _normalize_signal_census(self) -> None:
+        """Validate the S7 signal census — ALL FOUR or NONE, counts non-negative, weapons <= count.
+
+        A half-recorded census is a wiring defect, not a partial label (the rule the cell axes and the
+        charter census already follow): if the plane answered for this tick it answered on both sides,
+        and a record carrying some of the four would silently skew the distribution S8's thresholds are
+        chosen from. ``weapons > count`` is arithmetically impossible (a distinct-value count over the
+        same rows), so it can only come from a corrupted row or a hand-built record.
+        """
+        names = (
+            "signal_same_count",
+            "signal_same_weapons",
+            "signal_opposite_count",
+            "signal_opposite_weapons",
+        )
+        present = [name for name in names if getattr(self, name) is not None]
+        if not present:
+            return
+        if len(present) != len(names):
+            raise ValueError(
+                "signal census must carry both sides' arrival and weapon counts, or none"
+            )
+        for name in names:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative int")
+        if self.signal_same_weapons > self.signal_same_count:
+            raise ValueError("signal_same_weapons cannot exceed signal_same_count")
+        if self.signal_opposite_weapons > self.signal_opposite_count:
+            raise ValueError("signal_opposite_weapons cannot exceed signal_opposite_count")
 
     def _normalize_cell_axes(self) -> None:
         """Validate + normalize the birth cell axes through the ``CellKey`` contract (or all-None).
@@ -442,6 +517,7 @@ def build_decision_record(
     lifecycle: Optional[LifecycleTransition] = None,
     pending: Optional[LifecyclePendingFacts] = None,
     cell_key: Optional[CellKey] = None,
+    signal_flow: Optional[SignalFlowCensus] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
 
@@ -464,6 +540,12 @@ def build_decision_record(
     or the pre-CellKey entry carried no birth regime) leaves all four axes unset, and an unset axis is
     omitted from the payload — so such a record is byte-identical to a pre-slice one. It is never
     guessed from the CURRENT market state: an unresolvable cell stays honestly absent.
+
+    ``signal_flow`` (S7) is the position's arrival census over its charter signal window, already
+    aggregated point-in-time by the store. ``None`` — no charter to own a window, an unwired plane, or a
+    read that failed soft — leaves all four keys unset, and an unset key is omitted from the payload, so
+    such a record is byte-identical to a pre-slice one. It is never estimated from the tick's reads: an
+    unmeasured flow stays honestly absent.
 
     ``available_at`` is the no-lookahead availability of the payload (Slice-10). ``None`` (the default,
     for a decision whose payload carries no kill-authority knowledge) falls back to the frame watermark
@@ -527,6 +609,14 @@ def build_decision_record(
         charter_rho=None if charter is None else charter.rho,
         charter_phi=None if charter is None else charter.phi,
         charter_floor_r=None if charter is None else charter.floor_r,
+        signal_same_count=None if signal_flow is None else signal_flow.same_count,
+        signal_same_weapons=None if signal_flow is None else signal_flow.same_weapons,
+        signal_opposite_count=(
+            None if signal_flow is None else signal_flow.opposite_count
+        ),
+        signal_opposite_weapons=(
+            None if signal_flow is None else signal_flow.opposite_weapons
+        ),
         cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
         cell_regime=None if cell_key is None else cell_key.regime,
         cell_side=None if cell_key is None else cell_key.side.value,
@@ -566,6 +656,13 @@ _PROVENANCE_KEYS: Tuple[str, ...] = (
     "pending_since",
     "protection_version",
     "resume_disposition",
+    # S7 signal census — the SAME criterion, measured (see the field block): the census is read from a
+    # durable plane that advances between two ticks of one frozen frame, so digesting it would make a
+    # benign re-record a phantom conflict.
+    "signal_same_count",
+    "signal_same_weapons",
+    "signal_opposite_count",
+    "signal_opposite_weapons",
 )
 
 # P2-D0-c adds the four birth-cell axes to the SPARSE set (same lossless-addition reason) but NOT to
@@ -591,6 +688,12 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "charter_rho",
     "charter_phi",
     "charter_floor_r",
+    # S7 signal census — sparse like the rest, but PROVENANCE (see ``_PROVENANCE_KEYS`` above): it is
+    # durable state that legitimately advances between two ticks of one frame.
+    "signal_same_count",
+    "signal_same_weapons",
+    "signal_opposite_count",
+    "signal_opposite_weapons",
 )
 
 
@@ -718,6 +821,11 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         charter_rho=payload.get("charter_rho"),
         charter_phi=payload.get("charter_phi"),
         charter_floor_r=payload.get("charter_floor_r"),
+        # S7 signal census: absent -> None (a pre-slice row, or a tick with no measurable flow).
+        signal_same_count=payload.get("signal_same_count"),
+        signal_same_weapons=payload.get("signal_same_weapons"),
+        signal_opposite_count=payload.get("signal_opposite_count"),
+        signal_opposite_weapons=payload.get("signal_opposite_weapons"),
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],

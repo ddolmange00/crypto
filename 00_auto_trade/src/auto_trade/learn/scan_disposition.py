@@ -543,6 +543,84 @@ class ScanDispositionRun:
 
 
 @dataclass(frozen=True)
+class BaselineArrivalRate:
+    """How often a ``(symbol, regime, side)`` cell group FIRED over a window — the λ̂ denominator (S7).
+
+    설계 §5.3: "지속 발화" may not be a hard-coded count, because one symbol legitimately fires ten
+    times more often than another and one regime more than another. The base rate that normalizes it is
+    already collected HERE (this plane exists to be the scan denominator), so this is a pure READ of it:
+    the numerator (``candidate_count``) and the coverage the numerator was measured over
+    (``observation_count`` — cell-observations, i.e. frames × reporting weapons), plus the same pair for
+    the OTHER symbols in the same regime and side (``peer_*``), which is the cross-symbol prior a
+    shrinkage estimate needs when one symbol's own sample is thin.
+
+    **It judges nothing and combines nothing.** The shrinkage constant ``k`` and the z reference are
+    UNCONFIRMED priors (§5.3's own note) and choosing either here would bake it into the measurement it
+    is supposed to be chosen from — the same refusal ``manage/charter._shrinkage_weight`` makes. So this
+    record hands over raw counts and a rate; S8 owns the combination (§8.2).
+
+    ``rate_per_second`` is ``None`` when nothing was observed at all: a zero-sample window means the
+    rate is UNKNOWN, not zero, and the difference decides whether a consumer may act (§5.3: "표본이
+    아예 없으면 pressure = None → abstain").
+    """
+
+    symbol: str
+    side: Side
+    regime: str
+    window_start: datetime
+    window_end: datetime
+    candidate_count: int
+    observation_count: int
+    strategy_count: int
+    peer_candidate_count: int
+    peer_observation_count: int
+    peer_symbol_count: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        object.__setattr__(self, "regime", _text(self.regime, "regime"))
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be a Side")
+        _aware(self.window_start, "window_start")
+        _aware(self.window_end, "window_end")
+        if self.window_end <= self.window_start:
+            raise ValueError("window_end must be after window_start")
+        for name in (
+            "candidate_count",
+            "observation_count",
+            "strategy_count",
+            "peer_candidate_count",
+            "peer_observation_count",
+            "peer_symbol_count",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative int")
+
+    @property
+    def window_seconds(self) -> float:
+        return (self.window_end - self.window_start).total_seconds()
+
+    @property
+    def rate_per_second(self) -> Optional[float]:
+        """Fired candidates per second for this symbol, or ``None`` when nothing was observed."""
+        if self.observation_count == 0:
+            return None
+        return self.candidate_count / self.window_seconds
+
+    @property
+    def peer_rate_per_second(self) -> Optional[float]:
+        """The same rate averaged over the OTHER symbols of this regime/side (the prior), or ``None``.
+
+        Divided by the peer SYMBOL count so it is comparable to :attr:`rate_per_second` (a per-symbol
+        rate), not to their sum.
+        """
+        if self.peer_observation_count == 0 or self.peer_symbol_count == 0:
+            return None
+        return self.peer_candidate_count / self.window_seconds / self.peer_symbol_count
+
+
+@dataclass(frozen=True)
 class ScanDispositionWriteResult:
     """What one frame's batch did to the plane — the completeness primitives.
 
@@ -938,6 +1016,79 @@ class SqliteScanDispositionStore:
         covering = [_row_to_as_of(row) for row in rows]
         return MappingProxyType({entry.cell: entry for entry in covering})
 
+    def baseline_arrival_rate(
+        self,
+        *,
+        symbol: str,
+        side: Side,
+        regime: str,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> BaselineArrivalRate:
+        """The λ̂ denominator for one ``(symbol, regime, side)`` over a window (S7 §5.3 — pure read).
+
+        A run is attributed to the window by its OPENING frame (``first_event_time`` inside the bounds),
+        which is exact for the rows that matter: a FIRED cell is never run-compressed
+        (:attr:`ScanDispositionRecord.compressible`), so every candidate row covers exactly one frame.
+        Runs are weighted by ``observation_count`` for the coverage figure, where compression IS in play.
+
+        Aggregated in SQLite over ``idx_scan_dispositions_span``; the peer aggregate is the same query
+        with ``symbol <> ?``, so both sides of a shrinkage estimate come from ONE definition instead of a
+        consumer re-deriving the prior differently. Read-only — this plane is never on a decision path,
+        and nothing here writes.
+        """
+        symbol = _text(symbol, "symbol").upper()
+        regime = _text(regime, "regime")
+        if not isinstance(side, Side):
+            raise ValueError("side must be a Side")
+        start = _epoch(window_start, "window_start")
+        end = _epoch(window_end, "window_end")
+        if end <= start:
+            raise ValueError("window_end must be after window_start")
+        query = f"""
+            SELECT
+                COALESCE(SUM(CASE WHEN disposition = ? THEN observation_count ELSE 0 END), 0)
+                    AS candidates,
+                COALESCE(SUM(observation_count), 0) AS observations,
+                COUNT(DISTINCT strategy_id) AS strategies,
+                COUNT(DISTINCT symbol) AS symbols
+            FROM scan_dispositions
+            WHERE side = ? AND regime = ?
+              AND first_event_time >= ? AND first_event_time <= ?
+              AND symbol {{comparison}} ?
+        """
+        parameters = (
+            ScanDisposition.CANDIDATE.value,
+            side.value,
+            regime,
+            start,
+            end,
+            symbol,
+        )
+        connection = self._connect()
+        try:
+            own = connection.execute(
+                query.format(comparison="="), parameters
+            ).fetchone()
+            peer = connection.execute(
+                query.format(comparison="<>"), parameters
+            ).fetchone()
+        finally:
+            connection.close()
+        return BaselineArrivalRate(
+            symbol=symbol,
+            side=side,
+            regime=regime,
+            window_start=window_start,
+            window_end=window_end,
+            candidate_count=int(own["candidates"]),
+            observation_count=int(own["observations"]),
+            strategy_count=int(own["strategies"]),
+            peer_candidate_count=int(peer["candidates"]),
+            peer_observation_count=int(peer["observations"]),
+            peer_symbol_count=int(peer["symbols"]),
+        )
+
     def observation_count(self) -> int:
         """Total cell-observations covered by the plane (runs weighted by their frame count).
 
@@ -1025,6 +1176,7 @@ def _row_to_run(row: sqlite3.Row) -> ScanDispositionRun:
 
 
 __all__ = [
+    "BaselineArrivalRate",
     "CLASSIFIER_CODE_DIGEST",
     "DATA_UNUSABLE_REASON_PREFIXES",
     "DEFAULT_MAX_OBSERVATION_GAP_SECONDS",

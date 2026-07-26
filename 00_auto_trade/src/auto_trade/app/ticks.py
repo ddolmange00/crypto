@@ -539,6 +539,18 @@ class RuntimeTicks:
             # regrow to the unbounded state this reaper exists to prevent — that must be visible at
             # prod log levels, unlike the settled-order sweep above (whose failure is self-healing).
             logger.warning("dead-scenario sweep failed", exc_info=True)
+        # S7 SignalFlow hygiene (설계 §8.3-5): drop arrivals past their window expiry and any left by a
+        # position that is no longer open. The state-based half already runs inside the full-close
+        # transaction, so this is the clock half + the crash-window backstop — together they bound the
+        # table by the OPEN position set. Same isolation and the same WARNING rationale as the
+        # dead-scenario sweep above: an observation plane whose reaper silently stops running is exactly
+        # the 2026-07-25 accumulation stall.
+        try:
+            reaped = self._effect_store.reap_signal_arrivals(now)
+            if reaped:
+                logger.info("signal-flow sweep: reaped %d arrival rows", reaped)
+        except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
+            logger.warning("signal-arrival sweep failed", exc_info=True)
 
     def _run_exit_review_sync(self, now: datetime) -> None:
         # Post-hoc: fold every closed, markout-mature, not-yet-reviewed position into a durable

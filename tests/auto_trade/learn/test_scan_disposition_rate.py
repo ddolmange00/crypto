@@ -1,0 +1,287 @@
+"""S7 — λ̂: the (symbol × regime × side) base firing rate read off the scan denominator (설계 §5.3).
+
+"지속 발화" cannot be a hard-coded count: one symbol legitimately fires ten times more often than
+another, and one regime more than another. This read is the normalizer that makes the count comparable,
+and it is a pure MEASUREMENT — it combines nothing (no shrinkage constant, no z reference; both are
+unconfirmed priors and belong to the consuming slice, S8).
+
+Pinned: the numerator counts only CANDIDATE dispositions, the coverage figure weights runs by the
+frames they cover, the window bounds are honoured, the peer aggregate excludes the subject symbol
+(so a shrinkage prior has a real prior), and an empty sample reports UNKNOWN rather than zero.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.learn.scan_disposition import (
+    CLASSIFIER_CODE_DIGEST,
+    ScanDisposition,
+    ScanDispositionRecord,
+    SqliteScanDispositionStore,
+)
+from auto_trade.strategy.models import Side
+
+BASE = datetime(2026, 7, 27, 12, 0, tzinfo=timezone.utc)
+WINDOW = timedelta(hours=1)
+
+
+def _store(tmp_path) -> SqliteScanDispositionStore:
+    return SqliteScanDispositionStore(tmp_path / "rate.sqlite3")
+
+
+def _abstain(**overrides) -> ScanDispositionRecord:
+    payload = dict(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        strategy_id="s1",
+        side=Side.LONG,
+        style="swing",
+        regime="trend",
+        disposition=ScanDisposition.ABSTAIN,
+        reason="no_usable_detection",
+        reasons=("no_usable_detection",),
+        event_time=BASE,
+        observed_at=BASE,
+        available_at=BASE,
+        config_digest="cfg",
+        code_digest=CLASSIFIER_CODE_DIGEST,
+        arsenal_digest="arsenal-1",
+        capture_session_id="session-1",
+    )
+    payload.update(overrides)
+    return ScanDispositionRecord(**payload)
+
+
+def _candidate(**overrides) -> ScanDispositionRecord:
+    payload = dict(
+        disposition=ScanDisposition.CANDIDATE,
+        reason="scenario_materialized",
+        reasons=("scenario_materialized",),
+        opinion_fired=True,
+        opinion_id="op-1",
+        scenario_id="scn-1",
+        input_digest="digest-1",
+    )
+    payload.update(overrides)
+    return _abstain(**payload)
+
+
+def _write(store, record) -> None:
+    store.record_frame((record,), expected=1)
+
+
+def _rate(store, *, symbol="BTCUSDT", side=Side.LONG, regime="trend", window=WINDOW):
+    return store.baseline_arrival_rate(
+        symbol=symbol,
+        side=side,
+        regime=regime,
+        window_start=BASE - window,
+        window_end=BASE + window,
+    )
+
+
+# ── the numerator ─────────────────────────────────────────────────────────────────────────────────
+
+
+def test_only_candidate_dispositions_count_as_firings(tmp_path) -> None:
+    store = _store(tmp_path)
+    _write(store, _abstain(frame_id="f1"))
+    _write(
+        store,
+        _candidate(
+            frame_id="f2",
+            opinion_id="op-2",
+            scenario_id="scn-2",
+            input_digest="d2",
+            event_time=BASE + timedelta(seconds=30),
+            observed_at=BASE + timedelta(seconds=30),
+            available_at=BASE + timedelta(seconds=30),
+        ),
+    )
+
+    rate = _rate(store)
+
+    assert rate.candidate_count == 1
+    # Coverage counts EVERY observation of the cell group, fired or not — that is the denominator this
+    # plane exists to provide.
+    assert rate.observation_count == 2
+    assert rate.strategy_count == 1
+
+
+def test_the_rate_is_firings_per_second_over_the_window(tmp_path) -> None:
+    store = _store(tmp_path)
+    for index in range(3):
+        stamp = BASE + timedelta(seconds=30 * index)
+        _write(
+            store,
+            _candidate(
+                frame_id=f"f{index}",
+                opinion_id=f"op-{index}",
+                scenario_id=f"scn-{index}",
+                input_digest=f"d{index}",
+                event_time=stamp,
+                observed_at=stamp,
+                available_at=stamp,
+            ),
+        )
+
+    rate = _rate(store)
+
+    assert rate.window_seconds == 2 * WINDOW.total_seconds()
+    assert rate.rate_per_second == pytest.approx(3 / rate.window_seconds)
+
+
+def test_an_unobserved_cell_reports_an_unknown_rate_not_zero(tmp_path) -> None:
+    # §5.3 fail-safe: a zero-sample window means UNKNOWN, and the consumer must abstain rather than
+    # treat "no data" as "never fires" (which would make every arrival look like an excursion).
+    store = _store(tmp_path)
+
+    rate = _rate(store, symbol="DOGEUSDT")
+
+    assert rate.observation_count == 0
+    assert rate.rate_per_second is None
+
+
+def test_an_observed_but_silent_cell_reports_a_zero_rate(tmp_path) -> None:
+    store = _store(tmp_path)
+    _write(store, _abstain())
+
+    rate = _rate(store)
+
+    assert rate.observation_count == 1
+    assert rate.rate_per_second == 0.0
+
+
+# ── the cell axes and the window ──────────────────────────────────────────────────────────────────
+
+
+def test_the_rate_is_scoped_to_symbol_side_and_regime(tmp_path) -> None:
+    store = _store(tmp_path)
+    _write(store, _candidate())
+    _write(
+        store,
+        _candidate(
+            symbol="ETHUSDT", frame_id="f-eth", opinion_id="op-e", scenario_id="scn-e",
+            input_digest="d-e",
+        ),
+    )
+    _write(
+        store,
+        _candidate(
+            side=Side.SHORT, frame_id="f-short", opinion_id="op-s", scenario_id="scn-s",
+            input_digest="d-s",
+        ),
+    )
+    _write(
+        store,
+        _candidate(
+            regime="range", frame_id="f-range", opinion_id="op-r", scenario_id="scn-r",
+            input_digest="d-r",
+        ),
+    )
+
+    assert _rate(store).candidate_count == 1
+    assert _rate(store, symbol="ETHUSDT").candidate_count == 1
+    assert _rate(store, side=Side.SHORT).candidate_count == 1
+    assert _rate(store, regime="range").candidate_count == 1
+
+
+def test_a_firing_outside_the_window_is_not_counted(tmp_path) -> None:
+    store = _store(tmp_path)
+    old = BASE - timedelta(hours=6)
+    _write(
+        store,
+        _candidate(event_time=old, observed_at=old, available_at=old),
+    )
+
+    assert _rate(store).candidate_count == 0
+    assert _rate(store, window=timedelta(hours=12)).candidate_count == 1
+
+
+def test_the_window_must_be_a_real_forward_interval(tmp_path) -> None:
+    store = _store(tmp_path)
+
+    with pytest.raises(ValueError, match="window_end"):
+        store.baseline_arrival_rate(
+            symbol="BTCUSDT",
+            side=Side.LONG,
+            regime="trend",
+            window_start=BASE,
+            window_end=BASE,
+        )
+    with pytest.raises(ValueError, match="timezone-aware"):
+        store.baseline_arrival_rate(
+            symbol="BTCUSDT",
+            side=Side.LONG,
+            regime="trend",
+            window_start=BASE.replace(tzinfo=None),
+            window_end=BASE + WINDOW,
+        )
+
+
+# ── the peer prior ────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_peer_aggregate_excludes_the_subject_symbol(tmp_path) -> None:
+    store = _store(tmp_path)
+    _write(store, _candidate())
+    for symbol in ("ETHUSDT", "SOLUSDT"):
+        _write(
+            store,
+            _candidate(
+                symbol=symbol,
+                frame_id=f"f-{symbol}",
+                opinion_id=f"op-{symbol}",
+                scenario_id=f"scn-{symbol}",
+                input_digest=f"d-{symbol}",
+            ),
+        )
+
+    rate = _rate(store)
+
+    assert rate.candidate_count == 1
+    assert rate.peer_candidate_count == 2
+    assert rate.peer_symbol_count == 2
+    # Per-SYMBOL so it is comparable to the subject's own rate rather than to the peers' sum.
+    assert rate.peer_rate_per_second == pytest.approx(
+        2 / rate.window_seconds / 2
+    )
+
+
+def test_no_peers_means_no_prior(tmp_path) -> None:
+    store = _store(tmp_path)
+    _write(store, _candidate())
+
+    rate = _rate(store)
+
+    assert rate.peer_observation_count == 0
+    assert rate.peer_rate_per_second is None
+
+
+def test_the_read_judges_nothing_it_only_reports(tmp_path) -> None:
+    # Drift lock on the S7/S8 boundary: this record must expose raw counts + a rate, and must NOT
+    # pre-combine them (no shrinkage weight, no pressure, no threshold verdict).
+    store = _store(tmp_path)
+    _write(store, _candidate())
+
+    rate = _rate(store)
+
+    names = {field for field in rate.__dataclass_fields__}
+    assert names == {
+        "symbol",
+        "side",
+        "regime",
+        "window_start",
+        "window_end",
+        "candidate_count",
+        "observation_count",
+        "strategy_count",
+        "peer_candidate_count",
+        "peer_observation_count",
+        "peer_symbol_count",
+    }
+    for forbidden in ("pressure", "shrunk", "threshold", "verdict"):
+        assert not [name for name in dir(rate) if forbidden in name]
