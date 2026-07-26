@@ -23,11 +23,11 @@ class LevelConfig:
     #: 도 같은 방향을 가리킨다 — 31봉이 지지하는 서로 다른 모드는 ~5개지 240개가 아니다(다만 우리는
     #: 그것을 격자가 아니라 병합 거리로 집행한다: 격자를 굵히면 좌표 정밀도까지 잃기 때문). (c) 실측
     #: (2026-07-26, levels/query.py 표): 3m 윈도의 최소 HVN 간격은 0.019% 로 수수료 노이즈 바닥
-    #: 0.242% 의 1/12 여서, 수수료가 이미 지워버린 요철이 서로 다른 "major 레벨"로 승격돼 왔다.
-    #: 기본값 0.0008 = 왕복 taker 수수료(0.04%×2)이며, 런타임 값은 ``app/bootstrap`` 이 수수료
+    #: 0.303% 의 1/16 여서, 수수료가 이미 지워버린 요철이 서로 다른 "major 레벨"로 승격돼 왔다.
+    #: 기본값 0.0010 = 왕복 taker 수수료(0.05%×2)이며, 런타임 값은 ``app/bootstrap`` 이 수수료
     #: SSOT(``app/fees``)에서 주입한다 — 여기 숫자는 그 SSOT 의 거울일 뿐 이중 소스가 아니다
     #: (``tests/auto_trade/levels/test_structure_separation.py`` 가 두 값의 일치를 잠근다).
-    min_structure_separation_fraction: float = 0.0008
+    min_structure_separation_fraction: float = 0.0010
     value_area_fraction: float = 0.70
     hvn_mean_factor: float = 1.0
     peak_separation_fraction: float = 0.05

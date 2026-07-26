@@ -432,9 +432,11 @@ def test_ready_intent_flows_to_filled_protected_and_consumed(tmp_path) -> None:
 def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_path) -> None:
     """06 may pass, but the later execution book/latency must be rechecked before commit."""
     base = _intent()
+    # 하한 0.3030%(왕복 0.10%/0.33): 06 의 adverse entry 101.00 은 >=101.306 이면 통과하지만,
+    # 실제 체결가(adverse book 101.1 + 지연)는 >=101.417 을 요구한다 — 그 사이의 목표.
     near = replace(
         base.payoff.targets[0],
-        band=replace(base.payoff.targets[0].band, low=101.25, high=101.30, reference=101.275),
+        band=replace(base.payoff.targets[0].band, low=101.35, high=101.42, reference=101.385),
     )
     intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
@@ -507,9 +509,10 @@ def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> No
     real_scenario_store = SqliteScenarioStore(path)
     flaky = _FlakyConsumeStore(real_scenario_store)
     base = _intent()
+    # 06 통과 / 체결가 재검사 탈락 구간 (위 테스트와 같은 기하 — 하한 0.3030%).
     near = replace(
         base.payoff.targets[0],
-        band=replace(base.payoff.targets[0].band, low=101.25, high=101.30, reference=101.275),
+        band=replace(base.payoff.targets[0].band, low=101.35, high=101.42, reference=101.385),
     )
     intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))

@@ -1,7 +1,7 @@
 """C5' — "서로 다른 두 구조"의 최소 거리는 왕복 수수료다 (2026-07-26).
 
-왜: 고정 240-bin 격자에서 3m 윈도의 bin 은 0.0015%, 최소 HVN 간격은 0.019% 로 수수료 노이즈 바닥
-0.242% 의 수십분의 1 이었다 — 수수료가 이미 지워버린 요철이 서로 다른 ``VPVR_HVN`` 으로 발행돼
+왜: 고정 240-bin 격자에서 3m 윈도의 bin 은 0.0015%, 최소 HVN 간격은 0.019% 로 비용 노이즈 바닥
+0.303%(왕복 0.10%/0.33) 의 수십분의 1 이었다 — 수수료가 이미 지워버린 요철이 서로 다른 ``VPVR_HVN`` 으로 발행돼
 SL/TP 앵커가 돼 왔다(포획률 캠페인 확정 기전).
 
 무엇을 고치지 *않는가*가 이 슬라이스의 핵심이다: **격자는 그대로 둔다.** 격자는 레벨의 좌표
@@ -97,11 +97,11 @@ def test_min_structure_separation_fraction_is_validated() -> None:
 
 
 def test_peaks_closer_than_the_round_trip_merge_into_one_structure() -> None:
-    """ⓐ 간격 0.05% (수수료 0.08% 안쪽) 두 봉우리 -> HVN 하나."""
+    """ⓐ 간격 0.05% (수수료 0.10% 안쪽) 두 봉우리 -> HVN 하나."""
     config = LevelConfig()
     # 실측 3m 윈도 기하: range 0.370%, 봉우리 간격 0.05%.
     #   기존 항(range 5% = 0.0185%) 만으로는 두 봉우리가 분리돼 발행된다.
-    #   수수료 항(0.08%)이 지배해야 하나로 병합된다 — 그 차이만 남긴 픽스처.
+    #   수수료 항(0.10%)이 지배해야 하나로 병합된다 — 그 차이만 남긴 픽스처.
     candles = _two_peak_window(
         base=118_000.0,
         window_fraction=0.00370,
@@ -115,7 +115,7 @@ def test_peaks_closer_than_the_round_trip_merge_into_one_structure() -> None:
     assert profile is not None
     assert len(profile.histogram) == config.profile_bins  # 격자는 손대지 않는다
     assert len(profile.hvn) == 1, (
-        f"수수료(0.08%)보다 가까운 0.05% 간격 봉우리가 {len(profile.hvn)}개로 발행됐다 — "
+        f"수수료(0.10%)보다 가까운 0.05% 간격 봉우리가 {len(profile.hvn)}개로 발행됐다 — "
         "그 사이 되돌림은 정보가 아니라 비용이다"
     )
 
@@ -159,7 +159,7 @@ def test_merge_distance_follows_the_fee_dial() -> None:
 
 
 def test_window_narrower_than_the_round_trip_publishes_no_node() -> None:
-    """ⓒ 윈도 range 0.05% < 수수료 0.08% -> 노드 0. "윈도 전체 = 최대강도 레벨" 합성 차단."""
+    """ⓒ 윈도 range 0.05% < 수수료 0.10% -> 노드 0. "윈도 전체 = 최대강도 레벨" 합성 차단."""
     config = LevelConfig()
     base = 118_000.0
     span = base * 0.0005

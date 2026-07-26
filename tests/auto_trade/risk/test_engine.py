@@ -180,7 +180,7 @@ def test_fee_floor_denies_a_stop_that_cannot_pay_for_its_own_round_trip():
         _portfolio(),
         _bracket(),
         # 20x notional -> policy floor 1%/20 = 0.05%, so the max() is 0.05% and the round trip
-        # (0.08%) costs 1.6R. Denied.
+        # (0.10% at the 2026-07-26 taker rate) costs 2.0R. Denied.
         RiskLimits(target_notional_fraction=20.0),
         NOW,
     )
@@ -219,9 +219,11 @@ def test_target_fee_floor_denies_a_persisted_intent_under_runtime_fee():
 def test_target_fee_floor_consumes_the_feasibility_tail_not_only_the_birth_band():
     """A current execution tail can move a just-valid target below the runtime floor."""
     base = _intent()
+    # 하한 0.3030%(왕복 0.10% / 0.33): 기본 tail 의 adverse entry 101.00 은 101.306 을 요구하고,
+    # tail 이 늘어난 쪽(adverse 101.05)은 101.356 을 요구한다 — 그 사이에 목표를 둔다.
     target = replace(
         base.payoff.targets[0],
-        band=replace(base.payoff.targets[0].band, low=101.25, high=101.30, reference=101.275),
+        band=replace(base.payoff.targets[0].band, low=101.32, high=101.40, reference=101.36),
     )
     intent = replace(base, payoff=replace(base.payoff, targets=(target,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))

@@ -164,9 +164,9 @@ def _already_breakeven(position, side: Side, payoff_config: PayoffConfig) -> boo
     """True when the stop already sits at/beyond the NET-BE line (side-aware) — nothing to add.
 
     F10 (SL-1) — THE LINE IS ``payoff.net_breakeven_price``, NOT RAW ENTRY. The BE move this fact
-    authorizes places the stop at entry ± the round-trip fee (``payoff.breakeven_stop``), so judging
-    "already breakeven" against RAW entry compared two different lines: a LONG stop anywhere in
-    ``[entry, net_BE)`` — e.g. exactly at entry 100.00 when the line is 100.08 (fee 0.0008) — read as
+    authorizes places the stop at the round-trip-cost-covering line (``payoff.breakeven_stop``), so
+    judging "already breakeven" against RAW entry compared two different lines: a LONG stop anywhere in
+    ``[entry, net_BE)`` — e.g. exactly at entry 100.00 when the line is ~100.10 (cost 0.0010) — read as
     already-breakeven, so the fee-covering upgrade was suppressed for as long as the stop stayed in
     that band. It was NOT unconditional: any other advance (the structure trail, when it has an anchor
     and clears the noise floor) still lifts the stop past the line. SHORT is the mirror image. Sharing

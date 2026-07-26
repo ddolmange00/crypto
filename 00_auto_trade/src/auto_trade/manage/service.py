@@ -71,6 +71,7 @@ from auto_trade.manage.adds import (
     PlannedAddLeg,
     add_favorability,
     classify_add_situations,
+    proof_preserving_add_quantity_cap,
     pyramid_add_band,
 )
 from auto_trade.manage.barrier_facts import (
@@ -1004,6 +1005,12 @@ def run_manage_tick(
         )
     )
 
+    # PYR-1 cushion bound (quant REFUTE S1): the largest add quantity that leaves this position PROVEN
+    # after the blended fill. Computed ONCE here (one SSOT for both add assemblers) from the SAME
+    # ``favorable_r`` the facts were judged on. ``None`` = the bound does not apply (an unproven
+    # position — the LADDER lane's normal state); ``0.0`` = the cushion affords no unit, so the
+    # assemblers abstain rather than emit an intent 06 could only deny.
+    add_quantity_cap = proof_preserving_add_quantity_cap(favorable_r, position.open_quantity)
     directive: Optional[ManageProtectiveDirective] = None
     add_intent: Optional[ManageIntent] = None
     add_lane_deferred = False
@@ -1018,6 +1025,7 @@ def run_manage_tick(
             planned_add_leg=planned_add_leg,
             now=now,
             directive_ttl_sec=directive_ttl_sec,
+            max_add_quantity=add_quantity_cap,
         )
         add_lane_deferred = add_intent is None
         journal_entries = (_decision_journal(decision, reason),)
@@ -1050,6 +1058,7 @@ def run_manage_tick(
                 pyramid_target_near_edge=pyramid_reads.forward_barrier_near_edge,
                 now=now,
                 directive_ttl_sec=directive_ttl_sec,
+                max_add_quantity=add_quantity_cap,
             )
             if add_intent is not None:
                 # F3-stale suppression (42j-c #1, lead judgment — 1st defense): when the ELECTED
@@ -1208,6 +1217,7 @@ def _assemble_augmentation_add_intent(
     pyramid_target_near_edge: Optional[float],
     now: datetime,
     directive_ttl_sec: float,
+    max_add_quantity: Optional[float] = None,
 ) -> Optional[ManageIntent]:
     """Assemble the augmentation ManageIntent from the P5 add facts (parallel to a protective elect).
 
@@ -1229,6 +1239,8 @@ def _assemble_augmentation_add_intent(
         return None
     if cell_key.side is not frame.position.side:
         return None
+    if max_add_quantity is not None and max_add_quantity <= 0:
+        return None  # PYR-1: the proof cushion affords no unit this tick (no add is assembled)
     add_decision = resolve_manage_action(
         position.position_id,
         frame.frame_id,
@@ -1276,6 +1288,7 @@ def _assemble_augmentation_add_intent(
         # it rather than firing a risk increase on stale evidence.
         created_at=frame.observed_at,
         ttl_sec=directive_ttl_sec,
+        max_add_quantity=max_add_quantity,
     )
 
 
@@ -1476,10 +1489,19 @@ def _tighten_stop_candidate(
             else breakeven_stop_outcome(frame, bars_held, config)
         )
         candidate = more_protective_stop(frame.position.side, be.stop, trail.stop)
-        # Attribution on a DOUBLE abstain: the ELECTED situation's own producer owns the reason (the
-        # trail is BE's supplement here). When only one abstained the other supplied a candidate, so
-        # no abstain reason is emitted at all.
-        candidate_reason = be.reason
+        # Attribution on a DOUBLE abstain (grok S2, 2026-07-26): BOTH producers blocked, so recording
+        # only the elected situation's producer would delete the trail's blocker from the census — the
+        # very question this slice exists to answer ("BE was not earned AND there was no anchor" is a
+        # different diagnosis from "BE was not earned"). The ELECTED producer's code stays FIRST so a
+        # consumer bucketing on the primary code (prefix match) is unaffected; the trail's is appended
+        # as ``+trail:<code>``. Identical codes collapse to one — a duplicated code carries no
+        # information and would only split the census bucket. When only one producer abstained the
+        # other supplied a candidate, so no abstain reason is emitted at all.
+        candidate_reason = (
+            be.reason
+            if be.reason == trail.reason
+            else f"{be.reason}+trail:{trail.reason}"
+        )
     else:
         candidate = trail.stop
         candidate_reason = trail.reason
@@ -1567,6 +1589,7 @@ def _assemble_add_intent(
     planned_add_leg: Optional[PlannedAddLeg],
     now: datetime,
     directive_ttl_sec: float,
+    max_add_quantity: Optional[float] = None,
 ) -> tuple[Optional[ManageIntent], str]:
     """RISK_INCREASE lane: assemble the quantity-free ManageIntent for an ADD_PARTIAL decision.
 
@@ -1586,12 +1609,17 @@ def _assemble_add_intent(
     geometry = decision.proposed_geometry
     if geometry is None or geometry.add_band is None:
         return None, REASON_ADD_LANE_DEFERRED
+    if max_add_quantity is not None and max_add_quantity <= 0:
+        # PYR-1: the proof cushion affords no unit (favorable_r sits exactly at the proof gate) — a
+        # visible deferral, never an intent whose only possible 06 outcome is a denial.
+        return None, REASON_ADD_LANE_DEFERRED
     intent = build_add_intent(
         decision,
         frame,
         cell_key=cell_key,
         planned_add_leg_id=planned_add_leg.leg_id,
         ladder_entry_near_edge=planned_add_leg.ladder_entry_near_edge,
+        max_add_quantity=max_add_quantity,
         # TTL bound to the EVIDENCE watermark (frame.observed_at = coherent watermark), NOT wall ``now``
         # — a stale-evidence ADD is born already-expired so the intent reaper drops it (see the sibling
         # assembler above; one TTL-binding rule, no dual standard).

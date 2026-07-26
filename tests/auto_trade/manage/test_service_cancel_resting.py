@@ -204,7 +204,8 @@ def test_tp1_partial_grafts_the_breakeven_residual_stop():
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert Situation.BREAKEVEN_EARNED in plan.decision.suppressed_situations
     assert isinstance(plan.directive, ReduceDirective)
-    assert plan.directive.residual_stop_price == pytest.approx(100.08)  # net-BE (entry + fee, #3)
+    # net-BE = entry 100 x (1+f)/(1-f), f = one-way cost (#3 + FEE-1 exact form).
+    assert plan.directive.residual_stop_price == pytest.approx(100.1000500250125, abs=1e-9)
 
 
 def test_tp1_partial_without_breakeven_has_no_residual_graft():

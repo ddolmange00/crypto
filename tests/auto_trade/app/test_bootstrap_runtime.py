@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 
 from auto_trade.app.bootstrap import AssembledRuntime, build_runtime, config_bracket_version
-from auto_trade.app.fees import resolve_taker_fee
+from auto_trade.app.fees import resolve_round_trip_cost_fraction, resolve_taker_fee
 from auto_trade.app.types import RuntimePhase
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
@@ -140,6 +140,33 @@ def test_runtime_fee_override_reaches_scenario_risk_ladder_and_manage_policy(tmp
     assert payoff.round_trip_fee_fraction == pytest.approx(expected_round_trip)
     assert payoff.min_stop_fee_mult == pytest.approx(
         1.0 / target_policy.max_cost_to_reward
+    )
+
+
+def test_manage_payoff_prices_cost_not_fee_alone(tmp_path) -> None:
+    """FEE-1: 관리 레인의 net-BE·스톱 바닥은 **왕복 비용**(수수료 + 양 레그 지연)을 받아야 한다.
+
+    지연 다이얼은 이미 진입·관리 파이프라인으로 흐르고 있었으나 두 판정선에는 접혀 있지 않았다 —
+    생산자만 배선되고 소비자가 빠진 전형. 여기서 잠그는 것은 (a) 비용이 실제로 주입되는가,
+    (b) 그 값이 수수료 SSOT + 지연 다이얼의 합과 정확히 같은가(리터럴 이중화 없음)이다.
+    """
+    config = _config(**{EXECUTION_TAKER_FEE_KEY: 0.0006})
+    assembled = _build(tmp_path, config=config)
+    payoff = assembled.ticks._manage_pipeline._payoff_config
+
+    expected_cost = resolve_round_trip_cost_fraction(
+        config, round_trip_fee_fraction=0.0012
+    )
+    assert payoff.round_trip_cost_fraction == pytest.approx(expected_cost)
+    assert payoff.round_trip_cost() == pytest.approx(expected_cost)
+    # 수수료만 계상하던 예전 값보다 반드시 크다(지연은 음수일 수 없다).
+    assert payoff.round_trip_cost() > payoff.round_trip_fee_fraction
+    # 목표 하한·구조 분리 거리는 **수수료** 그대로 — 집행 tail 이중 계상 금지.
+    assert assembled.ticks._scan_pipeline._target_policy.round_trip_fee_fraction == (
+        pytest.approx(0.0012)
+    )
+    assert assembled.ticks._scan_pipeline._level_config.min_structure_separation_fraction == (
+        pytest.approx(0.0012)
     )
 
 

@@ -438,7 +438,7 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
         portfolio_port=assembled.portfolio_store,
     )
     # 06 sees the normal ~64k book and permits a 65.1k target. The execution read then moves
-    # to 65k, leaving only ~0.154% reward — below the shared 0.08% / 0.33 fee floor.
+    # to 65k, leaving only ~0.154% reward — below the shared 0.10% / 0.33 = 0.303% fee floor.
     intent = _add_intent(before, target_near_edge=65100.0)
 
     assert _run_add(assembled, pipeline, intent) is False
@@ -1402,7 +1402,10 @@ def test_short_add_actual_fill_gates_are_directionally_symmetric(
     )
     intent = _add_intent(
         before,
-        add_band=(101.0, 103.0),
+        # 밴드 하단이 06 사전 게이트의 worst-fill 이다. 하한이 0.2424%→0.3030% 로 오르며(FEE-1)
+        # 101.0 은 사전 게이트에서 먼저 걸려 **체결가 재검사에 도달하지 못했다** — 이 테스트가 보려는
+        # 것은 사전 게이트가 아니라 최종 체결 게이트이므로 밴드를 하한 위로 옮긴다.
+        add_band=(101.5, 103.0),
         target_near_edge=target_near_edge,
         ladder_entry_near_edge=ladder_entry_near_edge,
         current_stop=105.0,

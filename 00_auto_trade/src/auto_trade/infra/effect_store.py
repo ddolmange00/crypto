@@ -445,7 +445,10 @@ class SqliteEffectStore:
         path: str | Path,
         *,
         shadow_seed_equity: float = 10_000.0,
-        shadow_fee_rate: float = 0.0004,
+        # Mirrors app.fees.DEFAULT_TAKER_FEE_RATE (Binance USDⓈ-M VIP0 taker 0.05%); the two
+        # independent fallbacks must agree or a resolver-priced fill and a feeless event's ledger
+        # recompute diverge (locked by tests/auto_trade/app/test_fees.py).
+        shadow_fee_rate: float = 0.0005,
         shadow_peak_sanity_max: float = 0.25,
         fill_observer: Optional[Callable[["RecordedFill"], None]] = None,
     ) -> None:

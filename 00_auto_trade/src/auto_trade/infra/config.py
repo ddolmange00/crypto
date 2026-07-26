@@ -228,7 +228,7 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # config validation instead.
         APP_MACRO_INTERVAL_KEY: (0.0, 3600.0),
         # Fees must be positive; the 1% ceiling is a generous sanity bound (Binance VIP0
-        # taker is 0.04%, far below) so a fat-fingered fee fails config validation instead
+        # taker is 0.05%, far below) so a fat-fingered fee fails config validation instead
         # of silently draining the shadow ledger. A literal zero-fee run is set by direct
         # constructor injection in tests, not via config (0.0 is outside these bounds).
         EXECUTION_TAKER_FEE_KEY: (0.0, 0.01),

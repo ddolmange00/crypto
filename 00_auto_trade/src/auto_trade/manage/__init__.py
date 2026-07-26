@@ -5,6 +5,7 @@ from auto_trade.manage.adds import (
     PlannedAddLeg,
     classify_add_situations,
     pyramid_add_band,
+    pyramid_permission,
 )
 from auto_trade.manage.classifier import classify_hard_situations
 from auto_trade.manage.conviction import (
@@ -65,6 +66,7 @@ __all__ = [
     "classify_add_situations",
     "classify_hard_situations",
     "pyramid_add_band",
+    "pyramid_permission",
     "classify_lifecycle",
     "clamp_management_proposal",
     "enforce_no_retreat",

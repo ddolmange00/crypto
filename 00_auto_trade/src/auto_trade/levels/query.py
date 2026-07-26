@@ -28,25 +28,35 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 #:     1h    269        6.885%           0.344%
 #:     4h     55        6.889%           0.344%
 #:
-#: The fee-derived noise floor the stop logic already refuses to trail inside is ~0.242%
-#: (``noise_floor_distance``: mark × 0.0008 × 1/0.33). **H1/H4 are exactly the timeframes whose
-#: grid can resolve a feature wider than that floor (0.344% > 0.242%); 3m/5m/15m grids resolve
-#: 0.019–0.042%, an order of magnitude INSIDE it.** That is the whole justification: below this
-#: floor a "level" cannot carry information the fee floor does not already erase.
+#: The fee-derived floor is the round trip carried through the same 1/0.33 cost-to-reward
+#: invariant: ~0.303% (0.0010 × 1/0.33 at the 2026-07-26 taker rate 0.05%; it read 0.242% while
+#: the code assumed 0.04%). **H1/H4 are exactly the timeframes whose grid can resolve a feature
+#: wider than that floor (0.344% > 0.303%); 3m/5m/15m grids resolve 0.019–0.042%, an order of
+#: magnitude INSIDE it.** That is the whole justification: below this floor a "level" cannot carry
+#: information the fee floor does not already erase.
+#:
+#: TWO CAVEATS ON THAT MARGIN (FEE-1, stated rather than smoothed over): (a) H1 now clears by only
+#: 1.14x (0.344% / 0.303%), where the pre-2026-07-26 numbers implied 1.42x — a further fee rise
+#: would put H1 inside the floor and this cut would need re-deriving, not re-rounding. (b) The
+#: PROTECTIVE-STOP floor (``noise_floor_distance``) is a strictly larger quantity: it prices the
+#: full round-trip COST (fees + latency slippage on both legs, ~0.364% at the injected default),
+#: so an H1-resolution feature is NOT guaranteed to clear the stop floor. The two are deliberately
+#: different questions — "is this structure information?" (fee) vs "can this stop afford to be
+#: hit?" (cost) — and the stop lane clamps distance itself (see the first caveat below).
 #:
 #: UPDATE (C5', 2026-07-26) — the grid above is unchanged (240 bins, so every "window range" and
 #: "bin" figure still holds), but the "min HVN spacing" column is now a MAX of the 5%-of-range term
 #: and an absolute round-trip-fee distance (``min_structure_separation_fraction``, levels/profile.py
-#: ``_nodes``). The low-TF rows therefore read 0.080% rather than 0.019–0.042%; H1/H4 are unmoved
-#: (5% of range = 0.344% already dominates 0.080%). The conclusion below is unaffected: 0.080% is
-#: still an order of magnitude inside the 0.242% floor, so low-TF nodes remain non-structural.
+#: ``_nodes``). The low-TF rows therefore read 0.100% rather than 0.019–0.042%; H1/H4 are unmoved
+#: (5% of range = 0.344% already dominates 0.100%). The conclusion below is unaffected: 0.100% is
+#: still well inside the 0.303% floor, so low-TF nodes remain non-structural.
 #:
 #: INDEPENDENT CORROBORATION (2026-07-26 문헌 조사) — the same H1 cut falls out of sampling theory,
 #: on an axis that has nothing to do with fees. A volume profile IS a histogram, and the minimum bin
 #: width a sample of n observations can support is standard statistics: Scott (1979) ``h = 3.49·σ·
 #: n^(-1/3)``, Freedman–Diaconis ``h = 2·IQR·n^(-1/3)``. Applied to the live windows above
 #: (σ approximated from the window range) the statistically supportable bin width is 3m 0.074%,
-#: 5m 0.066%, 15m 0.114%, 1h 0.674%, 4h 1.144% — **only H1/H4 clear the 0.242% floor, exactly the
+#: 5m 0.066%, 15m 0.114%, 1h 0.674%, 4h 1.144% — **only H1/H4 clear the 0.303% floor, exactly the
 #: same split.** Two facts follow: (a) the fixed 240-bin grid is 24–48× over-partitioned versus any
 #: standard rule (31 bars supports ~5 bins, not 240), and (b) a 3m profile cannot produce a
 #: structural level even with a corrected grid, because its statistically honest bin width (0.074%)

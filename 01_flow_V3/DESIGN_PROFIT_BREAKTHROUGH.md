@@ -370,6 +370,19 @@ tags: [crypto, flow_v3, profit, roadmap, moonshot, evidence-capture]
 | DC-7 | `openInterestHist` 부트스트랩 배선(allowlist 기존재·소비자 0) — flow z의 min-n 대기 해소 | 대기 |
 | DC-8 | BOS/MSS 시장구조·세션 레인지·라운드넘버·AVWAP(DC-3 파생) · forceOrder WS 캐스케이드(중난도) — O7 field_registry로 흡수 | 후속 |
 
+**배치-1 독립검수 결과 (07-26 codex+grok — DC-1·SL-1·C5′):**
+- codex **S0 1건 채택·즉시 봉합**: `stop_no_effect` 이벤트가 tick별 재조회된 스톱 상태를 동결
+  watermark로 역기록(PIT 오염) → `available_at = max(watermark, evaluated_at)` 핫픽스(HF-1,
+  Slice-10 패턴) + memo를 append 성공 후로 이동(EventConflict=성공 처리). grok은 같은 지점 무해
+  판정 — 실코드 대조로 codex 채택(스톱은 frame이 아니라 포지션 스토어에서 tick마다 재조회됨).
+  기존 오염 행은 소비자 0인 census라 재배포 시 일괄 삭제.
+- codex S1 "net-BE가 양쪽 수수료 미커버" = FEE-1 정확식과 수렴(채택). codex S1 "VPVR abstain →
+  `_room_ok(None)` fail-open으로 피라미드 허용" + S2 "abstain 윈도에 POC 잔존→TP 앵커 재유입"
+  → **LV-1 슬라이스**: '레벨 없음(활주로)'과 '구조 판정불가(abstain)'를 구분해 risk-increase는
+  fail-closed·POC도 abstain 동반. grok S2 "BE·트레일 이중 abstain 귀속이 BE 사유만" → 후속 소수정.
+- grok S2 "잔존 밴드: BE 후보가 noise floor에 막혀 팩트만 발화·스톱 미전진" = 관측 유지(mark
+  이동 시 자연 해소 — floor는 churn 방지 목적이라 의도된 거동. census로 빈도 추적).
+
 ### LANE E — G0 승격 데이터 준비 (기존 P2 큐 그대로: D0→O6→M10→M6→KX→M7→D1)
 
 실행 편성: **병렬 3레인** — (i) LANE B1+A1/A2(러너·예산·관측 — 포획률 직격) (ii) LANE C(문헌 합류

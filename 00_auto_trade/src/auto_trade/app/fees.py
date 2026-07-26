@@ -12,15 +12,28 @@ at the consumer while ``infra.config`` owns only the registered key + bounds), t
 *values* live here and the runtime override arrives via the registered NUMERIC_TUNING keys
 ``execution.taker_fee_rate`` / ``execution.maker_fee_rate``.
 
-Defaults are the Binance USDⓈ-M VIP0 published schedule (taker 0.04% / maker 0.02%),
-inherited from the V2 fee model — paper-tuning targets, not a performance claim. The taker
-default is deliberately identical to ``SqliteEffectStore``'s constructor default so the two
-independent fallbacks agree (locked by ``test_fees``); the maker rate is registered now for
+Defaults are the Binance USDⓈ-M **Regular User (VIP 0)** published schedule — taker 0.05% /
+maker 0.02% (Binance Fee Schedule FAQ, support article 360033544231). These are the rates the
+account actually pays, not a tuning target: the taker default was 0.04% until 2026-07-26, which
+priced every shadow trade 25% cheaper than reality — a systematically optimistic bias in every
+downstream fee floor. BNB-discounted rates are deliberately NOT used (that discount is
+account-state dependent; the undiscounted rate is the conservative side).
+
+The taker default is deliberately identical to ``SqliteEffectStore``'s constructor default so the
+two independent fallbacks agree (locked by ``test_fees``); the maker rate is registered now for
 the deferred X7 maker-fill path (no live consumer yet).
+
+**Fee vs COST.** The taker fee is only part of what a round trip costs: a shadow taker fill also
+pays ``DEFAULT_LATENCY_ADVERSE_MOVE_BPS`` of adverse mid-move on EVERY leg
+(``execute.shadow.simulate_aggressive_fill`` applies it to the entry and the exit alike).
+:func:`resolve_round_trip_cost_fraction` is the one place the two are summed, so a consumer that
+must clear the FULL execution cost (the net-breakeven line, the protective-stop noise floor) can
+never be priced on fees alone.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,8 +45,9 @@ from auto_trade.infra.config import (
 )
 from auto_trade.infra.effect_store import SqliteEffectStore
 
-# Binance USDⓈ-M VIP0 published schedule (taker 0.04% / maker 0.02%), inherited from V2.
-DEFAULT_TAKER_FEE_RATE: float = 0.0004
+# Binance USDⓈ-M Regular User (VIP 0) published schedule: taker 0.05% / maker 0.02%
+# (Binance Fee Schedule FAQ, support article 360033544231 — verified 2026-07-26).
+DEFAULT_TAKER_FEE_RATE: float = 0.0005
 DEFAULT_MAKER_FEE_RATE: float = 0.0002
 # Conservative shadow taker latency-slippage assumption (bps of mid) for the decide->execute
 # gap, inherited from the V2 execution model — a paper-tuning target, NOT a performance claim.
@@ -59,6 +73,31 @@ def resolve_latency_adverse_move_bps(config: RuntimeConfig) -> float:
             EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY, DEFAULT_LATENCY_ADVERSE_MOVE_BPS
         )
     )
+
+
+#: bps -> fraction. The shadow fill carries its latency assumption in bps
+#: (``simulate_aggressive_fill``), every cost consumer wants a price fraction.
+_BPS_PER_UNIT: float = 10_000.0
+
+
+def resolve_round_trip_cost_fraction(
+    config: RuntimeConfig, *, round_trip_fee_fraction: float
+) -> float:
+    """Total round-trip execution cost as a fraction of price: fees PLUS latency slippage.
+
+    ``round_trip_fee_fraction`` (fees only, = taker x 2 sides) is what the entry gate and the
+    target/ladder economics price against. It is NOT what a round trip actually costs: the shadow
+    fill moves the fill price by ``latency_adverse_move_bps`` AGAINST us on both the entry and the
+    exit leg (``execute.shadow.simulate_aggressive_fill``), so a position closed exactly on a
+    fee-only "breakeven" line still books a deterministic loss of that latency, twice over.
+
+    This function is the single place the two are summed, keeping the latency dial's SSOT
+    (``resolve_latency_adverse_move_bps``) unduplicated at the consumers.
+    """
+    if not math.isfinite(round_trip_fee_fraction) or not 0 <= round_trip_fee_fraction < 1:
+        raise ValueError("round_trip_fee_fraction must be finite and in [0, 1)")
+    latency_fraction = resolve_latency_adverse_move_bps(config) / _BPS_PER_UNIT
+    return round_trip_fee_fraction + 2.0 * latency_fraction
 
 
 @dataclass(frozen=True)
@@ -117,5 +156,6 @@ __all__ = [
     "build_fee_injected_stores",
     "resolve_latency_adverse_move_bps",
     "resolve_maker_fee",
+    "resolve_round_trip_cost_fraction",
     "resolve_taker_fee",
 ]

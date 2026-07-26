@@ -311,6 +311,12 @@ def evaluate_management_intent(
         zero_capacity_reason="no_addable_quantity",
         existing_leg_risk_cash=existing_leg_risk_cash,
         forced_leverage=position.leverage,
+        # PYR-1 cushion bound (quant REFUTE S1): an add that un-proves a proven runner freezes its
+        # trail, so 08 measures the affordable unit from the profit cushion and hands it down as ONE
+        # MORE min-combine candidate. It never relaxes a budget — the final quantity stays
+        # ``min(every existing cap, max_add_quantity)``. ``None`` (a LADDER / unproven position)
+        # leaves the candidate set unchanged.
+        max_quantity=intent.max_add_quantity,
     )
     if isinstance(resolved, str):
         return _deny(resolved)

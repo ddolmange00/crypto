@@ -133,7 +133,12 @@ class LadderConfig:
     # This gate is kept because it is strictly protective — it blocked A6 on 128/128 live scenarios —
     # but it must NOT be read as proof that a passing rung is profitable. Establishing that needs the
     # 2nd entry's own forward EV, which is not measured yet.
-    round_trip_fee_fraction: float = 0.0008
+    # 위 실측 배수(C1 7.2x · A6 1.9x · RF3 1.9x)는 왕복 **0.08%** 시절 계산이다. 2026-07-26 실제
+    # 수수료 확인으로 왕복은 0.10% 가 됐고(taker 0.05%), 같은 갭이면 배수는 0.8 배로 줄어든다
+    # (C1 5.7x · A6 1.55x) — 게이트가 더 조여지는 방향이라 위 결론(A6/RF3 차단)은 유지된다.
+    # 수수료만 계상한다(지연 슬리피지 제외): rung 실익 판정은 04 집행-가능성이 따로 소유하는
+    # 집행 tail 과 이중 계상되면 안 된다.
+    round_trip_fee_fraction: float = 0.0010
     min_rung_fee_multiple: float = 1.0 / 0.33
 
     @classmethod

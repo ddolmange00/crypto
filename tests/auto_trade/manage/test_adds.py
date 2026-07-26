@@ -16,9 +16,18 @@ from auto_trade.manage.adds import (
     PlannedAddLeg,
     add_favorability,
     classify_add_situations,
+    proof_preserving_add_quantity_cap,
     pyramid_add_band,
+    pyramid_permission,
 )
+from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation
+from auto_trade.manage.payoff import (
+    STOP_ABSTAIN_BELOW_PROOF,
+    PayoffConfig,
+    noise_floored_stop_outcome,
+)
+from auto_trade.manage.soft_facts import _giveback_exhausted
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
@@ -281,14 +290,64 @@ def test_pyramid_fires_on_proof_momentum_shallow_retrace_and_resume():
 
 
 def test_pyramid_loser_below_proof_never_fires():
-    # favorable_r 0.3 < proof 1.0 -> a loser/unproven add never pyramids (마틴게일 금지).
+    # favorable_r 0.3 < proof 0.5 -> a loser/unproven add never pyramids (마틴게일 금지).
     assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(favorable_r=0.3))
 
 
+def test_pyramid_proof_gate_is_the_system_proof_ssot_not_a_second_literal():
+    # PYR-1: the proof gate is DERIVED from lifecycle._DEFAULT_PROOF_R (== payoff.min_proven_r), so a
+    # winner is pyramid-eligible from 0.5R — the Turtle window (+0.25/+0.5/+0.75R under a 2N stop),
+    # not the retired 1.0R literal that only allowed adds after the pyramid was already over.
+    assert _CONFIG.pyramid_proof_r == _DEFAULT_PROOF_R == PayoffConfig().min_proven_r
+    # 0.5R <= fav < 1.0R now PRODUCES a pyramid candidate (the old 1.0R gate produced nothing here).
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(favorable_r=0.6, max_favorable_r=0.9)  # retrace 0.3, inside the band
+    )
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(favorable_r=0.5, max_favorable_r=0.8)  # exactly at the proof gate
+    )
+    # ...and just below it still abstains (the gate is a floor, not a formality).
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=0.49, max_favorable_r=0.79)
+    )
+
+
+def test_pyramid_has_no_r_distance_upper_cap_turtle_bounds_by_unit_count():
+    # PYR-1: the retired ``pyramid_favorable_max_r`` (2.0R) had no documented basis and blocked exactly
+    # the strong trends Turtle adds into. Turtle bounds pyramiding by UNIT COUNT (pyramid_max_adds,
+    # enforced on the durable consumed-rung set), so a deep winner is NOT gated by an R ceiling here.
+    assert not hasattr(_CONFIG, "pyramid_favorable_max_r")
+    assert _CONFIG.pyramid_max_adds == 3  # LEG1 + 3 adds = the 4-unit Turtle maximum
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(favorable_r=3.0, max_favorable_r=3.4)  # far past the old 2.0R cap, retrace 0.4
+    )
+
+
 def test_pyramid_abstains_on_retrace_too_deep():
-    # peak 2.5, current 1.2 -> retrace 1.3 > max 1.0 (trend broken) -> no add.
+    # peak 2.5, current 1.2 -> retrace 1.3 > the effective max (trend broken) -> no add.
     assert Situation.PYRAMID_PROOF_READY not in _situations(
         _pyramid(favorable_r=1.2, max_favorable_r=2.5)
+    )
+
+
+def test_retrace_band_declaration_equals_its_effective_reach_f4():
+    # F4 (PYR-1): the declared upper bound used to be 1.0 while any retrace ABOVE the lifecycle
+    # giveback cap (0.5) fires EXHAUSTION_GIVEBACK, which the caller feeds back as
+    # ``pyramid_blocked_by_adverse_context`` -> the (0.5, 1.0] slice was 사문. The bound is now derived
+    # from that SSOT, so declaration == effective reach.
+    assert _CONFIG.rebound_retrace_max_r == _DEFAULT_GIVEBACK_CAP
+    assert _CONFIG.effective_retrace_max_r == _DEFAULT_GIVEBACK_CAP
+    # A retrace exactly AT the cap is still a live runner for both SSOTs (giveback fact is strict >).
+    assert _giveback_exhausted(1.0, 1.5) is False
+    assert Situation.PYRAMID_PROOF_READY in _situations(
+        _pyramid(favorable_r=1.0, max_favorable_r=1.5)
+    )
+    # A declaration ABOVE the cap cannot widen the reachable band (the old 사문 range stays closed).
+    wide = AddConfig(rebound_retrace_max_r=1.0)
+    assert wide.effective_retrace_max_r == _DEFAULT_GIVEBACK_CAP
+    assert _giveback_exhausted(1.0, 1.8) is True  # retrace 0.8 -> EXHAUSTION -> caller blocks the add
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(favorable_r=1.0, max_favorable_r=1.8, config=wide)
     )
 
 
@@ -366,15 +425,18 @@ def test_pyramid_retrace_at_exact_min_boundary_fires_float_safe():
 _BEARISH_BAR_LONG = _candle(open_=111.0, high=112.0, low=107.0, close=108.0)
 
 
-def test_pyramid_abstains_above_the_kkeutmul_upper_cap():
-    # favorable_r 2.1 > cap 2.0 (끝물, easy move spent) → no pyramid even with a valid shallow retrace.
-    assert Situation.PYRAMID_PROOF_READY not in _situations(
+def test_kkeutmul_defence_is_structural_after_the_r_cap_retired():
+    # PYR-1: with the R-distance cap gone, a DEEP winner (2.1R) fires on a valid shallow retrace...
+    assert Situation.PYRAMID_PROOF_READY in _situations(
         _pyramid(favorable_r=2.1, max_favorable_r=2.3)
     )
-    # and just BELOW the cap (1.9, retrace 0.2) still fires — the cap is an upper bound, not a floor.
-    assert Situation.PYRAMID_PROOF_READY in _situations(
-        _pyramid(favorable_r=1.9, max_favorable_r=2.1)
+    # ...but every STRUCTURAL 끝물 guard still bars it there (대표님 실패① unchanged): an adverse/
+    # exhaustion context, no barrier room, or (continuation mode) no forward objective.
+    deep = dict(favorable_r=2.1, max_favorable_r=2.3)
+    assert Situation.PYRAMID_PROOF_READY not in _situations(
+        _pyramid(**deep, pyramid_blocked_by_adverse_context=True)
     )
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(**deep, barrier_room_ok=False))
 
 
 def test_pyramid_abstains_when_blocked_by_adverse_context():
@@ -423,15 +485,16 @@ def test_continuation_break_still_requires_a_resume_bar():
     )
 
 
-def test_continuation_break_still_gated_by_cap_adverse_context_and_room():
-    # The new fire mode does NOT bypass any 끝물 safety filter.
+def test_continuation_break_still_gated_by_adverse_context_and_room():
+    # The new fire mode does NOT bypass any (structural) 끝물 safety filter.
     base = dict(favorable_r=1.2, max_favorable_r=1.25, continuation_break=True)
     assert Situation.PYRAMID_PROOF_READY not in _situations(_pyramid(**base, barrier_room_ok=False))
     assert Situation.PYRAMID_PROOF_READY not in _situations(
         _pyramid(**base, pyramid_blocked_by_adverse_context=True)
     )
+    # ...and a below-proof runner never fires off a continuation break either (proof gate is absolute).
     assert Situation.PYRAMID_PROOF_READY not in _situations(
-        _pyramid(favorable_r=2.1, max_favorable_r=2.1, continuation_break=True)  # above cap 2.0
+        _pyramid(favorable_r=0.4, max_favorable_r=0.45, continuation_break=True)
     )
 
 
@@ -469,7 +532,162 @@ def test_no_add_on_a_breakdown_bar_locks_provisional_break_add_block():
     ) == ()
 
 
-# ============================ pyramid_add_band ==============================
+# ================= PYR-1 Turtle unit cap (pyramid_permission) ================
+# Turtle bounds pyramiding by UNIT COUNT (4 units per market), which replaces the retired R-distance
+# cap. The counter is the DURABLE consumed-rung set the app already reads (filled_add_rung_ids) — no
+# new state — and LADDER rungs are not counted against it.
+
+
+def test_pyramid_permission_issues_sequenced_units_up_to_the_cap():
+    consumed: set[str] = set()
+    for unit in range(_CONFIG.pyramid_max_adds):
+        plan = pyramid_permission("scn-1", frozenset(consumed), _CONFIG)
+        assert plan is not None, f"unit {unit} must be permitted (cap {_CONFIG.pyramid_max_adds})"
+        assert plan.band is None  # permission-only: the winner anchors its own dynamic band
+        assert plan.leg_id == f"pyramid:scn-1:{unit}"
+        consumed.add(plan.leg_id)  # a filled add durably consumes its rung
+    # The 4th pyramid (LEG1 + 3 adds = 4 units already on) is REFUSED.
+    assert pyramid_permission("scn-1", frozenset(consumed), _CONFIG) is None
+
+
+def test_pyramid_permission_never_reissues_a_consumed_rung_id():
+    # 06 idempotency (leg_already_consumed) keys on the rung id, so the next unit must carry a FRESH id
+    # while a zero-fill (never consumed) add simply re-issues the same one (clean-cancel re-open).
+    first = pyramid_permission("scn-1", frozenset(), _CONFIG)
+    assert pyramid_permission("scn-1", frozenset(), _CONFIG).leg_id == first.leg_id
+    second = pyramid_permission("scn-1", frozenset({first.leg_id}), _CONFIG)
+    assert second.leg_id != first.leg_id
+
+
+def test_pyramid_permission_counts_legacy_unsequenced_ids():
+    # A position carrying a pre-PYR-1 ``pyramid:<scenario>`` fill resumes at unit 1 (never re-using the
+    # consumed id) and still lands under the same cap.
+    plan = pyramid_permission("scn-1", frozenset({"pyramid:scn-1"}), _CONFIG)
+    assert plan.leg_id == "pyramid:scn-1:1"
+    legacy_full = frozenset({"pyramid:scn-1", "pyramid:scn-1:1", "pyramid:scn-1:2"})
+    assert pyramid_permission("scn-1", legacy_full, _CONFIG) is None
+
+
+def test_pyramid_unit_cap_ignores_ladder_rungs_and_other_scenarios():
+    # A LADDER rung (a scenario-planned leg id) is NOT a Turtle unit — it never consumes pyramid budget
+    # (and is itself produced on the untouched ladder path, which this cap does not gate). Neither does
+    # another scenario's pyramid.
+    others = frozenset({"add-leg-2", "leg-1", "pyramid:scn-2:0", "pyramid:scn-2:1", "pyramid:scn-2:2"})
+    plan = pyramid_permission("scn-1", others, _CONFIG)
+    assert plan is not None and plan.leg_id == "pyramid:scn-1:0"
+
+
+def test_pyramid_permission_rejects_a_bad_config_or_scenario_id():
+    with pytest.raises(ValueError):
+        pyramid_permission("scn-1", frozenset(), object())
+    with pytest.raises(ValueError):
+        pyramid_permission("  ", frozenset(), _CONFIG)
+
+
+# ========== PYR-1 cushion bound (proof_preserving_add_quantity_cap, quant S1) ==========
+# max_favorable_r is recomputed each tick off the BLENDED average entry, so an add shrinks the peak R
+# to fav_pre·Q/(Q+q). Below min_proven_r the runner trail abstains (BELOW_PROOF) — an add would freeze
+# the trail protecting it. The bound makes the unit size depend on the profit cushion that pays for it.
+
+
+def _trail_frame() -> ManageFrame:
+    """The worked case's live frame: entry 100, stop 99.80, mark at the 0.6R peak (100.60)."""
+    position = PositionSnapshot(
+        position_id="pos-1",
+        position_version=3,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        entry_price=100.0,
+        open_quantity=1.0,
+        scenario_id="scenario-1",
+        leg_id="leg-1",
+        current_stop=99.80,
+    )
+    return ManageFrame(
+        frame_id="frame-trail",
+        observed_at=NOW,
+        mark_price=100.60,
+        kill_exit_required=False,
+        protected_quantity=1.0,
+        position=position,
+    )
+
+
+def _trail_candles():
+    return tuple(
+        _candle(open_=100.0 + i * 0.1, high=100.5 + i * 0.1, low=99.5 + i * 0.1, close=100.4 + i * 0.1)
+        for i in range(20)
+    )
+
+
+def _peak_r_after_add(fav_pre: float, open_quantity: float, add_quantity: float) -> float:
+    """peak_R after a fill of ``add_quantity`` at the peak price, in the fixed entry R unit.
+
+    Mirrors app.manage_execution._favorable_r on the blended average entry:
+    entry E=100, per-unit risk d=1 (stop 99.0), fill at the peak price P = E + fav_pre·d.
+    """
+    entry, risk_per_unit = 100.0, 1.0
+    peak_price = entry + fav_pre * risk_per_unit
+    blended_avg = (open_quantity * entry + add_quantity * peak_price) / (
+        open_quantity + add_quantity
+    )
+    return (peak_price - blended_avg) / risk_per_unit
+
+
+@pytest.mark.parametrize("fav", [0.5, 0.6, 0.75, 1.0, 1.5, 2.0, 3.7])
+@pytest.mark.parametrize("open_quantity", [0.35, 1.0, 12.5])
+def test_cushion_bound_keeps_a_proven_position_proven_property(fav, open_quantity):
+    # THE INVARIANT: q <= q_max  =>  peak_R_post >= min_proven_r (equality at the boundary).
+    cap = proof_preserving_add_quantity_cap(fav, open_quantity)
+    assert cap is not None and cap >= 0.0
+    if cap == 0.0:
+        assert fav == pytest.approx(PayoffConfig().min_proven_r)
+        return
+    for quantity in (cap, cap * 0.5, cap * 0.01):
+        peak_post = _peak_r_after_add(fav, open_quantity, quantity)
+        # strict `<` is the trail's abstain test (payoff.noise_floored_stop_outcome), so equality passes
+        assert not peak_post < PayoffConfig().min_proven_r, (fav, open_quantity, quantity)
+
+
+def test_cushion_bound_worked_case_trail_stays_alive_where_a_full_unit_freezes_it():
+    # Worked case (quant REFUTE): E=100, d=1, stop 99.80, fav 0.6, Q=1.0.
+    cap = proof_preserving_add_quantity_cap(0.6, 1.0)
+    assert cap == pytest.approx(0.2, rel=1e-6)  # 0.2Q, not the 1.0Q a min-combine could otherwise give
+    bounded_peak = _peak_r_after_add(0.6, 1.0, cap)
+    unbounded_peak = _peak_r_after_add(0.6, 1.0, 1.0)  # the 1:1 unit the S1 reproduced
+    assert bounded_peak >= PayoffConfig().min_proven_r
+    assert unbounded_peak == pytest.approx(0.3)  # < 0.5 -> the trail freezes
+
+    # ...and that difference IS the trail gate, not an abstract number: the same tighten candidate is
+    # ACCEPTED at the bounded peak and abstains BELOW_PROOF at the unbounded one.
+    frame = _trail_frame()
+    candles = _trail_candles()
+    accepted = noise_floored_stop_outcome(frame, candles, PayoffConfig(), 100.0, bounded_peak)
+    frozen = noise_floored_stop_outcome(frame, candles, PayoffConfig(), 100.0, unbounded_peak)
+    assert accepted.stop is not None and accepted.reason != STOP_ABSTAIN_BELOW_PROOF
+    assert frozen.stop is None and frozen.reason == STOP_ABSTAIN_BELOW_PROOF
+
+
+def test_cushion_bound_scales_continuously_with_the_cushion():
+    # Turtle "이익이 커질수록 더 크게", continuous: the proof gate re-emerges as sizing at 0.5R.
+    assert proof_preserving_add_quantity_cap(0.5, 1.0) == 0.0  # no unit is affordable
+    assert proof_preserving_add_quantity_cap(0.75, 1.0) == pytest.approx(0.5, rel=1e-6)
+    assert proof_preserving_add_quantity_cap(1.0, 1.0) == pytest.approx(1.0, rel=1e-6)
+    assert proof_preserving_add_quantity_cap(2.0, 1.0) == pytest.approx(3.0, rel=1e-6)
+
+
+def test_cushion_bound_absent_for_an_unproven_position_or_unusable_reads():
+    # An unproven position (the LADDER lane's normal state) gets NO bound — an add cannot cost proof
+    # that was never earned, and that lane's trail is already BELOW_PROOF.
+    assert proof_preserving_add_quantity_cap(-0.8, 1.0) is None
+    assert proof_preserving_add_quantity_cap(0.49, 1.0) is None
+    # Unusable reads yield no bound either (the add's own gates abstain upstream).
+    assert proof_preserving_add_quantity_cap(None, 1.0) is None
+    assert proof_preserving_add_quantity_cap(float("nan"), 1.0) is None
+    assert proof_preserving_add_quantity_cap(1.0, 0.0) is None
+
+
+# ================= PYR-1 Turtle unit cap (pyramid_permission) ================
 
 
 def _series_v_low():
@@ -508,6 +726,19 @@ def test_pyramid_add_band_short_anchors_on_swing_high():
 def test_add_config_rejects_inverted_retrace_band():
     with pytest.raises(ValueError):
         AddConfig(rebound_retrace_min_r=1.0, rebound_retrace_max_r=0.5)
+
+
+def test_add_config_rejects_a_band_whose_effective_reach_is_empty():
+    # F4: a min at/above the giveback cap leaves NO reachable band even though the DECLARED max is
+    # above it — rejected loudly instead of abstaining forever (사문 파라미터 재발 방지).
+    with pytest.raises(ValueError, match="effective retrace max"):
+        AddConfig(rebound_retrace_min_r=0.6, rebound_retrace_max_r=1.0)
+
+
+@pytest.mark.parametrize("bad", [0, -1, 2.5, True])
+def test_add_config_rejects_a_non_positive_int_unit_cap(bad):
+    with pytest.raises(ValueError, match="pyramid_max_adds"):
+        AddConfig(pyramid_max_adds=bad)
 
 
 def test_planned_add_leg_rejects_inverted_band():

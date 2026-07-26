@@ -77,9 +77,19 @@ def test_default_threshold_identity_is_locked_across_layer_defaults():
     assert MIN_TARGET_REWARD_FRACTION == pytest.approx(
         limits.round_trip_fee_fraction / limits.max_entry_cost_r
     )
-    # ④ 스톱 쪽이 실제로 소비하는 값과 동일한 물리량 (동어반복 아님 — 소비 필드끼리 비교)
+    # ④ 스톱 쪽이 실제로 소비하는 값과 동일한 물리량 (동어반복 아님 — 소비 필드끼리 비교).
+    #    지연 가정이 주입되지 않은 기본 조립에서는 비용 == 수수료라 두 하한이 정확히 같다.
+    assert payoff.round_trip_cost() == pytest.approx(payoff.round_trip_fee_fraction)
     assert MIN_TARGET_REWARD_FRACTION == pytest.approx(
-        payoff.round_trip_fee_fraction * payoff.min_stop_fee_mult
+        payoff.round_trip_cost() * payoff.min_stop_fee_mult
+    )
+    # ⑤ FEE-1: 지연이 주입되면 **스톱 하한만** 그만큼 넓어진다(목표 하한은 수수료 그대로 — 집행
+    #    tail 은 04 feasibility 소유라 이중 계상 금지). 두 하한이 갈리는 방향을 못박는다.
+    with_latency = PayoffConfig(round_trip_cost_fraction=limits.round_trip_fee_fraction + 0.0002)
+    assert with_latency.round_trip_cost() > with_latency.round_trip_fee_fraction
+    assert (
+        with_latency.round_trip_cost() * with_latency.min_stop_fee_mult
+        > MIN_TARGET_REWARD_FRACTION
     )
 
 
@@ -87,7 +97,8 @@ def test_threshold_actually_clears_the_round_trip_fee():
     # 하한이 수수료보다 낮으면 게이트가 있으나 마나다 — 3배 이상이어야 한다(0.33 의 역수).
     limits = RiskLimits()
     assert MIN_TARGET_REWARD_FRACTION > limits.round_trip_fee_fraction
-    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(0.002424, abs=1e-6)
+    # 왕복 0.10%(taker 0.05% x 2, Binance USDⓈ-M Regular User) / 0.33 = 0.3030%.
+    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(0.003030, abs=1e-6)
 
 
 def test_runtime_fee_policy_changes_the_floor_without_importing_risk():
@@ -137,10 +148,10 @@ def test_short_measures_from_the_near_edge_too():
 @pytest.mark.parametrize(
     "side,lo,hi,reference,expected",
     (
-        (Side.LONG, 100.25, 100.9, 100.0, True),    # lo 0.25% > 0.2424%
-        (Side.LONG, 100.24, 100.9, 100.0, False),   # lo 0.24% < 0.2424%
-        (Side.SHORT, 99.1, 99.75, 100.0, True),     # hi 0.25%
-        (Side.SHORT, 99.1, 99.76, 100.0, False),    # hi 0.24%
+        (Side.LONG, 100.31, 100.9, 100.0, True),    # lo 0.31% > 0.3030%
+        (Side.LONG, 100.30, 100.9, 100.0, False),   # lo 0.30% < 0.3030%
+        (Side.SHORT, 99.1, 99.69, 100.0, True),     # hi 0.31%
+        (Side.SHORT, 99.1, 99.70, 100.0, False),    # hi 0.30%
     ),
 )
 def test_boundary_is_inclusive_at_the_floor(side, lo, hi, reference, expected):
@@ -174,7 +185,7 @@ def test_pushes_past_a_sub_cost_target_to_the_next_structure():
 
 def test_short_mirror_picks_the_nearest_qualifying_below():
     noise = _level(LevelRole.SUPPORT, 99.98, 99.99)
-    real = _level(LevelRole.SUPPORT, 99.6, 99.7)
+    real = _level(LevelRole.SUPPORT, 99.5, 99.6)
     far = _level(LevelRole.SUPPORT, 98.0, 98.1)
     picked = nearest_target_clearing_cost(
         [far, noise, real], reference=100.0, side=Side.SHORT
@@ -197,14 +208,14 @@ def test_empty_candidates_is_none_not_an_error():
 
 
 def test_selection_is_deterministic_across_input_order():
-    a = _level(LevelRole.RESISTANCE, 100.3, 100.4)
-    b = _level(LevelRole.RESISTANCE, 100.5, 100.6)
+    a = _level(LevelRole.RESISTANCE, 100.4, 100.5)
+    b = _level(LevelRole.RESISTANCE, 100.6, 100.7)
     assert nearest_target_clearing_cost([a, b], reference=100.0, side=Side.LONG) is a
     assert nearest_target_clearing_cost([b, a], reference=100.0, side=Side.LONG) is a
 
 
 def test_equal_price_selection_uses_level_id_as_replay_tiebreak():
-    a = _level(LevelRole.RESISTANCE, 100.3, 100.4)
+    a = _level(LevelRole.RESISTANCE, 100.4, 100.5)
     b = Level(
         id="aaa-stable-winner",
         symbol=a.symbol,

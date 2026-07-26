@@ -479,9 +479,12 @@ def test_breakeven_suppressed_before_min_bars():
 
 
 def test_breakeven_at_min_bars_returns_net_be_for_long_winner():
-    # #3 net-BE: entry 100 + round-trip fee 0.0008 = 100.08 (risk-free after both fees, not raw entry).
+    # #3 net-BE: entry 100 x (1+f)/(1-f) with one-way cost f = 0.0005 -> 100.10005 (FEE-1 exact
+    # solution at the 2026-07-26 taker rate; risk-free after both legs, not raw entry).
     frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
-    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.08)
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(
+        100.1000500250125, abs=1e-9
+    )
 
 
 def test_breakeven_none_when_unrealized_loss():
@@ -490,19 +493,25 @@ def test_breakeven_none_when_unrealized_loss():
 
 
 def test_breakeven_none_when_stop_already_at_or_above_net_be():
-    # #3 net-BE = 100.08. A stop AT/above net-BE = no move; a stop BELOW (incl. raw entry 100) IS improved.
-    at = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.08))
+    # #3 net-BE = 100.10005. A stop AT/above net-BE = no move; a stop BELOW (incl. raw entry 100) IS
+    # improved.
+    net_be = net_breakeven_price(Side.LONG, 100.0, CFG)
+    at = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=net_be))
     assert breakeven_stop(at, CFG.min_bars_before_breakeven, CFG) is None
     above = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=101.0))
     assert breakeven_stop(above, CFG.min_bars_before_breakeven, CFG) is None
     below = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.0))
-    assert breakeven_stop(below, CFG.min_bars_before_breakeven, CFG) == pytest.approx(100.08)
+    assert breakeven_stop(below, CFG.min_bars_before_breakeven, CFG) == pytest.approx(
+        100.1000500250125, abs=1e-9
+    )
 
 
 def test_breakeven_short_mirror():
-    # #3 net-BE SHORT: entry 100 − round-trip fee = 99.92 (stop below entry on the profit side).
+    # #3 net-BE SHORT: entry 100 x (1-f)/(1+f) = 99.90005 (stop below entry on the profit side).
     frame = _frame(mark_price=90.0, position=_position(side=Side.SHORT, entry_price=100.0))
-    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(99.92)
+    assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(
+        99.90004997501251, abs=1e-9
+    )
     # short with unrealized loss (mark above entry) -> None
     loss = _frame(mark_price=105.0, position=_position(side=Side.SHORT, entry_price=100.0))
     assert breakeven_stop(loss, CFG.min_bars_before_breakeven, CFG) is None
@@ -527,8 +536,12 @@ def test_net_breakeven_price_is_the_line_the_breakeven_stop_moves_to():
     # The fact that decides "already breakeven" and the producer that MOVES the stop must read ONE
     # line. Locking the producer to this function is what makes that true (F10).
     frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
-    assert net_breakeven_price(Side.LONG, 100.0, CFG) == pytest.approx(100.08)
-    assert net_breakeven_price(Side.SHORT, 100.0, CFG) == pytest.approx(99.92)
+    assert net_breakeven_price(Side.LONG, 100.0, CFG) == pytest.approx(
+        100.1000500250125, abs=1e-9
+    )
+    assert net_breakeven_price(Side.SHORT, 100.0, CFG) == pytest.approx(
+        99.90004997501251, abs=1e-9
+    )
     assert breakeven_stop(frame, CFG.min_bars_before_breakeven, CFG) == pytest.approx(
         net_breakeven_price(Side.LONG, 100.0, CFG)
     )
@@ -560,8 +573,111 @@ def test_the_breakeven_boundary_uses_one_tolerant_predicate_on_both_sides():
 
 def test_net_breakeven_price_tracks_the_configured_fee():
     doubled = PayoffConfig(round_trip_fee_fraction=0.0016)
-    assert net_breakeven_price(Side.LONG, 100.0, doubled) == pytest.approx(100.16)
-    assert net_breakeven_price(Side.SHORT, 100.0, doubled) == pytest.approx(99.84)
+    assert net_breakeven_price(Side.LONG, 100.0, doubled) == pytest.approx(
+        100.16012810248198, abs=1e-9
+    )
+    assert net_breakeven_price(Side.SHORT, 100.0, doubled) == pytest.approx(
+        99.84012789768187, abs=1e-9
+    )
+
+
+# ------------------------------------------------- FEE-1: exact BE + latency cost
+
+
+def _round_trip_net(side: Side, entry: float, exit_price: float, *, fee: float, latency: float):
+    """Net P&L per unit under the SAME cost model ``execute.shadow`` charges.
+
+    The shadow fill moves the transacted price against us by ``latency`` on BOTH legs and then
+    charges ``fee`` on the resulting notional (``simulate_aggressive_fill``: price x adverse
+    multiplier, ``fee_quote = notional x taker_fee_rate``). Reproducing it here — instead of
+    reusing the production formula — is the point: it is an INDEPENDENT check that a position
+    closed exactly on the net-BE line does not book a loss.
+    """
+    if side is Side.LONG:
+        entry_fill = entry * (1.0 + latency)
+        exit_fill = exit_price * (1.0 - latency)
+        gross = exit_fill - entry_fill
+    else:
+        entry_fill = entry * (1.0 - latency)
+        exit_fill = exit_price * (1.0 + latency)
+        gross = entry_fill - exit_fill
+    return gross - fee * (entry_fill + exit_fill)
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_exiting_on_the_net_be_line_does_not_lose_money(side: Side) -> None:
+    """회귀: net-BE 청산이 실제 체결 모델에서 >= 0 이어야 한다 (FEE-1).
+
+    구식 1차 근사(``entry x (1 ± 2f)``)는 LONG 에서 이 조건을 **체계적으로 위반**했다 — 우리에게
+    불리한 부호. 아래 두 번째 단언이 그 회귀를 못박는다.
+    """
+    fee, latency = 0.0005, 0.0001  # taker 0.05%, 지연 1bp (양 레그)
+    config = PayoffConfig(
+        round_trip_fee_fraction=fee * 2, round_trip_cost_fraction=fee * 2 + latency * 2
+    )
+    entry = 100.0
+    line = net_breakeven_price(side, entry, config)
+
+    assert _round_trip_net(side, entry, line, fee=fee, latency=latency) >= 0.0
+
+    # ① 결함 A (지배적): 수수료만 계상한 선은 지연만큼 확정 손실이었다 — 0.2% 스톱 기준 ~0.10R.
+    fee_only = PayoffConfig(round_trip_fee_fraction=fee * 2)
+    fee_only_line = net_breakeven_price(side, entry, fee_only)
+    fee_only_net = _round_trip_net(side, entry, fee_only_line, fee=fee, latency=latency)
+    assert fee_only_net < 0.0
+    assert abs(fee_only_net) / (entry * 0.002) == pytest.approx(0.10, abs=0.01)
+
+    # ② 결함 B (작지만 부호가 우리에게 불리): 1차 근사 ``entry x (1 + round_trip)`` 는 LONG 에서
+    #    참 BE 아래에 선을 놓았다. 크기는 작다 — 크게 말하지 않고 부호만 못박는다.
+    round_trip = config.round_trip_cost()
+    legacy = entry * (1.0 + round_trip) if side is Side.LONG else entry * (1.0 - round_trip)
+    legacy_net = _round_trip_net(side, entry, legacy, fee=fee, latency=latency)
+    if side is Side.LONG:
+        assert legacy_net < 0.0
+        assert line > legacy
+    else:
+        # SHORT 는 근사가 과보수(선이 더 멀리) 였다 — 정확식이 선을 진입가 쪽으로 되돌린다.
+        assert legacy_net > 0.0
+        assert line > legacy
+
+
+def test_net_be_prices_cost_not_fee_alone() -> None:
+    """지연이 주입되면 BE 선이 수수료-only 선보다 멀어진다(그리고 그만큼만 멀어진다)."""
+    fee_only = PayoffConfig(round_trip_fee_fraction=0.0010)
+    with_latency = PayoffConfig(
+        round_trip_fee_fraction=0.0010, round_trip_cost_fraction=0.0012
+    )
+    assert fee_only.round_trip_cost() == pytest.approx(0.0010)  # 미주입 = 수수료로 degrade
+    assert with_latency.round_trip_cost() == pytest.approx(0.0012)
+
+    assert net_breakeven_price(Side.LONG, 100.0, with_latency) > net_breakeven_price(
+        Side.LONG, 100.0, fee_only
+    )
+    assert net_breakeven_price(Side.SHORT, 100.0, with_latency) < net_breakeven_price(
+        Side.SHORT, 100.0, fee_only
+    )
+    assert net_breakeven_price(Side.LONG, 100.0, with_latency) == pytest.approx(
+        100.0 * 1.0006 / 0.9994, abs=1e-9
+    )
+
+
+def test_zero_cost_makes_the_line_the_entry_and_the_two_sides_symmetric() -> None:
+    """f=0 경계: 근사식과 정확식이 일치하고 LONG/SHORT 가 정확히 대칭이다."""
+    free = PayoffConfig(round_trip_fee_fraction=1e-12)
+    assert net_breakeven_price(Side.LONG, 100.0, free) == pytest.approx(100.0, abs=1e-9)
+    assert net_breakeven_price(Side.SHORT, 100.0, free) == pytest.approx(100.0, abs=1e-9)
+    # 대칭: 유한 비용에서도 두 선은 진입가를 중심으로 곱셈적으로 대칭이다 (LONG x SHORT = entry^2).
+    long_line = net_breakeven_price(Side.LONG, 100.0, CFG)
+    short_line = net_breakeven_price(Side.SHORT, 100.0, CFG)
+    assert long_line * short_line == pytest.approx(100.0 * 100.0, abs=1e-9)
+
+
+def test_cost_below_fee_is_refused() -> None:
+    # 비용 < 수수료 = 배선 오류(지연은 음수일 수 없다). 조용히 클램프하지 않고 부팅에서 죽는다.
+    with pytest.raises(ValueError, match="round_trip_cost_fraction"):
+        PayoffConfig(round_trip_fee_fraction=0.0010, round_trip_cost_fraction=0.0009)
+    with pytest.raises(ValueError, match="round_trip_cost_fraction"):
+        PayoffConfig(round_trip_cost_fraction=0.0)
 
 
 # --------------------------------------- F8 attributed abstains (4 codes, no bucketing)
@@ -610,7 +726,12 @@ def test_breakeven_outcome_separates_unearned_from_non_improving():
     )
     assert unearned.stop is None and unearned.reason == STOP_ABSTAIN_BELOW_PROOF
     already = breakeven_stop_outcome(
-        _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=100.08)),
+        _frame(
+            mark_price=110.0,
+            position=_position(
+                entry_price=100.0, current_stop=net_breakeven_price(Side.LONG, 100.0, CFG)
+            ),
+        ),
         CFG.min_bars_before_breakeven,
         CFG,
     )

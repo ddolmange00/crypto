@@ -22,6 +22,7 @@ from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.entry.lifecycle import LegRuntime, LegState
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.manage.adds import AddConfig
 from auto_trade.manage.intent import CancelRestingDirective
 from auto_trade.scenario.models import (
     AllocationPlan,
@@ -119,11 +120,13 @@ def _candidate() -> ScenarioCandidate:
 
 
 def _bare_pipeline(scenario_store, effect_store) -> ManageExecutionPipeline:
-    """A pipeline with only the two stores wired — _execute_cancel_resting / _planned_add_leg need
-    nothing else, so bypass __init__ (which requires the full port set) for a focused unit."""
+    """A pipeline with the two stores + the add config wired — _execute_cancel_resting /
+    _planned_add_leg need nothing else, so bypass __init__ (which requires the full port set) for a
+    focused unit. ``_add_config`` carries the PYR-1 Turtle unit cap the permission branch reads."""
     pipeline = object.__new__(ManageExecutionPipeline)
     pipeline._scenario_store = scenario_store
     pipeline._effect_store = effect_store
+    pipeline._add_config = AddConfig()
     return pipeline
 
 

@@ -82,6 +82,7 @@ def resolve_leg_sizing(
     zero_capacity_reason: Optional[str] = None,
     existing_leg_risk_cash: float = 0.0,
     forced_leverage: Optional[float] = None,
+    max_quantity: Optional[float] = None,
 ) -> Union[ResolvedSizing, str]:
     """Min-combine an edge target against every remaining budget + liquidation buffer.
 
@@ -100,6 +101,14 @@ def resolve_leg_sizing(
     ``notional / forced_leverage`` (a smaller margin than a freely-chosen low leverage — the
     false-allow the blended buffer re-check then catches). Entry passes neither (0.0 / None) and
     stays byte-identical.
+
+    ``max_quantity`` (PYR-1) is a caller-supplied QUANTITY ceiling that enters as ONE MORE
+    min-combine candidate (``proof_cushion``, converted to notional at the leg's entry price). It can
+    only ever REDUCE the resolved size — no existing budget, hard cap, or liquidation check is
+    relaxed or reordered by it. Today's producer is the 08 pyramid cushion bound
+    (``adds.proof_preserving_add_quantity_cap``): an add big enough to un-prove a proven runner would
+    freeze its trail, so the unit is capped by the profit cushion that pays for it. ``None`` (entry
+    and every non-pyramid path) leaves the candidate set byte-identical.
     """
     sizing = edge_sizing(edge, limits)
     risk_fraction = sizing.risk_fraction
@@ -218,6 +227,13 @@ def resolve_leg_sizing(
     }
     if edge.graduated:
         candidates["edge_capacity"] = edge.capacity_notional
+    if max_quantity is not None:
+        if not math.isfinite(max_quantity) or max_quantity < 0:
+            raise ValueError("max_quantity must be finite and non-negative when provided")
+        # Quantity ceiling -> notional at the SAME entry price ``quantity_from_risk`` divides by, so
+        # the resolved quantity lands at/below the ceiling on the round trip (the producer already
+        # subtracts a float margin).
+        candidates["proof_cushion"] = max_quantity * geometry.entry_price
     non_margin_notional_cap = min(candidates.values())
     if zero_capacity_reason is not None and non_margin_notional_cap <= 0:
         return zero_capacity_reason

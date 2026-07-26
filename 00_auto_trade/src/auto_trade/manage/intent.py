@@ -232,6 +232,12 @@ class ManageIntent:
     # Birth-plan LEG1 edge used to reprice a LADDER rung under the CURRENT runtime fee policy.
     # None distinguishes a dynamic PYRAMID add from a persisted pullback ladder.
     ladder_entry_near_edge: Optional[float] = None
+    # PYR-1 cushion bound (quant REFUTE S1): the largest add quantity that leaves the position PROVEN
+    # after the blended fill (``adds.proof_preserving_add_quantity_cap``). It is NOT a sizing decision
+    # — 06 still owns sizing and min-combines this as ONE MORE cap candidate, so the final quantity is
+    # ``min(every existing budget, max_add_quantity)``. ``None`` = the bound does not apply (an
+    # unproven position, e.g. an underwater LADDER rung), never "unbounded by policy".
+    max_add_quantity: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -287,6 +293,18 @@ class ManageIntent:
                     "ladder_entry_near_edge must be beyond the add band toward the original entry"
                 )
             object.__setattr__(self, "ladder_entry_near_edge", float(ladder_entry))
+        max_add_quantity = self.max_add_quantity
+        if max_add_quantity is not None:
+            if (
+                isinstance(max_add_quantity, bool)
+                or not isinstance(max_add_quantity, (int, float))
+                or not math.isfinite(max_add_quantity)
+                or max_add_quantity <= 0
+            ):
+                # A zero/negative cushion means NO add is affordable; the assembler must abstain
+                # rather than emit an intent 06 could only deny (never a silently unbounded add).
+                raise ValueError("max_add_quantity must be finite and positive when present")
+            object.__setattr__(self, "max_add_quantity", float(max_add_quantity))
         _aware(self.created_at, "created_at")
         _aware(self.expires_at, "expires_at")
         if self.expires_at <= self.created_at:
@@ -335,6 +353,9 @@ def canonical_add_intent_payload(intent: "ManageIntent") -> Mapping[str, object]
         "add_band": [intent.add_band[0], intent.add_band[1]],
         "target_near_edge": intent.target_near_edge,
         "ladder_entry_near_edge": intent.ladder_entry_near_edge,
+        # PYR-1: the cushion bound is ECONOMIC (it caps 06's sizing), so it belongs in the digest —
+        # a tampered/drifted bound must not pass 06's payload-digest integrity check.
+        "max_add_quantity": intent.max_add_quantity,
     }
 
 
@@ -352,6 +373,7 @@ def build_add_intent(
     created_at: datetime,
     ttl_sec: float,
     ladder_entry_near_edge: Optional[float] = None,
+    max_add_quantity: Optional[float] = None,
 ) -> ManageIntent:
     """Assemble the risk-increasing ManageIntent for an ADD_PARTIAL decision.
 
@@ -428,6 +450,7 @@ def build_add_intent(
         expires_at=expires_at,
         target_near_edge=geometry.take_profit_price,
         ladder_entry_near_edge=ladder_entry_near_edge,
+        max_add_quantity=max_add_quantity,
     )
     return replace(intent, payload_digest=manage_intent_payload_digest(intent))
 

@@ -5,19 +5,29 @@ from __future__ import annotations
 import pytest
 
 from auto_trade.app.fees import (
+    DEFAULT_LATENCY_ADVERSE_MOVE_BPS,
     DEFAULT_MAKER_FEE_RATE,
     DEFAULT_TAKER_FEE_RATE,
     build_fee_injected_stores,
     resolve_maker_fee,
+    resolve_round_trip_cost_fraction,
     resolve_taker_fee,
 )
 from auto_trade.infra.config import (
+    EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
     EXECUTION_MAKER_FEE_KEY,
     EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
     RuntimeMode,
 )
 from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.levels.config import LevelConfig
+from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.risk.models import RiskLimits
+from auto_trade.scenario.geometry_primitives.ladder import LadderConfig
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    MIN_TARGET_REWARD_FRACTION,
+)
 
 
 def _config(tuning=None):
@@ -28,6 +38,63 @@ def test_resolvers_return_defaults_when_unset() -> None:
     config = _config()
     assert resolve_taker_fee(config) == DEFAULT_TAKER_FEE_RATE
     assert resolve_maker_fee(config) == DEFAULT_MAKER_FEE_RATE
+
+
+def test_defaults_are_the_published_binance_schedule() -> None:
+    """FEE-1: 요율은 취향이 아니라 거래소 고시값이다 (Binance USDⓈ-M Regular User).
+
+    taker 0.05% / maker 0.02% — support 360033544231. 2026-07-26 이전 taker 기본값 0.04% 는
+    실제보다 25% 싸게 체결을 계산했고, 그 낙관은 아래 모든 비용 하한으로 전파됐다.
+    BNB 할인(0.045%)은 반영하지 않는다(계정 상태 의존 — 보수적인 쪽).
+    """
+    assert DEFAULT_TAKER_FEE_RATE == 0.0005
+    assert DEFAULT_MAKER_FEE_RATE == 0.0002
+
+
+def test_the_published_taker_rate_propagates_to_every_round_trip_consumer() -> None:
+    """요율 하나가 왕복 기본값 네 곳과 유도 하한 두 곳을 동시에 움직여야 한다(값 이중화 금지)."""
+    round_trip = DEFAULT_TAKER_FEE_RATE * 2
+    assert round_trip == pytest.approx(0.0010)
+
+    # 왕복 수수료를 기본값으로 들고 있는 소비자 전수.
+    assert RiskLimits().round_trip_fee_fraction == pytest.approx(round_trip)
+    assert PayoffConfig().round_trip_fee_fraction == pytest.approx(round_trip)
+    assert LadderConfig().round_trip_fee_fraction == pytest.approx(round_trip)
+    assert LevelConfig().min_structure_separation_fraction == pytest.approx(round_trip)
+
+    # 유도 하한 2곳의 실수치 잠금: 목표 하한 0.3030%, 스톱 노이즈 바닥 0.3030%(지연 미주입 기준).
+    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(0.003030, abs=1e-6)
+    payoff = PayoffConfig()
+    assert payoff.round_trip_cost() * payoff.min_stop_fee_mult == pytest.approx(
+        0.003030, abs=1e-6
+    )
+
+
+def test_round_trip_cost_adds_latency_to_both_legs() -> None:
+    """비용 = 수수료 + 2 x 지연(bps). 지연은 진입·청산 양쪽 체결가에 붙는다(shadow fill)."""
+    config = _config()
+    fee = DEFAULT_TAKER_FEE_RATE * 2
+    cost = resolve_round_trip_cost_fraction(config, round_trip_fee_fraction=fee)
+
+    assert DEFAULT_LATENCY_ADVERSE_MOVE_BPS == 1.0
+    assert cost == pytest.approx(fee + 2 * 0.0001)
+    assert cost > fee
+
+
+def test_round_trip_cost_follows_the_latency_dial() -> None:
+    config = _config({EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY: 3.0})
+    cost = resolve_round_trip_cost_fraction(config, round_trip_fee_fraction=0.0010)
+    assert cost == pytest.approx(0.0010 + 2 * 0.0003)
+    # 등록 bounds 가 0 을 거부하므로(``lower < value``) 비용은 언제나 수수료보다 **크다** —
+    # 지연 항이 0 으로 접혀 하한이 조용히 수수료로 돌아가는 경로가 config 단계에서 막혀 있다.
+    with pytest.raises(ValueError, match="registered bounds"):
+        _config({EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY: 0.0})
+
+
+def test_round_trip_cost_rejects_a_malformed_fee() -> None:
+    for bad in (float("nan"), -0.001, 1.0):
+        with pytest.raises(ValueError, match="round_trip_fee_fraction"):
+            resolve_round_trip_cost_fraction(_config(), round_trip_fee_fraction=bad)
 
 
 def test_resolvers_honor_registered_overrides() -> None:

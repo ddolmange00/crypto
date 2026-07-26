@@ -14,22 +14,33 @@ selects one ``ADD_PARTIAL`` action either way. The add is a **conditional split,
 an intact thesis, and a CONFIRMED resume bar — an unplanned average-down, a bare level touch, or a
 loser add can structurally never produce a fact here.
 
-## Lattice reachability (2-lens finding — documented, not silent)
+## Proof discipline (PYR-1 2026-07-26 — one continuous rule, not a lattice race)
 
-Under the Goal §2 lattice (P3/P4 > P5 ADD), ``PYRAMID_PROOF_READY`` is currently **suppressed as the
-RESOLVED action**: whenever it would fire (``favorable_r >= pyramid_proof_r`` = 1.0R, momentum
-aligned, shallow retrace) the SAME reads force a strictly higher-priority soft fact. The PRIMARY
-suppressor is ``BREAKEVEN_EARNED`` (P3) — it fires at ``favorable_r >= be_earn_r`` (1.0R, the SAME
-threshold as ``pyramid_proof_r``) whenever the stop has not yet ratcheted to breakeven; additionally
-a retrace in ``[0.2, 0.5]`` fires ``TREND_ALIVE`` (P4) and a retrace in ``(0.5, 1.0]`` fires
-``EXHAUSTION_GIVEBACK`` (P3). Any of these outranks P5, so the resolver elects it and demotes PYRAMID
-into ``suppressed_situations`` (still M9-visible telemetry). This is FAIL-SAFE (a winner is
-held/protected, never force-added) and by design for now: adding to a winner is deferred to the
-``SECONDARY_SIGNAL_SUPPORTS`` (#20) conviction-upgrade path (M6). ``PLANNED_LADDER_READY`` IS
-reachable in its intended regime — an underwater pullback rung (``favorable_r <= 0`` so no payoff
-soft fact competes). Making the pyramid path *selectable* is a lattice-reordering / conviction-seam
-decision (owner + independent-stack call), out of this slice's producer scope; the producer is kept
-correct and ready for that decision.
+**The "BE suppresses PYRAMID" narrative that used to sit here is REFUTED and has been deleted**
+(quant REFUTE S2, verified in code): the augmentation lane assembles an ADD whenever the ELECTED
+protective action is ``HOLD`` **or ``TIGHTEN_STOP``** (``service.py`` — ``_assemble_augmentation_add_
+intent``), and ``BREAKEVEN_EARNED``'s action IS a TIGHTEN. A firing pyramid fact therefore rides
+ALONGSIDE the BE stop move (Turtle 계보: 스탑 인상 + 증량 동시) instead of being demoted by it. Only a
+reduce/exit elect (never co-produced — the ≤P2 gate blocks add PRODUCTION) or the F3-stale check (a
+TIGHTEN that raised the stop INTO the add band) suppresses the assembly.
+
+What actually governs the pyramid is one continuous PROOF rule with two coupled halves:
+
+* the **gate** — ``favorable_r >= pyramid_proof_r``, derived from the system proof SSOT
+  (``lifecycle._DEFAULT_PROOF_R`` = 0.5R, == ``payoff.min_proven_r``);
+* the **cushion-dependent unit size** — :func:`proof_preserving_add_quantity_cap` bounds the add so
+  the position is still PROVEN after the blended fill (``peak_R_post >= min_proven_r``), because the
+  peak R is recomputed off the blended average entry. Without it a full-size unit halves the peak R
+  and freezes the runner trail (``payoff.noise_floored_stop_outcome`` BELOW_PROOF) — the S1 the
+  quant lens reproduced. The bound makes the gate emerge naturally from sizing: at exactly 0.5R the
+  affordable unit is 0, at 1.0R it is a full 1:1 unit.
+
+The retrace band shares the other half of that SSOT: a retrace in ``[0.2, 0.5]`` co-fires
+``TREND_ALIVE`` (P4) and any retrace ABOVE the lifecycle giveback cap (0.5) fires
+``EXHAUSTION_GIVEBACK`` (P3) — which the caller feeds back as ``pyramid_blocked_by_adverse_context``,
+so the producer's own band is capped at that same 0.5 (:attr:`AddConfig.effective_retrace_max_r`, F4
+below). ``PLANNED_LADDER_READY`` is reachable in its intended regime — an underwater pullback rung
+(``favorable_r <= 0``), where no cushion bound applies (an add cannot un-prove an unproven position).
 
 ## Goal §4.3 preconditions (ALL required — a miss ABSTAINS, 결측=발화 없음)
 
@@ -68,7 +79,7 @@ the blended-liquidation SSOT. Fixing it now would be dead code (no producer to g
 A bare touch of the add level never fires. LADDER requires the last CLOSED bar to have dipped INTO
 the band, closed back on the thesis side of the band floor (held), AND closed in the thesis
 direction (a resume bar). PYRAMID additionally requires the R-space retrace from the peak to sit
-inside ``[rebound_retrace_min_r, rebound_retrace_max_r]`` (a *shallow* pullback — not a new high, not
+inside ``[rebound_retrace_min_r, effective_retrace_max_r]`` (a *shallow* pullback — not a new high, not
 a trend-breaking collapse) — the V2 ``pyramiding_engine.is_rebound_confirmed`` 4-condition rebound
 prior (``trade/manage/pyramiding_engine.py`` reference only, never imported), re-expressed in the V3
 price-based R unit the manage tick already computes.
@@ -83,6 +94,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.soft_facts import _finite
@@ -99,26 +111,37 @@ class AddConfig:
     tuning target (09 IC), the same discipline as the conviction/soft-fact priors.
     """
 
-    # PYRAMID winner-proof threshold in the price-based R unit. V2 Turtle lineage = add to a winner
-    # once it is +1R (``trade/manage/breakeven_r.py`` trigger_multiple default 1.0R, reference only).
-    # Strictly above the lifecycle proof gate (0.5) so a pyramid needs a *strong* proof, not the mere
-    # PROOF the runner reaches at 0.5R.
-    pyramid_proof_r: float = 1.0
-    # PYRAMID 끝물 upper cap (대표님 실패① "끝물에 불타기 금지"): a pyramid abstains once favorable_r is
-    # ABOVE this — the easy move is already spent, an add here chases the exhausted tail. 2.0R = TWICE
-    # the proof gain = the Turtle "add only in the early trend" window (adds happen in the first ~2 units
-    # of a move, not at its tail); beyond it the reward-vs-remaining-runway inverts ("don't chase
-    # extended moves"). Lowered 3.0->2.0 on the 2-lens review (a 2.9R add is a late-tail chase). The
-    # STRUCTURAL 끝물 guards (barrier-room + adverse-context exclusion + the continuation forward-barrier
-    # requirement, threaded by the caller) are the primary defense; this absolute cap is the backstop.
-    # A forward-reweight (09 IC) paper-tune target.
-    pyramid_favorable_max_r: float = 2.0
+    # PYRAMID winner-proof threshold in the price-based R unit — DERIVED from the system proof SSOT
+    # (``lifecycle._DEFAULT_PROOF_R``, the same 0.5R constant ``payoff.min_proven_r`` and
+    # ``signal_exit.min_scale_favorable_r`` use), never a second literal (PYR-1 2026-07-26).
+    # The retired 1.0R literal was BOTH a duplicate of that constant AND late vs the Turtle original:
+    # Faith's Original Turtle Rules add a unit every +0.5N under an initial 2N stop, i.e. 1R = 2N, so
+    # the units go on at +0.25R / +0.5R / +0.75R and the LAST unit is on BEFORE 1R — gating the FIRST
+    # add at 1.0R is "pyramiding after the pyramid is over". 0.5R is the earliest excursion this system
+    # already calls PROVEN, so the add rides the Turtle window while staying inside one proof SSOT.
+    pyramid_proof_r: float = _DEFAULT_PROOF_R
+    # PYRAMID unit cap — Turtle bounds pyramiding by UNIT COUNT (max 4 units per market), NOT by an
+    # R-distance ceiling. PYR-1 retires the old ``pyramid_favorable_max_r`` (2.0R) R-cap, which had no
+    # documented basis and blocked exactly the strong trends Turtle adds into, and replaces it with this
+    # per-position count of pyramid ADDs (LEG1 + 3 adds = the 4-unit Turtle maximum). Enforced by the
+    # permission producer (``app/manage_execution._planned_add_leg``) off the DURABLE consumed-rung set
+    # (``filled_add_rung_ids``), so it needs no new runtime state; LADDER rungs are scenario-planned legs
+    # and are NOT counted against it. The 끝물 defence is unchanged and STRUCTURAL: adverse-context
+    # exclusion (exhaustion / reversal / regime / time), barrier room, and the continuation
+    # forward-barrier requirement — all threaded by the caller.
+    pyramid_max_adds: int = 3
     # PYRAMID shallow-retrace band (peak - current, in R). V2 rebound band
     # ``CRYPTO_ADDON_REBOUND_RETRACE_MIN_R`` / ``..._MAX_R`` defaults 0.2 / 1.0
     # (``trade/manage/pyramiding_engine.py::_rebound_retrace_band``, reference only): below the min is
     # "no pullback / new high" (do not chase), above the max is "trend broken" (do not add).
+    # F4 (PYR-1): the DECLARED 1.0 upper bound was partly 사문 — a retrace above the lifecycle giveback
+    # cap (``_DEFAULT_GIVEBACK_CAP`` 0.5) makes the tick EXHAUSTION_GIVEBACK, which the caller feeds back
+    # as ``pyramid_blocked_by_adverse_context``, so the ``(0.5, 1.0]`` slice could never fire an add.
+    # The upper bound is therefore DERIVED from the giveback SSOT (:attr:`effective_retrace_max_r` =
+    # ``min(declared, giveback cap)``) and the declared default is that same constant, so the declared
+    # band and the effective band are ONE interval.
     rebound_retrace_min_r: float = 0.2
-    rebound_retrace_max_r: float = 1.0
+    rebound_retrace_max_r: float = _DEFAULT_GIVEBACK_CAP
     # Confirmed-swing half-window for the PYRAMID dynamic add band anchor — V2/PayoffConfig
     # swing_pivot_k = 2 (parity with the trail's structure anchor, no new constant).
     swing_pivot_k: int = 2
@@ -141,6 +164,19 @@ class AddConfig:
     favor_weight_regime: float = 0.5
     favor_weight_macro: float = 0.3
 
+    @property
+    def effective_retrace_max_r(self) -> float:
+        """The retrace upper bound actually reachable = ``min(declared, lifecycle giveback cap)``.
+
+        F4 (PYR-1): a retrace ABOVE ``_DEFAULT_GIVEBACK_CAP`` fires ``EXHAUSTION_GIVEBACK``, which the
+        caller threads back as ``pyramid_blocked_by_adverse_context``, so a declared bound above the cap
+        is unreachable (사문). Deriving the effective bound from the giveback SSOT keeps the declaration
+        and the behaviour identical instead of leaving a dead parameter range. Boundary parity holds:
+        the giveback fact is STRICT ``>`` cap while this band is inclusive ``<=`` cap, so a retrace of
+        exactly the cap is a pyramid-eligible live runner, never an exhaustion contradiction.
+        """
+        return min(float(self.rebound_retrace_max_r), _DEFAULT_GIVEBACK_CAP)
+
     def __post_init__(self) -> None:
         if (
             isinstance(self.pyramid_proof_r, bool)
@@ -150,12 +186,11 @@ class AddConfig:
         ):
             raise ValueError("pyramid_proof_r must be finite and positive")
         if (
-            isinstance(self.pyramid_favorable_max_r, bool)
-            or not isinstance(self.pyramid_favorable_max_r, (int, float))
-            or not math.isfinite(self.pyramid_favorable_max_r)
-            or self.pyramid_favorable_max_r <= self.pyramid_proof_r
+            isinstance(self.pyramid_max_adds, bool)
+            or not isinstance(self.pyramid_max_adds, int)
+            or self.pyramid_max_adds < 1
         ):
-            raise ValueError("pyramid_favorable_max_r must be finite and above pyramid_proof_r")
+            raise ValueError("pyramid_max_adds must be an integer of at least one")
         for name in ("rebound_retrace_min_r", "rebound_retrace_max_r"):
             value = getattr(self, name)
             if (
@@ -165,8 +200,13 @@ class AddConfig:
                 or value < 0
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
-        if self.rebound_retrace_min_r >= self.rebound_retrace_max_r:
-            raise ValueError("rebound_retrace_min_r must be below rebound_retrace_max_r")
+        # Validated against the EFFECTIVE bound (F4) so a declaration whose reachable band would be
+        # empty (min at/above the giveback cap) is rejected loudly instead of abstaining forever.
+        if self.rebound_retrace_min_r >= self.effective_retrace_max_r:
+            raise ValueError(
+                "rebound_retrace_min_r must be below the effective retrace max "
+                "(min(rebound_retrace_max_r, lifecycle giveback cap))"
+            )
         if isinstance(self.swing_pivot_k, bool) or not isinstance(self.swing_pivot_k, int) or self.swing_pivot_k < 1:
             raise ValueError("swing_pivot_k must be an integer of at least one")
         if (
@@ -261,6 +301,98 @@ class PlannedAddLeg:
             object.__setattr__(self, "ladder_entry_near_edge", float(ladder_entry))
 
 
+PYRAMID_LEG_PREFIX = "pyramid"
+
+#: Downward float margin on the cushion bound so the boundary unit lands at
+#: ``peak_R_post >= min_proven_r`` even after the notional→quantity round trip in 06.
+_CUSHION_EPS = 1e-9
+
+
+def proof_preserving_add_quantity_cap(
+    favorable_r: Optional[float], open_quantity: float
+) -> Optional[float]:
+    """Max add quantity that keeps a PROVEN position proven after the fill, or ``None`` (no bound).
+
+    **The S1 mechanism this closes (quant REFUTE, verified in code).** ``max_favorable_r`` is not a
+    stored R — it is recomputed every tick as ``(peak_price − average_entry_price) / stop_distance``
+    (``app/manage_execution._favorable_r_pair`` → ``_favorable_r``; the DENOMINATOR is pinned to the
+    original entry risk but the ``average_entry_price`` NUMERATOR is the blended one). A pyramid fills
+    at ~the mark, so for a fill of size ``q`` on an open ``Q``::
+
+        peak_price − blended_avg = P − (Q·E + q·P)/(Q + q) = (P − E)·Q/(Q + q)
+        ⇒ peak_R_post = fav_pre · Q/(Q + q)
+
+    A 1:1 unit therefore HALVES the peak R. Below ``min_proven_r`` the runner trail abstains
+    (``payoff.noise_floored_stop_outcome`` BELOW_PROOF) — the add would freeze the very trail that is
+    supposed to protect it (worked case: E=100, d=1, stop 99.80, fav 0.6, q=Q ⇒ a retrace books −1.0R
+    where the un-added position books −0.2R).
+
+    **The bound.** Requiring ``peak_R_post >= min_proven_r`` gives ``q <= Q·(fav/min_proven_r − 1)``,
+    which is a CONTINUOUS Turtle "이익이 커질수록 더 크게" sizing rule rather than a gate: fav = 0.5R
+    → 0 (no add — the proof gate re-emerges as sizing), 0.75R → 0.5Q, 1.0R → 1.0Q, 1.5R → 2.0Q.
+    ``min_proven_r`` is the proof SSOT (``lifecycle._DEFAULT_PROOF_R`` == ``payoff.min_proven_r``),
+    not a third literal.
+
+    Returns ``None`` = NO bound when it cannot apply: an unevaluable ``favorable_r``, a non-positive
+    ``open_quantity``, or a position not yet proven (``fav < min_proven_r``). The last case is the
+    LADDER lane's normal state (an underwater pullback rung) and is safe by construction — an add
+    cannot un-prove a position that was never proven, and that lane's trail is already BELOW_PROOF.
+    The caller treats ``0.0`` as "no add is possible this tick" (abstain), never as "unbounded".
+    """
+    fav = _finite(favorable_r)
+    if fav is None or not math.isfinite(open_quantity) or open_quantity <= 0:
+        return None
+    if fav < _DEFAULT_PROOF_R:
+        return None  # not proven -> an add cannot cost proof that was never earned
+    raw = open_quantity * (fav / _DEFAULT_PROOF_R - 1.0)
+    if not math.isfinite(raw) or raw <= 0:
+        return 0.0  # exactly at proof: the cushion affords no unit at all
+    return raw * (1.0 - _CUSHION_EPS)
+
+
+def pyramid_permission(
+    scenario_id: str,
+    consumed_rung_ids: frozenset[str],
+    config: AddConfig,
+    *,
+    retired: bool = False,
+) -> Optional[PlannedAddLeg]:
+    """The NEXT pyramid unit's permission-only plan, or ``None`` once the Turtle unit cap is reached.
+
+    PYR-1 (2026-07-26) — Turtle bounds pyramiding by UNIT COUNT (4 units per market), never by an
+    R-distance ceiling, so this is where the retired ``pyramid_favorable_max_r`` cap is replaced. The
+    counter needs NO new runtime state: ``consumed_rung_ids`` is the caller's DURABLE per-position
+    consumption set (``EffectStore.filled_add_rung_ids``, scoped by scenario/leg/symbol/side), so the
+    pyramid ids it already holds ARE the units on. Each permission takes the next sequenced synthetic
+    id (``pyramid:<scenario>:<n>``), which keeps 06's ``leg_already_consumed`` idempotency intact (a
+    re-fire of the SAME rung is still blocked) while letting the next unit through; a zero-fill add
+    never enters the set, so its id is simply re-issued (clean-cancel re-open, unchanged).
+
+    LADDER rungs are scenario-planned legs with their own ids and are NOT counted here (they are also
+    not capped by ``pyramid_max_adds`` — a planned ladder is a pre-approved split, not a Turtle unit).
+    Legacy un-sequenced ids written before this slice still count (the ``==`` arm), so a live position
+    carrying one filled pyramid resumes at unit 1 instead of re-using a consumed id.
+
+    ``retired`` (S2-3) — the caller observed a rung-retirement directive for this scenario's pyramid
+    namespace (a thesis invalidation retiring the add permission). The permission is then permanently
+    refused instead of being silently re-derived on the next tick.
+    """
+    if not isinstance(config, AddConfig):
+        raise ValueError("config must be an AddConfig")
+    scenario_id = scenario_id.strip()
+    if not scenario_id:
+        raise ValueError("scenario_id must be non-empty")
+    if retired:
+        return None
+    prefix = f"{PYRAMID_LEG_PREFIX}:{scenario_id}"
+    units_on = sum(
+        1 for rung in consumed_rung_ids if rung == prefix or rung.startswith(f"{prefix}:")
+    )
+    if units_on >= config.pyramid_max_adds:
+        return None  # the Turtle unit cap for this position is reached — no further pyramid
+    return PlannedAddLeg(leg_id=f"{prefix}:{units_on}", band=None)
+
+
 def _resume_bar(side: Side, candle: CandleBar) -> bool:
     """A confirmed bar closing in the thesis direction (a resume bar, not a bare touch).
 
@@ -306,13 +438,15 @@ def _ladder_dip_hold_resume(
 def _pyramid_retrace_ok(
     favorable_r: Optional[float], max_favorable_r: Optional[float], config: AddConfig
 ) -> bool:
-    """A shallow peak retrace inside ``[min_r, max_r]`` (V2 rebound band), else False.
+    """A shallow peak retrace inside ``[min_r, effective_max_r]`` (V2 rebound band), else False.
 
     Peak is normalized against the current read (``peak = max(peak, fav)``) exactly as the lifecycle
-    reducer / soft giveback do, so observation lag never manufactures a negative retrace. The band
-    comparison carries a small float epsilon so a retrace at exactly the min/max boundary is not
-    rejected by IEEE rounding (grok S3). False when either R read is missing/non-finite (unevaluable
-    — the pyramid then abstains, 결측=발화 없음).
+    reducer / soft giveback do, so observation lag never manufactures a negative retrace. The upper
+    bound is the F4-derived :attr:`AddConfig.effective_retrace_max_r` (declared band ∩ lifecycle
+    giveback cap) so the band declared here is the band that can actually fire. The comparison carries
+    a small float epsilon so a retrace at exactly the min/max boundary is not rejected by IEEE rounding
+    (grok S3). False when either R read is missing/non-finite (unevaluable — the pyramid then abstains,
+    결측=발화 없음).
     """
     fav = _finite(favorable_r)
     peak_raw = _finite(max_favorable_r)
@@ -323,7 +457,7 @@ def _pyramid_retrace_ok(
     return (
         config.rebound_retrace_min_r - _RETRACE_EPS
         <= retrace
-        <= config.rebound_retrace_max_r + _RETRACE_EPS
+        <= config.effective_retrace_max_r + _RETRACE_EPS
     )
 
 
@@ -508,11 +642,14 @@ def classify_add_situations(
             )
 
     # PYRAMID_PROOF_READY (B1 structure-confirmed pyramid) — a proven winner (favorable_r AT/past the
-    # proof gate, NOT past the 끝물 upper cap) with thesis-aligned momentum, structure CONFIRMED via
-    # EITHER (a) a shallow pullback-then-resume OR (b) a decisive thesis-direction continuation break,
-    # a resume 확인봉, RUNWAY to the next opposing barrier, and NOT in an exhaustion / opposing-rejection
-    # tick. The 끝물 upper cap + exhaustion exclusion + barrier-room gate are 대표님 실패① (끝물 불타기)
-    # defenses; the structure-behind stop is 대표님 실패② and lives in the trail (payoff), not here.
+    # proof gate) with thesis-aligned momentum, structure CONFIRMED via EITHER (a) a shallow
+    # pullback-then-resume OR (b) a decisive thesis-direction continuation break, a resume 확인봉,
+    # RUNWAY to the next opposing barrier, and NOT in an exhaustion / opposing-rejection tick. PYR-1
+    # dropped the R-distance 끝물 cap (Turtle bounds by UNIT COUNT — ``pyramid_max_adds``, enforced on
+    # the durable consumed-rung set by the permission producer); the remaining 끝물 defence here is the
+    # STRUCTURAL one (adverse-context exclusion + barrier-room + the continuation forward-barrier
+    # requirement, 대표님 실패①). The structure-behind stop is 대표님 실패② and lives in the trail
+    # (payoff), not here.
     fav = _finite(favorable_r)
     momentum = _finite(momentum_value)
     # §3.3 structure, gated so a blow-off can never masquerade as a continuation (2-lens review):
@@ -532,7 +669,7 @@ def classify_add_situations(
     )
     if (
         fav is not None
-        and config.pyramid_proof_r <= fav <= config.pyramid_favorable_max_r  # §3.2 proof .. 끝물 cap
+        and fav >= config.pyramid_proof_r  # §3.2 proof gate (system proof SSOT, PYR-1)
         and momentum is not None
         and momentum > 0
         and not pyramid_blocked_by_adverse_context  # §3.2 소진/반전/전환/시간소진 배제 (반전 신호에 불타지 않음)
@@ -596,9 +733,12 @@ def _latest_on_side(
 
 
 __all__ = [
+    "PYRAMID_LEG_PREFIX",
     "AddConfig",
     "PlannedAddLeg",
     "add_favorability",
     "classify_add_situations",
+    "proof_preserving_add_quantity_cap",
     "pyramid_add_band",
+    "pyramid_permission",
 ]

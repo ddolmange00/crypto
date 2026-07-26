@@ -241,6 +241,35 @@ def test_add_produces_blended_approval_and_reservation():
     assert reservation.allocation_frac == pytest.approx(1.0)
 
 
+def test_proof_cushion_bound_enters_min_combine_and_can_only_reduce():
+    # PYR-1 (quant S1): the 08 cushion bound rides the intent and enters 06 as ONE MORE candidate.
+    # Baseline (no bound) sizes 3.0; a 1.5 bound binds and halves it, and the binding is reported.
+    baseline = _evaluate()
+    assert baseline.approval.quantity == pytest.approx(3.0)
+
+    bounded = _evaluate(intent=_intent(max_add_quantity=1.5))
+    assert bounded.allowed
+    assert bounded.approval.quantity == pytest.approx(1.5)
+    assert bounded.approval.notional == pytest.approx(150.0)  # 1.5 @ worst-fill 100
+    assert "proof_cushion" in bounded.approval.constraint_bindings
+
+    # A bound ABOVE every existing budget changes nothing — it can only ever reduce (no cap relaxed).
+    loose = _evaluate(intent=_intent(max_add_quantity=99.0))
+    assert loose.approval.quantity == pytest.approx(baseline.approval.quantity)
+    assert loose.approval.risk_cash == pytest.approx(baseline.approval.risk_cash)
+    assert "proof_cushion" not in loose.approval.constraint_bindings
+
+
+def test_a_tampered_cushion_bound_fails_the_payload_digest():
+    # The bound is economic (it caps sizing), so it is inside the canonical digest: swapping it
+    # post-hash is a digest mismatch, not a silently larger add.
+    honest = _intent(max_add_quantity=1.5)
+    tampered = replace(honest, max_add_quantity=9.0)
+    decision = _evaluate(intent=tampered)
+    assert not decision.allowed
+    assert "manage_intent_payload_digest_mismatch" in decision.reasons
+
+
 def test_add_target_fee_floor_uses_the_current_execution_tail():
     intent = _intent(
         add_band=(90.0, 91.0),
@@ -275,7 +304,8 @@ def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetricall
         side=Side.SHORT,
         cell_key=_cell_key(side=Side.SHORT),
         add_band=(109.0, 110.0),
-        target_near_edge=108.70,
+        # 하한 0.3030%: worst-fill 109.0 은 <=108.670 을, tail 이 붙은 108.89 는 <=108.560 을 요구.
+        target_near_edge=108.62,
     )
     position = _position(side=Side.SHORT, entry_price=100.0, current_stop=120.0)
     position_risk = _position_risk(

@@ -26,6 +26,8 @@ from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.manage_execution import ManageExecutionPipeline, _favorable_r
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import OrderKind
+from auto_trade.learn.events import build_event
+from auto_trade.learn.ledger import EventConflict
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.intent import DUST_RESIDUAL_FRACTION
@@ -326,11 +328,108 @@ def test_planned_add_leg_synthesizes_a_pyramid_permission_for_momentum_continuat
         plan = pipeline._planned_add_leg(_stored_no_add_leg(kind), position)
         assert plan is not None, f"{kind} should get a pyramid permission"
         assert plan.band is None, "a permission-only plan carries no ladder band"
-        assert plan.leg_id == f"pyramid:{position.scenario_id}"
+        # PYR-1: the id is SEQUENCED by the units already on (none here -> unit 0), so the Turtle unit
+        # cap can let the next unit through without breaking 06's per-rung idempotency.
+        assert plan.leg_id == f"pyramid:{position.scenario_id}:0"
 
     # MEAN_REVERSION and a policy-less scenario get NO plan (no pyramiding):
     assert pipeline._planned_add_leg(_stored_no_add_leg(ThesisKind.MEAN_REVERSION), position) is None
     assert pipeline._planned_add_leg(_stored_no_add_leg(None), position) is None
+
+
+def test_planned_add_leg_stops_at_the_turtle_unit_cap_but_never_caps_a_ladder(tmp_path) -> None:
+    # PYR-1: the pyramid permission is bounded by UNIT COUNT (AddConfig.pyramid_max_adds), counted off
+    # the DURABLE consumed-rung set — so the 4th pyramid is refused. A LADDER rung is a scenario-planned
+    # leg and is NOT subject to that cap (it stays available with the pyramid budget fully spent).
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.manage.adds import AddConfig, pyramid_permission
+    from auto_trade.scenario.models import ThesisKind
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)
+    config = pipeline._add_config
+    stored = _stored_no_add_leg(ThesisKind.MOMENTUM)
+
+    # With an EMPTY durable set the live producer issues unit 0 (its own read of the effect store).
+    assert pipeline._planned_add_leg(stored, position).leg_id == f"pyramid:{position.scenario_id}:0"
+
+    # Walk the cap on the SAME pure decision the producer delegates to, feeding back each consumed rung.
+    consumed = set()
+    for unit in range(config.pyramid_max_adds):
+        plan = pyramid_permission(position.scenario_id, frozenset(consumed), config)
+        assert plan is not None and plan.leg_id.endswith(f":{unit}")
+        consumed.add(plan.leg_id)
+    assert pyramid_permission(position.scenario_id, frozenset(consumed), config) is None
+
+    # A LADDER rung is untouched by the pyramid cap (different branch, scenario-planned leg id).
+    ladder = pipeline._planned_add_leg(_stored_with_add_leg(LegState.WAITING), position)
+    assert ladder is not None and ladder.leg_id == "add-1" and ladder.band == (90.0, 95.0)
+    assert AddConfig().pyramid_max_adds == 3  # LEG1 + 3 adds = the 4-unit Turtle maximum
+
+
+def test_pyramid_permission_is_latched_to_one_issue_per_frame(tmp_path) -> None:
+    # PYR-1 S2-2 (safety lens): a frozen frame (same coherent watermark for ~30s of ticks) must not
+    # issue a CHAIN of units — the cushion bound caps a unit's SIZE, not how many small 06-approved
+    # units one observation window can stack (each paying its own taker round trip).
+    from auto_trade.scenario.models import ThesisKind
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)
+    stored = _stored_no_add_leg(ThesisKind.MOMENTUM)
+
+    issued = [
+        pipeline._planned_add_leg(stored, position, "frame-A") for _ in range(3)
+    ]
+    assert issued[0] is not None
+    assert issued[1] is None and issued[2] is None, "one pyramid permission per (position, frame)"
+
+    # A NEW frame (a fresh scan window, hence fresh reads) re-opens exactly one permission.
+    assert pipeline._planned_add_leg(stored, position, "frame-B") is not None
+    assert pipeline._planned_add_leg(stored, position, "frame-B") is None
+
+    # The latch is pyramid-scoped: a real LADDER rung is unaffected (its own consumption SSOT gates it).
+    from auto_trade.entry.lifecycle import LegState
+
+    ladder_stored = _stored_with_add_leg(LegState.WAITING)
+    assert pipeline._planned_add_leg(ladder_stored, position, "frame-B") is not None
+    assert pipeline._planned_add_leg(ladder_stored, position, "frame-B") is not None
+
+
+def test_cancel_resting_retires_a_pyramid_permission_visibly_and_stops_reissue(tmp_path, caplog) -> None:
+    # PYR-1 S2-3 (safety lens): a pyramid permission has NO scenario leg row, so the scenario-store CAS
+    # cannot retire it and the directive used to fall through as a SILENT no-op. It must now be
+    # journaled AND actually stop the re-issue (a retirement that leaves no trace is indistinguishable
+    # from one that never fired).
+    import logging
+
+    from auto_trade.manage.intent import CancelRestingDirective
+    from auto_trade.scenario.models import ThesisKind
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)
+    stored = _stored_no_add_leg(ThesisKind.MOMENTUM)
+
+    permission = pipeline._planned_add_leg(stored, position, "frame-A")
+    assert permission is not None
+    directive = CancelRestingDirective(
+        scenario_id=position.scenario_id,
+        planned_add_leg_id=permission.leg_id,
+        position_id=pipeline._position_id(position),
+        decision_id="manage-cr-decision",
+        idempotency_key="mng-cr-idem",
+        reason="cancel_resting_assembled",
+    )
+
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.manage_execution"):
+        assert pipeline._execute_cancel_resting(directive, _WATERMARK) is True
+    assert any("retired_pyramid_permission" in record.message for record in caplog.records)
+
+    # Re-issue is 0 on every later frame (the retirement is not silently re-derived away).
+    assert pipeline._planned_add_leg(stored, position, "frame-B") is None
+    assert pipeline._planned_add_leg(stored, position, "frame-C") is None
 
 
 def test_favorable_r_denominator_stays_original_entry_risk_after_add() -> None:
@@ -2896,3 +2995,176 @@ def test_a_failing_ledger_never_aborts_the_no_effect_record(tmp_path) -> None:
     pipeline._record_decision(
         _no_effect_plan(reason="no_stop_candidate:no_anchor"), _no_effect_frame(), 0.2, 0.3
     )
+
+
+# ── HF-1 (codex S0/S2): PIT availability + memo-after-success on the no-effect census ──
+
+
+def test_no_effect_event_defers_availability_to_the_tick_clock(tmp_path) -> None:
+    # codex S0: the no-effect outcome is NOT a pure function of the frozen frame — ``current_stop`` is
+    # re-read each tick, so a tick-2 ``no_improvement`` can depend on a stop that tick-1 moved AFTER
+    # the watermark. Stamping availability at the watermark backdates that knowledge (learning-plane
+    # lookahead). The WRITE clocks stay at the watermark; only ``available_at`` defers.
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+    evaluated_at = _WATERMARK + timedelta(seconds=20)
+
+    pipeline._record_decision(
+        _no_effect_plan(reason="no_stop_candidate:no_improvement", decision_id="dec-pit-late"),
+        _no_effect_frame(),
+        0.2,
+        0.3,
+        None,
+        evaluated_at=evaluated_at,
+    )
+
+    late = _stop_no_effect_events(assembled)[-1]
+    assert late.available_at == evaluated_at
+    assert late.event_time == _WATERMARK
+    assert late.observed_at == _WATERMARK
+    assert late.ingested_at == _WATERMARK
+    assert late.observed_at <= late.ingested_at <= late.available_at  # ledger clock order holds
+
+
+def test_no_effect_availability_never_precedes_the_watermark(tmp_path) -> None:
+    # MAX, never a step back: an ``evaluated_at`` at or before the watermark (a same-instant tick, or
+    # a clock that ran backwards) leaves availability exactly at the watermark.
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+
+    for index, evaluated_at in enumerate(
+        (_WATERMARK, _WATERMARK - timedelta(seconds=5), None)
+    ):
+        pipeline._record_decision(
+            _no_effect_plan(
+                reason="no_stop_candidate:below_proof", decision_id=f"dec-pit-early-{index}"
+            ),
+            _no_effect_frame(),
+            0.2,
+            0.3,
+            None,
+            evaluated_at=evaluated_at,
+        )
+
+    events = _stop_no_effect_events(assembled)
+    assert len(events) == 3
+    assert all(event.available_at == _WATERMARK for event in events)
+
+
+def test_a_transient_append_failure_is_retried_on_the_next_tick(tmp_path) -> None:
+    # codex S2: memoizing BEFORE the append turned one transient sqlite lock into a PERMANENT census
+    # hole for that (decision, reason) — the memo suppressed every later retry. The memo must arm only
+    # after the row is durable.
+    class _FlakyLedger:
+        def __init__(self, inner) -> None:
+            self._inner = inner
+            self.attempts = 0
+
+        def append(self, event):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return self._inner.append(event)
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    ledger = _FlakyLedger(assembled.event_ledger)
+    pipeline = _recording_pipeline(assembled, event_ledger=ledger)
+    plan = _no_effect_plan(reason="no_stop_candidate:no_anchor", decision_id="dec-retry")
+
+    pipeline._record_decision(plan, _no_effect_frame(), 0.2, 0.3, None, evaluated_at=_WATERMARK)
+    assert _stop_no_effect_events(assembled) == []  # fail-soft: swallowed, nothing durable yet
+
+    pipeline._record_decision(plan, _no_effect_frame(), 0.2, 0.3, None, evaluated_at=_WATERMARK)
+
+    assert ledger.attempts == 2  # the memo did NOT suppress the retry
+    events = _stop_no_effect_events(assembled)
+    assert len(events) == 1
+    assert events[0].payload["reason"] == "no_stop_candidate:no_anchor"
+
+
+def test_an_event_conflict_arms_the_memo_instead_of_retry_flooding(tmp_path) -> None:
+    # An EventConflict means the census row is ALREADY durable under this (source, source_sequence)
+    # — typically a memo eviction re-emitting the same (decision, reason) with a later availability.
+    # Treat it as success: re-arm the memo so the ~5s tick loop does not retry-flood forever.
+    class _ConflictingLedger:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        def append(self, event):
+            self.attempts += 1
+            raise EventConflict("source sequence payload conflict")
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    ledger = _ConflictingLedger()
+    pipeline = _recording_pipeline(assembled, event_ledger=ledger)
+    plan = _no_effect_plan(reason="no_stop_candidate:rung_preserved", decision_id="dec-conflict")
+
+    for _ in range(4):
+        pipeline._record_decision(plan, _no_effect_frame(), 0.2, 0.3, None, evaluated_at=_WATERMARK)
+
+    assert ledger.attempts == 1  # armed after the conflict — no flood
+
+
+def test_the_decision_path_availability_must_stay_replay_stable(tmp_path) -> None:
+    """WHY the HF-1 PIT deferral is NOT generalized to the elected-decision path (safety S2-6).
+
+    The no-effect census defers ``available_at`` to the tick clock (``max(watermark, evaluated_at)``)
+    because that outcome is not a pure function of the frozen frame. The same treatment on
+    :meth:`_record_decision` looks symmetric but is NOT safe, because that path writes the CONTENT
+    SSOT as well, and both of its sinks key idempotency on the availability clock:
+
+    * the decision journal raises ``DecisionJournalConflict`` for identical content presented with a
+      DIFFERENT ``available_at`` — an explicit Slice-11 decision (``decision_journal.record``:
+      "identical content presented with a DIFFERENT availability is still a replay divergence");
+    * the 09 event folds all four clocks into ``event_id`` while ``(source, source_sequence)`` is
+      ``("manage", decision_id)`` UNIQUE, so a later clock yields a new id under a taken sequence.
+
+    A wall-clock anchor therefore turns EVERY crash-retry of the same decision into a recorded
+    divergence (error log + a ``manage.decision_divergence`` event), which both re-creates the flood
+    the intra-frame suppression removed AND destroys divergence as a crash-replay detector — a real
+    divergence would be indistinguishable from routine clock drift. The kill path can defer only
+    because its anchor (``kill_exit.tripped_at``) is DURABLE and immutable within the episode, so a
+    retry reproduces the same value; no equivalent durable "the stop became this at" instant exists on
+    ``OpenProtectedPosition`` today.
+
+    NOTE ``test_manage_tick_recording_is_idempotent_across_a_crash_resume`` re-runs with the SAME
+    ``now``, so ``max(watermark, now)`` collapses to the watermark there — it would NOT catch this
+    regression. This test pins the two conflict behaviours the generalization would trip.
+    """
+    from auto_trade.infra.decision_journal import DecisionJournalConflict
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
+    _recording_pipeline(assembled).run_once(_WATERMARK)
+
+    record = assembled.decision_journal.records()[0]
+    assert record.available_at == record.observed_at  # replay-stable: the frame watermark
+
+    # (1) content SSOT: a later availability under the same decision_id is a DIVERGENCE, not a no-op.
+    with pytest.raises(DecisionJournalConflict, match="different available_at"):
+        assembled.decision_journal.record(
+            replace(record, available_at=record.available_at + timedelta(seconds=20))
+        )
+
+    # (2) 09 index: the clock is inside event_id, and the source sequence is already taken.
+    event = [
+        e for e in assembled.event_ledger.events() if e.event_type == "manage.decision"
+    ][0]
+    deferred = build_event(
+        event_type=event.event_type,
+        source=event.source,
+        source_sequence=event.source_sequence,
+        payload=dict(event.payload),
+        event_time=event.event_time,
+        observed_at=event.observed_at,
+        ingested_at=event.ingested_at,
+        available_at=event.available_at + timedelta(seconds=20),
+        schema_version=event.schema_version,
+        decision_id=event.decision_id,
+        position_id=event.position_id,
+        frame_id=event.frame_id,
+        policy_version=event.policy_version or None,
+    )
+    assert deferred.event_id != event.event_id  # availability is part of the identity
+    with pytest.raises(EventConflict, match="source sequence"):
+        assembled.event_ledger.append(deferred)

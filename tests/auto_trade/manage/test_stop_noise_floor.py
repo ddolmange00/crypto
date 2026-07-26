@@ -88,8 +88,8 @@ def _floor() -> float:
 
 
 def test_fee_floor_binds_when_volatility_is_tiny() -> None:
-    """실사고 국면: ATR 이 아주 작아도 수수료 하한이 스톱을 밀어낸다."""
-    fee_floor = MARK * CONFIG.round_trip_fee_fraction * CONFIG.min_stop_fee_mult
+    """실사고 국면: ATR 이 아주 작아도 비용 하한이 스톱을 밀어낸다."""
+    fee_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
     assert _floor() == pytest.approx(fee_floor)
     # 06 진입 게이트(max_entry_cost_r=0.33)와 정확히 같은 불변식: fee/stop <= 0.33 → stop >= fee/0.33.
     from auto_trade.risk.models import RiskLimits
@@ -98,6 +98,23 @@ def test_fee_floor_binds_when_volatility_is_tiny() -> None:
     assert fee_floor / MARK == pytest.approx(entry_gate_min_stop)
     # 실사고의 0.032% 스톱보다 7배 이상 넓다.
     assert fee_floor / MARK > 0.00032 * 7  # 실사고 스톱 0.032%
+
+
+def test_the_cost_floor_includes_latency_not_only_the_fee() -> None:
+    """FEE-1: 하한은 왕복 **비용**(수수료 + 양 레그 지연)으로 잰다 — 수수료만으로는 부족하다.
+
+    수수료만 덮는 스톱은 체결에서 지연 슬리피지를 두 번 더 치르므로, 맞고 나가면 확정 손실이다.
+    """
+    with_latency = PayoffConfig(round_trip_fee_fraction=0.0010, round_trip_cost_fraction=0.0012)
+    fee_only = PayoffConfig(round_trip_fee_fraction=0.0010)
+
+    wider = noise_floor_distance(MARK, _candles(), with_latency)
+    narrower = noise_floor_distance(MARK, _candles(), fee_only)
+    assert wider is not None and narrower is not None
+    assert wider > narrower
+    assert wider == pytest.approx(MARK * 0.0012 * with_latency.min_stop_fee_mult)
+    # 지연 미주입 = 수수료로 degrade(0 아님) — 하한이 조용히 사라지지 않는다.
+    assert narrower == pytest.approx(MARK * 0.0010 * fee_only.min_stop_fee_mult)
 
 
 def test_volatility_floor_binds_when_atr_is_large() -> None:
@@ -219,7 +236,9 @@ def test_the_gate_is_style_invariant_because_it_is_denominated_in_r() -> None:
     R 단위로 판정하면 스톱 폭과 무관하게 동일한 "증명" 기준이 된다.
     """
     proven = CONFIG.min_proven_r + 0.01
-    for stop_fraction in (0.01, 0.005, 0.0025):  # day / scalp / tight
+    # 세 폭 모두 **비용 하한(0.303%)보다 넓다** — 하한이 아니라 증명 게이트만 보는 테스트이므로,
+    # 하한에 걸려 abstain 하는 행이 섞이면 측정 대상이 바뀐다(FEE-1 로 하한이 0.242%→0.303%).
+    for stop_fraction in (0.02, 0.01, 0.005):  # day / scalp / tight
         entry = MARK * (1 + stop_fraction * 0.1)
         frame = _Frame(Side.LONG, current_stop=MARK * (1 - stop_fraction), mark=MARK, entry=entry)
         assert (
@@ -235,7 +254,7 @@ def test_missing_atr_falls_back_to_the_fee_floor() -> None:
     캔들 일시 갭에 전 스톱 이동을 마비시키는 fail-closed 는 그 자체가 보호 박탈이다.
     """
     fee_only = noise_floor_distance(MARK, [], CONFIG)
-    assert fee_only == pytest.approx(MARK * CONFIG.round_trip_fee_fraction * CONFIG.min_stop_fee_mult)
+    assert fee_only == pytest.approx(MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult)
     # 캔들이 없어도 넉넉히 넓은 후보(1%, 진전 게이트 통과)는 정상 통과한다.
     frame = _Frame(Side.LONG, current_stop=None)
     assert noise_floored_stop(frame, [], CONFIG, MARK * 0.99, PROVEN) == pytest.approx(MARK * 0.99)

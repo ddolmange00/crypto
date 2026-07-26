@@ -37,6 +37,7 @@ from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import (
     REASON_NO_STOP_CANDIDATE,
     ManageTickPlan,
+    _tighten_stop_candidate,
     no_stop_candidate_reason,
     run_manage_tick,
 )
@@ -183,8 +184,9 @@ def test_breakeven_earned_tightens_the_stop_to_breakeven() -> None:
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert isinstance(plan.directive, TightenDirective)
-    # The BE move is to NET-BE (entry 100 + round-trip fee = 100.08, #3), CAS-improved from recorded 98.
-    assert plan.directive.approval.stop_price == pytest.approx(100.08)
+    # The BE move is to NET-BE (entry 100 x (1+f)/(1-f) = 100.10005, #3 + FEE-1), CAS-improved from
+    # recorded 98.
+    assert plan.directive.approval.stop_price == pytest.approx(100.1000500250125, abs=1e-9)
     assert plan.reason == "accepted"
 
 
@@ -209,7 +211,7 @@ def test_breakeven_elect_falls_back_to_the_trail_when_the_be_producer_abstains()
 
 
 def test_breakeven_elect_keeps_the_more_protective_of_be_and_trail() -> None:
-    # Both producers available: net-BE (100.08) vs the structure trail (anchor 130 - buffer 15 = 115).
+    # Both producers available: net-BE (~100.10) vs the structure trail (anchor 130 - buffer 15 = 115).
     # The LONG-more-protective (higher) level wins — installing the BE floor here would have thrown
     # away 15 points of locked profit.
     position = _position(current_stop=80.0)
@@ -230,14 +232,43 @@ def test_breakeven_elect_keeps_the_more_protective_of_be_and_trail() -> None:
 def test_breakeven_earned_without_a_bar_count_journals_a_skip() -> None:
     # BREAKEVEN fires but no survived-bar count -> breakeven_stop cannot compute -> journaled skip
     # (no crash on a None stop). F8: the skip is ATTRIBUTED — a missing bar count means the BE move
-    # is not EARNED yet (``below_proof``), not that no anchor existed.
+    # is not EARNED yet (``below_proof``). grok S2: the trail ALSO abstained here (unusable book), and
+    # that second blocker must survive in the census — "not earned AND no anchor" is a different
+    # diagnosis from "not earned", and only the pair explains why NOTHING moved the stop.
     position = _position(current_stop=98.0)
     plan = _run(_frame(position, mark_price=105.0), favorable_r=1.0, max_favorable_r=1.0)
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
     assert plan.directive is None
-    assert plan.reason == no_stop_candidate_reason(STOP_ABSTAIN_BELOW_PROOF)
-    assert plan.reason.startswith(REASON_NO_STOP_CANDIDATE)  # prefix stays consumer-compatible
+    assert plan.reason == (
+        f"{no_stop_candidate_reason(STOP_ABSTAIN_BELOW_PROOF)}+trail:{STOP_ABSTAIN_NO_ANCHOR}"
+    )
+    # The ELECTED producer's code stays first, so prefix-matching consumers keep bucketing it.
+    assert plan.reason.startswith(REASON_NO_STOP_CANDIDATE)
+    assert plan.reason.startswith(no_stop_candidate_reason(STOP_ABSTAIN_BELOW_PROOF))
+
+
+def test_a_double_abstain_with_identical_codes_collapses_to_one() -> None:
+    # A duplicated code carries no information and would split the census bucket, so equal reasons
+    # collapse. Driven through the candidate lane directly: a stop at 105 is already beyond net-BE
+    # (100.08 -> BE ``no_improvement``) AND tighter than the trail level (85 -> trail
+    # ``no_improvement``), which the fact lane cannot elect (a stop past net-BE suppresses the fact).
+    position = _position(current_stop=105.0)
+    outcome = _tighten_stop_candidate(
+        Situation.BREAKEVEN_EARNED,
+        _frame(position, mark_price=110.0),
+        level_book=_book(supports=(_hvn_support(100.0, 102.0, 104.0),)),
+        candles=_flat_rising_candles(),
+        conviction=_NEUTRAL,
+        config=_TRAIL_CFG,
+        bars_held=5,
+        max_favorable_r=1.2,
+    )
+    assert outcome.stop is None
+    assert outcome.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+    assert no_stop_candidate_reason(outcome.reason) == (
+        f"{REASON_NO_STOP_CANDIDATE}:{STOP_ABSTAIN_NO_IMPROVEMENT}"
+    )
 
 
 # ------------------------------------------------ EXHAUSTION_GIVEBACK -> structure trail

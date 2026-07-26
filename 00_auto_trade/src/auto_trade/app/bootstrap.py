@@ -48,6 +48,7 @@ from auto_trade.app.manage_execution import (
 from auto_trade.app.fees import (
     build_fee_injected_stores,
     resolve_latency_adverse_move_bps,
+    resolve_round_trip_cost_fraction,
 )
 from auto_trade.app.flow_reader import FlowObservationConfig, FlowObservationReader
 from auto_trade.app.reservation_reader import EffectStoreReservationReader
@@ -473,6 +474,14 @@ def build_runtime(
         limits=limits,
         payoff_config=PayoffConfig(
             round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
+            # FEE-1: the manage lane's two "can this position afford to leave?" lines (net-BE,
+            # protective noise floor) price the FULL round trip — fees plus the latency slippage
+            # the shadow fill deterministically charges on both legs. Resolved from the same fee
+            # SSOT + latency dial (``app/fees``) so neither number is written down twice.
+            round_trip_cost_fraction=resolve_round_trip_cost_fraction(
+                config,
+                round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
+            ),
             min_stop_fee_mult=1.0 / target_policy.max_cost_to_reward,
         ),
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 ATR 노이즈 밴드를 넘을 때만

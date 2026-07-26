@@ -124,6 +124,33 @@ def test_a_dip_into_the_rung_actually_produces_a_2nd_entry() -> None:
     assert plan.add_intent.add_band == RUNG
 
 
+def test_the_cushion_bound_never_touches_an_underwater_ladder_rung() -> None:
+    """PYR-1 (quant S1) 회귀: 쿠션 바운드는 *증명된* 포지션의 유닛 크기만 묶는다.
+
+    LADDER 는 본질적으로 수중(favorable_r <= proof)에서 발화하므로 바운드가 적용되면 2차 진입이
+    통째로 죽는다. 미증명 포지션은 애초에 잃을 proof 가 없으므로 바운드 = None 이어야 한다.
+    """
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.8)
+
+    assert plan.add_intent is not None
+    assert plan.add_intent.max_add_quantity is None, "수중 rung 에 쿠션 바운드가 잘못 걸렸다"
+
+
+def test_a_proven_position_carries_the_cushion_bound_on_the_add_intent() -> None:
+    """증명된 포지션(fav 0.8R, Q=1.0)의 ADD 인텐트는 q_max = Q·(0.8/0.5−1) = 0.6 을 싣는다."""
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.8, max_favorable_r=0.8)
+
+    assert plan.add_intent is not None
+    assert plan.add_intent.max_add_quantity == pytest.approx(0.6, rel=1e-6)
+
+
+def test_at_exactly_the_proof_gate_the_cushion_affords_no_unit_so_no_add_is_assembled() -> None:
+    """fav = 0.5R 이면 q_max = 0 — 06 이 거부할 수밖에 없는 인텐트를 만들지 않고 조립 자체를 보류한다."""
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.5, max_favorable_r=0.8)
+
+    assert plan.add_intent is None
+
+
 def test_a_pullback_elect_does_not_suppress_the_2nd_entry() -> None:
     """라이브에서 매 tick 관측된 조합 재현 — P4 elect 와 P5 ADD 가 공존해야 한다.
 

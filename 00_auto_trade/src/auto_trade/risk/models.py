@@ -98,10 +98,13 @@ class RiskLimits:
     # maximum loss allowed for the attempt. Manage tightens it later (``enforce_no_retreat`` already
     # permits only tightening), which is the "일단 널널하게 주고 상황 보며 조인다" design.
     target_notional_fraction: float = 1.0
-    # Round-trip taker cost as a fraction of notional. Default mirrors ``app.fees``
-    # (DEFAULT_TAKER_FEE_RATE 0.0004 x 2 sides); composition overrides it from that same resolved
+    # Round-trip taker FEE as a fraction of notional. Default mirrors ``app.fees``
+    # (DEFAULT_TAKER_FEE_RATE 0.0005 x 2 sides); composition overrides it from that same resolved
     # SSOT so the gate always prices the fee the shadow ledger actually charges (no dual source).
-    round_trip_fee_fraction: float = 0.0008
+    # Fees only — latency slippage is priced separately (``app.fees.resolve_round_trip_cost_
+    # fraction``) and is NOT added here: this gate's job is the fee/stop ratio, while execution
+    # tail cost is owned by 04 feasibility. Adding it in both places would double-count.
+    round_trip_fee_fraction: float = 0.0010
     max_portfolio_age_seconds: float = 10.0
 
     def __post_init__(self) -> None:

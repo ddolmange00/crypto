@@ -113,7 +113,7 @@ def test_breakeven_earned_boundary_below_threshold_abstains() -> None:
 
 def test_breakeven_earned_still_fires_when_the_long_stop_sits_at_raw_entry() -> None:
     # F10 (SL-1) — THE REGRESSION THIS FIX REMOVES. A LONG stop at RAW entry (100.0) is NOT breakeven:
-    # exiting there still pays the round-trip fee. The net-BE line is 100.08 (entry x (1+0.0008)), so
+    # exiting there still pays the round trip. The net-BE line is ~100.10 (entry x (1+f)/(1-f)), so
     # the fact must still fire and let the stop be upgraded to the fee-covering line. Before the fix
     # the comparison was against raw entry, so the fact abstained for as long as the stop stayed in
     # the [entry, net_BE) band (the trail could still lift it out — this path alone was blocked).
@@ -124,9 +124,9 @@ def test_breakeven_earned_still_fires_when_the_long_stop_sits_at_raw_entry() -> 
 
 
 def test_breakeven_earned_abstains_when_the_long_stop_reached_the_net_be_line() -> None:
-    # AT the net-BE line (100.08) -> genuinely nothing to add -> abstain (the exact boundary).
+    # AT the net-BE line (~100.10005) -> genuinely nothing to add -> abstain (the exact boundary).
     net_be = net_breakeven_price(Side.LONG, 100.0, _PAYOFF)
-    assert net_be == pytest.approx(100.08)
+    assert net_be == pytest.approx(100.1000500250125, abs=1e-9)
     facts = _classify(
         _frame(_position(current_stop=net_be)), favorable_r=2.0, max_favorable_r=2.0
     )
@@ -421,7 +421,7 @@ def test_long_short_symmetry_of_the_side_normalized_facts() -> None:
 
 
 def test_short_breakeven_still_fires_when_the_stop_sits_at_raw_entry() -> None:
-    # F10 mirror of the LONG case: SHORT net-BE is 99.92 (entry x (1-0.0008)); a stop at raw entry
+    # F10 mirror of the LONG case: SHORT net-BE is ~99.90 (entry x (1-f)/(1+f)); a stop at raw entry
     # (100.0) is still a fee-paying exit, so the fact must fire.
     facts = _classify(
         _frame(_position(side=Side.SHORT, entry_price=100.0, current_stop=100.0)),
@@ -433,7 +433,7 @@ def test_short_breakeven_still_fires_when_the_stop_sits_at_raw_entry() -> None:
 
 def test_short_breakeven_abstains_at_the_net_be_line() -> None:
     net_be = net_breakeven_price(Side.SHORT, 100.0, _PAYOFF)
-    assert net_be == pytest.approx(99.92)
+    assert net_be == pytest.approx(99.90004997501251, abs=1e-9)
     facts = _classify(
         _frame(_position(side=Side.SHORT, entry_price=100.0, current_stop=net_be)),
         favorable_r=2.0,

@@ -153,11 +153,16 @@ class PayoffConfig:
     # -1.027%, the trail crushed it to -0.032% within minutes -- INSIDE the 0.08% round-trip
     # fee -- and the position died at -0.04R with gross P&L POSITIVE and net negative.
     # Two independent floors, whichever binds harder:
-    #   * fee: stop distance must be >= ``min_stop_fee_mult`` x round-trip fee. This is the SAME
-    #     invariant the 06 entry gate enforces via ``RiskLimits.max_entry_cost_r`` (0.33): that gate
-    #     denies when ``fee / stop_fraction > 0.33``, so the exactly-equivalent floor is ``1/0.33``,
-    #     not a rounded 3.0 -- at 3.0 this floor would admit a stop the entry gate itself rejects
-    #     (2-lens review finding #8). A stop that cannot pay for its own exit is not a stop.
+    #   * cost: stop distance must be >= ``min_stop_fee_mult`` x round-trip COST. The MULTIPLE is the
+    #     06 entry gate's invariant (``RiskLimits.max_entry_cost_r`` 0.33 -> ``1/0.33``, not a rounded
+    #     3.0; at 3.0 this floor would admit a stop the entry gate itself rejects -- 2-lens review
+    #     finding #8). The QUANTITY it multiplies is NOT the same, and deliberately so (FEE-1,
+    #     2026-07-26): 06 prices the FEE (0.0010 -> 0.3030% minimum stop), this floor prices the
+    #     COST (fees + latency, 0.0012 -> 0.3636%), so the floor lands ~20% wider than the entry
+    #     gate's threshold and this is NOT an equivalence. The asymmetry is the point: a stop is the
+    #     leg that actually gets hit and pays the full exit, so it must clear what leaving really
+    #     costs, whereas 06 owns the fee/stop ratio and leaves the execution tail to 04 feasibility.
+    #     A stop that cannot pay for its own exit is not a stop.
     #   * volatility: >= ``min_stop_atr_mult`` x ATR, set to the SAME 0.5x the structure trail
     #     already uses for its own noise buffer (``trail_atr_buffer_mult``). Measuring that buffer
     #     from the MARK rather than from the anchor is the point: survivability is about distance
@@ -169,7 +174,22 @@ class PayoffConfig:
     # so the stop stays wide until price genuinely moves in favour. No timer involved.
     min_stop_atr_mult: float = 0.5
     min_stop_fee_mult: float = 1.0 / 0.33
-    round_trip_fee_fraction: float = 0.0008
+    # Round-trip taker FEE only (= app.fees.DEFAULT_TAKER_FEE_RATE 0.0005 x 2 sides).
+    # WHAT ACTUALLY READS THIS (FEE-1 정정 — 이전 서술 "06 게이트와 비교용"은 소비처가 아니었다):
+    # no stop/BE producer consumes it. Its two live roles are (a) the VALIDATOR floor for
+    # ``round_trip_cost_fraction`` (cost may never be below the fee — latency is non-negative) and
+    # (b) the degenerate fallback of :meth:`round_trip_cost` when no latency assumption was injected.
+    # The 06 gate reads its OWN ``RiskLimits.round_trip_fee_fraction``; both are fed from the same
+    # ``app.fees`` resolve in the composition root, which is what keeps them equal — not this field.
+    round_trip_fee_fraction: float = 0.0010
+    # Round-trip total execution COST (fees + the deterministic latency slippage the shadow fill
+    # charges on BOTH legs — ``app.fees.resolve_round_trip_cost_fraction``). ``None`` = no latency
+    # assumption was injected, so cost degenerates to the fee (see :meth:`round_trip_cost`); the
+    # composition root ALWAYS injects the real value, and a bootstrap test locks that it exceeds the
+    # fee. Consumed by exactly the two places that must clear what leaving actually costs — the
+    # net-BE line and the protective-stop noise floor — while the target/ladder/entry-gate
+    # economics stay on the FEE (execution tail is 04 feasibility's; no double count).
+    round_trip_cost_fraction: Optional[float] = None
     # How much PEAK favourable excursion (in R) a position must have shown before its stop is
     # allowed to advance at all. 0.5R is not a new number: it is the same ``proof_r`` the giveback
     # soft facts already use to mean "a PROVEN runner" (manage/lifecycle), so the trail becomes
@@ -231,6 +251,34 @@ class PayoffConfig:
             < 1
         ):
             raise ValueError("tp1 scaleout must satisfy 0 < min <= base <= max < 1")
+        if self.round_trip_cost_fraction is not None:
+            cost = self.round_trip_cost_fraction
+            if (
+                isinstance(cost, bool)
+                or not isinstance(cost, (int, float))
+                or not math.isfinite(cost)
+                or not 0 < cost < 1
+            ):
+                raise ValueError("round_trip_cost_fraction must be finite and in (0, 1)")
+            # Cost is fees PLUS a non-negative latency slippage, so a cost BELOW the fee is not a
+            # tuning choice — it is a mis-wire that would price the exit cheaper than the fee alone.
+            if cost < self.round_trip_fee_fraction:
+                raise ValueError(
+                    "round_trip_cost_fraction must be >= round_trip_fee_fraction"
+                )
+
+    def round_trip_cost(self) -> float:
+        """The round-trip cost a position must clear to leave: fees + latency, else fees alone.
+
+        One accessor so the two cost consumers (net-BE line, stop noise floor) can never read the
+        fee where they mean the cost. ``None`` means the composition root injected no latency
+        assumption (pure unit assembly), and the honest fallback is then the fee — never zero.
+        """
+        return (
+            self.round_trip_fee_fraction
+            if self.round_trip_cost_fraction is None
+            else self.round_trip_cost_fraction
+        )
 
 
 def _clamp_unit(delta: float) -> float:
@@ -391,10 +439,15 @@ def noise_floor_distance(
 ) -> Optional[float]:
     """The minimum survivable stop distance from ``mark``, or ``None`` if ATR is uncomputable.
 
-    ``max`` of the fee floor and the volatility floor — a stop must clear BOTH to be protection
+    ``max`` of the cost floor and the volatility floor — a stop must clear BOTH to be protection
     rather than a fee-paying coin flip. See ``PayoffConfig`` for the derivation of each.
 
-    The FEE floor is always computable (it needs only the mark), so it is the load-bearing minimum
+    The cost half prices the FULL round trip (``PayoffConfig.round_trip_cost``: fees + the latency
+    slippage the shadow fill charges on both legs), not fees alone — a stop that covers the fee but
+    not the slippage still exits at a deterministic loss, which is the exact failure this floor
+    exists to forbid.
+
+    The COST floor is always computable (it needs only the mark), so it is the load-bearing minimum
     and the incident (a fee violation) is caught even when candles are missing. The ATR floor is an
     ADDITIVE bonus: present when ATR is computable, silently zero otherwise. This is deliberately
     NOT fail-closed on a missing ATR — freezing all stop tightening on a transient candle gap would
@@ -403,10 +456,10 @@ def noise_floor_distance(
     """
     if not math.isfinite(mark) or mark <= 0:
         return None
-    fee_floor = mark * config.round_trip_fee_fraction * config.min_stop_fee_mult
+    cost_floor = mark * config.round_trip_cost() * config.min_stop_fee_mult
     atr = wilder_atr(candles, config.atr_period)
     atr_floor = atr * config.min_stop_atr_mult if atr is not None else 0.0
-    return max(fee_floor, atr_floor)
+    return max(cost_floor, atr_floor)
 
 
 def noise_floored_stop(
@@ -637,10 +690,39 @@ def net_breakeven_price(side: Side, entry_price: float, config: PayoffConfig) ->
     clears the noise floor) lifts the stop past ``net_BE`` on its own; the BE fact's own re-fire was
     the only path that was blocked.
 
+    CLOSED FORM, NOT THE FIRST-ORDER APPROXIMATION (FEE-1, 2026-07-26). Costs are charged on the
+    price you actually transact at, so with a one-way cost ``f`` the break-even exit solves
+    ``X - E - E·f - X·f = 0`` (LONG) -> ``X = E(1+f)/(1-f)``; SHORT mirrors to ``E(1-f)/(1+f)``. The
+    old ``E(1 ± 2f)`` dropped the ``X·f`` feedback term, which on the LONG side placed the line
+    BELOW true break-even — i.e. it was non-conservative in the one direction that matters (an exit
+    "at breakeven" booked a small loss). Both forms coincide at ``f = 0``.
+
+    IT IS NOT AN EXACT MODEL OF OUR FILL, AND THE RESIDUALS ARE STATED RATHER THAN CLAIMED AWAY
+    (2렌즈 REFUTE, §3-N). ``f = (taker + latency λ)`` is applied to BOTH legs, so:
+      * the ENTRY leg's λ is double-counted — ``entry_price`` is the REALIZED fill, which already
+        moved by λ (``simulate_aggressive_fill`` multiplies the book price before recording it), so
+        charging λ again on entry overstates the cost by ~1bp of price;
+      * the SPREAD is not counted at all — the exit crosses the book the same way the entry did,
+        which understates the cost by roughly the same order (~1bp on the core symbols).
+    The two residuals partially cancel, and the NET sign of the first one is conservative: the LONG
+    line sits slightly HIGH and the SHORT line slightly LOW, i.e. erring away from us, never toward
+    a premature "breakeven". The formula is deliberately left as-is for that reason — folding in a
+    spread term (and removing the entry λ) is a modelling change that needs measured spread inputs,
+    not a comment. Do not read "closed form" as "calibrated to the venue".
+
+    AND IT PRICES COST, NOT FEE. ``f`` is HALF of ``PayoffConfig.round_trip_cost()`` — fees plus the
+    deterministic latency slippage the shadow fill charges on both legs. Pricing fees alone made
+    "net breakeven" a systematic ~2bp loss (0.10R on a 0.2% stop) in our own fill model; the dial
+    that produces it (``execution.latency_adverse_move_bps``) was already flowing through this same
+    manage pipeline, it just was not folded into the line.
+
     ``entry_price`` is a validated positive price (``PositionSnapshot``), so the line is always finite.
     """
-    fee = config.round_trip_fee_fraction
-    return entry_price * (1.0 + fee) if side is Side.LONG else entry_price * (1.0 - fee)
+    # One-way cost: the round trip is paid half on entry, half on exit.
+    one_way = config.round_trip_cost() / 2.0
+    if side is Side.LONG:
+        return entry_price * (1.0 + one_way) / (1.0 - one_way)
+    return entry_price * (1.0 - one_way) / (1.0 + one_way)
 
 
 def stop_at_or_beyond(side: Side, stop: float, line: float) -> bool:
@@ -674,13 +756,12 @@ def breakeven_stop_outcome(
 
     2026-07-23 (#3 자를 때 — codex+grok): moves to entry ± the round-trip fee, NOT raw entry. Raw
     entry is a LOSS after costs (you paid a taker fee in and pay one out), so a raw-entry "breakeven"
-    exit still bleeds ``round_trip_fee``. The net-BE line ``entry·(1 ± round_trip_fee_fraction)`` is the
-    price at which exiting nets ~0 after both fees — a genuine risk-free floor. (The comment that a
-    fee-buffered BE was "a 09-IC decision" — service.py — is now that decision.) The line covers FEES
-    ONLY: adverse-move/latency cost is NOT folded in here. That is a scope boundary, not an absence of
-    a source — the runtime already carries a ``latency_adverse_move_bps`` dial through this same manage
-    pipeline (``app/manage_execution``) — and widening the BE line by it is deferred to the fee slice
-    rather than decided inside this producer.
+    exit still bleeds the round trip. The line is :func:`net_breakeven_price` — the price at which
+    exiting nets ~0. (The comment that a fee-buffered BE was "a 09-IC decision" — service.py — is now
+    that decision.) FEE-1 (2026-07-26) closed the two gaps that line used to carry: it is now the
+    EXACT break-even solution rather than the ``1 ± 2f`` approximation, and it prices the full
+    round-trip COST (fees + the latency slippage the shadow fill charges on both legs) instead of
+    fees alone.
 
     Abstains before ``min_bars_before_breakeven`` bars or while the mark is not yet beyond the
     net-BE line (``below_proof`` — the BE move is not earned yet, and the stop would otherwise sit on

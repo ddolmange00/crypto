@@ -112,7 +112,12 @@ from auto_trade.entry.lifecycle import (
     LegState,
     reduce_leg,
 )
-from auto_trade.manage.adds import AddConfig, PlannedAddLeg
+from auto_trade.manage.adds import (
+    PYRAMID_LEG_PREFIX,
+    AddConfig,
+    PlannedAddLeg,
+    pyramid_permission,
+)
 from auto_trade.manage.conviction import (
     ConvictionGroup,
     GroupEvidence,
@@ -879,6 +884,16 @@ class ManageExecutionPipeline:
         if not math.isfinite(macro_context_max_age_seconds) or macro_context_max_age_seconds <= 0:
             raise ValueError("macro_context_max_age_seconds must be finite and positive")
         self._macro_context_max_age_seconds = macro_context_max_age_seconds
+        # PYR-1 S2-2: per-position latch of the frame a pyramid permission was last ISSUED on. A
+        # frozen frame (same coherent watermark, ~30s of ticks) would otherwise let a chain of small
+        # 06-approved units fire inside ONE observation window, each paying a taker round trip. The
+        # cushion bound caps a unit's SIZE, not the chain, so the chain is bounded here: one pyramid
+        # permission per (position, frame). In-process only (a restart re-opens the current frame at
+        # most once) — the same shape as the stop-no-effect memo.
+        self._pyramid_frame_latch: dict[str, str] = {}
+        # PYR-1 S2-3: positions whose pyramid permission was RETIRED by a rung-retirement directive
+        # (thesis invalidation). In-process (see _execute_cancel_resting for the durability caveat).
+        self._pyramid_retired: set[str] = set()
 
     def _latest_macro_context(self, as_of: datetime) -> Optional[MarketContext]:
         """The freshest PIT-safe MarketContext as-of ``as_of``, or None (holder absent/stale/future).
@@ -1099,7 +1114,7 @@ class ManageExecutionPipeline:
         # 42i-f/g P5 add inputs. ``planned_add_leg`` = the scenario's ADD-role leg only when it is NOT
         # durably consumed by a filled 08 ADD (batch-2 durable SSOT — ``filled_add_rung_ids``); a
         # re-approval cell_key keyed on the CURRENT regime; and the real durable unknown-order count.
-        planned_add_leg = self._planned_add_leg(stored, position)
+        planned_add_leg = self._planned_add_leg(stored, position, frame.frame_id)
         has_unknown_orders = self._unknown_orders_for(position)
         add_cell_key = self._add_cell_key(stored, snapshot, position.position_side)
         plan = run_manage_tick(
@@ -1164,7 +1179,9 @@ class ManageExecutionPipeline:
             )
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
-        self._record_decision(plan, frame, favorable_r, max_favorable_r, kill_exit)
+        self._record_decision(
+            plan, frame, favorable_r, max_favorable_r, kill_exit, evaluated_at=now
+        )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
         # Then the AUGMENTATION ADD lane (42i-g), if the plan assembled one. It is orthogonal to the
@@ -1190,6 +1207,7 @@ class ManageExecutionPipeline:
         favorable_r: Optional[float],
         max_favorable_r: Optional[float],
         kill_exit: Optional["KillExitFlatten"] = None,
+        evaluated_at: Optional[datetime] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1233,7 +1251,7 @@ class ManageExecutionPipeline:
             ManageAction.TIGHTEN_STOP,
             ManageAction.REARM_PROTECTION,
         ):
-            self._record_stop_no_effect(plan, frame)
+            self._record_stop_no_effect(plan, frame, evaluated_at=evaluated_at)
             return
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
         # fires even on an UNFRESH frame (구조확정 2). The 09 event's event_time/observed_at/ingested_at
@@ -1425,7 +1443,12 @@ class ManageExecutionPipeline:
                     exc_info=True,
                 )
 
-    def _record_stop_no_effect(self, plan: ManageTickPlan, frame: ManageFrame) -> None:
+    def _record_stop_no_effect(
+        self,
+        plan: ManageTickPlan,
+        frame: ManageFrame,
+        evaluated_at: Optional[datetime] = None,
+    ) -> None:
         """Record a protective tick that moved NOTHING (F7, SL-1) — the stop-advance failure census.
 
         A TIGHTEN_STOP / REARM_PROTECTION that assembled no directive used to leave NO trace at all
@@ -1443,12 +1466,22 @@ class ManageExecutionPipeline:
         DEDUP (two layers, both required):
 
         * ``source_sequence`` = ``stop_no_effect:<decision_id>:<reason>``. Same decision + same reason
-          ⇒ identical payload and clocks (the frame watermark) ⇒ identical ``event_id`` ⇒ the ledger
-          append is an idempotent no-op. A CHANGED reason gets its own sequence, so a genuine
-          transition (e.g. ``below_proof`` → ``no_improvement``) is never lost to a source clash.
+          ⇒ the FIRST durable append wins; a retry after a changed ``available_at`` lands as an
+          EventConflict no-op. A CHANGED reason gets its own sequence, so a genuine transition
+          (e.g. ``below_proof`` → ``no_improvement``) is never lost to a source clash.
         * an in-process memo keyed by position ⇒ the repeat ticks do not even touch sqlite. The memo
-          is written BEFORE the append on purpose: it bounds WRITE VOLUME, and a failed append is
-          already reported by the fail-soft warning below (retrying it every 5s would only flood).
+          is written only AFTER a successful append (codex S2, 2026-07-26): memoizing before the
+          append turned one transient sqlite lock into a PERMANENT census hole for that
+          (decision, reason) — the retry every ~5s until durable is the honest behaviour, and the
+          fail-soft warning below keeps the failure visible instead of silently absorbed.
+
+        PIT clocks (codex S0, 2026-07-26): the no-effect outcome is NOT a pure function of the frozen
+        market frame — ``current_stop`` is re-read from the position store each tick, so a tick-2
+        ``no_improvement`` can depend on a stop that tick-1 moved AFTER the frame watermark. Stamping
+        all four clocks at the watermark backdated that future knowledge (lookahead in the learning
+        plane). ``event_time/observed_at/ingested_at`` stay at the watermark (the market instant the
+        decision was about), but ``available_at = max(watermark, evaluated_at)`` — the Slice-10/11
+        deferred-availability pattern (kill-exit ``max(watermark, tripped_at)``).
 
         Fail-soft like every other sink here: a ledger error is logged and swallowed — the tick that
         protects an open position must never abort on a telemetry write.
@@ -1458,9 +1491,6 @@ class ManageExecutionPipeline:
         memo_value = (decision.decision_id, reason)
         if self._no_effect_memo.get(decision.position_id) == memo_value:
             return
-        if len(self._no_effect_memo) >= _NO_EFFECT_MEMO_CAP:
-            self._no_effect_memo.clear()
-        self._no_effect_memo[decision.position_id] = memo_value
         logger.info(
             "manage stop no-effect position=%s decision=%s situation=%s action=%s reason=%s",
             decision.position_id,
@@ -1470,8 +1500,14 @@ class ManageExecutionPipeline:
             reason,
         )
         if self._event_ledger is None:
+            if len(self._no_effect_memo) >= _NO_EFFECT_MEMO_CAP:
+                self._no_effect_memo.clear()
+            self._no_effect_memo[decision.position_id] = memo_value
             return
         watermark = frame.observed_at
+        available_at = watermark
+        if evaluated_at is not None and evaluated_at > available_at:
+            available_at = evaluated_at
         try:
             event = build_event(
                 event_type=_MANAGE_STOP_NO_EFFECT_EVENT,
@@ -1486,7 +1522,7 @@ class ManageExecutionPipeline:
                 event_time=watermark,
                 observed_at=watermark,
                 ingested_at=watermark,
-                available_at=watermark,
+                available_at=available_at,
                 schema_version=1,
                 decision_id=decision.decision_id,
                 position_id=decision.position_id,
@@ -1494,6 +1530,17 @@ class ManageExecutionPipeline:
                 policy_version=decision.policy_version or None,
             )
             self._event_ledger.append(event)
+            if len(self._no_effect_memo) >= _NO_EFFECT_MEMO_CAP:
+                self._no_effect_memo.clear()
+            self._no_effect_memo[decision.position_id] = memo_value
+        except EventConflict:
+            # Already durable under this (source, source_sequence) — a memo eviction (cap clear or
+            # restart) re-emitted the same (decision, reason) with a later ``available_at`` ⇒ a
+            # different event_id. The census row exists; treat as success so the memo re-arms and
+            # the tick loop does not retry-flood until the reason changes.
+            if len(self._no_effect_memo) >= _NO_EFFECT_MEMO_CAP:
+                self._no_effect_memo.clear()
+            self._no_effect_memo[decision.position_id] = memo_value
         except Exception:
             logger.warning(
                 "manage stop no-effect event append failed position=%s decision=%s",
@@ -2231,7 +2278,10 @@ class ManageExecutionPipeline:
         )
 
     def _planned_add_leg(
-        self, stored: Optional[object], position: OpenProtectedPosition
+        self,
+        stored: Optional[object],
+        position: OpenProtectedPosition,
+        frame_id: Optional[str] = None,
     ) -> Optional[PlannedAddLeg]:
         """The scenario's ADD-role leg as a ``PlannedAddLeg`` when AVAILABLE for a fresh add, else None.
 
@@ -2308,15 +2358,40 @@ class ManageExecutionPipeline:
         # The winner add anchors its OWN dynamic band (pyramid_add_band); permission is granted by
         # thesis_kind — MOMENTUM/CONTINUATION get it, MEAN_REVERSION and a policy-less scenario get NO
         # plan (adverse late-chase; ExitStyle.SCALP is NOT separately gated). The fee-covered ladder RUNG is
-        # deliberately NOT synthesized (adverse-selected 물타기, ladder.py:121-134). One add per scenario:
-        # a filled pyramid retires the synthetic id via filled_add_rung_ids (== consumed_leg_ids SSOT).
+        # deliberately NOT synthesized (adverse-selected 물타기, ladder.py:121-134).
+        #
+        # PYR-1 (2026-07-26) UNIT CAP — the single-add-per-scenario rule is replaced by the Turtle unit
+        # cap (``AddConfig.pyramid_max_adds``, default 3 adds = LEG1 + 3 = 4 units), decided by the pure
+        # :func:`~auto_trade.manage.adds.pyramid_permission` off the SAME durable consumption set this
+        # method already reads. No new state, and the LADDER rung above is untouched by the cap.
+        #
+        # S2-2 FRAME LATCH: the cushion bound caps how BIG one unit may be, not how MANY units a single
+        # observation window may issue — with a frozen frame (same watermark across ~30s of ticks) a
+        # chain of small 06-approved units could still stack, each paying its own taker round trip. So a
+        # permission is issued at most ONCE per (position, frame): the next unit needs a NEW frame (a
+        # fresh scan window), which is also the only way the reads that justify it can have changed.
         exit_policy = stored.candidate.payoff.exit_policy
         if exit_policy is None or exit_policy.thesis_kind is ThesisKind.MEAN_REVERSION:
             return None
-        pyramid_leg_id = f"pyramid:{position.scenario_id}"
-        if pyramid_leg_id in filled:
-            return None  # a pyramid add already filled for this scenario (one add per plan)
-        return PlannedAddLeg(leg_id=pyramid_leg_id, band=None)
+        # The SAME composite identity the directives/journal use (``_position_id``), never a second
+        # derivation — the retirement latch is keyed on the id CancelRestingDirective carries.
+        position_id = self._position_id(position)
+        if frame_id is not None and self._pyramid_frame_latch.get(position_id) == frame_id:
+            return None  # already issued a pyramid permission on this frame
+        permission = pyramid_permission(
+            position.scenario_id,
+            filled,
+            self._add_config,
+            retired=position_id in self._pyramid_retired,
+        )
+        if permission is not None and frame_id is not None:
+            # Same memory backstop as the no-effect memo: one entry per position, cleared wholesale if
+            # a long-lived process cycles through more than the cap. Dropping the latch can at worst
+            # re-open the CURRENT frame once — every size/budget/cap gate downstream is unchanged.
+            if len(self._pyramid_frame_latch) >= _NO_EFFECT_MEMO_CAP:
+                self._pyramid_frame_latch.clear()
+            self._pyramid_frame_latch[position_id] = frame_id
+        return permission
 
     def _execute_cancel_resting(
         self, directive: CancelRestingDirective, now: datetime
@@ -2335,11 +2410,39 @@ class ManageExecutionPipeline:
         remaining ``ValueError`` guard covers only a genuine illegal transition / time regress (a
         fail-safe no-op retried next tick), never the CANCELLED case.
         """
+        # PYR-1 S2-3 — a PYRAMID permission has no scenario leg row (its id is synthetic), so the
+        # scenario-store CAS below can never retire it and used to fall through the ``stored_leg is
+        # None`` arm as a SILENT no-op. Handled first and explicitly: journal it (a retirement that
+        # leaves no trace is indistinguishable from one that never fired) and latch the permission off
+        # so it is not simply re-derived on the next tick. Reachability today: the SCALE_IN_INVALIDATED
+        # producer is gated on a REAL ladder rung (``service._plan_has_ladder_rung``), so no pyramid id
+        # currently reaches here — this is the lock that keeps a future wiring honest rather than a
+        # live-leak fix. Caveat (documented, not hidden): the latch is IN-PROCESS. A durable tombstone
+        # would need a new store surface (the consumption SSOT ``filled_add_rung_ids`` only registers
+        # FILLED orders), so a restart re-opens the permission — bounded by the thesis re-check that
+        # gates every add (a still-dead thesis blocks production at ≤P2 again).
+        if directive.planned_add_leg_id.startswith(f"{PYRAMID_LEG_PREFIX}:"):
+            self._pyramid_retired.add(directive.position_id)
+            logger.info(
+                "manage cancel_resting retired_pyramid_permission position=%s scenario=%s leg=%s reason=%s",
+                directive.position_id,
+                directive.scenario_id,
+                directive.planned_add_leg_id,
+                directive.reason,
+            )
+            return True
         stored_leg = self._scenario_store.read_leg(
             directive.scenario_id, directive.planned_add_leg_id
         )
         if stored_leg is None:
-            return False  # the rung's scenario row was already reaped — nothing to retire
+            # A reaped scenario row — nothing to retire, but never silent (the census would otherwise
+            # show a retirement directive with no outcome at all).
+            logger.info(
+                "manage cancel_resting skipped (scenario leg row already reaped) scenario=%s leg=%s",
+                directive.scenario_id,
+                directive.planned_add_leg_id,
+            )
+            return False
         runtime = stored_leg.runtime
         if runtime.state not in _ADD_LEG_REOPEN_STATES:
             return False  # already retired / consumed / in-flight — the rung is not re-available
