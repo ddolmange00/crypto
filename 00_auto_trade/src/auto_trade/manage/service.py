@@ -601,10 +601,14 @@ def run_manage_tick(
         config=disqualifier_config or DisqualifierConfig(),
     )
     # 42i-h: the two P2 forced-reduce detector facts (ADVERSE_LIQUIDITY_SHIFT PARTIAL_EXIT /
-    # REVERSAL_EVIDENCE EXIT_ONLY). Both read the caller-supplied flow SSOT (all None at the app layer
-    # today -> both abstain: 현행 거동 불변 dormant seam) plus, for REVERSAL, the HTF candles and the
-    # SAME momentum evidence the soft classifier splits on. An absent flow_reads / empty htf_candles (an
-    # existing caller) yields () for both, so the pre-42i-h path is byte-identical. Classified BEFORE
+    # REVERSAL_EVIDENCE EXIT_ONLY). Both read the caller-supplied flow SSOT — LIVE at the app layer:
+    # ``app/bootstrap.py:602`` injects the FlowObservationReader over the durable flow-observation
+    # history, and each of its five statistics self-gates on its own min-n (a None read = that statistic
+    # is thin on this frame, NOT an unwired seam). Live journal 실측 (lead, 2026-07-26): ADVERSE fired
+    # 102x, REVERSAL 0x (REVERSAL also needs the HTF pattern + momentum-collapse categories to
+    # co-occur). REVERSAL additionally reads the HTF candles and the SAME momentum evidence the soft
+    # classifier splits on. An absent flow_reads / empty htf_candles (an offline caller) yields () for
+    # both, so a caller that supplies neither is byte-identical to the pre-42i-h path. Classified BEFORE
     # the P5 add-suppression gate so a firing P2 detector blocks an ADD (thesis compromised).
     resolved_flow_reads = flow_reads or FlowReads()
     resolved_reversal_config = reversal_config or ReversalConfig()

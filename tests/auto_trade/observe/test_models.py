@@ -120,10 +120,16 @@ def test_candle_rejects_taker_buy_quote_above_quote_volume():
 def test_bar_flow_facts_accept_a_fully_absent_block():
     # Every member abstains independently, so a short / pre-DC-1 window is a well-formed fact.
     facts = BarFlowFacts(
-        lookback=14, delta_ratio=None, delta_z=None, cvd_slope=None, divergence=None
+        lookback=14,
+        delta_ratio=None,
+        delta_z=None,
+        delta_z_baseline_bars=0,
+        cvd_slope=None,
+        divergence=None,
     )
 
     assert facts.lookback == 14
+    assert facts.delta_z_baseline_bars == 0  # the z's sample size is recorded even when it abstained
     assert (facts.delta_ratio, facts.delta_z, facts.cvd_slope, facts.divergence) == (
         None,
         None,
@@ -133,7 +139,14 @@ def test_bar_flow_facts_accept_a_fully_absent_block():
 
 
 def _flow_facts(**overrides):
-    payload = dict(lookback=14, delta_ratio=0.4, delta_z=1.5, cvd_slope=0.2, divergence=-0.3)
+    payload = dict(
+        lookback=14,
+        delta_ratio=0.4,
+        delta_z=1.5,
+        delta_z_baseline_bars=29,
+        cvd_slope=0.2,
+        divergence=-0.3,
+    )
     payload.update(overrides)
     return BarFlowFacts(**payload)
 
@@ -142,6 +155,13 @@ def _flow_facts(**overrides):
 def test_bar_flow_facts_reject_a_non_lookback(bad):
     with pytest.raises(ValueError, match="lookback"):
         _flow_facts(lookback=bad)
+
+
+@pytest.mark.parametrize("bad", (-1, 2.5, True, None, "20"))
+def test_bar_flow_facts_reject_a_non_count_baseline_size(bad):
+    # The z's sample size is load-bearing metadata (pooling validity), so a non-count is a defect.
+    with pytest.raises(ValueError, match="delta_z_baseline_bars"):
+        _flow_facts(delta_z_baseline_bars=bad)
 
 
 @pytest.mark.parametrize("field", ("delta_ratio", "delta_z", "cvd_slope", "divergence"))

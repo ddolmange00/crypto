@@ -480,6 +480,32 @@ def bar_delta_ratio(bar: CandleBar) -> Optional[float]:
     return max(-1.0, min(1.0, ratio))
 
 
+def _baseline_deltas(series: Sequence[CandleBar]) -> list:
+    """The known taker deltas of every bar STRICTLY BEFORE the newest one (the z's baseline sample).
+
+    One definition shared by :func:`bar_delta_robust_z` and :func:`bar_delta_baseline_size`, so the
+    recorded sample size can never disagree with the sample the z actually standardized against.
+    Unknown / non-finite deltas are skipped (an unknown bar carries no distribution information; a
+    zero-fill would shrink the scale).
+    """
+    return [
+        delta
+        for delta in (bar_taker_delta(bar) for bar in tuple(series)[:-1])
+        if delta is not None and math.isfinite(delta)
+    ]
+
+
+def bar_delta_baseline_size(series: Sequence[CandleBar]) -> int:
+    """How many earlier bars :func:`bar_delta_robust_z` standardizes the newest delta against.
+
+    The z's sample size, recorded beside the z itself: window lengths differ per timeframe and per
+    deployed arsenal, so a z is only poolable with another z of comparable baseline size, and the size
+    is unrecoverable after the frame is gone. ``0`` for an empty/one-bar window or one with no taker
+    aggregates at all.
+    """
+    return len(_baseline_deltas(series))
+
+
 def bar_delta_robust_z(
     series: Sequence[CandleBar], *, min_samples: int = BAR_FLOW_MIN_SAMPLES
 ) -> Optional[float]:
@@ -497,12 +523,9 @@ def bar_delta_robust_z(
     bars = tuple(series)
     if len(bars) < 2:
         return None
-    baseline = [
-        delta
-        for delta in (bar_taker_delta(bar) for bar in bars[:-1])
-        if delta is not None
-    ]
-    return robust_zscore(bar_taker_delta(bars[-1]), baseline, min_samples=min_samples)
+    return robust_zscore(
+        bar_taker_delta(bars[-1]), _baseline_deltas(bars), min_samples=min_samples
+    )
 
 
 def _flow_window(
@@ -607,6 +630,9 @@ def build_bar_flow_facts(
         lookback=lookback,
         delta_ratio=bar_delta_ratio(bars[-1]) if bars else None,
         delta_z=bar_delta_robust_z(bars, min_samples=min_samples),
+        # Recorded unconditionally (even when the z abstained): it is the z's sample size, the
+        # precondition for pooling z values across timeframes/deployments later.
+        delta_z_baseline_bars=bar_delta_baseline_size(bars),
         cvd_slope=cvd_slope_per_bar(bars, lookback=lookback),
         divergence=cvd_price_divergence(bars, lookback=lookback),
     )
@@ -618,6 +644,7 @@ __all__ = [
     "DEFAULT_EMA_STACK_PERIODS",
     "TREND_ATR_PERIOD",
     "average_trade_size",
+    "bar_delta_baseline_size",
     "bar_delta_ratio",
     "bar_delta_robust_z",
     "bar_taker_delta",

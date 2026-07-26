@@ -1161,10 +1161,10 @@ class ManageExecutionPipeline:
             # HTF series; ``momentum_value`` above is reused for category (2). ``flow_reads`` now comes
             # from the durable flow-observation history reader (the follow-up producer slice): it
             # derives the rolling 1h-ΔOI z, 1h price return, taker ratio z + run, and funding percentile
-            # at THIS frame's watermark. While the history is thin (< min-n) or unwired, the reader
-            # returns None reads (or _flow_reads returns None), so ADVERSE (needs >=2 flow factors) AND
-            # REVERSAL (needs a flow category) both abstain — the detectors activate naturally only once
-            # enough history accrues (정직한 점진 활성; no fabricated z), never a live behavior jump.
+            # at THIS frame's watermark. Per-statistic min-n gating: a thin history yields None for
+            # that read only. LIVE STATUS (lead probe 2026-07-26): ADVERSE has fired 102x in the
+            # decision journal — the flow stats are past min-n; REVERSAL 0x so far (which of its
+            # non-flow categories was missing is unmeasured — see manage/flow_facts.py module doc).
             htf_candles=snapshot.candles.get(self._reversal_htf_timeframe, ()),
             flow_reads=self._flow_reads(position.symbol, frame.observed_at),
             reversal_config=self._reversal_config,

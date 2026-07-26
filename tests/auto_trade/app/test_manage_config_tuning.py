@@ -239,9 +239,31 @@ def test_pyramid_retrace_dial_moves_the_effective_band():
     assert _build().add.effective_retrace_max_r == pytest.approx(0.5)
     lowered = _build(**{PYRAMID_RETRACE_MAX_R_KEY: 0.3}).add
     assert lowered.effective_retrace_max_r == pytest.approx(0.3)
-    # 상한을 giveback cap 위로 올리면 실효 밴드는 그대로다(사문 방지 — 선언과 거동이 하나).
-    raised = _build(**{PYRAMID_RETRACE_MAX_R_KEY: 2.0}).add
-    assert raised.effective_retrace_max_r == pytest.approx(0.5)
+
+
+def test_retrace_max_above_the_giveback_cap_is_rejected_not_silently_clamped():
+    # 실효 상한 = min(선언, giveback cap 0.5) 이므로 0.5 초과 선언은 거동을 바꾸지 못한다.
+    # 조용한 no-op("고쳤는데 안 바뀐다")를 남기지 않도록 레지스트리 범위를 실효 범위와 같게 잘랐다.
+    assert NUMERIC_TUNING_BOUNDS[PYRAMID_RETRACE_MAX_R_KEY] == (0.0, 0.5)
+    with pytest.raises(ValueError):
+        _cfg(**{PYRAMID_RETRACE_MAX_R_KEY: 2.0})
+    # 경계값(=cap)은 현재 기본값이므로 반드시 통과해야 한다(상한 inclusive).
+    assert _build(**{PYRAMID_RETRACE_MAX_R_KEY: 0.5}).add.rebound_retrace_max_r == pytest.approx(0.5)
+
+
+def test_breakeven_dial_cannot_ship_the_deferred_early_be_change():
+    """BE 임계를 lifecycle proof(0.5R) 이하로 내리는 것은 다이얼이 아니라 설계 변경이다.
+
+    soft_facts 의 필드 docstring 이 "Strictly above proof_r" 를 선언하고 EARLIER-BE(1.0R→0.5R)는
+    3-채널 상호작용 검수 후로 **명시 보류**했다. 코드 불변식이 없으면 그 보류가 운영자 JSON 한 줄로
+    우회돼 P3 선출 순서(BE 가 추세 트레일의 첫 조임을 선점)가 조용히 바뀐다 — 그 구멍을 잠근다.
+    """
+    for bad in (0.5, 0.4, 0.1):  # 0.5 = proof 와 동일(strictly above 여야 한다)
+        with pytest.raises(ValueError):
+            _build(**{BREAKEVEN_EARNED_R_KEY: bad})
+    # 위쪽·proof 바로 위는 정상 튜닝 대상이다.
+    assert _build(**{BREAKEVEN_EARNED_R_KEY: 0.6}).soft.be_earn_r == pytest.approx(0.6)
+    assert _build(**{BREAKEVEN_EARNED_R_KEY: 1.5}).soft.be_earn_r == pytest.approx(1.5)
 
 
 # ── 3. 레지스트리 정합 + fail-closed ──────────────────────────────────────────────────

@@ -125,6 +125,18 @@ class SoftFactConfig:
             or self.be_earn_r <= 0
         ):
             raise ValueError("be_earn_r must be finite and positive")
+        # STRICTLY above the lifecycle proof gate (C6 REFUTE): the field docstring's "Strictly above
+        # ``proof_r``" was prose only, so the DEFERRED election-behavior change it describes (BE 1.0R
+        # → 0.5R, which lets P3 BREAKEVEN_EARNED preempt the EXHAUSTION/TREND trail's first tighten in
+        # the [0.5R, 1.0R) band) could be shipped by one line of operator JSON — bypassing the
+        # 3-channel interaction review the docstring requires. Codifying it means the invariant fails
+        # LOUDLY at boot instead of silently re-ordering the P3 election. Lowering BE to/below proof is
+        # a DESIGN slice (review + paper data), not a dial.
+        if self.be_earn_r <= _PROOF_R:
+            raise ValueError(
+                "be_earn_r must exceed the lifecycle proof_r "
+                f"({_PROOF_R}) — an earlier BE is a design change, not a dial"
+            )
         if (
             isinstance(self.trend_align_min, bool)
             or not isinstance(self.trend_align_min, (int, float))
@@ -136,10 +148,12 @@ class SoftFactConfig:
     def from_tuning(cls, tuning: Optional[Mapping[str, float]]) -> "SoftFactConfig":
         """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
 
-        Only ``be_earn_r`` is a dial — the R multiple at which BREAKEVEN_EARNED arms the net-BE stop
-        (the 1.0R→0.5R question the field docstring defers). ``trend_align_min`` stays fixed at the
-        neutral 0.0 boundary of an already-normalized momentum read: it is a SIGN convention, not a
-        magnitude to tune (§7-6 no dial sprawl).
+        Only ``be_earn_r`` is a dial — the R multiple at which BREAKEVEN_EARNED arms the net-BE stop.
+        It is tunable UPWARD (later BE = longer trail runway) and downward only to just above the
+        lifecycle ``proof_r``; at/below it ``__post_init__`` fails the boot, because that is the
+        DEFERRED election-behavior change (BE preempting the trail's first tighten), not a dial.
+        ``trend_align_min`` stays fixed at the neutral 0.0 boundary of an already-normalized momentum
+        read: it is a SIGN convention, not a magnitude to tune (§7-6 no dial sprawl).
         """
         if not tuning:
             return cls()

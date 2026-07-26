@@ -203,6 +203,16 @@ def _summarize_bar_flow(snapshot: SymbolSnapshot) -> Optional[dict]:
             "lookback": facts.lookback,
             "delta_ratio": facts.delta_ratio,
             "delta_z": facts.delta_z,
+            # The z's own sample size + the window it was measured over. Without these a later pooled
+            # measurement is INVALID: the fetched window differs per timeframe and moves whenever the
+            # deployed arsenal's requirements change (``_derive_fetch_limits``), so z values from
+            # different baselines are differently-scaled statistics. Neither number is recoverable
+            # after the frame is gone, so they are recorded now rather than reconstructed never.
+            # ``window_bars`` is the plain count of closed bars the snapshot exposed for this
+            # timeframe (no re-derivation); the baseline is that minus the newest bar minus any bar
+            # whose taker aggregate was missing, so the gap between them also exposes taker holes.
+            "delta_z_baseline_bars": facts.delta_z_baseline_bars,
+            "window_bars": len(snapshot.candles.get(timeframe, ())),
             "cvd_slope": facts.cvd_slope,
             "divergence": facts.divergence,
         }

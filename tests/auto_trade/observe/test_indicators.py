@@ -20,6 +20,7 @@ from auto_trade.observe.indicators import (
     DEFAULT_EMA_STACK_PERIODS,
     TREND_ATR_PERIOD,
     average_trade_size,
+    bar_delta_baseline_size,
     bar_delta_ratio,
     bar_delta_robust_z,
     bar_taker_delta,
@@ -324,6 +325,27 @@ def test_bar_delta_robust_z_abstains_when_the_current_or_the_baseline_is_absent(
     assert bar_delta_robust_z((_delta_bar(0, delta=1.0),)) is None
 
 
+def test_bar_delta_baseline_size_is_the_sample_the_z_standardized_against():
+    # The recorded sample size must be the z's ACTUAL sample: earlier bars with a known delta only.
+    series = tuple(_delta_bar(index, delta=_cycled_delta(index)) for index in range(20)) + (
+        _delta_bar(20, delta=6.0),
+    )
+    assert bar_delta_baseline_size(series) == 20
+    assert bar_delta_robust_z(series) is not None  # 20 >= the min-n floor
+
+    # A taker hole is skipped by BOTH the z and the count (they share one baseline definition), so the
+    # count explains an abstention: 19 usable baseline bars < the floor of 20.
+    holed = (*series[:5], _flow_bar(5, volume=10.0), *series[6:])
+    assert bar_delta_baseline_size(holed) == 19
+    assert bar_delta_robust_z(holed) is None
+    assert bar_delta_robust_z(holed, min_samples=19) is not None
+
+    # Degenerate windows have no baseline at all — 0, never a fabricated count.
+    assert bar_delta_baseline_size(()) == 0
+    assert bar_delta_baseline_size((_delta_bar(0, delta=1.0),)) == 0
+    assert bar_delta_baseline_size(tuple(_flow_bar(i, volume=10.0) for i in range(30))) == 0
+
+
 def test_cvd_slope_reads_in_mean_bar_volume_units_per_bar():
     # Constant +2 delta per bar on 10.0-volume bars: CVD climbs 2 per bar = 0.2 mean-bar-volumes.
     buying = tuple(_delta_bar(index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK))
@@ -406,6 +428,7 @@ def test_build_bar_flow_facts_assembles_the_declared_reads_over_one_window():
     assert facts.lookback == BAR_FLOW_LOOKBACK == TREND_ATR_PERIOD
     assert facts.delta_ratio == bar_delta_ratio(series[-1])
     assert facts.delta_z == bar_delta_robust_z(series, min_samples=BAR_FLOW_MIN_SAMPLES)
+    assert facts.delta_z_baseline_bars == bar_delta_baseline_size(series) == 24
     assert facts.cvd_slope == cvd_slope_per_bar(series, lookback=BAR_FLOW_LOOKBACK)
     assert facts.divergence == cvd_price_divergence(series, lookback=BAR_FLOW_LOOKBACK)
     assert facts.delta_z is not None and facts.cvd_slope is not None
@@ -419,6 +442,7 @@ def test_build_bar_flow_facts_abstains_member_wise_on_a_pre_dc1_window():
         assert facts.lookback == BAR_FLOW_LOOKBACK
         assert facts.delta_ratio is None
         assert facts.delta_z is None
+        assert facts.delta_z_baseline_bars == 0  # WHY the z is absent: it had no sample at all
         assert facts.cvd_slope is None
         assert facts.divergence is None
 

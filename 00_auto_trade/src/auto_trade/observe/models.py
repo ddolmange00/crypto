@@ -315,6 +315,13 @@ class BarFlowFacts:
       (-1 = every contract traded into the bid, +1 = into the ask).
     * ``delta_z`` — robust (median/MAD) z of the newest bar's taker delta against the STRICTLY
       EARLIER bars of the window (no self-inclusion), gated by a min-n floor.
+    * ``delta_z_baseline_bars`` — how many earlier bars that z actually standardized against. NOT
+      decoration: the supplied window length varies by timeframe and by whatever the deployed arsenal
+      requires (``app/scan.py::_derive_fetch_limits``), so pooling z values measured against baselines
+      of different sizes compares differently-scaled statistics. Recording it beside the z is what makes
+      a later pooled measurement valid — and it cannot be reconstructed after the fact, so an
+      unrecorded sample size is a permanent loss. Present even when ``delta_z`` is ``None`` (it then
+      explains WHY: below the min-n floor).
     * ``cvd_slope`` — least-squares slope per bar of the cumulative volume delta over ``lookback``
       bars, in units of that window's own mean bar volume.
     * ``divergence`` — the rank gap ``price_rank - cvd_rank`` in ``[-1, +1]``, each rank being the
@@ -326,6 +333,7 @@ class BarFlowFacts:
     lookback: int
     delta_ratio: Optional[float]
     delta_z: Optional[float]
+    delta_z_baseline_bars: int
     cvd_slope: Optional[float]
     divergence: Optional[float]
 
@@ -336,6 +344,14 @@ class BarFlowFacts:
             or self.lookback < 2
         ):
             raise ValueError("bar flow facts lookback must be an integer of at least two")
+        if (
+            isinstance(self.delta_z_baseline_bars, bool)
+            or not isinstance(self.delta_z_baseline_bars, int)
+            or self.delta_z_baseline_bars < 0
+        ):
+            raise ValueError(
+                "bar flow facts delta_z_baseline_bars must be a non-negative integer"
+            )
         for name in ("delta_ratio", "delta_z", "cvd_slope", "divergence"):
             value = getattr(self, name)
             if value is not None and not math.isfinite(value):

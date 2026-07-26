@@ -170,9 +170,15 @@ def test_bar_flow_summary_quotes_the_snapshot_facts_verbatim() -> None:
         "lookback": facts.lookback,
         "delta_ratio": facts.delta_ratio,
         "delta_z": facts.delta_z,
+        "delta_z_baseline_bars": facts.delta_z_baseline_bars,
+        "window_bars": len(snapshot.candles[Timeframe.H1]),
         "cvd_slope": facts.cvd_slope,
         "divergence": facts.divergence,
     }
+    # Pooling precondition: the z's sample size and the window it was measured over are recorded, and
+    # neither is reconstructible later. Here the window has no taker holes, so baseline = window - 1.
+    # (the newest of the 30 fixture bars closes AT captured_at and is truncated by the watermark)
+    assert facts.delta_z_baseline_bars == len(snapshot.candles[Timeframe.H1]) - 1 == 28
     # The window carries the aggregates, so the distribution-free reads are present ...
     assert facts.delta_ratio is not None and facts.cvd_slope is not None
     # ... and the summary survives JSON round-tripping unchanged (what the durable row stores).
@@ -188,6 +194,11 @@ def test_bar_flow_summary_keeps_abstained_members_as_explicit_nulls() -> None:
         "lookback": BAR_FLOW_LOOKBACK,
         "delta_ratio": None,
         "delta_z": None,
+        # 0 baseline bars against a 29-bar window = "the source carried no taker aggregate", which is a
+        # different diagnosis from "the window was too short" — both recoverable only because the pair
+        # is recorded.
+        "delta_z_baseline_bars": 0,
+        "window_bars": 29,
         "cvd_slope": None,
         "divergence": None,
     }
@@ -211,5 +222,16 @@ def test_scan_records_the_bar_flow_summary_per_timeframe(tmp_path) -> None:
     assert flow, "the scan must persist the per-timeframe flow summary"
     for timeframe, reads in flow.items():
         assert timeframe in {member.value for member in Timeframe}
-        assert set(reads) == {"lookback", "delta_ratio", "delta_z", "cvd_slope", "divergence"}
+        assert set(reads) == {
+            "lookback",
+            "delta_ratio",
+            "delta_z",
+            "delta_z_baseline_bars",
+            "window_bars",
+            "cvd_slope",
+            "divergence",
+        }
         assert reads["lookback"] == BAR_FLOW_LOOKBACK
+        # Every persisted row carries the sample size + window of its own z (pooling validity).
+        assert reads["window_bars"] >= 1
+        assert reads["delta_z_baseline_bars"] <= reads["window_bars"] - 1

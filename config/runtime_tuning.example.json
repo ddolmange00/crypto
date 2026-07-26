@@ -58,7 +58,7 @@
   "manage.trail_runner_slack_strong": 3.0,
   "_manage.trail_runner_slack*": "증명된 runner 의 트레일 완화 2단(일반 / 강추세+구조여유). 위 버퍼에 곱해진다. strong >= 일반 >= 1.0 이어야 한다(1.0 = 완화 없음, 1 미만은 winner 를 조이는 방향이라 부팅에서 거부). 범위 (0,10].",
   "manage.breakeven_earned_r": 1.0,
-  "_manage.breakeven_earned_r": "이 R 을 벌면 BREAKEVEN_EARNED 이 순-본절(수수료 포함) 스톱을 건다. 낮추면 더 빨리 무위험이 되지만 그만큼 일찍 털릴 수 있다. 범위 (0,10].",
+  "_manage.breakeven_earned_r": "이 R 을 벌면 BREAKEVEN_EARNED 이 순-본절(수수료 포함) 스톱을 건다. 올리면 트레일에 더 오래 맡긴다. 내리는 쪽은 lifecycle proof(0.5R) **초과까지만** 허용 — 0.5R 이하는 P3 선출 순서가 바뀌어(BE 가 추세 트레일의 첫 조임을 선점) 다이얼이 아니라 설계 변경이므로 부팅에서 거부된다. 범위 (0.5,10].",
   "manage.min_bars_before_breakeven": 3,
   "_manage.min_bars_before_breakeven": "본절 이동 전 최소 생존 봉수(정수, 소수는 절단). 범위 (0,100].",
   "manage.tp1_scaleout_base": 0.5,
@@ -71,7 +71,7 @@
   "_manage.pyramid_max_adds": "포지션당 불타기 추가 횟수 상한(1차 + 3 = Turtle 4유닛). 정수, 범위 (0,20].",
   "manage.pyramid_retrace_min_r": 0.2,
   "manage.pyramid_retrace_max_r": 0.5,
-  "_manage.pyramid_retrace_*": "얕은 되돌림 밴드(고점 대비 R). min 밑 = 눌림 없음(추격 금지), max 위 = 추세 훼손(추가 금지). 실효 상한은 lifecycle giveback cap 0.5 와의 min 이라 0.5 위로 올려도 무효. min < 실효 max 필수(부팅 검증). 범위 (0,5].",
+  "_manage.pyramid_retrace_*": "얕은 되돌림 밴드(고점 대비 R). min 밑 = 눌림 없음(추격 금지), max 위 = 추세 훼손(추가 금지). max 는 lifecycle giveback cap(0.5R = EXHAUSTION_GIVEBACK 발화선)이 실효 천장이라 **범위 자체가 (0,0.5]** — 그 위 값은 조용히 무시되지 않고 부팅에서 거부된다(더 넓히려면 giveback cap 을 바꾸는 설계 변경이 필요). min < max 필수, min 범위 (0,5].",
   "manage.pyramid_min_room_atr": 1.0,
   "_manage.pyramid_min_room_atr": "다음 반대편 매물대까지 최소 runway(ATR 배수). 배리어 코앞 불타기 방지. 범위 (0,10].",
 

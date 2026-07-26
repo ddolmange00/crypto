@@ -32,18 +32,22 @@ Discipline (mirrors :mod:`auto_trade.manage.soft_facts` / :mod:`~.disqualifiers`
 * **Side-symmetric.** ``price_change_frac`` (signed) + ``side`` decides "adverse" INSIDE the detector,
   the taker run/z and funding percentile are re-oriented by ``side`` here, and the reversal pattern is
   matched for the OPPOSITE side — so a LONG and a mirrored SHORT produce mirrored facts (locked by
-  test), and no orientation leaks to the (deferred) producer.
-* **Caller-supplied flow reads (producer deferred — lead judgment, documented in the slice report).**
-  V3 persists no OI/taker/funding **time-series** (the snapshot registry is latest-only; the effect
-  store holds only execution/shadow rows — verified), and research.md §5 requires the 1h-ΔOI / taker
-  distributions be **self-measured from collected frames THEN confirmed** before any threshold is
-  load-bearing. Inventing a rolling z with no measured distribution would violate 0-A (직관 하드코딩)
-  and could trim winners on garbage z. So the detector is a PURE function over caller-supplied
-  :class:`FlowReads` (each field ``None`` -> that factor abstains). At the app layer today every read
-  is ``None``, so BOTH facts abstain live (현행 거동 불변) — a dormant seam identical in spirit to the
-  kill_exit axis. The rolling-stats producer (append-only observation history + z/percentile reader,
-  min-n gated) is a follow-up slice that can measure the distribution first; wiring it needs no change
-  here (the reads simply become non-``None``). Thresholds are 09-IC forward-tuning dials throughout.
+  test), and no orientation leaks to the producer.
+* **Caller-supplied flow reads — WIRED AND LIVE (no longer a dormant seam).** research.md §5 requires
+  the 1h-ΔOI / taker distributions be **self-measured from collected frames THEN confirmed** before any
+  threshold is load-bearing, and inventing a rolling z with no measured distribution would violate 0-A
+  (직관 하드코딩) and could trim winners on garbage z. So the detector stays a PURE function over
+  caller-supplied :class:`FlowReads` (each field ``None`` -> that factor abstains) — but the producer it
+  once waited for EXISTS and is injected: ``app/bootstrap.py`` builds a
+  :class:`~auto_trade.app.flow_reader.FlowObservationReader` over the durable
+  :class:`~auto_trade.infra.flow_observations.SqliteFlowObservationStore` history the scan lane writes,
+  and passes it as ``flow_reads_source`` (``bootstrap.py:602``); ``app/manage_execution`` reads it at
+  each frame watermark. Each derivation self-gates on its own min-n, so a read is ``None`` only while
+  ITS window is thin — never because the wiring is missing. Live evidence (lead, journal 실측
+  2026-07-26): ``ADVERSE_LIQUIDITY_SHIFT`` fired **102** times (so >= 2 flow factors really do co-fire
+  live), ``REVERSAL_EVIDENCE`` **0** times — REVERSAL additionally needs categories (1) HTF pattern +
+  volume expansion and (2) momentum collapse to co-occur, and WHICH of those was missing is unmeasured
+  (not asserted here). Thresholds remain 09-IC forward-tuning dials throughout.
 * **Bar-aligned flow is annotated, not judged (DC-2).** The HTF window already passed in carries the
   per-bar taker aggregates, so :func:`bar_flow_evidence` attaches the bar-level readings (imbalance,
   robust delta z, CVD 빗각, price-vs-CVD rank gap) to a fact that ALREADY fired. That distribution is
@@ -172,9 +176,11 @@ class FlowReads:
     """Caller-supplied rolling-distribution flow reads (each ``None`` -> that factor abstains).
 
     RAW / signed values — the detector applies ``side`` internally so side-symmetry is owned here (not
-    the producer). Every field is a self-measured rolling statistic (research.md §5); the producer that
-    fills them (append-only observation history + z/percentile reader) is a deferred slice, so at the
-    app layer all are ``None`` today and both P2 facts abstain (dormant seam).
+    the producer). Every field is a self-measured rolling statistic (research.md §5), filled live by
+    :class:`~auto_trade.app.flow_reader.FlowObservationReader` over the durable flow-observation history
+    (injected at ``app/bootstrap.py:602``). A field is ``None`` only when ITS own derivation abstained —
+    below its min-n, no lagged partner, or a store fault the app swallows fail-soft — so an absent read
+    means "that statistic is not trustworthy yet on this frame", never "nothing produces it".
     """
 
     # Rolling z-score of the 1h open-interest change (coin units, as ``binance_rest`` already reports).
@@ -275,7 +281,7 @@ def classify_adverse_situation(
     Returns a single-element tuple when at least ``adverse_min_factors`` (2) flow factors co-fire,
     else an empty tuple. Flow-only: never reads the reversal pattern / momentum (that is REVERSAL's
     heterogeneous confluence). Every factor abstains on a missing read, so an all-``None`` FlowReads
-    yields () (the dormant path).
+    yields () (an offline caller, or a frame where every statistic is still below its min-n).
     """
     if not isinstance(frame, ManageFrame):
         raise ValueError("frame must be a ManageFrame")
@@ -347,6 +353,11 @@ def bar_flow_evidence(candles: Sequence[CandleBar]) -> Tuple[str, ...]:
     ]
     if not parts:
         return ()
+    if facts.delta_z is not None:
+        # A z read without its sample size invites the reader to compare it against a z measured over
+        # a different HTF window, so the two travel together (same rule the durable observation plane
+        # follows in ``app/scan.py::_summarize_bar_flow``).
+        parts.append(f"zn={facts.delta_z_baseline_bars}")
     return (f"bar_flow:{','.join(parts)}",)
 
 

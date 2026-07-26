@@ -235,12 +235,18 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # TP1 기본 축소 비율(현재 0.5). dataclass 의 min(0.3)~max(0.7) 밖이면 부팅 실패.
         "manage.tp1_scaleout_base": (0.0, 0.99),
         # 불타기 발화 envelope. proof=증명 임계 R(현재 0.5) · max_adds=Turtle 유닛 상한(현재 3, 정수
-        # 절단) · retrace 밴드(현재 0.2~0.5R, 상한은 lifecycle giveback cap 0.5 로 잘려 그 위는 무효) ·
-        # min_room_atr=다음 배리어까지 필요한 runway(현재 1.0 ATR).
+        # 절단) · retrace 밴드(현재 0.2~0.5R) · min_room_atr=다음 배리어까지 필요한 runway(현재 1.0 ATR).
+        #
+        # retrace 상한의 범위가 0.5 인 이유(C6 REFUTE — 조용한 no-op 제거): 실효 상한은
+        # ``AddConfig.effective_retrace_max_r = min(선언, lifecycle giveback cap 0.5)`` 이라 0.5 를
+        # 넘겨 적어도 거동이 안 변한다("고쳤는데 안 바뀐다" = bootstrap 의 "never a silent clamp"
+        # 서술과 모순). 선언 범위를 실효 범위와 같게 잘라 0.5 초과는 **부팅에서 거부**한다. 이 상한을
+        # 진짜로 올리려면 giveback cap(=EXHAUSTION_GIVEBACK 발화선) 자체를 바꿔야 하며, 그건 다이얼이
+        # 아니라 설계 변경이다.
         "manage.pyramid_proof_r": (0.0, 5.0),
         "manage.pyramid_max_adds": (0.0, 20.0),
         "manage.pyramid_retrace_min_r": (0.0, 5.0),
-        "manage.pyramid_retrace_max_r": (0.0, 5.0),
+        "manage.pyramid_retrace_max_r": (0.0, 0.5),
         "manage.pyramid_min_room_atr": (0.0, 10.0),
         # 구조 배리어 거부 익절의 승자 하한(현재 0.3R).
         "manage.profit_barrier_min_favorable_r": (0.0, 5.0),

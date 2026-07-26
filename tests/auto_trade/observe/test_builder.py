@@ -251,6 +251,8 @@ def test_builder_mounts_per_timeframe_bar_flow_facts_over_the_truncated_window()
     assert facts.lookback == BAR_FLOW_LOOKBACK
     assert facts.delta_ratio is not None and facts.delta_z is not None
     assert facts.cvd_slope is not None and facts.divergence is not None
+    # The z's sample size is the truncated window minus the newest bar (39 closed bars here).
+    assert facts.delta_z_baseline_bars == len(snapshot.candles[Timeframe.H1]) - 1
 
 
 def test_builder_bar_flow_facts_follow_the_watermark_truncation() -> None:
@@ -282,6 +284,7 @@ def test_builder_bar_flow_facts_abstain_on_a_window_without_taker_aggregates() -
         None,
         None,
     )
+    assert facts.delta_z_baseline_bars == 0
 
 
 def test_builder_frame_id_is_byte_unchanged_by_the_bar_flow_mount() -> None:
