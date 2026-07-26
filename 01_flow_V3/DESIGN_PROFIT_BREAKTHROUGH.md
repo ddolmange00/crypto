@@ -833,6 +833,24 @@ no_improvement 84(15%)** — 현행 런 1위 차단자는 증명 문턱이 아�
 1차 판정 지표. 관측 예고: 재기동 직후 구 confirmation 키 시나리오의 `trigger_unavailable` defer
 (무해 — max_wait 만료로 자연 소멸).
 
+| **14** | **ADD 규율 수술**(대표님 "먼지·연사·계획없는 추매" 직접 지적) — ①venue 수량 필터
+(stepSize/minQty/minNotional, 06 DENY `below_venue_minimum`, 라이브 exchangeInfo+폴백 2×헤드룸)
+②secondary 캡 3(durable) ③최소 유의미 추매 0.25×보유 ④프레임 래치 일반화(secondary 도
+(position,frame)당 1회 — 백스톱 선택 축출) ⑤품질 게이트(확인봉+pullback존) ⑥수수료 실익 증명
+활성화(target_near_edge → 06 기존 게이트 점등, 죽은 분기·거짓 주석 제거) | `ccea0ece` — codex
+S0=0(S2 2건 지적→봉합) · 4961 passed(+58) · **배포 07-27 06:0x PID 29595**(fetch 성공 = 실측값
+verbatim · 직후 secondary `no_permission` 거부 첫 관측 = 게이트 실동) |
+
+**🏛️ 전담팀 아키텍처 (대표님 07-27 새벽 비전 4건 — 설계문서 작성 중 `08_manage/DESIGN_POSITION_TEAM.md`)**:
+①포지션관리북(공유) × 전담팀 인스턴스(Charter — 포지션별 값 인스턴스화) × 큰 그림(Outlook —
+tick 간 지속 갱신) ②SignalFlow — 보유 중 SAME/OPPOSITE 신호 흐름을 홀딩 근거·조기청산 압력·
+스위칭 검토로(M6 분류기 재사용, one-way 라 헤지=부분청산 등가) ③불타기 상황표 P1~P4(초입/되돌림/
+돌파리테스트 OK·꼭대기 금지) + 추가 후 스톱 재조정(되돌림 폭은 blended 평단이 아니라 구조 기준)
+④**2층 원칙(등뼈)**: ATR·레벨 터치 = 판단의 시발점(벨)이지 발화가 아님 — 액션은 판단층(접근의
+성격·추세·신호흐름·runway)이 결정. 안전 계층만 즉응. 발견: `classify_approach_character`
+(5년 연구 임계값 이식)가 V3 에 실존하는데 관리층 소비 0(§3-O) — Outlook 첫 입력으로 배선 예정.
+memory = feedback_pyramid_situation_doctrine.
+
 ### 🔻 이월 원장 (침묵 금지 — 각 항목 owner·선행조건 명시)
 
 | # | 항목 | 성격 | 선행조건/판정 |
