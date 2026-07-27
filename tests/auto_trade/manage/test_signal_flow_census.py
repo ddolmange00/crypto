@@ -56,7 +56,7 @@ def _census(
 
 
 def _record(
-    position, *, signal_flow=None, signal_flow_excess=None, **frame_kwargs
+    position, *, signal_flow=None, signal_flow_excess=None, outlook=None, **frame_kwargs
 ) -> ManageDecisionRecord:
     frame = _frame(position, **frame_kwargs)
     plan = _run(frame)
@@ -70,6 +70,7 @@ def _record(
         max_favorable_r=0.9,
         signal_flow=signal_flow,
         signal_flow_excess=signal_flow_excess,
+        outlook=outlook,
     )
 
 

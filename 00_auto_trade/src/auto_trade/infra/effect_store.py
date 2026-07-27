@@ -926,7 +926,8 @@ class SqliteEffectStore:
                     tp1_consumed_at TEXT,
                     tp1_residual_floor REAL,
                     charter_json TEXT,
-                    charter_digest TEXT
+                    charter_digest TEXT,
+                    conformance_trough REAL
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_fills (
                     event_id TEXT PRIMARY KEY,
@@ -1236,6 +1237,12 @@ class SqliteEffectStore:
                 if "charter_json" not in position_columns:
                     connection.execute(
                         "ALTER TABLE shadow_account_positions ADD COLUMN charter_json TEXT"
+                    )
+                # S9 outlook conformance trough (설계 §6.3): monotone-MIN extremum, NULL until the
+                # first composed fold. Same row as the peak it twins (position-scoped observation).
+                if "conformance_trough" not in position_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_account_positions ADD COLUMN conformance_trough REAL"
                     )
                 if "charter_digest" not in position_columns:
                     connection.execute(
@@ -3014,6 +3021,45 @@ class SqliteEffectStore:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
             # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
             # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def note_conformance_trough(self, position_id: str, conformance: float) -> None:
+        """Fold one tick's outlook conformance into the position's monotone trough (S9 §6.3).
+
+        The ``peak_favorable_price`` twin, on the WORST-conformance axis: a monotone MIN update, so
+        it is idempotent and crash-safe, and a recovered picture never erases the fact that it broke
+        once. NULL seeds on first fold. Never read on any decision path until S10 (add-ladder
+        conservatization) — an observation column, no lease/CAS.
+
+        Sample-density note (검수 S2 — 문서 lock): the app folds every COMPOSED tick, while the
+        decision journal early-returns some ticks (no-effect stop, exit-in-flight) — so the trough
+        may sit DEEPER than any journalled ``outlook_conformance`` row. A cohort reader must treat
+        the trough as the extremum SSOT and the journal as the sampled lineage, not equals.
+        """
+        if not isinstance(conformance, (int, float)) or isinstance(conformance, bool):
+            raise ValueError("conformance must be a float")
+        if not math.isfinite(conformance) or not -1.0 <= float(conformance) <= 1.0:
+            raise ValueError("conformance must be finite in [-1, 1]")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                UPDATE shadow_account_positions
+                SET conformance_trough = CASE
+                    WHEN conformance_trough IS NULL THEN ?
+                    ELSE min(conformance_trough, ?)
+                END
+                WHERE position_id = ?
+                """,
+                (conformance, conformance, position_id),
+            )
+            connection.execute("COMMIT")
+        except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise

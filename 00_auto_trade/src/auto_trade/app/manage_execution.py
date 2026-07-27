@@ -170,6 +170,7 @@ from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
 from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
+from auto_trade.manage.outlook import PositionOutlook
 from auto_trade.manage.signal_flow import (
     SignalFlowCensus,
     SignalFlowExcess,
@@ -1407,7 +1408,7 @@ class ManageExecutionPipeline:
         # pending effect's provenance. ``bars_held`` is computed ONCE here and shared by the fill-grace
         # read and the soft-fact input below (one source — the two can never disagree).
         bars_held = self._bars_held(position, snapshot)
-        lifecycle_pending = self._lifecycle_pending(
+        lifecycle_pending, outlook_prior_revision = self._lifecycle_pending(
             position,
             frame_id=frame.frame_id,
             observed_at=frame.observed_at,
@@ -1431,6 +1432,7 @@ class ManageExecutionPipeline:
             config=self._payoff_config,
             now=now,
             signal_flow_excess=signal_excess,
+            outlook_prior_revision=outlook_prior_revision,
             directive_ttl_sec=self._protection_expiry.total_seconds(),
             favorable_r=favorable_r,
             max_favorable_r=max_favorable_r,
@@ -1526,7 +1528,34 @@ class ManageExecutionPipeline:
             # the ONLY durable trace of the excess seam (검수 S2: the expectation is not
             # reconstructible post-hoc from the run-compressed plane).
             signal_flow_excess=signal_excess,
+            # S9: this tick's composed outlook (None -> the three keys stay absent).
+            outlook=plan.outlook,
         )
+        # S9: fold this tick's conformance into the durable trough (monotone MIN — the
+        # ``peak_favorable_price`` twin: idempotent, crash-safe, never rewinds). "그림에서 한 번
+        # 크게 벗어났다"는 회복 후에도 관리에 남는다(§6.3) — S10 reads it, nothing else does.
+        # composed-only (grok S2: a ``no_evidence`` 0.0 would seed the monotone MIN forever — 결측은
+        # 중립이지 worst extremum 이 아니다) and never on a stale-frame kill lane (safety S2: the
+        # ``skip_state_mutation`` gate that already protects the MFE peak — a stale conformance
+        # would poison an unrewindable trough). ``_position_id`` is the id SSOT (S0 봉합:
+        # OpenProtectedPosition carries no ``position_id`` attribute — the previous form raised in
+        # the call AND again in its own except handler, aborting the protective tick).
+        if (
+            plan.outlook is not None
+            and plan.outlook.reason == "composed"
+            and not skip_state_mutation
+        ):
+            position_key = self._position_id(position)
+            try:
+                self._effect_store.note_conformance_trough(
+                    position_key, plan.outlook.conformance
+                )
+            except Exception:  # an instrument never aborts a protective tick
+                logger.warning(
+                    "conformance trough fold failed (fail-soft) position=%s",
+                    position_key,
+                    exc_info=True,
+                )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
         # P2-KX kill-exit evidence lane: price THIS position's kill-demanded flatten on executable
@@ -1595,6 +1624,7 @@ class ManageExecutionPipeline:
         cell_key: Optional[CellKey] = None,
         signal_flow: Optional[SignalFlowCensus] = None,
         signal_flow_excess: Optional["SignalFlowExcess"] = None,
+        outlook: Optional["PositionOutlook"] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1721,6 +1751,8 @@ class ManageExecutionPipeline:
                 signal_flow=signal_flow,
                 # S8: the excess judgment + its λ̂ expectations (None / all-None -> keys stay absent).
                 signal_flow_excess=signal_flow_excess,
+                # S9: the outlook's journal projection (stage/conformance/revision — hysteresis prior).
+                outlook=outlook,
                 # S3: the barrier-bank suppression audit (None -> the key stays absent) — the only
                 # durable trace of an approach-suppressed bank tick (sensor-off REFUTE fix).
                 barrier_bank_suppressed=plan.barrier_bank_suppressed,
@@ -2093,7 +2125,7 @@ class ManageExecutionPipeline:
         now: datetime,
         bars_held: Optional[int],
         has_unknown_orders: bool,
-    ) -> LifecyclePendingFacts:
+    ) -> tuple[LifecyclePendingFacts, Optional[int]]:
         """Restore the manage lifecycle's DURABLE process inputs for this position (M10 / I10a).
 
         Replaces the three literals ``run_manage_tick`` used to pass (``prior=None`` /
@@ -2124,6 +2156,7 @@ class ManageExecutionPipeline:
         conservative pre-M10 input, and is logged.
         """
         prior: Optional[LifecycleState] = None
+        prior_outlook_revision: Optional[int] = None
         if self._decision_journal is not None:
             try:
                 latest = self._decision_journal.latest_record_for_position(
@@ -2146,6 +2179,10 @@ class ManageExecutionPipeline:
                     self._position_id(position),
                     exc_info=True,
                 )
+            # S9: the prior outlook revision rides the SAME read (§8.3-2 — hysteresis prior 는 기존
+            # API 재사용, 신규 저장소 0). None (pre-slice row / no prior) restarts the counter at 0.
+            if latest is not None:
+                prior_outlook_revision = latest.outlook_revision
             if latest is not None and latest.lifecycle_after is not None:
                 try:
                     prior = LifecycleState(latest.lifecycle_after)
@@ -2177,16 +2214,19 @@ class ManageExecutionPipeline:
         disposition = (
             PENDING_EXIT_NONE if pending_exit is None else pending_exit.disposition
         )
-        return LifecyclePendingFacts(
-            prior=prior,
-            exit_pending=pending_exit is not None and pending_exit.in_flight,
-            exit_pending_fresh=self._exit_pending_fresh(pending_exit, now),
-            within_grace=bars_held is not None and bars_held < 1,
-            pending_effect_id=None if pending_exit is None else pending_exit.client_order_id,
-            pending_action=None if pending_exit is None else pending_exit.action,
-            pending_since=None if pending_exit is None else pending_exit.since,
-            protection_version=self._protection_version(position),
-            resume_disposition=disposition,
+        return (
+            LifecyclePendingFacts(
+                prior=prior,
+                exit_pending=pending_exit is not None and pending_exit.in_flight,
+                exit_pending_fresh=self._exit_pending_fresh(pending_exit, now),
+                within_grace=bars_held is not None and bars_held < 1,
+                pending_effect_id=None if pending_exit is None else pending_exit.client_order_id,
+                pending_action=None if pending_exit is None else pending_exit.action,
+                pending_since=None if pending_exit is None else pending_exit.since,
+                protection_version=self._protection_version(position),
+                resume_disposition=disposition,
+            ),
+            prior_outlook_revision,
         )
 
     def _exit_pending_fresh(

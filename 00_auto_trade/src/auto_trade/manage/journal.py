@@ -48,6 +48,7 @@ from auto_trade.manage.lifecycle import (
 from auto_trade.manage.models import ManageDecision
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.signal_flow import SignalFlowCensus, SignalFlowExcess
+from auto_trade.manage.outlook import PositionOutlook
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -258,6 +259,18 @@ class ManageDecisionRecord:
     signal_same_expected: Optional[float] = None
     signal_opposite_excess: Optional[bool] = None
     signal_opposite_expected: Optional[float] = None
+    # ---- S9 outlook projection (2026-07-27) ------------------------------------------------------
+    # The tick's composed PositionOutlook, projected to the three keys the hysteresis prior needs
+    # (§6.3: 직전 tick 의 outlook 은 저널에서 읽는다 — 새 저장소 0). PROVENANCE and sparse: the
+    # outlook derives from planes that advance between two ticks of one frozen frame (flow excess,
+    # durable peak), so digesting it would make a benign re-record a phantom conflict. A record
+    # without an outlook (no charter / pre-slice) keeps all three absent — byte-identical rows.
+    # NOTE: mirrors ``lifecycle_after`` today (the production composer derives stage from the same
+    # transition) — kept as its own key so the S10 hysteresis reader consumes the outlook triplet
+    # as one unit without joining lifecycle semantics (both provenance; no digest risk).
+    outlook_stage: Optional[str] = None
+    outlook_conformance: Optional[float] = None
+    outlook_revision: Optional[int] = None
     # ---- S3 barrier-bank suppression audit (2026-07-27) ------------------------------------------
     # ``"<character>|<predicts>|<approaching>|<barrier_id>"`` when the H1 approach judgment withheld
     # this tick's PROFIT_BARRIER_REJECTION bank; None otherwise. CONTENT (inside the digest, sparse):
@@ -377,6 +390,7 @@ class ManageDecisionRecord:
         self._normalize_charter_census()
         self._normalize_signal_census()
         self._validate_signal_excess()
+        self._validate_outlook()
         if self.lifecycle_before is not None and self.lifecycle_after is None:
             # A ``before`` without an ``after`` is an impossible transition record (the reducer always
             # produces an ``after``) — fail closed rather than persist a half transition.
@@ -489,6 +503,33 @@ class ManageDecisionRecord:
             if self.signal_same_count is None:
                 raise ValueError(f"{verdict_name} requires the signal census fields")
 
+    def _validate_outlook(self) -> None:
+        """S9 keys: conformance + revision travel together (the composed pair); stage is optional
+        on top (the reducer can abstain on a composed tick). Types only — the composer already
+        enforces ranges; the journal refuses impossible values so a corrupt row cannot seed a
+        hysteresis prior."""
+        conformance = self.outlook_conformance
+        revision = self.outlook_revision
+        if (conformance is None) != (revision is None):
+            raise ValueError("outlook_conformance and outlook_revision must be set together")
+        if conformance is None:
+            if self.outlook_stage is not None:
+                raise ValueError("outlook_stage requires the composed outlook keys")
+            return
+        if (
+            isinstance(conformance, bool)
+            or not isinstance(conformance, (int, float))
+            or not math.isfinite(conformance)
+            or not -1.0 <= float(conformance) <= 1.0
+        ):
+            raise ValueError("outlook_conformance must be finite in [-1, 1]")
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+            raise ValueError("outlook_revision must be a non-negative int")
+        if self.outlook_stage is not None and (
+            not isinstance(self.outlook_stage, str) or not self.outlook_stage
+        ):
+            raise ValueError("outlook_stage must be a non-empty string or None")
+
     def _normalize_cell_axes(self) -> None:
         """Validate + normalize the birth cell axes through the ``CellKey`` contract (or all-None).
 
@@ -571,6 +612,7 @@ def build_decision_record(
     cell_key: Optional[CellKey] = None,
     signal_flow: Optional[SignalFlowCensus] = None,
     signal_flow_excess: Optional[SignalFlowExcess] = None,
+    outlook: Optional[PositionOutlook] = None,
     barrier_bank_suppressed: Optional[str] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
@@ -683,6 +725,9 @@ def build_decision_record(
         signal_opposite_expected=(
             None if signal_flow_excess is None else signal_flow_excess.expected_opposite
         ),
+        outlook_stage=None if outlook is None else outlook.stage,
+        outlook_conformance=None if outlook is None else outlook.conformance,
+        outlook_revision=None if outlook is None else outlook.revision,
         barrier_bank_suppressed=barrier_bank_suppressed,
         cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
         cell_regime=None if cell_key is None else cell_key.regime,
@@ -735,6 +780,10 @@ _PROVENANCE_KEYS: Tuple[str, ...] = (
     "signal_same_expected",
     "signal_opposite_excess",
     "signal_opposite_expected",
+    # S9 outlook projection — same criterion.
+    "outlook_stage",
+    "outlook_conformance",
+    "outlook_revision",
 )
 
 # P2-D0-c adds the four birth-cell axes to the SPARSE set (same lossless-addition reason) but NOT to
@@ -771,6 +820,10 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "signal_same_expected",
     "signal_opposite_excess",
     "signal_opposite_expected",
+    # S9 outlook projection — derived from the same advancing planes (PROVENANCE).
+    "outlook_stage",
+    "outlook_conformance",
+    "outlook_revision",
     # S3 barrier-bank suppression — CONTENT (inside the digest): a pure function of the frame's own
     # tick inputs, so a frozen-frame re-record recomputes identically (no phantom conflict).
     "barrier_bank_suppressed",
@@ -911,6 +964,10 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         signal_same_expected=payload.get("signal_same_expected"),
         signal_opposite_excess=payload.get("signal_opposite_excess"),
         signal_opposite_expected=payload.get("signal_opposite_expected"),
+        # S9 outlook projection: absent -> None (a pre-slice row / no charter).
+        outlook_stage=payload.get("outlook_stage"),
+        outlook_conformance=payload.get("outlook_conformance"),
+        outlook_revision=payload.get("outlook_revision"),
         # S3 barrier-bank suppression audit: absent -> None (a pre-slice row / no suppression).
         barrier_bank_suppressed=payload.get("barrier_bank_suppressed"),
         decision_id=payload["decision_id"],

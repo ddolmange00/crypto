@@ -59,6 +59,7 @@ expiry.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -155,6 +156,7 @@ from auto_trade.manage.priority import (
     resolve_manage_action,
     situation_priority,
 )
+from auto_trade.manage.outlook import PositionOutlook, compose_position_outlook
 from auto_trade.manage.signal_flow import SignalFlowExcess
 from auto_trade.manage.signal_exit import (
     SignalExitConfig,
@@ -166,6 +168,7 @@ from auto_trade.manage.signal_exit import (
 )
 from auto_trade.manage.zone_facts import classify_judgment_zone_situations
 from auto_trade.manage.signal_health import signal_health
+from auto_trade.manage.signal_exit import hold_full_health_for
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -178,6 +181,8 @@ from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.pattern_primitives import classify_approach_character
+
+logger = logging.getLogger(__name__)
 
 # A RISK_INCREASE (ADD) route resolved but its intent could NOT be assembled this tick (no cell_key,
 # no planned add leg, or no add-band geometry) — a visible typed skip, never a crash. 07 submission
@@ -518,6 +523,10 @@ class ManageTickPlan:
     # suppressed cohort (설계 §9의 검증 코호트) would leave no durable trace at all (3채널 REFUTE 합류
     # finding: sensor-off).
     barrier_bank_suppressed: Optional[str] = None
+    # S9 (계측 전용): this tick's composed PositionOutlook — journalled (3 sparse keys) and
+    # trough-folded by the app, read by NOTHING until S10. ``None`` when the position carries no
+    # charter (conformance is defined against it — ②가 ③의 선행조건, §6.2).
+    outlook: Optional[PositionOutlook] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ManageDecision):
@@ -643,6 +652,7 @@ def run_manage_tick(
     # parameter-free excess; the z-score form stays census-pending by §5.3's own contract). None =
     # unmeasurable = every consumer keeps its pre-S8 shape (결측=발화 없음).
     signal_flow_excess: Optional[SignalFlowExcess] = None,
+    outlook_prior_revision: Optional[int] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -1563,6 +1573,47 @@ def run_manage_tick(
                 ),
             )
 
+    # S9 (계측 전용 — 거동 diff 0 by construction): the outlook is composed AFTER every decision,
+    # directive, and intent above is final, from the SAME locals they consumed — nothing between
+    # here and the return reads it. No charter -> no outlook (conformance is charter-relative).
+    outlook: Optional[PositionOutlook] = None
+    if charter is not None:
+        try:
+            outlook = compose_position_outlook(
+                stage=None if lifecycle is None else lifecycle.after.value,
+                signal_health=signal_health_value,
+                hold_full_health=(
+                    None
+                    if exit_policy is None
+                    else hold_full_health_for(
+                        exit_policy.thesis_kind, resolved_signal_exit_config
+                    )
+                ),
+                favorable_r=favorable_r,
+                max_favorable_r=max_favorable_r,
+                proof_r=tick_proof_r,
+                giveback_cap_r=tick_giveback_cap_r,
+                birth_regime=None if birth_regime is None else birth_regime.value,
+                current_regime=None if current_regime is None else current_regime.value,
+                barrier_room_ok=pyramid_reads.barrier_room_ok,
+                barrier_room_unjudged=pyramid_reads.barrier_room_unjudged,
+                continuation_caution=pyramid_reads.continuation_caution,
+                forward_barrier=pyramid_reads.forward_barrier,
+                barrier_room_atr=pyramid_reads.barrier_room_atr,
+                min_room_atr=resolved_barrier_config.continuation_min_room_atr,
+                flow_alignment=_flow_alignment(signal_flow_excess),
+                approach_predicts=None if approach_read is None else approach_read.predicts,
+                approach_thesis_aligned=(
+                    None if approach_read is None else approach_read.thesis_aligned
+                ),
+                bell_tick=barrier_read.rejection_observed,
+                prior_revision=outlook_prior_revision,
+            )
+        except Exception:  # 검수 (계측 계약): an instrument never aborts a protective tick —
+            # compose included, not only the fold. Unreachable today (every input is guarded),
+            # kept because a future axis edit must degrade to "no outlook", never kill the tick.
+            logger.warning("outlook compose failed (fail-soft)", exc_info=True)
+            outlook = None
     return ManageTickPlan(
         position_id=decision.position_id,
         decision=decision,
@@ -1574,6 +1625,7 @@ def run_manage_tick(
         cancel_resting=cancel_resting,
         lifecycle_transition=lifecycle,
         barrier_bank_suppressed=barrier_read.bank_suppressed_by,
+        outlook=outlook,
     )
 
 

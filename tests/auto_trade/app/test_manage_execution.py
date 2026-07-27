@@ -2252,17 +2252,25 @@ def test_pending_provenance_never_defers_availability_and_stays_retry_idempotent
     real_pending = pipeline._lifecycle_pending
 
     def _with_pending(position, **kwargs):
-        return replace(
-            real_pending(position, **kwargs),
-            exit_pending=True,
-            pending_effect_id="mng-reduce:mid-frame",
-            pending_action="reduce",
-            pending_since=claimed_at,
+        facts, prior_outlook_revision = real_pending(position, **kwargs)
+        return (
+            replace(
+                facts,
+                exit_pending=True,
+                pending_effect_id="mng-reduce:mid-frame",
+                pending_action="reduce",
+                pending_since=claimed_at,
+            ),
+            prior_outlook_revision,
         )
 
     pipeline._lifecycle_pending = _with_pending
-    pipeline.run_once(_WATERMARK)
+    retry = pipeline.run_once(_WATERMARK)
 
+    # 검수 F2: per-position isolation swallowed a broken monkeypatch here once (tuple contract) and
+    # the row-count assertions below stayed green while the WHOLE tick was dying — assert the tick
+    # actually survived so this test can never go vacuous again.
+    assert retry.position_errors == ()
     records = assembled.decision_journal.records()
     assert len(records) == 1  # idempotent no-op: no second row, no conflict
     assert records[0] == first  # the first tick's payload is preserved verbatim
@@ -3985,3 +3993,42 @@ def test_s4_softened_reversal_does_not_open_a_reverse_proposal() -> None:
         # The EXIT_ONLY base DOES pass the gate and reaches the port (sentinel raises) — proving
         # the gate discriminates on the elected ACTION, not the situation alone.
         pipeline._open_reverse_proposal(_plan(ManageAction.EXIT_ONLY), None, _WATERMARK)
+
+
+def test_a_chartered_position_folds_its_conformance_trough_without_error(tmp_path) -> None:
+    # S9 소비 계약 lock (S0 재발 방지 — 검수 실사고): the app fold path once read
+    # ``position.position_id`` off ``OpenProtectedPosition`` (no such attribute) — the AttributeError
+    # recurred INSIDE its own except handler and aborted the protective tick for every CHARTERED
+    # position, a cohort no app test covered (every fixture ran charter-less -> the block never
+    # executed). This test stamps a real charter, runs the REAL ``run_once`` lane, and asserts the
+    # tick survived AND the trough actually landed (producer + consumer, one assertion pair).
+    import sqlite3 as _sqlite3
+
+    from auto_trade.manage.charter import serialize_charter
+    from tests.auto_trade.app.test_manage_signal_flow import _charter as _resolved_charter
+
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    store_path = assembled.effect_store._path
+    connection = _sqlite3.connect(store_path)
+    try:
+        connection.execute(
+            "UPDATE shadow_account_positions SET charter_json = ?",
+            (serialize_charter(_resolved_charter()),),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+
+    report = _manage_pipeline(assembled).run_once(_WATERMARK)
+
+    assert report.position_errors == ()
+    connection = _sqlite3.connect(store_path)
+    try:
+        row = connection.execute(
+            "SELECT conformance_trough FROM shadow_account_positions"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row is not None and row[0] is not None
+    assert -1.0 <= row[0] <= 1.0

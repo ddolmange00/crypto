@@ -388,6 +388,12 @@ class PyramidStructureReads:
     #: the band, dip-and-hold bar) is judged by the consumer against closed candles — this field is
     #: only WHICH structure. ``None`` = no structural level behind the position.
     retest_level_band: Optional[Tuple[float, float]] = None
+    #: S9: the measured runway to the forward barrier in ATR units — the SAME (mid − mark)/atr
+    #: numerator ``_room_ok`` gates on (one SSOT: the outlook's continuous ``room`` and the boolean
+    #: gate can never disagree about the yardstick — 검수 S2: an edge-based numerator was
+    #: systematically tighter by the band half-width). ``None`` = no barrier ahead or ATR
+    #: unmeasurable; a barrier behind the mark clamps to 0.0.
+    barrier_room_atr: Optional[float] = None
 
 
 _NO_STRUCTURE = PyramidStructureReads(
@@ -491,10 +497,17 @@ def pyramid_structure_reads(
             level_book, mark, kinds=_MAJOR_BARRIER_KINDS,
             min_timeframe=STRUCTURAL_MIN_TIMEFRAME,
         )
+    barrier_room_atr: Optional[float] = None
+    if next_barrier is not None and atr is not None and math.isfinite(atr) and atr > 0.0:
+        signed_room = (
+            (next_barrier.mid - mark) if side is Side.LONG else (mark - next_barrier.mid)
+        )
+        barrier_room_atr = max(0.0, signed_room / atr)
     return PyramidStructureReads(
         continuation_break=continuation_break,
         barrier_room_ok=room_ok,
         forward_barrier=next_barrier is not None,
+        barrier_room_atr=barrier_room_atr,
         forward_barrier_near_edge=(
             None
             if next_barrier is None
