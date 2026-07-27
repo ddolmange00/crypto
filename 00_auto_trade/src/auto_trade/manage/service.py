@@ -168,7 +168,6 @@ from auto_trade.manage.signal_exit import (
 )
 from auto_trade.manage.zone_facts import classify_judgment_zone_situations
 from auto_trade.manage.signal_health import signal_health
-from auto_trade.manage.signal_exit import hold_full_health_for
 from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import CandleBar, MarketRegime
@@ -435,6 +434,28 @@ def _flow_extended_hold_context(
         favor_extends_hold=True,
         hold_floor_r=0.0 if hold_context is None else hold_context.hold_floor_r,
     )
+
+
+def _degree_judgment(
+    outlook: Optional["PositionOutlook"], conviction_permits: bool
+) -> tuple[Optional[float], bool]:
+    """S10 (§6.4): the single derivation of the manage degree + the alternate permit.
+
+    A COMPOSED outlook judges: ``conformance >= 0.0`` REUSES the replaced boolean's cut
+    (``is_alive`` = delta >= 0) — same neutral line, but a DIFFERENT statistic (quant A, 정직
+    표기): conformance is a 7-axis narrative with its own support and bias (thesis-axis saturation,
+    measured-0 quadrants), so the alternate rate WILL shift; the 0.0 cut stays an UNMEASURED
+    threshold until the S9 journal cohort sizes P(conformance >= 0) and its disagreement rate with
+    the old gate (0-A — 측정 후 확정 대상). The degree scalar feeds the P3 fraction and the P5
+    favorability blend; a RISK-INCREASING alternate additionally keeps live conviction
+    (``risk_increase_conviction_permits`` — the resolver's structural route key). A charter-less or
+    no-evidence tick returns ``(None, conviction_permits)`` — byte-identical fallback where no
+    picture exists.
+    """
+    composed = outlook is not None and outlook.reason == "composed"
+    if not composed:
+        return None, conviction_permits
+    return outlook.conformance, outlook.conformance >= 0.0
 
 
 def _flow_alignment(
@@ -916,6 +937,85 @@ def run_manage_tick(
     if blocking_fact_present:
         secondary_read = None
         secondary_facts = ()
+    # B1 structure-confirmed pyramid inputs (the OPPOSITE FACE of the S3b barrier fact, same major-VPVR
+    # SSOT — barrier_facts.pyramid_structure_reads). ``continuation_break`` = a decisive thesis-direction
+    # close through a major level (a 2nd fire mode beside pullback-resume, §3.3); ``barrier_room_ok`` =
+    # runway to the next opposing barrier (fail-closed on an unusable book, §3.2). Read once here and
+    # passed to the pure add producer so adds.py stays free of the LevelBook.
+    pyramid_reads = pyramid_structure_reads(
+        frame, level_book, candles, config=resolved_barrier_config
+    )
+    momentum = _finite(momentum_value)
+    trend_aligned = (
+        None if momentum is None else momentum >= resolved_soft_config.trend_align_min
+    )
+    pending = lifecycle_pending if lifecycle_pending is not None else LifecyclePendingFacts()
+    lifecycle = classify_lifecycle_transition(
+        pending=pending,
+        is_closed=position.open_quantity <= 0,
+        has_unknown_orders=has_unknown_orders,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        trend_aligned=trend_aligned,
+        # S2: the SAME two numbers the soft giveback fact was judged against (one resolution above), so
+        # the reducer's ``giveback <= cap`` and the fact's ``giveback > cap`` stay exact complements.
+        proof_r=tick_proof_r,
+        giveback_cap=tick_giveback_cap_r,
+    )
+    lifecycle_after = lifecycle.after
+
+    # A neutral conviction (n_groups == 0) never permits the 42d soft alternate. Since S10 this
+    # boolean is the FALLBACK judge only — the charter-less / no-evidence cohort where no picture
+    # exists to judge by.
+    # S10 (§6.4): the outlook is composed BEFORE the resolve — it is now the degree judge for the
+    # P2/P3 alternates, the P3 fraction, and the P5 favorability blend (S9's "computed after, read
+    # by nothing" staging ends here). Inputs are all pre-decision locals; no charter -> no outlook.
+    outlook: Optional[PositionOutlook] = None
+    if charter is not None:
+        try:
+            outlook = compose_position_outlook(
+                stage=lifecycle.after.value,
+                signal_health=signal_health_value,
+                hold_full_health=(
+                    None
+                    if exit_policy is None
+                    else hold_full_health_for(
+                        exit_policy.thesis_kind, resolved_signal_exit_config
+                    )
+                ),
+                favorable_r=favorable_r,
+                max_favorable_r=max_favorable_r,
+                proof_r=tick_proof_r,
+                giveback_cap_r=tick_giveback_cap_r,
+                birth_regime=None if birth_regime is None else birth_regime.value,
+                current_regime=None if current_regime is None else current_regime.value,
+                barrier_room_ok=pyramid_reads.barrier_room_ok,
+                barrier_room_unjudged=pyramid_reads.barrier_room_unjudged,
+                continuation_caution=pyramid_reads.continuation_caution,
+                forward_barrier=pyramid_reads.forward_barrier,
+                barrier_room_atr=pyramid_reads.barrier_room_atr,
+                min_room_atr=resolved_barrier_config.continuation_min_room_atr,
+                flow_alignment=_flow_alignment(signal_flow_excess),
+                approach_predicts=None if approach_read is None else approach_read.predicts,
+                approach_thesis_aligned=(
+                    None if approach_read is None else approach_read.thesis_aligned
+                ),
+                bell_tick=barrier_read.rejection_observed,
+                prior_revision=outlook_prior_revision,
+            )
+        except Exception:  # 검수 (계측 계약): an instrument never aborts a protective tick —
+            # compose included, not only the fold. Unreachable today (every input is guarded),
+            # kept because a future axis edit must degrade to "no outlook", never kill the tick.
+            logger.warning("outlook compose failed (fail-soft)", exc_info=True)
+            outlook = None
+    conviction_permits = conviction.n_groups > 0 and conviction.is_alive()
+    # S10 (§6.4 — "여기가 '그림대로 관리'가 들어갈 단 하나의 자리다"): the tick boolean is replaced
+    # by the outlook-derived degree. Judge swap only — the seam, the lattice, the alternate map and
+    # the mitigation floor are all unchanged. conformance >= 0.0 mirrors the boolean it replaces
+    # (``is_alive`` = delta >= 0 — the same neutral line, no invented threshold). A charter-less or
+    # no-evidence tick falls back to the conviction boolean, so the pre-S10 path stays
+    # byte-identical exactly where no picture exists.
+    manage_degree, degree_permits_alternate = _degree_judgment(outlook, conviction_permits)
     # Dynamic composite add-favorability (대표님 2026-07-21: "실제 트레이더처럼 ... 진짜 동적으로").
     # Band-reach is only the "consider this add" trigger; whether to actually add is a CONTINUOUS
     # composite of the-moment reads — the strategy's own conviction (signal strength), the trend
@@ -936,17 +1036,12 @@ def run_manage_tick(
                 macro_side_bias(add_risk_score, position.side is Side.LONG, resolved_risk_config)
             )
     add_favorability_score = add_favorability(
-        add_conviction_delta, add_regime_alignment, add_macro_bias, resolved_add_config
-    ,
+        add_conviction_delta,
+        add_regime_alignment,
+        add_macro_bias,
+        resolved_add_config,
         flow_alignment=_flow_alignment(signal_flow_excess),
-    )
-    # B1 structure-confirmed pyramid inputs (the OPPOSITE FACE of the S3b barrier fact, same major-VPVR
-    # SSOT — barrier_facts.pyramid_structure_reads). ``continuation_break`` = a decisive thesis-direction
-    # close through a major level (a 2nd fire mode beside pullback-resume, §3.3); ``barrier_room_ok`` =
-    # runway to the next opposing barrier (fail-closed on an unusable book, §3.2). Read once here and
-    # passed to the pure add producer so adds.py stays free of the LevelBook.
-    pyramid_reads = pyramid_structure_reads(
-        frame, level_book, candles, config=resolved_barrier_config
+        conformance=manage_degree,
     )
     # §3.2 끝물/반전 배제 (대표님 실패①): a P3 caution/adverse fact (:data:`_PYRAMID_BLOCK_SITUATIONS`)
     # that can reach the augmentation lane is P3 — so it does NOT trip the ≤P2 ``blocking_fact_present``
@@ -1085,29 +1180,6 @@ def run_manage_tick(
     # DECISION-NEUTRAL by construction: ``prior`` only gates transition legality (never the target),
     # and the two booleans feed the same reducer they always did — what changes is that the state is
     # now TRUE across a restart and its provenance is journaled.
-    momentum = _finite(momentum_value)
-    trend_aligned = (
-        None if momentum is None else momentum >= resolved_soft_config.trend_align_min
-    )
-    pending = lifecycle_pending if lifecycle_pending is not None else LifecyclePendingFacts()
-    lifecycle = classify_lifecycle_transition(
-        pending=pending,
-        is_closed=position.open_quantity <= 0,
-        has_unknown_orders=has_unknown_orders,
-        favorable_r=favorable_r,
-        max_favorable_r=max_favorable_r,
-        trend_aligned=trend_aligned,
-        # S2: the SAME two numbers the soft giveback fact was judged against (one resolution above), so
-        # the reducer's ``giveback <= cap`` and the fact's ``giveback > cap`` stay exact complements.
-        proof_r=tick_proof_r,
-        giveback_cap=tick_giveback_cap_r,
-    )
-    lifecycle_after = lifecycle.after
-
-    # A neutral conviction (n_groups == 0) never permits the 42d soft alternate — the resolver
-    # keeps the conservative base action. Deriving the flag from the conviction (rather than a
-    # hard-coded False) means a future real conviction producer enables the seam untouched.
-    conviction_permits_alternate = conviction.n_groups > 0 and conviction.is_alive()
     # S4: the SECOND gate for the two realized forced-reduce softens (ADVERSE / REVERSAL — resolver
     # _REALIZED_REDUCE_SOFTEN_SITUATIONS): only a PROVEN winner may trade its forced reduce for the
     # trail, judged on the SAME charter proof bar the trail's own earned-progress gate uses — so a
@@ -1170,7 +1242,8 @@ def run_manage_tick(
         frame.frame_id,
         position.position_version,
         facts,
-        conviction_permits_alternate=conviction_permits_alternate,
+        degree_permits_alternate=degree_permits_alternate,
+        risk_increase_conviction_permits=conviction_permits,
         time_axis_hold_permitted=time_axis_hold_permitted,
         realized_reduce_soften_permitted=realized_reduce_soften_permitted,
         p1_full_exit_overrides_protection_debt=True,
@@ -1264,7 +1337,10 @@ def run_manage_tick(
             )
         else:
             proposed_geometry = ProposedGeometry(
-                exit_fraction=tp1_scaleout_fraction(conviction, config),
+                exit_fraction=tp1_scaleout_fraction(
+                    manage_degree if manage_degree is not None else conviction.delta,
+                    config,
+                ),
                 stop_price=be_residual_stop,
             )
     elif prelim.action is ManageAction.TIGHTEN_STOP:
@@ -1336,7 +1412,8 @@ def run_manage_tick(
             frame.frame_id,
             position.position_version,
             facts,
-            conviction_permits_alternate=conviction_permits_alternate,
+            degree_permits_alternate=degree_permits_alternate,
+            risk_increase_conviction_permits=conviction_permits,
             time_axis_hold_permitted=time_axis_hold_permitted,
             realized_reduce_soften_permitted=realized_reduce_soften_permitted,
             p1_full_exit_overrides_protection_debt=True,
@@ -1434,7 +1511,8 @@ def run_manage_tick(
             # primary (LADDER/PYRAMID) attempt produced nothing, so the pyramid path is untouched, and
             # it reuses the pyramid's 끝물 exclusion verdict VERBATIM
             # (``pyramid_blocked_by_adverse_context`` over ``_PYRAMID_BLOCK_SITUATIONS``) — no new
-            # exclusion set and no new dial. Live conviction is still required (the ADD is that fact's
+            # exclusion set and no new dial. Live conviction is still required — S10 keeps it as the
+            # risk-increase co-judge (``risk_increase_conviction_permits``) beside the degree (the ADD is that fact's
             # conviction ALTERNATE, not its base).
             # S5 (P4 갭): SECONDARY now requires the SAME barrier-room read the pyramid does — a
             # risk increase into a barrier sitting closer than the room floor is the 꼭대기 the P4
@@ -1465,7 +1543,8 @@ def run_manage_tick(
                     now=now,
                     directive_ttl_sec=directive_ttl_sec,
                     max_add_quantity=add_quantity_cap,
-                    conviction_permits_alternate=conviction_permits_alternate,
+                    degree_permits_alternate=degree_permits_alternate,
+                    risk_increase_conviction_permits=conviction_permits,
                     secondary_read=secondary_read,
                 )
                 if add_intent is not None:
@@ -1573,47 +1652,6 @@ def run_manage_tick(
                 ),
             )
 
-    # S9 (계측 전용 — 거동 diff 0 by construction): the outlook is composed AFTER every decision,
-    # directive, and intent above is final, from the SAME locals they consumed — nothing between
-    # here and the return reads it. No charter -> no outlook (conformance is charter-relative).
-    outlook: Optional[PositionOutlook] = None
-    if charter is not None:
-        try:
-            outlook = compose_position_outlook(
-                stage=None if lifecycle is None else lifecycle.after.value,
-                signal_health=signal_health_value,
-                hold_full_health=(
-                    None
-                    if exit_policy is None
-                    else hold_full_health_for(
-                        exit_policy.thesis_kind, resolved_signal_exit_config
-                    )
-                ),
-                favorable_r=favorable_r,
-                max_favorable_r=max_favorable_r,
-                proof_r=tick_proof_r,
-                giveback_cap_r=tick_giveback_cap_r,
-                birth_regime=None if birth_regime is None else birth_regime.value,
-                current_regime=None if current_regime is None else current_regime.value,
-                barrier_room_ok=pyramid_reads.barrier_room_ok,
-                barrier_room_unjudged=pyramid_reads.barrier_room_unjudged,
-                continuation_caution=pyramid_reads.continuation_caution,
-                forward_barrier=pyramid_reads.forward_barrier,
-                barrier_room_atr=pyramid_reads.barrier_room_atr,
-                min_room_atr=resolved_barrier_config.continuation_min_room_atr,
-                flow_alignment=_flow_alignment(signal_flow_excess),
-                approach_predicts=None if approach_read is None else approach_read.predicts,
-                approach_thesis_aligned=(
-                    None if approach_read is None else approach_read.thesis_aligned
-                ),
-                bell_tick=barrier_read.rejection_observed,
-                prior_revision=outlook_prior_revision,
-            )
-        except Exception:  # 검수 (계측 계약): an instrument never aborts a protective tick —
-            # compose included, not only the fold. Unreachable today (every input is guarded),
-            # kept because a future axis edit must degrade to "no outlook", never kill the tick.
-            logger.warning("outlook compose failed (fail-soft)", exc_info=True)
-            outlook = None
     return ManageTickPlan(
         position_id=decision.position_id,
         decision=decision,
@@ -1717,7 +1755,7 @@ def _decision_journal(decision: ManageDecision, reason: str) -> ManageJournalEnt
 def _augmentation_situation(add_facts: Tuple) -> Situation:
     """The elected P5 add situation among the add facts (for the augmentation journal label)."""
     add_decision = resolve_manage_action(
-        "aug", "aug", 0, add_facts, conviction_permits_alternate=False
+        "aug", "aug", 0, add_facts, degree_permits_alternate=False
     )
     return add_decision.situation
 
@@ -1736,17 +1774,19 @@ def _assemble_augmentation_add_intent(
     now: datetime,
     directive_ttl_sec: float,
     max_add_quantity: Optional[float] = None,
-    conviction_permits_alternate: bool = False,
+    degree_permits_alternate: bool = False,
+    risk_increase_conviction_permits: bool = False,
     secondary_read: Optional[FreshScenarioRead] = None,
     retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> Optional[ManageIntent]:
     """Assemble the augmentation ManageIntent from the P5 add facts (parallel to a protective elect).
 
-    ``conviction_permits_alternate`` (P2-M6 #4) exists because the P5 families differ in HOW they
+    ``degree_permits_alternate`` (P2-M6 #4) exists because the P5 families differ in HOW they
     reach ``ADD_PARTIAL``: LADDER/PYRAMID have it as their BASE action, while
     ``SECONDARY_SIGNAL_SUPPORTS`` has ``HOLD`` as its base and ADD only as the conviction alternate
     (``priority._POLICY``). Defaulting to ``False`` keeps every pre-#4 caller byte-identical; the
-    secondary attempt threads the tick's real conviction verdict so a support add still requires live
+    secondary attempt threads the tick's real conviction verdict (S10: as the risk-increase
+    co-judge beside the degree) so a support add still requires live
     conviction. ``secondary_read`` supplies that family's own band (never the ladder's).
 
     Resolves an ADD-only decision (only the P5 add facts are ranked, so ADD_PARTIAL is elected),
@@ -1774,7 +1814,8 @@ def _assemble_augmentation_add_intent(
         frame.frame_id,
         position.position_version,
         add_facts,
-        conviction_permits_alternate=conviction_permits_alternate,
+        degree_permits_alternate=degree_permits_alternate,
+        risk_increase_conviction_permits=risk_increase_conviction_permits,
         proposed_geometry=None,
         lifecycle_before=lifecycle.before,
         lifecycle_after=lifecycle.after,
@@ -1797,7 +1838,8 @@ def _assemble_augmentation_add_intent(
         frame.frame_id,
         position.position_version,
         add_facts,
-        conviction_permits_alternate=conviction_permits_alternate,
+        degree_permits_alternate=degree_permits_alternate,
+        risk_increase_conviction_permits=risk_increase_conviction_permits,
         proposed_geometry=ProposedGeometry(
             add_band=add_band,
             # ``planned_add_leg`` here is ALREADY the elected mode's permission (the caller selects it
@@ -1852,7 +1894,7 @@ def _assemble_cancel_resting_directive(
         frame.frame_id,
         position.position_version,
         scale_in_facts,
-        conviction_permits_alternate=False,
+        degree_permits_alternate=False,
         proposed_geometry=None,
         lifecycle_before=lifecycle.before,
         lifecycle_after=lifecycle.after,

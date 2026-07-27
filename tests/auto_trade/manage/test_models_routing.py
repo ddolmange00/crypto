@@ -99,7 +99,9 @@ def test_resolver_route_follows_conviction_softened_action():
     assert base.action is ManageAction.HOLD
     assert base.required_downstream_route is DownstreamRoute.NONE
     upgraded = _resolve(
-        Situation.SECONDARY_SIGNAL_SUPPORTS, conviction_permits_alternate=True
+        Situation.SECONDARY_SIGNAL_SUPPORTS,
+        degree_permits_alternate=True,
+        risk_increase_conviction_permits=True,
     )
     assert upgraded.action is ManageAction.ADD_PARTIAL
     assert upgraded.required_downstream_route is DownstreamRoute.RISK_INCREASE

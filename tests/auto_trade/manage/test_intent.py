@@ -54,7 +54,7 @@ def _decision(situation, *, position_version=7, geometry=None, conviction=False)
         "frame-1",
         position_version,
         (_fact(situation),),
-        conviction_permits_alternate=conviction,
+        degree_permits_alternate=conviction,
         proposed_geometry=geometry,
     )
 

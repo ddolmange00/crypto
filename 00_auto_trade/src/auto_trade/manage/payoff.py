@@ -14,7 +14,10 @@ Three side-effect-free candidate producers that shape "winner를 크게 / loser�
   read) only after the position has survived ``min_bars_before_breakeven`` bars and is in
   unrealized profit past that line (Goal.md §6 "bar-0 BE 이동을 피하고" — the premature BE that
   gave back MFE in V2).
-* :func:`tp1_scaleout_fraction` — the conviction-modulated partial-exit fraction (named for the
+* :func:`tp1_scaleout_fraction` — the degree-modulated partial-exit fraction (S10: outlook
+  conformance for a chartered/composed tick, conviction delta fallback; the runner-trail ATR buffer
+  DELIBERATELY stays conviction-scaled — 설계 §6.4 scoped the fraction only, and unifying the trail
+  judge is a measured decision for a later slice, not a silent default) (named for the
   TP1 partial it was born serving; since S3 the TP1 fact is a P4 observation and this fraction
   serves every non-SIGNAL_DECAY partial — barrier bank, regime, event window, …); higher
   conviction keeps a bigger runner (smaller scale-out), lower conviction banks more.
@@ -943,11 +946,15 @@ def breakeven_stop_outcome(
     return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
 
 
-def tp1_scaleout_fraction(conviction: Conviction, config: PayoffConfig) -> float:
-    """The conviction-modulated partial-exit fraction (every non-SIGNAL_DECAY partial since S3 —
-    the TP1 name is historical). Higher conviction -> smaller scale-out (bigger runner);
-    lower conviction -> larger scale-out (bank more). ``delta=0`` -> ``base``."""
-    unit = _clamp_unit(conviction.delta)
+def tp1_scaleout_fraction(degree: float, config: PayoffConfig) -> float:
+    """The degree-modulated partial-exit fraction (every non-SIGNAL_DECAY partial since S3 —
+    the TP1 name is historical). Higher degree -> smaller scale-out (bigger runner); lower degree ->
+    larger scale-out (bank more). ``degree=0`` -> ``base``.
+
+    S10 (§6.4): ``degree`` ∈ [-1, 1] is the caller's judgment scalar — the outlook ``conformance``
+    for a chartered/composed tick, the conviction ``delta`` fallback otherwise. The formula is the
+    unchanged S3 shape; only the judge swapped (같은 벨이 그림에 따라 다른 액션이 된다)."""
+    unit = _clamp_unit(degree)
     base = config.tp1_scaleout_base
     if unit >= 0:
         fraction = base + unit * (config.tp1_scaleout_min - base)

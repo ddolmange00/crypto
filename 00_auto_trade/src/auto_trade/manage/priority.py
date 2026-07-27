@@ -10,6 +10,7 @@ from auto_trade.manage.models import (
     ACTION_RISK_ORDER,
     ACTION_ROUTE,
     MANAGE_POLICY_VERSION,
+    DownstreamRoute,
     ManageAction,
     ManageDecision,
     Priority,
@@ -327,7 +328,8 @@ def resolve_manage_action(
     position_version: int,
     facts: tuple[SituationFact, ...],
     *,
-    conviction_permits_alternate: bool = False,
+    degree_permits_alternate: bool = False,
+    risk_increase_conviction_permits: bool = False,
     time_axis_hold_permitted: bool = False,
     realized_reduce_soften_permitted: bool = False,
     p1_full_exit_overrides_protection_debt: bool = False,
@@ -338,7 +340,7 @@ def resolve_manage_action(
 ) -> ManageDecision:
     """Select the single management action for one tick.
 
-    ``conviction_permits_alternate`` is the 42d conviction-degree seam: when the
+    ``degree_permits_alternate`` is the 42d conviction-degree seam: when the
     selected situation declares a ``conviction_action`` and this flag is set, the
     resolver takes that alternate instead of the conservative base — a softer
     risk reduction for the ``*_OR_REDUCE`` situations, or a planned ADD upgrade
@@ -485,11 +487,11 @@ def resolve_manage_action(
     #  • a TIME-AXIS flatten (SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED): by ``time_axis_hold_permitted``
     #    ALONE — the S3 thesis-state / profit / macro hold is conviction-INDEPENDENT (대표님 2026-07-25
     #    A: a structurally-ALIVE runner holds to its invalidation regardless of the soft conviction
-    #    delta). Decoupled from ``conviction_permits_alternate`` (quant REFUTE S2-a): the old AND-gate
+    #    delta). Decoupled from ``degree_permits_alternate`` (quant REFUTE S2-a): the old AND-gate
     #    silently flattened a thesis-alive-but-conviction-neutral/negative runner despite the hold seam.
     #    Safe: the alternate is the risk-REDUCING TIGHTEN_STOP trail, and the same_priority_floor clamp
     #    below still forces FULL_EXIT on any co-firing reversal/adverse peer (a dying thesis exits).
-    #  • every OTHER situation: by ``conviction_permits_alternate`` (unchanged — a risk-increasing ADD
+    #  • every OTHER situation: by ``degree_permits_alternate`` (unchanged — a risk-increasing ADD
     #    upgrade / a non-time reduce-vs-hold must still have live conviction).
     if selected.situation in _TIME_AXIS_HOLD_SITUATIONS:
         alternate_permitted = time_axis_hold_permitted
@@ -497,10 +499,23 @@ def resolve_manage_action(
         # S4: BOTH gates — live conviction (the judgment) AND a proven winner (the trail the soften
         # stands on actually works). Either failing keeps the unconditional base reduce.
         alternate_permitted = (
-            conviction_permits_alternate and realized_reduce_soften_permitted
+            degree_permits_alternate and realized_reduce_soften_permitted
+        )
+    elif (
+        entry.conviction_action is not None
+        and ACTION_ROUTE[entry.conviction_action] is DownstreamRoute.RISK_INCREASE
+    ):
+        # S10 (3채널 REFUTE 합류): a RISK-INCREASING alternate (HOLD -> ADD) keeps live conviction
+        # AS WELL as the picture — the degree judge may soften a reduce on the picture alone, but
+        # putting NEW risk on needs the evidence layer alive too (the pre-S10 "neutral conviction
+        # never permits" bar, kept exactly for the one direction where dropping it would have
+        # EXPANDED the risk-increase permission set). Structural key: the alternate's own route,
+        # not a hand-kept situation list.
+        alternate_permitted = (
+            degree_permits_alternate and risk_increase_conviction_permits
         )
     else:
-        alternate_permitted = conviction_permits_alternate
+        alternate_permitted = degree_permits_alternate
     if alternate_permitted and entry.conviction_action is not None:
         alt = entry.conviction_action
         # Suppressed-peer mitigation floor: the strongest POSITION risk reduction any suppressed fact

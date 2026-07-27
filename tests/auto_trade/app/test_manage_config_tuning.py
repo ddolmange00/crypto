@@ -211,10 +211,9 @@ def test_signal_exit_band_dial_changes_the_ratchet_decision():
 
 def test_tp1_base_dial_changes_the_scaleout_fraction():
     """뮤테이션 ②: TP1 기본 비율이 실제 축소 분율 계산을 움직인다."""
-    neutral = Conviction(delta=0.0, n_groups=0)
-    assert tp1_scaleout_fraction(neutral, _build().payoff) == pytest.approx(0.5)
+    assert tp1_scaleout_fraction(0.0, _build().payoff) == pytest.approx(0.5)
     tuned = _build(**{TP1_SCALEOUT_BASE_KEY: 0.4}).payoff
-    assert tp1_scaleout_fraction(neutral, tuned) == pytest.approx(0.4)
+    assert tp1_scaleout_fraction(0.0, tuned) == pytest.approx(0.4)
 
 
 def test_profit_barrier_winner_floor_dial_changes_the_fire_decision():

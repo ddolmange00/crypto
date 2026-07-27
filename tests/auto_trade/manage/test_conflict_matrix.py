@@ -352,7 +352,7 @@ def test_scale_in_is_always_suppressed_by_its_trigger(trigger):
             "frame-1",
             3,
             (_fact(trigger), _fact(Situation.SCALE_IN_INVALIDATED)),
-            conviction_permits_alternate=conviction,
+            degree_permits_alternate=conviction,
         )
         assert decision.situation is trigger
         assert decision.action is not ManageAction.CANCEL_RESTING

@@ -12,12 +12,16 @@ S9 contract (계측 전용 — 거동 diff 0):
   negative and permanently lock the position's P3~P5. Only the monotone extremum
   ``conformance_trough`` persists (effect_store — the ``peak_favorable_price`` twin), because "the
   picture broke once" legitimately survives recovery without becoming a trap (it never blocks an
-  action; S10 uses it to conservatize add ignition by one step).
+  action; a FUTURE slice (S11) conservatizes add ignition with it — unwired today, 정직 표기).
 * ``conformance`` is defined AGAINST the charter (②가 ③의 선행조건 — §6.2): no charter -> no
   outlook, the same cohort every charter consumer falls back to the book for.
-* NOTHING reads the outlook in S9 — it is composed AFTER the tick's decision is resolved and only
-  journalled (3 sparse provenance keys) + trough-folded. S10 replaces
-  ``conviction_permits_alternate`` with the outlook-derived degree.
+* Since S10 the outlook IS a decision input: composed BEFORE the resolve, it judges the P2/P3
+  alternates (``degree_permits_alternate``), modulates the P3 fraction, and joins the P5
+  favorability blend. CONTRACT (lookahead guard — 검수 F): every compose input MUST be a
+  pre-decision, watermark-bounded tick local — an axis fed from anything the resolver produced
+  would be a decision-input cycle, and one fed past the watermark a lookahead. ``conformance_trough``
+  is journal/durable instrumentation only — its add-ignition conservatization is a FUTURE slice
+  (S11), deliberately not wired here (측정된 '한 단계'의 정의가 없다 — census-pending).
 
 Axis weights are FORWARD-REWEIGHT PRIORS (09 IC 대상), not final constants — the same honesty
 convention as ``conviction.py``. Their tiers come from evidence strength (§6.2 근거): thesis /

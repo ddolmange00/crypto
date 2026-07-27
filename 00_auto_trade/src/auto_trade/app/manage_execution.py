@@ -1528,12 +1528,21 @@ class ManageExecutionPipeline:
             # the ONLY durable trace of the excess seam (검수 S2: the expectation is not
             # reconstructible post-hoc from the run-compressed plane).
             signal_flow_excess=signal_excess,
-            # S9: this tick's composed outlook (None -> the three keys stay absent).
-            outlook=plan.outlook,
+            # S9/S10 (safety S2-c): the COMPOSED outlook only — a no_evidence tick journals no
+            # outlook keys at all (its 0.0 is a fallback marker, not a judgment; labelling it
+            # "judged 0.0" would contaminate the 09 IC reweight cohort). Chartered-but-keyless
+            # rows ARE that fallback cohort — the charter keys on the row disambiguate them from
+            # the charter-less cohort.
+            outlook=(
+                plan.outlook
+                if plan.outlook is not None and plan.outlook.reason == "composed"
+                else None
+            ),
         )
         # S9: fold this tick's conformance into the durable trough (monotone MIN — the
         # ``peak_favorable_price`` twin: idempotent, crash-safe, never rewinds). "그림에서 한 번
-        # 크게 벗어났다"는 회복 후에도 관리에 남는다(§6.3) — S10 reads it, nothing else does.
+        # 크게 벗어났다"는 회복 후에도 관리에 남는다(§6.3) — reader = 차기 슬라이스(S11)의 add
+        # 점화 보수화(미배선, 정직 표기); 오늘의 소비자는 이 durable 컬럼 + 저널 코호트뿐.
         # composed-only (grok S2: a ``no_evidence`` 0.0 would seed the monotone MIN forever — 결측은
         # 중립이지 worst extremum 이 아니다) and never on a stale-frame kill lane (safety S2: the
         # ``skip_state_mutation`` gate that already protects the MFE peak — a stale conformance

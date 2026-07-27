@@ -120,7 +120,7 @@ def test_scenario_expired_trail_holds_a_winner_but_flattens_a_loser():
         "frame-1",
         7,
         (_fact(Situation.SCENARIO_EXPIRED),),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
     )
     assert conviction_only.action is ManageAction.FULL_EXIT
     assert conviction_only.priority is Priority.P2_FORCED_REDUCE
@@ -130,7 +130,7 @@ def test_scenario_expired_trail_holds_a_winner_but_flattens_a_loser():
         "frame-1",
         7,
         (_fact(Situation.SCENARIO_EXPIRED),),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
         time_axis_hold_permitted=True,
     )
     assert trail_hold.action is ManageAction.TIGHTEN_STOP
@@ -143,7 +143,7 @@ def test_conviction_reduce_seam_never_softens_hard_invalidation():
         "frame-1",
         7,
         (_fact(Situation.STRUCTURAL_INVALIDATION),),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
     )
     assert decision.action is ManageAction.FULL_EXIT
     assert decision.priority is Priority.P1_HARD_INVALIDATION
@@ -160,7 +160,7 @@ def test_conviction_softening_never_falls_below_same_priority_floor():
         "frame-1",
         7,
         (_fact(Situation.SCENARIO_EXPIRED), _fact(Situation.REVERSAL_EVIDENCE)),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
         time_axis_hold_permitted=True,
     )
     assert decision.situation is Situation.SCENARIO_EXPIRED
@@ -203,7 +203,7 @@ def test_x_or_y_seam_uses_base_by_default_and_alternate_with_conviction(
     # conviction alone keeps the conservative flatten (a losing/unevaluable expired scenario flattens).
     if needs_hold_gate:
         conviction_only = resolve_manage_action(
-            "position-1", "frame-1", 7, facts, conviction_permits_alternate=True
+            "position-1", "frame-1", 7, facts, degree_permits_alternate=True
         )
         assert conviction_only.action is base_action
     permitted = resolve_manage_action(
@@ -211,10 +211,21 @@ def test_x_or_y_seam_uses_base_by_default_and_alternate_with_conviction(
         "frame-1",
         7,
         facts,
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
+        # S10: a RISK-INCREASING alternate (SECONDARY HOLD->ADD) additionally needs live
+        # conviction — the co-judge is a no-op for every reduce-side row in this table.
+        risk_increase_conviction_permits=True,
         time_axis_hold_permitted=True,
     )
     assert permitted.action is alternate_action
+
+    if alternate_action is ManageAction.ADD_PARTIAL:
+        # S10 lock: the picture alone must NOT put new risk on.
+        picture_only = resolve_manage_action(
+            "position-1", "frame-1", 7, facts,
+            degree_permits_alternate=True, time_axis_hold_permitted=True,
+        )
+        assert picture_only.action is base_action
 
 
 def test_validate_policy_rejects_conviction_action_in_hard_band():
@@ -285,7 +296,7 @@ def test_s4_realized_soften_requires_both_gates():
         assert resolve_manage_action("p", "f", 7, facts).action is base
         assert (
             resolve_manage_action(
-                "p", "f", 7, facts, conviction_permits_alternate=True
+                "p", "f", 7, facts, degree_permits_alternate=True
             ).action
             is base
         )  # conviction alone: NOT enough
@@ -297,7 +308,7 @@ def test_s4_realized_soften_requires_both_gates():
         )  # proven alone: NOT enough
         softened = resolve_manage_action(
             "p", "f", 7, facts,
-            conviction_permits_alternate=True,
+            degree_permits_alternate=True,
             realized_reduce_soften_permitted=True,
         )
         assert softened.situation is situation
@@ -312,7 +323,7 @@ def test_s4_cross_band_floor_unconditional_p3_partial_reverts_the_soften():
         decision = resolve_manage_action(
             "p", "f", 7,
             (_fact(Situation.ADVERSE_LIQUIDITY_SHIFT), _fact(p3_peer)),
-            conviction_permits_alternate=True,
+            degree_permits_alternate=True,
             realized_reduce_soften_permitted=True,
         )
         assert decision.situation is Situation.ADVERSE_LIQUIDITY_SHIFT
@@ -326,7 +337,7 @@ def test_s4_conditional_p3_peer_does_not_clamp_the_soften():
     decision = resolve_manage_action(
         "p", "f", 7,
         (_fact(Situation.ADVERSE_LIQUIDITY_SHIFT), _fact(Situation.REGIME_TRANSITION)),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
         realized_reduce_soften_permitted=True,
     )
     assert decision.situation is Situation.ADVERSE_LIQUIDITY_SHIFT
@@ -340,7 +351,7 @@ def test_s4_reversal_soften_is_clamped_by_a_same_band_adverse_peer():
     decision = resolve_manage_action(
         "p", "f", 7,
         (_fact(Situation.REVERSAL_EVIDENCE), _fact(Situation.ADVERSE_LIQUIDITY_SHIFT)),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
         realized_reduce_soften_permitted=True,
     )
     assert decision.situation is Situation.REVERSAL_EVIDENCE
@@ -353,7 +364,7 @@ def test_s4_clock_peer_wins_the_election_and_its_soften_is_clamped():
     decision = resolve_manage_action(
         "p", "f", 7,
         (_fact(Situation.REVERSAL_EVIDENCE), _fact(Situation.SCENARIO_EXPIRED)),
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
         realized_reduce_soften_permitted=True,
         time_axis_hold_permitted=True,
     )

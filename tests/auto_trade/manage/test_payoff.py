@@ -846,26 +846,22 @@ def test_plain_stop_functions_stay_thin_wrappers_over_the_outcomes():
 
 
 def test_tp1_scaleout_boundary_points():
-    assert tp1_scaleout_fraction(_conv(-1.0), CFG) == pytest.approx(CFG.tp1_scaleout_max)
-    assert tp1_scaleout_fraction(_conv(0.0), CFG) == pytest.approx(CFG.tp1_scaleout_base)
-    assert tp1_scaleout_fraction(_conv(1.0), CFG) == pytest.approx(CFG.tp1_scaleout_min)
+    # S10: the judge scalar is the caller's degree (outlook conformance, conviction delta fallback).
+    assert tp1_scaleout_fraction(-1.0, CFG) == pytest.approx(CFG.tp1_scaleout_max)
+    assert tp1_scaleout_fraction(0.0, CFG) == pytest.approx(CFG.tp1_scaleout_base)
+    assert tp1_scaleout_fraction(1.0, CFG) == pytest.approx(CFG.tp1_scaleout_min)
 
 
-def test_tp1_scaleout_monotonic_decreasing_in_delta():
-    deltas = [-1.0, -0.5, 0.0, 0.5, 1.0]
-    fractions = [tp1_scaleout_fraction(_conv(d), CFG) for d in deltas]
+def test_tp1_scaleout_monotonic_decreasing_in_degree():
+    degrees = [-1.0, -0.5, 0.0, 0.5, 1.0]
+    fractions = [tp1_scaleout_fraction(d, CFG) for d in degrees]
     assert all(a >= b for a, b in zip(fractions, fractions[1:]))
 
 
-def test_tp1_scaleout_defensive_clamp_on_corrupt_conviction():
-    # Conviction now fails closed on |delta|>1 (F1), so a valid instance can never be
-    # out of band. The payoff clamp remains as defense-in-depth: inject corruption past
-    # the constructor to prove the calculator still cannot escape [min, max].
-    conv = _conv(0.0)
-    object.__setattr__(conv, "delta", 5.0)
-    assert tp1_scaleout_fraction(conv, CFG) == pytest.approx(CFG.tp1_scaleout_min)
-    object.__setattr__(conv, "delta", -5.0)
-    assert tp1_scaleout_fraction(conv, CFG) == pytest.approx(CFG.tp1_scaleout_max)
+def test_tp1_scaleout_defensive_clamp_on_out_of_band_degree():
+    # The payoff clamp is defense-in-depth: a corrupt degree can never escape [min, max].
+    assert tp1_scaleout_fraction(5.0, CFG) == pytest.approx(CFG.tp1_scaleout_min)
+    assert tp1_scaleout_fraction(-5.0, CFG) == pytest.approx(CFG.tp1_scaleout_max)
 
 
 # ------------------------------------- trail: 구조 타임프레임 필터 (2026-07-26)

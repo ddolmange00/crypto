@@ -199,6 +199,9 @@ class AddConfig:
     # base rate — the F5-C independent evidence for an early unit. Macro-tier weight (tertiary
     # nudge, same 0.3 the macro read carries — no new tier invented); forward-reweight prior.
     favor_weight_flow: float = 0.3
+    #: S10: conformance blend weight — the flow/macro tier (0.3), the same entry convention every
+    #: post-S8 factor lands at pending the 09 IC reweight (forward-reweight prior, not tuned).
+    favor_weight_conformance: float = 0.3
 
     def effective_retrace_max_r_for(self, giveback_cap: float) -> float:
         """The retrace upper bound actually reachable = ``min(declared, this tick's giveback cap)``.
@@ -262,6 +265,7 @@ class AddConfig:
             "favor_weight_regime",
             "favor_weight_macro",
             "favor_weight_flow",
+            "favor_weight_conformance",
         ):
             value = getattr(self, name)
             if (
@@ -276,6 +280,7 @@ class AddConfig:
             + self.favor_weight_regime
             + self.favor_weight_macro
             + self.favor_weight_flow
+            + self.favor_weight_conformance
         ) <= 0:
             raise ValueError("favor weights must sum to a positive total")
 
@@ -326,6 +331,7 @@ class AddConfig:
             favor_weight_regime=base.favor_weight_regime,
             favor_weight_macro=base.favor_weight_macro,
             favor_weight_flow=base.favor_weight_flow,
+            favor_weight_conformance=base.favor_weight_conformance,
         )
 
 
@@ -678,6 +684,7 @@ def add_favorability(
     macro_bias: Optional[float],
     config: AddConfig,
     flow_alignment: Optional[float] = None,
+    conformance: Optional[float] = None,
 ) -> Optional[float]:
     """The dynamic composite add-favorability ∈ [-1, +1] (present-only weighted mean), or None.
 
@@ -701,16 +708,27 @@ def add_favorability(
         # S8: +1 same-side flow excess / -1 opposite excess / 0 neither / None unmeasured (dropped —
         # the same present-only missingness discipline as the other three reads).
         (_finite(flow_alignment), config.favor_weight_flow),
+        # S10 (§6.4 P5): the outlook conformance — the persistent-narrative read. OVERLAP HONESTY
+        # (forward-reweight 대상): regime and flow evidence enter this blend both directly (their own
+        # pairs above) and diluted inside conformance (its c_regime/c_flow axes) — the 09 IC
+        # reweight owns de-duplication; until then the tier weight keeps the double-entry small.
+        (_finite(conformance), config.favor_weight_conformance),
     )
     acc = 0.0
     wsum = 0.0
-    for value, weight in pairs:
+    direct_wsum = 0.0
+    for index, (value, weight) in enumerate(pairs):
         if value is None or weight <= 0:
             continue
         v = -1.0 if value < -1.0 else 1.0 if value > 1.0 else value
         acc += v * weight
         wsum += weight
-    if wsum <= 0:
+        if index < 4:
+            direct_wsum += weight
+    # Evaluability = the DIRECT the-moment reads only (S10 3-lens convergence): conformance is a
+    # MODIFIER of an evaluable composite, never the evidence that makes it evaluable — "판단 불가면
+    # add 안 함" keeps its pre-S10 coverage (all four direct reads missing -> None, picture or not).
+    if wsum <= 0 or direct_wsum <= 0:
         return None
     blended = acc / wsum
     return -1.0 if blended < -1.0 else 1.0 if blended > 1.0 else blended

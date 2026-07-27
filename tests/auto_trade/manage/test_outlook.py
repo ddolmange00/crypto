@@ -1,4 +1,6 @@
-"""S9 — PositionOutlook: composed, journalled, and it moves no decision (계측 전용).
+"""S9/S10 — PositionOutlook: composed pre-resolve; since S10 it IS the degree judge
+(P2/P3 alternates · P3 fraction · P5 favorability). S9's instrumentation locks below still hold;
+the S10 section locks the judge swap and its risk-increase conviction co-gate.
 
 The S9 completion conditions, each asserted at the level a future edit would have to break on
 purpose:
@@ -342,3 +344,84 @@ def test_the_producer_room_numerator_is_the_gates_own() -> None:
     atr = wilder_atr(candles, CFG.atr_period)
     assert reads.barrier_room_atr == pytest.approx((118.0 - 113.0) / atr)
     assert (reads.barrier_room_atr >= CFG.continuation_min_room_atr) == reads.barrier_room_ok
+
+
+# ── S10 — the degree judge ────────────────────────────────────────────────────────────────────────
+
+
+def test_s10_degree_judgment_swaps_the_judge_only_where_a_picture_exists() -> None:
+    from auto_trade.manage.service import _degree_judgment
+
+    composed = _outlook(conformance=0.3)
+    negative = _outlook(conformance=-0.3)
+    breakeven = _outlook(conformance=0.0)
+    no_evidence = _outlook(conformance=0.0, reason="no_evidence")
+
+    # A composed picture judges — regardless of what conviction would have said.
+    assert _degree_judgment(composed, False) == (0.3, True)
+    assert _degree_judgment(negative, True) == (-0.3, False)
+    # conformance >= 0.0 mirrors the boolean it replaced (is_alive = delta >= 0).
+    assert _degree_judgment(breakeven, False) == (0.0, True)
+    # No picture -> the conviction boolean fallback, degree None (fraction falls back to delta).
+    assert _degree_judgment(no_evidence, True) == (None, True)
+    assert _degree_judgment(no_evidence, False) == (None, False)
+    assert _degree_judgment(None, True) == (None, True)
+    assert _degree_judgment(None, False) == (None, False)
+
+
+def test_s10_p0_p1_elections_never_read_the_degree() -> None:
+    # P0/P1 무영향 lock (§6.4 — "outlook·signalflow·charter 는 입력조차 되지 않는다"): a kill-exit
+    # tick elects the same P0 flatten under a deeply NEGATIVE composed picture as under none —
+    # the degree can soften P2/P3 alternates only, never a hard band.
+    from datetime import datetime, timezone
+
+    from auto_trade.manage.service import run_manage_tick
+    from tests.auto_trade.app.test_manage_signal_flow import _charter, _frame
+    from tests.auto_trade.manage.test_service import _CONFIG, _NEUTRAL, _TTL, _level_book
+
+    def plan(charter):
+        frame = _frame(charter=_charter() if charter else None)
+        frame = type(frame)(**{**frame.__dict__, "kill_exit_required": True})
+        return run_manage_tick(
+            frame,
+            candles=(),
+            level_book=_level_book(),
+            conviction=_NEUTRAL,
+            config=_CONFIG,
+            now=datetime(2026, 7, 27, 12, 0, tzinfo=timezone.utc),
+            directive_ttl_sec=_TTL,
+            favorable_r=-0.9,       # a deep loser -> conformance well below 0
+            max_favorable_r=-0.9,
+            has_unknown_orders=False,
+        )
+
+    chartered, bare = plan(True), plan(False)
+    assert chartered.decision.situation == bare.decision.situation
+    assert chartered.decision.action == bare.decision.action
+    assert chartered.decision.action.value == "protect_or_exit"  # the P0 kill-exit election
+
+
+def test_s10_wiring_is_source_locked() -> None:
+    # 검수 H (뮤테이션 실효): deleting the conformance/fraction wiring must fail loudly — the
+    # same source-lock pattern as test_the_write_half_never_runs_before_execution.
+    import inspect
+
+    from auto_trade.manage import service
+
+    body = inspect.getsource(service.run_manage_tick)
+    assert "conformance=manage_degree" in body                      # P5 blend input
+    assert "manage_degree if manage_degree is not None else conviction.delta" in body  # P3 fraction
+    assert "risk_increase_conviction_permits=conviction_permits" in body  # ADD co-judge
+
+
+def test_s10_conformance_never_makes_an_unevaluable_composite_evaluable() -> None:
+    # 검수 D (fail-closed 보존): all four DIRECT reads missing -> None (add fail-closes) even with
+    # a perfect picture; with any direct read present, conformance joins the blend as a modifier.
+    from auto_trade.manage.adds import AddConfig, add_favorability
+
+    cfg = AddConfig()
+    assert add_favorability(None, None, None, cfg, conformance=1.0) is None
+    with_direct = add_favorability(-0.2, None, None, cfg, conformance=1.0)
+    assert with_direct == pytest.approx((-0.2 * 1.0 + 1.0 * 0.3) / 1.3)
+    # conformance None -> the pre-S10 blend, byte-identical.
+    assert add_favorability(-0.2, None, None, cfg) == pytest.approx(-0.2)

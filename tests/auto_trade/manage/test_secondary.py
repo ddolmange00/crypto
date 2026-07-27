@@ -543,7 +543,7 @@ def test_the_secondary_band_is_none_for_a_non_secondary_situation() -> None:
 def test_the_augmentation_lane_can_assemble_a_secondary_add() -> None:
     """#4: SECONDARY rides the SAME augmentation lane, but only under LIVE conviction.
 
-    Its base action is HOLD, so ``conviction_permits_alternate=False`` (the pre-#4 default every other
+    Its base action is HOLD, so ``degree_permits_alternate=False`` (the pre-#4 default every other
     caller uses) must yield nothing, and ``True`` must yield the ADD — proving the lane requires the
     conviction alternate rather than firing a support add unconditionally.
     """
@@ -585,12 +585,20 @@ def test_the_augmentation_lane_can_assemble_a_secondary_add() -> None:
     )
 
     without = _assemble_augmentation_add_intent(
-        facts, frame, frame.position, lifecycle, conviction_permits_alternate=False, **kwargs
+        facts, frame, frame.position, lifecycle, degree_permits_alternate=False, **kwargs
     )
     assert without is None  # HOLD base -> no add without conviction
 
+    picture_only = _assemble_augmentation_add_intent(
+        facts, frame, frame.position, lifecycle, degree_permits_alternate=True, **kwargs
+    )
+    # S10 lock (3채널 REFUTE): a risk-INCREASING alternate needs live conviction AS WELL as the
+    # picture — the degree alone must not put new risk on.
+    assert picture_only is None
+
     with_conviction = _assemble_augmentation_add_intent(
-        facts, frame, frame.position, lifecycle, conviction_permits_alternate=True, **kwargs
+        facts, frame, frame.position, lifecycle,
+        degree_permits_alternate=True, risk_increase_conviction_permits=True, **kwargs
     )
     assert with_conviction is not None
     # the SECONDARY band and the SECONDARY rung, never the ladder's
@@ -815,7 +823,8 @@ def test_the_objective_reaches_the_intent_so_06_can_price_it() -> None:
         pyramid_target_near_edge=None,
         now=NOW,
         directive_ttl_sec=30.0,
-        conviction_permits_alternate=True,
+        degree_permits_alternate=True,
+        risk_increase_conviction_permits=True,
         secondary_read=read,
     )
     assert intent is not None
