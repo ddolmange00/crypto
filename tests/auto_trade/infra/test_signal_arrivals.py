@@ -57,6 +57,7 @@ def _arrival(
     available_offset_seconds: float = -30.0,
     observed_offset_seconds: float = 0.0,
     window_seconds: float = WINDOW,
+    regime: str | None = None,
 ) -> SignalArrival:
     available_at = NOW + timedelta(seconds=available_offset_seconds)
     return SignalArrival(
@@ -70,6 +71,7 @@ def _arrival(
         observed_at=NOW + timedelta(seconds=observed_offset_seconds),
         available_at=available_at,
         expires_at=available_at + timedelta(seconds=window_seconds),
+        regime=regime,
     )
 
 
@@ -376,3 +378,32 @@ def test_a_partial_reduce_keeps_the_positions_arrivals(tmp_path) -> None:
     )
 
     assert len(_rows(path)) == 1
+
+
+def test_a_regime_conditioned_census_counts_only_that_regimes_arrivals(tmp_path) -> None:
+    # S8 잔여 봉합 (검수 S2 axis mismatch): the numerator must share the λ̂ expectation's
+    # conditioning cell. Arrivals recorded under another regime — or under NO regime (legacy
+    # pre-slice rows) — stay stored but do not count in a conditioned census; the unconditioned
+    # read keeps the old whole-window view.
+    store, _ = _store(tmp_path)
+    store.record_signal_arrivals(
+        (
+            _arrival(digest="d-trend-1", regime="trend"),
+            _arrival(digest="d-trend-2", strategy_id="L1_fvg_reclaim_day", regime="trend"),
+            _arrival(digest="d-transition", regime="transition"),
+            _arrival(digest="d-legacy", regime=None),
+        )
+    )
+
+    conditioned = store.signal_flow_census(
+        POSITION, as_of=NOW, window_seconds=WINDOW, regime="trend"
+    )
+    assert (conditioned.same_count, conditioned.same_weapons) == (2, 2)
+
+    other = store.signal_flow_census(
+        POSITION, as_of=NOW, window_seconds=WINDOW, regime="transition"
+    )
+    assert (other.same_count, other.same_weapons) == (1, 1)
+
+    blind = store.signal_flow_census(POSITION, as_of=NOW, window_seconds=WINDOW)
+    assert (blind.same_count, blind.same_weapons) == (4, 2)

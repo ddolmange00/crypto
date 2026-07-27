@@ -1,0 +1,32 @@
+# aibrain 전수 발굴 원장 (2026-07-27, 대표님 지시 "코인이던 주식이던 싹 가져와")
+
+> researcher(opus) 전수조사 산출을 lead가 실코드 대조 후 등재. 즉시 흡수 2건은 완료, 나머지는
+> 랭킹 백로그(각 항목에 CRYPTO 적용처 file 수준 매핑 완료 — 착수 시 이 원장이 SSOT).
+> 원 조사 상세 = 본 파일이 요약 SSOT (조사 에이전트 산출 전문은 세션 transcript).
+
+## 즉시 흡수 완료 (2026-07-27 같은 커밋)
+
+| # | 자산 | 처리 |
+|---|---|---|
+| A1 | `strategy-reviewer` 에이전트 (aibrain invest/agents — quant-reviewer에 없는 4렌즈: 홀드아웃 소진·레짐 knife-edge·파라미터 민감도 고원/봉우리·**사이징 파산위험=S0**) | `.claude/agents/strategy-reviewer.md` 복사 완료 — 전략 산출물 라이브 전 게이트로 가용 |
+| A2 | `pipeline/prompts/quant_reviewer.md` **드리프트 봉합** (연구원 실측: §1·§4가 purge된 V2 `engine/**` 경로 지시 — 검수가 존재하지 않는 파일을 읽으러 감) | When-to-use·cohort SSOT·드리프트 표 전부 V3 트리로 재작성 완료 |
+
+## 랭킹 백로그 (착수 순위 — 적용처 실코드 대조 완료분)
+
+| 순위 | 자산 | 핵심 | CRYPTO 적용처 | 성격 |
+|---|---|---|---|---|
+| **B1** | **LIQUIDATION_CASCADE·LIQUIDITY_DROUGHT 피드 명세** (crypto/research/orderflow_microstructure.md §1.3·1.6·2·4·5) | `!forceOrder@arr` 1분 버킷 ≥5M USDT + ≥2×ATR(15m) + 반전캔들; depth20@100ms OBI ±0.5, stale>3s 보류, cap 50M — **수치 전부 명세돼 0-A 충족** | `observe/conditions.py:225-231` 스켈레톤(no_feed) — **소비자 5무기(RF1·RF3·RF4·RF6·L4)가 이미 배선된 채 생산자만 부재**(연구원 실측). 생산자 = `observe/sources/binance_rest.py` 확장(현재 REST뿐 — WS 신설은 혁신 상시승인 범위) | 구현(중형) — fade 계열 5무기가 캐스케이드 맥락을 영영 못 보는 구조 갭 |
+| **B2** | **승자 포획 2축 giveback + Chandelier max-결합** (stocks/05_포지션관리.md §3④·§4) | arm(MFE≥1R 전 미평가=노이즈청산 방지) × 반납비율(40%) 2축 — 현 CRYPTO는 R 절대량 단축(cap 0.5R). Chandelier는 max-결합이라 **스톱을 절대 느슨하게 못 만듦** + atr_at_entry 동결(PIT). ⚠️문헌 상충 명시(트레일 우위 양립 불가) → **파라미터가 아니라 코호트 대조가 해법** | `manage/stops.py`·`manage/lifecycle.py:52-80`·signal_exit giveback 다이얼 | 지식+prior — 포획률 39% 캠페인의 직접 비교 후보(측정 후) |
+| **B3** | **측정 위생 2종** (stocks/07_측정 §1.1·2.1) | ①edge 코호트 제외 청산사유 5종(kill flatten·stale 강제청산·수동·미상·reducer — 신호가 아니라 시스템 이벤트) ②진입 스냅샷 미래키(exit_/realized_/mfe/…) 발견 시 raise | `learn/calibration.py`·`learn/attribution.py` — CRYPTO 학습층이 통계적으론 우위지만 **이 2종 커버는 미확인**(연구원 정직 표기) | 코드(소형) — 감사 1회 + 가드 |
+| **B4** | **섀도우 resting LIMIT 생존편향 함정** (stocks/09_실행 §2.1) | price 기반 취소 금지 — gap-through 손실 trade가 코호트에서 삭제되면 expectancy 상방 편향. reap은 시각/유동성만 | `execute/shadow.py`·`entry/watcher.py`(:128 시각축=안전 확인됨, **gap-through 처분 미확인**) | 감사 1회 |
+| **B5** | **불타기 총-1R 불변 수학** (stocks/05 §5) | new_stop=raise_only(avg−total_1R/qty), total_1r **첫 add 동결**, high_water 리셋 안 함→giveback 민감화(보수) — `feedback_pyramid_situation_doctrine`("진짜 위험=평단↑×손절선 결합")을 상수로 묶는 장치 | `manage/adds.py`·`manage/stops.py` | 지식+수학 — B1 불타기 효과 측정 후 대조 |
+| **B6** | **레벨 네임스페이스 격리 + 소스별 채움율 실측법** (stocks/02_스캔 §3·4) | 멀티TF 레벨 병합방향 규칙(buy-below→min·break-above→max) 침묵 임계변경 방지 · 소스별 채움율 표(vp 97.7% vs fib 4.7%)로 원료 확정 | `levels/{profile,book,query}.py` — 포획률 근본기전(그리드 해상도) 축의 직접 연장 | 감사+계측 |
+| **B7** | **AlBrooksSecondEntry 메타 래퍼** (crypto/research/traders_classic.md) | 1차 신호 실패 직후 10봉 내 같은 방향 2차 → 진입(2차 승률>1차). 신규 무기 아닌 wrapper — 18무기에 동형 없음(실측) | `strategy/confluence.py` 또는 `scenario/arbiter.py` 메타 판정자 | 구현(소형) — 진입 품질 축(기대값 직접) |
+| **B8** | **복원 중 강제청산 회계소실 + ADD 마커 fail-open 규율** (stocks/09 §2.4·5.1 실사고) | 복원 중 수집만·완료 후 일괄 / ADD·leg2 마커는 broker 콜 前 durable(유실=fail-OPEN=이중매수) | `infra/recovery.py`·`entry/idempotency.py` — B4(재시작 신뢰성) 로드맵 재료 | 감사 1회 |
+| B9 | 사이징 소프트 배수 하한 boot-강제(regime_mult<0.5=boot fail) · 사다리 Bulkowski n=1,956(되돌림 59%·무효화 67%·50/50 실증) · evidence-only 리포트 표면 · 격리 스위치 의미론(진입만 veto) · 불장단타왕 룰 6종(IDEAS.md 기매핑) | — | risk/·scenario/ladder·대시보드·registry | 후순위(각 소형) |
+
+## 기각 (전수 커버 증명 — 연구원 판정 채택)
+create 전 도메인·LLM 로스터·에이전트 프레임워크·ai/coding(전역 @import 중복)·스킬 데크(symlink로 기가용)·주식 롱온리 카탈로그(CAN SLIM 등 이식불가)·코인 100선(기존재)·온체인 사이클(1d 지평 불일치)·GEX/LSR/이벤트윈도(기구현)·Wyckoff(S무기 동형).
+
+## 채택 규율
+백로그 착수 시: 이 원장 행 → 착수 게이트 → 구현/감사 → 검수 → 배포 → 행 상태 갱신. B1이 최상위(구조 갭 + 수치 명세 완비 + 혁신 상시승인 범위).

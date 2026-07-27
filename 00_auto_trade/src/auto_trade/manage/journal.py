@@ -255,6 +255,13 @@ class ManageDecisionRecord:
     # Without these the S8 seam is durably unobservable (검수 S2): the expectation depends on the
     # run-compressed scan plane at that instant and cannot be reconstructed post-hoc, so §5.7's own
     # falsification test (반대압력 코호트 후속수익 비교) needs them journalled at decision time.
+    # ---- S10 measurement cohort (2026-07-27) -----------------------------------------------------
+    # The OLD judge's inputs, journalled so quant-A's required measurement (disagreement rate
+    # between the conviction boolean and the outlook degree, P(conf>=0) calibration) is computable
+    # POST-HOC — without them the cut-0.0 확정 could never run on real cohorts. Sparse pair
+    # (delta+n_groups travel together), PROVENANCE like the other measurement keys.
+    conviction_delta: Optional[float] = None
+    conviction_n_groups: Optional[int] = None
     signal_same_excess: Optional[bool] = None
     signal_same_expected: Optional[float] = None
     signal_opposite_excess: Optional[bool] = None
@@ -390,6 +397,7 @@ class ManageDecisionRecord:
         self._normalize_charter_census()
         self._normalize_signal_census()
         self._validate_signal_excess()
+        self._validate_conviction_pair()
         self._validate_outlook()
         if self.lifecycle_before is not None and self.lifecycle_after is None:
             # A ``before`` without an ``after`` is an impossible transition record (the reducer always
@@ -472,6 +480,23 @@ class ManageDecisionRecord:
             raise ValueError("signal_same_weapons cannot exceed signal_same_count")
         if self.signal_opposite_weapons > self.signal_opposite_count:
             raise ValueError("signal_opposite_weapons cannot exceed signal_opposite_count")
+
+    def _validate_conviction_pair(self) -> None:
+        delta = self.conviction_delta
+        n_groups = self.conviction_n_groups
+        if (delta is None) != (n_groups is None):
+            raise ValueError("conviction_delta and conviction_n_groups must be set together")
+        if delta is None:
+            return
+        if (
+            isinstance(delta, bool)
+            or not isinstance(delta, (int, float))
+            or not math.isfinite(delta)
+            or not -1.0 <= float(delta) <= 1.0
+        ):
+            raise ValueError("conviction_delta must be finite in [-1, 1]")
+        if isinstance(n_groups, bool) or not isinstance(n_groups, int) or n_groups < 0:
+            raise ValueError("conviction_n_groups must be a non-negative int")
 
     def _validate_signal_excess(self) -> None:
         """S8 judgment fields: per-direction coupling (verdict <-> expectation travel together).
@@ -613,6 +638,8 @@ def build_decision_record(
     signal_flow: Optional[SignalFlowCensus] = None,
     signal_flow_excess: Optional[SignalFlowExcess] = None,
     outlook: Optional[PositionOutlook] = None,
+    conviction_delta: Optional[float] = None,
+    conviction_n_groups: Optional[int] = None,
     barrier_bank_suppressed: Optional[str] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
@@ -728,6 +755,8 @@ def build_decision_record(
         outlook_stage=None if outlook is None else outlook.stage,
         outlook_conformance=None if outlook is None else outlook.conformance,
         outlook_revision=None if outlook is None else outlook.revision,
+        conviction_delta=conviction_delta,
+        conviction_n_groups=conviction_n_groups,
         barrier_bank_suppressed=barrier_bank_suppressed,
         cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
         cell_regime=None if cell_key is None else cell_key.regime,
@@ -784,6 +813,9 @@ _PROVENANCE_KEYS: Tuple[str, ...] = (
     "outlook_stage",
     "outlook_conformance",
     "outlook_revision",
+    # S10 measurement cohort.
+    "conviction_delta",
+    "conviction_n_groups",
 )
 
 # P2-D0-c adds the four birth-cell axes to the SPARSE set (same lossless-addition reason) but NOT to
@@ -824,6 +856,9 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "outlook_stage",
     "outlook_conformance",
     "outlook_revision",
+    # S10 measurement cohort — the old judge's inputs (PROVENANCE, measurement-only).
+    "conviction_delta",
+    "conviction_n_groups",
     # S3 barrier-bank suppression — CONTENT (inside the digest): a pure function of the frame's own
     # tick inputs, so a frozen-frame re-record recomputes identically (no phantom conflict).
     "barrier_bank_suppressed",
@@ -968,6 +1003,9 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         outlook_stage=payload.get("outlook_stage"),
         outlook_conformance=payload.get("outlook_conformance"),
         outlook_revision=payload.get("outlook_revision"),
+        # S10 measurement cohort: absent -> None (a pre-slice row).
+        conviction_delta=payload.get("conviction_delta"),
+        conviction_n_groups=payload.get("conviction_n_groups"),
         # S3 barrier-bank suppression audit: absent -> None (a pre-slice row / no suppression).
         barrier_bank_suppressed=payload.get("barrier_bank_suppressed"),
         decision_id=payload["decision_id"],

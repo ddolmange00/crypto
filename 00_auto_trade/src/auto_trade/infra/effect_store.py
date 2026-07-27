@@ -1011,6 +1011,7 @@ class SqliteEffectStore:
                     observed_at REAL NOT NULL,
                     available_at REAL NOT NULL,
                     expires_at REAL NOT NULL,
+                    regime TEXT,
                     PRIMARY KEY (position_id, evidence_digest)
                 );
                 CREATE INDEX IF NOT EXISTS idx_signal_arrivals_window
@@ -1243,6 +1244,19 @@ class SqliteEffectStore:
                 if "conformance_trough" not in position_columns:
                     connection.execute(
                         "ALTER TABLE shadow_account_positions ADD COLUMN conformance_trough REAL"
+                    )
+                arrival_columns = {
+                    row[1]
+                    for row in connection.execute(
+                        "PRAGMA table_info(position_signal_arrivals)"
+                    )
+                }
+                # S8 잔여 봉합: the regime the arrival was recorded under — aligns the census
+                # numerator's conditioning with the λ̂ expectation's (검수 S2 axis mismatch).
+                # Legacy rows stay NULL; a regime-conditioned census excludes them.
+                if arrival_columns and "regime" not in arrival_columns:
+                    connection.execute(
+                        "ALTER TABLE position_signal_arrivals ADD COLUMN regime TEXT"
                     )
                 if "charter_digest" not in position_columns:
                     connection.execute(
@@ -1543,8 +1557,8 @@ class SqliteEffectStore:
                         """
                         INSERT OR IGNORE INTO position_signal_arrivals (
                             position_id, evidence_digest, scenario_id, strategy_id, symbol,
-                            side, relation, observed_at, available_at, expires_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            side, relation, observed_at, available_at, expires_at, regime
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             position_id,
@@ -1557,6 +1571,7 @@ class SqliteEffectStore:
                             _epoch_seconds(arrival.observed_at),
                             available_at,
                             _epoch_seconds(arrival.expires_at),
+                            arrival.regime,
                         ),
                     ).rowcount
                 connection.execute("COMMIT")
@@ -1569,7 +1584,12 @@ class SqliteEffectStore:
             connection.close()
 
     def signal_flow_census(
-        self, position_id: str, *, as_of: datetime, window_seconds: float
+        self,
+        position_id: str,
+        *,
+        as_of: datetime,
+        window_seconds: float,
+        regime: Optional[str] = None,
     ) -> SignalFlowCensus:
         """This position's arrival flow over ``[as_of - window, as_of]`` (one SQL aggregate).
 
@@ -1588,6 +1608,18 @@ class SqliteEffectStore:
             raise ValueError("window_seconds must be finite and positive")
         upper = _epoch_seconds(as_of)
         lower = upper - float(window_seconds)
+        # S8 잔여 봉합 (regime axis): with ``regime`` given, count only arrivals RECORDED UNDER
+        # that regime — the numerator then shares the λ̂ expectation's conditioning cell
+        # (symbol, side, regime) instead of counting a whole mixed-regime window against one
+        # regime's base rate. Legacy NULL-regime rows are excluded by the equality (pre-slice
+        # rows are unlabelled; counting them would re-open the mismatch); ``regime=None`` keeps
+        # the unconditioned read.
+        predicate = "" if regime is None else "  AND regime = ?\n"
+        parameters = (
+            (position_id, upper, lower)
+            if regime is None
+            else (position_id, upper, lower, regime)
+        )
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -1598,10 +1630,23 @@ class SqliteEffectStore:
                 WHERE position_id = ?
                   AND available_at <= ?
                   AND available_at >= ?
-                GROUP BY relation
-                """,
-                (position_id, upper, lower),
+                """
+                + predicate
+                + "GROUP BY relation",
+                parameters,
             ).fetchall()
+        unlabeled = 0
+        if regime is not None:
+            with self._connect() as connection:
+                row = connection.execute(
+                    """
+                    SELECT COUNT(*) AS unlabeled FROM position_signal_arrivals
+                    WHERE position_id = ? AND available_at <= ? AND available_at >= ?
+                      AND regime IS NULL
+                    """,
+                    (position_id, upper, lower),
+                ).fetchone()
+                unlabeled = int(row["unlabeled"])
         totals = {
             row["relation"]: (int(row["arrivals"]), int(row["weapons"])) for row in rows
         }
@@ -1614,6 +1659,7 @@ class SqliteEffectStore:
             same_weapons=same[1],
             opposite_count=opposite[0],
             opposite_weapons=opposite[1],
+            unlabeled_count=unlabeled,
         )
 
     def reap_signal_arrivals(self, now: datetime) -> int:

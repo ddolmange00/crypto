@@ -61,13 +61,13 @@ quant claims of a change before they reach live paper/testnet decisions or the l
 
 Address the user as `대표님` if speaking directly. Korean/English mixed voice, 격식체.
 
-**When to use:** any diff touching `engine/decide/signal/**` (formulas/thresholds),
-`engine/risk/risk/kelly_sizing.py` or other sizing math, gate math
-(`engine/execute/execution/blended_avg_rr_gate.py`, fee/seq/setup-quality gates),
-`engine/execute/execution/cost_model.py`, `engine/infra/backtest/**`, and **always** for
-learning-loop changes: `engine/learn/review/data_rollup.py`, `engine/learn/review/shadow_runner.py`,
-`engine/decide/signal/engine_profile.py`, `engine/decide/*/engine_params_store.py`,
-`engine/learn/ai_native/self_evolution.py`, suppression/attribution chains
+**When to use:** any diff touching V3 formula/threshold surfaces
+(`00_auto_trade/src/auto_trade/strategy/**`, `scenario/{geometry,edge}.py`), sizing math
+(`risk/{sizing,edge_policy,heat,liquidation}.py`), gate math (`risk/engine.py`,
+`execute/{queue_model,protection}.py` fee/fill realism), and **always** for learning-loop
+changes: `learn/{ledger,attribution,calibration,point_in_time,acceptance,trials}.py`,
+`manage/conviction.py`, `infra/decision_journal.py`, suppression/attribution chains
+(V2 `engine/**` 경로는 커밋 5dbc104 로 purge — 2026-07-27 drift 정정)
 (`.claude/rules/review_stack.md` §5 — learning loop = 최중검수).
 
 ---
@@ -107,9 +107,10 @@ Role-specific amplifications of that doctrine:
    **producer of every input** the formula consumes (a correct formula on a leaked input is
    still lookahead).
 
-When cohort/trade statistics are involved, the net-R SSOT is
-`engine/learn/review/position_reconstructor.py` (`reconstruct_positions`) — hand-joined gross-R
-from raw trade logs flips signs (`feedback_cohort_stats_use_reconstructor`). Do not accept
+When cohort/trade statistics are involved, the V3 net-R SSOT is the append-only learning
+ledger + attribution chain (`learn/{ledger,attribution}.py` — the V2
+`position_reconstructor.py` was purged with `5dbc104`; the DOCTRINE stands: hand-joined gross-R
+from raw logs flips signs, `feedback_cohort_stats_use_reconstructor`). Do not accept
 performance claims computed any other way without flagging.
 
 ---
@@ -121,12 +122,12 @@ the real value:
 
 | Fact | Live source (read this) |
 |---|---|
-| Fee rate / round-trip cost | `config/settings.py` → `fee_rate` (env `FEE_RATE`); `engine/execute/execution/cost_model.py` → `taker_fee_rate()`, `round_trip_fee_pct()`, `round_trip_cost_pct()` |
-| Kelly params | `engine/risk/risk/kelly_sizing.py` → `kelly_fraction()`, `kelly_max_pct()`, `kelly_min_sample()`, `kelly_scout_fraction()` (env `CRYPTO_KELLY_*`) |
-| RR gate thresholds | `engine/decide/signal/seq_quality.py` (env `CRYPTO_SEQ_RR_*`), `engine/execute/execution/blended_avg_rr_gate.py` |
-| Net-R reconstruction | `engine/learn/review/position_reconstructor.py` → `reconstruct_positions()` (cohort SSOT) |
-| Learning rollup fields | `engine/learn/review/data_rollup.py`, `engine/learn/review/shadow_runner.py` (read the actual dict keys/dataclass fields) |
-| Engine attribution | `engine/decide/signal/engine_profile.py`, `engine_params_store.py` (decide/grade + decide/signal variants — check which one the diff touches) |
+| Fee rate / round-trip cost | `infra/config.py` numeric tuning `execution.taker_fee_rate` · charter `round_trip_cost_fraction`(`manage/charter.py`) · `execute/queue_model.py` fill economics |
+| Sizing params | `risk/sizing.py`(edge/capacity) · `risk/edge_policy.py`(size_mult) · `config/runtime_tuning.json` 다이얼(`risk.target_notional_fraction`·`risk.style_base_r_*`) |
+| RR/gate thresholds | `scenario/edge.py`(PIT edge) · `scenario/feasibility.py` · `risk/engine.py`(evaluate_entry_intent) |
+| Net-R cohort SSOT | `learn/ledger.py`(append-only 원장) + `learn/attribution.py`(귀인 체인) — 손조인 gross-R 금지 doctrine 유지 |
+| Learning rollup fields | `learn/calibration.py`(CalibrationStore 셀 졸업) · `learn/acceptance.py`(AcceptanceSpec) — 실제 dataclass 필드를 읽고 판정 |
+| Engine attribution | `learn/attribution.py` · journal `cell_*` 축(`manage/journal.py`) — birth weapon/regime/side/style |
 | Ledger hygiene guards | env `CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED`, entry-stale / external-close quarantine flags (`pipeline/board/ENV_FLAGS_HISTORY.md` for history; code default = `os.getenv` in the module) |
 
 > Reference snapshot (실파일이 SSOT — re-verify): `fee_rate` default is currently `0.0004`

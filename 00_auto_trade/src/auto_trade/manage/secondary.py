@@ -188,6 +188,11 @@ class FreshScenarioRead:
     invalidation_price: float
     evidence_digest: str
     target_near_edge: Optional[float] = None
+    #: The regime the candidate was MINTED under (``charter_spec.birth_regime`` — quant REFUTE
+    #: S2-1: the arrival's OWN regime is the λ̂ numerator's true twin; stamping the RECORDING
+    #: tick's regime let a birth-tick backfill retro-label a whole window with one regime).
+    #: ``None`` = legacy candidate without a spec — a conditioned census abstains on such rows.
+    regime: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in ("scenario_id", "strategy_id", "evidence_digest"):
@@ -201,6 +206,10 @@ class FreshScenarioRead:
         object.__setattr__(self, "symbol", symbol)
         if not isinstance(self.side, Side):
             raise ValueError("side must be a Side")
+        if self.regime is not None and (
+            not isinstance(self.regime, str) or not self.regime.strip()
+        ):
+            raise ValueError("regime must be a non-empty string or None")
         _require_aware(self.available_at, "available_at")
         band = self.entry_band
         if not isinstance(band, tuple) or len(band) != 2:

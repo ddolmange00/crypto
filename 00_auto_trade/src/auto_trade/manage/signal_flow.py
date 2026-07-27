@@ -127,6 +127,12 @@ class SignalArrival:
     observed_at: datetime
     available_at: datetime
     expires_at: datetime
+    #: The regime the candidate was MINTED under (``FreshScenarioRead.regime`` ← the candidate's
+    #: own ``charter_spec.birth_regime`` — quant REFUTE S2-1: mint-time regime is the λ̂ numerator's
+    #: true twin; a recording-tick stamp let the birth-tick backfill retro-label a whole window).
+    #: ``None`` = legacy candidate/writer — a conditioned census ABSTAINS while such rows sit in
+    #: the window (결측=판정 없음, never a measured False — quant REFUTE S2-2).
+    regime: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -148,6 +154,9 @@ class SignalArrival:
             _require_aware(getattr(self, name), name)
         if self.expires_at <= self.available_at:
             raise ValueError("expires_at must be after available_at")
+        if self.regime is not None and (not isinstance(self.regime, str) or not self.regime):
+            raise ValueError("regime must be a non-empty string or None")
+
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,11 @@ class SignalFlowCensus:
     same_weapons: int
     opposite_count: int
     opposite_weapons: int
+    #: Rows in the window WITHOUT a regime label (legacy/pre-slice or spec-less candidates) when
+    #: the census was regime-conditioned. Non-zero means the conditioned counts are INCOMPLETE —
+    #: the excess judgment must abstain rather than read the shortfall as a measured False
+    #: (quant REFUTE S2-2: the OPPOSITE side's silenced reversal alarm is the aggressive direction).
+    unlabeled_count: int = 0
 
     def __post_init__(self) -> None:
         _require_aware(self.as_of, "as_of")
@@ -345,6 +359,7 @@ def signal_arrivals(
                 relation=relation,
                 observed_at=frame.observed_at,
                 available_at=read.available_at,
+                regime=read.regime,
                 expires_at=read.available_at + window,
             )
         )

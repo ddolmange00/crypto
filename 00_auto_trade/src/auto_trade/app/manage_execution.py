@@ -1418,7 +1418,9 @@ class ManageExecutionPipeline:
         )
         # S8: the arrival census is read BEFORE the tick (it is now a decision input, not only the
         # journal's) and the SAME read is reused for the decision record below — one read per tick.
-        signal_census = self._signal_flow_census(frame)
+        signal_census = self._signal_flow_census(
+            frame, regime=snapshot.market_conditions.primary_regime.value
+        )
         signal_excess = self._signal_flow_excess_read(
             frame,
             signal_census,
@@ -1538,6 +1540,7 @@ class ManageExecutionPipeline:
                 if plan.outlook is not None and plan.outlook.reason == "composed"
                 else None
             ),
+            conviction=conviction,
         )
         # S9: fold this tick's conformance into the durable trough (monotone MIN — the
         # ``peak_favorable_price`` twin: idempotent, crash-safe, never rewinds). "그림에서 한 번
@@ -1634,6 +1637,7 @@ class ManageExecutionPipeline:
         signal_flow: Optional[SignalFlowCensus] = None,
         signal_flow_excess: Optional["SignalFlowExcess"] = None,
         outlook: Optional["PositionOutlook"] = None,
+        conviction: Optional["Conviction"] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1762,6 +1766,12 @@ class ManageExecutionPipeline:
                 signal_flow_excess=signal_flow_excess,
                 # S9: the outlook's journal projection (stage/conformance/revision — hysteresis prior).
                 outlook=outlook,
+                # S10 measurement cohort: the old judge's inputs, so the disagreement rate and the
+                # cut-0.0 calibration are computable from real rows (quant-A).
+                conviction_delta=None if conviction is None else conviction.delta,
+                conviction_n_groups=(
+                    None if conviction is None else conviction.n_groups
+                ),
                 # S3: the barrier-bank suppression audit (None -> the key stays absent) — the only
                 # durable trace of an approach-suppressed bank tick (sensor-off REFUTE fix).
                 barrier_bank_suppressed=plan.barrier_bank_suppressed,
@@ -3734,6 +3744,11 @@ class ManageExecutionPipeline:
                         target_near_edge=self._scenario_target_near_edge(
                             candidate, candidate.side
                         ),
+                        regime=(
+                            None
+                            if candidate.charter_spec is None
+                            else candidate.charter_spec.birth_regime
+                        ),
                     )
                 )
             except ValueError as exc:
@@ -4619,7 +4634,9 @@ class ManageExecutionPipeline:
                 )
         return charter
 
-    def _signal_flow_census(self, frame: ManageFrame) -> Optional[SignalFlowCensus]:
+    def _signal_flow_census(
+        self, frame: ManageFrame, *, regime: Optional[str] = None
+    ) -> Optional[SignalFlowCensus]:
         """This position's signal-arrival flow as of this frame, or ``None`` (S7 — 계측 전용).
 
         A READ (WAL: never waits on the write lock, so it cannot delay the protective lane) of the plane
@@ -4646,6 +4663,10 @@ class ManageExecutionPipeline:
                 frame.position.position_id,
                 as_of=frame.observed_at,
                 window_seconds=window_seconds,
+                # S8 잔여 봉합: condition the numerator on the SAME regime cell the λ̂ expectation
+                # uses — a mixed-regime window no longer counts old-regime arrivals against the
+                # current regime's base rate. None (regime unresolvable) keeps the blind read.
+                regime=regime,
             )
         except Exception:  # noqa: BLE001 — an instrument never aborts a protective tick
             logger.warning(
@@ -4667,16 +4688,23 @@ class ManageExecutionPipeline:
         excess is None-everywhere and every consumer keeps its pre-S8 shape. Fail-soft like every
         instrument read — never aborts the protective tick.
 
-        Known residual (검수 S2 — 문서 lock, 침묵 금지): the census NUMERATOR is regime-blind (the
-        arrival rows carry no regime), while the expectation is conditioned on the CURRENT regime —
-        a window that spans a regime flip counts arrivals minted under the old regime against the
-        new regime's expectation. Aligning the axes needs regime stamped on the arrival rows
-        (schema, census slice); until then the exposure ``>= 1.0`` gate above bounds the worst
-        case (a freshly-flipped regime abstains instead of igniting). LIVE-ONLY read: both queries
+        Regime axis (2026-07-27 봉합, quant/grok REFUTE 2패스): arrival rows carry the regime the
+        candidate was MINTED under (``charter_spec.birth_regime`` — the λ̂ numerator's true twin;
+        a recording-tick stamp let the birth-tick backfill retro-label a whole window, quant S2-1)
+        and the census conditions on the current tick's regime. Unlabeled rows (legacy/spec-less)
+        in the window make the conditioned counts INCOMPLETE — the read ABSTAINS instead of
+        treating the shortfall as a measured False (quant S2-2: the silenced OPPOSITE alarm was
+        the aggressive direction), until those rows age out of the window. LIVE-ONLY read: both queries
         end at this frame's ``observed_at``; a REPLAY consumer must add an ``available_at``
         knowledge-time policy first (the store's own contract — it deliberately does not have one).
         """
         if census is None or self._scan_disposition_store is None:
+            return SignalFlowExcess(same_excess=None, opposite_excess=None)
+        if census.unlabeled_count > 0:
+            # 결측=판정 없음 (quant REFUTE S2-2): unlabeled legacy rows sit in the window, so the
+            # conditioned counts are INCOMPLETE — reading the shortfall as "count didn't exceed"
+            # would silence the OPPOSITE side's reversal alarm for up to one signal window (20h at
+            # a 1h thesis). Abstain until the unlabeled rows age out.
             return SignalFlowExcess(same_excess=None, opposite_excess=None)
         try:
             position = frame.position

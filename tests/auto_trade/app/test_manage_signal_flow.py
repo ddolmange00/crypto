@@ -201,7 +201,7 @@ def test_a_write_fault_degrades_instead_of_breaking_the_tick() -> None:
 
 def test_a_census_read_fault_degrades_to_no_census() -> None:
     class _Broken:
-        def signal_flow_census(self, position_id, *, as_of, window_seconds):
+        def signal_flow_census(self, position_id, *, as_of, window_seconds, regime=None):
             raise RuntimeError("database is locked")
 
     assert (
@@ -399,3 +399,43 @@ def test_a_crumb_exposure_window_abstains() -> None:
     )
 
     assert (excess.same_excess, excess.opposite_excess) == (None, None)
+
+
+def test_arrivals_are_stamped_with_their_own_mint_regime_not_the_ticks(tmp_path) -> None:
+    # quant REFUTE S2-1 lock: the stamp must be the candidate's OWN mint regime — a recording-tick
+    # stamp let the birth-tick backfill (watermark=-inf, whole window) retro-label every standing
+    # arrival with one regime and over-fire the excess right after a flip.
+    from auto_trade.manage.signal_flow import signal_arrivals
+
+    frame = _frame(charter=_charter())
+    arrivals = signal_arrivals(
+        frame,
+        [_read(), _read(scenario_id="s2", digest="d2", strategy_id="L1_fvg_reclaim_day")],
+        correlation_clusters=CLUSTERS,
+        window_seconds=600.0,
+    )
+    # _read() carries no regime (legacy projection) -> stamped None, honest missing.
+    assert all(arrival.regime is None for arrival in arrivals)
+
+    import dataclasses as _dc
+
+    labelled = [_dc.replace(_read(), regime="trend")]
+    stamped = signal_arrivals(
+        frame, labelled, correlation_clusters=CLUSTERS, window_seconds=600.0
+    )
+    assert [arrival.regime for arrival in stamped] == ["trend"]
+
+
+def test_unlabeled_rows_in_window_make_the_excess_abstain() -> None:
+    # quant REFUTE S2-2 lock: incomplete conditioned counts must never read as a measured False —
+    # abstain (결측=판정 없음) while any unlabeled row sits in the window.
+    store = _SideStore({Side.LONG: 1.0, Side.SHORT: 0.1})
+    census = _census()
+    census = type(census)(**{**census.__dict__, "unlabeled_count": 3})
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(store), _frame(charter=_charter()), census, "trend"
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (None, None)
+    assert store.calls == []  # abstains BEFORE spending the baseline queries
