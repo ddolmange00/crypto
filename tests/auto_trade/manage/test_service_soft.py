@@ -451,18 +451,19 @@ def test_the_tighten_skip_codes_are_distinct_and_prefix_compatible() -> None:
     assert no_stop_candidate_reason(STOP_CANDIDATE_ACCEPTED) != REASON_NO_STOP_CANDIDATE
 
 
-def test_exhaustion_giveback_loses_the_p3_tiebreak_to_a_concurrent_tp1() -> None:
-    # Same-priority P3 competition: TP1_REACHED (PARTIAL_EXIT) outranks EXHAUSTION_GIVEBACK
-    # (TIGHTEN_STOP) by the lower risk-order, so the partial wins and exhaustion is suppressed.
+def test_exhaustion_giveback_wins_the_band_over_a_concurrent_tp1_touch() -> None:
+    # S3 (2026-07-27) INVERSION lock: TP1_REACHED is DEMOTED to P4/HOLD (a judgment-zone observation),
+    # so the P3 EXHAUSTION_GIVEBACK trail now wins the co-fire by BAND and the touch is suppressed —
+    # a bare price touch no longer pre-empts the real profit-protect action.
     position = _position(take_profit_1=105.0)
     plan = _run(
         _frame(position, mark_price=106.0),
         favorable_r=0.6,
         max_favorable_r=1.2,
     )
-    assert plan.decision.situation is Situation.TP1_REACHED
-    assert plan.decision.action is ManageAction.PARTIAL_EXIT
-    assert Situation.EXHAUSTION_GIVEBACK in plan.decision.suppressed_situations
+    assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert Situation.TP1_REACHED in plan.decision.suppressed_situations
 
 
 # ------------------------------------------------------- REGIME_TRANSITION -> _POLICY action

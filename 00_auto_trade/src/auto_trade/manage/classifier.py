@@ -11,7 +11,8 @@ time, kill state, or protection-debt comparisons:
   carries ``invalidation_closed_confirmed``, and a None there falls back to the mark for fail-safe)
 * ``PROTECTION_DEBT``          — open quantity exceeds the protected quantity
 * ``SCENARIO_EXPIRED``         — the tick observed at/after the scenario expiry
-* ``TP1_REACHED``              — mark reached the first take-profit
+* ``TP1_REACHED``              — mark reached the first take-profit (S3: a P4 HOLD judgment-zone
+  observation — the touch opens judgment, it no longer forces a partial)
 * ``TIME_BUDGET_EXHAUSTED``    — the tick observed at/after the time-budget deadline
 
 Price comparisons are side-correct (long invalidation/liquidation sit below entry, TP1 above;

@@ -44,8 +44,9 @@ structure/geometry/volume family whose entry-time anchors (FVG far edge, project
 POC, pattern boundary, impulse origin, RVOL baseline, …) are not rehydrated into the manage frame,
 AND the four execution-cost-consumed aliases. The cost family is deferred (not approximated) because
 a manage-time "remaining distance to ``targets[0]`` < round-trip fee" check preempts the DESIGNED
-``TP1_REACHED -> PARTIAL_EXIT`` + runner flow: the runtime always banks only a partial at TP1
-(``tp1_scaleout ∈ [0.3, 0.7]``, payoff.py), so ``targets[0]`` is TP1, not a terminal exit, and a P1
+partial-then-runner flow (SIGNAL_DECAY / structure partials since S3; the runtime always banks only
+a partial at the first target — ``tp1_scaleout ∈ [0.3, 0.7]``, payoff.py), so ``targets[0]`` is a
+first target, not a terminal exit, and a P1
 FULL_EXIT in the razor band just below it systematically caps every winner ~a round-trip before its
 first target — the exact "let winners run" violation (Goal §6) discipline #1 forbids. Firing it
 correctly needs a no-runner / terminal-target signal the frame does not carry (a follow-up slice).

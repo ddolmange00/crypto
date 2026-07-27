@@ -89,15 +89,21 @@ _POLICY = {
     Situation.REVERSAL_EVIDENCE: _PolicyEntry(
         Priority.P2_FORCED_REDUCE, ManageAction.EXIT_ONLY
     ),
-    Situation.TP1_REACHED: _PolicyEntry(Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
+    # S3 전담팀 (2026-07-27): DEMOTED P3 PARTIAL_EXIT -> P4 HOLD. The legacy price-touch partial was
+    # the archetype of "어디 닿으면 딱" — a pure coordinate touch acting with zero judgment (설계 SSOT
+    # §3.3 #1). All 18 weapons declare an ExitPolicy (frame assembly suppresses take_profit_1), so
+    # only the exit_policy=None legacy path could still fire this; it is now a judgment-zone
+    # OBSERVATION like TARGET_ZONE_REACHED (MF7): the touch opens judgment, and the existing P3
+    # signal/structure exits, the trail, and the hard invalidation decide any actual reduction.
+    Situation.TP1_REACHED: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
     # S4 signal-driven partial (2026-07-22): a winner whose declared signal has decayed. Same
-    # P3_PROFIT_PROTECT / PARTIAL_EXIT as TP1_REACHED. At P3 it out-ranks the P4 TREND_ALIVE /
+    # P3_PROFIT_PROTECT / PARTIAL_EXIT band. At P3 it out-ranks the P4 TREND_ALIVE /
     # HEALTHY_PULLBACK trail — the F2 resolver-precedence contract (a MOMENTUM stall must scale out,
     # not merely trail, even while momentum still reads slightly ≥0 = TREND_ALIVE). The fraction is
     # signal-based (signal_exit_fraction), not tp1_scaleout — the service geometry lane branches on it.
     Situation.SIGNAL_DECAY: _PolicyEntry(Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT),
     # S3b (2026-07-25): a winning move REJECTED at its opposing profit barrier (structure stall /
-    # reversal). Banks profit at the structure — same P3_PROFIT_PROTECT / PARTIAL_EXIT as TP1/SIGNAL,
+    # reversal). Banks profit at the structure — same P3_PROFIT_PROTECT / PARTIAL_EXIT as SIGNAL_DECAY,
     # so it out-ranks the P4 TREND_ALIVE/HEALTHY_PULLBACK trail and the P3 REGIME_TRANSITION hold (by
     # the ``situation.value`` tiebreak within P3 it sits among the profit-protect partials). The
     # fraction reuses the tp1_scaleout path (service geometry), keeping a runner if the level later
@@ -367,7 +373,7 @@ def resolve_manage_action(
             # ratchet never runs and the runner SL freezes (the c527 frozen-SL class this lattice exists
             # to prevent). SIGNAL_DECAY winning is safe — it bypasses the cap, self-latches (open<=desired),
             # then REGIME_TRANSITION resumes and its trail can run. Only affects P3 PARTIAL ties (a P2
-            # forced-reduce still out-ranks SIGNAL_DECAY by priority; TP1_REACHED is mutually exclusive).
+            # forced-reduce still out-ranks SIGNAL_DECAY by priority; TP1_REACHED is P4 HOLD since S3).
             0 if fact.situation is Situation.SIGNAL_DECAY else 1,
             fact.situation.value,
         ),

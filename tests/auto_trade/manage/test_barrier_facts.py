@@ -9,6 +9,7 @@ import pytest
 from auto_trade.levels.models import LevelBookQuality, LevelKind, LevelRole
 from auto_trade.manage.barrier_facts import (
     ProfitBarrierConfig,
+    classify_profit_barrier_read,
     classify_profit_barrier_situation,
     pyramid_structure_reads,
 )
@@ -17,6 +18,7 @@ from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.service import _runner_slack_mult
 from auto_trade.observe.models import CandleBar, MarketRegime
 from auto_trade.strategy.models import Side
+from auto_trade.strategy.pattern_primitives import ApproachCharacter
 
 from tests.auto_trade.manage.test_adds import _pyramid, _situations
 from tests.auto_trade.manage.test_payoff import _book, _frame, _hvn_support, _level, _position
@@ -153,6 +155,163 @@ def test_no_fire_on_unusable_book_or_no_candle():
     assert classify_profit_barrier_situation(
         _short_frame(90.0), good, (), favorable_r=0.5, config=CFG
     ) == ()
+
+
+# =============== S3 접근-성격 판단층 (approach-character conditional bank) ================
+
+
+def _approach(
+    *,
+    approaching: str,
+    character: str = "panic",
+    predicts: str = "break",
+    aligned=True,
+):
+    return ApproachCharacter(
+        rsi=75.0,
+        vol_ratio=2.5,
+        approach_speed_pct=4.0,
+        approaching=approaching,
+        character=character,
+        predicts=predicts,
+        thesis_aligned=aligned,
+    )
+
+
+def _long_rejection():
+    # The baseline LONG rejection cell: resistance mid=112, bar pierced (high 113) and closed back
+    # below (111) — fires without an approach read (locked by test_long_bank_... above).
+    book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
+    bar = _bar(low=109.0, high=113.0, close=111.0)
+    return _long_frame(110.0), book, (bar,)
+
+
+def _short_rejection():
+    book = _book(supports=(_hvn_support(86.0, 88.0, 90.0),))
+    bar = _bar(low=87.0, high=91.0, close=89.0)
+    return _short_frame(90.0), book, (bar,)
+
+
+def test_long_panic_break_approach_suppresses_the_bank():
+    # S3: a PANIC thesis-direction thrust into the resistance (the study's RSI>=70 + vol2x + sharp
+    # cell -> 82.0% BREAK) means the one-bar rejection is statistically a fake stall — do not bank.
+    frame, book, candles = _long_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="resistance"),
+    )
+    assert facts == ()
+
+
+def test_short_capitulation_approach_suppresses_the_bank():
+    # SHORT mirror: capitulation INTO the support (panic cell -> 69% breakdown) — let it run.
+    frame, book, candles = _short_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="support"),
+    )
+    assert facts == ()
+
+
+def test_orderly_hold_approach_keeps_the_bank_and_journals_the_read():
+    # An ORDERLY approach (level holds 74%) confirms the rejection — bank as before S3, and the
+    # judgment that let it fire rides the evidence refs (audit trail).
+    frame, book, candles = _long_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(
+            approaching="resistance", character="orderly", predicts="hold", aligned=False
+        ),
+    )
+    assert len(facts) == 1
+    assert "approach:orderly|hold|resistance" in facts[0].evidence_refs
+
+
+def test_neutral_ambiguous_approach_keeps_the_bank():
+    frame, book, candles = _long_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(
+            approaching="resistance", character="neutral", predicts="ambiguous", aligned=None
+        ),
+    )
+    assert len(facts) == 1
+
+
+def test_missing_approach_is_the_pre_s3_behavior():
+    # approach=None (fewer than 21 H1 bars / offline caller) = MISSING, never a judgment: the
+    # rejection fires exactly as before S3, and the evidence carries no approach ref.
+    frame, book, candles = _long_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG, approach=None,
+    )
+    assert len(facts) == 1
+    assert not any(ref.startswith("approach:") for ref in facts[0].evidence_refs)
+
+
+def test_off_face_approach_read_never_judges():
+    # The organ derives the face from the 6-bar speed SIGN; a read classified against the OTHER
+    # face (LONG banks at resistance, but the read says "support") is off-cohort noise — it must
+    # not suppress even if its fields would otherwise match the panic cell.
+    frame, book, candles = _long_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="support", predicts="break", aligned=True),
+    )
+    assert len(facts) == 1
+
+
+def test_read_splits_observation_from_judgment():
+    # 2-lens REFUTE fix: suppression cancels the BANK, never the OBSERVATION — the read carries
+    # rejection_observed=True either way, and the suppressed branch journals its reason.
+    frame, book, candles = _long_rejection()
+    suppressed = classify_profit_barrier_read(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="resistance"),
+    )
+    assert suppressed.facts == ()
+    assert suppressed.rejection_observed is True
+    assert suppressed.bank_suppressed_by is not None
+    assert suppressed.bank_suppressed_by.startswith("panic|break|resistance|")
+    fired = classify_profit_barrier_read(
+        frame, book, candles, favorable_r=0.5, config=CFG, approach=None,
+    )
+    assert len(fired.facts) == 1
+    assert fired.rejection_observed is True
+    assert fired.bank_suppressed_by is None
+    # No rejection at all (bar never reached the level) -> nothing observed.
+    calm_bar = _bar(low=109.5, high=110.5, close=110.0)
+    nothing = classify_profit_barrier_read(
+        frame, book, (calm_bar,), favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="resistance"),
+    )
+    assert nothing.facts == () and nothing.rejection_observed is False
+    assert nothing.bank_suppressed_by is None
+
+
+def test_low_tf_barrier_is_outside_the_suppression_cohort():
+    # quant REFUTE F2: the study's discrimination belongs to 1h/daily levels (intraday ~31-35% =
+    # no discrimination). A rejection at a 3m HVN must NOT be judged by the H1 approach read — the
+    # bank fires exactly as pre-S3 even under the panic cell.
+    book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0, timeframe="3m"),))
+    bar = _bar(low=109.0, high=113.0, close=111.0)
+    read = classify_profit_barrier_read(
+        _long_frame(110.0), book, (bar,), favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="resistance"),
+    )
+    assert len(read.facts) == 1  # fired despite the panic cell — off-cohort barrier
+    assert read.bank_suppressed_by is None
+
+
+def test_misaligned_break_prediction_keeps_the_bank():
+    # predicts=break AGAINST the thesis (thesis_aligned False) is the adverse-break cell — the
+    # level breaking the wrong way is precisely a reason to bank, never to suppress.
+    frame, book, candles = _long_rejection()
+    facts = classify_profit_barrier_situation(
+        frame, book, candles, favorable_r=0.5, config=CFG,
+        approach=_approach(approaching="resistance", predicts="break", aligned=False),
+    )
+    assert len(facts) == 1
 
 
 # =============== B1 pyramid structure reads (the OPPOSITE FACE of rejection) ================

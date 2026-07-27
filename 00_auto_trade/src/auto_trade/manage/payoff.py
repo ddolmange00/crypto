@@ -14,8 +14,10 @@ Three side-effect-free candidate producers that shape "winner를 크게 / loser�
   read) only after the position has survived ``min_bars_before_breakeven`` bars and is in
   unrealized profit past that line (Goal.md §6 "bar-0 BE 이동을 피하고" — the premature BE that
   gave back MFE in V2).
-* :func:`tp1_scaleout_fraction` — the fraction taken at TP1; higher conviction keeps a
-  bigger runner (smaller scale-out), lower conviction banks more.
+* :func:`tp1_scaleout_fraction` — the conviction-modulated partial-exit fraction (named for the
+  TP1 partial it was born serving; since S3 the TP1 fact is a P4 observation and this fraction
+  serves every non-SIGNAL_DECAY partial — barrier bank, regime, event window, …); higher
+  conviction keeps a bigger runner (smaller scale-out), lower conviction banks more.
 
 Conviction is a *soft* input only (``delta ∈ [-1, +1]``): it modulates distance and
 fraction, never overrides a hard fact. No I/O, no env, no order submission — this layer
@@ -927,7 +929,8 @@ def breakeven_stop_outcome(
 
 
 def tp1_scaleout_fraction(conviction: Conviction, config: PayoffConfig) -> float:
-    """Fraction taken at TP1. Higher conviction -> smaller scale-out (bigger runner);
+    """The conviction-modulated partial-exit fraction (every non-SIGNAL_DECAY partial since S3 —
+    the TP1 name is historical). Higher conviction -> smaller scale-out (bigger runner);
     lower conviction -> larger scale-out (bank more). ``delta=0`` -> ``base``."""
     unit = _clamp_unit(conviction.delta)
     base = config.tp1_scaleout_base

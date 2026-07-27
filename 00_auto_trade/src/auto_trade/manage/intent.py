@@ -508,9 +508,10 @@ def _validate_directive(approval: ManagementApproval, supersede: BracketSupersed
 class ReduceDirective:
     """A partial risk-reducing exit approval bound to its bracket reconciliation (co-mandated).
 
-    ``residual_stop_price`` (42j-a TP1∩BE carve-out) is an OPTIONAL protective stop the app should
-    consider when re-arming the residual bracket after the partial: when TP1_REACHED (PARTIAL_EXIT,
-    elected) co-fires with BREAKEVEN_EARNED (TIGHTEN_STOP, suppressed), the residual should be re-armed
+    ``residual_stop_price`` (42j-a PARTIAL∩BE carve-out; born as TP1∩BE — since S3 it serves every
+    elected partial) is an OPTIONAL protective stop the app should
+    consider when re-arming the residual bracket after the partial: when a PARTIAL_EXIT elect
+    co-fires with BREAKEVEN_EARNED (TIGHTEN_STOP, suppressed), the residual should be re-armed
     at the MORE-PROTECTIVE of {recorded bracket stop, this BE candidate} — banking the partial AND
     ratcheting the runner stop to breakeven on ONE tick (removing the 1-tick protection lag). ``None``
     (the default) keeps the pre-carve-out behavior (residual re-armed at the recorded stop only).

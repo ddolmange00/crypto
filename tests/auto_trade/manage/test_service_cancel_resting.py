@@ -1,4 +1,4 @@
-"""42j-b service wiring: SCALE_IN_INVALIDATED companion CANCEL_RESTING + 42j-a TP1∩BE residual graft.
+"""42j-b service wiring: SCALE_IN_INVALIDATED companion CANCEL_RESTING + 42j-a partial∩BE residual graft.
 
 Drives ``run_manage_tick`` (the pure service) directly:
 
@@ -8,7 +8,8 @@ Drives ``run_manage_tick`` (the pure service) directly:
   * a full-flatten tick suppresses SCALE_IN_INVALIDATED but assembles NO companion (the scenario reap
     retires the rung — no double processing);
   * no planned rung / no trigger fact → no SCALE_IN, no companion (byte-identical old path);
-  * a TP1∩BE tick rides the entry-price breakeven stop on the ReduceDirective's ``residual_stop_price``.
+  * a PARTIAL∩BE tick rides the entry-price breakeven stop on the ReduceDirective's
+    ``residual_stop_price`` (driver = REGIME_TRANSITION since the S3 TP1 demotion).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from auto_trade.manage.intent import CancelRestingDirective, FlattenDirective, R
 from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.observe.models import MarketRegime
 from auto_trade.manage.service import (
     REASON_CANCEL_RESTING_ASSEMBLED,
     more_protective_stop,
@@ -145,8 +147,8 @@ def test_no_planned_rung_never_fires_scale_in_or_companion():
 
 
 def test_no_trigger_fact_never_fires_scale_in_even_with_a_rung():
-    # A rung present but the thesis intact (only TP1_REACHED, no P1/P2 trigger) -> no SCALE_IN, no
-    # companion. TP1 is P3 and does not block add production, but the rung is only retired on invalidation.
+    # A rung present but the thesis intact (only the P4 TP1_REACHED touch, no P1/P2 trigger) -> no
+    # SCALE_IN, no companion. The rung is only retired on invalidation.
     frame = _frame(mark=106.0, tp1=104.0)  # TP1 reached, no expiry/invalidation
     plan = _run(frame, planned_add_leg=_RUNG)
     assert Situation.SCALE_IN_INVALIDATED not in plan.decision.suppressed_situations
@@ -186,21 +188,25 @@ def test_companion_cancel_resting_never_accompanies_an_add_intent():
     assert plan.add_lane_deferred is False
 
 
-# =========================== TP1∩BE residual graft (42j-a) ====================
+# ======================== PARTIAL∩BE residual graft (42j-a) ===================
 
 
-def test_tp1_partial_grafts_the_breakeven_residual_stop():
-    # TP1_REACHED (mark >= tp1) elects PARTIAL_EXIT; BREAKEVEN_EARNED (favorable_r >= be_earn_r, stop
-    # below entry) co-fires and is suppressed. The reduce directive carries the entry-price BE stop
-    # (= entry 100.0) as its residual_stop_price so the app raises the residual to breakeven this tick.
-    frame = _frame(mark=105.0, current_stop=95.0, tp1=104.0)
+def test_a_partial_grafts_the_breakeven_residual_stop():
+    # REGIME_TRANSITION (P3 PARTIAL_EXIT base under the neutral conviction) elects the partial —
+    # the S3 demotion moved this graft off the bare TP1 touch, the graft itself is unchanged.
+    # BREAKEVEN_EARNED (favorable_r >= be_earn_r, stop below entry) co-fires and is suppressed by risk
+    # rank. The reduce directive carries the net-BE stop as its residual_stop_price so the app raises
+    # the residual to breakeven this tick.
+    frame = _frame(mark=105.0, current_stop=95.0)
     plan = _run(
         frame,
         favorable_r=1.5,      # >= be_earn_r 1.0 -> BREAKEVEN_EARNED
         max_favorable_r=1.5,  # giveback 0 -> not EXHAUSTION
         bars_held=5,          # >= min_bars_before_breakeven 3
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
     )
-    assert plan.decision.situation is Situation.TP1_REACHED
+    assert plan.decision.situation is Situation.REGIME_TRANSITION
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert Situation.BREAKEVEN_EARNED in plan.decision.suppressed_situations
     assert isinstance(plan.directive, ReduceDirective)
@@ -208,11 +214,15 @@ def test_tp1_partial_grafts_the_breakeven_residual_stop():
     assert plan.directive.residual_stop_price == pytest.approx(100.1000500250125, abs=1e-9)
 
 
-def test_tp1_partial_without_breakeven_has_no_residual_graft():
-    # TP1 without a co-firing BREAKEVEN_EARNED (favorable_r not supplied) leaves residual_stop_price
-    # None — the pre-carve-out behavior (the app re-arms the recorded stop only).
-    frame = _frame(mark=105.0, current_stop=95.0, tp1=104.0)
-    plan = _run(frame)
+def test_a_partial_without_breakeven_has_no_residual_graft():
+    # A partial without a co-firing BREAKEVEN_EARNED (favorable_r not supplied) leaves
+    # residual_stop_price None — the pre-carve-out behavior (the app re-arms the recorded stop only).
+    frame = _frame(mark=105.0, current_stop=95.0)
+    plan = _run(
+        frame,
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert isinstance(plan.directive, ReduceDirective)
     assert plan.directive.residual_stop_price is None

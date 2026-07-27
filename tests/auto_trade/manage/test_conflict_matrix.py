@@ -22,9 +22,10 @@ suppressed, TIGHTEN+ADD augmentation, ADVERSE∩REVERSAL rank, EXH∩TP1, ADD≤
 NMC drop, conviction-softening floor) are IN the matrix here and cross-referenced to their dedicated
 tests (see ``LOCKED_PAIR_REFERENCES``) — not re-implemented.
 
-Two load-bearing alphabetical-tie carve-outs get their own explicit locks:
-  * TP1∩BE — the resolver elects TP1 (PARTIAL_EXIT) over BE (TIGHTEN_STOP) by risk rank; the residual
-    BE-stop graft itself is locked in test_service.py / test_manage_execution.py (service+app behavior).
+Two load-bearing carve-outs get their own explicit locks:
+  * TP1∩BE — since the S3 demotion (TP1 = P4 HOLD) the resolver elects BE (P3 TIGHTEN_STOP) by BAND and
+    the touch rides as a suppressed observation; the residual BE-stop graft on a real partial is locked
+    in test_service.py / test_manage_execution.py (service+app behavior).
   * LADDER∩PYRAMID — both P5 + ADD_PARTIAL, so the ``situation.value`` alphabetical tie
     (``planned_ladder_ready`` < ``pyramid_proof_ready``) elects the planned LADDER; locked so a rename
     can never flip PYRAMID ahead.
@@ -80,12 +81,15 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     Situation.ADVERSE_LIQUIDITY_SHIFT: (P2, ManageAction.PARTIAL_EXIT),
     Situation.REVERSAL_EVIDENCE: (P2, ManageAction.EXIT_ONLY),
     Situation.SCALE_IN_INVALIDATED: (P2, ManageAction.CANCEL_RESTING),
-    Situation.TP1_REACHED: (P3, ManageAction.PARTIAL_EXIT),
-    # S4 (2026-07-22): the signal-driven partial. Same P3/PARTIAL_EXIT band as TP1_REACHED (it
-    # REPLACES it for ExitPolicy scenarios), so it out-ranks the P4 TREND_ALIVE trail (F2).
+    # S3 (2026-07-27, 설계 SSOT §8): DEMOTED P3/PARTIAL_EXIT -> P4/HOLD. The pure price-touch partial
+    # ("어디 닿으면 딱") is now a judgment-zone OBSERVATION like TARGET_ZONE_REACHED — the touch opens
+    # judgment and a real P3 signal/structure fact (or the trail / hard invalidation) decides the reduce.
+    Situation.TP1_REACHED: (P4, ManageAction.HOLD),
+    # S4 (2026-07-22): the signal-driven partial. It REPLACES the legacy TP1 touch for ExitPolicy
+    # scenarios and sits at P3/PARTIAL_EXIT, so it out-ranks the P4 TREND_ALIVE trail (F2).
     Situation.SIGNAL_DECAY: (P3, ManageAction.PARTIAL_EXIT),
     # S3b (2026-07-25): a winning move rejected at its opposing profit barrier banks at the structure.
-    # Same P3/PARTIAL_EXIT band as TP1/SIGNAL_DECAY, so it out-ranks the P4 TREND_ALIVE trail and the
+    # Same P3/PARTIAL_EXIT band as SIGNAL_DECAY, so it out-ranks the P4 TREND_ALIVE trail and the
     # P3 REGIME_TRANSITION; within the P3-PARTIAL value tiebreak "profit_barrier_rejection" precedes
     # them (SIGNAL_DECAY still wins its own precedence tie).
     Situation.PROFIT_BARRIER_REJECTION: (P3, ManageAction.PARTIAL_EXIT),
@@ -193,7 +197,7 @@ LOCKED_PAIR_REFERENCES = {
     "STRUCTURAL∩DISQ suppressed": "test_every_pair_resolves_to_the_expected_winner (both P1 FULL_EXIT)",
     "TIGHTEN+ADD augmentation": "test_manage_add_execution.py::test_tighten_and_add_coexist_on_one_plan",
     "ADVERSE∩REVERSAL rank": "test_service_flow.py::test_co_fire_elects_reversal_over_adverse",
-    "EXH∩TP1": "test_service_soft.py::test_exhaustion_giveback_loses_the_p3_tiebreak_to_a_concurrent_tp1",
+    "EXH∩TP1": "test_service_soft.py::test_exhaustion_giveback_wins_the_band_over_a_concurrent_tp1_touch",
     "ADD≤P2 production suppression": "test_service.py::test_disqualifier_tick_produces_no_add_fact_at_all",
     "NMC drop": "test_service_soft.py::test_breakeven_earned_tightens_the_stop_to_breakeven (NMC dropped)",
     "conviction-softening floor": "test_priority_models.py::test_conviction_softening_never_falls_below_same_priority_floor",
@@ -257,21 +261,22 @@ def test_no_producer_situations_are_policy_only():
         assert situation in _POLICY  # still ranked, just unproduced
 
 
-# --- carve-out 1: TP1 (PARTIAL) elected over BE (TIGHTEN), BE suppressed ----
+# --- carve-out 1: BE (P3 TIGHTEN) elected over the demoted TP1 (P4 HOLD) ----
 
 
-def test_tp1_over_breakeven_elects_partial_and_suppresses_breakeven():
-    # Both P3; PARTIAL_EXIT (rank 3) out-reduces TIGHTEN_STOP (rank 6), so TP1 is elected and BE is
-    # suppressed (M9-visible). The residual BE-stop graft on the reduce is locked in test_service.py.
+def test_breakeven_outranks_the_demoted_tp1_touch():
+    # S3 (2026-07-27) INVERSION lock: TP1_REACHED is now P4/HOLD, so the P3 BREAKEVEN_EARNED tighten
+    # wins the co-fire by BAND (a judgment-zone touch never out-ranks a real profit-protect action) and
+    # the touch rides along as a suppressed observation (M9-visible).
     decision = resolve_manage_action(
         "pos-1",
         "frame-1",
         3,
         (_fact(Situation.TP1_REACHED), _fact(Situation.BREAKEVEN_EARNED)),
     )
-    assert decision.situation is Situation.TP1_REACHED
-    assert decision.action is ManageAction.PARTIAL_EXIT
-    assert set(decision.suppressed_situations) == {Situation.BREAKEVEN_EARNED}
+    assert decision.situation is Situation.BREAKEVEN_EARNED
+    assert decision.action is ManageAction.TIGHTEN_STOP
+    assert set(decision.suppressed_situations) == {Situation.TP1_REACHED}
 
 
 # --- carve-out 2: LADDER elected over PYRAMID (load-bearing alphabetical tie) -
@@ -366,9 +371,11 @@ _P0P1_FLATTEN_INVALIDATIONS = (
 
 
 @pytest.mark.parametrize("invalidation", _P0P1_FLATTEN_INVALIDATIONS)
-@pytest.mark.parametrize("partial", (Situation.TP1_REACHED, Situation.ADVERSE_LIQUIDITY_SHIFT))
+@pytest.mark.parametrize(
+    "partial", (Situation.REGIME_TRANSITION, Situation.ADVERSE_LIQUIDITY_SHIFT)
+)
 def test_invalidation_flatten_outranks_a_concurrent_partial(invalidation, partial):
-    # 42j-c #7 (Goal §4.4 정밀화 — the lattice half): a partial-class reduce (TP1 P3 / ADVERSE P2)
+    # 42j-c #7 (Goal §4.4 정밀화 — the lattice half): a partial-class reduce (REGIME P3 / ADVERSE P2)
     # co-firing a P0/P1 invalidation is out-ranked — the FLATTEN is elected and the partial suppressed.
     # This is the exception the doc now spells out: a P0/P1 flatten does NOT wait on a partial-fill
     # residual match; it closes the real current residual (``manage/intent.py`` _assemble_flatten sizes

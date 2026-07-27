@@ -76,7 +76,7 @@ from auto_trade.manage.adds import (
 )
 from auto_trade.manage.barrier_facts import (
     ProfitBarrierConfig,
-    classify_profit_barrier_situation,
+    classify_profit_barrier_read,
     pyramid_structure_reads,
 )
 from auto_trade.manage.charter import (
@@ -173,6 +173,7 @@ from auto_trade.observe.risk_score import (
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import Side
+from auto_trade.strategy.pattern_primitives import classify_approach_character
 
 # A RISK_INCREASE (ADD) route resolved but its intent could NOT be assembled this tick (no cell_key,
 # no planned add leg, or no add-band geometry) — a visible typed skip, never a crash. 07 submission
@@ -461,6 +462,12 @@ class ManageTickPlan:
     # restart's ``prior`` has a durable source and "why was this tick EXIT_PENDING / SEED" is
     # answerable. ``None`` only for a plan built without the lifecycle seam (a direct fixture).
     lifecycle_transition: Optional[LifecycleTransition] = None
+    # S3: the barrier-bank suppression audit trail (``"<character>|<predicts>|<approaching>|
+    # <barrier_id>"``) when the H1 approach judgment withheld the PROFIT_BARRIER_REJECTION bank this
+    # tick; ``None`` otherwise. The app journals it as a sparse decision key — without it the
+    # suppressed cohort (설계 §9의 검증 코호트) would leave no durable trace at all (3채널 REFUTE 합류
+    # finding: sensor-off).
+    barrier_bank_suppressed: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ManageDecision):
@@ -751,13 +758,30 @@ def run_manage_tick(
     # pyramid-on-break can never disagree about what "the structure" is. Injected by the composition
     # root (C6 — 다이얼 주입); ``None`` keeps the consumer defaults (byte-identical).
     resolved_barrier_config = profit_barrier_config or ProfitBarrierConfig()
-    barrier_facts = classify_profit_barrier_situation(
+    # S3 (레벨-터치 판단층): the H1 approach-character read judges the barrier touch. 🔴 TF lock —
+    # ``htf_candles`` (H1) ONLY, never ``candles`` (M3): the support/resistance study measured 1h/daily
+    # discrimination at 69% vs ~31-35% intraday, so an M3-fed organ runs but carries zero information
+    # (설계 SSOT §3.4). Pure call on already-closed-bar-validated bars — no I/O, no ports change.
+    # Fewer than 21 H1 bars (or an offline caller passing none) -> None -> missing, and the barrier
+    # fact fires exactly as before S3 (판단 결측은 현행 거동이지 판단이 아니다).
+    approach_read = (
+        classify_approach_character(htf_candles, position.side)
+        if htf_candles
+        else None
+    )
+    # The read splits OBSERVATION (a rejection happened) from JUDGMENT (bank it now?) — 2-lens
+    # REFUTE: the trail's structure caution, the pyramid/secondary 끝물 exclusion, and the journal
+    # key on the OBSERVATION, so an approach-suppressed bank never relaxes the protective tier or
+    # opens a risk-increase gate on the very bar structure rejected price.
+    barrier_read = classify_profit_barrier_read(
         frame,
         level_book,
         candles,
         favorable_r=favorable_r,
         config=resolved_barrier_config,
+        approach=approach_read,
     )
+    barrier_facts = barrier_read.facts
     # Strategy coordinates begin judgment; they are not direct action triggers. Both facts are P4
     # HOLD observations, so P0/P1 safety and P3 signal/structure exits still win, while a separately
     # confirmed P5 add can use the existing augmentation lane after its fresh 06 approval.
@@ -841,7 +865,10 @@ def run_manage_tick(
     # gate — yet a pyramid must not be assembled beside it. Computed over ALL pre-add fact sets (incl.
     # ``hard_facts`` — TIME_BUDGET_EXHAUSTED is a hard fact) so every producer of a block situation is
     # covered.
-    pyramid_blocked_by_adverse_context = any(
+    # S3: keyed on the barrier OBSERVATION, not the fact — an approach-suppressed bank still means
+    # structure rejected price this bar (설계 §834: panic 접근 위의 증량은 소진 위험이라 보수), so the
+    # 끝물 exclusion must hold for PYRAMID and SECONDARY alike even while the P3 bank is withheld.
+    pyramid_blocked_by_adverse_context = barrier_read.rejection_observed or any(
         fact.situation in _PYRAMID_BLOCK_SITUATIONS
         for fact in (
             *hard_facts,
@@ -1054,7 +1081,9 @@ def run_manage_tick(
     # candidate was accepted) — journaled as ``no_stop_candidate:<code>`` by the assembler.
     tighten_abstain: Optional[str] = None
     if prelim.action is ManageAction.PARTIAL_EXIT:
-        # TP1∩BE carve-out (42j-a, lead judgment = graft): when TP1_REACHED (PARTIAL_EXIT, elected)
+        # PARTIAL∩BE carve-out (42j-a, lead judgment = graft; born as TP1∩BE — TP1_REACHED is P4 HOLD
+        # since S3, and the code was always gated on the ELECTED action, so it now serves every
+        # elected partial): when a PARTIAL_EXIT elect
         # co-fires with BREAKEVEN_EARNED (TIGHTEN_STOP, suppressed), also compute the breakeven stop
         # (``breakeven_stop`` = the NET-BE line ``payoff.net_breakeven_price`` = entry ± the round-trip
         # fee, since 2026-07-23 #3) and ride it on the geometry's stop_price slot. The exit
@@ -1156,6 +1185,7 @@ def run_manage_tick(
             # two lanes fail safe in opposite directions).
             current_regime=current_regime,
             continuation_intact=not pyramid_reads.continuation_caution,
+            barrier_rejection_observed=barrier_read.rejection_observed,
         )
         if tighten_outcome.stop is not None:
             proposed_geometry = ProposedGeometry(stop_price=tighten_outcome.stop)
@@ -1425,6 +1455,7 @@ def run_manage_tick(
         add_intent=add_intent,
         cancel_resting=cancel_resting,
         lifecycle_transition=lifecycle,
+        barrier_bank_suppressed=barrier_read.bank_suppressed_by,
     )
 
 
@@ -1699,6 +1730,7 @@ def _runner_slack_mult(
     current_regime: Optional[MarketRegime] = None,
     continuation_intact: bool = False,
     proof_r: Optional[float] = None,
+    barrier_rejection_observed: bool = False,
 ) -> float:
     """Winner-runner trail slack multiplier — a 3-tier trend-strength dial (1.0 = pre-S2 byte-identical).
 
@@ -1745,10 +1777,15 @@ def _runner_slack_mult(
     is_proven_runner = (_finite(max_favorable_r) or 0.0) >= proven_bar
     if not (runner_confirmed and is_proven_runner):
         return 1.0
-    # Structure caution: a barrier rejection fired, or there is no runway ahead (barrier too close /
-    # unusable book). Withhold the WIDE tier — keep the pre-fix 1.5 mid tier (never tighter).
+    # Structure caution: a barrier rejection was OBSERVED this bar (fired fact OR an S3
+    # approach-suppressed bank — the observation survives the judgment), or there is no runway ahead
+    # (barrier too close / unusable book). Withhold the WIDE tier — keep the pre-fix 1.5 mid tier
+    # (never tighter). Keying only on the fact would let the S3 suppression widen the very trail
+    # that the suppression's own risk argument assumes keeps governing (safety REFUTE S2).
     structure_caution = (
-        Situation.PROFIT_BARRIER_REJECTION in firing_situations or not continuation_intact
+        Situation.PROFIT_BARRIER_REJECTION in firing_situations
+        or barrier_rejection_observed
+        or not continuation_intact
     )
     if current_regime is MarketRegime.TREND and not structure_caution:
         return config.trail_runner_slack_strong
@@ -1769,6 +1806,7 @@ def _tighten_stop_candidate(
     firing_situations: frozenset[Situation] = frozenset(),
     current_regime: Optional[MarketRegime] = None,
     continuation_intact: bool = False,
+    barrier_rejection_observed: bool = False,
 ) -> StopCandidateOutcome:
     """The protective stop a TIGHTEN_STOP decision proposes, or an ATTRIBUTED abstain (F8).
 
@@ -1822,6 +1860,7 @@ def _tighten_stop_candidate(
         current_regime=current_regime,
         continuation_intact=continuation_intact,
         proof_r=proof_r,
+        barrier_rejection_observed=barrier_rejection_observed,
     )
     trail = runner_trail_stop_outcome(
         frame, level_book, candles, conviction, config,

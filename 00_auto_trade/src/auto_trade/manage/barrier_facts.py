@@ -29,12 +29,18 @@ import math
 from typing import Mapping, Optional, Sequence
 
 from auto_trade.levels.models import Level, LevelBook, LevelBookQuality, LevelKind
-from auto_trade.levels.query import nearest_resistance, nearest_support
+from auto_trade.levels.query import (
+    level_horizon_seconds,
+    nearest_resistance,
+    nearest_support,
+    timeframe_rank_seconds,
+)
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.indicators import wilder_atr
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.strategy.models import Side
+from auto_trade.strategy.pattern_primitives import ApproachCharacter
 
 # Major VPVR structure only (strong volume acceptance) — the SAME kinds runner_trail_stop anchors to
 # (payoff._MAJOR_ANCHOR_KINDS), so the trail and the barrier read one structure SSOT.
@@ -117,38 +123,126 @@ class ProfitBarrierConfig:
         )
 
 
-def classify_profit_barrier_situation(
+def _panic_break_suppresses_bank(
+    approach: Optional[ApproachCharacter], side: Side
+) -> bool:
+    """S3 (층1 봉합 1차): does the H1 approach character overrule the one-bar rejection bank?
+
+    The support/resistance study (5y, pooled n=5,009 — 설계 SSOT §3.2) measured that a PANIC approach
+    into the barrier in the THESIS direction resolves as a BREAK of the level far above base rate
+    (resistance: RSI>=70 + vol>=2x + sharp -> 82.0% break, n-cell; support capitulation -> 69%
+    breakdown), so banking a winner on a single wick-through-close-back bar right after such an
+    approach forfeits the statistically dominant continuation. Only that one measured cell suppresses
+    the bank:
+
+    * ``approach is None`` — MISSING (fewer than 21 H1 bars OR an uncomputable RSI), never a
+      judgment: fire as today.
+    * ``approaching`` must be the face this position banks against (LONG banks at resistance, SHORT
+      at support). NOTE (quant REFUTE, tautology made explicit): for the REAL organ this face check
+      and the ``thesis_aligned`` check below are equivalent under ``predicts == "break"``
+      (``pattern_primitives`` derives ``post_dir`` from the face), so today they are ONE gate worn
+      as three. Both are kept as REDUNDANT BELTS: if the face derivation or the alignment mapping
+      ever changes independently, neither loosening can silently widen this suppression.
+    * ``predicts == "break"`` with ``thesis_aligned`` — the panic cell in the profit direction.
+      ``orderly``/``hold`` (level holds 74%) and ``neutral``/``ambiguous`` keep the current bank.
+
+    The suppression cancels the JUDGMENT (the P3 bank), never the OBSERVATION: the caller receives
+    ``rejection_observed=True`` on the read so the trail's structure caution, the pyramid/secondary
+    끝물 exclusion, and the journal all still see that structure rejected price this bar (2-lens
+    REFUTE — three consumers keyed on the fact's existence would otherwise be relaxed by the very
+    judgment that assumed they keep governing).
+    """
+    if approach is None:
+        return False
+    expected_face = "resistance" if side is Side.LONG else "support"
+    if approach.approaching != expected_face:
+        return False
+    return approach.predicts == "break" and approach.thesis_aligned is True
+
+
+#: The study's discrimination is a property of 1h/daily levels (69% vs ~31-35% intraday — 설계 §3.2
+#: TF 행). ``nearest_support/resistance`` here deliberately reads the WHOLE book (the M3-judge
+#: self-coherence contract, ``levels/query.py`` 면제 주석), so the rejected barrier itself may be a
+#: low-TF node — and suppressing a bank at a 3m HVN with an H1-level statistic would apply the study
+#: OUTSIDE its cohort on exactly the noisiest levels (quant REFUTE F2). The judgment therefore only
+#: engages when the rejected barrier's own horizon is at least H1; the H1 constant is the SAME
+#: study anchor the organ's series TF uses, not a new dial.
+_SUPPRESSION_MIN_HORIZON_SECONDS = timeframe_rank_seconds(Timeframe.H1)
+
+
+def _barrier_is_suppressible(barrier: Level) -> bool:
+    horizon = level_horizon_seconds(barrier)
+    return horizon is not None and horizon >= _SUPPRESSION_MIN_HORIZON_SECONDS
+
+
+@dataclass(frozen=True)
+class BarrierRejectionRead:
+    """The S3b rejection read split into OBSERVATION and JUDGMENT (S3, 2-lens REFUTE).
+
+    * ``facts`` — the 0-or-1 ``PROFIT_BARRIER_REJECTION`` fact (the bank). Empty when no rejection
+      was observed OR the approach judgment suppressed the bank.
+    * ``rejection_observed`` — the OBSERVATION: the last closed bar pierced the opposing major
+      barrier and closed back on the adverse side, on a bankable winner (every pre-S3 abstain —
+      flat / latched episode / non-winner / unusable book / no candle / no barrier / decisive
+      break — leaves this False, so a caller reading it sees exactly the pre-S3 fact cohort plus
+      the suppressed ticks). Consumers that need "structure rejected price here" (trail caution,
+      pyramid/secondary 끝물 exclusion) key on THIS, never on ``facts`` being non-empty.
+    * ``bank_suppressed_by`` — the JUDGMENT's audit trail when it suppressed:
+      ``"<character>|<predicts>|<approaching>|<barrier_id>"``. Journaled as a sparse decision key so
+      the suppressed cohort stays measurable (the design's §9 검증 코호트 is exactly these ticks).
+    """
+
+    facts: tuple[SituationFact, ...]
+    rejection_observed: bool = False
+    bank_suppressed_by: Optional[str] = None
+
+
+_NO_REJECTION = BarrierRejectionRead(facts=())
+
+
+def classify_profit_barrier_read(
     frame: ManageFrame,
     level_book: LevelBook,
     candles: Sequence[CandleBar],
     *,
     favorable_r: Optional[float],
     config: ProfitBarrierConfig,
-) -> tuple[SituationFact, ...]:
-    """Emit 0-or-1 ``PROFIT_BARRIER_REJECTION`` when a winning move is REJECTED at its opposing barrier.
+    approach: Optional[ApproachCharacter] = None,
+) -> BarrierRejectionRead:
+    """The S3b rejection read: 0-or-1 ``PROFIT_BARRIER_REJECTION`` + the observation/judgment split.
 
     ``candles`` MUST be closed bars sliced to the coherent watermark (same contract as
     ``runner_trail_stop`` — the last bar is read and an unclosed bar would repaint / lookahead).
-    Abstains (``()``) on a flat/unevaluable/non-winner position, an unusable book, no candle, no major
-    barrier on the profit side, a decisive break-through, or a bar that never reached the barrier.
+    Abstains (``_NO_REJECTION``) on a flat/unevaluable/non-winner position, an unusable book, no
+    candle, no major barrier on the profit side, a decisive break-through, or a bar that never
+    reached the barrier.
+
+    ``approach`` (S3) is the H1 approach-character read — the judgment layer on top of the touch:
+    a panic thesis-direction approach (the study's 82%/69% break cell) suppresses the immediate bank
+    (see :func:`_panic_break_suppresses_bank`), but ONLY at a barrier whose own horizon is >= H1
+    (:func:`_barrier_is_suppressible` — the study cohort). It MUST be classified from the H1 series
+    (``classify_approach_character(htf_candles, side)``): the study measured 1h/daily levels at 69%
+    discrimination vs ~31-35% intraday, so an M3-fed read is noise wearing a judgment's face.
+    ``None`` = missing = the pre-S3 behavior, byte-identical.
     """
     position = frame.position
     if position.open_quantity <= 0:
-        return ()
+        return _NO_REJECTION
     # SELF-LATCH (quant REFUTE S1 fix): once a partial-exit episode is open, abstain. A stateless
     # barrier fact would otherwise re-fire and re-win the P3 election every tick price hovers at the
     # level — banking once (cap-exhausted) then HOLDing while it SUPPRESSES the protective trail
     # (EXHAUSTION_GIVEBACK), freezing the runner SL (the c527 class). Banking ONCE to OPEN the episode,
     # then yielding, lets the trail ratchet the SL as the runner gives back.
     if position.partial_episode_consumed:
-        return ()
+        return _NO_REJECTION
     fav = favorable_r
     if fav is None or not math.isfinite(fav) or fav < config.min_favorable_r:
-        return ()  # bank a real winner only — a barrier touch on a loser is not a take-profit
+        # bank a real winner only — a barrier touch on a loser is not a take-profit
+        return _NO_REJECTION
     if level_book.quality is LevelBookQuality.UNUSABLE:
-        return ()
+        return _NO_REJECTION
     if not candles:
-        return ()
+        return _NO_REJECTION
     bar = candles[-1]  # last CLOSED bar (caller slices to the coherent watermark)
     mark = frame.mark_price
     side = position.side
@@ -156,37 +250,83 @@ def classify_profit_barrier_situation(
     if side is Side.SHORT:
         barrier = nearest_support(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
         if barrier is None:
-            return ()
+            return _NO_REJECTION
         level = barrier.mid
         # REJECTION: the bar pierced the support intrabar (low <= level) yet CLOSED back above it —
         # the breakdown failed, the support held, the down-move stalled → bank. A close AT/below the
         # level is a break (or breaking) → do not fire, let the runner / invalidation govern.
-        if bar.low <= level < bar.close:
-            return (_barrier_fact(frame, barrier.id, level, mark),)
-        return ()
+        if not (bar.low <= level < bar.close):
+            return _NO_REJECTION
+    else:
+        # LONG (mirror): rejected at the nearest major resistance above.
+        barrier = nearest_resistance(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
+        if barrier is None:
+            return _NO_REJECTION
+        level = barrier.mid
+        if not (bar.high >= level > bar.close):
+            return _NO_REJECTION
 
-    # LONG (mirror): rejected at the nearest major resistance above.
-    barrier = nearest_resistance(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
-    if barrier is None:
-        return ()
-    level = barrier.mid
-    if bar.high >= level > bar.close:
-        return (_barrier_fact(frame, barrier.id, level, mark),)
-    return ()
+    # A rejection WAS observed on a bankable winner. The judgment may cancel the bank, never the
+    # observation (S3 — trail caution / 끝물 exclusion / journal all keep seeing this).
+    if _barrier_is_suppressible(barrier) and _panic_break_suppresses_bank(approach, side):
+        assert approach is not None  # _panic_break_suppresses_bank(None, ...) is False
+        return BarrierRejectionRead(
+            facts=(),
+            rejection_observed=True,
+            bank_suppressed_by=(
+                f"{approach.character}|{approach.predicts}|"
+                f"{approach.approaching}|{barrier.id}"
+            ),
+        )
+    return BarrierRejectionRead(
+        facts=(_barrier_fact(frame, barrier.id, level, mark, approach),),
+        rejection_observed=True,
+    )
+
+
+def classify_profit_barrier_situation(
+    frame: ManageFrame,
+    level_book: LevelBook,
+    candles: Sequence[CandleBar],
+    *,
+    favorable_r: Optional[float],
+    config: ProfitBarrierConfig,
+    approach: Optional[ApproachCharacter] = None,
+) -> tuple[SituationFact, ...]:
+    """Fact-only view of :func:`classify_profit_barrier_read` (single source — a thin projection)."""
+    return classify_profit_barrier_read(
+        frame,
+        level_book,
+        candles,
+        favorable_r=favorable_r,
+        config=config,
+        approach=approach,
+    ).facts
 
 
 def _barrier_fact(
-    frame: ManageFrame, barrier_id: str, level: float, mark: float
+    frame: ManageFrame,
+    barrier_id: str,
+    level: float,
+    mark: float,
+    approach: Optional[ApproachCharacter],
 ) -> SituationFact:
+    refs = [
+        f"frame:{frame.frame_id}",
+        f"barrier:{barrier_id}",
+        f"barrier_level:{level}",
+        f"mark:{mark}",
+    ]
+    if approach is not None:
+        # Judgment audit trail: WHICH approach read let this bank fire (S3). Absent when missing.
+        refs.append(
+            "approach:"
+            f"{approach.character}|{approach.predicts}|{approach.approaching}"
+        )
     return SituationFact(
         situation=Situation.PROFIT_BARRIER_REJECTION,
         observed_at=frame.observed_at,
-        evidence_refs=(
-            f"frame:{frame.frame_id}",
-            f"barrier:{barrier_id}",
-            f"barrier_level:{level}",
-            f"mark:{mark}",
-        ),
+        evidence_refs=tuple(refs),
     )
 
 
@@ -348,8 +488,12 @@ def pyramid_structure_reads(
 __all__ = [
     "PROFIT_BARRIER_MIN_FAVORABLE_R_KEY",
     "PYRAMID_MIN_ROOM_ATR_KEY",
+    "BarrierRejectionRead",
     "ProfitBarrierConfig",
     "PyramidStructureReads",
+    "classify_profit_barrier_read",
     "classify_profit_barrier_situation",
     "pyramid_structure_reads",
 ]
+# _panic_break_suppresses_bank stays module-private: the judgment belongs to this fact alone (S4's
+# realized-action facts get their own conditioners; sharing this one would couple their cohorts).

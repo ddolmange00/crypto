@@ -23,18 +23,23 @@ class Situation(str, Enum):
     SCENARIO_EXPIRED = "scenario_expired"
     ADVERSE_LIQUIDITY_SHIFT = "adverse_liquidity_shift"
     REVERSAL_EVIDENCE = "reversal_evidence"
+    # S3 전담팀 (2026-07-27): DEMOTED to a P4 HOLD judgment-zone observation (was P3 PARTIAL_EXIT —
+    # the "어디 닿으면 딱" archetype). The legacy exit_policy=None coordinate touch now only OPENS
+    # judgment, like TARGET_ZONE_REACHED; actual reduction is decided by the signal/structure exits.
     TP1_REACHED = "tp1_reached"
     # S4 (2026-07-22): a WINNER whose declared signal (ExitPolicy.thesis_kind) has decayed enough to
-    # scale out — the signal-driven partial that REPLACES TP1_REACHED for ExitPolicy scenarios
-    # (청산 = 가격 목표 도달이 아니라 신호가 죽어서). Same P3_PROFIT_PROTECT band / PARTIAL_EXIT action
-    # as TP1_REACHED; the two never both drive a scenario because the frame suppresses take_profit_1
-    # when an exit_policy is present (single path).
+    # scale out — the signal-driven partial that REPLACES the legacy TP1 price-target partial for
+    # ExitPolicy scenarios (청산 = 가격 목표 도달이 아니라 신호가 죽어서). P3_PROFIT_PROTECT band /
+    # PARTIAL_EXIT action; the two never both drive a scenario because the frame suppresses
+    # take_profit_1 when an exit_policy is present (single path).
     SIGNAL_DECAY = "signal_decay"
     # S3b (2026-07-25 대표님 goal): a WINNER whose move was REJECTED at its opposing profit barrier —
     # a short's nearest major support held (close back above after piercing it) / a long's resistance
     # held. The move STALLED at structure (a 4h-trend-reversal-in-the-making); bank the profit AT the
     # barrier instead of riding back to the invalidation. Same P3_PROFIT_PROTECT / PARTIAL_EXIT band as
-    # TP1_REACHED / SIGNAL_DECAY — a structure take-profit, symmetric long/short.
+    # SIGNAL_DECAY — a structure take-profit, symmetric long/short. S3 (2026-07-27): the bank is
+    # approach-character conditional — a panic thesis-direction H1 approach (the study's 82%/69%
+    # break cell) suppresses the immediate bank (manage/barrier_facts._panic_break_suppresses_bank).
     PROFIT_BARRIER_REJECTION = "profit_barrier_rejection"
     BREAKEVEN_EARNED = "breakeven_earned"
     EXHAUSTION_GIVEBACK = "exhaustion_giveback"

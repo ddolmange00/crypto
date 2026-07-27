@@ -33,6 +33,7 @@ from auto_trade.manage.service import (
     ManageTickPlan,
     run_manage_tick,
 )
+from auto_trade.observe.models import MarketRegime
 from auto_trade.strategy.models import Side
 from tests.auto_trade.manage.test_service import (
     _CONFIG,
@@ -53,7 +54,16 @@ def _mirror(price):
     return None if price is None else 2 * _ENTRY - price
 
 
-def _run(frame, *, pending=None, favorable_r=None, max_favorable_r=None, has_unknown_orders=False):
+def _run(
+    frame,
+    *,
+    pending=None,
+    favorable_r=None,
+    max_favorable_r=None,
+    has_unknown_orders=False,
+    current_regime=None,
+    birth_regime=None,
+):
     return run_manage_tick(
         frame,
         candles=(),
@@ -66,7 +76,21 @@ def _run(frame, *, pending=None, favorable_r=None, max_favorable_r=None, has_unk
         lifecycle_pending=pending,
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
+        current_regime=current_regime,
+        birth_regime=birth_regime,
     )
+
+
+# The PARTIAL_EXIT driver for this module (S3 2026-07-27: the legacy TP1 price touch is a P4 HOLD
+# zone-fact, so a quantity-partial is now driven by a real judgment fact). REGIME_TRANSITION is the
+# P3 PARTIAL_EXIT base under the neutral conviction used here.
+_PARTIAL_REGIMES = dict(
+    current_regime=MarketRegime.RANGE, birth_regime=MarketRegime.TREND
+)
+
+
+def _run_partial(frame, **kwargs):
+    return _run(frame, **_PARTIAL_REGIMES, **kwargs)
 
 
 def _short_frame(**kwargs):
@@ -141,13 +165,11 @@ _PENDING_CASES = tuple(
 
 @pytest.mark.parametrize("pending", _PENDING_CASES, ids=lambda p: f"{p.prior}-{p.exit_pending}-{p.within_grace}")
 def test_any_restored_pending_state_leaves_the_decision_identical(pending):
-    baseline = _run(_frame(_position(take_profit_1=105.0), mark_price=106.0))
-    restored = _run(
-        _frame(_position(take_profit_1=105.0), mark_price=106.0), pending=pending
-    )
-    # The elected TP1 partial (situation/action/geometry/directive/journal) is invariant …
+    baseline = _run_partial(_frame(_position(), mark_price=106.0))
+    restored = _run_partial(_frame(_position(), mark_price=106.0), pending=pending)
+    # The elected partial (situation/action/geometry/directive/journal) is invariant …
     assert _decision_identity(restored) == _decision_identity(baseline)
-    assert restored.decision.situation is Situation.TP1_REACHED
+    assert restored.decision.situation is Situation.REGIME_TRANSITION
     assert restored.decision.action is ManageAction.PARTIAL_EXIT
     # … while the lifecycle LABEL follows the restored durable state.
     assert restored.lifecycle_transition is not None
@@ -207,8 +229,8 @@ def test_unknown_orders_still_dominate_a_restored_pending_exit():
 
 
 def _partial_frame():
-    # TP1 reached -> PARTIAL_EXIT elected (the only quantity-partial reduce).
-    return _frame(_position(take_profit_1=105.0), mark_price=106.0)
+    # REGIME_TRANSITION (driven via ``_run_partial``) -> PARTIAL_EXIT elected (a quantity-partial reduce).
+    return _frame(_position(), mark_price=106.0)
 
 
 def _fresh_pending(**overrides):
@@ -226,8 +248,8 @@ def _fresh_pending(**overrides):
 def test_a_fresh_in_flight_exit_suppresses_a_second_partial():
     # The measured defect (two 50% intents flattening a position) is prevented here, one layer above
     # the store: the elected PARTIAL_EXIT assembles NO directive and journals a typed reason.
-    plan = _run(_partial_frame(), pending=_fresh_pending())
-    assert plan.decision.situation is Situation.TP1_REACHED
+    plan = _run_partial(_partial_frame(), pending=_fresh_pending())
+    assert plan.decision.situation is Situation.REGIME_TRANSITION
     assert plan.decision.action is ManageAction.PARTIAL_EXIT  # the decision is unchanged …
     assert plan.directive is None  # … but no second reduce is issued
     assert plan.reason == REASON_EXIT_ALREADY_IN_FLIGHT
@@ -252,7 +274,7 @@ def test_a_fresh_in_flight_exit_suppresses_a_second_partial():
     ],
 )
 def test_an_unprovable_or_absent_in_flight_exit_never_suppresses(pending):
-    plan = _run(_partial_frame(), pending=pending)
+    plan = _run_partial(_partial_frame(), pending=pending)
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert plan.directive is not None  # the partial is issued (fail-open on this axis)
     assert plan.reason != REASON_EXIT_ALREADY_IN_FLIGHT

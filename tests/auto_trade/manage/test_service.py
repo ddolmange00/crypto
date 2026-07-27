@@ -118,7 +118,13 @@ def _frame(
     )
 
 
-def _run(frame: ManageFrame, *, candles=()) -> ManageTickPlan:
+def _run(
+    frame: ManageFrame,
+    *,
+    candles=(),
+    current_regime=None,
+    birth_regime=None,
+) -> ManageTickPlan:
     return run_manage_tick(
         frame,
         candles=candles,
@@ -127,6 +133,8 @@ def _run(frame: ManageFrame, *, candles=()) -> ManageTickPlan:
         config=_CONFIG,
         now=NOW,
         directive_ttl_sec=_TTL,
+        current_regime=current_regime,
+        birth_regime=birth_regime,
         has_unknown_orders=False,
     )
 
@@ -170,12 +178,33 @@ def test_protection_debt_resolves_to_a_rearm_directive() -> None:
     assert plan.reason == "accepted"
 
 
-def test_tp1_reached_resolves_to_a_partial_reduce_with_the_scaleout_fraction() -> None:
-    # mark 106 >= tp1 105 (LONG); protected == open so no protection debt preempts.
+def test_a_lone_tp1_touch_is_a_p4_hold_observation() -> None:
+    # S3 (2026-07-27, 설계 SSOT §8): the legacy price-touch partial is DEMOTED to a P4 HOLD zone-fact.
+    # mark 106 >= tp1 105 (LONG); protected == open so no protection debt preempts — and the tick now
+    # produces NO directive at all: the touch merely opens judgment.
     position = _position(open_quantity=1.0, take_profit_1=105.0)
     plan = _run(_frame(position, mark_price=106.0))
 
     assert plan.decision.situation is Situation.TP1_REACHED
+    assert plan.decision.action is ManageAction.HOLD
+    assert plan.decision.priority is Priority.P4_HOLD
+    assert plan.decision.required_downstream_route is DownstreamRoute.NONE
+    assert plan.directive is None
+    assert plan.reason == REASON_HOLD
+
+
+def test_a_partial_exit_carries_the_scaleout_fraction_and_balances_the_residual() -> None:
+    # The partial MACHINE (fraction -> reduce quantity + residual supersede) is unchanged by the S3
+    # demotion; only its DRIVER moved off the bare TP1 touch. REGIME_TRANSITION (P3 PARTIAL_EXIT base
+    # under a neutral conviction) drives it here.
+    position = _position(open_quantity=1.0)
+    plan = _run(
+        _frame(position, mark_price=106.0),
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+    )
+
+    assert plan.decision.situation is Situation.REGIME_TRANSITION
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     # A neutral conviction takes the config base scale-out fraction and folds it into the plan.
     assert plan.decision.proposed_geometry is not None

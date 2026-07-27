@@ -246,6 +246,15 @@ class ManageDecisionRecord:
     signal_same_weapons: Optional[int] = None
     signal_opposite_count: Optional[int] = None
     signal_opposite_weapons: Optional[int] = None
+    # ---- S3 barrier-bank suppression audit (2026-07-27) ------------------------------------------
+    # ``"<character>|<predicts>|<approaching>|<barrier_id>"`` when the H1 approach judgment withheld
+    # this tick's PROFIT_BARRIER_REJECTION bank; None otherwise. CONTENT (inside the digest, sparse):
+    # it is a pure function of the frame's own tick inputs (closed H1 bars + level book at the
+    # watermark), so a frozen frame re-record recomputes the identical value — no phantom-conflict
+    # hazard, and a divergence IS a genuine one. Without this key the suppressed cohort (the exact
+    # 검증 코호트 설계 §9 demands for the 82%/69% cell) would leave no durable trace (sensor-off,
+    # 3채널 REFUTE 합류 finding).
+    barrier_bank_suppressed: Optional[str] = None
     # Slice-11 (0-A honesty): False marks a LEGACY row whose stored payload predates ``available_at``
     # — the field above then holds the conservative ``observed_at`` fallback, which is a PLACEHOLDER,
     # not a measured availability. A legacy decision that carried kill knowledge could truly have become
@@ -518,6 +527,7 @@ def build_decision_record(
     pending: Optional[LifecyclePendingFacts] = None,
     cell_key: Optional[CellKey] = None,
     signal_flow: Optional[SignalFlowCensus] = None,
+    barrier_bank_suppressed: Optional[str] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
 
@@ -617,6 +627,7 @@ def build_decision_record(
         signal_opposite_weapons=(
             None if signal_flow is None else signal_flow.opposite_weapons
         ),
+        barrier_bank_suppressed=barrier_bank_suppressed,
         cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
         cell_regime=None if cell_key is None else cell_key.regime,
         cell_side=None if cell_key is None else cell_key.side.value,
@@ -694,6 +705,9 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "signal_same_weapons",
     "signal_opposite_count",
     "signal_opposite_weapons",
+    # S3 barrier-bank suppression — CONTENT (inside the digest): a pure function of the frame's own
+    # tick inputs, so a frozen-frame re-record recomputes identically (no phantom conflict).
+    "barrier_bank_suppressed",
 )
 
 
@@ -826,6 +840,8 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         signal_same_weapons=payload.get("signal_same_weapons"),
         signal_opposite_count=payload.get("signal_opposite_count"),
         signal_opposite_weapons=payload.get("signal_opposite_weapons"),
+        # S3 barrier-bank suppression audit: absent -> None (a pre-slice row / no suppression).
+        barrier_bank_suppressed=payload.get("barrier_bank_suppressed"),
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],

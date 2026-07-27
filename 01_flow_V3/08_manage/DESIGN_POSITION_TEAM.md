@@ -1978,7 +1978,7 @@ DevStop 1991). 2004년 **>50,000 데이터포인트**·상품·금융 선물 전
 | 손절 (하드 안전) | `LIQUIDATION_IMMINENT`·`KILL_EXIT_REQUIRED` | `FULL_EXIT` | P0·P1 | `priority.py:43`·`:49-51` |
 | 익절 (신호 소진) | `SIGNAL_DECAY` | `PARTIAL_EXIT` | P3 | `priority.py:98` |
 | 익절 (구조 거절) | `PROFIT_BARRIER_REJECTION` | `PARTIAL_EXIT` | P3 | `priority.py:105-107` |
-| 익절 (레거시 가격) | `TP1_REACHED` | `PARTIAL_EXIT` | P3 | `priority.py:92` |
+| 익절 (레거시 가격) | `TP1_REACHED` | ~~`PARTIAL_EXIT` P3~~ → **`HOLD` P4 (S3 강등 완료 2026-07-27)** — 좌표 터치 = 판단 개시 | P4 | `priority.py` `_POLICY` TP1 행 |
 | 홀딩 | `TREND_ALIVE`·`HEALTHY_PULLBACK`·`MACRO_FAVORABLE_HOLD`·`NO_MATERIAL_CHANGE` | `TIGHTEN_STOP`/`HOLD` | P4 | `priority.py:132-133`·`:187`·`:190` |
 | 조기청산 (논지 사망) | `THESIS_DISQUALIFIER_FIRED` | `FULL_EXIT` | P1 | `priority.py:56-59` |
 | 조기청산 (유동성) | `ADVERSE_LIQUIDITY_SHIFT` | `PARTIAL_EXIT` | P2 | `priority.py:77-80` |

@@ -319,7 +319,10 @@ def test_end_to_end_liquidation_beats_lower_priority_via_resolver():
     assert Situation.TIME_BUDGET_EXHAUSTED in decision.suppressed_situations
 
 
-def test_end_to_end_lone_tp1_yields_partial_exit():
+def test_end_to_end_lone_tp1_yields_hold():
+    # S3 (2026-07-27, 설계 SSOT §8): the legacy price-touch TP1 is DEMOTED to a P4 HOLD
+    # zone-fact. The classifier still emits the touch (it opens judgment), but a LONE touch
+    # no longer reduces the position by itself — a real P3 signal/structure fact must decide.
     # Guard present + unbreached so only TP1 fires (no degraded fact to override it).
     pos = _position(side=Side.LONG, take_profit_1=105.0, liquidation_guard_price=95.0)
     frame = _frame(mark_price=106.0, position=pos)
@@ -331,7 +334,8 @@ def test_end_to_end_lone_tp1_yields_partial_exit():
         facts,
     )
     assert decision.situation is Situation.TP1_REACHED
-    assert decision.action is ManageAction.PARTIAL_EXIT
+    assert decision.action is ManageAction.HOLD
+    assert decision.priority is Priority.P4_HOLD
 
 
 def test_end_to_end_healthy_frame_holds_via_resolver():

@@ -1687,6 +1687,9 @@ class ManageExecutionPipeline:
                 cell_key=cell_key,
                 # S7: the signal-arrival census (None -> the four keys stay absent).
                 signal_flow=signal_flow,
+                # S3: the barrier-bank suppression audit (None -> the key stays absent) — the only
+                # durable trace of an approach-suppressed bank tick (sensor-off REFUTE fix).
+                barrier_bank_suppressed=plan.barrier_bank_suppressed,
             )
         except Exception:  # never let record assembly abort the tick
             logger.warning(
@@ -2299,16 +2302,16 @@ class ManageExecutionPipeline:
             return _Outcome(flattened=True)
 
         if isinstance(directive, ReduceDirective):
-            # A TP1 partial banks the tp1_consumed marker ATOMICALLY with the reduce fill (42i-a
-            # repeated-TP1 fix) — committed only on a full fill, so the next tick's frame suppresses
-            # the target. Gated on TP1_REACHED being AMONG THE FIRING situations (elected OR
-            # suppressed), not just elected: TP1_REACHED and REGIME_TRANSITION share P3 + PARTIAL_EXIT
-            # and the resolver's alphabetical tiebreak elects REGIME_TRANSITION, suppressing TP1 —
-            # but the partial STILL banks the TP1 target (a reduce at/above TP1 happened this tick),
-            # else the next tick re-fires TP1 into a double partial. The attribution label stays the
-            # elected situation (M9 consumes suppressed_situations); only the marker banks. We are
-            # inside the ReduceDirective branch, so a PARTIAL actually executes; a HOLD-downgrade
-            # (conviction-softened) never reaches here, so it correctly does not bank.
+            # A partial at/past the TP1 coordinate banks the tp1_consumed marker ATOMICALLY with the
+            # reduce fill (42i-a repeated-TP1 fix) — committed only on a full fill, so the next
+            # tick's frame suppresses the target. Gated on TP1_REACHED being AMONG THE FIRING
+            # situations (elected OR suppressed), not just elected. Since S3 the fact is P4 HOLD
+            # (never elected beside a partial), so on this branch it is always a SUPPRESSED
+            # observation under the elected P<=3 partial — the marker still banks (a reduce at/past
+            # the coordinate consumed it; keeping the fact firing forever would only churn the
+            # journal). The attribution label stays the elected situation (M9 consumes
+            # suppressed_situations); only the marker banks. We are inside the ReduceDirective
+            # branch, so a PARTIAL actually executes; a HOLD tick never reaches here.
             tp1_partial = (
                 plan.decision.situation is Situation.TP1_REACHED
                 or Situation.TP1_REACHED in plan.decision.suppressed_situations

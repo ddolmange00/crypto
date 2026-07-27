@@ -91,11 +91,15 @@ class _FakeCalibration:
         )
 
 
-def _publish_mark(assembled, mark, watermark):
+def _publish_mark(assembled, mark, watermark, *, regime=MarketRegime.TREND):
     """Publish a coherent BTCUSDT mark snapshot AT ``watermark`` (== the portfolio-read instant).
 
     The real portfolio reducer's mark reader requires ``coherent_watermark == watermark`` exactly, so
     the ADD's ``portfolio_port.current(now)`` (now == watermark) can price the position risk.
+
+    ``regime`` defaults to the fixture's OPEN-time regime ('trend'), so REGIME_TRANSITION stays silent.
+    A caller that needs a PARTIAL_EXIT driver passes a shifted regime (S3 2026-07-27: the bare TP1
+    price touch is a P4 HOLD observation and no longer drives a partial by itself).
     """
     from auto_trade.observe.quality import Observed
 
@@ -118,7 +122,7 @@ def _publish_mark(assembled, mark, watermark):
             candles={Timeframe.M3: (candle,)},
             data_health=DataHealth(DataHealthState.HEALTHY),
             market_conditions=MarketConditionSet(
-                MarketRegime.TREND, frozenset(), ("add-test",), BASE, 1
+                regime, frozenset(), ("add-test",), BASE, 1
             ),
         )
     )
@@ -1020,9 +1024,12 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
     add_pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, add_pipeline, _add_intent(before)) is True
 
-    # A TP1 partial reduce (mark at the take-profit) — banks a partial + re-arms the residual STOP.
-    # A LATER watermark than the ADD tick so the registry accepts the replace.
-    _publish_mark(assembled, 66700.0, _ADD_NOW + timedelta(seconds=1))
+    # A partial reduce at the take-profit coordinate (driver = the shifted-regime REGIME_TRANSITION)
+    # — banks a partial + re-arms the residual STOP. A LATER watermark than the ADD tick so the
+    # registry accepts the replace.
+    _publish_mark(
+        assembled, 66700.0, _ADD_NOW + timedelta(seconds=1), regime=MarketRegime.RANGE
+    )
     tp = add_pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
     assert tp.position_errors == () and tp.reduced == 1
     residual = assembled.effect_store.read_open_protective_positions()[0]
@@ -1066,9 +1073,10 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
         prepared.append(reduce_coid)
 
     pipeline._fill_reduce = _crash_before_fill
-    _publish_mark(assembled, 66700.0, _ADD_NOW)  # TP1 mark -> PARTIAL_EXIT elected
+    # A shifted regime -> REGIME_TRANSITION -> PARTIAL_EXIT elected (S3: the TP1 touch alone is HOLD).
+    _publish_mark(assembled, 66700.0, _ADD_NOW, regime=MarketRegime.RANGE)
     pipeline.run_once(_ADD_NOW)
-    assert prepared, "the TP1 partial did not reach the reduce lane"
+    assert prepared, "the partial did not reach the reduce lane"
     reduce_coid = prepared[0]
     assert (
         assembled.effect_store.read_projection(reduce_coid).status
