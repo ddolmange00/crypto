@@ -91,6 +91,19 @@ class PublicMarketDataRequestBuilder:
             url = f"{url}?{query}"
         return PublicRestRequest(method="GET", url=url)
 
+    def all_market_websocket(self, stream: str) -> PublicWebSocketRequest:
+        """The ``!<stream>@arr`` all-market form (B1 — 안전 렌즈 S2-6: every public WS URL must be
+        assembled by THIS validated builder; a second string-concat site was the drift that made
+        blueprint-level declarations a no-op elsewhere). Same ``_STREAM`` allowlist."""
+        normalized_stream = stream.strip()
+        if not _STREAM.fullmatch(normalized_stream):
+            raise ValueError("stream is not an allowlisted public market-data stream")
+        stream_name = f"!{normalized_stream}@arr"
+        return PublicWebSocketRequest(
+            url=f"{self.endpoint.websocket_base_url}/ws/{stream_name}",
+            stream_name=stream_name,
+        )
+
     def websocket(self, symbol: str, stream: str) -> PublicWebSocketRequest:
         normalized_symbol = symbol.strip().upper()
         if not _SYMBOL.fullmatch(normalized_symbol):

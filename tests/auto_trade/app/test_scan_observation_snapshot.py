@@ -85,7 +85,7 @@ def test_levels_summary_records_which_horizons_abstained(tmp_path) -> None:
     asyncio.run(_pipeline(store).run_scan(_tick()))
 
     levels = json.loads(store.latest("BTCUSDT").levels_json)
-    assert levels["structure_abstained_timeframes"] == []  # 키는 항상 존재(정상 = 빈 목록)
+    assert levels["structure_abstained_timeframes"] == ["1m"]  # B1: 1m = 계기 창, 프로파일 최소 미만 = 미판정 지평(설계)  # 키는 항상 존재(정상 = 빈 목록)
 
     # abstain 이 있는 책은 그 지평을 그대로 싣는다(요약은 재판정하지 않는 거울).
     assert _summarize_levels(_book(abstained=("3m",)), 100.0)[

@@ -42,7 +42,16 @@ from typing import Callable, Mapping, Optional, Tuple
 
 from auto_trade.observe.builder import build_symbol_snapshot, coherent_watermark
 from auto_trade.observe.conditions import classify_market_conditions
+from auto_trade.observe.cascade import (
+    CASCADE_ATR15_PERIOD,
+    CASCADE_ATR15_WINDOW_BARS,
+    classify_liquidation_cascade,
+)
 from auto_trade.observe.event_window import EventWindowFact
+import logging
+
+from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.sources.binance_ws import ForceOrderRead
 from auto_trade.observe.health import FieldRequirement
 from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality, Observed
@@ -89,6 +98,9 @@ O5_H1_MIN_HISTORY_BARS = 264
 # StrategyFieldRequirement, so none of them are builder requirements.
 _MARK_MAX_AGE_SECONDS = 90.0
 
+
+
+logger = logging.getLogger(__name__)
 
 def assert_no_weapon_owned_freshness_requirements(
     requirements: Tuple[FieldRequirement, ...],
@@ -160,6 +172,7 @@ def build_symbol_frame(
     fetch_limits: Mapping[Timeframe, int],
     conditions_dials: Optional[Mapping[str, float]] = None,
     event_window: Optional[EventWindowFact] = None,
+    force_order_reader: Optional[Callable[[str, datetime], "ForceOrderRead"]] = None,
 ) -> SymbolSnapshot:
     """Assemble one coherent :class:`SymbolSnapshot` for ``symbol`` from public GETs.
 
@@ -179,10 +192,22 @@ def build_symbol_frame(
     # Fetch each kline window with its transport receive clock. A bar still forming when its window
     # was RECEIVED must not be promoted to a closed bar by the later single capture clock (repaint) —
     # both the O5 H1 truncation below and the builder's candle admission cap on this receive time.
-    fetched = {
-        timeframe: source.klines_with_received_time(symbol, timeframe, limit)
-        for timeframe, limit in fetch_limits.items()
-    }
+    # 안전 렌즈 S2-4 (per-timeframe isolation): an OPTIONAL window's fetch failure (the B1-added
+    # M1 GET on a flaky fapi day) must degrade to an ABSENT window (the cascade abstains
+    # window_absent), never invalidate the whole frame the exit lane's mark depends on. A REQUIRED
+    # window's absence still fails the frame downstream at the builder requirements gate — same
+    # terminal outcome, so nothing required got softer.
+    fetched = {}
+    for timeframe, limit in fetch_limits.items():
+        try:
+            fetched[timeframe] = source.klines_with_received_time(symbol, timeframe, limit)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "kline fetch failed symbol=%s timeframe=%s — window absent this frame",
+                symbol,
+                timeframe.value,
+                exc_info=True,
+            )
     candles = {timeframe: series for timeframe, (series, _received) in fetched.items()}
     klines_received = {
         timeframe: received for timeframe, (_series, received) in fetched.items()
@@ -224,6 +249,44 @@ def build_symbol_frame(
         if candle.close_time <= h1_bound
     )
 
+    # B1 (2026-07-27): the cascade judgment, computed HERE because this is where the truncated
+    # closed-bar windows live — the same watermark discipline as the H1 the O5 classifier gets.
+    # Absent M1/M15 windows or an unwired collector degrade to an abstaining fact with a reason,
+    # never a silent inactive overlay.
+    liquidation_cascade = None
+    if force_order_reader is not None:
+        try:
+            force_order_read = force_order_reader(symbol, captured_at)
+        except Exception:  # noqa: BLE001 — an observation reader never aborts capture
+            logger.warning("force-order read failed symbol=%s", symbol, exc_info=True)
+            force_order_read = None
+        m1_received = klines_received.get(Timeframe.M1)
+        m1_bound = watermark if m1_received is None else min(watermark, m1_received)
+        truncated_m1 = tuple(
+            candle
+            for candle in candles.get(Timeframe.M1, ())
+            if candle.close_time <= m1_bound
+        )
+        m15_received = klines_received.get(Timeframe.M15)
+        m15_bound = watermark if m15_received is None else min(watermark, m15_received)
+        truncated_m15 = tuple(
+            candle
+            for candle in candles.get(Timeframe.M15, ())
+            if candle.close_time <= m15_bound
+        )
+        liquidation_cascade = classify_liquidation_cascade(
+            force_order_read,
+            candles_1m=truncated_m1,
+            # PINNED window (퀀트 S2-2): the last CASCADE_ATR15_WINDOW_BARS bars only, so the
+            # yardstick does not drift with the arsenal's M15 requirement (replay-stable).
+            atr_15m=wilder_atr(
+                truncated_m15[-CASCADE_ATR15_WINDOW_BARS:], CASCADE_ATR15_PERIOD
+            )
+            if truncated_m15
+            else None,
+            captured_at=captured_at,
+        )
+
     # O5 wiring contract: (1) closed H1 truncated to the coherent watermark only,
     # (2) the injected fixed-length window fetched every frame (fetch_limits), and
     # (3) funding passed as the per-interval fraction (lastFundingRate, unscaled).
@@ -233,6 +296,7 @@ def build_symbol_frame(
         captured_at=captured_at,
         dials=conditions_dials,
         event_window=event_window,
+        liquidation_cascade=liquidation_cascade,
     )
 
     return build_symbol_snapshot(

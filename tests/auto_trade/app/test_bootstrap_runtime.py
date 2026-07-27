@@ -372,6 +372,19 @@ def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path
     assert after_manual.kill_entries is True
 
 
+
+def _mute_force_order_collector(assembled) -> None:
+    """Replace the live WS collector with an inert stub (start/stop no-ops) for runtime tests."""
+
+    class _Inert:
+        def start(self) -> None:
+            return None
+
+        def stop(self, **_kwargs) -> None:
+            return None
+
+    assembled.workers._force_order_collector = _Inert()
+
 def test_run_forever_ticks_all_ten_loops_and_keeps_a_public_get_only_wire(
     tmp_path, monkeypatch
 ) -> None:
@@ -412,6 +425,9 @@ def test_run_forever_ticks_all_ten_loops_and_keeps_a_public_get_only_wire(
                 await asyncio.sleep(0.05)
             shutdown.set()
 
+        # B1 (안전 S2-5): the force-order collector would open a REAL public WS from inside this
+        # otherwise transport-faked test — mute it so the only egress stays the faked transport.
+        _mute_force_order_collector(assembled)
         await asyncio.gather(
             assembled.controller.run_forever(shutdown=shutdown),
             stopper(),
@@ -507,6 +523,9 @@ def test_macro_lane_is_wired_non_critical_and_drives_the_collector(
                 await asyncio.sleep(0.05)
             shutdown.set()
 
+        # B1 (안전 S2-5): the force-order collector would open a REAL public WS from inside this
+        # otherwise transport-faked test — mute it so the only egress stays the faked transport.
+        _mute_force_order_collector(assembled)
         await asyncio.gather(
             assembled.controller.run_forever(shutdown=shutdown),
             stopper(),

@@ -148,6 +148,8 @@ def test_derive_fetch_limits_matches_the_prior_static_arsenal_map() -> None:
     assert {tf.value: limits[tf] for tf in limits} == {
         "3m": 31,
         "5m": 45,
+        # B1 (2026-07-27): cascade floors in _derive_fetch_limits itself — M1 judged bar 3 + margin.
+        "1m": 8,
         "15m": 105,
         "1h": 269,
         "4h": 55,

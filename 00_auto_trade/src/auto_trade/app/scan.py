@@ -75,6 +75,8 @@ from auto_trade.observe.capture import (
 from auto_trade.observe.event_window import EventWindowFact, EventWindowPublisher
 from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.latest_context import LatestMarketContextHolder
+from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
+from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.sources.base import (
@@ -336,6 +338,14 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
     per_timeframe[Timeframe.H1] = max(
         per_timeframe.get(Timeframe.H1, 0), O5_H1_MIN_HISTORY_BARS
     )
+    # B1 cascade floors (퀀트 S2-7): UNCONDITIONAL and in THIS function — frame_id hashes every
+    # fetched window, so any second derivation site (a pipeline-level lift, a wiring-conditional
+    # branch) splits frame identity between producers. M1 = the judged bar (+margin below);
+    # M15 = the pinned ATR window.
+    per_timeframe[Timeframe.M1] = max(per_timeframe.get(Timeframe.M1, 0), 3)
+    per_timeframe[Timeframe.M15] = max(
+        per_timeframe.get(Timeframe.M15, 0), CASCADE_ATR15_WINDOW_BARS
+    )
     return MappingProxyType(
         {
             timeframe: bars + CLOSED_BAR_FETCH_MARGIN
@@ -369,6 +379,7 @@ class ScanPipeline:
         target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
         event_window_publisher: Optional[EventWindowPublisher] = None,
         market_context_holder: Optional[LatestMarketContextHolder] = None,
+        force_order_collector: Optional["ForceOrderCollector"] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -394,6 +405,9 @@ class ScanPipeline:
         # feeding the rolling z/percentile/run reader the manage tick consumes. Recording is fail-soft
         # and off the mark-publish critical path (the registry publish above already succeeded).
         self._flow_observation_store = flow_observation_store
+        # B1 (2026-07-27): the force-order collector — an observation plane; a dead/absent one
+        # degrades the cascade fact to a reasoned abstain inside capture, never a scan failure.
+        self._force_order_collector = force_order_collector
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
         # When present, each captured SymbolSnapshot + its level book is ALSO summarized to the
         # durable observation-summary plane (the always-visible observation producer): one row per
@@ -665,6 +679,11 @@ class ScanPipeline:
             fetch_limits=self._fetch_limits,
             conditions_dials=self._config.numeric_tuning,
             event_window=event_window,
+            force_order_reader=(
+                None
+                if self._force_order_collector is None
+                else self._force_order_collector.read
+            ),
         )
         # Publish the coherent capture before downstream weapon evaluation: the snapshot is
         # the successful product of symbol capture, and a later weapon-loop failure is

@@ -104,6 +104,7 @@ import math
 from datetime import datetime
 from typing import List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from auto_trade.observe.cascade import LiquidationCascadeFact
 from auto_trade.observe.event_window import (
     EventWindowFact,
     EventWindowSourceStatus,
@@ -225,8 +226,13 @@ _REGIME_BY_LABEL = {
 _UNIMPLEMENTED_OVERLAYS = {
     MarketOverlay.CONTAGION: "no_formula_source(await_research)",
     MarketOverlay.DATA_DEGRADED: "duplicate_of_materializer_non_healthy_defer(via_negativa)",
-    MarketOverlay.LIQUIDATION_CASCADE: "no_feed(ws_trade_stream_unbuilt)",
-    MarketOverlay.LIQUIDITY_DROUGHT: "no_feed(l2_depth_unbuilt)",
+    # LIQUIDATION_CASCADE graduated 2026-07-27 (B1): the !forceOrder@arr collector + the pure
+    # classifier (observe/cascade.py) now judge it — carried below from the injected fact.
+    # DROUGHT reason CORRECTED the same day (자가정정): depth REST has existed all along
+    # (sources/binance_rest.depth), so "l2_depth_unbuilt" was a false absence — what is actually
+    # missing is a measured drought FORMULA (aibrain gives the wall rule an unspecified N-multiple;
+    # inventing one is 0-A). OBI instrumentation first, threshold from the census.
+    MarketOverlay.LIQUIDITY_DROUGHT: "no_formula_source(obi_threshold_census_pending)",
     MarketOverlay.EXCHANGE_DEGRADED: "no_feed(exchange_incident_unbuilt)",
 }
 _UNIMPLEMENTED_COVERAGE: Tuple[str, ...] = tuple(
@@ -479,6 +485,7 @@ def classify_market_conditions(
     captured_at: datetime,
     dials: Optional[Mapping[str, float]] = None,
     event_window: Optional[EventWindowFact] = None,
+    liquidation_cascade: Optional["LiquidationCascadeFact"] = None,
 ) -> MarketConditionSet:
     """Re-derive market-condition facts from a closed 1h window + point-in-time funding.
 
@@ -563,6 +570,29 @@ def classify_market_conditions(
     if event_active:
         overlays.add(MarketOverlay.EVENT_WINDOW)
     evidence.append(event_evidence)
+
+    # B1 (2026-07-27): the liquidation-cascade judgment, carried from the injected fact (the same
+    # graduation shape as EVENT_WINDOW). Blind ≠ measured-quiet: an unusable fact keeps the overlay
+    # OFF but its reason lands in coverage, so the five fade weapons that BLOCK on this overlay can
+    # be audited for what they could not see.
+    if liquidation_cascade is None:
+        evidence.append("liquidation_cascade coverage=no_feed(collector_unwired)")
+    elif liquidation_cascade.active:
+        overlays.add(MarketOverlay.LIQUIDATION_CASCADE)
+        evidence.append(
+            "liquidation_cascade=active side="
+            f"{liquidation_cascade.cascade_side} "
+            f"liq_usdt={liquidation_cascade.bucket_liq_usdt:.0f}"
+        )
+    elif liquidation_cascade.usable:
+        evidence.append(
+            f"liquidation_cascade=quiet reason={liquidation_cascade.reason} "
+            f"liq_usdt={liquidation_cascade.bucket_liq_usdt:.0f}"
+        )
+    else:
+        evidence.append(
+            f"liquidation_cascade coverage={liquidation_cascade.reason}"
+        )
 
     adx_text = f"{adx_value:.2f}" if adx_value is not None else "none"
     hurst_text = f"{hurst_value:.3f}" if hurst_value is not None else "none"

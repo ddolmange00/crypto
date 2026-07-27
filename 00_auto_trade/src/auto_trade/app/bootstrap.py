@@ -116,6 +116,7 @@ from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.observe.sources.exchange_clock import ExchangeClock
 from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
 from auto_trade.risk.models import RiskLimits
@@ -630,6 +631,11 @@ def build_runtime(
         min_stop_fee_mult=1.0 / target_policy.max_cost_to_reward,
     )
 
+    # B1 (2026-07-27): the ONE V3 websocket — public, credential-free liquidation stream. A daemon
+    # observation thread: its death degrades the cascade fact to a reasoned abstain (fade weapons
+    # go blind WITH a coverage reason), never a runtime failure. Started here so every scan tick
+    # after boot reads a warming/live bucket plane.
+    force_order_collector = ForceOrderCollector(tuple(config.symbols))
     scan_pipeline = ScanPipeline(
         source=source,
         clock=exchange_clock.now_with_monotonic,
@@ -646,6 +652,7 @@ def build_runtime(
         level_config=level_config,
         event_window_publisher=event_window_publisher,
         market_context_holder=macro_context_holder,
+        force_order_collector=force_order_collector,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)
@@ -891,6 +898,7 @@ def build_runtime(
     )
 
     workers = AppWorkerGroup(
+        force_order_collector=force_order_collector,
         ticks=ticks,
         config=config,
         authority_store=authority_store,

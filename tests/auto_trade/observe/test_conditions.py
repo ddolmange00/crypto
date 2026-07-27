@@ -268,16 +268,23 @@ def test_unimplemented_overlays_never_active_but_report_coverage():
         funding=_funding(0.01),
         captured_at=CAPTURED_AT,
     )
+    # B1 (2026-07-27): LIQUIDATION_CASCADE graduated from this set (collector + classifier now
+    # judge it — its coverage line is fact-carried, locked in test_cascade.py). DROUGHT stays,
+    # with its reason CORRECTED to the true absence (formula, not feed).
     unimplemented = {
         MarketOverlay.CONTAGION,
         MarketOverlay.DATA_DEGRADED,
-        MarketOverlay.LIQUIDATION_CASCADE,
         MarketOverlay.LIQUIDITY_DROUGHT,
         MarketOverlay.EXCHANGE_DEGRADED,
     }
     assert not (result.overlays & unimplemented)
+    assert MarketOverlay.LIQUIDATION_CASCADE not in result.overlays  # fact absent -> off
     coverage = [e for e in result.evidence if "coverage=unimplemented" in e]
     assert len(coverage) == len(unimplemented)
+    assert any(
+        "liquidity_drought coverage=unimplemented:no_formula_source" in line
+        for line in result.evidence
+    )
     assert MarketOverlay.EVENT_WINDOW not in unimplemented
 
 

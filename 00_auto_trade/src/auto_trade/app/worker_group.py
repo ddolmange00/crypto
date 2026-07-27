@@ -23,11 +23,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Mapping, Tuple
+from typing import Mapping, Tuple, Optional
 
 from auto_trade.app.loops import CadencedLoop, LoopPolicy
 from auto_trade.app.supervisor import RestartPolicy, TaskSupervisor, WorkerSpec
 from auto_trade.app.ticks import RuntimeTicks
+from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.app.types import (
     DEFAULT_CALIBRATION_INTERVAL_SECONDS,
     DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
@@ -99,6 +100,7 @@ class AppWorkerGroup:
         ticks: RuntimeTicks,
         config: RuntimeConfig,
         authority_store: AuthorityVersionStore,
+        force_order_collector: Optional["ForceOrderCollector"] = None,
         restart_policy: RestartPolicy = _DEFAULT_RESTART_POLICY,
         shutdown_deadline_seconds: float = _SHUTDOWN_DEADLINE_SECONDS,
         notifier=None,
@@ -106,6 +108,7 @@ class AppWorkerGroup:
         telegram_desk=None,
     ) -> None:
         self._ticks = ticks
+        self._force_order_collector = force_order_collector
         self._config = config
         self._authority = authority_store
         # Observation-only alert layer (None -> disabled). A critical worker's death is alerted
@@ -276,6 +279,11 @@ class AppWorkerGroup:
     async def start(self, *, allow_new: bool) -> None:
         if self._task is not None:
             raise RuntimeError("worker group is already started")
+        if self._force_order_collector is not None:
+            # B1: the ONE V3 websocket (public liquidation stream) joins the worker lifecycle —
+            # constructed at build, started only when the runtime actually starts (so tests that
+            # build the app never open a network connection), stopped with the group.
+            self._force_order_collector.start()
         self._ticks.set_boot_ready(allow_new)
         stop = asyncio.Event()
         supervisor = TaskSupervisor(
@@ -301,6 +309,8 @@ class AppWorkerGroup:
                 logger.warning("telegram command desk failed to start", exc_info=True)
 
     async def stop(self) -> None:
+        if self._force_order_collector is not None:
+            self._force_order_collector.stop()
         if self._stop is not None:
             self._stop.set()
         task = self._task

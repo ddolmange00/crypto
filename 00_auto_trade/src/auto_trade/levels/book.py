@@ -173,6 +173,16 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     errors = []
     abstained_timeframes: List[str] = []
     for timeframe, candles in sorted(snapshot.candles.items(), key=lambda item: item[0].value):
+        if len(candles) < config.minimum_candles:
+            # B1 (2026-07-27): a window too SHORT to even attempt a profile is an UNJUDGED horizon
+            # (the same abstain family as LV-1's sub-fee-range windows), not a book defect. The
+            # pre-B1 implicit contract "every fetched window is profilable" broke when the cascade
+            # instrument added a 1m window sized for ONE closed bar — treating it as an error
+            # DEGRADED the book and deferred every materialization (실측: pinned e2e 전 결렬).
+            # Behaviour-neutral for every pre-B1 window (arsenal declarations all exceed the
+            # minimum); consumers already distinguish abstained horizons from empty ones.
+            abstained_timeframes.append(timeframe.value)
+            continue
         profile = build_volume_profile(
             candles,
             timeframe=timeframe.value,

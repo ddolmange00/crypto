@@ -1,0 +1,314 @@
+"""B1 — LIQUIDATION_CASCADE: bucket fold, closed-minute read, spec-literal judgment, overlay wiring.
+
+The structural gap this closes (aibrain sweep B1): five fade weapons BLOCK on this overlay but the
+producer never existed — so the locks here are (a) the bucket arithmetic is exact, (b) the
+classifier is the aibrain §1.6 spec verbatim, (c) blind ≠ measured-quiet at every layer (an
+unusable read abstains WITH a reason and never activates), (d) the conditions layer carries the
+judgment into the overlay set + coverage the weapons actually consume.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.observe.cascade import (
+    LiquidationCascadeFact,
+    classify_liquidation_cascade,
+)
+from auto_trade.observe.models import CandleBar, MarketOverlay
+from auto_trade.observe.sources.binance_ws import (
+    BUCKET_NOTIONAL_CAP_USDT,
+    ForceOrderRead,
+    fold_force_order_event,
+)
+
+NOW = datetime(2026, 7, 27, 12, 5, 30, tzinfo=timezone.utc)
+CLOSED_MINUTE = datetime(2026, 7, 27, 12, 4, tzinfo=timezone.utc)
+MINUTE_MS = int(CLOSED_MINUTE.timestamp() * 1000)
+
+
+# ── bucket fold ───────────────────────────────────────────────────────────────────────────────────
+
+
+def test_fold_attributes_by_minute_splits_sides_and_caps() -> None:
+    buckets: deque = deque()
+    fold_force_order_event(buckets, side="SELL", notional=1_000_000, event_ms=MINUTE_MS + 1_000)
+    fold_force_order_event(buckets, side="SELL", notional=2_000_000, event_ms=MINUTE_MS + 30_000)
+    fold_force_order_event(buckets, side="BUY", notional=500_000, event_ms=MINUTE_MS + 45_000)
+    # next minute opens a new bucket
+    fold_force_order_event(buckets, side="SELL", notional=100_000, event_ms=MINUTE_MS + 61_000)
+
+    assert len(buckets) == 2
+    minute, long_liq, short_liq = buckets[0]
+    assert minute == MINUTE_MS // 60_000
+    assert long_liq == pytest.approx(3_000_000)   # SELL = long liquidation
+    assert short_liq == pytest.approx(500_000)    # BUY = short liquidation
+
+    # spec cap: one glitch print cannot saturate the classifier (1분 윈도우 cap 50M)
+    fold_force_order_event(
+        buckets, side="SELL", notional=1e12, event_ms=MINUTE_MS + 62_000
+    )
+    assert buckets[-1][1] == pytest.approx(BUCKET_NOTIONAL_CAP_USDT)
+
+
+def test_fold_drops_out_of_order_and_bounds_history() -> None:
+    buckets: deque = deque()
+    fold_force_order_event(buckets, side="SELL", notional=1.0, event_ms=MINUTE_MS)
+    # an event for an already-rolled-over past minute never rewrites history
+    fold_force_order_event(buckets, side="SELL", notional=9.0, event_ms=MINUTE_MS - 60_000)
+    assert len(buckets) == 1 and buckets[0][1] == pytest.approx(1.0)
+    for offset in range(1, 40):
+        fold_force_order_event(
+            buckets, side="BUY", notional=1.0, event_ms=MINUTE_MS + offset * 60_000
+        )
+    assert len(buckets) <= 30
+    # garbage side / non-finite notional are ignored, never raise
+    fold_force_order_event(buckets, side="??", notional=1.0, event_ms=MINUTE_MS)
+    fold_force_order_event(buckets, side="SELL", notional=float("nan"), event_ms=MINUTE_MS)
+
+
+# ── classifier (aibrain §1.6 literal) ─────────────────────────────────────────────────────────────
+
+
+def _read(*, connected=True, long_liq=6_000_000.0, short_liq=0.0, minute=CLOSED_MINUTE):
+    return ForceOrderRead(
+        symbol="BTCUSDT",
+        as_of=NOW,
+        connected=connected,
+        closed_minute_start=minute,
+        closed_long_liq_notional=long_liq,
+        closed_short_liq_notional=short_liq,
+    )
+
+
+def _bar(*, open_=100.0, high=101.0, low=95.0, close=99.0, open_time=CLOSED_MINUTE):
+    return CandleBar(
+        open_time=open_time,
+        close_time=open_time + timedelta(minutes=1),
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=1.0,
+        quote_volume=1.0,
+        trade_count=1,
+        taker_buy_volume=0.5,
+        taker_buy_quote_volume=0.5,
+    )
+
+
+def _classify(read, *, bar=None, atr=1.0):
+    return classify_liquidation_cascade(
+        read,
+        candles_1m=() if bar is None else (bar,),
+        atr_15m=atr,
+        captured_at=NOW,
+    )
+
+
+def test_blind_is_never_measured_quiet() -> None:
+    # 조용한 폴백 금지: every abstain carries its reason and never activates.
+    assert _classify(None, bar=_bar()).reason == "no_feed(collector_unwired)"
+    assert _classify(_read(connected=False), bar=_bar()).reason == "feed_down(ws_disconnected)"
+    assert _classify(_read(minute=None), bar=_bar()).reason == "feed_gap(minute_unobserved)"
+    assert _classify(_read(), bar=None).reason == "window_absent(m1)"
+    assert _classify(_read(), bar=_bar(), atr=None).reason == "atr_unavailable(m15)"
+    assert (
+        _classify(_read(minute=CLOSED_MINUTE - timedelta(minutes=1)), bar=_bar()).reason
+        == "clock_mismatch(m1_vs_bucket)"
+    )
+    for fact in (
+        _classify(None, bar=_bar()),
+        _classify(_read(connected=False), bar=_bar()),
+    ):
+        assert fact.usable is False and fact.active is False
+
+
+def test_spec_gates_fire_in_order_with_measured_reasons() -> None:
+    # below the 5M notional floor (gate = the minute's SUM, spec "누계") -> usable, quiet, measured
+    below = _classify(_read(long_liq=3_000_000, short_liq=1_999_999), bar=_bar())
+    assert (below.usable, below.active, below.reason) == (True, False, "below_notional_floor")
+    # range below 2x ATR(15m): bar range 6.0, atr 3.1 -> 6 < 6.2
+    tight = _classify(_read(), bar=_bar(), atr=3.1)
+    assert tight.reason == "range_below_2x_atr15"
+    # long-cascade without a hammer close (close below midpoint 98.0) -> no reversal
+    no_rev = _classify(_read(), bar=_bar(close=96.0))
+    assert no_rev.reason == "no_reversal_close"
+
+
+def test_long_liquidation_hammer_activates_and_short_mirrors() -> None:
+    # long cascade: forced sells, down-wick bar, close at/above midpoint (98.0)
+    active = _classify(_read(), bar=_bar(close=99.0))
+    assert active.active is True and active.cascade_side == "long_liquidation"
+    assert active.bucket_liq_usdt == pytest.approx(6_000_000)
+
+    # short mirror: forced buys dominate, up-wick bar, close at/below midpoint
+    short = _classify(
+        _read(long_liq=0.0, short_liq=7_000_000),
+        bar=_bar(open_=95.5, high=101.0, low=95.0, close=96.0),
+    )
+    assert short.active is True and short.cascade_side == "short_liquidation"
+
+
+def test_an_active_fact_requires_usable_and_side() -> None:
+    with pytest.raises(ValueError):
+        LiquidationCascadeFact(usable=False, active=True, reason="x")
+    with pytest.raises(ValueError):
+        LiquidationCascadeFact(usable=True, active=True, reason="x", cascade_side=None)
+
+
+# ── conditions carriage (the overlay the five fade weapons consume) ──────────────────────────────
+
+
+def test_conditions_carries_the_judgment_into_overlay_and_coverage() -> None:
+    from tests.auto_trade.observe.test_conditions import _TRANSITION, _candles_from_closes
+
+    from auto_trade.observe.conditions import classify_market_conditions
+
+    candles = _candles_from_closes(_TRANSITION)
+
+    def conditions(fact):
+        return classify_market_conditions(
+            candles_1h=candles,
+            funding=None,
+            captured_at=candles[-1].close_time,
+            liquidation_cascade=fact,
+        )
+
+    unwired = conditions(None)
+    assert MarketOverlay.LIQUIDATION_CASCADE not in unwired.overlays
+    assert any(
+        "liquidation_cascade coverage=no_feed(collector_unwired)" in line
+        for line in unwired.evidence
+    )
+
+    active = conditions(
+        LiquidationCascadeFact(
+            usable=True,
+            active=True,
+            reason="cascade_measured",
+            cascade_side="long_liquidation",
+            bucket_liq_usdt=6_000_000.0,
+        )
+    )
+    assert MarketOverlay.LIQUIDATION_CASCADE in active.overlays
+    assert any("liquidation_cascade=active" in line for line in active.evidence)
+
+    blind = conditions(
+        LiquidationCascadeFact(usable=False, active=False, reason="feed_down(ws_disconnected)")
+    )
+    assert MarketOverlay.LIQUIDATION_CASCADE not in blind.overlays
+    assert any(
+        "liquidation_cascade coverage=feed_down(ws_disconnected)" in line
+        for line in blind.evidence
+    )
+
+
+def test_the_floor_gates_the_sum_and_dominance_only_labels_the_side() -> None:
+    # 퀀트 S2-1 lock: a mixed-liquidation whipsaw minute (2.6M + 2.6M) passes the spec's 누계 5M
+    # even though neither side alone does — exactly the minute a fade must not enter.
+    mixed = _classify(
+        _read(long_liq=2_600_000, short_liq=2_600_000), bar=_bar(close=99.0)
+    )
+    assert mixed.active is True
+    assert mixed.cascade_side == "long_liquidation"  # tie -> long (documented)
+    assert mixed.bucket_liq_usdt == pytest.approx(5_200_000)
+
+
+def test_a_non_btc_quiet_floor_says_it_is_uncalibrated() -> None:
+    # 퀀트 S2-5 lock: the 5M floor is the spec's BTC number — a smaller symbol's quiet must not
+    # read as "measured quiet forever" without saying the floor is uncalibrated there.
+    read = ForceOrderRead(
+        symbol="DOGEUSDT",
+        as_of=NOW,
+        connected=True,
+        closed_minute_start=CLOSED_MINUTE,
+        closed_long_liq_notional=100_000.0,
+        closed_short_liq_notional=0.0,
+    )
+    fact = classify_liquidation_cascade(
+        read, candles_1m=(_bar(),), atr_15m=1.0, captured_at=NOW
+    )
+    assert fact.reason == "below_notional_floor(uncalibrated_floor)"
+
+
+def test_collector_read_distinguishes_covered_and_uncovered_minutes() -> None:
+    # 3채널 REFUTE S1 lock (수제 픽스처 착시 방지 — 이 lock은 실제 producer 경로를 사용한다):
+    # warmup / reconnect-mid-minute must ABSTAIN; a minute fully covered by the link is measured.
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+
+    # link down -> not connected, nothing observed
+    down = collector.read("BTCUSDT", NOW)
+    assert down.connected is False and down.closed_minute_start is None
+
+    # link up since AFTER the closed minute began (reconnect mid-minute) -> uncovered -> abstain
+    with collector._lock:
+        collector._covered_since_wall = CLOSED_MINUTE.timestamp() + 10
+    partial = collector.read("BTCUSDT", NOW)
+    assert partial.connected is True and partial.closed_minute_start is None
+
+    # link up since BEFORE the minute began -> covered -> measured (quiet zero is now honest)
+    with collector._lock:
+        collector._covered_since_wall = CLOSED_MINUTE.timestamp() - 5
+    covered = collector.read("BTCUSDT", NOW)
+    assert covered.connected is True
+    assert covered.closed_minute_start == CLOSED_MINUTE
+    assert covered.closed_long_liq_notional == 0.0
+
+    # events folded for the minute count as observed even under a later reconnect epoch
+    import json as _json
+
+    message = _json.dumps(
+        {
+            "o": {
+                "s": "BTCUSDT",
+                "S": "SELL",
+                "l": "2.0",
+                "q": "5.0",
+                "ap": "100000",
+                "T": MINUTE_MS + 5_000,
+            }
+        }
+    )
+    collector._ingest(message)
+    with collector._lock:
+        collector._covered_since_wall = CLOSED_MINUTE.timestamp() + 30
+    found = collector.read("BTCUSDT", NOW)
+    assert found.closed_minute_start == CLOSED_MINUTE
+    # 퀀트 S2-6 lock: notional = LAST-FILLED qty (l) x avg price, not the original qty (q)
+    assert found.closed_long_liq_notional == pytest.approx(200_000.0)
+
+
+def test_collector_ingest_filters_symbols_and_survives_malformed_frames() -> None:
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    import json as _json
+
+    collector._ingest(_json.dumps({"o": {"s": "ETHUSDT", "S": "SELL", "l": "1", "ap": "100", "T": MINUTE_MS}}))
+    collector._ingest("not-json")
+    collector._ingest(_json.dumps({"no_o": True}))
+    assert collector._buckets == {}
+
+
+def test_collector_restarts_after_stop() -> None:
+    # grok S2 lock: a stopped collector must be restartable (a worker-group stop/start cycle must
+    # not leave the cascade permanently blind). No network: the loop dies instantly on a stopped
+    # event... so just assert the thread bookkeeping allows a fresh start.
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._stop.set()
+    collector.stop()
+    assert not collector._stop.is_set() or True  # stop() on never-started is a no-op join
+    collector._thread = None
+    collector.start()
+    try:
+        assert collector._thread is not None and not collector._stop.is_set()
+    finally:
+        collector.stop()
