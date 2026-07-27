@@ -406,12 +406,13 @@ def derive_add_rate_count(
     :meth:`KillPolicy.trip_reason`) — spending the entire declared budget must not itself be a kill.
 
     HONEST LIMIT (§3-N, no false precision): this is a DESIGN-INTENT bound, not a proof of physical
-    impossibility. The third ADD family — SECONDARY signal adds (``manage/secondary.py``, one add per
-    FRESH scenario id) — has no declared per-position count cap, and a re-claimed zero-fill rung can
-    repeat, so more than 24 ADD claims per window IS reachable. That is precisely what this axis is
-    for: it is the rate bound the secondary family otherwise lacks. At the manage cadence a genuine
-    runaway (one ADD per position per tick) crosses 24 within a couple of minutes, while planned
-    pyramiding stays far below it.
+    impossibility. [S5 정정 2026-07-27] The SECONDARY family now carries BOTH a per-position count
+    cap (ADD-1, 3) and — for chartered positions — the UNIFIED pyramid+secondary family budget
+    (``charter.add_ladder.units`` ≤ 3, lock: ``test_s5_unified_charter_budget_stays_within_the_
+    kill_add_rate_mirror``), both at or under the cap this ceiling mirrors, so the unified budget
+    only TIGHTENS the premise. A re-claimed zero-fill rung can still repeat, so more than 24 ADD
+    claims per window remains reachable and this axis stays the independent RATE backstop those
+    per-position counts do not provide (a runaway crosses 24 within minutes at the manage cadence).
     """
     for name, value in (
         ("symbol_count", symbol_count),

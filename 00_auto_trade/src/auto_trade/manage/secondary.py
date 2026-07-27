@@ -109,17 +109,22 @@ from typing import Iterable, Mapping, Optional, Sequence, Tuple
 from auto_trade.manage.adds import (
     AddConfig,
     PlannedAddLeg,
+    SECONDARY_LEG_PREFIX,
     _is_pullback_band,
     _ladder_dip_hold_resume,
+    family_units_on,
 )
+from auto_trade.manage.charter import effective_add_unit_budget
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.scenario.models import ThesisKind
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
 
 #: Leg-id namespace for a secondary-signal add. Disjoint from ``adds.PYRAMID_LEG_PREFIX`` and from
 #: scenario-planned ladder leg ids, so the three add families can never consume each other's rung.
-SECONDARY_LEG_PREFIX = "secondary"
+#: S5: the constant moved to ``manage/adds.py`` (the unified family budget counts both namespaces
+#: there); re-exported here — its historical home — so every existing importer keeps working.
 
 
 class SecondaryRelation(str, Enum):
@@ -438,7 +443,10 @@ def secondary_units_on(consumed_rung_ids: frozenset[str]) -> int:
 
 
 def secondary_add_cap_reached(
-    consumed_rung_ids: frozenset[str], config: AddConfig
+    consumed_rung_ids: frozenset[str],
+    config: AddConfig,
+    *,
+    unit_budget: Optional[int] = None,
 ) -> bool:
     """Whether this position already spent its secondary unit budget (ADD-1 cap SSOT).
 
@@ -450,7 +458,14 @@ def secondary_add_cap_reached(
     """
     if not isinstance(config, AddConfig):
         raise ValueError("config must be an AddConfig")
-    return secondary_units_on(consumed_rung_ids) >= config.secondary_max_adds_per_position
+    if secondary_units_on(consumed_rung_ids) >= config.secondary_max_adds_per_position:
+        # The per-family operator dial ALWAYS binds (quant REFUTE S2-3 — FIX-1; see the pyramid
+        # twin in adds.pyramid_permission). At the defaults the unified budget is the stricter bound.
+        return True
+    if unit_budget is not None:
+        # S5 (F5 판정 1): the charter's UNIFIED pyramid+secondary budget — one pool, both families.
+        return family_units_on(consumed_rung_ids) >= unit_budget
+    return False
 
 
 def secondary_permission(
@@ -483,7 +498,33 @@ def secondary_permission(
     edge (it drives ``add_rung_reward_under_fee_floor``, a pullback-rung-vs-LEG1 test), and this rung
     has no LEG1 of its own — claiming one would be a fabricated proof, not a stricter gate.
     """
-    if secondary_add_cap_reached(consumed_rung_ids, config):
+    # S5 (F5 판정 3, 선언 승격): MR 은 불타기 없음 — the pyramid family already refuses MEAN_REVERSION
+    # (``_planned_add_leg`` thesis gate); the secondary family lacked the same discipline and could
+    # add to a fade regardless of thesis_kind. A fade's edge is the trip TO the mean — enlarging it
+    # mid-trip is the adverse late-chase the pyramid gate names. exit_policy=None (legacy) keeps the
+    # pre-S5 behavior.
+    charter = frame.position.charter
+    thesis_kind = (
+        charter.thesis_kind
+        if charter is not None
+        else (
+            frame.position.exit_policy.thesis_kind
+            if frame.position.exit_policy is not None
+            else None
+        )
+    )
+    # CHARTER-FIRST (safety REFUTE F3): exit_policy rides the scenario-store row and vanishes with
+    # it (reaper/절단), while the charter is a durable position-row birth fact carrying the same
+    # thesis_kind — keying the rule on the perishable copy would fail OPEN exactly when the store
+    # row is gone. Legacy (no charter AND no policy) keeps the pre-S5 behavior.
+    if thesis_kind is ThesisKind.MEAN_REVERSION:
+        return None
+    # S5 (F5 판정 1): a chartered position draws BOTH families from ONE unit budget.
+    if secondary_add_cap_reached(
+        consumed_rung_ids,
+        config,
+        unit_budget=effective_add_unit_budget(frame.position.charter),
+    ):
         return None
     rung_id = secondary_rung_id(read.scenario_id)
     if rung_id in consumed_rung_ids:

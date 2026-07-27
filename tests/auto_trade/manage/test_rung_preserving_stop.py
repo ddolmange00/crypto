@@ -190,3 +190,25 @@ def test_plan_has_ladder_rung_excludes_permission_only_pyramid() -> None:
     assert _plan_has_ladder_rung(None) is False
     assert _plan_has_ladder_rung(PlannedAddLeg(leg_id="pyramid:scn", band=None)) is False  # permission
     assert _plan_has_ladder_rung(PlannedAddLeg(leg_id="rung-1", band=(90.0, 95.0))) is True  # real rung
+
+
+def test_s5_partial_then_add_keeps_the_cap_via_has_filled_add() -> None:
+    """S5 (⑧-2, B1 잔여 S2 해소): partial이 open을 initial 아래로 줄인 뒤 ADD가 다시 채우면
+    ``open <= initial``이라 구 판정은 캡을 아예 못 깨웠다(무효화 캡 부재, noise floor만 backstop).
+    durable ``has_filled_add``가 phase-2를 대신 점화하고, 해제는 같은 blended-수익 판정이 지배한다."""
+    pos = _Pos(open_quantity=0.9, initial_quantity=1.0, entry_price=99.5)
+    pos.has_filled_add = True  # partial-then-add: open < initial 인데 ADD 체결 이력 존재
+    frame = _Frm(pos, 99.0)  # blended 평단 아래 = 미증명 -> 캡 유지
+    assert scaling_cap_active(frame, _flat_candles(99.0), _CFG, rung_planned=False) is True
+    # blended 평단에서 노이즈 밴드 밖 수익권 -> 해제 (기존 phase-2와 동일 판정)
+    frame_profit = _Frm(pos, 101.0)
+    assert (
+        scaling_cap_active(frame_profit, _flat_candles(101.0), _CFG, rung_planned=False)
+        is False
+    )
+    # ADD 이력이 없는 partial-only 포지션은 종전 그대로 캡 비활성 (byte-identical).
+    plain = _Pos(open_quantity=0.9, initial_quantity=1.0, entry_price=100.0)
+    assert (
+        scaling_cap_active(_Frm(plain, 99.0), _flat_candles(99.0), _CFG, rung_planned=False)
+        is False
+    )

@@ -708,7 +708,14 @@ def scaling_cap_active(
     initial = getattr(position, "initial_quantity", None)
     if initial is None or not math.isfinite(initial) or initial <= 0:
         return False
-    if position.open_quantity <= initial * (1.0 + 1e-9):
+    # S5 (⑧-2, B1 잔여 S2 해소): ``open > initial`` alone missed the partial-then-add sequence — a
+    # partial first shrinks open below initial, a later ADD refills it, and the enlarged-at-a-new-
+    # average position sailed past this cap with only the noise floor as backstop. The durable
+    # ``has_filled_add`` (filled_add_rung_ids non-empty, now filled for every scenario) closes it:
+    # EITHER signal engages phase 2, and the SAME blended-average profit test below governs release.
+    if position.open_quantity <= initial * (1.0 + 1e-9) and not getattr(
+        position, "has_filled_add", False
+    ):
         return False  # never added — normal management
 
     floor = noise_floor_distance(frame.mark_price, candles, config)

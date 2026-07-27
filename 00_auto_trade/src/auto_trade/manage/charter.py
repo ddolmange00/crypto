@@ -211,6 +211,9 @@ class AddLadderPlan:
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
+        # S5 (quant REFUTE S2-4): spacing gates a risk increase — 0 would mean "add at a new high".
+        if self.spacing_r <= 0 or self.spacing_atr_mult <= 0:
+            raise ValueError("add ladder spacing must be strictly positive")
         ratios = tuple(float(item) for item in self.size_ratios)
         if any(not math.isfinite(item) or item <= 0 for item in ratios):
             raise ValueError("add ladder size ratios must be finite and positive")
@@ -603,6 +606,14 @@ def validate_charter(
         ladder.spacing_atr_mult, _ADD_SPACING_ATR_MULT, rel_tol=_VALIDATION_REL_TOL
     ):
         return f"add_spacing_not_turtle:{ladder.spacing_atr_mult}"
+    if charter.add_ladder.spacing_r <= 0 or not math.isclose(
+        charter.add_ladder.spacing_r,
+        charter.add_ladder.spacing_atr_mult / charter.kappa,
+        rel_tol=_VALIDATION_REL_TOL,
+    ):
+        # S5 (quant REFUTE S2-4): spacing_r gates a RISK INCREASE now, so the reader re-checks the
+        # writer's derivation like every other live threshold (0 would mean "add at a new high").
+        return "add_spacing_not_derived_from_kappa"
     if not math.isclose(
         ladder.total_risk_r,
         ladder.units * _ADD_RISK_R_PER_UNIT,
@@ -759,6 +770,42 @@ def effective_min_bars(
     return book_value if charter is None else charter.min_bars
 
 
+def effective_add_unit_budget(
+    charter: Optional[PositionManagementCharter],
+) -> Optional[int]:
+    """The UNIFIED pyramid+secondary unit budget of this position, or ``None`` = legacy caps (S5).
+
+    F5 판정 1: the two add families count the same physical thing ("units added to one position")
+    yet ran separate 3+3 counters — up to 6 units on one position. A chartered position declares ONE
+    budget (``add_ladder.units`` — CONT/TREND 3 · MOM 2 · MR 1, Turtle's 4-units-per-market ceiling
+    minus LEG1 as the documented basis) and BOTH families draw from it. ``None`` (no charter) keeps
+    the legacy per-family dials byte-identically — the degenerate contract every resolver here obeys.
+    LADDER rungs stay outside the budget (a scenario-planned split, not a Turtle unit — 기존 계약).
+    """
+    return None if charter is None else charter.add_ladder.units
+
+
+def effective_rebound_retrace_min_r(
+    charter: Optional[PositionManagementCharter],
+    book_value: float,
+    *,
+    book_default: float,
+) -> float:
+    """The pyramid pullback-band lower edge in this position's R units (F5 판정 2 — 간격을 ATR 로).
+
+    Turtle's original spacing is +0.5N (ATR), not an R fraction: the book's 0.2R is 0.08 ATR on the
+    71% policy-floor cohort (§1.8) — noise, not a pullback. The charter carries the ATR spacing
+    re-expressed in ITS OWN R unit at birth (``spacing_r = 0.5 / kappa``). FIX-1 form (quant REFUTE
+    S2-3): the charter NORMALIZES the caller's registered dial rather than replacing it —
+    ``spacing_r x (dial / default)`` — so an operator who tightens/loosens
+    ``manage.pyramid_retrace_min_r`` keeps steering chartered positions proportionally, and the
+    default dial is bit-identical to the raw ATR spacing. ``None`` charter -> the book dial.
+    """
+    if charter is None:
+        return book_value
+    return charter.add_ladder.spacing_r * (book_value / book_default)
+
+
 def effective_barrier_bank_min_favorable_r(
     charter: Optional[PositionManagementCharter], book_value: float
 ) -> float:
@@ -868,9 +915,11 @@ __all__ = [
     "charter_digest",
     "charter_payload",
     "deserialize_charter",
+    "effective_add_unit_budget",
     "effective_barrier_bank_min_favorable_r",
     "effective_be_earn_r",
     "effective_giveback_cap_r",
+    "effective_rebound_retrace_min_r",
     "effective_min_bars",
     "effective_proof_r",
     "load_charter",

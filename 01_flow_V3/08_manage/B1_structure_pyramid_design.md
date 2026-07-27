@@ -56,13 +56,18 @@ F3-stale 억제(`_tighten_invades_add_band`, service.py:964-983)와의 상호작
 
 현행 생산 게이트는 `favorable_r` **하한(1.0R)만** 있고 상한·배리어·소진 배제가 **없다**. 추가:
 - **favorable_r 상한(`pyramid_favorable_max_r`)**: `favorable_r > max` = 이미 easy move 끝 = 금지(끝물).
+  > ⚠️ [정정 2026-07-27, S5 0-DOC] 이 R-상한 다이얼은 **PYR-1(2026-07-26)이 폐기**했다(`adds.py` — 근거
+  > 없는 2.0R 캡이 강추세를 정확히 차단, Turtle 은 유닛 수로 캡). 현행 끝물 방어 = 소진/거부 배제 +
+  > 배리어-여유 + **유닛 캡**(레거시 3, chartered = 통합 가족 예산) + **S5 `add_fav_ceiling`**(fav_pre 를
+  > 사이징 입력에서 클램프 — 상한 초과 시 금지가 아니라 유닛 크기 유계화).
 - **소진/거부 배제**: `EXHAUSTION_GIVEBACK`·`PROFIT_BARRIER_REJECTION` 은 P3 라 현재 `blocking_fact_present`
   (≤P2) 게이트를 **트립하지 않는다** → 이 두 P3 fact 가 이번 틱에 발화하면 생산을 명시 차단(service 가
   boolean 으로 thread). "반전 신호에 불타지 않는다."
 - **배리어 여유(`pyramid_min_barrier_room_r`)**: mark 에서 가장 가까운 반대편 major profit barrier 까지
   R-거리가 최소 미만이면 금지(배리어 코앞에서 불타면 바로 stall). breakout 모드에선 자연히 *다음* 배리어까지.
-- **leg-count**: permission-only pyramid 는 이미 scenario 당 1회(`filled_add_rung_ids`, manage_execution.py:
-  2148-2151) — K=1 로 캡됨(검증). 다회 불타기는 후속 페이퍼-튠 확장.
+- **leg-count**: [정정 2026-07-27] PYR-1 이 scenario-당-1회를 **Turtle 유닛 캡(K=3)** 으로 대체했고
+  (`AddConfig.pyramid_max_adds`), S5 부터 chartered 포지션은 pyramid+secondary **통합 가족 예산**
+  (`charter.add_ladder.units` — CONT 3 · MOM 2 · MR 1)에서 함께 차감한다.
 
 ### 3.3 [구조-확인] S3b 엔진 반대면 — pullback-resume 에 **breakout/continuation 트리거 추가** (주 unlock)
 
@@ -108,7 +113,7 @@ opposing_profit_barrier 는 불필요** — barrier_facts.py 가 live·tested·w
 
 | 실패 | 방지 |
 |---|---|
-| 끝물 불타기 | §3.2 favorable_r 상한 + 소진/거부(EXHAUSTION_GIVEBACK·PROFIT_BARRIER_REJECTION) 배제 + 배리어-여유 최소 + leg-count K=1 |
+| 끝물 불타기 | 소진/거부(EXHAUSTION_GIVEBACK·PROFIT_BARRIER_REJECTION) 배제 + 배리어-여유 최소 + 유닛 캡(레거시 3 / chartered 통합 예산) + S5 fav ceiling — [정정: R-상한·K=1 은 PYR-1/S5 로 대체] |
 | 스탑 끌어올려 털림 | §3.4 스탑=구조 뒤 + S2 noise floor + scaling_cap post-fill(invalidation 고정); blended 바짝 조임 금지, 06 R4'' 상한 |
 
 ## 6. 구현 계획 (슬라이스)

@@ -55,7 +55,10 @@ def _book() -> LevelBook:
         supports=(),
         resistances=(),
         nodes=(),
-        quality=LevelBookQuality.UNUSABLE,
+        # S5: SECONDARY now shares the pyramid's barrier-room precondition (fail-closed on an
+        # UNUSABLE/unjudged structure), so "every plan element present" includes a READABLE book.
+        # VALID + no barrier + no abstained window = judged clear runway (room_ok True).
+        quality=LevelBookQuality.VALID,
     )
 
 

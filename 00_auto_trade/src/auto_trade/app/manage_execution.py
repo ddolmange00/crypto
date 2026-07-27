@@ -147,6 +147,7 @@ from auto_trade.manage.conviction import (
 )
 from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.charter import (
+    effective_add_unit_budget,
     PositionManagementCharter,
     load_charter,
     signal_window_seconds,
@@ -1368,7 +1369,13 @@ class ManageExecutionPipeline:
         # 42i-f/g P5 add inputs. ``planned_add_leg`` = the scenario's ADD-role leg only when it is NOT
         # durably consumed by a filled 08 ADD (batch-2 durable SSOT — ``filled_add_rung_ids``); a
         # re-approval cell_key keyed on the CURRENT regime; and the real durable unknown-order count.
-        planned_add_leg = self._planned_add_leg(stored, position, frame.frame_id)
+        planned_add_leg = self._planned_add_leg(
+            stored,
+            position,
+            frame.frame_id,
+            # S5 (F5 판정 1): a chartered position's pyramid draws from the UNIFIED family budget.
+            unit_budget=effective_add_unit_budget(frame.position.charter),
+        )
         has_unknown_orders = self._unknown_orders_for(position)
         add_cell_key = self._add_cell_key(stored, snapshot, position.position_side)
         # P2-M6 ③: the symbol's FRESH scenario reads. Derived from the SAME ``scenarios`` map this tick
@@ -2526,16 +2533,16 @@ class ManageExecutionPipeline:
                 time_budget_deadline = position.first_fill_at + timedelta(
                     seconds=candidate.payoff.max_holding_seconds
                 )
-        # Only an exit_policy scenario's signal ratchet consults ``has_filled_add`` (S4 quant REFUTE C),
-        # so the durable ADD read is skipped entirely for the price-target path — zero added cost until
-        # a weapon declares an exit_policy (S6), then only those scenarios pay the indexed read.
-        has_filled_add = False
-        if exit_policy is not None:
-            has_filled_add = bool(
-                self._effect_store.filled_add_rung_ids(
-                    position.scenario_id, position.leg_id, position.symbol, side
-                )
+        # S5 (⑧-2): filled UNCONDITIONALLY — ``scaling_cap_active`` now consults this to close the
+        # partial-then-add hole (``open <= initial`` after a partial hides the enlarged-position
+        # phase-2 cap), so an exit_policy=None legacy scenario must carry it too. The pre-S5
+        # exit_policy-gated skip saved one indexed read per legacy tick at the cost of that hole
+        # (B1 잔여 S2); the read is a PK-indexed lookup on a small table — correctness wins.
+        has_filled_add = bool(
+            self._effect_store.filled_add_rung_ids(
+                position.scenario_id, position.leg_id, position.symbol, side
             )
+        )
         position_id = position_identity(
             position.scenario_id, position.leg_id, position.symbol, side.value
         )
@@ -3027,6 +3034,7 @@ class ManageExecutionPipeline:
         stored: Optional[object],
         position: OpenProtectedPosition,
         frame_id: Optional[str] = None,
+        unit_budget: Optional[int] = None,
     ) -> Optional[PlannedAddLeg]:
         """The scenario's ADD-role leg as a ``PlannedAddLeg`` when AVAILABLE for a fresh add, else None.
 
@@ -3115,6 +3123,7 @@ class ManageExecutionPipeline:
             filled,
             self._add_config,
             retired=position_id in self._pyramid_retired,
+            unit_budget=unit_budget,
         )
         if permission is not None:
             self._latch_add_frame(position_id, PYRAMID_LEG_PREFIX, frame_id)

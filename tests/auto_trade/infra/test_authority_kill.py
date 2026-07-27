@@ -1387,3 +1387,14 @@ def test_clear_metric_reason_rejects_an_empty_prefix(tmp_path, prefix):
     store = _ready_store(tmp_path / "authority.sqlite3")
     with pytest.raises(ValueError, match="must be non-empty"):
         kill_module.clear_metric_reason(store, prefix)
+
+
+def test_s5_unified_charter_budget_stays_within_the_kill_add_rate_mirror() -> None:
+    """S5 (§8.3-6 재검): the charter's UNIFIED family budget (max = CONTINUATION 3 units) never
+    exceeds the pyramid cap the kill add-rate ceiling mirrors, so the mirrored-literal premise
+    (``infra`` must not import 08) survives the per-family->unified budget change: the unified
+    budget only TIGHTENS the add count the kill ceiling was derived from."""
+    from auto_trade.manage.adds import AddConfig
+    from auto_trade.scenario.materializer import _KIND_ADD_UNITS
+
+    assert max(_KIND_ADD_UNITS.values()) <= AddConfig().pyramid_max_adds

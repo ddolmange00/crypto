@@ -932,7 +932,7 @@ per-trade R; net the open risk out") + `risk/management.py:355-375`(`existing_le
 
 | # | 처방 | 무엇을 고치나 | 슬라이스 |
 |---|---|---|---|
-| ⑧-1 | **`charter.add_fav_ceiling`** — `fav_pre` 상한을 두어 `Δnet_BE` 를 유계로. `charter.add_fav_ceiling = charter.proof_r + charter.giveback_cap_r`(= 기본 1.0R) → 최대 반납 0.5R | ⑤의 무한 선형 증가 | §8 S5 |
+| ⑧-1 | **`charter.add_fav_ceiling`** — [정정 2026-07-27, S5 구현: 3채널 REFUTE] fav 입력 클램프로는 유계가 되지 않음이 반증됨(희석 = fav/2 로 여전히 선형). 실구현 = **희석 바운드** `q ≤ Q·g/(fav−g)`, `g` = **그 tick 의** `effective_giveback_cap_r`(milestone ladder 적용 — 같은 tick 한 숫자) → 반납 ≤ g 가 실제 불변식. 저장 필드 `favorable_ceiling_r` 는 census(바운드가 물리는 지점 문서) | ⑤의 무한 선형 증가 | §8 S5 ✅ |
 | ⑧-2 | **`scaling_cap` 을 `has_filled_add` 로 승격** — `open > initial` 대신 `has_filled_add or open > initial`, 그리고 `has_filled_add` 를 `exit_policy` 유무와 무관하게 채운다 | ⑥의 partial-then-add 구멍 (B1 잔여 S2 해소) | §8 S5 — **stop_loss_logic review_priority, 2렌즈+모델독립 필수** |
 | ⑧-3 | **되돌림 허용폭을 구조 기준으로** — owner 요구 ②. 추가 후 노이즈 밴드는 blended 평단이 아니라 **불탄 leg 을 정당화한 구조**(P3 면 돌파당한 레벨, P2 면 되돌림 저점) 뒤에 놓는다. B1 §3.4 가 이미 이 처방을 적었으나 **미구현**이다(전수 확인: `runner_trail_stop` 앵커는 스윙 pivot + major VPVR 뿐 — `payoff.py:489-530`, 돌파당한 레벨을 앵커로 *선택*하는 생산자 없음) | 확대 포지션의 스톱이 구조 대신 가격에 붙는 문제 | §8 S6 — 신규 앵커 생산자 |
 

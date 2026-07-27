@@ -80,6 +80,7 @@ from auto_trade.manage.barrier_facts import (
     pyramid_structure_reads,
 )
 from auto_trade.manage.charter import (
+    effective_add_unit_budget,
     effective_barrier_bank_min_favorable_r,
     effective_giveback_cap_r,
     effective_proof_r,
@@ -248,6 +249,7 @@ REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT = "secondary_add_blocked_by_adverse_cont
 # "no permission" so the cap is VISIBLE in the journal — a silent cap reads exactly like a missing
 # band, which is how the 15-add DOGE position looked normal for hours.
 REASON_SECONDARY_ADD_CAP_REACHED = "secondary_add_cap_reached"
+REASON_SECONDARY_ADD_NO_BARRIER_ROOM = "secondary_add_no_barrier_room"
 # ADD-1 S1: this (position, frame) already issued its secondary unit — the next one needs a NEW
 # observation window. Named separately from the cap so "one window, many units" and "position budget
 # spent" stay measurable apart.
@@ -1272,8 +1274,16 @@ def run_manage_tick(
     # assemblers abstain rather than emit an intent 06 could only deny.
     # S2: bounded against the SAME proof bar the trail will use for this position (its charter's), so an
     # add can never be sized to leave the position below the level its own trail needs.
+    # S5 (⑧-1): the pre-add excursion is CLAMPED at the charter ceiling before sizing, bounding the
+    # leg-1 profit a stop-out can hand back at the giveback cap (None = legacy unbounded cushion).
     add_quantity_cap = proof_preserving_add_quantity_cap(
-        favorable_r, position.open_quantity, proof_r=tick_proof_r
+        favorable_r,
+        position.open_quantity,
+        proof_r=tick_proof_r,
+        # quant REFUTE S2-2: the dilution allowance is the SAME tick-resolved giveback cap the
+        # exhaustion axis and the retrace band use (milestone ladder applied) — "the two must be
+        # the same number for the same tick" (F4). Legacy (no charter) keeps the unbounded cushion.
+        giveback_bound_r=tick_giveback_cap_r if charter is not None else None,
     )
     directive: Optional[ManageProtectiveDirective] = None
     add_intent: Optional[ManageIntent] = None
@@ -1345,11 +1355,16 @@ def run_manage_tick(
             # (``pyramid_blocked_by_adverse_context`` over ``_PYRAMID_BLOCK_SITUATIONS``) — no new
             # exclusion set and no new dial. Live conviction is still required (the ADD is that fact's
             # conviction ALTERNATE, not its base).
+            # S5 (P4 갭): SECONDARY now requires the SAME barrier-room read the pyramid does — a
+            # risk increase into a barrier sitting closer than the room floor is the 꼭대기 the P4
+            # hard precondition forbids, whichever family sizes it. Fail-closed exactly like the
+            # pyramid lane (an unjudged structure denies a risk increase).
             secondary_attempted = (
                 add_intent is None
                 and bool(secondary_facts)
                 and secondary_add_leg is not None
                 and not pyramid_blocked_by_adverse_context
+                and pyramid_reads.barrier_room_ok
             )
             if secondary_attempted:
                 add_intent = _assemble_augmentation_add_intent(
@@ -1404,6 +1419,8 @@ def run_manage_tick(
                             secondary_add_latched,
                             consumed_secondary_ids,
                             resolved_add_config,
+                            unit_budget=effective_add_unit_budget(position.charter),
+                            barrier_room_ok=pyramid_reads.barrier_room_ok,
                         ),
                     ),
                 )
@@ -1508,6 +1525,8 @@ def _secondary_no_attempt_reason(
     latched: bool,
     consumed_secondary_ids: frozenset,
     config: AddConfig,
+    unit_budget: "Optional[int]" = None,
+    barrier_room_ok: bool = True,
 ) -> str:
     """Which typed reason a NON-attempted secondary add is journaled with (ADD-1).
 
@@ -1519,9 +1538,13 @@ def _secondary_no_attempt_reason(
     """
     if blocked_by_adverse_context:
         return REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT
+    if not barrier_room_ok:
+        # S5 (grok S2 — 센서스 왜곡 방지): the room refusal is a DISTINCT cause; folding it into
+        # the generic "no permission" would hide the new P4 gate from the journal census entirely.
+        return REASON_SECONDARY_ADD_NO_BARRIER_ROOM
     if latched:
         return REASON_SECONDARY_ADD_FRAME_LATCHED
-    if secondary_add_cap_reached(consumed_secondary_ids, config):
+    if secondary_add_cap_reached(consumed_secondary_ids, config, unit_budget=unit_budget):
         return REASON_SECONDARY_ADD_CAP_REACHED
     return REASON_SECONDARY_ADD_NO_PERMISSION
 

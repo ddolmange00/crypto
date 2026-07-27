@@ -888,3 +888,57 @@ def test_the_support_fact_is_independent_of_every_add_1_gate() -> None:
     assert len(facts) == 1
     assert facts[0].situation is Situation.SECONDARY_SIGNAL_SUPPORTS
     assert _permission(read, frame=frame) is None
+
+
+# ==================== S5 — MR 금지 승격 · 통합 예산 ====================
+
+
+def _with_policy(frame, kind):
+    from dataclasses import replace as dc_replace
+
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle
+
+    policy = ExitPolicy(
+        thesis_kind=kind, style=ExitStyle.SWING, runner_fraction=0.5, structural_ceiling=None
+    )
+    return dc_replace(frame, position=dc_replace(frame.position, exit_policy=policy))
+
+
+def test_s5_secondary_refuses_a_mean_reversion_position():
+    # F5 판정 3 (선언 승격): the pyramid family already refuses MR; the secondary family now shares
+    # the discipline — a fade banks on the trip TO the mean, so enlarging it mid-trip is the
+    # adverse late-chase. CONTINUATION keeps the permission; exit_policy=None (legacy) is unchanged.
+    from auto_trade.scenario.models import ThesisKind
+
+    assert _permission(frame=_with_policy(_frame(), ThesisKind.MEAN_REVERSION)) is None
+    assert _permission(frame=_with_policy(_frame(), ThesisKind.CONTINUATION)) is not None
+    assert _permission(frame=_frame()) is not None  # legacy: no policy -> pre-S5 behavior
+
+
+def test_s5_unified_budget_counts_both_families_for_secondary():
+    from auto_trade.manage.secondary import secondary_add_cap_reached
+
+    cfg = AddConfig()
+    mixed = frozenset({"pyramid:scn-1:0", "pyramid:scn-1:1", "secondary:a"})
+    # Legacy per-family cap: only 1 secondary unit on -> not reached (3 allowed).
+    assert secondary_add_cap_reached(mixed, cfg) is False
+    # Chartered unified budget 3: the pool (2 pyramid + 1 secondary) is spent.
+    assert secondary_add_cap_reached(mixed, cfg, unit_budget=3) is True
+    assert secondary_add_cap_reached(mixed, cfg, unit_budget=4) is False
+
+
+def test_s5_mr_refusal_survives_a_reaped_scenario_row():
+    # safety REFUTE F3: the MR rule keys on the DURABLE charter's thesis_kind, so a reaped/absent
+    # scenario row (exit_policy=None on the snapshot) cannot fail the gate open.
+    from dataclasses import replace as dc_replace
+
+    from tests.auto_trade.manage.test_charter_thresholds import _charter
+    from auto_trade.scenario.models import ThesisKind
+
+    mr_charter = _charter(kind=ThesisKind.MEAN_REVERSION)
+    frame = _frame()
+    frame = dc_replace(
+        frame,
+        position=dc_replace(frame.position, exit_policy=None, charter=mr_charter),
+    )
+    assert _permission(frame=frame) is None

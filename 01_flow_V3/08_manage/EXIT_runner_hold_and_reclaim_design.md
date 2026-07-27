@@ -62,8 +62,10 @@ crypto 1m/5m 재튠 대상. 앵커 자체 교체(chandelier extreme)는 이 슬�
 - no-retreat CAS(stops.py) = wide는 처음부터 넓게, 나중 loosening 아님(§Q4 확인).
 - EXHAUSTION_GIVEBACK 단락(1.0) + exhausted tri-state 상호배제 보존.
 - noise_floored_stop·earned-progress peak 게이트는 widening 하류(우회 불가).
-- ⚠️B1 pyramid 확대 포지션은 rung_preserving invalidation 캡 미적용(permission-only) — wide 트레일 + 확대 시
-  noise floor만 보호. scaling_cap phase-2 교차확인(별도 감시, 잔여 S2).
+- [자기모순 해소 2026-07-27, S5 0-DOC] §3 이 행("phase-2 미적용")과 §6("phase-2가 pyramid도 캡")이
+  충돌했다 — **워킹 트리 판정 = §6 이 맞다**: `scaling_cap_active`는 `open>initial`로 pyramid 확대도
+  캡했고, 유일한 예외였던 partial-then-add(`open<=initial`) 구멍은 **S5 가 `has_filled_add` 승격으로
+  봉합**했다(잔여 S2 해소, `tests/.../test_rung_preserving_stop.py::test_s5_partial_then_add_*` lock).
 - B(reclaim): STRUCTURAL_INVALIDATION은 _THESIS_DEATH·_SCALE_IN_INVALIDATION·blocking_fact 3레인 load-bearing —
   provisional은 death/rung-retire에 안 새게, add-block엔 유지.
 

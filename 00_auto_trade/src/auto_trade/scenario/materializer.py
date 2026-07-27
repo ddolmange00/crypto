@@ -205,7 +205,9 @@ _KIND_GIVEBACK_MULT = {
 }
 # Shared unit budget per thesis (pyramid + secondary TOGETHER). A mean-reversion position gets ONE
 # unit — its planned ladder rung — and never pyramids, which is what the code already does for the
-# pyramid family (MOMENTUM/CONTINUATION only) and what the secondary family currently ignores.
+# pyramid family (MOMENTUM/CONTINUATION only); S5 promoted the same discipline to the secondary
+# family (an MR position refuses secondary adds too — manage/secondary.py) and both draw the
+# UNIFIED per-position unit budget below.
 _KIND_ADD_UNITS = {
     ThesisKind.MEAN_REVERSION: 1,
     ThesisKind.MOMENTUM: 2,

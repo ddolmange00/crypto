@@ -760,3 +760,127 @@ def test_planned_add_leg_rejects_inverted_band():
 def test_planned_add_leg_rejects_empty_leg_id():
     with pytest.raises(ValueError):
         PlannedAddLeg(leg_id="  ", band=(90.0, 95.0))
+
+
+# ==================== S5 — 통합 유닛 예산 · ATR 간격 · fav ceiling ====================
+
+
+def test_s5_family_units_on_counts_both_namespaces_and_ignores_ladder():
+    from auto_trade.manage.adds import family_units_on
+
+    consumed = frozenset(
+        {
+            "pyramid:scn-1:0",
+            "pyramid:scn-1:1",
+            "secondary:scn-9",
+            "ladder-leg-uuid",  # scenario-planned ladder rung: NOT a unit
+        }
+    )
+    assert family_units_on(consumed) == 3
+
+
+def test_s5_unified_budget_caps_pyramid_across_families():
+    from auto_trade.manage.adds import family_units_on, pyramid_permission
+
+    cfg = AddConfig()
+    mixed = frozenset({"pyramid:scn-1:0", "secondary:a", "secondary:b"})
+    assert family_units_on(mixed) == 3
+    # Chartered budget 3: the pool is spent (1 pyramid + 2 secondary) -> no further pyramid.
+    assert pyramid_permission("scn-1", mixed, cfg, unit_budget=3) is None
+    # Legacy (no charter): the per-family cap sees only 1 pyramid unit -> permission granted.
+    granted = pyramid_permission("scn-1", mixed, cfg, unit_budget=None)
+    assert granted is not None and granted.leg_id == "pyramid:scn-1:1"
+    # A budget with headroom grants, and the synthetic id still sequences on the PYRAMID count.
+    roomy = pyramid_permission("scn-1", mixed, cfg, unit_budget=4)
+    assert roomy is not None and roomy.leg_id == "pyramid:scn-1:1"
+
+
+def test_s5_cushion_giveback_bound_caps_the_dilution_not_just_the_unit():
+    # ⑧-1 (grok REFUTE 정정): the invariant is on the DILUTION — the leg-1 excursion a post-add
+    # stop-out hands back, fav·q/(Q+q) — which must never exceed the charter giveback allowance
+    # g = ceiling − proof (0.5R at the defaults). A mere input clamp bounds only the unit (1Q)
+    # and leaves the dilution linear (fav/2); the q <= Q·g/(fav−g) bound makes the design's
+    # "최대 반납 = giveback_cap" claim actually true, continuously (at fav == ceiling both caps
+    # coincide at 1Q).
+    from auto_trade.manage.adds import proof_preserving_add_quantity_cap
+
+    # Unbounded (legacy): fav 2.0 / proof 0.5 -> 3Q (linear in fav).
+    assert proof_preserving_add_quantity_cap(2.0, 1.0, proof_r=0.5) == pytest.approx(
+        3.0, rel=1e-6
+    )
+    for fav, expected_q in ((1.0, 1.0), (1.5, 0.5), (2.0, 1.0 / 3.0), (3.0, 0.2)):
+        q = proof_preserving_add_quantity_cap(
+            fav, 1.0, proof_r=0.5, giveback_bound_r=0.5
+        )
+        assert q == pytest.approx(expected_q, rel=1e-5), fav
+        dilution = fav - fav * 1.0 / (1.0 + q)
+        assert dilution <= 0.5 + 1e-9, fav  # hand-back never exceeds the giveback allowance
+    # Below the binding point the proof-preserving cap governs unchanged (byte-identical).
+    assert proof_preserving_add_quantity_cap(
+        0.8, 1.0, proof_r=0.5, giveback_bound_r=0.5
+    ) == pytest.approx(proof_preserving_add_quantity_cap(0.8, 1.0, proof_r=0.5))
+
+
+def test_s5_retrace_min_override_is_the_charter_spacing():
+    from auto_trade.manage.adds import _pyramid_retrace_ok
+
+    cfg = AddConfig()  # book min 0.2
+    # retrace 0.3: inside the book band...
+    assert _pyramid_retrace_ok(0.7, 1.0, cfg) is True
+    # ...but BELOW a tight-stop charter's ATR spacing (0.5/kappa, e.g. kappa 0.5 -> 1.0R min):
+    # 0.08-ATR noise is no longer a "pullback" for that position.
+    assert _pyramid_retrace_ok(0.7, 1.0, cfg, retrace_min_r=1.0) is False
+    # None = book dial, byte-identical.
+    assert _pyramid_retrace_ok(0.7, 1.0, cfg, retrace_min_r=None) is True
+
+
+def test_s5_zero_budget_blocks_both_families_outright():
+    # RANGE-born MR charter: units = 1 - 1(range penalty) = 0 -> the pool affords nothing.
+    from auto_trade.manage.adds import pyramid_permission
+    from auto_trade.manage.secondary import secondary_add_cap_reached
+
+    cfg = AddConfig()
+    assert pyramid_permission("scn-1", frozenset(), cfg, unit_budget=0) is None
+    assert secondary_add_cap_reached(frozenset(), cfg, unit_budget=0) is True
+
+
+def test_s5_chartered_pullback_band_is_never_empty_across_the_kappa_sweep():
+    # safety REFUTE F2: with the book-R declared ceiling min'ed in, every kappa < 1 charter had an
+    # EMPTY band (spacing 0.5/k > 0.5R book max) — the 71% policy-floor cohort lost the pullback
+    # 불타기 mode silently. Chartered upper = the position-normalized giveback cap, and S2's
+    # per-rung ATR noise floor guarantees cap >= spacing, so a retrace AT the spacing edge is
+    # always eligible.
+    from auto_trade.manage.adds import _pyramid_retrace_ok
+    from auto_trade.manage.charter import (
+        effective_giveback_cap_r,
+        effective_rebound_retrace_min_r,
+    )
+    from tests.auto_trade.manage.test_charter_thresholds import _charter
+
+    cfg = AddConfig()
+    for stop, atr in ((1.25, 2.5), (2.0, 2.5), (2.5, 2.5), (5.0, 2.5), (12.5, 2.5)):
+        charter = _charter(stop=stop, atr=atr)
+        spacing = effective_rebound_retrace_min_r(
+            charter, cfg.rebound_retrace_min_r, book_default=AddConfig().rebound_retrace_min_r
+        )
+        cap = effective_giveback_cap_r(charter, 0.5, favorable_r=0.0, max_favorable_r=0.0)
+        assert cap + 1e-9 >= spacing, (stop / atr, spacing, cap)
+        # a retrace exactly at the spacing edge fires (band non-empty end to end)
+        assert _pyramid_retrace_ok(
+            1.0, 1.0 + spacing, cfg, giveback_cap=cap, retrace_min_r=spacing
+        ) is True, stop / atr
+
+
+def test_s5_tightened_operator_dial_still_binds_a_chartered_position():
+    # quant REFUTE S2-3 (FIX-1): an operator who TIGHTENS the registered per-family cap must keep
+    # steering chartered positions — the unified budget rides ON TOP of the dials, never replaces
+    # them (the kill add-rate ceiling derives from the same dial; decoupling would trip freq-kill
+    # on normal activity).
+    from auto_trade.manage.adds import pyramid_permission
+    from auto_trade.manage.secondary import secondary_add_cap_reached
+
+    tight = AddConfig(pyramid_max_adds=1, secondary_max_adds_per_position=1)
+    one_pyramid = frozenset({"pyramid:scn-1:0"})
+    assert pyramid_permission("scn-1", one_pyramid, tight, unit_budget=3) is None
+    one_secondary = frozenset({"secondary:a"})
+    assert secondary_add_cap_reached(one_secondary, tight, unit_budget=3) is True

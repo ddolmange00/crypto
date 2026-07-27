@@ -94,7 +94,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import List, Mapping, Optional, Tuple
 
-from auto_trade.manage.charter import effective_giveback_cap_r, effective_proof_r
+from auto_trade.manage.charter import (
+    effective_giveback_cap_r,
+    effective_proof_r,
+    effective_rebound_retrace_min_r,
+)
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.models import Situation, SituationFact
@@ -383,6 +387,28 @@ class PlannedAddLeg:
 
 
 PYRAMID_LEG_PREFIX = "pyramid"
+# S5: owned HERE (single source) so the unified family budget can count both namespaces without an
+# import cycle — ``manage/secondary.py`` re-exports it (its historical home) and already imports
+# this module.
+SECONDARY_LEG_PREFIX = "secondary"
+
+
+def family_units_on(consumed_rung_ids: frozenset[str]) -> int:
+    """PYRAMID + SECONDARY units durably on — the unified F5 budget's counter (S5).
+
+    Both families' synthetic rung ids live in the caller's per-position consumed set
+    (``EffectStore.filled_add_rung_ids``); LADDER rungs are scenario-planned legs in neither
+    namespace and stay outside every unit budget (기존 계약).
+    """
+    if not isinstance(consumed_rung_ids, frozenset):
+        raise ValueError("consumed_rung_ids must be a frozenset")
+    pyramid = f"{PYRAMID_LEG_PREFIX}:"
+    secondary = f"{SECONDARY_LEG_PREFIX}:"
+    return sum(
+        1
+        for rung in consumed_rung_ids
+        if rung.startswith(pyramid) or rung.startswith(secondary)
+    )
 
 #: Downward float margin on the cushion bound so the boundary unit lands at
 #: ``peak_R_post >= min_proven_r`` even after the notional→quantity round trip in 06.
@@ -394,6 +420,7 @@ def proof_preserving_add_quantity_cap(
     open_quantity: float,
     *,
     proof_r: float = _DEFAULT_PROOF_R,
+    giveback_bound_r: Optional[float] = None,
 ) -> Optional[float]:
     """Max add quantity that keeps a PROVEN position proven after the fill, or ``None`` (no bound).
 
@@ -437,6 +464,21 @@ def proof_preserving_add_quantity_cap(
     if fav < proof_r:
         return None  # not proven -> an add cannot cost proof that was never earned
     raw = open_quantity * (fav / proof_r - 1.0)
+    if (
+        giveback_bound_r is not None
+        and math.isfinite(giveback_bound_r)
+        and giveback_bound_r > 0
+        and fav > giveback_bound_r
+    ):
+        # S5 (⑧-1, grok+safety REFUTE 정정): the add dilutes the peak R to ``fav·Q/(Q+q)``, so the
+        # leg-1 excursion a post-add stop-out hands back is the DILUTION ``fav − fav·Q/(Q+q)`` —
+        # a mere sizing-input clamp bounds the UNIT but leaves that dilution linear in ``fav``.
+        # The true bound solves ``dilution <= g`` for the charter's BIRTH giveback allowance g
+        # (passed directly — no proof term, so no operator dial can skew the bound):
+        #     q <= Q·g / (fav − g)        (binding only when fav > g)
+        # making the design's "최대 반납 = giveback_cap" claim ACTUALLY true, continuously (at
+        # fav == proof+g the proof cap and this bound coincide). None = legacy unbounded cushion.
+        raw = min(raw, open_quantity * giveback_bound_r / (fav - giveback_bound_r))
     if not math.isfinite(raw) or raw <= 0:
         return 0.0  # exactly at proof: the cushion affords no unit at all
     return raw * (1.0 - _CUSHION_EPS)
@@ -448,6 +490,7 @@ def pyramid_permission(
     config: AddConfig,
     *,
     retired: bool = False,
+    unit_budget: Optional[int] = None,
 ) -> Optional[PlannedAddLeg]:
     """The NEXT pyramid unit's permission-only plan, or ``None`` once the Turtle unit cap is reached.
 
@@ -481,7 +524,16 @@ def pyramid_permission(
         1 for rung in consumed_rung_ids if rung == prefix or rung.startswith(f"{prefix}:")
     )
     if units_on >= config.pyramid_max_adds:
-        return None  # the Turtle unit cap for this position is reached — no further pyramid
+        # The per-family operator dial ALWAYS binds (quant REFUTE S2-3 — FIX-1: a chartered budget
+        # must never let a position ignore an operator who TIGHTENED the registered cap; the kill
+        # add-rate ceiling is derived from this same dial, so decoupling them would make normal
+        # activity trip freq-kill). At the defaults the unified budget (<=3) is the stricter bound.
+        return None
+    if unit_budget is not None and family_units_on(consumed_rung_ids) >= unit_budget:
+        # S5 (F5 판정 1) — the charter's UNIFIED family budget: pyramid AND secondary draw one pool
+        # ON TOP of the per-family dials (두 계열이 같은 물리량을 센다). The sequenced synthetic id
+        # below still uses the pyramid-only count, preserving 06's per-rung idempotency.
+        return None
     return PlannedAddLeg(leg_id=f"{prefix}:{units_on}", band=None)
 
 
@@ -533,6 +585,7 @@ def _pyramid_retrace_ok(
     config: AddConfig,
     *,
     giveback_cap: float = _DEFAULT_GIVEBACK_CAP,
+    retrace_min_r: Optional[float] = None,
 ) -> bool:
     """A shallow peak retrace inside ``[min_r, effective_max_r]`` (V2 rebound band), else False.
 
@@ -556,11 +609,21 @@ def _pyramid_retrace_ok(
         return False
     peak = max(peak_raw, fav)
     retrace = peak - fav
-    return (
-        config.rebound_retrace_min_r - _RETRACE_EPS
-        <= retrace
-        <= config.effective_retrace_max_r_for(giveback_cap) + _RETRACE_EPS
-    )
+    # S5 (F5 판정 2): a chartered position's lower edge is its ATR-derived spacing (0.5 A_t in ITS
+    # R unit) — Turtle's +0.5N, not the book's 0.2R (0.08 ATR on the policy-floor cohort = noise).
+    # The UPPER edge follows the same unit discipline (safety REFUTE F2): min-ing the position-
+    # normalized giveback cap with the book's DECLARED 0.5R (an R constant in an alien unit) left
+    # the band EMPTY for every kappa < 1 — the 71% policy-floor cohort — silently disabling the
+    # pullback 불타기 mode. Chartered upper = the tick giveback cap alone; S2's per-rung ATR noise
+    # floor guarantees cap >= noise/kappa = spacing_r, so the chartered band is non-empty by
+    # construction at every milestone rung. Legacy (no charter) keeps the F4-derived book band.
+    if retrace_min_r is None:
+        min_r = config.rebound_retrace_min_r
+        max_r = config.effective_retrace_max_r_for(giveback_cap)
+    else:
+        min_r = retrace_min_r
+        max_r = giveback_cap
+    return min_r - _RETRACE_EPS <= retrace <= max_r + _RETRACE_EPS
 
 
 def add_favorability(
@@ -776,7 +839,15 @@ def classify_add_situations(
         max_favorable_r=max_favorable_r,
     )
     pullback_resume = _pyramid_retrace_ok(
-        favorable_r, max_favorable_r, config, giveback_cap=giveback_cap_r
+        favorable_r,
+        max_favorable_r,
+        config,
+        giveback_cap=giveback_cap_r,
+        retrace_min_r=effective_rebound_retrace_min_r(
+            charter,
+            config.rebound_retrace_min_r,
+            book_default=type(config)().rebound_retrace_min_r,
+        ),
     )
     structure_and_room_ok = (
         (pullback_resume and barrier_room_ok)
