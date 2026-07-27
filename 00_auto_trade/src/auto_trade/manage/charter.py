@@ -425,9 +425,11 @@ def resolve_management_charter(
         spacing_r=_ADD_SPACING_ATR_MULT / kappa,
         size_ratios=ratios,
         total_risk_r=spec.add_units * _ADD_RISK_R_PER_UNIT,
-        # ⑧-1: cap the favourable excursion at which a unit may still be added. The cushion cap
-        # forces the post-add excursion back to the proof line, so leg-1 profit handed back on a
-        # stop-out grows LINEARLY with the pre-add excursion and is otherwise unbounded.
+        # ⑧-1 (F-4 주석 정정, B5 감사): DECLARATION, not enforcement — no sizing/gating consumer
+        # reads ``size_ratios``/``total_risk_r``/``favorable_ceiling_r`` today (census-only fields
+        # in the charter digest). The runtime bound actually enforced is the cushion cap's giveback
+        # dilution solve (``adds.proof_preserving_add_quantity_cap``); wiring these declarations
+        # into min-combine is a separate judged slice (intake 원장 B5 F-3).
         favorable_ceiling_r=proof_r + giveback_cap_r,
     )
 

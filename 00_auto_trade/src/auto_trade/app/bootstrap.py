@@ -743,6 +743,10 @@ def build_runtime(
         snapshot_source=registry,
         lease_store=ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        # B4 S2-1: the protective (dominant settlement) lane pays the SAME config-resolved taker
+        # economics as the aggressive lanes — one fee/λ source for every fill the ledger records.
+        taker_fee_rate=fee_stores.taker_fee_rate,
+        latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
     )
 
     # The 08 manage lane (slice 42h) shares the same effect-outbox owner + durable stores as

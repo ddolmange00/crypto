@@ -100,12 +100,17 @@ def _candle_snapshot(symbol, *, open_, high, low, close):
     )
 
 
-def _exit_pipeline(assembled):
+def _exit_pipeline(assembled, *, latency_adverse_move_bps: float = 0.0):
+    # Mechanics tests pin trigger/settlement behavior with λ=0 so exact-price assertions stay
+    # meaningful; the B4 S2-1 protective taker economics (λ + carried fee/role) have their own
+    # dedicated test below with an explicit λ.
     return ExitExecutionPipeline(
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=latency_adverse_move_bps,
     )
 
 
@@ -369,3 +374,29 @@ def test_exit_close_skips_funding_catch_up_when_mark_observed_after_close(tmp_pa
     assert assembled.effect_store.read_shadow_account().open_positions == ()
     # No lookahead settlement: the boundary funding is honestly under-counted, not fabricated at close.
     assert _funding_pnl(assembled.effect_store) == pytest.approx(0.0)
+
+
+def test_protective_close_pays_adverse_lambda_and_carries_taker_fee_end_to_end(tmp_path) -> None:
+    """B4 감사 S2-1 e2e 잠금 (grok): λ≠0 이 파이프라인→시뮬→record_execution_batch→원장까지
+    흐른다 — TP 트리거 clamp 가격 위에 λ 불리(매도청산=아래로)가 실리고, 원장 수수료는 폴백이
+    아니라 이벤트 자신의 taker fee 다 (λ 반영 체결가 기준이라 두 값이 미세하게 다르다)."""
+    assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+    )
+
+    report = _exit_pipeline(assembled, latency_adverse_move_bps=10.0).run_once(_EXIT_NOW)
+    assert report.position_errors == ()
+    assert report.closed == 1
+
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    close_fill = next(
+        item for item in fills if item.client_order_id == f"take-profit:{client_order_id}"
+    )
+    expected_price = _TARGET_PRICE * (1.0 - 10.0 / 10_000)
+    assert close_fill.price == pytest.approx(expected_price, rel=1e-12)
+    assert close_fill.price < _TARGET_PRICE  # 매도 청산: λ 는 항상 불리(아래) 방향
+    assert close_fill.fee_quote == pytest.approx(
+        close_fill.quantity * expected_price * assembled.effect_store.shadow_fee_rate,
+        rel=1e-9,
+    )

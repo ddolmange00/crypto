@@ -800,6 +800,8 @@ def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     )
     report = exit_pipeline.run_once(_ADD_NOW + timedelta(minutes=3))
     assert report.position_errors == ()
@@ -1001,6 +1003,8 @@ def test_recovery_rearm_exempt_from_loss_side_gate_and_exit_closes(tmp_path) -> 
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     ).run_once(_ADD_NOW + timedelta(minutes=3))
     assert report.position_errors == ()
     assert report.closed == 1
@@ -1645,6 +1649,8 @@ def test_post_add_position_closes_whole_blend_on_stop_and_settles_blended_net_r(
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     )
     report = exit_pipeline.run_once(_ADD_NOW + timedelta(minutes=3))
 

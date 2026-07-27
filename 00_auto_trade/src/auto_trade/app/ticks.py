@@ -333,8 +333,19 @@ class RuntimeTicks:
         loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            await loop.run_in_executor(
+            report = await loop.run_in_executor(
                 self._reducer_executor, self._exit_pipeline.run_once, now
+            )
+        # safety S2-1 (2026-07-27): per-position isolation inside the pipeline swallows close
+        # failures into the report — discarding it here made a permanently un-closeable position
+        # (e.g. a mis-injected economics value, a store contract trip) INVISIBLE while its
+        # protective close silently stalled every tick. Surface loudly; the reap is unchanged.
+        if report.position_errors:
+            logger.warning(
+                "exit tick: %d protective close(s) errored (positions stay open, retried "
+                "next tick): %s",
+                len(report.position_errors),
+                "; ".join(f"{coid}: {err}" for coid, err in report.position_errors[:5]),
             )
 
     async def manage_tick(self, tick: TickContext) -> None:

@@ -40,13 +40,16 @@ _FILTERED_CONSUMERS = {
 }
 _UNFILTERED_CONSUMERS = {
     # M3 봉·M3 ATR 이 레벨을 심판한다 -> 레벨만 H1 로 올리면 자·피심판자 스케일이 어긋난다.
-    "manage/barrier_facts.py": 6,
+    # B6 감사 S1 (2026-07-27): continuation_break 의 obstacle 판독 2곳(long/short)은 role-파티션
+    # 착시(진짜 held break 가 SUPPORT 로 재라벨돼 dead)라 role-agnostic ``levels_between`` 몸통
+    # 관통 판정으로 대체 — nearest_* 호출 6 → 4.
+    "manage/barrier_facts.py": 4,
 }
-# S6: barrier_facts 는 위 6곳(심판-대상, 미필터)에 더해 위치-앵커 호출 2곳을 갖는다 —
+# S6: barrier_facts 는 위 4곳(심판-대상, 미필터)에 더해 위치-앵커 호출 2곳을 갖는다 —
 # pyramid_structure_reads 의 retest_level_band (포지션 뒤 구조 밴드, long/short). 심판은 소비자
 # (adds._structural_retest_hold, 닫힌 M3 봉 2개)가 하지만 밴드 자체는 위치 앵커라 필터 대상.
 _MIXED_CONSUMERS = {
-    "manage/barrier_facts.py": (2, 6),
+    "manage/barrier_facts.py": (2, 4),
 }
 # 무기 blueprint 는 이제 nearest_* 를 전혀 쓰지 않는다 — TP 목표 선택은 비용 하한을 가진 공유
 # 프리미티브(scenario/geometry_primitives/structural_target.py)가 SSOT 다. 여기 무기가 다시

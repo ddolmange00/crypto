@@ -428,6 +428,8 @@ def test_shadow_round_trip_closes_position_and_feeds_ungraduated_calibration(tmp
         ),
         projections=projections,
         position=position,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     )
     # One FILLED stop close + one CANCELED take-profit sibling (the complete bracket batch).
     assert len(close_events) == 2

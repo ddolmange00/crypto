@@ -121,9 +121,19 @@ class ExitExecutionPipeline:
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
+        taker_fee_rate: float,
+        latency_adverse_move_bps: float,
     ) -> None:
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
+        # Execution economics are venue/config truths, not this module's to invent — required
+        # injections validated at CONSTRUCTION (safety S2-1: a bad value must fail the boot wiring
+        # loudly, not per-candle inside the simulator where per-position isolation swallows it and
+        # every protective close silently stalls forever). Mirrors EntryExecutionPipeline.
+        if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
+            raise ValueError("taker_fee_rate must be in [0, 1)")
+        if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:
+            raise ValueError("latency_adverse_move_bps must be finite and non-negative")
         for name, value in (
             ("protection_expiry", protection_expiry),
             ("lease_ttl", lease_ttl),
@@ -137,6 +147,10 @@ class ExitExecutionPipeline:
         self._candle_timeframe = candle_timeframe
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
+        # B4 S2-1: protective closes pay the same taker economics every aggressive lane pays
+        # (bootstrap injects the config-resolved values — one fee/λ source for every fill).
+        self._taker_fee_rate = taker_fee_rate
+        self._latency_adverse_move_bps = latency_adverse_move_bps
 
     def run_once(self, now: datetime) -> ExitExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
@@ -210,6 +224,8 @@ class ExitExecutionPipeline:
                 candle,
                 projections=projections,
                 position=position_snapshot,
+                taker_fee_rate=self._taker_fee_rate,
+                latency_adverse_move_bps=self._latency_adverse_move_bps,
             )
             if not events:
                 # No trigger on this bar (price did not cross either leg, or the bar predates

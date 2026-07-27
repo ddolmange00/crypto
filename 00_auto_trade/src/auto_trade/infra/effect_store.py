@@ -4924,7 +4924,8 @@ class SqliteEffectStore:
         fill_price = delta_notional / delta_quantity
         # Prefer the fill model's own maker/taker fee (X6 taker / X7 maker); the
         # single blended-rate recompute is only a fallback for events with no
-        # simulated economics (protective triggers, legacy replays). This heals
+        # simulated economics (legacy replays — protective triggers carry their own
+        # taker economics since 2026-07-27 B4 S2-1). This heals
         # the fee dualization where a persisted maker fill would be re-priced at a
         # blended rate. ExecutionEvent enforces fee_quote/liquidity_role together.
         simulated_fee_quote = event.fee_quote

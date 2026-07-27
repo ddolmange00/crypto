@@ -442,6 +442,7 @@ def proof_preserving_add_quantity_cap(
     *,
     proof_r: float = _DEFAULT_PROOF_R,
     giveback_bound_r: Optional[float] = None,
+    max_favorable_r: Optional[float] = None,
 ) -> Optional[float]:
     """Max add quantity that keeps a PROVEN position proven after the fill, or ``None`` (no bound).
 
@@ -459,17 +460,41 @@ def proof_preserving_add_quantity_cap(
     supposed to protect it (worked case: E=100, d=1, stop 99.80, fav 0.6, q=Q ⇒ a retrace books −1.0R
     where the un-added position books −0.2R).
 
-    **The bound.** Requiring ``peak_R_post >= min_proven_r`` gives ``q <= Q·(fav/min_proven_r − 1)``,
-    which is a CONTINUOUS Turtle "이익이 커질수록 더 크게" sizing rule rather than a gate: fav = 0.5R
-    → 0 (no add — the proof gate re-emerges as sizing), 0.75R → 0.5Q, 1.0R → 1.0Q, 1.5R → 2.0Q.
+    **The bound (B5 감사 F-2 + safety S1-1 합성, 2026-07-27).** The invariant this cap protects is
+    judged by the trail on the PEAK axis (``payoff.noise_floored_stop_outcome`` reads
+    ``peak_favorable_r``), so proven-ness must be judged on the same axis. The exact solve, with
+    peak ``p`` and fill ``f`` (both in R, ``p ≥ f``)::
+
+        peak_R_post = [Q·p + q·(p − f)] / (Q + q)   ≥ min_proven_r
+        ⇒ q ≤ Q·(p − proof) / (proof + f − p)       when proof + f − p > 0
+
+    reduces at ``f == p`` to the original ``q ≤ Q·(fav/min_proven_r − 1)`` — a CONTINUOUS Turtle
+    "이익이 커질수록 더 크게" rule: fav = 0.5R → 0, 0.75R → 0.5Q, 1.0R → 1.0Q, 1.5R → 2.0Q. But the
+    two arms of the exact solve have opposite review verdicts, so the shipped bound is a COMPOSITE:
+
+    * ``fav ≥ proof`` (proven runner at strength): **legacy fav-only solve kept.** The exact peak
+      solve is strictly looser here and carries ZERO slip margin at its own bound (safety S1-1);
+      the legacy solve prices the fill at an understated peak, erring only tight. No live behavior
+      change on this — the dominant — cohort.
+    * ``peak ≥ proof > fav`` (proven runner mid-pullback): **exact solve applied.** The legacy
+      judgment returned ``None`` (no bound) here while the trail WAS armed on the peak, so a
+      SECONDARY/LADDER add could dilute ``peak_R_post`` below proof and freeze the very trail
+      protecting the position (STOP_ABSTAIN_BELOW_PROOF) — the S1 this cap exists to prevent.
+      ``denominator ≤ 0`` (fill ≥proof below peak) stays unbounded from this arm: each added unit
+      carries its own proof headroom. Residual model gap (grok, 2026-07-27): the solve prices the
+      fill at the MARK; the real fill adds λ/book-walk slip (≈0.01-0.02R at live stop widths), so
+      at the exact boundary ``peak_R_post`` can land that far below proof — bounded in practice by
+      the giveback arm (chartered rows) and 06's risk-budget min-combine.
+
     ``min_proven_r`` is the proof SSOT (``lifecycle._DEFAULT_PROOF_R`` == ``payoff.min_proven_r``),
     not a third literal.
 
     Returns ``None`` = NO bound when it cannot apply: an unevaluable ``favorable_r``, a non-positive
-    ``open_quantity``, or a position not yet proven (``fav < proof_r``). The last case is the
-    LADDER lane's normal state (an underwater pullback rung) and is safe by construction — an add
-    cannot un-prove a position that was never proven, and that lane's trail is already BELOW_PROOF.
-    The caller treats ``0.0`` as "no add is possible this tick" (abstain), never as "unbounded".
+    ``open_quantity``, or a position not yet proven ON THE PEAK AXIS (``peak < proof_r`` — the trail
+    really is BELOW_PROOF, so an add cannot cost proof that was never earned). ``max_favorable_r``
+    unavailable (legacy row / missing peak) falls back to the fav-only judgment — byte-identical
+    legacy behavior. The caller treats ``0.0`` as "no add is possible this tick" (abstain), never
+    as "unbounded".
 
     ``proof_r`` (S2) must be the SAME proof bar the trail will use for this position — its charter's,
     else the book default. The bound exists to keep ``peak_R_post`` above the level the trail needs, so
@@ -482,24 +507,56 @@ def proof_preserving_add_quantity_cap(
         return None
     if not math.isfinite(proof_r) or proof_r <= 0:
         raise ValueError("proof_r must be finite and positive")
-    if fav < proof_r:
-        return None  # not proven -> an add cannot cost proof that was never earned
-    raw = open_quantity * (fav / proof_r - 1.0)
+    # F-2: proven-ness is judged on the axis the trail reads (peak), not the current excursion.
+    # A missing peak keeps the legacy fav-only judgment. A stale peak below fav is clamped up to
+    # fav — the store's peak is monotone ≥ fav, so fav is the MINIMUM feasible true peak; the
+    # bound is increasing in the anchor, so the minimum feasible peak is the TIGHTEST feasible
+    # bound (quant S3 정정: "clamping tightens" was the wrong direction — the clamp picks the
+    # conservative end of the feasible set, which is why the choice stands).
+    peak = _finite(max_favorable_r)
+    anchor = fav if peak is None else max(peak, fav)
+    if anchor < proof_r:
+        return None  # not proven on the trail's axis -> an add cannot cost proof never earned
+    bounds: list[float] = []
+    if fav >= proof_r:
+        # COMPOSITE ARM 1 (safety S1-1, 2026-07-27): a runner whose CURRENT excursion already
+        # clears proof keeps the legacy fav-only solve. The exact peak solve is LOOSER here
+        # (increasing in peak at fixed fav — e.g. fav 1.0/peak 1.2/proof 0.5: 1.0Q → 2.33Q) and
+        # leaves ZERO margin at its own bound (peak_R_post == proof exactly, so any fill slip
+        # lands the trail below proof). The legacy solve prices the fill AT the peak — an
+        # understated peak that only ever errs tight — so this arm never loosens live behavior.
+        bounds.append(open_quantity * (fav / proof_r - 1.0))
+    else:
+        # COMPOSITE ARM 2 (B5 F-2): peak ≥ proof > fav — the proven-runner pullback the legacy
+        # judgment escaped entirely (None = unbounded exactly where the armed trail could be
+        # diluted below proof). The exact solve applies; denominator <= 0 ⇒ the fill sits ≥proof
+        # below the peak, so each added unit carries its own proof headroom — no finite bound is
+        # NEEDED from this arm (fill-slip residual is documented in the docstring; the giveback
+        # arm and 06's risk-budget min-combine still bound chartered rows).
+        denominator = proof_r + fav - anchor
+        if denominator > 0:
+            bounds.append(open_quantity * (anchor - proof_r) / denominator)
     if (
         giveback_bound_r is not None
         and math.isfinite(giveback_bound_r)
         and giveback_bound_r > 0
         and fav > giveback_bound_r
     ):
-        # S5 (⑧-1, grok+safety REFUTE 정정): the add dilutes the peak R to ``fav·Q/(Q+q)``, so the
-        # leg-1 excursion a post-add stop-out hands back is the DILUTION ``fav − fav·Q/(Q+q)`` —
-        # a mere sizing-input clamp bounds the UNIT but leaves that dilution linear in ``fav``.
-        # The true bound solves ``dilution <= g`` for the charter's BIRTH giveback allowance g
-        # (passed directly — no proof term, so no operator dial can skew the bound):
+        # S5 (⑧-1) + quant F3 정직화 (2026-07-27): the add dilutes the PEAK-R BASIS by
+        # ``q·f/(Q+q)`` (fill price relative to the blended average — peak-independent), and this
+        # branch solves ``dilution <= g`` for the tick-resolved giveback allowance g (milestone
+        # ladder applied by the caller):
         #     q <= Q·g / (fav − g)        (binding only when fav > g)
-        # making the design's "최대 반납 = giveback_cap" claim ACTUALLY true, continuously (at
-        # fav == proof+g the proof cap and this bound coincide). None = legacy unbounded cushion.
-        raw = min(raw, open_quantity * giveback_bound_r / (fav - giveback_bound_r))
+        # What it bounds is exactly that basis dilution — NOT the EXHAUSTION_GIVEBACK retrace,
+        # which is ``(P − M)/d`` and provably ADD-INVARIANT (the blended average cancels; quant
+        # F3). The earlier claim that this makes "최대 반납 = giveback_cap" true tied it to the
+        # wrong observable; the branch is kept because it only ever SHRINKS the unit (safe
+        # direction) and bounding basis dilution by the same allowance is the conservative read.
+        # None = legacy unbounded cushion.
+        bounds.append(open_quantity * giveback_bound_r / (fav - giveback_bound_r))
+    if not bounds:
+        return None  # both arms genuinely unbounded (deep-pullback fill on a proven runner)
+    raw = min(bounds)
     if not math.isfinite(raw) or raw <= 0:
         return 0.0  # exactly at proof: the cushion affords no unit at all
     return raw * (1.0 - _CUSHION_EPS)

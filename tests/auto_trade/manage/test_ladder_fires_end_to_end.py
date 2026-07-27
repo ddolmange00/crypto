@@ -125,10 +125,11 @@ def test_a_dip_into_the_rung_actually_produces_a_2nd_entry() -> None:
 
 
 def test_the_cushion_bound_never_touches_an_underwater_ladder_rung() -> None:
-    """PYR-1 (quant S1) 회귀: 쿠션 바운드는 *증명된* 포지션의 유닛 크기만 묶는다.
-
-    LADDER 는 본질적으로 수중(favorable_r <= proof)에서 발화하므로 바운드가 적용되면 2차 진입이
-    통째로 죽는다. 미증명 포지션은 애초에 잃을 proof 가 없으므로 바운드 = None 이어야 한다.
+    """PYR-1 회귀 + quant S3 기전 정정: 이 픽스처(fav 0.1, peak 0.8)는 *미증명*이 아니라
+    **증명된 러너의 깊은 되돌림**이다 — None 은 "잃을 proof 가 없어서"가 아니라 peak축 일반식의
+    분모 ``proof+fav−peak = 0.5+0.1−0.8 ≤ 0`` 에서 나온다: peak 보다 ≥proof 아래에서 체결되는
+    유닛은 자기 자신이 proof 이상의 peak 헤드룸을 실으므로 희석이 proof 아래로 못 끌어내린다.
+    LADDER rung 의 정상 상태가 바로 이 구간이라 2차 진입이 죽지 않는 것은 동일하다.
     """
     plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.8)
 
@@ -145,10 +146,24 @@ def test_a_proven_position_carries_the_cushion_bound_on_the_add_intent() -> None
 
 
 def test_at_exactly_the_proof_gate_the_cushion_affords_no_unit_so_no_add_is_assembled() -> None:
-    """fav = 0.5R 이면 q_max = 0 — 06 이 거부할 수밖에 없는 인텐트를 만들지 않고 조립 자체를 보류한다."""
+    """fav = 0.5R 이면 q_max = 0 — 06 이 거부할 수밖에 없는 인텐트를 만들지 않고 조립 자체를 보류한다.
+
+    safety S1-1 합성 잠금: fav ≥ proof 구간은 peak(0.8)가 더 높아도 레거시 fav-only 해를 유지한다
+    (정확 peak해는 이 구간에서 순완화 + 슬립 여유 0 — 채택 기각). 이 픽스처가 그 등가성의 경계 핀."""
     plan = _tick(_position(), mark_price=98.4, favorable_r=0.5, max_favorable_r=0.8)
 
     assert plan.add_intent is None
+
+
+def test_a_proven_runner_mid_pullback_carries_a_finite_cushion_bound() -> None:
+    """B5 감사 F-2 잠금: peak ≥ proof > fav(증명된 러너의 되돌림 구간)는 구 fav-only 판정에서
+    None(무제한 — 트레일은 peak 로 무장돼 있는데 캡만 빠지는 S1)이었다. peak축 일반식은 유한
+    바운드를 싣는다: Q=1, peak=0.8, fav=0.4, proof=0.5 ⇒ q ≤ (0.8−0.5)/(0.5+0.4−0.8) = 3.0,
+    경계 q=3 에서 peak_post = [0.8 + 3·(0.8−0.4)]/4 = 0.5 — 정확히 proof 착지(불변식 등호)."""
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.4, max_favorable_r=0.8)
+
+    assert plan.add_intent is not None
+    assert plan.add_intent.max_add_quantity == pytest.approx(3.0, rel=1e-6)
 
 
 def test_a_pullback_elect_does_not_suppress_the_2nd_entry() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from importlib import import_module
 
 import pytest
@@ -28,7 +29,14 @@ def _api():
         models.build_protective_order,
         shadow.PublicCandle,
         shadow.PublicTrade,
-        shadow.simulate_protective_triggers,
+        # Legacy mechanics tests pin trigger/gap/OCO behavior with NEUTRAL economics (λ=0, fee=0)
+        # so their exact-price assertions stay meaningful; the B4 S2-1 taker economics get their
+        # own dedicated tests below (call shadow.simulate_protective_triggers directly).
+        partial(
+            shadow.simulate_protective_triggers,
+            taker_fee_rate=0.0,
+            latency_adverse_move_bps=0.0,
+        ),
     )
 
 
@@ -321,7 +329,9 @@ def test_trigger_continues_existing_new_order_identity_and_sequence() -> None:
     )
 
     event = shadow.simulate_protective_triggers(
-        (order,), source, projections=(working,), position=position
+        (order,), source, projections=(working,), position=position,
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
 
     assert event.exchange_order_id == "venue-stop-42"
@@ -364,6 +374,8 @@ def test_close_position_trigger_fills_current_position_not_stale_plan_quantity(
         ),
         projections=(working,),
         position=position,
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
 
     assert event.status is ExecutionStatus.FILLED
@@ -412,7 +424,9 @@ def test_candle_cannot_use_price_action_before_order_activation() -> None:
     )
 
     assert shadow.simulate_protective_triggers(
-        (order,), midbar, projections=(activated,), position=position
+        (order,), midbar, projections=(activated,), position=position,
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     ) == ()
     with pytest.raises(ValueError, match="activation"):
         shadow.simulate_protective_triggers(
@@ -427,6 +441,8 @@ def test_candle_cannot_use_price_action_before_order_activation() -> None:
             ),
             projections=(activated,),
             position=position,
+            taker_fee_rate=0.0,
+            latency_adverse_move_bps=0.0,
         )
 
 
@@ -464,6 +480,8 @@ def test_contract_trigger_requires_existing_new_exchange_identity() -> None:
             ),
             projections=(projection,),
             position=_position_snapshot(order),
+            taker_fee_rate=0.0,
+            latency_adverse_move_bps=0.0,
         )
 
 
@@ -486,4 +504,112 @@ def test_public_candle_must_be_closed_by_its_coherent_watermark() -> None:
             candle,
             NOW + timedelta(seconds=59),
             1,
+        )
+
+
+# ── B4 감사 S2-1 (2026-07-27): 보호 청산 레인의 taker 경제 ──────────────────────────────
+# 라이브 STOP/TP-MARKET 은 여느 taker 주문처럼 호가창을 관통한다 — FILLED 보호 이벤트는 진입/관리
+# 레인과 같은 λ(불리 방향)와 자기 수수료를 싣는다. 이전엔 정확 트리거가 + 원장 blended 폴백이라
+# BE 스톱아웃마다 ≈+2λ 의 유령 net-R 이 쌓였다 (지배적 정산 레인의 상방 편향).
+
+
+@pytest.mark.parametrize(
+    ("position_side", "expected_mult"),
+    (
+        (Side.LONG, 1.0 - 10.0 / 10_000),   # sell close → λ 는 아래로
+        (Side.SHORT, 1.0 + 10.0 / 10_000),  # buy close → λ 는 위로
+    ),
+)
+def test_protective_fill_pays_adverse_lambda_and_carries_taker_fee(
+    position_side, expected_mult
+) -> None:
+    shadow = import_module("auto_trade.execute.shadow")
+    _, _, _, _, PublicTrade, _ = _api()
+    order = _order(position_side, kind="stop")
+    stop = order.stop_price
+    projection = _working_projection(order)
+    position = _position_snapshot(order)
+
+    events = shadow.simulate_protective_triggers(
+        (order,),
+        PublicTrade("BTCUSDT", "econ-stop", stop, 1.0, NOW, 3),
+        projections=(projection,),
+        position=position,
+        taker_fee_rate=0.0005,
+        latency_adverse_move_bps=10.0,
+    )
+
+    assert len(events) == 1
+    event = events[0]
+    assert event.status is ExecutionStatus.FILLED
+    expected_price = stop * expected_mult
+    assert event.average_fill_price == pytest.approx(expected_price, rel=1e-12)
+    # 불리 방향 검산: LONG 청산(매도)은 트리거보다 낮게, SHORT 청산(매수)은 높게.
+    if position_side is Side.LONG:
+        assert event.average_fill_price < stop
+    else:
+        assert event.average_fill_price > stop
+    assert event.liquidity_role == "taker"
+    assert event.fee_quote == pytest.approx(1.0 * expected_price * 0.0005, rel=1e-12)
+
+
+def test_gap_through_stop_pays_lambda_on_top_of_the_worse_open() -> None:
+    """갭 관통 스톱은 (더 나쁜) 시가 체결 규칙 위에 λ 를 추가로 낸다 — 대신이 아니라 위에."""
+    shadow = import_module("auto_trade.execute.shadow")
+    order = _order(Side.LONG, kind="stop")  # stop 90
+    projection = _working_projection(order)
+    candle = shadow.PublicCandle(
+        "BTCUSDT",
+        "gap-open",
+        CandleBar(
+            open_time=NOW,
+            close_time=NOW + timedelta(minutes=1),
+            open=85.0,  # opened already through the 90 stop
+            high=95.0,
+            low=80.0,
+            close=94.0,
+            volume=10.0,
+        ),
+        NOW + timedelta(minutes=1),
+        4,
+    )
+
+    events = shadow.simulate_protective_triggers(
+        (order,),
+        candle,
+        projections=(projection,),
+        position=_position_snapshot(order),
+        taker_fee_rate=0.0005,
+        latency_adverse_move_bps=10.0,
+    )
+
+    filled = [event for event in events if event.status is ExecutionStatus.FILLED]
+    assert len(filled) == 1
+    assert filled[0].average_fill_price == pytest.approx(85.0 * (1.0 - 0.001), rel=1e-12)
+
+
+def test_protective_economics_validation_fails_closed() -> None:
+    _, _, _, _, PublicTrade, _ = _api()
+    shadow = import_module("auto_trade.execute.shadow")
+    order = _order(Side.LONG, kind="stop")
+    projection = _working_projection(order)
+    trade = PublicTrade("BTCUSDT", "bad-econ", 90.0, 1.0, NOW, 3)
+
+    with pytest.raises(ValueError, match="taker fee rate"):
+        shadow.simulate_protective_triggers(
+            (order,),
+            trade,
+            projections=(projection,),
+            position=_position_snapshot(order),
+            taker_fee_rate=-0.1,
+            latency_adverse_move_bps=0.0,
+        )
+    with pytest.raises(ValueError, match="latency adverse move"):
+        shadow.simulate_protective_triggers(
+            (order,),
+            trade,
+            projections=(projection,),
+            position=_position_snapshot(order),
+            taker_fee_rate=0.0005,
+            latency_adverse_move_bps=float("nan"),
         )

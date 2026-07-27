@@ -138,6 +138,8 @@ def test_protective_close_fill_reaches_notifier_with_net_r(tmp_path) -> None:
         ),
         projections=projections,
         position=position,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     )
     lease = assembled.ownership_store.acquire(
         "effect-outbox",

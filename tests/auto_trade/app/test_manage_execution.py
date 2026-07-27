@@ -832,6 +832,8 @@ def test_exit_close_then_manage_is_no_double_close(tmp_path) -> None:
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     )
     exit_report = exit_pipeline.run_once(_EXIT_NOW)
     assert exit_report.closed == 1
@@ -873,6 +875,8 @@ def _exit_pipeline(assembled):
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        taker_fee_rate=assembled.effect_store.shadow_fee_rate,
+        latency_adverse_move_bps=0.0,
     )
 
 

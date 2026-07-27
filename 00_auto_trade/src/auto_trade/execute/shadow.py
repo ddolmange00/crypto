@@ -14,7 +14,10 @@ from auto_trade.observe.models import CandleBar, validate_closed_candles
 from auto_trade.strategy.models import Side
 
 
-_PROTECTIVE_TRIGGER_MODEL_VERSION = "protective-trigger-v1"
+# v2 (2026-07-27, B4 S2-1): the fill model changed — λ adverse move + carried taker fee on the
+# FILLED leg. The version token partitions pre-λ and post-λ protective closes for 09 (same
+# economics regime = same cohort) and guards event-id identity across the model change.
+_PROTECTIVE_TRIGGER_MODEL_VERSION = "protective-trigger-v2"
 
 
 def _text(value: str, name: str) -> str:
@@ -329,6 +332,8 @@ def _execution_event(
     *,
     fill_price: float | None = None,
     fill_quantity: float | None = None,
+    fee_quote: float | None = None,
+    liquidity_role: str | None = None,
 ) -> ExecutionEvent:
     filled = status is ExecutionStatus.FILLED
     if filled != (fill_price is not None and fill_quantity is not None):
@@ -348,6 +353,8 @@ def _execution_event(
         average_fill_price=fill_price,
         source_sequence=projection.last_source_sequence + 1,
         observed_at=source.observed_at,
+        fee_quote=fee_quote,
+        liquidity_role=liquidity_role,
     )
 
 
@@ -357,16 +364,31 @@ def simulate_protective_triggers(
     *,
     projections: Tuple[ExecutionProjection, ...],
     position: ProtectivePositionSnapshot,
+    taker_fee_rate: float,
+    latency_adverse_move_bps: float,
 ) -> tuple[ExecutionEvent, ...]:
     """Produce deterministic lifecycle events from one contract-price market fact.
 
     The function consumes a whole protective bracket so candle ambiguity is
     resolved once, independent of caller iteration order. MARK_PRICE is a valid
     order contract but is rejected until a normalized mark stream is wired.
+
+    B4 감사 S2-1 (2026-07-27): a live STOP/TP-MARKET crosses the book like any taker order, so the
+    FILLED leg pays the SAME adverse latency move (λ) every aggressive lane already charges and
+    carries its own taker fee — before this, the protective (dominant settlement) lane filled at
+    the exact trigger price with a blended-rate fee fallback, so every BE stop-out booked ≈ +2λ
+    of phantom net-R (≈ λ/D per stop, D = stop distance) while ``app.fees`` and the net-BE noise
+    floor already priced λ on BOTH legs. λ is applied to the ADVERSE side of the CLOSE (a sell
+    close fills lower, a buy close fills higher), on top of — never instead of — the gap rules
+    below (a gapped stop still fills at the worse open, then pays impact).
     """
 
     if not isinstance(source, (PublicTrade, PublicCandle)):
         raise ValueError("source must be a public trade or closed candle")
+    if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
+        raise ValueError("taker fee rate must be in [0, 1)")
+    if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:
+        raise ValueError("latency adverse move must be finite and non-negative")
     normalized = tuple(orders)
     normalized_projections = tuple(projections)
     if not normalized:
@@ -497,14 +519,29 @@ def simulate_protective_triggers(
         )
     )
     selected, fill_price = triggered[0]
+    # Both bracket legs close the SAME position side (identity guard above), so the adverse
+    # direction is one multiplier for the whole batch: a sell close (LONG position) slips DOWN,
+    # a buy close (SHORT position) slips UP. Applied after selection — the multiplier is common
+    # and monotone, so the worst-price tie-break above is unaffected.
+    sell_close = selected.side is Side.SHORT
+    adverse_multiplier = (
+        1 - latency_adverse_move_bps / 10_000
+        if sell_close
+        else 1 + latency_adverse_move_bps / 10_000
+    )
+    if adverse_multiplier <= 0:
+        raise ValueError("latency adverse move produces a non-positive price")
+    effective_price = fill_price * adverse_multiplier
     events.append(
         _execution_event(
             selected,
             projection_by_id[selected.client_order_id],
             source,
             ExecutionStatus.FILLED,
-            fill_price=fill_price,
+            fill_price=effective_price,
             fill_quantity=position.quantity,
+            fee_quote=position.quantity * effective_price * taker_fee_rate,
+            liquidity_role="taker",
         )
     )
     events.extend(

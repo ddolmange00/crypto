@@ -636,6 +636,8 @@ def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_
         ),
         projections=(protective_projection,),
         position=_protective_position(entry_order),
+        taker_fee_rate=fee_rate,
+        latency_adverse_move_bps=0.0,
     )
     assert len(events) == 1
     close_projection = store.record_execution(events[0], lease)
@@ -744,6 +746,8 @@ def test_same_bar_bracket_fill_and_sibling_cancel_commit_atomically(tmp_path) ->
         source,
         projections=(take_profit_projection, stop_projection),
         position=_protective_position(entry_order),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )
     assert [event.status for event in events] == [
         ExecutionStatus.FILLED,
@@ -908,6 +912,8 @@ def test_stop_and_take_profit_net_r_are_symmetric_for_long_and_short(
         ),
         projections=(protective_projection,),
         position=_protective_position(entry_order),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
 
     store.record_execution(event, lease)
@@ -988,6 +994,8 @@ def test_mark_price_rejection_persists_working_type_without_account_mutation(
         ),
         projections=(protective_projection,),
         position=_protective_position(entry_order),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
     projection = store.record_execution(rejected, lease)
 
@@ -1084,6 +1092,8 @@ def test_mixed_working_type_bracket_rejects_mark_leg_and_fills_contract_leg(
             contract_projection,
         ),
         position=_protective_position(entry_order),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )
     assert [(event.client_order_id, event.status) for event in events] == [
         (contract_take_profit.client_order_id, ExecutionStatus.FILLED),
@@ -1393,6 +1403,8 @@ def test_close_position_stop_after_reduce_closes_current_quantity_and_records_ne
         ),
         projections=(protective_projection,),
         position=_protective_position(entry_order, quantity=remaining),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
 
     closed = store.record_execution(stop_event, lease)
@@ -1444,6 +1456,8 @@ def test_store_rejects_stale_low_close_position_snapshot_without_partial_close(
             entry_order,
             quantity=entry_order.quantity * 0.6,
         ),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
 
     with pytest.raises(ValueError, match="full current position"):
@@ -1458,6 +1472,8 @@ def test_store_rejects_stale_low_close_position_snapshot_without_partial_close(
         source,
         projections=(protective_projection,),
         position=_protective_position(entry_order),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
     )[0]
     store.record_execution(exact_event, lease)
     assert store.read_shadow_account().open_positions == ()

@@ -24,8 +24,14 @@ two independent fallbacks agree (locked by ``test_fees``); the maker rate is reg
 the deferred X7 maker-fill path (no live consumer yet).
 
 **Fee vs COST.** The taker fee is only part of what a round trip costs: a shadow taker fill also
-pays ``DEFAULT_LATENCY_ADVERSE_MOVE_BPS`` of adverse mid-move on EVERY leg
-(``execute.shadow.simulate_aggressive_fill`` applies it to the entry and the exit alike).
+pays ``DEFAULT_LATENCY_ADVERSE_MOVE_BPS`` of adverse mid-move on EVERY leg —
+``execute.shadow.simulate_aggressive_fill`` on the aggressive lanes AND (B4 감사 S2-1, 2026-07-27)
+``execute.shadow.simulate_protective_triggers`` on the protective STOP/TP lane, which previously
+filled at the exact trigger price and made this paragraph's "every leg" claim false for the
+dominant settlement path. quant 재계산 (2026-07-27): a BE stop-out booked ≈ +2λ of phantom net-R
+before the fix and ≈ **+1λ still remains after it** — the ENTRY leg's λ is double-counted by the
+net-BE line (deliberate, documented at ``payoff.resolve_net_breakeven_price``; erring away from
+us). 해소가 아니라 반감이다 — do not read this note as "the phantom is gone".
 :func:`resolve_round_trip_cost_fraction` is the one place the two are summed, so a consumer that
 must clear the FULL execution cost (the net-breakeven line, the protective-stop noise floor) can
 never be priced on fees alone.

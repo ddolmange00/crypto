@@ -32,6 +32,7 @@ from auto_trade.levels.models import Level, LevelBook, LevelBookQuality, LevelKi
 from auto_trade.levels.query import (
     STRUCTURAL_MIN_TIMEFRAME,
     level_horizon_seconds,
+    levels_between,
     nearest_resistance,
     nearest_support,
     timeframe_rank_seconds,
@@ -342,10 +343,16 @@ class PyramidStructureReads:
     stall immediately). Both are pure reads of the same major-VPVR SSOT.
 
     * ``continuation_break`` — the last CLOSED bar closed decisively through a thesis-direction major
-      level it opened on the wrong side of (LONG: opened below a major resistance, closed above it;
-      SHORT mirror). Fresh-break only: a bar whose open is already past the level does not re-fire (its
-      nearest overhead obstacle is the NEXT level, which it did not break), so this never re-confirms a
-      stale break tick after tick.
+      level it opened on the wrong side of (LONG: opened below a major level, closed above it; SHORT
+      mirror). Judged across BOTH role partitions (``levels_between`` over the bar body — NODE-plane
+      naked POCs stay out, the scope every read here always had) because roles re-label against the
+      live build mark — a held break's level is already SUPPORT, and the role-partitioned read could
+      therefore never see the very break it was meant to confirm (B6 감사 S1). Three screens: the
+      PRIOR closed bar sits wholly on the far side (freshness — a support reclaim is retest-hold
+      evidence, not continuation), the LIVE mark still holds beyond the level (a spike-and-fade is a
+      failed break, not one to pyramid on), and a bar whose open is already past the level does not
+      re-fire (the level is no longer strictly inside its body) — so this never re-confirms a stale
+      break tick after tick.
     * ``barrier_room_ok`` — the nearest OPPOSING major barrier ahead of the LIVE mark is at least
       ``continuation_min_room_atr`` ATR away, OR there is none AND the book could actually see that
       far (clear runway). FAIL-CLOSED: an unusable book / no candle / uncomputable ATR / an UNJUDGED
@@ -455,21 +462,53 @@ def pyramid_structure_reads(
     side = position.side
     atr = wilder_atr(candles, config.atr_period)
 
+    # continuation break: the bar opened on the FAR side of a major level and CLOSED decisively
+    # through it in the thesis direction. B6 감사 S1 (2026-07-27, 역전 수정): the old read asked the
+    # ROLE-partitioned nearest-resistance read anchored at ``bar.open`` — but roles are assigned vs the
+    # BUILD mark (levels/book.py), so the resistances partition only ever holds levels ABOVE the
+    # live mark. A genuinely HELD break (mark above the broken level) had already re-labeled that
+    # level SUPPORT, so the intended fresh-break case could never fire; the only frames that DID
+    # fire were "closed above a level the mark has since retreated below" — with the 1-ATR room
+    # gate stacked on top, exactly a breakout that has ALREADY given back ≥1 ATR (the inverse of
+    # the intent), and that inverted read opened a risk INCREASE (pyramid). The fix judges the
+    # bar BODY across BOTH role partitions (NODE-plane levels — naked POC — stay out, the same
+    # scope every nearest_* read here always had): some major level strictly inside (open, close).
+    #
+    # Two screens keep the widened read honest on a RISK-INCREASE gate (grok S1 + safety S2-3,
+    # 2026-07-27 REFUTE 반영):
+    # * FRESHNESS — the PRIOR closed bar must sit wholly on the far side of the level (LONG:
+    #   prev.high < mid). Without it an intra/2-bar support RECLAIM (price dipped under a level it
+    #   recently held above, then closed back over) fires the same boolean, which the old read
+    #   never did — a reclaim is retest-hold evidence, not breakout continuation, and mislabeling
+    #   it also contaminates the ``trigger:continuation`` attribution cohort. A dip that spent a
+    #   full closed bar beyond the level and then broke back through IS admitted — structure
+    #   genuinely lost then retaken with force is a real break at this timeframe's resolution.
+    # * HOLD — the LIVE mark must still be beyond the level (LONG: mark > mid). A spike-and-fade
+    #   whose mark already collapsed back through the level re-enters via the room gate otherwise
+    #   (the broken level is again ≥1 ATR overhead = "room"), re-admitting the inverted cohort.
+    # No prior closed bar -> fail-closed (a risk increase needs a positive read).
+    prior_bar = candles[-2] if len(candles) >= 2 else None
+    if prior_bar is None:
+        continuation_break = False
+    else:
+        crossed = tuple(
+            level
+            for level in levels_between(level_book, bar.open, bar.close)
+            if level.kind in _MAJOR_BARRIER_KINDS
+            and (
+                (bar.open < level.mid < bar.close and prior_bar.high < level.mid < mark)
+                if side is Side.LONG
+                else (bar.close < level.mid < bar.open and mark < level.mid < prior_bar.low)
+            )
+        )
+        continuation_break = bool(crossed)
     if side is Side.LONG:
-        # continuation break: the bar opened BELOW a major resistance and CLOSED decisively above it.
-        # Anchoring the obstacle on the bar OPEN (not the live mark) makes this a fresh-break read: once
-        # the open is above the level, its nearest overhead obstacle is the next level up, so a held
-        # break stops re-firing.
-        obstacle = nearest_resistance(level_book, bar.open, kinds=_MAJOR_BARRIER_KINDS)
-        continuation_break = obstacle is not None and bar.close > obstacle.mid
         next_barrier = nearest_resistance(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
     else:  # SHORT (mirror)
-        obstacle = nearest_support(level_book, bar.open, kinds=_MAJOR_BARRIER_KINDS)
-        continuation_break = obstacle is not None and bar.close < obstacle.mid
         next_barrier = nearest_support(level_book, mark, kinds=_MAJOR_BARRIER_KINDS)
 
     # 구조 TF 필터를 여기에 걸지 않는 이유 (2026-07-26, 2렌즈 수렴 결론 — 침묵하면 다음 세션이 다시 건다):
-    # 이 파일의 판정은 전부 **M3 봉이 레벨을 심판하는** 형태다(``bar.close > obstacle.mid`` 돌파,
+    # 이 파일의 판정은 전부 **M3 봉이 레벨을 심판하는** 형태다(봉 몸통이 레벨을 관통하는 돌파 판정,
     # S3b 의 관통-후-되마감, ``_room_ok`` 의 M3 wilder_atr 자). 레벨만 H1+ 로 올리면 심판자(M3 봉·M3 ATR)
     # 와 피심판자(H1 레벨)의 스케일이 어긋나 ① room 게이트 여유가 ~20배로 벌어져 사실상 무력화되고
     # ② "3분봉 하나로 1시간 레벨 돌파를 확정"하는 터치≠확정 안티패턴이 된다.

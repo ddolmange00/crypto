@@ -328,7 +328,7 @@ def test_continuation_break_long_into_blue_sky_has_no_forward_barrier():
     # TOP-MOST major level → clear runway but NO forward objective (a potential blow-off; adds.py bars it).
     book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
     bar = _bar(low=108.0, high=114.0, close=113.0)  # open == 111
-    reads = pyramid_structure_reads(_long_frame(113.0), book, (bar,), config=CFG)
+    reads = pyramid_structure_reads(_long_frame(113.0), book, _flat(1) + (bar,), config=CFG)
     assert reads.continuation_break is True
     assert reads.barrier_room_ok is True   # nothing above mark 113 → clear runway
     assert reads.forward_barrier is False  # ...but no next objective → a continuation add is barred
@@ -347,7 +347,7 @@ def test_continuation_break_long_with_forward_barrier_is_a_measured_move():
 def test_continuation_break_short_when_close_clears_a_major_support():
     book = _book(supports=(_hvn_support(86.0, 88.0, 90.0),))
     bar = _bar(low=85.0, high=92.0, close=87.0)  # open == 88.5 (above 88), close 87 (below) → break
-    reads = pyramid_structure_reads(_short_frame(87.0), book, (bar,), config=CFG)
+    reads = pyramid_structure_reads(_short_frame(87.0), book, _flat(1) + (bar,), config=CFG)
     assert reads.continuation_break is True
     assert reads.barrier_room_ok is True    # nothing below mark 87 → clear runway
     assert reads.forward_barrier is False   # top-most support broken → no next objective
@@ -356,7 +356,7 @@ def test_continuation_break_short_when_close_clears_a_major_support():
 def test_no_continuation_break_when_close_stays_below_resistance():
     book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
     bar = _bar(low=108.0, high=113.0, close=111.5)  # open 110.5 below 112, close 111.5 still below
-    reads = pyramid_structure_reads(_long_frame(111.5), book, (bar,), config=CFG)
+    reads = pyramid_structure_reads(_long_frame(111.5), book, _flat(1) + (bar,), config=CFG)
     assert reads.continuation_break is False
 
 
@@ -365,8 +365,57 @@ def test_no_continuation_break_when_bar_open_already_past_the_level_fresh_break_
     # held break does NOT re-fire tick after tick.
     book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
     bar = _bar(low=113.0, high=117.0, close=116.0)  # open == 115
-    reads = pyramid_structure_reads(_long_frame(116.0), book, (bar,), config=CFG)
+    reads = pyramid_structure_reads(_long_frame(116.0), book, _flat(1) + (bar,), config=CFG)
     assert reads.continuation_break is False
+
+
+def test_continuation_break_fires_on_the_live_book_shape_where_a_held_break_is_support():
+    """B6 감사 S1 잠금 (역전 사고의 라이브 형상): roles 는 build mark 대비로 배정되므로, 마크가
+    돌파 레벨 *위에서 유지되는* 진짜 fresh break 프레임에서 그 레벨은 이미 SUPPORT 파티션에 있다.
+    구 role-파티션 판독(``nearest_resistance``)은 이 프레임을 볼 수 없어 의도한 케이스가 dead 였고
+    — 위쪽 수제 픽스처들은 레벨을 resistances 에 손으로 넣어 이 착시를 감췄다 — 발화하는 건
+    "종가 위로 닫고 마크가 되밀린"(≥1 ATR 반납) 역전 케이스뿐이었다. role-agnostic 몸통 관통
+    판정은 라이브 형상에서 발화한다."""
+    # mark 113 위에서 유지 → 라이브 book 은 mid 112 를 SUPPORT 로 라벨한다 (수제 주입이 아니라 실배치 재현).
+    book = _book(supports=(_hvn_support(110.0, 112.0, 114.0),))
+    bar = _bar(low=108.0, high=114.0, close=113.0)  # open == 111 (below 112), close 113 (above)
+    reads = pyramid_structure_reads(_long_frame(113.0), book, _flat(1) + (bar,), config=CFG)
+    assert reads.continuation_break is True
+
+
+def test_no_continuation_break_on_a_support_reclaim_freshness_screen():
+    """grok S1 잠금 (reclaim FP): 직전 봉이 레벨 *위에서* 내려온(고가가 mid 위) 지지 재탈환은
+    breakout continuation 이 아니라 retest-hold 증거 — 신선성 스크린이 발화를 막는다."""
+    book = _book(supports=(_hvn_support(110.0, 112.0, 114.0),))
+    prior = _bar(low=111.0, high=115.0, close=111.5)  # fell FROM above: high 115 > mid 112
+    bar = _bar(low=108.0, high=114.0, close=113.0)    # open 111 < 112 < close 113 (body crossed)
+    reads = pyramid_structure_reads(_long_frame(113.0), book, (prior, bar), config=CFG)
+    assert reads.continuation_break is False
+
+
+def test_no_continuation_break_when_the_mark_already_faded_back_through_the_level():
+    """safety S2-3 잠금 (spike-and-fade): 몸통은 레벨을 관통해 닫혔지만 라이브 마크가 이미 레벨
+    아래로 되밀림 — 실패한 돌파는 불타기 근거가 아니다(room 게이트 재진입 경로 차단)."""
+    book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
+    bar = _bar(low=108.0, high=114.0, close=113.0)  # open 111 < 112 < close 113
+    reads = pyramid_structure_reads(_long_frame(110.0), book, _flat(1) + (bar,), config=CFG)
+    assert reads.continuation_break is False
+
+
+def test_no_continuation_break_without_a_prior_closed_bar_fail_closed():
+    """신선성 판정 불가(봉 1개) = 리스크 증가 게이트는 fail-closed."""
+    book = _book(resistances=(_hvn_resistance(110.0, 112.0, 114.0),))
+    bar = _bar(low=108.0, high=114.0, close=113.0)
+    reads = pyramid_structure_reads(_long_frame(113.0), book, (bar,), config=CFG)
+    assert reads.continuation_break is False
+
+
+def test_continuation_break_short_mirror_on_the_live_book_shape():
+    """SHORT 대칭: 마크가 깨진 지지 아래에서 유지 → 그 레벨은 RESISTANCE 로 재라벨 — 그래도 발화."""
+    book = _book(resistances=(_hvn_resistance(86.0, 88.0, 90.0),))
+    bar = _bar(low=85.0, high=92.0, close=87.0)  # open == 88.5 (above 88), close 87 (below)
+    reads = pyramid_structure_reads(_short_frame(87.0), book, _flat(1) + (bar,), config=CFG)
+    assert reads.continuation_break is True
 
 
 def test_barrier_room_denied_when_next_barrier_within_one_atr():

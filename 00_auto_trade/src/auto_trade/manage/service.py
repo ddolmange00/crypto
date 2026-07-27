@@ -1431,8 +1431,9 @@ def run_manage_tick(
     # assemblers abstain rather than emit an intent 06 could only deny.
     # S2: bounded against the SAME proof bar the trail will use for this position (its charter's), so an
     # add can never be sized to leave the position below the level its own trail needs.
-    # S5 (⑧-1): the pre-add excursion is CLAMPED at the charter ceiling before sizing, bounding the
-    # leg-1 profit a stop-out can hand back at the giveback cap (None = legacy unbounded cushion).
+    # S5 (⑧-1, F-4 주석 정정): the excursion is NOT clamped before sizing (the S5 review retired the
+    # clamp — it bounded the unit but left dilution linear in fav); the giveback allowance is passed
+    # through and the cap solves the dilution bound directly (None = legacy unbounded cushion).
     add_quantity_cap = proof_preserving_add_quantity_cap(
         favorable_r,
         position.open_quantity,
@@ -1441,6 +1442,10 @@ def run_manage_tick(
         # exhaustion axis and the retrace band use (milestone ladder applied) — "the two must be
         # the same number for the same tick" (F4). Legacy (no charter) keeps the unbounded cushion.
         giveback_bound_r=tick_giveback_cap_r if charter is not None else None,
+        # B5 감사 F-2: proven-ness judged on the SAME axis the trail reads (peak). A proven runner
+        # mid-pullback (peak ≥ proof > fav) previously escaped the cap entirely (None = unbounded)
+        # exactly where a SECONDARY/LADDER add could dilute the peak below proof and freeze the trail.
+        max_favorable_r=max_favorable_r,
     )
     directive: Optional[ManageProtectiveDirective] = None
     add_intent: Optional[ManageIntent] = None

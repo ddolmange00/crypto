@@ -982,3 +982,58 @@ def test_s6_band_prefers_structure_and_clips_above_the_stop():
     )
     lo, hi = pyramid_add_band(ratcheted, (resume,), AddConfig(), retest_level_band=band)
     assert lo > 102.0 and hi == 110.0  # clipped just above the stop (nextafter)
+
+
+# ── B5 F-2 + safety S1-1 합성 바운드 단위 잠금 (2026-07-27) ─────────────────────────────
+# 판정축 = 트레일이 읽는 peak. 합성: fav ≥ proof 는 레거시 fav-only 해(완화 0 잠금),
+# peak ≥ proof > fav 만 정확 peak해(구 None-무제한 구멍 봉합).
+
+
+def test_composite_cap_never_loosens_the_proven_runner_arm():
+    """safety S1-1 잠금: fav ≥ proof 이면 peak 가 아무리 높아도 레거시 해와 정확히 같다 —
+    정확 peak해(이 예에선 2.33Q)로의 순완화를 금지하는 등가 핀."""
+    legacy = proof_preserving_add_quantity_cap(1.0, 1.0, proof_r=0.5)
+    with_peak = proof_preserving_add_quantity_cap(
+        1.0, 1.0, proof_r=0.5, max_favorable_r=1.2
+    )
+    assert legacy == with_peak == pytest.approx(1.0, rel=1e-6)
+
+
+def test_composite_cap_bounds_the_proven_pullback_arm():
+    """B5 F-2 잠금: peak 0.8 ≥ proof 0.5 > fav 0.4 — 구 판정은 None(무제한, 트레일은 peak 로
+    무장돼 있는데 캡만 빠지는 S1). 정확해 q ≤ Q(0.8−0.5)/(0.5+0.4−0.8) = 3.0."""
+    cap = proof_preserving_add_quantity_cap(0.4, 1.0, proof_r=0.5, max_favorable_r=0.8)
+    assert cap == pytest.approx(3.0, rel=1e-6)
+
+
+def test_composite_cap_deep_pullback_needs_no_finite_bound():
+    """분모 ≤ 0 (체결이 peak 보다 ≥proof 아래): 유닛마다 proof 이상 헤드룸을 실어 희석 불가 —
+    이 팔에서는 유한 바운드가 불필요(None)."""
+    assert (
+        proof_preserving_add_quantity_cap(0.1, 1.0, proof_r=0.5, max_favorable_r=0.8)
+        is None
+    )
+
+
+def test_composite_cap_unproven_on_the_peak_axis_is_none():
+    """peak < proof — 트레일 자신이 BELOW_PROOF 인 진짜 미증명: 잃을 proof 가 없어 None."""
+    assert (
+        proof_preserving_add_quantity_cap(0.2, 1.0, proof_r=0.5, max_favorable_r=0.4)
+        is None
+    )
+
+
+def test_composite_cap_missing_peak_keeps_legacy_judgment():
+    """peak 결측(레거시 행) = fav-only 판정 그대로 — byte-identical 레거시 거동."""
+    assert proof_preserving_add_quantity_cap(0.4, 1.0, proof_r=0.5) is None
+    assert proof_preserving_add_quantity_cap(
+        0.8, 1.0, proof_r=0.5
+    ) == pytest.approx(0.6, rel=1e-6)
+
+
+def test_composite_cap_stale_peak_below_fav_clamps_to_fav():
+    """단조 store 계약상 peak < fav 는 읽기 아티팩트 — fav 로 클램프(실현가능 최소 peak =
+    가장 보수적 앵커). fav ≥ proof 라 레거시 팔과 동일해진다."""
+    assert proof_preserving_add_quantity_cap(
+        0.8, 1.0, proof_r=0.5, max_favorable_r=0.3
+    ) == pytest.approx(0.6, rel=1e-6)
