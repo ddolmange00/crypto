@@ -953,8 +953,6 @@ class SqliteEffectStore:
                     allocated_funding_quote REAL NOT NULL DEFAULT 0,
                     close_reason TEXT
                 );
-                CREATE INDEX IF NOT EXISTS idx_shadow_fills_close_reason
-                    ON shadow_account_fills (close_reason, observed_at);
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     cell_key TEXT NOT NULL,
@@ -1191,6 +1189,16 @@ class SqliteEffectStore:
                         connection.execute(
                             f"ALTER TABLE shadow_account_fills ADD COLUMN {name} {declaration}"
                         )
+                # 2026-07-27 라이브 부팅사고 봉합: this index MUST be created AFTER the
+                # close_reason column migration above. It originally lived in _initialize's
+                # CREATE-TABLE script, which is a no-op on a pre-lineage LIVE database — the
+                # index then referenced a column that did not exist yet and the store (and the
+                # whole bot) died at boot. Fresh databases (= every test fixture) got the column
+                # inside CREATE TABLE, which is exactly why the suite never saw it.
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_shadow_fills_close_reason "
+                    "ON shadow_account_fills (close_reason, observed_at)"
+                )
                 shadow_columns = {
                     row["name"]
                     for row in connection.execute(

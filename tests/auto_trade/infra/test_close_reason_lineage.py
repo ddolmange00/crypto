@@ -315,3 +315,28 @@ def test_kill_flatten_wiring_is_locked_at_the_manage_lane() -> None:
     assert '"kill_flatten"' in body
     assert "Situation.KILL_EXIT_REQUIRED" in body
     assert 'f"manage:{plan.decision.situation.value}"' in body
+
+
+def test_pre_lineage_live_database_boots_with_the_close_reason_index(tmp_path) -> None:
+    """2026-07-27 라이브 부팅사고 재현 잠금: 인덱스가 컬럼 마이그레이션보다 먼저 실행되면
+    pre-lineage 라이브 DB(컬럼도 인덱스도 없는)에서 스토어 오픈 자체가 죽는다 — 기존 가드
+    테스트는 facts 컬럼만 지워 fills 인덱스 경로를 통과시킨 거짓위안이었다."""
+    import sqlite3
+
+    path = tmp_path / "effects.sqlite3"
+    SqliteEffectStore(path)
+    connection = sqlite3.connect(path)
+    connection.execute("DROP INDEX IF EXISTS idx_shadow_fills_close_reason")
+    connection.execute("ALTER TABLE shadow_account_fills DROP COLUMN close_reason")
+    connection.execute("ALTER TABLE execution_order_facts DROP COLUMN close_reason")
+    connection.commit()
+    connection.close()
+
+    reopened = SqliteEffectStore(path)  # pre-fix: sqlite3.OperationalError here
+    with reopened._connect() as conn:
+        fills = {r[1] for r in conn.execute("PRAGMA table_info(shadow_account_fills)")}
+        facts = {r[1] for r in conn.execute("PRAGMA table_info(execution_order_facts)")}
+        indexes = {r[1] for r in conn.execute("PRAGMA index_list(shadow_account_fills)")}
+    assert "close_reason" in fills
+    assert "close_reason" in facts
+    assert "idx_shadow_fills_close_reason" in indexes
