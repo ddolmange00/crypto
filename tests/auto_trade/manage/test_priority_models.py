@@ -267,3 +267,127 @@ def test_cancel_resting_is_produced_only_by_scale_in_invalidated():
     assert ManageAction.CANCEL_RESTING not in {
         entry.conviction_action for entry in _POLICY.values()
     }
+
+
+# ==================== S4 실현 액션 판단층 (2026-07-27) ====================
+
+
+def test_s4_realized_soften_requires_both_gates():
+    # ADVERSE/REVERSAL soften ONLY when conviction permits AND the position is a proven winner
+    # (realized_reduce_soften_permitted). Either gate alone keeps the unconditional base reduce —
+    # a forced reduce on an unproven/losing position can never degrade into a trail/no-op
+    # (safety REFUTE S1).
+    for situation, base in (
+        (Situation.ADVERSE_LIQUIDITY_SHIFT, ManageAction.PARTIAL_EXIT),
+        (Situation.REVERSAL_EVIDENCE, ManageAction.EXIT_ONLY),
+    ):
+        facts = (_fact(situation),)
+        assert resolve_manage_action("p", "f", 7, facts).action is base
+        assert (
+            resolve_manage_action(
+                "p", "f", 7, facts, conviction_permits_alternate=True
+            ).action
+            is base
+        )  # conviction alone: NOT enough
+        assert (
+            resolve_manage_action(
+                "p", "f", 7, facts, realized_reduce_soften_permitted=True
+            ).action
+            is base
+        )  # proven alone: NOT enough
+        softened = resolve_manage_action(
+            "p", "f", 7, facts,
+            conviction_permits_alternate=True,
+            realized_reduce_soften_permitted=True,
+        )
+        assert softened.situation is situation
+        assert softened.action is ManageAction.TIGHTEN_STOP  # the trail, never a partial (zeno)
+
+
+def test_s4_cross_band_floor_unconditional_p3_partial_reverts_the_soften():
+    # 3채널 REFUTE (cross-band swallow): a suppressed UNCONDITIONAL P3 partial demand
+    # (SIGNAL_DECAY / PROFIT_BARRIER_REJECTION — no conviction_action of their own) clamps a
+    # softened P2 TIGHTEN back to its base, so a decayed signal / structure rejection still banks.
+    for p3_peer in (Situation.SIGNAL_DECAY, Situation.PROFIT_BARRIER_REJECTION):
+        decision = resolve_manage_action(
+            "p", "f", 7,
+            (_fact(Situation.ADVERSE_LIQUIDITY_SHIFT), _fact(p3_peer)),
+            conviction_permits_alternate=True,
+            realized_reduce_soften_permitted=True,
+        )
+        assert decision.situation is Situation.ADVERSE_LIQUIDITY_SHIFT
+        assert decision.action is ManageAction.PARTIAL_EXIT, p3_peer  # soften abandoned
+
+
+def test_s4_conditional_p3_peer_does_not_clamp_the_soften():
+    # A suppressed CONDITIONAL peer (REGIME_TRANSITION has its own conviction_action) would have
+    # softened under the same permit — its base rank is not an unconditional demand, so counting it
+    # would resurrect the 07-22 churn class. The soften stands.
+    decision = resolve_manage_action(
+        "p", "f", 7,
+        (_fact(Situation.ADVERSE_LIQUIDITY_SHIFT), _fact(Situation.REGIME_TRANSITION)),
+        conviction_permits_alternate=True,
+        realized_reduce_soften_permitted=True,
+    )
+    assert decision.situation is Situation.ADVERSE_LIQUIDITY_SHIFT
+    assert decision.action is ManageAction.TIGHTEN_STOP
+
+
+def test_s4_reversal_soften_is_clamped_by_a_same_band_adverse_peer():
+    # The floor is LIVE for REVERSAL (fixing the pre-review dead-clamp comment): a co-firing
+    # ADVERSE peer (same band, base PARTIAL rank 3) reverts REVERSAL's TIGHTEN (rank 6) to the
+    # conservative EXIT_ONLY base — a flow-deteriorating reversal always flattens.
+    decision = resolve_manage_action(
+        "p", "f", 7,
+        (_fact(Situation.REVERSAL_EVIDENCE), _fact(Situation.ADVERSE_LIQUIDITY_SHIFT)),
+        conviction_permits_alternate=True,
+        realized_reduce_soften_permitted=True,
+    )
+    assert decision.situation is Situation.REVERSAL_EVIDENCE
+    assert decision.action is ManageAction.EXIT_ONLY
+
+
+def test_s4_clock_peer_wins_the_election_and_its_soften_is_clamped():
+    # Election ordering (not the floor) protects the REVERSAL-vs-clock case: SCENARIO_EXPIRED
+    # (rank 0) is elected outright, and ITS soften is clamped by REVERSAL's same-band rank-1 floor.
+    decision = resolve_manage_action(
+        "p", "f", 7,
+        (_fact(Situation.REVERSAL_EVIDENCE), _fact(Situation.SCENARIO_EXPIRED)),
+        conviction_permits_alternate=True,
+        realized_reduce_soften_permitted=True,
+        time_axis_hold_permitted=True,
+    )
+    assert decision.situation is Situation.SCENARIO_EXPIRED
+    assert decision.action is ManageAction.FULL_EXIT
+
+
+def test_s4_expired_trail_and_hold_is_untouched_by_the_cross_band_extension():
+    # Regression guard: the cross-band floor counts only UNCONDITIONAL P3 demands, so the
+    # trail-and-hold of a lone winning expired runner (no unconditional partial peer) still softens
+    # exactly as before S4 — with only conditional/CANCEL peers beside it too.
+    lone = resolve_manage_action(
+        "p", "f", 7,
+        (_fact(Situation.SCENARIO_EXPIRED), _fact(Situation.SCALE_IN_INVALIDATED)),
+        time_axis_hold_permitted=True,
+    )
+    assert lone.action is ManageAction.TIGHTEN_STOP  # CANCEL excluded from the floor, as before
+    with_regime = resolve_manage_action(
+        "p", "f", 7,
+        (_fact(Situation.SCENARIO_EXPIRED), _fact(Situation.REGIME_TRANSITION)),
+        time_axis_hold_permitted=True,
+    )
+    assert with_regime.action is ManageAction.TIGHTEN_STOP  # conditional P3 peer never clamps
+    with_decay = resolve_manage_action(
+        "p", "f", 7,
+        (_fact(Situation.SCENARIO_EXPIRED), _fact(Situation.SIGNAL_DECAY)),
+        time_axis_hold_permitted=True,
+    )
+    # NEW (S4 cross-band): a dead signal is an unconditional partial demand — the expired winner
+    # no longer trails past BOTH its clock AND its dead signal; the conservative flatten stands.
+    assert with_decay.action is ManageAction.FULL_EXIT
+
+
+def test_s4_validate_policy_still_passes_at_import():
+    # The two new conviction_action rows are in P2 (allowed — only P0/P1 are forbidden) and both
+    # alternates are risk-reducing (rank <= HOLD). Re-run the guard explicitly.
+    priority._validate_policy(_POLICY)

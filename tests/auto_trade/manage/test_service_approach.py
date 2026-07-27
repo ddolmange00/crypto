@@ -97,7 +97,7 @@ def _long_rejection_inputs():
     return frame, book, candles
 
 
-def _run(frame, book, candles, *, htf_candles=()):
+def _run(frame, book, candles, *, htf_candles=(), favorable_r=0.5):
     return run_manage_tick(
         frame,
         candles=candles,
@@ -106,7 +106,7 @@ def _run(frame, book, candles, *, htf_candles=()):
         config=PayoffConfig(),
         now=WM,
         directive_ttl_sec=_TTL,
-        favorable_r=0.5,
+        favorable_r=favorable_r,
         htf_candles=htf_candles,
         has_unknown_orders=False,
     )
@@ -286,3 +286,31 @@ def test_m3_candles_never_feed_the_organ():
     assert read_if_fed.thesis_aligned is True  # would suppress IF the wiring fed M3
     plan = _run(frame, book_hi, tuple(m3_panic), htf_candles=())
     assert _fired(plan)  # fired -> proves candles (M3) are not consumed by the organ
+
+
+# ==================== S4 — barrier winner floor in charter units (F6) ====================
+
+
+def test_s4_barrier_winner_floor_scales_with_the_charter():
+    # F6 barrier_bank: the bank's winner floor is the book RATIO (0.3 = 0.6 x proof 0.5) applied to
+    # the POSITION's own proof bar. A tight-stop birth (kappa 0.5 -> proof x1.6 -> floor 0.48)
+    # must NOT bank a 0.4R "winner" that the flat book floor (0.3) would have banked; a charterless
+    # position keeps the book floor byte-identically.
+    from tests.auto_trade.manage.test_charter_thresholds import _tight
+
+    frame, book, candles = _long_rejection_inputs()
+    assert _fired(_run(frame, book, candles, favorable_r=0.4))  # book floor 0.3 <= 0.4
+    chartered = _frame(
+        mark_price=110.0,
+        position=_position(
+            side=Side.LONG,
+            entry_price=100.0,
+            liquidation_guard_price=50.0,
+            charter=_tight(),
+        ),
+    )
+    scaled = _run(chartered, book, candles, favorable_r=0.4)
+    assert not _fired(scaled)  # 0.4 < 0.48 scaled floor -> not a winner in ITS unit system
+    assert scaled.barrier_bank_suppressed is None  # a non-winner abstain, not a judgment
+    # ...and the SAME chartered position with real proof banks as usual (ratio, not a raise-only).
+    assert _fired(_run(chartered, book, candles, favorable_r=0.8))

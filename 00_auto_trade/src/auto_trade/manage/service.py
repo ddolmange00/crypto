@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Optional, Tuple
 
@@ -80,6 +80,7 @@ from auto_trade.manage.barrier_facts import (
     pyramid_structure_reads,
 )
 from auto_trade.manage.charter import (
+    effective_barrier_bank_min_favorable_r,
     effective_giveback_cap_r,
     effective_proof_r,
 )
@@ -758,6 +759,23 @@ def run_manage_tick(
     # pyramid-on-break can never disagree about what "the structure" is. Injected by the composition
     # root (C6 — 다이얼 주입); ``None`` keeps the consumer defaults (byte-identical).
     resolved_barrier_config = profit_barrier_config or ProfitBarrierConfig()
+    # S4 (F6 barrier_bank — 설계 §4.2): the bank's winner floor moves into the CHARTER's unit system
+    # via the charter resolver (single source — quant REFUTE S2 killed the parallel formula this
+    # slice first shipped): a tight-stop birth (kappa_scale 1.6) needs 0.48R before a "winner" banks
+    # at structure, a wide structural stop (0.6) already banks at 0.18R — the SAME fraction of each
+    # position's own proof bar, preserving the book ratio (0.3 = 0.6 x proof 0.5, F6 "기존 비율을
+    # 보존"). charter=None -> byte-identical book floor; the C6 dial keeps scaling. Applied to a
+    # REJECTION-face copy only: the shared config object also feeds pyramid_structure_reads below,
+    # and leaking a per-position floor into the pyramid face would couple the two faces in a way
+    # neither slice designed (quant REFUTE §3-J).
+    rejection_face_config = resolved_barrier_config
+    charter_floor = effective_barrier_bank_min_favorable_r(
+        charter, resolved_barrier_config.min_favorable_r
+    )
+    if charter_floor != resolved_barrier_config.min_favorable_r:
+        rejection_face_config = replace(
+            resolved_barrier_config, min_favorable_r=charter_floor
+        )
     # S3 (레벨-터치 판단층): the H1 approach-character read judges the barrier touch. 🔴 TF lock —
     # ``htf_candles`` (H1) ONLY, never ``candles`` (M3): the support/resistance study measured 1h/daily
     # discrimination at 69% vs ~31-35% intraday, so an M3-fed organ runs but carries zero information
@@ -778,7 +796,7 @@ def run_manage_tick(
         level_book,
         candles,
         favorable_r=favorable_r,
-        config=resolved_barrier_config,
+        config=rejection_face_config,
         approach=approach_read,
     )
     barrier_facts = barrier_read.facts
@@ -1019,6 +1037,16 @@ def run_manage_tick(
     # keeps the conservative base action. Deriving the flag from the conviction (rather than a
     # hard-coded False) means a future real conviction producer enables the seam untouched.
     conviction_permits_alternate = conviction.n_groups > 0 and conviction.is_alive()
+    # S4: the SECOND gate for the two realized forced-reduce softens (ADVERSE / REVERSAL — resolver
+    # _REALIZED_REDUCE_SOFTEN_SITUATIONS): only a PROVEN winner may trade its forced reduce for the
+    # trail, judged on the SAME charter proof bar the trail's own earned-progress gate uses — so a
+    # permitted soften has a live ratchet path by construction and can never degrade a forced
+    # reduce into a no-op HOLD on an unproven/losing position (safety REFUTE S1).
+    realized_reduce_soften_permitted = (
+        max_favorable_r is not None
+        and math.isfinite(max_favorable_r)
+        and max_favorable_r >= tick_proof_r
+    )
     # B4 trail-and-hold seam derivation (대표님 2026-07-20/21): a macro-FAVORABLE read for THIS
     # position's side extends the time-axis hold past the profit line, bounded by the RiskScoreConfig
     # ``hold_floor_r``. Derived from the SAME resolved_risk_config the observability fact used (SSOT).
@@ -1065,6 +1093,7 @@ def run_manage_tick(
         facts,
         conviction_permits_alternate=conviction_permits_alternate,
         time_axis_hold_permitted=time_axis_hold_permitted,
+        realized_reduce_soften_permitted=realized_reduce_soften_permitted,
         p1_full_exit_overrides_protection_debt=True,
         # Slice-9 (S2): the degraded co-fire carve-out fires ONLY for an operator MANUAL-origin flatten
         # (frame threads the axis origin). A metric-origin flatten (an operator-allowlisted metric
@@ -1227,6 +1256,7 @@ def run_manage_tick(
             facts,
             conviction_permits_alternate=conviction_permits_alternate,
             time_axis_hold_permitted=time_axis_hold_permitted,
+            realized_reduce_soften_permitted=realized_reduce_soften_permitted,
             p1_full_exit_overrides_protection_debt=True,
             manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
             proposed_geometry=proposed_geometry,

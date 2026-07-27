@@ -1788,10 +1788,13 @@ def _spy_conviction(monkeypatch):
     return captured
 
 
-def test_favorable_conviction_keeps_a_bigger_runner_on_a_partial(tmp_path, monkeypatch) -> None:
-    # ① Favorable evidence -> conviction.delta > 0 -> a smaller scale-out (bigger runner), so the
-    # residual after the partial is MORE than the neutral half. The partial is driven by the
-    # conviction-independent ADVERSE flow fact (S3: the bare TP1 touch is a P4 HOLD observation).
+def test_favorable_conviction_softens_the_adverse_partial_to_the_trail(tmp_path, monkeypatch) -> None:
+    # ① S4 (실현 액션 판단층): favorable evidence -> conviction alive -> the ADVERSE flow partial
+    # SOFTENS to the protective TIGHTEN trail (priority.py conviction_action) — the runner is kept
+    # WHOLE, not merely scaled less. The pre-S4 contract ("smaller scale-out") is subsumed: the
+    # judgment layer now decides degree-zero (no bank at all) when the thesis evidence is alive.
+    # (The delta->fraction modulation itself stays unit-locked in payoff's tp1_scaleout tests and
+    # exercised by the adverse-conviction path below, where no soften applies.)
     assembled, intent, _, _ = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
     assembled.snapshot_registry.publish(_rich_snapshot(intent.symbol, 67000.0, bullish=True))
@@ -1800,11 +1803,29 @@ def test_favorable_conviction_keeps_a_bigger_runner_on_a_partial(tmp_path, monke
     report = _manage_pipeline(assembled, flow_reads_source=_AdverseFlow()).run_once(_WATERMARK)
 
     assert report.position_errors == ()
-    assert report.reduced == 1 and report.rearmed == 1
+    assert report.reduced == 0  # no partial banked — the runner survives intact
+    # quant REFUTE S2, honest form: "still risk-reducing" here means the runner stays behind REAL
+    # protection while the forced reduce is softened. In THIS fixture the trail lane runs but
+    # abstains (the snapshot book carries no major VPVR anchor -> no_stop_candidate:no_anchor), so
+    # the proof is (a) the position keeps its standing protective STOP leg — never unprotected —
+    # and (b) the tick is a HOLD with the abstain attributed, not a silent no-op. A fixture WITH an
+    # anchor re-arms (the service-level trail suite covers that); the residual "proven winner +
+    # no anchor -> no ratchet this tick" window is the documented S4 limit (priority.py REVERSAL
+    # note) — the standing bracket stop governs it.
+    assert report.held == 1
+    positions = assembled.effect_store.read_open_protective_positions()
+    assert len(positions) == 1
+    stop_legs = [
+        leg
+        for leg in positions[0].protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET
+        and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert stop_legs  # the runner is still behind a live protective stop
     assert captured and captured[0].n_groups > 0
     assert captured[0].delta > 0.0
     residual = assembled.effect_store.read_shadow_account().open_positions[0].quantity
-    assert (1.0 - residual / open_before) < 0.5  # banked less than the neutral base
+    assert residual == pytest.approx(open_before)  # position untouched (trail lane only)
 
 
 def test_adverse_conviction_banks_more_on_a_partial(tmp_path, monkeypatch) -> None:
@@ -3935,3 +3956,32 @@ def test_the_decision_path_availability_must_stay_replay_stable(tmp_path) -> Non
     assert deferred.event_id != event.event_id  # availability is part of the identity
     with pytest.raises(EventConflict, match="source sequence"):
         assembled.event_ledger.append(deferred)
+
+
+def test_s4_softened_reversal_does_not_open_a_reverse_proposal() -> None:
+    # S4: a conviction-SOFTENED reversal (PARTIAL_EXIT alternate) deliberately keeps the position,
+    # so the opposite-side permission chain must NOT open. The gate sits before any port/store
+    # access, so a sentinel port object proves the early return.
+    from types import SimpleNamespace
+
+    from auto_trade.app.manage_execution import ManageExecutionPipeline
+    from auto_trade.manage.models import ManageAction, Situation
+
+    pipeline = object.__new__(ManageExecutionPipeline)
+    pipeline._reverse_proposal_port = object()  # any attribute access past the gate would raise
+
+    def _plan(action):
+        return SimpleNamespace(
+            decision=SimpleNamespace(
+                situation=Situation.REVERSAL_EVIDENCE,
+                action=action,
+                idempotency_key="idem-1",
+            )
+        )
+
+    softened = pipeline._open_reverse_proposal(_plan(ManageAction.PARTIAL_EXIT), None, _WATERMARK)
+    assert softened is None  # no proposal, no port touch (sentinel would have raised)
+    with pytest.raises(AttributeError):
+        # The EXIT_ONLY base DOES pass the gate and reaches the port (sentinel raises) — proving
+        # the gate discriminates on the elected ACTION, not the situation alone.
+        pipeline._open_reverse_proposal(_plan(ManageAction.EXIT_ONLY), None, _WATERMARK)

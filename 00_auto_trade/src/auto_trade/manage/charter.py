@@ -759,6 +759,28 @@ def effective_min_bars(
     return book_value if charter is None else charter.min_bars
 
 
+def effective_barrier_bank_min_favorable_r(
+    charter: Optional[PositionManagementCharter], book_value: float
+) -> float:
+    """The R excursion the S3b barrier bank requires before banking, in this position's units (F6).
+
+    FIX-1 form like every resolver here: ``kappa_scale`` normalizes the CALLER's book value (the C6
+    ``manage.profit_barrier_min_favorable_r`` dial), it does not replace it — so the operator dial
+    keeps scaling chartered positions. At the default dial (0.3) this is bit-identical to the stored
+    ``charter.barrier_bank_min_favorable_r`` (= ``proof_r x 0.6``; ``validate_charter`` locks that
+    derivation and ``kappa_scale`` is the only R normalizer), which therefore serves as the durable
+    CENSUS document of the default-book floor — a dialled runtime intentionally diverges from the
+    stored default-book value exactly as ``effective_proof_r`` does (quant REFUTE S2: one source,
+    the stored field is census-not-runtime, stated here so it cannot silently fork again).
+
+    No extra clamp: ``kappa_scale`` is already saturated to ``[0.6, 1.6]`` at birth, bounding the
+    default floor to ``[0.18, 0.48]R``.
+    """
+    if charter is None:
+        return book_value
+    return book_value * charter.kappa_scale
+
+
 def effective_giveback_cap_r(
     charter: Optional[PositionManagementCharter],
     book_value: float,
@@ -846,6 +868,7 @@ __all__ = [
     "charter_digest",
     "charter_payload",
     "deserialize_charter",
+    "effective_barrier_bank_min_favorable_r",
     "effective_be_earn_r",
     "effective_giveback_cap_r",
     "effective_min_bars",

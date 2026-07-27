@@ -138,7 +138,11 @@ class SituationFact:
 # EXCHANGE_DEGRADED). Under the default flatten allowlist ({``manual:``}) the elected action is
 # unchanged, but the resolver's DEGRADED-vs-KILL policy differs for a metric-origin flatten, so the
 # stamped provenance version advances (v1 -> v2).
-MANAGE_POLICY_VERSION = "manage:resolve:v2"
+# v3 (S4 전담팀, 2026-07-27): ADVERSE_LIQUIDITY_SHIFT / REVERSAL_EVIDENCE gained a double-gated
+# TIGHTEN alternate (conviction AND proven-winner), and the mitigation floor was extended across
+# bands to suppressed unconditional P3 partial demands. Elected actions genuinely differ from v2
+# on those ticks, so the 09 attribution can split pre/post-S4 cohorts on this stamp.
+MANAGE_POLICY_VERSION = "manage:resolve:v3"
 
 
 @dataclass(frozen=True)

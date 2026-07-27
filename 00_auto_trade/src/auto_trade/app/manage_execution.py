@@ -3430,6 +3430,12 @@ class ManageExecutionPipeline:
         port = self._reverse_proposal_port
         if port is None or plan.decision.situation is not Situation.REVERSAL_EVIDENCE:
             return None
+        # S4: a conviction-SOFTENED reversal (PARTIAL_EXIT alternate) is not a flatten — the position
+        # deliberately survives, so no opposite-side permission chain may open. Only the EXIT_ONLY
+        # base (an actual REVERSAL-driven flatten) mints a proposal; the situation alone stopped
+        # implying the action when the S4 judgment layer landed (priority.py REVERSAL entry).
+        if plan.decision.action is not ManageAction.EXIT_ONLY:
+            return None
         position_id = self._position_id(position)
         existing = port.read_reverse_proposal(position_id, position.position_version)
         expected_exit_effect = f"mng-reduce:{plan.decision.idempotency_key}"

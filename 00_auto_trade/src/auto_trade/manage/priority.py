@@ -74,9 +74,21 @@ _POLICY = {
         ManageAction.FULL_EXIT,
         conviction_action=ManageAction.TIGHTEN_STOP,
     ),
+    # S4 전담팀 (2026-07-27, 설계 §3.3 #4): the 2-of-3 flow deterioration keeps its conservative
+    # PARTIAL base; when BOTH S4 gates hold (live conviction AND a proven winner —
+    # _REALIZED_REDUCE_SOFTEN_SITUATIONS) it softens to the protective trail (rank 3 -> 6, still
+    # risk-reducing — the EVENT_WINDOW/REGIME pattern with the time-axis-style profit gate added).
+    # Pre-S4 this was the only realized P2/P3 action with ZERO mitigation path (판단층 부재).
+    # HONEST FLOOR NOTE (safety REFUTE S2 — the old comment claimed an unreachable clamp): when a
+    # stronger P2 peer (REVERSAL / a clock flatten) co-fires, THAT PEER WINS THE ELECTION — ADVERSE
+    # is never the softening winner beside them, so the floor cannot be what reverts it. What the
+    # mitigation floor DOES bind is the cross-band case: a suppressed unconditional P3 PARTIAL
+    # (SIGNAL_DECAY / PROFIT_BARRIER_REJECTION) reverts this soften to the PARTIAL base, so a
+    # decayed signal or a structure rejection still banks even while flow-conviction reads alive.
     Situation.ADVERSE_LIQUIDITY_SHIFT: _PolicyEntry(
         Priority.P2_FORCED_REDUCE,
         ManageAction.PARTIAL_EXIT,
+        conviction_action=ManageAction.TIGHTEN_STOP,
     ),
     # Goal 3 #22 SCALE_IN_INVALIDATED = CANCEL_RESTING (42j-b MF6). P2 per the Goal §2 lattice
     # ("P2 FORCED REDUCE / FULL EXIT / CANCEL RESTING"), CANCEL rank 4 sits below FULL_EXIT (0) /
@@ -86,8 +98,26 @@ _POLICY = {
         Priority.P2_FORCED_REDUCE,
         ManageAction.CANCEL_RESTING,
     ),
+    # S4 전담팀 (2026-07-27): the realized-action judgment layer (층1 봉합 2차 — 설계 §3.3 #5).
+    # A 3-heterogeneous-category confluence stays the conservative EXIT_ONLY base; when BOTH S4
+    # gates hold (live conviction AND a proven winner — _REALIZED_REDUCE_SOFTEN_SITUATIONS) it
+    # softens to the protective TIGHTEN trail, the same alternate the P2 clock flattens use.
+    # NOT a PARTIAL alternate (3채널 REFUTE S1): a softened partial re-fires into the Zeno episode
+    # cap (one bank then permanent exhausted-HOLD with every P3/P4 trail suppressed under the P2
+    # elect — the c527 frozen-SL class), and its single partial episode would permanently disable
+    # the S3b barrier bank (partial_episode_consumed). The trail alternate ratchets every tick,
+    # consumes nothing, and its no-retreat CAS keeps banking structurally. HONEST LIMIT: when
+    # REVERSAL is elected alone, no floor peer exists and the only off-switches are the two S4
+    # gates — the mitigation floor binds it only via co-firing unconditional peers (ADVERSE base
+    # PARTIAL rank 3 < TIGHTEN 6 reverts the soften; a clock FULL_EXIT peer wins the election
+    # outright, which is election ordering, not the floor). A softened (non-EXIT_ONLY) elect also
+    # does NOT mint a reverse proposal (directive routing + the _open_reverse_proposal belt) —
+    # switching semantics require an actual flatten. Live 발화 0회 today (flow_facts:48); S8's 4th
+    # category is the ignition this seam pre-wires (§3-J — 점화 후 배선이 아니라 배선 후 점화).
     Situation.REVERSAL_EVIDENCE: _PolicyEntry(
-        Priority.P2_FORCED_REDUCE, ManageAction.EXIT_ONLY
+        Priority.P2_FORCED_REDUCE,
+        ManageAction.EXIT_ONLY,
+        conviction_action=ManageAction.TIGHTEN_STOP,
     ),
     # S3 전담팀 (2026-07-27): DEMOTED P3 PARTIAL_EXIT -> P4 HOLD. The legacy price-touch partial was
     # the archetype of "어디 닿으면 딱" — a pure coordinate touch acting with zero judgment (설계 SSOT
@@ -255,6 +285,19 @@ _TIME_AXIS_HOLD_SITUATIONS = frozenset(
     {Situation.SCENARIO_EXPIRED, Situation.TIME_BUDGET_EXHAUSTED}
 )
 
+# S4 (2026-07-27, 3채널 REFUTE): the two REALIZED forced-reduce facts whose soften additionally
+# requires the resolver's ``realized_reduce_soften_permitted`` gate (service: PROVEN winner —
+# ``max_favorable_r >= the position's proof bar``). The time-axis analogue exists for the same
+# reason its profit gate does: a soften whose TIGHTEN alternate cannot actually produce a stop
+# (the trail's earned-progress gate abstains below proof) would degrade a FORCED REDUCE into a
+# no-op HOLD — strictly worse than either branch the policy offers (safety REFUTE S1: "P2 강제
+# 축소 발화 tick에 무동작"). Gating on the SAME proof bar the trail's own gate uses means the
+# softened trail has a live earned-progress path by construction; a losing / unproven / peakless
+# position keeps the unconditional base reduce.
+_REALIZED_REDUCE_SOFTEN_SITUATIONS = frozenset(
+    {Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.REVERSAL_EVIDENCE}
+)
+
 
 def is_exit_substitute_tighten(situation: Situation) -> bool:
     """True when a TIGHTEN_STOP for this situation is STANDING IN FOR A FLATTEN, not protecting profit.
@@ -286,6 +329,7 @@ def resolve_manage_action(
     *,
     conviction_permits_alternate: bool = False,
     time_axis_hold_permitted: bool = False,
+    realized_reduce_soften_permitted: bool = False,
     p1_full_exit_overrides_protection_debt: bool = False,
     manual_kill_overrides_degraded: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
@@ -447,36 +491,62 @@ def resolve_manage_action(
     #    below still forces FULL_EXIT on any co-firing reversal/adverse peer (a dying thesis exits).
     #  • every OTHER situation: by ``conviction_permits_alternate`` (unchanged — a risk-increasing ADD
     #    upgrade / a non-time reduce-vs-hold must still have live conviction).
-    alternate_permitted = (
-        time_axis_hold_permitted
-        if selected.situation in _TIME_AXIS_HOLD_SITUATIONS
-        else conviction_permits_alternate
-    )
+    if selected.situation in _TIME_AXIS_HOLD_SITUATIONS:
+        alternate_permitted = time_axis_hold_permitted
+    elif selected.situation in _REALIZED_REDUCE_SOFTEN_SITUATIONS:
+        # S4: BOTH gates — live conviction (the judgment) AND a proven winner (the trail the soften
+        # stands on actually works). Either failing keeps the unconditional base reduce.
+        alternate_permitted = (
+            conviction_permits_alternate and realized_reduce_soften_permitted
+        )
+    else:
+        alternate_permitted = conviction_permits_alternate
     if alternate_permitted and entry.conviction_action is not None:
         alt = entry.conviction_action
-        # Same-priority co-firing floor: the strongest POSITION risk reduction any other fact in the
-        # SAME priority band demands (Goal §2, 55 lattice). The conviction alternate must never fall
-        # *below* this floor, otherwise the rank-then-soften step would silently invert the lattice — a
-        # suppressed peer would have required more risk reduction than the softened winner. If it would,
-        # abandon the softening and keep the conservative base.
+        # Suppressed-peer mitigation floor: the strongest POSITION risk reduction any suppressed fact
+        # UNCONDITIONALLY demands (Goal §2, 55 lattice · 설계 §6.4 "완화 하한 = 동시 발화한 suppressed
+        # fact 가 요구하는 최강 risk-reduction rank" — 원문에 밴드 한정이 없다). The conviction
+        # alternate must never fall *below* this floor, otherwise the rank-then-soften step would
+        # silently invert the lattice — a suppressed peer would have required more risk reduction
+        # than the softened winner. If it would, abandon the softening and keep the base.
         #
-        # CANCEL_RESTING is EXCLUDED from the floor (대표님 2026-07-20 trail-and-hold): it is not a
-        # position-risk action but the COMPANION rung-retirement (SCALE_IN_INVALIDATED, always suppressed
-        # and executed on the separate cancel_resting lane — service.py). Its rank-4 slot must NOT clamp
-        # the trail-and-hold soften, else a co-firing invalidated rung would force a WINNING expired
-        # runner to FULL_EXIT (rank 6 trail > rank 4 CANCEL) instead of trailing the position + retiring
-        # the rung on the companion lane. Excluding it keeps the genuine exit peers (REVERSAL EXIT_ONLY /
-        # ADVERSE PARTIAL / FULL_EXIT) clamping the soften while the orthogonal companion does not.
-        same_priority_floor = min(
+        # TWO exclusions, each because the peer's demand is NOT an unconditional reduce:
+        # * CANCEL_RESTING (대표님 2026-07-20 trail-and-hold): not a position-risk action but the
+        #   COMPANION rung-retirement, executed on its own cancel_resting lane — its rank-4 slot must
+        #   not force a WINNING expired runner to FULL_EXIT instead of trail+retire.
+        # * A peer that itself carries a ``conviction_action`` (REGIME/EVENT_WINDOW/…): under the
+        #   SAME permit that is softening the winner, that peer would have softened too — its base
+        #   rank is not what it "demands" this tick. Counting it would resurrect the 07-22 churn
+        #   class (a level-triggered REGIME_TRANSITION forcing every expired winner to flatten).
+        #
+        # S4 (3채널 REFUTE, cross-band swallow): the floor ALSO spans suppressed peers of OTHER
+        # bands up to P3, but for those it counts ONLY unconditional demands — peers with no
+        # ``conviction_action`` of their own (SIGNAL_DECAY / PROFIT_BARRIER_REJECTION partials). A
+        # conditional peer (REGIME/EVENT trail) would have softened under a permit of its own, so
+        # its base rank is not what it "demands" this tick; counting it would resurrect the 07-22
+        # churn class (a level-triggered REGIME_TRANSITION forcing every softened elect to reduce).
+        # SAME-band peers keep the pre-S4 rule unchanged (base rank regardless of their own
+        # alternate — every locked co-fire verdict is preserved byte-identically); the cross-band
+        # extension can only make the floor STRICTER, never looser. Pre-S4 every conviction_action
+        # row was P3 so "same band" was accidentally sufficient; once P2 rows soften, a suppressed
+        # unconditional P3 PARTIAL must still clamp a softened P2 TIGHTEN — the elected band being
+        # HIGHER priority makes its soften MORE dangerous to that demand, not exempt.
+        mitigation_floor = min(
             (
                 ACTION_RISK_ORDER[_POLICY[fact.situation].action]
                 for fact in others
-                if _POLICY[fact.situation].priority == priority
-                and _POLICY[fact.situation].action is not ManageAction.CANCEL_RESTING
+                if _POLICY[fact.situation].action is not ManageAction.CANCEL_RESTING
+                and (
+                    _POLICY[fact.situation].priority == priority
+                    or (
+                        _POLICY[fact.situation].priority <= Priority.P3_PROFIT_PROTECT
+                        and _POLICY[fact.situation].conviction_action is None
+                    )
+                )
             ),
             default=None,
         )
-        if same_priority_floor is None or ACTION_RISK_ORDER[alt] <= same_priority_floor:
+        if mitigation_floor is None or ACTION_RISK_ORDER[alt] <= mitigation_floor:
             action = alt
     suppressed = tuple(sorted((fact.situation for fact in others), key=lambda item: item.value))
     identity = "|".join(
