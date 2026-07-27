@@ -347,6 +347,16 @@ class RuntimeTicks:
                 len(report.position_errors),
                 "; ".join(f"{coid}: {err}" for coid, err in report.position_errors[:5]),
             )
+        # Gap back-fill defer (2026-07-27): a position whose observation hole could not be proven
+        # this tick is POSTPONED, not errored — surfaced here so a persistently deferring position
+        # (venue data hole, endpoint down past the back-off) is operator-visible, the same
+        # visibility lesson as the error reap above.
+        if report.deferred:
+            logger.warning(
+                "exit tick: %d protective close(s) deferred (observation gap unproven — "
+                "back-filling/backing off, retried next tick)",
+                report.deferred,
+            )
 
     async def manage_tick(self, tick: TickContext) -> None:
         # The 08 hard-fact judgment lane (slice 42h). Reducer-serialized on the SAME

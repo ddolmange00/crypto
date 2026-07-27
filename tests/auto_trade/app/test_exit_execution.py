@@ -16,7 +16,7 @@ already-armed protective bracket; nothing here can place a real order, widen a s
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -100,7 +100,27 @@ def _candle_snapshot(symbol, *, open_, high, low, close):
     )
 
 
-def _exit_pipeline(assembled, *, latency_adverse_move_bps: float = 0.0):
+class _RecordingBackfill:
+    """Programmable ProtectiveBackfillSource stub: records every call, returns bars or raises.
+
+    The default (no bars, no error) makes any UNEXPECTED hole loud: a gap the test did not stage
+    returns an empty series, fails the lane's coverage predicate, and the close defers — the
+    asserting test then fails on ``closed == 0`` instead of silently passing.
+    """
+
+    def __init__(self, bars=(), error: Exception | None = None) -> None:
+        self.bars = tuple(bars)
+        self.error = error
+        self.calls: list[tuple[str, Timeframe, object, object]] = []
+
+    def closed_candles(self, symbol, timeframe, start_open, end_open):
+        self.calls.append((symbol, timeframe, start_open, end_open))
+        if self.error is not None:
+            raise self.error
+        return self.bars
+
+
+def _exit_pipeline(assembled, *, latency_adverse_move_bps: float = 0.0, backfill=None):
     # Mechanics tests pin trigger/settlement behavior with λ=0 so exact-price assertions stay
     # meaningful; the B4 S2-1 protective taker economics (λ + carried fee/role) have their own
     # dedicated test below with an explicit λ.
@@ -108,6 +128,7 @@ def _exit_pipeline(assembled, *, latency_adverse_move_bps: float = 0.0):
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
+        backfill_source=backfill if backfill is not None else _RecordingBackfill(),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=assembled.effect_store.shadow_fee_rate,
         latency_adverse_move_bps=latency_adverse_move_bps,
@@ -321,6 +342,68 @@ def _far_future_close_snapshot(
     )
 
 
+_M3 = timedelta(minutes=3)
+
+
+def _m3_bars(start, count, *, open_=63000.0, high=63400.0, low=62600.0, close=63200.0):
+    """``count`` contiguous in-bracket M3 bars from ``start`` (never cross stop 62000 / TP 66500)."""
+    return tuple(
+        CandleBar(
+            open_time=start + index * _M3,
+            close_time=start + (index + 1) * _M3,
+            open=open_,
+            high=high,
+            low=low,
+            close=close,
+            volume=5.0,
+        )
+        for index in range(count)
+    )
+
+
+def _staged_gap(assembled, first_open):
+    """The exact ``(gap_start, missing)`` the lane will derive for a window starting at ``first_open``.
+
+    Mirrors the lane's own grid derivation (multiples of the interval back from the window's first
+    bar, resumed from the earliest leg activation) so a staged back-fill is contiguous by
+    construction and the test does not hard-code the fixture's activation instant.
+    """
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    earliest = min(
+        value
+        for value in (leg.projection.last_observed_at for leg in position.protective_legs)
+        if value is not None
+    )
+    missing = (first_open - earliest) // _M3
+    return first_open - missing * _M3, missing
+
+
+def _late_candle_snapshot(symbol, *, open_time, open_, high, low, close):
+    """A SymbolSnapshot whose ONE closed M3 bar opens at ``open_time`` (a resumed, late window)."""
+    candle = CandleBar(
+        open_time=open_time,
+        close_time=open_time + _M3,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=12.0,
+    )
+    watermark = open_time + timedelta(minutes=6)
+    return SymbolSnapshot(
+        frame_id=f"exit-frame-late:{symbol}",
+        symbol=symbol,
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={},
+        candles={Timeframe.M3: (candle,)},
+        data_health=DataHealth(DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            MarketRegime.RANGE, frozenset(), ("exit-test",), BASE, 1
+        ),
+    )
+
+
 def test_exit_close_catches_up_funding_boundary_before_retiring_position(tmp_path) -> None:
     # F: the exit worker and the manage worker run on independent loops, so a funding boundary crossed
     # just before a protective close may not have been accrued by a manage tick yet. Once the close
@@ -338,7 +421,12 @@ def test_exit_close_catches_up_funding_boundary_before_retiring_position(tmp_pat
     assembled.snapshot_registry.publish(snapshot)
     now = snapshot.coherent_watermark
 
-    report = _exit_pipeline(assembled).run_once(now)
+    # The 8h jump is, to the gap-aware lane, an 8h observation hole — stage its closed bars so
+    # the close is provable (an unstaged hole now DEFERS instead of gap-filling, by design).
+    far_open = snapshot.candles[Timeframe.M3][0].open_time
+    gap_start, missing = _staged_gap(assembled, far_open)
+    backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing))
+    report = _exit_pipeline(assembled, backfill=backfill).run_once(now)
 
     assert report.position_errors == ()
     assert report.closed == 1
@@ -367,7 +455,9 @@ def test_exit_close_skips_funding_catch_up_when_mark_observed_after_close(tmp_pa
     )
     assembled.snapshot_registry.publish(snapshot)
 
-    report = _exit_pipeline(assembled).run_once(snapshot.coherent_watermark)
+    gap_start, missing = _staged_gap(assembled, far_open)
+    backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing))
+    report = _exit_pipeline(assembled, backfill=backfill).run_once(snapshot.coherent_watermark)
 
     assert report.position_errors == ()
     assert report.closed == 1
@@ -400,3 +490,337 @@ def test_protective_close_pays_adverse_lambda_and_carries_taker_fee_end_to_end(t
         close_fill.quantity * expected_price * assembled.effect_store.shadow_fee_rate,
         rel=1e-9,
     )
+
+
+# ── Gap back-fill (2026-07-27 관측공백 갭체결 근본수정) ────────────────────────────────
+# The measured defect: after a ~2h observation gap the resumed window's FIRST bar had already
+# opened through three resting stops, so all three filled at that bar's gap-through OPEN
+# (0.20~0.32% worse than the stop) while the bars that really crossed — hours earlier — were
+# never evaluated. These tests pin the fix: the lane back-fills the hole and settles on the TRUE
+# first crossing bar, and when the hole cannot be proven complete it DEFERS instead.
+
+_GAP_WINDOW_OPEN = BASE + timedelta(minutes=60)
+_GAP_NOW = _GAP_WINDOW_OPEN + timedelta(minutes=10)
+
+
+def _publish_gap_through_window(assembled, symbol) -> None:
+    """The resumed late window: its one bar opens BELOW the stop (the defect's fill site)."""
+    assembled.snapshot_registry.publish(
+        _late_candle_snapshot(
+            symbol,
+            open_time=_GAP_WINDOW_OPEN,
+            open_=61800.0,
+            high=61900.0,
+            low=61000.0,
+            close=61200.0,
+        )
+    )
+
+
+def test_gap_hole_backfilled_close_fills_at_true_crossing_bar_not_gap_open(tmp_path) -> None:
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    _publish_gap_through_window(assembled, intent.symbol)
+
+    gap_start, missing = _staged_gap(assembled, _GAP_WINDOW_OPEN)
+    assert missing >= 2  # a real multi-bar hole, or the scenario is not exercising the fix
+    # The blind stretch: in-bracket bars, then the TRUE first crossing bar — it opens ABOVE the
+    # stop and prints through it, so a real exchange fills AT the stop, not at any later open.
+    crossing = CandleBar(
+        open_time=gap_start + (missing - 1) * _M3,
+        close_time=gap_start + missing * _M3,
+        open=62500.0,
+        high=62600.0,
+        low=61900.0,
+        close=62050.0,
+        volume=5.0,
+    )
+    backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1) + (crossing,))
+
+    report = _exit_pipeline(assembled, backfill=backfill).run_once(_GAP_NOW)
+    assert report.position_errors == ()
+    assert report.closed == 1
+    assert backfill.calls == [(intent.symbol, Timeframe.M3, gap_start, _GAP_WINDOW_OPEN)]
+
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    close_fill = next(
+        item for item in fills if item.client_order_id == f"protect:{client_order_id}"
+    )
+    # AT the stop, ON the true crossing bar — never the resumed bar's 61800 gap-through open.
+    assert close_fill.price == pytest.approx(_STOP_PRICE)
+    assert close_fill.observed_at == crossing.close_time
+
+
+def test_gap_backfilled_true_gap_open_still_fills_at_that_bars_open(tmp_path) -> None:
+    # A REAL gap inside the blind stretch (the bar itself opened through the stop) keeps the
+    # exchange-equivalent worse fill at ITS open — back-fill recovers reality, it never beautifies it.
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    _publish_gap_through_window(assembled, intent.symbol)
+
+    gap_start, missing = _staged_gap(assembled, _GAP_WINDOW_OPEN)
+    gapped = CandleBar(
+        open_time=gap_start + (missing - 1) * _M3,
+        close_time=gap_start + missing * _M3,
+        open=61950.0,
+        high=62050.0,
+        low=61800.0,
+        close=61900.0,
+        volume=5.0,
+    )
+    backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1) + (gapped,))
+
+    report = _exit_pipeline(assembled, backfill=backfill).run_once(_GAP_NOW)
+    assert report.closed == 1
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    close_fill = next(
+        item for item in fills if item.client_order_id == f"protect:{client_order_id}"
+    )
+    assert close_fill.price == pytest.approx(61950.0)
+    assert close_fill.observed_at == gapped.close_time
+
+
+def test_gap_backfill_failure_or_short_coverage_defers_the_close(tmp_path) -> None:
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    _publish_gap_through_window(assembled, intent.symbol)
+    gap_start, missing = _staged_gap(assembled, _GAP_WINDOW_OPEN)
+    position_id = assembled.effect_store.read_shadow_account().open_positions[0].position_id
+
+    # Fetch failure: the hole cannot be proven — the close DEFERS (no error, no fill, bracket armed).
+    failing = _RecordingBackfill(error=RuntimeError("fapi unreachable"))
+    report = _exit_pipeline(assembled, backfill=failing).run_once(_GAP_NOW)
+    assert report.position_errors == ()
+    assert report.closed == 0
+    assert failing.calls  # it DID try
+
+    # Short coverage (one bar missing): same defer — a partial market must never settle a close.
+    short = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1))
+    report = _exit_pipeline(assembled, backfill=short).run_once(_GAP_NOW)
+    assert report.closed == 0
+
+    # Nothing settled, nothing advanced: both legs still NEW, no watermark was written.
+    assert len(assembled.effect_store.read_shadow_account().open_positions) == 1
+    assert (
+        assembled.effect_store.read_projection(f"protect:{client_order_id}").status
+        is ExecutionStatus.NEW
+    )
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) is None
+
+
+def test_contiguous_window_never_calls_backfill(tmp_path) -> None:
+    # The steady state (bot alive every bar): no hole, no fetch — behaviour is the pre-fix lane's.
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=63000.0, high=63500.0, low=61000.0, close=61500.0)
+    )
+    backfill = _RecordingBackfill()
+    report = _exit_pipeline(assembled, backfill=backfill).run_once(_EXIT_NOW)
+    assert report.closed == 1
+    assert backfill.calls == []
+
+
+def test_no_trigger_run_advances_watermark_and_next_tick_resumes_from_it(tmp_path) -> None:
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    position_id = assembled.effect_store.read_shadow_account().open_positions[0].position_id
+
+    # Tick 1: an in-bracket bar — no trigger, and the judged-through instant becomes durable.
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=63800.0, high=64200.0, low=63400.0, close=63900.0)
+    )
+    first = _RecordingBackfill()
+    report = _exit_pipeline(assembled, backfill=first).run_once(_EXIT_NOW)
+    assert report.closed == 0
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) == (
+        Timeframe.M3.value,
+        BASE + _M3,
+    )
+
+    # Tick 2: the next window starts one bar LATER — the lane resumes from the WATERMARK (not the
+    # bracket activation), back-fills exactly the one missing bar, and advances again.
+    assembled.snapshot_registry.publish(
+        _late_candle_snapshot(
+            intent.symbol,
+            open_time=BASE + 2 * _M3,
+            open_=63800.0,
+            high=64200.0,
+            low=63400.0,
+            close=63900.0,
+        )
+    )
+    second = _RecordingBackfill(bars=_m3_bars(BASE + _M3, 1))
+    report = _exit_pipeline(assembled, backfill=second).run_once(_EXIT_NOW + timedelta(minutes=6))
+    assert report.closed == 0
+    assert second.calls == [(intent.symbol, Timeframe.M3, BASE + _M3, BASE + 2 * _M3)]
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) == (
+        Timeframe.M3.value,
+        BASE + 3 * _M3,
+    )
+
+
+def test_watermark_row_dies_with_the_position_on_close(tmp_path) -> None:
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    position_id = assembled.effect_store.read_shadow_account().open_positions[0].position_id
+
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=63800.0, high=64200.0, low=63400.0, close=63900.0)
+    )
+    pipeline = _exit_pipeline(assembled)
+    assert pipeline.run_once(_EXIT_NOW).closed == 0
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) is not None
+
+    # The closing bar is contiguous with the watermark (no hole), crosses the target, retires the
+    # position — and the watermark row dies in the SAME transaction.
+    assembled.snapshot_registry.publish(
+        _late_candle_snapshot(
+            intent.symbol,
+            open_time=BASE + _M3,
+            open_=64500.0,
+            high=67000.0,
+            low=64000.0,
+            close=66800.0,
+        )
+    )
+    assert pipeline.run_once(_EXIT_NOW + timedelta(minutes=3)).closed == 1
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) is None
+
+
+def test_take_profit_crossed_during_the_hole_clamps_to_trigger(tmp_path) -> None:
+    # The winner-side mirror: a TP crossed while blind settles ON its bar AT the trigger
+    # (windfall-free clamp preserved) — the resumed window is never reached.
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(
+        _late_candle_snapshot(
+            intent.symbol,
+            open_time=_GAP_WINDOW_OPEN,
+            open_=63800.0,
+            high=64200.0,
+            low=63400.0,
+            close=63900.0,
+        )
+    )
+    gap_start, missing = _staged_gap(assembled, _GAP_WINDOW_OPEN)
+    tp_crossing = CandleBar(
+        open_time=gap_start + (missing - 1) * _M3,
+        close_time=gap_start + missing * _M3,
+        open=66000.0,
+        high=66800.0,
+        low=65800.0,
+        close=66600.0,
+        volume=5.0,
+    )
+    backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1) + (tp_crossing,))
+
+    report = _exit_pipeline(assembled, backfill=backfill).run_once(_GAP_NOW)
+    assert report.closed == 1
+    fills = assembled.effect_store.read_shadow_fills(as_of=BASE + timedelta(days=1))
+    close_fill = next(
+        item for item in fills if item.client_order_id == f"take-profit:{client_order_id}"
+    )
+    assert close_fill.net_r is not None and close_fill.net_r > 0
+    assert close_fill.price == pytest.approx(_TARGET_PRICE)
+    assert close_fill.observed_at == tp_crossing.close_time
+
+
+def test_protective_eval_watermark_store_contract(tmp_path) -> None:
+    assembled, _weapons, _transport = _build(tmp_path)
+    _boot(assembled)
+    store = assembled.effect_store
+    key = "scenario-x:leg1:BTCUSDT:long"
+
+    assert store.read_protective_eval_watermark(key) is None
+    t0 = BASE + _M3
+    store.advance_protective_eval_watermark(key, Timeframe.M3.value, t0)
+    assert store.read_protective_eval_watermark(key) == (Timeframe.M3.value, t0)
+    # MONOTONE: an at/older instant under the same timeframe is a no-op.
+    store.advance_protective_eval_watermark(key, Timeframe.M3.value, BASE)
+    assert store.read_protective_eval_watermark(key) == (Timeframe.M3.value, t0)
+    # A timeframe change re-anchors (the old point does not describe the new cadence).
+    store.advance_protective_eval_watermark(key, Timeframe.M1.value, BASE)
+    assert store.read_protective_eval_watermark(key) == (Timeframe.M1.value, BASE)
+    with pytest.raises(ValueError):
+        store.advance_protective_eval_watermark(key, Timeframe.M3.value, datetime(2026, 1, 1))
+    with pytest.raises(ValueError):
+        store.advance_protective_eval_watermark("   ", Timeframe.M3.value, t0)
+    with pytest.raises(ValueError):
+        store.read_protective_eval_watermark("   ")
+
+
+def test_long_hole_is_consumed_in_bounded_chunks_across_ticks(tmp_path, monkeypatch) -> None:
+    # Safety S1: the 4s reducer-serialized tick must never inherit a paged fetch storm — a hole
+    # wider than one chunk is consumed ONE bounded GET per tick, each chunk committed to the
+    # watermark so progress is monotone across ticks (this is also how a first boot after deploy
+    # catches up a long-lived position without a giant fetch).
+    from auto_trade.app import exit_execution as exit_mod
+
+    monkeypatch.setattr(exit_mod, "_MAX_BACKFILL_BARS_PER_TICK", 2)
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    first_open = BASE + 4 * _M3
+    assembled.snapshot_registry.publish(
+        _late_candle_snapshot(
+            intent.symbol,
+            open_time=first_open,
+            open_=63800.0,
+            high=64200.0,
+            low=63400.0,
+            close=63900.0,
+        )
+    )
+    gap_start, missing = _staged_gap(assembled, first_open)
+    assert missing > 2  # wider than one chunk, or chunking is not exercised
+    position_id = assembled.effect_store.read_shadow_account().open_positions[0].position_id
+
+    # Tick 1: ONE chunk is fetched and judged; the window is withheld; the watermark commits the
+    # chunk end. Bounded progress — neither a close nor a defer.
+    tick1 = _RecordingBackfill(bars=_m3_bars(gap_start, 2))
+    r1 = _exit_pipeline(assembled, backfill=tick1).run_once(_GAP_NOW)
+    assert r1.closed == 0 and r1.deferred == 0 and r1.position_errors == ()
+    assert tick1.calls == [(intent.symbol, Timeframe.M3, gap_start, gap_start + 2 * _M3)]
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) == (
+        Timeframe.M3.value,
+        gap_start + 2 * _M3,
+    )
+
+    # Tick 2: resumes at the committed chunk end; the rest fits one chunk, so the window rides
+    # along and the watermark lands on the window bar's close.
+    rest = missing - 2
+    assert rest <= 2
+    tick2 = _RecordingBackfill(bars=_m3_bars(gap_start + 2 * _M3, rest))
+    r2 = _exit_pipeline(assembled, backfill=tick2).run_once(_GAP_NOW + timedelta(minutes=1))
+    assert r2.closed == 0 and r2.deferred == 0
+    assert tick2.calls == [(intent.symbol, Timeframe.M3, gap_start + 2 * _M3, first_open)]
+    assert assembled.effect_store.read_protective_eval_watermark(position_id) == (
+        Timeframe.M3.value,
+        first_open + _M3,
+    )
+
+
+def test_backfill_failure_backs_off_before_refetching(tmp_path) -> None:
+    # Safety/quant S1: a failed back-fill must not re-fire at the raw 5s tick cadence against a
+    # degraded endpoint — the SAME pipeline instance waits out _BACKFILL_RETRY_DELAY, and the
+    # deferred count makes the stall operator-visible instead of a warning stream.
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    _publish_gap_through_window(assembled, intent.symbol)
+    failing = _RecordingBackfill(error=RuntimeError("fapi unreachable"))
+    pipeline = _exit_pipeline(assembled, backfill=failing)
+
+    r1 = pipeline.run_once(_GAP_NOW)
+    assert r1.deferred == 1 and r1.position_errors == ()
+    assert len(failing.calls) == 1
+    # Inside the back-off window: still deferred, but NO new fetch.
+    r2 = pipeline.run_once(_GAP_NOW + timedelta(seconds=30))
+    assert r2.deferred == 1
+    assert len(failing.calls) == 1
+    # Past the back-off: it tries again.
+    r3 = pipeline.run_once(_GAP_NOW + timedelta(seconds=61))
+    assert r3.deferred == 1
+    assert len(failing.calls) == 2
+
+
+def test_build_runtime_wires_the_rest_backfill_source(tmp_path) -> None:
+    # Composition contract (the hazard-sizing wiring lesson): the production exit pipeline must
+    # hold the REAL rest-backed back-fill adapter — a stub-only surface would leave the fix inert
+    # exactly where it matters.
+    from auto_trade.app.bootstrap import _RestProtectiveBackfill
+
+    assembled, _weapons, _transport = _build(tmp_path)
+    pipeline = assembled.ticks._exit_pipeline
+    assert isinstance(pipeline._backfill_source, _RestProtectiveBackfill)

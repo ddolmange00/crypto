@@ -340,6 +340,17 @@ def _execution_event(
         raise ValueError("fill price and quantity must exist exactly for FILLED events")
     event_id = _event_id(order, source, status)
     exchange_order_id = projection.exchange_order_id
+    # Per-leg observed_at monotonicity under BACKDATED sources (the gap back-fill replays hours-old
+    # bars). The FILLED leg keeps the bar's own instant — the activation gate guarantees the bar
+    # opened at/after that leg's ``last_observed_at``, so a fill can never regress. A sibling
+    # CANCELED/REJECTED leg has NO such guarantee: an 08 re-arm minted it with a wall-clock
+    # ``observed_at`` that may follow the replayed bar, and stamping the cancel at the old bar
+    # would trip the projection's "observed_at cannot regress" guard — failing the WHOLE close
+    # batch every tick, forever (the cancel is mandatory batch material). The cancel is OCO
+    # bookkeeping, not a market fact of that bar, so it is clamped to the leg's own clock.
+    observed_at = source.observed_at
+    if not filled and projection.last_observed_at is not None:
+        observed_at = max(observed_at, projection.last_observed_at)
     return ExecutionEvent(
         event_id=event_id,
         client_order_id=order.client_order_id,
@@ -352,7 +363,7 @@ def _execution_event(
         ),
         average_fill_price=fill_price,
         source_sequence=projection.last_source_sequence + 1,
-        observed_at=source.observed_at,
+        observed_at=observed_at,
         fee_quote=fee_quote,
         liquidity_role=liquidity_role,
     )

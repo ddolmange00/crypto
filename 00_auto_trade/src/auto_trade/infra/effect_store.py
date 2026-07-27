@@ -1023,6 +1023,23 @@ class SqliteEffectStore:
                     ON position_signal_arrivals (position_id, available_at);
                 CREATE INDEX IF NOT EXISTS idx_signal_arrivals_expiry
                     ON position_signal_arrivals (expires_at);
+                -- Exit-lane protective evaluation watermark (2026-07-27 gap-through fix). ONE row
+                -- per open position: ``evaluated_through`` is the close_time of the last CLOSED bar
+                -- the position's protective bracket was run against WITHOUT a trigger, at
+                -- ``timeframe``. The exit lane resumes from it, so an observation gap longer than
+                -- the snapshot's bounded kline window is back-filled instead of silently skipped —
+                -- the measured defect: three protective stops filled at the resumed bar's
+                -- gap-through OPEN (0.20~0.32% worse than the resting stop) because the bars that
+                -- really crossed the stop had already fallen out of the window.
+                --
+                -- Bounded exactly like the funding ledger: the row is deleted in the SAME
+                -- transaction as the position row on a full close, so the table grows with the OPEN
+                -- position set, never with history (the 2026-07-25 accumulation class).
+                CREATE TABLE IF NOT EXISTS protective_eval_watermarks (
+                    position_id TEXT PRIMARY KEY,
+                    timeframe TEXT NOT NULL,
+                    evaluated_through TEXT NOT NULL
+                );
                 """
             )
             connection.execute("BEGIN IMMEDIATE")
@@ -3331,6 +3348,98 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def read_protective_eval_watermark(
+        self, position_id: str
+    ) -> Optional[tuple[str, datetime]]:
+        """The position's ``(timeframe, evaluated_through)`` exit-evaluation resume point, or None.
+
+        ``evaluated_through`` is the close_time of the last CLOSED bar this position's protective
+        bracket was simulated against with NO trigger. ``None`` = never evaluated (a fresh position,
+        or a store that predates this table) — the exit lane then falls back to the bracket
+        activation instant. A row whose instant is unparseable/naive degrades through ``_aware_utc``
+        (unknown = treated as absent) rather than escaping as a naive datetime.
+        """
+        key = position_id.strip()
+        if not key:
+            raise ValueError("position_id must be non-empty")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT timeframe, evaluated_through FROM protective_eval_watermarks "
+                "WHERE position_id = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        evaluated_through = _aware_utc(row["evaluated_through"])
+        if evaluated_through is None:
+            return None
+        return str(row["timeframe"]), evaluated_through
+
+    def advance_protective_eval_watermark(
+        self, position_id: str, timeframe: str, evaluated_through: datetime
+    ) -> None:
+        """Move the position's exit-evaluation resume point forward (MONOTONE — never backwards).
+
+        Monotonicity is the safety property: the watermark is the only durable proof that a closed
+        bar was already judged, so regressing it would re-simulate bars (harmless) while ADVANCING
+        it past an unevaluated bar would silently skip a stop crossing (the defect this table
+        fixes). A value at/before the stored one — or one stored under a DIFFERENT timeframe — is a
+        no-op write; a timeframe change re-anchors the row (the old point does not describe the new
+        cadence). No order path, no network — a pure durable bookkeeping write.
+        """
+        key = position_id.strip()
+        if not key:
+            raise ValueError("position_id must be non-empty")
+        cadence = timeframe.strip()
+        if not cadence:
+            raise ValueError("timeframe must be non-empty")
+        if evaluated_through.tzinfo is None or evaluated_through.utcoffset() is None:
+            raise ValueError("evaluated_through must be timezone-aware")
+        connection = self._connect()
+        try:
+            # No-op pre-check OUTSIDE any write transaction: the steady state (no new closed bar
+            # since the last tick) calls this every ~5s per position, and taking BEGIN IMMEDIATE's
+            # RESERVED lock just to SELECT-and-return is the 2026-07-25 shared-writer lock-churn
+            # class. Monotonicity still holds — the check is repeated INSIDE the write txn below.
+            row = connection.execute(
+                "SELECT timeframe, evaluated_through FROM protective_eval_watermarks "
+                "WHERE position_id = ?",
+                (key,),
+            ).fetchone()
+            if row is not None and str(row["timeframe"]) == cadence:
+                stored = _aware_utc(row["evaluated_through"])
+                if stored is not None and stored >= evaluated_through:
+                    return
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT timeframe, evaluated_through FROM protective_eval_watermarks "
+                "WHERE position_id = ?",
+                (key,),
+            ).fetchone()
+            if row is not None and str(row["timeframe"]) == cadence:
+                stored = _aware_utc(row["evaluated_through"])
+                if stored is not None and stored >= evaluated_through:
+                    connection.execute("COMMIT")
+                    return
+            connection.execute(
+                """
+                INSERT OR REPLACE INTO protective_eval_watermarks (
+                    position_id, timeframe, evaluated_through
+                ) VALUES (?, ?, ?)
+                """,
+                (key, cadence, evaluated_through.isoformat()),
+            )
+            connection.execute("COMMIT")
+        except Exception:
+            # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
+            # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
+            # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     @staticmethod
     def _apply_position_marker(
         connection: sqlite3.Connection, marker: "PositionMarker"
@@ -5188,6 +5297,14 @@ class SqliteEffectStore:
                 # with the open-position set (the accumulation class of 2026-07-25).
                 connection.execute(
                     "DELETE FROM position_signal_arrivals WHERE position_id = ?",
+                    (position_id,),
+                )
+                # The exit lane's evaluation watermark dies WITH the position, in this same
+                # transaction (the funding-ledger precedent above): a retired position is never
+                # re-simulated, so keeping the row would make the table grow with history and would
+                # leave a stale resume point for a future position that reused the identity.
+                connection.execute(
+                    "DELETE FROM protective_eval_watermarks WHERE position_id = ?",
                     (position_id,),
                 )
             else:

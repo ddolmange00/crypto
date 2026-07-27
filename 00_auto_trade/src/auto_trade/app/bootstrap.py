@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -111,7 +112,7 @@ from auto_trade.observe.macro_collector import (
     build_macro_collector,
     env_macro_credentials,
 )
-from auto_trade.observe.models import Timeframe, timeframe_seconds
+from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.sources.base import PublicRestTransport
@@ -378,6 +379,28 @@ def _charter_book(
         round_trip_cost_fraction=configs.payoff.round_trip_cost(),
         manage_timeframe_seconds=timeframe_seconds(manage_timeframe),
     )
+
+
+@dataclass(frozen=True)
+class _RestProtectiveBackfill:
+    """Binds the exit lane's gap back-fill to the SAME public REST source the capture lane reads.
+
+    A thin adapter (no policy): it only renames ``klines_range`` onto the narrow
+    ``ProtectiveBackfillSource`` port so the exit lane depends on a four-argument closed-bar range,
+    not on the whole market-data source. Public, unauthenticated GET only — the fetch/paging/
+    fail-closed contract lives in the source.
+    """
+
+    source: BinancePublicRestSource
+
+    def closed_candles(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        start_open: datetime,
+        end_open: datetime,
+    ) -> tuple[CandleBar, ...]:
+        return self.source.klines_range(symbol, timeframe, start_open, end_open)
 
 
 def open_authority_store(base_path: str | Path) -> AuthorityVersionStore:
@@ -742,6 +765,10 @@ def build_runtime(
         effect_store=effect_store,
         snapshot_source=registry,
         lease_store=ownership_store,
+        # Gap back-fill (2026-07-27): the SAME public REST source the capture lane reads, narrowed
+        # to a closed-bar range port. Required — a lane without it cannot prove an observation gap
+        # complete and would re-open the gap-through fill path.
+        backfill_source=_RestProtectiveBackfill(source),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         # B4 S2-1: the protective (dominant settlement) lane pays the SAME config-resolved taker
         # economics as the aggressive lanes — one fee/λ source for every fill the ledger records.

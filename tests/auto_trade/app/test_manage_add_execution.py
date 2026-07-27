@@ -59,6 +59,32 @@ from tests.auto_trade.scan_fixtures import BASE
 _ADD_NOW = BASE + timedelta(minutes=6)
 _ADD_MARK = 64000.0  # inside the add band, above the stop (a pullback rung near the entry)
 _ADD_BAND = (63000.0, 64500.0)  # clears the stop (62000) — a LONG pullback zone
+
+
+class _SynthGapBackfill:
+    """Exit-lane gap back-fill stub for these staged fixtures (candles open at +6m, activation ~BASE):
+    synthesizes exactly the contiguous pre-window M3 bars the lane asks for. Bars sit BETWEEN every
+    stop and the TP (lows > any tightened stop, highs < 66500), so the synthetic stretch never
+    triggers and the test's own staged candle stays the settling bar."""
+
+    def closed_candles(self, symbol, timeframe, start_open, end_open):
+        interval = timedelta(minutes=3)
+        bars = []
+        cursor = start_open
+        while cursor < end_open:
+            bars.append(
+                CandleBar(
+                    open_time=cursor,
+                    close_time=cursor + interval,
+                    open=66000.0,
+                    high=66100.0,
+                    low=65900.0,
+                    close=66050.0,
+                    volume=1.0,
+                )
+            )
+            cursor += interval
+        return tuple(bars)
 _CELL = CellKey(strategy_id="A_pullback_swing", regime="trend", side=Side.LONG, style="swing")
 
 
@@ -799,6 +825,7 @@ def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
+        backfill_source=_SynthGapBackfill(),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=assembled.effect_store.shadow_fee_rate,
         latency_adverse_move_bps=0.0,
@@ -1002,6 +1029,7 @@ def test_recovery_rearm_exempt_from_loss_side_gate_and_exit_closes(tmp_path) -> 
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
+        backfill_source=_SynthGapBackfill(),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=assembled.effect_store.shadow_fee_rate,
         latency_adverse_move_bps=0.0,
@@ -1648,6 +1676,7 @@ def test_post_add_position_closes_whole_blend_on_stop_and_settles_blended_net_r(
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
+        backfill_source=_SynthGapBackfill(),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=assembled.effect_store.shadow_fee_rate,
         latency_adverse_move_bps=0.0,

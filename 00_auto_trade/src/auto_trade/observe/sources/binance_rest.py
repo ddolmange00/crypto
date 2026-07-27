@@ -153,6 +153,13 @@ _DEFAULT_RATIO_PERIOD = "5m"
 # maxlen (trade/observe/analysis/divergence_baseline.py:42-44). A single GET with
 # limit=288 fetches the whole window (30-day retention, 500-limit headroom).
 _DIVERGENCE_HISTORY_LIMIT = 288
+# Historical kline RANGE fetch bounds (``klines_range``). Structural constants, not tuning dials:
+# 1000 is the venue's documented max rows per klines response, and 5 pages caps ONE range read at
+# 5000 bars (M3 ≈ 10 days) so a pathological request can never fan out into an unbounded request
+# storm against the public endpoint. A range wider than the cap fails closed (see the method) —
+# never a silently truncated series, which a caller would read as "the market printed nothing there".
+_KLINES_RANGE_PAGE_LIMIT = 1000
+_KLINES_RANGE_MAX_PAGES = 5
 # Minimum finite baseline sample size before a robust z is trustworthy — the
 # legacy divergence_zscore default (positioning.py:115). Below it the pair drops.
 _DIVERGENCE_MIN_SAMPLES = 20
@@ -713,6 +720,82 @@ class BinancePublicRestSource:
                 f"klines fetch failed for {symbol} {timeframe.value}: {reason}"
             )
         return klines_to_candles(payload, timeframe=timeframe), response.received_time
+
+    def klines_range(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        start_open_time: datetime,
+        end_open_time_exclusive: datetime,
+    ) -> Tuple[CandleBar, ...]:
+        """Fetch every CLOSED bar of ``timeframe`` in ``[start, end)`` -> ascending closed bars.
+
+        The newest-``limit`` sibling above answers "what is the market doing now"; this one answers
+        "what did the market print between two past instants" — the exit lane's back-fill of an
+        observation gap longer than a snapshot's bounded kline window (2026-07-27 gap-through fix).
+        Same allowlisted public GET, same pure converter: only the ``startTime``/``endTime`` window
+        parameters and the paging loop are new (no credential, no signing, no private path).
+
+        Bounded + fail-closed, both load-bearing for the caller (which replays these bars against an
+        ARMED protective bracket):
+          * paging advances strictly by the last returned bar's ``close_time`` (so opens increase
+            strictly ACROSS pages, as the converter already guarantees within one). A whole-response
+            failure on ANY page — or a range that needs more than ``_KLINES_RANGE_MAX_PAGES`` pages
+            — raises ``ValueError`` instead of handing back the pages that did arrive: a truncated
+            series reads as "the market printed nothing there", which is the very defect being fixed.
+          * only bars fully inside the window survive (``open_time >= start`` and
+            ``close_time <= end``), so a still-forming last bar and the venue's habit of returning
+            the bar that CONTAINS ``startTime`` are both dropped here rather than downstream. When
+            the venue simply has no further bars in the window the series ends there (a market fact,
+            not a failure) — the caller owns the coverage predicate and fails closed on a hole.
+        """
+        _validate_symbol(symbol)
+        for name, value in (
+            ("start_open_time", start_open_time),
+            ("end_open_time_exclusive", end_open_time_exclusive),
+        ):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if end_open_time_exclusive <= start_open_time:
+            raise ValueError("klines range end must follow its start")
+        end_ms = int(end_open_time_exclusive.timestamp() * 1000)
+        collected: List[CandleBar] = []
+        cursor = start_open_time
+        for _page in range(_KLINES_RANGE_MAX_PAGES):
+            response = self._request(
+                KLINES_PATH,
+                {
+                    "symbol": symbol,
+                    "interval": timeframe.value,
+                    "startTime": int(cursor.timestamp() * 1000),
+                    # endTime is inclusive on the venue side; the exclusive window bound is one
+                    # millisecond past the last open we accept.
+                    "endTime": end_ms - 1,
+                    "limit": _KLINES_RANGE_PAGE_LIMIT,
+                },
+            )
+            payload, failure = self._decode(response, list)
+            if failure is not None:
+                reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
+                raise ValueError(
+                    f"klines range fetch failed for {symbol} {timeframe.value}: {reason}"
+                )
+            page = tuple(
+                candle
+                for candle in klines_to_candles(payload, timeframe=timeframe)
+                if candle.open_time >= cursor
+                and candle.close_time <= end_open_time_exclusive
+            )
+            if not page:
+                return tuple(collected)
+            collected.extend(page)
+            cursor = page[-1].close_time
+            if cursor >= end_open_time_exclusive:
+                return tuple(collected)
+        raise ValueError(
+            f"klines range for {symbol} {timeframe.value} exceeds "
+            f"{_KLINES_RANGE_MAX_PAGES} pages"
+        )
 
     def book_ticker(self, symbol: str) -> BookTickerQuote:
         """Fetch the public top-of-book quote for ``symbol`` -> BookTickerQuote.

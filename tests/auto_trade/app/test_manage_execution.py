@@ -51,6 +51,7 @@ from tests.auto_trade.app.test_exit_execution import (
     _candle_snapshot,
     _open_bracketed_position,
 )
+from tests.auto_trade.app.test_manage_add_execution import _SynthGapBackfill
 from tests.auto_trade.scan_fixtures import BASE
 
 _WATERMARK = BASE + timedelta(minutes=6)  # == _EXIT_NOW; the fixture scenario expires at +30m
@@ -831,6 +832,7 @@ def test_exit_close_then_manage_is_no_double_close(tmp_path) -> None:
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
+        backfill_source=_SynthGapBackfill(),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=assembled.effect_store.shadow_fee_rate,
         latency_adverse_move_bps=0.0,
@@ -874,6 +876,7 @@ def _exit_pipeline(assembled):
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
         lease_store=assembled.ownership_store,
+        backfill_source=_SynthGapBackfill(),
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=assembled.effect_store.shadow_fee_rate,
         latency_adverse_move_bps=0.0,

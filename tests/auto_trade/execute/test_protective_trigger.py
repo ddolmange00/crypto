@@ -613,3 +613,53 @@ def test_protective_economics_validation_fails_closed() -> None:
             taker_fee_rate=0.0005,
             latency_adverse_move_bps=float("nan"),
         )
+
+
+def test_backdated_bar_clamps_sibling_cancel_to_its_own_leg_clock() -> None:
+    """Gap back-fill regression (2026-07-27 quant S1): a TP crossed on a BACKDATED bar while the
+    STOP leg was armed LATER (an 08 re-arm mints a fresh leg stamped at wall-clock now). The
+    sibling CANCEL is mandatory batch material; stamped at the old bar it would REGRESS the
+    re-armed projection's ``observed_at`` and fail the whole close batch on apply — every tick,
+    forever. The cancel is OCO bookkeeping, not a market fact of that bar, so it clamps to the
+    leg's own clock while the FILLED leg keeps the bar's instant (backdating is the point)."""
+    _, _, _, PublicCandle, _, simulate = _api()
+    take_profit = _order(Side.LONG, kind="take_profit")
+    stop = _order(Side.LONG, kind="stop")
+    bar_open = NOW + timedelta(minutes=30)
+    bar_close = bar_open + timedelta(minutes=3)
+    rearm_at = NOW + timedelta(hours=2)  # the STOP was (re)armed AFTER the replayed bar closed
+    tp_projection = _working_projection(take_profit)  # armed at NOW, before the bar
+    stop_projection = _working_projection(stop, activation=rearm_at)
+    candle = PublicCandle(
+        "BTCUSDT",
+        "backfilled-bar",
+        CandleBar(
+            open_time=bar_open,
+            close_time=bar_close,
+            open=100.0,
+            high=111.0,  # crosses the 110 take-profit
+            low=99.0,  # never reaches the 90 stop
+            close=110.5,
+            volume=3.0,
+        ),
+        rearm_at + timedelta(minutes=5),
+        7,
+    )
+
+    events = simulate(
+        (take_profit, stop),
+        candle,
+        projections=(tp_projection, stop_projection),
+        position=_position_snapshot(take_profit),
+    )
+
+    filled = next(event for event in events if event.status is ExecutionStatus.FILLED)
+    canceled = next(event for event in events if event.status is ExecutionStatus.CANCELED)
+    assert filled.client_order_id == take_profit.client_order_id
+    assert filled.observed_at == bar_close  # the market fact stays backdated
+    assert canceled.client_order_id == stop.client_order_id
+    assert canceled.observed_at == rearm_at  # clamped — never regresses the re-armed leg
+    # THE regression: both events must be applyable to their own projections (pre-fix the cancel
+    # tripped "observed_at cannot regress" and rolled back the entire close batch).
+    apply_execution_event(tp_projection, filled)
+    apply_execution_event(stop_projection, canceled)

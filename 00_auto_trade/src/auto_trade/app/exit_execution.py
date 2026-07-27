@@ -42,6 +42,39 @@ Safety invariants (non-negotiable):
     the already-settled position (the reduce path rejects a close with no open position). A bar
     not yet closed within the snapshot's coherent watermark is rejected by PublicCandle
     construction (no lookahead).
+
+Gap back-fill (2026-07-27 근본수정). The snapshot's M3 series is a BOUNDED kline window, so an
+observation gap longer than that window used to drop the middle bars from evaluation for good: the
+window's own first bar had already opened past the stop, and the bar model then filled the close at
+that gap-through OPEN. Measured that day on three positions (BTC/XRP/DOGE), all settled on the SAME
+resumed 08:18 UTC bar at 0.20~0.32% WORSE than the resting stop, while the bars that really crossed
+(06:33/07:09/07:33) opened above it — i.e. a real exchange would have filled AT the stop. The bar
+model was never the defect; the bar SUPPLY was. So this lane now carries a durable per-position
+evaluation watermark and, whenever the window starts past it, re-fetches the missing closed bars
+(public GET) and feeds them to the SAME simulator ahead of the window. If those bars cannot be
+proven complete, the lane DEFERS instead of evaluating the window — THIS lane's gap-through fill
+path is removed structurally, not merely made less likely.
+
+  * Only the PROTECTIVE lane back-fills. The entry and manage lanes deliberately do not, and that
+    asymmetry is the real-exchange equivalence: while the operator is offline the only thing that
+    exists at the venue is the RESTING protective bracket, so realizing its fills against the bars
+    that actually printed is recovering a market fact. An entry or a manage decision, by contrast,
+    only ever happens while the bot is alive — back-filling those would invent decisions that were
+    never taken.
+  * No lookahead is introduced: a back-filled bar is a CLOSED past bar, it is replayed only against
+    a bracket that was already armed before it opened (the simulator's per-leg activation gate), and
+    every fill is stamped at that bar's own close_time (an OCO sibling's CANCEL is clamped to its
+    own leg clock — bookkeeping, not a market fact).
+  * I/O is bounded to ONE public GET per position per tick: a hole is consumed in grid-contiguous
+    chunks of at most ``_MAX_BACKFILL_BARS_PER_TICK`` bars, each judged and then committed to the
+    watermark, so an arbitrarily long outage catches up across ticks instead of fanning out into a
+    paged fetch storm inside the 4s reducer-serialized tick budget. A failed/incomplete fetch backs
+    off (``_BACKFILL_RETRY_DELAY``, or the venue's own Retry-After on 429/418) instead of re-firing
+    every tick.
+  * KNOWN residual (equivalence drift, not an unprotected position): an 08 re-arm/tighten at resume
+    mints fresh legs whose activation postdates the gap, so gap bars can no longer trigger the NEW
+    legs (per-leg no-lookahead is the stronger invariant and wins). The cycle order runs exit before
+    manage, which narrows but does not eliminate the race; a manage-side gap guard is backlog.
 """
 
 from __future__ import annotations
@@ -52,6 +85,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Mapping, Optional, Protocol, Tuple
 
+from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import (
     ApprovedOrder,
     ManagementApproval,
@@ -71,12 +105,28 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
-from auto_trade.observe.models import SymbolSnapshot, Timeframe
+from auto_trade.observe.sources.base import CooldownRequired
+from auto_trade.observe.models import (
+    CandleBar,
+    SymbolSnapshot,
+    Timeframe,
+    timeframe_seconds,
+)
 from auto_trade.observe.quality import FieldQuality
 
 logger = logging.getLogger(__name__)
 
 _EFFECT_OUTBOX_KEY = "effect-outbox"
+# One venue klines page (the documented 1000-row response cap) per position per tick. Structural
+# I/O bound, not a tuning dial: the exit tick is reducer-serialized under a 4s budget, so a hole is
+# consumed in single-GET chunks committed to the watermark — 1000 M3 bars ≈ 50h of outage per tick —
+# instead of a multi-page fetch storm inside the tick. Longer holes catch up across ticks.
+_MAX_BACKFILL_BARS_PER_TICK = 1000
+# Back-off after a failed/incomplete back-fill. Basis: the venue-degraded state that produces a
+# fetch failure is the same state that produced the gap (2026-07-21 fapi TLS-stall class) — retrying
+# at the raw 5s tick cadence would burn ~1 GET/s per stuck position against a possibly-throttled
+# endpoint for zero information gain. A 429/418 overrides this with the venue's own Retry-After.
+_BACKFILL_RETRY_DELAY = timedelta(seconds=60)
 
 
 class ExitLeaseStore(Protocol):
@@ -95,16 +145,39 @@ class SnapshotSource(Protocol):
     def latest(self) -> Mapping[str, SymbolSnapshot]: ...
 
 
+class ProtectiveBackfillSource(Protocol):
+    """Historical closed bars for the gap back-fill: ``[start_open, end_open)`` at one timeframe.
+
+    Read-only public market data (the composition root binds it to the same allowlisted Binance
+    public GET source the capture lane uses). It must fail loudly rather than return a partial or
+    fabricated series — this lane treats an incomplete range as "cannot prove the gap" and defers.
+    """
+
+    def closed_candles(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        start_open: datetime,
+        end_open: datetime,
+    ) -> Tuple[CandleBar, ...]: ...
+
+
 @dataclass(frozen=True)
 class ExitExecutionReport:
-    """Structured result of one exit execution tick (all counts non-negative)."""
+    """Structured result of one exit execution tick (all counts non-negative).
+
+    ``deferred`` counts positions whose gap could not be proven this tick (fetch failed /
+    incomplete coverage / back-off) — the close is postponed, not errored. Surfaced so a
+    persistently deferring position is operator-visible instead of a silent warning stream.
+    """
 
     open_positions: int
     closed: int
     position_errors: Tuple[Tuple[str, str], ...] = ()
+    deferred: int = 0
 
     def __post_init__(self) -> None:
-        if self.open_positions < 0 or self.closed < 0:
+        if self.open_positions < 0 or self.closed < 0 or self.deferred < 0:
             raise ValueError("exit execution tick counts must be non-negative")
 
 
@@ -117,6 +190,7 @@ class ExitExecutionPipeline:
         effect_store: SqliteEffectStore,
         snapshot_source: SnapshotSource,
         lease_store: ExitLeaseStore,
+        backfill_source: ProtectiveBackfillSource,
         lease_owner_id: str,
         candle_timeframe: Timeframe = Timeframe.M3,
         protection_expiry: timedelta = timedelta(minutes=5),
@@ -143,14 +217,21 @@ class ExitExecutionPipeline:
         self._effect_store = effect_store
         self._snapshot_source = snapshot_source
         self._lease_store = lease_store
+        # REQUIRED (no default): a missing back-fill source must fail the boot wiring loudly. A
+        # ``None`` fallback would silently restore the gap-through fill this lane exists to remove.
+        self._backfill_source = backfill_source
         self._lease_owner_id = lease_owner_id.strip()
         self._candle_timeframe = candle_timeframe
+        self._candle_interval = timedelta(seconds=timeframe_seconds(candle_timeframe))
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
         # B4 S2-1: protective closes pay the same taker economics every aggressive lane pays
         # (bootstrap injects the config-resolved values — one fee/λ source for every fill).
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
+        # Per-position back-fill retry gate (in-memory: a restart retrying immediately is fine —
+        # the gate only exists to stop a 5s-cadence fetch burn against a degraded endpoint).
+        self._backfill_retry_at: dict[str, datetime] = {}
 
     def run_once(self, now: datetime) -> ExitExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
@@ -158,6 +239,7 @@ class ExitExecutionPipeline:
 
         positions = self._effect_store.read_open_protective_positions()
         if not positions:
+            self._backfill_retry_at.clear()
             return ExitExecutionReport(open_positions=0, closed=0)
 
         # One lease (one fencing token) for every batch this tick records. Acquired only when
@@ -167,12 +249,22 @@ class ExitExecutionPipeline:
             _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
         )
 
+        # Drop retry-gate entries for positions that no longer exist (closed elsewhere) so the
+        # dict tracks the open set, never history.
+        open_ids = {self._position_id(position) for position in positions}
+        for stale in set(self._backfill_retry_at) - open_ids:
+            del self._backfill_retry_at[stale]
+
         closed = 0
+        deferred = 0
         errors: list[Tuple[str, str]] = []
         for position in positions:
             try:
-                if self._close_if_triggered(position, snapshots, lease):
+                outcome = self._close_if_triggered(position, snapshots, lease, now)
+                if outcome is True:
                     closed += 1
+                elif outcome is None:
+                    deferred += 1
             except Exception as exc:  # per-position isolation — never abort the tick
                 errors.append(
                     (position.entry_client_order_id, f"{type(exc).__name__}: {exc}")
@@ -182,6 +274,7 @@ class ExitExecutionPipeline:
             open_positions=len(positions),
             closed=closed,
             position_errors=tuple(errors),
+            deferred=deferred,
         )
 
     def _close_if_triggered(
@@ -189,17 +282,26 @@ class ExitExecutionPipeline:
         position: OpenProtectedPosition,
         snapshots: Mapping[str, SymbolSnapshot],
         lease: OwnerLease,
-    ) -> bool:
+        now: datetime,
+    ) -> bool | None:
+        """True = closed this tick; False = judged, no trigger; None = gap unproven, DEFERRED."""
         snapshot = snapshots.get(position.symbol)
         if snapshot is None:
             # No coherent mark for this symbol this tick — cannot simulate a close; the
             # bracket stays armed and is retried when a snapshot is present.
             return False
-        candles = self._unprocessed_protective_candles(snapshot, position)
-        if not candles:
+        window = self._unprocessed_protective_candles(snapshot, position)
+        if not window:
             # No closed candle at the exit timeframe yet (e.g. a warming series) — nothing to
             # simulate against; retried next tick when a bar has closed.
             return False
+        candles = self._with_gap_backfill(snapshot, position, window, now)
+        if candles is None:
+            # The bars between the last evaluated bar and this window could not be proven complete
+            # (fetch failed / short range / non-contiguous / backing off). Evaluating the window
+            # anyway is exactly the 2026-07-27 defect — the window's first bar has already gapped
+            # through the stop and would fill at its OPEN. Defer: the bracket stays armed.
+            return None
 
         orders = tuple(
             self._reconstruct_protective_order(position, leg)
@@ -253,6 +355,16 @@ class ExitExecutionPipeline:
             self._catch_up_funding_before_close(position, snapshot, events)
             self._effect_store.record_execution_batch(events, lease)
             return True
+        # Every bar in this run was judged and none triggered — that judgment is the durable fact
+        # the next tick resumes from, so a bar can never fall out of the window unevaluated (the
+        # gap the back-fill above exists to close). Advancing only on a NO-trigger run is what keeps
+        # the watermark honest: a triggering run retires the position instead (its row, and this
+        # watermark with it, are deleted in the closing transaction).
+        self._effect_store.advance_protective_eval_watermark(
+            self._position_id(position),
+            self._candle_timeframe.value,
+            candles[-1].candle.close_time,
+        )
         return False
 
     def _catch_up_funding_before_close(self, position, snapshot, events) -> None:
@@ -272,7 +384,18 @@ class ExitExecutionPipeline:
         funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD, positive=False)
         if mark is None or funding_rate is None:
             return
-        close_observed_at = max(event.observed_at for event in events)
+        # The close instant is the FILLED leg's market fact. An OCO sibling's CANCEL may carry a
+        # LATER clamped instant (its own re-arm clock — per-leg monotonicity under backdated bars),
+        # so a max over the whole batch would drift the funding boundary past the actual close.
+        filled_times = [
+            event.observed_at
+            for event in events
+            if event.status is ExecutionStatus.FILLED
+        ]
+        if not filled_times:
+            # A REJECTED-only batch (no close is happening) settles nothing.
+            return
+        close_observed_at = max(filled_times)
         if not (
             self._field_observed_by(snapshot, MARK_FIELD, close_observed_at)
             and self._field_observed_by(snapshot, FUNDING_FIELD, close_observed_at)
@@ -378,6 +501,175 @@ class ExitExecutionPipeline:
             )
         return tuple(candles)
 
+    def _resume_from(
+        self, position: OpenProtectedPosition, position_id: str
+    ) -> Optional[datetime]:
+        """The instant this position's bracket is already judged up to (evaluation resume point).
+
+        The durable watermark when it exists and is NEWER than the bracket activation; otherwise the
+        earliest leg activation (nothing before it can trigger anything). A watermark stored under a
+        DIFFERENT timeframe describes another bar cadence, so it cannot bound this one's bars — it is
+        ignored (loudly) and the activation is used, which over-covers rather than skips.
+        """
+        activations = tuple(
+            leg.projection.last_observed_at for leg in position.protective_legs
+        )
+        earliest = min((value for value in activations if value is not None), default=None)
+        stored = self._effect_store.read_protective_eval_watermark(position_id)
+        if stored is None:
+            return earliest
+        cadence, evaluated_through = stored
+        if cadence != self._candle_timeframe.value:
+            logger.warning(
+                "exit evaluation watermark ignored (timeframe changed %s -> %s) position=%s",
+                cadence,
+                self._candle_timeframe.value,
+                position_id,
+            )
+            return earliest
+        if earliest is None or evaluated_through > earliest:
+            return evaluated_through
+        return earliest
+
+    def _with_gap_backfill(
+        self,
+        snapshot: SymbolSnapshot,
+        position: OpenProtectedPosition,
+        window: Tuple[PublicCandle, ...],
+        now: datetime,
+    ) -> Optional[Tuple[PublicCandle, ...]]:
+        """The chronological bar run to judge this tick, gap-aware.
+
+        Steady state (nothing missing — the watermark already reaches the window): the window is
+        returned unchanged, no fetch happens, and this lane's behaviour is bit-for-bit what it was.
+        A hole is consumed in grid-contiguous chunks of at most ``_MAX_BACKFILL_BARS_PER_TICK``
+        bars (ONE public GET per position per tick — the 4s reducer-serialized tick budget must not
+        inherit a paged fetch storm): a partial chunk is returned ALONE (the window is withheld
+        until the hole is fully proven), so a no-trigger run advances the watermark to the chunk's
+        end and the next tick resumes there. Returns ``None`` when the hole exists but cannot be
+        proven this tick (fetch failure / incomplete coverage / retry back-off) — the caller then
+        DEFERS rather than evaluate a window whose first bar has already gapped through the bracket.
+        """
+        position_id = self._position_id(position)
+        resume_from = self._resume_from(position, position_id)
+        if resume_from is None:
+            # No leg carries an activation instant: the simulator itself fails closed on that
+            # (a bracket with no proven arm time cannot be triggered), so there is no window of
+            # responsibility to back-fill here.
+            return window
+        first_open = window[0].candle.open_time
+        # Whole bars strictly missing between the resume point and the window. The count is taken
+        # on the WINDOW's own grid (multiples of the interval back from its first bar), so the
+        # back-fill can only ever be contiguous with it, and a resume point that falls INSIDE a bar
+        # (an activation mid-bar) does not manufacture a pre-activation bar the simulator would
+        # skip anyway.
+        missing = (first_open - resume_from) // self._candle_interval
+        if missing <= 0:
+            self._backfill_retry_at.pop(position_id, None)
+            return window
+        retry_at = self._backfill_retry_at.get(position_id)
+        if retry_at is not None and now < retry_at:
+            # Inside the back-off window after a failed/throttled attempt — defer without a fetch.
+            return None
+        chunk = min(missing, _MAX_BACKFILL_BARS_PER_TICK)
+        gap_start = first_open - missing * self._candle_interval
+        chunk_end = gap_start + chunk * self._candle_interval
+        try:
+            bars = self._backfill_source.closed_candles(
+                position.symbol, self._candle_timeframe, gap_start, chunk_end
+            )
+        except CooldownRequired as exc:
+            # The venue's own throttle verdict (429/418) outranks the local retry delay — honoring
+            # it here keeps this lane from burning the shared per-IP budget the scan lane lives on.
+            wait = max(
+                _BACKFILL_RETRY_DELAY.total_seconds(),
+                float(exc.retry_after_seconds or 0.0),
+            )
+            self._backfill_retry_at[position_id] = now + timedelta(seconds=wait)
+            logger.warning(
+                "exit gap back-fill throttled position=%s tf=%s gap=[%s, %s) retry_in=%.0fs",
+                position_id,
+                self._candle_timeframe.value,
+                gap_start.isoformat(),
+                chunk_end.isoformat(),
+                wait,
+            )
+            return None
+        except Exception as exc:  # public GET boundary — a fetch failure defers, never fabricates
+            self._backfill_retry_at[position_id] = now + _BACKFILL_RETRY_DELAY
+            logger.warning(
+                "exit gap back-fill failed position=%s tf=%s gap=[%s, %s) — deferring close: %s: %s",
+                position_id,
+                self._candle_timeframe.value,
+                gap_start.isoformat(),
+                chunk_end.isoformat(),
+                type(exc).__name__,
+                exc,
+            )
+            return None
+        if not self._covers_gap(bars, gap_start, chunk):
+            self._backfill_retry_at[position_id] = now + _BACKFILL_RETRY_DELAY
+            logger.warning(
+                "exit gap back-fill incomplete position=%s tf=%s gap=[%s, %s) expected=%d got=%d "
+                "— deferring close",
+                position_id,
+                self._candle_timeframe.value,
+                gap_start.isoformat(),
+                chunk_end.isoformat(),
+                chunk,
+                len(bars),
+            )
+            return None
+        self._backfill_retry_at.pop(position_id, None)
+        logger.info(
+            "exit gap back-filled position=%s tf=%s bars=%d gap=[%s, %s) remaining=%d",
+            position_id,
+            self._candle_timeframe.value,
+            len(bars),
+            gap_start.isoformat(),
+            chunk_end.isoformat(),
+            missing - chunk,
+        )
+        backfilled = tuple(
+            PublicCandle(
+                symbol=snapshot.symbol,
+                source_frame_id=(
+                    f"exit-backfill:{self._candle_timeframe.value}:{snapshot.frame_id}"
+                ),
+                candle=bar,
+                coherent_watermark=snapshot.coherent_watermark,
+                source_sequence=1,
+            )
+            for bar in bars
+        )
+        if chunk < missing:
+            # Partial catch-up: judge ONLY the proven chunk. Withholding the window keeps the
+            # first-crossing invariant — a window bar must never be judged while unproven bars
+            # still precede it. A no-trigger run advances the watermark to the chunk end, so the
+            # next tick fetches the next chunk (bounded, monotone progress).
+            return backfilled
+        return backfilled + window
+
+    def _covers_gap(
+        self, bars: Tuple[CandleBar, ...], gap_start: datetime, missing: int
+    ) -> bool:
+        """True only when ``bars`` is EXACTLY the contiguous run of ``missing`` bars from ``gap_start``.
+
+        Coverage is checked per bar (position on the grid + full cadence length), not by endpoints:
+        a series that is short, over-long, mis-aligned, or holed in the middle would replay a
+        partial market and let the window's gap-through open settle the position — the defect.
+        """
+        if len(bars) != missing:
+            return False
+        for index, bar in enumerate(bars):
+            expected_open = gap_start + index * self._candle_interval
+            if (
+                bar.open_time != expected_open
+                or bar.close_time != expected_open + self._candle_interval
+            ):
+                return False
+        return True
+
     def _reconstruct_protective_order(
         self,
         position: OpenProtectedPosition,
@@ -432,5 +724,6 @@ __all__ = [
     "ExitExecutionPipeline",
     "ExitExecutionReport",
     "ExitLeaseStore",
+    "ProtectiveBackfillSource",
     "SnapshotSource",
 ]
