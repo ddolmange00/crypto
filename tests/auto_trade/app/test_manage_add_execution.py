@@ -290,6 +290,12 @@ def test_add_fills_blends_and_zeros_protection_debt(tmp_path) -> None:
     for leg in after.protective_legs:
         if leg.order_kind is OrderKind.STOP_MARKET:
             assert leg.stop_price == pytest.approx(62000.0)
+    # S5-b (grok S2 배선 잠금): the durable SUM the ratchet base reads equals the filled add qty —
+    # the store method, not a fixture-injected field, is what the frame assembler threads.
+    summed = assembled.effect_store.filled_add_quantity(
+        before.scenario_id, before.leg_id, before.symbol, before.position_side
+    )
+    assert summed == pytest.approx(add_qty)
 
 
 class _FutureDepth:
@@ -484,6 +490,13 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
     assert denial.decision == "deny"
     assert denial.observed_at == _ADD_NOW + timedelta(seconds=5)
     assert denial.observed_at != _ADD_NOW
+
+    # S5-b (safety S2-2 zero-fill lock): a DENIED/zero-fill ADD contributes NOTHING to the
+    # ratchet base sum — only genuine fills grow it.
+    pos0 = assembled.effect_store.read_open_protective_positions()[0]
+    assert assembled.effect_store.filled_add_quantity(
+        pos0.scenario_id, pos0.leg_id, pos0.symbol, pos0.position_side
+    ) == pytest.approx(0.0)
 
     # The rung is a logical opportunity, while this DENIED effect is only one physical attempt.
     # A later favorable book must mint a new durable attempt rather than get stuck forever on the

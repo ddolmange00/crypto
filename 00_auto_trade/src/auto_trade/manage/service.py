@@ -159,6 +159,7 @@ from auto_trade.manage.signal_exit import (
     SignalExitConfig,
     classify_signal_exit,
     hold_full_health_for,
+    ratchet_base_quantity,
     signal_exit_fraction,
     style_gamma,
 )
@@ -1148,10 +1149,12 @@ def run_manage_tick(
             # Same guard FORM as classify_signal_exit (initial is not None and > 0) so the fire
             # decision and the fraction recompute can never desync on the open_fraction domain
             # (quant REFUTE D). SIGNAL_DECAY only fired because classify passed this, so it is non-None.
-            _initial_qty = position.initial_quantity
+            # S5-b: the SAME base helper the classifier's gate used (initial + planned add fills)
+            # — the fire decision and the elected fraction can never disagree about the base.
+            _ratchet_base = ratchet_base_quantity(position)
             open_fraction = (
-                position.open_quantity / _initial_qty
-                if _initial_qty is not None and _initial_qty > 0
+                position.open_quantity / _ratchet_base
+                if _ratchet_base is not None
                 else None
             )
             signal_fraction = signal_exit_fraction(

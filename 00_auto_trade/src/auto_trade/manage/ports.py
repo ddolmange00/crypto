@@ -110,14 +110,24 @@ class PositionSnapshot:
     time_budget_deadline: Optional[datetime] = None
     exit_policy: Optional[ExitPolicy] = None
     # True when this position has ever filled an 08 ADD (durable ``filled_add_rung_ids`` non-empty).
-    # The signal-exit ratchet (S4) is anchored on the INITIAL base, so it abstains once an ADD has
-    # filled — otherwise a partial-then-ADD sequence (which leaves ``open_quantity <= initial`` so the
-    # plain ``open > initial`` test misses it) would let the ratchet shed the ADD leg (quant REFUTE
-    # C). ADD'd positions stay governed by exhaustion/trail/hard lines. ``False`` = no ADD (기존 거동).
+    # Consumers: the scaling-cap phase-2 signal (S5 ⑧-2 — closes the partial-then-add hole) and the
+    # signal-exit ratchet's re-base trigger. ``False`` = no ADD (기존 거동).
     has_filled_add: bool = False
+    # S5-b: the total quantity durably filled by 08 ADD orders (``EffectStore.filled_add_quantity``).
+    # The signal-exit ratchet's base is ``initial_quantity + this`` — a PLANNED unit's fill is an
+    # expected event, so instead of the pre-S5-b permanent abstain (one ADD → SIGNAL_DECAY dead for
+    # the position's whole life, the §1.7-b cliff) the ratchet re-bases to the enlarged position and
+    # keeps banking as the signal decays. 0.0 = no adds (byte-identical). The old abstain survives
+    # only as the fail-safe for quantity BEYOND the recorded fills (open > initial + this).
+    # UNIT HONESTY (safety S3-1): ``initial_quantity`` is the ENTRY order's REQUESTED quantity while
+    # this is FILLED quantity — a partially-filled entry overstates the base (direction: conservative
+    # under-shed; the initial term behaved identically before S5-b).
+    add_filled_quantity: float = 0.0
     # S3b (2026-07-25) self-latch for the level-triggered PROFIT_BARRIER_REJECTION producer: True once
     # a partial-exit episode has opened (the durable ``tp1_residual_floor`` is set — first-write-wins
-    # across TP1 / SIGNAL_DECAY / barrier). A stateless barrier producer would otherwise re-fire and
+    # across the TP1/regime/barrier partial lane; SIGNAL_DECAY deliberately BYPASSES the floor
+    # (manage_execution: ``partial_floor=None`` — its ratchet self-latches), so a signal partial
+    # does NOT open this episode — quant S3-1 정직화). A stateless barrier producer would otherwise re-fire and
     # re-win the P3 election every tick price hovers at the level, exhausting to HOLD and SUPPRESSING
     # the protective trail (the c527 frozen-SL class — quant REFUTE S1). Gating the barrier fact on
     # ``not partial_episode_consumed`` makes it bank ONCE (opening the episode), then abstain so a
@@ -159,6 +169,7 @@ class PositionSnapshot:
             raise ValueError("position_version must be non-negative")
         _require_positive(self.entry_price, "entry_price")
         _require_non_negative(self.open_quantity, "open_quantity")
+        _require_non_negative(self.add_filled_quantity, "add_filled_quantity")
         for name in (
             "current_stop",
             "liquidation_guard_price",

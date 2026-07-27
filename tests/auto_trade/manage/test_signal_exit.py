@@ -244,14 +244,79 @@ def test_classify_abstains_without_initial_quantity() -> None:
     assert classify_signal_exit(frame, health=0.0, favorable_r=1.0, config=_CFG) == ()
 
 
-def test_classify_abstains_on_a_filled_add_even_below_initial() -> None:
-    # Fix C (quant REFUTE): a position that has filled an ADD is frozen for signal-exit even when
-    # open_quantity <= initial_quantity (the partial-then-ADD sequence the plain open>initial test
-    # misses) — else the initial-anchored ratchet would shed the ADD leg.
-    frame = _frame(
-        _snapshot(exit_policy=_policy(), open_quantity=0.8, initial_quantity=1.0, has_filled_add=True)
+def test_s5b_planned_add_rebases_the_ratchet_instead_of_killing_it() -> None:
+    # S5-b (§1.7-b 절벽 제거): a PLANNED add's fill JOINS the base (initial + add_filled_quantity),
+    # so the ratchet keeps banking as the signal decays instead of abstaining for the position's
+    # whole remaining life. MR policy (no peak gate) isolates the base math.
+    from dataclasses import replace as dc_replace
+
+    from auto_trade.manage.signal_exit import ratchet_base_quantity
+    from auto_trade.scenario.models import ThesisKind
+
+    snap = _snapshot(
+        exit_policy=_policy(kind=ThesisKind.MEAN_REVERSION),
+        open_quantity=2.0,
+        initial_quantity=1.0,
+        has_filled_add=True,
     )
-    assert classify_signal_exit(frame, health=0.2, favorable_r=1.0, config=_CFG) == ()
+    snap = dc_replace(snap, add_filled_quantity=1.0)
+    assert ratchet_base_quantity(snap) == pytest.approx(2.0)
+    facts = classify_signal_exit(_frame(snap), health=0.0, favorable_r=1.0, config=_CFG)
+    assert facts and facts[0].situation is Situation.SIGNAL_DECAY  # ratchet ALIVE post-add
+
+
+def test_s5b_unattributed_quantity_still_abstains() -> None:
+    # The quant-REFUTE-C fail-safe, narrowed: quantity BEYOND the recorded planned fills means the
+    # base is understated — shedding against it would dump the unattributed leg -> abstain.
+    from dataclasses import replace as dc_replace
+
+    snap = _snapshot(
+        exit_policy=_policy(), open_quantity=2.0, initial_quantity=1.0, has_filled_add=True
+    )  # add_filled_quantity stays 0.0 -> open (2.0) > base (1.0)
+    from auto_trade.manage.signal_exit import ratchet_base_quantity
+
+    assert ratchet_base_quantity(snap) is None
+    assert classify_signal_exit(_frame(snap), health=0.2, favorable_r=1.0, config=_CFG) == ()
+
+
+def test_s5b_partial_then_add_ratchets_against_the_enlarged_base() -> None:
+    # partial-then-add (the original REFUTE-C shape): open 0.8 -> add 0.5 -> open 1.3, base 1.5.
+    # The ratchet measures against 1.3/1.5 (fraction < 1) and can bank the decayed excess without
+    # ever shedding below the recorded base's runner floor.
+    from dataclasses import replace as dc_replace
+
+    from auto_trade.manage.signal_exit import ratchet_base_quantity
+    from auto_trade.scenario.models import ThesisKind
+
+    snap = _snapshot(
+        exit_policy=_policy(kind=ThesisKind.MEAN_REVERSION),
+        open_quantity=1.3,
+        initial_quantity=1.0,
+        has_filled_add=True,
+    )
+    snap = dc_replace(snap, add_filled_quantity=0.5)
+    assert ratchet_base_quantity(snap) == pytest.approx(1.5)
+    facts = classify_signal_exit(_frame(snap), health=0.0, favorable_r=1.0, config=_CFG)
+    assert facts and facts[0].situation is Situation.SIGNAL_DECAY
+    # grok S2 (수치 잠금): at dead health the target is the runner floor ON THE ENLARGED BASE —
+    # remain = runner x base = 0.3 x 1.5 = 0.45, i.e. exit_fraction = 1 - 0.45/1.3.
+    fraction = signal_exit_fraction(
+        0.0, 1.3 / 1.5, snap.exit_policy.runner_fraction, _CFG
+    )
+    assert fraction == pytest.approx(1.0 - 0.45 / 1.3, rel=1e-6)
+
+
+def test_s5b_flag_without_quantity_abstains_at_the_pure_layer() -> None:
+    # grok REFUTE S1 belt: has_filled_add=True with add_filled_quantity=0 (an assembler that did
+    # not thread the sum) is an UNDERSTATED base — open <= base would over-shed the add leg, so
+    # the pure contract refuses instead of trusting the caller.
+    from auto_trade.manage.signal_exit import ratchet_base_quantity
+
+    snap = _snapshot(
+        exit_policy=_policy(), open_quantity=0.9, initial_quantity=1.0, has_filled_add=True
+    )  # add_filled_quantity stays 0.0, open <= initial
+    assert ratchet_base_quantity(snap) is None
+    assert classify_signal_exit(_frame(snap), health=0.2, favorable_r=1.0, config=_CFG) == ()
 
 
 def test_classify_holds_a_healthy_winner() -> None:
@@ -308,6 +373,49 @@ def test_signal_decay_elected_as_partial_with_signal_fraction() -> None:
         favorable_r=0.7, max_favorable_r=1.5, peak_gated=True,
     )
     assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
+
+
+def test_s5b_service_lane_uses_the_enlarged_base_no_drift() -> None:
+    # quant S3-2 (레인 무드리프트 잠금): a POST-ADD snapshot through the FULL tick — the elected
+    # fraction must equal the pure ratchet recomputed on the SAME enlarged base (open/base), never
+    # the legacy open/initial. Same MOMENTUM-stall fixture as the election test above, with the
+    # position enlarged by a planned add (base 1.5, open 1.3).
+    from dataclasses import replace as dc_replace
+
+    snap = _snapshot(
+        exit_policy=_policy(runner=0.3),
+        open_quantity=1.3,
+        initial_quantity=1.0,
+        has_filled_add=True,
+    )
+    snap = dc_replace(snap, add_filled_quantity=0.5)
+    plan = _run(
+        _frame(snap),
+        favorable_r=0.7,
+        max_favorable_r=1.5,
+        momentum_value=0.05,
+        structure_value=0.5,
+    )
+    assert plan.decision.situation is Situation.SIGNAL_DECAY
+    expected = signal_exit_fraction(
+        0.05,
+        1.3 / 1.5,
+        0.3,
+        _CFG,
+        gamma=style_gamma(ExitStyle.SWING, _CFG),
+        favorable_r=0.7,
+        max_favorable_r=1.5,
+        peak_gated=True,
+    )
+    assert expected is not None
+    assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
+    # drift probe: the LEGACY open/initial fraction would produce a DIFFERENT number — proving the
+    # service lane consumed the enlarged base, not the old denominator.
+    legacy = signal_exit_fraction(
+        0.05, 1.3, 0.3, _CFG, gamma=style_gamma(ExitStyle.SWING, _CFG),
+        favorable_r=0.7, max_favorable_r=1.5, peak_gated=True,
+    )
+    assert legacy is None or legacy != pytest.approx(expected)
 
 
 def test_target_zone_starts_judgment_without_forcing_an_exit() -> None:

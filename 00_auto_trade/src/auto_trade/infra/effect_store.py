@@ -3602,6 +3602,33 @@ class SqliteEffectStore:
             ).fetchall()
         return frozenset(row["planned_add_leg_id"] for row in rows)
 
+    def filled_add_quantity(
+        self, scenario_id: str, leg_id: str, symbol: str, side: Side
+    ) -> float:
+        """Total quantity DURABLY filled by 08 ADD orders on this position (S5-b).
+
+        The signal-exit ratchet's base grows by exactly this much: a PLANNED unit's fill is an
+        expected event, so the ratchet re-bases to ``initial + this`` instead of abstaining forever
+        (the pre-S5-b cliff — one secondary ADD permanently disabled SIGNAL_DECAY). Same join and
+        fill predicate as :meth:`filled_add_rung_ids` (one consumption SSOT, summed instead of
+        keyed); a zero-fill terminal ADD contributes nothing.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COALESCE(SUM(p.cumulative_filled_quantity), 0.0) AS filled
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                WHERE o.action = ?
+                  AND f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND f.position_side = ?
+                  AND f.planned_add_leg_id IS NOT NULL
+                  AND p.cumulative_filled_quantity > 0
+                """,
+                (OrderAction.ADD.value, scenario_id, leg_id, symbol, side.value),
+            ).fetchone()
+        return float(row["filled"] if row is not None else 0.0)
+
     def has_durable_entry_effect(self, intent_id: str) -> bool:
         """Whether an ENTRY/ADD effect for this intent was durably CLAIMED (not merely prepared).
 

@@ -30,13 +30,14 @@ Guards (the review contracts, locked here):
 * **Winners only** (contract 1 / A+ 기준 5): fires only when ``favorable_r > 0``. ``signal_health``
   can legitimately read 0 on a LOSING position (a stalled momentum underwater); banking that would
   flatten a loser at a bad price. The profit gate lives HERE, not in the health calculator.
-* **No ADD entanglement**: abstains when the position has ever filled an 08 ADD
-  (``frame.position.has_filled_add`` — the durable ``filled_add_rung_ids`` signal), NOT merely when
-  ``open_quantity > initial_quantity``. The plain ``open > initial`` test misses a partial-THEN-add
-  sequence (a signal partial drops open below initial, then an ADD refills to ``<= initial``), where
-  the initial-anchored ratchet would shed the ADD leg (quant REFUTE C). The durable flag catches it.
-  ADD'd positions stay governed by exhaustion/trail/hard lines. (The ``open_fraction > 1`` guard in
-  :func:`signal_exit_fraction` stays as a defensive belt for the open-above-initial case.)
+* **Planned adds JOIN the base (S5-b — the §1.7-b cliff removed)**: the ratchet base is
+  ``initial + add_filled_quantity`` (:func:`ratchet_base_quantity` — the durable sum of planned 08
+  ADD fills), so a pyramid/secondary/ladder fill re-bases the ratchet instead of killing it (the
+  pre-S5-b rule abstained forever after ONE add, permanently disabling SIGNAL_DECAY for that
+  position). The quant-REFUTE-C fail-safe survives NARROWED: quantity BEYOND the recorded fills
+  (``open > base``) still abstains — shedding against an understated base would dump the
+  unattributed leg. (The ``open_fraction > 1`` guard in :func:`signal_exit_fraction` stays as the
+  defensive belt.)
 * **Always leaves a runner** (``partial_ceiling``): never sheds more than the ceiling in one tick, so
   a soft signal decay never fully flattens a position — full exits belong to the hard lines.
 * **Dust-avoidance** (``min_exit_fraction``): a sub-threshold overhang does not fire a nibble.
@@ -58,8 +59,8 @@ from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.scenario.models import ExitStyle, ThesisKind
 
-# Floating-point slack for the "position has an ADD" test (open > initial). A genuine ADD lifts
-# open_quantity by a whole leg allocation, far above this; the epsilon only absorbs rounding.
+# Floating-point slack for the defensive open_fraction > 1 belt (S5-b: the base helper already
+# refuses an unattributed excess, so this only absorbs rounding on the reachable <= 1 domain).
 _ADD_EPS = 1e-9
 
 # Registered operator dials (C6, 대표님 "섀도우 모드 돌리면서 튜닝 가능하도록"). The KEYS + sanity
@@ -276,6 +277,40 @@ def hold_full_health_for(thesis_kind: ThesisKind, config: SignalExitConfig) -> f
     return config.hold_full_health
 
 
+def ratchet_base_quantity(position) -> Optional[float]:
+    """The quantity the stateless ratchet measures "how much have we already shed" against (S5-b).
+
+    ``initial + add_filled_quantity``: a PLANNED unit's fill (pyramid / secondary / ladder — every
+    V3 add is a planned permission through 06) is an expected event, so it JOINS the base instead of
+    killing the ratchet (the pre-S5-b cliff: one ADD → ``SIGNAL_DECAY`` permanently abstained — the
+    §1.7-b 절벽 the charter design names). ``None`` (abstain) only when the base is unprovable:
+
+    * no positive ``initial_quantity`` (an older snapshot) — the pre-S5-b behavior, unchanged;
+    * ``open_quantity`` EXCEEDS the recorded base beyond float tolerance — quantity this plane
+      cannot attribute (the quant-REFUTE-C fail-safe, narrowed from "any add" to "unaccounted
+      quantity only"): shedding against an understated base would dump the unattributed leg.
+
+    ONE helper for BOTH consumers (the classifier's gate and the service's fraction recompute) so
+    the fire decision and the elected fraction can never disagree about the base (§3-J).
+    """
+    initial = position.initial_quantity
+    if initial is None or initial <= 0:
+        return None
+    added = getattr(position, "add_filled_quantity", 0.0) or 0.0
+    if not math.isfinite(added) or added < 0:
+        return None
+    if getattr(position, "has_filled_add", False) and added <= 0:
+        # grok REFUTE S1 (belt at the PURE contract, not just the assembler): the flag says adds
+        # filled but the quantity was not threaded — an UNDERSTATED base with open <= base would
+        # over-shed exactly like the original REFUTE-C dump. The live assembler always sums when
+        # the flag is set; this belt makes the pure layer refuse any future caller that does not.
+        return None
+    base = initial + added
+    if position.open_quantity > base * (1.0 + 1e-9):
+        return None
+    return base
+
+
 def signal_exit_fraction(
     health: Optional[float],
     open_fraction: Optional[float],
@@ -303,9 +338,12 @@ def signal_exit_fraction(
     per-thesis by :func:`hold_full_health_for`) is the health at/above which the position holds its
     full open. All exponents reach the runner at ``health == 0``.
 
-    ``open_fraction`` = ``open_quantity / initial_quantity``. ``None`` when any driver is
-    missing/non-finite, when there is no position, when an ADD is active (``open_fraction`` above 1),
-    when we already hold at/below the target, or when the resulting shed is below ``min_exit_fraction``.
+    ``open_fraction`` = ``open_quantity / ratchet base`` (base = initial + planned add fills —
+    :func:`ratchet_base_quantity`, S5-b; NOTE the base mixes the entry's REQUESTED quantity with
+    ADD FILLED quantity, so a partially-filled entry overstates it — conservative under-shed).
+    ``None`` when any driver is missing/non-finite, when there is no position, when the fraction
+    exceeds 1 (unreachable from the base helper — kept as the defensive belt), when we already hold
+    at/below the target, or when the resulting shed is below ``min_exit_fraction``.
     The returned value is clamped into ``[min_exit_fraction, partial_ceiling] ⊂ (0, 1)`` so it is
     always a legal ``ProposedGeometry.exit_fraction``.
     """
@@ -409,12 +447,10 @@ def classify_signal_exit(
         and fav < effective_proof_r(position.charter, config.min_scale_favorable_r)
     ):
         return ()
-    if position.has_filled_add:
-        return ()  # an ADD has filled -> ratchet would shed the ADD leg; defer to trail/hard lines
-    initial = position.initial_quantity
-    if initial is None or initial <= 0:
-        return ()  # no base to ratchet against -> abstain
-    open_fraction = position.open_quantity / initial
+    base = ratchet_base_quantity(position)
+    if base is None:
+        return ()  # no provable base to ratchet against -> abstain (fail-safe, see the helper)
+    open_fraction = position.open_quantity / base
     # S5: the ExitStyle (enum — contract 3, NEVER the legacy candidate.style string) sets the ratchet
     # sensitivity. SCALP sheds steeply on the first weakening; SWING tolerates a pullback.
     gamma = style_gamma(position.exit_policy.style, config)
@@ -452,6 +488,7 @@ def classify_signal_exit(
 
 
 __all__ = [
+    "ratchet_base_quantity",
     "SIGNAL_EXIT_GIVEBACK_FLOOR_R_KEY",
     "SIGNAL_EXIT_GIVEBACK_SPAN_TOP_R_KEY",
     "SIGNAL_EXIT_HOLD_FULL_HEALTH_CONTINUATION_KEY",

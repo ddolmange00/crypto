@@ -2543,6 +2543,18 @@ class ManageExecutionPipeline:
                 position.scenario_id, position.leg_id, position.symbol, side
             )
         )
+        # S5-b: the ratchet's enlarged base — summed whenever an ADD actually filled (the flag
+        # above is the cheap existence read; safety REFUTE S2-1: gating on exit_policy left a
+        # snapshot carrying the CONTRADICTION has_filled_add=True ∧ add_filled_quantity=0.0 for
+        # legacy scenarios, priming the next consumer to silently read an understated base — the
+        # same correctness-over-one-indexed-read judgment as the flag itself).
+        add_filled_quantity = (
+            self._effect_store.filled_add_quantity(
+                position.scenario_id, position.leg_id, position.symbol, side
+            )
+            if has_filled_add
+            else 0.0
+        )
         position_id = position_identity(
             position.scenario_id, position.leg_id, position.symbol, side.value
         )
@@ -2568,6 +2580,7 @@ class ManageExecutionPipeline:
             time_budget_deadline=time_budget_deadline,
             exit_policy=exit_policy,
             has_filled_add=has_filled_add,
+            add_filled_quantity=add_filled_quantity,
             # S3b self-latch: the durable partial-exit episode marker (first-write-wins across TP1 /
             # SIGNAL_DECAY / barrier). Non-None => an episode is open => the barrier producer abstains
             # so it banks once and then yields the P3 election to the protective trail (quant S1 fix).
