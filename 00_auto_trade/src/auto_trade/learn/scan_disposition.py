@@ -569,11 +569,14 @@ class BaselineArrivalRate:
     regime: str
     window_start: datetime
     window_end: datetime
-    candidate_count: int
-    observation_count: int
+    # EFFECTIVE (window-pro-rated) counts — fractional under run compression (S8 선행 봉합): a run
+    # contributes observation_count x |span ∩ window| / |span|, so a compressed run straddling the
+    # window edge contributes its inside fraction only. Whole-window rows stay integral.
+    candidate_count: float
+    observation_count: float
     strategy_count: int
-    peer_candidate_count: int
-    peer_observation_count: int
+    peer_candidate_count: float
+    peer_observation_count: float
     peer_symbol_count: int
 
     def __post_init__(self) -> None:
@@ -585,17 +588,24 @@ class BaselineArrivalRate:
         _aware(self.window_end, "window_end")
         if self.window_end <= self.window_start:
             raise ValueError("window_end must be after window_start")
-        for name in (
-            "candidate_count",
-            "observation_count",
-            "strategy_count",
-            "peer_candidate_count",
-            "peer_observation_count",
-            "peer_symbol_count",
-        ):
+        for name in ("strategy_count", "peer_symbol_count"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a non-negative int")
+        for name in (
+            "candidate_count",
+            "observation_count",
+            "peer_candidate_count",
+            "peer_observation_count",
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite non-negative number")
 
     @property
     def window_seconds(self) -> float:
@@ -603,10 +613,30 @@ class BaselineArrivalRate:
 
     @property
     def rate_per_second(self) -> Optional[float]:
-        """Fired candidates per second for this symbol, or ``None`` when nothing was observed."""
-        if self.observation_count == 0:
+        """Fired candidates per WALL-CLOCK second, or ``None`` below one whole observation.
+
+        ⚠️ NOT exposure-normalized (quant S1-3): the numerator is regime-conditional while the
+        wall-clock denominator is not, so λ̂ understates by the inverse regime occupancy and a
+        z-score built on it OVER-ignites. S8 must consume :attr:`rate_per_observation` (unit-closed)
+        unless it explicitly corrects for occupancy. The gate is >= 1.0 whole observation (quant
+        S2-4): a straddling run's crumb (e.g. 0.03 of one observation) is not a sample, and a 0.0
+        rate reported off it would be confidence the window never earned.
+        """
+        if self.observation_count < 1.0:
             return None
         return self.candidate_count / self.window_seconds
+
+    @property
+    def rate_per_observation(self) -> Optional[float]:
+        """Fired candidates per CELL-OBSERVATION — the exposure-normalized λ̂ form (quant S1-3).
+
+        Immune to regime occupancy, downtime and weapon-count drift by construction: both numerator
+        and denominator live on the same (frame x reporting-weapon) axis. ``None`` below one whole
+        observation (same fail-safe as above — 표본 없으면 abstain, §5.3).
+        """
+        if self.observation_count < 1.0:
+            return None
+        return self.candidate_count / self.observation_count
 
     @property
     def peer_rate_per_second(self) -> Optional[float]:
@@ -615,9 +645,16 @@ class BaselineArrivalRate:
         Divided by the peer SYMBOL count so it is comparable to :attr:`rate_per_second` (a per-symbol
         rate), not to their sum.
         """
-        if self.peer_observation_count == 0 or self.peer_symbol_count == 0:
+        if self.peer_observation_count < 1.0 or self.peer_symbol_count == 0:
             return None
         return self.peer_candidate_count / self.window_seconds / self.peer_symbol_count
+
+    @property
+    def peer_rate_per_observation(self) -> Optional[float]:
+        """Peer fired candidates per cell-observation (the exposure-normalized prior)."""
+        if self.peer_observation_count < 1.0:
+            return None
+        return self.peer_candidate_count / self.peer_observation_count
 
 
 @dataclass(frozen=True)
@@ -1027,10 +1064,31 @@ class SqliteScanDispositionStore:
     ) -> BaselineArrivalRate:
         """The λ̂ denominator for one ``(symbol, regime, side)`` over a window (S7 §5.3 — pure read).
 
-        A run is attributed to the window by its OPENING frame (``first_event_time`` inside the bounds),
-        which is exact for the rows that matter: a FIRED cell is never run-compressed
-        (:attr:`ScanDispositionRecord.compressible`), so every candidate row covers exactly one frame.
-        Runs are weighted by ``observation_count`` for the coverage figure, where compression IS in play.
+        🔴 WINDOW-INTERSECTION weighting (S8 선행 봉합 — quant REFUTE S1, 2패스). The first cut
+        attributed a run by its OPENING frame and summed its WHOLE-LIFETIME ``observation_count``,
+        which broke the DENOMINATOR in both directions (the numerator was always exact — a FIRED
+        cell is never run-compressed, so 후보 행은 구식 귀속에서도 정확했다; §3-N 정정): a run
+        opened BEFORE the window that spans it contributed ZERO (quiet-window false "no sample"),
+        and a run opened INSIDE contributed observations from AFTER ``window_end``. Now every run
+        whose span intersects the window contributes ``observation_count × |span ∩ window| /
+        |span|``, measured on the OBSERVED_AT axis — the ONE axis whose uniformity is an actual
+        invariant (``max_observation_gap_seconds`` bounds consecutive observations there; the event
+        axis carries no such bound and collapses to a point for same-watermark runs). The estimate
+        is exact for single-observation rows and the only honest estimator for compressed runs,
+        whose per-observation times the compression deliberately discards (stated assumption).
+
+        S8 소비 계약 3줄 (grok REFUTE — the residual skews a consumer must know, not silent):
+        (a) the uniform estimate UNDERCOUNTS discrete frames near window edges (2.5 vs 3 on a 30s
+        grid) — conservative for an n/SE use (over-suppression direction, never over-ignition);
+        (b) the window axis is CAPTURE (observed_at) time — a caller passing
+        ``window_end <= ManageFrame.observed_at`` counts no observation captured past that instant
+        (quant S1-2: the earlier event-time wording pointed at a field the frame does not carry and
+        let capture-lagged frames through). A HISTORICAL read of a run that later grew still sees
+        the completed span's density (live n >= historical n — conservative for an n use);
+        knowledge-time (``available_at``) PIT for backfills is deliberately NOT this API — S8 must
+        add an explicit policy if it replays;
+        (c) ``strategy_count``/``peer_symbol_count`` are ANY-INTERSECT cardinalities (unweighted
+        COUNT DISTINCT) — an edge-grazing run counts fully toward diversity.
 
         Aggregated in SQLite over ``idx_scan_dispositions_span``; the peer aggregate is the same query
         with ``symbol <> ?``, so both sides of a shrinkage estimate come from ONE definition instead of a
@@ -1045,20 +1103,41 @@ class SqliteScanDispositionStore:
         end = _epoch(window_end, "window_end")
         if end <= start:
             raise ValueError("window_end must be after window_start")
+        # weight = observation_count x |span ∩ window| / |span|, measured on the OBSERVED_AT axis
+        # (quant S1-1): the uniformity this estimate assumes is actually GUARANTEED there — the run
+        # extends only while consecutive observations are <= max_observation_gap_seconds apart on
+        # observed_at — while the event axis carries no such invariant (a same-watermark multi-frame
+        # run has first_event == last_event and would full-weight at a point). The degenerate branch
+        # is therefore keyed on the COUNT (a genuine single observation), not on span collapse.
+        weight_sql = """
+            CASE WHEN observation_count <= 1
+                      OR last_observed_at <= first_observed_at
+                 THEN observation_count * 1.0
+                 ELSE observation_count
+                      * (MIN(last_observed_at, ?) - MAX(first_observed_at, ?))
+                      / (last_observed_at - first_observed_at)
+            END
+        """
         query = f"""
             SELECT
-                COALESCE(SUM(CASE WHEN disposition = ? THEN observation_count ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN disposition = ? THEN ({weight_sql}) ELSE 0 END), 0)
                     AS candidates,
-                COALESCE(SUM(observation_count), 0) AS observations,
+                COALESCE(SUM({weight_sql}), 0) AS observations,
                 COUNT(DISTINCT strategy_id) AS strategies,
                 COUNT(DISTINCT symbol) AS symbols
             FROM scan_dispositions
             WHERE side = ? AND regime = ?
-              AND first_event_time >= ? AND first_event_time <= ?
+              AND last_observed_at >= ? AND first_observed_at <= ?
               AND symbol {{comparison}} ?
         """
+        # textual placeholder order: candidates(disposition, weight end/start) ->
+        # observations(weight end/start) -> side, regime, span-intersect(start, end), symbol
         parameters = (
             ScanDisposition.CANDIDATE.value,
+            end,
+            start,
+            end,
+            start,
             side.value,
             regime,
             start,
@@ -1081,11 +1160,11 @@ class SqliteScanDispositionStore:
             regime=regime,
             window_start=window_start,
             window_end=window_end,
-            candidate_count=int(own["candidates"]),
-            observation_count=int(own["observations"]),
+            candidate_count=float(own["candidates"]),
+            observation_count=float(own["observations"]),
             strategy_count=int(own["strategies"]),
-            peer_candidate_count=int(peer["candidates"]),
-            peer_observation_count=int(peer["observations"]),
+            peer_candidate_count=float(peer["candidates"]),
+            peer_observation_count=float(peer["observations"]),
             peer_symbol_count=int(peer["symbols"]),
         )
 

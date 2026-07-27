@@ -285,3 +285,112 @@ def test_the_read_judges_nothing_it_only_reports(tmp_path) -> None:
     }
     for forbidden in ("pressure", "shrunk", "threshold", "verdict"):
         assert not [name for name in dir(rate) if forbidden in name]
+
+
+# ==================== S8 선행 — 창-교집합 비례 가중 (PIT 봉합) ====================
+
+
+def test_window_intersection_prorates_a_straddling_compressed_run(tmp_path) -> None:
+    # quant REFUTE S1 봉합의 양방향 lock. A compressed abstain run spans BASE-2h .. BASE+2h
+    # (count 5, span 120s). ① a window fully INSIDE the
+    # span ([BASE-30s, BASE+30s]) gets the pro-rated fraction 5 x (60/120) = 2.5 — the pre-fix opening-frame attribution gave it ZERO
+    # (quiet-window false "no sample"). ② an as-of window ending at BASE ([BASE-3h, BASE]) counts
+    # only the inside fraction 5 x (60/120) = 2.5 — the pre-fix whole-lifetime SUM leaked the
+    # +30s/+60s FUTURE frames into it.
+    from datetime import timedelta
+
+    store = _store(tmp_path)
+    for i, seconds in enumerate((-60, -30, 0, 30, 60)):
+        _write(
+            store,
+            _abstain(
+                frame_id=f"frame-{i}",
+                event_time=BASE + timedelta(seconds=seconds),
+                observed_at=BASE + timedelta(seconds=seconds),
+                available_at=BASE + timedelta(seconds=seconds),
+            ),
+        )
+    inside = store.baseline_arrival_rate(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        regime="trend",
+        window_start=BASE - timedelta(seconds=30),
+        window_end=BASE + timedelta(seconds=30),
+    )
+    assert inside.observation_count == pytest.approx(2.5)
+    as_of = store.baseline_arrival_rate(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        regime="trend",
+        window_start=BASE - timedelta(seconds=90),
+        window_end=BASE,  # the caller's watermark — nothing after it may count
+    )
+    assert as_of.observation_count == pytest.approx(2.5)
+    assert as_of.observation_count < 5  # the future half of the run is excluded
+
+
+def test_candidates_stay_integral_through_a_straddling_window(tmp_path) -> None:
+    # quant S3-8 (안전 논증의 대들보 lock): a FIRED cell is never run-compressed, so the NUMERATOR
+    # is exact whole units even when the window straddles compressed abstain runs around it. If a
+    # future change ever made fired cells compressible, this fails loudly.
+    from datetime import timedelta
+
+    store = _store(tmp_path)
+    for i, seconds in enumerate((-60, -30, 0, 30, 60)):
+        _write(
+            store,
+            _abstain(
+                frame_id=f"frame-{i}",
+                event_time=BASE + timedelta(seconds=seconds),
+                observed_at=BASE + timedelta(seconds=seconds),
+                available_at=BASE + timedelta(seconds=seconds),
+            ),
+        )
+    _write(
+        store,
+        _candidate(
+            frame_id="frame-fired",
+            strategy_id="s2",
+            event_time=BASE,
+            observed_at=BASE,
+            available_at=BASE,
+        ),
+    )
+    rate = store.baseline_arrival_rate(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        regime="trend",
+        window_start=BASE - timedelta(seconds=30),
+        window_end=BASE + timedelta(seconds=30),
+    )
+    assert rate.candidate_count == pytest.approx(1.0)  # integral, never pro-rated
+    assert float(rate.candidate_count).is_integer()
+    assert rate.rate_per_observation == pytest.approx(1.0 / rate.observation_count)
+
+
+def test_a_crumb_of_an_observation_is_not_a_sample(tmp_path) -> None:
+    # quant S2-4: a straddling run grazing the window by a sliver must NOT flip the fail-safe —
+    # below one whole observation the rate stays None (표본 없으면 abstain), never a confident 0.0.
+    from datetime import timedelta
+
+    store = _store(tmp_path)
+    for i, seconds in enumerate((-60, -30, 0, 30, 60)):
+        _write(
+            store,
+            _abstain(
+                frame_id=f"frame-{i}",
+                event_time=BASE + timedelta(seconds=seconds),
+                observed_at=BASE + timedelta(seconds=seconds),
+                available_at=BASE + timedelta(seconds=seconds),
+            ),
+        )
+    grazing = store.baseline_arrival_rate(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        regime="trend",
+        window_start=BASE + timedelta(seconds=59),
+        window_end=BASE + timedelta(seconds=70),
+    )
+    assert 0 < grazing.observation_count < 1.0  # a crumb intersects...
+    assert grazing.rate_per_second is None  # ...but it is not a sample
+    assert grazing.rate_per_observation is None
