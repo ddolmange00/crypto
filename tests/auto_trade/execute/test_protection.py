@@ -227,6 +227,7 @@ def test_management_intent_identity_includes_action_and_order_kind() -> None:
         _management_approval(action=OrderAction.REDUCE),
         projection,
         client_order_id="reduce-identity-market",
+        close_reason="manage:test",
     )
 
     identity = "mgmt:scenario-1:leg1:BTCUSDT:long"
@@ -244,8 +245,7 @@ def test_reduce_builder_caps_approval_quantity_by_filled_quantity() -> None:
     order = models.build_reduce_order(
         approval,
         projection,
-        client_order_id="reduce-order-1",
-    )
+        client_order_id="reduce-order-1", close_reason="manage:test")
 
     assert order.action is OrderAction.REDUCE
     assert order.order_kind is OrderKind.MARKET
@@ -257,6 +257,7 @@ def test_reduce_builder_caps_approval_quantity_by_filled_quantity() -> None:
             replace(approval, quantity=0.5),
             projection,
             client_order_id="reduce-order-too-large",
+            close_reason="manage:test",
         )
 
 
@@ -418,8 +419,7 @@ def test_reduce_builder_rejects_full_position_quantity() -> None:
         models.build_reduce_order(
             approval,
             projection,
-            client_order_id="reduce-order-full-close",
-        )
+            client_order_id="reduce-order-full-close", close_reason="manage:test")
 
 
 def test_reduce_builder_allows_full_flatten_with_close_position() -> None:
@@ -433,8 +433,7 @@ def test_reduce_builder_allows_full_flatten_with_close_position() -> None:
         close_position=True,
     )
     order = models.build_reduce_order(
-        flatten, projection, client_order_id="flatten-order-1"
-    )
+        flatten, projection, client_order_id="flatten-order-1", close_reason="manage:test")
     assert order.action is OrderAction.REDUCE
     assert order.close_position is True
     assert order.order_kind is OrderKind.MARKET
@@ -451,7 +450,7 @@ def test_reduce_flatten_quantity_cannot_exceed_filled() -> None:
         close_position=True,
     )
     with pytest.raises(ValueError, match="flatten quantity cannot exceed"):
-        models.build_reduce_order(flatten, projection, client_order_id="flatten-over")
+        models.build_reduce_order(flatten, projection, client_order_id="flatten-over", close_reason="manage:test")
 
 
 def test_protective_stop_must_sit_on_loss_side() -> None:

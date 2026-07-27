@@ -178,6 +178,8 @@ class ShadowFillRecord:
     # Legacy rows and events without simulated economics leave both NULL.
     liquidity_role: str | None = None
     simulated_fee_quote: float | None = None
+    #: B7+B3-①: WHY the close-side fill exists (order-facts lineage). None = entry/add or legacy.
+    close_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -899,6 +901,8 @@ class SqliteEffectStore:
                     initial_risk_cash REAL NOT NULL DEFAULT 0,
                     parent_client_order_id TEXT,
                     planned_add_leg_id TEXT
+                ,
+                    close_reason TEXT
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_state (
                     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
@@ -946,8 +950,11 @@ class SqliteEffectStore:
                     observed_at TEXT NOT NULL,
                     liquidity_role TEXT,
                     simulated_fee_quote REAL,
-                    allocated_funding_quote REAL NOT NULL DEFAULT 0
+                    allocated_funding_quote REAL NOT NULL DEFAULT 0,
+                    close_reason TEXT
                 );
+                CREATE INDEX IF NOT EXISTS idx_shadow_fills_close_reason
+                    ON shadow_account_fills (close_reason, observed_at);
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     cell_key TEXT NOT NULL,
@@ -1105,6 +1112,10 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE execution_order_facts ADD COLUMN order_quantity REAL"
                     )
+                    # This backfill belongs to the order_quantity COLUMN CREATION only (grok
+                    # REFUTE S1 봉합: an edit had displaced it into the close_reason guard, which
+                    # would have rewritten EVERY row from projections on the new column's first
+                    # boot — and failed the boot outright on an orphan facts row).
                     connection.execute(
                         """
                         UPDATE execution_order_facts
@@ -1113,6 +1124,12 @@ class SqliteEffectStore:
                             WHERE p.client_order_id = execution_order_facts.client_order_id
                         )
                         """
+                    )
+                if "close_reason" not in fact_columns:
+                    # B7+B3-① (2026-07-27): WHY a close-side order exists — durable lineage the
+                    # calibration cohort (system-event exclusion) and the second-entry read consume.
+                    connection.execute(
+                        "ALTER TABLE execution_order_facts ADD COLUMN close_reason TEXT"
                     )
                 if "initial_risk_cash" not in fact_columns:
                     connection.execute(
@@ -1167,6 +1184,8 @@ class SqliteEffectStore:
                     # Slice-5 funding: the signed perpetual funding allocated to THIS closing fill
                     # (0 for entry/add and for legacy rows — funding never accrued for them).
                     ("allocated_funding_quote", "REAL NOT NULL DEFAULT 0"),
+                    # B7+B3-①: the close-side lineage copied from the order facts at fill time.
+                    ("close_reason", "TEXT"),
                 ):
                     if name not in fill_columns:
                         connection.execute(
@@ -4122,6 +4141,44 @@ class SqliteEffectStore:
             ),
         )
 
+    def recent_protective_loss_close(
+        self,
+        symbol: str,
+        side: str,
+        *,
+        since: datetime,
+        as_of: datetime,
+    ) -> bool:
+        """Did a PROTECTIVE-STOP LOSS close land for (symbol, side) in [since, as_of]? (B7)
+
+        The "1차 실패" judge for the second-entry read (Al Brooks: a same-direction signal within
+        a short window after a stopped-out first attempt): reason lineage ``protective_stop`` +
+        ``net_r < 0`` + the fill's position identity carrying this symbol/side. PIT: bounded by
+        ``as_of`` (the scan's own clock) — a later fill can never mark an earlier frame.
+
+        CENSUS CONTRACT (안전 U1 — S0 lookahead 방지 문서 lock): the LIVE tag written at scan time
+        is the ONLY truth for the second-entry cohort. Recomputing tags offline over this table
+        would see exit-lane rows whose ``observed_at`` is BACKDATED to candle time and over-tag
+        frames that could not have known them = lookahead. 재계산 금지 — 라이브 태그가 진실.
+        """
+        if since.tzinfo is None or as_of.tzinfo is None:
+            raise ValueError("since/as_of must be timezone-aware")
+        pattern = f"%:{symbol.upper()}:{side.lower()}"
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM shadow_account_fills
+                WHERE close_reason = 'protective_stop'
+                  AND net_r < 0
+                  AND position_id LIKE ?
+                  AND observed_at >= ?
+                  AND observed_at <= ?
+                LIMIT 1
+                """,
+                (pattern, since.isoformat(), as_of.isoformat()),
+            ).fetchone()
+        return row is not None
+
     def read_shadow_fills(
         self, *, as_of: datetime
     ) -> tuple[ShadowFillRecord, ...]:
@@ -4172,6 +4229,7 @@ class SqliteEffectStore:
                     if row["simulated_fee_quote"] is None
                     else float(row["simulated_fee_quote"])
                 ),
+                close_reason=row["close_reason"],
             )
             for row in rows
         )
@@ -5146,8 +5204,9 @@ class SqliteEffectStore:
                 event_id, client_order_id, position_id, action, side, quantity,
                 price, realized_pnl, fee_quote, initial_risk_cash,
                 allocated_entry_fee_quote, net_pnl, net_r, observed_at,
-                liquidity_role, simulated_fee_quote, allocated_funding_quote
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                liquidity_role, simulated_fee_quote, allocated_funding_quote,
+                close_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -5167,6 +5226,7 @@ class SqliteEffectStore:
                 liquidity_role,
                 simulated_fee_quote,
                 allocated_funding_quote,
+                order["close_reason"],
             ),
         )
         connection.execute(
@@ -5514,6 +5574,7 @@ class SqliteEffectStore:
             order.quantity,
             order.risk_cash,
             order.parent_client_order_id,
+            order.close_reason,
         )
         existing = connection.execute(
             "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
@@ -5531,8 +5592,9 @@ class SqliteEffectStore:
                     strategy_id, regime, style, leverage, order_kind,
                     stop_price, take_profit_price,
                     correlation_cluster, working_type, order_quantity,
-                    initial_risk_cash, parent_client_order_id, planned_add_leg_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    initial_risk_cash, parent_client_order_id, close_reason,
+                    planned_add_leg_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values + (planned_add_leg_id,),
             )
@@ -5557,32 +5619,45 @@ class SqliteEffectStore:
                 "order_quantity",
                 "initial_risk_cash",
                 "parent_client_order_id",
+                "close_reason",
             )
         )
+        # B7+B3-①: the lineage column joins the replay-identity tuple. The legacy-backfill window
+        # below keys on the THREE pre-existing nullable columns (indices shifted by the append —
+        # they are now [-4:-1]); a legacy row's NULL close_reason COALESCE-fills like the others so
+        # a pre-slice prepared order replayed by a post-slice binary is not a false conflict.
         if (
-            actual[-3] is None
-            or actual[-2] is None
-            or (actual[-1] is None and order.parent_client_order_id is not None)
+            actual[-4] is None
+            or actual[-3] is None
+            or (actual[-2] is None and order.parent_client_order_id is not None)
+            or (actual[-1] is None and order.close_reason is not None)
         ):
             connection.execute(
                 """
                 UPDATE execution_order_facts
                 SET order_quantity = COALESCE(order_quantity, ?),
                     initial_risk_cash = COALESCE(initial_risk_cash, ?),
-                    parent_client_order_id = COALESCE(parent_client_order_id, ?)
+                    parent_client_order_id = COALESCE(parent_client_order_id, ?),
+                    close_reason = COALESCE(close_reason, ?)
                 WHERE client_order_id = ?
                 """,
                 (
                     order.quantity,
                     order.risk_cash,
                     order.parent_client_order_id,
+                    order.close_reason,
                     order.client_order_id,
                 ),
             )
-            actual = actual[:-3] + (
-                order.quantity,
-                order.risk_cash,
-                order.parent_client_order_id,
+            # 안전 F3: mirror the SQL COALESCE — the STORED value wins where present, so a
+            # legacy-row divergence surfaces as the conflict it is instead of being papered over
+            # by unconditionally substituting the order's values (pre-existing 3-column defect,
+            # fixed while extending to 4).
+            actual = actual[:-4] + (
+                actual[-4] if actual[-4] is not None else order.quantity,
+                actual[-3] if actual[-3] is not None else order.risk_cash,
+                actual[-2] if actual[-2] is not None else order.parent_client_order_id,
+                actual[-1] if actual[-1] is not None else order.close_reason,
             )
         comparison_values = values
         if actual[5:8] == (None, None, None):

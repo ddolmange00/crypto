@@ -312,6 +312,22 @@ class CalibrationStore(Protocol):
     ) -> EdgeEstimate: ...
 
 
+
+#: 안전 F2 — closes driven by OPERATIONS, not the setup's own thesis. A future venue-origin
+#: flatten situation must be added HERE (one SSOT) or the cohort silently re-pollutes.
+# 경계 판정 기록 (quant C): LIQUIDATION_IMMINENT 은 마진 기인이지만 "시장이 셋업에 불리하게
+# 갔다"는 실제 증거라 포함(제외 = 상향 편향); TIME_BUDGET/SCENARIO_EXPIRED 는 "지평 안에 작동
+# 안 함" 판정 그 자체라 포함(제외 = 느린 실패만 빠져 낙관 편향). 신규 venue-origin flatten 은
+# 반드시 이 SSOT 에 추가 — 리터럴 비교라 누락 = 조용한 재오염.
+_SYSTEM_CLOSE_REASONS = frozenset(
+    {
+        "kill_flatten",
+        "manage:exchange_degraded_with_position",
+        "manage:protection_debt",
+    }
+)
+
+
 class SqliteCalibrationStore:
     """Durable point-in-time cell observations and graduation evidence."""
 
@@ -623,6 +639,7 @@ class SqliteCalibrationStore:
             grouped.setdefault(fill.position_id, []).append(fill)
 
         inserted = 0
+        excluded_system_closes = 0
         touched_keys: set[CellKey] = set()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -640,6 +657,21 @@ class SqliteCalibrationStore:
                         for fill in position_fills
                         if fill.action in (OrderAction.REDUCE, OrderAction.PROTECT)
                     )
+                    # B3-① (aibrain 측정위생, 2026-07-27): a position closed by a SYSTEM event is
+                    # not evidence about the SETUP's edge — an operational trigger closes winners
+                    # and losers alike, so folding it poisons the cell the graduation gate reads.
+                    # SSOT set (안전 F2): kill flatten + the venue/observation-health flatten. NOT
+                    # in the set: LIQUIDATION_IMMINENT (a real setup failure — excluding it would
+                    # bias cells upward). Legacy rows (close_reason None) stay INCLUDED —
+                    # byte-identical history; the filter bites only on lineage-carrying fills.
+                    if any(
+                        fill.close_reason in _SYSTEM_CLOSE_REASONS for fill in exits
+                    ):
+                        # quant D-①: a POLICY exclusion (unlike the integrity skips above) must be
+                        # countable — kill trips on loss thresholds, so the excluded set is loss-
+                        # biased and the cell cohort's representativeness needs this audit trail.
+                        excluded_system_closes += 1
+                        continue
                     exit_quantity = sum(fill.quantity for fill in exits)
                     if (
                         entry_quantity <= 0
@@ -785,6 +817,12 @@ class SqliteCalibrationStore:
             except Exception:
                 connection.execute("ROLLBACK")
                 raise
+        if excluded_system_closes:
+            logger.info(
+                "calibration fold excluded %d system-closed position(s) (kill/venue) — "
+                "policy exclusion, counted for cohort representativeness (quant D-①)",
+                excluded_system_closes,
+            )
         return inserted
 
     def record_monotonicity_verification(

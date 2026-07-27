@@ -1105,8 +1105,7 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
             close_position=True,
         ),
         before.entry_projection,
-        client_order_id="flatten-out-of-band",
-    )
+        client_order_id="flatten-out-of-band", close_reason="manage:test")
     assembled.effect_store.prepare_management(flatten)
     assembled.effect_store.record_execution(
         ExecutionEvent(

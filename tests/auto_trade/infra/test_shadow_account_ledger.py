@@ -159,7 +159,12 @@ def _reduce(entry_order, projection, *, quantity: float, client_order_id: str):
         issued_at=NOW,
         expires_at=NOW + timedelta(minutes=5),
     )
-    return build_reduce_order(approval, projection, client_order_id=client_order_id)
+    return build_reduce_order(
+        approval,
+        projection,
+        client_order_id=client_order_id,
+        close_reason="manage:test",
+    )
 
 
 def _entry_order_for_side(side: Side):
@@ -1364,6 +1369,7 @@ def test_close_position_stop_after_reduce_closes_current_quantity_and_records_ne
         ),
         entry_projection,
         client_order_id="reduce-before-stop-order",
+        close_reason="manage:test",
     )
     store.prepare_management(reduce_order)
     store.record_execution(

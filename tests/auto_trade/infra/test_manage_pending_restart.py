@@ -145,7 +145,7 @@ def _flatten_order(entry_order, projection, *, client_order_id: str):
         issued_at=NOW,
         expires_at=NOW + timedelta(minutes=5),
     )
-    return build_reduce_order(approval, projection, client_order_id=client_order_id)
+    return build_reduce_order(approval, projection, client_order_id=client_order_id, close_reason="manage:test")
 
 
 def _protective_order(entry_order, projection, *, client_order_id: str, stop_price: float):

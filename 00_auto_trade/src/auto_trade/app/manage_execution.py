@@ -4012,7 +4012,17 @@ class ManageExecutionPipeline:
                 cumulative_filled_quantity=position.open_quantity,
             )
             order = build_reduce_order(
-                approval, reduce_projection, client_order_id=reduce_coid
+                approval,
+                reduce_projection,
+                client_order_id=reduce_coid,
+                # B7+B3-① lineage: WHY this reduce exists. KILL flatten is a SYSTEM event the
+                # learning cohort must exclude; every other reduce is the manage layer's own
+                # judgment, tagged with its situation so cohorts can split further later.
+                close_reason=(
+                    "kill_flatten"
+                    if plan.decision.situation is Situation.KILL_EXIT_REQUIRED
+                    else f"manage:{plan.decision.situation.value}"
+                ),
             )
             self._effect_store.prepare_management(order)
             claim = self._effect_store.claim(

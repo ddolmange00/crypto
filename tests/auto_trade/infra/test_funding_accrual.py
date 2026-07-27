@@ -105,7 +105,7 @@ def _full_reduce(entry_order, projection, *, quantity, client_order_id):
         issued_at=NOW,
         expires_at=NOW + timedelta(minutes=5),
     )
-    return build_reduce_order(approval, projection, client_order_id=client_order_id)
+    return build_reduce_order(approval, projection, client_order_id=client_order_id, close_reason="manage:test")
 
 
 def _open_position(path, *, side=Side.LONG, fee_rate=0.0, entry_price=100.0):

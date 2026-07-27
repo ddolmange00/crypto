@@ -653,6 +653,9 @@ def build_runtime(
         event_window_publisher=event_window_publisher,
         market_context_holder=macro_context_holder,
         force_order_collector=force_order_collector,
+        # B7: the second-entry judge reads the durable close-reason lineage (protective-stop LOSS
+        # closes) — observation tag only until the census sizes the cohort.
+        stop_loss_close_reader=effect_store.recent_protective_loss_close,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)

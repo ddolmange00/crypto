@@ -357,8 +357,7 @@ def test_partial_reduce_debt_tracks_only_current_open_quantity(tmp_path) -> None
             expires_at=NOW + timedelta(minutes=30),
         ),
         projection,
-        client_order_id="portfolio-partial-reduce-order",
-    )
+        client_order_id="portfolio-partial-reduce-order", close_reason="manage:test")
     store.prepare_management(reduce_order)
     store.record_execution(
         ExecutionEvent(

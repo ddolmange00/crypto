@@ -90,8 +90,7 @@ def _reduce_order():
     return models.build_reduce_order(
         approval,
         _filled_projection(),
-        client_order_id="reduce-order-1",
-    )
+        client_order_id="reduce-order-1", close_reason="manage:test")
 
 
 def _risk_increasing_order(action: OrderAction):

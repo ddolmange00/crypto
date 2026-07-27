@@ -77,7 +77,7 @@ from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
-from auto_trade.observe.models import SymbolSnapshot, Timeframe
+from auto_trade.observe.models import SymbolSnapshot, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.sources.base import (
     CooldownRequired,
@@ -380,6 +380,9 @@ class ScanPipeline:
         event_window_publisher: Optional[EventWindowPublisher] = None,
         market_context_holder: Optional[LatestMarketContextHolder] = None,
         force_order_collector: Optional["ForceOrderCollector"] = None,
+        stop_loss_close_reader: Optional[
+            Callable[..., bool]
+        ] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -408,6 +411,11 @@ class ScanPipeline:
         # B1 (2026-07-27): the force-order collector — an observation plane; a dead/absent one
         # degrades the cascade fact to a reasoned abstain inside capture, never a scan failure.
         self._force_order_collector = force_order_collector
+        # B7 (Al Brooks second entry): "did a protective-stop LOSS close land for (symbol, side)
+        # recently?" — the durable close-reason lineage read (effect_store). Observation tag only:
+        # a CANDIDATE that qualifies carries ``second_entry`` in its disposition reasons so the
+        # census can measure the cohort's win rate BEFORE any boost is wired (부스트 = 측정 후).
+        self._stop_loss_close_reader = stop_loss_close_reader
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
         # When present, each captured SymbolSnapshot + its level book is ALSO summarized to the
         # durable observation-summary plane (the always-visible observation producer): one row per
@@ -959,6 +967,49 @@ class ScanPipeline:
             disposition_failed=failed,
         )
 
+    def _second_entry(self, snapshot, outcome, candidate) -> bool:
+        """B7: a same-direction CANDIDATE within 10 thesis-TF bars of a stopped-out LOSS close.
+
+        Al Brooks' second entry (aibrain traders_classic): the first attempt's stop-run traps the
+        early entrants; the second same-direction attempt within a short window measures better.
+        The lookback is 10 bars of the CANDIDATE's own thesis timeframe (스펙 "10봉 이내" literal);
+        the failure signal is the durable ``protective_stop`` + ``net_r < 0`` close lineage.
+        Fail-soft observation: a reader fault tags nothing and never disturbs the scan.
+        """
+        reader = self._stop_loss_close_reader
+        if reader is None:
+            return False
+        spec = getattr(candidate, "charter_spec", None)
+        timeframe = getattr(spec, "thesis_timeframe", None)
+        if not timeframe:
+            # 안전 F6 (측정 편향 방지): a spec-less candidate (mixed-TF entry / unknown label /
+            # no birth ATR) still has its OWN trigger timeframe on leg1 — the same source the
+            # materializer uses. Without this, exactly the thin-data cohort systematically
+            # escaped tagging and the census measured a biased population.
+            legs = getattr(candidate, "legs", ()) or ()
+            for leg in legs:
+                trigger = getattr(leg, "trigger", None)
+                timeframe = getattr(trigger, "timeframe", None)
+                if timeframe:
+                    break
+        if not timeframe:
+            return False
+        try:
+            seconds = timeframe_seconds(Timeframe(timeframe))
+            as_of = snapshot.captured_at
+            since = as_of - timedelta(seconds=10 * seconds)
+            return bool(
+                reader(
+                    snapshot.symbol,
+                    outcome.side.value,
+                    since=since,
+                    as_of=as_of,
+                )
+            )
+        except Exception:  # noqa: BLE001 — an observation tag never disturbs the scan
+            logger.debug("second-entry read failed (fail-soft)", exc_info=True)
+            return False
+
     def _disposition_record(
         self,
         snapshot: SymbolSnapshot,
@@ -1012,6 +1063,8 @@ class ScanPipeline:
                 if result.candidate is not None:
                     scenario_id = result.candidate.scenario_id
                     input_digest = result.candidate.input_digest
+                    if self._second_entry(snapshot, outcome, result.candidate):
+                        reasons = reasons + ("second_entry",)
         return ScanDispositionRecord(
             symbol=snapshot.symbol,
             frame_id=snapshot.frame_id,

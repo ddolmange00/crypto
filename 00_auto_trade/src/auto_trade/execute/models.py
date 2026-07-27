@@ -266,6 +266,13 @@ class ApprovedOrder:
     cell_key: Optional[CellKey] = None
     working_type: WorkingType = WorkingType.CONTRACT_PRICE
     parent_client_order_id: Optional[str] = None
+    #: B7+B3-① (2026-07-27): WHY this close-side order exists — the durable lineage that lets the
+    #: learning cohort separate SIGNAL exits from SYSTEM events (kill flatten pollutes edge cells)
+    #: and lets the scan judge "1차 실패" for the second-entry read. Producers: the protective
+    #: builder derives "protective_stop"/"take_profit" from the approval shape; the reduce builder
+    #: REQUIRES the caller's reason (manage:{situation} / kill_flatten). ``None`` = an ENTRY-side
+    #: order (or a legacy row) — never a close.
+    close_reason: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -433,6 +440,18 @@ class ApprovedOrder:
         )
         if self.payload_digest != expected:
             raise ValueError("payload digest mismatch")
+        if self.close_reason is not None:
+            if (
+                not isinstance(self.close_reason, str)
+                or not self.close_reason
+                or self.close_reason != self.close_reason.strip().lower()
+            ):
+                raise ValueError("close_reason must be a lowercase token or None")
+            if not (self.reduce_only or self.close_position or self.order_kind in (
+                OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET
+            )):
+                raise ValueError("close_reason only belongs on a close-side order")
+
 
 
 def legacy_contract_payload_digest(order: ApprovedOrder) -> str:
@@ -711,6 +730,7 @@ def _build_management_order(
     order_kind: OrderKind,
     working_type: WorkingType = WorkingType.CONTRACT_PRICE,
     validate_protective_side: bool = True,
+    close_reason: Optional[str] = None,
 ) -> ApprovedOrder:
     if projection.average_fill_price is None:
         raise ValueError("management order requires a filled average price")
@@ -846,6 +866,7 @@ def _build_management_order(
         constraint_bindings=("management:risk-reducing",),
         expires_at=approval.expires_at,
         cell_key=None,
+        close_reason=close_reason,
         working_type=working_type,
         parent_client_order_id=projection.client_order_id,
     )
@@ -874,6 +895,14 @@ def build_protective_order(
         order_kind=order_kind,
         working_type=working_type,
         validate_protective_side=validate_protective_side,
+        # Lineage derives from the approval SHAPE — a stop-side arm is a protective stop, a
+        # tp-side arm banks profit. Every protective caller (entry bracket, manage rearm, boot
+        # rebuild) means exactly this, so no caller threading is needed here.
+        close_reason=(
+            "protective_stop"
+            if management_approval.stop_price is not None
+            else "take_profit"
+        ),
     )
 
 
@@ -882,7 +911,11 @@ def build_reduce_order(
     projection: ExecutionProjection,
     *,
     client_order_id: str,
+    close_reason: str,
 ) -> ApprovedOrder:
+    # 안전 F5: a RISK-REDUCING order must never fail on a descriptive field's formatting — the
+    # builder NORMALIZES (strict rejection stays in the dataclass validator for direct constructors).
+    close_reason = close_reason.strip().lower()
     if management_approval.action is not OrderAction.REDUCE:
         raise ValueError("reduce order requires a REDUCE management approval")
     quantity = management_approval.quantity
@@ -907,6 +940,7 @@ def build_reduce_order(
         client_order_id=client_order_id,
         quantity=quantity,
         order_kind=OrderKind.MARKET,
+        close_reason=close_reason,
     )
 
 
