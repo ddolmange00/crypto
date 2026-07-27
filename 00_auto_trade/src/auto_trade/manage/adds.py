@@ -579,6 +579,37 @@ def _ladder_dip_hold_resume(
     return dipped and close_in_band and _resume_bar(side, candle)
 
 
+def _structural_retest_hold(
+    side: Side,
+    band: Optional[Tuple[float, float]],
+    candles: Sequence[CandleBar],
+) -> bool:
+    """S6 dedicated retest confirmation — the classic break→retest 2-closed-bar shape.
+
+    LONG: prior closed bar closed ABOVE the whole band (clear), last bar's low reached the band
+    (a genuine retest) and its close is back ABOVE the band in the thesis direction (held —
+    ``close > hi``, the strong confirmation; an in-band close is a level still being fought).
+    SHORT mirrors below the band. Needs two closed bars; fewer -> False (결측=발화 없음).
+    """
+    if band is None or len(candles) < 2:
+        return False
+    lo, hi = band
+    prior, last = candles[-2], candles[-1]
+    if side is Side.LONG:
+        return (
+            prior.close > hi
+            and last.low <= hi
+            and last.close > hi
+            and last.close > last.open
+        )
+    return (
+        prior.close < lo
+        and last.high >= lo
+        and last.close < lo
+        and last.close < last.open
+    )
+
+
 def _pyramid_retrace_ok(
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
@@ -714,6 +745,7 @@ def classify_add_situations(
     barrier_room_ok: bool = False,
     forward_barrier: bool = False,
     pyramid_blocked_by_adverse_context: bool = False,
+    retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> Tuple[SituationFact, ...]:
     """Emit the concurrent P5 add situation facts for one position on one tick (pure, no I/O).
 
@@ -849,10 +881,20 @@ def classify_add_situations(
             book_default=type(config)().rebound_retrace_min_r,
         ),
     )
-    structure_and_room_ok = (
-        (pullback_resume and barrier_room_ok)
-        or (continuation_break and forward_barrier and barrier_room_ok)
-    )
+    # S6 (F5-D / owner P3 row — 돌파→되돌림→구조 홀드 확인→추가): the third trigger, judged on TWO
+    # closed bars against the structural band behind the position (3렌즈 재설계 — the role-flip
+    # query was refuted; the band arrives from the positional-role read and the break→retest SHAPE
+    # is judged here): the PRIOR closed bar closed clear ABOVE the whole band (we came from above —
+    # recency built in), the LAST bar dipped INTO it (low <= hi) and closed back ABOVE it in the
+    # thesis direction. Close-above-the-band is the STRONG hold confirmation (the S3b rejection
+    # mirror — safety F3), not an in-band close: the level band is ~1 profile bin wide (≪ the fee
+    # floor), so requiring a close inside that sliver was a needle, and an in-band close is a level
+    # still being FOUGHT, not held (터치≠확정).
+    retest_hold = _structural_retest_hold(side, retest_level_band, candles)
+    pullback_pass = pullback_resume and barrier_room_ok
+    continuation_pass = continuation_break and forward_barrier and barrier_room_ok
+    retest_pass = retest_hold and barrier_room_ok
+    structure_and_room_ok = pullback_pass or continuation_pass or retest_pass
     if (
         fav is not None
         and fav >= pyramid_proof_r  # §3.2 proof gate (system proof SSOT, PYR-1)
@@ -867,7 +909,10 @@ def classify_add_situations(
             f"favorable_r:{fav}",
             f"max_favorable_r:{_finite(max_favorable_r)}",
             f"momentum_value:{momentum}",
-            f"trigger:{'pullback' if pullback_resume else 'continuation'}",
+            # grok S2 (라벨 정합): the label names the branch that actually PASSED the structure
+            # gate, never a raw flag (a continuation_break with no forward barrier must not steal
+            # the retest's attribution — 저널/학습 귀인 오염 방지).
+            f"trigger:{'pullback' if pullback_pass else 'continuation' if continuation_pass else 'broken_level_retest'}",
             "resume_bar:confirmed",
         )
 
@@ -875,7 +920,10 @@ def classify_add_situations(
 
 
 def pyramid_add_band(
-    frame: ManageFrame, candles: Sequence[CandleBar], config: AddConfig
+    frame: ManageFrame,
+    candles: Sequence[CandleBar],
+    config: AddConfig,
+    retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> Optional[Tuple[float, float]]:
     """The PYRAMID dynamic add band = the recent pullback zone between structure and the mark.
 
@@ -884,11 +932,36 @@ def pyramid_add_band(
     high above mark)``. Structure-anchored (no intuited magic): if no confirmed swing sits on the
     protective side, or the resulting band is degenerate, returns ``None`` (the service then journals
     a visible add-band skip rather than fabricating a band). ``candles`` must be closed bars.
+
+    S6 (⑧-3): when a structural level sits behind the position (``retest_level_band`` — the SAME
+    positional-role read the trail anchors to), that structure IS the pullback zone: LONG
+    ``(band.lo, mark)`` / SHORT ``(mark, band.hi)``, with the structure edge CLIPPED to the
+    protective side of ``current_stop`` (the secondary lane's nextafter pattern — quant F2: an
+    unclipped ``band.lo`` below a ratcheted stop trips 06's F3 ``add_band_crosses_stop`` on every
+    tick, silently disabling the very adds this band exists to enable). Structure-first beats the
+    swing proxy (owner 요구 ②: 되돌림 허용폭을 구조 기준으로). ``None`` band = pre-S6 swing anchor,
+    byte-identical.
     """
     if not candles:
         return None
     mark = frame.mark_price
     side = frame.position.side
+    if retest_level_band is not None:
+        lo, hi = retest_level_band
+        stop = frame.position.current_stop
+        if side is Side.LONG and math.isfinite(lo) and 0 < lo < mark:
+            floor_edge = lo
+            if stop is not None and math.isfinite(stop) and stop >= lo:
+                floor_edge = math.nextafter(stop, math.inf)  # clip above the stop (quant F2)
+            if floor_edge < mark:
+                return (float(floor_edge), float(mark))
+        elif side is Side.SHORT and math.isfinite(hi) and hi > mark > 0:
+            ceil_edge = hi
+            if stop is not None and math.isfinite(stop) and stop <= hi:
+                ceil_edge = math.nextafter(stop, -math.inf)
+            if ceil_edge > mark:
+                return (float(mark), float(ceil_edge))
+        # degenerate for this side (level not behind / stop swallowed the zone) -> swing fallback
     if side is Side.LONG:
         lows = confirmed_swing_lows(candles, config.swing_pivot_k)
         anchor = _latest_on_side(lows, below=mark)

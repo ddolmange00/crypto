@@ -511,6 +511,13 @@ def runner_trail_stop_outcome(
         )
         if support is not None:
             anchors.append(support.lo)  # band lower bound = conservative anchor
+        # S6 (⑧-3 판정 — 설계 전제의 코드 반증): "돌파당한 레벨을 앵커로 선택하는 생산자가 없다"는
+        # ⑧-3의 전제는 거짓이다. ``build_level_book``은 role을 빌드시점 mark 대비 위치로 배정하므로
+        # (levels/book.py: ``SUPPORT if node.price < mark``), 돌파당한 구저항은 다음 북 빌드에서
+        # 이미 SUPPORT로 role-flip되어 바로 위의 ``nearest_support``가 앵커로 공급한다 — 구조
+        # 재탈환의 트레일 소비는 추가 생산자 없이 이 positional-role 계약이 담당한다(safety REFUTE
+        # F1이 dead-code 1차안을 잡아냄; 리테스트 트리거 쪽만 신규가 필요했고 그것은
+        # ``barrier_facts.pyramid_structure_reads``의 2-닫힌봉 형상이 담당한다).
         if not anchors:
             # no ATR-only fallback (anti-idea)
             return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
@@ -533,6 +540,7 @@ def runner_trail_stop_outcome(
         )
         if resistance is not None:
             anchors.append(resistance.hi)  # band upper bound = conservative anchor
+        # S6 SHORT mirror: 구지지=신저항 역시 positional role이 이미 resistance로 공급(위 주석).
         if not anchors:
             return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         candidate = min(anchors) + buffer

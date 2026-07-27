@@ -921,6 +921,7 @@ def run_manage_tick(
         barrier_room_ok=pyramid_reads.barrier_room_ok,
         forward_barrier=pyramid_reads.forward_barrier,
         pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
+        retest_level_band=pyramid_reads.retest_level_band,
     )
     # P2-M6 ②: the SECONDARY add's OWN leg permission (``secondary:<scenario_id>`` namespace) and
     # band, derived from the elected read. Distinct from ``planned_add_leg`` (the ladder rung /
@@ -1237,6 +1238,7 @@ def run_manage_tick(
             candles,
             resolved_add_config,
             secondary_read=secondary_read,
+            retest_level_band=pyramid_reads.retest_level_band,
         )
         if add_band is not None:
             proposed_geometry = ProposedGeometry(
@@ -1349,6 +1351,7 @@ def run_manage_tick(
                 now=now,
                 directive_ttl_sec=directive_ttl_sec,
                 max_add_quantity=add_quantity_cap,
+                retest_level_band=pyramid_reads.retest_level_band,
             )
             augmentation_facts = add_facts
             # P2-M6 #4 — SECONDARY rides the SAME augmentation lane (lead 승인: this is the existing
@@ -1618,6 +1621,7 @@ def _assemble_augmentation_add_intent(
     max_add_quantity: Optional[float] = None,
     conviction_permits_alternate: bool = False,
     secondary_read: Optional[FreshScenarioRead] = None,
+    retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> Optional[ManageIntent]:
     """Assemble the augmentation ManageIntent from the P5 add facts (parallel to a protective elect).
 
@@ -1667,6 +1671,7 @@ def _assemble_augmentation_add_intent(
         candles,
         config,
         secondary_read=secondary_read,
+        retest_level_band=retest_level_band,
     )
     if add_band is None:
         return None
@@ -1994,6 +1999,7 @@ def _add_band_candidate(
     candles: Sequence[CandleBar],
     config: AddConfig,
     secondary_read: Optional[FreshScenarioRead] = None,
+    retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> Optional[Tuple[float, float]]:
     """The add band a P5 ADD decision proposes, or ``None`` to abstain.
 
@@ -2019,7 +2025,9 @@ def _add_band_candidate(
     if situation is Situation.PLANNED_LADDER_READY:
         return planned_add_leg.band
     if situation is Situation.PYRAMID_PROOF_READY:
-        return pyramid_add_band(frame, candles, config)
+        return pyramid_add_band(
+            frame, candles, config, retest_level_band=retest_level_band
+        )
     return None
 
 

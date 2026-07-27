@@ -884,3 +884,101 @@ def test_s5_tightened_operator_dial_still_binds_a_chartered_position():
     assert pyramid_permission("scn-1", one_pyramid, tight, unit_budget=3) is None
     one_secondary = frozenset({"secondary:a"})
     assert secondary_add_cap_reached(one_secondary, tight, unit_budget=3) is True
+
+
+def test_s6_structural_retest_hold_is_the_two_bar_break_retest_shape():
+    # F5-D (owner P3 row): 돌파→되돌림→구조 홀드 확인→추가, judged on TWO closed bars. The strong
+    # confirmation = the last bar dips INTO the band and closes back ABOVE it (S3b rejection
+    # mirror); an in-band close = a level still being FOUGHT (the band is ~1 profile bin ≪ fee
+    # floor — quant); a bar that never reached the band is a bare ride, not a retest.
+    from datetime import timedelta
+
+    from auto_trade.manage.adds import _structural_retest_hold
+    from tests.auto_trade.manage.test_payoff import WM
+
+    band = (100.0, 104.0)
+
+    def bar(open_, high, low, close, minutes_ago=3):
+        return CandleBar(
+            open_time=WM - timedelta(minutes=minutes_ago + 3),
+            close_time=WM - timedelta(minutes=minutes_ago),
+            open=open_, high=high, low=low, close=close, volume=10.0,
+        )
+
+    prior_clear = bar(104.5, 106.0, 104.2, 105.0, minutes_ago=6)  # closed ABOVE the band
+    hold = bar(103.2, 105.5, 103.0, 104.8, minutes_ago=3)  # dipped in, closed back above, green
+    assert _structural_retest_hold(Side.LONG, band, (prior_clear, hold)) is True
+    fought = bar(101.5, 105.5, 101.0, 103.0, minutes_ago=3)  # closed INSIDE the band = fought
+    assert _structural_retest_hold(Side.LONG, band, (prior_clear, fought)) is False
+    no_dip = bar(105.0, 106.5, 104.5, 106.0, minutes_ago=3)  # never reached the band
+    assert _structural_retest_hold(Side.LONG, band, (prior_clear, no_dip)) is False
+    no_prior_clear = bar(103.0, 105.5, 102.0, 103.5, minutes_ago=6)  # prior closed inside
+    assert _structural_retest_hold(Side.LONG, band, (no_prior_clear, hold)) is False
+    assert _structural_retest_hold(Side.LONG, band, (hold,)) is False  # needs two closed bars
+    # SHORT mirror.
+    s_band = (96.0, 100.0)
+    s_prior = bar(95.5, 95.8, 94.0, 95.0, minutes_ago=6)  # closed BELOW the band
+    s_hold = bar(95.0, 97.0, 94.5, 95.2, minutes_ago=3)  # wick into the band, closed back below, red
+    assert _structural_retest_hold(Side.SHORT, s_band, (s_prior, s_hold)) is False  # close 95.2 > open 95.0 → not red
+    s_hold_red = bar(95.5, 97.0, 94.5, 95.2, minutes_ago=3)
+    assert _structural_retest_hold(Side.SHORT, s_band, (s_prior, s_hold_red)) is True
+
+
+def test_s6_trigger_label_names_the_branch_that_actually_passed():
+    # grok S2: continuation_break WITHOUT a forward barrier does not pass the continuation branch —
+    # when only the retest branch passes, the evidence must say broken_level_retest, never steal
+    # the continuation label (저널/학습 귀인).
+    from datetime import timedelta
+
+    from tests.auto_trade.manage.test_payoff import WM, _frame, _position
+
+    band = (100.0, 104.0)
+    prior_clear = CandleBar(
+        open_time=WM - timedelta(minutes=9), close_time=WM - timedelta(minutes=6),
+        open=104.5, high=106.0, low=104.2, close=105.0, volume=10.0,
+    )
+    hold = CandleBar(
+        open_time=WM - timedelta(minutes=6), close_time=WM - timedelta(minutes=3),
+        open=103.2, high=105.5, low=103.0, close=104.8, volume=10.0,
+    )
+    facts = classify_add_situations(
+        _frame(mark_price=105.0, position=_position(side=Side.LONG, entry_price=98.0)),
+        planned_add_leg=PlannedAddLeg(leg_id="pyramid:scn-1:0", band=None),
+        has_unknown_orders=False,
+        blocking_fact_present=False,
+        favorable_r=0.8,
+        max_favorable_r=0.85,  # retrace 0.05 < spacing 0.2 -> pullback branch does NOT pass
+        momentum_value=0.5,
+        candles=(prior_clear, hold),
+        config=AddConfig(),
+        favorability=0.5,
+        continuation_break=True,   # break flag up but...
+        forward_barrier=False,     # ...no forward objective -> continuation branch FAILS
+        barrier_room_ok=True,
+        retest_level_band=band,    # retest branch PASSES (2-bar hold shape)
+    )
+    assert facts and facts[0].situation is Situation.PYRAMID_PROOF_READY
+    assert any("trigger:broken_level_retest" in ref for ref in facts[0].evidence_refs)
+
+
+def test_s6_band_prefers_structure_and_clips_above_the_stop():
+    # quant F2: an unclipped band.lo below a ratcheted stop would trip 06 F3 every tick. The
+    # structure-first band clips its far edge to the protective side of current_stop.
+    from datetime import timedelta
+
+    from auto_trade.manage.adds import pyramid_add_band
+    from tests.auto_trade.manage.test_payoff import WM, _frame, _position
+
+    band = (100.0, 104.0)
+    plain = _frame(mark_price=110.0, position=_position(side=Side.LONG, entry_price=98.0))
+    resume = CandleBar(
+        open_time=WM - timedelta(minutes=3), close_time=WM,
+        open=108.0, high=110.5, low=107.5, close=110.0, volume=10.0,
+    )
+    assert pyramid_add_band(plain, (resume,), AddConfig(), retest_level_band=band) == (100.0, 110.0)
+    ratcheted = _frame(
+        mark_price=110.0,
+        position=_position(side=Side.LONG, entry_price=98.0, current_stop=102.0),
+    )
+    lo, hi = pyramid_add_band(ratcheted, (resume,), AddConfig(), retest_level_band=band)
+    assert lo > 102.0 and hi == 110.0  # clipped just above the stop (nextafter)

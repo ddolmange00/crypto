@@ -26,10 +26,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence, Tuple
 
 from auto_trade.levels.models import Level, LevelBook, LevelBookQuality, LevelKind
 from auto_trade.levels.query import (
+    STRUCTURAL_MIN_TIMEFRAME,
     level_horizon_seconds,
     nearest_resistance,
     nearest_support,
@@ -379,6 +380,14 @@ class PyramidStructureReads:
     barrier_room_unjudged: bool = False
     #: Defaults to the trail-conservative value so an omitted read never grants the wide tier.
     continuation_caution: bool = True
+    #: S6 (F5-D, 재설계 — 3렌즈 F1: role은 빌드시점 mark 상대 배정이라 "broken resistance" role-flip
+    #: 쿼리는 프로덕션에서 공집합): the (lo, hi) band of the nearest STRUCTURAL level BEHIND the
+    #: position (LONG = nearest major support below the mark — a freshly reclaimed 구저항 arrives
+    #: here ALREADY role-flipped by the positional builder; SHORT mirror). STRUCTURAL TF filtered
+    #: (position-anchor consumer — 배선규칙). The break→retest SHAPE itself (prior closed bar above
+    #: the band, dip-and-hold bar) is judged by the consumer against closed candles — this field is
+    #: only WHICH structure. ``None`` = no structural level behind the position.
+    retest_level_band: Optional[Tuple[float, float]] = None
 
 
 _NO_STRUCTURE = PyramidStructureReads(
@@ -468,6 +477,20 @@ def pyramid_structure_reads(
     room_ok = _room_ok(
         next_barrier, mark, atr, side, config, structure_unjudged=structure_unjudged
     )
+    # S6 (재설계): the structural level BEHIND the position, via the SAME positional-role query the
+    # trail anchors to (nearest_support/resistance — a reclaimed 구저항 is already SUPPORT in the
+    # book, levels/book.py assigns roles against the build mark). One query SSOT: the retest zone
+    # and the trail anchor can never disagree about which structure backs the position.
+    if side is Side.LONG:
+        behind = nearest_support(
+            level_book, mark, kinds=_MAJOR_BARRIER_KINDS,
+            min_timeframe=STRUCTURAL_MIN_TIMEFRAME,
+        )
+    else:
+        behind = nearest_resistance(
+            level_book, mark, kinds=_MAJOR_BARRIER_KINDS,
+            min_timeframe=STRUCTURAL_MIN_TIMEFRAME,
+        )
     return PyramidStructureReads(
         continuation_break=continuation_break,
         barrier_room_ok=room_ok,
@@ -482,6 +505,7 @@ def pyramid_structure_reads(
         barrier_room_unjudged=next_barrier is None and structure_unjudged,
         # 보호 레인: 측정된 근접만 caution (미판정은 트레일을 조이지 않는다 — 위 필드 주석).
         continuation_caution=next_barrier is not None and not room_ok,
+        retest_level_band=None if behind is None else (behind.lo, behind.hi),
     )
 
 

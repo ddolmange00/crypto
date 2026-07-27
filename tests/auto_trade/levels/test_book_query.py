@@ -169,3 +169,21 @@ def test_missing_mark_returns_explicit_unusable_empty_book():
     assert book.quality is LevelBookQuality.UNUSABLE
     assert not book.supports and not book.resistances and not book.nodes
     assert "mark" in book.errors[0]
+
+
+# ==================== S6 — positional-role contract (F1 lock) ====================
+
+
+def test_s6_builder_assigns_roles_positionally_against_the_build_mark():
+    # 3렌즈 F1 lock: the PRODUCER's role is positional — every resistance sits at/above the build
+    # mark and every support below it. This is the invariant that made a "broken resistance below
+    # the mark" role-flip query a production no-op (the reclaimed level is ALREADY a support), and
+    # it is why the S6 retest band reads nearest_support/resistance instead. If role assignment
+    # ever becomes structural (non-positional), this lock fires and the S6 consumers must be
+    # re-judged.
+    book = build_level_book(_snapshot(), LevelConfig())
+    assert book.quality is not LevelBookQuality.UNUSABLE
+    mark = 105.0  # the fixture snapshot's mark field (see _snapshot)
+    assert book.supports and book.resistances
+    assert all(level.mid < mark for level in book.supports)
+    assert all(level.mid >= mark for level in book.resistances)

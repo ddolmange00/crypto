@@ -491,3 +491,27 @@ def test_unjudged_structure_blocks_the_pyramid_but_never_tightens_the_runner_tra
     )
     assert unusable.continuation_caution is True
     assert _slack(unusable, trail_config) == pytest.approx(trail_config.trail_runner_slack)
+
+
+# ==================== S6 — retest structure band (positional-role read) ====================
+
+
+def test_s6_structure_reads_expose_the_positional_band_behind_the_position():
+    # The retest band = the nearest STRUCTURAL level behind the position via the SAME
+    # positional-role query the trail anchors to (a reclaimed 구저항 arrives here already
+    # role-flipped by the builder — F1 lock in test_book_query). SHORT mirrors; nothing behind
+    # -> None.
+    book = _book(supports=(_hvn_support(100.0, 102.0, 104.0),))
+    reads = pyramid_structure_reads(
+        _long_frame(110.0), book, (_bar(low=108.0, high=111.0, close=110.5),), config=CFG
+    )
+    assert reads.retest_level_band == (100.0, 104.0)
+    short_book = _book(resistances=(_hvn_resistance(96.0, 98.0, 100.0),))
+    short_reads = pyramid_structure_reads(
+        _short_frame(90.0), short_book, (_bar(low=89.0, high=91.0, close=89.5),), config=CFG
+    )
+    assert short_reads.retest_level_band == (96.0, 100.0)
+    empty = pyramid_structure_reads(
+        _long_frame(110.0), _book(), (_bar(low=108.0, high=111.0, close=110.5),), config=CFG
+    )
+    assert empty.retest_level_band is None

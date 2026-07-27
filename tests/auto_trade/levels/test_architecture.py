@@ -42,6 +42,12 @@ _UNFILTERED_CONSUMERS = {
     # M3 봉·M3 ATR 이 레벨을 심판한다 -> 레벨만 H1 로 올리면 자·피심판자 스케일이 어긋난다.
     "manage/barrier_facts.py": 6,
 }
+# S6: barrier_facts 는 위 6곳(심판-대상, 미필터)에 더해 위치-앵커 호출 2곳을 갖는다 —
+# pyramid_structure_reads 의 retest_level_band (포지션 뒤 구조 밴드, long/short). 심판은 소비자
+# (adds._structural_retest_hold, 닫힌 M3 봉 2개)가 하지만 밴드 자체는 위치 앵커라 필터 대상.
+_MIXED_CONSUMERS = {
+    "manage/barrier_facts.py": (2, 6),
+}
 # 무기 blueprint 는 이제 nearest_* 를 전혀 쓰지 않는다 — TP 목표 선택은 비용 하한을 가진 공유
 # 프리미티브(scenario/geometry_primitives/structural_target.py)가 SSOT 다. 여기 무기가 다시
 # 나타나면 누군가 그 프리미티브를 우회한 것이다.
@@ -77,6 +83,7 @@ def test_structural_filter_is_applied_to_exactly_the_declared_call_sites():
     expected = {
         **{k: (v, 0) for k, v in _FILTERED_CONSUMERS.items()},
         **{k: (0, v) for k, v in _UNFILTERED_CONSUMERS.items()},
+        **_MIXED_CONSUMERS,
     }
     assert sites == expected, (
         "nearest_support/nearest_resistance 호출부가 바뀌었습니다. 새 호출부는 "
