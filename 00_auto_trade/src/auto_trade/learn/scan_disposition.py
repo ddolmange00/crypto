@@ -784,6 +784,8 @@ class SqliteScanDispositionStore:
                     ON scan_dispositions (symbol, strategy_id, side, seq);
                 CREATE INDEX IF NOT EXISTS idx_scan_dispositions_span
                     ON scan_dispositions (first_event_time, last_event_time);
+                CREATE INDEX IF NOT EXISTS idx_scan_dispositions_observed
+                    ON scan_dispositions (symbol, side, regime, last_observed_at);
                 """
             )
         finally:
@@ -1061,6 +1063,7 @@ class SqliteScanDispositionStore:
         regime: str,
         window_start: datetime,
         window_end: datetime,
+        include_peers: bool = True,
     ) -> BaselineArrivalRate:
         """The λ̂ denominator for one ``(symbol, regime, side)`` over a window (S7 §5.3 — pure read).
 
@@ -1090,10 +1093,13 @@ class SqliteScanDispositionStore:
         (c) ``strategy_count``/``peer_symbol_count`` are ANY-INTERSECT cardinalities (unweighted
         COUNT DISTINCT) — an edge-grazing run counts fully toward diversity.
 
-        Aggregated in SQLite over ``idx_scan_dispositions_span``; the peer aggregate is the same query
-        with ``symbol <> ?``, so both sides of a shrinkage estimate come from ONE definition instead of a
-        consumer re-deriving the prior differently. Read-only — this plane is never on a decision path,
-        and nothing here writes.
+        Aggregated in SQLite over ``idx_scan_dispositions_observed`` (the observed_at-axis index —
+        ``idx_scan_dispositions_span`` indexes the EVENT axis this query no longer filters on; 검수
+        S2 정정). The peer aggregate is the same query with ``symbol <> ?`` — an unavoidable
+        near-full scan — so both sides of a shrinkage estimate come from ONE definition; a caller
+        that reads only the OWN cell (S8's per-tick expectation) passes ``include_peers=False`` and
+        skips that scan entirely (peer fields come back 0 / ``peer_rate_per_observation`` None).
+        Read-only — this plane is feeding a decision input since S8, but never writes.
         """
         symbol = _text(symbol, "symbol").upper()
         regime = _text(regime, "regime")
@@ -1149,9 +1155,11 @@ class SqliteScanDispositionStore:
             own = connection.execute(
                 query.format(comparison="="), parameters
             ).fetchone()
-            peer = connection.execute(
-                query.format(comparison="<>"), parameters
-            ).fetchone()
+            peer = (
+                connection.execute(query.format(comparison="<>"), parameters).fetchone()
+                if include_peers
+                else None
+            )
         finally:
             connection.close()
         return BaselineArrivalRate(
@@ -1163,9 +1171,9 @@ class SqliteScanDispositionStore:
             candidate_count=float(own["candidates"]),
             observation_count=float(own["observations"]),
             strategy_count=int(own["strategies"]),
-            peer_candidate_count=float(peer["candidates"]),
-            peer_observation_count=float(peer["observations"]),
-            peer_symbol_count=int(peer["symbols"]),
+            peer_candidate_count=0.0 if peer is None else float(peer["candidates"]),
+            peer_observation_count=0.0 if peer is None else float(peer["observations"]),
+            peer_symbol_count=0 if peer is None else int(peer["symbols"]),
         )
 
     def observation_count(self) -> int:

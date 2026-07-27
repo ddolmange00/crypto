@@ -169,7 +169,13 @@ from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
-from auto_trade.manage.signal_flow import SignalFlowCensus, signal_arrivals
+from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
+from auto_trade.manage.signal_flow import (
+    SignalFlowCensus,
+    SignalFlowExcess,
+    flow_excess,
+    signal_arrivals,
+)
 from auto_trade.manage.reverse import (
     TERMINAL_STATES as REVERSE_TERMINAL_STATES,
     ReverseProposal,
@@ -853,6 +859,10 @@ class ManageExecutionPipeline:
         invalidation_decisiveness_config: Optional[InvalidationDecisivenessConfig] = None,
         candle_timeframe: Timeframe = Timeframe.M3,
         reversal_htf_timeframe: Timeframe = Timeframe.H1,
+        # S8: the λ̂ plane (scan_dispositions) for the flow-excess judgment. None = the excess reads
+        # None everywhere = every S8 consumer keeps its pre-S8 shape (계측만 있는 조립도 무결).
+        scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
+        signal_baseline_window_hours: float = 24.0,
         protection_expiry: timedelta = timedelta(minutes=5),
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
@@ -961,6 +971,8 @@ class ManageExecutionPipeline:
         self._profit_barrier_config = profit_barrier_config or ProfitBarrierConfig()
         self._candle_timeframe = candle_timeframe
         self._reversal_htf_timeframe = reversal_htf_timeframe
+        self._scan_disposition_store = scan_disposition_store
+        self._signal_baseline_window_hours = float(signal_baseline_window_hours)
         self._protection_expiry = protection_expiry
         self._lease_ttl = lease_ttl
         self._depth_limit = depth_limit
@@ -1403,6 +1415,14 @@ class ManageExecutionPipeline:
             bars_held=bars_held,
             has_unknown_orders=has_unknown_orders,
         )
+        # S8: the arrival census is read BEFORE the tick (it is now a decision input, not only the
+        # journal's) and the SAME read is reused for the decision record below — one read per tick.
+        signal_census = self._signal_flow_census(frame)
+        signal_excess = self._signal_flow_excess_read(
+            frame,
+            signal_census,
+            snapshot.market_conditions.primary_regime.value,
+        )
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -1410,6 +1430,7 @@ class ManageExecutionPipeline:
             conviction=conviction,
             config=self._payoff_config,
             now=now,
+            signal_flow_excess=signal_excess,
             directive_ttl_sec=self._protection_expiry.total_seconds(),
             favorable_r=favorable_r,
             max_favorable_r=max_favorable_r,
@@ -1478,13 +1499,12 @@ class ManageExecutionPipeline:
                 entry.route,
                 entry.reason,
             )
-        # S7 SignalFlow census (계측 전용 — 소비자 0). READ ONLY here, and read AFTER ``plan`` already
-        # exists, so the plane provably cannot shape this tick's decision: the only consumer of its
-        # value is the decision record below. The WRITE is deliberately downstream of execution (see
-        # ``_record_signal_arrivals`` past ``_execute_plan``) — a WAL reader never waits on a lock,
-        # whereas a write to this DB in front of a risk-REDUCING action could (측정은 실행 앞을 막지
-        # 않는다, the same ordering the kill-exit valuation lane was corrected to).
-        signal_census = self._signal_flow_census(frame)
+        # S8: the census IS a decision input now — it was read ONCE above (before ``run_manage_tick``)
+        # and that same read feeds both the tick and this record (no second read = no intra-tick
+        # drift between what was judged and what is journalled). The WRITE stays deliberately
+        # downstream of execution (see ``_record_signal_arrivals`` past ``_execute_plan``) — a WAL
+        # reader never waits on a lock, whereas a write to this DB in front of a risk-REDUCING
+        # action could (측정은 실행 앞을 막지 않는다).
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
         self._record_decision(
@@ -1502,6 +1522,10 @@ class ManageExecutionPipeline:
             # S7: what the strategy layer was saying about this symbol while the decision was taken
             # (None when the plane could not measure -> the record is byte-identical to a pre-slice one).
             signal_flow=signal_census,
+            # S8: the judgment that census fed this tick + the λ̂ expectations it was judged against —
+            # the ONLY durable trace of the excess seam (검수 S2: the expectation is not
+            # reconstructible post-hoc from the run-compressed plane).
+            signal_flow_excess=signal_excess,
         )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(plan, position, mark, lease, now)
@@ -1570,6 +1594,7 @@ class ManageExecutionPipeline:
         pending: Optional[LifecyclePendingFacts] = None,
         cell_key: Optional[CellKey] = None,
         signal_flow: Optional[SignalFlowCensus] = None,
+        signal_flow_excess: Optional["SignalFlowExcess"] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1694,6 +1719,8 @@ class ManageExecutionPipeline:
                 cell_key=cell_key,
                 # S7: the signal-arrival census (None -> the four keys stay absent).
                 signal_flow=signal_flow,
+                # S8: the excess judgment + its λ̂ expectations (None / all-None -> keys stay absent).
+                signal_flow_excess=signal_flow_excess,
                 # S3: the barrier-bank suppression audit (None -> the key stays absent) — the only
                 # durable trace of an approach-suppressed bank tick (sensor-off REFUTE fix).
                 barrier_bank_suppressed=plan.barrier_bank_suppressed,
@@ -4579,6 +4606,91 @@ class ManageExecutionPipeline:
                 exc_info=True,
             )
             return None
+
+    def _signal_flow_excess_read(
+        self,
+        frame: ManageFrame,
+        census: Optional["SignalFlowCensus"],
+        regime_value: Optional[str],
+    ):
+        """The S8 excess judgment inputs: census + the λ̂-implied expectation, both measured (pure
+        comparison in ``signal_flow.flow_excess``). ``None`` store / unmeasurable baseline -> the
+        excess is None-everywhere and every consumer keeps its pre-S8 shape. Fail-soft like every
+        instrument read — never aborts the protective tick.
+
+        Known residual (검수 S2 — 문서 lock, 침묵 금지): the census NUMERATOR is regime-blind (the
+        arrival rows carry no regime), while the expectation is conditioned on the CURRENT regime —
+        a window that spans a regime flip counts arrivals minted under the old regime against the
+        new regime's expectation. Aligning the axes needs regime stamped on the arrival rows
+        (schema, census slice); until then the exposure ``>= 1.0`` gate above bounds the worst
+        case (a freshly-flipped regime abstains instead of igniting). LIVE-ONLY read: both queries
+        end at this frame's ``observed_at``; a REPLAY consumer must add an ``available_at``
+        knowledge-time policy first (the store's own contract — it deliberately does not have one).
+        """
+        if census is None or self._scan_disposition_store is None:
+            return SignalFlowExcess(same_excess=None, opposite_excess=None)
+        try:
+            position = frame.position
+            regime = regime_value
+            if not regime:
+                return SignalFlowExcess(same_excess=None, opposite_excess=None)
+            opposite_side = Side.SHORT if position.side is Side.LONG else Side.LONG
+            # DISJOINT baseline (검수 S2): the λ̂ window ends where the arrival window BEGINS — a
+            # baseline that includes the window under test is dragged toward the very rate it must
+            # judge (a 20h swing window overlapped 83% of a wall-clock 24h baseline; self-diluting,
+            # style-dependent power). Now baseline = [window_start − dial, window_start), test =
+            # [window_start, as_of] — independent by construction at every thesis timeframe.
+            baseline_end = census.window_start
+            baseline_start = baseline_end - timedelta(
+                hours=self._signal_baseline_window_hours
+            )
+
+            def expected_for(side: Side) -> Optional[float]:
+                # 자가캐치 (S8): each direction judged against its OWN side's λ̂ — opposite
+                # arrivals are the opposite side's engines firing, a different process.
+                baseline = self._scan_disposition_store.baseline_arrival_rate(
+                    symbol=position.symbol,
+                    side=side,
+                    regime=regime,
+                    window_start=baseline_start,
+                    window_end=baseline_end,
+                    include_peers=False,
+                )
+                rate = baseline.rate_per_observation
+                if rate is None or rate <= 0.0:
+                    # 검수 S1 (3채널 합류, live-확증): a confidently-measured ZERO rate cannot
+                    # calibrate a strict-> excess — count 1 would "exceed" no evidence exactly on
+                    # the thinnest cells (live probe: 6/20 cells at λ̂=0, all short x trend).
+                    return None
+                arrivals_window = self._scan_disposition_store.baseline_arrival_rate(
+                    symbol=position.symbol,
+                    side=side,
+                    regime=regime,
+                    window_start=census.window_start,
+                    window_end=census.as_of,
+                    include_peers=False,
+                )
+                if arrivals_window.observation_count < 1.0:
+                    # The store's own whole-observation gate, applied to the EXPOSURE term too
+                    # (검수 S1): a regime that just began has ~zero conditioned observations in the
+                    # window -> expected = λ̂ × ~0 -> the vacuous excess reopens. A straddling
+                    # crumb is not exposure (store docstring), so neither is it here.
+                    return None
+                return rate * arrivals_window.observation_count
+
+            return flow_excess(
+                census,
+                expected_same=expected_for(position.side),
+                expected_opposite=expected_for(opposite_side),
+            )
+        except Exception:  # noqa: BLE001 — an instrument never aborts a protective tick
+            logger.warning(
+                "signal-flow excess unavailable for position=%s (frame=%s)",
+                frame.position.position_id,
+                frame.frame_id,
+                exc_info=True,
+            )
+            return SignalFlowExcess(same_excess=None, opposite_excess=None)
 
     def _record_signal_arrivals(
         self, frame: ManageFrame, reads: Sequence[FreshScenarioRead]

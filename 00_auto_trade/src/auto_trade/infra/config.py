@@ -136,6 +136,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         "manage.secondary_max_adds_per_position",
         # 구조 배리어 익절 (manage/barrier_facts.py):
         "manage.profit_barrier_min_favorable_r",
+        "manage.signal_baseline_window_hours",
         "risk.edge_slope",
         # ── 포지션 사이징·노출 한도 다이얼 (대표님 2026-07-26: "사이즈를 키우고 싶다 — 일단 설정화만
         # 해두고 값은 그대로") ────────────────────────────────────────────────────────────────
@@ -272,6 +273,7 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "manage.secondary_max_adds_per_position": (0.0, 20.0),
         # 구조 배리어 거부 익절의 승자 하한(현재 0.3R).
         "manage.profit_barrier_min_favorable_r": (0.0, 5.0),
+        "manage.signal_baseline_window_hours": (1.0, 168.0),
         "risk.edge_slope": (0.0, 1.0),
         # 사이징 한도 bounds — 위로 열되(대표님 "키우고 싶다") 오타성 폭주는 막는 천장.
         # bounds 는 lower-EXCLUSIVE (low, high] 라 0 은 항상 거부된다.

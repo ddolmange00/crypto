@@ -30,7 +30,7 @@ from auto_trade.manage.journal import (
     serialize_decision_record,
 )
 from auto_trade.manage.models import Situation
-from auto_trade.manage.signal_flow import SignalFlowCensus
+from auto_trade.manage.signal_flow import SignalFlowCensus, SignalFlowExcess
 from tests.auto_trade.manage.test_service import _frame, _position, _run
 
 _CENSUS_KEYS = (
@@ -55,7 +55,9 @@ def _census(
     )
 
 
-def _record(position, *, signal_flow=None, **frame_kwargs) -> ManageDecisionRecord:
+def _record(
+    position, *, signal_flow=None, signal_flow_excess=None, **frame_kwargs
+) -> ManageDecisionRecord:
     frame = _frame(position, **frame_kwargs)
     plan = _run(frame)
     return build_decision_record(
@@ -67,6 +69,7 @@ def _record(position, *, signal_flow=None, **frame_kwargs) -> ManageDecisionReco
         favorable_r=0.4,
         max_favorable_r=0.9,
         signal_flow=signal_flow,
+        signal_flow_excess=signal_flow_excess,
     )
 
 
@@ -212,3 +215,75 @@ def test_a_pre_slice_row_still_decodes_and_keeps_its_digest() -> None:
 
     assert restored == entry
     assert decision_record_digest(restored) == decision_record_digest(entry)
+
+
+# ── S8 — the excess judgment on the decision row ──────────────────────────────────────────────────
+
+_EXCESS_KEYS = (
+    "signal_same_excess",
+    "signal_same_expected",
+    "signal_opposite_excess",
+    "signal_opposite_expected",
+)
+
+
+def _excess(**kwargs) -> SignalFlowExcess:
+    base = dict(
+        same_excess=True,
+        opposite_excess=False,
+        expected_same=2.5,
+        expected_opposite=0.8,
+    )
+    base.update(kwargs)
+    return SignalFlowExcess(**base)
+
+
+def test_the_excess_journals_its_verdicts_and_expectations_as_provenance() -> None:
+    # 검수 S2 (sensor-off): the expectation reads the run-compressed scan plane at THIS instant and
+    # is not reconstructible post-hoc — without these keys §5.7's falsification test can never run.
+    # PROVENANCE like the census: the λ̂ plane advances between two ticks of one frozen frame.
+    for key in _EXCESS_KEYS:
+        assert key in _SPARSE_KEYS
+        assert key in _PROVENANCE_KEYS
+
+    entry = _record(_position(), signal_flow=_census(), signal_flow_excess=_excess())
+    payload = json.loads(serialize_decision_record(entry))
+
+    assert payload["signal_same_excess"] is True
+    assert payload["signal_same_expected"] == 2.5
+    assert payload["signal_opposite_excess"] is False
+    assert payload["signal_opposite_expected"] == 0.8
+    assert deserialize_decision_record(serialize_decision_record(entry)) == entry
+
+    bare = _record(_position(), signal_flow=_census())
+    assert decision_record_digest(entry) == decision_record_digest(bare)
+
+
+def test_a_half_measured_excess_journals_only_its_measured_side() -> None:
+    # Independent missingness (결측=판정 없음): one side's baseline unmeasurable -> that side's keys
+    # stay absent while the measured side persists — absence IS the record.
+    entry = _record(
+        _position(),
+        signal_flow=_census(),
+        signal_flow_excess=_excess(opposite_excess=None, expected_opposite=None),
+    )
+    payload = json.loads(serialize_decision_record(entry))
+
+    assert payload["signal_same_excess"] is True
+    assert "signal_opposite_excess" not in payload
+    assert "signal_opposite_expected" not in payload
+
+
+def test_a_verdict_without_its_expectation_is_rejected() -> None:
+    entry = _record(_position(), signal_flow=_census(), signal_flow_excess=_excess())
+
+    with pytest.raises(ValueError, match="must be set together"):
+        dataclasses.replace(entry, signal_same_expected=None)
+    with pytest.raises(ValueError, match="must be set together"):
+        dataclasses.replace(entry, signal_opposite_excess=None)
+
+
+def test_an_excess_without_its_census_is_rejected() -> None:
+    # A judgment without the counts it judged would be unauditable.
+    with pytest.raises(ValueError, match="requires the signal census"):
+        _record(_position(), signal_flow=None, signal_flow_excess=_excess())

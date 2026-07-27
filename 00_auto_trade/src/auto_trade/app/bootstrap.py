@@ -89,6 +89,7 @@ from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore
 from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
 from auto_trade.levels.config import LevelConfig
+from auto_trade.manage.signal_flow import SIGNAL_BASELINE_WINDOW_HOURS_KEY
 from auto_trade.manage.adds import AddConfig
 from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.disqualifiers import DisqualifierConfig
@@ -741,6 +742,12 @@ def build_runtime(
         effect_store=effect_store,
         scenario_store=scenario_store,
         snapshot_source=registry,
+        # S8: the λ̂ plane for the flow-excess judgment (same store the scan pipeline writes) + the
+        # registered baseline-window dial (a measurement-window choice, C6).
+        scan_disposition_store=scan_disposition_store,
+        signal_baseline_window_hours=float(
+            config.numeric_tuning.get(SIGNAL_BASELINE_WINDOW_HOURS_KEY, 24.0)
+        ),
         # Same mark-freshness SSOT the registry + watch tick use: the manage tick refuses to act on a
         # frame older than this bound (layer parity — a stale frame HOLDs instead of rearm/reduce/ADD).
         mark_freshness_policy=mark_freshness_policy,

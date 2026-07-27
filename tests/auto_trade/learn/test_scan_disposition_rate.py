@@ -394,3 +394,39 @@ def test_a_crumb_of_an_observation_is_not_a_sample(tmp_path) -> None:
     assert 0 < grazing.observation_count < 1.0  # a crumb intersects...
     assert grazing.rate_per_second is None  # ...but it is not a sample
     assert grazing.rate_per_observation is None
+
+
+def test_include_peers_false_skips_the_peer_scan_and_zeroes_peer_fields(tmp_path) -> None:
+    # 검수 S2 (핫패스 비용): the peer aggregate is a near-full scan (``symbol <> ?`` defeats every
+    # index prefix) and S8 reads only the OWN cell — the flag must skip that query entirely, and the
+    # zeroed peer fields must keep ``peer_rate_per_observation`` at None (not a fake measured zero).
+    store = _store(tmp_path)
+    _write(store, _candidate())
+    _write(
+        store,
+        _candidate(symbol="ETHUSDT", frame_id="frame-2", scenario_id="scn-2", opinion_id="op-2"),
+    )
+
+    with_peers = store.baseline_arrival_rate(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        regime="trend",
+        window_start=BASE - timedelta(minutes=30),
+        window_end=BASE + timedelta(minutes=30),
+    )
+    own_only = store.baseline_arrival_rate(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        regime="trend",
+        window_start=BASE - timedelta(minutes=30),
+        window_end=BASE + timedelta(minutes=30),
+        include_peers=False,
+    )
+
+    assert own_only.candidate_count == with_peers.candidate_count
+    assert own_only.observation_count == with_peers.observation_count
+    assert own_only.rate_per_observation == with_peers.rate_per_observation
+    assert own_only.peer_candidate_count == 0.0
+    assert own_only.peer_observation_count == 0.0
+    assert own_only.peer_symbol_count == 0
+    assert own_only.peer_rate_per_observation is None

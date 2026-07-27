@@ -196,6 +196,108 @@ class SignalFlowCensus:
         return self.as_of - timedelta(seconds=self.window_seconds)
 
 
+#: Registered operator dial (C6): the LONG baseline window (hours) the app measures λ̂ over before
+#: comparing this position's arrival window against it. A measurement-window choice (forward-reweight
+#: target), not a judgment threshold; the registry locks the key + bounds (infra/config).
+SIGNAL_BASELINE_WINDOW_HOURS_KEY = "manage.signal_baseline_window_hours"
+
+#: Structural diversity floor for an excess verdict — NOT a tuned threshold: §5.5-1's own contract
+#: (alpha = 1.0, "같은 무기 10회 = 실효 1회") makes a single-weapon flow effectively ONE arrival, so
+#: "diversity exists at all" is the minimal structural requirement (2 distinct weapons), the same
+#: judgment the census fields were built around.
+_EXCESS_MIN_WEAPONS = 2
+
+
+@dataclass(frozen=True)
+class SignalFlowExcess:
+    """The S8 judgment form of the census: is the flow RUNNING ABOVE its own measured base rate?
+
+    Parameter-free by design (§5.3's own honesty note): the z-score form needs ``z_ref`` and a
+    shrinkage ``k`` that are UNCONFIRMED priors — wiring them before the census has chosen them
+    would bake an invented constant into the very measurement it must come from. What CAN be judged
+    today with measured quantities only: ``count > expected`` (a strict excess over the λ̂-implied
+    expectation, both sides measured) AND ``weapons >= 2`` (diversity exists — structural, above).
+    ``None`` = unmeasurable (no census / no baseline) = never a judgment (결측=발화 없음).
+    """
+
+    same_excess: Optional[bool]
+    opposite_excess: Optional[bool]
+    #: The λ̂-implied expectations the verdicts were judged against (journal durability — 검수 S2:
+    #: the expectation depends on the run-compressed scan plane at this instant and is NOT
+    #: reconstructible post-hoc; without it the design's own falsification test [§5.7 반대압력
+    #: 코호트 비교] can never run). ``None`` whenever the matching verdict is ``None``.
+    expected_same: Optional[float] = None
+    expected_opposite: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        for name in ("same_excess", "opposite_excess"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"{name} must be a bool or None")
+        for name in ("expected_same", "expected_opposite"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0.0
+            ):
+                raise ValueError(f"{name} must be a finite positive float or None")
+
+
+def flow_excess(
+    census: Optional[SignalFlowCensus],
+    *,
+    expected_same: Optional[float],
+    expected_opposite: Optional[float],
+) -> SignalFlowExcess:
+    """Judge both flow directions against their OWN measured expectations (pure).
+
+    Each expectation = that SIDE's baseline ``rate_per_observation`` (long window) x the arrival
+    window's cell-observation count — the exposure-normalized λ̂·w of §5.3, all measured. The two
+    sides carry SEPARATE baselines (자가캐치, S8): OPPOSITE arrivals are fires of the OPPOSITE
+    side's engines, so judging them against the position side's λ̂ would compare against the wrong
+    process entirely (a long-heavy regime's low short-λ̂ would make every opposite arrival look
+    like an excess). ``None`` expectation -> that verdict ``None`` (independent missingness).
+    """
+    if census is None:
+        return SignalFlowExcess(same_excess=None, opposite_excess=None)
+
+    def normalize(expected: Optional[float]) -> Optional[float]:
+        # A NON-POSITIVE expectation cannot ground a strict-> excess: against 0 a single arrival
+        # "exceeds" no evidence at all (3채널 검수 S1 — live 2026-07-27 probe: 6/20 (symbol, side,
+        # regime) cells sit at a confidently-measured λ̂ = 0, all short x trend; count 1 > 0.0 would
+        # ignite REVERSAL's 4th category on exactly the cells with the least evidence). Zero rate =
+        # unmeasurable EXCESS (not unmeasurable rate) -> abstain.
+        if expected is None or not math.isfinite(expected) or expected <= 0.0:
+            return None
+        return float(expected)
+
+    exp_same = normalize(expected_same)
+    exp_opposite = normalize(expected_opposite)
+
+    def judge(count: int, weapons: int, expected: Optional[float]) -> Optional[bool]:
+        if expected is None:
+            return None
+        # RAW count vs RAW baseline numerator — deliberately consistent (검수 S2): the baseline's
+        # ``candidate_count`` is undeflated, so deflating only this side by §5.5's alpha would bias
+        # the comparison. The alpha=1.0 discipline enters as the STRUCTURAL floor below (>=2 distinct
+        # weapons), not as count arithmetic; effective-count deflation on BOTH sides stays
+        # census-pending, same discipline as z_ref.
+        return count > expected and weapons >= _EXCESS_MIN_WEAPONS
+
+    return SignalFlowExcess(
+        same_excess=judge(census.same_count, census.same_weapons, exp_same),
+        opposite_excess=judge(
+            census.opposite_count, census.opposite_weapons, exp_opposite
+        ),
+        expected_same=exp_same,
+        expected_opposite=exp_opposite,
+    )
+
+
 def signal_arrivals(
     frame: ManageFrame,
     reads: Iterable[FreshScenarioRead],
@@ -250,6 +352,9 @@ def signal_arrivals(
 
 
 __all__ = [
+    "SIGNAL_BASELINE_WINDOW_HOURS_KEY",
+    "SignalFlowExcess",
+    "flow_excess",
     "SignalArrival",
     "SignalFlowCensus",
     "cluster_map_degenerate",

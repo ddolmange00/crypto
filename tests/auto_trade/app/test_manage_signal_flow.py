@@ -21,6 +21,7 @@ from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.manage.charter import CharterBook, resolve_management_charter
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.secondary import FreshScenarioRead
+from auto_trade.manage.signal_flow import SignalFlowCensus
 from auto_trade.scenario.models import ExitStyle, ManagementCharterSpec, ThesisKind
 from auto_trade.strategy.models import Side
 
@@ -270,3 +271,131 @@ def test_the_calibration_tick_reaps_the_arrival_plane() -> None:
     RuntimeTicks._run_calibration_sync(lane, NOW)
 
     assert calls == [NOW]
+
+
+# ─────────────────────────── S8 — the excess read (λ̂ expectation judge) ───────────────────────────
+
+
+def _census(*, same=(3, 2), opposite=(3, 2), window_seconds=600.0) -> SignalFlowCensus:
+    return SignalFlowCensus(
+        as_of=NOW,
+        window_seconds=window_seconds,
+        same_count=same[0],
+        same_weapons=same[1],
+        opposite_count=opposite[0],
+        opposite_weapons=opposite[1],
+    )
+
+
+class _SideStore:
+    """λ̂ differs per side — the fixture that DISTINGUISHES the per-side axis from a shared one."""
+
+    def __init__(self, rates, observation_count=10.0):
+        self.rates = rates
+        self.observation_count = observation_count
+        self.calls: list[tuple] = []
+
+    def baseline_arrival_rate(
+        self, *, symbol, side, regime, window_start, window_end, include_peers=True
+    ):
+        assert include_peers is False  # S8 reads only the OWN cell — the peer scan is skipped
+        self.calls.append((side, window_start, window_end))
+        return SimpleNamespace(
+            rate_per_observation=self.rates[side],
+            observation_count=self.observation_count,
+        )
+
+
+def _excess_lane(store, *, hours=24.0):
+    return SimpleNamespace(
+        _scan_disposition_store=store, _signal_baseline_window_hours=hours
+    )
+
+
+def test_each_direction_is_judged_against_its_own_sides_baseline() -> None:
+    # 자가캐치 lock (S8): OPPOSITE arrivals are the OPPOSITE side's engines firing — a different
+    # process. LONG λ̂ high (expected 10 > count 3 -> no excess), SHORT λ̂ low (expected 1 < count 3
+    # -> excess). A shared-baseline regression makes both verdicts equal and fails here.
+    store = _SideStore({Side.LONG: 1.0, Side.SHORT: 0.1})
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(store), _frame(charter=_charter()), _census(), "trend"
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (False, True)
+    # The judged expectations are carried on the verdict (journal durability).
+    assert (excess.expected_same, excess.expected_opposite) == (10.0, 1.0)
+    # The axes themselves: per side, one DISJOINT baseline query (ending where the arrival window
+    # BEGINS — a baseline overlapping the window under test would be dragged toward the very rate
+    # it judges) and one arrivals-window exposure query.
+    census = _census()
+    assert store.calls == [
+        (Side.LONG, census.window_start - timedelta(hours=24), census.window_start),
+        (Side.LONG, census.window_start, NOW),
+        (Side.SHORT, census.window_start - timedelta(hours=24), census.window_start),
+        (Side.SHORT, census.window_start, NOW),
+    ]
+
+
+def test_an_unmeasurable_baseline_abstains_per_side_not_globally() -> None:
+    # Independent missingness: LONG λ̂ unmeasurable (<1.0-observation gate upstream -> rate None)
+    # must NOT poison the SHORT verdict — and must not issue the arrivals-window query either.
+    store = _SideStore({Side.LONG: None, Side.SHORT: 0.1})
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(store), _frame(charter=_charter()), _census(), "trend"
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (None, True)
+    assert [side for side, *_ in store.calls] == [Side.LONG, Side.SHORT, Side.SHORT]
+
+
+def test_a_store_fault_degrades_to_no_judgment() -> None:
+    class _Broken:
+        def baseline_arrival_rate(self, **kwargs):
+            raise RuntimeError("database is locked")
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(_Broken()), _frame(charter=_charter()), _census(), "trend"
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (None, None)
+
+
+def test_no_regime_means_no_baseline_query_at_all() -> None:
+    # λ̂ is a (symbol, side, regime) cell rate — without the regime key the cell does not exist,
+    # and the read must abstain BEFORE touching the store (no mis-keyed query).
+    store = _SideStore({Side.LONG: 1.0, Side.SHORT: 1.0})
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(store), _frame(charter=_charter()), _census(), None
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (None, None)
+    assert store.calls == []
+
+
+def test_a_zero_measured_rate_abstains_instead_of_igniting() -> None:
+    # 3채널 검수 S1 (live-확증: 6/20 cells at λ̂=0, all short x trend): a confidently-measured ZERO
+    # base rate makes strict-> vacuous — count 1 would "exceed" no evidence. Zero rate -> abstain,
+    # exactly like an unmeasurable one.
+    store = _SideStore({Side.LONG: 1.0, Side.SHORT: 0.0})
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(store), _frame(charter=_charter()), _census(), "trend"
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (False, None)
+
+
+def test_a_crumb_exposure_window_abstains() -> None:
+    # 검수 S1: a regime that just began has ~zero conditioned observations in the arrival window ->
+    # expected = λ̂ x ~0 -> the vacuous excess would reopen. The store's own whole-observation gate
+    # applies to the exposure term too.
+    store = _SideStore({Side.LONG: 0.5, Side.SHORT: 0.5}, observation_count=0.4)
+
+    excess = ManageExecutionPipeline._signal_flow_excess_read(
+        _excess_lane(store), _frame(charter=_charter()), _census(), "trend"
+    )
+
+    assert (excess.same_excess, excess.opposite_excess) == (None, None)

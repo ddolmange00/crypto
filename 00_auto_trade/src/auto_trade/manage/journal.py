@@ -47,7 +47,7 @@ from auto_trade.manage.lifecycle import (
 )
 from auto_trade.manage.models import ManageDecision
 from auto_trade.manage.ports import ManageFrame
-from auto_trade.manage.signal_flow import SignalFlowCensus
+from auto_trade.manage.signal_flow import SignalFlowCensus, SignalFlowExcess
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -246,6 +246,18 @@ class ManageDecisionRecord:
     signal_same_weapons: Optional[int] = None
     signal_opposite_count: Optional[int] = None
     signal_opposite_weapons: Optional[int] = None
+    # ---- S8 excess judgment (2026-07-27) ----------------------------------------------------------
+    # The verdicts the census fed THIS tick + the λ̂-implied expectations they were judged against.
+    # PROVENANCE like the census (the expectation reads a durable plane that advances between two
+    # ticks of one frozen frame) and INDEPENDENTLY sparse per direction: a side whose baseline was
+    # unmeasurable journals nothing for that side (결측=판정 없음 — the absence IS the record).
+    # Without these the S8 seam is durably unobservable (검수 S2): the expectation depends on the
+    # run-compressed scan plane at that instant and cannot be reconstructed post-hoc, so §5.7's own
+    # falsification test (반대압력 코호트 후속수익 비교) needs them journalled at decision time.
+    signal_same_excess: Optional[bool] = None
+    signal_same_expected: Optional[float] = None
+    signal_opposite_excess: Optional[bool] = None
+    signal_opposite_expected: Optional[float] = None
     # ---- S3 barrier-bank suppression audit (2026-07-27) ------------------------------------------
     # ``"<character>|<predicts>|<approaching>|<barrier_id>"`` when the H1 approach judgment withheld
     # this tick's PROFIT_BARRIER_REJECTION bank; None otherwise. CONTENT (inside the digest, sparse):
@@ -364,6 +376,7 @@ class ManageDecisionRecord:
         self._normalize_cell_axes()
         self._normalize_charter_census()
         self._normalize_signal_census()
+        self._validate_signal_excess()
         if self.lifecycle_before is not None and self.lifecycle_after is None:
             # A ``before`` without an ``after`` is an impossible transition record (the reducer always
             # produces an ``after``) — fail closed rather than persist a half transition.
@@ -446,6 +459,36 @@ class ManageDecisionRecord:
         if self.signal_opposite_weapons > self.signal_opposite_count:
             raise ValueError("signal_opposite_weapons cannot exceed signal_opposite_count")
 
+    def _validate_signal_excess(self) -> None:
+        """S8 judgment fields: per-direction coupling (verdict <-> expectation travel together).
+
+        A verdict exists ONLY where an expectation was measured (``flow_excess`` guarantees it), so a
+        record carrying one without the other is a wiring defect, not a sparse state. Both directions
+        are independent (one side's baseline can be unmeasurable alone), and the whole group requires
+        the census: a judgment without its counts would be unauditable.
+        """
+        for verdict_name, expected_name in (
+            ("signal_same_excess", "signal_same_expected"),
+            ("signal_opposite_excess", "signal_opposite_expected"),
+        ):
+            verdict = getattr(self, verdict_name)
+            expected = getattr(self, expected_name)
+            if (verdict is None) != (expected is None):
+                raise ValueError(f"{verdict_name} and {expected_name} must be set together")
+            if verdict is None:
+                continue
+            if not isinstance(verdict, bool):
+                raise ValueError(f"{verdict_name} must be a bool")
+            if (
+                isinstance(expected, bool)
+                or not isinstance(expected, (int, float))
+                or not math.isfinite(expected)
+                or expected <= 0.0
+            ):
+                raise ValueError(f"{expected_name} must be a finite positive float")
+            if self.signal_same_count is None:
+                raise ValueError(f"{verdict_name} requires the signal census fields")
+
     def _normalize_cell_axes(self) -> None:
         """Validate + normalize the birth cell axes through the ``CellKey`` contract (or all-None).
 
@@ -527,6 +570,7 @@ def build_decision_record(
     pending: Optional[LifecyclePendingFacts] = None,
     cell_key: Optional[CellKey] = None,
     signal_flow: Optional[SignalFlowCensus] = None,
+    signal_flow_excess: Optional[SignalFlowExcess] = None,
     barrier_bank_suppressed: Optional[str] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
@@ -627,6 +671,18 @@ def build_decision_record(
         signal_opposite_weapons=(
             None if signal_flow is None else signal_flow.opposite_weapons
         ),
+        signal_same_excess=(
+            None if signal_flow_excess is None else signal_flow_excess.same_excess
+        ),
+        signal_same_expected=(
+            None if signal_flow_excess is None else signal_flow_excess.expected_same
+        ),
+        signal_opposite_excess=(
+            None if signal_flow_excess is None else signal_flow_excess.opposite_excess
+        ),
+        signal_opposite_expected=(
+            None if signal_flow_excess is None else signal_flow_excess.expected_opposite
+        ),
         barrier_bank_suppressed=barrier_bank_suppressed,
         cell_strategy_id=None if cell_key is None else cell_key.strategy_id,
         cell_regime=None if cell_key is None else cell_key.regime,
@@ -674,6 +730,11 @@ _PROVENANCE_KEYS: Tuple[str, ...] = (
     "signal_same_weapons",
     "signal_opposite_count",
     "signal_opposite_weapons",
+    # S8 excess judgment — derived from the census + the λ̂ plane (both advance between ticks).
+    "signal_same_excess",
+    "signal_same_expected",
+    "signal_opposite_excess",
+    "signal_opposite_expected",
 )
 
 # P2-D0-c adds the four birth-cell axes to the SPARSE set (same lossless-addition reason) but NOT to
@@ -705,6 +766,11 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "signal_same_weapons",
     "signal_opposite_count",
     "signal_opposite_weapons",
+    # S8 excess judgment — same criterion as the census it derives from (PROVENANCE).
+    "signal_same_excess",
+    "signal_same_expected",
+    "signal_opposite_excess",
+    "signal_opposite_expected",
     # S3 barrier-bank suppression — CONTENT (inside the digest): a pure function of the frame's own
     # tick inputs, so a frozen-frame re-record recomputes identically (no phantom conflict).
     "barrier_bank_suppressed",
@@ -840,6 +906,11 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         signal_same_weapons=payload.get("signal_same_weapons"),
         signal_opposite_count=payload.get("signal_opposite_count"),
         signal_opposite_weapons=payload.get("signal_opposite_weapons"),
+        # S8 excess judgment: absent -> None (a pre-slice row / an unmeasured side).
+        signal_same_excess=payload.get("signal_same_excess"),
+        signal_same_expected=payload.get("signal_same_expected"),
+        signal_opposite_excess=payload.get("signal_opposite_excess"),
+        signal_opposite_expected=payload.get("signal_opposite_expected"),
         # S3 barrier-bank suppression audit: absent -> None (a pre-slice row / no suppression).
         barrier_bank_suppressed=payload.get("barrier_bank_suppressed"),
         decision_id=payload["decision_id"],

@@ -155,6 +155,7 @@ from auto_trade.manage.priority import (
     resolve_manage_action,
     situation_priority,
 )
+from auto_trade.manage.signal_flow import SignalFlowExcess
 from auto_trade.manage.signal_exit import (
     SignalExitConfig,
     classify_signal_exit,
@@ -405,6 +406,51 @@ def _time_axis_hold_permitted(
     return False
 
 
+def _flow_extended_hold_context(
+    hold_context: Optional["ManageHoldContext"],
+    signal_flow_excess: Optional[SignalFlowExcess],
+) -> Optional["ManageHoldContext"]:
+    """S8 3rd grant axis folded INTO the single hold gate — never around it (3채널 검수 S1).
+
+    The strategy layer re-firing this side above its measured base rate extends the hold EXACTLY like
+    the macro/thesis-alive grants do: as ``favor_extends_hold`` evaluated by
+    :func:`_time_axis_hold_permitted`, so both of that gate's bans stay binding for every axis —
+    NEVER on a missing denominator (``favorable_r`` None) and NEVER below the bounded
+    ``hold_floor_r``. The floor is the effective context's own (0.0 = breakeven when nothing supplied
+    one) — a deeper flow-specific floor is an UNCONFIRMED prior, so it stays census-pending, the
+    same discipline as z_ref: today the axis widens the strict ``fav > 0`` profit gate only to
+    ``fav >= floor``, and a future measured floor activates through this same seam without a wiring
+    change. A context that already extends is returned untouched (deepest floor wins upstream).
+    """
+    if signal_flow_excess is None or signal_flow_excess.same_excess is not True:
+        return hold_context
+    if hold_context is not None and hold_context.favor_extends_hold:
+        return hold_context
+    return ManageHoldContext(
+        favor_extends_hold=True,
+        hold_floor_r=0.0 if hold_context is None else hold_context.hold_floor_r,
+    )
+
+
+def _flow_alignment(
+    signal_flow_excess: Optional[SignalFlowExcess],
+) -> Optional[float]:
+    """Present-only: BOTH directions measured, or no factor at all (검수 S2).
+
+    A half-measured pair must not enter the weighted mean — coercing a ``None`` verdict to "no flow
+    on that side" turns missingness into a directional add signal, the exact contract the module
+    bans (결측=판정 없음). Every other consumer (flow classifiers, hold grant) already keys on
+    ``is True``; this keeps the favorability factor at the same discipline.
+    """
+    if signal_flow_excess is None:
+        return None
+    same = signal_flow_excess.same_excess
+    opposite = signal_flow_excess.opposite_excess
+    if same is None or opposite is None:
+        return None
+    return (1.0 if same else 0.0) - (1.0 if opposite else 0.0)
+
+
 @dataclass(frozen=True)
 class ManageJournalEntry:
     """One structured journal line for a manage decision (HOLD / deferred ADD included).
@@ -593,6 +639,10 @@ def run_manage_tick(
     # the support fact intact, so one observation window can issue at most one secondary unit.
     # Defaults False = byte-identical to a caller that does not latch.
     secondary_add_latched: bool = False,
+    # S8: the S7 arrival plane judged against its own measured base rate (signal_flow.flow_excess —
+    # parameter-free excess; the z-score form stays census-pending by §5.3's own contract). None =
+    # unmeasurable = every consumer keeps its pre-S8 shape (결측=발화 없음).
+    signal_flow_excess: Optional[SignalFlowExcess] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -740,10 +790,14 @@ def run_manage_tick(
     resolved_flow_reads = flow_reads or FlowReads()
     resolved_reversal_config = reversal_config or ReversalConfig()
     resolved_adverse_flow_config = adverse_flow_config or AdverseFlowConfig()
+    opposite_flow_excess = (
+        signal_flow_excess.opposite_excess if signal_flow_excess is not None else None
+    )
     adverse_facts = classify_adverse_situation(
         frame,
         flow_reads=resolved_flow_reads,
         config=resolved_adverse_flow_config,
+        opposite_flow_excess=opposite_flow_excess,
     )
     reversal_facts = classify_reversal_situation(
         frame,
@@ -752,6 +806,7 @@ def run_manage_tick(
         flow_reads=resolved_flow_reads,
         reversal_config=resolved_reversal_config,
         flow_config=resolved_adverse_flow_config,
+        opposite_flow_excess=opposite_flow_excess,
     )
     # S3b (2026-07-25 대표님 goal): a WINNER rejected at its opposing profit barrier (short's support
     # held / long's resistance held on a closed bar) banks profit AT the structure — the 4h-reversal-
@@ -872,6 +927,8 @@ def run_manage_tick(
             )
     add_favorability_score = add_favorability(
         add_conviction_delta, add_regime_alignment, add_macro_bias, resolved_add_config
+    ,
+        flow_alignment=_flow_alignment(signal_flow_excess),
     )
     # B1 structure-confirmed pyramid inputs (the OPPOSITE FACE of the S3b barrier fact, same major-VPVR
     # SSOT — barrier_facts.pyramid_structure_reads). ``continuation_break`` = a decisive thesis-direction
@@ -1085,7 +1142,15 @@ def run_manage_tick(
     # (favorable_r>0) OR when the ManageHoldContext seam extends the hold (macro / thesis-alive) down to
     # its bounded floor. A dead thesis (death fact fires → out-ranks anyway) keeps the conservative
     # FULL_EXIT. Scoped to those two situations inside the resolver (:data:`priority._TIME_AXIS_HOLD_SITUATIONS`).
-    time_axis_hold_permitted = _time_axis_hold_permitted(favorable_r, effective_hold_context)
+    # S8 (설계 §6.4 P4 hold grant 3번째 축): the same-side flow excess extends the hold THROUGH the
+    # single gate (:func:`_flow_extended_hold_context`) — it can only soften a time-axis flatten into
+    # the risk-reducing TIGHTEN trail for a measurable ``favorable_r`` at/above the bounded floor;
+    # a losing-beyond-floor or unevaluable runner still flattens (검수 S1 봉합 — the direct
+    # ``= True`` form bypassed both bans the gate exists to enforce).
+    time_axis_hold_permitted = _time_axis_hold_permitted(
+        favorable_r,
+        _flow_extended_hold_context(effective_hold_context, signal_flow_excess),
+    )
 
     # First resolve (no geometry) to learn the selected action, then compute the geometry that
     # action needs and re-resolve so it is folded into the idempotency key. decision_id is invariant

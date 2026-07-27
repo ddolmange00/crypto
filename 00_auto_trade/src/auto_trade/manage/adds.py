@@ -195,6 +195,10 @@ class AddConfig:
     favor_weight_conviction: float = 1.0
     favor_weight_regime: float = 0.5
     favor_weight_macro: float = 0.3
+    # S8 (P1 early-add 가산 증거): the strategy layer re-firing this side above its own measured
+    # base rate — the F5-C independent evidence for an early unit. Macro-tier weight (tertiary
+    # nudge, same 0.3 the macro read carries — no new tier invented); forward-reweight prior.
+    favor_weight_flow: float = 0.3
 
     def effective_retrace_max_r_for(self, giveback_cap: float) -> float:
         """The retrace upper bound actually reachable = ``min(declared, this tick's giveback cap)``.
@@ -253,7 +257,12 @@ class AddConfig:
             or not -1.0 <= float(self.favorability_floor) <= 1.0
         ):
             raise ValueError("favorability_floor must be finite in [-1, 1]")
-        for name in ("favor_weight_conviction", "favor_weight_regime", "favor_weight_macro"):
+        for name in (
+            "favor_weight_conviction",
+            "favor_weight_regime",
+            "favor_weight_macro",
+            "favor_weight_flow",
+        ):
             value = getattr(self, name)
             if (
                 isinstance(value, bool)
@@ -262,7 +271,12 @@ class AddConfig:
                 or value < 0
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
-        if self.favor_weight_conviction + self.favor_weight_regime + self.favor_weight_macro <= 0:
+        if (
+            self.favor_weight_conviction
+            + self.favor_weight_regime
+            + self.favor_weight_macro
+            + self.favor_weight_flow
+        ) <= 0:
             raise ValueError("favor weights must sum to a positive total")
 
     @classmethod
@@ -311,6 +325,7 @@ class AddConfig:
             favor_weight_conviction=base.favor_weight_conviction,
             favor_weight_regime=base.favor_weight_regime,
             favor_weight_macro=base.favor_weight_macro,
+            favor_weight_flow=base.favor_weight_flow,
         )
 
 
@@ -662,6 +677,7 @@ def add_favorability(
     regime_alignment: Optional[float],
     macro_bias: Optional[float],
     config: AddConfig,
+    flow_alignment: Optional[float] = None,
 ) -> Optional[float]:
     """The dynamic composite add-favorability ∈ [-1, +1] (present-only weighted mean), or None.
 
@@ -682,6 +698,9 @@ def add_favorability(
         (_finite(conviction_delta), config.favor_weight_conviction),
         (_finite(regime_alignment), config.favor_weight_regime),
         (_finite(macro_bias), config.favor_weight_macro),
+        # S8: +1 same-side flow excess / -1 opposite excess / 0 neither / None unmeasured (dropped —
+        # the same present-only missingness discipline as the other three reads).
+        (_finite(flow_alignment), config.favor_weight_flow),
     )
     acc = 0.0
     wsum = 0.0

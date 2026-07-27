@@ -286,8 +286,18 @@ def test_no_registered_manage_dial_is_left_unwired():
     owned_elsewhere = {
         "manage.invalidation_decisive_atr_mult",
         "manage.invalidation_decisive_atr_mult_chop",
+        # S8: app/bootstrap 소유 (ManageExecutionPipeline.signal_baseline_window_hours) — manage
+        # config 번들이 아니라 앱 레인이 소비한다.
+        "manage.signal_baseline_window_hours",
     }
     assert registered - owned_elsewhere == set(_DIAL_FIELDS)
+
+
+def test_registry_and_bounds_are_the_same_keyset():
+    # 검수 S2 실사고 잠금 (S8): BOUNDS 에만 넣고 KEYS 에 빠뜨리면 그 다이얼은 死코드이자 부팅
+    # 트랩이 된다 — runtime_tuning.json 에 키를 넣는 순간 "not a registered numeric tuning key" 로
+    # 기동 실패, 안 넣으면 영원히 기본값. 방향 하나만 검사하던 갭을 양방향 집합 동치로 잠근다.
+    assert set(NUMERIC_TUNING_BOUNDS) == set(NUMERIC_TUNING_KEYS)
 
 
 def test_current_defaults_sit_inside_registered_bounds():

@@ -414,3 +414,143 @@ def test_bar_flow_companion_never_moves_the_firing_decision(buy_share) -> None:
     assert _reversal(_frame(), htf_candles=mutated, momentum_value=-0.7) == ()
     # ADVERSE is flow-read-only and never reads the candle window at all.
     assert _adverse(_frame(), oi_delta_z=-3.0, price_change_frac=-0.01) == ()
+
+
+# ==================== S8 — SignalFlow 소비 (excess 4번째 축) ====================
+
+
+def test_s8_flow_excess_is_parameter_free_and_missing_safe():
+    from auto_trade.manage.signal_flow import SignalFlowCensus, flow_excess
+    from datetime import datetime, timezone
+
+    as_of = datetime(2026, 7, 27, tzinfo=timezone.utc)
+    census = SignalFlowCensus(
+        as_of=as_of, window_seconds=600.0,
+        same_count=5, same_weapons=3, opposite_count=4, opposite_weapons=1,
+    )
+    # measured expectation 2.0: same 5>2 with 3 weapons -> True; opposite 4>2 but ONE weapon
+    # (§5.5-1 alpha=1.0 — a single weapon re-emitting = one effective arrival) -> False.
+    ex = flow_excess(census, expected_same=2.0, expected_opposite=2.0)
+    assert ex.same_excess is True and ex.opposite_excess is False
+    # at/below expectation -> False (strict excess).
+    ex2 = flow_excess(census, expected_same=5.0, expected_opposite=5.0)
+    assert ex2.same_excess is False
+    # unmeasurable -> None everywhere (결측=발화 없음).
+    none1 = flow_excess(None, expected_same=2.0, expected_opposite=2.0)
+    none2 = flow_excess(census, expected_same=2.0, expected_opposite=None)
+    assert none1.same_excess is None and none2.opposite_excess is None
+
+
+def test_s8_reversal_fires_on_three_of_four_and_never_on_two():
+    # ≥3 카테고리 요구 불변 lock (설계 S8 검증열). ① (1)패턴+(2)모멘텀+4번째(opposite excess)로
+    # 3-of-4 발화 — flow factor 없이도 점화(라이브 0회의 점화원). ② 2-of-4(패턴+excess만)는 여전히
+    # 미발화. ③ 4번째 None(pre-S8 호출자) = all-3 필요 그대로(byte-identical).
+    ignited = classify_reversal_situation(
+        _frame(),
+        htf_candles=_bearish_reversal_htf(),
+        momentum_value=-0.7,
+        flow_reads=FlowReads(),  # no flow factor
+        reversal_config=_REVERSAL,
+        flow_config=_ADVERSE,
+        opposite_flow_excess=True,
+    )
+    assert _situations(ignited) == {Situation.REVERSAL_EVIDENCE}
+    assert any("opposite_flow:excess" in ref for ref in ignited[0].evidence_refs)
+    two_of_four = classify_reversal_situation(
+        _frame(),
+        htf_candles=_bearish_reversal_htf(),
+        momentum_value=-0.3,  # (2) abstains
+        flow_reads=FlowReads(),
+        reversal_config=_REVERSAL,
+        flow_config=_ADVERSE,
+        opposite_flow_excess=True,
+    )
+    assert two_of_four == ()
+    pre_s8 = classify_reversal_situation(
+        _frame(),
+        htf_candles=_bearish_reversal_htf(),
+        momentum_value=-0.7,
+        flow_reads=FlowReads(),
+        reversal_config=_REVERSAL,
+        flow_config=_ADVERSE,
+    )
+    assert pre_s8 == ()  # 4th unconfirmed -> the original all-3 bar unchanged
+
+
+def test_s8_adverse_counts_opposite_excess_as_one_additive_factor():
+    # min 2 불변: 시장-flow 인자 1개 + excess = 2 -> 발화; excess 단독(1) = 미발화;
+    # None/False = pre-S8 byte-identical.
+    one_factor = dict(oi_delta_z=-3.0, price_change_frac=-0.01)
+    fired = classify_adverse_situation(
+        _frame(),
+        flow_reads=FlowReads(**one_factor),
+        config=_ADVERSE,
+        opposite_flow_excess=True,
+    )
+    assert _situations(fired) == {Situation.ADVERSE_LIQUIDITY_SHIFT}
+    alone = classify_adverse_situation(
+        _frame(), flow_reads=FlowReads(), config=_ADVERSE, opposite_flow_excess=True
+    )
+    assert alone == ()
+    baseline = classify_adverse_situation(
+        _frame(), flow_reads=FlowReads(**one_factor), config=_ADVERSE
+    )
+    assert baseline == ()  # one factor < min 2, unchanged without the excess
+
+
+# ── S8 — the hold grant rides the single gate; alignment is present-only ──────────────────────────
+
+
+def test_s8_hold_grant_never_bypasses_the_floor_or_the_none_denominator_ban():
+    # 3채널 검수 S1 봉합 lock: the direct ``time_axis_hold_permitted = True`` form held a losing or
+    # UNEVALUABLE runner past its time stop — the exact "unbounded-negative defect the contract
+    # bans". The grant must ride ``_time_axis_hold_permitted`` with a bounded floor.
+    from auto_trade.manage.service import (
+        ManageHoldContext,
+        _flow_extended_hold_context,
+        _time_axis_hold_permitted,
+    )
+    from auto_trade.manage.signal_flow import SignalFlowExcess
+
+    fired = SignalFlowExcess(same_excess=True, opposite_excess=False)
+
+    def permitted(favorable_r, ctx=None):
+        return _time_axis_hold_permitted(
+            favorable_r, _flow_extended_hold_context(ctx, fired)
+        )
+
+    # The two bans hold for the flow axis exactly as for every other axis.
+    assert permitted(None) is False          # missing denominator NEVER holds
+    assert permitted(-0.5) is False          # losing beyond the (breakeven) floor NEVER holds
+    assert permitted(0.0) is True            # at the floor: the axis's only widening today
+    assert permitted(0.3) is True            # winner held (pure profit gate, unchanged)
+    # A deeper BOUNDED floor from an existing context is honored, not deepened.
+    ctx = ManageHoldContext(favor_extends_hold=False, hold_floor_r=-0.2)
+    assert permitted(-0.1, ctx) is True      # flow activates the context's own bounded floor
+    assert permitted(-0.3, ctx) is False     # below that floor still flattens
+    # An already-extending context is untouched (deepest floor wins upstream, no double grant).
+    extending = ManageHoldContext(favor_extends_hold=True, hold_floor_r=-0.2)
+    assert _flow_extended_hold_context(extending, fired) is extending
+    # No excess (or unmeasured) -> the context passes through unchanged.
+    assert _flow_extended_hold_context(None, None) is None
+    silent = SignalFlowExcess(same_excess=None, opposite_excess=None)
+    assert _flow_extended_hold_context(None, silent) is None
+
+
+def test_s8_flow_alignment_is_present_only():
+    # 검수 S2 봉합 lock: a half-measured pair must NOT enter the weighted mean — coercing None to
+    # "no flow on that side" turns missingness into a directional add signal (결측=판정 없음).
+    from auto_trade.manage.service import _flow_alignment
+    from auto_trade.manage.signal_flow import SignalFlowExcess
+
+    def ex(same, opposite):
+        return SignalFlowExcess(same_excess=same, opposite_excess=opposite)
+
+    assert _flow_alignment(None) is None
+    assert _flow_alignment(ex(None, None)) is None
+    assert _flow_alignment(ex(True, None)) is None      # the defect case: was +1.0
+    assert _flow_alignment(ex(None, True)) is None
+    assert _flow_alignment(ex(True, False)) == 1.0
+    assert _flow_alignment(ex(False, True)) == -1.0
+    assert _flow_alignment(ex(True, True)) == 0.0
+    assert _flow_alignment(ex(False, False)) == 0.0

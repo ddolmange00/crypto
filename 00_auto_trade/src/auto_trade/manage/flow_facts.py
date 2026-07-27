@@ -275,13 +275,17 @@ def classify_adverse_situation(
     *,
     flow_reads: FlowReads,
     config: AdverseFlowConfig,
+    opposite_flow_excess: Optional[bool] = None,
 ) -> tuple[SituationFact, ...]:
     """Emit 0-or-1 ``ADVERSE_LIQUIDITY_SHIFT`` (P2 PARTIAL_EXIT) from the flow factors (pure).
 
-    Returns a single-element tuple when at least ``adverse_min_factors`` (2) flow factors co-fire,
-    else an empty tuple. Flow-only: never reads the reversal pattern / momentum (that is REVERSAL's
-    heterogeneous confluence). Every factor abstains on a missing read, so an all-``None`` FlowReads
-    yields () (an offline caller, or a frame where every statistic is still below its min-n).
+    Returns a single-element tuple when at least ``adverse_min_factors`` (2) factors co-fire, else
+    an empty tuple. S8 (가산): OPPOSITE-side signal flow running above its measured base rate
+    (``opposite_flow_excess`` — signal_flow.flow_excess, all measured quantities) counts as one
+    additional factor beside the three market-flow factors — the min stays 2, so the seam is purely
+    ADDITIVE evidence (None/False = the pre-S8 three-factor read, byte-identical). Flow-only
+    otherwise: never reads the reversal pattern / momentum (REVERSAL's confluence). Every factor
+    abstains on a missing read.
     """
     if not isinstance(frame, ManageFrame):
         raise ValueError("frame must be a ManageFrame")
@@ -290,6 +294,8 @@ def classify_adverse_situation(
     if not isinstance(config, AdverseFlowConfig):
         raise ValueError("config must be an AdverseFlowConfig")
     details = _flow_factor_details(frame, flow_reads, config)
+    if opposite_flow_excess is True:
+        details = (*details, "opposite_flow:excess")
     if len(details) < config.adverse_min_factors:
         return ()
     return (
@@ -398,17 +404,31 @@ def classify_reversal_situation(
     flow_reads: FlowReads,
     reversal_config: ReversalConfig,
     flow_config: AdverseFlowConfig,
+    opposite_flow_excess: Optional[bool] = None,
 ) -> tuple[SituationFact, ...]:
     """Emit 0-or-1 ``REVERSAL_EVIDENCE`` (P2 EXIT_ONLY) from a >= 3-category confluence (pure).
 
-    Fires ONLY when ALL THREE heterogeneous categories confirm: (1) HTF reversal pattern + volume
-    expansion, (2) momentum collapse, (3) >= 1 flow factor. A missing category input abstains (결측=
-    발화 없음), so no single input — and in particular no single candle — can fire REVERSAL. A 2-category
-    confluence emits nothing and is NOT downgraded to ADVERSE (the two facts are disjoint; ADVERSE is
-    produced independently from >= 2 flow factors).
+    S8 (스위칭 점화 — ≥3 요구 불변): FOUR heterogeneous categories are now available — (1) HTF
+    reversal pattern + volume expansion, (2) momentum collapse, (3) >= 1 flow factor,
+    (4) OPPOSITE-side signal flow running above its own measured base rate
+    (``opposite_flow_excess`` — the S7 arrival plane judged by ``signal_flow.flow_excess``, all
+    quantities measured, no invented threshold) — and the fact fires when **at least THREE**
+    confirm. The bar itself never drops (a 2-category confluence still emits nothing — lock-tested)
+    and the pre-S8 caller (``opposite_flow_excess=None`` = unconfirmed 4th) needs all three original
+    categories exactly as before, byte-identically. What changes is the IGNITION: live 실측 had
+    REVERSAL at 0 fires because category (1)+(2) rarely co-confirm with (3); the strategy layer
+    re-firing the OPPOSITE side is the independent evidence §5.7 named as the missing 점화원.
 
     ``momentum_value`` is the SAME 42i-c momentum evidence the soft classifier / conviction consume
     (single source, no dualization); ``flow_reads`` is the SAME SSOT ADVERSE reads.
+
+    Heterogeneity honesty (검수 S2 — 문서 lock): categories (3) and (4) are POSITIVELY correlated
+    by construction — opposite-side scenarios materialize from the same klines/flow that produce the
+    (3) factors — so "≥3 heterogeneous" is weaker than four fully independent witnesses (V3 carries
+    no cross-category ρ̂ yet; the journal's S8 keys exist precisely so the census can measure it).
+    The same excess read may also confirm ADVERSE and REVERSAL on ONE tick (one shared input, two
+    P2 detectors) — the journal shows both with the same ``signal_opposite_excess``, so a reader
+    must not count them as two independent confirmations.
     """
     if not isinstance(frame, ManageFrame):
         raise ValueError("frame must be a ManageFrame")
@@ -422,8 +442,19 @@ def classify_reversal_situation(
     pattern_ref = _htf_reversal_pattern(htf_candles, side, reversal_config)
     momentum_ref = _momentum_collapsed(momentum_value, reversal_config)
     flow_details = _flow_factor_details(frame, flow_reads, flow_config)
-    # All three heterogeneous categories are required (research.md §4 ">=3 이질 카테고리 합류").
-    if pattern_ref is None or momentum_ref is None or not flow_details:
+    # >= 3 heterogeneous categories required (research.md §4 — the BAR is invariant; S8 only added
+    # a 4th independent category to confirm against).
+    confirmed = [
+        ref
+        for ref in (
+            pattern_ref,
+            momentum_ref,
+            flow_details[0] if flow_details else None,
+            "opposite_flow:excess" if opposite_flow_excess is True else None,
+        )
+        if ref is not None
+    ]
+    if len(confirmed) < 3:
         return ()
     return (
         SituationFact(
@@ -431,9 +462,10 @@ def classify_reversal_situation(
             observed_at=frame.observed_at,
             evidence_refs=(
                 f"frame:{frame.frame_id}",
-                pattern_ref,
-                momentum_ref,
+                *((pattern_ref,) if pattern_ref is not None else ()),
+                *((momentum_ref,) if momentum_ref is not None else ()),
                 *flow_details,
+                *(("opposite_flow:excess",) if opposite_flow_excess is True else ()),
                 # Record-only annotation of the bar-aligned flow at the reversal bar (DC-2). Computed
                 # AFTER the three-category gate above, so it cannot participate in the decision.
                 *bar_flow_evidence(htf_candles),
