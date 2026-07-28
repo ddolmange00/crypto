@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -114,4 +115,88 @@ def test_weapon_blueprints_never_select_targets_without_the_cost_floor():
     assert offenders == [], (
         "무기가 목표를 직접 고르고 있습니다 — nearest_target_clearing_cost 를 쓰십시오: "
         f"{offenders}"
+    )
+
+
+# ── TP 앵커 kind 계약: 생산자 유니버스 × 무기 소비 표 (B6 감사 이월, 2026-07-28) ──────
+#
+# ``build_level_book`` 이 S/R role 로 방출하는 kind 는 오늘 {VPVR_HVN, SWING} 뿐이다 — POC/LVN 은
+# role=NODE 로 ``nodes`` 에만 실린다(levels/book.py). 무기 blueprint 의 TP 목표 후보는 이 S/R
+# 표면(``level_book.supports/resistances``)을 직접 순회하므로, 여기에 새 kind 가 실리는 순간
+# (DC-8 백로그: SESSION/ROUND/AVWAP/PROJECTED_LIQUIDATION) **kind 를 거르지 않는 무기 10종의 TP
+# 앵커가 무결정으로 그 kind 를 물기 시작한다** — book.py DC-3 주석이 명명한 잠복 결합(§3-J)이다.
+# 아래 두 계약이 그 결합을 의사결정 게이트로 바꾼다: 생산자 유니버스가 넓어지면 이 테스트가 먼저
+# 깨지고, 개발자는 소비 표의 무기 전수를 재판정해 **의도적으로** 표를 갱신해야 한다.
+#
+# 런타임 반쪽(실제 build_level_book 산출물의 kind 부분집합 검증)은 tests/auto_trade/levels/
+# test_book_query.py 가 이 선언을 import 해 잠근다 — 생산·소비 쌍 + 소스·런타임 2층.
+
+BOOK_SR_KINDS = {"VPVR_HVN", "SWING"}       # S/R role 로 방출되는 kind (TP 앵커 후보 표면)
+BOOK_NODE_KINDS = {"VPVR_LVN", "VPVR_POC"}  # role=NODE 로만 방출 (S/R 표면 밖)
+
+#: 무기별 TP 목표 후보의 kind 허용 계약: (허용, nearest_target_clearing_cost 호출 수).
+#: "swing"  = 후보 comprehension 이 ``.kind is _LEVEL_KIND`` (= LevelKind.SWING) 로 거른다.
+#: "any_sr" = 무필터 — 책의 S/R 표면 전부를 후보로 받는다(오늘 = VPVR_HVN + SWING).
+#:            BOOK_SR_KINDS 가 넓어지면 이 10종이 재판정 대상이다.
+_TP_ANCHOR_KIND_CONTRACT = {
+    "A_pullback_swing": ("swing", 2),
+    "B_breakout_day": ("swing", 2),
+    "S_sweep_reversal_swing": ("swing", 2),
+    "A5_htf_day_pullback": ("any_sr", 2),
+    "A6_breakdown_short_swing": ("any_sr", 1),
+    "BM2_vol_contraction_scalp": ("any_sr", 2),
+    "BM3_day5m_transition_day": ("any_sr", 2),
+    "L1_fvg_reclaim_day": ("any_sr", 2),
+    "L3_trendline_bounce_day": ("any_sr", 2),
+    "RF1_band_fade_scalp": ("any_sr", 2),
+    "RF3_crowd_fade_scalp": ("any_sr", 2),
+    "RF4_funding_fade_scalp": ("any_sr", 2),
+    "RF6_lsr_flat_funding_scalp": ("any_sr", 2),
+}
+
+
+def test_level_book_names_exactly_the_declared_kind_universe():
+    """levels/book.py 가 이름 짓는 LevelKind 리터럴 == 선언 유니버스 (생산자 쪽 잠금).
+
+    한계(정직 표기): 이 잠금은 book.py 안에서 kind 를 **이름 짓는** 생산자를 잡는다. 완성된
+    ``Level`` 객체를 통째로 반환하는 미래 생산자 모듈은 여기 안 걸리므로, 런타임 부분집합 검증
+    (test_book_query.py)이 두 번째 층이다.
+    """
+    text = (LEVELS_ROOT / "book.py").read_text(encoding="utf-8")
+    named = set(re.findall(r"LevelKind\.([A-Z_0-9]+)", text))
+    assert named == BOOK_SR_KINDS | BOOK_NODE_KINDS, (
+        "levels/book.py 의 kind 유니버스가 바뀌었습니다. 새 kind 를 S/R role 로 방출한다면 "
+        "TP 앵커 소비 표(_TP_ANCHOR_KIND_CONTRACT)의 any_sr 무기 전수를 재판정한 뒤 "
+        "BOOK_SR_KINDS/BOOK_NODE_KINDS 와 표를 함께 갱신하십시오.\n"
+        f"실제={sorted(named)}\n선언={sorted(BOOK_SR_KINDS | BOOK_NODE_KINDS)}"
+    )
+
+
+def _tp_target_kind_admissions():
+    """(weapon 폴더명) -> (kind 허용 분류, nearest_target_clearing_cost 호출 수)."""
+    out = {}
+    for path in (_SRC / "weapons").rglob("blueprint.py"):
+        text = path.read_text(encoding="utf-8")
+        calls = text.count("nearest_target_clearing_cost(")
+        if not calls:
+            continue
+        filtered = bool(re.search(r"\.kind\s+is\s+_LEVEL_KIND", text))
+        declared = re.search(r"_LEVEL_KIND\s*=\s*LevelKind\.([A-Z_0-9]+)", text)
+        kind = declared.group(1).lower() if (filtered and declared) else "any_sr"
+        out[path.parent.name] = (kind, calls)
+    return out
+
+
+def test_weapon_tp_anchor_kind_admission_is_declared():
+    """무기 13종의 TP 후보 kind 허용이 위 표와 정확히 일치해야 한다 (소비자 쪽 잠금).
+
+    새 무기가 프리미티브를 쓰기 시작하거나, 기존 무기의 후보 필터가 바뀌면 여기가 깨진다 —
+    그 변경은 버그가 아니라 **선언 의무**다: 그 무기의 논지에 맞는 kind 허용을 판정해 표에
+    등록하십시오. 런타임 실증(any_sr 이 실제로 VPVR 을 물고, swing 이 실제로 VPVR 을 건너뜀)은
+    tests/auto_trade/weapons/test_tp_anchor_kind_contract.py 가 잠근다.
+    """
+    assert _tp_target_kind_admissions() == _TP_ANCHOR_KIND_CONTRACT, (
+        "TP 목표 후보의 kind 허용이 표와 다릅니다. 후보 comprehension 의 kind 필터를 "
+        "확인하고 _TP_ANCHOR_KIND_CONTRACT 를 의도적으로 갱신하십시오.\n"
+        f"실제={_tp_target_kind_admissions()}"
     )

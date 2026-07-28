@@ -1,0 +1,100 @@
+"""TP 앵커 kind 계약의 런타임 실증 (B6 감사 이월, 2026-07-28).
+
+소스 계약(tests/auto_trade/levels/test_architecture.py 의 표)이 "swing 전용 3종 / any_sr 10종"
+분류를 잠그지만, 소스 텍스트 검사만으로는 그 분류가 실거동인지 증명하지 못한다(false comfort).
+여기서는 실제 재료화(materialize_scenario)로 두 방향을 각각 1건씩 실증한다:
+
+  * any_sr 무기(L3)는 더 가까운 VPVR_HVN 레벨이 있으면 **정말로 그것을 TP 앵커로 문다**.
+  * swing 전용 무기(B)는 비용 하한을 넘는 더 가까운 VPVR_HVN 이 있어도 **건너뛰고** 더 먼
+    SWING 레벨을 문다 — 배제가 거리·비용이 아니라 kind 때문임을 전제 assert 로 증명한다.
+
+이 두 사실이 참인 동안, 생산자 유니버스(BOOK_SR_KINDS)에 새 kind 를 넣는 변경은 any_sr 무기
+10종의 TP 거동을 실제로 바꾼다 — 그래서 아키텍처 표의 재판정 의무가 형식이 아니라 실질이다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from auto_trade.levels.models import LevelKind, LevelRole
+from auto_trade.observe.models import MarketRegime
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    MIN_TARGET_REWARD_FRACTION,
+    target_clears_cost,
+)
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.models import Side
+from tests.auto_trade.strategy.test_pilot_detectors import (
+    _book,
+    _candidate,
+    _level,
+    _opinions,
+    _snapshot,
+)
+from tests.auto_trade.strategy.test_trendline_bounce import (
+    _evaluate as _evaluate_trendline,
+    _support_bounce,
+)
+from tests.auto_trade.weapon_fixtures import all_blueprints
+from tests.auto_trade.weapons.test_stage2_slice9_contracts import _breakout_source
+
+
+def _with_hvn_resistance(book, hvn):
+    ordered = tuple(sorted(book.resistances + (hvn,), key=lambda level: level.mid))
+    return replace(book, resistances=ordered)
+
+
+def _hvn(level_id, lo, mid, hi):
+    return replace(
+        _level(level_id, LevelRole.RESISTANCE, lo, mid, hi),
+        kind=LevelKind.VPVR_HVN,
+    )
+
+
+def _materialized_tp_anchor(opinion, book, source):
+    materialized = materialize_scenario(opinion, book, source, all_blueprints())
+    assert materialized.action is MaterializationAction.MATERIALIZED
+    scenario = materialized.candidate
+    assert scenario is not None and scenario.payoff.targets
+    return scenario, scenario.payoff.targets[0].anchor_id
+
+
+def test_any_sr_weapon_really_binds_a_nearer_vpvr_level() -> None:
+    bars = _support_bounce()
+    source = _snapshot(regime=MarketRegime.TREND, m15=bars)
+    opinion = next(item for item in _evaluate_trendline(bars) if item.side is Side.LONG)
+
+    # 기준선: 표준 책(전 레벨 SWING)에서 무엇을 무는지 — 진입 밴드도 여기서 얻는다.
+    baseline, baseline_anchor = _materialized_tp_anchor(opinion, _book(), source)
+    entry_high = baseline.legs[0].band.high
+    baseline_lo = next(
+        level.lo for level in _book().resistances if level.id == baseline_anchor
+    )
+
+    # L3 의 방향 필터(lo > entry.high)와 비용 하한을 둘 다 넘되 기준선보다 가까운 HVN.
+    hvn_lo = entry_high * (1.0 + MIN_TARGET_REWARD_FRACTION) * 1.001
+    assert hvn_lo < baseline_lo, "픽스처 기하가 변해 HVN 을 더 가깝게 놓을 수 없습니다"
+    hvn = _hvn("hvn-near", hvn_lo, hvn_lo + 0.5, hvn_lo + 1.0)
+
+    _, anchor = _materialized_tp_anchor(opinion, _with_hvn_resistance(_book(), hvn), source)
+    assert anchor == "hvn-near"  # any_sr: kind 를 묻지 않고 비용 하한 위 최근접을 문다
+
+
+def test_swing_only_weapon_skips_a_nearer_qualifying_vpvr_level() -> None:
+    source = _breakout_source()
+    opinion = _candidate(_opinions("B_breakout_day", source), Side.LONG)
+    mark = source.fields["mark"].value
+
+    baseline, baseline_anchor = _materialized_tp_anchor(opinion, _book(), source)
+    assert baseline_anchor == "resistance-120"  # mark 112.5 위 유일 SWING 저항
+
+    # B 의 방향 필터(mid > mark)와 비용 하한을 둘 다 넘되 기준선(lo 119)보다 가까운 HVN.
+    hvn_lo = mark * (1.0 + MIN_TARGET_REWARD_FRACTION) * 1.001
+    hvn = _hvn("hvn-nearer", hvn_lo, hvn_lo + 0.4, hvn_lo + 0.8)
+    assert hvn.mid > mark
+    assert hvn.lo < 119.0, "픽스처 기하가 변해 HVN 을 더 가깝게 놓을 수 없습니다"
+    # 전제 실증: 이 HVN 은 비용 하한을 넘는 유효 목표다 — 아래 배제는 오직 kind 때문이다.
+    assert target_clears_cost(hvn, reference=mark, side=Side.LONG)
+
+    _, anchor = _materialized_tp_anchor(opinion, _with_hvn_resistance(_book(), hvn), source)
+    assert anchor == "resistance-120"  # swing 전용: 더 가까운 HVN 을 건너뛴다

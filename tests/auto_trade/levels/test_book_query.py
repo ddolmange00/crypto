@@ -174,6 +174,21 @@ def test_missing_mark_returns_explicit_unusable_empty_book():
 # ==================== S6 — positional-role contract (F1 lock) ====================
 
 
+def test_built_book_emits_only_declared_kinds_per_role_surface():
+    # TP 앵커 kind 계약의 런타임 층 (선언 SSOT = test_architecture.BOOK_SR_KINDS): kind 를 안
+    # 거르는 무기 10종의 TP 후보 표면(supports/resistances)에 새 kind 가 실리면 여기가 깨진다 —
+    # book.py 소스 잠금이 못 잡는 "완성 Level 통째 반환" 생산자까지 실물로 잡는 두 번째 층.
+    from tests.auto_trade.levels.test_architecture import BOOK_NODE_KINDS, BOOK_SR_KINDS
+
+    book = build_level_book(_snapshot(), LevelConfig())
+    assert book.quality is not LevelBookQuality.UNUSABLE
+    assert book.supports and book.resistances and book.nodes
+    sr_kinds = {level.kind.name for level in book.supports + book.resistances}
+    node_kinds = {level.kind.name for level in book.nodes}
+    assert sr_kinds <= BOOK_SR_KINDS, f"S/R 표면에 미선언 kind: {sr_kinds - BOOK_SR_KINDS}"
+    assert node_kinds <= BOOK_NODE_KINDS, f"nodes 에 미선언 kind: {node_kinds - BOOK_NODE_KINDS}"
+
+
 def test_s6_builder_assigns_roles_positionally_against_the_build_mark():
     # 3렌즈 F1 lock: the PRODUCER's role is positional — every resistance sits at/above the build
     # mark and every support below it. This is the invariant that made a "broken resistance below
