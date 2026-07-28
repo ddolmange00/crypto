@@ -25,11 +25,11 @@ exit 레인(보호 체결)·shadow 이벤트 스탬프·effect_store 신규 테�
 
 - `PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade` → **EXIT=0, 5021 tests collected(실측)** (신규: 갭 8종·청크/백오프/배선계약 3종·klines_range 7종·형제클램프 1종). 오늘 사고 재현 픽스처 = "실관통 봉·스톱가 체결, 재개 봉 open 아님" assert 통과.
 - 검수: **2렌즈(opus) 적대 REFUTE 완료 — S0=0 합의.** quant S1 2건(형제 CANCEL 역행·무한 defer/GET 연소) + safety S1(4s tick 내 무경계 I/O·전생애 소급 무시딩) 전건 실코드 확증 후 같은 슬라이스에서 봉합(위 3·4). safety S2(429 무시·defer 무계측·no-op write-lock·생산 fetch 경로 테스트 0) 전건 봉합.
-- **모델-독립 채널 정직 표기: `self-reviewed, no cross-model`** — grok=네트워크 차단(기기 오프라인, 2회 실패), indie-review=deepseek-r1 ctx 4096 < diff 18.5k. **재기동 승인 전 grok 검수 1회 필수 이월.**
+- **모델-독립 검수(grok) 완료(07-28 네트워크 복귀 후)**: verdict = "핵심 갭 백필 설계는 07-27 사고 클래스를 구조적으로 제거, S0=0". 단 **S1 1건 적발·채택** — 형제 CANCEL 클램프가 projection 역행은 풀었으나 `record_execution_batch`의 'share one market fact' 완결성 불변식(effect_store 구 :4774-4776)에 여전히 영구 거절(스태거 재무장 시). e2e로 RED 실측 재현 후 **불변식을 'FILLED가 market fact, 형제는 ≥'로 최소 완화 + 배치 관통 e2e 신설**(`6025cd3f`, 5022 tests EXIT=0). grok S2 4건 = 전부 기지 잔여와 일치(아래 2), funding 스킵은 S0 no-lookahead 게이트의 의도된 honest under-count(docstring 명시). 반증 실패 6각도(워터마크 스킵·off-by-one·실거래 신설·kill 우회·lookahead·네트워크 표면) 확인.
 
 ## [남은 위험 요소 / 이월]
 
-1. 🔴 **배포 게이트 2건(재기동 승인 시 선행)**: ① grok 모델-독립 검수(네트워크 복귀 시) ② **venue endTime 의미론 라이브 프로브** — klines_range는 "startTime/endTime=openTime 필터·경계 inclusive"를 가정(문헌 지식·fake로 단위잠금, **실서버 미실측** — DNS 불능으로 프로브 실패). close-필터라면 커버리지 술어가 프로덕션에서 전부 defer. 프로브 1회(공개 GET 2건)로 확정 후 기동.
+1. ✅ **배포 게이트 2건 해소(07-28)**: ① grok 모델-독립 검수 완료(S1 1건 봉합 `6025cd3f` — 위 검증 결과) ② **venue endTime 의미론 라이브 프로브 통과** — 실서버 실측(공개 GET 3건): startTime/endTime = **openTime 필터·경계 inclusive** 확정(정렬창 10봉 정확 반환·비정렬 start는 다음 봉부터·endTime==openTime 봉 포함). `klines_range`의 `end_ms−1` 가정과 정확히 일치 — 프로덕션 전량-defer 위험 없음. **재기동은 대표님 승인만 남음.**
 2. S2 잔여(문서 lock, 비차단): ⓐ 재무장 경합 — 08 재무장이 gap 증거를 다리 교체로 소실시키는 등가 드리프트(사이클 순서 exit→manage가 완화, manage측 gap 가드는 백로그) ⓑ 백데이트 fill의 `available_at` 부재 — B7-b 선결 ②와 동일 축(학습 PIT 컷 미래 과제, 현 소비자 무배선=잠복) ⓒ lease fence 신선도 절반은 과거-봉 이벤트에 수정 전부터 불활성(owner+token이 실질 가드) ⓓ venue 결측 봉(거래소 점검 등)=영구 defer+60s 백오프 — 운영자 로그 표면화됨, 수동 해소(kill-manual) 경로 유효.
 3. deepseek ollama ctx 4096 → 대형 diff 검수 불가 — ollama 설정 상향 후보(별도).
 
