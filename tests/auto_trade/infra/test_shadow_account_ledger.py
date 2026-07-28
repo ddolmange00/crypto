@@ -603,6 +603,84 @@ def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_p
     assert restarted.read_shadow_account() == state
 
 
+def _fill_risk_drifts(path):
+    with sqlite3.connect(path) as connection:
+        return {
+            row[0]: row[1]
+            for row in connection.execute(
+                "SELECT action, fill_risk_drift FROM shadow_account_fills"
+            )
+        }
+
+
+def test_risk_increasing_fills_record_their_drift_and_close_side_rows_stay_null(
+    tmp_path,
+) -> None:
+    """계측 (2026-07-28): 진입 리스크-드리프트는 체결과 같은 트랜잭션에 durable 로 남는다.
+
+    The recorded value is the approval's OWN coordinates — the fill price against the stop 06
+    approved, over the per-unit risk it sized with (100 / 95 / 5.0 in this fixture) — i.e. exactly
+    the ratio the two fill lanes gate on. A close-side row has no entry budget to drift from, so it
+    stays NULL rather than being back-filled with a fabricated 1.0.
+    """
+    path = tmp_path / "drift-metric.sqlite3"
+    store = SqliteEffectStore(path, shadow_seed_equity=10_000.0, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
+    assert entry_order.reference_price == pytest.approx(100.0)
+    assert entry_order.stop_price == pytest.approx(95.0)
+
+    # A fill 1.0 above the approved reference: |101 - 95| / 5.0 = 1.20 of the budgeted per-unit risk.
+    entry_projection = store.record_execution(
+        _fill(entry_order, event_id="drift-entry-fill", price=101.0), lease
+    )
+    assert _fill_risk_drifts(path) == {OrderAction.ENTRY.value: pytest.approx(1.2)}
+
+    protective = _protective_close(entry_order, entry_projection, stop_price=95.0)
+    store.prepare_management(protective)
+    protective_projection = _activate_protective(store, protective, lease)
+    store.record_execution(
+        replace(
+            _fill(protective, event_id="drift-stop-fill", price=95.0, sequence=2),
+            exchange_order_id=protective_projection.exchange_order_id,
+        ),
+        lease,
+    )
+    drifts = _fill_risk_drifts(path)
+    assert drifts[OrderAction.ENTRY.value] == pytest.approx(1.2)
+    assert drifts[OrderAction.PROTECT.value] is None
+
+
+def test_fill_risk_drift_column_is_added_by_migration_without_touching_existing_rows(
+    tmp_path,
+) -> None:
+    """A pre-slice live database gains the column on the next boot; its old rows read NULL."""
+    path = tmp_path / "drift-migration.sqlite3"
+    store = SqliteEffectStore(path, shadow_seed_equity=10_000.0, shadow_fee_rate=0.0)
+    entry_order, decision = _order()
+    store.prepare(entry_order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, entry_order, decision, lease)
+    store.record_execution(
+        _fill(entry_order, event_id="migration-entry-fill", price=100.0), lease
+    )
+    before = store.read_shadow_account()
+
+    # Rewind the schema to its pre-slice shape, then re-open exactly as a restart would.
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE shadow_account_fills DROP COLUMN fill_risk_drift")
+        assert "fill_risk_drift" not in {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(shadow_account_fills)")
+        }
+
+    restarted = SqliteEffectStore(path, shadow_seed_equity=10_000.0, shadow_fee_rate=0.0)
+    assert restarted.read_shadow_account() == before
+    assert _fill_risk_drifts(path) == {OrderAction.ENTRY.value: None}
+
+
 def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_path) -> None:
     from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
 

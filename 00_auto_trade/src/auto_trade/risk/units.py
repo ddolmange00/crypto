@@ -78,8 +78,41 @@ def risk_from_quantity(quantity: float, geometry: RiskGeometry) -> float:
     return quantity * geometry.stop_distance_quote
 
 
+def fill_risk_drift(
+    *, fill_price: float, stop_price: float, budgeted_risk_per_unit: float
+) -> float:
+    """REALIZED per-unit entry risk / BUDGETED per-unit entry risk (a dimensionless multiple).
+
+    06 sizes an order from the approved geometry: ``quantity = risk_cash / |approved_entry -
+    approved_stop|``. The order then fills wherever the executing book took it, while the
+    protective stop is armed at the SAME approved stop and the quantity is never recomputed — so
+    the position's real loss at that stop is ``quantity * |fill - stop|``, i.e. this ratio times
+    the R the engine budgeted. ``1.0`` means the fill landed exactly one budgeted stop-distance away
+    from the stop (the approved entry reference).
+
+    IT IS A DISTANCE MULTIPLE, NOT A DIRECTION (§3-J). Both terms are absolute, so the function is
+    V-shaped about the stop: ``> 1`` says the fill sits FARTHER from the stop than the budget
+    allowed — which is normally the adverse side, but a fill that punched THROUGH the stop and kept
+    going would also read ``> 1`` while being a completely different failure. Crossing is therefore
+    NOT this function's business: the entry lane checks it first
+    (``entry_fill_crosses_approved_stop``) and the ADD lane has always done so
+    (``add_fill_crosses_current_stop``), so by the time this ratio is consulted the fill is known to
+    be on the correct side and the multiple means exactly what it says.
+
+    Side-symmetric by construction, so a LONG that fills above its reference and a SHORT that fills
+    below its own are measured on one scale. Both callers pass the SAME durable approval facts
+    (``execution_order_facts.stop_price`` and ``initial_risk_cash / order_quantity``), so the
+    fill-time gate and the recorded metric can never diverge into two definitions.
+    """
+    _positive(fill_price, "fill_price")
+    _positive(stop_price, "stop_price")
+    _positive(budgeted_risk_per_unit, "budgeted_risk_per_unit")
+    return abs(fill_price - stop_price) / budgeted_risk_per_unit
+
+
 __all__ = [
     "RiskGeometry",
+    "fill_risk_drift",
     "quantity_from_risk",
     "risk_from_quantity",
     "risk_geometry",

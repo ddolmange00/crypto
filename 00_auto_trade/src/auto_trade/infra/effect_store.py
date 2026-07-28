@@ -47,6 +47,7 @@ from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 from auto_trade.manage.signal_flow import SignalArrival, SignalFlowCensus
 from auto_trade.manage.secondary import SecondaryRelation
 from auto_trade.risk.models import ReservationState, RiskReservation
+from auto_trade.risk.units import fill_risk_drift
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -951,7 +952,8 @@ class SqliteEffectStore:
                     liquidity_role TEXT,
                     simulated_fee_quote REAL,
                     allocated_funding_quote REAL NOT NULL DEFAULT 0,
-                    close_reason TEXT
+                    close_reason TEXT,
+                    fill_risk_drift REAL
                 );
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1201,6 +1203,10 @@ class SqliteEffectStore:
                     ("allocated_funding_quote", "REAL NOT NULL DEFAULT 0"),
                     # B7+B3-①: the close-side lineage copied from the order facts at fill time.
                     ("close_reason", "TEXT"),
+                    # 2026-07-28 진입 리스크-드리프트 계측: realized/budgeted per-unit entry risk for a
+                    # risk-INCREASING fill (NULL on close-side rows and wherever the approval row
+                    # carries no usable stop — a NULL means "not measurable", never "1.0").
+                    ("fill_risk_drift", "REAL"),
                 ):
                     if name not in fill_columns:
                         connection.execute(
@@ -5083,6 +5089,7 @@ class SqliteEffectStore:
         net_pnl = None
         net_r = None
         is_full_close = False
+        drift = None
         if action in (OrderAction.ENTRY, OrderAction.ADD):
             order_quantity = order["order_quantity"]
             order_risk_cash = order["initial_risk_cash"]
@@ -5093,6 +5100,31 @@ class SqliteEffectStore:
             if order_quantity <= 0 or order_risk_cash <= 0:
                 raise ValueError("initial strategy risk facts must be positive")
             initial_risk_cash = order_risk_cash * delta_quantity / order_quantity
+            # 진입 리스크-드리프트 계측 (2026-07-28). Realized per-unit entry risk (this fill's price to
+            # the APPROVED stop) over the budgeted one 06 sized against — the same ratio the two fill
+            # lanes gate on (``risk.units.fill_risk_drift``, one definition for gate and record), from
+            # the same durable approval row, committed in the fill's OWN transaction. RECORD-ONLY
+            # here: the store never refuses a fill on it (the gate lives upstream, where a refusal can
+            # still be a clean abandon). NULL when the approval carries no usable stop — an honest
+            # "not measurable", never a fabricated 1.0. Every input is pre-validated with the SAME
+            # predicate ``read_approved_unit_risk`` uses, so a degenerate row records NULL instead of
+            # raising: a metric may never abort the durable fill it is only describing.
+            approved_stop = order["stop_price"]
+            budgeted_risk_per_unit = order_risk_cash / order_quantity
+            if (
+                approved_stop is not None
+                and math.isfinite(float(approved_stop))
+                and float(approved_stop) > 0
+                and math.isfinite(budgeted_risk_per_unit)
+                and budgeted_risk_per_unit > 0
+                and math.isfinite(fill_price)
+                and fill_price > 0
+            ):
+                drift = fill_risk_drift(
+                    fill_price=fill_price,
+                    stop_price=float(approved_stop),
+                    budgeted_risk_per_unit=budgeted_risk_per_unit,
+                )
             if position is None:
                 # First fill opens the row at version 1 (the entry fill IS the first mutation) and
                 # seeds the favorable peak from the fill price (42i-a R/MFE ledger).
@@ -5338,8 +5370,8 @@ class SqliteEffectStore:
                 price, realized_pnl, fee_quote, initial_risk_cash,
                 allocated_entry_fee_quote, net_pnl, net_r, observed_at,
                 liquidity_role, simulated_fee_quote, allocated_funding_quote,
-                close_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                close_reason, fill_risk_drift
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -5360,6 +5392,7 @@ class SqliteEffectStore:
                 simulated_fee_quote,
                 allocated_funding_quote,
                 order["close_reason"],
+                drift,
             ),
         )
         connection.execute(

@@ -177,6 +177,13 @@ NUMERIC_TUNING_KEYS = frozenset(
         # minNotional($5~20)만으로는 $0.16 추매가 통과해 수수료만 물었다. 기본 0.25 = Turtle 4유닛
         # 계보(마지막 유닛이 완성 포지션의 1/4). 근거 = risk/models.py RiskLimits 필드 주석.
         "risk.min_add_fraction_of_open",
+        # 체결시점 리스크-드리프트 상한 (2026-07-28). 승인 예산 대비 **실제 체결가 기준** 진입 리스크
+        # 배수의 천장 — 이 값을 넘긴 체결은 리사이즈가 아니라 포기한다. 기본 1.15 = 실측(n=28 손실
+        # 스톱아웃)이 남긴 **빈 구간 (1.1, 1.26)** — 예산-정합 코호트 상단과 드리프트 꼬리 하단 사이 —
+        # 안에 **보수측으로 놓은 판단값**이다(측정된 최적값이 아니다: n=28 은 소수점 둘째 자리를 정하지
+        # 못한다). 과차단은 받아들이는 비용이 아니라 **측정 대상**이다 — 사유 카운터와 fill_risk_drift
+        # 분포로 재조정한다. 근거·소비자 = risk/models.py RiskLimits.max_fill_risk_drift.
+        "risk.max_fill_risk_drift",
         "conditions.regime_adx_trend",
         "conditions.regime_adx_range",
         "conditions.regime_hurst_trend",
@@ -301,6 +308,12 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 최소 유의미 추매 비율. dataclass 가 (0,1] 을 강제하므로 bounds 도 동일(이중 방어). 1.0 =
         # "추매는 최소한 현재 포지션과 같은 크기여야 한다"(사실상 ADD 봉쇄)가 상한이다.
         "risk.min_add_fraction_of_open": (0.0, 1.0),
+        # 드리프트 상한. bounds 는 lower-EXCLUSIVE ``(low, high]`` 라 **1.0 은 거부**된다 — 정확히 1.0 은
+        # "역방향 슬리피지 1틱도 불허" = 진입 레인 영구 폐쇄이므로 다이얼로 표현 가능해서는 안 된다.
+        # 상한 2.0 = 예산의 2배 = "게이트가 무의미" 선(실측 최악 드리프트가 1.80x 였다). 두 경계 모두
+        # ``RiskLimits.__post_init__`` 이 동일하게 재강제한다(이중화) — 여기는 다이얼 **파일**만 막고,
+        # 직접 생성 경로는 dataclass 가 막는다. 조이는 방향(1.0 초과의 더 낮은 값)은 항상 허용.
+        "risk.max_fill_risk_drift": (1.0, 2.0),
         "conditions.regime_adx_trend": (0.0, 100.0),
         "conditions.regime_adx_range": (0.0, 100.0),
         "conditions.regime_hurst_trend": (0.0, 1.0),

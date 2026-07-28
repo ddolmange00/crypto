@@ -26,6 +26,7 @@ _SCALARS = (
     "max_leverage",
     "max_daily_loss_fraction",
     "max_drawdown_fraction",
+    "max_fill_risk_drift",
 )
 
 
@@ -72,6 +73,18 @@ def test_size_can_be_increased_through_the_dials():
     assert got.max_leverage == 15 and isinstance(got.max_leverage, int)
 
 
+def test_fill_risk_drift_ceiling_can_be_tightened_through_its_dial():
+    # 체결시점 리스크-드리프트 상한(2026-07-28)도 같은 규약으로 조인다: 미주입=1.15 기본,
+    # 주입하면 그 값이 두 리스크-증가 체결 레인(entry/_fill_add)의 천장이 된다.
+    assert _risk_limits_from_tuning(
+        _cfg(), round_trip_fee_fraction=_FEE
+    ).max_fill_risk_drift == pytest.approx(1.15)
+    got = _risk_limits_from_tuning(
+        _cfg(**{"risk.max_fill_risk_drift": 1.05}), round_trip_fee_fraction=_FEE
+    )
+    assert got.max_fill_risk_drift == pytest.approx(1.05)
+
+
 def test_style_base_r_overrides_only_the_named_style():
     # 스타일별 리스크는 지정한 스타일만 덮어쓰고 나머지·tier_mult 는 기본값을 유지한다.
     defaults = RiskLimits()
@@ -92,6 +105,11 @@ def test_style_base_r_overrides_only_the_named_style():
         ("risk.max_trade_risk_fraction", 5.0),     # 0.05 를 5 로
         ("risk.max_leverage", 100.0),              # 레버리지 폭주
         ("risk.target_notional_fraction", 0.0),    # lower-EXCLUSIVE
+        # 드리프트 상한은 lower-EXCLUSIVE (1.0, 2.0]: 1.0 정확히는 진입 레인 영구 폐쇄라 표현 불가,
+        # 2.0 초과는 게이트 무의미. 0.9 같은 값은 애초에 리스크 배수로 성립하지 않는다.
+        ("risk.max_fill_risk_drift", 1.0),
+        ("risk.max_fill_risk_drift", 0.9),
+        ("risk.max_fill_risk_drift", 2.5),
     ),
 )
 def test_out_of_range_dial_is_rejected_at_config_load(key, bad):
@@ -149,6 +167,8 @@ def test_current_live_defaults_sit_inside_registered_bounds():
         "risk.style_base_r_scalp": d.style_base_r["scalp"],
         "risk.style_base_r_day": d.style_base_r["day"],
         "risk.style_base_r_swing": d.style_base_r["swing"],
+        "risk.min_add_fraction_of_open": d.min_add_fraction_of_open,
+        "risk.max_fill_risk_drift": d.max_fill_risk_drift,
     }
     for key, value in pairs.items():
         low, high = NUMERIC_TUNING_BOUNDS[key]

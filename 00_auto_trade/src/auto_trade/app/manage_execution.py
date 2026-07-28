@@ -229,6 +229,7 @@ from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import RiskDecision, RiskLimits
 from auto_trade.risk.sizing import SizingTrace
+from auto_trade.risk.units import fill_risk_drift
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -5661,6 +5662,60 @@ class ManageExecutionPipeline:
                     reason,
                 )
                 return False
+        # ADD RISK-DRIFT GUARD (2026-07-28 원장 분해) — the SAME defect class as the entry lane, not an
+        # entry-only accident: 06 sizes the rung on its band's WORST fill (``risk/management`` builds
+        # ``risk_geometry(entry_price=worst_fill, stop_price=current_stop)``), the fill then executes
+        # at the mark against a live book, and ``_arm_add_protection`` re-arms the position stop
+        # without recomputing the unit. A rung filled past its own band edge therefore carries more R
+        # than the blended budget allowed. Measured in the APPROVAL's coordinates (the durable order
+        # row) so entry and ADD share ONE definition of drift; the stop actually armed can only be
+        # tighter than the approved one (``enforce_no_retreat``), so this is the conservative side.
+        # Placed LAST so the stop-cross / target / rung-economics gates keep their own reasons.
+        # ITS OWN REASON CODES, deliberately not the entry lane's (grok F4): the ADD's denominator
+        # SHRINKS as the position's stop ratchets tighter (the band-to-stop distance narrows), so the
+        # same ceiling bites harder on a late rung than on a fresh entry — i.e. this gate could
+        # quietly throttle pyramiding into a winner, which is the opposite of what it exists for.
+        # A separate label is the counter that makes that measurable per lane; an absolute floor on
+        # the ADD denominator is the follow-up that measurement is supposed to inform.
+        approved_stop = self._effect_store.read_approved_stop_price(add_coid)
+        budgeted_risk_per_unit = self._effect_store.read_approved_unit_risk(add_coid)
+        if approved_stop is None or budgeted_risk_per_unit is None:
+            reason = self._effect_store.resume_entry_or_abandon(
+                add_coid,
+                accepted_at,
+                lease,
+                forced_reason="add_risk_budget_unreadable_at_fill",
+            )
+            if reason is None:
+                raise RuntimeError("claimed add risk-budget deny did not abandon")
+            logger.info(
+                "manage add fill denied position=%s reason=%s",
+                intent.position_id,
+                reason,
+            )
+            return False
+        drift = fill_risk_drift(
+            fill_price=fill.average_fill_price,
+            stop_price=approved_stop,
+            budgeted_risk_per_unit=budgeted_risk_per_unit,
+        )
+        if drift > self._limits.max_fill_risk_drift:
+            reason = self._effect_store.resume_entry_or_abandon(
+                add_coid,
+                accepted_at,
+                lease,
+                forced_reason="add_risk_drift_exceeded_at_fill",
+            )
+            if reason is None:
+                raise RuntimeError("claimed add risk drift deny did not abandon")
+            logger.info(
+                "manage add fill denied position=%s reason=%s drift=%.3f cap=%.3f",
+                intent.position_id,
+                reason,
+                drift,
+                self._limits.max_fill_risk_drift,
+            )
+            return False
         complete = fill.unfilled_quantity <= _FILL_COMPLETE_TOLERANCE
         status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
         self._effect_store.record_execution(

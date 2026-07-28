@@ -12,6 +12,7 @@ from auto_trade.risk.models import (
     ReservationState,
 )
 from auto_trade.risk.units import (
+    fill_risk_drift,
     quantity_from_risk,
     risk_geometry,
     risk_from_quantity,
@@ -55,6 +56,65 @@ def test_quantity_and_notional_share_one_float_identity_for_reservation_binding(
 def test_stop_geometry_must_be_nonzero_and_side_correct(entry, stop, side):
     with pytest.raises(ValueError):
         risk_geometry(entry_price=entry, stop_price=stop, side=side)
+
+
+def test_fill_risk_drift_is_one_at_the_approved_entry_and_side_symmetric():
+    # LONG: approved entry 100 / stop 95 -> budget 5. A fill AT the reference is exactly 1.0; a fill
+    # 1.0 above it carries 6/5 = 1.2 of the budgeted R, and a fill BELOW it (favourable) < 1.
+    budget = 5.0
+    assert fill_risk_drift(
+        fill_price=100.0, stop_price=95.0, budgeted_risk_per_unit=budget
+    ) == pytest.approx(1.0)
+    assert fill_risk_drift(
+        fill_price=101.0, stop_price=95.0, budgeted_risk_per_unit=budget
+    ) == pytest.approx(1.2)
+    assert fill_risk_drift(
+        fill_price=99.5, stop_price=95.0, budgeted_risk_per_unit=budget
+    ) == pytest.approx(0.9)
+    # SHORT is the mirror image (approved entry 100 / stop 105): the adverse fill is BELOW the
+    # reference and must produce the SAME multiple — the guard cannot be a LONG-only accident.
+    assert fill_risk_drift(
+        fill_price=100.0, stop_price=105.0, budgeted_risk_per_unit=budget
+    ) == pytest.approx(1.0)
+    assert fill_risk_drift(
+        fill_price=99.0, stop_price=105.0, budgeted_risk_per_unit=budget
+    ) == pytest.approx(1.2)
+    assert fill_risk_drift(
+        fill_price=100.5, stop_price=105.0, budgeted_risk_per_unit=budget
+    ) == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize(
+    ("fill", "stop", "budget"),
+    (
+        (100.0, 95.0, 0.0),            # div-by-zero budget
+        (100.0, 95.0, -1.0),           # negative budget
+        (100.0, 95.0, float("nan")),   # NaN budget (NaN comparisons would slip a bare > check)
+        (float("nan"), 95.0, 5.0),     # NaN fill
+        (0.0, 95.0, 5.0),              # non-positive price
+        (100.0, 0.0, 5.0),             # non-positive stop
+    ),
+)
+def test_fill_risk_drift_refuses_degenerate_inputs(fill, stop, budget):
+    # The ratio is a gate denominator: a zero/NaN budget must RAISE, never silently return inf/NaN
+    # (``NaN > cap`` is False, i.e. a NaN would PASS the guard it is supposed to fail).
+    with pytest.raises(ValueError):
+        fill_risk_drift(
+            fill_price=fill, stop_price=stop, budgeted_risk_per_unit=budget
+        )
+
+
+def test_limits_bound_max_fill_risk_drift_on_both_sides():
+    # 1.0 exactly would refuse every fill that pays a single tick of adverse slippage = a
+    # permanently closed entry lane; non-finite would disable the ceiling silently; ABOVE 2.0 the
+    # ceiling admits twice the budgeted R (the worst measured drift was 1.80x), i.e. the gate is off.
+    # The upper bound is deliberately doubled with the config registry's (1.0, 2.0]: the registry
+    # only guards the dial FILE, this dataclass guards every direct construction.
+    for bad in (1.0, 0.5, 2.5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_fill_risk_drift"):
+            RiskLimits(max_fill_risk_drift=bad)
+    assert RiskLimits().max_fill_risk_drift == pytest.approx(1.15)
+    assert RiskLimits(max_fill_risk_drift=2.0).max_fill_risk_drift == pytest.approx(2.0)
 
 
 def test_limits_reject_nonfinite_out_of_range_and_margin_above_equity():

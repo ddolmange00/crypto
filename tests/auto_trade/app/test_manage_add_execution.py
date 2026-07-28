@@ -681,6 +681,115 @@ def test_add_fill_that_loses_ladder_fee_benefit_is_atomically_abandoned(tmp_path
     ) == frozenset()
 
 
+def test_add_fill_that_drifts_past_its_approved_risk_budget_is_atomically_abandoned(
+    tmp_path,
+) -> None:
+    """The ENTRY lane's S1-1 drift defect is not entry-only — the ADD shares the whole mechanism.
+
+    06 sizes the rung on its band's WORST fill (band high 64500 for a LONG, against the 62000 stop =
+    2500 budgeted per unit), the fill then executes against a live book, and the re-arm does not
+    recompute the unit. The adverse book fills at 65000 = 3000 from the stop = 1.20x — past the 1.15
+    ceiling — so the rung is refused rather than folded into the blend at a size 06 never approved.
+    No target/ladder objective is declared here, so no earlier fill-time gate can own the denial.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    fees_before = assembled.effect_store.read_shadow_account().fees_paid
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        book_source=_DecisionThenAdverseDepth(assembled.source),
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=_ADD_LIMITS,
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+        calibration_store=_FakeCalibration(),
+        portfolio_port=assembled.portfolio_store,
+    )
+
+    intent = _add_intent(before)
+    assert _run_add(assembled, pipeline, intent) is False
+
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    assert after.open_quantity == pytest.approx(before.open_quantity)
+    assert after.average_entry_price == pytest.approx(before.average_entry_price)
+    assert after.position_version == before.position_version
+    assert assembled.effect_store.read_shadow_account().fees_paid == pytest.approx(fees_before)
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            "SELECT o.state, o.reason, r.state "
+            "FROM effect_outbox o "
+            "JOIN effect_approvals a ON a.approval_id = o.approval_id "
+            "JOIN risk_reservations r ON r.reservation_id = a.reservation_id "
+            "WHERE o.client_order_id = ?",
+            (add_coid,),
+        ).fetchone()
+    # ADD-OWNED reason label (not the entry lane's): the ADD denominator shrinks as the position's
+    # stop ratchets tighter, so this ceiling can bite a late pyramid rung for a reason a fresh entry
+    # never sees. Separate labels are what make that population countable per lane.
+    assert row == ("denied", "add_risk_drift_exceeded_at_fill", "released")
+    # The rung is not consumed, so a later fill at a coherent price can still take it.
+    assert assembled.effect_store.filled_add_rung_ids(
+        before.scenario_id,
+        before.leg_id,
+        before.symbol,
+        before.position_side,
+    ) == frozenset()
+
+
+def test_add_whose_durable_risk_budget_is_unreadable_is_abandoned_under_its_own_label(
+    tmp_path,
+) -> None:
+    """Fail-closed, and labelled per lane so the ADD population stays separately countable."""
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    intent = _add_intent(before)
+    # Blind ONLY the durable per-unit risk read, after the parent position is already open.
+    assembled.effect_store.read_approved_unit_risk = lambda client_order_id: None
+
+    assert _run_add(assembled, pipeline, intent) is False
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        row = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (add_coid,),
+        ).fetchone()
+    assert row == ("denied", "add_risk_budget_unreadable_at_fill")
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    assert after.open_quantity == pytest.approx(before.open_quantity)
+    assert after.position_version == before.position_version
+
+
+def test_add_fill_inside_its_budget_still_fills_and_records_its_drift(tmp_path) -> None:
+    """The other side of the ADD boundary + the durable measurement the resize study needs."""
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    intent = _add_intent(before)
+
+    assert _run_add(assembled, pipeline, intent) is True
+
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        drift = connection.execute(
+            "SELECT fill_risk_drift FROM shadow_account_fills WHERE client_order_id = ?",
+            (add_coid,),
+        ).fetchone()[0]
+    # Band high 64500 vs stop 62000 = 2500 budgeted; the fill takes the fixture's 64001 ask (fee and
+    # latency are 0 in this pipeline) = 2001 from the stop, i.e. 0.8004x — INSIDE the band, so a rung
+    # that fills better than its own worst case measures BELOW 1 and the ceiling cannot touch it.
+    assert drift == pytest.approx(0.8004)
+    assert drift < _ADD_LIMITS.max_fill_risk_drift
+
+
 def test_add_no_false_protection_debt_on_next_manage_tick(tmp_path) -> None:
     # gate 2④ (healed side): after the ADD re-arm, the manage frame reads the blended position as
     # fully protected — PROTECTION_DEBT never fires, so no REARM crash loop.
@@ -1513,6 +1622,11 @@ def test_crash_resumed_claim_revalidates_parent_safety(
         (106.0, None, None, "add_fill_crosses_current_stop"),
         (100.2, 100.0, None, "target_reward_under_fee_floor_at_fill"),
         (100.1, None, 100.0, "add_rung_reward_under_fee_floor_at_fill"),
+        # 리스크-드리프트 상한도 방향 대칭이다: SHORT 예산은 밴드 하단 101.5 ↔ 스톱 105.0 = 3.5/유닛,
+        # 100.9 체결은 스톱에서 4.1 떨어져 1.171x — 1.15 천장 초과. 목표/사다리 목적을 선언하지 않아
+        # 앞선 체결시점 게이트가 사유를 가져갈 수 없다(이 케이스만 드리프트 게이트가 소유).
+        # 사유는 ADD 전용 라벨이다(진입 레인과 분리 — grok F4 카운터).
+        (100.9, None, None, "add_risk_drift_exceeded_at_fill"),
     ),
 )
 def test_short_add_actual_fill_gates_are_directionally_symmetric(

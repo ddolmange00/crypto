@@ -125,6 +125,35 @@ class RiskLimits:
     # Applies to the ADD lane only (``risk/management.py``): an ENTRY has no existing position to be
     # a fraction of, and a risk-REDUCING exit is never filtered (an exit must always be able to leave).
     min_add_fraction_of_open: float = 0.25
+    # FILL-TIME RISK DRIFT CEILING (2026-07-28 원장 분해, quant S1-1). 06 sizes the order against the
+    # APPROVED geometry (``quantity = risk_cash / |approved_entry - approved_stop|``) and the entry
+    # lane arms the protective stop at that same approved stop — but the FILL lands wherever the
+    # confirming bar took it, and a ``close_reclaims_anchor`` / confirmation trigger is adverse BY
+    # CONSTRUCTION (the bar has to travel before it confirms). The quantity is never recomputed, so
+    # the real loss at the stop is ``|fill - stop| / |approved_entry - stop|`` times the budgeted R.
+    # 실측 (28 losing stop-outs, 2026-07-28 ledger decomposition): 18% of them booked worse than
+    # -1.3R (worst -1.85R) with 0.00R of stop 관통 — the stop fired at its armed price and the ENTIRE
+    # excess was this entry-side drift. The five decomposed cases measured 1.26x-1.80x, while the
+    # budget-coherent cohort sat at or under ~1.1x.
+    # WHAT 1.15 IS, STATED HONESTLY (quant 선결 1): the n=28 loss cohort left an EMPTY interval
+    # between those two groups — (1.1, 1.26) — and 1.15 is a JUDGEMENT VALUE placed inside that gap
+    # on the conservative side. It is not a measured optimum: 28 losses cannot resolve a threshold to
+    # two decimals, and the interval's own edges are what the data actually fixed.
+    # WHY THE CONSERVATIVE SIDE, against this file's own precedent: ``max_entry_cost_r`` deliberately
+    # took the LOOSER of two candidate cells to keep the bootstrap sample flowing. This dial goes the
+    # other way because a risk BUDGET is a hard line, not a sample-rate trade-off — an over-tight
+    # ceiling costs opportunities that are countable and reversible (a dial change), while a
+    # too-loose one silently books >1R losses that are neither. Over-blocking is therefore treated as
+    # a MEASURABLE cost, not an accepted one: count ``entry_risk_drift_exceeded_at_fill`` /
+    # ``add_risk_drift_exceeded_at_fill`` in ``effect_outbox.reason`` plus the ``fill_risk_drift``
+    # distribution in ``shadow_account_fills``, and re-place the value inside the gap once the
+    # refused population is known.
+    # The response is REFUSAL, not a resize: re-deriving the quantity at fill time would forge a size
+    # 06 never approved, and every cap in the min-combine (heat / cluster / margin / liquidation
+    # buffer / venue bracket) was evaluated against the approved one.
+    # Consumed by the two risk-INCREASING fill lanes only (``app/entry_execution._fill_entry`` and
+    # ``app/manage_execution._fill_add``); a risk-reducing exit is never gated.
+    max_fill_risk_drift: float = 1.15
 
     def __post_init__(self) -> None:
         unit_fields = (
@@ -155,6 +184,18 @@ class RiskLimits:
             # unreachable under the per-trade R budget = a permanently closed ADD lane), and a
             # non-positive value would disable the dust floor silently.
             raise ValueError("min_add_fraction_of_open must be finite and in (0, 1]")
+        if (
+            not math.isfinite(self.max_fill_risk_drift)
+            or not 1 < self.max_fill_risk_drift <= 2
+        ):
+            # At or below 1.0 every adverse tick of taker slippage would refuse the fill (a
+            # permanently closed entry lane); a non-finite value would disable the ceiling
+            # silently; above 2.0 the ceiling admits a position carrying twice its budgeted R,
+            # i.e. the gate is off (the worst measured drift was 1.80x). The upper bound is
+            # DOUBLED with the config registry's own ``(1.0, 2.0]`` on purpose — the registry
+            # only guards the dial FILE, while a direct construction (tests, future callers)
+            # reaches this dataclass instead.
+            raise ValueError("max_fill_risk_drift must be finite and within (1, 2]")
         if self.max_leverage < 1:
             raise ValueError("max_leverage must be positive")
         _positive(self.max_portfolio_age_seconds, "max_portfolio_age_seconds")

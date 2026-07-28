@@ -136,6 +136,7 @@ from auto_trade.risk.hazard_sizing_policy import (
     hazard_size_multiplier,
 )
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
+from auto_trade.risk.units import fill_risk_drift
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.geometry_primitives.structural_target import (
     StructuralTargetPolicy,
@@ -831,6 +832,103 @@ class EntryExecutionPipeline:
                 if reason is None:
                     raise RuntimeError("claimed entry fill economics deny did not abandon")
                 return None
+        # ENTRY RISK GUARDS AT FILL TIME (2026-07-28 원장 분해) — two checks over ONE pair of durable
+        # approval facts. 06 sized this order against the APPROVED geometry and ``_place_protection``
+        # arms the stop at the SAME approved price, but the fill lands wherever the confirming bar
+        # took it — a ``close_reclaims_anchor``/confirmation trigger is adverse BY CONSTRUCTION.
+        # Nothing recomputes the quantity, so the position's real loss at the armed stop is
+        # ``fill_risk_drift`` times the R the engine budgeted: the ledger's five worst stop-outs
+        # booked -1.30R..-1.85R with 0.00R of stop 관통, entirely from this.
+        # Both facts are read from the durable order row — the SAME row ``_place_protection`` arms
+        # from and 06 wrote atomically with the approval — so this can never judge the fill against a
+        # geometry the position will not actually be protected by.
+        # The pair is placed LAST among the fill-time re-checks so the more specific economic causes
+        # (reservation liveness, target fee floor) keep owning their own denial reasons.
+        approved_stop = self._effect_store.read_approved_stop_price(client_order_id)
+        budgeted_risk_per_unit = self._effect_store.read_approved_unit_risk(client_order_id)
+        if approved_stop is None or budgeted_risk_per_unit is None:
+            # Unmeasurable, so fail closed. This is NOT a silent fallback to "allow": without those
+            # facts the fill transaction itself refuses a risk increase ("initial strategy risk facts
+            # are unavailable") and ``_place_protection`` raises AFTER the fill — which would leave a
+            # filled, unprotected position on an unconsumed intent (a permanent retry loop).
+            # Abandoning here makes that state terminal and diagnosable instead.
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id,
+                accepted_at,
+                lease,
+                forced_reason="entry_risk_budget_unreadable_at_fill",
+            )
+            if reason is None:
+                raise RuntimeError("claimed entry risk-budget deny did not abandon")
+            return None
+        # WRONG-SIDE FILL (P3, the ADD lane's ``add_fill_crosses_current_stop`` symmetry). Checked
+        # BEFORE the drift ratio because it is the more specific cause and the ratio CANNOT express
+        # it: ``fill_risk_drift`` is a magnitude, so it is V-shaped around the stop — a fill that
+        # punched THROUGH the approved stop measures a SMALL ratio and would sail through a ceiling
+        # meant to catch excess risk. A shallow crossing is the realistic shape (an observation gap
+        # or a gap-reopen moving the book past the stop between the decision read and the execution
+        # read), and the position it opens is born already stopped out: the protective arm would
+        # place a self-firing level, and the reducer classifies it ``forced_unprotected`` (the
+        # 2026-07-21 recovery family). Refuse it as its own cause instead.
+        crossed_stop = (
+            fill.average_fill_price <= approved_stop
+            if intent.side is Side.LONG
+            else fill.average_fill_price >= approved_stop
+        )
+        if crossed_stop:
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id,
+                accepted_at,
+                lease,
+                forced_reason="entry_fill_crosses_approved_stop",
+            )
+            if reason is None:
+                raise RuntimeError("claimed entry wrong-side fill deny did not abandon")
+            logger.info(
+                "entry fill abandoned on a wrong-side fill intent=%s symbol=%s side=%s "
+                "fill=%s approved_stop=%s",
+                intent.intent_id,
+                intent.symbol,
+                intent.side.value,
+                fill.average_fill_price,
+                approved_stop,
+            )
+            return None
+        drift = fill_risk_drift(
+            fill_price=fill.average_fill_price,
+            stop_price=approved_stop,
+            budgeted_risk_per_unit=budgeted_risk_per_unit,
+        )
+        if drift > self._limits.max_fill_risk_drift:
+            # Refuse, never resize: a fill-time quantity would forge a size 06 never approved, and
+            # every cap in the min-combine was evaluated against the approved one.
+            # RECOVERY, stated precisely (quant 선결 2 — the earlier "re-materializes on the next
+            # scan" was wrong): the intent is CONSUMED by the caller on this path
+            # (``scenario_store.mark_consumed`` CAS READY->CONSUMED), and the leg's trigger is a
+            # CLOSED-BAR confirmation on its declared timeframe (``entry/trigger`` keys the evidence
+            # on ``candle.close_time``). So the SAME bar cannot mint another attempt — the earliest
+            # retry is a NEW qualifying closed bar on that leg's timeframe (minutes, not the next
+            # scan tick). Refusing here costs that wait, which is the trade this ceiling is making.
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id,
+                accepted_at,
+                lease,
+                forced_reason="entry_risk_drift_exceeded_at_fill",
+            )
+            if reason is None:
+                raise RuntimeError("claimed entry risk drift deny did not abandon")
+            logger.info(
+                "entry fill abandoned on risk drift intent=%s symbol=%s drift=%.3f cap=%.3f "
+                "fill=%s stop=%s budgeted_risk_per_unit=%s",
+                intent.intent_id,
+                intent.symbol,
+                drift,
+                self._limits.max_fill_risk_drift,
+                fill.average_fill_price,
+                approved_stop,
+                budgeted_risk_per_unit,
+            )
+            return None
         # simulate_aggressive_fill never returns a zero fill (it raises on an empty book),
         # so any residual is a genuine PARTIAL. Record the executed units + their taker fee
         # honestly — a REJECTED zero-fill would delete a real fill (and its fee) from the

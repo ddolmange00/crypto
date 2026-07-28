@@ -9,6 +9,7 @@ and crash-before-consume idempotency.
 from __future__ import annotations
 
 import dataclasses
+import math
 import sqlite3
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -30,6 +31,8 @@ from auto_trade.infra.scenario_store import (
 from auto_trade.observe.models import BookLevel, OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.models import PositionRisk, ReservationState, RiskLimits
+from auto_trade.scenario.models import PriceBand
+from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import (
     _cell_key,
     _evidence,
@@ -347,6 +350,12 @@ def _build(
     # S1 charter passthrough. ``None`` (every existing caller) resolves no charter, which is the
     # legacy state — so those tests stay byte-identical.
     charter_book=None,
+    # Risk-limits passthrough (fill risk-drift ceiling tests). ``None`` = the production defaults
+    # every existing caller already got.
+    limits=None,
+    # Calibration edge passthrough (SHORT-side lane tests need a SHORT edge; 06 refuses a
+    # side-mismatched one). ``None`` = the LONG fixture edge every existing caller already got.
+    edge=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -373,7 +382,7 @@ def _build(
 
     entry_service = EntryPreparationService(
         effect_store=effect_store,
-        calibration_store=_EdgeCalibrationSpy(_edge()),
+        calibration_store=_EdgeCalibrationSpy(edge if edge is not None else _edge()),
     )
     pipeline = EntryExecutionPipeline(
         scenario_store=scenario_store or real_scenario_store,
@@ -383,7 +392,7 @@ def _build(
         portfolio_port=_FakePortfolioPort(portfolio),
         bracket_port=_FakeBracketPort(_bracket()),
         lease_store=ownership_store,
-        limits=RiskLimits(),
+        limits=limits if limits is not None else RiskLimits(),
         reverse_proposal_port=reverse_proposal_port,
         charter_book=charter_book,
         lease_owner_id="executor-entry",
@@ -477,6 +486,331 @@ def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_p
     assert denial.decision == "deny"
     assert denial.observed_at == NOW + timedelta(seconds=5)
     assert denial.observed_at != NOW
+
+
+# ── fill-time risk-drift guard (2026-07-28 원장 분해, quant S1-1) ──
+#
+# Fixture geometry (tests.auto_trade.risk.test_engine._intent + RiskLimits defaults):
+#   approved entry price  = entry_band.reference          = 100.0
+#   approved stop         = 100 * (1 - max(0.01, 0.05))   =  95.0   (invalidation 95 is the wider)
+#   budgeted risk/unit    = |100 - 95|                    =   5.0
+# so the 1.15 default ceiling admits any fill at or under 100.75. The deep book's 100.1 ask fills at
+# 100.11001 (1 bp latency) = 1.022x — the ordinary, unaffected case.
+
+
+def _drift_book(ask: float, received_at: datetime = NOW) -> OrderBookSnapshot:
+    """A deep execution book at a chosen ask — the only lever the drift tests need."""
+    return OrderBookSnapshot(
+        last_update_id=4,
+        bids=(BookLevel(ask - 0.2, 1000.0),),
+        asks=(BookLevel(ask, 1000.0),),
+        received_at=received_at,
+    )
+
+
+def _short_fill_book(bid: float, received_at: datetime = NOW) -> OrderBookSnapshot:
+    """A deep execution book at a chosen bid — a SHORT entry lifts the bid side."""
+    return OrderBookSnapshot(
+        last_update_id=5,
+        bids=(BookLevel(bid, 1000.0),),
+        asks=(BookLevel(bid + 0.2, 1000.0),),
+        received_at=received_at,
+    )
+
+
+def _short_intent():
+    """The LONG fixture setup mirrored to SHORT (invalidation ABOVE, targets BELOW).
+
+    Same 100.0 entry reference and same 5.0 budgeted per-unit risk, so the SHORT assertions read on
+    exactly the same scale as the LONG ones — the mirror is the point of the test.
+    """
+    base = _scenario()
+    scenario = replace(
+        base,
+        input_digest="scenario-short-digest",
+        side=Side.SHORT,
+        invalidation=replace(base.invalidation, boundary=105.0),
+        payoff=replace(
+            base.payoff,
+            targets=(
+                replace(base.payoff.targets[0], band=PriceBand(89.0, 91.0, 90.0)),
+            ),
+        ),
+    )
+    return build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-short",
+        cell_key=_cell_key(side=Side.SHORT),
+    )
+
+
+def _recorded_fill_drift(path, client_order_id: str):
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(
+            "SELECT fill_risk_drift FROM shadow_account_fills WHERE client_order_id = ?",
+            (client_order_id,),
+        ).fetchone()
+    return None if row is None else row[0]
+
+
+def test_a_fill_inside_the_risk_budget_is_unchanged_and_records_its_drift(tmp_path) -> None:
+    """The ordinary path: the guard does not move it, and the fill's drift is durably measured."""
+    harness = _build(tmp_path)
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 1
+    assert report.consumed == 1
+    # |100.11001 - 95| / 5.0 — above 1 (taker + latency are adverse by construction) but under the
+    # 1.15 ceiling, so the guard is INERT on this entry.
+    # ⚠️ 1.022 is a FIXTURE number, not a live one, and must not be quoted as "ordinary slippage
+    # books ~1.02x": this fixture's stop is 5% wide (invalidation 95 on a 100 reference) and its book
+    # spread is 20 bp (99.9/100.1). Live policy stops are 0.5-1% wide, where the SAME absolute
+    # adverse gap would read far higher. The only authority on the live distribution is the ledger
+    # cohort the ceiling was set from (coherent <=1.1, drift tail >=1.26).
+    drift = _recorded_fill_drift(harness.path, harness.client_order_id)
+    assert drift == pytest.approx(1.0220020, abs=1e-6)
+    assert 1.0 < drift < RiskLimits().max_fill_risk_drift
+
+
+def test_a_fill_that_drifts_past_the_risk_budget_is_atomically_abandoned(tmp_path) -> None:
+    """The S1-1 defect: 06 approved the size, the fill landed 1.15x+ farther from the armed stop."""
+    # ask 100.75 -> fill 100.760075 -> |fill - 95| / 5.0 = 1.1520. The payoff target is the fixture's
+    # own 109-111 band, so the target fee floor (checked BEFORE this guard) passes with room — the
+    # denial can only come from the drift ceiling.
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _drift_book(100.75, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.partially_filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PREPARED
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+    assert state == "denied"
+    assert reason == "entry_risk_drift_exceeded_at_fill"
+    # Fail-closed all the way: the capacity is returned, no position exists, and no fee was paid for
+    # a trade that never happened.
+    assert reservation_state == "released"
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+    assert harness.effect_store.read_shadow_account().fees_paid == 0.0
+    assert _recorded_fill_drift(harness.path, harness.client_order_id) is None
+    assert harness.scenario_store.read_ready_intents() == ()
+
+
+def test_a_fill_just_under_the_ceiling_still_fills(tmp_path) -> None:
+    """The other side of the same boundary — the guard refuses a tail, not ordinary slippage."""
+    # ask 100.73 -> fill 100.7400730 -> 1.1480 < 1.15.
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _drift_book(100.73, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 1
+    assert report.consumed == 1
+    drift = _recorded_fill_drift(harness.path, harness.client_order_id)
+    assert drift == pytest.approx(1.1480146, abs=1e-6)
+    assert drift < RiskLimits().max_fill_risk_drift
+
+
+def test_the_ceiling_is_inclusive_so_a_fill_exactly_at_the_cap_is_kept(tmp_path) -> None:
+    """``drift > cap`` (not >=): a fill sitting exactly ON the budget is not a budget breach.
+
+    The boundary is taken from the lane's OWN recorded measurement rather than re-derived here, so
+    the test cannot drift away from the production formula it is pinning.
+    """
+    def _run(name, cap):
+        directory = tmp_path / name
+        directory.mkdir()
+        harness = _build(
+            directory,
+            depth_books=[_deep_book(), _drift_book(100.5, NOW + timedelta(seconds=3))],
+            limits=RiskLimits(max_fill_risk_drift=cap),
+        )
+        return harness, harness.pipeline.run_once(NOW)
+
+    permissive, report = _run("permissive", 1.9)
+    assert report.filled == 1
+    exact = _recorded_fill_drift(permissive.path, permissive.client_order_id)
+    assert exact is not None and exact > 1.0
+
+    _at_cap, at_cap_report = _run("at-cap", exact)
+    assert at_cap_report.filled == 1
+
+    just_below_cap, report = _run("below-cap", math.nextafter(exact, 1.0))
+    assert report.filled == 0 and report.claim_denied == 1
+    with sqlite3.connect(just_below_cap.path) as connection:
+        reason = connection.execute(
+            "SELECT reason FROM effect_outbox WHERE client_order_id = ?",
+            (just_below_cap.client_order_id,),
+        ).fetchone()[0]
+    assert reason == "entry_risk_drift_exceeded_at_fill"
+
+
+def test_a_short_entry_is_gated_on_the_same_scale_as_a_long(tmp_path) -> None:
+    """Mirror geometry (stop 105 ABOVE, budget 5.0): the adverse side is DOWN, the ceiling is one."""
+    # bid 99.2 -> fill 99.19008 (1 bp latency, adverse = downward for a SHORT) -> |99.19008 - 105|
+    # / 5.0 = 1.1620 > 1.15. The 89-91 target sits far below the fill, so the fee floor passes.
+    harness = _build(
+        tmp_path,
+        intent=_short_intent(),
+        edge=_edge(side=Side.SHORT),
+        depth_books=[_deep_book(), _short_fill_book(99.2, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+    assert (state, reason) == ("denied", "entry_risk_drift_exceeded_at_fill")
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_a_short_entry_inside_its_budget_still_fills(tmp_path) -> None:
+    """The SHORT ceiling is not a blanket refusal — the mirror of the LONG pass case."""
+    # bid 99.5 -> fill 99.49005 -> |99.49005 - 105| / 5.0 = 1.1020 < 1.15.
+    harness = _build(
+        tmp_path,
+        intent=_short_intent(),
+        edge=_edge(side=Side.SHORT),
+        depth_books=[_deep_book(), _short_fill_book(99.5, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 1
+    drift = _recorded_fill_drift(harness.path, harness.client_order_id)
+    assert drift == pytest.approx(1.101990, abs=1e-6)
+    assert drift < RiskLimits().max_fill_risk_drift
+
+
+# ── wrong-side fill (P3): the ADD lane's ``add_fill_crosses_current_stop`` symmetry ──
+
+
+def test_a_long_fill_that_punched_through_the_approved_stop_is_abandoned(tmp_path) -> None:
+    """A position born already stopped out is refused as its OWN cause, not as a drift number.
+
+    This is the case the ratio structurally cannot express: |94.0094 - 95| / 5.0 = 0.198, i.e. the
+    V-shaped magnitude reads a TINY drift for a catastrophic fill and would sail through the ceiling.
+    """
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _drift_book(94.0, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+    assert (state, reason) == ("denied", "entry_fill_crosses_approved_stop")
+    assert reservation_state == "released"
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+    assert harness.effect_store.read_shadow_account().fees_paid == 0.0
+
+
+def test_a_short_fill_that_punched_through_the_approved_stop_is_abandoned(tmp_path) -> None:
+    """Directional mirror: for a SHORT the stop is ABOVE, so crossing means filling too HIGH."""
+    # bid 106 -> fill 105.9894 >= the approved stop 105.0.
+    harness = _build(
+        tmp_path,
+        intent=_short_intent(),
+        edge=_edge(side=Side.SHORT),
+        depth_books=[_deep_book(), _short_fill_book(106.0, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+    assert (state, reason) == ("denied", "entry_fill_crosses_approved_stop")
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_the_crossing_check_owns_the_reason_before_the_drift_ceiling(tmp_path) -> None:
+    """Ordering lock: a fill that is BOTH through the stop and far from it reports the crossing.
+
+    ask 89 -> fill 89.0089: |89.0089 - 95| / 5.0 = 1.198 would trip the drift ceiling too, so this
+    pins which of the two owns the denial (the more specific cause) rather than leaving it to
+    statement order drifting in a later edit.
+    """
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _drift_book(89.0, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    with sqlite3.connect(harness.path) as connection:
+        reason = connection.execute(
+            "SELECT reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()[0]
+    assert reason == "entry_fill_crosses_approved_stop"
+
+
+def test_an_entry_whose_durable_risk_budget_is_unreadable_is_abandoned_not_retried(tmp_path) -> None:
+    """No measurable budget -> no fill. Fail-closed, and TERMINAL rather than an endless retry.
+
+    Without those durable facts the fill transaction refuses the risk increase anyway and
+    ``_place_protection`` would raise AFTER the fill — i.e. a filled, unprotected position on an
+    unconsumed intent. Abandoning here makes the disposition terminal and diagnosable.
+    """
+
+    class _NoUnitRiskStore(SqliteEffectStore):
+        def read_approved_unit_risk(self, client_order_id):
+            return None
+
+    harness = _build(tmp_path, effect_store_cls=_NoUnitRiskStore)
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    assert report.intent_errors == ()
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+    assert (state, reason) == ("denied", "entry_risk_budget_unreadable_at_fill")
+    assert harness.effect_store.read_shadow_account().open_positions == ()
 
 
 def test_execution_book_after_reservation_expiry_is_atomically_abandoned(tmp_path) -> None:
