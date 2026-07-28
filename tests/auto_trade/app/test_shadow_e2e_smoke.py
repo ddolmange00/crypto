@@ -129,20 +129,17 @@ def _config():
     return RuntimeConfig(
         mode=RuntimeMode.SHADOW,
         symbols=("BTCUSDT",),
-        # FIXTURE ARTIFACT, not a policy relaxation (2026-07-28 fill risk-drift guard). This
-        # fixture's scenario coordinates are HARDCODED literals in ``scan_fixtures``
-        # (``SatisfiableAnchorBlueprint``: entry band 63000-64000 reference 63500, invalidation
-        # 62000) while its fake public book sits at ``BASE_PRICE`` 64000 — i.e. the mark is pinned
-        # to the band's TOP edge, 0.8% above the reference 06 sizes on. The shadow fill therefore
-        # lands 1.34x of the approved per-unit risk away from the stop and the entry lane's drift
-        # guard (``RiskLimits.max_fill_risk_drift``) refuses it, which would break every downstream
-        # lane test that needs this fixture merely to OPEN a position. The lanes under test here
-        # (watch / manage / exit / reconcile / crash-resume) are not the entry economics, so the
-        # fixture dials the ceiling above its own artifact instead of re-basing the shared scan
-        # coordinates (which would silently move quantity/notional in ~190 assertions).
-        # The guard's own behaviour is covered directly in ``test_entry_execution`` /
-        # ``test_manage_add_execution`` at the production default, and routing the override through
-        # ``RuntimeConfig`` here additionally proves the dial is wired end-to-end via build_runtime.
+        # DIAL WIRING PROOF (2026-07-28 fill risk-drift guard · 07-29 백필 정정 후 역할 축소).
+        # History: this fixture's hardcoded coordinates (``SatisfiableAnchorBlueprint``: band
+        # 63000-64000 ref 63500, mark pinned at the band's top edge) produce a 1.34x fill drift,
+        # which the FIRST guard default (1.15) refused — the override existed to let ~190
+        # downstream lane tests open a position at all. The pre-deploy full-population backfill
+        # (n=193) then refuted that default as survivorship-biased over-blocking and moved it to
+        # 1.8, so 1.34x now passes at the production default and this override is no longer
+        # load-bearing for the fixture. It is RETAINED (at a non-default value) solely as the
+        # end-to-end proof that the dial routes through ``build_runtime`` into the entry lane;
+        # the guard's behaviour itself is covered in ``test_entry_execution`` /
+        # ``test_manage_add_execution``.
         numeric_tuning={"risk.max_fill_risk_drift": 1.5},
     )
 

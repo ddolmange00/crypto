@@ -580,8 +580,11 @@ def test_a_fill_that_drifts_past_the_risk_budget_is_atomically_abandoned(tmp_pat
     # ask 100.75 -> fill 100.760075 -> |fill - 95| / 5.0 = 1.1520. The payoff target is the fixture's
     # own 109-111 band, so the target fee floor (checked BEFORE this guard) passes with room — the
     # denial can only come from the drift ceiling.
+    # 가드 거동은 기본값이 아니라 명시 캡에서 검증한다(기본 1.8은 07-29 백필 정정 — 이 테스트의
+    # 1.152x 드리프트는 원 설계 캡 1.15를 기준으로 만든 좌표라 캡을 그대로 고정 주입).
     harness = _build(
         tmp_path,
+        limits=RiskLimits(max_fill_risk_drift=1.15),
         depth_books=[_deep_book(), _drift_book(100.75, NOW + timedelta(seconds=3))],
     )
 
@@ -671,6 +674,7 @@ def test_a_short_entry_is_gated_on_the_same_scale_as_a_long(tmp_path) -> None:
         tmp_path,
         intent=_short_intent(),
         edge=_edge(side=Side.SHORT),
+        limits=RiskLimits(max_fill_risk_drift=1.15),
         depth_books=[_deep_book(), _short_fill_book(99.2, NOW + timedelta(seconds=3))],
     )
 

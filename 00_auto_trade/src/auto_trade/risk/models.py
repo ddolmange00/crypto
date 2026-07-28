@@ -135,25 +135,28 @@ class RiskLimits:
     # -1.3R (worst -1.85R) with 0.00R of stop 관통 — the stop fired at its armed price and the ENTIRE
     # excess was this entry-side drift. The five decomposed cases measured 1.26x-1.80x, while the
     # budget-coherent cohort sat at or under ~1.1x.
-    # WHAT 1.15 IS, STATED HONESTLY (quant 선결 1): the n=28 loss cohort left an EMPTY interval
-    # between those two groups — (1.1, 1.26) — and 1.15 is a JUDGEMENT VALUE placed inside that gap
-    # on the conservative side. It is not a measured optimum: 28 losses cannot resolve a threshold to
-    # two decimals, and the interval's own edges are what the data actually fixed.
-    # WHY THE CONSERVATIVE SIDE, against this file's own precedent: ``max_entry_cost_r`` deliberately
-    # took the LOOSER of two candidate cells to keep the bootstrap sample flowing. This dial goes the
-    # other way because a risk BUDGET is a hard line, not a sample-rate trade-off — an over-tight
-    # ceiling costs opportunities that are countable and reversible (a dial change), while a
-    # too-loose one silently books >1R losses that are neither. Over-blocking is therefore treated as
-    # a MEASURABLE cost, not an accepted one: count ``entry_risk_drift_exceeded_at_fill`` /
-    # ``add_risk_drift_exceeded_at_fill`` in ``effect_outbox.reason`` plus the ``fill_risk_drift``
-    # distribution in ``shadow_account_fills``, and re-place the value inside the gap once the
-    # refused population is known.
+    # WHAT 1.8 IS, STATED HONESTLY (배포 전 전수 백필이 1차 라벨을 반증한 기록 포함): the first
+    # candidate default (1.15) came from that loss cohort's empty interval (1.1, 1.26) — but the
+    # loss cohort is SURVIVORSHIP-BIASED (an entry only appears in it if it also stopped out). The
+    # pre-deploy backfill over EVERY historical risk-increasing fill (n=193, 2026-07-29, joined on
+    # the same durable approval facts this gate reads) measured the real population: median 1.074,
+    # p75 1.237, p90 1.533, p95 1.721, max 2.41 — a 1.15 ceiling would have refused 36.3% of all
+    # entries (swing 54%, A_pullback 71%), which is frequency destruction, not tail trimming
+    # (zone-gate 과차단 금지 도리). High drift is mostly the SYSTEMATIC band-geometry component
+    # (fill at the confirming close vs the MID reference 06 sizes on), not a marker of a bad entry.
+    # 1.8 sits at the p95-adjacent tail: it refuses only the extreme chases (~3-5% historically)
+    # while the honest root fix — sizing 06 against its own ``adverse_entry`` coordinate so the
+    # systematic component disappears from the ratio — is a ledgered follow-up slice. After that
+    # root fix the residual distribution should be re-measured and this ceiling tightened to a pure
+    # slippage allowance. Until then over-blocking stays a MEASURED cost: count
+    # ``entry_risk_drift_exceeded_at_fill`` / ``add_risk_drift_exceeded_at_fill`` in
+    # ``effect_outbox.reason`` plus the ``fill_risk_drift`` distribution in ``shadow_account_fills``.
     # The response is REFUSAL, not a resize: re-deriving the quantity at fill time would forge a size
     # 06 never approved, and every cap in the min-combine (heat / cluster / margin / liquidation
     # buffer / venue bracket) was evaluated against the approved one.
     # Consumed by the two risk-INCREASING fill lanes only (``app/entry_execution._fill_entry`` and
     # ``app/manage_execution._fill_add``); a risk-reducing exit is never gated.
-    max_fill_risk_drift: float = 1.15
+    max_fill_risk_drift: float = 1.8
 
     def __post_init__(self) -> None:
         unit_fields = (

@@ -74,11 +74,11 @@ def test_size_can_be_increased_through_the_dials():
 
 
 def test_fill_risk_drift_ceiling_can_be_tightened_through_its_dial():
-    # 체결시점 리스크-드리프트 상한(2026-07-28)도 같은 규약으로 조인다: 미주입=1.15 기본,
+    # 체결시점 리스크-드리프트 상한(2026-07-28)도 같은 규약으로 조인다: 미주입=1.8 기본,
     # 주입하면 그 값이 두 리스크-증가 체결 레인(entry/_fill_add)의 천장이 된다.
     assert _risk_limits_from_tuning(
         _cfg(), round_trip_fee_fraction=_FEE
-    ).max_fill_risk_drift == pytest.approx(1.15)
+    ).max_fill_risk_drift == pytest.approx(1.8)
     got = _risk_limits_from_tuning(
         _cfg(**{"risk.max_fill_risk_drift": 1.05}), round_trip_fee_fraction=_FEE
     )

@@ -113,7 +113,7 @@ def test_limits_bound_max_fill_risk_drift_on_both_sides():
     for bad in (1.0, 0.5, 2.5, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="max_fill_risk_drift"):
             RiskLimits(max_fill_risk_drift=bad)
-    assert RiskLimits().max_fill_risk_drift == pytest.approx(1.15)
+    assert RiskLimits().max_fill_risk_drift == pytest.approx(1.8)
     assert RiskLimits(max_fill_risk_drift=2.0).max_fill_risk_drift == pytest.approx(2.0)
 
 
