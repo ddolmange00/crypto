@@ -406,3 +406,57 @@ def _hourly_snapshot():
             revision=0,
         ),
     )
+
+
+# ── 스냅 분리거리 property (B6 이월, 2026-07-28 실측 4/4000) ─────────────────────────────
+#
+# ``_nodes`` 는 병합 술어(≥ separation)를 통과한 smooth 피크를 각자 ±separation 창의 raw
+# argmax 로 "스냅"한다. 이웃 피크의 스냅 창은 겹칠 수 있으므로(간격 ≤ 2·separation), 술어를
+# 통과한 두 구조가 스냅 후 separation 안쪽 쌍으로 발행될 수 있었다 — C5' 가 지운 "수수료 바닥
+# 안쪽의 서로 다른 두 구조" 클래스가 후처리에서 재유입되는 우회다(시드 무작위 probe 실측:
+# 4000 히스토그램 중 4건, 예: 가격거리 68.75 < 요구 75.0). 이 property 가 그 우회를 클래스째
+# 잠근다: 구성 케이스 1개가 아니라 시드 무작위 히스토그램 전수에서 스냅 후 간격 > separation.
+
+
+@pytest.mark.parametrize(
+    ("range_fraction", "label"),
+    (
+        (0.05, "legacy-지배(H1급 창 — separation=5% of grid)"),
+        (0.0085, "경계(15m급 창)"),
+        (0.0037, "fee-지배(3m/5m급 창 — separation=65/240, 수정 전 위반율 최고 레짐)"),
+    ),
+)
+def test_snapped_peaks_never_violate_the_separation_predicate(
+    range_fraction, label
+) -> None:
+    # 시드 고정 무작위 property. RED 증거(수정 전 위반 재현)는 CPython 3.9.6 에서 확인 —
+    # random 파생 메서드의 버전 간 시퀀스 안정성은 보장 목록 밖이므로(quant 렌즈 S3), 이
+    # 테스트의 권위는 특정 trial 재현이 아니라 "전 레짬 스냅 후 간격 > separation" property 다.
+    import random
+
+    from auto_trade.levels.profile import _nodes, peak_separation_bins
+
+    config = LevelConfig()
+    rng = random.Random(20260728)
+    checked = 0
+    for _ in range(400):
+        n = rng.choice([60, 120, 240])
+        price_min = rng.choice([100.0, 30000.0])
+        bin_size = price_min * range_fraction / n  # 창 range (LV-1 abstain 밖)
+        histogram = [rng.random() ** 3 * 10 for _ in range(n)]
+        for _ in range(rng.randint(2, 8)):
+            histogram[rng.randrange(n)] += rng.uniform(50, 200)
+        separation = peak_separation_bins(n, price_min, bin_size, config)
+        hvn, _ = _nodes(histogram, price_min, bin_size, config)
+        if len(hvn) < 2:
+            continue
+        checked += 1
+        indexes = sorted(
+            round((node.price - price_min) / bin_size - 0.5) for node in hvn
+        )
+        gaps = [b - a for a, b in zip(indexes, indexes[1:])]
+        assert min(gaps) > separation, (
+            f"[{label}] 스냅이 병합 술어를 우회했습니다: gaps={gaps} "
+            f"separation={separation} (n={n}, price_min={price_min})"
+        )
+    assert checked >= 100, f"[{label}] 다봉 표본 부족: {checked}"

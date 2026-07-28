@@ -163,6 +163,28 @@ def structure_abstained(price_min: float, price_max: float, config: LevelConfig)
     )
 
 
+def peak_separation_bins(
+    bin_count: int,
+    price_min: float,
+    bin_size: float,
+    config: LevelConfig,
+) -> int:
+    """"서로 다른 두 구조"의 최소 bin 간격 — ``_nodes`` 병합·스냅·재병합이 공유하는 단일 술어.
+
+    정직 표기(quant 렌즈 F3, 2026-07-28): 이 술어는 순수 "수수료 바닥"이 아니라
+    ``max(legacy 5%-of-grid, 수수료 환산 bin)`` 이다 — 저TF(3m/5m/15m)에선 수수료 항이 지배
+    (65/29 bins)하지만 **구조 소비의 유일 지평인 H1/H4 에선 legacy 5% 항(12 bins = 0.344%)이
+    수수료 항(4 bins = 0.100%)을 지배**한다. ``peak_separation_fraction=0.05`` 의 근거는 미확인
+    (0-A — 재유도 전까지 값 변경 금지, config 주석 참조). 테스트가 이 함수를 직접 import 해
+    술어 식의 이원화(테스트 재계산 드리프트)를 막는다.
+    """
+    return max(
+        1,
+        int(config.peak_separation_fraction * bin_count),
+        _structure_separation_bins(bin_count, price_min, bin_size, config),
+    )
+
+
 def _nodes(
     histogram: Sequence[float],
     price_min: float,
@@ -179,11 +201,7 @@ def _nodes(
     # 갈리면 "노드는 없는데 abstain 은 아니다" 같은 불가능한 상태가 생긴다).
     if structure_abstained(price_min, price_min + len(histogram) * bin_size, config):
         return (), ()
-    separation = max(
-        1,
-        int(config.peak_separation_fraction * len(histogram)),
-        _structure_separation_bins(len(histogram), price_min, bin_size, config),
-    )
+    separation = peak_separation_bins(len(histogram), price_min, bin_size, config)
     smooth = _smooth(histogram, separation)
     smooth_nonzero = [value for value in smooth if value > 0]
     threshold = config.hvn_mean_factor * sum(smooth_nonzero) / len(smooth_nonzero)
@@ -209,7 +227,25 @@ def _nodes(
         low = max(0, index - separation)
         high = min(len(histogram), index + separation + 1)
         snapped.append(max(range(low, high), key=lambda item: histogram[item]))
-    peaks = sorted(set(snapped))
+    # 스냅 후 재병합 (B6 이월, 2026-07-28 실측 봉합): 이웃 피크의 스냅 창은 겹칠 수 있어(간격
+    # ≤ 2·separation), 병합 술어를 통과한 두 구조가 스냅 후 separation 안쪽 쌍으로 발행되는
+    # 우회가 실재했다. 합성 DGP 실측(생산 빈도 아님 — §3-N): 수수료-지배 레짐(3m/5m급 창)에서
+    # 멀티피크 히스토그램의 2.6%, legacy-지배 레짐(H1급)에선 0.05%. 위 candidates 병합과 같은
+    # greedy·같은 술어를 raw volume 비교로 한 번 더 적용한다 — 더 굵은 쪽이 이기고, greedy 의
+    # kept 인덱스는 오른쪽으로만 움직이므로 한 패스로 전 쌍 > separation 이 보장된다(quant 렌즈
+    # 증명 확인). 체인 붕괴(≥3 피크 연쇄 병합)의 이론 소거 스팬은 (k-1)·separation 이나 실측
+    # 최대는 1·separation(6000 히스토그램 ×3 레짐). 손실 방향은 대칭·순수 차감(살아남는 앵커는
+    # 마크에서 멀어지는 쪽으로만 이동 — 트레일/무효화 보수화, 피라미드 room 은 관대화: 렌즈
+    # 기록). property lock =
+    # tests/auto_trade/levels/test_structure_separation.py::test_snapped_peaks_never_violate_...
+    remerged: List[int] = []
+    for index in sorted(set(snapped)):
+        if remerged and index - remerged[-1] <= separation:
+            if histogram[index] > histogram[remerged[-1]]:
+                remerged[-1] = index
+        else:
+            remerged.append(index)
+    peaks = remerged
 
     hvn = tuple(
         VolumeNode(
