@@ -45,8 +45,11 @@ from auto_trade.strategy.models import Side
 from auto_trade.strategy.pattern_primitives import ApproachCharacter
 
 # Major VPVR structure only (strong volume acceptance) — the SAME kinds runner_trail_stop anchors to
-# (payoff._MAJOR_ANCHOR_KINDS), so the trail and the barrier read one structure SSOT.
-_MAJOR_BARRIER_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+# (payoff._MAJOR_ANCHOR_KINDS), so the trail and the barrier read one structure SSOT. POC is NOT
+# here for the same reason it is not there (B6 이월 판정, 2026-07-28 — see payoff.py): it never
+# reaches the S/R surface these queries read, and its zone is already the top HVN in any window
+# peaked enough to mean acceptance.
+_MAJOR_BARRIER_KINDS = frozenset({LevelKind.VPVR_HVN})
 
 # Registered operator dials (C6). Keys + sanity bounds live in ``infra.config``; the DEFAULT VALUES
 # stay here at the consumer. ``manage`` never imports ``infra`` (layer inversion), so the key strings

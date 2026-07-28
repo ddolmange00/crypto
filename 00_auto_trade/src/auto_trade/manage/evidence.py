@@ -78,11 +78,13 @@ from auto_trade.strategy.models import Side
 _TAKER_FIELD = "taker_buy_sell_ratio"
 _LSR_FIELD = "long_short_ratio"
 
-# Only VPVR high-volume nodes / point-of-control are "major" enough to anchor a structural read
-# (parity with payoff.py::_MAJOR_ANCHOR_KINDS — thinner kinds are noise). POC lives in book.nodes,
-# so on supports/resistances this filter effectively selects HVN; keeping POC in the set is a
-# harmless forward hook if POC is ever promoted to a support/resistance role.
-_MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+# Only VPVR high-volume nodes are "major" enough to anchor a structural read (parity with
+# payoff.py::_MAJOR_ANCHOR_KINDS — thinner kinds are noise). POC was carried here as a "harmless
+# forward hook", but a dead member that reads as live is exactly the drift class the B6 audit
+# flagged (선언 vs 배치) — dropped 2026-07-28; rationale and the promotion procedure live at
+# payoff.py::_MAJOR_ANCHOR_KINDS, and the consumer-set ⊆ surface-kinds contract is locked in
+# tests/auto_trade/levels/test_architecture.py.
+_MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN})
 
 
 @dataclass(frozen=True)

@@ -247,10 +247,15 @@ def test_trail_vpvr_major_anchor_only():
     assert result == pytest.approx(100.0 - 15.0)
 
 
-def test_trail_vpvr_poc_support_is_accepted_major():
+def test_trail_vpvr_poc_on_the_sr_surface_is_no_longer_major():
+    # B6 이월 판정 (2026-07-28): POC 는 nodes 전용이다 — 생산자는 POC 에 S/R role 을 주지 않고
+    # (levels/book.py), 소비자 집합(_MAJOR_ANCHOR_KINDS)도 더는 POC 를 선언하지 않는다(사문
+    # 정직화 — 근거는 payoff.py 선언 주석). 합성으로 S/R 표면에 올린 POC-kind 레벨은 무시되고,
+    # 다른 앵커가 없으면 트레일은 정직하게 기권한다. (구 테스트는 생산자가 만들 수 없는
+    # POC+SUPPORT 상태로 죽은 경로를 "수용"으로 잠그고 있었다.)
     poc = _level(LevelRole.SUPPORT, LevelKind.VPVR_POC, 100.0, 102.0, 104.0)
     result = runner_trail_stop(_frame(), _book(supports=(poc,)), _flat_rising_candles(), _conv(0.0), CFG)
-    assert result == pytest.approx(85.0)
+    assert result is None
 
 
 def test_trail_swing_anchor_only():

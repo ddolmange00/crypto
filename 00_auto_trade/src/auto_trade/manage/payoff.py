@@ -58,9 +58,14 @@ from auto_trade.observe.indicators import (
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
 
-# Only VPVR high-volume nodes / point-of-control are "major" enough to anchor a trail;
-# thinner structural kinds are ignored so the trail rests on real acceptance zones.
-_MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+# Only VPVR high-volume nodes are "major" enough to anchor a trail; thinner structural kinds are
+# ignored so the trail rests on real acceptance zones. POC is deliberately NOT here (B6 이월 판정,
+# 2026-07-28): it lives in ``book.nodes`` (role=NODE, never on the S/R surface this query reads),
+# and wiring it in would add nothing — in a peaked window the POC bin snaps into the top HVN
+# already on the surface (levels/profile._nodes), and in a flat window (HVN empty, POC still an
+# argmax) the POC is noise, not an acceptance zone. Consumer-set ⊆ surface-kinds is locked by
+# tests/auto_trade/levels/test_architecture.py; promoting POC to S/R starts there.
+_MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN})
 
 # Registered operator dials (C6). Keys + sanity bounds live in ``infra.config``; the DEFAULT VALUES
 # stay here at the consumer (the established 다이얼 규약 — an un-tuned runtime is byte-identical).

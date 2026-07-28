@@ -187,6 +187,34 @@ def _tp_target_kind_admissions():
     return out
 
 
+def test_consumer_kind_sets_are_subsets_of_the_surface_they_read():
+    """kind 집합 선언 ⊆ 그 쿼리가 실제로 읽는 표면의 kind (B6 이월 'POC nodes 사문' 판정 잠금).
+
+    사문 기전: POC 는 role=NODE 로 ``book.nodes`` 에만 실리는데 manage 소비자 3곳이 S/R 쿼리의
+    kinds 에 POC 를 선언(결코 매칭 안 됨), pattern_retest 는 반대로 nodes 스캔에 HVN 을 선언
+    (nodes 엔 HVN 이 없음)했다. 죽은 멤버는 무해해 보여도 "선언이 실효를 말하지 않는" 드리프트
+    (§3-J)다. 이 계약이 클래스째 잠근다 — POC 를 S/R 로 승격하려면 book.py 방출을 바꾸고
+    (위 유니버스 테스트가 깨짐) 소비자 집합을 의도적으로 되넓히는 것이 절차다.
+    """
+    from auto_trade.manage.barrier_facts import _MAJOR_BARRIER_KINDS
+    from auto_trade.manage.evidence import _MAJOR_ANCHOR_KINDS as _EVIDENCE_KINDS
+    from auto_trade.manage.payoff import _MAJOR_ANCHOR_KINDS as _PAYOFF_KINDS
+    from auto_trade.scenario.geometry_primitives.pattern_retest import _NODE_TARGET_KINDS
+
+    sr_readers = {
+        "payoff._MAJOR_ANCHOR_KINDS": _PAYOFF_KINDS,
+        "evidence._MAJOR_ANCHOR_KINDS": _EVIDENCE_KINDS,
+        "barrier_facts._MAJOR_BARRIER_KINDS": _MAJOR_BARRIER_KINDS,
+    }
+    for name, kinds in sr_readers.items():
+        names = {kind.name for kind in kinds}
+        assert names <= BOOK_SR_KINDS, f"{name} 에 S/R 표면 밖 kind: {names - BOOK_SR_KINDS}"
+    node_names = {kind.name for kind in _NODE_TARGET_KINDS}
+    assert node_names <= BOOK_NODE_KINDS, (
+        f"pattern_retest._NODE_TARGET_KINDS 에 nodes 표면 밖 kind: {node_names - BOOK_NODE_KINDS}"
+    )
+
+
 def test_weapon_tp_anchor_kind_admission_is_declared():
     """무기 13종의 TP 후보 kind 허용이 위 표와 정확히 일치해야 한다 (소비자 쪽 잠금).
 

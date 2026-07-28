@@ -39,7 +39,11 @@ from auto_trade.strategy.pattern_primitives import PatternGeometry
 
 _PATTERN_INVALIDITY = AnchorKind("pattern_invalidity")
 _APEX_PATTERNS = frozenset({"rising_wedge", "descending_triangle"})
-_NODE_TARGET_KINDS = frozenset({LevelKind.VPVR_HVN, LevelKind.VPVR_POC})
+# ``book.nodes`` carries only {VPVR_LVN, VPVR_POC} (HVN is emitted with an S/R role — levels/
+# book.py), so this node-target scan admits exactly the POC magnet. HVN sat here as a dead member
+# (the inverse of the manage-side POC 사문) — narrowed 2026-07-28 (B6 이월 판정); the consumer-set
+# ⊆ surface-kinds contract is locked in tests/auto_trade/levels/test_architecture.py.
+_NODE_TARGET_KINDS = frozenset({LevelKind.VPVR_POC})
 
 
 def _optional_measured_anchor(opinion):
