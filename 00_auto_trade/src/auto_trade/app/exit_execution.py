@@ -337,7 +337,8 @@ class ExitExecutionPipeline:
             # later bar's recovery cannot un-do a loss the market already printed, so a
             # single-``series[-1]`` read would optimistically miss a middle-bar stop under a
             # recovered latest bar. X4b output is a COMPLETE protective bracket batch (one
-            # FILLED close + its OCO siblings CANCELED, all sharing this one market fact).
+            # FILLED close at this bar's market fact + its OCO siblings CANCELED at/after it —
+            # a re-armed sibling's cancel carries its own later clock, never an earlier one).
             # Record it whole so the batch completeness contract (effect_store :2233-2357) is
             # satisfied in one transaction and the ledger auto-settles the close: the FILLED leg
             # books realized pnl + net_r (a TP fill is net_r>0, a stop fill net_r<0), and the

@@ -198,6 +198,50 @@ def test_stop_candle_closes_position_at_a_losing_net_r(tmp_path) -> None:
     assert take_profit.cumulative_filled_quantity == 0.0
 
 
+def test_rearmed_sibling_clock_close_batch_still_commits(tmp_path) -> None:
+    """grok S1 (2026-07-28, model-independent REFUTE): the per-leg CANCEL clamp alone left the
+    close batch dead end-to-end. With the STOP re-armed AFTER the replayed bar (an 08 re-arm
+    stamps the fresh leg at wall-clock now), the FILLED TP carries the bar's market fact while
+    the sibling CANCEL carries the later re-arm clock — and record_execution_batch's old
+    completeness invariant ("share one market fact") rejected the mixed-stamp batch every tick,
+    forever. The invariant now anchors on the FILLED market fact: siblings may be stamped
+    at/after it (their own clock), never before."""
+    import sqlite3
+
+    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+
+    # An 08 re-arm mints the protective leg's clock at wall-clock now — AFTER the bar this exit
+    # tick replays. Stamp that state on the leg's durable clock (the projection row).
+    rearm_at = BASE + timedelta(hours=2)
+    connection = sqlite3.connect(assembled.effect_store._path)
+    try:
+        connection.execute(
+            "UPDATE execution_projections SET last_observed_at = ? WHERE client_order_id = ?",
+            (rearm_at.isoformat(), f"protect:{client_order_id}"),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    # The TP crosses on a bar BACKDATED relative to the re-armed stop clock. The tick itself runs
+    # AFTER the re-arm (production shape: a re-arm is always in the tick's past, so the lease
+    # window at tick time covers the clamped cancel instant).
+    assembled.snapshot_registry.publish(
+        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+    )
+
+    report = _exit_pipeline(assembled).run_once(rearm_at + timedelta(minutes=6))
+    assert report.position_errors == ()
+    assert report.closed == 1
+
+    account = assembled.effect_store.read_shadow_account()
+    assert account.open_positions == ()
+    stop = assembled.effect_store.read_projection(f"protect:{client_order_id}")
+    assert stop.status is ExecutionStatus.CANCELED
+    # The cancel kept the re-armed leg's clock (never regressed) — and the batch committed anyway.
+    assert stop.last_observed_at == rearm_at
+
+
 def test_reapplying_the_same_candle_is_idempotent_no_double_close(tmp_path) -> None:
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(

@@ -3383,9 +3383,9 @@ class SqliteEffectStore:
         Monotonicity is the safety property: the watermark is the only durable proof that a closed
         bar was already judged, so regressing it would re-simulate bars (harmless) while ADVANCING
         it past an unevaluated bar would silently skip a stop crossing (the defect this table
-        fixes). A value at/before the stored one — or one stored under a DIFFERENT timeframe — is a
-        no-op write; a timeframe change re-anchors the row (the old point does not describe the new
-        cadence). No order path, no network — a pure durable bookkeeping write.
+        fixes). A value at/before the stored one under the SAME timeframe is a no-op write; a
+        timeframe change re-anchors the row (the old point does not describe the new cadence).
+        No order path, no network — a pure durable bookkeeping write.
         """
         key = position_id.strip()
         if not key:
@@ -4771,9 +4771,16 @@ class SqliteEffectStore:
             for event in contract_events
         ):
             raise ApprovalConflict("protective bracket siblings must be canceled")
-        observed_times = {event.observed_at for event in events}
-        if len(observed_times) != 1:
-            raise ApprovalConflict("protective bracket events must share one market fact")
+        # The FILLED leg carries THE market fact (the crossing bar's instant). An OCO sibling
+        # CANCEL (or MARK_PRICE rejection) may be stamped LATER: a re-armed leg's clock postdates
+        # a backdated bar, and shadow._execution_event clamps the cancel to that leg's own
+        # ``last_observed_at`` so applying it never regresses the projection. What stays forbidden
+        # is an event stamped BEFORE the fill — that would fabricate a market observation
+        # predating the fact that closed the position.
+        if any(event.observed_at < filled_event.observed_at for event in events):
+            raise ApprovalConflict(
+                "protective bracket events cannot predate the filled market fact"
+            )
 
     @staticmethod
     def _assert_entry_authority_unchanged(
