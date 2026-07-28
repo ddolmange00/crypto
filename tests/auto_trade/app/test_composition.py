@@ -33,6 +33,7 @@ ACTIVE_IDS = frozenset(
         "RF3_crowd_fade_scalp",
         "RF4_funding_fade_scalp",
         "RF6_lsr_flat_funding_scalp",
+        "R_gex_reversal_scalp",
     }
 )
 DISABLED_IDS = frozenset()

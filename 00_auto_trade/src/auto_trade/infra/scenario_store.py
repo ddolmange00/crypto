@@ -221,6 +221,14 @@ def _exit_policy_payload(policy) -> Optional[dict]:
             if policy.structural_ceiling is None
             else _band_payload(policy.structural_ceiling)
         ),
+        # The weapon's external event clock. It MUST survive the round trip: the manage lane reads
+        # the REHYDRATED candidate, so a deadline dropped here would leave the enforcement a paper
+        # tiger that only ever works in-process.
+        "external_deadline_at": (
+            None
+            if policy.external_deadline_at is None
+            else policy.external_deadline_at.isoformat()
+        ),
     }
 
 
@@ -228,11 +236,14 @@ def _exit_policy_from(payload) -> Optional[ExitPolicy]:
     if payload is None:
         return None
     ceiling = payload.get("structural_ceiling")
+    # 구 payload 에는 키가 없다 → None(외부 시계 없음, 기존 거동).
+    deadline = payload.get("external_deadline_at")
     return ExitPolicy(
         thesis_kind=ThesisKind(payload["thesis_kind"]),
         style=ExitStyle(payload["style"]),
         runner_fraction=payload["runner_fraction"],
         structural_ceiling=None if ceiling is None else _band_from(ceiling),
+        external_deadline_at=None if deadline is None else datetime.fromisoformat(deadline),
     )
 
 

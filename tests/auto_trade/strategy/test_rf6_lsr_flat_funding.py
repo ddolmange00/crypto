@@ -419,7 +419,7 @@ def test_arsenal_validates_active_weapons_including_rf4_and_rf6() -> None:
     validate_arsenal(active)
 
     active_ids = {spec.strategy_id for spec in assembly().strategy_registry.active_specs}
-    assert len(active_ids) == 18
+    assert len(active_ids) == 19
     assert {"RF4_funding_fade_scalp", "RF6_lsr_flat_funding_scalp"} <= active_ids
 
 

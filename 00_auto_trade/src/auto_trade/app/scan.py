@@ -39,6 +39,13 @@ from typing import Awaitable, Callable, Mapping, Optional, Tuple
 
 from auto_trade.app.composition import WeaponAssembly
 from auto_trade.app.flow_reader import FlowObservationConfig
+from auto_trade.app.gamma_pin import (
+    REASON_CLOCK_FAILED,
+    REASON_READ_FAILED,
+    REASON_UNWIRED,
+    blind_facts,
+    currency_for_symbol,
+)
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
 from auto_trade.infra.config import RuntimeConfig
@@ -73,6 +80,7 @@ from auto_trade.observe.capture import (
     build_symbol_frame,
 )
 from auto_trade.observe.event_window import EventWindowFact, EventWindowPublisher
+from auto_trade.observe.gamma_fact import GammaPinFact
 from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
@@ -383,6 +391,9 @@ class ScanPipeline:
         stop_loss_close_reader: Optional[
             Callable[..., bool]
         ] = None,
+        gamma_pin_reader: Optional[
+            Callable[[datetime], Mapping[str, GammaPinFact]]
+        ] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -416,6 +427,12 @@ class ScanPipeline:
         # a CANDIDATE that qualifies carries ``second_entry`` in its disposition reasons so the
         # census can measure the cohort's win rate BEFORE any boost is wired (부스트 = 측정 후).
         self._stop_loss_close_reader = stop_loss_close_reader
+        # INN-1b-safe gamma lane: the sign-FREE options-pin fact per option-chain currency, read
+        # ONCE per tick (the EVENT_WINDOW discipline — one revision per frame, so every symbol of
+        # this tick judges the same reading). ``None`` = the plane is not wired on this deploy; the
+        # weapon then sees a reasoned abstain rather than a fabricated "no pin" (B1 precedent,
+        # observe/conditions.py ``no_feed(collector_unwired)``).
+        self._gamma_pin_reader = gamma_pin_reader
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
         # When present, each captured SymbolSnapshot + its level book is ALSO summarized to the
         # durable observation-summary plane (the always-visible observation producer): one row per
@@ -515,9 +532,34 @@ class ScanPipeline:
         self._event_window_usable = fact.usable
         return fact
 
+    def _refresh_gamma_pins(self) -> Mapping[str, GammaPinFact]:
+        """This tick's sign-free options-pin fact per currency — one reading for every symbol.
+
+        Total by construction: an unwired reader, a broken clock and a store fault all resolve to a
+        REASONED abstain, never to an empty mapping, so a downstream consumer can distinguish
+        "nobody looked" from "there is no pin" (§3-O② 조용한 폴백 금지). Never raises — an
+        observation axis must not be able to abort a scan tick.
+        """
+        if self._gamma_pin_reader is None:
+            return blind_facts(REASON_UNWIRED)
+        try:
+            now = self._clock()[0]
+        except Exception:  # noqa: BLE001 — an observation axis never aborts a scan tick
+            logger.debug("gamma pin refresh could not read the clock", exc_info=True)
+            return blind_facts(REASON_CLOCK_FAILED)
+        try:
+            return self._gamma_pin_reader(now)
+        except Exception:  # noqa: BLE001
+            logger.warning("gamma pin read failed", exc_info=True)
+            return blind_facts(REASON_READ_FAILED)
+
     async def run_scan(self, tick: TickContext) -> ScanReport:
         semaphore = asyncio.Semaphore(self._max_concurrency)
         event_window = self._refresh_event_window()
+        # Graded at TICK START, like the event-window axis: the store read is ceilinged by
+        # ``observed_at <= now``, so grading before capture is strictly conservative (it can only
+        # withhold a row, never surface one the frame could not have known).
+        gamma_pins = self._refresh_gamma_pins()
 
         async def scan_one(
             symbol: str,
@@ -532,6 +574,7 @@ class ScanPipeline:
                     symbol,
                     deadline_monotonic=tick.deadline_monotonic,
                     event_window=event_window,
+                    gamma_pin=self._symbol_gamma_pin(symbol, gamma_pins),
                 )
 
         results = await asyncio.gather(
@@ -567,6 +610,20 @@ class ScanPipeline:
         )
         self._log_scan_summary(report, materialization_codes)
         return report
+
+    @staticmethod
+    def _symbol_gamma_pin(
+        symbol: str, facts: Mapping[str, GammaPinFact]
+    ) -> Optional[GammaPinFact]:
+        """This symbol's pin fact, or ``None`` when its underlying has no listed option chain.
+
+        ``None`` is a STRUCTURAL statement (no options market for this perp), not a reading — that
+        is why an unwired/failed feed produces an abstaining FACT instead of falling through here.
+        """
+        currency = currency_for_symbol(symbol)
+        if currency is None:
+            return None
+        return facts.get(currency)
 
     def _log_scan_summary(self, report: ScanReport, codes: Counter) -> None:
         """One compressed INFO line per scan tick — the funnel and WHY it narrowed.
@@ -616,13 +673,14 @@ class ScanPipeline:
         *,
         deadline_monotonic: float,
         event_window: Optional[EventWindowFact] = None,
+        gamma_pin: Optional[GammaPinFact] = None,
     ) -> _SymbolScanResult:
         loop = asyncio.get_running_loop()
         attempt = 1
         while True:
             try:
                 return await loop.run_in_executor(
-                    None, self._scan_symbol_sync, symbol, event_window
+                    None, self._scan_symbol_sync, symbol, event_window, gamma_pin
                 )
             except _FrameFailed as failed:
                 # A captured frame that died downstream: same error outcome the bare exception
@@ -678,7 +736,10 @@ class ScanPipeline:
                 )
 
     def _scan_symbol_sync(
-        self, symbol: str, event_window: Optional[EventWindowFact] = None
+        self,
+        symbol: str,
+        event_window: Optional[EventWindowFact] = None,
+        gamma_pin: Optional[GammaPinFact] = None,
     ) -> _SymbolScanResult:
         snapshot = build_symbol_frame(
             self._source,
@@ -705,7 +766,7 @@ class ScanPipeline:
         # lane dies: any downstream failure is re-raised as ``_FrameFailed`` carrying one ERROR cell
         # per strategy x side, and the caller turns it into the identical error outcome.
         try:
-            return self._judge_frame(symbol, snapshot, evaluated_at)
+            return self._judge_frame(symbol, snapshot, evaluated_at, gamma_pin)
         except (CooldownRequired, TransportNetworkError):
             raise  # transport verdicts keep their own retry semantics untouched
         except _FrameFailed:
@@ -714,7 +775,11 @@ class ScanPipeline:
             raise _FrameFailed(exc, self._frame_error_records(snapshot, exc)) from exc
 
     def _judge_frame(
-        self, symbol: str, snapshot: SymbolSnapshot, evaluated_at: datetime
+        self,
+        symbol: str,
+        snapshot: SymbolSnapshot,
+        evaluated_at: datetime,
+        gamma_pin: Optional[GammaPinFact] = None,
     ) -> _SymbolScanResult:
         """Levels + weapon loop + this frame's denominator records (no durable disposition write)."""
         level_book = build_level_book(snapshot, self._level_config)
@@ -744,6 +809,7 @@ class ScanPipeline:
                     level_book=level_book,
                     strategy=spec,
                     evaluated_at=evaluated_at,
+                    gamma_pin=gamma_pin,
                 )
                 opinions = self._evaluator.evaluate(context, situation_hint=spec.family)
                 for opinion in opinions:

@@ -42,3 +42,4 @@ project_brain/.dash_serve/
 
 # session-local backups (worktree removal insurance — not project content)
 .claude/backups/
+scripts/analysis/cache/

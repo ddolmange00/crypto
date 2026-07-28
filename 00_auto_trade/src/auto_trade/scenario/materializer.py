@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import Enum
 from typing import Optional
 
@@ -137,7 +138,13 @@ def _unsupported_overlays(blueprint, snapshot: SymbolSnapshot) -> frozenset:
     )
 
 
-def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
+def _build_exit_policy(
+    blueprint,
+    candidate,
+    snapshot: SymbolSnapshot,
+    *,
+    external_deadline: Optional[datetime] = None,
+):
     """The signal-driven ExitPolicy for a materialized candidate (S6), or ``None``.
 
     The weapon DECLARES ``thesis_kind`` + ``runner_fraction`` (blueprint class attrs — colocated,
@@ -185,6 +192,9 @@ def _build_exit_policy(blueprint, candidate, snapshot: SymbolSnapshot):
         style=style,
         runner_fraction=float(runner_fraction),
         structural_ceiling=structural_ceiling,
+        # A weapon-declared EXTERNAL event clock (``resolve_external_deadline``). ``None`` for
+        # every weapon that has none, which is what keeps the churn suppression byte-identical.
+        external_deadline_at=external_deadline,
     )
 
 
@@ -360,6 +370,11 @@ def materialize_scenario(
         )
         blueprint.assert_declared_emissions(candidate)
         validate_scenario_geometry(candidate, target_policy=target_policy)
+        # The weapon's own declaration of an OUTSIDE clock that ends its premise (default None).
+        # Resolved INSIDE this guard so a refusal from an override is an ordinary DEFER/REJECT code
+        # rather than an escaped exception, and BEFORE the identity digest so nothing downstream can
+        # observe a candidate whose deadline is still unknown.
+        external_deadline = blueprint.resolve_external_deadline(opinion)
         candidate = _bind_structural_policy_identity(candidate, target_policy)
     except BlueprintCannotMaterialize as exc:
         action = MaterializationAction.DEFER if exc.defer else MaterializationAction.REJECT
@@ -383,7 +398,9 @@ def materialize_scenario(
     # the sizing/edge geometry + the structural_ceiling source); the signal path OWNS exits (the entry
     # TP order is skipped in entry_execution and the manage TP1 partial is suppressed). ``None`` for an
     # un-migrated weapon -> the price-target path is unchanged (byte-identical rollout).
-    exit_policy = _build_exit_policy(blueprint, candidate, snapshot)
+    exit_policy = _build_exit_policy(
+        blueprint, candidate, snapshot, external_deadline=external_deadline
+    )
     if exit_policy is not None:
         candidate = replace(
             candidate, payoff=replace(candidate.payoff, exit_policy=exit_policy)

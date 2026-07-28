@@ -472,6 +472,7 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "rf3_crowd_top_divergence_fade",
         "rf4_funding_contrarian_fade",
         "rf6_lsr_flat_funding_fade",
+        "r_gex_expiry_pin_fade",
     }
     registry = assembly().strategy_registry
     for spec in registry.specs:

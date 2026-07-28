@@ -253,7 +253,17 @@ def _strategy_dispositions() -> Tuple[LegacyStrategyDisposition, ...]:
         _strategy("RF5_micro_fade_scalp", ("Tier1FundingCliff", "Tier1OBIExtreme"), "RF5_MICRO_FADE_SCALP_V1"),
         _strategy("RF6_lsr_flat_funding_scalp", ("LongShortRatioFlatFunding",), "RF6_LSR_FLAT_FUNDING_SCALP_V1"),
         _strategy("R_range_scalp", ("RangeBundle",), "R_RANGE_SCALP_V1"),
-        _strategy("R_gex_reversal_scalp", ("GEXReversal",), "R_GEX_REVERSAL_SCALP_V1"),
+        # A V3 weapon package exists (``weapons/R_gex_reversal_scalp``) and is ACTIVE, but it
+        # carries only the SIGN-FREE half of the legacy engine: the expiry max-pain fade. The
+        # legacy engine also read the SIGNED dealer gamma, whose convention is unmeasured on
+        # Deribit (INN-1b — ``observe/option_gamma.py`` module docstring), so ``GEXReversal``
+        # stays REWRITE_REQUIRED rather than REWRITTEN and the strategy is PILOT, not MIGRATED.
+        _strategy(
+            "R_gex_reversal_scalp",
+            ("GEXReversal",),
+            "R_GEX_REVERSAL_SCALP_V1",
+            state=pilot,
+        ),
         _strategy("R_research", (), None, state=StrategyMigrationState.REJECTED_CATCHALL, is_catchall=True),
         _strategy("Z_counter_extreme_fade", ("FearGreedExtreme", "LongShortRatioExtreme", "MaxPainPin"), "Z_COUNTER_EXTREME_FADE_V1", legacy_state="DISABLED_MAINTENANCE"),
         _strategy("SW1_albrooks_2nd_entry_day", ("AlBrooks2ndEntry",), "SW1_ALBROOKS_2ND_ENTRY_DAY_V1"),

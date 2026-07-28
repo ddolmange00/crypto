@@ -115,6 +115,24 @@ class ScenarioBlueprint(ABC):
                 f"invalidations={sorted(undeclared_invalidations)!r}"
             )
 
+    def resolve_external_deadline(self, opinion):
+        """The instant an OUTSIDE event ends this thesis, or ``None`` (the default for every weapon).
+
+        This is the declaration seam for a premise with a real external clock — an option expiry,
+        a scheduled settlement — as distinct from the position's own age, which
+        ``ScenarioCandidate.expires_at``/``max_holding_seconds`` describe and which the manage lane
+        deliberately suppresses for signal-driven scenarios (the 2026-07-22 churn fix).
+
+        It takes the OPINION rather than the candidate because the instant is an observation the
+        detector measured, and the weapon that measured it is the only layer allowed to know which
+        of its own facts carries it — the materialization boundary must stay weapon-agnostic. The
+        default returns ``None`` so every existing blueprint is untouched, and a raise of
+        :class:`BlueprintCannotMaterialize` from an override is handled like any other geometry
+        refusal (the boundary calls this inside its materialization guard).
+        """
+        del opinion
+        return None
+
     @abstractmethod
     def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
         raise NotImplementedError

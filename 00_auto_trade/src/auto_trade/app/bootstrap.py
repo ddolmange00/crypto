@@ -52,6 +52,7 @@ from auto_trade.app.fees import (
     resolve_round_trip_cost_fraction,
 )
 from auto_trade.app.flow_reader import FlowObservationConfig, FlowObservationReader
+from auto_trade.app.gamma_pin import GammaPinReader
 from auto_trade.app.reservation_reader import EffectStoreReservationReader
 from auto_trade.app.runtime import RuntimeController
 from auto_trade.app.scan import ScanPipeline
@@ -68,6 +69,7 @@ from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
 from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+from auto_trade.infra.gex_observations import SqliteGexObservationStore
 from auto_trade.infra.kill import (
     AuthorityVersionStore,
     KillPolicyTuning,
@@ -168,6 +170,13 @@ _RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
 # every restart (the 2026-07-20 overnight bomb). Isolated from every trading store: notification
 # bookkeeping never touches an execution or learning write lock.
 _NOTIFY_LEDGER_FILENAME = "notify_sent_once.sqlite3"
+# The INN-1 dealer-gamma journal. Written by the SLOW macro worker (minutes, external venue) and
+# read here on the scan lane through a SEPARATE handle: this store opens a fresh connection per op,
+# so a reader instance never shares a transaction with the writer and an options-feed outage cannot
+# touch a trading lane. The filename must equal the writer's own (``macro_collector``'s private
+# ``_GEX_DB_FILENAME``); restated rather than imported because it is private there, and pinned to it
+# by a contract test so the reader can never end up pointed at an empty file.
+_GEX_DB_FILENAME = "gex_observations.sqlite3"
 _PROCESS_LOCK_FILENAME = "runtime.lock"
 
 
@@ -659,6 +668,15 @@ def build_runtime(
     # go blind WITH a coverage reason), never a runtime failure. Started here so every scan tick
     # after boot reads a warming/live bucket plane.
     force_order_collector = ForceOrderCollector(tuple(config.symbols))
+    # INN-1b-safe consumer of the dealer-gamma plane: a READ handle on the macro worker's journal,
+    # graded into sign-free pin facts. Opening it is fail-soft — if the file cannot be opened the
+    # scan lane runs with no reader and every option-chain symbol sees a reasoned abstain, which is
+    # exactly the state a keyless deploy is already in.
+    try:
+        gamma_pin_reader = GammaPinReader(SqliteGexObservationStore(base / _GEX_DB_FILENAME)).read
+    except Exception:  # noqa: BLE001 — an observation plane must never block boot
+        logger.warning("gamma pin store unavailable — pin facts stay unwired", exc_info=True)
+        gamma_pin_reader = None
     scan_pipeline = ScanPipeline(
         source=source,
         clock=exchange_clock.now_with_monotonic,
@@ -679,6 +697,7 @@ def build_runtime(
         # B7: the second-entry judge reads the durable close-reason lineage (protective-stop LOSS
         # closes) — observation tag only until the census sizes the cohort.
         stop_loss_close_reader=effect_store.recent_protective_loss_close,
+        gamma_pin_reader=gamma_pin_reader,
     )
 
     calibration_store = SqliteCalibrationStore(calibration_db)

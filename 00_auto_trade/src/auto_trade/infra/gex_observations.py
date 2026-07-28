@@ -247,27 +247,58 @@ class SqliteGexObservationStore:
 
     # -- read (windowed; observed_at is the no-lookahead coordinate) ----------
 
-    def latest_as_of(self, as_of: datetime) -> List[GexObservationRow]:
-        """The newest row per currency with ``observed_at <= as_of`` (lookahead-ceilinged)."""
+    def latest_as_of(
+        self, as_of: datetime, *, currencies: Optional[Sequence[str]] = None
+    ) -> List[GexObservationRow]:
+        """The newest row per currency with ``observed_at <= as_of`` (lookahead-ceilinged).
+
+        ONE INDEXED SEEK PER CURRENCY. The original form was a correlated ``MAX`` subquery, which
+        SQLite re-evaluates per candidate row — the whole table gets walked on every read, so cost
+        grew with RETENTION (180 days x 2 currencies x 288/day ~ 104k rows) while the answer stayed
+        two rows. That is the shape that ground the bot to a stall on 2026-07-25
+        (``scenario_store`` no-clock-expiry), and this lane is read on the SCAN TICK. The rewrite is
+        ``currency = ? AND observed_at <= ? ORDER BY observed_at DESC LIMIT 1`` per currency, which
+        ``idx_gex_observations_currency_time`` serves as a seek + backward scan of one entry — cost
+        independent of table size.
+
+        ``currencies`` lets a caller that already knows its universe (the scan-lane reader) skip the
+        discovery step entirely; ``None`` keeps the original signature's behaviour by discovering
+        the distinct currencies first (also index-served, on the leading column).
+        """
         ceiling = _epoch(as_of, "as_of")
         # ``with sqlite3.Connection`` is a TRANSACTION context manager, not a closing one — it
         # commits and leaves the handle (and its file descriptor) open. Reads therefore close
         # explicitly, so a long-lived collector cannot leak a descriptor per cycle.
         connection = self._connect()
         try:
-            rows = connection.execute(
-                """
-                SELECT * FROM gex_observations
-                WHERE observed_at <= ?
-                  AND observed_at = (
-                    SELECT MAX(inner.observed_at) FROM gex_observations AS inner
-                    WHERE inner.currency = gex_observations.currency
-                      AND inner.observed_at <= ?
-                  )
-                ORDER BY currency ASC
-                """,
-                (ceiling, ceiling),
-            ).fetchall()
+            if currencies is None:
+                wanted = [
+                    str(row["currency"])
+                    for row in connection.execute(
+                        "SELECT DISTINCT currency FROM gex_observations ORDER BY currency ASC"
+                    ).fetchall()
+                ]
+            else:
+                wanted = sorted(
+                    {
+                        currency.strip().upper()
+                        for currency in currencies
+                        if currency.strip()
+                    }
+                )
+            rows = []
+            for currency in wanted:
+                row = connection.execute(
+                    """
+                    SELECT * FROM gex_observations
+                    WHERE currency = ? AND observed_at <= ?
+                    ORDER BY observed_at DESC
+                    LIMIT 1
+                    """,
+                    (currency, ceiling),
+                ).fetchone()
+                if row is not None:
+                    rows.append(row)
         finally:
             connection.close()
         return [self._row(row) for row in rows]

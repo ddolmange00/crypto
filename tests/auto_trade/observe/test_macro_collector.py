@@ -589,15 +589,28 @@ def test_one_dead_currency_does_not_cost_the_other(tmp_path) -> None:
     assert ctx.gamma_profile("ETH") is None
 
 
+_GAMMA_LANE_LAYERS = ("strategy", "scenario", "entry", "risk", "execute", "manage", "weapons")
+_GAMMA_LANE_MODULES = ("option_gamma", "gex_observations", "deribit_options", "deribit_transport")
+# TYPE tokens, not module names. An import-name scan alone is bypassable: a decision layer could
+# reach the very same signed object through any module that RE-EXPORTS it (``MarketContext``
+# already carries ``option_gamma`` profiles), and the import line would name an innocent module.
+# Banning the type's own spelling closes that route regardless of how it is reached.
+_GAMMA_LANE_TOKENS = ("GammaProfile", "GammaWall", "OptionChain", "OptionQuote", "gex_total")
+
+
+def _gamma_lane_root():
+    from pathlib import Path
+
+    return Path(__file__).resolve().parents[3] / "00_auto_trade" / "src" / "auto_trade"
+
+
 def test_the_gamma_lane_reaches_no_judgment_module(tmp_path) -> None:
     """Record-only lock: the gamma plane must not be imported by any decision layer."""
     import ast
-    from pathlib import Path
 
-    root = Path(__file__).resolve().parents[3] / "00_auto_trade" / "src" / "auto_trade"
-    watched = ("option_gamma", "gex_observations", "deribit_options", "deribit_transport")
+    root = _gamma_lane_root()
     offenders = []
-    for layer in ("strategy", "scenario", "entry", "risk", "execute", "manage", "weapons"):
+    for layer in _GAMMA_LANE_LAYERS:
         for path in (root / layer).rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
@@ -607,7 +620,47 @@ def test_the_gamma_lane_reaches_no_judgment_module(tmp_path) -> None:
                 elif isinstance(node, ast.Import):
                     names.extend(alias.name for alias in node.names)
                 for name in names:
-                    if any(watched_name in name for watched_name in watched):
+                    if any(watched_name in name for watched_name in _GAMMA_LANE_MODULES):
+                        offenders.append(f"{path}:{node.lineno}:{name}")
+    assert not offenders, offenders
+
+
+def test_no_judgment_module_names_a_gamma_lane_type(tmp_path) -> None:
+    """Re-export bypass lock: the signed gamma TYPES may not be named in a decision layer at all.
+
+    The import scan above is keyed on module names, so a layer could obtain a ``GammaProfile`` (and
+    with it ``gex_total`` / ``sign_convention``, the UNMEASURED dealer-side assumption) from any
+    module that re-exports one — ``observe/market_context`` already hangs them on ``MarketContext``
+    — while every import line still looks innocent. Scanning for the identifiers themselves is what
+    makes the INN-1b boundary hold under re-export. The sanctioned crossing is the sign-free
+    ``observe/gamma_fact.GammaPinFact``, which by construction carries none of these.
+    """
+    import ast
+
+    root = _gamma_lane_root()
+    watched = frozenset(_GAMMA_LANE_TOKENS)
+    offenders = []
+    for layer in _GAMMA_LANE_LAYERS:
+        for path in (root / layer).rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                # IDENTIFIERS ONLY (AST, not text): prose may name the boundary it describes —
+                # this test bans USING the symbol, in any of the forms that would reach one.
+                used = []
+                if isinstance(node, ast.Name):
+                    used.append(node.id)
+                elif isinstance(node, ast.Attribute):
+                    used.append(node.attr)
+                elif isinstance(node, ast.alias):
+                    used.extend(item for item in (node.name, node.asname) if item)
+                elif isinstance(node, ast.keyword) and node.arg:
+                    used.append(node.arg)
+                elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    used.append(node.name)
+                elif isinstance(node, ast.arg):
+                    used.append(node.arg)
+                for name in used:
+                    if name in watched:
                         offenders.append(f"{path}:{node.lineno}:{name}")
     assert not offenders, offenders
 

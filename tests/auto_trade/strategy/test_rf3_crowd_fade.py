@@ -518,7 +518,7 @@ def test_arsenal_validates_active_weapons_including_rf3() -> None:
     validate_arsenal(active)
 
     active_ids = {spec.strategy_id for spec in assembly().strategy_registry.active_specs}
-    assert len(active_ids) == 18
+    assert len(active_ids) == 19
     assert "RF3_crowd_fade_scalp" in active_ids
 
 

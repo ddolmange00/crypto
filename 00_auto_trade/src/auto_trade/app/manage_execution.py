@@ -2592,6 +2592,14 @@ class ManageExecutionPipeline:
             # 왜한거임"). The design intent ("수명 없앰 — 가격 무효화로만 죽인다") reached single_leg
             # (expires_at=None) but not the other 16 weapons; this centralizes it for every exit_policy
             # scenario, on top of the hard lines which still bound it.
+            #
+            # WHAT THE SUPPRESSION IS *NOT* ABOUT (3채널 검수 2026-07-28). It removes the position's OWN
+            # AGE as a killer. An OUTSIDE EVENT that ends the premise is a different class entirely: an
+            # option expiry settles and the max-pain pin it created stops existing at that instant, so
+            # holding past it is holding a thesis that is already dead. That line is a HARD line like
+            # invalidation, not churn — a weapon declares it via ``ExitPolicy.external_deadline_at``
+            # (default ``None`` = no external clock = suppression unchanged, which is every weapon but
+            # the options-pin fade).
             scenario_expiry = None if exit_policy is not None else candidate.expires_at
             # S4 (2026-07-22): a scenario that DECLARES a signal-driven exit_policy has the signal
             # path (SIGNAL_DECAY) own its partials — suppress the price-target TP1 so the two never
@@ -2615,7 +2623,15 @@ class ManageExecutionPipeline:
             # full-exit a still-valid position. Anchored on ``first_fill_at`` (not the projection's LAST
             # observation, which a multi-fill entry would drift later = a fail-open budget); a missing
             # first-fill instant leaves the deadline unset (classifier abstains).
-            if exit_policy is None and position.first_fill_at is not None:
+            #
+            # EXTERNAL EVENT CLOCK wins over both branches when a weapon declares one: it is an
+            # ABSOLUTE instant (not ``first_fill + budget``) and carries NO grace, because the event
+            # does not wait for our fill — a position opened one minute before an option expiry gets
+            # one minute, not a fresh budget. It is also independent of ``first_fill_at``: the premise
+            # dies at that instant whether or not we recorded a fill time.
+            if exit_policy is not None and exit_policy.external_deadline_at is not None:
+                time_budget_deadline = exit_policy.external_deadline_at
+            elif exit_policy is None and position.first_fill_at is not None:
                 time_budget_deadline = position.first_fill_at + timedelta(
                     seconds=candidate.payoff.max_holding_seconds
                 )

@@ -288,6 +288,13 @@ _UNEVALUABLE: Mapping[str, str] = {
     "reversal_structure_failed": "needs the entry reversal-structure anchor (not rehydrated)",
     "pullback_swing_failed": "needs the entry pullback-swing anchor (not rehydrated)",
     "rejection_extreme_failed": "needs the entry rejection-extreme anchor (not rehydrated)",
+    # Options-pin thesis (R_gex_reversal_scalp) — both need inputs that live OUTSIDE the manage
+    # frame: the option expiry instant and the pin coordinate are read at scan time from the GEX
+    # observation plane (``app/gamma_pin.py``), and neither the frame nor the charter rehydrates
+    # them. Approximating either would be worse than deferring: a wrong expiry would FULL_EXIT a
+    # live thesis, and "the pin moved" cannot be judged at all without the entry-time coordinate.
+    "expiry_passed": "needs the entry option-expiry instant (scan-time GEX fact, not rehydrated)",
+    "pin_coordinate_moved": "needs the entry max-pain coordinate + a manage-time re-read (not rehydrated)",
     "band_extreme_failed": "needs the entry channel-band edge (Keltner/VWAP band, not rehydrated)",
     "squeeze_break_failed": "needs the entry squeeze-break anchor (not rehydrated)",
     "supertrend_flip_reversed": "needs the entry supertrend state (not rehydrated)",

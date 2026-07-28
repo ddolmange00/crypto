@@ -188,6 +188,19 @@ class ExitPolicy:
     style: ExitStyle
     runner_fraction: float
     structural_ceiling: Optional[PriceBand] = None
+    #: An EXTERNAL EVENT instant after which this thesis no longer exists — not a lifetime timer.
+    #:
+    #: 대표님 2026-07-22 "수명을 없애" removed the CHURN clocks: a still-valid position must not be
+    #: flushed because a bar count elapsed. That doctrine is about the position's OWN age. It does
+    #: NOT cover a scheduled outside event that ENDS the premise: an option expiry settles and the
+    #: max-pain pin it created stops existing at that instant, whatever price is doing. Suppressing
+    #: that line would leave a position held on a thesis that has already died.
+    #:
+    #: ``None`` for every weapon whose premise has no external clock (all 18 pre-existing ones), so
+    #: the churn suppression is unchanged for them. When set, the manage lane uses it as the
+    #: TIME_BUDGET deadline VERBATIM — an absolute instant, NOT ``first_fill_at + budget``, and with
+    #: no grace: the pin's force is gone at settlement, so a late fill gets less time, not more.
+    external_deadline_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.thesis_kind, ThesisKind):
@@ -200,6 +213,8 @@ class ExitPolicy:
             self.structural_ceiling, PriceBand
         ):
             raise ValueError("structural_ceiling must be a PriceBand or None")
+        if self.external_deadline_at is not None:
+            _aware(self.external_deadline_at, "external_deadline_at")
 
 
 @dataclass(frozen=True)

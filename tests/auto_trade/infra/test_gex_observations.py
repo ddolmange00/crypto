@@ -115,6 +115,69 @@ def test_latest_as_of_returns_the_newest_row_per_currency(tmp_path) -> None:
     assert by_currency == {"BTC": pytest.approx(2.0), "ETH": pytest.approx(3.0)}
 
 
+def test_latest_as_of_accepts_an_explicit_currency_universe(tmp_path) -> None:
+    """The scan-lane caller knows its currencies — passing them skips the discovery step."""
+    store = _store(tmp_path)
+    _record(store, currency="BTC", gex_total=1.0)
+    _record(store, currency="ETH", gex_total=2.0)
+    by_currency = {
+        row.currency: row.gex_total
+        for row in store.latest_as_of(NOW, currencies=("eth ", "SOL"))
+    }
+    # Normalized, filtered, and a currency with no rows is simply absent (never a fabricated row).
+    assert by_currency == {"ETH": pytest.approx(2.0)}
+
+
+def test_latest_as_of_is_two_index_seeks_not_a_table_scan(tmp_path) -> None:
+    """Anti-stall lock (2026-07-25 class): read cost must not grow with RETENTION.
+
+    The original correlated ``MAX`` subquery was re-evaluated per candidate row, so a 180-day table
+    was walked on every scan tick. The plan is asserted (deterministic) and a coarse wall-clock
+    bound backs it up on a table two orders of magnitude larger than the answer.
+    """
+    import sqlite3
+    import time
+
+    store = _store(tmp_path)
+    connection = sqlite3.connect(str(tmp_path / "gex.sqlite3"))
+    try:
+        # Bulk-loaded on ONE connection: the point is the read plan, not the writer's throughput.
+        connection.executemany(
+            "INSERT OR IGNORE INTO gex_observations "
+            "(observed_at, currency, sign_convention, walls, freshness) VALUES (?, ?, ?, '[]', ?)",
+            [
+                (
+                    (NOW - timedelta(seconds=index + 1)).timestamp(),
+                    "BTC" if index % 2 else "ETH",
+                    "dealer_long_call_short_put",
+                    "FRESH",
+                )
+                for index in range(20_000)
+            ],
+        )
+        connection.commit()
+        plan = " ".join(
+            str(row)
+            for row in connection.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM gex_observations "
+                "WHERE currency = ? AND observed_at <= ? ORDER BY observed_at DESC LIMIT 1",
+                ("BTC", NOW.timestamp()),
+            ).fetchall()
+        )
+    finally:
+        connection.close()
+    assert "idx_gex_observations_currency_time" in plan
+    assert "SCAN gex_observations" not in plan  # a table scan is the defect this replaced
+
+    started = time.monotonic()
+    rows = store.latest_as_of(NOW, currencies=("BTC", "ETH"))
+    elapsed = time.monotonic() - started
+    assert {row.currency for row in rows} == {"BTC", "ETH"}
+    # Generous ceiling: an indexed seek is sub-millisecond, a per-row correlated scan of 20k rows
+    # is seconds. This separates the two without being machine-sensitive.
+    assert elapsed < 1.0
+
+
 def test_history_is_window_bounded_and_ascending(tmp_path) -> None:
     store = _store(tmp_path)
     for minutes in (30, 20, 10):

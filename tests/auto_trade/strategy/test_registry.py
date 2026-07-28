@@ -107,6 +107,7 @@ def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
         "RF3_crowd_fade_scalp": "RF3_CROWD_FADE_SCALP_V1",
         "RF4_funding_fade_scalp": "RF4_FUNDING_FADE_SCALP_V1",
         "RF6_lsr_flat_funding_scalp": "RF6_LSR_FLAT_FUNDING_SCALP_V1",
+        "R_gex_reversal_scalp": "R_GEX_REVERSAL_SCALP_V1",
     }
     assert {spec.strategy_id: spec.blueprint_id for spec in strategies.specs} == expected
     for strategy_id, blueprint_id in expected.items():
