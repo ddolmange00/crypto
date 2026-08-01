@@ -1743,8 +1743,35 @@ function btRenderReport(rep) {
       ${cell('수수료', num(e.fees_paid))}
     </div>
     <div class="kv"><span class="k">깔때기</span><span class="v" style="font-size:12px">틱 ${num(f.ticks, 0)} → 관측 ${num(f.scan_cell_observations, 0)} → 시나리오 ${num(f.scenarios_materialized, 0)} → 리스크판정 ${num(f.risk_evaluations, 0)} → 청산 ${num(e.closes, 0)}</span></div>
-    <div class="kv"><span class="k">신뢰 라벨</span><span class="v" style="font-size:12px;color:var(--secondary)">${fi.execution_note || ''}</span></div>
-    <div class="line" style="color:var(--tertiary);font-size:12px">레짐 분해·MDD·R 분포 등 상세 지표는 지표 엔진 합류 시 이 아래로 붙습니다.</div></div>`;
+    <div class="kv"><span class="k">신뢰 라벨</span><span class="v" style="font-size:12px;color:var(--secondary)">${fi.execution_note || ''}</span></div></div>`
+    + btRenderQuant(rep.quant, rep.quant_error);
+}
+function btRenderQuant(q, err) {
+  if (err) return `<div class="card t3"><div class="line"><span class="chip bad">상세 지표 실패</span> <span style="color:var(--secondary)">${err}</span></div></div>`;
+  if (!q) return '';
+  const o = q.overall || {}, cap = q.capital || {}, d = q.distribution || {}, b = q.breakdowns || {};
+  const secKR = { up: '상승 구간', down: '하락 구간', flat: '횡보 구간', unrecorded: '미기록' };
+  const bRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
+    <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : '—'}</td><td>${fmtR(x.net_r_sum)}</td>
+    <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : '—'}</td></tr>`;
+  const bTable = (title, rows, note) => (rows && rows.length)
+    ? `<div class="card t3"><h3>${title} ${note ? `<span class="note">${note}</span>` : ''}</h3>
+       <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>PF</th></tr>${rows.map(bRow).join('')}</table></div>` : '';
+  const warns = (q.warnings || []).map(w => `<div class="line"><span class="chip warn">주의</span> <span style="font-size:12.5px">${w.message}</span></div>`).join('');
+  return `
+    <div class="card t2"><h3>퀀트 성적표 <span class="note">표본 ${o.trades ?? '—'}건 · 완전 청산만 집계(생존편향 차단)</span></h3>
+      <div class="strip" style="padding:4px 0 10px">
+        ${cell('기대값', d.expectancy_r != null ? Number(d.expectancy_r).toFixed(2) + 'R' : '—', true)}
+        ${cell('Profit Factor', o.profit_factor != null ? Number(o.profit_factor).toFixed(2) : '—', true)}
+        ${cell('평균 승/패', `${d.average_win_r != null ? '+' + Number(d.average_win_r).toFixed(2) : '—'} / ${d.average_loss_r != null ? Number(d.average_loss_r).toFixed(2) : '—'}R`)}
+        ${cell('최대 낙폭', cap.max_drawdown_fraction != null ? pct(-cap.max_drawdown_fraction * 100) : '—')}
+        ${cell('최고/최악', `${d.best_net_r != null ? '+' + Number(d.best_net_r).toFixed(2) : '—'} / ${d.worst_net_r != null ? Number(d.worst_net_r).toFixed(2) : '—'}R`)}
+        ${cell('평균 보유', d.holding_seconds_average != null ? Math.round(d.holding_seconds_average / 60) + '분' : '—')}
+      </div>${warns}</div>
+    ${bTable('시장 방향별 — 하락장 대비', b.by_market_direction, '보유 구간의 심볼 등락 기준')}
+    ${bTable('레짐별', b.by_regime, '진입 시점 봇 판정')}
+    ${bTable('전략별', b.by_strategy)}
+    ${bTable('청산 계열별', b.by_exit_family)}`;
 }
 async function nlSubmit() {
   const text = $('nl-strategy').value.trim();
