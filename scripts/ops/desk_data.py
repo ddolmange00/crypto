@@ -1370,7 +1370,8 @@ def _replay_scorecards() -> dict:
         except Exception:
             continue
         window = doc.get("window") or {}
-        label = f"{doc.get('symbol') or '?'} {window.get('start') or ''}~{window.get('end') or ''}"
+        step = doc.get("step_interval")
+        label = f"{doc.get('symbol') or '?'} {window.get('start') or ''}~{window.get('end') or ''}" + (f" · {step}틱" if step else "")
         for row in doc.get("rows") or []:
             sid = row.get("strategy_id")
             if not sid:

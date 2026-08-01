@@ -60,6 +60,7 @@ def run_batch(
     runs_root: str | Path = DEFAULT_RUNS_ROOT,
     batches_root: str | Path = DEFAULT_BATCHES_ROOT,
     seed_capital: float | None = None,
+    step_interval: str = "5m",
 ) -> Path:
     dataset_dir = Path(dataset_dir)
     runs_root = Path(runs_root)
@@ -71,7 +72,10 @@ def run_batch(
         try:
             bundle = _empty_bundle(strategy_id)
             try:
-                report = run_replay(dataset_dir, bundle=bundle, runs_root=runs_root)
+                report = run_replay(
+                    dataset_dir, bundle=bundle, runs_root=runs_root,
+                    step_interval=step_interval,
+                )
                 doc = report.as_document()
             except Exception as exc:
                 # 같은 입력 재실행 = clean-store 계약 거부 → 기존 리포트 재사용(R1-8 결정론)
@@ -130,11 +134,12 @@ def run_batch(
     manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     out_root = Path(batches_root)
     out_root.mkdir(parents=True, exist_ok=True)
-    out_path = out_root / f"{manifest['dataset_id']}.json"
+    out_path = out_root / f"{manifest['dataset_id']}__{step_interval}.json"
     out_path.write_text(json.dumps({
-        "batch_version": 1,
+        "batch_version": 2,
         "dataset_id": manifest["dataset_id"],
         "dataset_digest": manifest["digest"],
+        "step_interval": step_interval,
         "symbol": manifest.get("symbol"),
         "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
         "rows": rows,
@@ -148,9 +153,10 @@ def main() -> None:
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--strategies", default="", help="comma ids (default: all weapons)")
     parser.add_argument("--runs-root", default=DEFAULT_RUNS_ROOT)
+    parser.add_argument("--step", default="5m", help="replay step interval (기본 5m — 최단 레그 대기 900s 도 관측되는 실측 판정값)")
     args = parser.parse_args()
     ids = [s.strip() for s in args.strategies.split(",") if s.strip()] or None
-    run_batch(args.dataset, strategy_ids=ids, runs_root=args.runs_root)
+    run_batch(args.dataset, strategy_ids=ids, runs_root=args.runs_root, step_interval=args.step)
 
 
 if __name__ == "__main__":
