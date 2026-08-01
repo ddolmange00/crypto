@@ -585,6 +585,115 @@ def markets_payload() -> dict:
     }
 
 
+# ── 데스크 브리핑 서사 (대표님 2026-08-01: "시장 분위기·크립토 분위기·BTC 유력 시나리오
+#    브리핑 — 진짜 헤지펀드급으로") — 룰 기반 한국어 조립. 모든 수치는 공개 시세/봇 원장
+#    인용이고, 해석 어휘는 교과서적 관계 서술(위험선호/우호적/부담)로 한정한다(§3-N).
+
+def desk_view(reader) -> dict:
+    m = markets_payload()
+    us = m.get("us_indices") or []
+    market: list[str] = []
+
+    eq = [r for r in us if r.get("is_equity") and isinstance(r.get("change_pct"), (int, float))]
+    if eq:
+        avg = sum(r["change_pct"] for r in eq) / len(eq)
+        tone = "위험선호" if avg > 0.3 else ("위험회피" if avg < -0.3 else "혼조")
+        names = " · ".join(f"{r['name']} {r['change_pct']:+.2f}%" for r in eq)
+        session = "" if any(r.get("market_open") is True for r in eq) else "(마지막 세션 기준) "
+        market.append(f"미국 증시는 {session}{tone} — {names}.")
+        futs = [(r["name"], r["futures"]) for r in us if r.get("futures") and r["futures"].get("change_pct") is not None]
+        if futs:
+            fparts = " · ".join(f"{n.split()[0]} 선물 {f['change_pct']:+.2f}%" for n, f in futs)
+            market.append(f"장외 지수 선물은 {fparts} — 다음 세션 갭 방향의 힌트입니다.")
+
+    vix = next((r for r in us if "VIX" in (r.get("name") or "")), None)
+    if vix and isinstance(vix.get("price"), (int, float)):
+        level = "낮은 수준(안도 국면)" if vix["price"] < 16 else ("보통 수준" if vix["price"] < 22 else "높은 수준(공포 국면)")
+        chg = f"({vix['change_pct']:+.2f}%)" if isinstance(vix.get("change_pct"), (int, float)) else ""
+        market.append(f"VIX {vix['price']:.2f}{chg} — 변동성 기대는 {level}입니다.")
+    dxy = next((r for r in us if "달러" in (r.get("name") or "")), None)
+    tnx = next((r for r in us if "10년" in (r.get("name") or "")), None)
+    macro_bits = []
+    if dxy and isinstance(dxy.get("change_pct"), (int, float)):
+        macro_bits.append(f"달러인덱스 {dxy['price']:.1f}({dxy['change_pct']:+.2f}%)"
+                          + (" — 약세는 위험자산에 우호적" if dxy["change_pct"] < 0 else " — 강세는 위험자산에 부담"))
+    if tnx and isinstance(tnx.get("price"), (int, float)):
+        macro_bits.append(f"미 10년물 {tnx['price']:.2f}%")
+    if macro_bits:
+        market.append(" · ".join(macro_bits) + ".")
+
+    crypto: list[str] = []
+    board = m.get("crypto") or []
+    btc = next((c for c in board if c.get("symbol") == "BTC" and c.get("change_pct") is not None), None)
+    if btc:
+        if eq:
+            avg = sum(r["change_pct"] for r in eq) / len(eq)
+            if avg > 0.3 and btc["change_pct"] < -1:
+                rel = "미장 위험선호와 달리 크립토는 조정 — 디커플링 구간입니다"
+            elif avg < -0.3 and btc["change_pct"] > 1:
+                rel = "미장 약세에도 크립토는 강세 — 독립 수급이 붙은 구간입니다"
+            else:
+                rel = "미장과 대체로 동행 중입니다"
+        else:
+            rel = "미장 대비 판정 미확인"
+        crypto.append(f"BTC {btc['last']:,.0f}({btc['change_pct']:+.2f}%) — {rel}.")
+        alts = [c["change_pct"] for c in board if c.get("symbol") != "BTC" and isinstance(c.get("change_pct"), (int, float))]
+        if alts:
+            alt_avg = sum(alts) / len(alts)
+            breadth = "알트 전반 동반 하락" if alt_avg < -0.5 else ("알트 전반 동반 상승" if alt_avg > 0.5 else "알트는 혼조")
+            crypto.append(f"{breadth}(6종 평균 {alt_avg:+.2f}%).")
+    g = m.get("global") or {}
+    if g:
+        crypto.append(f"BTC 도미넌스 {g.get('btc_dominance')}% · 전체 시총 24h {g.get('total_mcap_change_24h'):+.2f}% — 도미넌스가 오르면 알트에서 BTC로 자금이 몰리는 국면입니다.")
+
+    btc_lines: list[str] = []
+    snapshot = _latest_snapshot("BTCUSDT")
+    if snapshot:
+        try:
+            levels = json.loads(snapshot.get("levels_json") or "{}") or {}
+        except Exception:
+            levels = {}
+        mark = levels.get("mark_price") or snapshot.get("mark_price")
+        lv = _levels_kr(levels, mark)
+        res = next((x for x in lv["resistances"] if x["structural"]), None)
+        sup = next((x for x in lv["supports"] if x["structural"]), None)
+        regime = REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime"))
+        if res and sup:
+            btc_lines.append(
+                f"구조 지형: 위 저항 {res['price']:,.0f}({res['timeframe']}·{res['distance_pct']:+.2f}%) · "
+                f"아래 지지 {sup['price']:,.0f}({sup['timeframe']}·{sup['distance_pct']:+.2f}%) — "
+                f"봇 레짐 판정은 '{regime}'. 이 박스를 어느 쪽으로 깨는지가 다음 방향입니다."
+            )
+        age_min = None
+        try:
+            age_min = round((time.time() - float(snapshot["observed_at"])) / 60.0)
+        except Exception:
+            pass
+        if age_min is not None and age_min > 30:
+            btc_lines.append(f"(관측은 {age_min}분 전 스냅샷 — 봇 정지 중이라 지형이 오래됐을 수 있습니다.)")
+    status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
+    btc_rows = [s for s in ((status.get("scenarios") or {}).get("scenarios") or []) if s.get("symbol") == "BTCUSDT"]
+    active = next((s for s in btc_rows if s.get("status") == "active"), None)
+    if active:
+        legs = active.get("plan_legs") or []
+        leg = legs[0] if legs else {}
+        side = "롱" if active.get("side") == "long" else "숏"
+        lo_, hi_ = leg.get("entry_low"), leg.get("entry_high")
+        stop = leg.get("stop_price") or active.get("stop_price")
+        band = f"{lo_:,.0f}~{hi_:,.0f}" if isinstance(lo_, (int, float)) and isinstance(hi_, (int, float)) else "미확인"
+        btc_lines.append(
+            f"봇 유력 도면: {active.get('strategy_id')} {side} — 진입 {band}"
+            + (f" · 손절 {stop:,.0f}" if isinstance(stop, (int, float)) else "")
+            + ". 트리거 전이라 '노리는 자리'이지 포지션이 아닙니다."
+        )
+    elif btc_rows:
+        btc_lines.append(f"BTC 활성 도면 없음 — 대기/만료 시나리오 {len(btc_rows)}건 (자동매매 페이지에서 큐 확인).")
+    else:
+        btc_lines.append("BTC 시나리오 없음 — 봇이 돌기 시작하면 유력 도면이 여기 잡힙니다.")
+
+    return {"market": market, "crypto": crypto, "btc": btc_lines}
+
+
 # ── 자동매매 페이지 확장 (게이트·시나리오·결정 저널·졸업 — 변형 24 이식) ────────
 
 def _scenario_display_state(scenario: dict) -> tuple[str, str]:

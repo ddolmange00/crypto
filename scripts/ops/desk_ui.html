@@ -55,12 +55,12 @@ button { transition: transform 100ms ease-out, background-color 140ms ease, colo
   transition: transform .5s cubic-bezier(.2,.8,.2,1); }
 #boot .mark { font-size: 38px; font-weight: 700; letter-spacing: -0.024em; display: flex; }
 #boot .mark span { display: inline-block; opacity: 0; filter: blur(10px); transform: translateY(14px);
-  animation: charIn .7s cubic-bezier(.2,.8,.2,1) forwards; }
+  animation: charIn .9s cubic-bezier(.2,.8,.2,1) forwards; }
 @keyframes charIn { to { opacity: 1; filter: blur(0); transform: none; } }
 #boot .sub { font-size: 12.5px; letter-spacing: .34em; text-indent: .34em; color: var(--tertiary);
-  text-transform: uppercase; opacity: 0; animation: rise .6s .75s ease forwards; margin-top: -14px; }
+  text-transform: uppercase; opacity: 0; animation: rise .7s 1.25s ease forwards; margin-top: -14px; }
 #boot .bar { width: 230px; height: 2px; background: var(--surface-2); border-radius: 1px;
-  overflow: hidden; position: relative; opacity: 0; animation: rise .5s .55s ease forwards; }
+  overflow: hidden; position: relative; opacity: 0; animation: rise .6s 1.05s ease forwards; }
 #boot .bar i { display: block; height: 100%; width: 0;
   background: linear-gradient(90deg, #8E8E93, #F5F5F7 60%, #FF453A);
   transition: width .45s cubic-bezier(.2,.8,.2,1); }
@@ -134,8 +134,10 @@ button { transition: transform 100ms ease-out, background-color 140ms ease, colo
   font-size: 12px; color: var(--tertiary); }
 @media (prefers-reduced-transparency: reduce) { .toolbar { background: #000; backdrop-filter: none; } }
 
-.content { max-width: 1560px; margin: 0 auto; padding: 12px 16px 48px; }
-.cols { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; align-items: start; }
+/* 풀블리드 — 창을 키우면 내용이 따라 늘어난다(2026-08-01 대표님: "창 늘렸으면 UI도 맞게").
+   상한 1880은 초광폭 모니터에서 행 길이가 무너지는 것만 막는 안전선. */
+.content { max-width: 1880px; margin: 0 auto; padding: 12px 22px 48px; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 27vw, 480px); gap: 12px; align-items: start; }
 .cols.half { grid-template-columns: 1fr 1fr; }
 .cols.thirds { grid-template-columns: 1fr 1fr 1fr; }
 .cols > .col { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -171,6 +173,12 @@ button { transition: transform 100ms ease-out, background-color 140ms ease, colo
 .card h3 { font-size: 11.5px; font-weight: 600; color: var(--secondary); margin-bottom: 8px;
   display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .card h3 .note { font-weight: 400; color: var(--tertiary); font-size: 11px; }
+
+/* 데스크 브리핑 리드 — 산문 서사(표·칩 그리드와 다른 읽기 리듬) */
+.lead .sect { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; padding: 11px 0 12px; }
+.lead .sect + .sect { border-top: 1px solid var(--sep); }
+.lead .sl { color: var(--tertiary); font-size: 12px; font-weight: 600; padding-top: 4px; }
+.lead .line { font-size: 14px; line-height: 1.78; border: none !important; padding: 2px 0; max-width: 72ch; }
 .card h3 .grow { margin-left: auto; }
 .card .line { padding: 5px 0; font-size: 13px; line-height: 1.5; }
 .card .line + .line { border-top: 1px solid var(--sep); }
@@ -262,12 +270,27 @@ details.fold[open] > summary::before { content: '▾ '; }
   display: flex; justify-content: center; gap: 26px; font-size: 13px; color: var(--secondary); }
 #hub .status b { color: var(--label); font-weight: 500; }
 #hub .status .bad { color: var(--rise); font-weight: 500; }
-#hub .mark { font-size: clamp(40px, 6vw, 58px); font-weight: 600; letter-spacing: -0.022em; line-height: 1.05; }
-#hub .tag { margin-top: 10px; color: var(--tertiary); font-size: 14px; }
-#hub nav { margin-top: 58px; display: flex; flex-direction: column; gap: 6px; }
-#hub nav button { font-size: 26px; font-weight: 500; letter-spacing: -0.015em;
-  color: var(--secondary); padding: 10px 34px; border-radius: 14px; }
-#hub nav button:hover { color: var(--label); background: var(--surface); }
+#hub .glow { position: absolute; width: 760px; height: 760px; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255,69,58,0.065), transparent 70%);
+  filter: blur(36px); pointer-events: none; }
+#hub .mark { font-size: clamp(40px, 6vw, 58px); font-weight: 700; letter-spacing: -0.024em; line-height: 1.05; }
+#hub .mark b { color: var(--rise); font-weight: inherit; }
+#hub .tag { margin-top: 10px; color: var(--tertiary); font-size: 13.5px; }
+#hub nav { margin-top: 46px; display: flex; flex-direction: column; gap: 2px; width: min(440px, 88vw); }
+#hub nav button { display: flex; align-items: center; gap: 16px; width: 100%; text-align: left;
+  padding: 12px 18px; border-radius: 12px; opacity: 0; animation: rise .5s cubic-bezier(.2,.8,.2,1) forwards; }
+#hub nav button:nth-child(1) { animation-delay: .06s; } #hub nav button:nth-child(2) { animation-delay: .12s; }
+#hub nav button:nth-child(3) { animation-delay: .18s; } #hub nav button:nth-child(4) { animation-delay: .24s; }
+#hub nav button:nth-child(5) { animation-delay: .30s; } #hub nav button:nth-child(6) { animation-delay: .36s; }
+#hub nav button i { font: 12px var(--mono); font-style: normal; color: var(--tertiary); width: 12px; flex: none; }
+#hub nav button .tx { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+#hub nav button .tx b { font-size: 18px; font-weight: 600; letter-spacing: -0.012em; color: var(--label); }
+#hub nav button .tx small { font-size: 12px; color: var(--tertiary); margin-top: 1px; font-weight: 400; }
+#hub nav button em { font-style: normal; color: var(--tertiary); font-size: 17px;
+  opacity: 0; transform: translateX(-5px); transition: opacity .18s ease, transform .18s cubic-bezier(.2,.8,.2,1); }
+#hub nav button:hover { background: var(--surface); }
+#hub nav button:hover em { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) { #hub nav button { animation-duration: .01s; animation-delay: 0s; } }
 #hub .foot { position: absolute; bottom: 26px; left: 0; right: 0; text-align: center;
   font-size: 12px; color: var(--tertiary); }
 
@@ -303,7 +326,7 @@ details.fold[open] > summary::before { content: '▾ '; }
   <div class="glow"></div>
   <div class="stage">
     <div class="mark" aria-label="CryptoTrader">
-      <span style="animation-delay:.05s">C</span><span style="animation-delay:.10s">r</span><span style="animation-delay:.15s">y</span><span style="animation-delay:.20s">p</span><span style="animation-delay:.25s">t</span><span style="animation-delay:.30s">o</span><span style="animation-delay:.38s;color:var(--rise)">T</span><span style="animation-delay:.43s">r</span><span style="animation-delay:.48s">a</span><span style="animation-delay:.53s">d</span><span style="animation-delay:.58s">e</span><span style="animation-delay:.63s">r</span>
+      <span style="animation-delay:.10s">C</span><span style="animation-delay:.18s">r</span><span style="animation-delay:.26s">y</span><span style="animation-delay:.34s">p</span><span style="animation-delay:.42s">t</span><span style="animation-delay:.50s">o</span><span style="animation-delay:.62s;color:var(--rise)">T</span><span style="animation-delay:.70s">r</span><span style="animation-delay:.78s">a</span><span style="animation-delay:.86s">d</span><span style="animation-delay:.94s">e</span><span style="animation-delay:1.02s">r</span>
     </div>
     <div class="sub">관제 데스크</div>
     <div class="bar"><i id="boot-bar"></i></div>
@@ -314,18 +337,19 @@ details.fold[open] > summary::before { content: '▾ '; }
 <div id="app">
   <!-- 시작 화면 (대표님 스펙): 프로그램명 + 세로 페이지 메뉴 -->
   <section id="hub">
+    <div class="glow"></div>
     <div class="status" id="hub-status"><span style="color:var(--tertiary)">상태 확인 중…</span></div>
-    <div class="mark">CryptoTrader</div>
+    <div class="mark">Crypto<b>T</b>rader</div>
     <div class="tag" id="hub-tag">paper-shadow · 원장 직독</div>
     <nav id="hub-nav">
-      <button type="button" data-go="brief">브리핑</button>
-      <button type="button" data-go="watch">관찰</button>
-      <button type="button" data-go="trade">자동매매</button>
-      <button type="button" data-go="perf">성과</button>
-      <button type="button" data-go="btest">백테스트</button>
-      <button type="button" data-go="grow">자가발전</button>
+      <button type="button" data-go="brief"><i>1</i><span class="tx"><b>브리핑</b><small>시장 분위기 · BTC 시나리오 · 봇 기록 — 데스크 브리프</small></span><em>›</em></button>
+      <button type="button" data-go="watch"><i>2</i><span class="tx"><b>관찰</b><small>심볼 6종 · 봇 시야 차트 · 구조 레벨 · 수급</small></span><em>›</em></button>
+      <button type="button" data-go="trade"><i>3</i><span class="tx"><b>자동매매</b><small>포지션 · 시나리오 큐 · 게이트 · 제어</small></span><em>›</em></button>
+      <button type="button" data-go="perf"><i>4</i><span class="tx"><b>성과</b><small>자산 곡선 4종 · 청산 복기 · KPI</small></span><em>›</em></button>
+      <button type="button" data-go="btest"><i>5</i><span class="tx"><b>백테스트</b><small>자연어 전략 초안 · Replay Lab 재생</small></span><em>›</em></button>
+      <button type="button" data-go="grow"><i>6</i><span class="tx"><b>자가발전</b><small>문제점 진단 · 다이얼 제안 · 전략 성적</small></span><em>›</em></button>
     </nav>
-    <div class="foot">1 브리핑 · 2 관찰 · 3 자동매매 · 4 성과 · 5 백테스트 · 6 자가발전 · esc 홈</div>
+    <div class="foot">1–6 바로가기 · esc 홈</div>
   </section>
 
   <div id="shell">
@@ -587,7 +611,7 @@ async function boot() {
   line(s == null ? '' : (s.kill_active ? 'KILL 스위치 활성 상태입니다' : '킬스위치 확인'));
   renderStatus(s);
   bar.style.width = '100%';
-  const wait = Math.max(0, 1800 - (Date.now() - started));   // 글자 스태거(~1.35s) 완주 후 전환
+  const wait = Math.max(0, 3000 - (Date.now() - started));   // 대표님: "천천히 감상" — 모션 완주 + 여운
   setTimeout(() => {
     $('boot').classList.add('done');
     $('app').classList.add('on');
@@ -811,27 +835,41 @@ async function loadBrief() {
     recent.map(d => `<tr><td>${d.date || ''}</td><td>${d.count ?? ''}건</td><td>${fmtR(d.net_r_sum)}</td></tr>`).join('') +
     `</table></div>` : '';
 
-  // 결론 카드 (P1) — 빈 섹션 대신 한 줄 판단
+  // 데스크 브리핑 서사 = 페이지의 메인(대표님: "시장 분위기·크립토 분위기·BTC 유력 시나리오가
+  // 메인으로 나와야지 — 헤지펀드급"). 성과·봇 기록은 우측으로.
+  const dv = brief.desk_view || {};
+  const sect = (label, lines) => (lines && lines.length)
+    ? `<div class="sect"><div class="sl">${label}</div><div>${lines.map(t => `<div class="line">${t}</div>`).join('')}</div></div>` : '';
+  const deskCard = `<div class="card t1 lead"><h3>데스크 브리핑 <span class="note">공개 시세·봇 원장 인용${mAsOf ? ' · ' + mAsOf : ''}</span></h3>
+    ${sect('시장', dv.market) + sect('크립토', dv.crypto) + sect('BTC 도면', dv.btc)
+      || '<div class="line" style="color:var(--secondary)">서사를 조립할 시세가 아직 없습니다.</div>'}</div>`;
+
+  const ai = brief.ai;
+  const aiCard = ai ? `<div class="card t2"><h3>AI 데스크 해석 <span class="note">관측 전용 · 매매 미사용${ai.model ? ' · ' + ai.model : ''}</span></h3>` +
+    (ai.thesis
+      ? `<div class="line">${ai.thesis}</div>` +
+        (ai.us_impact ? `<div class="line">${ai.us_impact}</div>` : '') +
+        (ai.event_watch ? `<div class="line">${ai.event_watch}</div>` : '') +
+        (ai.caveats ? `<div class="line" style="color:var(--tertiary);font-size:12px">주의: ${ai.caveats}</div>` : '')
+      : `<div class="line" style="color:var(--secondary)">${ai.blank_reason || '미생성'}</div>`) + `</div>` : '';
+
+  // 봇 오늘(우측 요약) — 구 '오늘 결론' 축약
   const why = [];
   if (lastStatus && lastStatus.kill_active) why.push(`KILL 활성(${lastStatus.kill_reason || '사유 미확인'}) — 신규 진입 차단`);
   if (lastStatus && lastStatus.bot_alive === false) why.push('봇 프로세스 정지');
   if ((brief.today_exit_count ?? 0) === 0) why.push('오늘 채점 청산 0건');
-  const missSec = (brief.sections || []).find(s => s.title && s.title.includes('놓친'));
-  const topMiss = missSec && missSec.lines && missSec.lines.find(t => t.includes('사유 상위'));
-  if (topMiss) why.push(topMiss.replace(/^관망\(abstain\) 사유 상위:\s*/, '관망 상위: ').slice(0, 120));
-  const conclusion = `<div class="card t1"><h3>오늘 결론</h3>
-    ${why.length ? why.map(t => `<div class="line">${t}</div>`).join('') : '<div class="line" style="color:var(--secondary)">특이 경보 없음 — 아래 시장·봇 기록을 확인하세요.</div>'}
-    <div class="btnrow" style="margin-top:10px">
-      <button class="btn primary" onclick="go('watch')">관찰 열기</button>
-      <button class="btn" onclick="go('trade')">자동매매</button>
-      <button class="btn" onclick="go('perf')">성과</button>
+  const conclusion = `<div class="card t2"><h3>봇 오늘</h3>
+    ${why.length ? why.map(t => `<div class="line">${t}</div>`).join('') : '<div class="line" style="color:var(--secondary)">특이 경보 없음.</div>'}
+    <div class="btnrow" style="margin-top:8px">
+      <button class="btn mini" onclick="go('trade')">자동매매</button>
+      <button class="btn mini" onclick="go('perf')">성과</button>
+      <button class="btn mini" onclick="go('grow')">자가발전</button>
     </div></div>`;
 
-  $('brief-left').innerHTML = conclusion + `
+  $('brief-left').innerHTML = deskCard + aiCard + `
     <div class="card"><h3>미국 시장 <span class="note">${usNote}</span></h3><div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.</div>'}</div></div>
     <div class="card"><h3>크립토 시장 ${g ? `<span class="note">BTC 도미 ${g.btc_dominance}% · 시총 24h ${pct(g.total_mcap_change_24h)}</span>` : ''}</h3>
-      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.</div>'}</div>
-    ${recentCard}`;
+      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.</div>'}</div>`;
 
   // sections: merge empty "오늘 성적/진입" into lighter view; keep missed/patterns/by_symbol
   const cards = (brief.sections || []).map(sec => {
@@ -840,19 +878,12 @@ async function loadBrief() {
     return `<div class="card${sec.title === '심볼별 성적' ? ' t2' : ''}"><h3>${sec.title}</h3>` +
       (sec.lines || []).map(t => `<div class="line">${t}</div>`).join('') + `</div>`;
   }).join('');
-  const ai = brief.ai;
-  const aiCard = ai ? `<details class="fold card t3" ${ai.thesis ? '' : 'open'}><summary>AI 데스크 해석 <span class="note">관측 전용 · 매매 미사용${ai.model ? ' · ' + ai.model : ''}</span></summary>` +
-    (ai.thesis
-      ? `<div class="line">${ai.thesis}</div>` +
-        (ai.us_impact ? `<div class="line">${ai.us_impact}</div>` : '') +
-        (ai.event_watch ? `<div class="line">${ai.event_watch}</div>` : '') +
-        (ai.caveats ? `<div class="line" style="color:var(--tertiary);font-size:12px">주의: ${ai.caveats}</div>` : '')
-      : `<div class="line" style="color:var(--secondary)">${ai.blank_reason || '미생성'}</div>`) + `</details>` : '';
   const news = ((m.news) || []).slice(0, 5).map(n0 =>
     `<div class="line">${n0.title} <span style="color:var(--tertiary);font-size:11px">· ${n0.source || ''}${n0.published ? ' · ' + n0.published : ''}</span></div>`).join('');
+  // 우측 = 캘린더 + 봇 기록(성과·놓친것·패턴은 여기 — 좌측 메인은 시장 서사 전용)
   $('brief-right').innerHTML =
     `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div>` +
-    cards + aiCard +
+    conclusion + cards + recentCard +
     `<div class="card t2"><h3>최근 뉴스</h3>${news || '<div class="line" style="color:var(--secondary)">뉴스 없음</div>'}</div>`;
 }
 

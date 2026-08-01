@@ -266,6 +266,14 @@ def _briefing() -> dict:
     except Exception:
         ai = None
 
+    # 데스크 서사(시장·크립토·BTC 시나리오 — 헤지펀드 브리프의 메인 본문)
+    desk_view = None
+    try:
+        import desk_data
+        desk_view = _cached("desk_view", lambda: desk_data.desk_view(_reader()))
+    except Exception:
+        desk_view = None
+
     return {
         "available": True,
         "kst_day": raw.get("kst_day"),
@@ -274,6 +282,7 @@ def _briefing() -> dict:
         "today_net_r": today.get("net_r_sum"),
         "today_exit_count": today.get("count"),
         "ai": ai,
+        "desk_view": desk_view,
         "note": raw.get("note"),
     }
 
