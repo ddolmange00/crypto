@@ -16,7 +16,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.observe.level_regime import DEFAULT_MIN_SAMPLES, classify_level_regime
+from auto_trade.observe.level_regime import (
+    DEFAULT_MIN_SAMPLES,
+    classify_level_regime,
+    daily_levels,
+)
 from dashboard.crypto_reader import _level_regime_cell
 
 NOW = datetime.now(timezone.utc)
@@ -107,7 +111,13 @@ def test_thin_history_shows_a_reason_not_a_neutral_number(tmp_path) -> None:
 
 
 def test_the_window_matches_the_bots_window(tmp_path) -> None:
-    """창 길이도 봇 상수를 import 해 쓴다 — 화면만 다른 창을 보면 값이 갈린다."""
+    """창 길이도 봇 상수를 import 해 쓴다 — 화면만 다른 창을 보면 값이 갈린다.
+
+    창 밖 이력을 **서로 다른 30일**로 깐다: leak 시 표본이 min_samples(20)를 넘겨 분위수가
+    켜져 버리므로 탄로가 즉각적이다(같은 시각 30행은 일별 접기로 +1일이 되어 신호가 약하다).
+    기대 표본 수는 봇 함수(daily_levels)로 같은 타임스탬프에서 계산한다 — "30시간 = 1~2일"
+    같은 달력 가정을 하면 UTC 01~05시 실행에서 3일이 되어 깨진다(2026-08-01 실측 flake).
+    """
     from auto_trade.observe.macro_collector import _LEVEL_HISTORY_DAYS
 
     path = tmp_path / "macro_observations.sqlite3"
@@ -115,20 +125,26 @@ def test_the_window_matches_the_bots_window(tmp_path) -> None:
     _store(path, "^VIX", fresh)
     # 창 밖(오래된) 관측은 랭킹에 들어오면 안 된다.
     with sqlite3.connect(path) as conn:
-        for _ in range(30):
+        for day in range(30):
             conn.execute(
                 "INSERT INTO macro_observations (observed_at, kind, symbol, value,"
                 " session_state, freshness) VALUES (?,?,?,?,?,?)",
                 (
-                    (NOW - timedelta(days=_LEVEL_HISTORY_DAYS + 10)).timestamp(),
+                    (NOW - timedelta(days=_LEVEL_HISTORY_DAYS + 10 + day)).timestamp(),
                     "index", "^VIX", 1.0, "AFTER_HOURS", "SESSION_CLOSED",
                 ),
             )
 
     cell = _level_regime_cell(path, "^VIX", 50.0)
     assert cell is not None
-    # 창 밖(90일+10일 전) 행은 랭킹에 들어오지 않는다 — 창 안은 최근 30시간뿐이라 1~2일.
-    assert cell["sample_count"] <= 2
+    # 창 안 = fresh 30행뿐. 그 일별 접기 결과와 정확히 같아야 한다(창 밖 leak 시 +30일).
+    fresh_history = [
+        ((NOW - timedelta(hours=1.0 * (len(fresh) - i))).timestamp(), value)
+        for i, value in enumerate(fresh)
+    ]
+    assert cell["sample_count"] == len(daily_levels(fresh_history))
+    # leak 이면 표본 30+일 >= min_samples 로 분위수가 켜진다 — 꺼져 있어야 창이 맞는 것.
+    assert cell["percentile"] is None
 
 
 def test_a_missing_level_or_unreadable_store_is_fail_soft(tmp_path) -> None:
