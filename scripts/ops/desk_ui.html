@@ -622,6 +622,18 @@ async function loadRoster() {
       cell('성적 표본 보유', withPerf.length + '종') +
       (best ? cell('기여 1위', `<span style="font-size:14px">${best.name}</span> ${fmtR(best.net_r)}`) : '') +
       cell('대기 도면', rows.reduce((a, x) => a + (x.queued || 0), 0) + '건');
+    const btCells = (bts) => {
+      if (!bts || !bts.length) return '<span style="color:var(--tertiary)">배치 성적 없음 — Replay Lab에서 전략 배치를 돌리면 여기에 붙습니다.</span>';
+      return bts.map(t => {
+        if (t.verdict === 'measured') {
+          const warn = (t.warnings || []).includes('small_sample') ? ' <span style="color:var(--tertiary)">·표본부족</span>' : '';
+          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — ${t.closes}청산 · 승률 ${t.win_rate_pct != null ? t.win_rate_pct + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + t.max_dd_pct + '%' : ''}${warn}</div>`;
+        }
+        if (t.verdict === 'no_entry')
+          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — <span style="color:var(--secondary)">후보 ${t.candidates}건, 진입 0 (트리거·게이트 미통과)</span></div>`;
+        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — <span style="color:var(--tertiary)">후보 0 · 판정불가(이 심볼·구간에선 조건 미발생 — 전략 결함 아님)</span></div>`;
+      }).join('');
+    };
     const briefRow = (x) => {
       const b = x.brief;
       const body = b ? `
@@ -634,7 +646,7 @@ async function loadRoster() {
       return `<tr class="strat-detail" data-for="${x.id}" style="display:none"><td colspan="10" style="background:var(--surface-2);padding:12px 16px">
         ${body}
         <div class="kv"><span class="k" style="flex:none;width:88px">실체결 성적</span><span style="text-align:left;flex:1">${x.n ? `${x.n}건 · 승률 ${x.win_pct}% · 합계 ${x.net_r > 0 ? '+' : ''}${x.net_r}R${x.low_sample ? ' (표본 부족 — 단정 금지)' : ''}` : '표본 없음'}</span></div>
-        <div class="kv"><span class="k" style="flex:none;width:88px">백테스트</span><span style="text-align:left;flex:1;color:var(--tertiary)">Replay Lab 연결 시 이 자리에 구간 성적(승률·net-R·MDD)이 붙습니다.</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">백테스트</span><span style="text-align:left;flex:1">${btCells(x.backtests)}</span></div>
       </td></tr>`;
     };
     const tr = rows.map(x => `

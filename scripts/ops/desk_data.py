@@ -1354,6 +1354,50 @@ def _weapon_briefs() -> dict:
         return {}
 
 
+def _replay_scorecards() -> dict:
+    """Replay 배치 성적표(data/replay/batches/*.json) → strategy_id별 최신 결과.
+
+    같은 전략이 여러 데이터셋에 있으면 전부 싣는다(심볼별 성적 — RF 계열은 BTC 무발화가
+    정상이라 단일 심볼로 판정하면 거짓 0). 파일이 없으면 빈 dict = 슬롯 자체 비표시.
+    """
+    root = PROJECT_ROOT / "data" / "replay" / "batches"
+    out: dict[str, list] = {}
+    if not root.is_dir():
+        return out
+    for path in sorted(root.glob("*.json")):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        window = doc.get("window") or {}
+        label = f"{doc.get('symbol') or '?'} {window.get('start') or ''}~{window.get('end') or ''}"
+        for row in doc.get("rows") or []:
+            sid = row.get("strategy_id")
+            if not sid:
+                continue
+            closes = row.get("closes") or 0
+            candidates = row.get("candidates") or 0
+            if closes:
+                verdict = "measured"
+            elif candidates:
+                verdict = "no_entry"     # 후보는 있었으나 트리거/게이트 미통과
+            else:
+                verdict = "no_candidates"  # 심볼 궁합·조건 미충족 — 판정불가
+            out.setdefault(sid, []).append({
+                "dataset": label,
+                "verdict": verdict,
+                "candidates": candidates,
+                "entries": row.get("entry_fills") or 0,
+                "closes": closes,
+                "net_r": round(row["net_r_sum"], 2) if row.get("net_r_sum") is not None else None,
+                "win_rate_pct": round(row["win_rate"] * 100, 1) if row.get("win_rate") is not None else None,
+                "profit_factor": row.get("profit_factor"),
+                "max_dd_pct": round(row["max_drawdown_fraction"] * 100, 2) if row.get("max_drawdown_fraction") is not None else None,
+                "warnings": row.get("warnings") or [],
+            })
+    return out
+
+
 def strategy_roster(reader) -> dict:
     import importlib
     import pkgutil
@@ -1361,6 +1405,7 @@ def strategy_roster(reader) -> dict:
     import auto_trade.weapons as weapons_pkg
 
     briefs = _cached("weapon_briefs", 60.0, _weapon_briefs) or {}
+    scorecards = _cached("replay_scorecards", 300.0, _replay_scorecards) or {}
     account = _cached("ins_account", 30.0, lambda: reader.v3_account(150)) or {}
     perf = _engine_perf(account)
     status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
@@ -1394,6 +1439,7 @@ def strategy_roster(reader) -> dict:
             "low_sample": (p["n"] < 20) if p else True,
             "queued": queue_count.get(spec.strategy_id, 0),
             "brief": briefs.get(spec.strategy_id),
+            "backtests": scorecards.get(spec.strategy_id) or [],
         })
     # 성적순(표본 있는 것 먼저 net-R 내림차순), 무표본은 이름순 뒤
     rows.sort(key=lambda r: (r["net_r"] is None, -(r["net_r"] or 0), r["id"]))
