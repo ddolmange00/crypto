@@ -111,10 +111,16 @@ code_target: 00_auto_trade/src/auto_trade/replay/
   — 둘 다 small_sample) / **후보만 8종**(L1 68·A5 47·RF3 22·BM3 14·L3 8·A6 6·BM2 5·L2 3 — 진입 0,
   트리거·게이트 미통과) / **후보 0 9종**(RF1/RF4/RF6/R_gex=심볼 궁합 · B/BM1/C2/L4/S=조건 미발생).
   desk 전략 카드 백테스트 슬롯 실배선(3분류 한글 표기, `9d5f5ac8`) — UI 실측 검증 완료
-- [ ] 통과 기준(대표님과 임계 확정) → roster 재구성 — **선행 필요**: ①후보→진입 0 병목 해부(8종이
-  왜 트리거에서 전멸하는지 — replay step 간격 vs 트리거 TF 정합 재검 포함) ②알트 데이터셋(SOL/XRP —
-  수급 계열의 실무대) ③상승·횡보 구간 데이터셋(7월 BTC 단일 구간은 장세 편향, 승률 0%를 전략 사형선고로
-  읽지 않는다)
+- [x] 선행 3건 — ✅2026-08-02: ①병목 해부 완료 — 진입 0 근본 = step 15m ≫ 레그 대기(L1·L3 900s,
+  A5 3600s, A6·B·S 4500s), 8종 전멸 사인 전수 계수 = 레그 expired(라이브는 30s 케이던스로 L1
+  intent 1,397건 발화 실증). watch_tick 은 snapshot.latest() 재사용이라 step 전체를 잘게 해야 유효.
+  **step=5m 실측 판정**(L1 40h 파일럿: 1m=후보15·체결1 / 5m=후보3·체결1 — 체결 동일, 비용 1/3,
+  280ms/틱) → batch `--step`(기본 5m) 배선 + 산출 `<dataset_id>__<step>.json`(`4ab42a2f`)
+  ②알트 SOL/XRP 7월 ③장세 BTC 4월(+11.8%)/5월(−3.5%)/6월(−20.4%) — 5종 전부 exchangeInfo
+  부착·missing 0. **전판 파이프라인 가동 중**(scripts/replay/run_batch_pipeline.sh — 7 데이터셋
+  순차 × 4청크 병렬, 데이터셋당 ~3.3h 추정)
+- [ ] 통과 기준(대표님과 임계 확정) → roster 재구성 — 입력 = 전판 5m 성적표(7 데이터셋 × 19전략,
+  심볼·장세 분해). 후보 0 은 "판정불가(심볼 궁합)"로 구분(§3-N — 거짓 0 금지)
 - [ ] 홀드아웃/과적합 가드(기존 SqliteTrialLedger·AcceptanceSpec 재사용 — 신설 금지)
 
 ## R3. 코덱스 findings 해소 (1-D)
