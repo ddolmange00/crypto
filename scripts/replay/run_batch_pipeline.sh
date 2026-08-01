@@ -6,15 +6,12 @@ cd "$(dirname "$0")/../.."
 export PYTHONPATH=00_auto_trade/src
 
 STEP="${STEP:-5m}"
-DATASETS=(
-  data/replay/datasets/BTCUSDT_2026-07-01_2026-07-30_3c5a186bee3f
-  data/replay/datasets/SOLUSDT_2026-07-01_2026-07-30_c1035bdf227e
-  data/replay/datasets/XRPUSDT_2026-07-01_2026-07-30_06610019d26c
-  data/replay/datasets/BTCUSDT_2026-05-31_2026-06-29_ef0594c0a0fd
-  data/replay/datasets/BTCUSDT_2026-04-01_2026-04-30_ae0d6e216a7f
-  data/replay/datasets/BTCUSDT_2026-05-01_2026-05-30_bdc967245d07
-  data/replay/datasets/ETHUSDT_2026-07-01_2026-07-30_a597a1c4aca7
-)
+# 데이터셋 = CLI 인자 (기간·심볼은 호출자가 결정 — 2026-08-02 대표님: 한 달 단위 금지, 장기 단일 창)
+if [ "$#" -lt 1 ]; then
+  echo "usage: $0 <dataset_dir> [<dataset_dir> ...]" >&2
+  exit 2
+fi
+DATASETS=("$@")
 CHUNKS=(
   "A5_htf_day_pullback,A6_breakdown_short_swing,A_pullback_swing,BM1_momentum_burst_scalp,BM2_vol_contraction_scalp"
   "BM3_day5m_transition_day,B_breakout_day,C1_topping_reversal_swing,C2_bear_continuation_swing,L1_fvg_reclaim_day"
