@@ -234,3 +234,18 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
   상호작용(U2 — ladder 레인 probe).
 - **양 렌즈 합류 판정**: R2 배치(빈 playbook)는 오버레이 무발화라 성적표 비오염 — 배치 우선,
   수정 슬라이스(가드 elect-기반 확장·fire-once 체결 base·타입 게이트·저널 3경로)는 R2 진행 중 배정.
+
+## R2 파일럿 진단 (2026-08-02 새벽) — RF6 BTC 0건 = 버그 아닌 심볼 궁합
+
+- RF6 단독 30d 풀런: 979s(16.3분/전략 실측), effect=strategy_filter 정상, 후보 0.
+- 0의 근본 추적(§3-N: 0을 그대로 보고 금지): ①transport 실측 probe — LSR 3경로·openInterest·
+  premiumIndex 전부 200 정상 서빙 ②레짐 분포 건강(transition 1404·range 12/2880틱)
+  ③라이브 대조 — RF6 후보 4,776건 중 BTCUSDT 0건(SOL 1629·XRP 1238·BNB 1200·DOGE 516·ETH 193)
+  ④데이터 실분포 — BTC 30d global LSR min 0.988·max 2.852: 숏극단(<=0.4) 0건, 롱극단(>=2.5)
+  35/8640(0.4%)에 funding flat 동시조건 필요.
+- 판정: 수급(RF·R_gex) 계열은 BTC에서 구조적 무발화 — BTC 성적표의 후보 0 = "판정불가(심볼
+  궁합)"로 구분 표기. 진짜 시험대 = 알트 데이터셋(SOL/XRP — 후속 구축 대상). ETH(라이브 193건)는
+  기구축 데이터셋으로 부분 커버.
+- 부수 관측: hurst가 라이브·replay 공히 1.000 근방 고정 출력(40/40 표본) — regime 산출은
+  adx가 주도해 당장 무해하나 hurst 추정기 degenerate 의심(별도 점검 대상, 미확정).
+- 19전략 배치 4병렬 발사(청크 5/5/5/4) — 완료 후 전량 재사용 취합 패스로 batches JSON 생성.
