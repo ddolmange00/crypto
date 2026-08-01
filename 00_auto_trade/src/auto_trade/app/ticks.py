@@ -221,10 +221,18 @@ class RuntimeTicks:
         # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
         # future-guards against it). Production injects the offset-corrected
         # ExchangeClock; the default is the raw local clock (previous behaviour).
-        self._clock: Callable[[], datetime] = clock or _local_wall_now
+        # ONE TIMELINE 강제(2렌즈 합의 S2, 2026-08-01): ``exchange_clock`` 이 제공되면 결정
+        # 벽시계는 반드시 그 객체에서 유도한다 — ``clock=``/``exchange_clock=`` 두 인자를 서로
+        # 다른 시계로 조립하면 watch(페어 읽기)와 entry/exit/kill(_wall_now)이 다른 타임라인을
+        # 타는 분리 조립이 가능했다(현행 조립 지점은 bootstrap 1곳이라 미실현이었지만, 구조로
+        # 차단한다). exchange_clock 없이 clock 콜러블만 주입하는 조립은 종전과 동일.
+        self._clock: Callable[[], datetime] = (
+            exchange_clock.now if exchange_clock is not None else (clock or _local_wall_now)
+        )
         # The refreshable clock behind ``self._clock`` (None when a caller injected a plain
         # callable or nothing). Held only so ``clock_tick`` can re-measure the offset.
         self._exchange_clock = exchange_clock
+        self._warned_host_monotonic = False
         # Observation-only Telegram alert layer (None -> disabled). Kill trip/clear transitions
         # are observed here (fail-soft, dedup'd on the authority snapshot); it never gates a kill.
         self._notifier = notifier
@@ -312,12 +320,22 @@ class RuntimeTicks:
         # ``monotonic_now - received_monotonic`` 인데 received_monotonic 은 주입 transport 의
         # 좌표다. 여기만 host ``time.monotonic()`` 을 직호출하면 리플레이(가상 시계)에서 두
         # 좌표가 분열해 cache_age 가 host 가동시간만큼 폭주 → 모든 트리거가 영구 STALE 로
-        # 죽는다(quant 렌즈 F7). 주입 clock 의 페어 읽기(wall+monotonic 원자적)로 통일한다 —
-        # 라이브 ExchangeClock 의 monotonic 성분은 보정 없는 LOCAL monotonic 이므로
-        # (exchange_clock.py:259-270) 라이브 거동은 이전과 동일하다.
+        # 죽는다(quant 렌즈 F7). 주입 clock 의 페어 읽기로 통일한다 — VirtualClock 은 락으로
+        # 원자적, ExchangeClock 은 근사 동시 읽기(무보정 LOCAL monotonic — exchange_clock.py:
+        # 259-270)라 라이브 거동은 이전과 동일하다.
         if self._exchange_clock is not None:
             now, monotonic_now = self._exchange_clock.now_with_monotonic()
         else:
+            # 조용한 host-monotonic 폴백 금지(2렌즈 합의): 이 분기는 exchange_clock 없이 직접
+            # 조립한 하니스에서만 도달하며, 리플레이 조립이라면 F7 을 무증상으로 재현한다 —
+            # 침묵 대신 1회 loud 경고로 표면화한다(라이브 bootstrap 은 항상 exchange_clock 주입).
+            if not self._warned_host_monotonic:
+                self._warned_host_monotonic = True
+                logger.warning(
+                    "watch_tick monotonic falls back to HOST time.monotonic() — no exchange_clock "
+                    "injected; a replay/virtual-clock assembly on this path would silently defer "
+                    "every trigger (F7)"
+                )
             now = self._wall_now()
             monotonic_now = time.monotonic()
         loop = asyncio.get_running_loop()
