@@ -11,6 +11,26 @@
   중간 규칙만 선언한다.
 * 소유 = 프로덕션 08 계층. Replay Lab은 이 모듈을 **import만** 한다(관리자 이원화 금지 —
   R0-1 판정 D1'). 라이브 이식 시 같은 실행기가 08 동적 격자를 대체한다(백테스트 검증 후).
+
+실행기(:func:`overlay_playbook`, R1-6)의 계약 — 매뉴얼이 **플랜을 오버레이**한다:
+
+* 진입점은 하나다. 08 순수 틱(:func:`~auto_trade.manage.service.run_manage_tick`)이 플랜을
+  확정한 직후, 그 플랜을 받아 새 플랜을 돌려준다. 판정 격자·리스크·집행 경로는 그대로다 —
+  이 함수가 만드는 것은 **기존 지시 조립기가 만드는 것과 같은 타입의 지시**뿐이다
+  (``build_reduce_directive`` / ``build_tighten_directive``를 그대로 부른다 = 조립기 이원화 0).
+* **안전 단조성**: 08이 이미 무언가를 elect한 틱(지시·ADD·rung 회수)에는 오버레이하지 않는다.
+  선언 스텝은 08이 아무것도 하지 않은 틱에만 액션을 *추가*할 수 있고, 08의 액션을 약화·대체·
+  중복 실행할 수 없다. kill 청산 요구 틱도 손대지 않는다(P0 경로 불가침).
+* **no-retreat**: MOVE_STOP은 ``build_tighten_directive``(→ ``stops.apply_stop_update``)를 통과
+  하므로 후퇴 스톱은 구조적으로 통과할 수 없다. 매뉴얼 자체의 단조 불변식(생성 시점)과 합쳐
+  두 겹이다.
+* **발화 1회**: 스텝은 상태를 durable하게 들고 다니지 않는다 — PARTIAL_EXIT는 "원 수량 대비
+  누적 목표"로, MOVE_STOP은 "현재 스톱이 이미 그 좌표 너머인가"로 **포지션 사실에서 재도출**
+  한다. 재기동·크래시 후에도 같은 답이 나오는 형태(별도 원장 없음)이며, 누적 목표가 절대량이라
+  같은 스텝이 두 번 체결될 수 없다.
+* 좌표계는 08의 R 하나뿐이다: 트리거는 호출자가 이미 계산한 ``max_favorable_r``(첨두 도달),
+  R 단위 가격거리는 ``favorable_r``의 역산(같은 mark·entry로 만든 같은 수) — 이 모듈은
+  리스크 분모를 **다시 정의하지 않는다**.
 """
 
 from __future__ import annotations
@@ -18,9 +38,27 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import Enum
-from typing import Tuple
+from typing import Optional, Tuple
+
+from auto_trade.manage.intent import (
+    DUST_RESIDUAL_FRACTION,
+    build_reduce_directive,
+    build_tighten_directive,
+)
+from auto_trade.manage.models import (
+    DownstreamRoute,
+    ManageAction,
+    ManageDecision,
+    Priority,
+    ProposedGeometry,
+    proposed_geometry_digest,
+)
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
+from auto_trade.strategy.models import Side
 
 
 class PlaybookAction(str, Enum):
@@ -120,4 +158,440 @@ class ManagementPlaybook:
         return cls(playbook_id="hold_to_scenario_v1")
 
 
-__all__ = ["ManagementPlaybook", "PlaybookAction", "PlaybookStep"]
+# ── 실행기 (선언 스텝 → 08 틱 플랜 오버레이) ────────────────────────────────────────
+#: 매뉴얼이 만든 결정의 provenance. 격자(``manage:resolve:v3``)와 **다른 생산자**임을 저널·원장에
+#: 남기고, 아래 :func:`is_playbook_decision` 의 판별 근거가 된다(문자열 비교가 아니라 이 상수 하나).
+PLAYBOOK_POLICY_VERSION = "manage:playbook:v1"
+
+#: 저널 사유 어휘(모든 결과가 한 줄을 남긴다 — 조용한 무발화 금지).
+REASON_PLAYBOOK_PARTIAL = "playbook_partial_exit"
+REASON_PLAYBOOK_MOVE_STOP = "playbook_move_stop"
+REASON_PLAYBOOK_UNMEASURABLE_R = "playbook_r_unmeasurable"
+REASON_PLAYBOOK_PARTIAL_UNASSEMBLABLE = "playbook_partial_unassemblable"
+REASON_PLAYBOOK_STOP_UNASSEMBLABLE = "playbook_move_stop_unassemblable"
+
+# 수량 비교 허용오차(원 수량 대비). 체결은 거래소 step-size로 반올림되므로 "이미 목표까지 줄었다"는
+# 정확히 같은 부동소수를 뜻할 수 없다 — 이 폭 안이면 그 스텝은 이미 집행된 것으로 본다.
+_QUANTITY_TOLERANCE_FRACTION = 1e-9
+
+
+def is_playbook_decision(decision: ManageDecision) -> bool:
+    """이 결정을 선언 매뉴얼이 만들었는가 (격자가 아니라).
+
+    소비자는 하나다: 08 실행 레인의 **partial 에피소드 상한**(Zeno 가드). 그 가드는 "같은 분수를
+    현재 잔량에 매 틱 다시 곱하는" 격자형 partial 을 위한 것이라, 원 수량 대비 **절대 누적 목표**로
+    한 번씩만 줄이는 매뉴얼 partial 에는 적용되면 안 된다(적용하면 2번째 선언 스텝이 조용히
+    소멸한다). 매뉴얼 쪽 종결성은 매뉴얼 자신이 보증한다: 스텝 유한·오름차순·fraction 합 < 1 이라
+    누적 목표가 원 수량을 넘을 수 없고, 발화 판정이 잔량에서 재도출되므로 같은 스텝이 두 번
+    체결되지 않는다(``SIGNAL_DECAY`` 예외와 같은 성질, 같은 이유).
+    """
+    return decision.policy_version == PLAYBOOK_POLICY_VERSION
+
+
+def _finite(value: Optional[float]) -> Optional[float]:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _r_unit(frame: ManageFrame, favorable_r: Optional[float]) -> Optional[float]:
+    """1R의 가격거리 — 호출자가 준 ``favorable_r``의 역산(같은 mark·entry, 같은 수).
+
+    08의 R 단위는 ``favorable_r = sign·(mark − entry) / stop_distance``(진입 시점 단위 리스크,
+    ``app/manage_execution._favorable_r``)이다. 여기서 분모를 다시 정의하면 좌표계가 둘이 되므로
+    (§3-J), **같은 두 입력으로 그 식을 역으로 푼다**: ``stop_distance = sign·(mark − entry) /
+    favorable_r``. 프레임의 mark·entry 는 호출자가 그 R 을 계산할 때 쓴 바로 그 값이라 결과는
+    대수적으로 동일하다.
+
+    ``favorable_r`` 이 0 근방(가격이 진입가)이면 상쇄로 의미를 잃으므로 ``None``(판정 불가)을
+    돌려주고, 그 틱의 MOVE_STOP 은 발화하지 않는다 — 어차피 진입가 근처에서는 이익 방향 스톱이
+    마크의 손실 쪽에 설 수 없다.
+    """
+    measured = _finite(favorable_r)
+    if measured is None or measured <= 0.0:
+        return None
+    position = frame.position
+    sign = 1.0 if position.side is Side.LONG else -1.0
+    distance = sign * (frame.mark_price - position.entry_price) / measured
+    if not math.isfinite(distance) or distance <= 0.0:
+        return None
+    return distance
+
+
+def _stop_at_r(position: PositionSnapshot, r_unit: float, stop_to_r: float) -> float:
+    """진입 대비 ``stop_to_r`` R 좌표의 가격(0.0 = 본절)."""
+    sign = 1.0 if position.side is Side.LONG else -1.0
+    return position.entry_price + sign * stop_to_r * r_unit
+
+
+def _partial_already_applied(
+    position: PositionSnapshot, cumulative_fraction: float
+) -> bool:
+    """원 수량 대비 누적 목표까지 이미 줄어 있는가(스텝 1회 발화의 무상태 판정).
+
+    단위 정직성(§3-J): ``initial_quantity`` 는 진입 주문의 **요청** 수량이고 ``open_quantity`` 는
+    체결 수량이다(``PositionSnapshot`` 이 그 비대칭을 이미 문서화한다). 부분체결로 열린 포지션은
+    시작부터 목표 아래에 있어 그 스텝이 발화하지 않는다 — 방향은 보수적(덜 줄임)이고, 08 의 다른
+    분수 소비자들과 같은 단위 규약이다.
+    """
+    initial = _finite(position.initial_quantity)
+    if initial is None or initial <= 0.0:
+        return True  # 원 수량을 모르면 분수를 걸 기준이 없다 = 발화하지 않는다
+    target_open = initial * (1.0 - cumulative_fraction)
+    return position.open_quantity <= target_open * (
+        1.0 + _QUANTITY_TOLERANCE_FRACTION
+    ) + initial * _QUANTITY_TOLERANCE_FRACTION
+
+
+def _stop_already_at(position: PositionSnapshot, target_stop: float) -> bool:
+    current = _finite(position.current_stop)
+    if current is None:
+        return False
+    return current >= target_stop if position.side is Side.LONG else current <= target_stop
+
+
+def _due_partial(
+    playbook: ManagementPlaybook, position: PositionSnapshot, reached_r: float
+) -> Optional[Tuple[PlaybookStep, float]]:
+    """도달한 PARTIAL_EXIT 스텝 중 **가장 높은 좌표**의 것과 그 누적 분수.
+
+    누적으로 보는 이유: 한 틱 사이에 여러 좌표를 지나갔으면(갭·저해상도 스텝) 그 스텝들의 목표는
+    모두 유효하다. 목표가 절대량(원 수량 대비 누적)이라 한 번의 축소로 정확히 그 지점에 닿는다 —
+    스텝마다 따로 체결해 잔량에 분수를 거듭 곱하는 형태가 아니다.
+    """
+    cumulative = 0.0
+    found: Optional[Tuple[PlaybookStep, float]] = None
+    for step in playbook.steps:
+        if step.action is not PlaybookAction.PARTIAL_EXIT:
+            continue
+        cumulative += step.fraction
+        if step.trigger_r <= reached_r:
+            found = (step, cumulative)
+    if found is None or _partial_already_applied(position, found[1]):
+        return None
+    return found
+
+
+def _due_move_stop(
+    playbook: ManagementPlaybook,
+    position: PositionSnapshot,
+    reached_r: float,
+    r_unit: Optional[float],
+) -> Optional[Tuple[PlaybookStep, float]]:
+    """도달한 MOVE_STOP 스텝 중 가장 높은 좌표의 것과 그 목표 가격(매뉴얼 단조 = 가장 강한 스톱)."""
+    if r_unit is None:
+        return None
+    for step in reversed(playbook.steps):
+        if step.action is not PlaybookAction.MOVE_STOP or step.trigger_r > reached_r:
+            continue
+        target = _stop_at_r(position, r_unit, step.stop_to_r)
+        if not math.isfinite(target) or target <= 0.0:
+            return None
+        if _stop_already_at(position, target):
+            return None
+        return step, target
+    return None
+
+
+def _loss_side_of_mark(frame: ManageFrame, stop_price: float) -> bool:
+    """스톱이 마크의 손실 쪽에 서는가 — 지시 조립기(F5)가 raise 하기 전에 여기서 판정한다.
+
+    되돌림 중이라 선언 좌표가 이미 마크를 지나쳤을 수 있다(스텝은 첨두 R 로 발화하므로). 그 경우는
+    결함이 아니라 "이 틱에는 못 건다"이므로, 예외가 아니라 저널에 남는 기권이 되어야 한다.
+    """
+    if frame.position.side is Side.LONG:
+        return stop_price < frame.mark_price
+    return stop_price > frame.mark_price
+
+
+def _journal(
+    plan: ManageTickPlan,
+    decision: ManageDecision,
+    action: ManageAction,
+    route: DownstreamRoute,
+    reason: str,
+) -> ManageJournalEntry:
+    return ManageJournalEntry(
+        position_id=plan.position_id,
+        decision_id=decision.decision_id,
+        situation=decision.situation.value,
+        action=action.value,
+        route=route.value,
+        reason=reason,
+    )
+
+
+def _playbook_decision(
+    plan: ManageTickPlan,
+    *,
+    playbook: ManagementPlaybook,
+    step: PlaybookStep,
+    action: ManageAction,
+    geometry: ProposedGeometry,
+) -> ManageDecision:
+    """격자의 결정 위에 매뉴얼의 액션·기하를 얹은 결정.
+
+    ``situation`` 은 격자가 이 틱을 무엇으로 읽었는지를 **그대로 보존**한다(새 어휘를 만들지도,
+    없는 좌표 도달을 지어내지도 않는다 — 저널은 "격자는 X 라 봤고 매뉴얼이 이 좌표에서 이 액션을
+    선언했다"를 그대로 말한다). ``policy_version`` 이 생산자를 바꿔 적고, ``idempotency_key`` 는
+    매뉴얼 digest 와 스텝 좌표까지 접어 격자 키와 절대 겹치지 않는다(정확히-한-번 경계 보존).
+    """
+    route = DownstreamRoute.RISK_REDUCE
+    identity = "|".join(
+        (
+            plan.decision.decision_id,
+            action.value,
+            route.value,
+            proposed_geometry_digest(geometry),
+            f"playbook:{playbook.digest}",
+            f"step:{step.trigger_r!r}:{step.action.value}",
+        )
+    )
+    return replace(
+        plan.decision,
+        action=action,
+        priority=Priority.P3_PROFIT_PROTECT,
+        required_downstream_route=route,
+        proposed_geometry=geometry,
+        idempotency_key=f"mng-{hashlib.sha256(identity.encode()).hexdigest()[:24]}",
+        policy_version=PLAYBOOK_POLICY_VERSION,
+    )
+
+
+def overlay_playbook(
+    plan: ManageTickPlan,
+    frame: ManageFrame,
+    playbook: ManagementPlaybook,
+    *,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    now: datetime,
+    directive_ttl_sec: float,
+) -> ManageTickPlan:
+    """선언 매뉴얼의 도달 스텝을 이 틱의 플랜에 오버레이한다(모듈 docstring = 계약).
+
+    돌려주는 것은 항상 유효한 :class:`~auto_trade.manage.service.ManageTickPlan` 이다: 발화하면
+    액션·지시·저널이 얹힌 새 플랜, 아니면 사유가 한 줄 붙은(또는 스텝이 없어 손대지 않은) 원 플랜.
+
+    PARTIAL 과 MOVE_STOP 이 같은 틱에 함께 도달하면 **둘 다** 집행된다 — 축소를 먼저 하고, 이동
+    스톱은 잔량 재무장의 ``residual_stop_price`` 로 실린다(프로덕션 TP1∩BE 경로 그대로, 앱이 기록된
+    스톱과 비교해 더 보호적인 쪽을 건다). 지시는 하나뿐인데 두 선언을 버리지 않기 위한 것이고,
+    새 경로가 아니라 이미 있는 경로다.
+    """
+    if not playbook.steps:
+        return plan
+    if (
+        plan.directive is not None
+        or plan.add_intent is not None
+        or plan.cancel_resting is not None
+        or frame.kill_exit_required
+    ):
+        # 08 격자가 이미 이 틱을 처리했다(또는 kill 이 청산을 요구한다). 매뉴얼은 그 위에 얹히지
+        # 않는다 — 오버레이는 액션을 추가할 뿐 대체·약화하지 않는다(안전 단조성).
+        return plan
+    reached = _finite(max_favorable_r)
+    if reached is None or reached <= 0.0:
+        return plan  # 이익 좌표에 닿은 적이 없다 = 어떤 선언도 아직 유효하지 않다
+
+    position = frame.position
+    r_unit = _r_unit(frame, favorable_r)
+    partial = (
+        None
+        if position.has_filled_add
+        else _due_partial(playbook, position, reached)
+    )
+    move_stop = _due_move_stop(playbook, position, reached, r_unit)
+    if partial is None and move_stop is None:
+        if r_unit is None and any(
+            step.action is PlaybookAction.MOVE_STOP and step.trigger_r <= reached
+            for step in playbook.steps
+        ):
+            # 좌표는 닿았는데 R 단위를 잴 수 없다 = 판정 불가. 침묵하지 않고 남긴다.
+            return _with_journal(
+                plan,
+                _journal(
+                    plan,
+                    plan.decision,
+                    ManageAction.HOLD,
+                    DownstreamRoute.NONE,
+                    REASON_PLAYBOOK_UNMEASURABLE_R,
+                ),
+            )
+        return plan
+
+    if partial is not None:
+        return _overlay_partial(
+            plan,
+            frame,
+            playbook,
+            partial=partial,
+            move_stop=move_stop,
+            now=now,
+            directive_ttl_sec=directive_ttl_sec,
+        )
+    return _overlay_move_stop(
+        plan,
+        frame,
+        playbook,
+        move_stop=move_stop,
+        now=now,
+        directive_ttl_sec=directive_ttl_sec,
+    )
+
+
+def _with_journal(plan: ManageTickPlan, entry: ManageJournalEntry) -> ManageTickPlan:
+    return replace(plan, journal_entries=(*plan.journal_entries, entry))
+
+
+def _overlay_partial(
+    plan: ManageTickPlan,
+    frame: ManageFrame,
+    playbook: ManagementPlaybook,
+    *,
+    partial: Tuple[PlaybookStep, float],
+    move_stop: Optional[Tuple[PlaybookStep, float]],
+    now: datetime,
+    directive_ttl_sec: float,
+) -> ManageTickPlan:
+    step, cumulative = partial
+    position = frame.position
+    initial = _finite(position.initial_quantity)
+    open_quantity = position.open_quantity
+    if initial is None or open_quantity <= 0.0:
+        return _with_journal(
+            plan,
+            _journal(
+                plan,
+                plan.decision,
+                ManageAction.HOLD,
+                DownstreamRoute.NONE,
+                REASON_PLAYBOOK_PARTIAL_UNASSEMBLABLE,
+            ),
+        )
+    # 절대 목표: 원 수량 대비 (1 − 누적분수)만 남긴다. 조립기는 "현재 잔량의 분수"를 받으므로
+    # 그 좌표계로 옮겨 넘긴다(줄일 양 자체는 두 표현이 같은 수).
+    target_open = initial * (1.0 - cumulative)
+    exit_fraction = (open_quantity - target_open) / open_quantity
+    residual_fraction = 1.0 - exit_fraction
+    if not (
+        math.isfinite(exit_fraction)
+        and 0.0 < exit_fraction < 1.0
+        and residual_fraction >= DUST_RESIDUAL_FRACTION
+    ):
+        # 남는 것이 dust 면 그것은 전량 청산이고, 전량 청산은 매뉴얼이 아니라 시나리오 종결의 몫이다.
+        return _with_journal(
+            plan,
+            _journal(
+                plan,
+                plan.decision,
+                ManageAction.HOLD,
+                DownstreamRoute.NONE,
+                REASON_PLAYBOOK_PARTIAL_UNASSEMBLABLE,
+            ),
+        )
+    graft_stop = (
+        move_stop[1]
+        if move_stop is not None and _loss_side_of_mark(frame, move_stop[1])
+        else None
+    )
+    geometry = ProposedGeometry(exit_fraction=exit_fraction, stop_price=graft_stop)
+    decision = _playbook_decision(
+        plan,
+        playbook=playbook,
+        step=step,
+        action=ManageAction.PARTIAL_EXIT,
+        geometry=geometry,
+    )
+    directive = build_reduce_directive(
+        decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
+    )
+    return replace(
+        plan,
+        decision=decision,
+        directive=directive,
+        reason=REASON_PLAYBOOK_PARTIAL,
+        journal_entries=(
+            *plan.journal_entries,
+            _journal(
+                plan,
+                decision,
+                ManageAction.PARTIAL_EXIT,
+                DownstreamRoute.RISK_REDUCE,
+                REASON_PLAYBOOK_PARTIAL,
+            ),
+        ),
+    )
+
+
+def _overlay_move_stop(
+    plan: ManageTickPlan,
+    frame: ManageFrame,
+    playbook: ManagementPlaybook,
+    *,
+    move_stop: Tuple[PlaybookStep, float],
+    now: datetime,
+    directive_ttl_sec: float,
+) -> ManageTickPlan:
+    step, target_stop = move_stop
+    if not _loss_side_of_mark(frame, target_stop):
+        # 되돌림으로 선언 좌표가 마크를 지나쳤다 — 이 틱엔 못 건다(다음 틱에 다시 본다).
+        return _with_journal(
+            plan,
+            _journal(
+                plan,
+                plan.decision,
+                ManageAction.HOLD,
+                DownstreamRoute.NONE,
+                REASON_PLAYBOOK_STOP_UNASSEMBLABLE,
+            ),
+        )
+    decision = _playbook_decision(
+        plan,
+        playbook=playbook,
+        step=step,
+        action=ManageAction.TIGHTEN_STOP,
+        geometry=ProposedGeometry(stop_price=target_stop),
+    )
+    outcome = build_tighten_directive(
+        decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
+    )
+    if outcome.directive is None:
+        # CAS 거절(후퇴 스톱·stale 버전) = no-retreat 불변식이 일한 것. 사유를 그대로 싣는다.
+        return _with_journal(
+            plan,
+            _journal(
+                plan,
+                decision,
+                ManageAction.HOLD,
+                DownstreamRoute.NONE,
+                f"{REASON_PLAYBOOK_STOP_UNASSEMBLABLE}:{outcome.reason}",
+            ),
+        )
+    return replace(
+        plan,
+        decision=decision,
+        directive=outcome.directive,
+        reason=REASON_PLAYBOOK_MOVE_STOP,
+        journal_entries=(
+            *plan.journal_entries,
+            _journal(
+                plan,
+                decision,
+                ManageAction.TIGHTEN_STOP,
+                DownstreamRoute.RISK_REDUCE,
+                REASON_PLAYBOOK_MOVE_STOP,
+            ),
+        ),
+    )
+
+
+__all__ = [
+    "PLAYBOOK_POLICY_VERSION",
+    "REASON_PLAYBOOK_MOVE_STOP",
+    "REASON_PLAYBOOK_PARTIAL",
+    "ManagementPlaybook",
+    "PlaybookAction",
+    "PlaybookStep",
+    "is_playbook_decision",
+    "overlay_playbook",
+]

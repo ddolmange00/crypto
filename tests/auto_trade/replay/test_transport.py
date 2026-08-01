@@ -13,6 +13,11 @@ from pathlib import Path
 
 import pytest
 
+from auto_trade.app.venue_bracket import (
+    EXCHANGE_INFO_PATH,
+    fetch_venue_quantity_filters,
+    resolve_venue_quantity_filters,
+)
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder, PublicRestRequest
 from auto_trade.observe.models import Timeframe
 from auto_trade.observe.quality import FieldQuality
@@ -342,6 +347,63 @@ def test_book_depth_rows_never_become_a_synthesized_order_book() -> None:
 
     with pytest.raises(HistoricalDatasetGap, match="does not serve"):
         transport.fetch(_request(DEPTH_PATH, {"symbol": SYMBOL, "limit": 5}))
+
+
+def test_exchange_info_snapshot_is_served_to_the_real_venue_filter_consumer() -> None:
+    """스냅샷을 실으면 조립의 수량 격자 읽기가 폴백이 아니라 **스냅샷**을 먹는다.
+
+    shape 검증은 눈이 아니라 프로덕션 소비자(`app/venue_bracket`)로 한다 — 그것이 파싱하면
+    와이어 계약이 지켜진 것이고, 리플레이 사이징의 2배 보수 편향이 사라진 것이다.
+    """
+    body = json.dumps(
+        {
+            "serverTime": 1785088817221,
+            "symbols": [
+                {
+                    "symbol": SYMBOL,
+                    "filters": [
+                        {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                        {
+                            "filterType": "MARKET_LOT_SIZE",
+                            "stepSize": "0.001",
+                            "minQty": "0.001",
+                        },
+                        {"filterType": "MIN_NOTIONAL", "notional": "100"},
+                    ],
+                }
+            ],
+        }
+    )
+    clock = VirtualClock(START)
+    clock.advance(300.0)
+    transport = HistoricalTransport(clock=clock, dataset=dataset(), exchange_info=body)
+
+    response = transport.fetch(_request(EXCHANGE_INFO_PATH, {}))
+    assert response.status_code == 200
+    assert response.body == body  # 와이어 바이트 그대로(재직렬화 0)
+    assert response.received_time == clock.now()  # 신선도는 가상 좌표에서 잰다
+    assert EXCHANGE_INFO_PATH in transport.served_paths
+    assert transport.serves_exchange_info is True
+
+    resolved = resolve_venue_quantity_filters(
+        (SYMBOL,), fetch_venue_quantity_filters(transport, (SYMBOL,))
+    )
+    row = resolved[SYMBOL]
+    # 폴백 경로였다면 최소치가 x2 로 부풀려진다(min_notional 200 / min_qty 0.002).
+    assert (row.step_size, row.min_quantity, row.min_notional) == (0.001, 0.001, 100.0)
+
+
+def test_without_a_snapshot_the_venue_filters_fall_back_and_say_so(caplog) -> None:
+    """스냅샷 없는 (구) 데이터셋의 거동은 예전 그대로 — 폴백 + 경고(조용한 정상 금지)."""
+    caplog.set_level("WARNING")
+    _, transport = _wired()
+
+    assert transport.serves_exchange_info is False
+    assert EXCHANGE_INFO_PATH not in transport.served_paths
+    assert fetch_venue_quantity_filters(transport, (SYMBOL,)) == {}
+    row = resolve_venue_quantity_filters((SYMBOL,))[SYMBOL]
+    assert (row.min_quantity, row.min_notional) == (0.002, 100.0)  # x2 상향 편향
+    assert "FELL BACK" in "\n".join(record.getMessage() for record in caplog.records)
 
 
 def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:

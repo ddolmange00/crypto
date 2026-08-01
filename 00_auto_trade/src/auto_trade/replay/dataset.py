@@ -25,6 +25,21 @@ URL을 아예 와이어에 올리지 않는다.
 
 발행되지 않은 파티션은 **MISSING으로 기록**한다(조용한 폴백·합성 금지 — 설계 §4.2 fidelity
 등급의 MISSING은 소비자가 런을 거부하거나 무기를 스킵할 근거이지, 숨길 대상이 아니다).
+
+**거래소 규칙 스냅샷(``exchangeInfo.json``)**: 아카이브에는 주문 수량 격자(LOT_SIZE·
+MARKET_LOT_SIZE·MIN_NOTIONAL)가 없다. 그 값의 유일한 소스는 라이브 공개 GET
+``/fapi/v1/exchangeInfo`` 하나뿐이고(`app/venue_bracket.py:242-270`), 리플레이가 그것을 못 얻으면
+조립이 **실측 폴백 표 + 최소치 상향 편향**(같은 파일 `_FALLBACK_MINIMUM_HEADROOM`)으로 내려가
+사이징이 라이브보다 보수적으로 굽는다. 그래서 데이터셋 빌드 시 그 응답을 **1회 스냅샷**해
+manifest에 sha256으로 묶는다.
+
+  * 취득 경로는 새로 만들지 않는다 — 프로덕션 공개 GET 게이트
+    (:class:`~auto_trade.observe.sources.urllib_transport.UrllibPublicRestTransport`: https·고정
+    호스트·allowlist 경로 재검증·GET·리다이렉트 거부·자격증명 헤더 거부)를 그대로 주입해 쓴다.
+  * **PIT 한계(숨기지 않는다)**: 스냅샷은 *창 당시*가 아니라 *데이터셋을 만든 시점*의 규칙이다.
+    창 안에서 거래소가 격자를 바꿨다면 재현되지 않는다 → 드라이버 리포트가 등급
+    ``SNAPSHOT_AT_DOWNLOAD`` 로 인용한다(`replay/driver.py`).
+  * 스냅샷이 없는 (구) 데이터셋은 **거동이 그대로**다(폴백). 대신 로드마다 1회 경고한다.
 """
 
 from __future__ import annotations
@@ -40,14 +55,20 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
+from auto_trade.app.venue_bracket import EXCHANGE_INFO_PATH
 from auto_trade.infra.config import CORE_SYMBOLS
+from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.models import Timeframe
+from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.urllib_transport import (
     # 리다이렉트 거부 핸들러 SSOT: 공개 GET이 3xx로 다른 호스트에 튕기지 못하게 하는 규칙은
     # observe transport가 이미 소유한다. 여기서 재정의하면 두 곳이 어긋난다(원칙 3).
     _NoFollowRedirectHandler,
+    # exchangeInfo 는 아카이브가 아니라 *라이브 공개 GET* 이다 — 그 표면은 프로덕션이 이미
+    # 소유하므로(가드 6종) 여기서 두 번째 fapi fetcher 를 만들지 않고 그것을 주입해 쓴다.
+    UrllibPublicRestTransport,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +82,8 @@ DEFAULT_DATASET_ROOT = "data/replay/datasets"
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_VERSION = 1
 CHECKSUM_SUFFIX = ".CHECKSUM"
+#: 거래소 규칙 스냅샷 파일(와이어 응답 바이트 그대로 — 변형 0).
+EXCHANGE_INFO_FILENAME = "exchangeInfo.json"
 
 # 아카이브 발행 랙(일). 실측(2026-08-01 01:42 UTC): D-1(07-31)=404, D-2(07-30)=200.
 # 기본 종료일을 여기까지 물려 "아직 없는 날"이 기본 계획에 무더기로 들어가지 않게 한다.
@@ -83,6 +106,10 @@ class ArchiveFetchError(DatasetError):
 
 class DatasetIntegrityError(DatasetError):
     """공표 체크섬과 받은 바이트가 불일치하거나 체크섬 자체를 못 받은 경우(fail-closed)."""
+
+
+class ExchangeInfoFetchError(DatasetError):
+    """거래소 규칙 스냅샷을 200으로 받지 못한 경우(부분 스냅샷을 남기지 않는다)."""
 
 
 # ── 시리즈 표 (아카이브 디렉터리 어휘 = 위 실측) ──────────────────────────────────
@@ -360,11 +387,109 @@ class DatasetFile:
 
 
 @dataclass(frozen=True)
+class ExchangeInfoSnapshot:
+    """데이터셋에 함께 저장된 거래소 규칙 스냅샷 1개(``/fapi/v1/exchangeInfo`` 응답 바이트).
+
+    벽시계 필드를 **일부러 두지 않는다**: 같은 바이트 = 같은 digest 라는 manifest 계약을 깨지
+    않기 위해서고, "언제의 규칙인가"는 응답 몸통의 ``serverTime`` 이 이미 싣는다(날조 0).
+    """
+
+    relative_path: str
+    sha256: str
+    size_bytes: int
+
+    def __post_init__(self) -> None:
+        if not str(self.relative_path).strip():
+            raise ValueError("exchange info snapshot requires a relative path")
+        if not _SHA256_RE.fullmatch(self.sha256):
+            raise ValueError("exchange info snapshot requires a lowercase sha256 hex digest")
+        if self.size_bytes <= 0:
+            raise ValueError("exchange info snapshot requires a positive size")
+
+    def as_payload(self) -> Dict[str, Any]:
+        return {
+            "relative_path": self.relative_path,
+            "sha256": self.sha256,
+            "size_bytes": self.size_bytes,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "ExchangeInfoSnapshot":
+        return cls(
+            relative_path=str(payload["relative_path"]),
+            sha256=str(payload["sha256"]),
+            size_bytes=int(payload["size_bytes"]),
+        )
+
+
+def parse_exchange_info_document(text: str, *, where: str) -> Dict[str, Any]:
+    """스냅샷 텍스트 → 와이어 문서. 소비자 계약(``symbols`` 배열)을 못 만족하면 크게 실패한다.
+
+    ``app/venue_bracket.fetch_venue_quantity_filters`` 는 어떤 실패든 삼키고 폴백으로 내려간다
+    (venue_bracket.py:265-270 — 부팅을 죽이지 않으려는 의도적 설계). 그래서 못 쓰는 스냅샷을
+    데이터셋 층에서 걸러내지 않으면 "파일은 있는데 조용히 무시되는" 거짓 정상이 만들어진다.
+    """
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise DatasetIntegrityError(f"{where} is not valid JSON") from exc
+    if not isinstance(document, dict):
+        raise DatasetIntegrityError(f"{where} is not a JSON object")
+    rows = document.get("symbols")
+    if not isinstance(rows, list) or not rows:
+        raise DatasetIntegrityError(f"{where} carries no non-empty symbols array")
+    return document
+
+
+def capture_exchange_info(
+    dataset_root: Path, *, transport: PublicRestTransport
+) -> ExchangeInfoSnapshot:
+    """공개 ``/fapi/v1/exchangeInfo`` 1회 GET → ``exchangeInfo.json`` 저장 + 스냅샷 기술.
+
+    요청은 allowlist 빌더가 만들고(자격증명 파라미터 구조적 불가) 주입된 프로덕션 transport 가
+    실행한다 — 이 모듈은 fapi 호스트용 두 번째 와이어 표면을 만들지 않는다. 200 이 아니거나
+    소비자 계약을 못 만족하는 몸통이면 파일을 남기지 않고 크게 실패한다.
+    """
+    request = PublicMarketDataRequestBuilder.binance_usdm().rest(EXCHANGE_INFO_PATH, {})
+    response = transport.fetch(request)
+    if response.status_code != 200:
+        raise ExchangeInfoFetchError(
+            f"exchangeInfo returned {response.status_code} for {EXCHANGE_INFO_PATH}"
+        )
+    body = response.body if isinstance(response.body, str) else str(response.body)
+    document = parse_exchange_info_document(body, where=EXCHANGE_INFO_FILENAME)
+    payload = body.encode("utf-8")
+    target = Path(dataset_root) / EXCHANGE_INFO_FILENAME
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".part")
+    temporary.write_bytes(payload)
+    temporary.replace(target)
+    snapshot = ExchangeInfoSnapshot(
+        relative_path=EXCHANGE_INFO_FILENAME,
+        sha256=hashlib.sha256(payload).hexdigest(),
+        size_bytes=len(payload),
+    )
+    logger.info(
+        "exchangeInfo snapshot captured: symbols=%d serverTime=%s bytes=%d sha256=%s",
+        len(document["symbols"]),
+        document.get("serverTime"),
+        snapshot.size_bytes,
+        snapshot.sha256,
+    )
+    return snapshot
+
+
+@dataclass(frozen=True)
 class DatasetManifest:
     """재현성 계약의 데이터 축 — 같은 바이트 = 같은 digest.
 
     ``built_at``(벽시계)은 필드가 아니라 문서 레벨에만 존재한다: 같은 데이터를 어제 받았든
     오늘 받았든 digest는 같아야 한다(R1-8 byte-동일 리포트).
+
+    ``exchange_info`` 는 **가산 optional** 이다: 없으면 digest 입력에서 키 자체가 빠지므로 구
+    데이터셋의 digest 는 이 필드가 생기기 전과 **바이트 단위로 같다**(하위호환). 붙이면 digest 가
+    바뀌고, 그것이 옳다 — 규칙 스냅샷은 체결 수량 격자를 바꾸므로 다른 입력 = 다른 런이다
+    (run_id 가 manifest digest 를 먹는다, `replay/driver.py`).
     """
 
     dataset_id: str
@@ -375,6 +500,7 @@ class DatasetManifest:
     files: Tuple[DatasetFile, ...]
     manifest_version: int = MANIFEST_VERSION
     source_base_url: str = BINANCE_PUBLIC_ARCHIVE_BASE_URL
+    exchange_info: Optional[ExchangeInfoSnapshot] = None
 
     def __post_init__(self) -> None:
         if not self.dataset_id.strip():
@@ -389,24 +515,41 @@ class DatasetManifest:
 
     @property
     def digest(self) -> str:
-        payload = json.dumps(
-            {
-                "manifest_version": self.manifest_version,
-                "dataset_id": self.dataset_id,
-                "symbol": self.symbol,
-                "start_date": self.start_date.isoformat(),
-                "end_date": self.end_date.isoformat(),
-                "intervals": list(self.intervals),
-                "source_base_url": self.source_base_url,
-                "files": sorted(
-                    (entry.as_payload() for entry in self.files),
-                    key=lambda item: item["relative_path"],
-                ),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        document: Dict[str, Any] = {
+            "manifest_version": self.manifest_version,
+            "dataset_id": self.dataset_id,
+            "symbol": self.symbol,
+            "start_date": self.start_date.isoformat(),
+            "end_date": self.end_date.isoformat(),
+            "intervals": list(self.intervals),
+            "source_base_url": self.source_base_url,
+            "files": sorted(
+                (entry.as_payload() for entry in self.files),
+                key=lambda item: item["relative_path"],
+            ),
+        }
+        if self.exchange_info is not None:
+            # 없을 때 키를 넣지 **않는** 것이 하위호환의 전부다: 스냅샷 이전에 만들어진
+            # manifest 문서의 기록 digest 가 그대로 재계산돼 통과한다.
+            document["exchange_info"] = self.exchange_info.as_payload()
+        payload = json.dumps(document, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode()).hexdigest()
+
+    def with_exchange_info(self, snapshot: ExchangeInfoSnapshot) -> "DatasetManifest":
+        """규칙 스냅샷을 붙인 새 manifest(불변 갱신) — digest 는 반드시 바뀐다."""
+        if not isinstance(snapshot, ExchangeInfoSnapshot):
+            raise TypeError("exchange_info must be an ExchangeInfoSnapshot")
+        return DatasetManifest(
+            dataset_id=self.dataset_id,
+            symbol=self.symbol,
+            start_date=self.start_date,
+            end_date=self.end_date,
+            intervals=self.intervals,
+            files=self.files,
+            manifest_version=self.manifest_version,
+            source_base_url=self.source_base_url,
+            exchange_info=snapshot,
+        )
 
     @property
     def missing_files(self) -> Tuple[DatasetFile, ...]:
@@ -416,7 +559,7 @@ class DatasetManifest:
         """디스크 문서 = manifest + digest + built_at(설명용, digest 입력 아님)."""
         if built_at.tzinfo is None or built_at.utcoffset() is None:
             raise ValueError("built_at must be timezone-aware")
-        return {
+        document: Dict[str, Any] = {
             "manifest_version": self.manifest_version,
             "dataset_id": self.dataset_id,
             "symbol": self.symbol,
@@ -428,6 +571,9 @@ class DatasetManifest:
             "digest": self.digest,
             "built_at": built_at.isoformat(),
         }
+        if self.exchange_info is not None:
+            document["exchange_info"] = self.exchange_info.as_payload()
+        return document
 
     @classmethod
     def from_document(cls, document: Dict[str, Any]) -> "DatasetManifest":
@@ -451,6 +597,11 @@ class DatasetManifest:
             ),
             manifest_version=int(document["manifest_version"]),
             source_base_url=str(document["source_base_url"]),
+            exchange_info=(
+                None
+                if document.get("exchange_info") is None
+                else ExchangeInfoSnapshot.from_payload(document["exchange_info"])
+            ),
         )
         recorded = str(document.get("digest", ""))
         if recorded and recorded != manifest.digest:
@@ -559,6 +710,7 @@ def download_dataset(
     fetch: ArchiveFetcher,
     skip_existing: bool = True,
     built_at: Optional[datetime] = None,
+    exchange_info_transport: Optional[PublicRestTransport] = None,
 ) -> DatasetManifest:
     """계획 전량을 받아 검증·저장하고 manifest를 쓴다.
 
@@ -566,6 +718,10 @@ def download_dataset(
     * 200 = 공표 CHECKSUM과 sha256 대조 후에만 디스크에 남긴다(불일치 = fail-closed 예외).
     * 404 = 그 파티션이 아직/영영 없다는 사실이므로 MISSING으로 **기록**한다(합성 금지).
     * 그 외 상태 = 예외(부분 데이터셋을 정상처럼 넘기지 않는다).
+
+    ``exchange_info_transport`` 를 주면 거래소 규칙 스냅샷도 함께 받는다(:func:`capture_exchange_info`).
+    아카이브 ``fetch`` 와 같은 규율로 **주입식**이다 — 이 함수가 스스로 와이어를 여는 일은 없고,
+    CLI 가 프로덕션 transport 를 넣는다(``--skip-exchange-info`` 면 넣지 않는다).
     """
     dataset_root = Path(root) / spec.dataset_id
     entries: list[DatasetFile] = []
@@ -608,6 +764,12 @@ def download_dataset(
         entries.append(_present_entry(planned, response.body))
         downloaded += 1
 
+    if exchange_info_transport is None:
+        _warn_no_exchange_info(spec.dataset_id)
+        snapshot = None
+    else:
+        snapshot = capture_exchange_info(dataset_root, transport=exchange_info_transport)
+
     manifest = DatasetManifest(
         dataset_id=spec.dataset_id,
         symbol=spec.symbol,
@@ -615,20 +777,65 @@ def download_dataset(
         end_date=spec.end_date,
         intervals=spec.intervals,
         files=tuple(entries),
+        exchange_info=snapshot,
     )
     manifest.write(
         dataset_root / MANIFEST_FILENAME,
         built_at=built_at or datetime.now(timezone.utc),
     )
     logger.info(
-        "dataset ready: id=%s downloaded=%d reused=%d missing=%d digest=%s",
+        "dataset ready: id=%s downloaded=%d reused=%d missing=%d exchange_info=%s digest=%s",
         manifest.dataset_id,
         downloaded,
         reused,
         len(manifest.missing_files),
+        "present" if snapshot is not None else "absent",
         manifest.digest,
     )
     return manifest
+
+
+def _warn_no_exchange_info(dataset_id: str) -> None:
+    """스냅샷 없는 데이터셋의 결과(폴백 편향)를 한 번은 말한다 — 조용한 결측 금지."""
+    logger.warning(
+        "dataset %s carries no exchangeInfo snapshot: the replay venue quantity filters fall "
+        "back to the measured table with UPWARD-BIASED minimums (app/venue_bracket.py), so "
+        "replay sizing is more conservative than the live book. Attach one with "
+        "`python3 -m auto_trade.replay.dataset --attach-exchange-info %s`.",
+        dataset_id,
+        dataset_id,
+    )
+
+
+def attach_exchange_info(
+    dataset_dir: Path,
+    *,
+    transport: PublicRestTransport,
+    built_at: Optional[datetime] = None,
+) -> Tuple[str, str]:
+    """기존 데이터셋에 규칙 스냅샷을 소급 추가한다 → ``(이전 digest, 새 digest)``.
+
+    아카이브는 한 바이트도 다시 받지 않는다(공개 GET 1회 = exchangeInfo 뿐). manifest digest 는
+    **반드시 바뀌며**, 그것이 계약이다 — 같은 데이터셋 id 라도 규칙이 붙은 뒤의 런은 다른 입력
+    위에 서 있으므로 run_id 도 달라진다. 호출자는 두 digest 를 모두 기록한다.
+    """
+    root = Path(dataset_dir)
+    manifest_path = root / MANIFEST_FILENAME
+    if not manifest_path.is_file():
+        raise DatasetError(f"no {MANIFEST_FILENAME} at {root}")
+    manifest = DatasetManifest.read(manifest_path)
+    previous_digest = manifest.digest
+    snapshot = capture_exchange_info(root, transport=transport)
+    updated = manifest.with_exchange_info(snapshot)
+    updated.write(manifest_path, built_at=built_at or datetime.now(timezone.utc))
+    logger.info(
+        "exchangeInfo attached to %s: manifest digest CHANGED %s -> %s "
+        "(run ids derived from this digest change too)",
+        manifest.dataset_id,
+        previous_digest,
+        updated.digest,
+    )
+    return previous_digest, updated.digest
 
 
 def _present_entry(planned: DatasetFilePlan, body: bytes) -> DatasetFile:
@@ -671,7 +878,9 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
             "주문/계정 표면 없음."
         ),
     )
-    parser.add_argument("--symbol", required=True, help=f"승인 심볼 중 하나 {CORE_SYMBOLS}")
+    parser.add_argument(
+        "--symbol", default=None, help=f"승인 심볼 중 하나 {CORE_SYMBOLS} (빌드 모드 필수)"
+    )
     parser.add_argument("--days", type=int, default=30, help="종료일 포함 최근 N일 (기본 30)")
     parser.add_argument(
         "--end",
@@ -691,6 +900,23 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="다운로드 없이 URL·저장 경로 계획만 출력 (네트워크 0)",
+    )
+    parser.add_argument(
+        "--skip-exchange-info",
+        action="store_true",
+        help=(
+            "빌드 시 /fapi/v1/exchangeInfo 스냅샷을 받지 않는다 "
+            "(리플레이 수량 격자가 실측 폴백 = 최소치 상향 편향으로 내려간다)"
+        ),
+    )
+    parser.add_argument(
+        "--attach-exchange-info",
+        default=None,
+        metavar="DATASET_ID",
+        help=(
+            "기존 데이터셋에 exchangeInfo 스냅샷만 소급 추가한다(아카이브 재다운로드 0). "
+            "manifest digest 가 갱신되며 이전/새 digest 를 출력한다"
+        ),
     )
     return parser.parse_args(argv)
 
@@ -717,22 +943,43 @@ def _log_plan(spec: DatasetSpec, plan: Iterable[DatasetFilePlan], root: Path) ->
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    root = Path(args.root)
+    if args.attach_exchange_info:
+        previous, current = attach_exchange_info(
+            root / args.attach_exchange_info, transport=UrllibPublicRestTransport()
+        )
+        logger.info(
+            "manifest digest: %s -> %s (%s)",
+            previous,
+            current,
+            root / args.attach_exchange_info / MANIFEST_FILENAME,
+        )
+        return 0
+    if not args.symbol:
+        raise ValueError("--symbol is required unless --attach-exchange-info is used")
     spec = DatasetSpec.for_recent_days(
         symbol=args.symbol,
         days=args.days,
         end_date=date.fromisoformat(args.end) if args.end else None,
         intervals=tuple(value.strip() for value in args.intervals.split(",") if value.strip()),
     )
-    root = Path(args.root)
     if args.dry_run:
         _log_plan(spec, spec.plan(), root)
         return 0
-    manifest = download_dataset(spec, root=root, fetch=UrllibArchiveFetcher())
+    manifest = download_dataset(
+        spec,
+        root=root,
+        fetch=UrllibArchiveFetcher(),
+        exchange_info_transport=(
+            None if args.skip_exchange_info else UrllibPublicRestTransport()
+        ),
+    )
     logger.info(
-        "manifest written: %s digest=%s missing=%d",
+        "manifest written: %s digest=%s missing=%d exchange_info=%s",
         root / spec.dataset_id / MANIFEST_FILENAME,
         manifest.digest,
         len(manifest.missing_files),
+        "present" if manifest.exchange_info is not None else "absent",
     )
     return 0
 
@@ -756,10 +1003,16 @@ __all__ = [
     "DatasetIntegrityError",
     "DatasetManifest",
     "DatasetSpec",
+    "EXCHANGE_INFO_FILENAME",
+    "ExchangeInfoFetchError",
+    "ExchangeInfoSnapshot",
     "FileStatus",
     "MANIFEST_FILENAME",
     "UrllibArchiveFetcher",
+    "attach_exchange_info",
+    "capture_exchange_info",
     "download_dataset",
     "main",
     "parse_checksum_document",
+    "parse_exchange_info_document",
 ]

@@ -15,6 +15,11 @@ CSV 에 없는 필드는 채우지 않고, 없는 시리즈는 :class:`Historica
 **네트워크 capability 0**: 이 모듈은 ``urllib``·``socket``·``http`` 를 import 하지 않는다.
 다운로드는 `replay/dataset.py`(가드된 공개 GET) 소관이고, 여기는 로컬 파일만 읽는다.
 
+zip 시리즈 외에 **거래소 규칙 스냅샷**(``exchangeInfo.json``)도 같은 규율로 읽는다: sha256 재대조 →
+소비자 계약(``symbols`` 배열) 검증 → 와이어 텍스트 그대로 :attr:`LoadedDataset.exchange_info` 로.
+스냅샷이 없는 (구) 데이터셋은 ``None`` 이며 그 결과(수량 격자 폴백 = 최소치 상향 편향)를
+로드마다 한 번 경고한다.
+
 **CSV 열 규약 = 2026-08-01 실측**(추정 아님, 0-A. BTCUSDT 2026-07-30 / 2026-07 zip 직접 열람):
 
 | 시리즈            | 파티션 | 헤더(첫 줄)                                                     |
@@ -54,7 +59,7 @@ import logging
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.replay.dataset import (
     BOOK_TICKER,
@@ -67,6 +72,7 @@ from auto_trade.replay.dataset import (
     DatasetIntegrityError,
     DatasetManifest,
     FileStatus,
+    parse_exchange_info_document,
 )
 from auto_trade.replay.transport import (
     BOOK_TICKER_SERIES,
@@ -143,6 +149,9 @@ class LoadedDataset:
     series: Mapping[SeriesKey, Tuple[object, ...]]
     #: 계획에는 있었으나 이 로더가 싣지 않은 시리즈(리포트가 인용한다).
     unloaded_series: Tuple[str, ...] = ()
+    #: 거래소 규칙 스냅샷의 **와이어 텍스트 그대로**(없으면 ``None``). transport 가 이것을
+    #: ``/fapi/v1/exchangeInfo`` 응답 몸통으로 그대로 되돌려준다 — 재직렬화·변형 0.
+    exchange_info: Optional[str] = None
 
     def provider(self, key: SeriesKey) -> Sequence[object]:
         """``HistoricalTransport`` provider 계약 — 없는 시리즈는 크게 비운다."""
@@ -223,28 +232,81 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
         len(series),
         sum(len(rows) for rows in series.values()),
     )
-    return LoadedDataset(manifest=manifest, series=series, unloaded_series=unloaded)
+    return LoadedDataset(
+        manifest=manifest,
+        series=series,
+        unloaded_series=unloaded,
+        exchange_info=_load_exchange_info(root, manifest),
+    )
+
+
+# ── 거래소 규칙 스냅샷 ─────────────────────────────────────────────────────────────
+def _load_exchange_info(root: Path, manifest: DatasetManifest) -> Optional[str]:
+    """규칙 스냅샷을 읽어 검증한다 — 없으면 그 결과(폴백 편향)를 로드마다 1회 말한다.
+
+    스냅샷을 못 읽으면 조립은 ``app/venue_bracket`` 의 실측 폴백(최소치 상향 편향)으로 내려간다.
+    그 폴백은 예외를 삼키므로(venue_bracket.py:265-270) 여기서 침묵하면 성적표만 보고는 "왜
+    수량 최소치가 라이브보다 큰가"를 알 수 없다(§3-O② 조용한 폴백 = 거짓 정상).
+    """
+    snapshot = manifest.exchange_info
+    if snapshot is None:
+        logger.warning(
+            "replay dataset %s carries no exchangeInfo snapshot: venue quantity filters fall "
+            "back to the measured table with UPWARD-BIASED minimums (app/venue_bracket.py), so "
+            "replay order sizing is more conservative than the live book. Attach one with "
+            "`python3 -m auto_trade.replay.dataset --attach-exchange-info %s`.",
+            manifest.dataset_id,
+            manifest.dataset_id,
+        )
+        return None
+    payload = _verified_payload(
+        root / snapshot.relative_path,
+        sha256=snapshot.sha256,
+        size_bytes=snapshot.size_bytes,
+        label=snapshot.relative_path,
+    )
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DatasetIntegrityError(f"{snapshot.relative_path} is not UTF-8") from exc
+    document = parse_exchange_info_document(text, where=snapshot.relative_path)
+    logger.info(
+        "replay dataset exchangeInfo snapshot: symbols=%d serverTime=%s sha256=%s",
+        len(document["symbols"]),
+        document.get("serverTime"),
+        snapshot.sha256,
+    )
+    return text
 
 
 # ── 무결성 ────────────────────────────────────────────────────────────────────────
 def _verified_bytes(root: Path, entry: DatasetFile) -> bytes:
     """디스크 바이트를 읽고 manifest 의 sha256/size 와 대조한다(게이트④)."""
-    path = root / entry.relative_path
+    return _verified_payload(
+        root / entry.relative_path,
+        sha256=entry.sha256,
+        size_bytes=entry.size_bytes,
+        label=entry.relative_path,
+    )
+
+
+def _verified_payload(
+    path: Path, *, sha256: str, size_bytes: int, label: str
+) -> bytes:
+    """manifest 가 기록한 크기·sha256 과 디스크 바이트를 대조한 뒤에만 돌려준다."""
     if not path.is_file():
         raise DatasetIntegrityError(
-            f"manifest lists {entry.relative_path} as present but it is missing from {root}"
+            f"manifest lists {label} as present but it is missing from disk ({path})"
         )
     payload = path.read_bytes()
-    if len(payload) != entry.size_bytes:
+    if len(payload) != size_bytes:
         raise DatasetIntegrityError(
-            f"size mismatch for {entry.relative_path}: "
-            f"manifest={entry.size_bytes} disk={len(payload)}"
+            f"size mismatch for {label}: manifest={size_bytes} disk={len(payload)}"
         )
     digest = hashlib.sha256(payload).hexdigest()
-    if digest != entry.sha256:
+    if digest != sha256:
         raise DatasetIntegrityError(
-            f"checksum mismatch for {entry.relative_path}: "
-            f"manifest={entry.sha256} disk={digest}"
+            f"checksum mismatch for {label}: manifest={sha256} disk={digest}"
         )
     return payload
 

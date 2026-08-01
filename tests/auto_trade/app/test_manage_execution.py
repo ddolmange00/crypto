@@ -720,7 +720,7 @@ def test_latching_partial_exit_never_zeno_loops_into_dust() -> None:
 
     from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
     from auto_trade.manage.intent import BracketSupersede, ReduceDirective, SupersedeScope
-    from auto_trade.manage.models import Situation
+    from auto_trade.manage.models import MANAGE_POLICY_VERSION, Situation
 
     exit_fraction = 0.4826
     open_quantity = 34.671
@@ -763,11 +763,15 @@ def test_latching_partial_exit_never_zeno_loops_into_dust() -> None:
                     scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
                 ),
             ),
-            # The LATCHING driver: SCENARIO_EXPIRED, never TP1 (elected or suppressed).
+            # The LATCHING driver: SCENARIO_EXPIRED, never TP1 (elected or suppressed). The
+            # ``policy_version`` is the LATTICE's own stamp — the Zeno cap is bypassed only for the
+            # absolute-target producers (SIGNAL_DECAY / the declarative playbook), so a stub without
+            # it would exercise a decision shape the real resolver never emits.
             decision=SimpleNamespace(
                 situation=Situation.SCENARIO_EXPIRED,
                 suppressed_situations=frozenset(),
                 idempotency_key="mng-expired",
+                policy_version=MANAGE_POLICY_VERSION,
             ),
         )
         position = SimpleNamespace(

@@ -16,6 +16,7 @@ import hashlib
 import inspect
 import io
 import json
+import logging
 import math
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -24,11 +25,16 @@ from pathlib import Path
 import pytest
 
 from auto_trade.app.bootstrap import _MAIN_DB_FILENAME
+from auto_trade.app.composition import WeaponAssemblyError
 from auto_trade.app.fees import resolve_latency_adverse_move_bps
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.manage.playbook import ManagementPlaybook
+from auto_trade.manage.playbook import (
+    ManagementPlaybook,
+    PlaybookAction,
+    PlaybookStep,
+)
 from auto_trade.replay.book_model import ModeledBook
 from auto_trade.replay import driver as driver_module
 from auto_trade.replay import loader as loader_module
@@ -37,6 +43,7 @@ from auto_trade.replay.clock import VirtualClock
 from auto_trade.replay.dataset import (
     ARCHIVE_SERIES,
     BOOK_TICKER,
+    EXCHANGE_INFO_FILENAME,
     FUNDING_RATE,
     KLINES,
     MANIFEST_FILENAME,
@@ -46,6 +53,7 @@ from auto_trade.replay.dataset import (
     DatasetIntegrityError,
     DatasetManifest,
     DatasetSpec,
+    ExchangeInfoSnapshot,
     FileStatus,
 )
 from auto_trade.replay.driver import (
@@ -71,10 +79,33 @@ from auto_trade.replay.transport import (
 SYMBOL = "BTCUSDT"
 START_DATE = date(2026, 6, 1)
 END_DATE = date(2026, 6, 2)
+# 번들이 지목하는 무기 — 아래 스크립트 데이터셋이 실제로 발화시키는 그 무기다(실재 id 여야 한다:
+# 조립 필터가 fail-closed 라 없는 id 는 런이 시작되지 않는다).
+_BUNDLE_WEAPON = "A5_htf_day_pullback"
 # 실 무기고가 스캔마다 당기는 timeframe 전량(app/scan._derive_fetch_limits 실측 2026-08-01):
 # 하나라도 빠지면 첫 틱에서 데이터셋 구멍으로 런이 거부된다.
 INTERVALS = ("1m", "3m", "5m", "15m", "1h", "4h")
 _INTERVAL_MINUTES = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "1h": 60, "4h": 240}
+# 거래소 규칙 스냅샷의 최소 형태 — 조립이 실제로 읽는 필터 3종(app/venue_bracket).
+EXCHANGE_INFO_BODY = json.dumps(
+    {
+        "serverTime": 1785088817221,
+        "symbols": [
+            {
+                "symbol": SYMBOL,
+                "filters": [
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                    {
+                        "filterType": "MARKET_LOT_SIZE",
+                        "stepSize": "0.001",
+                        "minQty": "0.001",
+                    },
+                    {"filterType": "MIN_NOTIONAL", "notional": "100"},
+                ],
+            }
+        ],
+    }
+)
 _METRICS_HEADER = (
     "create_time",
     "symbol",
@@ -179,10 +210,12 @@ def build_dataset(
     kline_header: bool = True,
     drop: tuple = (),
     book_ticker_present: bool = False,
+    exchange_info: bool = False,
 ) -> Path:
     """실제 다운로드가 남기는 것과 같은 레이아웃의 미니 데이터셋을 tmp 에 만든다.
 
     ``drop`` = (series, partition) 쌍 — 그 파티션을 MISSING 으로 기록(부분 데이터셋 재현).
+    ``exchange_info`` = 거래소 규칙 스냅샷도 함께 남긴다(빌드 시 취득한 데이터셋 재현).
     """
     spec = DatasetSpec(
         symbol=SYMBOL, start_date=START_DATE, end_date=END_DATE, intervals=intervals
@@ -194,10 +227,23 @@ def build_dataset(
             return "unmeasured,columns\n1,2\n"
         return text
 
-    return _write_dataset(spec, root, _csv, drop=drop)
+    return _write_dataset(
+        spec,
+        root,
+        _csv,
+        drop=drop,
+        exchange_info_body=EXCHANGE_INFO_BODY if exchange_info else None,
+    )
 
 
-def _write_dataset(spec: DatasetSpec, root: Path, csv_for, *, drop: tuple = ()) -> Path:
+def _write_dataset(
+    spec: DatasetSpec,
+    root: Path,
+    csv_for,
+    *,
+    drop: tuple = (),
+    exchange_info_body: str | None = None,
+) -> Path:
     """계획된 파티션을 실제 zip + manifest 로 디스크에 남긴다(다운로더 레이아웃 동일).
 
     ``csv_for(planned) -> str | None`` 이 None 이면 그 파티션은 MISSING 으로 기록된다.
@@ -232,6 +278,15 @@ def _write_dataset(spec: DatasetSpec, root: Path, csv_for, *, drop: tuple = ()) 
                 size_bytes=len(body),
             )
         )
+    snapshot = None
+    if exchange_info_body is not None:
+        payload = exchange_info_body.encode("utf-8")
+        (dataset_root / EXCHANGE_INFO_FILENAME).write_bytes(payload)
+        snapshot = ExchangeInfoSnapshot(
+            relative_path=EXCHANGE_INFO_FILENAME,
+            sha256=hashlib.sha256(payload).hexdigest(),
+            size_bytes=len(payload),
+        )
     manifest = DatasetManifest(
         dataset_id=spec.dataset_id,
         symbol=spec.symbol,
@@ -239,6 +294,7 @@ def _write_dataset(spec: DatasetSpec, root: Path, csv_for, *, drop: tuple = ()) 
         end_date=spec.end_date,
         intervals=spec.intervals,
         files=tuple(entries),
+        exchange_info=snapshot,
     )
     manifest.write(
         dataset_root / MANIFEST_FILENAME,
@@ -421,7 +477,7 @@ def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> 
     manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
     playbook = ManagementPlaybook(playbook_id="mini", steps=())
     bundle = StrategyBundle(
-        bundle_id="mini-bundle", strategy_id="A_pullback", playbook=playbook
+        bundle_id="mini-bundle", strategy_id=_BUNDLE_WEAPON, playbook=playbook
     )
 
     report = run_replay(
@@ -446,16 +502,59 @@ def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> 
     assert document["fidelity"]["top_of_book"] == "MODELED"
     assert document["fidelity"]["order_book_depth"] == "MODELED"
     assert document["fidelity"]["book_model"] == dict(DEFAULT_BOOK_MODEL.parameters())
-    # 번들은 v1 에서 기록만 — 반영된 척하지 않는다.
+    # 번들이 **실제로 적용한 축**만 적힌다: 이 매뉴얼은 스텝이 0 개라 관리 축은 아무것도 바꾸지
+    # 않았으므로 전략 필터만 실린다(반영된 척 금지).
     assert document["bundle"] == {
         "bundle_id": "mini-bundle",
         "digest": bundle.digest,
-        "effect": "recorded_only",
+        "effect": "strategy_filter",
     }
     # 원장은 손대지 않았으므로 시드 그대로(합성 창에서 체결이 나지 않는 것 자체가 사실).
     assert document["economics"]["seed_equity"] > 0
     assert document["economics"]["closes"] == report.funnel.closing_fills
     assert document["funnel"]["open_positions_at_end"] == 0
+
+
+def test_the_exchange_info_snapshot_replaces_the_biased_fallback_end_to_end(
+    tmp_path, caplog
+) -> None:
+    """종단: 스냅샷을 실은 데이터셋의 런은 수량 격자 폴백 경고가 **사라진다**.
+
+    폴백 경로는 최소치를 x2 로 부풀리므로(app/venue_bracket `_FALLBACK_MINIMUM_HEADROOM`),
+    그 경고가 남아 있는 런의 사이징은 라이브보다 보수적으로 굽어 있다. 리포트는 어느 쪽이든
+    등급으로 그 사실을 말한다(숨김 금지).
+    """
+    caplog.set_level(logging.WARNING)
+    report = run_replay(
+        build_dataset(tmp_path / "with", exchange_info=True),
+        runs_root=tmp_path / "runs-with",
+        max_ticks=1,
+    )
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+
+    assert "FELL BACK" not in messages
+    assert "exchangeInfo" not in messages  # 폴백 사유 로그 자체가 나지 않는다
+    document = json.loads(report.to_json())
+    assert document["fidelity"]["exchange_info"] == "SNAPSHOT_AT_DOWNLOAD"
+    assert "not as of the replayed window" in document["fidelity"]["exchange_info_note"]
+    # 스냅샷 경로는 더 이상 '구조적 부재'로 세지 않는다.
+    assert "/fapi/v1/exchangeInfo" not in document["fidelity"]["unserved_path_requests"]
+
+    caplog.clear()
+    bare = run_replay(
+        build_dataset(tmp_path / "without"),
+        runs_root=tmp_path / "runs-without",
+        max_ticks=1,
+    )
+    bare_messages = "\n".join(record.getMessage() for record in caplog.records)
+
+    assert "FELL BACK" in bare_messages  # 편향은 조용히 일어나지 않는다
+    bare_document = json.loads(bare.to_json())
+    assert bare_document["fidelity"]["exchange_info"] == "MEASURED_FALLBACK_BIASED"
+    assert bare_document["fidelity"]["unserved_path_requests"]["/fapi/v1/exchangeInfo"] == 1
+    # 규칙 스냅샷은 manifest digest 안에 있으므로 두 런은 서로 다른 런이다(재현성 축).
+    assert bare.dataset_digest != report.dataset_digest
+    assert bare.run_id != report.run_id
 
 
 def test_same_dataset_and_config_produce_byte_identical_reports(tmp_path) -> None:
@@ -712,6 +811,157 @@ def test_the_book_model_is_part_of_the_run_identity(tmp_path) -> None:
 
     assert len({default_run.run_id, wider.run_id, bare.run_id}) == 3
     assert wider.fidelity.book_model["spread_bps"] == 5.0
+
+
+# ── 번들 = 실행 단위 (R1-6) ───────────────────────────────────────────────────────
+def _bundle(*, steps=(), strategy_id=_BUNDLE_WEAPON, overrides=None) -> StrategyBundle:
+    return StrategyBundle(
+        bundle_id="bundle-1",
+        strategy_id=strategy_id,
+        playbook=ManagementPlaybook(playbook_id="bundle-manual", steps=steps),
+        parameter_overrides=overrides or {},
+    )
+
+
+def test_a_bundle_assembles_only_its_own_weapon(tmp_path, monkeypatch) -> None:
+    """전략 축은 **조립에서** 걸린다 — 사후 필터가 아니라 무기고 자체가 하나다.
+
+    19 무기를 다 조립하고 결과만 골라내면 다른 무기의 시나리오가 같은 심볼·포지션·증거금
+    슬롯을 먹은 결과가 이 번들의 성적표에 섞인다. 조립 필터라야 그 오염 경로가 존재하지 않는다.
+    """
+    captured = {}
+    real_build = driver_module.build_runtime
+
+    def _spy(config, **kwargs):
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        captured["kwargs"] = kwargs
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    report = run_replay(
+        build_dataset(tmp_path),
+        bundle=_bundle(),
+        runs_root=tmp_path / "runs",
+        max_ticks=1,
+    )
+
+    assert captured["kwargs"]["strategy_ids"] == (_BUNDLE_WEAPON,)
+    assert captured["runtime"].weapons.weapon_ids == frozenset({_BUNDLE_WEAPON})
+    assert captured["runtime"].weapons.active_weapon_ids == frozenset({_BUNDLE_WEAPON})
+    assert report.bundle_effect == "strategy_filter"
+
+
+def test_a_bundle_carrying_a_manual_wires_it_into_the_manage_lane(tmp_path, monkeypatch) -> None:
+    """관리 축: 스텝 있는 매뉴얼은 08 레인에 실제로 주입되고, 성적표가 그 축을 적는다."""
+    captured = {}
+    real_build = driver_module.build_runtime
+
+    def _spy(config, **kwargs):
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        captured["kwargs"] = kwargs
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    steps = (PlaybookStep(trigger_r=1.0, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),)
+    report = run_replay(
+        build_dataset(tmp_path),
+        bundle=_bundle(steps=steps),
+        runs_root=tmp_path / "runs",
+        max_ticks=1,
+    )
+
+    manage_pipeline = captured["runtime"].ticks._manage_pipeline
+    assert manage_pipeline._playbook is not None
+    assert manage_pipeline._playbook.steps == steps
+    assert report.bundle_effect == "strategy_filter+playbook"
+
+
+def test_an_unknown_bundle_strategy_refuses_to_assemble(tmp_path) -> None:
+    """오타·은퇴한 전략 id 로 조용히 '다른 무기고'를 돌리지 않는다(fail-closed)."""
+    with pytest.raises(WeaponAssemblyError, match="not discovered"):
+        run_replay(
+            build_dataset(tmp_path),
+            bundle=_bundle(strategy_id="A_pullback"),  # 실재 id 는 A_pullback_swing
+            runs_root=tmp_path / "runs",
+            max_ticks=1,
+        )
+
+
+def test_a_bundle_with_unwired_parameter_overrides_is_refused(tmp_path) -> None:
+    """미배선 축을 들고 돌면 '오버라이드된 digest 아래의 오버라이드 안 된 런'이 남는다."""
+    with pytest.raises(ReplayRefused, match="parameter_overrides"):
+        run_replay(
+            build_dataset(tmp_path),
+            bundle=_bundle(overrides={"entry.buffer_atr": 0.5}),
+            runs_root=tmp_path / "runs",
+            max_ticks=1,
+        )
+
+
+def test_the_injected_manual_banks_a_declared_step_inside_a_real_run(tmp_path) -> None:
+    """종단: 매뉴얼을 실은 번들이 **리플레이 런 안에서** 선언대로 축소한다.
+
+    같은 데이터셋·같은 창을 스텝 없는 매뉴얼로 돌리면 축소 체결이 0 이다 — 차이의 원인은 판정도
+    데이터도 아니고 **주입된 선언** 하나다. 축소량은 진입 수량의 정확히 30%(원 수량 대비 절대
+    목표)라 "무언가 줄었다"가 아니라 "선언한 만큼 줄었다"를 잠근다.
+    """
+    dataset_root = build_scripted_dataset(tmp_path)
+    ticks = _SCRIPT_TICKS + 20  # 진입 후 0.2R 좌표에 닿을 만큼만 창을 연장
+
+    def _run(steps, runs_root):
+        return run_replay(
+            dataset_root,
+            bundle=_bundle(steps=steps),
+            runs_root=runs_root,
+            step_interval=_SCRIPT_STEP,
+            warmup_ticks=_SCRIPT_WARMUP_TICKS,
+            max_ticks=ticks,
+        )
+
+    stepless = _run((), tmp_path / "runs-stepless")
+    assert stepless.funnel.entry_fills == 1
+    assert stepless.funnel.closing_fills == 0  # 08 격자만으로는 이 창에서 아무것도 청산하지 않는다
+
+    declared = _run(
+        (PlaybookStep(trigger_r=0.2, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),),
+        tmp_path / "runs-declared",
+    )
+    assert declared.funnel.entry_fills == 1
+    assert declared.funnel.closing_fills == 1
+
+    store = SqliteEffectStore(
+        tmp_path / "runs-declared" / declared.run_id / _MAIN_DB_FILENAME
+    )
+    fills = store.read_shadow_fills(as_of=declared.window_end + timedelta(days=1))
+    entry = next(item for item in fills if item.action is OrderAction.ENTRY)
+    reduce_fill = next(item for item in fills if item.action is OrderAction.REDUCE)
+    assert reduce_fill.quantity == pytest.approx(entry.quantity * 0.3, rel=1e-9)
+    # 두 축이 모두 적힌 성적표(전략 필터 + 관리 매뉴얼).
+    assert declared.bundle_effect == "strategy_filter+playbook"
+    assert stepless.bundle_effect == "strategy_filter"
+
+
+def test_the_filtered_arsenal_still_reaches_a_fill_end_to_end(tmp_path) -> None:
+    """종단: 무기 하나만 조립된 런에서도 관측→시나리오→트리거→리스크→체결이 그대로 성립한다.
+
+    (필터가 '장식'이면 이 창의 체결은 다른 무기에서 나왔을 수 있다 — 무기고를 하나로 줄인 채
+    같은 체결이 나오는 것이 그 귀속의 증거다.)
+    """
+    report = run_replay(
+        build_scripted_dataset(tmp_path),
+        bundle=_bundle(),
+        runs_root=tmp_path / "runs",
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS,
+    )
+
+    assert report.funnel.scan_candidates >= 1
+    assert report.funnel.entry_fills >= 1
+    assert report.bundle_effect == "strategy_filter"
+    assert report.bundle_id == "bundle-1"
 
 
 # ── 네트워크 0 (AST) ──────────────────────────────────────────────────────────────

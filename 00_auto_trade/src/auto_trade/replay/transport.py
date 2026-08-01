@@ -60,11 +60,17 @@ taker 비율·top LSR 를 **무조건** 부른다(capture.py:219-222). 행은 �
 소스가 없는 와이어 키(``longAccount``/``shortAccount``/``buyVol``/``sellVol``)는 premiumIndex 와
 같은 규율로 **생략**한다 — 소비자가 읽는 키(binance_rest.py:565,572,582,874)는 전부 존재한다.
 
-**미서빙 allowlist 경로 (S2-5 처리 방침)**: ``/fapi/v1/exchangeInfo``·``/fapi/v1/time``·
-``/futures/data/openInterestHist`` 는 아래 ``fetch`` 가 :class:`HistoricalDatasetGap` 로 **크게
-거절**한다(200 빈 응답 위장 금지). ``/fapi/v1/time`` 은 replay 조립이 VirtualClock 을 ``clock``
-으로 주입하므로 애초에 호출되지 않고(bootstrap.py:491), ``exchangeInfo`` 실패는 실측 폴백
-스냅샷이 덮는다(venue_bracket.py:251-270).
+**미서빙 allowlist 경로 (S2-5 처리 방침)**: ``/fapi/v1/time``·``/futures/data/openInterestHist``
+는 아래 ``fetch`` 가 :class:`HistoricalDatasetGap` 로 **크게 거절**한다(200 빈 응답 위장 금지).
+``/fapi/v1/time`` 은 replay 조립이 VirtualClock 을 ``clock`` 으로 주입하므로 애초에 호출되지
+않는다(bootstrap.py:491).
+
+**``/fapi/v1/exchangeInfo`` = 데이터셋 스냅샷 경로**: 주문 수량 격자(LOT_SIZE·MARKET_LOT_SIZE·
+MIN_NOTIONAL)의 유일한 소스이고, 못 얻으면 조립이 실측 폴백 + 최소치 상향 편향으로 내려가
+리플레이 사이징이 라이브보다 보수적으로 굽는다(venue_bracket.py:242-311). 그래서 데이터셋이
+스냅샷을 실으면(``exchange_info``) 그 **와이어 바이트를 그대로** 되돌려주고, 없으면 예전처럼
+크게 거절한다(합성 금지). 등급은 ``SNAPSHOT_AT_DOWNLOAD`` — 창 당시가 아니라 데이터셋을 만든
+시점의 규칙이라는 뜻이고, 그 근사성은 드라이버 리포트 ``fidelity`` 가 인용한다.
 
 **호가 두 경로(``ticker/bookTicker``·``depth``)는 데이터가 아니라 선택적 *모델* 이다 (R1-6)**:
 아카이브는 이 창의 호가를 싣지 못한다 — bookTicker 일 파티션은 2024-03-31 이후 전부 404(R1-4
@@ -100,6 +106,10 @@ from datetime import datetime, timezone
 from typing import Callable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qsl, urlsplit
 
+from auto_trade.app.venue_bracket import (
+    # 경로 SSOT = 이 응답을 실제로 파싱하는 프로덕션 모듈(다른 경로들과 같은 규율).
+    EXCHANGE_INFO_PATH,
+)
 from auto_trade.infra.endpoints import BINANCE_PUBLIC_USDM_REST_URL
 from auto_trade.infra.market_data import (
     PublicRestRequest,
@@ -225,6 +235,8 @@ SERVED_REST_PATHS = frozenset(
 # 모델 북이 주입됐을 때만 서빙되는 경로(그 응답은 데이터가 아니라 가정이다 — book_model.py).
 # 미주입이면 bookTicker 는 데이터셋 시리즈/404, depth 는 미서빙 거절로 남는다.
 MODELED_REST_PATHS = frozenset({BOOK_TICKER_PATH, DEPTH_PATH})
+# 데이터셋이 규칙 스냅샷을 실었을 때만 서빙되는 경로(모듈 docstring 'exchangeInfo' 절).
+SNAPSHOT_REST_PATHS = frozenset({EXCHANGE_INFO_PATH})
 
 _JSON_SEPARATORS = (",", ":")
 _JSON_HEADERS: Tuple[Tuple[str, str], ...] = (("content-type", "application/json"),)
@@ -282,6 +294,7 @@ class HistoricalTransport:
         allowed_base_url: str = BINANCE_PUBLIC_USDM_REST_URL,
         book_model: Optional[ModeledBook] = None,
         book_anchor_interval: str = _DEFAULT_BOOK_ANCHOR_INTERVAL,
+        exchange_info: Optional[str] = None,
     ) -> None:
         if not isinstance(clock, VirtualClock):
             raise TypeError("historical transport requires a VirtualClock")
@@ -291,6 +304,11 @@ class HistoricalTransport:
             raise TypeError("book_model must be a ModeledBook")
         if not book_anchor_interval.strip():
             raise ValueError("book_anchor_interval must be non-empty")
+        if exchange_info is not None:
+            if not isinstance(exchange_info, str):
+                raise TypeError("exchange_info must be the wire response text")
+            if not exchange_info.strip():
+                raise ValueError("exchange_info must be non-empty when injected")
         base = urlsplit(allowed_base_url)
         if base.scheme != "https" or not base.netloc:
             raise ValueError("allowed_base_url must be an https URL with a host")
@@ -299,6 +317,7 @@ class HistoricalTransport:
         self._mark_price_interval = mark_price_interval.strip()
         self._book_model = book_model
         self._book_anchor_interval = book_anchor_interval.strip()
+        self._exchange_info = exchange_info
         self._allowed_scheme = base.scheme
         self._allowed_netloc = base.netloc
         self._warned_absences: Set[str] = set()
@@ -309,15 +328,23 @@ class HistoricalTransport:
         return self._book_model
 
     @property
+    def serves_exchange_info(self) -> bool:
+        """데이터셋 규칙 스냅샷을 서빙하는가(리포트의 fidelity 등급 입력)."""
+        return self._exchange_info is not None
+
+    @property
     def served_paths(self) -> frozenset:
-        """이 인스턴스가 실제로 200 을 낼 수 있는 경로 — 모델 주입 여부에 따라 달라진다.
+        """이 인스턴스가 실제로 200 을 낼 수 있는 경로 — 주입 여부에 따라 달라진다.
 
         드라이버의 구멍 분류가 이것을 읽는다: 서빙 경로의 :class:`HistoricalDatasetGap` 은
         **데이터셋 구멍**(런 중단)이고, 미서빙 경로의 거절은 **구조적 부재**(fidelity 증거)다.
         """
-        if self._book_model is None:
-            return SERVED_REST_PATHS
-        return SERVED_REST_PATHS | MODELED_REST_PATHS
+        paths = SERVED_REST_PATHS
+        if self._book_model is not None:
+            paths = paths | MODELED_REST_PATHS
+        if self._exchange_info is not None:
+            paths = paths | SNAPSHOT_REST_PATHS
+        return paths
 
     # -- transport port ------------------------------------------------------
 
@@ -345,6 +372,18 @@ class HistoricalTransport:
                 )
         elif path == DEPTH_PATH and model is not None:
             payload = self._modeled_depth_payload(model, parameters, now_ms=now_ms)
+        elif path == EXCHANGE_INFO_PATH and self._exchange_info is not None:
+            # 스냅샷은 **와이어 바이트 그대로** 돌려준다(재직렬화 0 = 파서 계약 무손실).
+            # 시각 필드만 가상 좌표를 쓰는 이유는 다른 응답과 같다: 신선도가 같은 시계에서 재져야
+            # 한다. 몸통의 ``serverTime`` 은 스냅샷 시점 그대로 남는다(그 사실을 지우지 않는다 —
+            # 이것이 SNAPSHOT_AT_DOWNLOAD 등급의 근거다).
+            return TransportResponse(
+                status_code=200,
+                body=self._exchange_info,
+                headers=_JSON_HEADERS,
+                received_time=received_time,
+                received_monotonic=received_monotonic,
+            )
         elif path == PREMIUM_INDEX_PATH:
             payload = self._premium_index_payload(parameters, now_ms=now_ms)
         elif path in _METRICS_SERVED_PATHS:
@@ -364,7 +403,7 @@ class HistoricalTransport:
             #  호가 레벨을 복원할 수 없어 depth 로 서빙되지 않는다, 모듈 docstring 참조.)
             raise HistoricalDatasetGap(
                 f"historical dataset does not serve {path} "
-                f"(served: {sorted(SERVED_REST_PATHS)})"
+                f"(served: {sorted(self.served_paths)})"
             )
         return TransportResponse(
             status_code=200,
@@ -743,5 +782,6 @@ __all__ = [
     "MODELED_REST_PATHS",
     "SERIES_NAMES",
     "SERVED_REST_PATHS",
+    "SNAPSHOT_REST_PATHS",
     "SeriesKey",
 ]

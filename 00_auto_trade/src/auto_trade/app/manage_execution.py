@@ -177,6 +177,11 @@ from auto_trade.manage.signal_flow import (
     flow_excess,
     signal_arrivals,
 )
+from auto_trade.manage.playbook import (
+    ManagementPlaybook,
+    is_playbook_decision,
+    overlay_playbook,
+)
 from auto_trade.manage.reverse import (
     TERMINAL_STATES as REVERSE_TERMINAL_STATES,
     ReverseProposal,
@@ -884,8 +889,14 @@ class ManageExecutionPipeline:
         # 관리 알림 (2026-07-22). Optional so every existing construction — tests, keyless deploys —
         # stays byte-identical: None means the manage lane simply never announces.
         notifier: Optional[object] = None,
+        # Replay Lab bundle seam (11_replay R1-6): the strategy's DECLARATIVE management manual. When
+        # injected, its reached steps overlay this tick's plan right after the 08 pure tick produced
+        # it (see ``run_once``). ``None`` — the live path and every existing construction — means the
+        # overlay is never called at all, so composition and behaviour are byte-identical.
+        playbook: Optional[ManagementPlaybook] = None,
     ) -> None:
         self._notifier = notifier
+        self._playbook = playbook
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
         if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
@@ -1495,6 +1506,23 @@ class ManageExecutionPipeline:
                 self._position_id(position), SECONDARY_LEG_PREFIX, frame.frame_id
             ),
         )
+        if self._playbook is not None:
+            # Replay Lab bundle seam (R1-6): the strategy's declarative manual overlays the plan the
+            # 08 lattice just produced — the ONE point where a step can act, before the plan is
+            # journalled, recorded and executed (so the manual's decision is what all three see, with
+            # no second execution path). It only ADDS an action to a tick the lattice left idle: a
+            # plan that already carries a directive / add / rung-retirement, or a kill-demanded
+            # flatten, is returned untouched (manage/playbook.overlay_playbook owns that contract, and
+            # the no-retreat invariant, since it assembles through the SAME directive builders).
+            plan = overlay_playbook(
+                plan,
+                frame,
+                self._playbook,
+                favorable_r=favorable_r,
+                max_favorable_r=max_favorable_r,
+                now=now,
+                directive_ttl_sec=self._protection_expiry.total_seconds(),
+            )
         for entry in plan.journal_entries:
             logger.info(
                 "manage decision position=%s situation=%s action=%s route=%s reason=%s",
@@ -2429,7 +2457,9 @@ class ManageExecutionPipeline:
             # (a FlattenDirective, which does not pass through here), and PARTIAL_EXIT is only ever
             # the conviction-softened leg. One partial episode per position, then hold-or-flatten.
             approval = directive.approval
-            if plan.decision.situation is Situation.SIGNAL_DECAY:
+            if plan.decision.situation is Situation.SIGNAL_DECAY or is_playbook_decision(
+                plan.decision
+            ):
                 # S4 (quant REFUTE A/B fix): the signal ratchet reduces to an ABSOLUTE health-implied
                 # target (``desired = runner + (1-runner)·health``, so open never drops below
                 # ``runner_fraction`` = the runner floor) and self-latches (classify_signal_exit
@@ -2441,6 +2471,14 @@ class ManageExecutionPipeline:
                 # SL. Bypassing lets each new health-low actually reduce; once latched, SIGNAL_DECAY
                 # stops firing and the trails resume. No durable floor is persisted — the live
                 # ``open_quantity`` is the ratchet's memory.
+                #
+                # R1-6: a declarative PLAYBOOK partial has the SAME shape and is bypassed for the SAME
+                # reason — it reduces to an ABSOLUTE cumulative target of the ORIGINAL quantity, never a
+                # fraction of the current residual re-applied per tick. Here the floor would not bound a
+                # loop; it would silently delete the manual's SECOND declared step (the floor pinned by
+                # the first leaves ``allowed == 0``). Termination is structural instead: finite ascending
+                # steps whose fractions sum below 1, plus a fire test re-derived from the live quantity.
+                # Unreachable on the live path — no playbook is injected there.
                 partial_floor = None
             else:
                 approval, partial_floor, exhausted = self._cap_partial_reduce(position, approval)

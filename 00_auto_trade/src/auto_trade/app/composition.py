@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping, Tuple
+from typing import Collection, Mapping, Optional, Tuple
 
 import auto_trade.weapons as weapons_package
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
@@ -160,8 +160,49 @@ def _merge_mapping(manifests, attribute: str):
     return merged
 
 
-def assemble_weapons() -> WeaponAssembly:
+def _select_weapons(
+    manifests: Tuple[WeaponManifest, ...], strategy_ids: Collection[str]
+) -> Tuple[WeaponManifest, ...]:
+    """Narrow the discovered arsenal to ``strategy_ids`` — fail-closed on an unknown id.
+
+    The roster is a DISCOVERY result, so a typo'd / retired id must not silently narrow the run to
+    "whatever else matched": a backtest scored on a smaller arsenal than it asked for is a false
+    grade. Every requested id must resolve to a discovered manifest, and the selection must be
+    non-empty; anything else raises the same :class:`WeaponAssemblyError` the discovery invariants use.
+    """
+    requested = tuple(dict.fromkeys(value.strip() for value in strategy_ids))
+    if not requested or any(not value for value in requested):
+        raise WeaponAssemblyError(
+            (WeaponViolation("<arsenal>", 2, "strategy_ids must be non-empty ids"),)
+        )
+    discovered = {manifest.strategy_id: manifest for manifest in manifests}
+    unknown = tuple(value for value in requested if value not in discovered)
+    if unknown:
+        raise WeaponAssemblyError(
+            tuple(
+                WeaponViolation(value, 1, "requested weapon was not discovered")
+                for value in unknown
+            )
+        )
+    return tuple(discovered[value] for value in requested)
+
+
+def assemble_weapons(
+    strategy_ids: Optional[Collection[str]] = None
+) -> WeaponAssembly:
+    """Assemble the production weapon registries from the discovered arsenal.
+
+    ``strategy_ids`` (default ``None`` = the whole discovered arsenal, the live composition) narrows
+    the roster to the named weapons. It is the Replay Lab's per-bundle seam: a StrategyBundle names
+    ONE strategy, and a backtest of that bundle must run the pipeline with only that weapon
+    assembled — not with all 19 and a post-hoc filter, which would let another weapon's scenario
+    consume the same symbol/position slots and score the bundle against a portfolio it never had.
+    A narrowed run keeps every downstream invariant (arsenal validation, blueprint bijection,
+    detector ownership) because the SAME assembly path runs on the subset.
+    """
     copied = discover_weapon_manifests()
+    if strategy_ids is not None:
+        copied = _select_weapons(copied, strategy_ids)
     active = tuple(
         manifest
         for manifest in copied

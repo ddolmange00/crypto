@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from auto_trade.app.venue_bracket import EXCHANGE_INFO_PATH
+from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.replay import dataset as dataset_module
 from auto_trade.replay.dataset import (
     ARCHIVE_DAILY_KLINE_INTERVALS,
     ArchiveResponse,
@@ -20,10 +23,15 @@ from auto_trade.replay.dataset import (
     DatasetIntegrityError,
     DatasetManifest,
     DatasetSpec,
+    EXCHANGE_INFO_FILENAME,
+    ExchangeInfoFetchError,
+    ExchangeInfoSnapshot,
     FileStatus,
     MANIFEST_FILENAME,
     UrllibArchiveFetcher,
     ArchiveFetchError,
+    attach_exchange_info,
+    capture_exchange_info,
     download_dataset,
     main,
     parse_checksum_document,
@@ -31,6 +39,47 @@ from auto_trade.replay.dataset import (
 
 
 BUILT_AT = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+
+# 와이어 exchangeInfo 의 최소 형태 — 소비자(app/venue_bracket)가 실제로 읽는 필터 3종만 싣는다
+# (실 응답 shape 은 2026-07-27 실측 표: venue_bracket.py:127-147).
+EXCHANGE_INFO_BODY = json.dumps(
+    {
+        "serverTime": 1785088817221,
+        "symbols": [
+            {
+                "symbol": "BTCUSDT",
+                "filters": [
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                    {
+                        "filterType": "MARKET_LOT_SIZE",
+                        "stepSize": "0.001",
+                        "minQty": "0.001",
+                    },
+                    {"filterType": "MIN_NOTIONAL", "notional": "100"},
+                ],
+            }
+        ],
+    }
+)
+
+
+class _FakeRestTransport:
+    """공개 GET 포트 대역 — 요청을 기록하고 준비된 몸통을 돌려준다(네트워크 0)."""
+
+    def __init__(self, *, body: str = EXCHANGE_INFO_BODY, status_code: int = 200) -> None:
+        self._body = body
+        self._status_code = status_code
+        self.requests: list = []
+
+    def fetch(self, request) -> TransportResponse:
+        self.requests.append(request)
+        return TransportResponse(
+            status_code=self._status_code,
+            body=self._body,
+            headers=(("content-type", "application/json"),),
+            received_time=BUILT_AT,
+            received_monotonic=1.0,
+        )
 
 
 def _spec(**overrides) -> DatasetSpec:
@@ -287,6 +336,127 @@ def test_checksum_document_parser_binds_digest_to_its_filename() -> None:
         )
     with pytest.raises(DatasetIntegrityError, match="unparseable"):
         parse_checksum_document("not-a-checksum", filename="BTCUSDT-1m-2025-06-01.zip")
+
+
+# ── 거래소 규칙 스냅샷 (exchangeInfo) ────────────────────────────────────────────
+def test_exchange_info_is_captured_through_the_allowlisted_public_get(tmp_path: Path) -> None:
+    """스냅샷 취득은 새 와이어 표면이 아니라 **allowlist 빌더 + 주입 transport** 경로다."""
+    transport = _FakeRestTransport()
+
+    snapshot = capture_exchange_info(tmp_path, transport=transport)
+
+    request = transport.requests[0]
+    assert len(transport.requests) == 1  # 공개 GET 1회
+    assert request.method == "GET"
+    assert request.url == f"https://fapi.binance.com{EXCHANGE_INFO_PATH}"
+    assert request.headers == ()  # 자격증명 헤더가 붙을 자리 자체가 없다
+    stored = tmp_path / EXCHANGE_INFO_FILENAME
+    assert stored.read_bytes() == EXCHANGE_INFO_BODY.encode()  # 와이어 바이트 그대로(변형 0)
+    assert snapshot.relative_path == EXCHANGE_INFO_FILENAME
+    assert snapshot.sha256 == hashlib.sha256(EXCHANGE_INFO_BODY.encode()).hexdigest()
+    assert snapshot.size_bytes == len(EXCHANGE_INFO_BODY.encode())
+    assert not list(tmp_path.rglob("*.part"))
+
+
+def test_a_non_200_or_unusable_exchange_info_leaves_no_snapshot(tmp_path: Path) -> None:
+    """못 쓸 스냅샷은 남기지 않는다 — 소비자가 예외를 삼키므로 여기서 fail-closed."""
+    with pytest.raises(ExchangeInfoFetchError, match="503"):
+        capture_exchange_info(tmp_path, transport=_FakeRestTransport(status_code=503))
+    assert not (tmp_path / EXCHANGE_INFO_FILENAME).exists()
+
+    for body in ("[]", "{}", json.dumps({"symbols": []}), "not-json"):
+        with pytest.raises(DatasetIntegrityError):
+            capture_exchange_info(tmp_path, transport=_FakeRestTransport(body=body))
+        assert not (tmp_path / EXCHANGE_INFO_FILENAME).exists()
+
+
+def test_a_dataset_without_a_snapshot_keeps_the_pre_snapshot_digest(tmp_path: Path) -> None:
+    """하위호환 계약: 스냅샷이 없으면 digest 입력에 키가 아예 없다(구 manifest 그대로 통과)."""
+    spec = _spec()
+    manifest = download_dataset(
+        spec, root=tmp_path, fetch=_RecordingFetcher(_bodies_for(spec)), built_at=BUILT_AT
+    )
+
+    assert manifest.exchange_info is None
+    document = manifest.as_document(built_at=BUILT_AT)
+    assert "exchange_info" not in document  # 키 자체가 없어야 구 digest 와 같다
+    assert DatasetManifest.from_document(document).digest == document["digest"]
+
+    snapshot = ExchangeInfoSnapshot(
+        relative_path=EXCHANGE_INFO_FILENAME,
+        sha256=hashlib.sha256(EXCHANGE_INFO_BODY.encode()).hexdigest(),
+        size_bytes=len(EXCHANGE_INFO_BODY.encode()),
+    )
+    assert manifest.with_exchange_info(snapshot).digest != manifest.digest
+
+
+def test_download_captures_a_snapshot_when_a_transport_is_injected(tmp_path: Path) -> None:
+    spec = _spec()
+
+    manifest = download_dataset(
+        spec,
+        root=tmp_path,
+        fetch=_RecordingFetcher(_bodies_for(spec)),
+        built_at=BUILT_AT,
+        exchange_info_transport=_FakeRestTransport(),
+    )
+
+    assert manifest.exchange_info is not None
+    assert (tmp_path / spec.dataset_id / EXCHANGE_INFO_FILENAME).exists()
+    stored = DatasetManifest.read(tmp_path / spec.dataset_id / MANIFEST_FILENAME)
+    assert stored.exchange_info == manifest.exchange_info  # 문서 왕복 보존
+    assert stored.digest == manifest.digest
+
+
+def test_attaching_a_snapshot_changes_the_manifest_digest(tmp_path: Path) -> None:
+    """소급 추가 = 아카이브 재다운로드 0 + digest 갱신(그 사실을 반환값으로 말한다)."""
+    spec = _spec()
+    archive = _RecordingFetcher(_bodies_for(spec))
+    before_manifest = download_dataset(
+        spec, root=tmp_path, fetch=archive, built_at=BUILT_AT
+    )
+    dataset_dir = tmp_path / spec.dataset_id
+    archive.calls.clear()
+
+    previous, current = attach_exchange_info(
+        dataset_dir, transport=_FakeRestTransport(), built_at=BUILT_AT
+    )
+
+    assert archive.calls == []  # 아카이브는 한 바이트도 다시 받지 않는다
+    assert previous == before_manifest.digest
+    assert current != previous
+    reread = DatasetManifest.read(dataset_dir / MANIFEST_FILENAME)
+    assert reread.digest == current
+    assert reread.exchange_info is not None
+    assert (dataset_dir / EXCHANGE_INFO_FILENAME).read_text() == EXCHANGE_INFO_BODY
+    # 파일 목록(= 아카이브 바이트)은 그대로다 — 바뀐 것은 규칙 스냅샷 하나뿐.
+    assert reread.files == before_manifest.files
+
+
+def test_cli_attaches_a_snapshot_and_prints_both_digests(
+    tmp_path: Path, caplog, monkeypatch
+) -> None:
+    caplog.set_level(logging.INFO)
+    spec = _spec()
+    manifest = download_dataset(
+        spec, root=tmp_path, fetch=_RecordingFetcher(_bodies_for(spec)), built_at=BUILT_AT
+    )
+    monkeypatch.setattr(dataset_module, "UrllibPublicRestTransport", _FakeRestTransport)
+
+    exit_code = main(
+        ["--attach-exchange-info", spec.dataset_id, "--root", str(tmp_path)]
+    )
+
+    assert exit_code == 0
+    updated = DatasetManifest.read(tmp_path / spec.dataset_id / MANIFEST_FILENAME)
+    assert updated.digest != manifest.digest
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert f"manifest digest: {manifest.digest} -> {updated.digest}" in messages
+
+
+def test_cli_requires_a_symbol_unless_it_is_attaching(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="--symbol is required"):
+        main(["--root", str(tmp_path), "--dry-run"])
 
 
 # ── fetcher 가드 (와이어 접근 전 차단) ───────────────────────────────────────────

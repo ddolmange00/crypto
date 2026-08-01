@@ -34,7 +34,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Collection, Mapping, Optional
 
 from auto_trade.app.boot import AppBoot
 from auto_trade.app.composition import WeaponAssembly, assemble_weapons
@@ -104,6 +104,7 @@ from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 # ``manage/soft_facts.py`` already use for it, i.e. one value with one home.
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP
 from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.playbook import ManagementPlaybook
 from auto_trade.manage.signal_exit import SignalExitConfig
 from auto_trade.manage.soft_facts import SoftFactConfig
 from auto_trade.observe.capture import MARK_FIELD, builder_requirements
@@ -436,6 +437,8 @@ def build_runtime(
     clock: Optional[ExchangeClock] = None,
     notifier: Optional[TelegramNotifier] = None,
     macro_collector: Optional[MacroContextCollector] = None,
+    strategy_ids: Optional[Collection[str]] = None,
+    playbook: Optional[ManagementPlaybook] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
 
@@ -453,6 +456,14 @@ def build_runtime(
     death). Default = built from the runtime env credentials (inert when unset — 미설정 시 조용히
     비활성); a test injects a spy. It is OBSERVATION-ONLY: attached post-commit / at the
     supervisor's critical-failure hook, it never touches the judgment or order path.
+
+    ``strategy_ids`` / ``playbook`` are the Replay Lab's per-bundle seams (11_replay R1-6), both
+    ``None`` on the live path so composition is byte-identical there. A StrategyBundle names one
+    strategy and carries one declarative management manual: ``strategy_ids`` narrows the assembled
+    arsenal to that weapon (``app/composition.assemble_weapons``) and ``playbook`` hands the manual
+    to the 08 manage lane, where its declared steps overlay the tick plan
+    (``manage/playbook.overlay_playbook``). With no playbook injected the manage lane never calls the
+    overlay at all.
     """
     base = Path(base_path)
     base.mkdir(parents=True, exist_ok=True)
@@ -465,7 +476,7 @@ def build_runtime(
     risk_decisions_db = base / _RISK_DECISIONS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
-    weapons = assemble_weapons()
+    weapons = assemble_weapons(strategy_ids=strategy_ids)
     # ONE TIMELINE (2026-07-20 시계 오차 사고). Every wall-clock instant the runtime compares
     # against an exchange-sourced ``event_time`` must be read from this clock, not from
     # ``datetime.now``. It corrects the local clock by the measured ``serverTime - local``
@@ -890,6 +901,10 @@ def build_runtime(
         correlation_clusters=_correlation_clusters(config),
         # P2-M6 ⑤: the SAME durable reverse plane the entry lane's gate reads (one store, one file).
         reverse_proposal_port=reverse_proposal_store,
+        # Replay Lab bundle seam (R1-6): the declarative management manual whose steps overlay the
+        # tick plan. ``None`` on the live path (and in every test that does not inject one), where
+        # the manage lane never reaches the overlay — byte-identical composition.
+        playbook=playbook,
         # 관리 알림 (2026-07-22, 대표님 "텔레그램 관리 알림도 붙여"). A manage EXIT already reaches
         # 대표님 through the fill observer wired above; a stop RATCHET trades nothing and so was
         # invisible. Passing the same notifier closes that gap. Inert without credentials.

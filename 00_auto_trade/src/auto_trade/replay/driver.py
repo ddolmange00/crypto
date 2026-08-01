@@ -26,6 +26,12 @@
   스프레드·사다리를 얹고, 리포트의 ``fidelity`` 블록이 등급(MODELED)과 **파라미터 전량**을
   인용한다. ``book_model=None`` 으로 돌리면 호가가 부재한 정직한 런이 되고(체결 0), 그 사실도
   같은 블록이 말한다 — 어느 쪽이든 "이 체결이 무엇 위에 서 있는가"를 성적표만 보고 안다.
+* **⑥거래소 규칙(수량 격자) 출처 명시**: 주문 수량 격자의 유일한 소스는 ``/fapi/v1/exchangeInfo``
+  이고, 못 얻으면 조립이 실측 폴백 표 + 최소치 상향 편향으로 내려가 사이징이 라이브보다
+  보수적으로 굽는다(venue_bracket.py:242-311 — 그 폴백은 예외를 삼키므로 침묵하면 성적표만
+  보고는 알 수 없다). 데이터셋이 스냅샷을 실으면 transport 가 그 바이트를 서빙하고, 어느
+  쪽이든 리포트 ``fidelity`` 가 등급(``SNAPSHOT_AT_DOWNLOAD`` / ``MEASURED_FALLBACK_BIASED``)과
+  그 한계를 인용한다.
 
 **시간**: 전진은 step 봉(기본 15m) 경계마다 ``clock.advance_to(closeTime+1ms)`` 뿐이고 실
 sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는 그 봉까지만 노출한다(PIT).
@@ -106,6 +112,14 @@ EXECUTION_FIDELITY_GRADE = MODELED_GRADE
 ABSENT_FIDELITY_GRADE = "ABSENT"
 #: 리플레이 기본 호가 모델. 근거·보수성·한계는 ``replay/book_model.py`` 가 소유한다.
 DEFAULT_BOOK_MODEL = ModeledBook()
+#: 번들 적용 축 어휘 (리포트 ``bundle.effect``). 번들 없는 런 / 무기 조립 필터 / 선언 매뉴얼 오버레이.
+BUNDLE_EFFECT_NONE = "none"
+BUNDLE_EFFECT_STRATEGY_FILTER = "strategy_filter"
+BUNDLE_EFFECT_PLAYBOOK = "playbook"
+#: 거래소 규칙(수량 격자) 등급 — 데이터셋 스냅샷을 서빙한 런.
+EXCHANGE_INFO_SNAPSHOT_GRADE = "SNAPSHOT_AT_DOWNLOAD"
+#: 스냅샷 없는 (구) 데이터셋 — 조립이 실측 폴백 표 + 최소치 상향 편향으로 내려간 런.
+EXCHANGE_INFO_FALLBACK_GRADE = "MEASURED_FALLBACK_BIASED"
 
 
 class ReplayRefused(RuntimeError):
@@ -118,8 +132,9 @@ class _ObservedHistoricalTransport(HistoricalTransport):
 
     거동은 부모와 동일하다(응답을 바꾸지 않는다). 존재 이유는 하나: 서빙 경로에서 난
     :class:`HistoricalDatasetGap` 은 **데이터셋 구멍**이고 scan 레인이 error 문자열로 삼키므로,
-    드라이버가 런 중단으로 승격하려면 그 사실을 여기서 붙잡아야 한다. 미서빙 경로
-    (depth/exchangeInfo/time)의 거절은 구조적 부재라 중단 사유가 아니라 **fidelity 증거**다.
+    드라이버가 런 중단으로 승격하려면 그 사실을 여기서 붙잡아야 한다. 미서빙 경로(time·
+    openInterestHist, 그리고 모델/스냅샷 미주입 시의 depth·exchangeInfo)의 거절은 구조적
+    부재라 중단 사유가 아니라 **fidelity 증거**다.
     """
 
     def __init__(self, *args, **kwargs) -> None:
@@ -205,6 +220,9 @@ class ReplayFidelity:
     order_book_depth: str
     execution: str
     execution_note: str
+    #: 주문 수량 격자(LOT_SIZE·MARKET_LOT_SIZE·MIN_NOTIONAL)의 출처 등급 + 그 한계.
+    exchange_info: str
+    exchange_info_note: str
     unserved_path_requests: Mapping[str, int]
     unloaded_series: Tuple[str, ...]
     #: 모델 북 파라미터 전량(모델을 끈 런은 빈 매핑). 이 블록이 없으면 MODELED 등급은
@@ -236,7 +254,10 @@ class ReplayReport:
     fidelity: ReplayFidelity
     bundle_id: str = ""
     bundle_digest: str = ""
-    #: 번들이 조립에 반영됐는지. v1 = 기록만(무기 라우팅은 R1-6 매뉴얼 실행기 슬라이스).
+    #: 번들이 이 런에 **실제로 무엇을 했는지** — 라벨이 아니라 적용된 축의 목록이다
+    #: (:data:`BUNDLE_EFFECT_NONE` / ``strategy_filter`` / ``strategy_filter+playbook``).
+    #: 매뉴얼에 스텝이 없으면 관리 축은 아무것도 바꾸지 않으므로 그 축은 적히지 않는다 —
+    #: 성적표가 "반영된 척"하지 않는다는 계약(§3-O②)이 이 필드의 존재 이유다.
     bundle_effect: str = "none"
     report_version: int = REPORT_VERSION
 
@@ -295,8 +316,12 @@ def run_replay(
       그렇게 하지 않으면 런의 앞부분은 "요구 창 미달"이 확정된 스캔을 반복할 뿐이다.
     * ``max_ticks`` — warmup 이후 앞 N 개만 도는 스모크용 절단.
 
+    ``bundle`` = 실행 단위(전략+시나리오+관리매뉴얼). 주면 그 전략 **하나만** 조립하고, 매뉴얼을
+    08 레인에 주입한다(리포트 ``bundle.effect`` 가 적용된 축을 그대로 싣는다).
+
     리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
+    _refuse_unapplied_bundle_axes(bundle)
     loaded = load_dataset(dataset_dir)
     manifest = loaded.manifest
     _refuse_incomplete_dataset(loaded)
@@ -354,6 +379,11 @@ def run_replay(
         dataset=loaded.provider,
         mark_price_interval=mark_price_interval,
         book_model=book_model,
+        # 규칙 스냅샷을 실은 데이터셋이면 조립의 exchangeInfo 읽기가 그것을 받는다 —
+        # 없으면 조립은 예전처럼 실측 폴백(최소치 상향 편향)으로 내려가고 fidelity 가 말한다.
+        # 스냅샷 바이트는 manifest digest 안에 있고 run_id 가 그 digest 를 먹으므로,
+        # 스냅샷을 붙인 런은 자동으로 **다른 run_id** 다(재현성 축 유지).
+        exchange_info=loaded.exchange_info,
     )
     if not isinstance(transport, HistoricalTransport):  # 게이트② (구조적 오배선 차단)
         raise ReplayRefused("replay requires a HistoricalTransport (live transport refused)")
@@ -362,7 +392,17 @@ def run_replay(
         raise ReplayRefused("replay refuses a CONFIGURED notifier (it would alert 대표님)")
 
     runtime = build_runtime(
-        config, base_path=base_path, transport=transport, clock=clock, notifier=notifier
+        config,
+        base_path=base_path,
+        transport=transport,
+        clock=clock,
+        notifier=notifier,
+        # 번들 = 실행 단위 (R1-6). 전략은 **조립에서** 걸린다: 무기 하나만 조립해야 그 번들의
+        # 성적표가 그 전략의 것이다(19 무기를 다 조립하고 사후 필터링하면 다른 무기의 시나리오가
+        # 같은 심볼·포지션 슬롯을 먹은 결과를 이 번들에 귀속시키게 된다). 관리매뉴얼은 08 레인에
+        # 주입되어 선언 스텝이 틱 플랜을 오버레이한다. 번들이 없으면 둘 다 None = 라이브 조립 그대로.
+        strategy_ids=None if bundle is None else (bundle.strategy_id,),
+        playbook=None if bundle is None else bundle.playbook,
     )
     logger.info(
         "replay run %s: %d ticks over %s..%s (%s bars, dataset=%s)",
@@ -440,6 +480,21 @@ async def _drive(
 
 
 # ── 게이트 ────────────────────────────────────────────────────────────────────────
+def _refuse_unapplied_bundle_axes(bundle: Optional[StrategyBundle]) -> None:
+    """번들이 아직 배선되지 않은 축을 들고 있으면 런을 시작하지 않는다.
+
+    ``parameter_overrides`` 는 번들 digest 안에 들어가므로, 적용하지 않은 채 돌리면 **다른
+    파라미터로 돌린 것처럼 보이는** 성적표가 나온다(digest 는 다르고 거동은 같다). 조용히
+    무시하는 대신 큰 실패로 드러낸다 — 무기 spec 검증과 함께 배선되는 후속 슬라이스 몫이다.
+    """
+    if bundle is not None and bundle.parameter_overrides:
+        raise ReplayRefused(
+            f"bundle {bundle.bundle_id} carries parameter_overrides "
+            f"{sorted(bundle.parameter_overrides)} but the weapon-parameter axis is not wired yet — "
+            "running it would score an un-overridden run under an overridden bundle digest"
+        )
+
+
 def _refuse_incomplete_dataset(loaded: LoadedDataset) -> None:
     """필수 시리즈에 MISSING 파티션이 있으면 런 거부 (게이트③ 시작 전 절반)."""
     holes = [
@@ -514,8 +569,24 @@ def _build_report(
         fidelity=_fidelity(loaded, transport),
         bundle_id="" if bundle is None else bundle.bundle_id,
         bundle_digest="" if bundle is None else bundle.digest,
-        bundle_effect="none" if bundle is None else "recorded_only",
+        bundle_effect=_bundle_effect(bundle),
     )
+
+
+def _bundle_effect(bundle: Optional[StrategyBundle]) -> str:
+    """번들이 이 런에 적용한 축 (없으면 ``none``).
+
+    두 축은 조립에서 실제로 걸린 것만 적는다: 전략은 무기 조립 필터(``strategy_ids``), 관리는
+    08 레인에 주입된 선언 매뉴얼. **스텝이 0 개인 매뉴얼은 오버레이가 즉시 원 플랜을 돌려주므로
+    관리 축을 적지 않는다** — 그 런의 관리는 08 격자가 100% 한 것이고, 성적표가 그것을 매뉴얼의
+    성과로 읽히게 두면 안 된다.
+    """
+    if bundle is None:
+        return BUNDLE_EFFECT_NONE
+    effects = [BUNDLE_EFFECT_STRATEGY_FILTER]
+    if bundle.playbook.steps:
+        effects.append(BUNDLE_EFFECT_PLAYBOOK)
+    return "+".join(effects)
 
 
 def _funnel(
@@ -605,6 +676,7 @@ def _fidelity(
     model = transport.book_model
     modeled = model is not None
     book_grade = MODELED_GRADE if modeled else ABSENT_FIDELITY_GRADE
+    snapshot_served = transport.serves_exchange_info
     return ReplayFidelity(
         candles="ARCHIVE_EXACT",
         # premiumIndex 는 아카이브 두 시리즈(markPriceKlines 종가 + 직전 정산 fundingRate)로
@@ -628,6 +700,26 @@ def _fidelity(
                 "no book model was injected, so top-of-book and depth are ABSENT: every lane that "
                 "hard-requires the book errors instead of filling (entry fills are structurally 0 "
                 "in this run) — see unserved_path_requests."
+            )
+        ),
+        exchange_info=(
+            EXCHANGE_INFO_SNAPSHOT_GRADE if snapshot_served else EXCHANGE_INFO_FALLBACK_GRADE
+        ),
+        exchange_info_note=(
+            (
+                "order quantity filters (LOT_SIZE / MARKET_LOT_SIZE / MIN_NOTIONAL) come from the "
+                "dataset's /fapi/v1/exchangeInfo snapshot, which is an APPROXIMATION: it holds the "
+                "venue rules as of the dataset BUILD, not as of the replayed window, so a grid "
+                "change inside the window is not reproduced. Its bytes are inside the dataset "
+                "digest above, so re-attaching a newer snapshot is a different run."
+            )
+            if snapshot_served
+            else (
+                "this dataset carries no exchangeInfo snapshot, so the venue quantity filters fell "
+                "back to the measured table with UPWARD-BIASED minimums (app/venue_bracket.py): "
+                "replay order sizing is more conservative than the live book and small orders can "
+                "be refused here that the venue would accept. Attach a snapshot with "
+                "`python3 -m auto_trade.replay.dataset --attach-exchange-info <dataset_id>`."
             )
         ),
         unserved_path_requests=dict(transport.unserved_path_requests),
@@ -675,9 +767,14 @@ def _instant(epoch_ms: int) -> datetime:
 
 __all__ = [
     "ABSENT_FIDELITY_GRADE",
+    "BUNDLE_EFFECT_NONE",
+    "BUNDLE_EFFECT_PLAYBOOK",
+    "BUNDLE_EFFECT_STRATEGY_FILTER",
     "DEFAULT_BOOK_MODEL",
     "DEFAULT_RUNS_ROOT",
     "DEFAULT_STEP_INTERVAL",
+    "EXCHANGE_INFO_FALLBACK_GRADE",
+    "EXCHANGE_INFO_SNAPSHOT_GRADE",
     "REPORT_FILENAME",
     "EXECUTION_FIDELITY_GRADE",
     "REQUIRED_SERIES",
