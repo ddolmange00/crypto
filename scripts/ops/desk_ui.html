@@ -1743,7 +1743,9 @@ function btRenderReport(rep) {
       ${cell('수수료', num(e.fees_paid))}
     </div>
     <div class="kv"><span class="k">깔때기</span><span class="v" style="font-size:12px">틱 ${num(f.ticks, 0)} → 관측 ${num(f.scan_cell_observations, 0)} → 시나리오 ${num(f.scenarios_materialized, 0)} → 리스크판정 ${num(f.risk_evaluations, 0)} → 청산 ${num(e.closes, 0)}</span></div>
-    <div class="kv"><span class="k">신뢰 라벨</span><span class="v" style="font-size:12px;color:var(--secondary)">${fi.execution_note || ''}</span></div></div>`
+    <div class="kv"><span class="k">신뢰 라벨</span><span class="v" style="font-size:12px;color:var(--secondary)" title="${(fi.execution_note || '').replace(/"/g, '&quot;')}">${fi.execution === 'MODELED'
+      ? '체결 = 모델(호가 아카이브 부재 — 실측 대비 보수 스프레드·깊이 모델북, 파라미터 전량 리포트 인용 · 원문은 마우스 오버)'
+      : (fi.execution_note || '')}</span></div></div>`
     + btRenderQuant(rep.quant, rep.quant_error);
 }
 function btRenderQuant(q, err) {
