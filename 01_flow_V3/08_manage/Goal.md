@@ -56,7 +56,7 @@ P0 LIQUIDATION / EXCHANGE SAFETY / PROTECTION DEBT
 - 한 tick의 `decision_id=(position_id, frame_id, state_version)`은 결정적이고 재처리해도 효과가 하나다.
 - 상태 진입/해제에는 hysteresis/cooldown을 적용하지만 P0/P1 hard event는 debounce하지 않는다.
 
-## 3. 22 상황 SSOT
+## 3. 27 상황 SSOT (21=설계 하한 · 발굴 캠페인이 확장)
 
 > 코드가 SSOT다(`manage/models.py::Situation` / `priority.py::_POLICY`). action 열은 코드의
 > `ManageAction` **base 값**을 쓴다 — 단 `X_OR_Y`(EXIT_OR_REDUCE·TIGHTEN_OR_REDUCE·REDUCE_OR_HOLD·
@@ -87,6 +87,14 @@ P0 LIQUIDATION / EXCHANGE SAFETY / PROTECTION DEBT
 | 20 | `SECONDARY_SIGNAL_SUPPORTS` | `HOLD_OR_ADD` | P5 |
 | 21 | `NO_MATERIAL_CHANGE` | `HOLD` | P4 |
 | 22 | `SCALE_IN_INVALIDATED` | `CANCEL_RESTING` | P2 |
+| 23 | `SIGNAL_DECAY` | `PARTIAL_EXIT` | P3 |
+| 24 | `PROFIT_BARRIER_REJECTION` | `PARTIAL_EXIT` | P3 |
+| 25 | `MACRO_FAVORABLE_HOLD` | `HOLD` | P4 |
+| 26 | `TARGET_ZONE_REACHED` | `HOLD` | P4 |
+| 27 | `INVALIDATION_ZONE_APPROACHED` | `HOLD` | P4 |
+
+> 23~27 = 상황 전수 발굴 캠페인 산출(S3 신호청산·S4 barrier·MF7 zone — 2026-08-01 실물 동기화로 표 갱신,
+> action/priority는 `priority.py::_POLICY` 실측값).
 
 상황은 상호배타적일 필요가 없다. classifier는 모든 참인 fact를 내고 resolver가 하나를 선택한다.
 
@@ -208,14 +216,16 @@ required downstream route, idempotency key, policy/model versions를 가진다. 
 
 ## 10. 완성 조건
 
-- [ ] 22 situation enum/classifier와 priority resolver
-- [ ] hard invalidation/kill/liquidation precedence matrix
-- [ ] same-tick idempotency, hysteresis, stale version tests
-- [ ] lifecycle/conviction single-computation core
-- [ ] no-retreat/partial/protection debt tests
-- [ ] planned ladder/pyramid -> 06 reapproval tests
-- [ ] reverse EXIT_ONLY -> fresh 03-07 test
-- [ ] typed LLM proposal/clamp/fallback tests
-- [ ] append-only evidence journal/replay
-- [ ] shadow/testnet payoff and execution-quality attribution hooks
+> 2026-08-01 실물 동기화 감사: **10/10 전부 구현+테스트 실재 확인**(본 층이 최대 문서 드리프트였음). 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`. ⚠️§3 상황표(22행)는 실물(27 situation — SIGNAL_DECAY·PROFIT_BARRIER_REJECTION·MACRO_FAVORABLE_HOLD·TARGET_ZONE_REACHED·INVALIDATION_ZONE_APPROACHED 추가)보다 뒤처짐 — 표 갱신 필요.
+
+- [x] 22 situation enum/classifier와 priority resolver — 실물 27값(`manage/models.py:16`, 22는 하한) + classifier 계열 8모듈 + `priority.py:325` + 테스트 4종
+- [x] hard invalidation/kill/liquidation precedence matrix — `priority.py:43-227 _POLICY`+import-시 fail-fast + `test_conflict_matrix.py:220` 전 쌍
+- [x] same-tick idempotency, hysteresis, stale version tests — decision_id 멱등·`lifecycle.py:354` fixpoint·`stops.py:52` CAS + 테스트
+- [x] lifecycle/conviction single-computation core — `lifecycle.py:275` 단일 reducer(호출 1회)·`conviction.py:219` 1회 계산 후 주입
+- [x] no-retreat/partial/protection debt tests — `stops.py:27`·`payoff.py`·`classifier.py:138`·`intent.py:843` + 테스트 5종
+- [x] planned ladder/pyramid -> 06 reapproval tests — `adds.py:929,1002`·수량-free intent·`risk/management.py:97` + 테스트 4종
+- [x] reverse EXIT_ONLY -> fresh 03-07 test — `reverse.py:111` 전 lifecycle·`reverse_store.py` + `test_reverse_lifecycle.py`·`test_manage_reverse_execution.py:815` 종단
+- [x] typed LLM proposal/clamp/fallback tests — `llm.py:40,113,98` + `test_llm_clamp.py` (※production caller는 P2-M7 별건 — plan §4 참조)
+- [x] append-only evidence journal/replay — `journal.py:97`·`decision_journal.py:159` durable·`attribution.py:628` replay + 테스트 3종
+- [x] shadow payoff and execution-quality attribution hooks — `attribution.py`(RealizedEconomics·Markout·RegretKind)·`exit_review.py` 내구화 + 테스트 3종
 

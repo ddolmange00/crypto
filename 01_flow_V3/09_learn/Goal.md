@@ -183,14 +183,16 @@ parameter activation 권한은 없다. prompt/raw/parsed/version을 보존하고
 
 ## 12. 완성 조건
 
-- [ ] immutable event envelope/ledger와 correction chain
-- [ ] deterministic position reconstructor/accounting reconciliation
-- [ ] point-in-time feature/outcome attribution
-- [ ] trial/holdout ledger와 frozen AcceptanceSpec
-- [ ] nested purged WFA, DSR/PBO/FDR, block bootstrap
-- [ ] regime×side×liquidity×event×fill-quality reporting
-- [ ] cost/capacity/fill stress and n_eff
-- [ ] numeric parameter proposal/promotion schema
-- [ ] LLM review bounded/replayable
-- [ ] deliberate lookahead/hygiene/property tests
+> 2026-08-01 실물 동기화 감사: 09는 문서가 오히려 **낙관 대비 정확**한 층 — 미체크 다수가 진짜 미구현이다(plan §1 선언 9파일 미생성: reconstruct·metrics·folds·multiple_tests·bootstrap·stress·promotion·llm_review·reports). 증거: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [x] immutable event envelope/ledger와 correction chain — `learn/events.py`(4 clocks·secret 거부)·`ledger.py:62,178`(InMemory+Sqlite WAL) + `test_events_ledger.py`
+- [~] deterministic position reconstructor/accounting reconciliation — 회계 정합·fee 이중계상 방지·funding 실재; 잔여: 전용 `reconstruct.py`·품질 flag 4종·reconciliation report
+- [~] point-in-time feature/outcome attribution — attribution·PIT 필터·PIT kill join 실재; 잔여: `point_in_time.py` 호출부 0(미배선)·다차원 셀
+- [x] trial/holdout ledger와 frozen AcceptanceSpec — ✅2026-08-01 완결: `SqliteTrialLedger` durable(재시작 후 spent 유지 회귀 잠금) + acceptance 3결함(int-isfinite 우회·ES 하한·insufficient 단락) 동시 봉합
+- [~] nested purged WFA, DSR/PBO/FDR, block bootstrap — 셀 졸업용 walk-forward만 실재; DSR/PBO/BH-q **계산기 부재**(acceptance는 값 소비만)·folds/multiple_tests/bootstrap 미생성
+- [~] regime×side×liquidity×event×fill-quality reporting — CellKey 4축+liquidity lookup 실재; `event_state`·`fill_quality` 축 코드 0건(5축 미완)
+- [~] cost/capacity/fill stress and n_eff — `effective_n.py` 보수적 min 실재+테스트; `stress.py`·capacity curve 부재
+- [~] numeric parameter proposal/promotion schema — record-only 승인큐(`graduation_proposals.py`) 실재; 5단계 promotion 상태기계·artifact·10 activation 부재
+- [ ] LLM review bounded/replayable — `llm_review.py` 미생성
+- [x] deliberate lookahead/hygiene/property tests — 의도적 누설·secret 위생·시계 역전·격리·PIT 경계 테스트 전부 실재(`test_acceptance_trials_pit.py:90` 외 5파일)
 

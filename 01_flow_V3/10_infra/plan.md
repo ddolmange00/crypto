@@ -206,21 +206,23 @@ I10a에서 추적한다. `.env` 값 변경과 runtime 시작은 별도 명시승
 - [x] data/effect plane, health, recovery, cutover 계약
 - [x] I1 config/endpoints (`RuntimeConfig`, capability-separated endpoint types, 14 tests)
 - [x] I2 health/recovery (`HealthSnapshot`, deterministic recovery policy, 14 tests)
-- [~] I3 transactional store (reservation+approval+effect outbox 원자 prepare/crash rollback,
-  shared reservation-group/portfolio/cluster/margin cap 원자 재검, execution/protection event projection
-  restart 복원 구현;
-  position/accounting, migration/checksum/backup 잔여)
-- [~] I4 ownership/singleton (SQLite owner lease와 monotonic fencing, mandatory stable-inode
-  `O_NOFOLLOW` process flock, 00 async TaskSupervisor 구현; external watchdog/boot adapter 잔여)
-- [ ] I5 startup/reconcile
-- [~] I6 market data (credential-free public REST/WS allowlist request boundary 구현;
-  transport/rate/reconnect/coherent snapshot 배선 잔여)
+- [~] I3 transactional store (원자 prepare/crash rollback·원자 재검·projection restart 복원 구현;
+  position/accounting은 착지 완료(`test_shadow_account_ledger.py`·`portfolio_reducer.py:208`)·migration도 실재 —
+  **실제 잔여 = checksum/backup manifest뿐**, 2026-08-01 실물감사)
+- [~] I4 ownership/singleton (owner lease·fencing·flock·TaskSupervisor 구현; boot adapter도 착지 완료
+  `app/boot.py:80-105` AppLease — **실제 잔여 = external watchdog뿐**, 2026-08-01 실물감사)
+- [~] I5 startup/reconcile — 기능 착지(`app/boot.py:1-40` 5단계 + `test_boot_reconcile_i5.py`), 잔여: 계획된
+  `infra/startup.py` 10단계 coordinator·proof manifest 미구현(`boot.py:18-19` 자인)
+- [x] I6 market data — 잔여로 적혔던 transport/rate/reconnect/coherent snapshot 전부 배선 완료
+  (`bootstrap.py:489` transport·`app/snapshot_registry.py` SINGLE MARK SOURCE + `test_snapshot_registry.py`, 실물감사 2026-08-01)
 - [~] I7 rate/redaction/supervisor (`TaskSupervisor` bounded restart/backoff/critical escalation 및
-  child self-cancel 구분, public request/event secret alias 거부 구현; shared rate budget·통합 sink redactor·외부 watchdog 잔여)
-- [~] I8 config activation (numeric tuning exact registered-key + key별 positive bounds 구현;
-  promotion evidence/spec digest/atomic activation journal 잔여)
-- [ ] I9 cutover migration
-- [ ] I10 stress/safety
+  child self-cancel 구분, public request/event secret alias 거부 구현; shared rate budget·통합 sink redactor·외부 watchdog 잔여
+  — `infra/health.py:90-96`이 중앙 rate meter 부재 자인)
+- [~] I8 config activation (numeric tuning exact registered-key + key별 positive bounds 구현 + config digest
+  `boot.py:75-77`·graduation proposal 원장 실재; atomic activation journal 잔여)
+- [-] I9 cutover migration — V2 `5dbc104` purge로 migration 대상 소멸, 실 cutover 07-20 완료 (2026-08-01 실물감사 폐기)
+- [~] I10 stress/safety — kill/store/data fault matrix(`test_shadow_x10_crash.py` 10종)·safety scan·restart storm 실재;
+  잔여: disk full/corruption/clock skew 주입
 - [ ] I10a evidence durability/recovery matrix (Phase 2 P2-D0/M10 선행)
 - [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 

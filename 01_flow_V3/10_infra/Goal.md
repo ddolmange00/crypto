@@ -170,14 +170,16 @@ READY 복귀는 연속 healthy samples, fresh baseline, reconcile parity, protec
 
 ## 10. 완성 조건
 
-- [ ] typed config/mode/core6/env-governance tests
-- [ ] market-data/effect-plane import and endpoint boundary tests
-- [ ] transactional schema/migration/checksum/backup tests
-- [ ] crash-point replay and exactly-once outbox tests
-- [ ] coherent HealthSnapshot/recovery state machine
-- [ ] singleton/owner lease/fencing/supervisor tests
-- [ ] startup order and protection recovery tests
-- [ ] rate governor/reconnect/secret redaction tests
-- [ ] V2->V3 cutover migration and double-owner tests
-- [ ] safety invariant scan
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [x] typed config/mode/core6/env-governance tests — `infra/config.py` + `test_config_endpoints.py:9,25,30,59,82`
+- [x] market-data/effect-plane import and endpoint boundary tests — `infra/endpoints.py`·`market_data.py:13-48` + `test_config_endpoints.py:110,121`·`safety_invariant_check.py`
+- [~] transactional schema/migration/checksum/backup tests — migration 실재+테스트, **checksum·backup manifest 부재**(`rg 'backup|integrity_check'` src 0건)
+- [x] crash-point replay and exactly-once outbox tests — `infra/effect_store.py` + `test_effect_store.py:148,173,415`·`test_shadow_x10_crash.py:112,146`
+- [x] coherent HealthSnapshot/recovery state machine — `infra/health.py:12-112`·`recovery.py:12-114` + `test_health_recovery.py`(8 tests)
+- [x] singleton/owner lease/fencing/supervisor tests — `process_lock.py`·`ownership.py`·`app/supervisor.py` + 각 테스트
+- [x] startup order and protection recovery tests — `app/boot.py:1-40`·`runtime.py:70-97` + `test_boot_reconcile_i5.py`·`test_runtime.py:101,195`·`test_protection_claim.py`
+- [x] rate governor/reconnect/secret redaction tests — `observe/sources/*`(backoff/reconnect)·`macro_transport.py:67 redact_url`·`notify.py` 토큰 마스킹 + 각 테스트
+- [-] V2->V3 cutover migration and double-owner tests — V2 트리 `5dbc104` purge로 migration 대상 소멸(double-owner 축은 `test_process_lock.py`·`test_ownership_store.py`로 이미 커버)
+- [x] safety invariant scan — `scripts/diagnostics/safety_invariant_check.py` + `test_config_endpoints.py:25,121`
 

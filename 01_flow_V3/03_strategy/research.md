@@ -13,6 +13,67 @@ authority: implementation research
 > 범위: V3 Goal/PLAN, `trade/strategy/**`, `bot_app` 소비부, 관련 테스트, 학술·공식·공개 구현 검색.
 > 목표: 전략을 독립 주문기로 두지 않고, 각 전략이 정확히 하나의 Scenario Blueprint에 연결되는 구조화 의견 생산자로 만든다.
 
+## 0. Codex ground-up 재조사 (2026-07-30)
+
+### 0.1 current-tree census와 권위 상태
+
+- `assemble_weapons()` 실측은 **19 ACTIVE strategy / 30 detector / 19 blueprint / disabled 0**이다. 이는 현재
+  production assembly의 exact census이며, historical migration manifest의 33 strategy/57 engine universe와 다른 집합이다.
+  33/57은 legacy 처분 원장이지 current roster completeness 숫자가 아니다.
+- 현행 production 경로는 `app/scan.py`의 pinned same-frame `SymbolSnapshot+LevelBook` → `DetectionContext` →
+  `StrategyEvaluator` → side별 `StrategyOpinion` → `scenario.materialize_scenario` → candidate store로 실제 배선돼 있다.
+- `StrategyOpinion`은 메모리 객체로만 존재하고 durable store/codec/publication/ref는 inspected
+  `00_auto_trade/src`, `tests/auto_trade` scope에서 찾지 못했다. disposition journal은 opinion ID·detection count·group score·
+  reason·scenario/input ID만 보존하므로 full detection facts/anchors/invalidation의 semantic replay 근거가 아니다.
+- 03 Goal/plan의 33 roster, `grade|confluence_score|capital_prior_hints`, 중앙 `scenario.blueprints` 경로, 미배선 문구는
+  current code와 충돌한다. 현행 model/test는 `group_scores`만 허용하고 grade/confluence 필드를 명시적으로 금지한다.
+
+### 0.2 보존할 현행 자산
+
+- frozen `SignalDetection`/`StrategyOpinion`, typed `StrategySpec`, exact strategy↔blueprint registry, required-field/candle
+  gate, evidence-group same-group max, explicit CANDIDATE/ABSTAIN, per-weapon failure isolation과 cell disposition journal은 보존 가치가 있다.
+- 19개 weapon package의 물리적 colocation은 weapon 단위 조직으로 보존할 수 있다. 다만 같은 폴더에 있다는 사실이
+  detector·blueprint·trigger/invalidation의 semantic owner가 모두 03이라는 뜻은 아니다.
+- inspected strategy/detector code에서 broker/order/signing/credential/network 호출은 발견되지 않았다. blueprint의 entry/stop/target
+  계산과 entry evaluator import는 04/05 역할 코드이며 03 detector authority로 분류하지 않는다.
+
+### 0.3 accepted contract gaps
+
+1. `WeaponManifest`가 03 spec/detector뿐 아니라 04 blueprint object와 05 trigger/invalidation callable map을 소유하고
+   composition이 이를 직접 executable registry로 주입한다. shipped callable의 주문 side effect는 찾지 못했지만 임의 callable
+   capability가 03-owned manifest를 통해 05에서 실행될 수 있어 opinion-only 불변식이 구조적으로 봉인되지 않았다.
+2. `SignalDetection`은 `expires_at >= observed_at`만 검사하고 evaluator cutoff보다 미래인 `observed_at`, micro-anchor
+   `confirmed_at`, nested fact availability를 중앙 차단하지 않는다. current detector exploit은 찾지 못했지만 future detection이
+   candidate가 될 수 있는 잠재 lookahead S0다.
+3. current `DetectionContext`와 04 materializer는 raw in-memory `LevelBook`/`SymbolSnapshot`을 공유한다. D02 approved target의
+   committed publication/query/hit ref와 actual-used closure가 Opinion identity에 없다.
+4. `facts`는 top-level mapping만 proxy라 nested mutable object가 사후 변이될 수 있다. current deterministic hash test는
+   same-process permutation만 증명하며 cross-process/TZ/locale/hashseed golden parity는 보증하지 않는다.
+5. detector object 선언의 detector ID/evidence group과 반환 `SignalDetection`의 detector ID/evidence group을 evaluator가 대조하지
+   않는다. owner strategy만 간접 검사되어 evidence attribution spoof가 가능하다.
+6. materializer의 anchor check는 declared kind presence만 확인하고 blueprint actual-used geometry/ref와 연결하지 않는다. 04가
+   full snapshot/book을 다시 읽을 수 있어 03 evidence 밖 데이터가 도면 권위로 들어갈 수 있다.
+7. unsupported side를 current denominator에서 ABSTAIN으로 넣고, arbitrary detector failure는 app ERROR/no-opinion으로 둔다.
+   NOT_APPLICABLE·ABSTAIN·FAILED를 분리하지 않으면 opportunity denominator가 roster shape에 따라 왜곡된다.
+8. `RuntimeConfig.strategy_ids`는 subset validation만 하고 inclusion filter가 아니다. 실제 inclusion은 manifest
+   `StrategyState.ACTIVE`이므로 이름과 작동이 충돌하는 이중 권위 표면이다.
+9. watcher는 materialization 후 새로 활성화된 overlay를 재검증하지 않는다고 명시한다. D03은 birth predicate ID/version/fact refs를
+   영속 전달하고, D05가 그 선언만 fresh PIT facts로 재검증해야 하며 strategy 재실행으로 우회하면 안 된다.
+
+### 0.4 외부 조사 상태와 처분
+
+- agent-reach doctor는 두 번 모두 제한 시간 내 backend 결과를 반환하지 않았다.
+- Exa direct는 `mcp.exa.ai ENOTFOUND`, Jina/공식 문서 fetch와 native web route도 응답 본문 0으로 실패했다.
+- 따라서 이번 D03-01은 current repository와 기존 `research.md`의 이미 기록된 학술 근거만 사용한다. 외부 최신성 주장은
+  새로 추가하지 않으며, 검색 실패를 설계 근거가 있는 것처럼 위장하지 않는다.
+
+### 0.5 D03-01 결론
+
+03은 폴더나 weapon 전체가 아니라 **pinned market/structure facts를 전략별 방향 가설로 해석해 immutable assessment를 발행하는
+semantic role**이다. D03 target은 `D01/D02 pinned refs → deterministic StrategyAssessmentPublication → D04 exact blueprint admission`을
+권위 경계로 삼고, 04/05 callable·risk/order/effect capability를 03 manifest에서 제거해야 한다. current 19/30/19는 baseline
+census이며 target roster cardinality는 sealed manifest exact set에서 생성한다.
+
 ## 1. 조사 결론
 
 대표님이 원하는 “전략과 시나리오 1:1”은 단순한 이름 매핑이 아니다. 다음 네 계약이 동시에 성립해야 한다.

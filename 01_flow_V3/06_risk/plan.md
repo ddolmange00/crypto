@@ -109,17 +109,13 @@ code_target: 00_auto_trade/src/auto_trade/risk/
 - [x] 단위·권한·reservation 계약
 - [x] R1 schemas/units
 - [x] R2 EdgeRiskPolicy/min-combine core (grade-free, edge/capacity/heat/margin/bracket min)
-- [~] R3 heat/reservations (projection/unknown-stop, allocation_frac, shared group cap,
-  SQLite transaction 안에서 group + portfolio risk + correlation-cluster risk + aggregate margin
-  동시 초과를 모두 원자 거부, same-intent active reservation 중복 거부, 07 approval durable CAS 완료;
-  fill-linked consume/release ledger와 기존 DB schema migration 잔여)
-- [ ] R4 correlation
-- [~] R5 liquidation/margin (versioned single isolated bracket에서 maintenance amount를 포함한
-  planned-stop MM+buffer leverage 탐색 구현; multi-tier 재선택, 실제 venue liquidation parity, blended add 잔여)
-- [ ] R6 hard gate matrix
-- [~] R7 integration/concurrency (approval source digest/version + concurrent one-use consume,
-  typed 05→06→07 atomic prepare service 완료; claim/fill/position-management adapter 통합 잔여)
-- [ ] R8 stress/property/replay
+- [~] R3 heat/reservations — 잔여로 적힌 fill-linked consume/release 원장·DB migration도 착지 완료
+  (`effect_store.py:1391-1542,4598` + migration 테스트 4종, 2026-08-01 실물감사). **실제 잔여 = partial consumption 생산자뿐**(PARTIALLY_CONSUMED 세팅 0건)
+- [~] R4 correlation — cluster 예산 1차선·미등록 fail-closed·hedge 별도 처리 실재; 잔여: PSD 검증/투영·rolling ρ 행렬·cold-start(`risk/correlation.py` 부재)
+- [~] R5 liquidation/margin — blended add 재계산도 착지 완료(`risk/management.py` + `test_management_intent.py:775,803` — 문구 stale, 2026-08-01 실물감사). 잔여: multi-tier 재선택·venue parity
+- [x] R6 hard gate matrix — kill/daily/drawdown/universe/duplicate/health 6축(`engine.py:114-180`) + action별 allow table + protective 위장 방지 + 테스트 8종 (실물감사 2026-08-01)
+- [x] R7 integration/concurrency — 잔여로 적힌 관리 adapter 통합 실배선 완료(`effect_store.py:2028 prepare_management`·`risk/management.py`·`app/manage_execution.py` + 테스트 4종, 실물감사 2026-08-01)
+- [~] R8 stress/property/replay — crash/replay parity·core6 fixture·funding stress 실재; property-based 무작위 행렬만 부재
 - [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증

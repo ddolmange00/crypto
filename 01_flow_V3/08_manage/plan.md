@@ -123,14 +123,14 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 - [x] 21 situation과 priority 계약
 - [x] M1 models/21 enum
 - [x] M2 priority resolver
-- [~] M3 idempotency/lifecycle (42a: `ports.py` immutable PositionSnapshot/ManageFrame +
-  `lifecycle.py` 7-state pure reducer — same-tick idempotency/fixpoint + illegal-transition
-  reject 완료. hysteresis/cooldown·EXIT_PENDING/UNKNOWN second-mutation block = service-level 잔여)
+- [x] M3 idempotency/lifecycle — 잔여로 적힌 두 축 모두 착지 완료(EXIT_PENDING 2차 mutation 차단
+  `service.py:1472`·히스테리시스 `disqualifiers.py` + `test_service_lifecycle_pending.py:219,248`, 실물감사 2026-08-01)
 - [~] classifier hard subset (42b): `classifier.py` `ManageFrame`→`tuple[SituationFact,...]` 순수
   함수 — hard fact 7종(LIQUIDATION_IMMINENT·KILL_EXIT_REQUIRED·STRUCTURAL_INVALIDATION·
   PROTECTION_DEBT·SCENARIO_EXPIRED·TP1_REACHED·TIME_BUDGET_EXHAUSTED) side-symmetric·None-abstain +
   guard-None→EXCHANGE_DEGRADED_WITH_POSITION(P0)·NO_MATERIAL_CHANGE 폴백 + resolver 통합 테스트
-  완료. soft/conviction fact(나머지) = 후속 슬라이스
+  완료. **soft 계열도 전부 착지 완료**(`soft_facts.py:313-393`·flow/zone/barrier/signal_exit/disqualifiers —
+  유일 무생산자=EVENT_WINDOW_APPROACHING, 01_observe P2-O6 소유. 실물감사 2026-08-01 → 사실상 [x])
 - [x] MF1 resolver/LLM 봉합 (42c): X_OR_Y 액션 degree = `_PolicyEntry(conviction_action)` seam
   전수(#7/#13/#16/#17/#20 — #20 base HOLD 교정), 완화 하한=동순위 suppressed 최강 risk-rank,
   P0/P1 conviction_action 금지 불변식(import-시 fail-fast), ACTION_RISK_ORDER SSOT=models.py 단일화,
@@ -152,9 +152,10 @@ code_target: 00_auto_trade/src/auto_trade/manage/
   재계산·claim-time residual 바운드·CANCEL_RESTING 42j) = intent.py docstring 명시
 - [x] M5 add (42i-f/g 완료 — adds.py P5 생산자·이중 ADD 잠금·06 R4'' 관문·07 실행·다중-parent
   보호. 잔여=PYRAMID 선출 승격(의도된 fail-safe 억제)·L4 LEG2 lock(05 producer 대기)뿐)
-- [~] M6 secondary/reverse (**07-26 현행 정정**: flow observation store·rolling PIT reader와
-  ADVERSE/REVERSAL 소비는 실배선. `REVERSAL_EVIDENCE`는 EXIT_ONLY지만
-  `SECONDARY_SIGNAL_SUPPORTS` live producer·secondary ADD geometry·terminal-proof reverse lifecycle은 없음)
+- [x] M6 secondary/reverse — "없음"으로 적힌 3축 전부 착지 완료(실물감사 2026-08-01):
+  SECONDARY live producer(`secondary.py:244,370` SAME만)·secondary ADD geometry(`:406 secondary_add_band`·`:280 rung_id`)·
+  terminal-proof reverse lifecycle(`reverse.py:111` CANDIDATE→…→CONSUMED/EXPIRED + `reverse_store.py`) +
+  `test_secondary.py`·`test_secondary_fires_end_to_end.py`·`test_reverse_lifecycle.py`·`test_manage_reverse_execution.py`
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence와 clamp 단위코어만 구현. production caller·
   provider/outbox·prompt/raw/parsed/clamp/final journal·final ManagePlan 재주입·06/07 attribution은 없음)
 - [x] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
@@ -218,36 +219,24 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 
 #### P2-M10 — lifecycle/pending 영속화와 stress foundation
 
-- [ ] `manage/service.py`가 `lifecycle_before`, `exit_pending`, `within_grace`를 durable position/effect 상태에서
-  읽고 `manage/lifecycle.py` reducer의 before/after를 `manage/journal.py`에 기록한다.
-- [ ] journal 필드=`pending_effect_id/pending_action/pending_since/position_version/protection_version/
-  resume_disposition/transition_reason`; restart가 동일 reducer 상태로 복원됨을 증명한다.
-- [ ] `FULL_EXIT×ADD`, `PARTIAL_EXIT×TIGHTEN`, `ADD×ADD`, `CANCEL×fill`, `REARM×FULL_EXIT` 실 CAS 경합에서
-  winner≤1, loser=typed stale denial, duplicate fill/reduce=0, version 단조, protection parity를 잠근다.
-- [ ] 합법 effect/execution pending state별 restart property generator와 NaN/inf/missing/stale/future,
-  long/short metamorphic symmetry, statement-boundary crash injection을 추가한다.
+- [x] `manage/service.py`가 lifecycle/pending을 durable에서 읽고 journal에 기록 — `lifecycle.py:100 LifecyclePendingFacts`·`service.py:1174-1182`(상수 대체 명기)·`journal.py:636` + 테스트 3종 (실물감사 2026-08-01)
+- [x] journal 7필드 + restart 동일 복원 증명 — `journal.py:151-158` 전수 + `test_manage_pending_restart.py:322` (실물감사 2026-08-01)
+- [x] 5쌍 실 CAS 경합 잠금 — `test_manage_pending_restart.py:682,733,779,808,831,900` winner≤1·protection parity (실물감사 2026-08-01)
+- [x] restart property·NaN/inf·대칭·statement-boundary crash injection — `test_manage_pending_restart.py:322,956,974`·`test_lifecycle_pending.py:193,324`·`test_service_lifecycle_pending.py:331,356` (실물감사 2026-08-01)
 
 #### P2-M6 — secondary/reverse
 
-- [ ] `manage/secondary.py`에 current position×fresh `ScenarioCandidate`를 `SAME/OPPOSITE/CORRELATED`로
-  분류하는 producer를 만들고 evidence digest·freshness·dedup을 보존한다.
-- [ ] SAME만 `SECONDARY_SIGNAL_SUPPORTS`를 만들며 secondary 전용 add geometry·leg ownership을 정의한다.
-  기존 ladder geometry를 증거 없이 재사용하거나 qty/order를 직접 만들지 않는다.
-- [ ] `ReverseProposal` durable lifecycle=`CANDIDATE→EXIT_REQUESTED→EXIT_TERMINAL→REVALIDATED→
-  CONSUMED/EXPIRED`. partial/UNKNOWN/cancel-fill/protection 미종단 동안 opposite EntryIntent=0이다.
-- [ ] terminal full-close 이후 `frame.available_at > exit.available_at`인 새 scenario만 03→06→07을 재통과한다.
-  청산 전 opposite scenario/intent는 retire하며 kill·position epoch를 claim 직전 재검한다.
-- [ ] 테스트 파일=`tests/auto_trade/manage/test_secondary.py`, `test_reverse_lifecycle.py`,
-  `tests/auto_trade/app/test_manage_reverse_execution.py`; crash-after-exit, stale version/TTL, kill retrip,
-  terminal exactly-once, long/short symmetry를 포함한다.
+- [x] SAME/OPPOSITE/CORRELATED producer + digest·freshness·dedup — `secondary.py:130,244,155,288`(미매핑=CORRELATED 승격 금지) + `test_secondary.py` (실물감사 2026-08-01)
+- [x] SAME만 SECONDARY_SIGNAL_SUPPORTS + 전용 add geometry·leg ownership — `secondary.py:350,370,406,280,440,480` + 종단 테스트 (실물감사 2026-08-01)
+- [x] ReverseProposal durable lifecycle + 미종단 동안 opposite 0 — `reverse.py:111-125`(동일 상태집합)·`:19-34` terminal 3증거·`reverse_store.py` + 테스트 (실물감사 2026-08-01)
+- [x] terminal 이후 strict clock 새 scenario만 재통과 + claim 직전 재검 — `reverse.py:34 REVALIDATED` + `test_reverse_lifecycle.py:196,343-504` (실물감사 2026-08-01)
+- [x] 테스트 3파일 + crash-after-exit·stale·kill retrip·exactly-once·대칭 — 전부 실재(`test_reverse_lifecycle.py:291,434,397,356,202,594,828`) (실물감사 2026-08-01)
 
 #### P2-KX — kill counterfactual
 
-- [ ] 현재 `kill_exit.would_flatten`에 book snapshot identity, executable bid/ask/depth price, fee·impact·
-  slippage, equity/drawdown facts, policy version을 추가한다.
-- [ ] 09 outcome consumer가 실제 hold 결과와 multi-horizon markout·MAE/MFE·net-R을 동일 kill epoch로 조인한다.
-- [ ] `manual:` 실제 flatten은 유지한다. `drawdown:`/`daily_loss:` 실제 처분 변경은 evaluator 결과와 별도로
-  **🔒대표님 명시 승인**을 받아야 하며, 승인 전 config/env로 우회 활성화하지 않는다.
+- [~] `kill_exit.would_flatten` 확장 — book identity·depth·fee/impact/slippage·net_r 착지(`kill_counterfactual.py:81,166` + 테스트)·policy_version은 조인 지점 실재; **잔여 = equity/drawdown facts만**(estimate·조인 레코드에 미발견, 실물감사 2026-08-01)
+- [x] 09 outcome consumer 동일 kill epoch 조인 — `exit_review.py:320,357,372,261-279`(markout final/peak/trough·net-R) + `test_exit_review.py:624` PIT-bounded (실물감사 2026-08-01)
+- [x] `manual:` flatten 유지·`drawdown:/daily_loss:` 승인 전 비활성 — `service.py:1250-1254` allowlist={manual:}, 우회 활성화 흔적 0 (제약 준수 확인 2026-08-01)
 
 #### P2-M7 — LLM proposal runtime
 
@@ -285,14 +274,14 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 ### MF1 — 기존구현 봉합 (findings 실증)
 - [ ] S2-3: `ClampedManagementProposal.__post_init__` 신설 — TIGHTEN_STOP+stop_price=None 거부(`llm.py:83-91`·`_fallback:106-118`이 action 무관 None 고정).
 - [ ] **S3-1(payoff 급소)**: LLM escalate(위험↓) 무조건 통과(`llm.py:161-168`) → P4 HOLD runner를 LLM 단일 환각 호출로 FULL_EXIT 가능. → escalation 게이트(evidence 코러보레이션 or 동일 priority 밴드 제한). "winner 크게"에 정면 역행하는 지점.
-- [ ] SSOT 통일: `_ACTION_RISK_ORDER`(priority.py:64-74) ≡ `_RISK_REDUCTION_ORDER`(llm.py:93-103) **byte-동일 중복**(lead 확인) → 단일 모듈.
+- [x] SSOT 통일: 중복 소멸 — 둘 다 `from auto_trade.manage.models import ACTION_RISK_ORDER`(priority.py:10·llm.py:12), 로컬 사본 0건 (42c 해소, 실물감사 2026-08-01)
 - [x] CANCEL_RESTING orphan: `SCALE_IN_INVALIDATED` 생산 → companion intent → planned-rung durable 은퇴를 42j-b에서 배선·회귀 잠금.
-- [ ] Goal §3 "OR" 액션(EXIT_OR_REDUCE 등) 붕괴: enum 신설 아님 — conviction이 degree를 채우는 방식으로 흡수(과설계 회피, lead 채택).
-- [ ] SCENARIO_EXPIRED→무조건 FULL_EXIT(priority.py:32): winner 만료 포지션 통째 컷 → conviction-degree로 EXIT_OR_REDUCE 복원.
+- [x] Goal §3 "OR" 액션 붕괴 — `_PolicyEntry.conviction_action` seam이 X_OR_Y 5종 전부 표현(enum 신설 0) + `test_conflict_matrix.py` (실물감사 2026-08-01)
+- [x] SCENARIO_EXPIRED→무조건 FULL_EXIT — 해소: base FULL_EXIT+conviction_action=TIGHTEN_STOP+이익 게이트(`priority.py:73-77,354`). ※완화 대체가 PARTIAL_EXIT 아닌 TIGHTEN_STOP인 것은 라이브 nibble 사고 후 의도 변경(실물감사 2026-08-01)
 
 ### MF2 — conviction 층 신설 (단일 soft-band)
-- [ ] `conviction.py`: 6 직교 그룹(momentum/structure/volume-flow/deriv/liquidity/event) 정규화[0,1]+freshness+missingness+half-life. hard fact 불포함(Goal §5).
-- [ ] `conviction_delta∈[-1,+1]` → P3~P5의 trail 거리·partial 비율·time budget **연속 조절**(하드 게이트 아님). 한 번 계산→전 소비자 주입.
+- [x] `conviction.py`: 6 직교 그룹 정규화+freshness+missingness+half-life — §4:MF2 [x]와 동일 건(이 줄만 stale였음, 실물감사 2026-08-01)
+- [x] `conviction_delta∈[-1,+1]` → P3~P5 연속 조절 + 1회 계산 주입 — `manage_execution.py:1370` 1회 계산·`payoff.py:407,506` trail·tp1 fraction·`priority.py:157` + 테스트 (실물감사 2026-08-01)
 
 ### MF3 — payoff 계산기 (winner 크게 / loser 빨리)
 - [x] `payoff.py` HOLD_RUNNER 실구현 (42e): **02 VPVR major + swing HL/LH 구조 트레일**(k×ATR 고립 금지 — 구조 앵커 0개면 ATR 유효해도 None, 테스트 lock), bar-0 BE 억제(V2 MFE 버림 병력), conviction-scaled 거리, no-retreat 방향으로만. 앵커 규칙 = latest-swing(시간최신·보호측)×VPVR(가격최근접 major) 중 타이트한 쪽 — 깨진 구조 대응은 classifier 소관(docstring 명문화).
@@ -308,7 +297,7 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 ### MF6 — 실행 디테일 상황 매트릭스 (대표님 2026-07-17 "20년차 트레이더" — 예시→클래스 승격)
 > 대표님 예시(①불타기=눌림에서, ②불타기×1차익절 겹침)가 대표하는 클래스 = **"관리 액션이 실전에서 부딪히는 모든 디테일 상황"**. 21상황 lattice는 **하한** — 이 슬라이스가 전수 발굴·확장한다.
 - [x] **액션×액션 충돌 매트릭스**: 231쌍 전수 property-lock(feasible 169), 리스크-감소 우선·TP1∩BE graft·LADDER 우선·CANCEL_RESTING companion과 충돌 후 재판정을 42j-a~d에서 완결.
-- [ ] **상황 전수 발굴 워크스루**: Stage 2에서 전략(무기)별로 "진입→관리→청산 전 경로"를 시나리오 워크스루 — 각 무기 구현 시 그 전략 특유의 상황(예: breakout 재테스트 실패 후 재돌파, sweep 후 재sweep)을 발굴해 lattice/충돌 매트릭스에 추가. **발굴된 신규 상황 = Situation enum 추가**(21 고정 아님) + Goal/plan/research 갱신.
+- [~] **상황 전수 발굴 워크스루**: 프로세스 실가동 확인(22→27 situation: SIGNAL_DECAY·PROFIT_BARRIER_REJECTION·MACRO_FAVORABLE_HOLD·TARGET_ZONE_REACHED·INVALIDATION_ZONE_APPROACHED, 실물감사 2026-08-01). 상시 캠페인 항목. **미이행 = Goal §3 표 갱신**(여전히 22행).
 - [ ] 매 상황 추가 시: 조사(문헌·실전 트레이더 사례) → 대처 설계 → conviction/payoff와 배선 → 테스트. 구조확정 5 준수(대처=binary 조건 기반, 점수 차단 금지).
 
 > **42j 분해 확정 (2026-07-19 지형 조사 — 의존 순, 각각 2렌즈 REFUTE):**

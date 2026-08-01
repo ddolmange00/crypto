@@ -195,14 +195,16 @@ RiskApproval:
 
 ## 9. 완료 조건
 
-- [ ] immutable context/reservation/decision/approval schema
-- [ ] 단위·finite·side-correct geometry property tests
-- [ ] EdgeRiskPolicy와 after-all-multipliers hard ceiling
-- [ ] open/pending/partial/blended aggregate heat
-- [ ] unknown stop/correlation/MMR fail-closed
-- [ ] PSD cluster marginal risk
-- [ ] venue bracket-aware liquidation model
-- [ ] atomic reservation ledger + replay/CAS
-- [ ] kill/daily loss/drawdown/reduce-only policy matrix
-- [ ] EntryIntent→RiskApproval→07 ApprovedOrder architecture test
-- [ ] shadow/replay stress: gap, impact, partial, late fill, concurrent intent
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [x] immutable context/reservation/decision/approval schema — `risk/models.py:350-618` + `test_units_models.py`
+- [x] 단위·finite·side-correct geometry property tests — `risk/units.py` + `test_units_models.py:26-98`
+- [x] EdgeRiskPolicy와 after-all-multipliers hard ceiling — `edge_policy.py`·`engine.py:234-275`·`sizing.py:385-401`(양자화 후 최종) + 테스트
+- [~] open/pending/partial/blended aggregate heat — open+pending+blended 실재; **partial은 상태만 있고 생산자 0**(`PARTIALLY_CONSUMED` 세팅 지점 0건, `effect_store.py:4598` 자인)
+- [x] unknown stop/correlation/MMR fail-closed — `engine.py:170-183` 3축 deny + `test_engine.py:564,737,602`
+- [ ] PSD cluster marginal risk — 미구현: 문자열 cluster 맵만, rolling ρ 행렬·PSD 투영·`risk/correlation.py` 부재
+- [~] venue bracket-aware liquidation model — maintenance_amount 포함 isolated 탐색 실재(`liquidation.py:61-98`); multi-tier 배열/재선택 부재(단일 tier 스칼라)
+- [x] atomic reservation ledger + replay/CAS — `effect_store.py:1755` 3레코드 원자 prepare + `test_effect_store.py`(6+ 테스트)
+- [x] kill/daily loss/drawdown/reduce-only policy matrix — `engine.py:166-176` + reduce-only carve-out(`effect_store.py:5584-5629`) + 테스트
+- [x] EntryIntent→RiskApproval→07 ApprovedOrder architecture test — `test_architecture.py:7`·`test_service_architecture.py:40,49`·`test_loops_architecture.py:59,71`
+- [~] shadow/replay stress — gap/impact/partial/late-fill/concurrent/crash 전 축 테스트 실재; property-based(hypothesis) 무작위 행렬만 부재

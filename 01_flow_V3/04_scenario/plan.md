@@ -173,9 +173,9 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 - [x] C5 ThesisPlan schema
 - [x] C6 Feasibility/EdgeEstimate contracts (PIT + current execution tail-cost LCB 통합)
 - [x] C7 Arbiter (portfolio/cluster heat + shared liquidity capacity)
-- [ ] C8 lifecycle/replay
-- [ ] 05 handoff
-- [ ] legacy caller 0/state migration/delete
+- [~] C8 lifecycle/replay — digest 결정론·byte-identical round trip·leg revision CAS·빈 scan 무해 전부 실재+테스트; 잔여: 7-state 문서 상태기계는 설계상 삭제 방식으로 대체(`status`='active' 단일 — 문구 재정의 필요, 2026-08-01 실물감사)
+- [x] 05 handoff — `entry/{watcher,invalidation,idempotency,models,trigger}.py`가 ScenarioCandidate/LegSpec/CellKey 소비 + `test_watcher.py`·`test_entry_execution.py:424` (실물감사 2026-08-01)
+- [x] legacy caller 0/state migration/delete — V2 `5dbc104` purge, `zone_scenario|strategy_builder_map` .py 0건 (실물감사 2026-08-01)
 
 ## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
 
@@ -184,7 +184,7 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 - [x] **S2 geometry fail-closed 거짓 — 해소**: `validate_scenario_geometry`가 모든 geometry 위반을 typed `BlueprintCannotMaterialize`로 내고 materializer가 REJECT/DEFER로 접는다. bare `ValueError` 경계 누수 회귀 잠금. (safety+quant S2-1)
 - [ ] **S2 RR 바닥 부재 7/8 blueprint** (`scenario/blueprints/*` — momentum_burst만 RR 체크) — geometry는 순서만 검사, 비율 미검사 → sweep_reversal LONG RR=0.60 통과. → **처방 정정(2026-07-17 3-part)**: target-분리 필터 확산이 아니라(분리는 이미 geometry:24/33 전역 — RR=0.60은 분리를 통과함) **momentum의 worst-fill gross-RR 바닥을 geometry로 승격**(§G2). (quant S2-2, 처방 교정)
 - [ ] **S2 fee 비용체인 누락 + max() 삼킴** (`scenario/feasibility.py:95-101`, `edge.py:100-107`) — `conservative_cost_tail_r`에 commission 항 없음. `edge = max(cost_r_tail, feasibility_tail)`인데 feasibility는 fee-free → 0.04R 왕복수수료 소멸(한계 트레이드 좌우). → fee를 **명시적 가산항**으로(동일 basis에서만 max). (quant S2-5)
-- [ ] **S2/설계 EdgeEstimate 생산자 부재 + 식별자 계약 불가능** (`scenario/edge.py` grep 1건=클래스 정의만, `risk/engine.py:67`) — `scenario_id`가 per-instance digest라 n_eff≥200 calibrated edge가 live id와 **구조적 매칭 불가**. net_lcb 계산 실체 없음(항등식만). → **생산자 작성 전** 키축(strategy×blueprint×regime×side×liquidity) 먼저 결정. DEFER=설계결정(§7-8). (quant S2-4)
+- [x] **S2/설계 EdgeEstimate 생산자 부재 + 식별자 계약 불가능** — ✅해소(실물감사 2026-08-01): 생산자 실재 `learn/calibration.py:1349,1437 resolve_edge_estimate`, 4축 CellKey(`scenario/edge.py:18-39`) 소비 `risk/engine.py:92` + `test_calibration_store.py`·`test_calibration_edge.py` (G7과 동일 건) (quant S2-4)
 - [ ] **S3 trendline tolerance drift** (`scenario/blueprints/trendline_bounce.py:207`) — log-space tolerance가 가격레벨 따라 유효 ATP tolerance 표류. → 원칙상 정정. (quant S3-3)
 
 ## 3-part 설계 반영 (2026-07-17 — A3 착지+organ 정리, lead 실코드 재검증)
@@ -193,6 +193,7 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 
 - [x] **G1 geometry fail-closed**: geometry 6축이 `BlueprintCannotMaterialize(code, defer=False)`를 raise하고 materializer가 typed REJECT로 수렴한다. sweep/breakout target≤entry 회귀 포함. (S2-1)
 - [ ] **G2 shared gross-RR 바닥**: geometry에 worst-fill gross RR≥1.0(LONG 기저=leg1.band.high, momentum:66 관례). momentum inline 중복 제거. RED: sweep RR=0.60 → REJECT. (S2-2 교정판)
+  ※2026-08-01 실물감사: 여전히 미구현(RR 체크=BM1·R_gex·RF1 인라인 3건뿐, 나머지 16무기 0) — 단 **비용 하한은 별도 이중 방어로 구현됨**(`structural_target.py`+`geometry.py:84-88`+`risk/engine.py:198-223`), 처방 범위 재판정 필요
 - [ ] **G3 `scenario/sl_tp.py` 신설**: `resolve_invalidation_px`(02 L6a `invalidation_candidates` 소비 — pullback hand-roll 대체) · `apply_buffer = max(spread_pad, k_buf×ATR, **level.uncertainty**)`(현재 blueprint별 버퍼 4종 불일치 통일) · `atr_floor_ok`. k_buf∈[0.3,0.5]·atr_floor≈1.0 = config(리터럴 금지).
 - [ ] **G4 canonical ATR 필드** (선행 의존): SymbolSnapshot.fields에 "atr" 0건(lead 재확인 필요 probe) → 01 O7 field registry에 atr_<tf> 등재 후 pullback/sweep/breakout atr_floor 강제 가능. G4 전까지 atr_floor는 ATR 보유 blueprint(trendline·momentum)만.
 - [ ] **G5 target 사다리**: `build_target_ladder` T1(최근접 반대 HVN|POC)/T2(VAH·VAL|next HVN)/T3(measured_move∩nPOC) + **LVN-skip**(LVN 안 TP 배치 금지, 다음 HVN 연장). 8 blueprint 단일-TP → 등급 exit_frac(T1 30-50%) PayoffPlan.

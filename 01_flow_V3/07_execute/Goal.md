@@ -158,15 +158,17 @@ fill model은 수익을 좋게 만드는 조절기가 아니다. 09가 shadow와
 
 ## 7. 완성 조건
 
-- [ ] immutable ApprovedOrder와 digest/rounding 테스트
-- [ ] durable one-use approval/reservation/effect CAS와 concurrent 소비 테스트
-- [ ] same-key same/different payload 및 restart exactly-once 테스트
-- [ ] UNKNOWN/reconcile/cancel-fill/late-fill 상태기계 테스트
-- [ ] partial fill delta와 protection rearm invariant 테스트
-- [ ] deterministic shadow depth-walk/queue/adverse-selection 모델
-- [ ] testnet adapter allowlist와 mainnet URL pre-sign raise
-- [ ] 05->06->07 통합, 08 관리주문도 동일 경로
-- [ ] crash-point/replay/property 테스트와 safety scan
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [x] immutable ApprovedOrder와 digest/rounding 테스트 — `execute/models.py:50-146` + `test_models_approval.py`·`test_venue_quantity_filter.py`
+- [x] durable one-use approval/reservation/effect CAS와 concurrent 소비 테스트 — `effect_store.py:1755,2220` + `test_effect_store.py:1031-1427`
+- [x] same-key same/different payload 및 restart exactly-once 테스트 — `test_effect_store.py:656,687,1409`·`test_lifecycle.py:65,117`·`test_shadow_x10_crash.py`
+- [x] UNKNOWN/reconcile/cancel-fill/late-fill 상태기계 테스트 — `execute/lifecycle.py` + `test_lifecycle.py`(6 테스트)
+- [x] partial fill delta와 protection rearm invariant 테스트 — `execute/protection.py:25-196` + `test_protection.py:87,116,501`
+- [x] deterministic shadow depth-walk/queue/adverse-selection 모델 — `shadow.py`·`queue_model.py` + `test_shadow_fill.py`·`test_passive_fill.py`(45+ 테스트)
+- [-] testnet adapter allowlist와 mainnet URL pre-sign raise — 구조확정 4로 항목 무효(X8 폐기). 현행 불변식 = **주문 endpoint 자체 부재**(`infra/endpoints.py` 공개 GET/WS 2개만) + `safety_invariant_check.py`
+- [x] 05->06->07 통합, 08 관리주문도 동일 경로 — `app/{entry,manage,exit}_execution.py` 단일 경유 + arch test 3종
+- [~] crash-point/replay/property 테스트와 safety scan — crash 10종·replay·safety scan 실재; property-based(hypothesis)만 부재
 
 ## 8. 비목표
 

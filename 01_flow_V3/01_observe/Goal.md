@@ -161,12 +161,14 @@ MarketContext:
 
 ## 5. 완성 조건
 
-- [ ] MarketContext + SymbolSnapshot + DataHealth + MarketConditionSet 스키마 문서·코드 일치
-- [ ] 코어 6 동시 스냅샷 paper 스모크
-- [ ] coherent watermark + 필드별 freshness/sequence 품질 테스트
-- [ ] quality=partial / stale(신선도 초과) 경로 테스트
-- [ ] 02/03이 본 층 API만 읽음 (직접 REST 우회 0)
-- [ ] 대시보드가 동일 스냅샷 소비 가능
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [~] MarketContext + SymbolSnapshot + DataHealth + MarketConditionSet 스키마 문서·코드 일치 — 4타입 전부 실재+테스트, 잔여: `ObservationFrame` 미실체화(docstring 1건뿐)·MarketContext 위치 문서 불일치
+- [x] 코어 6 동시 스냅샷 paper 스모크 — `test_shadow_e2e_smoke.py:307,399` + core6 잠금 `test_config_endpoints.py:9`
+- [x] coherent watermark + 필드별 freshness/sequence 품질 테스트 — `observe/builder.py`·`quality.py`·`orderbook.py` + `test_field_lookahead.py`·`test_quality.py`·`test_orderbook_sync.py`
+- [x] quality=partial / stale(신선도 초과) 경로 테스트 — `observe/health.py` + `test_health.py`·`test_lsr_requirement_contract.py`
+- [x] 02/03이 본 층 API만 읽음 (직접 REST 우회 0) — ✅2026-08-01 arch test 잠금: `test_architecture.py::test_levels_strategy_weapons_never_import_observe_transport`(levels/strategy/weapons × transport·urllib·socket 금지) + 상수는 transport-free `observe/source_fields.py`로 분리(무기 manifest 4건 재배선)
+- [x] 대시보드가 동일 스냅샷 소비 가능 — `infra/observation_snapshots.py` → `dashboard/crypto_reader.py:2480` + `test_observation_snapshots.py`
 
 ---
 

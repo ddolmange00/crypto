@@ -108,11 +108,13 @@ invalidation, payoff, expires_at, decision_id
 
 ## 5. 완성 조건
 
-- [ ] LegSpec.trigger/confirm 평가기  
-- [ ] leg1/leg2/add 상태기계  
-- [ ] ValidityGate 배선  
-- [ ] ladder 예약  
-- [ ] shadow simulator: S1/S2 시나리오 → 05→06→07 결과 이벤트 한 바퀴  
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [x] LegSpec.trigger/confirm 평가기 — `entry/trigger.py:51-227`(registry+5 evaluator)·`invalidation.py` + `test_watcher.py`·`test_stage2_slice9_contracts.py`  
+- [~] leg1/leg2/add 상태기계 — FSM 전량 정의+테스트(`entry/lifecycle.py:96-116`), 잔여: production 생산자가 INTENT_EMITTED까지만(RISK_APPROVED~FILLED 이벤트 생산자 0 — E7 잔여와 동일), ADD leg는 05가 무장하지 않음(설계 의도)  
+- [~] ValidityGate 배선 — 05에 named gate 없음, 동등 기능은 08 소유로 이전(`manage/adds.py:887,893` fail-closed + 06 재승인) — 소유권 이동 반영해 문구 재정의 필요  
+- [x] ladder 예약 — 금액-free `allocation_frac`·`reservation_group_id`(`entry/models.py:72-73`) → `risk/engine.py:280,306` 원자 예약 + 테스트  
+- [x] shadow simulator: S1/S2 시나리오 → 05→06→07 결과 이벤트 한 바퀴 — `test_shadow_e2e_smoke.py:307,399` + `test_entry_execution.py`  
 
 ---
 

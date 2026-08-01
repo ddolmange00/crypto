@@ -40,9 +40,8 @@ code_target: 00_auto_trade/src/auto_trade/learn/
 abstain/defer/reject/error 분모, detector 원값/threshold margin, 06 초기 deny, macro/flow provenance,
 suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager 진단용이지 promotion-grade 튜닝 원장이 아니다.
 
-- [ ] **ScanDispositionRecord:** `app/scan.py`의 `frame×strategy×side`마다
-  `candidate/abstain/defer/reject/error`, typed reason, confidence/disqualifier, evidence refs, input/config/code
-  digest, event/available clocks를 append-only 저장한다. materialized scenario만 저장하는 검열을 없앤다.
+- [x] **ScanDispositionRecord:** `learn/scan_disposition.py:145,326,708`(5값 disposition·run 압축·3 guard·arsenal_digest) +
+  `app/scan.py:600,914-1134` 생산·bootstrap 배선 + 테스트 3종 (실물감사 2026-08-01 — P2-D0 첫 항 완성인데 미체크였음)
 - [ ] **DecisionContextSnapshot:** `manage/journal.py`·`infra/decision_journal.py`에 raw flow reads와 sample
   count/baseline, missing/stale reason, factor fired/not_fired/unevaluable, HTF·momentum, conviction contribution,
   event window/revision, lifecycle before/after, candidate/elected/suppressed와 policy/config digest를 보존한다.
@@ -158,13 +157,13 @@ suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager
 - [x] point-in-time/trial/AcceptanceSpec 계약
 - [x] L1 canonical event envelope/in-memory append-only ledger (4 clocks + Goal 공통
   decision/order/version references를 event identity에 결합, source-sequence alias 및 동일 event-id 내용 변조
-  충돌 거부, `X-MBX-APIKEY`/Authorization 포함 secret alias 거부;
-  durable adapter는 10과 통합 잔여)
-- [ ] L2 reconstruction
-- [~] L3 point-in-time attribution (`available_at` latest-value hard boundary 구현; multidimensional attribution 잔여)
-- [ ] L4 metrics/n_eff
-- [~] L5 trial/AcceptanceSpec (frozen spec digest, deterministic disposition, append-only trial,
-  final holdout one-use 구현; durable ledger와 campaign ancestry/cluster count 잔여)
+  충돌 거부, `X-MBX-APIKEY`/Authorization 포함 secret alias 거부.
+  괄호 잔여였던 durable adapter도 착지 완료 — `ledger.py:178 SqliteEventLedger` + `bootstrap.py:564` 배선, 실물감사 2026-08-01)
+- [~] L2 reconstruction — 회계·funding·수량 정합 실재(`attribution.py:86,146`·effect_store shadow 원장); 잔여: 전용 reconstructor·품질 flag 4종·parity report (실물감사 2026-08-01)
+- [~] L3 point-in-time attribution — attribution/markout/regret+exit_review 내구화까지 착지(표기보다 진척, 실물감사 2026-08-01); 잔여: 다차원 셀(liquidity/event/fill-quality)·`latest_available` 미배선
+- [~] L4 metrics/n_eff — `effective_n.py:84` + `test_effective_n.py` 실재; 잔여: `metrics.py` 통합 계산기·pooled LCB/UCB (실물감사 2026-08-01)
+- [~] L5 trial/AcceptanceSpec — durable ledger 착지 완료(2026-08-01 `SqliteTrialLedger` + restart 회귀);
+  **실제 잔여 = campaign ancestry/유사 trial cluster count뿐**
 - [ ] L6 folds/lookahead
 - [ ] L7 DSR/PBO/FDR/bootstrap
 - [ ] L8 stress/capacity
@@ -190,11 +189,11 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **학습루프=최중검수(§5)** — 배선 시 `/deep-review learning-loop`+`/indie-review` 교차 필수.
 > lookahead 렌즈: PIT 계약 자체(`point_in_time.py:41` `available_at<=decision_at`)는 **정확**(quant `rejected`). 문제는 미배선.
 
-- [ ] **S0-uncertain PIT 미배선 (lookahead 차단 계약 공허)** (`learn/point_in_time.py` 호출부 0, `learn/__init__.py` 미export) — `latest_available` 계약은 정확하나 **아무도 안 부름** = 미래차단 강제 없음. 오늘은 학습 미가동이라 오염 불가 but 보호도 0. → 학습 배선 시 실제 게이트에 결합 + 재검수(최고가치 `/deep-review learning-loop` 타깃). (quant S0-uncertain)
-- [ ] **S2 holdout 단일접근 가드 프로세스메모리** (`learn/trials.py:66-71,108-109`) — InMemory dict, 재시작시 리셋 → 홀드아웃 무제한 접근. AcceptanceSpec의 PBO/DSR 의미가 여기 의존. → 영속 원장. (quant S2-10)
-- [ ] **S2 insufficient인데 REJECT 확정** (`learn/acceptance.py:149-192`) — n_eff=5도 rejected 먼저 평가 → INCONCLUSIVE 아닌 **REJECT**(신뢰 하한 미달인데 전략 판정 주장). → insufficient 단락(base-rate first, thinking-bayesian). (quant S2-11)
-- [ ] **S3 isfinite 우회** (`learn/acceptance.py:121-125`) — `isinstance(value,int)`면 isfinite 스킵, float 필드에 int 전달시 검증 우회. → 타입 정규화. (quant S3-4)
-- [ ] **S1 음수 Expected Shortfall이 ACCEPT** (`learn/acceptance.py:99-133,143-196`) — `expected_shortfall_r=-999`가 finite 검사만 통과하고 상한 비교에서 우수한 값처럼 처리 → 다른 지표 통과 시 `ACCEPT` 재현. → ES 부호·하한 계약 강제. (codex 4번째 채널, 2026-07-16)
+- [~] **S0-uncertain PIT 미배선** — 부분 봉합(2026-08-01): `learn/__init__.py` export 완료(point_in_time·trials 계약 전부). 셀 라벨링은 L4c birth-fact 경로가 대체 구현(immutable 귀속)이라, `latest_available` 게이트 결합은 L3 다차원 슬라이스에서 + `/deep-review learning-loop` 재검수. (quant S0-uncertain)
+- [x] **S2 holdout 단일접근 가드 프로세스메모리** — ✅봉합(2026-08-01): `SqliteTrialLedger`(WAL·BEGIN IMMEDIATE·append-only) 신설, 재시작 후에도 spent 유지 회귀 잠금(`test_acceptance_trials_pit.py::test_sqlite_trial_ledger_holdout_access_survives_restart`). (quant S2-10)
+- [x] **S2 insufficient인데 REJECT 확정** — ✅봉합(2026-08-01): insufficient 단락이 REJECT보다 선행(실패 지표는 context reason으로 동반) + 회귀 테스트. (quant S2-11)
+- [x] **S3 isfinite 우회** — ✅봉합(2026-08-01): 필드 타입 3분법(bool 필드=bool 강제 / int 필드=int 강제 / 수치 필드=bool 거부+isfinite). (quant S3-4)
+- [x] **S1 음수 Expected Shortfall이 ACCEPT** — ✅봉합(2026-08-01): `expected_shortfall_r >= 0` 생성 시점 강제(-999 = ValueError) + 회귀 테스트. (codex 4번째 채널)
 
 ## 3-part 설계 반영 (2026-07-17 — 부트스트랩 졸업 판정 소유, lead 실코드 재검증)
 
@@ -210,9 +209,9 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [x] `CalibrationStore.lookup(CellKey, now) → EdgeEstimate`를 05 EntryPreparationService 단일 생산경로에 배선. 졸업 셀=실측 n_eff+shrunk band, 미조회/미졸업=typed `graduated=False,n_eff=0` bootstrap. (E5c)
 - [x] `BindingTelemetry`: approve는 effect prepare와 같은 SQLite transaction에 exactly-once append, deny는 반환 전 durable append. cell_key·constraint_bindings/reasons·arming_state·observed_at을 보존한다. (E5c)
 
-### acceptance 결함 봉합 (findings 3·4·5)
-- [ ] insufficient 단락(INCONCLUSIVE) → rejected 평가 **앞**(n_eff=5∧LCB≤0 → INCONCLUSIVE, REJECT 아님).
-- [ ] `expected_shortfall_r >= 0` 강제(es=-999 ACCEPT 봉합) · isfinite int 우회 제거(bool 함정 포함).
+### acceptance 결함 봉합 (findings 3·4·5) — ✅2026-08-01 전부 봉합(위 검수 반영 절과 동일 건)
+- [x] insufficient 단락(INCONCLUSIVE) → rejected 평가 **앞**(n_eff=5∧LCB≤0 → INCONCLUSIVE, REJECT 아님).
+- [x] `expected_shortfall_r >= 0` 강제(es=-999 ACCEPT 봉합) · isfinite int 우회 제거(bool 함정 포함).
 
 ### 확장 (채택)
 - [ ] 강등 셀 = RESTRICT(삭제 아님 — survivorship 방지) · 졸업 만료/regime drift 재검토(expires_at) · 전이 ancestry digest chain.

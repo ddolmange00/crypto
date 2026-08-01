@@ -127,14 +127,16 @@ StrategyOpinion:
 
 ## 5. 완성 조건
 
-- [ ] StrategySpec + Opinion 스키마 (detections·confluence_score·grade 포함)
-- [ ] **엔진 = 탐지기 어댑터** (탐지만, 발주 권한 없음)
-- [ ] **조합기: 1..N 탐지 → 연속 evidence breadth/grade** — 보편 하드 K가 없고 상관그룹 중복이 감쇠됨을 테스트
-- [ ] 결측·모순·불충분 evidence → 명시적 ABSTAIN 테스트
-- [ ] StrategySpec ↔ ScenarioBlueprint 전단사 및 unknown fail-closed 테스트
-- [ ] 파일럿 3전략 이상 Opinion 생성 (A_pullback_swing, B_breakout_day, S_sweep_reversal_swing)
-- [ ] CANDIDATE → 고유 04 Blueprint 연결 스모크
-- [ ] 로스터 33 id와 문서 동기화 스크립트/테스트
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [~] StrategySpec + Opinion 스키마 — 스키마 자체는 완료(`strategy/spec.py`·`models.py:207-283`+테스트), 단 문구의 confluence_score·grade는 S9-7 승인으로 **삭제된 필드**(문구 stale)
+- [x] **엔진 = 탐지기 어댑터** (탐지만, 발주 권한 없음) — `strategy/detector.py:44-51` Protocol + arch test `test_architecture.py:16,31`
+- [~] **조합기: 1..N 탐지 → 연속 evidence** — 하드 K 부재+그룹내 max 감쇠 완료(`confluence.py:24-29`+테스트), breadth/grade는 삭제됨(문구 stale)
+- [x] 결측·모순·불충분 evidence → 명시적 ABSTAIN 테스트 — `confluence.py:136-155` + `test_confluence.py:99,109`
+- [x] StrategySpec ↔ ScenarioBlueprint 전단사 및 unknown fail-closed 테스트 — `registry.py:27-44` + `test_registry.py` + boot 불변식(`manifest.py:318`)
+- [x] 파일럿 3전략 이상 Opinion 생성 (A_pullback_swing, B_breakout_day, S_sweep_reversal_swing) — 3종 전부 ACTIVE + `test_pilot_detectors.py`
+- [x] CANDIDATE → 고유 04 Blueprint 연결 스모크 — `app/scan.py:482→829` + `test_materializer.py`·`test_scan.py`
+- [ ] 로스터 33 id와 문서 동기화 스크립트/테스트 — 미구현. 현행 roster=**19 ACTIVE**라 "33" 수치 자체도 stale(재정의 필요)
 
 ---
 

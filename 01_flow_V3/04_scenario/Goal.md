@@ -628,17 +628,19 @@ Arbiter                 → 비용후 edge/capacity/portfolio 충돌로 SELECT|D
 
 시나리오 층이 “됐다”고 말하려면 최소:
 
-- [ ] 도면에 **situation_archetype + legs[].trigger/confirm/anchor** 가 있다 (가격만 아님)  
-- [ ] leg2는 구조 앵커 우선, fraction은 fallback+reason  
-- [ ] SL = 구조 무효 + 버퍼, enter2와 glue 안 붙음  
-- [ ] CapitalPlan 2층(총예산·분배·split_reason) 존재  
-- [ ] 강도 밴드에 따라 분배가 달라진다  
-- [ ] add_ons가 사건 기반으로 0개 이상 정의 가능 (A_resist_* 최소 2종 템플릿)  
-- [ ] leg2 체결 전 SetupValidityGate  
-- [ ] 전 leg+add 합산 예산 장부  
-- [ ] strategy_id 풀네임 없이 생성 불가  
-- [ ] 스캔 실패가 활성 도면을 NO PLAN으로 위장하지 않음  
-- [ ] paper 스모크: S1·S2·S4 각 1전략 이상 도면 생성·leg 전이
+> 2026-08-01 실물 동기화 감사 — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [~] 도면에 **situation_archetype + legs[].trigger/confirm/anchor** 가 있다 — trigger/confirm/anchor 완비(`scenario/models.py:52-87`), `situation_archetype` 필드만 부재(blueprint_id에 암묵 — 명시 필드 여부 재판정 필요)  
+- [x] leg2는 구조 앵커 우선, fraction은 fallback+reason — `geometry_primitives/ladder.py:11-17`(실구조 rung, degenerate→단일leg) + `test_ladder_primitive.py`  
+- [x] SL = 구조 무효 + 버퍼, enter2와 glue 안 붙음 — `InvalidationSpec`+`geometry.py:55`·`ladder.py:104 boundary_margin` + 테스트  
+- [x] CapitalPlan 2층(총예산·분배·split_reason) 존재 — `AllocationPlan`(`models.py:334-354`), 총량은 06 소유  
+- [x] 강도 밴드에 따라 분배가 달라진다 — `ladder.py:89-90` high_conf 0.55/low_conf 0.80 + `test_ladder_primitive.py:55,68,78`  
+- [~] add_ons가 사건 기반으로 0개 이상 정의 가능 — 사건 2종 실재하나 **08 소유**(`manage/adds.py:826-882` retest/continuation), 04 도면 `AddSpec` 필드는 부재(소유권 이동 반영 필요)  
+- [x] leg2 체결 전 SetupValidityGate — 이름은 없으나 실질 게이트 실재(`adds.py:887,893` fail-closed + 06 재승인 `risk/management.py:228`) + `test_management_intent.py:690-723`  
+- [x] 전 leg+add 합산 예산 장부 — `AllocationPlan.__post_init__`(합≤1.0)+`ScenarioCandidate:461` 일치 강제 + 06 차감  
+- [x] strategy_id 풀네임 없이 생성 불가 — `registry.py` exact lookup + `test_registry.py`·`test_materializer.py:390`  
+- [x] 스캔 실패가 활성 도면을 NO PLAN으로 위장하지 않음 — `scenario_store.py`(만료 삭제만, 상태 플립 없음) + `test_scenario_store.py:400,443`  
+- [x] paper 스모크: S1·S2·S4 각 1전략 이상 도면 생성·leg 전이 — `test_materializer.py:190,297,321,352` + `test_shadow_e2e_smoke.py`
 
 ---
 

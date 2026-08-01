@@ -107,13 +107,15 @@ PYTHONPATH=00_auto_trade/src python -m auto_trade.app
 
 ## 5. 완성 조건
 
-- [ ] 루프 표가 코드 entry와 1:1  
-- [ ] 각 루프가 하위 층 함수만 호출 (비즈니스 로직 0)  
-- [ ] thread supervisor 또는 동등 감시  
-- [ ] supervisor와 다른 failure domain의 외부 process liveness 검사  
-- [ ] loop×store 쓰기 권한·failure matrix·bounded backpressure 테스트  
-- [ ] paper/testnet only boot 검증  
-- [ ] 대시보드/텔레그램이 01·04를 읽기만 함  
+> 2026-08-01 실물 동기화 감사(체크=코드+테스트 실재 확인분만) — 증거 상세: `pipeline/results/session_20260801_flowv3_checkbox_realsync.md`
+
+- [~] 루프 표가 코드 entry와 1:1 — 코드 레지스트리 실재(`app/worker_group.py:160-262`), §2.2 표가 stale(reconcile은 boot 단계, admin/export 루프 부재)  
+- [ ] 각 루프가 하위 층 함수만 호출 (비즈니스 로직 0) — 미달: `app/` 15,010행 중 manage_execution 5,859·entry_execution 1,371 등 도메인 로직 상주, arch test는 5파일만 검사  
+- [x] thread supervisor 또는 동등 감시 — `app/supervisor.py` + `tests/auto_trade/app/test_supervisor.py`  
+- [~] supervisor와 다른 failure domain의 외부 process liveness 검사 — `crypto_ctl.py:374` 간접 추론만, heartbeat artifact·상시 watchdog 부재  
+- [~] loop×store 쓰기 권한·failure matrix·bounded backpressure 테스트 — crash matrix 실재(`test_shadow_x10_crash.py` 10종), bounded backpressure 부재  
+- [x] paper/testnet only boot 검증 — `RuntimeMode`=SHADOW 단일 + `test_config_endpoints.py:25`(live mode 표현 불가)  
+- [x] 대시보드/텔레그램이 01·04를 읽기만 함 — `crypto_reader.py:2480` RO 직독 · `telegram_desk.py`(kill authority만 mutate) + `test_telegram_desk.py`  
 
 ---
 

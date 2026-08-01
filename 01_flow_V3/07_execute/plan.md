@@ -128,12 +128,12 @@ open order/position reconcile, safety scan, 대표님 cutover 승인이 확인�
 - [x] shadow fill/queue/adverse-selection 조사
 - [x] X1 models/digest
 - [x] X2 in-memory one-use core
-- [~] X3 durable effect ledger (reservation+approval+outbox 원자 prepare, approval/client-id CAS,
-  restart/concurrency, owner fencing 완료; submit 결과 event/UNKNOWN/terminal reconcile 잔여)
-- [~] X4 lifecycle/reconcile (UNKNOWN 분리, legal transition, cancel/reject 뒤 late-fill 수렴,
-  durable projection 구현; 실제 adapter query loop 잔여)
-- [~] X5 partial/protection (누적 fill·보호 debt 단조 reducer와 SQLite restart 복원 구현;
-  position aggregate/native protection rearm adapter 잔여)
+- [x] X3 durable effect ledger — 잔여로 적힌 submit event/UNKNOWN/terminal reconcile 착지 완료
+  (`effect_store.py:3631 terminalize_unknown_orders`·`:818-864` settled sweep + 테스트, 실물감사 2026-08-01)
+- [~] X4 lifecycle/reconcile — 상태기계·수렴 완료(테스트 6종); "실제 adapter query loop"는 구조확정 4(외부 adapter 0)로
+  무의미해진 문구(`effect_store.py:3514` 주석 자인) — 문구 재정의 필요
+- [x] X5 partial/protection — 잔여로 적힌 position aggregate·native rearm 착지 완료
+  (`risk/portfolio_reducer.py:389,421`·`app/manage_execution.py:4514-4526` + 테스트, 실물감사 2026-08-01)
 - [x] X4b 보호 stop/TP 트리거 시뮬 (07-17 슬라이스12 33f23f3 — working_type 계약·TP=trigger clamp·
   보호 credit 주문별 원장화·protection_lost. §X4b 헤더·세션결과 참조)
 - [x] X5b/X5c/X5b-b 보호주문 경로 substrate+관리 prepare 레인 (07-17 슬라이스4·5 — §X5b 헤더 참조)
@@ -142,8 +142,9 @@ open order/position reconcile, safety scan, 대표님 cutover 승인이 확인�
 - [x] X7 passive shadow (07-18 슬라이스26 — queue_model.py: back-of-queue·strict 초과·worst-adverse markout·as_of terminal·gap fail-closed·front/back telemetry. X9 배선 차단항 3건=markout↔X6 부호 단일화·book watermark 가드·maker fee flow-through. 결과=session_20260718_stage2_slice26)
 - [-] X8 testnet adapter (폐기 — 구조확정 4)
 - [x] X9 integration (2026-07-18 슬라이스37 — app composition과 durable shadow effect path)
-- [x] X10 stress/property (2026-07-18 슬라이스40 — crash/fault-injection integration suite)
-- [ ] legacy migration/delete
+- [x] X10 stress/property (2026-07-18 슬라이스40 — crash/fault-injection integration suite; property-based
+  hypothesis 무작위 행렬은 미포함 — 문구 부연이 crash/fault로 한정하므로 유지, 2026-08-01 실물감사)
+- [x] legacy migration/delete — V2 `5dbc104` purge, `trade/execute/**` .py 0건 (실물감사 2026-08-01)
 
 ## 5. 검증 명령
 
@@ -163,19 +164,19 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
 > ✅ 확인된 강점: mainnet 실주문 누수 **미발견** — `EffectEndpoint.__post_init__`(`infra/endpoints.py:32-33`)이 demo-fapi 아니면 서명 전 RuntimeError, RuntimeMode에 live 없음(`config.py:26-29`). 공개 GET만 mainnet(정책 허용).
 
-- [ ] **S2 보호주문 구성 불가 (첫 체결이 런타임 벽돌)** (`execute/models.py:233,274,307`) — `PROTECT`/`REDUCE`를 ValueError 거부 + `reduce_only=False` 하드코딩 → `reduce_only=True` 구성불가, `ProtectionEvent` 생산자 0. 청산버퍼 보증이 **미배치 stop 전제** + `protection_debt=cumulative_filled`로 첫 체결 후 모든 진입 영구거부(`risk/engine.py:83`). → 보호/축소 주문 경로 + `ProtectionEvent` 생산자 구현. (safety S2-1) ★최우선
-- [ ] **S1 단일경로 미강제** (`execute/models.py:222-241`, `infra/effect_store.py:122-129`) — `build_approved_order`가 intent↔approval identity만 검사, kill/heat/liquidation 재평가 없음. `prepare`가 kill 재검사 없음 → 위조 `RiskApproval`로 risk 게이트 우회 가능. → prepare/build_approved_order를 risk 발급토큰 없이 호출불가 + store가 approval digest/policy 재검증 + claim 없는 outbox drain 금지. (그록 S1 + safety)
-- [ ] **S2 venue 수량 필터 부재 (raw qty 제출)** (`execute/models.py:250-251` 설계됨·미배선, `app/entry_service.py:104`) — step/tick/minQty/minNotional 전무, `payload_digest`가 미양자화 qty 검증(제출자가 양자화 불가). → venue filter model + 양자화 후 digest 재계산. (safety S2-2)
-- [ ] **S2 예외 메시지 substring 제어흐름** (`app/entry_service.py:108-110`) — "risk cap exceeded" 문자열 매칭으로 분기, 메시지 rename시 조용히 깨짐. → typed exception. (safety S2-4)
-- [ ] **S2 latent — portfolio-version 변경시 raise (liveness trap)** (`risk/engine.py:212-214`→`entry_service.py:109`→`loops.py:71-74`) — 같은 intent 새 version → 같은 client_order_id → ApprovalConflict 영구 재raise, leg 영구 멈춤. → version-독립 재시도 경로. (safety S2-7)
+- [x] **S2 보호주문 구성 불가** — ✅해소(실물감사 2026-08-01): `models.py:250` reduce_only 필드화·`protection.py:40` 보호빌더·`:80` ProtectionEvent 생산자 + `test_protection.py:87` 첫체결→보호→진입허용 (safety S2-1)
+- [x] **S1 단일경로 미강제** — ✅해소(실물감사 2026-08-01): claim이 durable 최신 kill/portfolio/bracket/health를 트랜잭션 내 재확인(`effect_store.py:2220 _durable_denial_reason`·`:5584-5629`) + `test_effect_store.py:1169-1427` (그록 S1 + safety)
+- [x] **S2 venue 수량 필터 부재** — ✅해소(위치 이동, 실물감사 2026-08-01): 양자화가 06 사이징 소유(`risk/sizing.py:385-401`·`models.py:581-618 quantize_quantity` Decimal floor) + `test_venue_quantity_filter.py`·`test_venue_bracket.py` (safety S2-2)
+- [x] **S2 예외 메시지 substring 제어흐름** — ✅해소(실물감사 2026-08-01): typed `except ReservationCapExceeded`(`entry_service.py:278`), `in str(exc)` 0건 (safety S2-4)
+- [~] **S2 latent — portfolio-version 변경시 raise (liveness trap)** — 구조 잔존(version이 digest 포함+client_order_id는 version 비의존 = same-key/different-payload reject), 완화=intent TTL 만료 후 새 intent_id 재무장. **영구 정지 여부는 정적 판독 확정 불가 — 실측 probe 필요**(2026-08-01 실물감사 uncertain) (safety S2-7)
 
 **codex 4번째 채널 추가 (2026-07-16, lead 재대조 — 상세 = `pipeline/results/session_20260716_codex_4th_channel_review.md`):**
-- [ ] **S0 kill claim TOCTOU** (`infra/effect_store.py:324-390`, `execute/approval.py:105-120`) — claim이 최신 kill/portfolio를 원자 재확인 안 하고 이전 `ApprovalContext`만 검사. **R2 kill 생산자 추가해도 이 race 잔존.** → claim 트랜잭션이 durable 최신 kill/portfolio/bracket/health 직접 읽고 CAS. (codex S0, PLAUSIBLE) ★배선 전 필수
-- [ ] **S1 outbox/reservation dead-end** (`infra/effect_store.py:60-115,356-390`) — reservation `expires_at` DB 미저장 + 상태 갱신 producer 부재. crash 후 outbox `CLAIMED` 고정, RESERVED가 group/portfolio/cluster/margin cap 영구 소비. → 완전 상태전이 + crash recovery. (codex S1)
-- [ ] **S1 float dust 보호부채 영구 양수** (`execute/lifecycle.py:213-215`, `risk/engine.py:83-84`) — fill 0.30000…4 − protected 0.3 = 5.5e-17, exact `>0` 비교 → 완전 보호돼도 진입 영구차단. → venue step 정규화 후 비교(safety S2-1 정밀 확장). (codex S1)
-- [ ] **S1 동시 watcher 다른 order identity** (`entry/watcher.py:203-219`, `entry/idempotency.py:57-77`) — 같은 `ARMED` runtime을 frame A/B 동시평가 → 같은 intent_id·다른 payload_digest → 다른 reservation/client-order (dup guard 완전일치만 거부). → `(scenario_id,leg_id)` revision CAS 단일 트랜잭션. (codex S1, safety S1-2 동시성 확장)
-- [ ] **S1 intent 후 invalidation 소실 / cancel·partial 경합** (`entry/watcher.py:144-165`, `entry/lifecycle.py:109-157`) — 준비된 주문이 무효화 후 진행 가능 / `CANCEL_PENDING+PARTIAL_FILL` 후 정상 cancel ACK가 illegal transition 예외. → 상태전이 완결. (codex S1)
-- [ ] **S1 critical tick 예외 supervisor 미전달** (`app/loops.py:64-85`, `app/supervisor.py:150-196`) — loop가 예외 문자열 삼킴, supervisor는 worker 종료만 감지 → restart budget/GIVEN_UP 영구 미작동. → critical 예외 전파. (codex S1)
+- [x] **S0 kill claim TOCTOU** — ✅해소(실물감사 2026-08-01): claim 트랜잭션이 durable 최신 상태 재확인(`effect_store.py:2220,5584`) + `test_effect_store.py:1169 kill_trips_between_prepare_and_claim`·`test_entry_execution.py:906,1190` (codex S0)
+- [x] **S1 outbox/reservation dead-end** — ✅해소(실물감사 2026-08-01): expires_at DB 영속(`effect_store.py:658-664`)·상태전이 producer(`:1391-1542`)·reaper(`:173,414`) + 테스트 (codex S1)
+- [x] **S1 float dust 보호부채 영구 양수** — ✅해소(실물감사 2026-08-01): `math.isclose(abs_tol=1e-12)`(`effect_store.py:650`) + same-float 복사(`protection.py:80`) + `test_protection.py:166,501` (codex S1)
+- [x] **S1 동시 watcher 다른 order identity** — ✅해소(실물감사 2026-08-01): revision CAS(`watcher.py:252-256` decision_id에 arming revision, `lifecycle.py:152-153` +1 전진) + `test_scenario_store.py:306,332` (codex S1)
+- [x] **S1 intent 후 invalidation 소실 / cancel·partial 경합** — ✅해소(실물감사 2026-08-01): 전 비terminal 상태 invalidation 합법(`test_lifecycle.py:83,98`) + cancel/partial 경합 테스트(`execute/test_lifecycle.py:130`·`test_passive_fill.py:196-220`) (codex S1)
+- [~] **S1 critical tick 예외 supervisor 미전달** — **잔존**(실물감사 2026-08-01 재확인): worker 사망 경로는 escalate 되나 `app/loops.py:71-78` tick 예외 삼킴 그대로, `_consecutive_failures` 소비자 0 → 00_app Task 4.8과 동일 건 (codex S1)
 
 ## 3-part 설계 반영 (2026-07-17 — 기존구현 검토+보완+설계, lead 실코드 재검증)
 
@@ -185,34 +186,34 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 
 > codex 구현 + 3렌즈 1R + grok 2R — S0=0·debt exact 0(same-float `.hex()` 대조)·진입 digest byte-보존. **배선 잔여(별도 슬라이스 — 필수)**: ①**X5b-b 관리 prepare 레인**(prepare 미-action-aware → 보호가 진입 cap에 DENIED 가능 + reservation_id 충돌로 SL+TP 브래킷/재arm 불가 — 3채널 공통, 배선 시 S1) ②데드맨 + terminal 잔여 fill 보호(PARTIAL→CANCELED 갭) ③protection_lost producer(취소된 stop이 보호로 위장) ④adapter 계약(reduce_only 존중·Binance closePosition=qty 미지정·planned-projection 전달) ⑤**⚠️TIGHTEN 경로는 현 빌더 재사용 금지** — 방향 가드 피벗이 avg_fill이라 이익측 트레일/본절 stop 과차단(초기 arm 전용). PROTECT-초기 vs TIGHTEN 분리 또는 mark+no-retreat 피벗(grok 2R).
 
-- [ ] `OrderKind` 확장: STOP_MARKET / TAKE_PROFIT_MARKET (reduce_only, closePosition=true).
-- [ ] `ManagementApproval` 모델 신설(08 발원: position_id·side·reduce_qty·new_stop) — `RiskApproval`은 진입 전용(approved_entry_price·intent 매칭)이라 분리. 06은 증가만 게이트.
-- [ ] `build_protective_order`/`build_reduce_order`(reduce_only=True) 신설 — 진입빌더(models.py:233 거부)와 분리.
-- [ ] **ProtectionEvent 생산자**: 진입 FILLED/PARTIAL 이벤트 → 07이 `closePosition=true` STOP_MARKET 배치 → ack 시 `ProtectionEvent(protected_quantity = projection.cumulative_filled_quantity)` emit — **같은 float 복사 → debt exact 0 → float dust 원천소멸**(별도 정규화 최소화).
-- [ ] 데드맨 타이머: protection_debt>0가 T 초과 지속 → PROTECTIVE_ONLY/flatten 에스컬레이션(신규진입 차단만으론 이미 열린 미보호 포지션 못 지킴). supervisor(I7) 배선.
-- [ ] 테스트: 첫 체결→보호배치→debt==0→후속 진입 허용(현 영구deny 반증) / partial 재arm / T초과 에스컬레이션.
+- [x] `OrderKind` 확장: STOP_MARKET / TAKE_PROFIT_MARKET — `execute/models.py:30-31,139-140` + `test_protection.py:188,474` (실물감사 2026-08-01)
+- [x] `ManagementApproval` 모델 신설 — `execute/models.py:164-209` + `test_protection.py:208,264` (실물감사 2026-08-01)
+- [x] `build_protective_order`/`build_reduce_order` 신설 — `execute/protection.py:19,40` + `test_protection.py`(6 테스트) (실물감사 2026-08-01)
+- [x] **ProtectionEvent 생산자** — `protection.py:53-90`(ack)·`:93-162`(lost)·`:172-196`(consumed) + `lifecycle.py:187-209` + `test_protection.py:87,116,501` (실물감사 2026-08-01)
+- [x] 데드맨 타이머 — **정정(2026-08-01 lead 재검증, 감사 PARTIAL 반증)**: 시간 축은 recovery.py가 아니라 kill tick에 실재 — debt 지속 3 kill-tick 디바운스 후 durable kill trip(`app/ticks.py:109-128 _RECOVERY_ESCALATION_DEBOUNCE_TICKS` + `apply_recovery_kill`, 2026-07-21 kill-flap 수정에서 도입)
+- [x] 테스트: 데드맨 포함 전부 실재 — `test_protection.py:87,116` + `test_kill_recovery_flap.py:77`(transient 무-trip)·`:94`(sustained debt → 디바운스 후 trip)
 
 ### X5c 보호 outbox 별도 레인 (구조확정 2 "kill 불차단")
 
-- [ ] claim action-aware: `action∈{PROTECT,REDUCE}`는 kill/portfolio/bracket/health/version denial **전부 스킵**(`_denial_reason` 진입전용화). 
-- [ ] 테스트: kill trip 중 PROTECT claim → 통과 / 진입 claim → DENIED / 리스크감소 06 미경유.
+- [x] claim action-aware: `action∈{PROTECT,REDUCE}` denial 전면 스킵 — `effect_store.py:5592,2029,2221` + `test_protection_claim.py`·`test_manage_reduce_claim.py` (실물감사 2026-08-01)
+- [x] 테스트: kill 중 PROTECT 통과/진입 DENIED/리스크감소 06 미경유 — `test_manage_kill_exit.py`·`test_entry_execution.py:906,1190` (실물감사 2026-08-01)
 
 ### X2b venue filter 양자화 (S2 — build 이전)
 
-- [ ] filters(step/tick/minQty/minNotional): 순서 = approval.quantity → quantize → notional/risk 재검(models.py:245-251) → digest. `entry_service.py:104` raw 제출 제거.
-- [ ] `protection_debt` 비교도 step 기준 tol(보완 — X5b same-float로 대부분 소멸).
+- [x] filters 양자화 후 digest — 06 사이징 소유로 착지(`risk/sizing.py:394-401` → digest) (실물감사 2026-08-01)
+- [x] `protection_debt` 비교 tol — 절대 tol 등가 채택(`effect_store.py:650 abs_tol=1e-12`, same-float 경로로 대부분 소멸 — 문서 자체 예고와 일치) (실물감사 2026-08-01)
 
 ### X4b 보호stop/TP 체결 시뮬 (★부트스트랩 순환 차단)
 
 > **X5b-b 검수 이관 필수 계약(2026-07-17 슬라이스5, 양 렌즈 S2 latent)**: ①`prepare_management`가 만드는 보호주문 자체 projection은 **protection_debt 합산에서 제외**(action 구분 없이 전체 합산하면 STOP fill 기록 시 debt 날조→진입 차단) ②adapter는 reduce_only 존중·Binance closePosition=quantity 미지정 ③protection_lost producer(취소 stop이 보호로 위장하는 monotonic 마스킹 해소) ④브래킷 레그별 distinct management_approval_id(08 producer 계약) ⑤I3b reaper는 NULL reservation approval NULL-guard.
 
-- [ ] shadow가 진입만 체움 → **stop/TP 트리거 해소 없이는 청산 net-R 부재 → 셀별 n_eff 졸업 불가 = 구조확정 3 부트스트랩 순환.** public trade/book으로 stop/TP 트리거 결정론 시뮬 신설.
-- [ ] X7(passive/maker fill)은 아키타입 LIMIT 진입(impulse shallow limit·breakout retest)의 부트스트랩 전제 — 명시 승격.
-- [ ] 테스트: 진입→stop→net-R 음수 / TP→양수, seed 결정론.
+- [x] stop/TP 트리거 결정론 시뮬 신설 — `execute/shadow.py:425-520` + `test_protective_trigger.py`(16 테스트) (실물감사 2026-08-01)
+- [x] X7 passive/maker fill 명시 승격 — `execute/queue_model.py` + `test_passive_fill.py` (실물감사 2026-08-01)
+- [x] 테스트: 진입→stop→net-R 음수 / TP→양수, seed 결정론 — `test_shadow_e2e_smoke.py:399`·`test_protective_trigger.py:278,523` (실물감사 2026-08-01)
 
 ### 동시성 (codex S1 잔여 착지)
 
-- [ ] `(scenario_id, leg_id)` UNIQUE + revision CAS(effect_store) — 동시 frame이 다른 payload_digest 생성 못 하게. ApprovedOrder가 3키 보유(models.py:119-121) 확인.
+- [x] `(scenario_id, leg_id)` UNIQUE + revision CAS — `effect_store.py:1450` 인덱스·`:844-854` UNIQUE + `watcher.py:252` CAS + 테스트 (실물감사 2026-08-01)
 
 ### §3 처분 추가
 - `execute/approval.py` `SqliteApprovalLedger` → effect_store로 흡수 후 폐기(2중 durable ledger 이원화 제거). `_denial_reason`은 I3c durable 대체+X5c action-aware로 재설계.

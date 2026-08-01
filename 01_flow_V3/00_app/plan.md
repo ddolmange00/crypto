@@ -449,11 +449,11 @@ python3 scripts/diagnostics/safety_invariant_check.py
 - [x] RuntimeController/CadencedLoop GREEN
 - [x] TaskSupervisor GREEN (2026-07-16, async non-overlap, rolling restart budget,
   critical GIVEN_UP callback, stop suppression)
-- [~] integration/restart/backpressure tests (05→06→07 atomic prepare service와 replay/deny 구현;
-  01→04 및 claim/fill/management 통합 잔여)
-- [ ] external watchdog ops wiring
-- [ ] paper shadow smoke
-- [ ] cutover runbook dry-run
+- [~] integration/restart/backpressure tests — 01→04·claim/fill/management 통합은 착지 완료
+  (`test_shadow_e2e_smoke.py:307,399`·`test_shadow_x10_crash.py`·`test_manage_pending_restart.py`), **실제 잔여 = bounded backpressure뿐** (2026-08-01 실물감사)
+- [ ] external watchdog ops wiring — `crypto_ctl.py:374` 간접 추론만, `infra/watchdog`·heartbeat artifact 부재
+- [x] paper shadow smoke — `tests/auto_trade/app/test_shadow_e2e_smoke.py:307,399` + 라이브 가동 중 (실물감사 2026-08-01)
+- [-] cutover runbook dry-run — 실 cutover 2026-07-20 05:04 완료(PHASE.md)로 dry-run 대상 소멸, runbook 문서만 미작성
 
 ## 11. 다음 실행점
 
@@ -467,10 +467,10 @@ python3 scripts/diagnostics/safety_invariant_check.py
 > **★경계 확정 (00↔infra I5b)**: 00 `composition.py` = weapons discovery→3레지스트리 조립→**boot 불변식 7**(construction-time, 위반=`WeaponAssemblyError` 기동실패) / infra startup step-2 = `config.strategy_ids ⊆ manifest id`(runtime-time, 위반=`RecoveryState.FAILED`+entry 미기동). 조립 id-set은 reconcile 전에 BootPort 주입.
 > **★PortfolioRiskSnapshot 생산자(전 repo 생산 0 — 재확인)**: 00이 필드 손조립 금지(version-coherence 3축 짝짓기 = I3c 동종 TOCTOU 도메인 판정) → **risk/07 read-model reducer 신설**이 fold(projection+mark+stop+reservations+AuthorityVersionStore), 00은 `PortfolioSnapshotPort.current(watermark)` 프로토콜 소비만. tick당 단일 coherent watermark pin.
 
-- [ ] **Task 4.6 weapons discovery** — composition.py: `weapons/*/manifest.py` 스캔→`WEAPON` 수집→3레지스트리 조립→불변식 7(⑤declared_trigger_keys⊆evaluators 포함)→위반=기동실패. ⑦weapon간 import 금지=arch test. id-set을 BootPort 주입→infra step-2 소비.
+- [x] **Task 4.6 weapons discovery** — composition.py: `weapons/*/manifest.py` 스캔→`WEAPON` 수집→3레지스트리 조립→불변식 7(⑤declared_trigger_keys⊆evaluators 포함)→위반=기동실패. ⑦weapon간 import 금지=arch test. id-set을 BootPort 주입→infra step-2 소비. ✅실물감사 2026-08-01: `app/composition.py:67-197`·`strategy/manifest.py:199-225` + `test_composition.py:184,204,236,292-335`
 - [ ] **Task 4.7 RecoveryDecision 배선** (그록 S1 봉합) — `ReconcileReport` bool 평탄화 제거→`RecoveryDecision(state+actions)` 운반. RecoveryState→RuntimePhase 매핑(FAILED→FAILED·HALT_NEW/PROTECTIVE_ONLY→DEGRADED). workers에 allow_new+allow_reduce_only 액션셋 전달. AuthorityVersionStore→recovery 입력(I3c 착지 후).
-- [ ] **Task 4.8 loop 실패 escalation** (codex R8 봉합) — CadencedLoop critical flag+연속실패 budget→초과 시 raise(supervisor 경유, 현 문자열 삼킴 `loops.py:71-74` 제거). noncritical GIVEN_UP→DEGRADED 통지(조용한 STOPPED 금지). **단일 phase reducer**(recovery+loop+worker health → RuntimePhase — 병렬 실패경로 원천 제거).
-- [ ] **Task 4.9 PortfolioSnapshotPort** — ports.py 프로토콜 선언(00), concrete reducer=risk/07 신설(00 조립 금지). watch/manage tick 1회 호출→prepare/manage thread.
+- [~] **Task 4.8 loop 실패 escalation** (codex R8 봉합) — **핵심 착지 2026-08-01**: CadencedLoop critical flag+연속실패 예산(5)→`LoopEscalation` raise→supervisor 재시작 예산→GIVEN_UP→kill trip(`loops.py`+`worker_group.py` critical 표 주입) + AppHealth에 per-loop health 노출(`types.py AppHealth.loops`·`runtime.health()`) + 회귀 테스트 2종(`test_loops_architecture.py`). **잔여 = 단일 phase reducer**(AppHealth에 kill_state/data_state 미편입) · noncritical GIVEN_UP→DEGRADED 통지.
+- [x] **Task 4.9 PortfolioSnapshotPort** — ports.py 프로토콜 선언(00), concrete reducer=risk/07 신설(00 조립 금지). watch/manage tick 1회 호출→prepare/manage thread. ✅실물감사 2026-08-01: `app/ports.py:77-84`·`risk/portfolio_reducer.py:208`·`app/ticks.py:602-614` + `test_portfolio_reducer.py`
 - [ ] **Task 4.10 shutdown+이전** — runtime.stop/WorkerGroup.stop에 deadline(hang worker 무한블록 차단). EntryPreparationService 이전(app=ports-only). substring→I3d typed isinstance.
 - [ ] 확장: `TickContext`에 as_of/version = coherence 토큰(cross-tick torn-read 차단) · proof manifest를 health heartbeat 페이로드 겸용(외부 watchdog 단일 artifact).
 - [ ] ports.py 확장: ScenarioWatchPort/PositionManagePort/HealthSink/AlertPort 등(plan Task 2.2 약속분, 현 4개뿐) + AppHealth에 kill_state/data_state/loops(현재 누락).

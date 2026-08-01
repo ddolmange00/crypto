@@ -362,14 +362,17 @@ entry/manage 공용 `LatestMarketContext` 소비는 존재한다. 그러나 로�
 묶여 keyless runtime에는 producer가 없고, `conditions.py`의 `EVENT_WINDOW`는 여전히
 `no_feed(o6_macro_calendar_unbuilt)`다. risk approval/journal에도 event revision·multiplier·fallback이 없다.
 
-- [ ] `observe/macro_calendar.py`의 네트워크 불필요 일정 판정을 credential-free publisher로 분리하고
+- [x] `observe/macro_calendar.py`의 네트워크 불필요 일정 판정을 credential-free publisher로 분리하고
   `app/bootstrap.py`·`app/worker_group.py`에서 항상 조립한다. Finnhub/FRED numeric field 수집만 credential 조건부다.
-- [ ] versioned `EventWindowFact(event_kind, window, scheduled_at, resolved_at, available_at,
+  ✅실물감사 2026-08-01: `observe/event_window.py:346-417` + `bootstrap.py:530-539` 무조건 조립 + `test_event_window.py`·`test_macro_calendar.py`
+- [x] versioned `EventWindowFact(event_kind, window, scheduled_at, resolved_at, available_at,
   context_revision, source_status, schedule_digest, schedule_exhausted)`를 단일 사실 계약으로 만든다.
-- [ ] `observe/latest_context.py`에 monotonic revision/CAS를 두어 older publication을 거부하고 restart 뒤에도
-  revision·nested timestamp coherence를 검증한다.
-- [ ] `observe/conditions.py`는 EVENT_WINDOW 사실만 snapshot/scenario에 싣는다. 전략별 hard disqualifier와
+  ✅실물감사 2026-08-01: `observe/event_window.py:135-204` + 6-way source_status + `test_event_window.py`
+- [~] `observe/latest_context.py`에 monotonic revision/CAS를 두어 older publication을 거부하고 restart 뒤에도
+  revision·nested timestamp coherence를 검증한다. — older 거부·CAS 실재(`latest_context.py:98-116`+테스트), revision은 in-process 전용으로 설계 변경(restart 동일성은 schedule_digest로 대체)
+- [x] `observe/conditions.py`는 EVENT_WINDOW 사실만 snapshot/scenario에 싣는다. 전략별 hard disqualifier와
   risk size-only 정책은 분리하며, overlay 활성화가 기존 0.5 sizing을 전면 진입거부로 바꾸지 못한다.
+  ✅실물감사 2026-08-01: `conditions.py:57-67`("never an entry veto") + `test_conditions_event_window.py:175,184,195`·`test_entry_event_axis.py:387`
 - [ ] `app/entry_execution.py`·`manage/service.py`·06 approval·09 journal이 동일 context revision을 소비하고
   `NONE/missing/stale/future/error/schedule_exhausted`, baseline/applied multiplier, fallback reason을 보존한다.
 - [ ] 테스트: keyless calendar publication, event 경계·일정 소진, stale/future/error 구분, out-of-order reject,
@@ -483,10 +486,10 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
   post-watermark exclusion, deterministic frame identity와 durable capture/replay integration 완료)
 - [x] O5 market condition facts (2026-07-18 슬라이스31 — 2축 regime, overlays,
   hysteresis, PIT/lookahead guards와 scan consumer 배선 완료)
-- [~] O6 context (calendar+entry sizing+manage macro 소비는 구현; credential-free event producer,
-  단일 EventWindowFact, revision/provenance journal 잔여 — §O6 현행 감사)
+- [~] O6 context — credential-free producer·단일 EventWindowFact는 착지 완료(2026-08-01 실물감사:
+  `event_window.py:135,346`+`bootstrap.py:537`), **실제 잔여 = 09 journal provenance뿐**(learn/·decision_journal에 event_window 0건)
 - [x] core6 public-data shadow smoke (Stage 3 I5 public-data shadow E2E)
-- [x] 02/03 consumer architecture tests (슬라이스32/34 및 composition tests)
+- [x] 02/03 consumer architecture tests — ✅2026-08-01 잠금 완료: `strategy/test_architecture.py::test_levels_strategy_weapons_never_import_observe_transport` + `observe/source_fields.py` 상수 분리(같은 날 강등→재승격)
 
 ## 검수 결과 반영 (codex 4번째 채널 — 2026-07-16)
 

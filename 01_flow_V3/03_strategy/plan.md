@@ -143,7 +143,8 @@ class Detector(Protocol):
 7. [ ] state/event/network 결합은 01의 immutable causal fact로 옮기고 detector 내부 fetch/mutable singleton을
    제거한다.
 8. [ ] duplicate detector는 공통 primitive로 합치되 strategy-owned detector ID와 correlation group을 유지한다.
-9. [ ] strategy별 detector+Blueprint+replay fixture가 준비된 원자 단위로만 ACTIVE registry에 추가한다.
+9. [x] strategy별 detector+Blueprint+replay fixture가 준비된 원자 단위로만 ACTIVE registry에 추가한다.
+   ✅실물감사 2026-08-01: boot 불변식 8종이 기계강제(`strategy/manifest.py:199-317`·`app/composition.py:171`), 19/19 ACTIVE 전부 4부품+테스트 보유
 10. [ ] catchall `R_research`는 삭제하고 남는 research engine은 명시 owner 전략으로 승격하거나 기각한다.
 11. [x] 첫 원자 이관 `L1_fvg_reclaim_day`: causal closed-bar FVG detector, typed micro-anchor, exact
     `L1_FVG_RECLAIM_DAY_V1`, long/short geometry 및 replay 반례를 구현하고 `FVGSignal=REWRITTEN`으로 기록한다.
@@ -223,27 +224,26 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 - [x] 기존 파일 처분표
 - [x] S1 모델 RED/GREEN
 - [x] S2 registry/bijection
-- [ ] S3 inclusion config
+- [x] S3 inclusion config — ✅실물감사 2026-08-01: typed 주입 `infra/config.py:398 strategy_ids`+검증, 미발견 id boot 실패(`app/boot.py:182-189`), detector env 금지 arch test
 - [x] S4 detector protocol
 - [x] S5 confluence/abstention
 - [x] S6 파일럿 3개 (6개 실제 closed-bar detector, long/short mirror, stale/regime/health fail-close,
   wrong-level/chase/volume/reclaim/parameter 반례 fixture와 exact detector registry 구현)
-- [~] S7 33개 roster 하베스트 (33 strategy/57 engine 전수 inventory·분류, explicit disposition manifest,
-  typed field/candle requirement, parameter-bound lookback, causal micro-anchor와 alternative anchor 기반 계약,
-  L1 FVG, L3 trendline, L2 naked POC, L4 native 3m MR, BM1 controlled momentum impulse 완료;
-  remaining 25 strategy disposition과 detector/Blueprint rewrite 미완료)
-- [~] S8 04 exact handoff (StrategyEvaluator→typed StrategyOpinion, 3개 blueprint registry,
-  세 Blueprint의 exact opinion `Level.id` 소비, unknown/ambiguous fail-close, breakout 방향별 실제 돌파
-  검증과 미돌파 long/short typed reject 구현; production scan composition 잔여)
-- [ ] legacy 참조 0 및 삭제
+- [~] S7 33개 roster 하베스트 — **2026-08-01 실물감사 정정: 현재 19 ACTIVE**(A/B/S·L1~L4·BM1~BM3·C1·C2·RF1/3/4/6·A5·A6·R_gex),
+  "remaining 25"는 stale → 실제 미착지 14(H4 7종 + 특수 4종 + BM7 보류 + R_research 처분 + TrendInitiation).
+  ✅manifest 실물 동기화 완료(2026-08-01): 착지 10전략 MIGRATED + 14엔진 REWRITTEN(파일럿 3종·GEXReversal은 문서화된 사유로 유지)
+- [x] S8 04 exact handoff — 잔여로 적힌 production scan composition 실배선 완료
+  (`app/scan.py:482` evaluator→`:829` materialize, per-weapon 격리 `:801` + `test_scan.py`, 실물감사 2026-08-01)
+- [x] legacy 참조 0 및 삭제 — ✅실물감사 2026-08-01: `grep 'from trade\.|bot_app'` src 0건(V2 purge `5dbc104`)
 
 ## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
 
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소**(소비자 게이트는 정교하나 생산자·계약 강제가 빠진 공통 패턴).
 
-- [ ] **S2 confluence 독립성 결함 + 소비자 부재** (`strategy/confluence.py:37,42-54,223-225`) — noisy-OR가 그룹 완전독립 가정(4그룹 0.5→grade S), `_breadth`(effective-N)를 계산만 하고 할인 미적용. confluence_score/grade를 **어떤 소비자도 안 읽음**(dead layer). → ρ̂-shrinkage 할인 적용(`project_engine_corr_map_b6` 자산 재사용) or 소비자 없으면 삭제(via-negativa). (quant S2-8)
-- [ ] **S2 EMA warm-up 0 → 재현성 결함** (`strategy/families/common.py:83-90`, `trend_pullback.py:121`) — 50봉=EMA50이 SMA50, 200봉=수렴 → 동일 시장 strength 0.872 vs 0.779, side flip 가능. 백테↔라이브 skew. → 고정 lookback 절단 + minimum≈3~5×period. (quant S2-7)
-- [ ] **S3 magic constants 근거 없음** (`trend_pullback.py:62,74,133,140`, `confluence.py:24-31` grade cutoffs) — 0.55/0.45/0.78/등급컷 리터럴, 0-A 위반. → 값 임의생성 금지, 조사+shrinkage로 확정. (quant S3-2)
+- [x] **S2 confluence 독립성 결함 + 소비자 부재** — ✅해소(via-negativa 삭제, S9-7): noisy-OR/breadth/grade 전량 삭제(`confluence.py:24-29`=그룹내 max만), group_scores 소비자 실재(`ladder.py:186-193`·`scan_disposition.py:358`·`scan.py:1116`). 실물감사 2026-08-01 확인 (quant S2-8)
+- [x] **S2 EMA warm-up 0 → 재현성 결함** — ✅봉합(2026-08-01, 클래스 전수): organ `primitives.ema()` = **3×period 고정창 절단**(공급량 무관 결정론 + 미달 raise, `ema_lookback()` 헬퍼) + 소비 7무기 전수 이관(A_pullback·A5·A6·BM2·BM3·RF1·RF4 — detectors 창 확장+manifest CandleRequirement 상향+fixture, coder 4팀 병렬·assert 약화 0) + 결정론 회귀 테스트(`test_indicators.py::test_strategy_primitives_ema_is_window_depth_independent`). fetch limit 변화 = H4 55→155뿐(H1은 O5 하한 264에 흡수). (quant S2-7)
+- [ ] **S2-신규(2026-08-01, 2팀 교차 발견): `wilder_atr` 동일 클래스 잔존** — Wilder ATR도 SMA-seed 재귀라 비고정 슬라이스를 먹는 콜사이트는 fetch-깊이 종속(재현성 skew — EMA와 같은 뿌리). 확인된 인스턴스: `BM3 detectors`(전량 H1)·`A5 detectors:301`(fetch 전체 H1). organ(`observe/indicators.py`) 고정창 계약 + 콜사이트 전수 스캔 = 별도 슬라이스(EMA 이관과 동형 절차).
+- [ ] **S3 magic constants 근거 없음** — **잔존 확인(2026-08-01 실물감사, 경로 이동)**: `weapons/A_pullback_swing/detectors.py:74,88`(0.55/0.45)·`:150`·`:157`(reliability=0.78) 리터럴 그대로. grade cutoffs는 필드 삭제로 소멸. (quant S3-2)
 
 ## 3-part 설계 반영 (2026-07-17 — weapons 재배치+로스터 하베스트, lead 실코드 재검증)
 
@@ -261,8 +261,9 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 
 ### S10. 로스터 24 하베스트 웨이브 (원자 단위 — detector+blueprint+trigger+replay fixture 완비 전 ACTIVE 금지)
 1. [ ] manifest 축: `layer_target`+`observe_producer_gap` + `assert_cutover_ready(available_observe_fields)` — gap 미해소 REWRITTEN 승격 금지(S7 item-7 machine-check).
-2. [ ] **H1 차트기하**(C1_topping·C2_bear_cont): pattern primitive(pivot·neckline·apex) organ 추출 — 13 차트패턴 공유. gap ∅.
-3. [~] **H2 필드 fade**(RF1·RF3·RF4·RF6): z-score/band-reversion primitive. **⚠️정정 2026-07-18(researcher 실측): "gap ∅"는 split-9 O7 의미에서만 참 — 운영 의미(필드가 V3에 실제 생산됨)로는 거짓.** V3 observe에 funding/LSR/taker의 **코어필드 생산자(O2 REST→Observed 필드) 미구축**(`01_observe/plan.md` O2=[~]) + `StrategyFieldRequirement` 소비 경로 무선례(전 무기 field_requirements=()). → **H2 분할**:
+2. [x] **H1 차트기하**(C1_topping·C2_bear_cont): pattern primitive(pivot·neckline·apex) organ 추출 — 13 차트패턴 공유. gap ∅.
+   ✅실물감사 2026-08-01: 두 무기 ACTIVE + `strategy/pattern_primitives.py` organ + 각 테스트 (PLAN.md 슬라이스16 `5292cc9`와 일치 — 본 문서만 미갱신이었음)
+3. [x] **H2 필드 fade**(RF1·RF3·RF4·RF6): z-score/band-reversion primitive. ✅실물감사 2026-08-01: 4종 전부 ACTIVE + 각 테스트(H2a RF1 포함 — 하위 체크박스 없던 H2a도 착지 완료). **⚠️정정 2026-07-18(researcher 실측): "gap ∅"는 split-9 O7 의미에서만 참 — 운영 의미(필드가 V3에 실제 생산됨)로는 거짓.** V3 observe에 funding/LSR/taker의 **코어필드 생산자(O2 REST→Observed 필드) 미구축**(`01_observe/plan.md` O2=[~]) + `StrategyFieldRequirement` 소비 경로 무선례(전 무기 field_requirements=()). → **H2 분할**:
    - **H2a = RF1**(KeltnerRSI+VWAPBandReversion): **순수 캔들 = gap ∅ TRUE**. 지금 구현 가능. 공유 band/RSI/VWAP-σ organ primitive 추출(L4 로컬 중복 흡수). BOTH sides.
    - [x] **H2b = RF4·RF6**: ✅ 2026-07-18 구현 완료(슬라이스 20 — O2 완료로 언블록). 첫 `StrategyFieldRequirement` 소비 + requirements 게이트 경로 첫 실검증(probe로 detector 미실행 증명). 로스터 12 ACTIVE. 2렌즈(grok+quant) S0=0·S1=0. 이관=LSR 600s×watermark(Stage 3)·RF4 동적 funding 임계(캘리브레이션). 결과=`session_20260718_stage2_slice20_h2b_rf4_rf6.md`.
    - [x] **H2c = RF3**: ✅ 2026-07-18 완주(판정=슬라이스 27·구현=슬라이스 28 — 로스터 18 ACTIVE·**H2 전체 완주**). 판정 ✅ = **READY** — ①allowlist=path 1개 ②rolling-z=**bounded-window 재유도**(store 없음 — 매 프레임 히스토리 2콜→순수 재계산, naked_poc 패턴 동형)·소유 층=observe 파생 스칼라 2필드(div·z) ③crowd/taker=O2 기해소. 구현=슬라이스 28 진행 중. 판정 SSOT=`session_20260718_stage2_slice27_h2c_rf3_verdict.md`.
@@ -271,7 +272,8 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
    - [x] **H3b = BM3**: ✅ 2026-07-18 완료(슬라이스 22). SuperTrend organ(byte-parity 검증)·M5 최초 선언(fail-closed)·chop=상시 다이얼(regime 매핑 회피). 2렌즈 S0=0·S1=0, 보완=H1 절단 버그(chop 약화)·IMPULSE_LEG 계약 주석. 로스터 15 ACTIVE. 이관=M5 producer(Stage 3). 결과=`session_20260718_stage2_slice22_h3b_bm3.md`.
    - [x] **H3c = A6**: ✅ 2026-07-18 완주(설계=슬라이스 23 e523f00·구현=슬라이스 24 — 판정 10건 준수, SL 1.50 정정·SL 앵커=깨진 레벨 번역, H4 최초 선언(공급 전 dormant), 로스터 16 ACTIVE, 2렌즈 S0=0). **H3 전체 완주**(H3a/b/c — BM7만 보류). 결과=`session_20260718_stage2_slice24_h3c_a6_impl.md`.
    - **BM7 = 이식 보류**: 구성 엔진 2종(Scalp1m·Scalp1mAlma) 모두 V2 **라이브 페이퍼 실측** −EV(−2.19R/−1.12R)·"수리불가" 판정·default OFF 폐기(2026-07-13 cull). 실측 기반 kill이므로 "오프라인으로 죽이지마" 도리의 예외 — 알고리즘 보완 근거 확보 전 이식 금지. 로스터 목록에 든 근거 재확인 필요(대표님 판단 사안으로 보고).
-5. [ ] **H4 split-gated**(RF2·RF5·BM4·BM5·BM6·R_gex·Z_counter·S_sweep_scalp): **01 O7 생산자 배선 확인 후에만 착수**.
+5. [~] **H4 split-gated**(RF2·RF5·BM4·BM5·BM6·R_gex·Z_counter·S_sweep_scalp): **01 O7 생산자 배선 확인 후에만 착수**.
+   2026-08-01 실물감사: **R_gex 착지 완료**(`weapons/R_gex_reversal_scalp/` ACTIVE + `observe/gamma_fact.py` 배선 + 테스트) — 잔여 7종.
 6. [ ] 특수(A2 CVD div·A3 elliott WAVE anchor·A4/R_range 합성 detector 계약·SW1 execution-state).
 7. [ ] R_research catchall 삭제 + TrendInitiation owner 승격/기각.
 
@@ -495,3 +497,37 @@ subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.
 ### S10-H1 판정 정정 2건 (2026-07-18 lead — codex 2차 STOP 해소)
 - **판정 1 정정**: "최초 break는 05가 본다" 철회 → **breakdown 재검증 = blueprint 소유**(B/S 검증 패턴 — materialize 시점에 breakdown 봉 확정 재검증, 미돌파=typed reject)·**05는 retest trigger만**(not_before=breakdown close, B/S 타이밍 계승). 2단계 E-TC 상태 확장 기각(검증된 계약 재사용 우선 — via-negativa).
 - **판정 8 의미 확정**: target = entry 아래(SHORT 기준 유리 방향) 가장 가까운 LevelBook 구조, **measured-move보다 먼 구조는 제외**, 적합 구조 없으면 typed reject. measured 좌표로 LevelBook 좌표 임의 clamp 금지.
+
+## 4. Codex ground-up 설계 큐 (2026-07-30)
+
+### D03-01 정의·현행 자산·권한 경계 [PROPOSED]
+
+- 상세 제안: [`CODEX_DESIGN.md` §D03-01](CODEX_DESIGN.md#d03-01--정의현행-자산권한-경계).
+- current production census는 19 ACTIVE strategy/30 detector/19 blueprint다. current 19는 historical 33의 strict subset이며,
+  미착지 14는 ACTIVE rewrite-required 12, rejected catchall 1, disabled-maintenance rewrite-required 1이다. 33/57을 runtime roster
+  숫자로 쓰지는 않되 각 legacy item의 runtime 또는 terminal migration disposition을 별도 closure로 증명한다.
+- 03을 pinned D01/D02 facts의 **Strategy Evidence Interpretation Authority**로 정의한다.
+- total result는 `StrategyAssessmentPublication`이 소유하고 eligible cell은 CANDIDATE|ABSTAIN|FAILED exact-one,
+  unsupported side는 NOT_APPLICABLE로 opportunity denominator에서 제외한다.
+- physical weapon colocation은 유지할 수 있지만 03 StrategyManifest가 04 blueprint object와 05 trigger/invalidation callable을
+  소유·운반하지 못하도록 layer semantic manifest를 분리한다.
+- evaluator가 emitted detector identity/group과 모든 fact/detection/anchor clock을 declaration/cutoff와 중앙 대조한다.
+- raw LevelBook/latest handoff를 D01/D02 committed refs+bounded evidence view로 교체하고 full assessment를 durable하게 보존한다.
+  D04는 materialization 전에 선언·pin한 D04-owned approved D01/D02 query를 추가할 수 있고 actual-used union closure를 남긴다.
+- `grade|confluence_score|capital_prior_hints`는 target authority에서 제외한다. current `group_scores`가 D04 ladder LEG1/ADD allocation을
+  바꾸는 실제 edge는 D04/D06 owner fold로 제거한 뒤 설명/09 attribution 전용으로 축소한다.
+- semantic assessment content/ID, evaluation attempt, committed publication receipt를 분리하고 store/publish failure를 durable FAILED로
+  가장하지 않는다.
+- 상태: D03-01 A1~A36 `PROPOSED`; executable acceptance 1~30, 대표님 승인·구현·store·cutover·proof 모두 미완.
+
+### Codex ground-up checklist
+
+- [ ] D03-01 정의·권한 — A1~A36 대표님 승인 대기
+- [ ] D03-02 pinned 입력·시간·PIT·provenance
+- [ ] D03-03 detector contract·causal semantics
+- [ ] D03-04 roster·inclusion·version identity
+- [ ] D03-05 assessment/opinion·abstain/failure·invalidation
+- [ ] D03-06 layer manifest·03→04/05 handoff
+- [ ] D03-07 evidence combination·multi-strategy boundary
+- [ ] D03-08 code/store/cutover·E2E
+- [ ] D03-09 acceptance proof·fault injection

@@ -142,10 +142,10 @@ GREEN:
 - [x] E3a Blueprint evaluator completeness (L4 exact leg1/leg2 trigger keys, registered invalidation rule,
   `not_before` source-bar boundary, same-source leg2 금지와 next-closed-M3 arm 종단 fixture)
 - [x] E4 watcher (single-tick one-action, hard invalidation/expiry precedence)
-- [ ] E5 reservation handoff
-- [ ] E6 store/replay/concurrency
-- [ ] E7 06/07/08 통합
-- [ ] legacy state migration/drain/delete
+- [~] E5 reservation handoff — 금액-free group 전달 실재(`models.py:72-73`→`risk/engine.py:280,306`); 잔여: release 커맨드 1회 계약(`release_reservation` 심볼 0건)
+- [~] E6 store/replay/concurrency — 실체는 app 레인이 소유(`app/watch.py:172-182` CAS·`entry_execution.py:411-490` outbox/lease); entry/ 내 ports/service/reducer는 §2 트리와 불일치(소유권 이동 반영 필요)
+- [~] E7 06/07/08 통합 — 05→06→07 파이프 실가동+arch test(`test_architecture.py:7`); 잔여: 06/07 결과→EntryEvent 되먹임 adapter(RISK_APPROVED~FILLED 생산자 0)
+- [x] legacy state migration/drain/delete — ✅실물감사 2026-08-01: V2 purge `5dbc104`, legacy import 0건
 
 ## 7. 검증 명령
 
@@ -164,8 +164,8 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
 
-- [ ] **S2 트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (V2 매매0 병 재발)** (`entry/trigger.py:179-196` 4키 vs 8필요, `entry/watcher.py:162-165,181-184`) — breakout·sweep_reversal·fvg·naked_poc·trendline 사망(**파일럿 2/3 포함**). watcher가 `KeyError`/`ValueError`를 조용한 `_defer`로 삼켜 "시장 조용"과 구별 불가 = 매매0 병 재발. → 미등록 evaluator 등록 + **레지스트리 완전성 테스트**(전 blueprint의 (event,confirmation)·observation_rule이 반드시 resolve) + 조용한 `_defer`를 **기동 시점 fail-fast**로 승격. (quant S2-3 + grok #5) ★최우선
-- [ ] **S2 touch_reclaim not_before 가드 부재** (`entry/trigger.py:66-103` vs sibling `:123-145`) — `candles[-1]` 무조건 → 시나리오 생성 전 종가로 즉시 확정 = 새 정보 0. sibling엔 `not_before` 있음(비대칭). → `not_before` 가드 추가. (quant S2-6)
+- [x] **S2 트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER** — ✅해소(실물감사 2026-08-01): boot 불변식 ⑤·⑧로 원천봉쇄(`strategy/manifest.py:199-233,250-317`), 19/19 무기 evaluators 보유, 미배선=boot 실패 테스트(`test_composition.py:207`). 死 blueprint 0. (quant S2-3 + grok #5)
+- [x] **S2 touch_reclaim not_before 가드 부재** — ✅완결(2026-08-01): 무가드 `touch_reclaim_evaluator` **삭제**(via-negativa — production 소비자 0 실확인, watcher 테스트는 테스트-소유 스텁으로 대체해 기대값 무손상). 라이브 재배선+회귀 잠금은 기왕 완료분. (quant S2-6)
 - [ ] **S2 latent — invalidation이 leg timeframe 키잉** (`entry/watcher.py:91`) — scenario-level 무효화가 `leg.trigger.timeframe` 사용. 현재 scalp3m 양 leg 3m이라 무해, leg별 다른 TF 순간 깨짐. → 시나리오 레벨 TF로 사전분리(§3-J). (quant S2-13)
 - [ ] **S2 latent — mark_inside_band 라벨/동작 불일치** (`entry/trigger.py:106-120,185`) — confirmation 문자열은 `closed_rejection_body`인데 closed-bar 검사 없음. → 라벨대로 closed-bar 계약 구현 or 라벨 정정. (safety+quant S2-14)
 
@@ -174,11 +174,11 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 > 핵심 판정: models·lifecycle·trigger 뼈대·watcher 오케스트레이션·idempotency = organ 잔류(+FIX). trigger evaluator 3종 + invalidation evaluator = weapon 이동. **★S9 갭 봉합(lead 채택): `_INVALIDATION_EVALUATORS`(watcher.py:107-113)는 trigger와 대칭인 두 번째 하드코딩 레지스트리 — boot 불변식 ⑧(declared_invalidation_rules ⊆ invalidation_registry) 추가**(안 하면 R1 절반만 봉합 = §6 반쪽 리팩터). 死 5 blueprint 재실증(naked_poc·trendline·fvg=양쪽 死, breakout·sweep=trigger만 死 비대칭).
 
 ### E3b 레지스트리 완전성 = boot fail-closed (R1 원천봉쇄) ★최우선
-- [ ] trigger evaluator 3종 → `weapons/<id>/trigger.py`, `build_default_trigger_evaluator_registry` 삭제(app 조립).
-- [ ] **invalidation 레지스트리 대칭 이동** + `watch_leg`에 invalidation_registry 주입 파라미터(trigger 주입과 대칭).
-- [ ] boot 불변식 ⑤ + **⑧**: 死 blueprint = 기동 실패로 승격(런타임 도달 불가).
-- [ ] `_defer` 2종에서 KeyError/미등록-rule 경로 제거 → 데이터-부족 전용 typed 신호(`TriggerDataUnavailable`)로 협소화 — 레지스트리 갭이 "시장 조용"으로 숨는 경로 소멸(정당 DEFER=mark/캔들 부족은 유지).
-- [ ] 레지스트리 완전성 테스트: 전 활성 blueprint의 (event,confirmation)·observation_rule 필수 resolve.
+- [x] trigger evaluator 3종 → weapon 소유 이동(`weapons/<id>/evaluators.py`로 개칭 착지), `build_default_trigger_evaluator_registry` 삭제 확인(src 0건). ✅실물감사 2026-08-01
+- [x] **invalidation 레지스트리 대칭 이동** + `watch_leg`에 invalidation_registry 필수 주입(`watcher.py:92` 기본값 없음). ✅실물감사 2026-08-01
+- [x] boot 불변식 ⑤ + **⑧**: 死 blueprint = 기동 실패로 승격(`manifest.py:225,297` → WeaponViolation + `test_composition.py:207`). ✅실물감사 2026-08-01
+- [x] `_defer` 2종에서 미등록-rule 경로 제거 — ✅봉합(2026-08-01, 처방 등가형): `watcher.py` except을 ValueError(데이터 부족)로 협소화하고 **KeyError(레지스트리 갭)는 loud 전파**(boot 불변식 ⑤⑧의 런타임 백스톱). 별도 typed 예외 신설 대신 예외 클래스 분리로 동일 목적 달성 — "갭이 시장 조용으로 위장" 경로 소멸 + 구계약 테스트를 신계약으로 갱신(`test_watcher.py::test_unknown_invalidation_observation_rule_raises_loudly`).
+- [x] 레지스트리 완전성 테스트: 전 활성 blueprint의 (event,confirmation)·observation_rule 필수 resolve(`validate_arsenal` + 부팅 강제). ✅실물감사 2026-08-01
 
 ### E3c evaluator 데이터 정직화
 - [ ] touch_reclaim not_before 가드(sibling 대칭) · mark_inside_band 라벨대로 closed-bar 구현 or 라벨 정정 · invalidation TF를 시나리오-레벨로 사전분리(leg TF 키잉 latent).
