@@ -496,20 +496,52 @@ def _btc_dominance():
     }
 
 
+# 지표 해설 사전 (대표님 2026-08-01: "예상치나 어떻게 나와야 좋은건지, 이 지표가 뭔지 설명").
+# 컨센서스(예상치) 실수치는 무키 공개 소스가 없어 싣지 않는다 — 지어내는 대신 '읽는 법'을 준다(§3-A).
+CALENDAR_GUIDE = {
+    "fomc": {
+        "name": "FOMC 성명 (연준 금리 결정)",
+        "what": "미국 중앙은행이 기준금리와 정책 방향을 발표합니다. 성명서 문구와 파월 기자회견이 시장 유동성 기대를 통째로 움직입니다.",
+        "good": "금리 인하 또는 비둘기(완화적) 발언 = 위험자산·크립토에 호재. 동결이어도 '인하 임박' 신호면 호재.",
+        "bad": "금리 인상 또는 매파(긴축적) 발언·인하 지연 시사 = 크립토에 악재.",
+        "note": "발표 직후 30분~1시간 변동성 극대 — 봇 이벤트 창(event_window)이 이 시간대를 감지합니다.",
+    },
+    "cpi": {
+        "name": "미국 CPI (소비자물가)",
+        "what": "미국 인플레이션의 대표 지표. 연준 금리 경로를 결정하는 1순위 입력이라 발표 순간 전 자산이 반응합니다.",
+        "good": "예상보다 낮게(인플레 둔화) = 금리 인하 기대 상승 = 크립토에 호재.",
+        "bad": "예상보다 높게(인플레 재점화) = 긴축 장기화 우려 = 크립토에 악재.",
+        "note": "헤드라인보다 근원(Core) CPI가 더 중요하게 읽힙니다. 컨센서스 수치는 무키 공개 소스가 없어 미제공 — 발표 직후 '예상 대비 방향'이 가격을 움직입니다.",
+    },
+    "nfp": {
+        "name": "미국 고용보고서 (NFP)",
+        "what": "비농업 신규 고용·실업률·임금 상승률. 미국 경기 체력의 월간 성적표입니다.",
+        "good": "완만한 둔화(연착륙 + 금리 인하 여지) = 크립토에 대체로 호재. 단 급락(침체 신호)은 오히려 위험회피로 악재.",
+        "bad": "너무 뜨거움(임금·고용 서프라이즈) = 긴축 유지 우려로 악재. 너무 차가움(침체) = 위험자산 전반 투매.",
+        "note": "'적당히 나쁜 게 호재'인 골디락스 해석이 자주 나옵니다 — 방향이 비선형이라 발표 직후 첫 반응에 낚이기 쉬운 지표.",
+    },
+}
+
+
 def _calendar():
+    """월 네비게이션용 전체 일정(로컬 무키 SSOT = observe/macro_calendar). 이번 달 1일 이후
+    전부를 내보내 UI가 ◀▶로 월을 넘긴다(구식: upcoming 5개만 → 다음 달이 빈 달력으로 보이던 것)."""
     from auto_trade.observe.macro_calendar import all_events
 
     kr = {"fomc": "FOMC 성명", "cpi": "미국 CPI", "nfp": "미국 고용보고서(NFP)"}
     now = datetime.now(timezone.utc)
-    upcoming = [e for e in all_events() if e.scheduled_at >= now][:5]
-    return [
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    rows = [
         {
             "label": kr.get(e.kind.value, e.label),
+            "kind": e.kind.value,
             "at_utc": e.scheduled_at.isoformat(),
             "d_days": round((e.scheduled_at - now).total_seconds() / 86400.0, 1),
         }
-        for e in upcoming
-    ] or None
+        for e in all_events()
+        if e.scheduled_at >= month_start
+    ]
+    return rows or None
 
 
 _NEWS_FEEDS = (
@@ -547,6 +579,7 @@ def markets_payload() -> dict:
         "crypto": _cached("crypto_board", 30.0, _crypto_board),
         "global": _cached("btc_dominance", 300.0, _btc_dominance),
         "calendar": _cached("macro_calendar", 3600.0, _calendar),
+        "calendar_guide": CALENDAR_GUIDE,
         "news": _cached("news", 300.0, _news),
         "as_of": datetime.now(timezone.utc).isoformat(),
     }

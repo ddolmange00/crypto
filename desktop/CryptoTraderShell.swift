@@ -24,14 +24,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         // 먹빛 배경 — 로드 직전 흰 플래시 방지.
         webView.setValue(false, forKey: "drawsBackground")
 
+        // 2026-08-01 대표님: "화면이 너무 작아" — UI 풀블리드 폭(1560) 정합.
+        // 목표 1560x980, 단 화면(visibleFrame)보다 크면 화면에 맞게 클램프(작은 모니터 안전).
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1560, height: 980)
+        let w = min(1560, visible.width - 24)
+        let h = min(980, visible.height - 24)
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
+            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
         window.title = "CryptoTrader"
-        window.minSize = NSSize(width: 900, height: 620)
-        window.backgroundColor = NSColor(red: 0.039, green: 0.055, blue: 0.078, alpha: 1.0) // #0A0E14
+        window.minSize = NSSize(width: 1000, height: 680)
+        window.backgroundColor = NSColor.black  // 새 UI 토큰 --bg(#000) 정합 — 리사이즈 시 이질 배경 방지
         window.contentView = webView
         window.center()
         window.makeKeyAndOrderFront(nil)
