@@ -7,5 +7,22 @@ shadow`, 수수료=`app/fees`, 관리=`manage/playbook`(프로덕션 소유)을 
 """
 
 from auto_trade.replay.bundle import StrategyBundle
+from auto_trade.replay.clock import VirtualClock
 
-__all__ = ["StrategyBundle"]
+# ``dataset`` 은 여기서 eager re-export 하지 않는다: 이 패키지를 import 하면 그 모듈이 이미
+# sys.modules 에 들어가서 ``python3 -m auto_trade.replay.dataset`` 이 runpy 경고와 함께
+# 모듈을 두 번 실행한다(실측 RuntimeWarning). 소비자는 `auto_trade.replay.dataset` 에서
+# 직접 import 한다 — CLI 를 가진 유일한 모듈이라 다른 re-export 와 성격이 다르다.
+from auto_trade.replay.transport import (
+    HistoricalDatasetGap,
+    HistoricalTransport,
+    SeriesKey,
+)
+
+__all__ = [
+    "HistoricalDatasetGap",
+    "HistoricalTransport",
+    "SeriesKey",
+    "StrategyBundle",
+    "VirtualClock",
+]
