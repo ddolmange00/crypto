@@ -62,12 +62,15 @@ code_target: 00_auto_trade/src/auto_trade/replay/
   격리 store·report.json). **종단 실가동**: 합성 2일 192틱 = cell-obs 7,296·scan error 0·
   시계 seam 단언(ticks._exchange_clock is VirtualClock — F7 잠금). 65 tests.
   lead 판정: DEFAULT_KLINE_INTERVALS 4→6종(무기고 실측 요구 — 30d=421파일)
-- [ ] **R1-6 모델 체결(BLOCKED 해소 — 다음 슬라이스)**: 진입 레인이 book_ticker/depth 하드
-  요구(entry_execution.py:706,712)라 최근 창 리플레이는 체결 0이 구조적 — 게이트⑤ 판정
-  (합성 금지·모델 체결+fidelity=MODELED)의 구현 계약 필요: bootstrap book-source seam 또는
-  transport 서빙 계약 중 택1 + 매뉴얼 실행기(playbook executor) 배선. + exchangeInfo 스냅샷
-  신계약(S2 — venue_bracket 실측 폴백 2.0x bias 해소)·kill/calibration 틱 구동 판정(R2 전)
-- [ ] R1-7 잔여: economics 세분(gross/fee/slippage/funding_R) — 리포트 골격·digest 인용은 R1-5에 착지
+- [x] R1-6 모델 북 — ✅2026-08-02(커밋 fe275cd5): ModeledBook(실측 대비 63배 보수·파라미터
+  fidelity 인용) transport 주입 seam — 실아카이브 스모크 종단 체결 3·청산 4. 잔여 =
+  **playbook executor**(manage ManageTickPlan 직전 선언 스텝 오버레이 포트 — lead 확정 필요) ·
+  exchangeInfo 스냅샷 신계약(2.0x bias) · kill/calibration 틱 구동 판정(R2 전) ·
+  발견: levels/swing.py ULP 결함(분리 칩 task_c5c8a03d) · B_breakout 도달성 uncertain ·
+  리플레이 step은 트리거 TF보다 잘게(관측 해상도 — 테스트 주석 고정)
+- [x] R1-7 — ✅2026-08-02(커밋 505924a2): replay/report.py 지표 엔진(레짐·시장방향 분해·
+  자본 시뮬·MDD·R 분포·청산 사유·뮤테이션 검증 25 tests) + desk /api/replay/* 3종·백테스트
+  실행 콘솔 배선(3ed13c6d) + BTC 30d 실데이터(391파일 CHECKSUM 대조)
 - [ ] R1-8 재현성 계약 테스트: 동일 manifest+번들 digest = byte-동일 리포트(driver 테스트에
   같은 입력 2회=동일 JSON은 착지 — 30d 실데이터 전구간 계약은 실다운로드 후)
 

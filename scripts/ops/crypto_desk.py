@@ -324,10 +324,27 @@ def _replay_datasets() -> list[dict]:
 
 def _replay_worker(dataset_id: str) -> None:
     import importlib
+    src = str(PROJECT_ROOT / "00_auto_trade" / "src")
+    if src not in sys.path:   # desk 는 reader 만 쓰면 V3 트리를 안 올린다 — replay 는 필요
+        sys.path.insert(0, src)
     try:
         driver = importlib.import_module("auto_trade.replay.driver")
         report = driver.run_replay(_REPLAY_DATASETS_ROOT / dataset_id)
-        payload = json.loads(json.dumps(report, default=lambda o: getattr(o, "__dict__", str(o))))
+        payload = report.as_document()
+        # 헤지펀드급 지표(R1-7) 병합 — 실패해도 기본 리포트는 살리고 사유를 정직 표기
+        try:
+            report_mod = importlib.import_module("auto_trade.replay.report")
+            run_dir = Path(driver.DEFAULT_RUNS_ROOT) / report.run_id
+            quant = report_mod.build_quant_report(
+                run_dir,
+                seed_capital=report.economics.seed_equity,
+                dataset_meta=payload["dataset"],
+                fidelity=payload["fidelity"],
+            )
+            payload["quant"] = json.loads(quant.to_json()) if hasattr(quant, "to_json") \
+                else json.loads(json.dumps(quant, default=lambda o: getattr(o, "__dict__", str(o))))
+        except Exception as exc:
+            payload["quant_error"] = f"{type(exc).__name__}: {exc}"
         _REPLAY_STATE.update({"status": "done", "report": payload, "dataset": dataset_id})
     except Exception as exc:  # 실패는 실패로 보이게(사유 문자열) — 조용한 빈 화면 금지
         _REPLAY_STATE.update({"status": "error", "error": f"{type(exc).__name__}: {exc}",
