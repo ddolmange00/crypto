@@ -61,7 +61,15 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 - [ ] R1-7 종단 리포트 v1: funnel + economics(gross/fee/slippage/funding/net — funding_R만 신설) + inspect 1건
 - [ ] R1-8 재현성 계약 테스트: 동일 manifest+번들 digest = byte-동일 리포트(E9 — 난수원 0 실측 확인됨)
 
-### R1-5 driver 설계 확정 (2026-08-01 — 게이트 ①~⑪ 매핑, 구현은 게이트⑦ 일꾼 산출 통합 후)
+### 게이트 진행 (2026-08-01 저녁)
+- [x] ⑦ F1 metrics 4경로 서빙 — 아카이브↔라이브 1:1 대조로 열·타임스탬프 규약 실측 확정
+  (OI/LSR=T+5m 스냅샷·taker=T 유량 — 뮤테이션으로 PIT 게이트 실효 검증) · ⑥ AST 강화(49 tests)
+- [x] ⑧ F7 ticks.py watch_tick 시계 통일 — exchange_clock 페어 읽기(라이브 거동 불변:
+  ExchangeClock monotonic=무보정 local), 2렌즈 REFUTE 가동
+- [x] **⑤ lead 판정(bookDepth)**: 아카이브 bookDepth=%버킷(호가 레벨 없음) — depth 합성 금지
+  유지. **진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회**(R1-7 리포트에 등급 필수
+  인용), bookDepth 기반 capacity 신계약은 후속 슬라이스. 창 제한(≤2024-03)은 최근 레짐 검증
+  불가라 기각. + 드라이버 manifest 게이트에 metrics PRESENT 필수(일꾼 권고 수용)
 - 신규 `replay/driver.py` — `run_replay(bundle, dataset_dir, config) -> ReplayResult`:
   ① 조립 = `build_runtime(config, base_path=data/replay/runs/<run_id>/(격리 store),
     transport=HistoricalTransport(manifest provider), clock=VirtualClock(dataset start),

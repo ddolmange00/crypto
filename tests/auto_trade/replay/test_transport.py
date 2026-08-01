@@ -16,12 +16,22 @@ import pytest
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder, PublicRestRequest
 from auto_trade.observe.models import Timeframe
 from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.sources import binance_rest
 from auto_trade.observe.sources.binance_rest import (
     BOOK_TICKER_PATH,
     DEPTH_PATH,
+    GLOBAL_LSR_PATH,
     KLINES_PATH,
+    OPEN_INTEREST_PATH,
     PREMIUM_INDEX_PATH,
+    TAKER_RATIO_PATH,
+    TOP_LSR_PATH,
     BinancePublicRestSource,
+)
+from auto_trade.observe.source_fields import (
+    CROWD_TOP_DIVERGENCE_FIELD,
+    CROWD_TOP_DIVERGENCE_Z_FIELD,
+    TOP_LONG_SHORT_RATIO_FIELD,
 )
 from auto_trade.replay import transport as transport_module
 from auto_trade.replay.clock import VirtualClock
@@ -31,6 +41,7 @@ from auto_trade.replay.transport import (
     FUNDING_RATE_SERIES,
     KLINES_SERIES,
     MARK_PRICE_KLINES_SERIES,
+    METRICS_SERIES,
     HistoricalDatasetGap,
     HistoricalTransport,
     SeriesKey,
@@ -72,8 +83,38 @@ def _bar(index: int, *, price: float) -> list:
     ]
 
 
+# metrics 아카이브 = 5분 버킷. 데이터셋은 START 이전 구간까지 실어 divergence baseline
+# (>=20 버킷, binance_rest.py:161)이 성립하는 실제 창을 재현한다.
+METRICS_BUCKET_MINUTES = 5
+METRICS_OFFSETS = tuple(range(-150, 30, METRICS_BUCKET_MINUTES))
+
+
+def _metrics_row(offset_minutes: int) -> dict:
+    """아카이브 metrics CSV 한 행(2026-08-01 실 zip 헤더 그대로)."""
+    index = (offset_minutes - METRICS_OFFSETS[0]) // METRICS_BUCKET_MINUTES
+    return {
+        "create_time": (START + timedelta(minutes=offset_minutes)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+        "symbol": SYMBOL,
+        "sum_open_interest": f"{100_000.0 + index:.16f}",
+        "sum_open_interest_value": f"{6_600_000_000.0 + index:.8f}",
+        "count_toptrader_long_short_ratio": f"{1.60 + index / 1000.0:.8f}",
+        "sum_toptrader_long_short_ratio": f"{1.50 + index / 1000.0:.8f}",
+        "count_long_short_ratio": f"{1.40 + index / 1000.0:.8f}",
+        "sum_taker_long_short_vol_ratio": f"{0.90 + index / 1000.0:.8f}",
+    }
+
+
+def _metrics_index(offset_minutes: int) -> int:
+    return (offset_minutes - METRICS_OFFSETS[0]) // METRICS_BUCKET_MINUTES
+
+
 def dataset() -> dict:
     return {
+        SeriesKey(METRICS_SERIES, SYMBOL): [
+            _metrics_row(offset) for offset in METRICS_OFFSETS
+        ],
         SeriesKey(KLINES_SERIES, SYMBOL, "1m"): [
             _bar(index, price=60_000.0 + index) for index in range(BAR_COUNT)
         ],
@@ -279,12 +320,234 @@ def test_book_ticker_before_the_first_print_uses_the_same_no_data_contract() -> 
     assert response.received_time == clock.now()
 
 
-def test_book_depth_vocabulary_is_open_for_the_surviving_archive_series() -> None:
-    """대체 시리즈는 provider 가 실을 수 있고(어휘 개방), 소비 배선은 다음 슬라이스다."""
+def test_book_depth_rows_never_become_a_synthesized_order_book() -> None:
+    """아카이브 bookDepth 는 ±1~5% 누적 깊이 버킷이라 호가 레벨을 복원할 수 없다.
+
+    (2026-08-01 실 zip: 열 = timestamp·percentage·depth·notional, lastUpdateId·레벨 가격 없음.)
+    provider 가 그 행을 실어도 ``/fapi/v1/depth`` 는 합성하지 않고 크게 거절한다 — 합성 호가는
+    스프레드·capacity 를 '측정된 사실'인 척 성과에 섞는다(bookTicker 와 동일 판정).
+    """
     assert SeriesKey(BOOK_DEPTH_SERIES, SYMBOL).series == BOOK_DEPTH_SERIES
-    _, transport = _wired()
+    rows = dataset()
+    rows[SeriesKey(BOOK_DEPTH_SERIES, SYMBOL)] = [
+        {
+            "timestamp": "2026-03-01 00:00:09",
+            "percentage": percentage,
+            "depth": "9351.409",
+            "notional": "958538153.5925",
+        }
+        for percentage in (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5)
+    ]
+    _, transport = _wired(dataset_rows=rows)
+
     with pytest.raises(HistoricalDatasetGap, match="does not serve"):
         transport.fetch(_request(DEPTH_PATH, {"symbol": SYMBOL, "limit": 5}))
+
+
+def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
+    """⑤ 처리 방침 잠금: 서빙 경로는 allowlist 부분집합이고, 나머지는 200 위장 없이 거절."""
+    from auto_trade.infra.market_data import _PUBLIC_REST_PATHS
+
+    assert transport_module.SERVED_REST_PATHS <= _PUBLIC_REST_PATHS
+    unserved = _PUBLIC_REST_PATHS - transport_module.SERVED_REST_PATHS
+    # 남는 경로는 정확히 이 넷이다(늘어나면 방침을 다시 적어야 한다).
+    assert unserved == {
+        "/fapi/v1/depth",
+        "/fapi/v1/exchangeInfo",
+        "/fapi/v1/time",
+        "/futures/data/openInterestHist",
+    }
+
+    _, transport = _wired()
+    for path, parameters in (
+        ("/fapi/v1/time", {}),
+        ("/fapi/v1/exchangeInfo", {}),
+        ("/futures/data/openInterestHist", {"symbol": SYMBOL, "period": "5m", "limit": 1}),
+    ):
+        with pytest.raises(HistoricalDatasetGap, match="does not serve"):
+            transport.fetch(_request(path, parameters))
+
+
+# -- metrics = 파생 4경로(OI·crowd LSR·taker·top LSR)의 역사 소스 -----------------
+
+
+def test_production_parser_reads_every_metrics_backed_field() -> None:
+    """capture 가 매 프레임 부르는 4경로(capture.py:219-222)가 전부 VALID 로 파싱된다."""
+    _, transport = _wired()
+    source = BinancePublicRestSource(transport)
+    newest = _metrics_index(0)  # now=00:05 → 닫힌 마지막 버킷 = create_time 00:00
+
+    open_interest = source.open_interest_field(SYMBOL)["open_interest"]
+    assert open_interest.meta.quality is FieldQuality.VALID
+    assert open_interest.value == pytest.approx(100_000.0 + newest)
+    # OI 는 구간 끝의 스냅샷 → 라이브 라벨과 같이 T+5m.
+    assert open_interest.meta.event_time == START + timedelta(minutes=5)
+
+    crowd = source.long_short_ratio_field(SYMBOL)["long_short_ratio"]
+    assert crowd.meta.quality is FieldQuality.VALID
+    assert crowd.value == pytest.approx(1.40 + newest / 1000.0)
+    assert crowd.meta.event_time == START + timedelta(minutes=5)
+
+    top = source.top_long_short_ratio_field(SYMBOL)[TOP_LONG_SHORT_RATIO_FIELD]
+    assert top.meta.quality is FieldQuality.VALID
+    assert top.value == pytest.approx(1.50 + newest / 1000.0)
+
+    taker = source.taker_buy_sell_ratio_field(SYMBOL)["taker_buy_sell_ratio"]
+    assert taker.meta.quality is FieldQuality.VALID
+    assert taker.value == pytest.approx(0.90 + newest / 1000.0)
+    # taker 는 구간의 유량 → 라이브와 같이 구간 시작(T)으로 라벨된다.
+    assert taker.meta.event_time == START
+
+    # 파생쌍은 두 LSR 히스토리를 함께 읽는다(baseline >= 20 버킷).
+    divergence = source.positioning_divergence_fields(SYMBOL)
+    assert divergence[CROWD_TOP_DIVERGENCE_FIELD].meta.quality is FieldQuality.VALID
+    assert divergence[CROWD_TOP_DIVERGENCE_Z_FIELD].meta.quality is FieldQuality.VALID
+
+
+def test_metrics_row_is_withheld_until_its_five_minute_window_closes() -> None:
+    """행 create_time=T 는 구간 [T, T+5m) 을 서술한다 → 가용시각은 T+5m (PIT, S0)."""
+    clock, transport = _wired(minutes=0.0)
+    clock.advance(5 * 60.0 - 0.001)  # 00:04:59.999 — 00:00 버킷은 아직 닫히지 않았다
+
+    payload = json.loads(
+        transport.fetch(_request(OPEN_INTEREST_PATH, {"symbol": SYMBOL})).body
+    )
+    assert payload["time"] == int(START.timestamp() * 1000)  # 직전 버킷(-5m)의 T+5m
+
+    clock.advance(0.001)  # 00:05:00.000 — 00:00 버킷 확정
+    payload = json.loads(
+        transport.fetch(_request(OPEN_INTEREST_PATH, {"symbol": SYMBOL})).body
+    )
+    assert payload["time"] == int((START + timedelta(minutes=5)).timestamp() * 1000)
+    assert payload["openInterest"] == f"{100_000.0 + _metrics_index(0):.16f}"
+    # 와이어 키 전량과 정확히 일치(라이브 실측 = symbol/openInterest/time).
+    assert set(payload) == {"symbol", "openInterest", "time"}
+
+
+def test_ratio_rows_use_each_endpoints_live_timestamp_convention() -> None:
+    _, transport = _wired()
+    bucket_ms = int(START.timestamp() * 1000)  # 닫힌 마지막 버킷 create_time = 00:00
+
+    for path, value_key in (
+        (GLOBAL_LSR_PATH, "longShortRatio"),
+        (TOP_LSR_PATH, "longShortRatio"),
+    ):
+        rows = json.loads(
+            transport.fetch(
+                _request(path, {"symbol": SYMBOL, "period": "5m", "limit": 1})
+            ).body
+        )
+        assert [row["timestamp"] for row in rows] == [bucket_ms + 300_000]
+        # 소스 없는 와이어 키는 만들어내지 않는다(0-A) — 소비자가 읽는 키만 존재.
+        assert set(rows[0]) == {"symbol", "timestamp", value_key}
+
+    taker_rows = json.loads(
+        transport.fetch(
+            _request(TAKER_RATIO_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 1})
+        ).body
+    )
+    assert [row["timestamp"] for row in taker_rows] == [bucket_ms]
+    assert set(taker_rows[0]) == {"timestamp", "buySellRatio"}
+
+
+def test_ratio_history_pages_ascending_like_the_wire() -> None:
+    _, transport = _wired()
+    closed = [offset for offset in METRICS_OFFSETS if offset <= 0]
+
+    full = json.loads(
+        transport.fetch(
+            _request(GLOBAL_LSR_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 288})
+        ).body
+    )
+    assert len(full) == len(closed)
+    stamps = [row["timestamp"] for row in full]
+    assert stamps == sorted(stamps)  # 오름차순 = 라이브 순서
+
+    # limit 미지정 = 와이어 기본 30행(실측), 그리고 항상 '가장 최근' 창.
+    default = json.loads(
+        transport.fetch(_request(GLOBAL_LSR_PATH, {"symbol": SYMBOL, "period": "5m"})).body
+    )
+    assert len(default) == 30
+    assert default[-1]["timestamp"] == full[-1]["timestamp"]
+
+
+def test_metrics_rows_are_selected_by_bucket_not_by_wire_order() -> None:
+    rows = dataset()
+    rows[SeriesKey(METRICS_SERIES, SYMBOL)] = list(
+        reversed(rows[SeriesKey(METRICS_SERIES, SYMBOL)])
+    )
+    _, transport = _wired(dataset_rows=rows)
+
+    payload = json.loads(
+        transport.fetch(_request(OPEN_INTEREST_PATH, {"symbol": SYMBOL})).body
+    )
+    assert payload["time"] == int((START + timedelta(minutes=5)).timestamp() * 1000)
+
+
+def test_absent_metrics_series_is_reported_as_no_data_never_synthesized() -> None:
+    rows = dataset()
+    del rows[SeriesKey(METRICS_SERIES, SYMBOL)]
+    _, transport = _wired(dataset_rows=rows)
+
+    response = transport.fetch(_request(OPEN_INTEREST_PATH, {"symbol": SYMBOL}))
+    assert response.status_code == 404
+    assert "replayAbsent" in json.loads(response.body)
+    assert "openInterest" not in json.loads(response.body)
+
+    # 등급판정은 프로덕션 소유: 값이 아니라 UNAVAILABLE 이 나온다(0.0 대체 금지).
+    observed = BinancePublicRestSource(transport).open_interest_field(SYMBOL)[
+        "open_interest"
+    ]
+    assert observed.value is None
+    assert observed.meta.quality is FieldQuality.UNAVAILABLE
+    assert observed.meta.errors == ("http_status:404",)
+
+    ratio = BinancePublicRestSource(transport).taker_buy_sell_ratio_field(SYMBOL)[
+        "taker_buy_sell_ratio"
+    ]
+    assert ratio.value is None
+    assert ratio.meta.quality is FieldQuality.UNAVAILABLE
+
+
+def test_metrics_before_the_first_closed_bucket_uses_the_same_no_data_contract() -> None:
+    clock = VirtualClock(START + timedelta(minutes=METRICS_OFFSETS[0]))  # 첫 버킷 시작 순간
+    transport = HistoricalTransport(clock=clock, dataset=dataset())
+
+    for path, parameters in (
+        (OPEN_INTEREST_PATH, {"symbol": SYMBOL}),
+        (GLOBAL_LSR_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 1}),
+    ):
+        response = transport.fetch(_request(path, parameters))
+        assert response.status_code == 404
+        assert response.received_time == clock.now()
+
+
+def test_unsupported_ratio_period_fails_loudly_instead_of_relabelling_5m() -> None:
+    _, transport = _wired()
+
+    with pytest.raises(ValueError, match="5m buckets only"):
+        transport.fetch(
+            _request(TOP_LSR_PATH, {"symbol": SYMBOL, "period": "1h", "limit": 1})
+        )
+
+
+def test_malformed_metrics_row_fails_closed_rather_than_serving_a_hole() -> None:
+    rows = dataset()
+    broken = [dict(row) for row in rows[SeriesKey(METRICS_SERIES, SYMBOL)]]
+    broken[-1]["create_time"] = "01/03/2026 00:00"
+    rows[SeriesKey(METRICS_SERIES, SYMBOL)] = broken
+    _, transport = _wired(dataset_rows=rows)
+    with pytest.raises(ValueError, match="create_time"):
+        transport.fetch(_request(OPEN_INTEREST_PATH, {"symbol": SYMBOL}))
+
+    rows = dataset()
+    missing = [dict(row) for row in rows[SeriesKey(METRICS_SERIES, SYMBOL)]]
+    # 서빙 대상이 되는 '닫힌 마지막 버킷'(create_time 00:00)의 열을 지운다.
+    del missing[METRICS_OFFSETS.index(0)]["sum_open_interest"]
+    rows[SeriesKey(METRICS_SERIES, SYMBOL)] = missing
+    _, transport = _wired(dataset_rows=rows)
+    with pytest.raises(ValueError, match="sum_open_interest"):
+        transport.fetch(_request(OPEN_INTEREST_PATH, {"symbol": SYMBOL}))
 
 
 # -- 재현성 · provider 계약 · 네트워크 0 ---------------------------------------
@@ -337,7 +600,7 @@ def test_series_key_rejects_incoherent_coordinates() -> None:
     assert SeriesKey(KLINES_SERIES, "btcusdt", "1m").symbol == SYMBOL
 
 
-def test_transport_refuses_non_public_get_and_has_no_network_capability() -> None:
+def test_transport_refuses_non_public_get() -> None:
     _, transport = _wired()
 
     with pytest.raises(ValueError, match="non-allowlisted path"):
@@ -359,13 +622,89 @@ def test_transport_refuses_non_public_get_and_has_no_network_capability() -> Non
             )
         )
 
-    tree = ast.parse(inspect.getsource(transport_module))
+def _imported_modules(tree: ast.AST) -> set:
+    """``import x.y`` · ``from x.y import z`` 가 끌어오는 **모듈 경로 전량**.
+
+    ``from urllib import request`` 는 module=``urllib``·name=``request`` 로 파싱되므로
+    module 이름만 모으면 잡히지 않는다 — 실제 사고 경로라서 결합해 본다.
+    """
     imported = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
-    # urllib.parse(순수 문자열 코덱)는 허용, 와이어를 여는 모듈은 0.
-    assert not {name for name in imported if name.startswith("urllib.request")}
-    assert not {name for name in imported if name in {"socket", "ssl", "http.client"}}
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return imported
+
+
+def test_transport_module_cannot_open_a_wire_by_any_import_form() -> None:
+    """네트워크 capability 0 = import 전수(별칭·부분 import·동적 import 우회 포함) 검사."""
+    tree = ast.parse(inspect.getsource(transport_module))
+    imported = _imported_modules(tree)
+
+    # urllib.parse(순수 문자열 코덱)만 허용 — 소켓을 여는 어떤 모듈도 없다.
+    assert "urllib.parse" in imported
+    forbidden_roots = (
+        "urllib.request",
+        "urllib.error",
+        "http.client",
+        "http.server",
+        "socket",
+        "ssl",
+        "asyncio",
+        "selectors",
+        "requests",
+        "httpx",
+        "aiohttp",
+        "urllib3",
+        "websocket",
+        "websockets",
+        "subprocess",
+        "os",
+        "ftplib",
+        "telnetlib",
+        "smtplib",
+        "xmlrpc",
+        "webbrowser",
+        "importlib",
+        "ctypes",
+        "multiprocessing",
+    )
+    offenders = sorted(
+        name
+        for name in imported
+        for root in forbidden_roots
+        if name == root or name.startswith(f"{root}.")
+    )
+    assert offenders == [], f"replay transport imports wire-capable modules: {offenders}"
+
+    # 동적 우회(`__import__("socket")` · `importlib.import_module(...)` · `eval`/`exec`)도
+    # import 문으로 나타나지 않으므로 호출 이름으로 따로 막는다.
+    dynamic = sorted(
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"__import__", "eval", "exec", "compile", "open"}
+    )
+    assert dynamic == [], f"replay transport uses dynamic import/eval: {dynamic}"
+    attribute_calls = sorted(
+        node.func.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"import_module", "urlopen", "socket", "create_connection", "run"}
+    )
+    assert attribute_calls == [], f"replay transport calls a wire/import helper: {attribute_calls}"
+
+    # 이식성 회귀 가드: 이 파일이 import 하는 프로덕션 모듈도 와이어를 열면 안 된다
+    # (경로 상수 SSOT 로 binance_rest 를 끌어온다 — 그쪽이 소켓을 열면 여기로 새어든다).
+    parser_tree = ast.parse(inspect.getsource(binance_rest))
+    parser_imports = _imported_modules(parser_tree)
+    assert not [
+        name
+        for name in parser_imports
+        for root in ("urllib.request", "http.client", "socket", "requests", "httpx", "aiohttp")
+        if name == root or name.startswith(f"{root}.")
+    ]

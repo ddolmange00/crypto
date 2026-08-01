@@ -645,8 +645,15 @@ async function loadRoster() {
       <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td><td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
       <td>${x.queued ? x.queued + '건' : '—'}</td>
       <td>${x.active ? '<span class="chip good">가동</span>' : `<span class="chip dim" title="${x.disabled_reason || ''}">비활성</span>`}</td></tr>` + briefRow(x)).join('');
+    // 자동 새로고침(페이지 폴링) 재렌더에도 열어둔 해설 유지(2026-08-01 대표님 실지적)
+    const openIds = new Set([...$('roster-body').querySelectorAll('tr.strat-detail')]
+      .filter(d => d.style.display !== 'none').map(d => d.getAttribute('data-for')));
     $('roster-body').innerHTML = `<div class="card"><h3>보유 전략 ${j.count}종 <span class="note">${j.note || ''} · 행을 누르면 전략 해설</span></h3>
       <table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>`;
+    openIds.forEach(id => {
+      const d = $('roster-body').querySelector(`tr.strat-detail[data-for="${id}"]`);
+      if (d) d.style.display = 'table-row';
+    });
     $('roster-body').querySelectorAll('tr.strat-row').forEach(row => {
       row.addEventListener('click', () => {
         const d = $('roster-body').querySelector(`tr.strat-detail[data-for="${row.getAttribute('data-id')}"]`);

@@ -308,8 +308,18 @@ class RuntimeTicks:
 
     async def watch_tick(self, tick: TickContext) -> None:
         snapshots = self._snapshot_registry.latest()
-        now = self._wall_now()
-        monotonic_now = time.monotonic()
+        # ONE TIMELINE (R1 게이트⑧, 2026-08-01): watcher 의 cache_age 는
+        # ``monotonic_now - received_monotonic`` 인데 received_monotonic 은 주입 transport 의
+        # 좌표다. 여기만 host ``time.monotonic()`` 을 직호출하면 리플레이(가상 시계)에서 두
+        # 좌표가 분열해 cache_age 가 host 가동시간만큼 폭주 → 모든 트리거가 영구 STALE 로
+        # 죽는다(quant 렌즈 F7). 주입 clock 의 페어 읽기(wall+monotonic 원자적)로 통일한다 —
+        # 라이브 ExchangeClock 의 monotonic 성분은 보정 없는 LOCAL monotonic 이므로
+        # (exchange_clock.py:259-270) 라이브 거동은 이전과 동일하다.
+        if self._exchange_clock is not None:
+            now, monotonic_now = self._exchange_clock.now_with_monotonic()
+        else:
+            now = self._wall_now()
+            monotonic_now = time.monotonic()
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(
             None, self._run_watch_sync, snapshots, now, monotonic_now

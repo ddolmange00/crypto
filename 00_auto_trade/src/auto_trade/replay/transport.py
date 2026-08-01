@@ -32,8 +32,43 @@ binance_rest.py:105-111). 즉 아직 형성 중인 봉은 노출하지 않는다
 | ``klines``        | 필수 | 와이어 kline 배열(>=7칸: [0]=openTime ms, [6]=closeTime ms, …) |
 | ``markPriceKlines``| 필수 | 동일 배열 형태(mark price 봉)                                 |
 | ``fundingRate``   | 필수 | ``{"fundingTime": ms, "fundingRate": "0.0001", …}``           |
+| ``metrics``       | 선택 | 아카이브 metrics CSV 행(아래 열 표)                            |
 | ``bookTicker``    | 선택 | ``{"time": ms, "bidPrice"/"bidQty"/"askPrice"/"askQty": …}``   |
-| ``bookDepth``     | 선택 | (계약만 개방 — 소비 배선은 이번 슬라이스 밖)                   |
+| ``bookDepth``     | 선택 | (계약만 개방 — 소비 배선 없음, 아래 '미서빙 경로' 참조)         |
+
+**metrics 시리즈 = 파생 4경로의 유일한 역사 소스** (REST ``/futures/data/*`` 는 30일 보존이라
+장기 리플레이의 소스가 못 된다 — research.md:22). capture 는 매 프레임 openInterest·crowd LSR·
+taker 비율·top LSR 를 **무조건** 부른다(capture.py:219-222). 행은 아카이브 CSV 원형:
+``create_time``(``"YYYY-MM-DD HH:MM:SS"`` naive-UTC 문자열 또는 ms epoch)·``sum_open_interest``·
+``count_long_short_ratio``·``sum_toptrader_long_short_ratio``·``sum_taker_long_short_vol_ratio``
+(그 외 열은 소비자가 읽지 않으므로 그대로 무시).
+
+열↔경로 대응과 타임스탬프 규약은 **실측**이다(2026-08-01, 아카이브 2026-07-30 zip ↔ 라이브
+공개 GET 대조). 아카이브 행 ``create_time=T`` 는 5분 구간 ``[T, T+5m)`` 를 서술한다:
+
+| 아카이브 열                        | 서빙 경로                                  | 와이어 키        | 와이어 timestamp | 대조 결과 |
+|------------------------------------|--------------------------------------------|------------------|------------------|-----------|
+| ``sum_open_interest``              | ``/fapi/v1/openInterest``                  | ``openInterest`` | ``T+5m``         | openInterestHist @T+5m 과 **완전일치**(104323.626) |
+| ``count_long_short_ratio``         | ``…/globalLongShortAccountRatio``          | ``longShortRatio``| ``T+5m``        | 라이브 @T+5m 과 반올림 일치(1.56147→1.5615) |
+| ``sum_toptrader_long_short_ratio`` | ``…/topLongShortPositionRatio``            | ``longShortRatio``| ``T+5m``        | 라이브 @T+5m 과 **완전일치**(1.5836·1.5850) |
+| ``sum_taker_long_short_vol_ratio`` | ``…/takerlongshortRatio``                  | ``buySellRatio`` | ``T``            | 라이브 @T 와 **완전일치**(1.0424·0.9396·1.1857) |
+
+즉 OI·LSR 은 구간 *끝*의 스냅샷이라 라이브가 ``T+5m`` 으로 라벨하고, taker 는 구간의 *유량*이라
+``T`` 로 라벨한다 — 경로별로 라이브 규약을 그대로 따른다(와이어 패리티). 행 전체의 **가용시각은
+``T+5m``**(구간이 닫혀야 알 수 있다) 이므로 PIT 게이트는 봉과 같은 기준을 쓴다.
+
+소스가 없는 와이어 키(``longAccount``/``shortAccount``/``buyVol``/``sellVol``)는 premiumIndex 와
+같은 규율로 **생략**한다 — 소비자가 읽는 키(binance_rest.py:565,572,582,874)는 전부 존재한다.
+
+**미서빙 allowlist 경로 (S2-5 처리 방침)**: ``/fapi/v1/depth``·``/fapi/v1/exchangeInfo``·
+``/fapi/v1/time``·``/futures/data/openInterestHist`` 는 아래 ``fetch`` 가
+:class:`HistoricalDatasetGap` 로 **크게 거절**한다(200 빈 응답 위장 금지).
+``/fapi/v1/time`` 은 replay 조립이 VirtualClock 을 ``clock`` 으로 주입하므로 애초에 호출되지 않고
+(bootstrap.py:491), ``exchangeInfo`` 실패는 실측 폴백 스냅샷이 덮는다(venue_bracket.py:251-270).
+``depth`` 는 아카이브 ``bookDepth`` 가 **±1~5% 누적 깊이 버킷**(열 = timestamp·percentage·depth·
+notional — 2026-08-01 실 zip 확인)이라 호가 레벨·``lastUpdateId`` 를 복원할 수 없다:
+합성하면 스프레드·capacity 가 "측정된 사실"인 척 성과에 섞이므로 bookTicker 와 같은 판정으로
+**서빙하지 않는다**(진입 레인의 depth 요구 = 드라이버 슬라이스의 fidelity 판정 대상).
 
 **bookTicker 는 선택 입력이다** (lead 판정 2026-08-01, R1-4 아카이브 실측): data.binance.vision
 의 bookTicker 일 파티션은 2024-03-31 이후 전부 404 — 최근 구간 데이터셋에는 그 시리즈가
@@ -55,8 +90,8 @@ import json
 import logging
 from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Callable, Mapping, Optional, Sequence, Set, Tuple, Union
+from datetime import datetime, timezone
+from typing import Callable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qsl, urlsplit
 
 from auto_trade.infra.endpoints import BINANCE_PUBLIC_USDM_REST_URL
@@ -66,6 +101,17 @@ from auto_trade.infra.market_data import (
     _PUBLIC_REST_PATHS as _ALLOWLIST_REST_PATHS,
 )
 from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.observe.sources.binance_rest import (
+    # 경로 SSOT = 이 응답을 실제로 파싱하는 프로덕션 모듈. 여기서 문자열을 재선언하면
+    # 라이브가 경로를 바꿀 때 리플레이만 조용히 어긋난다(원칙 3 · §3-O 소비자 배선).
+    BOOK_TICKER_PATH,
+    GLOBAL_LSR_PATH,
+    KLINES_PATH,
+    OPEN_INTEREST_PATH,
+    PREMIUM_INDEX_PATH,
+    TAKER_RATIO_PATH,
+    TOP_LSR_PATH,
+)
 from auto_trade.replay.clock import VirtualClock
 
 
@@ -73,26 +119,24 @@ KLINES_SERIES = "klines"
 MARK_PRICE_KLINES_SERIES = "markPriceKlines"
 FUNDING_RATE_SERIES = "fundingRate"
 BOOK_TICKER_SERIES = "bookTicker"
-# 아카이브가 살아 있는 호가 시리즈(2023-01~). 어휘만 열어두어 manifest/provider 가 실을 수
-# 있게 하고, 소비(=/fapi/v1/depth 서빙)는 별도 슬라이스 — 지금 요청하면 아래 fetch 가
-# HistoricalDatasetGap 으로 정직하게 거절한다.
+# metrics = OI·LSR·taker 비율 5분 프린트(아카이브 디렉터리 이름 그대로 = 어휘 통일).
+METRICS_SERIES = "metrics"
+# 아카이브가 살아 있는 호가 시리즈(2023-01~, 2026-07-30 도 200 실측). 어휘만 열어두어
+# manifest/provider 가 실을 수 있게 하고, /fapi/v1/depth 로는 **서빙하지 않는다** — 이 시리즈는
+# ±1~5% 누적 깊이 버킷이라 호가 레벨을 복원할 수 없다(모듈 docstring '미서빙 경로').
 BOOK_DEPTH_SERIES = "bookDepth"
 SERIES_NAMES = frozenset(
     {
         KLINES_SERIES,
         MARK_PRICE_KLINES_SERIES,
         FUNDING_RATE_SERIES,
+        METRICS_SERIES,
         BOOK_TICKER_SERIES,
         BOOK_DEPTH_SERIES,
     }
 )
 # interval 좌표를 갖는(= 봉) series. 나머지는 interval 이 비어 있어야 한다.
 _BAR_SERIES = frozenset({KLINES_SERIES, MARK_PRICE_KLINES_SERIES})
-
-# 서비스하는 공개 GET 경로 (전부 allowlist SSOT 소속).
-KLINES_PATH = "/fapi/v1/klines"
-PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
-BOOK_TICKER_PATH = "/fapi/v1/ticker/bookTicker"
 
 # 와이어 kline 행 좌표. [6] = closeTime = openTime + interval − 1ms (binance_rest.py:105-111).
 # 그 converter 는 closeTime 을 *신뢰하지 않지만*, 여기서는 "언제 이 봉이 확정됐나"라는
@@ -107,6 +151,57 @@ _DEFAULT_KLINES_LIMIT = 500
 # premiumIndex 가 실어야 하는 mark price 의 출처 봉 간격. manifest 가 다른 해상도를 받으면
 # 생성자에서 바꾼다(하드코딩이 아니라 주입 가능한 좌표).
 _DEFAULT_MARK_PRICE_INTERVAL = "1m"
+
+# ── metrics(파생 4경로) 좌표 — 전부 2026-08-01 실측 ───────────────────────────────
+_METRICS_TIME_COLUMN = "create_time"
+_METRICS_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # 아카이브 CSV 는 naive UTC 로 찍는다.
+# 아카이브 metrics 는 5분 버킷만 발행한다(2026-07-30 zip = 288행/일 실측).
+_METRICS_BUCKET_MS = 300_000
+_METRICS_PERIOD = "5m"
+_OPEN_INTEREST_COLUMN = "sum_open_interest"
+# /futures/data/* 의 와이어 기본 limit(파라미터 없이 GET = 30행 실측). 프로덕션은 항상 limit 을
+# 명시하지만(1 또는 288), 와이어 기본값을 흉내내야 "라이브와 같은 응답"이 된다.
+_DEFAULT_RATIO_LIMIT = 30
+
+
+@dataclass(frozen=True)
+class _RatioServing:
+    """metrics 열 → ``/futures/data/*`` 한 경로의 와이어 행 규약."""
+
+    column: str
+    value_key: str
+    # 아카이브 행 create_time(T) 대비 라이브가 붙이는 라벨 오프셋(모듈 docstring 대조표).
+    timestamp_offset_ms: int
+    carries_symbol: bool
+
+
+_RATIO_SERVINGS: Mapping[str, _RatioServing] = {
+    GLOBAL_LSR_PATH: _RatioServing(
+        column="count_long_short_ratio",
+        value_key="longShortRatio",
+        timestamp_offset_ms=_METRICS_BUCKET_MS,
+        carries_symbol=True,
+    ),
+    TOP_LSR_PATH: _RatioServing(
+        column="sum_toptrader_long_short_ratio",
+        value_key="longShortRatio",
+        timestamp_offset_ms=_METRICS_BUCKET_MS,
+        carries_symbol=True,
+    ),
+    TAKER_RATIO_PATH: _RatioServing(
+        column="sum_taker_long_short_vol_ratio",
+        value_key="buySellRatio",
+        # 유량은 구간 시작으로 라벨된다(라이브 완전일치 실측) — 오프셋 0.
+        timestamp_offset_ms=0,
+        carries_symbol=False,
+    ),
+}
+_METRICS_SERVED_PATHS = frozenset({OPEN_INTEREST_PATH, *_RATIO_SERVINGS})
+# 이 transport 가 실제로 되돌려주는 공개 GET 경로 전량(allowlist 의 부분집합). 나머지
+# allowlist 경로는 fetch 가 크게 거절한다 — 목록을 여기 한 곳에 두어 오해를 막는다.
+SERVED_REST_PATHS = frozenset(
+    {KLINES_PATH, PREMIUM_INDEX_PATH, BOOK_TICKER_PATH, *_METRICS_SERVED_PATHS}
+)
 
 _JSON_SEPARATORS = (",", ":")
 _JSON_HEADERS: Tuple[Tuple[str, str], ...] = (("content-type", "application/json"),)
@@ -197,11 +292,24 @@ class HistoricalTransport:
                 )
         elif path == PREMIUM_INDEX_PATH:
             payload = self._premium_index_payload(parameters, now_ms=now_ms)
+        elif path in _METRICS_SERVED_PATHS:
+            # 선택 시리즈: 아직(또는 아예) 버킷이 없으면 라이브의 '데이터 없음'과 같은 비-200 을
+            # 돌려주고, 등급판정(UNAVAILABLE→무기 abstain)은 프로덕션 파서가 소유한다.
+            try:
+                payload = self._metrics_payload(path, parameters, now_ms=now_ms)
+            except HistoricalDatasetGap as absent:
+                return self._absent_response(
+                    str(absent),
+                    received_time=received_time,
+                    received_monotonic=received_monotonic,
+                )
         else:
             # 덮지 않는 경로를 200 빈 응답으로 위장하면 리플레이가 "피드 딸꾹질"처럼 보인다.
+            # (시리즈 어휘가 아니라 *서빙 경로*를 나열한다 — bookDepth 는 어휘엔 있지만
+            #  호가 레벨을 복원할 수 없어 depth 로 서빙되지 않는다, 모듈 docstring 참조.)
             raise HistoricalDatasetGap(
-                f"historical dataset does not serve {path} (R1 series: "
-                f"{sorted(SERIES_NAMES)})"
+                f"historical dataset does not serve {path} "
+                f"(served: {sorted(SERVED_REST_PATHS)})"
             )
         return TransportResponse(
             status_code=200,
@@ -309,7 +417,62 @@ class HistoricalTransport:
             "time": _wire_int(bar[_KLINE_CLOSE_TIME_INDEX]),
         }
 
+    def _metrics_payload(
+        self, path: str, parameters: Mapping[str, str], *, now_ms: int
+    ) -> object:
+        """metrics 아카이브 → openInterest 객체 / ``/futures/data/*`` 배열."""
+        symbol = _required(parameters, "symbol")
+        buckets = self._available_metrics(symbol, now_ms=now_ms)
+        if not buckets:
+            # 사유 문자열에 now_ms 를 넣지 않는다: `_warned_absences` 가 틱마다 새 키를 쌓아
+            # 로그 spam + 무한 증가가 된다(선택 시리즈는 매 프레임 호출된다).
+            raise HistoricalDatasetGap(
+                f"no metrics bucket closed yet for {symbol} ({METRICS_SERIES} series)"
+            )
+        if path == OPEN_INTEREST_PATH:
+            bucket_ms, row = buckets[-1]
+            return {
+                "symbol": symbol,
+                "openInterest": _metrics_value(row, _OPEN_INTEREST_COLUMN, symbol=symbol),
+                "time": bucket_ms + _METRICS_BUCKET_MS,
+            }
+        serving = _RATIO_SERVINGS[path]
+        period = _required(parameters, "period")
+        if period != _METRICS_PERIOD:
+            # 없는 해상도를 5분 값으로 라벨해 넘기면 그 자체가 날조다. 데이터 부재(404)와
+            # 구조적 미지원을 구분해 크게 실패한다.
+            raise ValueError(
+                f"historical metrics publish {_METRICS_PERIOD} buckets only "
+                f"(requested period={period})"
+            )
+        limit = _int_param(parameters, "limit", _DEFAULT_RATIO_LIMIT)
+        if limit <= 0:
+            raise ValueError("ratio limit must be positive")
+        return [
+            _ratio_row(serving, row, bucket_ms=bucket_ms, symbol=symbol)
+            for bucket_ms, row in buckets[-limit:]
+        ]
+
     # -- dataset access ------------------------------------------------------
+
+    def _available_metrics(
+        self, symbol: str, *, now_ms: int
+    ) -> List[Tuple[int, Mapping[str, object]]]:
+        """가상 now 까지 **닫힌** 5분 버킷만, 오름차순 (와이어 순서는 신뢰하지 않는다).
+
+        행 ``create_time=T`` 는 구간 ``[T, T+5m)`` 를 서술하므로 가용시각은 ``T+5m`` 이다 —
+        봉의 ``closeTime+1ms`` 와 같은 기준(형성 중인 구간 노출 = lookahead).
+        """
+        buckets: List[Tuple[int, Mapping[str, object]]] = []
+        for row in self._rows(SeriesKey(METRICS_SERIES, symbol)):
+            if not isinstance(row, AbcMapping):
+                raise ValueError(f"{METRICS_SERIES} row must be a mapping")
+            bucket_ms = _metrics_bucket_ms(row, symbol=symbol)
+            if bucket_ms + _METRICS_BUCKET_MS <= now_ms:
+                buckets.append((bucket_ms, row))
+        buckets.sort(key=lambda item: item[0])
+        return buckets
+
 
     def _available_bars(self, key: SeriesKey, *, now_ms: int) -> list:
         """가상 now 까지 **확정된** 봉만 (형성 중인 봉 = lookahead → 배제)."""
@@ -413,6 +576,51 @@ def _optional_int_param(parameters: Mapping[str, str], name: str) -> Optional[in
     return int(raw)
 
 
+def _metrics_bucket_ms(row: Mapping[str, object], *, symbol: str) -> int:
+    """metrics 행의 구간 시작 ms. 아카이브 원형(naive-UTC 문자열)과 ms epoch 둘 다 받는다."""
+    if _METRICS_TIME_COLUMN not in row:
+        raise ValueError(f"metrics row for {symbol} is missing {_METRICS_TIME_COLUMN}")
+    raw = row[_METRICS_TIME_COLUMN]
+    if isinstance(raw, str):
+        try:
+            stamp = datetime.strptime(raw.strip(), _METRICS_TIME_FORMAT)
+        except ValueError as exc:
+            raise ValueError(
+                f"metrics {_METRICS_TIME_COLUMN} for {symbol} is not "
+                f"{_METRICS_TIME_FORMAT!r}: {raw!r}"
+            ) from exc
+        return int(stamp.replace(tzinfo=timezone.utc).timestamp() * 1000)
+    return _wire_int(raw)
+
+
+def _metrics_value(row: Mapping[str, object], column: str, *, symbol: str) -> object:
+    """metrics 열 값을 **원형 그대로** (아카이브도 와이어도 숫자 문자열이다)."""
+    if column not in row:
+        raise ValueError(f"metrics row for {symbol} is missing {column}")
+    raw = row[column]
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        raise ValueError(f"metrics {column} for {symbol} must be a wire scalar")
+    if isinstance(raw, str) and not raw.strip():
+        raise ValueError(f"metrics {column} for {symbol} is empty")
+    return raw
+
+
+def _ratio_row(
+    serving: _RatioServing,
+    row: Mapping[str, object],
+    *,
+    bucket_ms: int,
+    symbol: str,
+) -> dict:
+    payload = {
+        serving.value_key: _metrics_value(row, serving.column, symbol=symbol),
+        "timestamp": bucket_ms + serving.timestamp_offset_ms,
+    }
+    if serving.carries_symbol:
+        payload["symbol"] = symbol
+    return payload
+
+
 def _wire_int(raw: object) -> int:
     """와이어 ms 타임스탬프 → int. 문자열/실수형 표기도 아카이브에 실재한다."""
     if isinstance(raw, bool) or raw is None:
@@ -430,6 +638,8 @@ __all__ = [
     "HistoricalTransport",
     "KLINES_SERIES",
     "MARK_PRICE_KLINES_SERIES",
+    "METRICS_SERIES",
     "SERIES_NAMES",
+    "SERVED_REST_PATHS",
     "SeriesKey",
 ]
