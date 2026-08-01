@@ -193,3 +193,11 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
   상승 구간이 주 손실(gross_loss 513) — R2 전략 재수립의 첫 실측 입력.
 - 잔여(다음): playbook executor 포트 · exchangeInfo 스냅샷 · 전략 필터/번들 선택 재생 ·
   다심볼 데이터셋 · swing.py ULP 칩(task_c5c8a03d) · 신뢰 라벨 한글화.
+
+## R1 전체 완결 (2026-08-02 오전)
+
+- R1-6 잔여 완결(9c9c66ea): 전략 필터 재생·playbook 오버레이(선언 30% 부분청산 실체결 증거)·
+  exchangeInfo 스냅샷(사이징 편향 소멸, BTC·ETH 부착) — manage 접촉분 2렌즈 REFUTE 가동.
+- R1-8 재현성 실측(BYTE-IDENTICAL·run_id 결정론) · ETH 30d 데이터셋 확보 · 신뢰 라벨 한글화.
+- **Replay Lab R1-1~R1-8 전 슬라이스 완결** — 다음 = R2 전략 재수립 루프(전략별 성적표 →
+  roster 재구성, 백테스트 결과의 전략 상세 카드 슬롯 채움 + desk bundle 선택 배선).
