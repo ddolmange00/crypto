@@ -32,7 +32,7 @@ DEFAULT_BATCHES_ROOT = "data/replay/batches"
 
 
 def _all_strategy_ids() -> List[str]:
-    return sorted(weapon.spec.strategy_id for weapon in assemble_weapons())
+    return sorted(assemble_weapons().active_weapon_ids)
 
 
 def _empty_bundle(strategy_id: str) -> StrategyBundle:
