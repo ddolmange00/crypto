@@ -201,3 +201,19 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
 - R1-8 재현성 실측(BYTE-IDENTICAL·run_id 결정론) · ETH 30d 데이터셋 확보 · 신뢰 라벨 한글화.
 - **Replay Lab R1-1~R1-8 전 슬라이스 완결** — 다음 = R2 전략 재수립 루프(전략별 성적표 →
   roster 재구성, 백테스트 결과의 전략 상세 카드 슬롯 채움 + desk bundle 선택 배선).
+
+## 9c9c66ea safety 렌즈 회신 (2026-08-02) — S0/S1=0 · 보완 입력 기록
+
+- rejected 4(핵심 방어선 성립): playbook 라이브 비활성·kill/no-retreat 무간섭·dataset 공개 GET
+  게이트 유효·PIT 라벨 정직.
+- **apply-now 후보 3**: A1 playbook partial이 TP1_REACHED 틱에 발화하면 tp1_consumed 마커
+  소각(situation 보존 vs 트리거 소비 결합 — 라이브 이식 시 활성) · A3 RuntimeConfig.strategy_ids
+  와 build_runtime(strategy_ids=)가 동명이인 seam(config 쪽은 부팅 단언만 — 오해 위험) ·
+  A4① exchangeInfo 재-attach 시 동일 바이트면 digest 불변인데 'CHANGED' 거짓 로그.
+- defer 기록: A2 playbook reduce close_reason이 격자 situation으로 찍혀 09 귀인 오염 후보 ·
+  A5 manifest relative_path 무제약(로컬 읽기 한정) · A6 MOVE_STOP 무저널 무발화 1경로 ·
+  A7 exchange_info 등급이 창-스냅샷 거리 미정량 · U1 reduce 양자화 도입 시 Zeno 재발화
+  가능성(probe 필요 — SIGNAL_DECAY와 공유된 상속 성질) · U2 skip_existing 재사용 파일
+  공표 CHECKSUM 미대조.
+- 처리 계획: quant 렌즈 회신 합류 후 apply-now 3건 일괄 수정 + 회귀 테스트, defer는 R2 진행
+  중 슬라이스 배정. 모델-독립 채널(grok/indie) 검수는 R2 성적표 국면에서 replay 전체 묶음으로.
