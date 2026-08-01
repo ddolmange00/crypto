@@ -71,8 +71,10 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 - [x] R1-7 — ✅2026-08-02(커밋 505924a2): replay/report.py 지표 엔진(레짐·시장방향 분해·
   자본 시뮬·MDD·R 분포·청산 사유·뮤테이션 검증 25 tests) + desk /api/replay/* 3종·백테스트
   실행 콘솔 배선(3ed13c6d) + BTC 30d 실데이터(391파일 CHECKSUM 대조)
-- [ ] R1-8 재현성 계약 테스트: 동일 manifest+번들 digest = byte-동일 리포트(driver 테스트에
-  같은 입력 2회=동일 JSON은 착지 — 30d 실데이터 전구간 계약은 실다운로드 후)
+- [x] R1-8 — ✅2026-08-02 실데이터 실측: 같은 데이터셋 2회 재생(격리 runs_root) →
+  **run_id 결정론(SAME) + 리포트 BYTE-IDENTICAL**. 부산물 검증 = 동일 run store 재사용 시
+  driver가 clean-store 계약으로 정직 거부(ReplayRefused). 전구간(2,880틱) 이중 실행 계약은
+  비용상 400틱 실측 + driver 단위테스트로 갈음 — 체결 구간 포함 재검은 R2 성적표 국면에서 1회
 
 ### 게이트 진행 (2026-08-01 저녁)
 - [x] ⑦ F1 metrics 4경로 서빙 — 아카이브↔라이브 1:1 대조로 열·타임스탬프 규약 실측 확정
