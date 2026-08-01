@@ -16,6 +16,14 @@ from auto_trade.learn.acceptance import (
     AcceptanceSpec,
     evaluate_acceptance,
 )
+from auto_trade.learn.point_in_time import FeatureValue, latest_available
+from auto_trade.learn.trials import (
+    Campaign,
+    HoldoutAccess,
+    InMemoryTrialLedger,
+    SqliteTrialLedger,
+    TrialRecord,
+)
 from auto_trade.learn.risk_decisions import (
     RiskDecisionRecord,
     RiskLane,
@@ -38,9 +46,13 @@ __all__ = [
     "AcceptanceSpec",
     "CalibrationConfig",
     "CalibrationStore",
+    "Campaign",
     "EffectiveObservation",
     "EventEnvelope",
+    "FeatureValue",
     "GraduationState",
+    "HoldoutAccess",
+    "InMemoryTrialLedger",
     "RiskDecisionRecord",
     "RiskLane",
     "RiskVerdict",
@@ -51,7 +63,10 @@ __all__ = [
     "SqliteCalibrationStore",
     "SqliteRiskDecisionStore",
     "SqliteScanDispositionStore",
+    "SqliteTrialLedger",
+    "TrialRecord",
     "build_event",
+    "latest_available",
     "classify_reasons",
     "evaluate_acceptance",
     "effective_sample_size",

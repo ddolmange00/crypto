@@ -88,7 +88,8 @@ def _context(
     m15 = _long_m15(trigger_volume=trigger_volume, upper_wick=upper_wick)
     if side is Side.SHORT:
         m15 = _mirror(m15)
-    h1_closes = [80.0 + 0.3 * index for index in range(60)]
+    # EMA warm-up 계약(quant S2-1, 2026-08-01): H1 창 60→150(=ema_lookback(50)) — 선형 램프라 게이트 방향 불변.
+    h1_closes = [80.0 + 0.3 * index for index in range(150)]
     if side is Side.SHORT:
         h1_closes = [200.0 - value for value in h1_closes]
     h1 = _bars(h1_closes, minutes=60)
@@ -205,8 +206,11 @@ def test_bm1_macd_and_h1_ema_golden_vector_survives_the_shared_ema_organ() -> No
         -0.08316368654672157,
         0.04322300174083371,
     )
-    assert ema_series(h1_closes, 20)[-1] == 94.85
-    assert ema_series(h1_closes, 50)[-1] == 90.35
+    # Re-captured 2026-08-01 on the warm-up-expanded H1 fixture (60->150 bars, quant S2-1) —
+    # same organ math (identity vs the reference SMA-seed recursion stays locked in
+    # tests/auto_trade/observe/test_indicators.py), only the fixture length moved.
+    assert ema_series(h1_closes, 20)[-1] == 121.85
+    assert ema_series(h1_closes, 50)[-1] == 117.35000000000008
     assert wilder_atr(m15[:-1], 14) == 1.0
 
 
@@ -279,7 +283,9 @@ def test_bm1_nontrend_and_parameter_bound_history_fail_closed() -> None:
     assert all(item is None for item in _detections(replace(context, snapshot=ranged)))
 
     parameters = dict(context.strategy.parameters)
-    parameters["bm1_h1_history"] = 100.0
+    # 200 > the 150-bar fixture supply: insufficient candles -> abstain(None), not a raise.
+    # (100 moved to the raise class when the guard became ema_lookback(slow)=150, quant S2-1.)
+    parameters["bm1_h1_history"] = 200.0
     expanded = replace(context.strategy, parameters=parameters)
     assert MomentumBurstTrendDetector().evaluate(
         replace(context, strategy=expanded)

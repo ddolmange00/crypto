@@ -46,9 +46,13 @@ from auto_trade.weapons.A_pullback_swing.detectors import PullbackStructureDetec
 from auto_trade.weapons.B_breakout_day.detectors import BreakoutAcceptanceDetector
 from auto_trade.weapons.S_sweep_reversal_swing.detectors import RangeEdgeSweepDetector
 
+from auto_trade.strategy.primitives import ema_lookback
 from tests.auto_trade.weapon_fixtures import activated_spec, all_detectors
 
 NOW = datetime(2026, 7, 26, 12, tzinfo=timezone.utc)
+#: A 의 추세 검출기는 EMA50 을 정확히 ``ema_lookback(50)`` 봉으로 워밍한다(strategy/primitives.py:94 — 50 봉짜리 창은 EMA 가 아니라 SMA 였다).
+#: H1 픽스처는 그 워밍 창을 실어야 한다 — 기울기는 그대로라 EMA 정렬·분리는 이전과 같다.
+_H1_WARMUP_BARS = ema_lookback(50)
 
 
 # ── 픽스처 ────────────────────────────────────────────────────────────────────────
@@ -207,7 +211,7 @@ def test_pullback_detector_reliability_is_dimensionless_and_nonzero() -> None:
         lows=[100.0, 99.5, 101.0],
         highs=[101.0, 101.0, 102.5],
     )
-    h1 = _bars([90.0 + index * 0.4 for index in range(50)], minutes=60)
+    h1 = _bars([90.0 + index * 0.4 for index in range(_H1_WARMUP_BARS)], minutes=60)
     context = DetectionContext(
         _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1),
         _book(supports=(level,)),
@@ -241,7 +245,7 @@ def test_pullback_detector_ignores_vpvr_geometry() -> None:
         lows=[100.0, 99.5, 101.0],
         highs=[101.0, 101.0, 102.5],
     )
-    h1 = _bars([90.0 + index * 0.4 for index in range(50)], minutes=60)
+    h1 = _bars([90.0 + index * 0.4 for index in range(_H1_WARMUP_BARS)], minutes=60)
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1)
     spec = activated_spec("A_pullback_swing")
 
@@ -308,7 +312,7 @@ def test_a_book_of_only_vpvr_levels_materializes_no_swing_weapon_scenario() -> N
         highs=[104.5] * 20 + [103.5, 102.0],
         volumes=[100.0] * 20 + [240.0, 90.0],
     )
-    h1 = _bars([90.0 + index * 0.4 for index in range(50)], minutes=60)
+    h1 = _bars([90.0 + index * 0.4 for index in range(_H1_WARMUP_BARS)], minutes=60)
     vpvr_only = _book(
         supports=(_vpvr("v-sup", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
         resistances=(_vpvr("v-res", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),),

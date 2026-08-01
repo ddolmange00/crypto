@@ -43,6 +43,7 @@ from auto_trade.strategy.primitives import (
     clamp01,
     detection,
     ema,
+    ema_lookback,
     integer_parameter,
     parameter,
     usable,
@@ -108,11 +109,17 @@ class HtfDayPullbackStructureDetector:
         )
         ttl_bars = integer_parameter(context, "a5_detection_ttl_bars", 4, lower=1, upper=48)
         lookback = integer_parameter(context, "a5_lookback_bars_15m", 30, lower=1, upper=500)
-        minimum = max(ema_period, atr_period + 1) + 2  # prior EMA/ATR + bar[-2] + trigger
+        # The lookback slice sizes the ATR/geometry window only. The EMA is warmed on the full
+        # fetched prior region (below) because the organ computes it on exactly
+        # ``ema_lookback(period)`` observations, so ``ema_period`` no longer constrains this dial.
+        minimum = (atr_period + 1) + 1  # prior ATR window (bar[-2] is its last bar) + trigger
         if lookback < minimum:
             raise DetectorConfigurationError("a5 lookback is shorter than configured indicators")
+        # EMA warm-up contract (primitives.py:94): declare the warmed window, never the bare
+        # period; +1 for the trigger bar the prior region excludes (RF1 closed-bar doctrine).
+        ema_bars = ema_lookback(ema_period) + 1
 
-        available = candles(context, Timeframe.M15, lookback)
+        available = candles(context, Timeframe.M15, max(lookback, ema_bars))
         if available is None:
             return None
         bars = available[-lookback:]
@@ -120,8 +127,9 @@ class HtfDayPullbackStructureDetector:
             return None
         prior, trigger = bars[:-1], bars[-1]
         pullback_bar = prior[-1]  # legacy bar[-2]
-        prior_closes = tuple(bar.close for bar in prior)
-        ema20 = ema(prior_closes, ema_period)
+        # Trigger-excluded closes of the FULL fetched window: the organ truncates them to the
+        # warm-up window, so the EMA20 no longer depends on how deep the lookback dial is.
+        ema20 = ema(tuple(bar.close for bar in available[:-1]), ema_period)
         if not ema20 > 0:
             return None
         atr = wilder_atr(prior, atr_period)
@@ -284,7 +292,9 @@ class HtfTrendAlignmentDetector:
             raise DetectorConfigurationError("a5 1h EMA periods must be ordered")
         if slow < atr_period_1h + 1:
             raise DetectorConfigurationError("a5 1h window is shorter than the ATR period")
-        series = candles(context, Timeframe.H1, slow)
+        # EMA warm-up contract (primitives.py:94): ``ema_lookback(slow)`` bars, not ``slow`` —
+        # a period-length window makes the "EMA" an SMA whose value moves with the fetch depth.
+        series = candles(context, Timeframe.H1, ema_lookback(slow))
         if series is None:
             return None
         closes = [bar.close for bar in series]

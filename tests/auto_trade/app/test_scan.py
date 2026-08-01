@@ -152,7 +152,8 @@ def test_derive_fetch_limits_matches_the_prior_static_arsenal_map() -> None:
         "1m": 8,
         "15m": 105,
         "1h": 269,
-        "4h": 55,
+        # EMA warm-up 계약(quant S2-7, 2026-08-01): A6가 유일한 H4 선언자 — ema_lookback(50)=150 + margin 5.
+        "4h": 155,
     }
     # H1 is always present (the O5 classifier needs it even if no weapon requires H1).
     assert Timeframe.H1 in limits

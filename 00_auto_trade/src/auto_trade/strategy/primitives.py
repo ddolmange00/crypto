@@ -81,18 +81,44 @@ def candles(
     return series
 
 
-def ema(values: Sequence[float], period: int) -> float:
-    """Current SMA-seeded EMA (the observe organ's single definition, last entry only).
+# EMA warm-up contract (quant S2-7 봉합, 2026-08-01). An SMA-seeded EMA computed over exactly
+# ``period`` bars IS the SMA — and worse, ``candles()`` returns ALL available bars, so the same
+# market produced different EMA values depending on the fetched window depth (live 264-bar H1 vs
+# a 50-bar fixture → backtest↔live skew). 3x period truncation makes the seed's residual weight
+# (1-alpha)^(2*period) ≈ e^-4 < 2% — warmed — while keeping the window small enough for every
+# fetchable timeframe. The FIXED window is the point: the value no longer depends on how many
+# bars happened to be supplied.
+EMA_WARMUP_FACTOR = 3
 
-    Delegates to ``observe/indicators.py::ema_series`` — same seeding, same alpha, same
-    operation order, so every weapon's number is byte-unchanged. The strict raise (rather
-    than the organ's ``()`` abstention) is this seam's contract: a detector asking for an
-    EMA it has no window for is a configuration error, and the callers all pre-check their
-    bar requirement.
+
+def ema_lookback(period: int) -> int:
+    """Bars an EMA(period) call requires — callers size ``candles()`` minimums and manifest
+    ``CandleRequirement``s with THIS, never with the bare period."""
+    return period * EMA_WARMUP_FACTOR
+
+
+def ema(values: Sequence[float], period: int) -> float:
+    """Deterministic warmed EMA: SMA-seeded, computed over EXACTLY the last ``ema_lookback(period)``
+    observations regardless of how many are supplied.
+
+    Delegates to ``observe/indicators.py::ema_series`` (same seeding, alpha, operation order —
+    but NOT the same window: the observe layer's ``ema_stack``/``build_trend_facts`` run over the
+    full supplied series. A consumer comparing this seam's value against an observe-layer EMA of
+    the same period must expect that window difference — quant S3-2 2026-08-01, latent lock).
+    The fixed-window truncation is the reproducibility contract: supplying 264 bars or 150 bars
+    yields the SAME number, so live/replay/backtest can never diverge on window depth. The strict
+    raise (rather than the organ's ``()`` abstention) stays: a detector asking for an EMA it has
+    no warmed window for is a configuration error — its manifest must declare
+    ``ema_lookback(period)`` bars so the fetch layer supplies them.
     """
-    if period < 2 or len(values) < period:
-        raise ValueError("EMA requires at least period observations")
-    return ema_series(values, period)[-1]
+    if period < 2:
+        raise ValueError("EMA period must be >= 2")
+    window = ema_lookback(period)
+    if len(values) < window:
+        raise ValueError(
+            f"EMA({period}) requires at least {window} observations (3x warm-up truncation)"
+        )
+    return ema_series(tuple(values)[-window:], period)[-1]
 
 
 def median_volume(series: Sequence[CandleBar]) -> float:
@@ -143,10 +169,12 @@ def detection(
 
 
 __all__ = [
+    "EMA_WARMUP_FACTOR",
     "candles",
     "clamp01",
     "detection",
     "ema",
+    "ema_lookback",
     "integer_parameter",
     "median_volume",
     "parameter",

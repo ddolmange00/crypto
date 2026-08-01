@@ -17,7 +17,7 @@ Freshness dials (cadence facts, not profit constants):
 """
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (

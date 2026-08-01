@@ -205,7 +205,10 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
     expected = {
         "A_pullback_swing": (
             frozenset({MarketRegime.TREND}),
-            {Timeframe.M15: 3, Timeframe.H1: 50},
+            # H1 = ema_lookback(trend_slow_ema=50): the EMA organ computes on exactly that
+            # warmed window and raises below it, so the old 50-bar (= period-length, i.e. an
+            # SMA) declaration no longer covers what the trend detector asks for.
+            {Timeframe.M15: 3, Timeframe.H1: 150},
         ),
         "B_breakout_day": (
             frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
@@ -233,7 +236,8 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
         ),
         "BM1_momentum_burst_scalp": (
             frozenset({MarketRegime.TREND}),
-            {Timeframe.M15: 100, Timeframe.H1: 60},
+            # H1 60 -> 150: EMA warm-up 계약 (ema_lookback(50), quant S2-1 2026-08-01)
+            {Timeframe.M15: 100, Timeframe.H1: 150},
         ),
     }
 

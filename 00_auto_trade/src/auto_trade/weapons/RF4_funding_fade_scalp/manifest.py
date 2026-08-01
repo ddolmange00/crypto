@@ -15,9 +15,10 @@ Freshness dials (cadence facts, not profit constants):
 """
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     FieldValueKind,
@@ -31,6 +32,12 @@ from .blueprint import FundingFadeScalpBlueprint
 from .detectors import FundingContrarianFadeDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
+
+# The 1h EMA pair is warmed over exactly ``ema_lookback(period)`` bars (strategy/primitives.py:94)
+# and raises below that, so the H1 requirement is sized by the SLOW period rather than the legacy
+# ADX-driven 52. Declared here (not as a literal) so a period change lifts the fetch window with it.
+_EMA_SLOW_PERIOD = 50
+_H1_EMA_BARS = ema_lookback(_EMA_SLOW_PERIOD)
 
 SPEC = StrategySpec(
     strategy_id="RF4_funding_fade_scalp",
@@ -54,8 +61,9 @@ SPEC = StrategySpec(
         ),
     ),
     candle_requirements=(
-        # Legacy minimum bars (funding_contrarian_signal.py:44-45); freshness =
-        # one closed bar of the respective timeframe.
+        # M15 = legacy minimum bars (funding_contrarian_signal.py:44); H1 = the EMA warm-up
+        # window, which strictly exceeds the legacy 52 (:45). Freshness = one closed bar of
+        # the respective timeframe.
         CandleRequirement(
             Timeframe.M15,
             50,
@@ -65,7 +73,7 @@ SPEC = StrategySpec(
         ),
         CandleRequirement(
             Timeframe.H1,
-            52,
+            _H1_EMA_BARS,  # EMA(50) warm-up window; the 52-bar legacy ADX slice is a subset
             3600.0,
             GapPolicy.REJECT,
             lookback_parameter="rf4_lookback_1h",
@@ -79,7 +87,7 @@ SPEC = StrategySpec(
         "rf4_adx_period": 14.0,  # :83
         "rf4_adx_max": 25.0,  # :41 _ADX_TREND_LIMIT
         "rf4_ema_fast_period": 20.0,  # :79
-        "rf4_ema_slow_period": 50.0,  # :80
+        "rf4_ema_slow_period": float(_EMA_SLOW_PERIOD),  # :80
         "rf4_ema_weak_mult": 1.005,  # :99 short weak-trend multiplier
         "rf4_ema_strong_mult": 0.995,  # :136 long intact-trend multiplier
         "rf4_rsi_period": 14.0,  # :89

@@ -2,6 +2,7 @@
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
+from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import H1_HISTORY_DEFAULT
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
@@ -32,7 +33,7 @@ SPEC = StrategySpec(
         ),
         CandleRequirement(
             Timeframe.H1,
-            60,
+            H1_HISTORY_DEFAULT,
             3600.0,
             GapPolicy.REJECT,
             lookback_parameter="bm1_h1_history",
@@ -40,7 +41,7 @@ SPEC = StrategySpec(
     ),
     parameters={
         "bm1_m15_history": 100.0,
-        "bm1_h1_history": 60.0,
+        "bm1_h1_history": float(H1_HISTORY_DEFAULT),
         "bm1_h1_ema_fast": 20.0,
         "bm1_h1_ema_slow": 50.0,
         "bm1_macd_fast": 12.0,

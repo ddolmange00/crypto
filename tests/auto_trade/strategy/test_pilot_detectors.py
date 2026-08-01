@@ -26,10 +26,16 @@ from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
+from auto_trade.strategy.primitives import ema_lookback
 from tests.auto_trade.weapon_fixtures import activated_spec, all_detectors, assembly
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
+#: A_pullback_swing's trend detector warms its EMA50 on exactly ``ema_lookback(50)`` closed 1h
+#: bars (strategy/primitives.py:94) — a 50-bar window would have been an SMA, so every H1 fixture
+#: here carries the warmed window. The ramp slope is unchanged, so the EMA ordering and the
+#: fast/slow separation these tests rely on are the same as with the old 60-bar fixtures.
+H1_WARMUP_BARS = ema_lookback(50)
 
 
 def _bars(
@@ -182,7 +188,7 @@ def _candidate(opinions, side: Side):
 
 
 def test_pullback_detectors_emit_structure_and_trend_for_closed_bar_reclaim() -> None:
-    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    h1 = _bars([80.0 + index for index in range(H1_WARMUP_BARS)], minutes=60)
     m15 = _bars(
         [104.0] * 22 + [102.0, 100.5, 103.0],
         minutes=15,
@@ -208,7 +214,7 @@ def test_pullback_detectors_emit_structure_and_trend_for_closed_bar_reclaim() ->
 
 
 def test_pullback_long_wick_does_not_relabel_a_distant_level_as_the_entry_anchor() -> None:
-    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    h1 = _bars([80.0 + index for index in range(H1_WARMUP_BARS)], minutes=60)
     m15 = _bars(
         [104.0] * 22 + [102.0, 100.5, 103.0],
         minutes=15,
@@ -345,7 +351,7 @@ def test_bad_ema_configuration_abstains_instead_of_aborting_strategy_evaluation(
         original,
         parameters={**original.parameters, "trend_fast_ema": 50.0, "trend_slow_ema": 20.0},
     )
-    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    h1 = _bars([80.0 + index for index in range(H1_WARMUP_BARS)], minutes=60)
     m15 = _bars(
         [104.0] * 22 + [102.0, 100.5, 103.0],
         minutes=15,
@@ -378,7 +384,7 @@ def test_bad_ema_configuration_abstains_instead_of_aborting_strategy_evaluation(
                 minutes=15,
                 highs=[106.5] * 22 + [108.5, 109.8, 109.7],
             ),
-            _bars([160.0 - index for index in range(60)], minutes=60),
+            _bars([160.0 - index for index in range(H1_WARMUP_BARS)], minutes=60),
             "resistance-110",
         ),
         (
@@ -431,7 +437,7 @@ def test_all_pilot_strategies_have_real_short_mirror_logic(
 )
 def test_pilot_detectors_fail_closed_on_stale_frame(strategy_id, regime) -> None:
     m15 = _bars([100.0] * 25, minutes=15)
-    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    h1 = _bars([80.0 + index for index in range(H1_WARMUP_BARS)], minutes=60)
     opinions = _opinions(
         strategy_id,
         _snapshot(regime=regime, m15=m15, h1=h1),

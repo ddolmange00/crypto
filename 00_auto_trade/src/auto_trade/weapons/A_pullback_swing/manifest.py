@@ -3,12 +3,20 @@
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
 from .blueprint import PullbackSwingBlueprint
 from .detectors import PullbackStructureDetector, TrendContinuationQualityDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
+
+# The trend detector's slow EMA is warmed over exactly ``ema_lookback(period)`` bars
+# (strategy/primitives.py:94) and the organ raises below that, so the declared H1 window is
+# derived from the same helper rather than from the bare period (50 bars would have made the
+# "EMA50" an SMA and left its value dependent on the fetched depth).
+_TREND_SLOW_EMA = 50
+_TREND_SLOW_EMA_BARS = ema_lookback(_TREND_SLOW_EMA)
 
 SPEC = StrategySpec(
     strategy_id="A_pullback_swing",
@@ -24,13 +32,13 @@ SPEC = StrategySpec(
     allowed_regimes=frozenset({MarketRegime.TREND}),
     candle_requirements=(
         CandleRequirement(Timeframe.M15, 3, 900.0, GapPolicy.REJECT),
-        CandleRequirement(Timeframe.H1, 50, 3600.0, GapPolicy.REJECT),
+        CandleRequirement(Timeframe.H1, _TREND_SLOW_EMA_BARS, 3600.0, GapPolicy.REJECT),
     ),
     parameters={
         "minimum_structure_quality": 0.60,
         "pullback_level_tolerance_fraction": 0.003,
         "trend_fast_ema": 20.0,
-        "trend_slow_ema": 50.0,
+        "trend_slow_ema": float(_TREND_SLOW_EMA),
         "max_frame_age_seconds": 900.0,
     },
 )

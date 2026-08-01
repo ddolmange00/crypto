@@ -3,12 +3,20 @@
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
 from .blueprint import BandFadeReversionBlueprint
 from .detectors import KeltnerRsiBandReentryDetector, VwapSigmaBandReversionDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
+
+# The Keltner middle is an EMA warmed over exactly ``ema_lookback(period)`` bars
+# (strategy/primitives.py:94) and raises below that; +1 because the trigger bar is excluded from
+# the band input. This exceeds ``rf1_lookback_bars`` (the analysis window every other indicator
+# keeps), so it — not the lookback dial — sizes the declared M15 requirement.
+_KELTNER_PERIOD = 20
+_KELTNER_EMA_BARS = ema_lookback(_KELTNER_PERIOD) + 1
 
 SPEC = StrategySpec(
     strategy_id="RF1_band_fade_scalp",
@@ -26,7 +34,7 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            30,
+            _KELTNER_EMA_BARS,
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="rf1_lookback_bars",
@@ -34,7 +42,7 @@ SPEC = StrategySpec(
     ),
     parameters={
         "rf1_lookback_bars": 30.0,
-        "rf1_keltner_period": 20.0,
+        "rf1_keltner_period": float(_KELTNER_PERIOD),
         "rf1_keltner_atr_period": 14.0,
         "rf1_keltner_multiplier": 2.0,
         "rf1_rsi_period": 14.0,

@@ -55,6 +55,7 @@ from auto_trade.strategy.primitives import (
     clamp01,
     detection,
     ema,
+    ema_lookback,
     integer_parameter,
     parameter,
     usable,
@@ -62,6 +63,14 @@ from auto_trade.strategy.primitives import (
 
 
 _STRATEGY = "BM3_day5m_transition_day"
+# 1h EMA defaults (legacy _HTF_EMA_FAST/_HTF_EMA_SLOW, _common.py:73-74). The H1 history floor is
+# the SLOW EMA's warm-up window, not the bare period: ema() computes on exactly the last
+# ``ema_lookback(period)`` observations and raises below it (strategy/primitives.py:100-118), so
+# the legacy 52-bar "EMA50 seed" minimum is now a hard configuration error. The manifest reads
+# these same constants so the declared ``CandleRequirement`` cannot drift from the period asked for.
+EMA_FAST_1H_DEFAULT = 20
+EMA_SLOW_1H_DEFAULT = 50
+H1_HISTORY_DEFAULT = ema_lookback(EMA_SLOW_1H_DEFAULT)
 # Legacy day_5m_signal.py carries no explicit regime gate; the lead maps its
 # Supertrend-trend-flip premise to {TREND, TRANSITION} — the chop gate already
 # suppresses flat-EMA (RANGE-like) 1h states, so RANGE/UNKNOWN stay fail-closed
@@ -115,9 +124,19 @@ def _config(context: DetectionContext) -> _Config:
         st_mult=parameter(context, "bm3_st_mult", 3.0, lower=0.0, upper=20.0),
         vol_period=integer_parameter(context, "bm3_vol_period", 10, lower=2, upper=200),
         vol_mult=parameter(context, "bm3_vol_mult", 1.2, lower=1.0, upper=20.0),
-        ema_fast_1h=integer_parameter(context, "bm3_ema_fast_1h", 20, lower=2, upper=100),
-        ema_slow_1h=integer_parameter(context, "bm3_ema_slow_1h", 50, lower=3, upper=250),
-        h1_history=integer_parameter(context, "bm3_h1_history", 52, lower=50, upper=1000),
+        ema_fast_1h=integer_parameter(
+            context, "bm3_ema_fast_1h", EMA_FAST_1H_DEFAULT, lower=2, upper=100
+        ),
+        ema_slow_1h=integer_parameter(
+            context, "bm3_ema_slow_1h", EMA_SLOW_1H_DEFAULT, lower=3, upper=250
+        ),
+        h1_history=integer_parameter(
+            context,
+            "bm3_h1_history",
+            H1_HISTORY_DEFAULT,
+            lower=H1_HISTORY_DEFAULT,
+            upper=1000,
+        ),
         chop_atr_period=integer_parameter(context, "bm3_chop_atr_period", 14, lower=2, upper=100),
         chop_min_sep_atr=parameter(
             context, "bm3_chop_min_sep_atr", 0.5, lower=0.0, upper=100.0, lower_inclusive=True
@@ -140,8 +159,10 @@ def _config(context: DetectionContext) -> _Config:
     )
     if config.lookback_bars_5m < required_m5:
         raise DetectorConfigurationError("bm3 5m lookback is shorter than configured indicators")
-    if config.h1_history < config.ema_slow_1h:
-        raise DetectorConfigurationError("bm3 1h history is shorter than the slow EMA")
+    if config.h1_history < ema_lookback(config.ema_slow_1h):
+        raise DetectorConfigurationError(
+            "bm3 1h history is shorter than the slow EMA warm-up window"
+        )
     if config.h1_history < config.chop_atr_period + 1:
         raise DetectorConfigurationError("bm3 1h history is shorter than the chop ATR window")
     return config
@@ -153,11 +174,11 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     if available_m5 is None or available_h1 is None:
         return None
     bars = available_m5[-config.lookback_bars_5m:]
-    # H1 uses the full confirmed series (A5 pattern, A5/detectors.py:251-256): the 1h
-    # EMA20/50 bias and chop ATR need every available bar so EMA50 converges. Truncating
-    # to h1_history left the SMA seed weight in EMA50 (~(h1_history-1/h1_history+1)^k),
-    # overstated |ema20-ema50|, and weakened the chop gate vs legacy/A5. h1_history stays
-    # only as the min-bars floor (candles() argument + requirements-gate lookback_parameter).
+    # H1 uses the full confirmed series (A5 pattern, A5/detectors.py:251-256). The EMA20/50 bias
+    # no longer depends on that depth — ema() truncates to exactly ema_lookback(period) bars, so
+    # 150 or 264 supplied bars give the identical value — but the chop ATR14 still reads every
+    # available bar, as before. h1_history is the min-bars floor (candles() argument +
+    # requirements-gate lookback_parameter) and now carries the EMA50 warm-up window.
     h1 = available_h1
 
     points = supertrend(bars, config.st_period, config.st_mult)
@@ -177,7 +198,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
         return None
 
     # HTF alignment: side must match the 1h EMA20/50 bias. Legacy None=fail-open,
-    # but the 1h>=50 candle requirement makes the flat case (EMA equal) the only
+    # but the 1h>=150 candle requirement makes the flat case (EMA equal) the only
     # None branch here, which V3 treats as fail-closed (session_20260718 slice21).
     h1_closes = [bar.close for bar in h1]
     ema_fast = ema(h1_closes, config.ema_fast_1h)

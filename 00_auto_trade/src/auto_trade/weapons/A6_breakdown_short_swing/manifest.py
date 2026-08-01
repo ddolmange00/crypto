@@ -16,9 +16,10 @@ legacy did, it does not justify keeping a threshold that filters nothing.
 """
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.observe.sources.binance_rest import SOURCE_NAME
+from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     FieldValueKind,
@@ -32,6 +33,20 @@ from .blueprint import BreakdownShortSwingBlueprint
 from .detectors import BreakdownShortStructureDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
+
+# EMA periods, and the bar counts they oblige. ``ema`` computes over exactly
+# ``ema_lookback(period)`` observations (3x warm-up truncation, strategy/primitives.py) and
+# raises below that, so the declared windows are derived from the helper — never a literal
+# multiple. The 15m lookback stays the calibrated ATR/RSI/bounce window (50) and its EMA is
+# fed the wider warm-up series inside the detector, so only the M15 *requirement* is lifted;
+# the 1h/4h slices feed nothing but their EMAs, so their lookbacks carry the warm-up window.
+_EMA_PERIOD_15M = 20
+_EMA_PERIOD_1H = 20
+_EMA_FAST_4H = 20
+_EMA_SLOW_4H = 50
+_LOOKBACK_15M = 50
+_LOOKBACK_1H = max(50, ema_lookback(_EMA_PERIOD_1H))
+_LOOKBACK_4H = max(50, ema_lookback(_EMA_SLOW_4H))
 
 SPEC = StrategySpec(
     strategy_id="A6_breakdown_short_swing",
@@ -54,26 +69,30 @@ SPEC = StrategySpec(
         ),
     ),
     candle_requirements=(
-        # Legacy minimum bars; freshness = one closed bar of each timeframe.
+        # Legacy minimum bars, lifted to the EMA warm-up window where it binds;
+        # freshness = one closed bar of each timeframe.
         CandleRequirement(
             Timeframe.M15,
-            50,
+            # The 15m EMA20 warm-up (60) exceeds the 50-bar analysis lookback, so the
+            # requirement — not the lookback parameter — carries it.
+            ema_lookback(_EMA_PERIOD_15M),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="a6_lookback_bars_15m",
         ),
         CandleRequirement(
             Timeframe.H1,
-            50,
+            _LOOKBACK_1H,
             3600.0,
             GapPolicy.REJECT,
             lookback_parameter="a6_lookback_bars_1h",
         ),
-        # First H4 declaration in the arsenal — needed for the 4h EMA20/50 gate.
-        # Producer supply deferred to Stage 3; fails closed until then.
+        # First H4 declaration in the arsenal — needed for the 4h EMA20/50 gate, whose
+        # slow EMA50 obliges 150 closed 4h bars. Producer supply deferred to Stage 3;
+        # fails closed until then.
         CandleRequirement(
             Timeframe.H4,
-            50,
+            _LOOKBACK_4H,
             14400.0,
             GapPolicy.REJECT,
             lookback_parameter="a6_lookback_bars_4h",
@@ -85,12 +104,12 @@ SPEC = StrategySpec(
         # a measurement decision (split realised R by funding sign using
         # shadow_account_fills.allocated_funding_quote), not a code-reading decision.
         "a6_max_funding_rate": 0.0005,
-        "a6_ema_period_15m": 20.0,  # :146 ema_series(closes_15m, 20)
-        "a6_ema_period_1h": 20.0,  # :121 ema_series(closes_1h, 20)
+        "a6_ema_period_15m": float(_EMA_PERIOD_15M),  # :146 ema_series(closes_15m, 20)
+        "a6_ema_period_1h": float(_EMA_PERIOD_1H),  # :121 ema_series(closes_1h, 20)
         # :165-166 ema20_4h/ema50_4h. WPN-1 turns the legacy strong-uptrend BLOCK into a
         # downtrend REQUIREMENT (close < EMA20 AND EMA20 < EMA50) — 44.9% vs 83.4%.
-        "a6_ema_fast_4h": 20.0,
-        "a6_ema_slow_4h": 50.0,
+        "a6_ema_fast_4h": float(_EMA_FAST_4H),
+        "a6_ema_slow_4h": float(_EMA_SLOW_4H),
         "a6_atr_period": 14.0,  # :224 wilder_atr(..., 14)
         "a6_rsi_period": 14.0,  # :158 calc_rsi(closes_15m, 14)
         # ── WPN-1 (2026-07-27) dead-cat premise dials ──────────────────────────────────
@@ -133,9 +152,11 @@ SPEC = StrategySpec(
         # brief's doctrine forbids, so the live neutral cell (1.50) is used. Flagged to
         # the lead for confirmation.
         "a6_atr_sl_mult": 1.50,
-        "a6_lookback_bars_15m": 50.0,
-        "a6_lookback_bars_1h": 50.0,
-        "a6_lookback_bars_4h": 50.0,
+        # 15m = the calibrated ATR/RSI/bounce analysis window (unchanged by the EMA
+        # warm-up contract); 1h/4h = the warm-up windows their EMAs oblige.
+        "a6_lookback_bars_15m": float(_LOOKBACK_15M),
+        "a6_lookback_bars_1h": float(_LOOKBACK_1H),
+        "a6_lookback_bars_4h": float(_LOOKBACK_4H),
         "a6_detection_ttl_bars": 5.0,  # 5 * 900s = 4500s swing patience (C1/C2 mirror)
         "a6_reliability": 0.60,  # C2 bear-family mirror (pattern_reliability 0.60)
         "max_frame_age_seconds": 900.0,  # A5/C1/C2 swing frame dial

@@ -40,6 +40,7 @@ from auto_trade.strategy.pattern_primitives import (
     short_bounce_vol_state,
     wilder_rsi,
 )
+from auto_trade.strategy.primitives import ema, ema_lookback
 from auto_trade.strategy.requirements import requirement_disqualifiers
 from auto_trade.weapons.A6_breakdown_short_swing.blueprint import BreakdownShortSwingBlueprint
 from auto_trade.weapons.A6_breakdown_short_swing.detectors import BreakdownShortStructureDetector
@@ -63,7 +64,10 @@ GATING_OVERLAYS = tuple(
 
 def _osc_base() -> list[float]:
     # ±0.5 oscillation keeps Wilder RSI(14) mid-range while the EMA20 stays ~100.
-    return [100.0 + (0.5 if i % 2 else -0.5) for i in range(45)]
+    # EMA warm-up contract (2026-08-01): ema(period) now consumes exactly 3x period bars,
+    # so the 15m EMA20 needs 60 — the negative start prepends 10 warm-up bars while leaving
+    # the analysed 50-bar window (ATR/RSI/bounce/volume) byte-identical to the old fixture.
+    return [100.0 + (0.5 if i % 2 else -0.5) for i in range(-10, 45)]
 
 
 # WPN-1 (2026-07-27) reshaped every firing fixture. The old ones had bar[-2] closing
@@ -72,8 +76,8 @@ def _osc_base() -> list[float]:
 # firing shape now has to be an actual dead cat: a dip (98.5 -> 97.8), a rally back into
 # the mean (99.0 -> 99.5, whose high 100.0 touches the ~99.52 EMA20), a close back UNDER
 # the mean, and then the breakdown bar. Probed on this fixture: ATR14(prior) 1.459,
-# EMA20 99.516, bounce leg 1.85 ATR, RSI 47.6, vol_pct -14.1%.
-_DECAYING_VOLUMES = [100.0] * 45 + [100.0, 100.0, 70.0, 70.0, 70.0]
+# EMA20 99.517, bounce leg 1.85 ATR, RSI 47.6, vol_pct -14.1%.
+_DECAYING_VOLUMES = [100.0] * 55 + [100.0, 100.0, 70.0, 70.0, 70.0]
 
 
 def _m15_fire():
@@ -109,17 +113,21 @@ def _m15_bounce_above_mean():
 
 def _m15_no_bounce():
     # WPN-1: a quiet monotone grind down into the mean — bar[-2] closes just under the
-    # EMA20 and its high touches it, but there is no rally leg at all (probed 0.024 ATR
+    # EMA20 and its high touches it, but there is no rally leg at all (probed 0.019 ATR
     # << the 1.0 ATR existence bar), so there is no dead cat to reject. Every other gate
-    # in the chain passes (probed EMA20 99.94, ATR 4.14, RSI 50.0, vol_pct -14.1%), so
-    # the bounce premise is the sole blocker.
+    # in the chain passes (probed EMA20 99.95, ATR 4.14, RSI 50.0, vol_pct -14.1%), so
+    # the bounce premise is the sole blocker. (The leg was 0.024 ATR before the EMA
+    # warm-up bars were prepended: the old first bar's open is now a real prior close,
+    # which widens that one bar's true range and so the window's Wilder ATR.)
     #
     # The wide-wicked head is load-bearing, not decoration: with the default ±0.5 wicks
     # the leg (bar[-2].high - recent swing low) always carries +2 wicks while the ATR is
     # ~2 wicks, so leg/ATR can never drop below 1 and the gate could not be exercised.
     # A volatile head keeps Wilder ATR14 elevated while the quiet tail supplies a bounce
     # leg near zero.
-    head = [100.0 + (3.0 if i % 2 else -3.0) for i in range(38)]
+    # Negative start = 10 prepended warm-up bars for the 60-bar EMA20 window; the analysed
+    # last 50 bars are byte-identical to the pre-warm-up fixture.
+    head = [100.0 + (3.0 if i % 2 else -3.0) for i in range(-10, 38)]
     tail = [100.0 - 0.02 * i for i in range(12)]
     return _bars(
         head + tail,
@@ -153,44 +161,51 @@ def _m15_deep_break():
 
 
 def _m15_rsi_block():
-    # >=50 15m bars so the M15 candle requirement passes (the old 47-bar fixture
+    # Enough 15m bars for the M15 candle requirement (the old 47-bar fixture
     # blocked on required_candles_insufficient:15m before the RSI gate ever ran). A
     # steady decline with a shallow dead-cat: bar[-2]=97.0 on the ~97.21 EMA20
     # (probed proximity ~0.22%), trigger 96.2 breaks below, but Wilder RSI(14) ~28.6
     # < 30 floor — so the RSI gate is the genuine blocker.
-    return _bars([104.0 - 0.18 * i for i in range(47)] + [96.6, 97.0, 96.2], minutes=15)
+    # The negative start prepends the 10 warm-up bars the 60-bar EMA20 window needs; the
+    # analysed 50-bar tail (and so the probed RSI) is unchanged.
+    return _bars([104.0 - 0.18 * i for i in range(-10, 47)] + [96.6, 97.0, 96.2], minutes=15)
 
 
 def _m15_setup_block():
     # A deep dip then a benign descending tail: bar[-2] on the EMA20, trigger 99.3
     # below it, RSI ~47, but the bounce carries high recent volume (vol_pct ~+72% >
     # -10% -> not healthy) and the trigger candle is not a bearish reversal pattern.
-    closes = [100.0] * 40 + [100.0, 99.0, 96.0, 98.6, 99.6, 99.7, 99.6, 99.5, 99.4, 99.3]
+    # 50 flat head bars (was 40) = the 10 warm-up bars the 60-bar EMA20 window needs; the
+    # analysed 50-bar tail is unchanged.
+    closes = [100.0] * 50 + [100.0, 99.0, 96.0, 98.6, 99.6, 99.7, 99.6, 99.5, 99.4, 99.3]
     return _bars(
         closes,
         minutes=15,
-        volumes=[100.0] * 45 + [100.0, 100.0, 300.0, 320.0, 310.0],
+        volumes=[100.0] * 55 + [100.0, 100.0, 300.0, 320.0, 310.0],
         lows=[c - 0.2 for c in closes],
         highs=[c + 0.2 for c in closes],
     )
 
 
+# EMA warm-up contract (2026-08-01): the 1h EMA20 obliges 60 bars and the 4h EMA50 obliges
+# 150, so both series start earlier (negative range start). Every fixture keeps its old
+# closing value at every non-prepended index, so the trend each one asserts is unchanged.
 def _h1_down():
-    return _bars([110.0 - 0.3 * i for i in range(50)], minutes=60)  # last close << EMA20
+    return _bars([110.0 - 0.3 * i for i in range(-10, 50)], minutes=60)  # last close << EMA20
 
 
 def _h1_up():
-    return _bars([80.0 + 0.3 * i for i in range(50)], minutes=60)  # last close > EMA20
+    return _bars([80.0 + 0.3 * i for i in range(-10, 50)], minutes=60)  # last close > EMA20
 
 
 def _h4_bear():
-    return _bars([120.0 - 0.5 * i for i in range(50)], minutes=240)  # EMA20 < EMA50
+    return _bars([120.0 - 0.5 * i for i in range(-100, 50)], minutes=240)  # EMA20 < EMA50
 
 
 def _h4_bull_block():
-    # Rising 4h where the 15m trigger (99.3) sits above the 4h EMA20 (~97.5) and
+    # Rising 4h where the 15m trigger (99.3) sits above the 4h EMA20 (~97.9) and
     # EMA20 > EMA50 — the clear-uptrend block.
-    return _bars([90.0 + 0.2 * i for i in range(50)], minutes=240)
+    return _bars([90.0 + 0.2 * i for i in range(-100, 50)], minutes=240)
 
 
 def _observed(value, *, source=SOURCE_NAME, quality=FieldQuality.VALID, age=0.0):
@@ -242,8 +257,6 @@ def _snapshot(
 
 
 def _h4_ema_pair(bars):
-    from auto_trade.strategy.primitives import ema
-
     closes = tuple(bar.close for bar in bars)
     return ema(closes, 20), ema(closes, 50)
 
@@ -412,11 +425,11 @@ def test_trigger_that_does_not_close_below_the_ema20_does_not_fire() -> None:
 
 
 def test_oversold_rsi_blocks_the_short() -> None:
-    # The RSI floor — not a bars shortfall — is the blocker. The fixture supplies
-    # >=50 15m bars (candle requirement satisfied, so no required_candles_insufficient
+    # The RSI floor — not a bars shortfall — is the blocker. The fixture supplies the
+    # full declared 15m window (the EMA20 warm-up, so no required_candles_insufficient
     # short-circuit) and a probed Wilder RSI(14) below the 30 short floor.
     bars = _m15_rsi_block()
-    assert len(bars) >= 50
+    assert len(bars) >= ema_lookback(20)
     assert wilder_rsi(tuple(bar.close for bar in bars), 14) < 30.0
     assert "required_candles_insufficient:15m" not in requirement_disqualifiers(
         _context(_snapshot(m15=_m15_rsi_block))
@@ -434,7 +447,9 @@ def test_four_hour_downtrend_alignment_is_required_not_merely_no_uptrend() -> No
     # trigger happened to sit under the 4h EMA20. The gate is now a downtrend
     # requirement (close < EMA20 AND EMA20 < EMA50).
     def _h4_stalled_rally():
-        return _bars([90.0 + 0.4 * i for i in range(40)] + [105.5] * 10, minutes=240)
+        # Negative start = the warm-up bars the 4h EMA50 (150) obliges; the rally/stall
+        # shape at every original index is unchanged.
+        return _bars([90.0 + 0.4 * i for i in range(-100, 40)] + [105.5] * 10, minutes=240)
 
     ema20, ema50 = _h4_ema_pair(_h4_stalled_rally())
     trigger_close = _m15_fire()[-1].close
@@ -624,7 +639,9 @@ def test_a6_declares_the_first_h4_candle_requirement() -> None:
     timeframes = {req.timeframe for req in spec.candle_requirements}
     assert Timeframe.H4 in timeframes
     h4 = next(req for req in spec.candle_requirements if req.timeframe is Timeframe.H4)
-    assert h4.minimum_bars == 50
+    # EMA warm-up contract (2026-08-01): the 4h EMA50 consumes exactly 3x50 observations,
+    # so the declared window is the warm-up one (was the legacy 50-bar minimum).
+    assert h4.minimum_bars == ema_lookback(50)
     assert h4.max_close_age_seconds == pytest.approx(14400.0)  # one 4h bar
 
 

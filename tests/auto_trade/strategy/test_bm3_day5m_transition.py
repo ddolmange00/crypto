@@ -55,9 +55,13 @@ from tests.auto_trade.weapon_fixtures import (
 )
 
 
-_RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)  # ema20 > ema50
-_FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)  # ema20 < ema50
-_FLAT_H1 = _bars([100.0] * 60, minutes=60)  # ema20 == ema50 → flat, fail-closed
+# 160 H1 bars: ema() computes on exactly ema_lookback(50) == 150 observations and raises below
+# that (strategy/primitives.py:100-118), so the old 60-bar ramps can no longer feed EMA50. The
+# +/-1 per-bar ramps still give |ema20 - ema50| == 15.0 and ATR14 == 1.5 — the fixed-window
+# truncation makes both depth-independent — so the chop-gate arithmetic below is unchanged.
+_RISING_H1 = _bars([80.0 + index for index in range(160)], minutes=60)  # ema20 > ema50
+_FALLING_H1 = _bars([240.0 - index for index in range(160)], minutes=60)  # ema20 < ema50
+_FLAT_H1 = _bars([100.0] * 160, minutes=60)  # ema20 == ema50 → flat, fail-closed
 
 
 # Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
@@ -245,7 +249,7 @@ def test_flip_against_the_1h_ema_bias_does_not_fire() -> None:
 
 def test_flat_1h_ema_fails_closed() -> None:
     # A flat 1h (EMA20 == EMA50) gives no clear bias — V3 fail-closed (legacy
-    # fail-open is unreachable under the 1h>=50 candle requirement).
+    # fail-open is unreachable under the 1h>=150 candle requirement).
     assert SupertrendFlipStructureDetector().evaluate(
         _context(_long_m5(), _FLAT_H1)
     ) is None

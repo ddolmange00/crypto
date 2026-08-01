@@ -59,6 +59,7 @@ from auto_trade.strategy.primitives import (
     clamp01,
     detection,
     ema,
+    ema_lookback,
     integer_parameter,
     parameter,
     usable,
@@ -118,8 +119,14 @@ class BreakdownShortStructureDetector:
         atr_period = integer_parameter(context, "a6_atr_period", 14, lower=2, upper=100)
         rsi_period = integer_parameter(context, "a6_rsi_period", 14, lower=2, upper=100)
         lookback_15m = integer_parameter(context, "a6_lookback_bars_15m", 50, lower=1, upper=500)
-        lookback_1h = integer_parameter(context, "a6_lookback_bars_1h", 50, lower=1, upper=500)
-        lookback_4h = integer_parameter(context, "a6_lookback_bars_4h", 50, lower=1, upper=500)
+        # 1h/4h windows exist only to warm their EMAs, so their defaults are the warm-up
+        # windows themselves (never a literal multiple of the period).
+        lookback_1h = integer_parameter(
+            context, "a6_lookback_bars_1h", ema_lookback(ema_period_1h), lower=1, upper=500
+        )
+        lookback_4h = integer_parameter(
+            context, "a6_lookback_bars_4h", ema_lookback(ema_slow_4h), lower=1, upper=500
+        )
         ttl_bars = integer_parameter(context, "a6_detection_ttl_bars", 5, lower=1, upper=48)
         # WPN-1 dials (all ATR-normalised — see manifest.py for the probe evidence).
         pullback_tol_atr = parameter(
@@ -137,17 +144,26 @@ class BreakdownShortStructureDetector:
         sl_mult = parameter(context, "a6_atr_sl_mult", 1.50, lower=0.0, upper=10.0)
         if ema_fast_4h >= ema_slow_4h:
             raise DetectorConfigurationError("a6 4h EMA periods must be ordered fast < slow")
-        minimum_15m = max(ema_period_15m, atr_period + 1, rsi_period + 1, bounce_lookback + 1) + 2
+        # EMA warm-up contract (2026-08-01): ``ema`` computes over EXACTLY the last
+        # ``ema_lookback(period)`` = 3x period observations and raises below that, so every
+        # EMA input window is sized with the helper, never with the bare period. The 1h/4h
+        # slices feed nothing but their EMAs, so their lookbacks simply carry the warm-up
+        # window; the 15m lookback stays the narrow ATR/RSI/bounce analysis window and its
+        # EMA is fed the wider warm-up series separately (below).
+        ema_window_15m = ema_lookback(ema_period_15m)
+        minimum_15m = max(atr_period + 1, rsi_period + 1, bounce_lookback + 1) + 2
         if lookback_15m < minimum_15m:
             raise DetectorConfigurationError("a6 15m lookback is shorter than configured indicators")
-        if lookback_1h < ema_period_1h:
-            raise DetectorConfigurationError("a6 1h lookback is shorter than the EMA period")
-        if lookback_4h < ema_slow_4h:
-            raise DetectorConfigurationError("a6 4h lookback is shorter than the slow EMA")
+        if lookback_1h < ema_lookback(ema_period_1h):
+            raise DetectorConfigurationError("a6 1h lookback is shorter than the EMA warm-up window")
+        if lookback_4h < ema_lookback(ema_slow_4h):
+            raise DetectorConfigurationError(
+                "a6 4h lookback is shorter than the slow EMA warm-up window"
+            )
 
         # H4 is declared as a first-class CandleRequirement; if the producer has not
         # yet supplied it (Stage 3 wiring), this fails closed here — never silently.
-        available_15m = candles(context, Timeframe.M15, lookback_15m)
+        available_15m = candles(context, Timeframe.M15, max(lookback_15m, ema_window_15m))
         available_1h = candles(context, Timeframe.H1, lookback_1h)
         available_4h = candles(context, Timeframe.H4, lookback_4h)
         if available_15m is None or available_1h is None or available_4h is None:
@@ -182,7 +198,12 @@ class BreakdownShortStructureDetector:
         # 15m dead-cat rejection + breakdown (legacy :145-153). EMA20/RSI are
         # trigger-included (legacy parity); ATR is on the prior window (RF1).
         closes_15m = tuple(bar.close for bar in bars_15m)
-        ema20_15m = ema(closes_15m, ema_period_15m)
+        # The EMA is fed its own warm-up window, not the narrow analysis slice: ATR/RSI/
+        # bounce/volume stay on the calibrated ``lookback_15m`` bars while the mean is
+        # warmed over ``ema_lookback(period)``. Both windows end on the same trigger bar.
+        ema20_15m = ema(
+            tuple(bar.close for bar in available_15m[-ema_window_15m:]), ema_period_15m
+        )
         if not ema20_15m > 0:
             return None
         prior_15m, trigger = bars_15m[:-1], bars_15m[-1]

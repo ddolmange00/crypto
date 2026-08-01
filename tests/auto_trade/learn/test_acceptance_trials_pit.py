@@ -12,7 +12,7 @@ from auto_trade.learn.acceptance import (
 )
 from auto_trade.learn.calibration import CalibrationConfig
 from auto_trade.learn.point_in_time import FeatureValue, latest_available
-from auto_trade.learn.trials import Campaign, InMemoryTrialLedger, TrialRecord
+from auto_trade.learn.trials import Campaign, InMemoryTrialLedger, SqliteTrialLedger, TrialRecord
 
 
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=timezone.utc)
@@ -132,6 +132,70 @@ def test_campaign_spec_is_frozen_and_holdout_access_is_one_use() -> None:
             campaign.campaign_id,
             requested_at=NOW + timedelta(minutes=2),
             reason="retune and retry",
+        )
+
+
+def test_insufficient_sample_short_circuits_rejection_to_inconclusive() -> None:
+    """2026-07-16 검수 S2 봉합: 표본 미달 캠페인은 지표가 나빠도 REJECT(종국)가 아니라 INCONCLUSIVE다.
+
+    미달 표본 위에서 계산된 지표 verdict는 의미가 없으므로 종국 판정을 만들 수 없다 — 다만 실패
+    지표는 context reason으로 함께 남는다.
+    """
+    spec = AcceptanceSpec.stage_one_default()
+    result = evaluate_acceptance(spec, passing_metrics(n_eff=20.0, net_r_lcb=-1.0))
+    assert result.disposition is AcceptanceDisposition.INCONCLUSIVE
+    assert "n_eff" in result.reasons
+    assert "net_r_lcb" in result.reasons
+    # reasons ordering: insufficiency leads, failing metrics follow as context.
+    assert result.reasons.index("n_eff") < result.reasons.index("net_r_lcb")
+
+
+def test_negative_expected_shortfall_is_rejected_at_construction() -> None:
+    """2026-07-16 검수 S1 봉합: ES는 손실 크기라 음수(-999)가 상한 비교를 그냥 통과하면 안 된다."""
+    with pytest.raises(ValueError, match="expected_shortfall_r"):
+        passing_metrics(expected_shortfall_r=-999.0)
+
+
+def test_bool_smuggled_into_numeric_metric_is_rejected() -> None:
+    """2026-07-16 검수 S3 봉합: bool/int 무조건 스킵이 열어둔 타입 혼동 구멍을 닫는다."""
+    with pytest.raises(ValueError, match="net_r_lcb"):
+        passing_metrics(net_r_lcb=True)
+    with pytest.raises(ValueError, match="calendar_days"):
+        passing_metrics(calendar_days=365.0)
+    # NaN smuggled through a float field must still be caught.
+    with pytest.raises(ValueError, match="must be finite"):
+        passing_metrics(worst_core_cell_net_r_lcb=float("nan"))
+
+
+def test_sqlite_trial_ledger_holdout_access_survives_restart(tmp_path) -> None:
+    """2026-07-16 검수 S2 봉합: holdout 단일접근 가드는 프로세스 재시작을 견뎌야 한다."""
+    path = tmp_path / "trials.sqlite3"
+    spec = AcceptanceSpec.stage_one_default()
+    ledger = SqliteTrialLedger(path)
+    campaign = Campaign("campaign-1", spec.digest, "holdout-2026-h2", NOW)
+    ledger.register_campaign(campaign)
+    ledger.register_campaign(campaign)  # idempotent re-register
+    with pytest.raises(RuntimeError, match="campaign id conflict"):
+        ledger.register_campaign(Campaign("campaign-1", spec.digest, "holdout-other", NOW))
+
+    trial = TrialRecord("trial-1", "campaign-1", "hypothesis", "code", "data", "config", NOW)
+    ledger.append_trial(trial)
+    assert ledger.append_trial(trial) == trial
+    with pytest.raises(RuntimeError, match="trial id conflict"):
+        ledger.append_trial(
+            TrialRecord("trial-1", "campaign-1", "changed", "code", "data", "config", NOW)
+        )
+
+    access = ledger.access_final_holdout(
+        "campaign-1", requested_at=NOW + timedelta(minutes=1), reason="selection complete"
+    )
+    assert access.holdout_id == "holdout-2026-h2"
+
+    # NEW process handle on the same file: the spent holdout stays spent.
+    reopened = SqliteTrialLedger(path)
+    with pytest.raises(RuntimeError, match="already accessed"):
+        reopened.access_final_holdout(
+            "campaign-1", requested_at=NOW + timedelta(minutes=2), reason="retry after restart"
         )
 
 

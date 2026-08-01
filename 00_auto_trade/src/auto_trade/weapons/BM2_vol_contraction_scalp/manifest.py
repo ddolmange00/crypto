@@ -7,6 +7,9 @@ from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec,
 
 from .blueprint import VolatilityContractionScalpBlueprint
 from .detectors import (
+    EMA_FAST_1H_DEFAULT,
+    EMA_SLOW_1H_DEFAULT,
+    H1_HISTORY_DEFAULT,
     VolatilityContractionFlowDetector,
     VolatilityContractionStructureDetector,
 )
@@ -42,9 +45,12 @@ SPEC = StrategySpec(
         ),
         CandleRequirement(
             Timeframe.H1,
-            52,  # legacy minimum (volatility_contraction.py:120); EMA50 seed
+            # EMA50 warm-up window (ema_lookback(50) = 150), not the legacy 52-bar "EMA50 seed"
+            # minimum: the EMA organ computes on exactly that window and raises below it.
+            H1_HISTORY_DEFAULT,
             3600.0,
             GapPolicy.REJECT,
+            lookback_parameter="bm2_h1_history",
         ),
     ),
     parameters={
@@ -58,9 +64,9 @@ SPEC = StrategySpec(
         "bm2_rsi_period": 14.0,  # legacy calc_rsi(closes, 14) (:147)
         "bm2_rsi_long_max": 78.0,  # legacy _RSI_LONG_MAX (:53)
         "bm2_rsi_short_min": 22.0,  # legacy _RSI_SHORT_MIN (:54)
-        "bm2_ema_fast_1h": 20.0,  # legacy ema_series(closes_1h, 20) (:151)
-        "bm2_ema_slow_1h": 50.0,  # legacy ema_series(closes_1h, 50) (:152)
-        "bm2_h1_history": 52.0,
+        "bm2_ema_fast_1h": float(EMA_FAST_1H_DEFAULT),  # legacy ema_series(closes_1h, 20) (:151)
+        "bm2_ema_slow_1h": float(EMA_SLOW_1H_DEFAULT),  # legacy ema_series(closes_1h, 50) (:152)
+        "bm2_h1_history": float(H1_HISTORY_DEFAULT),  # = ema_lookback(slow EMA)
         "bm2_atr_period": 14.0,  # legacy wilder_atr(..., 14) (:156)
         # legacy per-symbol dict (:41-46) collapses to the missing-symbol default
         # 1.5; per-symbol divergence is calibration, not expressible as str->float.

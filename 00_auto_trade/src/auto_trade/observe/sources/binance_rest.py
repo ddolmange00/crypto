@@ -52,7 +52,16 @@ from auto_trade.observe.sources.base import (
 )
 
 
-SOURCE_NAME = "binance_usdm_public_rest"
+# Source/field-name constants live in the transport-free ``observe/source_fields.py`` (2026-08-01
+# 분리 — weapon manifests가 transport 모듈을 import하지 않고 이름 상수를 쓰기 위함). Re-imported
+# here so every producer-side reference below stays byte-identical.
+from auto_trade.observe.source_fields import (  # noqa: F401 — re-export for compat
+    CORE_FIELD_NAMES,
+    CROWD_TOP_DIVERGENCE_FIELD,
+    CROWD_TOP_DIVERGENCE_Z_FIELD,
+    SOURCE_NAME,
+    TOP_LONG_SHORT_RATIO_FIELD,
+)
 
 PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
 OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
@@ -62,19 +71,6 @@ DEPTH_PATH = "/fapi/v1/depth"
 GLOBAL_LSR_PATH = "/futures/data/globalLongShortAccountRatio"
 TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
-
-CORE_FIELD_NAMES = (
-    "mark_price",
-    "funding_rate",
-    "long_short_ratio",
-    "taker_buy_sell_ratio",
-    "open_interest",
-)
-# Additive positioning fields (not part of the CORE contract): the top-trader
-# ("smart money") ratio and the derived crowd<->smart-money divergence pair.
-TOP_LONG_SHORT_RATIO_FIELD = "top_long_short_ratio"
-CROWD_TOP_DIVERGENCE_FIELD = "crowd_top_divergence"
-CROWD_TOP_DIVERGENCE_Z_FIELD = "crowd_top_divergence_z"
 
 # ── LSR-type non-registration contract (lock: tests/auto_trade/observe/
 # test_lsr_requirement_contract.py) ──────────────────────────────────────────

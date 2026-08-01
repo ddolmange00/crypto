@@ -76,11 +76,17 @@ from auto_trade.observe.macro_collector import MacroContextCollector
 logger = logging.getLogger(__name__)
 
 # Ops-resilience restart budget (structural, not financial): a critical loop may restart up to
-# 5 times inside a 60s rolling window before it escalates (GIVEN_UP -> kill trip); backoff
-# grows 1s -> 30s. Conservative defaults; a dedicated dial set is a follow-up if needed.
+# 5 times inside the rolling window before it escalates (GIVEN_UP -> kill trip); backoff grows
+# 1s -> 30s. WINDOW ARITHMETIC (2-lens 교차확정 2026-08-01 — 구 60s는 escalation에 무력):
+# a persistently failing critical loop dies via LoopEscalation only every
+# ``budget(5) x interval + max_backoff`` seconds — slowest critical loop (scan @30s) ≈ 180s per
+# cycle — so a 60s window could NEVER hold 5 restart stamps and GIVEN_UP/kill-trip was
+# unreachable for tick-level failure (only instant worker crashes tripped it). 900s = 5 cycles
+# of the slowest critical loop; the dial relationship is locked by
+# tests/auto_trade/app/test_supervisor.py::test_restart_window_reaches_given_up_for_persistent_loop_failure.
 _DEFAULT_RESTART_POLICY = RestartPolicy(
     max_restarts=5,
-    window_seconds=60.0,
+    window_seconds=900.0,
     initial_backoff_seconds=1.0,
     max_backoff_seconds=30.0,
 )
@@ -125,7 +131,6 @@ class AppWorkerGroup:
         self._telegram_desk = telegram_desk
         self._restart_policy = restart_policy
         self._shutdown_deadline = shutdown_deadline_seconds
-        self._loops: dict[str, CadencedLoop] = self._build_loops(ticks, config)
         self._critical = {
             "scan": True,
             "watch": True,
@@ -146,6 +151,10 @@ class AppWorkerGroup:
             # trading effect), exactly like the clock loop degrading to raw-local time.
             "macro": False,
         }
+        # Loops are built AFTER the criticality table: a critical loop's policy carries the
+        # consecutive-failure escalation budget (codex R8 — persistent tick failure must reach
+        # the supervisor as a worker death, never live only as a swallowed error string).
+        self._loops: dict[str, CadencedLoop] = self._build_loops(ticks, config)
         self._stop: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
 
@@ -255,6 +264,7 @@ class AppWorkerGroup:
                     name=name,
                     interval_seconds=interval_seconds,
                     timeout_seconds=timeout_seconds,
+                    critical=self._critical[name],
                 ),
                 tick=tick,
             )

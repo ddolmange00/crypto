@@ -72,7 +72,11 @@ def _reflect(series: tuple[CandleBar, ...]) -> tuple[CandleBar, ...]:
 
 
 def _keltner_rows(*, dip: float = 98.6, trig: float = 99.89, wick: float = 0.02) -> list:
-    closes = [100.0 + (0.06 if i % 2 else -0.06) for i in range(28)] + [dip, trig]
+    # 60 oscillating bars (not 28) so the trigger-excluded window carries the EMA(20) warm-up the
+    # channel middle now requires (ema_lookback(20) = 60). The count stays EVEN so the +/-0.06
+    # phase of the final bars — and therefore ATR/RSI on the unchanged 30-bar analysis slice — is
+    # byte-identical to the pre-warm-up fixture; only the EMA sees the extra history.
+    closes = [100.0 + (0.06 if i % 2 else -0.06) for i in range(60)] + [dip, trig]
     rows = []
     prev = closes[0]
     for close in closes:

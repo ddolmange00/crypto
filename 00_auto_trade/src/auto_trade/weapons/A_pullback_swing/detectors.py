@@ -14,6 +14,7 @@ from auto_trade.strategy.primitives import (
     clamp01,
     detection,
     ema,
+    ema_lookback,
     integer_parameter,
     parameter,
     usable,
@@ -135,7 +136,11 @@ class TrendContinuationQualityDetector:
             raise DetectorConfigurationError(
                 "trend_fast_ema must be lower than trend_slow_ema"
             )
-        series = candles(context, Timeframe.H1, slow)
+        # EMA warm-up contract (primitives.py:94): an EMA(slow) is computed on exactly
+        # ``ema_lookback(slow)`` observations and raises below that, so the window is sized with
+        # the helper — never with the bare period, which would have been an SMA. The EMA input
+        # stays the whole available series; the organ does the truncation.
+        series = candles(context, Timeframe.H1, ema_lookback(slow))
         if series is None:
             return None
         closes = [bar.close for bar in series]

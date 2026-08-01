@@ -42,8 +42,12 @@ from tests.auto_trade.weapon_fixtures import (
 )
 
 
-_RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)
-_FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)
+# 160 H1 bars: ema() computes on exactly ema_lookback(50) == 150 observations and raises below
+# that (strategy/primitives.py:100-118), so the old 60-bar ramps can no longer feed EMA50. The
+# extra 10 bars are deliberate slack over the 150 floor — the fixed-window truncation makes the
+# EMA depth-independent (a +/-1 slope ramp gives ema20-ema50 == 15.0 at 150, 160 or 264 bars).
+_RISING_H1 = _bars([80.0 + index for index in range(160)], minutes=60)
+_FALLING_H1 = _bars([240.0 - index for index in range(160)], minutes=60)
 _VOLATILE = [100.0 + (1.6 if index % 2 else -1.6) for index in range(24)]
 _TIGHT = [100.0 + (0.03 if index % 2 else -0.03) for index in range(20)]
 

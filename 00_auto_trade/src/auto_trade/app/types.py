@@ -116,6 +116,9 @@ class AppHealth:
     phase: RuntimePhase
     mode: str
     stop_reason: Optional[str]
+    # Per-loop tick health (empty before workers start). Exposes the swallowed-failure axis —
+    # consecutive_failures / last_error per loop — so runtime health is not phase-only (codex R8).
+    loops: Tuple["LoopHealth", ...] = ()
 
 
 @dataclass(frozen=True)

@@ -127,9 +127,27 @@ class AcceptanceMetrics:
     reported_capacity_notional: float
     reported_fill_rate: float
 
+    _BOOL_FIELDS = frozenset(
+        {
+            "base_cost_passed",
+            "stressed_cost_passed",
+            "outer_fold_direction_consistent",
+            "holdout_direction_consistent",
+        }
+    )
+    _INT_FIELDS = frozenset({"calendar_days", "max_drawdown_duration_days"})
+
     def __post_init__(self) -> None:
         for name, value in asdict(self).items():
-            if isinstance(value, bool) or isinstance(value, int):
+            if name in self._BOOL_FIELDS:
+                if not isinstance(value, bool):
+                    raise ValueError(f"{name} must be a bool")
+                continue
+            if isinstance(value, bool):
+                raise ValueError(f"{name} must be numeric, got bool")
+            if name in self._INT_FIELDS:
+                if not isinstance(value, int):
+                    raise ValueError(f"{name} must be an int")
                 continue
             if not math.isfinite(value):
                 raise ValueError(f"{name} must be finite")
@@ -139,6 +157,8 @@ class AcceptanceMetrics:
             value = getattr(self, name)
             if not 0 <= value <= 1:
                 raise ValueError(f"{name} must be in [0, 1]")
+        if self.expected_shortfall_r < 0:
+            raise ValueError("expected_shortfall_r is a loss magnitude and must be >= 0")
         if self.n_eff < 0 or self.reported_capacity_notional < 0:
             raise ValueError("sample size and capacity must be non-negative")
 
@@ -194,12 +214,15 @@ def evaluate_acceptance(
     if spec.require_holdout_direction and not metrics.holdout_direction_consistent:
         rejected.append("holdout_direction")
 
-    if rejected:
-        disposition = AcceptanceDisposition.REJECT
-        reasons = tuple(rejected + insufficient)
-    elif insufficient:
+    # Insufficient evidence short-circuits rejection: metric verdicts computed on an
+    # undersized/uncovered sample are not meaningful, so they cannot produce a terminal
+    # REJECT — the campaign stays INCONCLUSIVE (failing metrics kept as context reasons).
+    if insufficient:
         disposition = AcceptanceDisposition.INCONCLUSIVE
-        reasons = tuple(insufficient)
+        reasons = tuple(insufficient + rejected)
+    elif rejected:
+        disposition = AcceptanceDisposition.REJECT
+        reasons = tuple(rejected)
     else:
         disposition = AcceptanceDisposition.ACCEPT
         reasons = ()

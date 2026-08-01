@@ -3,12 +3,25 @@
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
 from .blueprint import HtfDayPullbackBlueprint
 from .detectors import HtfDayPullbackStructureDetector, HtfTrendAlignmentDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
+
+# EMA warm-up windows (strategy/primitives.py:94). The organ computes an EMA on exactly
+# ``ema_lookback(period)`` observations and raises below that, so both declared windows are
+# derived from the helper instead of from the legacy period-length minimums — those made the
+# "EMA20/EMA50" plain SMAs whose value moved with the fetched depth. The 15m window carries the
+# +1 for the trigger bar its EMA input excludes; the 15m lookback dial (the ATR/geometry window)
+# stays at the legacy 30.
+_EMA_FAST_15M = 20
+_EMA_FAST_1H = 20
+_EMA_SLOW_1H = 50
+_M15_EMA_BARS = ema_lookback(_EMA_FAST_15M) + 1
+_H1_EMA_BARS = ema_lookback(_EMA_SLOW_1H)
 
 SPEC = StrategySpec(
     strategy_id="A5_htf_day_pullback",
@@ -27,21 +40,21 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            30,  # legacy _MIN_BARS_15M (day_15m_signal.py:52)
+            _M15_EMA_BARS,  # was legacy _MIN_BARS_15M 30 (day_15m_signal.py:52)
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="a5_lookback_bars_15m",
         ),
         CandleRequirement(
             Timeframe.H1,
-            50,  # legacy _MIN_BARS_1H (day_15m_signal.py:53); EMA50 seed
+            _H1_EMA_BARS,  # was legacy _MIN_BARS_1H 50 (day_15m_signal.py:53)
             3600.0,
             GapPolicy.REJECT,
         ),
     ),
     parameters={
-        "a5_lookback_bars_15m": 30.0,
-        "a5_ema_fast_15m": 20.0,  # legacy _EMA_FAST_15M (:49)
+        "a5_lookback_bars_15m": 30.0,  # ATR/geometry window (legacy _MIN_BARS_15M :52)
+        "a5_ema_fast_15m": float(_EMA_FAST_15M),  # legacy _EMA_FAST_15M (:49)
         "a5_atr_period": 14.0,  # legacy _ATR_PERIOD (:46)
         # WPN-1: replaces the legacy fixed 1.00% band (_DEFAULT_PULLBACK_TOL, :44). That
         # constant is a record of what legacy did, not a justification: 1% of price is
@@ -53,8 +66,8 @@ SPEC = StrategySpec(
         "a5_atr_stop_buffer": 0.5,  # legacy _ATR_SL_BUFFER (:47)
         "a5_detection_ttl_bars": 4.0,
         "a5_structure_reliability": 0.62,
-        "a5_ema_fast_1h": 20.0,  # legacy _EMA_FAST_1H (:50)
-        "a5_ema_slow_1h": 50.0,  # legacy _EMA_SLOW_1H (:51)
+        "a5_ema_fast_1h": float(_EMA_FAST_1H),  # legacy _EMA_FAST_1H (:50)
+        "a5_ema_slow_1h": float(_EMA_SLOW_1H),  # legacy _EMA_SLOW_1H (:51)
         "a5_atr_period_1h": 14.0,  # WPN-1 trend-strength unit (matches the 15m ATR period)
         # WPN-1 trend-strength floor in 1h ATR units. Legacy had no such gate — the EMA
         # ordering alone was "trend". Live A5 firings had a median gap of 0.35 ATR.

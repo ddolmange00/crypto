@@ -14,12 +14,27 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.observe.indicators import ema_series, wilder_atr
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
-from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    ema,
+    ema_lookback,
+    integer_parameter,
+    parameter,
+    usable,
+)
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
 
 
 _STRATEGY = "BM1_momentum_burst_scalp"
 _BLOCKED_OVERLAYS = frozenset(MarketOverlay)
+
+# EMA warm-up 계약 (quant S2-1, 2026-08-01 — 클래스 8번째 인스턴스 봉합): H1 추세 게이트의
+# EMA50이 60봉 창에서 계산돼 잔여 seed 가중 (49/51)^10 ≈ 67% = 사실상 SMA50이었고, fast(20)만
+# warm이라 방향 게이트가 체계적으로 편향됐다. 창 산정은 organ 헬퍼로만(리터럴 3배수 금지).
+_H1_EMA_SLOW_DEFAULT = 50
+H1_HISTORY_DEFAULT = ema_lookback(_H1_EMA_SLOW_DEFAULT)  # 150
 
 
 def _macd_histograms(
@@ -140,7 +155,7 @@ class _Configuration:
 def _configuration(context: DetectionContext) -> _Configuration:
     config = _Configuration(
         m15_history=integer_parameter(context, "bm1_m15_history", 100, lower=35, upper=1000),
-        h1_history=integer_parameter(context, "bm1_h1_history", 60, lower=20, upper=500),
+        h1_history=integer_parameter(context, "bm1_h1_history", H1_HISTORY_DEFAULT, lower=20, upper=500),
         h1_fast=integer_parameter(context, "bm1_h1_ema_fast", 20, lower=2, upper=100),
         h1_slow=integer_parameter(context, "bm1_h1_ema_slow", 50, lower=3, upper=200),
         macd_fast=integer_parameter(context, "bm1_macd_fast", 12, lower=2, upper=100),
@@ -185,8 +200,10 @@ def _configuration(context: DetectionContext) -> _Configuration:
         config.atr_period + 2,
         config.origin_bars + 1,
     )
-    if config.h1_history < config.h1_slow:
-        raise DetectorConfigurationError("BM1 H1 history is shorter than the slow EMA")
+    if config.h1_history < ema_lookback(config.h1_slow):
+        raise DetectorConfigurationError(
+            "BM1 H1 history is shorter than the slow EMA's 3x warm-up window"
+        )
     if config.m15_history < required_m15:
         raise DetectorConfigurationError("BM1 M15 history is shorter than configured indicators")
     return config
@@ -372,8 +389,9 @@ class MomentumBurstTrendDetector:
             return None
         side = shape[0]
         h1_closes = tuple(bar.close for bar in h1)
-        h1_fast = ema_series(h1_closes, config.h1_fast)[-1]
-        h1_slow = ema_series(h1_closes, config.h1_slow)[-1]
+        # organ seam(3x 고정창 절단)으로 계산 — 공급 깊이 무관 결정론 + warm 보장 (quant S2-1).
+        h1_fast = ema(h1_closes, config.h1_fast)
+        h1_slow = ema(h1_closes, config.h1_slow)
         if (side is Side.LONG and h1_fast <= h1_slow) or (side is Side.SHORT and h1_fast >= h1_slow):
             return None
         histograms = _macd_histograms(tuple(bar.close for bar in m15), config.macd_fast, config.macd_slow, config.macd_signal)

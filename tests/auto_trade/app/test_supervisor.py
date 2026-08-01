@@ -192,3 +192,29 @@ def test_self_cancelled_critical_worker_exhausts_restart_budget_and_notifies() -
     assert starts == 2
     assert failures == ["self-cancel"]
     assert state is WorkerState.GIVEN_UP
+
+
+def test_restart_window_reaches_given_up_for_persistent_loop_failure() -> None:
+    """2-lens 교차확정(2026-08-01, safety S1 + quant S2-2) 봉합 잠금 — 다이얼 관계 불변식.
+
+    지속 실패하는 critical 루프는 ``LoopEscalation``으로만 죽는데, 그 사망 주기는
+    ``budget x interval + max_backoff``다. rolling window가 최장-주기 critical 루프(scan)의
+    사망 주기 x max_restarts보다 짧으면 restart 스탬프가 window 안에 모이지 못해
+    GIVEN_UP/kill-trip이 산술적으로 도달 불가가 된다 — 구 60s window의 실결함.
+    프로덕션 다이얼 실측 시뮬 대신 관계식 자체를 잠근다(다이얼을 바꾸면 여기가 먼저 깨진다).
+    """
+    from auto_trade.app.loops import DEFAULT_CONSECUTIVE_FAILURE_BUDGET
+    from auto_trade.app.types import (
+        DEFAULT_SCAN_INTERVAL_SECONDS,
+    )
+    from auto_trade.app.worker_group import _DEFAULT_RESTART_POLICY as policy
+
+    slowest_critical_interval = DEFAULT_SCAN_INTERVAL_SECONDS  # scan = 최장 주기 critical 루프
+    escalation_cycle = (
+        DEFAULT_CONSECUTIVE_FAILURE_BUDGET * slowest_critical_interval
+        + policy.max_backoff_seconds
+    )
+    assert policy.window_seconds >= policy.max_restarts * escalation_cycle, (
+        "persistent critical-loop failure can never reach GIVEN_UP: "
+        f"window {policy.window_seconds}s < {policy.max_restarts} x {escalation_cycle}s"
+    )

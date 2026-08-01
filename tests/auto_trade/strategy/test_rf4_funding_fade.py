@@ -24,6 +24,7 @@ from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, OpinionDisposition, Side
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.weapons.RF4_funding_fade_scalp.blueprint import FundingFadeScalpBlueprint
 from auto_trade.weapons.RF4_funding_fade_scalp.detectors import FundingContrarianFadeDetector
 from auto_trade.weapons.RF4_funding_fade_scalp.manifest import SPEC, WEAPON
@@ -37,6 +38,11 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, asse
 # (:104,:140).
 _OVERHEATED = 0.0005
 _STOP_ATR_MULT = 1.2
+# The 1h EMA pair is warmed over exactly ema_lookback(rf4_ema_slow_period) bars, so every 1h
+# fixture must be that long or the detector raises. ADX still reads only the last
+# rf4_lookback_1h (52) bars of the series, which is why the ADX probes below moved: the gate now
+# sees the TAIL of a longer drift, not the whole 52-bar fixture.
+_H1_BARS = ema_lookback(int(SPEC.parameters["rf4_ema_slow_period"]))
 
 
 def _bars(closes, *, minutes, wick=0.15, volumes=None):
@@ -79,53 +85,56 @@ def _m15_rising():
 
 def _h1_flat():
     # Sine oscillation around 100: two-sided directional movement keeps ADX(14)
-    # far below 25 (probe: 7.8) and EMA20 ~= EMA50 (probe ratio 1.0003 — inside
+    # far below 25 (probe: 8.797) and EMA20 ~= EMA50 (probe ratio 0.9990 — inside
     # both the 1.005 and 0.995 multipliers).
-    return _bars([100.0 + 2.0 * math.sin(i * 1.3) for i in range(52)], minutes=60)
+    return _bars([100.0 + 2.0 * math.sin(i * 1.3) for i in range(_H1_BARS)], minutes=60)
 
 
 def _h1_trending():
     # Monotonic rise: one-sided directional movement pushes ADX(14) to ~100.
-    return _bars([60.0 + 1.0 * i for i in range(52)], minutes=60)
+    return _bars([60.0 + 1.0 * i for i in range(_H1_BARS)], minutes=60)
 
 
 def _h1_drift_up():
     # Two-sided oscillation on a persistent upward drift: ADX(14) stays below 25
-    # (probe: 13.3) while EMA20 rises above EMA50 x 1.005 (probe ratio 1.022) —
+    # (probe: 7.771) while EMA20 rises above EMA50 x 1.005 (probe ratio 1.0180) —
     # isolates the legacy weak-trend EMA gate for shorts.
     return _bars(
-        [100.0 + 0.15 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        [100.0 + 0.15 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
         minutes=60,
     )
 
 
 def _h1_drift_down():
     # Geometric mirror of _h1_drift_up: two-sided oscillation on a persistent
-    # downward drift keeps ADX(14) below 25 (probe: 8.0) while EMA20 falls below
-    # EMA50 x 0.995 (probe ratio 0.977) — isolates the legacy strong-trend EMA
-    # gate for longs.
+    # downward drift keeps ADX(14) below 25 (probe: 15.492) while EMA20 falls
+    # below EMA50 x 0.995 (probe ratio 0.9708) — isolates the legacy strong-trend
+    # EMA gate for longs.
     return _bars(
-        [100.0 - 0.15 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        [100.0 - 0.15 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
         minutes=60,
     )
 
 
 def _h1_adx_just_below_25():
     # Downward drift tuned to sit just under the legacy 1h ADX(14) < 25 gate
-    # (probe: ADX 24.726, ema20/ema50 0.926). The short EMA gate (<= 1.005) is
-    # satisfied here and in _h1_adx_at_25, so ADX is the sole boundary under test.
+    # (probe: ADX 24.721, ema20/ema50 0.9222). Drift retuned 0.44 -> 0.31 for the
+    # warm-up-length series: ADX reads the tail 52 bars of 150, and at the old
+    # slope that tail scores 32.2 (both boundary fixtures would have blocked).
+    # The short EMA gate (<= 1.005) is satisfied here and in _h1_adx_at_25, so
+    # ADX is the sole boundary under test.
     return _bars(
-        [100.0 - 0.44 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        [100.0 - 0.31 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
         minutes=60,
     )
 
 
 def _h1_adx_at_25():
-    # One drift step stronger: ADX(14) crosses to 25.374 (probe) — legacy :84
-    # blocks inclusively at adx >= 25 while the EMA gate (ema20/ema50 0.924) is
-    # unchanged from _h1_adx_just_below_25.
+    # One drift step stronger: ADX(14) crosses to 25.300 (probe) — legacy :84
+    # blocks inclusively at adx >= 25 while the EMA gate (ema20/ema50 0.9181) is
+    # unchanged in kind from _h1_adx_just_below_25.
     return _bars(
-        [100.0 - 0.45 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        [100.0 - 0.32 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
         minutes=60,
     )
 
@@ -307,7 +316,7 @@ def test_strong_1h_trend_blocks_the_contrarian_fade() -> None:
 
 def test_adx_boundary_fires_just_below_and_blocks_inclusively_at_25() -> None:
     # Legacy :84 (and detectors.py:156) block inclusively at ADX(14) >= 25. Two
-    # downward-drift 1h fixtures differ only in ADX (probe 24.726 vs 25.374);
+    # downward-drift 1h fixtures differ only in ADX (probe 24.721 vs 25.300);
     # both keep the short EMA gate satisfied (ema20/ema50 ~0.92 <= 1.005), so the
     # fire -> block flip isolates the inclusive-block ADX boundary.
     fires = _detect(0.0008, h1=_h1_adx_just_below_25())
@@ -323,8 +332,8 @@ def test_short_requires_the_weak_trend_ema_condition() -> None:
 
 def test_long_requires_the_intact_trend_ema_condition() -> None:
     # Legacy :136 (detectors.py:181) allows longs only while ema20_1h >=
-    # ema50_1h * 0.995; a persistent downward drift (low ADX 8.0, so ADX does not
-    # block, but EMA20 below the 0.995 multiplier at probe ratio 0.977) must not
+    # ema50_1h * 0.995; a persistent downward drift (low ADX 15.5, so ADX does not
+    # block, but EMA20 below the 0.995 multiplier at probe ratio 0.9708) must not
     # fire the long fade — the mirror of the short EMA gate above.
     assert _detect(-0.0008, h1=_h1_drift_down()) is None
 

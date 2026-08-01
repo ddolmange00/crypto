@@ -4,7 +4,9 @@ import asyncio
 import ast
 from pathlib import Path
 
-from auto_trade.app.loops import CadencedLoop, LoopPolicy
+import pytest
+
+from auto_trade.app.loops import CadencedLoop, LoopEscalation, LoopPolicy
 
 
 def test_cadenced_loop_never_overlaps_ticks_and_records_failures() -> None:
@@ -43,6 +45,67 @@ def test_cadenced_loop_never_overlaps_ticks_and_records_failures() -> None:
     assert loop.health().completed_ticks == 3
     assert loop.health().failed_ticks == 1
     assert loop.health().consecutive_failures == 0
+
+
+def test_critical_loop_escalates_after_consecutive_failure_budget() -> None:
+    """codex R8 봉합: critical 루프의 지속 실패는 삼켜진 문자열이 아니라 worker 사망으로 승격된다."""
+
+    async def exercise() -> tuple[CadencedLoop, BaseException]:
+        stop = asyncio.Event()
+
+        async def always_fails(_: object) -> None:
+            raise RuntimeError("persistent")
+
+        loop = CadencedLoop(
+            policy=LoopPolicy(
+                name="scan",
+                interval_seconds=0.001,
+                timeout_seconds=0.05,
+                critical=True,
+                consecutive_failure_budget=3,
+            ),
+            tick=always_fails,
+        )
+        with pytest.raises(LoopEscalation) as excinfo:
+            await asyncio.wait_for(loop.run(stop), timeout=0.5)
+        return loop, excinfo.value
+
+    loop, escalation = asyncio.run(exercise())
+    assert "3 consecutive ticks" in str(escalation)
+    assert loop.health().failed_ticks == 3
+    # The streak resets on escalation so the supervisor-restarted worker gets a fresh budget
+    # window — the restart policy's rolling window, not this counter, decides GIVEN_UP.
+    assert loop.health().consecutive_failures == 0
+
+
+def test_noncritical_loop_never_escalates_on_persistent_failure() -> None:
+    async def exercise() -> CadencedLoop:
+        stop = asyncio.Event()
+        calls = 0
+
+        async def always_fails(_: object) -> None:
+            nonlocal calls
+            calls += 1
+            if calls >= 8:
+                stop.set()
+            raise RuntimeError("persistent")
+
+        loop = CadencedLoop(
+            policy=LoopPolicy(
+                name="calibration",
+                interval_seconds=0.001,
+                timeout_seconds=0.05,
+                critical=False,
+                consecutive_failure_budget=3,
+            ),
+            tick=always_fails,
+        )
+        await asyncio.wait_for(loop.run(stop), timeout=0.5)
+        return loop
+
+    loop = asyncio.run(exercise())
+    assert loop.health().failed_ticks >= 8
+    assert loop.health().consecutive_failures >= 8
 
 
 def _imports(path: Path) -> tuple[str, ...]:

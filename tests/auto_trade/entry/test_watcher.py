@@ -6,7 +6,7 @@ import pytest
 
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
-from auto_trade.entry.trigger import TriggerEvaluatorRegistry, touch_reclaim_evaluator
+from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
 from auto_trade.entry.watcher import WatchAction, watch_leg
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
@@ -88,9 +88,51 @@ def _runtime(scenario, state=LegState.WAITING, revision=0):
     )
 
 
+def _touch_reclaim_stub(leg, side, snapshot) -> TriggerAssessment:
+    """Test-owned fixture evaluator (the production un-guarded ``touch_reclaim_evaluator`` was
+    deleted 2026-08-01 — quant S2-6 not_before gap). Watcher tests exercise ORCHESTRATION, not
+    evaluator semantics, so this stub reproduces the old shape byte-for-byte to keep every
+    watcher expectation unchanged."""
+    mark_observed = snapshot.fields.get("mark")
+    if (
+        mark_observed is None
+        or mark_observed.meta.quality is not FieldQuality.VALID
+        or not isinstance(mark_observed.value, (int, float))
+    ):
+        raise ValueError("valid mark is required for trigger evaluation")
+    mark = float(mark_observed.value)
+    approached = leg.band.low <= mark <= leg.band.high
+    candles = snapshot.candles.get(Timeframe(leg.trigger.timeframe), ())
+    if not candles:
+        return TriggerAssessment(approached, False, (), {"mark": mark})
+    candle = candles[-1]
+    if side is Side.LONG:
+        touched = candle.low <= leg.band.high
+        confirmed = touched and candle.close > leg.band.high
+    else:
+        touched = candle.high >= leg.band.low
+        confirmed = touched and candle.close < leg.band.low
+    approached = approached or touched
+    refs = (
+        f"closed_bar:{leg.trigger.timeframe}:{candle.close_time.isoformat()}",
+        leg.anchor_id,
+    ) if confirmed else ()
+    return TriggerAssessment(
+        approached=approached,
+        confirmed=confirmed,
+        evidence_refs=refs,
+        facts={
+            "mark": mark,
+            "bar_low": candle.low,
+            "bar_high": candle.high,
+            "bar_close": candle.close,
+        },
+    )
+
+
 def _registry():
     return TriggerEvaluatorRegistry(
-        {("touch_anchor", "close_reclaims_anchor"): touch_reclaim_evaluator}
+        {("touch_anchor", "close_reclaims_anchor"): _touch_reclaim_stub}
     )
 
 
@@ -280,7 +322,13 @@ def test_intrabar_mark_breach_does_not_override_closed_bar_rule():
     assert result.code != "scenario_invalidated"
 
 
-def test_unknown_invalidation_observation_rule_defers_fail_closed():
+def test_unknown_invalidation_observation_rule_raises_loudly():
+    """E3b 협소화(2026-08-01): 미등록 rule은 조용한 defer가 아니라 KeyError로 크게 죽는다.
+
+    구계약(defer 'invalidation_rule_unavailable')은 레지스트리 갭을 '시장 조용'으로 위장시켜
+    5/8 blueprint가 침묵 사망한 병의 경로였다(quant S2-3). boot 불변식 ⑧이 이 경로를 기동
+    시점에 차단하므로, 런타임 도달 = 구성 오류 = loud crash가 정답이다.
+    """
     scenario = _scenario()
     scenario = replace(
         scenario,
@@ -289,14 +337,13 @@ def test_unknown_invalidation_observation_rule_defers_fail_closed():
             observation_rule="unregistered_observation_rule",
         ),
     )
-    result = _watch(
-        scenario,
-        scenario.legs[0],
-        _runtime(scenario),
-        _snapshot(mark=94.0, close=94.0),
-    )
-    assert result.action is WatchAction.DEFER
-    assert result.code == "invalidation_rule_unavailable"
+    with pytest.raises(KeyError):
+        _watch(
+            scenario,
+            scenario.legs[0],
+            _runtime(scenario),
+            _snapshot(mark=94.0, close=94.0),
+        )
 
 
 def test_non_bool_invalidation_result_raises_instead_of_deferring():

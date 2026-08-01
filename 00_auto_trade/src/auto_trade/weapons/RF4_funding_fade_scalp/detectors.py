@@ -12,8 +12,14 @@ All firing thresholds are legacy-inherited dials from
 1.005/0.995 (:99,:136), 15m RSI guards 25/75 (:42-43,:102,:139), min bars 50/52
 (:44-45), stop distance 1.2 x ATR(15m) (:104,:140). The 15m ATR is computed on
 the prior (trigger-excluded) window per the RF1 closed-bar discipline so the
-trigger bar cannot move its own stop distance; the 1h gate series is the legacy
-full closed series.
+trigger bar cannot move its own stop distance; the 1h ADX gate runs on the legacy
+``rf4_lookback_1h`` closed series.
+
+The 1h EMA pair is the ONE exception to that narrow window: ``primitives.ema`` computes over
+exactly ``ema_lookback(period)`` observations and raises below that, so the EMA input is a
+separate WIDER slice (``ema_lookback(rf4_ema_slow_period)`` = 150 H1 bars at the default 50).
+The ADX/RSI/ATR windows keep their legacy widths — only the EMA reads the wide series, and
+``ema`` truncates it itself so the value never depends on how deep the fetch happened to be.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ from auto_trade.strategy.primitives import (
     clamp01,
     detection,
     ema,
+    ema_lookback,
     integer_parameter,
     parameter,
     usable,
@@ -145,11 +152,14 @@ class FundingContrarianFadeDetector:
             raise DetectorConfigurationError("rf4 EMA periods must be ordered fast < slow")
         if lookback_15m < max(rsi_period + 1, atr_period + 2):
             raise DetectorConfigurationError("rf4 15m lookback is shorter than configured indicators")
-        if lookback_1h < max(ema_slow_period, 2 * adx_period + 1):
+        # The EMA warm-up is NOT folded into this gate: the EMA reads its own wider slice below,
+        # so ``rf4_lookback_1h`` only has to cover the ADX window it still owns.
+        if lookback_1h < 2 * adx_period + 1:
             raise DetectorConfigurationError("rf4 1h lookback is shorter than configured indicators")
+        ema_window_1h = ema_lookback(ema_slow_period)  # covers the fast EMA too (fast < slow)
 
         available_15m = candles(context, Timeframe.M15, lookback_15m)
-        available_1h = candles(context, Timeframe.H1, lookback_1h)
+        available_1h = candles(context, Timeframe.H1, max(lookback_1h, ema_window_1h))
         if available_15m is None or available_1h is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
@@ -165,7 +175,7 @@ class FundingContrarianFadeDetector:
         if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
             return None
 
-        closes_1h = tuple(bar.close for bar in bars_1h)
+        closes_1h = tuple(bar.close for bar in available_1h[-ema_window_1h:])
         ema_fast_1h = ema(closes_1h, ema_fast_period)
         ema_slow_1h = ema(closes_1h, ema_slow_period)
 

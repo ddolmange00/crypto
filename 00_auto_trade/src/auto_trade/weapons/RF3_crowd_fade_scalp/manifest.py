@@ -13,7 +13,7 @@ the event dial is two bucket cadences = 600s and the receive dial stays at the
 """
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.observe.sources.binance_rest import (
+from auto_trade.observe.source_fields import (
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
     SOURCE_NAME,

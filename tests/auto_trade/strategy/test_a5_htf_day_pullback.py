@@ -18,12 +18,19 @@ from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
+from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.weapons.A5_htf_day_pullback.detectors import (
     HtfDayPullbackStructureDetector,
     HtfTrendAlignmentDetector,
 )
 from auto_trade.weapons.A5_htf_day_pullback.manifest import SPEC, WEAPON
-from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
+from tests.auto_trade.strategy.test_pilot_detectors import (
+    H1_WARMUP_BARS,
+    NOW,
+    _bars,
+    _book,
+    _snapshot,
+)
 from tests.auto_trade.weapon_fixtures import (
     activated_spec,
     all_blueprints,
@@ -32,8 +39,20 @@ from tests.auto_trade.weapon_fixtures import (
 )
 
 
-_RISING_H1 = _bars([80.0 + index for index in range(60)], minutes=60)  # ema20 > ema50
-_FALLING_H1 = _bars([160.0 - index for index in range(60)], minutes=60)  # ema20 < ema50
+# EMA warm-up contract (strategy/primitives.py:94): an EMA is computed on exactly
+# ``ema_lookback(period)`` observations and raises below that, so every fixture here carries the
+# warmed window (1h: ema_lookback(50); 15m: ema_lookback(20) + the excluded trigger bar). Only the
+# flat/ramp padding grew — slopes and the trigger geometry are unchanged, so the probed indicator
+# values in the module docstring still hold (an EMA of a flat series is that series' level, and a
+# Wilder ATR seeded on flat 1.0 true ranges is 1.0 at any window length).
+_RISING_H1 = _bars(
+    [80.0 + index for index in range(H1_WARMUP_BARS)], minutes=60
+)  # ema20 > ema50
+_FALLING_H1 = _bars(
+    [160.0 - index for index in range(H1_WARMUP_BARS)], minutes=60
+)  # ema20 < ema50
+#: 15m bars the structure detector needs: the trigger-excluded EMA20 window plus the trigger.
+_M15_WARMUP_BARS = ema_lookback(20) + 1
 
 
 # Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
@@ -70,11 +89,11 @@ def _candidate(opinions, side: Side):
 
 def _long_m15():
     # flat 104 base, bar[-2] on the EMA20 mean, trigger closes above prev.high.
-    return _bars([104.0] * 28 + [104.0, 106.0], minutes=15)
+    return _bars([104.0] * (_M15_WARMUP_BARS - 1) + [106.0], minutes=15)
 
 
 def _short_m15():
-    return _bars([104.0] * 28 + [104.0, 102.0], minutes=15)
+    return _bars([104.0] * (_M15_WARMUP_BARS - 1) + [102.0], minutes=15)
 
 
 # ── Structure + trend detectors ──────────────────────────────────────────────
@@ -111,7 +130,7 @@ def test_short_structure_is_the_mirror() -> None:
 
 def test_pullback_beyond_tolerance_does_not_fire() -> None:
     # bar[-2] pushed to 108 (proximity far beyond any ATR band around the ~104 EMA20).
-    far = _bars([104.0] * 28 + [108.0, 109.0], minutes=15)
+    far = _bars([104.0] * (_M15_WARMUP_BARS - 2) + [108.0, 109.0], minutes=15)
     assert HtfDayPullbackStructureDetector().evaluate(_context(far, _RISING_H1)) is None
 
 
@@ -124,7 +143,7 @@ def test_pullback_zone_is_measured_in_atr_not_in_percent_of_price() -> None:
     from auto_trade.observe.indicators import wilder_atr
     from auto_trade.strategy.primitives import ema as _ema
 
-    bars = _bars([104.0] * 28 + [104.7, 106.0], minutes=15)
+    bars = _bars([104.0] * (_M15_WARMUP_BARS - 2) + [104.7, 106.0], minutes=15)
     prior, trigger = bars[:-1], bars[-1]
     mean = _ema(tuple(bar.close for bar in prior), 20)
     atr = wilder_atr(prior, 14)
@@ -138,7 +157,7 @@ def test_pullback_zone_is_measured_in_atr_not_in_percent_of_price() -> None:
 
 def test_trigger_that_does_not_break_prior_high_does_not_fire() -> None:
     # trigger close 104.2 < prev.high 104.5 — no closed break of the prior extreme.
-    no_break = _bars([104.0] * 28 + [104.0, 104.2], minutes=15)
+    no_break = _bars([104.0] * (_M15_WARMUP_BARS - 1) + [104.2], minutes=15)
     assert HtfDayPullbackStructureDetector().evaluate(_context(no_break, _RISING_H1)) is None
 
 
@@ -158,7 +177,7 @@ def test_ema_ordering_inside_one_hour_of_noise_is_not_a_trend() -> None:
     from auto_trade.observe.indicators import wilder_atr
     from auto_trade.strategy.primitives import ema as _ema
 
-    closes = [100.0 + 0.05 * index for index in range(60)]
+    closes = [100.0 + 0.05 * index for index in range(H1_WARMUP_BARS)]
     noisy = _bars(
         closes,
         minutes=60,

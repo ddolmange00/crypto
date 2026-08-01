@@ -458,7 +458,8 @@ def test_build_bar_flow_facts_abstains_member_wise_on_a_pre_dc1_window():
 # Deterministic, non-monotone, non-round series (so a seeding or ordering slip cannot hide
 # behind a coincidence like a perfect ramp).
 _EMA_CLOSES = tuple(
-    100.0 + 7.0 * math.sin(index / 3.0) + 0.37 * index for index in range(80)
+    # 200 bars: enough for the seam's 3x warm-up window at the largest tested period (50).
+    100.0 + 7.0 * math.sin(index / 3.0) + 0.37 * index for index in range(200)
 )
 
 
@@ -490,9 +491,19 @@ def test_ema_series_rejects_a_non_period(period):
 
 @pytest.mark.parametrize("period", (2, 9, 20, 21, 50))
 def test_strategy_primitives_ema_delegates_to_the_observe_organ(period):
-    # No dual implementation: the strategy seam is the organ's last entry, exactly.
-    assert primitives.ema(_EMA_CLOSES, period) == ema_series(_EMA_CLOSES, period)[-1]
-    assert primitives.ema(_EMA_CLOSES, period) == _reference_sma_seed_ema(_EMA_CLOSES, period)[-1]
+    # No dual implementation: the strategy seam is the organ's math over the seam's FIXED
+    # warm-up window (quant S2-7, 2026-08-01) — exactly the last ema_lookback(period) closes.
+    window = _EMA_CLOSES[-primitives.ema_lookback(period):]
+    assert primitives.ema(_EMA_CLOSES, period) == ema_series(window, period)[-1]
+    assert primitives.ema(_EMA_CLOSES, period) == _reference_sma_seed_ema(window, period)[-1]
+
+
+@pytest.mark.parametrize("period", (2, 9, 20, 21, 50))
+def test_strategy_primitives_ema_is_window_depth_independent(period):
+    # THE reproducibility contract: supplying more history must not change the value
+    # (live 264-bar snapshot vs a minimal replay window used to disagree — the skew).
+    minimal = _EMA_CLOSES[-primitives.ema_lookback(period):]
+    assert primitives.ema(_EMA_CLOSES, period) == primitives.ema(minimal, period)
 
 
 def test_strategy_primitives_ema_keeps_its_strict_window_contract():
@@ -500,6 +511,9 @@ def test_strategy_primitives_ema_keeps_its_strict_window_contract():
         primitives.ema(_EMA_CLOSES, 1)
     with pytest.raises(ValueError):
         primitives.ema(_EMA_CLOSES[:5], 9)
+    # Under-warmed window (>= period but < 3x period) is now a configuration error too.
+    with pytest.raises(ValueError):
+        primitives.ema(_EMA_CLOSES[: 2 * 9], 9)
 
 
 def test_bm1_private_indicator_duplicates_are_gone():

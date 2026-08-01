@@ -175,8 +175,13 @@ def watch_leg(
 
     try:
         invalidated = invalidation_evaluators.evaluate(scenario, leg, snapshot)
-    except (KeyError, ValueError):
+    except ValueError:
+        # Data insufficiency (no mark / no candles / bad cadence) — a legitimate, quiet defer.
         return _defer("invalidation_rule_unavailable")
+    # A KeyError (unregistered rule) is DELIBERATELY not caught (E3b 협소화, 2026-08-01): a
+    # registry gap is a configuration error that boot invariant ⑧ already fails closed on, and
+    # letting it hide inside a quiet defer is exactly how 5/8 blueprints once died silently as
+    # "market quiet" (quant S2-3). If it ever fires at runtime, it must crash loudly.
     if invalidated:
         return WatchResult(
             WatchAction.EVENT,
@@ -221,7 +226,9 @@ def watch_leg(
     mark = float(mark_observed.value)
     try:
         assessment = trigger_evaluators.evaluate(leg, scenario.side, snapshot)
-    except (KeyError, ValueError):
+    except ValueError:
+        # Data insufficiency only — an unregistered evaluator (KeyError) propagates loudly
+        # (boot invariant ⑤ makes it unreachable; see the invalidation-side note above).
         return _defer("trigger_unavailable")
 
     if runtime.state is LegState.WAITING:

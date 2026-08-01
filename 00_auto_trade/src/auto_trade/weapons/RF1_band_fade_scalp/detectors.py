@@ -33,7 +33,16 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_atr,
     wilder_rsi,
 )
-from auto_trade.strategy.primitives import candles, clamp01, detection, ema, integer_parameter, parameter, usable
+from auto_trade.strategy.primitives import (
+    candles,
+    clamp01,
+    detection,
+    ema,
+    ema_lookback,
+    integer_parameter,
+    parameter,
+    usable,
+)
 
 
 _STRATEGY = "RF1_band_fade_scalp"
@@ -192,10 +201,17 @@ class KeltnerRsiBandReentryDetector:
         if lookback < minimum:
             raise DetectorConfigurationError("rf1 lookback is shorter than configured indicators")
 
+        # The channel middle is an EMA, and ``primitives.ema`` computes over exactly
+        # ``ema_lookback(period)`` observations (raising below that), so it needs a WIDER slice
+        # than the legacy ``rf1_lookback_bars`` analysis window. +1 because the trigger bar is
+        # excluded from every band input (closed-bar discipline) — the EMA reads prior bars only.
+        ema_window = ema_lookback(period)
+        ema_bars = ema_window + 1
+
         # M15 single source (the declared CandleRequirement). The former M5-first
         # branch was a dead path (no M5 producer); reintroducing M5 requires a
         # producer + CandleRequirement declaration, not a silent fallback here.
-        available = candles(context, Timeframe.M15, lookback)
+        available = candles(context, Timeframe.M15, max(lookback, ema_bars))
         if available is None:
             return None
         bars = available[-lookback:]
@@ -209,7 +225,10 @@ class KeltnerRsiBandReentryDetector:
         rsi_curr = wilder_rsi(all_closes, rsi_period)
         if atr is None or atr <= 0 or rsi_prev is None or rsi_curr is None:
             return None
-        middle = ema(prior_closes, period)
+        # ATR/RSI keep the narrow legacy window above; only the EMA reads the wide trigger-excluded
+        # series, and ``ema`` truncates it itself so the middle never depends on the fetch depth.
+        ema_closes = tuple(bar.close for bar in available[:-1])[-ema_window:]
+        middle = ema(ema_closes, period)
         kc_low = middle - multiplier * atr
         kc_high = middle + multiplier * atr
         if not 0 < kc_low <= middle <= kc_high:

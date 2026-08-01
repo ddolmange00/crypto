@@ -45,6 +45,7 @@ from auto_trade.strategy.primitives import (
     clamp01,
     detection,
     ema,
+    ema_lookback,
     integer_parameter,
     parameter,
     usable,
@@ -52,6 +53,15 @@ from auto_trade.strategy.primitives import (
 
 
 _STRATEGY = "BM2_vol_contraction_scalp"
+# 1h EMA defaults (legacy ema_series(closes_1h, 20/50), volatility_contraction.py:151-152).
+# The H1 history floor is the SLOW EMA's warm-up window, not the bare period: ema() computes on
+# exactly the last ``ema_lookback(period)`` observations and raises below it
+# (strategy/primitives.py:100-118), so 52 bars — legacy's "EMA50 seed" minimum — is now a hard
+# configuration error. The manifest reads these same constants so the declared
+# ``CandleRequirement`` can never drift from the period the detector asks for.
+EMA_FAST_1H_DEFAULT = 20
+EMA_SLOW_1H_DEFAULT = 50
+H1_HISTORY_DEFAULT = ema_lookback(EMA_SLOW_1H_DEFAULT)
 # Legacy volatility_contraction.py has no regime gate; direction is owned by the
 # detector's 1h EMA20/50 alignment, so {RANGE, TRANSITION, TREND} is allowed and
 # only UNKNOWN stays fail-closed (session_20260718 slice21 lead; §3-J: excluding
@@ -127,9 +137,19 @@ def _config(context: DetectionContext) -> _Config:
         rsi_short_min=parameter(
             context, "bm2_rsi_short_min", 22.0, lower=0.0, upper=100.0, lower_inclusive=True
         ),
-        ema_fast_1h=integer_parameter(context, "bm2_ema_fast_1h", 20, lower=2, upper=100),
-        ema_slow_1h=integer_parameter(context, "bm2_ema_slow_1h", 50, lower=3, upper=250),
-        h1_history=integer_parameter(context, "bm2_h1_history", 52, lower=50, upper=1000),
+        ema_fast_1h=integer_parameter(
+            context, "bm2_ema_fast_1h", EMA_FAST_1H_DEFAULT, lower=2, upper=100
+        ),
+        ema_slow_1h=integer_parameter(
+            context, "bm2_ema_slow_1h", EMA_SLOW_1H_DEFAULT, lower=3, upper=250
+        ),
+        h1_history=integer_parameter(
+            context,
+            "bm2_h1_history",
+            H1_HISTORY_DEFAULT,
+            lower=H1_HISTORY_DEFAULT,
+            upper=1000,
+        ),
         atr_period=integer_parameter(context, "bm2_atr_period", 14, lower=2, upper=100),
         sl_mult=parameter(context, "bm2_atr_sl_mult", 1.5, lower=0.0, upper=10.0),
         ttl_bars=integer_parameter(context, "bm2_detection_ttl_bars", 3, lower=1, upper=48),
@@ -153,8 +173,10 @@ def _config(context: DetectionContext) -> _Config:
     )
     if config.lookback_bars_15m < required_m15:
         raise DetectorConfigurationError("bm2 15m lookback is shorter than configured indicators")
-    if config.h1_history < config.ema_slow_1h:
-        raise DetectorConfigurationError("bm2 1h history is shorter than the slow EMA")
+    if config.h1_history < ema_lookback(config.ema_slow_1h):
+        raise DetectorConfigurationError(
+            "bm2 1h history is shorter than the slow EMA warm-up window"
+        )
     return config
 
 
@@ -165,7 +187,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
         return None
     bars = available_m15[-config.lookback_bars_15m:]
     h1 = available_h1[-config.h1_history:]
-    if len(bars) < config.lookback_bars_15m or len(h1) < config.ema_slow_1h:
+    if len(bars) < config.lookback_bars_15m or len(h1) < ema_lookback(config.ema_slow_1h):
         return None
     prior, trigger = bars[:-1], bars[-1]
     prior_closes = tuple(bar.close for bar in prior)

@@ -499,7 +499,7 @@ class RuntimeTicks:
         # scenario while the position is open. The set is a read-only effect-store query (a
         # closing position that races this read merely stays protected one extra tick).
         protected_scenario_ids = self._effect_store.open_position_scenario_ids()
-        run_scenario_watch_tick(
+        report = run_scenario_watch_tick(
             self._scenario_store,
             snapshots,
             self._trigger_evaluators,
@@ -509,6 +509,20 @@ class RuntimeTicks:
             mark_freshness_policy=self._mark_freshness_policy,
             protected_scenario_ids=protected_scenario_ids,
         )
+        # safety S1 (2026-08-01): the per-leg isolation inside the watch tick swallows evaluator
+        # exceptions into the report — discarding it made a leg that throws EVERY tick invisible
+        # (the "5/8 blueprints died as market-quiet" silence class). Mirror the exit lane's
+        # visibility reap (safety S2-1, 2026-07-27): surface loudly, behaviour unchanged.
+        if report.leg_errors:
+            logger.warning(
+                "watch tick: %d leg evaluation(s) errored (legs stay armed, retried next "
+                "tick): %s",
+                len(report.leg_errors),
+                "; ".join(
+                    f"{scenario_id}/{leg_id}: {err}"
+                    for scenario_id, leg_id, err in report.leg_errors[:5]
+                ),
+            )
 
     def _run_calibration_sync(self, now: datetime) -> None:
         # Fold completed shadow-fill positions into cell statistics. The monotonicity PROOF

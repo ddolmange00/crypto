@@ -176,10 +176,17 @@ class RuntimeController:
             await self._boot.publish_health(self._phase)
 
     def health(self) -> AppHealth:
+        loops = ()
+        if self._workers_started:
+            try:
+                loops = tuple(self._workers.loop_health().values())
+            except Exception:  # noqa: BLE001 — health reporting must never raise
+                loops = ()
         return AppHealth(
             phase=self._phase,
             mode=self._config.mode.value,
             stop_reason=self._stop_reason,
+            loops=loops,
         )
 
     async def _cleanup_failed_start(self) -> None:

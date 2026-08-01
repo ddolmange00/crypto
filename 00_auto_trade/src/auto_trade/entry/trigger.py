@@ -83,44 +83,11 @@ def _timeframe(value: str) -> Timeframe:
         raise ValueError(f"unsupported trigger timeframe: {value}") from None
 
 
-def touch_reclaim_evaluator(
-    leg: LegSpec, side: Side, snapshot: SymbolSnapshot
-) -> TriggerAssessment:
-    mark_observed = snapshot.fields.get("mark")
-    if (
-        mark_observed is None
-        or mark_observed.meta.quality is not FieldQuality.VALID
-        or not isinstance(mark_observed.value, (int, float))
-    ):
-        raise ValueError("valid mark is required for trigger evaluation")
-    mark = float(mark_observed.value)
-    approached = leg.band.low <= mark <= leg.band.high
-    candles = snapshot.candles.get(_timeframe(leg.trigger.timeframe), ())
-    if not candles:
-        return TriggerAssessment(approached, False, (), {"mark": mark})
-    candle = candles[-1]
-    if side is Side.LONG:
-        touched = candle.low <= leg.band.high
-        confirmed = touched and candle.close > leg.band.high
-    else:
-        touched = candle.high >= leg.band.low
-        confirmed = touched and candle.close < leg.band.low
-    approached = approached or touched
-    refs = (
-        f"closed_bar:{leg.trigger.timeframe}:{candle.close_time.isoformat()}",
-        leg.anchor_id,
-    ) if confirmed else ()
-    return TriggerAssessment(
-        approached=approached,
-        confirmed=confirmed,
-        evidence_refs=refs,
-        facts={
-            "mark": mark,
-            "bar_low": candle.low,
-            "bar_high": candle.high,
-            "bar_close": candle.close,
-        },
-    )
+# NOTE (2026-08-01 via-negativa): the un-guarded ``touch_reclaim_evaluator`` was DELETED. It read
+# ``candles[-1]`` with no ``not_before`` boundary, so a bar closed BEFORE the scenario existed could
+# confirm the trigger (quant S2-6). Production had already been rewired to the ``not_before``-guarded
+# ``new_closed_reclaim_evaluator``; keeping the unguarded twin as dead code left the defect available
+# for accidental re-registration.
 
 
 def mark_inside_band_evaluator(
@@ -234,5 +201,4 @@ __all__ = [
     "closed_reclaim_at_or_after_not_before_evaluator",
     "mark_inside_band_evaluator",
     "new_closed_reclaim_evaluator",
-    "touch_reclaim_evaluator",
 ]

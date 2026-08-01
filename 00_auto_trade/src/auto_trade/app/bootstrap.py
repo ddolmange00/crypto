@@ -433,10 +433,21 @@ def build_runtime(
     *,
     base_path: str | Path,
     transport: Optional[PublicRestTransport] = None,
+    clock: Optional[ExchangeClock] = None,
     notifier: Optional[TelegramNotifier] = None,
     macro_collector: Optional[MacroContextCollector] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
+
+    ``clock`` is the same kind of seam as ``transport``, for the SAME reason: a historical
+    replay feeds past market data, whose ``event_time`` sits days behind the host clock, and
+    ``ExchangeClock`` correctly REFUSES an offset that large as a broken host clock rather
+    than drift (its 1.0s bound is the 2026-07-20 fix and must not be widened). A replay
+    therefore cannot move the clock through the wire — it must supply the timeline object
+    itself. Default ``None`` keeps the live ``ExchangeClock(rest_transport)`` construction, so
+    the production path is byte-identical; only a harness/test passes a simulated clock.
+    Any injected object must satisfy the consumed surface: ``now()``, ``now_with_monotonic()``,
+    and ``refresh()`` (plus ``offset_seconds``/``has_measured``/``is_stale`` for telemetry).
 
     ``notifier`` is the minimal Telegram alert layer (entry/exit fills, kill trip/clear, worker
     death). Default = built from the runtime env credentials (inert when unset — 미설정 시 조용히
@@ -477,7 +488,7 @@ def build_runtime(
         if transport is not None
         else UrllibPublicRestTransport(clock=lambda: exchange_clock.now_with_monotonic())
     )
-    exchange_clock = ExchangeClock(rest_transport)
+    exchange_clock = clock if clock is not None else ExchangeClock(rest_transport)
     source = BinancePublicRestSource(rest_transport)
     # One mark-freshness SSOT object drives BOTH the registry's coherent ``current`` filter (frame-age
     # gate for the reducer's marks) and the watch tick's per-field mark re-grade — no dual standard.

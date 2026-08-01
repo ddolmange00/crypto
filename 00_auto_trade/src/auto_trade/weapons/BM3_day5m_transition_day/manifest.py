@@ -6,7 +6,13 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
 from .blueprint import Day5mTransitionBlueprint
-from .detectors import SupertrendFlipStructureDetector, SupertrendFlipVolumeDetector
+from .detectors import (
+    EMA_FAST_1H_DEFAULT,
+    EMA_SLOW_1H_DEFAULT,
+    H1_HISTORY_DEFAULT,
+    SupertrendFlipStructureDetector,
+    SupertrendFlipVolumeDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -38,7 +44,10 @@ SPEC = StrategySpec(
         ),
         CandleRequirement(
             Timeframe.H1,
-            52,  # EMA50 seed + chop ATR14 (legacy _common.py)
+            # EMA50 warm-up window (ema_lookback(50) = 150) + chop ATR14 (legacy _common.py):
+            # the EMA organ computes on exactly that window and raises below it, so the legacy
+            # 52-bar seed minimum no longer supplies a usable EMA50.
+            H1_HISTORY_DEFAULT,
             3600.0,
             GapPolicy.REJECT,
             lookback_parameter="bm3_h1_history",
@@ -50,9 +59,9 @@ SPEC = StrategySpec(
         "bm3_st_mult": 3.0,  # legacy _DEFAULT_ST_MULT (:52)
         "bm3_vol_period": 10.0,  # legacy _VOL_LOOKBACK (:55)
         "bm3_vol_mult": 1.2,  # legacy _DEFAULT_VOL_MULT (:53)
-        "bm3_ema_fast_1h": 20.0,  # legacy _HTF_EMA_FAST (_common.py:73)
-        "bm3_ema_slow_1h": 50.0,  # legacy _HTF_EMA_SLOW (_common.py:74)
-        "bm3_h1_history": 52.0,
+        "bm3_ema_fast_1h": float(EMA_FAST_1H_DEFAULT),  # legacy _HTF_EMA_FAST (_common.py:73)
+        "bm3_ema_slow_1h": float(EMA_SLOW_1H_DEFAULT),  # legacy _HTF_EMA_SLOW (_common.py:74)
+        "bm3_h1_history": float(H1_HISTORY_DEFAULT),  # = ema_lookback(slow EMA)
         "bm3_chop_atr_period": 14.0,  # legacy htf_chop atr_period (_common.py:116)
         "bm3_chop_min_sep_atr": 0.5,  # legacy htf_chop min_sep_atr (_common.py:113)
         "bm3_detection_ttl_bars": 4.0,
