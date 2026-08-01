@@ -8,13 +8,13 @@ import sys
 import tarfile
 from pathlib import Path
 
-CODE = Path("/kaggle/input/crypto-replay-code/auto_trade_src.tar.gz")
+CODE = Path("/kaggle/input/crypto-replay-code/auto_trade_src.bin")
 DATA = Path("/kaggle/input/{{DATA_SLUG}}/{{DATA_TAR}}")
 WORK = Path("/kaggle/working")
 
-with tarfile.open(CODE) as tf:
+with tarfile.open(CODE, mode="r:gz") as tf:
     tf.extractall(WORK / "src")
-with tarfile.open(DATA) as tf:
+with tarfile.open(DATA, mode="r:gz") as tf:
     tf.extractall(WORK / "datasets")
 sys.path.insert(0, str(WORK / "src"))
 

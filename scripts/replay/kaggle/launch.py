@@ -75,20 +75,20 @@ def _meta(folder: Path, slug: str, title: str) -> None:
 def cmd_package() -> None:
     code_dir = KROOT / "code_pkg"
     _meta(code_dir, "crypto-replay-code", "crypto-replay-code")
-    with tarfile.open(code_dir / "auto_trade_src.tar.gz", "w:gz") as tf:
+    with tarfile.open(code_dir / "auto_trade_src.bin", "w:gz") as tf:
         tf.add(ROOT / "00_auto_trade" / "src" / "auto_trade", arcname="auto_trade")
     print("packaged: code")
     jul_dir = KROOT / "data_btc_jul"
     _meta(jul_dir, "crypto-replay-data-btc-jul", "crypto-replay-data-btc-jul")
     src = ROOT / "data" / "replay" / "datasets" / "BTCUSDT_2026-07-01_2026-07-30_3c5a186bee3f"
-    with tarfile.open(jul_dir / "dataset_btc_jul.tar.gz", "w:gz") as tf:
+    with tarfile.open(jul_dir / "dataset_btc_jul.bin", "w:gz") as tf:
         tf.add(src, arcname=src.name)
     print("packaged: bench data (BTC Jul 30d)")
     for symbol, ds in DATASETS_12M.items():
         folder = KROOT / f"data_{symbol.lower()}_12m"
         slug = f"crypto-replay-data-{symbol.lower()}-12m"
         _meta(folder, slug, slug)
-        with tarfile.open(folder / f"dataset_{symbol.lower()}_12m.tar.gz", "w:gz") as tf:
+        with tarfile.open(folder / f"dataset_{symbol.lower()}_12m.bin", "w:gz") as tf:
             tf.add(ROOT / "data" / "replay" / "datasets" / ds, arcname=ds)
         print(f"packaged: {symbol} 12m")
 
@@ -146,7 +146,7 @@ def cmd_launch(symbol: str, ms_per_tick: float) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         body = (template
                 .replace("{{DATA_SLUG}}", slug_data)
-                .replace("{{DATA_TAR}}", f"dataset_{symbol.lower()}_12m.tar.gz")
+                .replace("{{DATA_TAR}}", f"dataset_{symbol.lower()}_12m.bin")
                 .replace("{{CHUNK}}", ",".join(chunk))
                 .replace("{{STEP}}", STEP))
         (folder / "kernel_batch.py").write_text(body)
@@ -157,8 +157,8 @@ def cmd_launch(symbol: str, ms_per_tick: float) -> None:
 
 def cmd_pull() -> None:
     BATCHES.mkdir(parents=True, exist_ok=True)
-    listing = _kaggle("kernels", "list", "--mine", "-s", "crypto-replay")
-    slugs = [line.split()[0].split("/")[1] for line in listing.splitlines()
+    listing = _kaggle("kernels", "list", "--mine")
+    slugs = [line.split()[0].split("/", 1)[1] for line in listing.splitlines()
              if line.strip().startswith(f"{USER}/crypto-replay")]
     for slug in slugs:
         status = _kaggle("kernels", "status", f"{USER}/{slug}")
