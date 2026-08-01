@@ -974,6 +974,11 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
     plan = None
     for scenario in ((status.get("scenarios") or {}).get("scenarios") or []):
+        # TTL 만료 도면 제외(2026-08-01 실사고): 봇 정지 중엔 store status가 active인 채
+        # TTL만 음수로 남는다 — 만료 도면을 '유력 도면'·방향 판독 근거로 쓰면 거짓 표시다.
+        ttl = scenario.get("ttl_min")
+        if isinstance(ttl, (int, float)) and ttl < 0:
+            continue
         if scenario.get("symbol") == symbol and scenario.get("status") == "active":
             legs = scenario.get("plan_legs") or []
             leg = legs[0] if legs else {}

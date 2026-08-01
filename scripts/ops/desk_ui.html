@@ -407,11 +407,11 @@ details.fold[open] > summary::before { content: '▾ '; }
       <div class="toolbar">
         <button class="btn mini" type="button" onclick="go('hub')">‹ 홈</button><h1>자동매매</h1>
         <div class="meta">
-          <button class="btn mini" onclick="ctl('bot','start','봇을 시작합니까? (runtime 기동)')">시작</button>
+          <button class="btn mini" onclick="ctl('bot','start','봇을 시작합니까? KILL이 켜져 있으면 관측 모드(실시간 관측·시나리오 산출, 진입 차단)로 돕니다.')">봇 시작</button>
           <button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button>
           <button class="btn mini" style="color:var(--rise)" onclick="ctl('bot','stop','봇을 정지합니까?')">정지</button>
-          <button class="btn mini" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단. 실행합니까?')">KILL</button>
-          <button class="btn mini" onclick="killOp('clear','수동 KILL 래치를 해제합니까?')">KILL 해제</button>
+          <button class="btn mini" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button>
+          <button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button>
         </div>
       </div>
       <div class="content">
@@ -968,6 +968,8 @@ async function loadTrade() {
       cell('체결(오늘)', num(today.fills, 0) + '건') +
       cell('관리(오늘)', num(today.manage_decisions, 0) + '건') +
       `<div class="cell"><span class="k">KILL</span><span class="v sm">${killLine}</span></div>` +
+      (kill.kill_entries && lastStatus && lastStatus.bot_alive
+        ? `<div class="cell"><span class="k">모드</span><span class="v sm"><span class="chip warn">관측 모드 — 진입 차단 · 관측/시나리오 가동</span> <span style="color:var(--tertiary);font-size:11px">매매 시작 = 매매 ON</span></span></div>` : '') +
       (todayZero ? `<div class="cell"><span class="k">경보</span><span class="v sm"><span class="chip bad">오늘 산출 0</span></span></div>` : '');
 
     const positions = j.open_positions || [];
