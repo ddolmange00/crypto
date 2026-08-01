@@ -1342,10 +1342,9 @@ function buildWatchSkeleton() {
   tvKey = '';
   showTv = true;  // 대표님 스펙: TradingView 패널 상시(숨기지 않음)
   $('watch-main').innerHTML = `
-    <!-- 수치 지표는 맨 위(대표님 2026-08-01) — 차트는 그 아래, 판정 근거는 하단 풀폭 -->
-    <div class="cols thirds">
+    <!-- 수치 지표는 맨 위(대표님 2026-08-01) — TF 수급은 우측 패널(방향 판독 근거 곁으로) -->
+    <div class="cols half">
       <div class="col"><div class="card t2"><h3>모멘텀 RSI(14)</h3><div id="side-momentum"></div></div></div>
-      <div class="col"><div class="card t3"><h3>TF 수급 <span class="note">체결 델타</span></h3><div id="side-flow"></div></div></div>
       <div class="col"><div id="side-deriv"></div></div>
     </div>
     <div class="card t1">
@@ -1363,6 +1362,7 @@ function buildWatchSkeleton() {
     <div class="card t3"><h3>봇 판정 근거 <span class="note">마지막 관측</span></h3><div id="side-evidence"></div></div>`;
   $('watch-side').innerHTML = `
     <div id="side-direction"></div>
+    <div class="card t3"><h3>TF 수급 <span class="note">체결 델타 — 방향 판독의 재료</span></h3><div id="side-flow"></div></div>
     <div id="side-plan"></div>
     <div class="card t2"><h3>구조 레벨 <span class="note">1h+ 앵커</span></h3><div id="lv-structural"></div></div>
     <div class="card t3"><h3>단기 레벨 <span class="note">참고(구조 판정 안 씀)</span></h3><div id="lv-micro"></div></div>`;
@@ -1425,7 +1425,9 @@ function fillWatch(j, silent) {
     const t0 = candles[0].t, t1 = candles[candles.length - 1].t + TF_MS[curTf];
     return markers.filter(m => { const ts = Date.parse(m.ts); return ts >= t0 && ts <= t1; }).length;
   })();
-  $('chart-note').textContent = `${TF_KR[curTf]} · 구조 진하게 · 마커 창안 ${inWin}/${markers.length}`;
+  const lvStale = o.available && o.age_min != null && o.age_min > 30
+    ? ` · 레벨 관측 ${Math.round(o.age_min)}분 전(봇 정지) — 역할은 현재가 기준 재표시` : '';
+  $('chart-note').textContent = `${TF_KR[curTf]} · 구조 진하게 · 마커 창안 ${inWin}/${markers.length}${lvStale}`;
   $('chart-legend').innerHTML =
     `<span style="color:rgba(255,69,58,.85)">┄ 저항</span> · <span style="color:rgba(10,132,255,.9)">┄ 지지</span> · ` +
     `<span style="color:rgba(235,235,245,.45)">┄ 매물대</span>` +
@@ -1511,8 +1513,13 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
     ctx.fillStyle = c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)';
     ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
   });
-  const roleColor = (x, alpha) => x.role === 'resistance' ? `rgba(255,69,58,${alpha})`
-    : (x.role === 'support' ? `rgba(10,132,255,${alpha})` : `rgba(235,235,245,${alpha})`);
+  // 역할 표시 = '현재가 기준' 재분류(2026-08-01 대표님 실지적): 봇 role 라벨은 마지막 관측
+  // 시점 가격 기준이라, 봇 정지로 스냅샷이 낡으면 현재가 아래에 '저항'이 찍혀 뒤집혀 보인다.
+  // 좌표·종류·강도는 봇 값 그대로 — 위/아래 구분만 실시간 캔들 종가에 정렬(매물대는 종류 유지).
+  const lastPx = candles[candles.length - 1].c;
+  const dispRole = (x) => x.role === 'node' ? 'node' : (x.price > lastPx ? 'resistance' : 'support');
+  const roleColor = (x, alpha) => dispRole(x) === 'resistance' ? `rgba(255,69,58,${alpha})`
+    : (dispRole(x) === 'support' ? `rgba(10,132,255,${alpha})` : `rgba(235,235,245,${alpha})`);
   const roleName = { resistance: '저항', support: '지지', node: '매물대' };
   const inRange = kept.filter(x => x.price >= lo && x.price <= hi);
   for (const x of inRange.filter(x0 => !x0.structural)) {
@@ -1523,7 +1530,7 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
   for (const x of inRange.filter(x0 => x0.structural).sort((a, b) => Y(a.price) - Y(b.price))) {
     ctx.strokeStyle = roleColor(x, 0.8); ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR + 4, Y(x.price)); ctx.stroke();
-    labeled.push({ y: Y(x.price), color: roleColor(x, 0.95), text: `${roleName[x.role] || ''} ${x.timeframe || ''} ${num(x.price, 1)}` });
+    labeled.push({ y: Y(x.price), color: roleColor(x, 0.95), text: `${roleName[dispRole(x)] || ''} ${x.timeframe || ''} ${num(x.price, 1)}` });
   }
   if (plan) {
     if (plan.stop != null && plan.stop >= lo && plan.stop <= hi) {
