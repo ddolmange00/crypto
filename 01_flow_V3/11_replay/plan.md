@@ -23,9 +23,13 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 
 ## R1. Replay Lab 뼈대 (skeleton-first — v1 = "전략 1개·BTCUSDT 30d·신호→손익·재현")
 - [~] **R1-1 번들 스키마** — ✅착지(2026-08-01): `manage/playbook.py`(선언 매뉴얼 — PARTIAL_EXIT/MOVE_STOP 2어휘·오름차순·합<1·no-retreat 불변식) + `replay/bundle.py`(StrategyBundle=전략ref+매뉴얼+overrides, digest=재현성 축) + 계약 테스트 7. 잔여: 번들↔무기 spec 검증(조립 시점)
-- [ ] R1-2 VirtualClock(3메서드) + HistoricalTransport(klines·markPriceKlines·fundingRate·bookTicker → 와이어 JSON, received_monotonic 동일 좌표계) + `ticks.py:312` 주입 수정(+2렌즈)
-- [ ] R1-3 `build_runtime(weapons=)` 주입 파라미터 1개(A4 — 18인자 재조립 복제 금지) + inert notifier 강제(F3 — 미주입 시 replay가 텔레그램 발신)
-- [ ] R1-4 DatasetManifest v1 + 아카이브 다운로더(1심볼×30d) + digest
+- [~] R1-2 VirtualClock(3메서드) + HistoricalTransport(와이어 JSON·미래봉 차단) — 2026-08-01 opus 일꾼 구현 중.
+  `ticks.py` 차단점 실측 확정: watch_tick만 `time.monotonic()` 직호출(entry/manage는 이미 주입식
+  `_monotonic_now()`) — 1줄 수정+2렌즈는 일꾼 산출 통합 시점에
+- [~] R1-3 — 실측: `build_runtime`에 clock/transport/notifier 주입 seam **이미 존재**(bootstrap.py:431,
+  ExchangeClock 1.0s 드리프트 거부 때문에 시계는 객체째 주입하는 설계 주석까지 완비). 잔여 = inert
+  notifier 기본 강제 + replay 조립 진입점에서 seam 소비 확인
+- [~] R1-4 DatasetManifest v1 + 아카이브 다운로더(dry-run) — 2026-08-01 opus 일꾼 구현 중
 - [ ] R1-5 replay driver(closed-bar 경계 scan→watch→entry→exit 순차, TickContext 합성) + 격리 store(`data/replay/runs/<id>/`)
 - [ ] R1-6 매뉴얼 실행기(playbook executor — manage 소유, `simulate_protective_triggers` 재사용) 배선
 - [ ] R1-7 종단 리포트 v1: funnel + economics(gross/fee/slippage/funding/net — funding_R만 신설) + inspect 1건

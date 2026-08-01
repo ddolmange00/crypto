@@ -121,3 +121,17 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
 - **풀폭 정합**: .content 1560 캡 제거(1880 안전선) + 우측 열 clamp(380~480px) — 1·4·5페이지
   우측 빈 띠 소멸(창 확대에 UI가 따라옴). 검증 = 스크린샷(허브·브리핑·성과).
 - impeccable(product 레지스터) 적용: 부트/허브만 브랜드 모먼트, 페이지는 밀도·절제 유지.
+
+## 10차 지시 — 자동매매 3뷰 + Replay Lab R1 병렬 착수 (같은 날, 진행 중)
+
+- ✅ 자동매매 3뷰(운영·보유 전략 19종 roster·성과 통합) 커밋 70ee17cd — 스크린샷 검증.
+- 🔄 R1-2(VirtualClock+HistoricalTransport) opus 일꾼 진행 중 — lead 판정 전달: bookTicker는
+  optional 입력(아카이브 2024-03 이후 미발행 실측 — R1-4 프로브), 조용한 폴백 금지·정직한 부재.
+- 🔄 R1-4(DatasetManifest+다운로더) 1차 완료(dataset.py + 테스트 18, dry-run 271파일, CHECKSUM
+  대조·404=MISSING 기록·digest에 built_at 배제) — metrics 시리즈 1행 추가 지시로 재개.
+- lead 실측: build_runtime에 clock/transport/notifier 주입 seam 기존재(bootstrap.py:431) ·
+  가상시계 차단점 = watch_tick의 time.monotonic() 1줄(ticks.py:312 — 수정 시 2렌즈) ·
+  notifier 미주입 = env로 실발신 위험(F3 — replay 드라이버에서 inert 강제 예정).
+- 별건 표면화: test_dashboard_level_regime_mirror 실패(코덱스 ea777767 창 계약 미러 드리프트)
+  — 스코프 밖이라 분리 태스크 칩(task_bde0b424)으로. desk 테스트는 lead 환경 6/6(일꾼 보고
+  4건 실패는 재현 안 됨 — 환경 특이로 기록).
