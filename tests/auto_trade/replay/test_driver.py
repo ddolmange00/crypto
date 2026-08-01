@@ -11,18 +11,25 @@ CSV 열은 2026-08-01 실측(BTCUSDT 2026-07-30 / 2026-07 아카이브 zip 직�
 from __future__ import annotations
 
 import ast
+import bisect
 import hashlib
 import inspect
 import io
 import json
+import math
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from auto_trade.app.bootstrap import _MAIN_DB_FILENAME
+from auto_trade.app.fees import resolve_latency_adverse_move_bps
+from auto_trade.execute.models import OrderAction
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.manage.playbook import ManagementPlaybook
+from auto_trade.replay.book_model import ModeledBook
 from auto_trade.replay import driver as driver_module
 from auto_trade.replay import loader as loader_module
 from auto_trade.replay.bundle import StrategyBundle
@@ -41,7 +48,12 @@ from auto_trade.replay.dataset import (
     DatasetSpec,
     FileStatus,
 )
-from auto_trade.replay.driver import REPORT_FILENAME, ReplayRefused, run_replay
+from auto_trade.replay.driver import (
+    DEFAULT_BOOK_MODEL,
+    REPORT_FILENAME,
+    ReplayRefused,
+    run_replay,
+)
 from auto_trade.replay.loader import (
     FUNDING_CSV_HEADER,
     KLINE_CSV_HEADER,
@@ -175,12 +187,25 @@ def build_dataset(
     spec = DatasetSpec(
         symbol=SYMBOL, start_date=START_DATE, end_date=END_DATE, intervals=intervals
     )
+
+    def _csv(planned):
+        text = _csv_for(planned, kline_header=kline_header)
+        if planned.series == BOOK_TICKER.name and book_ticker_present:
+            return "unmeasured,columns\n1,2\n"
+        return text
+
+    return _write_dataset(spec, root, _csv, drop=drop)
+
+
+def _write_dataset(spec: DatasetSpec, root: Path, csv_for, *, drop: tuple = ()) -> Path:
+    """계획된 파티션을 실제 zip + manifest 로 디스크에 남긴다(다운로더 레이아웃 동일).
+
+    ``csv_for(planned) -> str | None`` 이 None 이면 그 파티션은 MISSING 으로 기록된다.
+    """
     dataset_root = root / spec.dataset_id
     entries = []
     for planned in spec.plan():
-        text = _csv_for(planned, kline_header=kline_header)
-        if planned.series == BOOK_TICKER.name and book_ticker_present:
-            text = "unmeasured,columns\n1,2\n"
+        text = csv_for(planned)
         if text is None or (planned.series, planned.partition) in drop:
             entries.append(
                 DatasetFile(
@@ -416,10 +441,11 @@ def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> 
     start = datetime.fromisoformat(document["dataset"]["window_start"])
     end = datetime.fromisoformat(document["dataset"]["window_end"])
     assert (end - start) == timedelta(minutes=30)
-    # 집행 등급은 리포트가 반드시 인용한다(lead 판정 ⑤).
+    # 집행 등급 + **그 등급이 서 있는 가정 전량**을 리포트가 반드시 인용한다(lead 판정 ⑤).
     assert document["fidelity"]["execution"] == "MODELED"
-    assert document["fidelity"]["top_of_book"] == "ABSENT"
-    assert document["fidelity"]["order_book_depth"] == "ABSENT"
+    assert document["fidelity"]["top_of_book"] == "MODELED"
+    assert document["fidelity"]["order_book_depth"] == "MODELED"
+    assert document["fidelity"]["book_model"] == dict(DEFAULT_BOOK_MODEL.parameters())
     # 번들은 v1 에서 기록만 — 반영된 척하지 않는다.
     assert document["bundle"] == {
         "bundle_id": "mini-bundle",
@@ -447,6 +473,245 @@ def test_same_dataset_and_config_produce_byte_identical_reports(tmp_path) -> Non
         for root in (tmp_path / "runs-a", tmp_path / "runs-b")
     ]
     assert written[0] == written[1] == first.to_json() + "\n"
+
+
+# ── 모델 체결 종단 (R1-6) ─────────────────────────────────────────────────────────
+# 위 미니 데이터셋(2일 톱니)은 어떤 무기의 요구 창도 채우지 못해 구조적으로 후보 0 이다.
+# 아래 스크립트 데이터셋은 **한 무기(A5_htf_day_pullback)가 실제로 발화하는 창**을 만든다:
+# 6일 추세로 1h EMA20/50 을 벌려두고(≥1 ATR), 8일차에 같은 값의 1h 피벗 고점 2개(= 하나의 SWING
+# 클러스터 = TP 구조), 9일차는 조용한 드리프트, 20:45 에 15m 평균으로 되돌린 뒤 직전 봉 고점을
+# 종가로 돌파, 이어 세 봉이 그 돌파 레그로 되밟았다가 위로 마감한다(05 레그 lifecycle 이
+# WAITING→APPROACHED→ARMED→INTENT 로 세 틱을 쓰기 때문 — entry/watcher.py).
+#
+# 좌표는 전부 오프라인 실측으로 맞췄다(regime·overlay·EMA 간격·ATR 근접도). 값이 흔들리면
+# 아래 테스트가 "후보 0"으로 먼저 깨지므로, 이 데이터셋은 무기 판정의 회귀 감지기이기도 하다.
+_SCRIPT_START = datetime(2026, 6, 1, tzinfo=timezone.utc)
+_SCRIPT_DAYS = 9
+_SCRIPT_MINUTES = _SCRIPT_DAYS * 24 * 60
+_D = 1440
+_SCRIPT_ANCHORS = (
+    (0, 60000.0),
+    (6 * _D, 70500.0),          # 6일 추세 (1h EMA20 이 EMA50 위로 크게 벌어진다)
+    (7 * _D, 72800.0),
+    (7 * _D + 240, 74600.0),    # 8일차 04:00 피벗 고점 #1
+    (7 * _D + 540, 73600.0),
+    (7 * _D + 840, 74595.0),    # 8일차 14:00 피벗 고점 #2 (두 터치 = SWING 클러스터)
+    (7 * _D + 1140, 73600.0),
+    (8 * _D, 73650.0),          # 9일차: 구조 아래에서 조용한 드리프트
+    (8 * _D + 1230, 73800.0),   # 20:30 15m 평균으로 되돌림
+    (8 * _D + 1245, 74050.0),   # 20:45 돌파봉(직전 봉 고점 위 종가)
+    (8 * _D + 1252, 74000.0),   # 21:00 봉이 레그로 되밟고 ...
+    (8 * _D + 1260, 74120.0),   # ... 위로 마감
+    (8 * _D + 1267, 74010.0),   # 21:15 되밟기 ...
+    (8 * _D + 1275, 74160.0),   # ... 마감
+    (8 * _D + 1282, 74020.0),   # 21:30 되밟기 ...
+    (8 * _D + 1290, 74200.0),   # ... 마감
+    (8 * _D + 1297, 74030.0),   # 21:45 되밟기 ...
+    (8 * _D + 1305, 74260.0),   # ... 마감
+    (8 * _D + 1380, 74700.0),   # 구조(이중 고점)로 이어지는 연장
+    (_SCRIPT_MINUTES, 74750.0),
+)
+_SCRIPT_XS = tuple(x for x, _ in _SCRIPT_ANCHORS)
+_SCRIPT_YS = tuple(y for _, y in _SCRIPT_ANCHORS)
+_SCRIPT_WAVE_MINUTES = 360.0
+_SCRIPT_WAVE_AMPLITUDE = 0.0040
+_SCRIPT_NOISE_AMPLITUDE = 0.00010
+# 8일차부터 파동을 끄는 이유: 최근 14개 1h 봉의 ATR 이 히스토리 상위 15% 에 들면 VOL_SHOCK
+# 오버레이가 켜지고 A5 는 모든 오버레이에서 abstain 한다(무기 선언).
+_SCRIPT_CALM_FROM = 7 * _D
+_SCRIPT_START_DATE = date(2026, 6, 1)
+_SCRIPT_END_DATE = date(2026, 6, 9)
+# 5m 스텝으로 20:45 직후부터 재생한다(= 돌파봉이 닫힌 순간). 15m 스텝이면 레그 lifecycle 3틱이
+# 트리거 TTL(4 봉)을 그대로 태워 ARMED 상태로 만료된다 — 라이브는 30s cadence 라 같은
+# lifecycle 이 수 초에 끝난다. 스텝은 판정이 아니라 **관측 해상도**다.
+_SCRIPT_STEP = "5m"
+_SCRIPT_WARMUP_TICKS = 2552
+_SCRIPT_TICKS = 14
+
+
+def _script_price(minute: int) -> float:
+    if minute <= _SCRIPT_XS[0]:
+        skeleton = _SCRIPT_YS[0]
+    elif minute >= _SCRIPT_XS[-1]:
+        skeleton = _SCRIPT_YS[-1]
+    else:
+        index = bisect.bisect_right(_SCRIPT_XS, minute) - 1
+        x0, y0 = _SCRIPT_XS[index], _SCRIPT_YS[index]
+        x1, y1 = _SCRIPT_XS[index + 1], _SCRIPT_YS[index + 1]
+        skeleton = y0 + (y1 - y0) * (minute - x0) / (x1 - x0)
+    amplitude = _SCRIPT_WAVE_AMPLITUDE if minute < _SCRIPT_CALM_FROM else 0.0
+    wave = 1.0 + amplitude * math.sin(2 * math.pi * minute / _SCRIPT_WAVE_MINUTES)
+    # 결정적 미세 노이즈: 완전히 같은 가격이 반복되면 (a) 데이터가 비현실적이고 (b) 피벗
+    # 클러스터의 산술평균이 부동소수 1 ULP 만큼 min 아래로 떨어져 levels/swing.py 가 raise 한다.
+    noise = _SCRIPT_NOISE_AMPLITUDE * (((minute * 2654435761) % 1000) / 1000.0 - 0.5)
+    return skeleton * wave * (1.0 + noise)
+
+
+def _script_minute_bar(minute: int) -> tuple:
+    """1m OHLCV — 모든 상위 봉은 이 한 시리즈를 집계해 만든다(TF 간 정합)."""
+    open_price = _script_price(minute)
+    close = _script_price(minute + 1)
+    span = abs(close - open_price) * 0.5 + open_price * 0.00035
+    return (
+        open_price,
+        max(open_price, close) + span,
+        min(open_price, close) - span,
+        close,
+        20.0 + (minute % 7),
+    )
+
+
+def _script_kline_csv(partition: str, interval: str) -> str:
+    step = _INTERVAL_MINUTES[interval]
+    day = _day_start(partition)
+    offset = int((day - _SCRIPT_START).total_seconds() // 60)
+    lines = [",".join(KLINE_CSV_HEADER)]
+    for index in range(24 * 60 // step):
+        base = offset + index * step
+        chunk = [_script_minute_bar(base + item) for item in range(step)]
+        open_ms = int((day + timedelta(minutes=index * step)).timestamp() * 1000)
+        close_ms = open_ms + step * 60_000 - 1
+        close = chunk[-1][3]
+        volume = sum(bar[4] for bar in chunk)
+        lines.append(
+            ",".join(
+                [
+                    str(open_ms),
+                    f"{chunk[0][0]:.2f}",
+                    f"{max(bar[1] for bar in chunk):.2f}",
+                    f"{min(bar[2] for bar in chunk):.2f}",
+                    f"{close:.2f}",
+                    f"{volume:.3f}",
+                    str(close_ms),
+                    f"{close * volume:.4f}",
+                    str(300 + index),
+                    f"{volume / 2:.3f}",
+                    f"{close * volume / 2:.4f}",
+                    "0",
+                ]
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _script_close_at(instant: datetime) -> float:
+    """``instant`` 시점에 **확정된** 마지막 1m 종가 — CSV 가 싣는 정밀도(2자리) 그대로.
+
+    모델 북의 가격 앵커와 같은 정의이므로, 체결가를 이 값으로 재구성할 수 있어야 한다.
+    """
+    minute = int((instant - _SCRIPT_START).total_seconds() // 60) - 1
+    return round(_script_minute_bar(minute)[3], 2)
+
+
+def build_scripted_dataset(root: Path) -> Path:
+    """A5 셋업이 실제로 성립하는 9일 데이터셋(1m 시리즈에서 전 interval 집계)."""
+    spec = DatasetSpec(
+        symbol=SYMBOL,
+        start_date=_SCRIPT_START_DATE,
+        end_date=_SCRIPT_END_DATE,
+        intervals=INTERVALS,
+    )
+
+    def _csv(planned):
+        if planned.series in (KLINES.name, MARK_PRICE_KLINES.name):
+            return _script_kline_csv(planned.partition, planned.interval)
+        if planned.series == METRICS.name:
+            return _metrics_csv(planned.partition)
+        if planned.series == FUNDING_RATE.name:
+            return _funding_csv(planned.partition)
+        return None  # bookTicker: 아카이브 미발행 (모델 북이 대신한다)
+
+    return _write_dataset(spec, root, _csv)
+
+
+def test_the_modeled_book_lets_the_entry_lane_actually_fill(tmp_path) -> None:
+    """R1-6 종단: 관측 → 무기 → 시나리오 → 트리거 → 리스크 → **체결**까지 한 런에서.
+
+    그리고 체결가는 모델 계약 안이다: LONG 테이커는 모델 ask(앵커 종가 + 반스프레드)에서
+    시작해 지연 슬리피지(λ)만큼 더 나쁘게 채워진다 — 주문이 첫 레벨 안에 들어가므로 사다리
+    워크는 없다. 즉 성적표의 체결가는 리포트가 인용한 파라미터로 **재구성 가능**하다.
+    """
+    dataset_root = build_scripted_dataset(tmp_path)
+
+    report = run_replay(
+        dataset_root,
+        runs_root=tmp_path / "runs",
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS,
+    )
+
+    assert report.funnel.scan_candidates >= 1
+    assert report.funnel.scenarios_materialized >= 1
+    assert report.funnel.risk_allowed >= 1
+    assert report.funnel.entry_fills >= 1
+    assert report.funnel.positions_opened == report.funnel.entry_fills
+    # 수수료는 체결의 결과다 — 원장이 실제로 돈을 움직였는지 확인(카운터만 오르는 가짜 체결 방지).
+    assert report.economics.fees_paid > 0
+
+    store = SqliteEffectStore(tmp_path / "runs" / report.run_id / _MAIN_DB_FILENAME)
+    fills = store.read_shadow_fills(as_of=report.window_end + timedelta(days=1))
+    entries = [fill for fill in fills if fill.action is OrderAction.ENTRY]
+    assert len(entries) == report.funnel.entry_fills
+    fill = entries[0]
+
+    model = DEFAULT_BOOK_MODEL
+    anchor = _script_close_at(fill.observed_at)
+    ask = anchor * (1 + model.spread_bps / 2 / 10_000)
+    latency = resolve_latency_adverse_move_bps(
+        RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(SYMBOL,))
+    )
+    assert fill.price == pytest.approx(ask * (1 + latency / 10_000), rel=1e-9)
+    # 계약 밴드: 터치보다 좋을 수 없고(테이커), 사다리 끝보다 나쁠 수도 없다.
+    worst = ask * (1 + model.level_step_bps * (model.level_count - 1) / 10_000)
+    assert ask <= fill.price <= worst * (1 + latency / 10_000)
+    assert fill.quantity * fill.price < model.level_notional_quote  # 첫 레벨 안 = 워크 없음
+
+
+def test_without_the_model_the_same_window_cannot_fill(tmp_path) -> None:
+    """모델을 빼면 같은 창이 체결 0 이다 — 새 분기는 주입 전에는 존재하지 않는다.
+
+    후보·시나리오는 그대로 나오므로 차이의 원인은 판정이 아니라 **호가 부재** 하나다
+    (R1-5 가 리포트에 '집행 0'으로 적어 두었던 바로 그 상태).
+    """
+    dataset_root = build_scripted_dataset(tmp_path)
+
+    report = run_replay(
+        dataset_root,
+        runs_root=tmp_path / "runs",
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS,
+        book_model=None,
+    )
+
+    assert report.funnel.scenarios_materialized >= 1
+    assert report.funnel.entry_fills == 0
+    assert report.economics.fees_paid == 0.0
+    document = json.loads(report.to_json())
+    assert document["fidelity"]["execution"] == "ABSENT"
+    assert document["fidelity"]["top_of_book"] == "ABSENT"
+    assert document["fidelity"]["order_book_depth"] == "ABSENT"
+    assert document["fidelity"]["book_model"] == {}
+
+
+def test_the_book_model_is_part_of_the_run_identity(tmp_path) -> None:
+    """모델 파라미터가 다르면 체결가가 다르다 = 다른 런(같은 store 를 다투면 안 된다)."""
+    dataset_root = build_dataset(tmp_path)
+
+    default_run = run_replay(dataset_root, runs_root=tmp_path / "runs-a", max_ticks=1)
+    wider = run_replay(
+        dataset_root,
+        runs_root=tmp_path / "runs-b",
+        max_ticks=1,
+        book_model=ModeledBook(spread_bps=5.0),
+    )
+    bare = run_replay(
+        dataset_root, runs_root=tmp_path / "runs-c", max_ticks=1, book_model=None
+    )
+
+    assert len({default_run.run_id, wider.run_id, bare.run_id}) == 3
+    assert wider.fidelity.book_model["spread_bps"] == 5.0
 
 
 # ── 네트워크 0 (AST) ──────────────────────────────────────────────────────────────

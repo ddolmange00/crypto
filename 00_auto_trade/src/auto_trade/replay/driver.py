@@ -22,9 +22,10 @@
   (`replay/loader.py`), 리포트는 manifest digest 를 반드시 싣는다.
 * **⑤집행 fidelity 명시**: 아카이브 ``bookDepth`` 는 ±% 누적 버킷이라 호가 레벨을 복원할 수
   없다 → depth 합성 금지(lead 판정 2026-08-01). 그래서 진입 레인이 요구하는 top-of-book/depth 는
-  이 창에서 **부재**이고, 리포트의 ``fidelity`` 블록이 그 사실과 등급(MODELED)을 인용한다.
-  (v1 은 모델 체결 경로를 배선하지 않는다 — R1-6 의 계약이다. 지금 리포트는 "집행이 왜 0 인가"를
-  숨기지 않고 숫자로 말한다.)
+  **모델**로 세운다(R1-6): :class:`~auto_trade.replay.book_model.ModeledBook` 이 확정 봉 종가 위에
+  스프레드·사다리를 얹고, 리포트의 ``fidelity`` 블록이 등급(MODELED)과 **파라미터 전량**을
+  인용한다. ``book_model=None`` 으로 돌리면 호가가 부재한 정직한 런이 되고(체결 0), 그 사실도
+  같은 블록이 말한다 — 어느 쪽이든 "이 체결이 무엇 위에 서 있는가"를 성적표만 보고 안다.
 
 **시간**: 전진은 step 봉(기본 15m) 경계마다 ``clock.advance_to(closeTime+1ms)`` 뿐이고 실
 sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는 그 봉까지만 노출한다(PIT).
@@ -33,8 +34,10 @@ sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는
 이라, 가상 좌표를 넣으면 첫 틱부터 전 심볼이 deadline_skipped 로 사라진다. 대신 예산을 하루로
 두어 **벽시계가 결과를 바꾸지 못하게** 한다(재현성).
 
-**재현성**: ``run_id`` 는 (manifest digest, 번들 digest, config digest, step, 심볼)의 해시다 —
-벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은 run_id 와 **같은 리포트 JSON** 을 만든다.
+**재현성**: ``run_id`` 는 (manifest digest, 번들 digest, config digest, step, warmup, 틱 수,
+호가 모델 파라미터)의 해시다 — 벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은 run_id 와
+**같은 리포트 JSON** 을 만든다. 결과를 바꾸는 입력은 전부 id 에 들어간다(모델 북 파라미터가
+바뀌면 체결가가 바뀌므로 그것도 다른 런이다).
 그래서 실행마다 다른 store 를 쓰도록 run 디렉터리가 이미 있으면 거부한다(과거 런의 잔여 상태가
 다음 런의 성적표에 섞이는 것이 재현성의 첫 번째 파괴 경로다).
 
@@ -49,7 +52,7 @@ import hashlib
 import json
 import logging
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence, Tuple
@@ -64,12 +67,12 @@ from auto_trade.infra.notify import TelegramNotifier
 from auto_trade.learn.risk_decisions import RiskVerdict
 from auto_trade.learn.scan_disposition import ScanDisposition
 from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.replay.book_model import MODELED_GRADE, ModeledBook
 from auto_trade.replay.bundle import StrategyBundle
 from auto_trade.replay.clock import VirtualClock
 from auto_trade.replay.dataset import FUNDING_RATE, KLINES, MARK_PRICE_KLINES, METRICS
 from auto_trade.replay.loader import LoadedDataset, load_dataset
 from auto_trade.replay.transport import (
-    SERVED_REST_PATHS,
     HistoricalDatasetGap,
     HistoricalTransport,
 )
@@ -97,7 +100,12 @@ _TICK_BUDGET_SECONDS = 86_400.0
 REPORT_VERSION = 1
 #: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
 #: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
-EXECUTION_FIDELITY_GRADE = "MODELED"
+#: 어휘 SSOT 는 모델이 소유한다(등급 문자열이 두 곳에서 갈라지면 리포트가 거짓말한다).
+EXECUTION_FIDELITY_GRADE = MODELED_GRADE
+#: 호가가 아예 없는 런의 등급 — 모델을 끄면(book_model=None) 진입 레인이 book 을 못 얻는다.
+ABSENT_FIDELITY_GRADE = "ABSENT"
+#: 리플레이 기본 호가 모델. 근거·보수성·한계는 ``replay/book_model.py`` 가 소유한다.
+DEFAULT_BOOK_MODEL = ModeledBook()
 
 
 class ReplayRefused(RuntimeError):
@@ -124,7 +132,9 @@ class _ObservedHistoricalTransport(HistoricalTransport):
             return super().fetch(request)
         except HistoricalDatasetGap as gap:
             path = urlsplit(request.url).path
-            if path in SERVED_REST_PATHS:
+            # 서빙 집합은 인스턴스가 정한다(모델 북 주입 시 호가 2경로가 서빙으로 들어온다) —
+            # 모듈 상수를 읽으면 모델 앵커 구멍이 '구조적 부재'로 오분류된다.
+            if path in self.served_paths:
                 self.dataset_gaps.append(f"{path}: {gap}")
             else:
                 self.unserved_path_requests[path] = (
@@ -185,7 +195,7 @@ class ReplayEconomics:
 
 @dataclass(frozen=True)
 class ReplayFidelity:
-    """각 입력·집행 축이 '측정된 사실'인지 '유도'인지 '부재'인지 — 성적표의 신뢰 라벨."""
+    """각 입력·집행 축이 '측정된 사실'인지 '유도'인지 '모델'인지 '부재'인지 — 성적표의 신뢰 라벨."""
 
     candles: str
     mark_price: str
@@ -197,11 +207,15 @@ class ReplayFidelity:
     execution_note: str
     unserved_path_requests: Mapping[str, int]
     unloaded_series: Tuple[str, ...]
+    #: 모델 북 파라미터 전량(모델을 끈 런은 빈 매핑). 이 블록이 없으면 MODELED 등급은
+    #: "무엇을 가정했는지 말하지 않는 라벨"이 된다 — 등급과 가정은 항상 함께 실린다.
+    book_model: Mapping[str, object] = field(default_factory=dict)
 
     def as_document(self) -> Dict[str, object]:
         document: Dict[str, object] = dict(sorted(asdict(self).items()))
         document["unserved_path_requests"] = dict(sorted(self.unserved_path_requests.items()))
         document["unloaded_series"] = list(self.unloaded_series)
+        document["book_model"] = dict(sorted(self.book_model.items()))
         return document
 
 
@@ -262,12 +276,26 @@ def run_replay(
     runs_root: str | Path = DEFAULT_RUNS_ROOT,
     step_interval: str = DEFAULT_STEP_INTERVAL,
     mark_price_interval: str = DEFAULT_MARK_PRICE_INTERVAL,
+    book_model: Optional[ModeledBook] = DEFAULT_BOOK_MODEL,
+    warmup_ticks: int = 0,
     max_ticks: Optional[int] = None,
 ) -> ReplayReport:
     """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
 
-    ``config`` 미지정 = 데이터셋 심볼 하나만 도는 SHADOW 기본 config. ``max_ticks`` 는 창의 앞
-    N 개 봉만 도는 스모크용 절단(리포트의 window_end 가 실제 종단 시각을 말한다).
+    ``config`` 미지정 = 데이터셋 심볼 하나만 도는 SHADOW 기본 config.
+
+    ``book_model`` = 호가 모델(기본 :data:`DEFAULT_BOOK_MODEL`). ``None`` 이면 호가가 부재한
+    런이 되고 진입 레인은 체결하지 못한다 — 어느 쪽이든 리포트 ``fidelity`` 가 그 사실을 싣는다.
+
+    창 절단 두 손잡이는 **판정 로직이 아니라 좌표**다:
+
+    * ``warmup_ticks`` — 앞 N 개 봉 경계를 **틱으로 돌지 않는다**. 그 구간의 봉은 transport 를
+      통해 여전히 히스토리로 노출되므로(과거를 지우는 것이 아니다), 무기·레짐 분류기가 요구하는
+      창(1h 264봉 = 11일 — observe/capture.py:88)을 채운 뒤부터 판정을 시작할 수 있다.
+      그렇게 하지 않으면 런의 앞부분은 "요구 창 미달"이 확정된 스캔을 반복할 뿐이다.
+    * ``max_ticks`` — warmup 이후 앞 N 개만 도는 스모크용 절단.
+
+    리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
     loaded = load_dataset(dataset_dir)
     manifest = loaded.manifest
@@ -289,6 +317,14 @@ def run_replay(
     boundaries = loaded.bar_close_times(step_interval)
     if not boundaries:
         raise ReplayRefused(f"dataset carries no {step_interval} bars to replay")
+    if warmup_ticks < 0:
+        raise ReplayRefused("warmup_ticks must be >= 0")
+    if warmup_ticks:
+        boundaries = boundaries[warmup_ticks:]
+        if not boundaries:
+            raise ReplayRefused(
+                f"warmup_ticks={warmup_ticks} consumes every {step_interval} bar in the dataset"
+            )
     if max_ticks is not None:
         if max_ticks < 1:
             raise ReplayRefused("max_ticks must be >= 1")
@@ -299,7 +335,9 @@ def run_replay(
         config_digest=config.digest,
         bundle=bundle,
         step_interval=step_interval,
+        warmup_ticks=warmup_ticks,
         tick_count=len(boundaries),
+        book_model=book_model,
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -312,7 +350,10 @@ def run_replay(
     start = _instant(boundaries[0])
     clock = VirtualClock(start)
     transport = _ObservedHistoricalTransport(
-        clock=clock, dataset=loaded.provider, mark_price_interval=mark_price_interval
+        clock=clock,
+        dataset=loaded.provider,
+        mark_price_interval=mark_price_interval,
+        book_model=book_model,
     )
     if not isinstance(transport, HistoricalTransport):  # 게이트② (구조적 오배선 차단)
         raise ReplayRefused("replay requires a HistoricalTransport (live transport refused)")
@@ -561,6 +602,9 @@ def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
 def _fidelity(
     loaded: LoadedDataset, transport: _ObservedHistoricalTransport
 ) -> ReplayFidelity:
+    model = transport.book_model
+    modeled = model is not None
+    book_grade = MODELED_GRADE if modeled else ABSENT_FIDELITY_GRADE
     return ReplayFidelity(
         candles="ARCHIVE_EXACT",
         # premiumIndex 는 아카이브 두 시리즈(markPriceKlines 종가 + 직전 정산 fundingRate)로
@@ -569,17 +613,26 @@ def _fidelity(
         funding_rate="ARCHIVE_DERIVED",
         # OI·LSR·taker 는 아카이브 5분 프린트 그대로(열↔경로 대조 실측, transport 모듈 표).
         derived_metrics="ARCHIVE_EXACT_5M",
-        top_of_book="ABSENT",
-        order_book_depth="ABSENT",
-        execution=EXECUTION_FIDELITY_GRADE,
+        top_of_book=book_grade,
+        order_book_depth=book_grade,
+        execution=EXECUTION_FIDELITY_GRADE if modeled else ABSENT_FIDELITY_GRADE,
         execution_note=(
-            "archive bookDepth is a ±% cumulative bucket (no price levels) so depth is never "
-            "synthesized; top-of-book is unpublished after 2024-03. Fills are therefore MODELED, "
-            "and any lane that hard-requires the book errors instead of filling in this v1 — see "
-            "unserved_path_requests."
+            (
+                "archive bookDepth is a ±% cumulative bucket (no price levels) and bookTicker is "
+                "unpublished after 2024-03, so the book is never reconstructed from data: fills "
+                "run against a MODELED book (spread/ladder over the last closed kline close) whose "
+                "full parameter set is in fidelity.book_model."
+            )
+            if modeled
+            else (
+                "no book model was injected, so top-of-book and depth are ABSENT: every lane that "
+                "hard-requires the book errors instead of filling (entry fills are structurally 0 "
+                "in this run) — see unserved_path_requests."
+            )
         ),
         unserved_path_requests=dict(transport.unserved_path_requests),
         unloaded_series=loaded.unloaded_series,
+        book_model=dict(model.parameters()) if model is not None else {},
     )
 
 
@@ -593,7 +646,9 @@ def _run_id(
     config_digest: str,
     bundle: Optional[StrategyBundle],
     step_interval: str,
+    warmup_ticks: int,
     tick_count: int,
+    book_model: Optional[ModeledBook],
 ) -> str:
     payload = json.dumps(
         {
@@ -601,7 +656,11 @@ def _run_id(
             "config": config_digest,
             "bundle": "" if bundle is None else bundle.digest,
             "step": step_interval,
+            "warmup": warmup_ticks,
             "ticks": tick_count,
+            # 모델 파라미터가 바뀌면 체결가가 바뀐다 = 다른 런이다. id 에 넣지 않으면 두 성적표가
+            # 같은 run_id 아래 같은 store 를 다투게 된다(재현성 축의 구멍).
+            "book_model": None if book_model is None else dict(book_model.parameters()),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -615,6 +674,8 @@ def _instant(epoch_ms: int) -> datetime:
 
 
 __all__ = [
+    "ABSENT_FIDELITY_GRADE",
+    "DEFAULT_BOOK_MODEL",
     "DEFAULT_RUNS_ROOT",
     "DEFAULT_STEP_INTERVAL",
     "REPORT_FILENAME",

@@ -60,23 +60,29 @@ taker 비율·top LSR 를 **무조건** 부른다(capture.py:219-222). 행은 �
 소스가 없는 와이어 키(``longAccount``/``shortAccount``/``buyVol``/``sellVol``)는 premiumIndex 와
 같은 규율로 **생략**한다 — 소비자가 읽는 키(binance_rest.py:565,572,582,874)는 전부 존재한다.
 
-**미서빙 allowlist 경로 (S2-5 처리 방침)**: ``/fapi/v1/depth``·``/fapi/v1/exchangeInfo``·
-``/fapi/v1/time``·``/futures/data/openInterestHist`` 는 아래 ``fetch`` 가
-:class:`HistoricalDatasetGap` 로 **크게 거절**한다(200 빈 응답 위장 금지).
-``/fapi/v1/time`` 은 replay 조립이 VirtualClock 을 ``clock`` 으로 주입하므로 애초에 호출되지 않고
-(bootstrap.py:491), ``exchangeInfo`` 실패는 실측 폴백 스냅샷이 덮는다(venue_bracket.py:251-270).
-``depth`` 는 아카이브 ``bookDepth`` 가 **±1~5% 누적 깊이 버킷**(열 = timestamp·percentage·depth·
-notional — 2026-08-01 실 zip 확인)이라 호가 레벨·``lastUpdateId`` 를 복원할 수 없다:
-합성하면 스프레드·capacity 가 "측정된 사실"인 척 성과에 섞이므로 bookTicker 와 같은 판정으로
-**서빙하지 않는다**(진입 레인의 depth 요구 = 드라이버 슬라이스의 fidelity 판정 대상).
+**미서빙 allowlist 경로 (S2-5 처리 방침)**: ``/fapi/v1/exchangeInfo``·``/fapi/v1/time``·
+``/futures/data/openInterestHist`` 는 아래 ``fetch`` 가 :class:`HistoricalDatasetGap` 로 **크게
+거절**한다(200 빈 응답 위장 금지). ``/fapi/v1/time`` 은 replay 조립이 VirtualClock 을 ``clock``
+으로 주입하므로 애초에 호출되지 않고(bootstrap.py:491), ``exchangeInfo`` 실패는 실측 폴백
+스냅샷이 덮는다(venue_bracket.py:251-270).
 
-**bookTicker 는 선택 입력이다** (lead 판정 2026-08-01, R1-4 아카이브 실측): data.binance.vision
-의 bookTicker 일 파티션은 2024-03-31 이후 전부 404 — 최근 구간 데이터셋에는 그 시리즈가
-아예 없다. 없을 때 top-of-book 을 봉에서 합성하면(mid±half-spread) 그 값으로 계산된
-스프레드·capacity 가 "측정된 사실"인 척 성과에 섞인다 → **합성 금지**. 대신 라이브 transport
-가 데이터 없는 순간에 내는 것과 같은 모양, 즉 **비-200 응답**(404 + 사유)을 돌려주고
-등급판정은 프로덕션 파서가 그대로 소유한다(binance_rest.py:806-809 → fail-closed ValueError).
-아카이브가 살아 있는 대체 시리즈 ``bookDepth`` 는 provider 가 실을 수 있도록 어휘만 열어둔다.
+**호가 두 경로(``ticker/bookTicker``·``depth``)는 데이터가 아니라 선택적 *모델* 이다 (R1-6)**:
+아카이브는 이 창의 호가를 싣지 못한다 — bookTicker 일 파티션은 2024-03-31 이후 전부 404(R1-4
+실측)이고, 살아 있는 ``bookDepth`` 는 **±1~5% 누적 깊이 버킷**(열 = timestamp·percentage·depth·
+notional, 2026-08-01 실 zip 확인)이라 호가 레벨·``lastUpdateId`` 를 복원할 수 없다. 그래서 **봉에서
+합성하지 않는다**(합성값이 "측정된 사실"인 척 스프레드·capacity 에 섞이는 것이 금지선 —
+lead 판정 2026-08-01). 대신 두 갈래로 갈린다:
+
+* ``book_model`` 미주입(기본) = **정직한 부재**. bookTicker 는 데이터셋 시리즈가 있으면 그것을
+  서빙하고 없으면 비-200(404+사유), depth 는 미서빙 경로로 크게 거절 — 즉 이 모듈의 기존 거동
+  그대로이며, 진입 레인은 book 을 못 얻어 체결하지 못한다(구조적 체결 0).
+* ``book_model`` 주입 = **모델 체결**(lead 판정 ⑤ "모델 체결 + fidelity 등급 명시"). 두 경로를
+  :class:`~auto_trade.replay.book_model.ModeledBook` 이 *확정된 마지막 봉 종가* 위에 세운
+  스프레드·사다리로 서빙한다. 값의 출처·보수성·한계는 그 모듈이 소유하고, 드라이버가 파라미터
+  전량을 리포트 ``fidelity`` 에 싣는다(등급 ``MODELED`` — 측정인 척 금지).
+
+주입 여부는 **조립 시점의 선택**이고 기본값은 미주입이라, 데이터셋만으로 도는 런의 응답은
+이 기능 추가 전과 바이트 단위로 같다.
 
 나머지 필수 3종은 조용히 덮지 않는다(§3-O② silent fallback 금지): 줄 행이 없으면
 :class:`HistoricalDatasetGap` 로 크게 실패한다(데이터셋 빌드 결함 = 런 거부). 배열형(klines)만
@@ -105,6 +111,7 @@ from auto_trade.observe.sources.binance_rest import (
     # 경로 SSOT = 이 응답을 실제로 파싱하는 프로덕션 모듈. 여기서 문자열을 재선언하면
     # 라이브가 경로를 바꿀 때 리플레이만 조용히 어긋난다(원칙 3 · §3-O 소비자 배선).
     BOOK_TICKER_PATH,
+    DEPTH_PATH,
     GLOBAL_LSR_PATH,
     KLINES_PATH,
     OPEN_INTEREST_PATH,
@@ -112,6 +119,7 @@ from auto_trade.observe.sources.binance_rest import (
     TAKER_RATIO_PATH,
     TOP_LSR_PATH,
 )
+from auto_trade.replay.book_model import ModeledBook
 from auto_trade.replay.clock import VirtualClock
 
 
@@ -142,8 +150,14 @@ _BAR_SERIES = frozenset({KLINES_SERIES, MARK_PRICE_KLINES_SERIES})
 # 그 converter 는 closeTime 을 *신뢰하지 않지만*, 여기서는 "언제 이 봉이 확정됐나"라는
 # 다른 질문에 답해야 하므로 아카이브가 실제로 싣는 이 칸을 읽는다.
 _KLINE_OPEN_TIME_INDEX = 0
+# [4] = close (premiumIndex 조립이 이미 읽는 칸 — 모델 북 앵커도 같은 좌표를 쓴다).
+_KLINE_CLOSE_INDEX = 4
 _KLINE_CLOSE_TIME_INDEX = 6
 _KLINE_MIN_WIRE_FIELDS = 7
+
+# ``/fapi/v1/depth`` 의 와이어 기본 limit(파라미터 없이 GET = 500 레벨). 프로덕션은 항상 명시하지만
+# (entry/manage 레인의 ``_depth_limit``), 라이브와 같은 응답 모양을 유지하려 기본값도 갖춘다.
+_DEFAULT_DEPTH_LIMIT = 500
 
 # Binance klines 기본 limit (limit 파라미터 없이 오는 요청의 와이어 기본값).
 _DEFAULT_KLINES_LIMIT = 500
@@ -151,6 +165,12 @@ _DEFAULT_KLINES_LIMIT = 500
 # premiumIndex 가 실어야 하는 mark price 의 출처 봉 간격. manifest 가 다른 해상도를 받으면
 # 생성자에서 바꾼다(하드코딩이 아니라 주입 가능한 좌표).
 _DEFAULT_MARK_PRICE_INTERVAL = "1m"
+
+# 모델 북의 가격 앵커가 되는 **거래 체결가** 봉 간격. mark(지수 기반 청산가격)가 아니라 klines
+# 를 쓰는 이유: 체결은 거래가에서 일어나고, 진입 트리거를 발화시킨 캔들 시리즈도 이것이다
+# (같은 좌표계 = 트리거가 본 가격과 체결 앵커가 어긋나지 않는다). 가장 촘촘한 확정 봉이라
+# 앵커 지연이 최소인 1m 이 기본이며, 다른 해상도는 생성자로 주입한다.
+_DEFAULT_BOOK_ANCHOR_INTERVAL = "1m"
 
 # ── metrics(파생 4경로) 좌표 — 전부 2026-08-01 실측 ───────────────────────────────
 _METRICS_TIME_COLUMN = "create_time"
@@ -197,11 +217,14 @@ _RATIO_SERVINGS: Mapping[str, _RatioServing] = {
     ),
 }
 _METRICS_SERVED_PATHS = frozenset({OPEN_INTEREST_PATH, *_RATIO_SERVINGS})
-# 이 transport 가 실제로 되돌려주는 공개 GET 경로 전량(allowlist 의 부분집합). 나머지
-# allowlist 경로는 fetch 가 크게 거절한다 — 목록을 여기 한 곳에 두어 오해를 막는다.
+# 이 transport 가 **데이터셋 행으로** 되돌려주는 공개 GET 경로 전량(allowlist 의 부분집합).
+# 나머지 allowlist 경로는 fetch 가 크게 거절한다 — 목록을 여기 한 곳에 두어 오해를 막는다.
 SERVED_REST_PATHS = frozenset(
     {KLINES_PATH, PREMIUM_INDEX_PATH, BOOK_TICKER_PATH, *_METRICS_SERVED_PATHS}
 )
+# 모델 북이 주입됐을 때만 서빙되는 경로(그 응답은 데이터가 아니라 가정이다 — book_model.py).
+# 미주입이면 bookTicker 는 데이터셋 시리즈/404, depth 는 미서빙 거절로 남는다.
+MODELED_REST_PATHS = frozenset({BOOK_TICKER_PATH, DEPTH_PATH})
 
 _JSON_SEPARATORS = (",", ":")
 _JSON_HEADERS: Tuple[Tuple[str, str], ...] = (("content-type", "application/json"),)
@@ -257,20 +280,44 @@ class HistoricalTransport:
         dataset: Dataset,
         mark_price_interval: str = _DEFAULT_MARK_PRICE_INTERVAL,
         allowed_base_url: str = BINANCE_PUBLIC_USDM_REST_URL,
+        book_model: Optional[ModeledBook] = None,
+        book_anchor_interval: str = _DEFAULT_BOOK_ANCHOR_INTERVAL,
     ) -> None:
         if not isinstance(clock, VirtualClock):
             raise TypeError("historical transport requires a VirtualClock")
         if not mark_price_interval.strip():
             raise ValueError("mark_price_interval must be non-empty")
+        if book_model is not None and not isinstance(book_model, ModeledBook):
+            raise TypeError("book_model must be a ModeledBook")
+        if not book_anchor_interval.strip():
+            raise ValueError("book_anchor_interval must be non-empty")
         base = urlsplit(allowed_base_url)
         if base.scheme != "https" or not base.netloc:
             raise ValueError("allowed_base_url must be an https URL with a host")
         self._clock = clock
         self._dataset = _as_provider(dataset)
         self._mark_price_interval = mark_price_interval.strip()
+        self._book_model = book_model
+        self._book_anchor_interval = book_anchor_interval.strip()
         self._allowed_scheme = base.scheme
         self._allowed_netloc = base.netloc
         self._warned_absences: Set[str] = set()
+
+    @property
+    def book_model(self) -> Optional[ModeledBook]:
+        """주입된 호가 모델(없으면 ``None`` = 호가 부재). 리포트가 파라미터를 인용한다."""
+        return self._book_model
+
+    @property
+    def served_paths(self) -> frozenset:
+        """이 인스턴스가 실제로 200 을 낼 수 있는 경로 — 모델 주입 여부에 따라 달라진다.
+
+        드라이버의 구멍 분류가 이것을 읽는다: 서빙 경로의 :class:`HistoricalDatasetGap` 은
+        **데이터셋 구멍**(런 중단)이고, 미서빙 경로의 거절은 **구조적 부재**(fidelity 증거)다.
+        """
+        if self._book_model is None:
+            return SERVED_REST_PATHS
+        return SERVED_REST_PATHS | MODELED_REST_PATHS
 
     # -- transport port ------------------------------------------------------
 
@@ -278,18 +325,26 @@ class HistoricalTransport:
         path, parameters = self._guard(request)
         received_time, received_monotonic = self._clock.now_with_monotonic()
         now_ms = int(received_time.timestamp() * 1000)
+        model = self._book_model
         if path == KLINES_PATH:
             payload: object = self._klines_payload(parameters, now_ms=now_ms)
         elif path == BOOK_TICKER_PATH:
-            # 선택 시리즈: 없으면 합성하지 않고 데이터 없음을 그대로 돌려준다.
+            # 모델 주입 시 = 모델 견적(가정). 미주입 시 = 데이터셋 시리즈, 없으면 합성하지 않고
+            # 데이터 없음을 그대로 돌려준다.
             try:
-                payload = self._book_ticker_payload(parameters, now_ms=now_ms)
+                payload = (
+                    self._modeled_book_ticker_payload(model, parameters, now_ms=now_ms)
+                    if model is not None
+                    else self._book_ticker_payload(parameters, now_ms=now_ms)
+                )
             except HistoricalDatasetGap as absent:
                 return self._absent_response(
                     str(absent),
                     received_time=received_time,
                     received_monotonic=received_monotonic,
                 )
+        elif path == DEPTH_PATH and model is not None:
+            payload = self._modeled_depth_payload(model, parameters, now_ms=now_ms)
         elif path == PREMIUM_INDEX_PATH:
             payload = self._premium_index_payload(parameters, now_ms=now_ms)
         elif path in _METRICS_SERVED_PATHS:
@@ -380,6 +435,52 @@ class HistoricalTransport:
         payload = dict(row)
         payload.setdefault("symbol", symbol)
         return payload
+
+    def _anchor_bar(self, symbol: str, *, now_ms: int) -> Sequence[object]:
+        """모델 북의 가격 앵커가 되는 **확정된 마지막 거래봉**(없으면 크게 실패).
+
+        ``_available_bars`` 가 이미 PIT 필터(closeTime+1ms <= now)를 적용하므로, 앵커는 형성
+        중인 봉을 절대 보지 못한다. 봉이 하나도 없으면 그것은 klines 데이터셋의 구멍이므로
+        조용히 0 을 만들지 않고 :class:`HistoricalDatasetGap` 로 올린다.
+        """
+        bars = self._available_bars(
+            SeriesKey(KLINES_SERIES, symbol, self._book_anchor_interval), now_ms=now_ms
+        )
+        if not bars:
+            raise HistoricalDatasetGap(
+                f"no {self._book_anchor_interval} kline closed at or before {now_ms}ms "
+                f"for {symbol} (modeled book has no price anchor)"
+            )
+        # 와이어 순서를 신뢰하지 않는다(로더가 정렬하지만 provider 계약은 순서를 약속하지 않음).
+        return max(bars, key=lambda row: _wire_int(row[_KLINE_CLOSE_TIME_INDEX]))
+
+    def _modeled_book_ticker_payload(
+        self, model: ModeledBook, parameters: Mapping[str, str], *, now_ms: int
+    ) -> dict:
+        """모델 top-of-book — 확정 봉 종가 ± 반스프레드(가정, 측정 아님)."""
+        symbol = _required(parameters, "symbol")
+        bar = self._anchor_bar(symbol, now_ms=now_ms)
+        return model.book_ticker_payload(
+            symbol=symbol,
+            anchor_price=float(bar[_KLINE_CLOSE_INDEX]),
+            # 견적의 출처 시각 = 앵커 봉이 닫힌 순간(지금 찍힌 호가라고 라벨하지 않는다).
+            event_time_ms=_wire_int(bar[_KLINE_CLOSE_TIME_INDEX]),
+        )
+
+    def _modeled_depth_payload(
+        self, model: ModeledBook, parameters: Mapping[str, str], *, now_ms: int
+    ) -> dict:
+        """모델 호가 사다리 — 같은 앵커 위에 세운다(top-of-book 과 한 좌표계)."""
+        symbol = _required(parameters, "symbol")
+        limit = _int_param(parameters, "limit", _DEFAULT_DEPTH_LIMIT)
+        bar = self._anchor_bar(symbol, now_ms=now_ms)
+        return model.depth_payload(
+            anchor_price=float(bar[_KLINE_CLOSE_INDEX]),
+            limit=limit,
+            # 라이브 ``lastUpdateId`` 와 같은 *역할*(단조 증가 시퀀스)을 가상 now 로 채운다.
+            # 같은 입력 = 같은 값이므로 재현성을 깨지 않는다.
+            last_update_id=now_ms,
+        )
 
     def _premium_index_payload(
         self, parameters: Mapping[str, str], *, now_ms: int
@@ -639,6 +740,7 @@ __all__ = [
     "KLINES_SERIES",
     "MARK_PRICE_KLINES_SERIES",
     "METRICS_SERIES",
+    "MODELED_REST_PATHS",
     "SERIES_NAMES",
     "SERVED_REST_PATHS",
     "SeriesKey",
