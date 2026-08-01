@@ -527,12 +527,25 @@ class DeskHandler(BaseHTTPRequestHandler):
             kill_active, positions, bot_alive = (
                 (None, None, None) if admin is None else _extract(admin)
             )
+            kill = ((admin or {}).get("kill") or {})
+            today = (((admin or {}).get("liveness") or {}).get("today") or {})
             self._json(200, {
                 "data_ok": admin is not None,
                 "bot_alive": bot_alive,
                 "kill_active": kill_active,
-                "kill_reason": ((admin or {}).get("kill") or {}).get("kill_reason"),
+                "kill_reason": kill.get("kill_reason"),
+                "kill_tripped_at": kill.get("kill_tripped_at"),
                 "open_positions": positions,
+                # 모드 배너용 — 페이지마다 /api/trade 를 안 불러도 오늘 산출·KILL 맥락 표시
+                "today": {
+                    "kst_date": today.get("kst_date"),
+                    "gate_decisions": today.get("gate_decisions"),
+                    "fills": today.get("fills"),
+                    "manage_decisions": today.get("manage_decisions"),
+                },
+                "as_of": __import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc
+                ).isoformat(),
             })
             return
         if self.path == "/api/trade":
@@ -544,6 +557,30 @@ class DeskHandler(BaseHTTPRequestHandler):
                 self._json(200, {"available": False})
                 return
             extras = _cached("trade_extras", lambda: desk_data.trade_extras(_reader())) or {}
+            # 포지션 표시 필드 정규화(미실현=표시 합성 라벨 동반 — 봇 판정 아님)
+            positions = []
+            for row in (account.get("open_positions") or []):
+                plan = row.get("plan") if isinstance(row.get("plan"), dict) else {}
+                add_plan = plan.get("add_plan") if isinstance(plan.get("add_plan"), dict) else (
+                    row.get("add_plan") if isinstance(row.get("add_plan"), dict) else {}
+                )
+                positions.append({
+                    "symbol": row.get("symbol"),
+                    "direction": row.get("direction") or row.get("side"),
+                    "entry_price": row.get("entry_price"),
+                    "mark_price": row.get("mark_price"),
+                    "mark_source": row.get("mark_source"),
+                    "unrealized_pnl_usdt": row.get("unrealized_pnl_usdt"),
+                    "unrealized_basis": row.get("unrealized_basis"),
+                    "roe_pct": row.get("roe_pct"),
+                    "stop_loss": row.get("stop_loss"),
+                    "take_profit_1": row.get("take_profit_1"),
+                    "trade_style": row.get("trade_style"),
+                    "hold_min": row.get("hold_min"),
+                    "plan_brief": row.get("plan_brief"),
+                    "add_plan_note": (add_plan or {}).get("note"),
+                    "design_sl": row.get("design_sl"),
+                })
             self._json(200, {
                 "available": True,
                 "kill": admin.get("kill"),
@@ -553,8 +590,31 @@ class DeskHandler(BaseHTTPRequestHandler):
                     "counts": (admin.get("processes") or {}).get("counts"),
                 },
                 "recurrence": admin.get("recurrence"),
-                "open_positions": account.get("open_positions") or [],
+                "open_positions": positions,
                 **extras,
+            })
+            return
+        if self.path == "/api/bundle_drafts":
+            # 백테스트 초안 큐 목록(읽기) — 엔진 미연결 시에도 정직한 대기열 표시
+            drafts = []
+            if _DRAFTS_PATH.exists():
+                try:
+                    with open(_DRAFTS_PATH, "r", encoding="utf-8") as handle:
+                        for line in handle:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                drafts.append(json.loads(line))
+                            except json.JSONDecodeError:
+                                continue
+                except OSError:
+                    drafts = []
+            self._json(200, {
+                "available": True,
+                "engine": "pending",  # Replay Lab 미연결
+                "engine_note": "재생 엔진 연결 대기 — 초안은 큐에만 쌓입니다(자동 백테스트 없음).",
+                "drafts": list(reversed(drafts[-30:])),
             })
             return
         if self.path.startswith("/api/logs"):
