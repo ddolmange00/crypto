@@ -173,6 +173,10 @@ button { transition: transform 100ms ease-out, background-color 140ms ease, colo
 .card h3 { font-size: 11.5px; font-weight: 600; color: var(--secondary); margin-bottom: 8px;
   display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .card h3 .note { font-weight: 400; color: var(--tertiary); font-size: 11px; }
+/* 고급화 hairline — 다크에서 면 분리는 그림자보다 미세 보더가 정갈하다 */
+.card { border: 1px solid rgba(255, 255, 255, 0.045); }
+tbody tr:hover td, table tr:hover td { background: rgba(255, 255, 255, 0.018); }
+.toolbar { border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
 
 /* 데스크 브리핑 리드 — 산문 서사(표·칩 그리드와 다른 읽기 리듬) */
 .lead .sect { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; padding: 11px 0 12px; }
@@ -344,12 +348,11 @@ details.fold[open] > summary::before { content: '▾ '; }
     <nav id="hub-nav">
       <button type="button" data-go="brief"><i>1</i><span class="tx"><b>브리핑</b><small>시장 분위기 · BTC 시나리오 · 봇 기록 — 데스크 브리프</small></span><em>›</em></button>
       <button type="button" data-go="watch"><i>2</i><span class="tx"><b>관찰</b><small>심볼 6종 · 봇 시야 차트 · 구조 레벨 · 수급</small></span><em>›</em></button>
-      <button type="button" data-go="trade"><i>3</i><span class="tx"><b>자동매매</b><small>포지션 · 시나리오 큐 · 게이트 · 제어</small></span><em>›</em></button>
-      <button type="button" data-go="perf"><i>4</i><span class="tx"><b>성과</b><small>자산 곡선 4종 · 청산 복기 · KPI</small></span><em>›</em></button>
-      <button type="button" data-go="btest"><i>5</i><span class="tx"><b>백테스트</b><small>자연어 전략 초안 · Replay Lab 재생</small></span><em>›</em></button>
-      <button type="button" data-go="grow"><i>6</i><span class="tx"><b>자가발전</b><small>문제점 진단 · 다이얼 제안 · 전략 성적</small></span><em>›</em></button>
+      <button type="button" data-go="trade"><i>3</i><span class="tx"><b>자동매매</b><small>포지션 · 시나리오 큐 · 게이트 · 보유 전략 · 성과</small></span><em>›</em></button>
+      <button type="button" data-go="btest"><i>4</i><span class="tx"><b>백테스트</b><small>자연어 전략 초안 · Replay Lab 재생</small></span><em>›</em></button>
+      <button type="button" data-go="grow"><i>5</i><span class="tx"><b>자가발전</b><small>문제점 진단 · 다이얼 제안 · 전략 성적</small></span><em>›</em></button>
     </nav>
-    <div class="foot">1–6 바로가기 · esc 홈</div>
+    <div class="foot">1–5 바로가기 · esc 홈</div>
   </section>
 
   <div id="shell">
@@ -359,9 +362,8 @@ details.fold[open] > summary::before { content: '▾ '; }
       <button data-go="brief" class="on">브리핑 <span class="kb">1</span></button>
       <button data-go="watch">관찰 <span class="kb">2</span></button>
       <button data-go="trade">자동매매 <span class="kb">3</span></button>
-      <button data-go="perf">성과 <span class="kb">4</span></button>
-      <button data-go="btest">백테스트 <span class="kb">5</span></button>
-      <button data-go="grow">자가발전 <span class="kb">6</span></button>
+      <button data-go="btest">백테스트 <span class="kb">4</span></button>
+      <button data-go="grow">자가발전 <span class="kb">5</span></button>
     </nav>
     <div class="foot" id="rail-foot">상태 확인 중…</div>
   </aside>
@@ -410,30 +412,36 @@ details.fold[open] > summary::before { content: '▾ '; }
         </div>
       </div>
       <div class="content">
-        <div class="strip" id="trade-strip"></div>
-        <div class="cols">
-          <div class="col" id="trade-left"><div class="empty"><h3>불러오는 중…</h3></div></div>
-          <div class="col" id="trade-right"></div>
+        <!-- 자동매매 3뷰(대표님 2026-08-01): 운영 · 보유 전략 · 성과(구 성과 페이지 통합) -->
+        <div class="tabs" id="trade-views">
+          <button type="button" class="on" data-v="ops">운영</button>
+          <button type="button" data-v="strat">보유 전략</button>
+          <button type="button" data-v="perf">성과</button>
         </div>
-      </div>
-    </section>
-
-    <section class="screen" id="pg-perf">
-      <div class="toolbar">
-        <button class="btn mini" type="button" onclick="go('hub')">‹ 홈</button><h1>성과</h1>
-        <div class="meta" id="perf-meta"></div>
-      </div>
-      <div class="content">
-        <div class="strip" id="perf-strip"></div>
-        <div class="tabs" id="perf-period">
-          <button class="on" data-p="all">전체</button>
-          <button data-p="30">30일</button>
-          <button data-p="7">7일</button>
+        <div id="view-ops">
+          <div class="strip" id="trade-strip"></div>
+          <div class="cols">
+            <div class="col" id="trade-left"><div class="empty"><h3>불러오는 중…</h3></div></div>
+            <div class="col" id="trade-right"></div>
+          </div>
         </div>
-        <div id="perf-charts"></div>
-        <div class="cols" style="margin-top:12px">
-          <div class="col" id="perf-left"><div class="empty"><h3>불러오는 중…</h3></div></div>
-          <div class="col" id="perf-right"></div>
+        <div id="view-strat" style="display:none">
+          <div class="strip" id="roster-strip"></div>
+          <div id="roster-body"><div class="empty"><h3>불러오는 중…</h3></div></div>
+        </div>
+        <div id="view-perf" style="display:none">
+          <div style="display:flex;justify-content:flex-end;font-size:12px;color:var(--tertiary)"><span id="perf-meta"></span></div>
+          <div class="strip" id="perf-strip"></div>
+          <div class="tabs" id="perf-period">
+            <button class="on" data-p="all">전체</button>
+            <button data-p="30">30일</button>
+            <button data-p="7">7일</button>
+          </div>
+          <div id="perf-charts"></div>
+          <div class="cols" style="margin-top:12px">
+            <div class="col" id="perf-left"><div class="empty"><h3>불러오는 중…</h3></div></div>
+            <div class="col" id="perf-right"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -481,6 +489,7 @@ const H = { 'Content-Type': 'application/json', 'X-Crypto-Desk': '1' };
 const $ = (id) => document.getElementById(id);
 let toastT = null, lastStatus = null, curPage = 'hub', pagePoll = null;
 let showTv = true, scenarioFilter = 'live', tradeTab = 'pos', perfPeriod = 'all', lastPerfSeries = null;
+let tradeView = 'ops';   // 자동매매 3뷰: ops(운영) | strat(보유 전략) | perf(성과 — 구 성과 페이지 통합)
 let curSym = 'BTCUSDT', curTf = '15m', tvLoaded = null, tvKey = '', lastWatch = null, watchTimer = null;
 const SYMS = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'];
 const TF_KR = { '15m': '15분', '1h': '1시간', '4h': '4시간' };
@@ -542,8 +551,13 @@ function emptyState(title, body, ctaHtml) {
 }
 
 /* ── routing: 허브 시작 + 페이지 셸 ── */
-const LOADERS = { brief: loadBrief, trade: loadTrade, perf: loadPerf, watch: loadWatch, btest: loadBtest, grow: loadGrow };
+const LOADERS = { brief: loadBrief, trade: loadTrade, watch: loadWatch, btest: loadBtest, grow: loadGrow };   // perf는 trade의 세부 뷰
 function go(name) {
+  if (name === 'perf') {   // 성과 = 자동매매의 세부 탭(2026-08-01 통합) — 구 링크 호환
+    go('trade');
+    setTradeView('perf');
+    return;
+  }
   curPage = name;
   const hub = $('hub');
   const shell = $('shell');
@@ -573,10 +587,53 @@ function bindNav(root) {
 }
 bindNav($('hub-nav'));
 bindNav($('rail-nav'));
+
+/* 자동매매 3뷰 토글 */
+function setTradeView(v) {
+  tradeView = v;
+  ['ops', 'strat', 'perf'].forEach(x => { const el = $('view-' + x); if (el) el.style.display = x === v ? 'block' : 'none'; });
+  document.querySelectorAll('#trade-views button').forEach(b => b.classList.toggle('on', b.getAttribute('data-v') === v));
+  if (v === 'perf') loadPerf();
+  else if (v === 'strat') loadRoster();
+}
+(() => {
+  const bar = $('trade-views');
+  if (bar) bar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-v]');
+    if (b) setTradeView(b.getAttribute('data-v'));
+  });
+})();
+
+/* 보유 전략 — 무기 매니페스트 SSOT + 실체결 성적 + 시나리오 큐 */
+async function loadRoster() {
+  try {
+    const r = await fetch('/api/roster'); const j = await r.json();
+    if (!j.available) { dataFail('roster-body', '보유 전략', 'loadRoster'); return; }
+    const rows = j.rows || [];
+    const withPerf = rows.filter(x => x.net_r != null);
+    const best = withPerf[0];
+    $('roster-strip').innerHTML =
+      cell('보유 무기', j.count + '종', true) +
+      cell('가동 중', rows.filter(x => x.active).length + '종') +
+      cell('성적 표본 보유', withPerf.length + '종') +
+      (best ? cell('기여 1위', `<span style="font-size:14px">${best.name}</span> ${fmtR(best.net_r)}`) : '') +
+      cell('대기 도면', rows.reduce((a, x) => a + (x.queued || 0), 0) + '건');
+    const tr = rows.map(x => `
+      <tr><td><div style="font-weight:600">${x.name}</div><div style="font-family:var(--mono);font-size:10.5px;color:var(--tertiary)">${x.id}</div></td>
+      <td>${x.family}</td><td>${x.style}</td><td style="white-space:nowrap">${x.sides}</td>
+      <td style="color:var(--secondary)">${x.regimes}</td>
+      <td>${x.n ? x.n + '건' + (x.low_sample ? '<span style="color:var(--tertiary)"> ·표본부족</span>' : '') : '<span style="color:var(--tertiary)">—</span>'}</td>
+      <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td><td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
+      <td>${x.queued ? x.queued + '건' : '—'}</td>
+      <td>${x.active ? '<span class="chip good">가동</span>' : `<span class="chip dim" title="${x.disabled_reason || ''}">비활성</span>`}</td></tr>`).join('');
+    $('roster-body').innerHTML = `<div class="card"><h3>보유 전략 ${j.count}종 <span class="note">${j.note || ''}</span></h3>
+      <table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>`;
+  } catch (e) { dataFail('roster-body', '보유 전략', 'loadRoster'); }
+}
 document.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
   if (e.key === 'Escape') { go('hub'); return; }
-  const map = { '1': 'brief', '2': 'watch', '3': 'trade', '4': 'perf', '5': 'btest', '6': 'grow' };
+  const map = { '1': 'brief', '2': 'watch', '3': 'trade', '4': 'btest', '5': 'grow' };
   if (map[e.key]) go(map[e.key]);
 });
 
@@ -587,8 +644,7 @@ function setupPagePoll() {
     refresh();
     if (curPage === 'hub') return;
     if (curPage === 'brief') loadBrief();
-    else if (curPage === 'trade') loadTrade();
-    else if (curPage === 'perf') loadPerf();
+    else if (curPage === 'trade') { loadTrade(); if (tradeView === 'perf') loadPerf(); else if (tradeView === 'strat') loadRoster(); }
     else if (curPage === 'btest') loadBtest();
     else if (curPage === 'grow') loadGrow();
     // watch has own 12s timer

@@ -520,6 +520,12 @@ class DeskHandler(BaseHTTPRequestHandler):
             payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf))
             self._json(200, payload)
             return
+        if self.path == "/api/roster":
+            # 보유 전략 정리(자동매매 '보유 전략' 탭) — 무기 매니페스트 SSOT + 성적 join.
+            import desk_data
+            payload = _cached("roster", lambda: desk_data.strategy_roster(_reader()))
+            self._json(200, payload or {"available": False})
+            return
         if self.path == "/api/insights":
             # 자가발전 진단 — 규칙 기반 제안(desk_data 소유), 봇 매매 무영향.
             import desk_data

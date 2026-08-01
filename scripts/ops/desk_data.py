@@ -990,6 +990,24 @@ def _dials(*names) -> list[str]:
     return [n for n in names if n in NUMERIC_TUNING_KEYS]
 
 
+def _engine_perf(account: dict) -> dict[str, dict]:
+    """전략(signal_engine)별 실체결 성적 집계 — 먼지 제외. insights·roster 공용(이원화 금지)."""
+    per: dict[str, dict] = {}
+    for x in (account.get("exits") or []):
+        if x.get("is_dust"):
+            continue
+        eng = x.get("signal_engine") or "미기록"
+        nr = x.get("net_r")
+        if not isinstance(nr, (int, float)):
+            continue
+        slot = per.setdefault(eng, {"n": 0, "wins": 0, "net_r": 0.0})
+        slot["n"] += 1
+        slot["net_r"] += nr
+        if nr > 0:
+            slot["wins"] += 1
+    return per
+
+
 def insights_payload(reader) -> dict:
     admin = _cached("ins_admin", 10.0, lambda: reader.v3_admin()) or {}
     status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
@@ -1054,20 +1072,8 @@ def insights_payload(reader) -> dict:
                 "기대값 셀 표본이 쌓이기 전 과차단인지 확인할 가치가 있습니다.",
                 _dials("risk.edge_slope"))
 
-    # R5 — 전략별 성적 (실체결 exits의 signal_engine 집계 — 먼지 제외)
-    per: dict[str, dict] = {}
-    for x in (account.get("exits") or []):
-        if x.get("is_dust"):
-            continue
-        eng = x.get("signal_engine") or "미기록"
-        nr = x.get("net_r")
-        if not isinstance(nr, (int, float)):
-            continue
-        slot = per.setdefault(eng, {"n": 0, "wins": 0, "net_r": 0.0})
-        slot["n"] += 1
-        slot["net_r"] += nr
-        if nr > 0:
-            slot["wins"] += 1
+    # R5 — 전략별 성적 (실체결 exits의 signal_engine 집계 — 먼지 제외, roster와 공유)
+    per = _engine_perf(account)
     strategies = sorted(
         ({"engine": k, "n": v["n"], "win_pct": round(v["wins"] / v["n"] * 100, 1),
           "net_r": round(v["net_r"], 2), "low_sample": v["n"] < 20}
@@ -1118,6 +1124,85 @@ def insights_payload(reader) -> dict:
         "dial_note": "다이얼 변경 = config/runtime_tuning.json 수정 후 ./ctl bot restart (키·범위 SSOT = infra/config.py NUMERIC_TUNING_KEYS · 등록 안 된 키는 부팅 실패).",
         "note": "규칙 기반 제안 — 근거 수치는 전부 원장 인용 · 봇 매매에 영향 없음. 최종 판단은 대표님.",
     }
+
+
+# ── 보유 전략 roster (대표님 2026-08-01: "자동매매 페이지 안에 보유 전략 정리") ──────
+# 소스 = 무기 매니페스트 SSOT(auto_trade.weapons.*.manifest.SPEC) + 실체결 성적 + 시나리오 큐.
+# 이름은 전부 한글 사전(영어 label 미노출 — label 의미 번역, 2026-08-01 실사양 대조).
+
+_WEAPON_KR = {
+    "A_pullback_swing": "추세 눌림 스윙",
+    "A5_htf_day_pullback": "상위TF 정렬 15분 눌림 (데이)",
+    "A6_breakdown_short_swing": "데드캣 붕괴 숏 (1h 하락 + 15m EMA20 거부)",
+    "B_breakout_day": "수용된 돌파 리테스트 (데이)",
+    "BM1_momentum_burst_scalp": "절제된 15분 모멘텀 임펄스",
+    "BM2_vol_contraction_scalp": "볼린저 스퀴즈 돌파 스캘프",
+    "BM3_day5m_transition_day": "5분 슈퍼트렌드 전환 (데이)",
+    "C1_topping_reversal_swing": "천장 반전 차트 패턴 숏",
+    "C2_bear_continuation_swing": "하락 지속 차트 패턴 숏",
+    "L1_fvg_reclaim_day": "종가 확정 FVG 되찾기 (데이)",
+    "L2_naked_poc_magnet_scalp": "미방문 세션 POC 자석 스캘프",
+    "L3_trendline_bounce_day": "투영 추세선 반등·리테스트 (데이)",
+    "L4_scalp3m_mr_scalp": "3분 종가-거부 평균회귀 스캘프",
+    "RF1_band_fade_scalp": "레인지 밴드 페이드 (켈트너·VWAP 회귀)",
+    "RF3_crowd_fade_scalp": "군중-스마트머니 괴리 페이드",
+    "RF4_funding_fade_scalp": "펀딩 극단 역추세 페이드",
+    "RF6_lsr_flat_funding_scalp": "롱숏비 군중 극단 페이드 (펀딩 평탄)",
+    "R_gex_reversal_scalp": "옵션 만기 맥스페인 페이드",
+    "S_sweep_reversal_swing": "레인지 유동성 스윕 반전 스윙",
+}
+_FAMILY_KR = {
+    "trend_pullback": "추세 눌림", "trend_breakdown": "추세 붕괴", "momentum": "모멘텀",
+    "momentum_burst": "변동성 돌파", "breakout": "돌파", "chart_pattern": "차트 패턴",
+    "level": "레벨·매물대", "positioning_fade": "포지셔닝 역추세",
+    "options_positioning": "옵션 포지셔닝", "liquidity_reversal": "유동성 반전",
+}
+_STYLE_KR = {"scalp": "단타", "day": "데이", "swing": "스윙"}
+
+
+def strategy_roster(reader) -> dict:
+    import importlib
+    import pkgutil
+
+    import auto_trade.weapons as weapons_pkg
+
+    account = _cached("ins_account", 30.0, lambda: reader.v3_account(150)) or {}
+    perf = _engine_perf(account)
+    status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
+    queue_count: dict[str, int] = {}
+    for s in ((status.get("scenarios") or {}).get("scenarios") or []):
+        if s.get("status") in ("active", "waiting"):
+            sid = s.get("strategy_id") or ""
+            queue_count[sid] = queue_count.get(sid, 0) + 1
+
+    rows = []
+    for module in pkgutil.iter_modules(weapons_pkg.__path__):
+        if module.name.startswith("_"):
+            continue
+        try:
+            spec = importlib.import_module(f"auto_trade.weapons.{module.name}.manifest").SPEC
+        except Exception:
+            continue
+        p = perf.get(spec.strategy_id)
+        rows.append({
+            "id": spec.strategy_id,
+            "name": _WEAPON_KR.get(spec.strategy_id, spec.label),
+            "family": _FAMILY_KR.get(spec.family, spec.family),
+            "style": _STYLE_KR.get(spec.style, spec.style),
+            "sides": "·".join(sorted(("롱" if s.value == "long" else "숏") for s in spec.supported_sides)),
+            "regimes": "·".join(REGIME_KR.get(r.value, r.value) for r in sorted(spec.allowed_regimes, key=lambda x: x.value)),
+            "active": spec.state.value == "active",
+            "disabled_reason": spec.disabled_reason or None,
+            "n": p["n"] if p else 0,
+            "win_pct": round(p["wins"] / p["n"] * 100, 1) if p and p["n"] else None,
+            "net_r": round(p["net_r"], 2) if p else None,
+            "low_sample": (p["n"] < 20) if p else True,
+            "queued": queue_count.get(spec.strategy_id, 0),
+        })
+    # 성적순(표본 있는 것 먼저 net-R 내림차순), 무표본은 이름순 뒤
+    rows.sort(key=lambda r: (r["net_r"] is None, -(r["net_r"] or 0), r["id"]))
+    return {"available": True, "count": len(rows), "rows": rows,
+            "note": "무기 매니페스트 SSOT 인용 · 성적 = 실체결 net-R 합계(먼지 제외) · 대기 = 시나리오 큐(활성+대기)"}
 
 
 # ── 성과 차트 시리즈 (구 대시보드 4종의 경량 추출) ────────────────────────────
