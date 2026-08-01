@@ -376,6 +376,24 @@ _YAHOO = (
 
 
 def _yahoo_quote(ticker: str):
+    """야후 일봉에서 '직전 세션 대비 변화율'을 경우 전수로 판정한다 (2026-08-01 대표님 지시:
+    "제대로 모든 경우 따져" — 하드코딩 closes[-2]는 '마지막 봉=현재 세션' 가정이라 기각).
+
+    판정 축 = 세션 동일성: 마지막 일봉의 날짜(거래소 tz)와 마지막 체결(regularMarketTime)의
+    날짜를 비교한다. 케이스 전수:
+      A 장중            : 마지막 봉=진행중 오늘 봉(같은 날짜) → prev=직전 봉.
+      B 장마감 직후     : 마지막 봉=오늘 완결 봉(같은 날짜)   → prev=직전 봉(오늘 세션 변화율 유지).
+      C 주말/야간       : 마지막 봉=금요일, 마지막 체결도 금요일(같은 날짜) → prev=목요일 봉
+                          = '마지막 세션(금)의 변화율'을 표시 — 관례와 일치.
+      D 장전(개장 전)   : 마지막 체결=어제 → C와 동일 구조.
+      E 개장 직후 lag   : 체결은 오늘인데 오늘 봉이 아직 안 붙음(날짜 어긋남) → prev=마지막 봉
+                          (=어제 종가). 고정 closes[-2]는 여기서 '그저께 대비'로 틀렸다.
+      F 휴장일          : 봉 자체가 없어 날짜 비교로 자연 처리(달력이 아니라 세션 기준).
+      G 데이터 부족/불명 : 변화율 None(미확인) — 부풀린 값(5d 기준 chartPreviousClose)으로
+                          위장하지 않는다(§3-N).
+    반환: market_open(정규 세션 내 여부 — currentTradingPeriod.regular 실측 판정, 불명=None)과
+    session_day(변화율이 어느 세션의 것인지)를 함께 내 표시층이 '장마감·선물 병기'를 결정한다.
+    """
     data = _get_json(
         f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.request.quote(ticker)}"
         "?interval=1d&range=5d"
@@ -383,20 +401,51 @@ def _yahoo_quote(ticker: str):
     result = data["chart"]["result"][0]
     meta = result["meta"]
     price = meta.get("regularMarketPrice")
-    # 전일 종가 = 일봉 배열의 직전 봉. meta.chartPreviousClose는 '전일'이 아니라 5d 차트
-    # 범위의 기준 종가(≈5거래일 전)라 변화율이 주간 누적으로 부풀었다(2026-08-01 대표님
-    # 실지적 — 실측: VIX 전일 −6.4%인데 −14.4% 표시). 마지막 봉은 현재/최근 세션이므로
-    # 직전 봉(closes[-2])이 전일 종가다. 봉이 모자라면 구 기준으로 폴백(빈칸보다 정직 우선).
-    closes = [
-        c for c in ((result.get("indicators", {}).get("quote") or [{}])[0].get("close") or [])
-        if isinstance(c, (int, float))
+    offset = meta.get("gmtoffset") or 0
+
+    raw_closes = (result.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
+    stamps = result.get("timestamp") or []
+    pairs = [
+        (t, c) for t, c in zip(stamps, raw_closes)
+        if isinstance(t, (int, float)) and isinstance(c, (int, float))
     ]
-    prev = closes[-2] if len(closes) >= 2 else (
-        meta.get("chartPreviousClose") or meta.get("previousClose"))
+
+    def _day(epoch):
+        return datetime.fromtimestamp(epoch + offset, tz=timezone.utc).date()
+
+    last_trade = meta.get("regularMarketTime")
+    prev = None
+    session_day = None
+    if pairs and isinstance(last_trade, (int, float)):
+        bar_day = _day(pairs[-1][0])
+        trade_day = _day(last_trade)
+        session_day = trade_day.isoformat()
+        if bar_day == trade_day:            # A/B/C/D — 마지막 봉이 곧 마지막 세션
+            prev = pairs[-2][1] if len(pairs) >= 2 else None
+        elif bar_day < trade_day:           # E — 새 세션 체결은 시작됐는데 봉이 아직 안 붙음
+            prev = pairs[-1][1]
+
     change = None
     if isinstance(price, (int, float)) and isinstance(prev, (int, float)) and prev:
         change = (price - prev) / prev * 100.0
-    return {"price": price, "change_pct": round(change, 2) if change is not None else None}
+
+    market_open = None
+    regular = ((meta.get("currentTradingPeriod") or {}).get("regular") or {})
+    if isinstance(regular.get("start"), (int, float)) and isinstance(regular.get("end"), (int, float)):
+        market_open = regular["start"] <= time.time() < regular["end"]
+
+    return {
+        "price": price,
+        "change_pct": round(change, 2) if change is not None else None,
+        "session_day": session_day,
+        "market_open": market_open,
+    }
+
+
+# 장마감 이후엔 현물 지수가 멈추므로 방향은 지수 선물이 이어 말한다(대표님 2026-08-01:
+# "장마감 이후 변화는 밑에 작게 선물 변화 적어주면 될거같다"). 선물은 세션이 거의 연속이라
+# 같은 산식(직전 세션 대비)이 그대로 유효하다.
+_FUTURES = {"^GSPC": "ES=F", "^IXIC": "NQ=F", "^DJI": "YM=F"}
 
 
 def _us_indices():
@@ -405,8 +454,20 @@ def _us_indices():
         try:
             quote = _yahoo_quote(ticker)
         except Exception:
-            quote = {"price": None, "change_pct": None}
-        rows.append({"name": kr, **quote})
+            quote = {"price": None, "change_pct": None, "session_day": None, "market_open": None}
+        # is_equity = 미장 배너 판정 대상(주식 지수 3종). DXY는 야후가 24h 창(04:00~익일
+        # 03:59 UTC)을 regular로 정의해 주말에도 market_open=True — 실측 2026-08-01. 그 값
+        # 자체는 참이지만 '미국 주식시장 장중' 판정에 섞으면 배너가 오판한다.
+        row = {"name": kr, "is_equity": ticker in _FUTURES, **quote}
+        # 정규장 밖(또는 판정 불명)이면 선물 병기 — 장중엔 현물이 실시간이라 불필요.
+        if ticker in _FUTURES and quote.get("market_open") is not True:
+            try:
+                fut = _yahoo_quote(_FUTURES[ticker])
+                if fut.get("price") is not None:
+                    row["futures"] = {"price": fut["price"], "change_pct": fut["change_pct"]}
+            except Exception:
+                pass
+        rows.append(row)
     return rows if any(r["price"] is not None for r in rows) else None
 
 
