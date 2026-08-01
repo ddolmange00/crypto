@@ -23,13 +23,39 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 
 ## R1. Replay Lab 뼈대 (skeleton-first — v1 = "전략 1개·BTCUSDT 30d·신호→손익·재현")
 - [~] **R1-1 번들 스키마** — ✅착지(2026-08-01): `manage/playbook.py`(선언 매뉴얼 — PARTIAL_EXIT/MOVE_STOP 2어휘·오름차순·합<1·no-retreat 불변식) + `replay/bundle.py`(StrategyBundle=전략ref+매뉴얼+overrides, digest=재현성 축) + 계약 테스트 7. 잔여: 번들↔무기 spec 검증(조립 시점)
-- [~] R1-2 VirtualClock(3메서드) + HistoricalTransport(와이어 JSON·미래봉 차단) — 2026-08-01 opus 일꾼 구현 중.
-  `ticks.py` 차단점 실측 확정: watch_tick만 `time.monotonic()` 직호출(entry/manage는 이미 주입식
-  `_monotonic_now()`) — 1줄 수정+2렌즈는 일꾼 산출 통합 시점에
-- [~] R1-3 — 실측: `build_runtime`에 clock/transport/notifier 주입 seam **이미 존재**(bootstrap.py:431,
-  ExchangeClock 1.0s 드리프트 거부 때문에 시계는 객체째 주입하는 설계 주석까지 완비). 잔여 = inert
-  notifier 기본 강제 + replay 조립 진입점에서 seam 소비 확인
-- [~] R1-4 DatasetManifest v1 + 아카이브 다운로더(dry-run) — 2026-08-01 opus 일꾼 구현 중
+- [x] R1-2 — ✅2026-08-01 착지(커밋 b1a6022a): VirtualClock(벽시계·monotonic 동일 델타·실시계 0) +
+  HistoricalTransport(PublicRestTransport 포트 — 프로토콜은 market_data가 아니라 observe/sources/base.py
+  실측 정정 · klines/premiumIndex 합성 서빙(무소스 필드 날조 금지) · lookahead S0 봉합 ±1ms 테스트 ·
+  bookTicker=optional 404 정직 부재(아카이브 2024-03 이후 미발행) · 필수 시리즈 결측=런 거부).
+  2렌즈(quant/safety REFUTE) 검수 가동. 잔여: `ticks.py` watch_tick `time.monotonic()` 1줄(R1-5에서)
+- [~] R1-3 — 실측: `build_runtime`에 clock/transport/notifier 주입 seam **이미 존재**(bootstrap.py:431).
+  잔여 = replay 드라이버가 inert notifier(token=None) 명시 주입(F3 — 미주입 시 env로 실발신 위험 실측)
+- [x] R1-4 — ✅2026-08-01 착지(커밋 b1a6022a): DatasetSpec/Manifest(digest에 built_at 배제) +
+  data.binance.vision 경로 규칙 HEAD 프로브 실측(fundingRate 월 파티션·발행랙 D-2·CHECKSUM 대조·
+  404=MISSING 기록·metrics 포함 30d=301파일 dry-run). 실다운로드 = 대표님 국면 1회로 확정 예정
+- [ ] **R1-5 착수 게이트 (safety 렌즈 2026-08-01 — S0/S1=0, S2 5건은 driver에서 잠근다)**:
+  ① inert notifier 강제 게이트(S2-1: bootstrap 기본 = env 실발신 + startup/체결/atexit 알림 —
+     driver 조립이 `notifier.configured is False`를 assert하는 테스트 필수)
+  ② 오배선 양방향 가드(S2-2: Historical→라이브 조립·라이브 transport→replay 조립 둘 다 조용히
+     성공함 — replay 조립 함수에서 UrllibPublicRestTransport 비인스턴스화 assert)
+  ③ HistoricalDatasetGap 런 중단 승격(S2-3: scan.py per-symbol except가 gap을 error 문자열로
+     강등 — driver 레벨에서 gap=런 거부로 승격+테스트)
+  ④ 데이터 재사용 경로도 CHECKSUM 대조 + 리포트에 manifest digest 필수 인용(S2-4)
+  ⑤ 시리즈 어휘 통일(S2-5: metrics 서빙 경로 없음·bookDepth 다운로더 없음 + transport 미서빙
+     allowlist 경로(openInterest/LSR/depth/exchangeInfo/time) 처리 방침) + 진입 레인 depth 요구
+     (entry_execution.py:706,712) 배선 순서
+  ⑥ U-1: bookDepth 아카이브 생존 HEAD 프로브 확정(0-A) · S3-1: AST 네트워크-0 테스트 강화
+  **+ quant 렌즈(2026-08-01 — S0/S1=0, 우선순위 F1→F7→F2→F6→F4→F5)**:
+  ⑦ F1: capture가 무조건 부르는 openInterest·/futures/data/*를 transport가 못 서빙 → 현재는 종단
+     리플레이가 스냅샷 0 — metrics 아카이브를 그 4경로로 서빙 배선(driver 슬라이스의 본체)
+  ⑧ F7: watch 레인 monotonic 좌표 분열(ticks.py:312 host monotonic) → 주입 시계의
+     now_with_monotonic()로 통일 — 안 하면 cache_age 폭주로 트리거 영구 STALE
+  ⑨ F2: premiumIndex time=mark봉 closeTime이 coherent_watermark를 끌어내려 전 TF 1봉 지연
+     (보수적·무누설이나 라이브 타이밍과 어긋남) — time을 가상 now로 승격 또는 fidelity 등급 명시
+  ⑩ F4: markPriceKlines bars[-1] 순서 신뢰 → max(closeTime) 선택으로 · F5: 부재 로그 dedup 키를
+     (series,symbol)로 · F3: mark_price_interval을 소비자 신선도 상한(90s)과 결부해 거부
+  ⑪ F13(uncertain): lastFundingRate 라이브 의미(차기 정산 예상치) vs 아카이브(직전 정산) 괴리 —
+     라이브 프로브 후 펀딩 민감 무기 결과 신뢰 판정
 - [ ] R1-5 replay driver(closed-bar 경계 scan→watch→entry→exit 순차, TickContext 합성) + 격리 store(`data/replay/runs/<id>/`)
 - [ ] R1-6 매뉴얼 실행기(playbook executor — manage 소유, `simulate_protective_triggers` 재사용) 배선
 - [ ] R1-7 종단 리포트 v1: funnel + economics(gross/fee/slippage/funding/net — funding_R만 신설) + inspect 1건

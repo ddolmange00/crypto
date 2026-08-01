@@ -135,3 +135,14 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
 - 별건 표면화: test_dashboard_level_regime_mirror 실패(코덱스 ea777767 창 계약 미러 드리프트)
   — 스코프 밖이라 분리 태스크 칩(task_bde0b424)으로. desk 테스트는 lead 환경 6/6(일꾼 보고
   4건 실패는 재현 안 됨 — 환경 특이로 기록).
+
+## R1-2·R1-4 착지 + 2렌즈 검수 완료 (2026-08-01 오후)
+
+- 커밋 b1a6022a(가상시계·과거전송·데이터셋) — lead 재검증 replay 38 passed·safety PASS.
+- **2렌즈 REFUTE(quant+safety, opus) 합의: S0=0 · S1=0** — lookahead(형성봉·미래구간·미래펀딩) 전부
+  차단 확인, 실네트워크/주문/서명 표면 0, 리다이렉트/traversal/스머글링 기각.
+- S2 12건·S3 12건 = 전부 R1-5(driver) 착수 게이트로 편입(plan.md ①~⑪): 핵심 = F1(metrics 4경로
+  서빙 없으면 종단 리플레이 스냅샷 0) · F7(watch 레인 host monotonic → 트리거 영구 STALE) ·
+  S2-1(notifier 미주입 = 텔레그램 실발신) · S2-2(오배선 양방향 무가드) · F6/S2-3(gap 조용 강등).
+- 미완(정직): R1-5 driver·R1-6 매뉴얼 실행기·R1-7 리포트·R1-8 재현성 계약 + 백테스트 페이지 배선.
+  실데이터 다운로드(301파일)는 대표님 국면 1회 실행으로 확정 예정.
