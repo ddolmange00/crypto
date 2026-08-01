@@ -824,6 +824,67 @@ def logs_tail(reader, name: str, lines: int, level: str | None, query: str | Non
 _RUNTIME_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "runtime.sqlite3"
 
 
+def _active_plans_from_store() -> dict:
+    """심볼별 최신 활성 도면 — 원장(runtime.sqlite3 scenarios) 직독, reader 40캡 비의존.
+
+    실사고(2026-08-01 대표님 "왜 BTC는 노리는 자리 빼버린거야"): reader v3_status는 최근 40건
+    캡이라 봇 재가동 직후 DOGE 187건이 캡을 잠식 → BTC 활성 도면 25건이 원장에 실존하는데
+    화면에서 '없음'이 됐다. 도면 조회는 캡 구조와 무관해야 하므로 여기서 직독한다.
+    구조 실측(2026-08-01): 진입=legs[0].band{low,high} · 손절=invalidation.boundary ·
+    익절=payoff.targets[0].band{reference,low,high} · expires_at None/9999=무기한."""
+    if not _RUNTIME_DB.exists():
+        return {}
+    now = datetime.now(timezone.utc)
+    plans: dict[str, dict] = {}
+    try:
+        conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT candidate_json, expires_at FROM scenarios WHERE status='active' "
+            "ORDER BY created_at DESC LIMIT 800"
+        ).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return {}
+    for row in rows:
+        try:
+            cand = json.loads(row["candidate_json"] or "{}")
+        except Exception:
+            continue
+        symbol = cand.get("symbol")
+        if not symbol or symbol in plans:
+            continue   # created_at 내림차순 — 심볼별 최신 1건만
+        ttl_min = None
+        expires_raw = row["expires_at"] or cand.get("expires_at")
+        if expires_raw and not str(expires_raw).startswith("9999"):
+            try:
+                exp = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
+                if exp.tzinfo is None:
+                    exp = exp.replace(tzinfo=timezone.utc)
+                ttl_min = (exp - now).total_seconds() / 60.0
+                if ttl_min < 0:
+                    continue   # 만료 도면은 '노리는 자리'가 아니다
+            except Exception:
+                ttl_min = None
+        leg = (cand.get("legs") or [{}])[0]
+        band = leg.get("band") or {}
+        target = ((cand.get("payoff") or {}).get("targets") or [{}])[0]
+        tband = target.get("band") or {}
+        plans[symbol] = {
+            "strategy": cand.get("strategy_id"),
+            "side": "롱" if cand.get("side") == "long" else "숏",
+            "entry_low": band.get("low"),
+            "entry_high": band.get("high"),
+            "stop": (cand.get("invalidation") or {}).get("boundary"),
+            "tp1": tband.get("reference"),
+            "tp1_zone": ({"price": tband.get("reference"), "low": tband.get("low"),
+                          "high": tband.get("high")} if tband.get("reference") is not None else None),
+            "waiting": True,
+            "ttl_min": ttl_min,
+        }
+    return plans
+
+
 def _scenario_tp1_zone(scenario_id: str) -> dict | None:
     """도면 익절 폴백 — reader의 평면 tp1_price가 비어도 원장 candidate_json의
     payoff.targets[0](존 구조: band.low/high·reference)에는 익절이 실존한다(2026-08-01
@@ -1006,34 +1067,9 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
 
     status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
-    plan = None
-    for scenario in ((status.get("scenarios") or {}).get("scenarios") or []):
-        # TTL 만료 도면 제외(2026-08-01 실사고): 봇 정지 중엔 store status가 active인 채
-        # TTL만 음수로 남는다 — 만료 도면을 '유력 도면'·방향 판독 근거로 쓰면 거짓 표시다.
-        ttl = scenario.get("ttl_min")
-        if isinstance(ttl, (int, float)) and ttl < 0:
-            continue
-        if scenario.get("symbol") == symbol and scenario.get("status") == "active":
-            legs = scenario.get("plan_legs") or []
-            leg = legs[0] if legs else {}
-            tp1 = leg.get("tp1_price") or scenario.get("tp1_price")
-            tp1_zone = None
-            if tp1 is None:
-                tp1_zone = _scenario_tp1_zone(scenario.get("scenario_id") or "")
-                if tp1_zone:
-                    tp1 = tp1_zone["price"]
-            plan = {
-                "strategy": scenario.get("strategy_id"),
-                "side": "롱" if scenario.get("side") == "long" else "숏",
-                "entry_low": leg.get("entry_low"),
-                "entry_high": leg.get("entry_high"),
-                "stop": leg.get("stop_price") or scenario.get("stop_price"),
-                "tp1": tp1,
-                "tp1_zone": tp1_zone,
-                "waiting": True,   # 시나리오 도면 = 트리거 전 '노리는 자리'(활성 포지션 SL 아님)
-                "ttl_min": scenario.get("ttl_min"),
-            }
-            break
+    # 도면 = 원장 직독(심볼별 최신 활성·만료 제외) — reader 40캡 잠식과 무관
+    # (2026-08-01 실사고: 봇 재가동 직후 DOGE가 캡을 잠식해 BTC 활성 도면 25건이 '없음' 표시)
+    plan = (_cached("store_plans", 10.0, _active_plans_from_store) or {}).get(symbol)
     flow = None
     for row in ((status.get("observations") or {}).get("symbols") or []):
         if row.get("symbol") == symbol:
