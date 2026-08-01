@@ -621,16 +621,38 @@ async function loadRoster() {
       cell('성적 표본 보유', withPerf.length + '종') +
       (best ? cell('기여 1위', `<span style="font-size:14px">${best.name}</span> ${fmtR(best.net_r)}`) : '') +
       cell('대기 도면', rows.reduce((a, x) => a + (x.queued || 0), 0) + '건');
+    const briefRow = (x) => {
+      const b = x.brief;
+      const body = b ? `
+        <div class="kv"><span class="k" style="flex:none;width:88px">만든 이유</span><span style="text-align:left;flex:1">${b.why || ''}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">진입</span><span style="text-align:left;flex:1">${b.entry || ''}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">무효화·손절</span><span style="text-align:left;flex:1">${b.invalidation || ''}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">타깃</span><span style="text-align:left;flex:1">${b.target || ''}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">핵심 파라미터</span><span style="text-align:left;flex:1;color:var(--secondary)">${b.params || ''}</span></div>`
+        : '<div class="line" style="color:var(--secondary)">해설 준비 중 — 실코드 논지에서 추출 작업이 돌고 있습니다.</div>';
+      return `<tr class="strat-detail" data-for="${x.id}" style="display:none"><td colspan="10" style="background:var(--surface-2);padding:12px 16px">
+        ${body}
+        <div class="kv"><span class="k" style="flex:none;width:88px">실체결 성적</span><span style="text-align:left;flex:1">${x.n ? `${x.n}건 · 승률 ${x.win_pct}% · 합계 ${x.net_r > 0 ? '+' : ''}${x.net_r}R${x.low_sample ? ' (표본 부족 — 단정 금지)' : ''}` : '표본 없음'}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">백테스트</span><span style="text-align:left;flex:1;color:var(--tertiary)">Replay Lab 연결 시 이 자리에 구간 성적(승률·net-R·MDD)이 붙습니다.</span></div>
+      </td></tr>`;
+    };
     const tr = rows.map(x => `
-      <tr><td><div style="font-weight:600">${x.name}</div><div style="font-family:var(--mono);font-size:10.5px;color:var(--tertiary)">${x.id}</div></td>
+      <tr class="strat-row" data-id="${x.id}" style="cursor:pointer" title="누르면 전략 해설">
+      <td><div style="font-weight:600">${x.name} <span style="color:var(--tertiary);font-size:11px">▸</span></div><div style="font-family:var(--mono);font-size:10.5px;color:var(--tertiary)">${x.id}</div></td>
       <td>${x.family}</td><td>${x.style}</td><td style="white-space:nowrap">${x.sides}</td>
       <td style="color:var(--secondary)">${x.regimes}</td>
       <td>${x.n ? x.n + '건' + (x.low_sample ? '<span style="color:var(--tertiary)"> ·표본부족</span>' : '') : '<span style="color:var(--tertiary)">—</span>'}</td>
       <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td><td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
       <td>${x.queued ? x.queued + '건' : '—'}</td>
-      <td>${x.active ? '<span class="chip good">가동</span>' : `<span class="chip dim" title="${x.disabled_reason || ''}">비활성</span>`}</td></tr>`).join('');
-    $('roster-body').innerHTML = `<div class="card"><h3>보유 전략 ${j.count}종 <span class="note">${j.note || ''}</span></h3>
+      <td>${x.active ? '<span class="chip good">가동</span>' : `<span class="chip dim" title="${x.disabled_reason || ''}">비활성</span>`}</td></tr>` + briefRow(x)).join('');
+    $('roster-body').innerHTML = `<div class="card"><h3>보유 전략 ${j.count}종 <span class="note">${j.note || ''} · 행을 누르면 전략 해설</span></h3>
       <table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>`;
+    $('roster-body').querySelectorAll('tr.strat-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const d = $('roster-body').querySelector(`tr.strat-detail[data-for="${row.getAttribute('data-id')}"]`);
+        if (d) d.style.display = d.style.display === 'none' ? 'table-row' : 'none';
+      });
+    });
   } catch (e) { dataFail('roster-body', '보유 전략', 'loadRoster'); }
 }
 document.addEventListener('keydown', (e) => {

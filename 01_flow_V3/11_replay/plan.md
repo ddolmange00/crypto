@@ -61,6 +61,21 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 - [ ] R1-7 종단 리포트 v1: funnel + economics(gross/fee/slippage/funding/net — funding_R만 신설) + inspect 1건
 - [ ] R1-8 재현성 계약 테스트: 동일 manifest+번들 digest = byte-동일 리포트(E9 — 난수원 0 실측 확인됨)
 
+### R1-5 driver 설계 확정 (2026-08-01 — 게이트 ①~⑪ 매핑, 구현은 게이트⑦ 일꾼 산출 통합 후)
+- 신규 `replay/driver.py` — `run_replay(bundle, dataset_dir, config) -> ReplayResult`:
+  ① 조립 = `build_runtime(config, base_path=data/replay/runs/<run_id>/(격리 store),
+    transport=HistoricalTransport(manifest provider), clock=VirtualClock(dataset start),
+    notifier=TelegramNotifier(token=None, chat_id=None))` — **assert notifier.configured is False**
+    (게이트①·F3) + **assert isinstance(transport, HistoricalTransport)**(게이트② 절반 — 역방향은
+    "프로덕션 코드의 replay import 0" 기존 테스트 유지)
+  ② 시작 전 `manifest.missing_files` 검사 — 필수 시리즈(klines·markPriceKlines·fundingRate·metrics)
+    구멍 = **런 거부**(게이트③·④: 재사용 파일 CHECKSUM 재대조 + 리포트에 manifest digest 필수 인용)
+  ③ 루프 = closed-bar 경계마다 `clock.advance_to(bar_close+1ms)` → scan→watch→entry→exit·manage
+    tick 순차(TickContext 합성) — 선행: **ticks.py watch_tick 1줄(host monotonic → 주입 시계
+    now_with_monotonic)** + 2렌즈(게이트⑧·F7, review_priority)
+  ④ 종료 = 격리 store의 fills/decisions → R1-7 리포트(funnel+economics+digest 인용)
+- 백테스트 페이지 배선 = `/api/replay_run`(초안 큐 소비) — 엔진 완성 후 마지막에
+
 ## R2. 전략 재수립 루프
 - [ ] 전략 1개 파일럿(예: A_pullback) 종단 백테스트 → 성적표 양식 확정
 - [ ] 19 전략 일괄 성적표 → 통과 기준(대표님과 임계 확정) → roster 재구성

@@ -1342,12 +1342,25 @@ _FAMILY_KR = {
 _STYLE_KR = {"scalp": "단타", "day": "데이", "swing": "스윙"}
 
 
+_WEAPON_BRIEFS_PATH = Path(__file__).resolve().parent / "weapon_briefs.json"
+
+
+def _weapon_briefs() -> dict:
+    """전략 상세 해설(만든 이유·진입·무효화·타깃·파라미터) — 실코드 docstring에서 추출한
+    한글 사전(weapon_briefs.json). 부재 시 빈 dict(UI가 '해설 준비 중' 정직 표기)."""
+    try:
+        return json.loads(_WEAPON_BRIEFS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
 def strategy_roster(reader) -> dict:
     import importlib
     import pkgutil
 
     import auto_trade.weapons as weapons_pkg
 
+    briefs = _cached("weapon_briefs", 60.0, _weapon_briefs) or {}
     account = _cached("ins_account", 30.0, lambda: reader.v3_account(150)) or {}
     perf = _engine_perf(account)
     status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
@@ -1380,6 +1393,7 @@ def strategy_roster(reader) -> dict:
             "net_r": round(p["net_r"], 2) if p else None,
             "low_sample": (p["n"] < 20) if p else True,
             "queued": queue_count.get(spec.strategy_id, 0),
+            "brief": briefs.get(spec.strategy_id),
         })
     # 성적순(표본 있는 것 먼저 net-R 내림차순), 무표본은 이름순 뒤
     rows.sort(key=lambda r: (r["net_r"] is None, -(r["net_r"] or 0), r["id"]))
