@@ -1,0 +1,908 @@
+"""CryptoTrader 앱 데이터 어댑터 — 관찰·마켓 브리핑·성과 시리즈 (2026-08-01).
+
+대표님 확정 스펙의 데이터층:
+* 관찰(`observe_payload`) — 봇이 실제 참고하는 관측(스냅샷 직독: 지지/저항/매물대·TF별 수급·
+  regime·판정 근거)을 **한글 번역**해 내보내고, 실시간 시세·펀딩·OI는 Binance **공개** GET으로 보강.
+* 마켓(`markets_payload`) — 미장 지수(야후 공개)·크립토 6심볼 24h·경제 캘린더(로컬 무키 일정)·
+  최근 뉴스(CoinDesk RSS) — 헤지펀드급 브리핑의 재료. 섹션별 fail-soft(실패 = 그 섹션만 미확인).
+* 성과 시리즈(`perf_series`) — 구 대시보드 차트 4종의 데이터(daily/mtm/growth)를 경량 추출.
+
+원칙: 판독 실패 = 미확인(None)이지 0/False 위장 금지 · 외부 GET은 전부 공개·무키·무서명
+(주문 capability 0) · 영어 식별자는 표시층에 노출하지 않는다(번역 사전이 이 모듈의 SSOT).
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+if str(PROJECT_ROOT / "00_auto_trade" / "src") not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT / "00_auto_trade" / "src"))
+
+_SNAPSHOT_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observation_snapshots.sqlite3"
+
+# 공개 마켓데이터 호스트는 하드코딩하지 않는다 — allowlist SSOT(infra/endpoints.py)에서 파생.
+from auto_trade.infra.endpoints import PublicMarketDataEndpoint
+
+_PUBLIC_REST = PublicMarketDataEndpoint.binance_usdm().rest_base_url
+
+# 구조/단기 레벨 구분 = 봇 SSOT의 거울(levels/query.py STRUCTURAL_MIN_TIMEFRAME=H1).
+# 저TF(3m/5m/15m) 프로파일의 최소 분해능은 수수료 왕복 바닥(0.303%) 안쪽이라 봇 관리층이
+# '구조'로 읽지 않는다 — 표시도 같은 잣대로 나눠야 화면이 봇의 사고를 거울한다.
+from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
+from auto_trade.observe.models import Timeframe
+
+_STRUCTURAL_FLOOR_S = timeframe_rank_seconds(STRUCTURAL_MIN_TIMEFRAME)
+
+
+def _tf_seconds(tf) -> int | None:
+    try:
+        return timeframe_rank_seconds(Timeframe(str(tf)))
+    except Exception:
+        return None
+
+
+SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT")
+
+# ── 한글 번역 사전 (영어 변수명을 표시층에 내보내지 않는다 — 대표님 지시) ──────────
+LEVEL_KIND_KR = {
+    "vpvr_hvn": "매물대 (고밀집)",
+    "vpvr_poc": "매물대 중심 (POC)",
+    "vpvr_lvn": "매물대 공백 (LVN)",
+    "naked_poc": "미방문 POC",
+    "swing": "스윙 고/저점",
+    "session": "세션 레벨",
+    "round": "라운드 넘버",
+    "avwap": "기준 VWAP",
+    "projected_liquidation": "청산 예상선",
+}
+REGIME_KR = {"trend": "추세", "range": "횡보", "transition": "전환 구간", "unknown": "판정 불가"}
+HEALTH_KR = {"healthy": "정상", "partial": "부분 결측", "unusable": "사용 불가"}
+QUALITY_KR = {"valid": "정상", "degraded": "저하", "unusable": "사용 불가"}
+OVERLAY_KR = {
+    "vol_shock": "변동성 충격",
+    "liquidity_drought": "유동성 고갈",
+    "liquidation_cascade": "청산 연쇄",
+    "derivative_dislocation": "파생 왜곡(펀딩 극단)",
+    "contagion": "전이 리스크",
+    "event_window": "이벤트 창",
+    "data_degraded": "데이터 저하",
+    "exchange_degraded": "거래소 저하",
+}
+TF_ORDER = ("1m", "3m", "5m", "15m", "1h", "4h")
+
+SYMBOL_INFO = {
+    "BTCUSDT": ("비트코인", "최초의 암호화폐이자 시장의 기축 — 전체 시장 방향을 이끄는 대장. 반감기 공급 일정과 기관 수급(ETF)이 중장기 동력."),
+    "ETHUSDT": ("이더리움", "스마트컨트랙트 플랫폼 1위. 디파이·스테이블코인·L2 생태계의 기반이라 온체인 활동과 동행."),
+    "SOLUSDT": ("솔라나", "고속·저비용 L1. 밈코인·신규 리테일 유입의 중심지라 위험선호 국면에서 베타가 큼."),
+    "XRPUSDT": ("리플", "국경 간 송금 특화. 규제 뉴스(SEC)와 결제 채택 소식에 이벤트성 급등락이 잦음."),
+    "BNBUSDT": ("바이낸스코인", "바이낸스 거래소 유틸리티 토큰. 거래소 실적·소각 일정과 연동, 상대적으로 저변동."),
+    "DOGEUSDT": ("도지코인", "대표 밈코인. 펀더멘털보다 심리·유명인 발언에 반응 — 순수 위험선호 지표에 가까움."),
+}
+
+# 관리 상황 27종 (manage/models.py Situation — 2026-08-01 실값 추출)
+SITUATION_KR = {
+    "liquidation_imminent": "청산 임박",
+    "exchange_degraded_with_position": "거래소 저하(포지션 보유 중)",
+    "protection_debt": "보호주문 미배치",
+    "kill_exit_required": "KILL 청산 필요",
+    "structural_invalidation": "구조 무효화",
+    "thesis_disqualifier_fired": "논지 결격 발화",
+    "scenario_expired": "시나리오 만료",
+    "adverse_liquidity_shift": "유동성 악화",
+    "reversal_evidence": "반전 증거",
+    "tp1_reached": "1차 목표 도달",
+    "signal_decay": "신호 소멸",
+    "profit_barrier_rejection": "이익권 저항 거부",
+    "breakeven_earned": "본절 확보",
+    "exhaustion_giveback": "이익 반납(소진)",
+    "time_budget_exhausted": "시간 예산 소진",
+    "trend_alive": "추세 유효",
+    "healthy_pullback": "건강한 눌림",
+    "event_window_approaching": "이벤트 임박",
+    "regime_transition": "레짐 전환",
+    "planned_ladder_ready": "계획 분할 준비",
+    "pyramid_proof_ready": "불타기 조건 충족",
+    "secondary_signal_supports": "보조 신호 지지",
+    "no_material_change": "특이사항 없음",
+    "scale_in_invalidated": "2차 진입 무효화",
+    "macro_favorable_hold": "매크로 우호 유지",
+    "target_zone_reached": "목표 구간 도달",
+    "invalidation_zone_approached": "무효화선 접근",
+}
+ACTION_KR = {
+    "full_exit": "전량 청산",
+    "exit_only": "청산만(반대 진입 금지)",
+    "protect_or_exit": "보호 또는 청산",
+    "rearm_protection": "보호주문 재배치",
+    "partial_exit": "부분 청산",
+    "cancel_resting": "대기 주문 취소",
+    "tighten_stop": "손절 타이트닝",
+    "hold": "보유 유지",
+    "add_partial": "부분 추가 진입",
+}
+GATE_REASON_KR = {
+    "kill_entries": "KILL 스위치 활성",
+    "drawdown_limit": "낙폭 한도",
+    "daily_loss_limit": "일일 손실 한도",
+    "symbol_not_allowed": "비허용 심볼",
+    "symbol_position_exists": "동일 심볼 포지션 보유",
+    "liquidation_buffer_unavailable": "증거금·청산버퍼 부족",
+    "risk_capacity_exhausted": "리스크 예산 소진",
+    "correlation_cluster_unknown": "상관 클러스터 미등록",
+    "protection_debt": "보호주문 미배치",
+    "edge_not_selectable": "기대값 미달",
+    "edge_not_selectable_after_current_cost": "비용 반영 후 기대값 미달",
+    "entry_cost_over_fee_floor": "진입 비용이 수수료 하한 초과",
+    "target_reward_under_fee_floor": "목표 보상이 수수료 하한 미만",
+    "execution_not_feasible": "집행 불가(호가 여건)",
+    "venue_bracket_unusable": "거래소 한도 정보 불가",
+    "notional_policy_unusable": "명목가 정책 불가",
+    "portfolio_snapshot_stale": "포트폴리오 상태 낡음",
+    "portfolio_snapshot_from_future": "포트폴리오 시계 역전",
+    "intent_stale": "진입 의도 만료",
+    "intent_already_reserved": "이미 예약된 의도",
+    "intent_payload_digest_mismatch": "의도 내용 불일치",
+    "edge_cell_key_mismatch": "기대값 셀 불일치",
+    "edge_style_mismatch": "기대값 스타일 불일치",
+    "edge_capacity_unavailable": "기대값·용량 정보 없음",
+    "risk_style_unconfigured": "스타일 리스크 미설정",
+}
+EXIT_REASON_KR = {
+    "reduce": "부분 청산",
+    "protect": "보호주문 체결 (SL/TP)",
+    "flatten": "전량 청산",
+    "close": "청산",
+    "enter": "진입",
+    "add": "추가 진입",
+}
+DECISION_VERDICT_KR = {"allow": "승인", "deny": "거절", "accepted": "채택", "suppressed": "억제됨"}
+
+
+def gate_reasons_kr(raw) -> str:
+    """게이트 사유(JSON 배열 문자열 or 리스트) → 한글 나열."""
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else list(raw or [])
+    except Exception:
+        return str(raw)
+    return " · ".join(GATE_REASON_KR.get(x, x) for x in items)
+
+
+_EVIDENCE_KR = (
+    ("vol_shock off", "변동성 충격 꺼짐"),
+    ("vol_shock on", "변동성 충격 켜짐"),
+    ("derivative_dislocation", "펀딩 왜곡 점검"),
+    ("event_window=none", "예정 이벤트 창 없음"),
+    ("event_window=pre", "이벤트 임박(사전 창)"),
+    ("event_window=post", "이벤트 직후(사후 창)"),
+    ("liquidation_cascade=quiet", "청산 연쇄 조용함"),
+    ("liquidation_cascade", "청산 연쇄 점검"),
+    ("regime=trend", "레짐 판정: 추세"),
+    ("regime=range", "레짐 판정: 횡보"),
+    ("regime=transition", "레짐 판정: 전환 구간"),
+)
+
+_CACHE: dict = {}
+
+
+def _cached(key: str, ttl: float, producer):
+    now = time.monotonic()
+    hit = _CACHE.get(key)
+    if hit is not None and now - hit[0] < ttl:
+        return hit[1]
+    try:
+        value = producer()
+    except Exception:
+        value = None
+    _CACHE[key] = (now, value)
+    return value
+
+
+def _get_json(url: str, timeout: float = 6.0):
+    request = urllib.request.Request(url, headers={"User-Agent": "CryptoTraderDesk/1"})
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+# ── 관찰 페이지 ──────────────────────────────────────────────────────────────
+
+def _latest_snapshot(symbol: str) -> dict | None:
+    if not _SNAPSHOT_DB.exists():
+        return None
+    conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT * FROM observation_snapshots WHERE symbol = ? ORDER BY seq DESC LIMIT 1",
+            (symbol,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def _levels_kr(levels: dict, mark: float | None) -> dict:
+    """레벨 → 표시행. 핵심 = ``structural`` 플래그(봇과 같은 H1+ 잣대 — TF 판독 불가는
+    비구조로 fail-closed). 대표님 실지적(2026-08-01): 3m 매물대가 15m 차트에 '저항 100%'로
+    떠서 근거 없는 선처럼 보였다 — 원인은 봇이 아니라 무필터 표시였다."""
+    def rows(items, role, limit):
+        out = []
+        for item in (items or []):
+            price = item.get("price")
+            distance = None
+            if isinstance(price, (int, float)) and isinstance(mark, (int, float)) and mark:
+                distance = (price - mark) / mark * 100.0
+            seconds = _tf_seconds(item.get("timeframe"))
+            out.append({
+                "price": price,
+                "kind": LEVEL_KIND_KR.get(item.get("kind"), item.get("kind")),
+                "strength": item.get("strength"),
+                "timeframe": item.get("timeframe"),
+                "tf_seconds": seconds,
+                "structural": bool(seconds is not None and seconds >= _STRUCTURAL_FLOOR_S),
+                "role": role,
+                "distance_pct": round(distance, 3) if distance is not None else None,
+            })
+        out.sort(key=lambda r: abs(r["distance_pct"]) if r["distance_pct"] is not None else 999.0)
+        return out[:limit]
+
+    return {
+        "supports": rows(levels.get("supports"), "support", 10),
+        "resistances": rows(levels.get("resistances"), "resistance", 10),
+        "nodes": rows(levels.get("nodes"), "node", 8),
+        "abstained": levels.get("structure_abstained_timeframes") or [],
+    }
+
+
+def _evidence_kr(raw: str | None) -> list[str]:
+    try:
+        items = json.loads(raw or "[]")
+    except Exception:
+        return []
+    lines = []
+    for sentence in items:
+        text = str(sentence)
+        # 미구현 오버레이 축(coverage=unimplemented) — 영어 원문 대신 한글 상태 문장으로.
+        if "coverage=unimplemented" in text:
+            axis = text.split(" ", 1)[0].split("=", 1)[0]
+            axis_kr = OVERLAY_KR.get(axis, axis)
+            lines.append(f"{axis_kr} — 이 축은 관측 미구현(봇이 아직 보지 않음)")
+            continue
+        translated = None
+        for prefix, kr in _EVIDENCE_KR:
+            if text.startswith(prefix):
+                translated = kr
+                break
+        detail = text.split(" ", 1)[1] if " " in text else ""
+        lines.append(f"{translated or text}" + (f" — {detail}" if translated and detail else ""))
+    return lines
+
+
+def _bar_flow_kr(raw: str | None) -> list[dict]:
+    try:
+        flow = json.loads(raw or "{}")
+    except Exception:
+        return []
+    rows = []
+    for tf in TF_ORDER:
+        cell = flow.get(tf)
+        if not isinstance(cell, dict):
+            continue
+        rows.append({
+            "tf": tf,
+            "delta_ratio": cell.get("delta_ratio"),      # 순매수 비율(체결 델타/거래량)
+            "delta_z": cell.get("delta_z"),              # 델타 z-점수(평소 대비 강도)
+            "cvd_slope": cell.get("cvd_slope"),          # 누적 델타(CVD) 기울기
+            "divergence": cell.get("divergence"),        # 가격-델타 괴리
+        })
+    return rows
+
+
+def observe_payload(symbol: str) -> dict:
+    symbol = symbol if symbol in SYMBOLS else "BTCUSDT"
+    name, description = SYMBOL_INFO[symbol]
+
+    snapshot = _latest_snapshot(symbol)
+    observed: dict = {"available": False}
+    if snapshot:
+        age_min = None
+        try:
+            age_min = round((time.time() - float(snapshot["observed_at"])) / 60.0, 1)
+        except Exception:
+            pass
+        levels = {}
+        try:
+            levels = json.loads(snapshot.get("levels_json") or "{}") or {}
+        except Exception:
+            levels = {}
+        mark = levels.get("mark_price") or snapshot.get("mark_price")
+        observed = {
+            "available": True,
+            "age_min": age_min,
+            "mark_price": snapshot.get("mark_price"),
+            "regime": REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime")),
+            "health": HEALTH_KR.get(snapshot.get("data_health"), snapshot.get("data_health")),
+            "level_quality": QUALITY_KR.get(snapshot.get("level_book_quality"), snapshot.get("level_book_quality")),
+            "overlays": [OVERLAY_KR.get(o, o) for o in (snapshot.get("overlays") or "").split(",") if o],
+            "levels": _levels_kr(levels, mark),
+            "bar_flow": _bar_flow_kr(snapshot.get("bar_flow_json")),
+            "evidence": _evidence_kr(snapshot.get("condition_evidence")),
+        }
+
+    def _live():
+        ticker = _get_json(f"{_PUBLIC_REST}/fapi/v1/ticker/24hr?symbol={symbol}")
+        premium = _get_json(f"{_PUBLIC_REST}/fapi/v1/premiumIndex?symbol={symbol}")
+        oi = _get_json(f"{_PUBLIC_REST}/fapi/v1/openInterest?symbol={symbol}")
+        return {
+            "last": float(ticker["lastPrice"]),
+            "change_pct": float(ticker["priceChangePercent"]),
+            "high": float(ticker["highPrice"]),
+            "low": float(ticker["lowPrice"]),
+            "volume_quote": float(ticker["quoteVolume"]),
+            "funding_rate": float(premium["lastFundingRate"]),
+            "next_funding_at": int(premium["nextFundingTime"]),
+            "open_interest": float(oi["openInterest"]),
+        }
+
+    live = _cached(f"live:{symbol}", 10.0, _live)
+    return {
+        "symbol": symbol,
+        "name": name,
+        "description": description,
+        "live": live or {"available": False},
+        "observed": observed,
+        "tradingview": f"BINANCE:{symbol}.P",
+    }
+
+
+# ── 마켓 브리핑 (미장·크립토·캘린더·뉴스) ─────────────────────────────────────
+
+_YAHOO = (
+    ("^GSPC", "S&P 500"),
+    ("^IXIC", "나스닥"),
+    ("^DJI", "다우존스"),
+    ("DX-Y.NYB", "달러인덱스"),
+    ("^TNX", "미 10년물 금리"),
+    ("^VIX", "VIX (공포지수)"),
+)
+
+
+def _yahoo_quote(ticker: str):
+    data = _get_json(
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.request.quote(ticker)}"
+        "?interval=1d&range=5d"
+    )
+    result = data["chart"]["result"][0]
+    meta = result["meta"]
+    price = meta.get("regularMarketPrice")
+    prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+    change = None
+    if isinstance(price, (int, float)) and isinstance(prev, (int, float)) and prev:
+        change = (price - prev) / prev * 100.0
+    return {"price": price, "change_pct": round(change, 2) if change is not None else None}
+
+
+def _us_indices():
+    rows = []
+    for ticker, kr in _YAHOO:
+        try:
+            quote = _yahoo_quote(ticker)
+        except Exception:
+            quote = {"price": None, "change_pct": None}
+        rows.append({"name": kr, **quote})
+    return rows if any(r["price"] is not None for r in rows) else None
+
+
+def _crypto_board():
+    rows = []
+    for symbol in SYMBOLS:
+        try:
+            t = _get_json(f"{_PUBLIC_REST}/fapi/v1/ticker/24hr?symbol={symbol}")
+            rows.append({
+                "symbol": symbol.replace("USDT", ""),
+                "last": float(t["lastPrice"]),
+                "change_pct": float(t["priceChangePercent"]),
+                "volume_quote": float(t["quoteVolume"]),
+            })
+        except Exception:
+            rows.append({"symbol": symbol.replace("USDT", ""), "last": None, "change_pct": None, "volume_quote": None})
+    return rows if any(r["last"] is not None for r in rows) else None
+
+
+def _btc_dominance():
+    data = _get_json("https://api.coingecko.com/api/v3/global", timeout=8.0)
+    market = data["data"]
+    return {
+        "btc_dominance": round(float(market["market_cap_percentage"]["btc"]), 1),
+        "total_mcap_change_24h": round(float(market["market_cap_change_percentage_24h_usd"]), 2),
+    }
+
+
+def _calendar():
+    from auto_trade.observe.macro_calendar import all_events
+
+    kr = {"fomc": "FOMC 성명", "cpi": "미국 CPI", "nfp": "미국 고용보고서(NFP)"}
+    now = datetime.now(timezone.utc)
+    upcoming = [e for e in all_events() if e.scheduled_at >= now][:5]
+    return [
+        {
+            "label": kr.get(e.kind.value, e.label),
+            "at_utc": e.scheduled_at.isoformat(),
+            "d_days": round((e.scheduled_at - now).total_seconds() / 86400.0, 1),
+        }
+        for e in upcoming
+    ] or None
+
+
+_NEWS_FEEDS = (
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss"),
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+)
+
+
+def _news():
+    for source, url in _NEWS_FEEDS:
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 CryptoTraderDesk/1"})
+            with urllib.request.urlopen(request, timeout=8.0) as resp:
+                root = ET.fromstring(resp.read())
+            items = []
+            for item in root.iter("item"):
+                title = (item.findtext("title") or "").strip()
+                pub = (item.findtext("pubDate") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                if title:
+                    items.append({"title": title, "published": pub[:16], "link": link, "source": source})
+                if len(items) >= 6:
+                    break
+            if items:
+                return items
+        except Exception:
+            continue
+    return None
+
+
+def markets_payload() -> dict:
+    """헤지펀드 브리핑 재료 — 섹션별 fail-soft, 실패 섹션은 None(미확인)."""
+    return {
+        "us_indices": _cached("us_indices", 120.0, _us_indices),
+        "crypto": _cached("crypto_board", 30.0, _crypto_board),
+        "global": _cached("btc_dominance", 300.0, _btc_dominance),
+        "calendar": _cached("macro_calendar", 3600.0, _calendar),
+        "news": _cached("news", 300.0, _news),
+        "as_of": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+# ── 자동매매 페이지 확장 (게이트·시나리오·결정 저널·졸업 — 변형 24 이식) ────────
+
+def trade_extras(reader) -> dict:
+    """자동매매 페이지의 구 대시보드 이식분 — 전부 한글 라벨."""
+    status = reader.v3_status()
+    gate = status.get("gate_telemetry") or {}
+    recent = [
+        {
+            "ts": str(row.get("ts") or "")[:16].replace("T", " "),
+            "decision": DECISION_VERDICT_KR.get(row.get("decision"), row.get("decision")),
+            "deny": row.get("decision") == "deny",
+            "strategy": row.get("strategy_id"),
+            "regime": REGIME_KR.get(row.get("regime"), row.get("regime")),
+            "reasons": gate_reasons_kr(row.get("reasons")),
+        }
+        for row in (gate.get("recent") or [])[:8]
+    ]
+    top_reasons = [
+        {"label": gate_reasons_kr(row.get("reasons")), "count": row.get("count")}
+        for row in (gate.get("by_reason") or [])[:3]
+    ]
+    by_decision = {
+        (DECISION_VERDICT_KR.get(row.get("decision"), row.get("decision"))): row.get("count")
+        for row in (gate.get("by_decision") or [])
+        if isinstance(row, dict)
+    }
+
+    scenarios_block = status.get("scenarios") or {}
+    queue = []
+    for scenario in (scenarios_block.get("scenarios") or []):
+        if scenario.get("status") != "active":
+            continue
+        legs = scenario.get("plan_legs") or []
+        leg = legs[0] if legs else {}
+        queue.append({
+            "symbol": scenario.get("symbol"),
+            "side": "롱" if scenario.get("side") == "long" else "숏",
+            "strategy": scenario.get("strategy_id"),
+            "style": scenario.get("style"),
+            "entry_low": leg.get("entry_low"),
+            "entry_high": leg.get("entry_high"),
+            "stop": leg.get("stop_price") or scenario.get("stop_price"),
+            "tp1": leg.get("tp1_price") or scenario.get("tp1_price"),
+            "ttl_min": scenario.get("ttl_min"),
+        })
+        if len(queue) >= 8:
+            break
+    by_state_kr = {"waiting": "대기", "expired": "만료", "active": "활성", "invalidated": "무효화"}
+    by_state = {
+        by_state_kr.get(row.get("state"), row.get("state")): row.get("count")
+        for row in (scenarios_block.get("by_state") or [])
+    }
+
+    decisions_raw = reader.v3_decisions(10)
+    decisions = [
+        {
+            "ts": str(row.get("ts") or "")[:16].replace("T", " "),
+            "symbol": (row.get("position_id") or "").split(":")[2] if (row.get("position_id") or "").count(":") >= 2 else "",
+            "situation": SITUATION_KR.get(row.get("situation"), row.get("situation")),
+            "action": ACTION_KR.get(row.get("action"), row.get("action")),
+            "verdict": DECISION_VERDICT_KR.get(row.get("reason"), row.get("reason")),
+        }
+        for row in (decisions_raw.get("decisions") or [])
+    ]
+
+    calibration = status.get("calibration") or {}
+    liveness = status.get("liveness") or {}
+    return {
+        "gate": {"recent": recent, "top_reasons": top_reasons, "by_decision": by_decision,
+                 "available": bool(gate.get("available"))},
+        "scenario_queue": {"rows": queue, "by_state": by_state},
+        "decisions": decisions,
+        "calibration_note": calibration.get("reason"),
+        "today": (liveness.get("today") or {}),
+    }
+
+
+def logs_tail(reader, name: str, lines: int, level: str | None, query: str | None) -> dict:
+    return reader.logs(name, lines, level or None, query or None)
+
+
+# ── 관찰 페이지 확장 (미니 캔들차트+레벨/체결 마커·시나리오 도면·봇 뉴스) ───────
+
+_RUNTIME_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "runtime.sqlite3"
+
+
+def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
+    """진입/청산 마커 — 죽은 V2 chart_markers 대체: shadow_account_fills 직독(재배선)."""
+    if not _RUNTIME_DB.exists():
+        return []
+    conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT position_id, side, action, price, observed_at FROM shadow_account_fills "
+            "WHERE position_id LIKE ? ORDER BY observed_at DESC LIMIT ?",
+            (f"%:{symbol}:%", limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        out.append({
+            "ts": row["observed_at"],
+            "price": row["price"],
+            "entry": row["action"] in ("enter", "add"),
+            "side": row["side"],
+            "label": EXIT_REASON_KR.get(row["action"], row["action"]),
+        })
+    return out
+
+
+# 봇 시야 차트 TF — 대표님 지적(2026-08-01): TF마다 봐야 할 지평이 다른데 한 차트에 전부
+# 섞였다. 차트가 TF를 갖고, 레벨은 structural 플래그로 층을 나눠 그린다.
+_CHART_TFS = {"15m": 96, "1h": 120, "4h": 120}
+
+
+def _klines(symbol: str, tf: str) -> list[dict]:
+    raw = _get_json(
+        f"{_PUBLIC_REST}/fapi/v1/klines?symbol={symbol}&interval={tf}&limit={_CHART_TFS[tf]}"
+    )
+    return [
+        {"t": k[0], "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
+         "c": float(k[4]), "v": float(k[5])}
+        for k in raw
+    ]
+
+
+def _rsi14(closes: list[float]) -> float | None:
+    """Wilder RSI(14) — 표시 참고용(봇 판정과 무관, 계산식은 표준 Wilder smoothing)."""
+    if len(closes) < 15:
+        return None
+    avg_gain = avg_loss = 0.0
+    for i in range(1, 15):
+        d = closes[i] - closes[i - 1]
+        avg_gain += max(d, 0.0)
+        avg_loss += max(-d, 0.0)
+    avg_gain /= 14.0
+    avg_loss /= 14.0
+    for i in range(15, len(closes)):
+        d = closes[i] - closes[i - 1]
+        avg_gain = (avg_gain * 13 + max(d, 0.0)) / 14.0
+        avg_loss = (avg_loss * 13 + max(-d, 0.0)) / 14.0
+    if avg_loss == 0:
+        return 100.0
+    return round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 1)
+
+
+def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
+    """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
+    tf = tf if tf in _CHART_TFS else "15m"
+    candles = _cached(f"klines:{symbol}:{tf}", 60.0, lambda: _klines(symbol, tf)) or []
+    momentum = {}
+    for mtf in _CHART_TFS:
+        rows = _cached(f"klines:{symbol}:{mtf}", 120.0, lambda m=mtf: _klines(symbol, m)) or []
+        momentum[mtf] = _rsi14([c["c"] for c in rows])
+    markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
+
+    status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
+    plan = None
+    for scenario in ((status.get("scenarios") or {}).get("scenarios") or []):
+        if scenario.get("symbol") == symbol and scenario.get("status") == "active":
+            legs = scenario.get("plan_legs") or []
+            leg = legs[0] if legs else {}
+            plan = {
+                "strategy": scenario.get("strategy_id"),
+                "side": "롱" if scenario.get("side") == "long" else "숏",
+                "entry_low": leg.get("entry_low"),
+                "entry_high": leg.get("entry_high"),
+                "stop": leg.get("stop_price") or scenario.get("stop_price"),
+                "tp1": leg.get("tp1_price") or scenario.get("tp1_price"),
+                "ttl_min": scenario.get("ttl_min"),
+            }
+            break
+    flow = None
+    for row in ((status.get("observations") or {}).get("symbols") or []):
+        if row.get("symbol") == symbol:
+            flow = {
+                "age_min": row.get("age_min"),
+                "open_interest": row.get("open_interest"),
+                "taker_ratio": row.get("taker_ratio"),
+                "funding_rate": row.get("funding_rate"),
+            }
+            break
+    return {"candles": candles, "chart_tf": tf, "momentum": momentum,
+            "markers": markers, "plan": plan, "flow": flow}
+
+
+_LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
+VERDICT_KR = {"good": "잘함", "regret": "아쉬움", "unevaluable": "판정 불가"}
+_REGRET_KIND_KR = {
+    "captured": "거의 다 먹음",
+    "correct_invalidation": "옳은 손절",
+    "indecisive": "판정 보류",
+    "missed_runner": "더 갈 수 있었음",
+    "premature_stop": "너무 이른 손절",
+    "unevaluable": "판정 불가",
+}
+
+
+def exit_verdicts(position_ids) -> dict:
+    """청산 복기 verdict 조인 — learning.sqlite3 exit_reviews 직독(봇 판정 인용, 재판정 0)."""
+    pids = [p for p in position_ids if p]
+    if not pids or not _LEARNING_DB.exists():
+        return {}
+    conn = sqlite3.connect(f"file:{_LEARNING_DB}?mode=ro", uri=True, timeout=2.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        marks = ",".join("?" for _ in pids)
+        rows = conn.execute(
+            f"SELECT position_id, verdict, regret_kind FROM exit_reviews "  # noqa: S608 — 자리표시자만 보간
+            f"WHERE position_id IN ({marks})",
+            pids,
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    return {
+        row["position_id"]: {
+            "verdict": row["verdict"],
+            "verdict_kr": VERDICT_KR.get(row["verdict"], row["verdict"]),
+            "regret_kind_kr": _REGRET_KIND_KR.get(row["regret_kind"], row["regret_kind"]),
+        }
+        for row in rows
+    }
+
+
+def bot_news(reader) -> list[dict] | None:
+    """봇이 수집한 뉴스(임팩트 관측 포함) — 있으면 RSS보다 우선."""
+    try:
+        state = _cached("reader_state", 30.0, lambda: reader.state()) or {}
+        items = ((state.get("news") or {}).get("items") or [])[:6]
+        return [
+            {"title": item.get("headline"), "source": item.get("provider"), "link": item.get("url")}
+            for item in items
+            if item.get("headline")
+        ] or None
+    except Exception:
+        return None
+
+
+# ── 자가발전 진단 (대표님 2026-08-01 지시: "문제점·어떤 변수 수치를 바꿔야 하는지·
+#    어떤 전략이 있으면 좋을지·현재 전략 뭐가 아쉬운지 판단해서 알려주는 페이지") ──────
+#
+# 원칙: LLM 아님 — 결정론 규칙. 모든 주장에 원장 실측 수치를 근거로 인용하고, 다이얼 제안은
+# NUMERIC_TUNING_KEYS(infra/config SSOT)에 실존하는 키만 낸다(0-A — 없는 키 발명 금지).
+# 이 페이지는 '제안'이지 봇 재판정이 아니다 — 봇 매매에 어떤 영향도 없다.
+
+from auto_trade.infra.config import NUMERIC_TUNING_KEYS
+
+_TUNING_FILE = PROJECT_ROOT / "config" / "runtime_tuning.json"
+
+
+def _dials(*names) -> list[str]:
+    return [n for n in names if n in NUMERIC_TUNING_KEYS]
+
+
+def insights_payload(reader) -> dict:
+    admin = _cached("ins_admin", 10.0, lambda: reader.v3_admin()) or {}
+    status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
+    review = _cached("ins_review", 30.0, lambda: reader.daily_review()) or {}
+    account = _cached("ins_account", 30.0, lambda: reader.v3_account(150)) or {}
+
+    insights: list[dict] = []
+
+    def add(severity, title, evidence, action, dials=()):
+        insights.append({
+            "severity": severity,  # 주의 | 제안 | 정보
+            "title": title,
+            "evidence": evidence,   # 원장 실측 인용 (이 줄 없으면 규칙이 잘못된 것)
+            "action": action,
+            "dials": list(dials),
+        })
+
+    # R1 — KILL 래치
+    kill = admin.get("kill") or {}
+    if kill.get("available") and kill.get("kill_entries"):
+        add("주의", "KILL 래치가 신규 진입을 전부 막고 있습니다",
+            f"사유 {kill.get('kill_reason') or '미확인'} · 발동 {str(kill.get('kill_tripped_at') or '')[:16] or '시각 미확인'} UTC — 이후 게이트 거절이 전부 이 사유로 쌓입니다.",
+            "해제는 자동매매 페이지의 'KILL 해제'(대표님 수동 판단). 낙폭 한도 자체를 조정하려면 아래 다이얼.",
+            _dials("risk.max_drawdown_fraction", "risk.max_daily_loss_fraction"))
+
+    # R2/R3 — 청산 복기 유형 집계(최근 7일)
+    graded = review.get("graded") or {}
+    kinds: dict[str, int] = {}
+    for day in (graded.get("recent_days") or []):
+        for k, v in (day.get("regret_kinds") or {}).items():
+            kinds[k] = kinds.get(k, 0) + int(v or 0)
+    total_regret = sum(kinds.values())
+    if total_regret >= 5:
+        premature = kinds.get("premature_stop", 0)
+        runner = kinds.get("missed_runner", 0)
+        if premature / total_regret >= 0.4:
+            add("제안", "손절이 과민합니다 — 아쉬움의 최다 유형이 '너무 이른 손절'",
+                f"최근 7일 아쉬움 {total_regret}건 중 너무 이른 손절 {premature}건({premature / total_regret * 100:.0f}%) — 청산 후 가격이 되돌아온 케이스입니다.",
+                "스톱 버퍼·무효화 판정 거리를 넓히는 방향을 백테스트로 검증할 가치가 있습니다.",
+                _dials("entry.buffer_atr", "manage.trail_atr_buffer_mult", "manage.invalidation_decisive_atr_mult"))
+        if runner / total_regret >= 0.4:
+            add("제안", "익절이 과민합니다 — 러너를 놓치고 있습니다",
+                f"최근 7일 아쉬움 {total_regret}건 중 '더 갈 수 있었음' {runner}건({runner / total_regret * 100:.0f}%).",
+                "트레일 여유·1차 익절 비중을 줄이는 방향(먹을때크게)을 검증할 가치가 있습니다.",
+                _dials("manage.trail_runner_slack", "manage.signal_exit_giveback_floor_r", "manage.tp1_scaleout_base"))
+
+    # R4 — 게이트 거절 구조
+    gate = status.get("gate_telemetry") or {}
+    by_reason = [r for r in (gate.get("by_reason") or []) if isinstance(r, dict)]
+    deny_total = sum(int(r.get("count") or 0) for r in by_reason)
+    if by_reason and deny_total:
+        top = by_reason[0]
+        top_kr = gate_reasons_kr(top.get("reasons"))
+        share = int(top.get("count") or 0) / deny_total
+        if "symbol_position_exists" in str(top.get("reasons") or "") and share >= 0.5:
+            add("제안", "거절의 대부분이 '동일 심볼 포지션 보유' — 후보는 많은데 슬롯이 없습니다",
+                f"누적 거절 {deny_total:,}건 중 {int(top.get('count') or 0):,}건({share * 100:.0f}%)이 이 사유.",
+                "심볼 유니버스 확장 또는 RS 3슬롯 포트폴리오(2026-07-29 확정 설계)의 착수가 진입 기회의 가장 큰 레버입니다.")
+        elif "edge_not_selectable" in str(top.get("reasons") or ""):
+            add("제안", "거절 1위가 기대값 미달 — 임계 대비 후보 질이 낮습니다",
+                f"누적 거절 {deny_total:,}건 중 {int(top.get('count') or 0):,}건({share * 100:.0f}%) = {top_kr}.",
+                "기대값 셀 표본이 쌓이기 전 과차단인지 확인할 가치가 있습니다.",
+                _dials("risk.edge_slope"))
+
+    # R5 — 전략별 성적 (실체결 exits의 signal_engine 집계 — 먼지 제외)
+    per: dict[str, dict] = {}
+    for x in (account.get("exits") or []):
+        if x.get("is_dust"):
+            continue
+        eng = x.get("signal_engine") or "미기록"
+        nr = x.get("net_r")
+        if not isinstance(nr, (int, float)):
+            continue
+        slot = per.setdefault(eng, {"n": 0, "wins": 0, "net_r": 0.0})
+        slot["n"] += 1
+        slot["net_r"] += nr
+        if nr > 0:
+            slot["wins"] += 1
+    strategies = sorted(
+        ({"engine": k, "n": v["n"], "win_pct": round(v["wins"] / v["n"] * 100, 1),
+          "net_r": round(v["net_r"], 2), "low_sample": v["n"] < 20}
+         for k, v in per.items() if v["n"] >= 3),
+        key=lambda r: r["net_r"])
+    if strategies:
+        worst = strategies[0]
+        best = strategies[-1]
+        if worst["net_r"] < 0 and worst["n"] >= 10:
+            add("제안", f"아쉬운 전략: {worst['engine']}",
+                f"최근 표본 {worst['n']}건 · 합계 {worst['net_r']:+.2f}R · 승률 {worst['win_pct']}%"
+                + (" (표본 부족 — 단정 금지)" if worst["low_sample"] else ""),
+                "Replay Lab 가동 시 1순위 재검·개선 후보입니다. 그 전에는 관찰만(성급한 OFF 금지 — 페이퍼로 돌려 학습).")
+        if best["net_r"] > 0 and best["n"] >= 10:
+            add("정보", f"기여 1위 전략: {best['engine']}",
+                f"최근 표본 {best['n']}건 · 합계 {best['net_r']:+.2f}R · 승률 {best['win_pct']}%"
+                + (" (표본 부족)" if best["low_sample"] else ""),
+                "이 전략이 잘 먹는 레짐·시간대를 넓히는 변형이 신규 전략 1순위 아이디어입니다.")
+
+    # R6 — 관망(abstain) 병목
+    missed = review.get("missed") or {}
+    abstain = (missed.get("abstain_top") or [])
+    if abstain:
+        top_a = abstain[0]
+        add("정보", "진입 못 한 최다 사유 (관망)",
+            f"{top_a.get('label') or top_a.get('reason')} {top_a.get('count')}건 (최근 scan 기준).",
+            "'필수 근거 부족'이 1위면 전략이 요구하는 관측 필드 대비 실제 캡처가 모자란 것 — 관측 소스 점검이 전략 추가보다 먼저입니다.")
+
+    # R7 — 셀 졸업(학습 진행)
+    calibration = status.get("calibration") or {}
+    if calibration.get("reason"):
+        add("정보", "학습 셀 졸업 상태", str(calibration.get("reason")),
+            "졸업 전 셀은 보수 prior로 눌려 있습니다 — 표본이 답이므로 봇을 돌리는 것 자체가 개선입니다.")
+
+    # 현재 다이얼 오버라이드 (runtime_tuning.json — 없으면 전부 코드 기본값)
+    overrides = None
+    try:
+        if _TUNING_FILE.exists():
+            overrides = json.loads(_TUNING_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        overrides = None
+
+    return {
+        "available": True,
+        "insights": insights,
+        "strategies": strategies[::-1],   # 표는 좋은 순
+        "dial_overrides": overrides,
+        "dial_note": "다이얼 변경 = config/runtime_tuning.json 수정 후 ./ctl bot restart (키·범위 SSOT = infra/config.py NUMERIC_TUNING_KEYS · 등록 안 된 키는 부팅 실패).",
+        "note": "규칙 기반 제안 — 근거 수치는 전부 원장 인용 · 봇 매매에 영향 없음. 최종 판단은 대표님.",
+    }
+
+
+# ── 성과 차트 시리즈 (구 대시보드 4종의 경량 추출) ────────────────────────────
+
+def perf_series(reader) -> dict:
+    account = reader.v3_account(50)
+    if not account.get("available"):
+        return {"available": False}
+    daily = [
+        {"date": d.get("date"), "pnl": d.get("pnl"), "cumulative": d.get("cumulative"), "segment": d.get("segment")}
+        for d in (account.get("daily") or [])
+    ]
+    growth = account.get("growth") or {}
+    mtm = account.get("mtm") or {}
+    mtm_meta = mtm.get("meta") or {}
+    growth_meta = growth.get("meta") or {}
+    recon = (mtm.get("reconstruction_check") or {})
+    return {
+        "available": True,
+        "daily": daily[-120:],
+        "growth_curve": (growth.get("curve") or [])[-240:],
+        "growth_benchmark": (growth.get("benchmark_btc") or [])[-240:],
+        "underwater": (growth.get("underwater") or [])[-240:],
+        "mtm_curve": (mtm.get("curve") or [])[-500:],
+        "growth_label": growth.get("label"),
+        # KPI·배지 (구 대시보드 meta의 앱 축약 — 판정 문장은 리더 인용, 재작성 금지)
+        "kpi": {
+            "final_equity": mtm_meta.get("final_equity"),
+            "unrealized_now": mtm_meta.get("unrealized_now"),
+            "max_drawdown_pct": mtm_meta.get("max_drawdown_pct"),
+            "alpha_vs_btc_pct": growth_meta.get("alpha_vs_btc_pct"),
+            "alpha_blank_reason": growth_meta.get("alpha_blank_reason"),
+            "reconstruction_verified": recon.get("verified"),
+        },
+    }
+
+
+__all__ = ["SYMBOLS", "markets_payload", "observe_payload", "perf_series"]

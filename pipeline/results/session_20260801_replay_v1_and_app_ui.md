@@ -1,0 +1,85 @@
+# 세션 결과 — 11_replay R0 완료 + R1 착수(번들 스키마) + 앱 네이티브화·신 UI (2026-08-01)
+
+> 대표님 지시: "백테스터부터 빨리. 전략-시나리오-매매(관리) 한 세트. 동적 관리 폐기 → 전략별 매뉴얼.
+> 자연어→전략 생성. 백테스터는 앱 안의 기능(로딩→메인→브리핑/자동매매/성과/백테스트, 디자인 스킬로 세련되게)."
+
+## 완료
+
+**R0 조사 2건** — ①REPLAY_LAB_DESIGN 판정표(가능성 확정: virtual-clock 차단 = `ticks.py:312` 한 줄 · 설계 stale 5건 정정 · 데이터 1차 소스 = Binance 공개 아카이브 확정) ②SYSTEM_AUDIT 전수 3분류(결함17/미배선15/설계선택6/반증5 · RL흡수13/RL선행16/독립21) — 원장: `session_20260801_system_audit_triage.md` · `11_replay/research.md`.
+
+**lead 판정 3건** — 패키지=`auto_trade/replay/` 단일 · **매뉴얼 실행기=프로덕션 `manage/playbook.py` 소유**(replay는 import — 관리자 이원화 금지) · `ticks.py:312`는 R1-2+2렌즈.
+
+**R1-1 번들 스키마 착지** — `manage/playbook.py`(ManagementPlaybook: 선언 스텝 2어휘 PARTIAL_EXIT/MOVE_STOP, 오름차순·중복금지·합<1·no-retreat 불변식, digest) + `replay/bundle.py`(StrategyBundle = strategy_id ref + 매뉴얼 실물 + overrides, digest=재현성 축) + 계약 테스트 7 green.
+
+**앱 네이티브화 + 신 UI** —
+- `desktop/CryptoTraderShell.swift` + `build_desktop_app.sh`: swiftc arm64 네이티브 창(WKWebView, JS confirm/prompt→NSAlert 구현 — 미구현 시 제어 버튼 전멸이라 필수), 크롬 의존 폐지. 스모크: 네이티브 프로세스 기동→ensure 체인→**대시보드 HTTP 200**(Rosetta 사고 재발 0).
+- `scripts/ops/desk_ui.html`: 대표님 스펙 그대로 — 부트 시퀀스(실프로브 연동 캔들 로딩, 시그니처) → 메인(계기 4 + 세로 메뉴, 키 0~4) → 브리핑/성과 자체 렌더(실키 대조 프록시 `/api/overview`·`/api/briefing`) → 백테스트 페이지(자연어 입력 → `data/replay/bundle_drafts.jsonl` append 큐 실배선). 디자인 = frontend-design 스킬(호박광/모노 워드마크/국내 손익색 빨강수익·파랑손실). 스크린샷 검증.
+- desk `--ensure`가 대시보드 자동 기동 흡수(빈 화면 원천 차단), 스모크 후 전부 정지 복원(봇·대시보드·데스크 OFF — 대표님 지시 상태).
+
+## 검증
+- `pytest tests/auto_trade` → **5,179 passed**(+7 번들/매뉴얼 계약) · desk 계약 테스트 6 passed · desk 스모크(신 UI 서빙·overview 정직 false·draft 저장) 출력 인용 완료.
+- 검수 채널: 스키마 슬라이스는 자체 검증만(self-reviewed) — R1-2(ticks 수정)부터 2렌즈 필수로 계약됨.
+
+## 다음 (R1-2~R1-8 — plan.md 큐)
+VirtualClock+HistoricalTransport → build_runtime(weapons=)+inert notifier → DatasetManifest+아카이브 다운로더 → driver+격리 store → 매뉴얼 실행기 → 종단 리포트 → 재현성 계약.
+
+[남은 위험] 앱 실행 시 macOS가 미서명(ad-hoc) 앱 첫 실행 확인을 물을 수 있음(우클릭→열기 1회) · 데스크 상태는 대시보드 OFF면 전부 미확인(bot_alive 프로세스 프로브 = A-트랙 큐) · 렉 수술 미착수(자동매매 페이지의 대시보드 임베드는 수술 전까지 무거움).
+
+## 2차 정정 반영 (같은 날 — 대표님 UI 피드백 + 대시보드 은퇴 확정)
+
+- **대시보드 은퇴 1단계**: "대시보드 내용을 앱에 구현, 대시보드는 없어질 것" 확정 → desk가 `crypto_reader`
+  **인프로세스 직독**으로 전환(HTTP 프록시·iframe·자동기동·dash 버튼 전부 제거). 실측: reader는 순수 stdlib이고
+  인프로세스 v3_admin 0.91s — 구 15s+ 렉은 웹서버 껍데기 문제였음(은퇴 = 렉 해소). 부수 봉합 2건: bot_alive
+  프로세스 프로브 1순위(잔상 오표시)·self-deadlock 실사고(비재진입 Lock 재진입 → RLock, 실측으로 발견).
+- **UI v2 (애플 디자인, apple-design 스킬)**: 허브 홈 = 가운데 정렬 세로 메뉴(대표님 정정 스펙) · 뉴트럴 다크
+  ·SF 대형 타이포·press 즉시 피드백·reduced-motion/transparency 대응 · 페이지 = 반투명 툴바.
+- **브리핑 한글화**: 서버측 문장 조립(`_briefing`) — 오늘 성적/진입/놓친 것(관망·기각 사유 상위, 한국어 라벨)/
+  반복 패턴(detail 문장)/최근 7일 net-R 표. JSON 덤프 폐지.
+- **검증**: 스크린샷 3면(허브·브리핑·자동매매) — kill 시각 키 버그(`tripped_at`→`kill_tripped_at`)를 스크린샷으로
+  발견·수정 · desk 계약 테스트 6/6 · 종료 후 전부 정지 복원. 대시보드 은퇴 2단계(껍데기 파일 제거)는 앱 상주
+  안정 확인 후 별도 슬라이스(plan A-트랙 큐).
+
+## 3·4차 지시 반영 (같은 날 — 헤지펀드 브리핑·관찰 페이지·성과 차트·전체 이식 방침)
+
+- **데이터 어댑터 신설** `scripts/ops/desk_data.py`: 한글 번역 사전(레벨 종류·레짐·오버레이·판정 근거 — 영어
+  변수명 표시층 노출 금지 SSOT) · 관찰 payload(스냅샷 직독+Binance 공개 GET 시세/펀딩/OI, TTL 캐시) ·
+  마켓 payload(야후 미장 6지수·크립토 보드·코인게코 도미넌스·경제 캘린더=봇 macro_calendar 재사용·뉴스 RSS
+  이중소스) · 성과 시리즈(daily/mtm/growth/underwater/benchmark). 공개 호스트 = infra/endpoints SSOT 파생
+  (safety_invariant_check PASS — 하드코딩 경고 4건 원천 해소).
+- **UI**: 관찰 페이지 신설(심볼 탭 6·TradingView 그리기 차트·지지/저항/매물대/TF수급/근거 전부 한글) ·
+  브리핑 상단 시장 4카드 · 성과 캔버스 차트 4종(라이브러리 0).
+- **검증**: 어댑터 라이브 실측(BTC 62,929 −3.0%·S&P +1.05%·도미넌스 56.2%·NFP D-6.6·뉴스 6건) + 스크린샷
+  4면(관찰 상/하단·브리핑·성과 차트) + safety PASS + desk 테스트 6/6.
+- **전체 이식 방침**: 전수 판정표(완료12·유지1·변형24·폐기22 + 미배선 3건) =
+  `session_20260801_dashboard_migration_inventory.md` — 변형 24가 은퇴 2단계의 실행 큐.
+
+## 5차 지시 — 변형 24 이식 (같은 날)
+
+- **한글 사전 3종 신설**(`desk_data.py` — 표시층 영어 0 원칙의 SSOT): 관리 상황 27종(SITUATION_KR)·액션 9종·
+  게이트 거절 사유 25종·청산 액션. 실측 예: "구조 무효화 → 전량 청산 · 채택", "KILL 스위치 활성 · 낙폭 한도".
+- **자동매매**: 오늘 산출량(KST 게이트/체결/관리 — 3축 0이면 경보) · 시나리오 큐 8행 · 게이트 최근 8+거절
+  상위("동일 심볼 포지션 보유 29,730건") · 관리 저널 10 · 셀 졸업 · 재발 감사 · 로그 tail(/api/logs).
+- **관찰**: 봇 시야 캔들차트(경량 캔버스 — 15분봉 96 + 지지/저항/매물대 점선 한글 라벨 + 도면 손절/익절 +
+  진입▲청산▼ 마커 = 죽은 chart_markers를 shadow_account_fills 직독으로 재배선) · 활성 도면 카드 · 파생 관측 카드.
+- **성과**: KPI 6(수익률·시가평가·미실현·최대낙폭·BTC 알파 −10.5%·재구성 검증됨 배지) · 먼지 구분 · 아쉬운
+  청산 복기 카드. **브리핑**: 심볼별 성적 · 뉴스 = 봇 수집 우선(RSS 폴백).
+- **실사고 1건**: innerHTML 직후 캔버스 렌더 → clientWidth 0 빈 차트 — rAF 2중 지연으로 봉합(성과 차트 동일
+  클래스 전수 적용). 검증 = 스크린샷(캔들차트+TV·게이트 표) · desk 테스트 6/6 · safety PASS · 전부 정지 복원.
+
+## 6차 지시 — 봇 시야 차트 TF 정합 + UI 전면 개편 (같은 날)
+
+**[원인]** ①차트의 "근거 없는 근접 저항선"(대표님 실지적) = 표시층이 LevelBook 전 TF를 무필터 덤프 —
+실측: 현재가 −0.005%의 "지지"는 5m 잔요철, 진짜 구조 지지는 4h −0.19%. 봇 자체는 이미 방어됨
+(관리층 구조 읽기 = `levels/query.py:84` H1 하한 · TP = 경제 하한 0.303%). ②세로 장문·빈칸·촌스러움 =
+860px 센터+1열 스택(진단 SSOT = desktop/DESK_UI_CRITIQUE.md).
+
+**[수정]** 서버 = `_levels_kr`에 structural 플래그(봇 SSOT 거울) · TF별 klines(15m/1h/4h)+RSI(14) ·
+exit_reviews verdict 조인 · desk_brief(AI 해석) 배선. UI = 풀블리드 1560px·2열 관제 그리드·KPI 스트립
+전면 개편 + 봇 시야 차트 v2(TF 셀렉터·구조 진하게+TF 라벨/단기 흐리게·라벨 충돌 회피·거래량 밴드·
+진입밴드 음영·TV interval 동기). 버그 3 = TTL sentinel 42억분 · 승률 x100(구 코드 유래, 실측 51.0%) ·
+perf 스트립 fetch 경합.
+
+**[검증]** 스크린샷 4면(관찰 15m/4h·브리핑·자동매매·성과) · API 실측(momentum {15m:44.9,1h:34.2,4h:36.9} ·
+verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6/6 · safety PASS. **[잔여]** 봇쪽 근본 =
+240-bin 과분할 소스 수리(query.py 주석 "별도 캠페인" — Replay Lab 후 후보) · 포지션 확장 필드 실물 검증은
+봇 가동 후. 데스크는 새 UI로 가동 유지(대표님 열람 중 — 앱 리로드만 하면 반영).

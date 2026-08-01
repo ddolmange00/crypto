@@ -1,0 +1,663 @@
+"""CRYPTO 데스크탑 앱 서버 — CryptoTrader.app의 유일한 데이터·제어면 (:9103).
+
+대표님 확정(2026-08-01): "대시보드 내용을 이 앱에다가 구현 — **대시보드는 이제 없어질거야.**"
+데이터는 `dashboard/crypto_reader.py`(순수 stdlib·sqlite ro)를 인프로세스로 직접 호출한다 —
+읽기 로직은 복제하지 않고(이원화 금지), 은퇴 대상은 FastAPI/uvicorn 웹서버 껍데기(:9102)뿐.
+
+* GET  ``/``            — 앱 UI(``desk_ui.html``: 로딩→홈/브리핑/자동매매/성과/백테스트).
+* GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
+* GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` — 구 대시보드 내용의 앱 자체 데이터면.
+* POST ``/api/ctl``     — {target: bot, action: start|stop|restart} → ``./ctl`` 위임.
+* POST ``/api/kill``    — {op: manual|clear, reason} → ``python3 -m auto_trade.app kill-manual/clear``.
+* POST ``/api/bundle_draft`` — 자연어 전략 초안 큐(Replay Lab 입력 대기열).
+
+안전 계약:
+* **바인드 = 127.0.0.1 고정** (외부 노출 없음). 모든 제어는 기존 운영 SSOT(``./ctl``·app CLI)로
+  위임만 한다 — 이 파일에 프로세스 kill/nohup 로직 없음(5-OPS 준수).
+* **localhost CSRF 방어**: POST는 커스텀 헤더 ``X-Crypto-Desk: 1`` 필수(교차 출처 JS는 preflight
+  없이 커스텀 헤더를 붙일 수 없고, 이 서버는 CORS를 일절 승인하지 않으므로 외부 웹페이지가
+  버튼을 대신 누를 수 없다) + Origin 헤더가 있으면 same-origin만 허용.
+* 봇 기동/정지 버튼은 대표님이 직접 누르는 채널이다 — runtime 시작 승인 규율의 *실행 방법*이지
+  자동 기동이 아니다(데스크는 스스로 봇을 시작하지 않는다).
+* macOS 알림: 배경 폴러가 v3_status를 읽어 kill 래치 변화·열린 포지션 수 변화를
+  ``osascript display notification``으로 미러링(관측 전용, 봇 코드 무접촉).
+
+실행: ``python3 scripts/ops/crypto_desk.py`` (포그라운드) / ``--ensure`` (이미 떠 있으면 0으로
+종료, 아니면 자식으로 분리 기동 — CryptoTrader.app 런처가 쓰는 모드).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CTL = PROJECT_ROOT / "ctl"
+DESK_HOST = "127.0.0.1"
+DESK_PORT = int(os.environ.get("CRYPTO_DESK_PORT") or 9103)
+# (2026-08-01 대표님 확정) 대시보드 프로세스는 은퇴 수순 — 데스크는 :9102에 어떤 의존도 없다.
+_CTL_TIMEOUT_SECONDS = 120.0  # ctl bot restart는 graceful 유예+SIGKILL escalate까지 품는다
+_NOTIFY_POLL_SECONDS = 10.0
+
+_ALLOWED_CTL = {("bot", "start"), ("bot", "stop"), ("bot", "restart")}
+
+
+# ── 데이터 = crypto_reader 인프로세스 직독 (2026-08-01 대표님 확정: 대시보드 은퇴) ──────────
+# "대시보드 내용을 이 앱에다가 구현 — 대시보드는 이제 없어질거야." 읽기 로직은 복제하지 않고
+# dashboard/crypto_reader.py(순수 stdlib·sqlite ro)를 이 프로세스가 직접 호출한다(이원화 금지 —
+# 은퇴 대상은 FastAPI/uvicorn 웹서버 껍데기뿐). 실측: v3_admin 0.91s·v3_account 0.4s·
+# daily_review 0.01s — 구 HTTP 경유(15s+ 관측)의 렉이 여기서 해소된다.
+import sys as _sys
+
+if str(PROJECT_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(PROJECT_ROOT))
+
+_READER = None
+# RLock 필수: _cached가 락을 쥔 채 producer→_reader()로 재진입한다(2026-08-01 self-deadlock 실사고).
+_READER_LOCK = threading.RLock()
+_CACHE: dict = {}
+_CACHE_TTL_SECONDS = 5.0
+
+
+def _reader():
+    global _READER
+    with _READER_LOCK:
+        if _READER is None:
+            from config.settings import Settings
+            from dashboard.crypto_reader import CryptoReader
+
+            _READER = CryptoReader(str(Settings.crypto_dashboard_path))
+        return _READER
+
+
+def _cached(key: str, producer):
+    """섹션별 TTL 캐시 + 단일 비행(stampede 방지) — 실패 = None(미확인, False 위장 금지)."""
+    now = time.monotonic()
+    hit = _CACHE.get(key)
+    if hit is not None and now - hit[0] < _CACHE_TTL_SECONDS:
+        return hit[1]
+    with _READER_LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _CACHE_TTL_SECONDS:
+            return hit[1]
+        try:
+            value = producer()
+        except Exception:
+            value = None
+        _CACHE[key] = (time.monotonic(), value)
+        return value
+
+
+def _fetch_v3_admin(timeout: float = 5.0) -> dict | None:
+    """kill·open_positions·liveness·프로세스 — reader 인프로세스 직독(구 HTTP 프록시 대체)."""
+    del timeout
+    return _cached("v3_admin", lambda: _reader().v3_admin())
+
+
+def _overview() -> dict:
+    """성과 페이지 데이터 — v3_account 경량 정규화(실키 대조: crypto_reader.py:2232-2262)."""
+    raw = _cached("v3_account", lambda: _reader().v3_account(15))
+    if raw is None or not raw.get("available"):
+        return {"available": False}
+    account = raw.get("account") or {}
+    summary = raw.get("summary") or {}
+    import desk_data
+    raw_exits = (raw.get("exits") or [])[:15]
+    verdicts = desk_data.exit_verdicts({row.get("position_id") for row in raw_exits})
+    exits = []
+    for row in raw_exits:
+        verdict = verdicts.get(row.get("position_id")) or {}
+        exits.append({
+            "symbol": row.get("symbol"),
+            "side": "롱" if str(row.get("side") or "").lower() == "long" else "숏",
+            "net_r": row.get("net_r"),
+            "reason": desk_data.EXIT_REASON_KR.get(row.get("exit_reason"), row.get("exit_reason")),
+            "is_dust": row.get("is_dust"),
+            "closed_at": row.get("ts"),
+            "verdict": verdict.get("verdict"),
+            "verdict_kr": verdict.get("verdict_kr"),
+            "regret_kind_kr": verdict.get("regret_kind_kr"),
+        })
+    seed = account.get("seed")
+    balance = account.get("balance")
+    return_pct = None
+    if isinstance(seed, (int, float)) and seed and isinstance(balance, (int, float)):
+        return_pct = round((balance / seed - 1.0) * 100.0, 2)
+    # 아쉬운 청산 상세(먹을때크게 추적) — daily_review graded 재사용(재판정 0)
+    regret_items = []
+    try:
+        review = _cached("daily_review", lambda: _reader().daily_review()) or {}
+        regret_items = (((review.get("graded") or {}).get("today") or {}).get("regret_items") or [])[:8]
+    except Exception:
+        regret_items = []
+    return {
+        "available": True,
+        "account": {
+            "seed": seed,
+            "balance": balance,
+            "return_pct": return_pct,
+            "total_realized_net": account.get("total_realized_net"),
+            "today_realized": account.get("today_realized"),
+        },
+        "summary": {
+            "real_closed": summary.get("real_closed"),
+            "dust_closed": summary.get("dust_closed"),
+            "total_closed": summary.get("total_closed"),
+            "win_rate_real": summary.get("win_rate_real"),
+            "avg_r_real": summary.get("avg_r_real"),
+        },
+        "open_count": len(raw.get("open_positions") or []),
+        "recent_exits": exits,
+        "regret_items": regret_items,
+    }
+
+
+def _briefing() -> dict:
+    """일일 브리핑 — daily_review를 **읽을 수 있는 한국어 문장**으로 조립 (대표님 2026-08-01:
+    "저장된 파일내용 그대로 읽는게 아니라 한글로 알아볼 수 있게"). 값은 전부 봇 원장 인용 —
+    문장은 포장일 뿐 재판정·가공 수치 없음. 실키 대조 = daily_review 실측 shape(2026-08-01)."""
+    raw = _cached("daily_review", lambda: _reader().daily_review())
+    if raw is None:
+        return {"available": False}
+
+    def _r(x):  # net-R 표기
+        return f"{x:+.2f}R" if isinstance(x, (int, float)) else "미확인"
+
+    sections = []
+
+    graded = (raw.get("graded") or {})
+    today = graded.get("today") or {}
+    lines = []
+    if not graded.get("available"):
+        lines.append(f"채점 데이터를 읽지 못했습니다 — {graded.get('reason') or '사유 미확인'}.")
+    elif not today.get("count"):
+        lines.append("오늘 채점된 청산이 없습니다. 봇이 돌기 시작하면 청산마다 잘함/아쉬움이 여기 쌓입니다.")
+    else:
+        lines.append(
+            f"청산 {today['count']}건 채점 — 잘한 청산 {today.get('good', 0)}건 · "
+            f"아쉬운 청산 {today.get('regret', 0)}건 · 판정 불가 {today.get('unevaluable', 0)}건."
+        )
+        if today.get("net_r_sum") is not None:
+            lines.append(f"오늘 합계 { _r(today['net_r_sum']) } (표본 {today.get('net_r_n', 0)}건).")
+        kinds = today.get("regret_kinds") or {}
+        if kinds:
+            top = sorted(kinds.items(), key=lambda kv: -kv[1])[:3]
+            lines.append("아쉬움 유형: " + " · ".join(f"{k} {v}건" for k, v in top) + ".")
+    sections.append({"title": "오늘 성적", "lines": lines})
+
+    entries = (raw.get("entries") or {})
+    etoday = entries.get("today") or {}
+    lines = []
+    if not entries.get("available"):
+        lines.append(f"진입 데이터를 읽지 못했습니다 — {entries.get('reason') or '사유 미확인'}.")
+    elif not etoday.get("count"):
+        lines.append("오늘 진입이 없습니다.")
+    else:
+        symbols = etoday.get("symbols") or {}
+        detail = ", ".join(f"{sym} {n}건" for sym, n in sorted(symbols.items(), key=lambda kv: -kv[1]))
+        lines.append(f"오늘 진입 {etoday['count']}건 — {detail}.")
+    sections.append({"title": "오늘 진입", "lines": lines})
+
+    missed = (raw.get("missed") or {})
+    lines = []
+    zero = missed.get("zero_entry_symbols") or []
+    if zero:
+        lines.append("오늘 한 번도 진입하지 않은 심볼: " + ", ".join(zero) + ".")
+    for bucket, name in (("abstain_top", "관망(abstain)"), ("reject_top", "기각(reject)")):
+        rows = (missed.get(bucket) or [])[:3]
+        if rows:
+            ranked = " · ".join(f"{row.get('label') or row.get('reason')} {row.get('count')}건" for row in rows)
+            lines.append(f"{name} 사유 상위: {ranked}.")
+    if not lines:
+        lines.append(missed.get("reason") or "놓친 것 집계를 만들 데이터가 아직 없습니다.")
+    if missed.get("scope_note"):
+        lines.append(f"집계 범위: {missed['scope_note']}")
+    sections.append({"title": "놓친 것", "lines": lines})
+
+    patterns = raw.get("repeat_patterns") or []
+    lines = [
+        (("🔁 " if p.get("repeat") else "") + (p.get("detail") or p.get("label") or ""))
+        for p in patterns
+        if isinstance(p, dict)
+    ] or ["감지된 반복 패턴이 없습니다."]
+    sections.append({"title": "반복 패턴", "lines": lines})
+
+    # 심볼별 성적 (drBySymbol 이식)
+    by_symbol = ((graded.get("today") or {}).get("by_symbol") or {})
+    if by_symbol:
+        lines = [
+            f"{sym}: 청산 {v.get('count', 0)}건 · net {v.get('net_r_sum'):+.2f}R" if isinstance(v.get("net_r_sum"), (int, float))
+            else f"{sym}: 청산 {v.get('count', 0)}건"
+            for sym, v in sorted(by_symbol.items())
+            if isinstance(v, dict)
+        ]
+        sections.append({"title": "심볼별 성적", "lines": lines})
+
+    recent = [
+        {"date": d.get("date"), "count": d.get("count"), "net_r_sum": d.get("net_r_sum")}
+        for d in (graded.get("recent_days") or [])[:7]
+        if isinstance(d, dict)
+    ]
+
+    # AI 데스크 해석 — 로컬 LLM(ollama_desk_brief) 관측 해석 store 인용(봇 매매 미사용, caveats
+    # 라벨 필수 — 대시보드 이식 인벤토리의 desk_brief 항목). 미생성이면 blank_reason 정직 표기.
+    ai = None
+    try:
+        from dashboard.crypto_reader import _build_desk_brief
+        brief = _cached("desk_brief", _build_desk_brief) or {}
+        if brief.get("market_thesis") or brief.get("blank_reason"):
+            ai = {
+                "thesis": brief.get("market_thesis"),
+                "us_impact": brief.get("us_impact_on_crypto"),
+                "event_watch": brief.get("event_watch"),
+                "caveats": brief.get("caveats"),
+                "model": brief.get("model"),
+                "generated_at": brief.get("generated_at_utc"),
+                "blank_reason": brief.get("blank_reason"),
+            }
+    except Exception:
+        ai = None
+
+    return {
+        "available": True,
+        "kst_day": raw.get("kst_day"),
+        "sections": sections,
+        "recent_days": recent,
+        "today_net_r": today.get("net_r_sum"),
+        "today_exit_count": today.get("count"),
+        "ai": ai,
+        "note": raw.get("note"),
+    }
+
+
+_DRAFTS_PATH = PROJECT_ROOT / "data" / "replay" / "bundle_drafts.jsonl"
+
+
+def _save_bundle_draft(text: str) -> dict:
+    """자연어 전략 초안 큐(append-only JSONL) — Replay Lab 자연어 생성기의 입력 대기열."""
+    text = text.strip()
+    if not text:
+        return {"error": "empty draft"}
+    if len(text) > 8000:
+        return {"error": "draft too long (8000자 한도)"}
+    _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    existing = 0
+    if _DRAFTS_PATH.exists():
+        with open(_DRAFTS_PATH, "r", encoding="utf-8") as handle:
+            existing = sum(1 for _ in handle)
+    import datetime as _dt
+
+    record = {
+        "draft_id": existing + 1,
+        "text": text,
+        "created_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "status": "queued",
+    }
+    with open(_DRAFTS_PATH, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"draft_id": record["draft_id"]}
+
+
+def _run_ctl(target: str, action: str) -> dict:
+    proc = subprocess.run(
+        [str(CTL), target, action],
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=_CTL_TIMEOUT_SECONDS,
+    )
+    tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-12:])
+    return {"code": proc.returncode, "output": tail}
+
+
+def _run_kill(op: str, reason: str) -> dict:
+    if op == "manual":
+        cmd = [sys.executable, "-m", "auto_trade.app", "kill-manual", "--reason", reason or "desk"]
+    elif op == "clear":
+        cmd = [sys.executable, "-m", "auto_trade.app", "kill-clear"]
+    else:
+        return {"code": 2, "output": f"unknown kill op: {op}"}
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(PROJECT_ROOT / "00_auto_trade" / "src")
+    proc = subprocess.run(
+        cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=30.0, env=env
+    )
+    tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-8:])
+    return {"code": proc.returncode, "output": tail}
+
+
+def _notify(title: str, message: str) -> None:
+    """macOS 네이티브 알림 — 실패해도 조용히(관측 전용, 어떤 경로도 막지 않는다)."""
+    try:
+        script = 'display notification "{}" with title "{}"'.format(
+            message.replace("\\", " ").replace('"', "'"),
+            title.replace("\\", " ").replace('"', "'"),
+        )
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5.0)
+    except Exception:
+        pass
+
+
+class _NotifierState:
+    def __init__(self) -> None:
+        self.kill_active: bool | None = None
+        self.open_positions: int | None = None
+
+
+def _extract(admin: dict) -> tuple[bool | None, int | None, bool | None]:
+    """v3_admin payload에서 (kill 활성, 열린 포지션 수, 봇 생존)을 보수적으로 뽑는다.
+
+    실코드 대조(crypto_reader.py 2026-08-01): kill(kill_entries)·open_positions=int|None·
+    processes.counts.bot(직접 프로세스 프로브)·liveness={"signals":[{age_min,...}]}.
+    bot_alive 1순위 = 프로세스 프로브(2026-08-01 잔상 오표시 실사고 봉합 — durable 흔적은
+    봇이 죽어도 5분간 신선하다), 2순위 = 흔적 나이. 판독 불가 = None(미확인) — False 위장 금지.
+    """
+    kill_active: bool | None = None
+    positions: int | None = None
+    bot_alive: bool | None = None
+    try:
+        kill = admin.get("kill") or {}
+        if kill.get("available"):
+            entries = kill.get("kill_entries")
+            kill_active = bool(entries) if entries is not None else None
+    except Exception:
+        kill_active = None
+    raw = admin.get("open_positions")
+    if isinstance(raw, int):
+        positions = raw
+    try:
+        processes = admin.get("processes") or {}
+        bot_count = (processes.get("counts") or {}).get("bot")
+        if processes.get("available") and isinstance(bot_count, int):
+            bot_alive = bot_count > 0
+    except Exception:
+        bot_alive = None
+    if bot_alive is None:
+        try:
+            signals = (admin.get("liveness") or {}).get("signals") or []
+            ages = [
+                sig.get("age_min")
+                for sig in signals
+                if isinstance(sig, dict) and isinstance(sig.get("age_min"), (int, float))
+            ]
+            if ages:
+                bot_alive = min(ages) < 5.0
+        except Exception:
+            bot_alive = None
+    return kill_active, positions, bot_alive
+
+
+def _notifier_loop(state: _NotifierState) -> None:
+    while True:
+        time.sleep(_NOTIFY_POLL_SECONDS)
+        admin = _fetch_v3_admin()
+        if admin is None:
+            continue
+        kill_active, positions, _alive = _extract(admin)
+        if kill_active is not None and state.kill_active is not None and kill_active != state.kill_active:
+            _notify("CRYPTO 봇", "KILL 래치 활성 — 신규 진입 차단" if kill_active else "KILL 래치 해제")
+        if (
+            positions is not None
+            and state.open_positions is not None
+            and positions != state.open_positions
+        ):
+            delta = positions - state.open_positions
+            word = "진입" if delta > 0 else "청산"
+            _notify("CRYPTO 봇", f"포지션 {word} — 열린 포지션 {positions}개")
+        if kill_active is not None:
+            state.kill_active = kill_active
+        if positions is not None:
+            state.open_positions = positions
+
+
+# 구 내장 셸(대시보드 시대)은 제거(2026-08-01 via-negativa) — UI SSOT = desk_ui.html.
+_SHELL_HTML = (
+    "<!DOCTYPE html><html lang=\"ko\"><meta charset=\"utf-8\"><body style=\"background:#0A0E14;color:#E8E4D8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh\"><div><h2>UI 파일이 없습니다</h2><p>scripts/ops/desk_ui.html 이 없어 임시 화면을 표시합니다 — git 복원이 필요합니다.</p></div></body></html>"
+)
+
+
+class DeskHandler(BaseHTTPRequestHandler):
+    server_version = "CryptoDesk/1"
+
+    # same-origin 허용값 2형(safety S3, 2026-08-01): 대표님이 localhost로 열어도 403이 나지 않게.
+    _ALLOWED_ORIGINS = frozenset(
+        {f"http://127.0.0.1:{DESK_PORT}", f"http://localhost:{DESK_PORT}"}
+    )
+
+    def _reject_cross_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin and origin not in self._ALLOWED_ORIGINS:
+            self._json(403, {"error": "cross-origin rejected"})
+            return True
+        if self.headers.get("X-Crypto-Desk") != "1":
+            self._json(403, {"error": "missing desk header"})
+            return True
+        return False
+
+    def _security_headers(self) -> None:
+        # 클릭재킹 봉합(safety S2, 2026-08-01): 악성 페이지가 데스크를 iframe하면 프레임 내부
+        # 클릭이 same-origin fetch가 되어 커스텀 헤더 CSRF 방어를 우회한다 — 프레이밍 자체를
+        # 서버가 금지한다(브라우저 다이얼로그 정책 의존 제거).
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        # 포트 소유증명 서명(safety S2): --ensure가 9103 점유자를 재사용하기 전 이 헤더로
+        # "진짜 데스크"임을 확인한다(타 프로세스 점유 시 스푸핑 창 방지).
+        self.send_header("X-Crypto-Desk-Server", "1")
+
+    def _json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 65536:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def do_GET(self) -> None:  # noqa: N802 — http.server contract
+        if self.path == "/" or self.path.startswith("/index"):
+            # 신 UI(desk_ui.html)가 있으면 그걸, 없으면 구 셸(내장 문자열) — fail-soft.
+            ui_path = Path(__file__).resolve().parent / "desk_ui.html"
+            try:
+                body = ui_path.read_text(encoding="utf-8").encode("utf-8")
+            except OSError:
+                body = _SHELL_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/api/overview":
+            self._json(200, _overview())
+            return
+        if self.path == "/api/briefing":
+            self._json(200, _briefing())
+            return
+        if self.path == "/api/markets":
+            # 헤지펀드 브리핑 재료(미장·크립토·캘린더·뉴스) — desk_data가 섹션별 fail-soft 캐시 소유.
+            import desk_data
+            payload = desk_data.markets_payload()
+            # 봇 수집 뉴스(임팩트 관측 동반)가 있으면 우선, RSS는 폴백.
+            bot_items = desk_data.bot_news(_reader())
+            if bot_items:
+                payload["news"] = bot_items
+            self._json(200, payload)
+            return
+        if self.path.startswith("/api/observe"):
+            import urllib.parse
+            import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            symbol = (query.get("symbol") or ["BTCUSDT"])[0]
+            tf = (query.get("tf") or ["15m"])[0]
+            payload = desk_data.observe_payload(symbol)
+            payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf))
+            self._json(200, payload)
+            return
+        if self.path == "/api/insights":
+            # 자가발전 진단 — 규칙 기반 제안(desk_data 소유), 봇 매매 무영향.
+            import desk_data
+            payload = _cached("insights", lambda: desk_data.insights_payload(_reader()))
+            self._json(200, payload or {"available": False})
+            return
+        if self.path == "/api/perf_series":
+            import desk_data
+            payload = _cached("perf_series", lambda: desk_data.perf_series(_reader()))
+            self._json(200, payload or {"available": False})
+            return
+        if self.path == "/api/status":
+            admin = _fetch_v3_admin()
+            kill_active, positions, bot_alive = (
+                (None, None, None) if admin is None else _extract(admin)
+            )
+            self._json(200, {
+                "data_ok": admin is not None,
+                "bot_alive": bot_alive,
+                "kill_active": kill_active,
+                "kill_reason": ((admin or {}).get("kill") or {}).get("kill_reason"),
+                "open_positions": positions,
+            })
+            return
+        if self.path == "/api/trade":
+            # 자동매매 페이지 — 구 대시보드 계기판의 핵심 내용을 앱이 직접 소유(대시보드 은퇴).
+            import desk_data
+            admin = _fetch_v3_admin()
+            account = _cached("v3_account", lambda: _reader().v3_account(15)) or {}
+            if admin is None:
+                self._json(200, {"available": False})
+                return
+            extras = _cached("trade_extras", lambda: desk_data.trade_extras(_reader())) or {}
+            self._json(200, {
+                "available": True,
+                "kill": admin.get("kill"),
+                "liveness": admin.get("liveness"),
+                "processes": {
+                    "bot": (admin.get("processes") or {}).get("bot"),
+                    "counts": (admin.get("processes") or {}).get("counts"),
+                },
+                "recurrence": admin.get("recurrence"),
+                "open_positions": account.get("open_positions") or [],
+                **extras,
+            })
+            return
+        if self.path.startswith("/api/logs"):
+            import urllib.parse
+            import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._json(200, desk_data.logs_tail(
+                _reader(),
+                (query.get("name") or ["runtime"])[0],
+                min(int((query.get("lines") or ["120"])[0]), 400),
+                (query.get("level") or [""])[0],
+                (query.get("q") or [""])[0],
+            ))
+            return
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self._reject_cross_origin():
+            return
+        payload = self._read_body()
+        try:
+            if self.path == "/api/ctl":
+                target = str(payload.get("target", ""))
+                action = str(payload.get("action", ""))
+                if (target, action) not in _ALLOWED_CTL:
+                    self._json(400, {"error": f"disallowed: {target} {action}"})
+                    return
+                self._json(200, _run_ctl(target, action))
+                return
+            if self.path == "/api/kill":
+                self._json(200, _run_kill(str(payload.get("op", "")), str(payload.get("reason", ""))))
+                return
+            if self.path == "/api/bundle_draft":
+                self._json(200, _save_bundle_draft(str(payload.get("text", ""))))
+                return
+        except subprocess.TimeoutExpired:
+            self._json(504, {"error": "command timed out"})
+            return
+        except OSError as exc:
+            # ctl 실행권한/경로 문제(safety U1) — 연결 리셋 대신 정직한 오류로 표면화.
+            self._json(500, {"error": f"command failed to launch: {exc}"})
+            return
+        self._json(404, {"error": "not found"})
+
+    def log_message(self, fmt: str, *args) -> None:  # quiet by default
+        pass
+
+
+def _port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        return probe.connect_ex((DESK_HOST, port)) == 0
+
+
+def _desk_owns_port(port: int) -> bool:
+    """포트 점유자가 진짜 데스크인지 서명 헤더로 증명(safety S2 — crypto_ctl 소유증명 원칙).
+
+    타 로컬 프로세스가 9103을 점유 중이면 런처가 남의 페이지를 트레이딩 데스크로 제시하는
+    스푸핑 창이 열린다 — 서명 없으면 재사용하지 않고 명시 실패한다.
+    """
+    try:
+        with urllib.request.urlopen(f"http://{DESK_HOST}:{port}/api/status", timeout=3.0) as resp:
+            return resp.headers.get("X-Crypto-Desk-Server") == "1"
+    except Exception:
+        return False
+
+
+def serve() -> None:
+    server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
+    state = _NotifierState()
+    threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
+    print(f"crypto desk on http://{DESK_HOST}:{DESK_PORT} (data: crypto_reader in-process)")
+    server.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="CRYPTO desktop control desk")
+    parser.add_argument("--ensure", action="store_true",
+                        help="already-running이면 0 종료, 아니면 분리 기동(런처 전용)")
+    args = parser.parse_args()
+    if args.ensure:
+        # (2026-08-01) 대시보드 자동 기동 제거 — 데이터는 reader 인프로세스 직독이라 별도
+        # 프로세스가 필요 없다. 봇은 여전히 절대 자동 기동하지 않는다.
+        if _port_in_use(DESK_PORT):
+            if _desk_owns_port(DESK_PORT):
+                return
+            raise SystemExit(
+                f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
+                "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
+            )
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve())],
+            cwd=str(PROJECT_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        for _ in range(40):
+            if _port_in_use(DESK_PORT) and _desk_owns_port(DESK_PORT):
+                return
+            time.sleep(0.25)
+        raise SystemExit("desk did not come up within 10s")
+    serve()
+
+
+if __name__ == "__main__":
+    main()
