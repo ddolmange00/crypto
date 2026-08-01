@@ -217,3 +217,20 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
   공표 CHECKSUM 미대조.
 - 처리 계획: quant 렌즈 회신 합류 후 apply-now 3건 일괄 수정 + 회귀 테스트, defer는 R2 진행
   중 슬라이스 배정. 모델-독립 채널(grok/indie) 검수는 R2 성적표 국면에서 replay 전체 묶음으로.
+
+## 9c9c66ea quant 렌즈 회신 (2026-08-02) — S0/S1=0 · 전건 replay-scoped defer
+
+- rejected 6(수식 성립): SHORT MOVE_STOP 부호 손계산 일치 · r_unit 역산=동일 좌표계(상쇄오차 없음)
+  · Zeno 플로어 우회 산술 정당 · policy_version 위조 불가(현재) · 전략필터 fail-closed · lookahead 0.
+- **S2 accepted 3**: S2-A 오버레이 가드가 '조립 산출물'만 보고 '격자가 elect한 액션'을 못 봄 —
+  no_stop_candidate/CAS거부/REARM 틱에 발화해 abstain 사유·_record_stop_no_effect 증거행을 덮음 ·
+  S2-B fire-once가 initial(요청량)·(1-Σf) 비교라 격자 partial과 구분 불가(러너 플로어 아래로
+  over-shed 가능 + 격자 선반영 시 매뉴얼 무발화) · S2-C 부분체결 시 docstring 반대로 발화하고
+  스텝 비율 왜곡(요청량 base — S5-b ratchet은 체결 재베이스, playbook은 안 함).
+- S3 accepted 5: 침묵 무발화 3경로(D) · no-retreat이 다른 헬퍼 경유(CAS 없이 — 문구 과장)(E) ·
+  음수 stop_to_r 손실측 tighten이 r_unit abstain에 막힘(F) · magic-string 게이트(G — safety A3와
+  같은 축) · TP1 마커 소각(H — safety A1 교차 확인) · bundle_effect가 주입 기준 라벨(I).
+- uncertain 2: dust 경계 ulp raise 도달성(U1 — property test 대상) · ladder leg-2와 has_filled_add
+  상호작용(U2 — ladder 레인 probe).
+- **양 렌즈 합류 판정**: R2 배치(빈 playbook)는 오버레이 무발화라 성적표 비오염 — 배치 우선,
+  수정 슬라이스(가드 elect-기반 확장·fire-once 체결 base·타입 게이트·저널 3경로)는 R2 진행 중 배정.
