@@ -383,7 +383,16 @@ def _yahoo_quote(ticker: str):
     result = data["chart"]["result"][0]
     meta = result["meta"]
     price = meta.get("regularMarketPrice")
-    prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+    # 전일 종가 = 일봉 배열의 직전 봉. meta.chartPreviousClose는 '전일'이 아니라 5d 차트
+    # 범위의 기준 종가(≈5거래일 전)라 변화율이 주간 누적으로 부풀었다(2026-08-01 대표님
+    # 실지적 — 실측: VIX 전일 −6.4%인데 −14.4% 표시). 마지막 봉은 현재/최근 세션이므로
+    # 직전 봉(closes[-2])이 전일 종가다. 봉이 모자라면 구 기준으로 폴백(빈칸보다 정직 우선).
+    closes = [
+        c for c in ((result.get("indicators", {}).get("quote") or [{}])[0].get("close") or [])
+        if isinstance(c, (int, float))
+    ]
+    prev = closes[-2] if len(closes) >= 2 else (
+        meta.get("chartPreviousClose") or meta.get("previousClose"))
     change = None
     if isinstance(price, (int, float)) and isinstance(prev, (int, float)) and prev:
         change = (price - prev) / prev * 100.0
@@ -484,6 +493,24 @@ def markets_payload() -> dict:
 
 # ── 자동매매 페이지 확장 (게이트·시나리오·결정 저널·졸업 — 변형 24 이식) ────────
 
+def _scenario_display_state(scenario: dict) -> tuple[str, str]:
+    """시나리오 표시 상태 — reader status='active'여도 TTL 음수면 만료(원장 잔존).
+
+    반환: (state_key, state_kr). UI 기본 필터 = waiting/active 만.
+    """
+    ttl = scenario.get("ttl_min")
+    if isinstance(ttl, (int, float)) and ttl < 0:
+        return "expired", "만료"
+    raw = str(scenario.get("status") or "waiting").lower()
+    kr = {"waiting": "대기", "active": "활성", "expired": "만료", "invalidated": "무효화"}.get(raw, raw)
+    if raw in ("expired", "invalidated"):
+        return raw, kr
+    # durable status 가 active 이고 TTL 여유 있으면 대기로 표기(발화 전 큐)
+    if raw == "active":
+        return "waiting", "대기"
+    return raw or "waiting", kr or "대기"
+
+
 def trade_extras(reader) -> dict:
     """자동매매 페이지의 구 대시보드 이식분 — 전부 한글 라벨."""
     status = reader.v3_status()
@@ -491,6 +518,7 @@ def trade_extras(reader) -> dict:
     recent = [
         {
             "ts": str(row.get("ts") or "")[:16].replace("T", " "),
+            "ts_utc": str(row.get("ts") or ""),
             "decision": DECISION_VERDICT_KR.get(row.get("decision"), row.get("decision")),
             "deny": row.get("decision") == "deny",
             "strategy": row.get("strategy_id"),
@@ -511,9 +539,11 @@ def trade_extras(reader) -> dict:
 
     scenarios_block = status.get("scenarios") or {}
     queue = []
+    queue_state_counts: dict[str, int] = {}
     for scenario in (scenarios_block.get("scenarios") or []):
-        if scenario.get("status") != "active":
-            continue
+        # reader status 필터를 풀고 TTL 기반 표시 상태를 붙인다(만료 잔존 원장 정직 표기).
+        state_key, state_kr = _scenario_display_state(scenario)
+        queue_state_counts[state_kr] = queue_state_counts.get(state_kr, 0) + 1
         legs = scenario.get("plan_legs") or []
         leg = legs[0] if legs else {}
         queue.append({
@@ -521,19 +551,24 @@ def trade_extras(reader) -> dict:
             "side": "롱" if scenario.get("side") == "long" else "숏",
             "strategy": scenario.get("strategy_id"),
             "style": scenario.get("style"),
-            "entry_low": leg.get("entry_low"),
-            "entry_high": leg.get("entry_high"),
-            "stop": leg.get("stop_price") or scenario.get("stop_price"),
-            "tp1": leg.get("tp1_price") or scenario.get("tp1_price"),
+            "entry_low": leg.get("entry_low") if leg else scenario.get("entry_low"),
+            "entry_high": leg.get("entry_high") if leg else scenario.get("entry_high"),
+            "stop": (leg.get("stop_price") if leg else None) or scenario.get("stop_price"),
+            "tp1": (leg.get("tp1_price") if leg else None) or scenario.get("tp1_price") or scenario.get("tp1"),
             "ttl_min": scenario.get("ttl_min"),
+            "state": state_key,
+            "state_kr": state_kr,
+            "expired": state_key == "expired",
         })
-        if len(queue) >= 8:
+        if len(queue) >= 24:
             break
+    # by_state: leg 집계(원장) + 표시 상태 집계(TTL 거울) — UI는 display 우선
     by_state_kr = {"waiting": "대기", "expired": "만료", "active": "활성", "invalidated": "무효화"}
-    by_state = {
+    by_state_ledger = {
         by_state_kr.get(row.get("state"), row.get("state")): row.get("count")
         for row in (scenarios_block.get("by_state") or [])
     }
+    by_state = queue_state_counts or by_state_ledger
 
     decisions_raw = reader.v3_decisions(10)
     decisions = [
@@ -550,9 +585,21 @@ def trade_extras(reader) -> dict:
     calibration = status.get("calibration") or {}
     liveness = status.get("liveness") or {}
     return {
-        "gate": {"recent": recent, "top_reasons": top_reasons, "by_decision": by_decision,
-                 "available": bool(gate.get("available"))},
-        "scenario_queue": {"rows": queue, "by_state": by_state},
+        "gate": {
+            "recent": recent,
+            "top_reasons": top_reasons,
+            "by_decision": by_decision,
+            "available": bool(gate.get("available")),
+            # 누적 거절 상위는 전체 원장 — "지금 원인"으로 읽히면 안 됨(UI P0)
+            "top_reasons_scope": "원장 누적(전체 기간) — 오늘·현재 원인 아님",
+            "recent_scope": "최근 8건",
+        },
+        "scenario_queue": {
+            "rows": queue,
+            "by_state": by_state,
+            "by_state_ledger": by_state_ledger,
+            "default_filter": "live",  # live = 만료 제외
+        },
         "decisions": decisions,
         "calibration_note": calibration.get("reason"),
         "today": (liveness.get("today") or {}),
