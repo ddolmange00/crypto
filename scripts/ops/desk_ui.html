@@ -954,11 +954,21 @@ async function loadTrade() {
     const r = await fetch('/api/trade'); const j = await r.json();
     if (!j.available) { dataFail('trade-left', '자동매매', 'loadTrade'); return; }
     const kill = j.kill || {};
+    // 래치 사유별 해제 경로(실코드 SSOT = infra/kill.py): manual:만 '매매 ON' 버튼으로 풀린다.
+    // 재무 축(drawdown/daily_loss)·빈도 축은 자체 규칙(회복·새 KST 날·창 배수)으로만 — 버튼이
+    // 안 듣는데 켜져 보이면 거짓 UI다(2026-08-01 정직화).
+    const reason = String(kill.kill_reason || '');
+    const releaseHint = !kill.kill_entries ? ''
+      : reason.startsWith('manual:') ? ' · 해제 = 매매 ON 버튼'
+      : reason.startsWith('drawdown:') ? ' · 해제 = 낙폭 회복 시 자동(매매 ON 버튼 무효 — 한도는 risk.max_drawdown_fraction 다이얼)'
+      : reason.startsWith('daily_loss:') ? ' · 해제 = 새 KST 날 자동'
+      : (reason.startsWith('entry_rate:') || reason.startsWith('add_rate:')) ? ' · 해제 = 창 배수 시 자동'
+      : ' · 해제 = 운영 축(kill-clear --metric)';
     const killLine = kill.available === false
       ? '<span class="chip dim">KILL 미확인</span>'
       : (kill.kill_entries
-          ? `<span class="chip bad">KILL — ${kill.kill_reason || '활성'}</span> <span style="color:var(--tertiary);font-size:11.5px">${fmtUtcShort(kill.kill_tripped_at) || ''}</span>`
-          : '<span class="chip">KILL 해제</span>');
+          ? `<span class="chip bad">KILL — ${kill.kill_reason || '활성'}</span> <span style="color:var(--tertiary);font-size:11.5px">${fmtUtcShort(kill.kill_tripped_at) || ''}${releaseHint}</span>`
+          : '<span class="chip">KILL 해제 — 진입 허용</span>');
     const bot = (j.processes || {}).bot || {};
     const today = j.today || {};
     const todayZero = ['gate_decisions', 'fills', 'manage_decisions'].every(k => today[k] === 0);

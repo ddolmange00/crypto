@@ -704,33 +704,67 @@ def serve() -> None:
     server.serve_forever()
 
 
+def _ensure_observe_mode_bot() -> None:
+    """앱 실행 시 관측모드 자동 기동 (대표님 명시 지시 2026-08-01: "앱 켜면 봇 실행 안 되고
+    있었으면 관측모드로 자동 봇 실행").
+
+    안전 계약(자동 경로가 매매를 시작시키는 일은 구조적으로 불가):
+    * 봇이 이미 가동 중 → 불간섭(kill 상태 그대로 — 매매 중이면 매매 유지).
+    * 봇 미가동 + **kill 래치 활성** → ``./ctl bot start`` = 관측모드(진입 차단·관측/시나리오 가동).
+    * 봇 미가동 + kill 래치 없음/미확인 → 자동 기동 **안 함**(켜는 순간 매매 가능 상태이므로
+      앱의 '봇 시작' 버튼 = 대표님 수동 확인 채널만). 실패는 전부 조용히 무시하지 않고 stderr 1줄.
+    """
+    try:
+        with urllib.request.urlopen(f"http://{DESK_HOST}:{DESK_PORT}/api/status", timeout=8.0) as resp:
+            status = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"observe-mode autostart skipped: status probe failed ({exc})", file=sys.stderr)
+        return
+    if status.get("bot_alive") is True:
+        return
+    if status.get("kill_active") is not True:
+        print("observe-mode autostart skipped: kill latch not active — manual start only", file=sys.stderr)
+        return
+    try:
+        proc = subprocess.run(
+            [str(CTL), "bot", "start"], cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, timeout=_CTL_TIMEOUT_SECONDS,
+        )
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or ["(no output)"]
+        print(f"observe-mode autostart: ctl bot start rc={proc.returncode} — {tail[0]}", file=sys.stderr)
+    except Exception as exc:
+        print(f"observe-mode autostart failed: {exc}", file=sys.stderr)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="CRYPTO desktop control desk")
     parser.add_argument("--ensure", action="store_true",
                         help="already-running이면 0 종료, 아니면 분리 기동(런처 전용)")
     args = parser.parse_args()
     if args.ensure:
-        # (2026-08-01) 대시보드 자동 기동 제거 — 데이터는 reader 인프로세스 직독이라 별도
-        # 프로세스가 필요 없다. 봇은 여전히 절대 자동 기동하지 않는다.
+        # (2026-08-01) 대시보드 자동 기동 제거 — 데이터는 reader 인프로세스 직독.
         if _port_in_use(DESK_PORT):
-            if _desk_owns_port(DESK_PORT):
-                return
-            raise SystemExit(
-                f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
-                "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
+            if not _desk_owns_port(DESK_PORT):
+                raise SystemExit(
+                    f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
+                    "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
+                )
+        else:
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve())],
+                cwd=str(PROJECT_ROOT),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve())],
-            cwd=str(PROJECT_ROOT),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        for _ in range(40):
-            if _port_in_use(DESK_PORT) and _desk_owns_port(DESK_PORT):
-                return
-            time.sleep(0.25)
-        raise SystemExit("desk did not come up within 10s")
+            for _ in range(40):
+                if _port_in_use(DESK_PORT) and _desk_owns_port(DESK_PORT):
+                    break
+                time.sleep(0.25)
+            else:
+                raise SystemExit("desk did not come up within 10s")
+        _ensure_observe_mode_bot()
+        return
     serve()
 
 
