@@ -749,6 +749,12 @@ def trade_extras(reader) -> dict:
         queue_state_counts[state_kr] = queue_state_counts.get(state_kr, 0) + 1
         legs = scenario.get("plan_legs") or []
         leg = legs[0] if legs else {}
+        tp1 = (leg.get("tp1_price") if leg else None) or scenario.get("tp1_price") or scenario.get("tp1")
+        if tp1 is None:
+            # 존 구조 익절 폴백(payoff.targets) — 평면 키가 비어도 원장에 익절이 실존한다
+            zone = _scenario_tp1_zone(scenario.get("scenario_id") or "")
+            if zone:
+                tp1 = zone["price"]
         queue.append({
             "symbol": scenario.get("symbol"),
             "side": "롱" if scenario.get("side") == "long" else "숏",
@@ -757,7 +763,7 @@ def trade_extras(reader) -> dict:
             "entry_low": leg.get("entry_low") if leg else scenario.get("entry_low"),
             "entry_high": leg.get("entry_high") if leg else scenario.get("entry_high"),
             "stop": (leg.get("stop_price") if leg else None) or scenario.get("stop_price"),
-            "tp1": (leg.get("tp1_price") if leg else None) or scenario.get("tp1_price") or scenario.get("tp1"),
+            "tp1": tp1,
             "ttl_min": scenario.get("ttl_min"),
             "state": state_key,
             "state_kr": state_kr,
@@ -816,6 +822,34 @@ def logs_tail(reader, name: str, lines: int, level: str | None, query: str | Non
 # ── 관찰 페이지 확장 (미니 캔들차트+레벨/체결 마커·시나리오 도면·봇 뉴스) ───────
 
 _RUNTIME_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "runtime.sqlite3"
+
+
+def _scenario_tp1_zone(scenario_id: str) -> dict | None:
+    """도면 익절 폴백 — reader의 평면 tp1_price가 비어도 원장 candidate_json의
+    payoff.targets[0](존 구조: band.low/high·reference)에는 익절이 실존한다(2026-08-01
+    대표님 실지적 — R_gex 익절 빈칸의 원인). 표시 전용 직독(ro), 실패 = None."""
+    if not scenario_id or not _RUNTIME_DB.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT candidate_json FROM scenarios WHERE scenario_id = ?", (scenario_id,)
+        ).fetchone()
+        conn.close()
+    except sqlite3.Error:
+        return None
+    if not row or not row["candidate_json"]:
+        return None
+    try:
+        targets = (json.loads(row["candidate_json"]).get("payoff") or {}).get("targets") or []
+        band = (targets[0] or {}).get("band") or {}
+        ref = band.get("reference")
+        if isinstance(ref, (int, float)):
+            return {"price": ref, "low": band.get("low"), "high": band.get("high")}
+    except Exception:
+        return None
+    return None
 
 
 def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
@@ -982,13 +1016,21 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
         if scenario.get("symbol") == symbol and scenario.get("status") == "active":
             legs = scenario.get("plan_legs") or []
             leg = legs[0] if legs else {}
+            tp1 = leg.get("tp1_price") or scenario.get("tp1_price")
+            tp1_zone = None
+            if tp1 is None:
+                tp1_zone = _scenario_tp1_zone(scenario.get("scenario_id") or "")
+                if tp1_zone:
+                    tp1 = tp1_zone["price"]
             plan = {
                 "strategy": scenario.get("strategy_id"),
                 "side": "롱" if scenario.get("side") == "long" else "숏",
                 "entry_low": leg.get("entry_low"),
                 "entry_high": leg.get("entry_high"),
                 "stop": leg.get("stop_price") or scenario.get("stop_price"),
-                "tp1": leg.get("tp1_price") or scenario.get("tp1_price"),
+                "tp1": tp1,
+                "tp1_zone": tp1_zone,
+                "waiting": True,   # 시나리오 도면 = 트리거 전 '노리는 자리'(활성 포지션 SL 아님)
                 "ttl_min": scenario.get("ttl_min"),
             }
             break

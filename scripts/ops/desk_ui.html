@@ -1443,7 +1443,7 @@ function fillWatch(j, silent) {
   $('chart-legend').innerHTML =
     `<span style="color:rgba(255,69,58,.85)">┄ 저항</span> · <span style="color:rgba(10,132,255,.9)">┄ 지지</span> · ` +
     `<span style="color:rgba(235,235,245,.45)">┄ 매물대</span>` +
-    `${j.plan ? ' · <span style="color:#FF453A">— 도면손절</span> · <span style="color:#30D158">— 도면익절</span>' : ''}`;
+    `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}`;
   requestAnimationFrame(() => requestAnimationFrame(() =>
     drawCandles($('bot-chart'), j.candles || [], markers, lv, j.plan, TF_MS[curTf], curTf === '15m')));
 
@@ -1484,11 +1484,14 @@ function fillWatch(j, silent) {
     ? `<table><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${flowRows}</table>`
     : '<div class="line" style="color:var(--secondary)">봇 관측 없음 — 시세는 살아 있어도 근거·수급은 봇 스냅샷입니다.</div>';
 
-  $('side-plan').innerHTML = j.plan ? `<div class="card"><h3>도면 <span class="note">원장 활성 시나리오${lastStatus && lastStatus.bot_alive === false ? ' · 봇 정지 중 잔존 가능' : ''}</span></h3>
-    <div class="line"><b>${j.plan.strategy || ''}</b> · ${j.plan.side}</div>
+  const planDist = (j.plan && live && j.plan.entry_low != null)
+    ? ((j.plan.entry_low + (j.plan.entry_high ?? j.plan.entry_low)) / 2 / live.last - 1) * 100 : null;
+  $('side-plan').innerHTML = j.plan ? `<div class="card"><h3>노리는 자리 <span class="note">대기 도면 — 트리거 전(포지션 아님)${lastStatus && lastStatus.bot_alive === false ? ' · 봇 정지 중 잔존 가능' : ''}</span></h3>
+    <div class="line"><b>${j.plan.strategy || ''}</b> · ${j.plan.side}
+      ${planDist != null ? ` <span class="chip dim">진입까지 ${planDist > 0 ? '+' : ''}${planDist.toFixed(2)}%</span>` : ''}</div>
     <div class="kv"><span class="k">진입</span><span class="v">${num(j.plan.entry_low, 4)} ~ ${num(j.plan.entry_high, 4)}</span></div>
-    <div class="kv"><span class="k">손절</span><span class="v" style="color:var(--rise)">${num(j.plan.stop, 4)}</span></div>
-    <div class="kv"><span class="k">익절1</span><span class="v" style="color:var(--good)">${num(j.plan.tp1, 4)}</span></div>
+    <div class="kv"><span class="k">손절 (도면)</span><span class="v" style="color:var(--rise)">${num(j.plan.stop, 4)}</span></div>
+    <div class="kv"><span class="k">익절1 (도면)</span><span class="v" style="color:var(--good)">${num(j.plan.tp1, 4)}${j.plan.tp1_zone ? ` <span style="color:var(--tertiary);font-size:11px">존 ${num(j.plan.tp1_zone.low, 0)}~${num(j.plan.tp1_zone.high, 0)}</span>` : ''}</span></div>
     ${j.plan.ttl_min != null ? `<div class="kv"><span class="k">TTL</span><span class="v">${fmtTtl(j.plan.ttl_min)}</span></div>` : ''}</div>` : '';
 
   $('side-deriv').innerHTML = j.flow ? `<div class="card t3"><h3>파생 관측 <span class="note">${j.flow.age_min != null ? j.flow.age_min + '분 전' : ''}</span></h3>
@@ -1545,15 +1548,17 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
     labeled.push({ y: Y(x.price), color: roleColor(x, 0.95), text: `${roleName[dispRole(x)] || ''} ${x.timeframe || ''} ${num(x.price, 1)}` });
   }
   if (plan) {
+    // 이 도면은 항상 '대기'(트리거 전 시나리오 — 활성 포지션 SL/TP 아님, 2026-08-01 대표님
+    // 실지적: 굵은 실선이 활성 손절처럼 읽혔다) — 얇은 점선 + '대기' 라벨로 완화.
     if (plan.stop != null && plan.stop >= lo && plan.stop <= hi) {
-      ctx.strokeStyle = '#FF453A'; ctx.lineWidth = 2.4; ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(255,69,58,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
       ctx.beginPath(); ctx.moveTo(0, Y(plan.stop)); ctx.lineTo(W - PADR + 4, Y(plan.stop)); ctx.stroke();
-      labeled.push({ y: Y(plan.stop), color: '#FF453A', text: '도면손절 ' + num(plan.stop, 1) });
+      labeled.push({ y: Y(plan.stop), color: 'rgba(255,69,58,0.85)', text: '대기손절 ' + num(plan.stop, 1) });
     }
     if (plan.tp1 != null && plan.tp1 >= lo && plan.tp1 <= hi) {
-      ctx.strokeStyle = '#30D158'; ctx.lineWidth = 2.4; ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(48,209,88,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
       ctx.beginPath(); ctx.moveTo(0, Y(plan.tp1)); ctx.lineTo(W - PADR + 4, Y(plan.tp1)); ctx.stroke();
-      labeled.push({ y: Y(plan.tp1), color: '#30D158', text: '도면익절 ' + num(plan.tp1, 1) });
+      labeled.push({ y: Y(plan.tp1), color: 'rgba(48,209,88,0.85)', text: '대기익절 ' + num(plan.tp1, 1) });
     }
     if (plan.entry_low != null && plan.entry_high != null) {
       ctx.fillStyle = 'rgba(255,214,10,0.07)';
