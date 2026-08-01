@@ -170,3 +170,14 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
   kill(drawdown:limit) 유지·진입 차단, 게이트 판정·신규 시나리오 실시간 생성 확인.
 - 별건 결함 기록: reader v3_status 시나리오 40캡이 만료/신규 잠식으로 심볼 편중 —
   활성 우선 정렬 또는 심볼별 캡이 근본(reader 소유 — 분리 건).
+
+## R1-5 드라이버 착지 (2026-08-02 새벽)
+
+- replay/loader.py + driver.py + 테스트 16(누적 65) — 종단 실가동: 합성 2일 192틱, scan error 0,
+  fills 0(모델 체결 미구현 = R1-6 BLOCKED — 숨김 없이 fidelity.execution=MODELED·
+  unserved_path_requests로 리포트에 인용). 시계 seam 단언으로 F7 잠금.
+- ticks 시계 1줄 2렌즈 완결(S0/S1=0 합의) → seam 구조 잠금 커밋 c62e9c81.
+- lead 판정: DEFAULT_KLINE_INTERVALS 4→6종(무기고 실측 6종 요구 — 기본 다운로드가 첫 틱
+  거부되는 기본값은 결함). 30d = 421파일.
+- 다음: R1-6 모델 체결 계약(진입 레인 book seam) → R1-7 economics 세분 → 실데이터 30d 1회
+  다운로드(대표님 국면) → 백테스트 페이지 /api/replay_run 배선 → R2 전략 성적표.

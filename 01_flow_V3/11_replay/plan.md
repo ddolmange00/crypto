@@ -56,10 +56,20 @@ code_target: 00_auto_trade/src/auto_trade/replay/
      (series,symbol)로 · F3: mark_price_interval을 소비자 신선도 상한(90s)과 결부해 거부
   ⑪ F13(uncertain): lastFundingRate 라이브 의미(차기 정산 예상치) vs 아카이브(직전 정산) 괴리 —
      라이브 프로브 후 펀딩 민감 무기 결과 신뢰 판정
-- [ ] R1-5 replay driver(closed-bar 경계 scan→watch→entry→exit 순차, TickContext 합성) + 격리 store(`data/replay/runs/<id>/`)
-- [ ] R1-6 매뉴얼 실행기(playbook executor — manage 소유, `simulate_protective_triggers` 재사용) 배선
-- [ ] R1-7 종단 리포트 v1: funnel + economics(gross/fee/slippage/funding/net — funding_R만 신설) + inspect 1건
-- [ ] R1-8 재현성 계약 테스트: 동일 manifest+번들 digest = byte-동일 리포트(E9 — 난수원 0 실측 확인됨)
+- [x] R1-5 — ✅2026-08-02 착지(opus 일꾼+lead): `replay/loader.py`(manifest+zip→provider,
+  CHECKSUM 디스크 재대조, 열 규약 실측 파싱, bookTicker 미적재=unloaded 명시) +
+  `replay/driver.py`(run_replay — build_runtime 단일 조립·게이트①~⑤·15m 경계 advance·
+  격리 store·report.json). **종단 실가동**: 합성 2일 192틱 = cell-obs 7,296·scan error 0·
+  시계 seam 단언(ticks._exchange_clock is VirtualClock — F7 잠금). 65 tests.
+  lead 판정: DEFAULT_KLINE_INTERVALS 4→6종(무기고 실측 요구 — 30d=421파일)
+- [ ] **R1-6 모델 체결(BLOCKED 해소 — 다음 슬라이스)**: 진입 레인이 book_ticker/depth 하드
+  요구(entry_execution.py:706,712)라 최근 창 리플레이는 체결 0이 구조적 — 게이트⑤ 판정
+  (합성 금지·모델 체결+fidelity=MODELED)의 구현 계약 필요: bootstrap book-source seam 또는
+  transport 서빙 계약 중 택1 + 매뉴얼 실행기(playbook executor) 배선. + exchangeInfo 스냅샷
+  신계약(S2 — venue_bracket 실측 폴백 2.0x bias 해소)·kill/calibration 틱 구동 판정(R2 전)
+- [ ] R1-7 잔여: economics 세분(gross/fee/slippage/funding_R) — 리포트 골격·digest 인용은 R1-5에 착지
+- [ ] R1-8 재현성 계약 테스트: 동일 manifest+번들 digest = byte-동일 리포트(driver 테스트에
+  같은 입력 2회=동일 JSON은 착지 — 30d 실데이터 전구간 계약은 실다운로드 후)
 
 ### 게이트 진행 (2026-08-01 저녁)
 - [x] ⑦ F1 metrics 4경로 서빙 — 아카이브↔라이브 1:1 대조로 열·타임스탬프 규약 실측 확정

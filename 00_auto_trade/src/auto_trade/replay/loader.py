@@ -1,0 +1,410 @@
+"""데이터셋 디렉터리(manifest.json + zip) → ``HistoricalTransport`` provider (Replay Lab R1-5).
+
+`replay/dataset.py` 가 받아둔 아카이브 zip 을 읽어 `replay/transport.py` 의 provider 계약
+(``Callable[[SeriesKey], Sequence[row]]``)으로 바꾸는 **유일한** 자리다. 행은 transport 가
+요구하는 와이어 shape 그대로 만들고(그 모듈이 SSOT), 이 모듈은 값 자체를 만들어내지 않는다 —
+CSV 에 없는 필드는 채우지 않고, 없는 시리즈는 :class:`HistoricalDatasetGap` 로 크게 비운다.
+
+**무결성(게이트④, 2026-08-01 safety 렌즈 S2-4)**: 이 런이 **소비하는** 파일은 재사용본도
+예외가 아니다. manifest 가 기록한 sha256/size 를 **디스크 바이트로 다시 계산해 대조**하고,
+불일치·부재는
+:class:`~auto_trade.replay.dataset.DatasetIntegrityError` 로 즉시 실패한다. 다운로더의 대조는
+"받는 순간"의 사실이고, 리플레이가 읽는 것은 "지금 디스크에 있는" 바이트라서 둘은 다른 시점의
+질문이다(파일이 손상·교체된 데이터셋으로 성적표를 내는 것이 이 게이트가 막는 사고다).
+
+**네트워크 capability 0**: 이 모듈은 ``urllib``·``socket``·``http`` 를 import 하지 않는다.
+다운로드는 `replay/dataset.py`(가드된 공개 GET) 소관이고, 여기는 로컬 파일만 읽는다.
+
+**CSV 열 규약 = 2026-08-01 실측**(추정 아님, 0-A. BTCUSDT 2026-07-30 / 2026-07 zip 직접 열람):
+
+| 시리즈            | 파티션 | 헤더(첫 줄)                                                     |
+|-------------------|--------|-----------------------------------------------------------------|
+| ``klines``        | 일     | ``open_time,open,high,low,close,volume,close_time,quote_volume,``|
+|                   |        | ``count,taker_buy_volume,taker_buy_quote_volume,ignore``        |
+| ``markPriceKlines``| 일    | 동일 12열 (mark price 봉)                                        |
+| ``metrics``       | 일     | ``create_time,symbol,sum_open_interest,sum_open_interest_value,``|
+|                   |        | ``count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,``|
+|                   |        | ``count_long_short_ratio,sum_taker_long_short_vol_ratio``       |
+| ``fundingRate``   | 월     | ``calc_time,funding_interval_hours,last_funding_rate``          |
+
+kline CSV 의 12열은 와이어 배열과 **순서·의미가 동일**하므로 그대로 배열로 싣고, 와이어가
+숫자로 주는 칸(openTime·closeTime·count)만 int 로 되돌린다(나머지는 와이어와 같이 문자열).
+헤더 줄은 실측상 존재하지만 과거 파티션에는 없을 수 있어 **첫 칸이 정수인지로 판별**한다 —
+헤더가 있는데 첫 칸이 ``open_time`` 이 아니면 규약이 바뀐 것이므로 크게 실패한다.
+
+``fundingRate`` 는 ``calc_time``→``fundingTime``, ``last_funding_rate``→``fundingRate`` 로
+**이름만** 바꾼다(값 변형 0). ``metrics`` 는 헤더→값 문자열 매핑을 그대로 넘긴다 —
+create_time 파싱·버킷 PIT 판정은 transport 가 소유한다(이원화 금지).
+
+**``bookTicker`` 는 v1 이 싣지 않는다.** 아카이브 일 파티션이 수백 MB 급이고 열 규약을 이
+슬라이스에서 실측하지 못했다(2024-03-31 이후 미발행이라 최근 창 데이터셋에는 애초에 부재 —
+R1-4 실측). 추정한 열 이름으로 top-of-book 을 만들면 그 값으로 계산된 스프레드·capacity 가
+"측정된 사실"인 척 성과에 섞이므로(transport 의 합성 금지와 같은 판정) 싣지 않고, 부재는
+transport 가 라이브와 같은 404 로 정직하게 표현한다. 어떤 시리즈를 못 실었는지는
+:attr:`LoadedDataset.unloaded_series` 로 드러나고 리포트가 인용한다(숨김 금지 §3-O⑤).
+``bookDepth`` 는 애초에 다운로드 계획에도 서빙 경로에도 없다(±% 누적 버킷 = 호가 레벨 복원 불가).
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import logging
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Mapping, Sequence, Tuple
+
+from auto_trade.replay.dataset import (
+    BOOK_TICKER,
+    FUNDING_RATE,
+    KLINES,
+    MANIFEST_FILENAME,
+    MARK_PRICE_KLINES,
+    METRICS,
+    DatasetFile,
+    DatasetIntegrityError,
+    DatasetManifest,
+    FileStatus,
+)
+from auto_trade.replay.transport import (
+    BOOK_TICKER_SERIES,
+    FUNDING_RATE_SERIES,
+    HistoricalDatasetGap,
+    KLINES_SERIES,
+    MARK_PRICE_KLINES_SERIES,
+    METRICS_SERIES,
+    SeriesKey,
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ── 실측 CSV 열 규약 (모듈 docstring 표) ──────────────────────────────────────────
+KLINE_CSV_HEADER: Tuple[str, ...] = (
+    "open_time",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "close_time",
+    "quote_volume",
+    "count",
+    "taker_buy_volume",
+    "taker_buy_quote_volume",
+    "ignore",
+)
+# 와이어가 숫자로 주는 칸(나머지는 문자열 그대로 = 와이어 패리티).
+_KLINE_INT_COLUMNS = (0, 6, 8)
+# transport 가 읽는 최소 칸 수(=closeTime 까지). 더 짧은 행은 데이터셋 결함.
+_KLINE_MIN_COLUMNS = 7
+
+FUNDING_CSV_HEADER: Tuple[str, ...] = (
+    "calc_time",
+    "funding_interval_hours",
+    "last_funding_rate",
+)
+_FUNDING_TIME_COLUMN = "calc_time"
+_FUNDING_RATE_COLUMN = "last_funding_rate"
+# transport 가 읽는 와이어 키 (premiumIndex 조립 입력).
+_FUNDING_TIME_KEY = "fundingTime"
+_FUNDING_RATE_KEY = "fundingRate"
+
+# transport 가 실제로 읽는 metrics 열 (없으면 그 프레임이 조용히 비므로 로드 시점에 막는다).
+METRICS_REQUIRED_COLUMNS: Tuple[str, ...] = (
+    "create_time",
+    "sum_open_interest",
+    "count_long_short_ratio",
+    "sum_toptrader_long_short_ratio",
+    "sum_taker_long_short_vol_ratio",
+)
+_METRICS_SYMBOL_COLUMN = "symbol"
+
+# 아카이브 시리즈 이름 → transport 시리즈 어휘. 둘은 우연히 같지만(같은 아카이브 디렉터리
+# 이름을 양쪽이 채택), 매핑을 명시해 한쪽이 바뀌면 여기서 걸리게 한다.
+_SERIES_VOCABULARY: Mapping[str, str] = {
+    KLINES.name: KLINES_SERIES,
+    MARK_PRICE_KLINES.name: MARK_PRICE_KLINES_SERIES,
+    FUNDING_RATE.name: FUNDING_RATE_SERIES,
+    METRICS.name: METRICS_SERIES,
+    BOOK_TICKER.name: BOOK_TICKER_SERIES,
+}
+# v1 이 싣지 않는 시리즈(모듈 docstring 참조 — 열 규약 미실측 + 최근 창 미발행).
+UNLOADED_SERIES: Tuple[str, ...] = (BOOK_TICKER.name,)
+
+
+@dataclass(frozen=True)
+class LoadedDataset:
+    """디스크 데이터셋 1개의 로드 결과 — manifest + 시리즈별 행 + provider."""
+
+    manifest: DatasetManifest
+    series: Mapping[SeriesKey, Tuple[object, ...]]
+    #: 계획에는 있었으나 이 로더가 싣지 않은 시리즈(리포트가 인용한다).
+    unloaded_series: Tuple[str, ...] = ()
+
+    def provider(self, key: SeriesKey) -> Sequence[object]:
+        """``HistoricalTransport`` provider 계약 — 없는 시리즈는 크게 비운다."""
+        rows = self.series.get(key)
+        if rows is None:
+            raise HistoricalDatasetGap(
+                f"dataset {self.manifest.dataset_id} has no {key.series} for {key.symbol}"
+                + (f" @{key.interval}" if key.interval else "")
+            )
+        return rows
+
+    def bar_close_times(self, interval: str) -> Tuple[int, ...]:
+        """``interval`` 봉의 closeTime(ms) 오름차순 — 드라이버의 전진 좌표."""
+        key = SeriesKey(KLINES_SERIES, self.manifest.symbol, interval)
+        rows = self.series.get(key)
+        if rows is None:
+            raise HistoricalDatasetGap(
+                f"dataset {self.manifest.dataset_id} has no klines @{interval}"
+            )
+        close_column = KLINE_CSV_HEADER.index("close_time")
+        return tuple(int(row[close_column]) for row in rows)  # type: ignore[index]
+
+
+def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
+    """데이터셋 디렉터리를 읽어 provider 를 만든다 (체크섬 재대조 포함).
+
+    ``dataset_dir`` = ``download_dataset`` 가 만든 ``<root>/<dataset_id>/`` — manifest.json 과
+    아카이브 zip 들이 그 안에 원본 상대경로로 놓여 있다.
+    """
+    root = Path(dataset_dir)
+    manifest_path = root / MANIFEST_FILENAME
+    if not manifest_path.is_file():
+        raise DatasetIntegrityError(f"no {MANIFEST_FILENAME} at {root}")
+    manifest = DatasetManifest.read(manifest_path)
+
+    rows_by_key: Dict[SeriesKey, List[object]] = {}
+    loaded_files = 0
+    for entry in manifest.files:
+        if entry.status is not FileStatus.PRESENT:
+            continue
+        if entry.series in UNLOADED_SERIES:
+            # 이 런의 입력이 아니므로 읽지도 해싱하지도 않는다 — bookTicker 일 파티션은
+            # 수백 MB 급이라 "쓰지도 않을 바이트를 통째로 메모리에 올려 해싱"이 그 자체로
+            # 사고다. 무결성 대조는 **실제로 소비하는 파일**에 대한 계약이다.
+            continue
+        payload = _verified_bytes(root, entry)
+        key = SeriesKey(
+            _SERIES_VOCABULARY[entry.series], manifest.symbol, entry.interval
+        )
+        rows_by_key.setdefault(key, []).extend(
+            _parse_member(entry, payload, symbol=manifest.symbol)
+        )
+        loaded_files += 1
+
+    series = {
+        key: tuple(_sorted_rows(key, rows)) for key, rows in rows_by_key.items()
+    }
+    unloaded = tuple(
+        name
+        for name in UNLOADED_SERIES
+        if any(
+            entry.series == name and entry.status is FileStatus.PRESENT
+            for entry in manifest.files
+        )
+    )
+    if unloaded:
+        logger.warning(
+            "replay loader skipped %s series present on disk (column contract unmeasured — "
+            "the transport reports their absence as no-data, never synthesized): %s",
+            len(unloaded),
+            ", ".join(unloaded),
+        )
+    logger.info(
+        "replay dataset loaded: id=%s digest=%s files=%d series=%d rows=%d",
+        manifest.dataset_id,
+        manifest.digest,
+        loaded_files,
+        len(series),
+        sum(len(rows) for rows in series.values()),
+    )
+    return LoadedDataset(manifest=manifest, series=series, unloaded_series=unloaded)
+
+
+# ── 무결성 ────────────────────────────────────────────────────────────────────────
+def _verified_bytes(root: Path, entry: DatasetFile) -> bytes:
+    """디스크 바이트를 읽고 manifest 의 sha256/size 와 대조한다(게이트④)."""
+    path = root / entry.relative_path
+    if not path.is_file():
+        raise DatasetIntegrityError(
+            f"manifest lists {entry.relative_path} as present but it is missing from {root}"
+        )
+    payload = path.read_bytes()
+    if len(payload) != entry.size_bytes:
+        raise DatasetIntegrityError(
+            f"size mismatch for {entry.relative_path}: "
+            f"manifest={entry.size_bytes} disk={len(payload)}"
+        )
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != entry.sha256:
+        raise DatasetIntegrityError(
+            f"checksum mismatch for {entry.relative_path}: "
+            f"manifest={entry.sha256} disk={digest}"
+        )
+    return payload
+
+
+# ── CSV 파싱 ─────────────────────────────────────────────────────────────────────
+def _parse_member(entry: DatasetFile, payload: bytes, *, symbol: str) -> List[object]:
+    """zip 1개(멤버 전량) → 시리즈별 행 목록."""
+    rows: List[object] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+            members = sorted(bundle.namelist())
+            if not members:
+                raise DatasetIntegrityError(f"{entry.relative_path} holds no CSV member")
+            for member in members:
+                with bundle.open(member) as handle:
+                    text = io.TextIOWrapper(handle, encoding="utf-8", newline="")
+                    rows.extend(
+                        _parse_csv(entry, csv.reader(text), symbol=symbol, member=member)
+                    )
+    except zipfile.BadZipFile as exc:
+        raise DatasetIntegrityError(f"{entry.relative_path} is not a readable zip") from exc
+    return rows
+
+
+def _parse_csv(
+    entry: DatasetFile, reader, *, symbol: str, member: str
+) -> List[object]:
+    where = f"{entry.relative_path}:{member}"
+    if entry.series in (KLINES.name, MARK_PRICE_KLINES.name):
+        return _parse_kline_csv(reader, where=where)
+    if entry.series == FUNDING_RATE.name:
+        return _parse_funding_csv(reader, where=where)
+    if entry.series == METRICS.name:
+        return _parse_metrics_csv(reader, where=where, symbol=symbol)
+    raise DatasetIntegrityError(f"no CSV contract for series {entry.series} ({where})")
+
+
+def _parse_kline_csv(reader, *, where: str) -> List[object]:
+    rows: List[object] = []
+    for index, raw in enumerate(reader):
+        if not raw:
+            continue
+        if index == 0 and _is_header(raw[0]):
+            _require_header(raw, KLINE_CSV_HEADER, where=where)
+            continue
+        if len(raw) < _KLINE_MIN_COLUMNS:
+            raise DatasetIntegrityError(
+                f"{where} row {index} has {len(raw)} columns "
+                f"(< {_KLINE_MIN_COLUMNS} wire fields)"
+            )
+        row: List[object] = list(raw)
+        for column in _KLINE_INT_COLUMNS:
+            if column < len(row):
+                row[column] = _int_cell(row[column], where=where, index=index)
+        rows.append(row)
+    return rows
+
+
+def _parse_funding_csv(reader, *, where: str) -> List[object]:
+    rows: List[object] = []
+    columns: Dict[str, int] = {}
+    for index, raw in enumerate(reader):
+        if not raw:
+            continue
+        if index == 0 and _is_header(raw[0]):
+            _require_header(raw, FUNDING_CSV_HEADER, where=where)
+            columns = {name: position for position, name in enumerate(raw)}
+            continue
+        if not columns:
+            # 헤더 없는 과거 파티션: 실측 열 순서를 좌표로 쓴다(이름이 없으니 순서가 계약).
+            columns = {name: position for position, name in enumerate(FUNDING_CSV_HEADER)}
+        if len(raw) <= columns[_FUNDING_RATE_COLUMN]:
+            raise DatasetIntegrityError(
+                f"{where} row {index} has {len(raw)} columns (funding contract needs "
+                f"{len(FUNDING_CSV_HEADER)})"
+            )
+        rows.append(
+            {
+                _FUNDING_TIME_KEY: _int_cell(
+                    raw[columns[_FUNDING_TIME_COLUMN]], where=where, index=index
+                ),
+                _FUNDING_RATE_KEY: raw[columns[_FUNDING_RATE_COLUMN]].strip(),
+            }
+        )
+    return rows
+
+
+def _parse_metrics_csv(reader, *, where: str, symbol: str) -> List[object]:
+    rows: List[object] = []
+    header: Tuple[str, ...] = ()
+    for index, raw in enumerate(reader):
+        if not raw:
+            continue
+        if index == 0:
+            header = tuple(name.strip() for name in raw)
+            missing = [
+                name for name in METRICS_REQUIRED_COLUMNS if name not in header
+            ]
+            if missing:
+                raise DatasetIntegrityError(
+                    f"{where} metrics header is missing {missing} (header={list(header)})"
+                )
+            continue
+        if len(raw) != len(header):
+            raise DatasetIntegrityError(
+                f"{where} row {index} has {len(raw)} columns for a {len(header)}-column header"
+            )
+        row = {name: value.strip() for name, value in zip(header, raw)}
+        # 데이터셋은 단일 심볼이지만 아카이브 행이 심볼을 싣는다 — 다른 심볼이 섞여 들어오면
+        # 그건 잘못 배치된 파일이므로 조용히 통과시키지 않는다.
+        row_symbol = row.get(_METRICS_SYMBOL_COLUMN, symbol).upper()
+        if row_symbol != symbol:
+            raise DatasetIntegrityError(
+                f"{where} row {index} carries symbol {row_symbol}, not {symbol}"
+            )
+        rows.append(row)
+    return rows
+
+
+def _sorted_rows(key: SeriesKey, rows: List[object]) -> List[object]:
+    """시간 오름차순으로 고정 — 파일 순서와 무관하게 같은 데이터셋 = 같은 행 열(재현성)."""
+    if key.series in (KLINES_SERIES, MARK_PRICE_KLINES_SERIES):
+        return sorted(rows, key=lambda row: int(row[0]))  # type: ignore[index]
+    if key.series == FUNDING_RATE_SERIES:
+        return sorted(rows, key=lambda row: int(row[_FUNDING_TIME_KEY]))  # type: ignore[index]
+    if key.series == METRICS_SERIES:
+        return sorted(rows, key=lambda row: str(row["create_time"]))  # type: ignore[index]
+    return rows
+
+
+def _is_header(cell: str) -> bool:
+    try:
+        int(cell.strip())
+    except ValueError:
+        return True
+    return False
+
+
+def _require_header(raw: Sequence[str], expected: Sequence[str], *, where: str) -> None:
+    observed = tuple(name.strip() for name in raw)
+    if observed != tuple(expected):
+        raise DatasetIntegrityError(
+            f"{where} header changed: expected {list(expected)}, got {list(observed)}"
+        )
+
+
+def _int_cell(value: str, *, where: str, index: int) -> int:
+    try:
+        return int(str(value).strip())
+    except ValueError as exc:
+        raise DatasetIntegrityError(
+            f"{where} row {index} has a non-integer timestamp cell: {value!r}"
+        ) from exc
+
+
+__all__ = [
+    "FUNDING_CSV_HEADER",
+    "KLINE_CSV_HEADER",
+    "METRICS_REQUIRED_COLUMNS",
+    "UNLOADED_SERIES",
+    "LoadedDataset",
+    "load_dataset",
+]

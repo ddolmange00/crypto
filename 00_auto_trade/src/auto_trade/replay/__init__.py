@@ -19,6 +19,12 @@ from auto_trade.replay.transport import (
     SeriesKey,
 )
 
+# ``loader`` 와 ``driver`` 도 같은 이유로 re-export 하지 않는다: 둘 다 ``dataset`` 을 import
+# 하므로(시리즈 어휘·manifest SSOT) 여기서 끌어오면 그 모듈이 패키지 import 시점에
+# sys.modules 로 들어가 위와 똑같은 runpy 이중 실행 경고를 되살린다(2026-08-01 실측:
+# ``python3 -m auto_trade.replay.dataset`` -> RuntimeWarning). 소비자는
+# ``auto_trade.replay.driver`` / ``auto_trade.replay.loader`` 에서 직접 import 한다.
+
 __all__ = [
     "HistoricalDatasetGap",
     "HistoricalTransport",

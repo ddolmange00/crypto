@@ -1,0 +1,629 @@
+"""Replay 드라이버 — 로컬 데이터셋 위에서 **프로덕션 런타임 그대로** 한 창을 재생한다 (R1-5·R1-7).
+
+`run_replay` 는 백테스터의 실행 진입점이다. 새 판정 로직을 만들지 않는다: 조립은
+`app/bootstrap.build_runtime`, 관측은 `observe/*`, 판정은 05/06/08, 체결은 `execute/shadow` 가
+그대로 소유하고, 이 모듈이 하는 일은 셋뿐이다 — **시간을 밀고**(VirtualClock),
+**틱을 순서대로 부르고**(RuntimeTicks), **끝나면 격리 store 를 읽어 리포트를 만든다**.
+
+조립 게이트 (2026-08-01 safety/quant 2렌즈 findings 를 코드로 잠근 것):
+
+* **①inert notifier**: `build_runtime` 기본 알림 계층은 env 자격증명으로 **실발신**한다
+  (startup/체결/kill/atexit). 리플레이가 그대로 조립하면 과거 데이터 재생이 대표님 폰을
+  울린다 → 토큰 없는 :class:`TelegramNotifier` 를 명시 주입하고 ``configured is False`` 를
+  **검사해서 아니면 조립을 거부**한다(assert 문이 아니라 raise — ``python -O`` 로 사라지지 않게).
+* **②오배선 가드**: 라이브 transport 로 리플레이를 조립하면 조용히 성공하면서 **실시간 시세로
+  과거를 재생**한다 → transport 가 :class:`HistoricalTransport` 인스턴스가 아니면 거부한다.
+  역방향(프로덕션 코드가 replay 를 import)은 기존 아키텍처 테스트가 이미 0 으로 잠근다.
+* **③부분 데이터셋 거부**: manifest 의 필수 시리즈(klines·markPriceKlines·fundingRate·metrics)에
+  MISSING 파티션이 하나라도 있으면 **런을 시작하지 않는다**. 시작한 뒤 생기는 구멍(계획에 없던
+  interval 요청 등)도 `app/scan.py` 의 per-symbol except 가 error 문자열로 강등해 삼키므로,
+  드라이버가 transport 층에서 직접 관측해 **런 중단으로 승격**한다.
+* **④체크섬 재대조 + digest 인용**: 재사용 파일도 디스크 바이트로 다시 대조하고
+  (`replay/loader.py`), 리포트는 manifest digest 를 반드시 싣는다.
+* **⑤집행 fidelity 명시**: 아카이브 ``bookDepth`` 는 ±% 누적 버킷이라 호가 레벨을 복원할 수
+  없다 → depth 합성 금지(lead 판정 2026-08-01). 그래서 진입 레인이 요구하는 top-of-book/depth 는
+  이 창에서 **부재**이고, 리포트의 ``fidelity`` 블록이 그 사실과 등급(MODELED)을 인용한다.
+  (v1 은 모델 체결 경로를 배선하지 않는다 — R1-6 의 계약이다. 지금 리포트는 "집행이 왜 0 인가"를
+  숨기지 않고 숫자로 말한다.)
+
+**시간**: 전진은 step 봉(기본 15m) 경계마다 ``clock.advance_to(closeTime+1ms)`` 뿐이고 실
+sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는 그 봉까지만 노출한다(PIT).
+``TickContext.started/deadline_monotonic`` 만은 **호스트 monotonic**으로 만든다: 이 좌표를 읽는
+유일한 소비자가 `app/scan.py` 의 데드라인 스킵(``self._monotonic()`` = host ``time.monotonic``)
+이라, 가상 좌표를 넣으면 첫 틱부터 전 심볼이 deadline_skipped 로 사라진다. 대신 예산을 하루로
+두어 **벽시계가 결과를 바꾸지 못하게** 한다(재현성).
+
+**재현성**: ``run_id`` 는 (manifest digest, 번들 digest, config digest, step, 심볼)의 해시다 —
+벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은 run_id 와 **같은 리포트 JSON** 을 만든다.
+그래서 실행마다 다른 store 를 쓰도록 run 디렉터리가 이미 있으면 거부한다(과거 런의 잔여 상태가
+다음 런의 성적표에 섞이는 것이 재현성의 첫 번째 파괴 경로다).
+
+**안전**: 주문·서명 표면 0. 네트워크 capability 0(이 모듈은 소켓을 여는 어떤 모듈도 import 하지
+않고, 데이터는 로컬 데이터셋에서만 온다). 킬 authority·리스크 게이트는 프로덕션 경로 그대로다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, Mapping, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
+
+from auto_trade.app.bootstrap import AssembledRuntime, build_runtime
+from auto_trade.app.types import TickContext
+from auto_trade.execute.models import OrderAction
+from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.market_data import PublicRestRequest
+from auto_trade.infra.notify import TelegramNotifier
+from auto_trade.learn.risk_decisions import RiskVerdict
+from auto_trade.learn.scan_disposition import ScanDisposition
+from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.replay.bundle import StrategyBundle
+from auto_trade.replay.clock import VirtualClock
+from auto_trade.replay.dataset import FUNDING_RATE, KLINES, MARK_PRICE_KLINES, METRICS
+from auto_trade.replay.loader import LoadedDataset, load_dataset
+from auto_trade.replay.transport import (
+    SERVED_REST_PATHS,
+    HistoricalDatasetGap,
+    HistoricalTransport,
+)
+
+logger = logging.getLogger(__name__)
+
+
+#: 데이터셋에 구멍이 있으면 런을 시작조차 하지 않는 시리즈(게이트③).
+REQUIRED_SERIES: Tuple[str, ...] = (
+    KLINES.name,
+    MARK_PRICE_KLINES.name,
+    FUNDING_RATE.name,
+    METRICS.name,
+)
+#: 시간을 미는 봉 간격(닫힌 봉 경계 = 전진 좌표).
+DEFAULT_STEP_INTERVAL = "15m"
+#: premiumIndex 가 실을 mark price 봉의 해상도(transport 기본값과 같은 값을 명시 주입).
+DEFAULT_MARK_PRICE_INTERVAL = "1m"
+DEFAULT_RUNS_ROOT = "data/replay/runs"
+#: 런 store 안에 남는 성적표 파일(런의 durable 산출물).
+REPORT_FILENAME = "report.json"
+#: 틱 데드라인 예산(초). 리플레이엔 지킬 cadence 가 없으므로 넉넉히 두어 호스트 속도가
+#: 결과(스킵된 심볼)를 바꾸지 못하게 한다 — 벽시계 비의존 = 재현성 계약의 일부.
+_TICK_BUDGET_SECONDS = 86_400.0
+REPORT_VERSION = 1
+#: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
+#: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
+EXECUTION_FIDELITY_GRADE = "MODELED"
+
+
+class ReplayRefused(RuntimeError):
+    """리플레이를 시작·계속할 수 없다 — 조용한 부분 실행 대신 큰 실패."""
+
+
+# ── transport 계측 (게이트③ 승격 + 미서빙 경로 증거) ──────────────────────────────
+class _ObservedHistoricalTransport(HistoricalTransport):
+    """``HistoricalTransport`` 그대로 + 어떤 경로가 비었는지 세기만 하는 얇은 관측층.
+
+    거동은 부모와 동일하다(응답을 바꾸지 않는다). 존재 이유는 하나: 서빙 경로에서 난
+    :class:`HistoricalDatasetGap` 은 **데이터셋 구멍**이고 scan 레인이 error 문자열로 삼키므로,
+    드라이버가 런 중단으로 승격하려면 그 사실을 여기서 붙잡아야 한다. 미서빙 경로
+    (depth/exchangeInfo/time)의 거절은 구조적 부재라 중단 사유가 아니라 **fidelity 증거**다.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.dataset_gaps: list[str] = []
+        self.unserved_path_requests: Dict[str, int] = {}
+
+    def fetch(self, request: PublicRestRequest) -> TransportResponse:
+        try:
+            return super().fetch(request)
+        except HistoricalDatasetGap as gap:
+            path = urlsplit(request.url).path
+            if path in SERVED_REST_PATHS:
+                self.dataset_gaps.append(f"{path}: {gap}")
+            else:
+                self.unserved_path_requests[path] = (
+                    self.unserved_path_requests.get(path, 0) + 1
+                )
+            raise
+
+
+# ── 리포트 ────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class ReplayFunnel:
+    """관측 → 판정 → 체결로 좁혀지는 깔때기 (전부 격리 store 의 durable 사실)."""
+
+    ticks: int
+    scan_cell_observations: int
+    scan_candidates: int
+    scan_abstains: int
+    scan_defers: int
+    scan_rejects: int
+    scan_errors: int
+    scenarios_materialized: int
+    risk_evaluations: int
+    risk_allowed: int
+    risk_denied: int
+    risk_no_inputs: int
+    entry_fills: int
+    closing_fills: int
+    positions_opened: int
+    positions_closed: int
+    open_positions_at_end: int
+
+    def as_document(self) -> Dict[str, int]:
+        return dict(sorted(asdict(self).items()))
+
+
+@dataclass(frozen=True)
+class ReplayEconomics:
+    """섀도우 원장이 실제로 기록한 돈 (추정 0 — 전부 원장 필드 또는 그 항등식)."""
+
+    seed_equity: float
+    realized_pnl: float
+    fees_paid: float
+    funding_pnl: float
+    closed_equity: float
+    return_fraction: float
+    closes: int
+    wins: int
+    losses: int
+    win_rate: Optional[float]
+    net_r_sum: Optional[float]
+    net_r_average: Optional[float]
+    max_drawdown_quote: float
+    max_drawdown_fraction: float
+
+    def as_document(self) -> Dict[str, object]:
+        return dict(sorted(asdict(self).items()))
+
+
+@dataclass(frozen=True)
+class ReplayFidelity:
+    """각 입력·집행 축이 '측정된 사실'인지 '유도'인지 '부재'인지 — 성적표의 신뢰 라벨."""
+
+    candles: str
+    mark_price: str
+    funding_rate: str
+    derived_metrics: str
+    top_of_book: str
+    order_book_depth: str
+    execution: str
+    execution_note: str
+    unserved_path_requests: Mapping[str, int]
+    unloaded_series: Tuple[str, ...]
+
+    def as_document(self) -> Dict[str, object]:
+        document: Dict[str, object] = dict(sorted(asdict(self).items()))
+        document["unserved_path_requests"] = dict(sorted(self.unserved_path_requests.items()))
+        document["unloaded_series"] = list(self.unloaded_series)
+        return document
+
+
+@dataclass(frozen=True)
+class ReplayReport:
+    """한 리플레이 런의 성적표 — 벽시계 필드 0(같은 입력 = byte-동일 JSON)."""
+
+    run_id: str
+    dataset_id: str
+    dataset_digest: str
+    symbols: Tuple[str, ...]
+    window_start: datetime
+    window_end: datetime
+    step_interval: str
+    config_digest: str
+    funnel: ReplayFunnel
+    economics: ReplayEconomics
+    fidelity: ReplayFidelity
+    bundle_id: str = ""
+    bundle_digest: str = ""
+    #: 번들이 조립에 반영됐는지. v1 = 기록만(무기 라우팅은 R1-6 매뉴얼 실행기 슬라이스).
+    bundle_effect: str = "none"
+    report_version: int = REPORT_VERSION
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "report_version": self.report_version,
+            "run_id": self.run_id,
+            "dataset": {
+                "dataset_id": self.dataset_id,
+                "digest": self.dataset_digest,
+                "symbols": list(self.symbols),
+                "window_start": self.window_start.isoformat(),
+                "window_end": self.window_end.isoformat(),
+                "step_interval": self.step_interval,
+            },
+            "bundle": {
+                "bundle_id": self.bundle_id,
+                "digest": self.bundle_digest,
+                "effect": self.bundle_effect,
+            },
+            "config_digest": self.config_digest,
+            "funnel": self.funnel.as_document(),
+            "economics": self.economics.as_document(),
+            "fidelity": self.fidelity.as_document(),
+        }
+
+    def to_json(self, *, indent: int = 2) -> str:
+        return json.dumps(self.as_document(), sort_keys=True, indent=indent)
+
+
+# ── 진입점 ────────────────────────────────────────────────────────────────────────
+def run_replay(
+    dataset_dir: str | Path,
+    *,
+    config: Optional[RuntimeConfig] = None,
+    bundle: Optional[StrategyBundle] = None,
+    runs_root: str | Path = DEFAULT_RUNS_ROOT,
+    step_interval: str = DEFAULT_STEP_INTERVAL,
+    mark_price_interval: str = DEFAULT_MARK_PRICE_INTERVAL,
+    max_ticks: Optional[int] = None,
+) -> ReplayReport:
+    """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
+
+    ``config`` 미지정 = 데이터셋 심볼 하나만 도는 SHADOW 기본 config. ``max_ticks`` 는 창의 앞
+    N 개 봉만 도는 스모크용 절단(리포트의 window_end 가 실제 종단 시각을 말한다).
+    """
+    loaded = load_dataset(dataset_dir)
+    manifest = loaded.manifest
+    _refuse_incomplete_dataset(loaded)
+
+    config = config or RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(manifest.symbol,))
+    _refuse_uncovered_symbols(config, loaded)
+    if step_interval not in manifest.intervals:
+        raise ReplayRefused(
+            f"step interval {step_interval} is not in the dataset intervals "
+            f"{list(manifest.intervals)}"
+        )
+    if mark_price_interval not in manifest.intervals:
+        raise ReplayRefused(
+            f"mark-price interval {mark_price_interval} is not in the dataset intervals "
+            f"{list(manifest.intervals)}"
+        )
+
+    boundaries = loaded.bar_close_times(step_interval)
+    if not boundaries:
+        raise ReplayRefused(f"dataset carries no {step_interval} bars to replay")
+    if max_ticks is not None:
+        if max_ticks < 1:
+            raise ReplayRefused("max_ticks must be >= 1")
+        boundaries = boundaries[:max_ticks]
+
+    run_id = _run_id(
+        manifest_digest=manifest.digest,
+        config_digest=config.digest,
+        bundle=bundle,
+        step_interval=step_interval,
+        tick_count=len(boundaries),
+    )
+    base_path = Path(runs_root) / run_id
+    if base_path.exists() and any(base_path.iterdir()):
+        raise ReplayRefused(
+            f"replay run store already exists and is not empty: {base_path} "
+            "(a rerun must start from a clean store — delete it or pass another runs_root)"
+        )
+
+    # 첫 틱 시각 = 첫 step 봉이 닫힌 그 다음 ms. 시계는 그 지점에서 시작해 앞으로만 간다.
+    start = _instant(boundaries[0])
+    clock = VirtualClock(start)
+    transport = _ObservedHistoricalTransport(
+        clock=clock, dataset=loaded.provider, mark_price_interval=mark_price_interval
+    )
+    if not isinstance(transport, HistoricalTransport):  # 게이트② (구조적 오배선 차단)
+        raise ReplayRefused("replay requires a HistoricalTransport (live transport refused)")
+    notifier = TelegramNotifier(token=None, chat_id=None)
+    if notifier.configured:  # 게이트① (assert 문 금지 — -O 로 사라지면 게이트가 아니다)
+        raise ReplayRefused("replay refuses a CONFIGURED notifier (it would alert 대표님)")
+
+    runtime = build_runtime(
+        config, base_path=base_path, transport=transport, clock=clock, notifier=notifier
+    )
+    logger.info(
+        "replay run %s: %d ticks over %s..%s (%s bars, dataset=%s)",
+        run_id,
+        len(boundaries),
+        start.isoformat(),
+        _instant(boundaries[-1]).isoformat(),
+        step_interval,
+        manifest.dataset_id,
+    )
+    asyncio.run(_drive(runtime, clock=clock, transport=transport, boundaries=boundaries))
+    report = _build_report(
+        runtime,
+        loaded=loaded,
+        transport=transport,
+        run_id=run_id,
+        config=config,
+        bundle=bundle,
+        step_interval=step_interval,
+        window_start=start,
+        window_end=_instant(boundaries[-1]),
+        ticks=len(boundaries),
+    )
+    # 성적표를 런 store 옆에 남긴다: 리포트가 호출자의 메모리에만 있으면 그 런의 결과는
+    # 프로세스가 끝나는 순간 사라진다(다음 슬라이스의 소비자 = 데스크 백테스트 화면).
+    # 내용에 벽시계가 없으므로 이 파일도 재현성 계약 안에 있다.
+    (base_path / REPORT_FILENAME).write_text(report.to_json() + "\n", encoding="utf-8")
+    return report
+
+
+async def _drive(
+    runtime: AssembledRuntime,
+    *,
+    clock: VirtualClock,
+    transport: _ObservedHistoricalTransport,
+    boundaries: Sequence[int],
+) -> None:
+    """boot → (봉 경계마다 scan→watch→entry→exit→manage) → 정리.
+
+    kill 틱은 돌리지 않는다: 그 루프는 라이브 운영 제어(콜드 레지스트리 창·복구 히스테리시스·
+    피드 순단 판정)를 위한 것이고, 진입을 막는 kill authority 자체는 리스크 게이트가 매 진입마다
+    프로덕션 경로로 그대로 읽는다(안전 불변식 유지). 보정 루프의 재현은 후속 슬라이스 몫이다.
+    """
+    lease = await runtime.boot.acquire_singleton()
+    try:
+        await runtime.boot.open_store()
+        await runtime.boot.set_weapon_ids(runtime.weapons.weapon_ids)
+        report = await runtime.boot.reconcile()
+        runtime.ticks.set_boot_ready(report.ready_for_new_entries)
+
+        ticks = runtime.ticks
+        lanes = (
+            ("scan", ticks.scan_tick),
+            ("watch", ticks.watch_tick),
+            ("entry", ticks.entry_tick),
+            ("exit", ticks.exit_tick),
+            ("manage", ticks.manage_tick),
+        )
+        for index, boundary_ms in enumerate(boundaries):
+            clock.advance_to(_instant(boundary_ms))
+            started = time.monotonic()
+            for lane, tick in lanes:
+                await tick(
+                    TickContext(
+                        tick_id=f"replay:{index}:{lane}",
+                        started_monotonic=started,
+                        deadline_monotonic=started + _TICK_BUDGET_SECONDS,
+                    )
+                )
+            _refuse_dataset_gap(transport, tick_index=index)
+    finally:
+        runtime.ticks.close()
+        await runtime.boot.close_store()
+        await lease.release()
+
+
+# ── 게이트 ────────────────────────────────────────────────────────────────────────
+def _refuse_incomplete_dataset(loaded: LoadedDataset) -> None:
+    """필수 시리즈에 MISSING 파티션이 있으면 런 거부 (게이트③ 시작 전 절반)."""
+    holes = [
+        entry
+        for entry in loaded.manifest.missing_files
+        if entry.series in REQUIRED_SERIES
+    ]
+    if holes:
+        sample = ", ".join(
+            f"{entry.series}{'@' + entry.interval if entry.interval else ''}:{entry.partition}"
+            for entry in holes[:5]
+        )
+        raise ReplayRefused(
+            f"dataset {loaded.manifest.dataset_id} is missing {len(holes)} required "
+            f"partition(s) — a partial dataset would produce a silently truncated backtest "
+            f"({sample}{', …' if len(holes) > 5 else ''})"
+        )
+
+
+def _refuse_uncovered_symbols(config: RuntimeConfig, loaded: LoadedDataset) -> None:
+    uncovered = [
+        symbol for symbol in config.symbols if symbol != loaded.manifest.symbol
+    ]
+    if uncovered:
+        raise ReplayRefused(
+            f"config scans {uncovered} but the dataset only carries "
+            f"{loaded.manifest.symbol} (one dataset = one symbol in v1)"
+        )
+
+
+def _refuse_dataset_gap(
+    transport: _ObservedHistoricalTransport, *, tick_index: int
+) -> None:
+    """서빙 경로에서 난 데이터 구멍을 런 중단으로 승격 (게이트③ 런 중 절반)."""
+    if transport.dataset_gaps:
+        raise ReplayRefused(
+            f"dataset gap at tick {tick_index} — the scan lane degrades this to a per-symbol "
+            f"error string, so the driver stops the run instead of scoring a hole: "
+            f"{transport.dataset_gaps[0]}"
+        )
+
+
+# ── 리포트 조립 ───────────────────────────────────────────────────────────────────
+def _build_report(
+    runtime: AssembledRuntime,
+    *,
+    loaded: LoadedDataset,
+    transport: _ObservedHistoricalTransport,
+    run_id: str,
+    config: RuntimeConfig,
+    bundle: Optional[StrategyBundle],
+    step_interval: str,
+    window_start: datetime,
+    window_end: datetime,
+    ticks: int,
+) -> ReplayReport:
+    fills = runtime.effect_store.read_shadow_fills(
+        as_of=window_end + timedelta(days=1)
+    )
+    account = runtime.effect_store.read_shadow_account()
+    return ReplayReport(
+        run_id=run_id,
+        dataset_id=loaded.manifest.dataset_id,
+        dataset_digest=loaded.manifest.digest,
+        symbols=tuple(config.symbols),
+        window_start=window_start,
+        window_end=window_end,
+        step_interval=step_interval,
+        config_digest=config.digest,
+        funnel=_funnel(runtime, fills=fills, ticks=ticks, account=account),
+        economics=_economics(fills=fills, account=account),
+        fidelity=_fidelity(loaded, transport),
+        bundle_id="" if bundle is None else bundle.bundle_id,
+        bundle_digest="" if bundle is None else bundle.digest,
+        bundle_effect="none" if bundle is None else "recorded_only",
+    )
+
+
+def _funnel(
+    runtime: AssembledRuntime, *, fills: Sequence[object], ticks: int, account
+) -> ReplayFunnel:
+    counts = {disposition: 0 for disposition in ScanDisposition}
+    scenarios = set()
+    observations = 0
+    if runtime.scan_disposition_store is not None:
+        for run in runtime.scan_disposition_store.runs():
+            counts[run.disposition] += run.observation_count
+            observations += run.observation_count
+            if run.first_scenario_id:
+                scenarios.add(run.first_scenario_id)
+
+    verdicts = {verdict: 0 for verdict in RiskVerdict}
+    if runtime.risk_decision_store is not None:
+        for record in runtime.risk_decision_store.records():
+            verdicts[record.verdict] += 1
+
+    opened = {fill.position_id for fill in fills if _is_open_action(fill)}
+    closed = {fill.position_id for fill in fills if not _is_open_action(fill)}
+    return ReplayFunnel(
+        ticks=ticks,
+        scan_cell_observations=observations,
+        scan_candidates=counts[ScanDisposition.CANDIDATE],
+        scan_abstains=counts[ScanDisposition.ABSTAIN],
+        scan_defers=counts[ScanDisposition.DEFER],
+        scan_rejects=counts[ScanDisposition.REJECT],
+        scan_errors=counts[ScanDisposition.ERROR],
+        scenarios_materialized=len(scenarios),
+        risk_evaluations=sum(verdicts.values()),
+        risk_allowed=verdicts[RiskVerdict.ALLOWED],
+        risk_denied=verdicts[RiskVerdict.DENY],
+        risk_no_inputs=verdicts[RiskVerdict.NO_INPUTS],
+        entry_fills=sum(1 for fill in fills if _is_open_action(fill)),
+        closing_fills=sum(1 for fill in fills if not _is_open_action(fill)),
+        positions_opened=len(opened),
+        positions_closed=len(closed),
+        open_positions_at_end=len(account.open_positions),
+    )
+
+
+def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
+    """원장 사실 + 그 항등식만 쓴다(추정 0).
+
+    ``closed_equity`` 는 리듀서의 equity 정의(risk/portfolio_reducer.py:328
+    ``cash_balance + funding_pnl + unrealized``)에서 미실현을 뺀 값이다 — 창 끝에 열린 포지션이
+    남아 있으면 그만큼 **덜** 센 값이므로, ``open_positions_at_end`` 를 함께 읽어야 한다
+    (funnel 이 그 수를 싣는 이유).
+    """
+    closes = [fill for fill in fills if not _is_open_action(fill)]
+    net_rs = [fill.net_r for fill in closes if fill.net_r is not None]
+    wins = sum(1 for value in net_rs if value > 0)
+    losses = sum(1 for value in net_rs if value < 0)
+    closed_equity = account.cash_balance + account.funding_pnl
+    seed = account.seed_equity
+    peak = 0.0
+    trough = 0.0
+    cumulative = 0.0
+    for fill in sorted(closes, key=lambda item: (item.observed_at, item.event_id)):
+        cumulative += 0.0 if fill.net_pnl is None else fill.net_pnl
+        peak = max(peak, cumulative)
+        trough = min(trough, cumulative - peak)
+    return ReplayEconomics(
+        seed_equity=seed,
+        realized_pnl=account.realized_pnl,
+        fees_paid=account.fees_paid,
+        funding_pnl=account.funding_pnl,
+        closed_equity=closed_equity,
+        return_fraction=(closed_equity - seed) / seed if seed > 0 else 0.0,
+        closes=len(closes),
+        wins=wins,
+        losses=losses,
+        win_rate=(wins / len(net_rs)) if net_rs else None,
+        net_r_sum=sum(net_rs) if net_rs else None,
+        net_r_average=(sum(net_rs) / len(net_rs)) if net_rs else None,
+        # ``trough`` 는 0 이하이므로 부호를 뒤집어 크기로 낸다(무매매 런의 -0.0 표기 방지).
+        max_drawdown_quote=abs(trough),
+        max_drawdown_fraction=(abs(trough) / seed) if seed > 0 else 0.0,
+    )
+
+
+def _fidelity(
+    loaded: LoadedDataset, transport: _ObservedHistoricalTransport
+) -> ReplayFidelity:
+    return ReplayFidelity(
+        candles="ARCHIVE_EXACT",
+        # premiumIndex 는 아카이브 두 시리즈(markPriceKlines 종가 + 직전 정산 fundingRate)로
+        # 조립된다 — 와이어 객체 자체가 아카이브에 없으므로 EXACT 가 아니라 DERIVED.
+        mark_price="ARCHIVE_DERIVED",
+        funding_rate="ARCHIVE_DERIVED",
+        # OI·LSR·taker 는 아카이브 5분 프린트 그대로(열↔경로 대조 실측, transport 모듈 표).
+        derived_metrics="ARCHIVE_EXACT_5M",
+        top_of_book="ABSENT",
+        order_book_depth="ABSENT",
+        execution=EXECUTION_FIDELITY_GRADE,
+        execution_note=(
+            "archive bookDepth is a ±% cumulative bucket (no price levels) so depth is never "
+            "synthesized; top-of-book is unpublished after 2024-03. Fills are therefore MODELED, "
+            "and any lane that hard-requires the book errors instead of filling in this v1 — see "
+            "unserved_path_requests."
+        ),
+        unserved_path_requests=dict(transport.unserved_path_requests),
+        unloaded_series=loaded.unloaded_series,
+    )
+
+
+def _is_open_action(fill) -> bool:
+    return fill.action in (OrderAction.ENTRY, OrderAction.ADD)
+
+
+def _run_id(
+    *,
+    manifest_digest: str,
+    config_digest: str,
+    bundle: Optional[StrategyBundle],
+    step_interval: str,
+    tick_count: int,
+) -> str:
+    payload = json.dumps(
+        {
+            "manifest": manifest_digest,
+            "config": config_digest,
+            "bundle": "" if bundle is None else bundle.digest,
+            "step": step_interval,
+            "ticks": tick_count,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return f"replay-{hashlib.sha256(payload.encode()).hexdigest()[:16]}"
+
+
+def _instant(epoch_ms: int) -> datetime:
+    """봉 closeTime(ms) → 그 봉이 **확정된** 순간(closeTime + 1ms), UTC."""
+    return datetime.fromtimestamp((epoch_ms + 1) / 1000.0, tz=timezone.utc)
+
+
+__all__ = [
+    "DEFAULT_RUNS_ROOT",
+    "DEFAULT_STEP_INTERVAL",
+    "REPORT_FILENAME",
+    "EXECUTION_FIDELITY_GRADE",
+    "REQUIRED_SERIES",
+    "ReplayEconomics",
+    "ReplayFidelity",
+    "ReplayFunnel",
+    "ReplayRefused",
+    "ReplayReport",
+    "run_replay",
+]

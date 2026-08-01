@@ -1,0 +1,560 @@
+"""Replay 드라이버·로더 계약 잠금 — 조립 게이트 · 부분 데이터셋 거부 · 종단 완주 · 재현성 · 네트워크 0.
+
+데이터는 전부 **합성 미니 데이터셋**(tmp_path 에 실제 zip + manifest 를 쓴다)이라 네트워크는
+0 이고, 그럼에도 경로는 실제와 같다: `download_dataset` 이 만드는 것과 동일한 레이아웃을
+`DatasetSpec.plan()` 으로 만들고, 로더가 그것을 sha256 대조까지 하며 읽는다.
+
+CSV 열은 2026-08-01 실측(BTCUSDT 2026-07-30 / 2026-07 아카이브 zip 직접 열람) 그대로다 —
+헤더 문자열이 바뀌면 이 테스트가 먼저 깨진다.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import inspect
+import io
+import json
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.manage.playbook import ManagementPlaybook
+from auto_trade.replay import driver as driver_module
+from auto_trade.replay import loader as loader_module
+from auto_trade.replay.bundle import StrategyBundle
+from auto_trade.replay.clock import VirtualClock
+from auto_trade.replay.dataset import (
+    ARCHIVE_SERIES,
+    BOOK_TICKER,
+    FUNDING_RATE,
+    KLINES,
+    MANIFEST_FILENAME,
+    MARK_PRICE_KLINES,
+    METRICS,
+    DatasetFile,
+    DatasetIntegrityError,
+    DatasetManifest,
+    DatasetSpec,
+    FileStatus,
+)
+from auto_trade.replay.driver import REPORT_FILENAME, ReplayRefused, run_replay
+from auto_trade.replay.loader import (
+    FUNDING_CSV_HEADER,
+    KLINE_CSV_HEADER,
+    load_dataset,
+)
+from auto_trade.replay.transport import (
+    FUNDING_RATE_SERIES,
+    HistoricalTransport,
+    KLINES_SERIES,
+    METRICS_SERIES,
+    SeriesKey,
+)
+
+
+SYMBOL = "BTCUSDT"
+START_DATE = date(2026, 6, 1)
+END_DATE = date(2026, 6, 2)
+# 실 무기고가 스캔마다 당기는 timeframe 전량(app/scan._derive_fetch_limits 실측 2026-08-01):
+# 하나라도 빠지면 첫 틱에서 데이터셋 구멍으로 런이 거부된다.
+INTERVALS = ("1m", "3m", "5m", "15m", "1h", "4h")
+_INTERVAL_MINUTES = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "1h": 60, "4h": 240}
+_METRICS_HEADER = (
+    "create_time",
+    "symbol",
+    "sum_open_interest",
+    "sum_open_interest_value",
+    "count_toptrader_long_short_ratio",
+    "sum_toptrader_long_short_ratio",
+    "count_long_short_ratio",
+    "sum_taker_long_short_vol_ratio",
+)
+
+
+# ── 합성 미니 데이터셋 ────────────────────────────────────────────────────────────
+def _day_start(partition: str) -> datetime:
+    return datetime.fromisoformat(partition).replace(tzinfo=timezone.utc)
+
+
+def _kline_csv(partition: str, interval: str, *, header: bool = True) -> str:
+    """아카이브 일 파티션 kline CSV (실측 헤더 + 12열)."""
+    minutes = _INTERVAL_MINUTES[interval]
+    opened = _day_start(partition)
+    lines = [",".join(KLINE_CSV_HEADER)] if header else []
+    for index in range(24 * 60 // minutes):
+        open_ms = int((opened + timedelta(minutes=minutes * index)).timestamp() * 1000)
+        close_ms = open_ms + minutes * 60_000 - 1
+        price = 60_000.0 + (index % 40) * 5.0
+        lines.append(
+            ",".join(
+                [
+                    str(open_ms),
+                    f"{price:.2f}",
+                    f"{price + 12.0:.2f}",
+                    f"{price - 12.0:.2f}",
+                    f"{price + 3.0:.2f}",
+                    f"{20.0 + index % 7:.3f}",
+                    str(close_ms),
+                    f"{(price + 3.0) * 20.0:.4f}",
+                    str(300 + index),
+                    f"{10.0 + index % 5:.3f}",
+                    f"{(price + 3.0) * 10.0:.4f}",
+                    "0",
+                ]
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _metrics_csv(partition: str) -> str:
+    opened = _day_start(partition)
+    lines = [",".join(_METRICS_HEADER)]
+    for index in range(24 * 60 // 5):
+        stamp = (opened + timedelta(minutes=5 * index)).strftime("%Y-%m-%d %H:%M:%S")
+        lines.append(
+            ",".join(
+                [
+                    stamp,
+                    SYMBOL,
+                    f"{100_000.0 + index:.16f}",
+                    f"{6_600_000_000.0 + index:.8f}",
+                    f"{1.60 + index / 10_000.0:.8f}",
+                    f"{1.50 + index / 10_000.0:.8f}",
+                    f"{1.40 + index / 10_000.0:.8f}",
+                    f"{0.90 + index / 10_000.0:.8f}",
+                ]
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _funding_csv(partition: str) -> str:
+    """월 파티션 fundingRate CSV — 8시간 정산 (실측 3열 헤더)."""
+    month_start = datetime.fromisoformat(f"{partition}-01").replace(tzinfo=timezone.utc)
+    lines = [",".join(FUNDING_CSV_HEADER)]
+    for index in range(3 * 5):  # 5일치면 미니 창을 덮고도 남는다
+        stamp = int((month_start + timedelta(hours=8 * index)).timestamp() * 1000)
+        lines.append(f"{stamp},8,0.0000{index % 9 + 1}000")
+    return "\n".join(lines) + "\n"
+
+
+def _zip_bytes(member: str, text: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr(member, text)
+    return buffer.getvalue()
+
+
+def _csv_for(planned, *, kline_header: bool = True) -> str | None:
+    if planned.series in (KLINES.name, MARK_PRICE_KLINES.name):
+        return _kline_csv(planned.partition, planned.interval, header=kline_header)
+    if planned.series == METRICS.name:
+        return _metrics_csv(planned.partition)
+    if planned.series == FUNDING_RATE.name:
+        return _funding_csv(planned.partition)
+    # bookTicker: 최근 창은 아카이브가 발행하지 않는다(2024-03-31 이후 404 실측) -> MISSING.
+    return None
+
+
+def build_dataset(
+    root: Path,
+    *,
+    intervals=INTERVALS,
+    kline_header: bool = True,
+    drop: tuple = (),
+    book_ticker_present: bool = False,
+) -> Path:
+    """실제 다운로드가 남기는 것과 같은 레이아웃의 미니 데이터셋을 tmp 에 만든다.
+
+    ``drop`` = (series, partition) 쌍 — 그 파티션을 MISSING 으로 기록(부분 데이터셋 재현).
+    """
+    spec = DatasetSpec(
+        symbol=SYMBOL, start_date=START_DATE, end_date=END_DATE, intervals=intervals
+    )
+    dataset_root = root / spec.dataset_id
+    entries = []
+    for planned in spec.plan():
+        text = _csv_for(planned, kline_header=kline_header)
+        if planned.series == BOOK_TICKER.name and book_ticker_present:
+            text = "unmeasured,columns\n1,2\n"
+        if text is None or (planned.series, planned.partition) in drop:
+            entries.append(
+                DatasetFile(
+                    series=planned.series,
+                    interval=planned.interval,
+                    partition=planned.partition,
+                    relative_path=planned.relative_path,
+                    status=FileStatus.MISSING,
+                )
+            )
+            continue
+        body = _zip_bytes(planned.filename.replace(".zip", ".csv"), text)
+        target = dataset_root / planned.relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        entries.append(
+            DatasetFile(
+                series=planned.series,
+                interval=planned.interval,
+                partition=planned.partition,
+                relative_path=planned.relative_path,
+                status=FileStatus.PRESENT,
+                sha256=hashlib.sha256(body).hexdigest(),
+                size_bytes=len(body),
+            )
+        )
+    manifest = DatasetManifest(
+        dataset_id=spec.dataset_id,
+        symbol=spec.symbol,
+        start_date=spec.start_date,
+        end_date=spec.end_date,
+        intervals=spec.intervals,
+        files=tuple(entries),
+    )
+    manifest.write(
+        dataset_root / MANIFEST_FILENAME,
+        built_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )
+    return dataset_root
+
+
+# ── 로더 ─────────────────────────────────────────────────────────────────────────
+def test_loader_builds_the_transport_row_shapes_from_archive_csv(tmp_path) -> None:
+    loaded = load_dataset(build_dataset(tmp_path))
+
+    bar = loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))[0]
+    # 와이어 패리티: openTime/closeTime/count 는 숫자, 가격·수량은 문자열 그대로.
+    assert isinstance(bar[0], int) and isinstance(bar[6], int) and isinstance(bar[8], int)
+    assert isinstance(bar[1], str) and isinstance(bar[4], str)
+    assert bar[6] - bar[0] == 15 * 60_000 - 1
+
+    funding = loaded.provider(SeriesKey(FUNDING_RATE_SERIES, SYMBOL))[0]
+    assert set(funding) == {"fundingTime", "fundingRate"}
+    assert isinstance(funding["fundingTime"], int)
+
+    metrics = loaded.provider(SeriesKey(METRICS_SERIES, SYMBOL))[0]
+    assert metrics["create_time"] == "2026-06-01 00:00:00"
+    assert metrics["sum_taker_long_short_vol_ratio"]
+
+    # 두 날치가 이어 붙고 시각 오름차순으로 고정된다(파일 순서 비의존 = 재현성).
+    closes = loaded.bar_close_times("15m")
+    assert len(closes) == 2 * 96
+    assert list(closes) == sorted(closes)
+
+
+def test_loader_reads_headerless_partitions_and_refuses_an_unknown_header(tmp_path) -> None:
+    loaded = load_dataset(build_dataset(tmp_path / "old", kline_header=False))
+    assert loaded.bar_close_times("15m")
+
+    dataset_root = build_dataset(tmp_path / "renamed")
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    entry = next(
+        item
+        for item in manifest.files
+        if item.series == KLINES.name and item.interval == "15m"
+        and item.status is FileStatus.PRESENT
+    )
+    body = _zip_bytes(
+        entry.relative_path.rsplit("/", 1)[-1].replace(".zip", ".csv"),
+        "openTime,open,high,low,close,volume,closeTime\n1,2,3,4,5,6,7\n",
+    )
+    _rewrite(dataset_root, entry, body)
+
+    with pytest.raises(DatasetIntegrityError, match="header changed"):
+        load_dataset(dataset_root)
+
+
+def test_loader_re_verifies_the_checksum_of_reused_files(tmp_path) -> None:
+    """게이트④: manifest 의 sha256 은 '받을 때'의 사실 — 읽을 때 디스크를 다시 센다."""
+    dataset_root = build_dataset(tmp_path)
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    entry = next(
+        item for item in manifest.files if item.status is FileStatus.PRESENT
+    )
+    corrupted = bytearray((dataset_root / entry.relative_path).read_bytes())
+    corrupted[-1] ^= 0xFF
+    (dataset_root / entry.relative_path).write_bytes(bytes(corrupted))
+
+    with pytest.raises(DatasetIntegrityError, match="checksum mismatch"):
+        load_dataset(dataset_root)
+
+
+def test_loader_never_invents_a_book_ticker_series(tmp_path) -> None:
+    """열 규약을 실측하지 못한 시리즈는 싣지 않고, 그 사실을 드러낸다(숨김 금지)."""
+    loaded = load_dataset(build_dataset(tmp_path, book_ticker_present=True))
+
+    assert loaded.unloaded_series == (BOOK_TICKER.name,)
+    with pytest.raises(Exception, match="bookTicker"):
+        loaded.provider(SeriesKey("bookTicker", SYMBOL))
+
+
+# ── 조립 게이트 ───────────────────────────────────────────────────────────────────
+def test_replay_is_assembled_on_the_virtual_timeline_with_an_inert_notifier(
+    tmp_path, monkeypatch
+) -> None:
+    """①inert notifier ②Historical transport ⑧watch 레인 시계까지 가상 좌표 — 한 런에서 전부."""
+    captured = {}
+    real_build = driver_module.build_runtime
+
+    def _spy(config, **kwargs):
+        captured.update(kwargs)
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    report = run_replay(
+        build_dataset(tmp_path),
+        runs_root=tmp_path / "runs",
+        max_ticks=2,
+    )
+
+    assert isinstance(captured["transport"], HistoricalTransport)
+    assert isinstance(captured["clock"], VirtualClock)
+    assert captured["notifier"].configured is False
+    # F7 잠금: watch 레인이 cache_age 를 재는 monotonic 은 주입 시계의 좌표여야 한다.
+    # (bootstrap 이 주입 clock 을 exchange_clock 자리에 그대로 넘기므로 동일 객체다.)
+    assert captured["runtime"].ticks._exchange_clock is captured["clock"]
+    assert report.funnel.ticks == 2
+
+
+def test_a_configured_notifier_refuses_assembly(tmp_path, monkeypatch) -> None:
+    """게이트①: 알림이 살아 있으면 과거 재생이 대표님 폰을 울린다 — 조립 자체를 막는다."""
+
+    class _LoudNotifier:
+        """자격증명이 살아 있는 알림 계층 대역 — 게이트는 ``configured`` 만 본다."""
+
+        configured = True
+
+        def __init__(self, **_kwargs) -> None:
+            """생성은 성공해야 게이트가 '조립 직전'에 걸리는 것을 시험할 수 있다."""
+
+    monkeypatch.setattr(driver_module, "TelegramNotifier", _LoudNotifier)
+    with pytest.raises(ReplayRefused, match="CONFIGURED notifier"):
+        run_replay(build_dataset(tmp_path), runs_root=tmp_path / "runs", max_ticks=1)
+
+
+def test_a_non_historical_transport_refuses_assembly(tmp_path, monkeypatch) -> None:
+    """게이트②: 라이브 transport 로 조립하면 '과거 재생'이 조용히 실시간 시세를 먹는다."""
+
+    class _LiveLikeTransport:
+        """``HistoricalTransport`` 가 아닌 transport(라이브 REST 어댑터의 자리)."""
+
+        def __init__(self, **_kwargs) -> None:
+            """조립 인자를 그대로 받아 생성만 된다 — 거부는 타입 검사가 한다."""
+
+    monkeypatch.setattr(driver_module, "_ObservedHistoricalTransport", _LiveLikeTransport)
+    with pytest.raises(ReplayRefused, match="HistoricalTransport"):
+        run_replay(build_dataset(tmp_path), runs_root=tmp_path / "runs", max_ticks=1)
+
+
+def test_a_missing_required_partition_refuses_the_run(tmp_path) -> None:
+    """게이트③: 부분 데이터셋으로는 시작하지 않는다(구멍 위의 성적표 금지)."""
+    dataset_root = build_dataset(tmp_path, drop=((METRICS.name, "2026-06-02"),))
+
+    with pytest.raises(ReplayRefused, match="required partition"):
+        run_replay(dataset_root, runs_root=tmp_path / "runs", max_ticks=1)
+
+
+def test_a_missing_book_ticker_partition_still_runs(tmp_path) -> None:
+    """선택 시리즈(bookTicker)의 부재는 거부 사유가 아니다 — 아카이브가 아예 안 낸다."""
+    dataset_root = build_dataset(tmp_path)
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    assert {entry.series for entry in manifest.missing_files} == {BOOK_TICKER.name}
+
+    report = run_replay(dataset_root, runs_root=tmp_path / "runs", max_ticks=1)
+    assert report.funnel.ticks == 1
+
+
+def test_a_dataset_hole_stops_the_run_instead_of_scoring_it(tmp_path) -> None:
+    """런 중 구멍(계획에 없던 interval)도 scan 의 error 문자열 강등에서 건져 중단한다."""
+    dataset_root = build_dataset(
+        tmp_path, intervals=("1m", "3m", "5m", "15m", "1h")  # 4h 없음 = 무기고가 요구
+    )
+
+    with pytest.raises(ReplayRefused, match="dataset gap"):
+        run_replay(dataset_root, runs_root=tmp_path / "runs", max_ticks=1)
+
+
+def test_a_dirty_run_store_is_refused(tmp_path) -> None:
+    dataset_root = build_dataset(tmp_path)
+    runs_root = tmp_path / "runs"
+    report = run_replay(dataset_root, runs_root=runs_root, max_ticks=1)
+
+    with pytest.raises(ReplayRefused, match="already exists"):
+        run_replay(dataset_root, runs_root=runs_root, max_ticks=1)
+    assert (runs_root / report.run_id).exists()
+
+
+# ── 종단 + 재현성 ─────────────────────────────────────────────────────────────────
+def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> None:
+    dataset_root = build_dataset(tmp_path)
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    playbook = ManagementPlaybook(playbook_id="mini", steps=())
+    bundle = StrategyBundle(
+        bundle_id="mini-bundle", strategy_id="A_pullback", playbook=playbook
+    )
+
+    report = run_replay(
+        dataset_root,
+        config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(SYMBOL,)),
+        bundle=bundle,
+        runs_root=tmp_path / "runs",
+        max_ticks=3,
+    )
+    document = json.loads(report.to_json())
+
+    assert document["dataset"]["digest"] == manifest.digest  # 게이트④ 인용 의무
+    assert document["dataset"]["symbols"] == [SYMBOL]
+    assert document["dataset"]["step_interval"] == "15m"
+    assert document["funnel"]["ticks"] == 3
+    # 창은 15m 봉 경계 3개 = 45분(마지막 봉이 닫힌 다음 ms).
+    start = datetime.fromisoformat(document["dataset"]["window_start"])
+    end = datetime.fromisoformat(document["dataset"]["window_end"])
+    assert (end - start) == timedelta(minutes=30)
+    # 집행 등급은 리포트가 반드시 인용한다(lead 판정 ⑤).
+    assert document["fidelity"]["execution"] == "MODELED"
+    assert document["fidelity"]["top_of_book"] == "ABSENT"
+    assert document["fidelity"]["order_book_depth"] == "ABSENT"
+    # 번들은 v1 에서 기록만 — 반영된 척하지 않는다.
+    assert document["bundle"] == {
+        "bundle_id": "mini-bundle",
+        "digest": bundle.digest,
+        "effect": "recorded_only",
+    }
+    # 원장은 손대지 않았으므로 시드 그대로(합성 창에서 체결이 나지 않는 것 자체가 사실).
+    assert document["economics"]["seed_equity"] > 0
+    assert document["economics"]["closes"] == report.funnel.closing_fills
+    assert document["funnel"]["open_positions_at_end"] == 0
+
+
+def test_same_dataset_and_config_produce_byte_identical_reports(tmp_path) -> None:
+    """R1-8 재현성 축: 벽시계·난수가 리포트에 새지 않는다(store 만 다른 두 런)."""
+    dataset_root = build_dataset(tmp_path)
+
+    first = run_replay(dataset_root, runs_root=tmp_path / "runs-a", max_ticks=2)
+    second = run_replay(dataset_root, runs_root=tmp_path / "runs-b", max_ticks=2)
+
+    assert first.run_id == second.run_id
+    assert first.to_json() == second.to_json()
+    # 디스크에 남는 산출물까지 byte-동일 (리포트가 메모리에만 있으면 런은 증발한다).
+    written = [
+        (root / first.run_id / REPORT_FILENAME).read_text(encoding="utf-8")
+        for root in (tmp_path / "runs-a", tmp_path / "runs-b")
+    ]
+    assert written[0] == written[1] == first.to_json() + "\n"
+
+
+# ── 네트워크 0 (AST) ──────────────────────────────────────────────────────────────
+_WIRE_ROOTS = (
+    "urllib.request",
+    "urllib.error",
+    "http.client",
+    "http.server",
+    "socket",
+    "ssl",
+    "requests",
+    "httpx",
+    "aiohttp",
+    "urllib3",
+    "websocket",
+    "websockets",
+    "subprocess",
+    "ftplib",
+    "telnetlib",
+    "smtplib",
+    "xmlrpc",
+    "webbrowser",
+    "ctypes",
+)
+
+
+def _imported_modules(tree: ast.AST) -> set:
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return imported
+
+
+@pytest.mark.parametrize("module", (driver_module, loader_module))
+def test_replay_run_modules_cannot_open_a_wire(module) -> None:
+    """드라이버·로더는 로컬 데이터셋만 읽는다 — 소켓을 여는 어떤 import 도 없다."""
+    tree = ast.parse(inspect.getsource(module))
+    imported = _imported_modules(tree)
+
+    offenders = sorted(
+        name
+        for name in imported
+        for root in _WIRE_ROOTS
+        if name == root or name.startswith(f"{root}.")
+    )
+    assert offenders == [], f"{module.__name__} imports wire-capable modules: {offenders}"
+
+    dynamic = sorted(
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"__import__", "eval", "exec", "compile"}
+    )
+    assert dynamic == [], f"{module.__name__} uses dynamic import/eval: {dynamic}"
+
+    wire_calls = sorted(
+        node.func.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr
+        in {"import_module", "urlopen", "socket", "create_connection", "connect"}
+    )
+    assert wire_calls == [], f"{module.__name__} calls a wire/import helper: {wire_calls}"
+
+
+def test_the_only_downloader_stays_in_the_dataset_module() -> None:
+    """데이터 취득(공개 GET)은 dataset 모듈 하나가 소유한다 — 드라이버로 새지 않는다."""
+    assert "UrllibArchiveFetcher" not in inspect.getsource(driver_module)
+    assert "UrllibArchiveFetcher" not in inspect.getsource(loader_module)
+    assert {series.name for series in ARCHIVE_SERIES} >= set(driver_module.REQUIRED_SERIES)
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────────
+def _rewrite(dataset_root: Path, entry: DatasetFile, body: bytes) -> None:
+    """파일을 바꾸고 manifest 의 digest/size 도 함께 고친다(체크섬 게이트를 우회하려는 게
+    아니라, 그 게이트가 아닌 *다른* 실패를 시험하기 위해 정합 상태를 유지한다)."""
+    (dataset_root / entry.relative_path).write_bytes(body)
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    files = tuple(
+        DatasetFile(
+            series=item.series,
+            interval=item.interval,
+            partition=item.partition,
+            relative_path=item.relative_path,
+            status=item.status,
+            sha256=hashlib.sha256(body).hexdigest()
+            if item.relative_path == entry.relative_path
+            else item.sha256,
+            size_bytes=len(body)
+            if item.relative_path == entry.relative_path
+            else item.size_bytes,
+        )
+        for item in manifest.files
+    )
+    DatasetManifest(
+        dataset_id=manifest.dataset_id,
+        symbol=manifest.symbol,
+        start_date=manifest.start_date,
+        end_date=manifest.end_date,
+        intervals=manifest.intervals,
+        files=files,
+    ).write(
+        dataset_root / MANIFEST_FILENAME,
+        built_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )

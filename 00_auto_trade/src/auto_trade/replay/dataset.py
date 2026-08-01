@@ -147,16 +147,20 @@ ARCHIVE_DAILY_KLINE_INTERVALS: Tuple[str, ...] = (
 )
 _INTERVAL_ORDER = {value: index for index, value in enumerate(ARCHIVE_DAILY_KLINE_INTERVALS)}
 
-# 기본 interval = 프로덕션이 무기 구성과 무관하게 *항상* 당기는 창.
-#   M1·M15 = cascade 무조건 floor (app/scan.py:353-356)
-#   H1     = O5 분류기 floor      (app/scan.py:346-348)
-#   M3     = 관리 tick 캔들       (app/bootstrap.py:143 _MANAGE_CANDLE_TIMEFRAME)
-# 무기별 추가 창(M5/M30/H4/D1)은 --intervals로 명시한다.
+# 기본 interval = *현 무기고 전체*가 요구하는 창(lead 판정 2026-08-02 — 구 기본 4종은
+# `_derive_fetch_limits(assemble_weapons())` 실측 요구 6종(1m·3m·5m·15m·1h·4h)에 미달이라
+# 기본 다운로드로 받은 데이터셋이 드라이버 첫 틱에서 `dataset gap @4h`로 거부됐다. 기본값이
+# 곧 결함이면 기본값을 고친다 — 낭비 없는 정직한 기본).
+#   M1·M15 = cascade 무조건 floor (app/scan.py:353-356) · H1 = O5 분류기 floor (:346-348)
+#   M3     = 관리 tick 캔들 (app/bootstrap.py:143) · M5·H4 = 무기고 실측 요구(driver 실가동)
+# 그 외 창(M30/D1 등 미래 무기)은 --intervals 로 명시한다.
 DEFAULT_KLINE_INTERVALS: Tuple[str, ...] = (
     Timeframe.M1.value,
     Timeframe.M3.value,
+    Timeframe.M5.value,
     Timeframe.M15.value,
     Timeframe.H1.value,
+    Timeframe.H4.value,
 )
 
 _ALLOWED_ARCHIVE_PATH_RE = re.compile(
