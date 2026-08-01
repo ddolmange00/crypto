@@ -239,8 +239,10 @@ def _cluster(touches: Sequence[SwingTouch], separation: float) -> List[List[Swin
             best_index, best_gap = index, gap
         if best_index is None:
             break
-        # Merging preserves the price ordering of the list: the merged mean lies between the two
-        # means it replaces, so neighbours on both sides keep their relative order.
+        # Merging preserves the price ordering of the list because clusters are contiguous
+        # segments of the price-sorted touch list and only adjacent segments ever merge — the
+        # order invariant rests on that partition, NOT on mean arithmetic (a float mean can land
+        # 1 ULP outside its members' bounds; see the drift clamp in ``build_swing_levels``).
         clusters[best_index : best_index + 2] = [
             clusters[best_index] + clusters[best_index + 1]
         ]
@@ -297,13 +299,24 @@ def build_swing_levels(
         if len(touched_bars) < _MIN_TOUCHES_FOR_A_LINE:
             continue
         prices = [touch.price for touch in cluster]
+        level_low = min(prices)
+        level_high = max(prices)
+        # The float mean of n equal touches can land 1 ULP outside [min, max] in either direction
+        # (sum([p] * 6) / 6 < p and sum([p] * 3) / 3 > p both occur at real prices), which would
+        # fail the facts contract on an ordinary market state — equal-price double tops are common
+        # on the tick grid. Clamp only that numeric drift: summation error is bounded by
+        # ~(n - 1) * eps * price, so an excursion past the relative tolerance is a logic bug and
+        # must still reach the contract check unclamped (the clamp must not become a silent snap).
+        mean = _cluster_price(cluster)
+        clamped = min(max(mean, level_low), level_high)
+        representative = clamped if abs(mean - clamped) <= 1e-9 * level_high else mean
         newest_touch = max(cluster, key=lambda item: (item.bar_index, item.price))
         prominence = max(_local_prominence(series, touch, k) for touch in cluster)
         facts.append(
             SwingLevelFacts(
-                price=_cluster_price(cluster),
-                low=min(prices),
-                high=max(prices),
+                price=representative,
+                low=level_low,
+                high=level_high,
                 touch_count=len(touched_bars),
                 age_bars=newest_bar - newest_touch.bar_index,
                 prominence_atr=(prominence / atr) if atr is not None else None,

@@ -149,6 +149,65 @@ def test_three_pivots_at_one_price_publish_one_level_with_touch_count_three() ->
     assert level.base_strength == pytest.approx(0.75)
 
 
+def test_identical_price_touches_survive_float_mean_drift() -> None:
+    """회귀(2026-08-02): 동일가 n터치의 float 평균이 min 아래 1 ULP로 떨어질 수 있다.
+
+    ``sum([118000.1] * 6) / 6 == 118000.09999999999 < 118000.1`` — 클램프 없이는
+    ``low <= price <= high`` 검증이 raise 하고 그 심볼·그 틱의 프레임 전체가 frame_error 가 된다.
+    틱 그리드에서 동일가 이중 고점은 흔한 시장 상태이지 호출자 버그가 아니다.
+    """
+    price = BASE + 0.1
+    assert sum([price] * 6) / 6 < price, "픽스처 전제: 이 가격·터치 수가 1 ULP 낙하를 재현해야 한다"
+    candles = _resistance_touch_series((price,) * 6)
+
+    facts = build_swing_levels(
+        candles, timeframe="1h", watermark=candles[-1].close_time, config=CONFIG
+    )
+
+    assert len(facts) == 1, "동일가 터치들은 raise 가 아니라 수평선 하나가 되어야 한다"
+    level = facts[0]
+    assert level.touch_count == 6
+    assert (level.low, level.high) == (price, price)
+    assert level.low <= level.price <= level.high
+
+
+def test_identical_price_touches_survive_upward_float_mean_drift() -> None:
+    """상승 팔 회귀: 드리프트는 max **위로도** 뜬다 (``sum([p] * 3) / 3 > p``).
+
+    하강 케이스만 잠그면 클램프의 상단 팔(`min(..., high)`)을 지워도 스위트가 통과한다.
+    """
+    price = BASE + 0.1
+    assert sum([price] * 3) / 3 > price, "픽스처 전제: 이 가격·터치 수가 상승 드리프트를 재현해야 한다"
+    candles = _resistance_touch_series((price,) * 3)
+
+    facts = build_swing_levels(
+        candles, timeframe="1h", watermark=candles[-1].close_time, config=CONFIG
+    )
+
+    assert len(facts) == 1
+    level = facts[0]
+    assert level.touch_count == 3
+    assert (level.low, level.high) == (price, price)
+    assert level.low <= level.price <= level.high
+
+
+def test_gross_mean_excursion_is_still_a_contract_error_not_a_silent_snap(monkeypatch) -> None:
+    """클램프는 ULP 드리프트 전용이다 — 밴드 밖 큰 이탈(=로직 버그)은 여전히 raise 해야 한다.
+
+    fault injection: 대표가 산출을 밴드에서 멀리 떨어진 값으로 바꿔치기하면 클램프가 조용히
+    밴드로 snap 하지 않고 facts 계약 검증에 그대로 도달해야 한다.
+    """
+    from auto_trade.levels import swing as swing_module
+
+    candles = _resistance_touch_series((BASE, BASE + 20.0, BASE + 10.0))
+    monkeypatch.setattr(swing_module, "_cluster_price", lambda cluster: BASE + 5_000.0)
+
+    with pytest.raises(ValueError, match="low <= price <= high"):
+        build_swing_levels(
+            candles, timeframe="1h", watermark=candles[-1].close_time, config=CONFIG
+        )
+
+
 def test_a_single_touch_is_a_swing_point_not_a_horizontal_line() -> None:
     """터치 1회 클러스터는 발행되지 않는다 — 두 점이 있어야 선이다(정의, 다이얼 아님).
 
