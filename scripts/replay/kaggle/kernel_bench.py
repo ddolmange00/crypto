@@ -1,0 +1,58 @@
+"""Kaggle 벤치 커널 — 캐글 CPU의 replay 틱 비용(ms/tick) 실측.
+
+입력 dataset: crypto-replay-code(소스 tar), crypto-replay-data-btc-jul(BTC 7월 30d).
+출력: bench.json (ms/tick, 커널당 안전 전략 수 계산의 입력).
+"""
+import json
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+CODE = Path("/kaggle/input/crypto-replay-code/auto_trade_src.tar.gz")
+DATA = Path("/kaggle/input/crypto-replay-data-btc-jul/dataset_btc_jul.tar.gz")
+WORK = Path("/kaggle/working")
+
+with tarfile.open(CODE) as tf:
+    tf.extractall(WORK / "src")
+with tarfile.open(DATA) as tf:
+    tf.extractall(WORK / "datasets")
+sys.path.insert(0, str(WORK / "src"))
+
+from auto_trade.manage.playbook import ManagementPlaybook  # noqa: E402
+from auto_trade.replay.bundle import StrategyBundle  # noqa: E402
+from auto_trade.replay.driver import run_replay  # noqa: E402
+
+dataset_dir = next((WORK / "datasets").iterdir())
+bundle = StrategyBundle(
+    bundle_id="kaggle-bench-L1",
+    strategy_id="L1_fvg_reclaim_day",
+    playbook=ManagementPlaybook(playbook_id="none", steps=()),
+)
+t0 = time.monotonic()
+report = run_replay(
+    dataset_dir,
+    bundle=bundle,
+    runs_root=WORK / "runs",
+    step_interval="5m",
+    max_ticks=1500,
+)
+elapsed = time.monotonic() - t0
+doc = report.as_document()
+ticks = doc["funnel"]["ticks"]
+out = {
+    "elapsed_seconds": round(elapsed, 1),
+    "ticks": ticks,
+    "ms_per_tick": round(elapsed * 1000 / max(ticks, 1), 1),
+    "candidates": doc["funnel"]["scan_candidates"],
+    "entry_fills": doc["funnel"]["entry_fills"],
+}
+(WORK / "bench.json").write_text(json.dumps(out, indent=2))
+print("BENCH:", json.dumps(out))
+
+# 커널 output 은 batches/report 만 필요 — 무거운 run store 는 남기지 않는다
+import shutil  # noqa: E402
+
+shutil.rmtree(WORK / "runs", ignore_errors=True)
+shutil.rmtree(WORK / "src", ignore_errors=True)
+shutil.rmtree(WORK / "datasets", ignore_errors=True)
