@@ -134,9 +134,9 @@ button { transition: transform 100ms ease-out, background-color 140ms ease, colo
   font-size: 12px; color: var(--tertiary); }
 @media (prefers-reduced-transparency: reduce) { .toolbar { background: #000; backdrop-filter: none; } }
 
-/* 풀블리드 — 창을 키우면 내용이 따라 늘어난다(2026-08-01 대표님: "창 늘렸으면 UI도 맞게").
-   상한 1880은 초광폭 모니터에서 행 길이가 무너지는 것만 막는 안전선. */
-.content { max-width: 1880px; margin: 0 auto; padding: 12px 22px 48px; }
+/* 풀블리드 — 창을 키우면 내용이 끝까지 따라간다(2026-08-01 대표님 여백 재지적으로 상한 폐지).
+   행 길이 보호는 개별 요소(lead 72ch·watch-desc 110ch)가 소유한다. */
+.content { max-width: none; margin: 0 auto; padding: 12px 22px 48px; }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 27vw, 480px); gap: 12px; align-items: start; }
 .cols.half { grid-template-columns: 1fr 1fr; }
 .cols.thirds { grid-template-columns: 1fr 1fr 1fr; }
@@ -393,6 +393,7 @@ details.fold[open] > summary::before { content: '▾ '; }
       </div>
       <div class="content">
         <div class="strip" id="watch-strip"></div>
+        <div id="watch-desc" style="margin:-6px 4px 12px;font-size:13px;color:var(--secondary);max-width:110ch"></div>
         <div class="cols">
           <div class="col" id="watch-main"><div class="empty"><h3>불러오는 중…</h3></div></div>
           <div class="col" id="watch-side"></div>
@@ -922,10 +923,12 @@ async function loadBrief() {
       <button class="btn mini" onclick="go('grow')">자가발전</button>
     </div></div>`;
 
-  $('brief-left').innerHTML = deskCard + aiCard + `
+  // 수치 카드가 맨 위(대표님 2026-08-01) — 서사(데스크 브리핑)는 수치 해석이므로 그 아래
+  $('brief-left').innerHTML = `
     <div class="card"><h3>미국 시장 <span class="note">${usNote}</span></h3><div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.</div>'}</div></div>
     <div class="card"><h3>크립토 시장 ${g ? `<span class="note">BTC 도미 ${g.btc_dominance}% · 시총 24h ${pct(g.total_mcap_change_24h)}</span>` : ''}</h3>
-      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.</div>'}</div>`;
+      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.</div>'}</div>`
+    + deskCard + aiCard;
 
   // sections: merge empty "오늘 성적/진입" into lighter view; keep missed/patterns/by_symbol
   const cards = (brief.sections || []).map(sec => {
@@ -1337,6 +1340,12 @@ function buildWatchSkeleton() {
   tvKey = '';
   showTv = true;  // 대표님 스펙: TradingView 패널 상시(숨기지 않음)
   $('watch-main').innerHTML = `
+    <!-- 수치 지표는 맨 위(대표님 2026-08-01) — 차트는 그 아래, 판정 근거는 하단 풀폭 -->
+    <div class="cols thirds">
+      <div class="col"><div class="card t2"><h3>모멘텀 RSI(14)</h3><div id="side-momentum"></div></div></div>
+      <div class="col"><div class="card t3"><h3>TF 수급 <span class="note">체결 델타</span></h3><div id="side-flow"></div></div></div>
+      <div class="col"><div id="side-deriv"></div></div>
+    </div>
     <div class="card t1">
       <h3>봇 시야 차트 <span class="note" id="chart-note"></span>
         <span class="grow btnrow">
@@ -1349,16 +1358,9 @@ function buildWatchSkeleton() {
       <div style="padding:8px 12px;font-size:11.5px;color:var(--secondary);border-bottom:1px solid var(--accent-line)">TradingView · 그리기 도구</div>
       <div id="tv-box" style="height:520px"></div>
     </div>
-    <!-- 좌열이 우열보다 짧아 생기는 좌하단 공백(대표님 실지적·2회) — 상세 지표는 풀폭 3열로 하강 -->
-    <div class="cols thirds">
-      <div class="col">
-        <div class="card t2"><h3>모멘텀 RSI(14)</h3><div id="side-momentum"></div></div>
-        <div id="side-deriv"></div>
-      </div>
-      <div class="col"><div class="card t3"><h3>TF 수급 <span class="note">체결 델타</span></h3><div id="side-flow"></div></div></div>
-      <div class="col"><div class="card t3"><h3>봇 판정 근거</h3><div id="side-evidence"></div></div></div>
-    </div>`;
+    <div class="card t3"><h3>봇 판정 근거 <span class="note">마지막 관측</span></h3><div id="side-evidence"></div></div>`;
   $('watch-side').innerHTML = `
+    <div id="side-direction"></div>
     <div id="side-plan"></div>
     <div class="card t2"><h3>구조 레벨 <span class="note">1h+ 앵커</span></h3><div id="lv-structural"></div></div>
     <div class="card t3"><h3>단기 레벨 <span class="note">참고(구조 판정 안 씀)</span></h3><div id="lv-micro"></div></div>`;
@@ -1393,7 +1395,26 @@ function fillWatch(j, silent) {
     cell('OI', live ? num(live.open_interest, 0) : '미확인') +
     `<div class="cell"><span class="k">봇 관측</span><span class="v sm">${botEye}</span></div>` + overlayCell;
   if (silent) flashSet('watch-strip', stripHtml); else $('watch-strip').innerHTML = stripHtml;
-  $('watch-meta').textContent = j.description ? j.description.split('.')[0] + '.' : '';
+  // 심볼 설명 전문 — 심볼(스트립) 바로 아래(대표님 2026-08-01: "뭐하는 코인인지 설명 누락 복구")
+  $('watch-desc').textContent = j.description || '';
+  $('watch-meta').textContent = '';
+
+  // 방향 판독 카드 — 롱/숏/관망 우위 + 근거 전체(규칙 기반, 봇 판정 아님)
+  const d = j.direction;
+  if (d) {
+    const vCls = d.verdict === '롱 우위' ? 'r' : (d.verdict === '숏 우위' ? 'f' : '');
+    const vChip = d.verdict === '관망' ? '<span class="chip dim" style="font-size:15px;padding:4px 12px">관망</span>'
+      : `<span class="${vCls}" style="font-size:22px;font-weight:700">${d.verdict}</span>`;
+    const rl = (d.reasons || []).map(x =>
+      `<div class="line" style="display:flex;gap:8px;align-items:baseline">
+        <span class="chip ${x.side === '롱' ? 'good' : (x.side === '숏' ? 'bad' : 'dim')}" style="flex:none">${x.side}</span>
+        <span style="font-size:12.5px">${x.text}</span></div>`).join('');
+    $('side-direction').innerHTML = `<div class="card t1"><h3>방향 판독 <span class="note">규칙 기반 · 참고용 — 봇 판정 아님</span></h3>
+      <div style="display:flex;align-items:baseline;gap:12px;padding:4px 0 8px">${vChip}
+        <span style="font-size:12px;color:var(--tertiary)">롱 ${d.long_score} · 숏 ${d.short_score}</span></div>
+      ${rl || '<div class="line" style="color:var(--secondary)">판독 근거가 아직 없습니다(봇 관측 대기).</div>'}
+      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${d.note || ''}</div></div>`;
+  } else if ($('side-direction')) $('side-direction').innerHTML = '';
 
   const markers = j.markers || [];
   const inWin = (() => {
@@ -1430,7 +1451,7 @@ function fillWatch(j, silent) {
     const w = v == null ? 0 : Math.max(2, Math.min(100, v));
     const col = v == null ? 'var(--tertiary)' : (v >= 70 ? 'var(--rise)' : (v <= 30 ? 'var(--fall)' : 'var(--secondary)'));
     const tag = v == null ? '' : (v >= 70 ? ' 과열' : (v <= 30 ? ' 과매도' : ''));
-    return `<div class="kv"><span class="k">${TF_KR[tf]}</span>
+    return `<div class="kv"><span class="k" style="white-space:nowrap">${TF_KR[tf]}</span>
       <span class="v" style="display:flex;align-items:center;gap:8px;min-width:170px;justify-content:flex-end">
         <span style="flex:0 0 90px;height:3px;border-radius:2px;background:var(--surface-2);position:relative;overflow:hidden">
           <span style="position:absolute;left:0;top:0;bottom:0;width:${w}%;background:${col}"></span></span>
@@ -1589,9 +1610,13 @@ async function loadBtest() {
       </div>`).join('')
       : emptyState('초안 큐 비어 있음', '왼쪽에서 전략을 적어 저장하면 여기에 쌓입니다. 재생 엔진이 붙기 전에는 실행되지 않습니다.', '');
     $('btest-right').innerHTML = `
-      <div class="card t1"><h3>재생 엔진</h3>
+      <div class="card t1"><h3>재생 엔진 (Replay Lab)</h3>
         <div class="line">${j.engine_note || '연결 대기'}</div>
-        <div class="line" style="color:var(--tertiary);font-size:12px">StrategyBundle(전략·시나리오·관리매뉴얼) 한 세트 재생 — 결과 테이블은 엔진 연결 후 활성화.</div>
+        <div class="kv"><span class="k">가상 시계 · 과거데이터 전송</span><span class="v"><span class="chip good">착지</span> <span style="color:var(--tertiary);font-size:11px">미래봉 차단 검수 통과</span></span></div>
+        <div class="kv"><span class="k">데이터셋 (바이낸스 공개 아카이브)</span><span class="v"><span class="chip good">착지</span> <span style="color:var(--tertiary);font-size:11px">BTC 30일 = 301파일 계획</span></span></div>
+        <div class="kv"><span class="k">재생 드라이버 · 관리매뉴얼 실행기</span><span class="v"><span class="chip warn">구현 중</span></span></div>
+        <div class="kv"><span class="k">종단 리포트 · 재현성 계약</span><span class="v"><span class="chip dim">대기</span></span></div>
+        <div class="line" style="color:var(--tertiary);font-size:12px">엔진이 붙으면 초안 큐가 자동 백테스트되고 결과 표가 여기 열립니다.</div>
       </div>
       <div class="card t2"><h3>초안 큐 <span class="note">${drafts.length}건</span></h3>${list}</div>`;
   } catch (e) {

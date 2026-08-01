@@ -880,6 +880,87 @@ def _rsi14(closes: list[float]) -> float | None:
     return round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 1)
 
 
+def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | None,
+                    regime: str | None, funding_rate: float | None) -> dict:
+    """방향 판독 (대표님 2026-08-01: "롱인지 숏인지 뭐가 유리한지 관망이면 관망 해석해서 띄워라").
+
+    룰 기반 점수제 — 교과서 관례 룰만 쓰고 근거를 전부 열거한다(§3-N: 예측 단정이 아니라
+    '우위' 표기 + 근거 인용, 봇 판정과 무관·매매 미사용). 점수차 2 미만 = 관망."""
+    long_s = 0.0
+    short_s = 0.0
+    reasons: list[dict] = []
+
+    def add(side, weight, text):
+        nonlocal long_s, short_s
+        if side == "롱":
+            long_s += weight
+        elif side == "숏":
+            short_s += weight
+        reasons.append({"side": side, "text": text})
+
+    for tf_key, kr in (("15m", "15분"), ("1h", "1시간"), ("4h", "4시간")):
+        v = (momentum or {}).get(tf_key)
+        if not isinstance(v, (int, float)):
+            continue
+        if v <= 30:
+            add("롱", 1.0, f"RSI {kr} {v} — 과매도(반등 여지)")
+        elif v >= 70:
+            add("숏", 1.0, f"RSI {kr} {v} — 과열(되돌림 여지)")
+
+    for f in (bar_flow or []):
+        if f.get("tf") not in ("1h", "4h"):
+            continue
+        dr = f.get("delta_ratio")
+        if not isinstance(dr, (int, float)):
+            continue
+        if dr >= 0.05:
+            add("롱", 1.0, f"{f['tf']} 순매수 {dr * 100:+.1f}% — 매수 체결 우위")
+        elif dr <= -0.05:
+            add("숏", 1.0, f"{f['tf']} 순매수 {dr * 100:+.1f}% — 매도 체결 우위")
+
+    res = next((x for x in (levels.get("resistances") or []) if x.get("structural")
+                and isinstance(x.get("distance_pct"), (int, float))), None)
+    sup = next((x for x in (levels.get("supports") or []) if x.get("structural")
+                and isinstance(x.get("distance_pct"), (int, float))), None)
+    if res and sup:
+        up_room = abs(res["distance_pct"])
+        down_room = abs(sup["distance_pct"])
+        if up_room >= down_room * 2:
+            add("롱", 1.0, f"구조 여유 — 위 저항까지 {up_room:.2f}% vs 아래 지지 {down_room:.2f}% (위가 열림)")
+        elif down_room >= up_room * 2:
+            add("숏", 1.0, f"구조 여유 — 아래 지지까지 {down_room:.2f}% vs 위 저항 {up_room:.2f}% (아래가 열림)")
+        else:
+            add("중립", 0.0, f"구조 박스 안 — 저항 {up_room:.2f}% / 지지 {down_room:.2f}% (여유 비등)")
+
+    if isinstance(funding_rate, (int, float)):
+        if funding_rate >= 0.0005:
+            add("숏", 0.5, f"펀딩 {funding_rate * 100:+.4f}% — 롱 쏠림 비용(역추세 숏에 우호)")
+        elif funding_rate <= -0.0005:
+            add("롱", 0.5, f"펀딩 {funding_rate * 100:+.4f}% — 숏 쏠림 비용(역추세 롱에 우호)")
+
+    if plan and plan.get("side") in ("롱", "숏"):
+        add(plan["side"], 1.0, f"봇 유력 도면 {plan['side']} ({plan.get('strategy') or ''})")
+
+    gap = long_s - short_s
+    threshold = 2.0
+    if regime in ("전환 구간", "횡보"):
+        threshold = 2.5   # 방향성 낮은 레짐 = 확신 임계 상향
+        reasons.append({"side": "중립", "text": f"레짐 '{regime}' — 방향 확신 임계 상향(관망 편향)"})
+    if gap >= threshold:
+        verdict = "롱 우위"
+    elif gap <= -threshold:
+        verdict = "숏 우위"
+    else:
+        verdict = "관망"
+    return {
+        "verdict": verdict,
+        "long_score": round(long_s, 1),
+        "short_score": round(short_s, 1),
+        "reasons": reasons,
+        "note": "규칙 기반 해석(참고용) — 봇 판정·매매와 무관, 근거는 위 실측 인용이 전부입니다.",
+    }
+
+
 def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
     tf = tf if tf in _CHART_TFS else "15m"
@@ -916,8 +997,26 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
                 "funding_rate": row.get("funding_rate"),
             }
             break
+    # 방향 판독 — 스냅샷 레벨·수급·레짐 + 실시간 모멘텀/펀딩을 한 판으로 해석(표시 전용)
+    snapshot = _latest_snapshot(symbol)
+    lv = {}
+    regime = None
+    bar_flow = []
+    if snapshot:
+        try:
+            raw_levels = json.loads(snapshot.get("levels_json") or "{}") or {}
+        except Exception:
+            raw_levels = {}
+        lv = _levels_kr(raw_levels, raw_levels.get("mark_price") or snapshot.get("mark_price"))
+        regime = REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime"))
+        bar_flow = _bar_flow_kr(snapshot.get("bar_flow_json"))
+    direction = _direction_read(
+        momentum, bar_flow, lv, plan, regime,
+        (flow or {}).get("funding_rate"),
+    )
+
     return {"candles": candles, "chart_tf": tf, "momentum": momentum,
-            "markers": markers, "plan": plan, "flow": flow}
+            "markers": markers, "plan": plan, "flow": flow, "direction": direction}
 
 
 _LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
