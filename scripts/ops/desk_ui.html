@@ -462,6 +462,7 @@ details.fold[open] > summary::before { content: '▾ '; }
                 <span id="nl-note" style="color:var(--secondary);font-size:12.5px"></span>
               </div>
             </div>
+            <div id="btest-left-extra"></div>
           </div>
           <div class="col" id="btest-right"></div>
         </div>
@@ -1653,30 +1654,97 @@ function mountTv(tvSymbol) {
 }
 
 /* ══ 백테스트 ══ */
+let btSetup = null, btPollTimer = null;
 async function loadBtest() {
   try {
-    const r = await fetch('/api/bundle_drafts'); const j = await r.json();
+    const [rs, rd] = await Promise.all([fetch('/api/replay/setup'), fetch('/api/bundle_drafts')]);
+    const setup = await rs.json(); const j = await rd.json();
+    btSetup = setup;
     const drafts = j.drafts || [];
-    $('btest-meta').textContent = j.engine === 'pending' ? '엔진 미연결' : (j.engine || '');
-    const list = drafts.length ? drafts.map(d =>
-      `<div class="line"><b>#${d.draft_id}</b> <span class="chip dim">${d.status || 'queued'}</span>
-        <span style="color:var(--tertiary);font-size:11px">${fmtUtcShort(d.created_at)}</span>
-        <div style="color:var(--secondary);margin-top:3px;font-size:12.5px">${(d.text || '').slice(0, 160)}${(d.text || '').length > 160 ? '…' : ''}</div>
-      </div>`).join('')
-      : emptyState('초안 큐 비어 있음', '왼쪽에서 전략을 적어 저장하면 여기에 쌓입니다. 재생 엔진이 붙기 전에는 실행되지 않습니다.', '');
+    const run = setup.run || {};
+    $('btest-meta').textContent = run.status === 'running' ? '재생 중…' : 'Replay Lab';
+
+    /* 좌측 하단(전략 세트 인식)은 nl 카드 아래 — btest-left-extra 에 */
+    const strategies = setup.strategies || [];
+    const stratOptions = ['<option value="">— 전략 세트 훑어보기 (재생 자체는 전 무기) —</option>']
+      .concat(strategies.map(s => `<option value="${s.id}">${s.name} · ${s.style} · ${s.sides}</option>`)).join('');
+    const extra = $('btest-left-extra');
+    if (extra) extra.innerHTML = `
+      <div class="card t2"><h3>전략 세트 인식 <span class="note">무기 = 전략+시나리오+관리 한 세트 · 해설 = 실코드 논지</span></h3>
+        <select id="bt-strat" class="btn" style="width:100%;text-align:left" onchange="btShowStrat()">${stratOptions}</select>
+        <div id="bt-strat-detail" style="margin-top:8px"></div></div>
+      <div class="card t3"><h3>자연어 초안 큐 <span class="note">${drafts.length}건 — 번들 생성기 연결 대기</span></h3>
+        ${drafts.slice(0, 3).map(d => `<div class="line"><b>#${d.draft_id}</b> <span style="color:var(--secondary);font-size:12px">${(d.text || '').slice(0, 90)}</span></div>`).join('') || '<div class="line" style="color:var(--secondary)">비어 있음</div>'}</div>`;
+
+    /* 우측: 실행 콘솔 + 결과 */
+    const ds = setup.datasets || [];
+    const dsOptions = ds.map(d =>
+      `<option value="${d.id}">${d.symbol} · ${d.start} ~ ${d.end} · ${d.files - d.missing}/${d.files}파일</option>`).join('');
+    const runBox = run.status === 'running'
+      ? `<div class="line"><span class="chip warn">재생 중</span> ${run.dataset || ''} — 30일 기준 4~5분. 이 화면은 자동 갱신됩니다.</div>`
+      : run.status === 'error'
+        ? `<div class="line"><span class="chip bad">실패</span> <span style="color:var(--secondary)">${run.error || ''}</span></div>`
+        : '';
     $('btest-right').innerHTML = `
-      <div class="card t1"><h3>재생 엔진 (Replay Lab)</h3>
-        <div class="line">${j.engine_note || '연결 대기'}</div>
-        <div class="kv"><span class="k">가상 시계 · 과거데이터 전송</span><span class="v"><span class="chip good">착지</span> <span style="color:var(--tertiary);font-size:11px">미래봉 차단 검수 통과</span></span></div>
-        <div class="kv"><span class="k">데이터셋 (바이낸스 공개 아카이브)</span><span class="v"><span class="chip good">착지</span> <span style="color:var(--tertiary);font-size:11px">BTC 30일 = 301파일 계획</span></span></div>
-        <div class="kv"><span class="k">재생 드라이버 · 관리매뉴얼 실행기</span><span class="v"><span class="chip warn">구현 중</span></span></div>
-        <div class="kv"><span class="k">종단 리포트 · 재현성 계약</span><span class="v"><span class="chip dim">대기</span></span></div>
-        <div class="line" style="color:var(--tertiary);font-size:12px">엔진이 붙으면 초안 큐가 자동 백테스트되고 결과 표가 여기 열립니다.</div>
-      </div>
-      <div class="card t2"><h3>초안 큐 <span class="note">${drafts.length}건</span></h3>${list}</div>`;
+      <div class="card t1"><h3>백테스트 실행 <span class="note">봇 실코드 재생 · 격리 저장소 · 체결 등급 표기</span></h3>
+        ${ds.length ? `
+          <div class="kv"><span class="k">데이터셋</span><span class="v" style="flex:1;text-align:right"><select id="bt-dataset" class="btn" style="max-width:320px">${dsOptions}</select></span></div>
+          <div class="btnrow" style="margin-top:10px">
+            <button class="btn primary" ${run.status === 'running' ? 'disabled style="opacity:.5"' : ''} onclick="btRun()">백테스트 실행</button>
+            <span style="color:var(--tertiary);font-size:12px">${setup.note || ''}</span>
+          </div>` : '<div class="line" style="color:var(--secondary)">데이터셋이 없습니다 — 아카이브 다운로드가 먼저입니다.</div>'}
+        ${runBox}</div>
+      <div id="bt-result">${run.status === 'done' ? btRenderReport(run.report) : ''}</div>`;
+    if (run.status === 'running' && !btPollTimer) {
+      btPollTimer = setInterval(async () => {
+        try {
+          const st = await (await fetch('/api/replay/status')).json();
+          if (st.status !== 'running') { clearInterval(btPollTimer); btPollTimer = null; if (curPage === 'btest') loadBtest(); }
+        } catch (e) {}
+      }, 5000);
+    }
   } catch (e) {
-    $('btest-right').innerHTML = emptyState('큐를 읽지 못함', String(e), '');
+    $('btest-right').innerHTML = emptyState('백테스트 화면을 읽지 못함', String(e), '');
   }
+}
+function btShowStrat() {
+  const id = $('bt-strat').value;
+  const s = ((btSetup || {}).strategies || []).find(x => x.id === id);
+  const b = s && s.brief;
+  $('bt-strat-detail').innerHTML = !s ? '' : b ? `
+    <div class="line"><b>${s.name}</b> <span class="chip dim">${s.family}</span> <span class="chip dim">${s.style}</span> <span class="chip dim">${s.sides}</span></div>
+    <div class="kv"><span class="k" style="flex:none;width:80px">만든 이유</span><span style="text-align:left;flex:1">${b.why}</span></div>
+    <div class="kv"><span class="k" style="flex:none;width:80px">진입</span><span style="text-align:left;flex:1">${b.entry}</span></div>
+    <div class="kv"><span class="k" style="flex:none;width:80px">포지션 관리</span><span style="text-align:left;flex:1">${b.invalidation} ${b.target}</span></div>`
+    : '<div class="line" style="color:var(--secondary)">해설 없음</div>';
+}
+async function btRun() {
+  const dataset = $('bt-dataset') ? $('bt-dataset').value : '';
+  if (!dataset) return;
+  if (!confirm('백테스트를 실행합니까? (봇 실코드 재생 — 실거래·알림 0, 30일 기준 4~5분)')) return;
+  try {
+    const r = await fetch('/api/replay/run', { method: 'POST', headers: H, body: JSON.stringify({ dataset }) });
+    const j = await r.json();
+    toast(j.error ? '실패 — ' + j.error : '재생 시작');
+  } catch (e) { toast('실패 — ' + e); }
+  setTimeout(loadBtest, 800);
+}
+function btRenderReport(rep) {
+  if (!rep) return '';
+  const f = rep.funnel || {}, e = rep.economics || {}, fi = rep.fidelity || {};
+  const winRate = (e.wins + e.losses) > 0 ? (e.wins / (e.wins + e.losses) * 100).toFixed(1) + '%' : '—';
+  return `<div class="card t1"><h3>백테스트 결과 <span class="note">run ${rep.run_id || ''} · 데이터 digest ${(rep.dataset_digest || '').slice(0, 12)} · 체결 등급 ${fi.execution || ''}</span></h3>
+    <div class="strip" style="padding:4px 0 10px">
+      ${cell('창', `${String(rep.window_start || '').slice(5, 16)} ~ ${String(rep.window_end || '').slice(5, 16)}`)}
+      ${cell('체결(청산)', (e.closes ?? '—') + '건', true)}
+      ${cell('승률', winRate, true)}
+      ${cell('실현손익', fmtQuote(e.realized_pnl))}
+      ${cell('수익률', e.return_fraction != null ? pct(e.return_fraction * 100) : '—')}
+      ${cell('수수료', num(e.fees_paid))}
+    </div>
+    <div class="kv"><span class="k">깔때기</span><span class="v" style="font-size:12px">틱 ${num(f.ticks, 0)} → 관측 ${num(f.scan_cell_observations, 0)} → 시나리오 ${num(f.scenarios_materialized, 0)} → 리스크판정 ${num(f.risk_evaluations, 0)} → 청산 ${num(e.closes, 0)}</span></div>
+    <div class="kv"><span class="k">신뢰 라벨</span><span class="v" style="font-size:12px;color:var(--secondary)">${fi.execution_note || ''}</span></div>
+    <div class="line" style="color:var(--tertiary);font-size:12px">레짐 분해·MDD·R 분포 등 상세 지표는 지표 엔진 합류 시 이 아래로 붙습니다.</div></div>`;
 }
 async function nlSubmit() {
   const text = $('nl-strategy').value.trim();

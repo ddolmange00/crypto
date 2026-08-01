@@ -287,6 +287,67 @@ def _briefing() -> dict:
     }
 
 
+# ── Replay Lab 실행 오케스트레이션 (2026-08-02 대표님: "남은 거 싹 — 헤지펀드급 백테스트") ──
+# desk 는 실행 셔틀일 뿐 — 엔진 SSOT = auto_trade.replay.driver.run_replay(격리 store·
+# inert notifier·오배선 assert 전부 driver 소유). 동시 1런, 상태는 메모리+run_dir/report.json.
+
+_REPLAY_DATASETS_ROOT = PROJECT_ROOT / "data" / "replay" / "datasets"
+_REPLAY_STATE: dict = {"status": "idle"}   # idle | running | done | error
+_REPLAY_RUN_LOCK = threading.Lock()
+
+
+def _replay_datasets() -> list[dict]:
+    out = []
+    if not _REPLAY_DATASETS_ROOT.exists():
+        return out
+    for entry in sorted(_REPLAY_DATASETS_ROOT.iterdir()):
+        manifest = entry / "manifest.json"
+        if not manifest.exists():
+            continue
+        try:
+            m = json.loads(manifest.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        files = m.get("files") or []
+        missing = sum(1 for f in files if str(f.get("status", "")).lower() == "missing")
+        out.append({
+            "id": entry.name,
+            "symbol": m.get("symbol"),
+            "start": m.get("start_date") or m.get("start"),
+            "end": m.get("end_date") or m.get("end"),
+            "digest": (m.get("digest") or "")[:16],
+            "files": len(files),
+            "missing": missing,
+        })
+    return out
+
+
+def _replay_worker(dataset_id: str) -> None:
+    import importlib
+    try:
+        driver = importlib.import_module("auto_trade.replay.driver")
+        report = driver.run_replay(_REPLAY_DATASETS_ROOT / dataset_id)
+        payload = json.loads(json.dumps(report, default=lambda o: getattr(o, "__dict__", str(o))))
+        _REPLAY_STATE.update({"status": "done", "report": payload, "dataset": dataset_id})
+    except Exception as exc:  # 실패는 실패로 보이게(사유 문자열) — 조용한 빈 화면 금지
+        _REPLAY_STATE.update({"status": "error", "error": f"{type(exc).__name__}: {exc}",
+                              "dataset": dataset_id})
+
+
+def _replay_start(dataset_id: str) -> dict:
+    ids = {d["id"] for d in _replay_datasets()}
+    if dataset_id not in ids:
+        return {"error": f"unknown dataset: {dataset_id}"}
+    with _REPLAY_RUN_LOCK:
+        if _REPLAY_STATE.get("status") == "running":
+            return {"error": "이미 백테스트가 실행 중입니다(동시 1런)."}
+        _REPLAY_STATE.clear()
+        _REPLAY_STATE.update({"status": "running", "dataset": dataset_id})
+    threading.Thread(target=_replay_worker, args=(dataset_id,), daemon=True,
+                     name="replay-run").start()
+    return {"started": dataset_id}
+
+
 _DRAFTS_PATH = PROJECT_ROOT / "data" / "replay" / "bundle_drafts.jsonl"
 
 
@@ -520,6 +581,24 @@ class DeskHandler(BaseHTTPRequestHandler):
             payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf))
             self._json(200, payload)
             return
+        if self.path == "/api/replay/setup":
+            # 백테스트 준비 화면 재료 — 데이터셋 목록 + 전략(무기) 목록·해설
+            import desk_data
+            roster = _cached("roster", lambda: desk_data.strategy_roster(_reader())) or {}
+            self._json(200, {
+                "datasets": _replay_datasets(),
+                "strategies": [
+                    {"id": r["id"], "name": r["name"], "family": r["family"], "style": r["style"],
+                     "sides": r["sides"], "brief": r.get("brief")}
+                    for r in (roster.get("rows") or [])
+                ],
+                "run": dict(_REPLAY_STATE),
+                "note": "v1 = 데이터셋 심볼 전 무기 재생(전략 필터·번들 선택은 다음 배선) · 체결 등급 = MODELED",
+            })
+            return
+        if self.path == "/api/replay/status":
+            self._json(200, dict(_REPLAY_STATE))
+            return
         if self.path == "/api/roster":
             # 보유 전략 정리(자동매매 '보유 전략' 탭) — 무기 매니페스트 SSOT + 성적 join.
             import desk_data
@@ -664,6 +743,10 @@ class DeskHandler(BaseHTTPRequestHandler):
                 return
             if self.path == "/api/bundle_draft":
                 self._json(200, _save_bundle_draft(str(payload.get("text", ""))))
+                return
+            if self.path == "/api/replay/run":
+                # 백테스트 실행 — 재생은 격리 store·모의 체결(실거래 capability 0, driver가 assert 소유)
+                self._json(200, _replay_start(str(payload.get("dataset", ""))))
                 return
         except subprocess.TimeoutExpired:
             self._json(504, {"error": "command timed out"})
