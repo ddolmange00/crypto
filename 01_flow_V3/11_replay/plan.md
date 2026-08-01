@@ -63,11 +63,13 @@ code_target: 00_auto_trade/src/auto_trade/replay/
   시계 seam 단언(ticks._exchange_clock is VirtualClock — F7 잠금). 65 tests.
   lead 판정: DEFAULT_KLINE_INTERVALS 4→6종(무기고 실측 요구 — 30d=421파일)
 - [x] R1-6 모델 북 — ✅2026-08-02(커밋 fe275cd5): ModeledBook(실측 대비 63배 보수·파라미터
-  fidelity 인용) transport 주입 seam — 실아카이브 스모크 종단 체결 3·청산 4. 잔여 =
-  **playbook executor**(manage ManageTickPlan 직전 선언 스텝 오버레이 포트 — lead 확정 필요) ·
-  exchangeInfo 스냅샷 신계약(2.0x bias) · kill/calibration 틱 구동 판정(R2 전) ·
-  발견: levels/swing.py ULP 결함(분리 칩 task_c5c8a03d) · B_breakout 도달성 uncertain ·
-  리플레이 step은 트리거 TF보다 잘게(관측 해상도 — 테스트 주석 고정)
+  fidelity 인용) transport 주입 seam — 실아카이브 스모크 종단 체결 3·청산 4.
+  **잔여 3건도 ✅2026-08-02 완결(커밋 9c9c66ea)**: playbook 오버레이(run_manage_tick 직후
+  단일 포트·가산만·no-retreat 프로덕션 소유·선언 30% 부분청산 실체결 증거) · 전략 필터
+  (assemble_weapons strategy_ids — 조립 레벨 fail-closed) · exchangeInfo 스냅샷(사이징 2.0x
+  편향 소멸·BTC/ETH 부착·SNAPSHOT_AT_DOWNLOAD 근사 등급). manage 접촉분 2렌즈 REFUTE 가동.
+  미결 이월: kill/calibration 틱 구동 판정(R2 전) · levels/swing.py ULP(분리 칩 진행 중) ·
+  B_breakout 도달성 uncertain · 리플레이 step은 트리거 TF보다 잘게(테스트 주석 고정)
 - [x] R1-7 — ✅2026-08-02(커밋 505924a2): replay/report.py 지표 엔진(레짐·시장방향 분해·
   자본 시뮬·MDD·R 분포·청산 사유·뮤테이션 검증 25 tests) + desk /api/replay/* 3종·백테스트
   실행 콘솔 배선(3ed13c6d) + BTC 30d 실데이터(391파일 CHECKSUM 대조)
