@@ -1,0 +1,1313 @@
+"""리플레이 한 런의 **정량 성적표** — 격리 store 를 읽어 헤지펀드식 지표로 접는다 (R1-7).
+
+이 모듈은 판정하지 않는다(거울 규율). 모든 숫자는 봇이 리플레이 중 이미 확정해 durable 하게
+적어둔 사실(체결 원장·리스크 판정 평면·관측 스냅샷)의 **집계 또는 그 항등식**이고, 없는 것은
+합성하지 않고 ``미기록`` 으로 낸다. 새 체결 모델도, 새 손익 정의도 여기 없다.
+
+**입력은 셋뿐이다.**
+
+* ``run_dir`` — 드라이버가 만든 격리 run store. 읽는 파일 3개:
+  ``runtime.sqlite3``(체결 원장 ``shadow_account_fills`` · 열린 포지션 · 계정 상태 ·
+  ``execution_order_facts`` 의 진입 시점 라벨) · ``observation_snapshots.sqlite3``(스캔 틱마다
+  적힌 레짐·마크 시계열) · ``risk_decisions.sqlite3``(06 판정 평면 — 거절 사유).
+  **전부 ``mode=ro`` 로 연다** (``infra/telegram_desk.py:211`` 선례): 성적표를 만드는 행위가
+  런 store 의 바이트를 바꾸면 "같은 런을 두 번 읽으면 같은 리포트"가 깨진다. 프로덕션 store
+  클래스(``SqliteEffectStore`` 등)를 쓰지 않는 이유도 같다 — 그 생성자는 DDL·마이그레이션·
+  계정 시드 INSERT 를 실행한다(``infra/effect_store.py:694``, ``:1457``).
+* ``seed_capital`` — 자본 시뮬의 기준 자본. 원장의 ``shadow_account_state.seed_equity`` 와
+  다르면 **숨기지 않고 둘 다 싣고 경고**한다(조용한 폴백 금지).
+* ``dataset_meta`` / ``fidelity`` — 드라이버가 이미 소유한 출처·신뢰 라벨을 **그대로 인용**한다
+  (여기서 재계산하지 않는다). manifest digest 와 집행 등급(MODELED)이 리포트에 반드시 실리는
+  이유: 어떤 데이터로, 얼마나 모델된 체결로 만든 숫자인지 없이는 성적표를 읽을 수 없다.
+
+**단위(정직성의 핵심).**
+
+* **트레이드 = 완전히 청산된 포지션 1개**(부분 청산은 그 포지션의 구성 체결이다). 창 끝에
+  아직 열려 있는 포지션은 트레이드가 아니다 — 승률·R 분포에서 **제외**하고 그 수를 경고로 낸다
+  (미완 거래를 승패에 넣는 것이 백테스트 생존편향의 첫 경로다).
+* **에쿼티 곡선 = 청산 체결(부분 포함) 순차 적용**. 실현 기준이므로 보유 중 평가손실은
+  곡선에 없다 — 이 낙폭은 시가평가 낙폭의 **하한**이다(``dashboard/crypto_reader.py:861-865``
+  가 같은 이유로 두 기준을 나눠 표기한다). ``drawdown_basis`` 가 그 사실을 인용한다.
+* **레짐 = 진입 시점 라벨**. 1순위는 진입 주문이 OPEN 에 묶어 적은 ``execution_order_facts
+  .regime``(``infra/effect_store.py:555-557`` 의 birth regime = 봇이 그때 실제로 읽은 값),
+  없으면 진입 순간 **이전** 마지막 관측 스냅샷의 레짐(PIT — 미래 스냅샷은 절대 안 쓴다),
+  둘 다 없으면 ``미기록``. 어느 경로로 붙었는지 트레이드마다 ``regime_source`` 로 남는다.
+* **시장 방향 = 보유 구간 심볼 마크 수익률의 부호**(진입 시각 이전 마지막 마크 → 청산 시각
+  이전 마지막 마크). "하락 구간에서 이 전략이 무엇을 했나" = 대표님이 요구한 **하락장 대비**의
+  답이고, 매매 방향(롱/숏)과 독립인 축이다. 임계 밴드는 발명하지 않는다 — 기본값 0 은 순수
+  부호 분류이고, 밴드를 쓰려면 호출자가 ``flat_band_fraction`` 으로 명시한다.
+
+**재현성**: 문서에 벽시계 필드가 없고, 모든 컬렉션은 결정론적 순서로 정렬되며, 실수는 고정
+자리수로 반올림된다 — 같은 run store + 같은 인자 = **byte-동일 JSON**.
+
+**안전**: 네트워크·주문·서명 표면 0(이 모듈은 sqlite 읽기와 산술만 한다).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import sqlite3
+import statistics
+from bisect import bisect_right
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+
+from auto_trade.execute.models import OrderAction
+from auto_trade.learn.risk_decisions import RiskLane, RiskVerdict
+from auto_trade.manage.models import Situation
+
+logger = logging.getLogger(__name__)
+
+
+QUANT_REPORT_VERSION = 1
+#: 런 store 안의 성적표 파일명(드라이버의 ``report.json`` 과 별개 산출물).
+QUANT_REPORT_FILENAME = "quant_report.json"
+
+RUNTIME_DB_FILENAME = "runtime.sqlite3"
+OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
+RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
+
+#: 표본이 이 수 미만이면 모든 셀에 ``small_sample`` 라벨이 붙는다. 근거는 이 모듈이 아니라
+#: 인수 기준이 이미 소유한다(``learn/acceptance.py`` 의 n_eff 하한은 200 — 그보다 훨씬 낮은
+#: 이 값은 "통계로 읽지 말라"는 **최소 경고선**이지 합격선이 아니다).
+SMALL_SAMPLE_MINIMUM = 30
+
+#: 없는 사실의 단일 표기(합성 금지 — 빈 문자열·0 으로 위장하지 않는다).
+UNRECORDED = "미기록"
+
+#: 문서에 싣는 실수의 자리수. 부동소수 repr 잡음이 diff 를 흔들지 않게 고정한다.
+_ROUND_DIGITS = 10
+
+_OPEN_ACTIONS = (OrderAction.ENTRY.value, OrderAction.ADD.value)
+_CLOSE_ACTIONS = (OrderAction.REDUCE.value, OrderAction.PROTECT.value)
+#: 잔량이 이 이하면 청산 완료로 본다(``dashboard/crypto_reader.py:487`` 와 같은 먼지 경계).
+_OPEN_QTY_EPS = 1e-12
+
+# ── 청산 사유 계열 (어휘 SSOT = 실제 생산자) ──────────────────────────────────────
+# 생산자: ``execute/models.py:901``(protective_stop / take_profit) ·
+#         ``app/manage_execution.py:4038``(kill_flatten / manage:<situation>).
+EXIT_FAMILY_STOP = "stop_loss"
+EXIT_FAMILY_TAKE_PROFIT = "take_profit"
+EXIT_FAMILY_TIME = "time"
+EXIT_FAMILY_SIGNAL = "signal"
+EXIT_FAMILY_KILL = "kill"
+EXIT_FAMILY_OTHER = "other"
+EXIT_FAMILY_UNRECORDED = UNRECORDED
+
+_MANAGE_REASON_PREFIX = "manage:"
+#: ``manage:*`` 중 **시간 축**이 사유인 것(나머지 manage 판정은 신호 축으로 접는다). 이 두 개만
+#: 열거하는 이유: 나머지 situation 의 계열 배정은 이 모듈이 발명할 사실이 아니고, 원본 사유는
+#: ``close_reason_counts`` 에 전건 그대로 남으므로 정보가 손실되지 않는다.
+_TIME_SITUATIONS = frozenset(
+    {Situation.SCENARIO_EXPIRED.value, Situation.TIME_BUDGET_EXHAUSTED.value}
+)
+
+MARKET_DIRECTION_UP = "up"
+MARKET_DIRECTION_DOWN = "down"
+MARKET_DIRECTION_FLAT = "flat"
+MARKET_DIRECTION_UNRECORDED = UNRECORDED
+
+#: 곡선·낙폭이 무엇을 세는지 리포트가 스스로 말한다(읽는 사람이 기준을 오해하지 않게).
+DRAWDOWN_BASIS = (
+    "realized close fills only — 보유 중 미실현 낙폭은 포함되지 않는다(시가평가 낙폭의 하한)."
+)
+
+
+class QuantReportRefused(RuntimeError):
+    """성적표를 만들 수 없다 — 조용한 빈 리포트 대신 큰 실패."""
+
+
+# ── 값 유틸 ───────────────────────────────────────────────────────────────────────
+def _round(value: Optional[float]) -> Optional[float]:
+    if value is None:
+        return None
+    return round(float(value), _ROUND_DIGITS)
+
+
+def _json_safe(value: object, *, path: str) -> object:
+    """인용 블록(dataset_meta·fidelity)을 결정론적 JSON 값으로 정규화한다.
+
+    허용: None/bool/int/float(유한)/str/Enum/datetime/date/Path/Mapping/Sequence.
+    그 밖은 **거부**한다 — 성적표에 들어갈 수 없는 객체를 ``str()`` 로 뭉개면 출처 인용이
+    조용히 거짓말이 된다.
+    """
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise QuantReportRefused(f"{path} carries a non-finite float")
+        return _round(value)
+    if isinstance(value, Enum):
+        return _json_safe(value.value, path=path)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {
+            str(key): _json_safe(item, path=f"{path}.{key}")
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item, path=f"{path}[{index}]") for index, item in enumerate(value)]
+    raise QuantReportRefused(f"{path} is not JSON-safe: {type(value).__name__}")
+
+
+def _instant(text: str) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(text))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return None if value is None else value.isoformat()
+
+
+def _row_value(row: sqlite3.Row, key: str, default: object = None) -> object:
+    """컬럼이 없는 세대의 DB 도 조용한 오류 대신 ``default`` 로 읽는다."""
+    return row[key] if key in row.keys() else default
+
+
+def _optional_float(value: object) -> Optional[float]:
+    if value is None:
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _optional_text(value: object) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _connect_readonly(path: Path) -> Optional[sqlite3.Connection]:
+    """``mode=ro`` 접속 — 파일이 없거나 열 수 없으면 None(부재는 부재로 보고한다)."""
+    if not path.is_file():
+        return None
+    try:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0
+        )
+    except sqlite3.Error as exc:
+        logger.warning("quant report cannot open %s read-only: %s", path, exc)
+        return None
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def _symbol_side_from_position_id(position_id: str) -> Tuple[Optional[str], Optional[str]]:
+    """``{scenario_id}:{leg_id}:{SYMBOL}:{side}`` 의 뒤 두 축(SSOT = ``learn/exit_review.py:225``)."""
+    parts = str(position_id).rsplit(":", 2)
+    if len(parts) != 3 or not parts[1].strip() or not parts[2].strip():
+        return None, None
+    return parts[1].strip().upper(), parts[2].strip().lower()
+
+
+def _exit_family(close_reason: Optional[str]) -> str:
+    if not close_reason:
+        return EXIT_FAMILY_UNRECORDED
+    reason = close_reason.strip().lower()
+    if reason == "protective_stop":
+        return EXIT_FAMILY_STOP
+    if reason == "take_profit":
+        return EXIT_FAMILY_TAKE_PROFIT
+    if reason == "kill_flatten":
+        return EXIT_FAMILY_KILL
+    if reason.startswith(_MANAGE_REASON_PREFIX):
+        situation = reason[len(_MANAGE_REASON_PREFIX) :]
+        return EXIT_FAMILY_TIME if situation in _TIME_SITUATIONS else EXIT_FAMILY_SIGNAL
+    return EXIT_FAMILY_OTHER
+
+
+# ── 트레이드 ──────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class TradeRecord:
+    """완전히 청산된 포지션 1개 = 트레이드 1건. 전부 원장 사실 또는 그 가중평균."""
+
+    position_id: str
+    symbol: str
+    side: str
+    strategy_id: Optional[str]
+    regime: Optional[str]
+    regime_source: str
+    opened_at: Optional[datetime]
+    closed_at: datetime
+    holding_seconds: Optional[float]
+    quantity: float
+    entry_price: Optional[float]
+    exit_price: Optional[float]
+    net_pnl: float
+    net_r: Optional[float]
+    fees_quote: float
+    funding_quote: float
+    close_reason: Optional[str]
+    exit_family: str
+    market_return: Optional[float]
+    market_direction: str
+    #: 청산 체결 중 net_pnl/net_r 이 비어 있던 건이 있으면 False(그 트레이드의 경제는 부분 사실).
+    economics_complete: bool
+
+    @property
+    def is_win(self) -> bool:
+        return self.net_pnl > 0
+
+    @property
+    def is_loss(self) -> bool:
+        return self.net_pnl < 0
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "position_id": self.position_id,
+            "symbol": self.symbol,
+            "side": self.side,
+            "strategy_id": self.strategy_id or UNRECORDED,
+            "regime": self.regime or UNRECORDED,
+            "regime_source": self.regime_source,
+            "opened_at": _iso(self.opened_at),
+            "closed_at": _iso(self.closed_at),
+            "holding_seconds": _round(self.holding_seconds),
+            "quantity": _round(self.quantity),
+            "entry_price": _round(self.entry_price),
+            "exit_price": _round(self.exit_price),
+            "net_pnl": _round(self.net_pnl),
+            "net_r": _round(self.net_r),
+            "fees_quote": _round(self.fees_quote),
+            "funding_quote": _round(self.funding_quote),
+            "close_reason": self.close_reason or UNRECORDED,
+            "exit_family": self.exit_family,
+            "market_return": _round(self.market_return),
+            "market_direction": self.market_direction,
+            "economics_complete": self.economics_complete,
+        }
+
+
+# ── 집계 셀 ───────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class GroupPerformance:
+    """한 셀(전체·레짐·시장방향·심볼·전략·청산계열)의 성적. 모든 분해가 같은 타입을 쓴다."""
+
+    label: str
+    trades: int
+    wins: int
+    losses: int
+    scratches: int
+    win_rate: Optional[float]
+    net_pnl_sum: float
+    gross_profit: float
+    gross_loss: float
+    profit_factor: Optional[float]
+    net_r_samples: int
+    net_r_sum: Optional[float]
+    net_r_average: Optional[float]
+    small_sample: bool
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "label": self.label,
+            "trades": self.trades,
+            "wins": self.wins,
+            "losses": self.losses,
+            "scratches": self.scratches,
+            "win_rate": _round(self.win_rate),
+            "net_pnl_sum": _round(self.net_pnl_sum),
+            "gross_profit": _round(self.gross_profit),
+            "gross_loss": _round(self.gross_loss),
+            # None = 정의 불가. gross_loss 가 0 이면 "무손실 표본"이고, trades 가 0 이면 "표본 없음"
+            # — 둘을 구분해 읽을 수 있도록 분자·분모를 함께 싣는다.
+            "profit_factor": _round(self.profit_factor),
+            "net_r_samples": self.net_r_samples,
+            "net_r_sum": _round(self.net_r_sum),
+            "net_r_average": _round(self.net_r_average),
+            "small_sample": self.small_sample,
+        }
+
+
+def _group(label: str, trades: Sequence[TradeRecord], *, minimum: int) -> GroupPerformance:
+    wins = [trade for trade in trades if trade.is_win]
+    losses = [trade for trade in trades if trade.is_loss]
+    gross_profit = sum(trade.net_pnl for trade in wins)
+    gross_loss = abs(sum(trade.net_pnl for trade in losses))
+    net_rs = [trade.net_r for trade in trades if trade.net_r is not None]
+    decided = len(wins) + len(losses)
+    return GroupPerformance(
+        label=label,
+        trades=len(trades),
+        wins=len(wins),
+        losses=len(losses),
+        scratches=len(trades) - decided,
+        # 분모는 승패가 갈린 건수다 — 정확히 0 인 스크래치를 패배로 세면 승률이 아래로 왜곡된다.
+        win_rate=(len(wins) / decided) if decided else None,
+        net_pnl_sum=sum(trade.net_pnl for trade in trades),
+        gross_profit=gross_profit,
+        gross_loss=gross_loss,
+        profit_factor=(gross_profit / gross_loss) if gross_loss > 0 else None,
+        net_r_samples=len(net_rs),
+        net_r_sum=sum(net_rs) if net_rs else None,
+        net_r_average=(sum(net_rs) / len(net_rs)) if net_rs else None,
+        small_sample=len(trades) < minimum,
+    )
+
+
+def _grouped(
+    trades: Sequence[TradeRecord],
+    key,
+    *,
+    minimum: int,
+) -> Tuple[GroupPerformance, ...]:
+    """라벨별 셀 — 라벨 사전순 고정(결정론)."""
+    buckets: Dict[str, List[TradeRecord]] = {}
+    for trade in trades:
+        buckets.setdefault(str(key(trade)), []).append(trade)
+    return tuple(
+        _group(label, buckets[label], minimum=minimum) for label in sorted(buckets)
+    )
+
+
+# ── 자본 시뮬 ─────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class EquityPoint:
+    at: datetime
+    equity: float
+    drawdown_fraction: float
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "at": _iso(self.at),
+            "equity": _round(self.equity),
+            "drawdown_fraction": _round(self.drawdown_fraction),
+        }
+
+
+@dataclass(frozen=True)
+class CapitalSimulation:
+    """seed_capital 을 원장의 청산 체결로 굴린 결과 — 실현 기준(위 DRAWDOWN_BASIS)."""
+
+    seed_capital: float
+    ledger_seed_equity: Optional[float]
+    seed_matches_ledger: Optional[bool]
+    final_capital: float
+    return_pct: float
+    realized_net_pnl: float
+    fees_quote_total: float
+    funding_quote_total: float
+    ledger_fees_paid: Optional[float]
+    ledger_realized_pnl: Optional[float]
+    ledger_funding_pnl: Optional[float]
+    max_drawdown_pct: float
+    max_drawdown_quote: float
+    longest_drawdown_seconds: float
+    longest_drawdown_ongoing: bool
+    curve: Tuple[EquityPoint, ...]
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "seed_capital": _round(self.seed_capital),
+            "ledger_seed_equity": _round(self.ledger_seed_equity),
+            "seed_matches_ledger": self.seed_matches_ledger,
+            "final_capital": _round(self.final_capital),
+            "return_pct": _round(self.return_pct),
+            "realized_net_pnl": _round(self.realized_net_pnl),
+            "fees_quote_total": _round(self.fees_quote_total),
+            "funding_quote_total": _round(self.funding_quote_total),
+            "ledger_fees_paid": _round(self.ledger_fees_paid),
+            "ledger_realized_pnl": _round(self.ledger_realized_pnl),
+            "ledger_funding_pnl": _round(self.ledger_funding_pnl),
+            "max_drawdown_pct": _round(self.max_drawdown_pct),
+            "max_drawdown_quote": _round(self.max_drawdown_quote),
+            "longest_drawdown_seconds": _round(self.longest_drawdown_seconds),
+            "longest_drawdown_ongoing": self.longest_drawdown_ongoing,
+            "drawdown_basis": DRAWDOWN_BASIS,
+            "curve": [point.as_document() for point in self.curve],
+        }
+
+
+# ── 깔때기 ────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class ExecutionFunnel:
+    """진입 레인의 판정 → 체결 → 트레이드 좁힘.
+
+    판정 수는 06 평면(``risk_decisions.sqlite3``)의 **ENTRY 레인만** 센다(ADD 레인은 이미
+    열린 포지션을 키우는 판정이라 '진입 깔때기'가 아니다). 드라이버의 ``ReplayFunnel`` 이
+    스캔 셀 센서스를 포함한 전 레인 집계를 따로 싣는다 — 여기는 같은 평면의 다른 투영이다.
+    """
+
+    risk_plane_available: bool
+    entry_evaluations: int
+    entry_allowed: int
+    entry_denied: int
+    entry_no_inputs: int
+    top_deny_reasons: Tuple[Tuple[str, int], ...]
+    entry_fills: int
+    add_fills: int
+    closing_fills: int
+    positions_opened: int
+    positions_closed: int
+    open_positions_at_end: int
+    partially_closed_open_positions: int
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "risk_plane_available": self.risk_plane_available,
+            "entry_evaluations": self.entry_evaluations,
+            "entry_allowed": self.entry_allowed,
+            "entry_denied": self.entry_denied,
+            "entry_no_inputs": self.entry_no_inputs,
+            "top_deny_reasons": [
+                {"reason": reason, "count": count} for reason, count in self.top_deny_reasons
+            ],
+            "entry_fills": self.entry_fills,
+            "add_fills": self.add_fills,
+            "closing_fills": self.closing_fills,
+            "positions_opened": self.positions_opened,
+            "positions_closed": self.positions_closed,
+            "open_positions_at_end": self.open_positions_at_end,
+            "partially_closed_open_positions": self.partially_closed_open_positions,
+        }
+
+
+# ── 분포 ──────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class TradeDistribution:
+    """R·보유시간 분포와 양 끝 트레이드(무엇이 벌었고 무엇이 잃었나)."""
+
+    net_r_samples: int
+    net_r_unrecorded: int
+    best_net_r: Optional[float]
+    worst_net_r: Optional[float]
+    net_r_minimum: Optional[float]
+    net_r_q1: Optional[float]
+    net_r_median: Optional[float]
+    net_r_q3: Optional[float]
+    net_r_maximum: Optional[float]
+    average_win_r: Optional[float]
+    average_loss_r: Optional[float]
+    payoff_ratio: Optional[float]
+    expectancy_r: Optional[float]
+    holding_seconds_samples: int
+    holding_seconds_average: Optional[float]
+    holding_seconds_median: Optional[float]
+    top_trades: Tuple[TradeRecord, ...]
+    bottom_trades: Tuple[TradeRecord, ...]
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "net_r_samples": self.net_r_samples,
+            "net_r_unrecorded": self.net_r_unrecorded,
+            "best_net_r": _round(self.best_net_r),
+            "worst_net_r": _round(self.worst_net_r),
+            "net_r_minimum": _round(self.net_r_minimum),
+            "net_r_q1": _round(self.net_r_q1),
+            "net_r_median": _round(self.net_r_median),
+            "net_r_q3": _round(self.net_r_q3),
+            "net_r_maximum": _round(self.net_r_maximum),
+            "average_win_r": _round(self.average_win_r),
+            "average_loss_r": _round(self.average_loss_r),
+            "payoff_ratio": _round(self.payoff_ratio),
+            # 항등식: expectancy_r = p·E[win R] + (1−p)·E[loss R] = mean(net_r) (R 표본 기준).
+            "expectancy_r": _round(self.expectancy_r),
+            "holding_seconds_samples": self.holding_seconds_samples,
+            "holding_seconds_average": _round(self.holding_seconds_average),
+            "holding_seconds_median": _round(self.holding_seconds_median),
+            "top_trades": [trade.as_document() for trade in self.top_trades],
+            "bottom_trades": [trade.as_document() for trade in self.bottom_trades],
+        }
+
+
+# ── 리포트 ────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class QuantReport:
+    """한 리플레이 런의 정량 성적표 — 벽시계 필드 0(같은 입력 = byte-동일 JSON)."""
+
+    dataset: Mapping[str, object]
+    fidelity: Mapping[str, object]
+    overall: GroupPerformance
+    capital: CapitalSimulation
+    funnel: ExecutionFunnel
+    distribution: TradeDistribution
+    by_regime: Tuple[GroupPerformance, ...]
+    by_market_direction: Tuple[GroupPerformance, ...]
+    by_symbol: Tuple[GroupPerformance, ...]
+    by_strategy: Tuple[GroupPerformance, ...]
+    by_exit_family: Tuple[GroupPerformance, ...]
+    close_reason_counts: Mapping[str, int]
+    regime_source_counts: Mapping[str, int]
+    trades: Tuple[TradeRecord, ...]
+    warnings: Tuple[Tuple[str, str], ...]
+    small_sample_minimum: int = SMALL_SAMPLE_MINIMUM
+    report_version: int = QUANT_REPORT_VERSION
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "report_version": self.report_version,
+            "dataset": dict(self.dataset),
+            "fidelity": dict(self.fidelity),
+            "overall": self.overall.as_document(),
+            "capital": self.capital.as_document(),
+            "funnel": self.funnel.as_document(),
+            "distribution": self.distribution.as_document(),
+            "breakdowns": {
+                "by_regime": [cell.as_document() for cell in self.by_regime],
+                "by_market_direction": [
+                    cell.as_document() for cell in self.by_market_direction
+                ],
+                "by_symbol": [cell.as_document() for cell in self.by_symbol],
+                "by_strategy": [cell.as_document() for cell in self.by_strategy],
+                "by_exit_family": [cell.as_document() for cell in self.by_exit_family],
+                "close_reason_counts": dict(self.close_reason_counts),
+                "regime_source_counts": dict(self.regime_source_counts),
+            },
+            "trades": [trade.as_document() for trade in self.trades],
+            "warnings": [
+                {"code": code, "message": message} for code, message in self.warnings
+            ],
+            "small_sample_minimum": self.small_sample_minimum,
+        }
+
+    def to_json(self, *, indent: int = 2) -> str:
+        return json.dumps(self.as_document(), sort_keys=True, indent=indent, allow_nan=False)
+
+
+# ── 진입점 ────────────────────────────────────────────────────────────────────────
+def build_quant_report(
+    run_dir: str | Path,
+    *,
+    seed_capital: float,
+    dataset_meta: Mapping[str, object],
+    fidelity: Mapping[str, object],
+    flat_band_fraction: float = 0.0,
+    small_sample_minimum: int = SMALL_SAMPLE_MINIMUM,
+    top_n: int = 5,
+) -> QuantReport:
+    """격리 run store 를 읽어 :class:`QuantReport` 를 만든다 (순수 — 입력을 바꾸지 않는다).
+
+    ``flat_band_fraction`` 은 시장 방향의 '횡보' 밴드다(|보유구간 수익률| ≤ 밴드 = flat).
+    기본 0 = 순수 부호 분류 — 임의 임계를 발명하지 않고, 밴드가 필요하면 호출자가 정한다.
+    """
+    base = Path(run_dir)
+    if not base.is_dir():
+        raise QuantReportRefused(f"replay run directory does not exist: {base}")
+    seed = float(seed_capital)
+    if not math.isfinite(seed) or seed <= 0:
+        raise QuantReportRefused("seed_capital must be a positive finite number")
+    if not math.isfinite(float(flat_band_fraction)) or float(flat_band_fraction) < 0:
+        raise QuantReportRefused("flat_band_fraction must be a non-negative finite number")
+    if int(small_sample_minimum) < 1:
+        raise QuantReportRefused("small_sample_minimum must be >= 1")
+    if int(top_n) < 1:
+        raise QuantReportRefused("top_n must be >= 1")
+
+    dataset_document = _quoted_dataset(dataset_meta)
+    fidelity_document = _quoted_fidelity(fidelity)
+
+    runtime_db = base / RUNTIME_DB_FILENAME
+    connection = _connect_readonly(runtime_db)
+    if connection is None:
+        raise QuantReportRefused(
+            f"replay run store has no readable {RUNTIME_DB_FILENAME}: {runtime_db} "
+            "(a report over an absent ledger would be a fabricated one)"
+        )
+    try:
+        fills = _read_fills(connection)
+        open_position_ids = _read_open_position_ids(connection)
+        account = _read_account_state(connection)
+    finally:
+        connection.close()
+
+    marks, regime_series = _read_observations(base / OBSERVATION_SNAPSHOTS_DB_FILENAME)
+    risk_counts, deny_reasons, risk_available = _read_entry_risk_decisions(
+        base / RISK_DECISIONS_DB_FILENAME
+    )
+
+    trades, partial_open = _build_trades(
+        fills,
+        open_position_ids=open_position_ids,
+        marks=marks,
+        regime_series=regime_series,
+        flat_band_fraction=float(flat_band_fraction),
+    )
+    capital = _simulate_capital(fills, seed=seed, account=account)
+    funnel = ExecutionFunnel(
+        risk_plane_available=risk_available,
+        entry_evaluations=sum(risk_counts.values()),
+        entry_allowed=risk_counts[RiskVerdict.ALLOWED.value],
+        entry_denied=risk_counts[RiskVerdict.DENY.value],
+        entry_no_inputs=risk_counts[RiskVerdict.NO_INPUTS.value],
+        top_deny_reasons=deny_reasons,
+        entry_fills=sum(1 for fill in fills if fill["action"] == OrderAction.ENTRY.value),
+        add_fills=sum(1 for fill in fills if fill["action"] == OrderAction.ADD.value),
+        closing_fills=sum(1 for fill in fills if fill["action"] in _CLOSE_ACTIONS),
+        positions_opened=len(
+            {fill["position_id"] for fill in fills if fill["action"] in _OPEN_ACTIONS}
+        ),
+        positions_closed=len(trades),
+        open_positions_at_end=len(open_position_ids),
+        partially_closed_open_positions=partial_open,
+    )
+    overall = _group("all", trades, minimum=int(small_sample_minimum))
+    distribution = _distribution(trades, top_n=int(top_n))
+
+    return QuantReport(
+        dataset=dataset_document,
+        fidelity=fidelity_document,
+        overall=overall,
+        capital=capital,
+        funnel=funnel,
+        distribution=distribution,
+        by_regime=_grouped(
+            trades, lambda trade: trade.regime or UNRECORDED, minimum=int(small_sample_minimum)
+        ),
+        by_market_direction=_grouped(
+            trades, lambda trade: trade.market_direction, minimum=int(small_sample_minimum)
+        ),
+        by_symbol=_grouped(
+            trades, lambda trade: trade.symbol, minimum=int(small_sample_minimum)
+        ),
+        by_strategy=_grouped(
+            trades,
+            lambda trade: trade.strategy_id or UNRECORDED,
+            minimum=int(small_sample_minimum),
+        ),
+        by_exit_family=_grouped(
+            trades, lambda trade: trade.exit_family, minimum=int(small_sample_minimum)
+        ),
+        close_reason_counts=_counts(
+            trade.close_reason or UNRECORDED for trade in trades
+        ),
+        regime_source_counts=_counts(trade.regime_source for trade in trades),
+        trades=trades,
+        warnings=_warnings(
+            trades=trades,
+            overall=overall,
+            capital=capital,
+            funnel=funnel,
+            marks_available=bool(marks),
+            risk_available=risk_available,
+            minimum=int(small_sample_minimum),
+        ),
+        small_sample_minimum=int(small_sample_minimum),
+    )
+
+
+# ── 인용 블록 ─────────────────────────────────────────────────────────────────────
+def _quoted_dataset(dataset_meta: Mapping[str, object]) -> Dict[str, object]:
+    """출처 인용 — digest 없는 성적표는 어떤 데이터로 만든 건지 말할 수 없으므로 거부한다."""
+    if not isinstance(dataset_meta, Mapping):
+        raise QuantReportRefused("dataset_meta must be a mapping")
+    document = _json_safe(dataset_meta, path="dataset_meta")
+    if not isinstance(document, dict):  # _json_safe(Mapping) 계약 — 방어적 잠금
+        raise QuantReportRefused("dataset_meta did not normalize to a document")
+    digest = document.get("digest") or document.get("dataset_digest")
+    if not isinstance(digest, str) or not digest.strip():
+        raise QuantReportRefused(
+            "dataset_meta must carry a non-empty manifest 'digest' — a report without its "
+            "dataset provenance is not quotable"
+        )
+    return document
+
+
+def _quoted_fidelity(fidelity: Mapping[str, object]) -> Dict[str, object]:
+    """신뢰 라벨 인용 — 집행 등급(MODELED 등)이 없으면 거부한다(체결의 실체를 숨기지 않는다)."""
+    if not isinstance(fidelity, Mapping):
+        raise QuantReportRefused("fidelity must be a mapping")
+    document = _json_safe(fidelity, path="fidelity")
+    if not isinstance(document, dict):
+        raise QuantReportRefused("fidelity did not normalize to a document")
+    execution = document.get("execution")
+    if not isinstance(execution, str) or not execution.strip():
+        raise QuantReportRefused(
+            "fidelity must carry a non-empty 'execution' grade — the report must say how "
+            "modelled its fills are"
+        )
+    return document
+
+
+# ── store 읽기 (전부 read-only) ───────────────────────────────────────────────────
+def _read_fills(connection: sqlite3.Connection) -> Tuple[Dict[str, object], ...]:
+    """체결 원장 + 그 주문이 OPEN 에 묶어 적은 라벨(심볼·전략·레짐·스타일)."""
+    rows = connection.execute(
+        """
+        SELECT s.*,
+               f.symbol AS fact_symbol,
+               f.strategy_id AS fact_strategy_id,
+               f.regime AS fact_regime,
+               f.style AS fact_style
+        FROM shadow_account_fills s
+        LEFT JOIN execution_order_facts f
+          ON f.client_order_id = s.client_order_id
+        ORDER BY s.observed_at, s.event_id
+        """
+    ).fetchall()
+    fills: List[Dict[str, object]] = []
+    for row in rows:
+        observed_at = _instant(row["observed_at"])
+        if observed_at is None:
+            # 시각을 해석 못 하는 행은 시간축 위에 놓을 수 없다 — 지어내지 않고 건너뛰되 기록한다.
+            logger.warning(
+                "quant report skips a fill with an unparseable observed_at: %s", row["event_id"]
+            )
+            continue
+        fills.append(
+            {
+                "event_id": str(row["event_id"]),
+                "position_id": str(row["position_id"]),
+                "action": str(row["action"]),
+                "side": str(row["side"]).lower(),
+                "quantity": float(row["quantity"]),
+                "price": float(row["price"]),
+                "realized_pnl": float(row["realized_pnl"]),
+                "fee_quote": float(row["fee_quote"]),
+                "net_pnl": _optional_float(row["net_pnl"]),
+                "net_r": _optional_float(row["net_r"]),
+                "funding_quote": float(_row_value(row, "allocated_funding_quote", 0.0) or 0.0),
+                "close_reason": _optional_text(_row_value(row, "close_reason")),
+                "observed_at": observed_at,
+                "symbol": _optional_text(row["fact_symbol"]),
+                "strategy_id": _optional_text(row["fact_strategy_id"]),
+                "regime": _optional_text(row["fact_regime"]),
+                "style": _optional_text(row["fact_style"]),
+            }
+        )
+    return tuple(fills)
+
+
+def _read_open_position_ids(connection: sqlite3.Connection) -> Tuple[str, ...]:
+    rows = connection.execute(
+        "SELECT position_id, quantity FROM shadow_account_positions ORDER BY position_id"
+    ).fetchall()
+    return tuple(
+        str(row["position_id"])
+        for row in rows
+        if float(row["quantity"] or 0.0) > _OPEN_QTY_EPS
+    )
+
+
+def _read_account_state(connection: sqlite3.Connection) -> Optional[Dict[str, float]]:
+    row = connection.execute(
+        "SELECT * FROM shadow_account_state WHERE singleton_id = 1"
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "seed_equity": float(row["seed_equity"]),
+        "realized_pnl": float(row["realized_pnl"]),
+        "fees_paid": float(row["fees_paid"]),
+        "funding_pnl": float(row["funding_pnl"]),
+    }
+
+
+def _read_observations(
+    path: Path,
+) -> Tuple[Dict[str, Tuple[List[float], List[float]]], Dict[str, Tuple[List[float], List[str]]]]:
+    """심볼별 (마크 시계열, 레짐 시계열). 파일이 없으면 둘 다 빈 사전 = '미기록'."""
+    connection = _connect_readonly(path)
+    if connection is None:
+        return {}, {}
+    try:
+        rows = connection.execute(
+            "SELECT symbol, observed_at, mark_price, regime FROM observation_snapshots "
+            "ORDER BY symbol, observed_at"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("quant report cannot read observation snapshots: %s", exc)
+        return {}, {}
+    finally:
+        connection.close()
+
+    marks: Dict[str, Tuple[List[float], List[float]]] = {}
+    regimes: Dict[str, Tuple[List[float], List[str]]] = {}
+    for row in rows:
+        symbol = str(row["symbol"]).upper()
+        at = float(row["observed_at"])
+        mark = _optional_float(row["mark_price"])
+        if mark is not None and mark > 0:
+            times, values = marks.setdefault(symbol, ([], []))
+            times.append(at)
+            values.append(mark)
+        regime = _optional_text(row["regime"])
+        if regime:
+            times_r, values_r = regimes.setdefault(symbol, ([], []))
+            times_r.append(at)
+            values_r.append(regime)
+    return marks, regimes
+
+
+def _read_entry_risk_decisions(
+    path: Path,
+) -> Tuple[Dict[str, int], Tuple[Tuple[str, int], ...], bool]:
+    """06 ENTRY 레인 판정 수 + 거절 사유 상위. 평면이 없으면 0 과 ``available=False``."""
+    counts = {verdict.value: 0 for verdict in RiskVerdict}
+    connection = _connect_readonly(path)
+    if connection is None:
+        return counts, (), False
+    try:
+        rows = connection.execute(
+            "SELECT verdict, reasons_json FROM risk_decisions WHERE lane = ?",
+            (RiskLane.ENTRY.value,),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("quant report cannot read the risk decision plane: %s", exc)
+        return counts, (), False
+    finally:
+        connection.close()
+
+    reason_counts: Dict[str, int] = {}
+    for row in rows:
+        verdict = str(row["verdict"])
+        if verdict in counts:
+            counts[verdict] += 1
+        if verdict != RiskVerdict.DENY.value:
+            continue
+        try:
+            reasons = json.loads(str(row["reasons_json"]))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(reasons, list):
+            continue
+        for reason in reasons:
+            key = str(reason).strip()
+            if key:
+                reason_counts[key] = reason_counts.get(key, 0) + 1
+    # 많은 순 → 같은 수면 사유 사전순(결정론).
+    ordered = tuple(
+        sorted(reason_counts.items(), key=lambda item: (-item[1], item[0]))
+    )
+    return counts, ordered, True
+
+
+# ── 트레이드 조립 ─────────────────────────────────────────────────────────────────
+def _build_trades(
+    fills: Sequence[Mapping[str, object]],
+    *,
+    open_position_ids: Sequence[str],
+    marks: Mapping[str, Tuple[List[float], List[float]]],
+    regime_series: Mapping[str, Tuple[List[float], List[str]]],
+    flat_band_fraction: float,
+) -> Tuple[Tuple[TradeRecord, ...], int]:
+    """완전 청산된 포지션만 트레이드로 접는다. 두 번째 반환값 = 부분청산 상태로 열린 포지션 수."""
+    by_position: Dict[str, List[Mapping[str, object]]] = {}
+    for fill in fills:
+        by_position.setdefault(str(fill["position_id"]), []).append(fill)
+
+    still_open = set(open_position_ids)
+    partial_open = 0
+    trades: List[TradeRecord] = []
+    for position_id in sorted(by_position):
+        position_fills = by_position[position_id]
+        closes = [fill for fill in position_fills if fill["action"] in _CLOSE_ACTIONS]
+        if not closes:
+            continue
+        if position_id in still_open:
+            partial_open += 1
+            continue
+        trades.append(
+            _trade(
+                position_id,
+                position_fills,
+                closes,
+                marks=marks,
+                regime_series=regime_series,
+                flat_band_fraction=flat_band_fraction,
+            )
+        )
+    trades.sort(key=lambda trade: (trade.closed_at, trade.position_id))
+    return tuple(trades), partial_open
+
+
+def _trade(
+    position_id: str,
+    position_fills: Sequence[Mapping[str, object]],
+    closes: Sequence[Mapping[str, object]],
+    *,
+    marks: Mapping[str, Tuple[List[float], List[float]]],
+    regime_series: Mapping[str, Tuple[List[float], List[str]]],
+    flat_band_fraction: float,
+) -> TradeRecord:
+    opens = [fill for fill in position_fills if fill["action"] in _OPEN_ACTIONS]
+    parsed_symbol, parsed_side = _symbol_side_from_position_id(position_id)
+    labelled = opens or list(position_fills)
+    symbol = next(
+        (str(fill["symbol"]) for fill in labelled if fill["symbol"]), parsed_symbol or UNRECORDED
+    )
+    side = str(labelled[0]["side"]) or (parsed_side or UNRECORDED)
+    strategy_id = next((str(fill["strategy_id"]) for fill in labelled if fill["strategy_id"]), None)
+
+    opened_at = min((fill["observed_at"] for fill in opens), default=None)
+    closed_at = max(fill["observed_at"] for fill in closes)
+    quantity = sum(float(fill["quantity"]) for fill in opens)
+    entry_price = _weighted_price(opens)
+    exit_price = _weighted_price(closes)
+
+    net_pnls = [fill["net_pnl"] for fill in closes]
+    net_rs = [fill["net_r"] for fill in closes]
+    known_pnls = [value for value in net_pnls if value is not None]
+    known_rs = [value for value in net_rs if value is not None]
+
+    regime, regime_source = _regime_for(
+        opens, symbol=symbol, opened_at=opened_at, regime_series=regime_series
+    )
+    market_return = _market_return(
+        symbol, opened_at=opened_at, closed_at=closed_at, marks=marks
+    )
+    return TradeRecord(
+        position_id=position_id,
+        symbol=symbol,
+        side=side,
+        strategy_id=strategy_id,
+        regime=regime,
+        regime_source=regime_source,
+        opened_at=opened_at,
+        closed_at=closed_at,
+        holding_seconds=(
+            None if opened_at is None else (closed_at - opened_at).total_seconds()
+        ),
+        quantity=quantity,
+        entry_price=entry_price,
+        exit_price=exit_price,
+        net_pnl=sum(known_pnls),
+        net_r=sum(known_rs) if known_rs else None,
+        fees_quote=sum(float(fill["fee_quote"]) for fill in position_fills),
+        funding_quote=sum(float(fill["funding_quote"]) for fill in closes),
+        close_reason=_optional_text(closes[-1]["close_reason"]),
+        exit_family=_exit_family(_optional_text(closes[-1]["close_reason"])),
+        market_return=market_return,
+        market_direction=_market_direction(market_return, band=flat_band_fraction),
+        economics_complete=len(known_pnls) == len(net_pnls) and len(known_rs) == len(net_rs),
+    )
+
+
+def _weighted_price(fills: Sequence[Mapping[str, object]]) -> Optional[float]:
+    quantity = sum(float(fill["quantity"]) for fill in fills)
+    if quantity <= _OPEN_QTY_EPS:
+        return None
+    return sum(float(fill["price"]) * float(fill["quantity"]) for fill in fills) / quantity
+
+
+def _regime_for(
+    opens: Sequence[Mapping[str, object]],
+    *,
+    symbol: str,
+    opened_at: Optional[datetime],
+    regime_series: Mapping[str, Tuple[List[float], List[str]]],
+) -> Tuple[Optional[str], str]:
+    """진입 시점 레짐 — ①진입 주문 사실 ②진입 이전 마지막 관측 스냅샷 ③미기록."""
+    for fill in opens:
+        if fill["regime"]:
+            return str(fill["regime"]), "entry_order_fact"
+    if opened_at is not None:
+        observed = _value_at(regime_series.get(symbol), opened_at.timestamp())
+        if observed is not None:
+            return str(observed), "observation_snapshot"
+    return None, UNRECORDED
+
+
+def _market_return(
+    symbol: str,
+    *,
+    opened_at: Optional[datetime],
+    closed_at: datetime,
+    marks: Mapping[str, Tuple[List[float], List[float]]],
+) -> Optional[float]:
+    """보유 구간 심볼 마크 수익률 — 양 끝 모두 관측이 있을 때만(보간·외삽 금지)."""
+    if opened_at is None:
+        return None
+    series = marks.get(symbol)
+    if series is None:
+        return None
+    start = _value_at(series, opened_at.timestamp())
+    end = _value_at(series, closed_at.timestamp())
+    if start is None or end is None or float(start) <= 0:
+        return None
+    return (float(end) - float(start)) / float(start)
+
+
+def _value_at(series, at: float):
+    """``at`` **이하**의 마지막 관측(PIT — 미래 관측은 절대 쓰지 않는다). 없으면 None."""
+    if not series:
+        return None
+    times, values = series
+    index = bisect_right(times, at)
+    if index == 0:
+        return None
+    return values[index - 1]
+
+
+def _market_direction(market_return: Optional[float], *, band: float) -> str:
+    if market_return is None:
+        return MARKET_DIRECTION_UNRECORDED
+    if abs(market_return) <= band:
+        return MARKET_DIRECTION_FLAT
+    return MARKET_DIRECTION_UP if market_return > 0 else MARKET_DIRECTION_DOWN
+
+
+# ── 자본 시뮬 ─────────────────────────────────────────────────────────────────────
+def _simulate_capital(
+    fills: Sequence[Mapping[str, object]],
+    *,
+    seed: float,
+    account: Optional[Mapping[str, float]],
+) -> CapitalSimulation:
+    """청산 체결의 net_pnl 을 시간순으로 seed 에 적용한다(=실현 기준 자산 경로).
+
+    ``net_pnl`` 은 원장이 이미 확정한 **수수료·펀딩 반영 후** 값이다
+    (``infra/effect_store.py:5277`` — realized − 진입분 수수료 − 청산 수수료 + 펀딩), 그러므로
+    여기서 수수료를 다시 빼면 이중 차감이 된다. 수수료·펀딩 합계는 별도 필드로만 낸다.
+    """
+    closes = [fill for fill in fills if fill["action"] in _CLOSE_ACTIONS]
+    ordered = sorted(closes, key=lambda fill: (fill["observed_at"], fill["event_id"]))
+    equity = seed
+    peak = seed
+    peak_at = min((fill["observed_at"] for fill in fills), default=None)
+    max_drawdown_fraction = 0.0
+    max_drawdown_quote = 0.0
+    longest = 0.0
+    ongoing = False
+    curve: List[EquityPoint] = []
+    for fill in ordered:
+        equity += 0.0 if fill["net_pnl"] is None else float(fill["net_pnl"])
+        at = fill["observed_at"]
+        if equity >= peak:
+            peak = equity
+            peak_at = at
+            drawdown = 0.0
+        else:
+            drawdown = (peak - equity) / peak if peak > 0 else 0.0
+            if peak_at is not None:
+                longest = max(longest, (at - peak_at).total_seconds())
+        # 낙폭의 크기와 비율은 **그 고점에서** 재야 한다 — 마지막 고점으로 환산하면 다른 시점의
+        # 두 사실을 곱하게 된다(창 끝에 신고점을 찍은 런에서 낙폭이 부풀거나 줄어든다).
+        max_drawdown_fraction = max(max_drawdown_fraction, drawdown)
+        max_drawdown_quote = max(max_drawdown_quote, peak - equity)
+        curve.append(EquityPoint(at=at, equity=equity, drawdown_fraction=drawdown))
+        ongoing = equity < peak
+    ledger_seed = None if account is None else float(account["seed_equity"])
+    return CapitalSimulation(
+        seed_capital=seed,
+        ledger_seed_equity=ledger_seed,
+        seed_matches_ledger=(
+            None if ledger_seed is None else abs(ledger_seed - seed) <= 1e-9
+        ),
+        final_capital=equity,
+        return_pct=(equity - seed) / seed * 100.0,
+        realized_net_pnl=equity - seed,
+        fees_quote_total=sum(float(fill["fee_quote"]) for fill in fills),
+        funding_quote_total=sum(float(fill["funding_quote"]) for fill in closes),
+        ledger_fees_paid=None if account is None else float(account["fees_paid"]),
+        ledger_realized_pnl=None if account is None else float(account["realized_pnl"]),
+        ledger_funding_pnl=None if account is None else float(account["funding_pnl"]),
+        max_drawdown_pct=max_drawdown_fraction * 100.0,
+        max_drawdown_quote=max_drawdown_quote,
+        longest_drawdown_seconds=longest,
+        longest_drawdown_ongoing=ongoing,
+        curve=tuple(curve),
+    )
+
+
+# ── 분포 ──────────────────────────────────────────────────────────────────────────
+def _distribution(trades: Sequence[TradeRecord], *, top_n: int) -> TradeDistribution:
+    net_rs = sorted(trade.net_r for trade in trades if trade.net_r is not None)
+    wins_r = [value for value in net_rs if value > 0]
+    losses_r = [value for value in net_rs if value < 0]
+    average_win = (sum(wins_r) / len(wins_r)) if wins_r else None
+    average_loss = (sum(losses_r) / len(losses_r)) if losses_r else None
+    holdings = sorted(
+        trade.holding_seconds for trade in trades if trade.holding_seconds is not None
+    )
+    quartiles = _quartiles(net_rs)
+    ranked = sorted(
+        (trade for trade in trades if trade.net_r is not None),
+        key=lambda trade: (trade.net_r, trade.closed_at, trade.position_id),
+    )
+    return TradeDistribution(
+        net_r_samples=len(net_rs),
+        net_r_unrecorded=sum(1 for trade in trades if trade.net_r is None),
+        best_net_r=net_rs[-1] if net_rs else None,
+        worst_net_r=net_rs[0] if net_rs else None,
+        net_r_minimum=net_rs[0] if net_rs else None,
+        net_r_q1=quartiles[0],
+        net_r_median=quartiles[1],
+        net_r_q3=quartiles[2],
+        net_r_maximum=net_rs[-1] if net_rs else None,
+        average_win_r=average_win,
+        average_loss_r=average_loss,
+        payoff_ratio=(
+            (average_win / abs(average_loss))
+            if average_win is not None and average_loss is not None and average_loss != 0
+            else None
+        ),
+        # 승률 가중 기대값 = (승수×평균승R + 패수×평균패R) / 표본수. 스크래치(정확히 0R)는
+        # 분자에 0 을 더하므로 이 값은 표본 평균과 항등이다 — overall.net_r_average 와 같은
+        # 수가 나오는 것이 정상이고, 테스트가 그 항등식을 잠근다.
+        expectancy_r=(
+            (
+                len(wins_r) * (average_win or 0.0) + len(losses_r) * (average_loss or 0.0)
+            )
+            / len(net_rs)
+            if net_rs
+            else None
+        ),
+        holding_seconds_samples=len(holdings),
+        holding_seconds_average=(sum(holdings) / len(holdings)) if holdings else None,
+        holding_seconds_median=statistics.median(holdings) if holdings else None,
+        top_trades=tuple(reversed(ranked[-top_n:])),
+        bottom_trades=tuple(ranked[:top_n]),
+    )
+
+
+def _quartiles(
+    values: Sequence[float],
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """(Q1, 중앙값, Q3) — 표본 1건이면 그 값 자체, 0건이면 None."""
+    if not values:
+        return None, None, None
+    if len(values) == 1:
+        only = float(values[0])
+        return only, only, only
+    q1, q2, q3 = statistics.quantiles(values, n=4, method="inclusive")
+    return q1, q2, q3
+
+
+def _counts(labels) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for label in labels:
+        key = str(label)
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+# ── 경고 (정직성 라벨) ────────────────────────────────────────────────────────────
+def _warnings(
+    *,
+    trades: Sequence[TradeRecord],
+    overall: GroupPerformance,
+    capital: CapitalSimulation,
+    funnel: ExecutionFunnel,
+    marks_available: bool,
+    risk_available: bool,
+    minimum: int,
+) -> Tuple[Tuple[str, str], ...]:
+    warnings: List[Tuple[str, str]] = []
+    if not trades:
+        warnings.append(
+            ("no_trades", "완전히 청산된 트레이드가 0건 — 성적 지표는 전부 표본 없음입니다.")
+        )
+    elif overall.trades < minimum:
+        warnings.append(
+            (
+                "small_sample",
+                f"트레이드 {overall.trades}건 < 최소 표본 {minimum}건 — 승률·PF·기대값을 "
+                "통계로 읽지 마십시오(우연과 구분되지 않습니다).",
+            )
+        )
+    unrecorded_regime = sum(1 for trade in trades if trade.regime is None)
+    if unrecorded_regime:
+        warnings.append(
+            (
+                "regime_unrecorded",
+                f"{unrecorded_regime}건은 진입 시점 레짐이 {UNRECORDED} — 레짐 분해에서 그 "
+                f"셀({UNRECORDED})로 따로 셉니다(추정해 채우지 않습니다).",
+            )
+        )
+    if trades and not marks_available:
+        warnings.append(
+            (
+                "mark_series_unavailable",
+                "관측 마크 시계열이 없어 보유 구간 시장 방향을 계산하지 못했습니다 — "
+                f"시장 방향 분해는 전건 {UNRECORDED} 입니다.",
+            )
+        )
+    unrecorded_direction = sum(
+        1 for trade in trades if trade.market_direction == MARKET_DIRECTION_UNRECORDED
+    )
+    if marks_available and unrecorded_direction:
+        warnings.append(
+            (
+                "market_direction_unrecorded",
+                f"{unrecorded_direction}건은 보유 구간 양 끝 마크가 없어 시장 방향이 "
+                f"{UNRECORDED} 입니다.",
+            )
+        )
+    incomplete = sum(1 for trade in trades if not trade.economics_complete)
+    if incomplete:
+        warnings.append(
+            (
+                "incomplete_trade_economics",
+                f"{incomplete}건은 청산 체결 일부에 net_pnl/net_r 이 비어 있어 경제가 부분 "
+                "사실입니다(그 트레이드의 R 은 남은 체결만의 합입니다).",
+            )
+        )
+    if funnel.open_positions_at_end:
+        warnings.append(
+            (
+                "open_positions_at_end",
+                f"창 끝에 {funnel.open_positions_at_end}개 포지션이 열린 채 남았습니다 — "
+                "트레이드 통계에서 제외되며 미실현 손익은 자본에 반영되지 않았습니다.",
+            )
+        )
+    if funnel.partially_closed_open_positions:
+        warnings.append(
+            (
+                "partially_closed_open_positions",
+                f"{funnel.partially_closed_open_positions}개 포지션은 부분 청산 상태로 열려 "
+                "있습니다 — 그 실현 손익은 자본 곡선에는 반영되고 트레이드 통계에는 없습니다.",
+            )
+        )
+    if capital.seed_matches_ledger is False:
+        warnings.append(
+            (
+                "seed_capital_ledger_mismatch",
+                f"seed_capital({capital.seed_capital})이 원장 seed_equity"
+                f"({capital.ledger_seed_equity})와 다릅니다 — 수익률·낙폭%는 전달된 "
+                "seed_capital 기준입니다.",
+            )
+        )
+    if capital.ledger_seed_equity is None:
+        warnings.append(
+            (
+                "account_state_absent",
+                "원장 계정 상태 행이 없어 seed/수수료/펀딩 대조를 하지 못했습니다.",
+            )
+        )
+    if not risk_available:
+        warnings.append(
+            (
+                "risk_plane_absent",
+                "06 판정 평면(risk_decisions.sqlite3)이 없어 진입 거절 깔때기는 "
+                f"{UNRECORDED} 입니다.",
+            )
+        )
+    return tuple(warnings)
+
+
+__all__ = [
+    "DRAWDOWN_BASIS",
+    "EquityPoint",
+    "ExecutionFunnel",
+    "GroupPerformance",
+    "MARKET_DIRECTION_DOWN",
+    "MARKET_DIRECTION_FLAT",
+    "MARKET_DIRECTION_UNRECORDED",
+    "MARKET_DIRECTION_UP",
+    "OBSERVATION_SNAPSHOTS_DB_FILENAME",
+    "QUANT_REPORT_FILENAME",
+    "QUANT_REPORT_VERSION",
+    "QuantReport",
+    "QuantReportRefused",
+    "RISK_DECISIONS_DB_FILENAME",
+    "RUNTIME_DB_FILENAME",
+    "SMALL_SAMPLE_MINIMUM",
+    "TradeDistribution",
+    "TradeRecord",
+    "UNRECORDED",
+    "build_quant_report",
+]

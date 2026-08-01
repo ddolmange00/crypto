@@ -1,0 +1,888 @@
+"""Replay 정량 성적표 계약 잠금 — 손계산 대조 · 레짐/시장방향 분해 · 재현성 · 네트워크 0.
+
+데이터는 전부 **합성 run store** 다(tmp_path 에 실제 스키마의 sqlite 를 만든다): 스키마는
+프로덕션 store 클래스가 직접 만들고(``SqliteEffectStore`` / ``SqliteObservationSnapshotStore`` /
+``SqliteRiskDecisionStore``), 행만 이 파일이 넣는다. 그래서 스키마가 바뀌면 이 테스트가 먼저
+깨지고, 지표 수식이 바뀌면 손계산 상수가 먼저 깨진다.
+
+손계산 픽스처(모든 기대값은 이 표에서 손으로 계산한 것이다):
+
+===== ===== ======== ======== ========== ======== =============================== =========
+거래  심볼  진입     청산     net_pnl    net_r    청산 사유                        레짐
+===== ===== ======== ======== ========== ======== =============================== =========
+P1    BTC   10:00    11:00    +200        +2.0    take_profit                     trend(주문사실)
+P2    BTC   12:00    13:00    -100        -1.0    protective_stop                 range(주문사실)
+P3    ETH   14:00    16:00     -50        -0.5    manage:time_budget_exhausted    range(관측)
+P4    ETH   13:30    18:00    +150        +1.5    manage:signal_decay             미기록
+P5    BTC   15:00    16:30     +30(부분)  —       manage:tp1_reached              (열린 채 잔존)
+===== ===== ======== ======== ========== ======== =============================== =========
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from auto_trade.execute.models import OrderAction
+from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+from auto_trade.learn.risk_decisions import (
+    RiskDecisionRecord,
+    RiskLane,
+    RiskVerdict,
+    SqliteRiskDecisionStore,
+)
+from auto_trade.replay import report as report_module
+from auto_trade.replay.report import (
+    EXIT_FAMILY_KILL,
+    EXIT_FAMILY_OTHER,
+    EXIT_FAMILY_SIGNAL,
+    EXIT_FAMILY_STOP,
+    EXIT_FAMILY_TAKE_PROFIT,
+    EXIT_FAMILY_TIME,
+    MARKET_DIRECTION_DOWN,
+    MARKET_DIRECTION_FLAT,
+    MARKET_DIRECTION_UNRECORDED,
+    MARKET_DIRECTION_UP,
+    OBSERVATION_SNAPSHOTS_DB_FILENAME,
+    RISK_DECISIONS_DB_FILENAME,
+    RUNTIME_DB_FILENAME,
+    UNRECORDED,
+    QuantReportRefused,
+    build_quant_report,
+)
+from auto_trade.scenario.edge import CellKey
+from auto_trade.strategy.models import Side
+
+SEED = 10_000.0
+RISK_CASH = 100.0  # 1R = 100 USDT → net_r = net_pnl / 100 (손계산이 자명해지도록)
+DAY = datetime(2026, 7, 1, tzinfo=timezone.utc)
+
+DATASET_META = {
+    "dataset_id": "BTCUSDT_2026-07-01_2026-07-02_abcdef123456",
+    "digest": "d" * 64,
+    "symbols": ["BTCUSDT", "ETHUSDT"],
+    "window_start": datetime(2026, 7, 1, tzinfo=timezone.utc),
+    "step_interval": "15m",
+}
+FIDELITY = {
+    "candles": "ARCHIVE_EXACT",
+    "execution": "MODELED",
+    "top_of_book": "ABSENT",
+    "unserved_path_requests": {"/fapi/v1/depth": 12},
+}
+
+
+def _at(hour: int, minute: int = 0) -> datetime:
+    return DAY + timedelta(hours=hour, minutes=minute)
+
+
+# ── 합성 run store ────────────────────────────────────────────────────────────────
+def _insert_fill(
+    connection: sqlite3.Connection,
+    *,
+    event_id: str,
+    position_id: str,
+    action: OrderAction,
+    side: str,
+    quantity: float,
+    price: float,
+    observed_at: datetime,
+    fee_quote: float = 0.0,
+    net_pnl: float | None = None,
+    net_r: float | None = None,
+    close_reason: str | None = None,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO shadow_account_fills (
+            event_id, client_order_id, position_id, action, side, quantity, price,
+            realized_pnl, fee_quote, initial_risk_cash, allocated_entry_fee_quote,
+            net_pnl, net_r, observed_at, allocated_funding_quote, close_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            event_id,
+            f"coid-{event_id}",
+            position_id,
+            action.value,
+            side,
+            quantity,
+            price,
+            0.0 if net_pnl is None else net_pnl,
+            fee_quote,
+            RISK_CASH,
+            0.0,
+            net_pnl,
+            net_r,
+            observed_at.isoformat(),
+            0.0,
+            close_reason,
+        ),
+    )
+
+
+def _insert_order_facts(
+    connection: sqlite3.Connection,
+    *,
+    event_id: str,
+    symbol: str,
+    position_side: str,
+    strategy_id: str | None,
+    regime: str | None,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO execution_order_facts (
+            client_order_id, scenario_id, leg_id, symbol, position_side,
+            strategy_id, regime, style, leverage, order_kind
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            f"coid-{event_id}",
+            f"scenario-{event_id}",
+            "leg1",
+            symbol,
+            position_side,
+            strategy_id,
+            regime,
+            "scalp",
+            1,
+            "market",
+        ),
+    )
+
+
+def _snapshot(
+    store: SqliteObservationSnapshotStore, symbol: str, at: datetime, mark: float, regime: str
+) -> None:
+    store.record(
+        symbol,
+        at,
+        captured_at=at,
+        frame_id=f"{symbol}:{at.isoformat()}",
+        data_health="valid",
+        regime=regime,
+        overlays="",
+        condition_evidence="",
+        condition_revision=1,
+        level_book_quality="valid",
+        levels_json="{}",
+        mark_price=mark,
+    )
+
+
+def _risk_record(
+    verdict: RiskVerdict,
+    *,
+    lane: RiskLane = RiskLane.ENTRY,
+    intent_id: str,
+    reasons: tuple = (),
+) -> RiskDecisionRecord:
+    allowed = verdict is RiskVerdict.ALLOWED
+    return RiskDecisionRecord(
+        lane=lane,
+        verdict=verdict,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        cell_key=CellKey(strategy_id="A", regime="trend", side=Side.LONG, style="scalp"),
+        intent_id=intent_id,
+        decision_id=f"decision-{intent_id}",
+        scenario_id=f"scenario-{intent_id}",
+        evaluated_at=_at(10),
+        available_at=_at(10),
+        reasons=reasons,
+        approval_id=f"approval-{intent_id}" if allowed else None,
+        quantity=1.0 if allowed else None,
+    )
+
+
+def _build_run_store(
+    run_dir: Path, *, with_observations: bool = True, with_risk_plane: bool = True
+) -> Path:
+    """위 표 그대로의 격리 run store 를 만든다 (스키마는 프로덕션 store 가 만든다)."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    SqliteEffectStore(run_dir / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
+
+    connection = sqlite3.connect(run_dir / RUNTIME_DB_FILENAME)
+    connection.row_factory = sqlite3.Row
+    with connection:
+        # P1 — BTC 롱 승리, TP 청산, 주문사실 레짐 trend.
+        _insert_fill(
+            connection,
+            event_id="p1-entry",
+            position_id="scenario-1:leg1:BTCUSDT:long",
+            action=OrderAction.ENTRY,
+            side="long",
+            quantity=1.0,
+            price=100.0,
+            observed_at=_at(10),
+            fee_quote=1.0,
+        )
+        _insert_order_facts(
+            connection,
+            event_id="p1-entry",
+            symbol="BTCUSDT",
+            position_side="long",
+            strategy_id="A",
+            regime="trend",
+        )
+        _insert_fill(
+            connection,
+            event_id="p1-close",
+            position_id="scenario-1:leg1:BTCUSDT:long",
+            action=OrderAction.PROTECT,
+            side="long",
+            quantity=1.0,
+            price=110.0,
+            observed_at=_at(11),
+            fee_quote=2.0,
+            net_pnl=200.0,
+            net_r=2.0,
+            close_reason="take_profit",
+        )
+        # P2 — BTC 숏 패배, 보호손절.
+        _insert_fill(
+            connection,
+            event_id="p2-entry",
+            position_id="scenario-2:leg1:BTCUSDT:short",
+            action=OrderAction.ENTRY,
+            side="short",
+            quantity=1.0,
+            price=110.0,
+            observed_at=_at(12),
+        )
+        _insert_order_facts(
+            connection,
+            event_id="p2-entry",
+            symbol="BTCUSDT",
+            position_side="short",
+            strategy_id="A",
+            regime="range",
+        )
+        _insert_fill(
+            connection,
+            event_id="p2-close",
+            position_id="scenario-2:leg1:BTCUSDT:short",
+            action=OrderAction.PROTECT,
+            side="short",
+            quantity=1.0,
+            price=105.0,
+            observed_at=_at(13),
+            net_pnl=-100.0,
+            net_r=-1.0,
+            close_reason="protective_stop",
+        )
+        # P3 — ETH 롱 패배, 시간 계열 청산. 주문사실 regime=NULL → 관측 스냅샷 폴백.
+        _insert_fill(
+            connection,
+            event_id="p3-entry",
+            position_id="scenario-3:leg1:ETHUSDT:long",
+            action=OrderAction.ENTRY,
+            side="long",
+            quantity=2.0,
+            price=2000.0,
+            observed_at=_at(14),
+        )
+        _insert_order_facts(
+            connection,
+            event_id="p3-entry",
+            symbol="ETHUSDT",
+            position_side="long",
+            strategy_id="B",
+            regime=None,
+        )
+        _insert_fill(
+            connection,
+            event_id="p3-close",
+            position_id="scenario-3:leg1:ETHUSDT:long",
+            action=OrderAction.REDUCE,
+            side="long",
+            quantity=2.0,
+            price=1900.0,
+            observed_at=_at(16),
+            net_pnl=-50.0,
+            net_r=-0.5,
+            close_reason="manage:time_budget_exhausted",
+        )
+        # P4 — ETH 롱 승리, 신호 계열 청산. 주문사실 행 자체가 없다(심볼·전략·레짐 폴백 경로).
+        _insert_fill(
+            connection,
+            event_id="p4-entry",
+            position_id="scenario-4:leg1:ETHUSDT:long",
+            action=OrderAction.ENTRY,
+            side="long",
+            quantity=1.0,
+            price=1980.0,
+            observed_at=_at(13, 30),
+        )
+        _insert_fill(
+            connection,
+            event_id="p4-close",
+            position_id="scenario-4:leg1:ETHUSDT:long",
+            action=OrderAction.PROTECT,
+            side="long",
+            quantity=1.0,
+            price=2100.0,
+            observed_at=_at(18),
+            net_pnl=150.0,
+            net_r=1.5,
+            close_reason="manage:signal_decay",
+        )
+        # P5 — 부분 청산 후 **열린 채 잔존**: 트레이드 아님, 그러나 자본 곡선에는 반영된다.
+        _insert_fill(
+            connection,
+            event_id="p5-entry",
+            position_id="scenario-5:leg1:BTCUSDT:long",
+            action=OrderAction.ENTRY,
+            side="long",
+            quantity=2.0,
+            price=104.0,
+            observed_at=_at(15),
+        )
+        _insert_order_facts(
+            connection,
+            event_id="p5-entry",
+            symbol="BTCUSDT",
+            position_side="long",
+            strategy_id="A",
+            regime="trend",
+        )
+        _insert_fill(
+            connection,
+            event_id="p5-partial",
+            position_id="scenario-5:leg1:BTCUSDT:long",
+            action=OrderAction.REDUCE,
+            side="long",
+            quantity=1.0,
+            price=107.0,
+            observed_at=_at(16, 30),
+            net_pnl=30.0,
+            net_r=0.3,
+            close_reason="manage:tp1_reached",
+        )
+        connection.execute(
+            """
+            INSERT INTO shadow_account_positions (
+                position_id, symbol, side, quantity, average_entry_price
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            ("scenario-5:leg1:BTCUSDT:long", "BTCUSDT", "long", 1.0, 104.0),
+        )
+        connection.execute(
+            "UPDATE shadow_account_state SET realized_pnl = ?, fees_paid = ?, funding_pnl = ? "
+            "WHERE singleton_id = 1",
+            (233.0, 3.0, 0.0),
+        )
+    connection.close()
+
+    if with_observations:
+        store = SqliteObservationSnapshotStore(run_dir / OBSERVATION_SNAPSHOTS_DB_FILENAME)
+        _snapshot(store, "BTCUSDT", _at(10), 100.0, "trend")
+        _snapshot(store, "BTCUSDT", _at(11), 110.0, "trend")
+        _snapshot(store, "BTCUSDT", _at(12), 110.0, "range")
+        _snapshot(store, "BTCUSDT", _at(13), 105.0, "range")
+        # ETH 관측은 14:00 부터 시작한다 → 13:30 에 진입한 P4 는 레짐·시장방향 모두 미기록.
+        _snapshot(store, "ETHUSDT", _at(14), 2000.0, "range")
+        _snapshot(store, "ETHUSDT", _at(16), 1900.0, "range")
+        _snapshot(store, "ETHUSDT", _at(18), 1950.0, "trend")
+
+    if with_risk_plane:
+        risk_store = SqliteRiskDecisionStore(run_dir / RISK_DECISIONS_DB_FILENAME)
+        risk_store.record(_risk_record(RiskVerdict.ALLOWED, intent_id="i1"))
+        risk_store.record(
+            _risk_record(
+                RiskVerdict.DENY, intent_id="i2", reasons=("kill_entries_active",)
+            )
+        )
+        risk_store.record(
+            _risk_record(
+                RiskVerdict.DENY,
+                intent_id="i3",
+                reasons=("kill_entries_active", "heat_exhausted"),
+            )
+        )
+        # ADD 레인은 진입 깔때기가 아니다 — 세지 않아야 한다.
+        risk_store.record(
+            _risk_record(
+                RiskVerdict.DENY,
+                lane=RiskLane.ADD,
+                intent_id="i4",
+                reasons=("no_addable_quantity",),
+            )
+        )
+    return run_dir
+
+
+@pytest.fixture()
+def run_dir(tmp_path: Path) -> Path:
+    return _build_run_store(tmp_path / "replay-run")
+
+
+def _report(run_dir: Path, **kwargs):
+    return build_quant_report(
+        run_dir,
+        seed_capital=SEED,
+        dataset_meta=DATASET_META,
+        fidelity=FIDELITY,
+        **kwargs,
+    )
+
+
+def _cell(cells, label: str):
+    matches = [cell for cell in cells if cell.label == label]
+    assert len(matches) == 1, f"cell {label!r} not found in {[c.label for c in cells]}"
+    return matches[0]
+
+
+# ── 1. 기본 지표 (손계산) ─────────────────────────────────────────────────────────
+def test_overall_metrics_match_hand_calculation(run_dir: Path) -> None:
+    overall = _report(run_dir).overall
+
+    assert overall.trades == 4  # P5 는 열린 채 잔존 → 트레이드 아님
+    assert (overall.wins, overall.losses, overall.scratches) == (2, 2, 0)
+    assert overall.win_rate == pytest.approx(0.5)
+    assert overall.net_pnl_sum == pytest.approx(200.0)  # +200 −100 −50 +150
+    assert overall.gross_profit == pytest.approx(350.0)
+    assert overall.gross_loss == pytest.approx(150.0)
+    assert overall.profit_factor == pytest.approx(350.0 / 150.0)
+    assert overall.net_r_samples == 4
+    assert overall.net_r_sum == pytest.approx(2.0)  # +2.0 −1.0 −0.5 +1.5
+    assert overall.net_r_average == pytest.approx(0.5)
+    assert overall.small_sample is True  # 4 < 30
+
+
+def test_scratch_trades_leave_the_win_rate_denominator(tmp_path: Path) -> None:
+    """정확히 0 인 트레이드를 패배로 세면 승률이 아래로 왜곡된다 — 분모는 승패가 갈린 건수다."""
+    run = tmp_path / "scratch"
+    run.mkdir()
+    SqliteEffectStore(run / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
+    connection = sqlite3.connect(run / RUNTIME_DB_FILENAME)
+    with connection:
+        for index, net_pnl in enumerate((100.0, -100.0, 0.0)):
+            position = f"scenario-s{index}:leg1:BTCUSDT:long"
+            _insert_fill(
+                connection,
+                event_id=f"s{index}-entry",
+                position_id=position,
+                action=OrderAction.ENTRY,
+                side="long",
+                quantity=1.0,
+                price=100.0,
+                observed_at=_at(10 + index),
+            )
+            _insert_fill(
+                connection,
+                event_id=f"s{index}-close",
+                position_id=position,
+                action=OrderAction.PROTECT,
+                side="long",
+                quantity=1.0,
+                price=100.0,
+                observed_at=_at(10 + index, 30),
+                net_pnl=net_pnl,
+                net_r=net_pnl / RISK_CASH,
+                close_reason="take_profit",
+            )
+    connection.close()
+
+    overall = _report(run).overall
+
+    assert (overall.trades, overall.wins, overall.losses, overall.scratches) == (3, 1, 1, 1)
+    assert overall.win_rate == pytest.approx(0.5)  # 1/2 — 1/3 이 아니다
+    assert overall.net_r_samples == 3  # R 통계에는 스크래치도 표본으로 들어간다
+    assert overall.net_r_average == pytest.approx(0.0)
+
+
+def test_expectancy_is_identical_to_the_mean_r(run_dir: Path) -> None:
+    """기대값(R) = p·평균승R + (1−p)·평균패R 은 표본 평균과 항등이어야 한다."""
+    report = _report(run_dir)
+    distribution = report.distribution
+
+    assert distribution.average_win_r == pytest.approx(1.75)  # (2.0 + 1.5) / 2
+    assert distribution.average_loss_r == pytest.approx(-0.75)  # (−1.0 − 0.5) / 2
+    assert distribution.payoff_ratio == pytest.approx(1.75 / 0.75)
+    assert distribution.expectancy_r == pytest.approx(0.5)
+    assert distribution.expectancy_r == pytest.approx(report.overall.net_r_average)
+
+
+# ── 2. 자본 시뮬 ──────────────────────────────────────────────────────────────────
+def test_capital_curve_and_drawdown_match_hand_calculation(run_dir: Path) -> None:
+    """곡선: 10000 → 10200 → 10100 → 10050 → 10080 → 10230 (부분청산 +30 포함)."""
+    capital = _report(run_dir).capital
+
+    assert [point.equity for point in capital.curve] == pytest.approx(
+        [10200.0, 10100.0, 10050.0, 10080.0, 10230.0]
+    )
+    assert [point.at for point in capital.curve] == [
+        _at(11),
+        _at(13),
+        _at(16),
+        _at(16, 30),
+        _at(18),
+    ]
+    assert capital.final_capital == pytest.approx(10230.0)
+    assert capital.return_pct == pytest.approx(2.3)
+    # 고점 10200(11:00) → 저점 10050(16:00) = 150 = 1.4705882…%
+    assert capital.max_drawdown_quote == pytest.approx(150.0)
+    assert capital.max_drawdown_pct == pytest.approx(150.0 / 10200.0 * 100.0)
+    # 낙폭 지속: 11:00 고점 → 마지막 미회복 지점 16:30 = 5.5시간
+    assert capital.longest_drawdown_seconds == pytest.approx(5.5 * 3600.0)
+    assert capital.longest_drawdown_ongoing is False  # 18:00 에 신고점
+    assert capital.seed_matches_ledger is True
+    assert capital.ledger_seed_equity == pytest.approx(SEED)
+    assert capital.fees_quote_total == pytest.approx(3.0)  # 1.0 + 2.0
+    assert capital.ledger_fees_paid == pytest.approx(3.0)
+
+
+def test_drawdown_is_measured_at_its_own_peak_not_the_final_one(tmp_path: Path) -> None:
+    """마지막 고점으로 낙폭을 환산하면 안 된다(다른 시점의 두 사실을 곱하는 것)."""
+    run = tmp_path / "run"
+    run.mkdir()
+    SqliteEffectStore(run / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
+    connection = sqlite3.connect(run / RUNTIME_DB_FILENAME)
+    with connection:
+        for index, (net_pnl, hour) in enumerate(
+            [(1000.0, 10), (-500.0, 11), (5000.0, 12)]
+        ):
+            position = f"scenario-{index}:leg1:BTCUSDT:long"
+            _insert_fill(
+                connection,
+                event_id=f"e{index}",
+                position_id=position,
+                action=OrderAction.ENTRY,
+                side="long",
+                quantity=1.0,
+                price=100.0,
+                observed_at=_at(hour) - timedelta(minutes=5),
+            )
+            _insert_fill(
+                connection,
+                event_id=f"c{index}",
+                position_id=position,
+                action=OrderAction.PROTECT,
+                side="long",
+                quantity=1.0,
+                price=100.0,
+                observed_at=_at(hour),
+                net_pnl=net_pnl,
+                net_r=net_pnl / RISK_CASH,
+                close_reason="take_profit",
+            )
+    connection.close()
+
+    capital = _report(run).capital
+
+    # 낙폭은 고점 11000 기준 500 = 4.5454…% (최종 고점 16000 기준 3.125% 가 아니다).
+    assert capital.max_drawdown_quote == pytest.approx(500.0)
+    assert capital.max_drawdown_pct == pytest.approx(500.0 / 11000.0 * 100.0)
+    assert capital.final_capital == pytest.approx(15500.0)
+
+
+# ── 3. 레짐 · 시장 방향 분해 (대표님 핵심 요구) ───────────────────────────────────
+def test_regime_breakdown_prefers_the_entry_order_fact_then_the_observation(
+    run_dir: Path,
+) -> None:
+    report = _report(run_dir)
+
+    assert _cell(report.by_regime, "trend").trades == 1  # P1 (주문사실)
+    assert _cell(report.by_regime, "range").trades == 2  # P2 (주문사실) + P3 (관측 폴백)
+    assert _cell(report.by_regime, UNRECORDED).trades == 1  # P4 (둘 다 없음)
+    assert dict(report.regime_source_counts) == {
+        "entry_order_fact": 2,
+        "observation_snapshot": 1,
+        UNRECORDED: 1,
+    }
+    p3 = next(trade for trade in report.trades if trade.position_id.startswith("scenario-3"))
+    assert (p3.regime, p3.regime_source) == ("range", "observation_snapshot")
+    p4 = next(trade for trade in report.trades if trade.position_id.startswith("scenario-4"))
+    assert (p4.regime, p4.regime_source) == (None, UNRECORDED)
+
+
+def test_regime_never_uses_a_snapshot_recorded_after_the_entry(run_dir: Path) -> None:
+    """PIT: P4 진입(13:30) 이후의 ETH 스냅샷(14:00 range)을 끌어오면 안 된다."""
+    report = _report(run_dir)
+    p4 = next(trade for trade in report.trades if trade.position_id.startswith("scenario-4"))
+    assert p4.regime is None
+
+
+def test_market_direction_breakdown_answers_the_down_leg(run_dir: Path) -> None:
+    """하락 구간 성적 = '하락장 대비'의 답. 매매 방향과 독립인 축이다."""
+    report = _report(run_dir)
+
+    up = _cell(report.by_market_direction, MARKET_DIRECTION_UP)
+    down = _cell(report.by_market_direction, MARKET_DIRECTION_DOWN)
+    unrecorded = _cell(report.by_market_direction, MARKET_DIRECTION_UNRECORDED)
+
+    assert up.trades == 1 and up.net_r_sum == pytest.approx(2.0)  # P1 (100 → 110)
+    # P2 (110 → 105, 숏이라 하락장에서 진 것이 아니라 이겼어야 하나 이 픽스처는 손실) + P3 (2000 → 1900)
+    assert down.trades == 2
+    assert down.net_r_sum == pytest.approx(-1.5)
+    assert down.net_pnl_sum == pytest.approx(-150.0)
+    assert down.win_rate == pytest.approx(0.0)
+    assert unrecorded.trades == 1  # P4 — 진입 시각 이전 마크 없음
+
+    p2 = next(trade for trade in report.trades if trade.position_id.startswith("scenario-2"))
+    assert p2.market_return == pytest.approx((105.0 - 110.0) / 110.0)
+    assert p2.side == "short"  # 시장 방향과 매매 방향은 별개 축
+
+
+def test_flat_band_is_a_caller_dial_not_an_invented_threshold(run_dir: Path) -> None:
+    """밴드 0(기본) = 순수 부호. 밴드를 크게 주면 같은 트레이드가 횡보로 재분류된다."""
+    assert not [
+        cell
+        for cell in _report(run_dir).by_market_direction
+        if cell.label == MARKET_DIRECTION_FLAT
+    ]
+
+    banded = _report(run_dir, flat_band_fraction=0.2)
+    flat = _cell(banded.by_market_direction, MARKET_DIRECTION_FLAT)
+    assert flat.trades == 3  # |수익률| ≤ 20% 인 P1·P2·P3 전부
+
+
+# ── 4. 분포 · 분해 ────────────────────────────────────────────────────────────────
+def test_distribution_quantiles_and_extremes(run_dir: Path) -> None:
+    distribution = _report(run_dir).distribution
+
+    # 정렬된 R = [−1.0, −0.5, 1.5, 2.0] · inclusive 사분위(선형 보간)
+    assert distribution.net_r_minimum == pytest.approx(-1.0)
+    assert distribution.net_r_q1 == pytest.approx(-0.625)
+    assert distribution.net_r_median == pytest.approx(0.5)
+    assert distribution.net_r_q3 == pytest.approx(1.625)
+    assert distribution.net_r_maximum == pytest.approx(2.0)
+    assert distribution.best_net_r == pytest.approx(2.0)
+    assert distribution.worst_net_r == pytest.approx(-1.0)
+    assert [trade.net_r for trade in distribution.top_trades] == pytest.approx(
+        [2.0, 1.5, -0.5, -1.0]
+    )
+    assert [trade.net_r for trade in distribution.bottom_trades] == pytest.approx(
+        [-1.0, -0.5, 1.5, 2.0]
+    )
+    # 보유시간 = 1h, 1h, 2h, 4.5h → 평균 2.125h · 중앙값 1.5h
+    assert distribution.holding_seconds_samples == 4
+    assert distribution.holding_seconds_average == pytest.approx(2.125 * 3600.0)
+    assert distribution.holding_seconds_median == pytest.approx(1.5 * 3600.0)
+
+
+def test_top_n_bounds_the_extreme_lists(run_dir: Path) -> None:
+    distribution = _report(run_dir, top_n=2).distribution
+    assert [trade.net_r for trade in distribution.top_trades] == pytest.approx([2.0, 1.5])
+    assert [trade.net_r for trade in distribution.bottom_trades] == pytest.approx([-1.0, -0.5])
+
+
+def test_exit_symbol_and_strategy_breakdowns(run_dir: Path) -> None:
+    report = _report(run_dir)
+
+    assert {cell.label: cell.trades for cell in report.by_exit_family} == {
+        EXIT_FAMILY_TAKE_PROFIT: 1,
+        EXIT_FAMILY_STOP: 1,
+        EXIT_FAMILY_TIME: 1,
+        EXIT_FAMILY_SIGNAL: 1,
+    }
+    assert {cell.label: cell.trades for cell in report.by_symbol} == {
+        "BTCUSDT": 2,
+        "ETHUSDT": 2,
+    }
+    # P4 는 주문사실 행이 없다 → 전략 미기록, 심볼은 position_id 에서 복원.
+    assert {cell.label: cell.trades for cell in report.by_strategy} == {
+        "A": 2,
+        "B": 1,
+        UNRECORDED: 1,
+    }
+    assert dict(report.close_reason_counts) == {
+        "manage:signal_decay": 1,
+        "manage:time_budget_exhausted": 1,
+        "protective_stop": 1,
+        "take_profit": 1,
+    }
+
+
+def test_exit_family_vocabulary_follows_the_real_producers() -> None:
+    """어휘 SSOT = execute/models.py + app/manage_execution.py 가 실제로 쓰는 문자열."""
+    assert report_module._exit_family("protective_stop") == EXIT_FAMILY_STOP
+    assert report_module._exit_family("take_profit") == EXIT_FAMILY_TAKE_PROFIT
+    assert report_module._exit_family("kill_flatten") == EXIT_FAMILY_KILL
+    assert report_module._exit_family("manage:scenario_expired") == EXIT_FAMILY_TIME
+    assert report_module._exit_family("manage:time_budget_exhausted") == EXIT_FAMILY_TIME
+    assert report_module._exit_family("manage:reversal_evidence") == EXIT_FAMILY_SIGNAL
+    assert report_module._exit_family("liquidated_by_venue") == EXIT_FAMILY_OTHER
+    assert report_module._exit_family(None) == UNRECORDED
+
+
+# ── 5. 깔때기 ─────────────────────────────────────────────────────────────────────
+def test_entry_funnel_counts_only_the_entry_lane(run_dir: Path) -> None:
+    funnel = _report(run_dir).funnel
+
+    assert funnel.risk_plane_available is True
+    assert funnel.entry_evaluations == 3  # ADD 레인 1건은 제외
+    assert (funnel.entry_allowed, funnel.entry_denied, funnel.entry_no_inputs) == (1, 2, 0)
+    assert funnel.top_deny_reasons == (("kill_entries_active", 2), ("heat_exhausted", 1))
+    assert funnel.entry_fills == 5
+    assert funnel.add_fills == 0
+    assert funnel.closing_fills == 5
+    assert funnel.positions_opened == 5
+    assert funnel.positions_closed == 4
+    assert funnel.open_positions_at_end == 1
+    assert funnel.partially_closed_open_positions == 1
+
+
+# ── 6. 정직성 (없는 것은 미기록, 합성 금지) ───────────────────────────────────────
+def test_warnings_label_every_honest_gap(run_dir: Path) -> None:
+    codes = {code for code, _ in _report(run_dir).warnings}
+    assert "small_sample" in codes
+    assert "regime_unrecorded" in codes
+    assert "market_direction_unrecorded" in codes
+    assert "open_positions_at_end" in codes
+    assert "partially_closed_open_positions" in codes
+    assert "no_trades" not in codes
+    assert "mark_series_unavailable" not in codes
+    assert "seed_capital_ledger_mismatch" not in codes
+    assert "risk_plane_absent" not in codes
+
+
+def test_absent_observation_plane_reports_unrecorded_instead_of_synthesizing(
+    tmp_path: Path,
+) -> None:
+    run = _build_run_store(tmp_path / "no-observations", with_observations=False)
+    report = _report(run)
+
+    assert {cell.label for cell in report.by_market_direction} == {MARKET_DIRECTION_UNRECORDED}
+    # 주문사실 레짐은 관측 평면과 무관하게 남는다(다른 출처).
+    assert _cell(report.by_regime, "trend").trades == 1
+    assert _cell(report.by_regime, UNRECORDED).trades == 2  # P3(폴백 불가) + P4
+    assert "mark_series_unavailable" in {code for code, _ in report.warnings}
+
+
+def test_absent_risk_plane_is_reported_not_zero_filled(tmp_path: Path) -> None:
+    run = _build_run_store(tmp_path / "no-risk", with_risk_plane=False)
+    report = _report(run)
+
+    assert report.funnel.risk_plane_available is False
+    assert report.funnel.entry_evaluations == 0
+    assert report.funnel.top_deny_reasons == ()
+    assert "risk_plane_absent" in {code for code, _ in report.warnings}
+    # 체결 축은 그대로 살아 있다(판정 평면 부재가 성적표 전체를 죽이지 않는다).
+    assert report.overall.trades == 4
+
+
+def test_seed_mismatch_with_the_ledger_is_surfaced(run_dir: Path) -> None:
+    report = build_quant_report(
+        run_dir, seed_capital=5_000.0, dataset_meta=DATASET_META, fidelity=FIDELITY
+    )
+    assert report.capital.seed_matches_ledger is False
+    assert report.capital.ledger_seed_equity == pytest.approx(SEED)
+    assert "seed_capital_ledger_mismatch" in {code for code, _ in report.warnings}
+
+
+def test_empty_run_reports_no_trades_without_fabricating_metrics(tmp_path: Path) -> None:
+    run = tmp_path / "empty"
+    run.mkdir()
+    SqliteEffectStore(run / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
+
+    report = _report(run)
+
+    assert report.overall.trades == 0
+    assert report.overall.win_rate is None
+    assert report.overall.profit_factor is None
+    assert report.overall.net_r_sum is None
+    assert report.distribution.expectancy_r is None
+    assert report.capital.final_capital == pytest.approx(SEED)
+    assert report.capital.max_drawdown_pct == pytest.approx(0.0)
+    assert report.capital.curve == ()
+    assert "no_trades" in {code for code, _ in report.warnings}
+
+
+def test_provenance_is_mandatory(run_dir: Path) -> None:
+    with pytest.raises(QuantReportRefused, match="digest"):
+        build_quant_report(
+            run_dir,
+            seed_capital=SEED,
+            dataset_meta={"dataset_id": "x"},
+            fidelity=FIDELITY,
+        )
+    with pytest.raises(QuantReportRefused, match="execution"):
+        build_quant_report(
+            run_dir,
+            seed_capital=SEED,
+            dataset_meta=DATASET_META,
+            fidelity={"candles": "ARCHIVE_EXACT"},
+        )
+
+
+def test_refuses_a_missing_store_or_an_impossible_seed(tmp_path: Path, run_dir: Path) -> None:
+    with pytest.raises(QuantReportRefused, match="run directory"):
+        _report(tmp_path / "does-not-exist")
+    with pytest.raises(QuantReportRefused, match=RUNTIME_DB_FILENAME):
+        _report(tmp_path)
+    for bad_seed in (0.0, -1.0, float("nan")):
+        with pytest.raises(QuantReportRefused, match="seed_capital"):
+            build_quant_report(
+                run_dir,
+                seed_capital=bad_seed,
+                dataset_meta=DATASET_META,
+                fidelity=FIDELITY,
+            )
+
+
+# ── 7. 재현성 · 인용 · 안전 ───────────────────────────────────────────────────────
+def test_same_inputs_produce_byte_identical_json(run_dir: Path) -> None:
+    first = _report(run_dir).to_json()
+    second = _report(run_dir).to_json()
+    assert first == second
+
+    document = json.loads(first)
+    # 벽시계 필드가 새어 들어오면 재현성이 깨진다 — 상위 키 전수 확인.
+    assert set(document) == {
+        "breakdowns",
+        "capital",
+        "dataset",
+        "distribution",
+        "fidelity",
+        "funnel",
+        "overall",
+        "report_version",
+        "small_sample_minimum",
+        "trades",
+        "warnings",
+    }
+    assert document["dataset"]["digest"] == DATASET_META["digest"]
+    assert document["fidelity"]["execution"] == "MODELED"
+    # datetime 인용은 ISO 문자열로 정규화된다(JSON 안전).
+    assert document["dataset"]["window_start"] == "2026-07-01T00:00:00+00:00"
+
+
+def test_report_reads_the_store_read_only(run_dir: Path) -> None:
+    """성적표를 만드는 행위가 런 store 를 바꾸면 '같은 런 = 같은 리포트'가 깨진다."""
+    # DB 본체와 WAL(=durable 내용) 전량을 대조한다. ``-shm`` 은 WAL 인덱스를 담는 **휘발성
+    # 공유메모리 스크래치**라 read-only 리더도 자기 슬롯을 표시하며(실측), 그 파일은 WAL 에서
+    # 언제든 재생성된다 — 데이터가 아니므로 대조 대상이 아니다.
+    def _durable_bytes() -> dict:
+        return {
+            path.name: path.read_bytes()
+            for path in sorted(run_dir.iterdir())
+            if path.is_file() and not path.name.endswith("-shm")
+        }
+
+    before = _durable_bytes()
+    _report(run_dir)
+    assert _durable_bytes() == before
+
+
+def test_non_json_safe_provenance_is_refused_not_stringified(run_dir: Path) -> None:
+    with pytest.raises(QuantReportRefused, match="JSON-safe"):
+        build_quant_report(
+            run_dir,
+            seed_capital=SEED,
+            dataset_meta={"digest": "d" * 64, "opaque": object()},
+            fidelity=FIDELITY,
+        )
+
+
+def test_module_has_no_network_surface() -> None:
+    source = Path(report_module.__file__).read_text(encoding="utf-8")
+    for banned in ("import socket", "import urllib", "import requests", "http"):
+        assert banned not in source, f"report module must stay offline (found {banned!r})"
