@@ -300,3 +300,23 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
 - 잔여 defer(다음 사이클): A2(close_reason 격자 situation 라벨 — 09 귀인), A5(manifest 경로
   무제약), A6(MOVE_STOP 무저널 1경로), A7(exchange_info 등급 거리 미정량), U1·U2 probe,
   bundle.json 로더+전략 선택 UI, 대시보드 은퇴 3단계.
+
+## defer 전건 정리 (2026-08-02 오후 2차, 대표님 "나머지 defer 건들도 마저 정리")
+
+- **A2** close_reason=playbook:<situation> (09 코호트 분할 정직 — 한 효과의 provenance 가 읽는
+  컬럼에 따라 갈리지 않게) · **A6** 침묵 무발화 3경로 저널화(ADD 유예·graft 성공/불가 — 유예
+  라벨은 '선언-보수이지 리스크-보수 아님'을 명기) · **A5** manifest relative_path 루트 격리
+  (탈출 경로 = DatasetIntegrityError) · **U2** skip_existing 재사용 zip CRC 로컬 검증(네트워크 0
+  절충 — 공표 재대조는 신규 다운로드 분기의 보장으로 driver 주석 정직화) · **A7** exchangeInfo
+  스냅샷↔창 거리 일수를 fidelity note 에 정량 기재 · **U1 해소** dust 경계 ulp 발산 실측 0
+  (경계 ±200ulp × 8스케일 = 3,300 조합) — 사전·재체크 일치, 변경 불요.
+- **bundle.json 로더 + desk 선택 실행**: bundle_from_document/load_bundle_file(WEAPON_FORMAT §4,
+  미지 키 자리째 거절·값 검증은 실물 __post_init__ 소유, 5 tests) · desk Replay Lab = 전 무기/
+  단일 전략/번들 3모드 select(깨진 번들 = 사유 표시), data/replay/bundles/ 스캔 — 예시 번들
+  포함 API 실측(datasets 11·strategies 19·bundle valid=True). 실행은 여전히 대표님 수동
+  (로컬 replay 금지 메모리 룰).
+- 회귀: replay+manage 전체 pytest — dataset 픽스처(더미 바이트)가 U2 CRC 에 정당 거절된 1건을
+  실물 zip 픽스처로 승격 후 전체 PASS. 커밋 dd0cdeaf 에 실패 테스트가 섞여 나간 것을 후속
+  커밋으로 즉시 봉합(교훈: 테스트 확인과 커밋을 한 셸 체인에 걸지 않는다).
+- 검수 defer 잔여 = 0. 남은 대기 = 새 컴퓨터(5년 전판), roster 임계(대표님), 대시보드 은퇴
+  3단계(앱 안정 후), hurst degenerate 점검(별도).
