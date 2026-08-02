@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import json
 import logging
+from bisect import bisect_right
 from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -321,6 +322,13 @@ class HistoricalTransport:
         self._allowed_scheme = base.scheme
         self._allowed_netloc = base.netloc
         self._warned_absences: Set[str] = set()
+        # 시리즈별 사전 파싱 캐시 (2026-08-02 핫스팟 수술 — 결과 불변, 반복 파싱만 제거).
+        # 종전에는 매 조회가 전 행을 strptime/_wire_int 재파싱했다: 30d 런 실측에서 벽시계의
+        # 97%가 이 파싱(locale-lock strptime)이었고 5y 런은 행 52.5만 × 매 틱이라 불가능해진다.
+        # 행 시퀀스는 로더가 만든 불변 컬렉션이므로(같은 SeriesKey = 같은 rows) 한 번 파싱해
+        # (가용시각 ms, row) 오름차순 튜플로 저장하고, 조회는 bisect 경계 슬라이스만 한다.
+        self._metrics_cache: Dict[SeriesKey, tuple] = {}
+        self._bars_cache: Dict[SeriesKey, tuple] = {}
 
     @property
     def book_model(self) -> Optional[ModeledBook]:
@@ -603,30 +611,47 @@ class HistoricalTransport:
         행 ``create_time=T`` 는 구간 ``[T, T+5m)`` 를 서술하므로 가용시각은 ``T+5m`` 이다 —
         봉의 ``closeTime+1ms`` 와 같은 기준(형성 중인 구간 노출 = lookahead).
         """
-        buckets: List[Tuple[int, Mapping[str, object]]] = []
-        for row in self._rows(SeriesKey(METRICS_SERIES, symbol)):
-            if not isinstance(row, AbcMapping):
-                raise ValueError(f"{METRICS_SERIES} row must be a mapping")
-            bucket_ms = _metrics_bucket_ms(row, symbol=symbol)
-            if bucket_ms + _METRICS_BUCKET_MS <= now_ms:
-                buckets.append((bucket_ms, row))
-        buckets.sort(key=lambda item: item[0])
-        return buckets
+        key = SeriesKey(METRICS_SERIES, symbol)
+        cached = self._metrics_cache.get(key)
+        if cached is None:
+            buckets: List[Tuple[int, Mapping[str, object]]] = []
+            for row in self._rows(key):
+                if not isinstance(row, AbcMapping):
+                    raise ValueError(f"{METRICS_SERIES} row must be a mapping")
+                buckets.append((_metrics_bucket_ms(row, symbol=symbol), row))
+            buckets.sort(key=lambda item: item[0])
+            cached = (tuple(item[0] for item in buckets), tuple(buckets))
+            self._metrics_cache[key] = cached
+        bucket_index, pairs = cached
+        # 닫힘 조건 bucket_ms + BUCKET <= now  ⇔  bucket_ms <= now - BUCKET (경계 동치).
+        cut = bisect_right(bucket_index, now_ms - _METRICS_BUCKET_MS)
+        return list(pairs[:cut])
 
 
     def _available_bars(self, key: SeriesKey, *, now_ms: int) -> list:
-        """가상 now 까지 **확정된** 봉만 (형성 중인 봉 = lookahead → 배제)."""
-        bars = []
-        for row in self._rows(key):
-            if not isinstance(row, (list, tuple)) or len(row) < _KLINE_MIN_WIRE_FIELDS:
-                raise ValueError(
-                    f"{key.series} row must be a wire array of >= "
-                    f"{_KLINE_MIN_WIRE_FIELDS} fields"
-                )
-            # 확정 시각 = closeTime + 1ms (closeTime 은 봉의 마지막 밀리초 자체다).
-            if _wire_int(row[_KLINE_CLOSE_TIME_INDEX]) + 1 <= now_ms:
-                bars.append(row)
-        return bars
+        """가상 now 까지 **확정된** 봉만 (형성 중인 봉 = lookahead → 배제).
+
+        사전 파싱 캐시(§__init__ 주석): 종전에는 매 조회가 전 행 closeTime 을 재파싱했다 —
+        결과는 동일하고(같은 필터·같은 순서) 반복 파싱만 제거한다. 아카이브 봉은 이미
+        시간 오름차순이지만 와이어 순서를 신뢰하지 않는 기존 계약 그대로 정렬해 둔다.
+        """
+        cached = self._bars_cache.get(key)
+        if cached is None:
+            parsed: List[Tuple[int, object]] = []
+            for row in self._rows(key):
+                if not isinstance(row, (list, tuple)) or len(row) < _KLINE_MIN_WIRE_FIELDS:
+                    raise ValueError(
+                        f"{key.series} row must be a wire array of >= "
+                        f"{_KLINE_MIN_WIRE_FIELDS} fields"
+                    )
+                # 확정 시각 = closeTime + 1ms (closeTime 은 봉의 마지막 밀리초 자체다).
+                parsed.append((_wire_int(row[_KLINE_CLOSE_TIME_INDEX]) + 1, row))
+            parsed.sort(key=lambda item: item[0])
+            cached = (tuple(item[0] for item in parsed), tuple(item[1] for item in parsed))
+            self._bars_cache[key] = cached
+        available_index, rows = cached
+        cut = bisect_right(available_index, now_ms)
+        return list(rows[:cut])
 
     def _latest_row(
         self, key: SeriesKey, *, timestamp_key: str, now_ms: int
