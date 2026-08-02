@@ -100,6 +100,35 @@ def test_regime_two_axis_consensus_matrix(closes, expected):
     assert result.primary_regime is expected
 
 
+def test_hurst_reads_increments_not_price_levels():
+    """가격 레벨을 R/S 에 넣으면 무엇이든 H≈1(적분 포화) — 2026-08-02 실사고 재발 방지.
+
+    랜덤워크 가격 캔들이 H=1.0 근방으로 오판되면 hurst_state 가 항상 "trend" 가 되어
+    합의제에서 RANGE 합의가 구조적으로 불가능해진다(30d replay 분포 range 12/2880 의 정체).
+    """
+    import random
+
+    rng = random.Random(7)
+    closes = [100.0]
+    for _ in range(200):
+        closes.append(max(1.0, closes[-1] + rng.gauss(0, 0.8)))
+    def _hurst_from_evidence(conditions) -> float:
+        line = next(e for e in conditions.evidence if e.startswith("regime="))
+        token = next(part for part in line.split() if part.startswith("hurst="))
+        return float(token.split("=", 1)[1])
+
+    result = classify_market_conditions(
+        candles_1h=_candles_from_closes(closes[1:]), funding=None, captured_at=CAPTURED_AT
+    )
+    hurst = _hurst_from_evidence(result)
+    assert hurst < 0.95, f"price-level saturation regressed: H={hurst}"
+    # 평균회귀(사인) 픽스처는 range 쪽으로 실제 변별되어야 한다(항상-trend 결함의 부정)
+    range_result = classify_market_conditions(
+        candles_1h=_candles_from_closes(_RANGE), funding=None, captured_at=CAPTURED_AT
+    )
+    assert _hurst_from_evidence(range_result) < 0.45
+
+
 def test_regime_unknown_only_on_inability_not_disagreement():
     # Disagreement (adx middle, hurst trend) must be TRANSITION, never UNKNOWN — an
     # over-eager UNKNOWN would silence every downstream weapon.

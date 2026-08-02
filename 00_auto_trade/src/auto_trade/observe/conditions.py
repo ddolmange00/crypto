@@ -338,9 +338,20 @@ def _classify_regime(
     if adx_value is not None and not math.isfinite(adx_value):
         adx_value = None
     closes = [candle.close for candle in candles]
-    count = len(closes)
+    # Hurst 입력 = **로그수익률**(증분). 가격 레벨은 적분 계열이라 R/S 가 무엇이든 H≈1 을
+    # 내는 수학 결함이었다(2026-08-02 교정 실측: 합성 랜덤워크/평균회귀/추세 = 1.000/1.000/0.991
+    # 로 무변별 · 실봉 BTC/ETH 1h = 정확히 1.0 고정 → 수익률 입력 시 0.567/0.330/0.819 로 교과서
+    # 방향 변별, 실봉 0.61/0.59). 레거시 이식부터의 결함이라 hurst_state 가 항상 "trend" 였고,
+    # 합의제 특성상 RANGE 합의가 구조적으로 불가능했다(replay 30d 분포 range 12/2880 의 정체).
+    # 0.45/0.55 임계는 증분 기준 문헌값이므로 이제야 선언대로 동작한다.
+    returns = [
+        math.log(closes[i] / closes[i - 1])
+        for i in range(1, len(closes))
+        if closes[i - 1] > 0 and closes[i] > 0
+    ]
+    count = len(returns)
     hurst_value = (
-        hurst_exponent(closes, max_lag=min(_HURST_MAX_LAG_CAP, max(1, count // 2)))
+        hurst_exponent(returns, max_lag=min(_HURST_MAX_LAG_CAP, max(1, count // 2)))
         if count >= 4
         else None
     )

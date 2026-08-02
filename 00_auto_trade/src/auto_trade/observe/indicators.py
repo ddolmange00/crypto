@@ -224,10 +224,17 @@ def average_trade_size(bar: CandleBar) -> Optional[float]:
 def hurst_exponent(
     series: Sequence[float], *, min_lag: int = 10, max_lag: int = 100
 ) -> Optional[float]:
-    """Rescaled-range (R/S) Hurst exponent over a closed price series (H in [0, 1]).
+    """Rescaled-range (R/S) Hurst exponent over an **increment (return) series** (H in [0, 1]).
 
-    Byte-parity port of the legacy ``trade/observe/analysis/hurst.py::hurst_exponent``
-    (:25-88): partition the series into ``lag``-length chunks for each lag, average the
+    ⚠️ Feed increments (log returns), NOT price levels: a price series is the *integral*
+    of its increments, and R/S on an integrated series saturates at H≈1 regardless of the
+    underlying dynamics (2026-08-02 calibration: synthetic random-walk / mean-reverting /
+    trending PRICE levels all scored 1.000/1.000/0.991 — zero discrimination — while their
+    increments scored 0.567/0.330/0.819, the textbook directions). The legacy port carried
+    this misuse and pinned live H at exactly 1.0.
+
+    Algorithm (byte-parity port of the legacy ``trade/observe/analysis/hurst.py``
+    :25-88): partition the series into ``lag``-length chunks for each lag, average the
     per-chunk rescaled range ``R/S``, and take the least-squares slope of
     ``log(R/S)`` vs ``log(lag)``; the slope is clamped to ``[0, 1]``. H > 0.55 =
     persistent/trending, H < 0.45 = mean-reverting, 0.45..0.55 = random walk.
