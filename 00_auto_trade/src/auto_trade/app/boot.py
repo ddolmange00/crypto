@@ -13,7 +13,7 @@ stubs:
     version). This is the I-4b bracket-publish obligation: ``VenueBracket.usable`` requires
     ``bracket.version == portfolio.bracket_version``, so without this publish every entry
     reads a stale bracket and fails closed. Kill state is NOT touched here.
-  * ``set_weapon_ids``     — enforces ``config.strategy_ids ⊆ arsenal ids`` (a configured
+  * ``set_weapon_ids``     — enforces ``config.expected_strategy_ids ⊆ arsenal ids`` (a configured
     strategy absent from the discovered arsenal fails boot). This is the 00<->infra boundary
     check the composition id-set feeds (plan Task 4.6); the full infra startup step-2
     coordinator is deferred.
@@ -180,7 +180,7 @@ class AppBoot:
         return None
 
     async def set_weapon_ids(self, weapon_ids: frozenset[str]) -> None:
-        configured = frozenset(self._config.strategy_ids)
+        configured = frozenset(self._config.expected_strategy_ids)
         missing = configured.difference(weapon_ids)
         if missing:
             raise ValueError(

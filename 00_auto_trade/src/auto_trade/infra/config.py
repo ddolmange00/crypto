@@ -395,7 +395,9 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
 class RuntimeConfig:
     mode: RuntimeMode
     symbols: Tuple[str, ...] = CORE_SYMBOLS
-    strategy_ids: Tuple[str, ...] = ()
+    # 부팅 단언용 선언(boot.set_weapon_ids: expected ⊆ discovered) — 조립을 좁히지 **않는다**.
+    # 좁히는 seam 은 build_runtime(strategy_ids=)뿐(2렌즈 A3: 동명이인 혼동 제거, 2026-08-02).
+    expected_strategy_ids: Tuple[str, ...] = ()
     numeric_tuning: Mapping[str, float] = field(default_factory=dict)
     version: int = 1
 
@@ -411,7 +413,7 @@ class RuntimeConfig:
         if len(set(symbols)) != len(symbols):
             raise ValueError("symbols must be unique")
 
-        strategies = tuple(value.strip() for value in self.strategy_ids)
+        strategies = tuple(value.strip() for value in self.expected_strategy_ids)
         if any(not value for value in strategies):
             raise ValueError("strategy ids must be non-empty")
         if len(set(strategies)) != len(strategies):
@@ -435,7 +437,7 @@ class RuntimeConfig:
             tuning[key] = value
 
         object.__setattr__(self, "symbols", symbols)
-        object.__setattr__(self, "strategy_ids", strategies)
+        object.__setattr__(self, "expected_strategy_ids", strategies)
         object.__setattr__(self, "numeric_tuning", MappingProxyType(tuning))
 
     @property
@@ -443,7 +445,7 @@ class RuntimeConfig:
         payload = {
             "mode": self.mode.value,
             "symbols": self.symbols,
-            "strategy_ids": self.strategy_ids,
+            "strategy_ids": self.expected_strategy_ids,  # digest 키는 저장물 호환 유지
             "numeric_tuning": dict(self.numeric_tuning),
             "version": self.version,
         }

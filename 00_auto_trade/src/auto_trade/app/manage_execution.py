@@ -2434,7 +2434,12 @@ class ManageExecutionPipeline:
             # journal). The attribution label stays the elected situation (M9 consumes
             # suppressed_situations); only the marker banks. We are inside the ReduceDirective
             # branch, so a PARTIAL actually executes; a HOLD tick never reaches here.
-            tp1_partial = (
+            # Playbook reduces PRESERVE the lattice's situation for journal honesty, so a manual
+            # step firing on a TP1_REACHED (P4 HOLD) tick would otherwise bank ``tp1_consumed`` and
+            # permanently suppress the scenario's own TP1 (2-lens A1/S3-H, 2026-08-02). The marker
+            # belongs to the lattice: a manual partial is a DECLARED coordinate, not the scenario's
+            # TP1 being consumed — exclude playbook provenance from the marker bank.
+            tp1_partial = not is_playbook_decision(plan.decision) and (
                 plan.decision.situation is Situation.TP1_REACHED
                 or Situation.TP1_REACHED in plan.decision.suppressed_situations
             )

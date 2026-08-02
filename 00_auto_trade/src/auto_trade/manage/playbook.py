@@ -38,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields as dataclass_fields, replace
 from datetime import datetime
 from enum import Enum
 from typing import Optional, Tuple
@@ -174,9 +174,30 @@ REASON_PLAYBOOK_STOP_UNASSEMBLABLE = "playbook_move_stop_unassemblable"
 # 정확히 같은 부동소수를 뜻할 수 없다 — 이 폭 안이면 그 스텝은 이미 집행된 것으로 본다.
 _QUANTITY_TOLERANCE_FRACTION = 1e-9
 
+#: 오버레이가 얹혀도 되는 격자 elect — 유휴(HOLD)와, 조립이 좌초한 TIGHTEN_STOP 뿐
+#: (directive 가 실린 TIGHTEN 은 상위 조건이 먼저 잡는다). 그 외 elect(보호부채·청산·ADD)는
+#: 격자의 미완 액션이 살아 있는 틱이라 오버레이 금지 — 가드 주석(overlay_playbook) 참조.
+_OVERLAYABLE_LATTICE_ACTIONS = frozenset(
+    {ManageAction.HOLD, ManageAction.TIGHTEN_STOP}
+)
+
+
+@dataclass(frozen=True)
+class PlaybookDecision(ManageDecision):
+    """매뉴얼이 만든 결정 — **타입이 곧 provenance** (필드 추가 없음).
+
+    ``policy_version`` 문자열만으로 판별하면 미래의 ``replace(decision, policy_version=…)``
+    한 줄이나 저널 재수화 경로가 Zeno 에피소드 상한 우회를 조용히 열 수 있다(2렌즈 S3-G,
+    latent_coupling). 이 서브클래스는 생산자가 :func:`_playbook_decision` 하나뿐이므로
+    isinstance 판별이 구조적으로 위조 불가다. 직렬화는 필드 기반이라 저널·원장 스키마는 불변.
+    """
+
 
 def is_playbook_decision(decision: ManageDecision) -> bool:
     """이 결정을 선언 매뉴얼이 만들었는가 (격자가 아니라).
+
+    판별 = **타입**(:class:`PlaybookDecision`) — 자유 문자열 비교가 아니다. ``policy_version``
+    상수는 저널·원장에 남기는 표기이고, 판별 근거는 생산자만 만들 수 있는 타입이다.
 
     소비자는 하나다: 08 실행 레인의 **partial 에피소드 상한**(Zeno 가드). 그 가드는 "같은 분수를
     현재 잔량에 매 틱 다시 곱하는" 격자형 partial 을 위한 것이라, 원 수량 대비 **절대 누적 목표**로
@@ -185,7 +206,7 @@ def is_playbook_decision(decision: ManageDecision) -> bool:
     누적 목표가 원 수량을 넘을 수 없고, 발화 판정이 잔량에서 재도출되므로 같은 스텝이 두 번
     체결되지 않는다(``SIGNAL_DECAY`` 예외와 같은 성질, 같은 이유).
     """
-    return decision.policy_version == PLAYBOOK_POLICY_VERSION
+    return isinstance(decision, PlaybookDecision)
 
 
 def _finite(value: Optional[float]) -> Optional[float]:
@@ -347,8 +368,13 @@ def _playbook_decision(
             f"step:{step.trigger_r!r}:{step.action.value}",
         )
     )
-    return replace(
-        plan.decision,
+    # replace() 는 원 타입(ManageDecision)을 유지하므로, provenance 타입으로 재구성한다
+    # (:class:`PlaybookDecision` — is_playbook_decision 의 판별 근거).
+    values = {
+        item.name: getattr(plan.decision, item.name)
+        for item in dataclass_fields(ManageDecision)
+    }
+    values.update(
         action=action,
         priority=Priority.P3_PROFIT_PROTECT,
         required_downstream_route=route,
@@ -356,6 +382,7 @@ def _playbook_decision(
         idempotency_key=f"mng-{hashlib.sha256(identity.encode()).hexdigest()[:24]}",
         policy_version=PLAYBOOK_POLICY_VERSION,
     )
+    return PlaybookDecision(**values)
 
 
 def overlay_playbook(
@@ -385,9 +412,16 @@ def overlay_playbook(
         or plan.add_intent is not None
         or plan.cancel_resting is not None
         or frame.kill_exit_required
+        # 조립 산출물이 비어도 격자가 **보호부채·청산·ADD 급**을 elect 한 틱이면 물러난다 —
+        # REARM_PROTECTION(no_stop_source, 42h P0 에스컬레이션 계약)·PROTECT_OR_EXIT(stale)·
+        # add-lane 유예(ADD_PARTIAL)·청산류 좌초는 격자의 미완 액션이 살아 있는 틱이라, 매뉴얼이
+        # 덮으면 그 계약·사유가 원장에서 사라진다(2렌즈 S2-A ①③, 2026-08-02). 단 TIGHTEN_STOP
+        # 좌초(no_stop_candidate — BREAKEVEN_EARNED 등 지속 상황에서 흔함)는 이 틱에 실행되는
+        # 것이 없고 매뉴얼 발화가 안전 방향이므로 허용한다 — 전면 차단은 매뉴얼을 사실상 영구
+        # 침묵시킨다(가드 확장 실측: 통합 테스트 3건이 정확히 이 틱 위에 서 있었다). 발화 시
+        # 격자의 abstain 증거는 아래 dispatch 꼬리에서 저널에 병기한다(대체 금지).
+        or plan.decision.action not in _OVERLAYABLE_LATTICE_ACTIONS
     ):
-        # 08 격자가 이미 이 틱을 처리했다(또는 kill 이 청산을 요구한다). 매뉴얼은 그 위에 얹히지
-        # 않는다 — 오버레이는 액션을 추가할 뿐 대체·약화하지 않는다(안전 단조성).
         return plan
     reached = _finite(max_favorable_r)
     if reached is None or reached <= 0.0:
@@ -420,7 +454,7 @@ def overlay_playbook(
         return plan
 
     if partial is not None:
-        return _overlay_partial(
+        fired = _overlay_partial(
             plan,
             frame,
             playbook,
@@ -429,14 +463,30 @@ def overlay_playbook(
             now=now,
             directive_ttl_sec=directive_ttl_sec,
         )
-    return _overlay_move_stop(
-        plan,
-        frame,
-        playbook,
-        move_stop=move_stop,
-        now=now,
-        directive_ttl_sec=directive_ttl_sec,
-    )
+    else:
+        fired = _overlay_move_stop(
+            plan,
+            frame,
+            playbook,
+            move_stop=move_stop,
+            now=now,
+            directive_ttl_sec=directive_ttl_sec,
+        )
+    if fired.decision is not plan.decision and plan.decision.action is not ManageAction.HOLD:
+        # 격자가 TIGHTEN_STOP 을 elect 했으나 조립이 좌초한 틱(가드가 유일하게 통과시키는
+        # 비-HOLD) 위에 매뉴얼이 발화했다 — 격자의 abstain 사유는 09 의 "왜 스톱이 안
+        # 움직였나" 증거이므로 **대체하지 않고 병기**한다(2렌즈 S2-A ②: reason 소실 방지).
+        lattice_evidence = _journal(
+            plan,
+            plan.decision,
+            plan.decision.action,
+            DownstreamRoute.NONE,
+            f"lattice_abstained:{plan.reason}",
+        )
+        fired = replace(
+            fired, journal_entries=(lattice_evidence, *fired.journal_entries)
+        )
+    return fired
 
 
 def _with_journal(plan: ManageTickPlan, entry: ManageJournalEntry) -> ManageTickPlan:

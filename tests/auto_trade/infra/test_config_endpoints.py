@@ -30,11 +30,11 @@ def test_runtime_config_cannot_express_a_live_effect_mode(forbidden: str) -> Non
 def test_runtime_config_normalizes_strategy_roster_and_numeric_tuning() -> None:
     config = RuntimeConfig(
         mode=RuntimeMode.SHADOW,
-        strategy_ids=(" pullback ", "breakout"),
+        expected_strategy_ids=(" pullback ", "breakout"),
         numeric_tuning={"entry.buffer_atr": 0.15, "risk.edge_slope": 0.01},
     )
 
-    assert config.strategy_ids == ("pullback", "breakout")
+    assert config.expected_strategy_ids == ("pullback", "breakout")
     assert dict(config.numeric_tuning) == {
         "entry.buffer_atr": 0.15,
         "risk.edge_slope": 0.01,

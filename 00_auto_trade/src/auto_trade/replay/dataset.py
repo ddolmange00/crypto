@@ -815,9 +815,11 @@ def attach_exchange_info(
 ) -> Tuple[str, str]:
     """기존 데이터셋에 규칙 스냅샷을 소급 추가한다 → ``(이전 digest, 새 digest)``.
 
-    아카이브는 한 바이트도 다시 받지 않는다(공개 GET 1회 = exchangeInfo 뿐). manifest digest 는
-    **반드시 바뀌며**, 그것이 계약이다 — 같은 데이터셋 id 라도 규칙이 붙은 뒤의 런은 다른 입력
-    위에 서 있으므로 run_id 도 달라진다. 호출자는 두 digest 를 모두 기록한다.
+    아카이브는 한 바이트도 다시 받지 않는다(공개 GET 1회 = exchangeInfo 뿐). digest 는 규칙
+    스냅샷이 **처음 붙거나 바이트가 달라졌을 때만** 바뀐다 — 이미 같은 스냅샷을 실은 데이터셋에
+    재-attach 하면(응답 바이트 동일) digest 는 그대로이며, 그 경우를 "CHANGED"로 로그하는 것은
+    "다른 digest = 다른 런"에 기대는 호출자에게 거짓 신호다(2렌즈 A4①, 2026-08-02).
+    호출자는 두 digest 를 모두 기록하고 동일 여부로 재실행 필요성을 판정한다.
     """
     root = Path(dataset_dir)
     manifest_path = root / MANIFEST_FILENAME
@@ -828,13 +830,21 @@ def attach_exchange_info(
     snapshot = capture_exchange_info(root, transport=transport)
     updated = manifest.with_exchange_info(snapshot)
     updated.write(manifest_path, built_at=built_at or datetime.now(timezone.utc))
-    logger.info(
-        "exchangeInfo attached to %s: manifest digest CHANGED %s -> %s "
-        "(run ids derived from this digest change too)",
-        manifest.dataset_id,
-        previous_digest,
-        updated.digest,
-    )
+    if updated.digest == previous_digest:
+        logger.info(
+            "exchangeInfo re-attached to %s: identical snapshot bytes — manifest digest "
+            "UNCHANGED %s (existing run ids remain valid)",
+            manifest.dataset_id,
+            previous_digest,
+        )
+    else:
+        logger.info(
+            "exchangeInfo attached to %s: manifest digest CHANGED %s -> %s "
+            "(run ids derived from this digest change too)",
+            manifest.dataset_id,
+            previous_digest,
+            updated.digest,
+        )
     return previous_digest, updated.digest
 
 
