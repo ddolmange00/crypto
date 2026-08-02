@@ -15,8 +15,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import logging
+import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -29,6 +33,63 @@ from auto_trade.replay.report import build_quant_report
 logger = logging.getLogger(__name__)
 
 DEFAULT_BATCHES_ROOT = "data/replay/batches"
+DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
+
+
+def _weapons_root() -> Path:
+    import auto_trade.weapons as weapons_pkg
+
+    return Path(list(weapons_pkg.__path__)[0])
+
+
+def _strategy_source_snapshot(strategy_id: str, snapshots_root: Path) -> Optional[dict]:
+    """전략 소스 폴더를 결정론적 tar.gz 로 압축해 저장하고 (path, sha256) 를 돌려준다.
+
+    성적표의 "어떤 코드의 성적인지"를 영구 고정한다(대표님 2026-08-02: 수치를 바꿔 재백테스트할
+    때 1:1 비교가 가능해야 한다). 같은 소스는 같은 sha256 → 파일 하나로 dedup 된다.
+    mtime/uid 를 0 으로 고정해 아카이브 바이트가 소스 내용에만 결정된다.
+    """
+    src = _weapons_root() / strategy_id
+    if not src.is_dir():
+        return None
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=9) as tf:
+        for path in sorted(src.rglob("*.py")):
+            info = tarfile.TarInfo(name=f"{strategy_id}/{path.relative_to(src)}")
+            data = path.read_bytes()
+            info.size = len(data)
+            info.mtime = 0
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            tf.addfile(info, io.BytesIO(data))
+    raw = buf.getvalue()
+    digest = hashlib.sha256(raw).hexdigest()
+    snapshots_root.mkdir(parents=True, exist_ok=True)
+    out = snapshots_root / f"{strategy_id}-{digest[:12]}.tar.gz"
+    if not out.exists():
+        out.write_bytes(raw)
+    return {"path": str(out), "source_sha256": digest}
+
+
+def _append_history(
+    history_root: Path,
+    strategy_id: str,
+    entry: Dict[str, object],
+) -> None:
+    """전략 변천사 원장 — append-only jsonl. 같은 (source_sha256, dataset, step) 중복은 스킵."""
+    history_root.mkdir(parents=True, exist_ok=True)
+    path = history_root / f"{strategy_id}.jsonl"
+    key = (entry.get("source_sha256"), entry.get("dataset_id"), entry.get("step_interval"))
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                old = json.loads(line)
+            except Exception:
+                continue
+            if (old.get("source_sha256"), old.get("dataset_id"), old.get("step_interval")) == key:
+                return
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
 
 
 def _all_strategy_ids() -> List[str]:
@@ -64,8 +125,12 @@ def run_batch(
 ) -> Path:
     dataset_dir = Path(dataset_dir)
     runs_root = Path(runs_root)
+    batches_root = Path(batches_root)
+    snapshots_root = batches_root / "strategy_snapshots"
+    history_root = batches_root.parent / "strategy_history"
     ids = list(strategy_ids) if strategy_ids else _all_strategy_ids()
 
+    manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     rows: List[Dict[str, object]] = []
     for index, strategy_id in enumerate(ids, start=1):
         row: Dict[str, object] = {"strategy_id": strategy_id}
@@ -123,6 +188,30 @@ def run_batch(
                 row["quant_error"] = f"{type(exc).__name__}: {exc}"
         except Exception as exc:  # 한 전략 실패가 배치를 죽이지 않는다 — 실패는 실패로 기록
             row["error"] = f"{type(exc).__name__}: {exc}"
+        # 소스 스냅샷 + 변천사 원장 (성공·실패 무관 — "이 코드로 이 결과"가 기록의 본질)
+        try:
+            snap = _strategy_source_snapshot(strategy_id, snapshots_root)
+            if snap:
+                row["source_sha256"] = snap["source_sha256"]
+                row["source_snapshot"] = snap["path"]
+                _append_history(history_root, strategy_id, {
+                    "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "source_sha256": snap["source_sha256"],
+                    "source_snapshot": snap["path"],
+                    "dataset_id": manifest["dataset_id"],
+                    "step_interval": step_interval,
+                    "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
+                    "symbol": manifest.get("symbol"),
+                    "run_id": row.get("run_id"),
+                    "candidates": row.get("candidates"),
+                    "closes": row.get("closes"),
+                    "net_r_sum": row.get("net_r_sum"),
+                    "win_rate": row.get("win_rate"),
+                    "profit_factor": row.get("profit_factor"),
+                    "error": row.get("error"),
+                })
+        except Exception as exc:
+            row["snapshot_error"] = f"{type(exc).__name__}: {exc}"
         rows.append(row)
         done = row.get("error") is None
         logger.warning("batch %d/%d %s %s", index, len(ids), strategy_id,
@@ -131,7 +220,6 @@ def run_batch(
               + (f"closes={row.get('closes')} net_r={row.get('net_r_sum')}" if done else f"ERROR {row['error']}"),
               flush=True)
 
-    manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     out_root = Path(batches_root)
     out_root.mkdir(parents=True, exist_ok=True)
     out_path = out_root / f"{manifest['dataset_id']}__{step_interval}.json"
