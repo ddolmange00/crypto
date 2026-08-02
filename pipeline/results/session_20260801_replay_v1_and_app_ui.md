@@ -279,3 +279,24 @@ verdict "아쉬움/잘함" 실데이터 · AI 해석 실존) · desk 테스트 6
   scratchpad/batch_pipeline.log, 산출 = data/replay/batches/<dataset_id>__5m.json (desk 자동 소비).
 - 잔여 소음: 런 초기 워밍업 구간 kline empty_response 스팸(1h 윈도 미확보 프레임의 정상 defer이나
   로그가 시끄러움) — 후속 정리 후보.
+
+## 검수 이행 사이클 (2026-08-02 오후, 대표님 "ㄱㄱ 진행해")
+
+- **2렌즈 apply-now 5건 이행**(`fa71121f`): ①오버레이 가드 = 격자 elect 기준(HOLD·TIGHTEN 좌초만
+  통과 — 보호부채/청산/ADD elect 불가침. 전면 차단은 기각: 통합테스트 3건이 정확히 TIGHTEN 좌초
+  틱 위에 있었고 그 틱은 흔해 매뉴얼 영구침묵 위험. 발화 시 격자 abstain 사유 저널 병기 =
+  lattice_abstained:*) ②playbook partial은 tp1_consumed 마커 불소각(마커=격자 소유)
+  ③is_playbook_decision = PlaybookDecision 타입 판별(문자열 위조 경로 폐쇄) ④RuntimeConfig
+  strategy_ids→expected_strategy_ids(조립 좁힘 seam과 동명이인 해소, digest 직렬 키 호환 유지)
+  ⑤재-attach 동일 바이트 = UNCHANGED 로그. manage+app+infra+levels pytest 전체 PASS.
+- **kill/calibration 틱 replay 구동 판정 = 현행 유지(미구동) 확정**: ①kill 틱 미구동 →
+  kill_entries 영구 공집합(생산자 = kill_tick의 KillProducer, 소비자 = risk/engine.py:166) →
+  라이브라면 kill이 막았을 하락 구간 진입이 계속됨 = **MDD·손실이 보수(과대) 방향으로만 왜곡**
+  — roster 통과 임계가 안전 쪽으로 치우치므로 선별 목적에 무해 ②calibration 미구동 = 셀 졸업
+  없는 고정 파라미터 = 전략 순수 edge 측정(R2 선별 목적에 정합. 적응 포함 측정은 roster 확정 후
+  포트폴리오 리허설 국면의 몫). 리포트 fidelity에 이미 명시돼 있는지는 후속 확인 항목.
+- **swing.py ULP 결함 = 분리 세션 완료 회수**: `b484ce6d`(1 ULP 밴드 이탈 클램프) 워크트리
+  브랜치에서 main cherry-pick, levels 105 테스트 PASS.
+- 잔여 defer(다음 사이클): A2(close_reason 격자 situation 라벨 — 09 귀인), A5(manifest 경로
+  무제약), A6(MOVE_STOP 무저널 1경로), A7(exchange_info 등급 거리 미정량), U1·U2 probe,
+  bundle.json 로더+전략 선택 UI, 대시보드 은퇴 3단계.
