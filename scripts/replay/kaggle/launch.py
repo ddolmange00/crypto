@@ -67,6 +67,9 @@ def _module_cli() -> bool:
 
 def _meta(folder: Path, slug: str, title: str) -> None:
     folder.mkdir(parents=True, exist_ok=True)
+    # 구 아카이브 잔재 제거 — 남겨두면 version 업로드에 tar.gz 가 섞여 auto-extract 가 재발한다
+    for stale in list(folder.glob("*.tar.gz")) + list(folder.glob("*.bin")):
+        stale.unlink()
     (folder / "dataset-metadata.json").write_text(json.dumps({
         "title": title, "id": f"{USER}/{slug}", "licenses": [{"name": "CC0-1.0"}],
     }, indent=2))
@@ -97,9 +100,22 @@ def cmd_upload() -> None:
     for folder in sorted(KROOT.iterdir()):
         if not (folder / "dataset-metadata.json").exists():
             continue
-        out = _kaggle("datasets", "create", "-p", str(folder))
-        if "already exists" in out or "409" in out:
-            out = _kaggle("datasets", "version", "-p", str(folder), "-m", "refresh")
+        if not any(folder.glob("*.bin")):
+            print(f"skip {folder.name}: no .bin payload (package 먼저)")
+            continue
+        # create 는 신규일 때만 성공한다 — 그 외 어떤 사유든 version(기존 갱신)으로 폴백하고,
+        # 둘 다 실패했을 때만 두 출력 전문을 그대로 보여준다(원인 은폐 금지).
+        try:
+            out = _kaggle("datasets", "create", "-p", str(folder))
+            ok = "being created" in out or "successfully" in out.lower()
+        except RuntimeError as exc:
+            out, ok = str(exc), False
+        if not ok:
+            try:
+                out = _kaggle("datasets", "version", "-p", str(folder), "-m", "refresh .bin payload")
+            except RuntimeError as exc:
+                print(f"FAILED {folder.name}:\n{exc}")
+                continue
         print(f"uploaded: {folder.name}: {out.strip().splitlines()[-1] if out.strip() else 'ok'}")
 
 
