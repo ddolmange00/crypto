@@ -96,9 +96,11 @@ def cmd_package() -> None:
         print(f"packaged: {symbol} 12m")
 
 
-def cmd_upload() -> None:
+def cmd_upload(only: str = "") -> None:
     for folder in sorted(KROOT.iterdir()):
         if not (folder / "dataset-metadata.json").exists():
+            continue
+        if only and only not in folder.name:
             continue
         if not any(folder.glob("*.bin")):
             print(f"skip {folder.name}: no .bin payload (package 먼저)")
