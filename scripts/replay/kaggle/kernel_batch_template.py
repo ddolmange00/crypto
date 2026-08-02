@@ -8,9 +8,20 @@ import sys
 import tarfile
 from pathlib import Path
 
-CODE = Path("/kaggle/input/crypto-replay-code/auto_trade_src.bin")
-DATA = Path("/kaggle/input/{{DATA_SLUG}}/{{DATA_TAR}}")
 WORK = Path("/kaggle/working")
+
+
+def _input(name: str) -> Path:
+    """마운트 레이아웃 무관 입력 탐색 (표준 /kaggle/input/<slug>/ 와
+    /kaggle/input/datasets/<user>/<slug>/ 둘 다 — 2026-08 실측)."""
+    try:
+        return next(Path("/kaggle/input").rglob(name))
+    except StopIteration:
+        raise FileNotFoundError(f"{name} not found under /kaggle/input")
+
+
+CODE = _input("auto_trade_src.bin")
+DATA = _input("{{DATA_TAR}}")
 
 with tarfile.open(CODE, mode="r:gz") as tf:
     tf.extractall(WORK / "src")
