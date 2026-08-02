@@ -85,17 +85,18 @@ Replay Lab "폴더 추가 → 인식" 흐름의 교환 형식. 실체 = `replay/
   "playbook": {
     "playbook_id": "partial-1r-be",
     "steps": [
-      {"action": "PARTIAL_EXIT", "trigger_r": 1.0, "fraction": 0.3},
-      {"action": "MOVE_STOP",    "trigger_r": 1.5, "stop_to_r": 0.0}
+      {"action": "partial_exit", "trigger_r": 1.0, "fraction": 0.3},
+      {"action": "move_stop",    "trigger_r": 1.5, "stop_to_r": 0.0}
     ]
   }
 }
 ```
 
-> 현재 상태: JSON→StrategyBundle 로더는 아직 없다(배치·desk는 파이썬 객체로 직접 조립).
-> 이 스키마가 그 로더의 계약이며, "폴더 추가→인식" UI 배선 슬라이스에서 이 문서 그대로
-> 구현한다(필드명 = `PlaybookStep(trigger_r, action, fraction, stop_to_r)` 실코드와 1:1,
-> `manage/playbook.py:70-81`).
+> 로더 = `replay/bundle.py` `load_bundle_file(path)` / `bundle_from_document(doc)` —
+> 모르는 키·잘못된 타입은 자리와 함께 크게 거절(조용한 기본값 금지), 값 검증(오름차순·
+> fraction 합·no-retreat·유한 숫자)은 실물 `__post_init__` 소유. `action` 은 enum 값
+> (`partial_exit`/`move_stop`) — 대소문자는 관용 수용. 번들 파일 표준 위치 =
+> `data/replay/bundles/<이름>.json` (desk Replay Lab 이 이 폴더를 스캔).
 
 - `parameter_overrides` 키는 SPEC `parameters`에 **이미 선언된 키만** 유한 숫자로
   (`bundle.py:38-45` 검증). 미배선 축이 남아 있으면 런이 거부된다(ReplayRefused —

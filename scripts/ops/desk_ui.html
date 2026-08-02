@@ -1720,6 +1720,17 @@ async function loadBtest() {
       <div class="card t1"><h3>백테스트 실행 <span class="note">봇 실코드 재생 · 격리 저장소 · 체결 등급 표기</span></h3>
         ${ds.length ? `
           <div class="kv"><span class="k">데이터셋</span><span class="v" style="flex:1;text-align:right"><select id="bt-dataset" class="btn" style="max-width:320px">${dsOptions}</select></span></div>
+          <div class="kv"><span class="k">전략</span><span class="v" style="flex:1;text-align:right"><select id="bt-strategy" class="btn" style="max-width:320px">
+            <option value="">전 무기 (${(setup.strategies || []).length}종 동시 — 실전 조합)</option>
+            ${(setup.strategies || []).map(s => `<option value="${s.id}">${s.name} · ${s.style}</option>`).join('')}
+          </select></span></div>
+          <div class="kv"><span class="k">번들</span><span class="v" style="flex:1;text-align:right"><select id="bt-bundle" class="btn" style="max-width:320px">
+            <option value="">없음 (관리 매뉴얼 없이 — 순수 전략)</option>
+            ${(setup.bundles || []).map(b => b.valid
+              ? `<option value="${b.file}">${b.bundle_id} — ${b.strategy_id} · 스텝 ${b.steps}</option>`
+              : `<option value="" disabled>⚠ ${b.file}: ${b.error}</option>`).join('')}
+          </select></span></div>
+          <div class="line" style="color:var(--tertiary);font-size:11.5px">번들 = 전략+관리매뉴얼 세트(data/replay/bundles/*.json — 양식은 WEAPON_FORMAT §4). 번들을 고르면 전략 선택은 무시됩니다.</div>
           <div class="btnrow" style="margin-top:10px">
             <button class="btn primary" ${run.status === 'running' ? 'disabled style="opacity:.5"' : ''} onclick="btRun()">백테스트 실행</button>
             <span style="color:var(--tertiary);font-size:12px">${setup.note || ''}</span>
@@ -1756,9 +1767,12 @@ function btShowStrat() {
 async function btRun() {
   const dataset = $('bt-dataset') ? $('bt-dataset').value : '';
   if (!dataset) return;
-  if (!confirm('백테스트를 실행합니까? (봇 실코드 재생 — 실거래·알림 0, 30일 기준 4~5분)')) return;
+  const bundle = $('bt-bundle') ? $('bt-bundle').value : '';
+  const strategy = bundle ? '' : ($('bt-strategy') ? $('bt-strategy').value : '');
+  const scope = bundle ? `번들 ${bundle}` : (strategy ? `전략 ${strategy}` : '전 무기');
+  if (!confirm(`백테스트를 실행합니까? (${scope} — 봇 실코드 재생, 실거래·알림 0. 이 컴퓨터에서 돕니다)`)) return;
   try {
-    const r = await fetch('/api/replay/run', { method: 'POST', headers: H, body: JSON.stringify({ dataset }) });
+    const r = await fetch('/api/replay/run', { method: 'POST', headers: H, body: JSON.stringify({ dataset, strategy, bundle }) });
     const j = await r.json();
     toast(j.error ? '실패 — ' + j.error : '재생 시작');
   } catch (e) { toast('실패 — ' + e); }

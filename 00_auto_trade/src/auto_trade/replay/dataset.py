@@ -46,11 +46,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import logging
 import re
 import urllib.error
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
@@ -731,6 +733,20 @@ def download_dataset(
         target = dataset_root / planned.relative_path
         if skip_existing and target.exists():
             body = target.read_bytes()
+            # 재사용 파일은 공표 CHECKSUM 을 다시 받지 않는다(파티션당 GET 1회 추가 = 재빌드
+            # 네트워크 2배). 대신 zip CRC 로컬 검증으로 손상·절단을 잡는다 — 손상 바이트가
+            # manifest 의 진실이 되어 게이트④가 영원히 통과하는 경로 차단(2렌즈 U2, 네트워크 0).
+            if target.suffix == ".zip":
+                try:
+                    with zipfile.ZipFile(io.BytesIO(body)) as zf:
+                        corrupt = zf.testzip()
+                    if corrupt is not None:
+                        raise zipfile.BadZipFile(f"CRC mismatch in member {corrupt}")
+                except zipfile.BadZipFile as exc:
+                    raise ArchiveFetchError(
+                        f"reused archive is corrupt ({planned.relative_path}): {exc} — "
+                        "delete the file and re-run the build to re-download it"
+                    ) from exc
             entries.append(_present_entry(planned, body))
             reused += 1
             continue

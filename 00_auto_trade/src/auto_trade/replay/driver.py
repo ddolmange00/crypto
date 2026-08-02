@@ -18,8 +18,10 @@
   MISSING 파티션이 하나라도 있으면 **런을 시작하지 않는다**. 시작한 뒤 생기는 구멍(계획에 없던
   interval 요청 등)도 `app/scan.py` 의 per-symbol except 가 error 문자열로 강등해 삼키므로,
   드라이버가 transport 층에서 직접 관측해 **런 중단으로 승격**한다.
-* **④체크섬 재대조 + digest 인용**: 재사용 파일도 디스크 바이트로 다시 대조하고
-  (`replay/loader.py`), 리포트는 manifest digest 를 반드시 싣는다.
+* **④체크섬 재대조 + digest 인용**: 로드 시 디스크 바이트를 manifest sha256 과 다시 대조하고
+  (`replay/loader.py` — 루트 격리 포함), 리포트는 manifest digest 를 반드시 싣는다. 빌드의
+  공표 CHECKSUM 대조는 **신규 다운로드 분기**의 보장이고, ``skip_existing`` 재사용 파일은
+  zip CRC 로컬 검증이다(`replay/dataset.py` — 공표 재대조까지 하려면 파일을 지우고 재빌드).
 * **⑤집행 fidelity 명시**: 아카이브 ``bookDepth`` 는 ±% 누적 버킷이라 호가 레벨을 복원할 수
   없다 → depth 합성 금지(lead 판정 2026-08-01). 그래서 진입 레인이 요구하는 top-of-book/depth 는
   **모델**로 세운다(R1-6): :class:`~auto_trade.replay.book_model.ModeledBook` 이 확정 봉 종가 위에
@@ -677,6 +679,25 @@ def _fidelity(
     modeled = model is not None
     book_grade = MODELED_GRADE if modeled else ABSENT_FIDELITY_GRADE
     snapshot_served = transport.serves_exchange_info
+    # 스냅샷↔재생 창 거리 정량화(2렌즈 A7): 등급 문자열만으로는 "몇 달 뒤 규칙"과 "당일 규칙"이
+    # 같은 SNAPSHOT_AT_DOWNLOAD 로 읽힌다 — 기계 판독 가능한 일수를 note 에 싣는다.
+    snapshot_gap_days: Optional[int] = None
+    if snapshot_served and loaded.exchange_info:
+        try:
+            server_ms = json.loads(loaded.exchange_info).get("serverTime")
+            window_end = datetime.fromisoformat(loaded.manifest.end_date).replace(
+                tzinfo=timezone.utc
+            )
+            if isinstance(server_ms, int):
+                snapshot_gap_days = max(
+                    0,
+                    (
+                        datetime.fromtimestamp(server_ms / 1000, tz=timezone.utc)
+                        - window_end
+                    ).days,
+                )
+        except (ValueError, TypeError, AttributeError):
+            snapshot_gap_days = None  # 정량 실패는 미기재(추정 금지) — 등급·산문은 그대로
     return ReplayFidelity(
         candles="ARCHIVE_EXACT",
         # premiumIndex 는 아카이브 두 시리즈(markPriceKlines 종가 + 직전 정산 fundingRate)로
@@ -709,9 +730,14 @@ def _fidelity(
             (
                 "order quantity filters (LOT_SIZE / MARKET_LOT_SIZE / MIN_NOTIONAL) come from the "
                 "dataset's /fapi/v1/exchangeInfo snapshot, which is an APPROXIMATION: it holds the "
-                "venue rules as of the dataset BUILD, not as of the replayed window, so a grid "
-                "change inside the window is not reproduced. Its bytes are inside the dataset "
-                "digest above, so re-attaching a newer snapshot is a different run."
+                "venue rules as of the dataset BUILD, not as of the replayed window"
+                + (
+                    f" (snapshot taken {snapshot_gap_days} day(s) after the window end)"
+                    if snapshot_gap_days is not None
+                    else ""
+                )
+                + ", so a grid change inside the window is not reproduced. Its bytes are inside "
+                "the dataset digest above, so re-attaching a newer snapshot is a different run."
             )
             if snapshot_served
             else (

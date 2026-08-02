@@ -17,10 +17,11 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from auto_trade.manage.playbook import ManagementPlaybook
+from auto_trade.manage.playbook import ManagementPlaybook, PlaybookAction, PlaybookStep
 
 
 @dataclass(frozen=True)
@@ -60,4 +61,89 @@ class StrategyBundle:
         return hashlib.sha256(payload.encode()).hexdigest()
 
 
-__all__ = ["StrategyBundle"]
+class BundleDocumentError(ValueError):
+    """bundle.json 이 스키마(WEAPON_FORMAT §4)와 어긋난다 — 어긋난 자리를 그대로 말한다."""
+
+
+def bundle_from_document(document: Mapping[str, object]) -> StrategyBundle:
+    """WEAPON_FORMAT §4 스키마의 JSON 문서 → StrategyBundle.
+
+    필드 검증의 소유는 각 실물이다(StrategyBundle/ManagementPlaybook/PlaybookStep 의
+    ``__post_init__`` — 오름차순·fraction 합·no-retreat·유한 숫자). 이 함수는 **형태 매핑**만
+    한다: 없는 키·모르는 키·잘못된 타입을 어긋난 자리와 함께 크게 거절한다(조용한 기본값 금지).
+    """
+    if not isinstance(document, Mapping):
+        raise BundleDocumentError("bundle document must be a JSON object")
+    unknown = set(document) - {
+        "bundle_id", "strategy_id", "notes", "parameter_overrides", "playbook",
+    }
+    if unknown:
+        raise BundleDocumentError(f"unknown bundle keys: {sorted(unknown)}")
+    playbook_doc = document.get("playbook")
+    if playbook_doc is None:
+        playbook = ManagementPlaybook(playbook_id="none", steps=())
+    elif isinstance(playbook_doc, Mapping):
+        unknown_pb = set(playbook_doc) - {"playbook_id", "steps"}
+        if unknown_pb:
+            raise BundleDocumentError(f"unknown playbook keys: {sorted(unknown_pb)}")
+        steps = []
+        raw_steps = playbook_doc.get("steps") or ()
+        if not isinstance(raw_steps, (list, tuple)):
+            raise BundleDocumentError("playbook.steps must be an array")
+        for index, raw in enumerate(raw_steps):
+            if not isinstance(raw, Mapping):
+                raise BundleDocumentError(f"playbook.steps[{index}] must be an object")
+            unknown_step = set(raw) - {"action", "trigger_r", "fraction", "stop_to_r"}
+            if unknown_step:
+                raise BundleDocumentError(
+                    f"playbook.steps[{index}] unknown keys: {sorted(unknown_step)}"
+                )
+            try:
+                action = PlaybookAction(str(raw.get("action", "")).strip().lower())
+            except ValueError as exc:
+                raise BundleDocumentError(
+                    f"playbook.steps[{index}].action must be one of "
+                    f"{[item.value for item in PlaybookAction]}: {raw.get('action')!r}"
+                ) from exc
+            steps.append(
+                PlaybookStep(
+                    trigger_r=float(raw.get("trigger_r", 0.0)),
+                    action=action,
+                    fraction=float(raw.get("fraction", 0.0)),
+                    stop_to_r=float(raw.get("stop_to_r", 0.0)),
+                )
+            )
+        playbook = ManagementPlaybook(
+            playbook_id=str(playbook_doc.get("playbook_id", "")),
+            steps=tuple(steps),
+        )
+    else:
+        raise BundleDocumentError("playbook must be an object or absent")
+    overrides = document.get("parameter_overrides") or {}
+    if not isinstance(overrides, Mapping):
+        raise BundleDocumentError("parameter_overrides must be an object")
+    return StrategyBundle(
+        bundle_id=str(document.get("bundle_id", "")),
+        strategy_id=str(document.get("strategy_id", "")),
+        playbook=playbook,
+        parameter_overrides=dict(overrides),
+        notes=str(document.get("notes", "")),
+    )
+
+
+def load_bundle_file(path: "str | Path") -> StrategyBundle:
+    """bundle.json 파일 → StrategyBundle (Replay Lab '폴더 추가→인식' 의 로더)."""
+    raw = Path(path).read_text(encoding="utf-8")
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise BundleDocumentError(f"{path} is not valid JSON: {exc}") from exc
+    return bundle_from_document(document)
+
+
+__all__ = [
+    "BundleDocumentError",
+    "StrategyBundle",
+    "bundle_from_document",
+    "load_bundle_file",
+]

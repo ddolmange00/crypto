@@ -364,15 +364,57 @@ def _replay_progress() -> dict:
             "elapsed_seconds": round(elapsed), "eta_seconds": eta}
 
 
-def _replay_worker(dataset_id: str) -> None:
+_REPLAY_BUNDLES_ROOT = PROJECT_ROOT / "data" / "replay" / "bundles"
+
+
+def _replay_bundles() -> list[dict]:
+    """번들 파일 목록(WEAPON_FORMAT §4 스키마) — 깨진 파일은 사유와 함께 표시(숨김 금지)."""
+    out = []
+    if not _REPLAY_BUNDLES_ROOT.is_dir():
+        return out
+    src = str(PROJECT_ROOT / "00_auto_trade" / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    from auto_trade.replay.bundle import BundleDocumentError, load_bundle_file
+    for path in sorted(_REPLAY_BUNDLES_ROOT.glob("*.json")):
+        try:
+            bundle = load_bundle_file(path)
+            out.append({
+                "file": path.name, "bundle_id": bundle.bundle_id,
+                "strategy_id": bundle.strategy_id,
+                "steps": len(bundle.playbook.steps),
+                "overrides": len(bundle.parameter_overrides),
+                "notes": bundle.notes, "valid": True,
+            })
+        except (BundleDocumentError, ValueError, OSError) as exc:
+            out.append({"file": path.name, "valid": False, "error": str(exc)[:200]})
+    return out
+
+
+def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None) -> None:
     import importlib
     src = str(PROJECT_ROOT / "00_auto_trade" / "src")
     if src not in sys.path:   # desk 는 reader 만 쓰면 V3 트리를 안 올린다 — replay 는 필요
         sys.path.insert(0, src)
     try:
         driver = importlib.import_module("auto_trade.replay.driver")
+        bundle = None
+        if bundle_file:
+            from auto_trade.replay.bundle import load_bundle_file
+            bundle = load_bundle_file(_REPLAY_BUNDLES_ROOT / Path(bundle_file).name)
+        elif strategy_id:
+            # 단일 전략 = 빈 매뉴얼 번들(순수 전략 필터 — batch.py 와 같은 패턴)
+            from auto_trade.manage.playbook import ManagementPlaybook
+            from auto_trade.replay.bundle import StrategyBundle
+            bundle = StrategyBundle(
+                bundle_id=f"desk-{strategy_id}",
+                strategy_id=strategy_id,
+                playbook=ManagementPlaybook(playbook_id="none", steps=()),
+            )
         # step=5m — 15m 기본은 짧은 레그 대기(900~4500s) 전략을 관측 0회로 전멸시킨다(2026-08-02 병목 실측)
-        report = driver.run_replay(_REPLAY_DATASETS_ROOT / dataset_id, step_interval="5m")
+        report = driver.run_replay(
+            _REPLAY_DATASETS_ROOT / dataset_id, bundle=bundle, step_interval="5m"
+        )
         payload = report.as_document()
         # 헤지펀드급 지표(R1-7) 병합 — 실패해도 기본 리포트는 살리고 사유를 정직 표기
         try:
@@ -394,10 +436,12 @@ def _replay_worker(dataset_id: str) -> None:
                               "dataset": dataset_id})
 
 
-def _replay_start(dataset_id: str) -> dict:
+def _replay_start(dataset_id: str, strategy_id=None, bundle_file=None) -> dict:
     ids = {d["id"] for d in _replay_datasets()}
     if dataset_id not in ids:
         return {"error": f"unknown dataset: {dataset_id}"}
+    if bundle_file and not (_REPLAY_BUNDLES_ROOT / Path(bundle_file).name).is_file():
+        return {"error": f"unknown bundle file: {bundle_file}"}
     with _REPLAY_RUN_LOCK:
         if _REPLAY_STATE.get("status") == "running":
             return {"error": "이미 백테스트가 실행 중입니다(동시 1런)."}
@@ -411,10 +455,11 @@ def _replay_start(dataset_id: str) -> dict:
         except Exception:
             pass
         _REPLAY_STATE.update({"status": "running", "dataset": dataset_id,
+                              "strategy": strategy_id, "bundle": bundle_file,
                               "started_epoch": time.time(), "total_ticks": total_ticks})
-    threading.Thread(target=_replay_worker, args=(dataset_id,), daemon=True,
-                     name="replay-run").start()
-    return {"started": dataset_id}
+    threading.Thread(target=_replay_worker, args=(dataset_id, strategy_id, bundle_file),
+                     daemon=True, name="replay-run").start()
+    return {"started": dataset_id, "strategy": strategy_id, "bundle": bundle_file}
 
 
 _DRAFTS_PATH = PROJECT_ROOT / "data" / "replay" / "bundle_drafts.jsonl"
@@ -661,8 +706,9 @@ class DeskHandler(BaseHTTPRequestHandler):
                      "sides": r["sides"], "brief": r.get("brief")}
                     for r in (roster.get("rows") or [])
                 ],
+                "bundles": _replay_bundles(),
                 "run": dict(_REPLAY_STATE),
-                "note": "v1 = 데이터셋 심볼 전 무기 재생(전략 필터·번들 선택은 다음 배선) · 체결 등급 = MODELED",
+                "note": "전 무기 / 단일 전략 / 번들(전략·관리매뉴얼 세트) 선택 재생 · 체결 등급 = MODELED",
             })
             return
         if self.path == "/api/replay/status":
@@ -817,7 +863,11 @@ class DeskHandler(BaseHTTPRequestHandler):
                 return
             if self.path == "/api/replay/run":
                 # 백테스트 실행 — 재생은 격리 store·모의 체결(실거래 capability 0, driver가 assert 소유)
-                self._json(200, _replay_start(str(payload.get("dataset", ""))))
+                self._json(200, _replay_start(
+                    str(payload.get("dataset", "")),
+                    strategy_id=str(payload.get("strategy", "") or "") or None,
+                    bundle_file=str(payload.get("bundle", "") or "") or None,
+                ))
                 return
         except subprocess.TimeoutExpired:
             self._json(504, {"error": "command timed out"})

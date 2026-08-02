@@ -4078,10 +4078,18 @@ class ManageExecutionPipeline:
                 # B7+B3-① lineage: WHY this reduce exists. KILL flatten is a SYSTEM event the
                 # learning cohort must exclude; every other reduce is the manage layer's own
                 # judgment, tagged with its situation so cohorts can split further later.
+                # A PLAYBOOK reduce preserves the lattice situation for journal honesty, but its
+                # close_reason must carry the REAL producer — labelling a manual step as
+                # ``manage:trend_alive`` would poison the 09 cohort splitter (2-lens A2, 2026-08-02:
+                # one effect's provenance must not differ by which column you read).
                 close_reason=(
                     "kill_flatten"
                     if plan.decision.situation is Situation.KILL_EXIT_REQUIRED
-                    else f"manage:{plan.decision.situation.value}"
+                    else (
+                        f"playbook:{plan.decision.situation.value}"
+                        if is_playbook_decision(plan.decision)
+                        else f"manage:{plan.decision.situation.value}"
+                    )
                 ),
             )
             self._effect_store.prepare_management(order)

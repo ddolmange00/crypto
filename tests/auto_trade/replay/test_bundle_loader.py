@@ -1,0 +1,81 @@
+"""bundle.json 로더 (WEAPON_FORMAT §4) — 형태 매핑·거절·실물 검증 위임 계약."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from auto_trade.manage.playbook import PlaybookAction
+from auto_trade.replay.bundle import (
+    BundleDocumentError,
+    bundle_from_document,
+    load_bundle_file,
+)
+
+
+def _document() -> dict:
+    return {
+        "bundle_id": "A-tight-tp-v1",
+        "strategy_id": "A_pullback_swing",
+        "notes": "TP1 앞당김 실험",
+        "parameter_overrides": {},
+        "playbook": {
+            "playbook_id": "partial-1r-be",
+            "steps": [
+                {"action": "partial_exit", "trigger_r": 1.0, "fraction": 0.3},
+                {"action": "move_stop", "trigger_r": 1.5, "stop_to_r": 0.0},
+            ],
+        },
+    }
+
+
+def test_loads_the_format_document_end_to_end(tmp_path) -> None:
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(_document()), encoding="utf-8")
+    bundle = load_bundle_file(path)
+    assert bundle.bundle_id == "A-tight-tp-v1"
+    assert bundle.strategy_id == "A_pullback_swing"
+    assert bundle.playbook.playbook_id == "partial-1r-be"
+    assert [step.action for step in bundle.playbook.steps] == [
+        PlaybookAction.PARTIAL_EXIT,
+        PlaybookAction.MOVE_STOP,
+    ]
+    assert bundle.playbook.steps[0].fraction == pytest.approx(0.3)
+
+
+def test_action_case_is_tolerated_but_vocabulary_is_not() -> None:
+    doc = _document()
+    doc["playbook"]["steps"][0]["action"] = "PARTIAL_EXIT"  # 문서 관용 표기
+    assert bundle_from_document(doc).playbook.steps[0].action is PlaybookAction.PARTIAL_EXIT
+    doc["playbook"]["steps"][0]["action"] = "take_profit"  # 없는 어휘는 자리와 함께 거절
+    with pytest.raises(BundleDocumentError, match=r"steps\[0\]\.action"):
+        bundle_from_document(doc)
+
+
+def test_unknown_keys_are_rejected_loudly() -> None:
+    doc = _document()
+    doc["extra"] = 1
+    with pytest.raises(BundleDocumentError, match="unknown bundle keys"):
+        bundle_from_document(doc)
+    doc = _document()
+    doc["playbook"]["steps"][1]["percent"] = 50
+    with pytest.raises(BundleDocumentError, match=r"steps\[1\] unknown keys"):
+        bundle_from_document(doc)
+
+
+def test_value_validation_stays_with_the_domain_objects() -> None:
+    doc = _document()
+    # no-retreat 위반(뒤 스텝이 스톱 후퇴)은 로더가 아니라 ManagementPlaybook 불변식이 잡는다
+    doc["playbook"]["steps"] = [
+        {"action": "move_stop", "trigger_r": 1.0, "stop_to_r": 0.5},
+        {"action": "move_stop", "trigger_r": 2.0, "stop_to_r": 0.1},
+    ]
+    with pytest.raises(ValueError):
+        bundle_from_document(doc)
+
+
+def test_absent_playbook_means_pure_strategy_run() -> None:
+    doc = _document()
+    del doc["playbook"]
+    bundle = bundle_from_document(doc)
+    assert bundle.playbook.steps == ()

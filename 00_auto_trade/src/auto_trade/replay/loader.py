@@ -261,6 +261,7 @@ def _load_exchange_info(root: Path, manifest: DatasetManifest) -> Optional[str]:
         return None
     payload = _verified_payload(
         root / snapshot.relative_path,
+        root=root,
         sha256=snapshot.sha256,
         size_bytes=snapshot.size_bytes,
         label=snapshot.relative_path,
@@ -284,6 +285,7 @@ def _verified_bytes(root: Path, entry: DatasetFile) -> bytes:
     """디스크 바이트를 읽고 manifest 의 sha256/size 와 대조한다(게이트④)."""
     return _verified_payload(
         root / entry.relative_path,
+        root=root,
         sha256=entry.sha256,
         size_bytes=entry.size_bytes,
         label=entry.relative_path,
@@ -291,9 +293,19 @@ def _verified_bytes(root: Path, entry: DatasetFile) -> bytes:
 
 
 def _verified_payload(
-    path: Path, *, sha256: str, size_bytes: int, label: str
+    path: Path, *, root: Path, sha256: str, size_bytes: int, label: str
 ) -> bytes:
-    """manifest 가 기록한 크기·sha256 과 디스크 바이트를 대조한 뒤에만 돌려준다."""
+    """manifest 가 기록한 크기·sha256 과 디스크 바이트를 대조한 뒤에만 돌려준다.
+
+    경로는 데이터셋 루트 밖으로 나갈 수 없다(2렌즈 A5): manifest 의 ``relative_path`` 는
+    신뢰 입력으로 취급되므로, 손으로 고친 manifest 가 ``../../…`` 로 임의 로컬 파일을 읽게
+    두면 이후 모든 게이트가 그 바이트를 데이터셋 사실로 믿는다 — 루트 격리로 원천 차단.
+    """
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise DatasetIntegrityError(
+            f"{label} escapes the dataset root: {resolved}"
+        )
     if not path.is_file():
         raise DatasetIntegrityError(
             f"manifest lists {label} as present but it is missing from disk ({path})"

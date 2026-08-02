@@ -169,6 +169,11 @@ REASON_PLAYBOOK_MOVE_STOP = "playbook_move_stop"
 REASON_PLAYBOOK_UNMEASURABLE_R = "playbook_r_unmeasurable"
 REASON_PLAYBOOK_PARTIAL_UNASSEMBLABLE = "playbook_partial_unassemblable"
 REASON_PLAYBOOK_STOP_UNASSEMBLABLE = "playbook_move_stop_unassemblable"
+#: ADD 체결 후 매뉴얼 partial 유예(선언 분수의 기준 수량이 흐려짐 — 선언-보수이지 리스크-보수가
+#: 아니다: 노출은 더 남는다). 침묵 금지 계약(2렌즈 S3-D)의 저널 어휘.
+REASON_PLAYBOOK_ADD_SUSPENDED = "playbook_partial_suspended_after_add"
+#: combined 틱에서 MOVE_STOP 이 partial 의 residual_stop 으로 접목(graft)되어 실렸다는 자체 기록.
+REASON_PLAYBOOK_STOP_GRAFTED = "playbook_move_stop_grafted"
 
 # 수량 비교 허용오차(원 수량 대비). 체결은 거래소 step-size로 반올림되므로 "이미 목표까지 줄었다"는
 # 정확히 같은 부동소수를 뜻할 수 없다 — 이 폭 안이면 그 스텝은 이미 집행된 것으로 본다.
@@ -435,6 +440,24 @@ def overlay_playbook(
         else _due_partial(playbook, position, reached)
     )
     move_stop = _due_move_stop(playbook, position, reached, r_unit)
+    if (
+        partial is None
+        and position.has_filled_add
+        and _due_partial(playbook, position, reached) is not None
+    ):
+        # due 스텝이 ADD 체결로 유예됐다 — 침묵 금지(S3-D). 이 유예는 선언-보수(잘못 정의된
+        # 분수를 과집행하지 않음)이지 리스크-보수가 아니다(노출은 더 남는다) — 라벨이 그 방향을
+        # 정직하게 말한다. move_stop 이 함께 있으면 아래에서 계속 진행하고, 이 저널만 남는다.
+        plan = _with_journal(
+            plan,
+            _journal(
+                plan,
+                plan.decision,
+                ManageAction.HOLD,
+                DownstreamRoute.NONE,
+                REASON_PLAYBOOK_ADD_SUSPENDED,
+            ),
+        )
     if partial is None and move_stop is None:
         if r_unit is None and any(
             step.action is PlaybookAction.MOVE_STOP and step.trigger_r <= reached
@@ -555,6 +578,22 @@ def _overlay_partial(
     directive = build_reduce_directive(
         decision, frame, issued_at=now, ttl_sec=directive_ttl_sec
     )
+    # combined 틱의 MOVE_STOP 은 두 결말 다 자체 저널을 남긴다(침묵 금지, S3-D): 접목 성공 =
+    # STOP_GRAFTED(standalone 경로와 달리 residual_stop 으로 실린다는 사실 자체가 기록 대상),
+    # 접목 불가(되돌림으로 좌표가 마크의 이익 쪽) = standalone 경로와 같은 UNASSEMBLABLE.
+    graft_journal = ()
+    if move_stop is not None:
+        graft_journal = (
+            _journal(
+                plan,
+                decision,
+                ManageAction.TIGHTEN_STOP,
+                DownstreamRoute.RISK_REDUCE if graft_stop is not None else DownstreamRoute.NONE,
+                REASON_PLAYBOOK_STOP_GRAFTED
+                if graft_stop is not None
+                else REASON_PLAYBOOK_STOP_UNASSEMBLABLE,
+            ),
+        )
     return replace(
         plan,
         decision=decision,
@@ -569,6 +608,7 @@ def _overlay_partial(
                 DownstreamRoute.RISK_REDUCE,
                 REASON_PLAYBOOK_PARTIAL,
             ),
+            *graft_journal,
         ),
     )
 
@@ -637,10 +677,13 @@ def _overlay_move_stop(
 
 __all__ = [
     "PLAYBOOK_POLICY_VERSION",
+    "REASON_PLAYBOOK_ADD_SUSPENDED",
     "REASON_PLAYBOOK_MOVE_STOP",
     "REASON_PLAYBOOK_PARTIAL",
+    "REASON_PLAYBOOK_STOP_GRAFTED",
     "ManagementPlaybook",
     "PlaybookAction",
+    "PlaybookDecision",
     "PlaybookStep",
     "is_playbook_decision",
     "overlay_playbook",
