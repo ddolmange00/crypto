@@ -119,10 +119,20 @@ class _RecordingFetcher:
         return ArchiveResponse(status_code=200, body=body)
 
 
+def _zip_body(relative_path: str) -> bytes:
+    """유효 zip 바이트(내용 = 경로 문자열). 재사용 분기의 CRC 로컬 검증(U2)이 실물 zip 을
+    요구하므로 픽스처도 실물이어야 한다 — 더미 바이트는 '손상 아카이브'로 정당 거절된다."""
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("member.csv", relative_path)
+    return buffer.getvalue()
+
+
 def _bodies_for(spec: DatasetSpec) -> dict[str, bytes]:
-    return {
-        planned.url: f"zip:{planned.relative_path}".encode() for planned in spec.plan()
-    }
+    return {planned.url: _zip_body(planned.relative_path) for planned in spec.plan()}
 
 
 # ── URL 조립 (2026-08-01 HEAD 실측 레이아웃) ──────────────────────────────────────
@@ -266,7 +276,7 @@ def test_download_writes_verified_bytes_and_reuses_them_on_a_second_run(tmp_path
     assert len(manifest.files) == len(spec.plan())
     assert manifest.missing_files == ()
     stored = tmp_path / spec.dataset_id / "daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip"
-    assert stored.read_bytes() == b"zip:daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip"
+    assert stored.read_bytes() == _zip_body("daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip")
     manifest_path = tmp_path / spec.dataset_id / MANIFEST_FILENAME
     document = json.loads(manifest_path.read_text())
     assert document["digest"] == manifest.digest
