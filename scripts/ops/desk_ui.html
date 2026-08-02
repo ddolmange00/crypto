@@ -634,6 +634,13 @@ async function loadRoster() {
         return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — <span style="color:var(--tertiary)">후보 0 · 판정불가(이 심볼·구간에선 조건 미발생 — 전략 결함 아님)</span></div>`;
       }).join('');
     };
+    const histCells = (hs) => {
+      if (!hs || !hs.length) return '<span style="color:var(--tertiary)">기록 없음 — 백테스트가 돌 때마다 그 시점 소스 스냅샷과 성적이 누적됩니다.</span>';
+      return hs.map(h => {
+        const perf = h.closes ? `${h.closes}청산 · ${h.win_rate_pct != null ? '승률 ' + h.win_rate_pct + '% · ' : ''}${fmtR(h.net_r)}` : '<span style="color:var(--tertiary)">체결 없음</span>';
+        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${(h.at || '').slice(0, 16).replace('T', ' ')} · 코드 ${h.source_sha}</span> — ${h.dataset}${h.step ? ' · ' + h.step + '틱' : ''} — ${perf}</div>`;
+      }).join('');
+    };
     const briefRow = (x) => {
       const b = x.brief;
       const body = b ? `
@@ -647,6 +654,7 @@ async function loadRoster() {
         ${body}
         <div class="kv"><span class="k" style="flex:none;width:88px">실체결 성적</span><span style="text-align:left;flex:1">${x.n ? `${x.n}건 · 승률 ${x.win_pct}% · 합계 ${x.net_r > 0 ? '+' : ''}${x.net_r}R${x.low_sample ? ' (표본 부족 — 단정 금지)' : ''}` : '표본 없음'}</span></div>
         <div class="kv"><span class="k" style="flex:none;width:88px">백테스트</span><span style="text-align:left;flex:1">${btCells(x.backtests)}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">변천사</span><span style="text-align:left;flex:1">${histCells(x.history)}</span></div>
       </td></tr>`;
     };
     const tr = rows.map(x => `

@@ -1399,6 +1399,33 @@ def _replay_scorecards() -> dict:
     return out
 
 
+def _strategy_history() -> dict:
+    """전략 변천사 원장(strategy_history/*.jsonl) → id별 최근 항목 목록(최신 먼저)."""
+    root = PROJECT_ROOT / "data" / "replay" / "strategy_history"
+    out: dict[str, list] = {}
+    if not root.is_dir():
+        return out
+    for path in root.glob("*.jsonl"):
+        entries = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            entries.append({
+                "at": e.get("recorded_at"),
+                "source_sha": (e.get("source_sha256") or "")[:12],
+                "dataset": f"{e.get('symbol') or '?'} {(e.get('window') or {}).get('start') or ''}~{(e.get('window') or {}).get('end') or ''}",
+                "step": e.get("step_interval"),
+                "closes": e.get("closes"),
+                "net_r": round(e["net_r_sum"], 2) if e.get("net_r_sum") is not None else None,
+                "win_rate_pct": round(e["win_rate"] * 100, 1) if e.get("win_rate") is not None else None,
+            })
+        if entries:
+            out[path.stem] = sorted(entries, key=lambda x: x.get("at") or "", reverse=True)[:12]
+    return out
+
+
 def strategy_roster(reader) -> dict:
     import importlib
     import pkgutil
@@ -1407,6 +1434,7 @@ def strategy_roster(reader) -> dict:
 
     briefs = _cached("weapon_briefs", 60.0, _weapon_briefs) or {}
     scorecards = _cached("replay_scorecards", 300.0, _replay_scorecards) or {}
+    history = _cached("strategy_history", 300.0, _strategy_history) or {}
     account = _cached("ins_account", 30.0, lambda: reader.v3_account(150)) or {}
     perf = _engine_perf(account)
     status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
@@ -1441,6 +1469,7 @@ def strategy_roster(reader) -> dict:
             "queued": queue_count.get(spec.strategy_id, 0),
             "brief": briefs.get(spec.strategy_id),
             "backtests": scorecards.get(spec.strategy_id) or [],
+            "history": history.get(spec.strategy_id) or [],
         })
     # 성적순(표본 있는 것 먼저 net-R 내림차순), 무표본은 이름순 뒤
     rows.sort(key=lambda r: (r["net_r"] is None, -(r["net_r"] or 0), r["id"]))
