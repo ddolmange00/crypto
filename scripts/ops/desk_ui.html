@@ -1675,6 +1675,11 @@ function mountTv(tvSymbol) {
 
 /* ══ 백테스트 ══ */
 let btSetup = null, btPollTimer = null;
+function btProgressNote(st) {
+  const fmtDur = (s) => s == null ? '—' : (s >= 3600 ? Math.floor(s / 3600) + '시간 ' + Math.round((s % 3600) / 60) + '분' : s >= 60 ? Math.round(s / 60) + '분' : s + '초');
+  if (st.progress_pct == null || !st.total_ticks) return '진행 상황 집계 중… (이 화면은 자동 갱신됩니다)';
+  return `${st.progress_pct}% — ${(st.ticks_done || 0).toLocaleString()} / ${st.total_ticks.toLocaleString()}틱 · 경과 ${fmtDur(st.elapsed_seconds)} · 예상 잔여 ${fmtDur(st.eta_seconds)}`;
+}
 async function loadBtest() {
   try {
     const [rs, rd] = await Promise.all([fetch('/api/replay/setup'), fetch('/api/bundle_drafts')]);
@@ -1701,7 +1706,13 @@ async function loadBtest() {
     const dsOptions = ds.map(d =>
       `<option value="${d.id}">${d.symbol} · ${d.start} ~ ${d.end} · ${d.files - d.missing}/${d.files}파일</option>`).join('');
     const runBox = run.status === 'running'
-      ? `<div class="line"><span class="chip warn">재생 중</span> ${run.dataset || ''} — 30일 기준 4~5분. 이 화면은 자동 갱신됩니다.</div>`
+      ? `<div class="line"><span class="chip warn">재생 중</span> ${run.dataset || ''}</div>
+         <div id="bt-progress" style="margin-top:8px">
+           <div style="height:6px;border-radius:3px;background:var(--surface-2);overflow:hidden">
+             <div id="bt-bar" style="height:100%;width:${run.progress_pct || 0}%;border-radius:3px;background:var(--accent);transition:width .8s ease"></div>
+           </div>
+           <div id="bt-progress-note" style="margin-top:6px;font-size:12px;color:var(--secondary)">${btProgressNote(run)}</div>
+         </div>`
       : run.status === 'error'
         ? `<div class="line"><span class="chip bad">실패</span> <span style="color:var(--secondary)">${run.error || ''}</span></div>`
         : '';
@@ -1719,7 +1730,11 @@ async function loadBtest() {
       btPollTimer = setInterval(async () => {
         try {
           const st = await (await fetch('/api/replay/status')).json();
-          if (st.status !== 'running') { clearInterval(btPollTimer); btPollTimer = null; if (curPage === 'btest') loadBtest(); }
+          if (st.status !== 'running') { clearInterval(btPollTimer); btPollTimer = null; if (curPage === 'btest') loadBtest(); return; }
+          const bar = document.getElementById('bt-bar');
+          const note = document.getElementById('bt-progress-note');
+          if (bar && st.progress_pct != null) bar.style.width = st.progress_pct + '%';
+          if (note) note.textContent = btProgressNote(st);
         } catch (e) {}
       }, 5000);
     }
@@ -1790,7 +1805,8 @@ function btRenderQuant(q, err) {
         ${cell('최고/최악', `${d.best_net_r != null ? '+' + Number(d.best_net_r).toFixed(2) : '—'} / ${d.worst_net_r != null ? Number(d.worst_net_r).toFixed(2) : '—'}R`)}
         ${cell('평균 보유', d.holding_seconds_average != null ? Math.round(d.holding_seconds_average / 60) + '분' : '—')}
       </div>${warns}</div>
-    ${bTable('시장 방향별 — 하락장 대비', b.by_market_direction, '보유 구간의 심볼 등락 기준')}
+    ${bTable('시장 방향별 — 하락장 대비', b.by_market_direction, '보유 구간의 심볼 등락 기준 · 전체 평균은 위 종합 카드')}
+    ${bTable('연도별', b.by_year, '청산 시각 UTC 기준 — 장기 백테스트의 시기 분해')}
     ${bTable('레짐별', b.by_regime, '진입 시점 봇 판정')}
     ${bTable('전략별', b.by_strategy)}
     ${bTable('청산 계열별', b.by_exit_family)}`;

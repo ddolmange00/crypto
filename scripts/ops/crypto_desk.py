@@ -31,6 +31,7 @@ import argparse
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -322,6 +323,47 @@ def _replay_datasets() -> list[dict]:
     return out
 
 
+def _replay_progress() -> dict:
+    """실행 중 런의 진행률 — run store의 관측 카운트 / 총 틱 (read-only 폴링).
+
+    run_id 는 실행 전 미정이라, 시작 시각 이후 mtime 인 runs 디렉터리를 진행 런으로 본다
+    (desk 는 동시 1런 계약). 총 틱 = 데이터셋 일수 × 86400 / step초.
+    """
+    state = dict(_REPLAY_STATE)
+    if state.get("status") != "running" or not state.get("total_ticks"):
+        return {}
+    runs_root = PROJECT_ROOT / "data" / "replay" / "runs"
+    started = state.get("started_epoch") or 0
+    newest = None
+    if runs_root.is_dir():
+        for entry in runs_root.iterdir():
+            try:
+                mt = entry.stat().st_mtime
+            except OSError:
+                continue
+            if mt >= started - 5 and (newest is None or mt > newest[0]):
+                newest = (mt, entry)
+    if newest is None:
+        return {"progress_pct": 0.0}
+    db = newest[1] / "observations.sqlite3"
+    if not db.exists():
+        return {"progress_pct": 0.0}
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
+        try:
+            done = con.execute("SELECT COUNT(*) FROM flow_observations").fetchone()[0]
+        finally:
+            con.close()
+    except Exception:
+        return {"progress_pct": 0.0}
+    total = max(int(state["total_ticks"]), 1)
+    pct = min(99.9, round(done / total * 100, 1))
+    elapsed = max(time.time() - started, 1.0)
+    eta = round(elapsed / max(done, 1) * (total - done)) if done else None
+    return {"progress_pct": pct, "ticks_done": done, "total_ticks": total,
+            "elapsed_seconds": round(elapsed), "eta_seconds": eta}
+
+
 def _replay_worker(dataset_id: str) -> None:
     import importlib
     src = str(PROJECT_ROOT / "00_auto_trade" / "src")
@@ -329,7 +371,8 @@ def _replay_worker(dataset_id: str) -> None:
         sys.path.insert(0, src)
     try:
         driver = importlib.import_module("auto_trade.replay.driver")
-        report = driver.run_replay(_REPLAY_DATASETS_ROOT / dataset_id)
+        # step=5m — 15m 기본은 짧은 레그 대기(900~4500s) 전략을 관측 0회로 전멸시킨다(2026-08-02 병목 실측)
+        report = driver.run_replay(_REPLAY_DATASETS_ROOT / dataset_id, step_interval="5m")
         payload = report.as_document()
         # 헤지펀드급 지표(R1-7) 병합 — 실패해도 기본 리포트는 살리고 사유를 정직 표기
         try:
@@ -359,7 +402,16 @@ def _replay_start(dataset_id: str) -> dict:
         if _REPLAY_STATE.get("status") == "running":
             return {"error": "이미 백테스트가 실행 중입니다(동시 1런)."}
         _REPLAY_STATE.clear()
-        _REPLAY_STATE.update({"status": "running", "dataset": dataset_id})
+        total_ticks = None
+        try:
+            meta = next(d for d in _replay_datasets() if d["id"] == dataset_id)
+            from datetime import date as _date
+            span_days = (_date.fromisoformat(meta["end"]) - _date.fromisoformat(meta["start"])).days + 1
+            total_ticks = span_days * 86400 // 300  # step=5m 기본 (run_replay 기본과 다르면 표시만 어긋남)
+        except Exception:
+            pass
+        _REPLAY_STATE.update({"status": "running", "dataset": dataset_id,
+                              "started_epoch": time.time(), "total_ticks": total_ticks})
     threading.Thread(target=_replay_worker, args=(dataset_id,), daemon=True,
                      name="replay-run").start()
     return {"started": dataset_id}
@@ -614,7 +666,9 @@ class DeskHandler(BaseHTTPRequestHandler):
             })
             return
         if self.path == "/api/replay/status":
-            self._json(200, dict(_REPLAY_STATE))
+            payload = dict(_REPLAY_STATE)
+            payload.update(_replay_progress())
+            self._json(200, payload)
             return
         if self.path == "/api/roster":
             # 보유 전략 정리(자동매매 '보유 전략' 탭) — 무기 매니페스트 SSOT + 성적 join.

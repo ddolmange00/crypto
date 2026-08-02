@@ -537,6 +537,7 @@ class QuantReport:
     distribution: TradeDistribution
     by_regime: Tuple[GroupPerformance, ...]
     by_market_direction: Tuple[GroupPerformance, ...]
+    by_year: Tuple[GroupPerformance, ...]
     by_symbol: Tuple[GroupPerformance, ...]
     by_strategy: Tuple[GroupPerformance, ...]
     by_exit_family: Tuple[GroupPerformance, ...]
@@ -561,6 +562,7 @@ class QuantReport:
                 "by_market_direction": [
                     cell.as_document() for cell in self.by_market_direction
                 ],
+                "by_year": [cell.as_document() for cell in self.by_year],
                 "by_symbol": [cell.as_document() for cell in self.by_symbol],
                 "by_strategy": [cell.as_document() for cell in self.by_strategy],
                 "by_exit_family": [cell.as_document() for cell in self.by_exit_family],
@@ -669,6 +671,12 @@ def build_quant_report(
         ),
         by_market_direction=_grouped(
             trades, lambda trade: trade.market_direction, minimum=int(small_sample_minimum)
+        ),
+        # 연도 = 청산 시각 UTC 기준 — 장기(다년) 성적표에서 "언제의 성적인지" 분해(2026-08-02).
+        by_year=_grouped(
+            trades,
+            lambda trade: trade.closed_at.astimezone(timezone.utc).year,
+            minimum=int(small_sample_minimum),
         ),
         by_symbol=_grouped(
             trades, lambda trade: trade.symbol, minimum=int(small_sample_minimum)
