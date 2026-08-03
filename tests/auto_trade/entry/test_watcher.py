@@ -589,3 +589,102 @@ def test_a_pullback_trigger_ignores_reclaim_bars_closed_before_the_scenario_boun
     # a NEW reclaim bar that closed strictly after the boundary confirms.
     post = _reclaim_snapshot(close_time=boundary + timedelta(hours=1), band_high=band_high)
     assert registry.evaluate(leg, scenario.side, post).confirmed is True
+
+
+# ── S2a quarter-boundary cooloff (:00/:15/:30/:45 직후 진입 지연 — skip 아님) ──
+
+
+def _watch_at(now, *, state=LegState.ARMED, cooloff=None):
+    scenario = _scenario()
+    snapshot = _snapshot(at=now)
+    kwargs = dict(
+        now=now,
+        monotonic_now=2.0,
+        mark_freshness_policy=FreshnessPolicy(5.0, 5.0),
+    )
+    if cooloff is not None:
+        kwargs["quarter_cooloff_seconds"] = cooloff
+    return watch_leg(
+        scenario,
+        scenario.legs[0],
+        _runtime(scenario, state),
+        snapshot,
+        _registry(),
+        _invalidation_registry(),
+        **kwargs,
+    )
+
+
+def test_quarter_boundary_cooloff_defers_the_confirmed_emission_inside_the_window() -> None:
+    # 3s past the 12:00 boundary: the ARMED leg's confirmed emission is DEFERRED with its own
+    # code — the leg stays ARMED (no event, no state write) and the next 5s watch tick retries,
+    # so the entry is delayed past the congestion window, never lost.
+    result = _watch_at(datetime(2026, 7, 16, 12, 0, 3, tzinfo=timezone.utc))
+    assert result.action is WatchAction.DEFER
+    assert result.code == "quarter_boundary_cooloff"
+    assert result.event is None and result.intent is None
+
+
+def test_quarter_boundary_cooloff_lets_the_emission_through_past_the_window() -> None:
+    # 12s past the boundary (> default 10s): the same ARMED leg emits normally.
+    result = _watch_at(datetime(2026, 7, 16, 12, 0, 12, tzinfo=timezone.utc))
+    assert result.action is WatchAction.INTENT
+
+
+@pytest.mark.parametrize("minute", (0, 15, 30, 45))
+def test_quarter_boundary_cooloff_covers_all_four_quarter_boundaries(minute: int) -> None:
+    result = _watch_at(datetime(2026, 7, 16, 12, minute, 4, tzinfo=timezone.utc))
+    assert result.action is WatchAction.DEFER
+    assert result.code == "quarter_boundary_cooloff"
+
+
+def test_quarter_boundary_cooloff_only_gates_the_emission_not_the_walk() -> None:
+    # EVENT transitions (WAITING->APPROACHING 등) are risk-neutral state walks — the cooloff
+    # gates only the risk-increasing INTENT emission.
+    result = _watch_at(
+        datetime(2026, 7, 16, 12, 0, 3, tzinfo=timezone.utc), state=LegState.WAITING
+    )
+    assert result.action is WatchAction.EVENT
+
+
+def test_quarter_boundary_cooloff_dial_widens_the_window() -> None:
+    # 12s past the boundary clears the default 10s window but not a widened 30s one.
+    result = _watch_at(
+        datetime(2026, 7, 16, 12, 0, 12, tzinfo=timezone.utc), cooloff=30.0
+    )
+    assert result.action is WatchAction.DEFER
+    assert result.code == "quarter_boundary_cooloff"
+
+
+def test_quarter_boundary_cooloff_zero_is_the_bar_aligned_disable_seam() -> None:
+    # A replay/bar-aligned harness whose decision clock sits ON the boundary by construction
+    # (VirtualClock advances to bar_close+1ms == :00/:15/:30/:45 + 1ms) would otherwise defer
+    # EVERY quarter-aligned step and re-evaluate a full 5m step later (WEAPON_FORMAT §3
+    # max_wait-vs-step 교훈과 동류의 fidelity 차이). 0.0 is the DELIBERATE explicit-disable
+    # injection for those harnesses; the operator dial cannot express it (bounds lower-exclusive).
+    on_boundary = datetime(2026, 7, 16, 12, 0, 0, 1000, tzinfo=timezone.utc)
+    deferred = _watch_at(on_boundary)
+    assert deferred.action is WatchAction.DEFER
+    assert deferred.code == "quarter_boundary_cooloff"
+    disabled = _watch_at(on_boundary, cooloff=0.0)
+    assert disabled.action is WatchAction.INTENT
+
+
+def test_quarter_boundary_cooloff_measures_the_quarter_grid_in_utc() -> None:
+    # +05:45 (Nepal) is NOT a multiple of 15 minutes — a naive ``now.minute % 15`` on the local
+    # zone would sit on a different grid than the venue's UTC-aligned klines. 12:00:03 UTC
+    # rendered as 17:45:03+05:45 must still defer.
+    from datetime import timezone as _tz
+
+    nepal = _tz(timedelta(hours=5, minutes=45))
+    result = _watch_at(
+        datetime(2026, 7, 16, 17, 45, 3, tzinfo=nepal)  # == 12:00:03 UTC
+    )
+    assert result.action is WatchAction.DEFER
+    assert result.code == "quarter_boundary_cooloff"
+
+
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), -1.0))
+def test_quarter_boundary_cooloff_rejects_non_finite_or_negative_windows(bad: float) -> None:
+    with pytest.raises(ValueError, match="quarter_cooloff_seconds"):
+        _watch_at(datetime(2026, 7, 16, 12, 0, 3, tzinfo=timezone.utc), cooloff=bad)

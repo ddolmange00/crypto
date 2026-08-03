@@ -234,6 +234,17 @@ def invalidation_candidates(
     raise ValueError("side must be 'long' or 'short'")
 
 
+def round_levels_between(book: LevelBook, a: float, b: float):
+    """가격창 안(경계 포함)의 라운드 좌표 — S3 query-time context 소비 표면.
+
+    ``round_levels`` 파티션은 구조 레벨이 아니라 산술 좌표라(``levels/round_grid.py``) 소비자가
+    명시적으로 이 헬퍼를 불러야만 닿는다(kind-blind 순회 표면에 없음 — CODEX_DESIGN §50). 경계는
+    양쪽 포함이고 인자 순서는 무관하다(창은 창이지 방향이 아니다). 파티션이 비면 빈 튜플.
+    """
+    low, high = (a, b) if a <= b else (b, a)
+    return tuple(fact for fact in book.round_levels if low <= fact.price <= high)
+
+
 __all__ = [
     "STRUCTURAL_MIN_TIMEFRAME",
     "invalidation_candidates",
@@ -242,5 +253,6 @@ __all__ = [
     "levels_between",
     "nearest_resistance",
     "nearest_support",
+    "round_levels_between",
     "timeframe_rank_seconds",
 ]

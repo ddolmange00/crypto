@@ -109,7 +109,7 @@ from auto_trade.observe.event_window import (
     EventWindowFact,
     EventWindowSourceStatus,
 )
-from auto_trade.observe.indicators import hurst_exponent, wilder_adx
+from auto_trade.observe.indicators import hurst_exponent, midrank_percentile, wilder_adx
 from auto_trade.observe.macro_calendar import EventWindow
 from auto_trade.observe.models import (
     CandleBar,
@@ -278,16 +278,6 @@ def _atr_pct_series(candles: Sequence[CandleBar]) -> List[Tuple[int, float]]:
     return out
 
 
-def _percentile_rank(values: Sequence[float], target: float) -> float:
-    """Midrank percentile (0..100) of ``target`` within ``values`` — parity with
-    ``vol_state.py::_percentile_rank`` (:62-69)."""
-    if not values:
-        return 50.0
-    below = sum(1 for value in values if value < target)
-    equal = sum(1 for value in values if value == target)
-    return 100.0 * (below + equal / 2.0) / len(values)
-
-
 def _hysteresis_step(
     state: bool,
     percentile: float,
@@ -323,7 +313,9 @@ def _vol_shock_timeline(
         if len(window) < _VOL_MIN_SAMPLE:
             timeline.append(_VolBar(close_time, state, False, None, candle_index))
             continue
-        percentile = _percentile_rank(window, current)
+        # The midrank percentile organ (``indicators.midrank_percentile``) — relocated verbatim from
+        # this module so the range-vol percentile shares ONE definition; behaviour unchanged.
+        percentile = midrank_percentile(window, current)
         state = _hysteresis_step(state, percentile, enter, exit_pct)
         timeline.append(_VolBar(close_time, state, True, percentile, candle_index))
     return timeline

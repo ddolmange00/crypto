@@ -311,6 +311,48 @@ def _summarize_bar_flow(snapshot: SymbolSnapshot) -> Optional[dict]:
     }
 
 
+def _summarize_range_vol(snapshot: SymbolSnapshot) -> Optional[dict]:
+    """The snapshot's per-timeframe S1a OHLC range-volatility facts as a JSON dict (observation mirror).
+
+    One entry per timeframe the snapshot derived facts for, quoting ``RangeVolFacts`` VERBATIM — the
+    scan lane summarizes, it never re-derives the estimator math (the organ already ran inside
+    ``observe/builder``, over exactly the closed window the snapshot exposes).
+
+    Why this plane: the Garman-Klass / Rogers-Satchell readings are new facts with no consumer yet, and
+    their live distribution is UNMEASURED — a percentile only means something against the instrument's
+    own history, and that history has to be recorded before anything can size off it. This is the only
+    plane that samples every configured symbol every tick (~30s, 3-day retention), including the ones
+    the bot looked at and moved on from. Additive key — existing readers fetch by explicit column/key.
+
+    A member serialized as ``null`` means that reading ABSTAINED on this frame (the window fell short of
+    the smoothing period, or the percentile had no usable prior distribution); the whole value is
+    ``None`` (SQL NULL) only when the snapshot derived no facts at all, so "abstained" and "not
+    recorded" never collapse into one another.
+    """
+    if not snapshot.range_vol_facts:
+        return None
+    return {
+        timeframe.value: {
+            "gk_vol": facts.gk_vol,
+            "rs_vol": facts.rs_vol,
+            "gk_pct": facts.gk_pct,
+            # The horizon each reading was measured over + the prior window its percentile ranked
+            # against. Neither is recoverable after the frame is gone, and pooling readings measured
+            # over different windows compares differently-scaled statistics — so both are recorded
+            # beside the values, exactly as the DC-2 summary records its z's baseline size.
+            "samples": facts.samples,
+            "baseline_bars": facts.baseline_bars,
+            # The plain count of closed bars the snapshot exposed for this timeframe (no
+            # re-derivation): the gap to ``samples`` shows how much history the smoothing had left to
+            # rank against, which is what explains an absent percentile.
+            "window_bars": len(snapshot.candles.get(timeframe, ())),
+        }
+        for timeframe, facts in sorted(
+            snapshot.range_vol_facts.items(), key=lambda item: item[0].value
+        )
+    }
+
+
 def _default_clock() -> Tuple[datetime, float]:
     """Single wall+monotonic clock reading (one instant) for one snapshot."""
     return datetime.now(timezone.utc), time.monotonic()
@@ -1215,9 +1257,11 @@ class ScanPipeline:
         mirroring ONLY values the bot already computed: the mark (nullable — a non-VALID mark still
         gets a row so the plane is never blank for a degraded symbol), the ``MarketConditionSet``
         regime / overlays / evidence VERBATIM (the evidence strings already carry ADX / Hurst / ATR%
-        percentile — no re-derivation), the VPVR level book summarized to the nearest structure, and
-        the DC-2 per-timeframe order-flow facts (taker imbalance / delta z / CVD 빗각 / price-vs-CVD
-        rank gap) the snapshot derived — the durable sample the unmeasured flow distribution needs.
+        percentile — no re-derivation), the VPVR level book summarized to the nearest structure, the
+        DC-2 per-timeframe order-flow facts (taker imbalance / delta z / CVD 빗각 / price-vs-CVD
+        rank gap) the snapshot derived — the durable sample the unmeasured flow distribution needs —
+        and the S1a per-timeframe OHLC range-volatility facts (GK / RS width + the GK percentile), the
+        same durable-sample role for the unmeasured volatility distribution.
         Retention prunes the rolling floor at most once per configured interval. Any store error is
         logged and swallowed: an observation-summary append must never abort a scan tick.
         """
@@ -1229,6 +1273,7 @@ class ScanPipeline:
             conditions = snapshot.market_conditions
             overlays = ",".join(sorted(overlay.value for overlay in conditions.overlays))
             bar_flow = _summarize_bar_flow(snapshot)
+            range_vol = _summarize_range_vol(snapshot)
             store.record(
                 snapshot.symbol,
                 snapshot.coherent_watermark,
@@ -1245,6 +1290,7 @@ class ScanPipeline:
                 level_book_quality=level_book.quality.value,
                 levels_json=json.dumps(_summarize_levels(level_book, mark_value)),
                 bar_flow_json=None if bar_flow is None else json.dumps(bar_flow),
+                range_vol_json=None if range_vol is None else json.dumps(range_vol),
             )
             config = self._observation_snapshot_config
             store.maybe_prune(

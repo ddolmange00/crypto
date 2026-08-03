@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from auto_trade.observe.event_window import EventSchedulePublication
 from auto_trade.observe.macro_calendar import EventKind, MacroEvent
 
@@ -76,3 +78,77 @@ def test_published_event_schedule_actually_shrinks_entry_size(tmp_path):
     assert scaled.target_notional_fraction < baseline.target_notional_fraction, (
         "RELEASE 창을 publish 했는데 엔트리 사이즈가 줄지 않았다 — 값이 흐르지 않는 배선"
     )
+
+
+# ── S1b 4번째 축: 심볼 자신의 실현 레인지 변동성(GK) 백분위 ──
+
+
+def test_entry_pipeline_receives_the_snapshot_registry_for_the_range_vol_axis(tmp_path):
+    """조립 계약: 엔트리 레인의 range-vol 축 소스 = 코히어런트 스냅샷 레지스트리 그 자체.
+
+    None 이면 축이 통째로 no-op(1.0) — 2026-07-26 홀더 미배선 실사고와 같은 클래스라 같은
+    방식(조립 identity)으로 잠근다. 관리 레인은 자기 snapshot_source 로 같은 레지스트리를 이미
+    소비하므로(manage frame 정합) 두 레인이 한 스냅샷 평면을 본다.
+    """
+    assembled = _build(tmp_path)
+    registry = assembled.snapshot_registry
+    assert assembled.ticks._entry_pipeline._snapshot_source is registry
+    assert assembled.ticks._manage_pipeline._snapshot_source is registry
+
+
+def test_range_vol_percentile_actually_shrinks_entry_size(tmp_path):
+    """자기 이력 최고 변동성(gk_pct=100)이 엔트리 한도를 실제로 절반으로 줄이는가 (값 흐름).
+
+    축 부재(None/스냅샷 없음/기권)는 무보정이어야 한다 — 부재를 '측정된 중립'으로 취급하면
+    관측이 죽었을 때 조용히 풀사이즈로 돌아가는 게 아니라, 원래부터 풀사이즈가 정답이다.
+    """
+    from auto_trade.observe.models import RangeVolFacts, Timeframe
+
+    assembled = _build(tmp_path)
+    entry = assembled.ticks._entry_pipeline
+    now = datetime.now(timezone.utc)
+    baseline = entry._event_scaled_limits(now, symbol="BTCUSDT")  # 레지스트리 비어 있음 = 축 부재
+
+    class _Facts:
+        pass
+
+    class _Snapshot:
+        range_vol_facts = {
+            Timeframe.H1: RangeVolFacts(
+                gk_vol=0.01, rs_vol=0.01, gk_pct=100.0, samples=14, baseline_bars=100
+            )
+        }
+
+    class _Source:
+        def current(self, watermark, **kwargs):
+            return {"BTCUSDT": _Snapshot()}
+
+    entry._snapshot_source = _Source()
+    shrunk = entry._event_scaled_limits(now, symbol="BTCUSDT")
+
+    assert baseline.target_notional_fraction == assembled.ticks._limits.target_notional_fraction
+    assert shrunk.target_notional_fraction == pytest.approx(
+        baseline.target_notional_fraction * 0.5
+    )
+    # 심볼 미스레딩(구 호출 형태)은 축이 참여하지 않는다 — 무보정.
+    unthreaded = entry._event_scaled_limits(now)
+    assert unthreaded.target_notional_fraction == baseline.target_notional_fraction
+
+
+def test_range_vol_axis_policy_curve_and_abstention():
+    """정책 곡선: 중앙값 이하 = 무보정 · 최고 = ×0.5 (VIX 축과 동일 곡선) · 비정상 입력 = 무보정."""
+    from auto_trade.risk.hazard_sizing_policy import (
+        hazard_size_multiplier,
+        range_vol_size_multiplier,
+    )
+
+    assert range_vol_size_multiplier(None) == 1.0
+    assert range_vol_size_multiplier(0.0) == 1.0
+    assert range_vol_size_multiplier(50.0) == 1.0  # 중앙값까지는 축소 없음
+    assert range_vol_size_multiplier(75.0) == pytest.approx(0.75)
+    assert range_vol_size_multiplier(100.0) == pytest.approx(0.5)
+    assert range_vol_size_multiplier(float("nan")) == 1.0
+    assert range_vol_size_multiplier(True) == 1.0  # bool 은 백분위가 아니다
+    # 합성: 다른 축 전부 부재 + gk_pct=100 → 전체 배율 0.5.
+    assert hazard_size_multiplier(range_vol_pct=100.0) == pytest.approx(0.5)
+    assert hazard_size_multiplier() == 1.0

@@ -104,6 +104,13 @@ class ObservationSnapshotRow:
     # producer supplied nothing; a recorded member that is JSON ``null`` = that reading ABSTAINED on
     # this frame (short window / no taker aggregate) — the two stay distinguishable.
     bar_flow_json: Optional[str] = None
+    # Additive (S1a): the per-timeframe OHLC range-volatility facts (Garman-Klass / Rogers-Satchell
+    # width + the GK percentile) the snapshot carried, summarized by the scan lane on the same mirror
+    # contract — the values are ``SymbolSnapshot``'s own ``range_vol_facts``, never re-derived here.
+    # Same two-level absence rule as above: ``None`` = predates the column / nothing supplied; a JSON
+    # ``null`` member = that reading ABSTAINED on this frame (window shorter than the smoothing
+    # period, or no usable prior distribution for the percentile).
+    range_vol_json: Optional[str] = None
 
 
 def _epoch(value: datetime, name: str) -> float:
@@ -165,6 +172,7 @@ class SqliteObservationSnapshotStore:
                     level_book_quality TEXT NOT NULL,
                     levels_json TEXT NOT NULL,
                     bar_flow_json TEXT,
+                    range_vol_json TEXT,
                     UNIQUE (symbol, observed_at)
                 );
                 """
@@ -176,17 +184,21 @@ class SqliteObservationSnapshotStore:
         """Idempotent DDL append for a database created before a column existed.
 
         ``CREATE TABLE IF NOT EXISTS`` is a no-op on an existing table, so a live 3-day history opened
-        by a newer build would otherwise lack ``bar_flow_json`` and every append would fail. The
-        column-presence guard makes the ALTER safe to re-run (an interrupted construction simply
-        re-adds nothing), and the column is NULLABLE so existing rows stay valid unrewritten — a
-        pre-column row honestly reports "not recorded" rather than a fabricated flow reading.
+        by a newer build would otherwise lack ``bar_flow_json`` / ``range_vol_json`` and every append
+        would fail. The column-presence guard makes each ALTER safe to re-run (an interrupted
+        construction simply re-adds nothing), and every appended column is NULLABLE so existing rows
+        stay valid unrewritten — a pre-column row honestly reports "not recorded" rather than a
+        fabricated reading. New summary columns are appended to this list, never inserted mid-table.
         """
         columns = {
             row["name"]
             for row in connection.execute("PRAGMA table_info(observation_snapshots)").fetchall()
         }
-        if "bar_flow_json" not in columns:
-            connection.execute("ALTER TABLE observation_snapshots ADD COLUMN bar_flow_json TEXT")
+        for column in ("bar_flow_json", "range_vol_json"):
+            if column not in columns:
+                connection.execute(
+                    f"ALTER TABLE observation_snapshots ADD COLUMN {column} TEXT"
+                )
 
     # -- write ---------------------------------------------------------------
 
@@ -206,15 +218,16 @@ class SqliteObservationSnapshotStore:
         levels_json: str,
         mark_price: Optional[float] = None,
         bar_flow_json: Optional[str] = None,
+        range_vol_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
 
         Idempotent: a duplicate ``(symbol, observed_at)`` (a crash-replayed scan tick with the same
-        coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. ``mark_price`` and
-        ``bar_flow_json`` are the nullable fields — a symbol whose mark graded non-VALID still gets a
-        row (with the health diagnosis explaining why), so the observation plane is never blank for a
-        degraded symbol, and a producer that derived no flow facts records ``NULL`` rather than an
-        empty-but-present summary.
+        coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. ``mark_price``,
+        ``bar_flow_json`` and ``range_vol_json`` are the nullable fields — a symbol whose mark graded
+        non-VALID still gets a row (with the health diagnosis explaining why), so the observation plane
+        is never blank for a degraded symbol, and a producer that derived no flow / range-vol facts
+        records ``NULL`` rather than an empty-but-present summary.
         """
         normalized = symbol.strip().upper()
         if not normalized:
@@ -229,8 +242,8 @@ class SqliteObservationSnapshotStore:
                 INSERT OR IGNORE INTO observation_snapshots (
                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
                     regime, overlays, condition_evidence, condition_revision,
-                    level_book_quality, levels_json, bar_flow_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    level_book_quality, levels_json, bar_flow_json, range_vol_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     normalized,
@@ -246,6 +259,7 @@ class SqliteObservationSnapshotStore:
                     str(level_book_quality),
                     str(levels_json),
                     None if bar_flow_json is None else str(bar_flow_json),
+                    None if range_vol_json is None else str(range_vol_json),
                 ),
             )
             return cursor.rowcount > 0
@@ -378,6 +392,7 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
         # the same thing here ("this row carries no flow summary"), so mapping both to None is honest
         # rather than a silent fallback — a recorded summary is never turned into None by this branch.
         bar_flow_json=row["bar_flow_json"] if "bar_flow_json" in row.keys() else None,
+        range_vol_json=row["range_vol_json"] if "range_vol_json" in row.keys() else None,
     )
 
 

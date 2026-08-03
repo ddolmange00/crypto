@@ -65,6 +65,7 @@ from auto_trade.app.venue_bracket import (
 )
 from auto_trade.app.worker_group import AppWorkerGroup
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
+from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
 from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
 from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
@@ -794,6 +795,10 @@ def build_runtime(
         # 축소 전용(곱이 1.0 이상이면 원본 반환)이라 위험을 늘리는 방향으로는 작동할 수 없다.
         # 재발 방지 = tests/auto_trade/app/test_hazard_sizing_wiring.py (composition 계약).
         market_context_holder=macro_context_holder,
+        # S1b 4번째 hazard 축 — 심볼 자신의 실현 레인지 변동성(GK) 백분위. scan 이 publish 하는
+        # 코히어런트 스냅샷 레지스트리를 PIT-bounded 로 읽는다(관리 ADD 레인은 자기 snapshot_source
+        # 로 같은 축을 소비 — 한쪽만 배선하는 §3-N 전형을 반복하지 않는다).
+        snapshot_source=registry,
         # S1 per-position charter: the entry fill resolves it from the 04 declaration + the geometry it
         # opens with, and commits it in the fill's own transaction. CENSUS ONLY in this slice — no
         # manage threshold reads it yet (behaviour diff 0 is the slice's completion condition).
@@ -949,6 +954,10 @@ def build_runtime(
         # dedups on the authority snapshot and skips worker_critical (that is the worker-death
         # alert). Inert when the notifier is unconfigured.
         notifier=notifier,
+        # S2a quarter-boundary cooloff: the operator dial resolved here (None = un-tuned = the
+        # watcher's own default), threaded through the watch tick to ``watch_leg`` — registering
+        # the key without this injection would be a dead dial (C7 class).
+        quarter_cooloff_seconds=config.numeric_tuning.get(ENTRY_QUARTER_COOLOFF_SECONDS_KEY),
     )
 
     boot = AppBoot(

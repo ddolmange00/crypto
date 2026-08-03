@@ -91,6 +91,12 @@ KILL_ADD_RATE_COUNT_KEY = "kill.add_rate_count"
 NUMERIC_TUNING_KEYS = frozenset(
     {
         "entry.buffer_atr",
+        # S2a (2026-08-03) 분기시 경계 진입 쿨오프: :00/:15/:30/:45 직후 이 초 동안은 ARMED 레그의
+        # EntryIntent 발화를 **지연**한다(skip 아님 — 레그는 ARMED 유지, 다음 watch 틱 5s 에 재평가).
+        # 기본값은 consumer(``entry/watcher.QUARTER_COOLOFF_SECONDS``)가 소유하고 여기는 키+범위만
+        # 등록한다. bounds 는 lower-EXCLUSIVE 라 exact 0 은 거부된다 — 완전 disable 은 다이얼이 아니라
+        # ``watch_leg(quarter_cooloff_seconds=0.0)`` 직접 주입(봉경계 정렬 하네스용)이다.
+        "entry.quarter_cooloff_seconds",
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 STRUCTURAL_INVALIDATION 을
         # 발화하려면 넘어야 하는 ATR 노이즈 밴드 배수(비-chop / RANGE·TRANSITION chop). bounds 는 lower-
         # EXCLUSIVE (0,5] 라 exact 0 은 거부된다 — 작은 양수로 낮추면 밴드≈0≈pre-S1(거의 항상 발화). 완전
@@ -229,6 +235,9 @@ NUMERIC_TUNING_KEYS = frozenset(
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
     {
         "entry.buffer_atr": (0.0, 5.0),
+        # 분기시 쿨오프 창(초). 상한 60 = 1분 = "1분을 통째로 못 들어가면 게이트가 아니라 정책 변경"
+        # 선이고, 현재 기본값 10 은 그 6분의 1 이다. lower-EXCLUSIVE 라 0 은 거부(위 주석 참조).
+        "entry.quarter_cooloff_seconds": (0.0, 60.0),
         "manage.invalidation_decisive_atr_mult": (0.0, 5.0),
         "manage.invalidation_decisive_atr_mult_chop": (0.0, 5.0),
         # ── 08 관리층 다이얼 bounds (C6) ────────────────────────────────────────────────────────

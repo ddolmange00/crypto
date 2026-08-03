@@ -207,6 +207,57 @@ def _cached(key: str, ttl: float, producer):
     return value
 
 
+class _CollectFailure:
+    """수집 실패 sentinel — 사유(예외명)를 캐시에 실어 '실패'를 '빈 값'으로 위장하지 않는다."""
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def __repr__(self) -> str:  # 로그·디버깅 표기
+        return f"_CollectFailure({self.reason!r})"
+
+
+class _FeedUnavailable(RuntimeError):
+    """캐시에 남은 수집 실패의 재발생 — 원인 예외명을 ``reason`` 으로 그대로 전달한다."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """표면에 적을 실패 사유 — 캐시 재발생은 원인 예외명, 그 외는 예외 클래스명."""
+    return exc.reason if isinstance(exc, _FeedUnavailable) else type(exc).__name__
+
+
+_FAILURE_TTL = 60.0  # 실패는 짧게 잡는다 — 일시 장애가 성공 TTL 만큼 화면을 죽이지 않게
+
+
+def _cached_or_failure(key: str, producer, *, ttl: float, failure_ttl: float = _FAILURE_TTL):
+    """``_cached`` 의 실패-표면화 변종 (2026-08-03 침묵 폴백 봉합).
+
+    ``_cached`` 는 producer 예외를 삼켜 ``None`` 을 성공값과 같은 TTL 로 캐시한다 — 호출부의
+    try/except 가 영원히 발화하지 않아 실패가 '조용한 빈 값'이 됐다. 이 변종은 실패를
+    ``_CollectFailure(예외명)`` 로 짧게 캐시해 돌려주므로 호출부가 사유를 화면에 적을 수 있다.
+    (``_cached`` 자체의 시그니처·거동은 다른 호출자 때문에 건드리지 않는다.)
+    """
+    now = time.monotonic()
+    hit = _CACHE.get(key)
+    if hit is not None:
+        age, value = now - hit[0], hit[1]
+        if age < (failure_ttl if isinstance(value, _CollectFailure) else ttl):
+            return value
+    try:
+        value = producer()
+    except Exception as exc:
+        # 중첩 캐시(예: klines)에서 올라온 실패는 원인 예외명을 잃지 않는다.
+        value = _CollectFailure(_failure_reason(exc))
+    _CACHE[key] = (now, value)
+    return value
+
+
 def _get_json(url: str, timeout: float = 6.0):
     request = urllib.request.Request(url, headers={"User-Agent": "CryptoTraderDesk/1"})
     with urllib.request.urlopen(request, timeout=timeout) as resp:
@@ -954,6 +1005,100 @@ def _klines(symbol: str, tf: str) -> list[dict]:
          "c": float(k[4]), "v": float(k[5])}
         for k in raw
     ]
+
+
+# ── 확정봉 klines (방향 축 전용) ────────────────────────────────────────────────────
+# 위 `_klines`(차트용)를 재사용할 수 없는 이유 3가지: ①`_CHART_TFS` 밖 interval 은 KeyError
+# ②taker 집계(인덱스 9)를 버려 CVD 계산 불가 ③미확정(forming) 봉을 그대로 실어 같은 시각을
+# 나중에 다른 값으로 기록한다(원장 repaint = 후속 백테스트 조인축 오염). 방향 축의 raw 는
+# 영구 원장에 append 되므로 여기서는 확정봉만 쓴다.
+#
+# 공개 현물 klines 호스트(무인증·무서명·주문 표면 0) — 정책 §2 "공개 마켓데이터 읽기 허용"
+# 범위이며 `_kimchi_axis` 의 공개 현물 시세 GET 과 같은 성격이다(선물 호스트는 allowlist
+# SSOT 파생 `_PUBLIC_REST`, 현물은 그 allowlist 밖이라 여기서 한 번만 명시한다).
+_SPOT_PUBLIC_REST = "https://api.binance.com/api/v3"
+
+_KLINE_CLOSED_TTL_1D = 3600.0  # 일봉은 하루 한 번만 갱신 — 5분 주기마다 다시 받을 이유가 없다
+_KLINE_CLOSED_TTL_1H = 600.0   # 1시간봉: 시간대 프로파일·CVD·괴리가 같은 fetch 를 공유한다
+_KL_1D_LIMIT = 140             # 일목 선행스팬(52봉 창 + 26봉 변위)과 돈치안 21봉을 함께 덮는다
+_KL_1H_LIMIT = 720             # 30일 × 24시간 = 시간대 변동성 프로파일. CVD 24봉도 이 창에서 자른다
+_KL_1H_SPOT_LIMIT = 26         # 현물 CVD 24봉 + 확정 여유 2
+
+
+def _closed_klines(symbol: str, interval: str, limit: int, *, with_taker: bool = False,
+                   spot: bool = False) -> list[dict]:
+    """공개 klines GET → **확정봉만** 담은 리스트(오래된 순).
+
+    closeTime(인덱스 6)이 현재 시각보다 미래인 봉 = 아직 형성 중 → 드롭한다. `with_taker` 면
+    takerBuyBase(인덱스 9)도 싣는다 — 필드가 없으면 ``None`` 이고 0 으로 채우지 않는다
+    (0 은 '완전 균형 봉'이라는 실제 판독값이다).
+    """
+    base = f"{_SPOT_PUBLIC_REST}/klines" if spot else f"{_PUBLIC_REST}/fapi/v1/klines"
+    raw = _get_json(f"{base}?symbol={symbol}&interval={interval}&limit={int(limit)}", timeout=10.0)
+    now_ms = time.time() * 1000.0
+    bars: list[dict] = []
+    for k in raw:
+        close_ms = float(k[6])
+        if close_ms > now_ms:  # forming 봉 — 확정 전 값은 원장에 넣지 않는다
+            continue
+        bar = {
+            "t": int(k[0]), "close_ms": int(close_ms),
+            "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
+            "c": float(k[4]), "v": float(k[5]),
+        }
+        if with_taker:
+            taker = k[9] if len(k) > 9 else None
+            bar["taker_buy"] = None if taker is None else float(taker)
+        bars.append(bar)
+    return bars
+
+
+def _closed_klines_cached(symbol: str, interval: str, limit: int, ttl: float, *,
+                          with_taker: bool = False, spot: bool = False) -> list[dict]:
+    """`_closed_klines` 의 캐시 경유본 — 키에 (시장·interval·limit·taker)를 전부 실어 서로 다른
+    창이 섞이지 않게 한다. 캐시에 남은 실패는 원인 예외명을 실어 다시 던진다(빈 리스트로
+    위장하면 그것이 침묵 폴백이다)."""
+    market = "spot" if spot else "perp"
+    key = f"klines_closed:{market}:{symbol}:{interval}:{int(limit)}:{int(with_taker)}"
+    result = _cached_or_failure(
+        key,
+        lambda: _closed_klines(symbol, interval, limit, with_taker=with_taker, spot=spot),
+        ttl=ttl,
+    )
+    if isinstance(result, _CollectFailure):
+        raise _FeedUnavailable(result.reason)
+    return result or []
+
+
+def _daily_bars(symbol: str) -> list[dict]:
+    """1일 확정봉 — 일목·돈치안이 같은 fetch 를 공유한다(주기당 GET 1회/심볼·TTL 1시간)."""
+    return _closed_klines_cached(symbol, "1d", _KL_1D_LIMIT, _KLINE_CLOSED_TTL_1D)
+
+
+def _perp_hourly_bars(symbol: str) -> list[dict]:
+    """선물 1시간 확정봉(taker 포함) — 시간대 변동성·CVD 괴리가 공유한다."""
+    return _closed_klines_cached(symbol, "1h", _KL_1H_LIMIT, _KLINE_CLOSED_TTL_1H, with_taker=True)
+
+
+def _spot_hourly_bars(symbol: str) -> list[dict]:
+    """현물 1시간 확정봉(taker 포함) — 현물 CVD·괴리가 공유한다."""
+    return _closed_klines_cached(symbol, "1h", _KL_1H_SPOT_LIMIT, _KLINE_CLOSED_TTL_1H,
+                                 with_taker=True, spot=True)
+
+
+def _finite(value) -> bool:
+    """표시·기록에 실어도 되는 유한 실수인가 (NaN/inf/None/문자 배제)."""
+    return isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _fmt_px(price: float) -> str:
+    """가격 표기 — 심볼별 자릿수 차(BTC 10만대 vs DOGE 0.1)를 흡수한다."""
+    magnitude = abs(float(price))
+    if magnitude >= 1000:
+        return f"{price:,.0f}"
+    if magnitude >= 1:
+        return f"{price:,.2f}"
+    return f"{price:.5f}"
 
 
 def _rsi14(closes: list[float]) -> float | None:
@@ -1713,24 +1858,264 @@ def _cascade_axis(symbol: str):
     return [_axis("청산 캐스케이드 감시", "감시 중", line, "neutral")]
 
 
+# ── 구조·수급 축 (2026-08-03 신규 5종 — 전부 확정봉 공개 klines 기반) ──────────────────
+_ICHIMOKU_TENKAN = 9
+_ICHIMOKU_KIJUN = 26
+_ICHIMOKU_SPAN_B = 52
+_ICHIMOKU_SHIFT = 26
+# 오늘 자리의 구름을 만들려면 26봉 전 시점에서 52봉 창을 볼 수 있어야 한다 → 52+26 = 78 확정봉.
+_ICHIMOKU_MIN_BARS = _ICHIMOKU_SPAN_B + _ICHIMOKU_SHIFT
+
+
+def _mid_channel(bars: list[dict], end_idx: int, window: int) -> float | None:
+    """bars[end_idx-window+1 : end_idx+1] 의 (최고가+최저가)/2 — 일목 3선의 공통 원형."""
+    start = end_idx - window + 1
+    if start < 0 or end_idx < 0 or end_idx >= len(bars):
+        return None
+    chunk = bars[start:end_idx + 1]
+    return (max(b["h"] for b in chunk) + min(b["l"] for b in chunk)) / 2.0
+
+
+def _ichimoku_axis(symbol: str):
+    """일목균형표 구도(1d) — 오늘 자리의 구름은 **26봉 전 계산분**이다(선행 변위).
+
+    변위 정렬: 선행스팬 A/B 는 계산 시점보다 26봉 *앞*에 그려진다. 따라서 "오늘 종가가 구름
+    위/아래인가"를 판정하려면 오늘 창이 아니라 인덱스 ``len-1-26`` 에서 계산한 값을 써야 한다.
+    현재 창으로 계산하면 오늘 데이터로 오늘 구름을 만드는 셈이고, 그것이 미래 누설이다.
+    """
+    bars = _daily_bars(symbol)
+    if len(bars) < _ICHIMOKU_MIN_BARS:
+        return []
+    last_idx = len(bars) - 1
+    close = bars[last_idx]["c"]
+    tenkan = _mid_channel(bars, last_idx, _ICHIMOKU_TENKAN)
+    kijun = _mid_channel(bars, last_idx, _ICHIMOKU_KIJUN)
+    past_idx = last_idx - _ICHIMOKU_SHIFT  # 오늘 구름의 '계산 시점' 봉 (26봉 전)
+    span_a_parts = (
+        _mid_channel(bars, past_idx, _ICHIMOKU_TENKAN),
+        _mid_channel(bars, past_idx, _ICHIMOKU_KIJUN),
+    )
+    span_b = _mid_channel(bars, past_idx, _ICHIMOKU_SPAN_B)
+    if not all(_finite(x) for x in (close, tenkan, kijun, span_b, *span_a_parts)) or close <= 0:
+        return []
+    span_a = (span_a_parts[0] + span_a_parts[1]) / 2.0
+    top, bottom = max(span_a, span_b), min(span_a, span_b)
+    raw = (close - (span_a + span_b) / 2.0) / close
+    if not _finite(raw):
+        return []
+    if close > top:
+        lean, position = "long", "구름 위"
+    elif close < bottom:
+        lean, position = "short", "구름 아래"
+    else:
+        lean, position = "neutral", "구름 안"
+    tk_state = ("전환선>기준선(단기 우위)" if tenkan > kijun else "전환선≤기준선(단기 열위)")
+    read = (
+        f"{position} · {tk_state} — 전환 {_fmt_px(tenkan)} / 기준 {_fmt_px(kijun)} · "
+        f"구름 {_fmt_px(bottom)}~{_fmt_px(top)}(26봉 전 계산분이 오늘 자리에 놓인 값) · "
+        "추세 필터 용도 — 방향 알파 아님(Deng 2021 · Vietnam 2022: 단독 초과수익 미확인)"
+    )
+    return [_axis("일목 구도(1d)", f"{position} · 구름중앙 대비 {raw * 100:+.2f}%",
+                  read, lean, raw=raw)]
+
+
+_DONCHIAN_WINDOW = 20
+
+
+def _donchian_axis(symbol: str):
+    """돈치안 20일 채널 위치(1d) — 상/하단은 **직전 20봉**(현재 봉 제외, Turtle 표준).
+
+    현재 봉을 창에 넣으면 오늘 고가가 스스로 상단이 되어 돌파가 영원히 성립하지 않는다.
+    위치값은 채널 폭 대비 종가 위치이며 1 초과 = 상단 밖(돌파), 0 미만 = 하단 밖(이탈)이다
+    — 돌파 크기를 잃지 않으려 클램프하지 않는다.
+    """
+    bars = _daily_bars(symbol)
+    if len(bars) < _DONCHIAN_WINDOW + 1:
+        return []
+    window = bars[-(_DONCHIAN_WINDOW + 1):-1]
+    upper = max(b["h"] for b in window)
+    lower = min(b["l"] for b in window)
+    close = bars[-1]["c"]
+    span = upper - lower
+    if not all(_finite(x) for x in (upper, lower, close)) or span <= 0 or close <= 0:
+        return []
+    raw = (close - lower) / span
+    if not _finite(raw):
+        return []
+    if close > upper:
+        lean, state = "long", "직전 20일 상단 돌파 마감"
+    elif close < lower:
+        lean, state = "short", "직전 20일 하단 이탈 마감"
+    else:
+        lean, state = "neutral", "채널 내부"
+    read = (
+        f"{state} — 상단 {_fmt_px(upper)} / 하단 {_fmt_px(lower)} · 종가 {_fmt_px(close)} "
+        f"(채널 폭 {span / close * 100:.2f}%) · 20일 채널 돌파는 BTC 일봉 추세지표 중 "
+        "유일하게 살아남은 축(Gerritsen 2020) · 위치 1 초과=상단 밖, 0 미만=하단 밖"
+    )
+    return [_axis("돈치안 20일 위치(1d)", f"{raw * 100:.0f}% · {state}", read, lean, raw=raw)]
+
+
+_CVD_BARS = 24
+
+
+def _normalized_delta(bars: list[dict]) -> float | None:
+    """봉 묶음의 정규화 taker 델타 = Σ(2·takerBuy − volume) ÷ Σvolume ∈ [-1, 1].
+
+    봉 델타 식은 봇 SSOT 와 동일하다(00_auto_trade/src/auto_trade/observe/indicators.py:167-181
+    ``bar_taker_delta`` — 거래소가 taker BUY 만 주므로 sells = volume − takerBuy). taker 집계가
+    빠진 봉이 하나라도 있으면 ``None``: 0 으로 메우면 '완전 균형 봉'이라고 거짓말하는 것이다
+    (같은 파일 :184-196 ``cumulative_volume_delta`` 의 태도).
+    """
+    total_delta = 0.0
+    total_volume = 0.0
+    for bar in bars:
+        taker = bar.get("taker_buy")
+        volume = bar.get("v")
+        if not _finite(taker) or not _finite(volume) or volume < 0:
+            return None
+        total_delta += 2.0 * float(taker) - float(volume)
+        total_volume += float(volume)
+    if total_volume <= 0:
+        return None
+    value = total_delta / total_volume
+    return value if _finite(value) else None
+
+
+def _spot_cvd_axis(symbol: str):
+    """현물 CVD(1h) — 최근 24개 확정 1시간봉의 현물 taker 순매수 비중."""
+    bars = _spot_hourly_bars(symbol)
+    if len(bars) < _CVD_BARS:
+        return []
+    value = _normalized_delta(bars[-_CVD_BARS:])
+    if value is None:
+        return []
+    read = (
+        f"최근 {_CVD_BARS}시간 현물 체결의 순매수 비중 {value * 100:+.1f}% "
+        "(+면 시장가 매수 우위, −면 매도 우위) · 선물이 아닌 현물 수급이라 레버리지 없는 "
+        "실수요 쪽 신호로 읽는다 · 이 데스크에서 가격 다이버전스 검정 0건 — 기록용"
+    )
+    return [_axis("현물 CVD(1h)", f"{value * 100:+.1f}%", read, "neutral", raw=value)]
+
+
+def _cvd_gap_axis(symbol: str):
+    """현물−선물 정규화 CVD 차 — 양쪽 공통 봉 시각 24개의 같은 창에서만 계산한다."""
+    spot_bars = {b["t"]: b for b in _spot_hourly_bars(symbol)}
+    perp_bars = {b["t"]: b for b in _perp_hourly_bars(symbol)}
+    window = sorted(set(spot_bars) & set(perp_bars))[-_CVD_BARS:]
+    if len(window) < _CVD_BARS:
+        return []
+    spot_value = _normalized_delta([spot_bars[t] for t in window])
+    perp_value = _normalized_delta([perp_bars[t] for t in window])
+    if spot_value is None or perp_value is None:
+        return []
+    gap = spot_value - perp_value
+    if not _finite(gap):
+        return []
+    read = (
+        f"현물 {spot_value * 100:+.1f}% vs 선물 {perp_value * 100:+.1f}% "
+        f"(같은 {_CVD_BARS}시간 창) · 양수면 현물 매수가 선물보다 강함(실수요 주도), "
+        "음수면 선물 레버리지 주도 · 이 데스크에서 검정 0건 — 기록용"
+    )
+    return [_axis("현물-선물 CVD 괴리(1h)", f"{gap * 100:+.1f}%p", read, "neutral", raw=gap)]
+
+
+_GK_LOG_TERM = 2.0 * math.log(2.0) - 1.0
+_TOD_MIN_BUCKET_SAMPLES = 20
+
+
+def _gk_variance(bar: dict) -> float | None:
+    """Garman-Klass 봉 분산 = 0.5·ln(H/L)² − (2ln2−1)·ln(C/O)² (1980 추정량)."""
+    values = (bar.get("o"), bar.get("h"), bar.get("l"), bar.get("c"))
+    if not all(_finite(x) and float(x) > 0 for x in values):
+        return None
+    o, h, l, c = (float(x) for x in values)
+    variance = 0.5 * math.log(h / l) ** 2 - _GK_LOG_TERM * math.log(c / o) ** 2
+    return variance if _finite(variance) else None
+
+
+def _tod_gk_profile(bars: list[dict]) -> dict[int, float] | None:
+    """UTC 시각(0~23) → 평균 GK 분산. 24버킷이 다 차고 버킷당 표본 ≥20 일 때만 반환한다
+    (표본이 얕은 버킷이 섞이면 백분위가 표본잡음의 순위가 된다)."""
+    buckets: dict[int, list[float]] = {}
+    for bar in bars:
+        variance = _gk_variance(bar)
+        if variance is None or not _finite(bar.get("t")):
+            continue
+        hour = datetime.fromtimestamp(bar["t"] / 1000.0, timezone.utc).hour
+        buckets.setdefault(hour, []).append(variance)
+    if len(buckets) < 24:
+        return None
+    if min(len(v) for v in buckets.values()) < _TOD_MIN_BUCKET_SAMPLES:
+        return None
+    return {hour: sum(v) / len(v) for hour, v in buckets.items()}
+
+
+def _midrank_percentile(values: list[float], target: float) -> float | None:
+    """midrank 백분위(0~100) = (작은 개수 + 동률의 절반) ÷ 전체 × 100."""
+    if not values:
+        return None
+    less = sum(1 for v in values if v < target)
+    equal = sum(1 for v in values if v == target)
+    return 100.0 * (less + 0.5 * equal) / len(values)
+
+
+def _tod_volatility_axis(symbol: str):
+    """시간대 변동성(30d) — 30일 1시간봉 GK 분산의 UTC 24버킷 프로파일에서 현재 시각의 백분위."""
+    profile = _tod_gk_profile(_perp_hourly_bars(symbol))
+    if not profile:
+        return []
+    hour = datetime.now(timezone.utc).hour
+    current = profile.get(hour)
+    if not _finite(current):
+        return []
+    raw = _midrank_percentile(list(profile.values()), current)
+    if not _finite(raw):
+        return []
+    level = "높은" if raw >= 70 else "낮은" if raw <= 30 else "평범한"
+    peak_hour = max(profile, key=lambda h: profile[h])
+    read = (
+        f"최근 30일 1시간봉의 Garman-Klass 분산을 UTC 시각 24버킷으로 평균한 프로파일에서 "
+        f"현재 {hour:02d}시(UTC)는 {level} 변동성 구간(백분위 {raw:.0f}) · 이 심볼의 최고 변동 "
+        f"시각 = {peak_hour:02d}시 UTC · 문헌 정점 16-17 UTC(Eross 2019 · Hansen 2024, 미국 장중) "
+        "· 변동성은 방향이 아니라 크기 — 기울기 집계에 넣지 않는다(중립 고정)"
+    )
+    return [_axis("시간대 변동성(30d)", f"{hour:02d}시 UTC · 백분위 {raw:.0f}",
+                  read, "neutral", raw=raw)]
+
+
+_DIRPANEL_TTL = 120.0
+
+
 def direction_panel(symbol: str = "BTCUSDT") -> dict:
-    """방향 데이터 전 축 수집(무키 공개 소스) — 축별 실패는 그 축만 사유와 함께 표기(숨김 금지)."""
+    """방향 데이터 전 축 수집(무키 공개 소스) — 축별 실패는 그 축만 사유와 함께 표기(숨김 금지).
+
+    2026-08-03: 이 docstring 이 거짓이었다 — 축 수집은 `_cached` 를 탔고 그 함수가 producer
+    예외를 삼켜 ``None`` 을 캐시했기 때문에 아래 failures 가 영원히 비어 있었다(실패가 '축이
+    그냥 안 뜬 화면'으로 위장). 이제 `_cached_or_failure` 를 타고 실패 사유를 실제로 싣는다.
+    """
     collectors = [
-        ("basis", lambda: _basis_axis(symbol)),
-        ("lsr", lambda: _lsr_axes(symbol)),
-        ("dvol", lambda: _dvol_axis(symbol)),
-        ("iv_spread", lambda: _iv_spread_axis(symbol)),
-        ("kimchi", lambda: _kimchi_axis(symbol)),
-        ("fng", _fng_axis),
-        ("oi_quadrant", lambda: _oi_quadrant_axis(symbol)),
-        ("cascade", lambda: _cascade_axis(symbol)),
+        ("basis", "현물-선물 괴리·펀딩", lambda: _basis_axis(symbol)),
+        ("lsr", "롱/숏 비율", lambda: _lsr_axes(symbol)),
+        ("dvol", "옵션 기대변동성", lambda: _dvol_axis(symbol)),
+        ("iv_spread", "풋-콜 IV 스프레드", lambda: _iv_spread_axis(symbol)),
+        ("kimchi", "김치프리미엄", lambda: _kimchi_axis(symbol)),
+        ("fng", "공포탐욕지수", _fng_axis),
+        ("oi_quadrant", "미결제약정 4상한", lambda: _oi_quadrant_axis(symbol)),
+        ("cascade", "청산 캐스케이드", lambda: _cascade_axis(symbol)),
+        ("ichimoku", "일목 구도", lambda: _ichimoku_axis(symbol)),
+        ("donchian", "돈치안 20일", lambda: _donchian_axis(symbol)),
+        ("spot_cvd", "현물 CVD", lambda: _spot_cvd_axis(symbol)),
+        ("cvd_gap", "현물-선물 CVD 괴리", lambda: _cvd_gap_axis(symbol)),
+        ("tod_vol", "시간대 변동성", lambda: _tod_volatility_axis(symbol)),
     ]
     axes, failures = [], []
-    for name, fn in collectors:
-        try:
-            axes.extend(_cached(f"dirpanel:{name}:{symbol}", 120.0, fn) or [])
-        except Exception as exc:
-            failures.append(f"{name}: {type(exc).__name__}")
+    for key, name, fn in collectors:
+        result = _cached_or_failure(f"dirpanel:{key}:{symbol}", fn, ttl=_DIRPANEL_TTL)
+        if isinstance(result, _CollectFailure):
+            failures.append(f"{name}: {result.reason}")
+            continue
+        axes.extend(result or [])
     longs = sum(1 for a in axes if a["lean"] == "long")
     shorts = sum(1 for a in axes if a["lean"] == "short")
     tilt = ("롱 기울기" if longs > shorts else "숏 기울기" if shorts > longs else "중립")

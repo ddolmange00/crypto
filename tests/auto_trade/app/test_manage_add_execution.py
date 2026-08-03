@@ -1329,7 +1329,7 @@ def test_a_hazard_shrinks_the_add_size_instead_of_collapsing_its_budget(tmp_path
     calm_quantity = calm_decision.approval.quantity
 
     hazard = _add_pipeline(assembled)
-    hazard._hazard_size_multiplier = lambda _as_of: 0.5
+    hazard._hazard_size_multiplier = lambda _as_of, **_kw: 0.5
     hazard_decision = hazard._evaluate_add(intent, before, _ADD_NOW)
 
     assert hazard_decision is not None
@@ -1358,7 +1358,7 @@ def test_a_hazard_shrinks_the_add_size_instead_of_collapsing_its_budget(tmp_path
     )
     # A multiplier of 1.0 is byte-identical to the calm path (no second evaluation).
     neutral = _add_pipeline(assembled)
-    neutral._hazard_size_multiplier = lambda _as_of: 1.0
+    neutral._hazard_size_multiplier = lambda _as_of, **_kw: 1.0
     neutral_decision = neutral._evaluate_add(intent, before, _ADD_NOW)
     assert neutral_decision.approval.quantity == pytest.approx(calm_quantity)
 

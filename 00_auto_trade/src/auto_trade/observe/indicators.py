@@ -19,7 +19,7 @@ import math
 from collections.abc import Sequence
 from typing import Optional, Tuple
 
-from auto_trade.observe.models import BarFlowFacts, CandleBar, TrendFacts
+from auto_trade.observe.models import BarFlowFacts, CandleBar, RangeVolFacts, TrendFacts
 from auto_trade.observe.robust_stats import robust_zscore
 
 
@@ -645,10 +645,208 @@ def build_bar_flow_facts(
     )
 
 
+# ──────────── OHLC 레인지 변동성 — Garman-Klass / Rogers-Satchell (S1a) ────────────
+#
+# A close-to-close volatility throws away the high and the low — the two prices that carry most of a
+# bar's path. The OHLC RANGE estimators put them back: Garman-Klass (1980) is far more efficient than
+# the close-to-close estimator at the same sample size, and Rogers-Satchell (1991) is its drift-robust
+# sibling (its terms cancel a trending mean, which GK's do not — so the pair read together separates
+# "wide because it is swinging" from "wide because it is travelling").
+#
+# Their classic weakness does NOT apply here: both estimators are blind to an overnight/weekend GAP
+# (an intraday range cannot see a jump that happened while the venue was shut), which is why equity
+# desks distrust them. A crypto perpetual tapes continuously — one bar's close IS the next bar's open —
+# so the gap term they omit is structurally absent. Sun & Kristoufek (2025) measured exactly this on
+# Binance 5m bars across five coins and found GK ahead of every GARCH specification they tested
+# (research basis for this slice; the readings below are recorded before anything consumes them).
+#
+# Values only, like every organ above: this block says HOW WIDE the bars are, never what to do about
+# it — sizing/gating judgments belong to 06/03.
+
+
+def midrank_percentile(values: Sequence[float], target: float) -> float:
+    """Midrank percentile (0..100) of ``target`` within ``values``.
+
+    ``100 * (below + equal / 2) / n`` — ties split their rank, so an exact duplicate of the target
+    neither pushes it a full rank up nor drops it a full rank down. Relocated VERBATIM from
+    ``observe/conditions.py::_percentile_rank`` (itself a parity port of the legacy
+    ``vol_state.py`` :62-69) so the VOL_SHOCK hysteresis and the range-vol percentile below share ONE
+    definition instead of two copies that can drift; ``conditions`` now imports it and its behaviour
+    is byte-unchanged.
+
+    Deliberately NOT the same statistic as ``robust_stats.percentile_rank`` (fraction AT-OR-BELOW, in
+    ``[0, 1]``), which is why this keeps a distinct name: the two answer different questions and a
+    caller must never be handed one believing it is the other.
+
+    An empty ``values`` yields 50.0 — the legacy contract, preserved byte-identically. Every caller
+    gates on a min-sample floor first, so that branch is a defensive floor, not a reading.
+    """
+    if not values:
+        return 50.0
+    below = sum(1 for value in values if value < target)
+    equal = sum(1 for value in values if value == target)
+    return 100.0 * (below + equal / 2.0) / len(values)
+
+
+# (2·ln2 − 1) — the Garman-Klass close-open weight. A derived mathematical constant of the estimator
+# (Garman & Klass 1980), not a tunable dial.
+_GK_CLOSE_OPEN_WEIGHT = 2.0 * math.log(2.0) - 1.0
+
+# The smoothing horizon is NOT a free dial: it is the SAME Wilder window every other volatility read in
+# the tree already uses (:data:`TREND_ATR_PERIOD`, which ``observe/conditions.py`` fixes independently
+# as ``_ATR_PERIOD = 14`` for the ATR% series), so a consumer comparing a range vol against the ATR or
+# the 빗각 is never gluing two unrelated horizons together.
+RANGE_VOL_PERIOD = TREND_ATR_PERIOD
+# The percentile's prior-distribution window and its sample floor are the ones the VOL_SHOCK ATR%
+# percentile already fixed: ``observe/conditions.py`` ``_VOL_LOOKBACK = 100`` / ``_VOL_MIN_SAMPLE = 20``
+# (both from the legacy ``vol_state.py`` :33/:35 — a rolling ~4-day prior on H1 and the new-listing
+# guard). Restated by VALUE rather than imported by name because ``conditions`` imports THIS module (a
+# name import would close an import cycle); ``test_range_vol`` locks the two pairs equal so they cannot
+# drift apart.
+RANGE_VOL_BASELINE = 100
+RANGE_VOL_MIN_SAMPLES = 20
+
+
+def garman_klass_variance(bar: CandleBar) -> Optional[float]:
+    """Garman-Klass variance of ONE bar: ``0.5·ln(H/L)² − (2·ln2 − 1)·ln(C/O)²``.
+
+    In squared log-return units, so it is dimensionless and directly comparable across symbols and
+    price levels. Never negative: the :class:`~auto_trade.observe.models.CandleBar` invariants
+    (``models.py`` :191-197) guarantee finite POSITIVE OHLC with ``H >= max(O, C)`` and
+    ``L <= min(O, C)``, hence ``ln(H/L) >= |ln(C/O)|``, and ``0.5u² − 0.386u² > 0`` for every ``u > 0``
+    — so both logs are defined and the result cannot come out below zero or non-finite for a
+    well-formed bar.
+
+    ``0.0`` is a REAL reading, not an absence: a bar with ``H == L`` (the invariants then force
+    ``O == C == H == L``) genuinely had zero range volatility, and the same "0.0 ≠ unknown" rule the
+    flow facts carry (``models.py`` :326-327) applies here — an absent reading is ``None``. The
+    ``None`` branch is therefore a fail-closed guard against a malformed/non-finite input rather than
+    an expected outcome.
+    """
+    high_low = math.log(bar.high / bar.low)
+    close_open = math.log(bar.close / bar.open)
+    value = 0.5 * high_low * high_low - _GK_CLOSE_OPEN_WEIGHT * close_open * close_open
+    return value if math.isfinite(value) and value >= 0.0 else None
+
+
+def rogers_satchell_variance(bar: CandleBar) -> Optional[float]:
+    """Rogers-Satchell variance of ONE bar: ``ln(H/C)·ln(H/O) + ln(L/C)·ln(L/O)``.
+
+    Same units and the same non-negativity guarantee as :func:`garman_klass_variance`, by the same
+    invariants: ``H`` is the greatest OHLC value so both factors of the first product are ``>= 0``,
+    and ``L`` is the least so both factors of the second are ``<= 0`` — each product is therefore
+    non-negative. Unlike GK it is unbiased under a non-zero drift, which is why the pair is recorded
+    together: their gap IS the drift information.
+
+    ``0.0`` is a real zero-range reading; ``None`` is the fail-closed guard for a non-finite result.
+    """
+    value = math.log(bar.high / bar.close) * math.log(bar.high / bar.open) + math.log(
+        bar.low / bar.close
+    ) * math.log(bar.low / bar.open)
+    return value if math.isfinite(value) and value >= 0.0 else None
+
+
+def _range_variances(series: Sequence[CandleBar]) -> Tuple[Tuple[float, float], ...]:
+    """``(GK, RS)`` variance per bar, keeping only bars where BOTH readings are usable.
+
+    ONE shared window for both axes, so a single ``samples`` count is exact for each of them and a
+    consumer can never read a GK smoothed over more bars than the RS beside it. A bar is dropped only
+    when an estimator abstains — unreachable for a well-formed bar (see the invariant proofs above) —
+    the same "skip what is not usable" stance ``conditions._atr_pct_series`` takes.
+    """
+    pairs = []
+    for bar in series:
+        gk = garman_klass_variance(bar)
+        rs = rogers_satchell_variance(bar)
+        if gk is None or rs is None:
+            continue
+        pairs.append((gk, rs))
+    return tuple(pairs)
+
+
+def _range_vol(variances: Sequence[float]) -> float:
+    """``sqrt(mean(variance))`` of one window = its per-bar volatility in log-return units.
+
+    The single smoothing definition of this block (the rolling series and the current reading both go
+    through it), so the value a percentile ranks and the value a consumer reads can never be two
+    different statistics.
+    """
+    return math.sqrt(sum(variances) / len(variances))
+
+
+def _rolling_range_vol(variances: Sequence[float], period: int) -> Tuple[float, ...]:
+    """:func:`_range_vol` at every bar that has a FULL ``period`` window, oldest -> newest.
+
+    The percentile ranks the current smoothed reading against earlier SMOOTHED readings — like against
+    like. Ranking a 14-bar mean against single-bar variances would compare two different noise levels
+    and read as an inflated percentile.
+    """
+    return tuple(
+        _range_vol(variances[end - period:end])
+        for end in range(period, len(variances) + 1)
+    )
+
+
+def build_range_vol_facts(
+    series: Sequence[CandleBar],
+    *,
+    period: int = RANGE_VOL_PERIOD,
+    baseline: int = RANGE_VOL_BASELINE,
+    min_samples: int = RANGE_VOL_MIN_SAMPLES,
+) -> RangeVolFacts:
+    """The per-timeframe OHLC range-volatility facts of one closed-bar window (values only).
+
+    Smooths both estimators over the newest ``period`` bars and ranks the GK reading against its own
+    prior ``baseline`` smoothed readings (the current one EXCLUDED — a value is never part of its own
+    baseline, the same ordering :func:`bar_delta_robust_z` uses). Every member abstains independently
+    (``None``), so a short window is a well-formed fact with absent members rather than a raise.
+    """
+    for name, value, floor in (
+        ("period", period, 2),
+        ("baseline", baseline, 1),
+        ("min_samples", min_samples, 1),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < floor:
+            raise ValueError(f"range vol {name} must be an integer of at least {floor}")
+
+    pairs = _range_variances(series)
+    window = pairs[-period:]
+    samples = len(window)
+    # A partial window has no smoothed reading at all (a 3-bar "14-bar mean" is a different statistic
+    # wearing the same name), so both estimators abstain together and ``samples`` records how far short
+    # the window fell — the same "record WHY it abstained" stance as ``delta_z_baseline_bars``.
+    gk_vol = _range_vol([gk for gk, _rs in window]) if samples >= period else None
+    rs_vol = _range_vol([rs for _gk, rs in window]) if samples >= period else None
+
+    rolling = _rolling_range_vol([gk for gk, _rs in pairs], period)
+    prior = rolling[:-1][-baseline:]
+    gk_pct = None
+    if (
+        gk_vol is not None
+        and len(prior) >= min_samples
+        # A prior with no dispersion carries no position information: a midrank inside a zero-width
+        # distribution would report 50 (or 0/100) as if the reading sat somewhere in a spread. Same
+        # fail-closed stance as ``_range_rank`` (no rank without a range) and ``robust_zscore``
+        # (no z without a MAD).
+        and max(prior) > min(prior)
+    ):
+        gk_pct = midrank_percentile(prior, gk_vol)
+    return RangeVolFacts(
+        gk_vol=gk_vol,
+        rs_vol=rs_vol,
+        gk_pct=gk_pct,
+        samples=samples,
+        baseline_bars=len(prior),
+    )
+
+
 __all__ = [
     "BAR_FLOW_LOOKBACK",
     "BAR_FLOW_MIN_SAMPLES",
     "DEFAULT_EMA_STACK_PERIODS",
+    "RANGE_VOL_BASELINE",
+    "RANGE_VOL_MIN_SAMPLES",
+    "RANGE_VOL_PERIOD",
     "TREND_ATR_PERIOD",
     "average_trade_size",
     "bar_delta_baseline_size",
@@ -656,6 +854,7 @@ __all__ = [
     "bar_delta_robust_z",
     "bar_taker_delta",
     "build_bar_flow_facts",
+    "build_range_vol_facts",
     "build_trend_facts",
     "confirmed_swing_highs",
     "confirmed_swing_lows",
@@ -664,8 +863,11 @@ __all__ = [
     "cvd_slope_per_bar",
     "ema_series",
     "ema_stack",
+    "garman_klass_variance",
     "hurst_exponent",
+    "midrank_percentile",
     "normalized_slope",
+    "rogers_satchell_variance",
     "wilder_adx",
     "wilder_atr",
 ]

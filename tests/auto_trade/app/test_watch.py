@@ -300,3 +300,37 @@ def test_a_setup_with_an_explicit_expiry_is_still_reaped(tmp_path) -> None:
 
     assert report.reaped == 1
     assert store.active_scenarios(past) == ()
+
+
+# ── S2a quarter-boundary cooloff: tick-level dial threading ──
+
+
+def test_tick_threads_the_quarter_cooloff_dial_into_watch_leg(tmp_path) -> None:
+    # Walk the leg to ARMED at 3s past the 12:00 boundary (EVENT transitions are not gated),
+    # then prove the emission is deferred under the default window and emitted when the dial
+    # is explicitly narrowed — i.e. run_scenario_watch_tick actually threads the dial.
+    from datetime import datetime, timezone
+
+    from tests.auto_trade.entry.test_watcher import _snapshot as _snapshot_at
+
+    boundary_now = datetime(2026, 7, 16, 12, 0, 3, tzinfo=timezone.utc)
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot_at(at=boundary_now)
+    snapshots = {scenario.symbol: snapshot}
+
+    first = _tick(store, snapshots, now=boundary_now)  # WAITING -> APPROACHING
+    second = _tick(store, snapshots, now=boundary_now)  # APPROACHING -> ARMED
+    assert first.events_applied == 1 and second.events_applied == 1
+
+    held = _tick(store, snapshots, now=boundary_now)  # ARMED, inside default 10s window
+    assert held.deferred >= 1
+    assert held.intents == ()
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.ARMED  # not lost, not expired — just delayed
+
+    released = _tick(
+        store, snapshots, now=boundary_now, quarter_cooloff_seconds=2.0
+    )  # dial narrowed below 3s -> the same tick coordinates now emit
+    assert len(released.intents) == 1

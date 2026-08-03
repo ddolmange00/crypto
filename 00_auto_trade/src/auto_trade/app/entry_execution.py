@@ -128,7 +128,7 @@ from auto_trade.observe.event_window import (
     EVENT_WINDOW_MAX_AGE_SECONDS,
     EventWindowFact,
 )
-from auto_trade.observe.models import OrderBookSnapshot
+from auto_trade.observe.models import OrderBookSnapshot, Timeframe
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.hazard_sizing_policy import (
     apply_size_multiplier,
@@ -272,6 +272,11 @@ class EntryExecutionPipeline:
         lease_store: OwnerLeaseStore,
         limits: RiskLimits,
         market_context_holder=None,
+        # S1b RANGE-VOL AXIS — the coherent snapshot registry (``app/snapshot_registry``), read
+        # PIT-bounded (``current(now)``) for the intent symbol's own ``RangeVolFacts.gk_pct``.
+        # OPTIONAL and ``None`` by default: with no source the axis returns 1.0 (absent reading =
+        # axis does not participate), byte-identical to the pre-S1b lane.
+        snapshot_source=None,
         # P2-M6 ⑥ — the durable reverse plane (``infra.reverse_store.SqliteReverseProposalStore``).
         # OPTIONAL and ``None`` by default: with no port every intent PASSes the gate, which is the
         # same verdict an empty store returns, so an unwired deployment is byte-identical to pre-M6.
@@ -320,6 +325,7 @@ class EntryExecutionPipeline:
         # 매크로 워커가 publish 하는 최신 MarketContext 홀더. None(워커 미가동/키 없음)이면
         # 이벤트 배율이 항상 1.0 이라 기존 거동과 byte-identical.
         self._market_context_holder = market_context_holder
+        self._snapshot_source = snapshot_source
         self._reverse_proposal_port = reverse_proposal_port
         if charter_book is not None and not isinstance(charter_book, CharterBook):
             raise TypeError("charter_book must be a CharterBook or None")
@@ -736,7 +742,7 @@ class EntryExecutionPipeline:
             feasibility=feasibility,
             portfolio=portfolio,
             bracket=bracket,
-            limits=self._event_scaled_limits(now),
+            limits=self._event_scaled_limits(now, symbol=intent.symbol),
             now=now,
             # PIT availability bound for the durable 06 verdict (codex S0): the decision book can be
             # RECEIVED after this tick's ``now`` (the DOC-LOCK above notes the feasibility carries the
@@ -1034,8 +1040,31 @@ class EntryExecutionPipeline:
             PositionMarker(position_id, "charter_digest", at, text=digest),
         )
 
-    def _event_scaled_limits(self, now: datetime) -> RiskLimits:
-        """Scale the entry's SIZE POLICY by the three hazard axes (이벤트/뉴스/변동성 축).
+    def _range_vol_pct(self, symbol: str, now: datetime) -> Optional[float]:
+        """The symbol's own realized range-vol percentile (``RangeVolFacts.gk_pct``) at ``now``.
+
+        Read from the coherent snapshot registry's PIT-bounded view (``current(now)`` — never a
+        frame from the decision clock's future, and never one older than the mark-freshness bound),
+        on the H1 horizon the range-vol organ's percentile window is calibrated to (the same H1
+        fixed-length contract the conditions wiring documents). Fail-soft to ``None`` on every
+        absence/fault — an unreadable axis must never block an entry, and ``None`` means the axis
+        does not participate (1.0), never a measured neutral.
+        """
+        source = self._snapshot_source
+        if source is None:
+            return None
+        try:
+            snapshot = source.current(now).get(symbol)
+            if snapshot is None:
+                return None
+            facts = snapshot.range_vol_facts.get(Timeframe.H1)
+            return None if facts is None else facts.gk_pct
+        except Exception:  # noqa: BLE001 — a hazard read must never block the entry lane
+            logger.debug("range vol read failed", exc_info=True)
+            return None
+
+    def _event_scaled_limits(self, now: datetime, *, symbol: Optional[str] = None) -> RiskLimits:
+        """Scale the entry's SIZE POLICY by the four hazard axes (이벤트/뉴스/변동성/레인지 축).
 
         HOW IT IS APPLIED. The composed multiplier goes through
         ``risk/event_window_policy.apply_size_multiplier``, which scales the notional target AND the
@@ -1073,7 +1102,13 @@ class EntryExecutionPipeline:
             context = holder.latest_within(now, _EVENT_CONTEXT_MAX_AGE_SECONDS)
         except Exception:  # noqa: BLE001 — a numeric-lane fault takes down neither hazard axis
             logger.debug("macro context read failed", exc_info=True)
-        multiplier = hazard_size_multiplier(event_window=fact, macro_context=context)
+        multiplier = hazard_size_multiplier(
+            event_window=fact,
+            macro_context=context,
+            # S1b: the intent symbol's OWN realized range-vol percentile (None when no symbol was
+            # threaded — the holder-less early return above keeps the un-wired lane byte-identical).
+            range_vol_pct=None if symbol is None else self._range_vol_pct(symbol, now),
+        )
         return apply_size_multiplier(self._limits, multiplier)
 
     def _event_window_fact(self, now: datetime) -> Optional[EventWindowFact]:

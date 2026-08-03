@@ -88,6 +88,10 @@
   "manage.secondary_max_adds_per_position": 3,
   "_manage.secondary_max_adds_per_position": "포지션당 **2차신호(secondary) 추매** 횟수 상한. 불타기와 같은 Turtle 4유닛 계보라 기본값도 동일(3). 이 축이 없어서 한 포지션에 15회(DOGE)·10회(ETH) 추매가 들어갔다 — secondary 권한 식별자가 '시나리오 id'라 스캔마다 새 권한이 발급됐고 포지션 단위 상한이 없었다(2026-07-27 실측 결함). 정수, 범위 (0,20].",
 
+  "_6b_진입_타이밍": "분기시(:00/:15/:30/:45) 경계 직후는 체결이 몰려 불리하게 채워지는 구간이라 그 창에서는 진입을 미룬다",
+  "entry.quarter_cooloff_seconds": 10.0,
+  "_entry.quarter_cooloff_seconds": "쿼터아워 경계 직후 이 초 동안은 ARMED 레그의 진입 인텐트 발화를 **지연**한다(취소·스킵이 아니다 — 레그는 ARMED 로 남고 다음 watch 틱(5초)에 재평가되므로 셋업이 사라지지 않는다). 근거(S2a 조사): Shanaev 2023 분기시 효과(t>9, 7개 거래소) · Kim-Hansen 2026 Binance perp 경계 첫 10초 체결 +26%. 올리면 더 오래 피하지만 확인봉 직후 진입이 그만큼 늦어진다(가격이 달아날 수 있다). 범위 (0,60] — 0 은 부팅에서 거부되고, 완전 해제는 다이얼이 아니라 코드 주입이다. 청산·손절·관리에는 적용되지 않는다(진입 레인 전용).",
+
   "_7_구조_배리어_익절": "이익 중 이동이 매물대에서 거부되면(관통 후 되돌아 마감) 그 자리서 뱅크",
   "manage.profit_barrier_min_favorable_r": 0.3,
   "_manage.profit_barrier_min_favorable_r": "배리어 거부 익절의 승자 하한 R. 올리면 더 큰 이익에서만 뱅크한다. 범위 (0,5].",

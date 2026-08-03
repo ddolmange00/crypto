@@ -88,6 +88,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 14 | "백테스터 빨리 + 전략·시나리오·관리 한 세트(동적관리 폐기→매뉴얼) + 자연어 전략생성 + 앱 내 기능화(로딩→메인 4메뉴, 디자인 스킬)" (2026-08-01) | 🟡 | R0 조사 2건 ✅(설계 판정표+감사 3분류) · lead 판정 3건 확정 · **R1-1 번들 스키마 ✅**(`manage/playbook.py`+`replay/bundle.py`+테스트7) · **앱 네이티브화 ✅**(swiftc 셸+신 UI 4페이지+자연어 초안 큐, 스크린샷 검증) · R1-2~8 진행 예정 — [증거](../pipeline/results/session_20260801_replay_v1_and_app_ui.md) (pytest 5,179 exit 0) |
 
+| 15 | "볼린저·SMC·일목·볼륨 프로파일 등 고급 지표 싹 조사" → 조사문서 §3 "이거 읽고 진행하자" (2026-08-02 조사 · 08-04 진행 판정) | 🟡 | 조사 = [`ADVANCED_INDICATORS_RESEARCH.md`](03_strategy/ADVANCED_INDICATORS_RESEARCH.md)(`cec72091`). 진행 이행 ✅: **P1 3종**(GK+RS 변동성 organ+영속+hazard 사이징 4축 · 분기시 쿨오프 defer+다이얼 · 라운드넘버 levels 별도 파티션+query 헬퍼) + **P2 3종+α**(일목·돈치안·현물 CVD·괴리·시간대 변동성 — 데스크 방향 데몬 5축, 기록 전용·lean 정직 표기, 라이브 probe 5축 실값) + **금지 등재**(WEAPON_FORMAT §7-b + deep-review `banned_indicators` 렌즈) + 데스크 침묵 폴백 수술 — [증거](../pipeline/results/session_20260804_advanced_indicators_p1p2_impl.md). 잔여: 봇측 발효 = 🔒재시작 승인(행 12 게이트) · aggTrades(§3-4) = 새 컴퓨터 결정 대기 · 2렌즈 교차검수 = 인프라 회복 후(self-reviewed 표기) |
+
 ## 갱신 규칙
 
 1. 대표님이 새 구조·기능·정리 지시를 내리면 이 표에 **의도 단위 한 줄**을 추가한다.

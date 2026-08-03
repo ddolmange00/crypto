@@ -77,11 +77,26 @@ def test_only_registered_numeric_tuning_keys_are_accepted(key: str) -> None:
         ("manage.invalidation_decisive_atr_mult", 5.01),
         ("manage.invalidation_decisive_atr_mult_chop", 0.0),
         ("manage.invalidation_decisive_atr_mult_chop", 5.01),
+        # S2a 분기시 쿨오프: lower-EXCLUSIVE 라 exact 0(=게이트 무력화)은 다이얼로 표현 불가하고,
+        # 60s(=1분 통째 차단) 초과는 게이트가 아니라 정책 변경이라 부팅에서 거부한다.
+        ("entry.quarter_cooloff_seconds", 0.0),
+        ("entry.quarter_cooloff_seconds", -1.0),
+        ("entry.quarter_cooloff_seconds", 60.01),
     ),
 )
 def test_numeric_tuning_values_obey_registered_bounds(key: str, value: float) -> None:
     with pytest.raises(ValueError, match="outside registered bounds"):
         RuntimeConfig(mode=RuntimeMode.SHADOW, numeric_tuning={key: value})
+
+
+def test_quarter_cooloff_dial_accepts_the_tunable_band() -> None:
+    # 창을 좁히거나(3s) 넓히는(30s) 조정은 허용된다 — 상한 60s 까지가 다이얼의 표현 범위다.
+    for value in (3.0, 10.0, 30.0, 60.0):
+        config = RuntimeConfig(
+            mode=RuntimeMode.SHADOW,
+            numeric_tuning={"entry.quarter_cooloff_seconds": value},
+        )
+        assert config.numeric_tuning["entry.quarter_cooloff_seconds"] == value
 
 
 def test_s1_invalidation_decisive_rollback_contract() -> None:

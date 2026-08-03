@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Optional
 
@@ -19,6 +20,20 @@ from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_qua
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 from auto_trade.strategy.models import Side
+
+
+# QUARTER-HOUR BOUNDARY COOLOFF (S2a) — the seconds right after :00/:15/:30/:45 are a crowded,
+# adversely-priced execution window (S2a 조사 근거: Shanaev 2023 분기시 효과 t>9 · 7개 거래소 ·
+# Kim-Hansen 2026 Binance perp 경계 첫 10초 체결 +26%). An armed leg that would emit its intent
+# inside that window is DEFERRED, never skipped: the leg stays ARMED and the next watch tick (5s
+# cadence) re-evaluates it, so the entry is delayed past the congestion rather than lost.
+#
+# The default lives HERE (consumer owns the default value; ``infra/config.py`` owns the key +
+# sanity bounds) — the same 규약 as ``manage.*`` / ``risk.*`` dials, so an un-tuned runtime uses
+# this number and a dial only overrides it.
+QUARTER_COOLOFF_SECONDS = 10.0
+ENTRY_QUARTER_COOLOFF_SECONDS_KEY = "entry.quarter_cooloff_seconds"
+_QUARTER_MINUTES = 15
 
 
 class WatchAction(str, Enum):
@@ -83,6 +98,21 @@ def _defer(code: str) -> WatchResult:
     return WatchResult(WatchAction.DEFER, code)
 
 
+def _seconds_into_quarter(now: datetime) -> float:
+    """Elapsed seconds since the last quarter-hour boundary, measured in UTC.
+
+    Normalized to UTC on purpose: the exchange's quarter boundaries are UTC boundaries (klines
+    are UTC-aligned), and a zone whose offset is not a multiple of 15 minutes (e.g. +05:45) would
+    otherwise put ``minute % 15`` on a different grid than the venue's.
+    """
+    utc_now = now.astimezone(timezone.utc)
+    return (
+        (utc_now.minute % _QUARTER_MINUTES) * 60.0
+        + utc_now.second
+        + utc_now.microsecond / 1_000_000
+    )
+
+
 def watch_leg(
     scenario: ScenarioCandidate,
     leg: LegSpec,
@@ -94,7 +124,15 @@ def watch_leg(
     now: Optional[datetime] = None,
     monotonic_now: Optional[float] = None,
     mark_freshness_policy: Optional[FreshnessPolicy] = None,
+    quarter_cooloff_seconds: float = QUARTER_COOLOFF_SECONDS,
 ) -> WatchResult:
+    # A non-finite or negative cooloff would silently turn the boundary gate into "never fire"
+    # (inf) or "always fire" (negative) — refuse it loudly instead. The operator surface cannot
+    # reach here with a bad value (``RuntimeConfig`` rejects anything outside (0, 60]); this
+    # guards direct construction, where 0.0 is the DELIBERATE disable seam (bar-aligned harnesses
+    # — see the gate below).
+    if not math.isfinite(quarter_cooloff_seconds) or quarter_cooloff_seconds < 0.0:
+        raise ValueError("quarter_cooloff_seconds must be finite and non-negative")
     # Entry-lane freshness gate (all-or-none, clock is a pure input): when the
     # decision clock and a mark policy are supplied the mark is re-graded against
     # decision time; supplying only part of the triple is a wiring error.
@@ -250,6 +288,26 @@ def watch_leg(
 
     if not assessment.confirmed:
         return _defer("confirmation_no_longer_valid")
+    # QUARTER-HOUR BOUNDARY COOLOFF (S2a). Placed HERE — after the confirmation holds, before the
+    # intent is built — so it delays only the risk-INCREASING emission; approach/arm transitions
+    # and every invalidation/expiry path above are untouched, and the leg simply stays ARMED for
+    # the next tick (DEFER, not skip: no event, no state write, no lost setup).
+    #
+    # The clock is the DECISION clock (``now``, injected by app/watch.py:158 from the exchange
+    # clock at 5s watch cadence) — never ``snapshot.captured_at``, whose 30s scan frame has no
+    # resolution to tell "3s past the boundary" from "40s past it".
+    #
+    # ``now is None`` = no clock injected = the pure-function test/analysis path; production has
+    # no such path (``run_scenario_watch_tick`` refuses to run without the freshness triple,
+    # app/watch.py:102-106). ``quarter_cooloff_seconds == 0.0`` disables the gate for bar-aligned
+    # harnesses whose decision clock sits ON the boundary by construction (the same explicit-
+    # disable seam the S1 invalidation-decisiveness dial documents in infra/config.py).
+    if (
+        now is not None
+        and quarter_cooloff_seconds > 0.0
+        and _seconds_into_quarter(now) < quarter_cooloff_seconds
+    ):
+        return _defer("quarter_boundary_cooloff")
     evidence = TriggerEvidence(
         frame_id=snapshot.frame_id,
         observed_at=snapshot.captured_at,
@@ -281,4 +339,10 @@ def watch_leg(
     )
 
 
-__all__ = ["WatchAction", "WatchResult", "watch_leg"]
+__all__ = [
+    "ENTRY_QUARTER_COOLOFF_SECONDS_KEY",
+    "QUARTER_COOLOFF_SECONDS",
+    "WatchAction",
+    "WatchResult",
+    "watch_leg",
+]

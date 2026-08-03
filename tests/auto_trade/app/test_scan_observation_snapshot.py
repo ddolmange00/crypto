@@ -207,7 +207,11 @@ def test_bar_flow_summary_keeps_abstained_members_as_explicit_nulls() -> None:
 def test_bar_flow_summary_is_absent_when_no_facts_were_derived() -> None:
     # A producer that derived no facts records SQL NULL (not an empty dict) — no fabricated plane.
     snapshot = replace(
-        _flow_snapshot(with_taker=True), candles={}, trend_facts={}, bar_flow_facts={}
+        _flow_snapshot(with_taker=True),
+        candles={},
+        trend_facts={},
+        bar_flow_facts={},
+        range_vol_facts={},
     )
     assert _summarize_bar_flow(snapshot) is None
 
@@ -235,3 +239,32 @@ def test_scan_records_the_bar_flow_summary_per_timeframe(tmp_path) -> None:
         # Every persisted row carries the sample size + window of its own z (pooling validity).
         assert reads["window_bars"] >= 1
         assert reads["delta_z_baseline_bars"] <= reads["window_bars"] - 1
+
+
+def test_scan_records_the_range_vol_summary_per_timeframe(tmp_path) -> None:
+    # S1a mirror: the scan lane persists the per-timeframe GK/RS facts VERBATIM (organ ran in
+    # observe/builder — the summary never re-derives the estimator math), with the measurement
+    # horizons beside the values (pooling validity, same contract as the DC-2 flow summary).
+    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+    asyncio.run(_pipeline(store).run_scan(_tick()))
+
+    row = store.latest("BTCUSDT")
+    range_vol = json.loads(row.range_vol_json)
+    assert range_vol, "the scan must persist the per-timeframe range-vol summary"
+    for timeframe, reads in range_vol.items():
+        assert timeframe in {member.value for member in Timeframe}
+        assert set(reads) == {
+            "gk_vol",
+            "rs_vol",
+            "gk_pct",
+            "samples",
+            "baseline_bars",
+            "window_bars",
+        }
+        assert reads["window_bars"] >= 1
+        assert 0 <= reads["samples"] <= reads["window_bars"]
+        if reads["gk_vol"] is not None:
+            assert reads["gk_vol"] >= 0.0
+        if reads["gk_pct"] is not None:
+            assert 0.0 <= reads["gk_pct"] <= 100.0
+            assert reads["baseline_bars"] >= 1

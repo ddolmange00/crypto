@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import List
+from typing import List, Optional, Tuple
 
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import (
@@ -19,6 +19,7 @@ from auto_trade.levels.models import (
 from auto_trade.levels.naked_poc import build_naked_poc_facts
 from auto_trade.levels.profile import VolumeNode, build_volume_profile
 from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
+from auto_trade.levels.round_grid import RoundLevelFact, build_round_levels
 from auto_trade.levels.swing import SwingLevelFacts, build_swing_levels
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
@@ -270,6 +271,13 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     supports.sort(key=lambda level: level.mid, reverse=True)
     resistances.sort(key=lambda level: level.mid)
     nodes.sort(key=lambda level: (level.mid, level.kind.value))
+    # ── ROUND 계보 (S3, 2026-08-03): 별도 파티션 — S/R 표면 불진입 ──
+    # 라운드 격자는 산술 좌표라 구조 품질과 무관하다: TF 별 profile abstain(LV-1/B1) 은 "그 지평의
+    # 구조를 판정하지 못함"이지 "십진 좌표가 없음"이 아니므로, abstain 루프 **밖**에서 관측 도메인
+    # 전체(전 TF 확정봉의 최저~최고)로 1회 산출한다(F11 의 단일-판정 계약은 구조 계보에만 적용된다).
+    # 유효한 마크는 위 mark 가드가 이미 보장했다 — UNUSABLE 책은 여기 도달 전에 반환되므로 라운드
+    # 좌표도 자연히 비어 있다(척도의 권위인 마크가 없는 책에 격자를 싣지 않는다).
+    round_levels = _round_levels_from_domain(snapshot, mark_price)
     naked_pocs = build_naked_poc_facts(
         snapshot.candles.get(Timeframe.H1, ()),
         symbol=snapshot.symbol,
@@ -293,7 +301,31 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
         errors=tuple(errors),
         naked_pocs=naked_pocs,
         structure_abstained_timeframes=tuple(abstained_timeframes),
+        round_levels=round_levels,
     )
+
+
+def _observed_domain(snapshot: SymbolSnapshot) -> Optional[Tuple[float, float]]:
+    """전 타임프레임 확정봉의 ``(최저 low, 최고 high)`` — 라운드 격자의 관측 도메인.
+
+    스냅샷의 캔들은 전부 watermark 로 절단된 확정봉이므로(observe/builder), 이 범위가 곧
+    "이 프레임이 실제로 관측한 가격 도메인"이다. 캔들이 하나도 없으면 도메인이 없다(``None``)
+    — 격자를 마크 주변 임의 창으로 만들어내지 않는다(§50 무한 grid 금지).
+    """
+    lows = [bar.low for series in snapshot.candles.values() for bar in series]
+    highs = [bar.high for series in snapshot.candles.values() for bar in series]
+    if not lows:
+        return None
+    return min(lows), max(highs)
+
+
+def _round_levels_from_domain(
+    snapshot: SymbolSnapshot, mark_price: float
+) -> Tuple[RoundLevelFact, ...]:
+    domain = _observed_domain(snapshot)
+    if domain is None:
+        return ()
+    return build_round_levels(mark_price, domain[0], domain[1])
 
 
 __all__ = ["build_level_book"]

@@ -36,7 +36,7 @@ from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import reduce_leg
 from auto_trade.entry.models import EntryIntent
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
-from auto_trade.entry.watcher import WatchAction, watch_leg
+from auto_trade.entry.watcher import QUARTER_COOLOFF_SECONDS, WatchAction, watch_leg
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FreshnessPolicy
@@ -95,6 +95,7 @@ def run_scenario_watch_tick(
     monotonic_now: float,
     mark_freshness_policy: FreshnessPolicy,
     protected_scenario_ids: Optional[frozenset[str]] = None,
+    quarter_cooloff_seconds: Optional[float] = None,
 ) -> WatchTickReport:
     # Freshness triple is not optional here (I-3a ownership): refuse to run rather than
     # evaluate any leg without the decision clock + mark policy that watch_leg re-grades
@@ -106,6 +107,14 @@ def run_scenario_watch_tick(
         )
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
+    # Quarter-boundary cooloff dial (S2a): ``None`` = un-tuned = the consumer's own default, the
+    # same "keys/bounds in infra.config, DEFAULT at the consumer" 규약 the risk/manage dials use
+    # (bootstrap._risk_limits_from_tuning). Resolved once per tick, not per leg.
+    cooloff_seconds = (
+        QUARTER_COOLOFF_SECONDS
+        if quarter_cooloff_seconds is None
+        else float(quarter_cooloff_seconds)
+    )
 
     # A scenario with a live shadow position is protected from the TTL reaper (its SL/TP/
     # invalidation spec is still needed by the exit/manage lanes while the position is open).
@@ -158,6 +167,7 @@ def run_scenario_watch_tick(
                     now=now,
                     monotonic_now=monotonic_now,
                     mark_freshness_policy=mark_freshness_policy,
+                    quarter_cooloff_seconds=cooloff_seconds,
                 )
                 if result.action is WatchAction.NOOP:
                     noop += 1

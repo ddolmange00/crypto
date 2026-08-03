@@ -384,6 +384,71 @@ class BarFlowFacts:
 
 
 @dataclass(frozen=True)
+class RangeVolFacts:
+    """Per-timeframe OHLC RANGE volatility facts of one closed-bar window (S1a).
+
+    Values only — how WIDE the bars are is a fact; what a wide tape means for size or for a gate is a
+    judgment owned by 06/03. Produced by ``observe/indicators.py::build_range_vol_facts`` from the
+    Garman-Klass and Rogers-Satchell single-bar estimators, which read the high and the low a
+    close-to-close volatility discards. Every member abstains independently with ``None`` — a window
+    shorter than the smoothing period is a well-formed fact with absent members, never a fabricated
+    0.0 (0.0 is a REAL zero-range reading and must stay distinguishable from an unknown one, the same
+    rule :class:`BarFlowFacts` carries).
+
+    * ``gk_vol`` — ``sqrt(mean(GK variance))`` over the newest ``samples`` bars, in log-return units
+      (dimensionless), so it is comparable across symbols and price levels. Per-BAR, not annualized.
+    * ``rs_vol`` — the same smoothing of the Rogers-Satchell estimator, which stays unbiased under a
+      drift where GK does not; recorded beside GK because their GAP is the drift information.
+    * ``gk_pct`` — midrank percentile (0..100) of ``gk_vol`` inside its own prior distribution: the
+      preceding ``baseline_bars`` smoothed GK readings, the current one EXCLUDED. "Wide" only means
+      something against the instrument's own history, and the absolute level cannot supply that.
+    * ``samples`` — how many bars the smoothing actually consumed. NOT decoration: it is the horizon
+      the reading was measured over, so it is exactly what makes two readings poolable (the same
+      argument :class:`BarFlowFacts` records ``delta_z_baseline_bars`` for — an unrecorded window is
+      unrecoverable once the frame is gone). Present even when the estimators abstained, where it
+      then explains WHY (it fell short of the period).
+    * ``baseline_bars`` — how many prior smoothed readings were AVAILABLE to rank against, the same
+      pooling-validity contract as ``samples``. Recorded even when ``gk_pct`` abstained, because the
+      pairing explains WHY: a small ``baseline_bars`` beside an absent percentile is the min-sample
+      floor, a full one is a zero-dispersion prior (every prior reading equal — rank undefined). It
+      is 0 only when no prior smoothed reading existed at all.
+    """
+
+    gk_vol: Optional[float]
+    rs_vol: Optional[float]
+    gk_pct: Optional[float]
+    samples: int
+    baseline_bars: int
+
+    def __post_init__(self) -> None:
+        for name in ("samples", "baseline_bars"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(
+                    f"range vol facts {name} must be a non-negative integer"
+                )
+        # A volatility is a root of a mean of non-negative variances, so a negative reading is a
+        # derivation defect rather than an extreme market — fail closed here (same stance as the OHLC
+        # coherence guard) instead of letting it reach a consumer that would size off a negative width.
+        for name in ("gk_vol", "rs_vol"):
+            value = getattr(self, name)
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise ValueError(
+                    f"range vol facts {name} must be finite and non-negative when present"
+                )
+        if self.gk_pct is not None:
+            if not math.isfinite(self.gk_pct) or not 0.0 <= self.gk_pct <= 100.0:
+                raise ValueError("range vol facts gk_pct must be a percentile in [0, 100]")
+            # A percentile without a baseline is not a weak reading, it is an impossible one: the
+            # producer gates on a min-sample floor, so this pairing can only arrive from a wiring
+            # defect that would otherwise persist a rank nothing ranked.
+            if self.baseline_bars <= 0:
+                raise ValueError(
+                    "range vol facts gk_pct cannot be present with an empty baseline"
+                )
+
+
+@dataclass(frozen=True)
 class BookLevel:
     price: float
     quantity: float
@@ -431,6 +496,7 @@ class OrderBookSnapshot:
 
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
 _NO_BAR_FLOW_FACTS: Mapping[Timeframe, "BarFlowFacts"] = MappingProxyType({})
+_NO_RANGE_VOL_FACTS: Mapping[Timeframe, "RangeVolFacts"] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -458,6 +524,13 @@ class SymbolSnapshot:
     # default: an empty mapping means "this producer did not derive them", never "balanced flow".
     # Also OUTSIDE the frame_id fingerprint (same rationale as the trend block).
     bar_flow_facts: Mapping[Timeframe, "BarFlowFacts"] = _NO_BAR_FLOW_FACTS
+    # ── Additive derived range-volatility block (S1a, optional, default absent) ─
+    # One :class:`RangeVolFacts` per timeframe with candles, derived by ``observe/builder.py`` from the
+    # SAME watermark-truncated closed window as the two blocks above (same mount contract, same
+    # anti-lookahead guarantee) out of the bars' own OHLC. Additive with an empty default: an empty
+    # mapping means "this producer did not derive them", never "a calm tape".
+    # Also OUTSIDE the frame_id fingerprint (same rationale as the trend block).
+    range_vol_facts: Mapping[Timeframe, "RangeVolFacts"] = _NO_RANGE_VOL_FACTS
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -515,9 +588,19 @@ class SymbolSnapshot:
                     f"bar_flow_facts carry timeframe '{timeframe.value}' with no candles"
                 )
 
+        copied_range_vol = dict(self.range_vol_facts)
+        for timeframe, range_vol_facts in copied_range_vol.items():
+            if not isinstance(range_vol_facts, RangeVolFacts):
+                raise ValueError("range_vol_facts values must be RangeVolFacts")
+            if timeframe not in copied_candles:
+                raise ValueError(
+                    f"range_vol_facts carry timeframe '{timeframe.value}' with no candles"
+                )
+
         object.__setattr__(self, "frame_id", frame_id)
         object.__setattr__(self, "symbol", symbol)
         object.__setattr__(self, "fields", MappingProxyType(copied_fields))
         object.__setattr__(self, "candles", MappingProxyType(copied_candles))
         object.__setattr__(self, "trend_facts", MappingProxyType(copied_trend))
         object.__setattr__(self, "bar_flow_facts", MappingProxyType(copied_flow))
+        object.__setattr__(self, "range_vol_facts", MappingProxyType(copied_range_vol))

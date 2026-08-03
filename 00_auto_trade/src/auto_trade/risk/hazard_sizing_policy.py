@@ -124,6 +124,14 @@ NEWS_SIZE_MULTIPLIERS = {
 VOLATILITY_REGIME_SYMBOL = "^VIX"
 VOLATILITY_MAX_REDUCTION = 0.5
 
+# 4번째 축 (S1b, 2026-08-03): 심볼 자신의 실현 레인지 변동성(Garman-Klass) 백분위. 위 ^VIX 축이
+# "시장 전체의 공포 수준"이라면 이 축은 "이 심볼의 지금 몸부림" — 관측층이 확정봉 OHLC 로 계산해
+# 스냅샷에 실은 ``RangeVolFacts.gk_pct``(0..100, 자기 이력 100봉 prior 대비 midrank)를 소비한다
+# (근거: Sun & Kristoufek 2025 — Binance 5분봉에서 GK 가 GARCH 전 스펙 능가 · 축 자체는 관측이
+# 생산, 여기는 축소 곡선만 소유). 축소 곡선·최대 축소폭은 ^VIX 축과 동일하게 둔다 — 새 상수를
+# 만들지 않기 위해서이며(0-A), "자기 이력 최고치의 변동성 = CRITICAL 급"이라는 해석도 같다.
+RANGE_VOL_MAX_REDUCTION = VOLATILITY_MAX_REDUCTION
+
 # Absolute floor for the COMPOSED multiplier (HF-3 S3-1). Every declared axis returns a value in
 # ``[0.5, 1.0]``, so the composition of all three cannot reach this floor through policy — it exists
 # because this module is the PRODUCER and its consumers have opposite failure modes on an out-of-range
@@ -190,12 +198,33 @@ def volatility_regime_multiplier(macro_context: Optional[object]) -> float:
     return 1.0 - above_median * 2.0 * VOLATILITY_MAX_REDUCTION
 
 
+def range_vol_size_multiplier(gk_pct: Optional[float]) -> float:
+    """Size multiplier from the symbol's OWN realized range-vol percentile (1.0 = no effect).
+
+    Input = ``RangeVolFacts.gk_pct`` — the smoothed Garman-Klass reading's midrank percentile
+    (0..100) inside the symbol's own prior distribution, produced by ``observe/indicators.py``
+    over closed H1 bars. Same shrink curve as the ^VIX axis above (median → 1.0, own-history
+    maximum → ×0.5), just on the 0..100 scale the fact carries. An absent/abstained reading
+    (``None`` — short window, degenerate prior, no snapshot) is never a measured neutral: the
+    axis simply does not participate, exactly like every other axis in this module.
+    """
+    if (
+        not isinstance(gk_pct, (int, float))
+        or isinstance(gk_pct, bool)
+        or not math.isfinite(gk_pct)
+    ):
+        return 1.0
+    above_median = max(0.0, float(gk_pct) / 100.0 - 0.5)
+    return 1.0 - above_median * 2.0 * RANGE_VOL_MAX_REDUCTION
+
+
 def hazard_size_multiplier(
     *,
     event_window: Optional[EventWindowFact] = None,
     macro_context: Optional[object] = None,
+    range_vol_pct: Optional[float] = None,
 ) -> float:
-    """The composed shrink-only multiplier of all three hazard axes (1.0 = nothing participates).
+    """The composed shrink-only multiplier of all four hazard axes (1.0 = nothing participates).
 
     Each axis is computed in its OWN ``try``: a fault in one must never silently disable another (that
     collateral damage happened for real in the first wiring, and a shared news/volatility block would
@@ -219,6 +248,10 @@ def hazard_size_multiplier(
         multiplier *= volatility_regime_multiplier(macro_context)
     except Exception:  # noqa: BLE001 — axis independence
         logger.debug("volatility sizing axis unavailable", exc_info=True)
+    try:
+        multiplier *= range_vol_size_multiplier(range_vol_pct)
+    except Exception:  # noqa: BLE001 — axis independence
+        logger.debug("range vol sizing axis unavailable", exc_info=True)
     if not math.isfinite(multiplier):
         logger.debug("hazard multiplier composed to a non-finite value; axis ignored")
         return 1.0
@@ -268,11 +301,13 @@ __all__ = [
     "EVENT_RELEASE_SIZE_MULTIPLIER",
     "HAZARD_MULTIPLIER_FLOOR",
     "NEWS_SIZE_MULTIPLIERS",
+    "RANGE_VOL_MAX_REDUCTION",
     "VOLATILITY_MAX_REDUCTION",
     "VOLATILITY_REGIME_SYMBOL",
     "apply_size_multiplier",
     "event_size_multiplier",
     "hazard_size_multiplier",
     "news_size_multiplier",
+    "range_vol_size_multiplier",
     "volatility_regime_multiplier",
 ]

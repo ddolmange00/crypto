@@ -1097,7 +1097,26 @@ class ManageExecutionPipeline:
             as_of, self._macro_context_max_age_seconds
         )
 
-    def _hazard_size_multiplier(self, as_of: datetime) -> float:
+    def _range_vol_pct(self, symbol: str) -> Optional[float]:
+        """The ADD symbol's own ``RangeVolFacts.gk_pct`` from the lane's snapshot source.
+
+        Entry-lane parity (S1b fourth hazard axis). Reads the SAME ``self._snapshot_source`` this
+        lane already consumes for its manage frames (:1161 정합 — no second snapshot plane), via the
+        same ``latest()`` view those frames use. Fail-soft to ``None`` on every absence/fault: an
+        unreadable axis never blocks (or shrinks) an ADD, and ``None`` = the axis does not
+        participate, never a measured neutral.
+        """
+        try:
+            snapshot = self._snapshot_source.latest().get(symbol)
+            if snapshot is None:
+                return None
+            facts = snapshot.range_vol_facts.get(Timeframe.H1)
+            return None if facts is None else facts.gk_pct
+        except Exception:  # noqa: BLE001 — observation never blocks a manage decision
+            logger.debug("manage range vol read failed", exc_info=True)
+            return None
+
+    def _hazard_size_multiplier(self, as_of: datetime, *, symbol: Optional[str] = None) -> float:
         """The hazard size multiplier in ``(0, 1]`` for a RISK-INCREASING manage action (ADD).
 
         Same policy module and same composition as the entry lane (``risk/hazard_sizing_policy``) — the
@@ -1129,7 +1148,13 @@ class ManageExecutionPipeline:
         except Exception:  # noqa: BLE001 — numeric-lane fault takes down neither hazard axis
             logger.debug("manage macro context read failed", exc_info=True)
             context = None
-        return float(hazard_size_multiplier(event_window=fact, macro_context=context))
+        return float(
+            hazard_size_multiplier(
+                event_window=fact,
+                macro_context=context,
+                range_vol_pct=None if symbol is None else self._range_vol_pct(symbol),
+            )
+        )
 
     # -- tick ----------------------------------------------------------------
 
@@ -5553,7 +5578,7 @@ class ManageExecutionPipeline:
             bracket,
             self._limits,
             now,
-            size_multiplier=self._hazard_size_multiplier(now),
+            size_multiplier=self._hazard_size_multiplier(now, symbol=intent.symbol),
             attempt_identity=attempt_identity,
             sizing_trace=capture.sizing,
         )

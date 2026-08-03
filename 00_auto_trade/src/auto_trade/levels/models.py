@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.levels.naked_poc import NakedPocFact
+from auto_trade.levels.round_grid import RoundLevelFact
 
 
 def _aware(value: datetime, name: str) -> None:
@@ -153,6 +154,13 @@ class LevelBook:
     #: Covers EVERY lineage of that timeframe, not just VPVR: the SWING producer (``levels/swing.py``)
     #: applies the identical predicate, so an abstained timeframe publishes no level of any kind.
     structure_abstained_timeframes: Tuple[str, ...] = ()
+    #: Round-number grid coordinates inside the observed domain (``levels/round_grid.py``), ascending.
+    #: A SEPARATE partition on purpose (same stance as ``naked_pocs``): these are arithmetic
+    #: coordinates, not structural levels, and the S/R partitions are consumed kind-blind by weapon
+    #: blueprints and the scenario materializer. Publishing them there would put a TP anchor on a
+    #: number nobody traded. Design contract = ``01_flow_V3/02_levels/CODEX_DESIGN.md`` §50
+    #: (``D02_07_QUERY_CONTEXT_ONLY``): query-time context only, no persistent major promotion.
+    round_levels: Tuple[RoundLevelFact, ...] = ()
 
     def __post_init__(self) -> None:
         symbol = _non_empty(self.symbol, "symbol").upper()
@@ -208,6 +216,18 @@ class LevelBook:
             if fact.source_watermark > self.watermark:
                 raise ValueError("naked POC fact exceeds book watermark")
         object.__setattr__(self, "naked_pocs", naked_pocs)
+        round_levels = tuple(self.round_levels)
+        if any(not isinstance(fact, RoundLevelFact) for fact in round_levels):
+            raise ValueError("round_levels must contain RoundLevelFact")
+        prices = [fact.price for fact in round_levels]
+        if len(set(prices)) != len(prices):
+            raise ValueError("duplicate round level coordinate")
+        # Ascending order is part of the contract, not a courtesy: every consumer of this partition
+        # reads it as a price ladder (nearest above / nearest below), and an unsorted producer would
+        # make those reads silently wrong instead of loudly broken.
+        if prices != sorted(prices):
+            raise ValueError("round_levels must be ordered by ascending price")
+        object.__setattr__(self, "round_levels", round_levels)
 
 
 __all__ = [

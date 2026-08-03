@@ -121,6 +121,11 @@ grace-window/PIT lookahead? (V3 는 paper-shadow 단일 venue — binance_virtua
 (너무 적게 assert, 위험 경로를 못 거치는 fixture, 빠진 no-op 가드)? 빠진 테스트를 구체 명시.`,
   boundary: `BOUNDARY / ARCHITECTURE 감사. 프로세스/모듈 경계, import 방향(단방향?), 실패의 blast radius, 새 결합,
 config/env footgun 과 misconfig 가 SAFE 로 실패하나 trade 로 실패하나(fail-closed 방향). SSOT 침식·중복 엔진.`,
+  banned_indicators: `BANNED-INDICATOR 감사 (signal-side). 이 변경이 기각 근거가 확보된 금지 지표를 전략·앵커·게이트로
+도입하나 — ①피보나치 되돌림/확장 SL/TP·진입 앵커 ②킬존(세션 시간대) 하드게이트 ③볼린저 스퀴즈 방향추종
+④요일 방향규칙 ⑤ICT Inducement/OTE(0.705). 근거 SSOT = 01_flow_V3/03_strategy/WEAPON_FORMAT.md §7-b +
+ADVANCED_INDICATORS_RESEARCH.md §0. 발견 시 S2 이상으로 flag 하고 기각 근거를 인용. 스윙/피벗 confirmed_at 부재·
+미마감 봉 값 판단 입력도 여기서 잡는다(룩어헤드 S0). (라운드넘버·VPVR 좌표, 시간대 관측 피처는 허용 — 오탐 금지.)`,
 }
 
 const LENS_SETS = {
@@ -128,8 +133,8 @@ const LENS_SETS = {
   'order-path': ['mainnet_leak_bypass', 'risk_stoploss', 'concurrency', 'contract_lie', 'coverage_critic', 'boundary'],
   // learning-loop = review_stack §5 최고위험 (auto_trade/learn/**·manage/conviction·infra/decision_journal·경험체인)
   'learning-loop': ['lookahead_learning', 'observe_inert', 'contract_lie', 'concurrency', 'coverage_critic', 'boundary'],
-  // signal-side = auto_trade/strategy·weapons·scenario·observe (lookahead·수식·과적합)
-  'signal-side': ['lookahead_learning', 'observe_inert', 'contract_lie', 'coverage_critic', 'boundary'],
+  // signal-side = auto_trade/strategy·weapons·scenario·observe (lookahead·수식·과적합·금지 지표 재발명)
+  'signal-side': ['lookahead_learning', 'observe_inert', 'contract_lie', 'coverage_critic', 'boundary', 'banned_indicators'],
   general: ['contract_lie', 'concurrency', 'lookahead_learning', 'coverage_critic', 'boundary'],
 }
 const selected = LENS_SETS[focus] || LENS_SETS.general

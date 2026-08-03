@@ -184,6 +184,7 @@ class RuntimeTicks:
         notifier=None,
         clock: Optional[Callable[[], datetime]] = None,
         exchange_clock=None,
+        quarter_cooloff_seconds: Optional[float] = None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -201,6 +202,10 @@ class RuntimeTicks:
         self._kill_tuning = kill_tuning
         self._calibration_store = calibration_store
         self._shadow_fill_reader = shadow_fill_reader
+        # S2a quarter-boundary cooloff dial: ``None`` = un-tuned = the watcher's own default
+        # (``entry/watcher.QUARTER_COOLOFF_SECONDS``) — bootstrap resolves the operator dial and
+        # injects it here, the same resolved-value pattern as ``limits``/``kill_tuning``.
+        self._quarter_cooloff_seconds = quarter_cooloff_seconds
         # M9-c exit-review lane (post-hoc trade self-critique — record-only). All three are None in a
         # runtime that did not wire the plane (byte-identical prior behaviour); bootstrap wires the
         # verdict store + the decision-journal reader + the observation-mark reader. NOTHING here feeds
@@ -536,6 +541,7 @@ class RuntimeTicks:
             monotonic_now=monotonic_now,
             mark_freshness_policy=self._mark_freshness_policy,
             protected_scenario_ids=protected_scenario_ids,
+            quarter_cooloff_seconds=self._quarter_cooloff_seconds,
         )
         # safety S1 (2026-08-01): the per-leg isolation inside the watch tick swallows evaluator
         # exceptions into the report — discarding it made a leg that throws EVERY tick invisible

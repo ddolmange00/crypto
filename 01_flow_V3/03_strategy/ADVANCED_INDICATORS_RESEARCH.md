@@ -111,7 +111,11 @@ peer-reviewed 검증 0건. 실증은 3층: ①간접 학술 지지(Osler 2003 JF
 
 ---
 
-## 3. 다음 액션 후보 (대표님 판정 대기)
+## 3. 다음 액션 후보 (대표님 판정 2026-08-04 "진행" — 1·2·3 이행 완료, 4는 하드웨어 대기)
+
+> 이행 증거 = [`session_20260804_advanced_indicators_p1p2_impl.md`](../../pipeline/results/session_20260804_advanced_indicators_p1p2_impl.md)
+> (P1 3종 구현·P2는 데스크 방향 데몬 5축 기록 전용·금지 목록은 WEAPON_FORMAT §7-b + deep-review
+> `banned_indicators` 렌즈 등재). 봇측 발효는 재시작 승인 후.
 
 1. **P1 3종 즉시 구현**(GK 변동성·시간대 프로파일·분기시 집행 회피) — 전부 무방향·저위험, 봇 관측/사이징 표면.
 2. **P2 3종**(일목·Donchian·spot CVD)을 방향 데이터 패널+기록 원장에 축 추가 — 판단 편입은 5년 백테스트에서.
