@@ -261,7 +261,6 @@ def _risk_limits_from_tuning(
         ("max_cluster_heat_fraction", "risk.max_cluster_heat_fraction"),
         ("max_symbol_notional_fraction", "risk.max_symbol_notional_fraction"),
         ("max_daily_loss_fraction", "risk.max_daily_loss_fraction"),
-        ("max_drawdown_fraction", "risk.max_drawdown_fraction"),
         ("min_add_fraction_of_open", "risk.min_add_fraction_of_open"),
         ("max_fill_risk_drift", "risk.max_fill_risk_drift"),
     ):

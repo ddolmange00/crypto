@@ -1362,8 +1362,8 @@ def insights_payload(reader) -> dict:
     if kill.get("available") and kill.get("kill_entries"):
         add("주의", "KILL 래치가 신규 진입을 전부 막고 있습니다",
             f"사유 {kill.get('kill_reason') or '미확인'} · 발동 {str(kill.get('kill_tripped_at') or '')[:16] or '시각 미확인'} UTC — 이후 게이트 거절이 전부 이 사유로 쌓입니다.",
-            "해제는 자동매매 페이지의 'KILL 해제'(대표님 수동 판단). 낙폭 한도 자체를 조정하려면 아래 다이얼.",
-            _dials("risk.max_drawdown_fraction", "risk.max_daily_loss_fraction"))
+            "해제: manual=자동매매 페이지 '매매 ON' · daily_loss=다음 KST 자정 자동 · 빈도(rate)=윈도 배수 시 자동. (drawdown 축은 2026-08-04 은퇴 — 영구 잠금 설계라 제거)",
+            _dials("risk.max_daily_loss_fraction"))
 
     # R2/R3 — 청산 복기 유형 집계(최근 7일)
     graded = review.get("graded") or {}

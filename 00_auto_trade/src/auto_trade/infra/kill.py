@@ -156,6 +156,10 @@ DEFAULT_EXIT_FLATTEN_PREFIXES = frozenset({MANUAL_KILL_REASON_PREFIX, "daily_los
 #: ``daily_loss:`` flatten's own tick closes the position, so its hold-vs-flatten delta is ~0 by
 #: construction. The dormant drawdown counterfactual is therefore the ONLY axis that can accumulate
 #: real evidence for the KILL-2 promotion decision.
+#: 2026-08-04 추가 은퇴: ``drawdown:`` 은 ENTRY-차단 트립 자체도 제거됐다(``trip_reason`` 주석 —
+#: 영구 잠금 설계, 대표님 지시). 이 관측 집합에 남는 이유는 두 가지뿐이다: ①계측 기계(counterfactual)
+#: 의 프리픽스 계약 커버리지 ②은퇴 배포 전에 저장된 구 래치가 남아 있는 동안의 정직한 표시. 새 트립은
+#: 더 이상 존재하지 않는다.
 DEFAULT_EXIT_OBSERVE_PREFIXES = frozenset({"drawdown:"})
 
 
@@ -504,8 +508,11 @@ class KillPolicy:
         kst_day = facts.now.astimezone(_KST).date().isoformat()  # 리스크 일 경계 = KST 00:00
         if facts.daily_pnl <= -(facts.equity * limits.max_daily_loss_fraction):
             return f"daily_loss:{kst_day}"
-        if facts.drawdown_fraction >= limits.max_drawdown_fraction:
-            return "drawdown:limit"
+        # ``drawdown:`` 축 은퇴 (2026-08-04 대표님: "시드 몇퍼 잃으면 평생 매매 안 열려? 그거 그냥
+        # 없애버려"). 이 축은 KILL-2 가 문서화한 그대로 해제 경로가 존재할 수 없는 영구 잠금이었다 —
+        # peak 는 전기간 고점(max(peak, equity))이라 회복에는 거래가 필요한데 그 거래를 이 킬이
+        # 막는다(자기 잠금). 일 단위 손실 제동은 ``daily_loss:``(다음 KST 날 자동 해제)가 계속
+        # 소유하고, drawdown_fraction 자체는 관측 사실로 계속 계산·표시된다(게이트만 은퇴).
         # KILL-1: two INDEPENDENT rate axes. ENTRY first, then ADD against its own derived ceiling.
         # Only the ordering of two mutually exclusive reason strings is decided here — a breach on
         # either axis kills entries, and ``trip_if_clear`` keeps whichever tripped first until ITS OWN

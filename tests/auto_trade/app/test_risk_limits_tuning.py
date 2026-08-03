@@ -25,7 +25,6 @@ _SCALARS = (
     "max_symbol_notional_fraction",
     "max_leverage",
     "max_daily_loss_fraction",
-    "max_drawdown_fraction",
     "max_fill_risk_drift",
 )
 
@@ -163,7 +162,6 @@ def test_current_live_defaults_sit_inside_registered_bounds():
         "risk.max_symbol_notional_fraction": d.max_symbol_notional_fraction,
         "risk.max_leverage": float(d.max_leverage),
         "risk.max_daily_loss_fraction": d.max_daily_loss_fraction,
-        "risk.max_drawdown_fraction": d.max_drawdown_fraction,
         "risk.style_base_r_scalp": d.style_base_r["scalp"],
         "risk.style_base_r_day": d.style_base_r["day"],
         "risk.style_base_r_swing": d.style_base_r["swing"],

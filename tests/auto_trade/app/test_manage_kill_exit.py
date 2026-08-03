@@ -251,7 +251,9 @@ def test_drawdown_is_observed_not_flattened_until_its_release_path_exists() -> N
     assert KillPolicy.release_prefix("drawdown:limit", facts) is None
     # Contrast: the axis that KEPT its flatten authority does have one (yesterday's label, new day).
     assert KillPolicy.release_prefix("daily_loss:2026-07-18", facts) == "daily_loss:"
-    assert RiskLimits().max_drawdown_fraction > 0  # the axis itself is still armed for ENTRY blocking
+    # 2026-08-04: the ENTRY-blocking arm is RETIRED too (대표님 — 영구 잠금 설계라 제거). A stored
+    # legacy row still has no auto-release (above), which is why retirement drains it offline once.
+    assert not hasattr(RiskLimits(), "max_drawdown_fraction")
 
 
 def test_every_flatten_prefix_has_a_reachable_release_path() -> None:

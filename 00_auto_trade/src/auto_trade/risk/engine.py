@@ -172,8 +172,6 @@ def evaluate_entry_intent(
         reasons.append("correlation_cluster_unknown")
     if portfolio.daily_pnl <= -(portfolio.equity * limits.max_daily_loss_fraction):
         reasons.append("daily_loss_limit")
-    if portfolio.drawdown_fraction >= limits.max_drawdown_fraction:
-        reasons.append("drawdown_limit")
     if not bracket.usable(
         now, version=portfolio.bracket_version, symbol=intent.symbol
     ):

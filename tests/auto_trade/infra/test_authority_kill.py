@@ -347,26 +347,23 @@ def test_daily_loss_trips_and_releases_next_kst_day(tmp_path) -> None:
     assert next_kst_day.kill_epoch == tripped.kill_epoch
 
 
-def test_drawdown_kill_has_no_auto_release(tmp_path) -> None:
+def test_drawdown_axis_is_retired_and_never_trips(tmp_path) -> None:
+    # 2026-08-04 대표님 지시로 은퇴: 전기간 고점 대비 낙폭 게이트는 해제 경로가 존재할 수 없는
+    # 영구 잠금이었다(회복에 필요한 거래를 자신이 차단). 극단 낙폭 사실이 들어와도 이 정책은
+    # 더 이상 트립하지 않는다 — 일 단위 제동은 daily_loss: 가 소유(다음 KST 날 자동 해제).
     store = _ready_store(tmp_path / "runtime.sqlite3")
-    limits = RiskLimits(max_drawdown_fraction=0.15)
+    limits = RiskLimits()
     tuning = kill_module.KillPolicyTuning()
 
-    tripped = kill_module.KillProducer.evaluate_and_apply(
+    snap = kill_module.KillProducer.evaluate_and_apply(
         store,
-        _facts(drawdown_fraction=0.15),
-        limits,
-        tuning,
-    )
-    recovered_metric = kill_module.KillProducer.evaluate_and_apply(
-        store,
-        _facts(drawdown_fraction=0.0),
+        _facts(drawdown_fraction=0.99),
         limits,
         tuning,
     )
 
-    assert tripped.kill_reason.startswith("drawdown:")
-    assert recovered_metric == tripped
+    assert not snap.kill_entries
+    assert not hasattr(limits, "max_drawdown_fraction")  # 다이얼·필드까지 함께 은퇴(죽은 다이얼 금지)
 
 
 def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:

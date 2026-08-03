@@ -58,7 +58,8 @@ class RiskLimits:
         }
     )
     max_daily_loss_fraction: float = 0.05
-    max_drawdown_fraction: float = 0.15
+    # ``max_drawdown_fraction`` 는 2026-08-04 은퇴 — 전기간 고점 대비 낙폭 게이트는 해제 불가능한
+    # 영구 잠금이었다(infra/kill.py 은퇴 주석 참조). 일 단위 제동 = max_daily_loss_fraction 이 소유.
     # STRUCTURAL FEE FLOOR (2026-07-21 live post-mortem). Sizing is
     # ``quantity = risk_cash / stop_distance``, so a tight stop buys a LARGE notional — and fees
     # scale with notional while the risk budget does not. The round-trip cost expressed in R is
@@ -166,7 +167,6 @@ class RiskLimits:
             "max_total_margin_fraction",
             "liquidation_buffer_fraction",
             "max_daily_loss_fraction",
-            "max_drawdown_fraction",
         )
         for name in unit_fields:
             value = getattr(self, name)

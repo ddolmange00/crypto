@@ -339,7 +339,6 @@ def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
         (_edge(), _feasibility(quality=FeasibilityQuality.DEGRADED), _portfolio(), "execution_not_feasible"),
         (_edge(), _feasibility(), _portfolio(kill=True), "kill_entries"),
         (_edge(), _feasibility(), _portfolio(daily=-600.0), "daily_loss_limit"),
-        (_edge(), _feasibility(), _portfolio(drawdown=0.2), "drawdown_limit"),
     ),
 )
 def test_hard_eligibility_gates_are_independent_of_kelly(edge, feasibility, portfolio, reason):

@@ -39,8 +39,6 @@
   "_3_손실_차단": "여기 걸리면 신규 진입이 막힌다(kill)",
   "risk.max_daily_loss_fraction": 0.05,
   "_risk.max_daily_loss_fraction": "일일 손실 5% 도달 시 당일 진입 차단. 범위 (0,1].",
-  "risk.max_drawdown_fraction": 0.15,
-  "_risk.max_drawdown_fraction": "최대 낙폭 15%. 범위 (0,1].",
 
   "_3b_빈도_차단": "10분 창 안에 claim 이 이만큼 쌓이면 폭주로 보고 신규 진입을 막는다(kill). 두 축은 독립이다 — 승자에 계단식 증량(ADD)을 하는 것과 새 포지션을 남발하는 것(ENTRY)은 다른 사건이라 카운터도 임계도 따로 센다(합산하면 정상 불타기가 스스로 진입을 차단한다).",
   "kill.entry_rate_count": 12,

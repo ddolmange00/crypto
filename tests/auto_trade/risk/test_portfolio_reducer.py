@@ -760,11 +760,13 @@ def test_effect_store_peak_sanity_parameter_actually_gates(
     assert reduction.snapshot.drawdown_fraction == pytest.approx(1.0 / 11.0)
 
 
-def test_boot_sanity_breach_preserves_peak_and_arms_drawdown_kill(tmp_path) -> None:
+def test_boot_sanity_breach_preserves_peak_and_the_true_drawdown_fact(tmp_path) -> None:
     # S1 regression: a durable peak that implies a 30% drawdown on a fresh-boot first reduction.
-    # Past the 0.25 sanity band, but the peak is PRESERVED (not discarded), so the true drawdown
-    # flows into KillFacts and the existing drawdown:limit trip (>= 0.15) fires. Under the OLD code
-    # the peak was zeroed (drawdown 0) and the kill was silently muted.
+    # Past the 0.25 sanity band, but the peak is PRESERVED (not discarded), so the TRUE drawdown
+    # flows into KillFacts + the guard reason is persisted for audit. Under the OLD code the peak
+    # was zeroed and the loss silently vanished from every reading.
+    # (2026-08-04: the drawdown:limit KILL trip itself is RETIRED — 영구 잠금 설계, 대표님 지시.
+    # The integrity signal is now the preserved FACT + peak_guard_reason, not a kill.)
     seed = 10_000.0
     path, _, order, _, _ = _filled_entry(tmp_path, seed=seed)
     # equity = seed (mark == entry reference -> zero unrealized), peak set so drawdown is exactly
@@ -788,13 +790,14 @@ def test_boot_sanity_breach_preserves_peak_and_arms_drawdown_kill(tmp_path) -> N
     assert reduction.snapshot.drawdown_fraction == pytest.approx(0.30)
     assert reduction.peak_guard_reason == "peak_sanity_exceeded_preserved"
     assert reduction.peak_guard_reason != "implausible_peak_discarded"
-    # The preserved drawdown arms the existing drawdown:limit kill (0.30 >= 0.15).
+    # Retired axis: even a 30% preserved drawdown trips NOTHING (no permanent latch class) —
+    # the fact is recorded, daily_loss:/rate axes own the actual brakes.
     trip = KillPolicy.trip_reason(
         reduction.kill_facts,
         RiskLimits(),
         KillPolicyTuning(window_minutes=10, count=5),
     )
-    assert trip == "drawdown:limit"
+    assert trip is None
     # Durable peak kept intact for the next reduction (no silent reset).
     assert SqliteEffectStore(path).read_shadow_account().equity_peak == pytest.approx(
         boot_peak

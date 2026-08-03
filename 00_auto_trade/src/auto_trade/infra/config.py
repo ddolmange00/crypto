@@ -175,7 +175,6 @@ NUMERIC_TUNING_KEYS = frozenset(
         "risk.max_symbol_notional_fraction",
         "risk.max_leverage",
         "risk.max_daily_loss_fraction",
-        "risk.max_drawdown_fraction",
         "risk.style_base_r_scalp",
         "risk.style_base_r_day",
         "risk.style_base_r_swing",
@@ -308,7 +307,6 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 정수로 강제되지만 다이얼은 float 로 들어오므로 소비부에서 int() 변환한다.
         "risk.max_leverage": (0.0, 25.0),
         "risk.max_daily_loss_fraction": (0.0, 1.0),
-        "risk.max_drawdown_fraction": (0.0, 1.0),
         # 스타일별 기본 리스크(현재 scalp 0.005 / day 0.01 / swing 0.01). dataclass 가
         # style_base_r <= max_trade_risk_fraction 을 강제하므로 캡을 넘기면 부팅에서 거부된다.
         "risk.style_base_r_scalp": (0.0, 0.5),
