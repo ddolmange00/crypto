@@ -1523,7 +1523,7 @@ function fillWatch(j, silent) {
       <div style="padding:2px 0 6px;font-size:12.5px">집계: <b>${dp.tilt}</b>
         <span style="color:var(--tertiary)">(롱 ${dp.tally.long} · 숏 ${dp.tally.short} · 중립 ${dp.tally.neutral})</span></div>
       ${rows}${fails}
-      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${dp.note || ''}</div></div>`);
+      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${dp.note || ''}${dp.feed && dp.feed.rows ? ` · <b>영구 기록 중</b> — 누적 ${dp.feed.rows.toLocaleString()}행(6심볼 × 5분)` : ' · 영구 기록 대기(수집 데몬 첫 주기 전)'}</div></div>`);
   } else if ($('side-dirpanel')) $('side-dirpanel').innerHTML = '';
   loadWatchAi();
 

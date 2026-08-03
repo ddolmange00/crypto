@@ -602,6 +602,32 @@ def _notifier_loop(state: _NotifierState) -> None:
             state.open_positions = positions
 
 
+_DIRECTION_RECORD_SECONDS = 300.0  # 5분 — LSR/펀딩 5m 프린트와 정렬(그보다 잘게 받아도 새 값 없음)
+
+
+def _direction_recorder_loop() -> None:
+    """방향 데이터 상시 수집 데몬 (대표님 2026-08-02: "데이터만 남겨줘 실시간으로 — 나중에
+    이 데이터로 전략 수립·시나리오·진입 배선"). 6심볼 × 전 축을 5분마다 append-only 원장에
+    기록한다. 실패는 다음 주기에 재시도(데몬은 죽지 않는다) — 성공/실패는 desk 로그에 남는다."""
+    import desk_data
+    time.sleep(15.0)  # 부팅 직후 혼잡 회피
+    while True:
+        wrote = 0
+        try:
+            for symbol in desk_data.SYMBOLS:
+                try:
+                    panel = desk_data.direction_panel(symbol)
+                    if panel.get("available"):
+                        wrote += desk_data.record_direction_feed(symbol, panel)
+                except Exception as exc:
+                    print(f"direction-recorder {symbol} failed: {type(exc).__name__}: {exc}", flush=True)
+            if wrote:
+                print(f"direction-recorder: {wrote} rows appended", flush=True)
+        except Exception as exc:
+            print(f"direction-recorder loop error: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(_DIRECTION_RECORD_SECONDS)
+
+
 # 구 내장 셸(대시보드 시대)은 제거(2026-08-01 via-negativa) — UI SSOT = desk_ui.html.
 _SHELL_HTML = (
     "<!DOCTYPE html><html lang=\"ko\"><meta charset=\"utf-8\"><body style=\"background:#0A0E14;color:#E8E4D8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh\"><div><h2>UI 파일이 없습니다</h2><p>scripts/ops/desk_ui.html 이 없어 임시 화면을 표시합니다 — git 복원이 필요합니다.</p></div></body></html>"
@@ -914,6 +940,7 @@ def serve() -> None:
     server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
     state = _NotifierState()
     threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
+    threading.Thread(target=_direction_recorder_loop, daemon=True, name="direction-recorder").start()
     print(f"crypto desk on http://{DESK_HOST}:{DESK_PORT} (data: crypto_reader in-process)")
     server.serve_forever()
 

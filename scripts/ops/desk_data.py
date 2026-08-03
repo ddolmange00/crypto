@@ -1533,8 +1533,9 @@ _QUADRANT_KR = {
 _FLOW_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observations.sqlite3"
 
 
-def _axis(label, value, read, lean="neutral"):
-    return {"label": label, "value": value, "read": read, "lean": lean}
+def _axis(label, value, read, lean="neutral", raw=None):
+    """한 축 = 표시(label/value/read/lean) + 기록용 숫자 원값(raw — 나중 전략 수립·백테스트 조인축)."""
+    return {"label": label, "value": value, "read": read, "lean": lean, "raw": raw}
 
 
 def _basis_axis(symbol: str):
@@ -1546,12 +1547,12 @@ def _basis_axis(symbol: str):
     read = ("선물이 현물보다 비쌈(콘탱고) — 롱 과열 쪽" if bp > 5
             else "선물이 현물보다 쌈(백워데이션) — 공포·숏 우위 쪽" if bp < -5
             else "현물-선물 괴리 미미(±5bp 안)")
-    axes = [_axis("현물-선물 괴리(basis)", f"{bp:+.1f}bp", read, lean)]
+    axes = [_axis("현물-선물 괴리(basis)", f"{bp:+.1f}bp", read, lean, raw=bp)]
     f_lean = "short" if funding >= 0.0005 else "long" if funding <= -0.0005 else "neutral"
     f_read = ("롱이 비용을 내는 중(롱 크라우딩) — 역풍" if funding >= 0.0005
               else "숏이 비용을 내는 중(숏 크라우딩) — 역풍" if funding <= -0.0005
               else "펀딩 중립(±0.05% 안)")
-    axes.append(_axis("펀딩비", f"{funding * 100:+.4f}%", f_read, f_lean))
+    axes.append(_axis("펀딩비", f"{funding * 100:+.4f}%", f_read, f_lean, raw=funding))
     return axes
 
 
@@ -1563,7 +1564,7 @@ def _lsr_axes(symbol: str):
     read = ("개미 롱 극단(≥2.5) — 역발상 숏 신호권" if ratio >= 2.5
             else "개미 숏 극단(≤0.4) — 역발상 롱 신호권" if ratio <= 0.4
             else "롱/숏 계좌비 중립권")
-    axes.append(_axis("개미 롱/숏 비율(LSR)", f"{ratio:.2f}", read, lean))
+    axes.append(_axis("개미 롱/숏 비율(LSR)", f"{ratio:.2f}", read, lean, raw=ratio))
     t = _get_json(f"{_PUBLIC_REST}/futures/data/topLongShortPositionRatio?symbol={symbol}&period=5m&limit=1")
     top = float(t[0]["longShortRatio"])
     gap = math.log(ratio / top) if ratio > 0 and top > 0 else 0.0
@@ -1571,7 +1572,7 @@ def _lsr_axes(symbol: str):
               else "개미가 상위 트레이더보다 숏에 몰림 — 개미 편향 경계" if gap < -0.15
               else "개미-상위 포지션 정렬(괴리 작음)")
     axes.append(_axis("상위 트레이더 비율(top)", f"{top:.2f} · 괴리 {gap:+.2f}",
-                      g_read, "neutral"))
+                      g_read, "neutral", raw=gap))
     return axes
 
 
@@ -1584,7 +1585,7 @@ def _dvol_axis(symbol: str):
     read = ("옵션시장 기대 변동성 높음(>60) — 급변 경계" if dvol > 60
             else "기대 변동성 낮음(<35) — 압축 후 확장 경계" if dvol < 35
             else "기대 변동성 보통")
-    return [_axis("DVOL(옵션 기대변동성)", f"{dvol:.1f}", read, "neutral")]
+    return [_axis("DVOL(옵션 기대변동성)", f"{dvol:.1f}", read, "neutral", raw=dvol)]
 
 
 def _iv_spread_axis(symbol: str):
@@ -1625,7 +1626,7 @@ def _iv_spread_axis(symbol: str):
     read = ("풋(하락 보험)이 비쌈 — 옵션시장 하락 공포" if spread > 5
             else "콜이 비쌈 — 옵션시장 상승 베팅 우위" if spread < -2
             else "풋-콜 균형")
-    return [_axis("풋-콜 IV 스프레드(10% OTM)", f"{spread:+.1f}%p", read, lean)]
+    return [_axis("풋-콜 IV 스프레드(10% OTM)", f"{spread:+.1f}%p", read, lean, raw=spread)]
 
 
 def _kimchi_axis(symbol: str):
@@ -1644,7 +1645,7 @@ def _kimchi_axis(symbol: str):
     read = ("김프 과열(>5%) — 한국 리테일 탐욕, 고점 경계" if prem > 5
             else "역프(<-1%) — 리테일 공포, 바닥권 신호로 자주 언급" if prem < -1
             else "김프 평온(통상 0~3%)")
-    return [_axis("김치프리미엄", f"{prem:+.2f}%", read, lean)]
+    return [_axis("김치프리미엄", f"{prem:+.2f}%", read, lean, raw=prem)]
 
 
 def _fng_axis():
@@ -1655,7 +1656,7 @@ def _fng_axis():
     read = ("극단 공포(≤20) — 역발상 매수 구간으로 자주 언급" if value <= 20
             else "극단 탐욕(≥80) — 고점 경계" if value >= 80
             else f"{row.get('value_classification', '')} 구간")
-    return [_axis("공포탐욕지수", f"{value}", read, lean)]
+    return [_axis("공포탐욕지수", f"{value}", read, lean, raw=float(value))]
 
 
 def _oi_quadrant_axis(symbol: str):
@@ -1689,8 +1690,9 @@ def _oi_quadrant_axis(symbol: str):
     return [_axis(
         "미결제약정×가격 4상한",
         f"OI {d_oi:+.2f}% · 가격 {d_px:+.2f}% ({span_min}분)",
-        f"{kr} — OI 증가+가격 상승=신규 롱, OI 감소+가격 상승=숏 커버 등 4상한 해석",
+        f"{kr} — OI 증가+가격 상승=신규 롱, OI 감소+가격 상승=숏 커버 등 4상한 해석 · 상한={quad}",
         lean,
+        raw=d_oi,
     )]
 
 
@@ -1739,8 +1741,69 @@ def direction_panel(symbol: str = "BTCUSDT") -> dict:
                   "neutral": sum(1 for a in axes if a["lean"] == "neutral")},
         "tilt": tilt,
         "failures": failures,
+        "feed": direction_feed_stats(),
         "note": "전 축 무키 공개 데이터 · 표시/AI 판독용 — 봇 매매 판정과 무관",
     }
+
+
+# ── 방향 데이터 영구 기록 (2026-08-02 대표님: "데이터만 남겨줘 실시간으로 — 나중에 GPU 업글
+# 후 이 데이터로 전략 수립·시나리오·진입 배선") ──────────────────────────────────────────
+# append-only sqlite 시계열. raw(숫자 원값)가 후속 학습·백테스트 조인축이고, 표시 문자열은
+# 사람 검수용 사본이다. 기록 주체 = desk 백그라운드 데몬(crypto_desk._direction_recorder_loop).
+_DIRECTION_FEED_DB = PROJECT_ROOT / "data" / "direction_feed" / "direction_feed.sqlite3"
+
+
+def record_direction_feed(symbol: str, panel: dict) -> int:
+    """패널 1회 수집분을 시계열 원장에 append — 반환 = 이번에 쓴 행 수."""
+    _DIRECTION_FEED_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(_DIRECTION_FEED_DB), timeout=5.0)
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS direction_axes (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                observed_at REAL NOT NULL,
+                symbol TEXT NOT NULL,
+                axis TEXT NOT NULL,
+                raw REAL,
+                value_text TEXT NOT NULL,
+                lean TEXT NOT NULL,
+                read TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_direction_axes_sym_t "
+            "ON direction_axes(symbol, axis, observed_at)"
+        )
+        now = time.time()
+        rows = [
+            (now, symbol, a["label"], a.get("raw"), a["value"], a["lean"], a["read"])
+            for a in (panel.get("axes") or [])
+        ]
+        conn.executemany(
+            "INSERT INTO direction_axes (observed_at, symbol, axis, raw, value_text, lean, read) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+        return len(rows)
+    finally:
+        conn.close()
+
+
+def direction_feed_stats() -> dict:
+    """기록 현황(관찰탭 표시용) — 총 행수·최근 기록 시각."""
+    if not _DIRECTION_FEED_DB.exists():
+        return {"rows": 0, "last_at": None}
+    conn = sqlite3.connect(f"file:{_DIRECTION_FEED_DB}?mode=ro", uri=True, timeout=2.0)
+    try:
+        total, last = conn.execute(
+            "SELECT COUNT(*), MAX(observed_at) FROM direction_axes"
+        ).fetchone()
+        return {"rows": int(total or 0), "last_at": last}
+    except sqlite3.OperationalError:
+        return {"rows": 0, "last_at": None}
+    finally:
+        conn.close()
 
 
 _OLLAMA_URL = "http://localhost:11434/api/generate"
