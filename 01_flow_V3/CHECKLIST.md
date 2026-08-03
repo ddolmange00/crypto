@@ -90,6 +90,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 15 | "볼린저·SMC·일목·볼륨 프로파일 등 고급 지표 싹 조사" → 조사문서 §3 "이거 읽고 진행하자" (2026-08-02 조사 · 08-04 진행 판정) | 🟡 | 조사 = [`ADVANCED_INDICATORS_RESEARCH.md`](03_strategy/ADVANCED_INDICATORS_RESEARCH.md)(`cec72091`). 진행 이행 ✅: **P1 3종**(GK+RS 변동성 organ+영속+hazard 사이징 4축 · 분기시 쿨오프 defer+다이얼 · 라운드넘버 levels 별도 파티션+query 헬퍼) + **P2 3종+α**(일목·돈치안·현물 CVD·괴리·시간대 변동성 — 데스크 방향 데몬 5축, 기록 전용·lean 정직 표기, 라이브 probe 5축 실값) + **금지 등재**(WEAPON_FORMAT §7-b + deep-review `banned_indicators` 렌즈) + 데스크 침묵 폴백 수술 — [증거](../pipeline/results/session_20260804_advanced_indicators_p1p2_impl.md). 잔여: 봇측 발효 = 🔒재시작 승인(행 12 게이트) · aggTrades(§3-4) = 새 컴퓨터 결정 대기 · 2렌즈 교차검수 = 인프라 회복 후(self-reviewed 표기) |
 
+| 16 | "앱 켜면 돌아가고 앱 끄면 다시 꺼지게 — 억지로 상시 켜두지 말 것(CPU)" (2026-08-04) | ✅ | 앱 수명주기 결합 완결: 기동 절반 = 기존 `--ensure`(데스크 + kill 래치 활성 시 관측모드 봇 자동기동) · **종료 절반 신설 = `crypto_desk.py --teardown`**(셸 `applicationWillTerminate` 훅 — 봇은 **열린 포지션 0일 때만** 종료(보호 지속 도리)·레거시 대시보드·데스크 순, 서명 없는 포트 불간섭·타 프로젝트 hard-exclude). 구 "봇·데스크 독립 프로세스 불변식"은 이 지시로 폐기(셸 주석 갱신). 실측 = teardown 1회 실행으로 봇·대시보드·데스크 전부 종료(STOCKBOT 무접촉)·앱 재빌드 완료. 결과: 현재 전 프로세스 OFF — 앱을 켜는 순간부터만 데이터 수집·표시 |
+
 ## 갱신 규칙
 
 1. 대표님이 새 구조·기능·정리 지시를 내리면 이 표에 **의도 단위 한 줄**을 추가한다.

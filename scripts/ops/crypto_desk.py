@@ -945,6 +945,52 @@ def serve() -> None:
     server.serve_forever()
 
 
+def _teardown() -> int:
+    """앱 종료 훅 (대표님 2026-08-04: "앱 켜면 돌아가고 앱 끄면 다시 꺼지게 — CPU 안 터지게").
+
+    앱 수명주기 결합의 종료 절반: 셸이 종료 직전 이 CLI 를 분리 프로세스로 띄운다(--ensure 의
+    거울). 종료 순서와 도리:
+      ① 봇 — **열린 포지션이 있으면 남긴다**(보호 SL/TP 시뮬·관리 루프가 계속 돌아야 한다.
+        kill=진입 차단이지 탈출 차단 아님과 같은 도리 — 앱을 닫았다고 보호를 죽이지 않는다).
+        포지션 0 이면 graceful 종료(crypto_ctl.stop_bot — SIGTERM→유예→SIGKILL escalate 내장,
+        타 프로젝트 hard-exclude 소유증명 포함).
+      ② 레거시 대시보드(:9102) — 떠 있으면 같이 내린다(은퇴 표면).
+      ③ 데스크 자신 — 서명 헤더로 소유를 증명한 포트 점유자만 SIGTERM. 마지막에 내리는 이유:
+        ①②가 데스크의 reader 를 쓰지는 않지만, 실패 메시지를 남길 표면을 먼저 죽이지 않는다.
+    """
+    import signal as _signal
+
+    import crypto_ctl
+
+    exit_code = 0
+    positions = crypto_ctl.open_positions()
+    if positions:
+        print(
+            f"teardown: 열린 포지션 {positions}건 — 봇은 보호 지속을 위해 남깁니다"
+            " (포지션 정리 후 ./ctl bot stop)",
+            file=sys.stderr,
+        )
+    else:
+        exit_code |= crypto_ctl.stop_bot(crypto_ctl.DEFAULT_GRACE_SEC, False)
+    exit_code |= crypto_ctl.stop_dash(crypto_ctl.DEFAULT_GRACE_SEC, False)
+    if _port_in_use(DESK_PORT):
+        if _desk_owns_port(DESK_PORT):
+            for pid in crypto_ctl.port_listener_pids(DESK_PORT):
+                try:
+                    os.kill(pid, _signal.SIGTERM)
+                    print(f"teardown: desk PID {pid} SIGTERM")
+                except OSError as exc:
+                    print(f"teardown: desk PID {pid} 종료 실패 ({exc})", file=sys.stderr)
+                    exit_code |= 1
+        else:
+            # 서명 없는 점유자 = 남의 프로세스 — 건드리지 않는다(스푸핑/오탐 양쪽 방어).
+            print(
+                f"teardown: port {DESK_PORT} 점유자가 데스크 서명이 없어 건드리지 않습니다",
+                file=sys.stderr,
+            )
+    return exit_code
+
+
 def _ensure_observe_mode_bot() -> None:
     """앱 실행 시 관측모드 자동 기동 (대표님 명시 지시 2026-08-01: "앱 켜면 봇 실행 안 되고
     있었으면 관측모드로 자동 봇 실행").
@@ -981,7 +1027,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="CRYPTO desktop control desk")
     parser.add_argument("--ensure", action="store_true",
                         help="already-running이면 0 종료, 아니면 분리 기동(런처 전용)")
+    parser.add_argument("--teardown", action="store_true",
+                        help="앱 종료 훅 — 봇(포지션 0일 때)·대시보드·데스크를 전부 내린다")
     args = parser.parse_args()
+    if args.teardown:
+        raise SystemExit(_teardown())
     if args.ensure:
         # (2026-08-01) 대시보드 자동 기동 제거 — 데이터는 reader 인프로세스 직독.
         if _port_in_use(DESK_PORT):
