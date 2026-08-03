@@ -25,6 +25,9 @@ CORE_FIELD_NAMES = (
 TOP_LONG_SHORT_RATIO_FIELD = "top_long_short_ratio"
 CROWD_TOP_DIVERGENCE_FIELD = "crowd_top_divergence"
 CROWD_TOP_DIVERGENCE_Z_FIELD = "crowd_top_divergence_z"
+# basis 축(2026-08-02): premiumIndex 응답의 현물 지수가 — CORE 계약 밖 additive 필드
+# (요건 미선언 = 부재/실패가 어떤 게이트도 흔들지 않는다). basis = (mark-index)/index.
+INDEX_PRICE_FIELD = "index_price"
 
 __all__ = [
     "CORE_FIELD_NAMES",

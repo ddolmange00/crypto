@@ -130,6 +130,11 @@ _KLINE_PRICE_FIELDS = (
 _PREMIUM_FIELD_KEYS = (
     ("mark_price", "markPrice"),
     ("funding_rate", "lastFundingRate"),
+    # basis 축(2026-08-02 대표님 방향 데이터 확장): 같은 응답이 이미 싣고 오는 현물 지수가를
+    # 그대로 필드로 승격 — 추가 요청 0. basis = (mark − index) / index 는 소비자가 계산한다
+    # (콘탱고=과열 롱 크라우딩 / 백워데이션=공포). 리플레이 transport 는 이 키의 역사 소스가
+    # 없어 생략하는데(transport.py:542 주석), 필드 게이트가 부재를 자연 처리한다(요건 미선언).
+    ("index_price", "indexPrice"),
 )
 # Top-of-book wire keys for /fapi/v1/ticker/bookTicker (single-symbol object):
 # string bidPrice/bidQty/askPrice/askQty plus a ms ``time`` (Binance USD-M docs).

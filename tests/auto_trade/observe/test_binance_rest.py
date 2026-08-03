@@ -687,7 +687,10 @@ def test_core_fields_flow_through_builder_quality_gate_to_healthy_snapshot() -> 
     source = BinancePublicRestSource(transport=_happy_transport())
     fields = _collect_core_fields(source)
 
-    assert set(fields) == set(CORE_FIELD_NAMES)
+    # CORE 는 전부 있어야 하고, additive(index_price — 2026-08-02 basis 축)는 CORE 계약을
+    # 오염시키지 않는다: 존재는 허용하되 CORE 집합의 부분집합 여부로는 검사하지 않는다.
+    assert set(CORE_FIELD_NAMES) <= set(fields)
+    assert set(fields) - set(CORE_FIELD_NAMES) <= {"index_price"}
 
     snapshot = build_symbol_snapshot(
         symbol="BTCUSDT",
@@ -702,7 +705,8 @@ def test_core_fields_flow_through_builder_quality_gate_to_healthy_snapshot() -> 
     )
 
     assert snapshot.data_health.state is DataHealthState.HEALTHY
-    assert set(snapshot.fields) == set(CORE_FIELD_NAMES)
+    assert set(CORE_FIELD_NAMES) <= set(snapshot.fields)
+    assert set(snapshot.fields) - set(CORE_FIELD_NAMES) <= {"index_price"}
     assert snapshot.fields["mark_price"].value == pytest.approx(63990.45292029)
     # Oldest required field event_time (taker ratio row) bounds the watermark.
     assert snapshot.coherent_watermark == TAKER_LATEST_TS

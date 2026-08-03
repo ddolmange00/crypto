@@ -206,7 +206,15 @@ class ForceOrderCollector:
         while not self._stop.is_set():
             try:
                 async with websockets.connect(
-                    self._url, ping_interval=20, ping_timeout=20, close_timeout=5
+                    self._url,
+                    ping_interval=20,
+                    # 2026-08-02 플랩 수술: 실측 connected 52 vs disconnected 221 의 주범이
+                    # keepalive ping timeout(=pong 20s 요구)이었다. 조용한 스트림 + 순간 지연에
+                    # 20s 는 과민 — 죽은 링크 감지는 60s 로도 충분하고(다음 ping 주기 안),
+                    # 잦은 자가 절단이 오히려 재연결 1분 blind(covered_since 에폭)를 양산해
+                    # fade 6무기의 캐스케이드 방어를 상시 무효화했다.
+                    ping_timeout=60,
+                    close_timeout=5,
                 ) as connection:
                     logger.info("force-order stream connected url=%s", self._url)
                     backoff = _RECONNECT_BACKOFF_START
