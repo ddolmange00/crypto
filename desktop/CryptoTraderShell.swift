@@ -29,9 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
 
         // 2026-08-01 대표님: "화면이 너무 작아" — UI 풀블리드 폭(1560) 정합.
         // 목표 1560x980, 단 화면(visibleFrame)보다 크면 화면에 맞게 클램프(작은 모니터 안전).
-        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1560, height: 980)
-        let w = min(1560, visible.width - 24)
-        let h = min(980, visible.height - 24)
+        // 2026-08-04 가독성 개편: 정보 밀도가 커져 기본 창을 넓힌다(화면보다 크면 클램프 불변).
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1760, height: 1040)
+        let w = min(1760, visible.width - 24)
+        let h = min(1040, visible.height - 24)
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: w, height: h),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],

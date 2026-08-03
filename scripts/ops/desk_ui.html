@@ -13,20 +13,24 @@
    P3 density tiers·empty copy·motion budget
 */
 :root {
-  --bg: #000000;
-  --surface: #161618;
-  --surface-2: #26262A;
-  --surface-3: #1C1C1E;
-  --sep: rgba(84, 84, 88, 0.42);
-  --label: #F5F5F7;
-  --secondary: rgba(235, 235, 245, 0.6);
-  --tertiary: rgba(235, 235, 245, 0.3);
-  --rise: #FF453A;
-  --fall: #0A84FF;
-  --good: #30D158;
+  /* 2026-08-04 전면 개편 — 순흑(#000) 단일면 → 그라파이트 램프.
+     장시간 관제(수 시간 응시)라 다크 유지가 물리적으로 옳다(눈부심·차트 대비·신호색 발광).
+     대신 순흑의 병(면 분리가 hairline 하나에 전부 의존 → 전 요소 동일 무게 → 위계 붕괴)을
+     램프 3단 + 강화된 위계로 고친다. 배경에 미세 냉색 채도(hue 235)로 값싼 회색을 피한다. */
+  --bg: #0B0C10;
+  --surface: #14161C;
+  --surface-2: #1D2028;
+  --surface-3: #101218;
+  --sep: rgba(148, 155, 175, 0.16);
+  --label: #F2F3F7;
+  --secondary: rgba(226, 230, 242, 0.66);
+  --tertiary: rgba(226, 230, 242, 0.38);
+  --rise: #FF5449;      /* 상승·롱 (국장 관례: 빨강=상승) */
+  --fall: #3B96FF;      /* 하락·숏 */
+  --good: #34D178;
   --warn: #FFD60A;
-  --accent-line: rgba(245, 245, 247, 0.12);
-  --rail-w: 132px;
+  --accent-line: rgba(148, 155, 175, 0.14);
+  --rail-w: 138px;
   --sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   color-scheme: dark;
@@ -148,34 +152,35 @@ button { transition: transform 100ms ease-out, background-color 140ms ease, colo
   .cols, .cols.half, .cols.thirds { grid-template-columns: 1fr; }
 }
 
-/* KPI strip — fixed slots, no wrap cascade */
+/* KPI strip — fixed slots, no wrap cascade. 개편: 라벨↑(11.5px)·값↑·행간 호흡 확보 */
 .strip {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(100px, 1fr);
-  gap: 0; padding: 6px 0 12px; overflow-x: auto;
-  border-bottom: 1px solid var(--accent-line); margin-bottom: 12px;
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(108px, 1fr);
+  gap: 0; padding: 10px 0 14px; overflow-x: auto;
+  border-bottom: 1px solid var(--accent-line); margin-bottom: 14px;
 }
 .strip .cell {
-  display: flex; flex-direction: column; gap: 2px; padding: 4px 14px 4px 0;
+  display: flex; flex-direction: column; gap: 3px; padding: 4px 16px 4px 0;
   border-right: 1px solid var(--accent-line); min-width: 0;
 }
 .strip .cell:last-child { border-right: none; }
-.strip .k { font-size: 10.5px; color: var(--tertiary); white-space: nowrap; }
-.strip .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+.strip .cell + .cell { padding-left: 16px; }
+.strip .k { font-size: 11.5px; color: var(--tertiary); white-space: nowrap; letter-spacing: 0.01em; }
+.strip .v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.strip .v.hero { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+.strip .v.hero { font-size: 27px; font-weight: 700; letter-spacing: -0.022em; }
 .strip .v.sm { font-size: 12.5px; font-weight: 500; white-space: normal; }
 
-/* Density tiers */
-.card { background: var(--surface); border-radius: 11px; padding: 12px 14px; min-width: 0; }
-.card.t1 { padding: 14px 16px; }
-.card.t2 { padding: 10px 12px; background: transparent; border: 1px solid var(--accent-line); }
-.card.t3 { padding: 8px 10px; background: var(--surface-3); }
-.card h3 { font-size: 11.5px; font-weight: 600; color: var(--secondary); margin-bottom: 8px;
-  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.card h3 .note { font-weight: 400; color: var(--tertiary); font-size: 11px; }
+/* Density tiers — 개편: 섹션 제목이 진짜 제목으로 읽히게(크기·색·간격 승격) */
+.card { background: var(--surface); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.card.t1 { padding: 16px 18px; }
+.card.t2 { padding: 12px 14px; background: transparent; border: 1px solid var(--accent-line); }
+.card.t3 { padding: 10px 12px; background: var(--surface-3); }
+.card h3 { font-size: 13px; font-weight: 600; color: var(--label); margin-bottom: 10px;
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; letter-spacing: -0.006em; }
+.card h3 .note { font-weight: 400; color: var(--tertiary); font-size: 11.5px; }
 /* 고급화 hairline — 다크에서 면 분리는 그림자보다 미세 보더가 정갈하다 */
-.card { border: 1px solid rgba(255, 255, 255, 0.045); }
-tbody tr:hover td, table tr:hover td { background: rgba(255, 255, 255, 0.018); }
+.card { border: 1px solid rgba(255, 255, 255, 0.05); }
+tbody tr:hover td, table tr:hover td { background: rgba(255, 255, 255, 0.022); }
 .toolbar { border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
 
 /* 데스크 브리핑 리드 — 산문 서사(표·칩 그리드와 다른 읽기 리듬) */
@@ -324,6 +329,56 @@ details.fold[open] > summary::before { content: '▾ '; }
 .cal-grid .day .ev.soon { background: rgba(255, 69, 58, 0.15); color: var(--rise); }
 .cal-list { margin-top: 10px; }
 
+/* ── 2026-08-04 관찰탭 존 아키텍처 — 사이드 적층 폐지, 풀폭 밴드 ── */
+
+/* 표 지브라 — 밀도 높은 표에서 행 추적을 눈이 아니라 배경이 해준다 */
+table.zb tr:nth-child(even) td { background: rgba(255, 255, 255, 0.018); }
+td, th { line-height: 1.45; }
+
+/* 판독 밴드 — 방향 판독 + AI 판독을 나란히(같은 질문에 대한 두 답) */
+.duo { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 12px; align-items: stretch; }
+@media (max-width: 1250px) { .duo { grid-template-columns: 1fr; } }
+
+/* 방향 데이터 — 축 타일 그리드(구 사이드 15행 적층의 대체). 한 타일 = 한 축의 전부:
+   라벨 · lean · 값 · 미터(정규화 시각화) · 판독문. read 는 2줄 클램프 + title 전문. */
+.axes { display: grid; grid-template-columns: repeat(auto-fill, minmax(238px, 1fr)); gap: 8px; }
+.axis { background: var(--surface); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px;
+  padding: 10px 12px 9px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.axis .hd { display: flex; align-items: center; gap: 6px; }
+.axis .hd .lb { font-size: 11.5px; color: var(--secondary); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; flex: 1; min-width: 0; }
+.axis .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--tertiary); }
+.axis .dot.long { background: var(--rise); box-shadow: 0 0 6px rgba(255, 84, 73, 0.55); }
+.axis .dot.short { background: var(--fall); box-shadow: 0 0 6px rgba(59, 150, 255, 0.55); }
+.axis .vl { font: 600 15px/1.25 var(--mono); letter-spacing: -0.01em; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.axis .vl .side { font: 500 11px var(--sans); margin-left: 5px; }
+.axis .rd { font-size: 11px; line-height: 1.5; color: var(--tertiary);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* 미터 — 중심 눈금(중립) 대비 좌우 채움. 축의 raw 를 표시 전용으로 정규화한다(판정 아님). */
+.meter { position: relative; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.meter .tick { position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px;
+  background: rgba(226, 230, 242, 0.28); }
+.meter .fill { position: absolute; top: 0; bottom: 0; border-radius: 2px; }
+.meter.pos .fill { background: var(--rise); }
+.meter.neg .fill { background: var(--fall); }
+.meter.flat .fill { background: rgba(226, 230, 242, 0.4); }
+/* 축 그룹 라벨 — 그리드 전폭 행 */
+.axgroup { grid-column: 1 / -1; font-size: 11px; font-weight: 600; color: var(--tertiary);
+  letter-spacing: 0.02em; padding: 6px 2px 0; display: flex; align-items: baseline; gap: 8px; }
+.axgroup:first-child { padding-top: 0; }
+.axgroup .ln { flex: 1; height: 1px; background: var(--accent-line); align-self: center; }
+
+/* 집계 기울기 요약 — 판독 밴드 안 미니 스택 바 */
+.tiltbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--surface-2); }
+.tiltbar i { display: block; height: 100%; }
+.tiltbar .L { background: var(--rise); } .tiltbar .S { background: var(--fall); }
+.tiltbar .N { background: rgba(226, 230, 242, 0.10); }
+
+/* 하단 2단 — 레벨·도면(좌) / 수급·근거(우) 균형 분할 */
+.cols.watch-bottom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 1250px) { .cols.watch-bottom { grid-template-columns: 1fr; } }
+
 </style>
 </head>
 <body>
@@ -395,11 +450,9 @@ details.fold[open] > summary::before { content: '▾ '; }
       </div>
       <div class="content">
         <div class="strip" id="watch-strip"></div>
-        <div id="watch-desc" style="margin:-6px 4px 12px;font-size:13px;color:var(--secondary);max-width:110ch"></div>
-        <div class="cols">
-          <div class="col" id="watch-main"><div class="empty"><h3>불러오는 중…</h3></div></div>
-          <div class="col" id="watch-side"></div>
-        </div>
+        <div id="watch-desc" style="margin:-6px 4px 14px;font-size:13px;color:var(--secondary);max-width:110ch"></div>
+        <!-- 2026-08-04 존 아키텍처: 사이드 적층 폐지 — 판독 밴드 → 방향 축 그리드 → 차트 → 하단 2단 -->
+        <div id="watch-main" style="display:flex;flex-direction:column;gap:12px"><div class="empty"><h3>불러오는 중…</h3></div></div>
       </div>
     </section>
 
@@ -724,7 +777,9 @@ async function boot() {
   setTimeout(() => {
     $('boot').classList.add('done');
     $('app').classList.add('on');
-    go('hub');
+    // 해시 딥링크(#watch 등) — 새로고침·QA 시 마지막 페이지로 직행. 미지정/미지 해시 = 허브.
+    const dest = (location.hash || '').slice(1);
+    go(LOADERS[dest] ? dest : 'hub');
   }, wait);
 }
 
@@ -1403,47 +1458,55 @@ function loadWatch(keepSkeleton) {
 function buildWatchSkeleton() {
   tvKey = '';
   showTv = true;  // 대표님 스펙: TradingView 패널 상시(숨기지 않음)
+  // 2026-08-04 존 아키텍처(가독성 개편): ①판독 밴드(방향+AI 나란히) ②방향 데이터 = 풀폭 축 타일
+  // 그리드(구 사이드 15행 적층 폐지) ③봇 시야 차트 풀폭 ④TV ⑤하단 2단(자리·레벨 | 수급·근거)
   $('watch-main').innerHTML = `
-    <!-- 수치 지표는 맨 위(대표님 2026-08-01) — TF 수급은 우측 패널(방향 판독 근거 곁으로) -->
-    <div class="cols half">
-      <div class="col"><div class="card t2"><h3>모멘텀 RSI(14)</h3><div id="side-momentum"></div></div></div>
-      <div class="col"><div id="side-deriv"></div></div>
+    <div class="duo">
+      <div id="side-direction"></div>
+      <div id="side-ai"></div>
     </div>
+    <div id="side-dirpanel"></div>
     <div class="card t1">
       <h3>봇 시야 차트 <span class="note" id="chart-note"></span>
         <span class="grow btnrow">
           ${Object.keys(TF_KR).map(tf => `<button class="btn mini ${tf === curTf ? 'onx' : ''}" onclick="setTf('${tf}')">${TF_KR[tf]}</button>`).join('')}
         </span></h3>
-      <canvas id="bot-chart" style="width:100%;height:330px"></canvas>
+      <canvas id="bot-chart" style="width:100%;height:360px"></canvas>
       <div style="font-size:11px;color:var(--tertiary);margin-top:6px" id="chart-legend"></div>
     </div>
     <div class="card" id="tv-card" style="padding:0;overflow:hidden">
       <div style="padding:8px 12px;font-size:11.5px;color:var(--secondary);border-bottom:1px solid var(--accent-line)">TradingView · 그리기 도구</div>
       <div id="tv-box" style="height:520px"></div>
     </div>
-    <div class="card t3"><h3>봇 판정 근거 <span class="note">마지막 관측</span></h3><div id="side-evidence"></div></div>`;
-  $('watch-side').innerHTML = `
-    <div id="side-direction"></div>
-    <div id="side-ai"></div>
-    <div id="side-dirpanel"></div>
-    <div class="card t3"><h3>TF 수급 <span class="note">체결 델타 — 방향 판독의 재료</span></h3><div id="side-flow"></div></div>
-    <div id="side-plan"></div>
-    <div class="card t2"><h3>구조 레벨 <span class="note">1h+ 앵커</span></h3><div id="lv-structural"></div></div>
-    <div class="card t3"><h3>단기 레벨 <span class="note">참고(구조 판정 안 씀)</span></h3><div id="lv-micro"></div></div>`;
+    <div class="cols watch-bottom">
+      <div class="col">
+        <div id="side-plan"></div>
+        <div class="card t2"><h3>구조 레벨 <span class="note">1h+ 앵커 — 봇 판정이 실제로 무는 좌표</span></h3><div id="lv-structural"></div></div>
+        <div class="card t3"><h3>단기 레벨 <span class="note">참고(구조 판정 안 씀)</span></h3><div id="lv-micro"></div></div>
+      </div>
+      <div class="col">
+        <div class="cols half" style="gap:10px">
+          <div class="col"><div class="card t2"><h3>모멘텀 RSI(14)</h3><div id="side-momentum"></div></div></div>
+          <div class="col"><div id="side-deriv"></div></div>
+        </div>
+        <div class="card t3"><h3>TF 수급 <span class="note">체결 델타 — 방향 판독의 재료</span></h3><div id="side-flow"></div></div>
+        <div class="card t3"><h3>봇 판정 근거 <span class="note">마지막 관측</span></h3><div id="side-evidence"></div></div>
+      </div>
+    </div>`;
 }
 let aiFetchedFor = '';
 async function loadWatchAi() {
   if (!$('side-ai')) return;
   if (aiFetchedFor === curSym) return;   // 심볼당 1회(서버 캐시 5분 — 폴링마다 재요청 안 함)
   aiFetchedFor = curSym;
-  $('side-ai').innerHTML = `<div class="card t1"><h3>AI 방향 판독 <span class="note">로컬 AI · 참고용</span></h3>
+  $('side-ai').innerHTML = `<div class="card t1" style="height:100%"><h3>AI 방향 판독 <span class="note">로컬 AI · 참고용</span></h3>
     <div class="line" style="color:var(--secondary)">전 축 데이터를 읽고 판독을 쓰는 중… (최대 1~2분, 로컬 모델)</div></div>`;
   try {
     const r = await fetch('/api/observe/ai?symbol=' + curSym);
     const j = await r.json();
     if (aiFetchedFor !== curSym) return;  // 그 사이 심볼이 바뀌었으면 버린다
     if (j.available) {
-      $('side-ai').innerHTML = `<div class="card t1"><h3>AI 방향 판독 <span class="note">${j.model || '로컬 AI'} · 참고용</span></h3>
+      $('side-ai').innerHTML = `<div class="card t1" style="height:100%"><h3>AI 방향 판독 <span class="note">${j.model || '로컬 AI'} · 참고용</span></h3>
         <div style="font-size:13px;line-height:1.65;padding:2px 0">${(j.text || '').replace(/\n/g, '<br>')}</div>
         <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${j.caveat || ''}</div></div>`;
     } else {
@@ -1499,31 +1562,89 @@ function fillWatch(j, silent) {
       `<div class="line" style="display:flex;gap:8px;align-items:baseline">
         <span class="chip ${x.side === '롱' ? 'good' : (x.side === '숏' ? 'bad' : 'dim')}" style="flex:none">${x.side}</span>
         <span style="font-size:12.5px">${x.text}</span></div>`).join('');
-    $('side-direction').innerHTML = `<div class="card t1"><h3>방향 판독 <span class="note">규칙 기반 · 참고용 — 봇 판정 아님</span></h3>
+    $('side-direction').innerHTML = `<div class="card t1" style="height:100%"><h3>방향 판독 <span class="note">규칙 기반 · 참고용 — 봇 판정 아님</span></h3>
       <div style="display:flex;align-items:baseline;gap:12px;padding:4px 0 8px">${vChip}
         <span style="font-size:12px;color:var(--tertiary)">롱 ${d.long_score} · 숏 ${d.short_score}</span></div>
       ${rl || '<div class="line" style="color:var(--secondary)">판독 근거가 아직 없습니다(봇 관측 대기).</div>'}
       <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${d.note || ''}</div></div>`;
   } else if ($('side-direction')) $('side-direction').innerHTML = '';
 
-  // 방향 데이터 패널 — 수급·파생·옵션·심리 전 축(무키 공개 데이터, 봇 판정과 무관한 참고 표면)
+  // 방향 데이터 패널 — 풀폭 축 타일 그리드(2026-08-04 가독성 개편). 한 타일 = 한 축의 전부:
+  // 라벨·lean·값·미터(표시 전용 정규화 — 판정 아님)·판독문(2줄 클램프, 마우스오버 전문).
   const dp = j.direction_panel;
   if (dp && dp.available && $('side-dirpanel')) {
-    const leanChip = (lean) => lean === 'long' ? '<span class="chip good" style="flex:none">롱</span>'
-      : lean === 'short' ? '<span class="chip bad" style="flex:none">숏</span>'
-      : '<span class="chip dim" style="flex:none">중립</span>';
-    const rows = (dp.axes || []).map(a =>
-      `<div class="line" style="display:flex;gap:8px;align-items:baseline">${leanChip(a.lean)}
-        <span style="flex:none;min-width:150px;font-size:12px;color:var(--secondary)">${a.label}</span>
-        <span style="flex:none;font-family:var(--mono);font-size:12px">${a.value}</span>
-        <span style="font-size:11.5px;color:var(--tertiary)">${a.read}</span></div>`).join('');
+    const axes = dp.axes || [];
+    // 표시 전용 정규화 범위 — 축 라벨은 원장 조인 키라 불변(desk_data.py 소유). center=null 이면
+    // 좌→우 수준 미터, 있으면 중심 눈금 대비 편차 미터. 미등록 라벨 = 미터 생략(정직 폴백).
+    const AXVIZ = {
+      '현물-선물 괴리(basis)': { min: -30, max: 30, center: 0 },
+      '펀딩비': { min: -0.002, max: 0.002, center: 0 },
+      '개미 롱/숏 비율(LSR)': { min: 0.5, max: 1.5, center: 1 },
+      '상위 트레이더 비율(top)': { min: 0.5, max: 1.5, center: 1 },
+      'DVOL(옵션 기대변동성)': { min: 20, max: 120, center: null },
+      '풋-콜 IV 스프레드(10% OTM)': { min: -12, max: 12, center: 0 },
+      '김치프리미엄': { min: -5, max: 5, center: 0 },
+      '공포탐욕지수': { min: 0, max: 100, center: 50 },
+      '일목 구도(1d)': { min: -0.08, max: 0.08, center: 0 },
+      '돈치안 20일 위치(1d)': { min: -0.2, max: 1.2, center: 0.5 },
+      '현물 CVD(1h)': { min: -0.4, max: 0.4, center: 0 },
+      '현물-선물 CVD 괴리(1h)': { min: -0.4, max: 0.4, center: 0 },
+      '시간대 변동성(30d)': { min: 0, max: 100, center: 50 },
+    };
+    const GROUPS = [
+      ['파생 포지셔닝', ['현물-선물 괴리(basis)', '펀딩비', '개미 롱/숏 비율(LSR)', '상위 트레이더 비율(top)', '미결제약정×가격 4상한', '청산 캐스케이드 감시']],
+      ['옵션 · 심리', ['DVOL(옵션 기대변동성)', '풋-콜 IV 스프레드(10% OTM)', '김치프리미엄', '공포탐욕지수']],
+      ['구조 · 추세 (1d)', ['일목 구도(1d)', '돈치안 20일 위치(1d)']],
+      ['현물 수급 (1h)', ['현물 CVD(1h)', '현물-선물 CVD 괴리(1h)']],
+      ['변동성', ['시간대 변동성(30d)']],
+    ];
+    const meterHtml = (a) => {
+      const vz = AXVIZ[a.label];
+      if (!vz || a.raw == null || !isFinite(a.raw)) return '<div class="meter"><span class="tick" style="opacity:0"></span></div>';
+      const span = vz.max - vz.min;
+      const posOf = (x) => Math.max(0, Math.min(100, (x - vz.min) / span * 100));
+      const cls = a.lean === 'long' ? 'pos' : (a.lean === 'short' ? 'neg' : 'flat');
+      if (vz.center == null) {
+        return `<div class="meter ${cls}"><span class="fill" style="left:0;width:${posOf(a.raw)}%"></span></div>`;
+      }
+      const c = posOf(vz.center), p = posOf(a.raw);
+      const left = Math.min(c, p), width = Math.max(0.8, Math.abs(p - c));
+      return `<div class="meter ${cls}"><span class="fill" style="left:${left}%;width:${width}%"></span><span class="tick" style="left:${c}%"></span></div>`;
+    };
+    const sideTx = (lean) => lean === 'long' ? '<span class="side r">롱</span>'
+      : (lean === 'short' ? '<span class="side f">숏</span>' : '');
+    const tile = (a) => `<div class="axis" title="${(a.read || '').replace(/"/g, '&quot;')}">
+      <div class="hd"><span class="dot ${a.lean}"></span><span class="lb">${a.label}</span></div>
+      <div class="vl">${a.value}${sideTx(a.lean)}</div>
+      ${meterHtml(a)}
+      <div class="rd">${a.read || ''}</div></div>`;
+    const byLabel = new Map(axes.map(a => [a.label, a]));
+    const used = new Set();
+    let grid = '';
+    for (const [gname, labels] of GROUPS) {
+      const present = labels.filter(l => byLabel.has(l));
+      if (!present.length) continue;
+      grid += `<div class="axgroup">${gname}<span class="ln"></span></div>`;
+      grid += present.map(l => { used.add(l); return tile(byLabel.get(l)); }).join('');
+    }
+    const rest = axes.filter(a => !used.has(a.label));
+    if (rest.length) {
+      grid += `<div class="axgroup">기타<span class="ln"></span></div>` + rest.map(tile).join('');
+    }
+    const t = dp.tally || { long: 0, short: 0, neutral: 0 };
+    const tot = Math.max(1, t.long + t.short + t.neutral);
     const fails = (dp.failures || []).length
-      ? `<div style="font-size:11px;color:var(--tertiary);margin-top:4px">수집 실패 축: ${dp.failures.join(', ')}</div>` : '';
-    flashSet('side-dirpanel', `<div class="card t2"><h3>방향 데이터 <span class="note">수급·파생·옵션·심리 — 전 축 무키 공개 데이터</span></h3>
-      <div style="padding:2px 0 6px;font-size:12.5px">집계: <b>${dp.tilt}</b>
-        <span style="color:var(--tertiary)">(롱 ${dp.tally.long} · 숏 ${dp.tally.short} · 중립 ${dp.tally.neutral})</span></div>
-      ${rows}${fails}
-      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${dp.note || ''}${dp.feed && dp.feed.rows ? ` · <b>영구 기록 중</b> — 누적 ${dp.feed.rows.toLocaleString()}행(6심볼 × 5분)` : ' · 영구 기록 대기(수집 데몬 첫 주기 전)'}</div></div>`);
+      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${dp.failures.join(', ')}</div>` : '';
+    flashSet('side-dirpanel', `<div class="card t2"><h3>방향 데이터
+        <span class="note">수급·파생·옵션·심리 — 전 축 무키 공개 데이터 · 타일에 마우스를 올리면 판독 전문</span>
+        <span class="grow" style="display:flex;align-items:center;gap:10px;font-weight:400;font-size:12px">
+          <span>집계 <b style="font-size:13px">${dp.tilt}</b></span>
+          <span class="tiltbar" style="width:120px">
+            <i class="L" style="width:${t.long / tot * 100}%"></i><i class="N" style="width:${t.neutral / tot * 100}%"></i><i class="S" style="width:${t.short / tot * 100}%"></i></span>
+          <span style="color:var(--tertiary)">롱 ${t.long} · 중립 ${t.neutral} · 숏 ${t.short}</span>
+        </span></h3>
+      <div class="axes">${grid}</div>${fails}
+      <div style="font-size:11px;color:var(--tertiary);margin-top:8px">${dp.note || ''}${dp.feed && dp.feed.rows ? ` · <b>영구 기록 중</b> — 누적 ${dp.feed.rows.toLocaleString()}행(6심볼 × 5분)` : ' · 영구 기록 대기(수집 데몬 첫 주기 전)'}</div></div>`);
   } else if ($('side-dirpanel')) $('side-dirpanel').innerHTML = '';
   loadWatchAi();
 
@@ -1552,7 +1673,7 @@ function fillWatch(j, silent) {
     `<td><span class="chip dim">${x.timeframe || '?'}</span></td><td style="color:var(--secondary)">${x.kind || ''}</td>` +
     `<td>${x.distance_pct == null ? '—' : pct(x.distance_pct, 2)}</td><td>${x.strength != null ? (x.strength * 100).toFixed(0) + '%' : '—'}</td></tr>`;
   const mkTable = (rows) => rows.length
-    ? `<table><tr><th>역할</th><th>가격</th><th>TF</th><th>종류</th><th>거리</th><th>강도</th></tr>${rows.sort((a, b) => (b.price || 0) - (a.price || 0)).map(lvRow).join('')}</table>`
+    ? `<table class="zb"><tr><th>역할</th><th>가격</th><th>TF</th><th>종류</th><th>거리</th><th>강도</th></tr>${rows.sort((a, b) => (b.price || 0) - (a.price || 0)).map(lvRow).join('')}</table>`
     : '<div class="line" style="color:var(--secondary)">기록 없음</div>';
   $('lv-structural').innerHTML = mkTable(allRows.filter(x => x.structural)) +
     ((lv.abstained || []).length ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px">구조 판정 보류 TF: ${lv.abstained.join(', ')} — 윈도가 좁아 그 지평은 판정 자체를 안 했습니다(레벨 없음 ≠ 판정 보류).</div>` : '');
@@ -1578,7 +1699,7 @@ function fillWatch(j, silent) {
     `<td>${f.cvd_slope != null ? Number(f.cvd_slope).toFixed(3) : '—'}</td>` +
     `<td>${f.divergence != null ? Number(f.divergence).toFixed(3) : '—'}</td></tr>`).join('');
   $('side-flow').innerHTML = flowRows
-    ? `<table><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${flowRows}</table>`
+    ? `<table class="zb"><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${flowRows}</table>`
     : '<div class="line" style="color:var(--secondary)">봇 관측 없음 — 시세는 살아 있어도 근거·수급은 봇 스냅샷입니다.</div>';
 
   const planDist = (j.plan && live && j.plan.entry_low != null)
