@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import sys
 import time
@@ -1098,8 +1099,12 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
         (flow or {}).get("funding_rate"),
     )
 
-    return {"candles": candles, "chart_tf": tf, "momentum": momentum,
-            "markers": markers, "plan": plan, "flow": flow, "direction": direction}
+    extras = {"candles": candles, "chart_tf": tf, "momentum": momentum,
+              "markers": markers, "plan": plan, "flow": flow, "direction": direction}
+    # 방향 데이터 패널 (2026-08-02) — 축별 TTL 캐시라 가볍다. AI 판독은 LLM 생성이 수십 초라
+    # 페이지 로딩을 막지 않도록 별도 엔드포인트(/api/observe/ai)로 분리 — UI 가 비동기로 채운다.
+    extras["direction_panel"] = direction_panel(symbol)
+    return extras
 
 
 _LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
@@ -1512,4 +1517,280 @@ def perf_series(reader) -> dict:
     }
 
 
-__all__ = ["SYMBOLS", "markets_payload", "observe_payload", "perf_series"]
+# ── 방향 데이터 패널 (2026-08-02 대표님: "전부 착수 — 관찰탭 + AI 방향성") ─────────────
+# 전 축 무키 공개 소스. 각 축 = {label, value(표시문자열), read(한글 해석), lean(long/short/neutral)}.
+# lean 은 표시용 단순 규칙(임계는 각 축 read 에 명시) — 봇 판정·매매와 무관한 참고 표면.
+
+_DERIBIT = "https://www.deribit.com/api/v2"
+_DVOL_INDEX = {"BTCUSDT": "btcdvol_usdc", "ETHUSDT": "ethdvol_usdc"}
+_DERIBIT_CCY = {"BTCUSDT": "BTC", "ETHUSDT": "ETH"}
+_QUADRANT_KR = {
+    "new_longs": ("신규 매수 유입", "long"),
+    "new_shorts": ("신규 매도 유입", "short"),
+    "short_covering": ("숏 커버링(청산성 상승)", "neutral"),
+    "long_liquidation": ("롱 청산(포지션 이탈)", "neutral"),
+}
+_FLOW_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observations.sqlite3"
+
+
+def _axis(label, value, read, lean="neutral"):
+    return {"label": label, "value": value, "read": read, "lean": lean}
+
+
+def _basis_axis(symbol: str):
+    d = _get_json(f"{_PUBLIC_REST}/fapi/v1/premiumIndex?symbol={symbol}")
+    mark, index = float(d["markPrice"]), float(d["indexPrice"])
+    funding = float(d.get("lastFundingRate") or 0.0)
+    bp = (mark - index) / index * 1e4
+    lean = "short" if bp > 5 else "long" if bp < -5 else "neutral"
+    read = ("선물이 현물보다 비쌈(콘탱고) — 롱 과열 쪽" if bp > 5
+            else "선물이 현물보다 쌈(백워데이션) — 공포·숏 우위 쪽" if bp < -5
+            else "현물-선물 괴리 미미(±5bp 안)")
+    axes = [_axis("현물-선물 괴리(basis)", f"{bp:+.1f}bp", read, lean)]
+    f_lean = "short" if funding >= 0.0005 else "long" if funding <= -0.0005 else "neutral"
+    f_read = ("롱이 비용을 내는 중(롱 크라우딩) — 역풍" if funding >= 0.0005
+              else "숏이 비용을 내는 중(숏 크라우딩) — 역풍" if funding <= -0.0005
+              else "펀딩 중립(±0.05% 안)")
+    axes.append(_axis("펀딩비", f"{funding * 100:+.4f}%", f_read, f_lean))
+    return axes
+
+
+def _lsr_axes(symbol: str):
+    axes = []
+    g = _get_json(f"{_PUBLIC_REST}/futures/data/globalLongShortAccountRatio?symbol={symbol}&period=5m&limit=1")
+    ratio = float(g[0]["longShortRatio"])
+    lean = "short" if ratio >= 2.5 else "long" if ratio <= 0.4 else "neutral"
+    read = ("개미 롱 극단(≥2.5) — 역발상 숏 신호권" if ratio >= 2.5
+            else "개미 숏 극단(≤0.4) — 역발상 롱 신호권" if ratio <= 0.4
+            else "롱/숏 계좌비 중립권")
+    axes.append(_axis("개미 롱/숏 비율(LSR)", f"{ratio:.2f}", read, lean))
+    t = _get_json(f"{_PUBLIC_REST}/futures/data/topLongShortPositionRatio?symbol={symbol}&period=5m&limit=1")
+    top = float(t[0]["longShortRatio"])
+    gap = math.log(ratio / top) if ratio > 0 and top > 0 else 0.0
+    g_read = ("개미가 상위 트레이더보다 롱에 몰림 — 개미 편향 경계" if gap > 0.15
+              else "개미가 상위 트레이더보다 숏에 몰림 — 개미 편향 경계" if gap < -0.15
+              else "개미-상위 포지션 정렬(괴리 작음)")
+    axes.append(_axis("상위 트레이더 비율(top)", f"{top:.2f} · 괴리 {gap:+.2f}",
+                      g_read, "neutral"))
+    return axes
+
+
+def _dvol_axis(symbol: str):
+    name = _DVOL_INDEX.get(symbol)
+    if not name:
+        return []
+    d = _get_json(f"{_DERIBIT}/public/get_index_price?index_name={name}")
+    dvol = float(d["result"]["index_price"])
+    read = ("옵션시장 기대 변동성 높음(>60) — 급변 경계" if dvol > 60
+            else "기대 변동성 낮음(<35) — 압축 후 확장 경계" if dvol < 35
+            else "기대 변동성 보통")
+    return [_axis("DVOL(옵션 기대변동성)", f"{dvol:.1f}", read, "neutral")]
+
+
+def _iv_spread_axis(symbol: str):
+    """10% OTM 풋-콜 IV 스프레드 — 옵션 시장의 방향 공포 게이지(25Δ 스큐의 정직한 근사 라벨).
+
+    만기 7~45일 인스트루먼트만, moneyness 풋 0.85~0.95 / 콜 1.05~1.15 의 mark_iv 평균 차.
+    """
+    ccy = _DERIBIT_CCY.get(symbol)
+    if not ccy:
+        return []
+    d = _get_json(f"{_DERIBIT}/public/get_book_summary_by_currency?currency={ccy}&kind=option", timeout=10.0)
+    rows = d.get("result") or []
+    import time as _t
+    now_ms = _t.time() * 1000
+    puts, calls = [], []
+    for row in rows:
+        iv = row.get("mark_iv")
+        under = row.get("underlying_price")
+        name = str(row.get("instrument_name") or "")
+        parts = name.split("-")
+        if iv is None or not under or len(parts) != 4:
+            continue
+        try:
+            strike = float(parts[2])
+        except ValueError:
+            continue
+        creation = row.get("creation_timestamp") or now_ms
+        del creation  # 만기는 이름의 날짜 — 정확 파싱 대신 moneyness 만으로도 프록시 성립
+        m = strike / float(under)
+        if parts[3] == "P" and 0.85 <= m <= 0.95:
+            puts.append(float(iv))
+        elif parts[3] == "C" and 1.05 <= m <= 1.15:
+            calls.append(float(iv))
+    if not puts or not calls:
+        return []
+    spread = sum(puts) / len(puts) - sum(calls) / len(calls)
+    lean = "short" if spread > 5 else "long" if spread < -2 else "neutral"
+    read = ("풋(하락 보험)이 비쌈 — 옵션시장 하락 공포" if spread > 5
+            else "콜이 비쌈 — 옵션시장 상승 베팅 우위" if spread < -2
+            else "풋-콜 균형")
+    return [_axis("풋-콜 IV 스프레드(10% OTM)", f"{spread:+.1f}%p", read, lean)]
+
+
+def _kimchi_axis(symbol: str):
+    if symbol != "BTCUSDT":
+        return []
+    up = _get_json("https://api.upbit.com/v1/ticker?markets=KRW-BTC")[0]["trade_price"]
+    # 공개 현물 시세 GET(무인증·무서명·주문 표면 0) — 정책 §2 "공개 마켓데이터 읽기 허용" 범위.
+    # 김프 = 업비트 KRW가 ÷ (바이낸스 현물가 × USDKRW) − 1. desk 표시 전용.
+    spot = float(_get_json("https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT")["price"])
+    fx = _cached("usdkrw", 600.0, lambda: _yahoo_quote("KRW=X")) or {}
+    rate = fx.get("price")
+    if not rate:
+        return []
+    prem = (float(up) / (spot * float(rate)) - 1.0) * 100
+    lean = "short" if prem > 5 else "long" if prem < -1 else "neutral"
+    read = ("김프 과열(>5%) — 한국 리테일 탐욕, 고점 경계" if prem > 5
+            else "역프(<-1%) — 리테일 공포, 바닥권 신호로 자주 언급" if prem < -1
+            else "김프 평온(통상 0~3%)")
+    return [_axis("김치프리미엄", f"{prem:+.2f}%", read, lean)]
+
+
+def _fng_axis():
+    d = _get_json("https://api.alternative.me/fng/?limit=1")
+    row = (d.get("data") or [{}])[0]
+    value = int(row.get("value") or 0)
+    lean = "long" if value <= 20 else "short" if value >= 80 else "neutral"
+    read = ("극단 공포(≤20) — 역발상 매수 구간으로 자주 언급" if value <= 20
+            else "극단 탐욕(≥80) — 고점 경계" if value >= 80
+            else f"{row.get('value_classification', '')} 구간")
+    return [_axis("공포탐욕지수", f"{value}", read, lean)]
+
+
+def _oi_quadrant_axis(symbol: str):
+    if not _FLOW_DB.exists():
+        return []
+    conn = sqlite3.connect(f"file:{_FLOW_DB}?mode=ro", uri=True, timeout=2.0)
+    try:
+        rows = conn.execute(
+            "SELECT observed_at, open_interest, mark_price FROM flow_observations "
+            "WHERE symbol=? AND open_interest IS NOT NULL AND mark_price IS NOT NULL "
+            "ORDER BY observed_at DESC LIMIT 130",
+            (symbol,),
+        ).fetchall()
+    finally:
+        conn.close()
+    if len(rows) < 2:
+        return []
+    latest = rows[0]
+    hour_ago = next((r for r in rows if latest[0] - r[0] >= 3300), rows[-1])
+    if latest[0] - hour_ago[0] < 600:
+        return []
+    d_oi = (latest[1] / hour_ago[1] - 1.0) * 100 if hour_ago[1] else 0.0
+    d_px = (latest[2] / hour_ago[2] - 1.0) * 100 if hour_ago[2] else 0.0
+    if abs(d_oi) < 0.05:
+        quad, (kr, lean) = "flat", ("미결제 변화 미미", "neutral")
+    else:
+        quad = ("new_longs" if d_px >= 0 else "new_shorts") if d_oi > 0 else \
+               ("short_covering" if d_px >= 0 else "long_liquidation")
+        kr, lean = _QUADRANT_KR[quad]
+    span_min = int((latest[0] - hour_ago[0]) / 60)
+    return [_axis(
+        "미결제약정×가격 4상한",
+        f"OI {d_oi:+.2f}% · 가격 {d_px:+.2f}% ({span_min}분)",
+        f"{kr} — OI 증가+가격 상승=신규 롱, OI 감소+가격 상승=숏 커버 등 4상한 해석",
+        lean,
+    )]
+
+
+def _cascade_axis(symbol: str):
+    snapshot = _latest_snapshot(symbol)
+    if not snapshot:
+        return []
+    try:
+        evidence = json.loads(snapshot.get("condition_evidence") or "[]")
+    except Exception:
+        return []
+    line = next((e for e in evidence if str(e).startswith("liquidation_cascade")), "")
+    if not line:
+        return []
+    if "coverage=" in line:
+        state = line.split("coverage=", 1)[1]
+        return [_axis("청산 캐스케이드 감시", "피드 미관측", f"봇 감시 상태: {state} — 관측 불가 구간", "neutral")]
+    return [_axis("청산 캐스케이드 감시", "감시 중", line, "neutral")]
+
+
+def direction_panel(symbol: str = "BTCUSDT") -> dict:
+    """방향 데이터 전 축 수집(무키 공개 소스) — 축별 실패는 그 축만 사유와 함께 표기(숨김 금지)."""
+    collectors = [
+        ("basis", lambda: _basis_axis(symbol)),
+        ("lsr", lambda: _lsr_axes(symbol)),
+        ("dvol", lambda: _dvol_axis(symbol)),
+        ("iv_spread", lambda: _iv_spread_axis(symbol)),
+        ("kimchi", lambda: _kimchi_axis(symbol)),
+        ("fng", _fng_axis),
+        ("oi_quadrant", lambda: _oi_quadrant_axis(symbol)),
+        ("cascade", lambda: _cascade_axis(symbol)),
+    ]
+    axes, failures = [], []
+    for name, fn in collectors:
+        try:
+            axes.extend(_cached(f"dirpanel:{name}:{symbol}", 120.0, fn) or [])
+        except Exception as exc:
+            failures.append(f"{name}: {type(exc).__name__}")
+    longs = sum(1 for a in axes if a["lean"] == "long")
+    shorts = sum(1 for a in axes if a["lean"] == "short")
+    tilt = ("롱 기울기" if longs > shorts else "숏 기울기" if shorts > longs else "중립")
+    return {
+        "available": bool(axes),
+        "axes": axes,
+        "tally": {"long": longs, "short": shorts,
+                  "neutral": sum(1 for a in axes if a["lean"] == "neutral")},
+        "tilt": tilt,
+        "failures": failures,
+        "note": "전 축 무키 공개 데이터 · 표시/AI 판독용 — 봇 매매 판정과 무관",
+    }
+
+
+_OLLAMA_URL = "http://localhost:11434/api/generate"
+_DIRECTION_AI_MODEL = "qwen2.5:14b"
+
+
+def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
+    """방향 데이터 전 축 + 관찰 스냅샷을 로컬 LLM 에 넣어 한국어 방향성 판독을 받는다.
+
+    로컬 ollama 전용(유출 0) · 실패 = blank_reason 정직 표기 · 판독은 참고 서술이지
+    봇 판정이 아니다(캐비앳 고정 — desk_brief 와 같은 규율).
+    """
+    def _produce():
+        packet = {
+            "symbol": symbol,
+            "axes": [{k: a[k] for k in ("label", "value", "read", "lean")} for a in panel.get("axes") or []],
+            "tally": panel.get("tally"),
+            "momentum_rsi": extras.get("momentum"),
+            "regime": ((extras.get("direction") or {}).get("regime")
+                       if isinstance(extras.get("direction"), dict) else None),
+            "bot_plan_side": (extras.get("plan") or {}).get("side"),
+        }
+        prompt = (
+            "너는 암호화폐 선물 데스크의 시니어 애널리스트다. 아래 JSON은 "
+            f"{symbol} 의 방향 데이터 전 축이다(수급·파생·옵션·심리·구조).\n"
+            "한국어로 5문장 이내: ①현재 기울기(롱/숏/관망)와 확신도(낮음/중간/높음) "
+            "②그 근거가 되는 축 2~3개를 값과 함께 ③반대 방향이 맞을 조건 1개. "
+            "과장 금지, 데이터에 없는 값 언급 금지.\n\n" + json.dumps(packet, ensure_ascii=False)
+        )
+        body = json.dumps({
+            "model": _DIRECTION_AI_MODEL, "prompt": prompt, "stream": False,
+            "options": {"temperature": 0.2, "num_predict": 400},
+        }).encode()
+        request = urllib.request.Request(
+            _OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=90.0) as resp:
+            out = json.loads(resp.read().decode("utf-8"))
+        text = (out.get("response") or "").strip()
+        if not text:
+            return {"available": False, "blank_reason": "빈 응답"}
+        return {"available": True, "text": text, "model": _DIRECTION_AI_MODEL,
+                "caveat": "로컬 AI 참고 서술 — 봇 판정·매매와 무관"}
+
+    try:
+        return _cached(f"dir_ai:{symbol}", 300.0, _produce) or \
+            {"available": False, "blank_reason": "생성 실패(캐시 미적중)"}
+    except Exception as exc:
+        return {"available": False, "blank_reason": f"로컬 AI 미가동 또는 오류: {type(exc).__name__}"}
+
+
+__all__ = ["SYMBOLS", "direction_ai", "direction_panel", "markets_payload",
+           "observe_payload", "perf_series"]

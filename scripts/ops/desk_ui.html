@@ -1424,10 +1424,36 @@ function buildWatchSkeleton() {
     <div class="card t3"><h3>봇 판정 근거 <span class="note">마지막 관측</span></h3><div id="side-evidence"></div></div>`;
   $('watch-side').innerHTML = `
     <div id="side-direction"></div>
+    <div id="side-ai"></div>
+    <div id="side-dirpanel"></div>
     <div class="card t3"><h3>TF 수급 <span class="note">체결 델타 — 방향 판독의 재료</span></h3><div id="side-flow"></div></div>
     <div id="side-plan"></div>
     <div class="card t2"><h3>구조 레벨 <span class="note">1h+ 앵커</span></h3><div id="lv-structural"></div></div>
     <div class="card t3"><h3>단기 레벨 <span class="note">참고(구조 판정 안 씀)</span></h3><div id="lv-micro"></div></div>`;
+}
+let aiFetchedFor = '';
+async function loadWatchAi() {
+  if (!$('side-ai')) return;
+  if (aiFetchedFor === curSym) return;   // 심볼당 1회(서버 캐시 5분 — 폴링마다 재요청 안 함)
+  aiFetchedFor = curSym;
+  $('side-ai').innerHTML = `<div class="card t1"><h3>AI 방향 판독 <span class="note">로컬 AI · 참고용</span></h3>
+    <div class="line" style="color:var(--secondary)">전 축 데이터를 읽고 판독을 쓰는 중… (최대 1~2분, 로컬 모델)</div></div>`;
+  try {
+    const r = await fetch('/api/observe/ai?symbol=' + curSym);
+    const j = await r.json();
+    if (aiFetchedFor !== curSym) return;  // 그 사이 심볼이 바뀌었으면 버린다
+    if (j.available) {
+      $('side-ai').innerHTML = `<div class="card t1"><h3>AI 방향 판독 <span class="note">${j.model || '로컬 AI'} · 참고용</span></h3>
+        <div style="font-size:13px;line-height:1.65;padding:2px 0">${(j.text || '').replace(/\n/g, '<br>')}</div>
+        <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${j.caveat || ''}</div></div>`;
+    } else {
+      $('side-ai').innerHTML = `<div class="card t3"><h3>AI 방향 판독</h3>
+        <div class="line" style="color:var(--secondary)">${j.blank_reason || '생성 실패'}</div></div>`;
+    }
+  } catch (e) {
+    if (aiFetchedFor === curSym)
+      $('side-ai').innerHTML = `<div class="card t3"><h3>AI 방향 판독</h3><div class="line" style="color:var(--secondary)">요청 실패 — ${e}</div></div>`;
+  }
 }
 function toggleTv() {
   showTv = !showTv;
@@ -1479,6 +1505,27 @@ function fillWatch(j, silent) {
       ${rl || '<div class="line" style="color:var(--secondary)">판독 근거가 아직 없습니다(봇 관측 대기).</div>'}
       <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${d.note || ''}</div></div>`;
   } else if ($('side-direction')) $('side-direction').innerHTML = '';
+
+  // 방향 데이터 패널 — 수급·파생·옵션·심리 전 축(무키 공개 데이터, 봇 판정과 무관한 참고 표면)
+  const dp = j.direction_panel;
+  if (dp && dp.available && $('side-dirpanel')) {
+    const leanChip = (lean) => lean === 'long' ? '<span class="chip good" style="flex:none">롱</span>'
+      : lean === 'short' ? '<span class="chip bad" style="flex:none">숏</span>'
+      : '<span class="chip dim" style="flex:none">중립</span>';
+    const rows = (dp.axes || []).map(a =>
+      `<div class="line" style="display:flex;gap:8px;align-items:baseline">${leanChip(a.lean)}
+        <span style="flex:none;min-width:150px;font-size:12px;color:var(--secondary)">${a.label}</span>
+        <span style="flex:none;font-family:var(--mono);font-size:12px">${a.value}</span>
+        <span style="font-size:11.5px;color:var(--tertiary)">${a.read}</span></div>`).join('');
+    const fails = (dp.failures || []).length
+      ? `<div style="font-size:11px;color:var(--tertiary);margin-top:4px">수집 실패 축: ${dp.failures.join(', ')}</div>` : '';
+    flashSet('side-dirpanel', `<div class="card t2"><h3>방향 데이터 <span class="note">수급·파생·옵션·심리 — 전 축 무키 공개 데이터</span></h3>
+      <div style="padding:2px 0 6px;font-size:12.5px">집계: <b>${dp.tilt}</b>
+        <span style="color:var(--tertiary)">(롱 ${dp.tally.long} · 숏 ${dp.tally.short} · 중립 ${dp.tally.neutral})</span></div>
+      ${rows}${fails}
+      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${dp.note || ''}</div></div>`);
+  } else if ($('side-dirpanel')) $('side-dirpanel').innerHTML = '';
+  loadWatchAi();
 
   const markers = j.markers || [];
   const inWin = (() => {

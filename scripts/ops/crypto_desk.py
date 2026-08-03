@@ -685,6 +685,16 @@ class DeskHandler(BaseHTTPRequestHandler):
                 payload["news"] = bot_items
             self._json(200, payload)
             return
+        if self.path.startswith("/api/observe/ai"):
+            # AI 방향성 판독 — LLM 생성이 수십 초라 페이지 로딩과 분리(UI 가 비동기로 채움)
+            import urllib.parse
+            import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            symbol = (query.get("symbol") or ["BTCUSDT"])[0].upper()
+            panel = desk_data.direction_panel(symbol)
+            extras = desk_data.observe_extras(symbol, _reader())
+            self._json(200, desk_data.direction_ai(symbol, panel, extras))
+            return
         if self.path.startswith("/api/observe"):
             import urllib.parse
             import desk_data
