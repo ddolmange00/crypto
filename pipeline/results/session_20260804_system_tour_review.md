@@ -267,7 +267,13 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   레인과 동일 생산자(feasibility·calibration edge·project_heat·06 build_risk_budgeted_
   candidate 첫 프로덕션 소비)로 후보 조립, fail-closed 3층. "구현+테스트 완비·호출 0"
   이던 scenario/arbiter 실배선. 게이트=필수 인자(조용한 무중재 경로 없음), replay 는
-  build_runtime 상속. e2e 스모크를 프로덕션 게이트로 구동 green. codex 2차 REFUTE 진행 중.
+  build_runtime 상속. e2e 스모크를 프로덕션 게이트로 구동 green.
+- **Phase 2 2채널 검수 완주**: codex REFUTE(S0×1 PIT 시계 세탁·S1×2 교차틱 이중발행/
+  allocation 기아·S2×2) 전량 채택·봉합 `92e8107c`(as_of=max(now,received_at)+배치 결정
+  시계·ready_intent_reader 점유 유보·allocation_frac 06 소유 편입·scaled_limits 공개
+  port) → grok 모델-독립 재검수 **S0=0·S1=0(봉합 4축 반증 실패)**, S2×4 보완 입력 처리
+  `6827ff18`(outstanding READY heat 보수 차감·다 leg 합산 청구 + BAND_DRIFTED 점유/
+  per-leg 커밋 계약 문서 lock). S0 미해소 잔존 없음.
 - **iCloud 백업 이전**(대표님 승인 실행): 원장 스냅샷 67MB + 데이터셋 22GB 전량 업로드·로컬
   해제 진행(22,087→60 파일 잔여) — 여유 3.8→13GiB 회복.
 
