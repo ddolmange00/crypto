@@ -207,6 +207,15 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   (포맷 과차단).
 - 실측 기각 2건: 02-5 레벨 id 양자화(3일 20,880행) · v2_perf_history 참조(보존 지시 소스).
 
+## 후속 슬라이스 (2026-08-05)
+
+- **데스크 방향 타일 말줄임 제거**(`5a143222`) — 대표님 지시. 값줄·판독문·라벨 전문 표시(타일
+  세로 성장), 라이브 앱 실렌더 QA로 '…' 0 확인. KPI 스트립·달력 칩은 별도 표면이라 유지.
+- **M10 stale-exit recovery sweep**(`f2e3d7e3`) — 투어 이월 1순위 봉합. 원장 프리미티브
+  `abandon_stale_management_exit`(REDUCE 한정·미체결만·lease 펜스 CAS) + manage 레인이 stale
+  orphan 을 봉인 후 no-pending 사실 반환(fail-open 은 fail-soft 잔여로 강등). 원장 2 + E2E 1
+  잠금 테스트, 결함 문서 3곳 현행화. grok 모델-독립 REFUTE 결과는 아래 추기.
+
 ## 판정 원칙 메모
 
 - 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이

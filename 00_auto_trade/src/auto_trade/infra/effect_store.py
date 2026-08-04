@@ -2538,6 +2538,15 @@ class SqliteEffectStore:
         Returns True when the seal committed, False when the row was not in a sealable state
         (already terminal / already filled / unknown — the caller logs and leaves it to its
         owner). Fenced by the effect-outbox lease like every mutation on this aggregate.
+
+        AGE-BLIND BY CONTRACT (grok REFUTE, 2026-08-05): this primitive does not judge
+        staleness — a freshly-claimed row passed in IS sealed. The freshness predicate
+        (``_exit_pending_fresh``, protection-window bound) is owned by the manage sweep, the
+        only production caller; never call this against an effect you have not first proven
+        orphaned. FULL-FLATTEN EXEMPTION: ``close_position`` rows are NOT sealable (returns
+        False) — a duplicate flatten is harmless (the second closes nothing), so sealing one
+        buys no dup protection and could only DELAY a kill/full exit while a frozen frame
+        keeps re-firing the same idempotency key.
         """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -2564,6 +2573,7 @@ class SqliteEffectStore:
                 """
                 SELECT o.approval_id, o.state AS outbox_state, o.action AS outbox_action,
                        p.status AS projection_status,
+                       p.close_position AS close_position,
                        p.cumulative_filled_quantity AS cumulative_filled_quantity
                 FROM effect_outbox o
                 JOIN execution_projections p ON p.client_order_id = o.client_order_id
@@ -2583,11 +2593,13 @@ class SqliteEffectStore:
                 in (EffectState.READY, EffectState.CLAIMED)
                 and ExecutionStatus(row["projection_status"]) is ExecutionStatus.PREPARED
                 and float(row["cumulative_filled_quantity"]) == 0.0
+                # full-flatten exemption — docstring 참조 (중복 flatten 무해·kill 지연만 유발)
+                and not bool(row["close_position"])
             )
             if not sealable:
                 connection.execute("COMMIT")
                 return False
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE effect_outbox
                 SET state = ?, reason = ?
@@ -2600,7 +2612,11 @@ class SqliteEffectStore:
                     EffectState.READY.value,
                     EffectState.CLAIMED.value,
                 ),
-            )
+            ).rowcount
+            if updated != 1:
+                # claim CAS 와 동일 대칭 (grok REFUTE S3): SELECT 와 UPDATE 사이가 같은
+                # IMMEDIATE 트랜잭션이라 현실적으로 불가하지만, 침묵 성공 반환은 금지.
+                raise RuntimeError("stale-exit seal CAS did not update exactly one row")
             connection.execute(
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (EffectState.DENIED.value, reason, row["approval_id"]),
@@ -4949,7 +4965,7 @@ class SqliteEffectStore:
     ) -> None:
         facts = connection.execute(
             """
-            SELECT f.*, o.action
+            SELECT f.*, o.action, o.state AS outbox_state
             FROM execution_order_facts f
             JOIN effect_outbox o ON o.client_order_id = f.client_order_id
             WHERE f.client_order_id = ?
@@ -4958,6 +4974,19 @@ class SqliteEffectStore:
         ).fetchone()
         if facts is None:
             raise ApprovalConflict("execution order facts are unavailable")
+        # SEALED-EFFECT HARD STOP (grok REFUTE S2, 2026-08-05): a DENIED outbox must be a
+        # STORE-level fill invariant, not only the app resume gate's early return — the sweep
+        # (``abandon_stale_management_exit``) seals an orphan precisely so it can never settle,
+        # and a direct ``record_execution`` on it used to commit anyway (probed). Economic
+        # events only: a terminal CANCELED/REJECTED on a sealed row stays recordable (it moves
+        # the projection to a terminal state, which is the seal's own direction).
+        if (
+            facts["action"] == OrderAction.REDUCE.value
+            and facts["outbox_state"] == EffectState.DENIED.value
+            and event.status
+            in (ExecutionStatus.FILLED, ExecutionStatus.PARTIALLY_FILLED)
+        ):
+            raise ApprovalConflict("sealed (DENIED) reduce effect cannot fill")
         if facts["action"] not in (
             OrderAction.PROTECT.value,
             OrderAction.REDUCE.value,

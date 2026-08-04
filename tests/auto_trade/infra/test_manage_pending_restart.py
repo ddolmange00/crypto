@@ -1114,3 +1114,47 @@ def test_stale_exit_sweep_never_rewrites_economics_or_non_reduce_effects(tmp_pat
         store.abandon_stale_management_exit(
             protect.client_order_id, NOW + timedelta(seconds=9), lease, reason="stale_exit_swept"
         )
+
+
+def test_sealed_reduce_refuses_an_economic_fill_at_the_store(tmp_path) -> None:
+    """grok REFUTE S2(2026-08-05): DENIED 봉인은 앱 resume 게이트만이 아니라 **원장 불변식**이어야
+    한다 — 봉인 후 record_execution 의 경제 이벤트(FILLED/PARTIAL)는 원장이 직접 거부한다."""
+    path = tmp_path / "sealed-fill.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    orphan = _reduce(
+        entry_order, entry_projection,
+        quantity=entry_order.quantity * 0.5, client_order_id="mng-reduce:sealed",
+    )
+    store.prepare_management(orphan)
+    assert store.claim(orphan, _reduce_context(orphan), lease).acquired
+    assert store.abandon_stale_management_exit(
+        orphan.client_order_id, NOW + timedelta(seconds=6), lease, reason="stale_exit_swept"
+    )
+    open_before = _open_quantity(store)
+    with pytest.raises(ApprovalConflict, match="sealed"):
+        store.record_execution(
+            _fill(orphan, event_id="sealed-fill", price=entry_order.reference_price, sequence=6),
+            lease,
+        )
+    assert _open_quantity(store) == pytest.approx(open_before)  # 원장 무변
+
+
+def test_full_flatten_reduce_is_exempt_from_the_sweep(tmp_path) -> None:
+    """close_position(전량/kill flatten) orphan 은 봉인 대상이 아니다 — 중복 flatten 은 무해하고
+    (두 번째는 닫을 것이 없다) 봉인은 동결 프레임에서 kill/full exit 만 지연시킨다."""
+    path = tmp_path / "flatten-exempt.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    flatten = _flatten_order(
+        entry_order, entry_projection, client_order_id="mng-reduce:flatten-orphan"
+    )
+    store.prepare_management(flatten)
+    assert store.claim(flatten, _reduce_context(flatten), lease).acquired
+    assert (
+        store.abandon_stale_management_exit(
+            flatten.client_order_id, NOW + timedelta(seconds=6), lease, reason="stale_exit_swept"
+        )
+        is False
+    )
+    assert store.outbox_state(flatten.client_order_id) is EffectState.CLAIMED  # 봉인 안 됨
