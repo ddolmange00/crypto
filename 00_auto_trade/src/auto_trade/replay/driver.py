@@ -647,7 +647,22 @@ def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
     (funnel 이 그 수를 싣는 이유).
     """
     closes = [fill for fill in fills if not _is_open_action(fill)]
-    net_rs = [fill.net_r for fill in closes if fill.net_r is not None]
+    # NET-R SSOT (grok T5 S1, 2026-08-04): 성적은 POSITION 단위 — sum(exit net_pnl) /
+    # sum(exit initial_risk_cash), attribution/calibration 과 동일식. 구식 fill-grain
+    # sum(net_r)은 다구간 청산(playbook partial)에서 리스크 슬라이스 분모가 이중 계상돼
+    # 균등 2-leg 청산이면 정확히 2배로 부풀었다. 단일 청산 포지션은 두 식이 항등.
+    closes_by_position: dict = {}
+    for fill in closes:
+        closes_by_position.setdefault(fill.position_id, []).append(fill)
+    net_rs = []
+    for slices in closes_by_position.values():
+        pnls = [item.net_pnl for item in slices]
+        risks = [item.initial_risk_cash for item in slices]
+        if any(value is None for value in pnls):
+            continue  # 경제 미완(부분 사실) 포지션은 R 표본에서 제외 — 부풀리지 않는다
+        if any(value is None or value <= 0 for value in risks):
+            continue
+        net_rs.append(sum(pnls) / sum(risks))
     wins = sum(1 for value in net_rs if value > 0)
     losses = sum(1 for value in net_rs if value < 0)
     closed_equity = account.cash_balance + account.funding_pnl

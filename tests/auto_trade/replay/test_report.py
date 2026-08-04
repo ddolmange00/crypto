@@ -846,6 +846,7 @@ def test_same_inputs_produce_byte_identical_json(run_dir: Path) -> None:
         "overall",
         "report_version",
         "small_sample_minimum",
+        "system_close_excluded",  # 코호트 위생 표면화 (grok T5 S1, 2026-08-04)
         "trades",
         "warnings",
     }
@@ -886,3 +887,51 @@ def test_module_has_no_network_surface() -> None:
     source = Path(report_module.__file__).read_text(encoding="utf-8")
     for banned in ("import socket", "import urllib", "import requests", "http"):
         assert banned not in source, f"report module must stay offline (found {banned!r})"
+
+
+def test_multi_slice_close_net_r_uses_the_learning_ssot_formula() -> None:
+    """grok T5 S1(2026-08-04): 포지션 net-R = sum(exit net_pnl) / sum(exit initial_risk_cash)
+    (attribution/calibration 동일식). 구식 sum(per-fill net_r)은 균등 2-슬라이스 청산에서
+    정확히 2배(0.2)로 부풀었다 — SSOT 는 0.1 이다."""
+    from datetime import datetime, timezone
+
+    from auto_trade.replay.report import _trade
+
+    now = datetime(2026, 7, 1, tzinfo=timezone.utc)
+
+    def _fill(action, *, qty, price, net_pnl, net_r, risk, offset):
+        return {
+            "event_id": f"e{offset}",
+            "position_id": "long:BTCUSDT:1",
+            "action": action,
+            "side": "long",
+            "quantity": qty,
+            "price": price,
+            "realized_pnl": net_pnl if net_pnl is not None else 0.0,
+            "fee_quote": 0.0,
+            "net_pnl": net_pnl,
+            "net_r": net_r,
+            "initial_risk_cash": risk,
+            "funding_quote": 0.0,
+            "close_reason": "protective_stop" if action == "protect" else None,
+            "observed_at": now.replace(minute=offset),
+            "symbol": "BTCUSDT",
+            "strategy_id": "A_pullback_swing",
+            "regime": "trend",
+            "style": "swing",
+        }
+
+    fills = [
+        _fill("entry", qty=1.0, price=100.0, net_pnl=None, net_r=None, risk=100.0, offset=0),
+        # 균등 2-슬라이스 청산: 슬라이스 리스크 50 씩, 각 net_pnl 5 → fill net_r 0.1 씩
+        _fill("reduce", qty=0.5, price=110.0, net_pnl=5.0, net_r=0.1, risk=50.0, offset=1),
+        _fill("protect", qty=0.5, price=110.0, net_pnl=5.0, net_r=0.1, risk=50.0, offset=2),
+    ]
+    closes = fills[1:]
+
+    trade = _trade(
+        "long:BTCUSDT:1", fills, closes,
+        marks={}, regime_series={}, flat_band_fraction=0.0,
+    )
+    assert trade.net_pnl == 10.0
+    assert trade.net_r == pytest.approx(0.1)  # NOT 0.2

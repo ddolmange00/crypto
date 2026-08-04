@@ -105,12 +105,27 @@ def bundle_from_document(document: Mapping[str, object]) -> StrategyBundle:
                     f"playbook.steps[{index}].action must be one of "
                     f"{[item.value for item in PlaybookAction]}: {raw.get('action')!r}"
                 ) from exc
+            # 수치 필드 타입 게이트 (grok T5 S2, 2026-08-04 — overrides 의 bool 거절과 동일
+            # 계약): ``float(True)==1.0``/``float("1.5")`` 로 bool·문자열이 수치로 둔갑하던
+            # 강제변환을 닫는다. 키 **생략**은 포맷의 정당한 표현이다 — action 별 배타 검증
+            # (PlaybookStep: partial_exit 은 stop_to_r 금지, move_stop 은 fraction 금지)이
+            # 0.0 sentinel 을 소유하므로 여기서 필수화하지 않는다.
+            def _step_number(key: str) -> float:
+                if key not in raw:
+                    return 0.0  # 생략 = "해당 없음" (PlaybookStep 배타 검증이 소유)
+                value = raw[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise BundleDocumentError(
+                        f"playbook.steps[{index}].{key} must be a number: {value!r}"
+                    )
+                return float(value)
+
             steps.append(
                 PlaybookStep(
-                    trigger_r=float(raw.get("trigger_r", 0.0)),
+                    trigger_r=_step_number("trigger_r"),
                     action=action,
-                    fraction=float(raw.get("fraction", 0.0)),
-                    stop_to_r=float(raw.get("stop_to_r", 0.0)),
+                    fraction=_step_number("fraction"),
+                    stop_to_r=_step_number("stop_to_r"),
                 )
             )
         playbook = ManagementPlaybook(

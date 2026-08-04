@@ -326,6 +326,9 @@ _SYSTEM_CLOSE_REASONS = frozenset(
         "manage:protection_debt",
     }
 )
+#: 공개 별칭 (grok T5 S1, 2026-08-04): replay 성적표가 같은 코호트 위생을 공유한다 —
+#: 학습 셀 분모와 백테 성적 분모가 다른 제외 집합을 쓰면 같은 런의 두 수치가 비교 불능.
+SYSTEM_CLOSE_REASONS = _SYSTEM_CLOSE_REASONS
 
 
 class SqliteCalibrationStore:

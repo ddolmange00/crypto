@@ -547,6 +547,11 @@ class QuantReport:
     warnings: Tuple[Tuple[str, str], ...]
     small_sample_minimum: int = SMALL_SAMPLE_MINIMUM
     report_version: int = QUANT_REPORT_VERSION
+    # 코호트 위생 (grok T5 S1, 2026-08-04): 헤드라인·분해 성적은 SYSTEM-CLOSE(kill 등 운영 기인
+    # 청산) 트레이드를 학습 셀과 동일 집합(calibration.SYSTEM_CLOSE_REASONS)으로 제외한 전략
+    # 코호트다. 제외 건수는 여기 표면화되고, ``trades``/``close_reason_counts`` 는 전건 그대로
+    # 남는다(정보 무손실 — 숨김 아님).
+    system_close_excluded: int = 0
 
     def as_document(self) -> Dict[str, object]:
         return {
@@ -574,6 +579,7 @@ class QuantReport:
                 {"code": code, "message": message} for code, message in self.warnings
             ],
             "small_sample_minimum": self.small_sample_minimum,
+            "system_close_excluded": self.system_close_excluded,
         }
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -638,6 +644,14 @@ def build_quant_report(
         regime_series=regime_series,
         flat_band_fraction=float(flat_band_fraction),
     )
+    # 코호트 위생 (grok T5 S1): 성적 통계는 전략 코호트만 — SYSTEM-CLOSE(운영 기인) 청산은
+    # 학습 셀(calibration)과 동일 SSOT 집합으로 제외한다. 목록·사유 카운트는 전건 유지.
+    from auto_trade.learn.calibration import SYSTEM_CLOSE_REASONS
+
+    strategy_trades = tuple(
+        trade for trade in trades if trade.close_reason not in SYSTEM_CLOSE_REASONS
+    )
+    system_close_excluded = len(trades) - len(strategy_trades)
     capital = _simulate_capital(fills, seed=seed, account=account)
     funnel = ExecutionFunnel(
         risk_plane_available=risk_available,
@@ -656,8 +670,8 @@ def build_quant_report(
         open_positions_at_end=len(open_position_ids),
         partially_closed_open_positions=partial_open,
     )
-    overall = _group("all", trades, minimum=int(small_sample_minimum))
-    distribution = _distribution(trades, top_n=int(top_n))
+    overall = _group("all", strategy_trades, minimum=int(small_sample_minimum))
+    distribution = _distribution(strategy_trades, top_n=int(top_n))
 
     return QuantReport(
         dataset=dataset_document,
@@ -667,35 +681,40 @@ def build_quant_report(
         funnel=funnel,
         distribution=distribution,
         by_regime=_grouped(
-            trades, lambda trade: trade.regime or UNRECORDED, minimum=int(small_sample_minimum)
+            strategy_trades,
+            lambda trade: trade.regime or UNRECORDED,
+            minimum=int(small_sample_minimum),
         ),
         by_market_direction=_grouped(
-            trades, lambda trade: trade.market_direction, minimum=int(small_sample_minimum)
+            strategy_trades,
+            lambda trade: trade.market_direction,
+            minimum=int(small_sample_minimum),
         ),
         # 연도 = 청산 시각 UTC 기준 — 장기(다년) 성적표에서 "언제의 성적인지" 분해(2026-08-02).
         by_year=_grouped(
-            trades,
+            strategy_trades,
             lambda trade: trade.closed_at.astimezone(timezone.utc).year,
             minimum=int(small_sample_minimum),
         ),
         by_symbol=_grouped(
-            trades, lambda trade: trade.symbol, minimum=int(small_sample_minimum)
+            strategy_trades, lambda trade: trade.symbol, minimum=int(small_sample_minimum)
         ),
         by_strategy=_grouped(
-            trades,
+            strategy_trades,
             lambda trade: trade.strategy_id or UNRECORDED,
             minimum=int(small_sample_minimum),
         ),
         by_exit_family=_grouped(
-            trades, lambda trade: trade.exit_family, minimum=int(small_sample_minimum)
+            strategy_trades, lambda trade: trade.exit_family, minimum=int(small_sample_minimum)
         ),
         close_reason_counts=_counts(
             trade.close_reason or UNRECORDED for trade in trades
         ),
         regime_source_counts=_counts(trade.regime_source for trade in trades),
         trades=trades,
+        system_close_excluded=system_close_excluded,
         warnings=_warnings(
-            trades=trades,
+            trades=strategy_trades,
             overall=overall,
             capital=capital,
             funnel=funnel,
@@ -777,6 +796,7 @@ def _read_fills(connection: sqlite3.Connection) -> Tuple[Dict[str, object], ...]
                 "fee_quote": float(row["fee_quote"]),
                 "net_pnl": _optional_float(row["net_pnl"]),
                 "net_r": _optional_float(row["net_r"]),
+                "initial_risk_cash": _optional_float(_row_value(row, "initial_risk_cash")),
                 "funding_quote": float(_row_value(row, "allocated_funding_quote", 0.0) or 0.0),
                 "close_reason": _optional_text(_row_value(row, "close_reason")),
                 "observed_at": observed_at,
@@ -960,6 +980,19 @@ def _trade(
     net_rs = [fill["net_r"] for fill in closes]
     known_pnls = [value for value in net_pnls if value is not None]
     known_rs = [value for value in net_rs if value is not None]
+    # NET-R SSOT (grok T5 S1, 2026-08-04): 포지션 net-R = sum(exit net_pnl) / sum(exit
+    # initial_risk_cash) — attribution/calibration 과 동일식(learn/attribution.py 서두의
+    # "no dualization" 계약). 구식 sum(per-fill net_r)은 리스크 분모가 슬라이스라 다구간
+    # 청산에서 이중 계상된다(균등 2-leg 청산이면 정확히 2배). 단일 청산에서는 두 식이
+    # 항등이므로 기존 단일-fill 성적은 불변.
+    risk_slices = [fill["initial_risk_cash"] for fill in closes]
+    ssot_ready = (
+        len(known_pnls) == len(closes)
+        and all(value is not None and value > 0 for value in risk_slices)
+    )
+    position_net_r = (
+        sum(known_pnls) / sum(risk_slices) if ssot_ready and closes else None
+    )
 
     regime, regime_source = _regime_for(
         opens, symbol=symbol, opened_at=opened_at, regime_series=regime_series
@@ -983,7 +1016,7 @@ def _trade(
         entry_price=entry_price,
         exit_price=exit_price,
         net_pnl=sum(known_pnls),
-        net_r=sum(known_rs) if known_rs else None,
+        net_r=position_net_r,
         fees_quote=sum(float(fill["fee_quote"]) for fill in position_fills),
         funding_quote=sum(float(fill["funding_quote"]) for fill in closes),
         close_reason=_optional_text(closes[-1]["close_reason"]),
