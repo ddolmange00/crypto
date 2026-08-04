@@ -917,6 +917,12 @@ def build_runtime(
         limits=limits,
         depth_limit=100,
         feasibility_ttl=timedelta(seconds=30),
+        # 교차 틱 이중발행 가드: 앞선 틱이 남긴 READY outbox 를 점유로 취급(같은 심볼
+        # 후보 유보 — entry 레인이 소비/은퇴하면 다음 틱 재발화).
+        ready_intent_reader=scenario_store.read_ready_intents,
+        # entry tick 과 동일한 hazard-scaled limits 로 heat 청구(정적 limits 청구는
+        # hazard 구간에서 최대 2배 과청구 = 정상 후보 기아).
+        limits_resolver=entry_pipeline.scaled_limits,
     )
 
     ticks = RuntimeTicks(

@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 DEFER_ASSEMBLY_ERROR = "opportunity_assembly_error"
 DEFER_ARBITER = "arbiter_deferred"
 DEFER_GATE_ERROR = "opportunity_gate_error"
+DEFER_OUTBOX_CONFLICT = "outbox_conflict"
 
 
 @dataclass(frozen=True)
@@ -105,18 +106,29 @@ class ArbiterOpportunityGate:
         limits: "RiskLimits",
         depth_limit: int,
         feasibility_ttl: timedelta,
+        ready_intent_reader,
+        limits_resolver=None,
         arbiter: Optional[OpportunityArbiter] = None,
     ) -> None:
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
         if feasibility_ttl <= timedelta(0):
             raise ValueError("feasibility_ttl must be positive")
+        if not callable(ready_intent_reader):
+            # 교차 틱 이중발행 가드(codex S1): 앞선 틱이 outbox 에 남긴 READY intent 를
+            # 못 보는 게이트는 같은 심볼의 상충 후보를 또 발행한다 — 필수 port.
+            raise ValueError("ready_intent_reader must be callable")
         self._book_source = book_source
         self._portfolio_port = portfolio_port
         self._calibration_store = calibration_store
         self._limits = limits
         self._depth_limit = depth_limit
         self._feasibility_ttl = feasibility_ttl
+        self._ready_intent_reader = ready_intent_reader
+        # hazard-scaled limits(codex S2): entry tick 은 이벤트·뉴스·변동성 hazard 로 축소된
+        # limits 로 사이징한다 — 게이트가 정적 limits 로 청구하면 hazard 구간에서 실제의
+        # 최대 2배 heat 를 청구해 정상 후보를 굶긴다. None = 정적 limits(단위 스코프).
+        self._limits_resolver = limits_resolver
         self._arbiter = arbiter or OpportunityArbiter()
 
     def admit(
@@ -138,6 +150,27 @@ class ArbiterOpportunityGate:
                 deferred={item.key: DEFER_GATE_ERROR for item in pending},
             )
 
+        # Cross-tick double-issue guard (codex S1): a READY intent an earlier tick left in
+        # the outbox is NOT yet a position/reservation, so the portfolio truth above cannot
+        # see it — a same-symbol candidate admitted now could put a conflicting (or
+        # duplicate) order in flight. One in-flight order per symbol: defer any candidate
+        # whose symbol already has an outstanding READY intent; the leg re-fires next tick
+        # once the entry lane consumed (or the reaper retired) the outstanding one.
+        try:
+            outstanding_symbols = {
+                intent.symbol for intent in self._ready_intent_reader()
+            }
+        except Exception as exc:  # noqa: BLE001 — outbox truth unavailable: publish 0
+            logger.warning(
+                "opportunity gate: READY outbox unreadable — deferring all %d pending "
+                "intent(s) fail-closed (%s: %s)",
+                len(pending), type(exc).__name__, exc,
+            )
+            return AdmissionReport(
+                admitted=frozenset(),
+                deferred={item.key: DEFER_GATE_ERROR for item in pending},
+            )
+
         # Candidate unit = scenario (its legs are one trade plan sharing one geometry/edge);
         # the first pending leg's intent prices it — every leg carries the same scenario
         # coordinates (band differs per leg, but feasibility risk_per_unit is priced off the
@@ -148,11 +181,19 @@ class ArbiterOpportunityGate:
 
         deferred: dict[Tuple[str, str], str] = {}
         candidates = []
+        evidence_now = now
         for scenario_id, items in by_scenario.items():
+            if items[0].intent.symbol in outstanding_symbols:
+                for item in items:
+                    deferred[item.key] = DEFER_OUTBOX_CONFLICT
+                continue
             try:
-                candidates.append(
-                    self._build_candidate(items[0].intent, portfolio, now)
+                candidate, candidate_as_of = self._build_candidate(
+                    items[0].intent, portfolio, now
                 )
+                candidates.append(candidate)
+                if candidate_as_of > evidence_now:
+                    evidence_now = candidate_as_of
             except Exception as exc:  # noqa: BLE001 — per-candidate isolation, fail-closed
                 logger.warning(
                     "opportunity gate: candidate assembly failed for %s — deferred "
@@ -165,8 +206,13 @@ class ArbiterOpportunityGate:
             return AdmissionReport(admitted=frozenset(), deferred=deferred)
 
         try:
+            # PIT-honest decision clock (codex S0): a live GET can be RECEIVED after this
+            # tick's ``now`` — stamping such a book ``as_of=now`` would launder later
+            # evidence into an earlier decision instant. The decision clock is therefore
+            # the LATEST evidence receive time across the batch (>= now), the same
+            # ``max(now, book_received_at)`` doctrine the 06 risk-decision record uses.
             decision = self._arbiter.decide(
-                candidates, now=now, heat_budget=heat_budget
+                candidates, now=evidence_now, heat_budget=heat_budget
             )
         except Exception as exc:  # noqa: BLE001 — arbiter fault: publish 0
             logger.warning(
@@ -196,14 +242,29 @@ class ArbiterOpportunityGate:
     def _build_candidate(
         self, intent: "EntryIntent", portfolio: "PortfolioRiskSnapshot", now: datetime
     ):
+        """Assemble one candidate; returns ``(candidate, as_of)`` where ``as_of`` is the
+        PIT-honest evidence clock (``max(now, depth receive time)`` — codex S0)."""
         # Identical guard + producer parameterization to entry_execution._prepare_and_claim
         # (the SSOT for feasibility assembly) — a drift between the two lanes would let the
         # arbiter rank on economics the entry tick then re-prices differently.
         risk_per_unit = abs(intent.entry_band.reference - intent.invalidation.boundary)
         if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
             raise ValueError("intent risk_per_unit must be finite and positive")
+        # The SAME hazard-scaled limits the entry tick sizes with (codex S2): a static-limits
+        # claim would over-charge heat by up to 2x in a hazard window and starve candidates
+        # 06 would in fact allow.
+        limits = (
+            self._limits
+            if self._limits_resolver is None
+            else self._limits_resolver(now, symbol=intent.symbol)
+        )
         quote = self._book_source.book_ticker(intent.symbol)
         depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        # PIT-honest stamp (codex S0): the depth GET can complete AFTER ``now`` — its
+        # receive clock, not the tick clock, is when this evidence existed. The decision
+        # clock (admit()) is then >= every candidate's as_of, so nothing is laundered.
+        as_of = max(now, getattr(depth, "received_at", now))
+        assumed = portfolio.equity * limits.max_symbol_notional_fraction
         feasibility = build_execution_feasibility(
             scenario_id=intent.scenario_id,
             side=intent.side,
@@ -211,10 +272,9 @@ class ArbiterOpportunityGate:
             best_ask=quote.ask_price,
             book=depth,
             risk_per_unit=risk_per_unit,
-            assumed_notional=portfolio.equity
-            * self._limits.max_symbol_notional_fraction,
-            as_of=now,
-            expires_at=now + self._feasibility_ttl,
+            assumed_notional=assumed,
+            as_of=as_of,
+            expires_at=as_of + self._feasibility_ttl,
             provenance=("public-depth-live",),
         )
         edge = self._calibration_store.lookup(
@@ -234,13 +294,18 @@ class ArbiterOpportunityGate:
         cluster = dict(portfolio.correlation_clusters).get(
             intent.symbol, f"unregistered:{intent.symbol}"
         )
+        # capacity_claim_fraction is structurally 1.0 here (capacity_notional is already
+        # min(assumed, participation-capped visible book)), which reduces the pool axis to
+        # "one winner per symbol per tick" — DELIBERATE and documented (codex S2 노트):
+        # post-dedup, a second same-symbol candidate would meet the 06 duplicate/position
+        # gate anyway; claiming the whole per-symbol pool mirrors that downstream reality
+        # instead of inventing an unmeasured partial-claim formula.
         capacity = feasibility.capacity_notional
-        assumed = portfolio.equity * self._limits.max_symbol_notional_fraction
         claim_fraction = (
             1.0 if capacity <= 0 or not math.isfinite(capacity)
             else min(1.0, assumed / capacity)
         )
-        return build_risk_budgeted_candidate(
+        candidate = build_risk_budgeted_candidate(
             scenario_id=intent.scenario_id,
             symbol=intent.symbol,
             side=intent.side,
@@ -252,8 +317,13 @@ class ArbiterOpportunityGate:
             edge=edge,
             feasibility=feasibility,
             equity=portfolio.equity,
-            limits=self._limits,
+            limits=limits,
+            # The FIRING leg's allocation (codex S1): 06 sizes this leg at
+            # allocation_frac x style risk — a full-risk claim here would defer candidates
+            # 06 would approve (LEG2 doubly so: LEG1's risk is already in portfolio heat).
+            allocation_frac=intent.allocation_frac,
         )
+        return candidate, as_of
 
 
 __all__ = [
@@ -263,5 +333,6 @@ __all__ = [
     "DEFER_ARBITER",
     "DEFER_ASSEMBLY_ERROR",
     "DEFER_GATE_ERROR",
+    "DEFER_OUTBOX_CONFLICT",
     "PendingEntryIntent",
 ]

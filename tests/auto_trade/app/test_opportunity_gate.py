@@ -19,6 +19,7 @@ from auto_trade.app.opportunity_gate import (
     DEFER_ARBITER,
     DEFER_ASSEMBLY_ERROR,
     DEFER_GATE_ERROR,
+    DEFER_OUTBOX_CONFLICT,
     AdmitAllGate,
     ArbiterOpportunityGate,
     PendingEntryIntent,
@@ -59,7 +60,7 @@ class _SelectingArbiter:
         )
 
 
-def _gate(monkeypatch, *, arbiter, build=None, portfolio_fault=False):
+def _gate(monkeypatch, *, arbiter, build=None, portfolio_fault=False, ready=()):
     portfolio = SimpleNamespace(equity=10_000.0, correlation_clusters={})
 
     class _Port:
@@ -75,6 +76,7 @@ def _gate(monkeypatch, *, arbiter, build=None, portfolio_fault=False):
         limits=SimpleNamespace(max_symbol_notional_fraction=0.3),
         depth_limit=100,
         feasibility_ttl=timedelta(seconds=30),
+        ready_intent_reader=lambda: ready,
         arbiter=arbiter,
     )
     monkeypatch.setattr(
@@ -107,7 +109,7 @@ def test_assembly_fault_isolates_the_candidate_and_the_rest_proceed(monkeypatch)
     def build(intent, portfolio, now):
         if intent.scenario_id == "scn-bad":
             raise RuntimeError("book unavailable")
-        return _arb_candidate(intent.scenario_id)
+        return _arb_candidate(intent.scenario_id), now
 
     arbiter = _SelectingArbiter(("scn-ok",))
     gate = _gate(monkeypatch, arbiter=arbiter, build=build)
@@ -137,7 +139,7 @@ def test_arbiter_fault_defers_the_whole_batch(monkeypatch) -> None:
     gate = _gate(
         monkeypatch,
         arbiter=_BoomArbiter(),
-        build=lambda intent, portfolio, now: _arb_candidate(intent.scenario_id),
+        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
     )
     pending = [_pending("scn-a"), _pending("scn-b")]
     report = gate.admit(pending, now=NOW)
@@ -150,7 +152,7 @@ def test_non_selected_scenarios_are_deferred_with_the_arbiter_code(monkeypatch) 
     gate = _gate(
         monkeypatch,
         arbiter=arbiter,
-        build=lambda intent, portfolio, now: _arb_candidate(intent.scenario_id),
+        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
     )
     report = gate.admit([_pending("scn-win"), _pending("scn-lose")], now=NOW)
     assert report.admitted == {("scn-win", "leg-1")}
@@ -162,7 +164,7 @@ def test_one_scenario_many_legs_is_one_candidate_and_all_legs_follow_it(monkeypa
     gate = _gate(
         monkeypatch,
         arbiter=arbiter,
-        build=lambda intent, portfolio, now: _arb_candidate(intent.scenario_id),
+        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
     )
     pending = [_pending("scn-multi", "leg-1"), _pending("scn-multi", "leg-2")]
     report = gate.admit(pending, now=NOW)
@@ -175,3 +177,101 @@ def test_admit_all_gate_admits_everything() -> None:
     report = AdmitAllGate().admit(pending, now=NOW)
     assert report.admitted == {("scn-a", "leg-1"), ("scn-b", "leg-2")}
     assert report.deferred == {}
+
+
+# ── codex Phase-2 REFUTE 반영 (2026-08-05 — S1·S2 잠금) ──
+
+
+def test_outstanding_ready_intent_on_the_symbol_defers_the_candidate(monkeypatch) -> None:
+    """codex S1: 앞선 틱의 READY outbox 는 아직 position/reservation 이 아니라 portfolio
+    truth 에 안 보인다 — 같은 심볼 후보를 또 발행하면 상충 주문 2건이 outbox 에 공존한다."""
+    arbiter = _SelectingArbiter(("scn-other",))
+    gate = _gate(
+        monkeypatch,
+        arbiter=arbiter,
+        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
+        ready=(SimpleNamespace(symbol="BTCUSDT"),),
+    )
+    pending = [_pending("scn-btc")]  # _pending 의 intent.symbol = BTCUSDT
+    report = gate.admit(pending, now=NOW)
+    assert report.admitted == frozenset()
+    assert report.deferred == {("scn-btc", "leg-1"): DEFER_OUTBOX_CONFLICT}
+    assert arbiter.batches == []  # 점유 심볼 후보는 조립조차 하지 않는다
+
+
+def test_ready_outbox_unreadable_defers_the_whole_batch(monkeypatch) -> None:
+    def _boom():
+        raise RuntimeError("outbox unreadable")
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectingArbiter(()),
+        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
+    )
+    gate._ready_intent_reader = _boom
+    report = gate.admit([_pending("scn-a")], now=NOW)
+    assert report.admitted == frozenset()
+    assert set(report.deferred.values()) == {DEFER_GATE_ERROR}
+
+
+def test_decision_clock_is_the_latest_evidence_receive_time(monkeypatch) -> None:
+    """codex S0: 틱 now 이후 수신된 depth 를 as_of=now 로 재표기하면 나중 증거가 이른
+    결정 시각으로 세탁된다 — 결정 시계는 배치 내 최신 증거 수신 시각(>= now)이어야 한다."""
+    later = NOW + timedelta(seconds=2)
+    seen = {}
+
+    class _ClockArbiter:
+        def decide(self, candidates, *, now, heat_budget):
+            seen["now"] = now
+            return ArbitrationDecision(
+                ArbitrationAction.SELECT_ONE, tuple(c.scenario_id for c in candidates)[:1], (), "stub"
+            )
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_ClockArbiter(),
+        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), later),
+    )
+    gate.admit([_pending("scn-a")], now=NOW)
+    assert seen["now"] == later  # 증거 수신 시각이 결정 시계를 지배
+
+
+def test_allocation_frac_scales_the_provisional_heat_claim() -> None:
+    """codex S1: 06 은 leg allocation x style risk 로 사이징한다 — full-risk 청구는 heat
+    를 2배로 계산해 06 이 허용할 후보를 아비터가 굶긴다."""
+    full = _arb_candidate("scn-a")
+    import auto_trade.risk.edge_policy as edge_policy
+    from auto_trade.risk.models import RiskLimits
+
+    scaled = edge_policy.build_risk_budgeted_candidate(
+        scenario_id="scn-a",
+        symbol=full.symbol,
+        side=full.side,
+        thesis_key=full.thesis_key,
+        correlation_cluster=full.correlation_cluster,
+        liquidity_pool=full.liquidity_pool,
+        capacity_claim_fraction=full.capacity_claim_fraction,
+        edge=full.edge,
+        feasibility=full.feasibility,
+        equity=10_000.0,
+        limits=RiskLimits(),
+        allocation_frac=0.5,
+    )
+    assert scaled.provisional_risk_cash == pytest.approx(
+        full.provisional_risk_cash * 0.5
+    )
+    with pytest.raises(ValueError, match="allocation_frac"):
+        edge_policy.build_risk_budgeted_candidate(
+            scenario_id="scn-a",
+            symbol=full.symbol,
+            side=full.side,
+            thesis_key=full.thesis_key,
+            correlation_cluster=full.correlation_cluster,
+            liquidity_pool=full.liquidity_pool,
+            capacity_claim_fraction=full.capacity_claim_fraction,
+            edge=full.edge,
+            feasibility=full.feasibility,
+            equity=10_000.0,
+            limits=RiskLimits(),
+            allocation_frac=0.0,
+        )

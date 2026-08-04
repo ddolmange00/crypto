@@ -61,8 +61,18 @@ def build_risk_budgeted_candidate(
     feasibility: ExecutionFeasibility,
     equity: float,
     limits: RiskLimits,
+    allocation_frac: float = 1.0,
 ) -> OpportunityCandidate:
-    """Build the 04 candidate through the 06-owned provisional sizer."""
+    """Build the 04 candidate through the 06-owned provisional sizer.
+
+    ``allocation_frac`` = the firing leg's share of the scenario's risk budget — the SAME
+    factor 06 applies at sizing (``risk/engine.py`` x ``intent.allocation_frac``). A
+    full-risk provisional claim for a half-allocation leg would charge heat at 2x what 06
+    will actually approve and starve legitimate candidates at arbitration (codex REFUTE
+    S1, 2026-08-05); LEG2 doubly so, since LEG1's risk already sits in portfolio heat.
+    """
+    if not math.isfinite(allocation_frac) or not 0 < allocation_frac <= 1:
+        raise ValueError("allocation_frac must be in (0, 1]")
     return OpportunityCandidate(
         scenario_id=scenario_id,
         symbol=symbol,
@@ -70,7 +80,8 @@ def build_risk_budgeted_candidate(
         thesis_key=thesis_key,
         correlation_cluster=correlation_cluster,
         liquidity_pool=liquidity_pool,
-        provisional_risk_cash=provisional_risk_cash(
+        provisional_risk_cash=allocation_frac
+        * provisional_risk_cash(
             edge,
             equity=equity,
             limits=limits,

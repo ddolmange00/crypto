@@ -901,6 +901,16 @@ class EntryExecutionPipeline:
             logger.debug("range vol read failed", exc_info=True)
             return None
 
+    def scaled_limits(self, now: datetime, *, symbol: Optional[str] = None) -> RiskLimits:
+        """Public port for the hazard-scaled limits (04-6 Phase 2 opportunity gate).
+
+        The watch-tick arbitration gate must claim heat with the SAME hazard-scaled policy
+        this pipeline sizes with — two lanes on two limit sets would let the gate defer
+        candidates 06 would approve (codex REFUTE S2, 2026-08-05). Delegation only; the
+        scaling SSOT stays ``_event_scaled_limits``.
+        """
+        return self._event_scaled_limits(now, symbol=symbol)
+
     def _event_scaled_limits(self, now: datetime, *, symbol: Optional[str] = None) -> RiskLimits:
         """Scale the entry's SIZE POLICY by the four hazard axes (이벤트/뉴스/변동성/레인지 축).
 
