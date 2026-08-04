@@ -79,8 +79,15 @@ def _reader():
         return _READER
 
 
+_CACHE_REASONS: dict = {}
+
+
 def _cached(key: str, producer):
-    """섹션별 TTL 캐시 + 단일 비행(stampede 방지) — 실패 = None(미확인, False 위장 금지)."""
+    """섹션별 TTL 캐시 + 단일 비행(stampede 방지) — 실패 = None(미확인, False 위장 금지).
+
+    실패 사유는 ``_CACHE_REASONS[key]`` 에 보존한다(T2 검수 2026-08-04: 예외를 None 으로만
+    삼키면 호출부·UI 가 '미생성'과 '읽기 실패'를 구분할 수 없다 — 사유 소멸 금지).
+    """
     now = time.monotonic()
     hit = _CACHE.get(key)
     if hit is not None and now - hit[0] < _CACHE_TTL_SECONDS:
@@ -91,10 +98,23 @@ def _cached(key: str, producer):
             return hit[1]
         try:
             value = producer()
-        except Exception:
+            _CACHE_REASONS.pop(key, None)
+        except Exception as exc:
             value = None
+            _CACHE_REASONS[key] = f"{type(exc).__name__}: {exc}"
         _CACHE[key] = (time.monotonic(), value)
         return value
+
+
+def _cache_reason(key: str) -> str | None:
+    """key 의 마지막 producer 실패 사유(성공 시 None)."""
+    return _CACHE_REASONS.get(key)
+
+
+def _unavailable(key: str) -> dict:
+    """실패 응답 표준형 — 사유가 있으면 싣는다(조용한 available:false 금지)."""
+    reason = _cache_reason(key)
+    return {"available": False, "reason": reason} if reason else {"available": False}
 
 
 def _fetch_v3_admin(timeout: float = 5.0) -> dict | None:
@@ -106,8 +126,13 @@ def _fetch_v3_admin(timeout: float = 5.0) -> dict | None:
 def _overview() -> dict:
     """성과 페이지 데이터 — v3_account 경량 정규화(실키 대조: crypto_reader.py:2232-2262)."""
     raw = _cached("v3_account", lambda: _reader().v3_account(15))
-    if raw is None or not raw.get("available"):
-        return {"available": False}
+    if raw is None:
+        return _unavailable("v3_account")
+    if not raw.get("available"):
+        out = {"available": False}
+        if raw.get("reason"):
+            out["reason"] = raw["reason"]
+        return out
     account = raw.get("account") or {}
     summary = raw.get("summary") or {}
     import desk_data
@@ -118,7 +143,10 @@ def _overview() -> dict:
         verdict = verdicts.get(row.get("position_id")) or {}
         exits.append({
             "symbol": row.get("symbol"),
-            "side": "롱" if str(row.get("side") or "").lower() == "long" else "숏",
+            # 결측/미지 side 를 '숏'으로 추정 표시하지 않는다 (codex T2 S2 — 거울 계약).
+            "side": {"long": "롱", "short": "숏"}.get(
+                str(row.get("side") or "").lower(), "미상"
+            ),
             "net_r": row.get("net_r"),
             "reason": desk_data.EXIT_REASON_KR.get(row.get("exit_reason"), row.get("exit_reason")),
             "is_dust": row.get("is_dust"),
@@ -167,7 +195,7 @@ def _briefing() -> dict:
     문장은 포장일 뿐 재판정·가공 수치 없음. 실키 대조 = daily_review 실측 shape(2026-08-01)."""
     raw = _cached("daily_review", lambda: _reader().daily_review())
     if raw is None:
-        return {"available": False}
+        return _unavailable("daily_review")
 
     def _r(x):  # net-R 표기
         return f"{x:+.2f}R" if isinstance(x, (int, float)) else "미확인"
@@ -253,7 +281,10 @@ def _briefing() -> dict:
     ai = None
     try:
         from dashboard.crypto_reader import _build_desk_brief
-        brief = _cached("desk_brief", _build_desk_brief) or {}
+        raw_brief = _cached("desk_brief", _build_desk_brief)
+        # 캐시가 실패를 삼킨 경우(None) 사유를 blank_reason 으로 승격 — AI 카드가 사유 없이
+        # 통째로 소실되지 않게 한다 (grok T2 S2).
+        brief = raw_brief or {"blank_reason": _cache_reason("desk_brief") or "브리핑 스토어 읽기 실패(사유 미기록)"}
         if brief.get("market_thesis") or brief.get("blank_reason"):
             ai = {
                 "thesis": brief.get("market_thesis"),
@@ -756,18 +787,18 @@ class DeskHandler(BaseHTTPRequestHandler):
             # 보유 전략 정리(자동매매 '보유 전략' 탭) — 무기 매니페스트 SSOT + 성적 join.
             import desk_data
             payload = _cached("roster", lambda: desk_data.strategy_roster(_reader()))
-            self._json(200, payload or {"available": False})
+            self._json(200, payload or _unavailable("roster"))
             return
         if self.path == "/api/insights":
             # 자가발전 진단 — 규칙 기반 제안(desk_data 소유), 봇 매매 무영향.
             import desk_data
             payload = _cached("insights", lambda: desk_data.insights_payload(_reader()))
-            self._json(200, payload or {"available": False})
+            self._json(200, payload or _unavailable("insights"))
             return
         if self.path == "/api/perf_series":
             import desk_data
             payload = _cached("perf_series", lambda: desk_data.perf_series(_reader()))
-            self._json(200, payload or {"available": False})
+            self._json(200, payload or _unavailable("perf_series"))
             return
         if self.path == "/api/status":
             admin = _fetch_v3_admin()
@@ -859,8 +890,10 @@ class DeskHandler(BaseHTTPRequestHandler):
                     drafts = []
             self._json(200, {
                 "available": True,
-                "engine": "pending",  # Replay Lab 미연결
-                "engine_note": "재생 엔진 연결 대기 — 초안은 큐에만 쌓입니다(자동 백테스트 없음).",
+                # Replay Lab 연결됨(/api/replay/run + /api/bundle_generate) — 구 "pending"
+                # 카피는 실제 능력과 어긋난 stale 문구였다(grok T2 S3).
+                "engine": "connected",
+                "engine_note": "초안 → 번들 생성(검증) 후 백테스트 페이지의 '번들'로 실행합니다.",
                 "drafts": list(reversed(drafts[-30:])),
             })
             return
@@ -944,6 +977,10 @@ class DeskHandler(BaseHTTPRequestHandler):
             # ctl 실행권한/경로 문제(safety U1) — 연결 리셋 대신 정직한 오류로 표면화.
             self._json(500, {"error": f"command failed to launch: {exc}"})
             return
+        except Exception as exc:  # codex T2 S2: 비정형 payload(배열 등)의 AttributeError 가
+            # 오류 JSON 없이 연결을 끊던 구멍 — 마지막 안전망으로 정직한 500을 보낸다.
+            self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return
         self._json(404, {"error": "not found"})
 
     def log_message(self, fmt: str, *args) -> None:  # quiet by default
@@ -996,7 +1033,16 @@ def _teardown() -> int:
 
     exit_code = 0
     positions = crypto_ctl.open_positions()
-    if positions:
+    if positions is None:
+        # fail-closed (codex T2 S1, 2026-08-04): None = 포지션 "미확인"(DB 부재/잠금/오류)이지
+        # 0건이 아니다. 실포지션이 있는데 관리 루프를 죽이는 쪽이 비가역 — 확인 전엔 봇을 남긴다.
+        print(
+            "teardown: 열린 포지션 확인 실패(미확인) — 봇은 보호 지속을 위해 남깁니다"
+            " (runtime DB 확인 후 ./ctl bot stop)",
+            file=sys.stderr,
+        )
+        exit_code |= 1
+    elif positions:
         print(
             f"teardown: 열린 포지션 {positions}건 — 봇은 보호 지속을 위해 남깁니다"
             " (포지션 정리 후 ./ctl bot stop)",

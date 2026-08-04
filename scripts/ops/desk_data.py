@@ -17,6 +17,7 @@ import re
 import math
 import sqlite3
 import sys
+import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -166,7 +167,22 @@ EXIT_REASON_KR = {
     "enter": "진입",
     "add": "추가 진입",
 }
-DECISION_VERDICT_KR = {"allow": "승인", "deny": "거절", "accepted": "채택", "suppressed": "억제됨"}
+# shadow_account_fills.action 실값 사전 (2026-08-04 실측: entry/add/reduce/protect —
+# 'enter'는 원장에 없다. EXIT_REASON_KR 는 청산 사유 사전이라 진입 계열이 빠져 있었다.)
+_FILL_ACTION_KR = {
+    "entry": "진입",
+    "add": "추가 진입",
+    "reduce": "부분 청산",
+    "protect": "보호주문 체결 (SL/TP)",
+}
+DECISION_VERDICT_KR = {
+    "allow": "승인",
+    "deny": "거절",
+    "accepted": "채택",
+    "suppressed": "억제됨",
+    # 관리 저널 reason 실값 (grok T2: 'hold' 미번역으로 영문 잔존)
+    "hold": "홀드(관망)",
+}
 
 
 def gate_reasons_kr(raw) -> str:
@@ -193,6 +209,10 @@ _EVIDENCE_KR = (
 )
 
 _CACHE: dict = {}
+_CACHE_REASONS: dict = {}
+# ThreadingHTTPServer 아래에서 이 모듈의 캐시가 무락으로 공유되던 것을 봉합(T2 검수
+# 2026-08-04): producer 스탬피드(동시 공개 GET·sqlite 다중 오픈) 방지 + 사유 보존.
+_CACHE_LOCK = threading.RLock()
 
 
 def _cached(key: str, ttl: float, producer):
@@ -200,12 +220,25 @@ def _cached(key: str, ttl: float, producer):
     hit = _CACHE.get(key)
     if hit is not None and now - hit[0] < ttl:
         return hit[1]
-    try:
-        value = producer()
-    except Exception:
-        value = None
-    _CACHE[key] = (now, value)
-    return value
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < ttl:
+            return hit[1]
+        try:
+            value = producer()
+            _CACHE_REASONS.pop(key, None)
+        except Exception as exc:
+            # 실패를 '빈 값'으로만 위장하지 않는다 — 사유는 _CACHE_REASONS 로 보존
+            # (방향 패널의 _cached_or_failure 와 동일 정신, 전 표면 공통화).
+            value = None
+            _CACHE_REASONS[key] = f"{type(exc).__name__}: {exc}"
+        _CACHE[key] = (time.monotonic(), value)
+        return value
+
+
+def _cached_reason(key: str) -> str | None:
+    """key 의 마지막 producer 실패 사유(성공/미실행 시 None)."""
+    return _CACHE_REASONS.get(key)
 
 
 class _CollectFailure:
@@ -626,8 +659,12 @@ def _news():
 
 
 def markets_payload() -> dict:
-    """헤지펀드 브리핑 재료 — 섹션별 fail-soft, 실패 섹션은 None(미확인)."""
-    return {
+    """헤지펀드 브리핑 재료 — 섹션별 fail-soft, 실패 섹션은 None(미확인) + 사유 병기.
+
+    ``section_failures`` (T2 검수 2026-08-04): 실패 섹션의 producer 예외 사유를 실어
+    '외부 API 오류'와 '데이터 원래 없음'을 UI 가 구분할 수 있게 한다.
+    """
+    payload = {
         "us_indices": _cached("us_indices", 120.0, _us_indices),
         "crypto": _cached("crypto_board", 30.0, _crypto_board),
         "global": _cached("btc_dominance", 300.0, _btc_dominance),
@@ -636,6 +673,20 @@ def markets_payload() -> dict:
         "news": _cached("news", 300.0, _news),
         "as_of": datetime.now(timezone.utc).isoformat(),
     }
+    failures = {
+        section: reason
+        for section, key in (
+            ("us_indices", "us_indices"),
+            ("crypto", "crypto_board"),
+            ("global", "btc_dominance"),
+            ("calendar", "macro_calendar"),
+            ("news", "news"),
+        )
+        if payload[section] is None and (reason := _cached_reason(key))
+    }
+    if failures:
+        payload["section_failures"] = failures
+    return payload
 
 
 # ── 데스크 브리핑 서사 (대표님 2026-08-01: "시장 분위기·크립토 분위기·BTC 유력 시나리오
@@ -851,6 +902,9 @@ def trade_extras(reader) -> dict:
             "ttl_min": scenario.get("ttl_min"),
             "state": state_key,
             "state_kr": state_kr,
+            # 거울 정직화(grok T2 S2): 표시 상태는 데스크의 TTL 재해석이므로 봇 durable
+            # status 원문을 병기한다 — '대기'가 원장 어휘가 아님을 소비자가 알 수 있게.
+            "status_raw": str(scenario.get("status") or "").lower() or None,
             "expired": state_key == "expired",
         })
         if len(queue) >= 24:
@@ -1017,9 +1071,12 @@ def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
         out.append({
             "ts": row["observed_at"],
             "price": row["price"],
-            "entry": row["action"] in ("enter", "add"),
+            # 원장 실값 = entry/add/reduce/protect (grok T2 실측: 'enter' 0건 — 구 오타로
+            # 진입 167건이 전부 청산 삼각형(▼)으로 그려졌다).
+            "entry": row["action"] in ("entry", "add"),
             "side": row["side"],
-            "label": EXIT_REASON_KR.get(row["action"], row["action"]),
+            "label": _FILL_ACTION_KR.get(row["action"])
+            or EXIT_REASON_KR.get(row["action"], row["action"]),
         })
     return out
 
@@ -1276,6 +1333,9 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
         momentum, bar_flow, lv, plan, regime,
         (flow or {}).get("funding_rate"),
     )
+    # direction_ai 가 extras.direction.regime 을 읽는데 _direction_read 산출엔 regime 키가
+    # 없어 AI 번들 regime 이 영구 None 이었다(codex T2 S2) — 판독 입력값을 그대로 병기.
+    direction["regime"] = regime
 
     extras = {"candles": candles, "chart_tf": tf, "momentum": momentum,
               "markers": markers, "plan": plan, "flow": flow, "direction": direction}
@@ -1326,10 +1386,18 @@ def exit_verdicts(position_ids) -> dict:
 
 
 def bot_news(reader) -> list[dict] | None:
-    """봇이 수집한 뉴스(임팩트 관측 포함) — 있으면 RSS보다 우선."""
+    """봇이 수집한 뉴스(임팩트 관측 포함) — 있으면 RSS보다 우선.
+
+    V3 news_observations 직독(`_build_news_panel`)만 탄다. 구 구현은 `reader.state()`(은퇴한
+    V2 export 플레인 `crypto_dashboard.json` 우선 경로)를 경유해 — 죽은 소스 참조 0 계약
+    위반 + stale V2 파일이 재출현하면 V3 스토어를 가리는 위험이 있었다(T2 검수 2026-08-04,
+    grok·codex 동시 지적). ``reader`` 인자는 데스크 핸들러 호출 계약 유지용."""
+    del reader
     try:
-        state = _cached("reader_state", 30.0, lambda: reader.state()) or {}
-        items = ((state.get("news") or {}).get("items") or [])[:6]
+        from dashboard.crypto_reader import _build_news_panel
+
+        panel = _cached("v3_news_panel", 30.0, lambda: _build_news_panel(limit=6)) or {}
+        items = (panel.get("items") or [])[:6]
         return [
             {"title": item.get("headline"), "source": item.get("provider"), "link": item.get("url")}
             for item in items
@@ -2330,9 +2398,20 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
     if sid not in specs:
         return {"error": f"strategy_id '{sid}' 는 보유 무기가 아님", "raw_head": raw[:200]}
     declared = set(specs[sid]["parameters"])
-    unknown = sorted(set((doc.get("parameter_overrides") or {}).keys()) - declared)
+    overrides = doc.get("parameter_overrides") or {}
+    if not isinstance(overrides, dict):
+        return {"error": f"parameter_overrides 는 객체여야 함 (수신 타입: {type(overrides).__name__})"}
+    unknown = sorted(set(overrides.keys()) - declared)
     if unknown:
         return {"error": f"선언되지 않은 파라미터 오버라이드 {unknown} — {sid} 의 parameters 만 가능"}
+    # capability handshake (codex T2 S2): replay driver 는 무기-파라미터 오버라이드 축이
+    # 미배선이라 non-empty overrides 번들을 전부 거절한다(driver.py:498-501) — 생성 성공
+    # 후 실행에서 반드시 죽는 번들을 만들지 않고, 여기서 같은 사실을 정직하게 앞당긴다.
+    if overrides:
+        return {
+            "error": "parameter_overrides 는 아직 replay 가 소비하지 못함(무기-파라미터 축 미배선)"
+            " — 빈 객체 {} 로 다시 생성하거나 오버라이드 없이 초안을 표현하세요",
+        }
 
     # ② 실물 검증 — 실패는 실물 예외 문장 그대로(자리 포함).
     try:
@@ -2343,12 +2422,18 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
 
     slug = _BUNDLE_ID_RE.sub("-", bundle.bundle_id).strip("-") or f"draft-{draft_id}"
     _BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
+    # 원자적 생성("x") — ThreadingHTTPServer 동시 동일 slug 요청이 exists()/write 사이에서
+    # 서로를 덮어쓰는 경쟁을 봉합(codex T2 S3).
     path = _BUNDLES_DIR / f"{slug}.json"
     n = 2
-    while path.exists():
-        path = _BUNDLES_DIR / f"{slug}-{n}.json"
-        n += 1
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    while True:
+        try:
+            with path.open("x", encoding="utf-8") as fh:
+                fh.write(json.dumps(doc, ensure_ascii=False, indent=2))
+            break
+        except FileExistsError:
+            path = _BUNDLES_DIR / f"{slug}-{n}.json"
+            n += 1
     return {
         "ok": True, "bundle_id": bundle.bundle_id, "strategy_id": sid,
         "file": path.name, "steps": len(doc.get("playbook", {}).get("steps") or []),

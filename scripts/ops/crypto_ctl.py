@@ -475,6 +475,10 @@ def status_bot(log_lines: int) -> int:
                 "요구하는 상태입니다.")
         else:
             say("  ▶ 종합: ⚠️ 봇은 살아서 관측 중이나 **kill 래치로 신규 진입 정지** 상태입니다.")
+    elif ks is None:
+        # codex T2 S1(2026-08-04): kill 미확인은 "정상"이 아니다 — 미확인은 미확인으로 종합한다.
+        say("  ▶ 종합: ⚠️ 봇은 살아서 관측 중이나 **kill 상태를 확인하지 못했습니다** "
+            "(runtime.sqlite3 조회 불가 — 진입 차단 여부 미상).")
     else:
         say("  ▶ 종합: ✅ 봇이 살아서 정상 가동 중입니다.")
     return 0

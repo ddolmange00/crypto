@@ -800,7 +800,8 @@ function renderStatus(s) {
   }
   const bot = s.bot_alive === null ? '미확인' : (s.bot_alive ? '가동' : '정지');
   const botFull = s.bot_alive === null ? '미확인' : (s.bot_alive ? '가동 중' : '정지');
-  const kill = s.kill_active ? (s.kill_reason || '활성') : '해제';
+  // kill_active === null = "미확인"(판독 실패) — '해제'로 위장하지 않는다 (codex T2 S1, statusChips와 동일 계약).
+  const kill = s.kill_active === null ? '미확인' : (s.kill_active ? (s.kill_reason || '활성') : '해제');
   const pos = s.open_positions === null ? '?' : s.open_positions;
   if (foot) foot.innerHTML = `봇 <b style="color:var(--label)">${bot}</b><br>KILL ${s.kill_active ? `<b style="color:var(--rise)">${kill}</b>` : kill}<br>포지션 ${pos}`;
   if (hubSt) {
@@ -876,8 +877,13 @@ async function killOp(op, msg) {
   } catch (e) { toast('실패 — ' + e); }
   setTimeout(refresh, 1500);
 }
-function dataFail(bodyId, what, reloadFn) {
-  $(bodyId).innerHTML = emptyState('원장을 읽지 못했습니다', what + ' 데이터 조회에 실패했습니다.',
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function dataFail(bodyId, what, reloadFn, reason) {
+  $(bodyId).innerHTML = emptyState('원장을 읽지 못했습니다',
+    what + ' 데이터 조회에 실패했습니다.' + (reason ? ' — ' + esc(reason) : ''),
     `<button class="btn primary" style="margin-top:12px" onclick="${reloadFn}()">다시 시도</button>`);
 }
 
@@ -981,6 +987,7 @@ async function loadBrief() {
   $('brief-meta').textContent = mAsOf ? '시세 ' + mAsOf : '';
 
   const m = markets || {};
+  const secFail = m.section_failures || {};  // 섹션별 실패 사유(서버 _cached 사유 보존, T2)
   const us = m.us_indices || [];
   const anyOpen = us.some(r0 => r0.is_equity && r0.market_open === true);   // 배너 = 주식장 기준(DXY 24h 세션 오판 방지)
   const sessionDay = (us.find(r0 => r0.session_day) || {}).session_day;
@@ -1032,9 +1039,9 @@ async function loadBrief() {
 
   // 수치 카드가 맨 위(대표님 2026-08-01) — 서사(데스크 브리핑)는 수치 해석이므로 그 아래
   $('brief-left').innerHTML = `
-    <div class="card"><h3>미국 시장 <span class="note">${usNote}</span></h3><div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.</div>'}</div></div>
+    <div class="card"><h3>미국 시장 <span class="note">${usNote}</span></h3><div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.' + (secFail.us_indices ? ' — ' + esc(secFail.us_indices) : '') + '</div>'}</div></div>
     <div class="card"><h3>크립토 시장 ${g ? `<span class="note">BTC 도미 ${g.btc_dominance}% · 시총 24h ${pct(g.total_mcap_change_24h)}</span>` : ''}</h3>
-      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.</div>'}</div>`
+      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.' + (secFail.crypto ? ' — ' + esc(secFail.crypto) : '') + '</div>'}</div>`
     + deskCard + aiCard;
 
   // sections: merge empty "오늘 성적/진입" into lighter view; keep missed/patterns/by_symbol
@@ -1092,8 +1099,11 @@ async function loadTrade() {
       const dir = p.direction === 'LONG' || p.direction === 'long' ? '롱'
         : (p.direction === 'SHORT' || p.direction === 'short' ? '숏' : (p.direction || ''));
       const hold = p.hold_min != null ? Math.round(p.hold_min) + '분' : '—';
-      const brief0 = (p.plan_brief || p.add_plan_note)
-        ? `<tr><td colspan="10" style="color:var(--tertiary);font-size:11px;padding-top:0">${p.plan_brief || ''}${p.add_plan_note ? ' · ' + p.add_plan_note : ''}${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}</td></tr>` : '';
+      // 합성 PnL 출처(마크·미실현 basis)는 계획 문구 유무와 무관하게 항상 표기한다 —
+      // 조건부였을 땐 계획 없는 포지션의 합성값이 원장 원문처럼 보였다(codex T2 S2).
+      const provenance = `${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}`;
+      const brief0 = (p.plan_brief || p.add_plan_note || provenance)
+        ? `<tr><td colspan="10" style="color:var(--tertiary);font-size:11px;padding-top:0">${p.plan_brief || ''}${p.add_plan_note ? ' · ' + p.add_plan_note : ''}${provenance}</td></tr>` : '';
       return `<tr><td><b>${p.symbol || ''}</b></td><td>${dir}</td>` +
         `<td>${num(p.entry_price, 4)}</td><td>${num(p.mark_price, 4)}</td>` +
         `<td>${p.unrealized_pnl_usdt != null ? fmtQuote(p.unrealized_pnl_usdt) : '—'}</td><td>${p.roe_pct != null ? pct(p.roe_pct) : '—'}</td>` +
@@ -1446,9 +1456,14 @@ function renderPerfCharts(s) {
     ], { zero: true, labels: uw.map(p => p.date), digits: 1 });
   }));
 }
+function perfChartsFail(reason) {
+  // 실패를 빈 화면으로 위장하지 않는다(T2 검수) — 사유를 그 자리에 표기.
+  $('perf-charts').innerHTML =
+    `<div class="empty">성과 시계열을 불러오지 못했습니다${reason ? ' — ' + esc(String(reason)) : ''}</div>`;
+}
 function loadPerfCharts() {
   fetch('/api/perf_series').then(r => r.json()).then(s => {
-    if (!s.available) { $('perf-charts').innerHTML = ''; return; }
+    if (!s.available) { perfChartsFail(s.reason); return; }
     lastPerfSeries = s;
     const k = s.kpi || {};
     const badge = k.reconstruction_verified === true
@@ -1462,7 +1477,7 @@ function loadPerfCharts() {
       cell('BTC 알파', k.alpha_vs_btc_pct != null ? pct(k.alpha_vs_btc_pct) : `<span style="font-size:11px;color:var(--tertiary)">${k.alpha_blank_reason || '미확인'}</span>`);
     paintPerfStrip();
     renderPerfCharts(s);
-  }).catch(() => { $('perf-charts').innerHTML = ''; });
+  }).catch(err => perfChartsFail(err && err.message));
 }
 
 /* ══ 관찰 ══ */
@@ -1482,10 +1497,28 @@ function loadWatch(keepSkeleton) {
     watchTimer = setInterval(() => {
       if (curPage !== 'watch') return;
       fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json()).then(j => {
-        lastWatch = j; fillWatch(j, true);
-      }).catch(() => {});
+        lastWatch = j; watchStaleSince = null; fillWatch(j, true); setWatchStale(null);
+      }).catch(() => {
+        // 폴링 실패를 침묵하면 마지막 성공 화면이 "현재"처럼 보인다(T2 검수) — STALE 배지.
+        if (!watchStaleSince) watchStaleSince = Date.now();
+        setWatchStale(watchStaleSince);
+      });
     }, 12000);
   }
+}
+let watchStaleSince = null;
+function setWatchStale(since) {
+  let el = $('watch-stale');
+  if (!since) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'watch-stale';
+    el.style.cssText = 'position:sticky;top:0;z-index:5;padding:6px 12px;background:var(--warn-bg,#5c3b00);color:var(--warn,#ffb340);border-radius:8px;margin-bottom:8px;font-size:12px;';
+    const host = $('watch-main');
+    if (host && host.firstChild) host.insertBefore(el, host.firstChild); else if (host) host.appendChild(el);
+  }
+  const mins = Math.max(1, Math.round((Date.now() - since) / 60000));
+  el.textContent = `갱신 실패 — 화면은 약 ${mins}분 전 마지막 성공 스냅샷입니다 (서버/네트워크 확인)`;
 }
 function buildWatchSkeleton() {
   tvKey = '';
@@ -1622,6 +1655,10 @@ function fillWatch(j, silent) {
       '현물 CVD(1h)': { min: -0.4, max: 0.4, center: 0 },
       '현물-선물 CVD 괴리(1h)': { min: -0.4, max: 0.4, center: 0 },
       '시간대 변동성(30d)': { min: 0, max: 100, center: 50 },
+      // raw = 1시간 ΔOI%(4상한 축) — 표시 정규화 ±3% (grok T2: 미등록으로 미터 영구 공백이던 축)
+      '미결제약정×가격 4상한': { min: -3, max: 3, center: 0 },
+      // '청산 캐스케이드 감시'는 상태 문자열 축(raw 없음)이라 미터 대상이 아님 — 아래 meterHtml
+      // 이 raw 없는 축은 미터 줄 자체를 그리지 않는다(빈 미터가 정상처럼 보이는 착시 제거).
     };
     const GROUPS = [
       ['파생 포지셔닝', ['현물-선물 괴리(basis)', '펀딩비', '개미 롱/숏 비율(LSR)', '상위 트레이더 비율(top)', '미결제약정×가격 4상한', '청산 캐스케이드 감시']],
@@ -1632,7 +1669,7 @@ function fillWatch(j, silent) {
     ];
     const meterHtml = (a) => {
       const vz = AXVIZ[a.label];
-      if (!vz || a.raw == null || !isFinite(a.raw)) return '<div class="meter"><span class="tick" style="opacity:0"></span></div>';
+      if (!vz || a.raw == null || !isFinite(a.raw)) return '';
       const span = vz.max - vz.min;
       const posOf = (x) => Math.max(0, Math.min(100, (x - vz.min) / span * 100));
       const cls = a.lean === 'long' ? 'pos' : (a.lean === 'short' ? 'neg' : 'flat');
@@ -1677,7 +1714,13 @@ function fillWatch(j, silent) {
         </span></h3>
       <div class="axes">${grid}</div>${fails}
       <div style="font-size:11px;color:var(--tertiary);margin-top:8px">${dp.note || ''}${dp.feed && dp.feed.rows ? ` · <b>영구 기록 중</b> — 누적 ${dp.feed.rows.toLocaleString()}행(6심볼 × 5분)` : ' · 영구 기록 대기(수집 데몬 첫 주기 전)'}</div></div>`);
-  } else if ($('side-dirpanel')) $('side-dirpanel').innerHTML = '';
+  } else if ($('side-dirpanel')) {
+    // 전 축 실패여도 서버는 failures[] 로 사유를 준다 — 패널을 지워 실패를 숨기지 않는다(T2 검수).
+    const fails = (dp && dp.failures && dp.failures.length)
+      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${dp.failures.join(', ')}</div>` : '';
+    $('side-dirpanel').innerHTML = `<div class="card t2"><h3>방향 데이터</h3>
+      <div class="empty">방향 축을 수집하지 못했습니다${dp && dp.reason ? ' — ' + dp.reason : ''}</div>${fails}</div>`;
+  }
   loadWatchAi();
 
   const markers = j.markers || [];
@@ -1958,7 +2001,11 @@ async function loadBtest() {
           const note = document.getElementById('bt-progress-note');
           if (bar && st.progress_pct != null) bar.style.width = st.progress_pct + '%';
           if (note) note.textContent = btProgressNote(st);
-        } catch (e) {}
+        } catch (e) {
+          // 진행 폴링 실패를 침묵하면 멈춘 진행바가 "진행 중"으로 보인다(T2 검수) — 사유 표기.
+          const note = document.getElementById('bt-progress-note');
+          if (note) note.textContent = `진행 조회 실패(${e && e.message ? e.message : e}) — 재시도 중`;
+        }
       }, 5000);
     }
   } catch (e) {

@@ -161,14 +161,21 @@ def _read_v3_decisions(
     finally:
         conn.close()
     out: list[dict[str, Any]] = []
+    corrupt = 0
     for row in rows:
         try:
             rec = json.loads(row["record_json"])
         except (json.JSONDecodeError, TypeError, IndexError, KeyError):
-            continue  # 손상 행은 건너뜀(표시 레이어 — 저널 무결 판정은 V3 소관)
+            corrupt += 1  # 손상 행은 건너뜀(표시 레이어 — 저널 무결 판정은 V3 소관)
+            continue
         if isinstance(rec, dict):
             out.append(_v3_decision_view(rec))
-    return True, out, None
+        else:
+            corrupt += 1
+    # codex T2 S2: 손상을 조용히 삼키면 "관리 판정 기록 없음"과 "전 행 손상"이 같은 화면이
+    # 된다 — 손상이 있으면 err 에 개수를 실어 표면화한다(ok 는 유지: 읽기 자체는 성공).
+    err = f"손상 record_json {corrupt}건 건너뜀 (조회 {len(rows)}행 중)" if corrupt else None
+    return True, out, err
 
 
 # ── V3 shadow account 직독 (runtime.sqlite3 · effect store · read-only) ──────
@@ -5368,7 +5375,9 @@ class CryptoReader:
                 "decisions": [],
                 "db_path": str(path),
             }
-        reason = None if decisions else "V3 저널 대기 — 관리 판정 기록 없음(보유 포지션 tick 대기)."
+        reason = err or (
+            None if decisions else "V3 저널 대기 — 관리 판정 기록 없음(보유 포지션 tick 대기)."
+        )
         return {
             "available": True,
             "reason": reason,
