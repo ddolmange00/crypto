@@ -1357,3 +1357,81 @@ def test_corrupt_row_is_sentinel_marked_and_reads_stay_alive(tmp_path) -> None:
     # 손상 row 는 미래 expires_at 라 expiry 필터를 통과해 역직렬화까지 온다 — 그래도 read 생존
     rows = reopened.active_scenarios(NOW)
     assert [row.candidate.scenario_id for row in rows] == ["scn-ok"]
+
+
+# ── grok 구현검수 반영 (2026-08-05 — S1·S2 잠금) ──
+
+
+def test_frame_derived_exit_style_flip_is_still_the_same_trade(tmp_path) -> None:
+    """grok S1: exit_policy.style/structural_ceiling 은 birth-frame 파생(VOL_SHOCK·HTF 정렬)
+    — 지문에 넣으면 swing/day setup 이 쇼크 경계마다 SUPERSEDE 폭주·대기창 리셋된다.
+    같은 좌표·같은 무기 선언에서 style 만 뒤집힌 후보는 REPLAY_NOOP 이어야 한다."""
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle, PriceBand, ThesisKind
+
+    def _with_style(scenario_id: str, style: ExitStyle):
+        base = _setup_pair(scenario_id)
+        return replace(
+            base,
+            payoff=replace(
+                base.payoff,
+                exit_policy=ExitPolicy(
+                    thesis_kind=ThesisKind.MOMENTUM,
+                    style=style,
+                    runner_fraction=0.25,
+                    structural_ceiling=(
+                        PriceBand(low=64950.0, high=65050.0, reference=65000.0)
+                        if style is ExitStyle.SWING
+                        else None
+                    ),
+                ),
+            ),
+        )
+
+    store = _store(tmp_path)
+    assert store.write_candidate(_with_style("scn-s1", ExitStyle.SWING)) == WRITE_INSERTED
+    # VOL_SHOCK 프레임: style swing→scalp + ceiling 소멸 — 좌표·선언 동일 → 같은 트레이드
+    assert (
+        store.write_candidate(_with_style("scn-s2", ExitStyle.SCALP)) == WRITE_REPLAY_NOOP
+    )
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-s1"]  # 대기창 보존
+
+
+def test_old_format_digest_columns_are_rehashed_in_place_on_upgrade(tmp_path) -> None:
+    """grok S2: 구 포맷 digest 가 컬럼에 남으면 업그레이드 직후 동일 기하가 '드리프트'로
+    오판돼 전 setup 이 1회 SUPERSEDE(대기창 리셋)된다 — user_version 마이그레이션이 전
+    row 를 in-place 재해시해 이를 차단한다."""
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-v1")) == WRITE_INSERTED
+    with sqlite3.connect(store._path) as connection:
+        # 구세대 코드가 채운 좌표-only digest 를 재현
+        connection.execute(
+            "UPDATE scenarios SET geometry_digest = 'old-format-digest' "
+            "WHERE scenario_id = 'scn-v1'"
+        )
+        connection.execute("PRAGMA user_version = 0")
+    reopened = SqliteScenarioStore(store._path)  # 재기동 = 버전 마이그레이션이 재해시
+    # 동일 기하 재제시 — 재해시가 없었다면 SUPERSEDED(대기창 리셋 웨이브)였을 지점
+    assert reopened.write_candidate(_setup_pair("scn-v2")) == WRITE_REPLAY_NOOP
+    rows = reopened.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-v1"]
+    with sqlite3.connect(store._path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+    assert version >= 3  # 다음 기동부터 재해시 스캔 0회
+
+
+def test_poison_ready_intent_row_does_not_halt_setup_writes(tmp_path) -> None:
+    """grok S2: 손상 READY intent 1건이 write_candidate 보호 스캔을 터뜨리면 전 심볼의
+    setup 쓰기가 전역 정지한다 — per-row 스킵으로 쓰기는 계속되고 경고만 남는다."""
+    store = _store(tmp_path)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO intents (intent_id, intent_json, state, created_at) "
+            "VALUES ('it-poison', 'NOT-JSON', 'ready', ?)",
+            (NOW.isoformat(),),
+        )
+    assert store.write_candidate(_setup_pair("scn-alive")) == WRITE_INSERTED
+    assert (
+        store.write_candidate(_setup_pair("scn-alive2", boundary=60500.0))
+        == WRITE_SUPERSEDED
+    )

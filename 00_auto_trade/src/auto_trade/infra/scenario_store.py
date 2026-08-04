@@ -395,6 +395,15 @@ WRITE_SKIPPED_PROGRESS = "skipped_progress"
 #: setup 조회·재백필 어디에도 걸리지 않는다. reap 의 unreadable 보존 도리는 그대로 적용.
 _UNREADABLE_SETUP_SENTINEL = "__unreadable__"
 
+#: geometry_digest 포맷 버전 (sqlite ``PRAGMA user_version`` 로 스탬프). 지문에 들어가는
+#: 필드 집합이 바뀌면 여기를 올린다 — 마이그레이션이 기존 전 row 의 digest 를 in-place
+#: 재계산해(delete/insert 아님 — created_at·레그·대기창 전부 보존) 구 포맷 digest 와 신
+#: 지문의 불일치가 "기하 드리프트"로 오판돼 업그레이드 직후 전 setup 이 한 번씩
+#: SUPERSEDE·대기창 리셋되는 웨이브를 차단한다(grok 검수 S2, 2026-08-05).
+#: v1=좌표-only(ea733d29) · v2=실행 의미 편입(3ac56cb5) · v3=프레임 파생 exit_policy
+#: 필드 제거(본 커밋).
+_GEOMETRY_DIGEST_VERSION = 3
+
 
 def geometry_digest_from_payload(payload: dict) -> str:
     """후보의 BOUND 기하 + 실행 의미 지문 — setup 안에서 "같은 트레이드인가"의 판정 키.
@@ -410,16 +419,20 @@ def geometry_digest_from_payload(payload: dict) -> str:
     * 레그별 trigger ``event``+``confirmation`` — 05 evaluator 레지스트리의 선택 키 그 자체
       (`entry/trigger.py` registry key). 같은 밴드라도 발화 술어가 다르면 다른 트레이드다.
     * ``invalidation.observation_rule`` — 무효화 관측 술어(close_below vs touch 등).
-    * ``payoff.runner_policy`` + ``exit_policy``(thesis_kind·style·runner_fraction·
-      structural_ceiling 밴드) — 08 관리가 실제 소비하는 청산 정책 정체성
-      (`manage_execution._scenario_target_near_edge` 는 targets 보다 ceiling 을 우선한다).
-    * ``style`` — 리스크 사이징(style_base_r)의 스타일 축.
+    * ``payoff.runner_policy`` + ``exit_policy`` 중 **무기 선언분만**(thesis_kind·
+      runner_fraction) — 08 관리가 소비하는 청산 정책 정체성.
+    * ``style`` — 무기 manifest 의 스타일 축(weapon 상수 — 리스크 사이징 style_base_r).
 
     **의도적 제외**(넣으면 프레임 가변으로 dedup 자체가 무력화되는 좌표): ``not_before``/
-    ``max_wait_seconds``/``expires_at``/``max_holding_seconds``(시간 좌표 — 대기창 재시작
-    정책은 "created_at 미갱신"이 소유), ``noise_buffer``(ATR 계열 프레임 가변 허용치),
-    thesis ``evidence_refs``/``disqualifiers``(프레임 증거 가변). 이들의 변화는 유지되는
-    최초 row 의 값이 대표한다 — 지문이 아니라 보수적 고정이다.
+    ``max_wait_seconds``/``expires_at``/``max_holding_seconds``/``external_deadline_at``
+    (시간 좌표 — 대기창 재시작 정책은 "created_at 미갱신"이 소유), ``noise_buffer``(ATR
+    계열 프레임 가변 허용치), thesis ``evidence_refs``/``disqualifiers``(프레임 증거 가변),
+    **``exit_policy.style``·``structural_ceiling``**(grok 검수 S1, 2026-08-05 — materializer
+    가 birth-frame 맥락(VOL_SHOCK overlay·HTF 정렬)에서 파생하므로 지문에 넣으면 swing/day
+    setup 이 쇼크 경계마다 SUPERSEDE 폭주·대기창 리셋; ceiling 은 targets[0].band 복제라
+    정보 0), ``charter_spec``/``leg.on_fail``/``add_reserve_frac``(안정성 미검증 — 과소
+    편입은 false NOOP=보수적 고정, 과잉 편입은 dedup 파괴라 비대칭적으로 안전한 쪽).
+    이들의 변화는 유지되는 최초 row 의 값이 대표한다.
     """
     exit_policy = payload["payoff"].get("exit_policy")
     doc = {
@@ -447,10 +460,10 @@ def geometry_digest_from_payload(payload: dict) -> str:
             None
             if exit_policy is None
             else {
+                # 무기 선언분만 — style/structural_ceiling 은 birth-frame 파생이라 제외
+                # (docstring 의 grok S1 절).
                 "thesis_kind": exit_policy.get("thesis_kind"),
-                "style": exit_policy.get("style"),
                 "runner_fraction": exit_policy.get("runner_fraction"),
-                "structural_ceiling": exit_policy.get("structural_ceiling"),
             }
         ),
     }
@@ -774,6 +787,29 @@ class SqliteScenarioStore:
                     (_UNREADABLE_SETUP_SENTINEL, row[0]),
                 )
                 continue
+        # ── 지문 포맷 승격: 구 포맷으로 백필된 digest 전량 in-place 재계산 ──
+        # (grok 검수 S2 — WHERE symbol IS NULL 백필만으로는 이전 코드가 이미 채운 구 포맷
+        # digest 가 남아, 업그레이드 직후 동일 기하가 "드리프트"로 오판돼 전 setup 이 1회
+        # SUPERSEDE + 대기창 리셋되는 웨이브가 생긴다.) UPDATE 만 — row 정체·created_at·
+        # 레그는 건드리지 않으므로 대기창·진행 상태 전부 보존. 재해시 불가 row 는 sentinel.
+        current_version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if current_version < _GEOMETRY_DIGEST_VERSION:
+            rows = connection.execute(
+                "SELECT scenario_id, candidate_json FROM scenarios WHERE symbol != ?",
+                (_UNREADABLE_SETUP_SENTINEL,),
+            ).fetchall()
+            for row in rows:
+                try:
+                    connection.execute(
+                        "UPDATE scenarios SET geometry_digest = ? WHERE scenario_id = ?",
+                        (geometry_digest_from_payload(json.loads(row[1])), row[0]),
+                    )
+                except (json.JSONDecodeError, KeyError, TypeError):
+                    connection.execute(
+                        "UPDATE scenarios SET symbol = ? WHERE scenario_id = ?",
+                        (_UNREADABLE_SETUP_SENTINEL, row[0]),
+                    )
+            connection.execute(f"PRAGMA user_version = {_GEOMETRY_DIGEST_VERSION}")
         connection.commit()
 
     def write_candidate(
@@ -837,13 +873,24 @@ class SqliteScenarioStore:
             ).fetchall()
             # 같은 DB 의 intents outbox — READY intent 가 참조하는 형제는 레그 상태와 무관하게
             # 보호(진행 취급). reap (C)와 같은 권위, 같은 트랜잭션 안이라 경합 창 없음.
-            ready_scenario_ids = {
-                json.loads(row["intent_json"]).get("scenario_id")
-                for row in connection.execute(
-                    "SELECT intent_json FROM intents WHERE state = ?",
-                    (INTENT_READY,),
-                ).fetchall()
-            }
+            # per-row 격리(grok 검수 S2, 2026-08-05): 손상 intent_json 1건이 이 comprehension
+            # 을 터뜨리면 전 심볼·전 setup 의 write_candidate 가 전역 정지한다 — 파싱 실패
+            # row 는 스킵+경고. 잃는 보호는 0에 수렴한다: 정상 경로의 READY intent 는 레그
+            # INTENT_EMITTED(비-pristine)와 원자로 묶여 레그 가드가 이미 보호하고, 이 가드
+            # 자체가 out-of-band 상태 전용이다.
+            ready_scenario_ids = set()
+            for intent_row in connection.execute(
+                "SELECT intent_json FROM intents WHERE state = ?", (INTENT_READY,)
+            ).fetchall():
+                try:
+                    ready_scenario_ids.add(
+                        json.loads(intent_row["intent_json"]).get("scenario_id")
+                    )
+                except (json.JSONDecodeError, TypeError, AttributeError):
+                    _LOG.warning(
+                        "scenario_store: unreadable READY intent row skipped in "
+                        "write_candidate protection scan"
+                    )
             progressed = False
             pristine_rows: list[tuple[str, Optional[str]]] = []  # (scenario_id, digest)
             for sibling in siblings:
