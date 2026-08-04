@@ -1,0 +1,116 @@
+# 시스템 투어 독립검수 캠페인 (2026-08-04) — codex·grok 도메인별 전수 검수·즉시 수정
+
+> 대표님 지시: "그록과 코덱스에 시스템을 하나하나 소개하면서 코드 다 뜯어 검수받고, 타당하면
+> 바로바로 수정·구현. 어정쩡하고 배선 안 된 것 남아있더라 — 꼼꼼하게 독립검수 받으며 발전."
+> 방식: 도메인별 자기완결 브리프 작성 → codex(gpt-5.6, read-only)·grok 2채널 병렬 → finding
+> 전건 실코드 대조 3분류(accepted/rejected/uncertain) → 채택 즉시 수정+테스트+커밋.
+
+## 레인 현황
+
+| 레인 | 상태 | 커밋 |
+|---|---|---|
+| T0 코덱스 감사 HEAD 재대조 | ✅ 표 수신·P1 처리(아래) | 0acdef4a·6d225108 |
+| T1 데이터 수집·활용 (grok) | ✅ 4건 채택 수정 | 7586f938 |
+| T2 UI·관제·브리핑 (codex+grok) | ✅ 15+건 채택 수정 | 436b1f5b |
+| T3 신호·시나리오 | 진행 중 (2채널 백그라운드) | — |
+| T4 주문·리스크·관리 | 대기 | — |
+| T5 학습·백테스팅·flow 정합 | 대기 | — |
+
+## T0 — 08-01 감사 원장 HEAD 재대조 (codex 전 행 재판정 수신)
+
+**codex "즉시가치 top5" 처리:**
+
+1. **05-4/07-4 밴드 밖 체결 방지** — ✅ **완료(0acdef4a)**. 집행 시점 존 재확인:
+   `EntryExecutionOutcome.BAND_DRIFTED`(비소비 보류→다음 틱 재시도). **술어 = far-touch(ask)가
+   아니라 북 mid**(트리거의 mark-inside-band 미러) — far-touch 였다면 상단 접촉+스프레드 교차를
+   전부 굶겼다(replay 실측으로 확인: 스크립트 데이터셋 0체결). 폭주 경제성은 하류 fill
+   risk-drift 상한(1.8x)이 계속 캡. 검증: 유닛 3케이스+통합 픽스처(mid=밴드 상단 접촉이 mid
+   술어의 라이브 증명)+replay 종단(보류→존 복귀 체결) — 전 트리 green.
+2. **04-6/app-1 frame_id 시나리오 증식** — ⬜ **설계 슬라이스로 이월**. scenario_id 는 blueprint
+   input digest(프레임 가변 입력 포함)+정책 스칼라의 해시 — 단순 키 교체가 아니라 "geometry 가
+   이동한 같은 셋업" 갱신 의미론(supersede-or-keep)이 필요. 진입 idempotency·leg lifecycle 과
+   결합된 review_priority 급.
+3. **02-5 level_id 가격 포함** — ❌ **실측 기각(재분류)**. observation_snapshots 3일 20,880행
+   실측: 스캔 간 매칭 레벨의 **96.7%가 제로 드리프트**(원시 id 이미 안정), 비제로 드리프트
+   분포(p50 0.056%·p90 0.56%)와 이웃 레벨 간격 분포(p1 0.077%)가 **겹침** — 어떤 고정 그리드도
+   "이동한 같은 레벨"과 "다른 레벨"을 못 가른다. 양자화 = churn 3.3%→~1.8% 개선 대가로 ~1%
+   교차 오염(다른 구조가 같은 id → 학습 이력 오염). 학습(02-3/09-5)은 id 조인이 아니라 **채점
+   시점 좌표-허용오차 매칭**으로 설계한다(해당 슬라이스 설계 노트).
+4. **07-1/07-2 maker 경로 미배선** — ⬜ 이월(집행 경제성 설계 슬라이스 — `simulate_passive_fill`
+   완성·호출 0 사실 확인).
+5. **06-6 1차40/2차60 R 예약 미배선** — ⬜ **RS 슬롯 캠페인 슬라이스로 이월(사유 명시)**.
+   실코드 확인: ADD 레인 `allocation_frac=1.0` + 공유 R 예산 차감(`risk/management.py:367`·
+   `risk/sizing.py:221-250`) — codex 주장 정확. 단 `AllocationPlan.add_reserve_frac` 모델은
+   실존하고, ADD 예산식 구조상 **LEG1 선언을 0.40 으로 내리면 60% 가 자연히 남는다** — 즉 진짜
+   배선 지점은 무기들의 LEG1=1.0 선언(10/16 무기). 이를 슬롯 차터·신호 흡수 규칙 없이 일괄
+   시행하면 ADD 없는 스캘핑 무기 전체 사이즈 −60% = 수익 북극성 역행. SYSTEM_AUDIT §5 자체가
+   RS 파라미터를 "측정으로 정한다"(새 컴퓨터 백테스트 대기)로 묶어둠 — 40/60 은 그 캠페인의
+   1슬라이스로 시행해야 반쪽이 안 된다.
+
+**추가 처리:**
+- **04-7 RF3 신선도 자기기아** — ✅ **완료(6d225108)**. HEAD 재실측 41.9% 자기기아
+  (`required_field_event_stale:taker` 52,948/126,306). 라이브 프로브: /futures/data 5m 버킷
+  시리즈는 버킷 경계 스탬프 — LSR 최신점 age [296,596]s 순환(구 600s 한도 = 마진 4초), **taker 는
+  한 버킷 추가 지연 발행**(같은 순간 596s vs 296s). 한도를 발행주기 기반으로 재설정: LSR 파생
+  660s(300×2+60) · taker 960s(300×3+60) · RF6 LSR 600→660. producer 는 항상 최신 행만 집으므로
+  한도는 진짜 outage 에서만 기각.
+- **P00-5 셧다운 writer quiescence** — ⬜ 이월(uncertain·설계 필요). 유기(wait=False)는 아키텍처가
+  "크래시와 동일 경로"로 설계(WAL+boot reconcile 치유)한 상태고, 무조건 wait=True 는 2026-07-25
+  SIGTERM hang 계보 재도입 위험. bounded quiescence 는 executor 재설계 필요.
+- **08-2/10-1 reverse 1,785줄** — ⬜ 대표님 기각 결정과 "조립까지 실존" 상태가 충돌(codex 재분류:
+  implemented-not-observed). 제거는 entry_execution·bootstrap 결합 2파일 동반 수술 — 별도 정리
+  슬라이스(P3).
+
+## T1 — 데이터 수집·활용 (grok, S0 없음) → 커밋 7586f938
+
+**accepted(수정 완료):**
+1. 데스크 zero-fill 3곳(펀딩 `or 0.0`·FNG `or 0`=극단공포·LSR 괴리 `else 0.0`) → fail-loud
+   (KeyError/ValueError 가 `_cached_or_failure` 실패 사유로 표면화). 0.0≠미상 계약 복원.
+2. `trend_facts`(DC-4 EMA 스택+빗각) **완전 고아**(매 스캔 계산·소비 0·영속 0 — codex 01-6 교차
+   확인) → observation_snapshots `trend_json` additive 컬럼+마이그레이션+scan 미러 요약
+   (`_summarize_trend`). durable 표본 축 부여(전략 소비는 로스터 국면).
+3. ATR 이중 정의(VOL_SHOCK=SMA vs 나머지=Wilder, 동일 라벨) → S1→S2 재분류(원시값 미수출·overlay
+   boolean 만 나감). 수식 변경은 census 근거 없는 파라미터 변경(0-A 위반)이라 기각하고
+   `_sma_atr_pct_series` 개명+문서 잠금(수식·임계 동시 이동 계약).
+4. 데스크 GK/midrank 복제 → midrank 본체를 봇 SSOT 위임(빈 입력=None 엄격 계약은 데스크 유지),
+   GK 는 입력 타입이 달라(CandleBar vs raw dict) 래퍼 유지+교차 참조 잠금.
+
+**rejected:** ccxt/ta-lib/NautilusTrader 도입(정책 충돌·이중화 악화 — grok 스스로 비권장 명시) ·
+"indicators EMA 스택 문서 거짓" sub-claim(문서는 주기 선정 근거 서술이라 정확).
+
+**이월(재료):** index_price 봇 경로 무소비(S2) · openInterestHist warm-start(조언 — flow store
+cold-start 개선) · LIQUIDITY_DROUGHT 등 스켈레톤 오버레이 latent blackout(S2 — 구현 시 무기
+blocked 목록 정리 동반) · direction_feed wall-clock/axis_id(S2 — 스키마 마이그레이션 동반) ·
+capture 비계약 필드 실패의 관찰 평면 침묵(S2) · GAPPED 품질 축 사문화(S3).
+
+## T2 — UI·관제·브리핑 (codex+grok, S0 없음) → 커밋 436b1f5b
+
+**accepted-안전 계열(codex S1 3건):** teardown 포지션 미확인(None)→0건 취급으로 봇 종료(fail-closed
+위반) → 미확인이면 봇 보존+사유 · UI 레일 kill null→'해제' 오표시 → '미확인' · ctl 종합판정 kill
+미확인→'✅ 정상 가동' → ⚠️ 미확인 명시.
+
+**accepted-거울·표면화(15+건):** 차트 마커 `'enter'`/`entry` 오타(진입 167건 전부 ▼ — grok 실DB
+대조) · `_cached` 예외 삼킴 클래스(양 데스크 사유 보존+락, available:false 래퍼 reason 전파,
+markets section_failures, AI 카드 blank_reason 승격) · UI 빈 화면 정직화(perf/방향패널 사유 표기,
+관찰 폴링 STALE 배지, replay 진행 폴링 실패 문구) · bot_news V2 `reader.state()` 경유 제거→V3
+직독 · direction_ai regime 영구 None 봉합 · 시나리오 `status_raw` 병기(TTL 재해석 정직화) ·
+AXVIZ OI 4상한 등록+상태축 빈 미터 제거 · side 결측→'미상' · 합성 PnL 출처 상시 표기 · 관리 저널
+손상 행 건수 표면화 · `hold` 번역 · bundle overrides capability handshake(생성 성공→replay 필사
+거절이던 모순을 생성 시점 정직 거절로)+저장 원자화+POST 예외 안전망 · drafts engine stale 카피.
+
+**rejected:** `v2_perf_history.json` 참조 = "죽은 V2" (대표님 보존 지시된 성과곡선 역사 소스 —
+CLAUDE.md V2 purge 보존 목록 명시) · 데스크 방향축 자체 계산 = 거울 위반 (참고 표면으로 설계·
+"봇 판정 아님" 라벨 실존 — 단 codex 의 provenance 3분류(bot_store/display_derived/external) 조언은
+장래 개편 재료로 유효).
+
+**이월:** 7s 폴링 전수 집계 비용(fast-path/SSE 설계 조언) · 프로세스 probe 실패→durable 흔적
+5분 heuristic 의 bot_alive 표시(개선은 --ensure 결합 재설계 동반) · replay/bundle.py validator 의
+관대 강제변환(누락 playbook 기본값·타입 coerce — replay 소관이라 T5 에서 처리) · 빈 '오늘 성적'
+카드 소거(S3).
+
+## 판정 원칙 메모
+
+- 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이
+  아닌가" 1줄 필수).
+- 신선도·identity 등 수치 판정은 전부 실측(라이브 프로브·DB 재집계·3일 관측 이력)으로 확정 —
+  검수 채널 주장 그대로 옮긴 수치 0건.
