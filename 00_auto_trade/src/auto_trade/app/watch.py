@@ -245,6 +245,12 @@ def run_scenario_watch_tick(
                 )
 
     # ── Phase 2: arbitrate the batch, commit only the admitted ──
+    # COMMIT CONTRACT (grok S2 doc-lock, 2026-08-05): the admitted set is NOT one atomic
+    # multi-intent transaction — each admitted leg commits per-leg (reduce+CAS+outbox in
+    # ITS one transaction), mirroring the tick's per-leg isolation everywhere else. A
+    # mid-batch fault therefore leaves the earlier commits durable and the later legs
+    # untouched (they re-fire and re-arbitrate next tick) — fail-closed in the only
+    # direction that matters (never over-publishes), surfaced through leg_errors.
     if pending_commits:
         pending_items = [
             PendingEntryIntent(

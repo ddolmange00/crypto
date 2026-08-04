@@ -38,7 +38,7 @@ def _pending(scenario_id: str, leg_id: str = "leg-1") -> PendingEntryIntent:
     return PendingEntryIntent(
         scenario_id=scenario_id,
         leg_id=leg_id,
-        intent=SimpleNamespace(scenario_id=scenario_id, symbol="BTCUSDT"),
+        intent=SimpleNamespace(scenario_id=scenario_id, symbol="BTCUSDT", allocation_frac=0.5),
     )
 
 
@@ -73,7 +73,7 @@ def _gate(monkeypatch, *, arbiter, build=None, portfolio_fault=False, ready=()):
         book_source=SimpleNamespace(),
         portfolio_port=_Port(),
         calibration_store=SimpleNamespace(),
-        limits=SimpleNamespace(max_symbol_notional_fraction=0.3),
+        limits=SimpleNamespace(max_symbol_notional_fraction=0.3, max_trade_risk_fraction=0.02),
         depth_limit=100,
         feasibility_ttl=timedelta(seconds=30),
         ready_intent_reader=lambda: ready,
@@ -106,7 +106,7 @@ def test_portfolio_fault_defers_the_whole_batch(monkeypatch) -> None:
 
 
 def test_assembly_fault_isolates_the_candidate_and_the_rest_proceed(monkeypatch) -> None:
-    def build(intent, portfolio, now):
+    def build(intent, portfolio, now, **kw):
         if intent.scenario_id == "scn-bad":
             raise RuntimeError("book unavailable")
         return _arb_candidate(intent.scenario_id), now
@@ -139,7 +139,7 @@ def test_arbiter_fault_defers_the_whole_batch(monkeypatch) -> None:
     gate = _gate(
         monkeypatch,
         arbiter=_BoomArbiter(),
-        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
     )
     pending = [_pending("scn-a"), _pending("scn-b")]
     report = gate.admit(pending, now=NOW)
@@ -152,7 +152,7 @@ def test_non_selected_scenarios_are_deferred_with_the_arbiter_code(monkeypatch) 
     gate = _gate(
         monkeypatch,
         arbiter=arbiter,
-        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
     )
     report = gate.admit([_pending("scn-win"), _pending("scn-lose")], now=NOW)
     assert report.admitted == {("scn-win", "leg-1")}
@@ -164,7 +164,7 @@ def test_one_scenario_many_legs_is_one_candidate_and_all_legs_follow_it(monkeypa
     gate = _gate(
         monkeypatch,
         arbiter=arbiter,
-        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
     )
     pending = [_pending("scn-multi", "leg-1"), _pending("scn-multi", "leg-2")]
     report = gate.admit(pending, now=NOW)
@@ -189,8 +189,8 @@ def test_outstanding_ready_intent_on_the_symbol_defers_the_candidate(monkeypatch
     gate = _gate(
         monkeypatch,
         arbiter=arbiter,
-        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
-        ready=(SimpleNamespace(symbol="BTCUSDT"),),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(SimpleNamespace(symbol="BTCUSDT", allocation_frac=0.5),),
     )
     pending = [_pending("scn-btc")]  # _pending 의 intent.symbol = BTCUSDT
     report = gate.admit(pending, now=NOW)
@@ -206,7 +206,7 @@ def test_ready_outbox_unreadable_defers_the_whole_batch(monkeypatch) -> None:
     gate = _gate(
         monkeypatch,
         arbiter=_SelectingArbiter(()),
-        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), now),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
     )
     gate._ready_intent_reader = _boom
     report = gate.admit([_pending("scn-a")], now=NOW)
@@ -230,7 +230,7 @@ def test_decision_clock_is_the_latest_evidence_receive_time(monkeypatch) -> None
     gate = _gate(
         monkeypatch,
         arbiter=_ClockArbiter(),
-        build=lambda intent, portfolio, now: (_arb_candidate(intent.scenario_id), later),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), later),
     )
     gate.admit([_pending("scn-a")], now=NOW)
     assert seen["now"] == later  # 증거 수신 시각이 결정 시계를 지배
@@ -275,3 +275,44 @@ def test_allocation_frac_scales_the_provisional_heat_claim() -> None:
             limits=RiskLimits(),
             allocation_frac=0.0,
         )
+
+
+# ── grok Phase-2 REFUTE 반영 (2026-08-05 — S2 잠금) ──
+
+
+def test_multi_leg_scenario_claims_the_summed_allocation(monkeypatch) -> None:
+    """grok S2: 같은 틱에 LEG1+LEG2 가 함께 발화하면 청구는 두 leg 배분의 합이어야 한다
+    — items[0] 몫만 청구하면 경쟁 시나리오가 과대 admit 된다."""
+    seen = {}
+
+    def build(intent, portfolio, now, *, allocation_frac=None):
+        seen["allocation"] = allocation_frac
+        return _arb_candidate(intent.scenario_id), now
+
+    gate = _gate(monkeypatch, arbiter=_SelectingArbiter(("scn-m",)), build=build)
+    gate.admit([_pending("scn-m", "leg-1"), _pending("scn-m", "leg-2")], now=NOW)
+    assert seen["allocation"] == pytest.approx(1.0)  # 0.5 + 0.5
+
+
+def test_outstanding_ready_heat_is_deducted_from_the_batch_budget(monkeypatch) -> None:
+    """grok S2: 다른 심볼의 outstanding READY 는 portfolio truth 에 안 보인다 — 그 몫을
+    보수적 상한(allocation x equity x max_trade_risk_fraction)으로 heat 에서 차감해야
+    배치 간 과소청구가 없다."""
+    seen = {}
+
+    class _HeatArbiter:
+        def decide(self, candidates, *, now, heat_budget):
+            seen["heat"] = heat_budget
+            return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "stub")
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_HeatArbiter(),
+        build=lambda intent, portfolio, now, **kw: (
+            _arb_candidate(intent.scenario_id), now
+        ),
+        ready=(SimpleNamespace(symbol="ETHUSDT", allocation_frac=0.5),),
+    )
+    gate.admit([_pending("scn-btc")], now=NOW)  # BTC 후보 — ETH READY 와 비점유 관계
+    # 기본 stub 예산 1e9 에서 0.5 x 10,000 x 0.02 = 100 차감
+    assert seen["heat"].portfolio_remaining_cash == pytest.approx(1e9 - 100.0)

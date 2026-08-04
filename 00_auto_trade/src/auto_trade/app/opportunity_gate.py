@@ -156,10 +156,24 @@ class ArbiterOpportunityGate:
         # duplicate) order in flight. One in-flight order per symbol: defer any candidate
         # whose symbol already has an outstanding READY intent; the leg re-fires next tick
         # once the entry lane consumed (or the reaper retired) the outstanding one.
+        # DELIBERATE occupancy policy (grok S2, 2026-08-05): a BAND_DRIFTED intent (held,
+        # not consumed) keeps its symbol occupied for up to its TTL — the band-waiting
+        # intent IS the symbol's active opportunity; an alternate strategy's candidate
+        # waits rather than racing a second order onto the same book. Bounded by the
+        # 15-minute intent reap + every consuming outcome.
+        #
+        # Cross-SYMBOL heat (grok S2): those same outstanding READY intents also claim no
+        # heat in the portfolio truth, so a second symbol's candidate could be admitted
+        # against budget the in-flight order is about to use. Deduct a conservative upper
+        # bound (allocation x equity x max_trade_risk_fraction — the most 06 could approve)
+        # from the batch's heat budget; over-deduction only defers marginal candidates
+        # until the outbox drains (fail-closed direction, bounded by the same TTL).
         try:
-            outstanding_symbols = {
-                intent.symbol for intent in self._ready_intent_reader()
-            }
+            outstanding = tuple(self._ready_intent_reader())
+            outstanding_symbols = {intent.symbol for intent in outstanding}
+            heat_budget = self._deduct_outstanding_heat(
+                heat_budget, outstanding, portfolio, now
+            )
         except Exception as exc:  # noqa: BLE001 — outbox truth unavailable: publish 0
             logger.warning(
                 "opportunity gate: READY outbox unreadable — deferring all %d pending "
@@ -188,8 +202,14 @@ class ArbiterOpportunityGate:
                     deferred[item.key] = DEFER_OUTBOX_CONFLICT
                 continue
             try:
+                # The scenario's heat claim = the SUM of its pending legs' allocations
+                # (grok S2): pricing only items[0]'s share while admitting every leg would
+                # under-claim a same-tick LEG1+LEG2 fire and over-admit a rival scenario.
+                allocation_frac = min(
+                    1.0, sum(item.intent.allocation_frac for item in items)
+                )
                 candidate, candidate_as_of = self._build_candidate(
-                    items[0].intent, portfolio, now
+                    items[0].intent, portfolio, now, allocation_frac=allocation_frac
                 )
                 candidates.append(candidate)
                 if candidate_as_of > evidence_now:
@@ -239,11 +259,65 @@ class ArbiterOpportunityGate:
             )
         return AdmissionReport(admitted=admitted, deferred=deferred)
 
+    def _deduct_outstanding_heat(
+        self,
+        heat_budget,
+        outstanding,
+        portfolio: "PortfolioRiskSnapshot",
+        now: datetime,
+    ):
+        """Charge outstanding READY intents against the batch's heat budget (grok S2).
+
+        Upper-bound claim per intent = ``allocation_frac x equity x max_trade_risk_fraction``
+        under the SAME hazard-scaled limits candidates price with. Conservative by design:
+        06 can only approve less, so a deduction error defers (never over-admits)."""
+        if not outstanding or heat_budget.unknown_reason is not None:
+            return heat_budget
+        clusters = dict(portfolio.correlation_clusters)
+        portfolio_deduction = 0.0
+        cluster_deduction: dict[str, float] = {}
+        for intent in outstanding:
+            limits = (
+                self._limits
+                if self._limits_resolver is None
+                else self._limits_resolver(now, symbol=intent.symbol)
+            )
+            claim = (
+                float(intent.allocation_frac)
+                * portfolio.equity
+                * limits.max_trade_risk_fraction
+            )
+            portfolio_deduction += claim
+            cluster = clusters.get(intent.symbol)
+            if cluster is not None:
+                cluster_deduction[cluster] = cluster_deduction.get(cluster, 0.0) + claim
+        from auto_trade.risk.heat import HeatBudget
+
+        return HeatBudget(
+            portfolio_remaining_cash=max(
+                0.0, heat_budget.portfolio_remaining_cash - portfolio_deduction
+            ),
+            cluster_remaining_cash={
+                cluster: max(0.0, remaining - cluster_deduction.get(cluster, 0.0))
+                for cluster, remaining in heat_budget.cluster_remaining_cash.items()
+            },
+            unknown_reason=None,
+        )
+
     def _build_candidate(
-        self, intent: "EntryIntent", portfolio: "PortfolioRiskSnapshot", now: datetime
+        self,
+        intent: "EntryIntent",
+        portfolio: "PortfolioRiskSnapshot",
+        now: datetime,
+        *,
+        allocation_frac: Optional[float] = None,
     ):
         """Assemble one candidate; returns ``(candidate, as_of)`` where ``as_of`` is the
-        PIT-honest evidence clock (``max(now, depth receive time)`` — codex S0)."""
+        PIT-honest evidence clock (``max(now, depth receive time)`` — codex S0).
+
+        ``allocation_frac`` overrides the firing leg's own share when the scenario has
+        SEVERAL pending legs this tick (their summed claim — grok S2); ``None`` = the
+        intent's own share."""
         # Identical guard + producer parameterization to entry_execution._prepare_and_claim
         # (the SSOT for feasibility assembly) — a drift between the two lanes would let the
         # arbiter rank on economics the entry tick then re-prices differently.
@@ -318,10 +392,14 @@ class ArbiterOpportunityGate:
             feasibility=feasibility,
             equity=portfolio.equity,
             limits=limits,
-            # The FIRING leg's allocation (codex S1): 06 sizes this leg at
-            # allocation_frac x style risk — a full-risk claim here would defer candidates
-            # 06 would approve (LEG2 doubly so: LEG1's risk is already in portfolio heat).
-            allocation_frac=intent.allocation_frac,
+            # The pending legs' allocation share (codex S1 + grok S2): 06 sizes each leg
+            # at allocation_frac x style risk — a full-risk claim here would defer
+            # candidates 06 would approve (LEG2 doubly so: LEG1's risk is already in
+            # portfolio heat), while an items[0]-only claim would under-charge a same-tick
+            # multi-leg fire.
+            allocation_frac=(
+                intent.allocation_frac if allocation_frac is None else allocation_frac
+            ),
         )
         return candidate, as_of
 
