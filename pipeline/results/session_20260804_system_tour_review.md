@@ -14,7 +14,7 @@
 | T2 UI·관제·브리핑 (codex+grok) | ✅ 15+건 채택 수정 | 436b1f5b |
 | T3 신호·시나리오 (codex+grok) | ✅ 2배치 채택 수정 | 1258fe1c·a5c15da7 |
 | T4 주문·리스크·관리 (codex+grok) | ✅ 채택 수정 | 60e92add |
-| T5 학습·백테스팅·flow 정합 | 진행 중 (2채널 백그라운드) | — |
+| T5 학습·백테스팅·flow 정합 (grok 완주+codex 재실행 완주) | ✅ 2배치 채택 수정 | c3103a1f·49fd6d4d |
 
 ## T0 — 08-01 감사 원장 HEAD 재대조 (codex 전 행 재판정 수신)
 
@@ -163,6 +163,49 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   protective watermark CAS 설계 필요.
 - ADD one-per-frame latch 인메모리(재시작 소실 — durable CAS) · fill↔protect 단일 트랜잭션화 ·
   hazard 축 침묵(fail-soft) 텔레메트리 · 1.8x drift 상한은 문서화된 정책으로 유지(백필 근거).
+
+## T5 — 학습·백테스팅·flow 정합 (grok S1 3·S2 5·S3 3 / codex S1 12+·S2 4·S3 2) → 커밋 c3103a1f·49fd6d4d
+
+**accepted(수정 완료):**
+1. **net-R 이중 산식(양 채널 S1 합치)**: report/driver 가 per-fill net_r 합산 — 리스크 슬라이스
+   분모라 균등 2-leg 청산에서 정확히 2배 부풀림(산술 재현) → 포지션 단위
+   `sum(exit net_pnl)/sum(exit initial_risk_cash)` 로 학습 SSOT 와 단일화 + 회귀 테스트(0.1≠0.2).
+2. **코호트 위생(양 채널 S1)**: 성적표가 kill 등 SYSTEM-CLOSE 를 혼입 + driver/report 가 서로 다른
+   코호트를 한 batch 행에 병합 → `calibration.SYSTEM_CLOSE_REASONS` 공개 승격·양쪽 공유, 부분청산
+   미완 포지션도 R 표본 제외, `system_close_excluded` 표면화(전건 목록은 무손실 유지).
+3. **번들 타입 게이트(codex S1 #9)**: `float(True)==1.0`·`float("1.5")` 강제변환 봉합(존재 키만 —
+   생략은 PlaybookStep action별 배타 검증이 소유하는 정당한 sentinel. 전부 필수화는 기존 포맷
+   과차단으로 시도 후 철회).
+4. **holdout 봉인(codex S1 #14)**: final holdout 열람 후 trial 추가 가능하던 구멍 → 캠페인 봉인.
+5. **run identity(codex S1 #13)**: `mark_price_interval` 이 결과를 바꾸는데 run_id 에 없던 재현성
+   구멍 → digest 편입.
+6. **dispositions_at PIT 오용 잠금(codex S1 #5)**: event-time 재구성 전용임을 계약 문서로 명시
+   (결정 입력·backtest join 금지 — knowledge-time reader 는 run 압축이 per-obs 가용시각을 버려
+   별도 설계 필요). 쿼리 반쪽 수정은 불완전이라 하지 않음.
+7. PHASE.md 실행 커서 stale(codex #15) 정정 · incomplete economics 경고문 일치화(S3).
+
+**이월(replay/학습 캠페인 설계 슬라이스 — 사유 명시):**
+- **동적 관리 방향 충돌(codex #8/#11)**: Goal "매뉴얼만" 확정 vs 런타임 dynamic-lattice 먼저 +
+  playbook 은 가산 오버레이 + 누락 playbook 번들이 사실상 동적 관리로 실행. 설계 결정(대표님
+  확정 방향의 이행 순서) — 번들 스키마 강화와 함께 replay 캠페인 소관.
+- **replay kill/학습 레인 미러(#10)**: scan/watch/entry/exit/manage 만 구동 — daily_loss kill 이
+  백테스트에 미적용(낙관 편향). 드라이버 레인 확장 슬라이스.
+- **fill-quality 스키마(#7·grok S1-2 동근)**: entry_stale/external_close 등 typed flag 부재 —
+  Goal 09 잔여 [~] 로 문서화된 상태. 조언 3(공통 producer→consumer 계약)와 함께.
+- 학습 원장 revision 체인화(#6 — calibration DELETE+INSERT·scan UPDATE) · 셀 졸업 proof runner
+  (06-1/09-1) · PIT 읽기 API 통합 · roster 프로덕션 게이트(#16 — 로스터 확정 후 배선) ·
+  ledger correction fork 허용(#S2) · cooloff seam 의 fidelity 미기록(#S2) · 11_replay Goal/plan
+  체크박스 동기화(S3 — under-claim, 문서 패스).
+
+## 캠페인 종결 요약
+
+- **S0 총 1건**(T3 watch lookahead) — 당일 봉합·잠금. 실거래 누수·kill 우회·서명 계열은 5개 도메인
+  ×2채널 전부 could_not_break 합치.
+- 채택 수정 커밋 11개: 0acdef4a · 6d225108 · 7586f938 · 436b1f5b · 1258fe1c · a5c15da7 · 60e92add ·
+  c3103a1f · 49fd6d4d (+문서 a734ff28 등). 매 배치 전 트리 pytest green 인용 후 커밋.
+- 시도 후 철회 2건(정직 기록): F13 confluence 0점 게이트(실측 선행 필요) · 번들 step 전부 필수화
+  (포맷 과차단).
+- 실측 기각 2건: 02-5 레벨 id 양자화(3일 20,880행) · v2_perf_history 참조(보존 지시 소스).
 
 ## 판정 원칙 메모
 
