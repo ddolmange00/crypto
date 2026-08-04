@@ -382,3 +382,123 @@ def test_proof_runner_and_recorder_leave_lookup_untouched_end_to_end(tmp_path):
     assert _table_count(cal_path, "calibration_transitions") == 0
     assert _table_count(cal_path, "calibration_monotonicity") == 0
     assert _lookup(store, as_of + timedelta(seconds=1)).graduated is False
+
+
+# ── 졸업 루프 완결 (2026-08-05): armed-cell proof maintenance — 승인은 수동, 유지·강등은 자동 ──
+
+
+def _armed_store(tmp_path):
+    """Approve-arm one cell exactly as the desk apply path does, then return the store."""
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    )
+    as_of = NOW + timedelta(seconds=2)
+    candidate = store.evaluate_graduation_candidates(as_of=as_of)[0]
+    store.record_monotonicity_verification(
+        KEY,
+        verified=candidate.monotonicity_verified,
+        data_as_of=as_of,
+        observed_at=as_of + timedelta(seconds=1),
+        evidence_digest="approved-arm",
+    )
+    assert _lookup(store, as_of + timedelta(seconds=2)).graduated is True
+    return path, store
+
+
+def test_armed_cell_survives_a_new_passing_fill(tmp_path):
+    """종전 결함: 새 체결 1건이 proof 를 stale 로 만들어 다음 fold 가 승인-armed 셀을 강등
+    (승인→거래→강등 쳇바퀴). 유지 기계가 같은 트랜잭션에서 proof 를 재계산해 게이트가
+    통과하는 한 armed 를 지킨다."""
+    path, store = _armed_store(tmp_path)
+    later = NOW + timedelta(minutes=5)
+    more = _position("b", 0.5, NOW + timedelta(minutes=3), later)
+    store.refresh_from_shadow_fills(StaticShadowFillReader(more, []), as_of=later)
+
+    assert _lookup(store, later + timedelta(seconds=1)).graduated is True  # 유지
+    with sqlite3.connect(path) as connection:
+        states = [
+            row[0]
+            for row in connection.execute(
+                "SELECT state FROM calibration_transitions ORDER BY id"
+            ).fetchall()
+        ]
+    # 강등 없음 — 새 cut 재확인(ARMED re-affirmation) row 만 append
+    assert states == [
+        GraduationState.ARMED_TIERED.value,
+        GraduationState.ARMED_TIERED.value,
+    ]
+    assert _table_count(path, "calibration_monotonicity") == 2  # 유지 proof 가 새로 기록됨
+
+
+def test_armed_cell_auto_demotes_when_gates_fail(tmp_path):
+    """강등은 승인 불요(안전 방향) — 새 표본이 게이트를 깨면 fold 가 즉시 DEMOTED 커밋."""
+    path, store = _armed_store(tmp_path)
+    later = NOW + timedelta(minutes=5)
+    losses = (
+        *_position("l1", -1.2, NOW + timedelta(minutes=3), NOW + timedelta(minutes=4)),
+        *_position("l2", -1.5, NOW + timedelta(minutes=4), later),
+    )
+    store.refresh_from_shadow_fills(StaticShadowFillReader(losses, []), as_of=later)
+
+    assert _lookup(store, later + timedelta(seconds=1)).graduated is False
+    with sqlite3.connect(path) as connection:
+        states = [
+            row[0]
+            for row in connection.execute(
+                "SELECT state FROM calibration_transitions ORDER BY id"
+            ).fetchall()
+        ]
+    assert states == [
+        GraduationState.ARMED_TIERED.value,
+        GraduationState.DEMOTED.value,
+    ]
+
+
+def test_unapproved_cell_is_never_armed_by_the_fold(tmp_path):
+    """record-only red line: 아무리 우수한 표본도 fold(유지 기계 포함)만으로는 arm 되지
+    않는다 — 승격은 오직 승인 apply 경로."""
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    for index in range(3):
+        fills = _position(
+            f"w{index}",
+            0.6,
+            NOW + timedelta(minutes=index),
+            NOW + timedelta(minutes=index, seconds=30),
+        )
+        store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []),
+            as_of=NOW + timedelta(minutes=index, seconds=31),
+        )
+    assert _table_count(path, "calibration_transitions") == 0
+    assert _table_count(path, "calibration_monotonicity") == 0
+    assert _lookup(store, NOW + timedelta(minutes=10)).graduated is False
+
+
+def test_demoted_cell_needs_a_fresh_approval_not_maintenance(tmp_path):
+    """강등 후 게이트가 회복돼도 유지 기계는 손대지 않는다(armed 전용) — 재승격은 새 승인."""
+    path, store = _armed_store(tmp_path)
+    later = NOW + timedelta(minutes=5)
+    losses = (
+        *_position("l1", -1.2, NOW + timedelta(minutes=3), NOW + timedelta(minutes=4)),
+        *_position("l2", -1.5, NOW + timedelta(minutes=4), later),
+    )
+    store.refresh_from_shadow_fills(StaticShadowFillReader(losses, []), as_of=later)
+    assert _lookup(store, later + timedelta(seconds=1)).graduated is False
+
+    # 회복 표본 — fold 는 강등 상태를 바꾸지 않는다
+    recover_at = NOW + timedelta(minutes=10)
+    wins = (
+        *_position("r1", 0.9, NOW + timedelta(minutes=8), NOW + timedelta(minutes=9)),
+        *_position("r2", 0.9, NOW + timedelta(minutes=9), recover_at),
+    )
+    store.refresh_from_shadow_fills(StaticShadowFillReader(wins, []), as_of=recover_at)
+    assert _lookup(store, recover_at + timedelta(seconds=1)).graduated is False
+    with sqlite3.connect(path) as connection:
+        last = connection.execute(
+            "SELECT state FROM calibration_transitions ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+    assert last == GraduationState.DEMOTED.value

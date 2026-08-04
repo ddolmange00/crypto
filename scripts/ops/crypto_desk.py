@@ -732,6 +732,11 @@ class DeskHandler(BaseHTTPRequestHandler):
         if self.path == "/api/briefing":
             self._json(200, _briefing())
             return
+        if self.path == "/api/graduation":
+            # 셀 졸업 승인 큐(read) — 봇 proof lane 의 제안을 quoted 로 표시(재유도 0).
+            import desk_data
+            self._json(200, desk_data.graduation_queue())
+            return
         if self.path == "/api/markets":
             # 헤지펀드 브리핑 재료(미장·크립토·캘린더·뉴스) — desk_data가 섹션별 fail-soft 캐시 소유.
             import desk_data
@@ -960,6 +965,16 @@ class DeskHandler(BaseHTTPRequestHandler):
                             "bundle_id": result.get("bundle_id"), "file": result.get("file"),
                             "at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                         }, ensure_ascii=False) + "\n")
+                self._json(200 if result.get("ok") else 422, result)
+                return
+            if self.path == "/api/graduation_apply":
+                # 셀 졸업 승인 — 대표님 버튼 전용 채널. 실행부는 desk_data.graduation_apply
+                # (캘리브레이션 store 의 승인 apply — 적용 시점 digest·게이트 재검증이라
+                # 낡은 승인은 무해 no-op). 실거래·주문과 무관한 학습 평면 전이만 커밋한다.
+                import desk_data
+                result = desk_data.graduation_apply(
+                    payload if isinstance(payload, dict) else {}
+                )
                 self._json(200 if result.get("ok") else 422, result)
                 return
             if self.path == "/api/replay/run":

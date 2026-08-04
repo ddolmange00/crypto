@@ -903,7 +903,14 @@ def test_demotion_requires_a_newer_explicit_proof_before_rearming(tmp_path):
     assert _lookup(store, key, NOW + timedelta(seconds=8)).graduated is True
 
 
-def test_late_historical_observation_invalidates_old_proof_data_digest(tmp_path):
+def test_late_historical_observation_is_reproved_never_silently_authorized(tmp_path):
+    """구계약(늦은 관측 = 무조건 arm 해제)의 취지 보존 + 쳇바퀴 제거 (2026-08-05 유지 기계).
+
+    원칙은 불변: **낡은 proof 는 자기가 보지 못한 데이터셋을 승인하지 못한다.** 달라진 것은
+    처리다 — 같은 fold 의 유지 기계가 확장된 cut 전체로 기계 proof 를 새로 계산해, 게이트가
+    여전히 통과하면 NEW digest 로 ARMED 재확인 row 를 append 한다(구 proof 재사용 0). 종전엔
+    여기서 무조건 bootstrap 으로 떨어져 승인→관측→해제 쳇바퀴가 됐다.
+    """
     path = tmp_path / "calibration.sqlite3"
     key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
     first_position = "scenario-one:leg1:BTCUSDT:LONG"
@@ -963,7 +970,19 @@ def test_late_historical_observation_invalidates_old_proof_data_digest(tmp_path)
         StaticShadowFillReader(late_history, []), as_of=NOW + timedelta(seconds=5)
     )
 
-    assert _lookup(store, key, NOW + timedelta(seconds=6)).graduated is False
+    # 게이트가 여전히 통과(둘 다 승자·단조) → 신선한 재-proof 가 NEW digest 로 재승인.
+    assert _lookup(store, key, NOW + timedelta(seconds=6)).graduated is True
+    with sqlite3.connect(path) as connection:
+        proofs = connection.execute(
+            "SELECT data_digest FROM calibration_monotonicity ORDER BY id"
+        ).fetchall()
+        last_transition = connection.execute(
+            "SELECT state, data_digest FROM calibration_transitions ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert len(proofs) == 2  # 구 proof 재사용이 아니라 확장 cut 의 새 proof
+    assert proofs[0][0] != proofs[1][0]
+    assert last_transition[0] == "armed_tiered"
+    assert last_transition[1] == proofs[1][0]  # 승인 digest = 새 데이터셋 digest
 
 
 def test_band_cut_configuration_makes_ordering_inherent():

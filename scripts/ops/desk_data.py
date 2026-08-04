@@ -2492,3 +2492,150 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
 
 __all__ = ["SYMBOLS", "direction_ai", "direction_panel", "markets_payload",
            "observe_payload", "perf_series"]
+
+
+# ── 셀 졸업 승인 큐 (졸업 루프 완결 2026-08-05 — 대표님 "관리 페이지에 띄우고 승인 버튼") ──
+# 생산 = 봇의 record-only proof lane(evaluate_graduation_candidates → learning.sqlite3 proposals).
+# 이 데스크는 그 제안을 quoted 로 보여주고(재유도 금지 — 거울 도리), 승인 버튼이 눌리면
+# 캘리브레이션 store 의 승인 apply(record_monotonicity_verification)를 부른다. 적용 시점에
+# store 가 digest 일치·게이트를 재검증하므로 낡은 승인은 proof row 만 남는 무해 no-op 이다.
+
+_GRAD_LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
+_GRAD_CALIBRATION_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "calibration.sqlite3"
+
+
+def _grad_live_transitions() -> dict[tuple, str]:
+    """현행(라이브) 셀별 최신 전이 상태 — sqlite ro 직독(전이 원장 quoted)."""
+    out: dict[tuple, str] = {}
+    with sqlite3.connect(f"file:{_GRAD_CALIBRATION_DB}?mode=ro", uri=True) as connection:
+        rows = connection.execute(
+            """
+            SELECT strategy_id, regime, side, style, state FROM calibration_transitions
+            ORDER BY observed_at ASC, id ASC
+            """
+        ).fetchall()
+    for strategy_id, regime, side, style, state in rows:
+        out[(strategy_id, regime, side, style)] = state
+    return out
+
+
+def graduation_queue() -> dict:
+    """승인 큐 payload — 셀별 최신 제안(현행 계약 digest 로 필터) + 라이브 상태 주석."""
+    def produce():
+        from auto_trade.learn.calibration import CalibrationConfig, SqliteCalibrationStore
+        from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+
+        if not _GRAD_LEARNING_DB.exists():
+            return {"available": False, "reason": "learning.sqlite3 미생성(봇 미가동)", "proposals": []}
+        calibration_store = SqliteCalibrationStore(_GRAD_CALIBRATION_DB)
+        proposals_store = SqliteGraduationProposalStore(_GRAD_LEARNING_DB)
+        candidates = proposals_store.proposals(
+            config_digest=calibration_store.config_digest,
+            code_digest=calibration_store.code_digest,
+            limit=200,
+        )
+        live = _grad_live_transitions() if _GRAD_CALIBRATION_DB.exists() else {}
+        seen: set[tuple] = set()
+        rows: list[dict] = []
+        for candidate in candidates:  # newest-first — 셀당 최신 1건
+            key = (
+                candidate.strategy_id,
+                candidate.regime,
+                candidate.side.value,
+                candidate.style,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            live_state = live.get(key, "bootstrap")
+            rows.append(
+                {
+                    "cell": {
+                        "strategy_id": candidate.strategy_id,
+                        "regime": candidate.regime,
+                        "side": candidate.side.value,
+                        "style": candidate.style,
+                    },
+                    "proposed_state": candidate.proposed_state,
+                    "proposal_time_state": candidate.current_state,
+                    "live_state": live_state,
+                    # 이미 반영 = 라이브 상태가 제안 목표와 같음(승인됐거나 기계가 강등 처리)
+                    "already_applied": live_state == candidate.proposed_state,
+                    "eligible": candidate.eligible,
+                    "monotonicity_verified": candidate.monotonicity_verified,
+                    "n_eff": round(candidate.n_eff, 2),
+                    "observation_count": candidate.observation_count,
+                    "raw_net_r": round(candidate.raw_net_r, 4),
+                    "shrunk_net_r": round(candidate.shrunk_net_r, 4),
+                    "shrunk_lcb": round(candidate.shrunk_lcb, 4),
+                    "band": candidate.band,
+                    "gate_failures": list(candidate.gate_failures),
+                    "as_of": candidate.as_of.isoformat(),
+                    # 승인 버튼이 그대로 POST 하는 quoted 필드(데스크 재유도 0)
+                    "apply_payload": {
+                        "strategy_id": candidate.strategy_id,
+                        "regime": candidate.regime,
+                        "side": candidate.side.value,
+                        "style": candidate.style,
+                        "verified": candidate.monotonicity_verified,
+                        "data_as_of": candidate.as_of.isoformat(),
+                        "evidence_digest": candidate.evidence_digest,
+                    },
+                }
+            )
+        return {"available": True, "proposals": rows}
+
+    return _cached_or_failure("graduation_queue", produce, ttl=10.0)
+
+
+def graduation_apply(payload: dict) -> dict:
+    """승인 apply — 대표님 버튼의 유일한 실행부. ARM 승인만 받는다(강등·유지는 기계 소관)."""
+    from auto_trade.learn.calibration import SqliteCalibrationStore
+    from auto_trade.scenario.edge import CellKey
+    from auto_trade.strategy.models import Side as _Side
+
+    try:
+        strategy_id = str(payload["strategy_id"]).strip()
+        regime = str(payload["regime"]).strip()
+        side = _Side(str(payload["side"]))
+        style = str(payload["style"]).strip()
+        verified = payload["verified"]
+        data_as_of = datetime.fromisoformat(str(payload["data_as_of"]))
+        evidence_digest = str(payload["evidence_digest"]).strip()
+    except (KeyError, ValueError, TypeError) as exc:
+        return {"ok": False, "error": f"잘못된 승인 payload: {type(exc).__name__}: {exc}"}
+    if verified is not True:
+        # 미검증 proof 의 수동 기록은 무의미(전이 불가) — 버튼은 eligible ARM 제안에만 뜬다.
+        return {"ok": False, "error": "monotonicity 미검증 제안은 승인 대상이 아닙니다"}
+    if not strategy_id or not regime or not style or not evidence_digest:
+        return {"ok": False, "error": "빈 필드가 있습니다"}
+    cell_key = CellKey(strategy_id=strategy_id, regime=regime, side=side, style=style)
+    store = SqliteCalibrationStore(_GRAD_CALIBRATION_DB)
+    now = datetime.now(timezone.utc)
+    try:
+        store.record_monotonicity_verification(
+            cell_key,
+            verified=True,
+            data_as_of=data_as_of,
+            observed_at=now,
+            evidence_digest=evidence_digest,
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": f"적용 거부: {exc}"}
+    live_state = _grad_live_transitions().get(
+        (strategy_id, regime, side.value, style), "bootstrap"
+    )
+    armed = live_state == "armed_tiered"
+    with _CACHE_LOCK:
+        _CACHE.pop("graduation_queue", None)  # 다음 조회가 즉시 새 상태를 본다
+    return {
+        "ok": True,
+        "state": live_state,
+        "armed": armed,
+        "note": (
+            "승인 적용 — 셀 armed_tiered (다음 진입부터 tiered 사이징)"
+            if armed
+            else "proof 기록됨 — 적용 시점 재검증에서 전이 미커밋(표본이 제안 이후 이동). "
+            "다음 proof tick 이 새 cut 으로 재제안합니다."
+        ),
+    }

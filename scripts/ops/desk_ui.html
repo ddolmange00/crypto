@@ -1224,7 +1224,8 @@ async function loadTrade() {
         ${decRows ? `<table><tr><th>시각</th><th>심볼</th><th>상황</th><th>액션</th><th>처리</th></tr>${decRows}</table>`
                   : '<div class="line" style="color:var(--secondary)">기록 없음</div>'}</div>
       <div class="card t3"><h3>레인 심장박동</h3>${sigRows || '<div class="line">기록 없음</div>'}</div>
-      <div class="card t3"><h3>학습 셀 졸업</h3><div class="line" style="color:var(--secondary)">${j.calibration_note || '미확인'}</div></div>
+      <div class="card t2"><h3>학습 셀 졸업 승인 큐 <span class="note">${j.calibration_note || ''}</span></h3>
+        <div id="grad-body"><div class="line" style="color:var(--secondary)">불러오는 중…</div></div></div>
       <div class="card t2"><h3>실시간 로그</h3>
         <div class="btnrow" style="margin-bottom:6px">
           <button class="btn mini" type="button" onclick="loadLogs('')">전체</button>
@@ -1233,7 +1234,55 @@ async function loadTrade() {
         </div>
         <pre class="log" id="log-view">불러오는 중…</pre></div>`;
     loadLogs('');
+    loadGraduation();
   } catch (e) { dataFail('trade-left', '자동매매', 'loadTrade'); }
+}
+
+/* 학습 셀 졸업 승인 큐 — 봇 proof lane 제안을 quoted 로 표시, 승인 버튼만 사람 소관
+   (강등·armed 유지는 봇 기계가 자동 처리 — 여기 버튼은 승격 전용). */
+let gradPayloads = {};
+async function loadGraduation() {
+  const body = $('grad-body'); if (!body) return;
+  try {
+    const r = await fetch('/api/graduation'); const j = await r.json();
+    if (!j.available) {
+      body.innerHTML = `<div class="line" style="color:var(--secondary)">${j.reason || '조회 실패'}</div>`;
+      return;
+    }
+    const rows = j.proposals || [];
+    if (!rows.length) {
+      body.innerHTML = '<div class="line" style="color:var(--secondary)">대기 중인 졸업 제안 없음 — 섀도우 표본이 게이트(n_eff·LCB·단조성)를 넘으면 여기 제안이 뜹니다.</div>';
+      return;
+    }
+    gradPayloads = {};
+    body.innerHTML = rows.map((p, i) => {
+      const c = p.cell;
+      const name = `${c.strategy_id} · ${c.regime} · ${c.side} · ${c.style}`;
+      const stats = `n_eff ${p.n_eff} · net-R ${p.shrunk_net_r} (LCB ${p.shrunk_lcb})` + (p.band ? ` · ${p.band}밴드` : '');
+      if (p.already_applied)
+        return `<div class="line"><span style="color:var(--tertiary)">✅ 반영됨</span> ${name} <span class="note">${p.live_state}</span></div>`;
+      if (p.proposed_state === 'armed_tiered' && p.eligible) {
+        gradPayloads[i] = p.apply_payload;
+        return `<div class="line">🎓 <b>${name}</b> — ${stats}
+          <button class="btn mini" style="margin-left:8px" onclick="gradApply(${i}, '${name.replace(/'/g, '')}')">졸업 승인</button></div>`;
+      }
+      // DEMOTE 예고·비적격 제안 = 정보 전용(기계 소관)
+      return `<div class="line" style="color:var(--secondary)">${p.proposed_state === 'demoted' ? '⬇ 강등 예정(자동)' : '⏳ 비적격'} ${name} — ${stats}${p.gate_failures.length ? ` · 미달: ${p.gate_failures.join(', ')}` : ''}</div>`;
+    }).join('');
+  } catch (e) {
+    body.innerHTML = '<div class="line" style="color:var(--secondary)">졸업 큐 조회 실패</div>';
+  }
+}
+async function gradApply(i, name) {
+  const payload = gradPayloads[i];
+  if (!payload) return;
+  if (!confirm(`셀 [${name}] 졸업을 승인합니까?\n승인 즉시 이 셀의 진입 사이징이 tiered(실측 엣지 기반)로 전환됩니다.`)) return;
+  try {
+    const r = await fetch('/api/graduation_apply', { method: 'POST', headers: H, body: JSON.stringify(payload) });
+    const j = await r.json();
+    alert(j.ok ? j.note : `승인 실패: ${j.error || '알 수 없음'}`);
+  } catch (e) { alert('승인 요청 실패: ' + e); }
+  loadGraduation();
 }
 function setTradeTab(t) { tradeTab = t; renderTradeTabs(); }
 function renderTradeTabs() {

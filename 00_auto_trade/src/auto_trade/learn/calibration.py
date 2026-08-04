@@ -73,12 +73,13 @@ class CalibrationConfig:
     absolute return, carrying a multiple-comparison correction across the cell grid (for N cells the
     hurdle scales like t* ~ sqrt(2 ln N)). That redefinition is deferred, not done here.
 
-    LIVE EFFECT OF THESE DIALS TODAY: none. Arming requires a stored monotonicity proof, and
-    ``record_monotonicity_verification`` has NO caller in the runtime (the proof lane is
-    record-only: ``evaluate_graduation_candidates`` -> proposals store, applying nothing), so every
-    cell is ungraduated and ``lookup`` returns the bootstrap edge regardless of these numbers. This
-    slice therefore hardens a contract and an offline measurement tool; it is not a live risk
-    reduction and must not be reported as one.
+    LIVE EFFECT OF THESE DIALS (졸업 루프 완결 2026-08-05): these gates now bite in THREE live
+    places — ①the record-only proposal lane (``evaluate_graduation_candidates`` → proposals
+    store → 데스크 승인 큐), ②the approval apply path (데스크 승인 버튼 →
+    ``record_monotonicity_verification`` → transition when still eligible), ③the armed-cell
+    proof maintenance inside every fold (``_maintain_armed_proof`` — keeps an approved arm
+    current, auto-demotes on gate failure). Promotion is ALWAYS 대표님-approval-gated; only
+    maintenance/demotion are automatic.
     """
 
     prior_net_r: float = 0.0
@@ -813,6 +814,18 @@ class SqliteCalibrationStore:
                                 raise ValueError("calibration observation conflict")
                 if record_transitions:
                     for cell_key in touched_keys:
+                        # ARMED-cell proof maintenance (졸업 루프 완결, 2026-08-05) — MUST run
+                        # BEFORE the transition evaluation: folding a new observation makes the
+                        # stored proof stale (data digest moved), and a stale proof turns
+                        # ``eligible`` False, which would DEMOTE the approved-armed cell on its
+                        # very next closed trade — an approve→trade→demote treadmill. Refreshing
+                        # the mechanical proof on the SAME cut in the SAME transaction keeps an
+                        # armed cell armed while its gates still pass, and lets the very same
+                        # evaluation DEMOTE it the moment they fail (safety direction, automatic).
+                        # PROMOTION STAYS APPROVAL-GATED: maintenance touches ONLY cells whose
+                        # latest transition is ARMED_TIERED (an approval artifact), so no
+                        # bootstrap/demoted cell can be armed by any automatic path.
+                        self._maintain_armed_proof(connection, cell_key, as_of=as_of)
                         self._record_transition_if_eligible(
                             connection, cell_key, as_of=as_of
                         )
@@ -837,6 +850,13 @@ class SqliteCalibrationStore:
         observed_at: datetime,
         evidence_digest: str,
     ) -> None:
+        """Record a monotonicity proof and commit the eligible transition — THE approval apply.
+
+        Caller (졸업 루프 완결 2026-08-05) = the 데스크 승인 경로(:9103 POST → desk_data
+        ``graduation_apply``): 대표님이 승인 큐의 제안을 승인하면 그 제안의 quoted 필드로 이
+        메서드가 불린다. 낡은 승인은 무해하다 — ``_record_transition_if_eligible`` 이 적용
+        시점의 데이터로 digest 일치·게이트를 재검증하므로, 제안 이후 표본이 움직였으면 proof
+        row 만 남고 전이는 커밋되지 않는다(다음 proof tick 이 새 cut 으로 재제안)."""
         if not isinstance(verified, bool):
             raise TypeError("verified must be boolean")
         _aware(data_as_of, "data_as_of")
@@ -1027,6 +1047,69 @@ class SqliteCalibrationStore:
             shrunk_lcb=shrunk_lcb,
         )
 
+    def _maintain_armed_proof(
+        self,
+        connection: sqlite3.Connection,
+        cell_key: CellKey,
+        *,
+        as_of: datetime,
+    ) -> None:
+        """Re-record the mechanical monotonicity proof for a CURRENTLY-ARMED cell on the
+        current cut (same transaction as the fold that moved the cut).
+
+        Arming is an approval artifact (대표님 버튼 → ``record_monotonicity_verification``);
+        this maintenance can never CREATE that state — a cell whose latest transition is not
+        ARMED_TIERED returns immediately, so bootstrap/demoted cells stay un-armable by any
+        automatic path (record-only red line 보존). What it CAN do is keep an approved arm
+        honest: fresh proof + passing gates → the transition evaluation right after leaves
+        the cell armed; fresh proof + failing gates → it auto-DEMOTES (conservative
+        direction, no approval needed to reduce risk). Re-arming after a demotion requires
+        a NEW approval (the proposal lane re-proposes when gates recover)."""
+        latest = self._latest_transition(connection, cell_key, as_of, inclusive=True)
+        if latest is None or latest["state"] != GraduationState.ARMED_TIERED.value:
+            return
+        observations = self._observations(connection, cell_key, as_of)
+        data_digest = self._data_digest(observations)
+        prior = self._latest_monotonicity(connection, cell_key, as_of)
+        if prior is not None and prior["data_digest"] == data_digest:
+            return  # proof already covers this exact cut — nothing to maintain
+        monotonic = self._walk_forward_monotonic(observations)
+        stats = self._statistics(observations)
+        eligible = (
+            monotonic
+            and stats is not None
+            and stats.n_eff >= self._config.minimum_cell_n_eff
+            and stats.shrunk_net_r >= self._config.band_c_min
+            and stats.shrunk_lcb > 0
+        )
+        evidence_digest = self._proof_evidence_digest(
+            cell_key=cell_key,
+            data_digest=data_digest,
+            monotonicity_verified=monotonic,
+            eligible=eligible,
+            proposed_state=(
+                GraduationState.ARMED_TIERED.value
+                if eligible
+                else GraduationState.DEMOTED.value
+            ),
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO calibration_monotonicity (
+                strategy_id, regime, side, style,
+                verified, data_as_of, data_digest, observed_at, evidence_digest
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                *self._key_values(cell_key),
+                int(monotonic),
+                _timestamp(as_of),
+                data_digest,
+                _timestamp(as_of),
+                evidence_digest,
+            ),
+        )
+
     def _record_transition_if_eligible(
         self,
         connection: sqlite3.Connection,
@@ -1069,7 +1152,21 @@ class SqliteCalibrationStore:
             and not eligible
         ):
             target = GraduationState.DEMOTED.value
-        if target is None or (latest is not None and latest["state"] == target):
+        # ARMED re-affirmation on a moved cut (졸업 루프 완결 2026-08-05): ``lookup`` 의
+        # ``authoritative_arm`` 은 전이 row 의 data_digest 가 현재 표본 digest 와 일치할
+        # 때만 arm 을 인정한다 — 상태가 같다고 append 를 생략하면 유지 proof 가 갱신돼도
+        # 전이 digest 가 낡아 armed 셀이 즉시 bootstrap 으로 떨어진다. 같은 상태라도
+        # digest 가 움직였으면 새 ARMED row 를 append 한다(승격 아님 — 이미 승인된 상태의
+        # 재확인이며, fold 당 최대 1 row 로 유계·append-only 원장 의미론 그대로).
+        reaffirm = (
+            target == GraduationState.ARMED_TIERED.value
+            and latest is not None
+            and latest["state"] == target
+            and latest["data_digest"] != data_digest
+        )
+        if target is None or (
+            latest is not None and latest["state"] == target and not reaffirm
+        ):
             return
         if not self._contract_is_bound(connection):
             raise ValueError(_STALE_CONTRACT_ERROR)

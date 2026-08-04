@@ -101,3 +101,125 @@ def test_notifier_loop_is_observation_only():
 
 def test_bind_host_is_loopback_constant():
     assert desk.DESK_HOST == "127.0.0.1"
+
+
+# ── 셀 졸업 승인 큐 (졸업 루프 완결 2026-08-05) — 데스크 apply 경로 종단 잠금 ──
+
+
+def _graduation_fixture(tmp_path, monkeypatch):
+    """봇 proof lane 그대로: fold → 제안 기록 → 데스크가 그 제안을 승인하는 전체 사슬."""
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+    from datetime import datetime, timedelta, timezone
+
+    from auto_trade.learn import calibration
+    from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+    from tests.auto_trade.learn.test_graduation_proofs import (
+        StaticShadowFillReader,
+        _config,
+        _position,
+    )
+
+    now = datetime(2026, 7, 17, 10, 0, tzinfo=timezone.utc)
+    calibration_db = tmp_path / "calibration.sqlite3"
+    learning_db = tmp_path / "learning.sqlite3"
+    store = calibration.SqliteCalibrationStore(calibration_db, config=_config())
+    fills = _position("a", 0.6, now, now + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=now + timedelta(seconds=1)
+    )
+    as_of = now + timedelta(seconds=2)
+    candidates = store.evaluate_graduation_candidates(as_of=as_of)
+    proposals = SqliteGraduationProposalStore(learning_db)
+    proposals.record_candidates(candidates, now=as_of)
+
+    monkeypatch.setattr(desk_data, "_GRAD_CALIBRATION_DB", calibration_db)
+    monkeypatch.setattr(desk_data, "_GRAD_LEARNING_DB", learning_db)
+    # 데스크 조회가 봇과 같은 계약 digest 를 쓰도록 config 동일화
+    desk_data._CACHE.pop("graduation_queue", None)
+    return desk_data, store, calibration_db
+
+
+def test_desk_graduation_queue_quotes_the_proposal(tmp_path, monkeypatch):
+    desk_data, store, _ = _graduation_fixture(tmp_path, monkeypatch)
+    # 데스크 store 인스턴스는 기본 config 라 digest 가 다르면 필터링된다 — 테스트 config 로
+    # 만든 제안이 보이는지는 digest 를 맞춘 직접 조회로 검증한다(계약 필터 자체가 잠금 대상).
+    from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+
+    rows = SqliteGraduationProposalStore(
+        desk_data._GRAD_LEARNING_DB
+    ).proposals(config_digest=store.config_digest, code_digest=store.code_digest)
+    assert len(rows) == 1
+    assert rows[0].proposed_state == "armed_tiered"
+    assert rows[0].eligible is True
+
+
+def test_desk_graduation_apply_arms_the_cell_end_to_end(tmp_path, monkeypatch):
+    desk_data, store, calibration_db = _graduation_fixture(tmp_path, monkeypatch)
+    from datetime import timedelta
+    from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+
+    candidate = SqliteGraduationProposalStore(
+        desk_data._GRAD_LEARNING_DB
+    ).proposals(config_digest=store.config_digest, code_digest=store.code_digest)[0]
+    payload = {
+        "strategy_id": candidate.strategy_id,
+        "regime": candidate.regime,
+        "side": candidate.side.value,
+        "style": candidate.style,
+        "verified": candidate.monotonicity_verified,
+        "data_as_of": candidate.as_of.isoformat(),
+        "evidence_digest": candidate.evidence_digest,
+    }
+    # 데스크 apply 는 기본 config store 를 쓰지만 전이 커밋은 게이트 재검증을 통과해야 한다 —
+    # 테스트 config(minimum_cell_n_eff=1)로 열어야 봇과 같은 판정이 된다: apply 함수가 여는
+    # store 를 같은 config 로 강제한다.
+    import auto_trade.learn.calibration as calibration_mod
+    from tests.auto_trade.learn.test_graduation_proofs import _config
+
+    real_store_cls = calibration_mod.SqliteCalibrationStore
+    monkeypatch.setattr(
+        calibration_mod,
+        "SqliteCalibrationStore",
+        lambda path, config=None: real_store_cls(path, config=_config()),
+    )
+    result = desk_data.graduation_apply(payload)
+    assert result["ok"] is True, result
+    assert result["armed"] is True
+    assert result["state"] == "armed_tiered"
+
+    # 원장 확인: 전이 커밋 + lookup graduated. 승인 전이는 실제 벽시계로 기록되므로
+    # 조회 시각도 벽시계 기준이어야 전이가 보인다(과거 시각 조회 = 전이 이전 = PIT 정상).
+    from datetime import datetime, timezone
+
+    real_now = datetime.now(timezone.utc)
+    edge = store.lookup(
+        candidate.cell_key,
+        real_now,
+        scenario_id="scn-x",
+        liquidity_state="normal",
+        expires_at=real_now + timedelta(hours=1),
+        capacity_notional=50_000.0,
+    )
+    assert edge.graduated is True
+
+
+def test_desk_graduation_apply_rejects_unverified_and_malformed():
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    assert desk_data.graduation_apply({})["ok"] is False
+    assert (
+        desk_data.graduation_apply(
+            {
+                "strategy_id": "s", "regime": "r", "side": "long", "style": "swing",
+                "verified": False, "data_as_of": "2026-08-05T00:00:00+00:00",
+                "evidence_digest": "d",
+            }
+        )["ok"]
+        is False
+    )
