@@ -460,7 +460,9 @@ def test_a_scenario_round_trips_its_external_deadline_through_the_store(tmp_path
         _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints()
     ).candidate
     store = SqliteScenarioStore(tmp_path / "scenarios.sqlite3")
-    assert store.write_candidate(candidate) is True
+    from auto_trade.infra.scenario_store import WRITE_INSERTED
+
+    assert store.write_candidate(candidate) == WRITE_INSERTED
     stored = store.active_scenarios(NOW)
 
     assert len(stored) == 1

@@ -28,6 +28,10 @@ from auto_trade.entry.lifecycle import (
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.infra import scenario_store as _store_mod
 from auto_trade.infra.scenario_store import (
+    WRITE_INSERTED,
+    WRITE_REPLAY_NOOP,
+    WRITE_SKIPPED_PROGRESS,
+    WRITE_SUPERSEDED,
     SqliteScenarioStore,
     StoredLeg,
     StoredScenario,
@@ -61,6 +65,7 @@ def _candidate(
     *,
     scenario_id: str = "scn-1",
     symbol: str = "BTCUSDT",
+    strategy_id: str = None,
     created_at: datetime = NOW,
     ttl_hours: float = 1.0,
     market_overlays: tuple = (),
@@ -98,7 +103,10 @@ def _candidate(
     return ScenarioCandidate(
         scenario_id=scenario_id,
         input_digest="digest-1",
-        strategy_id="A_pullback_swing",
+        # 04-6 dedup(2026-08-05): setup key 기본값을 scenario_id 에서 유도 — 이 파일의 다수
+        # 테스트가 "복수 시나리오 공존"을 전제하는데, 같은 setup 키면 dedup 이 정리해버린다.
+        # 같은 setup 의 dedup 거동 자체는 전용 테스트가 명시 strategy_id 로 검증한다.
+        strategy_id=strategy_id or f"strat:{scenario_id}",
         blueprint_id="A_PULLBACK_SWING_V1",
         blueprint_version=1,
         opinion_id="op-1",
@@ -253,7 +261,7 @@ def test_write_candidate_persists_scenario_and_initial_legs(tmp_path) -> None:
     store = _store(tmp_path)
     candidate = _candidate()
 
-    assert store.write_candidate(candidate) is True
+    assert store.write_candidate(candidate) == WRITE_INSERTED
 
     stored = store.active_scenarios(NOW)
     assert len(stored) == 1
@@ -272,7 +280,7 @@ def test_write_candidate_persists_scenario_and_initial_legs(tmp_path) -> None:
 def test_duplicate_write_is_replay_safe_and_preserves_advanced_legs(tmp_path) -> None:
     store = _store(tmp_path)
     candidate = _candidate()
-    assert store.write_candidate(candidate) is True
+    assert store.write_candidate(candidate) == WRITE_INSERTED
 
     # Advance leg-1 one revision, then a duplicate scan write of the same scenario must
     # NOT reset it back to WAITING/revision 0 (UNIQUE conflict -> keep existing).
@@ -290,7 +298,7 @@ def test_duplicate_write_is_replay_safe_and_preserves_advanced_legs(tmp_path) ->
         "scn-1", "leg-1", advanced, expected_revision=0
     ) is True
 
-    assert store.write_candidate(candidate) is False  # duplicate -> ignored
+    assert store.write_candidate(candidate) == WRITE_REPLAY_NOOP  # duplicate -> ignored
 
     leg_after = next(
         l for l in store.active_scenarios(NOW)[0].legs if l.leg_id == "leg-1"
@@ -866,7 +874,7 @@ def _reap_candidate(
     return ScenarioCandidate(
         scenario_id=scenario_id,
         input_digest=f"digest-{scenario_id}",
-        strategy_id="A_pullback_swing",
+        strategy_id=f"strat:{scenario_id}",  # 04-6 dedup: 공존 전제 픽스처는 setup 키 분리
         blueprint_id="A_PULLBACK_SWING_V1",
         blueprint_version=1,
         opinion_id="op-1",
@@ -1162,3 +1170,86 @@ def test_reap_mixed_population_keeps_live_reaps_dead(tmp_path) -> None:
         )
     }
     assert survivors == {"scn-live", "scn-if", "scn-open"}
+
+
+# ── 04-6 setup dedup (2026-08-05 — codex 설계조사 전이 규칙 잠금) ──
+
+
+def _setup_pair(scenario_id: str, *, boundary: float = 61000.0):
+    """같은 setup(같은 strategy_id 명시)의 후보 — boundary 로 기하만 흔든다."""
+    base = _candidate(scenario_id=scenario_id, strategy_id="A_pullback_swing")
+    return replace(
+        base,
+        invalidation=replace(base.invalidation, boundary=boundary),
+    )
+
+
+def test_same_setup_same_geometry_is_a_replay_noop_across_frames(tmp_path) -> None:
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-f1")) == WRITE_INSERTED
+    # 다른 프레임(다른 scenario_id)·같은 setup·같은 기하 → 기존 row 유지, 신규 미삽입
+    assert store.write_candidate(_setup_pair("scn-f2")) == WRITE_REPLAY_NOOP
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-f1"]  # created_at 불변(대기창 유지)
+
+
+def test_same_setup_geometry_drift_supersedes_the_pristine_row(tmp_path) -> None:
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-g1", boundary=61000.0)) == WRITE_INSERTED
+    assert (
+        store.write_candidate(_setup_pair("scn-g2", boundary=60500.0)) == WRITE_SUPERSEDED
+    )
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-g2"]  # 최신 기하 1개만
+    assert rows[0].candidate.invalidation.boundary == 60500.0
+    # 교체된 row 의 레그도 함께 사라진다(고아 레그 0) — 레그 테이블 직접 확인
+    import sqlite3 as _sq
+
+    with _sq.connect(store._path) as connection:
+        orphan = connection.execute(
+            "SELECT COUNT(*) FROM scenario_legs WHERE scenario_id = 'scn-g1'"
+        ).fetchone()[0]
+    assert orphan == 0
+
+
+def test_same_setup_progressed_row_is_preserved_and_new_skipped(tmp_path) -> None:
+    store = _store(tmp_path)
+    store.write_candidate(_setup_pair("scn-p1"))
+    leg = next(l for l in store.active_scenarios(NOW)[0].legs if l.leg_id == "leg-1")
+    event = EntryEvent(
+        event_id="e-p1",
+        scenario_id="scn-p1",
+        leg_id="leg-1",
+        kind=EntryEventType.APPROACHED,
+        revision=1,
+        occurred_at=NOW + timedelta(minutes=1),
+    )
+    assert store.apply_leg_event(
+        "scn-p1", "leg-1", reduce_leg(leg.runtime, event), expected_revision=0
+    )
+    # pristine 형제 하나 더(낡은 기하) — 진행 row 와 공존하는 backlog 재현
+    assert store.write_candidate(_setup_pair("scn-p0", boundary=60900.0)) == WRITE_SKIPPED_PROGRESS
+    # 신규 후보: 진행 보존 + pristine 형제는 보수 정리
+    assert store.write_candidate(_setup_pair("scn-p2", boundary=60500.0)) == WRITE_SKIPPED_PROGRESS
+    ids = sorted(row.candidate.scenario_id for row in store.active_scenarios(NOW))
+    assert ids == ["scn-p1"]  # 진행 row 만 생존 — 임의 collapse 없음
+
+
+def test_legacy_rows_are_backfilled_and_join_the_dedup(tmp_path) -> None:
+    """구세대 row(컬럼 NULL — 12k backlog 재현)가 마이그레이션 백필로 setup 조회에 걸린다."""
+    import sqlite3 as _sq
+
+    store = _store(tmp_path)
+    store.write_candidate(_setup_pair("scn-old"))
+    with _sq.connect(store._path) as connection:
+        connection.execute(
+            "UPDATE scenarios SET symbol = NULL, strategy_id = NULL, side = NULL, "
+            "geometry_digest = NULL WHERE scenario_id = 'scn-old'"
+        )
+    reopened = SqliteScenarioStore(store._path)  # 재기동 = _initialize 가 백필
+    assert (
+        reopened.write_candidate(_setup_pair("scn-new", boundary=60500.0))
+        == WRITE_SUPERSEDED
+    )
+    rows = reopened.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-new"]

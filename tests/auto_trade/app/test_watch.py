@@ -196,7 +196,8 @@ def test_reverse_snapshot_defers_instead_of_regressing_and_tick_survives(tmp_pat
     assert adv_leg.runtime.last_occurred_at == late.captured_at
 
     # A second scenario added after the first advanced, so it is still WAITING.
-    fresh = replace(advanced, scenario_id="scenario-fresh-000000")
+    # 04-6 dedup: 공존 전제라 setup 키 분리(같은 키면 진행 보존 규칙이 fresh 를 skip 한다)
+    fresh = replace(advanced, scenario_id="scenario-fresh-000000", strategy_id="strat:fresh")
     store.write_candidate(fresh)
 
     early_at = advanced.created_at + timedelta(minutes=1)  # 12:01: after created, before 12:02
@@ -225,6 +226,7 @@ def test_tick_isolates_a_raising_leg_and_continues_the_others(tmp_path) -> None:
     boom = replace(
         good,
         scenario_id="scenario-boom-0000000",
+        strategy_id="strat:boom",  # 04-6 dedup: 공존 전제 setup 키 분리
         invalidation=replace(good.invalidation, observation_rule="boom_rule"),
     )
     store.write_candidate(good)

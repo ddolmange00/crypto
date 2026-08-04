@@ -144,7 +144,9 @@ def _directive() -> CancelRestingDirective:
 def _stores(tmp_path):
     scenario_store = SqliteScenarioStore(tmp_path / "scenarios.db")
     effect_store = SqliteEffectStore(tmp_path / "effects.db")
-    assert scenario_store.write_candidate(_candidate()) is True
+    from auto_trade.infra.scenario_store import WRITE_INSERTED
+
+    assert scenario_store.write_candidate(_candidate()) == WRITE_INSERTED
     return scenario_store, effect_store
 
 

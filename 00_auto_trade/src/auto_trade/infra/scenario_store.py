@@ -31,6 +31,7 @@ watch tick stops (:mod:`auto_trade.app.watch`); the order lane is I-3c.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -379,6 +380,44 @@ def serialize_candidate(candidate: ScenarioCandidate) -> str:
     )
 
 
+# ── setup dedup (04-6 봉합, 2026-08-05 — codex 설계조사 전이 규칙) ────────────────────────
+#: ``write_candidate`` 의 typed 결과. bool 이 아니라 문자열인 이유: "저장 안 됨"에 서로 다른
+#: 세 가지 사실(동일 재생 no-op / 진행 보존 skip / 교체)이 있고, 계측·테스트가 구분해야 한다.
+WRITE_INSERTED = "inserted"
+WRITE_REPLAY_NOOP = "replay_noop"
+WRITE_SUPERSEDED = "superseded_waiting"
+WRITE_SKIPPED_PROGRESS = "skipped_progress"
+
+
+def geometry_digest_from_payload(payload: dict) -> str:
+    """후보의 BOUND 기하 지문 — setup 안에서 "같은 트레이드인가"의 판정 키.
+
+    materializer 의 bound_geometry(scenario_id 편입분)와 같은 좌표 집합(side·전 레그
+    밴드/배분·무효화 boundary·전 타깃 밴드/비율)을 canonical JSON 으로 접는다. scenario_id
+    자체는 blueprint digest(프레임 가변 입력)를 물려받아 프레임마다 달라지므로, 프레임 무관
+    "기하 동일성"은 이 지문이 소유한다.
+    """
+    doc = {
+        "side": payload["side"],
+        "legs": [
+            {
+                "role": leg["role"],
+                "band": leg["band"],
+                "allocation_frac": leg["allocation_frac"],
+            }
+            for leg in payload["legs"]
+        ],
+        "invalidation_boundary": payload["invalidation"]["boundary"],
+        "targets": [
+            {"band": target["band"], "exit_frac": target["exit_frac"]}
+            for target in payload["payoff"]["targets"]
+        ],
+    }
+    return hashlib.sha256(
+        json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def deserialize_candidate(encoded: str) -> ScenarioCandidate:
     payload = json.loads(encoded)
     return ScenarioCandidate(
@@ -637,74 +676,187 @@ class SqliteScenarioStore:
                     ON scenarios(expires_at);
                 """
             )
+            self._migrate_setup_columns(connection)
+
+    @staticmethod
+    def _migrate_setup_columns(connection: sqlite3.Connection) -> None:
+        """Additive setup-dedup columns + 1회성 백필 (04-6, 2026-08-05).
+
+        setup key(symbol·strategy_id·side)와 geometry_digest 는 종전엔 candidate_json 안에만
+        있었다 — dedup 조회가 매 쓰기마다 전 row json 파싱이 되지 않도록 컬럼으로 승격하고
+        색인한다. 레거시 row(컬럼 NULL)는 json 에서 1회 백필 — 백필 없이는 12k 급 기존
+        backlog 가 setup 조회에 안 걸려 영영 정리되지 않는다.
+        """
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(scenarios)").fetchall()
+        }
+        for column in ("symbol", "strategy_id", "side", "geometry_digest"):
+            if column not in columns:
+                connection.execute(f"ALTER TABLE scenarios ADD COLUMN {column} TEXT")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scenarios_setup "
+            "ON scenarios(symbol, strategy_id, side, status)"
+        )
+        rows = connection.execute(
+            "SELECT scenario_id, candidate_json FROM scenarios WHERE symbol IS NULL"
+        ).fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row[1])
+                connection.execute(
+                    "UPDATE scenarios SET symbol = ?, strategy_id = ?, side = ?, "
+                    "geometry_digest = ? WHERE scenario_id = ?",
+                    (
+                        payload["symbol"],
+                        payload["strategy_id"],
+                        payload["side"],
+                        geometry_digest_from_payload(payload),
+                        row[0],
+                    ),
+                )
+            except (json.JSONDecodeError, KeyError, TypeError):
+                # 손상 row 는 백필 불가 — setup 조회에 안 걸리고 TTL reaper 소관으로 남는다.
+                continue
+        connection.commit()
 
     def write_candidate(
         self, candidate: ScenarioCandidate, *, status: str = STATUS_ACTIVE
-    ) -> bool:
-        """Persist a candidate + its legs (each seeded WAITING/revision 0).
+    ) -> str:
+        """Persist a candidate with SETUP-LEVEL dedup (04-6 봉합, 2026-08-05). Typed 결과 반환.
 
-        Replay-safety here is INTRA-FRAME ONLY: a scenario_id that already exists is left
-        untouched (UNIQUE conflict ignored), so re-processing the *same frame* never resets
-        an advanced leg back to WAITING. It is NOT cross-tick dedup — scenario_id embeds
-        frame_id, so a persistent setup materializes a fresh scenario_id every scan tick and
-        accumulates a distinct row (bounded only by the TTL reaper). Frame-independent setup
-        dedup is an I-3c decision (the 06 symbol/cluster cap is the last line of defence),
-        not this store's concern. Returns True only when a new scenario was inserted.
+        전이 규칙 (codex 설계조사 — 원자 BEGIN IMMEDIATE 한 트랜잭션):
+
+        * 동일 ``scenario_id`` 실재 → :data:`WRITE_REPLAY_NOOP` (같은 프레임 재생 — advanced leg
+          를 절대 초기화하지 않는 기존 계약 유지).
+        * 같은 setup(symbol×strategy_id×side)의 ACTIVE 형제 중 **전 레그 WAITING/rev0(pristine)**
+          이고 geometry_digest 동일한 row 실재 → 그 row 유지 + 나머지 pristine 형제 정리 후
+          :data:`WRITE_REPLAY_NOOP` — created_at 을 갱신하지 않으므로 트리거 대기창은 재시작되지
+          않는다(정책 불변).
+        * 진행 레그(WAITING 아님 또는 rev>0)를 가진 형제 실재 → 진행 보존, pristine 형제만
+          보수적으로 정리, 신규는 :data:`WRITE_SKIPPED_PROGRESS`. 레그 상태 가드가 open
+          position(레그 INTENT_EMITTED 경유)과 READY intent(같은 CAS 원자 계약)를 포섭한다.
+        * 그 외: pristine 형제 전부 물리 삭제 + 신규 삽입 —
+          :data:`WRITE_SUPERSEDED`(형제 있었음) / :data:`WRITE_INSERTED`(신규).
+
+        soft SUPERSEDED status 는 두지 않는다 — 현행 reaper 는 ACTIVE 만 읽어 soft row 가 다시
+        영구 누적된다(같은 조사). 삭제되는 것은 pristine(무 intent·무 effect)뿐이라 손실 0.
         """
+        payload_text = serialize_candidate(candidate)
+        payload = json.loads(payload_text)
+        digest = geometry_digest_from_payload(payload)
         connection = self._connect()
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("BEGIN IMMEDIATE")
-            inserted = connection.execute(
+            exists = connection.execute(
+                "SELECT 1 FROM scenarios WHERE scenario_id = ?",
+                (candidate.scenario_id,),
+            ).fetchone()
+            if exists is not None:
+                connection.execute("COMMIT")
+                return WRITE_REPLAY_NOOP
+
+            siblings = connection.execute(
                 """
-                INSERT OR IGNORE INTO scenarios (
-                    scenario_id, candidate_json, created_at, expires_at, status
-                ) VALUES (?, ?, ?, ?, ?)
+                SELECT scenario_id, geometry_digest, created_at FROM scenarios
+                WHERE symbol = ? AND strategy_id = ? AND side = ? AND status = ?
+                ORDER BY created_at DESC
+                """,
+                (
+                    candidate.symbol,
+                    candidate.strategy_id,
+                    candidate.side.value,
+                    STATUS_ACTIVE,
+                ),
+            ).fetchall()
+            progressed = False
+            same_geometry_kept: Optional[str] = None
+            prune: list[str] = []
+            for sibling in siblings:
+                leg_rows = connection.execute(
+                    "SELECT runtime_json, revision FROM scenario_legs WHERE scenario_id = ?",
+                    (sibling["scenario_id"],),
+                ).fetchall()
+                pristine = bool(leg_rows) and all(
+                    int(leg["revision"]) == 0
+                    and deserialize_runtime(leg["runtime_json"]).state is LegState.WAITING
+                    for leg in leg_rows
+                )
+                if not pristine:
+                    progressed = True
+                    continue
+                if (
+                    sibling["geometry_digest"] == digest
+                    and same_geometry_kept is None
+                ):
+                    same_geometry_kept = sibling["scenario_id"]  # 최신(DESC 첫) 하나만 유지
+                    continue
+                prune.append(sibling["scenario_id"])
+
+            for stale_id in prune:
+                connection.execute(
+                    "DELETE FROM scenario_legs WHERE scenario_id = ?", (stale_id,)
+                )
+                connection.execute(
+                    "DELETE FROM scenarios WHERE scenario_id = ?", (stale_id,)
+                )
+
+            if same_geometry_kept is not None:
+                connection.execute("COMMIT")
+                return WRITE_REPLAY_NOOP
+            if progressed:
+                connection.execute("COMMIT")
+                return WRITE_SKIPPED_PROGRESS
+
+            connection.execute(
+                """
+                INSERT INTO scenarios (
+                    scenario_id, candidate_json, created_at, expires_at, status,
+                    symbol, strategy_id, side, geometry_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     candidate.scenario_id,
-                    serialize_candidate(candidate),
+                    payload_text,
                     candidate.created_at.isoformat(),
                     (
                         _NO_CLOCK_EXPIRY_SENTINEL.isoformat()  # already UTC
                         if candidate.expires_at is None
                         # Normalize to UTC so the ``expires_at`` COLUMN is always a ``+00:00``
-                        # isoformat. The reap-path lexical ``WHERE expires_at <= now`` filter is
-                        # correct only within one offset (ISO-8601 lexical order == chronological
-                        # order iff the offset is uniform). ``ScenarioCandidate`` enforces tz-aware
-                        # but NOT UTC, so enforcing it HERE at the write boundary locks the invariant
-                        # rather than merely assuming every producer emits UTC. ``candidate_json``
-                        # keeps the original (it is the SSOT); the column is a reap index only.
+                        # isoformat (reap-path lexical order contract — 기존 주석 유지).
                         else candidate.expires_at.astimezone(timezone.utc).isoformat()
                     ),
                     status,
+                    candidate.symbol,
+                    candidate.strategy_id,
+                    candidate.side.value,
+                    digest,
                 ),
-            ).rowcount
-            if inserted == 1:
-                for leg in candidate.legs:
-                    runtime = LegRuntime(
-                        scenario_id=candidate.scenario_id,
-                        leg_id=leg.leg_id,
-                        state=LegState.WAITING,
-                        revision=0,
-                        last_occurred_at=candidate.created_at,
-                        seen_event_ids=frozenset(),
-                    )
-                    connection.execute(
-                        """
-                        INSERT INTO scenario_legs (
-                            scenario_id, leg_id, runtime_json, revision
-                        ) VALUES (?, ?, ?, ?)
-                        """,
-                        (
-                            candidate.scenario_id,
-                            leg.leg_id,
-                            serialize_runtime(runtime),
-                            0,
-                        ),
-                    )
+            )
+            for leg in candidate.legs:
+                runtime = LegRuntime(
+                    scenario_id=candidate.scenario_id,
+                    leg_id=leg.leg_id,
+                    state=LegState.WAITING,
+                    revision=0,
+                    last_occurred_at=candidate.created_at,
+                    seen_event_ids=frozenset(),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO scenario_legs (
+                        scenario_id, leg_id, runtime_json, revision
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        candidate.scenario_id,
+                        leg.leg_id,
+                        serialize_runtime(runtime),
+                        0,
+                    ),
+                )
             connection.execute("COMMIT")
-            return inserted == 1
+            return WRITE_SUPERSEDED if prune else WRITE_INSERTED
         except Exception:
             # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
             # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction

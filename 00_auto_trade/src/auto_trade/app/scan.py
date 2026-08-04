@@ -54,7 +54,11 @@ from auto_trade.infra.observation_snapshots import (
     ObservationSnapshotConfig,
     SqliteObservationSnapshotStore,
 )
-from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.scenario_store import (
+    WRITE_INSERTED,
+    WRITE_SUPERSEDED,
+    SqliteScenarioStore,
+)
 from auto_trade.learn.scan_disposition import (
     CLASSIFIER_CODE_DIGEST,
     FRAME_ERROR_REASON_PREFIX,
@@ -922,13 +926,16 @@ class ScanPipeline:
                         unopined.remove(opinion.side)
                     if result.action is MaterializationAction.MATERIALIZED:
                         materialized += 1
-                        # Persist the candidate on the durable scenario lane (I-3b). A
-                        # duplicate scenario_id (replayed scan) is a UNIQUE no-op, so
-                        # ``stored`` counts only newly-persisted scenarios.
-                        if self._scenario_store is not None and (
-                            self._scenario_store.write_candidate(result.candidate)
-                        ):
-                            stored += 1
+                        # Persist the candidate on the durable scenario lane (I-3b, 04-6 dedup
+                        # 2026-08-05). ``stored`` = 원장에 새 row 가 실린 경우만(INSERTED |
+                        # SUPERSEDED — 교체도 새 row 삽입이다). REPLAY_NOOP(같은 기하 생존) /
+                        # SKIPPED_PROGRESS(진행 보존)는 저장이 아니므로 세지 않는다.
+                        if self._scenario_store is not None:
+                            disposition = self._scenario_store.write_candidate(
+                                result.candidate
+                            )
+                            if disposition in (WRITE_INSERTED, WRITE_SUPERSEDED):
+                                stored += 1
                     elif result.action is MaterializationAction.DEFER:
                         deferred += 1
                     else:
