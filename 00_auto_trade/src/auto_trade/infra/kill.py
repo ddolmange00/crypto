@@ -545,6 +545,12 @@ class KillPolicy:
                 return None
             if parsed_day != facts.now.astimezone(_KST).date():  # 리스크 일 경계 = KST 00:00
                 return "daily_loss:"
+        # 은퇴 축 배수(2026-08-04, codex+grok 합치 S1): ``drawdown:`` 트립은 은퇴됐지만 배포
+        # 전에 저장된(또는 백업 복원으로 되살아난) durable 래치는 release 규칙이 없으면 영원히
+        # 남는다 — 은퇴의 목적(영구 잠금 제거)이 코드 레벨에서 완결되도록, 은퇴 사유는 무조건
+        # 해제한다(새 트립이 불가능하므로 이 arm 이 열 수 있는 것은 유령 래치뿐이다).
+        if reason.startswith("drawdown:"):
+            return "drawdown:"
         # Each rate axis releases on ITS OWN drained window (the V2 freq-disarm rule, now per-axis):
         # an ``add_rate:`` latch must not be held open by unrelated ENTRY traffic, and vice versa.
         if (

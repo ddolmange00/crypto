@@ -1097,17 +1097,23 @@ class ManageExecutionPipeline:
             as_of, self._macro_context_max_age_seconds
         )
 
-    def _range_vol_pct(self, symbol: str) -> Optional[float]:
+    def _range_vol_pct(self, symbol: str, as_of: datetime) -> Optional[float]:
         """The ADD symbol's own ``RangeVolFacts.gk_pct`` from the lane's snapshot source.
 
-        Entry-lane parity (S1b fourth hazard axis). Reads the SAME ``self._snapshot_source`` this
-        lane already consumes for its manage frames (:1161 정합 — no second snapshot plane), via the
-        same ``latest()`` view those frames use. Fail-soft to ``None`` on every absence/fault: an
-        unreadable axis never blocks (or shrinks) an ADD, and ``None`` = the axis does not
+        Entry-lane parity (S1b fourth hazard axis) INCLUDING the PIT bound (2026-08-04
+        codex S0-class REFUTE): an unbounded ``latest()`` could hand this ADD a frame published
+        AFTER its decision clock — same-instant entry and ADD would then size off two different
+        readings, and the newer one is a future fact. So the read is ``current(as_of)`` (never
+        from the decision clock's future); a source without that PIT surface ABSTAINS — it must
+        never silently fall back to ``latest()``. Fail-soft to ``None`` on every absence/fault:
+        an unreadable axis never blocks (or shrinks) an ADD, and ``None`` = the axis does not
         participate, never a measured neutral.
         """
+        reader = getattr(self._snapshot_source, "current", None)
+        if not callable(reader):
+            return None
         try:
-            snapshot = self._snapshot_source.latest().get(symbol)
+            snapshot = reader(as_of).get(symbol)
             if snapshot is None:
                 return None
             facts = snapshot.range_vol_facts.get(Timeframe.H1)
@@ -1135,7 +1141,13 @@ class ManageExecutionPipeline:
         """
         holder = self._market_context_holder
         if holder is None:
-            return 1.0
+            # 2026-08-04 축 독립성(codex+grok REFUTE): 매크로 홀더 부재가 심볼 자신의 range-vol
+            # 축까지 침묵시키면 안 된다 — 홀더 의존 축만 기권하고 4번째 축은 그대로 판정한다.
+            return float(
+                hazard_size_multiplier(
+                    range_vol_pct=None if symbol is None else self._range_vol_pct(symbol, as_of),
+                )
+            )
         fact = None
         reader = getattr(holder, "latest_event_window", None)
         if callable(reader):
@@ -1152,7 +1164,7 @@ class ManageExecutionPipeline:
             hazard_size_multiplier(
                 event_window=fact,
                 macro_context=context,
-                range_vol_pct=None if symbol is None else self._range_vol_pct(symbol),
+                range_vol_pct=None if symbol is None else self._range_vol_pct(symbol, as_of),
             )
         )
 

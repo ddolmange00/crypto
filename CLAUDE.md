@@ -199,7 +199,7 @@ TELEGRAM_CHAT_ID=...       # 미설정 시 알림 계층 자체 비활성(런타
 ```
 
 - **그 외 env는 V3 코드가 읽지 않는다.** FRED/NEWS/CRYPTOPANIC/NITTER 키와 아래 `CRYPTO_*` 플래그의 소비자는 V2 트리(`5dbc104`로 purge)에 있었다. V3 관측 입력은 주입식 REST transport(`infra/market_data.py`)이고 env API 키를 읽지 않는다.
-- **V3 튜닝 = env 아닌 typed config.** 임계·다이얼은 `infra/config.py`의 `NUMERIC_TUNING_KEYS`(예: `entry.buffer_atr`·`risk.edge_slope`·`execution.taker_fee_rate`·`app.*_interval_seconds`)로 등록되고 `RuntimeConfig.numeric_tuning`에 **프로그램적으로 주입**된다(env 스위치 아님 — 구조확정 env 정책: 파이프라인 토글 신설 금지, 전략층 on/off만).
+- **V3 튜닝 = env 아닌 typed config.** 임계·다이얼은 `infra/config.py`의 `NUMERIC_TUNING_KEYS`(예: `entry.quarter_cooloff_seconds`·`risk.style_base_r_*`·`execution.taker_fee_rate`·`app.*_interval_seconds`)로 등록되고 `RuntimeConfig.numeric_tuning`에 **프로그램적으로 주입**된다(env 스위치 아님 — 구조확정 env 정책: 파이프라인 토글 신설 금지, 전략층 on/off만).
 - [삭제됨 2026-07-17] `BINANCE_TESTNET_*` 키 — .env에서 삭제. V3 venue=paper 섀도우 @ mainnet 단일(testnet 호가창 얇아 검증 무효).
 
 **⬇️ 아래 `CRYPTO_*` 기능 플래그는 [V2 역사 — 소비자 purge됨(`5dbc104`)]. V3는 읽지 않는다. 이력·근거만 = `ENV_FLAGS_HISTORY.md`. (현행 아님 — 참고용 보존):**

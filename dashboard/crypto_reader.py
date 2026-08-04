@@ -193,6 +193,22 @@ _WT_CONTRACT = "CONTRACT_PRICE"
 _ES_NEW, _ES_PARTIAL = "new", "partially_filled"
 
 
+def _v3_risk_decisions_db_path() -> Path:
+    """V3 06 리스크 판정 원장 DB 경로 — 동일 규칙(``<data_dir>/risk_decisions.sqlite3``)."""
+    override = os.environ.get("CRYPTO_V3_RISK_DECISIONS_DB")
+    if override:
+        return Path(override)
+    return _v3_runtime_db_path().parent / "risk_decisions.sqlite3"
+
+
+def _v3_scan_dispositions_db_path() -> Path:
+    """V3 scan 분모 원장 DB 경로 — 동일 규칙(``<data_dir>/scan_dispositions.sqlite3``)."""
+    override = os.environ.get("CRYPTO_V3_SCAN_DISPOSITIONS_DB")
+    if override:
+        return Path(override)
+    return _v3_runtime_db_path().parent / "scan_dispositions.sqlite3"
+
+
 def _v3_runtime_db_path() -> Path:
     """V3 effect store DB 경로 — runtime 과 동일 규칙(``<data_dir>/runtime.sqlite3``).
 
@@ -4952,9 +4968,6 @@ _DAILY_REVIEW_ROW_CAP = 4000  # exit_reviews 는 소규모지만 상한으로 �
 _DAILY_FUNNEL_TOP = 8
 # scan 라인의 `| abstain=[('reason', N), ...]` 리스트(오피니언 단위 abstain 사유) — opinions(...abstain=NN)
 # 의 스칼라와 구분하려 대괄호 형태만 잡는다. materialization=[('reject:..'|'materialized:..', N)] 동일.
-_ABSTAIN_LIST_RE = re.compile(r"\babstain=\[(.*?)\]")
-_MATERIALIZATION_LIST_RE = re.compile(r"\bmaterialization=\[(.*?)\]")
-_FUNNEL_TUPLE_RE = re.compile(r"\('([^']+)',\s*(\d+)\)")
 
 # 진입 funnel 사유 표시 라벨(원문 코드는 항상 보존 — 아는 코드에만 친절한 설명을 덧댄다, 재판정 아님).
 _FUNNEL_REASON_LABEL = {
@@ -5134,75 +5147,68 @@ def _daily_review_entries(
     }
 
 
-def _daily_funnel_from_log(log_path: Path) -> dict[str, Any]:
-    """놓친-진입 사유 — v3_runtime.log scan 라인의 abstain/reject 분포 + 스캔 유니버스(현재 실행 구간).
+def _daily_funnel_from_store(db_path: Path, now: datetime) -> dict[str, Any]:
+    """놓친-진입 사유 — scan_dispositions.sqlite3(durable 분모 원장)의 **KST 오늘 슬라이스**.
 
-    **한계를 먼저 밝힌다:** 로그는 줄마다 타임스탬프가 없어(포맷 INFO:name:message — 실측) '오늘'로
-    자를 수 없다. 따라서 사유 분포는 **현재 프로세스 부팅 이후 구간**의, 그중 **가장 최근 scan 1회**
-    스냅샷을 그대로 인용한다(scan 마다 상시 abstain 분포가 거의 같아 합산은 latest×N 로 부풀 뿐 —
-    최근 1회가 정직한 '현재 서 있는 funnel'). 이 기준을 화면에도 그대로 적는다(시각을 지어내지 않는다).
-    universe = 그 scan 의 health=[...] 심볼(봇이 실제 스캔한 유니버스).
+    2026-08-04 durable 전환(구 v3_runtime.log 파싱 대체): 로그는 줄 타임스탬프가 없어 '오늘'로
+    자를 수 없었다(최근 scan 1회 스냅샷이 한계). 원장은 run(스팬) 압축 append-only 라 오늘 창과
+    겹치는 run 에서 **셀(symbol×전략×side)별 최신 상태**를 집계한다 — 단위가 '지금 그 사유에 서
+    있는 자리 수'라 scan 반복 횟수로 부풀지 않고, 재시작·다중 부팅에도 일 슬라이스가 유지된다.
     """
     out: dict[str, Any] = {
         "available": False, "reason": None,
-        "scope_note": "로그 무타임스탬프 → '오늘'로 못 자름. 아래는 현재 실행 구간 최근 scan 1회 스냅샷.",
-        "boot_scope": None, "scan_lines": 0, "universe": [],
-        "abstain_top": [], "reject_top": [], "abstain_total": None, "source": "logs/" + log_path.name,
+        "scope_note": "durable 원장 KST 오늘 슬라이스 — 단위는 scan 횟수가 아니라 셀(심볼×전략×방향) 수.",
+        "universe": [], "abstain_top": [], "reject_top": [], "abstain_total": None,
+        "cells_today": 0, "source": "scan_dispositions.sqlite3 (KST 오늘)",
     }
-    if not Path(log_path).exists():
-        out["reason"] = f"로그 파일 없음: {log_path.name}"
+    if not Path(db_path).exists():
+        out["reason"] = f"분모 원장 없음: {Path(db_path).name}"
         return out
+    day_start = now.astimezone(_KST).replace(hour=0, minute=0, second=0, microsecond=0)
     try:
-        size = log_path.stat().st_size
-        with log_path.open("rb") as fh:
-            fh.seek(max(0, size - _LOG_TAIL_MAX_BYTES))
-            text = fh.read().decode("utf-8", errors="replace")
-    except OSError as exc:
-        out["reason"] = f"로그 읽기 실패: {exc}"
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        try:
+            rows = con.execute(
+                """
+                SELECT symbol, strategy_id, side, disposition, reason, MAX(seq)
+                FROM scan_dispositions
+                WHERE last_event_time >= ? AND first_event_time <= ?
+                GROUP BY symbol, strategy_id, side
+                """,
+                (day_start.timestamp(), now.timestamp()),
+            ).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        out["reason"] = f"분모 원장 읽기 실패: {exc}"
+        return out
+    if not rows:
+        out["reason"] = "오늘(KST) 창과 겹치는 run 없음 — 봇이 오늘 스캔하지 않았습니다."
         return out
 
-    lines = text.splitlines()
-    boots = [i for i, ln in enumerate(lines) if _BOOT_MARKER in ln]
-    seg = lines[boots[-1]:] if boots else lines
-    out["boot_scope"] = (
-        "부팅 마커 기준 현재 실행 구간" if boots else
-        "⚠️ 읽은 창에 부팅 마커 없음 — 창 전체 검사(더 오래된 실행분이 섞였을 수 있음)"
-    )
-    scan_lines = [ln for ln in seg if _ABSTAIN_LIST_RE.search(ln)]
-    out["scan_lines"] = len(scan_lines)
-    if not scan_lines:
-        out["reason"] = "현재 실행 구간에 abstain 분포를 담은 scan 라인 없음."
-        return out
-
-    latest = scan_lines[-1]
-    am = _ABSTAIN_LIST_RE.search(latest)
-    abstain = [(m.group(1), int(m.group(2))) for m in _FUNNEL_TUPLE_RE.finditer(am.group(1))] if am else []
-    mm = _MATERIALIZATION_LIST_RE.search(latest)
-    rejects = []
-    if mm:
-        for m in _FUNNEL_TUPLE_RE.finditer(mm.group(1)):
-            code, n = m.group(1), int(m.group(2))
-            if code.startswith("reject:"):
-                rejects.append((code[len("reject:"):], n))
-    hm = _SCAN_HEALTH_RE.search(latest)
-    universe = []
-    if hm:
-        for tok in hm.group(1).split():
-            sym = tok.split("=", 1)[0].strip().upper()
-            if sym:
-                universe.append(sym)
+    universe: set[str] = set()
+    abstain: dict[str, int] = {}
+    rejects: dict[str, int] = {}
+    for symbol, _strategy, _side, disposition, reason, _seq in rows:
+        universe.add(str(symbol).upper())
+        code = str(reason or "")
+        if disposition == "abstain":
+            abstain[code] = abstain.get(code, 0) + 1
+        elif disposition in ("defer", "reject", "error"):
+            key = code if disposition == "reject" else f"{disposition}:{code}"
+            rejects[key] = rejects.get(key, 0) + 1
 
     def _card(code: str, n: int) -> dict[str, Any]:
         return {"reason": code, "label": _FUNNEL_REASON_LABEL.get(code, code), "count": n}
 
-    abstain_sorted = sorted(abstain, key=lambda kv: -kv[1])[:_DAILY_FUNNEL_TOP]
     out.update({
         "available": True,
         "reason": None,
-        "universe": universe,
-        "abstain_total": sum(n for _, n in abstain) if abstain else 0,
-        "abstain_top": [_card(c, n) for c, n in abstain_sorted],
-        "reject_top": [_card(c, n) for c, n in sorted(rejects, key=lambda kv: -kv[1])[:_DAILY_FUNNEL_TOP]],
+        "universe": sorted(universe),
+        "cells_today": len(rows),
+        "abstain_total": sum(abstain.values()),
+        "abstain_top": [_card(c, n) for c, n in sorted(abstain.items(), key=lambda kv: -kv[1])[:_DAILY_FUNNEL_TOP]],
+        "reject_top": [_card(c, n) for c, n in sorted(rejects.items(), key=lambda kv: -kv[1])[:_DAILY_FUNNEL_TOP]],
     })
     return out
 
@@ -5235,8 +5241,8 @@ def _daily_repeat_patterns(
             "label": top["label"],
             "count": top["count"],
             "repeat": True,
-            "detail": f"진입 미성사 최다 사유 = '{top['label']}' (최근 scan {top['count']}건)",
-            "source": "logs/v3_runtime.log (현재 실행 구간 최근 scan 1회)",
+            "detail": f"진입 미성사 최다 사유 = '{top['label']}' ({top['count']}셀 — KST 오늘)",
+            "source": funnel.get("source") or "scan_dispositions.sqlite3 (KST 오늘)",
         })
     return out
 
@@ -5519,6 +5525,81 @@ class CryptoReader:
         out.update(data)
         return out
 
+    def risk_decisions_summary(self, recent_limit: int = 12) -> dict[str, Any]:
+        """06 리스크 판정(risk_decisions.sqlite3) 표면화 — 사이징 인과의 거울(표시 전용).
+
+        2026-08-04 미표시 이월 해소: 진입/ADD 레인의 allowed/deny 와 그 사유·사이징 산출
+        (quantity·risk_cash·notional·leverage)을 KST 오늘 집계 + 최근 N 건으로 인용한다.
+        재판정 0 — 저장된 verdict 의 인용+산술뿐이다.
+        """
+        out: dict[str, Any] = {
+            "available": False, "reason": None, "kst_day": None,
+            "today": {}, "deny_reasons_top": [], "recent": [],
+            "source": "risk_decisions.sqlite3",
+        }
+        db = _v3_risk_decisions_db_path()
+        if not db.exists():
+            out["reason"] = "risk_decisions.sqlite3 없음 — 06 판정이 아직 기록되지 않았습니다."
+            return out
+        now = datetime.now(timezone.utc)
+        day_start = now.astimezone(_KST).replace(hour=0, minute=0, second=0, microsecond=0)
+        out["kst_day"] = day_start.date().isoformat()
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+            try:
+                today_rows = con.execute(
+                    "SELECT lane, verdict, COUNT(*) FROM risk_decisions "
+                    "WHERE evaluated_at >= ? GROUP BY lane, verdict",
+                    (day_start.timestamp(),),
+                ).fetchall()
+                reason_rows = con.execute(
+                    "SELECT reasons_json, COUNT(*) FROM risk_decisions "
+                    "WHERE evaluated_at >= ? AND verdict = 'deny' GROUP BY reasons_json "
+                    "ORDER BY COUNT(*) DESC LIMIT 12",
+                    (day_start.timestamp(),),
+                ).fetchall()
+                recent = con.execute(
+                    "SELECT lane, verdict, symbol, strategy_id, evaluated_at, reasons_json, "
+                    "sizing_outcome, quantity, notional, risk_cash, leverage "
+                    "FROM risk_decisions ORDER BY seq DESC LIMIT ?",
+                    (int(recent_limit),),
+                ).fetchall()
+            finally:
+                con.close()
+        except (sqlite3.Error, OSError) as exc:
+            out["reason"] = f"risk_decisions 읽기 실패: {exc}"
+            return out
+
+        today: dict[str, int] = {}
+        for lane, verdict, n in today_rows:
+            today[f"{lane}_{verdict}"] = int(n)
+        # deny 사유는 reasons_json(정렬된 JSON 배열)을 코드 단위로 풀어 합산한다.
+        reason_counts: dict[str, int] = {}
+        for rj, n in reason_rows:
+            try:
+                codes = json.loads(rj) if rj else []
+            except (TypeError, ValueError):
+                codes = []
+            for code in codes:
+                reason_counts[str(code)] = reason_counts.get(str(code), 0) + int(n)
+        out.update({
+            "available": True,
+            "today": today,
+            "deny_reasons_top": sorted(reason_counts.items(), key=lambda kv: -kv[1])[:5],
+            "recent": [
+                {
+                    "lane": lane, "verdict": verdict, "symbol": symbol, "strategy": strategy,
+                    "ts": datetime.fromtimestamp(ts, timezone.utc).isoformat(),
+                    "reasons": (json.loads(rj) if rj else []),
+                    "sizing_outcome": sizing_outcome,
+                    "quantity": qty, "notional": notional,
+                    "risk_cash": risk_cash, "leverage": leverage,
+                }
+                for lane, verdict, symbol, strategy, ts, rj, sizing_outcome, qty, notional, risk_cash, leverage in recent
+            ],
+        })
+        return out
+
     def daily_review(self) -> dict[str, Any]:
         """일일 종합 복기 — 그날(KST) 성적·놓친 것·반복 패턴을 봇 데이터로 집계(표시 전용).
 
@@ -5534,11 +5615,10 @@ class CryptoReader:
         now = datetime.now(timezone.utc)
         learning_db = _v3_learning_db_path()
         runtime_db = _v3_runtime_db_path()
-        log_path = _log_path("runtime")
 
         graded = _daily_review_graded(learning_db, now)
         entries = _daily_review_entries(runtime_db, now)
-        funnel = _daily_funnel_from_log(log_path)
+        funnel = _daily_funnel_from_store(_v3_scan_dispositions_db_path(), now)
 
         # 오늘 0진입 종목 = 스캔 유니버스 − 오늘 진입 심볼(일 슬라이스 가능한 유일한 '놓친 종목' 축).
         universe = list(funnel.get("universe") or [])

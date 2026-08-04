@@ -94,5 +94,5 @@
   "manage.profit_barrier_min_favorable_r": 0.3,
   "_manage.profit_barrier_min_favorable_r": "배리어 거부 익절의 승자 하한 R. 올리면 더 큰 이익에서만 뱅크한다. 범위 (0,5].",
 
-  "_8_참고": "그 외 다이얼도 같은 파일에서 조정 가능하다 (entry.buffer_atr, risk.edge_slope, manage.invalidation_decisive_atr_mult*, conditions.*, app.*_interval_seconds, execution.*, venue.*, macro.* 등). 전체 목록·범위는 00_auto_trade/src/auto_trade/infra/config.py 의 NUMERIC_TUNING_KEYS / NUMERIC_TUNING_BOUNDS 참조."
+  "_8_참고": "그 외 다이얼도 같은 파일에서 조정 가능하다 (entry.quarter_cooloff_seconds, manage.invalidation_decisive_atr_mult*, conditions.*, app.*_interval_seconds, execution.*, venue.*, macro.* 등). 전체 목록·범위는 00_auto_trade/src/auto_trade/infra/config.py 의 NUMERIC_TUNING_KEYS / NUMERIC_TUNING_BOUNDS 참조."
 }

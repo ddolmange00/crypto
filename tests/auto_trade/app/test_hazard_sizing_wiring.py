@@ -152,3 +152,65 @@ def test_range_vol_axis_policy_curve_and_abstention():
     # 합성: 다른 축 전부 부재 + gk_pct=100 → 전체 배율 0.5.
     assert hazard_size_multiplier(range_vol_pct=100.0) == pytest.approx(0.5)
     assert hazard_size_multiplier() == 1.0
+
+
+def test_range_vol_axis_survives_a_missing_macro_holder(tmp_path):
+    """축 독립성(2026-08-04 codex·grok 합치): 매크로 홀더 부재가 4번째 축을 침묵시키면 안 된다."""
+    from auto_trade.observe.models import RangeVolFacts, Timeframe
+
+    assembled = _build(tmp_path)
+    entry = assembled.ticks._entry_pipeline
+    manage = assembled.ticks._manage_pipeline
+    now = datetime.now(timezone.utc)
+
+    class _Snapshot:
+        range_vol_facts = {
+            Timeframe.H1: RangeVolFacts(
+                gk_vol=0.01, rs_vol=0.01, gk_pct=100.0, samples=14, baseline_bars=100
+            )
+        }
+
+    class _Source:
+        def current(self, watermark, **kwargs):
+            return {"BTCUSDT": _Snapshot()}
+
+    entry._market_context_holder = None
+    entry._snapshot_source = _Source()
+    shrunk = entry._event_scaled_limits(now, symbol="BTCUSDT")
+    assert shrunk.target_notional_fraction == pytest.approx(
+        assembled.ticks._limits.target_notional_fraction * 0.5
+    )
+
+    manage._market_context_holder = None
+    manage._snapshot_source = _Source()
+    assert manage._hazard_size_multiplier(now, symbol="BTCUSDT") == pytest.approx(0.5)
+
+
+def test_manage_range_vol_read_is_pit_bounded_never_latest(tmp_path):
+    """PIT 대칭(codex S0급): ADD 축은 current(as_of)만 — current 없는 소스는 기권(latest 폴백 금지)."""
+    assembled = _build(tmp_path)
+    manage = assembled.ticks._manage_pipeline
+    now = datetime.now(timezone.utc)
+    seen = {}
+
+    class _PitSource:
+        def current(self, watermark, **kwargs):
+            seen["watermark"] = watermark
+            return {}
+
+    manage._snapshot_source = _PitSource()
+    assert manage._range_vol_pct("BTCUSDT", now) is None  # 빈 뷰 = 기권
+    assert seen["watermark"] == now  # 결정 시계가 그대로 PIT 경계로 전달된다
+
+    class _LatestOnly:
+        def latest(self):
+            raise AssertionError("latest() 폴백 금지 — 호출되면 룩어헤드 경로")
+
+    manage._snapshot_source = _LatestOnly()
+    assert manage._range_vol_pct("BTCUSDT", now) is None  # PIT 표면 없는 소스 = 축 기권
+
+
+def test_range_vol_curve_is_clamped_above_100():
+    from auto_trade.risk.hazard_sizing_policy import range_vol_size_multiplier
+
+    assert range_vol_size_multiplier(150.0) == pytest.approx(0.5)  # 축 단독 최대 축소 = x0.5 고정

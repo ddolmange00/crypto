@@ -1187,10 +1187,29 @@ async function loadTrade() {
         ${held}
       </div>`;
     }).join('');
+    // 06 리스크 판정(사이징 인과) — 2026-08-04 미표시 이월 해소(risk_decisions.sqlite3 거울)
+    const rk = j.risk || {};
+    const rkToday = rk.today || {};
+    const rkKv = [['진입 승인', rkToday.entry_allowed], ['진입 거절', rkToday.entry_deny],
+                  ['추매 승인', rkToday.add_allowed], ['추매 거절', rkToday.add_deny]]
+      .filter(([, v]) => v != null)
+      .map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v">${num(v, 0)}건</span></div>`).join('');
+    const rkDeny = (rk.deny_top || []).map(t =>
+      `<div class="kv"><span class="k">${t.label}</span><span class="v">${num(t.count, 0)}</span></div>`).join('');
+    const rkRows = (rk.recent || []).map(r =>
+      `<tr><td style="color:var(--tertiary)">${r.ts}</td><td>${r.lane}</td>` +
+      `<td>${r.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
+      `<td>${r.symbol}</td><td style="color:var(--secondary)">${r.reasons || r.size || ''}</td></tr>`).join('');
+    const rkPanel = rk.available
+      ? `${rkKv ? `<div style="margin-bottom:8px">${rkKv}</div>` : '<div class="line" style="color:var(--secondary)">오늘(KST) 판정 없음</div>'}
+         ${rkDeny ? `<div style="font-size:11px;color:var(--tertiary);margin:2px 0 4px">오늘 거절 사유</div>${rkDeny}` : ''}
+         ${rkRows ? `<table class="zb" style="margin-top:6px"><tr><th>시각</th><th>레인</th><th>판정</th><th>심볼</th><th>사유·사이징</th></tr>${rkRows}</table>` : ''}`
+      : `<div class="line" style="color:var(--secondary)">${rk.reason || '기록 없음'}</div>`;
     $('trade-right').innerHTML = `
       <div class="card"><h3>재발 감사 <span class="note">${rec.verdict || ''}</span></h3>
         ${checks || `<div class="line">${rec.verdict || '미확인'}</div>`}
         ${rec.note ? `<div class="line" style="color:var(--tertiary);font-size:11.5px">${rec.note}</div>` : ''}</div>
+      <div class="card t2"><h3>리스크 판정 <span class="note">06 사이징 인과 — 오늘 ${rk.kst_day || ''} KST</span></h3>${rkPanel}</div>
       <div class="card t2"><h3>관리 판정 저널 <span class="note">최근 10</span></h3>
         ${decRows ? `<table><tr><th>시각</th><th>심볼</th><th>상황</th><th>액션</th><th>처리</th></tr>${decRows}</table>`
                   : '<div class="line" style="color:var(--secondary)">기록 없음</div>'}</div>
@@ -1211,6 +1230,19 @@ function renderTradeTabs() {
   document.querySelectorAll('#trade-tabs button[data-t]').forEach(b => b.classList.toggle('on', b.getAttribute('data-t') === tradeTab));
   const body = $('trade-tab-body');
   if (body && window._tradePanels) body.innerHTML = window._tradePanels[tradeTab] || '';
+}
+async function genBundle(draftId, btn) {
+  // 초안 → 번들 생성(로컬 AI, 최대 ~2분) — 실패는 서버의 정직한 사유 그대로 표시
+  if (btn) { btn.disabled = true; btn.textContent = '생성 중…'; }
+  toast('번들 생성 중 — 로컬 AI(최대 1~2분)…');
+  try {
+    const r = await fetch('/api/bundle_generate', { method: 'POST', headers: H, body: JSON.stringify({ draft_id: draftId }) });
+    const j = await r.json();
+    if (j.ok) { toast(`번들 저장됨 — ${j.bundle_id} (${j.strategy_id}, 관리 ${j.steps}스텝)`); }
+    else { toast('생성 거절 — ' + (j.error || '사유 미확인')); }
+  } catch (e) { toast('생성 실패 — ' + e); }
+  if (btn) { btn.disabled = false; btn.textContent = '번들 생성'; }
+  loadBtest();
 }
 async function loadLogs(level) {
   const el = $('log-view'); if (!el) return;
@@ -1866,8 +1898,20 @@ async function loadBtest() {
       <div class="card t2"><h3>전략 세트 인식 <span class="note">무기 = 전략+시나리오+관리 한 세트 · 해설 = 실코드 논지</span></h3>
         <select id="bt-strat" class="btn" style="width:100%;text-align:left" onchange="btShowStrat()">${stratOptions}</select>
         <div id="bt-strat-detail" style="margin-top:8px"></div></div>
-      <div class="card t3"><h3>자연어 초안 큐 <span class="note">${drafts.length}건 — 번들 생성기 연결 대기</span></h3>
-        ${drafts.slice(0, 3).map(d => `<div class="line"><b>#${d.draft_id}</b> <span style="color:var(--secondary);font-size:12px">${(d.text || '').slice(0, 90)}</span></div>`).join('') || '<div class="line" style="color:var(--secondary)">비어 있음</div>'}</div>`;
+      <div class="card t3"><h3>자연어 초안 큐 <span class="note">초안 → 번들 생성(로컬 AI · WEAPON_FORMAT §4 검증) → 백테스트 '번들' 드롭다운</span></h3>
+        ${(() => {
+          const gen = new Map(drafts.filter(d => d.type === 'bundle_generated').map(d => [d.draft_id, d]));
+          const rows = drafts.filter(d => d.text);
+          return rows.slice(0, 4).map(d => {
+            const g = gen.get(d.draft_id);
+            return `<div class="line" style="display:flex;gap:8px;align-items:baseline">
+              <b style="flex:none">#${d.draft_id}</b>
+              <span style="flex:1;color:var(--secondary);font-size:12px">${(d.text || '').slice(0, 80)}</span>
+              ${g ? `<span class="chip good" title="${g.file || ''}">번들 ${g.bundle_id || ''}</span>`
+                  : `<button class="btn mini" type="button" onclick="genBundle(${d.draft_id}, this)">번들 생성</button>`}
+            </div>`;
+          }).join('') || '<div class="line" style="color:var(--secondary)">비어 있음</div>';
+        })()}</div>`;
 
     /* 우측: 실행 콘솔 + 결과 */
     const ds = setup.datasets || [];

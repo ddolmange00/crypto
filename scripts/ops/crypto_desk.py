@@ -897,6 +897,38 @@ class DeskHandler(BaseHTTPRequestHandler):
             if self.path == "/api/bundle_draft":
                 self._json(200, _save_bundle_draft(str(payload.get("text", ""))))
                 return
+            if self.path == "/api/bundle_generate":
+                # 초안 → 번들 생성(로컬 LLM·3겹 fail-closed 검증) — R④ 2026-08-04
+                import desk_data
+                try:
+                    want = int(payload.get("draft_id"))
+                except (TypeError, ValueError):
+                    self._json(400, {"error": "draft_id 필요"})
+                    return
+                draft = None
+                if _DRAFTS_PATH.exists():
+                    with open(_DRAFTS_PATH, "r", encoding="utf-8") as handle:
+                        for line in handle:
+                            try:
+                                rec = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if rec.get("draft_id") == want and rec.get("text"):
+                                draft = rec
+                if draft is None:
+                    self._json(404, {"error": f"초안 #{want} 없음"})
+                    return
+                result = desk_data.generate_bundle_from_draft(want, str(draft.get("text")))
+                if result.get("ok"):
+                    import datetime as _dt
+                    with open(_DRAFTS_PATH, "a", encoding="utf-8") as handle:
+                        handle.write(json.dumps({
+                            "type": "bundle_generated", "draft_id": want,
+                            "bundle_id": result.get("bundle_id"), "file": result.get("file"),
+                            "at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                        }, ensure_ascii=False) + "\n")
+                self._json(200 if result.get("ok") else 422, result)
+                return
             if self.path == "/api/replay/run":
                 # 백테스트 실행 — 재생은 격리 store·모의 체결(실거래 capability 0, driver가 assert 소유)
                 self._json(200, _replay_start(

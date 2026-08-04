@@ -96,6 +96,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 18 | "시드 몇퍼 잃으면 평생 매매 안 열려? 그거 그냥 없애버려" — drawdown 킬 축 은퇴 (2026-08-04) | ✅ | 검토 실측: 낙폭 15.8%(시드 10,000→8,419.52 — 수수료 드래그 −840 포함) ≥ 한도 15%로 07-30 발화 후 **해제 경로 자체가 부재**(release_prefix 분기 없음·운영자 클리어 거부·매매 ON 무효) + 진입 차단이 equity를 동결시켜 회복 불가 = 이중 자기 잠금(코드 KILL-2 주석이 자인). 은퇴 이행: trip 분기 제거 + 06 진입/ADD `drawdown_limit` 거부 제거 + `risk.max_drawdown_fraction` 다이얼·필드 사슬 전체 제거(죽은 다이얼 금지) + 데스크 문구 정직화. **일 단위 제동은 daily_loss(다음 KST 자정 자동 해제)가 계속 소유** · drawdown_fraction 은 관측 사실로 유지(게이트만 은퇴). 이관: 구 래치 배수 전에 **manual 킬 선점**(epoch 178, "trading-off-hold") — 매매는 여전히 OFF고 해제는 이제 진짜로 '매매 ON' 버튼(clear_manual) 한 번. 원장 실측 = drawdown:limit 행 소멸·manual 단독 활성. 테스트 5파일 은퇴 계약으로 갱신(peak 보존 계약은 불변) |
 
+| 19 | "②부터 다 치워 — codex·grok 마음껏" 잔여 일소 (2026-08-04) | 🟡 | **검수 3채널**: codex(208k tok)+grok 교차 REFUTE 완료 — S0 0 · 합치 채택 6건 전부 수정(①ADD GK 축 `latest()`→PIT `current(as_of)` ②range-vol 축의 macro holder 결합 해제(축 독립) ③은퇴 drawdown release arm(백업 복원 자가치유) ④낡은 주석/문서 4곳 ⑤쿨오프×만료 의도 잠금 테스트 ⑥곡선 입력 클램프) + 신규 테스트 9. deep-review 하니스는 진행 중(도착 시 가산 처리). **R② 깔때기 durable 전환**: `_daily_funnel_from_store`(scan_dispositions KST 오늘·셀 단위 228 실측) — 로그 파서·정규식 삭제, 실사고 1건 자가유발·즉시 근본수정(동일 문자열 제거가 v3_admin 의 log_path 를 오삭 — 복원+테스트) **R③ 리스크 판정 카드**: risk_decisions.sqlite3 → reader 요약(오늘 KST 집계·거절 사유 한글·최근 12) → 자동매매 우측 카드(스크린샷 검증 — 진입 거절 111건 실표시) **R④ 초안→번들 생성기**: `/api/bundle_generate` — 로컬 qwen2.5:14b + 3겹 fail-closed(JSON→실물 bundle_from_document→무기고 SPEC 대조), 종단 실증(초안 #2 → A5_htf_day_pullback + 1R 30%·1.5R 본절 플레이북 저장) **R⑤ 죽은 다이얼 2개 제거**(C7 처분 완료 — DESIGN_PROFIT_BREAKTHROUGH 갱신). 잔여 = deep-review 도착분 처리 |
+
 ## 갱신 규칙
 
 1. 대표님이 새 구조·기능·정리 지시를 내리면 이 표에 **의도 단위 한 줄**을 추가한다.

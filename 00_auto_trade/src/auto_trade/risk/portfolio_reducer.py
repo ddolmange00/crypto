@@ -371,16 +371,12 @@ class SqlitePortfolioSnapshotStore:
                 if implied_drawdown > peak_sanity_max:
                     # A boot drawdown past the sanity band is PRESERVED, not discarded.
                     # Zeroing the peak here (the old behaviour) erased a genuine large loss
-                    # and permanently muted the drawdown kill (max_drawdown_fraction 0.15):
-                    # after a 30% real loss + restart, drawdown_fraction went to 0 and
-                    # ``drawdown:limit`` never tripped. Keeping the durable peak lets the true
-                    # drawdown flow into KillFacts.drawdown_fraction so the existing
-                    # drawdown:limit trip fires (fail-closed) — a >sanity drawdown is always
-                    # >= max_drawdown_fraction with the default 0.25 > 0.15 ordering, so the
-                    # kill (and its alert) is the consumed integrity signal. Whether the peak
-                    # reflects a real loss (kill correct) or a corrupt peak (kill is the
-                    # conservative response), halting entries + surfacing this reason beats
-                    # silently discarding. The reason is persisted for post-hoc audit.
+                    # from every downstream reading. (2026-08-04: the ``drawdown:limit`` KILL
+                    # this comment once armed is RETIRED — 영구 잠금 설계, 대표님 지시. The
+                    # integrity signal is now the preserved FACT itself: the true
+                    # drawdown_fraction keeps flowing into KillFacts/표시면, and this guard
+                    # reason is persisted for post-hoc audit. Whether the peak reflects a real
+                    # loss or a corrupt row, preserving + surfacing beats silently discarding.)
                     peak_guard_reason = "peak_sanity_exceeded_preserved"
                 checked_peak = True
             peak = max(peak, equity)

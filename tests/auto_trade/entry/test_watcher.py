@@ -688,3 +688,25 @@ def test_quarter_boundary_cooloff_measures_the_quarter_grid_in_utc() -> None:
 def test_quarter_boundary_cooloff_rejects_non_finite_or_negative_windows(bad: float) -> None:
     with pytest.raises(ValueError, match="quarter_cooloff_seconds"):
         _watch_at(datetime(2026, 7, 16, 12, 0, 3, tzinfo=timezone.utc), cooloff=bad)
+
+
+def test_expiry_beats_the_quarter_cooloff_no_zombie_defer_past_deadline() -> None:
+    # 상호작용 판정(2026-08-04 codex REFUTE = 의도): deadline(=trigger_reference+max_wait,
+    # 픽스처 12:00+18000s=17:00)이 지난 레그는 쿨오프 창 안(17:00:03)에서도 DEFER 좀비가 되지
+    # 않고 만료 EVENT 로 죽는다 — 마감 이동/연장 없음(리플레이 결정론 보존).
+    at = datetime(2026, 7, 16, 17, 0, 3, tzinfo=timezone.utc)
+    scenario = _scenario()
+    snapshot = _snapshot(at=at)
+    result = watch_leg(
+        scenario,
+        scenario.legs[0],
+        _runtime(scenario, LegState.ARMED),
+        snapshot,
+        _registry(),
+        _invalidation_registry(),
+        now=at,
+        monotonic_now=2.0,
+        mark_freshness_policy=FreshnessPolicy(5.0, 5.0),
+    )
+    assert result.action is WatchAction.EVENT
+    assert result.code == "scenario_expired"

@@ -318,7 +318,7 @@ tags: [crypto, flow_v3, profit, roadmap, moonshot, evidence-capture]
 | C5 | VPVR 구조 유의성 — **C5′ 재설계(07-26 퀀트 REFUTE 반영)**: 격자 굵히기 기각(앵커·트레일·POC 밴드 동반 확대 = 포획률 역행) → 240 격자 유지 + **피크 병합 술어 = 수수료 바닥(가격 단위)** + range<fee 윈도는 노드 0 정직 abstain | 2 |
 | C9 | detectors `reliability=clamp01(1−uncertainty)` 단위 버그(가격을 1에서 뺌 — 고가 심볼서 상시 ~0, 사실상 죽은 입력) — 분수 정규화 재설계 (C5 검수 발견, pre-existing) | 2 |
 | C6 | **튜닝 표면 노출**: manage 8-config·weapons 242파라미터를 주입 seam+다이얼로("섀도우 돌리며 튜닝"의 물리적 전제) — 전량 아닌 감사 상위 항목부터 | 1 |
-| C7 | dead dial 2개(`entry.buffer_atr`·`risk.edge_slope`) — 소비자 배선 vs 중복 판정 후 처분 + 문서 정정 | 3 |
+| C7 | ✅2026-08-04 처분 완료 — 두 다이얼 모두 V3 베이스라인(9ef201df)에서 미배선 placeholder로 태어나 소비자가 생긴 적 없음(진입 버퍼는 무기별 `parameters`가, edge 기울기는 `edge_policy` 재설계가 소유). 키·bounds·문서 참조 전체 제거 | 3 |
 | C8 | 드로다운 대응을 이진 halt → 쿠션 비례 연속 감축으로(Grossman-Zhou 1993·CDaR — 문헌이 구조를 지지) | 3 |
 
 **문헌 조사 1축(비용·사이징) 판정 확정 (2026-07-26 — 출처는 조사 결과 원문):**

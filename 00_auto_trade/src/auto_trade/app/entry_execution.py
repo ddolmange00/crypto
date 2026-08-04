@@ -1081,8 +1081,12 @@ class EntryExecutionPipeline:
         CREDENTIALED macro collector happened to be publishing (it never was on a keyless deploy —
         the defense was dead).
 
-        THREE INDEPENDENT AXES: scheduled hazard (event window), unscheduled hazard (news severity)
-        and volatility regime. Composition + per-axis fault isolation live in the policy module
+        FOUR INDEPENDENT AXES: scheduled hazard (event window), unscheduled hazard (news severity),
+        the ^VIX volatility regime, and the symbol's own realized range-vol percentile (S1b).
+        INDEPENDENCE IS LITERAL (2026-08-04 codex+grok 교차 REFUTE): the range-vol axis reads the
+        snapshot registry, not the macro holder — a missing/dead macro holder must not silence it
+        (the pre-fix early-return did exactly that, the §3-N holder-coupling class again).
+        Composition + per-axis fault isolation live in the policy module
         (``hazard_size_multiplier``) so the manage ADD lane consumes the identical policy — a second
         copy is how "scale-in kept full size through a FOMC release" happens. This method owns only
         the two READS, each isolated so a fault in one lane cannot silence the other.
@@ -1091,10 +1095,15 @@ class EntryExecutionPipeline:
         block entries by throwing.
         """
         holder = self._market_context_holder
-        if holder is None:
-            return self._limits
-        fact = self._event_window_fact(now)
+        fact = self._event_window_fact(now) if holder is not None else None
         context: Optional[object] = None
+        if holder is None:
+            return apply_size_multiplier(
+                self._limits,
+                hazard_size_multiplier(
+                    range_vol_pct=None if symbol is None else self._range_vol_pct(symbol, now),
+                ),
+            )
         try:
             # ``latest_within`` applies the staleness bound itself (manage-lane parity): a numeric
             # frame older than the macro cadence is not evidence about *now*. This read serves the

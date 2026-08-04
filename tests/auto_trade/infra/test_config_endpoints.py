@@ -31,16 +31,16 @@ def test_runtime_config_normalizes_strategy_roster_and_numeric_tuning() -> None:
     config = RuntimeConfig(
         mode=RuntimeMode.SHADOW,
         expected_strategy_ids=(" pullback ", "breakout"),
-        numeric_tuning={"entry.buffer_atr": 0.15, "risk.edge_slope": 0.01},
+        numeric_tuning={"execution.taker_fee_rate": 0.0004, "risk.style_base_r_scalp": 0.01},
     )
 
     assert config.expected_strategy_ids == ("pullback", "breakout")
     assert dict(config.numeric_tuning) == {
-        "entry.buffer_atr": 0.15,
-        "risk.edge_slope": 0.01,
+        "execution.taker_fee_rate": 0.0004,
+        "risk.style_base_r_scalp": 0.01,
     }
     with pytest.raises(TypeError):
-        config.numeric_tuning["entry.buffer_atr"] = 1.0  # type: ignore[index]
+        config.numeric_tuning["execution.taker_fee_rate"] = 1.0  # type: ignore[index]
 
 
 @pytest.mark.parametrize(
@@ -67,10 +67,10 @@ def test_only_registered_numeric_tuning_keys_are_accepted(key: str) -> None:
 @pytest.mark.parametrize(
     ("key", "value"),
     (
-        ("entry.buffer_atr", -0.01),
-        ("entry.buffer_atr", 5.01),
-        ("risk.edge_slope", 0.0),
-        ("risk.edge_slope", 1.01),
+        ("execution.taker_fee_rate", -0.01),
+        ("execution.taker_fee_rate", 0.011),
+        ("risk.style_base_r_scalp", 0.0),
+        ("risk.style_base_r_scalp", 0.51),
         # S1: bounds are lower-EXCLUSIVE, so an exact 0.0 dial is rejected — locks the corrected
         # rollback contract (the earlier "set dial to 0.0" note would crash config load).
         ("manage.invalidation_decisive_atr_mult", 0.0),

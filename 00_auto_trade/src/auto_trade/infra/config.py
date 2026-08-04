@@ -33,8 +33,8 @@ class RuntimeMode(str, Enum):
 # promised ``auto_trade.infra.settings`` but that module was never created, so the
 # dials land in this existing registry instead — the minimal-change extension of the
 # established typed-dial SSOT (lead judgment 2026-07-18). The default *values* live
-# consumer-side in ``observe/conditions.py`` (matching how ``entry.buffer_atr`` /
-# ``risk.edge_slope`` keep their defaults at the consumer); ``test_conditions`` asserts
+# consumer-side in ``observe/conditions.py`` (matching how every registered dial
+# keeps its default at the consumer); ``test_conditions`` asserts
 # every conditions default sits inside these registered bounds so the two never drift.
 #
 # I-2 scan-loop cadence dials follow the same pattern: keys + bounds register here, the
@@ -90,7 +90,6 @@ KILL_ENTRY_RATE_COUNT_KEY = "kill.entry_rate_count"
 KILL_ADD_RATE_COUNT_KEY = "kill.add_rate_count"
 NUMERIC_TUNING_KEYS = frozenset(
     {
-        "entry.buffer_atr",
         # S2a (2026-08-03) 분기시 경계 진입 쿨오프: :00/:15/:30/:45 직후 이 초 동안은 ARMED 레그의
         # EntryIntent 발화를 **지연**한다(skip 아님 — 레그는 ARMED 유지, 다음 watch 틱 5s 에 재평가).
         # 기본값은 consumer(``entry/watcher.QUARTER_COOLOFF_SECONDS``)가 소유하고 여기는 키+범위만
@@ -143,13 +142,12 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 구조 배리어 익절 (manage/barrier_facts.py):
         "manage.profit_barrier_min_favorable_r",
         "manage.signal_baseline_window_hours",
-        "risk.edge_slope",
         # ── 포지션 사이징·노출 한도 다이얼 (대표님 2026-07-26: "사이즈를 키우고 싶다 — 일단 설정화만
         # 해두고 값은 그대로") ────────────────────────────────────────────────────────────────
         # 기존엔 RiskLimits dataclass 기본값이 코드에 박혀 있어 수치를 바꾸려면 소스를 고쳐야 했다.
         # 여기 등록해 두면 `RuntimeConfig.numeric_tuning` 로 주입되고, 범위를 벗어난 값은 부팅에서
         # 거부된다(오타로 10배 사이즈가 나가는 사고 차단). **기본값은 consumer(risk/models.py
-        # RiskLimits)가 계속 소유** — 기존 다이얼(entry.buffer_atr·risk.edge_slope)과 동일한 규약이라
+        # RiskLimits)가 계속 소유** — 기존 다이얼과 동일한 규약이라
         # 미주입 시 거동은 byte-identical 이다.
         #
         # 사이즈를 "키우는" 주 레버 3개:
@@ -233,7 +231,6 @@ NUMERIC_TUNING_KEYS = frozenset(
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
     {
-        "entry.buffer_atr": (0.0, 5.0),
         # 분기시 쿨오프 창(초). 상한 60 = 1분 = "1분을 통째로 못 들어가면 게이트가 아니라 정책 변경"
         # 선이고, 현재 기본값 10 은 그 6분의 1 이다. lower-EXCLUSIVE 라 0 은 거부(위 주석 참조).
         "entry.quarter_cooloff_seconds": (0.0, 60.0),
@@ -289,7 +286,6 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 구조 배리어 거부 익절의 승자 하한(현재 0.3R).
         "manage.profit_barrier_min_favorable_r": (0.0, 5.0),
         "manage.signal_baseline_window_hours": (1.0, 168.0),
-        "risk.edge_slope": (0.0, 1.0),
         # 사이징 한도 bounds — 위로 열되(대표님 "키우고 싶다") 오타성 폭주는 막는 천장.
         # bounds 는 lower-EXCLUSIVE (low, high] 라 0 은 항상 거부된다.
         # 5.0 = 자본의 5배 명목가까지 허용(현재 1.0). 10x 레버리지 상한과 곱해도 청산버퍼 게이트가

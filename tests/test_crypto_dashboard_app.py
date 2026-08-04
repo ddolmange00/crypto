@@ -2622,10 +2622,10 @@ def test_exit_verdict_reader_read_only_no_write(tmp_path, monkeypatch):
 # ─── 일일 종합 복기(daily review) — 그날 성적·놓친 것·반복 패턴, 봇 데이터 집계·산술만 ──────────
 # 대표님 요구: "매매 복기를 매일 종합 — 그날 뭐 걸렀는데 놓친 종목·타이밍까지 복기해 다음날 보완."
 # 실소스(2026-07-21 실측): 성적=exit_reviews closed_at KST 일 슬라이스, 진입=shadow_account_fills,
-# 놓친 사유=v3_runtime.log(무타임스탬프 → 현재 실행 구간). 아래는 각 축의 집계·경계·fail-soft 검증.
+# 놓친 사유=scan_dispositions.sqlite3(durable 분모 원장 — 2026-08-04 로그 파싱 대체, KST 일 슬라이스).
 from datetime import datetime, timezone  # noqa: E402
 from dashboard.crypto_reader import (  # noqa: E402
-    _daily_review_graded, _daily_review_entries, _daily_funnel_from_log,
+    _daily_review_graded, _daily_review_entries, _daily_funnel_from_store,
     _daily_repeat_patterns,
 )
 
@@ -2732,38 +2732,71 @@ _SCAN_LINE_2 = (
 )
 
 
-def test_daily_funnel_from_log_parses_latest_scan(tmp_path):
-    """funnel = 현재 실행 구간 최근 scan 1회의 abstain/reject 분포 + universe(무타임스탬프 정직)."""
-    log = tmp_path / "v3_runtime.log"
-    log.write_text("\n".join([_LOG_BOOT, _SCAN_LINE_1, _SCAN_LINE_2]) + "\n")
-    f = _daily_funnel_from_log(log)
+def _make_scan_dispositions(path, rows):
+    """funnel 이 읽는 최소 스키마의 분모 원장 픽스처(run 스팬 압축 형태)."""
+    import sqlite3 as _sq
+    con = _sq.connect(path)
+    con.execute(
+        "CREATE TABLE scan_dispositions ("
+        " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, strategy_id TEXT, side TEXT,"
+        " disposition TEXT, reason TEXT, first_event_time REAL, last_event_time REAL)"
+    )
+    for r in rows:
+        con.execute(
+            "INSERT INTO scan_dispositions"
+            " (symbol, strategy_id, side, disposition, reason, first_event_time, last_event_time)"
+            " VALUES (?,?,?,?,?,?,?)", r)
+    con.commit(); con.close()
+
+
+def test_daily_funnel_from_store_kst_day_cells(tmp_path):
+    """durable 깔때기 = KST 오늘 창과 겹치는 run 의 셀별 **최신** 상태 집계(스캔 횟수 아님)."""
+    db = tmp_path / "scan_dispositions.sqlite3"
+    day0 = datetime(2026, 7, 20, 15, 0, 0, tzinfo=timezone.utc).timestamp()  # KST 07-21 00:00
+    y = day0 - 3600.0     # 어제
+    t1, t2 = day0 + 100.0, day0 + 200.0
+    _make_scan_dispositions(db, [
+        # 셀 A: 어제 run(제외 대상 아님? 창과 안 겹침 → 제외) + 오늘 run(abstain)
+        ("BTCUSDT", "s1", "long", "abstain", "missing_required_evidence", y - 100, y),
+        ("BTCUSDT", "s1", "long", "abstain", "missing_required_evidence", t1, t2),
+        # 셀 B: 오늘 defer
+        ("ETHUSDT", "s2", "short", "defer", "required_field_event_stale:x", t1, t2),
+        # 셀 C: 오늘 reject
+        ("SOLUSDT", "s3", "long", "reject", "unsupported_side", t1, t2),
+        # 셀 D: 어제만 — 오늘 창 밖 → universe·집계 제외
+        ("XRPUSDT", "s4", "long", "abstain", "no_usable_detection", y - 100, y),
+        # 셀 E: 오늘 run 2개 — 최신(reason_q)만 집계돼야 함(셀 단위, run 중복 부풀림 금지)
+        ("BNBUSDT", "s5", "long", "abstain", "reason_p", t1, t1 + 10),
+        ("BNBUSDT", "s5", "long", "abstain", "reason_q", t2, t2 + 10),
+    ])
+    f = _daily_funnel_from_store(db, datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc))
     assert f["available"] is True
-    assert f["scan_lines"] == 2 and "현재 실행 구간" in f["boot_scope"]
-    # 최근(scan:2) 스냅샷을 인용 — scan:1 의 stale_first 5 는 나오면 안 됨
+    assert f["universe"] == ["BNBUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT"]  # XRP(어제만) 제외
+    assert f["cells_today"] == 4
     top = {c["reason"]: c["count"] for c in f["abstain_top"]}
-    assert top["missing_required_evidence"] == 213 and top["no_usable_detection"] == 198
-    assert "stale_first" not in top
-    assert f["abstain_top"][0]["reason"] == "missing_required_evidence"   # 최다 정렬
-    assert f["abstain_top"][0]["label"] == "필수 근거 부족(관측 미충족)"    # 아는 코드 친절 라벨
-    assert f["abstain_total"] == 213 + 198 + 72 + 18
-    # opinions(...abstain=213) 스칼라는 튜플로 오인 안 됨(대괄호 리스트만 파싱)
+    assert top == {"missing_required_evidence": 1, "reason_q": 1}          # reason_p 는 구 run — 제외
+    assert f["abstain_total"] == 2
     rej = {c["reason"]: c["count"] for c in f["reject_top"]}
-    assert rej == {"a5_no_valid_target": 2}                               # scan:2 는 a6 없음
-    assert f["universe"] == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"]
+    assert rej == {"unsupported_side": 1, "defer:required_field_event_stale:x": 1}
+    assert "KST 오늘" in f["source"] and "셀" in f["scope_note"]
 
 
-def test_daily_funnel_missing_log_fail_soft(tmp_path):
-    f = _daily_funnel_from_log(tmp_path / "absent.log")
+def test_daily_funnel_missing_store_fail_soft(tmp_path):
+    f = _daily_funnel_from_store(tmp_path / "absent.sqlite3",
+                                 datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc))
     assert f["available"] is False and "없음" in f["reason"]
     assert f["abstain_top"] == [] and f["universe"] == []
 
 
-def test_daily_funnel_no_boot_marker_honest_scope(tmp_path):
-    """부팅 마커가 창에 없으면 '창 전체 검사(오래된 실행분 섞임)'로 정직 표기(지어내지 않음)."""
-    log = tmp_path / "v3_runtime.log"
-    log.write_text(_SCAN_LINE_2 + "\n")
-    f = _daily_funnel_from_log(log)
-    assert f["available"] is True and "부팅 마커 없음" in f["boot_scope"]
+def test_daily_funnel_empty_day_honest(tmp_path):
+    """원장은 있으나 오늘(KST) 창과 겹치는 run 0 → 정직한 빈날 사유(지어내지 않음)."""
+    db = tmp_path / "scan_dispositions.sqlite3"
+    day0 = datetime(2026, 7, 20, 15, 0, 0, tzinfo=timezone.utc).timestamp()
+    _make_scan_dispositions(db, [
+        ("BTCUSDT", "s1", "long", "abstain", "x", day0 - 7200, day0 - 3600),  # 어제뿐
+    ])
+    f = _daily_funnel_from_store(db, datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc))
+    assert f["available"] is False and "오늘" in f["reason"]
 
 
 def test_daily_repeat_patterns_regret_and_abstain(tmp_path):
@@ -2799,13 +2832,13 @@ def test_daily_review_method_zero_entry_and_integration(tmp_path, monkeypatch):
     ])
     monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
     monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(jrnl))
-    # funnel(로그)은 고정 경로라 pure 함수를 monkeypatch 로 제어(universe 6종목 주입)
+    # funnel(durable)은 고정 경로라 pure 함수를 monkeypatch 로 제어(universe 6종목 주입)
     import dashboard.crypto_reader as cr
-    monkeypatch.setattr(cr, "_daily_funnel_from_log", lambda _p: {
-        "available": True, "scope_note": "…", "boot_scope": "현재 실행 구간",
-        "scan_lines": 10, "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"],
+    monkeypatch.setattr(cr, "_daily_funnel_from_store", lambda _p, _now: {
+        "available": True, "scope_note": "…", "cells_today": 228,
+        "universe": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"],
         "abstain_top": [{"reason": "regime_not_allowed", "label": "레짐이 해당 전략 불허", "count": 72}],
-        "reject_top": [], "abstain_total": 72, "source": "logs/v3_runtime.log",
+        "reject_top": [], "abstain_total": 72, "source": "scan_dispositions.sqlite3 (KST 오늘)",
     })
     dr = CryptoReader(tmp_path / "x.json").daily_review()
     assert dr["graded"]["available"] is True and dr["entries"]["available"] is True

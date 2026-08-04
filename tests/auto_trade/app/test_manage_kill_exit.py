@@ -248,12 +248,12 @@ def test_drawdown_is_observed_not_flattened_until_its_release_path_exists() -> N
         add_claims_in_window=0,
         now=NOW,
     )
-    assert KillPolicy.release_prefix("drawdown:limit", facts) is None
-    # Contrast: the axis that KEPT its flatten authority does have one (yesterday's label, new day).
+    # 2026-08-04 은퇴 + 자가치유(codex·grok 합치 S1): 은퇴 축의 잔존/복원 래치는 무조건 배수 —
+    # 새 트립이 불가능하므로 이 arm 이 열 수 있는 것은 유령 래치뿐이다.
+    assert KillPolicy.release_prefix("drawdown:limit", facts) == "drawdown:"
+    # Contrast: the axis that KEPT its flatten authority releases on the day boundary only.
     assert KillPolicy.release_prefix("daily_loss:2026-07-18", facts) == "daily_loss:"
-    # 2026-08-04: the ENTRY-blocking arm is RETIRED too (대표님 — 영구 잠금 설계라 제거). A stored
-    # legacy row still has no auto-release (above), which is why retirement drains it offline once.
-    assert not hasattr(RiskLimits(), "max_drawdown_fraction")
+    assert not hasattr(RiskLimits(), "max_drawdown_fraction")  # 다이얼·필드까지 함께 은퇴
 
 
 def test_every_flatten_prefix_has_a_reachable_release_path() -> None:

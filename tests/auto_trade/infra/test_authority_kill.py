@@ -366,6 +366,24 @@ def test_drawdown_axis_is_retired_and_never_trips(tmp_path) -> None:
     assert not hasattr(limits, "max_drawdown_fraction")  # 다이얼·필드까지 함께 은퇴(죽은 다이얼 금지)
 
 
+def test_a_legacy_drawdown_latch_self_drains_on_the_next_evaluation(tmp_path) -> None:
+    # 은퇴 완결(codex·grok 합치 S1): 배포 전에 저장됐거나 백업 복원으로 되살아난 drawdown 래치는
+    # 다음 정책 평가에서 스스로 풀린다 — 은퇴 축이 영구 잠금을 남길 수 있는 경로를 코드가 봉쇄한다.
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    store.trip_if_clear("drawdown:limit")
+    assert store.read().kill_entries
+
+    snap = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(drawdown_fraction=0.99),  # 사실이 여전히 극단이어도 — 축이 은퇴라 무의미
+        RiskLimits(),
+        kill_module.KillPolicyTuning(),
+    )
+
+    assert not snap.kill_entries
+    assert snap.kill_reason in ("", None)
+
+
 def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:
     path = tmp_path / "runtime.sqlite3"
     effect_store = SqliteEffectStore(path)

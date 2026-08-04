@@ -297,6 +297,12 @@ def watch_leg(
     # clock at 5s watch cadence) — never ``snapshot.captured_at``, whose 30s scan frame has no
     # resolution to tell "3s past the boundary" from "40s past it".
     #
+    # DEADLINE INTERPLAY (2026-08-04 codex REFUTE 판정 = 의도): a leg whose ``max_wait``
+    # deadline falls INSIDE the cooloff window loses its shot (next evaluation sees it expired).
+    # That is not a defect — an entry that can ONLY exist in the boundary's first seconds is
+    # exactly the adversely-priced fill this gate exists to skip; the deadline itself is never
+    # moved (no acceleration, no extension — extension would fork replay determinism).
+    #
     # ``now is None`` = no clock injected = the pure-function test/analysis path; production has
     # no such path (``run_scenario_watch_tick`` refuses to run without the freshness triple,
     # app/watch.py:102-106). ``quarter_cooloff_seconds == 0.0`` disables the gate for bar-aligned

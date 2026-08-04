@@ -1,12 +1,14 @@
 """06 hazard sizing policy — the ONE place a hazard observation becomes a NUMBER (size only).
 
-Three shrink-only hazard axes share one lever and therefore one policy module:
+Four shrink-only hazard axes share one lever and therefore one policy module:
 
   * EVENT WINDOW — scheduled hazard (FOMC/CPI/NFP). Fact = ``observe/event_window.EventWindowFact``.
   * NEWS SEVERITY — unscheduled hazard (an exchange just got drained). Fact = the frame's
     ``news_severity`` (``observe/news_severity``).
   * VOLATILITY REGIME — "how rough is the regime itself", from VIX's OWN-history percentile
     (``observe/level_regime``).
+  * RANGE VOL (S1b) — the SYMBOL's own realized Garman-Klass percentile
+    (``RangeVolFacts.gk_pct``, threaded per-symbol from the snapshot registry).
 
 They are INDEPENDENT (a tape with two of them is worse than either alone, so the multipliers
 compound) and they may only ever SHRINK. This module is the single SSOT for all of it — the composed
@@ -133,7 +135,7 @@ VOLATILITY_MAX_REDUCTION = 0.5
 RANGE_VOL_MAX_REDUCTION = VOLATILITY_MAX_REDUCTION
 
 # Absolute floor for the COMPOSED multiplier (HF-3 S3-1). Every declared axis returns a value in
-# ``[0.5, 1.0]``, so the composition of all three cannot reach this floor through policy — it exists
+# ``[0.5, 1.0]``, so the composition of all four cannot reach this floor through policy — it exists
 # because this module is the PRODUCER and its consumers have opposite failure modes on an out-of-range
 # value: the ADD gate REJECTS a non-positive multiplier by raising (a hazard read must never be able to
 # refuse an order), while ``apply_size_multiplier`` returns the limits UNCHANGED (a hazard read must
@@ -214,7 +216,10 @@ def range_vol_size_multiplier(gk_pct: Optional[float]) -> float:
         or not math.isfinite(gk_pct)
     ):
         return 1.0
-    above_median = max(0.0, float(gk_pct) / 100.0 - 0.5)
+    # 방어 깊이(grok S3): 정상 producer 는 [0,100]을 강제하지만(RangeVolFacts), raw 호출면이
+    # 100 초과를 넘기면 곡선이 0.5 밑으로 뚫린다 — 축 단독 최대 축소는 정의상 ×0.5 다.
+    bounded = min(100.0, max(0.0, float(gk_pct)))
+    above_median = max(0.0, bounded / 100.0 - 0.5)
     return 1.0 - above_median * 2.0 * RANGE_VOL_MAX_REDUCTION
 
 

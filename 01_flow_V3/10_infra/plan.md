@@ -84,7 +84,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
   |---|---|---|
   | `manual:` | 운영자 | 운영자 clear만 |
   | `daily_loss:<UTC일자>` | daily_pnl ≤ −(equity×max_daily_loss_fraction) | UTC 일자 변경 시 자동(prop-firm daily lockout 관행 — 익일 재개) |
-  | `drawdown:` | drawdown_fraction ≥ max_drawdown_fraction | **운영자만**(자본보전 — 자동해제 없음, V2 live_dd 동일) |
+  | ~~`drawdown:`~~ | ~~drawdown_fraction ≥ max_drawdown_fraction~~ | **은퇴(2026-08-04 대표님)** — 전기간 고점 낙폭은 해제 불가능한 영구 잠금이라 트립 제거. 잔존 구 래치는 release arm 이 무조건 배수 |
   | `entry_rate:` | 윈도우 내 claimed 진입 effect ≥ count | 윈도우 비면 자동(V2 freq disarm) |
   | `recovery:` | decide_recovery = FAILED or ESCALATE 포함 | health READY 복귀 시 자동 |
 - **KillProducer**: `evaluate_and_apply(facts, limits, now)` — 조건 true→`trip_if_clear`, 자기-prefix 자동해제 조건 충족→`clear_if_reason`. 운영자 경로 = 무조건 `trip("manual:…")`/`clear()`. 재trip는 epoch 전진(in-flight 승인 무효)=의도.

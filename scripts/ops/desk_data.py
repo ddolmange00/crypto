@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 import math
 import sqlite3
 import sys
@@ -770,6 +771,37 @@ def trade_extras(reader) -> dict:
     """자동매매 페이지의 구 대시보드 이식분 — 전부 한글 라벨."""
     status = reader.v3_status()
     gate = status.get("gate_telemetry") or {}
+
+    # 06 리스크 판정(사이징 인과) — 2026-08-04 미표시 이월 해소. 사유는 게이트 사전 재사용.
+    risk_raw = {}
+    try:
+        risk_raw = reader.risk_decisions_summary() or {}
+    except Exception as exc:  # 표면 실패는 사유와 함께 표기(숨김 금지)
+        risk_raw = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+    risk_block = {
+        "available": bool(risk_raw.get("available")),
+        "reason": risk_raw.get("reason"),
+        "kst_day": risk_raw.get("kst_day"),
+        "today": risk_raw.get("today") or {},
+        "deny_top": [
+            {"label": GATE_REASON_KR.get(code, code), "count": n}
+            for code, n in (risk_raw.get("deny_reasons_top") or [])
+        ],
+        "recent": [
+            {
+                "ts": str(r.get("ts") or "")[11:16],
+                "lane": {"entry": "진입", "add": "추매"}.get(r.get("lane"), r.get("lane")),
+                "deny": r.get("verdict") == "deny",
+                "verdict": {"allowed": "승인", "deny": "거절"}.get(r.get("verdict"), r.get("verdict")),
+                "symbol": (r.get("symbol") or "").replace("USDT", ""),
+                "strategy": r.get("strategy"),
+                "reasons": " · ".join(GATE_REASON_KR.get(x, x) for x in (r.get("reasons") or [])[:3]),
+                "size": (f"{r['quantity']:g} · 리스크 {r['risk_cash']:.0f}"
+                          if r.get("quantity") is not None and r.get("risk_cash") is not None else ""),
+            }
+            for r in (risk_raw.get("recent") or [])
+        ],
+    }
     recent = [
         {
             "ts": str(row.get("ts") or "")[:16].replace("T", " "),
@@ -846,6 +878,7 @@ def trade_extras(reader) -> dict:
     calibration = status.get("calibration") or {}
     liveness = status.get("liveness") or {}
     return {
+        "risk": risk_block,
         "gate": {
             "recent": recent,
             "top_reasons": top_reasons,
@@ -2189,6 +2222,121 @@ def direction_feed_stats() -> dict:
         return {"rows": 0, "last_at": None}
     finally:
         conn.close()
+
+
+# ── 자연어 초안 → 백테스트 번들 생성기 (2026-08-04 R④ — 초안 큐의 "생성기 연결 대기" 해소) ──
+_BUNDLE_GEN_MODEL = "qwen2.5:14b"
+_BUNDLES_DIR = PROJECT_ROOT / "data" / "replay" / "bundles"
+_BUNDLE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _arsenal_specs() -> dict:
+    """무기고 SPEC 요약(id → {label, style, sides, parameter keys}) — 조립 1회 캐시(불변 코드 기준).
+
+    생성기의 두 용도: ①프롬프트에 실존 전략·선언 파라미터만 제시 ②산출 번들의 strategy_id·
+    parameter_overrides 를 SPEC 로 선제 검증(드라이버 fail-closed 의 앞단 정직 오류).
+    """
+    def _produce():
+        from auto_trade.app.composition import assemble_weapons
+        weapons = assemble_weapons()
+        out = {}
+        for spec in weapons.strategy_registry.active_specs:
+            out[spec.strategy_id] = {
+                "label": spec.label,
+                "style": spec.style,
+                "sides": "/".join(sorted(s.value for s in spec.supported_sides)),
+                "parameters": sorted(spec.parameters.keys()),
+            }
+        return out
+    return _cached("arsenal_specs", 600.0, _produce) or {}
+
+
+def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
+    """자연어 초안 1건 → WEAPON_FORMAT §4 번들 JSON 생성·검증·저장.
+
+    로컬 ollama 전용(유출 0). 검증은 3겹 fail-closed: ①LLM 출력 JSON 파싱 ②실물
+    ``replay/bundle.bundle_from_document``(모르는 키·타입·no-retreat·오름차순 전부 거절)
+    ③무기고 SPEC 대조(strategy_id 실존 + overrides 키가 선언된 파라미터인지). 실패는 사유
+    문자열로 반환한다 — 거짓 성공 없음. 생성 기록은 초안 큐 JSONL 에 append(파생 view 재료).
+    """
+    text = (draft_text or "").strip()
+    if not text:
+        return {"error": "빈 초안"}
+    specs = _arsenal_specs()
+    if not specs:
+        return {"error": "무기고 SPEC 로드 실패 — 번들 검증 불가라 생성을 거부합니다"}
+    menu = "\n".join(
+        f"- {sid}: {v['label']} · style={v['style']} · sides={v['sides']} · parameters={v['parameters']}"
+        for sid, v in sorted(specs.items())
+    )
+    prompt = (
+        "너는 암호화폐 선물 봇의 백테스트 번들 작성기다. 아래 '전략 초안'을 읽고, 보유 무기 중"
+        " 가장 맞는 전략 하나를 골라 번들 JSON 을 만들어라.\n\n"
+        "## 출력 규격 (JSON 오브젝트 **만** 출력 — 설명·코드펜스 금지)\n"
+        '{"bundle_id": "<영문-숫자-하이픈 슬러그>", "strategy_id": "<보유 무기 id 그대로>",'
+        ' "notes": "<초안 요지 1문장(한국어)>", "parameter_overrides": {},'
+        ' "playbook": {"playbook_id": "<슬러그>", "steps": [...]}}\n'
+        "## 규칙\n"
+        "- **전략 선택은 초안의 방향과 성격이 맞아야 한다**: 롱 초안이면 sides 에 long 이 있는 전략만,"
+        " 눌림(pullback) 초안이면 pullback 계열을 우선한다. 이름만 비슷한 반대 방향 전략 금지.\n"
+        "- steps 액션 어휘는 정확히 2개: partial_exit(trigger_r, fraction) · move_stop(trigger_r, stop_to_r)\n"
+        "- trigger_r 오름차순 · partial_exit fraction 합 < 1\n"
+        "- move_stop 의 stop_to_r 는 **반드시 그 trigger_r 보다 작아야 한다**(본절 = stop_to_r 0.0).\n"
+        '  예: 1R 에서 30% 익절 + 본절 = [{"action":"partial_exit","trigger_r":1.0,"fraction":0.3},'
+        ' {"action":"move_stop","trigger_r":1.5,"stop_to_r":0.0}]\n'
+        "- parameter_overrides 키는 그 전략의 parameters 목록에 있는 것만, 확신 없으면 빈 객체 {}\n"
+        "- 초안이 관리(익절/본절/분할)를 말하지 않으면 steps=[] 로 두어라(순수 전략 재생)\n\n"
+        f"## 보유 무기\n{menu}\n\n## 전략 초안 (#{draft_id})\n{text}\n"
+    )
+    body = json.dumps({
+        "model": _BUNDLE_GEN_MODEL, "prompt": prompt, "stream": False, "format": "json",
+        "options": {"temperature": 0.1, "num_predict": 700},
+    }).encode()
+    try:
+        request = urllib.request.Request(
+            _OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=180.0) as resp:
+            raw = (json.loads(resp.read().decode("utf-8")).get("response") or "").strip()
+    except Exception as exc:
+        return {"error": f"로컬 LLM 호출 실패({type(exc).__name__}) — ollama 가 떠 있는지 확인"}
+    if raw.startswith("```"):
+        raw = raw.strip("`\n")
+        raw = raw[raw.index("{"):] if "{" in raw else raw
+    try:
+        doc = json.loads(raw)
+    except ValueError as exc:
+        return {"error": f"LLM 출력이 JSON 이 아님: {exc}", "raw_head": raw[:200]}
+
+    # ③ 무기고 SPEC 선제 대조 — 드라이버 거절을 여기서 정직한 문장으로 앞당긴다.
+    sid = str(doc.get("strategy_id") or "")
+    if sid not in specs:
+        return {"error": f"strategy_id '{sid}' 는 보유 무기가 아님", "raw_head": raw[:200]}
+    declared = set(specs[sid]["parameters"])
+    unknown = sorted(set((doc.get("parameter_overrides") or {}).keys()) - declared)
+    if unknown:
+        return {"error": f"선언되지 않은 파라미터 오버라이드 {unknown} — {sid} 의 parameters 만 가능"}
+
+    # ② 실물 검증 — 실패는 실물 예외 문장 그대로(자리 포함).
+    try:
+        from auto_trade.replay.bundle import bundle_from_document
+        bundle = bundle_from_document(doc)
+    except Exception as exc:
+        return {"error": f"번들 검증 거절: {exc}", "raw_head": raw[:300]}
+
+    slug = _BUNDLE_ID_RE.sub("-", bundle.bundle_id).strip("-") or f"draft-{draft_id}"
+    _BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
+    path = _BUNDLES_DIR / f"{slug}.json"
+    n = 2
+    while path.exists():
+        path = _BUNDLES_DIR / f"{slug}-{n}.json"
+        n += 1
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {
+        "ok": True, "bundle_id": bundle.bundle_id, "strategy_id": sid,
+        "file": path.name, "steps": len(doc.get("playbook", {}).get("steps") or []),
+        "note": "번들 저장됨 — 백테스트 실행의 '번들' 드롭다운에서 선택",
+    }
 
 
 _OLLAMA_URL = "http://localhost:11434/api/generate"
