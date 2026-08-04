@@ -2163,8 +2163,9 @@ def test_a_later_observation_restores_the_prior_lifecycle_state(tmp_path) -> Non
 
 def test_exit_pending_freshness_is_bounded_and_fails_open(tmp_path) -> None:
     # M10 S0-1 gate input. Freshness is PROVABLE only inside the protection window; every unprovable
-    # case is False so an orphaned effect (no REDUCE recovery sweep exists today) can never seal this
-    # position's exits.
+    # case is False so an orphaned effect can never seal this position's exits. (2026-08-05 부터
+    # stale orphan 은 _lifecycle_pending 의 recovery sweep 이 봉인하므로 이 fail-open 은 fail-soft
+    # 잔여 경로다 — test_stale_in_flight_exit_is_swept_not_failed_open 참조.)
     from auto_trade.infra.effect_store import (
         PENDING_EXIT_CLAIMED_UNFILLED,
         PENDING_EXIT_PARTIALLY_SETTLED,
@@ -4043,3 +4044,92 @@ def test_a_chartered_position_folds_its_conformance_trough_without_error(tmp_pat
         connection.close()
     assert row is not None and row[0] is not None
     assert -1.0 <= row[0] <= 1.0
+
+
+def test_stale_in_flight_exit_is_swept_not_failed_open(tmp_path) -> None:
+    """M10 stale-exit recovery sweep (T4 투어 2026-08-05): 보호창을 넘긴 CLAIMED+PREPARED reduce
+    orphan 은 종전엔 게이트가 fail-open 만 했다("sweep 이 없다") — 이제 lifecycle facts 를 만들
+    때 orphan 을 DENIED 로 봉인하고 no-pending 사실을 낸다. 봉인된 orphan 은 같은 idempotency
+    key 가 재발화해도 resume 게이트(DENIED→denied)에서 끊겨 이중 청산이 불가능하다."""
+    import sqlite3 as _sq
+    from datetime import timedelta as _td
+
+    from auto_trade.execute.approval import ApprovalContext
+    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.execute.models import build_reduce_order
+    from auto_trade.infra.effect_store import EffectState
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+
+    reduce_coid = "mng-reduce:stale-orphan"
+    approval = ManagementApproval(
+        management_approval_id=f"reduce-{reduce_coid}",
+        position_ref=PositionRef(
+            scenario_id=position.scenario_id,
+            leg_id=position.leg_id,
+            symbol=position.symbol,
+            side=position.position_side,
+        ),
+        action=OrderAction.REDUCE,
+        quantity=position.open_quantity * 0.5,
+        close_position=False,
+        stop_price=None,
+        take_profit_price=None,
+        issued_at=_WATERMARK,
+        expires_at=_WATERMARK + _td(minutes=5),
+    )
+    order = build_reduce_order(
+        approval,
+        position.entry_projection,
+        client_order_id=reduce_coid,
+        close_reason="manage:partial_exit",
+    )
+    assembled.effect_store.prepare_management(order)
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, _td(minutes=10)
+    )
+    context = ApprovalContext(
+        now=_WATERMARK,
+        portfolio_version=order.portfolio_version,
+        reservation_version=order.reservation_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+        kill_epoch=order.kill_epoch,
+        kill_entries=False,
+    )
+    assert assembled.effect_store.claim(order, context, lease).acquired
+
+    # 보호창(pipeline._protection_expiry)보다 오래된 claim 으로 backdate — orphan 상태 재현
+    stale_at = _WATERMARK - pipeline._protection_expiry - _td(minutes=5)
+    with _sq.connect(assembled.effect_store._path) as connection:
+        connection.execute(
+            "UPDATE effect_outbox SET claimed_at = ? WHERE client_order_id = ?",
+            (stale_at.isoformat(), reduce_coid),
+        )
+
+    facts, _revision = pipeline._lifecycle_pending(
+        position,
+        frame_id="sweep-frame",
+        observed_at=_WATERMARK,
+        now=_WATERMARK,
+        bars_held=0,
+        has_unknown_orders=False,
+        lease=lease,
+    )
+
+    assert facts.exit_pending is False  # 봉인 후 사실은 no-pending
+    assert (
+        assembled.effect_store.outbox_state(reduce_coid) is EffectState.DENIED
+    )  # orphan 은 영구 봉인 — resume fill 불가
+    # lease 없이(레거시 호출) 는 봉인하지 않고 종전 거동(사실 그대로) 유지
+    facts_again, _ = pipeline._lifecycle_pending(
+        position,
+        frame_id="sweep-frame-2",
+        observed_at=_WATERMARK,
+        now=_WATERMARK,
+        bars_held=0,
+        has_unknown_orders=False,
+    )
+    assert facts_again.exit_pending is False  # 이미 봉인됐으므로 pending 자체가 없다

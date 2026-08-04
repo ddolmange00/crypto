@@ -2507,6 +2507,113 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def abandon_stale_management_exit(
+        self,
+        client_order_id: str,
+        now: datetime,
+        lease: OwnerLease,
+        *,
+        reason: str,
+    ) -> bool:
+        """Seal an orphaned, never-settled REDUCE effect (M10 stale-exit recovery sweep).
+
+        The measured S0-1 duplicate-exit defect (``test_a_second_frames_partial_reduce_duplicates
+        _the_exit``): a crash between a partial reduce's claim and its fill leaves a durable
+        CLAIMED+PREPARED effect. The manage gate suppresses new partials only while that effect is
+        provably FRESH — beyond the protection window it deliberately fails OPEN ("no REDUCE
+        recovery sweep today"), and if the same decision identity ever re-fires (a FROZEN frame
+        across a restart re-elects the same idempotency key), the orphan resume-fills on top of the
+        replacement partial and the position over-closes off two half-intents.
+
+        THIS is that recovery sweep. Scope is deliberately the two never-settled dispositions only:
+
+          * outbox READY|CLAIMED  x  projection PREPARED  x  cumulative fill == 0.0
+
+        Nothing economic has happened there, so DENIED is a pure seal — the resume path
+        (``_market_reduce``: ``outbox is DENIED -> "denied"``) can never fill it afterwards.
+        NEW / UNKNOWN / UNKNOWN_RECONCILE rows are NOT touched (boot reconcile owns unproven
+        acks — blind-sealing one could orphan a real resting effect), and any recorded fill
+        refuses the seal (never rewrite an economic effect to DENIED).
+
+        Returns True when the seal committed, False when the row was not in a sealable state
+        (already terminal / already filled / unknown — the caller logs and leaves it to its
+        owner). Fenced by the effect-outbox lease like every mutation on this aggregate.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("reason must be non-empty")
+        if lease.aggregate_key != "effect-outbox":
+            raise OwnershipConflict("effect-outbox lease is required")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            owner = connection.execute(
+                "SELECT * FROM ownership_leases WHERE aggregate_key = ?",
+                (lease.aggregate_key,),
+            ).fetchone()
+            if (
+                owner is None
+                or owner["owner_id"] != lease.owner_id
+                or int(owner["fencing_token"]) != lease.fencing_token
+                or datetime.fromisoformat(owner["expires_at"]) < now
+            ):
+                raise OwnershipConflict("stale fencing token")
+            row = connection.execute(
+                """
+                SELECT o.approval_id, o.state AS outbox_state, o.action AS outbox_action,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity AS cumulative_filled_quantity
+                FROM effect_outbox o
+                JOIN execution_projections p ON p.client_order_id = o.client_order_id
+                WHERE o.client_order_id = ?
+                """,
+                (client_order_id,),
+            ).fetchone()
+            if row is None:
+                connection.execute("COMMIT")
+                return False
+            if row["outbox_action"] != OrderAction.REDUCE.value:
+                raise ApprovalConflict(
+                    "abandon_stale_management_exit requires a REDUCE effect"
+                )
+            sealable = (
+                EffectState(row["outbox_state"])
+                in (EffectState.READY, EffectState.CLAIMED)
+                and ExecutionStatus(row["projection_status"]) is ExecutionStatus.PREPARED
+                and float(row["cumulative_filled_quantity"]) == 0.0
+            )
+            if not sealable:
+                connection.execute("COMMIT")
+                return False
+            connection.execute(
+                """
+                UPDATE effect_outbox
+                SET state = ?, reason = ?
+                WHERE client_order_id = ? AND state IN (?, ?)
+                """,
+                (
+                    EffectState.DENIED.value,
+                    reason,
+                    client_order_id,
+                    EffectState.READY.value,
+                    EffectState.CLAIMED.value,
+                ),
+            )
+            connection.execute(
+                "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
+                (EffectState.DENIED.value, reason, row["approval_id"]),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def count_entry_claims_since(self, cutoff: datetime) -> int:
         """Claims that opened a NEW position since ``cutoff`` (the ``entry_rate:`` kill axis)."""
         return self._count_claims_since(cutoff, OrderAction.ENTRY)

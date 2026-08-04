@@ -549,6 +549,11 @@ def test_a_second_frames_partial_reduce_duplicates_the_exit(tmp_path) -> None:
     This is deliberately an ASSERTION OF THE DEFECT (not of a fix): it is the evidence that the guard
     belongs one layer up (manage decides, one in-flight exit at a time) and it is the regression that
     proves the store-level CAS invariants — which hold — do not cover this case.
+
+    2026-08-05: that one-layer-up guard now EXISTS — the manage tick's recovery sweep seals a stale
+    orphan via ``abandon_stale_management_exit`` before a second frame can mint its partial
+    (``test_stale_exit_sweep_seals_the_orphan_before_a_second_frame`` below). This test stays as the
+    store-scope truth it always was.
     """
     path = tmp_path / "duplicate-exit.sqlite3"
     store = SqliteEffectStore(path, shadow_fee_rate=0.0)
@@ -1030,3 +1035,82 @@ def test_a_crash_at_any_statement_boundary_leaves_a_legal_pending_state(
         assert _fill_count(path, reduce_order.client_order_id) == 1
         assert _open_quantity(resumed) == pytest.approx(open_before - reduce_quantity)
         assert _pending(resumed, entry_order) is None
+
+
+# ------------------------------------------- S0-1 recovery sweep (2026-08-05 T4 투어 봉합)
+
+
+def test_stale_exit_sweep_seals_the_orphan_before_a_second_frame(tmp_path) -> None:
+    """``abandon_stale_management_exit`` = 위 결함 테스트가 요구하던 "한 층 위의 가드"의 원장
+    프리미티브. 봉인 후: outbox=DENIED(사유) → pending 없음 → 새 프레임의 partial 만 채워지고,
+    봉인된 orphan 은 production resume 게이트(``_market_reduce``: DENIED→"denied")가 fill 전에
+    끊는다 — 두 half-intent 로 전량 청산되던 경로가 닫힌다."""
+    path = tmp_path / "sweep.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    open_before = _open_quantity(store)
+    half = entry_order.quantity * 0.5
+
+    first = _reduce(entry_order, entry_projection, quantity=half, client_order_id="mng-reduce:frame1")
+    store.prepare_management(first)
+    assert store.claim(first, _reduce_context(first), lease).acquired
+    assert _pending(store, entry_order) is not None
+
+    sealed = store.abandon_stale_management_exit(
+        first.client_order_id, NOW + timedelta(seconds=6), lease, reason="stale_exit_swept"
+    )
+    assert sealed is True
+    assert store.outbox_state(first.client_order_id) is EffectState.DENIED
+    assert _pending(store, entry_order) is None  # DENIED 는 pending 스키마에 부재 = 봉인 완료
+    # 멱등: 이미 terminal 인 행의 재봉인은 False(재기록 없음)
+    assert (
+        store.abandon_stale_management_exit(
+            first.client_order_id, NOW + timedelta(seconds=7), lease, reason="stale_exit_swept"
+        )
+        is False
+    )
+
+    # 새 프레임의 동일 50% intent 만 정상 체결 — 초과 청산 없음
+    second = _reduce(entry_order, entry_projection, quantity=half, client_order_id="mng-reduce:frame2")
+    store.prepare_management(second)
+    assert store.claim(second, _reduce_context(second), lease).acquired
+    store.record_execution(
+        _fill(second, event_id="frame2-fill", price=entry_order.reference_price, sequence=6),
+        lease,
+    )
+    assert _open_quantity(store) == pytest.approx(open_before - half)
+
+
+def test_stale_exit_sweep_never_rewrites_economics_or_non_reduce_effects(tmp_path) -> None:
+    """봉인 범위 잠금: 체결이 기록된 reduce(경제 효과 실재)와 PROTECT 는 봉인 불가."""
+    path = tmp_path / "sweep-scope.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+
+    filled = _reduce(
+        entry_order, entry_projection,
+        quantity=entry_order.quantity * 0.25, client_order_id="mng-reduce:filled",
+    )
+    store.prepare_management(filled)
+    assert store.claim(filled, _reduce_context(filled), lease).acquired
+    store.record_execution(
+        _fill(filled, event_id="filled-fill", price=entry_order.reference_price, sequence=6),
+        lease,
+    )
+    assert (
+        store.abandon_stale_management_exit(
+            filled.client_order_id, NOW + timedelta(seconds=8), lease, reason="stale_exit_swept"
+        )
+        is False  # 경제 효과가 기록된 행은 절대 DENIED 로 재기록하지 않는다
+    )
+
+    protect = _protective_order(
+        entry_order, entry_projection, client_order_id="mng-stop:sweep",
+        stop_price=entry_order.reference_price * 0.95,
+    )
+    store.prepare_management(protect)
+    assert store.claim(protect, _reduce_context(protect), lease).acquired
+    with pytest.raises(ApprovalConflict):
+        store.abandon_stale_management_exit(
+            protect.client_order_id, NOW + timedelta(seconds=9), lease, reason="stale_exit_swept"
+        )

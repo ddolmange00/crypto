@@ -89,7 +89,9 @@ from auto_trade.infra.decision_journal import (
 )
 from auto_trade.infra.effect_store import (
     CLAIMED_OR_BEYOND_STATES,
+    PENDING_EXIT_CLAIMED_UNFILLED,
     PENDING_EXIT_NONE,
+    PENDING_EXIT_PREPARED,
     EffectState,
     OpenProtectedPosition,
     PendingExitEffect,
@@ -1472,6 +1474,7 @@ class ManageExecutionPipeline:
             now=now,
             bars_held=bars_held,
             has_unknown_orders=has_unknown_orders,
+            lease=lease,
         )
         # S8: the arrival census is read BEFORE the tick (it is now a decision input, not only the
         # journal's) and the SAME read is reused for the decision record below — one read per tick.
@@ -2218,6 +2221,7 @@ class ManageExecutionPipeline:
         now: datetime,
         bars_held: Optional[int],
         has_unknown_orders: bool,
+        lease: Optional[OwnerLease] = None,
     ) -> tuple[LifecyclePendingFacts, Optional[int]]:
         """Restore the manage lifecycle's DURABLE process inputs for this position (M10 / I10a).
 
@@ -2300,6 +2304,48 @@ class ManageExecutionPipeline:
                 self._position_id(position),
                 exc_info=True,
             )
+        # M10 STALE-EXIT RECOVERY SWEEP (T4 투어 codex S1, 2026-08-05 — 이월 1순위 봉합): an
+        # in-flight exit that is NOT provably fresh used to make the duplicate gate FAIL OPEN
+        # ("no REDUCE recovery sweep today"), leaving the orphan CLAIMED forever — and a frozen
+        # frame across a restart could re-fire the same idempotency key and resume-fill it ON TOP
+        # of the replacement partial (the measured over-close). Resolve instead of failing open:
+        # seal the never-settled orphan (READY|CLAIMED x PREPARED x fill 0 — the only dispositions
+        # the store primitive accepts) so it can never fill, THEN report a clean no-pending fact.
+        # UNKNOWN/NEW rows are left to their owner (boot reconcile) exactly as before. Fail-soft:
+        # a failed seal keeps the old facts (gate still fails open — one-tick regression at worst,
+        # the sweep retries every tick).
+        if (
+            pending_exit is not None
+            and pending_exit.in_flight
+            and pending_exit.disposition
+            in (PENDING_EXIT_PREPARED, PENDING_EXIT_CLAIMED_UNFILLED)
+            and not self._exit_pending_fresh(pending_exit, now)
+            and lease is not None
+        ):
+            try:
+                sealed = self._effect_store.abandon_stale_management_exit(
+                    pending_exit.client_order_id,
+                    now,
+                    lease,
+                    reason="stale_exit_swept",
+                )
+            except Exception:
+                sealed = False
+                logger.warning(
+                    "stale exit sweep failed (fail-soft) position=%s coid=%s",
+                    self._position_id(position),
+                    pending_exit.client_order_id,
+                    exc_info=True,
+                )
+            if sealed:
+                logger.info(
+                    "stale in-flight exit sealed position=%s coid=%s disposition=%s since=%s",
+                    self._position_id(position),
+                    pending_exit.client_order_id,
+                    pending_exit.disposition,
+                    pending_exit.since,
+                )
+                pending_exit = None
         # SINGLE AXIS (S3-a): ``resume_disposition`` describes the pending-EFFECT axis only. The
         # orthogonal UNKNOWN_RECONCILE axis (``has_unknown_orders``, action-agnostic) is reported by
         # ``lifecycle_after`` itself — folding it in here let one axis overwrite the other and could
@@ -2334,12 +2380,16 @@ class ManageExecutionPipeline:
         * no pending effect / a settled-partial one -> nothing to duplicate;
         * ``since is None`` (a PREPARED-but-never-claimed row, or a row claimed before M10 recorded
           ``claimed_at`` for reductions) -> age UNKNOWN, so freshness is unprovable;
-        * older than the window -> the effect is orphaned (there is no REDUCE recovery sweep today), and
-          suppressing on it would seal this position's exits for the rest of its life.
+        * older than the window -> the effect is orphaned. Since 2026-08-05 the RECOVERY SWEEP in
+          ``_lifecycle_pending`` SEALS such a never-settled orphan (``abandon_stale_management_exit``)
+          before these facts are reported, so a stale row normally never reaches this gate — the
+          fail-open below survives only as the fail-soft remnant (sweep unavailable/failed, retried
+          next tick) and for UNKNOWN/NEW dispositions the sweep deliberately leaves to reconcile.
 
         The two failure directions are NOT symmetric, which is why this fails OPEN: a false "fresh"
         blocks a legitimate exit (unbounded harm), a false "stale" allows a duplicate partial (bounded,
-        and still bounded again by the store's residual/`position_not_open` guards).
+        and still bounded again by the store's residual/`position_not_open` guards — and now by the
+        sweep sealing the orphan so it can never resume-fill on top of the replacement).
         """
         if pending_exit is None or not pending_exit.in_flight:
             return False
