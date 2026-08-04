@@ -223,6 +223,30 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   검증+age-blind 계약 문서 잠금. 시계 스큐 봉인(S3)은 sweep 매 틱 재시도+프레임 전진 회복으로
   수용(기록).
 
+- **STOP re-arm gap guard**(`ee51cc3a`) — 투어 이월 2순위 봉합. supersede 가 미소진 gap 봉의
+  구-STOP 관통 판정자를 소거하던 잔여(exit 레인 헤더의 문서화된 backlog): `_rearm` 서두에서
+  exit-eval 워터마크(cadence 자기서술) lag > 2×step 이면 DEFER — 구 STOP 유지(보호 지속),
+  hole 소진 후 자동 진행. 술어 4분기+통합 잠금 테스트. §3-K 동종 잔여 명시: partial-exit 경로의
+  supersede 도 같은 클래스나 '부분 체결 후 잔여 재무장' 순서와 얽혀 별도 판정 필요(이월).
+- **replay kill 레인 미러**(`7ff2dff6`) — 투어 이월 3순위 봉합. 드라이버가 kill 틱을 생략해
+  daily_loss 가 백테스트에서 절대 트립 안 하던 낙관 편향 제거: manage 뒤 kill 레인(라이브 워커
+  순서 동일). 운영 축 오발 구조적 부재(마크=같은 경계·notifier inert·콜드 창=scan 선행) —
+  스크립트 런 전 통과가 무오발 행동 증거 + 조립 소스 잠금. 트립 측 E2E 는 실데이터 백테스트
+  국면에서 자연 검증.
+  **두 커밋 grok REFUTE 판정: S0 0 · 방향 성립** (steady-state 오탐·replay 구조 오발·KST 해제
+  전부 could_not_break). 잔여 전부 채택 확장(`eafa6600`): ①같은 supersede 클래스 전수 —
+  boot(_boot_arm_stop)·partial 잔여 재무장에도 가드(outage 재기동이 gap 실재 국면) ②rowless
+  맹점(성공 평가 0의 장기 포지션) → 레그 활성 시각 바운드 ③판정자-실재 정밀화(살아있는 구
+  STOP 있을 때만 DEFER — 고아 즉시 무장으로 grok S2 DEBT-고착 완화) ④문서 정직화(exit 헤더
+  backlog 현행화·run_id 코드-digest 제외 명시). exit 레인 없는 테스트 하네스 3곳에 신선
+  워터마크 전제 명시.
+
+  **운영 이슈(2026-08-05 밤, 세션 중 실측)**: Data 볼륨 100%(여유 130MiB)로 Bash 일시 전면
+  불능 — 제 세션 산출물(pytest 임시 969MB·playwright 캐시) 삭제로 3.9GiB 회복. 대형 소비처
+  실측: `data/replay/datasets` **22GB**(백테스트 아카이브 — 대표님 자산, 미삭제 보존) ·
+  `data/replay/runs` 707MB(재생성 가능 런 스토어). 근본 처분(외장 이전·데이터셋 정리 기준)은
+  대표님 결정 필요 — 여유 4GB 미만은 가동 중 봇·데스크의 sqlite 쓰기에 위험.
+
 ## 판정 원칙 메모
 
 - 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이
