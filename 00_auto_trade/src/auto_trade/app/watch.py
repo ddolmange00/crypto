@@ -28,7 +28,7 @@ outbox (``read_ready_intents`` / ``mark_consumed`` CAS). Issuing the order itsel
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
@@ -68,6 +68,9 @@ class WatchTickReport:
     missing_snapshot: int
     intents: Tuple[EntryIntent, ...]
     leg_errors: Tuple[Tuple[str, str, str], ...] = ()
+    # 2026-08-04 deep-review: DEFER 를 사유 코드별로 집계 — '쿨오프 때문에 안 들어감'과
+    # '셋업 없음'이 사후에 구분되게 한다(추가 필드 — 기존 소비자 무영향).
+    defer_codes: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
@@ -126,6 +129,7 @@ def run_scenario_watch_tick(
     events_applied = 0
     events_conflicted = 0
     deferred = 0
+    defer_codes: dict[str, int] = {}
     noop = 0
     missing_snapshot = 0
     intents: list[EntryIntent] = []
@@ -174,6 +178,7 @@ def run_scenario_watch_tick(
                     continue
                 if result.action is WatchAction.DEFER:
                     deferred += 1
+                    defer_codes[result.code] = defer_codes.get(result.code, 0) + 1
                     continue
 
                 # Reverse-snapshot guard (second line of defence): watch_leg already
@@ -183,6 +188,7 @@ def run_scenario_watch_tick(
                 # regress). Defer here so the reduce is never even reached.
                 if snapshot.captured_at < stored_leg.runtime.last_occurred_at:
                     deferred += 1
+                    defer_codes["reverse_snapshot"] = defer_codes.get("reverse_snapshot", 0) + 1
                     continue
 
                 # EVENT and INTENT both carry a lifecycle event: reduce then CAS-advance.
@@ -232,6 +238,7 @@ def run_scenario_watch_tick(
         missing_snapshot=missing_snapshot,
         intents=tuple(intents),
         leg_errors=tuple(leg_errors),
+        defer_codes=defer_codes,
     )
 
 

@@ -303,6 +303,10 @@ def watch_leg(
     # exactly the adversely-priced fill this gate exists to skip; the deadline itself is never
     # moved (no acceleration, no extension — extension would fork replay determinism).
     #
+    # SCOPE (2026-08-04 deep-review): this gates intent EMISSION only — an intent emitted just
+    # BEFORE the boundary still executes inside the window on the entry tick, and the ADD lane
+    # has no boundary gate at all. Widening either is a separate, evidence-gated decision.
+    #
     # ``now is None`` = no clock injected = the pure-function test/analysis path; production has
     # no such path (``run_scenario_watch_tick`` refuses to run without the freshness triple,
     # app/watch.py:102-106). ``quarter_cooloff_seconds == 0.0`` disables the gate for bar-aligned

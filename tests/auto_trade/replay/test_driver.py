@@ -397,6 +397,11 @@ def test_replay_is_assembled_on_the_virtual_timeline_with_an_inert_notifier(
     assert isinstance(captured["transport"], HistoricalTransport)
     assert isinstance(captured["clock"], VirtualClock)
     assert captured["notifier"].configured is False
+    # S2a 쿨오프 seam(2026-08-04 deep-review 실측): 리플레이 결정시각=봉마감+1ms 라 15m 스텝은
+    # 매 틱이 쿼터 경계 위 — 기본 게이트면 진입 100% 기아. 조립이 0.0(봉정렬 하네스 해제)을
+    # 명시 주입해야 한다.
+    assert captured["quarter_cooloff_seconds"] == 0.0
+    assert captured["runtime"].ticks._quarter_cooloff_seconds == 0.0
     # F7 잠금: watch 레인이 cache_age 를 재는 monotonic 은 주입 시계의 좌표여야 한다.
     # (bootstrap 이 주입 clock 을 exchange_clock 자리에 그대로 넘기므로 동일 객체다.)
     assert captured["runtime"].ticks._exchange_clock is captured["clock"]

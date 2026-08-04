@@ -1413,3 +1413,20 @@ def test_s5_unified_charter_budget_stays_within_the_kill_add_rate_mirror() -> No
     from auto_trade.scenario.materializer import _KIND_ADD_UNITS
 
     assert max(_KIND_ADD_UNITS.values()) <= AddConfig().pyramid_max_adds
+
+
+def test_a_ghost_drawdown_latch_yields_the_label_to_the_real_breach(tmp_path) -> None:
+    # deep-review S3(2026-08-04): 유령 drawdown 래치 + 다른 축 breach 동시 상황 — 배수가 trip
+    # 판정보다 먼저 돌아 durable 사유가 '생성 불가능한 은퇴 문자열'을 계속 점유하지 못하게 한다.
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    store.trip_if_clear("drawdown:limit")
+
+    snap = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(drawdown_fraction=0.0, entry_claims_in_window=99),  # 실제 breach = entry_rate
+        RiskLimits(),
+        kill_module.KillPolicyTuning(window_minutes=10, count=5),
+    )
+
+    assert snap.kill_entries
+    assert snap.kill_reason.startswith("entry_rate:")  # 라벨이 진짜 원인으로 넘어간다

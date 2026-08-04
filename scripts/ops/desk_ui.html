@@ -1065,7 +1065,7 @@ async function loadTrade() {
     const reason = String(kill.kill_reason || '');
     const releaseHint = !kill.kill_entries ? ''
       : reason.startsWith('manual:') ? ' · 해제 = 매매 ON 버튼'
-      : reason.startsWith('drawdown:') ? ' · 해제 = 낙폭 회복 시 자동(매매 ON 버튼 무효 — 한도는 risk.max_drawdown_fraction 다이얼)'
+      : reason.startsWith('drawdown:') ? ' · 은퇴 축 유령 라벨(2026-08-04) — 다음 kill 평가에서 자동 배수'
       : reason.startsWith('daily_loss:') ? ' · 해제 = 새 KST 날 자동'
       : (reason.startsWith('entry_rate:') || reason.startsWith('add_rate:')) ? ' · 해제 = 창 배수 시 자동'
       : ' · 해제 = 운영 축(kill-clear --metric)';

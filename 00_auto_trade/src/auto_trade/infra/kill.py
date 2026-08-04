@@ -1351,6 +1351,13 @@ class KillProducer:
         limits: RiskLimits,
         tuning: KillPolicyTuning,
     ) -> AuthorityVersionSnapshot:
+        # 은퇴 축 유령 래치는 **어떤 판정보다 먼저** 배수한다(2026-08-04 deep-review): trip 이
+        # 활성인 동안 release 분기가 실행되지 않으므로, 여기서 걸러주지 않으면 다른 축이 breach
+        # 중일 때 durable 사유가 '은퇴돼 더는 생성 불가능한 문자열'을 계속 점유해 운영자 표면을
+        # 오도한다. 새 트립이 불가능한 사유이므로 이 배수가 열 수 있는 것은 유령뿐이다.
+        pre = store.read()
+        if pre.kill_reason.startswith("drawdown:"):
+            store.clear_if_reason("drawdown:")
         reason = KillPolicy.trip_reason(facts, limits, tuning)
         if reason is not None:
             # ONE TIMELINE: stamp the trip with the DECISION instant (``facts.now`` — the tick

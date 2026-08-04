@@ -352,8 +352,16 @@ class RuntimeTicks:
         loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            await loop.run_in_executor(
+            report = await loop.run_in_executor(
                 self._reducer_executor, self._entry_pipeline.run_once, now
+            )
+        # deep-review S2 (2026-08-04): per-intent 격리가 오류를 리포트에 담는데 리포트를 버리면
+        # 실패가 100% 침묵한다(watch 레인 :544 와 동일 클래스). 거동 불변 — 표면화만.
+        errors = getattr(report, "intent_errors", ()) or ()
+        if errors:
+            logger.warning(
+                "entry tick: %d intent(s) errored (intents stay durable, retried next tick): %s",
+                len(errors), "; ".join(str(e) for e in list(errors)[:5]),
             )
 
     async def exit_tick(self, tick: TickContext) -> None:
@@ -403,8 +411,15 @@ class RuntimeTicks:
         loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            await loop.run_in_executor(
+            report = await loop.run_in_executor(
                 self._reducer_executor, self._manage_pipeline.run_once, now
+            )
+        # deep-review S2: per-position 격리 오류의 침묵 폐기 봉합(위 entry 레인과 동일).
+        errors = getattr(report, "errors", ()) or getattr(report, "position_errors", ()) or ()
+        if errors:
+            logger.warning(
+                "manage tick: %d position(s) errored (positions stay protected, retried next "
+                "tick): %s", len(errors), "; ".join(str(e) for e in list(errors)[:5]),
             )
 
     async def kill_tick(self, tick: TickContext) -> None:
@@ -547,6 +562,11 @@ class RuntimeTicks:
         # exceptions into the report — discarding it made a leg that throws EVERY tick invisible
         # (the "5/8 blueprints died as market-quiet" silence class). Mirror the exit lane's
         # visibility reap (safety S2-1, 2026-07-27): surface loudly, behaviour unchanged.
+        cooloff_defers = (report.defer_codes or {}).get("quarter_boundary_cooloff", 0)
+        if cooloff_defers:
+            # deep-review S3 (2026-08-04): '쿨오프 때문에 안 들어감'이 로그에 흔적을 남겨야
+            # '셋업 없음'과 사후 구분된다. INFO 1줄 — 경계당 최대 2~3회(5s 틱 × 10s 창).
+            logger.info("watch tick: %d emission(s) held by quarter-boundary cooloff", cooloff_defers)
         if report.leg_errors:
             logger.warning(
                 "watch tick: %d leg evaluation(s) errored (legs stay armed, retried next "

@@ -393,6 +393,11 @@ def run_replay(
     if notifier.configured:  # 게이트① (assert 문 금지 — -O 로 사라지면 게이트가 아니다)
         raise ReplayRefused("replay refuses a CONFIGURED notifier (it would alert 대표님)")
 
+    # S2a 쿨오프 해제(2026-08-04 deep-review 실측): 리플레이 결정시각 = 봉마감+1ms 라 15m/30m/60m
+    # 스텝은 **매 틱이 쿼터 경계 위**(seconds_into_quarter=0.0) — 기본 게이트가 켜져 있으면 진입이
+    # 100% DEFER 되다 만료로 죽는다(5m 스텝도 1/3 지연). 다이얼은 lower-exclusive 라 0 을 표현할 수
+    # 없으므로, watcher 가 문서화한 봉정렬 하네스 seam(0.0)을 조립에서 명시 주입한다. 라이브 거동
+    # (기본 10s)은 불변 — 이 줄은 리플레이 조립에만 존재한다.
     runtime = build_runtime(
         config,
         base_path=base_path,
@@ -405,6 +410,7 @@ def run_replay(
         # 주입되어 선언 스텝이 틱 플랜을 오버레이한다. 번들이 없으면 둘 다 None = 라이브 조립 그대로.
         strategy_ids=None if bundle is None else (bundle.strategy_id,),
         playbook=None if bundle is None else bundle.playbook,
+        quarter_cooloff_seconds=0.0,
     )
     logger.info(
         "replay run %s: %d ticks over %s..%s (%s bars, dataset=%s)",

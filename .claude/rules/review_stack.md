@@ -14,7 +14,7 @@
 | ③′ **`/indie-review`** | 로컬 ollama `deepseek-r1:7b` (`scripts/llm/independent_review.py`) | **모델-독립 보조** — 유출 0·무료·키불필요(코드가 기기 밖으로 안 나감). grok 불가 시 대체 또는 가산. 외부 provider(groq 등)는 `INDIE_REVIEW_ALLOW_EXTERNAL=1` 명시 옵트인 + 대표님이 공개 가능 코드라 직접 판단한 1회성 행위만. *능력*이 아닌 *독립성* 채널(7b 추론력 한계 — 오탐 많음, 실코드 대조 필수) |
 | ④ **대표님 ChatGPT-웹 수동 교차** | 외부 frontier 모델(수동) | **최고위험 S0 영역만**(실거래누수·kill_switch우회·lookahead). throughput 낮음 — 진짜 필요한 파일만 |
 
-**운영:** review_priority 영역 변경 = ② + ③ **둘 다**(순수 가산 — 독립 시각 겹칠수록 맹점 커버↑). 모든 finding 은 실코드 대조 후 채택(0-A/0-D — 맹신 금지). 검수 = 버그 + 개선아이디어 발굴이지 완료차단 게이트가 아님(**S0만 즉시 차단**).
+**운영:** review_priority 영역 변경 = ② + ③ **둘 다**(순수 가산 — 독립 시각 겹칠수록 맹점 커버↑). **⚠️ 하니스 가동 중 커밋 금지 + 종료 후 `git status/diff` 대조 의무(2026-08-04 실사고: refuter 의 뮤테이션 프로브가 세션 만료로 미복원 → `git add -A` 가 라이브 배선 삭제를 커밋에 쓸어담음 — c017f0e7 오염).** 모든 finding 은 실코드 대조 후 채택(0-A/0-D — 맹신 금지). 검수 = 버그 + 개선아이디어 발굴이지 완료차단 게이트가 아님(**S0만 즉시 차단**).
 
 **보조 채널(역할 구분):** 구현 후 회귀 확인 = `qa` 에이전트(pytest·import·킬스위치 상태) 또는 lead 직접, 수치 검증 = `backtester`(PF/승률/MDD) — 서명/수식 검수(`quant-reviewer`)와 역할 구분.
 

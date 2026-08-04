@@ -94,11 +94,12 @@ def _config(**tuning) -> RuntimeConfig:
     )
 
 
-def _build(tmp_path, config=None, transport=None) -> AssembledRuntime:
+def _build(tmp_path, config=None, transport=None, **build_kwargs) -> AssembledRuntime:
     return build_runtime(
         config or _config(),
         base_path=tmp_path,
         transport=transport or FakeRuntimeTransport(),
+        **build_kwargs,
     )
 
 

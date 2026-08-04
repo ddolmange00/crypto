@@ -10,13 +10,14 @@ Behaviour is selected by an explicit CLI command, never an env feature toggle (p
                      not a ``manual:`` reason. With ``--metric <namespace>`` it instead releases an
                      OPERATIONAL metric kill (``reducer:`` / ``recovery:`` / ``worker_critical:``) —
                      the escape hatch for a system-degradation latch. Financial/rate breaches
-                     (``daily_loss:`` / ``drawdown:`` / ``entry_rate:`` / ``add_rate:``) are never
+                     (``daily_loss:`` / ``entry_rate:`` / ``add_rate:``) are never
                      clearable here.
 
 WHICH KILLS FLATTEN (SSOT = ``infra/kill.DEFAULT_EXIT_FLATTEN_PREFIXES`` — this list is a pointer,
 not a second copy): ``manual:`` is not the only one any more. ``daily_loss:`` ALSO flattens every open
 position, and it releases itself on the next KST day — so a daily-loss kill both blocks entries and
-closes the book, with no operator action available or needed. ``drawdown:`` deliberately does NOT
+closes the book, with no operator action available or needed. (``drawdown:`` was RETIRED on
+2026-08-04 — 영구 잠금 설계; a stored ghost latch self-drains on the next evaluation.) It does NOT
 flatten (it is observed only) until its release path is wired: a flatten gate with no release is a
 permanent deadlock. The freq-kill and system-degradation reasons can never flatten (code-hard veto).
 
@@ -86,7 +87,7 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
             "kill-clear only: release an OPERATIONAL metric kill by reason namespace instead of "
             "the manual axis (allowed: "
             + ", ".join(sorted(OPERATOR_CLEARABLE_METRIC_PREFIXES))
-            + "). Financial/rate breaches (daily_loss:/drawdown:/entry_rate:/add_rate:) are "
+            + "). Financial/rate breaches (daily_loss:/entry_rate:/add_rate:) are "
             "never clearable here."
         ),
     )

@@ -439,6 +439,7 @@ def build_runtime(
     macro_collector: Optional[MacroContextCollector] = None,
     strategy_ids: Optional[Collection[str]] = None,
     playbook: Optional[ManagementPlaybook] = None,
+    quarter_cooloff_seconds: Optional[float] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
 
@@ -956,7 +957,13 @@ def build_runtime(
         # S2a quarter-boundary cooloff: the operator dial resolved here (None = un-tuned = the
         # watcher's own default), threaded through the watch tick to ``watch_leg`` — registering
         # the key without this injection would be a dead dial (C7 class).
-        quarter_cooloff_seconds=config.numeric_tuning.get(ENTRY_QUARTER_COOLOFF_SECONDS_KEY),
+        # 명시 override(코드 seam — 0.0 허용) > 운영자 다이얼 > watcher 기본값. 0.0 은 봉경계
+        # 정렬 하네스(리플레이) 전용이라 다이얼 bounds 가 의도적으로 표현하지 못한다.
+        quarter_cooloff_seconds=(
+            quarter_cooloff_seconds
+            if quarter_cooloff_seconds is not None
+            else config.numeric_tuning.get(ENTRY_QUARTER_COOLOFF_SECONDS_KEY)
+        ),
     )
 
     boot = AppBoot(

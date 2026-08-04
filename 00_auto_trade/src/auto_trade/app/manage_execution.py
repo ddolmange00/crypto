@@ -699,6 +699,13 @@ class ManageLeaseStore(Protocol):
 class SnapshotSource(Protocol):
     def latest(self) -> Mapping[str, SymbolSnapshot]: ...
 
+    # PIT-bounded view (결정시계 미래 프레임 차단) — S1b range-vol 축이 요구한다. 프로덕션 구현은
+    # ``app/snapshot_registry.CoherentSnapshotRegistry.current``; 이 메서드가 없는 소스에서 축은
+    # 조용히가 아니라 **debug 로그와 함께** 기권한다(_range_vol_pct).
+    def current(
+        self, watermark: datetime, *, max_age_seconds: Optional[float] = None
+    ) -> Mapping[str, SymbolSnapshot]: ...
+
 
 @dataclass(frozen=True)
 class _Outcome:
@@ -1111,6 +1118,7 @@ class ManageExecutionPipeline:
         """
         reader = getattr(self._snapshot_source, "current", None)
         if not callable(reader):
+            logger.debug("range vol axis abstains: snapshot source has no PIT current() surface")
             return None
         try:
             snapshot = reader(as_of).get(symbol)

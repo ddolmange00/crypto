@@ -214,3 +214,87 @@ def test_range_vol_curve_is_clamped_above_100():
     from auto_trade.risk.hazard_sizing_policy import range_vol_size_multiplier
 
     assert range_vol_size_multiplier(150.0) == pytest.approx(0.5)  # 축 단독 최대 축소 = x0.5 고정
+
+
+# ── 2026-08-04 deep-review 채택분 잠금 (뮤테이션 유실 사고 + 조립 계약) ──
+
+
+def test_entry_call_site_threads_the_intent_symbol_source_lock():
+    """소스 잠금: 검수 하니스의 뮤테이션 프로브가 로그인 만료로 죽으며 이 스레딩을 지운 채
+    남겼고, 전체 스위트가 그걸 **못 잡았다**(2026-08-04 실사고 — c017f0e7 에 오염 커밋).
+    행동 테스트는 직접 주입이라 조립 호출부의 회귀를 못 보므로, 호출부 리터럴을 잠근다."""
+    import pathlib
+
+    source = pathlib.Path("00_auto_trade/src/auto_trade/app/entry_execution.py").read_text()
+    assert "self._event_scaled_limits(now, symbol=intent.symbol)" in source, (
+        "entry 레인이 심볼을 스레딩하지 않으면 S1b 4번째 축이 전 진입에서 조용히 1.0 이 된다"
+    )
+
+
+def test_bootstrap_resolves_the_quarter_cooloff_dial_and_the_override_seam(tmp_path):
+    """조립 계약: ①다이얼이 RuntimeTicks 까지 실제로 흐른다 ②명시 override(0.0 — 다이얼이
+    표현 못 하는 봉정렬 하네스 seam)가 다이얼보다 우선한다. (같은 뮤테이션 유실 사고에서
+    bootstrap 주입이 지워졌었다 — 워킹트리에서 발견·복구.)"""
+    from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+
+    config = RuntimeConfig(
+        mode=RuntimeMode.SHADOW,
+        numeric_tuning={"entry.quarter_cooloff_seconds": 7.0},
+    )
+    assembled = _build(tmp_path, config=config)
+    assert assembled.ticks._quarter_cooloff_seconds == 7.0
+
+    overridden = _build(
+        tmp_path / "b", config=config, quarter_cooloff_seconds=0.0
+    )
+    assert overridden.ticks._quarter_cooloff_seconds == 0.0
+
+
+def test_tuning_key_constant_is_registered_mirror_lock():
+    """키 문자열 3곳(상수·config 등록·example) 중 상수↔등록의 표류를 잠근다."""
+    from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
+    from auto_trade.infra.config import NUMERIC_TUNING_KEYS
+
+    assert ENTRY_QUARTER_COOLOFF_SECONDS_KEY in NUMERIC_TUNING_KEYS
+
+
+def test_worst_case_four_axis_composite_is_exactly_one_sixteenth():
+    """합성 최악값 잠금(deep-review): 4축 전부 최악 = 0.5⁴=0.0625 — 3축 시절(0.125)의 절반.
+    이 값이 venue 최소명목 거부 밴드를 배가시킨다는 사실이 hazard 모듈 docstring 에 기록돼
+    있고, 5번째 축을 얹으려는 세션은 이 테스트가 먼저 멈춰 세운다."""
+    from datetime import datetime, timezone
+
+    from auto_trade.observe.event_window import (
+        EventWindow,
+        EventWindowFact,
+        EventWindowSourceStatus,
+    )
+    from auto_trade.observe.macro_calendar import EventKind
+    from auto_trade.observe.news_severity import NewsSeverity
+    from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
+
+    now = datetime.now(timezone.utc)
+    release = EventWindowFact(
+        available_at=now,
+        source_status=EventWindowSourceStatus.OK,
+        window=EventWindow.RELEASE,
+        resolved_at=now,
+        published_at=now,
+        event_kind=EventKind.FOMC,
+        event_label="FOMC",
+        scheduled_at=now + timedelta(hours=1),
+    )
+
+    class _Regime:
+        percentile = 1.0
+
+    class _Context:
+        news_severity = NewsSeverity.CRITICAL
+
+        def level_regime(self, symbol):
+            return _Regime()
+
+    worst = hazard_size_multiplier(
+        event_window=release, macro_context=_Context(), range_vol_pct=100.0
+    )
+    assert worst == pytest.approx(0.0625)

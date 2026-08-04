@@ -742,7 +742,7 @@ class EntryExecutionPipeline:
             feasibility=feasibility,
             portfolio=portfolio,
             bracket=bracket,
-            limits=self._event_scaled_limits(now),
+            limits=self._event_scaled_limits(now, symbol=intent.symbol),
             now=now,
             # PIT availability bound for the durable 06 verdict (codex S0): the decision book can be
             # RECEIVED after this tick's ``now`` (the DOC-LOCK above notes the feasibility carries the
@@ -1089,7 +1089,7 @@ class EntryExecutionPipeline:
         Composition + per-axis fault isolation live in the policy module
         (``hazard_size_multiplier``) so the manage ADD lane consumes the identical policy — a second
         copy is how "scale-in kept full size through a FOMC release" happens. This method owns only
-        the two READS, each isolated so a fault in one lane cannot silence the other.
+        the three READS (event window · macro context · range-vol percentile), each isolated so a fault in one lane cannot silence the other.
 
         Fail-soft everywhere: any fault leaves that axis at 1.0 — a hazard read must never be able to
         block entries by throwing.

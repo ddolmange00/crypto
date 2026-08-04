@@ -61,8 +61,14 @@ The fix is to scale the RISK SIDE by the same multiplier (``style_base_r`` and t
 
     stop_fraction = (m·risk_fraction) / (m·target_notional) = risk_fraction / target_notional
 
-Consequences, stated plainly: entry ADMISSIBILITY is byte-unchanged (same stop geometry, same fee
-floor in R, same deny/allow verdicts) and an entry bound by its per-trade R budget is exactly ``m``
+Consequences, stated plainly: RATIO-derived admissibility is byte-unchanged (same stop geometry,
+same fee floor in R). NOT unchanged (2026-08-04 deep-review 정직화): ABSOLUTE floors still apply to
+the shrunken order — venue MIN_NOTIONAL (``below_venue_minimum``) and the dust guard
+(``hazard_shrunk_to_dust``) can DENY an entry the unshrunk size would have passed. That is the
+deliberate loud-refusal of an order too small to place, recorded with its reason — but it means the
+worst-case composed multiplier (4 axes -> 0.0625) doubles the equity band in which a min-notional
+deny can occur vs the 3-axis era (0.125). Adding a 5th axis would double it again; weigh that here,
+not in the consumer and an entry bound by its per-trade R budget is exactly ``m``
 times smaller, because ``risk_cash`` scales by ``m`` at an unchanged stop distance.
 
 Stated exactly (HF-3 §3-N correction — the earlier unconditional "exactly ``m`` times smaller" was

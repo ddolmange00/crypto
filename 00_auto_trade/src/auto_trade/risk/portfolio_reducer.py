@@ -374,8 +374,9 @@ class SqlitePortfolioSnapshotStore:
                     # from every downstream reading. (2026-08-04: the ``drawdown:limit`` KILL
                     # this comment once armed is RETIRED — 영구 잠금 설계, 대표님 지시. The
                     # integrity signal is now the preserved FACT itself: the true
-                    # drawdown_fraction keeps flowing into KillFacts/표시면, and this guard
-                    # reason is persisted for post-hoc audit. Whether the peak reflects a real
+                    # drawdown_fraction keeps flowing into KillFacts, and peak_guard_reason
+                    # is persisted for post-hoc audit (표시 표면 배선은 후속 — 현재 소비자는
+                    # 이 durable 컬럼뿐임을 정직하게 적는다). Whether the peak reflects a real
                     # loss or a corrupt row, preserving + surfacing beats silently discarding.)
                     peak_guard_reason = "peak_sanity_exceeded_preserved"
                 checked_peak = True
