@@ -1038,6 +1038,14 @@ class SqliteScanDispositionStore:
         field bucket), the LAST run recorded at that instant wins, i.e. the most recent knowledge as
         of ``event_time``. Frame-level resolution is available through :meth:`runs` and
         ``first_frame_id`` / ``last_frame_id``.
+
+        ⚠️ EVENT-TIME reconstruction ONLY — NOT a knowledge-time (PIT ``available_at``) read
+        (codex T5, 2026-08-04): the span filter below ignores when each observation became
+        AVAILABLE, so a row whose fact arrived later still appears at its event instant. Fine
+        for offline denominators/diagnostics; NEVER feed this into a live decision or a
+        backtest feature join — a knowledge-time consumer needs a new reader that bounds
+        ``available_at`` (and run compression discards per-observation availability, so that
+        reader would need finer rows).
         """
         instant = _epoch(event_time, "event_time")
         connection = self._connect()

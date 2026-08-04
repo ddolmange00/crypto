@@ -365,6 +365,7 @@ def run_replay(
         warmup_ticks=warmup_ticks,
         tick_count=len(boundaries),
         book_model=book_model,
+        mark_price_interval=mark_price_interval,
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -651,11 +652,20 @@ def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
     # sum(exit initial_risk_cash), attribution/calibration 과 동일식. 구식 fill-grain
     # sum(net_r)은 다구간 청산(playbook partial)에서 리스크 슬라이스 분모가 이중 계상돼
     # 균등 2-leg 청산이면 정확히 2배로 부풀었다. 단일 청산 포지션은 두 식이 항등.
+    # 코호트 정렬 (codex T5 S1 #12): quant report 와 같은 SYSTEM-CLOSE 제외 집합을 쓴다 —
+    # 한 batch 행에서 net-R(driver)과 PF/승률(report)이 다른 거래 집단을 가리키지 않게.
+    from auto_trade.learn.calibration import SYSTEM_CLOSE_REASONS
+
+    open_position_ids = {position.position_id for position in account.open_positions}
     closes_by_position: dict = {}
     for fill in closes:
         closes_by_position.setdefault(fill.position_id, []).append(fill)
     net_rs = []
-    for slices in closes_by_position.values():
+    for position_id, slices in closes_by_position.items():
+        if position_id in open_position_ids:
+            continue  # 부분 청산만 된 미완 포지션 — 트레이드가 아니다(report 와 동일 단위)
+        if any(item.close_reason in SYSTEM_CLOSE_REASONS for item in slices):
+            continue  # 운영 기인 청산 — 전략 코호트 밖(report 와 동일 위생)
         pnls = [item.net_pnl for item in slices]
         risks = [item.initial_risk_cash for item in slices]
         if any(value is None for value in pnls):
@@ -788,6 +798,7 @@ def _run_id(
     warmup_ticks: int,
     tick_count: int,
     book_model: Optional[ModeledBook],
+    mark_price_interval: str,
 ) -> str:
     payload = json.dumps(
         {
@@ -800,6 +811,9 @@ def _run_id(
             # 모델 파라미터가 바뀌면 체결가가 바뀐다 = 다른 런이다. id 에 넣지 않으면 두 성적표가
             # 같은 run_id 아래 같은 store 를 다투게 된다(재현성 축의 구멍).
             "book_model": None if book_model is None else dict(book_model.parameters()),
+            # mark 시리즈 해상도도 판단을 바꾼다 (codex T5 S1 #13, 2026-08-04): 같은 데이터·
+            # 설정으로 1m/5m 을 돌리면 다른 mark 경로 = 다른 런인데 id 가 같아지던 구멍.
+            "mark_interval": mark_price_interval,
         },
         sort_keys=True,
         separators=(",", ":"),

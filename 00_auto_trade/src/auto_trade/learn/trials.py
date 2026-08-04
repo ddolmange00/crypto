@@ -237,6 +237,18 @@ class SqliteTrialLedger:
             ).fetchone()
             if campaign is None:
                 raise RuntimeError("trial campaign does not exist")
+            # HOLDOUT SEAL (codex T5 S1, 2026-08-04): final holdout 을 이미 열람한 캠페인에
+            # trial 을 더 쌓을 수 있으면 "홀드아웃 1회" 규율이 사후 튜닝으로 무력화된다 —
+            # 열람 기록이 있으면 캠페인은 봉인(추가 trial 거부). 같은 트랜잭션 안에서 검사해
+            # 열람과의 경합도 직렬화된다.
+            spent = connection.execute(
+                "SELECT campaign_id FROM holdout_access WHERE campaign_id = ?",
+                (trial.campaign_id,),
+            ).fetchone()
+            if spent is not None:
+                raise RuntimeError(
+                    "campaign is sealed: final holdout was already accessed — no further trials"
+                )
             row = connection.execute(
                 "SELECT * FROM trial_records WHERE trial_id = ?",
                 (trial.trial_id,),

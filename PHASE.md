@@ -16,8 +16,8 @@ tags: [crypto, phase, roadmap, ssot]
 
 | Field | Value |
 |---|---|
-| Active Phase | **Phase 2 — V3 단독 paper-shadow 검증·수익 게이트 (운영 cutover 07-20 05:04, 대표님 지시)** |
-| Immediate next task | 승격용 데이터 누적 전 evidence-capture 계약과 이월 계약(M6·M7·O6·M10·kill counterfactual) 완결 |
+| Active Phase | **Phase 2-R — 봇 정지·Replay Lab 우선 (대표님 2026-08-01: "전략 다 내리고 백테스팅 프로그램 먼저 — 백테스트로 전략 하나하나 재수립"). 상시 가동은 앱 수명주기 결합(2026-08-04, CHECKLIST 행 16)으로 대체 — 앱 켤 때만 관측모드** |
+| Immediate next task | Replay Lab 캠페인(`01_flow_V3/PLAN.md` §4 실행 큐 = `11_replay`) — 새 컴퓨터 도입 후 5년 백테스트 → 통과 전략 로스터 재수립 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |

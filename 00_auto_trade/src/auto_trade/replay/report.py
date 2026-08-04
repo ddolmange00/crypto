@@ -1283,8 +1283,8 @@ def _warnings(
         warnings.append(
             (
                 "incomplete_trade_economics",
-                f"{incomplete}건은 청산 체결 일부에 net_pnl/net_r 이 비어 있어 경제가 부분 "
-                "사실입니다(그 트레이드의 R 은 남은 체결만의 합입니다).",
+                f"{incomplete}건은 청산 체결 일부에 net_pnl/risk 가 비어 있어 경제가 부분 "
+                "사실입니다(그 트레이드의 net-R 은 부분 합으로 부풀리지 않고 미기록 처리).",
             )
         )
     if funnel.open_positions_at_end:
