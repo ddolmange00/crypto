@@ -111,6 +111,14 @@ class ObservationSnapshotRow:
     # ``null`` member = that reading ABSTAINED on this frame (window shorter than the smoothing
     # period, or no usable prior distribution for the percentile).
     range_vol_json: Optional[str] = None
+    # Additive (DC-4, 2026-08-04): the per-timeframe trend direction facts (EMA stack values +
+    # ATR-normalized slope) the snapshot carried, summarized by the scan lane on the same mirror
+    # contract — the values are ``SymbolSnapshot``'s own ``trend_facts``, never re-derived here.
+    # This closes the "computed every scan, persisted nowhere" orphan (grok T1 finding 1): the
+    # block's live distribution is unmeasured, and recording it here is the precondition for any
+    # future 03/08 consumer. Same two-level absence rule: ``None`` = predates the column / nothing
+    # supplied; a JSON ``null`` member = that EMA/slope ABSTAINED on this frame (short window).
+    trend_json: Optional[str] = None
 
 
 def _epoch(value: datetime, name: str) -> float:
@@ -173,6 +181,7 @@ class SqliteObservationSnapshotStore:
                     levels_json TEXT NOT NULL,
                     bar_flow_json TEXT,
                     range_vol_json TEXT,
+                    trend_json TEXT,
                     UNIQUE (symbol, observed_at)
                 );
                 """
@@ -194,7 +203,7 @@ class SqliteObservationSnapshotStore:
             row["name"]
             for row in connection.execute("PRAGMA table_info(observation_snapshots)").fetchall()
         }
-        for column in ("bar_flow_json", "range_vol_json"):
+        for column in ("bar_flow_json", "range_vol_json", "trend_json"):
             if column not in columns:
                 connection.execute(
                     f"ALTER TABLE observation_snapshots ADD COLUMN {column} TEXT"
@@ -219,6 +228,7 @@ class SqliteObservationSnapshotStore:
         mark_price: Optional[float] = None,
         bar_flow_json: Optional[str] = None,
         range_vol_json: Optional[str] = None,
+        trend_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
 
@@ -242,8 +252,9 @@ class SqliteObservationSnapshotStore:
                 INSERT OR IGNORE INTO observation_snapshots (
                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
                     regime, overlays, condition_evidence, condition_revision,
-                    level_book_quality, levels_json, bar_flow_json, range_vol_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    level_book_quality, levels_json, bar_flow_json, range_vol_json,
+                    trend_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     normalized,
@@ -260,6 +271,7 @@ class SqliteObservationSnapshotStore:
                     str(levels_json),
                     None if bar_flow_json is None else str(bar_flow_json),
                     None if range_vol_json is None else str(range_vol_json),
+                    None if trend_json is None else str(trend_json),
                 ),
             )
             return cursor.rowcount > 0
@@ -393,6 +405,7 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
         # rather than a silent fallback — a recorded summary is never turned into None by this branch.
         bar_flow_json=row["bar_flow_json"] if "bar_flow_json" in row.keys() else None,
         range_vol_json=row["range_vol_json"] if "range_vol_json" in row.keys() else None,
+        trend_json=row["trend_json"] if "trend_json" in row.keys() else None,
     )
 
 

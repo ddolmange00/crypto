@@ -261,10 +261,14 @@ def _true_ranges(candles: Sequence[CandleBar]) -> List[float]:
     ]
 
 
-def _atr_pct_series(candles: Sequence[CandleBar]) -> List[Tuple[int, float]]:
-    """``(candle_index, ATR(14)/close)`` per bar — simple-mean ATR, parity with
-    ``vol_state.py::_atr_pct_series`` (:72-89). ``candle_index`` is the close bar the
-    ratio is normalised against, so the hysteresis timeline maps back to close_times."""
+def _sma_atr_pct_series(candles: Sequence[CandleBar]) -> List[Tuple[int, float]]:
+    """``(candle_index, SMA-ATR(14)/close)`` per bar — SIMPLE-MEAN ATR, deliberately NOT
+    ``indicators.wilder_atr``. The VOL_SHOCK enter/exit percentiles (85/70) were censused
+    on this SMA form (legacy ``vol_state.py::_atr_pct_series`` :72-89 parity), so the
+    formula and the thresholds move together or not at all; never cross-compare these
+    ratios with the Wilder-ATR tree (cascade/trend/weapons). ``candle_index`` is the
+    close bar the ratio is normalised against, so the hysteresis timeline maps back to
+    close_times."""
     trs = _true_ranges(candles)
     if len(trs) < _ATR_PERIOD:
         return []
@@ -302,7 +306,7 @@ def _vol_shock_timeline(
     """Bar-by-bar VOL_SHOCK hysteresis over the full ATR% series (stateful, seeded from
     the oldest bar). Bars with fewer than ``_VOL_MIN_SAMPLE`` prior samples are not
     evaluable (state stays OFF — such bars are always a leading prefix)."""
-    series = _atr_pct_series(candles)
+    series = _sma_atr_pct_series(candles)
     values = [value for _, value in series]
     timeline: List[_VolBar] = []
     state = False

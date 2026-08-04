@@ -353,6 +353,40 @@ def _summarize_range_vol(snapshot: SymbolSnapshot) -> Optional[dict]:
     }
 
 
+def _summarize_trend(snapshot: SymbolSnapshot) -> Optional[dict]:
+    """The snapshot's per-timeframe DC-4 trend facts as a JSON dict (observation mirror).
+
+    One entry per timeframe the snapshot derived facts for, quoting ``TrendFacts`` VERBATIM —
+    EMA stack values by period plus the ATR-normalized least-squares slope. The scan lane
+    summarizes, it never re-derives (the single EMA/slope definition already ran inside
+    ``observe/builder`` over exactly the closed window the snapshot exposes).
+
+    Why this plane (2026-08-04, grok T1 finding 1): the trend block was computed every scan
+    with zero consumers AND zero persistence — a fully orphaned derivation. Recording it here
+    gives the block the same durable-sample role as the DC-2 flow / S1a range-vol summaries:
+    its live distribution has to exist on disk before any 03/08 judgment can be built on it.
+    A member serialized as ``null`` means that EMA/slope ABSTAINED on this frame (window
+    shorter than its period/lookback); the whole value is ``None`` (SQL NULL) only when the
+    snapshot derived no trend facts at all.
+    """
+    if not snapshot.trend_facts:
+        return None
+    return {
+        timeframe.value: {
+            "ema": {
+                str(period): value
+                for period, value in zip(facts.ema_periods, facts.ema_values)
+            },
+            "slope_lookback": facts.slope_lookback,
+            "slope_atr_per_bar": facts.slope_atr_per_bar,
+            "window_bars": len(snapshot.candles.get(timeframe, ())),
+        }
+        for timeframe, facts in sorted(
+            snapshot.trend_facts.items(), key=lambda item: item[0].value
+        )
+    }
+
+
 def _default_clock() -> Tuple[datetime, float]:
     """Single wall+monotonic clock reading (one instant) for one snapshot."""
     return datetime.now(timezone.utc), time.monotonic()
@@ -1261,7 +1295,9 @@ class ScanPipeline:
         DC-2 per-timeframe order-flow facts (taker imbalance / delta z / CVD 빗각 / price-vs-CVD
         rank gap) the snapshot derived — the durable sample the unmeasured flow distribution needs —
         and the S1a per-timeframe OHLC range-volatility facts (GK / RS width + the GK percentile), the
-        same durable-sample role for the unmeasured volatility distribution.
+        same durable-sample role for the unmeasured volatility distribution, and the DC-4
+        per-timeframe trend facts (EMA stack + ATR-normalized slope) — same durable-sample role,
+        wired 2026-08-04 to close the computed-but-never-persisted orphan.
         Retention prunes the rolling floor at most once per configured interval. Any store error is
         logged and swallowed: an observation-summary append must never abort a scan tick.
         """
@@ -1274,6 +1310,7 @@ class ScanPipeline:
             overlays = ",".join(sorted(overlay.value for overlay in conditions.overlays))
             bar_flow = _summarize_bar_flow(snapshot)
             range_vol = _summarize_range_vol(snapshot)
+            trend = _summarize_trend(snapshot)
             store.record(
                 snapshot.symbol,
                 snapshot.coherent_watermark,
@@ -1291,6 +1328,7 @@ class ScanPipeline:
                 levels_json=json.dumps(_summarize_levels(level_book, mark_value)),
                 bar_flow_json=None if bar_flow is None else json.dumps(bar_flow),
                 range_vol_json=None if range_vol is None else json.dumps(range_vol),
+                trend_json=None if trend is None else json.dumps(trend),
             )
             config = self._observation_snapshot_config
             store.maybe_prune(

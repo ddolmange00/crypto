@@ -1719,7 +1719,8 @@ def _axis(label, value, read, lean="neutral", raw=None):
 def _basis_axis(symbol: str):
     d = _get_json(f"{_PUBLIC_REST}/fapi/v1/premiumIndex?symbol={symbol}")
     mark, index = float(d["markPrice"]), float(d["indexPrice"])
-    funding = float(d.get("lastFundingRate") or 0.0)
+    # 결측=실패(0% 중립 위장 금지) — KeyError 가 _cached_or_failure 로 올라가 사유로 표면화된다.
+    funding = float(d["lastFundingRate"])
     bp = (mark - index) / index * 1e4
     lean = "short" if bp > 5 else "long" if bp < -5 else "neutral"
     read = ("선물이 현물보다 비쌈(콘탱고) — 롱 과열 쪽" if bp > 5
@@ -1745,7 +1746,10 @@ def _lsr_axes(symbol: str):
     axes.append(_axis("개미 롱/숏 비율(LSR)", f"{ratio:.2f}", read, lean, raw=ratio))
     t = _get_json(f"{_PUBLIC_REST}/futures/data/topLongShortPositionRatio?symbol={symbol}&period=5m&limit=1")
     top = float(t[0]["longShortRatio"])
-    gap = math.log(ratio / top) if ratio > 0 and top > 0 else 0.0
+    if ratio <= 0 or top <= 0:
+        # 비정상 비율을 괴리 0(정렬)으로 위장하지 않는다 — 실패 사유로 표면화.
+        raise ValueError(f"non-positive LSR ratio (global={ratio}, top={top})")
+    gap = math.log(ratio / top)
     g_read = ("개미가 상위 트레이더보다 롱에 몰림 — 개미 편향 경계" if gap > 0.15
               else "개미가 상위 트레이더보다 숏에 몰림 — 개미 편향 경계" if gap < -0.15
               else "개미-상위 포지션 정렬(괴리 작음)")
@@ -1828,8 +1832,12 @@ def _kimchi_axis(symbol: str):
 
 def _fng_axis():
     d = _get_json("https://api.alternative.me/fng/?limit=1")
-    row = (d.get("data") or [{}])[0]
-    value = int(row.get("value") or 0)
+    rows = d.get("data") or []
+    if not rows:
+        raise ValueError("fng payload has no data rows")
+    # 결측=실패(0=극단공포 위장 금지) — KeyError 가 실패 사유로 표면화된다.
+    value = int(rows[0]["value"])
+    row = rows[0]
     lean = "long" if value <= 20 else "short" if value >= 80 else "neutral"
     read = ("극단 공포(≤20) — 역발상 매수 구간으로 자주 언급" if value <= 20
             else "극단 탐욕(≥80) — 고점 경계" if value >= 80
@@ -2058,7 +2066,12 @@ _TOD_MIN_BUCKET_SAMPLES = 20
 
 
 def _gk_variance(bar: dict) -> float | None:
-    """Garman-Klass 봉 분산 = 0.5·ln(H/L)² − (2ln2−1)·ln(C/O)² (1980 추정량)."""
+    """Garman-Klass 봉 분산 = 0.5·ln(H/L)² − (2ln2−1)·ln(C/O)² (1980 추정량).
+
+    수식 SSOT = ``auto_trade.observe.indicators.garman_klass_variance`` — 그쪽은 검증된
+    ``CandleBar`` 전용이라(불변식이 H≥max(O,C) 등을 보장) raw REST dict 를 받는 이 데스크
+    래퍼가 입력 검증(`_finite`·양수)을 대신 진다. 수식·상수(2ln2−1)는 동일해야 하며,
+    수식을 고치면 양쪽을 함께 고친다(교차 참조 잠금, 2026-08-04 grok T1 #12)."""
     values = (bar.get("o"), bar.get("h"), bar.get("l"), bar.get("c"))
     if not all(_finite(x) and float(x) > 0 for x in values):
         return None
@@ -2085,12 +2098,16 @@ def _tod_gk_profile(bars: list[dict]) -> dict[int, float] | None:
 
 
 def _midrank_percentile(values: list[float], target: float) -> float | None:
-    """midrank 백분위(0~100) = (작은 개수 + 동률의 절반) ÷ 전체 × 100."""
+    """midrank 백분위(0~100) — 본체는 봇 SSOT ``observe.indicators.midrank_percentile`` 위임.
+
+    빈 입력 계약만 데스크가 더 엄격하다: 봇은 레거시 패리티로 50.0 을 반환하지만(호출부가
+    min-sample 게이트로 방어) 데스크는 ``None``(0.0≠미상 — 빈 분포에 중위 백분위를 제조하지
+    않는다). 이 앞단 가드 뒤로는 한 정의만 존재한다(중복 수식 제거, 2026-08-04 grok T1 #12)."""
     if not values:
         return None
-    less = sum(1 for v in values if v < target)
-    equal = sum(1 for v in values if v == target)
-    return 100.0 * (less + 0.5 * equal) / len(values)
+    from auto_trade.observe.indicators import midrank_percentile
+
+    return midrank_percentile(values, target)
 
 
 def _tod_volatility_axis(symbol: str):
