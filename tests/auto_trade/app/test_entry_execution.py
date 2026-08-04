@@ -1463,3 +1463,31 @@ def test_band_recheck_is_mid_semantics_not_far_touch(tmp_path):
     report2 = harness2.pipeline.run_once(NOW)
     assert report2.band_drifted == 1
     assert report2.filled == 0
+
+
+def test_fill_book_outside_the_band_is_abandoned_not_filled(tmp_path):
+    """codex T4 S1(2026-08-04): 결정북 mid 검사(BAND_DRIFTED)는 fresh 경로 전용이고 집행 depth
+    는 별도의 늦은 읽기다 — 존을 이탈한 집행북 체결이 드리프트 비율(스톱이 멀면 소값)만으로는
+    안 잡힌다. 체결 직전 집행북 mid 가 밴드 밖이면 형제 재검들과 동일하게 terminal abandon.
+    결정 quote(ask 100.1)는 밴드 [99,101] 안 → 첫 관문 통과, 집행북 mid ≈ 101.6 → 이탈."""
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _drift_book(101.7, NOW + timedelta(seconds=3))],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+    assert (state, reason) == ("denied", "entry_band_departed_at_fill")
+    assert reservation_state == "released"
+    assert harness.effect_store.read_shadow_account().open_positions == ()

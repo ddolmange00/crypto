@@ -50,10 +50,13 @@ Consume policy (each is a terminal disposition of the intent for this attempt):
     denies the CLAIMED outbox and releases the reservation. Either way the intent is consumed
     (the DENIED outbox row can never advance; retry is pointless).
   * FILLED        — the full shadow fill was recorded and protection placed; consumed.
-  * ZERO_FILL     — the single-shot market fill was incomplete (thin book; X7 partial
-    handling is deferred), so the entry backs out: a terminal zero-fill event releases the
-    reservation via the existing transition (RESERVED -> RELEASE_PENDING) and the intent is
-    consumed. No shadow position is opened.
+  * ZERO_FILL     — the aggressive simulator raises on an EMPTY book, so a literal zero
+    fill is unreachable from it; this outcome now names the fill-time re-check abandons
+    (risk facts unreadable / wrong-side / band departed / drift exceeded / fee floor). A
+    genuinely INCOMPLETE single-shot fill is recorded as PARTIALLY_FILLED — a REAL position
+    with protection for the executed units (the capacity gate caps the order off the
+    decision book, so a moved execution book can under-fill; deleting that fill would
+    starve calibration). (독스트링 드리프트 정정, grok T4 S3 2026-08-04.)
   * DEFERRED      — a crash landed between the prepare and claim commits, leaving a
     prepared-but-unclaimed effect whose order clock cannot be reproduced to re-claim; NOT
     consumed. The unclaimed READY reservation is released by ``reap_expired_reservations``
@@ -927,6 +930,35 @@ class EntryExecutionPipeline:
                 intent.side.value,
                 fill.average_fill_price,
                 approved_stop,
+            )
+            return None
+        # BAND FENCE AT THE EXECUTING BOOK (codex T4 S1, 2026-08-04): the decision-time mid check
+        # (``_prepare_and_claim``'s BAND_DRIFTED hold) covers only the FRESH path and only the
+        # decision book — a CLAIMED+PREPARED crash-resume re-enters here without it, and the
+        # execution depth is a separate later read the drift ratio alone cannot police (a fill
+        # above the zone with a far stop measures a small drift and sails through). Same predicate,
+        # same operand discipline as the decision check: the market's location (executing book mid)
+        # must still be inside the zone the strategy priced. Post-claim, the refusal is terminal
+        # (abandon) like its sibling fill-time re-checks — the leg's next qualifying closed bar
+        # mints the retry, not this claimed order.
+        exec_mid = (book.bids[0].price + book.asks[0].price) / 2.0
+        if not intent.entry_band.low <= exec_mid <= intent.entry_band.high:
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id,
+                accepted_at,
+                lease,
+                forced_reason="entry_band_departed_at_fill",
+            )
+            if reason is None:
+                raise RuntimeError("claimed entry band-departure deny did not abandon")
+            logger.info(
+                "entry fill abandoned: %s %s executing-book mid %.8g outside band [%.8g, %.8g] "
+                "(band_departed_at_fill)",
+                intent.symbol,
+                intent.side.value,
+                exec_mid,
+                intent.entry_band.low,
+                intent.entry_band.high,
             )
             return None
         drift = fill_risk_drift(

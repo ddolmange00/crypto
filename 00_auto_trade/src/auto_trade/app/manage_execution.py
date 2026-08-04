@@ -5859,7 +5859,24 @@ class ManageExecutionPipeline:
         """
         stop_coid = f"mng-add-protect:{add_coid}"
         if self._effect_store.outbox_state(stop_coid) is not None:
-            return  # already armed for this ADD (crash replay) — idempotent no-op
+            # STATE-MACHINE PARITY with ``_arm_one_stop`` (T4 투어 2026-08-04, grok·codex 합치):
+            # an outbox row alone does NOT prove the leg is protecting — prepare_management writes
+            # the row and a PREPARED projection together, so a crash between prepare and the NEW
+            # record left this arm permanently PREPARED under the old blanket early-return (the
+            # one lane that treated the row as a proxy for "armed"). Branch on projection state:
+            if self._leg_is_armed(stop_coid):
+                return  # genuinely live resting stop (crash replay) — idempotent no-op
+            if self._leg_is_terminal(stop_coid) or self._leg_is_unknown(stop_coid):
+                # Same decline contract as ``_arm_one_stop``: never revive a terminal coid and
+                # never blind-place over an unproven ack — the PROTECTION_DEBT -> REARM path
+                # recovers with a fresh coid next tick.
+                logger.warning(
+                    "add protective leg %s on re-arm (fresh-coid REARM recovers) coid=%s",
+                    "terminal" if self._leg_is_terminal(stop_coid) else "UNKNOWN",
+                    stop_coid,
+                )
+                return
+            # merely PREPARED (prepare-crash): fall through and COMPLETE the placement.
         position = self._fresh_position(intent.position_id)
         if position is None:
             return  # position closed between fill and re-arm — nothing to protect

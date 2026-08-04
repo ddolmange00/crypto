@@ -259,8 +259,11 @@ class PositionRisk:
         )
         for name in ("quantity", "entry_price", "mark_price"):
             _positive(getattr(self, name), name)
-        if self.leverage < 1:
-            raise ValueError("position leverage must be positive")
+        # 유한성까지 강제 (codex T4 S3): ``+inf`` 는 ``< 1`` 을 통과해 initial_margin=0 으로
+        # 기존 포지션 증거금을 과소계상했다(현 조립 경로는 int(inf) 예외로 미유입 — 모델
+        # 계층 불변식 누락만 봉합).
+        if not math.isfinite(self.leverage) or self.leverage < 1:
+            raise ValueError("position leverage must be finite and positive")
         if self.stop_price is not None:
             _positive(self.stop_price, "stop_price")
             if self.side is Side.LONG and self.stop_price >= self.mark_price:
@@ -270,6 +273,13 @@ class PositionRisk:
 
     @property
     def risk_cash(self) -> Optional[float]:
+        """MARK 기준 잔여 리스크 = ``quantity × |mark − stop|`` (MTM 관점).
+
+        같은 이름의 다른 정의와 혼동 금지 (grok T4 S2, 2026-08-04): ADD 블렌드 예산의
+        ``existing_leg_risk_cash``(risk/management.py)는 **엔트리 기준** ``qty × max(entry−stop, 0)``
+        이다 — winner(마크≫스톱)에서 heat 는 이 마크 기준으로 크게(보수), ADD 예산은 엔트리
+        기준으로 작게 잡히는 것이 각 축의 의도다(heat=현재 노출 MTM, ADD=초기 1R 예산 소모).
+        어느 쪽 수식을 바꾸면 반드시 두 자리를 함께 판정한다."""
         if self.stop_price is None:
             return None
         return self.quantity * abs(self.mark_price - self.stop_price)
