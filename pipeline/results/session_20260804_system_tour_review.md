@@ -247,6 +247,20 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   `data/replay/runs` 707MB(재생성 가능 런 스토어). 근본 처분(외장 이전·데이터셋 정리 기준)은
   대표님 결정 필요 — 여유 4GB 미만은 가동 중 봇·데스크의 sqlite 쓰기에 위험.
 
+## 후속 슬라이스 2차 (2026-08-05 심야 — 대표님 "새 컴퓨터 전 코드 완결·codex 와 같이")
+
+- **자동 reverse 계열 전면 철거**(`22045260`) — 기각 결정(SYSTEM_AUDIT §12-A) 이행. 1,785줄+
+  결합 전수(entry P2-M6 게이트·manage 생산 9메서드·bootstrap·고아 infra API 3종)·전용 테스트
+  3파일 제거, 잔여 참조 0 실측. 부수 실사고 1건(블록 삭제가 인접 @staticmethod 삼킴) 즉시 복구.
+- **04-6 setup dedup Phase 1**(`ea733d29`) — **codex 분업**: codex 설계조사(실측 12,132행 증식·
+  전이 규칙·B 권고) → lead 구현(원자 supersede·typed 결과·geometry_digest·컬럼 승격+12k 백필)
+  → codex 적대 검수(진행 중 — 회신 후 3분류·보완). 진행 시나리오 보존·pristine 만 정리라 손실
+  가능 삭제 0. scan stored 계측 재정의.
+- **Phase 2 예정**: 아비터 배선(watch 2단계 pure-eval→decide→선별 CAS + feasibility/edge port
+  추출) — codex 조사서 §4 계획 채택, dedup 검수 회신 반영 후 착수.
+- **iCloud 백업 이전**(대표님 승인 실행): 원장 스냅샷 67MB + 데이터셋 22GB 전량 업로드·로컬
+  해제 진행(22,087→60 파일 잔여) — 여유 3.8→13GiB 회복.
+
 ## 판정 원칙 메모
 
 - 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이
