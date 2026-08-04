@@ -895,8 +895,9 @@ def run_manage_tick(
     zone_facts = classify_judgment_zone_situations(frame)
     # P2-M6 ① SECONDARY support. Elected ONCE here (elect_secondary_read is the election SSOT) and
     # reused below for the add geometry / leg permission, so the fact and its geometry can never
-    # disagree about WHICH secondary signal fired (§3-J). SAME relation only — OPPOSITE is the
-    # reverse lifecycle's and CORRELATED is 06's cluster budget (manage/secondary.py). The fact's
+    # disagree about WHICH secondary signal fired (§3-J). SAME relation only — OPPOSITE 는 별도
+    # 신규 진입 판단(자동 reverse 는 2026-07-29 기각·철거)이고 CORRELATED 는 06 클러스터 예산
+    # (manage/secondary.py). The fact's
     # base action is HOLD, so on its own it changes nothing; it becomes an ADD only when conviction
     # permits the P5 alternate AND the geometry/permission below resolve.
     secondary_read = elect_secondary_read(

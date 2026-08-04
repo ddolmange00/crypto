@@ -3981,35 +3981,6 @@ def test_the_decision_path_availability_must_stay_replay_stable(tmp_path) -> Non
         assembled.event_ledger.append(deferred)
 
 
-def test_s4_softened_reversal_does_not_open_a_reverse_proposal() -> None:
-    # S4: a conviction-SOFTENED reversal (PARTIAL_EXIT alternate) deliberately keeps the position,
-    # so the opposite-side permission chain must NOT open. The gate sits before any port/store
-    # access, so a sentinel port object proves the early return.
-    from types import SimpleNamespace
-
-    from auto_trade.app.manage_execution import ManageExecutionPipeline
-    from auto_trade.manage.models import ManageAction, Situation
-
-    pipeline = object.__new__(ManageExecutionPipeline)
-    pipeline._reverse_proposal_port = object()  # any attribute access past the gate would raise
-
-    def _plan(action):
-        return SimpleNamespace(
-            decision=SimpleNamespace(
-                situation=Situation.REVERSAL_EVIDENCE,
-                action=action,
-                idempotency_key="idem-1",
-            )
-        )
-
-    softened = pipeline._open_reverse_proposal(_plan(ManageAction.PARTIAL_EXIT), None, _WATERMARK)
-    assert softened is None  # no proposal, no port touch (sentinel would have raised)
-    with pytest.raises(AttributeError):
-        # The EXIT_ONLY base DOES pass the gate and reaches the port (sentinel raises) — proving
-        # the gate discriminates on the elected ACTION, not the situation alone.
-        pipeline._open_reverse_proposal(_plan(ManageAction.EXIT_ONLY), None, _WATERMARK)
-
-
 def test_a_chartered_position_folds_its_conformance_trough_without_error(tmp_path) -> None:
     # S9 소비 계약 lock (S0 재발 방지 — 검수 실사고): the app fold path once read
     # ``position.position_id`` off ``OpenProtectedPosition`` (no such attribute) — the AttributeError

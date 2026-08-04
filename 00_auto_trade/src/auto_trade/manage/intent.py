@@ -720,8 +720,8 @@ def build_flatten_directive(
     """Assemble the immediate full-flatten directive for a FULL_EXIT / EXIT_ONLY decision.
 
     A market REDUCE close_position for the full open quantity plus a full-close supersede (cancel
-    all protective legs, no re-arm). EXIT_ONLY is also an immediate exit — a reverse re-entry, if
-    any, goes through a fresh 03-07 pipeline (Goal.md §1). Raises on a non-RISK_REDUCE route or an
+    all protective legs, no re-arm). EXIT_ONLY is also an immediate exit — any re-entry (either
+    direction) goes through a fresh 03-07 pipeline (Goal.md §1; 자동 reverse 는 2026-07-29 기각). Raises on a non-RISK_REDUCE route or an
     action outside FULL_EXIT / EXIT_ONLY.
     """
     _require_route(decision, DownstreamRoute.RISK_REDUCE)

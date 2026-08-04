@@ -112,7 +112,7 @@ _POLICY = {
     # gates — the mitigation floor binds it only via co-firing unconditional peers (ADVERSE base
     # PARTIAL rank 3 < TIGHTEN 6 reverts the soften; a clock FULL_EXIT peer wins the election
     # outright, which is election ordering, not the floor). A softened (non-EXIT_ONLY) elect also
-    # does NOT mint a reverse proposal (directive routing + the _open_reverse_proposal belt) —
+    # does NOT trigger any automatic opposite re-entry (자동 reverse 는 2026-07-29 기각·철거) —
     # switching semantics require an actual flatten. Live 발화 0회 today (flow_facts:48); S8's 4th
     # category is the ignition this seam pre-wires (§3-J — 점화 후 배선이 아니라 배선 후 점화).
     Situation.REVERSAL_EVIDENCE: _PolicyEntry(

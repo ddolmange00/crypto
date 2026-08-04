@@ -11,7 +11,8 @@ so the same read can never be classified two ways by two call sites (§3-J duali
   alternate is a planned ADD): a fresh independent signal agreeing with a live position is
   *support*, so at most it upgrades the P5 add lane. It never touches protection or exits.
 * :data:`SecondaryRelation.OPPOSITE` — same symbol, opposite side. Emits NOTHING here. An opposite
-  signal is a REVERSE candidate, owned end-to-end by :mod:`auto_trade.manage.reverse`
+  signal is an OPPOSITE-side observation only — 자동 reverse 는 2026-07-29 기각·철거되어,
+  반대 방향 재진입은 항상 신규 03-07 파이프라인 판단이다
   (terminal-proof lifecycle), because an opposite entry may not exist until the current position is
   provably flat. Emitting any 08 fact for it would smuggle a hedge into the support lane.
 * :data:`SecondaryRelation.CORRELATED` — a DIFFERENT symbol in the SAME correlation cluster. Emits
@@ -377,7 +378,7 @@ def classify_secondary_situations(
     """Emit 0-or-1 ``SECONDARY_SIGNAL_SUPPORTS`` for this tick (pure, SAME relation only).
 
     OPPOSITE and CORRELATED reads produce NO fact (see module docstring — reverse is
-    :mod:`auto_trade.manage.reverse`'s lifecycle, correlation is 06's budget). At most one fact is
+    별도 신규 진입 판단 소관 — 자동 reverse 철거, correlation is 06's budget). At most one fact is
     emitted because the lattice elects one action per tick; the freshest surviving read wins and its
     identity, evidence digest, relation and observed age are journaled on ``evidence_refs``.
 

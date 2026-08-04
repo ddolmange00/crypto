@@ -84,7 +84,6 @@ from auto_trade.infra.observation_snapshots import (
     SqliteObservationSnapshotStore,
 )
 from auto_trade.infra.ownership import SqliteOwnershipStore
-from auto_trade.infra.reverse_store import SqliteReverseProposalStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
@@ -559,12 +558,6 @@ def build_runtime(
     scenario_store = SqliteScenarioStore(main_db)
     ownership_store = SqliteOwnershipStore(main_db)
     authority_store = effect_store.authority_store()
-    # P2-M6 ④ durable reverse plane. Deliberately on ``main_db`` — the SAME file as the effect store
-    # (unlike the learning plane's dedicated file): the terminal proof it persists is derived from
-    # effect-store facts (residual / unknown orders / protective legs), so one file keeps that
-    # observation and its resulting state write on one transaction boundary. Separate MODULE, same
-    # file (the ``AuthorityVersionStore`` pattern, which is likewise bound to ``main_db``).
-    reverse_proposal_store = SqliteReverseProposalStore(main_db)
     # M9-a/M9-b durable attribution plane. It lives on a DEDICATED ``learning_db`` file (NOT main_db),
     # so a learning-sink write never contends for the effect store's write lock — a lock the manage
     # tick's execution truth holds on the critical path. Both stores also use a short connect timeout
@@ -778,10 +771,6 @@ def build_runtime(
         bracket_port=bracket_port,
         lease_store=ownership_store,
         limits=limits,
-        # P2-M6 ⑥ — the reverse gate's durable read/write seam. With no proposal row the gate
-        # returns PASS for every intent, so injecting it is behaviour-preserving until ⑤ opens the
-        # first proposal (monotone-tightening gate).
-        reverse_proposal_port=reverse_proposal_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
@@ -904,8 +893,6 @@ def build_runtime(
         # P2-M6 ①: the SAME cluster map the portfolio snapshot store receives (one SSOT — the
         # relation resolver and 06's cluster budget can never disagree about what is correlated).
         correlation_clusters=_correlation_clusters(config),
-        # P2-M6 ⑤: the SAME durable reverse plane the entry lane's gate reads (one store, one file).
-        reverse_proposal_port=reverse_proposal_store,
         # Replay Lab bundle seam (R1-6): the declarative management manual whose steps overlay the
         # tick plan. ``None`` on the live path (and in every test that does not inject one), where
         # the manage lane never reaches the overlay — byte-identical composition.

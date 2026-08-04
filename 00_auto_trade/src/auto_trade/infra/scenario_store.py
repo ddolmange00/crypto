@@ -777,34 +777,6 @@ class SqliteScenarioStore:
                 )
         return tuple(active)
 
-    def read_scenario_available_at(self, scenario_id: str) -> Optional[datetime]:
-        """The scenario's own birth/availability instant, or ``None`` if the row is gone.
-
-        P2-M6 #2. The reverse gate must compare a candidate opposite entry against the instant its
-        SCENARIO became available — contract 4 says "terminal 이후의 새 **시나리오**만" — and an
-        INTENT's ``created_at`` is a different (later) clock: a pre-exit scenario can mint a brand-new
-        intent, which would then pass a post-terminal test it has no right to pass. This is that
-        seam's single PIT source; a primary-key read, so it costs one index hit per gated intent.
-
-        Returns the row's ``created_at``, which the writer sets from ``candidate.created_at``
-        (:meth:`write_candidate`) — i.e. the frame the scenario was born from. ``None`` when the
-        scenario has been reaped, which the caller must treat as "freshness unprovable" (fail-closed),
-        never as fresh.
-        """
-        scenario_id = scenario_id.strip()
-        if not scenario_id:
-            return None
-        with self._connect() as connection:
-            row = connection.execute(
-                "SELECT created_at FROM scenarios WHERE scenario_id = ?",
-                (scenario_id,),
-            ).fetchone()
-        if row is None:
-            return None
-        available_at = datetime.fromisoformat(str(row["created_at"]))
-        _require_aware(available_at, "stored scenario created_at")
-        return available_at
-
     def read_charter_spec(self, scenario_id: str) -> Optional[ManagementCharterSpec]:
         """The 04-declared charter spec of a stored scenario, or ``None`` (S1).
 

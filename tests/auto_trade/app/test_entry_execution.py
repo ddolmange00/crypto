@@ -344,9 +344,6 @@ def _build(
     effect_store_cls=SqliteEffectStore,
     effect_store_kwargs=None,
     intent=None,
-    # P2-M6 ⑥ passthrough. ``None`` (every existing caller) keeps the pipeline's pre-M6 default, so
-    # the reverse gate is absent and behaviour here is unchanged.
-    reverse_proposal_port=None,
     # S1 charter passthrough. ``None`` (every existing caller) resolves no charter, which is the
     # legacy state — so those tests stay byte-identical.
     charter_book=None,
@@ -393,7 +390,6 @@ def _build(
         bracket_port=_FakeBracketPort(_bracket()),
         lease_store=ownership_store,
         limits=limits if limits is not None else RiskLimits(),
-        reverse_proposal_port=reverse_proposal_port,
         charter_book=charter_book,
         lease_owner_id="executor-entry",
         taker_fee_rate=_TAKER_FEE_RATE,
