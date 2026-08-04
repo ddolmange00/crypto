@@ -225,9 +225,9 @@ def test_invalid_quality_lsr_abstains_without_running_detector() -> None:
 
 
 def test_stale_lsr_bucket_abstains_without_running_detector() -> None:
-    # The 5m-bucket event tolerance is 600s: a 601s-old bucket is stale.
+    # The 5m-bucket event tolerance is 660s (04-7): a 661s-old bucket is stale.
     probe = _Probe()
-    fields = _fields(lsr_observed=_observed(3.0, event_age=601.0, receive_age=100.0))
+    fields = _fields(lsr_observed=_observed(3.0, event_age=661.0, receive_age=100.0))
     opinions = _evaluate_with(probe, _snapshot(fields=fields))
 
     assert probe.calls == 0

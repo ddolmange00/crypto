@@ -50,7 +50,12 @@ SPEC = StrategySpec(
         StrategyFieldRequirement(
             name="long_short_ratio",
             allowed_sources=frozenset({SOURCE_NAME}),
-            max_event_age_seconds=600.0,
+            # 04-7(2026-08-04 실측): the 5m-bucket LSR series' freshest point ages through
+            # [~296s, ~596s] every publication cycle (rows stamp the bucket boundary), so the
+            # old 600s ceiling left a 4s margin and tripped on any jitter. 660 = cycle(300)
+            # × 2 + 60s scan margin; the producer always takes the newest row, so this only
+            # rejects during a genuine outage. Full rationale: RF3 manifest 동주석.
+            max_event_age_seconds=660.0,
             max_receive_age_seconds=180.0,
             value_kind=FieldValueKind.NUMBER,
         ),

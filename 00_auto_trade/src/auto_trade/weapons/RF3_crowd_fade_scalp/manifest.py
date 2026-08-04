@@ -34,9 +34,27 @@ from .detectors import CrowdTopDivergenceFadeDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
+# Event-age ceilings sized to the SERIES' REAL publication cycle, not to wishful freshness
+# (04-7, 2026-08-04 라이브 프로브 실측): the /futures/data 5m-bucket series stamp rows at the
+# bucket boundary, so even a promptly-published series' freshest point ages through
+# [~296s, ~596s] within each cycle (global/top LSR observed exactly that). The old 600s
+# ceiling left a 4s margin on those and tripped EVERY cycle tail on the taker series, which
+# publishes ONE FULL BUCKET LATER (observed freshest age 596s at the same instant the LSR
+# series read 296s → taker freshest cycles [~596s, ~896s]). Result at HEAD: RF3 self-starved
+# on `required_field_event_stale:taker_buy_sell_ratio` for 52,948 of 126,306 observations
+# (41.9%). Ceilings below = cycle(300s) × (buckets the freshest point can lag) + 60s
+# scan/transfer margin; the producer always takes the newest row, so the ceiling only ever
+# REJECTS during a genuine outage — it never selects older data.
 _POSITIONING_FRESHNESS = dict(
     allowed_sources=frozenset({SOURCE_NAME}),
-    max_event_age_seconds=600.0,
+    max_event_age_seconds=660.0,  # LSR-derived pair: freshest ≤ ~596s + margin
+    max_receive_age_seconds=180.0,
+    value_kind=FieldValueKind.NUMBER,
+)
+
+_TAKER_FRESHNESS = dict(
+    allowed_sources=frozenset({SOURCE_NAME}),
+    max_event_age_seconds=960.0,  # taker publishes one bucket late: freshest ≤ ~896s + margin
     max_receive_age_seconds=180.0,
     value_kind=FieldValueKind.NUMBER,
 )
@@ -57,7 +75,7 @@ SPEC = StrategySpec(
     field_requirements=(
         StrategyFieldRequirement(name=CROWD_TOP_DIVERGENCE_FIELD, **_POSITIONING_FRESHNESS),
         StrategyFieldRequirement(name=CROWD_TOP_DIVERGENCE_Z_FIELD, **_POSITIONING_FRESHNESS),
-        StrategyFieldRequirement(name="taker_buy_sell_ratio", **_POSITIONING_FRESHNESS),
+        StrategyFieldRequirement(name="taker_buy_sell_ratio", **_TAKER_FRESHNESS),
     ),
     candle_requirements=(
         # Legacy minimum bars (crowd_fade_signal.py:44 _MIN_CANDLES); freshness =

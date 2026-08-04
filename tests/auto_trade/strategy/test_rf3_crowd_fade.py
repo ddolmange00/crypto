@@ -211,11 +211,11 @@ def test_invalid_quality_divergence_abstains_without_running_detector() -> None:
 
 
 def test_stale_divergence_bucket_abstains_without_running_detector() -> None:
-    # The 5m-bucket event tolerance is 600s: a 601s-old derived bucket is stale.
+    # The LSR-derived 5m-bucket event tolerance is 660s (04-7): a 661s-old bucket is stale.
     probe = _Probe()
     fields = _short_fields(
         overrides={
-            CROWD_TOP_DIVERGENCE_Z_FIELD: _observed(2.5, event_age=601.0, receive_age=100.0)
+            CROWD_TOP_DIVERGENCE_Z_FIELD: _observed(2.5, event_age=661.0, receive_age=100.0)
         }
     )
     opinions = _evaluate_with(probe, _snapshot(fields=fields))
@@ -534,7 +534,13 @@ def test_rf3_declares_three_typed_field_requirements() -> None:
     for requirement in by_name.values():
         assert requirement.allowed_sources == frozenset({SOURCE_NAME})
         assert requirement.value_kind is FieldValueKind.NUMBER
-        assert requirement.max_event_age_seconds == 600.0
         assert requirement.max_receive_age_seconds == 180.0
+    # 04-7(2026-08-04): ceilings follow the series' REAL publication cycle — the LSR-derived
+    # pair's freshest point ages to ~596s (ceiling 660), the taker series publishes one full
+    # bucket later so its freshest ages to ~896s (ceiling 960). One shared 600 starved RF3
+    # on the taker field 41.9% of observations (실측 scan_dispositions).
+    assert by_name[CROWD_TOP_DIVERGENCE_FIELD].max_event_age_seconds == 660.0
+    assert by_name[CROWD_TOP_DIVERGENCE_Z_FIELD].max_event_age_seconds == 660.0
+    assert by_name["taker_buy_sell_ratio"].max_event_age_seconds == 960.0
     assert WEAPON.strategy_id == "RF3_crowd_fade_scalp"
     assert all_blueprints().require("RF3_CROWD_FADE_SCALP_V1") is not None
