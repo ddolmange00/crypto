@@ -7,13 +7,14 @@ each CANDIDATE. The result is a :class:`ScanReport` of observations only.
 
 Boundaries:
   * Persistence stops at the ScenarioStore. When a store is injected (I-3b) each
-    MATERIALIZED candidate is written durably (INSERT-OR-IGNORE). That ignore is
-    intra-frame replay-safety ONLY, not cross-tick dedup: scenario_id embeds frame_id, so a
-    persistent setup writes a fresh scenario_id every tick and accumulates (capped only by
-    the store's TTL reaper); frame-independent setup dedup is an I-3c decision. With no store
-    the scan stays read-only and candidates are only counted. The write is the sole scenario
-    mutation — leg CAS advancement is the scenario-watch loop (I-3b watch tick), and the full
-    loop wiring is I-4.
+    MATERIALIZED candidate is written durably with SETUP-LEVEL dedup (04-6, 2026-08-05):
+    ``write_candidate`` returns a typed disposition — a persistent setup re-presenting the
+    same geometry is a REPLAY_NOOP against its kept row (no per-tick accumulation), a
+    geometry drift supersedes the pristine sibling, and a progressed sibling makes the new
+    candidate SKIPPED_PROGRESS. Only INSERTED/SUPERSEDED count as ``stored`` below. With no
+    store the scan stays read-only and candidates are only counted. The write is the sole
+    scenario mutation — leg CAS advancement is the scenario-watch loop (I-3b watch tick),
+    and the full loop wiring is I-4.
   * No EntryIntent / risk / execution. ``run_scan`` stops at materialization+persistence;
     the 05->06->07 order path stays behind the entry service / watch tick (I-3c).
   * Read-only public GETs only (the transport allowlist is the hard boundary).

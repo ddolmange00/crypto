@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -60,6 +61,8 @@ from auto_trade.scenario.models import (
     TriggerSpec,
 )
 from auto_trade.strategy.models import Side
+
+_LOG = logging.getLogger(__name__)
 
 
 STATUS_ACTIVE = "active"
@@ -388,30 +391,68 @@ WRITE_REPLAY_NOOP = "replay_noop"
 WRITE_SUPERSEDED = "superseded_waiting"
 WRITE_SKIPPED_PROGRESS = "skipped_progress"
 
+#: 백필이 파싱하지 못한 손상 row 의 ``symbol`` 마커 — 실제 심볼과 절대 충돌하지 않아
+#: setup 조회·재백필 어디에도 걸리지 않는다. reap 의 unreadable 보존 도리는 그대로 적용.
+_UNREADABLE_SETUP_SENTINEL = "__unreadable__"
+
 
 def geometry_digest_from_payload(payload: dict) -> str:
-    """후보의 BOUND 기하 지문 — setup 안에서 "같은 트레이드인가"의 판정 키.
+    """후보의 BOUND 기하 + 실행 의미 지문 — setup 안에서 "같은 트레이드인가"의 판정 키.
 
     materializer 의 bound_geometry(scenario_id 편입분)와 같은 좌표 집합(side·전 레그
     밴드/배분·무효화 boundary·전 타깃 밴드/비율)을 canonical JSON 으로 접는다. scenario_id
     자체는 blueprint digest(프레임 가변 입력)를 물려받아 프레임마다 달라지므로, 프레임 무관
     "기하 동일성"은 이 지문이 소유한다.
+
+    좌표 외에 **실행 의미 정체성**도 편입한다(codex 검수 S2, 2026-08-05 — 좌표만 보면
+    트리거/정책이 달라진 후보가 false NOOP 로 버려진다):
+
+    * 레그별 trigger ``event``+``confirmation`` — 05 evaluator 레지스트리의 선택 키 그 자체
+      (`entry/trigger.py` registry key). 같은 밴드라도 발화 술어가 다르면 다른 트레이드다.
+    * ``invalidation.observation_rule`` — 무효화 관측 술어(close_below vs touch 등).
+    * ``payoff.runner_policy`` + ``exit_policy``(thesis_kind·style·runner_fraction·
+      structural_ceiling 밴드) — 08 관리가 실제 소비하는 청산 정책 정체성
+      (`manage_execution._scenario_target_near_edge` 는 targets 보다 ceiling 을 우선한다).
+    * ``style`` — 리스크 사이징(style_base_r)의 스타일 축.
+
+    **의도적 제외**(넣으면 프레임 가변으로 dedup 자체가 무력화되는 좌표): ``not_before``/
+    ``max_wait_seconds``/``expires_at``/``max_holding_seconds``(시간 좌표 — 대기창 재시작
+    정책은 "created_at 미갱신"이 소유), ``noise_buffer``(ATR 계열 프레임 가변 허용치),
+    thesis ``evidence_refs``/``disqualifiers``(프레임 증거 가변). 이들의 변화는 유지되는
+    최초 row 의 값이 대표한다 — 지문이 아니라 보수적 고정이다.
     """
+    exit_policy = payload["payoff"].get("exit_policy")
     doc = {
         "side": payload["side"],
+        "style": payload.get("style"),
         "legs": [
             {
                 "role": leg["role"],
                 "band": leg["band"],
                 "allocation_frac": leg["allocation_frac"],
+                "trigger_event": leg["trigger"]["event"],
+                "trigger_confirmation": leg["trigger"]["confirmation"],
+                "trigger_timeframe": leg["trigger"].get("timeframe"),
             }
             for leg in payload["legs"]
         ],
         "invalidation_boundary": payload["invalidation"]["boundary"],
+        "invalidation_rule": payload["invalidation"].get("observation_rule"),
         "targets": [
             {"band": target["band"], "exit_frac": target["exit_frac"]}
             for target in payload["payoff"]["targets"]
         ],
+        "runner_policy": payload["payoff"].get("runner_policy"),
+        "exit_policy": (
+            None
+            if exit_policy is None
+            else {
+                "thesis_kind": exit_policy.get("thesis_kind"),
+                "style": exit_policy.get("style"),
+                "runner_fraction": exit_policy.get("runner_fraction"),
+                "structural_ceiling": exit_policy.get("structural_ceiling"),
+            }
+        ),
     }
     return hashlib.sha256(
         json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
@@ -606,6 +647,14 @@ def _require_aware(value: datetime, name: str) -> None:
         raise ValueError(f"{name} must be timezone-aware")
 
 
+class LegRevisionMismatch(ValueError):
+    """CAS 무결성 위반 — per-row 격리로 삼키지 않고 read 전체를 죽이는 유일한 read 오류.
+
+    손상 payload(파싱 불가)는 "그 row 만 못 읽는" 국소 결함이라 active_scenarios 가 건너뛰지만,
+    revision 칼럼과 runtime 의 불일치는 CAS 계약 자체가 깨졌다는 신호다 — 이 위에서 계속
+    거래하면 stuck leg 위에 mutation 이 쌓인다. fail-loud 유지(기존 tripwire 계약)."""
+
+
 def _stored_leg_from_row(leg_id: str, runtime_json: str, revision: int) -> StoredLeg:
     """Build a StoredLeg, asserting the revision column agrees with the serialized runtime.
 
@@ -616,7 +665,7 @@ def _stored_leg_from_row(leg_id: str, runtime_json: str, revision: int) -> Store
     """
     runtime = deserialize_runtime(runtime_json)
     if runtime.revision != revision:
-        raise ValueError(
+        raise LegRevisionMismatch(
             f"leg revision mismatch: column={revision} runtime={runtime.revision} "
             f"(scenario={runtime.scenario_id} leg={leg_id})"
         )
@@ -715,7 +764,15 @@ class SqliteScenarioStore:
                     ),
                 )
             except (json.JSONDecodeError, KeyError, TypeError):
-                # 손상 row 는 백필 불가 — setup 조회에 안 걸리고 TTL reaper 소관으로 남는다.
+                # 손상 row 는 백필 불가 — sentinel 로 마킹해 다음 기동의 ``symbol IS NULL``
+                # 재파싱 대상에서 뺀다(codex 검수 S2: 종전엔 NULL 로 남아 매 기동 재시도).
+                # sentinel 은 실제 심볼(대문자 티커)과 절대 충돌하지 않으므로 setup 형제
+                # 조회에도 영영 안 걸린다. row 자체는 reap 의 unreadable 보존 도리 소관
+                # (finite expires_at 이면 clock reaper 가 제거) — 신규 누적은 없는 유한 집합.
+                connection.execute(
+                    "UPDATE scenarios SET symbol = ? WHERE scenario_id = ?",
+                    (_UNREADABLE_SETUP_SENTINEL, row[0]),
+                )
                 continue
         connection.commit()
 
@@ -732,11 +789,20 @@ class SqliteScenarioStore:
           이고 geometry_digest 동일한 row 실재 → 그 row 유지 + 나머지 pristine 형제 정리 후
           :data:`WRITE_REPLAY_NOOP` — created_at 을 갱신하지 않으므로 트리거 대기창은 재시작되지
           않는다(정책 불변).
-        * 진행 레그(WAITING 아님 또는 rev>0)를 가진 형제 실재 → 진행 보존, pristine 형제만
-          보수적으로 정리, 신규는 :data:`WRITE_SKIPPED_PROGRESS`. 레그 상태 가드가 open
-          position(레그 INTENT_EMITTED 경유)과 READY intent(같은 CAS 원자 계약)를 포섭한다.
+        * 진행 레그(WAITING 아님 또는 rev>0)를 가진 형제 **또는 READY intent 가 참조하는 형제**
+          실재 → 진행 보존, **모든 pristine 형제 정리**(same-geometry 포함 — progressed 가
+          있으면 pristine 은 어느 것도 대표가 아니다), 신규는 :data:`WRITE_SKIPPED_PROGRESS`.
         * 그 외: pristine 형제 전부 물리 삭제 + 신규 삽입 —
           :data:`WRITE_SUPERSEDED`(형제 있었음) / :data:`WRITE_INSERTED`(신규).
+
+        보호 권위 (codex 검수 S1 반영, 2026-08-05): pristine 판정은 레그 상태만이 아니라
+        **같은 DB 의 intents outbox 도 본다** — READY intent 가 참조하는 형제는 레그가
+        WAITING/rev0 이어도 절대 prune 하지 않는다(reap_dead_scenarios (C)와 같은 도리:
+        "leg state alone is NOT a reliable resolution signal"). open position 은 교차 DB 라
+        직접 조회하지 않되, 모든 코드 경로에서 포지션 실재 ⇒ 레그 INTENT_EMITTED(rev>0) 동결
+        ⇒ not-pristine 이 성립하고(CAS+intent 원자 계약), fill 진행 창은 READY intent 가드가
+        덮는다 — 남는 구멍은 레그 row 를 수동 편집으로 WAITING/rev0 되돌리는 out-of-band DB
+        수술뿐이며, 이는 다른 모든 store 불변식과 같은 신뢰 경계다.
 
         soft SUPERSEDED status 는 두지 않는다 — 현행 reaper 는 ACTIVE 만 읽어 soft row 가 다시
         영구 누적된다(같은 조사). 삭제되는 것은 pristine(무 intent·무 effect)뿐이라 손실 0.
@@ -760,7 +826,7 @@ class SqliteScenarioStore:
                 """
                 SELECT scenario_id, geometry_digest, created_at FROM scenarios
                 WHERE symbol = ? AND strategy_id = ? AND side = ? AND status = ?
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, scenario_id DESC
                 """,
                 (
                     candidate.symbol,
@@ -769,10 +835,21 @@ class SqliteScenarioStore:
                     STATUS_ACTIVE,
                 ),
             ).fetchall()
+            # 같은 DB 의 intents outbox — READY intent 가 참조하는 형제는 레그 상태와 무관하게
+            # 보호(진행 취급). reap (C)와 같은 권위, 같은 트랜잭션 안이라 경합 창 없음.
+            ready_scenario_ids = {
+                json.loads(row["intent_json"]).get("scenario_id")
+                for row in connection.execute(
+                    "SELECT intent_json FROM intents WHERE state = ?",
+                    (INTENT_READY,),
+                ).fetchall()
+            }
             progressed = False
-            same_geometry_kept: Optional[str] = None
-            prune: list[str] = []
+            pristine_rows: list[tuple[str, Optional[str]]] = []  # (scenario_id, digest)
             for sibling in siblings:
+                if sibling["scenario_id"] in ready_scenario_ids:
+                    progressed = True
+                    continue
                 leg_rows = connection.execute(
                     "SELECT runtime_json, revision FROM scenario_legs WHERE scenario_id = ?",
                     (sibling["scenario_id"],),
@@ -785,28 +862,42 @@ class SqliteScenarioStore:
                 if not pristine:
                     progressed = True
                     continue
-                if (
-                    sibling["geometry_digest"] == digest
-                    and same_geometry_kept is None
-                ):
-                    same_geometry_kept = sibling["scenario_id"]  # 최신(DESC 첫) 하나만 유지
-                    continue
-                prune.append(sibling["scenario_id"])
+                pristine_rows.append((sibling["scenario_id"], sibling["geometry_digest"]))
 
-            for stale_id in prune:
-                connection.execute(
-                    "DELETE FROM scenario_legs WHERE scenario_id = ?", (stale_id,)
-                )
-                connection.execute(
-                    "DELETE FROM scenarios WHERE scenario_id = ?", (stale_id,)
-                )
+            def _prune(scenario_ids: list[str]) -> None:
+                for stale_id in scenario_ids:
+                    connection.execute(
+                        "DELETE FROM scenario_legs WHERE scenario_id = ?", (stale_id,)
+                    )
+                    connection.execute(
+                        "DELETE FROM scenarios WHERE scenario_id = ?", (stale_id,)
+                    )
 
+            if progressed:
+                # 진행이 있으면 pristine 은 same-geometry 라도 대표가 아니다 — 전부 정리하고
+                # 신규도 받지 않는다 (codex 검수 S2: 종전엔 same-geometry pristine 이 NOOP 로
+                # 살아남아 진행/pristine 이중 잔존했다).
+                _prune([scenario_id for scenario_id, _ in pristine_rows])
+                connection.execute("COMMIT")
+                return WRITE_SKIPPED_PROGRESS
+
+            same_geometry_kept = next(
+                (
+                    scenario_id
+                    for scenario_id, sibling_digest in pristine_rows
+                    if sibling_digest == digest
+                ),
+                None,
+            )  # DESC 첫 = 최신 하나만 유지
+            pruned = [
+                scenario_id
+                for scenario_id, _ in pristine_rows
+                if scenario_id != same_geometry_kept
+            ]
+            _prune(pruned)
             if same_geometry_kept is not None:
                 connection.execute("COMMIT")
                 return WRITE_REPLAY_NOOP
-            if progressed:
-                connection.execute("COMMIT")
-                return WRITE_SKIPPED_PROGRESS
 
             connection.execute(
                 """
@@ -856,7 +947,7 @@ class SqliteScenarioStore:
                     ),
                 )
             connection.execute("COMMIT")
-            return WRITE_SUPERSEDED if prune else WRITE_INSERTED
+            return WRITE_SUPERSEDED if pruned else WRITE_INSERTED
         except Exception:
             # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
             # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
@@ -902,31 +993,45 @@ class SqliteScenarioStore:
             ).fetchall()
             active: list[StoredScenario] = []
             for srow in scenario_rows:
-                expires_at = datetime.fromisoformat(srow["expires_at"])
-                _require_aware(expires_at, "stored expires_at")
-                if expires_at <= now and srow["scenario_id"] not in include:
-                    continue
-                leg_rows = connection.execute(
-                    """
-                    SELECT leg_id, runtime_json, revision
-                    FROM scenario_legs
-                    WHERE scenario_id = ?
-                    ORDER BY leg_id
-                    """,
-                    (srow["scenario_id"],),
-                ).fetchall()
-                legs = tuple(
-                    _stored_leg_from_row(
-                        lrow["leg_id"], lrow["runtime_json"], int(lrow["revision"])
+                # PER-ROW 격리 (codex 검수 S2, 2026-08-05 — reap 의 per-row fail-safe 와 같은
+                # 도리): 손상 payload row 하나가 전체 read 를 무너뜨리면 그 틱의 watch/manage
+                # 전부가 죽는다(한 poison row = 봇 기능 정지). 못 읽는 row 는 loud 경고 후
+                # 건너뛴다 — 조용한 폴백이 아니라 사유가 로그에 남고, reap 은 그 row 를
+                # unreadable 로 보존하므로 증거도 사라지지 않는다.
+                try:
+                    expires_at = datetime.fromisoformat(srow["expires_at"])
+                    _require_aware(expires_at, "stored expires_at")
+                    if expires_at <= now and srow["scenario_id"] not in include:
+                        continue
+                    leg_rows = connection.execute(
+                        """
+                        SELECT leg_id, runtime_json, revision
+                        FROM scenario_legs
+                        WHERE scenario_id = ?
+                        ORDER BY leg_id
+                        """,
+                        (srow["scenario_id"],),
+                    ).fetchall()
+                    legs = tuple(
+                        _stored_leg_from_row(
+                            lrow["leg_id"], lrow["runtime_json"], int(lrow["revision"])
+                        )
+                        for lrow in leg_rows
                     )
-                    for lrow in leg_rows
-                )
-                active.append(
-                    StoredScenario(
+                    stored = StoredScenario(
                         candidate=deserialize_candidate(srow["candidate_json"]),
                         legs=legs,
                     )
-                )
+                except LegRevisionMismatch:
+                    raise  # CAS 무결성 위반은 국소 결함이 아니다 — 기존 tripwire 계약 유지
+                except (ValueError, TypeError, KeyError) as error:
+                    _LOG.warning(
+                        "scenario_store: skipping unreadable scenario row %s (%s)",
+                        srow["scenario_id"],
+                        error,
+                    )
+                    continue
+                active.append(stored)
         return tuple(active)
 
     def read_charter_spec(self, scenario_id: str) -> Optional[ManagementCharterSpec]:

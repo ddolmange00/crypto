@@ -327,6 +327,15 @@ def signal_arrivals(
     availability already fell outside the window. Everything else becomes a row, INCLUDING a read that
     became available after this frame's watermark (the window aggregate, not the recorder, enforces
     point-in-time).
+
+    ⚠️ 표본 단위 변경 (04-6 setup dedup, 2026-08-05 — codex 검수 S2, 명시적 재보정 대상):
+    dedup 이전엔 지속 셋업이 스캔 틱마다 새 scenario(새 ``input_digest``)를 낳아 arrival 이
+    사실상 **프레임 단위**로 쌓였다. dedup 이후 같은 기하는 최초 row 하나만 유지되므로 arrival
+    단위는 **기하 변화 단위**다(지속 ≠ 독립 도착이라는 점에서 통계적으로는 이쪽이 정직하다).
+    그러나 excess 판정의 λ̂ baseline(`learn/scan_disposition.baseline_arrival_rate`)은 여전히
+    프레임 단위 관측에서 오므로, 단위가 정렬될 때까지 same/opposite excess 는 **구조적으로
+    보수(미발화) 편향**이다 — REVERSAL 4th-category 입력이라 안전 방향이며, 재보정은 dedup
+    이후 섀도우 표본 축적 후 실측으로 한다(직관 조정 금지, 0-A).
     """
     if not isinstance(frame, ManageFrame):
         raise ValueError("frame must be a ManageFrame")

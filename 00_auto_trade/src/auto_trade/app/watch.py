@@ -48,9 +48,10 @@ class WatchTickReport:
     """Structured result of one scenario watch tick.
 
     ``active_scenarios`` is the total non-expired scenario count read from the store this
-    tick — the proliferation gauge: because ``scenario_id`` embeds ``frame_id`` a persistent
-    setup accumulates a distinct row every scan tick (capped only by TTL), so this count
-    growing without matching ``reaped`` surfaces that accumulation. ``scenarios_watched`` is
+    tick — the proliferation gauge. Since setup dedup (04-6, 2026-08-05) a persistent setup
+    holds ONE row for its geometry's lifetime (write_candidate REPLAY_NOOP), so steady-state
+    growth here now signals genuinely NEW setups/geometries; a runaway climb without matching
+    ``reaped`` still surfaces an accumulation defect. ``scenarios_watched`` is
     the subset whose legs were actually evaluated (a snapshot was present); the invariant
     ``scenarios_watched + missing_snapshot == active_scenarios`` holds. ``leg_errors`` carries
     ``(scenario_id, leg_id, error)`` for any leg whose evaluation raised — per-leg isolation

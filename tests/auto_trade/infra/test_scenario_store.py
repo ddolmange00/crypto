@@ -1253,3 +1253,107 @@ def test_legacy_rows_are_backfilled_and_join_the_dedup(tmp_path) -> None:
     )
     rows = reopened.active_scenarios(NOW)
     assert [row.candidate.scenario_id for row in rows] == ["scn-new"]
+
+
+# ── codex 구현검수 반영 (2026-08-05 — S1·S2 잠금) ──
+
+
+def test_progressed_sibling_prunes_even_the_same_geometry_pristine(tmp_path) -> None:
+    """codex S2: 진행 형제가 있으면 same-geometry pristine 도 NOOP 생존이 아니라 정리 대상.
+
+    공존 상태(progressed P + pristine W, 같은 setup)는 현행 API 로는 못 만들고 dedup 이전
+    12k backlog 가 실제 출처다 — 다른 setup 으로 넣은 뒤 컬럼을 직접 맞춰 재현한다.
+    """
+    store = _store(tmp_path)
+    pristine = _setup_pair("scn-w", boundary=61000.0)
+    assert store.write_candidate(pristine) == WRITE_INSERTED
+    progressed = _candidate(scenario_id="scn-p", strategy_id="B_breakout")
+    progressed = replace(
+        progressed, invalidation=replace(progressed.invalidation, boundary=60000.0)
+    )
+    assert store.write_candidate(progressed) == WRITE_INSERTED
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "UPDATE scenarios SET strategy_id = 'A_pullback_swing' "
+            "WHERE scenario_id = 'scn-p'"
+        )
+    _force_leg(store, progressed, "leg-1", LegState.APPROACHING)
+
+    # 신규 후보 = pristine W 와 같은 기하. 종전 버그면 REPLAY_NOOP + W 생존(이중 잔존).
+    assert store.write_candidate(_setup_pair("scn-x", boundary=61000.0)) == (
+        WRITE_SKIPPED_PROGRESS
+    )
+    ids = sorted(row.candidate.scenario_id for row in store.active_scenarios(NOW))
+    assert ids == ["scn-p"]  # 진행 row 만 — pristine 은 same-geometry 라도 정리
+
+
+def test_ready_intent_protects_a_pristine_legged_sibling_from_prune(tmp_path) -> None:
+    """codex S1: 레그가 WAITING/rev0 이어도 READY intent 가 참조하면 절대 prune 금지.
+
+    정상 경로에선 CAS+intent 가 원자라 이 상태가 안 생긴다 — crash 복구/레거시 DB 수술이
+    출처이므로 intents row 를 직접 심어 재현한다(가드가 읽는 것도 이 row 뿐이다).
+    """
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-r1", boundary=61000.0)) == WRITE_INSERTED
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO intents (intent_id, intent_json, state, created_at) "
+            "VALUES ('it-r1', ?, 'ready', ?)",
+            (json.dumps({"scenario_id": "scn-r1"}), NOW.isoformat()),
+        )
+    # 기하 드리프트 후보 — 보호 대상이므로 교체가 아니라 SKIPPED, row 생존
+    assert store.write_candidate(_setup_pair("scn-r2", boundary=60500.0)) == (
+        WRITE_SKIPPED_PROGRESS
+    )
+    # same-geometry 재생도 NOOP 유지가 아니라 진행 취급(일관)
+    assert store.write_candidate(_setup_pair("scn-r3", boundary=61000.0)) == (
+        WRITE_SKIPPED_PROGRESS
+    )
+    ids = [row.candidate.scenario_id for row in store.active_scenarios(NOW)]
+    assert ids == ["scn-r1"]
+
+
+def test_trigger_identity_change_is_not_the_same_trade(tmp_path) -> None:
+    """codex S2: 좌표가 같아도 트리거 술어(event/confirmation)가 다르면 다른 트레이드 —
+    false NOOP 로 낡은 실행자를 유지하면 안 된다."""
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-t1")) == WRITE_INSERTED
+    shifted = _setup_pair("scn-t2")
+    shifted = replace(
+        shifted,
+        legs=tuple(
+            replace(leg, trigger=replace(leg.trigger, event="mark_inside_band"))
+            for leg in shifted.legs
+        ),
+    )
+    assert store.write_candidate(shifted) == WRITE_SUPERSEDED
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-t2"]
+    assert rows[0].candidate.legs[0].trigger.event == "mark_inside_band"
+
+
+def test_corrupt_row_is_sentinel_marked_and_reads_stay_alive(tmp_path) -> None:
+    """codex S2: 손상 row 는 ①매 기동 재파싱 대상에서 빠지고(sentinel) ②active_scenarios
+    전체 read 를 무너뜨리지 않는다(per-row 격리)."""
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-ok")) == WRITE_INSERTED
+    future = (NOW + timedelta(days=1)).isoformat()
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO scenarios (scenario_id, candidate_json, created_at, expires_at, "
+            "status) VALUES ('scn-bad', 'NOT-JSON', ?, ?, 'active')",
+            (NOW.isoformat(), future),
+        )
+    reopened = SqliteScenarioStore(store._path)  # 재기동 = 백필이 손상 row 를 만난다
+    with sqlite3.connect(store._path) as connection:
+        marked = connection.execute(
+            "SELECT symbol FROM scenarios WHERE scenario_id = 'scn-bad'"
+        ).fetchone()[0]
+        unfilled = connection.execute(
+            "SELECT COUNT(*) FROM scenarios WHERE symbol IS NULL"
+        ).fetchone()[0]
+    assert marked == "__unreadable__"
+    assert unfilled == 0  # 다음 기동의 백필 쿼리에 다시 걸리는 row 없음
+    # 손상 row 는 미래 expires_at 라 expiry 필터를 통과해 역직렬화까지 온다 — 그래도 read 생존
+    rows = reopened.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-ok"]
