@@ -742,7 +742,7 @@ class EntryExecutionPipeline:
             feasibility=feasibility,
             portfolio=portfolio,
             bracket=bracket,
-            limits=self._event_scaled_limits(now, symbol=intent.symbol),
+            limits=self._event_scaled_limits(now),
             now=now,
             # PIT availability bound for the durable 06 verdict (codex S0): the decision book can be
             # RECEIVED after this tick's ``now`` (the DOC-LOCK above notes the feasibility carries the

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -355,12 +355,16 @@ def test_healthy_reducer_tick_never_releases_a_financial_or_manual_kill(tmp_path
         health_version="boot-health-test",
     )
 
-    # A financial metric kill the reducer knows nothing about.
+    # A financial metric kill the reducer knows nothing about. (2026-08-04: the fixture reason
+    # moved off ``drawdown:`` — that axis is RETIRED and its release arm now drains ghost latches
+    # by design, so the still-live daily_loss axis carries this hold contract. TODAY's label holds
+    # because daily_loss releases only on the NEXT KST day.)
     authority.clear()
-    authority.trip_if_clear("drawdown:limit")
+    kst_today = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=9))).date().isoformat()
+    authority.trip_if_clear(f"daily_loss:{kst_today}")
     assembled.ticks._run_kill_sync(datetime.now(timezone.utc))
     after_metric = authority.read()
-    assert after_metric.kill_reason == "drawdown:limit"
+    assert after_metric.kill_reason == f"daily_loss:{kst_today}"
     assert after_metric.kill_entries is True
 
     # An operator manual halt on the independent manual axis.
