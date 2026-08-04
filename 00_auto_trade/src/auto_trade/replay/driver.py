@@ -449,11 +449,15 @@ async def _drive(
     transport: _ObservedHistoricalTransport,
     boundaries: Sequence[int],
 ) -> None:
-    """boot → (봉 경계마다 scan→watch→entry→exit→manage) → 정리.
+    """boot → (봉 경계마다 scan→watch→entry→exit→manage→kill) → 정리.
 
-    kill 틱은 돌리지 않는다: 그 루프는 라이브 운영 제어(콜드 레지스트리 창·복구 히스테리시스·
-    피드 순단 판정)를 위한 것이고, 진입을 막는 kill authority 자체는 리스크 게이트가 매 진입마다
-    프로덕션 경로로 그대로 읽는다(안전 불변식 유지). 보정 루프의 재현은 후속 슬라이스 몫이다.
+    kill 틱 미러 (T5 투어 codex S1 #10 봉합, 2026-08-05): 종전엔 kill 틱을 생략하고 "authority 는
+    리스크 게이트가 읽는다"로 갈음했지만, **래치를 채우는 평가 자체가 없으면** daily_loss 제동이
+    백테스트에 부재해 라이브라면 정지했을 손실 구간에서도 계속 거래했다(낙관 편향). 이제 라이브
+    워커 순서 그대로 manage 뒤에 kill 틱을 돌린다 — 재무 축(daily_loss·rate)이 가상 시계 위에서
+    라이브와 동일하게 트립/해제(KST 자정)된다. 운영 축 오발은 구조적으로 없음: 마크는 같은 봉
+    경계의 관측이라 신선하고(순단 없음), notifier 는 inert 조립 가드가 보장, 콜드 레지스트리
+    창은 같은 경계의 scan 이 먼저 채운다. 보정 루프의 재현은 여전히 후속 슬라이스 몫이다.
     """
     lease = await runtime.boot.acquire_singleton()
     try:
@@ -469,6 +473,7 @@ async def _drive(
             ("entry", ticks.entry_tick),
             ("exit", ticks.exit_tick),
             ("manage", ticks.manage_tick),
+            ("kill", ticks.kill_tick),
         )
         for index, boundary_ms in enumerate(boundaries):
             clock.advance_to(_instant(boundary_ms))

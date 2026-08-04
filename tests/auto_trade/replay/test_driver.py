@@ -1081,3 +1081,20 @@ def _rewrite(dataset_root: Path, entry: DatasetFile, body: bytes) -> None:
         dataset_root / MANIFEST_FILENAME,
         built_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
     )
+
+
+def test_replay_drive_runs_the_kill_lane_source_lock() -> None:
+    """T5 codex S1 #10 봉합(2026-08-05)의 조립 잠금: replay 가 라이브 워커 순서대로 kill 틱을
+    돌려야 daily_loss 제동이 백테스트에 실린다(생략 시 낙관 편향). 행동 증거는 스위트 자체 —
+    스크립트 런 전 틱에서 kill 레인이 오발 없이 돌아야 기존 체결 단언들이 성립한다. 트립 측
+    E2E(손실 데이터셋)는 실데이터 백테스트 국면에서 자연 검증되므로 여기서는 레인 존재만
+    소스로 고정한다(행동 테스트가 못 보는 조립 계층 — 뮤테이션 사고 계보의 잠금 패턴)."""
+    import inspect
+
+    from auto_trade.replay import driver as driver_module
+
+    source = inspect.getsource(driver_module._drive)
+    assert '("kill", ticks.kill_tick)' in source
+    assert source.index('("manage", ticks.manage_tick)') < source.index(
+        '("kill", ticks.kill_tick)'
+    )  # 라이브 워커 순서(manage 뒤 kill) 동일
