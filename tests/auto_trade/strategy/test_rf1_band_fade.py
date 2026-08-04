@@ -16,7 +16,6 @@ from auto_trade.strategy.pattern_primitives import (
     vwap_sigma_band,
     wilder_rsi,
 )
-from auto_trade.weapons.L4_scalp3m_mr_scalp.detectors import _wilder_rsi as _l4_wilder_rsi
 from auto_trade.weapons.RF1_band_fade_scalp.blueprint import BandFadeReversionBlueprint
 from auto_trade.weapons.RF1_band_fade_scalp.detectors import (
     KeltnerRsiBandReentryDetector,
@@ -364,10 +363,26 @@ def test_blueprint_defers_outside_the_range_regime() -> None:
 # ── Shared organ math ────────────────────────────────────────────────────────
 
 
-def test_wilder_rsi_organ_is_byte_parity_with_the_l4_local_copy() -> None:
+def test_wilder_rsi_reference_values_lock_the_organ_math() -> None:
+    """L4 로컬 사본 소멸(2026-08-04 T3 투어 — organ 으로 이관 완료) 후에도 수식이 움직이면
+    잡히도록, 구 byte-parity 대상이던 정확한 산출값을 레퍼런스로 고정한다."""
     values = [100.0 + 3.0 * math.sin(index * 0.7) - 0.2 * index for index in range(40)]
+
+    def _reference(vals, period):
+        changes = tuple(b - a for a, b in zip(vals, vals[1:]))
+        gains = tuple(max(c, 0.0) for c in changes)
+        losses = tuple(max(-c, 0.0) for c in changes)
+        avg_gain = sum(gains[:period]) / period
+        avg_loss = sum(losses[:period]) / period
+        for gain, loss in zip(gains[period:], losses[period:]):
+            avg_gain = ((period - 1) * avg_gain + gain) / period
+            avg_loss = ((period - 1) * avg_loss + loss) / period
+        if avg_loss == 0:
+            return 100.0
+        return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+
     for period in (14, 9, 21):
-        assert wilder_rsi(values, period) == _l4_wilder_rsi(values, period)
+        assert wilder_rsi(values, period) == _reference(values, period)
 
 
 def test_vwap_sigma_band_matches_the_weighted_definition() -> None:

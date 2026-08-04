@@ -280,7 +280,12 @@ class BreakdownShortStructureDetector:
         # i.e. the volume half of this gate has been vacuously satisfied 100% of the time.
         # The bounce premise now lives above (bounce_leg_atr), so what is asked here is the
         # thing that made the legacy bounce "healthy": volume decayed into the bounce.
-        vol_state = short_bounce_vol_state(bars_15m, trigger.close)
+        # 판단창 = 되돌림(bounce)까지 — 마지막 원소인 트리거(breakdown) 봉을 제외한다
+        # (codex T3 S2, 2026-08-04): 종전엔 breakdown 봉의 (통상 팽창한) 볼륨이 avg5 에
+        # 섞여 "볼륨이 되돌림으로 감쇠했는가"라는 질문 자체가 오염됐다 — 같은 bounce 이력이라도
+        # 그 뒤 breakdown 봉 볼륨만 바꾸면 판정이 뒤집혔다. 레거시는 bounce 봉 시점에 돌았고
+        # V3 포트가 호출 시점만 breakdown 봉으로 옮기며 창을 안 옮긴 이식 결함.
+        vol_state = short_bounce_vol_state(bars_15m[:-1], trigger.close)
         if vol_state is None:
             return None
         volume_decayed = vol_state.vol_pct <= -bounce_vol_decay_pct

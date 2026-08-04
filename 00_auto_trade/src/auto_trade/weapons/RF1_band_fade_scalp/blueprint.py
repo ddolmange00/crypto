@@ -199,7 +199,6 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                 eligibility_conditions=(
                     "closed_bar_data_healthy",
                     "risk_overlays_absent",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=(body.anchor_id, envelope.anchor_id, stop.anchor_id),
                 expected_path="the band-edge rejection holds and price rotates to the range mean",

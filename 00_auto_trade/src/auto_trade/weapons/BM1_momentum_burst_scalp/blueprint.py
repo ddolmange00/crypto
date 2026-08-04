@@ -165,7 +165,6 @@ class MomentumBurstScalpBlueprint(ScenarioBlueprint):
                     "closed_h1_m15_data_healthy",
                     "risk_overlays_absent",
                     "new_closed_retrace_reclaim_required",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=tuple(anchor.anchor_id for anchor in anchors),
                 expected_path="price retraces shallowly, reclaims the impulse leg, and extends toward one measured move",

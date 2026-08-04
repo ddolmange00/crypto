@@ -215,7 +215,6 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             eligibility_conditions=(
                 "data_healthy",
                 "fvg_anchor_fresh",
-                "cost_edge_pending",
             ),
             geometry_refs=(anchor.anchor_id, target.id),
             expected_path=path,

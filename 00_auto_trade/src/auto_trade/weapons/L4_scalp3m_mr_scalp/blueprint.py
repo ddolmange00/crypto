@@ -180,7 +180,6 @@ class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
                 eligibility_conditions=(
                     "native_m3_data_healthy",
                     "risk_overlays_absent",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=(body.anchor_id, envelope.anchor_id, stop.anchor_id),
                 expected_path="outer-band rejection holds and price rotates to the frozen pre-trigger mean",

@@ -30,6 +30,11 @@ SPEC = StrategySpec(
         "breakout_retest_tolerance_fraction": 0.003,
         "breakout_max_close_extension_fraction": 0.02,
         "breakout_volume_ratio": 1.5,
+        # 볼륨 evidence 의 reliability (T3 투어 2026-08-04, codex S2): 종전엔 detector 에
+        # 0.72 가 보이지 않는 하드코드로 박혀 confluence 점수에 직접 곱해졌다 — 근거 없는
+        # 직관 수치 금지 계약 위반. 값은 레거시 패리티 그대로 두되 manifest 선언 다이얼로
+        # 승격해 가시화한다(향후 표본·field quality 기반 산출로 교체 대상).
+        "breakout_volume_reliability": 0.72,
         "breakout_detection_ttl_seconds": 4500.0,
         "max_frame_age_seconds": 900.0,
     },

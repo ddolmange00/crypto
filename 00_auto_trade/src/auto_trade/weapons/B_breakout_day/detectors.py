@@ -162,13 +162,17 @@ class BreakoutFlowQualityDetector:
         if ratio < minimum_ratio:
             return None
         strength = clamp01(0.55 + (ratio - minimum_ratio) / minimum_ratio * 0.45)
+        # reliability = manifest 선언 다이얼 (레거시 패리티 0.72 — 하드코드에서 승격, T3 투어)
+        reliability = parameter(
+            context, "breakout_volume_reliability", 0.72, lower=0.0, upper=1.0
+        )
         return detection(
             context,
             detector_id=self.detector_id,
             side=side,
             group=self.evidence_group,
             strength=strength,
-            reliability=0.72,
+            reliability=reliability,
             facts={"event": "breakout_volume_expansion", "volume_ratio": ratio, "level_id": level.id},
             reason=f"breakout volume expanded {ratio:.2f}x above median baseline",
             anchor_id=level.id,

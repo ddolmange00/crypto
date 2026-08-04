@@ -246,7 +246,6 @@ class GexReversalScalpBlueprint(ScenarioBlueprint):
                 eligibility_conditions=(
                     "closed_bar_data_healthy",
                     "risk_overlays_absent",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=(pin.anchor_id, body.anchor_id, stop.anchor_id),
                 expected_path=(

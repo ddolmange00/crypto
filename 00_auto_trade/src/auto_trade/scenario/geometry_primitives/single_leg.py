@@ -84,7 +84,7 @@ def build_single_leg_candidate(
         claim=claim,
         evidence_refs=evidence_refs + (entry.id,),
         disqualifiers=("closed_bar_invalidates_structure",),
-        eligibility_conditions=eligibility + ("cost_edge_pending",),
+        eligibility_conditions=eligibility,
         geometry_refs=(entry.id, invalidation_anchor.id, target.id),
         expected_path=expected_path,
         invalidation_ref=invalidation_anchor.id,

@@ -103,7 +103,7 @@ class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
                 thesis_id=f"thesis-{digest[:16]}", claim=claim,
                 evidence_refs=evidence_refs + (target.anchor_id, entry_anchor.anchor_id),
                 disqualifiers=("session_poc_touched", "reversal_structure_failed"),
-                eligibility_conditions=("data_healthy", "npoc_untouched", "cost_edge_pending"),
+                eligibility_conditions=("data_healthy", "npoc_untouched"),
                 geometry_refs=(entry_anchor.anchor_id, target.anchor_id, invalidation_anchor.anchor_id),
                 expected_path="closed reversal rotates through the prior value void into the untouched POC band",
                 invalidation_ref=invalidation_anchor.anchor_id,

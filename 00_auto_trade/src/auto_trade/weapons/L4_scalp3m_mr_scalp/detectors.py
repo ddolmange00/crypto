@@ -15,6 +15,7 @@ from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Ti
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
+from auto_trade.strategy.pattern_primitives import wilder_rsi
 
 
 _STRATEGY = "L4_scalp3m_mr_scalp"
@@ -33,6 +34,11 @@ _BLOCKED_OVERLAYS = frozenset(
 
 
 def _bollinger(values: Sequence[float], period: int, deviations: float) -> Optional[AnchorBand]:
+    """L4 전용 볼린저 — 공유 organ(``pattern_primitives.bollinger_bands``)과 엣지 계약이 다르다
+    (T3 투어 2026-08-04 판정: 이관 금지). 여기는 ``sigma > 0`` 을 요구해 평평한 창(무변동)을
+    None 으로 기권하고 ``lower <= 0`` 은 허용한다; 공유 organ 은 반대로 ``lower > 0`` 을 요구하고
+    퇴화 밴드(sigma==0)를 반환한다. 평균회귀 L4 의 전제는 "변동이 실재하는 envelope" 이므로 이
+    로컬 계약이 의도다 — 수식(모집단 표준편차)은 동일하니 수식 수정 시 양쪽을 함께 본다."""
     if len(values) < period:
         return None
     window = tuple(values[-period:])
@@ -42,23 +48,6 @@ def _bollinger(values: Sequence[float], period: int, deviations: float) -> Optio
     if not all(math.isfinite(value) and value > 0 for value in (middle, sigma)):
         return None
     return AnchorBand(middle - deviations * sigma, middle, middle + deviations * sigma)
-
-
-def _wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
-    if len(values) < period + 1:
-        return None
-    changes = tuple(current - previous for previous, current in zip(values, values[1:]))
-    gains = tuple(max(change, 0.0) for change in changes)
-    losses = tuple(max(-change, 0.0) for change in changes)
-    average_gain = sum(gains[:period]) / period
-    average_loss = sum(losses[:period]) / period
-    for gain, loss in zip(gains[period:], losses[period:]):
-        average_gain = ((period - 1) * average_gain + gain) / period
-        average_loss = ((period - 1) * average_loss + loss) / period
-    if average_loss == 0:
-        return 100.0
-    ratio = average_gain / average_loss
-    return 100.0 - 100.0 / (1.0 + ratio)
 
 
 def _rejection(trigger: CandleBar, envelope: AnchorBand, side: Side, wick_ratio: float) -> bool:
@@ -129,7 +118,7 @@ class Scalp3mMeanReversionDetector:
         deviations = parameter(context, "scalp3m_bb_std", 2.0, lower=0.5, upper=5.0)
         envelope = _bollinger(tuple(bar.close for bar in prior), bb_period, deviations)
         atr = wilder_atr(prior, atr_period)
-        rsi = _wilder_rsi(tuple(bar.close for bar in series), rsi_period)
+        rsi = wilder_rsi(tuple(bar.close for bar in series), rsi_period)
         if envelope is None or atr is None or rsi is None:
             return None
 

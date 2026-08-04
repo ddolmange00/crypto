@@ -219,7 +219,6 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
                     "data_healthy",
                     "trendline_anchor_fresh",
                     "retest_pending",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=(anchor.anchor_id, target.id),
                 expected_path=path,

@@ -215,7 +215,6 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
                 eligibility_conditions=(
                     "closed_bar_data_healthy",
                     "risk_overlays_absent",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=(leg.anchor_id, stop.anchor_id, target_anchor_id),
                 expected_path="the pullback break holds and price extends to the nearest structure",

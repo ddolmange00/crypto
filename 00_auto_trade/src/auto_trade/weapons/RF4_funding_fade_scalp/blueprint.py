@@ -201,7 +201,6 @@ class FundingFadeScalpBlueprint(ScenarioBlueprint):
                 eligibility_conditions=(
                     "closed_bar_data_healthy",
                     "risk_overlays_absent",
-                    "cost_edge_pending",
                 ),
                 geometry_refs=(body.anchor_id, stop.anchor_id),
                 expected_path="the crowded side unwinds and price rotates to the nearest structural level",

@@ -19,7 +19,9 @@
 **즉 목표의 절반 이상이 왕복 수수료보다 가까웠다** — 정확히 맞아도 손실인 목표다. 그런데 이걸 막는
 게이트가 파이프라인에 하나도 없었다:
   * ``validate_scenario_geometry`` (scenario/geometry.py) — 목표가 진입 **너머**인지 순서만 본다.
-  * ``cost_edge_pending`` eligibility — 전 무기가 선언하지만 **해소하는 소비자가 없다**(paper tiger).
+  * ``cost_edge_pending`` eligibility — 전 무기가 선언했지만 해소하는 소비자가 없던 paper
+    tiger. **2026-08-04 T3 투어에서 전수 제거**(실제 비용 게이트 = 아래 reward floor + 06
+    feasibility·max_entry_cost_r — 허수 '대기' 상태가 disposition 진단을 오염시키던 것 청산).
   * ``RiskLimits.max_entry_cost_r`` 게이트 (risk/engine.py:215) — ``fee / stop_fraction`` 즉
     **스톱** 거리만 검사한다. 목표는 아무리 가까워도 통과한다.
 

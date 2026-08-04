@@ -323,7 +323,6 @@ def build_short_pattern_retest_candidate(
                 "closed_m15_breakdown_reverified",
                 "new_closed_m15_retest_required",
                 "levelbook_target_within_measured_cap",
-                "cost_edge_pending",
             ),
             geometry_refs=geometry_refs,
             expected_path=expected_path,

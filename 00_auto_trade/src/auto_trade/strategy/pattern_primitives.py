@@ -337,9 +337,9 @@ def supertrend(
 def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
     """Wilder's smoothed RSI at the last closed value.
 
-    Byte-parity with the L4 weapon's local ``_wilder_rsi`` (extracted here as a
-    shared organ so band-fade weapons reuse one RSI definition). The L4 detector
-    keeps its own copy for now; migrating it to this organ is a follow-up.
+    Extracted from the L4 weapon's local ``_wilder_rsi`` (byte-parity) so band-fade
+    weapons reuse one RSI definition; L4 migrated onto this organ 2026-08-04 (T3 투어)
+    and the local copy is gone.
     """
     if isinstance(period, bool) or not isinstance(period, int) or period < 2:
         raise ValueError("RSI period must be an integer of at least two")
