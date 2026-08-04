@@ -71,10 +71,16 @@ path is removed structurally, not merely made less likely.
     paged fetch storm inside the 4s reducer-serialized tick budget. A failed/incomplete fetch backs
     off (``_BACKFILL_RETRY_DELAY``, or the venue's own Retry-After on 429/418) instead of re-firing
     every tick.
-  * KNOWN residual (equivalence drift, not an unprotected position): an 08 re-arm/tighten at resume
-    mints fresh legs whose activation postdates the gap, so gap bars can no longer trigger the NEW
-    legs (per-leg no-lookahead is the stronger invariant and wins). The cycle order runs exit before
-    manage, which narrows but does not eliminate the race; a manage-side gap guard is backlog.
+  * The manage-side gap guard EXISTS since 2026-08-05 (T4 투어 codex S1-2 봉합 + grok REFUTE
+    확장): every live-position supersede path (manage ``_rearm``, the partial residual re-arm,
+    and ``_boot_arm_stop``) DEFERS while this lane still owes an unconsumed hole
+    (``_protective_eval_gap_exists`` — watermark lag, or leg-activation age when no watermark row
+    ever committed), and only when a live old STOP leg exists (an orphan with nothing to cancel
+    arms immediately — deferral there would only extend the unprotected window). The old stop
+    therefore keeps BOTH roles — protection and the gap bars' judge — until the hole is consumed
+    here. Residual: the full-flatten cleanup supersede runs after the position row is gone
+    (nothing left to judge), and the close-price equivalence of "gap pierced the stop vs flatten
+    at now" remains the exit-before-manage ordering's known drift.
 """
 
 from __future__ import annotations

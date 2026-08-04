@@ -142,6 +142,15 @@ def test_boot_rearm_restores_orphaned_add_protection_to_ready(tmp_path) -> None:
     assert not pipeline._protection_complete(orphaned)  # debt present -> re-arm needed
     assert pipeline._stop_price(orphaned) is not None  # ... but a valid entry STOP remains -> re-armable
 
+    # 전제 명시(2026-08-05 gap guard): exit 레인 없는 하네스라 신선 워터마크를 직접 쓴다.
+    from auto_trade.infra.effect_store import position_identity as _pid
+
+    assembled.effect_store.advance_protective_eval_watermark(
+        _pid(before.scenario_id, before.leg_id, before.symbol, before.position_side.value),
+        "3m",
+        _BOOT_NOW,
+    )
+
     report = pipeline.reconcile_boot_protection(_BOOT_NOW)
 
     assert report.ready_for_new_entries is True
@@ -161,6 +170,17 @@ def test_boot_rearm_is_crash_idempotent(tmp_path) -> None:
     pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, pipeline, _add_intent(before)) is True
     _orphan_add_stop(assembled, assembled.effect_store.read_open_protective_positions()[0])
+
+    # 전제 명시(2026-08-05 gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
+    # 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
+    # "미소진 hole 없음"(가드 통과) 전제를 라이브와 동일하게 만든다.
+    from auto_trade.infra.effect_store import position_identity as _pid
+
+    assembled.effect_store.advance_protective_eval_watermark(
+        _pid(before.scenario_id, before.leg_id, before.symbol, before.position_side.value),
+        "3m",
+        _BOOT_NOW,
+    )
 
     first = pipeline.reconcile_boot_protection(_BOOT_NOW)
     stops_after_first = [

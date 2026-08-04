@@ -1028,6 +1028,16 @@ def test_orphaned_add_protection_debt_is_recovered_by_the_rearm_path(tmp_path, m
 
     # Recovery tick: a benign mark (above invalidation 62000, below TP, above the liq guard) fires only
     # PROTECTION_DEBT -> REARM, which arms the orphan ADD stop.
+    # 전제 명시(2026-08-05 gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
+    # 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
+    # "미소진 hole 없음"(가드 통과) 전제를 라이브와 동일하게 만든다.
+    from auto_trade.infra.effect_store import position_identity as _pid
+
+    assembled.effect_store.advance_protective_eval_watermark(
+        _pid(before.scenario_id, before.leg_id, before.symbol, before.position_side.value),
+        "3m",
+        _ADD_NOW,
+    )
     assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
     report = pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
     assert report.position_errors == ()
@@ -1181,6 +1191,18 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
     # A partial reduce at the take-profit coordinate (driver = the shifted-regime REGIME_TRANSITION)
     # — banks a partial + re-arms the residual STOP. A LATER watermark than the ADD tick so the
     # registry accepts the replace.
+    # 전제 명시(2026-08-05 partial gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
+    # 영영 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
+    # "미소진 hole 없음"(가드 통과) 전제를 라이브와 동일하게 만든다.
+    from auto_trade.infra.effect_store import position_identity
+
+    assembled.effect_store.advance_protective_eval_watermark(
+        position_identity(
+            before.scenario_id, before.leg_id, before.symbol, before.position_side.value
+        ),
+        "3m",
+        _ADD_NOW,
+    )
     _publish_mark(
         assembled, 66700.0, _ADD_NOW + timedelta(seconds=1), regime=MarketRegime.RANGE
     )

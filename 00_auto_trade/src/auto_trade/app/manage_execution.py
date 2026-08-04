@@ -2592,6 +2592,20 @@ class ManageExecutionPipeline:
                 return _HOLD
             if result == "partial":
                 return _Outcome(partial=True)  # thin book — old bracket keeps protecting (F3)
+            # PARTIAL GAP GUARD (grok REFUTE S1, 2026-08-05 — _rearm 과 동일 클래스의 partial
+            # 인스턴스): 잔여 재무장+ALL_PROTECTIVE_LEGS supersede 도 구 STOP 판정자를 소거한다.
+            # 미소진 hole 동안은 구 브래킷을 그대로 둔다 — 아래 no-stop-source 분기와 동일한
+            # 기왕의 폴백 의미론(구 close_position STOP 이 잔여를 F1 로 계속 보호; gap 봉이
+            # 구 STOP 을 관통했다면 exit 레인이 잔여를 거기서 청산하는 것이 정확한 회계).
+            # hole 소진 후 REARM 경로(같은 가드)가 잔여 재무장을 회복한다.
+            if self._has_live_stop_leg(position) and self._protective_eval_gap_exists(
+                position, now
+            ):
+                logger.info(
+                    "partial residual re-arm deferred (unconsumed exit-eval gap) position=%s",
+                    self._position_id(position),
+                )
+                return _Outcome(reduced=True)
             # Full partial: re-arm the residual STOP(s) FIRST (no unprotected window), then cancel the
             # old legs — excluding the just-armed legs so a re-run never cancels its own re-arm. The
             # directive's residual_stop_price (a BE graft when BREAKEVEN_EARNED co-fired, 42j-a) raises
@@ -4424,7 +4438,10 @@ class ManageExecutionPipeline:
         # 계속 살아 보호는 유지되고(지연은 안전 방향), exit 레인이 hole 을 소진하면(관통이면
         # 거기서 체결) 다음 틱의 re-arm 이 그대로 진행된다. TIGHTEN 지연도 같은 이유로 안전
         # (no-retreat 는 구 STOP 유지와 양립).
-        if self._protective_eval_gap_exists(position, now):
+        # 단 **보존할 판정자가 실재할 때만**(grok REFUTE S2 정밀화): 살아있는 구 STOP 레그가
+        # 없으면(ADD 고아 debt 회복 등) supersede 는 취소할 것이 없고, 지연은 무보호 상태만
+        # 늘린다 — 그 경우는 gap 여부와 무관하게 즉시 무장한다.
+        if self._has_live_stop_leg(position) and self._protective_eval_gap_exists(position, now):
             logger.info(
                 "manage rearm deferred (unconsumed exit-eval gap) position=%s stop=%s",
                 position.entry_client_order_id,
@@ -4467,6 +4484,13 @@ class ManageExecutionPipeline:
         self._announce_stop_move(position, target_stop, plan, now)
         return _Outcome(rearmed=True)
 
+    def _has_live_stop_leg(self, position: OpenProtectedPosition) -> bool:
+        """살아있는(비터미널) STOP 레그가 하나라도 있는가 — gap guard 의 '보존할 판정자' 술어."""
+        return any(
+            leg.order_kind is OrderKind.STOP_MARKET and not leg.projection.terminal
+            for leg in position.protective_legs
+        )
+
     def _protective_eval_gap_exists(self, position: OpenProtectedPosition, now: datetime) -> bool:
         """Does this position carry an UNCONSUMED exit-evaluation hole? (re-arm gap guard input)
 
@@ -4479,13 +4503,17 @@ class ManageExecutionPipeline:
         (watermark frozen at the pre-outage bar) or an exit back-fill still consuming its bounded
         chunks does — exactly the window where a supersede would erase a pierced old stop's judge.
 
-        ``None`` row = never evaluated. That is a FRESH position (steady-state operation writes the
-        watermark on every no-trigger tick, so any position that lived through even one exit tick
-        has a row) — its bracket activated moments ago and there is no history to erase; treated as
-        no-gap rather than inventing a bound from a cadence this pipeline does not own. Fail-soft:
-        an unreadable row is logged and treated as no-gap (blocking every re-arm forever on a
-        corrupt read would be the worse failure — the guard is defence for a bounded outage window,
-        not a load-bearing invariant; the exit lane's own per-bar activation gate stays authoritative).
+        ``None`` row = never a successful no-trigger evaluation. Usually a FRESH position — but
+        (grok REFUTE S1, 2026-08-05) the exit lane advances ONLY on a no-trigger SUCCESS run, so a
+        position whose exit ticks kept deferring (snapshot absent / backfill backoff / exception)
+        can stay row-less for its whole life; treating that as no-gap reopened the original defect.
+        Bound the row-less case by the earliest LEG ACTIVATION instead (the exit lane's own
+        ``_resume_from`` fallback — same anchor, no invention), measured against THIS pipeline's
+        candle cadence (production wiring: manage and exit both default M3 — bootstrap owns the
+        pairing; a deploy that splits them should revisit this stand-in). Fail-soft: an unreadable
+        row is logged and treated as no-gap (blocking every re-arm forever on a corrupt read would
+        be the worse failure — the guard is defence for a bounded outage window, not a load-bearing
+        invariant; the exit lane's own per-bar activation gate stays authoritative).
         """
         try:
             stored = self._effect_store.read_protective_eval_watermark(
@@ -4499,7 +4527,16 @@ class ManageExecutionPipeline:
             )
             return False
         if stored is None:
-            return False
+            activations = tuple(
+                leg.projection.last_observed_at for leg in position.protective_legs
+            )
+            earliest = min(
+                (value for value in activations if value is not None), default=None
+            )
+            if earliest is None:
+                return False  # 무장 증명 시각 자체가 없음 — exit 레인도 판정 불가(소거할 이력 0)
+            step = timeframe_seconds(self._candle_timeframe)
+            return (now - earliest).total_seconds() > 2.0 * step
         cadence, evaluated_through = stored
         try:
             step = timeframe_seconds(Timeframe(cadence))
@@ -5234,6 +5271,20 @@ class ManageExecutionPipeline:
         superseded old STOPs and preserves the TP leg (ALL_PROTECTIVE_LEGS would drop the TP); for a
         fully-orphaned position there are no old STOP legs, so the supersede is a no-op.
         """
+        # BOOT GAP GUARD (grok REFUTE S1, 2026-08-05 — _rearm 과 동일 클래스의 boot 인스턴스):
+        # outage 재기동은 gap 이 실재하는 바로 그 국면이다. 살아있는 구 STOP 이 있고 미소진
+        # hole 이 증명되면 boot supersede 를 DEFER — 구 STOP 이 보호+판정자 둘 다 유지하고,
+        # exit 레인이 hole 을 소진한 뒤 manage REARM 경로(같은 가드)가 회복한다. 고아(살아있는
+        # 구 STOP 0)는 취소할 판정자가 없으므로 즉시 무장(지연 = 무보호 연장이라 역해악).
+        if self._has_live_stop_leg(position) and self._protective_eval_gap_exists(
+            position, now
+        ):
+            logger.info(
+                "boot re-arm deferred (unconsumed exit-eval gap) position=%s stop=%s",
+                self._position_id(position),
+                stop_price,
+            )
+            return
         key = self._boot_rearm_key(position, stop_price)
         rearm_coids = self._arm_stop(
             key,

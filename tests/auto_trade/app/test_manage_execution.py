@@ -778,6 +778,9 @@ def test_latching_partial_exit_never_zeno_loops_into_dust() -> None:
             open_quantity=open_quantity,
             tp1_residual_floor=durable_floor,
             entry_client_order_id="v3e-zeno",
+            # 2026-08-05 partial gap guard 가 읽는 실물 필드 — 빈 튜플 = 살아있는 STOP 레그
+            # 없음 → 가드 미적용(이 테스트의 관심사인 Zeno 루프 판정만 남긴다).
+            protective_legs=(),
         )
         _record_reduce.floor = None
         before = len(reduced_quantities)
@@ -4231,3 +4234,66 @@ def test_rearm_defers_while_exit_eval_gap_unconsumed(tmp_path) -> None:
     )
     outcome2 = pipeline._rearm(plan, position, directive, 63000.0, lease, _WATERMARK)
     assert outcome2.rearmed is True
+
+
+def test_gap_predicate_rowless_position_bounds_by_leg_activation(tmp_path) -> None:
+    """grok REFUTE S1(2026-08-05): 워터마크 행이 영영 안 생긴(성공 no-trigger 런 0) 장기
+    포지션은 '행 없음=무-gap' 가정의 맹점이었다 — 행이 없으면 최초 레그 활성 시각으로
+    바운드한다(exit 레인 _resume_from 과 동일 앵커)."""
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+
+    # 행 없음 + 활성 최근 → 무-gap (기존 신생 거동 유지)
+    assert pipeline._protective_eval_gap_exists(position, _WATERMARK) is False
+    # 행 없음 + 활성이 2×step(=2×180s) 초과 과거 → gap
+    late = _WATERMARK + timedelta(seconds=2 * 180 + 60)
+    assert pipeline._protective_eval_gap_exists(position, late) is True
+
+
+def test_boot_rearm_defers_on_gap_but_arms_an_orphan_immediately(tmp_path) -> None:
+    """grok REFUTE S1(2026-08-05): boot supersede 도 같은 클래스 — 살아있는 구 STOP 이 있고
+    미소진 hole 이면 DEFER(구 STOP 이 보호+판정자 유지), 고아(살아있는 STOP 0)는 취소할
+    판정자가 없으므로 gap 이어도 즉시 무장(지연=무보호 연장 방지)."""
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    position_id = pipeline._position_id(position)
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(minutes=5)
+    )
+    assembled.effect_store.advance_protective_eval_watermark(
+        position_id, "3m", _WATERMARK - timedelta(hours=2)
+    )
+    assert pipeline._has_live_stop_leg(position) is True
+
+    before = {
+        leg.projection.client_order_id for leg in position.protective_legs
+    }
+    pipeline._boot_arm_stop(position, 61000.0, lease, _WATERMARK)
+    position_after = assembled.effect_store.read_open_protective_positions()[0]
+    after = {
+        leg.projection.client_order_id
+        for leg in position_after.protective_legs
+        if not leg.projection.terminal
+    }
+    assert before <= after  # 구 레그 생존(취소 0) — DEFER 됨
+    assert not any(coid.startswith("mng-protect:boot-rearm:") for coid in after - before)
+
+    # 고아 재현: 살아있는 STOP 레그가 없는 포지션 뷰 → 같은 gap 에서도 즉시 무장
+    from dataclasses import replace as _rp
+
+    orphan_legs = tuple(
+        _rp(leg, projection=_rp(leg.projection, status=ExecutionStatus.CANCELED))
+        for leg in position_after.protective_legs
+    )
+    orphan_view = _rp(position_after, protective_legs=orphan_legs)
+    assert pipeline._has_live_stop_leg(orphan_view) is False
+    pipeline._boot_arm_stop(orphan_view, 61000.0, lease, _WATERMARK)
+    rearmed = assembled.effect_store.read_open_protective_positions()[0]
+    live_now = {
+        leg.projection.client_order_id
+        for leg in rearmed.protective_legs
+        if not leg.projection.terminal
+    }
+    assert any(coid.startswith("mng-protect:boot-rearm:") for coid in live_now)
