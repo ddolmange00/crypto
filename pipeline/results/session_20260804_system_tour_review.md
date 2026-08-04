@@ -12,9 +12,9 @@
 | T0 코덱스 감사 HEAD 재대조 | ✅ 표 수신·P1 처리(아래) | 0acdef4a·6d225108 |
 | T1 데이터 수집·활용 (grok) | ✅ 4건 채택 수정 | 7586f938 |
 | T2 UI·관제·브리핑 (codex+grok) | ✅ 15+건 채택 수정 | 436b1f5b |
-| T3 신호·시나리오 | 진행 중 (2채널 백그라운드) | — |
-| T4 주문·리스크·관리 | 대기 | — |
-| T5 학습·백테스팅·flow 정합 | 대기 | — |
+| T3 신호·시나리오 (codex+grok) | ✅ 2배치 채택 수정 | 1258fe1c·a5c15da7 |
+| T4 주문·리스크·관리 (codex+grok) | ✅ 채택 수정 | 60e92add |
+| T5 학습·백테스팅·flow 정합 | 진행 중 (2채널 백그라운드) | — |
 
 ## T0 — 08-01 감사 원장 HEAD 재대조 (codex 전 행 재판정 수신)
 
@@ -107,6 +107,62 @@ CLAUDE.md V2 purge 보존 목록 명시) · 데스크 방향축 자체 계산 = 
 5분 heuristic 의 bot_alive 표시(개선은 --ensure 결합 재설계 동반) · replay/bundle.py validator 의
 관대 강제변환(누락 playbook 기본값·타입 coerce — replay 소관이라 T5 에서 처리) · 빈 '오늘 성적'
 카드 소거(S3).
+
+## T3 — 신호·시나리오 (codex S0 1·S1 2·S2 8·S3 2 / grok S1 2·S2 6) → 커밋 1258fe1c·a5c15da7
+
+**accepted-치명(수정 완료):**
+1. **S0(codex, 실코드 재검증 확정)**: `watch_tick` 이 `latest()`(워터마크 상한 없음)를 결정 시계
+   확보 **전에** 읽어, coherent_watermark 가 결정 시계보다 미래인 프레임(시계 스큐·replay 주입)이
+   트리거 evidence 로 소비 가능 → 시계 먼저 + `watermark <= now` 필터(current() (a)절만 — 90s age
+   절은 watch 자체 staleness 소유) + loud 드롭 로그 + 경계 포함 잠금 테스트. (행 19에서 ADD GK 축
+   `latest()`→`current(as_of)` 로 수술한 것과 같은 클래스의 마지막 잔여.)
+2. **S1 identity(codex)**: scenario_id 가 앵커 ID 만 해시(좌표 미포함) — 같은 mid·다른 폭(VPVR
+   재비닝)에서 다른 SL/진입이 같은 id 충돌 → INSERT OR IGNORE 가 새 기하를 조용히 폐기, intent 는
+   낡은 좌표를 집행 → `bound_geometry`(전 레그·무효화·전 타깃·allocation) digest 편입 + 잠금 테스트.
+3. **S1 ADD 관문(codex)**: 중앙 기하검증이 LEG1/LEG2 만 검사 — 무효화선 침범 ADD 밴드 통과 → 전
+   레그 fail-closed + 양방향 잠금 테스트.
+
+**accepted-S2(수정 완료):** A6 bounce-volume 판단창의 breakdown 봉 오염(레거시 호출 시점 이식
+결함 — `[:-1]` 제외) · B_breakout reliability 0.72 하드코드 → manifest 다이얼 승격(값 불변) ·
+`cost_edge_pending` 허수 eligibility 전수 제거(16파일+공용 2곳 — 구조문서 자인 paper tiger) ·
+L4 RSI 로컬 사본 → 공유 organ 이관(byte-parity 자인)+수식 레퍼런스 잠금, 볼린저는 엣지 계약이
+달라 의도적 로컬 유지 문서 잠금.
+
+**시도 후 철회(정직 기록):** F13(confluence 0점 증거 = 그룹 충족) — score>0 요구로 닫으려 했으나
+B/S 픽스처가 기하와 공설계돼 연쇄 실패, 신호 승인 문턱 변경은 라이브 reliability 분포 실측 없이
+강행 불가로 판정(RL-선행 재분류). 코드도 "열어 둔 미해결 계약"으로 명시된 설계 질문.
+
+**이월(설계 슬라이스):** `mark_inside_*` chase 트리거 잔존 무기군(BM2/BM3/RF*/L1 — A5 실측 주석
+계보의 무기 거동 대수술, 백테스트 국면 재료. grok 조언: fade 는 `limit_resting` 의미 분리) ·
+OpportunityArbiter 미배선(테스트 전용 — 04-6 dedup/supersede 와 같은 슬라이스에서 배선 or 제거
+판정) · anchor presence-only 검사(typed AnchorRef 설계) · usable() HEALTHY vs materializer PARTIAL
+완화 도달불가(latent) · TP2+ 방향/순서 미검사(latent — 현 무기 단일 TP) · manifest 부팅 검증의
+required-evidence coverage / detector 반환 identity 미검(latent) · RF3/BM2 geometry_refs 타깃 누락(S3).
+
+## T4 — 주문·리스크·관리 (codex S0 0·S1 3·S2 1·S3 2 / grok S0 0·S1 2·S2 4) → 커밋 60e92add
+
+**could_not_break 합치(둘 다):** 실주문·서명 capability 0 · kill 방향성(진입 차단·청산 불차단·
+PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625 최악) · min-combine
+이중차감 미발견 · LONG/SHORT 거울 대칭 · 멱등(claim CAS·digest replay).
+
+**accepted(수정 완료):**
+1. **체결북 밴드 펜스(codex S1)**: 오늘 신설한 BAND_DRIFTED 의 사각 — 결정북 전용+fresh 전용이라
+   crash-resume 과 집행 depth 이탈을 못 막았다(드리프트 1.3<1.8 통과 재현). 집행북 mid 펜스를
+   형제 재검 체인에 편입(terminal abandon `entry_band_departed_at_fill`)+잠금 테스트.
+2. **_arm_add_protection 상태기계(grok S1·codex S3 합치)**: outbox 행=armed 로 치던 유일 레인 —
+   PREPARED 영구 방치 → _arm_one_stop 과 동일 분기로 통일.
+3. leverage +inf 유한성 불변식 · ZERO_FILL 독스트링 드리프트 정정 · ApprovalContext.kill_entries
+   advisory-only 봉인 · risk_cash(마크 기준) vs existing_leg_risk_cash(엔트리 기준) 이중 정의 잠금.
+
+**이월(최우선 설계 슬라이스 — 다음 캠페인 후보 1순위):**
+- **stale REDUCE 이중청산**(codex S1): 첫 50% REDUCE claim 후 crash → freshness 만료 → 새 50%
+  REDUCE + 낡은 effect resume = 전량 청산. **리포 테스트가 결함을 직접 재현·문서화**
+  (test_manage_pending_restart.py:540) — recovery sweep(resume·terminalize·abandon 확정) 설계 필요.
+- **STOP re-arm gap 소거**(codex S1): re-arm 이 새 STOP 을 now 부터 활성화+기존 취소 → 과거 gap
+  봉의 관통이 다음 exit replay 에서 소거 가능. exit 레인 gap guard 자체가 backlog 명시 —
+  protective watermark CAS 설계 필요.
+- ADD one-per-frame latch 인메모리(재시작 소실 — durable CAS) · fill↔protect 단일 트랜잭션화 ·
+  hazard 축 침묵(fail-soft) 텔레메트리 · 1.8x drift 상한은 문서화된 정책으로 유지(백필 근거).
 
 ## 판정 원칙 메모
 
