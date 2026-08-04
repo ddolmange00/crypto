@@ -256,8 +256,18 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   전이 규칙·B 권고) → lead 구현(원자 supersede·typed 결과·geometry_digest·컬럼 승격+12k 백필)
   → codex 적대 검수(진행 중 — 회신 후 3분류·보완). 진행 시나리오 보존·pristine 만 정리라 손실
   가능 삭제 0. scan stored 계측 재정의.
-- **Phase 2 예정**: 아비터 배선(watch 2단계 pure-eval→decide→선별 CAS + feasibility/edge port
-  추출) — codex 조사서 §4 계획 채택, dedup 검수 회신 반영 후 착수.
+- **dedup 구현 2채널 검수 완주**: codex REFUTE(S0=0·S1×1·S2×4·S3×1 전부 채택·봉합
+  `3ac56cb5` — READY intent 보호·progressed 우선·지문 실행의미 편입·손상row sentinel·
+  per-row read 격리·SignalFlow 단위변경 문서lock) → grok 모델-독립 REFUTE(S0=0·S1×1·
+  S2×2 채택·봉합 `69965f58` — 프레임 파생 exit_policy.style 지문 제거[SUPERSEDE 폭주
+  차단]·user_version 재해시 마이그레이션·poison intent 격리). grok S3(관측 노이즈·광범위
+  ValueError)는 문서화 수용.
+- **Phase 2 아비터 배선 완료**(`47c3edbc`): watch 2단계(pure-eval→INTENT 유보→게이트
+  중재→선택분만 CAS+READY) + `app/opportunity_gate.py` ArbiterOpportunityGate — entry
+  레인과 동일 생산자(feasibility·calibration edge·project_heat·06 build_risk_budgeted_
+  candidate 첫 프로덕션 소비)로 후보 조립, fail-closed 3층. "구현+테스트 완비·호출 0"
+  이던 scenario/arbiter 실배선. 게이트=필수 인자(조용한 무중재 경로 없음), replay 는
+  build_runtime 상속. e2e 스모크를 프로덕션 게이트로 구동 green. codex 2차 REFUTE 진행 중.
 - **iCloud 백업 이전**(대표님 승인 실행): 원장 스냅샷 67MB + 데이터셋 22GB 전량 업로드·로컬
   해제 진행(22,087→60 파일 잔여) — 여유 3.8→13GiB 회복.
 
