@@ -91,3 +91,36 @@ def test_watch_tick_reads_the_injected_pair_not_host_monotonic() -> None:
     # '자릿수 차이' 가정이 깨졌던 flaky 단언은 제거).
     assert captured["monotonic"] == 123.0, "monotonic must be the injected coordinate"
     assert captured["now"] == pair.now()
+
+
+def test_watch_tick_drops_future_watermark_snapshots() -> None:
+    """LOOKAHEAD GUARD (codex T3 S0, 2026-08-04): coherent_watermark 가 결정 시계보다 미래인
+    스냅샷은 watcher 에 전달되지 않는다 — 미래 확정봉이 트리거 evidence 로 선택되는 경로 차단.
+    경계(워터마크 == now)는 통과한다(current() 계약 (a)절과 동일한 at-or-before)."""
+    from datetime import timedelta
+
+    pair = _PairClock()
+    now = pair.now()
+
+    past = MagicMock()
+    past.coherent_watermark = now - timedelta(seconds=1)
+    boundary = MagicMock()
+    boundary.coherent_watermark = now
+    future = MagicMock()
+    future.coherent_watermark = now + timedelta(seconds=1)
+
+    registry = MagicMock()
+    registry.latest.return_value = MappingProxyType(
+        {"BTCUSDT": past, "ETHUSDT": boundary, "SOLUSDT": future}
+    )
+    ticks = _build_ticks(exchange_clock=pair, snapshot_registry=registry)
+
+    captured = {}
+
+    def _spy_run_watch_sync(snapshots, now_arg, monotonic_now):
+        captured["snapshots"] = dict(snapshots)
+
+    ticks._run_watch_sync = _spy_run_watch_sync  # type: ignore[method-assign]
+    asyncio.run(ticks.watch_tick(MagicMock()))
+
+    assert set(captured["snapshots"]) == {"BTCUSDT", "ETHUSDT"}  # 미래 프레임만 배제

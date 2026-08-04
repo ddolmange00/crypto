@@ -658,3 +658,35 @@ def test_overlay_stamp_does_not_perturb_scenario_identity():
     ).candidate
     assert without.input_digest == with_overlay.input_digest
     assert without.scenario_id == with_overlay.scenario_id
+
+
+def test_bound_geometry_perturbs_scenario_identity():
+    """codex T3 S1(2026-08-04): 같은 앵커 ID(=같은 blueprint digest)라도 앵커가 resolve 된
+    좌표(밴드 폭→무효화 boundary)가 다르면 다른 트레이드다 — scenario_id 가 갈라져야 store 의
+    INSERT OR IGNORE 가 새 기하를 조용히 버리는 충돌이 불가능해진다. (VPVR 재비닝으로 mid 는
+    같고 폭만 변한 레벨이 라이브 재현 케이스.)"""
+    base = materialize_scenario(_opinion(), _book(), _snapshot(), _registry()).candidate
+
+    def _wider_deep_book():
+        return LevelBook(
+            symbol="BTCUSDT",
+            frame_id="frame-1",
+            as_of=NOW,
+            watermark=NOW,
+            config_fingerprint="levels-v1",
+            supports=(
+                _level("support-deep", LevelRole.SUPPORT, 93.0, 96.0, 99.0),  # 같은 mid, 3배 폭
+                _level("support-entry", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            ),
+            resistances=(
+                _level("resistance-target", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+            ),
+            nodes=(),
+            quality=LevelBookQuality.VALID,
+        )
+
+    wider = materialize_scenario(_opinion(), _wider_deep_book(), _snapshot(), _registry()).candidate
+    assert base is not None and wider is not None
+    assert base.invalidation.boundary != wider.invalidation.boundary  # 전제: 기하가 실제로 달라짐
+    assert base.scenario_id != wider.scenario_id
+    assert base.input_digest != wider.input_digest

@@ -320,7 +320,6 @@ class RuntimeTicks:
                 self._boot_scan_complete = True
 
     async def watch_tick(self, tick: TickContext) -> None:
-        snapshots = self._snapshot_registry.latest()
         # ONE TIMELINE (R1 게이트⑧, 2026-08-01): watcher 의 cache_age 는
         # ``monotonic_now - received_monotonic`` 인데 received_monotonic 은 주입 transport 의
         # 좌표다. 여기만 host ``time.monotonic()`` 을 직호출하면 리플레이(가상 시계)에서 두
@@ -343,9 +342,28 @@ class RuntimeTicks:
                 )
             now = self._wall_now()
             monotonic_now = time.monotonic()
+        # LOOKAHEAD GUARD (codex T3 S0, 2026-08-04): ``latest()`` has no watermark bound, and the
+        # old order read the snapshots BEFORE the decision clock — a frame whose
+        # ``coherent_watermark`` sits ahead of ``now`` (clock skew / replay injection) would hand
+        # the trigger a candle that closed in the decision clock's future. Enforce only clause (a)
+        # of ``current()``'s contract (watermark <= now, ALWAYS enforced); the 90s age clause stays
+        # OUT — watch owns its own staleness handling via the monotonic cache_age pair above.
+        snapshots = self._snapshot_registry.latest()
+        coherent = {
+            symbol: snapshot
+            for symbol, snapshot in snapshots.items()
+            if snapshot.coherent_watermark <= now
+        }
+        if len(coherent) != len(snapshots):
+            dropped = sorted(set(snapshots) - set(coherent))
+            logger.warning(
+                "watch_tick dropped %d future-watermark snapshot(s) %s — coherent_watermark ahead "
+                "of decision clock %s (lookahead guard; frame retried next tick)",
+                len(dropped), dropped, now.isoformat(),
+            )
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(
-            None, self._run_watch_sync, snapshots, now, monotonic_now
+            None, self._run_watch_sync, coherent, now, monotonic_now
         )
 
     async def entry_tick(self, tick: TickContext) -> None:

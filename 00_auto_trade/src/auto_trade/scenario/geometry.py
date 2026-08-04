@@ -65,6 +65,21 @@ def validate_scenario_geometry(
         if first_target is not None and first_target.high >= leg1.band.low:
             raise BlueprintCannotMaterialize("short_target_geometry_invalid")
 
+    # ADD 레그도 이 단일 관문을 지난다 (codex T3 S1, 2026-08-04): 종전엔 LEG1/LEG2 만 검사해
+    # 무효화선을 침범한 ADD 밴드(예: LONG stop=95, ADD=[94,96])가 중앙 검증을 그대로 통과했다.
+    # 현행 공용 ladder 생성식은 안전하지만, 이 함수의 계약은 "모든 후보 fail-closed" 이므로
+    # 생성 경로와 무관하게 여기서 닫는다. ADD 는 leg1 대비 위치가 자유(되돌림/연장 모두 허용)라
+    # 무효화선 침범만 금지한다 — 방향별로 스톱이 밴드 전체보다 불리한 쪽에 있어야 한다.
+    for leg in candidate.legs:
+        if leg.role is not LegRole.ADD:
+            continue
+        if candidate.side is Side.LONG:
+            if stop >= leg.band.low:
+                raise BlueprintCannotMaterialize("long_add_geometry_invalid")
+        else:
+            if stop <= leg.band.high:
+                raise BlueprintCannotMaterialize("short_add_geometry_invalid")
+
     # ── 비용 하한 (2026-07-26) — 이 파일이 **모든 후보가 반드시 지나는 단일 관문**이다
     # (materializer.py의 ``validate_scenario_geometry`` 호출, 무기가 어떤 경로로 목표를 만들었든
     # 여기를 통과해야 한다 — 숫자 line 참조 대신 symbol로 고정해 편집 drift를 막는다).

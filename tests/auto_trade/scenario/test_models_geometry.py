@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.scenario.geometry import validate_scenario_geometry
+from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
 from auto_trade.scenario.models import (
     AllocationPlan,
     InvalidationSpec,
@@ -159,3 +160,45 @@ def test_candidate_rejects_duplicate_legs_or_expired_creation():
         _candidate(legs=duplicate)
     with pytest.raises(ValueError, match="expires"):
         _candidate(expires_at=NOW - timedelta(seconds=1))
+
+
+def test_add_leg_violating_invalidation_is_rejected_both_sides():
+    """codex T3 S1(2026-08-04): 중앙 기하 관문이 ADD 레그를 건너뛰어 무효화선을 침범한 ADD
+    밴드(LONG stop=95, ADD=[94,96])가 통과하던 구멍 — 생성 경로와 무관하게 여기서 닫힌다."""
+    bad_long = _candidate(
+        Side.LONG,
+        legs=(
+            _leg(LegRole.LEG1, 100.0, 101.0, 0.4, "support-shallow"),
+            _leg(LegRole.ADD, 94.0, 96.0, 0.3, "support-deep"),  # stop 95 가 밴드 안
+        ),
+        allocation=AllocationPlan(
+            {LegRole.LEG1: 0.4, LegRole.ADD: 0.3}, 0.1, "leg1 + violating add"
+        ),
+    )
+    with pytest.raises(BlueprintCannotMaterialize, match="long_add_geometry_invalid"):
+        validate_scenario_geometry(bad_long)
+
+    bad_short = _candidate(
+        Side.SHORT,
+        legs=(
+            _leg(LegRole.LEG1, 100.0, 101.0, 0.4, "resistance-shallow"),
+            _leg(LegRole.ADD, 105.0, 107.0, 0.3, "resistance-deep"),  # stop 106 이 밴드 안
+        ),
+        allocation=AllocationPlan(
+            {LegRole.LEG1: 0.4, LegRole.ADD: 0.3}, 0.1, "leg1 + violating add"
+        ),
+    )
+    with pytest.raises(BlueprintCannotMaterialize, match="short_add_geometry_invalid"):
+        validate_scenario_geometry(bad_short)
+
+    ok_long = _candidate(
+        Side.LONG,
+        legs=(
+            _leg(LegRole.LEG1, 100.0, 101.0, 0.4, "support-shallow"),
+            _leg(LegRole.ADD, 96.0, 97.0, 0.3, "support-deep"),  # stop 95 아래 밴드 = 정상
+        ),
+        allocation=AllocationPlan(
+            {LegRole.LEG1: 0.4, LegRole.ADD: 0.3}, 0.1, "leg1 + valid add"
+        ),
+    )
+    validate_scenario_geometry(ok_long)

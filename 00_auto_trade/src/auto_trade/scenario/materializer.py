@@ -90,6 +90,31 @@ def _bind_structural_policy_identity(
             "round_trip_fee_fraction": policy.round_trip_fee_fraction,
             "max_cost_to_reward": policy.max_cost_to_reward,
         },
+        # BOUND GEOMETRY (codex T3 S1, 2026-08-04): the blueprint digest hashes anchor IDs, not
+        # the coordinates the anchors resolved to — a level whose band WIDTH changed while its mid
+        # held (VPVR re-bin) yields different entry/SL/TP under the SAME digest, and the store's
+        # INSERT OR IGNORE would then silently discard the fresh geometry while intents keep
+        # executing the stale row's coordinates. Identity must mean "same trade": hash the exact
+        # legs / invalidation / targets the candidate actually bound.
+        "bound_geometry": {
+            "side": candidate.side.value,
+            "legs": [
+                {
+                    "role": leg.role.value,
+                    "band": [leg.band.low, leg.band.high, leg.band.reference],
+                    "allocation_frac": leg.allocation_frac,
+                }
+                for leg in candidate.legs
+            ],
+            "invalidation_boundary": candidate.invalidation.boundary,
+            "targets": [
+                {
+                    "band": [t.band.low, t.band.high, t.band.reference],
+                    "exit_frac": t.exit_frac,
+                }
+                for t in candidate.payoff.targets
+            ],
+        },
     }
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
