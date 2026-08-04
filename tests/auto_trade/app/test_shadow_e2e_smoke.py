@@ -224,6 +224,9 @@ def _walk_leg_to_intent(assembled, weapons, snapshots):
             now=BASE,
             monotonic_now=RECEIVED_MONOTONIC,
             mark_freshness_policy=assembled.ticks._mark_freshness_policy,
+            # 04-6 Phase 2: the PRODUCTION arbitration gate (bootstrap-composed) — the e2e
+            # smoke exercises the real select path, not an admit-all bypass.
+            opportunity_gate=assembled.ticks._opportunity_gate,
             # BASE sits EXACTLY on a quarter boundary (deliberately bar-aligned fixture), which is
             # the S2a cooloff's congestion window — 0.0 is the documented explicit-disable seam for
             # bar-aligned harnesses (entry/watcher.py); the gate's own coverage lives in

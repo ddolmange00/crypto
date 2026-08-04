@@ -32,6 +32,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
+from auto_trade.app.opportunity_gate import (
+    DEFER_ARBITER,
+    DEFER_GATE_ERROR,
+    AdmissionReport,
+    PendingEntryIntent,
+)
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import reduce_leg
 from auto_trade.entry.models import EntryIntent
@@ -98,6 +104,7 @@ def run_scenario_watch_tick(
     now: datetime,
     monotonic_now: float,
     mark_freshness_policy: FreshnessPolicy,
+    opportunity_gate,
     protected_scenario_ids: Optional[frozenset[str]] = None,
     quarter_cooloff_seconds: Optional[float] = None,
 ) -> WatchTickReport:
@@ -108,6 +115,17 @@ def run_scenario_watch_tick(
         raise ValueError(
             "watch tick requires the freshness triple (now, monotonic_now, "
             "mark_freshness_policy) — no un-injected path"
+        )
+    # Two-phase watch (04-6 Phase 2, 2026-08-05): the gate is REQUIRED, not defaulted —
+    # a production wiring that forgets arbitration must fail loudly here, never silently
+    # publish un-arbitrated intents. Unit scopes that exercise watch mechanics only pass
+    # ``AdmitAllGate()`` explicitly (that choice is then visible at the call site).
+    if opportunity_gate is None or not callable(
+        getattr(opportunity_gate, "admit", None)
+    ):
+        raise ValueError(
+            "watch tick requires an opportunity gate with an admit() port — "
+            "pass ArbiterOpportunityGate (production) or AdmitAllGate (unit scope)"
         )
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -135,6 +153,10 @@ def run_scenario_watch_tick(
     missing_snapshot = 0
     intents: list[EntryIntent] = []
     leg_errors: list[Tuple[str, str, str]] = []
+    # Phase-1 holds INTENT verdicts here (runtime untouched); phase-2 commits only what
+    # the opportunity gate admits. Non-INTENT lifecycle EVENTs (approach/invalidation/
+    # expiry) are facts, not opportunities — they CAS immediately as before.
+    pending_commits: list[tuple] = []  # (stored, stored_leg, result)
 
     for stored in active:
         snapshot = snapshots.get(stored.candidate.symbol)
@@ -192,32 +214,82 @@ def run_scenario_watch_tick(
                     defer_codes["reverse_snapshot"] = defer_codes.get("reverse_snapshot", 0) + 1
                     continue
 
-                # EVENT and INTENT both carry a lifecycle event: reduce then CAS-advance.
-                # An INTENT_EMITTED transition also hands its intent to apply_leg_event so
-                # the durable outbox row is written in the SAME transaction as the CAS
-                # (atomic handoff — see below).
+                if result.action is WatchAction.INTENT:
+                    # Phase-1 HOLD (two-phase watch): an INTENT verdict is an OPPORTUNITY,
+                    # not yet a commitment — batch it for arbitration. The leg runtime is
+                    # untouched, so a non-admitted opportunity is re-evaluated (and
+                    # re-arbitrated against fresh economics) next tick.
+                    pending_commits.append((stored, stored_leg, result))
+                    continue
+
+                # Non-INTENT EVENT: a lifecycle fact (approach/invalidation/expiry) —
+                # reduce then CAS-advance immediately, exactly as before.
                 new_runtime = reduce_leg(stored_leg.runtime, result.event)
-                emitted_intent = (
-                    result.intent if result.action is WatchAction.INTENT else None
-                )
                 applied = store.apply_leg_event(
                     stored.candidate.scenario_id,
                     stored_leg.leg_id,
                     new_runtime,
                     expected_revision=stored_leg.runtime.revision,
-                    intent=emitted_intent,
                 )
                 if not applied:
                     events_conflicted += 1
                     continue
                 events_applied += 1
-                if emitted_intent is not None:
-                    # Emitted only on a landed CAS (at-most-once per revision advance) and
-                    # already durably persisted READY in the outbox by apply_leg_event; the
-                    # returned list mirrors the outbox for the same-tick caller, while the
-                    # I-3c order lane consumes it from read_ready_intents (crash-safe) and
-                    # is idempotent on intent_id/payload_digest.
-                    intents.append(emitted_intent)
+            except Exception as exc:
+                leg_errors.append(
+                    (
+                        stored.candidate.scenario_id,
+                        stored_leg.leg_id,
+                        f"{type(exc).__name__}: {exc}",
+                    )
+                )
+
+    # ── Phase 2: arbitrate the batch, commit only the admitted ──
+    if pending_commits:
+        pending_items = [
+            PendingEntryIntent(
+                scenario_id=stored.candidate.scenario_id,
+                leg_id=stored_leg.leg_id,
+                intent=result.intent,
+            )
+            for stored, stored_leg, result in pending_commits
+        ]
+        try:
+            admission = opportunity_gate.admit(pending_items, now=now)
+        except Exception as exc:  # noqa: BLE001 — gate fault: publish 0, fail-closed
+            admission = AdmissionReport(
+                admitted=frozenset(),
+                deferred={item.key: DEFER_GATE_ERROR for item in pending_items},
+            )
+            leg_errors.append(("<gate>", "<batch>", f"{type(exc).__name__}: {exc}"))
+        for stored, stored_leg, result in pending_commits:
+            key = (stored.candidate.scenario_id, stored_leg.leg_id)
+            if key not in admission.admitted:
+                deferred += 1
+                code = admission.deferred.get(key, DEFER_ARBITER)
+                defer_codes[code] = defer_codes.get(code, 0) + 1
+                continue
+            try:
+                # Reduce + CAS + durable READY outbox in ONE transaction (atomic handoff —
+                # unchanged contract; only WHO reaches this point changed).
+                new_runtime = reduce_leg(stored_leg.runtime, result.event)
+                applied = store.apply_leg_event(
+                    stored.candidate.scenario_id,
+                    stored_leg.leg_id,
+                    new_runtime,
+                    expected_revision=stored_leg.runtime.revision,
+                    intent=result.intent,
+                )
+                if not applied:
+                    events_conflicted += 1
+                    continue
+                events_applied += 1
+                # Emitted only on a landed CAS (at-most-once per revision advance) and
+                # already durably persisted READY in the outbox by apply_leg_event; the
+                # returned list mirrors the outbox for the same-tick caller, while the
+                # I-3c order lane consumes it from read_ready_intents (crash-safe) and
+                # is idempotent on intent_id/payload_digest.
+                intents.append(result.intent)
             except Exception as exc:
                 leg_errors.append(
                     (
@@ -244,3 +316,4 @@ def run_scenario_watch_tick(
 
 
 __all__ = ["WatchTickReport", "run_scenario_watch_tick"]
+

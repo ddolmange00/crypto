@@ -15,6 +15,7 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.app.opportunity_gate import AdmissionReport, AdmitAllGate
 from auto_trade.app.watch import WatchTickReport, run_scenario_watch_tick
 from auto_trade.entry.invalidation import (
     InvalidationEvaluatorRegistry,
@@ -40,7 +41,10 @@ def _store(tmp_path) -> SqliteScenarioStore:
 
 
 def _tick(store, snapshots, **overrides):
-    kwargs = dict(now=None, monotonic_now=2.0, mark_freshness_policy=POLICY)
+    kwargs = dict(
+        now=None, monotonic_now=2.0, mark_freshness_policy=POLICY,
+        opportunity_gate=AdmitAllGate(),
+    )
     kwargs.update(overrides)
     return run_scenario_watch_tick(
         store,
@@ -56,7 +60,7 @@ def _tick(store, snapshots, **overrides):
 
 def test_freshness_triple_params_are_required_keyword_only() -> None:
     params = inspect.signature(run_scenario_watch_tick).parameters
-    for name in ("now", "monotonic_now", "mark_freshness_policy"):
+    for name in ("now", "monotonic_now", "mark_freshness_policy", "opportunity_gate"):
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
         assert params[name].default is inspect.Parameter.empty
 
@@ -75,6 +79,7 @@ def test_missing_freshness_policy_raises_instead_of_watching(tmp_path) -> None:
             now=snapshot.captured_at,
             monotonic_now=2.0,
             mark_freshness_policy=None,
+            opportunity_gate=AdmitAllGate(),
         )
 
 
@@ -250,6 +255,7 @@ def test_tick_isolates_a_raising_leg_and_continues_the_others(tmp_path) -> None:
         now=snapshot.captured_at,
         monotonic_now=2.0,
         mark_freshness_policy=POLICY,
+        opportunity_gate=AdmitAllGate(),
     )
 
     assert len(report.leg_errors) == 1
@@ -336,3 +342,102 @@ def test_tick_threads_the_quarter_cooloff_dial_into_watch_leg(tmp_path) -> None:
         store, snapshots, now=boundary_now, quarter_cooloff_seconds=2.0
     )  # dial narrowed below 3s -> the same tick coordinates now emit
     assert len(released.intents) == 1
+
+
+# ── 04-6 Phase 2: two-phase watch + opportunity gate (2026-08-05) ──
+
+
+class _DeferAllGate:
+    """Arbitration stub that admits nothing — every pending intent is held."""
+
+    def __init__(self) -> None:
+        self.batches: list[tuple] = []
+
+    def admit(self, pending, *, now):
+        del now
+        self.batches.append(tuple(item.key for item in pending))
+        return AdmissionReport(
+            admitted=frozenset(),
+            deferred={item.key: "arbiter_deferred" for item in pending},
+        )
+
+
+class _BoomGate:
+    def admit(self, pending, *, now):
+        raise RuntimeError("gate blew up")
+
+
+def test_watch_requires_an_opportunity_gate(tmp_path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(ValueError, match="opportunity gate"):
+        _tick(store, {}, now=_snapshot().captured_at, opportunity_gate=None)
+
+
+def test_gate_deferred_intent_leaves_the_leg_re_evaluable(tmp_path) -> None:
+    """A held INTENT publishes nothing, mutates nothing, and re-fires next tick."""
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    snapshots = {scenario.symbol: snapshot}
+    kw = dict(now=snapshot.captured_at)
+
+    _tick(store, snapshots, **kw)  # WAITING -> APPROACHING
+    _tick(store, snapshots, **kw)  # APPROACHING -> ARMED
+    armed = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert armed.runtime.state is LegState.ARMED
+
+    gate = _DeferAllGate()
+    held = _tick(store, snapshots, **kw, opportunity_gate=gate)
+    assert held.intents == ()
+    assert held.deferred == 1
+    assert held.defer_codes.get("arbiter_deferred") == 1
+    assert gate.batches and len(gate.batches[0]) == 1
+    # Runtime untouched: same state, same revision — and NO durable READY outbox row.
+    after = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert after.runtime.state is LegState.ARMED
+    assert after.runtime.revision == armed.runtime.revision
+    assert store.read_ready_intents() == ()
+
+    # Next tick, an admitting gate: the SAME opportunity emits (re-arbitration works).
+    released = _tick(store, snapshots, **kw)
+    assert len(released.intents) == 1
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.INTENT_EMITTED
+
+
+def test_gate_fault_publishes_nothing_fail_closed(tmp_path) -> None:
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    snapshots = {scenario.symbol: snapshot}
+    kw = dict(now=snapshot.captured_at)
+    _tick(store, snapshots, **kw)
+    _tick(store, snapshots, **kw)
+
+    report = _tick(store, snapshots, **kw, opportunity_gate=_BoomGate())
+    assert report.intents == ()
+    assert store.read_ready_intents() == ()
+    assert report.defer_codes.get("opportunity_gate_error") == 1
+    assert any(scenario_id == "<gate>" for scenario_id, _, _ in report.leg_errors)
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.ARMED  # untouched — retried next tick
+
+
+def test_non_intent_events_apply_even_when_the_gate_defers(tmp_path) -> None:
+    """Lifecycle FACTS (approach etc.) are not opportunities — they CAS regardless of the gate."""
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    snapshots = {scenario.symbol: snapshot}
+
+    gate = _DeferAllGate()
+    first = _tick(
+        store, snapshots, now=snapshot.captured_at, opportunity_gate=gate
+    )  # WAITING -> APPROACHING under a defer-all gate
+    assert first.events_applied == 1
+    assert gate.batches == []  # no INTENT verdict this tick -> the gate is never consulted
+    leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert leg.runtime.state is LegState.APPROACHING

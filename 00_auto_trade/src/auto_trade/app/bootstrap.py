@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Collection, Mapping, Optional
 
@@ -41,6 +41,7 @@ from auto_trade.app.composition import WeaponAssembly, assemble_weapons
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService
 from auto_trade.app.exit_execution import ExitExecutionPipeline
+from auto_trade.app.opportunity_gate import ArbiterOpportunityGate
 from auto_trade.app.manage_execution import (
     AuthorityKillExitSource,
     InvalidationDecisivenessConfig,
@@ -903,10 +904,26 @@ def build_runtime(
         notifier=notifier,
     )
 
+    # 04-6 Phase 2: the watch tick's opportunity arbitration gate — the SAME producers the
+    # entry lane uses (book source, portfolio truth, calibration edge, 06 limits; depth/TTL
+    # mirror EntryExecutionPipeline's defaults) feeding scenario/arbiter.OpportunityArbiter.
+    # Only arbiter-SELECTED intents reach the READY outbox; deferred legs re-evaluate next
+    # tick. 06 remains the final risk gate at the entry tick — this only reduces, never
+    # approves.
+    opportunity_gate = ArbiterOpportunityGate(
+        book_source=source,
+        portfolio_port=portfolio_store,
+        calibration_store=calibration_store,
+        limits=limits,
+        depth_limit=100,
+        feasibility_ttl=timedelta(seconds=30),
+    )
+
     ticks = RuntimeTicks(
         clock=exchange_clock.now,
         exchange_clock=exchange_clock,
         scan_pipeline=scan_pipeline,
+        opportunity_gate=opportunity_gate,
         scenario_store=scenario_store,
         trigger_evaluators=weapons.trigger_evaluator_registry,
         invalidation_evaluators=weapons.invalidation_evaluator_registry,

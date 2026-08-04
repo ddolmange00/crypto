@@ -185,6 +185,7 @@ class RuntimeTicks:
         clock: Optional[Callable[[], datetime]] = None,
         exchange_clock=None,
         quarter_cooloff_seconds: Optional[float] = None,
+        opportunity_gate,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -206,6 +207,10 @@ class RuntimeTicks:
         # (``entry/watcher.QUARTER_COOLOFF_SECONDS``) — bootstrap resolves the operator dial and
         # injects it here, the same resolved-value pattern as ``limits``/``kill_tuning``.
         self._quarter_cooloff_seconds = quarter_cooloff_seconds
+        # 04-6 Phase 2 arbitration gate — REQUIRED (no default): the watch tick refuses to
+        # run without one, so a composer must state its choice (ArbiterOpportunityGate in
+        # production, AdmitAllGate in mechanics-only scopes).
+        self._opportunity_gate = opportunity_gate
         # M9-c exit-review lane (post-hoc trade self-critique — record-only). All three are None in a
         # runtime that did not wire the plane (byte-identical prior behaviour); bootstrap wires the
         # verdict store + the decision-journal reader + the observation-mark reader. NOTHING here feeds
@@ -573,6 +578,7 @@ class RuntimeTicks:
             now=now,
             monotonic_now=monotonic_now,
             mark_freshness_policy=self._mark_freshness_policy,
+            opportunity_gate=self._opportunity_gate,
             protected_scenario_ids=protected_scenario_ids,
             quarter_cooloff_seconds=self._quarter_cooloff_seconds,
         )

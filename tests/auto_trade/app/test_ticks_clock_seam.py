@@ -57,6 +57,7 @@ def _build_ticks(**overrides) -> RuntimeTicks:
         kill_tuning=MagicMock(),
         calibration_store=MagicMock(),
         shadow_fill_reader=MagicMock(),
+        opportunity_gate=MagicMock(),
     )
     kwargs.update(overrides)
     return RuntimeTicks(**kwargs)
