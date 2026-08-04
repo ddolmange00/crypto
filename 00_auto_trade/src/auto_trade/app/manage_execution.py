@@ -4416,6 +4416,21 @@ class ManageExecutionPipeline:
                 target_stop,
             )
             return _HOLD
+        # RE-ARM GAP GUARD (T4 투어 codex S1-2 봉합, 2026-08-05 — exit 레인 헤더가 backlog 로
+        # 명시하던 "manage-side gap guard"): supersede 는 구 STOP 을 취소하고 새 STOP 을 지금부터
+        # 활성화한다 — exit 레인이 아직 소진하지 못한 gap 봉이 남아 있으면, 그 봉이 구 STOP 을
+        # 이미 관통했더라도 판정자가 사라진다(새 레그의 per-bar activation 게이트는 과거 봉을
+        # 정당하게 제외). 그래서 미소진 hole 이 증명되는 동안은 교체를 DEFER 한다 — 구 STOP 이
+        # 계속 살아 보호는 유지되고(지연은 안전 방향), exit 레인이 hole 을 소진하면(관통이면
+        # 거기서 체결) 다음 틱의 re-arm 이 그대로 진행된다. TIGHTEN 지연도 같은 이유로 안전
+        # (no-retreat 는 구 STOP 유지와 양립).
+        if self._protective_eval_gap_exists(position, now):
+            logger.info(
+                "manage rearm deferred (unconsumed exit-eval gap) position=%s stop=%s",
+                position.entry_client_order_id,
+                target_stop,
+            )
+            return _HOLD
         # RECOVERY exemption (batch-3 MAJOR-1): a RearmDirective RESTORES the recorded current_stop
         # (intent.py ``_assemble_rearm`` ``effective = current`` — NO loss-side check by contract), so
         # it must NOT be blocked by the loss-side gate. If the mark has already passed the recorded
@@ -4451,6 +4466,53 @@ class ManageExecutionPipeline:
         # sending (it alerts on crossing into breakeven / profit, not on every tick's micro-move).
         self._announce_stop_move(position, target_stop, plan, now)
         return _Outcome(rearmed=True)
+
+    def _protective_eval_gap_exists(self, position: OpenProtectedPosition, now: datetime) -> bool:
+        """Does this position carry an UNCONSUMED exit-evaluation hole? (re-arm gap guard input)
+
+        Reads the exit lane's own durable resume point (``protective_eval_watermarks`` — the row is
+        SELF-DESCRIBING: it carries the bar cadence the exit lane judges on, so no cross-pipeline
+        timeframe injection is needed). Gap = the watermark lags ``now`` by MORE than two of that
+        cadence's steps: one step for the bar currently in flight (a closed bar the exit lane has
+        not judged yet is normal steady state) plus one for the exit-before-manage cycle ordering
+        slack. Steady state (exit tick advances every ~cadence) never trips this; an outage resume
+        (watermark frozen at the pre-outage bar) or an exit back-fill still consuming its bounded
+        chunks does — exactly the window where a supersede would erase a pierced old stop's judge.
+
+        ``None`` row = never evaluated. That is a FRESH position (steady-state operation writes the
+        watermark on every no-trigger tick, so any position that lived through even one exit tick
+        has a row) — its bracket activated moments ago and there is no history to erase; treated as
+        no-gap rather than inventing a bound from a cadence this pipeline does not own. Fail-soft:
+        an unreadable row is logged and treated as no-gap (blocking every re-arm forever on a
+        corrupt read would be the worse failure — the guard is defence for a bounded outage window,
+        not a load-bearing invariant; the exit lane's own per-bar activation gate stays authoritative).
+        """
+        try:
+            stored = self._effect_store.read_protective_eval_watermark(
+                self._position_id(position)
+            )
+        except Exception:
+            logger.warning(
+                "protective eval watermark read failed (fail-soft, no-gap) position=%s",
+                self._position_id(position),
+                exc_info=True,
+            )
+            return False
+        if stored is None:
+            return False
+        cadence, evaluated_through = stored
+        try:
+            step = timeframe_seconds(Timeframe(cadence))
+        except ValueError:
+            logger.warning(
+                "protective eval watermark carries unknown timeframe %r (fail-soft, no-gap) "
+                "position=%s",
+                cadence,
+                self._position_id(position),
+            )
+            return False
+        lag = (now - evaluated_through).total_seconds()
+        return lag > 2.0 * step
 
     def _announce_stop_move(
         self,

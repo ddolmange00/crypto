@@ -4133,3 +4133,101 @@ def test_stale_in_flight_exit_is_swept_not_failed_open(tmp_path) -> None:
         has_unknown_orders=False,
     )
     assert facts_again.exit_pending is False  # 이미 봉인됐으므로 pending 자체가 없다
+
+
+def test_protective_eval_gap_predicate_branches(tmp_path) -> None:
+    """re-arm gap guard 입력(2026-08-05): 행 없음=신생(무-gap) · 최신=무-gap · 2스텝 초과=gap ·
+    미지 cadence=fail-soft 무-gap. 워터마크 행이 cadence 를 자기서술하므로 파이프라인 간
+    timeframe 주입 없이 판정한다."""
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    position_id = pipeline._position_id(position)
+
+    assert pipeline._protective_eval_gap_exists(position, _WATERMARK) is False  # 행 없음
+
+    assembled.effect_store.advance_protective_eval_watermark(
+        position_id, "3m", _WATERMARK - timedelta(seconds=90)
+    )
+    assert pipeline._protective_eval_gap_exists(position, _WATERMARK) is False  # 1스텝 안
+
+    assembled.effect_store.advance_protective_eval_watermark(
+        position_id, "3m", _WATERMARK - timedelta(seconds=90)
+    )
+    late = _WATERMARK + timedelta(seconds=2 * 180 + 100)  # lag > 2×180s
+    assert pipeline._protective_eval_gap_exists(position, late) is True
+
+    import sqlite3 as _sq
+    with _sq.connect(assembled.effect_store._path) as connection:
+        connection.execute(
+            "UPDATE protective_eval_watermarks SET timeframe = ? WHERE position_id = ?",
+            ("weird", position_id),
+        )
+    assert pipeline._protective_eval_gap_exists(position, late) is False  # 미지 cadence fail-soft
+
+
+def test_rearm_defers_while_exit_eval_gap_unconsumed(tmp_path) -> None:
+    """T4 codex S1-2 봉합: 미소진 exit-eval hole 이 증명되는 동안 supersede 를 DEFER — 구 STOP 이
+    살아남아 gap 봉의 관통 판정자가 보존된다. hole 소진 후 같은 re-arm 은 그대로 진행."""
+    from types import SimpleNamespace as _NS
+
+    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.manage.intent import BracketSupersede, RearmDirective, SupersedeScope
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    position_id = pipeline._position_id(position)
+    lease = assembled.ownership_store.acquire(
+        "effect-outbox", _ENTRY_LEASE_OWNER_ID, _WATERMARK, timedelta(minutes=5)
+    )
+
+    # 미소진 hole: 워터마크가 1시간 전 봉에 동결
+    assembled.effect_store.advance_protective_eval_watermark(
+        position_id, "3m", _WATERMARK - timedelta(hours=1)
+    )
+    live_legs_before = [
+        leg.projection.client_order_id
+        for leg in position.protective_legs
+        if not leg.projection.terminal
+    ]
+
+    approval = ManagementApproval(
+        management_approval_id="mnga-gap-rearm",
+        position_ref=PositionRef(
+            scenario_id=position.scenario_id,
+            leg_id=position.leg_id,
+            symbol=position.symbol,
+            side=position.position_side,
+        ),
+        action=OrderAction.PROTECT,
+        quantity=None,
+        close_position=True,
+        stop_price=61000.0,
+        take_profit_price=None,
+        issued_at=_WATERMARK,
+        expires_at=_WATERMARK + timedelta(minutes=5),
+    )
+    directive = RearmDirective(
+        approval=approval,
+        supersede=BracketSupersede(
+            reason="gap-guard test rearm",
+            residual_quantity=position.open_quantity,
+            full_close=False,
+            scope=SupersedeScope.STOP_LEG_ONLY,
+        ),
+    )
+    plan = _NS(decision=_NS(idempotency_key="gap-rearm-key"))
+
+    outcome = pipeline._rearm(plan, position, directive, 63000.0, lease, _WATERMARK)
+    assert outcome.rearmed is False  # DEFER
+    for coid in live_legs_before:
+        projection = assembled.effect_store.read_projection(coid)
+        assert not projection.terminal  # 구 STOP 생존 — 관통 판정자 보존
+
+    # hole 소진(워터마크 최신화) 후엔 같은 re-arm 이 진행된다
+    assembled.effect_store.advance_protective_eval_watermark(
+        position_id, "3m", _WATERMARK - timedelta(seconds=90)
+    )
+    outcome2 = pipeline._rearm(plan, position, directive, 63000.0, lease, _WATERMARK)
+    assert outcome2.rearmed is True
