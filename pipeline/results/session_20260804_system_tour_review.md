@@ -214,7 +214,14 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
 - **M10 stale-exit recovery sweep**(`f2e3d7e3`) — 투어 이월 1순위 봉합. 원장 프리미티브
   `abandon_stale_management_exit`(REDUCE 한정·미체결만·lease 펜스 CAS) + manage 레인이 stale
   orphan 을 봉인 후 no-pending 사실 반환(fail-open 은 fail-soft 잔여로 강등). 원장 2 + E2E 1
-  잠금 테스트, 결함 문서 3곳 현행화. grok 모델-독립 REFUTE 결과는 아래 추기.
+  잠금 테스트, 결함 문서 3곳 현행화.
+  **grok 모델-독립 REFUTE 판정(실측 probe 동반): S0 0 · "의도된 이중청산 봉합 성립" · 정당 청산
+  봉인/같은 틱 교차/PROTECT·경제 실재 봉인/IMMEDIATE 직렬화 = 전부 could_not_break.** 잔여 3건
+  전부 채택 보완(`76790850`): ①DENIED 를 원장 fill 불변식으로 승격(record_execution 이 봉인
+  REDUCE 의 FILLED/PARTIAL 직접 거부 — 종전엔 앱 게이트만) ②close_position(전량/kill flatten)
+  봉인 면제(중복 flatten 무해 → dup 이득 0, 동결 프레임 kill 지연만 유발하던 것) ③CAS rowcount
+  검증+age-blind 계약 문서 잠금. 시계 스큐 봉인(S3)은 sweep 매 틱 재시도+프레임 전진 회복으로
+  수용(기록).
 
 ## 판정 원칙 메모
 
