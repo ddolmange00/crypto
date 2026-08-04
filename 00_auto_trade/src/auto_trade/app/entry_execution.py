@@ -206,6 +206,14 @@ class EntryExecutionOutcome(str, Enum):
     # position re-appeared, a stale scenario, expiry). RETRYABLE, so NOT consumed — the next tick
     # re-evaluates. Distinct from DEFERRED, whose meaning is the crash-window unclaimed prepare.
     REVERSE_BLOCKED = "reverse_blocked"
+    # BAND_DRIFTED (2026-08-04, SYSTEM_AUDIT 05-4/07-4 채택) — the live top-of-book's AGGRESSIVE
+    # price (the side we would actually pay) sits OUTSIDE the intent's entry band at execution
+    # time. The watcher confirmed inside the band seconds ago, but the watch->entry gap is real
+    # and a taker fill walks the live book wherever it is — the 07-28 incident filled ABOVE its
+    # own band top with nothing in the way. RETRYABLE, NOT consumed: price may come back while the
+    # leg is alive; if it does not, invalidation/TTL owns the death (the same "delay, never skip"
+    # stance as the watcher's cooloff).
+    BAND_DRIFTED = "band_drifted"
 
 
 _CONSUMING_OUTCOMES = frozenset(
@@ -238,6 +246,8 @@ class EntryExecutionReport:
     # both stay 0 for the whole pre-⑤ period (no proposal exists -> every intent PASSes).
     reverse_retired: int = 0
     reverse_blocked: int = 0
+    # 05-4/07-4 밴드 재확인 가드 카운터 — additive default 0(기존 생성자·테스트 무영향).
+    band_drifted: int = 0
 
     def __post_init__(self) -> None:
         for name in (
@@ -405,6 +415,7 @@ class EntryExecutionPipeline:
             intent_errors=tuple(errors),
             reverse_retired=tally[EntryExecutionOutcome.REVERSE_RETIRED],
             reverse_blocked=tally[EntryExecutionOutcome.REVERSE_BLOCKED],
+            band_drifted=tally[EntryExecutionOutcome.BAND_DRIFTED],
         )
 
     def _process_intent(
@@ -710,6 +721,24 @@ class EntryExecutionPipeline:
             raise ValueError("intent risk_per_unit must be finite and positive")
 
         quote = self._book_source.book_ticker(intent.symbol)
+        # BAND RE-CHECK AT EXECUTION TIME (05-4/07-4): the MARKET must still be inside the
+        # entry band the strategy priced. The predicate mirrors the trigger's
+        # mark-inside-band but on the freshest location we have here — the book mid. The
+        # far touch is deliberately NOT the operand: a taker crossing the spread from
+        # inside the zone legitimately pays one half-spread outside it (holding that
+        # starves every top-edge trigger), while a market that has LEFT the zone
+        # (07-28 incident: fill above its own band top, then price kept running) is held
+        # and retried next tick, never chased. Runaway economics past the mid stay capped
+        # by the fill risk-drift ceiling downstream.
+        mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
+        if not intent.entry_band.low <= mid_price <= intent.entry_band.high:
+            logger.info(
+                "entry held: %s %s book mid %.8g outside band [%.8g, %.8g] — retrying "
+                "next tick (band_drifted)",
+                intent.symbol, intent.side.value, mid_price,
+                intent.entry_band.low, intent.entry_band.high,
+            )
+            return EntryExecutionOutcome.BAND_DRIFTED
         # Sizing (06) reads the book at decision time; the fill (X6) re-reads it at
         # execution time (``_fill_entry``). Keeping the two snapshots distinct is both
         # realistic (the book moves between decide and execute) and what makes an

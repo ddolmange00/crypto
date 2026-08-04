@@ -1416,3 +1416,50 @@ def test_late_resume_protection_is_timestamped_now_not_backdated_to_the_fill(
     # The stop's activation (NEW) event was stamped at the resume ``now``, not backdated.
     assert protect_projection.last_observed_at == late
     assert protect_projection.last_observed_at != fill_instant
+
+
+def test_band_drift_holds_the_intent_without_consuming(tmp_path):
+    """05-4/07-4(2026-08-04 채택): 체결 직전 존 재확인 — 술어는 트리거의 mark-inside-band 를
+    집행 시점의 북 mid 로 미러링한다. 시장(mid)이 밴드 밖이면 그 틱은 체결하지 않고 durable
+    intent 를 그대로 둔다(비소비, 다음 틱 재시도). 시장이 밴드로 돌아오면 같은 intent 가 그대로
+    체결된다. 07-28 실사고(자기 밴드 상단 위 체결 후 가격 폭주)의 재발 방지 잠금."""
+    from dataclasses import replace as _replace
+
+    harness = _build(tmp_path)
+    harness.pipeline._book_source.quote = _replace(
+        _quote(), bid_price=199.8, ask_price=200.0  # 밴드 [99,101] 위로 폭주한 시장
+    )
+
+    held = harness.pipeline.run_once(NOW)
+
+    assert held.band_drifted == 1
+    assert held.filled == 0 and held.consumed == 0  # 소비 안 됨 — 다음 틱 재평가
+
+    harness.pipeline._book_source.quote = _quote()  # 시장 복귀
+    resumed = harness.pipeline.run_once(NOW)
+    assert resumed.filled == 1  # 같은 intent 그대로 체결
+
+
+def test_band_recheck_is_mid_semantics_not_far_touch(tmp_path):
+    """상단 접촉 + 스프레드 교차 = 체결. mid 가 band.high(101.0)에 정확히 닿고 ask(101.1)는 밴드
+    밖인 북 — far-touch 술어라면 굶기는(과차단) 케이스지만, 시장이 존 안에 있으므로 테이커가
+    반스프레드를 지불하고 체결하는 것이 정당하다. 반대로 mid 가 반틱이라도 넘으면 보류."""
+    from dataclasses import replace as _replace
+
+    harness = _build(tmp_path)
+    harness.pipeline._book_source.quote = _replace(
+        _quote(), bid_price=100.9, ask_price=101.1  # mid 101.0 == band.high
+    )
+    report = harness.pipeline.run_once(NOW)
+    assert report.band_drifted == 0
+    assert report.filled == 1
+
+    over_dir = tmp_path / "over"
+    over_dir.mkdir()
+    harness2 = _build(over_dir)
+    harness2.pipeline._book_source.quote = _replace(
+        _quote(), bid_price=101.0, ask_price=101.2  # mid 101.1 > band.high
+    )
+    report2 = harness2.pipeline.run_once(NOW)
+    assert report2.band_drifted == 1
+    assert report2.filled == 0

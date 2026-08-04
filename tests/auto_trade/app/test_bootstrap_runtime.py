@@ -46,7 +46,14 @@ from tests.auto_trade.scan_fixtures import (
 
 
 class FakeRuntimeTransport(FakeScanTransport):
-    """Scan fake + canned depth/bookTicker so the entry lane's book reads never hit a wire."""
+    """Scan fake + canned depth/bookTicker so the entry lane's book reads never hit a wire.
+
+    The book straddles BASE_PRICE (bid −1 / ask +1, mid == BASE_PRICE). The anchor
+    fixture's entry band tops out AT BASE_PRICE, so this book doubles as the live proof
+    of the band re-check's mid semantics (05-4/07-4, 2026-08-04): mid touches the band's
+    top edge → the lane fills (paying the half-spread outside is the taker's cost), and
+    it is exactly the shape a far-touch predicate would wrongly starve.
+    """
 
     def fetch(self, request):
         split = urlsplit(request.url)
