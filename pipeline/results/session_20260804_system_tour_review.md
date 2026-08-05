@@ -316,6 +316,18 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   maker = 캠페인 SSOT 확정. **즉시 착수 가능한 bounded 코드 슬라이스는 소진** — 다음
   전진은 maker 캠페인 또는 백테스트 국면 진입.
 
+## 후속 슬라이스 5차 (2026-08-05 — maker 캠페인 착수: A+B 완료)
+
+- **슬라이스 A**(`6fd5a1c0`): aggTrades 공개 GET allowlist 등재(자격증명/주문 표면 0 회귀
+  유지·replay 미제공 의식 등재) + `PublicAggregateTrade` 계약(aggressor 방향·연속성 축) +
+  fail-closed parse/fetch(배열 내부 +1 검증·fromId/startTime 배타).
+- **슬라이스 B**(동일 커밋): X7 incremental side-aware reducer — 배치 함수의 3결함(전수
+  합산 큐 과차감·호출 간 누적 부재·100ms 집계 순서 소실)을 설계 §② 판정대로 해소.
+  배치 simulate_passive_fill 흡수·삭제 판정은 슬라이스 E 예약.
+- **잔여**: C(durable passive projection — effect_store 대수술) → D(정책·digest 관통) →
+  E(entry 소비자·collector·protection generation·폴백). 검수(2채널 REFUTE)는 order-path
+  가 실제로 바뀌는 C~E 착지 시점에 일괄.
+
 ## 판정 원칙 메모
 
 - 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이
