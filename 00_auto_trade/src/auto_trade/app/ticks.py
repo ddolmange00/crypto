@@ -603,9 +603,11 @@ class RuntimeTicks:
             )
 
     def _run_calibration_sync(self, now: datetime) -> None:
-        # Fold completed shadow-fill positions into cell statistics. The monotonicity PROOF
-        # runner (record_monotonicity_verification) is NOT wired in this slice, so every cell
-        # stays ungraduated (fail-closed: no arming) until the proof executor is a follow-up.
+        # Fold completed shadow-fill positions into cell statistics. 졸업 루프 완결(2026-08-05):
+        # 이 fold 는 ARMED 셀의 proof 유지·자동 강등까지 수행한다(calibration.
+        # _maintain_armed_proof). 승격은 여기가 아니라 데스크 승인 경로
+        # (apply_graduation_approval — 전 게이트 서버 재계산)뿐이므로, 비승인 셀은 이
+        # tick 이 아무리 돌아도 ungraduated 로 남는다(fail-closed 불변).
         self._calibration_store.refresh_from_shadow_fills(
             self._shadow_fill_reader, as_of=now
         )

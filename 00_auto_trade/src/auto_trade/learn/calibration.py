@@ -841,6 +841,90 @@ class SqliteCalibrationStore:
             )
         return inserted
 
+    def apply_graduation_approval(
+        self,
+        cell_key: CellKey,
+        *,
+        evidence_digest: str,
+        observed_at: datetime,
+    ) -> str:
+        """대표님 승인의 유일한 집행부 — 모든 게이트를 **서버에서 재계산**한다 (grok S1 봉합).
+
+        클라이언트 payload 는 어떤 판정도 공급하지 못한다: 단조성(walk-forward)·통계 게이트·
+        data digest 전부를 현재 cut 의 관측으로 이 자리에서 다시 계산하고, 호출자의
+        ``evidence_digest`` 는 그 재계산 결과와 **일치해야만** 한다(제안 quoted 필드와의
+        바인딩 — 위조 digest·큐에 없는 셀·단조성 실패 셀은 통계가 통과해도 전부 거부).
+        제안 이후 표본이 움직였으면 digest 가 어긋나 명시 거부된다(침묵 no-op 아님 — 데스크가
+        사유를 그대로 보여주고, 다음 proof tick 이 새 cut 으로 재제안한다).
+
+        성공 시 proof 기록 + ARMED 전이를 한 트랜잭션으로 커밋하고 결과 상태를 반환한다.
+        실패는 전부 ``ValueError``(사유 한국어) — durable 부작용 0."""
+        _aware(observed_at, "observed_at")
+        digest = evidence_digest.strip()
+        if not digest:
+            raise ValueError("evidence_digest 가 비었습니다")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                if not self._contract_is_bound(connection):
+                    raise ValueError(_STALE_CONTRACT_ERROR)
+                observations = self._observations(connection, cell_key, observed_at)
+                monotonic = self._walk_forward_monotonic(observations)
+                if not monotonic:
+                    raise ValueError(
+                        "현재 표본의 walk-forward 단조성 검증 실패 — 승인 불가"
+                    )
+                stats = self._statistics(observations)
+                eligible = (
+                    stats is not None
+                    and stats.n_eff >= self._config.minimum_cell_n_eff
+                    and stats.shrunk_net_r >= self._config.band_c_min
+                    and stats.shrunk_lcb > 0
+                )
+                if not eligible:
+                    raise ValueError("현재 표본이 통계 게이트 미달 — 승인 불가")
+                data_digest = self._data_digest(observations)
+                expected = self._proof_evidence_digest(
+                    cell_key=cell_key,
+                    data_digest=data_digest,
+                    monotonicity_verified=True,
+                    eligible=True,
+                    proposed_state=GraduationState.ARMED_TIERED.value,
+                )
+                if digest != expected:
+                    raise ValueError(
+                        "제안 evidence 와 현재 표본이 불일치 — 제안 이후 표본이 "
+                        "이동했거나 위조된 승인입니다. 다음 proof tick 재제안을 기다리십시오"
+                    )
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO calibration_monotonicity (
+                        strategy_id, regime, side, style,
+                        verified, data_as_of, data_digest, observed_at, evidence_digest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        *self._key_values(cell_key),
+                        1,
+                        _timestamp(observed_at),
+                        data_digest,
+                        _timestamp(observed_at),
+                        digest,
+                    ),
+                )
+                self._record_transition_if_eligible(
+                    connection, cell_key, as_of=observed_at
+                )
+                latest = self._latest_transition(
+                    connection, cell_key, observed_at, inclusive=True
+                )
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        return latest["state"] if latest is not None else GraduationState.BOOTSTRAP.value
+
     def record_monotonicity_verification(
         self,
         cell_key: CellKey,
@@ -850,13 +934,13 @@ class SqliteCalibrationStore:
         observed_at: datetime,
         evidence_digest: str,
     ) -> None:
-        """Record a monotonicity proof and commit the eligible transition — THE approval apply.
+        """LOW-LEVEL proof recorder — ``verified`` 를 **검증 없이 신뢰**한다 (정직 표기).
 
-        Caller (졸업 루프 완결 2026-08-05) = the 데스크 승인 경로(:9103 POST → desk_data
-        ``graduation_apply``): 대표님이 승인 큐의 제안을 승인하면 그 제안의 quoted 필드로 이
-        메서드가 불린다. 낡은 승인은 무해하다 — ``_record_transition_if_eligible`` 이 적용
-        시점의 데이터로 digest 일치·게이트를 재검증하므로, 제안 이후 표본이 움직였으면 proof
-        row 만 남고 전이는 커밋되지 않는다(다음 proof tick 이 새 cut 으로 재제안)."""
+        이 메서드 자체는 단조성을 재계산하지 않는다(grok S1 정정 — 종전 주석의 "게이트
+        재검증" 주장은 통계·digest 축에만 참이었다). 따라서 **승인 경로는 절대 이걸 직접
+        부르지 않는다** — 데스크 승인은 전 게이트를 서버 재계산하는
+        :meth:`apply_graduation_approval` 단일 경로다. 이 recorder 는 신뢰 코드(테스트
+        픽스처·오프라인 도구)의 원시 기록용으로만 남는다."""
         if not isinstance(verified, bool):
             raise TypeError("verified must be boolean")
         _aware(data_as_of, "data_as_of")

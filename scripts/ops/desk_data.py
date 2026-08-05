@@ -2500,6 +2500,9 @@ __all__ = ["SYMBOLS", "direction_ai", "direction_panel", "markets_payload",
 # 캘리브레이션 store 의 승인 apply(record_monotonicity_verification)를 부른다. 적용 시점에
 # store 가 digest 일치·게이트를 재검증하므로 낡은 승인은 proof row 만 남는 무해 no-op 이다.
 
+# ⚠️ latent 결합(grok S2): 데스크와 봇 둘 다 CalibrationConfig **코드 기본값**을 쓴다 —
+# 어느 한쪽만 dial 을 바꾸면 config digest 가 갈려 "승인 성공·lookup 무효"의 침묵 불일치가
+# 된다. dial 변경은 반드시 양쪽 동시(코드 기본값 한 곳 수정)여야 한다.
 _GRAD_LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
 _GRAD_CALIBRATION_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "calibration.sqlite3"
 
@@ -2571,14 +2574,13 @@ def graduation_queue() -> dict:
                     "band": candidate.band,
                     "gate_failures": list(candidate.gate_failures),
                     "as_of": candidate.as_of.isoformat(),
-                    # 승인 버튼이 그대로 POST 하는 quoted 필드(데스크 재유도 0)
+                    # 승인 버튼이 그대로 POST 하는 quoted 필드 — 판정 입력이 아니라
+                    # 서버 재계산과의 바인딩 검증 대상(grok S1: verified 류 신뢰 입력 0)
                     "apply_payload": {
                         "strategy_id": candidate.strategy_id,
                         "regime": candidate.regime,
                         "side": candidate.side.value,
                         "style": candidate.style,
-                        "verified": candidate.monotonicity_verified,
-                        "data_as_of": candidate.as_of.isoformat(),
                         "evidence_digest": candidate.evidence_digest,
                     },
                 }
@@ -2589,7 +2591,11 @@ def graduation_queue() -> dict:
 
 
 def graduation_apply(payload: dict) -> dict:
-    """승인 apply — 대표님 버튼의 유일한 실행부. ARM 승인만 받는다(강등·유지는 기계 소관)."""
+    """승인 apply — 대표님 버튼의 유일한 실행부.
+
+    판정은 전부 store 의 :meth:`apply_graduation_approval` 이 **서버 재계산**한다(grok S1
+    봉합 — 클라이언트 payload 의 verified/digest 는 신뢰 입력이 아니라 바인딩 검증 대상).
+    단조성 실패·통계 미달·표본 이동·위조 digest 전부 명시 거부되고 durable 부작용 0."""
     from auto_trade.learn.calibration import SqliteCalibrationStore
     from auto_trade.scenario.edge import CellKey
     from auto_trade.strategy.models import Side as _Side
@@ -2599,43 +2605,31 @@ def graduation_apply(payload: dict) -> dict:
         regime = str(payload["regime"]).strip()
         side = _Side(str(payload["side"]))
         style = str(payload["style"]).strip()
-        verified = payload["verified"]
-        data_as_of = datetime.fromisoformat(str(payload["data_as_of"]))
         evidence_digest = str(payload["evidence_digest"]).strip()
     except (KeyError, ValueError, TypeError) as exc:
         return {"ok": False, "error": f"잘못된 승인 payload: {type(exc).__name__}: {exc}"}
-    if verified is not True:
-        # 미검증 proof 의 수동 기록은 무의미(전이 불가) — 버튼은 eligible ARM 제안에만 뜬다.
-        return {"ok": False, "error": "monotonicity 미검증 제안은 승인 대상이 아닙니다"}
     if not strategy_id or not regime or not style or not evidence_digest:
         return {"ok": False, "error": "빈 필드가 있습니다"}
     cell_key = CellKey(strategy_id=strategy_id, regime=regime, side=side, style=style)
     store = SqliteCalibrationStore(_GRAD_CALIBRATION_DB)
-    now = datetime.now(timezone.utc)
     try:
-        store.record_monotonicity_verification(
+        state = store.apply_graduation_approval(
             cell_key,
-            verified=True,
-            data_as_of=data_as_of,
-            observed_at=now,
             evidence_digest=evidence_digest,
+            observed_at=datetime.now(timezone.utc),
         )
     except ValueError as exc:
         return {"ok": False, "error": f"적용 거부: {exc}"}
-    live_state = _grad_live_transitions().get(
-        (strategy_id, regime, side.value, style), "bootstrap"
-    )
-    armed = live_state == "armed_tiered"
+    armed = state == "armed_tiered"
     with _CACHE_LOCK:
         _CACHE.pop("graduation_queue", None)  # 다음 조회가 즉시 새 상태를 본다
     return {
         "ok": True,
-        "state": live_state,
+        "state": state,
         "armed": armed,
         "note": (
             "승인 적용 — 셀 armed_tiered (다음 진입부터 tiered 사이징)"
             if armed
-            else "proof 기록됨 — 적용 시점 재검증에서 전이 미커밋(표본이 제안 이후 이동). "
-            "다음 proof tick 이 새 cut 으로 재제안합니다."
+            else f"승인 처리됨 — 현재 상태 {state}"
         ),
     }

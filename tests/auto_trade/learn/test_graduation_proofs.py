@@ -502,3 +502,87 @@ def test_demoted_cell_needs_a_fresh_approval_not_maintenance(tmp_path):
             "SELECT state FROM calibration_transitions ORDER BY id DESC LIMIT 1"
         ).fetchone()[0]
     assert last == GraduationState.DEMOTED.value
+
+
+# ── grok REFUTE 봉합 (2026-08-05): 승인 apply = 전 게이트 서버 재계산 ──
+
+
+def test_apply_rejects_a_monotonicity_failing_cell_even_with_passing_stats(tmp_path):
+    """grok S1 실측 재현 그대로: (1.0, -0.3, 0.5x6) → 단조성 False·최종 통계 통과.
+    종전 apply 는 클라이언트 verified 를 신뢰해 강제 arm 이 가능했다 — 서버 재계산이 거부."""
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    samples = [1.0, -0.3] + [0.5] * 6
+    for index, net_r in enumerate(samples):
+        fills = _position(
+            f"m{index}", net_r,
+            NOW + timedelta(minutes=index),
+            NOW + timedelta(minutes=index, seconds=30),
+        )
+        store.refresh_from_shadow_fills(
+            StaticShadowFillReader(fills, []),
+            as_of=NOW + timedelta(minutes=index, seconds=31),
+        )
+    as_of = NOW + timedelta(hours=1)
+    assert store.evaluate_graduation_candidates(as_of=as_of) == ()  # 정직 제안 0건
+    with pytest.raises(ValueError, match="단조성"):
+        store.apply_graduation_approval(
+            KEY, evidence_digest="forged", observed_at=as_of
+        )
+    assert _lookup(store, as_of).graduated is False
+    assert _table_count(path, "calibration_monotonicity") == 0  # durable 부작용 0
+
+
+def test_apply_rejects_a_forged_evidence_digest(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    )
+    as_of = NOW + timedelta(seconds=2)
+    with pytest.raises(ValueError, match="불일치"):
+        store.apply_graduation_approval(
+            KEY, evidence_digest="no-proposal-binding", observed_at=as_of
+        )
+    assert _lookup(store, as_of).graduated is False
+    assert _table_count(path, "calibration_transitions") == 0
+
+
+def test_apply_arms_only_with_the_honest_proposal_digest(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    )
+    as_of = NOW + timedelta(seconds=2)
+    candidate = store.evaluate_graduation_candidates(as_of=as_of)[0]
+    state = store.apply_graduation_approval(
+        KEY, evidence_digest=candidate.evidence_digest, observed_at=as_of
+    )
+    assert state == GraduationState.ARMED_TIERED.value
+    assert _lookup(store, as_of + timedelta(seconds=1)).graduated is True
+
+
+def test_apply_rejects_a_stale_approval_after_the_sample_moved(tmp_path):
+    """제안 이후 표본 이동 = 침묵 no-op 이 아니라 명시 거부(사유가 데스크에 그대로 뜬다)."""
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    )
+    candidate = store.evaluate_graduation_candidates(as_of=NOW + timedelta(seconds=2))[0]
+    # 제안 이후 새 표본이 접힌다 — digest 이동
+    more = _position("b", 0.4, NOW + timedelta(minutes=1), NOW + timedelta(minutes=2))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(more, []), as_of=NOW + timedelta(minutes=2)
+    )
+    with pytest.raises(ValueError, match="불일치"):
+        store.apply_graduation_approval(
+            KEY,
+            evidence_digest=candidate.evidence_digest,
+            observed_at=NOW + timedelta(minutes=3),
+        )
+    assert _lookup(store, NOW + timedelta(minutes=3)).graduated is False

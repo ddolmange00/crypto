@@ -169,8 +169,6 @@ def test_desk_graduation_apply_arms_the_cell_end_to_end(tmp_path, monkeypatch):
         "regime": candidate.regime,
         "side": candidate.side.value,
         "style": candidate.style,
-        "verified": candidate.monotonicity_verified,
-        "data_as_of": candidate.as_of.isoformat(),
         "evidence_digest": candidate.evidence_digest,
     }
     # 데스크 apply 는 기본 config store 를 쓰지만 전이 커밋은 게이트 재검증을 통과해야 한다 —
@@ -206,20 +204,16 @@ def test_desk_graduation_apply_arms_the_cell_end_to_end(tmp_path, monkeypatch):
     assert edge.graduated is True
 
 
-def test_desk_graduation_apply_rejects_unverified_and_malformed():
-    import sys
-
-    sys.path.insert(0, "scripts/ops")
-    import desk_data
-
+def test_desk_graduation_apply_rejects_malformed_and_forged(tmp_path, monkeypatch):
+    """grok S1 잠금: verified 류 신뢰 입력은 계약에서 사라졌고, 위조 digest 는 서버
+    재계산 바인딩에서 거부된다(빈 DB 셀 = 단조성/게이트 미달로도 거부)."""
+    desk_data, _, _ = _graduation_fixture(tmp_path, monkeypatch)
     assert desk_data.graduation_apply({})["ok"] is False
-    assert (
-        desk_data.graduation_apply(
-            {
-                "strategy_id": "s", "regime": "r", "side": "long", "style": "swing",
-                "verified": False, "data_as_of": "2026-08-05T00:00:00+00:00",
-                "evidence_digest": "d",
-            }
-        )["ok"]
-        is False
+    forged = desk_data.graduation_apply(
+        {
+            "strategy_id": "s", "regime": "r", "side": "long", "style": "swing",
+            "evidence_digest": "forged",
+        }
     )
+    assert forged["ok"] is False
+    assert "거부" in forged["error"]
