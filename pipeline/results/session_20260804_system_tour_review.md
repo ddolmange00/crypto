@@ -300,6 +300,22 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   호출자 0 실측·docstring 정직 표기·승인 경로 미사용) · fold↔apply 실동시 writer 교차
   테스트 부재(BEGIN IMMEDIATE 직렬화 자체는 성립 확인).
 
+## 후속 슬라이스 4차 (2026-08-05 오후 — maker 설계 확정·scan 캐시 실측 기각)
+
+- **X7 maker 배선 = 전용 캠페인 승격**: codex 설계조사 완주 → SSOT =
+  `01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md`(`158070f3`). 판정 = 연결 패치 불가 —
+  aggTrades aggregate 신계약(PublicTrade 1개 포장 기각)·X7 durable incremental reducer·
+  부분체결 protection generation·PASSIVE_THEN_TAKER 단일 logical plan·깨지는 기존 계약
+  15개 전수. 좁은 슬라이스 = 새 미배선 기판(§3-O)이라 fresh 컨텍스트 캠페인으로 착수.
+- **scan level-book 캐시 = 실측 기각**: 합성 벤치(실운 윈도 규모 M1 300·M5 300·M15 200·
+  H1 270) build_level_book 25.0ms/호출 × 6심볼 = 틱당 150ms = 30s 케이던스의 **0.5% CPU**.
+  절약 대상이 사실상 없어 캐시 무효화 복잡성(윈도 identity 키·mark 의존 재분류 분리)이
+  순손실 — via-negativa 기각. 스캔 틱 지배 비용은 네트워크 GET.
+- **잔여 지도 재확인**: 40/60 R 예약·mark_inside 무기군 = 백테스트 국면 대기 ·
+  trend_facts 소비 = 로스터 국면 · 정정 체인·fill-quality = 학습 캠페인 이월(기판정) ·
+  maker = 캠페인 SSOT 확정. **즉시 착수 가능한 bounded 코드 슬라이스는 소진** — 다음
+  전진은 maker 캠페인 또는 백테스트 국면 진입.
+
 ## 판정 원칙 메모
 
 - 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이
