@@ -20,7 +20,7 @@ from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService, _client_order_id
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
+from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, LegState, reduce_leg
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
@@ -119,6 +119,9 @@ class _FlakyConsumeStore:
     def read_ready_intents(self):
         return self.inner.read_ready_intents()
 
+    def read_leg(self, scenario_id, leg_id):
+        return self.inner.read_leg(scenario_id, leg_id)
+
     def mark_consumed(self, intent_id):
         self.consume_calls += 1
         if self.fail_first and self.consume_calls == 1:
@@ -202,6 +205,84 @@ class _KillRaceStore(SqliteEffectStore):
             if self._clear_after_trip:
                 authority.clear()
         return super().record_execution(event, lease, **kwargs)
+
+
+class _InvalidateBeforeFillStore(SqliteEffectStore):
+    """Land watcher INVALIDATED after claim but immediately before the fill transaction."""
+
+    def __init__(self, path) -> None:
+        super().__init__(path)
+        self._raced = False
+
+    def record_execution(self, event, lease, **kwargs):
+        if not self._raced and event.status in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            self._raced = True
+            with self._connect() as connection:
+                facts = connection.execute(
+                    "SELECT scenario_id, leg_id FROM execution_order_facts "
+                    "WHERE client_order_id = ?",
+                    (event.client_order_id,),
+                ).fetchone()
+            assert facts is not None
+            scenario_id, leg_id = facts["scenario_id"], facts["leg_id"]
+            scenario_store = SqliteScenarioStore(self._path)
+            current = scenario_store.read_leg(scenario_id, leg_id)
+            assert current is not None
+            terminal = reduce_leg(
+                current.runtime,
+                EntryEvent(
+                    event_id="race-invalidated-before-fill",
+                    scenario_id=scenario_id,
+                    leg_id=leg_id,
+                    kind=EntryEventType.INVALIDATED,
+                    revision=current.revision + 1,
+                    occurred_at=event.observed_at,
+                ),
+            )
+            assert scenario_store.apply_leg_event(
+                scenario_id,
+                leg_id,
+                terminal,
+                expected_revision=current.revision,
+            )
+        return super().record_execution(event, lease, **kwargs)
+
+
+class _InvalidateAfterStaleReadStore:
+    """Return INTENT_EMITTED once while committing INVALIDATED before prepare/claim."""
+
+    def __init__(self, inner: SqliteScenarioStore) -> None:
+        self.inner = inner
+        self._raced = False
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def read_leg(self, scenario_id, leg_id):
+        stale = self.inner.read_leg(scenario_id, leg_id)
+        if not self._raced:
+            self._raced = True
+            terminal = reduce_leg(
+                stale.runtime,
+                EntryEvent(
+                    event_id="race-invalidated-after-read",
+                    scenario_id=scenario_id,
+                    leg_id=leg_id,
+                    kind=EntryEventType.INVALIDATED,
+                    revision=stale.revision + 1,
+                    occurred_at=NOW,
+                ),
+            )
+            assert self.inner.apply_leg_event(
+                scenario_id,
+                leg_id,
+                terminal,
+                expected_revision=stale.revision,
+            )
+        return stale
 
 
 @dataclass
@@ -1511,8 +1592,8 @@ def test_band_drift_holds_the_intent_without_consuming(tmp_path):
     assert resumed.filled == 1  # 같은 intent 그대로 체결
 
 
-def test_post_intent_boundary_invalidation_consumes_without_preparing_or_filling(tmp_path):
-    """A READY intent cannot survive after the market has crossed its loss boundary."""
+def test_intrabar_boundary_breach_cancels_without_claiming_structural_invalidation(tmp_path):
+    """A READY intent is canceled conservatively, but a quote flicker is not a closed-bar fact."""
     from dataclasses import replace as _replace
 
     harness = _build(tmp_path, seed_via_scenario=True)
@@ -1522,7 +1603,8 @@ def test_post_intent_boundary_invalidation_consumes_without_preparing_or_filling
 
     report = harness.pipeline.run_once(NOW)
 
-    assert report.claim_denied == 1
+    assert report.risk_denied == 1
+    assert report.claim_denied == 0
     assert report.filled == 0 and report.consumed == 1
     assert harness.effect_store.outbox_state(harness.client_order_id) is None
     assert harness.scenario_store.read_ready_intents() == ()
@@ -1530,8 +1612,135 @@ def test_post_intent_boundary_invalidation_consumes_without_preparing_or_filling
         harness.scenario_store.read_leg(
             harness.intent.scenario_id, harness.intent.leg_id
         ).runtime.state.value
-        == "invalidated"
+        == "risk_denied"
     )
+
+
+def test_durable_watcher_invalidation_blocks_fill_after_mark_reclaims(tmp_path):
+    """A closed-bar watcher fact outranks a later intrabar mark reclaim in the order lane."""
+    harness = _build(tmp_path, seed_via_scenario=True)
+    current = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    invalidated = reduce_leg(
+        current.runtime,
+        EntryEvent(
+            event_id="watcher-closed-bar-invalidated",
+            scenario_id=harness.intent.scenario_id,
+            leg_id=harness.intent.leg_id,
+            kind=EntryEventType.INVALIDATED,
+            revision=current.revision + 1,
+            occurred_at=NOW,
+        ),
+    )
+    assert harness.scenario_store.apply_leg_event(
+        harness.intent.scenario_id,
+        harness.intent.leg_id,
+        invalidated,
+        expected_revision=current.revision,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.claim_denied == 1
+    assert report.filled == 0 and report.consumed == 1
+    assert harness.effect_store.outbox_state(harness.client_order_id) is None
+    assert harness.scenario_store.read_ready_intents() == ()
+
+
+def test_terminal_cas_after_stale_read_is_rechecked_atomically_at_claim(tmp_path):
+    real_store = SqliteScenarioStore(tmp_path / "entry-exec.sqlite3")
+    raced_store = _InvalidateAfterStaleReadStore(real_store)
+    harness = _build(
+        tmp_path,
+        scenario_store=raced_store,
+        seed_via_scenario=True,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    stored = real_store.read_leg(harness.intent.scenario_id, harness.intent.leg_id)
+    assert stored is not None
+    assert stored.runtime.state is LegState.INVALIDATED
+
+
+def test_terminal_cas_after_claim_is_rechecked_in_the_fill_transaction(tmp_path):
+    harness = _build(
+        tmp_path,
+        effect_store_cls=_InvalidateBeforeFillStore,
+        seed_via_scenario=True,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    assert report.intent_errors == ()
+    assert harness.effect_store.has_open_shadow_position(harness.client_order_id) is False
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert harness.scenario_store.read_ready_intents() == ()
+    with sqlite3.connect(harness.path) as connection:
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+        approval_state = connection.execute(
+            "SELECT state FROM effect_approvals"
+        ).fetchone()[0]
+        fill_events = connection.execute(
+            "SELECT COUNT(*) FROM execution_events"
+        ).fetchone()[0]
+    assert reservation_state == ReservationState.RELEASED.value
+    assert approval_state == EffectState.DENIED.value
+    assert fill_events == 0
+    replay = harness.pipeline.run_once(NOW + timedelta(seconds=1))
+    assert replay.ready == 0 and replay.filled == 0 and replay.intent_errors == ()
+
+
+def test_restart_with_claimed_entry_and_durable_invalidation_denies_without_fill(tmp_path):
+    crashed = _build(
+        tmp_path,
+        effect_store_cls=_FlakyFillStore,
+        seed_via_scenario=True,
+    )
+    first = crashed.pipeline.run_once(NOW)
+    assert len(first.intent_errors) == 1
+    assert crashed.effect_store.outbox_state(crashed.client_order_id) is EffectState.CLAIMED
+    current = crashed.scenario_store.read_leg(
+        crashed.intent.scenario_id, crashed.intent.leg_id
+    )
+    invalidated = reduce_leg(
+        current.runtime,
+        EntryEvent(
+            event_id="watcher-invalidates-during-restart-gap",
+            scenario_id=crashed.intent.scenario_id,
+            leg_id=crashed.intent.leg_id,
+            kind=EntryEventType.INVALIDATED,
+            revision=current.revision + 1,
+            occurred_at=NOW + timedelta(milliseconds=1),
+        ),
+    )
+    assert crashed.scenario_store.apply_leg_event(
+        crashed.intent.scenario_id,
+        crashed.intent.leg_id,
+        invalidated,
+        expected_revision=current.revision,
+    )
+
+    reborn = _build(tmp_path, seed_intent=False)
+    report = reborn.pipeline.run_once(NOW + timedelta(seconds=1))
+
+    assert report.claim_denied == 1
+    assert report.filled == 0 and report.intent_errors == ()
+    assert reborn.effect_store.outbox_state(reborn.client_order_id) is EffectState.DENIED
+    assert reborn.effect_store.has_open_shadow_position(reborn.client_order_id) is False
+    assert reborn.scenario_store.read_ready_intents() == ()
+    stored = reborn.scenario_store.read_leg(
+        reborn.intent.scenario_id, reborn.intent.leg_id
+    )
+    assert stored.runtime.state is LegState.INVALIDATED
 
 
 def test_band_recheck_is_mid_semantics_not_far_touch(tmp_path):

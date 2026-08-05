@@ -680,6 +680,46 @@ def test_reap_intents_prunes_expired_ready_but_keeps_live_ones(tmp_path) -> None
     assert store.read_leg("scn-1", "leg-1").runtime.state is LegState.EXPIRED
 
 
+def test_reap_intents_preserves_watcher_invalidation_cause_at_ttl_boundary(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _reap_candidate("scn-invalidated-before-intent-expiry")
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate, "leg-0")
+    _force_leg(
+        store,
+        candidate,
+        "leg-0",
+        LegState.INTENT_EMITTED,
+        occurred_at=NOW,
+        intent=intent,
+    )
+    current = store.read_leg(candidate.scenario_id, "leg-0")
+    invalidated = reduce_leg(
+        current.runtime,
+        EntryEvent(
+            event_id="closed-bar-before-ttl",
+            scenario_id=candidate.scenario_id,
+            leg_id="leg-0",
+            kind=EntryEventType.INVALIDATED,
+            revision=current.revision + 1,
+            occurred_at=intent.expires_at,
+        ),
+    )
+    assert store.apply_leg_event(
+        candidate.scenario_id,
+        "leg-0",
+        invalidated,
+        expected_revision=current.revision,
+    )
+
+    assert store.reap_intents(intent.expires_at) == 1
+    assert store.read_ready_intents() == ()
+    assert (
+        store.read_leg(candidate.scenario_id, "leg-0").runtime.state
+        is LegState.INVALIDATED
+    )
+
+
 def test_reap_intents_preserves_a_protected_ready_intent_past_expiry(tmp_path) -> None:
     # S1-5: a filled-but-unprotected entry keeps its intent past expiry so a later tick can
     # place the deferred stop — pruning it would strand an unprotected shadow position.

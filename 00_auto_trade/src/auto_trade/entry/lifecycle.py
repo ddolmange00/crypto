@@ -111,7 +111,9 @@ _TRANSITIONS = {
     (LegState.PARTIALLY_FILLED, EntryEventType.FILLED): LegState.FILLED,
     (LegState.PARTIALLY_FILLED, EntryEventType.CANCEL_REQUESTED): LegState.CANCEL_PENDING,
     (LegState.CANCEL_PENDING, EntryEventType.CANCELLED): LegState.CANCELLED,
-    (LegState.CANCEL_PENDING, EntryEventType.PARTIAL_FILL): LegState.PARTIALLY_FILLED,
+    # A partial fill changes exposure but does not revoke the already-issued cancel request.
+    # Keeping the sticky state preserves the legal CANCELLED acknowledgement that follows.
+    (LegState.CANCEL_PENDING, EntryEventType.PARTIAL_FILL): LegState.CANCEL_PENDING,
     (LegState.CANCEL_PENDING, EntryEventType.FILLED): LegState.FILLED,
 }
 
@@ -142,6 +144,16 @@ _LATE_FILL_STATES = {
     LegState.INVALIDATED,
     LegState.EXPIRED,
 }
+
+
+def can_publish_setup_terminal(state: LegState) -> bool:
+    """Whether the watch lane may still publish setup invalidation/expiry for ``state``.
+
+    Trigger production stops after ``ARMED``, but the setup facts remain observable through
+    cancellation. ``CANCELLED`` is invalidatable only by the manage lane's explicit rung
+    retirement; the entry watcher must not resurrect that separate ownership path.
+    """
+    return state in _INVALIDATABLE and state is not LegState.CANCELLED
 
 
 def reduce_leg(runtime: LegRuntime, event: EntryEvent) -> LegRuntime:
@@ -180,5 +192,6 @@ __all__ = [
     "EntryEventType",
     "LegRuntime",
     "LegState",
+    "can_publish_setup_terminal",
     "reduce_leg",
 ]

@@ -12,14 +12,13 @@ from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
 
+from .evaluators import MARK_WINDOW_TRIGGER_KEY
+
 
 class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
         {
-            (
-                "scalp3m_closed_rejection_entry",
-                "mark_remains_inside_closed_rejection_body",
-            ),
+            MARK_WINDOW_TRIGGER_KEY,
             (
                 "scalp3m_outer_band_deeper_pocket",
                 "new_closed_3m_outer_band_reclaim_after_source_trigger",
@@ -113,8 +112,7 @@ class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
                 anchor_id=body.anchor_id,
                 band=leg1,
                 trigger=TriggerSpec(
-                    "scalp3m_closed_rejection_entry",
-                    "mark_remains_inside_closed_rejection_body",
+                    *MARK_WINDOW_TRIGGER_KEY,
                     360,
                     "3m",
                     body.confirmed_at,

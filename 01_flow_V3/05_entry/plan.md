@@ -167,7 +167,9 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 - [x] **S2 트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER** — ✅해소(실물감사 2026-08-01): boot 불변식 ⑤·⑧로 원천봉쇄(`strategy/manifest.py:199-233,250-317`), 19/19 무기 evaluators 보유, 미배선=boot 실패 테스트(`test_composition.py:207`). 死 blueprint 0. (quant S2-3 + grok #5)
 - [x] **S2 touch_reclaim not_before 가드 부재** — ✅완결(2026-08-01): 무가드 `touch_reclaim_evaluator` **삭제**(via-negativa — production 소비자 0 실확인, watcher 테스트는 테스트-소유 스텁으로 대체해 기대값 무손상). 라이브 재배선+회귀 잠금은 기왕 완료분. (quant S2-6)
 - [ ] **S2 latent — invalidation이 leg timeframe 키잉** (`entry/watcher.py:91`) — scenario-level 무효화가 `leg.trigger.timeframe` 사용. 현재 scalp3m 양 leg 3m이라 무해, leg별 다른 TF 순간 깨짐. → 시나리오 레벨 TF로 사전분리(§3-J). (quant S2-13)
-- [ ] **S2 latent — mark_inside_band 라벨/동작 불일치** (`entry/trigger.py:106-120,185`) — confirmation 문자열은 `closed_rejection_body`인데 closed-bar 검사 없음. → 라벨대로 closed-bar 계약 구현 or 라벨 정정. (safety+quant S2-14)
+- [x] **S2 latent — mark_inside_band 라벨/동작 불일치** — ✅ 라벨 정정(2026-08-06): L4 생산 key를
+  `mark_inside_rejection_body_window`로 교체하고, 기존 durable scenario key는 동일 evaluator alias로 유지했다.
+  저장→새 store handle→production weapon registry→watch 회귀로 migration 없이 재시작 호환을 잠갔다.
 
 ## 3-part 설계 반영 (2026-07-17 — Wave 4, lead 재검증)
 
@@ -181,14 +183,25 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 - [x] 레지스트리 완전성 테스트: 전 활성 blueprint의 (event,confirmation)·observation_rule 필수 resolve(`validate_arsenal` + 부팅 강제). ✅실물감사 2026-08-01
 
 ### E3c evaluator 데이터 정직화
-- [ ] touch_reclaim not_before 가드(sibling 대칭) · mark_inside_band 라벨대로 closed-bar 구현 or 라벨 정정 · invalidation TF를 시나리오-레벨로 사전분리(leg TF 키잉 latent).
+- [x] touch_reclaim 무가드 제거·not_before 계약과 mark_inside_band 라벨 정정 완료.
+- [ ] **유일 잔여:** invalidation TF를 시나리오-레벨로 사전분리(현재 leg trigger TF 키잉 latent).
 
 ### E4b watcher precedence 재배치 (R8: intent 후 invalidation 소실)
-- [ ] invalidation+expiry 평가를 상태게이트(watcher.py:144) **위로** — `_INVALIDATABLE` 전 상태(INTENT_EMITTED…CANCEL_PENDING)에 INVALIDATED/EXPIRED 생산(FSM은 수신 가능한데 생산자 부재였음). trigger 평가만 {WAITING,APPROACHING,ARMED} 게이트.
-- [~] post-intent INVALIDATED 실행 경로 — **미체결 노출 차단은 2026-08-05 배선**: fresh NONE·READY·CLAIMED zero-fill을 일반 mark 무효화로 DENY/방면하고, passive NEW/PARTIAL은 취소 후 실체결분만 정산한다(`app/entry_execution.py::_process_intent,_cancel_working_passive`). NONE/READY 의 intent CONSUMED + owning leg INVALIDATED는 `SqliteScenarioStore.resolve_intent` 한 트랜잭션으로 종결해 새 sibling 기아를 막았다. 잠금=`test_post_intent_boundary_invalidation_consumes_without_preparing_or_filling`·`test_resolve_intent_atomically_consumes_and_terminalizes_owning_leg`. **잔여**: 위 첫 항목의 watcher closed-bar/FSM 생산자 재배치와 leg2 전략 재판정은 아직 미완료.
+- [x] watcher closed-bar producer 재배치(2026-08-06) — invalidation을 trigger 상태게이트보다 먼저 평가하고
+  INTENT_EMITTED~CANCEL_PENDING에서 INVALIDATED를 생산한다. trigger `max_wait_seconds`는
+  WAITING/APPROACHING/ARMED에만 적용하며 post-intent expiry는 intent TTL/passive deadline 소유다.
+  real SqliteScenarioStore app/watch tick과 전 상태 pure matrix로 잠금했다.
+- [x] post-intent zero-exposure 실행 경로(2026-08-06 강화) — durable closed-bar terminal이 later mark reclaim보다
+  우선하며 claim·최초 passive accept·taker fill 트랜잭션이 owning leg를 원자 재검한다. 이미 accept된 maker tape
+  fill만 경제사실로 보존·즉시 보호하고 taker fallback은 예외가 아니다. crash-restart·stale-read·각 commit seam
+  회귀 잠금 완료.
+- [ ] **잔여 경계:** 06/07 결과→EntryEvent adapter(RISK_APPROVED~CANCELLED/FILLED)의 production producer는
+  아직 0건이라 APPROVED~CANCEL_PENDING watcher 계약은 미래 수신 계약이다. E7에서 되먹임 adapter를 배선하기
+  전에는 “전 post-intent FSM 운영 완결”로 주장하지 않는다. leg2 전략 재판정도 별도 잔여다.
 
 ### E2b FSM cancel/partial 경합
-- [ ] `(CANCEL_PENDING, PARTIAL_FILL) → CANCEL_PENDING`(sticky — 체결이 취소 사실을 되돌리지 않음) → 후속 CANCELLED illegal transition 소멸. 수량=projection 소관(reducer는 state-only).
+- [x] reducer 계약: `(CANCEL_PENDING, PARTIAL_FILL) → CANCEL_PENDING` sticky로 후속 CANCELLED를 합법화했다.
+  수량은 projection 소관이다. 단 production EntryEvent adapter 부재는 위 E7 잔여가 계속 소유한다.
 
 ### E5b dedup 키 = intent_id 단독 (safety S1-2 + codex 동시성 근본)
 - [ ] client_order_id(entry_service.py:56)에서 payload_digest 제거 → **intent_id-only** 파생. 리스크 dedup(engine.py:86-87)에서 digest 동치 제거.

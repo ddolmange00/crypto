@@ -11,7 +11,13 @@ from typing import Optional
 
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
-from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, LegRuntime, LegState
+from auto_trade.entry.lifecycle import (
+    EntryEvent,
+    EntryEventType,
+    LegRuntime,
+    LegState,
+    can_publish_setup_terminal,
+)
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.observe.health import DataHealthState
@@ -151,7 +157,7 @@ def watch_leg(
         return _defer("snapshot_symbol_mismatch")
     if snapshot.captured_at < scenario.created_at:
         return _defer("snapshot_precedes_scenario")
-    if runtime.state not in (LegState.WAITING, LegState.APPROACHING, LegState.ARMED):
+    if not can_publish_setup_terminal(runtime.state):
         return _noop("leg_not_watchable")
     trigger_reference = leg.trigger.not_before or scenario.created_at
     # TWO DISTINCT BOUNDS, deliberately kept separate (2026-07-22):
@@ -163,12 +169,15 @@ def watch_leg(
     leg_deadline = trigger_reference + timedelta(seconds=leg.trigger.max_wait_seconds)
     if scenario.expires_at is not None:
         leg_deadline = min(scenario.expires_at, leg_deadline)
-    if snapshot.captured_at >= leg_deadline:
-        return WatchResult(
-            WatchAction.EVENT,
-            "scenario_expired",
-            _event(runtime, snapshot, EntryEventType.EXPIRED),
-        )
+    # ``max_wait_seconds`` bounds trigger production only. Once an intent exists, its own
+    # durable TTL / passive deadline owns expiry; reusing the trigger deadline here can cancel
+    # an already-approved or resting order even though its execution contract is still live.
+    triggerable = runtime.state in (
+        LegState.WAITING,
+        LegState.APPROACHING,
+        LegState.ARMED,
+    )
+    expired = triggerable and snapshot.captured_at >= leg_deadline
     # DATA-QUALITY / ENTRY-SAFETY BOUNDARY (대표님 2026-07-21) — the same split 04 uses
     # (scenario/materializer.py), so the two lanes cannot drift apart.
     #
@@ -190,6 +199,12 @@ def watch_leg(
     # convention: observe/builder.py:86-114 FORCES UNUSABLE on any temporal-integrity violation
     # (a field whose event_time is beyond the future-skew tolerance, or an uncontracted field
     # with unknown event_time). Lookahead therefore cannot pass this gate.
+    if snapshot.data_health.state is DataHealthState.UNUSABLE and expired:
+        return WatchResult(
+            WatchAction.EVENT,
+            "scenario_expired",
+            _event(runtime, snapshot, EntryEventType.EXPIRED),
+        )
     if snapshot.data_health.state is DataHealthState.UNUSABLE:
         return _defer("data_unusable")
     # OVERLAY POLICY IS A STRATEGY DECLARATION, NOT AN ENTRY-LANE VETO (대표님 2026-07-21).
@@ -215,6 +230,12 @@ def watch_leg(
         invalidated = invalidation_evaluators.evaluate(scenario, leg, snapshot)
     except ValueError:
         # Data insufficiency (no mark / no candles / bad cadence) — a legitimate, quiet defer.
+        if expired:
+            return WatchResult(
+                WatchAction.EVENT,
+                "scenario_expired",
+                _event(runtime, snapshot, EntryEventType.EXPIRED),
+            )
         return _defer("invalidation_rule_unavailable")
     # A KeyError (unregistered rule) is DELIBERATELY not caught (E3b 협소화, 2026-08-01): a
     # registry gap is a configuration error that boot invariant ⑧ already fails closed on, and
@@ -226,6 +247,18 @@ def watch_leg(
             "scenario_invalidated",
             _event(runtime, snapshot, EntryEventType.INVALIDATED),
         )
+    if expired:
+        return WatchResult(
+            WatchAction.EVENT,
+            "scenario_expired",
+            _event(runtime, snapshot, EntryEventType.EXPIRED),
+        )
+
+    # Setup invalidation/expiry stays observable after intent emission, but no later state may
+    # approach, arm, or emit another intent. This gate intentionally sits AFTER both terminal
+    # producers; placing it above them was the E4b producer-loss root cause.
+    if not triggerable:
+        return _noop("leg_not_triggerable")
 
     if (
         leg.trigger.not_before is not None

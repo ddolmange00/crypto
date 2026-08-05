@@ -1622,7 +1622,11 @@ class SqliteScenarioStore:
                                     or runtime.revision != revision
                                 ):
                                     raise ValueError("expired intent owning-leg identity mismatch")
-                                if runtime.state is not LegState.EXPIRED:
+                                # A watcher/order-lane zero-exposure terminal fact may win just
+                                # before the intent TTL. Preserve that causal disposition and reap
+                                # only the READY outbox row; forcing EXPIRED over INVALIDATED or
+                                # RISK_DENIED is both an illegal FSM transition and false evidence.
+                                if runtime.state not in _REPLACEABLE_TERMINAL_LEG_STATES:
                                     expired = reduce_leg(
                                         runtime,
                                         EntryEvent(

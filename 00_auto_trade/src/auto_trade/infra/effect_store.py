@@ -222,6 +222,19 @@ class KillReTripConflict(RuntimeError):
     """
 
 
+class EntrySetupTerminalConflict(RuntimeError):
+    """An ENTRY setup became zero-exposure terminal before a new effect became economic.
+
+    The watcher and order lane share one SQLite authority.  Claim, passive acceptance, and
+    taker fill therefore re-read the owning leg inside their writer transaction instead of
+    trusting a pre-transaction ``read_leg`` result.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class ReservationCapExceeded(ApprovalConflict):
     """A reservation cap (group / portfolio / cluster risk or margin) is full.
 
@@ -1900,6 +1913,11 @@ class SqliteEffectStore:
                         f"for {client_order_id}"
                     )
                 return False
+            setup_reason = self._entry_setup_terminal_reason_for_client_order(
+                connection, client_order_id
+            )
+            if setup_reason is not None:
+                raise EntrySetupTerminalConflict(setup_reason)
             connection.execute(
                 """
                 INSERT INTO passive_order_projections (
@@ -4108,6 +4126,10 @@ class SqliteEffectStore:
                 ).fetchone()
                 if tape_conflict is not None:
                     reason = "passive_tape_unknown"
+            if reason is None and order.action is OrderAction.ENTRY:
+                reason = self._entry_setup_terminal_reason(
+                    connection, order.scenario_id, order.leg_id
+                )
             if reason is None and order.action is OrderAction.REDUCE:
                 # 설계패스 장치 ② (slice 42h): a management REDUCE (partial reduce or
                 # full-flatten close_position) may never claim more quantity than the
@@ -4920,6 +4942,8 @@ class SqliteEffectStore:
                 connection.execute("COMMIT")
                 return tuple(replayed)
             self._assert_protective_batch_completeness(connection, normalized)
+            for event in normalized:
+                self._assert_entry_setup_not_terminal(connection, event)
             updated = tuple(
                 self._record_lifecycle_event_in_transaction(
                     connection,
@@ -7285,6 +7309,90 @@ class SqliteEffectStore:
             raise KillReTripConflict(
                 "entry authority kill epoch advanced between claim and fill"
             )
+
+    @staticmethod
+    def _entry_setup_terminal_reason(
+        connection: sqlite3.Connection,
+        scenario_id: str,
+        leg_id: str,
+    ) -> str | None:
+        """Return a durable zero-exposure setup reason inside the caller's transaction.
+
+        A missing lifecycle row is allowed for legacy/out-of-band test fixtures; when a row
+        exists its serialized runtime is the authority, not a duplicated state column.
+        """
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_legs'"
+        ).fetchone()
+        if table is None:
+            # EffectStore remains a valid standalone component for legacy/offline consumers.
+            # Production's shared runtime DB has the table; absence means there is no lifecycle
+            # authority to consult, not that an arbitrary SQL failure should be swallowed.
+            return None
+        row = connection.execute(
+            "SELECT runtime_json FROM scenario_legs WHERE scenario_id = ? AND leg_id = ?",
+            (scenario_id, leg_id),
+        ).fetchone()
+        if row is None:
+            return None
+        from auto_trade.infra.scenario_store import deserialize_runtime
+
+        state = deserialize_runtime(row["runtime_json"]).state.value
+        return {
+            "invalidated": "intent_invalidated",
+            "expired": "intent_expired",
+            "risk_denied": "intent_risk_denied",
+            "rejected": "intent_rejected",
+            "cancelled": "intent_cancelled",
+        }.get(state)
+
+    @classmethod
+    def _entry_setup_terminal_reason_for_client_order(
+        cls,
+        connection: sqlite3.Connection,
+        client_order_id: str,
+    ) -> str | None:
+        row = connection.execute(
+            "SELECT f.scenario_id, f.leg_id, o.action "
+            "FROM execution_order_facts f "
+            "JOIN effect_outbox o ON o.client_order_id = f.client_order_id "
+            "WHERE f.client_order_id = ?",
+            (client_order_id,),
+        ).fetchone()
+        if row is None or row["action"] != OrderAction.ENTRY.value:
+            return None
+        return cls._entry_setup_terminal_reason(
+            connection, row["scenario_id"], row["leg_id"]
+        )
+
+    @classmethod
+    def _assert_entry_setup_not_terminal(
+        cls,
+        connection: sqlite3.Connection,
+        event: ExecutionEvent,
+    ) -> None:
+        """Close claim->taker-fill TOCTOU without censoring accepted maker facts.
+
+        Once a passive acceptance row exists, subsequent tape fills are economic facts and
+        remain recordable through the existing cancel-cutoff contract.  Before acceptance,
+        and for taker fills, a terminal setup aborts the transaction atomically.
+        """
+        if event.status not in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            return
+        passive = connection.execute(
+            "SELECT 1 FROM passive_order_projections WHERE client_order_id = ?",
+            (event.client_order_id,),
+        ).fetchone()
+        if passive is not None and event.liquidity_role == "maker":
+            return
+        reason = cls._entry_setup_terminal_reason_for_client_order(
+            connection, event.client_order_id
+        )
+        if reason is not None:
+            raise EntrySetupTerminalConflict(reason)
 
     @staticmethod
     def _assert_execution_event_binding(

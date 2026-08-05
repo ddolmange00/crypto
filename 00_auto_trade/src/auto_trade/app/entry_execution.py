@@ -90,7 +90,7 @@ from auto_trade.entry.execution_policy import (
     EntryExecutionRoute,
     resolve_entry_execution,
 )
-from auto_trade.entry.lifecycle import EntryEventType
+from auto_trade.entry.lifecycle import EntryEventType, LegState
 from auto_trade.entry.models import EntryIntent
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import (
@@ -113,6 +113,7 @@ from auto_trade.execute.shadow import (
     simulate_aggressive_fill,
 )
 from auto_trade.infra.effect_store import (
+    EntrySetupTerminalConflict,
     EffectState,
     KillReTripConflict,
     PassiveConflictResolutionAction,
@@ -482,6 +483,20 @@ class EntryExecutionPipeline:
             occurred_at=occurred_at,
         )
 
+    @staticmethod
+    def _refusal_outcome(
+        *,
+        event_kind: EntryEventType | None = None,
+        reason: str | None = None,
+    ) -> EntryExecutionOutcome:
+        """Keep operator counters aligned with the durable zero-exposure cause."""
+        if (
+            event_kind is EntryEventType.RISK_DENIED
+            or reason in ("entry_boundary_breached_unconfirmed", "intent_risk_denied")
+        ):
+            return EntryExecutionOutcome.RISK_DENIED
+        return EntryExecutionOutcome.CLAIM_DENIED
+
     def _process_intent(
         self,
         intent: EntryIntent,
@@ -496,15 +511,16 @@ class EntryExecutionPipeline:
         # boundary, a still-unfilled intent is no longer authorized to create exposure. This check
         # runs before fresh prepare and before crash-resume; passive NEW/PARTIAL rows keep their
         # dedicated cancel/partial-settlement path below. A filled projection is never rewritten.
-        invalidation_reason = self._intent_invalidation_reason(intent)
-        if invalidation_reason is not None:
+        refusal = self._intent_refusal(intent)
+        if refusal is not None:
+            refusal_reason, refusal_event = refusal
             if outbox is None:
                 self._scenario_store.resolve_intent(
                     intent.intent_id,
-                    event_kind=EntryEventType.INVALIDATED,
+                    event_kind=refusal_event,
                     occurred_at=now,
                 )
-                return EntryExecutionOutcome.CLAIM_DENIED
+                return self._refusal_outcome(event_kind=refusal_event)
             if outbox in (EffectState.READY, EffectState.CLAIMED):
                 projection = self._effect_store.read_projection(client_order_id)
                 if (
@@ -515,15 +531,15 @@ class EntryExecutionPipeline:
                         client_order_id,
                         now,
                         lease,
-                        forced_reason=invalidation_reason,
+                        forced_reason=refusal_reason,
                     )
                     if denied is not None:
                         self._scenario_store.resolve_intent(
                             intent.intent_id,
-                            event_kind=EntryEventType.INVALIDATED,
+                            event_kind=refusal_event,
                             occurred_at=now,
                         )
-                        return EntryExecutionOutcome.CLAIM_DENIED
+                        return self._refusal_outcome(event_kind=refusal_event)
 
         freshly_claimed = False
         if outbox is None:
@@ -600,7 +616,7 @@ class EntryExecutionPipeline:
                     self._resolve_zero_exposure_intent(intent, now)
                     return EntryExecutionOutcome.CLAIM_DENIED
                 projection = filled_projection
-            except KillReTripConflict:
+            except (KillReTripConflict, EntrySetupTerminalConflict) as conflict:
                 # A kill tripped in the claim->fill window fail-closed the fill transaction
                 # (record_execution rolled back: no position, outbox still CLAIMED,
                 # reservation still RESERVED). Recover in THIS tick rather than leaving the
@@ -609,16 +625,31 @@ class EntryExecutionPipeline:
                 # denies the CLAIMED outbox and releases the reservation in one transaction.
                 # It is idempotent with the next-tick resume path (guarded CLAIMED->DENIED /
                 # RESERVED->RELEASED CAS), so this same-tick call and any later resume converge.
+                forced_reason = (
+                    conflict.reason
+                    if isinstance(conflict, EntrySetupTerminalConflict)
+                    else None
+                )
                 abandon_reason = self._effect_store.resume_entry_or_abandon(
-                    client_order_id, now, lease
+                    client_order_id, now, lease, forced_reason=forced_reason
                 )
                 if abandon_reason is None:
                     # The kill that aborted the fill no longer denies the entry: leave the
                     # intent unconsumed and re-raise so the next tick retries (never consume
                     # an entry whose CLAIMED outbox is still live).
                     raise
-                self._resolve_zero_exposure_intent(intent, now)
-                return EntryExecutionOutcome.CLAIM_DENIED
+                refusal = self._intent_refusal(intent)
+                self._resolve_zero_exposure_intent(
+                    intent,
+                    now,
+                    event_kind=(
+                        refusal[1] if refusal is not None else EntryEventType.RISK_DENIED
+                    ),
+                )
+                return self._refusal_outcome(
+                    event_kind=(refusal[1] if refusal is not None else None),
+                    reason=forced_reason,
+                )
 
         # maker E: working/settled passive 진입은 전용 drive 가 소유한다 — durable passive
         # row 의 존재가 경로 사실이다(X6 단발 partial/fill 은 row 가 없어 아래 기존 분기).
@@ -772,8 +803,21 @@ class EntryExecutionPipeline:
         )
         claim = self._effect_store.claim(order, context, lease)
         if claim.state is not EffectState.CLAIMED:
-            self._resolve_zero_exposure_intent(intent, now)
-            return EntryExecutionOutcome.CLAIM_DENIED, None
+            refusal = self._intent_refusal(intent)
+            self._resolve_zero_exposure_intent(
+                intent,
+                now,
+                event_kind=(
+                    refusal[1] if refusal is not None else EntryEventType.RISK_DENIED
+                ),
+            )
+            return (
+                self._refusal_outcome(
+                    event_kind=(refusal[1] if refusal is not None else None),
+                    reason=claim.reason,
+                ),
+                None,
+            )
         return None, plan
 
     def _fill_entry(
@@ -1055,17 +1099,36 @@ class EntryExecutionPipeline:
             return EntryExecutionOutcome.CLAIM_DENIED
         projection = self._effect_store.read_projection(client_order_id)
         deadline = accepted_at + timedelta(seconds=plan.max_wait_seconds)
-        self._effect_store.accept_passive_order(
-            client_order_id=client_order_id,
-            symbol=intent.symbol,
-            side=intent.side,
-            requested_quantity=projection.requested_quantity,
-            limit_price=plan.limit_price,
-            accepted_at=accepted_at,
-            deadline=deadline,
-            book_frame_id=book.source_frame_id,
-            state=state,
-        )
+        try:
+            self._effect_store.accept_passive_order(
+                client_order_id=client_order_id,
+                symbol=intent.symbol,
+                side=intent.side,
+                requested_quantity=projection.requested_quantity,
+                limit_price=plan.limit_price,
+                accepted_at=accepted_at,
+                deadline=deadline,
+                book_frame_id=book.source_frame_id,
+                state=state,
+            )
+        except EntrySetupTerminalConflict as conflict:
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id,
+                accepted_at,
+                lease,
+                forced_reason=conflict.reason,
+            )
+            if reason is None:
+                raise RuntimeError("terminal passive accept deny did not abandon")
+            refusal = self._intent_refusal(intent)
+            self._resolve_zero_exposure_intent(
+                intent,
+                accepted_at,
+                event_kind=(
+                    refusal[1] if refusal is not None else EntryEventType.RISK_DENIED
+                ),
+            )
+            return self._refusal_outcome(reason=reason)
         self._record_passive_new(client_order_id, accepted_at, lease)
         logger.info(
             "passive maker accepted %s %s limit=%.8g qty=%.10g queue_ahead=%.10g "
@@ -1160,6 +1223,12 @@ class EntryExecutionPipeline:
                 refused_reason = "entry_authority_advanced"
             except ReleasedReservationConflict:
                 refused_reason = "reservation_released"
+        # A committed partial fill is already position truth. Protect it before ANY branch can
+        # freeze or cancel the unknowable residual; waiting for the next tick creates a real
+        # unprotected interval when invalidation and a tape delta arrive together.
+        if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+            self._arm_interim_passive_protection(intent, projection, lease, now)
+            projection = self._effect_store.read_projection(client_order_id)
         # B. coverage conflict 동결: 전진도 취소도 추정하지 않는다(UNKNOWN_DATA — 설계 §②).
         # 신규 same-symbol risk-increase 는 claim 게이트가 이미 차단 중이고, 해소는 운영
         # 판단이다(침묵 복구 금지).
@@ -1310,7 +1379,8 @@ class EntryExecutionPipeline:
                     client_order_id, now
                 )
             if reason is None:
-                reason = self._intent_invalidation_reason(intent)
+                refusal = self._intent_refusal(intent)
+                reason = None if refusal is None else refusal[0]
             if reason is not None:
                 return self._cancel_working_passive(
                     intent, projection, row, lease, now, reason=reason
@@ -1377,14 +1447,24 @@ class EntryExecutionPipeline:
             passive_cancel_cutoff_at=row.cancel_requested_at,
         )
 
-    def _intent_invalidation_reason(self, intent: EntryIntent) -> Optional[str]:
-        """Unfilled intent의 보수적 mark 기반 post-intent invalidation producer.
+    def _intent_refusal(
+        self, intent: EntryIntent
+    ) -> Optional[Tuple[str, EntryEventType]]:
+        """Return durable setup terminal truth or a conservative intrabar order refusal.
 
-        watcher의 닫힌봉 확인식보다 이른 mark 기준 종결은 아직 체결되지 않은 intent에
-        **보수 방향**이다 — 포지션 손실 없이 cap만 방면하고, 재도출은 다음 qualifying
-        trigger가 소유한다. fresh/READY/CLAIMED와 resting passive가 같은 판정축을 공유한다.
-        관측 실패는 fail-soft(None): 호가 조회 불가가 취소를 유발하면 안 된다 — kill·
-        reservation expiry 축이 안전망으로 남는다."""
+        A watcher-published CLOSED-bar INVALIDATED/EXPIRED fact is durable authority even if the
+        later quote reclaims. A raw book-mid boundary breach still cancels zero/unfilled exposure,
+        but it is not allowed to forge the strategy's structural INVALIDATED label; it resolves as
+        RISK_DENIED so causal journals and learning keep closed-bar truth distinct from a quote
+        flicker. Quote observation failure stays fail-soft; durable lifecycle read failure raises
+        and the per-intent isolation leaves the entry unfilled for retry.
+        """
+        stored_leg = self._scenario_store.read_leg(intent.scenario_id, intent.leg_id)
+        if stored_leg is not None:
+            if stored_leg.runtime.state is LegState.INVALIDATED:
+                return "intent_invalidated", EntryEventType.INVALIDATED
+            if stored_leg.runtime.state is LegState.EXPIRED:
+                return "intent_expired", EntryEventType.EXPIRED
         try:
             quote = self._book_source.book_ticker(intent.symbol)
         except Exception:  # noqa: BLE001 — 관측 실패는 무효화 판정이 아니다
@@ -1393,9 +1473,15 @@ class EntryExecutionPipeline:
         mid = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
         boundary = intent.invalidation.boundary
         if intent.side is Side.LONG and mid < boundary:
-            return "intent_invalidated"
+            return (
+                "entry_boundary_breached_unconfirmed",
+                EntryEventType.RISK_DENIED,
+            )
         if intent.side is Side.SHORT and mid > boundary:
-            return "intent_invalidated"
+            return (
+                "entry_boundary_breached_unconfirmed",
+                EntryEventType.RISK_DENIED,
+            )
         return None
 
     def _cancel_working_passive(
@@ -1431,7 +1517,7 @@ class EntryExecutionPipeline:
             self._abandon_zero_fill_passive(
                 intent, projection, row, lease, now, reason=reason
             )
-            return EntryExecutionOutcome.CLAIM_DENIED
+            return self._refusal_outcome(reason=reason)
         self._arm_interim_passive_protection(intent, projection, lease, now)
         self._effect_store.settle_passive_residual(client_order_id)
         self._scenario_store.mark_consumed(intent.intent_id)
@@ -1560,7 +1646,7 @@ class EntryExecutionPipeline:
             return None
         if self._effect_store.reverify_working_entry(client_order_id, now) is not None:
             return None
-        if self._intent_invalidation_reason(intent) is not None:
+        if self._intent_refusal(intent) is not None:
             return None
         residual = (
             projection.requested_quantity - projection.cumulative_filled_quantity
@@ -1636,6 +1722,26 @@ class EntryExecutionPipeline:
             )
         except KillReTripConflict:
             return None
+        except EntrySetupTerminalConflict as conflict:
+            # The passive acceptance is historical truth, but this fallback is a NEW taker
+            # risk increase. If watcher terminalizes the setup after the stale pre-check and
+            # before this transaction, keep only the already-recorded maker quantity.
+            if projection.cumulative_filled_quantity == 0.0:
+                self._abandon_zero_fill_passive(
+                    intent,
+                    projection,
+                    row,
+                    lease,
+                    now,
+                    reason=conflict.reason,
+                )
+                return self._refusal_outcome(reason=conflict.reason)
+            self._arm_interim_passive_protection(intent, projection, lease, now)
+            self._effect_store.settle_passive_residual(
+                client_order_id, reason=conflict.reason
+            )
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.PARTIALLY_FILLED
         logger.info(
             "passive fallback filled %s %s taker=%.10g blended_avg=%.8g status=%s",
             intent.symbol, client_order_id, fill.filled_quantity,

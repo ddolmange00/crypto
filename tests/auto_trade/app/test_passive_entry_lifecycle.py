@@ -16,9 +16,11 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.entry.idempotency import build_entry_intent
+from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.queue_model import PassiveTapeState
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.risk.models import ReservationState
 from auto_trade.scenario.models import EntryExecutionPreference
 from tests.auto_trade.app.test_entry_execution import (
@@ -581,7 +583,8 @@ def test_invalidation_while_resting_cancels_the_order(tmp_path):
     from auto_trade.observe.sources.binance_rest import BookTickerQuote
 
     harness = _accept(tmp_path)
-    # 논지 무효화: mark 가 boundary(95.0) 아래로 — 다음 tick 이 mark-감시로 취소한다.
+    # 보수적 주문 거부: mark 가 boundary(95.0) 아래로 — 다음 tick 이 resting 주문을 취소한다.
+    # 단, closed-bar watcher 사실이 아니므로 scenario structural INVALIDATED로 기록하지 않는다.
     harness.pipeline._book_source.quote = BookTickerQuote(
         symbol="BTCUSDT",
         bid_price=94.8,
@@ -600,16 +603,96 @@ def test_invalidation_while_resting_cancels_the_order(tmp_path):
         expected_version=pending.version,
     )
     report = harness.pipeline.run_once(cancel_at + timedelta(seconds=1))
-    assert report.claim_denied == 1
+    assert report.risk_denied == 1
+    assert report.claim_denied == 0
     row = harness.effect_store.read_passive_order(harness.client_order_id)
-    assert row.terminal_reason == "canceled:intent_invalidated"
+    assert row.terminal_reason == "canceled:entry_boundary_breached_unconfirmed"
     assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
     assert (
         harness.scenario_store.read_leg(
             harness.intent.scenario_id, harness.intent.leg_id
         ).runtime.state.value
-        == "invalidated"
+        == "risk_denied"
     )
+
+
+def test_durable_watcher_invalidation_cancels_resting_order_after_mark_reclaims(tmp_path):
+    """The watcher FSM fact is durable authority; a later valid mark cannot revive the order."""
+    harness = _accept(tmp_path)
+    current = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    invalidated = reduce_leg(
+        current.runtime,
+        EntryEvent(
+            event_id="watcher-invalidates-resting-passive",
+            scenario_id=harness.intent.scenario_id,
+            leg_id=harness.intent.leg_id,
+            kind=EntryEventType.INVALIDATED,
+            revision=current.revision + 1,
+            occurred_at=NOW + timedelta(seconds=5),
+        ),
+    )
+    assert harness.scenario_store.apply_leg_event(
+        harness.intent.scenario_id,
+        harness.intent.leg_id,
+        invalidated,
+        expected_revision=current.revision,
+    )
+    cancel_at = NOW + timedelta(seconds=10)
+    assert harness.pipeline.run_once(cancel_at).resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=pending.state,
+        coverage_as_of=cancel_at,
+        expected_version=pending.version,
+    )
+
+    report = harness.pipeline.run_once(cancel_at + timedelta(seconds=1))
+
+    assert report.claim_denied == 1
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.terminal_reason == "canceled:intent_invalidated"
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+
+
+def test_fill_observed_before_watcher_invalidation_is_recorded_and_protected(tmp_path):
+    """A terminal setup fact cannot erase an already-observed passive economic fill."""
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=2.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    current = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    invalidated = reduce_leg(
+        current.runtime,
+        EntryEvent(
+            event_id="watcher-invalidates-after-passive-fill",
+            scenario_id=harness.intent.scenario_id,
+            leg_id=harness.intent.leg_id,
+            kind=EntryEventType.INVALIDATED,
+            revision=current.revision + 1,
+            occurred_at=NOW + timedelta(seconds=5),
+        ),
+    )
+    assert harness.scenario_store.apply_leg_event(
+        harness.intent.scenario_id,
+        harness.intent.leg_id,
+        invalidated,
+        expected_revision=current.revision,
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+
+    assert report.resting == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert projection.protected_quantity == pytest.approx(0.4)
 
 
 def test_restart_parity_after_partial_converges_without_duplicates(tmp_path):
@@ -692,3 +775,162 @@ def test_claim_crash_before_accept_is_released_fail_closed(tmp_path):
     )
     assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
     assert harness.effect_store.read_passive_order(harness.client_order_id) is None
+
+
+def test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order(tmp_path):
+    class _InvalidateBeforePassiveAcceptStore(SqliteEffectStore):
+        def __init__(self, path):
+            super().__init__(path)
+            self._raced = False
+
+        def accept_passive_order(self, **kwargs):
+            if not self._raced:
+                self._raced = True
+                with self._connect() as connection:
+                    facts = connection.execute(
+                        "SELECT scenario_id, leg_id FROM execution_order_facts "
+                        "WHERE client_order_id = ?",
+                        (kwargs["client_order_id"],),
+                    ).fetchone()
+                assert facts is not None
+                store = SqliteScenarioStore(self._path)
+                current = store.read_leg(facts["scenario_id"], facts["leg_id"])
+                assert current is not None
+                invalidated = reduce_leg(
+                    current.runtime,
+                    EntryEvent(
+                        event_id="race-invalidated-before-passive-accept",
+                        scenario_id=facts["scenario_id"],
+                        leg_id=facts["leg_id"],
+                        kind=EntryEventType.INVALIDATED,
+                        revision=current.revision + 1,
+                        occurred_at=NOW,
+                    ),
+                )
+                assert store.apply_leg_event(
+                    facts["scenario_id"],
+                    facts["leg_id"],
+                    invalidated,
+                    expected_revision=current.revision,
+                )
+            return super().accept_passive_order(**kwargs)
+
+    harness = _build(
+        tmp_path,
+        intent=_passive_intent(),
+        seed_via_scenario=True,
+        effect_store_cls=_InvalidateBeforePassiveAcceptStore,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.claim_denied == 1
+    assert report.intent_errors == ()
+    assert harness.effect_store.read_passive_order(harness.client_order_id) is None
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+
+
+def test_passive_accept_idempotent_replay_survives_later_setup_terminal(tmp_path):
+    harness = _accept(tmp_path)
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row is not None
+    current = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    invalidated = reduce_leg(
+        current.runtime,
+        EntryEvent(
+            event_id="terminal-after-durable-passive-accept",
+            scenario_id=harness.intent.scenario_id,
+            leg_id=harness.intent.leg_id,
+            kind=EntryEventType.INVALIDATED,
+            revision=current.revision + 1,
+            occurred_at=NOW + timedelta(seconds=1),
+        ),
+    )
+    assert harness.scenario_store.apply_leg_event(
+        harness.intent.scenario_id,
+        harness.intent.leg_id,
+        invalidated,
+        expected_revision=current.revision,
+    )
+
+    accepted = harness.effect_store.accept_passive_order(
+        client_order_id=row.client_order_id,
+        symbol=row.symbol,
+        side=row.side,
+        requested_quantity=row.requested_quantity,
+        limit_price=row.limit_price,
+        accepted_at=row.accepted_at,
+        deadline=row.deadline,
+        book_frame_id=row.book_frame_id,
+        state=PassiveTapeState(
+            effective_queue_remaining=row.queue_ahead_quantity,
+            filled_quantity=0.0,
+            worst_markout_bps=None,
+            last_aggregate_id=None,
+            last_event_time=None,
+        ),
+    )
+
+    assert accepted is False
+
+
+def test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure(tmp_path):
+    class _InvalidateBeforeFallbackFillStore(SqliteEffectStore):
+        def __init__(self, path):
+            super().__init__(path)
+            self._raced = False
+
+        def record_execution(self, event, lease, **kwargs):
+            if not self._raced and event.liquidity_role == "taker":
+                passive = self.read_passive_order(event.client_order_id)
+                if passive is not None:
+                    self._raced = True
+                    with self._connect() as connection:
+                        facts = connection.execute(
+                            "SELECT scenario_id, leg_id FROM execution_order_facts "
+                            "WHERE client_order_id = ?",
+                            (event.client_order_id,),
+                        ).fetchone()
+                    store = SqliteScenarioStore(self._path)
+                    current = store.read_leg(facts["scenario_id"], facts["leg_id"])
+                    invalidated = reduce_leg(
+                        current.runtime,
+                        EntryEvent(
+                            event_id="race-invalidated-before-fallback-fill",
+                            scenario_id=facts["scenario_id"],
+                            leg_id=facts["leg_id"],
+                            kind=EntryEventType.INVALIDATED,
+                            revision=current.revision + 1,
+                            occurred_at=event.observed_at,
+                        ),
+                    )
+                    assert store.apply_leg_event(
+                        facts["scenario_id"],
+                        facts["leg_id"],
+                        invalidated,
+                        expected_revision=current.revision,
+                    )
+            return super().record_execution(event, lease, **kwargs)
+
+    harness = _accept(
+        tmp_path,
+        effect_store_cls=_InvalidateBeforeFallbackFillStore,
+    )
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.0, cursor=5, seconds=30.0, queue=3.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=0,
+        terminal_reason="expired",
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+
+    assert report.claim_denied == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == 0.0
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"

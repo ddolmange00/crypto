@@ -100,7 +100,8 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
   정책버전, 06 deny, 실행결과, counterfactual, capture-completeness를 append-only로 보존하고 semantic replay·
   restart parity를 증명
 - [ ] M6 secondary/reverse 종단 계약, M7 proposal journal·기존 06/07 재라우팅, O6 단일 EVENT_WINDOW fact,
-  M10 lifecycle/pending 영속화·실동시성 matrix, drawdown kill counterfactual evaluator 구현
+  drawdown kill counterfactual evaluator 구현. **M10 manage-core는 완료**; 상위 P2-M10은 10 I10a의
+  capture-completeness/cross-WAL/disk-full·journal/out-of-order/backup recovery 증명 때문에 계속 열림.
 - [ ] 전 계층 완성 후 nested walk-forward와 untouched holdout 실행
 - [ ] 전략×regime×side×style 셀별 표본·net-R·payoff·비용·MDD 판정
 - [ ] funding cost, KST 일일 경계, 02~06시 유동성, CPI/FOMC, stablecoin depeg 반영

@@ -83,8 +83,12 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
    [10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
 2. [ ] **P2-O6 EVENT_WINDOW:** credential-free 일정 producer와 versioned `EventWindowFact`를
    snapshot→scenario→risk→manage→journal의 한 revision으로 연결. 소유=[01 plan](01_observe/plan.md#o6-현행-감사와-구현-계약-2026-07-26).
-3. [ ] **P2-M10 lifecycle/stress:** pending lifecycle 영속화·복원, 실 CAS 경합, 합법 pending-state restart,
-   NaN/inf/stale/future와 byte-stable replay matrix. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)+[10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26). **부분 착지(2026-08-05):** scenario deadline/replacement·poison-intent quarantine·post-intent INVALIDATED 원자 종결·position-부재 REDUCE boot/cadence 복구는 [세션 증거](../pipeline/results/session_20260805_scenario_lifecycle_truth_and_residue_cleanup.md)로 잠금; P2-M10 전체는 아직 미완료.
+3. [ ] **P2-M10 lifecycle/stress umbrella:** **08 manage-core는 완료**(pending lifecycle 영속화·journal·새
+   handle 전 상태 restart·실 CAS·NaN/inf·statement crash). 2026-08-06에는 watcher closed-bar 생산과
+   entry claim/accept/fill terminal TOCTOU·restart도 추가 잠금했다. **umbrella 잔여는 10 I10a:**
+   `CaptureCompletenessManifest`, cross-WAL join/conflict, disk-full/journal failure, out-of-order publication,
+   backup manifest 전 장애 증명. [08-06 증거](../pipeline/results/session_20260806_0558_watcher_entry_terminal_fsm.md).
+   소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)+[10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
 4. [ ] **P2-M6 secondary/reverse:** SAME/OPPOSITE/CORRELATED producer, secondary add geometry,
    terminal-proof `ReverseProposal`; 청산 종단 후 fresh 03→06→07만 허용. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26).
 5. [ ] **P2-KX drawdown counterfactual:** 실행가능 가격·비용을 반영한 would-flatten outcome join.
@@ -533,7 +537,7 @@ boot adapter·migration 잔여
 | R5     | 생산자·계약 미강제 패턴 → **부분 해소 07-17~18**: units/heat 이원화=R4′ 해소(슬라이스10)·PIT=E5c 배선(13)·fee=원장 회계(11). 잔여=holdout영속·geometry fail-hard·RR바닥(층 plan §검수반영) | 03~09 | **PARTIAL** |
 | **R6** | 미래 필드 lookahead → **✅ 봉합 2026-07-17** (Stage2 슬라이스1 — skew 공유 경계·HEALTHY 불변식·2렌즈 2라운드 검수) | 01          | **CLOSED** |
 | **R7** | kill claim TOCTOU → **✅ 봉합 2026-07-17**(Stage2 슬라이스2): claim BEGIN IMMEDIATE 내 4축 durable CAS + 레거시 context-gate 삭제 + 단일 DB 소유(split-brain 차단). 2렌즈(grok+codex) REFUTE S0=0 | 07 | **CLOSED** |
-| R8     | 상태전이·동시성·복구 묶음 → **부분 해소 07-18**: outbox dead-end/reservation cap=I3b-a(슬라이스14)·float dust=X5b same-float(4). 잔여=동시 watcher identity·intent후 invalidation 소실·cancel/partial 경합·tick예외 미전달·음수 ES(X9/Stage3 배선과 동시) | 05/07/09 | **PARTIAL** |
+| R8     | 상태전이·동시성·복구 묶음 → **2026-08-06 추가 봉합**: intent후 closed-bar invalidation 생산, claim/passive-accept/taker-fill terminal CAS, cancel-pending partial sticky, restart parity 완료. 잔여=06/07→EntryEvent production feedback adapter·동시 watcher identity·tick예외 전달·음수 ES(X9/Stage3 배선과 동시) | 05/07/09 | **PARTIAL** |
 
 > **R6~R8 = codex 4번째 채널(모델-독립) 재검수 발견** — Grok·Claude가 공유한 맹점. 상세·lead 검증 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../pipeline/results/session_20260716_codex_4th_channel_review.md). **R6(lookahead)은 quant/Grok이 candle만 확인하고 field 우회를 놓친 것** — 4채널 프로토콜의 순가치 실증.
 

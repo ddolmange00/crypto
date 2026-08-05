@@ -211,9 +211,10 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 - [x] M9 attribution/replay — M9-a durable 결정 저널(suppressed 포함) → M9-b 09 point-in-time
   이벤트 원장 durable+bootstrap → M9-c attribution/replay 코어 완결(`87d3df6`, 2026-07-20).
   능동 조기컷 arming(09 IC)·runner survival/regret의 후속 튜닝은 별도 이월 계약이다.
-- [~] M10 property/stress (42j-a 231쌍 property-lock+대칭이 상당 커버 — 잔여 축: NaN frame
-  matrix·concurrent version 갱신·전 pending 상태 restart 전수. lifecycle reducer는 있으나 service의
-  `prior=None/exit_pending=False/within_grace=False` 상수 입력과 journal provenance를 실상태로 교체해야 함)
+- [x] M10 manage-core property/stress — lifecycle/pending durable read+journal, restart 동일복원,
+  5쌍 실 CAS, restart property·NaN/inf·대칭·statement-boundary crash injection까지 아래 P2-M10 증거로 완료.
+  **P2-M10 상위 umbrella가 열려 있는 이유는 manage core가 아니라 10_infra I10a의 evidence-plane 전 장애
+  복구/완전성 증명 잔여다.**
 
 ### Phase 2 이월 계약 실행 슬라이스 (2026-07-26)
 

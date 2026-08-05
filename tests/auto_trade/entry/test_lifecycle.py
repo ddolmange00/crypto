@@ -53,6 +53,20 @@ def test_happy_path_uses_explicit_legal_transitions():
         assert runtime.state is expected
 
 
+def test_partial_fill_does_not_drop_an_outstanding_cancel_request():
+    runtime = _runtime(LegState.WORKING)
+    cancel_pending = reduce_leg(runtime, _event(EntryEventType.CANCEL_REQUESTED, 1))
+
+    after_partial = reduce_leg(
+        cancel_pending,
+        _event(EntryEventType.PARTIAL_FILL, 2),
+    )
+
+    assert after_partial.state is LegState.CANCEL_PENDING
+    cancelled = reduce_leg(after_partial, _event(EntryEventType.CANCELLED, 3))
+    assert cancelled.state is LegState.CANCELLED
+
+
 def test_duplicate_event_is_idempotent_before_revision_check():
     event = _event(EntryEventType.APPROACHED, 1, event_id="same-event")
     advanced = reduce_leg(_runtime(), event)

@@ -169,6 +169,84 @@ def test_tick_walks_leg_to_intent_and_returns_emission(tmp_path) -> None:
     assert leg.runtime.state is LegState.INTENT_EMITTED
 
 
+def test_tick_persists_post_intent_closed_bar_invalidation_without_reemitting(tmp_path):
+    """Real watch producer stores the terminal fact after handoff; it emits no second intent."""
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    live = _snapshot()
+    snapshots = {scenario.symbol: live}
+    for _ in range(3):
+        _tick(store, snapshots, now=live.captured_at)
+    ready_before = store.read_ready_intents()
+    assert len(ready_before) == 1
+
+    invalidating = _snapshot(
+        at=live.captured_at + timedelta(seconds=1),
+        mark=100.0,
+        close=93.5,
+    )
+    report = _tick(
+        store,
+        {scenario.symbol: invalidating},
+        now=invalidating.captured_at,
+    )
+
+    assert report.events_applied == 1
+    assert report.intents == ()
+    stored = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert stored.runtime.state is LegState.INVALIDATED
+    # Watch owns the setup fact; the order lane atomically consumes the already-emitted intent.
+    assert store.read_ready_intents() == ready_before
+
+    replay = _tick(
+        store,
+        {scenario.symbol: invalidating},
+        now=invalidating.captured_at,
+    )
+    assert replay.events_applied == 0
+    assert replay.intents == ()
+
+
+def test_legacy_l4_trigger_key_survives_store_restart_and_production_registry(tmp_path):
+    """Pre-rename durable scenarios resolve through the production weapon assembly alias."""
+    from auto_trade.app.composition import assemble_weapons
+    from auto_trade.weapons.L4_scalp3m_mr_scalp.evaluators import (
+        LEGACY_MARK_WINDOW_TRIGGER_KEY,
+    )
+
+    store = _store(tmp_path)
+    scenario = _scenario()
+    legacy_leg = replace(
+        scenario.legs[0],
+        trigger=replace(
+            scenario.legs[0].trigger,
+            event=LEGACY_MARK_WINDOW_TRIGGER_KEY[0],
+            confirmation=LEGACY_MARK_WINDOW_TRIGGER_KEY[1],
+        ),
+    )
+    legacy = replace(scenario, legs=(legacy_leg,) + scenario.legs[1:])
+    store.write_candidate(legacy)
+
+    restarted = SqliteScenarioStore(tmp_path / "scenarios.db")
+    assembly = assemble_weapons()
+    snapshot = _snapshot()
+    report = run_scenario_watch_tick(
+        restarted,
+        {legacy.symbol: snapshot},
+        assembly.trigger_evaluator_registry,
+        assembly.invalidation_evaluator_registry,
+        now=snapshot.captured_at,
+        monotonic_now=2.0,
+        mark_freshness_policy=POLICY,
+        opportunity_gate=AdmitAllGate(),
+    )
+
+    assert report.events_applied == 1
+    stored = restarted.read_leg(legacy.scenario_id, legacy_leg.leg_id)
+    assert stored.runtime.state is LegState.APPROACHING
+
+
 def test_tick_skips_scenarios_without_a_snapshot(tmp_path) -> None:
     store = _store(tmp_path)
     scenario = _scenario()

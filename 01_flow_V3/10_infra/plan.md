@@ -170,12 +170,13 @@ code_target: 00_auto_trade/src/auto_trade/infra/
   fail-soft write 실패를 logger-only로 삼키지 않으며 거래 mutation을 역으로 차단하는 평행 제어경로도 만들지 않는다.
 - [ ] compact decision-time derived evidence는 실험 전체 기간 보존하고, rolling runtime flow DB·3일 dashboard
   snapshot은 계산/표시용 projection으로 구분한다. backup manifest에 schema/config/code digest와 기준시각을 포함한다.
-- [ ] manage lifecycle/pending 상태를 position/effect projection에서 복원해 `prior/exit_pending/within_grace`와
+- [x] manage lifecycle/pending 상태를 position/effect projection에서 복원해 `prior/exit_pending/within_grace`와
   pending effect/action/since, position/protection version을 journal에 공급한다.
-- [ ] 합법 action×pending-state schema를 선언하고 새 process/store handle로 PREPARED/CLAIMED/NEW/PARTIAL/
+- [x] 합법 action×pending-state schema를 선언하고 새 process/store handle로 PREPARED/CLAIMED/NEW/PARTIAL/
   UNKNOWN/CANCELED/REJECTED/EXPIRED/TERMINAL restart를 생성 검증한다.
-- [ ] concurrent action CAS, disk-full/journal failure, out-of-order context publication, crash-after-each-durable-
-  boundary fault injection에서 exactly-once/no-orphan/no-exposure-increase/protection parity를 검증한다.
+- [~] concurrent action CAS와 manage statement-boundary crash의 exactly-once/no-orphan/protection parity는
+  완료. **잔여:** disk-full/journal failure, out-of-order context publication, evidence-plane 각 durable boundary
+  전수 fault injection. 따라서 I10a 전체 완료가 아니다.
 
 ## 3. 기존 파일 수정·삭제
 

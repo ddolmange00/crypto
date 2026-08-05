@@ -174,6 +174,16 @@ def test_long_blueprint_builds_body_then_deeper_pocket_with_mean_target() -> Non
     assert candidate.legs[0].band.high < candidate.payoff.targets[0].band.low
 
 
+def test_leg1_confirmation_names_its_actual_mark_window_semantics() -> None:
+    _, result = _materialize(_context(Side.LONG), Side.LONG)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert (
+        result.candidate.legs[0].trigger.confirmation
+        == "mark_inside_rejection_body_window"
+    )
+
+
 def test_short_is_exact_geometric_mirror() -> None:
     detection, result = _materialize(_context(Side.SHORT), Side.SHORT)
 

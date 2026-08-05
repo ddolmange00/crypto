@@ -310,6 +310,86 @@ def test_closed_bar_invalidation_beats_trigger_and_emits_no_intent():
     assert reduce_leg(runtime, result.event).state is LegState.INVALIDATED
 
 
+@pytest.mark.parametrize(
+    "state",
+    (
+        LegState.INTENT_EMITTED,
+        LegState.APPROVED,
+        LegState.SUBMISSION_PENDING,
+        LegState.WORKING,
+        LegState.PARTIALLY_FILLED,
+        LegState.CANCEL_PENDING,
+    ),
+)
+def test_post_intent_states_still_publish_closed_bar_invalidation(state):
+    """The watcher owns setup facts after intent emission; only trigger production stops."""
+    scenario = _scenario()
+    runtime = _runtime(scenario, state, revision=3)
+
+    result = _watch(
+        scenario,
+        scenario.legs[0],
+        runtime,
+        _snapshot(mark=100.0, close=93.5),
+    )
+
+    assert result.action is WatchAction.EVENT
+    assert result.code == "scenario_invalidated"
+    assert result.intent is None
+    assert reduce_leg(runtime, result.event).state is LegState.INVALIDATED
+
+
+@pytest.mark.parametrize(
+    "state",
+    (
+        LegState.INTENT_EMITTED,
+        LegState.APPROVED,
+        LegState.SUBMISSION_PENDING,
+        LegState.WORKING,
+        LegState.PARTIALLY_FILLED,
+        LegState.CANCEL_PENDING,
+    ),
+)
+def test_post_intent_states_do_not_reuse_the_trigger_wait_deadline(state):
+    scenario = _scenario()
+    leg = scenario.legs[0]
+    runtime = _runtime(scenario, state, revision=3)
+    after_deadline = (leg.trigger.not_before or scenario.created_at) + timedelta(
+        seconds=leg.trigger.max_wait_seconds
+    )
+
+    result = _watch(
+        scenario,
+        leg,
+        runtime,
+        _snapshot(at=after_deadline),
+    )
+
+    assert result.action is WatchAction.NOOP
+    assert result.code == "leg_not_triggerable"
+    assert result.event is None
+
+
+def test_closed_bar_invalidation_outranks_expiry_at_the_same_tick():
+    scenario = _scenario()
+    leg = scenario.legs[0]
+    runtime = _runtime(scenario, LegState.WAITING, revision=0)
+    deadline = (leg.trigger.not_before or scenario.created_at) + timedelta(
+        seconds=leg.trigger.max_wait_seconds
+    )
+
+    result = _watch(
+        scenario,
+        leg,
+        runtime,
+        _snapshot(at=deadline, mark=100.0, close=93.5),
+    )
+
+    assert result.action is WatchAction.EVENT
+    assert result.code == "scenario_invalidated"
+    assert reduce_leg(runtime, result.event).state is LegState.INVALIDATED
+
+
 def test_intrabar_mark_breach_does_not_override_closed_bar_rule():
     scenario = _scenario()
     runtime = _runtime(scenario, LegState.APPROACHING)
